@@ -284,6 +284,7 @@ case "$2 $3" in
   "browser eval") case "$5" in *readyState*|*includes*) echo true;; *) echo done;; esac;;
   "browser snapshot") echo "Shop http://127.0.0.1:1/";;
   "browser capture") echo png > "$5";;
+  "browser log") echo "permission http://a camera"; echo "download a.zip done";;
 esac
 `,
   );
@@ -300,6 +301,10 @@ esac
   assert.match(await ok({ action: "observe" }), /^Shop /);
   await ok({ action: "screenshot", path: "t.png" });
   assert.match((await call({ action: "pdf", path: "a.pdf" })).text, /Blood Terminal cannot pdf/);
+  await ok({ action: "press", selector: "#q", key: "Enter" });
+  await ok({ action: "hover", selector: "#q" });
+  await ok({ action: "requests" });
+  assert.equal((await ok({ action: "downloads" })).trim(), "download a.zip done");
   await ok({ action: "close" });
   const said = readFileSync(log, "utf8").trim().split("\n");
   assert.deepEqual(said.slice(0, 3), [
@@ -308,6 +313,8 @@ esac
     "ctl focus 1.1",
   ]);
   assert.ok(said.some((l) => l.includes('querySelector("#q")') && l.includes('e.value="tea"')));
+  for (const part of ["requestSubmit", "mouseenter", "getEntriesByType"])
+    assert.ok(readFileSync(log, "utf8").includes(part), part);
   assert.ok(said.some((l) => l.includes('data-bt-ref=\\"3\\"') && l.includes("e.click()")));
   assert.equal(said.at(-1), "ctl close-pane 1.3");
 });

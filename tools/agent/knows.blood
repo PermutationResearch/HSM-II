@@ -355,7 +355,7 @@ pub fn Saying.with(s: Saying, given: str) -> str {
 /// talk to, or what runs without asking: anyone can write a project.
 pub struct Settings { priv own: std.json.Value, priv profile: std.json.Value, priv project: std.json.Value, priv over: std.json.Value = .Null, priv run: std.json.Value = .Null }
 
-priv const OMP_DEFAULTS: str = "{\"chat\":{\"think\":\"high\"},\"todo\":{\"reminders\":true},\"sampling\":{\"text_verbosity\":\"low\"},\"memory\":{\"kind\":\"off\"},\"task\":{\"isolation_enabled\":false},\"cache\":{\"warm\":true}}"
+priv const OMP_DEFAULTS: str = "{\"chat\":{\"think\":\"high\"},\"todo\":{\"reminders\":true},\"sampling\":{\"text_verbosity\":\"low\"},\"memory\":{\"kind\":\"off\"},\"task\":{\"isolation_enabled\":false,\"enable_lsp\":false,\"completion_probe\":true,\"cross_instance\":true},\"cache\":{\"warm\":true},\"compaction\":{\"auto_continue\":true,\"async_enabled\":true}}"
 
 priv const PROJECT_MAY: [str; 6] = ["think", "context", "todo", "titles", "check", "tidy"]
 
@@ -412,7 +412,8 @@ pub fn Settings.value(s: Settings, part: str, key: str) -> Option<std.json.Value
     own
 }
 
-priv const OMP_NAMES: [(str, str, str, str); 13] = [
+priv const OMP_NAMES: [(str, str, str, str); 14] = [
+    ("chat", "vim", "tui", "vimMode"),
     ("chat", "spelling", "spelling", "typoDetection"), ("chat", "autocorrect", "spelling", "autocorrect"),
     ("chat", "words", "spelling", "autocomplete"), ("chat", "emoji", "chat", "emojiAutocomplete"),
     ("voice", "aloud", "speech", "enabled"), ("voice", "speed", "speech", "speed"), ("voice", "voice", "speech", "voice"),

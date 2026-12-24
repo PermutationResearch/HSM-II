@@ -43,6 +43,8 @@ priv struct NewReply { checkout: Opened = Opened {} }
 /// another version.
 pub fn checkout_bin() -> str needs { Machine } {
     if std.sys.Env.var("CHECKOUT_BIN") is .Some(p) { return p }
+    let set = knob_word("", "ovnfs", "path", "")
+    if !set.is_empty() { return set }
     let me = std.sys.Process.self_path() ?? ""
     let beside = std.path.join(std.path.parent(me) ?? "", "checkout")
     if !me.is_empty() && (std.sys.Fs.exists(beside) ?? false) { beside } else { "checkout" }

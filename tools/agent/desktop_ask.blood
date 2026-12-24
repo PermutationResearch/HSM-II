@@ -1,0 +1,124 @@
+namespace agent
+
+// What the desktop can do here, which window has the keyboard, what changed in
+// the tree since it was last asked, and letting go of the desktop.
+
+/// The window that has the keyboard, or `null`.
+priv fn Shop.focused_window(s: Shop) -> str needs { Machine } fails { Failed } {
+    // With no window manager there is no active window, only the one with the keys.
+    let words: Vec<str> = if std.os.linux() { ["/bin/bash", "-c", "xdotool getactivewindow 2>/dev/null || xdotool getwindowfocus"] } else { [mac_hands()?, "front"] }
+    let said = try desk_run(words)
+    let .Ok(number) = said else { return "null" }
+    let id: str = std.text.trim(number)
+    if id.is_empty() { return "null" }
+    let (x, y, w, h) = window_box(id)?
+    let title: str = if std.os.linux() { std.text.trim(desk_run(["xdotool", "getwindowname", id.clone()])?) } else { "" }
+    "{\"id\":$id,\"title\":${std.json.encode(title)},\"x\":$x,\"y\":$y,\"width\":$w,\"height\":$h,\"focused\":true}"
+}
+
+priv fn there(program: str) -> bool needs { std.sys.Env, std.sys.Fs } { std.sys.which(program, .AllowScripts) is .Some(_) }
+
+/// What can be done now. It says what is installed and allowed, and reads nothing.
+priv fn Shop.capabilities(s: Shop) -> str needs { Machine } fails { Failed } {
+    let linux = std.os.linux()
+    let way = wayland()
+    let platform: str = if way { "wayland" } else if linux { "x11" } else { "macos" }
+    let capture = if way { there("grim") || there("gnome-screenshot") } else if linux { there("import") } else { (try desk_run([mac_hands()?, "may_record"])) is .Ok(_) }
+    let input = if way { there("ydotool") || there("wtype") } else if linux { there("xdotool") } else { true }
+    let ax = !linux || (try desk_run(["/usr/bin/env", "python3", "-I", "-c", "import gi; gi.require_version('Atspi', '2.0')"])) is .Ok(_)
+    "{\"platform\":\"$platform\",\"capture\":$capture,\"input\":$input,\"accessibility\":$ax,\"clipboard\":true,\"background_input\":${!way}}"
+}
+
+/// The features that depend on the platform.
+priv fn features() -> str needs { std.sys.Env } {
+    let linux = std.os.linux()
+    let way = wayland()
+    "{\"agentCursor\":${!way},\"canvas\":${!way},\"overlay\":${!way},\"gestures\":${!way},\"axDelta\":true,\"richPaste\":${!way},\"viewer\":${!way},\"systemAudio\":true,\"rawWindowFeed\":false,\"rawDisplayFeed\":false,\"backgroundWindowInput\":${!way},\"spaces\":${!linux},\"pasteFormats\":[\"text\",\"html\"]}"
+}
+
+/// The lines of the tree that came or went since the last time.
+priv fn Shop.tree_delta(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
+    let now = s.accessible(Move { action: "tree", name: a.name.clone() })?
+    let file = s.scoped_file("tree-${std.enc.hex_str(std.crypto.sha1(std.bytes.of_str(a.name)))}")
+    let before = file_text(file)
+    put_text(file, now)?
+    let .Some(old) = before else { return now }
+    let had: std.Map<str, bool> = std.Map.new()
+    let has: std.Map<str, bool> = std.Map.new()
+    for l in std.text.lines(old) { had.insert(l.clone(), true) }
+    for l in std.text.lines(now) { has.insert(l.clone(), true) }
+    let out: str = ""
+    for l in std.text.lines(old) { if has.lookup(l) is .None { out.push("- $l\n") } }
+    for l in std.text.lines(now) { if had.lookup(l) is .None { out.push("+ $l\n") } }
+    if out.is_empty() { "nothing changed" } else { s.shown(out, 30_000)? }
+}
+
+/// Lets go of the desktop: a held gesture, the lease and the drawing.
+priv fn Shop.close_desktop(s: Shop) -> str needs { Machine } fails { Failed } {
+    s.end_gesture()
+    s.dismiss_canvas()?
+    let _ = try std.sys.Fs.remove(s.scoped_file("lease"))
+    "closed"
+}
+
+/// The actions of this file, or nothing for another.
+pub fn Shop.asked_of_desktop(s: Shop, a: Move) -> Option<str> needs { Machine } fails { Failed } {
+    match a.action {
+        "capabilities" => .Some(s.capabilities()?),
+        "features" => .Some(features()),
+        "focused_window" => if wayland() { fail Failed { why: "Wayland does not say which window has the keyboard" } } else { .Some(s.focused_window()?) },
+        "tree_delta" => .Some(s.tree_delta(a)?),
+        "close" => .Some(s.close_desktop()?),
+        _ => .None,
+    }
+}
+
+/// What one element of the tree stands in, or holds: its ids say which.
+pub fn Shop.kin(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
+    let all = s.accessible(Move { action: "tree" })?
+    let mine = "[${a.element}]"
+    let up: str = ""
+    if a.act == "parent" {
+        let parts = std.text.split(a.element, ".")
+        if parts.len() < 2 { return "it stands in nothing" }
+        up = "[${std.text.join([parts[k].clone() for k in 0..parts.len() - 1], ".")}]"
+    }
+    let out: str = ""
+    let seen = false
+    for line in std.text.lines(all) {
+        let t = std.text.trim(line)
+        if t.starts_with(mine) { seen = true }
+        let id = t[0..(std.text.find(t, " ") ?? t.len())].clone()
+        let below = id.starts_with("[${a.element}.") && std.text.split(id, ".").len() == std.text.split(a.element, ".").len() + 1
+        if a.act == "parent" && id == up || a.act == "children" && below { out.push("$t\n") }
+    }
+    if !seen { fail Failed { why: "there is no element ${a.element}; take `tree` again" } }
+    if out.is_empty() { "it holds nothing" } else { out }
+}
+
+/// The windows as `number  title`, on a Mac `number  program  title`, narrowed
+/// by name and program. With seconds, waits until one fits.
+pub fn Shop.listed_windows(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
+    let linux = std.os.linux()
+    let words: Vec<str> = if linux { ["/bin/bash", "-c", "for w in $$(xdotool search --onlyvisible --name . 2>/dev/null); do printf '%s  %s\\n' \"$$w\" \"$$(xdotool getwindowname \"$$w\")\"; done"] } else { [mac_hands()?, "windows"] }
+    let deadline = std.sys.Clock.wall().ns + std.num.clamp(a.seconds, 0, 60).to_i64() * 1_000_000_000
+    let found: Vec<str> = []
+    while true {
+        found = []
+        for l in std.text.lines(desk_run(words)?) {
+            if !std.text.lower(l).contains(std.text.lower(a.name)) { continue }
+            if !a.app.is_empty() {
+                let parts = std.text.split(l, "  ")
+                let program: str = if !linux { if parts.len() > 1 { parts[1].clone() } else { "" } } else {
+                    let class = try desk_run(["xdotool", "getwindowclassname", parts[0].clone()])
+                    match class { .Ok(c) => c.clone(), .Err(_) => "" }
+                }
+                if !std.text.lower(program).contains(std.text.lower(a.app)) { continue }
+            }
+            found.push(l.clone())
+        }
+        if !found.is_empty() || std.sys.Clock.wall().ns >= deadline || Halt.asked() { break }
+        std.sys.Clock.sleep(std.time.millis(200))
+    }
+    std.text.join(found, "\n")
+}

@@ -50,6 +50,9 @@ pub struct View {
     pub claimed: Vec<str> = []
     /// `display.toolActivity`: detailed, concise or hidden.
     pub activity: str = "detailed"
+    /// `composer.tokenRate`, and the pieces of thought that have come.
+    pub rate_shown: bool = false
+    pub pieces: u64 = 0
     /// The full screen as the person has it, during a turn.
     pub full: Full = Full {}
     /// How many of the typed keys were looked at for it, and when it was drawn.
@@ -116,6 +119,7 @@ pub fn View.begin(mut v: View) needs { std.sys.Clock, std.sys.Tty } {
     v.began = std.sys.Clock.wall().ns
     v.thought = ""
     v.last = ""
+    v.pieces = 0
 }
 
 priv const FRAMES: [str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
@@ -127,7 +131,10 @@ pub fn View.tick(mut v: View) needs { std.sys.Clock, std.sys.Stdio, std.sys.Tty,
     if now - v.drawn < if v.pace > 0 { v.pace } else { 1_000_000_000 } { return }
     v.drawn = now
     let frame: str = if v.pace > 0 { FRAMES[((now / v.pace) % 10).to_u64()].clone() } else { "·" }
-    let head = "$frame ${(now - v.began) / 1_000_000_000}s · Ctrl-C stops"
+    // Each piece that streams in is about one token.
+    let secs = (now - v.began) / 1_000_000_000
+    let rate: str = if v.rate_shown && v.pieces > 0 && secs > 0 { " · ${v.pieces / secs.to_u64()} tok/s" } else { "" }
+    let head = "$frame ${secs}s$rate · Ctrl-C stops"
     let room = columns()
     let used = std.text.str_width(head) + 5
     let more = if v.thought.is_empty() || used >= room { "" } else { " · ${last_columns(one_line(v.thought, 1_000), room - used)}" }
@@ -161,6 +168,7 @@ priv fn View.wipe(mut v: View) needs { std.sys.Stdio, std.sys.Fs } fails { Faile
 }
 
 pub fn View.think(mut v: View, text: str) needs { std.sys.Stdio, std.sys.Fs } fails { Failed } {
+    if !text.is_empty() { v.pieces += 1 }
     if !text.is_empty() { v.tells(Fed { kind: "thought", text: text.clone() }) }
     if !(v.wire is .None) { if !v.hush { v.event("thought", text, "")? }; return }
     if v.thoughts && !v.hush && !v.spoke && !text.is_empty() {

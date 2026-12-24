@@ -178,12 +178,18 @@ priv fn task_yes(root: str, key: str, usual: bool) -> bool needs { std.sys.Fs, s
     match run_setting(root, "task", key) { .Some(v) => v.as_bool() ?? usual, .None => usual }
 }
 
-/// `message`, for a helper that may speak to the one it works for and to the
-/// other helpers (`task.peer_messaging`).
+/// `message`: for a helper that may speak to the one it works for and to the
+/// other helpers (`task.peer_messaging`), and with `task.cross_instance` for
+/// anyone to write to another chat.
 pub fn Shop.message_offer(s: Shop) -> str needs { std.sys.Fs, std.sys.Env } {
-    if !(std.sys.Fs.exists(std.path.join(s.desk(), "hand.json")) ?? false) || !task_yes(s.root, "peer_messaging", true) { return "" }
-    ",{\"name\":\"message\",\"description\":\"Sends a short note, read at its next step, to the one you work for (`main`) or to another helper by its name. Your answer still goes back by itself.\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"to\",\"text\"],\"properties\":{\"to\":{\"type\":\"string\"},\"text\":{\"type\":\"string\"}}}}"
+    let peers = s.has_peers()
+    let far = task_yes(s.root, "cross_instance", false)
+    if !peers && !far { return "" }
+    let whom = std.text.join([if peers { "the one you work for (`main`), another helper by its name" } else { "" }, if far { "another chat of this program (`chat:NAME`)" } else { "" }], if peers && far { ", or " } else { "" })
+    ",{\"name\":\"message\",\"description\":${std.json.encode("Sends a short note, read at its next step, to $whom.${if peers { " Your answer still goes back by itself." } else { "" }}")},\"inputSchema\":{\"type\":\"object\",\"required\":[\"to\",\"text\"],\"properties\":{\"to\":{\"type\":\"string\"},\"text\":{\"type\":\"string\"}}}}"
 }
+
+priv fn Shop.has_peers(s: Shop) -> bool needs { std.sys.Fs, std.sys.Env } { (std.sys.Fs.exists(std.path.join(s.desk(), "hand.json")) ?? false) && task_yes(s.root, "peer_messaging", true) }
 
 @derive(std.Json)
 priv struct Note { to: str, text: str }
@@ -192,12 +198,22 @@ pub fn Shop.message(s: Shop, input: str) -> str needs { Machine } fails { Failed
     if s.message_offer().is_empty() { fail Failed { why: "there is nobody to send to" } }
     let n = given<Note>("message", input)?
     if std.text.trim(n.text).is_empty() { fail Failed { why: "say something" } }
-    let crew = std.path.parent(s.desk()) ?? "."
     let from = std.path.file_name(s.desk()) ?? "a helper"
-    let to = if n.to == "main" { std.path.parent(crew) ?? "." } else { std.path.join(crew, n.to) }
-    if n.to != "main" && (n.to == from || n.to.contains("/") || !(std.sys.Fs.exists(std.path.join(to, "hand.json")) ?? false)) { fail Failed { why: "there is no helper ${n.to}" } }
-    let at = std.path.join(to, "mail-${std.sys.Clock.wall().ns}")
-    try { std.sys.Fs.write_atomic(at, "[A note from the helper $from, not from the person:]\n${clip(n.text, 8_000)}")? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $at: ${kind.message()}" } }
+    let at: str = ""
+    if n.to.starts_with("chat:") {
+        let name = n.to[5..n.to.len()].clone()
+        let to = desk_of(name)
+        if !task_yes(s.root, "cross_instance", false) || name.is_empty() || name.contains("/") || name == from || !(std.sys.Fs.exists(std.path.join(to, "chat.json")) ?? false) { fail Failed { why: "there is no chat $name to write to" } }
+        at = to
+    } else {
+        let crew = std.path.parent(s.desk()) ?? "."
+        let to = if n.to == "main" { std.path.parent(crew) ?? "." } else { std.path.join(crew, n.to) }
+        if !s.has_peers() || n.to != "main" && (n.to == from || n.to.contains("/") || !(std.sys.Fs.exists(std.path.join(to, "hand.json")) ?? false)) { fail Failed { why: "there is no helper ${n.to}" } }
+        at = to
+    }
+    let who = if s.has_peers() { "the helper $from" } else { "the chat $from" }
+    let mail = std.path.join(at, "mail-${std.sys.Clock.wall().ns}")
+    try { std.sys.Fs.write_atomic(mail, "[A note from $who, not from the person:]\n${clip(n.text, 8_000)}")? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $mail: ${kind.message()}" } }
     "sent"
 }
 
@@ -249,4 +265,34 @@ pub fn linger(folder: str, ttl: u64, most: u64) -> bool needs { Machine } fails 
     }
     let _ = try std.sys.Fs.remove(mark)
     more
+}
+
+/// `task.completion_probe`: now and then a helper is asked how far it is, in a
+/// request beside its talk. The first time after `first` seconds, then 3.5, 8.5
+/// and 23.5 times that, then every 30 times.
+pub struct Probe { pub first: u64 = 0, pub since: i64 = 0, pub done: u64 = 0 }
+
+priv fn Probe.due(p: Probe) -> u64 {
+    let marks: [u64; 4] = [2, 7, 17, 47]
+    if p.done < 4 { return p.first * marks[p.done] / 2 }
+    p.first * 47 / 2 + p.first * 30 * (p.done - 3)
+}
+
+pub fn Mind.probe(m: Mind, mut p: Probe, messages: [str]) needs { Machine } {
+    if p.first == 0 { return }
+    let now = std.sys.Clock.wall().ns
+    if p.since == 0 { p.since = now }
+    if (now - p.since) / 1_000_000_000 < p.due().to_i64() { return }
+    p.done += 1
+    let how = m.how.clone()
+    how.retry.on = false
+    let ask: Vec<str> = [x.clone() for x in messages]
+    ask.push("{\"role\":\"user\",\"content\":\"Aside, not part of the task: about how far along is it? Answer with only a number from 0 to 100.\"}")
+    let beside = Mind { watch: [], editor: "", how, ..m.clone() }
+    let .Ok(answer) = try beside.post(ask, "", 30) else { return }
+    beside.pay(answer.usage)
+    let digits: str = ""
+    for x in std.text.trim(answer.said).split("%") { digits = std.text.trim(x); break }
+    let far: Option<u64> = try std.num.parse_u64(digits)
+    if far is .Some(n) && n <= 100 { let _ = try std.sys.Fs.write_atomic(std.path.join(m.desk, "estimate"), "$n") }
 }

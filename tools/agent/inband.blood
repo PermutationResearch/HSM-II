@@ -1,0 +1,489 @@
+namespace agent
+
+// Tool calls written as text: omp's owned dialects (`tools.format`), and the
+// recovery of calls a model writes instead of making them
+// (`tools.textToolCalls`, `edit.recoverInlineEdits`).
+
+pub struct Inbanded {
+    /// `auto`, `native`, or a dialect.
+    pub format: str = "auto"
+    pub recover: bool = true
+    pub edits: bool = true
+    /// Stop the model when it writes a tool's result itself.
+    pub fabricated: bool = true
+}
+
+pub fn inbanded(s: Settings) -> Inbanded needs { std.sys.Env } {
+    let set = std.sys.Env.var("PI_DIALECT") ?? ""
+    let format = s.word("", "tools", "format", "auto")
+    Inbanded { format: if (format == "auto" || format == "native") && !set.is_empty() { set } else { format }, recover: inband_flag(s, "tools", "textToolCalls"), edits: inband_flag(s, "edit", "recoverInlineEdits"), fabricated: inband_flag(s, "tools", "abortOnFabricatedResult") }
+}
+
+priv fn inband_flag(s: Settings, group: str, key: str) -> bool { match s.value(group, key) { .Some(v) => v.as_bool() ?? true, .None => true } }
+
+priv const INBAND_DIALECTS: [str; 11] = ["glm", "hermes", "kimi", "xml", "anthropic", "deepseek", "harmony", "qwen3", "gemini", "gemma", "minimax"]
+
+/// The dialect of a model's family; GLM's for one that is not known.
+pub fn inband_family(model: str) -> str {
+    let m = std.text.lower(model)
+    for pair in [("qwen", "qwen3"), ("deepseek", "deepseek"), ("kimi", "kimi"), ("moonshot", "kimi"), ("gpt-oss", "harmony"), ("harmony", "harmony"), ("claude", "anthropic"), ("gemma", "gemma"), ("gemini", "gemini"), ("minimax", "minimax")] {
+        if m.contains(pair.0) { return pair.1.clone() }
+    }
+    "glm"
+}
+
+/// The dialect this request is made in, or nothing for the server's own calls.
+pub fn inband_dialect(format: str, model: str, bare: bool) -> str {
+    if one_of(INBAND_DIALECTS, format) { return format.clone() }
+    if format == "auto" && bare { inband_family(model) } else { "" }
+}
+
+/// The start of a call, and the start of a result, which only we may write.
+priv fn inband_marks(dialect: str) -> (str, str) {
+    match dialect {
+        "kimi" => ("<|tool_calls_section_begin|>", "## Return of "),
+        "deepseek" => ("<｜tool▁calls▁begin｜>", "<｜tool▁output"),
+        "harmony" => ("to=functions.", "<|start|>functions."),
+        "gemini" => ("```tool_code", "```tool_outputs"),
+        "gemma" => ("<|tool_call>", "<|tool_response>"),
+        "xml" => ("<invoke", "<tool_response>"),
+        "anthropic" => ("<function_calls>", "<function_results>"),
+        "minimax" => ("<minimax:tool_call>", "<tool_response>"),
+        _ => ("<tool_call>", "<tool_response>"),
+    }
+}
+
+/// Where the model began to make up a result.
+pub fn inband_made_up(dialect: str, text: str) -> Option<u64> {
+    if dialect.is_empty() { return .None }
+    place(text, inband_marks(dialect).1, 0)
+}
+
+priv fn inband_schema(tools: std.json.Value, name: str) -> std.json.Value {
+    for t in parts_of(tools) { if text_at(dig(t, ["function"]), "name") == name { return dig(t, ["function", "parameters", "properties"]) } }
+    .Null
+}
+
+priv fn inband_tools(tools: str) -> std.json.Value { std.json.Value.parse("[$tools]") ?? std.json.Value.Null }
+
+priv fn inband_keys(v: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    match v { .Object { keys, .. } => for k in 0..keys.len() { out.push(keys[k].clone()) }, _ => {} }
+    out
+}
+
+/// The arguments of a call as text: each value as it is when it is a string.
+priv fn inband_values(args: str) -> Vec<(str, str)> {
+    let v = std.json.Value.parse(args) ?? std.json.Value.Null
+    let out: Vec<(str, str)> = []
+    for key in inband_keys(v) {
+        let x = dig(v, [key.clone()])
+        let shown: str = x.as_str() ?? x.encode()
+        out.push((key.clone(), shown))
+    }
+    out
+}
+
+/// One call, as the dialect writes it.
+pub fn inband_call(dialect: str, name: str, args: str, n: u64) -> str {
+    let sound = try std.json.Value.parse(args)
+    let object: str = if sound is .Ok(_) { args.clone() } else { "{}" }
+    let out: str = ""
+    match dialect {
+        "hermes" | "qwen3" => out = "<tool_call>\n{\"name\":${std.json.encode(name)},\"arguments\":$object}\n</tool_call>",
+        "glm" => {
+            out = "<tool_call>$name"
+            for x in inband_values(object) { out.push("\n<arg_key>${x.0}</arg_key>\n<arg_value>${x.1}</arg_value>") }
+            out.push("\n</tool_call>")
+        },
+        "xml" | "anthropic" | "minimax" => {
+            out = "<invoke name=\"$name\">"
+            for x in inband_values(object) { out.push("<parameter name=\"${x.0}\">${x.1}</parameter>") }
+            out.push("</invoke>")
+            if dialect == "anthropic" { out = "<function_calls>\n$out\n</function_calls>" }
+            if dialect == "minimax" { out = "<minimax:tool_call>\n$out\n</minimax:tool_call>" }
+        },
+        "kimi" => out = "<|tool_calls_section_begin|><|tool_call_begin|>functions.$name:$n<|tool_call_argument_begin|>$object<|tool_call_end|><|tool_calls_section_end|>",
+        "deepseek" => out = "<｜tool▁calls▁begin｜><｜tool▁call▁begin｜>$name<｜tool▁sep｜>$object<｜tool▁call▁end｜><｜tool▁calls▁end｜>",
+        "harmony" => out = "<|start|>assistant<|channel|>commentary to=functions.$name<|message|>$object<|call|>",
+        "gemini" => {
+            let v = std.json.Value.parse(object) ?? std.json.Value.Null
+            let words: Vec<str> = []
+            for key in inband_keys(v) { words.push("$key=${dig(v, [key.clone()]).encode()}") }
+            out = "```tool_code\nprint(default_api.$name(${std.text.join(words, ", ")}))\n```"
+        },
+        "gemma" => {
+            let v = std.json.Value.parse(object) ?? std.json.Value.Null
+            let words: Vec<str> = []
+            for key in inband_keys(v) {
+                let x = dig(v, [key.clone()])
+                words.push(match x.as_str() { .Some(t) => "$key:<|\"|>$t<|\"|>", .None => "$key:${x.encode()}" })
+            }
+            out = "<|tool_call>call:$name{${std.text.join(words, ",")}}<tool_call|>"
+        },
+        _ => {},
+    }
+    out
+}
+
+/// What a tool answered, as the dialect writes it.
+pub fn inband_result(dialect: str, name: str, text: str, n: u64) -> str {
+    match dialect {
+        "anthropic" => "<function_results>\n<result>\n<name>$name</name>\n<output>$text</output>\n</result>\n</function_results>",
+        "kimi" => "## Return of functions.$name:$n\n$text",
+        "deepseek" => "<｜tool▁output▁begin｜>$text<｜tool▁output▁end｜>",
+        "harmony" => "<|start|>functions.$name to=assistant<|channel|>commentary<|message|>$text<|end|>",
+        "gemini" => "```tool_outputs\n$text\n```",
+        "gemma" => "<|tool_response>response:$name{output:<|\"|>$text<|\"|>}<tool_response|>",
+        _ => "<tool_response>\n$text\n</tool_response>",
+    }
+}
+
+priv fn inband_guide(dialect: str, tools: std.json.Value) -> str {
+    let lines: Vec<str> = [t.encode() for t in parts_of(tools)]
+    let example = inband_call(dialect, "TOOL_NAME", "{\"ARGUMENT\":\"value\"}", 0)
+    "# Tools\n\nThese functions may be called:\n<tools>\n${std.text.join(lines, "\n")}\n</tools>\n\nThere is no other way to call them than to write, in your answer, exactly:\n$example\n\nUse only the names and arguments listed. A string is written as it is; other values as JSON. Several calls may follow one another. Write each call whole, then stop: the result comes back in the next message. Never write a result yourself."
+}
+
+/// The same talk with its calls and their answers as text.
+pub fn inband_history(dialect: str, messages: [str], tools: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let results: str = ""
+    let names: Vec<(str, str, u64)> = []
+    let n: u64 = 0
+    let guided = false
+    for line in messages {
+        let v = std.json.Value.parse(line) ?? std.json.Value.Null
+        let role = text_at(v, "role")
+        if role == "tool" {
+            let id = text_at(v, "tool_call_id")
+            let name: str = ""
+            let at: u64 = 0
+            for x in names { if x.0 == id { name = x.1.clone(); at = x.2 } }
+            if !results.is_empty() { results.push("\n") }
+            results.push(inband_result(dialect, name, text_at(v, "content"), at))
+            continue
+        }
+        if !results.is_empty() { out.push("{\"role\":\"user\",\"content\":${std.json.encode(results)}}"); results = "" }
+        if role == "system" && !guided && !tools.is_empty() {
+            guided = true
+            let text = "${text_at(v, "content")}\n\n${inband_guide(dialect, inband_tools(tools))}"
+            out.push("{\"role\":\"system\",\"content\":${std.json.encode(text)}}")
+            continue
+        }
+        let calls = parts_of(dig(v, ["tool_calls"]))
+        if calls.is_empty() { out.push(line.clone()); continue }
+        let text: str = text_at(v, "content")
+        for c in calls {
+            let name = text_at(dig(c, ["function"]), "name")
+            names.push((text_at(c, "id"), name.clone(), n))
+            if !text.is_empty() { text.push("\n") }
+            text.push(inband_call(dialect, name, text_at(dig(c, ["function"]), "arguments"), n))
+            n += 1
+        }
+        out.push("{\"role\":\"assistant\",\"content\":${std.json.encode(text)}}")
+    }
+    if !results.is_empty() { out.push("{\"role\":\"user\",\"content\":${std.json.encode(results)}}") }
+    out
+}
+
+/// What was found in an answer: the words left, and the calls.
+pub struct InbandFound { prose: str, calls: Vec<(str, str)> }
+
+/// The arguments from pairs of text, each typed by the tool's schema.
+priv fn inband_object(pairs: [(str, str)], schema: std.json.Value) -> str {
+    let out: Vec<str> = []
+    for x in pairs {
+        let kind = text_at(dig(schema, [x.0.clone()]), "type")
+        let typed: str = std.json.encode(x.1)
+        if kind != "string" {
+            let got = try std.json.Value.parse(x.1)
+            // Without a schema, only what can be nothing but JSON is taken as it.
+            match got {
+                .Ok(v) => { if !kind.is_empty() || x.1.starts_with("{") || x.1.starts_with("[") || x.1 == "true" || x.1 == "false" { typed = v.encode() } },
+                .Err(_) => {},
+            }
+        }
+        out.push("${std.json.encode(x.0)}:$typed")
+    }
+    "{${std.text.join(out, ",")}}"
+}
+
+priv fn inband_between(text: str, from: u64, open: str, close: str) -> Option<(u64, u64, u64)> {
+    let a = place(text, open, from) ?? return .None
+    let b = place(text, close, a + open.len()) ?? return .None
+    .Some((a, a + open.len(), b))
+}
+
+/// `name` and `key="…"` pairs inside one pair of tags.
+priv fn inband_parameters(body: str, open: str, middle: str, close: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let at: u64 = 0
+    while inband_between(body, at, open, middle) is .Some(k) {
+        let end = place(body, close, k.2 + middle.len()) ?? break
+        out.push((std.text.trim(body[k.1..k.2]), body[k.2 + middle.len()..end].clone()))
+        at = end + close.len()
+    }
+    out
+}
+
+priv fn inband_one_newline(value: str) -> str {
+    let from: u64 = if value.starts_with("\n") { 1 } else { 0 }
+    let to = if value.ends_with("\n") && value.len() > from { value.len() - 1 } else { value.len() }
+    value[from..to].clone()
+}
+
+priv fn inband_quoted_end(text: str, from: u64, quote: u8) -> u64 {
+    let k = from
+    while k < text.len() {
+        if text.byte(k) == 92 { k += 2; continue }
+        if text.byte(k) == quote { return k }
+        k += 1
+    }
+    text.len()
+}
+
+/// Parts of a list at commas outside quotes and brackets.
+priv fn inband_top(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let depth: i64 = 0
+    let from: u64 = 0
+    let k: u64 = 0
+    while k < text.len() {
+        if text[k..text.len()].starts_with("<|\"|>") { k = (place(text, "<|\"|>", k + 5) ?? text.len()) + 5; continue }
+        let b = text.byte(k)
+        if b == 34 || b == 39 { k = inband_quoted_end(text, k + 1, b) + 1; continue }
+        if b == 40 || b == 91 || b == 123 { depth += 1 }
+        if b == 41 || b == 93 || b == 125 { depth -= 1 }
+        if b == 44 && depth == 0 { out.push(std.text.trim(text[from..k])); from = k + 1 }
+        k += 1
+    }
+    let last = std.text.trim(text[std.num.min(from, text.len())..text.len()])
+    if !last.is_empty() { out.push(last) }
+    out
+}
+
+/// A value of Python's or Gemma's way of writing, as JSON.
+priv fn inband_literal(word: str) -> str {
+    if word.starts_with("<|\"|>") && word.ends_with("<|\"|>") && word.len() >= 10 { return std.json.encode(word[5..word.len() - 5].clone()) }
+    if word == "True" { return "true" }
+    if word == "False" { return "false" }
+    if word == "None" { return "null" }
+    let got = try std.json.Value.parse(word)
+    match got { .Ok(v) => { return v.encode() }, .Err(_) => {} }
+    if word.len() >= 2 && word.starts_with("'") && word.ends_with("'") {
+        let inner: str = std.text.replace(std.text.replace(word[1..word.len() - 1].clone(), "\\'", "'"), "\\n", "\n")
+        return std.json.encode(inner)
+    }
+    if word.len() >= 2 && (word.starts_with("[") && word.ends_with("]") || word.starts_with("{") && word.ends_with("}")) {
+        let list = word.starts_with("[")
+        let parts: Vec<str> = []
+        for part in inband_top(word[1..word.len() - 1].clone()) {
+            if list { parts.push(inband_literal(part)) } else {
+                let colon = place(part, ":", 0) ?? continue
+                let key: str = std.text.trim_matches(std.text.trim_matches(std.text.trim(part[0..colon]), "\""), "'").clone()
+                parts.push("${std.json.encode(key)}:${inband_literal(std.text.trim(part[colon + 1..part.len()]))}")
+            }
+        }
+        let joined = std.text.join(parts, ",")
+        return if list { "[$joined]" } else { "{$joined}" }
+    }
+    std.json.encode(word)
+}
+
+priv fn inband_keyword(part: str, mark: str) -> Option<(str, str)> {
+    let at = place(part, mark, 0) ?? return .None
+    let key: str = std.text.trim(part[0..at])
+    if key.is_empty() || key.contains(" ") || key.contains("\"") { return .None }
+    .Some((key, inband_literal(std.text.trim(part[at + mark.len()..part.len()]))))
+}
+
+priv fn inband_from_words(words: [str], mark: str) -> str {
+    let out: Vec<str> = []
+    for part in words { if inband_keyword(part, mark) is .Some(x) { out.push("${std.json.encode(x.0)}:${x.1}") } }
+    "{${std.text.join(out, ",")}}"
+}
+
+/// Every call written in `text`, in the dialect.
+pub fn inband_parse(dialect: str, text: str, tools: str) -> InbandFound {
+    let all: str = if dialect == "deepseek" { std.text.replace(std.text.replace(text, "｜DSML｜", ""), "|DSML|", "") } else { std.text.replace(text, "antml:", "") }
+    let known = inband_tools(tools)
+    let calls: Vec<(str, str)> = []
+    let first: u64 = all.len()
+    let at: u64 = 0
+    match dialect {
+        "hermes" | "qwen3" | "glm" => while inband_between(all, at, "<tool_call>", "</tool_call>") is .Some(k) {
+            if calls.is_empty() { first = k.0 }
+            at = k.2 + 12
+            let body: str = std.text.trim(all[k.1..k.2])
+            if body.starts_with("{") {
+                let v = std.json.Value.parse(body) ?? continue
+                let name = text_at(v, "name")
+                let given = dig(v, ["arguments"])
+                let args: str = given.as_str() ?? given.encode()
+                if !name.is_empty() { calls.push((name, if args.starts_with("{") { args } else { "{}" })) }
+            } else if body.starts_with("<function=") {
+                let end = place(body, ">", 0) ?? continue
+                let name: str = body[10..end].clone()
+                let pairs = inband_parameters(body, "<parameter=", ">", "</parameter>")
+                let trimmed: Vec<(str, str)> = [(p.0.clone(), inband_one_newline(p.1)) for p in pairs]
+                calls.push((name.clone(), inband_object(trimmed, inband_schema(known, name))))
+            } else {
+                let cut = place(body, "<arg_key>", 0) ?? body.len()
+                let name: str = std.text.trim(body[0..cut])
+                if name.is_empty() || name.contains("\n") { continue }
+                let pairs: Vec<(str, str)> = []
+                let p: u64 = 0
+                while inband_between(body, p, "<arg_key>", "</arg_key>") is .Some(key) {
+                    let value = inband_between(body, key.2, "<arg_value>", "</arg_value>") ?? break
+                    pairs.push((std.text.trim(body[key.1..key.2]), body[value.1..value.2].clone()))
+                    p = value.2
+                }
+                calls.push((name.clone(), inband_object(pairs, inband_schema(known, name))))
+            }
+        },
+        "xml" | "anthropic" | "minimax" => while inband_between(all, at, "<invoke name=\"", "</invoke>") is .Some(k) {
+            if calls.is_empty() {
+                first = k.0
+                for wrap in ["<function_calls>", "<tool_calls>", "<minimax:tool_call>"] { if place(all, wrap, 0) is .Some(w) && w < first { first = w } }
+            }
+            at = k.2 + 9
+            let body: str = all[k.1..k.2].clone()
+            let quote = place(body, "\"", 0) ?? continue
+            let name: str = body[0..quote].clone()
+            calls.push((name.clone(), inband_object(inband_parameters(body, "<parameter name=\"", "\">", "</parameter>"), inband_schema(known, name))))
+        },
+        "kimi" => while inband_between(all, at, "<|tool_call_begin|>", "<|tool_call_end|>") is .Some(k) {
+            if calls.is_empty() { first = place(all, "<|tool_calls_section_begin|>", 0) ?? k.0 }
+            at = k.2 + 17
+            let body: str = all[k.1..k.2].clone()
+            let mark = place(body, "<|tool_call_argument_begin|>", 0) ?? continue
+            let id: str = std.text.trim(body[0..mark])
+            let from = if id.starts_with("functions.") { 10 } else { 0 }
+            let name: str = id[from..place(id, ":", from) ?? id.len()].clone()
+            calls.push((name, std.text.trim(body[mark + "<|tool_call_argument_begin|>".len()..body.len()])))
+        },
+        "deepseek" => {
+            let begin = "<｜tool▁call▁begin｜>"
+            let end = "<｜tool▁call▁end｜>"
+            let sep = "<｜tool▁sep｜>"
+            while inband_between(all, at, begin, end) is .Some(k) {
+                if calls.is_empty() { first = place(all, "<｜tool▁calls▁begin｜>", 0) ?? k.0 }
+                at = k.2 + end.len()
+                let body: str = all[k.1..k.2].clone()
+                let mark = place(body, sep, 0) ?? continue
+                let name: str = std.text.trim(body[0..mark])
+                let rest: str = std.text.trim(body[mark + sep.len()..body.len()])
+                // R1 writes `function`, then the name and the JSON in a fence.
+                if name == "function" {
+                    let line = place(rest, "\n", 0) ?? continue
+                    let open = place(rest, "{", line) ?? continue
+                    let close = place(rest, "\n```", open) ?? rest.len()
+                    calls.push((std.text.trim(rest[0..line]), std.text.trim(rest[open..close])))
+                } else { calls.push((name, rest)) }
+            }
+            // The newer envelope of XML tags.
+            if calls.is_empty() && all.contains("<invoke name=\"") {
+                let inner = inband_parse("xml", all, tools)
+                return inner
+            }
+        },
+        "harmony" => while place(all, "to=functions.", at) is .Some(k) {
+            let from = k + 13
+            let end = from
+            while end < all.len() && all.byte(end) != 32 && all.byte(end) != 60 { end += 1 }
+            let name: str = all[from..end].clone()
+            let message = place(all, "<|message|>", end) ?? break
+            let start = message + 11
+            let stop = all.len()
+            for mark in ["<|call|>", "<|end|>", "<|return|>", "<|start|>", "<|channel|>"] { if place(all, mark, start) is .Some(x) && x < stop { stop = x } }
+            if calls.is_empty() {
+                first = place(all, "<|start|>", 0) ?? place(all, "<|channel|>", 0) ?? k
+                if first > k { first = k }
+            }
+            calls.push((name, std.text.trim(all[start..stop])))
+            at = stop
+        },
+        "gemini" => while inband_between(all, at, "```tool_code", "```") is .Some(k) {
+            if calls.is_empty() { first = k.0 }
+            at = k.2 + 3
+            for line in std.text.lines(all[k.1..k.2].clone()) {
+                let t: str = std.text.trim(line)
+                if t.starts_with("print(") && t.ends_with(")") { t = t[6..t.len() - 1].clone() }
+                let open = place(t, "(", 0) ?? continue
+                if !t.ends_with(")") { continue }
+                let head: str = t[0..open].clone()
+                if place(head, "=", 0) is .Some(e) { head = std.text.trim(head[e + 1..head.len()]) }
+                while place(head, ".", 0) is .Some(d) { head = head[d + 1..head.len()].clone() }
+                if head.is_empty() || head == "print" { continue }
+                calls.push((head, inband_from_words(inband_top(t[open + 1..t.len() - 1].clone()), "=")))
+            }
+        },
+        "gemma" => while inband_between(all, at, "<|tool_call>", "<tool_call|>") is .Some(k) {
+            if calls.is_empty() { first = k.0 }
+            at = k.2 + 12
+            let body: str = std.text.trim(all[k.1..k.2])
+            let open = place(body, "{", 0) ?? continue
+            if !body.starts_with("call:") || !body.ends_with("}") { continue }
+            calls.push((body[5..open].clone(), inband_from_words(inband_top(body[open + 1..body.len() - 1].clone()), ":")))
+        },
+        _ => {},
+    }
+    InbandFound { prose: std.text.trim(all[0..first]), calls }
+}
+
+/// Edits a model wrote as plain text in its answer: a hashline section or a
+/// `*** Begin Patch` block.
+pub fn inband_edits(text: str, patch: bool) -> InbandFound {
+    let calls: Vec<(str, str)> = []
+    let first: u64 = text.len()
+    if inband_between(text, 0, "*** Begin Patch", "*** End Patch") is .Some(k) {
+        first = k.0
+        let whole: str = text[k.0..k.2 + 13].clone()
+        calls.push((if patch { "apply_patch" } else { "edit" }, "{\"input\":${std.json.encode(whole)}}"))
+    } else {
+        let block: Vec<str> = []
+        let changes = false
+        let at: u64 = 0
+        for line in std.text.lines(text) {
+            let head = line.starts_with("[") && line.ends_with("]") && line.len() > 7 && line.byte(line.len() - 6) == 35
+            let op = line.starts_with("PUT ") || line.starts_with("CUT ") || line.starts_with("MV ") || line == "REM"
+            if head || !block.is_empty() && (op || line.starts_with("+")) {
+                if block.is_empty() { first = at }
+                if op { changes = true }
+                block.push(line.clone())
+            } else if !block.is_empty() { break }
+            at += line.len() + 1
+        }
+        if changes { calls.push(("edit", "{\"input\":${std.json.encode(std.text.join(block, "\n"))}}")) } else { first = text.len() }
+    }
+    InbandFound { prose: std.text.trim(text[0..std.num.min(first, text.len())]), calls }
+}
+
+/// Turns what a finished answer wrote into its calls.
+pub fn inband_take(how: Inbanded, c: Choice, tools: str, mut a: Answer) {
+    let dialect = inband_dialect(how.format, c.model, c.bare)
+    if !a.calls.is_empty() || a.said.is_empty() { return }
+    let said: str = a.said.clone()
+    if inband_made_up(dialect, said) is .Some(k) { said = said[0..k].clone() }
+    let family = inband_family(c.model)
+    // Only these write their calls as text when the server should have read them.
+    let slips = how.recover && one_of(["deepseek", "kimi", "qwen3"], family)
+    let found: InbandFound = InbandFound { prose: said.clone(), calls: [] }
+    if !dialect.is_empty() { found = inband_parse(dialect, said, tools) } else if slips && said.contains(inband_marks(family).0) { found = inband_parse(family, said, tools) }
+    if found.calls.is_empty() && how.edits && how.recover && (slips || !dialect.is_empty()) && tools.contains("\"edit\"") {
+        found = inband_edits(said, tools.contains("\"apply_patch\""))
+    }
+    if found.calls.is_empty() {
+        if !dialect.is_empty() { a.said = said }
+        return
+    }
+    a.said = found.prose.clone()
+    a.native = ""
+    let stamp = a.usage.completion_tokens
+    let n: u64 = 0
+    for x in found.calls {
+        a.calls.push(ToolCall { id: "text-$stamp-${a.said.len()}-$n", function: Called { name: x.0.clone(), arguments: x.1.clone() } })
+        n += 1
+    }
+}

@@ -420,6 +420,7 @@ pub fn Mind.post(m: Mind, messages: [str], tools: str, seconds: u64) -> Answer n
         }
         if tries > 0 { ext_tell(m.desk, "auto_retry_end", "{\"success\":${got is .Ok(_)},\"attempt\":$tries}")? }
         let a = whole_answer(c.place.tongue, c.model, got?)?
+        inband_take(m.how.inband, c, tools, mut a)
         ext_told_whole(m.desk, a.said)?
         if ext_hears(m.desk, "message_end") { ext_tell(m.desk, "message_end", "{\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(a.said)}}]}}")? }
         note_usage(c, a.usage, std.sys.Clock.wall().ns - from, 0)

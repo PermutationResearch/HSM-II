@@ -238,7 +238,7 @@ pub fn words_keep(name: str, root: str, owner: i32) -> u8 needs { Machine } fail
 /// Starts it, at the first key of a line.
 pub fn words_begin(me: str, name: str, root: str) needs { Machine } { memory_begin(me, ["words", name.clone(), "${Posix.pid()}"]) }
 
-priv const NEXT_ASK: str = "You are shown the end of a talk between a person and a coding agent. Write what the person may well ask next, as they would type it: short, concrete, in their language. Give up to three, the likeliest first, one on each line, and nothing else. If nothing suggests itself, answer NONE."
+priv fn next_ask_rules(how_many: str) -> str { "You are shown the end of a talk between a person and a coding agent. Write what the person may well ask next, as they would type it: short, concrete, in their language. Give $how_many, one on each line, and nothing else. If nothing suggests itself, answer NONE." }
 
 /// What the person may ask next, by a small model, for the empty line.
 pub fn next_asks(name: str, root: str, w: Worker) needs { Machine } fails { Failed } {
@@ -246,9 +246,15 @@ pub fn next_asks(name: str, root: str, w: Worker) needs { Machine } fails { Fail
     if all.is_empty() { return }
     let from = if all.len() > 3 { all.len() - 3 } else { 0 }
     let text = std.text.join(["[person]\n${clip(x.asked, 2_000)}\n\n[agent]\n${clip(x.said, 4_000)}" for x in all[from..all.len()]], "\n\n")
-    let said = w.asked(root, NEXT_ASK, "The talk:\n\n${hidden(text)}")?
+    let s = settings(root, "")?
+    let predictions = s.yes("composer", "predictions")
+    let most: u64 = if !predictions { 3 } else if s.yes("composer", "predictionAlternatives") { 4 } else { 1 }
+    let patience = s.number(-1.0, "composer", "predictionTimeoutMs", 15000.0).to_i64() * 1_000_000
+    let began = std.sys.Clock.wall().ns
+    let said = w.asked(root, next_ask_rules(if most == 1 { "the single likeliest one" } else { "up to $most, the likeliest first" }), "The talk:\n\n${hidden(text)}")?
+    if predictions && std.sys.Clock.wall().ns - began > patience { return }
     let out: Vec<str> = []
-    for l in std.text.lines(said) { let x = plain(std.text.trim(std.text.trim_matches(std.text.trim(l), "-"))); if !x.is_empty() && x != "NONE" && out.len() < 3 { out.push(one_line(x, 200)) } }
+    for l in std.text.lines(said) { let x = plain(std.text.trim(std.text.trim_matches(std.text.trim(l), "-"))); if !x.is_empty() && x != "NONE" && out.len() < most { out.push(one_line(x, 200)) } }
     // Too late if they asked something else meanwhile.
     if !out.is_empty() && exchanges(name).len() == all.len() { let _ = try std.sys.Fs.write_atomic(std.path.join(desk_of(name), "next"), std.json.encode(out)) }
 }

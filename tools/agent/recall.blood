@@ -10,6 +10,8 @@ namespace agent
 
 pub fn memory_kind(root: str) -> str needs { std.sys.Fs, std.sys.Env } {
     let word = (settings(root, "") ?? return "plain").word("", "memory", "kind", "plain")
+    // omp's name for the decision files.
+    if word == "sharpshooter" { return "decisions" }
     if one_of(["plain", "digest", "bank", "hindsight", "decisions", "off"], word) { word } else { "plain" }
 }
 
@@ -283,7 +285,14 @@ pub fn memory_work(what: str, name: str, more: str, me: str) -> u8 needs { Machi
     if what == "dictation" { return dictation_keep(name, k.root, (std.num.parse_i64(more) ?? 0).to_i32())? }
     if what == "live" { return live_keep(name, k.root, (std.num.parse_i64(more) ?? 0).to_i32())? }
     if what == "aloud" { return aloud_keep(name, k.root, (std.num.parse_i64(more) ?? 0).to_i32())? }
-    if what == "predict" { if (try next_asks(name, k.root, worker_for(k, me))) is .Err(e) { memory_trouble(k.root, "predict: ${e.why}") }; return 0 }
+    if what == "predict" {
+        // `composer.predictions` asks the model the chat is with, not the small one.
+        let read = try settings(k.root, "")
+        let active = match read { .Ok(s) => s.yes("composer", "predictions"), .Err(_) => false }
+        let who = if active { Worker { engine: k.engine, model: k.model.clone(), url: k.url.clone(), me: me.clone() } } else { worker_for(k, me) }
+        if (try next_asks(name, k.root, who)) is .Err(e) { memory_trouble(k.root, "predict: ${e.why}") }
+        return 0
+    }
     if what == "read" { digest_read(k.root, more, worker_for(k, me))?; return 0 }
     // The question is noted first, so that nothing is lost while others work.
     if what == "decided" { decisions_note(name, std.num.parse_u64(more) ?? 0, k.root, worker_for(k, me)) }
@@ -400,12 +409,22 @@ pub fn private_folder(path: str) needs { std.sys.Fs } fails { std.sys.IoError } 
 /// Asks a server for JSON. What must not be seen by others, the key and the
 /// text, goes in through curl's own settings.
 pub fn far_json(url: str, method: str, body: str, signs: str, seconds: u64) -> std.json.Value needs { Machine } fails { Failed } {
+    let text = far_text(url, method, body, signs, seconds)?
+    if std.text.trim(text).is_empty() { return .Null }
+    std.json.Value.parse(text) ?? fail Failed { why: "${host_of(url)} answered something else than JSON: ${one_line(text, 200)}" }
+}
+
+/// The words curl is given on its input: the signs, and what is sent.
+pub fn curl_words(body: str, signs: str) -> str {
+    let data = if body.is_empty() { "" } else { "header = \"Content-Type: application/json\"\ndata-binary = \"${std.text.replace(std.text.replace(body, "\\", "\\\\"), "\"", "\\\"")}\"\n" }
+    "$signs$data"
+}
+
+pub fn far_text(url: str, method: str, body: str, signs: str, seconds: u64) -> str needs { Machine } fails { Failed } {
     let cmd = std.sys.command("/usr/bin/curl")
     for a in ["-sS", "--fail-with-body", "--proto", "=http,https", "-X", method.clone(), "--max-time", "$seconds", "-K", "-", "--", url.clone()] { std.sys.arg(mut cmd, a) }
-    let data = if body.is_empty() { "" } else { "header = \"Content-Type: application/json\"\ndata-binary = \"${std.text.replace(std.text.replace(body, "\\", "\\\\"), "\"", "\\\"")}\"\n" }
-    let ran = try { talk(cmd, "$signs$data")? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot run curl: ${kind.message()}" } }
+    let ran = try { talk(cmd, curl_words(body, signs))? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot run curl: ${kind.message()}" } }
     let host = host_of(url)
     if ran.code != 0 { fail Failed { why: "$host: ${clip(std.text.trim("${ran.note} ${one_line(ran.text, 400)}"), 500)}" } }
-    if std.text.trim(ran.text).is_empty() { return .Null }
-    std.json.Value.parse(ran.text) ?? fail Failed { why: "$host answered something else than JSON: ${one_line(ran.text, 200)}" }
+    ran.text.clone()
 }

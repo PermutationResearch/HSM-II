@@ -95,7 +95,7 @@ priv fn start_kept_line(mark: str) -> Option<Ws> needs { Machine } {
 
 /// One answer over the socket. None where the server takes none, which HTTP
 /// then answers.
-pub fn Mind.start_socket_once(m: Mind, c: Choice, body: str, key: str, mut v: View) -> Option<Answer> needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+pub fn Mind.start_socket_once(m: Mind, c: Choice, body: str, key: str, look: Option<Shop>, mut v: View) -> Option<Answer> needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
     let url = c.road(true)
     let road = url[(place(url, "/", (place(url, "://", 0) ?? 0) + 3) ?? url.len())..url.len()].clone()
     let heads: str = ""
@@ -114,7 +114,7 @@ pub fn Mind.start_socket_once(m: Mind, c: Choice, body: str, key: str, mut v: Vi
             w
         },
     }
-    let went = try m.start_converse(c, body, mut ws, again, mut v)
+    let went = try m.start_converse(c, body, mut ws, again, look, mut v)
     match went {
         // It stays for the next request.
         .Ok(x) => if x.1 {
@@ -131,7 +131,7 @@ pub fn Mind.start_socket_once(m: Mind, c: Choice, body: str, key: str, mut v: Vi
 }
 
 /// Asks over an open socket. Also says whether the socket is fit for more.
-priv fn Mind.start_converse(m: Mind, c: Choice, body: str, mut ws: Ws, again: bool, mut v: View) -> (Answer, bool) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+priv fn Mind.start_converse(m: Mind, c: Choice, body: str, mut ws: Ws, again: bool, look: Option<Shop>, mut v: View) -> (Answer, bool) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
     let asked = std.json.Value.parse(changed(std.json.Value.parse(body) ?? std.json.Value.Null, "stream", .None)) ?? std.json.Value.Null
     let whole = changed(asked, "type", .Some("\"response.create\""))
     let rows: Vec<str> = [x.encode() for x in parts_of(dig(asked, ["input"]))]
@@ -152,6 +152,7 @@ priv fn Mind.start_converse(m: Mind, c: Choice, body: str, mut ws: Ws, again: bo
     let steers = match found { .Ok(set) => set.yes("providers", "openaiLiveSteering"), .Err(_) => false }
     let a = Answer {}
     let e = Ear { tongue: c.place.tongue }
+    let dialect = inband_dialect(m.how.inband.format, c.model, c.bare)
     let heard = ext_hears(m.desk, "message_update") || ext_hears(m.desk, "message_start")
     let wait = (if m.how.retry.idle_seconds > 0 { m.how.retry.idle_seconds.to_i64() } else { 300 }) * 1_000_000_000
     let by = std.sys.Clock.wall().ns + wait
@@ -210,7 +211,7 @@ priv fn Mind.start_converse(m: Mind, c: Choice, body: str, mut ws: Ws, again: bo
             if e.trouble.is_empty() { e.trouble = text_at(dig(event, ["error"]), "message") }
             break
         }
-        m.start_take(mut a, mut e, piece, heard, mut v)?
+        m.start_take(mut a, mut e, piece, heard, dialect, look.clone(), mut v)?
     }
     for line in sent { a.start_unheard.push(start_typed(line)) }
     a.usage.completion_tokens += before

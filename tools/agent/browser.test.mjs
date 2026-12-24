@@ -207,6 +207,7 @@ test("the person's own browser is driven only when their settings and they say s
   const [untouched] = await once(socket, "message");
   assert.equal(JSON.parse(untouched.data).result.result.value, "undefined");
   socket.close();
+  assert.match(await there({ action: "targets" }), /^[0-9A-F]+ {2}http.* — Shop$/m);
   await on.call("browser", { action: "close" });
   // A tab we only took over stays.
   const tabs = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();

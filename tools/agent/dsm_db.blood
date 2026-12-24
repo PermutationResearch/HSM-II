@@ -162,7 +162,7 @@ pub fn Shop.database(s: Shop, a: Look) -> str needs { Machine } fails { Failed }
     }
     if a.action == "open" {
         if a.path.is_empty() || s.run(["/bin/test", "-f", a.path.clone()], 10)?.code != 0 { fail Failed { why: "there is no file ${a.path}" } }
-        if !s.is_program(a.path)? { fail Failed { why: "${a.path} is not a program or library" } }
+        if database_owner(a.path).is_empty() && !s.is_program(a.path)? { fail Failed { why: "${a.path} is not a program, a library or a database of one" } }
         let id = s.database_id(a.path, a.arch)?
         let folder = store(id)?
         let n = read_notes(std.path.join(folder, "draft.json")) ?? read_notes(std.path.join(folder, "db.json")) ?? DsmNotes { id: id.clone() }
@@ -175,6 +175,7 @@ pub fn Shop.database(s: Shop, a: Look) -> str needs { Machine } fails { Failed }
     }
     let id = if !a.id.is_empty() { a.id.clone() } else { s.database_id(a.path, a.arch)? }
     let folder = store(id)?
+    autosave(folder)?
     let n = opened(id)?
     match a.action {
         "get" => std.json.encode(n),
@@ -195,6 +196,16 @@ pub fn Shop.database(s: Shop, a: Look) -> str needs { Machine } fails { Failed }
             "${a.action} noted in $id"
         },
     }
+}
+
+/// Edits left alone for ten seconds are saved. There is nothing that waits for
+/// that: it is done when the database is next used.
+priv fn autosave(folder: str) needs { Machine } fails { Failed } {
+    let edited = try std.sys.Fs.stat(std.path.join(folder, "draft.json"))
+    let .Ok(draft) = edited else { return }
+    if std.sys.Clock.wall().ns - draft.modified.ns < 10_000_000_000 { return }
+    if (try std.sys.Fs.stat(std.path.join(folder, "db.json"))) is .Ok(saved) && saved.modified.ns >= draft.modified.ns { return }
+    if read_notes(std.path.join(folder, "draft.json")) is .Some(n) { write_notes(folder, "db.json", n)? }
 }
 
 /// The helpers a script finds: the views of `dsm`, over binutils.
@@ -221,6 +232,10 @@ def functions(pattern=""):
         if len(p) == 3 and p[1] in "TtW": out.append((int(p[0], 16), _new(p[2])))
     out += [(int(a, 16), _new("sub_" + a[2:])) for a in NOTES["made"]]
     return [f for f in sorted(out) if re.search(pattern, f[1], re.I)]
+def help_ida(): print("Views: functions(pattern), resolve(t), func(t), asm(t), pseudocode(t), xrefs_to(t), strings(pattern), imports(pattern). The product's own objects are loaded under their own names; use help(name).")
+help_binja = help_ghidra = help_ida
+def wait_analysis():
+    if BACKEND == "binja": bv.update_analysis_and_wait()
 def resolve(t):
     if isinstance(t, int): return t
     if t.startswith("0x"): return int(t, 16)
@@ -541,6 +556,9 @@ priv fn Shop.start_worker(s: Shop, id: str, program: str) -> str needs { Machine
     let own = if ghidra.is_empty() { "" } else { s.from_root(set.word("", "ghidra", "python", "")) }
     // Binary Ninja's own Python may keep its module where `-I` hides it.
     let ida = if backend == "ida" { s.from_root(set.word("", "ida", "python", "")) } else { "" }
+    let managed = std.path.join(desk_of("ghidra"), "venv/bin/python")
+    if own.is_empty() && !ghidra.is_empty() && (std.sys.Fs.exists(managed) ?? false) { own = managed }
+    let jdk = if ghidra.is_empty() { "" } else { s.managed_jdk()? }
     let python: Vec<str> = if backend == "binja" { s.binja_python()? } else if !ida.is_empty() { [ida.clone(), "-I"] } else { [if own.is_empty() { "python3" } else { own.clone() }, "-I"] }
     let kind = "$backend $ghidra ${std.text.join(python, " ")}"
     if beating(folder) && !(std.sys.Fs.exists(std.path.join(folder, "stop")) ?? false) && (file_text(std.path.join(folder, "backend")) ?? "") == kind { return folder }
@@ -553,6 +571,7 @@ priv fn Shop.start_worker(s: Shop, id: str, program: str) -> str needs { Machine
         let inside = std.sys.Fs.resolve(folder)?
         let box = Shop { root: s.root.clone(), scratch: inside.clone(), network: .None, log: std.path.join(inside, "log.jsonl"), looking: true }
         let words: Vec<str> = ["/usr/bin/env"]
+        if !jdk.is_empty() { words.push("JAVA_HOME=$jdk") }
         for w in python { words.push(w.clone()) }
         for w in [std.path.join(inside, "helpers.py"), program.clone(), inside.clone(), "$idle", backend.clone(), if ghidra.is_empty() { "" } else { ghidra.clone() }] { words.push(w.clone()) }
         let cmd = box.confined(words, false)

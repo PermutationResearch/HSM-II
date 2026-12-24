@@ -73,7 +73,7 @@ priv fn Shop.tool_forge_run(s: Shop, program: str, words: [str]) -> Ran needs { 
     let path = match program { "gh" => std.sys.Env.var("GH_BIN") ?? "gh", "glab" => std.sys.Env.var("GLAB_BIN") ?? "glab", _ => program.clone() }
     let cmd = std.sys.command(path)
     for w in words { std.sys.arg(mut cmd, w) }
-    std.sys.in_dir(mut cmd, s.root)
+    std.sys.in_dir(mut cmd, git_home(s.root))
     std.sys.timeout(mut cmd, 120_000_000_000)
     try { talk(cmd, "")? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot run $program: ${kind.message()}" } }
 }

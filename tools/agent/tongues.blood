@@ -278,7 +278,7 @@ priv fn chat_body(c: Choice, messages: [str], tools: str, live: bool) -> str {
 
 /// Puts the fields of `more` in place of, or beside, those of a request.
 /// Within an object, too, so that one field can be added.
-priv fn with_more(body: str, more: std.json.Value) -> str {
+pub fn with_more(body: str, more: std.json.Value) -> str {
     let out = body.clone()
     for k in names_in(more) {
         let v = std.json.Value.parse(out) ?? return body.clone()
@@ -291,6 +291,16 @@ priv fn with_more(body: str, more: std.json.Value) -> str {
 
 /// The request for these messages. `tools` as in `Shop.functions`.
 pub fn Mind.body_for(m: Mind, c: Choice, messages: [str], tools: str, live: bool) -> str {
+    // In a dialect the tools and their calls are text, and the request has none.
+    let dialect = inband_dialect(m.how.inband.format, c.model, c.bare)
+    if !dialect.is_empty() {
+        let written = inband_history(dialect, messages, tools)
+        return m.body_as(c, written, "", live)
+    }
+    m.body_as(c, messages, tools, live)
+}
+
+priv fn Mind.body_as(m: Mind, c: Choice, messages: [str], tools: str, live: bool) -> str {
     let body = match c.place.tongue {
         .Chat => chat_body(c, messages, tools, live),
         .Claude => claude_body(c, messages, tools, live),
@@ -347,7 +357,7 @@ priv fn Growing.json(g: Growing) -> std.json.Value {
 
 priv fn number_at(v: std.json.Value, key: str) -> u64 { dig(v, [key.clone()]).as_u64() ?? 0 }
 
-priv fn Answer.count_claude(mut a: Answer, u: std.json.Value) {
+pub fn Answer.count_claude(mut a: Answer, u: std.json.Value) {
     let cached = number_at(u, "cache_read_input_tokens")
     let whole = number_at(u, "input_tokens") + cached + number_at(u, "cache_creation_input_tokens")
     // The last event may tell only what went out.
@@ -391,7 +401,7 @@ priv fn declined(details: std.json.Value) -> str {
     "the model declined this${if kind.is_empty() { "" } else { " ($kind)" }}${if why.is_empty() { "" } else { ": $why" }}"
 }
 
-priv fn Answer.count_replies(mut a: Answer, u: std.json.Value) {
+pub fn Answer.count_replies(mut a: Answer, u: std.json.Value) {
     a.usage = Usage { prompt_tokens: number_at(u, "input_tokens"), completion_tokens: number_at(u, "output_tokens"), prompt_cache_hit_tokens: number_at(dig(u, ["input_tokens_details"]), "cached_tokens") }
 }
 

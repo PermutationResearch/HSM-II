@@ -46,6 +46,7 @@ pub fn Compacting.prune_saves(c: Compacting, mut messages: Vec<str>) -> bool {
 /// Goes through `compaction.method_order` until the talk fits. Methods we do
 /// not have are passed over.
 pub fn Mind.make_room(m: Mind, s: Shop, mut messages: Vec<str>, mut v: View) -> bool needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    let endpoint_failed = false
     for method in m.how.room.methods {
         if method == "shake" {
             let used = m.used()
@@ -55,12 +56,23 @@ pub fn Mind.make_room(m: Mind, s: Shop, mut messages: Vec<str>, mut v: View) -> 
             m.save_talk(messages)?
             m.note_used(used - std.num.min(freed, used))
             if m.used() <= m.room { return true }
-        } else if method == "soft" || method == "handoff" || method == "remote" && !m.how.room.endpoint.is_empty() {
-            if m.sum_up_alone(mut messages, mut v)? { return true }
-        } else if method == "remote" {
+        } else if method == "soft" || method == "handoff" || method == "remote" {
+            // One that fails leaves the talk as it was, and the next one tries.
             let own = m.clone()
-            own.how.room.native = true
-            if own.sum_up_alone(mut messages, mut v)? { return true }
+            own.how.room.by = method.clone()
+            own.how.room.native = method == "remote" && m.how.room.endpoint.is_empty()
+            if method != "remote" && endpoint_failed { own.how.room.endpoint = "" }
+            if method == "handoff" { own.how.retry.total_seconds = m.how.room.handoff_seconds }
+            if own.how.room.native && m.take_ahead(mut messages, mut v)? { return true }
+            let got = try own.sum_up_alone(mut messages, mut v)
+            match got {
+                .Ok(done) => if done { return true },
+                .Err(e) => {
+                    if Halt.asked() { fail e }
+                    if !own.how.room.endpoint.is_empty() { endpoint_failed = true }
+                    v.say("${DIM}$method could not sum up: ${plain(one_line(e.why, 300))}$OFF\n")?
+                },
+            }
         }
     }
     false

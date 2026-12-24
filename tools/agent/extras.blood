@@ -10,7 +10,8 @@ pub fn Shop.more_offers(s: Shop) -> str needs { std.sys.Fs, std.sys.Env } {
     let out = "$MORE_TOOLS$LANG_TOOL$DEBUG_TOOL$TOOL_AST_GREP$TOOL_AST_EDIT${s.memory_offers()}$SPEAK_TOOL${own_offers(s.root)}${ssh_offer()}${s.hands_offers()}${s.lent_offers()}"
     if by_lines(s.root) { out.push(LINES_TOOL) }
     out.push(s.tool_learn_offer())
-    if (settings(s.root, "") ?? return out).yes("chat", "manage_skills") { out.push(SKILL_TOOL) }
+    // `learn` of `autolearn` keeps skills too.
+    if (settings(s.root, "") ?? return out).yes("chat", "manage_skills") || !s.tool_learn_offer().is_empty() { out.push(SKILL_TOOL) }
     if s.answering { out.push(ASK_TOOL) }
     if s.web { out.push("${s.tool_web_offer()}$TOOL_GITHUB$TOOL_GITLAB$PICTURE_TOOL") }
     out.push(start_issue_offer(s.root))

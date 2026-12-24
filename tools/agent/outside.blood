@@ -29,6 +29,7 @@ pub fn Outside.none() -> Outside { Outside { late: [], spaces: [], window: 0, ne
 /// none: nobody knows what theirs change.
 pub fn Shop.outside(s: Shop) -> Outside needs { Machine } fails { Failed } {
     let out = Outside.none()
+    s.warm_languages(mut out)
     if s.looking || s.servers.is_empty() { return out }
     let went = try out.start_all(s)
     if went is .Err(e) { let why = e.why.clone(); out.close(); fail Failed { why } }

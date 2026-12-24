@@ -23,6 +23,8 @@ pub struct Retrying {
     /// Seconds; 0 waits as long as curl does.
     pub first_seconds: u64 = 0
     pub idle_seconds: u64 = 0
+    /// An answer may take this long in all; 0 is half an hour.
+    pub total_seconds: u64 = 0
 }
 
 /// When a model is taken to be going round in circles (think_loops.blood).
@@ -58,6 +60,16 @@ pub struct Compacting {
     pub promote: bool = false
     /// This pass may let the server sum up.
     pub native: bool = false
+    /// The method at work, as `/context` names it.
+    pub by: str = ""
+    /// `handoff` may take this long; 0 sets no time.
+    pub handoff_seconds: u64 = 0
+    /// OpenAI is first asked in the stream, keeping this much of what was asked.
+    pub streamed: bool = true
+    pub retained: u64 = 64_000
+    /// The maker's summary is asked for before it is needed.
+    pub ahead: bool = false
+    pub auto_continue: bool = false
     pub save_handoff: bool = false
     /// A server that writes the summary instead of the model.
     pub endpoint: str = ""
@@ -107,6 +119,10 @@ pub struct Ways {
     pub ceiling: str = ""
     /// How long Claude keeps a prompt: "", long (an hour) or none.
     pub cache_ttl: str = ""
+    pub upkeep: Upkeep = Upkeep {}
+    /// Seconds before a helper is first asked how far it is; 0 never.
+    pub probe: u64 = 0
+    pub inband: Inbanded = Inbanded {}
 }
 
 priv fn flag(s: Settings, part: str, key: str, usual: bool) -> bool {
@@ -152,6 +168,8 @@ priv fn compacting(s: Settings) -> Compacting {
         methods: match s.value("compaction", "method_order") { .Some(_) => s.list("compaction", "method_order"), .None => ["remote", "snapcompact", "handoff", "spotlight", "shake", "smolscan", "soft"] },
         idle: flag(s, "compaction", "idle_enabled", c.idle), idle_tokens: count_of(s, "compaction", "idle_threshold_tokens", c.idle_tokens),
         idle_seconds: std.num.max(count_of(s, "compaction", "idle_timeout_seconds", c.idle_seconds), 1), promote: flag(s, "compaction", "context_promotion", c.promote), save_handoff: flag(s, "compaction", "handoff_save_to_disk", c.save_handoff), endpoint: s.word("", "compaction", "remote_endpoint", ""),
+        handoff_seconds: count_of(s, "compaction", "handoff_timeout_seconds", c.handoff_seconds), streamed: flag(s, "compaction", "remote_streaming_v2_enabled", c.streamed), retained: count_of(s, "compaction", "v2_retained_message_budget", c.retained),
+        ahead: flag(s, "compaction", "async_enabled", c.ahead), auto_continue: flag(s, "compaction", "auto_continue", c.auto_continue),
     }
 }
 
@@ -176,7 +194,7 @@ priv fn advising(s: Settings) -> Advising {
 }
 
 pub fn ways_of(s: Settings) -> Ways needs { std.sys.Env } {
-    Ways { retry: retrying(s), circles: circling(s), room: compacting(s), ask: asking(s), advise: advising(s), one_steer: s.word("", "chat", "steering_mode", "one-at-a-time") != "all", heed: heeding(s) }
+    Ways { retry: retrying(s), circles: circling(s), room: compacting(s), ask: asking(s), advise: advising(s), one_steer: s.word("", "chat", "steering_mode", "one-at-a-time") != "all", upkeep: upkeep_of(s), heed: heeding(s), inband: inbanded(s) }
 }
 
 /// The same from the files, for work that has no settings at hand.
