@@ -18,15 +18,30 @@ priv fn packs_folder(root: str) -> str needs { std.sys.Env, std.sys.Fs } {
     std.path.join(settings_folder(), "packs-for/${std.text.replace(std.text.trim_matches(knows_of(std.sys.Fs.resolve(root) ?? root).top(), "/"), "/", "-")}")
 }
 
+/// The names a project's `plugin-overrides.json` turns off: ours, else omp's.
+/// A file that cannot be read turns off nothing.
+priv fn overridden_off(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    if root.is_empty() { return out }
+    for folder in [".agent", ".omp"] {
+        let text = file_text(std.path.join(root, "$folder/plugin-overrides.json")) ?? continue
+        let given = std.json.Value.parse(text) ?? continue
+        for one in parts_of(given.get("disabled") ?? std.json.Value.Null) { out.push(one.as_str() ?? "") }
+        break
+    }
+    out
+}
+
 /// The folders of the packs in use: those of the project hide others of that name.
 pub fn packs(root: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
     let out: Vec<str> = []
     let seen: Vec<str> = []
+    let off = overridden_off(root)
     for folder in [packs_folder(root), packs_folder("")] {
         let here: Vec<str> = []
         for e in std.sys.Fs.list(folder) ?? [] { if !e.hidden && !e.name.ends_with(".off") && !seen.contains(e.name) && (e.kind is .Dir || pack_state_in(folder, e.name).kind == "link") { here.push(e.name.clone()) } }
         here.sort()
-        for n in here { out.push(std.path.join(folder, n)); seen.push(n.clone()) }
+        for n in here { seen.push(n.clone()); if !off.contains(n) { out.push(std.path.join(folder, n)) } }
         if root.is_empty() { break }
     }
     // Folders named for this run with `--plugin-dir`.

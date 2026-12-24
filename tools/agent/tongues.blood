@@ -45,6 +45,7 @@ priv fn pictures_of(content: std.json.Value) -> Vec<(str, str)> {
     let out: Vec<(str, str)> = []
     for p in parts_of(content) {
         let url = text_at(dig(p, ["image_url"]), "url")
+        if url.starts_with("http://") || url.starts_with("https://") { out.push(("url", url.clone())); continue }
         let semi = std.text.find(url, ";base64,") ?? continue
         if url.starts_with("data:") { out.push((url[5..semi].clone(), url[semi + 8..url.len()].clone())) }
     }
@@ -115,7 +116,7 @@ priv fn claude_messages(messages: [str], model: str, plain_one: bool) -> (str, s
                 rows.put("user", "{\"type\":\"tool_result\",\"tool_use_id\":${std.json.encode(marked(s.to, mark))},\"content\":${std.json.encode(if text.is_empty() { "[no output]" } else { text })}$failed}")
             },
             "user" => {
-                for p in pictures_of(s.content) { rows.put("user", "{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"${p.0}\",\"data\":\"${p.1}\"}}") }
+                for p in pictures_of(s.content) { rows.put("user", if p.0 == "url" { "{\"type\":\"image\",\"source\":{\"type\":\"url\",\"url\":${std.json.encode(p.1)}}}" } else { "{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"${p.0}\",\"data\":\"${p.1}\"}}" }) }
                 let text = text_of(s.content)
                 if !std.text.trim(text).is_empty() { rows.put("user", "{\"type\":\"text\",\"text\":${std.json.encode(text)}}") }
             },
@@ -195,7 +196,7 @@ priv fn replies_body(c: Choice, messages: [str], tools: str, live: bool) -> str 
             "tool" => rows.push("{\"type\":\"function_call_output\",\"call_id\":${std.json.encode(marked(s.to, mark))},\"output\":${std.json.encode(text_of(s.content))}}"),
             "user" => {
                 let parts: Vec<str> = []
-                for p in pictures_of(s.content) { parts.push("{\"type\":\"input_image\",\"image_url\":\"data:${p.0};base64,${p.1}\"}") }
+                for p in pictures_of(s.content) { parts.push("{\"type\":\"input_image\",\"image_url\":\"${if p.0 == "url" { p.1.clone() } else { "data:${p.0};base64,${p.1}" }}\"}") }
                 let text = text_of(s.content)
                 if !text.is_empty() { parts.push("{\"type\":\"input_text\",\"text\":${std.json.encode(text)}}") }
                 rows.push("{\"role\":\"user\",\"content\":[${std.text.join(parts, ",")}]}")
@@ -300,6 +301,7 @@ pub fn Mind.body_for(m: Mind, c: Choice, messages: [str], tools: str, live: bool
 }
 
 priv fn Mind.body_as(m: Mind, c: Choice, messages: [str], tools: str, live: bool) -> str {
+    if c.place.native { return pi_from_chat(c, with_more(m.how.ask.into_body(c, chat_body(c, messages, tools, live)), c.more), live) }
     let body = match c.place.tongue {
         .Chat => chat_body(c, messages, tools, live),
         .Claude => claude_body(c, messages, tools, live),
@@ -319,6 +321,7 @@ pub fn for_cloud(c: Choice, out: str) -> str {
 /// Where such a request goes.
 pub fn Choice.road(c: Choice, live: bool) -> str {
     if c.place.cloud is .Google && c.place.tongue is .Claude { return "${c.place.url}/anthropic/models/${c.model}:${if live { "streamRawPredict" } else { "rawPredict" }}" }
+    if c.place.native { return "${pi_base(c.place.url)}/v1/pi/stream" }
     let whose: str = if c.place.cloud is .Google { "/google" } else { "" }
     let end: str = match c.place.tongue {
         .Chat => "/chat/completions",
@@ -332,6 +335,9 @@ pub fn Choice.road(c: Choice, live: bool) -> str {
 /// A part of an answer of Claude that is still growing.
 priv struct Growing { start: std.json.Value, text: str = "", signature: str = "" }
 
+/// The calls of Claude that are still coming: name and arguments so far.
+pub fn Ear.building(e: Ear) -> Vec<(str, str)> { [(text_at(g.start, "name"), g.text.clone()) for g in e.growing if text_at(g.start, "type") == "tool_use"] }
+
 /// What was heard of an answer so far, in the server's own words.
 pub struct Ear {
     tongue: Tongue = .Chat
@@ -341,6 +347,8 @@ pub struct Ear {
     end: str = ""
     /// What went wrong.
     trouble: str = ""
+    /// It hears a gateway in pi-native.
+    native: bool = false
 }
 
 priv fn Growing.json(g: Growing) -> std.json.Value {
@@ -437,13 +445,14 @@ pub fn Ear.hear(mut e: Ear, mut a: Answer, piece: str) -> Vec<(bool, str)> {
     let show: Vec<(bool, str)> = []
     let read = try std.json.Value.parse(piece)
     let .Ok(v) = read else { return show }
+    if e.native { e.pi(mut a, v, mut show); return show }
     match e.tongue { .Claude => e.claude(mut a, v, mut show), .Replies => e.replies(mut a, v, mut show), .Gemini => e.gemini(mut a, v, mut show), .Chat => {} }
     show
 }
 
 /// Puts the parts together, once all are there.
 pub fn Ear.finish(mut e: Ear, mut a: Answer, model: str) {
-    if e.tongue is .Chat { return }
+    if e.tongue is .Chat || e.native { return }
     // It never says that it is done, only why it stopped.
     if e.tongue is .Gemini { a.whole = !e.end.is_empty() }
     if e.tongue is .Gemini && !one_of(["STOP", "", "MAX_TOKENS"], e.end) && e.trouble.is_empty() { e.trouble = "the model stopped: ${e.end}" }
@@ -490,6 +499,8 @@ priv fn joined(parts: [std.json.Value]) -> std.json.Value {
 /// An answer that came in one piece.
 pub fn whole_answer(t: Tongue, model: str, text: str) -> Answer fails { Failed } {
     let v = std.json.Value.parse(text) ?? fail Failed { why: "the model server gave an answer that is not understood: ${clip(text, 400)}" }
+    let message = dig(v, ["message"])
+    if text_at(message, "role") == "assistant" { return pi_whole(message)? }
     let a = Answer {}
     let e = Ear { tongue: t }
     let none: Vec<(bool, str)> = []

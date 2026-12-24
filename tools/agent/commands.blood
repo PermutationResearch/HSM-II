@@ -4,11 +4,17 @@ namespace agent
 
 /// `agent token PROVIDER`: the key that would be sent, for a program of the
 /// person's own.
-pub fn token_cli(provider: str, account: u64, list: bool) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
-    let keys = choose("$provider/x", "")?.place.keys()?
+pub fn token_cli(provider: str, account: u64, list: bool, force_refresh: bool = false) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let known: Vec<str> = []
+    for p in places()? { known.push(p.name.clone()) }
+    if !known.contains(provider) { fail Failed { why: "there is no provider $provider; there are ${std.text.join(known, ", ")}" } }
+    let place = choose("$provider/x", "")?.place
+    // A sign-in that a broker keeps is renewed there; a plain key has no end.
+    if force_refresh { let _ = lent_token(place.url, true)? }
+    let keys = place.keys()?
     if list {
         // Only the ends of a key are shown in a list.
-        for k in 0..keys.len() { let key = keys[k].clone(); std.sys.Stdio.write_out("${k + 1}  ${if key.len() > 8 { "…${key[key.len() - 4..key.len()]}" } else { "set" }}\n")? }
+        for k in 0..keys.len() { let key = keys[k].clone(); std.sys.Stdio.write_out("${k + 1}  ${start_account(place, keys.len(), k)}  ${if key.len() > 8 { "…${key[key.len() - 4..key.len()]}" } else { "set" }}\n")? }
         return 0
     }
     let n = if account == 0 { 1 } else { account }

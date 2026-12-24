@@ -1,6 +1,8 @@
 namespace agent
 
 pub struct Wish {
+    /// The servers an editor gave its session, in place of those on disk.
+    pub host: str = ""
     pub dir: str
     pub resume: str
     pub network: Network
@@ -47,7 +49,7 @@ pub fn manners(set: Settings, k: Knows, given: str, skills: [Skill], model: str)
     let extra = "${k.guides()}${memory_opening(k.root)}"
     if !skills.is_empty() && memory_yes(set, "chat", "skillful") {
         extra.push("\n\nThere are instructions for some kinds of work. Read them first when one fits: the file, or for a bare name use the `skill` tool:\n")
-        for x in skills { extra.push("\n- ${x.path}: ${x.about}") }
+        for x in start_listed(skills, k.root) { extra.push("\n- ${x.path}: ${x.about}") }
     }
     extra.push(git_home_note(k.root))
     let ours = "You are a coding agent talking with the person whose project this is, in a terminal. Do what they ask, no more, and answer briefly in plain text.
@@ -91,7 +93,9 @@ priv fn hosted(w: Wish) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, std.o
 priv fn told(w: Wish, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, wanted: std.sync.Shared<std.sync.Atomic<bool>>) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed } {
     let folder: std.sync.Shared<std.sync.Mutex<str>> = std.sync.Shared.new_mutex("")
     defer std.sync.Shared.release_mutex(move folder)
-    try { provide { Halt.Key(wanted, typed, folder), Person.Here(folder, typed) } { chats(w, typed, true)? } } catch {
+    let armed = std.sync.Shared.new_atomic(false)
+    defer std.sync.Shared.release_atomic(move armed)
+    try { provide { Halt.Key(wanted, typed, folder, escape_stops(w.set), w.set.yes("input", "confirmInterrupt"), armed), Person.Here(folder, typed) } { chats(w, typed, true)? } } catch {
         std.sys.IoError { kind, path } => fail Failed { why: "$path: ${kind.message()}" },
         Failed { why } => fail Failed { why },
     }
@@ -147,6 +151,8 @@ pub struct Talk {
     warn: f64 = 0.0
     /// Put into the line before the person types on.
     draft: str = ""
+    /// The message a `/btw` answer drafted for the chat.
+    steer: str = ""
 }
 
 priv fn open_talk(w: Wish) -> Talk needs { Machine } fails { Failed, std.sys.IoError } {
@@ -195,12 +201,12 @@ priv fn open_talk(w: Wish) -> Talk needs { Machine } fails { Failed, std.sys.IoE
     }
     let scratch = std.path.join(desk, "tmp")
     if !(std.sys.Fs.exists(scratch) ?? false) { std.sys.Fs.create_dir_mode(scratch, 448)? }
-    let offered = if !w.servers.is_empty() { read_servers(w.servers)? } else if again { "" } else { usual_servers(kept.root)? }
-    if !again && w.servers.is_empty() && w.set.on_or("mcp", "enableProjectConfig", true) { offered = with_project(kept.root, offered, false)? }
+    let offered = if !w.host.is_empty() { w.host.clone() } else if !w.servers.is_empty() { read_servers(w.servers)? } else if again { "" } else { usual_servers(kept.root)? }
+    if !again && w.servers.is_empty() && w.host.is_empty() && w.set.on_or("mcp", "enableProjectConfig", true) { offered = with_project(kept.root, offered, false)? }
     // What an earlier part of the chat cost is not held against this one.
     let _ = try std.sys.Fs.remove(std.path.join(desk, "paid"))
     offered = chosen_servers(offered, w.set)
-    keep_chat_servers(desk, if again && w.servers.is_empty() { .None } else { .Some(offered) }, kept.root, w.me)?
+    keep_chat_servers(desk, if again && w.servers.is_empty() && w.host.is_empty() { .None } else { .Some(offered) }, kept.root, w.me)?
     let k = knows_of(kept.root)
     let skills = k.skills()
     let rules = manners(w.set, k, w.system, skills, kept.model)
@@ -232,6 +238,7 @@ priv fn open_talk(w: Wish) -> Talk needs { Machine } fails { Failed, std.sys.IoE
     t.keep()?
     if !unloaded.is_empty() { append(std.path.join(t.mind.desk, "ext-say"), "! $unloaded\n! no extension is loaded: nothing they would guard is guarded\n")? }
     t.memory_opens()
+    if t.set.value("task", "worker_threads") is .Some(_) { append(std.path.join(t.mind.desk, "ext-say"), "task.worker_threads changes nothing: each helper is a program of its own\n")? }
     t
 }
 
@@ -267,6 +274,8 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
     v.rate_shown = t.set.yes("composer", "tokenRate")
     v.read_shown = knob_on(t.kept.root, "read", "toolResultPreview", false)
     v.read_marked = knob_on(t.kept.root, "read", "renderMarkdown", false)
+    v.cache_marked = t.set.yes("display", "cacheMissMarker")
+    v.status_delay = t.set.number(-1.0, "display", "requestStatusDelaySeconds", 60.0).to_i64()
     v.activity = t.set.word("", "display", "toolActivity", "detailed")
     if links_on(t.set) { v.claimed = [x.as_str() ?? "" for x in ext_named(t.mind.desk, "linkSchemes")] }
     let reach = match t.kept.network { .None => "no network", .Local => "this computer only", .All => "full network" }
@@ -279,7 +288,8 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
         let word = t.set.word("", "collab", "auto", "off")
         if word != "off" { if (try t.share_live(word == "view", "", false)) is .Err(e) { v.say("$DIM${plain(e.why)}$OFF\n")? } }
     }
-    if v.screen && !t.fleeting { let news = packs_news(t.kept.root, t.set.word("", "packs", "update", "notify"), t.mind.me); if !news.is_empty() { v.say("$DIM$news$OFF\n")? } }
+    if !t.fleeting && start_news_of_us(t.set, t.mind.me) is .Some(news) { v.say("$DIM${plain(news)}$OFF\n")? }
+    if v.screen && !t.fleeting { let news = packs_news(t.kept.root, start_pack_news(t.set), t.mind.me); if !news.is_empty() { v.say("$DIM$news$OFF\n")? } }
     let had = exchanges(t.name)
     let past: Vec<str> = []
     if v.screen { past = asked_before(t.kept.root) }
@@ -297,6 +307,7 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
     line.full.thoughts = v.thoughts
     terminal_told(t.set)
     line.vim = t.set.yes("chat", "vim")
+    line.yanks_out = t.set.yes("tui", "vimYankToClipboard")
     for c in ext_named(t.mind.desk, "shortcuts") {
         let chord = c.as_str() ?? continue
         line.keys.push((key_bytes(chord) ?? continue, "/shortcut $chord"))
@@ -501,7 +512,9 @@ pub fn Talk.turn(mut t: Talk, text: str, mut v: View) needs { Machine, std.sys.S
     Halt.rearm()
     v.begin()
     t.mind.within()?
-    Addons.note("warm", if start_warms(t.set) { "on" } else { "" })
+    let awake = start_awake(t.set)
+    defer start_asleep(awake)
+    Addons.note("warm", if start_warms(t.set) { "on" } else if start_keeps_alive(t.set) { "claude" } else { "" })
     let k = knows_of(t.kept.root)
     let brief = "${if t.kept.brief.is_empty() { "" } else { "${summed(t.kept.brief)}\n\n" }}${if t.kept.other_way.is_empty() { "" } else { "[We also went another way from here, and left it. What came of it:]\n\n${t.kept.other_way}\n\n" }}"
     Addons.note("abort", "")
@@ -551,7 +564,8 @@ pub fn Talk.turn(mut t: Talk, text: str, mut v: View) needs { Machine, std.sys.S
     match went {
         .Ok(note) => {
             if !brief.is_empty() { t.kept.brief = ""; t.kept.other_way = ""; t.settle()? }
-            v.say("$DIM${v.took()}${if note.is_empty() { "" } else { " · $note" }}${if t.shop.looking { " · plan mode" } else { "" }}${t.running()}$OFF\n")?
+            let under: str = "${usage_line(t.set, v.took(), note)}${if t.shop.looking { " · plan mode" } else { "" }}${t.running()}"
+            if !under.is_empty() { v.say("$DIM$under$OFF\n")? }
             v.tells(Fed { kind: "done", text: t.foot() })
             tell("done", text, v.long() && t.set.word("", "completion", "notify", "on") != "off")
         },
@@ -666,5 +680,5 @@ pub fn Talk.elsewhere(mut t: Talk, prompt: str, mut v: View) -> str needs { Mach
 /// Help with writing is there unless it was turned off; correcting is not.
 priv fn Talk.writing(t: Talk) -> Help {
     let spells = memory_yes(t.set, "chat", "spelling")
-    Help { on: spells || t.set.word("", "chat", "words", "auto") != "off", corrects: spells && t.set.yes("chat", "autocorrect"), emoji: memory_yes(t.set, "chat", "emoji"), holds: t.set.yes("voice", "hold"), submit: t.set.word("", "voice", "submit", "never"), shape: t.set.word("", "composer", "shape", ""), menu_from: t.set.number(-1.0, "paste", "largeMenuThreshold", 100.0).to_u64(), spill_over: t.set.number(-1.0, "paste", "autoFileThreshold", 2000.0).to_u64() }
+    Help { on: spells || t.set.word("", "chat", "words", "auto") != "off", corrects: spells && t.set.yes("chat", "autocorrect"), emoji: memory_yes(t.set, "chat", "emoji"), holds: t.set.yes("voice", "hold"), submit: t.set.word("", "voice", "submit", "never"), shape: t.set.word("", "composer", "shape", ""), menu_from: t.set.number(-1.0, "paste", "largeMenuThreshold", 100.0).to_u64(), spill_over: t.set.number(-1.0, "paste", "autoFileThreshold", 2000.0).to_u64(), starts_normal: t.set.word("", "tui", "vimStartMode", "insert") == "normal", shows_command: !(t.set.value("tui", "vimShowCommand") is .Some(x) && x.as_bool() == .Some(false)) }
 }

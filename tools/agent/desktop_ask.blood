@@ -101,7 +101,7 @@ pub fn Shop.kin(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
 pub fn Shop.listed_windows(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
     let linux = std.os.linux()
     let words: Vec<str> = if linux { ["/bin/bash", "-c", "for w in $$(xdotool search --onlyvisible --name . 2>/dev/null); do printf '%s  %s\\n' \"$$w\" \"$$(xdotool getwindowname \"$$w\")\"; done"] } else { [mac_hands()?, "windows"] }
-    let deadline = std.sys.Clock.wall().ns + std.num.clamp(a.seconds, 0, 60).to_i64() * 1_000_000_000
+    let deadline = std.sys.Clock.wall().ns + (std.num.clamp(a.seconds, 0.0, 60.0) * 1_000_000_000.0).to_i64()
     let found: Vec<str> = []
     while true {
         found = []

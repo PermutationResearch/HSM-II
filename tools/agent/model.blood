@@ -6,6 +6,8 @@ pub enum Engine { Claude, Codex, Omp, Local, Acp }
 /// How to reach a model, and what it was told.
 pub struct Mind {
     pub engine: Engine
+    /// Where helpers may be launched while their call is still coming.
+    pub early: Option<Shop> = .None
     pub model: str
     /// For `Local`: where an OpenAI-style server listens.
     pub url: str
@@ -22,6 +24,8 @@ pub struct Mind {
     pub others: Vec<str> = []
     /// Go on with this model after the first change of a turn.
     pub editor: str = ""
+    /// Which of the provider's keys to use, from 1; 0 for the chat's own.
+    pub account: u64 = 0
     /// More fields for the request, as JSON without the outer brackets.
     pub extra: str = ""
     /// What it must not write, and what it is then told.
@@ -325,6 +329,7 @@ priv fn Mind.local_with(m: Mind, s: Shop, prompt: str, talk: str, budget: f64, s
                 let went = try s.act(id, c.function.name, c.function.arguments, mut far)
                 text = match went { .Ok(t) => t.clone(), .Err(e) => "Failed: ${e.why}" }
             }
+            if !m.sees { text = s.described(text) }
             answers.push(tool_message(id, text, m.sees, mut pictures))
         }
         messages.push("{\"role\":\"assistant\",\"content\":${std.json.encode(content)},\"tool_calls\":[${std.text.join(named, ",")}]${answer.native}}")
@@ -378,8 +383,11 @@ priv fn shorten(mut messages: Vec<str>) -> bool {
 /// read, not on the command line.
 pub fn Mind.post(m: Mind, messages: [str], tools: str, seconds: u64) -> Answer needs { Machine } fails { Failed } {
     let c = m.choice()?
+    let held = start_enter(c.place.name)?
+    defer start_leave(held)
     if c.place.stream { return ext_post(m.desk, c.place.name, c.model, messages, tools, seconds)? }
-    let body: str = m.body_for(c, messages, tools, false)
+    let (sent, linked) = m.outgoing(c, messages)
+    let body: str = m.body_for(c, sent, tools, false)
     if ext_hears(m.desk, "before_provider_request") {
         let r = ext_emit(m.desk, "before_provider_request", "{\"payload\":$body}")?
         if dig(r, ["payload"]) is .Object { .. } { body = dig(r, ["payload"]).encode() }
@@ -401,6 +409,8 @@ pub fn Mind.post(m: Mind, messages: [str], tools: str, seconds: u64) -> Answer n
                 ext_tell(m.desk, "credential_disabled", "{\"provider\":${std.json.encode(c.place.name)},\"disabledCause\":${std.json.encode(clip(e.why, 300))}}")?
             }
         }
+        // A provider that cannot fetch an address is given the picture itself.
+        if got is .Err(e) && linked && start_unfetched(e.why) { body = m.body_for(c, messages, tools, false); linked = false; continue }
         if got is .Err(e) && spent + 1 < keys.len() && used_up(e.why) { spent += 1; k = (k + 1) % keys.len(); let _ = start_on_account(m.desk, c.place, keys.len(), k); continue }
         let r = m.how.retry
         if got is .Err(e) && r.on && tries < r.most && passing(e.why) {

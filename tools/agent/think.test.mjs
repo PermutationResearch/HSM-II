@@ -7,7 +7,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { once } from "node:events";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import test from "node:test";
 import { lab, typing } from "./chat-bench.mjs";
 import { createHash } from "node:crypto";
@@ -1405,25 +1405,34 @@ test("a helper sends a note, and its jobs go to the chat or hold it", async (t) 
   assert.match(asks(told).at(-1), /Still running: job-1/);
 });
 
+// The helpers of this chat that are there after 1.5 seconds; a busy machine gets
+// longer to come down to `there`.
+const stayers = (l, there, found) => {
+  for (let tries = 0; tries < 20; tries++) {
+    execFileSync("sleep", [tries ? "0.5" : "1.5"]);
+    const { stdout } = spawnSync("pgrep", ["-f", `hand .*${basename(l.root)}.*stayer`], {
+      encoding: "utf8",
+    });
+    found.splice(0, found.length, ...stdout.split("\n").filter(Boolean));
+    if (found.length <= there) return;
+  }
+};
+
 test("a helper with nothing to do stays for a while, unless too many do", async (t) => {
   for (const [task, there] of [
-    [{}, true],
-    [{ agent_idle_ttl_ms: 0 }, true],
-    [{ agent_idle_ttl_ms: 300 }, false],
+    [{}, 1],
+    [{ agent_idle_ttl_ms: 0 }, 1],
+    [{ agent_idle_ttl_ms: 300 }, 0],
   ]) {
-    let found = "";
-    // Looked for while the chat still goes on.
-    const look = () => {
-      execFileSync("sleep", ["1.5"]);
-      found = spawnSync("pgrep", ["-f", "hand .*stayer"], { encoding: "utf8" }).stdout;
-    };
-    const l = await set(t, { task }, [
+    const found = [];
+    const steps = [
       { calls: [give({ what: "look", name: "stayer" })] },
       { say: "looked" },
-      { say: "fine", meanwhile: look },
-    ]);
+      { say: "fine", meanwhile: () => stayers(l, there, found) },
+    ];
+    const l = await set(t, { task }, steps);
     await l.pipe("a\n", "--helpers", "1", "--approve", "never");
-    assert.equal(found !== "", there, `${JSON.stringify(task)}: ${found}`);
+    assert.equal(found.length, there, `${JSON.stringify(task)}: ${found}`);
   }
 });
 
@@ -1652,14 +1661,15 @@ test("of helpers that wait, no more stay than max_idle_agents says", async (t) =
     [{ max_idle_agents: 1 }, 1],
   ]) {
     const found = [];
-    const l = await set(t, { task }, [
+    const steps = [
       { calls: [give({ what: "look", name: "stayer-a" }, { what: "see", name: "stayer-b" })] },
       { say: "looked" },
       { say: "seen" },
-      { say: "fine", meanwhile: meanwhileRuns("hand .*stayer", found) },
-    ]);
+      { say: "fine", meanwhile: () => stayers(l, there, found) },
+    ];
+    const l = await set(t, { task }, steps);
     await l.pipe("a\n", "--helpers", "2", "--approve", "never");
-    assert.equal(found[0].length, there, JSON.stringify(found));
+    assert.equal(found.length, there, JSON.stringify(found));
   }
 });
 
@@ -1698,12 +1708,13 @@ test("a kind of helper is held to the stored accounts of its pool", async (t) =>
   const l = await lab(t, steps);
   const providers = { it: { url: l.url, key_env: "AGENT_API_KEY" } };
   const task = { agent_account_pools: { task: { it: ["work"] } } };
-  const account = createHash("sha256")
-    .update(`${new URL(l.url).host}#work`)
-    .digest("hex");
+  // Kept as a file on Linux, in the stand-in keychain on a Mac.
+  const account = `${new URL(l.url).host}#work`;
+  const name = createHash("sha256").update(account).digest("hex");
   put(l.root, {
     "config/config.json": JSON.stringify({ providers, task }),
-    [`home/.local/share/agent/secrets/agent-chat-${account}`]: "K-WORK",
+    [`home/.local/share/agent/secrets/agent-chat-${name}`]: "K-WORK",
+    "config/bench-keychain": `agent-chat/${account}\tK-WORK\n`,
   });
   l.env.HOME = join(l.root, "home");
   await l.pipe("a\n", "--helpers", "1", "--approve", "never", "--model", "it/m");
@@ -1755,4 +1766,130 @@ test("a judge slower than escalate_timeout_ms moves nothing", async (t) => {
     await l.pipe("big job\n", "--approve", "never");
     assert.equal(l.asked[1].body.model, moved ? "m-large" : "m");
   }
+});
+
+test("with notes-backed windows the talk goes on from the notes, and all of it can be read", async (t) => {
+  const compaction = { experimental_context_management: true };
+  const l = await set(t, { compaction: { ...compaction, keep_recent_tokens: 1 } }, [
+    { say: "FIRST-ANSWER" },
+    { calls: [["context_notes", { text: "NOTE-TO-SELF" }]] },
+    { calls: [["new_context", {}]] },
+    { calls: [["read", { path: "history://current/full" }]] },
+    { say: "done" },
+  ]);
+  const r = await l.pipe("OLD-QUESTION\nNEW-REQUEST\n/context\n", "--approve", "never");
+  assert.equal(r.code, 0, r.err);
+  const names = l.asked[0].body.tools.map((x) => x.function.name);
+  assert.ok(names.includes("new_context"));
+  const fresh = content(l.asked[3].body);
+  assert.match(fresh, /A new context window[^]*NOTE-TO-SELF[^]*NEW-REQUEST/);
+  assert.doesNotMatch(fresh, /FIRST-ANSWER/);
+  assert.match(results(l.asked[4].body).at(-1), /OLD-QUESTION[^]*FIRST-ANSWER/);
+  assert.match(r.out, /last summed up by a new context window/);
+  // Near the threshold it is told once to save.
+  const rounds = [{ calls: [read("greet.txt")] }, { calls: [read("greet.txt")] }];
+  const full = await set(t, { compaction: { ...compaction, threshold_tokens: 120 } }, rounds);
+  await full.pipe("a\n");
+  assert.equal(content(full.asked.at(-1).body).split("nearly full").length, 2);
+  const plain = await set(t, {}, []);
+  await plain.pipe("a\n");
+  assert.ok(!plain.asked[0].body.tools.some((x) => x.function.name === "new_context"));
+});
+
+const low = (kind) => ({
+  [`${kind}-limit-tokens`]: "1000",
+  [`${kind}-remaining-tokens`]: "50",
+});
+
+test("a model down to the reserve of its limits gives way, as usage_reserve_policy says", async (t) => {
+  for (const [retry, headers, models] of [
+    [{}, low("x-ratelimit"), ["a", "a"]],
+    [{ usage_aware_fallback: true }, low("x-ratelimit"), ["a", "b"]],
+    [{ usage_aware_fallback: true, usage_reserve_policy: "auto" }, low("x-ratelimit"), ["a", "b"]],
+    [{ usage_aware_fallback: true, usage_reserve_pct: 2 }, low("x-ratelimit"), ["a", "a"]],
+    [
+      { usage_aware_fallback: true },
+      {
+        "anthropic-ratelimit-requests-limit": "50",
+        "anthropic-ratelimit-requests-remaining": "1",
+        "retry-after": "600",
+      },
+      ["a", "b"],
+    ],
+    [
+      { usage_aware_fallback: true, usage_reserve_policy: "fail-closed" },
+      low("x-ratelimit"),
+      ["a"],
+    ],
+  ]) {
+    const l = await lab(t, [{ say: "one", headers }, { say: "two" }]);
+    const providers = { it: { url: l.url, key_env: "AGENT_API_KEY" } };
+    const chains = { fallback_chains: { "it/a": ["it/b"] } };
+    const config = { providers, retry: { ...chains, ...retry } };
+    put(l.root, { "config/config.json": JSON.stringify(config) });
+    const r = await l.pipe("a\nb\n", "--model", "it/a");
+    assert.deepEqual(
+      l.asked.map((x) => x.body.model),
+      models,
+      `${JSON.stringify(retry)}: ${r.out}`,
+    );
+    if (models.length === 1) assert.match(r.out, /kept in reserve/);
+  }
+});
+
+test("OpenRouter is asked what is left of a key", async (t) => {
+  const steps = [{ say: "one" }];
+  steps.key = { data: { limit: 10, limit_remaining: 0.5 } };
+  const l = await lab(t, steps);
+  const providers = { openrouter: { url: l.url, key_env: "AGENT_API_KEY" } };
+  const retry = {
+    usage_aware_fallback: true,
+    fallback_chains: { "openrouter/a": ["openrouter/b"] },
+  };
+  put(l.root, { "config/config.json": JSON.stringify({ providers, retry }) });
+  await l.pipe("a\n", "--model", "openrouter/a");
+  assert.equal(l.asked[0].body.model, "b");
+});
+
+test("with speculative_launch a helper that only looks starts while its call still comes", async (t) => {
+  const look = (more) => [
+    "crew",
+    { tasks: [{ what: "look", name: "early-one", ...more }], background: true },
+  ];
+  for (const [task, args, approve, early] of [
+    [{ speculative_launch: true }, { write: false }, "never", true],
+    [{ speculative_launch: true }, { write: false }, "changes", true],
+    [{}, { write: false }, "never", false],
+    [{ speculative_launch: true }, { write: true }, "never", false],
+    [{ speculative_launch: true }, { write: false }, "always", false],
+  ]) {
+    let started = 0;
+    let helper = 0;
+    const l = await set(t, { task }, [
+      {
+        calls: [look(args)],
+        later: [" "],
+        wait: 3000,
+        meanwhile: () => (started = Date.now()),
+      },
+      { say: "looked", meanwhile: () => (helper = Date.now()) },
+    ]);
+    const r = await l.pipe("a\n", "--helpers", "1", "--approve", approve);
+    const note = `${JSON.stringify([task, args, approve])}: ${helper - started} ${r.out}`;
+    if (early) assert.ok(helper && helper - started < 2500, note);
+    else assert.ok(!helper || helper - started >= 3000, note);
+    // The call takes up the helper it had started, and makes no second one.
+    if (early)
+      assert.equal(
+        l.asked.filter((a) => a.body.tools?.some((x) => x.function.name === "crew")).length,
+        2,
+      );
+  }
+});
+
+test("task.worker_threads is taken and changes nothing", async (t) => {
+  const l = await set(t, { task: { worker_threads: 8 } }, []);
+  const r = await l.pipe("a\n");
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /worker_threads changes nothing/);
 });

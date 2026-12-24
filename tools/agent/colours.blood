@@ -2,7 +2,7 @@ namespace agent
 
 /// The colours of the person, in place of ours: what we write, and what goes
 /// to the terminal instead.
-pub fn theme_of(s: Settings) -> Vec<(str, str)> needs { std.sys.Env } {
+pub fn theme_of(s: Settings) -> Vec<(str, str)> needs { std.sys.Env, std.sys.Fs } {
     // `theme.dark` or `theme.light`, by what the terminal says of its background.
     let behind = std.sys.Env.var("COLORFGBG") ?? ""
     let light = behind.ends_with(";15") || behind.ends_with(";7")
@@ -10,6 +10,13 @@ pub fn theme_of(s: Settings) -> Vec<(str, str)> needs { std.sys.Env } {
     // Blue and orange without a theme of one's own.
     let named: str = given.as_str() ?? ""
     if given is .Null && s.yes("chat", "colorBlindMode") { named = "colour-blind" }
+    // A name that is none of ours may be a theme file's, which then says the colours.
+    let one_of_ours = false
+    for n in THEMES { if n == named { one_of_ours = true } }
+    if !named.is_empty() && !one_of_ours {
+        let read = theme_file(named, s.yes("chat", "colorBlindMode"))
+        if !(read is .Null) { given = read }
+    }
     let names: [str; 5] = ["dim", "red", "green", "blue", "code"]
     let ours: [str; 5] = ["2", "31", "32", "34", "36"]
     let theirs: [str; 5] = match named {

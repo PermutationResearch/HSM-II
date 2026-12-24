@@ -1,6 +1,6 @@
 namespace agent
 
-priv const ORDERS: [(str, str); 89] = [
+priv const ORDERS: [(str, str); 92] = [
     ("/name", "the same as /title"),
     ("/reload", "the same as /restart"),
     ("/sitrep", "where the work stands, asked beside the talk; words after it say what to look at"),
@@ -21,6 +21,8 @@ priv const ORDERS: [(str, str); 89] = [
     ("/every", "ask again every N minutes while the chat is open; /every off"),
     ("/btw", "ask something beside the talk, which keeps no trace of it"),
     ("/retry", "ask the last question again"),
+    ("/inject", "send the chat the message a /btw answer drafted"),
+    ("/local", "edit a file this chat keeps of its own"),
     ("/new", "forget what was said"),
     ("/compact", "sum up what was said, to save room; add what matters most"),
     ("/handoff", "a new chat that starts from a summary of this one"),
@@ -84,6 +86,7 @@ priv const ORDERS: [(str, str); 89] = [
     ("/pack", "choose a plugin to add; or list, find, add, remove, on, off, upgrade, market"),
     ("/restart", "read all settings and instructions again"),
     ("/collab", "share this chat live: view for a link that only looks, stop, status, list, or a relay"),
+    ("/share", "a sealed link to this chat as it is now, on your share.serverUrl"),
     ("/join", "take part in a chat that somebody shares: /join LINK"),
     ("/leave", "stop sharing this chat"),
     ("/help", "this"),
@@ -310,6 +313,14 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
             if rest.is_empty() { fail Failed { why: "it is /btw QUESTION" } }
             t.ask_beside(rest, mut v)?
         },
+        "/inject" => {
+            if t.steer.is_empty() { fail Failed { why: "no /btw answer has drafted a message" } }
+            let steer = t.steer.clone()
+            t.steer = ""
+            v.say("$BLUE› $OFF${plain(steer)}\n")?
+            t.turn(steer, mut v)?
+        },
+        "/local" => t.local_files(v)?,
         "/retry" => {
             let all = exchanges(t.name)
             if all.is_empty() { fail Failed { why: "nothing was asked yet" } }
@@ -377,6 +388,7 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
             v.say("${DIM}the tools may change ${plain(at)} too$OFF\n")?
         },
         "/context" => t.weigh(v)?,
+        "/share" => v.say("${t.start_share_chat()?}\n")?,
         "/usage" => {
             let account = std.sys.Fs.read_text(std.path.join(t.mind.desk, "account")) ?? ""
             if !account.is_empty() { v.say("account: ${plain(account)}\n")? }
@@ -541,6 +553,8 @@ priv fn Talk.pick_chat(mut t: Talk, v: View) -> Then needs { Machine, std.sys.St
     let at: u64 = 0
     // The chat just pinned or unpinned stays the chosen one, wherever it moved.
     let held: str = ""
+    // The chat whose forks are shown under it, `app.session.family`.
+    let family: str = ""
     while true {
         let all: Vec<str> = []
         let rows: Vec<str> = []
@@ -551,12 +565,14 @@ priv fn Talk.pick_chat(mut t: Talk, v: View) -> Then needs { Machine, std.sys.St
                 rows.push("${if pinned { "*" } else { " " }} ${n[5..13]}  ${title_of(n)}")
             }
         }
+        if !family.is_empty() { unfolded(mut all, mut rows, family) }
         for k in 0..all.len() { if all[k] == held { at = k } }
         held = ""
-        let got = choose_one("Go to · Delete deletes, Alt-K pins, Alt-Shift-K unpins ·", rows, "+\x1b[3~\x1bk\x1bK", at) ?? return .Stay
+        let got = choose_one("Go to · Delete deletes, Alt-K pins, Alt-Shift-K unpins, Alt-E shows forks ·", rows, "+\x1b[3~\x1bk\x1bK\x1be", at) ?? return .Stay
         at = got.at
         let name = all[got.at].clone()
         if got.key == "\r" || got.key.is_empty() { return .Go { way: Way { name } } }
+        if got.key == "\x1be" { family = if family == name { "" } else { name.clone() }; held = name.clone(); continue }
         if got.key == "\x1b[3~" {
             if name == t.name { v.say("${DIM}that is this chat$OFF\n")?; continue }
             let sure = choose_one("Delete ${title_of(name)}? ·", ["no", "yes, delete it"], "", 0) ?? continue
@@ -574,6 +590,54 @@ priv fn Talk.pick_chat(mut t: Talk, v: View) -> Then needs { Machine, std.sys.St
     .Stay
 }
 
+/// The chats forked from `head`, and from those, moved under it in the list.
+priv fn unfolded(mut all: Vec<str>, mut rows: Vec<str>, head: str) needs { Machine } {
+    let parents: Vec<str> = []
+    for n in all {
+        let kept = try kept_of(n)
+        parents.push(match kept { .Ok(k) => k.parent.clone(), .Err(_) => "" })
+    }
+    // From the first of the family, so that any of them shows all.
+    let top: u64 = all.len()
+    for k in 0..all.len() { if all[k] == head { top = k } }
+    if top == all.len() { return }
+    for _ in 0..all.len() {
+        let up = top
+        for k in 0..all.len() { if all[k] == parents[top] { up = k } }
+        if up == top { break }
+        top = up
+    }
+    let order: Vec<(u64, u64)> = [(top, 0)]
+    let next: u64 = 0
+    while next < order.len() {
+        let (at, deep) = order[next]
+        let found: u64 = 0
+        for k in 0..all.len() {
+            if parents[k] != all[at] { continue }
+            let had = false
+            for o in order { if o.0 == k { had = true } }
+            if !had {
+                found += 1
+                let put = try order.insert(next + found, (k, deep + 1))
+                match put { .Ok(_) => {}, .Err(_) => {} }
+            }
+        }
+        next += 1
+    }
+    if order.len() < 2 { return }
+    let names: Vec<str> = []
+    let shown: Vec<str> = []
+    for k in 0..all.len() {
+        let moved = false
+        for o in order { if o.0 == k { moved = true } }
+        if k == top {
+            for o in order { names.push(all[o.0].clone()); shown.push("${std.text.repeat("  ", o.1)}${if o.1 > 0 { "↳ " } else { "" }}${rows[o.0]}") }
+        } else if !moved { names.push(all[k].clone()); shown.push(rows[k].clone()) }
+    }
+    all = names
+    rows = shown
+}
+
 pub fn Talk.pasted(t: Talk) -> str needs { Machine } fails { Failed } {
     let path = std.path.join(t.shop.scratch, "pasted-${std.sys.Clock.wall().ns}.png")
     let ran = try { talk(paster(path), "")? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot read the clipboard: ${kind.message()}" } }
@@ -589,9 +653,7 @@ pub fn Talk.edited(t: Talk, text: str) -> str needs { Machine, std.sys.Tty, std.
 /// The same, ended early when a module has answered `asked`.
 pub fn Talk.edited_until(t: Talk, text: str, asked: str) -> str needs { Machine, std.sys.Tty, std.os.Libc } fails { Failed } {
     let path = std.path.join(t.shop.scratch, "question.md")
-    let editor = std.sys.Env.var("VISUAL") ?? ""
-    if editor.is_empty() { editor = std.sys.Env.var("EDITOR") ?? "" }
-    if editor.is_empty() { editor = "vi" }
+    let editor = editor_command()
     if (try std.sys.Fs.write_atomic(path, text)) is .Err(e) { fail Failed { why: "cannot use the editor: ${e.kind.message()}" } }
     let stop: str = if asked.is_empty() { "" } else { std.path.join(t.shop.scratch, "editor-stop") }
     hand_over_until(editor, path, stop, t.mind.desk, asked)?
@@ -618,6 +680,13 @@ pub fn Talk.ask_beside(mut t: Talk, question: str, mut v: View) needs { Machine,
 priv fn Talk.asked_beside(mut t: Talk, question: str, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed, std.sys.IoError } {
     Halt.rearm()
     v.begin()
-    if t.kept.engine is .Local { v.speak(t.mind.aside_answer(t.messages, "A question beside the work, answer it from what you know, briefly: $question", mut v)?)? } else { let quiet = v.hushed(); v.speak(t.side_turn("A question beside the work, answer it briefly: $question", mut quiet)?)? }
+    let may: str = if t.set.value("btw", "inject") is .Some(x) && x.as_bool() == .Some(false) { "" } else { BTW_STEER.clone() }
+    let said: str = if t.kept.engine is .Local { t.mind.aside_answer(t.messages, "A question beside the work, answer it from what you know, briefly: $question$may", mut v)? } else { let quiet = v.hushed(); t.side_turn("A question beside the work, answer it briefly: $question$may", mut quiet)? }
+    let (shown, steer) = steer_of(said)
+    v.note_down("${BTW_FOLDED}${DIM}/btw ${plain(clip(question, 60))}: folded$OFF\n$MARK_END$BTW_WHOLE")
+    v.speak(shown)?
     v.rest()?
+    v.note_down(MARK_END)
+    t.steer = steer
+    if !t.steer.is_empty() { v.say("${DIM}Alt-I sends to the chat: ${plain(clip(t.steer, 200))}$OFF\n")? }
 }

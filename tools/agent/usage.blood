@@ -39,6 +39,7 @@ pub fn reports(provider: str, fresh: bool) -> Vec<str> needs { Machine } {
             for r in parts_of(had) { if text_at(r, "provider") == p.name && text_at(r, "key") == which { old = .Some(r.clone()) } }
             let age = match old { .Some(r) => now_ms() - (dig(r, ["fetchedAt"]).as_i64() ?? 0), .None => 86_400_000 }
             let new: str = if !wanted || !fresh && age < 300_000 { "" } else { report_of(p, key, which) ?? "" }
+            if !new.is_empty() { remember_report(new) }
             if new.is_empty() && age < 86_400_000 { if old is .Some(r) { new = r.encode() } }
             if new.is_empty() { continue }
             if wanted { out.push(new.clone()) }

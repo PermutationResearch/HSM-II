@@ -12,6 +12,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { connect } from "node:net";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
@@ -27,6 +28,24 @@ export const runningFor = (state) =>
   execFileSync("ps", ["-axww", "-o", "pid=,command="], { encoding: "utf8" })
     .split("\n")
     .filter((line) => line.includes(`--state ${state} `));
+
+/**
+ * Connects to a door and leaves at once, many times over. macOS then fails
+ * `accept` itself, which must not end who is behind the door.
+ */
+export const slam = (target, times = 50) =>
+  Promise.all(
+    Array.from(
+      { length: times },
+      () =>
+        new Promise((done) => {
+          const socket = connect(target);
+          socket.on("connect", () => socket.destroy());
+          socket.on("error", () => {});
+          socket.on("close", done);
+        }),
+    ),
+  );
 
 /** Stops the server of a lab and takes away what is still mounted in it. */
 function unmountAll(root, env) {

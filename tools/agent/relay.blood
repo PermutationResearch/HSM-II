@@ -33,6 +33,7 @@ priv fn Relay.route(r: Relay, mut c: Caller) needs { Serving } fails { Wrong } {
     }
     let none = Wrong { status: 404, why: "there is nothing here" }
     let parts = std.text.split(c.path, "/")
+    if parts.len() >= 2 && parts[1] == "s" { start_share_route(r.folder, r.clips, mut c)?; return }
     if parts.len() >= 2 && parts[1] == "clips" { r.clips(mut c)?; return }
     if parts.len() != 4 || parts[1] != "r" || !room_name(parts[2]) { fail none }
     let folder = std.path.join(r.folder, parts[2])

@@ -224,11 +224,44 @@ priv fn let_go(words: [str]) needs { Machine } {
     }
 }
 
+/// The person accepts input that nothing watches. Off unless their own settings
+/// or flags say so; a project cannot.
+priv fn unwatched_accepted() -> bool needs { std.sys.Fs, std.sys.Env } {
+    match (try settings("", "")) { .Ok(set) => set.yes("computer", "unwatched_input"), .Err(_) => false }
+}
+
+/// The terminal a Mac gives the permission to: the program ours runs in.
+priv fn mac_terminal() -> str needs { std.sys.Env } {
+    let name = std.sys.Env.var("TERM_PROGRAM") ?? ""
+    match name {
+        "Apple_Terminal" => "Terminal",
+        "iTerm.app" => "iTerm",
+        "BloodTerminal" => "Blood Terminal",
+        "vscode" => "Visual Studio Code",
+        "ghostty" => "Ghostty",
+        "" => "the program you started agent from",
+        _ => name.clone(),
+    }
+}
+
+/// Why nothing is sent, and what the person can do about it.
+priv fn cannot_listen() -> str needs { Machine } {
+    let need = if std.os.linux() {
+        "Linux: the listener needs /usr/bin/python3, libX11.so.6, libXi.so.6 and an X server with XInput 2.2; install python3 and libxi6"
+    } else {
+        "macOS has not given the Input Monitoring permission to ${mac_terminal()}: turn it on in System Settings > Privacy & Security > Input Monitoring, then quit ${mac_terminal()} and open it again"
+    }
+    "no input is sent, because your own mouse and keyboard cannot be listened to. $need. To send input without this protection (Escape and your own keys will not stop it): agent config computer.unwatched_input true"
+}
+
 /// Sends real input once the person has left things alone, and stops sending
 /// the moment they do not.
 pub fn guarded_run(words: [str], input: str) -> str needs { Machine } fails { Failed } {
     if unheard() { return desk_plain(words, input)? }
-    if !watching() { fail Failed { why: "UserIntervened: your mouse and keyboard cannot be listened to here, so no input is sent (on Linux this needs python3 and libXi; on a Mac, Input Monitoring for this terminal)" } }
+    if !watching() {
+        if unwatched_accepted() { return desk_plain(words, input)? }
+        fail Failed { why: cannot_listen() }
+    }
     let deadline = std.sys.Clock.wall().ns + 30_000_000_000
     while std.sys.Clock.wall().ns - last_touch() < QUIET_NS {
         if std.sys.Clock.wall().ns > deadline || Halt.asked() { fail Failed { why: "UserIntervened: you are using the mouse or keyboard; nothing was sent" } }

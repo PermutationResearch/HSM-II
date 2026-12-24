@@ -66,7 +66,10 @@ the cost.
 | Ctrl-R                  | Searches all you asked in this folder                                                                                       |
 | Right, End              | Takes the dim text behind the cursor: the rest of what you sent before                                                      |
 | Ctrl-O, Alt-/           | The last tool's full answer; the whole talk, to scroll and search in                                                        |
-| Alt-G, Alt-A, Alt-S     | Lists to act on: changed files to stage and commit, helpers at work, settings. `/hotkeys` shows all keys                    |
+| Alt-G, Alt-A, Alt-S     | Lists to act on: files the chat keeps (`/local`), helpers at work, settings. `/hotkeys` shows all keys                      |
+| Alt-I, Alt-S            | Send the message a `/btw` answer drafted (`btw.inject`); in fullscreen, Alt-S folds that answer                             |
+| Alt-Up                  | Take back the last follow-up that waits for the answer to end                                                               |
+| Alt-E                   | In `/resume`, show the chats forked from this one                                                                           |
 | Ctrl-V, Ctrl-G          | The picture on the clipboard; the question in your editor                                                                   |
 | `/plan`, `/go`          | Look and plan with the files locked, then carry it out                                                                      |
 | `/goal WHAT -- COMMAND` | Keeps working until the command succeeds                                                                                    |
@@ -102,6 +105,23 @@ chat that is resumed starts counting anew.
 
 `agent skill add FOLDER-OR-GIT-ADDRESS [NAME]` copies skills into yours. With
 `chat.manage_skills` the model may write some itself, and change only those.
+
+A registry of your own is a folder, a Git repository, or a web address serving
+the same files (read only). `--registry` or `skills.registry_url` names it:
+
+    agent skill publish [FOLDER] [--scope WHO] [--tag T] [--dry-run]
+    agent skill version major|minor|patch|1.2.3 [FOLDER]
+    agent skill search WORDS    agent skill info NAME
+    agent skill install [NAME@^1.0.0] [-g] [-y]
+    agent skill update [NAME]   agent skill uninstall NAME
+    agent skill tag NAME@1.0.0 stable
+    agent skill yank NAME@1.0.0 [--undo]
+    agent skill deprecate NAME@1.0.0 why [--undo]
+
+`install` writes `skills.json` and `skills.lock.json`, checks each version
+against its published sum, and wants `-y` for one that ships scripts. `publish`
+refuses files that hold what looks like a key. The protocol of skills.omp.sh is
+not published, so that registry cannot be used.
 
 ### Settings
 
@@ -167,23 +187,25 @@ limit of a helper: limits on time and money stay.
 A helper of `--engine local` works in the loop of a chat: it retries, falls back,
 sums up, and takes rules and advice as a chat does. `task` of `config.json`:
 
-| Key                                                                                                       | What it does                                                                              |
-| --------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| `steps`, `structured`                                                                                     | A call may give prompts to take one by one, or a JSON Schema the answer must fit          |
-| `per_call_model`, `per_call_model_allow`                                                                  | A call may name PROVIDER/MODEL[:level]; a project can only narrow this                    |
-| `enable_effort`, `max_effort`, `max_effort_by_model`, `cap_effort_at_parent`                              | How hard a helper thinks; never harder than the chat, unless that is turned off           |
-| `max_recursion_depth`                                                                                     | Generations of helpers; 1                                                                 |
-| `isolation_enabled`, `isolation_merge`, `isolation_commits`                                               | Writers in checkouts (on); `patch` or `branch`                                            |
-| `pending_jobs`                                                                                            | `handoff`: jobs a helper leaves running go to the chat; `block`: it waits for them        |
-| `enable_lsp`                                                                                              | `false` takes the language server from helpers                                            |
-| `cross_instance`                                                                                          | `message` also writes to another chat, `chat:NAME` (off)                                  |
-| `completion_probe`                                                                                        | Now and then a helper is asked how far it is, and `/crew` shows it; paid requests (off)   |
-| `prompt_cache_fanout`                                                                                     | Of a batch, the first helper gets its first word before the others start                  |
-| `peer_messaging`                                                                                          | Helpers have `message`, to the chat or to each other                                      |
-| `agent_idle_ttl_ms`, `max_idle_agents`                                                                    | How long a finished helper stays in memory (7 minutes), and how many (16)                 |
-| `auto_parallel`, `agent_prewalk_auto`                                                                     | The model `judge` of `models` says which parts can go at once, or which work to hand over |
-| `agent_prewalk`, `prewalk`, `agent_advisor`, `agent_mcp`, `agent_account_pools`                           | By kind of helper (`task` for one of none)                                                |
-| `agent_service_tier_overrides`, `agent_compaction_threshold_overrides`, `agent_cache_retention_overrides` | The same                                                                                  |
+| Key                                                                                                       | What it does                                                                                                |
+| --------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `steps`, `structured`                                                                                     | A call may give prompts to take one by one, or a JSON Schema the answer must fit                            |
+| `per_call_model`, `per_call_model_allow`                                                                  | A call may name PROVIDER/MODEL[:level]; a project can only narrow this                                      |
+| `enable_effort`, `max_effort`, `max_effort_by_model`, `cap_effort_at_parent`                              | How hard a helper thinks; never harder than the chat, unless that is turned off                             |
+| `max_recursion_depth`                                                                                     | Generations of helpers; 1                                                                                   |
+| `isolation_enabled`, `isolation_merge`, `isolation_commits`                                               | Writers in checkouts (on); `patch` or `branch`                                                              |
+| `pending_jobs`                                                                                            | `handoff`: jobs a helper leaves running go to the chat; `block`: it waits for them                          |
+| `enable_lsp`                                                                                              | `false` takes the language server from helpers                                                              |
+| `cross_instance`                                                                                          | `message` also writes to another chat, `chat:NAME` (off)                                                    |
+| `completion_probe`                                                                                        | Now and then a helper is asked how far it is, and `/crew` shows it; paid requests (off)                     |
+| `prompt_cache_fanout`                                                                                     | Of a batch, the first helper gets its first word before the others start                                    |
+| `speculative_launch`                                                                                      | A helper that only reads starts while its call is still coming (not under hooks, modules or an asking mode) |
+| `worker_threads`                                                                                          | Accepted; changes nothing, as each helper is a program of its own                                           |
+| `peer_messaging`                                                                                          | Helpers have `message`, to the chat or to each other                                                        |
+| `agent_idle_ttl_ms`, `max_idle_agents`                                                                    | How long a finished helper stays in memory (7 minutes), and how many (16)                                   |
+| `auto_parallel`, `agent_prewalk_auto`                                                                     | The model `judge` of `models` says which parts can go at once, or which work to hand over                   |
+| `agent_prewalk`, `prewalk`, `agent_advisor`, `agent_mcp`, `agent_account_pools`                           | By kind of helper (`task` for one of none)                                                                  |
+| `agent_service_tier_overrides`, `agent_compaction_threshold_overrides`, `agent_cache_retention_overrides` | The same                                                                                                    |
 
 A helper gets no MCP server unless `agent_mcp` names it, and only one that writes
 can use them.
@@ -203,17 +225,28 @@ can use them.
 
 ### Summing up (`compaction`)
 
-| Key                           | What it does                                                                                                                 |
-| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `method_order`                | A method that fails or is refused leaves the talk whole, and the next one tries. `/context` names what made the last summary |
-| `remote_streaming_v2_enabled` | OpenAI is first asked in the stream, keeping what was asked up to `v2_retained_message_budget` (on)                          |
-| `handoff_timeout_seconds`     | How long `handoff` may take (0: no limit)                                                                                    |
-| `async_enabled`               | The maker's summary is asked for at 80% of the threshold, and may go unused; a paid request (off)                            |
-| `auto_continue`               | After an answer that outgrew the room, sums up and tells the model to go on; paid requests (off)                             |
+| Key                               | What it does                                                                                                                                                    |
+| --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `method_order`                    | A method that fails or is refused leaves the talk whole, and the next one tries. `/context` names what made the last summary                                    |
+| `remote_streaming_v2_enabled`     | OpenAI is first asked in the stream, keeping what was asked up to `v2_retained_message_budget` (on)                                                             |
+| `handoff_timeout_seconds`         | How long `handoff` may take (0: no limit)                                                                                                                       |
+| `async_enabled`                   | The maker's summary is asked for at 80% of the threshold, and may go unused; a paid request (off)                                                               |
+| `auto_continue`                   | After an answer that outgrew the room, sums up and tells the model to go on; paid requests (off)                                                                |
+| `experimental_context_management` | No summary: a new window keeps the notes, the latest request and the last steps; `new_context` asks for one, and `history://current/full` has all that was said |
 
 What the model or the maker takes to sum up counts in the chat's cost and
 against `--budget`. `retry.first_event_seconds` also bounds the maker's summary,
 600 seconds without it.
+
+### Limits of a server (`retry.usage_aware_fallback`)
+
+Off unless set. What is left of a key's limits is read from the headers of the
+answers (`x-ratelimit-*`, `anthropic-ratelimit-*`), and OpenRouter is asked at
+its `/key` address. At `usage_reserve_pct` (10) percent the next stored key is
+taken; with none, `usage_reserve_policy` says: `confirm` asks, where there is
+someone to ask, and goes on with another model; `auto` does not ask;
+`fail-closed` refuses. omp also reads the usage reports of coding plans, which
+are private to their vendors.
 
 ### Tools
 
@@ -536,7 +569,7 @@ It listens on `http://127.0.0.1:4000` and speaks as OpenAI and Anthropic do:
     agent gateway stdio              the same for one program, in lines of JSON
     agent gateway token [--regenerate]
     agent gateway status             whether it runs
-    agent gateway check              whether each key still works
+    agent gateway check [--strict]   whether each key still works, and answers
 
 A program sends the token as `Authorization: Bearer TOKEN` (or `x-api-key`) to
 `/v1/chat/completions`, `/v1/messages` or `/v1/responses`. Each of the three
@@ -549,6 +582,22 @@ whatever runs on one server only (its web search, say) is refused with 400.
 `/v1/audio/speech`, `/v1/audio/transcriptions`, `/v1/rerank` and `/v1/videos` go
 to the server of their model. `/v1/models`, `/v1/usage` and
 `/v1/credentials/check` tell what there is.
+
+`/v1/pi/stream` and `/v1/pi/models` speak pi-native, omp's own words for a
+talk. A chat on another computer uses them with a provider of this kind:
+
+```json
+{
+  "providers": {
+    "far": { "url": "https://my-gateway/v1", "transport": "pi-native", "key_env": "FAR_TOKEN" }
+  }
+}
+```
+
+Over a plain `http://` address (a tunnel such as WireGuard), its requests after
+the first upload only what changed, through `/v1/tunnel`;
+`providers.delta_tunnel` set to `false` turns that off. The tunnel's frames are
+our own, so it works between our chat and our gateway only.
 
 `--clients` names more tokens, each for some models and accounts. Only the
 SHA-256 of a token is in the file, which is read again for each request:
@@ -585,6 +634,10 @@ A key that is used up is blocked for all who borrow it. `"pool"` (or
 `{"*": false, "openai": ["work"], "anthropic": true}`. It steers, and does not
 protect: whoever has the token can ask for everything. To give a program less,
 use the gateway.
+
+`agent usage accounts` names every account (`--redact` shortens the names),
+`invalidate` makes the next report a new one, `clients` says who used what
+through a broker, and `--history [--days N]` shows earlier reports.
 
 `agent usage` shows what is left where a server tells it (OpenRouter and
 DeepSeek; `"usage": "openrouter"` on a provider that speaks like one of them).
@@ -1243,7 +1296,10 @@ own keys and buttons. Input is sent only after five quiet seconds, stops when
 you touch something, and Escape during a call closes the desktop to that chat
 until `/computer on`; what a gesture holds is let go. Where it cannot listen, no
 input is sent. It needs `libXi` on X11 and, on a Mac, Input Monitoring for your
-terminal; Wayland gives no way to listen, so this protection is not there.
+terminal (System Settings > Privacy & Security > Input Monitoring). If you accept
+input with no listener, `agent config computer.unwatched_input true` sends it;
+it is off, and a project cannot turn it on. Wayland gives no way to listen, so
+this protection is not there.
 
 `capabilities`, `features`, `focused_window`, `tree_delta` and `close` answer
 what their names say. A `run` script sees `args`, and with `read_only` may only
@@ -1597,3 +1653,42 @@ with the address, and only until the relay ends. Nothing goes to omp's service.
 
 Chats are spread over a provider's stored accounts: each chat begins on one and
 passes to the next when it is used up. `dry-balance` shows that spread.
+
+## Pictures
+
+`read photo.png?q=what does the sign say` answers about the picture: the model of
+`modelRoles.vision`, else the default, else the one you talk to
+(`images.questionRouting: "active"` for that one only;
+`images.questionTimeoutMs`). `images.describeForTextModels` gives a model that
+cannot see a description instead, `images.noAutoResize` sends files at their own
+size, and beyond what a provider takes the oldest pictures are left out, in steps
+of `images.evictionStep` percent.
+
+`images.urls.enabled` sends an address in place of the picture. Backends
+(`images.urls.backends`): `command` (`images.urls.command`, `{file}`, `{mime}`,
+`{ext}`; its last printed address is used), `direct` (our own server on
+`images.urls.bindHost`, named by `publicBaseUrl`, for `ttlHours`) and `ssh` (a
+reverse tunnel to `sshTarget`:`sshRemotePort`). Anyone with such an address can
+see the picture. Where no backend works, or the provider cannot fetch it, the
+picture goes in the request. `agent images status|doctor|probe|purge`.
+
+## More on MCP servers
+
+`mcp.startupTimeoutMs` is how long a server has at the start of a turn; one that
+is not ready is left out until the next (unset: we wait up to a minute).
+`mcp.idleStopMinutes` stops a shared server nobody uses (unset: never).
+`mcp.namespaceThreshold` presents a server with more tools than that as one,
+`NAME__tools`; its calls are checked and recorded as the tool they name (unset:
+off). `mcp.builtinTransforms` (on) leaves out Codex's `node_repl` while `eval`
+runs JavaScript. `mcp.notifications` subscribes to a server's resources and says
+at the next turn which changed. A session an editor drives over ACP takes the
+editor's servers, and of those on this computer only `mcp.acpServers`.
+
+## Sealed links
+
+With `share.serverUrl` set to a server of yours (`agent relay` serves `/s`),
+`/share` and `agent sessions share` seal the chat on this computer and upload the
+sealed bytes only; the link's part after `#` is the key. `share.redactSecrets`
+(on) hides keys first. `share.store: "gist"` keeps the sealed bytes in a secret
+gist instead. Unset, `sessions share` makes a plain gist after you have read it.
+`stream.serverUrl` is the server of `agent stream`.

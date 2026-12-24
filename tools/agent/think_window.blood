@@ -1,0 +1,77 @@
+namespace agent
+
+// `compaction.experimental_context_management`: instead of a summary, a new
+// window of context that keeps the notebook, the latest request and the last
+// steps. All that was said stays readable at history://current/full.
+
+priv const NEW_CONTEXT: str = r#",{"name":"new_context","description":"Start a new window of context before your next request: the earlier talk leaves your view, without being summed up. Kept are your `context_notes`, the latest request and the last steps; the rest can be read at history://current/full. Save what you need with `context_notes` first.","inputSchema":{"type":"object","properties":{}}}"#
+priv const NEW_WINDOW: str = "[A new context window. All that was said before is at history://current/full (read it, or a part such as history://current/full:1-200)."
+
+fn windowed(root: str) -> bool needs { std.sys.Fs, std.sys.Env } {
+    match run_setting(root, "compaction", "experimental_context_management") { .Some(v) => v.as_bool() ?? false, .None => false }
+}
+
+pub fn Shop.window_offer(s: Shop) -> str needs { std.sys.Fs, std.sys.Env } { if windowed(s.root) { NEW_CONTEXT.clone() } else { "" } }
+
+pub fn Shop.new_context(s: Shop) -> str needs { Machine } fails { Failed } {
+    if !windowed(s.root) { fail Failed { why: "compaction.experimental_context_management is off" } }
+    s.keep_file("rollover", "")?
+    "A new window starts before your next request."
+}
+
+/// Whether the model asked for a new window.
+pub fn Mind.window_asked(m: Mind) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(std.path.join(m.desk, "rollover")) ?? false }
+
+/// Starts a new window. False if there is nothing to leave behind.
+pub fn Mind.new_window(m: Mind, mut messages: Vec<str>, mut v: View) -> bool needs { Machine, std.sys.Stdio } fails { Failed } {
+    for x in ["rollover", "window_reminded"] { let _ = try std.sys.Fs.remove(std.path.join(m.desk, x)) }
+    let cut = cut_at(messages, m.kept_of_last(messages))
+    if cut < 3 { return false }
+    let request: str = ""
+    for k in 1..cut {
+        if !messages[k].starts_with("{\"role\":\"user\"") { continue }
+        let said = text_at(std.json.Value.parse(messages[k]) ?? std.json.Value.Null, "content")
+        if !said.starts_with(NEW_WINDOW) { request = said } else if place(said, "\n\n[The latest request:]\n", 0) is .Some(at) { request = said[at + 25..said.len()].clone() }
+    }
+    let notes = std.text.trim(file_text(std.path.join(m.desk, "notes.md")) ?? "")
+    let head = "$NEW_WINDOW]${if notes.is_empty() { "" } else { "\n\n[Your notes:]\n$notes" }}${if request.is_empty() { "" } else { "\n\n[The latest request:]\n$request" }}"
+    let new: Vec<str> = [messages[0].clone(), "{\"role\":\"user\",\"content\":${std.json.encode(head)}}"]
+    for x in messages[cut..messages.len()] { new.push(x.clone()) }
+    unsign(mut new, 1)
+    m.write_talk(new)?
+    messages = new
+    m.summed_by("a new context window", mut v)?
+    true
+}
+
+/// Once in a window, close to the threshold, the model is told to save.
+pub fn Mind.window_reminder(m: Mind, root: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    let mark = std.path.join(m.desk, "window_reminded")
+    if !windowed(root) || m.used() * 10 < m.room * 8 || (std.sys.Fs.exists(mark) ?? false) { return .None }
+    let _ = try std.sys.Fs.write_atomic(mark, "")
+    .Some("[The context window is nearly full. Save what you are doing and what you must not forget with `context_notes`.]")
+}
+
+/// history://current/full: every message of this talk once, numbered.
+pub fn Shop.history_page(s: Shop, rest: str) -> str needs { Machine } fails { Failed } {
+    if !windowed(s.root) || rest != "current/full" { fail Failed { why: "there is history://current/full, with compaction.experimental_context_management" } }
+    let desk = s.desk()
+    let out: str = ""
+    let entry: u64 = 0
+    let seen: std.Set<str> = std.Set.new()
+    let files: Vec<str> = []
+    let n: u64 = 0
+    while std.sys.Fs.exists(std.path.join(desk, "talk-$n.jsonl")) ?? false { files.push("talk-$n.jsonl"); n += 1 }
+    files.push("talk.jsonl")
+    for f in files {
+        for l in std.text.lines(file_text(std.path.join(desk, f)) ?? "") {
+            if seen.contains(l.clone()) || l.contains(NEW_WINDOW) { continue }
+            seen.insert(l.clone())
+            let v = std.json.Value.parse(l) ?? continue
+            entry += 1
+            out.push("[$entry] ${text_at(v, "role")}: ${text_at(v, "content")}\n")
+            for c in parts_of(dig(v, ["tool_calls"])) { out.push("call ${text_at(dig(c, ["function"]), "name")} ${text_at(dig(c, ["function"]), "arguments")}\n") }
+        }
+    }
+    out
+}

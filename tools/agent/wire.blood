@@ -286,7 +286,9 @@ priv fn answer_editor(w: Wish, method: str, p: std.json.Value, mut open: Vec<Tal
         "session/new" | "session/load" => {
             let dir = text_at(p, "cwd")
             let again = if method == "session/load" { text_at(p, "sessionId") } else { "" }
-            let t = try { open_talk(Wish { dir: if dir.is_empty() { w.dir.clone() } else { dir }, resume: again.clone(), ..w.clone() })? } catch {
+            let at = if dir.is_empty() { w.dir.clone() } else { dir.clone() }
+            let host = if dig(p, ["mcpServers"]) is .Null { "" } else { start_acp_servers(dig(p, ["mcpServers"]), at, w.set)? }
+            let t = try { open_talk(Wish { dir: at.clone(), resume: again.clone(), host, ..w.clone() })? } catch {
                 std.sys.IoError { kind, path } => fail Failed { why: "$path: ${kind.message()}" },
                 Failed { why } => fail Failed { why },
             }

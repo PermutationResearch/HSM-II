@@ -188,10 +188,14 @@ files come over the link as before (`upstream.log` there says why). With
     checkout mount c ~/mnt --proto fuse       on Linux: by FUSE, not NFS
     checkout unmount ~/mnt
 
-`serve` is an NFSv3 server written in Blood. It listens on 127.0.0.1 only, on a
+`serve` is an NFSv3 and NFSv4.0 server written in Blood. It listens on 127.0.0.1 only, on a
 port it is given, and `mount` starts it when it is not running. Mounting uses
 macOS's own `mount_nfs` as you, without `sudo`, into an empty folder of yours.
-`serve stop` unmounts everything. `serve restart` replaces the server under the
+`serve stop` unmounts everything. Where a mount is in use it refuses the first
+time and forces when asked again, as ovnfs does; `ctl stop` does the same. On
+Linux an NFS mount in use stays until what is open is closed, since `umount -f`
+does no more there; ovnfs does the same. A FUSE mount ends with its server, so
+`restart` asks twice for one too. `serve restart` replaces the server under the
 mounts, and they stay. **So does a server that was killed**: the next one takes
 its port and answers the same file handles, so an NFS mount stays where it is
 and a file open in it stays open; what reads or writes meanwhile waits. If the
@@ -215,14 +219,18 @@ systemd user unit on Linux, that keeps `checkout serve keep` running; that
 starts the server whenever it finds it gone. `serve stop` still stops it, until
 the next command that starts it. Reading a mount in the seconds before the
 server is back can wait until the old mount gives up. Run `install` again after
-moving the program. Tried with stand-ins for `launchctl` and `systemctl`, not
-with the real ones.
+moving the program. Tried with a real `systemd --user` on Linux; on a Mac only
+with a stand-in for `launchctl`.
 `--json` works on `start` and `status`.
 
 Where there is no `mount_nfs`, as on most Linux systems, mounts are made by FUSE
-instead, lazy checkouts included, and `--proto` chooses. `attach --lazy` and
-`share HOST` still need `mount_nfs` on the other machine, so it has to be a Mac;
-`send` works with either.
+instead, lazy checkouts included, and `--proto` chooses. `--proto nfs` there
+runs `mount -t nfs`, which only root may.
+
+`--proto smb` mounts through SMB (see below), with a server of its own for each
+mount that ends when it is unmounted: by `mount_smbfs` on a Mac, and by
+`mount -t cifs`, as root, on Linux. Neither has been tried with the real program:
+the test puts a stand-in for `mount_smbfs` that reads the share.
 
 With `--proto fuse`, on Linux, the same server speaks the kernel's protocol on
 `/dev/fuse` and `fusermount3` mounts it as you. `ctl`, `unmount` and
@@ -298,6 +306,20 @@ mount still needs a ticket, which works once. `serve restart` without
 **NFS has no passwords and encrypts nothing.** Whoever is at a listed address,
 or can pass for it on the network, can read what is served, and change it.
 Use it only on a network you trust; `serve` warns when you do.
+
+## NFSv4.0
+
+The same port also answers NFSv4.0, for clients that ask for it; `mount` and
+`new` use NFSv3, as ovnfs's do. `checkout ticket NAME` prints the command:
+
+    mount -t nfs4 -o vers=4.0,port=PORT,soft 127.0.0.1:/NAME/TICKET DIR
+
+It keeps open files and byte-range locks, and may hand a client a file to cache
+(a read delegation), which it asks back when the file is changed by NFSv3, FUSE
+or a `checkout` command. Locks and opens are lost when the server restarts; the
+client then opens its files again. It refuses, as ovnfs does, share
+reservations, named attributes and minor versions other than 0. Unlike ovnfs it
+also refuses hard links, FIFOs and sockets, and one mount shows one checkout.
 
 ## Holding small writes
 
@@ -405,8 +427,10 @@ connection each, so reuse connections (`ControlMaster`) if there are many.
 `apply` does not work on it, having no folder here: `push` and `pull` do.
 
 `attach --lazy` forwards a port there to this server with `ssh -R`, and the other
-machine mounts from it with `mount_nfs`, so it must be a Mac, and needs no
-`checkout`. It reads files as it uses them, what it writes is written here, and
+machine mounts from it. A Mac does that with its `mount_nfs` and needs no
+`checkout`. A Linux with no `mount_nfs` mounts by FUSE, with `checkout` there
+(put there as `send` does) passing what its kernel asks to this server; that
+mount ends when the server here restarts. It reads files as it uses them, what it writes is written here, and
 it is unmounted when the command ends. While it is attached, programs on that
 machine can reach the server's port. A change made through `attach` can take up
 to 5 s to show in the checkout's own mount here, which keeps what it read for

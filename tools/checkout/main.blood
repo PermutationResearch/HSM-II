@@ -30,6 +30,7 @@ priv fn runs_alone(command: Command) -> bool {
         .Serve { action, .. } => action == "run" || action == "keep",
         .Mesh { action, .. } => action == "run",
         .LinkServe { .. } | .ShareServe { .. } => true,
+        .Smb { wanted, .. } => wanted is .Some(_),
         _ => false,
     }
 }
@@ -55,6 +56,8 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
     // Git runs this from inside a server that is waiting for its answer, so it
     // must not ask the server anything.
     if c.command is .LinkPipe { socket, name } { link_pipe(socket, name)?; return 0 }
+    // Runs where there are no checkouts of its own to open.
+    if c.command is .FuseRelay { server, checkout, ticket, dir, read_only } { fuse_relay(server, checkout, ticket, dir, read_only)?; return 0 }
     // What runs on its own ends if its folders are gone, and makes none anew.
     if c.state is .Some(state) && kind_of(state) is .None && runs_alone(c.command) {
         if c.command is .Serve { action, .. } && action == "keep" { drop_keeper(state)? }
@@ -67,6 +70,10 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
         // It died: what is mounted would answer nothing until it is back.
         if !(c.command is .Stop) { p.revive()? }
     }
+    // And once it is done, so that it sees what was changed: NFSv4 clients
+    // hold delegations of files.
+    let asks = !(c.command is .Serve { .. }) && !(c.command is .Ctl { .. })
+    defer { if asks { let _ = p.control("flush") } }
     match c.command {
         .Version | .Help { .. } => {},
         .Update { check } => p.update(check)?,
@@ -86,8 +93,9 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
         .Stop => { return p.serve_command("stop", p.memory, c.json)? },
         .Restart => { return p.serve_command("restart", p.memory, c.json)? },
         .Ctl { op, arg } => {
-            // The four requests of this server take a word; all else is JSON.
-            let plain = (op == "status" || op == "limit" || op == "drop" || op == "stop") && !(arg is .Some(a) && a.starts_with("{"))
+            // Three requests of this server take a word; all else is JSON. `stop` is
+            // one of those: as in ovnfs it unmounts, and refuses a mount in use.
+            let plain = (op == "status" || op == "limit" || op == "drop") && !(arg is .Some(a) && a.starts_with("{"))
             if op == "run" { return p.admin_run(arg ?? "{}")? }
             if op == "subscribe" && (arg ?? "{}") == "{}" { p.subscribe()? }
             else if plain { say(p.ctl(op, arg)?)? } else {
@@ -97,14 +105,14 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
             }
         },
         .Mount { what, dir, proto } => say(p.mount(what, dir, proto)?)?,
-        .Smb { what, listen } => p.smb(what, listen)?,
+        .Smb { what, listen, wanted } => p.smb(what, listen, wanted)?,
         .Unmount { dir } => p.unmount(dir)?,
         .Ticket { what } => say(p.client_command(what)?)?,
         .Subscribe => p.subscribe()?,
         .Share { checkout, to, rw } => {
             let _ = p.record(checkout)?
             match to {
-                .Some(there) => p.attach_there(checkout, there, .None, !rw)?,
+                .Some(there) => p.attach_there(checkout, there, .None, !rw, .None)?,
                 .None => p.share(checkout, rw)?,
             }
         },
@@ -140,6 +148,7 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
         },
         .LinkServe { name, socket } => p.link_serve(name, socket)?,
         .LinkPipe { .. } => {},
+        .FuseRelay { .. } => {},
         .ShareServe { checkout, mode } => p.share_serve(checkout, mode == "rw")?,
         .Fill { name } => p.fetch_rest(name)?,
         .Receive { name, source, socket, tree, listing, url, commit } => {
@@ -276,7 +285,7 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
             let within = if words.len() == 2 { words[0].clone() } else { "." }
             p.send(within, words[words.len() - 1], name, copy, remote_bin, c.json)?
         },
-        .Attach { within, to, name, lazy, remote_bin } => if lazy { p.attach_there(within, to, name, false)? } else { p.send(within, to, name, false, remote_bin, c.json)? },
+        .Attach { within, to, name, lazy, remote_bin } => if lazy { p.attach_there(within, to, name, false, remote_bin)? } else { p.send(within, to, name, false, remote_bin, c.json)? },
         .Pull { name, from, dry_run, force } => { return p.pull(name, from, dry_run, force, c.json)? },
         .Push { name, to } => p.push(name, to, c.json)?,
         .Prune { dir, idle, no_diff, dry_run, force } => p.prune(filter_of(dir, idle, no_diff)?, dry_run, force, c.json)?,

@@ -231,14 +231,18 @@ priv fn watch_chat(name: str) -> u8 needs { Machine, std.sys.Stdio } fails { Fai
 /// person has seen what goes out and said yes.
 priv fn share(name: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
     if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) { fail Failed { why: "sharing needs a person at a terminal, who reads it and says yes" } }
-    let text = nameless(as_markdown(title_of(name), exchanges(name)))
+    let set = settings(std.sys.Fs.resolve(".")?, "")?
+    let text = start_share_words_of(set, nameless(as_markdown(title_of(name), exchanges(name))))
     let path = std.path.join(desk_of(name), "shared.md")
     std.sys.Fs.write_atomic(path, text)?
-    std.sys.Stdio.write_out("${plain(text)}\n\nThis goes to GitHub in your name, as a gist that is not listed but that anyone with its address can read. Share it? Type yes: ")?
+    let sealed = !start_share_to(set).is_empty()
+    let goes: str = if sealed { "This goes sealed to ${start_share_to(set)}; anyone with the whole link can read it." } else { "This goes to GitHub in your name, as a gist that is not listed but that anyone with its address can read." }
+    std.sys.Stdio.write_out("${plain(text)}\n\n$goes Share it? Type yes: ")?
     let typed = std.bytes.Bytes.new()
     let _ = std.sys.Stdio.read_in(mut typed)?
     if std.text.trim(std.text.from_utf8_lossy(typed.view_of())) != "yes" { std.sys.Stdio.eprintln("nothing was shared"); return 1 }
-    std.sys.Stdio.write_out("${host([std.sys.Env.var("GH_BIN") ?? "gh", "gist", "create", "--desc", "A chat with an agent", path], "")?}\n")?
+    let link = if sealed { start_sealed_share(set, text)? } else { host([std.sys.Env.var("GH_BIN") ?? "gh", "gist", "create", "--desc", "A chat with an agent", path], "")? }
+    std.sys.Stdio.write_out("$link\n")?
     0
 }
 

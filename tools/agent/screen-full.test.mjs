@@ -226,6 +226,8 @@ test("every other key of the window does its work from a chord of one's own", as
   const copies = [...r.out.matchAll(/\x1b\]52;c;([A-Za-z0-9+/=]+)\x07/g)].map((m) =>
     Buffer.from(m[1], "base64")
       .toString()
+      // A long folder folds the header into more rows.
+      .replace(/^m in [^]*?\/help/, "header\n/help")
       .replace(/^m in .*/, "header"),
   );
   const head = "header\n/help\n› go\n";

@@ -15,7 +15,8 @@ pub fn Shop.managed_jdk(s: Shop) -> str needs { Machine } fails { Failed } {
 }
 
 priv fn got(url: str) -> std.json.Value needs { Machine } fails { Failed } {
-    let said = desk_run(["/usr/bin/curl", "-sSfL", "--max-time", "60", "--", url.clone()])?
+    let asked: Result<str, Failed> = try desk_run(["/usr/bin/curl", "-sSfL", "--max-time", "60", "--", url.clone()])
+    let said = match asked { .Ok(said) => said, .Err(e) => fail Failed { why: "$url could not be fetched: ${clip(e.why, 300)}" } }
     std.json.Value.parse(said) ?? fail Failed { why: "$url did not answer as expected" }
 }
 
@@ -24,6 +25,12 @@ priv fn unpacked(url: str, sha256: str, into: str) needs { Machine } fails { Fai
     if url.is_empty() || sha256.len() != 64 { fail Failed { why: "the release names no file with a checksum: $url" } }
     let script = "set -e; f=\"$$2/fetching\"; curl -sSfL --max-time 3600 -o \"$$f\" -- \"$$1\"; sum=$$( (command -v sha256sum >/dev/null && sha256sum \"$$f\" || shasum -a 256 \"$$f\") | cut -c1-64); [ \"$$sum\" = \"$$3\" ] || { rm -f \"$$f\"; echo 'the checksum differs' >&2; exit 1; }; case \"$$1\" in *.zip) unzip -qo \"$$f\" -d \"$$2\";; *) tar -xzf \"$$f\" -C \"$$2\";; esac; rm -f \"$$f\""
     let _ = desk_run(["/bin/bash", "-c", script, "fetch", url.clone(), into.clone(), sha256.clone()])?
+}
+
+/// The JDK for Ghidra: the person's `JAVA_HOME`, else the one we fetched. The
+/// limits start with a clean environment, so it is named to them.
+pub fn Shop.java_home(s: Shop) -> str needs { Machine } fails { Failed } {
+    match std.sys.Env.var_non_empty("JAVA_HOME") { .Some(given) => given, .None => s.managed_jdk()? }
 }
 
 /// Downloads what Ghidra needs and gives its headless program.
@@ -38,7 +45,8 @@ pub fn Shop.fetch_ghidra(s: Shop) -> str needs { Machine } fails { Failed } {
     let os: str = if system[0] == "Darwin" { "mac" } else { "linux" }
     let arch: str = if system[system.len() - 1] == "x86_64" { "x64" } else { "aarch64" }
     if std.sys.Env.var("JAVA_HOME") is .None && s.managed_jdk()?.is_empty() {
-        let kits = got("${std.sys.Env.var("AGENT_JDK_RELEASES") ?? "https://api.adoptium.net/v3/assets/latest/25/hotspot"}?image_type=jdk&os=$os&architecture=$arch")?
+        let asked: Result<std.json.Value, Failed> = try got("${std.sys.Env.var("AGENT_JDK_RELEASES") ?? "https://api.adoptium.net/v3/assets/latest/25/hotspot"}?image_type=jdk&os=$os&architecture=$arch")
+        let kits = match asked { .Ok(kits) => kits, .Err(e) => fail Failed { why: "${e.why}. Install a JDK 21 or newer yourself and set JAVA_HOME to it; Ghidra is then fetched alone" } }
         let kit = kits.at(0) ?? fail Failed { why: "there is no Java kit for $os on $arch" }
         unpacked(text_at(dig(kit, ["binary", "package"]), "link"), text_at(dig(kit, ["binary", "package"]), "checksum"), folder)?
     }
