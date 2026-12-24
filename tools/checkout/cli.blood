@@ -352,6 +352,8 @@ pub enum Command {
         listen: Option<str>,
         @cli.Command(help: "With --listen: a machine that may", value_name: "IP")
         allow: Vec<str>,
+        @cli.Command(help: "For start and restart: what later mounts use unless they say, nfs or fuse", value_name: "PROTO")
+        proto: Option<str>,
     },
     /// `serve status`.
     Status,

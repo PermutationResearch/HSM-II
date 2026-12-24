@@ -178,6 +178,7 @@ files come over the link as before (`upstream.log` there says why). With
 ## Server and mounts
 
     checkout serve start|stop|status|logs     `status` when none is given
+    checkout serve start --proto fuse         how later mounts are made, on Linux
     checkout start|stop|restart|status        the same, as `ovnfs` spells them
     checkout mount fix-dates ~/mnt            a checkout, readable and writable
     checkout mount snap:1 ~/mnt-1             a snapshot, read-only

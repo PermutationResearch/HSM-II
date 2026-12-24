@@ -616,6 +616,15 @@ test(
   },
 );
 
+test("serve --proto says how later mounts are made", { skip: !hasFuse }, (t) => {
+  const l = mounts(t, FILES);
+  assert.match(l.run("serve", "start", "--proto", "smb").stderr, /nfs or fuse/);
+  l.ok("serve", "start", "--proto", "fuse");
+  l.ok("new", ".", "--name", "c", "--copy");
+  l.ok("mount", "c", l.at);
+  assert.match(readFileSync("/proc/self/mounts", "utf8"), new RegExp(` ${l.at} fuse\\.checkout `));
+});
+
 test(
   "fuse shows a lazy checkout and a snapshot, and writes no snapshot",
   { skip: !hasFuse },

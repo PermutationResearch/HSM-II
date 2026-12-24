@@ -55,7 +55,8 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
     match c.command {
         .Version | .Help { .. } => {},
         .Update { check } => p.update(check)?,
-        .Serve { action, memory, write_memory, listen, allow } => {
+        .Serve { action, memory, write_memory, listen, allow, proto } => {
+            if proto is .Some(chosen) { p.default_proto(chosen)? }
             if listen is .Some(at) {
                 if action != "start" && action != "restart" && action != "run" { fail Refused { why: "--listen goes with serve start or restart" } }
                 p.listen = at.clone()

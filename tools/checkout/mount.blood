@@ -185,8 +185,9 @@ pub fn Places.mount(p: Places, what: str, dir: str, proto: str = "") -> str need
 
 priv fn Places.attach(p: Places, what: str, dir: str, proto: str) -> str needs { Disk } fails { Refused, std.sys.IoError } {
     if !proto.is_empty() && proto != "nfs" && proto != "fuse" { fail Refused { why: "--proto is nfs or fuse, not $proto" } }
+    let how: str = if proto.is_empty() { p.chosen_proto()? } else { proto.clone() }
     // NFS where the system can mount it for us, else FUSE where there is one.
-    let by_fuse = proto == "fuse" || (proto.is_empty() && kind_of("/sbin/mount_nfs") is .None && kind_of("/dev/fuse") is .Some(_))
+    let by_fuse = how == "fuse" || (how.is_empty() && kind_of("/sbin/mount_nfs") is .None && kind_of("/dev/fuse") is .Some(_))
     let snapshot = what.starts_with("snap:")
     // Says now what is wrong with it, not the server.
     let _ = p.export(what)?
@@ -278,6 +279,18 @@ priv fn Places.step_aside(p: Places) needs { Disk } fails { Refused, std.sys.IoE
         if p.status() is .None { return }
         std.sys.Clock.sleep(std.time.millis(50))
     }
+}
+
+/// `serve --proto`: kept, for the mounts that do not say how.
+pub fn Places.default_proto(p: Places, proto: str) needs { Disk } fails { Refused, std.sys.IoError } {
+    if proto != "nfs" && proto != "fuse" { fail Refused { why: "--proto is nfs or fuse, not $proto; `checkout smb` serves SMB" } }
+    if kind_of(p.serve_dir()) is .None { std.sys.Fs.create_dir_mode(p.serve_dir(), 448)? }
+    write(std.path.join(p.serve_dir(), "proto"), proto)?
+}
+
+priv fn Places.chosen_proto(p: Places) -> str needs { Disk } fails { Refused } {
+    let file = std.path.join(p.serve_dir(), "proto")
+    if kind_of(file) is .None { "" } else { read(file)? }
 }
 
 /// `checkout serve ACTION`.
