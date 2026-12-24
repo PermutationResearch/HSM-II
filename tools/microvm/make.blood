@@ -62,6 +62,8 @@ priv struct Wish {
     memory: u64 = 512u64
     from: Option<str> = .None
     volume: Vec<str> = []
+    /// Buckets of an object store to mount.
+    bucket: Vec<str> = []
     /// No folder of the Mac at /work.
     bare: bool = false
 }
@@ -74,6 +76,7 @@ priv fn kind_of(w: Wish, me: str) -> Kind needs { Stay, std.sys.Tty } fails { Re
         more.push(s)
     }
     for v in w.volume { more.push(volume_share(v)?) }
+    for b in w.bucket { more.push(bucket_share(b)?) }
     if more.len() > 15 { fail Refused { why: "a machine can have 16 folders" } }
     let .Some(snapshot) = w.from else {
         if w.own_disk && w.disk is .None { fail Refused { why: "--own-disk needs --disk" } }
@@ -99,6 +102,7 @@ priv fn kind_of(w: Wish, me: str) -> Kind needs { Stay, std.sys.Tty } fails { Re
     if w.disk is .Some(_) || w.image is .Some(_) || w.own_disk { fail Refused { why: "a copy has the disk of its snapshot" } }
     if !more.is_empty() { fail Refused { why: "a copy has the folders and volumes of its snapshot; only /work can be another" } }
     if w.net && k.mac.is_empty() { fail Refused { why: "the snapshot was made without --net" } }
+    for s in k.shares { if s.mounted { fail Refused { why: "a machine with a mounted bucket cannot be copied" } } }
     // Leave to write is not copied: whoever makes the copy has to give it.
     // A volume is there to be written to.
     for i in 0..k.shares.len() { k.shares[i].rw = k.shares[i].rw && (w.rw || !k.shares[i].volume.is_empty()) }

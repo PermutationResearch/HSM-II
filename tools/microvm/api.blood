@@ -8,6 +8,10 @@ priv struct Resume { enabled: std.json.Value = std.json.Value.Null }
 
 @derive(std.Json)
 priv struct Mount { name: str = "", path: str = "" }
+/// A prefix of a bucket at a path: `ro`, `overlay` (written, then thrown away)
+/// or `writeback`.
+@derive(std.Json)
+priv struct BucketMount { bucket: str = "", prefix: str = "", path: str = "", mode: str = "ro" }
 
 @derive(std.Json)
 priv struct Network {
@@ -95,6 +99,7 @@ priv struct NewSandbox {
     metadata: Option<std.Map<str, str>> = .None
     envVars: Option<std.Map<str, str>> = .None
     volumeMounts: Option<Vec<Mount>> = .None
+    vmonS3Mounts: Option<Vec<BucketMount>> = .None
     mcp: Option<std.json.Value> = .None
 }
 
@@ -291,8 +296,16 @@ priv fn create(s: Server, mut c: Conn, r: Request) -> Reply needs { Serving } fa
     }
     let volume: Vec<str> = []
     if ask.volumeMounts is .Some(all) { for m in all { volume.push("${m.name}:${m.path}") } }
+    let bucket: Vec<str> = []
+    if ask.vmonS3Mounts is .Some(all) {
+        for m in all {
+            let mode = match m.mode { "ro" => "ro", "overlay" => "overlay", "writeback" => "rw", _ => fail wrong("a bucket mount's mode is ro, overlay or writeback") }
+            if m.bucket.is_empty() || !m.path.starts_with("/") { fail wrong("a bucket mount has a bucket and an absolute path") }
+            bucket.push("s3://${m.bucket}/${m.prefix}:${m.path}:$mode")
+        }
+    }
     let (snapshot, image) = template_of(ask.templateID)?
-    let wish = Wish { from: snapshot.clone(), image: image.clone(), net: false, volume: volume.clone(), bare: true }
+    let wish = Wish { from: snapshot.clone(), image: image.clone(), net: false, volume: volume.clone(), bucket, bare: true }
     if image is .Some(_) && template_info(image ?? "").cpuCount > 0u32 { let t = template_info(image ?? ""); wish.cpus = t.cpuCount; wish.memory = t.memoryMB }
     let k = kind_of(wish, s.me)?
     if !k.mac.is_empty() { fail wrong("this template was saved with a network, which cannot be taken away") }

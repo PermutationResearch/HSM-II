@@ -26,11 +26,16 @@ pub fn list_of_volumes() -> Vec<str> needs { Stay } {
 }
 
 /// NAME:/PLACE, or NAME:/PLACE:ro, as the folder it is.
-pub fn volume_share(text: str) -> Share needs { Stay } fails { Refused } {
+pub fn volume_share(text: str) -> Share needs { Stay } fails { Refused, std.sys.IoError } {
     let s = share_of(if text.ends_with(":ro") { text[0..text.len() - 3].clone() } else { "$text:rw" }) ?? fail Refused { why: "write --volume as NAME:/PLACE, or NAME:/PLACE:ro; not $text" }
     let name = s.folder.clone()
     s.folder = full(volume_dir(name)?)?
     s.volume = name
+    let store = volume_store(s.volume)
+    if !store.is_empty() {
+        if !in_use(s.volume, "") { bring_down(store, s.folder)? }
+        if s.rw { s.keep = store }
+    }
     s
 }
 
@@ -41,6 +46,15 @@ pub fn remove_volume(name: str) needs { Stay } fails { Refused, std.sys.IoError 
         if l.state == "snapshot" { continue }
         let k = kind_in(std.path.join(machines(), l.name)) ?? continue
         for s in k.shares { if s.volume == name { fail Refused { why: "${l.name} has the volume $name" } } }
+    }
+    // In an object store, the volume is what is under its prefix.
+    let store = volume_store(name)
+    if !store.is_empty() {
+        let st = store_of(store)?
+        let work = work_folder()?
+        defer { let _ = try std.sys.Fs.remove_tree(work) }
+        for o in objects(st, "", work)? { delete_object(st, o.key, work)? }
+        let _ = try std.sys.Fs.remove("$dir.held")
     }
     std.sys.Fs.remove_tree(dir)?
 }

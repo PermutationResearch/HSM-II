@@ -145,16 +145,22 @@ priv fn content_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Repl
     if !volume_token_fits(s, name, r.header("authorization")) { need_key(s, r)? }
     let path = r.param("path")
     if path.is_empty() { fail wrong("path is needed") }
+    // In an object store, a volume that no machine can write to is brought up to
+    // date first, and a change is sent at once.
+    let store = if in_use(name, "") { "" } else { volume_store(name) }
+    if !store.is_empty() { bring_down(store, volume_dir(name)?)? }
     let at = inside_volume(name, path)?
     let what = seg[2].clone()
     let mode = std.num.parse_u64(r.param("mode")) ?? 0u64
     let force = r.param("force") == "true"
-    match what {
+    let reply = match what {
         "path" => path_call(mut c, r, at, path)?,
         "dir" => dir_call(r, std.sys.Fs.resolve(volume_dir(name)?)?, at, path, mode, force)?,
         "file" => file_call(mut c, r, std.sys.Fs.resolve(volume_dir(name)?)?, at, path, mode, force)?,
         _ => fail missing("there is no such address"),
     }
+    if !store.is_empty() && r.method != "GET" && r.method != "HEAD" { send_up(store, volume_dir(name)?)? }
+    reply
 }
 
 /// One path: what it is, its permissions, or away with it.

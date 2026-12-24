@@ -7,7 +7,7 @@ import { writeFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { createServer, request } from "node:http";
 import { promisify } from "node:util";
-import { Sandbox, Secret } from "e2b";
+import { Sandbox, Secret, Volume } from "e2b";
 import { admin, api, cli, done, pause, step, to, url, user } from "./steps.mjs";
 
 const box = await Sandbox.create("base", { timeoutMs: 300_000 });
@@ -959,7 +959,7 @@ const objectStore = async () => {
         return a.writeHead(403).end();
       }
       const url = new URL(q.url, "http://s3");
-      const name = decodeURIComponent(url.pathname.slice("/bucket/".length));
+      const name = decodeURIComponent(q.url.split("?")[0].slice("/bucket/".length));
       if (url.searchParams.get("list-type")) {
         const prefix = url.searchParams.get("prefix");
         const all = [...held].filter(([k]) => k.startsWith(prefix)).sort();
@@ -1032,6 +1032,67 @@ await step(
       "shared-one",
     ]);
     assert.ok(store.held.has("g/templates/shared-one.tar.gz"));
+    store.close();
+    await restart("");
+  },
+  90_000,
+);
+await step(
+  "volumes and mounted buckets of an object store",
+  async () => {
+    const store = await objectStore();
+    await restart(`${store.env} MICROVM_VOLUME_STORE=s3://bucket/vols`);
+    const home = process.env.MICROVM_HOME;
+    const sh = (words) => execSync(`sudo sh -c '${words}'`, { encoding: "utf8" });
+    const text = (key) => store.held.get(key)?.toString();
+    // A volume is what is under its prefix: what another Mac put there is in it.
+    store.held.set("vols/local/cloud-data/from/cloud.txt", Buffer.from("cloud"));
+    store.held.set("vols/local/cloud-data/../../escape", Buffer.from("no"));
+    const volume = await Volume.create("cloud-data");
+    assert.equal(await volume.readFile("/from/cloud.txt"), "cloud");
+    await volume.writeFile("/made.txt", "here");
+    assert.equal(text("vols/local/cloud-data/made.txt"), "here");
+    // What a machine writes goes up when it stops. Its folder is what it shares.
+    const holder = await Sandbox.create("base", {
+      timeoutMs: 60_000,
+      volumeMounts: { "/data": volume },
+    });
+    const dir = `${home}/volumes/cloud-data`;
+    sh(
+      `echo -n from-the-guest >${dir}/guest.txt; rm ${dir}/made.txt; ln -s /etc/hostname ${dir}/link`,
+    );
+    assert.equal(text("vols/local/cloud-data/guest.txt"), undefined);
+    await holder.kill();
+    assert.equal(text("vols/local/cloud-data/guest.txt"), "from-the-guest");
+    assert.equal(text("vols/local/cloud-data/made.txt"), undefined);
+    assert.equal(text("vols/local/cloud-data/link"), undefined);
+    assert.equal(text("vols/local/cloud-data/from/cloud.txt"), "cloud");
+    await Volume.destroy(volume.volumeId);
+    assert.ok(![...store.held.keys()].some((k) => k.startsWith("vols/local/cloud-data/from")));
+
+    const mount = async (mode, headers = user) =>
+      api("POST", "/sandboxes", headers, {
+        templateID: "base",
+        timeout: 60,
+        vmonS3Mounts: [{ bucket: "bucket", prefix: `${mode}-set`, path: "/mnt/set", mode }],
+      });
+    const folder = () => sh(`ls -d ${home}/mounts/*[0-9]`).trim();
+    for (const mode of ["ro", "overlay", "writeback"]) {
+      store.held.set(`${mode}-set/in.txt`, Buffer.from("in"));
+      const made = await mount(mode);
+      assert.equal(made.status, 201, made.text);
+      const at = folder();
+      assert.equal(sh(`cat ${at}/in.txt`), "in");
+      const about = sh(`cat ${home}/machines/${made.json.sandboxID}/about.json`);
+      assert.match(about, mode === "ro" ? /"rw":false/ : /"rw":true/);
+      sh(`echo -n out >${at}/out.txt`);
+      assert.equal((await api("DELETE", `/sandboxes/${made.json.sandboxID}`)).status, 204);
+      assert.equal(text(`${mode}-set/out.txt`), mode === "writeback" ? "out" : undefined, mode);
+      assert.equal(sh(`ls ${home}/mounts`), "", mode);
+    }
+    // The keys are the operator's, so a team cannot.
+    const team = { "X-API-KEY": cli("team", "key", cli("team", "create", "mounters"), "ci") };
+    assert.equal((await mount("ro", team)).status, 400);
     store.close();
     await restart("");
   },

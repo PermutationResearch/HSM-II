@@ -12,6 +12,10 @@ pub struct Share {
     pub rw: bool = false
     /// The name of the volume this is, if it is one.
     pub volume: str = ""
+    /// Where in an object store what is written here goes back to.
+    pub keep: str = ""
+    /// The folder was made for this machine, from a bucket.
+    pub mounted: bool = false
 }
 
 /// How a machine was made. A saved one can only go on with exactly this.
@@ -249,8 +253,10 @@ pub fn stop(name: str) needs { Stay } fails { Refused, std.sys.IoError } {
     let held = machine_lock(dir)?
     defer { let _ = try std.sys.Fs.close(move held) }
     let k = kind_in(dir) ?? Kind {}
-    if call(std.path.join(dir, "line")) is .Some(line) { request(line, DROP, [])? } else if !k.quiet && !k.once && there(dir) {
-        emit("sandbox.lifecycle.killed", name, life_in(dir).template, "stopped")
+    if call(std.path.join(dir, "line")) is .Some(line) { request(line, DROP, [])? } else if there(dir) {
+        // Paused: what it wrote to a bucket was sent then; its folder goes now.
+        send_shares(k, name, dir, true)
+        if !k.quiet && !k.once { emit("sandbox.lifecycle.killed", name, life_in(dir).template, "stopped") }
     }
     if there(dir) { std.sys.Fs.remove_tree(dir)? }
 }

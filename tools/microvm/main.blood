@@ -117,6 +117,8 @@ priv enum Command {
         count: u32,
         @cli.Command(help: "A named volume, as NAME:/PLACE or NAME:/PLACE:ro; may be given again")
         volume: Vec<str>,
+        @cli.Command(help: "A bucket, as s3://BUCKET/PREFIX:/PLACE[:ro|:overlay|:rw]; may be given again")
+        bucket: Vec<str>,
     },
     /// Run a command in a machine that stays; a paused one goes on first.
     Exec {
@@ -405,9 +407,9 @@ priv fn run(command: Command) -> u8 needs { Serving, std.sys.Dns } fails { Refus
             begin(name, k, me)?
             return exec(name, o, input, if terminal { 0u32 } else { seconds }, me)?
         },
-        .Start { name, dir, rw, share, disk, image, own_disk, net, cpus, memory, from, idle, minutes, seconds, at_end, tag, count, volume } => {
+        .Start { name, dir, rw, share, disk, image, own_disk, net, cpus, memory, from, idle, minutes, seconds, at_end, tag, count, volume, bucket } => {
             let life = life_of(minutes, seconds, at_end, tag, volume, from ?? image ?? "")?
-            start_some(name, count, Wish { dir: dir.clone(), rw, share: share.clone(), disk: disk.clone(), image: image.clone(), own_disk, net, cpus, memory, from: from.clone(), volume: volume.clone() }, life, idle, me)?
+            start_some(name, count, Wish { dir: dir.clone(), rw, share: share.clone(), disk: disk.clone(), image: image.clone(), own_disk, net, cpus, memory, from: from.clone(), volume: volume.clone(), bucket: bucket.clone() }, life, idle, me)?
         },
         .Exec { name, env, folder, user, root, input, terminal, detach, seconds, words } => {
             let o = order_of(words, env, folder, if root { "root" } else { user ?? "" }, terminal)?

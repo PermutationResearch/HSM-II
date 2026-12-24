@@ -47,7 +47,7 @@ priv fn secret_lines(headers: Vec<str>) -> str fails { Refused } {
 /// One request; says the status. `from` is sent, and what comes is put in `into`.
 priv fn asked(method: str, url: str, headers: Vec<str>, from: str, into: str) -> u64 needs { Stay } fails { Refused, std.sys.IoError } {
     let cmd = std.sys.command("/usr/bin/curl")
-    for a in ["-sSg", "--retry", "3", "--proto", "=http,https", "-K", "-", "-o", into.clone(), "-w", "%{http_code}"] { std.sys.arg(mut cmd, a) }
+    for a in ["-sSg", "--path-as-is", "--retry", "3", "--proto", "=http,https", "-K", "-", "-o", into.clone(), "-w", "%{http_code}"] { std.sys.arg(mut cmd, a) }
     if !from.is_empty() { std.sys.arg(mut cmd, "--upload-file"); std.sys.arg(mut cmd, from.clone()) }
     std.sys.arg(mut cmd, "-X")
     std.sys.arg(mut cmd, method.clone())

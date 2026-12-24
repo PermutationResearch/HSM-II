@@ -75,6 +75,25 @@ region or another S3. An image is sent in one request, so it may be 5 GiB packed
 Only the operator's images are published. Tried against a stand-in for S3, not
 against Amazon or Google.
 
+### Volumes and buckets in an object store
+
+    MICROVM_VOLUME_STORE=s3://bucket/volumes microvm serve
+    microvm start job --bucket s3://bucket/set:/mnt/set:rw
+
+With `MICROVM_VOLUME_STORE` a volume is what lies under
+`PREFIX/TEAM/NAME/` (`local` is the operator). `--bucket`, or `vmonS3Mounts`
+when a sandbox is made (`[{"bucket", "prefix", "path", "mode"}]`), gives a
+machine a prefix at a path: `ro`, `overlay` (writable, thrown away) or
+`writeback` (`:rw`). The keys are the same as above and stay on the Mac, so
+teams may not mount buckets.
+
+This is a copy, not a live mount: the whole prefix is fetched when a machine
+starts, and what changed is sent when the machine stops or pauses. Another
+writer's changes are seen by the next machine, not by a running one, and if both
+changed a file the later send wins. Links are not sent. A volume's files asked
+for through the API are synced at each request while no machine has the volume.
+A machine with a mounted bucket cannot be forked, or copied from its snapshot.
+
 ## Machines that stay
 
     microvm start build --dir CHECKOUT --rw --disk system.ext4
