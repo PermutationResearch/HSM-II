@@ -75,17 +75,22 @@ pub struct Watcher {
     priv downloads: std.Map<str, str> = std.Map.new()
     /// The tools pages offer, each as JSON with the session that has it.
     priv offered: Vec<str> = []
+    /// The browser is the person's own: only the tabs asked for are watched.
+    priv theirs: bool = false
 }
 
-pub fn watcher(url: str, folder: str) -> Watcher needs { Machine } fails { Failed } {
+pub fn watcher(url: str, folder: str, theirs: bool = false) -> Watcher needs { Machine } fails { Failed } {
     let c = cdp_open(url)?
     c.keeps_answers = true
     let prefs = prefs_of(folder)
     c.answer = match prefs.dialogs { "accept" => .Some(true), "dismiss" => .Some(false), _ => .None }
-    let saving = std.path.join(folder, "downloads")
-    let _ = c.tell("", "Browser.setDownloadBehavior", "{\"behavior\":\"allow\",\"downloadPath\":${std.json.encode(saving)},\"eventsEnabled\":true}")?
-    let _ = c.tell("", "Target.setAutoAttach", "{\"autoAttach\":true,\"waitForDebuggerOnStart\":true,\"flatten\":true}")?
-    Watcher { c, folder: folder.clone(), prefs }
+    // Their downloads stay where they are, and their other tabs are left alone.
+    if !theirs {
+        let saving = std.path.join(folder, "downloads")
+        let _ = c.tell("", "Browser.setDownloadBehavior", "{\"behavior\":\"allow\",\"downloadPath\":${std.json.encode(saving)},\"eventsEnabled\":true}")?
+        let _ = c.tell("", "Target.setAutoAttach", "{\"autoAttach\":true,\"waitForDebuggerOnStart\":true,\"flatten\":true}")?
+    }
+    Watcher { c, folder: folder.clone(), prefs, theirs }
 }
 
 /// Sends a session every setting that lasts with it.
@@ -293,7 +298,10 @@ priv fn Watcher.order(mut w: Watcher, o: Order, mut gate: WebGate) -> str needs 
     }
     let session: str = ""
     for t in w.tabs { if t.target == o.target { session = t.session.clone() } }
-    if !o.target.is_empty() && session.is_empty() { fail Failed { why: "that tab is not watched yet" } }
+    if !o.target.is_empty() && session.is_empty() {
+        if w.theirs { let _ = w.c.tell("", "Target.attachToTarget", "{\"targetId\":${std.json.encode(o.target)},\"flatten\":true}")? }
+        fail Failed { why: "that tab is not watched yet" }
+    }
     // A dialog is answered to the session that heard it.
     if o.method == "Page.handleJavaScriptDialog" {
         let open = std.json.Value.parse(file_text(std.path.join(w.folder, "dialog.json")) ?? "{}") ?? std.json.Value.Null

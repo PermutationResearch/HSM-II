@@ -174,6 +174,44 @@ priv fn Shop.their_browser(s: Shop) -> str needs { Machine } fails { Failed } {
     url
 }
 
+/// The same chat with a second desk, for what is kept of the person's browser:
+/// their settings and records stay apart from those of ours.
+priv fn Shop.beside(s: Shop) -> Shop {
+    Shop { root: s.root.clone(), scratch: s.scratch.clone(), network: s.network, web: s.web, log: std.path.join(s.desk(), "attached/log.jsonl"), owner: s.owner }
+}
+
+/// A lasting setting or record in the person's browser, held by a program that
+/// watches only the tabs this chat holds.
+priv fn Shop.lasting_there(s: Shop, a: Act, target: str) -> str needs { Machine } fails { Failed } {
+    if one_of(["downloads", "wait_download", "trace_start", "trace_stop"], a.action) { fail Failed { why: "${a.action} covers your whole browser, so it works only in the one we start" } }
+    let there = s.beside()
+    let folder = there.browser_folder()
+    let url = s.their_browser()?
+    let ports = std.path.join(folder, "ports")
+    let lines = std.text.lines(file_text(ports) ?? "")
+    if lines.len() < 2 || lines[1] != url || !Posix.alive((std.num.parse_u64(lines[0]) ?? 0).to_i32()) {
+        try {
+            std.sys.Fs.make_dir_all(folder)?
+            for name in ["ports", "stop"] { let _ = try std.sys.Fs.remove(std.path.join(folder, name)) }
+            let cmd = std.sys.command(s.helpers.me)
+            for w in ["browser-keep", "--chrome", "attach:$url", "--folder", folder.clone(), "--owner", "${if s.owner > 0 { s.owner } else { Posix.pid() }}"] { std.sys.arg(mut cmd, w) }
+            let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true, detached: true })?
+            match child.detach() {
+                .Ok(_) => {},
+                .Err(std.sys.IoDetachError { child: still, .. }) => { std.sys.IoChild.abort(move still); fail Failed { why: "cannot start the browser's watcher" } },
+            }
+        } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot watch the browser: ${kind.message()}" }, Failed { why } => fail Failed { why } }
+        let until = std.sys.Clock.wall().ns + 15_000_000_000
+        while !(std.sys.Fs.exists(ports) ?? false) {
+            if std.sys.Clock.wall().ns > until || Halt.asked() { fail Failed { why: "the browser's watcher did not start" } }
+            std.sys.Clock.sleep(std.time.millis(20))
+        }
+    }
+    // The tab is watched before anything is set, so it applies to it.
+    let _ = there.order(target, "Runtime.evaluate", "{\"expression\":\"1\"}")?
+    there.lasting(a, target)?
+}
+
 /// Only pages of the web, and none that the chat's rule closes.
 pub fn Shop.may_visit(s: Shop, url: str) needs { Machine, std.sys.Dns } fails { Failed } {
     if url == "about:blank" || url.starts_with("data:") { return }
@@ -208,6 +246,7 @@ pub fn Shop.browser(s: Shop, input: str) -> str needs { Machine } fails { Failed
     let h = s.holding()
     if a.action == "close" && a.all {
         s.quit_browser()?
+        if std.sys.Fs.exists(std.path.join(s.beside().browser_folder(), "ports")) ?? false { s.beside().quit_browser()? }
         s.hold(Holding {})?
         return "closed"
     }
@@ -284,10 +323,8 @@ priv fn Shop.browse(s: Shop, mut c: Cdp, a: Act, mut h: Holding, attached: bool)
         h.tabs.push(HeldTab { name: a.name.clone(), target: target.clone(), attached, borrowed })
         s.hold(h)?
     }
-    if lasting_action(a.action) {
-        if attached { fail Failed { why: "${a.action} works only in the browser we start, not in yours" } }
-        return s.lasting(a, target)?
-    }
+    if attached && lasting_action(a.action) { return s.lasting_there(a, target)? }
+    if lasting_action(a.action) { return s.lasting(a, target)? }
     if a.action == "dialog" && !attached {
         let _ = s.order("", "Page.handleJavaScriptDialog", "{\"accept\":${a.accept ?? false},\"promptText\":${std.json.encode(a.text)}}")?
         return "answered the dialog"

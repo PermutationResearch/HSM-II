@@ -449,12 +449,13 @@ A confirm or prompt stays open until the model answers it. `run` runs a script
 that drives the tab with the same actions. Settings that last from call to call
 (screen and device emulation, user agent, init scripts, routes, allowed hosts,
 the request log and HAR, console, downloads, traces and recordings) are held by
-the program that runs beside the browser; in a browser you started yourself they
-are not available. Frames of this site and of others are reached with `frame`.
+the program that runs beside the browser. In a browser you started yourself they
+touch only the tabs the chat holds, and downloads and traces, which cover the
+whole browser, are not available. Frames of this site and of others are reached with `frame`.
 
 Not there, compared with omp: a browser extension to reach your browser;
-recordings are video only where `ffmpeg` is, else motion JPEG; `react_tree` is tested with a stand-in,
-not with React. Tested on Linux with Chromium only, headless and headed. On a
+recordings are video only where `ffmpeg` is, else motion JPEG; the React actions are tested with React 18's own
+builds only where `$REACT_DIR` holds them. Tested on Linux with Chromium only, headless and headed. On a
 Mac, commands are kept off the browser's two ports by the sandbox; that rule is
 not tested.
 
