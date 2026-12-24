@@ -117,6 +117,13 @@ programs with lldb, once your Mac allows it); a list of steps and notes. With
 this computer or your network. Search uses the first of `$SEARXNG_URL`,
 `$BRAVE_API_KEY`, `$TAVILY_API_KEY` and `$EXA_API_KEY` there is, else DuckDuckGo.
 
+Pages are read as Markdown, with their headings, tables, code and links, if there
+is [`fcb`](https://github.com/kllymx/firecrawl-blood) on your path or in
+`$FCB_BIN`; without it, or when it finds nothing, as plain text. It is a separate
+program (AGPL-3.0) that `install.sh` does not install. It gets a page that was
+already fetched, and no network. Known faults: code inside tables comes out
+untidy, merged cells can shift a column, and links within a page are left out.
+
 `code_shape` finds and rewrites code by its shape: `log($A, $$$REST)` fits a call
 however it is laid out. `make_speech` reads a text into an audio file. With
 `--web` there are also `github` and `gitlab`, which only look, and
