@@ -1,0 +1,70 @@
+namespace agent
+
+/// The Chrome DevTools Protocol, on the browser's own connection, with one tab
+/// attached at a time.
+pub struct Cdp {
+    priv ws: Ws
+    priv sent: u64 = 0
+    /// The attached tab, or empty for the browser itself.
+    pub tab: str = ""
+    /// What the browser told us unasked.
+    pub events: Vec<std.json.Value> = []
+    /// Say yes to a `confirm` or `prompt` too; alerts are always closed.
+    pub yes: bool = false
+    pub dialogs: Vec<str> = []
+}
+
+pub fn cdp_open(url: str) -> Cdp needs { Machine } fails { Failed } { Cdp { ws: ws_open(url)? } }
+
+pub fn Cdp.close(c: Cdp) needs { std.sys.Net } { shut(c.ws.sock) }
+
+priv fn Cdp.post(mut c: Cdp, method: str, params: str) -> u64 needs { Machine } fails { Failed } {
+    c.sent += 1
+    let tab = if c.tab.is_empty() || method.starts_with("Target.") || method.starts_with("Browser.") { "" } else { ",\"sessionId\":${std.json.encode(c.tab)}" }
+    c.ws.send("{\"id\":${c.sent},\"method\":\"$method\",\"params\":$params$tab}")?
+    c.sent
+}
+
+/// Takes one message. A dialog stops the page, so it is answered at once.
+priv fn Cdp.hear(mut c: Cdp, until: i64) -> std.json.Value needs { Machine } fails { Failed } {
+    let text = c.ws.read(until)?
+    let v = std.json.Value.parse(text) ?? std.json.Value.Null
+    let method = text_at(v, "method")
+    if method == "Page.javascriptDialogOpening" {
+        let kind = text_at(dig(v, ["params"]), "type")
+        let accept = c.yes || kind == "alert" || kind == "beforeunload"
+        c.dialogs.push("${kind} \"${clip(text_at(dig(v, ["params"]), "message"), 300)}\" was ${if accept { "accepted" } else { "dismissed" }}")
+        let _ = c.post("Page.handleJavaScriptDialog", "{\"accept\":$accept}")?
+    }
+    if !method.is_empty() && c.events.len() < 2_000 { c.events.push(v.clone()) }
+    v
+}
+
+/// Asks, and waits for the answer to just that. Gives back its `result`.
+pub fn Cdp.ask(mut c: Cdp, method: str, params: str = "{}", seconds: u64 = 30) -> std.json.Value needs { Machine } fails { Failed } {
+    let id = c.post(method, params)?
+    let until = std.sys.Clock.wall().ns + seconds.to_i64() * 1_000_000_000
+    while true {
+        let v = c.hear(until)?
+        if dig(v, ["id"]).as_u64() != .Some(id) { continue }
+        if v.get_view("error") is .Some(e) { fail Failed { why: "$method: ${clip(text_at(e.clone(), "message"), 600)}" } }
+        return dig(v, ["result"])
+    }
+    std.json.Value.Null
+}
+
+/// Lets events come in for a while.
+pub fn Cdp.listen(mut c: Cdp, millis: u64) needs { Machine } fails { Failed } {
+    let until = std.sys.Clock.wall().ns + millis.to_i64() * 1_000_000
+    while std.sys.Clock.wall().ns < until {
+        let heard = try c.hear(until)
+        if heard is .Err(e) { if std.sys.Clock.wall().ns >= until { return }; fail Failed { why: e.why.clone() } }
+    }
+}
+
+/// Goes on to a tab; what follows is for it.
+pub fn Cdp.attach(mut c: Cdp, target: str) needs { Machine } fails { Failed } {
+    c.tab = ""
+    c.tab = text_at(c.ask("Target.attachToTarget", "{\"targetId\":${std.json.encode(target)},\"flatten\":true}")?, "sessionId")
+    let _ = c.ask("Page.enable")?
+}

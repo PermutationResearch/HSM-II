@@ -297,6 +297,15 @@ priv enum Command {
         @cli.Command(positional: true)
         what: str = "list",
     },
+    /// Keeps a chat's browser while it runs. For our own use.
+    BrowserKeep {
+        chrome: str,
+        folder: str,
+        owner: i64,
+        near: bool = false,
+        far: bool = false,
+        args: Vec<str> = [],
+    },
     /// Works for a chat or run, which starts it.
     Hand {
         @cli.Command(positional: true)
@@ -461,6 +470,7 @@ priv fn run(c: Cli, me: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, 
         .Shell { dir, network, looking, run: command } => shell_here(dir, network_of(network)?, command, looking)?,
         .Kinds { what } => manage_kinds(what)?,
         .Hand { folder } => run_hand(folder, me)?,
+        .BrowserKeep { chrome, folder, owner, near, far, args } => keep_browser(chrome, folder, Reachable { near, far }, owner.to_i32(), args)?,
         .Models { only } => list_models(only)?,
         .Key { what, name, account } => manage_keys(what, name, account)?,
         .Stats { days, json } => stats(days, json)?,
@@ -483,7 +493,7 @@ priv fn run(c: Cli, me: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, 
 /// posting waits for a person, whose Ctrl-C must end it.
 priv fn stoppable(c: Cli, me: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, std.sys.Signals, std.os.Libc, std.sys.Random, std.sys.Net } fails { Failed, std.sys.IoError } {
     if c.command is .Sessions { what, .. } && one_of(["share", "record", "play"], what) { return run(c, me)? }
-    if c.command is .Chat { .. } | .Tools { .. } | .Post { .. } | .Config { .. } | .Key { .. } | .Mcp { .. } | .Pack { .. } | .Job { .. } | .Hand { .. } | .Shell { .. } { return run(c, me)? }
+    if c.command is .Chat { .. } | .Tools { .. } | .Post { .. } | .Config { .. } | .Key { .. } | .Mcp { .. } | .Pack { .. } | .Job { .. } | .Hand { .. } | .BrowserKeep { .. } | .Shell { .. } { return run(c, me)? }
     let watch = std.sys.Signals.open([.Int, .Term, .Hup])?
     defer { let _ = try std.sys.Signals.close(move watch) }
     let wanted = std.sync.Shared.new_atomic(false)

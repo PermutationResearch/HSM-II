@@ -267,6 +267,40 @@ your login can read it:
 a server can be forked. Codex and omp show their
 answer only when it is finished.
 
+## Browser
+
+With `--web` or a network, the model has a tool `browser`: a real Chrome or
+Chromium with a profile of its own in the chat's folder, never yours. It opens
+tabs, reads the accessibility tree, clicks, types, waits, takes pictures and PDF
+files, runs scripts, and reads the console and cookies. It starts headless, and
+ends with the chat.
+
+The browser's only way out is a proxy of ours, so the network rule holds for
+redirects, frames, scripts and sockets too: `--web` reaches the web and never
+this computer or its network; `--network local` reaches only those; `all`
+reaches everything. Only `http`, `https`, `data:` and `about:blank` are opened.
+
+| Setting            |                                                      |
+| ------------------ | ---------------------------------------------------- |
+| `browser.enabled`  | `false` takes the tool away                          |
+| `browser.path`     | The program, if not found (`$CHROME_BIN` also works) |
+| `browser.headless` | `false` shows the window                             |
+| `browser.args`     | More words for the program                           |
+| `browser.attach`   | Such as `http://127.0.0.1:9222`, see below           |
+
+A browser you started yourself with `--remote-debugging-port` can be driven
+(`app: "attached"`) once `browser.attach` names it, you say yes in that chat, and
+the network is `all`: nothing of ours stands between it and the net. A project
+cannot set any of these.
+
+Not there, compared with omp: scripts that drive the tab from outside the page;
+a browser extension to reach your browser; frames of other sites; a list of
+network requests, request blocking, recordings, traces, device emulation,
+downloads you can wait for, WebMCP, and Electron apps. A dialog opened by a timer
+between two calls stays until the `dialog` action. Tested on Linux with Chromium
+only. On a Mac, commands are kept off the browser's two ports by the sandbox;
+that rule is not tested.
+
 ## Review
 
 `agent review [DIR]` looks for bugs in what is not committed yet, new files too;
@@ -517,4 +551,5 @@ instructions.
 
     blood build -o agent && node --test
 
-A stand-in model plays the steps, so the tests cost nothing.
+A stand-in model plays the steps, so the tests cost nothing. `browser.test.mjs`
+wants `chromium`.

@@ -1,0 +1,16 @@
+namespace agent
+
+/// The tools that reach outside the files: the browser and what comes with it.
+pub fn Shop.hands_offers(s: Shop) -> str needs { std.sys.Fs, std.sys.Env } {
+    let out: str = ""
+    if s.browses() { out.push(BROWSER_TOOL) }
+    out
+}
+
+/// None if it is no tool of ours.
+pub fn Shop.hands_tool(s: Shop, name: str, input: str) -> Option<str> needs { Machine } fails { Failed } {
+    .Some(match name {
+        "browser" => s.browser(input)?,
+        _ => return .None,
+    })
+}

@@ -1,0 +1,147 @@
+namespace agent
+
+/// The browser we start reaches the net only through here, so that the chat's
+/// network rule holds for redirects, frames, scripts and sockets too.
+@derive(Copy)
+pub struct Reachable {
+    /// This computer and its own network.
+    pub near: bool
+    /// The rest of the world.
+    pub far: bool
+}
+
+/// The addresses of a name that may be reached; empty if none may.
+pub fn allowed_at(host: str, r: Reachable) -> Vec<str> needs { std.sys.Dns } {
+    let name = std.text.trim_matches(std.text.trim_matches(host, "["), "]")
+    let all: Vec<str> = []
+    if (try std.sys.Ipv4Addr.parse(name)) is .Ok(_) || (try std.sys.Ipv6Addr.parse(name)) is .Ok(_) { all.push(name) } else {
+        let found = try std.sys.Dns.resolve(name)
+        if found is .Ok(ips) { for ip in ips { all.push(ip.clone()) } }
+    }
+    let out: Vec<str> = []
+    for ip in all { if if private_place(ip) { r.near } else { r.far } { out.push(ip.clone()) } }
+    out
+}
+
+/// One connection through us: from the browser, and on to the server.
+priv struct Way2 {
+    client: i32
+    server: i32 = -1
+    head: std.bytes.Bytes = std.bytes.Bytes.new()
+    up: std.bytes.Bytes = std.bytes.Bytes.new()
+    down: std.bytes.Bytes = std.bytes.Bytes.new()
+    closing: bool = false
+}
+
+priv const MOST_HELD: u64 = 1_048_576
+
+/// `HOST:PORT`, with the usual port where none is given.
+priv fn host_port(at: str, usual: u64) -> (str, u16) {
+    let colon = try std.text.rfind(at, ":")
+    if colon is .Ok(i) && !at[i..at.len()].contains("]") {
+        return (at[0..i].clone(), ((std.num.parse_u64(at[i + 1..at.len()]) ?? usual) % 65_536).to_u16())
+    }
+    (at.clone(), usual.to_u16())
+}
+
+/// Reads the request that opens a connection, and dials where it may.
+priv fn Way2.open(mut w: Way2, r: Reachable) needs { std.sys.Net, std.sys.Dns } {
+    let text = std.text.from_utf8_lossy(w.head.view_of())
+    let end = place(text, "\r\n\r\n", 0) ?? { if w.head.len() > 65_536 { w.closing = true }; return }
+    let lines = std.text.split(text[0..end].clone(), "\r\n")
+    let words = std.text.split(lines[0], " ")
+    if words.len() < 3 { w.closing = true; return }
+    let tunnel = words[0] == "CONNECT"
+    let address = words[1].clone()
+    if !tunnel && !address.starts_with("http://") { w.closing = true; return }
+    let rest = if tunnel { address.clone() } else { address[7..address.len()].clone() }
+    let slash = std.text.find(rest, "/") ?? rest.len()
+    let named = rest[0..slash].clone()
+    let (host, port) = host_port(named, if tunnel { 443 } else { 80 })
+    let ips = allowed_at(host, r)
+    for ip in ips {
+        if dialled(ip, port) is .Some(sock) { w.server = sock; break }
+    }
+    if w.server < 0 {
+        let said = if ips.is_empty() { "the network rule of this chat does not allow $host" } else { "nothing answers at $host" }
+        w.down.push_str("HTTP/1.1 ${if ips.is_empty() { "403 Forbidden" } else { "502 Bad Gateway" }}\r\nContent-Type: text/plain\r\nContent-Length: ${said.len()}\r\nConnection: close\r\n\r\n$said")
+        w.closing = true
+        return
+    }
+    if tunnel { w.down.push_str("HTTP/1.1 200 Connection established\r\n\r\n") } else {
+        // One request to a connection, or the next one would follow it to the
+        // same server whatever name it has.
+        let head: str = "${words[0]} ${if slash < rest.len() { rest[slash..rest.len()].clone() } else { "/" }} ${words[2]}\r\n"
+        let upgrade = false
+        for k in 1..lines.len() { if std.text.lower(lines[k]).starts_with("upgrade:") { upgrade = true } }
+        for k in 1..lines.len() {
+            let low = std.text.lower(lines[k])
+            if low.starts_with("proxy-") || !upgrade && low.starts_with("connection:") { continue }
+            head.push("${lines[k]}\r\n")
+        }
+        if !upgrade { head.push("Connection: close\r\n") }
+        w.up.push_str("$head\r\n")
+    }
+    w.up.push_bytes(w.head.view_range(end + 4, w.head.len()))
+    w.head.clear()
+}
+
+/// Moves what it can; true if anything moved.
+priv fn Way2.pump(mut w: Way2, r: Reachable) -> bool needs { std.sys.Net, std.sys.Dns } {
+    let moved = false
+    if !w.closing && w.up.len() < MOST_HELD {
+        let opening = w.server < 0
+        let said = if opening { came(w.client, mut w.head) } else { came(w.client, mut w.up) }
+        if said is .End { w.closing = true }
+        if said is .Some { moved = true; if opening { w.open(r) } }
+    }
+    if w.server >= 0 {
+        if !w.closing && w.down.len() < MOST_HELD {
+            let said = came(w.server, mut w.down)
+            if said is .End { w.closing = true }
+            if said is .Some { moved = true }
+        }
+        if !w.up.is_empty() {
+            let n = gave(w.server, w.up, 0) ?? { w.closing = true; w.up.clear(); 0 }
+            if n > 0 { w.up.consume(n); moved = true }
+        }
+    }
+    if !w.down.is_empty() {
+        let n = gave(w.client, w.down, 0) ?? { w.closing = true; w.down.clear(); 0 }
+        if n > 0 { w.down.consume(n); moved = true }
+    }
+    moved
+}
+
+/// Serves the browser until `over` says so.
+pub struct Gate { priv door: i32, priv ways: Vec<Way2> = [], priv reach: Reachable }
+
+pub fn gate_open(reach: Reachable) -> (Gate, u16) needs { std.sys.Net } fails { Failed } {
+    let here = std.sys.SocketAddr.localhost(0u16)
+    let door = try { std.sys.Net.listen(here, std.sys.ListenOptions {})? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot listen: ${kind.message()}" } }
+    let port = std.sys.Net.local_port(door) ?? 0u16
+    (Gate { door: loose(move door), reach }, port)
+}
+
+/// One pass over all connections; waits a moment if there was nothing to do.
+pub fn Gate.turn(mut g: Gate) needs { std.sys.Net, std.sys.Dns, std.sys.Clock } {
+    let moved = false
+    let fd = std.os.from_raw(g.door)
+    let new = try std.sys.Net.accept_nonblocking(fd)
+    let _ = std.os.into_raw(move fd)
+    match move new {
+        .Ok(line) => { g.ways.push(Way2 { client: loose(move line) }); moved = true },
+        .Err(_) => {},
+    }
+    for w in mut g.ways { if w.pump(g.reach) { moved = true } }
+    let i = g.ways.len()
+    while i > 0 {
+        i -= 1
+        // What was said last still goes out before the line is closed.
+        if !g.ways[i].closing || !g.ways[i].down.is_empty() || !g.ways[i].up.is_empty() && g.ways[i].server >= 0 { continue }
+        shut(g.ways[i].client)
+        if g.ways[i].server >= 0 { shut(g.ways[i].server) }
+        let _ = try g.ways.remove(i)
+    }
+    if !moved { std.sys.Clock.sleep(std.time.millis(4)) }
+}
