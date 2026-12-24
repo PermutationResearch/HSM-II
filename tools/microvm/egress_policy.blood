@@ -1,0 +1,126 @@
+/// Where a machine with network rules may connect, as E2B writes the rules. Such
+/// a machine has no network device: all that leaves it goes through `egress.blood`.
+namespace microvm
+
+@derive(std.Json)
+pub struct Transform { pub headers: std.Map<str, str> = std.Map.new() }
+
+@derive(std.Json)
+pub struct Rule { pub transform: Option<Transform> = .None }
+
+/// A SOCKS5 proxy that all connections go through.
+@derive(std.Json)
+pub struct Upstream { pub address: str = "", @std.Json(omit_empty: true) pub username: str = "", @std.Json(omit_empty: true) pub password: str = "" }
+
+@derive(std.Json)
+pub struct Policy {
+    /// False: nothing but what `allowOut` names.
+    pub internet: bool = true
+    pub allowOut: Vec<str> = []
+    pub denyOut: Vec<str> = []
+    /// Header rules by domain, such as api.example.com or *.example.com.
+    pub rules: std.Map<str, Vec<Rule>> = std.Map.new()
+    @std.Json(omit_empty: true) pub egressProxy: Option<Upstream> = .None
+}
+
+pub fn v4_of(text: str) -> Option<u32> {
+    let made = try std.sys.Ipv4Addr.parse(text)
+    match made { .Ok(a) => .Some(a.bits()), .Err(_) => .None }
+}
+
+/// An address, or a block of them as ADDRESS/BITS.
+fn block_of(entry: str) -> Option<(u32, u32)> {
+    let p = std.text.split_once(entry, "/") ?? std.text.Pair { before: entry.clone(), after: "32" }
+    let ip = v4_of(p.before) ?? return .None
+    let bits = std.num.parse_u64(p.after) ?? return .None
+    if bits > 32u64 { return .None }
+    let mask: u32 = if bits == 0u64 { 0u32 } else { 4_294_967_295u32 << (32u64 - bits).to_u32() }
+    .Some((ip & mask, mask))
+}
+
+fn in_blocks(ip: u32, entries: Vec<str>) -> bool {
+    for e in entries { if block_of(e) is .Some(b) { if (ip & b.1) == b.0 { return true } } }
+    false
+}
+
+/// `*.example.com` covers what is below example.com, not that name itself.
+pub fn name_fits(pattern: str, name: str) -> bool {
+    let p = std.text.lower(pattern)
+    let n = std.text.lower(name)
+    if p.starts_with("*.") { return n.ends_with(p[1..p.len()].clone()) }
+    p == n
+}
+
+/// The Mac, its network and other places that are not the internet. Never open.
+pub fn private(ip: u32) -> bool {
+    let never: Vec<str> = [
+        "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12",
+        "192.0.0.0/24", "192.168.0.0/16", "198.18.0.0/15", "224.0.0.0/3",
+    ]
+    in_blocks(ip, never)
+}
+
+/// Whether a connection to `name`, which stands for `ip`, may be made. What is
+/// allowed goes before what is denied.
+pub fn may_go(p: Policy, name: str, ip: u32) -> bool {
+    if private(ip) { return false }
+    for e in p.allowOut { if block_of(e) is .None && name_fits(e, name) { return true } }
+    if in_blocks(ip, p.allowOut) { return true }
+    p.internet && !in_blocks(ip, p.denyOut)
+}
+
+/// The header rules for a name: an exact one, or else the longest that covers it.
+/// The name alone, or `*.` and its longest matching end.
+pub fn rule_name(p: Policy, name: str) -> str {
+    let best = ""
+    for n in p.rules.keys_view() {
+        if !name_fits(n, name) { continue }
+        if !n.starts_with("*.") { return n.clone() }
+        if n.len() > best.len() { best = n.clone() }
+    }
+    best
+}
+
+/// What is wrong with a policy, or nothing.
+pub fn policy_trouble(p: Policy) -> str {
+    for e in p.denyOut { if block_of(e) is .None { return "denyOut takes addresses and blocks, not $e" } }
+    for e in p.allowOut {
+        if e.is_empty() || std.text.contains(e, " ") || (std.text.contains(e, "/") && block_of(e) is .None) { return "allowOut takes addresses, blocks and names, not $e" }
+    }
+    for n in p.rules.keys_view() { if n.is_empty() || n == "*" { return "a rule needs a domain" } }
+    if p.egressProxy is .Some(u) { if !std.text.contains(u.address, ":") { return "write the proxy as HOST:PORT" } }
+    ""
+}
+
+test "where a machine may go" {
+    let ip = v4_of("93.184.216.34") ?? 0u32
+    let p = Policy {}
+    assert(may_go(p, "example.com", ip))
+    for inside in ["127.0.0.1", "10.1.2.3", "192.168.1.1", "172.31.0.1", "169.254.169.254", "100.64.0.1"] { assert(!may_go(p, "x", v4_of(inside) ?? 0u32)) }
+    p.denyOut = ["0.0.0.0/0"]
+    assert(!may_go(p, "example.com", ip))
+    p.allowOut = ["*.example.com"]
+    assert(may_go(p, "api.EXAMPLE.com", ip) && !may_go(p, "example.com", ip) && !may_go(p, "badexample.com", ip))
+    p.allowOut = ["93.184.216.0/24"]
+    assert(may_go(p, "anything", ip))
+    // An allowed name does not open a private address.
+    p.allowOut = ["inside.example.com"]
+    assert(!may_go(p, "inside.example.com", v4_of("10.0.0.1") ?? 0u32))
+    let none = Policy { internet: false }
+    assert(!may_go(none, "example.com", ip))
+}
+
+test "which header rule, and which policies are refused" {
+    let p = Policy {}
+    let empty: Vec<Rule> = []
+    p.rules.insert("*.example.com", empty.clone())
+    p.rules.insert("*.b.example.com", empty.clone())
+    p.rules.insert("a.b.example.com", empty.clone())
+    assert(rule_name(p, "a.b.example.com") == "a.b.example.com")
+    assert(rule_name(p, "c.b.example.com") == "*.b.example.com")
+    assert(rule_name(p, "c.example.com") == "*.example.com")
+    assert(rule_name(p, "example.org") == "")
+    assert(policy_trouble(p) == "")
+    p.denyOut = ["example.com"]
+    assert(policy_trouble(p) != "")
+}

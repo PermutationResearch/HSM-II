@@ -150,7 +150,7 @@ priv fn free_channel(peers: [Peer], d: Doing) -> u8 {
 
 priv fn waited_for(peers: [Peer]) -> u64 {
     let n: u64 = 0
-    for p in peers { if p.channel != 0u8 && !p.leaving { n += 1 } }
+    for p in peers { if p.channel != 0u8 && !p.leaving && !p.quiet { n += 1 } }
     n
 }
 
@@ -395,6 +395,8 @@ priv fn keep_state(h: Held, d: Doing, snapshot: str) needs { Stay } fails { Refu
         std.sys.Fs.create_dir_mode(work, 448)?
         note(work, h.kind)?
         note_jobs(work, d)
+        let rules = std.path.join(h.dir, "egress.json")
+        if there(rules) { std.sys.Fs.write_atomic(std.path.join(work, "egress.json"), std.sys.Fs.read(rules)?)? }
     }
     let file = std.path.join(work, if pausing { "state.new" } else { "state" })
     let log = zeros(4096)

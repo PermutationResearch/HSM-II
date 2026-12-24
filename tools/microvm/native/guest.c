@@ -10,6 +10,7 @@ extern long read(int, void *, size_t), write(int, const void *, size_t), readlin
 extern int fork(void), setsid(void), setgroups(size_t, const unsigned *), setgid(unsigned), setuid(unsigned), execvp(const char *, char *const[]);
 extern int waitpid(int, int *, int), kill(int, int), reboot(int), poll(void *, unsigned long, int), ioctl(int, int, ...), clock_settime(int, const long *);
 extern int tcgetattr(int, void *), tcsetattr(int, int, const void *), atoi(const char *);
+extern int listen(int, int), accept(int, void *, void *);
 extern int socket(int, int, int), connect(int, const void *, unsigned), bind(int, const void *, unsigned), setsockopt(int, int, int, const void *, unsigned), shutdown(int, int);
 extern long sendto(int, const void *, size_t, int, const void *, unsigned);
 extern void cfmakeraw(void *), sync(void), _exit(int), *malloc(size_t), free(void *), *opendir(const char *), *readdir(void *), (*signal(int, void (*)(int)))(int);
@@ -576,6 +577,66 @@ static int join_port(int port) {
   return 0;
 }
 
+// The way out of a machine that has network rules: programs connect to the proxy
+// at 127.0.0.1:3128, and each connection goes to the host over our input and
+// output, as a letter, a number, a length, and the bytes. The host decides.
+static void put_piece(char kind, int id, const char *body, int n) {
+  char head[5] = {kind, id, id >> 8, n, n >> 8};
+  whole(1, head, 5);
+  whole(1, body, n);
+}
+
+static int egress(void) {
+  static char in[5 + 65536], piece[32768];
+  static struct { int fd; short events, revents; } w[2 + 100];
+  int of[100], have = 0, next = 1, yes = 1;
+  byte at[16] = {2, 0, 3128 >> 8, 3128 & 255, 127, 0, 0, 1};
+  int door = socket(2, 1 | CLOEXEC, 0);
+  setsockopt(door, 1, 2, &yes, 4);
+  if (door < 0 || bind(door, at, 16) || listen(door, 64)) return 1;
+  memset(of, 0, sizeof of);
+  w[0].fd = 0, w[0].events = IN;
+  w[1].fd = door, w[1].events = IN;
+  for (int i = 2; i < 102; i++) w[i].fd = -1, w[i].events = IN;
+  for (;;) {
+    if (poll(w, 102, -1) < 0) continue;
+    if (w[1].revents) {
+      int s = accept(door, 0, 0), i = 0;
+      while (i < 100 && w[2 + i].fd >= 0) i++;
+      if (s >= 0 && i < 100) {
+        w[2 + i].fd = s, w[2 + i].revents = 0, of[i] = next;
+        next = next % 65535 + 1;
+        put_piece('o', of[i], "", 0);
+      } else if (s >= 0) close(s);
+    }
+    for (int i = 0; i < 100; i++) {
+      if (w[2 + i].fd < 0 || !w[2 + i].revents) continue;
+      long n = read(w[2 + i].fd, piece, sizeof piece);
+      if (n > 0) put_piece('d', of[i], piece, n);
+      else { put_piece('c', of[i], "", 0); close(w[2 + i].fd); w[2 + i].fd = -1; }
+    }
+    if (!w[0].revents) continue;
+    long got = read(0, in + have, sizeof in - have);
+    if (got <= 0) return 0;
+    have += got;
+    int done = 0;
+    while (have - done >= 5) {
+      byte *h = (byte *)in + done;
+      int id = h[1] | h[2] << 8, n = h[3] | h[4] << 8;
+      if (have - done < 5 + n) break;
+      for (int i = 0; i < 100; i++) {
+        if (w[2 + i].fd < 0 || of[i] != id) continue;
+        if (h[0] == 'd' && whole(w[2 + i].fd, in + done + 5, n)) continue;
+        close(w[2 + i].fd), w[2 + i].fd = -1;
+        if (h[0] == 'd') put_piece('c', id, "", 0);
+      }
+      done += 5 + n;
+    }
+    for (int i = done; i < have; i++) in[i - done] = in[i];
+    have -= done;
+  }
+}
+
 // A small printf: the whole one needs more of a compiler than we have here.
 // It knows %s, %c, %u, %lu and %04x, and returns the length it wanted.
 static int snprintf(char *to, size_t cap, const char *f, ...) {
@@ -934,6 +995,7 @@ static int ourselves(char **w) {
   if (!strcmp(w[0], "\1folder") && w[1]) { folders_to(w[1]); return !is_folder(w[1]); }
   if (!strcmp(w[0], "\1sync")) { sync(); return 0; }
   if (!strcmp(w[0], "\1join") && w[1]) return join_port(atoi(w[1]));
+  if (!strcmp(w[0], "\1egress")) return egress();
   if (!strncmp(w[0], "\1file-", 6)) return files(w[0] + 6, w + 1);
   if (!strcmp(w[0], "\1watch")) return watch(w + 1);
   if (!strcmp(w[0], "\1metrics")) return metrics();

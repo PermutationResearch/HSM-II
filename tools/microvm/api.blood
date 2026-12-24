@@ -15,8 +15,48 @@ priv struct Network {
     maskRequestHost: Option<str> = .None
     allowOut: Option<Vec<str>> = .None
     denyOut: Option<Vec<str>> = .None
-    egressProxy: Option<std.json.Value> = .None
-    rules: Option<std.json.Value> = .None
+    egressProxy: Option<Upstream> = .None
+    rules: Option<std.Map<str, Vec<Rule>>> = .None
+    allow_internet_access: Option<bool> = .None
+}
+
+/// The rules of a request, or nothing when it has none.
+priv fn policy_of(n: Network, internet: bool) -> Option<Policy> fails { Wrong } {
+    if internet && n.allowOut is .None && n.denyOut is .None && n.egressProxy is .None && n.rules is .None { return .None }
+    let p = Policy { internet, allowOut: n.allowOut.clone() ?? [], denyOut: n.denyOut.clone() ?? [], rules: n.rules.clone() ?? std.Map.new(), egressProxy: n.egressProxy.clone() }
+    let why = policy_trouble(p)
+    if !why.is_empty() { fail wrong(why) }
+    .Some(p)
+}
+
+/// What a program in a machine with rules is told, so that it asks the proxy.
+priv fn proxy_vars(mut env: Vec<str>) {
+    for n in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"] { set_in(mut env, "$n=http://127.0.0.1:3128") }
+    for n in ["NO_PROXY", "no_proxy"] { set_in(mut env, "$n=localhost,127.0.0.1,::1") }
+}
+
+/// The rules as they are told: without the proxy's password and the headers.
+priv fn told_rules(dir: str) -> Option<Policy> needs { std.sys.Fs } {
+    if !(std.sys.Fs.exists(std.path.join(dir, "egress.json")) ?? false) { return .None }
+    let p = policy_in(dir)
+    if p.egressProxy is .Some(u) { p.egressProxy = .Some(Upstream { address: u.address.clone() }) }
+    let bare: std.Map<str, Vec<Rule>> = std.Map.new()
+    for n in p.rules.keys_view() { let none: Vec<Rule> = []; bare.insert(n.clone(), none) }
+    p.rules = bare
+    .Some(p)
+}
+
+/// New rules for a sandbox that has some: they hold from its next connection on.
+priv fn change_rules(id: str, n: Network, me: str) needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    let dir = named(machines(), id)?
+    let k = kind_in(dir) ?? fail missing("there is no sandbox $id")
+    if !k.mac.is_empty() {
+        fail Wrong { status: 409u16, why: "$id has a network of its own, which rules cannot reach; make the sandbox with `network` rules, or allow_internet_access false, to change them later" }
+    }
+    // Nothing named means everything open, as E2B reads it.
+    let internet = n.allow_internet_access ?? true
+    let p = policy_of(n, internet)? ?? Policy { internet }
+    note_private(std.path.join(dir, "egress.json"), std.json.encode(p))?
 }
 
 @derive(std.Json)
@@ -75,6 +115,7 @@ priv struct Detail {
     envdAccessToken: str
     domain: str
     allowInternetAccess: bool
+    @std.Json(omit_empty: true) network: Option<Policy> = .None
     lifecycle: Lifecycle
 }
 
@@ -124,7 +165,7 @@ priv fn detail_of(s: Server, l: Listed) -> Detail needs { Stay } {
         state: if l.state == "running" { "running" } else { "paused" }, cpuCount: k.cpus, memoryMB: k.memory,
         diskSizeMB: match disk { .Some(d) => d.len / 1_048_576u64, .None => 0u64 }, metadata: tags_map(life.tags),
         volumeMounts: mounts_of(life.mounts), envdAccessToken: token_for(s, "envd:${l.name}"), domain: domain_of(s),
-        allowInternetAccess: !k.mac.is_empty(), lifecycle: Lifecycle { autoResume: life.auto_resume, onTimeout: life.at_end.clone() },
+        network: told_rules(dir), allowInternetAccess: match told_rules(dir) { .Some(p) => p.internet, .None => !k.mac.is_empty() }, lifecycle: Lifecycle { autoResume: life.auto_resume, onTimeout: life.at_end.clone() },
     }
 }
 
@@ -181,21 +222,26 @@ priv fn create(s: Server, mut c: Conn, r: Request) -> Reply needs { Serving } fa
     }
     let public = false
     let mask = ""
+    let internet = ask.allow_internet_access ?? true
+    // Rules, or no internet at all: the machine gets no network device, and what
+    // leaves it goes through the proxy, which keeps them.
+    let rules: Option<Policy> = if internet { .None } else { .Some(Policy { internet }) }
     if ask.network is .Some(n) {
-        if n.allowOut is .Some(_) || n.denyOut is .Some(_) || n.egressProxy is .Some(_) || n.rules is .Some(_) {
-            fail wrong("this server cannot filter where a machine connects; only allow_internet_access false takes its network away")
-        }
         if n.allowPublicTraffic is .Some(p) { public = p }
         if n.maskRequestHost is .Some(h) { mask = h.clone() }
+        if policy_of(n, internet)? is .Some(p) { rules = .Some(p.clone()) }
     }
-    let internet = ask.allow_internet_access ?? true
     let volume: Vec<str> = []
     if ask.volumeMounts is .Some(all) { for m in all { volume.push("${m.name}:${m.path}") } }
     let (snapshot, image) = template_of(ask.templateID)?
-    let wish = Wish { from: snapshot.clone(), image: image.clone(), net: internet && image is .Some(_), volume: volume.clone(), bare: true }
+    let wish = Wish { from: snapshot.clone(), image: image.clone(), net: rules is .None && image is .Some(_), volume: volume.clone(), bare: true }
     if image is .Some(_) && template_info(image ?? "").cpuCount > 0u32 { let t = template_info(image ?? ""); wish.cpus = t.cpuCount; wish.memory = t.memoryMB }
     let k = kind_of(wish, s.me)?
-    if !internet && !k.mac.is_empty() { fail wrong("this template was saved with a network, which cannot be taken away") }
+    if rules is .Some(p) {
+        if !k.mac.is_empty() { fail wrong("this template was saved with a network, which cannot be taken away") }
+        k.egress = std.json.encode(p)
+        proxy_vars(mut k.env)
+    }
     if ask.envVars is .Some(vars) { for n in vars.keys_view() { set_in(mut k.env, "$n=${vars.get_view(n) ?? ""}") } }
     let tags: Vec<str> = []
     if ask.metadata is .Some(m) {
@@ -270,7 +316,11 @@ priv fn sandbox_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Repl
         return json_reply(200u16, all)
     }
     if get && what == "logs" { return logs_reply(id, r)? }
-    if r.method == "PUT" && what == "network" { fail wrong("the network of a running machine cannot be changed here") }
+    if r.method == "PUT" && what == "network" {
+        let n: Network = read_json(mut c)?
+        change_rules(id, n, s.me)?
+        return empty_reply(204u16)
+    }
     if !post { fail missing("there is no such address") }
     let ask: Change = read_json(mut c)?
     match what {

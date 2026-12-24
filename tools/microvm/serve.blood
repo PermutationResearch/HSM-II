@@ -161,6 +161,7 @@ priv fn route(s: Server, mut c: Conn, r: Request) -> Reply needs { Serving } fai
         "events" => event_route(mut c, r, seg)?,
         "teams" => team_route(r, seg)?,
         "api-keys" => key_route(mut c, r, seg)?,
+        "secrets" => secret_route(mut c, r, seg)?,
         "admin" => admin_route(s, mut c, r, seg)?,
         _ => fail missing("there is no such address"),
     }

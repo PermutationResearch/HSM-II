@@ -1,0 +1,335 @@
+/// The host end of the way out of a machine with network rules. One process for
+/// each such machine, for as long as it runs: it takes what the machine's proxy
+/// sends, looks at the rules, and makes the connections they allow. The rules are
+/// read anew for each connection, so a change holds from the next one on.
+namespace microvm
+
+pub bundle Out = { Stay, std.sys.Dns, std.os.Libc }
+
+/// One connection of a program in the machine.
+priv struct Way {
+    id: u64
+    /// What has come from the machine while the request is not yet whole.
+    asked: Vec<u8> = []
+    /// The connection outward, or -1.
+    out: i32 = -1i32
+    over: bool = false
+}
+
+priv const MOST_ASKED: u64 = 65_536
+/// A request with header rules is taken in whole before it goes on.
+priv const MOST_RULED: u64 = 8_388_608
+priv const WAYS: u64 = 100
+
+priv fn piece(kind: u8, id: u64, body: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = [kind, (id & 255).to_u8(), ((id >> 8) & 255).to_u8(), (body.len() & 255).to_u8(), ((body.len() >> 8) & 255).to_u8()]
+    out.push_bytes(body)
+    out
+}
+
+priv fn policy_in(dir: str) -> Policy needs { std.sys.Fs } {
+    // Rules that cannot be read close the way.
+    let closed = Policy { internet: false }
+    let read: Option<str> = try std.sys.Fs.read_text(std.path.join(dir, "egress.json"))
+    let .Some(text) = read else { return closed }
+    let made = try std.json.decode<Policy>(text)
+    match made { .Ok(p) => p.clone(), .Err(_) => closed }
+}
+
+priv fn close_raw(fd: i32) needs { std.sys.Net } {
+    if fd >= 0i32 { let _ = try std.sys.Net.close(std.os.from_raw(fd)) }
+}
+
+priv fn send_raw(fd: i32, bytes: [u8]) -> bool needs { std.sys.Net } {
+    let held: std.os.Fd = std.os.from_raw(fd)
+    let went = try std.sys.Net.send(held, bytes)
+    let _ = std.os.into_raw(move held)
+    went is .Ok(_)
+}
+
+/// What came, or nothing when the other side is done.
+priv fn recv_raw(fd: i32) -> Vec<u8> needs { std.sys.Net } {
+    let into = std.bytes.Bytes.new()
+    let held: std.os.Fd = std.os.from_raw(fd)
+    let went = try std.sys.Net.recv_upto(held, mut into, 32_768)
+    let _ = std.os.into_raw(move held)
+    let all: Vec<u8> = []
+    if went is .Ok(_) { all.push_bytes(into.view_of()) }
+    all
+}
+
+/// The first IPv4 address of a name, or the address itself.
+priv fn address_of(name: str) -> Option<u32> needs { std.sys.Dns } {
+    if v4_of(name) is .Some(ip) { return .Some(ip) }
+    let found = try std.sys.Dns.resolve(name)
+    let all = match found { .Ok(v) => v.clone(), .Err(_) => return .None }
+    for a in all { if v4_of(a) is .Some(ip) { return .Some(ip) } }
+    .None
+}
+
+priv fn connect_to(ip: u32, port: u16) -> Option<i32> needs { std.sys.Net } {
+    let addr = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr.from_bits(ip), port }
+    let made = try std.sys.Net.connect(addr, .Some(std.os.Timespec { sec: 10i64, nsec: 0i64 }))
+    match made { .Ok(fd) => .Some(std.os.into_raw(move fd)), .Err(_) => .None }
+}
+
+/// Exactly `n` bytes, for the few steps of SOCKS.
+priv fn take(fd: i32, n: u64) -> Option<Vec<u8>> needs { std.sys.Net, Machine } {
+    let all: Vec<u8> = []
+    while all.len() < n {
+        if wait([fd], [TO_READ], 10_000i32)[0] == 0u8 { return .None }
+        let into = std.bytes.Bytes.new()
+        let held: std.os.Fd = std.os.from_raw(fd)
+        let went = try std.sys.Net.recv_upto(held, mut into, n - all.len())
+        let _ = std.os.into_raw(move held)
+        if went is .Err(_) || into.len() == 0 { return .None }
+        all.push_bytes(into.view_of())
+    }
+    .Some(all)
+}
+
+/// Asks a SOCKS5 proxy, which may want a name and password, for `ip:port`.
+priv fn through(fd: i32, u: Upstream, ip: u32, port: u16) -> bool needs { std.sys.Net, Machine } {
+    let secret = !u.username.is_empty()
+    let hello: Vec<u8> = [5u8, 1u8, if secret { 2u8 } else { 0u8 }]
+    if !send_raw(fd, hello.view_of()) { return false }
+    let .Some(chosen) = take(fd, 2u64) else { return false }
+    if chosen[1] != hello[2] { return false }
+    if secret {
+        let login: Vec<u8> = [1u8, u.username.len().to_u8()]
+        login.push_bytes(std.bytes.of_str(u.username))
+        login.push(u.password.len().to_u8())
+        login.push_bytes(std.bytes.of_str(u.password))
+        if !send_raw(fd, login.view_of()) { return false }
+        let .Some(said) = take(fd, 2u64) else { return false }
+        if said[1] != 0u8 { return false }
+    }
+    let ask: Vec<u8> = [5u8, 1u8, 0u8, 1u8, ((ip >> 24u32) & 255u32).to_u8(), ((ip >> 16u32) & 255u32).to_u8(), ((ip >> 8u32) & 255u32).to_u8(), (ip & 255u32).to_u8(), (port >> 8u16).to_u8(), (port & 255u16).to_u8()]
+    if !send_raw(fd, ask.view_of()) { return false }
+    let .Some(answer) = take(fd, 4u64) else { return false }
+    let rest: u64 = if answer[3] == 4u8 { 18u64 } else { 6u64 }
+    answer[1] == 0u8 && take(fd, rest) is .Some(_)
+}
+
+/// A connection the rules allow, or why not.
+priv fn dial(p: Policy, host: str, port: u16) -> (i32, str) needs { std.sys.Net, std.sys.Dns, Machine } {
+    let .Some(ip) = address_of(host) else { return (-1i32, "502 the name $host has no address") }
+    if !may_go(p, host, ip) { return (-1i32, "403 the network rules do not allow $host") }
+    if p.egressProxy is .Some(u) {
+        // The proxy itself may be anywhere its owner put it.
+        let at = std.text.split_once(u.address, ":") ?? std.text.Pair { before: u.address.clone(), after: "1080" }
+        let .Some(via) = address_of(at.before) else { return (-1i32, "502 the egress proxy has no address") }
+        let .Some(fd) = connect_to(via, (std.num.parse_u64(at.after) ?? 1080u64).to_u16()) else { return (-1i32, "502 the egress proxy does not answer") }
+        if !through(fd, u.clone(), ip, port) { close_raw(fd); return (-1i32, "502 the egress proxy refused") }
+        return (fd, "")
+    }
+    match connect_to(ip, port) { .Some(fd) => (fd, ""), .None => (-1i32, "502 $host:$port does not answer") }
+}
+
+priv fn refusal(why: str) -> Vec<u8> {
+    let p = std.text.split_once(why, " ") ?? std.text.Pair { before: "502", after: why.clone() }
+    let out: Vec<u8> = []
+    out.push_bytes(std.bytes.of_str("HTTP/1.1 ${p.before} Refused\r\nContent-Type: text/plain\r\nContent-Length: ${p.after.len() + 1u64}\r\nConnection: close\r\n\r\n${p.after}\n"))
+    out
+}
+
+priv struct Target { host: str, port: u16, path: str }
+
+/// HOST[:PORT][/PATH].
+priv fn target_of(text: str, usual: u16) -> Target {
+    let p = std.text.split_once(text, "/") ?? std.text.Pair { before: text.clone(), after: "" }
+    let h = std.text.split_once(p.before, ":") ?? std.text.Pair { before: p.before.clone(), after: "" }
+    Target { host: std.text.lower(h.before), port: (std.num.parse_u64(h.after) ?? usual.to_u64()).to_u16(), path: "/${p.after}" }
+}
+
+priv fn header_in(lines: Vec<str>, name: str) -> str {
+    for l in lines {
+        let p = std.text.split_once(l, ":") ?? std.text.Pair { before: "", after: "" }
+        if std.text.lower(p.before) == name { return std.text.trim(p.after) }
+    }
+    ""
+}
+
+/// What happens with the request whose head is whole: the bytes to answer with
+/// now, if any, and whether the connection goes on.
+priv struct Began { back: Vec<u8> = [], on: i32 = -1i32, ahead: Vec<u8> = [], waiting: bool = false }
+
+priv fn begin_way(dir: str, asked: [u8]) -> Began needs { Out } {
+    let blank = std.bytes.of_str("\r\n\r\n")
+    let end = std.bytes.find(asked, 0u64, asked.len(), blank)
+    if end == asked.len() {
+        if asked.len() > MOST_ASKED { return Began { back: refusal("431 the request's head is too long") } }
+        return Began { waiting: true }
+    }
+    let lines = std.text.split(std.text.from_utf8_lossy(asked[0u64..end]), "\r\n")
+    let first = std.text.split(lines[0], " ")
+    if first.len() != 3u64 { return Began { back: refusal("400 this is not a request to a proxy") } }
+    let p = policy_in(dir)
+    let body = asked[end + 4u64..asked.len()]
+    if first[0] == "CONNECT" {
+        let t = target_of(first[1], 443u16)
+        let (fd, why) = dial(p, t.host, t.port)
+        if fd < 0i32 { return Began { back: refusal(why) } }
+        let step = Began { on: fd }
+        step.back.push_bytes(std.bytes.of_str("HTTP/1.1 200 Connection Established\r\n\r\n"))
+        step.ahead.push_bytes(body)
+        return step
+    }
+    let .Ok(rest) = try std.text.strip_prefix(first[1], "http://") else { return Began { back: refusal("400 ask with http:// or CONNECT") } }
+    let t = target_of(rest, 80u16)
+    let name = rule_name(p, t.host)
+    if !name.is_empty() {
+        let length = std.num.parse_u64(header_in(lines, "content-length")) ?? 0u64
+        if length > MOST_RULED || !header_in(lines, "transfer-encoding").is_empty() { return Began { back: refusal("413 a request with header rules needs a Content-Length of at most 8 MiB") } }
+        if body.len() < length { return Began { waiting: true } }
+        return Began { back: ruled(p, name, t, first[0], lines, body) }
+    }
+    let (fd, why) = dial(p, t.host, t.port)
+    if fd < 0i32 { return Began { back: refusal(why) } }
+    let step = Began { on: fd }
+    let head = "${first[0]} ${t.path} HTTP/1.1\r\n"
+    for i in 1..lines.len() {
+        let lower = std.text.lower(lines[i])
+        if !lower.starts_with("proxy-") && !lower.starts_with("connection:") { head = "$head${lines[i]}\r\n" }
+    }
+    // One request for each connection, so that each is looked at.
+    step.ahead.push_bytes(std.bytes.of_str("${head}Connection: close\r\n\r\n"))
+    step.ahead.push_bytes(body)
+    step
+}
+
+/// A request to a name with header rules. It goes out over HTTPS, so that what
+/// the rules add, which may be a secret, is never sent in the clear; the program
+/// in the machine asks with http://.
+priv fn ruled(p: Policy, name: str, t: Target, method: str, lines: Vec<str>, body: [u8]) -> Vec<u8> needs { Out } {
+    let .Some(ip) = address_of(t.host) else { return refusal("502 the name ${t.host} has no address") }
+    if !may_go(p, t.host, ip) { return refusal("403 the network rules do not allow ${t.host}") }
+    let heads: std.Map<str, str> = std.Map.new()
+    let asked: std.Map<str, str> = std.Map.new()
+    for i in 1..lines.len() {
+        let h = std.text.split_once(lines[i], ":") ?? std.text.Pair { before: "", after: "" }
+        let n = std.text.lower(h.before)
+        if n.is_empty() || n.starts_with("proxy-") || n == "connection" || n == "content-length" || n == "host" { continue }
+        heads.insert(n.clone(), std.text.trim(h.after))
+        asked.insert(n, std.text.trim(h.after))
+    }
+    for r in p.rules.get(name) ?? [] {
+        let .Some(t) = r.transform else { continue }
+        for n in t.headers.keys_view() {
+            let low = std.text.lower(n)
+            let set = t.headers.get(n) ?? ""
+            // A placeholder of its own is changed only where the program put it.
+            if std.text.contains(set, "$${e2b.secrets.v2.") && (asked.get(low) ?? "") != set { let _ = heads.remove(low); continue }
+            heads.insert(low, revealed(set))
+        }
+    }
+    // The headers go in a file of the owner's, not on a command line.
+    let file = std.path.join(home(), "egress-${random_hex(8)}")
+    let text = ""
+    for n in heads.keys_view() { text = "$text$n: ${std.text.replace(heads.get(n) ?? "", "\n", " ")}\n" }
+    let kept = try note_private(file, text)
+    if kept is .Err(_) { return refusal("502 the request could not be prepared") }
+    defer { let _ = try std.sys.Fs.remove(file) }
+    let sent = "$file.body"
+    if (try std.sys.Fs.write_atomic(sent, body)) is .Err(_) { return refusal("502 the request could not be prepared") }
+    defer { let _ = try std.sys.Fs.remove(sent) }
+    let cmd = std.sys.command("/usr/bin/curl")
+    // The address is the one the rules were asked about. `--raw` leaves the
+    // answer's body as its headers describe it.
+    for w in ["-sS", "-i", "--raw", "--http1.1", "--max-time", "60", "--resolve", "${t.host}:443:${std.sys.Ipv4Addr.text(std.sys.Ipv4Addr.from_bits(ip))}", "-H", "@$file"] { std.sys.arg(mut cmd, w) }
+    if method == "HEAD" { std.sys.arg(mut cmd, "--head") } else { std.sys.arg(mut cmd, "-X"); std.sys.arg(mut cmd, method.clone()) }
+    if !body.is_empty() { std.sys.arg(mut cmd, "--data-binary"); std.sys.arg(mut cmd, "@$sent") }
+    std.sys.arg(mut cmd, "https://${t.host}${t.path}")
+    let ran = try std.sys.run_bytes(cmd, MOST_RULED * 8u64)
+    let out = match ran { .Ok(o) => o.clone(), .Err(_) => return refusal("502 ${t.host} did not answer over HTTPS") }
+    if !(out.status is .Code { code } && code == 0u8) { return refusal("502 ${t.host} did not answer over HTTPS") }
+    out.stdout.clone()
+}
+
+/// Runs beside a machine with network rules until the machine stops.
+pub fn egress(name: str, me: str) needs { Out } fails { Refused, std.sys.IoError } {
+    let dir = named(machines(), name)?
+    // Not `reach`: a machine that was paused meanwhile stays paused.
+    let line = call(std.path.join(dir, "line")) ?? return
+    // Quiet: it is not someone waiting for a command, nor use of the machine.
+    let o = Order { words: ["\x01egress"], folder: "/", user: "root", quiet: true }
+    let _ = send(line, RUN, order_bytes(o).view_of())
+    let cmd = Running { line, box: Inbox {} }
+    defer { leave(cmd.line) }
+    let came = std.bytes.Bytes.new()
+    // What the machine is still to get.
+    let back = std.bytes.Bytes.new()
+    let ways: Vec<Way> = []
+    while !cmd.over {
+        while next_piece(mut cmd)? is .Some(f) { if f.kind == OUT { came.push_bytes(f.body.view_of()) } }
+        while came.len() >= 5u64 {
+            let h = came.view_of()
+            let id = h[1].to_u64() | (h[2].to_u64() << 8)
+            let n = h[3].to_u64() | (h[4].to_u64() << 8)
+            if came.len() < 5u64 + n { break }
+            heard(dir, mut ways, mut back, h[0], id, came.view_of()[5u64..5u64 + n])
+            came.consume(5u64 + n)
+        }
+        while !back.is_empty() && cmd.ahead < AHEAD - 65_536 {
+            let n = std.num.min(back.len(), 32_768u64)
+            let _ = give_input(mut cmd, back.view_of()[0u64..n])
+            back.consume(n)
+        }
+        let kept: Vec<Way> = []
+        for w in ways { if !w.over { kept.push(w.clone()) } else { close_raw(w.out) } }
+        ways = kept
+        // Nothing is read from outside while the machine does not keep up.
+        let read_out = back.len() < 1_048_576u64
+        let fds: Vec<i32> = [cmd.line]
+        let wants: Vec<u8> = [TO_READ]
+        for w in ways { fds.push(w.out); wants.push(if read_out { TO_READ } else { 0u8 }) }
+        let ready = wait(fds.view_of(), wants.view_of(), 1000i32)
+        if (ready[0] & TO_READ) != 0u8 && !hear(cmd.line, mut cmd.box) && cmd.box.at >= cmd.box.held.len() { break }
+        for i in 0..ways.len() {
+            if (ready[i + 1u64] & TO_READ) == 0u8 || ways[i].out < 0i32 { continue }
+            let got = recv_raw(ways[i].out)
+            if got.is_empty() {
+                back.push_bytes(piece(99u8, ways[i].id, []).view_of())
+                ways[i].over = true
+            } else { back.push_bytes(piece(100u8, ways[i].id, got.view_of()).view_of()) }
+        }
+    }
+    for w in ways { close_raw(w.out) }
+}
+
+/// One piece from the machine: `o` a new connection, `d` bytes, `c` its end.
+priv fn heard(dir: str, mut ways: Vec<Way>, mut back: std.bytes.Bytes, kind: u8, id: u64, body: [u8]) needs { Out } {
+    if kind == 111u8 {
+        if ways.len() < WAYS { ways.push(Way { id }) }
+        return
+    }
+    for i in 0..ways.len() {
+        if ways[i].id != id || ways[i].over { continue }
+        if kind == 99u8 { ways[i].over = true; return }
+        if ways[i].out >= 0i32 {
+            if !send_raw(ways[i].out, body) { back.push_bytes(piece(99u8, id, []).view_of()); ways[i].over = true }
+            return
+        }
+        ways[i].asked.push_bytes(body)
+        let step = begin_way(dir, ways[i].asked.view_of())
+        if step.waiting {
+            if ways[i].asked.len() > MOST_RULED + MOST_ASKED { back.push_bytes(piece(99u8, id, []).view_of()); ways[i].over = true }
+            return
+        }
+        ways[i].asked = []
+        let at: u64 = 0
+        while at < step.back.len() {
+            let n = std.num.min(step.back.len() - at, 32_768u64)
+            back.push_bytes(piece(100u8, id, step.back.view_of()[at..at + n]).view_of())
+            at += n
+        }
+        if step.on < 0i32 || (!step.ahead.is_empty() && !send_raw(step.on, step.ahead.view_of())) {
+            close_raw(step.on)
+            back.push_bytes(piece(99u8, id, []).view_of())
+            ways[i].over = true
+            return
+        }
+        ways[i].out = step.on
+        return
+    }
+}

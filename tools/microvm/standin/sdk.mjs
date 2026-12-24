@@ -142,17 +142,51 @@ await step("requests that meet a sandbox while it wakes", async () => {
   assert.equal(woke[0], 201, JSON.stringify(woke));
   assert.equal(stopped[0], 204, JSON.stringify(stopped));
 });
-await step("network change", async () => {
-  await box.updateNetwork({ allowOut: ["example.com"], denyOut: ["0.0.0.0/0"] });
-  const info = await box.getInfo();
-  assert.deepEqual(info.network?.allowOut, ["example.com"]);
-});
+// What a program in a sandbox gets from an address, through its proxy.
+const status = async (sandbox, address) =>
+  (
+    await sandbox.commands.run(
+      `curl -s -m 15 -o /dev/null -w '%{http_code} %{http_connect}' ${address} || true`,
+    )
+  ).stdout;
 await step("secrets", async () => {
   await Secret.create("api-token", "v1");
   const info = await Secret.getInfo("api-token");
   assert.equal(info.name, "api-token");
-  await Secret.update("api-token", { value: "v2" });
+  await Secret.update("api-token", "made-up-v2");
   assert.ok((await Secret.list().nextItems()).some((s) => s.name === "api-token"));
+});
+await step("network rules, a change of them, and a secret added on the way out", async () => {
+  const ruled = await Sandbox.create("base", {
+    timeoutMs: 300_000,
+    network: {
+      allowOut: ["example.com", "postman-echo.com"],
+      denyOut: ["0.0.0.0/0"],
+      rules: {
+        "postman-echo.com": [
+          { transform: { headers: { "x-token": "Bearer ${e2b.secrets.api-token}" } } },
+        ],
+      },
+    },
+  });
+  try {
+    assert.equal(await status(ruled, "https://example.com"), "200 200");
+    assert.equal(await status(ruled, "http://example.com"), "200 000");
+    assert.equal(await status(ruled, "https://example.org"), "000 403");
+    // A private address stays shut.
+    assert.equal(await status(ruled, "http://10.0.0.1/"), "403 000");
+    const echo = await ruled.commands.run("curl -s -m 20 http://postman-echo.com/headers");
+    assert.equal(JSON.parse(echo.stdout).headers["x-token"], "Bearer made-up-v2");
+    assert.deepEqual((await ruled.getInfo()).network.allowOut, ["example.com", "postman-echo.com"]);
+    await ruled.updateNetwork({});
+    assert.equal(await status(ruled, "https://example.org"), "200 200");
+    await ruled.updateNetwork({ denyOut: ["0.0.0.0/0"] });
+    assert.equal((await ruled.getInfo()).allowInternetAccess, true);
+    assert.equal(await status(ruled, "https://example.com"), "000 403");
+  } finally {
+    await ruled.kill();
+  }
+  await assert.rejects(box.updateNetwork({}), /network of its own/);
   assert.ok(await Secret.destroy("api-token"));
 });
 await step("volumes", async () => {

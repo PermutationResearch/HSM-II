@@ -44,6 +44,9 @@ pub struct Kind {
     pub quiet: bool = false
     /// Paused by itself after so many seconds without a command; 0 for never.
     pub idle: u32 = 0
+    /// Network rules for a machine being made; they go to a file of its own,
+    /// which may change later.
+    pub egress: str = ""
 }
 
 @derive(std.Json)
@@ -127,8 +130,27 @@ priv fn begin_in(dir: str, name: str, k: Kind, me: str) needs { Stay } fails { R
         let jobs = std.path.join(std.path.join(snapshots(), k.from), "jobs.json")
         if there(jobs) { std.sys.Fs.write_atomic(std.path.join(dir, "jobs.json"), std.sys.Fs.read(jobs)?)? }
     }
-    note(dir, k)?
+    let rules = k.egress.clone()
+    let kept = k.clone()
+    kept.egress = ""
+    note(dir, kept)?
+    if !rules.is_empty() { note_private(std.path.join(dir, "egress.json"), rules)? }
+    if !k.from.is_empty() {
+        let rules = std.path.join(std.path.join(snapshots(), k.from), "egress.json")
+        if there(rules) && !there(std.path.join(dir, "egress.json")) { std.sys.Fs.write_atomic(std.path.join(dir, "egress.json"), std.sys.Fs.read(rules)?)? }
+    }
     raise(dir, name, me)?
+}
+
+/// Starts this program anew and does not wait for it.
+pub fn let_run(me: str, words: Vec<str>) needs { Stay } fails { Refused, std.sys.IoError } {
+    let cmd = std.sys.command(me)
+    for w in words { std.sys.arg(mut cmd, w) }
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true, detached: true })?
+    match child.detach() {
+        .Ok(_) => {},
+        .Err(std.sys.IoDetachError { child: still, error }) => { std.sys.IoChild.abort(move still); fail Refused { why: "cannot start ${words[0]}: ${error.kind.message()}" } },
+    }
 }
 
 /// Starts the keeper of a machine and waits for it.
@@ -155,6 +177,7 @@ priv fn raise(dir: str, name: str, me: str) needs { Stay } fails { Refused, std.
         .Ok(_) => {},
         .Err(std.sys.IoDetachError { child: still, error }) => { std.sys.IoChild.abort(move still); fail Refused { why: "cannot let the keeper go: ${error.kind.message()}" } },
     }
+    if there(std.path.join(dir, "egress.json")) { let_run(me, ["egress", name.clone()])? }
 }
 
 /// Held while a machine is woken or thrown away, so that only one does that at a

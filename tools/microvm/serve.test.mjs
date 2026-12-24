@@ -68,7 +68,7 @@ test("a sandbox is made, seen, paused, woken, copied, saved and ended", { skip }
   await s.want(202, "POST", "/v3/templates", { name: "tiny", cpuCount: 1, memoryMB: 192 });
   await s.want(400, "POST", "/sandboxes", {
     templateID: "tiny",
-    network: { denyOut: ["0.0.0.0/0"] },
+    network: { denyOut: ["example.com"] },
   });
 
   const made = await s.want(
@@ -345,17 +345,20 @@ test("the page is the program's own, and may load nothing from elsewhere", async
 });
 
 test(
-  "a sandbox without internet access reaches nothing, and no filter is pretended",
+  "a sandbox without internet access, or with rules, has no network of its own",
   { skip },
   async (t) => {
     const b = box(t);
     image(b, "tiny");
     const s = await server(b);
     await s.want(202, "POST", "/v3/templates", { name: "tiny", cpuCount: 1, memoryMB: 192 });
-    for (const network of [{ allowOut: ["1.1.1.1"] }, { denyOut: ["0.0.0.0/0"] }, { rules: {} }]) {
-      const refused = await s.want(400, "POST", "/sandboxes", { templateID: "tiny", network });
-      assert.match(refused.message, /cannot filter/);
-    }
+    const ruled = await s.want(201, "POST", "/sandboxes", {
+      templateID: "tiny",
+      network: { allowOut: ["1.1.1.1"], denyOut: ["0.0.0.0/0"] },
+    });
+    assert.equal(b.vm("exec", ruled.sandboxID, "--", "/probe", "reach").code, 1);
+    await s.want(204, "PUT", `/sandboxes/${ruled.sandboxID}/network`, {});
+    await s.want(204, "DELETE", `/sandboxes/${ruled.sandboxID}`);
     const made = await s.want(201, "POST", "/sandboxes", {
       templateID: "tiny",
       timeout: 60,

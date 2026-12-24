@@ -144,8 +144,34 @@ and a plain terminal.
 
 A sandbox is a machine, so `microvm list` shows it too. Its template is an image
 or a snapshot of that name. A sandbox from an image sees no folder of the Mac and
-has the network unless `allow_internet_access` is false. Rules that let it reach
-some addresses and not others are refused, as they cannot be kept.
+has the whole network unless it is made with rules or `allow_internet_access`
+false.
+
+### Network rules and secrets
+
+A sandbox made with `network` rules (`allowOut`, `denyOut`, `egressProxy`,
+`rules`) or with `allow_internet_access` false gets no network device. Programs
+in it reach the outside only through the proxy at `127.0.0.1:3128`, which the
+usual `HTTP_PROXY` variables name, and a process on the Mac decides about each
+connection:
+
+- the Mac, its network and other private addresses are always shut;
+- `allowOut` (addresses, blocks, names, `*.name`) goes before `denyOut`
+  (addresses and blocks);
+- `egressProxy` sends everything on through a SOCKS5 proxy;
+- a change (`PUT /sandboxes/ID/network`) holds from the next connection on.
+
+A program that ignores the proxy variables has no network at all, and only TCP
+with HTTP or CONNECT gets through: no UDP, no ping. A sandbox made without rules
+has a network device of its own, which rules cannot reach, so it cannot be given
+some later.
+
+Header `rules` add headers to requests for a domain. The program asks with
+`http://`, and the proxy sends the request on over HTTPS, so what is added never
+travels in the clear; a request the program sends over `https://` itself passes
+untouched, as the proxy cannot look into it. Secrets (`/secrets`) are for these
+headers: `${e2b.secrets.NAME}` in a rule becomes the value on the way out, and
+the value is never inside the sandbox or sent back by the server.
 
 Served, under `/`, `/v2` or `/v3` as E2B has them:
 
@@ -181,7 +207,7 @@ templates are known:
     microvm template base                  Debian with bash, curl, git
     microvm template code-interpreter-v1   Python with IPython, numpy, pandas
 
-Both fetch from Docker Hub and the package servers. Not served: secrets, access
+Both fetch from Docker Hub and the package servers. Not served: access
 tokens, nodes and clusters, filesystem freezing, TLS and HTTP/2.
 
 `standin/` is for tests only: it runs the guest's first program as a plain
