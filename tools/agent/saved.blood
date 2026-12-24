@@ -179,7 +179,7 @@ priv fn clean(days: u64, yes: bool) -> u8 needs { Machine, std.sys.Stdio } fails
     let line = std.sys.Clock.wall().ns - days.to_i64() * 86_400_000_000_000
     let n: u64 = 0
     for e in std.sys.Fs.list(desk_of("")) ?? [] {
-        if !(e.kind is .Dir) || e.hidden { continue }
+        if !(e.kind is .Dir) || e.hidden || e.name == "archive" { continue }
         let at = desk_of(e.name)
         let newest = std.sys.Fs.stat(at)?.modified.ns
         for f in std.sys.Fs.list(at) ?? [] { let s = std.sys.Fs.stat(std.path.join(at, f.name)) ?? continue; newest = std.num.max(newest, s.modified.ns) }

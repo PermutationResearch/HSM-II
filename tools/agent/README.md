@@ -1272,3 +1272,9 @@ TO` moves a folder together with the chats that belong to it. `models
 [ls|find|refresh|PROVIDER] [PATTERN] [--json]` and `session
 pack|unpack|import-claude` take omp's words, as do `acp`, `anonymize`, `share`
 and `play`, and `bench --runs --prefill-bytes --cache-prefix-file`.
+
+`agent gc` says what it would tidy and `--apply` does it: cold chats go to
+`archive/` (naming one brings it back), leftovers of commands and marks of dead
+chats go, and with `--strip` or `--compress` (Mac only) old talks lose what only
+their server could use or are compressed in place. It deletes no chat, unlike
+`sessions clean`. Ages and counts: `gc.*` in the settings, or omp's flags.

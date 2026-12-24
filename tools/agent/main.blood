@@ -741,6 +741,27 @@ priv enum Command {
         @cli.Command(short: "j")
         json: bool = false,
     },
+    /// Tidy what chats leave behind; only says what it would do without --apply. No chat is deleted.
+    Gc {
+        apply: bool = false,
+        json: bool = false,
+        @cli.Command(help: "The state folder to tidy")
+        agent_dir: str = "",
+        blobs: bool = false,
+        @cli.Command(help: "Move cold chats to archive/; naming one brings it back")
+        archive: bool = false,
+        wal: bool = false,
+        stale: bool = false,
+        compress: bool = false,
+        strip: bool = false,
+        cold_archive_after_days: f64 = -1.0,
+        retain_newest_global: f64 = -1.0,
+        retain_newest_per_cwd: f64 = -1.0,
+        stale_retain_newest: f64 = -1.0,
+        stale_retain_days: f64 = -1.0,
+        compress_after_days: f64 = -1.0,
+        strip_after_days: f64 = -1.0,
+    },
     /// Move a folder, and the chats that belong to it.
     Mv {
         @cli.Command(positional: true)
@@ -947,6 +968,7 @@ priv fn run(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.S
         .Read { path } => start_read(path)?,
         .Grep { pattern, path, glob, limit, context, files, count: counted, no_gitignore } => start_grep(StartGrep { pattern: pattern.clone(), path: path.clone(), glob: glob.clone(), limit, context, files, count: counted, ignored: no_gitignore })?,
         .Worktree { what, path, commit, cwd, branch, force_branch, detach, quiet, all, dry_run, json } => start_worktree(StartTree { what: what.clone(), path: path.clone(), commit: commit.clone(), dir: cwd.clone(), branch: branch.clone(), force_branch: force_branch.clone(), detach, quiet, all, dry: dry_run, json })?,
+        .Gc { apply, json, agent_dir, blobs, archive, wal, stale, compress, strip, cold_archive_after_days, retain_newest_global, retain_newest_per_cwd, stale_retain_newest, stale_retain_days, compress_after_days, strip_after_days } => start_gc(StartGc { apply, json, state: agent_dir.clone(), blobs, archive, wal, stale, compress, strip, cold_days: cold_archive_after_days, global: retain_newest_global, per_folder: retain_newest_per_cwd, stale_newest: stale_retain_newest, stale_days: stale_retain_days, compress_days: compress_after_days, strip_days: strip_after_days })?,
         .Mv { source, destination, virtual } => start_move(source, destination, virtual)?,
         .Ps { action, name, value, all, json, plain, dir, follow, head, lines, grep, timeout, signal } => services(PsWords { action: action.clone(), name: name.clone(), value: value.clone(), all, json, plain, dir: dir.clone(), follow, head, lines, grep: grep.clone(), timeout, signal: signal.clone(), me: me.clone() })?,
         .Job { command, root, scratch, log, network, owner, name, looking, terminal, notify, also } => {
