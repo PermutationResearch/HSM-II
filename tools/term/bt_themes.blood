@@ -2,6 +2,19 @@
 /// as Ghostty writes a theme or as Alacritty does.
 namespace bterm
 
+/// The built-in theme a CSS theme builds on: `@import "dark-gruvbox";`.
+priv fn bt_css_base(source: str) -> str {
+    for raw in std.text.lines(source) {
+        let line: str = raw.trim().clone()
+        if !line.starts_with("@import") { continue }
+        let from: u64 = std.text.find_byte_in(line, 0u64, line.len(), '"')
+        if from >= line.len() { continue }
+        let to: u64 = std.text.find_byte_in(line, from + 1u64, line.len(), '"')
+        return line[from + 1u64..to].clone().replace("-", " ")
+    }
+    ""
+}
+
 /// `#rrggbb`, `0xrrggbb` or `rrggbb`, quoted or not.
 priv fn bt_theme_color(raw: str) -> Option<ui.terminal.Srgb> {
     let t: str = raw.trim()
@@ -25,6 +38,15 @@ priv fn bt_said(names: [str], colors: [ui.terminal.Srgb], want: str) -> Option<u
     .None
 }
 
+/// The variables a CSS theme names the terminal's colours with, as Tern does.
+priv fn bt_css_name(name: str) -> str {
+    match name {
+        "--tv-bg" => "background", "--tv-fg" => "foreground", "--tv-cur" => "cursor-color",
+        "--tv-cur-ink" => "cursor-text",
+        _ => if name.starts_with("--ansi") { "ansi ${name[6u64..name.len()]}" } else { "" },
+    }
+}
+
 /// The theme a file describes. It has to say its background and text; what it
 /// leaves out comes from the built-in dark or light theme, after its background.
 priv fn bt_parse_theme(source: str) -> Option<ui.terminal.Theme> {
@@ -34,6 +56,14 @@ priv fn bt_parse_theme(source: str) -> Option<ui.terminal.Theme> {
     for raw in std.text.lines(source) {
         let line: str = raw.trim().clone()
         if line.starts_with("#") { continue }
+        if line.starts_with("--") {
+            let mid: u64 = std.text.find_byte_in(line, 0u64, line.len(), ':')
+            if mid >= line.len() { continue }
+            let end: u64 = std.text.find_byte_in(line, mid, line.len(), ';')
+            let name: str = bt_css_name(line[0u64..mid].trim().clone())
+            if !name.is_empty() && bt_theme_color(line[mid + 1u64..end]) is .Some(c) { names.push(name); colors.push(c) }
+            continue
+        }
         if line.starts_with("[") {
             let end: u64 = std.text.find_byte_in(line, 0u64, line.len(), ']')
             section = line[1u64..end].trim().clone()
@@ -60,9 +90,11 @@ priv fn bt_parse_theme(source: str) -> Option<ui.terminal.Theme> {
         if name.is_empty() { continue }
         if bt_theme_color(value) is .Some(c) { names.push(name); colors.push(c) }
     }
-    let bg: ui.terminal.Srgb = bt_said(names.view_of(), colors.view_of(), "background") ?? return .None
-    let fg: ui.terminal.Srgb = bt_said(names.view_of(), colors.view_of(), "foreground") ?? return .None
-    let out: ui.terminal.Theme = ui.terminal.Theme.for_kind(if bt_srgb_is_dark(bg) { ui.terminal.ThemeKind.Dark } else { ui.terminal.ThemeKind.Light })
+    // A CSS theme may change a few colours of another and leave the rest.
+    let base: Option<ui.terminal.Theme> = bt_theme_by_name(bt_css_base(source))
+    let bg: ui.terminal.Srgb = bt_said(names.view_of(), colors.view_of(), "background") ?? { if base is .Some(b) { b.bg } else { return .None } }
+    let fg: ui.terminal.Srgb = bt_said(names.view_of(), colors.view_of(), "foreground") ?? { if base is .Some(b) { b.fg } else { return .None } }
+    let out: ui.terminal.Theme = base ?? ui.terminal.Theme.for_kind(if bt_srgb_is_dark(bg) { ui.terminal.ThemeKind.Dark } else { ui.terminal.ThemeKind.Light })
     out.bg = bg
     out.fg = fg
     out.cursor = bt_said(names.view_of(), colors.view_of(), "cursor-color") ?? fg
@@ -128,7 +160,7 @@ priv fn bt_theme_name_of(source: str) -> str {
     if kept.is_empty() { return "" }
     let last: str = kept[kept.len() - 1u64].clone()
     let name: str = if source.starts_with("https://terminalcolors.com/themes/") && kept.len() >= 2u64 { "${kept[kept.len() - 2u64]}-$last" } else { last }
-    for end in [".toml", ".conf", ".txt", ".ghostty"] {
+    for end in [".toml", ".conf", ".txt", ".ghostty", ".css"] {
         if name.ends_with(end) { return name[0u64..name.len() - end.len()].clone() }
     }
     name

@@ -74,7 +74,9 @@ It takes `bterm` from a clone of github.com/anomalyco/blood in
   new panes; a program may still change it.
 - `key_preset = "tmux"`, `"kitty"` or `"cmux"` lays that terminal's usual keys
   over ours. Your own `[keys]` win.
-- A theme of your own is a Ghostty or Alacritty colour file in the `themes`
+- A theme of your own is a Ghostty or Alacritty colour file, or a CSS file that
+  sets `--tv-bg`, `--tv-fg`, `--tv-cur` and `--ansi0` to `--ansi15` (with
+  `@import "name";` of a built-in theme to start from; other CSS has no effect), in the `themes`
   folder beside the settings. `bterm ctl theme import SOURCE` takes a file, a
   web address, a GitHub file page or a terminalcolors.com theme page.
   `theme list` and `theme set NAME` choose.

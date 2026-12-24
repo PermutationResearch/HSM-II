@@ -71,3 +71,10 @@ test "a modifier tapped alone is a key; one that goes with another key is not" {
     assert bt_chord_word(tap) == "tap:cmd"
     assert bt_sequence_step(km.sequences.view_of(), [tap], tap) is .Done(_)
 }
+
+test "a CSS theme changes a built-in one through the terminal's variables" {
+    let t = bt_parse_theme("@import \"blood dark\";\n:root {\n\t--tv-bg: #1d2021;\n\t--ansi1: #cc241d;\n}\n") ?? ui.terminal.Theme.light()
+    assert t.bg == bt_hex(0x1d2021u32) && t.ansi[1u64] == bt_hex(0xcc241du32)
+    let base = bt_theme_by_name("blood dark") ?? ui.terminal.Theme.light()
+    assert t.ansi[2u64] == base.ansi[2u64] && t.fg == base.fg
+}
