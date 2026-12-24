@@ -246,6 +246,8 @@ static void load_extension(NSString *path, void (^told)(NSString *)) {
     w.hidden = YES;
     [_holder addSubview:w];
     _tabs[id] = w;
+    // A title may come after the page has loaded, and a script may change it.
+    [w addObserver:self forKeyPath:@"title" options:0 context:NULL];
     return w;
 }
 
@@ -263,6 +265,7 @@ static void load_extension(NSString *path, void (^told)(NSString *)) {
 
 - (void)close:(NSNumber *)id {
     WKWebView *w = _tabs[id];
+    [w removeObserver:self forKeyPath:@"title"];
     [w.configuration.userContentController removeScriptMessageHandlerForName:@"canvas"];
     if (_view >= PANES) [w.configuration.userContentController removeScriptMessageHandlerForName:@"seen"];
     [w removeFromSuperview];
@@ -635,6 +638,11 @@ static void load_extension(NSString *path, void (^told)(NSString *)) {
     NSNumber *said = grants()[[NSString stringWithFormat:@"%@ %@", origin, kind]];
     [self tell:@[ @"permission", origin, kind, !said ? @"ask" : said.boolValue ? @"allow" : @"deny" ]];
     answer(!said ? WKPermissionDecisionPrompt : said.boolValue ? WKPermissionDecisionGrant : WKPermissionDecisionDeny);
+}
+
+- (void)observeValueForKeyPath:(NSString *)path ofObject:(id)of change:(NSDictionary *)change context:(void *)context {
+    (void)path; (void)change; (void)context;
+    [self report:of];
 }
 
 - (void)report:(WKWebView *)w {
