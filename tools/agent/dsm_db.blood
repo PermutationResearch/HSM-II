@@ -139,11 +139,24 @@ priv fn edit(n: DsmNotes, action: str, target: str, value: str, functions: str) 
 }
 
 /// `open`, `list`, `get`, `save`, `close` and the edits.
+/// `dsm:ID:WHEN IT WAS OPENED`, or nothing where it is not open.
+priv fn handle_of(id: str) -> str needs { Machine } {
+    let born = file_text(desk_of("dsm/$id/born")) ?? ""
+    if born.is_empty() { "" } else { "dsm:$id:$born" }
+}
+
 pub fn Shop.database(s: Shop, a: Look) -> str needs { Machine } fails { Failed } {
+    // A handle stands for the database while it stays open, and no longer.
+    let given = if a.id.starts_with("dsm:") { a.id.clone() } else { a.path.clone() }
+    if given.starts_with("dsm:") {
+        let id = std.text.split(given, ":")[1].clone()
+        if handle_of(id) != given { fail Failed { why: "dsm handle has expired; the database it was made for is no longer open" } }
+        if a.action == "open" { return "database $id is open; views take its path, edits take id $id" }
+    }
     if a.action == "list" {
         let out: str = ""
         for e in std.sys.Fs.list(desk_of("dsm")) ?? [] {
-            if read_notes(desk_of("dsm/${e.name}/draft.json")) is .Some(n) { out.push("${n.id}  ${n.path}\n") }
+            if read_notes(desk_of("dsm/${e.name}/draft.json")) is .Some(n) { out.push("${n.id}  ${n.path}  ${handle_of(n.id)}\n") }
         }
         return if out.is_empty() { "no database is open" } else { out }
     }
@@ -156,6 +169,8 @@ pub fn Shop.database(s: Shop, a: Look) -> str needs { Machine } fails { Failed }
         n.path = std.path.join(s.root, a.path)
         n.arch = s.part_of(a.path, a.arch)?.0
         write_notes(folder, "draft.json", n)?
+        let born = std.path.join(folder, "born")
+        if !(std.sys.Fs.exists(born) ?? false) { let _ = try std.sys.Fs.write_atomic(born, "${std.sys.Clock.wall().ns}") }
         return "opened database $id for ${a.path}; views take the path, edits take id $id"
     }
     let id = if !a.id.is_empty() { a.id.clone() } else { s.database_id(a.path, a.arch)? }
@@ -163,11 +178,13 @@ pub fn Shop.database(s: Shop, a: Look) -> str needs { Machine } fails { Failed }
     let n = opened(id)?
     match a.action {
         "get" => std.json.encode(n),
+        "handle" => handle_of(id),
         "save" => { write_notes(folder, "db.json", n)?; "saved $id" },
         "close" => {
             if a.save { write_notes(folder, "db.json", n)? }
             stop_worker(id)?
             try { std.sys.Fs.remove(std.path.join(folder, "draft.json"))? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot close: ${kind.message()}" } }
+            let _ = try std.sys.Fs.remove(std.path.join(folder, "born"))
             "closed $id${if a.save { "" } else { ", without saving" }}"
         },
         _ => {
@@ -359,6 +376,20 @@ if GHIDRA: ghidra, currentProgram = _Ghidra(False), _Ghidra(True)
 if BACKEND == "radare2": r2 = _Own()
 if BACKEND == "rizin": rz = _Own()
 if BACKEND == "binja": bv = _Ninja()
+# IDA's own objects, where its library is there: opened on a copy at first use.
+_idalib = None
+def _ida():
+    global _idalib
+    if _idalib is not None: return
+    import shutil, idapro
+    copy = os.path.join(FOLDER, "ida")
+    os.makedirs(copy, exist_ok=True)
+    idapro.open_database(shutil.copy(PATH, copy), True)
+    _idalib = idapro
+    for name in ("idaapi", "idautils", "idc", "ida_bytes", "ida_funcs", "ida_name", "ida_segment", "ida_hexrays", "ida_domain"):
+        try: globals()[name] = __import__(name)
+        except ImportError: pass
+    if "ida_domain" in globals(): globals()["db"] = ida_domain.Database.open()
 def _listing(said):
     try: found = json.loads(said)
     except ValueError: return said
@@ -383,6 +414,9 @@ def _view(req):
     if not said.strip() and action in ("disasm", "decompile"): raise KeyError("there is no function %s; see `functions`" % req["target"])
     return said
 def _run_code(code):
+    if BACKEND == "ida":
+        try: _ida()
+        except ImportError as why: print("no IDA objects: %s" % why, file=sys.stderr)
     tree = ast.parse(code)
     if tree.body and isinstance(tree.body[-1], ast.Expr):
         last = ast.Expression(tree.body.pop().value)
@@ -438,6 +472,7 @@ def _serve(idle):
         last = time.time()
     _drop()
 _serve(int(sys.argv[3]))
+if _idalib: _idalib.close_database(False)
 # A Java machine that was started would hold the process.
 sys.stdout.flush()
 os._exit(0)
@@ -495,7 +530,8 @@ priv fn Shop.start_worker(s: Shop, id: str, program: str) -> str needs { Machine
     let ghidra = if headless.is_empty() { "" } else { std.path.parent(std.path.parent(headless) ?? "") ?? "" }
     let own = if ghidra.is_empty() { "" } else { s.from_root(set.word("", "ghidra", "python", "")) }
     // Binary Ninja's own Python may keep its module where `-I` hides it.
-    let python: Vec<str> = if backend == "binja" { s.binja_python()? } else { [if own.is_empty() { "python3" } else { own.clone() }, "-I"] }
+    let ida = if backend == "ida" { s.from_root(set.word("", "ida", "python", "")) } else { "" }
+    let python: Vec<str> = if backend == "binja" { s.binja_python()? } else if !ida.is_empty() { [ida.clone(), "-I"] } else { [if own.is_empty() { "python3" } else { own.clone() }, "-I"] }
     let kind = "$backend $ghidra ${std.text.join(python, " ")}"
     if beating(folder) && !(std.sys.Fs.exists(std.path.join(folder, "stop")) ?? false) && (file_text(std.path.join(folder, "backend")) ?? "") == kind { return folder }
     make_room(id, set.number(-1.0, "disassembler", "maxOpen", 4.0).to_u64())?
