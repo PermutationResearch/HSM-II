@@ -5,8 +5,9 @@ namespace agent
 /// It keeps nothing of the chat; whatever must stay it tells us.
 pub const EXT_HOST: str = r#"import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { spawn } from "node:child_process";
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, statSync } from "node:fs";
+import childProcess, { execFileSync, spawn } from "node:child_process";
+import * as nodeModule from "node:module";
 import { join } from "node:path";
 import * as tui from "./ext-tui.mjs";
 
@@ -203,6 +204,7 @@ const HOST = {
   Type,
   StringEnum,
   AssistantMessageEventStream,
+  getPluginSettings: async (name) => ({ ...(hello.settings?.[name] ?? {}) }),
   ...tui,
 };
 const NAMES = [
@@ -267,7 +269,9 @@ const renderers = new Map();
 const backends = new Map();
 const handlers = new Map();
 const events = new Map();
+const linkSchemes = new Map();
 let told = false;
+const RESERVED = new Set("http https file mailto ftp ws wss data javascript tel ssh local skill agent artifact memory pr issue mcp history rule omp".split(" "));
 const registry = () => ({
   tools: [...tools.values()].map(({ def }) => ({
     name: def.name,
@@ -279,6 +283,7 @@ const registry = () => ({
   shortcuts: [...shortcuts.keys()],
   flags: [...flags.keys()],
   handlers: [...handlers.keys()],
+  linkSchemes: [...linkSchemes.keys()],
   todo: [...backends.keys()],
   providers: [...providers].map(([name, c]) => ({
     name,
@@ -334,12 +339,104 @@ const measure = () => {
 const screen = (refresh) => ({
   requestRender: () => refresh(),
   size: () => ({ columns: tui.screenSize.columns, rows: tui.screenSize.rows }),
-  // The terminal is the chat's: a program here has no screen to take.
-  suspend: async (run) => run(),
+  suspend: (run) => suspend(run),
   get terminal() {
     return tui.screenSize;
   },
 });
+// Lending the terminal: the chat lets go of the keyboard and the screen, and
+// what `run` starts with "inherit" gets them.
+let lent;
+let letGo;
+let frameAsked;
+const INHERITING = ["spawn", "spawnSync", "execSync", "execFileSync", "execFile", "fork"];
+const onTheTerminal = async (run) => {
+  let tty;
+  try {
+    tty = openSync("/dev/tty", "r+");
+  } catch {
+    return run();
+  }
+  const stty = (...args) => execFileSync("stty", args, { stdio: [tty, "pipe", "ignore"] }).toString().trim();
+  let before;
+  try {
+    before = stty("-g");
+    stty("sane");
+  } catch {}
+  const own = Object.fromEntries(INHERITING.map((name) => [name, childProcess[name]]));
+  const given = (options) => {
+    if (!options?.stdio) return options;
+    const each = Array.isArray(options.stdio) ? options.stdio : Array(3).fill(options.stdio);
+    return { ...options, stdio: each.map((x) => (x === "inherit" ? tty : x)) };
+  };
+  for (const name of INHERITING)
+    childProcess[name] = (...args) => own[name](...args.map((a) => (a && typeof a === "object" && !Array.isArray(a) ? given(a) : a)));
+  nodeModule.syncBuiltinESMExports?.();
+  // Ctrl-C is for the program now, not for us.
+  const heed = () => {};
+  process.on("SIGINT", heed);
+  try {
+    return await run();
+  } finally {
+    process.off("SIGINT", heed);
+    Object.assign(childProcess, own);
+    nodeModule.syncBuiltinESMExports?.();
+    try {
+      if (before) stty(before);
+    } catch {}
+    closeSync(tty);
+  }
+};
+const suspend = async (run) => {
+  if (!state().screen) return run();
+  while (lent) await lent;
+  let free;
+  lent = new Promise((done) => (free = done));
+  try {
+    await new Promise((done) => {
+      letGo = done;
+      // A view that waits for a key hears only of its own frame.
+      if (asks.has(frameAsked)) send({ frame: frameAsked, suspend: true, group: process.pid });
+      else act("suspend", { group: process.pid });
+    });
+    try {
+      return await onTheTerminal(run);
+    } finally {
+      act("resume");
+    }
+  } finally {
+    lent = undefined;
+    free();
+  }
+};
+
+/** An overlay: the view painted over the last of the talk. */
+const placed = (options) => {
+  const o = (typeof options.overlayOptions === "function" ? options.overlayOptions() : options.overlayOptions) ?? {};
+  const { columns, rows } = tui.screenSize;
+  const of = (x, all) => (typeof x === "string" && x.endsWith("%") ? Math.floor((all * parseFloat(x)) / 100) : (x ?? all));
+  const height = Math.max(rows - 2, 3);
+  const width = Math.max(Math.min(of(o.width, columns), columns), 1);
+  return { anchor: o.anchor ?? "center", width, height, most: Math.min(of(o.maxHeight, height), height), columns };
+};
+const overTalk = (mine, place) => {
+  const { anchor, width, height, columns } = place;
+  const said = branch()
+    .filter((e) => e.type === "message")
+    .flatMap((e) => tui.wrap(`${e.message.role === "user" ? "› " : ""}${text(e.message.content)}`, columns))
+    .slice(-height);
+  const talk = [...said, ...Array(height - said.length).fill("")];
+  const shown = mine.slice(0, place.most);
+  const top = anchor.startsWith("top") ? 0 : anchor.startsWith("bottom") ? height - shown.length : Math.floor((height - shown.length) / 2);
+  const left = anchor.includes("left") ? 0 : anchor.includes("right") ? columns - width : Math.floor((columns - width) / 2);
+  place.top = top;
+  place.left = left;
+  shown.forEach((row, i) => {
+    const behind = tui.padToWidth(tui.truncate(tui.stripAnsi(talk[top + i]), left, ""), left);
+    talk[top + i] = `${tui.theme.fg("muted", behind)}${tui.padToWidth(tui.truncate(row, width), width)}\x1b[0m`;
+  });
+  return talk;
+};
 const drawn = (component, view, width = tui.screenSize.columns) => {
   try {
     return tui.paint(component, width, view).slice(0, Math.max(tui.screenSize.rows - 2, 3));
@@ -360,7 +457,13 @@ const custom = async (factory, options = {}) => {
     result,
     component,
     cleanup;
-  const lines = () => drawn(component, view);
+  const overlay = options.overlay && !options.fullscreen;
+  let place;
+  const lines = () => {
+    if (!overlay) return drawn(component, view);
+    place = placed(options);
+    return overTalk(drawn(component, view, place.width), place);
+  };
   const refresh = () => {
     if (component && asks.has(id)) send({ frame: id, lines: lines(), over });
   };
@@ -387,23 +490,27 @@ const custom = async (factory, options = {}) => {
     while (!over) {
       const raw = await new Promise((got) => {
         asks.set(id, got);
+        frameAsked = id;
         send({
           ask: id,
           kind: "custom",
           lines: lines(),
-          alt: Boolean(options.fullscreen),
+          alt: Boolean(options.fullscreen || overlay),
           mouse: options.mouse && options.mouse !== "off" ? options.mouse : "",
         });
       });
       asks.delete(id);
       if (raw === undefined) break;
-      for (const key of tui.split(raw)) {
+      for (let key of tui.split(raw)) {
         if (over) break;
+        const mouse = overlay && /^\x1b\[<(\d+);(\d+);(\d+)([Mm])$/.exec(key);
+        if (mouse) key = `\x1b[<${mouse[1]};${mouse[2] - place.left};${mouse[3] - place.top}${mouse[4]}`;
         if (component?.render) {
           view.focusables = [{ key: (k) => (component.handleInput?.(k), true) }];
           component.handleInput?.(key);
         } else tui.press(view, key);
       }
+      while (lent) await lent;
     }
   } finally {
     tui.onChange(() => {});
@@ -430,7 +537,96 @@ const widget = (key, content) => {
   show();
 };
 
+// The line editor of the chat, and what modules hook into it.
+const hooks = { keys: [], input: [], marks: [], vim: [], submit: undefined };
+let draft; // What is typed, while the chat waits to hear what we make of it.
+let vimNow = { mode: null, pending: "", selectedLines: 0 };
+const hooked = () =>
+  act("composer", { on: Boolean(hooks.submit) || [hooks.keys, hooks.input, hooks.marks, hooks.vim].some((l) => l.length) });
+const adds = (list) => (fn) => {
+  list.push(fn);
+  hooked();
+  return () => {
+    const at = list.indexOf(fn);
+    if (at >= 0) list.splice(at, 1);
+    hooked();
+  };
+};
+const typed = () => draft ?? read("composer.json", { text: "" });
+const setEditorText = (value) => {
+  const next = String(value ?? "");
+  if (draft) Object.assign(draft, { text: next, at: next.length, changed: true });
+  else act("editor_set", { text: next });
+};
+const pasteToEditor = (value) => {
+  if (!draft) return act("editor_set", { paste: String(value) });
+  draft.text = draft.text.slice(0, draft.at) + value + draft.text.slice(draft.at);
+  draft.at += String(value).length;
+  draft.changed = true;
+};
+const composer = {
+  addKeyHandler: adds(hooks.keys),
+  addDecorator: adds(hooks.marks),
+  setSubmitTransform: (fn) => {
+    hooks.submit = fn;
+    hooked();
+  },
+  setShape: () => {},
+  vimState: () => vimNow,
+  onVimChange: adds(hooks.vim),
+};
+const safely = (what, fn) => {
+  try {
+    return fn();
+  } catch (error) {
+    report("composer", what, error);
+    return undefined;
+  }
+};
+const composing = (message) => {
+  const start = Buffer.from(message.text).subarray(0, message.at).toString().length;
+  draft = { text: message.text, at: start };
+  const made = { taken: false, key: message.key };
+  try {
+    if (message.what === "key") {
+      for (const fn of hooks.input) {
+        const said = safely("a terminal input handler", () => fn(made.key));
+        if (said?.data !== undefined) made.key = said.data;
+        if (said?.consume) made.taken = true;
+      }
+      const key = { id: tui.keyId(made.key), kind: "press", raw: made.key };
+      for (const fn of hooks.keys) if (!made.taken && safely("a key handler", () => fn(key)) === true) made.taken = true;
+    } else if (message.what === "submit" && hooks.submit) {
+      const out = safely("the submit transform", () => hooks.submit(draft.text));
+      if (out === undefined) made.cancel = true;
+      else if (out !== draft.text) setEditorText(out);
+    } else if (message.what === "vim") {
+      vimNow = { mode: message.key || null, pending: "", selectedLines: 0 };
+      for (const fn of hooks.vim) safely("a Vim listener", () => fn(vimNow));
+    }
+    const bytes = (at) => Buffer.byteLength(draft.text.slice(0, at));
+    made.marks = hooks.marks
+      .flatMap((fn) => safely("a decorator", () => fn(draft.text)) ?? [])
+      .map((m) => ({ from: bytes(m.from), to: bytes(m.to), on: /\x1b\[([0-9;]*)m/.exec(tui.theme.style(m.s, "x"))?.[1] ?? "" }))
+      .filter((m) => m.on && m.to > m.from);
+    if (draft.changed) Object.assign(made, { text: draft.text, at: bytes(draft.at) });
+    return made;
+  } finally {
+    draft = undefined;
+  }
+};
+
 const ui = {
+  composer,
+  setEditorText,
+  getEditorText: () => typed().text,
+  pasteToEditor,
+  supportsEditor: true,
+  getLinkClicksAvailable: () => Boolean(state().screen && state().linksOn),
+  onTerminalInput: adds(hooks.input),
+  setTheme: (name) => tui.setTheme(typeof name === "string" ? name : name?.name),
+  getTheme: (name) => tui.getThemeByName(name),
+  getAllThemes: () => tui.getAvailableThemes().map((name) => ({ name })),
   notify: (message, type = "info") => act("notify", { message: String(message), type }),
   confirm: async (title, message, options) =>
     (await ask("confirm", { title: [title, message].filter(Boolean).join("\n") }, options?.signal)) ===
@@ -507,8 +703,71 @@ const models = { list: modelList, current: modelNow, resolve: findModel };
 
 const approvals = new Map();
 const reviews = new Map();
+// A live voice on a WebRTC connection the module has. The chat does the rest,
+// and writes what there is to tell into a file beside it.
+let speaking;
+const eventsFile = () => join(hello.desk, "live-events.jsonl");
+const startLive = ({ sdpOffer, voice, instructions, onPhase, onTranscript, onEnd } = {}) =>
+  new Promise((resolve, reject) => {
+    const tell = (fn, value) => {
+      try {
+        fn?.(value);
+      } catch (error) {
+        report("startLive", "a callback", error);
+      }
+    };
+    const refuse = (why) => {
+      tell(onEnd, new Error(why));
+      reject(new Error(why));
+    };
+    if (!sdpOffer) return refuse("there is no sdpOffer");
+    if (speaking) return refuse("a live session is active already");
+    const id = Date.now() * 1000 + ++asked;
+    let seen = 0;
+    let answered = false;
+    let over;
+    const ended = new Promise((done) => (over = done));
+    const stop = async () => {
+      if (speaking === id) act("live_stop", { id });
+      await ended;
+    };
+    const look = () => {
+      let all;
+      try {
+        all = readFileSync(eventsFile(), "utf8");
+      } catch {
+        return;
+      }
+      const lines = all.split("\n").slice(0, -1);
+      for (const line of lines.slice(seen)) {
+        const m = JSON.parse(line);
+        if (m.id !== id) continue;
+        if (m.sdpAnswer !== undefined) {
+          answered = true;
+          resolve({ sdpAnswer: m.sdpAnswer, stop });
+        } else if (m.phase !== undefined) tell(onPhase, m.phase);
+        else if (m.transcript !== undefined) tell(onTranscript, m.transcript);
+        else if (m.end !== undefined) {
+          clearInterval(timer);
+          speaking = undefined;
+          over();
+          const error = m.end === null ? undefined : new Error(m.end);
+          tell(onEnd, error);
+          if (!answered) reject(error ?? new Error("the call ended before it began"));
+        }
+      }
+      seen = lines.length;
+    };
+    speaking = id;
+    const timer = setInterval(look, 50);
+    act("live_start", { id, sdpOffer, voice, instructions });
+  });
+
 const context = (who, signal) => ({
   ui,
+  get startLive() {
+    return state().screen ? startLive : undefined;
+  },
   get mode() {
     return state().screen ? "tui" : "print";
   },
@@ -673,6 +932,12 @@ const api = (who) => {
       commands.set(name, { ...def, who });
       changed();
     },
+    registerLinkScheme: (name) => {
+      const scheme = String(name).toLowerCase();
+      if (!/^[a-z][a-z0-9+.-]+$/.test(scheme) || RESERVED.has(scheme)) throw new Error(`the scheme ${name} cannot be claimed`);
+      if (!linkSchemes.has(scheme)) linkSchemes.set(scheme, who);
+      changed();
+    },
     registerShortcut: (chord, def) => {
       shortcuts.set(chord.toLowerCase().replaceAll("+", "-"), { ...def, who });
       changed();
@@ -776,10 +1041,13 @@ const load = async () => {
   const loaded = [];
   const failed = [];
   measure();
-  for (const source of hello.sources) {
+  Object.assign(process.env, hello.env ?? {});
+  for (const given of hello.sources) {
+    const kind = /^(tool|command):/.exec(given)?.[1] ?? "";
+    const source = kind ? given.slice(kind.length + 1) : given;
     let paths = [];
     try {
-      paths = expand(source);
+      paths = kind ? [source] : expand(source);
     } catch (error) {
       report(source, "finding it", error);
       failed.push(source);
@@ -793,7 +1061,9 @@ const load = async () => {
         const module = await within(import(pathToFileURL(path).href));
         const factory = typeof module === "function" ? module : module.default;
         if (typeof factory !== "function") throw new Error("it has no default function");
-        await within(factory(api(path)));
+        if (kind === "tool") await customTools(factory, path);
+        else if (kind === "command") await customCommand(factory, path);
+        else await within(factory(api(path)));
         loaded.push(path);
       } catch (error) {
         report(path, "loading it", error);
@@ -817,6 +1087,46 @@ const load = async () => {
   loading = false;
   told = true;
   return { ...registry(), loaded, failed };
+};
+
+// What a custom tool or command module is given.
+const hostFor = (path) => ({
+  ...api(path),
+  get cwd() {
+    return state().cwd;
+  },
+  get hasUI() {
+    return Boolean(state().hasUI);
+  },
+  ui,
+});
+
+/** A custom tool module: its factory gives a tool or several. */
+const customTools = async (factory, path) => {
+  const made = await within(factory(hostFor(path)));
+  for (const t of [made].flat()) {
+    if (!t?.name || typeof t.execute !== "function") throw new Error("a tool needs a name and execute");
+    if (tools.has(t.name)) throw new Error(`there is a tool ${t.name} already`);
+    // Their words come in another order than those of an extension's tool.
+    const def = { ...t, execute: (id, params, signal, update, ctx) => t.execute(id, params, update, ctx, signal) };
+    tools.set(t.name, { def, who: path });
+    if (t.onSession)
+      for (const [event, reason] of [["session_start", "start"], ["session_shutdown", "shutdown"]])
+        handlers.set(event, [...(handlers.get(event) ?? []), { fn: (e, ctx) => t.onSession({ reason }, ctx), who: path }]);
+  }
+};
+
+/** A command module: what its `execute` gives back is asked of the model. */
+const customCommand = async (factory, path) => {
+  const made = await within(factory(hostFor(path)));
+  for (const c of [made].flat()) {
+    if (!c?.name || typeof c.execute !== "function") throw new Error("a command needs a name and execute");
+    const handler = async (args, ctx) => {
+      const said = await c.execute(String(args).split(/\s+/).filter(Boolean), ctx);
+      if (typeof said === "string" && said) act("say_user", { content: said, steer: true });
+    };
+    commands.set(c.name, { description: c.description, handler, who: path });
+  }
 };
 
 // Conversation messages, as omp has them and as the model's server does.
@@ -872,11 +1182,13 @@ const dispatch = async (name, event, ctxSignal) => {
   if (name === "agent_end") event.messages = event.messages.map((raw) => toOmp(JSON.parse(raw)));
   if (name === "before_agent_start") event.systemPrompt = [event.systemPrompt];
   for (const { fn, who } of handlers.get(name) ?? []) {
+    // A link goes to the one that claimed its scheme, which may take its time.
+    if (name === "link_activate" && linkSchemes.get(event.scheme) !== who) continue;
     send({ alive: name });
     let r;
     try {
       const signal = event.signal ?? ctxSignal;
-      r = await within(fn({ type: name, ...event, signal }, context(who, signal)), name === "session_shutdown" ? 2000 : BUDGET);
+      r = await within(fn({ type: name, ...event, signal }, context(who, signal)), name === "session_shutdown" ? 2000 : name === "link_activate" ? 600000 : BUDGET);
     } catch (error) {
       report(who, `its ${name} handler`, error);
       // A guard that breaks must not let the call through.
@@ -908,6 +1220,8 @@ const dispatch = async (name, event, ctxSignal) => {
         event.message.content = r.content;
         result.content = text(r.content);
       }
+    } else if (name === "cache_warming_decision") {
+      if (r.action) result.action = r.action;
     } else if (name === "session_stop") {
       if (r.decision === "block") {
         result.block = true;
@@ -1048,6 +1362,8 @@ const work = async (message, signal) => {
     case "load":
       if (message.again) return (hello = { ...hello, desk: message.desk }), {};
       hello = message;
+      // The person's theme, or what the terminal says of its background.
+      tui.setTheme(hello.theme === "light" || (!hello.theme && /;(7|15)$/.test(process.env.COLORFGBG ?? "")) ? "light" : "dark");
       return load();
     case "event": {
       const event = message.event ?? {};
@@ -1071,6 +1387,8 @@ const work = async (message, signal) => {
       return command(message, signal);
     case "todo":
       return todo(message);
+    case "composer":
+      return composing(message);
     case "stream":
       return stream(message, signal);
   }
@@ -1080,6 +1398,7 @@ createInterface({ input: process.stdin })
   .on("line", async (line) => {
     const message = JSON.parse(line);
     if (message.type === "reply") return asks.get(message.ask)?.(message.value ?? undefined);
+    if (message.type === "suspended") return letGo?.();
     if (message.type === "abort") return running.get(message.id)?.abort();
     const stop = new AbortController();
     running.set(message.id, stop);

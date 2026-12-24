@@ -1,6 +1,6 @@
 namespace agent
 
-priv const ORDERS: [(str, str); 82] = [
+priv const ORDERS: [(str, str); 83] = [
     ("/model", "what this server offers; with a name, use that model"),
     ("/think", "how much to think, such as low or high"),
     ("/plan", "look and plan, with the files locked; /go ends it"),
@@ -33,6 +33,7 @@ priv const ORDERS: [(str, str); 82] = [
     ("/copy", "copy the last answer; /copy all for the whole chat"),
     ("/diff", "what has changed in the folder"),
     ("/todo", "the model's list of steps"),
+    ("/links", "the links of extensions in the replies; also alt-o"),
     ("/jobs", "commands that go on by themselves; /jobs stop NAME"),
     ("/crew", "the helpers; /crew NAME shows one, /crew NAME TEXT tells it something, /crew stop|apply|drop|diff NAME"),
     ("/vibe", "only direct: the model gives all work to helpers; again to end it"),
@@ -278,6 +279,7 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
             t.turn(all[all.len() - 1].asked, mut v)?
         },
         "/diff" => { t.by_hand("git --no-pager diff --color=always HEAD ${if rest.is_empty() { "" } else { "-- ${quoted(rest)}" }}; git ls-files -o --exclude-standard | sed 's/^/new: /'", v)? },
+        "/links" => t.links(mut v)?,
         "/todo" => { let s = t.shop.steps(); v.say(if s.items.is_empty() { "${DIM}no list$OFF\n" } else { s.shown() })? },
         "/jobs" => {
             if rest.starts_with("stop ") { v.say("${plain(t.shop.job("{\"action\":\"stop\",\"name\":${std.json.encode(std.text.trim(rest[5..rest.len()]))}}")?)}\n")?; return .Stay }
@@ -496,12 +498,18 @@ pub fn Talk.pasted(t: Talk) -> str needs { Machine } fails { Failed } {
 
 /// Lets the person write in their own editor, which gets the terminal back.
 pub fn Talk.edited(t: Talk, text: str) -> str needs { Machine, std.sys.Tty, std.os.Libc } fails { Failed } {
+    t.edited_until(text, "")?
+}
+
+/// The same, ended early when a module has answered `asked`.
+pub fn Talk.edited_until(t: Talk, text: str, asked: str) -> str needs { Machine, std.sys.Tty, std.os.Libc } fails { Failed } {
     let path = std.path.join(t.shop.scratch, "question.md")
     let editor = std.sys.Env.var("VISUAL") ?? ""
     if editor.is_empty() { editor = std.sys.Env.var("EDITOR") ?? "" }
     if editor.is_empty() { editor = "vi" }
     if (try std.sys.Fs.write_atomic(path, text)) is .Err(e) { fail Failed { why: "cannot use the editor: ${e.kind.message()}" } }
-    hand_over(editor, path)?
+    let stop: str = if asked.is_empty() { "" } else { std.path.join(t.shop.scratch, "editor-stop") }
+    hand_over_until(editor, path, stop, t.mind.desk, asked)?
     std.text.trim_end(file_text(path) ?? "")
 }
 

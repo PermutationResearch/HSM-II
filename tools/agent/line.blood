@@ -34,7 +34,13 @@ pub struct Line {
     pub next_ask: str = ""
     /// Misspelt words, each followed by what it may have been.
     pub wrong: Vec<Vec<str>> = []
+    /// What modules colour in the text `marked_text`: from, to, and the code.
+    pub marks: Vec<(u64, u64, str)> = []
+    pub marked_text: str = ""
 }
+
+/// Keys that came with others and are for the next look.
+pub fn Line.hold(mut l: Line, bytes: [u8]) { for b in bytes { l.rest.push(b) } }
 
 priv const ESC: u8 = 27
 
@@ -119,7 +125,7 @@ pub fn Line.look(mut l: Line, to: u64) {
 }
 
 /// How long the key at the start of `b` is, or none if more has to come.
-priv fn key_length(b: [u8]) -> Option<u64> {
+pub fn key_length(b: [u8]) -> Option<u64> {
     if b[0] == ESC {
         if b.len() < 2 { return .None }
         if b[1] == 79 { return if b.len() < 3 { .None } else { .Some(3) } }
@@ -238,6 +244,7 @@ pub fn Line.rows(l: Line, cols: u64) -> Rows {
         let in_bad = false
         for b in bad { if k >= b.0 && k < b.1 { in_bad = true } }
         if in_bad != marked_now { row.push(if in_bad { "\u{1b}[4;31m" } else { "\u{1b}[24;39m" }); marked_now = in_bad }
+        if l.text == l.marked_text { for m in l.marks { if m.1 == k { row.push("\u{1b}[0m") }; if m.0 == k { row.push("\u{1b}[${m.2}m") } } }
         if k >= l.text.len() { break }
         let to = l.after(k)
         let c = l.text[k..to]

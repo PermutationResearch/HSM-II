@@ -439,6 +439,30 @@ is written down on this computer by `whisper-cli`, and read by `say` or
 | `record`, `play`, `play_file`         | Commands of your own for sound: 16-bit samples of one channel at `$RATE`, or a WAV in `$FILE`                                                  |
 | `transcribe`, `say`                   | Commands of your own: print what `$FILE` says in `$LANGUAGE`; read `$TEXT_FILE` into `$OUT` with `$VOICE` and `$SPEED`                         |
 
+An extension can carry the sound of `/live` itself, for a browser on a phone:
+`ctx.startLive({sdpOffer, voice, instructions, onPhase, onTranscript, onEnd})`
+gives `{sdpAnswer, stop}`. We signal the call at the voice's server
+(`/realtime/calls`), hold its control socket, and hand work to the chat. There is
+one live session at a time, and no audio levels or `speaking` phase. Whoever holds
+the offer steers the chat by voice.
+
+A view of a module can lie over the talk (`{overlay: true}`), take pastes
+(`onPaste`), lend the terminal to an editor (`ui.suspend`), provide values to
+its parts (`createContext`), and show a picture where the terminal can (kitty,
+Ghostty, WezTerm: PNG; iTerm: any). `ctx.ui.composer` hooks into the line you
+type in: keys, colours, what is sent, and the Vim mode. Your `chat.theme` of
+`light`, or a light `COLORFGBG`, gives views the light colours. There are no
+composer shapes.
+
+Settings that cost extra requests are off until set: `todo.reminders` (with
+`todo.remindersMax`, 3) brings up a list whose steps are not done, and
+`cache.warm` (`cache.warmEvery` 240 seconds, `cache.warmMost` 3) asks the last
+request again, for one token, while you think; a module may answer
+`cache_warming_decision`. With `extensionRenderers.assistantText`, a module's
+`registerLinkScheme` links are picked with `/links` or Alt+O from a list (no
+tags on the screen, no clicks). A module may answer the plan review while your
+editor is open, which then closes.
+
 ### Hooks, tools of your own, and packs
 
 In `~/.config/agent/config.json`, never in a project:
@@ -494,6 +518,13 @@ you are asked each time. On a Mac, compiled programs need developer mode.
 `"watch": [{"when": "\\bvar\\b", "say": "use let"}]`, also in a project, stops an
 answer that fits the pattern and tells the model why. This needs a server given
 with `--url`; Claude, codex and omp do not stop.
+
+Language servers and debuggers are set in `lsp.*` and `dap.*`, as JSON or YAML,
+hidden or not. The weakest place first: your home folder, packs, our settings
+folder (its files, then `lsp` or `debug` of `config.json`), `.agent/` and `.omp/`
+of the project, the project's own folder. A nearer place replaces single fields
+of a server. The YAML read is maps, lists, `[..]`, `{..}` and quoted or plain
+words; anchors, tags and block text are refused.
 
 ### Extensions
 

@@ -246,6 +246,7 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
         line.keys.push((key_bytes(chord) ?? continue, "/shortcut $chord"))
     }
     t.ext_begin(mut v)?
+    if links_on(t.set) && !ext_named(t.mind.desk, "linkSchemes").is_empty() && key_bytes("alt-o") is .Some(k) { line.keys.push((k, "/links")) }
     let foot = if v.screen { t.foot() } else { "" }
     if !t.draft.is_empty() { if v.screen { line.put(t.draft) } else { v.say("${plain(t.draft)}\n")? }; t.draft = "" }
     let to = Way {}
@@ -255,11 +256,17 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
         let text: str = ""
         if t.first.is_empty() && next_post(t.mind.desk) is .Some(from) { t.first = from }
         if !t.first.is_empty() { text = t.first.clone(); t.first = ""; v.say("› ${plain(text)}\n")? } else if t.rounds > 0 && t.every == 0 && !t.broke { t.rounds -= 1; text = t.again_ask.clone(); v.say("› ${plain(text)}$DIM · ${t.rounds} more$OFF\n")? } else {
-            let got = if v.screen { type_line(mut line, typed, t.kept.root, t.mind.desk, commands, if t.every > 0 { next_at } else { 0 }, foot, t.mind.me, t.writing())? } else { match next_line(mut input)? { .Some(l) => Typed.Text { text: l.clone() }, .None => Typed.End } }
+            let scheduled: i64 = if t.every > 0 { next_at } else { 0 }
+            let warm: i64 = warm_due(t.mind.desk, t.set)
+            let due: i64 = if warm > 0 && (scheduled == 0 || warm < scheduled) { warm } else { scheduled }
+            let got = if v.screen { type_line(mut line, typed, t.kept.root, t.mind.desk, commands, due, foot, t.mind.me, t.writing())? } else { match next_line(mut input)? { .Some(l) => Typed.Text { text: l.clone() }, .None => Typed.End } }
             match got {
                 .Text { text: said } => text = said.clone(),
                 .End => if v.screen && t.ext_stays(v)? { continue } else { break },
-                .Due => { next_at = std.sys.Clock.wall().ns + t.every.to_i64() * 1_000_000_000; text = t.again_ask.clone(); v.say("› ${plain(text)}\n")? },
+                .Due => if scheduled == 0 || std.sys.Clock.wall().ns < scheduled {
+                    if (try t.warm()) is .Err(e) { v.say("${DIM}${plain(e.why)}$OFF\n")? }
+                    continue
+                } else { next_at = std.sys.Clock.wall().ns + t.every.to_i64() * 1_000_000_000; text = t.again_ask.clone(); v.say("› ${plain(text)}\n")? },
                 .Picture => { match (try t.pasted()) { .Ok(path) => line.put("@$path "), .Err(e) => v.say("$RED${plain(e.why)}$OFF\n")? }; continue },
                 .Find => { if choose_one("Search what you asked ·", newest_first(line.past), "", 0) is .Some(p) { line.text = line.past[line.past.len() - 1 - p.at].clone(); line.at = line.text.len() }; continue },
                 .Order { text: said } => { if (try t.command_line(said, mut v)) is .Err(e) { v.say("$RED${plain(e.why)}$OFF\n")? }; if !t.draft.is_empty() { line.put(t.draft); t.draft = "" }; line.vim = t.set.yes("chat", "vim"); foot = t.foot(); continue },
@@ -396,6 +403,7 @@ pub fn Talk.turn(mut t: Talk, text: str, mut v: View) needs { Machine, std.sys.S
     Halt.rearm()
     v.begin()
     t.mind.within()?
+    Addons.note("warm", if t.set.yes("cache", "warm") { "on" } else { "" })
     let k = knows_of(t.kept.root)
     let brief = "${if t.kept.brief.is_empty() { "" } else { "${summed(t.kept.brief)}\n\n" }}${if t.kept.other_way.is_empty() { "" } else { "[We also went another way from here, and left it. What came of it:]\n\n${t.kept.other_way}\n\n" }}"
     Addons.note("abort", "")
@@ -493,7 +501,28 @@ pub fn Talk.follow(mut t: Talk, mut v: View) needs { Machine, std.sys.Stdio, std
         }
         t.turn(why, mut v)?
     }
+    t.remind(mut v)?
     t.ext_stop(mut v)?
+}
+
+/// With `todo.reminders`, a list with steps left is brought up again.
+priv fn Talk.remind(mut t: Talk, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    let most: f64 = t.set.number(-1.0, "todo", "remindersMax", 3.0)
+    let tried: u64 = 0
+    while t.set.yes("todo", "reminders") && !t.broke && !t.shop.looking && tried.to_f64() < most {
+        let todos: Vec<str> = []
+        let open: Vec<str> = []
+        for x in t.shop.steps().items {
+            if x.state != "open" && x.state != "doing" { continue }
+            todos.push("{\"content\":${std.json.encode(x.text)},\"status\":\"${if x.state == "doing" { "in_progress" } else { "pending" }}\"}")
+            open.push("- ${x.text}")
+        }
+        if open.is_empty() { return }
+        tried += 1
+        ext_tell(t.mind.desk, "todo_reminder", "{\"todos\":[${std.text.join(todos, ",")}],\"attempt\":$tried,\"maxAttempts\":${most.to_i64()}}")?
+        v.say("${DIM}steps are left; reminding ($tried of ${most.to_i64()})$OFF\n")?
+        t.turn("Your list still has steps that are not done:\n${std.text.join(open, "\n")}\n\nGo on with them, or mark as dropped those that need no doing.", mut v)?
+    }
 }
 
 pub fn Talk.money_left(t: Talk) -> f64 needs { Machine } fails { Failed } {
