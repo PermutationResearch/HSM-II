@@ -67,13 +67,15 @@ priv fn matching(mut c: Cdp, selector: str) -> Vec<u64> needs { Machine } fails 
 }
 
 /// A picture of the page as a PNG in Base64.
-priv fn png(mut c: Cdp, full: bool) -> str needs { Machine } fails { Failed } {
+priv fn png(mut c: Cdp, full: bool) -> str needs { Machine } fails { Failed } { pictured(mut c, "\"format\":\"png\"", full)? }
+
+priv fn pictured(mut c: Cdp, how: str, full: bool) -> str needs { Machine } fails { Failed } {
     let more: str = ""
     if full {
         let size = dig(c.ask("Page.getLayoutMetrics")?, ["cssContentSize"])
         more = ",\"clip\":{\"x\":0,\"y\":0,\"width\":${dig(size, ["width"]).encode()},\"height\":${dig(size, ["height"]).encode()},\"scale\":1},\"captureBeyondViewport\":true"
     }
-    let data = text_at(c.ask("Page.captureScreenshot", "{\"format\":\"png\"$more}", 60)?, "data")
+    let data = text_at(c.ask("Page.captureScreenshot", "{$how$more}", 60)?, "data")
     if data.is_empty() { fail Failed { why: "the browser gave no picture" } }
     data
 }
@@ -101,10 +103,12 @@ pub fn Shop.annotated(s: Shop, mut c: Cdp, a: Act) -> str needs { Machine } fail
         let marked = try on(mut c, found, LABEL, "$id")
         if marked is .Ok(x) && x == "true" { shown += 1 }
     }
-    let data = try png(mut c, a.full)
+    let (kind, how) = picture_kind(a, "png")?
+    let data = try pictured(mut c, how, a.full)
     let _ = value_of(mut c, "document.querySelectorAll('[data-agent-label]').forEach(e=>e.remove())")?
     let taken = data?
-    if a.path.is_empty() { return "${PICTURE}image/png $taken" }
+    s.keep_picture(taken, if kind == "png" { "png" } else { "jpg" })?
+    if a.path.is_empty() { return "${PICTURE}image/$kind $taken" }
     s.put_coded(taken, a.path)?
     "wrote ${a.path} with $shown label(s); look at it with `read`"
 }

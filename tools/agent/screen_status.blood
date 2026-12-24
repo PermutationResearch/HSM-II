@@ -38,7 +38,9 @@ priv fn Talk.segment(t: Talk, name: str, branch: str, ascii: bool) -> str needs 
         "model" => {
             let model: str = if t.kept.model.is_empty() { "own model" } else { t.kept.model.clone() }
             let think = t.segment_option("model", "showThinkingLevel").as_bool() ?? true
-            if think && !t.kept.think.is_empty() { "$model (${t.kept.think})" } else { model }
+            let account = std.sys.Fs.read_text(std.path.join(t.mind.desk, "account")) ?? ""
+            let who: str = if account.is_empty() { model.clone() } else { "$model @$account" }
+            if think && !t.kept.think.is_empty() { "$who (${t.kept.think})" } else { who }
         },
         "mode" => if t.shop.looking { "plan mode" } else { "" },
         "path" => {

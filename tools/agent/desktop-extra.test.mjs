@@ -219,6 +219,28 @@ test("a ring shows where the agent points and is not in its pictures", async (t)
   ]).toString();
   const [r, g] = red.split(" ").map(Number);
   assert.ok(!(r > 180 && g < 80), red);
+  // It glides to the next place rather than jumping there.
+  const watch = spawn(
+    "bash",
+    [
+      "-c",
+      'for k in $(seq 300); do xwininfo -name agent-cursor | awk "/upper-left X/{print \\$4}"; done',
+    ],
+    { env },
+  );
+  let places = "";
+  watch.stdout.on("data", (d) => (places += d));
+  await new Promise((r) => setTimeout(r, 100));
+  await c({ action: "click", x: 100, y: 500 });
+  watch.kill();
+  const between = new Set(
+    places
+      .split("\n")
+      .map(Number)
+      .filter((x) => x > 90 && x < 680),
+  );
+  assert.ok(between.size >= 2, [...between].join(" "));
+  assert.match(ring(), /Absolute upper-left X: {2}84\n/);
   // It goes by itself a moment after the last action.
   await c({ action: "move", x: 300, y: 300 });
   assert.match(ring(), /IsViewable/);
@@ -272,4 +294,117 @@ test("pictures over a while, a video, and what is played", async (t) => {
   let loud = 0;
   for (let i = 0; i + 1 < data.length; i += 2) loud = Math.max(loud, Math.abs(data.readInt16LE(i)));
   assert.ok(loud > 1000, `loudest ${loud}`);
+});
+
+test("marks are drawn over a window, and a gesture takes a yes of its own", async (t) => {
+  const d = await desktop(t);
+  const env = { ...process.env, ...d.env };
+  const { s, c } = computer(t, d);
+  const window = execFileSync("xdotool", ["search", "--onlyvisible", "--name", "."], { env })
+    .toString()
+    .trim()
+    .split("\n")[0];
+  const refused = async (args, why) => {
+    const r = await s.call("computer", { window, ...args });
+    assert.ok(r.bad && why.test(r.text), `${JSON.stringify(args)}: ${r.text}`);
+  };
+  await refused({ action: "canvas", op: "create" }, /canvas_basis/);
+  await refused({ action: "bring_to_current_space" }, /is for a Mac/);
+  const [, wide, high] = (await c({ action: "canvas_basis", window })).match(
+    /width (\d+) height (\d+)/,
+  );
+  const edit = (args) => c({ action: "canvas", window, ...args });
+  const [, canvas] = (await edit({ op: "create" })).match(/canvas (\d+)/);
+  const red = [255, 0, 0, 255];
+  const box = { kind: "fill", x: 10, y: 10, width: 60, height: 40, color: red };
+  const [, id] = (await edit({ op: "add", canvas: Number(canvas), mark: box })).match(/mark (\d+)/);
+  const on = (args) => edit({ canvas: Number(canvas), ...args });
+  await on({
+    op: "addMany",
+    marks: [
+      { kind: "circle", center: [100, 100], radius: 20 },
+      {
+        kind: "polyline",
+        points: [
+          [0, 0],
+          [30, 30],
+        ],
+      },
+      { kind: "label", at: [40, 80], text: "here" },
+      { kind: "arc", center: [50, 50], radius: 10, start: 0, sweep: 90 },
+    ],
+  });
+  assert.match(await on({ op: "pick", at: [12, 45] }), new RegExp(`mark ${id}`));
+  await on({ op: "select", ids: [Number(id)] });
+  await on({ op: "copy" });
+  await on({ op: "move", dx: 100, dy: 0 });
+  assert.match(await on({ op: "paste", dx: 0, dy: 60 }), /marks \d+/);
+  await on({ op: "preview", mark: { kind: "rect", x: 1, y: 1, width: 5, height: 5 } });
+  assert.match(await c({ action: "canvases", window }), /6 mark\(s\), a preview/);
+  await on({ op: "cancel" });
+  await c({ action: "render_canvas", window, canvas: Number(canvas), path: "marks.png" });
+  const pixel = (file, x, y) =>
+    execFileSync("convert", [
+      join(s.src, file),
+      "-format",
+      `%[pixel:p{${x},${y}}]`,
+      "info:",
+    ]).toString();
+  assert.equal(
+    execFileSync("identify", ["-format", "%wx%h", join(s.src, "marks.png")]).toString(),
+    `${wide}x${high}`,
+  );
+  assert.match(pixel("marks.png", 130, 30), /^(red|srgba?\(255,0,0)/);
+  assert.match(pixel("marks.png", 5, Number(high) - 5), /none|,0\)$/);
+  await refused(
+    { action: "canvas", op: "add", canvas: Number(canvas), mark: { kind: "blob" } },
+    /kind is one of/,
+  );
+
+  await c({ action: "present_canvas", window, canvas: Number(canvas), seconds: 30 });
+  const shown = () => execFileSync("xwininfo", ["-name", "agent-canvas"], { env }).toString();
+  assert.match(shown(), /IsViewable/);
+  await refused({ action: "screenshot" }, /InputBusy/);
+  await c({ action: "dismiss_canvas" });
+  assert.throws(shown);
+  await c({ action: "screenshot", path: "after.jpg" });
+
+  const steps = [
+    { op: "start", x: 20, y: 20 },
+    { op: "holdKey", key: "shift" },
+    { op: "moveRelative", x: 30, y: 5 },
+  ];
+  await refused({ action: "gesture", steps }, /acquire first/);
+  assert.equal(await c({ action: "control", op: "state" }), "inactive");
+  // Each of these asks the person for itself.
+  const yes = async (args, asked) => {
+    const call = c(args);
+    assert.match(await s.answer("y"), asked);
+    return call;
+  };
+  assert.equal(
+    await yes({ action: "control", op: "acquire", text: "drag a thing" }, /drag a thing/),
+    "active",
+  );
+  assert.match(
+    await yes({ action: "gesture", window, steps }, /start at 20,20, holdKey shift/),
+    /made: start at 20,20/,
+  );
+  // What the gesture held is let go.
+  const held = execFileSync(
+    "python3",
+    [
+      "-c",
+      "import ctypes as C\nx=C.CDLL('libX11.so.6');x.XOpenDisplay.restype=C.c_void_p\nd=x.XOpenDisplay(None);k=(C.c_char*32)();x.XQueryKeymap.argtypes=[C.c_void_p,C.c_char_p];x.XQueryKeymap(d,k);print(sum(bytes(k)))",
+    ],
+    { env },
+  ).toString();
+  assert.equal(held.trim(), "0");
+  assert.equal(await c({ action: "control", op: "release" }), "inactive");
+  await refused({ action: "gesture", steps }, /acquire first/);
+  await yes(
+    { action: "viewer_screenshot", window, text: "look", path: "viewer.jpg" },
+    /viewer window/,
+  );
+  assert.ok(statSync(join(s.src, "viewer.jpg")).size > 100);
 });

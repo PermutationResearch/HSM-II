@@ -44,6 +44,8 @@ pub struct Export {
     /// Node ids, which file handles hold, both ways.
     pub paths: Vec<str>
     pub ids: Map<str, u64>
+    /// Ids given or moved that are not written down yet.
+    pub fresh: Vec<u64>
     /// Files named `._` that the source tracks, where there is no tree to say.
     pub kept: Map<str, bool>
     /// Paths removed or renamed away, whose `._` file may still be there or
@@ -53,7 +55,7 @@ pub struct Export {
 }
 
 pub fn Export.empty(name: str, upper: str, store: str) -> Export {
-    Export { name: name.clone(), read_only: false, upper: upper.clone(), store: store.clone(), tree: Map.new(), kids: Map.new(), gone: Map.new(), gone_file: "", linked: false, borrowed: [], rules: [], paths: [""], ids: Map.new(), kept: Map.new(), dropped: Map.new(), dropped_file: "" }
+    Export { name: name.clone(), read_only: false, upper: upper.clone(), store: store.clone(), tree: Map.new(), kids: Map.new(), gone: Map.new(), gone_file: "", linked: false, borrowed: [], rules: [], paths: [""], ids: Map.new(), fresh: [], kept: Map.new(), dropped: Map.new(), dropped_file: "" }
 }
 
 pub fn Export.closed(e: Export) -> bool { e.read_only || e.upper.is_empty() }
@@ -78,7 +80,21 @@ pub fn Export.node_id(mut e: Export, path: str) -> u64 {
     e.paths.push(path.clone())
     let id = e.paths.len()
     e.ids.insert(path.clone(), id)
+    e.fresh.push(id)
     id
+}
+
+/// Gives `path` the id it had before.
+pub fn Export.put_id(mut e: Export, id: u64, path: str) {
+    // Ids are given one after another; a gap is a file that is not one of ours.
+    if id < 2 || id > e.paths.len() + 1 { return }
+    if id > e.paths.len() { e.paths.push(path.clone()) }
+    else {
+        let old = e.paths[id - 1].clone()
+        if (e.ids.lookup(old) ?? 0) == id { let _ = e.ids.remove(old) }
+        e.paths[id - 1] = path.clone()
+    }
+    e.ids.insert(path.clone(), id)
 }
 
 /// Whether what is below at `path` was removed.
@@ -216,5 +232,6 @@ pub fn Export.moved(mut e: Export, from: str, to: str) {
         let _ = e.ids.remove(path)
         e.ids.insert(now.clone(), k + 1)
         e.paths[k] = now
+        e.fresh.push(k + 1)
     }
 }

@@ -145,6 +145,45 @@ Parts of `config.json`, with what is done when they are unset.
 | `chat`                          | `personality`, `model_in_prompt`, `workspace_tree`, `skillful`, `thinking_budgets`, `omit_thinking`; thoughts are shown unless `hide_thinking` |
 | `todo`, `plan`, `goal`, `ttsr`  | `enabled: false` turns each off; `plan.default_on_startup` begins in plan mode                                                                 |
 
+### Where the defaults differ from omp's
+
+Ours are kept where omp's would spend money or remove a limit unasked, and where
+they keep work apart or remembered, as our tools did before.
+`{"defaults": {"set": "omp"}}` in `config.json` takes all of omp's but the time
+limit of a helper: limits on time and money stay.
+
+| Setting                | omp        | Here             |
+| ---------------------- | ---------- | ---------------- |
+| Thinking level         | `high`     | the server's own |
+| Todo reminders         | on         | off              |
+| Text verbosity         | `low`      | the server's own |
+| A helper's time limit  | none       | 30 minutes       |
+| Helpers' own checkouts | off        | on for writers   |
+| Memory                 | off        | plain memory on  |
+| Cache warming          | while idle | off              |
+
+### Helpers (`task`)
+
+A helper of `--engine local` works in the loop of a chat: it retries, falls back,
+sums up, and takes rules and advice as a chat does. `task` of `config.json`:
+
+| Key                                                                                                       | What it does                                                                              |
+| --------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `steps`, `structured`                                                                                     | A call may give prompts to take one by one, or a JSON Schema the answer must fit          |
+| `per_call_model`, `per_call_model_allow`                                                                  | A call may name PROVIDER/MODEL[:level]; a project can only narrow this                    |
+| `enable_effort`, `max_effort`, `max_effort_by_model`, `cap_effort_at_parent`                              | How hard a helper thinks; never harder than the chat, unless that is turned off           |
+| `max_recursion_depth`                                                                                     | Generations of helpers; 1                                                                 |
+| `isolation_enabled`, `isolation_merge`, `isolation_commits`                                               | Writers in checkouts (on); `patch` or `branch`                                            |
+| `pending_jobs`                                                                                            | `handoff`: jobs a helper leaves running go to the chat; `block`: it waits for them        |
+| `peer_messaging`                                                                                          | Helpers have `message`, to the chat or to each other                                      |
+| `agent_idle_ttl_ms`, `max_idle_agents`                                                                    | How long a finished helper stays in memory (7 minutes), and how many (16)                 |
+| `auto_parallel`, `agent_prewalk_auto`                                                                     | The model `judge` of `models` says which parts can go at once, or which work to hand over |
+| `agent_prewalk`, `prewalk`, `agent_advisor`, `agent_mcp`, `agent_account_pools`                           | By kind of helper (`task` for one of none)                                                |
+| `agent_service_tier_overrides`, `agent_compaction_threshold_overrides`, `agent_cache_retention_overrides` | The same                                                                                  |
+
+A helper gets no MCP server unless `agent_mcp` names it, and only one that writes
+can use them.
+
 ### Tools
 
 Besides files and commands: a shell that remembers its folder and variables;
@@ -181,10 +220,21 @@ With `context` the model marks a point before a long search, and goes back to it
 only what it found, or forgets the whole talk but its own summary. This needs a
 server; Claude, codex and omp keep their talk themselves.
 
-`code_shape` finds and rewrites code by its shape: `log($A, $$$REST)` fits a call
-however it is laid out. `make_speech` reads a text into an audio file. With
-`--web` there are also `github` and `gitlab`, which only look, and
-`make_picture`, from the server in `pictures.url` and `pictures.model`.
+`ast_grep` finds code by its shape and `ast_edit` rewrites it: `log($A, $$$REST)`
+fits a call of `log` whatever its spaces and line breaks. `ast_edit` only shows
+what would change until `resolve` applies it; `reject` drops it. With `ast-grep`
+installed it matches by syntax tree, as omp does; without it, piece by piece.
+
+`eval` takes `py` or `js`; a cell calls the other tools as `tool.NAME(args)`,
+under the same leave as the model has, and `%load`, `%pip install`, `%bun add`
+and `%environment` work as in omp. A kernel sees your variables only when
+`eval.envPassthrough` names them, and never one that names a key.
+
+`find` (with a judge) works in stages: file names, then sketches of passages,
+then the passages in full. In a form of `ask`, `-- words` after an answer keeps a
+note with it, and `?2 -- words` notes option 2 without choosing it. A terminal of
+kitty or iTerm draws the form's pictures from files and `data:` addresses; one
+elsewhere is not fetched.
 
 Keys of well-known services, private keys, and the values of your variables that
 are named as secrets are taken out of what a tool answers. That is a net, not a
@@ -230,6 +280,10 @@ The tools have the settings of omp, under its names, such as
   `agent config edit.blockAutoGenerated false`.
 - `read` gives 300 lines (`read.defaultLimit`), numbered unless
   `read.lineNumbers` is false. omp leaves the numbers off.
+- `web_search` takes `recency`, `max_tokens`, `temperature` and
+  `num_search_results`, and says what the engine it asked had no use for.
+  `providers.webSearchProviderChoice` lets the model name the engine with
+  `provider`; engines in `web.exclude` stay out.
 - `read` of a whole code file of 100 lines or more keeps the declarations and
   leaves long bodies and comments out, saying which lines to ask for
   (`read.summarize.*`). Blocks are told by indentation and brackets.
@@ -900,25 +954,40 @@ reaches everything. Only `http`, `https`, `data:` and `about:blank` are opened.
 | `browser.relayBrowser`    | `auto`, `chrome`, `chromium`, `edge` or `brave`, for `browser-relay`               |
 | `browser.webkit`          | `true`: new tabs are in a WebKit, see below                                        |
 | `browser.webkitPath`      | Its WebDriver, or the folder that holds it                                         |
+| `browser.tern`            | `false`: inside Blood Terminal, do not use its browser panes                       |
 | `browser.cmux`            | `true`: inside cmux, new tabs are its browser                                      |
 | `browser.freezeOnTurnEnd` | `true`: our hidden tabs stop running between turns                                 |
 | `browser.idleCloseSec`    | 1800: a tab unused that long is closed; 0 never                                    |
 | `browser.screenshotDir`   | Where every picture of a page is also kept                                         |
 | `browser.apps`            | Paths of programs, such as Electron apps, to start                                 |
 | `browser.appArgs`         | More words for those                                                               |
+| `browser.app_arguments`   | `true`: the model may add switches of its own to them                              |
 
 An `open` that names no `app` takes the first of these that the settings ask for:
-the relay, `cdpUrl`, cmux, WebKit, our own Chrome. The relay, `cdpUrl` and cmux
-need the network `all`, since our rule does not hold them; without it the tab is
+the relay, `cdpUrl`, Blood Terminal, cmux, WebKit, our own Chrome. All but the
+last two need the network `all`, since our rule does not hold them; without it the tab is
 ours and the answer says so. `AGENT_BROWSER_RELAY` (0, 1, `only`),
 `AGENT_BROWSER_CMUX`, `AGENT_BROWSER_WEBKIT` and `AGENT_BROWSER_WEBKIT_PATH`
 override the settings. `persist` tabs are neither closed nor frozen.
+
+Inside Blood Terminal (`app: "tern"`, and by itself unless `browser.tern` is
+`false` or `AGENT_BROWSER_TERN=0`) a tab is a browser pane, driven through `bterm
+ctl`. It opens, goes back and forward, clicks, fills, types, selects, reads,
+waits, scripts, lists the page and takes PNG pictures; key presses, hover,
+requests, routes, emulation, PDF, recording and downloads are not there, and it
+says so.
 
 WebKit is driven through WebDriver (`WPEWebDriver` or `WebKitWebDriver` on Linux,
 `safaridriver` on a Mac), and goes out through the same proxy as Chrome; Safari
 takes none, so it needs the network `all`. It clicks, types, reads, waits,
 scripts, takes pictures and keeps tabs; requests, routes, emulation, PDF,
 recording and downloads are Chrome's alone, and it says so.
+
+`screenshot` gives PNG, or JPEG with `format` or a `.jpg` path, at a `quality`
+of 1 to 100; WebKit and cmux give PNG only. `open` with `downloads`, a folder of
+the project, has that tab's files copied there at its next call or
+`wait_download`, under the chat's write limits; a browser of your own has one
+download folder for all its tabs, so it refuses.
 
 A browser you started yourself with `--remote-debugging-port` can be driven
 (`app: "attached"`) once `browser.attach` names it, you say yes in that chat, and
@@ -936,7 +1005,12 @@ whole browser, are not available. Frames of this site and of others are reached 
 `open` also takes a screen size, a user agent, scripts that run first, the only
 hosts to reach, `insecure` for bad certificates and `persist` to stay after the
 chat, each for that tab alone; `dialogs`, what confirm and prompt do; and for an
-app, `argv`, which you see before you say yes. `react_tree`, `react_inspect`, `react_suspense` and
+app, `argv`. An app runs outside our limits, so `argv` is refused unless your own
+settings say `browser.app_arguments: true` (a project cannot), and then it takes
+only switches that change looks and sound, such as `--window-size=800,600`,
+`--user-agent=NAME` or `--disable-gpu`: nothing that runs or loads a program,
+writes a file or opens the app up. You see them before you say yes. Put anything
+else in `browser.appArgs`. `react_tree`, `react_inspect`, `react_suspense` and
 `react_renders` read a React page, and `webmcp_*` the tools a page offers.
 
 Your own Chrome, without a debugging port: `agent browser-relay install` writes
@@ -947,15 +1021,16 @@ model then uses `app: "relay"`, you say yes in that chat, and the network is
 
 A program in `browser.apps` is started with a debugging port and driven the same
 way (`app` its path, or the port's address). It runs outside the limits, so only
-you can list it, the network must be `all`, and you are asked.
+you can list it, the network must be `all`, and you are asked. A yes, here
+or for a browser of your own, is for the very thing that was asked about.
 
 Not there, compared with omp: recordings are video only where `ffmpeg` is, else
 motion JPEG; the React actions are tested with React 18's own builds only where
 `$REACT_DIR` holds them. Tested on Linux with Chromium only, headless and headed;
 the relay with our extension in that Chromium; WebKit with `webkit2gtk-driver`;
-cmux with a stand-in only. There is no tern browser, whose driving is its
-maker's own, and WebKit here is the system's, not an engine of our own. On a Mac, commands are kept off
-the browser's two ports by the sandbox; that rule is not tested.
+cmux with a stand-in only. On a Mac, commands are kept off the browser's two
+ports by the sandbox; that rule is not tested. Blood
+Terminal's panes with a stand-in `bterm` only.
 
 ## Binary analysis
 
@@ -990,16 +1065,21 @@ there for the next one, until `close` or `disassembler.idleCloseSec` (900) idle
 seconds. At most `disassembler.maxOpen` (4) stay; the one unused longest goes
 first. radare2 and rizin are started once in it and serve the views too, so
 they analyse a program once. A universal Mac program has a database for each part: `path:@arm64`.
+`handle` gives a name such as `dsm:ID:TIME` that `open` and `get` take until the
+database is closed. With IDA as the backend and `ida.python` set, `exec` has
+`db`, `idaapi`, `idautils`, `idc` and the `ida_*` modules, on a copy of the
+program.
 rizin, radare2, IDA and Binary Ninja are told our names, comments and made
 functions before they answer; IDA and Binary Ninja the types too.
 
-Not there, compared with omp: IDA's database objects in `exec`; IDA,
+Not there, compared with omp: `.i64`, `.idb` and `.bndb` files; IDA,
 Binary Ninja and Ghidra analyse again for each view; with binutils and Ghidra
 notes are applied to the text of a view. Tested on Linux with binutils and
 radare2 6.2.6; the parts of a universal program with a Mac header around Linux
 programs; Ghidra's objects in `exec` with Ghidra 12.2 (`GHIDRA_TEST` and
 `PYGHIDRA_PYTHON` run that test). rizin, Ghidra's decompiling, IDA and Binary
-Ninja are tested with stand-ins only, and nothing here on a Mac.
+Ninja, IDA's objects in `exec` included, are tested with stand-ins only, and
+nothing here on a Mac.
 
 ## Security scan
 
@@ -1049,7 +1129,16 @@ a point or has the keyboard (`element_at`, `focused`), select text in an element
 drag along a path with keys held, paste text or HTML, keep pictures or a video of
 a while (`frames`), and record what the computer plays (`record_audio`, asked
 each time). A ring shows where it points, on X11 and on a Mac, and is not in its
-pictures there; `computer.agent_cursor false` takes it away.
+pictures there: it glides to the next place, pulses at a click, follows a drag
+and fades; `computer.agent_cursor false` takes it away.
+
+It can draw over a window without touching it: `canvas_basis`, then `canvas`
+to make and edit marks, `render_canvas` for a picture of them alone and
+`present_canvas` to show them, which takes no clicks; on X11 no picture of the
+screen is taken meanwhile (`InputBusy`), until `dismiss_canvas`. `control`
+takes a lease for a `gesture`, a list of pointer and key steps made in one go
+(X11 only), and `viewer_screenshot` takes one window's picture for a named
+purpose. You are asked for each of these.
 
 These are your real programs, outside every limit below, so it is off. Turn it on
 yourself with `/computer on` or `agent config computer.enabled true`; a project
@@ -1080,7 +1169,10 @@ side, accessibility and Vision included, has not been compiled or run on a Mac:
 its C and Objective-C pass a syntax check on Linux against stand-in headers, not
 Apple's, which says nothing about whether the calls are right. There a video is
 .mp4 or .mov, and sound needs macOS 13. Not there, compared with omp: Windows,
-and drawing on the screen beyond the ring.
+a gesture made step by step, and more than one pointer (a Mac has no public
+call for it). On a Mac `bring_to_current_space` moves a window of another Space
+here by calls Apple does not document, looked up as it runs; where they are
+missing or macOS refuses, it says so. Not run on a Mac.
 
 ## Review
 
@@ -1147,8 +1239,8 @@ sorts and labels issues, and reviews pull requests.
 
 All three are off unless you ask for them.
 
-`--helpers 4`, for a run or a chat, gives the model a tool `crew` with which up
-to four other models work for it at once. Some only look; others change files,
+`--helpers 4`, for a run or a chat, gives the model the tools `task` and `crew`
+with which up to four other models work for it at once. Some only look; others change files,
 each in a checkout of its own, which is merged into the folder when its answer is
 taken. A change that no longer fits is not merged, and its checkout stays. A
 quarter of `--budget` is kept for them, and they have no helpers of their own.
@@ -1374,3 +1466,25 @@ rights. Of omp's start flags, `-p`, `--goal`, `--allow-home`, `--plugin-dir`,
 `--agent-name` (rules may name `agents:`), `--prewalk`, `--no-pty`,
 `--provider-session-id` and `--from-claude` are taken too; a chat started in your
 home folder goes to an empty one unless `--allow-home` is given.
+
+## compress, ttsr, find, render, clip and dry-balance
+
+    agent compress FILE... [-i | -o OUT] [-r ROUNDS] [-m MODEL]
+    agent ttsr list|test SNIPPET|scan FOLDER [-r RULE] [--json] [-v]
+    agent find QUERY [FOLDER] [-k WORD] [--json]
+    agent render [CHAT]
+    agent clip [FILE] [-t TITLE] [-d TEXT] [--server URL]
+    agent dry-balance [MODEL] [--count N] [--json]
+
+`compress` asks a model to rewrite a file densely and then what the draft lost;
+a draft that still lacks something replaces nothing. `render` is `sessions show`
+and has no timing of tool calls.
+
+`clip` takes the newest `sessions record`. With no server set it only says where
+the file is. A server is `--server`, else `stream.serverUrl`, else
+`stream.relay`; you see the whole recording and type `yes` before it is sent.
+`agent relay` keeps recordings at `/clips/...`: **unsealed**, readable by anyone
+with the address, and only until the relay ends. Nothing goes to omp's service.
+
+Chats are spread over a provider's stored accounts: each chat begins on one and
+passes to the next when it is used up. `dry-balance` shows that spread.

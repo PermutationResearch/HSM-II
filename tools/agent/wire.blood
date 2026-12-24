@@ -82,6 +82,12 @@ pub layer Person.Wire(kind: Wire, folder: view std.sync.Shared<std.sync.Mutex<st
         look_in(mail, 0)
         match take_mail(mail, { v => !text_at(v, "steer").is_empty() }) { .Some(v) => .Some(text_at(v, "steer")), .None => .None }
     }
+    fn waiting() -> bool {
+        look_in(mail, 0)
+        let steered = false
+        std.sync.Shared.with_mutex(mail) { mut m => { for l in m.lines { if !text_at(std.json.Value.parse(l) ?? std.json.Value.Null, "steer").is_empty() { steered = true } } } }
+        steered
+    }
 }
 
 /// Puts a question to the other program and waits for its answer.

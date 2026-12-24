@@ -12,6 +12,7 @@ import {
   lstatSync,
   mkdirSync,
   readFileSync,
+  readSync,
   readdirSync,
   readlinkSync,
   renameSync,
@@ -23,7 +24,7 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { createServer } from "node:net";
+import { connect, createServer } from "node:net";
 import { join } from "node:path";
 import test from "node:test";
 import { BIN, lab, mountTable, hasSmb, smb } from "./lab.mjs";
@@ -615,6 +616,15 @@ test(
   },
 );
 
+test("serve --proto says how later mounts are made", { skip: !hasFuse }, (t) => {
+  const l = mounts(t, FILES);
+  assert.match(l.run("serve", "start", "--proto", "smb").stderr, /nfs or fuse/);
+  l.ok("serve", "start", "--proto", "fuse");
+  l.ok("new", ".", "--name", "c", "--copy");
+  l.ok("mount", "c", l.at);
+  assert.match(readFileSync("/proc/self/mounts", "utf8"), new RegExp(` ${l.at} fuse\\.checkout `));
+});
+
 test(
   "fuse shows a lazy checkout and a snapshot, and writes no snapshot",
   { skip: !hasFuse },
@@ -1006,3 +1016,222 @@ test("a mounted checkout of many files says that a copy reads faster", nfsOnly, 
   assert.match(l.run("new", ".", "--name", "c").stderr, /5001 tracked files: `--copy`/);
   assert.doesNotMatch(l.run("new", ".", "--name", "d", "--copy").stderr, /tracked files/);
 });
+
+test("what was mounted is mounted again when the server next starts", (t) => {
+  const l = mounts(t);
+  l.ok("new", ".", "--name", "own", "--lazy");
+  l.ok("mount", "own", l.at);
+  const own = join(l.root, "work/own");
+  const is = (dir) => mountTable().includes(` on ${dir} `);
+  const both = () => {
+    assert.ok(is(l.at) && is(own), mountTable());
+    assert.equal(l.read("a"), "hello\n");
+  };
+  l.ok("serve", "restart");
+  both();
+  // As after a restart of the machine: nothing is mounted until a server is.
+  l.ok("serve", "stop");
+  assert.ok(!is(l.at) && !is(own));
+  l.ok("serve", "start");
+  both();
+  // A server that is killed leaves mounts that answer nothing.
+  process.kill(JSON.parse(l.ok("--json", "serve", "status")).pid, "SIGKILL");
+  l.ok("serve", "start");
+  both();
+  // `unmount` is for good, whether or not it is mounted just then.
+  l.ok("serve", "stop");
+  l.ok("unmount", l.at);
+  l.ok("serve", "start");
+  assert.ok(!is(l.at) && is(own), mountTable());
+  l.ok("rm", "--force", "own");
+  l.ok("serve", "restart");
+  assert.ok(!is(own), mountTable());
+});
+
+/** One NFS or mount call, as a client on another machine would make it. The
+ * answer is what follows the reply header, or null if the door was shut. */
+function call(port, program, proc, args = Buffer.alloc(0)) {
+  const words = (...n) => Buffer.from(new Uint32Array(n).buffer).swap32();
+  const body = Buffer.concat([words(1, 0, 2, program, 3, proc, 0, 0, 0, 0), args]);
+  return new Promise((done) => {
+    const socket = connect(port, "127.0.0.1");
+    let got = Buffer.alloc(0);
+    socket.on("connect", () =>
+      socket.write(Buffer.concat([words(0x80000000 + body.length), body])),
+    );
+    socket.on("data", (chunk) => {
+      got = Buffer.concat([got, chunk]);
+      if (got.length < 4 || got.length < 4 + (got.readUInt32BE(0) % 0x80000000)) return;
+      socket.destroy();
+      done(got.subarray(4 + 24));
+    });
+    socket.on("error", () => done(null));
+    socket.on("close", () => done(null));
+  });
+}
+
+/** What a mount asks for first: the handle of the folder `path`. */
+function askMount(port, path) {
+  const name = Buffer.alloc(Math.ceil(path.length / 4) * 4);
+  name.write(path);
+  const length = Buffer.alloc(4);
+  length.writeUInt32BE(path.length);
+  return call(port, 100005, 1, Buffer.concat([length, name]));
+}
+
+test("serve --listen lets in only the machines named, each mount by a ticket", async (t) => {
+  const l = lab(t, { a: "a\n" });
+  l.ok("new", ".", "--name", "c", "--copy");
+  l.ok("serve", "start");
+  assert.match(l.run("ticket", "c").stderr, /answers only this machine/);
+  const open = ["--listen", "127.0.0.1:0"];
+  assert.match(l.run("serve", "start", ...open, "--allow", "127.0.0.1").stderr, /running already/);
+  assert.match(l.run("serve", "restart", ...open).stderr, /--allow IP/);
+  assert.match(l.run("serve", "restart", "--allow", "127.0.0.1").stderr, /goes with --listen/);
+  const status = () => JSON.parse(l.ok("--json", "serve", "status"));
+  const port = () => Number(status().listen.split(":")[1]);
+
+  l.ok("serve", "restart", ...open, "--allow", "192.0.2.1");
+  assert.equal(status().allow, "192.0.2.1");
+  assert.equal(await askMount(port(), "/c/none"), null, "an address not listed was let in");
+  assert.match(l.ok("serve", "logs"), /turned away an address not on the list: 127\.0\.0\.1/);
+
+  l.ok("serve", "restart", ...open, "--allow", "192.0.2.1", "--allow", "127.0.0.1");
+  const command = l.ok("ticket", "c");
+  const path = command.match(/:(\/c\/\w+) FOLDER/)[1];
+  assert.match(command, new RegExp(`mount_nfs -o \\S*port=${port()},`));
+  assert.equal((await askMount(port(), "/c/wrong")).readUInt32BE(0), 13, "no ticket, no mount");
+  assert.equal((await askMount(port(), path)).readUInt32BE(0), 0);
+  assert.equal((await askMount(port(), path)).readUInt32BE(0), 13, "a ticket works once");
+  l.ok("serve", "restart");
+  assert.equal(status().listen, "", "it is open to others only when asked");
+
+  // Only where the test machine is nobody's: the others can reach this port.
+  if (process.platform !== "linux") return;
+  const wide = l.run("serve", "restart", "--listen", "0.0.0.0:0", "--allow", "127.0.0.1");
+  assert.match(wide.stderr, /warning: NFS has no passwords/);
+  l.ok("serve", "stop");
+});
+
+/** `launchctl` and `systemctl` that only write down what they were told. */
+function standIn(l, name) {
+  const bin = join(l.root, `bin-${name}`);
+  mkdirSync(bin);
+  const log = join(bin, "told");
+  writeFileSync(join(bin, name), `#!/bin/sh\necho "$@" >> "${log}"\n`, { mode: 0o755 });
+  const env = { ...l.env, HOME: join(l.root, "home"), PATH: `${bin}:${process.env.PATH}` };
+  delete env.XDG_CONFIG_HOME;
+  const run = (...a) => spawnSync(BIN, a, { cwd: l.src, encoding: "utf8", env });
+  return { env, run, told: () => readFileSync(log, "utf8").trim().split("\n") };
+}
+
+const running = (l) => {
+  const r = l.run("--json", "serve", "status");
+  return r.status === 0 ? JSON.parse(r.stdout) : null;
+};
+
+async function until(what, check) {
+  for (let i = 0; i < 200; i++) {
+    const found = check();
+    if (found) return found;
+    await new Promise((done) => setTimeout(done, 100));
+  }
+  assert.fail(`timed out: ${what}`);
+}
+
+test("a command starts a server that died under a mount", (t) => {
+  const l = mounts(t);
+  l.ok("new", ".", "--name", "c", "--copy");
+  l.ok("mount", "c", l.at);
+  const first = running(l).pid;
+  process.kill(first, "SIGKILL");
+  l.ok("ls");
+  assert.notEqual(running(l)?.pid, first);
+  assert.equal(l.read("a"), "hello\n");
+  l.ok("serve", "stop");
+  l.ok("ls");
+  assert.equal(running(l), null, "a server stopped on purpose was started");
+});
+
+for (const tool of ["launchctl", "systemctl"]) {
+  // On a Mac the real launchctl is always on the PATH, and is the one meant.
+  const skip = tool === "systemctl" && process.platform === "darwin";
+  test(`serve install has ${tool} keep a watcher that restarts the server`, { skip }, async (t) => {
+    const l = mounts(t);
+    const s = standIn(l, tool);
+    l.ok("new", ".", "--name", "c", "--copy");
+    l.ok("mount", "c", l.at);
+    const done = s.run("serve", "install");
+    assert.equal(done.status, 0, done.stderr);
+    const file = done.stdout.trim().split(", by ")[1];
+    assert.ok(file.startsWith(join(l.root, "home")), file);
+    const unit = readFileSync(file, "utf8");
+    assert.match(
+      s.told().join("\n"),
+      tool === "launchctl" ? /^bootstrap gui\/\d+ / : /--user enable --now/,
+    );
+
+    // Run what the unit says, as the system would.
+    const words =
+      tool === "launchctl"
+        ? [
+            ...unit
+              .split("<array>")[1]
+              .split("</array>")[0]
+              .matchAll(/<string>(.*)<\/string>/g),
+          ].map((m) => m[1])
+        : [...unit.match(/^ExecStart=(.*)$/m)[1].matchAll(/"([^"]*)"/g)].map((m) => m[1]);
+    const keeper = spawn(words[0], words.slice(1), { env: s.env, stdio: "ignore" });
+    l.cleanup.push(() => keeper.kill("SIGKILL"));
+
+    const first = running(l).pid;
+    process.kill(first, "SIGKILL");
+    await until("the watcher did not restart it", () => {
+      const now = running(l);
+      return now && now.pid !== first;
+    });
+    // Read by another process: reading here would hold up the whole test.
+    // Not by reading: a read before it is back waits out the dead mount. The new
+    // server has the export once it has been mounted from again.
+    await until("the mount did not come back", () => running(l)?.exports.includes("c"));
+    assert.equal(l.read("a"), "hello\n");
+    l.ok("serve", "stop");
+    await new Promise((done) => setTimeout(done, 3000));
+    assert.equal(running(l), null, "the watcher undid serve stop");
+
+    assert.equal(s.run("serve", "uninstall").status, 0);
+    assert.ok(!existsSync(file));
+    assert.match(s.told().join("\n"), tool === "launchctl" ? /^bootout /m : /--user disable --now/);
+  });
+}
+
+for (const how of ["is killed", "is restarted"]) {
+  test(`a file open in a mount stays open when the server ${how}`, (t) => {
+    const l = lab(t, { "d/a": "first\nsecond\n" });
+    const path = l.ok("new", ".", "--name", "c").split("\n")[1].trim();
+    const reading = openSync(join(path, "d/a"), "r");
+    const writing = openSync(join(path, "d/b"), "w");
+    renameSync(join(path, "d"), join(path, "e"));
+    writeSync(writing, "before\n");
+    const was = JSON.parse(l.ok("--json", "serve", "status"));
+    if (how === "is killed") {
+      process.kill(was.pid, "SIGKILL");
+      while (l.run("serve", "status").status === 0) {}
+      l.ok("serve", "start");
+    } else {
+      l.ok("serve", "restart");
+    }
+    const now = JSON.parse(l.ok("--json", "serve", "status"));
+    assert.notEqual(now.pid, was.pid);
+    assert.equal(now.port, was.port);
+    const got = Buffer.alloc(32);
+    assert.equal(got.toString("utf8", 0, readSync(reading, got, 0, 32, 0)), "first\nsecond\n");
+    writeSync(writing, "after\n");
+    closeSync(writing);
+    closeSync(reading);
+    assert.equal(readFileSync(join(path, "e/b"), "utf8"), "before\nafter\n");
+    // Stopped for good, nothing is kept of the handles.
+    l.ok("serve", "stop");
+    assert.equal(existsSync(join(l.env.CHECKOUTS_STATE, "serve/live")), false);
+  });
+}

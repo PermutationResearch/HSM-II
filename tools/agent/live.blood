@@ -72,7 +72,10 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
     let circled: u64 = 0
     let moved = false
     let gate = Prewalk {}
-    for _ in 0..MOST_CALLS {
+    for round in 0..MOST_CALLS {
+        // A helper is told to finish, and after half as many again is stopped.
+        if over_budget(me.how.soft, round) { fail Failed { why: "it used half as many requests again as task.soft_request_budget allows" } }
+        if budget_note(if me.how.unannounced { 0 } else { me.how.soft }, round) is .Some(note) { messages.push("{\"role\":\"user\",\"content\":${std.json.encode(note)}}"); append(kept, "${messages[messages.len() - 1]}\n")? }
         // Not between a question and its first answer: that is kept as one.
         if unsaved.is_empty() { me.within()? }
         if shorten(mut messages) && unsaved.is_empty() { me.save_talk(messages)? }
@@ -351,7 +354,9 @@ pub fn Mind.stream(m: Mind, messages: [str], tools: str, walk: bool, mut v: View
         if dig(r, ["payload"]) is .Object { .. } { body = dig(r, ["payload"]).encode() }
     }
     let keys = c.place.keys()?
-    let k: u64 = 0
+    let k = start_key(c.place, m.desk, keys.len())
+    let spent: u64 = 0
+    let _ = start_on_account(m.desk, c.place, keys.len(), k)
     let tries: u64 = 0
     // Thoughts Claude signed are lost on another model: it keeps a rate
     // limited one, unless `retry.rate_limit_walks_chain` says otherwise.
@@ -376,7 +381,13 @@ pub fn Mind.stream(m: Mind, messages: [str], tools: str, walk: bool, mut v: View
                     tell_used_up(keys[k], e.why)
                     ext_tell(m.desk, "credential_disabled", "{\"provider\":${std.json.encode(c.place.name)},\"disabledCause\":${std.json.encode(clip(e.why, 300))}}")?
                 }
-                if k + 1 < keys.len() && used_up(e.why) { k += 1; v.say("${DIM}that key is used up; going on with the next$OFF\n")?; continue }
+                if spent + 1 < keys.len() && used_up(e.why) {
+                    spent += 1
+                    k = (k + 1) % keys.len()
+                    let name = start_on_account(m.desk, c.place, keys.len(), k)
+                    v.say("${DIM}that key is used up; going on with the account ${plain(name)}$OFF\n")?
+                    continue
+                }
                 let r = m.how.retry
                 if !(walk && r.walks(e.why) && !(signed && !r.walk_on_limit && usage_limit(e.why))) && r.on && tries < r.most && passing(e.why) {
                     let ms = wait ?? backoff(r.base_ms, tries + 1)

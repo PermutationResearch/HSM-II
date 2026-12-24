@@ -6,7 +6,7 @@ namespace agent
 
 /// When the cache is to be refreshed next, or 0 if never.
 pub fn warm_due(desk: str, set: Settings) -> i64 needs { std.sys.Fs } {
-    if !set.yes("cache", "warm") { return 0 }
+    if !start_warms(set) { return 0 }
     let kept = std.json.Value.parse(file_text(std.path.join(desk, "warm.json")) ?? "") ?? return 0
     if (dig(kept, ["n"]).as_u64() ?? 0).to_f64() >= set.number(-1.0, "cache", "warmMost", 3.0) { return 0 }
     (dig(kept, ["at"]).as_i64() ?? 0) + (set.number(-1.0, "cache", "warmEvery", 240.0) * 1_000_000_000.0).to_i64()

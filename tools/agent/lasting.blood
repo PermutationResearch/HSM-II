@@ -42,6 +42,16 @@ priv fn device(name: str) -> (u64, u64, f64, bool, str) fails { Failed } {
 /// Lines of one of the keeper's logs.
 priv fn Shop.logged(s: Shop, file: str) -> Vec<str> needs { std.sys.Fs } { std.text.lines(file_text(std.path.join(s.browser_folder(), file)) ?? "") }
 
+/// What one tab has downloaded, a line each.
+priv fn Shop.downloads_of(s: Shop, target: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for line in s.logged("downloads.jsonl") {
+        let v = std.json.Value.parse(line) ?? continue
+        if text_at(v, "tab") == target || text_at(v, "tab").is_empty() { out.push(line.clone()) }
+    }
+    out
+}
+
 priv fn Shop.requests(s: Shop) -> Vec<Fetched> needs { std.sys.Fs } {
     let out: Vec<Fetched> = []
     for line in s.logged("requests.jsonl") { out.push(std.json.decode<Fetched>(line) ?? continue) }
@@ -87,7 +97,7 @@ priv fn Shop.video(s: Shop, from: str, to: str) -> str needs { Machine } fails {
 }
 
 /// A file of the keeper's, written into the project.
-priv fn Shop.hand_over(s: Shop, from: str, to: str) -> str needs { Machine } fails { Failed } {
+pub fn Shop.hand_over(s: Shop, from: str, to: str) -> str needs { Machine } fails { Failed } {
     if to.is_empty() { fail Failed { why: "give a path to write to" } }
     let data = try std.sys.Fs.read(from)
     let .Ok(bytes) = data else { fail Failed { why: "there is nothing to write" } }
@@ -187,20 +197,22 @@ pub fn Shop.lasting(s: Shop, a: Act, target: str) -> str needs { Machine } fails
             if a.reset { let _ = try std.sys.Fs.remove(std.path.join(folder, "console.jsonl")) }
             if out.is_empty() { "nothing was written to the console" } else { s.shown(out, 20_000)? }
         },
-        "downloads" => { let all = s.logged("downloads.jsonl"); if all.is_empty() { "no downloads" } else { std.text.join(all, "\n") } },
+        "downloads" => { s.deliver(target)?; let all = s.downloads_of(target); if all.is_empty() { "no downloads" } else { std.text.join(all, "\n") } },
         "wait_download" => {
             let until = std.sys.Clock.wall().ns + std.num.clamp(a.timeout_seconds, 1, 300).to_i64() * 1_000_000_000
-            let taken = std.path.join(folder, "downloads-taken")
+            let taken = std.path.join(folder, "downloads-taken-${std.path.file_name(target) ?? "tab"}")
             let seen = std.num.parse_u64(file_text(taken) ?? "0") ?? 0
-            while s.logged("downloads.jsonl").len() <= seen {
+            while s.downloads_of(target).len() <= seen {
                 if std.sys.Clock.wall().ns > until || Halt.asked() { fail Failed { why: "no download finished in time" } }
                 std.sys.Clock.sleep(std.time.millis(50))
             }
-            let v = std.json.Value.parse(s.logged("downloads.jsonl")[seen]) ?? std.json.Value.Null
+            let v = std.json.Value.parse(s.downloads_of(target)[seen]) ?? std.json.Value.Null
             let _ = try std.sys.Fs.write_atomic(taken, "${seen + 1}")
             if text_at(v, "state") != "completed" { fail Failed { why: "the download of ${text_at(v, "file")} was ${text_at(v, "state")}" } }
-            let name = std.path.file_name(text_at(v, "file")) ?? "download"
-            s.hand_over(std.path.join(folder, "downloads/$name"), if a.path.is_empty() { name } else { a.path })?
+            s.deliver(target)?
+            let into = prefs_of(folder).of_tab(target).downloads.clone()
+            let name = text_at(v, "file")
+            if a.path.is_empty() && !into.is_empty() { "downloaded $name into $into" } else { s.hand_over(text_at(v, "path"), if a.path.is_empty() { name } else { a.path })? }
         },
         "trace_start" => { let _ = s.order("", "Tracing.start", "{\"transferMode\":\"ReportEvents\",\"categories\":\"devtools.timeline,v8.execute,blink.user_timing,loading\"}")?; "tracing" },
         "trace_stop" => {

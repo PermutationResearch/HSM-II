@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { lstatSync, readdirSync, readFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -27,7 +27,13 @@ const exists = (path) => {
 };
 
 test("send leaves a checkout that reads from here, only what was sent, while it lasts", async (t) => {
-  const l = remoteLab(t, { a: "1\n", "d/x": "unread\n", old: "was here before\n", k: "private\n" });
+  const l = remoteLab(t, {
+    a: "1\n",
+    "d/x": "unread\n",
+    old: "was here before\n",
+    "d/y": "kept\n",
+    k: "private\n",
+  });
   const id = (rev) => l.git("rev-parse", rev);
   const before = [id("HEAD:old"), id("HEAD")];
   l.put("old", "new\n");
@@ -90,6 +96,53 @@ test("send leaves a checkout that reads from here, only what was sent, while it 
     assert.match(got.stderr, /does not give that/);
   }
 
+  // `push` has it fetch the rest, so that it needs this machine no longer.
+  assert.ok(!has(id("HEAD:d/y")), "a file nobody read was sent");
+  l.ok("push", "c");
+  assert.ok(has(id("HEAD:d/y")), "push did not send the unread file");
+
   l.ok("rm", "--force", "c");
   await until("closed the link", () => !exists(socket));
+  assert.equal(readFileSync(far("d/y"), "utf8"), "kept\n");
+});
+
+test("--remote-bin says which checkout to run on the other machine", (t) => {
+  const l = remoteLab(t, { a: "1\n" });
+  const program = l.far("far", "kept/elsewhere");
+  mkdirSync(join(program, ".."), { recursive: true });
+  writeFileSync(program, `#!/bin/sh\necho "$*" >>"$HOME/ran"\nexec '${BIN}' "$@"\n`, {
+    mode: 0o755,
+  });
+  l.ok("new", "--name", "c");
+  l.ok("send", "c", "far", "--remote-bin", program);
+  l.ok("push", "c");
+  const ran = readFileSync(l.far("far", "ran"), "utf8");
+  for (const verb of [/^receive c /m, /^fill /m, /^--json diff /m]) assert.match(ran, verb);
+  l.ok("rm", "--force", "c");
+});
+
+test("what the upstream has is fetched from there, and only the rest over the link", async (t) => {
+  const l = remoteLab(t, { "d/pushed": "at the upstream too\n", a: "1\n" });
+  const upstream = join(l.root, "upstream.git");
+  execFileSync("git", ["init", "-q", "--bare", "--initial-branch=main", upstream]);
+  l.git("remote", "add", "origin", upstream);
+  l.git("push", "-qu", "origin", "HEAD:main");
+  l.put("d/only-here", "not pushed\n");
+  l.git("add", "-A");
+  l.git("commit", "-qm", "local");
+  l.ok("new", "--name", "c");
+  l.ok("send", "c", "far");
+  const store = l.far("far", ".local/state/checkouts/c/git");
+  const has = (path) =>
+    execFileSync(
+      "git",
+      [`--git-dir=${store}`, "cat-file", "--batch-all-objects", "--batch-check"],
+      { encoding: "utf8" },
+    ).includes(l.git("rev-parse", `HEAD:${path}`));
+  // Nothing has been read there.
+  await until("fetched what the upstream has", () => has("d/pushed"));
+  assert.ok(!has("d/only-here"), "what only this machine has was sent unasked");
+  const read = (path) => readFileSync(l.far("far", join("agent-checkouts/c", path)), "utf8");
+  assert.equal(read("d/only-here"), "not pushed\n");
+  l.ok("rm", "--force", "c");
 });

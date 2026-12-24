@@ -13,10 +13,7 @@ priv const KEYLESS: [str; 6] = ["duckduckgo", "exa", "parallel", "firecrawl", "k
 priv struct WebReply { said: str = "", hits: Vec<WebHit> = [] }
 
 /// What one search was asked, and how.
-priv struct WebAsk { query: str, n: u64, seconds: u64, set: Settings }
-
-@derive(std.Json)
-priv struct WebQuery { query: str, limit: u64 = 8 }
+priv struct WebAsk { query: str, n: u64, seconds: u64, set: Settings, tune: WebTune = WebTune {} }
 
 priv fn env_key(names: [str]) -> str needs { std.sys.Env } {
     for n in names { if std.sys.Env.var(n) is .Some(v) && !v.is_empty() { return v } }
@@ -133,7 +130,7 @@ priv fn Shop.pace(s: Shop, a: WebAsk) needs { Machine } fails { Failed } {
 
 priv fn Shop.searxng(s: Shop, a: WebAsk, mut f: WebReply) needs { Machine } fails { Failed } {
     let base = std.text.trim_matches(a.has("searxng"), "/").clone()
-    let url = "$base/search?format=json&q=${web_quoted(a.query)}"
+    let url = "$base/search?format=json&q=${web_quoted(a.query)}${tool_web_since("searxng", a.tune.recency)}"
     for key in ["categories", "engines", "language", "safesearch"] {
         let v = a.set.word("", "searxng", key, "")
         if !v.is_empty() { url.push("&$key=${web_quoted(v)}") }
@@ -153,7 +150,7 @@ priv fn Shop.perplexity(s: Shop, a: WebAsk, key: str, mut f: WebReply) needs { M
     let responses = env_key(["PI_PERPLEXITY_RESPONSES"]) == "1"
     let (base, near) = a.at("perplexity", "https://api.perplexity.ai")
     let url = if responses { "$base/v1/responses" } else { "$base/chat/completions" }
-    let body = if responses { "{\"model\":${std.json.encode(model)},\"input\":${std.json.encode(a.query)},\"tools\":[{\"type\":\"web_search\"}]}" } else { "{\"model\":${std.json.encode(model)},\"messages\":[{\"role\":\"user\",\"content\":${std.json.encode(a.query)}}]}" }
+    let body = if responses { "{\"model\":${std.json.encode(model)},\"input\":${std.json.encode(a.query)},\"tools\":[{\"type\":\"web_search\"}]${tool_web_sampling(a.tune, "max_output_tokens", 0)}}" } else { "{\"model\":${std.json.encode(model)},\"messages\":[{\"role\":\"user\",\"content\":${std.json.encode(a.query)}}]${tool_web_since("perplexity", a.tune.recency)}${tool_web_sampling(a.tune, "max_tokens", 0)}}" }
     let (_, text) = s.fetch(url, "$AS_JSON${head("Authorization", "Bearer $key")?}", body, near, a.seconds)?
     let v = std.json.Value.parse(text) ?? std.json.Value.Null
     if responses {
@@ -171,7 +168,7 @@ priv fn Shop.perplexity(s: Shop, a: WebAsk, key: str, mut f: WebReply) needs { M
 priv fn Shop.claude_search(s: Shop, a: WebAsk, key: str, mut f: WebReply) needs { Machine } fails { Failed } {
     let (base, near) = a.at("anthropic", "https://api.anthropic.com/v1")
     let model = a.set.word("", "web", "model", "claude-haiku-5-5")
-    let body = "{\"model\":${std.json.encode(model)},\"max_tokens\":4096,\"messages\":[{\"role\":\"user\",\"content\":${std.json.encode(a.query)}}],\"tools\":[{\"type\":\"web_search_20250305\",\"name\":\"web_search\",\"max_uses\":3}]}"
+    let body = "{\"model\":${std.json.encode(model)},\"messages\":[{\"role\":\"user\",\"content\":${std.json.encode(a.query)}}],\"tools\":[{\"type\":\"web_search_20250305\",\"name\":\"web_search\",\"max_uses\":3}]${tool_web_sampling(a.tune, "max_tokens", 4096)}}"
     let (_, text) = s.fetch("$base/messages", "$AS_JSON${head("x-api-key", key)?}header = \"anthropic-version: 2023-06-01\"\n", body, near, a.seconds)?
     let v = std.json.Value.parse(text) ?? std.json.Value.Null
     for part in parts_of(dig(v, ["content"])) {
@@ -193,11 +190,11 @@ priv fn Shop.ask_engine(s: Shop, a: WebAsk, engine: str, keyless: bool) -> WebRe
         "searxng" => s.searxng(a, mut f)?,
         "brave" => {
             let (base, near) = a.at(engine, "https://api.search.brave.com/res/v1")
-            hits_from((s.fetch("$base/web/search?count=$n&q=${web_quoted(a.query)}", head("X-Subscription-Token", key)?, "", near, a.seconds)?).1, ["web", "results"], mut f.hits)
+            hits_from((s.fetch("$base/web/search?count=$n&q=${web_quoted(a.query)}${tool_web_since(engine, a.tune.recency)}", head("X-Subscription-Token", key)?, "", near, a.seconds)?).1, ["web", "results"], mut f.hits)
         },
         "tavily" => {
             let (base, near) = a.at(engine, "https://api.tavily.com")
-            hits_from((s.fetch("$base/search", "$AS_JSON$bearer", "{\"query\":$q,\"max_results\":$n}", near, a.seconds)?).1, ["results"], mut f.hits)
+            hits_from((s.fetch("$base/search", "$AS_JSON$bearer", "{\"query\":$q,\"max_results\":$n${tool_web_since(engine, a.tune.recency)}}", near, a.seconds)?).1, ["results"], mut f.hits)
         },
         "exa" => {
             s.pace(a)?
@@ -214,7 +211,7 @@ priv fn Shop.ask_engine(s: Shop, a: WebAsk, engine: str, keyless: bool) -> WebRe
         "perplexity" => s.perplexity(a, key, mut f)?,
         "tinyfish" => {
             let (base, near) = a.at(engine, "https://api.search.tinyfish.ai")
-            hits_from((s.fetch("$base?query=${web_quoted(a.query)}", head("X-API-Key", key)?, "", near, a.seconds)?).1, ["results"], mut f.hits)
+            hits_from((s.fetch("$base?query=${web_quoted(a.query)}${tool_web_since(engine, a.tune.recency)}", head("X-API-Key", key)?, "", near, a.seconds)?).1, ["results"], mut f.hits)
         },
         "sofya" => {
             let (base, near) = a.at(engine, "https://sofya.co/v1")
@@ -222,7 +219,7 @@ priv fn Shop.ask_engine(s: Shop, a: WebAsk, engine: str, keyless: bool) -> WebRe
         },
         "firecrawl" => {
             let (base, near) = a.at(engine, firecrawl_base())
-            hits_from((s.fetch("$base/v2/search", "$AS_JSON$bearer", "{\"query\":$q,\"limit\":$n}", near, a.seconds)?).1, ["data", "web"], mut f.hits)
+            hits_from((s.fetch("$base/v2/search", "$AS_JSON$bearer", "{\"query\":$q,\"limit\":$n${tool_web_since(engine, a.tune.recency)}}", near, a.seconds)?).1, ["data", "web"], mut f.hits)
         },
         "keenable" => {
             let (base, near) = a.at(engine, "https://api.keenable.ai/v1")
@@ -266,7 +263,7 @@ priv fn Shop.ask_engine(s: Shop, a: WebAsk, engine: str, keyless: bool) -> WebRe
         },
         "hackernews" => {
             let (base, near) = a.at(engine, "https://hn.algolia.com/api/v1")
-            let (_, text) = s.fetch("$base/search?tags=story&hitsPerPage=$n&query=${web_quoted(a.query)}", "", "", near, a.seconds)?
+            let (_, text) = s.fetch("$base/search?tags=story&hitsPerPage=$n&query=${web_quoted(a.query)}${tool_web_since(engine, a.tune.recency)}", "", "", near, a.seconds)?
             for h in parts_of(dig(std.json.Value.parse(text) ?? std.json.Value.Null, ["hits"])) {
                 // A post without a link of its own is its own page.
                 let url = text_at(h, "url")
@@ -276,7 +273,7 @@ priv fn Shop.ask_engine(s: Shop, a: WebAsk, engine: str, keyless: bool) -> WebRe
         },
         _ => {
             let at = std.sys.Env.var("AGENT_SEARCH_URL") ?? "https://html.duckduckgo.com/html/"
-            let (_, text) = s.fetch("$at?q=${web_quoted(a.query)}", "", "", at.starts_with("http://127.0.0.1"), a.seconds)?
+            let (_, text) = s.fetch("$at?q=${web_quoted(a.query)}${tool_web_since("duckduckgo", a.tune.recency)}", "", "", at.starts_with("http://127.0.0.1"), a.seconds)?
             duck_hits(text, mut f.hits)
             if f.hits.is_empty() && text.contains("anomaly") { fail Failed { why: "it wants to know that a person asks. Set the key of another provider, such as BRAVE_API_KEY or EXA_API_KEY, or searxng.endpoint" } }
         },
@@ -297,8 +294,9 @@ priv fn Shop.web_ask(s: Shop, query: str, n: u64, provider: str) -> WebAsk needs
 }
 
 /// Searches with the first of the chain that answers.
-pub fn Shop.search_with(s: Shop, query: str, limit: u64, provider: str) -> str needs { Machine } fails { Failed } {
+pub fn Shop.search_with(s: Shop, query: str, limit: u64, provider: str, tune: WebTune = WebTune {}, shown: u64 = 20) -> str needs { Machine } fails { Failed } {
     let a = s.web_ask(query, std.num.clamp(limit, 1, 20), provider)?
+    a.tune = tune.clone()
     let keyless = match a.set.value("web", "keyless") { .Some(v) => v.as_bool() ?? true, .None => true }
     let chain = a.chain(keyless)?
     let went: Vec<str> = []
@@ -306,19 +304,13 @@ pub fn Shop.search_with(s: Shop, query: str, limit: u64, provider: str) -> str n
         match (try s.ask_engine(a, engine, keyless)) {
             .Ok(f) => {
                 let out: str = if f.said.is_empty() { "" } else { "${std.text.trim(f.said)}\n\n" }
-                for k in 0..std.num.min(f.hits.len(), a.n) { let h: view WebHit = f.hits[k]; out.push("${k + 1}. ${h.title}\n   ${h.url}\n   ${one_line(h.about, 400)}\n") }
-                return if out.is_empty() { "Nothing found." } else { std.text.trim_end(out) }
+                for k in 0..std.num.min(f.hits.len(), std.num.min(a.n, shown)) { let h: view WebHit = f.hits[k]; out.push("${k + 1}. ${h.title}\n   ${h.url}\n   ${one_line(h.about, 400)}\n") }
+                return "${if out.is_empty() { "Nothing found." } else { std.text.trim_end(out) }}${tool_web_unused(engine, a.tune)}"
             },
             .Err(e) => went.push("$engine: ${e.why}"),
         }
     }
     fail Failed { why: if went.is_empty() { "no search provider is left to ask; see web.provider and web.exclude" } else { std.text.join(went, "\n") } }
-}
-
-/// The model's `web_search`.
-pub fn Shop.web_search(s: Shop, input: str) -> str needs { Machine } fails { Failed } {
-    let a = given<WebQuery>("web_search", input)?
-    s.search_with(a.query, a.limit, "")?
 }
 
 /// A page for `read`: with the person's choice of reader, `native` if none.
@@ -361,12 +353,17 @@ priv fn Shop.jina_page(s: Shop, a: WebAsk, url: str) -> str needs { Machine } fa
 }
 
 /// `agent search`: tries the search as the model would have it.
-pub fn search_cli(query: str, limit: u64, provider: str, dir: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+pub fn search_cli(query: str, limit: u64, provider: str, dir: str, compact: bool) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
     let folder = std.path.join(settings_folder(), ".search-${std.sys.Clock.wall().ns}")
     std.sys.Fs.make_dir_all(settings_folder())?
     std.sys.Fs.create_dir_mode(folder, 448)?
     defer { let _ = try std.sys.Fs.remove_tree(folder) }
     let s = Shop { root: std.sys.Fs.resolve(dir)?, scratch: std.sys.Fs.resolve(folder)?, network: .None, log: std.path.join(folder, "log"), looking: true, web: true }
-    std.sys.Stdio.write_out("${plain(s.search_with(query, limit, provider)?)}\n")?
+    let found = s.search_with(query, limit, provider)?
+    for line in std.text.lines(found) {
+        // What a page says of itself is the indented line without an address.
+        if compact && line.starts_with("   ") && !line.starts_with("   http") { continue }
+        std.sys.Stdio.write_out("${plain(line)}\n")?
+    }
     0
 }

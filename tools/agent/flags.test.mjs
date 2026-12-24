@@ -1,6 +1,6 @@
 // omp's flags for `chat` and `ask`: what each changes in what the model is sent.
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import {
   existsSync,
@@ -20,12 +20,23 @@ import { BIN } from "./shop-bench.mjs";
 
 async function lab(t) {
   const got = [];
-  const thinks = { calls: [], reasoning: "" };
+  const thinks = { calls: [], reasoning: "", refuse: 0 };
   const server = createServer(async (req, res) => {
     const text = (await req.setEncoding("utf8").toArray()).join("");
     got.push({ head: req.headers, body: JSON.parse(text) });
+    if (thinks.refuse > 0) {
+      thinks.refuse -= 1;
+      res.statusCode = 429;
+      return res.end(
+        JSON.stringify({ error: { message: "insufficient_quota: the key is used up" } }),
+      );
+    }
     res.setHeader("content-type", "text/event-stream");
     const delta = thinks.calls.shift();
+    if (delta && !got.at(-1).body.stream) {
+      res.setHeader("content-type", "application/json");
+      return res.end(JSON.stringify({ choices: [{ message: delta, finish_reason: "stop" }] }));
+    }
     if (delta)
       return res.end(
         `data: ${JSON.stringify({ choices: [{ delta, finish_reason: "tool_calls" }] })}\n\ndata: [DONE]\n\n`,
@@ -64,6 +75,7 @@ async function lab(t) {
   const env = {
     PATH: process.env.PATH,
     HOME: homedir(),
+    AGENT_KEYCHAIN: process.env.AGENT_KEYCHAIN,
     AGENT_CONFIG: join(root, "config"),
     AGENT_STATE: join(root, "state"),
   };
@@ -368,7 +380,8 @@ test("--from-claude imports, --no-pty starts commands without a terminal", async
 test("commit asks the model to commit, with the context, and a dry run changes nothing", async (t) => {
   const l = await lab(t);
   const ran = await l.run(["commit", "--model", "stand/m", "-c", "the reason", "--no-changelog"]);
-  assert.equal(ran.code, 0, ran.err + ran.out);
+  assert.equal(ran.code, 1, ran.err + ran.out);
+  assert.match(ran.err, /nothing was committed/);
   assert.match(l.sent(), /Commit what has changed here[^]*Leave CHANGELOG files[^]*the reason/);
   l.thinks.calls.push({
     tool_calls: [
@@ -385,4 +398,304 @@ test("commit asks the model to commit, with the context, and a dry run changes n
   assert.match(l.sent(), /Commit nothing/);
   assert.ok(!existsSync(join(l.work, "made.txt")));
   assert.equal((await l.run(["commit", "--legacy"])).code, 2);
+});
+
+test("compress writes only a draft that lost nothing", async (t) => {
+  const l = await lab(t);
+  const file = join(l.work, "long.md");
+  writeFileSync(file, "please, if you would be so kind, keep PORT 8080\n");
+  const say = (content) => ({ content });
+  l.thinks.calls.push(say("PORT 8080"), say("NOTHING"));
+  const ran = await l.run(["compress", "long.md", "--model", "stand/m", "-i"]);
+  assert.equal(ran.code, 0, ran.err);
+  assert.equal(readFileSync(file, "utf8"), "PORT 8080\n");
+  l.thinks.calls.push(say("PORT"), say("the number 8080"));
+  const lost = await l.run(["compress", "long.md", "--model", "stand/m", "-i", "-r", "1"]);
+  assert.equal(lost.code, 1);
+  assert.match(lost.err, /not approved[^]*8080/);
+  assert.equal(readFileSync(file, "utf8"), "PORT 8080\n");
+});
+
+test("find judges passages with the model", async (t) => {
+  const l = await lab(t);
+  execFileSync("git", ["init", "-q"], { cwd: l.work });
+  writeFileSync(join(l.work, "retry.js"), "function retryRequest() {}\n");
+  l.thinks.calls.push({ content: '{"1":0.9}' });
+  const r = await l.run(["find", "retryRequest", "--model", "stand/m", "-q"]);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /1 hit[^]*retry\.js/);
+});
+
+test("--hook and --trusted-extension load an extension", async (t) => {
+  const l = await lab(t);
+  const file = join(l.work, "hi.js");
+  writeFileSync(
+    file,
+    `export default (pi) => pi.registerTool({ name: "hi_there", description: "Says hi",
+      parameters: { type: "object", properties: {} }, execute: async () => ({ content: [] }) });\n`,
+  );
+  await l.chat([]);
+  assert.ok(!l.tools().includes("hi_there"));
+  for (const flag of ["--hook", "--trusted-extension"]) {
+    await l.chat([flag, file]);
+    assert.ok(l.tools().includes("hi_there"), flag);
+  }
+});
+
+test("--only-mcp offers only the servers named", async (t) => {
+  const l = await lab(t);
+  const at = join(l.root, "server.mjs");
+  writeFileSync(
+    at,
+    `import { createInterface } from "node:readline";
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const { id, method } = JSON.parse(line);
+  if (id === undefined) return;
+  const result = method === "tools/list" ? { tools: [{ name: "go", inputSchema: { type: "object" } }] }
+    : { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "s", version: "1" } };
+  console.log(JSON.stringify({ jsonrpc: "2.0", id, result }));
+});
+`,
+  );
+  const server = { command: process.execPath, args: [at] };
+  const file = join(l.root, "mcp.json");
+  writeFileSync(file, JSON.stringify({ mcpServers: { one: server, two: server } }));
+  await l.chat(["--mcp", file]);
+  assert.ok(l.tools().includes("one__go") && l.tools().includes("two__go"), l.tools().join());
+  await l.chat(["--mcp", file, "--only-mcp", "two"]);
+  assert.ok(!l.tools().includes("one__go") && l.tools().includes("two__go"), l.tools().join());
+  const at2 = join(l.root, "config/config.json");
+  const conf = JSON.parse(readFileSync(at2, "utf8"));
+  writeFileSync(at2, JSON.stringify({ ...conf, mcp: { allowedServers: ["one"] } }));
+  await l.chat(["--mcp", file]);
+  assert.ok(l.tools().includes("one__go") && !l.tools().includes("two__go"), l.tools().join());
+});
+
+test("--plan names the planner, and --models what /model next goes round", async (t) => {
+  const l = await lab(t);
+  await l.run([
+    "chat",
+    "--model",
+    "stand/m",
+    "--plan",
+    "stand/planner",
+    "--say",
+    "/plan look around",
+  ]);
+  assert.equal(l.got.at(-1).body.model, "planner");
+  const r = await l.run([
+    "chat",
+    "--model",
+    "stand/m",
+    "--models",
+    "stand/a,stand/b",
+    "--say",
+    "/model next",
+  ]);
+  assert.match(r.out + r.err, /stand\/a/);
+});
+
+test("--prewalk and --prewalk-into hand the work to another model at the first change", async (t) => {
+  const l = await lab(t);
+  const write = { name: "write", arguments: JSON.stringify({ path: "x.txt", content: "x" }) };
+  // The handoff waits for a list of steps, then the first change.
+  const todo = { name: "todo", arguments: JSON.stringify({ op: "init", items: ["write x"] }) };
+  for (const [id, call] of [todo, write].entries())
+    l.thinks.calls.push({
+      tool_calls: [{ index: 0, id: `${id}`, type: "function", function: call }],
+    });
+  await l.chat(["--prewalk", "--prewalk-into", "stand/cheap", "--auto-approve"]);
+  assert.equal(l.got.at(-1).body.model, "cheap", JSON.stringify(l.got.map((x) => x.body.model)));
+});
+
+test("--no-prewalk keeps the model, even where prewalk is set", async (t) => {
+  const l = await lab(t);
+  writeFileSync(
+    join(l.root, "config/config.json"),
+    JSON.stringify({
+      providers: {
+        stand: JSON.parse(readFileSync(join(l.root, "config/config.json"), "utf8")).providers.stand,
+      },
+      prewalk: { enabled: true, into: "stand/cheap" },
+    }),
+  );
+  const write = { name: "write", arguments: JSON.stringify({ path: "x.txt", content: "x" }) };
+  // The handoff waits for a list of steps, then the first change.
+  const todo = { name: "todo", arguments: JSON.stringify({ op: "init", items: ["write x"] }) };
+  for (const [id, call] of [todo, write].entries())
+    l.thinks.calls.push({
+      tool_calls: [{ index: 0, id: `${id}`, type: "function", function: call }],
+    });
+  await l.chat(["--no-prewalk", "--auto-approve"]);
+  assert.equal(l.got.at(-1).body.model, "m");
+});
+
+test("commit adds the changelog line itself and pushes only a side branch unasked", async (t) => {
+  const l = await lab(t);
+  const git = (...a) =>
+    execFileSync("git", a, { cwd: l.work, encoding: "utf8", stdio: "pipe" }).trim();
+  const bare = join(l.root, "far.git");
+  execFileSync("git", ["init", "-q", "--bare", "-b", "main", bare]);
+  git("init", "-q", "-b", "main");
+  git("config", "user.name", "a");
+  git("config", "user.email", "a@b");
+  writeFileSync(join(l.work, "CHANGELOG.md"), "# Changes\n\n## [Unreleased]\n\n- old\n");
+  git("add", "CHANGELOG.md");
+  git("commit", "-qm", "start");
+  git("remote", "add", "origin", bare);
+  git("push", "-q", "origin", "main");
+  const commits = (name) => {
+    const add = `echo x > ${name} && git add ${name} && git commit -qm "add ${name}"`;
+    const call = { name: "bash", arguments: JSON.stringify({ command: add }) };
+    l.thinks.calls.push({ tool_calls: [{ index: 0, id: name, type: "function", function: call }] });
+  };
+  git("checkout", "-q", "-b", "side");
+  commits("one");
+  let r = await l.run(["commit", "--model", "stand/m", "--push"]);
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.equal(
+    git("show", "HEAD:CHANGELOG.md"),
+    "# Changes\n\n## [Unreleased]\n\n- add one\n- old",
+  );
+  assert.equal(git("rev-list", "--count", "main..HEAD"), "1");
+  assert.equal(
+    git("ls-remote", "origin", "refs/heads/side").split("\t")[0],
+    git("rev-parse", "HEAD"),
+  );
+  git("checkout", "-q", "main");
+  const far = git("ls-remote", "origin", "refs/heads/main");
+  commits("two");
+  r = await l.run(["commit", "--model", "stand/m", "--push", "--no-changelog"]);
+  assert.equal(r.code, 1, r.err + r.out);
+  assert.match(r.err, /default branch, so it was not pushed/);
+  assert.equal(git("ls-remote", "origin", "refs/heads/main"), far);
+  assert.equal(git("show", "HEAD:CHANGELOG.md"), "# Changes\n\n## [Unreleased]\n\n- old");
+});
+
+test("a used-up key passes to the next account, and /review goes to the slow model", async (t) => {
+  const l = await lab(t);
+  const at = join(l.root, "config/config.json");
+  const conf = JSON.parse(readFileSync(at, "utf8"));
+  conf.providers.stand.accounts = ["a", "b"];
+  writeFileSync(at, JSON.stringify(conf));
+  for (const name of ["a", "b"]) {
+    const added = spawnSync(BIN, ["key", "add", "stand", name], {
+      env: l.env,
+      input: `sk-${name}\n`,
+    });
+    assert.equal(added.status, 0, `${added.stderr}`);
+  }
+  l.thinks.refuse = 1;
+  const r = await l.chat([]);
+  assert.match(r.out + r.err, /going on with the account [ab]/);
+  assert.doesNotMatch(r.out + r.err, /sk-[ab]/);
+  assert.notEqual(l.got.at(-1).head.authorization, l.got.at(-2).head.authorization);
+  await l.run(["chat", "--model", "stand/m", "--slow", "stand/slow", "--say", "/review"]);
+  assert.equal(l.got.at(-1).body.model, "slow");
+});
+
+// Settings under omp's names. Each is shown to change what is sent.
+const configure = (l, settings) => {
+  const at = join(l.root, "config/config.json");
+  const conf = JSON.parse(readFileSync(at, "utf8"));
+  const providers = { stand: conf.providers.stand, ...settings.providers };
+  writeFileSync(at, JSON.stringify({ ...settings, providers }));
+};
+const skill = (folder, name) => {
+  mkdirSync(join(folder, name), { recursive: true });
+  writeFileSync(
+    join(folder, name, "SKILL.md"),
+    `---\nname: ${name}\ndescription: SKILL-${name}\n---\nDo ${name}.\n`,
+  );
+};
+
+test("the skill settings choose which folders are read", async (t) => {
+  const l = await lab(t);
+  const home = join(l.root, "home");
+  for (const [folder, name] of [
+    [join(l.work, ".claude/skills"), "pclaude"],
+    [join(l.work, ".agents/skills"), "pagents"],
+    [join(l.work, ".omp/skills"), "pomp"],
+    [join(home, ".agents/skills"), "uagents"],
+    [join(home, ".omp/skills"), "uomp"],
+    [join(l.root, "mine"), "custom"],
+  ])
+    skill(folder, name);
+  const seen = async (skills) => {
+    configure(l, { skills });
+    // With AGENT_CONFIG set, nothing else of the person's is read.
+    mkdirSync(join(home, ".config/agent"), { recursive: true });
+    writeFileSync(
+      join(home, ".config/agent/config.json"),
+      readFileSync(join(l.root, "config/config.json")),
+    );
+    await l.chat([], { HOME: home, AGENT_CONFIG: undefined });
+    return ["pclaude", "pagents", "pomp", "uagents", "uomp", "custom"].filter((n) =>
+      l.sent().includes(`SKILL-${n}`),
+    );
+  };
+  const all = ["pclaude", "pagents", "pomp", "uagents", "uomp"];
+  const without = (n) => all.filter((x) => x !== n);
+  assert.deepEqual(await seen({}), all);
+  assert.deepEqual(await seen({ enableClaudeProject: false }), without("pclaude"));
+  assert.deepEqual(await seen({ enableAgentsProject: false }), without("pagents"));
+  assert.deepEqual(await seen({ enablePiProject: false }), without("pomp"));
+  assert.deepEqual(await seen({ enableAgentsUser: false }), without("uagents"));
+  assert.deepEqual(await seen({ enablePiUser: false }), without("uomp"));
+  assert.deepEqual(await seen({ customDirectories: [join(l.root, "mine")] }), [...all, "custom"]);
+  assert.deepEqual(await seen({ ignoredSkills: ["p*"] }), ["uagents", "uomp"]);
+});
+
+test("contextFiles.extra, web_search.enabled and images.blockImages", async (t) => {
+  const l = await lab(t);
+  writeFileSync(join(l.root, "extra.md"), "EXTRA-RULE\n");
+  configure(l, { contextFiles: { extra: [join(l.root, "extra.md")] } });
+  await l.chat([]);
+  assert.match(l.sent(), /EXTRA-RULE/);
+  configure(l, {});
+  await l.chat(["--web"]);
+  assert.ok(l.tools().includes("web_search"), l.tools().join());
+  configure(l, { web_search: { enabled: false } });
+  await l.chat(["--web"]);
+  assert.ok(!l.tools().includes("web_search"), l.tools().join());
+  const png =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+  writeFileSync(join(l.work, "dot.png"), Buffer.from(png, "base64"));
+  const look = async (images) => {
+    configure(l, { images, chat: { pictures: true } });
+    const read = { name: "read", arguments: JSON.stringify({ path: "dot.png" }) };
+    l.thinks.calls.push({ tool_calls: [{ index: 0, id: "r", type: "function", function: read }] });
+    await l.chat([]);
+    return l.sent().includes("data:image/");
+  };
+  assert.equal(await look({}), true);
+  assert.equal(await look({ blockImages: true }), false);
+});
+
+test("cacheRetention, fireworksTier and omp entries under providers", async (t) => {
+  const l = await lab(t);
+  const at = join(l.root, "config/config.json");
+  const url = JSON.parse(readFileSync(at, "utf8")).providers.stand.url;
+  configure(l, {
+    providers: {
+      fireworks: { url, key_env: "AGENT_API_KEY" },
+      fireworksTier: "priority",
+      anthropic: { serverSideFallback: false },
+      streamIdleTimeoutSeconds: 30,
+    },
+  });
+  const env = { AGENT_API_KEY: "sk-x" };
+  const r = await l.run(["chat", "--model", "fireworks/f", "--say", "hello"], env);
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.equal(l.got.at(-1).body.service_tier, "priority");
+  for (const [cacheRetention, want] of [
+    ["long", { type: "ephemeral", ttl: "1h" }],
+    ["none", undefined],
+  ]) {
+    configure(l, {
+      providers: { it: { url, api: "anthropic", key_env: "AGENT_API_KEY" }, cacheRetention },
+    });
+    await l.run(["chat", "--model", "it/claude-x", "--say", "hello"], env);
+    assert.deepEqual(l.got.at(-1).body.cache_control, want, cacheRetention);
+  }
 });

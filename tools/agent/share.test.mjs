@@ -508,3 +508,24 @@ function read(size, dark) {
   for (let k = 0; k < n; k++) said.push(text[1 + wide + 2 * k] * 16 + text[2 + wide + 2 * k]);
   return Buffer.from(said).toString();
 }
+
+test("a guest fills in a form, field by field", async (t) => {
+  const html =
+    '<form><label><input type="radio" name="db" value="pg"> Postgres</label><label><input type="radio" name="db" value="lite"> SQLite</label><p>Replicas</p><input type="number" name="n" max="5"></form>';
+  const { l, h } = await host(t, [{ calls: [["ask", { html }]] }, { say: "All done." }]);
+  const { full } = await shared(h);
+  const g = web(t, full);
+  await g.send("say", "go");
+  const q = await g.sees("question", "A note: add");
+  assert.deepEqual(q.choices, ["Postgres", "SQLite", "Other (type your own)"]);
+  await g.send("answer", "2 -- small is enough", q.id);
+  const p = await g.sees("question", "Replicas");
+  await g.send("answer", "9", p.id);
+  const again = await g.sees("question", "at most 5");
+  await g.send("answer", "3", again.id);
+  await until(() => g.text().includes("All done."));
+  assert.equal(
+    l.asked[1].body.messages.at(-1).content,
+    'User answers:\n{\n  "db": "lite",\n  "n": 3\n}\nOption notes:\n- db / SQLite: small is enough',
+  );
+});

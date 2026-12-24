@@ -369,6 +369,8 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
         },
         "/context" => t.weigh(v)?,
         "/usage" => {
+            let account = std.sys.Fs.read_text(std.path.join(t.mind.desk, "account")) ?? ""
+            if !account.is_empty() { v.say("account: ${plain(account)}\n")? }
             v.say("${exchanges(t.name).len()} questions; the last request held ${t.mind.used()} tokens of ${t.mind.room} before the talk is summed up\n")?
             if t.paid() > 0.0 { v.say("$$${std.text.fmt_f64_fixed(t.paid(), 3)} of $$${std.text.fmt_f64_fixed(t.budget, 2)}\n")? }
         },
@@ -396,7 +398,7 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
         "/learn" => { Halt.rearm(); v.begin(); t.learn(mut v)? },
         "/init" => t.turn("$INIT${if rest.is_empty() { "" } else { "\n\n$rest" }}", mut v)?,
         "/commit" => t.turn("$COMMIT${if rest.is_empty() { "" } else { "\n\n$rest" }}", mut v)?,
-        "/review" => t.turn("Look for bugs in what has changed here (`git diff HEAD` and new files; $rest). Change nothing. Read the callers. List only what is really wrong, the worst first, each with file, line, and the case in which it fails.", mut v)?,
+        "/review" => t.start_review("Look for bugs in what has changed here (`git diff HEAD` and new files; $rest). Change nothing. Read the callers. List only what is really wrong, the worst first, each with file, line, and the case in which it fails.", mut v)?,
         "/paste" => { t.first = "@${t.pasted()?} $rest"; if rest.is_empty() { v.say("${DIM}add what you want to know: /paste QUESTION, or press Ctrl-V while you type$OFF\n")?; t.first = "" } },
         "/editor" => { let text = t.edited(rest)?; if !std.text.trim(text).is_empty() { t.first = text } },
         "/open" => {

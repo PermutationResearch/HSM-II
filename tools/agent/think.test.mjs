@@ -3,7 +3,8 @@
 // question.
 //   blood build -o agent && node --test think.test.mjs
 import assert from "node:assert/strict";
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { dirname, join } from "node:path";
@@ -27,24 +28,26 @@ const read = (path) => ["read", { path }];
 const content = (body) => body.messages.map((m) => String(m.content)).join("\n");
 
 test("a failing server is asked again, as often and as long as retry says", async (t) => {
-  const l = await set(t, { retry: { base_delay_ms: 1 } }, [
+  const l = await set(t, { retry: { baseDelayMs: 1 } }, [
     { status: 500 },
     { status: 429 },
     { say: "HERE" },
   ]);
   const r = await l.pipe("a\n");
   assert.match(r.out, /trying again \(2 of 10\)[^]*HERE/);
+  // The first wait is about `baseDelayMs`, not the half second it is by itself.
+  assert.match(r.out, /\(1 of 10\) in [0-9] ms/);
   assert.equal(l.asked.length, 3);
   const none = await set(t, { retry: { enabled: false } }, [{ status: 500 }]);
   await none.pipe("a\n");
   assert.equal(none.asked.length, 1);
-  const once_ = await set(t, { retry: { max_retries: 1, base_delay_ms: 1 } }, [
+  const once_ = await set(t, { retry: { maxRetries: 1, baseDelayMs: 1 } }, [
     { status: 500 },
     { status: 500 },
   ]);
   await once_.pipe("a\n");
   assert.equal(once_.asked.length, 2);
-  const long = await set(t, { retry: { max_delay_ms: 1000 } }, [
+  const long = await set(t, { retry: { maxDelayMs: 1000 } }, [
     { status: 429, headers: { "retry-after": "600" } },
   ]);
   const said = await long.pipe("a\n");
@@ -58,7 +61,7 @@ test("a failing server is asked again, as often and as long as retry says", asyn
 });
 
 test("another model of the chain takes over, and stays while the first cools", async (t) => {
-  const config = { retry: { fallback_chains: { m: ["spare"] } } };
+  const config = { retry: { fallbackChains: { m: ["spare"] } } };
   const l = await set(t, config, [{ status: 500 }, { say: "ONE" }, { say: "TWO" }]);
   const r = await l.pipe("a\nb\n");
   assert.match(r.out, /trying spare[^]*ONE[^]*TWO/);
@@ -66,14 +69,14 @@ test("another model of the chain takes over, and stays while the first cools", a
     l.asked.map((a) => a.body.model),
     ["m", "spare", "spare"],
   );
-  const off = await set(t, { retry: { ...config.retry, model_fallback: false, max_retries: 0 } }, [
+  const off = await set(t, { retry: { ...config.retry, modelFallback: false, maxRetries: 0 } }, [
     { status: 500 },
   ]);
   await off.pipe("a\n");
   assert.equal(off.asked.length, 1);
   const limits = await set(
     t,
-    { retry: { ...config.retry, fallback_on: "usage-limit", base_delay_ms: 1 } },
+    { retry: { ...config.retry, fallbackOn: "usage-limit", baseDelayMs: 1 } },
     [{ status: 500 }, { say: "SAME" }],
   );
   await limits.pipe("a\n");
@@ -545,7 +548,7 @@ test("an OpenRouter route is named beside the model", async (t) => {
   });
   const url = `http://127.0.0.1:${server.address().port}/v1`;
   const providers = { openrouter: { url, key_env: "AGENT_API_KEY" } };
-  const l = await set(t, { providers, sampling: { openrouter_variant: "nitro" } }, []);
+  const l = await set(t, { providers: { ...providers, openrouterVariant: "nitro" } }, []);
   await l.pipe("a\n", "--model", "openrouter/x/y");
   assert.equal(asked[0].model, "x/y:nitro");
 });
@@ -697,8 +700,8 @@ for (const api of ["anthropic", "responses"]) {
 
 test("a rate limit does not take signed thoughts to another model, unless told", async (t) => {
   const retry = {
-    base_delay_ms: 1,
-    fallback_chains: { "it/claude-opus-5-6": ["it/claude-sonnet-5-6"] },
+    baseDelayMs: 1,
+    fallbackChains: { "it/claude-opus-5-6": ["it/claude-sonnet-5-6"] },
   };
   const steps = [step(1, { say: "A" }), { status: 429, say: "" }, step(3, { say: "B" })];
   for (const [walks, second] of [
@@ -708,7 +711,7 @@ test("a rate limit does not take signed thoughts to another model, unless told",
     const l = await signing(
       t,
       "anthropic",
-      { retry: { ...retry, rate_limit_walks_chain: walks } },
+      { retry: { ...retry, rateLimitWalksChain: walks } },
       steps,
     );
     await l.run("a\nb\n");
@@ -718,8 +721,8 @@ test("a rate limit does not take signed thoughts to another model, unless told",
 
 test("a stream that stays silent is given up and asked again", async (t) => {
   for (const [name, begin] of [
-    ["first_event_seconds", false],
-    ["idle_seconds", true],
+    ["streamFirstEventTimeoutSeconds", false],
+    ["streamIdleTimeoutSeconds", true],
   ]) {
     let asked = 0;
     const server = createServer(async (req, res) => {
@@ -742,7 +745,8 @@ test("a stream that stays silent is given up and asked again", async (t) => {
     });
     const url = `http://127.0.0.1:${server.address().port}/v1`;
     const config = { providers: { it: { url, key_env: "AGENT_API_KEY" } } };
-    const l = await set(t, { ...config, retry: { [name]: 1, base_delay_ms: 1 } }, []);
+    const providers = { ...config.providers, [name]: 1 };
+    const l = await set(t, { providers, retry: { baseDelayMs: 1 } }, []);
     const out = await l.pipe("a\n", "--model", "it/m");
     assert.match(out.out, /LATER/, `${name}: ${out.err}`);
     assert.equal(asked, 2, name);
@@ -874,11 +878,11 @@ test("a handoff is kept on disk when asked, and a summary can come from a server
 
 test("a usage limit the server times is waited out, only when asked", async (t) => {
   const limit = { status: 429, body: "usage limit", headers: { "retry-after-ms": "30" } };
-  for (const [wait_for_usage_reset, times] of [
+  for (const [waitForUsageReset, times] of [
     [true, 2],
     [false, 1],
   ]) {
-    const retry = { max_delay_ms: 5, model_fallback: false, wait_for_usage_reset };
+    const retry = { maxDelayMs: 5, modelFallback: false, waitForUsageReset };
     const l = await set(t, { retry }, [limit, { say: "LATER" }]);
     await l.pipe("a\n");
     assert.equal(l.asked.length, times);
@@ -886,7 +890,7 @@ test("a usage limit the server times is waited out, only when asked", async (t) 
 });
 
 test("with revert never, the model that stood in stays", async (t) => {
-  const retry = { fallback_chains: { m: ["spare"] }, fallback_revert: "never" };
+  const retry = { fallbackChains: { m: ["spare"] }, fallbackRevertPolicy: "never" };
   const l = await set(t, { retry }, [{ status: 500 }, { say: "ONE" }, { say: "TWO" }]);
   await l.pipe("a\n");
   await l.pipe("b\n", "--resume", "last");
@@ -1068,4 +1072,363 @@ test("a watch rule speaks once, again after a gap, or only after the answer, as 
     /a FORBIDDEN word[^]*was broken: STOP-IT/,
   );
   assert.equal((await asked({ disabled_rules: ["FORBIDDEN"] })).length, 2);
+});
+
+test("task settings shape how work is given out", async (t) => {
+  const give = (more) => ["crew", { action: "start", tasks: [{ what: "look", ...more }] }];
+  const config = {
+    task: { batch: false, enable_effort: true, max_effort: "medium", eager: "always" },
+  };
+  const l = await set(t, config, [{ calls: [give({ effort: "hi" })] }, { say: "FOUND" }]);
+  await l.pipe("a\n", "--helpers", "3");
+  const crew = l.asked[0].body.tools.find((x) => x.function.name === "crew").function;
+  assert.equal(crew.parameters.properties.tasks.maxItems, 1);
+  assert.match(crew.description, /every task of any size/);
+  assert.equal(l.asked[1].body.reasoning_effort, "medium");
+  const held = await set(t, { task: { isolation_apply: false } }, [
+    { calls: [give({ write: true })] },
+    { calls: [["write", { path: "made.txt", content: "x" }]] },
+    { say: "WROTE" },
+  ]);
+  await held.pipe("a\n", "--helpers", "1", "--approve", "never");
+  assert.ok(!existsSync(join(held.src, "made.txt")));
+});
+
+const give = (...tasks) => ["crew", { action: "start", tasks }];
+const offered = (body) => body.tools?.find((x) => x.function.name === "crew")?.function;
+/** The requests of helpers, which are not offered helpers of their own. */
+const hired = (l) => l.asked.filter((a) => !offered(a.body)).map((a) => a.body);
+const asks = (body) => body.messages.filter((m) => m.role === "user").map((m) => String(m.content));
+const results = (body) =>
+  body.messages.filter((m) => m.role === "tool").map((m) => String(m.content));
+
+test("a helper takes steps one by one, and its answer can be held to a schema", async (t) => {
+  const task = { steps: true, structured: true, show_resolved_model_badge: true };
+  const schema = { type: "object", required: ["n"], properties: { n: { type: "integer" } } };
+  const l = await set(t, { task }, [
+    { calls: [give({ steps: ["s1", "s2", "s3", "s4", "s5"], name: "walker" })] },
+    { say: "one" },
+    { say: "two" },
+    { say: "three" },
+    { say: "LAST-STEP" },
+    { calls: [give({ what: "count", output_schema: schema })] },
+    { say: "no numbers here" },
+    { say: '```json\n{"n": 3}\n```' },
+    { say: "done" },
+  ]);
+  await l.pipe("a\n", "--helpers", "2");
+  const [main] = l.asked;
+  assert.ok(offered(main.body).parameters.properties.tasks.items.properties.steps);
+  const steps = hired(l)[3];
+  // Five steps make four prompts, the first of which carries two.
+  assert.deepEqual(asks(steps), ["s1\n\ns2", "s3", "s4", "s5"]);
+  assert.match(results(l.asked[5].body)[0], /## walker\n\nLAST-STEP/);
+  assert.match(asks(hired(l).at(-1)).at(-1), /That does not do: the answer is not JSON/);
+  assert.match(results(l.asked.at(-1).body)[1], /\{"n":3\}/);
+});
+
+test("a helper thinks no harder than the chat, and takes only a model it may", async (t) => {
+  for (const [more, level] of [
+    [{}, "low"],
+    [{ cap_effort_at_parent: false }, "high"],
+    [{ cap_effort_at_parent: false, max_effort_by_model: { m: "medium" } }, "medium"],
+  ]) {
+    const config = { chat: { think: "low" }, task: { enable_effort: true, ...more } };
+    const l = await set(t, config, [{ calls: [give({ what: "look", effort: "hi" })] }]);
+    await l.pipe("a\n", "--helpers", "1");
+    assert.equal(hired(l)[0].reasoning_effort, level);
+  }
+  for (const [allow, taken] of [
+    [undefined, true],
+    [["it/other"], false],
+  ]) {
+    const l = await lab(t, [{ calls: [give({ what: "look", model: "it/cheap:minimal" })] }]);
+    const config = {
+      providers: { it: { url: l.url, key_env: "AGENT_API_KEY" } },
+      task: { per_call_model: true, per_call_model_allow: allow, eager: "preferred" },
+    };
+    put(l.root, { "config/config.json": JSON.stringify(config) });
+    await l.pipe("a\n", "--helpers", "1");
+    assert.match(offered(l.asked[0].body).description, /Prefer giving work out/);
+    const made = hired(l).map((b) => [b.model, b.reasoning_effort]);
+    assert.deepEqual(made, taken ? [["cheap", "minimal"]] : []);
+    if (!taken)
+      assert.match(results(l.asked[1].body)[0], /it\/cheap is not in task\.per_call_model_allow/);
+  }
+});
+
+/** A lab whose project has a commit, and where writers can have checkouts. */
+async function copying(t, config, steps) {
+  const l = await set(t, config, steps);
+  const git = (...a) => execFileSync("git", a, { cwd: l.src, encoding: "utf8" });
+  git("add", "greet.txt");
+  git("-c", "user.name=P", "-c", "user.email=p@example.com", "commit", "-qm", "one");
+  Object.assign(l.env, {
+    CHECKOUT_BIN: process.env.CHECKOUT_BIN ?? join(import.meta.dirname, "../checkout/checkout"),
+    CHECKOUTS_DIR: join(l.root, "work"),
+    CHECKOUTS_STATE: join(l.root, "checkouts"),
+  });
+  return { ...l, git };
+}
+const written = [
+  { calls: [give({ what: "make it", name: "maker", write: true })] },
+  { calls: [["write", { path: "made.txt", content: "x\n" }]] },
+  { say: "made the file" },
+  { say: "fine" },
+];
+
+test("writers write in place without isolation, or bring a branch of their own", async (t) => {
+  const inside = await copying(t, { task: { isolation_enabled: false } }, written);
+  await inside.pipe("a\n", "--helpers", "1", "--approve", "never");
+  assert.equal(readFileSync(join(inside.src, "made.txt"), "utf8"), "x\n");
+  assert.ok(!existsSync(join(inside.root, "work")));
+  assert.equal(inside.git("log", "--format=%s").trim(), "one");
+  for (const [commits, subject] of [
+    ["generic", "agent: work of maker"],
+    ["ai", "made the file"],
+  ]) {
+    const config = { task: { isolation_merge: "branch", isolation_commits: commits } };
+    const l = await copying(t, config, written);
+    await l.pipe("a\n", "--helpers", "1", "--approve", "never");
+    assert.equal(readFileSync(join(l.src, "made.txt"), "utf8"), "x\n");
+    assert.equal(l.git("log", "--format=%s").trim(), `${subject}\none`);
+  }
+});
+
+test("what is set for a kind of helper holds for that kind", async (t) => {
+  const config = {
+    task: {
+      isolation_enabled: false,
+      agent_service_tier_overrides: { scout: "flex" },
+      agent_advisor: { scout: "watcher" },
+      agent_mcp: { scout: ["one"] },
+      prewalk: true,
+    },
+    models: { smol: "openai/m-large" },
+    advisor: { model: "other" },
+  };
+  const l = await lab(t, [
+    { calls: [give({ what: "look", kind: "scout", write: true })] },
+    { say: "seen" },
+    { say: "[]" },
+    { calls: [give({ what: "work", write: true })] },
+    { calls: [["todo", { op: "init", items: ["a"] }]] },
+    { calls: [["write", { path: "made.txt", content: "x" }]] },
+    { say: "worked" },
+  ]);
+  put(l.src, { "server.js": SERVER });
+  const servers = { one: ["server.js"], two: ["server.js"] };
+  const mcp = Object.entries(servers).map(([n, args]) => [n, { command: process.execPath, args }]);
+  put(l.root, { "mcp.json": JSON.stringify({ mcpServers: Object.fromEntries(mcp) }) });
+  // Only OpenAI's own names are sent a tier.
+  config.providers = { openai: { url: l.url, api: "chat", key_env: "AGENT_API_KEY" } };
+  put(l.root, { "config/config.json": JSON.stringify(config) });
+  await l.pipe("a\n", "--model", "openai/m", "--helpers", "1", "--mcp", join(l.root, "mcp.json"));
+  const [scout, watcher] = hired(l);
+  assert.equal(scout.service_tier, "flex");
+  const tools = scout.tools.map((x) => x.function.name).join(" ");
+  assert.match(tools, /one[^ ]*hi/);
+  assert.doesNotMatch(tools, /two/);
+  assert.equal(watcher.model, "watcher");
+  // The generic helper plans with the chat's model and hands over when it writes.
+  assert.deepEqual(
+    hired(l)
+      .slice(2)
+      .map((b) => b.model),
+    ["m", "m", "m-large"],
+  );
+});
+
+test("a helper sends a note, and its jobs go to the chat or hold it", async (t) => {
+  const job = ["bash", { command: "sleep 30", background: true }];
+  const l = await set(t, {}, [
+    { calls: [give({ what: "look", name: "teller" })] },
+    { calls: [["message", { to: "main", text: "HALFWAY" }]] },
+    { calls: [job] },
+    { say: "looked" },
+    { say: "fine" },
+    { say: "fine" },
+  ]);
+  await l.pipe("a\n", "--helpers", "1", "--approve", "never");
+  const main = l.asked.filter((a) => offered(a.body)).map((a) => a.body);
+  assert.match(results(main[1])[0], /looked\n\[jobs handed to you, still running: job-1\]/);
+  assert.match(
+    main.map(content).join("\n"),
+    /A note from the helper teller, not from the person:\]\nHALFWAY/,
+  );
+  const held = await set(t, { task: { pending_jobs: "block", peer_messaging: false } }, [
+    { calls: [give({ what: "look" })] },
+    { calls: [job] },
+    { say: "looked" },
+    { calls: [["job", { action: "stop", name: "job-1" }]] },
+    { say: "stopped it" },
+  ]);
+  await held.pipe("a\n", "--helpers", "1", "--approve", "never");
+  const [first, , , told] = hired(held);
+  assert.ok(!first.tools.some((x) => x.function.name === "message"));
+  assert.match(asks(told).at(-1), /Still running: job-1/);
+});
+
+test("a helper with nothing to do stays for a while, unless too many do", async (t) => {
+  for (const [task, there] of [
+    [{}, true],
+    [{ agent_idle_ttl_ms: 0 }, true],
+    [{ agent_idle_ttl_ms: 300 }, false],
+  ]) {
+    let found = "";
+    // Looked for while the chat still goes on.
+    const look = () => {
+      execFileSync("sleep", ["1.5"]);
+      found = spawnSync("pgrep", ["-f", "hand .*stayer"], { encoding: "utf8" }).stdout;
+    };
+    const l = await set(t, { task }, [
+      { calls: [give({ what: "look", name: "stayer" })] },
+      { say: "looked" },
+      { say: "fine", meanwhile: look },
+    ]);
+    await l.pipe("a\n", "--helpers", "1", "--approve", "never");
+    assert.equal(found !== "", there, `${JSON.stringify(task)}: ${found}`);
+  }
+});
+
+const sure = { say: '{"route":"prewalk","probability":0.9}' };
+const plan = { calls: [["todo", { op: "init", items: ["a"] }]] };
+const change = { calls: [["write", { path: "made.txt", content: "x" }]] };
+
+test("a judge decides which task is handed over, and which parts go at once", async (t) => {
+  const models = { judge: "weigher", big: "m-large", cheap: "m-small" };
+  const run = async (config, steps, input = "big job\n") => {
+    const l = await set(t, { models, ...config }, steps);
+    await l.pipe(input, "--approve", "never");
+    return { l, models: l.asked.map((a) => a.body.model) };
+  };
+  const auto = { prewalk: { auto: "on", auto_target: "cheap" } };
+  const worth = [
+    sure,
+    plan,
+    change,
+    { say: "done" },
+    { say: '{"route":"primary","probability":0.9}' },
+  ];
+  const on = await run(auto, worth, "big job\nthen this\n");
+  // The next task is judged on the model the first one started with.
+  assert.deepEqual(on.models, ["weigher", "m", "m", "m-small", "weigher", "m"]);
+  assert.match(content(on.l.asked[0].body), /big job/);
+  const unsure = await run(auto, [{ say: '{"route":"prewalk","probability":0.5}' }, change]);
+  assert.deepEqual(unsure.models, ["weigher", "m", "m"]);
+  const escalate = { prewalk: { auto: "escalate", from: "big", auto_target: "@initial" } };
+  const up = await run(escalate, [sure, plan, change]);
+  assert.deepEqual(up.models, ["weigher", "m-large", "m-large", "m"]);
+  const told = await run({ prewalk: { auto: "suggest" } }, [sure]);
+  assert.deepEqual(told.models, ["weigher", "m"]);
+  const none = await set(t, auto, [change]);
+  await none.pipe("a\n", "--approve", "never");
+  assert.equal(none.asked[0].body.model, "m");
+  const parts = await run({ task: { auto_parallel: true } }, [
+    { say: '{"parts":["left","right"]}' },
+  ]);
+  assert.match(content(parts.l.asked[1].body), /at the same time[^]*- left\n- right/);
+  const helped = {
+    models,
+    task: { agent_prewalk_auto: { task: "cheap" }, isolation_enabled: false },
+  };
+  const hand = await set(t, helped, [
+    { calls: [give({ what: "work", write: true })] },
+    sure,
+    plan,
+    change,
+    { say: "worked" },
+  ]);
+  await hand.pipe("a\n", "--helpers", "1", "--approve", "never");
+  assert.deepEqual(
+    hired(hand).map((b) => b.model),
+    ["weigher", "m", "m", "m-small"],
+  );
+});
+
+test("/prewalk restart goes back to the model that plans", async (t) => {
+  const config = { models: { big: "m-large" }, prewalk: { from: "big", into: "m" } };
+  const l = await set(t, config, [{ say: "a" }, { say: "b" }]);
+  const r = await l.pipe("/prewalk restart\na\n");
+  assert.match(r.out, /planning with big; m takes over/);
+  assert.equal(l.asked[0].body.model, "m-large");
+});
+
+test("helpers call helpers of their own, down to task.max_recursion_depth", async (t) => {
+  const steps = [
+    { calls: [give({ what: "lead", name: "lead" })] },
+    { calls: [give({ what: "dig", name: "digger" })] },
+    { say: "DUG" },
+    { say: "led" },
+  ];
+  const l = await set(
+    t,
+    { task: { max_recursion_depth: 2, show_resolved_model_badge: true } },
+    steps,
+  );
+  const r = await l.pipe("a\n/crew\n", "--helpers", "2");
+  const [, lead, digger] = l.asked.map((a) => a.body);
+  assert.ok(offered(lead));
+  assert.ok(!offered(digger));
+  assert.match(results(l.asked[3].body)[0], /## digger\n\nDUG/);
+  assert.match(r.out, /lead  done[^\n]*\[m\]/);
+});
+
+test("a kind of helper sums up at its own threshold, and Claude keeps its prompt as long as said", async (t) => {
+  const task = {
+    agent_compaction_threshold_overrides: { task: 50 },
+    agent_prewalk: { task: "m-large" },
+  };
+  const config = { task, compaction: { method_order: ["shake"], keep_recent_tokens: 1 } };
+  const l = await set(t, config, [
+    { calls: [give({ what: "work" })] },
+    { calls: [read("big.txt")] },
+    { calls: [read("greet.txt")] },
+    { say: "worked" },
+  ]);
+  put(l.root, { "src/big.txt": "a line of the file\n".repeat(300) });
+  await l.pipe("a\n", "--helpers", "1");
+  assert.match(content(l.asked[3].body), /Output truncated to save room/);
+  // It was also armed to hand over, and was asked for a plan first.
+  assert.match(content(l.asked[2].body), /write your plan as a list of steps/);
+  for (const [keep, sent] of [
+    ["long", { type: "ephemeral", ttl: "1h" }],
+    [undefined, { type: "ephemeral" }],
+    ["none", undefined],
+  ]) {
+    const config = { task: { agent_cache_retention_overrides: { task: keep } } };
+    const c = await signing(t, "anthropic", config, [
+      { calls: [give({ what: "look" })] },
+      { say: "seen" },
+    ]);
+    await c.run("a\n", "--helpers", "1");
+    assert.deepEqual(c.asked[1].cache_control, sent);
+    assert.deepEqual(c.asked[0].cache_control, { type: "ephemeral" });
+  }
+});
+
+test("omp's costlier choices are taken with one setting", async (t) => {
+  for (const [config, omp] of [
+    [{}, false],
+    [{ defaults: { set: "omp" } }, true],
+  ]) {
+    // A short wait, so that a warming chat shows itself at once.
+    const cache = { warmEvery: 1, warmMost: 1 };
+    const l = await copying(t, { ...config, cache }, [{ say: "first" }, { say: "." }]);
+    put(l.root, { "config/memory/everywhere.md": "- KNOWN-FACT\n" });
+    await l.type([
+      ["› ", "hi\r"],
+      ["first", ""],
+      ["› ", ""],
+      ["NEVER-SHOWN", ""],
+    ]);
+    const [{ body }] = l.asked;
+    assert.equal(body.reasoning_effort === "high", omp);
+    assert.equal(!body.tools.some((x) => x.function.name === "memory"), omp);
+    assert.equal(!/KNOWN-FACT/.test(content(body)), omp);
+    assert.equal(l.asked.length, omp ? 2 : 1);
+    const writer = await copying(t, config, written);
+    await writer.pipe("a\n", "--helpers", "1", "--approve", "never");
+    assert.equal(existsSync(join(writer.root, "work")), !omp);
+  }
 });
