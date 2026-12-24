@@ -36,7 +36,7 @@ const MAX_RECOMMENDATIONS: i64 = 50;
 const MAX_IDEMPOTENCY_KEY_BYTES: usize = 256;
 const MAX_BEAD_EVIDENCE_BYTES: usize = 32 * 1024;
 
-fn valid_beads_source_revision(value: &str) -> bool {
+pub(super) fn valid_beads_source_revision(value: &str) -> bool {
     let Some(rest) = value.strip_prefix("beads-snapshot-sha256:") else {
         return false;
     };
@@ -1802,6 +1802,9 @@ async fn projection_reconciliation_health(
     let (consecutive_failures, failing_since) = projection_failure_streak_tx(&mut tx, company_id)
         .await
         .map_err(|error| db_err("read projection reconciliation failure streak", error))?;
+    let enrolled = super::bead_outbox::worker_is_enrolled_tx(&mut tx, company_id)
+        .await
+        .map_err(|error| db_err("read Beads worker enrollment", error))?;
     tx.commit()
         .await
         .map_err(|error| db_err("commit projection reconciliation health read", error))?;
@@ -1828,6 +1831,13 @@ async fn projection_reconciliation_health(
             "stale"
         }
         Some(_) => "healthy",
+    };
+    // A sync that has gone quiet because no worker may sign in will not recover
+    // by itself, and a refused worker cannot report that: say it here.
+    let status = if !enrolled && matches!(status, "never_run" | "stalled" | "stale") {
+        "enrollment_required"
+    } else {
+        status
     };
     let escalation = latest.as_ref().and_then(|event| {
         projection_failure_escalation(company_id, event.id, consecutive_failures)

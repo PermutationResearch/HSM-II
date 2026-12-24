@@ -1814,6 +1814,9 @@ const REVIEWED_LOCKING_HELPER_SITES = new Map([
   ["human_decision_tx_for_task", ["src/company_os/world_http.rs"]],
   ["admit_apply_proposal", ["src/company_os/self_improvement.rs"]],
   ["admit_call_tool", ["src/company_os/tool_catalog.rs"]],
+  // Beads projection: opened once per Bead. Takes the canonical SCOPE_TASKS lock, then
+  // authenticates the host credential and token again in the caller's transaction.
+  ["admit_beads_projection_tx", ["src/company_os/bead_outbox/projection.rs"]],
   ["admit_manual_trigger_delivery", ["src/company_os/trigger_delivery.rs"]],
   ["admit_review_annotation_mutation", ["src/company_os/review_artifacts.rs"]],
   // The worker admission moved its transaction, lock and revalidation into
