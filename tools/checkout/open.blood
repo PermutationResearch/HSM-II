@@ -32,6 +32,11 @@ pub struct Record {
     pub created: str
     /// Files holding conflict markers when `apply` last stopped.
     pub unresolved: Vec<str> = []
+    /// The commit it started from; empty if there was none.
+    pub start: str = ""
+    /// The last of its commits that is on a branch of the source.
+    pub landed: str = ""
+    pub snaps: Vec<Snap> = []
 }
 
 pub struct Places { pub work: str, pub state: str }
@@ -139,7 +144,7 @@ pub fn Places.open(p: Places, w: Wish) -> Opened needs { Disk } fails { Refused 
     }
 }
 
-priv fn Places.unused(p: Places, stem: str) -> str needs { Disk } fails { Refused } {
+pub fn Places.unused(p: Places, stem: str) -> str needs { Disk } fails { Refused } {
     for n in 1..10000 {
         let name = "$stem-$n"
         if kind_of(std.path.join(p.state, name)) is .None && kind_of(std.path.join(p.work, name)) is .None { return name }
@@ -237,6 +242,7 @@ priv fn Places.fill(p: Places, r: Record, w: Wish, tracked: bool) -> Opened need
         write(std.path.join(theirs, "packed-refs"), "$refs\n")?
     }
     record.base = ours.snapshot()?
+    record.start = head
     p.save(record)?
     Opened { record, files, caches, left_out: left }
 }

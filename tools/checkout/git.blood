@@ -22,7 +22,7 @@ pub struct Repo {
 
 /// Runs git and gives back its exit code and output, or lets it print straight
 /// to ours with `show`. `stdin` is a file.
-priv fn call(args: Vec<str>, index: str, stdin: str, show: bool) -> (i32, str, str) needs { Disk } fails { Refused } {
+pub fn call(args: Vec<str>, index: str, stdin: str, show: bool) -> (i32, str, str) needs { Disk } fails { Refused } {
     // A caller inside a hook has these set, and they would point git elsewhere.
     let start = "unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_PREFIX GIT_COMMON_DIR; [ -z \"$$1\" ] || export GIT_INDEX_FILE=\"$$1\"; shift; exec git \"$$@\" <\"$$0\""
     let cmd = std.sys.command("/bin/sh")
