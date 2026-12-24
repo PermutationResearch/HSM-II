@@ -421,7 +421,8 @@ priv enum Command {
         name: str = "",
     },
     /// Your own Chrome through an extension: `install` writes it, `serve` runs
-    /// the server it connects to (the browser tool starts that itself).
+    /// the server it connects to (the browser tool starts that itself), `chill`
+    /// restarts the browser without its debugging warning.
     BrowserRelay {
         @cli.Command(positional: true)
         what: str,
@@ -796,7 +797,7 @@ priv fn run(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.S
         .Hand { folder } => run_hand(folder, me)?,
         .McpShare { key, keep } => share_server(key, keep, me)?,
         .BrowserKeep { chrome, folder, owner, near, far, args } => keep_browser(chrome, folder, Reachable { near, far }, owner.to_i32(), args)?,
-        .BrowserRelay { what, dir, port } => match what { "install" => { relay_install(dir, port)?; 0 }, "serve" => relay_serve(dir)?, _ => fail Failed { why: "browser-relay install or serve" } },
+        .BrowserRelay { what, dir, port } => match what { "install" => { relay_install(dir, port)?; 0 }, "serve" => relay_serve(dir)?, "chill" => { relay_chill()?; 0 }, _ => fail Failed { why: "browser-relay install, serve or chill" } },
         .Models { only } => list_models(only)?,
         .Key { what, name, account } => manage_keys(what, name, account)?,
         .Gateway { what, bind, clients, no_auth, trust_proxy_headers, regenerate, json } => gateway(what, bind, clients, no_auth, trust_proxy_headers, regenerate, json, me)?,

@@ -52,6 +52,7 @@ pub struct TabPrefs {
     pub insecure: bool = false
     /// Watch React's commits in it.
     pub react: bool = false
+    pub user_agent: str = ""
     /// The tab and its browser stay when the chat ends.
     pub persist: bool = false
     /// The browser context made for its limits.
@@ -140,6 +141,7 @@ priv fn Watcher.apply(mut w: Watcher, k: u64) needs { Machine } fails { Failed }
     if own.width > 0 { p.width = own.width; p.height = own.height; p.scale = own.scale; p.mobile = own.mobile }
     for script in own.init { p.init.push(script.clone()) }
     if own.react { p.init.push(REACT_HOOK.clone()) }
+    if !own.user_agent.is_empty() { p.user_agent = own.user_agent.clone() }
     let _ = w.c.tell(s, "Security.setIgnoreCertificateErrors", "{\"ignore\":${own.insecure}}")?
     if p.width > 0 { let _ = w.c.tell(s, "Emulation.setDeviceMetricsOverride", "{\"width\":${p.width},\"height\":${p.height},\"deviceScaleFactor\":${p.scale},\"mobile\":${p.mobile}}")? } else { let _ = w.c.tell(s, "Emulation.clearDeviceMetricsOverride")? }
     let _ = w.c.tell(s, "Emulation.setTouchEmulationEnabled", "{\"enabled\":${p.mobile}}")?
