@@ -1,9 +1,9 @@
-//! Optional [**Anthropic Sandbox Runtime**](https://github.com/anthropic-experimental/sandbox-runtime) (`srt`)
+//! Optional [**Anthropic Sandbox Runtime**](https://github.com/anthropics/sandbox-runtime) (`srt`)
 //! wrapping for host `bash` / `argv` execution — Seatbelt on macOS, bubblewrap on Linux.
 //!
-//! Install the CLI (not bundled in this crate):
+//! Install the pinned CLI and point `HSM_SRT_BIN` at `tools/srt/node_modules/.bin/srt`:
 //! ```text
-//! npm install -g @anthropic-ai/sandbox-runtime
+//! npm ci --ignore-scripts --prefix tools/srt
 //! ```
 //!
 //! Enable for **host** bash (when Docker bash is off):
@@ -144,6 +144,16 @@ fn allowed_network_domains() -> Vec<String> {
         .collect()
 }
 
+/// Absolute on purpose: srt itself runs with `HOME` set to the workspace
+/// (`apply_minimal_env_std`), so a `~` here would leave the real files readable.
+fn credential_paths() -> Vec<String> {
+    let home = std::env::var("HOME").unwrap_or_else(|_| "~".into());
+    [".ssh", ".aws", ".gnupg", ".config/gcloud"]
+        .iter()
+        .map(|name| format!("{home}/{name}"))
+        .collect()
+}
+
 /// Build JSON compatible with Anthropic's documented `~/.srt-settings.json` shape.
 pub fn srt_settings_value() -> serde_json::Value {
     let allow_write: Vec<String> = allow_write_strings();
@@ -154,7 +164,7 @@ pub fn srt_settings_value() -> serde_json::Value {
             "allowLocalBinding": false
         },
         "filesystem": {
-            "denyRead": ["~/.ssh", "~/.aws", "~/.gnupg", "~/.config/gcloud"],
+            "denyRead": credential_paths(),
             "allowRead": [],
             "allowWrite": allow_write,
             "denyWrite": [".env", ".env.local", ".git/config", ".git/hooks"]
@@ -210,24 +220,8 @@ pub fn run_srt_bash_blocking(
     command: &str,
     cwd: Option<&Path>,
 ) -> Result<(String, String, i32), String> {
-    let settings_path =
-        write_ephemeral_srt_settings_path().map_err(|e: io::Error| e.to_string())?;
-
-    let mut cmd = Command::new(srt_executable());
-    cmd.arg("--settings").arg(&settings_path);
-    cmd.arg("bash").arg("-c").arg(command);
-    if let Some(d) = cwd {
-        cmd.current_dir(d);
-    }
-    crate::tools::subprocess_env::apply_minimal_env_std(&mut cmd);
-    let output = cmd
-        .output()
-        .map_err(|e| format!("srt bash failed to spawn (is `srt` installed? npm i -g @anthropic-ai/sandbox-runtime): {e}"))?;
-    let _ = fs::remove_file(&settings_path);
-    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
-    let code = output.status.code().unwrap_or(-1);
-    Ok((stdout, stderr, code))
+    let (stdout, stderr, code) = run_srt_command(command, cwd)?;
+    Ok((String::from_utf8_lossy(&stdout).into_owned(), stderr, code))
 }
 
 /// Run argv under `srt` (blocking).
@@ -248,26 +242,35 @@ pub fn run_srt_argv_bytes_blocking(
     if argv.is_empty() || argv[0].is_empty() {
         return Err("argv must be non-empty".into());
     }
+    run_srt_command(&shell_command(argv), cwd)
+}
+
+/// One shell command that preserves each literal argv element, including
+/// quotes and '$' in paths.
+fn shell_command(argv: &[String]) -> String {
+    argv.iter()
+        .map(|a| format!("'{}'", a.replace('\'', "'\\''")))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Every call uses srt's `-c` string mode. Positional arguments changed meaning
+/// between releases: 0.0.49 joins them with spaces, 0.0.84 shell-quotes them,
+/// so arguments quoted here would arrive quoted twice.
+fn run_srt_command(command: &str, cwd: Option<&Path>) -> Result<(Vec<u8>, String, i32), String> {
     let settings_path =
         write_ephemeral_srt_settings_path().map_err(|e: io::Error| e.to_string())?;
 
     let mut cmd = Command::new(srt_executable());
     cmd.arg("--settings").arg(&settings_path);
-    // Stop SRT from treating child flags (notably head -c) as its own CLI options.
-    cmd.arg("--");
-    for a in argv {
-        // SRT's positional mode joins arguments with spaces and runs a shell.
-        // Preserve each literal argv element, including quotes and '$' in paths.
-        cmd.arg(format!("'{}'", a.replace('\'', "'\\''")));
-    }
+    cmd.arg("-c").arg(command);
     if let Some(d) = cwd {
         cmd.current_dir(d);
     }
     crate::tools::subprocess_env::apply_minimal_env_std(&mut cmd);
-    let output = cmd
-        .output()
-        .map_err(|e| format!("srt argv failed to spawn (is `srt` installed?): {e}"))?;
+    let output = cmd.output();
     let _ = fs::remove_file(&settings_path);
+    let output = output.map_err(|e| format!("srt failed to spawn (is `srt` installed?): {e}"))?;
     let stderr = String::from_utf8_lossy(&output.stderr).to_string();
     let code = output.status.code().unwrap_or(-1);
     Ok((output.stdout, stderr, code))
@@ -364,5 +367,46 @@ mod tests {
         let s = serde_json::to_string(&v).expect("serialize");
         assert!(s.contains("filesystem"));
         assert!(s.contains("network"));
+    }
+
+    #[test]
+    fn credential_folders_are_hidden_by_absolute_path() {
+        let home = std::env::var("HOME").expect("HOME");
+        let settings = srt_settings_value();
+        let denied = settings["filesystem"]["denyRead"].as_array().expect("list");
+        assert!(
+            denied.contains(&json!(format!("{home}/.ssh"))),
+            "srt runs with another HOME, so `~` would miss the real folder: {denied:?}"
+        );
+    }
+
+    #[test]
+    fn shell_command_keeps_each_argument_literal() {
+        let argv = ["printf", "[%s]\\n", "a  b", "$HOME", "it's"].map(String::from);
+        let output = Command::new("bash")
+            .arg("-c")
+            .arg(shell_command(&argv))
+            .output()
+            .expect("bash");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "[a  b]\n[$HOME]\n[it's]\n"
+        );
+    }
+
+    /// Needs a real `srt`; run it against each release before changing the pin.
+    #[test]
+    #[ignore = "set HSM_SRT_BIN to an installed srt"]
+    fn argv_and_bash_reach_the_sandboxed_command_unchanged() {
+        let argv = ["printf", "[%s]", "a  b", "$HOME", "it's"].map(String::from);
+        let (stdout, stderr, code) = run_srt_argv_blocking(&argv, None).expect("srt argv");
+        assert_eq!(
+            (stdout.as_str(), code),
+            ("[a  b][$HOME][it's]", 0),
+            "{stderr}"
+        );
+        let (stdout, stderr, code) =
+            run_srt_bash_blocking("printf '[%s]' \"a  b\"; exit 3", None).expect("srt bash");
+        assert_eq!((stdout.as_str(), code), ("[a  b]", 3), "{stderr}");
     }
 }
