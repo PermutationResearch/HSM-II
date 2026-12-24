@@ -308,6 +308,16 @@ await step("fetching the guest kernel, only with the right hash", async () => {
   assert.equal(execSync(`sudo cat ${to}`, { encoding: "utf8" }), "not really a kernel");
   assert.match(fetched(hash), /there already/);
 });
+await step("deleting a team ends what it had", async () => {
+  const id = cli("team", "create", "gone");
+  const key = { "X-API-KEY": cli("team", "key", id, "ci") };
+  const made = await api("POST", "/sandboxes", key, { templateID: "base" });
+  assert.equal(made.status, 201, made.text);
+  cli("team", "delete", id);
+  assert.equal((await api("GET", "/sandboxes", key)).status, 401);
+  assert.doesNotMatch(cli("team", "list"), new RegExp(id));
+  assert.throws(() => execSync(`sudo test -e ${process.env.MICROVM_HOME}/t/${id}`));
+});
 await step("lists and single things", async () => {
   const most = await api("GET", "/teams/local/metrics/max?metric=concurrent_sandboxes");
   assert.ok(most.json.value >= 1, most.text);
