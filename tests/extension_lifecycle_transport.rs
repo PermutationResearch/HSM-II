@@ -1060,6 +1060,22 @@ async fn active_invocations_survive_idle_ttl_and_remain_cancellable() {
     assert!(cancelled.accepted, "{cancelled:?}");
     assert_eq!(sessions.invocation_count(), 0);
     assert_eq!(host.calls.lock().unwrap().last(), Some(&"cancel"));
+
+    // The cancelled id cannot run again in this session.
+    let reused = dispatcher
+        .handle(
+            TransportKind::Http,
+            request(
+                ExtensionLifecycleMethod::Invoke,
+                Some(invocation_id),
+                Value::Null,
+            ),
+        )
+        .await;
+    assert_eq!(reused.error.unwrap()["code"], "invocation.duplicate");
+    // Remembering that id must not keep an idle session alive.
+    sessions.prune_expired_at(Instant::now() + LIFECYCLE_SESSION_TTL);
+    assert_eq!(sessions.session_count(), 0);
 }
 
 #[tokio::test]

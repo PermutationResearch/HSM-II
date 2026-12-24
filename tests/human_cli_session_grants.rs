@@ -10,7 +10,10 @@ use axum::{
     http::{Request, StatusCode},
     Router,
 };
-use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
+use base64::{
+    engine::general_purpose::{STANDARD as BASE64, URL_SAFE_NO_PAD},
+    Engine as _,
+};
 use ed25519_dalek::{Signer, SigningKey};
 use hyper_stigmergy::{
     company_os::work_package_governance::hash_principal_token,
@@ -47,6 +50,12 @@ struct Human {
 fn app(pool: &PgPool) -> Router {
     // Every test in this binary uses the same value, so concurrent tests agree.
     std::env::set_var("HSM_COMPANY_API_BEARER_TOKEN", TRANSPORT_TOKEN);
+    // The host seals the authorization code and the credentials behind it.
+    std::env::set_var(
+        "HSM_COMPANY_CREDENTIALS_KEY",
+        format!("base64:{}", BASE64.encode([0x44; 32])),
+    );
+    std::env::set_var("HSM_COMPANY_CREDENTIALS_KEY_ID", "cli-session-grants-test");
     console_router(ConsoleState::new(
         std::path::PathBuf::from("/tmp/hsm-human-cli-session-grants"),
         Some(pool.clone()),
@@ -180,16 +189,64 @@ async fn second_device(pool: &PgPool, human: &Human) -> Human {
     }
 }
 
+/// One `companyos login`: the PKCE verifier stays with the CLI, its challenge
+/// and the state travel through the browser.
+struct Login {
+    verifier: String,
+    state: String,
+}
+
+impl Login {
+    fn new() -> Self {
+        let random = || format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+        Self {
+            verifier: random(),
+            state: random(),
+        }
+    }
+
+    fn code_challenge(&self) -> String {
+        URL_SAFE_NO_PAD.encode(Sha256::digest(self.verifier.as_bytes()))
+    }
+
+    fn grant_body(&self, key: Uuid) -> Value {
+        json!({
+            "idempotencyKey": key,
+            "exchange": {
+                "kind": "browser",
+                "code_challenge": self.code_challenge(),
+                "state": self.state,
+            },
+        })
+    }
+}
+
 /// The wire contract the Console broker signs: the proof body is the
-/// length-prefixed idempotency key under `hsm.company_os.cli_grant.v2`. The
+/// length-prefixed key and exchange under `hsm.company_os.cli_grant.v3`. The
 /// request carries no scope list.
-fn signed_request(human: &Human, key: Uuid, timestamp: i64, nonce: Uuid) -> Request<Body> {
+fn signed_request(
+    human: &Human,
+    key: Uuid,
+    login: &Login,
+    timestamp: i64,
+    nonce: Uuid,
+) -> Request<Body> {
     let path = format!(
         "/api/company/companies/{}/human-access/cli-grants",
         human.company_id
     );
     let key_text = key.to_string();
-    let proof_body = format!("hsm.company_os.cli_grant.v2\n{}:{key_text}", key_text.len());
+    let code_challenge = login.code_challenge();
+    let mut proof_body = String::from("hsm.company_os.cli_grant.v3");
+    for field in [
+        key_text.as_str(),
+        "browser",
+        "",
+        &code_challenge,
+        &login.state,
+    ] {
+        proof_body.push_str(&format!("\n{}:{field}", field.len()));
+    }
     let canonical = format!(
         "hsm.company_os.device_request.v1\n{}\n{timestamp}\n{nonce}\nPOST\n{path}\n{}",
         human.device_id,
@@ -208,12 +265,53 @@ fn signed_request(human: &Human, key: Uuid, timestamp: i64, nonce: Uuid) -> Requ
             "x-hsm-device-signature",
             BASE64.encode(signature.to_bytes()),
         )
-        .body(Body::from(json!({ "idempotencyKey": key }).to_string()))
+        .body(Body::from(login.grant_body(key).to_string()))
         .unwrap()
 }
 
+fn grant_request(human: &Human, key: Uuid, login: &Login) -> Request<Body> {
+    signed_request(
+        human,
+        key,
+        login,
+        chrono::Utc::now().timestamp(),
+        Uuid::new_v4(),
+    )
+}
+
 fn fresh_request(human: &Human, key: Uuid) -> Request<Body> {
-    signed_request(human, key, chrono::Utc::now().timestamp(), Uuid::new_v4())
+    grant_request(human, key, &Login::new())
+}
+
+/// What the CLI does with the code it gets back from the browser.
+async fn redeem(app: &Router, grant: &Value, verifier: &str) -> (StatusCode, Value) {
+    let request = Request::builder()
+        .method("POST")
+        .uri("/api/company/cli-auth/token-exchange")
+        .header("content-type", "application/json")
+        .header("authorization", format!("Bearer {TRANSPORT_TOKEN}"))
+        .body(Body::from(
+            json!({
+                "grant_type": "authorization_code",
+                "client_id": "companyos-cli",
+                "code": grant["authorization_code"],
+                "code_verifier": verifier,
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    send(app, request).await
+}
+
+/// Approve a login on `human`'s device and redeem it: the grant response and
+/// the credentials the CLI ends up with.
+async fn sign_in(app: &Router, human: &Human, key: Uuid) -> (Value, Value) {
+    let login = Login::new();
+    let (status, grant) = send(app, grant_request(human, key, &login)).await;
+    assert_eq!(status, StatusCode::CREATED, "{grant}");
+    let (status, credentials) = redeem(app, &grant, &login.verifier).await;
+    assert_eq!(status, StatusCode::OK, "{credentials}");
+    (grant, credentials)
 }
 
 async fn send(app: &Router, request: Request<Body>) -> (StatusCode, Value) {
@@ -264,7 +362,9 @@ fn assert_refusal(status: StatusCode, body: &Value, expected: StatusCode, code: 
     assert_eq!(status, expected, "{body}");
     assert_eq!(body["code"], code, "{body}");
     assert!(
-        body.get("access_token").is_none() && body.get("refresh_token").is_none(),
+        ["access_token", "refresh_token", "authorization_code"]
+            .iter()
+            .all(|field| body.get(field).is_none()),
         "a refusal must carry no credentials: {body}"
     );
 }
@@ -274,16 +374,26 @@ async fn owner_device_issues_cli_session_after_legacy_owner_credential_lapsed(po
     let human = seed(&pool, "cli-grant-owner", "owner", true).await;
     let app = app(&pool);
 
-    let (status, body) = send(&app, fresh_request(&human, Uuid::new_v4())).await;
+    let login = Login::new();
+    let (status, body) = send(&app, grant_request(&human, Uuid::new_v4(), &login)).await;
     assert_eq!(status, StatusCode::CREATED, "issuance refused: {body}");
     let principal = body["principal"].as_str().expect("principal");
-    let refresh_token = body["refresh_token"].as_str().expect("refresh token");
-    let access_token = body["access_token"].as_str().expect("access token");
     assert!(principal.starts_with(CLI_PREFIX), "{principal}");
-    assert_eq!(
-        body["granted_by"],
-        format!("human-membership:{}", human.membership_id)
+    // The browser only ever sees a code, and the code is worth nothing without
+    // the verifier that stayed in the CLI.
+    assert!(
+        body.get("access_token").is_none() && body.get("refresh_token").is_none(),
+        "the browser response must carry no credentials: {body}"
     );
+    let (status, stolen) = redeem(&app, &body, &Login::new().verifier).await;
+    assert_refusal(status, &stolen, StatusCode::BAD_REQUEST, "invalid_grant");
+    let (status, credentials) = redeem(&app, &body, &login.verifier).await;
+    assert_eq!(status, StatusCode::OK, "redemption refused: {credentials}");
+    assert_eq!(credentials["principal"], principal);
+    let refresh_token = credentials["refresh_token"]
+        .as_str()
+        .expect("refresh token");
+    let access_token = credentials["access_token"].as_str().expect("access token");
     // The contract is the scope set; the host's array order is not part of it.
     let mut granted: Vec<&str> = body["scopes"]
         .as_array()
@@ -349,7 +459,10 @@ async fn owner_device_issues_cli_session_after_legacy_owner_credential_lapsed(po
         receipt.0,
         format!("human-membership:{}", human.membership_id)
     );
-    assert!(!receipt.1.contains(access_token) && !receipt.1.contains(refresh_token));
+    let code = body["authorization_code"].as_str().expect("code");
+    for secret in [access_token, refresh_token, code] {
+        assert!(!receipt.1.contains(secret), "receipt leaked a credential");
+    }
 }
 
 /// A pool whose every connection has assumed the runtime role, i.e. what the
@@ -370,69 +483,12 @@ async fn runtime_role_pool(pool: &PgPool) -> PgPool {
         .expect("runtime-role pool")
 }
 
-/// A browser-exchange grant on the current wire contract
-/// (`hsm.company_os.cli_grant.v3`, the body Console's access broker signs).
-fn browser_grant_request(human: &Human, key: Uuid) -> Request<Body> {
-    let path = format!(
-        "/api/company/companies/{}/human-access/cli-grants",
-        human.company_id
-    );
-    let key_text = key.to_string();
-    let code_challenge = "c".repeat(43);
-    let state = "s".repeat(40);
-    let mut proof_body = String::from("hsm.company_os.cli_grant.v3");
-    for field in [key_text.as_str(), "browser", "", &code_challenge, &state] {
-        proof_body.push_str(&format!("\n{}:{field}", field.len()));
-    }
-    let timestamp = chrono::Utc::now().timestamp();
-    let nonce = Uuid::new_v4();
-    let canonical = format!(
-        "hsm.company_os.device_request.v1\n{}\n{timestamp}\n{nonce}\nPOST\n{path}\n{}",
-        human.device_id,
-        sha256_hex(proof_body.as_bytes())
-    );
-    let signature = human.signing_key.sign(canonical.as_bytes());
-    Request::builder()
-        .method("POST")
-        .uri(&path)
-        .header("content-type", "application/json")
-        .header("authorization", format!("Bearer {TRANSPORT_TOKEN}"))
-        .header("x-hsm-device-id", human.device_id.to_string())
-        .header("x-hsm-device-timestamp", timestamp.to_string())
-        .header("x-hsm-device-nonce", nonce.to_string())
-        .header(
-            "x-hsm-device-signature",
-            BASE64.encode(signature.to_bytes()),
-        )
-        .body(Body::from(
-            json!({
-                "idempotencyKey": key,
-                "exchange": {
-                    "kind": "browser",
-                    "code_challenge": code_challenge,
-                    "state": state,
-                },
-            })
-            .to_string(),
-        ))
-        .unwrap()
-}
-
 #[sqlx::test(migrations = "./migrations")]
 async fn cli_grant_works_as_the_runtime_role(pool: PgPool) {
-    // The browser exchange seals its authorization code with the host key.
-    std::env::set_var(
-        "HSM_COMPANY_CREDENTIALS_KEY",
-        format!("base64:{}", BASE64.encode([0x44; 32])),
-    );
-    std::env::set_var(
-        "HSM_COMPANY_CREDENTIALS_KEY_ID",
-        "cli-grant-runtime-role-test",
-    );
     let human = seed(&pool, "cli-grant-runtime-role", "owner", true).await;
     let app = app(&runtime_role_pool(&pool).await);
 
-    let (status, body) = send(&app, browser_grant_request(&human, Uuid::new_v4())).await;
+    let (status, body) = send(&app, fresh_request(&human, Uuid::new_v4())).await;
     assert_eq!(
         status,
         StatusCode::CREATED,
@@ -478,9 +534,11 @@ async fn unauthorized_device_gets_device_not_authorized(pool: PgPool) {
 #[sqlx::test(migrations = "./migrations")]
 async fn any_client_scope_list_is_refused(pool: PgPool) {
     let human = seed(&pool, "cli-grant-scope", "owner", true).await;
-    let mut request = fresh_request(&human, Uuid::new_v4());
-    *request.body_mut() =
-        Body::from(json!({ "idempotencyKey": Uuid::new_v4(), "scopes": CLI_SCOPES }).to_string());
+    let (key, login) = (Uuid::new_v4(), Login::new());
+    let mut request = grant_request(&human, key, &login);
+    let mut scoped = login.grant_body(key);
+    scoped["scopes"] = json!(CLI_SCOPES);
+    *request.body_mut() = Body::from(scoped.to_string());
     let (status, body) = send(&app(&pool), request).await;
     assert_refusal(
         status,
@@ -495,11 +553,9 @@ async fn any_client_scope_list_is_refused(pool: PgPool) {
 async fn a_second_grant_replaces_the_first_session(pool: PgPool) {
     let human = seed(&pool, "cli-grant-replace", "owner", true).await;
     let app = app(&pool);
-    let (status, first) = send(&app, fresh_request(&human, Uuid::new_v4())).await;
-    assert_eq!(status, StatusCode::CREATED, "{first}");
-    let (status, second) = send(&app, fresh_request(&human, Uuid::new_v4())).await;
-    assert_eq!(status, StatusCode::CREATED, "{second}");
-    assert_eq!(second["replaced_sessions"], 1);
+    let (_, first) = sign_in(&app, &human, Uuid::new_v4()).await;
+    let (grant, second) = sign_in(&app, &human, Uuid::new_v4()).await;
+    assert_eq!(grant["replaced_sessions"], 1);
     assert_eq!(live_cli_workers(&pool, human.company_id).await, 1);
 
     let (status, _) = send(
@@ -533,14 +589,41 @@ async fn same_idempotency_key_keeps_one_live_session_and_the_original_receipt(po
     let human = seed(&pool, "cli-grant-idempotent", "owner", true).await;
     let app = app(&pool);
     let key = Uuid::new_v4();
-    let (status, first) = send(&app, fresh_request(&human, key)).await;
+    let login = Login::new();
+    let (status, first) = send(&app, grant_request(&human, key, &login)).await;
     assert_eq!(status, StatusCode::CREATED, "{first}");
-    let (status, replay) = send(&app, fresh_request(&human, key)).await;
+    assert_eq!(first["replayed"], false);
+    // A retry after a lost response gets the same answer back.
+    let (status, replay) = send(&app, grant_request(&human, key, &login)).await;
     assert_eq!(status, StatusCode::CREATED, "{replay}");
     assert_eq!(replay["replayed"], true);
-    assert_eq!(replay["original_receipt_id"], first["receipt_id"]);
-    assert_ne!(replay["receipt_id"], first["receipt_id"]);
+    for field in [
+        "receipt_id",
+        "principal",
+        "session_id",
+        "authorization_code",
+    ] {
+        assert_eq!(replay[field], first[field], "{field}");
+    }
+    // The key cannot be spent on a second login.
+    let (status, body) = send(&app, fresh_request(&human, key)).await;
+    assert_refusal(
+        status,
+        &body,
+        StatusCode::CONFLICT,
+        "idempotency_key_conflict",
+    );
     assert_eq!(live_cli_workers(&pool, human.company_id).await, 1);
+    let receipts: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM governance_events WHERE company_id=$1 AND action='human_cli_session_granted'",
+    )
+    .bind(human.company_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(receipts, 1, "one session, one receipt");
+    let (status, credentials) = redeem(&app, &replay, &login.verifier).await;
+    assert_eq!(status, StatusCode::OK, "{credentials}");
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -569,8 +652,7 @@ async fn a_key_reused_from_another_device_conflicts_without_touching_the_live_se
     let laptop = second_device(&pool, &human).await;
     let app = app(&pool);
     let key = Uuid::new_v4();
-    let (status, first) = send(&app, fresh_request(&human, key)).await;
-    assert_eq!(status, StatusCode::CREATED, "{first}");
+    let (_, first) = sign_in(&app, &human, key).await;
     let (status, body) = send(&app, fresh_request(&laptop, key)).await;
     assert_refusal(
         status,
@@ -601,15 +683,21 @@ async fn a_replayed_signed_request_never_reissues_credentials(pool: PgPool) {
     let key = Uuid::new_v4();
     let timestamp = chrono::Utc::now().timestamp();
     let nonce = Uuid::new_v4();
-    let (first, _) = send(&app, signed_request(&human, key, timestamp, nonce)).await;
+    let login = Login::new();
+    let (first, _) = send(&app, signed_request(&human, key, &login, timestamp, nonce)).await;
     assert_eq!(first, StatusCode::CREATED);
-    let (status, body) = send(&app, signed_request(&human, key, timestamp, nonce)).await;
+    let (status, body) = send(&app, signed_request(&human, key, &login, timestamp, nonce)).await;
     assert_refusal(status, &body, StatusCode::CONFLICT, "device_proof_replayed");
-    // A signature cannot be re-pointed at another idempotency key.
-    let mut tampered = signed_request(&human, key, timestamp, Uuid::new_v4());
-    *tampered.body_mut() = Body::from(json!({ "idempotencyKey": Uuid::new_v4() }).to_string());
-    let (status, _) = send(&app, tampered).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    // A signature cannot be re-pointed at another idempotency key or login.
+    for other in [
+        login.grant_body(Uuid::new_v4()),
+        Login::new().grant_body(key),
+    ] {
+        let mut tampered = signed_request(&human, key, &login, timestamp, Uuid::new_v4());
+        *tampered.body_mut() = Body::from(other.to_string());
+        let (status, body) = send(&app, tampered).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    }
     assert_eq!(live_cli_workers(&pool, human.company_id).await, 1);
 }
 
@@ -639,10 +727,13 @@ async fn a_database_failure_is_grant_failed_without_sql_text(pool: PgPool) {
 async fn lapsed_device_authorization_voids_the_issued_session(pool: PgPool) {
     let human = seed(&pool, "cli-grant-lapse", "owner", true).await;
     let app = app(&pool);
-    let (status, body) = send(&app, fresh_request(&human, Uuid::new_v4())).await;
+    let login = Login::new();
+    let (status, body) = send(&app, grant_request(&human, Uuid::new_v4(), &login)).await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
+    let (status, credentials) = redeem(&app, &body, &login.verifier).await;
+    assert_eq!(status, StatusCode::OK, "{credentials}");
     let principal = body["principal"].as_str().unwrap().to_owned();
-    let refresh_token = body["refresh_token"].as_str().unwrap().to_owned();
+    let refresh_token = credentials["refresh_token"].as_str().unwrap().to_owned();
 
     sqlx::query(
         "UPDATE company_device_authorizations SET status='revoked', revoked_at=clock_timestamp() WHERE id=$1",
@@ -671,6 +762,8 @@ async fn lapsed_device_authorization_voids_the_issued_session(pool: PgPool) {
         StatusCode::UNAUTHORIZED,
         "a lapsed session must not refresh"
     );
+    let (status, late) = redeem(&app, &body, &login.verifier).await;
+    assert_refusal(status, &late, StatusCode::BAD_REQUEST, "invalid_grant");
     assert_eq!(live_cli_workers(&pool, human.company_id).await, 0);
     let live_tokens: i64 = sqlx::query_scalar(
         r#"SELECT count(*) FROM company_principal_tokens token

@@ -74,8 +74,8 @@ async fn issue_in_transaction(
     let device = verify_device_request_tx(tx, headers, "POST", &path, &body_digest(b"")).await?;
     // Discovery uses SELECT only. The issuer takes the authority row locks
     // and revalidates all of these conditions atomically before issuance.
-    let authorization_id: Uuid = sqlx::query_scalar(
-        r#"SELECT device_authorization.id
+    let (authorization_id, role): (Uuid, String) = sqlx::query_as(
+        r#"SELECT device_authorization.id, membership.role
              FROM company_device_authorizations device_authorization
              JOIN company_human_memberships membership
                ON membership.id=device_authorization.membership_id
@@ -85,7 +85,7 @@ async fn issue_in_transaction(
               AND membership.human_identity_id=$3
               AND device_authorization.status='active'
               AND (device_authorization.expires_at IS NULL OR device_authorization.expires_at>clock_timestamp())
-              AND membership.status='active' AND membership.role IN ('owner','admin')
+              AND membership.status='active'
               AND identity.status='active'"#,
     )
     .bind(company_id)
@@ -101,6 +101,13 @@ async fn issue_in_transaction(
             "An active owner or administrator must authorize this device for desktop chat",
         )
     })?;
+    if !matches!(role.as_str(), "owner" | "admin") {
+        return Err(error(
+            StatusCode::FORBIDDEN,
+            "not_owner_admin",
+            "Only a company owner or administrator can start desktop chat on this device",
+        ));
+    }
     sqlx::query("SELECT company_set_tenant_context($1)")
         .bind(company_id)
         .execute(&mut **tx)
@@ -125,6 +132,7 @@ async fn issue_in_transaction(
                 db_err("desktop agent exchange issue", db)
             }
         })?;
+    let grantor = issued.get::<String, _>("grantor");
     let principal = issued.get::<String, _>("principal");
     let agent_id = issued.get::<Uuid, _>("agent_id");
     let token_id = issued.get::<Uuid, _>("token_id");
@@ -134,7 +142,7 @@ async fn issue_in_transaction(
         "INSERT INTO governance_events(company_id,actor,action,subject_type,subject_id,payload,origin) VALUES($1,$2,'human_desktop_agent_exchanged','company_agent',$3,$4,'system')",
     )
     .bind(company_id)
-    .bind(issued.get::<String, _>("grantor"))
+    .bind(&grantor)
     .bind(agent_id.to_string())
     .bind(sqlx::types::Json(json!({
         "device_id": device.device_id,
@@ -154,6 +162,7 @@ async fn issue_in_transaction(
         "ok": true,
         "company_id": company_id,
         "principal": principal,
+        "granted_by": grantor,
         "agent_id": agent_id,
         "role": "worker",
         "scope": super::super::work_package_governance::SCOPE_TASKS,

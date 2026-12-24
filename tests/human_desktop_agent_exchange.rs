@@ -24,6 +24,7 @@ use uuid::Uuid;
 
 const TRANSPORT_TOKEN: &str = "human-desktop-agent-exchange-transport-token";
 const DESKTOP_PREFIX: &str = "zeron-desktop-";
+const DESKTOP_SCOPES: [&str; 2] = ["company_os:tasks", "company_os:assignments"];
 const RUN_CAPABILITY_SIGNING_KEY: &str = "base64:MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=";
 
 struct Human {
@@ -83,7 +84,8 @@ async fn seed(pool: &PgPool, slug: &str, role: &str) -> Human {
     .fetch_one(pool)
     .await
     .expect("membership");
-    let signing_key = SigningKey::from_bytes(&[21; 32]);
+    // One key per device: a key can be registered only once.
+    let signing_key = SigningKey::from_bytes(&Sha256::digest(slug).into());
     let public_key = signing_key.verifying_key().to_bytes();
     let device_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO human_devices(human_identity_id,display_name,public_key_base64,key_thumbprint)
@@ -228,23 +230,33 @@ async fn live_desktop_workers(pool: &PgPool, company_id: Uuid) -> i64 {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn desktop_agent_admits_a_run_the_human_principal_cannot(pool: PgPool) {
+async fn desktop_agent_admits_a_run_a_member_principal_cannot(pool: PgPool) {
     let human = seed(&pool, "desktop-agent-admits", "owner").await;
     let app = app(&pool);
 
-    let (status, exchanged) = send(&app, device_post(&human, "principal-exchange")).await;
+    // A signed-in person changes company state as an owner or admin only
+    // (migration 20261008020000), so a member's own token starts no run.
+    let member = seed(&pool, "desktop-agent-admits-member", "member").await;
+    let (status, exchanged) = send(&app, device_post(&member, "principal-exchange")).await;
     assert_eq!(
         status,
         StatusCode::OK,
         "human exchange refused: {exchanged}"
     );
-    let human_token = exchanged["credential"].as_str().expect("human credential");
-    let (status, refused) = send(&app, admit_run(human.company_id, human_token)).await;
+    let member_token = exchanged["credential"].as_str().expect("human credential");
+    let (status, refused) = send(&app, admit_run(member.company_id, member_token)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
     assert_eq!(
-        status,
-        StatusCode::UNAUTHORIZED,
-        "the agent-only mutation guard must still refuse a human principal: {refused}"
+        refused["code"], "human_owner_or_admin_required",
+        "{refused}"
     );
+    let member_runs: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM agent_runs WHERE company_id=$1")
+            .bind(member.company_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(member_runs, 0, "a refused admission must leave no run");
 
     let (status, desktop) = send(&app, device_post(&human, "desktop-agent-exchange")).await;
     assert_eq!(
@@ -258,7 +270,7 @@ async fn desktop_agent_admits_a_run_the_human_principal_cannot(pool: PgPool) {
         desktop["granted_by"],
         format!("human-membership:{}", human.membership_id)
     );
-    assert_eq!(desktop["scopes"], json!(["company_os:tasks"]));
+    assert_eq!(desktop["scopes"], json!(DESKTOP_SCOPES));
     let agent_token = desktop["credential"].as_str().expect("agent credential");
 
     let (status, run) = send(&app, admit_run(human.company_id, agent_token)).await;
@@ -283,15 +295,19 @@ async fn desktop_agent_admits_a_run_the_human_principal_cannot(pool: PgPool) {
     .await
     .unwrap();
     assert_eq!(
-        live_delegations, 1,
-        "renewal must reuse the live delegation"
+        live_delegations,
+        DESKTOP_SCOPES.len() as i64,
+        "renewal must reuse the one live delegation per scope"
     );
 
-    // Least privilege: tasks only.
-    assert_eq!(
-        resolved_scope_count(&pool, human.company_id, principal, "company_os:tasks").await,
-        1
-    );
+    // Least privilege: tasks, and assigning them (migration 20261013020100).
+    for scope in DESKTOP_SCOPES {
+        assert_eq!(
+            resolved_scope_count(&pool, human.company_id, principal, scope).await,
+            1,
+            "{scope}"
+        );
+    }
     for scope in ["company_os:tools", "company_os:memory", "company_os:policy"] {
         assert_eq!(
             resolved_scope_count(&pool, human.company_id, principal, scope).await,

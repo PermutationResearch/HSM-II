@@ -33,9 +33,10 @@ async fn every_registered_aggregate_has_an_external_head_dispatch(pool: PgPool) 
         .expect("set tenant context for authority head export");
 
     let registered: Vec<String> = sqlx::query_scalar(
-        "SELECT DISTINCT aggregate_kind
-           FROM company_event_schema_registry
-          ORDER BY aggregate_kind",
+        // The expected list is in byte order, whatever the server's collation.
+        r#"SELECT DISTINCT aggregate_kind COLLATE "C" AS aggregate_kind
+             FROM company_event_schema_registry
+            ORDER BY 1"#,
     )
     .fetch_all(&pool)
     .await

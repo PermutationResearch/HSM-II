@@ -12,6 +12,12 @@ use serde_json::json;
 use tower::ServiceExt;
 use uuid::Uuid;
 
+/// Now, at the microsecond precision PostgreSQL stores. Linux clocks return
+/// nanoseconds, and an episode's document must equal its stored columns.
+fn stored_now() -> chrono::DateTime<chrono::Utc> {
+    chrono::SubsecRound::trunc_subsecs(chrono::Utc::now(), 6)
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn invalid_canonical_evaluation_commits_a_reason_coded_refusal(pool: sqlx::PgPool) {
     let company_id: Uuid = sqlx::query_scalar(
@@ -48,7 +54,7 @@ async fn invalid_canonical_evaluation_commits_a_reason_coded_refusal(pool: sqlx:
     let other_proposal_id = Uuid::new_v4();
     let other_eval_id = Uuid::new_v4();
     let improvement_id = Uuid::new_v4();
-    let opened_at = chrono::Utc::now() - chrono::Duration::hours(2);
+    let opened_at = stored_now() - chrono::Duration::hours(2);
     let proposed_at = opened_at + chrono::Duration::hours(1);
     let outcome_hash = format!("sha256:{}", "b".repeat(64));
     let learning_hash = format!("sha256:{}", "c".repeat(64));

@@ -555,6 +555,17 @@ struct NegotiatedSession {
     last_activity: Instant,
 }
 
+impl NegotiatedSession {
+    /// Invocations that can still run. An `Uncertain` id has ended; it stays in
+    /// the map only so that it cannot be used again in this session.
+    fn live_invocations(&self) -> usize {
+        self.invocations
+            .values()
+            .filter(|state| !matches!(state, InvocationState::Uncertain))
+            .count()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct SessionKey {
     namespace: String,
@@ -571,7 +582,7 @@ pub struct ExtensionLifecycleSessions {
 impl ExtensionLifecycleSessions {
     pub fn prune_expired_at(&self, now: Instant) {
         lock_sessions(self).retain(|_, session| {
-            !session.invocations.is_empty()
+            session.live_invocations() > 0
                 || now.saturating_duration_since(session.last_activity) < LIFECYCLE_SESSION_TTL
         });
     }
@@ -580,7 +591,7 @@ impl ExtensionLifecycleSessions {
     pub fn invocation_count(&self) -> usize {
         lock_sessions(self)
             .values()
-            .map(|session| session.invocations.len())
+            .map(NegotiatedSession::live_invocations)
             .sum()
     }
 

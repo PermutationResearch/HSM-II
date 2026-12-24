@@ -157,6 +157,21 @@ async fn canonical_agent_chat_route_preserves_authority_journals_and_settlement(
     env.set("HSM_COMPANY_API_BEARER_TOKEN", TRANSPORT_BEARER);
     env.set("HSM_COMPANY_PRINCIPAL_TOKEN", &owner_token);
 
+    // A new company may only read. Writing takes an active runtime policy that
+    // names the tool (the sealed guardrail contract, `effective_guardrails.rs`).
+    sqlx::query(
+        r#"INSERT INTO runtime_policy_versions
+           (company_id,version,title,policy,evidence,activated_by,is_active)
+           VALUES($1,'agent-chat-route-v1','Create tasks',$2,'{}','owner',true)"#,
+    )
+    .bind(company_id)
+    .bind(SqlxJson(json!({
+        "guardrails": {"tool_policy": {"company_create_task": "allow"}}
+    })))
+    .execute(&pool)
+    .await
+    .expect("allow task creation");
+
     const MODEL: &str = "ollama/agent-chat-route-proof";
     sqlx::query(
         "INSERT INTO company_active_model(company_id,model_id,adopted_by) VALUES($1,$2,'route-test')",

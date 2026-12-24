@@ -38,8 +38,10 @@ const NOT_JOURNALED: &[(&str, &str)] = &[
         "company_extension_tenant_rollout_events",
         "no uuid id column",
     ),
+    ("company_model_release_events", "no uuid id column"),
     ("company_os_agent_file_lease_events", "no uuid id column"),
     ("company_os_region_events", "no uuid id column"),
+    ("company_surface_events", "no uuid id column"),
     ("company_vcs_broker_publication_events", "no uuid id column"),
     (
         "company_vcs_broker_workspace_clone_events",
@@ -47,6 +49,10 @@ const NOT_JOURNALED: &[(&str, &str)] = &[
     ),
     ("company_vcs_rewind_events", "no uuid id column"),
     ("company_vcs_workspace_intent_events", "no uuid id column"),
+    (
+        "company_worker_environment_lease_events",
+        "no uuid id column",
+    ),
     (
         "company_workflow_economics_run_events",
         "guard permits evidence updates, so rows change after insert",
@@ -112,17 +118,45 @@ async fn every_append_only_company_ledger_is_journaled_or_excluded(pool: PgPool)
             "{table} is both journaled and excluded ({reason})"
         );
     }
+
+    // "no uuid id column" has to stay true, or the ledger could be journaled.
+    for (table, _) in NOT_JOURNALED
+        .iter()
+        .filter(|(_, reason)| *reason == "no uuid id column")
+    {
+        let has_uuid_id: bool = sqlx::query_scalar(
+            r#"SELECT EXISTS (
+                   SELECT 1 FROM information_schema.columns
+                    WHERE table_schema='public' AND table_name=$1
+                      AND column_name='id' AND data_type='uuid')"#,
+        )
+        .bind(table)
+        .fetch_one(&pool)
+        .await
+        .expect("read ledger id column");
+        assert!(!has_uuid_id, "{table} has a uuid id, so journal it");
+    }
 }
 
 #[sqlx::test(migrations = "./migrations")]
 async fn every_journaled_ledger_has_the_enqueue_trigger(pool: PgPool) {
+    // A ledger that was folded into another one is a view now. Its name stays
+    // registered so that old entries can still be verified, and its rows are
+    // journaled where they are stored: in every table the view reads.
     let missing: Vec<String> = sqlx::query_scalar(
-        r#"SELECT journaled.table_name
-             FROM company_journal_tables journaled
+        r#"WITH stored AS (
+               SELECT journaled.table_name, usage.table_name AS source_table
+                 FROM company_journal_tables journaled
+                 LEFT JOIN information_schema.view_table_usage usage
+                   ON usage.view_schema = 'public' AND usage.view_name = journaled.table_name)
+           SELECT DISTINCT stored.table_name
+             FROM stored
             WHERE NOT EXISTS (
                 SELECT 1 FROM pg_trigger trigger_row
-                 WHERE trigger_row.tgrelid = to_regclass('public.' || journaled.table_name)
-                   AND trigger_row.tgname = 'company_journal_enqueue')
+                 WHERE trigger_row.tgrelid =
+                       to_regclass('public.' || COALESCE(stored.source_table, stored.table_name))
+                   AND trigger_row.tgname = 'company_journal_enqueue'
+                   AND trigger_row.tgenabled <> 'D')
             ORDER BY 1"#,
     )
     .fetch_all(&pool)

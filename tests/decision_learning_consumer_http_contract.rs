@@ -18,6 +18,12 @@ use serde_json::{json, Value};
 use tower::ServiceExt;
 use uuid::Uuid;
 
+/// Now, at the microsecond precision PostgreSQL stores. Linux clocks return
+/// nanoseconds, and an episode's document must equal its stored columns.
+fn stored_now() -> chrono::DateTime<chrono::Utc> {
+    chrono::SubsecRound::trunc_subsecs(chrono::Utc::now(), 6)
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn qualified_learning_influences_a_recommendation_and_unqualified_learning_is_refused(
     pool: sqlx::PgPool,
@@ -57,7 +63,7 @@ async fn qualified_learning_influences_a_recommendation_and_unqualified_learning
     let outcome_id = Uuid::new_v4();
     let proposal_id = Uuid::new_v4();
     let improvement_id = Uuid::new_v4();
-    let opened_at = chrono::Utc::now() - chrono::Duration::hours(4);
+    let opened_at = stored_now() - chrono::Duration::hours(4);
     let proposed_at = opened_at + chrono::Duration::hours(2);
     let outcome_hash = format!("sha256:{}", "b".repeat(64));
     let learning_hash = format!("sha256:{}", "c".repeat(64));
@@ -334,7 +340,7 @@ async fn qualified_learning_influences_a_recommendation_and_unqualified_learning
 
     let decision_repository = PostgresDecisionEpisodeRepository::new(pool.clone());
     let consumer_episode_id = Uuid::new_v4();
-    let consumer_opened_at = chrono::Utc::now();
+    let consumer_opened_at = stored_now();
     decision_repository
         .create(
             "capacity:consumer-http",

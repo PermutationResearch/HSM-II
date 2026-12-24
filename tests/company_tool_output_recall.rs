@@ -117,7 +117,7 @@ async fn company_store_requires_admitted_recall_session_before_database_access()
     let error = RecallStore::get(&store, "hsm-spill://admitted-session/1/read")
         .await
         .expect_err("unbound recall must fail closed without touching database");
-    assert!(error.contains("no admitted session"), "{error}");
+    assert!(error.contains("requires an admitted session"), "{error}");
 }
 
 /// This test never migrates or deletes database rows itself. The caller must
