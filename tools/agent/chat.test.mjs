@@ -77,8 +77,9 @@ if pid==0: os.execv(sys.argv[2],sys.argv[2:])
 fcntl.ioctl(fd,termios.TIOCSWINSZ,struct.pack("HHHH",24,60,0,0))
 seen=b"";since=0;end=time.time()+25
 while time.time()<end:
-    if keys and keys[0][0].encode() in seen[since:]:
-        since=len(seen);time.sleep(.15);os.write(fd,keys.pop(0)[1].encode())
+    at=seen.find(keys[0][0].encode(),since) if keys else -1
+    if at>=0:
+        since=at+len(keys[0][0].encode());time.sleep(.15);os.write(fd,keys.pop(0)[1].encode())
     if select.select([fd],[],[],.05)[0]:
         try: d=os.read(fd,65536)
         except OSError: d=b""
@@ -207,7 +208,7 @@ test("what is typed during an answer waits for the next prompt", async (t) => {
 test("a command of the person runs confined and stays out of the talk", async (t) => {
   const l = await lab(t, [{ say: "ok" }]);
   const r = await l.pipe("!cat greet.txt; echo x > ../out\nhi\n");
-  assert.match(r.out, /hello\n[^]*(not permitted|denied)[^]*\[exit 1\]/);
+  assert.match(r.out, /hello\n[^]*(not permitted|denied|Read-only)[^]*\[exit 1\]/);
   assert.ok(!existsSync(join(l.root, "out")));
   assert.deepEqual(roles(l.asked[0]), ["system", "user"]);
 });
@@ -273,7 +274,7 @@ test("plan mode locks the files until /go", async (t) => {
   const r = await l.pipe("/plan add a file\n/go but call it a\n/go\n");
   const got = l.asked[1].body.messages.slice(-3).map((m) => m.content);
   assert.match(got[0], /plan mode/);
-  assert.match(got[1], /not permitted[^]*hello/);
+  assert.match(got[1], /(not permitted|Read-only)[^]*hello/);
   assert.equal(got[2], "ok\n");
   assert.match(l.asked[0].body.messages[1].content, /^\[Plan mode[^]*add a file$/);
   assert.equal(l.asked[2].body.messages.at(-1).content, "Go ahead with the plan. but call it a");
@@ -312,7 +313,7 @@ test("an export cannot land outside the folder", async (t) => {
   const l = await lab(t, []);
   const r = await l.pipe("a\n/export ../out.md\n");
   assert.ok(!existsSync(join(l.root, "out.md")));
-  assert.match(r.out, /not permitted/);
+  assert.match(r.out, /not permitted|Read-only/);
 });
 
 test("the project's skills are told to the model, and can be asked for", async (t) => {

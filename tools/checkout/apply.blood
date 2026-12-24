@@ -109,8 +109,23 @@ pub fn Places.apply(p: Places, r: Record, dry: bool, force: bool) -> Outcome nee
     out
 }
 
+/// Whether `git version` says 2.50 or newer.
+priv fn merges_by_name(version: str) -> bool {
+    let words = std.text.split(version, " ")
+    if words.len() < 3 { return false }
+    let numbers = std.text.split(words[2], ".")
+    if numbers.len() < 2 { return false }
+    let major = std.num.parse_u64(numbers[0]) ?? 0
+    let minor = std.num.parse_u64(numbers[1]) ?? 0
+    major > 2 || (major == 2 && minor >= 50)
+}
+
 /// Merges two trees: the result, and the paths that conflict.
 priv fn Repo.merge(r: Repo, base: str, folder_side: str, checkout_side: str) -> (str, Vec<str>) needs { Disk } fails { Refused } {
+    // Older versions ignore `merge.renames` here, and would carry an edit made in
+    // the folder over to the name that the checkout gave the file.
+    let version = std.text.trim(r.git(["version"])?)
+    if !merges_by_name(version) { fail Refused { why: "apply needs Git 2.50 or newer, and this is $version" } }
     let done = r.try_git(["merge-tree", "--write-tree", "-z", "--name-only", "--no-messages", "--merge-base=$base", folder_side.clone(), checkout_side.clone()])?
     let parts = items(done.1)
     if done.0 > 1 || parts.is_empty() { fail Refused { why: "git merge-tree: ${std.text.trim(done.2)}" } }

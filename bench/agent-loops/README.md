@@ -143,3 +143,18 @@ Setup: `git clone https://github.com/stencil-hq/roboomp` (tested at `d06e2b0f`),
 `python3 bench/agent-loops/test_run.py` runs the four real agents with a scripted model on this
 computer. It is free, and shows that a correct fix is delivered and scored, a wrong one is caught,
 and an account refusal is not counted against an agent.
+
+## A small model on a sandbox's CPUs
+
+Run on 2026-12-23 on E2B: `tools/agent` with `qwen3:8b` in Ollama, 8 CPUs and 8 GB per run, a
+40-minute limit. **Not useful:** 0 of 19 runs passed the hidden tests (a twentieth gave no result),
+and most ran to the time limit. The model writes about 4.5 tokens a second there.
+`qwen2.5-coder:7b` writes its tool calls as plain text, so it did no work at all.
+
+It did show a fault in our agent: when the check passed from the start, a run that changed nothing
+still ended as done. Such a run is now sent back once and then fails. All 6 runs that changed
+nothing were reported as not done.
+
+```bash
+python3 bench/agent-loops/run.py --out DIR --agents code-agent --model qwen3:8b --url http://127.0.0.1:11434/v1 --minutes 40
+```

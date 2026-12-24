@@ -103,12 +103,57 @@ priv fn rules(network: Network, looking: bool) -> str {
     "$fixed$own$reach"
 }
 
+/// The same limits on Linux, for bubblewrap. It cannot refuse a file by its
+/// name, so the places people keep private things in are hidden whole, and
+/// only what the work needs is shown again. `.Local` reaches only servers that
+/// the command itself started.
+priv fn Shop.walls(s: Shop, home: str) -> Vec<str> needs { Machine } {
+    let out: Vec<str> = ["--die-with-parent", "--new-session", "--unshare-all", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/run"]
+    if s.network is .All { for a in ["--share-net", "--ro-bind-try", "/run/systemd/resolve", "/run/systemd/resolve"] { out.push(a.clone()) } }
+    let hidden: Vec<str> = ["/tmp", "/var/tmp"]
+    let own = std.sys.Fs.resolve(home) ?? ""
+    if !own.is_empty() && own != "/" { hidden.push(own) }
+    for h in hidden { out.push("--tmpfs"); out.push(h.clone()) }
+    let shown: Vec<str> = []
+    for p in std.text.split(std.sys.Env.var("PATH") ?? "", ":") {
+        if p.starts_with("/") && under(p, hidden) { shown.push(p.clone()) }
+    }
+    let git = std.path.join(s.root, ".git")
+    // A checkout borrows the objects of its source. Only a folder of Git
+    // objects is shown: an agent may have written this line itself.
+    let lines = std.sys.Fs.read_text(std.path.join(git, "objects/info/alternates")) ?? ""
+    for line in std.text.split(lines, "\n") {
+        let real = std.sys.Fs.resolve(line) ?? continue
+        if real.ends_with("/.git/objects") { shown.push(real) }
+    }
+    for p in shown { for a in ["--ro-bind-try", p.clone(), p.clone()] { out.push(a.clone()) } }
+    for a in [if s.looking { "--ro-bind" } else { "--bind" }, s.root.clone(), s.root.clone(), "--bind", s.scratch.clone(), s.scratch.clone()] { out.push(a.clone()) }
+    if !s.looking {
+        // Git runs what these say, later and without these limits. `.git` is
+        // mounted on itself so that it cannot be swapped for another.
+        for a in ["--bind-try", git.clone(), git.clone()] { out.push(a.clone()) }
+        for name in ["hooks", "config", "objects/info"] {
+            let p = std.path.join(git, name)
+            for a in ["--ro-bind-try", p.clone(), p] { out.push(a.clone()) }
+        }
+    }
+    for h in hidden { out.push("--remount-ro"); out.push(h.clone()) }
+    out.push("--")
+    out
+}
+
+priv fn under(path: str, folders: [str]) -> bool {
+    for f in folders { if path == f || path.starts_with("$f/") { return true } }
+    false
+}
+
 /// Runs a program confined to the shop, in it, for at most `seconds`. It gets
 /// none of our environment, which may hold keys.
 pub fn Shop.run(s: Shop, words: [str], seconds: u64) -> Ran needs { Machine } fails { Failed } {
     let home = std.sys.Env.var("HOME") ?? ""
-    let cmd = std.sys.command("/usr/bin/sandbox-exec")
-    for a in ["-p", rules(s.network, s.looking), "-D", "ROOT=${s.root}", "-D", "SCRATCH=${s.scratch}", "-D", "HOME=$home"] { std.sys.arg(mut cmd, a) }
+    let cmd = std.sys.command(if std.os.linux() { "/usr/bin/bwrap" } else { "/usr/bin/sandbox-exec" })
+    let limits: Vec<str> = if std.os.linux() { s.walls(home) } else { ["-p", rules(s.network, s.looking), "-D", "ROOT=${s.root}", "-D", "SCRATCH=${s.scratch}", "-D", "HOME=$home"] }
+    for a in limits { std.sys.arg(mut cmd, a) }
     for w in words { std.sys.arg(mut cmd, w) }
     std.sys.in_dir(mut cmd, s.root)
     let env: Vec<str> = ["TMPDIR=${s.scratch}", "HOME=$home", "SHELL=/bin/bash", "TERM=dumb", "GIT_TERMINAL_PROMPT=0", "GIT_PAGER=cat", "PAGER=cat", "NO_COLOR=1"]

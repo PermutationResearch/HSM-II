@@ -295,7 +295,9 @@ test("Tern is told how a run goes, and nothing else is", (t) => {
   writeFileSync(claude, `#!/bin/sh\necho goodbye > greet.txt\necho '{"result":"Done.","session_id":"s-1"}'\n`, { mode: 0o755 });
   const states = (env) => {
     // `script` gives the program a terminal.
-    const ran = spawnSync("/usr/bin/script", ["-q", "/dev/null", BIN, "run", "--dir", l.src, "--check", "grep -q goodbye greet.txt", "Change the greeting"], { env: { ...l.env, CLAUDE_BIN: claude, ...env }, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    const command = [BIN, "run", "--dir", l.src, "--check", "grep -q goodbye greet.txt", "Change the greeting"];
+    const quoted = command.map((word) => `'${word}'`).join(" ");
+    const ran = spawnSync("/usr/bin/script", process.platform === "darwin" ? ["-q", "/dev/null", ...command] : ["-qec", quoted, "/dev/null"], { env: { ...l.env, CLAUDE_BIN: claude, ...env }, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
     assert.equal(ran.status, 0, ran.stdout);
     return [...ran.stdout.matchAll(/\x1b\]7501;state=(\w+):title=([^:]+):msg=([^:]+)\x1b\\/g)].map((m) => [m[1], ...m.slice(2).map((x) => Buffer.from(x, "base64").toString())]);
   };
@@ -324,6 +326,18 @@ test("a run that gets nowhere stops, and fails", async (t) => {
   assert.equal(r.asked.length, 2);
   assert.match(r.err, /changed nothing in its last round/);
   assert.doesNotMatch(r.err, /checkout apply/);
+});
+
+test("a check that passed all along does not vouch for a run that changed nothing", async (t) => {
+  const l = lab(t);
+  const nothing = await play(t, l, ["It works already."], "true");
+  assert.equal(nothing.code, 1, nothing.err);
+  assert.equal(nothing.asked.length, 2, "it is sent back once");
+  assert.match(nothing.err, /agent stopped: it changed nothing/);
+  assert.doesNotMatch(nothing.err, /checkout apply|check passed/);
+  const late = await play(t, l, ["It works already.", ["write", { path: "greet.txt", content: "goodbye\n" }], "Now it is."], "true");
+  assert.equal(late.code, 0, late.err);
+  assert.match(late.asked[1].body.messages.at(-1).content, /changed nothing/);
 });
 
 test("a model server that fails ends the run with the reason", (t) => {

@@ -133,12 +133,38 @@ pub fn kind_of(path: str) -> Option<std.sys.FileKind> needs { Disk } {
     if s is .Ok(found) { .Some(found.kind) } else { .None }
 }
 
-/// Copies a file, link or whole folder without copying its data. The two
-/// share storage until one of them is written.
+/// Copies a file, link or whole folder. On macOS the two share storage until
+/// one of them is written.
 pub fn clone(from: str, to: str) needs { Disk } fails { Refused } {
+    if std.os.linux() { return copy(from, to)? }
     // 1: copy a link itself, not what it points to.
     try { provide { std.mem.Arena } { let _ = Mac.clonefile(std.ffi.CStr.from_str(from)?, std.ffi.CStr.from_str(to)?, 1)? } } catch {
         std.Malformed { .. } => fail Refused { why: "$from is not a usable name" },
         std.os.Errno { code } => fail Refused { why: "cannot clone $from: ${std.os.Errno { code }.message()} (the folder and the checkouts must be on the same APFS disk)" },
+    }
+}
+
+/// Linux disks seldom share storage between files, so this copies the data.
+/// Times are kept: git goes by them to know what it need not read again.
+priv fn copy(from: str, to: str) needs { Disk } fails { Refused } {
+    try {
+        let seen = std.sys.Fs.lstat(from)?
+        match seen.kind {
+            .Symlink => std.sys.Fs.symlink(std.sys.Fs.read_link(from)?, to)?,
+            .File => {
+                let _ = std.sys.Fs.copy_file(from, to)?
+                std.sys.Fs.set_times(to, .At(seen.modified), .At(seen.modified))?
+            },
+            _ => {
+                let cmd = std.sys.command("/bin/cp")
+                for a in ["-a", "-T", "--", from.clone(), to.clone()] { std.sys.arg(mut cmd, a) }
+                cmd.stderr = .Capture
+                let done = std.sys.Process.run_status(cmd)?
+                if !(done.status is .Code(code) && code == 0) { fail Refused { why: "cannot copy $from: ${std.text.trim(done.stderr)}" } }
+            },
+        }
+    } catch {
+        std.sys.IoError { kind, .. } => fail Refused { why: "cannot copy $from: ${kind.message()}" },
+        e => fail e,
     }
 }

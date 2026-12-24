@@ -20,6 +20,8 @@ Cursor also has a program named `agent`, so ours is installed as `code-agent`.
 1. Opens a checkout of the folder.
 2. Runs the check once, so that the model starts from what fails now. If it
    passes already, says so: such a check cannot show that the task is done.
+   A run that then changes nothing is sent back once, and fails if it still
+   changes nothing.
 3. Gives a model the task and seven tools: `bash`, `read`, `edit`, `write`,
    `code_search`, `code_grep` and `papercut`.
 4. When the model stops, runs the check. If it fails, the model gets the output
@@ -113,8 +115,8 @@ $0.0061 a run, Claude Code alone 10 s and $0.0103.
 
 ## What it may do
 
-Every command, read and write runs under macOS `sandbox-exec`, so a link or `..`
-does not lead out:
+Every command, read and write runs under macOS `sandbox-exec`, or `bwrap`
+(Bubblewrap) on Linux, so a link or `..` does not lead out:
 
 - Writes only in the checkout and a temporary folder of its own.
 - No changes to the folder's Git hooks and Git settings, which would run later
@@ -127,6 +129,15 @@ does not lead out:
   command leaves running is stopped when it ends.
 
 It can still read your other files, and what it reads goes to the model.
+
+Linux differs in three ways:
+
+- `/usr/bin/bwrap` must be installed, and the system must allow it to make user
+  namespaces.
+- Your home folder, `/tmp`, `/var/tmp` and `/run` are hidden, apart from the
+  checkout, the temporary folder and the folders on `PATH`. A `.env` file
+  anywhere else can still be read.
+- `--network local` reaches only servers that the same command started.
 
 Git commands that throw away uncommitted work are refused. If
 `HSM_COMPANY_OS_NATIVE_GUARD_HOOK` is set, as in a governed run, that hook must

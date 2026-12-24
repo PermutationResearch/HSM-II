@@ -224,3 +224,15 @@ test("deleting unapplied work must be said out loud", (t) => {
   assert.ok(!existsSync(l.work));
   assert.equal(l.ok("ls"), "");
 });
+
+test("an edit in the folder does not follow a file to the name the checkout gave it", (t) => {
+  const text = Array.from({ length: 20 }, (_, i) => `line ${i}\n`).join("");
+  const l = lab(t, { old: text });
+  l.ok("new", ".", "--name", "c");
+  rmSync(join(l.work, "old"));
+  l.edit("new", text);
+  l.put("old", text.replace("line 3", "edited"));
+  const before = l.state();
+  assert.notEqual(l.run("apply", "c").status, 0);
+  assert.deepEqual(l.state(), before);
+});
