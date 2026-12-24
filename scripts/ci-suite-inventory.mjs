@@ -65,6 +65,26 @@ function git(root, args) {
   return result.stdout;
 }
 
+// Every integration test file is its own Cargo target. The programs' few unit tests go with one shard.
+const appTargets = (files, bins) => [
+  ...(bins ? ["--bins"] : []),
+  ...files.flatMap((path) => ["--test", posix.basename(path, ".rs")]),
+];
+
+function shardArgs(suite, shard) {
+  if (suite.id === "node:scripts") return [`--test-shard=${shard}`, ...suite.args];
+  if (suite.id !== "rust:app") throw new Error("unexpected scripts shard");
+  const [index, count] =
+    shard
+      .match(/^([1-9]\d*)\/([1-9]\d*)$/)
+      ?.slice(1)
+      .map(Number) ?? [];
+  const files = suite.inputs.filter((_, position) => position % count === index - 1);
+  if (!files.length) throw new Error(`empty shard: ${shard}`);
+  const common = suite.args.slice(0, suite.args.indexOf("--bins"));
+  return [...common, ...appTargets(files, index === 1)];
+}
+
 // Preparation and the matrix cache must agree on every installed package,
 // including the companions imported by a suite outside its own directory.
 function dependencyInputs(root, tracked, suite) {
@@ -343,26 +363,45 @@ function inventory(root) {
 
   if (canonical.includes("Cargo.toml")) {
     const wrapped = trackedSet.has("scripts/cargo-reliable.sh");
-    suites.push({
-      id: "rust:workspace",
+    const manifest = readFileSync(join(root, "Cargo.toml"), "utf8");
+    const app = manifest.match(/^\[package\]\s*\nname\s*=\s*"([^"]+)"/m)?.[1];
+    const cargo = {
       kind: "rust",
       runner: wrapped ? "bash" : "cargo",
       cwd: ".",
+    };
+    const command = [...(wrapped ? ["scripts/cargo-reliable.sh"] : []), "test"];
+    // Tests marked #[ignore] need a prepared fixture, and each names the script that runs it.
+    const notes = [
+      "Pinned Rust toolchains, native build dependencies and PostgreSQL/pgvector for database suites; optional feature profiles and #[ignore] tests remain separate gates",
+    ];
+    suites.push({
+      ...cargo,
+      id: "rust:crates",
       args: [
-        ...(wrapped ? ["scripts/cargo-reliable.sh"] : []),
-        "test",
+        ...command,
         "--workspace",
+        ...(app ? ["--exclude", app] : []),
         "--locked",
-        "--",
-        "--include-ignored",
+        "--no-fail-fast",
       ],
       inputs: ["Cargo.toml", ...(trackedSet.has("Cargo.lock") ? ["Cargo.lock"] : [])],
-      requirements: {
-        notes: [
-          "Pinned Rust toolchains, native build dependencies and PostgreSQL/pgvector for database suites; optional feature profiles remain separate gates",
-        ],
-      },
+      requirements: { notes },
     });
+    const appTests = canonical.filter((path) => /^tests\/[^/]+\.rs$/.test(path));
+    if (app && appTests.length)
+      suites.push({
+        ...cargo,
+        id: "rust:app",
+        args: [...command, "-p", app, "--locked", "--no-fail-fast", ...appTargets(appTests, true)],
+        inputs: appTests,
+        requirements: {
+          notes: [
+            ...notes,
+            "The library's own unit tests run in the lib-tests job; its documentation examples have no runner",
+          ],
+        },
+      });
   }
   const researchLiveSeries = "web/research/tests/series-catalog-live.test.mjs";
   // Research core's npm test owns sibling files outside the package directory.
@@ -503,16 +542,19 @@ function main(argv) {
   const mode = argv.shift() ?? "list";
   let root = rootDefault;
   let selected;
+  let buildOnly = false;
   while (argv.length) {
     const option = argv.shift();
     if (option === "--root" && argv[0]) root = resolve(argv.shift());
     else if (option === "--suite" && argv[0]) selected = argv.shift();
+    else if (option === "--build-only") buildOnly = true;
     else throw new Error(`unknown or missing argument: ${option}`);
   }
   if (!["list", "run"].includes(mode)) throw new Error(`unknown command: ${mode}`);
   if (mode === "run" && !selected?.trim()) throw new Error("run requires a nonempty --suite ID");
   const result = inventory(root);
   if (mode === "list") {
+    if (buildOnly) throw new Error("--build-only is only valid with run");
     if (selected !== undefined) throw new Error("--suite is only valid with run");
     console.log(JSON.stringify(result, null, 2));
     return 0;
@@ -520,15 +562,15 @@ function main(argv) {
   const suite = result.suites.find(({ id }) => id === selected);
   if (!suite || suite.inputs.length === 0)
     throw new Error(`suite has no tracked selection: ${selected}`);
+  if (buildOnly && suite.kind !== "rust")
+    throw new Error("--build-only compiles Rust suites and is not valid for others");
   const reported = suite.kind === "bun" || (suite.kind === "python" && suite.args[1] === "pytest");
   const temporary = reported ? mkdtempSync(join(tmpdir(), "hsm-ci-test-report-")) : null;
   try {
-    const args = [...suite.args];
     // Only the outer runner owns the shard. Nested test commands must run in full.
-    if (process.env.CI_SCRIPT_SHARD) {
-      if (suite.id !== "node:scripts") throw new Error("unexpected scripts shard");
-      args.unshift(`--test-shard=${process.env.CI_SCRIPT_SHARD}`);
-    }
+    const shard = process.env.CI_SCRIPT_SHARD;
+    let args = shard ? shardArgs(suite, shard) : [...suite.args];
+    if (buildOnly) args = args.map((arg) => (arg === "--no-fail-fast" ? "--no-run" : arg));
     const report = temporary && join(temporary, "results.xml");
     if (suite.kind === "bun") {
       const seed = process.env.CI_TEST_SEED ?? "1";

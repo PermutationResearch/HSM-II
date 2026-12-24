@@ -42,7 +42,7 @@ export function impact(files) {
   }
   const suites = inventory("ci-suite-inventory", "list")
     .suites.filter(
-      (s) => (routes.length && s.id === "rust:workspace") || s.inputs.some((f) => requested.has(f)),
+      (s) => (routes.length && s.kind === "rust") || s.inputs.some((f) => requested.has(f)),
     )
     .map((s) => s.id);
   return { routes, suites, unmapped: [...unmatched] };

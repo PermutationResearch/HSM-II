@@ -243,40 +243,68 @@ test("a missing console reachability guard fails discovery", (t) => {
   assert.match(result.stderr, /reachability guard is missing/);
 });
 
-test("Rust workspace execution forwards include-ignored through the repository build wrapper", (t) => {
+test("Rust suites compile and run every workspace crate and application test file once", (t) => {
+  const names = ["alpha", "beta", "delta", "epsilon", "gamma"];
   const repo = fixture(t, {
-    "Cargo.toml": "[workspace]\nmembers = []\n",
+    "Cargo.toml": '[package]\nname = "app"\n\n[workspace]\nmembers = ["crates/one"]\n',
     "scripts/cargo-reliable.sh": 'exec cargo "$@"\n',
+    "tests/support/mod.rs": "",
+    ...Object.fromEntries(names.map((name) => [`tests/${name}.rs`, ""])),
   });
-  const rust = listing(repo.root).suites.find(({ id }) => id === "rust:workspace");
-  assert.equal(rust.runner, "bash");
-  assert.deepEqual(rust.args, [
-    "scripts/cargo-reliable.sh",
-    "test",
-    "--workspace",
-    "--locked",
-    "--",
-    "--include-ignored",
-  ]);
+  const rust = listing(repo.root).suites.filter(({ kind }) => kind === "rust");
+  assert.deepEqual(
+    rust.map(({ id }) => id),
+    ["rust:app", "rust:crates"],
+  );
   const bin = join(repo.root, "bin");
   mkdirSync(bin);
   const cargo = join(bin, "cargo");
   writeFileSync(cargo, '#!/bin/sh\nprintf "%s\\n" "$@" > "$CI_CARGO_ARGS"\n');
   chmodSync(cargo, 0o755);
   const argsFile = join(repo.root, "cargo-args");
-  const child = spawnSync(process.execPath, [cli, "run", "--suite", rust.id, "--root", repo.root], {
-    env: { ...env, PATH: `${bin}:${env.PATH}`, CI_CARGO_ARGS: argsFile },
-    encoding: "utf8",
+  const run = (id, shard, ...options) => {
+    const child = spawnSync(
+      process.execPath,
+      [cli, "run", "--suite", id, "--root", repo.root, ...options],
+      {
+        env: {
+          ...env,
+          PATH: `${bin}:${env.PATH}`,
+          CI_CARGO_ARGS: argsFile,
+          CI_SCRIPT_SHARD: shard,
+        },
+        encoding: "utf8",
+      },
+    );
+    assert.ifError(child.error);
+    return { ...child, args: readFileSync(argsFile, "utf8").trim().split("\n") };
+  };
+
+  const crates = ["test", "--workspace", "--exclude", "app", "--locked"];
+  assert.deepEqual(run("rust:crates", "").args, [...crates, "--no-fail-fast"]);
+  assert.deepEqual(run("rust:crates", "", "--build-only").args, [...crates, "--no-run"]);
+
+  const common = ["test", "-p", "app", "--locked"];
+  const targets = names.flatMap((name) => ["--test", name]);
+  assert.deepEqual(run("rust:app", "").args, [...common, "--no-fail-fast", "--bins", ...targets]);
+  const seen = ["1/2", "2/2"].flatMap((shard) => {
+    const { args } = run("rust:app", shard);
+    const compiled = run("rust:app", shard, "--build-only").args;
+    assert.deepEqual(args.slice(0, 5), [...common, "--no-fail-fast"]);
+    assert.deepEqual(compiled, [...common, "--no-run", ...args.slice(5)]);
+    return args.slice(5).filter((arg) => arg !== "--test");
   });
-  assert.ifError(child.error);
-  assert.equal(child.status, 0, child.stdout + child.stderr);
-  assert.deepEqual(readFileSync(argsFile, "utf8").trim().split("\n"), [
-    "test",
-    "--workspace",
-    "--locked",
-    "--",
-    "--include-ignored",
-  ]);
+  assert.deepEqual(seen.sort(), ["--bins", ...names]);
+
+  for (const [id, shard, message] of [
+    ["rust:app", "9/9", /empty shard/],
+    ["rust:app", "nonsense", /empty shard/],
+    ["rust:crates", "1/2", /unexpected scripts shard/],
+  ]) {
+    const refused = run(id, shard);
+    assert.notEqual(refused.status, 0);
+    assert.match(refused.stderr, message);
+  }
 });
 
 test("authored standalone Node/Bun tests use a known runner and their package or skill boundary", (t) => {
