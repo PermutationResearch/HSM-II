@@ -78,18 +78,26 @@ priv fn kinds_in(folder: str, within: str, own: bool, mut out: Vec<Kind>) needs 
     }
 }
 
-pub fn manage_kinds(what: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+pub fn manage_kinds(what: str, into: str, force: bool, json: bool) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
     match what {
         "list" => for k in knows_of(std.sys.Fs.resolve(".")?).kinds() { std.sys.Stdio.write_out("${plain(k.name)}${if k.write { " (writes)" } else { "" }}  ${plain(k.about)}\n")? },
         "unpack" => {
-            let folder = std.path.join(settings_folder(), "agents")
+            let folder = if into.is_empty() { std.path.join(settings_folder(), "agents") } else { into.clone() }
             std.sys.Fs.make_dir_all(folder)?
+            let written: Vec<str> = []
+            let skipped: Vec<str> = []
             for x in KINDS {
                 let path = std.path.join(folder, "${x.0}.md")
-                if std.sys.Fs.exists(path)? { std.sys.Stdio.write_out("kept  $path\n")?; continue }
+                if !force && std.sys.Fs.exists(path)? {
+                    skipped.push(std.json.encode(path))
+                    if !json { std.sys.Stdio.write_out("kept  $path\n")? }
+                    continue
+                }
                 std.sys.Fs.write_atomic(path, "---\nname: ${x.0}\ndescription: ${x.1}\nwrite: ${x.2}\n---\n\n${x.3}\n")?
-                std.sys.Stdio.write_out("wrote $path\n")?
+                written.push(std.json.encode(path))
+                if !json { std.sys.Stdio.write_out("wrote $path\n")? }
             }
+            if json { std.sys.Stdio.write_out("{\"target\":${std.json.encode(folder)},\"written\":[${std.text.join(written, ",")}],\"skipped\":[${std.text.join(skipped, ",")}]}\n")? }
         },
         _ => fail Failed { why: "it is `kinds list` or `kinds unpack`" },
     }

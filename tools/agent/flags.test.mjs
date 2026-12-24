@@ -364,3 +364,25 @@ test("--from-claude imports, --no-pty starts commands without a terminal", async
   await l.chat(["--auto-approve", "--no-pty"]);
   assert.match(l.sent(), /"content":"NOTTY/);
 });
+
+test("commit asks the model to commit, with the context, and a dry run changes nothing", async (t) => {
+  const l = await lab(t);
+  const ran = await l.run(["commit", "--model", "stand/m", "-c", "the reason", "--no-changelog"]);
+  assert.equal(ran.code, 0, ran.err + ran.out);
+  assert.match(l.sent(), /Commit what has changed here[^]*Leave CHANGELOG files[^]*the reason/);
+  l.thinks.calls.push({
+    tool_calls: [
+      {
+        index: 0,
+        id: "c1",
+        type: "function",
+        function: { name: "write", arguments: '{"path":"made.txt","content":"x"}' },
+      },
+    ],
+  });
+  const dry = await l.run(["commit", "--model", "stand/m", "--dry-run"]);
+  assert.equal(dry.code, 0, dry.err + dry.out);
+  assert.match(l.sent(), /Commit nothing/);
+  assert.ok(!existsSync(join(l.work, "made.txt")));
+  assert.equal((await l.run(["commit", "--legacy"])).code, 2);
+});

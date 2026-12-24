@@ -1278,3 +1278,12 @@ and `play`, and `bench --runs --prefill-bytes --cache-prefix-file`.
 chats go, and with `--strip` or `--compress` (Mac only) old talks lose what only
 their server could use or are compressed in place. It deletes no chat, unlike
 `sessions clean`. Ages and counts: `gc.*` in the settings, or omp's flags.
+
+`agent commit` has the model commit what changed (`--push`, `--dry-run`,
+`--no-changelog`, `-c`, `-m`); it asks nothing on the way. `agent agents unpack`
+writes the helper kinds out to change (`--user`, `--project`, `--dir`, `-f`,
+`--json`). `agent bash`, `sh` and `zsh` run this computer's shells with your own
+rights. Of omp's start flags, `-p`, `--goal`, `--allow-home`, `--plugin-dir`,
+`--agent-name` (rules may name `agents:`), `--prewalk`, `--no-pty`,
+`--provider-session-id` and `--from-claude` are taken too; a chat started in your
+home folder goes to an empty one unless `--allow-home` is given.

@@ -210,3 +210,23 @@ test("gc takes its phases and ages from the gc settings", (t) => {
   assert.doesNotMatch(gc({ ...all, archive: false }), /chat-old/);
   assert.doesNotMatch(gc({ ...all, coldArchiveAfterDays: 5 }), /chat-old/);
 });
+
+test("agents lists the kinds and unpacks them where asked", (t) => {
+  const l = lab(t);
+  assert.ok(l.run(["agents"]).stdout.length > 0);
+  const first = JSON.parse(l.run(["agents", "unpack", "--project", "--json"]).stdout);
+  assert.equal(first.target, join(l.src, ".agent/agents"));
+  assert.ok(first.written.length > 0 && first.skipped.length === 0);
+  const again = JSON.parse(l.run(["agents", "unpack", "--project", "--json"]).stdout);
+  assert.equal(again.written.length, 0);
+  const forced = l.run(["agents", "unpack", "--dir", join(l.root, "k"), "-f"]);
+  assert.match(forced.stdout, /^wrote .*\/k\//);
+});
+
+test("bash, sh and zsh run with their own arguments and exit codes", (t) => {
+  const l = lab(t);
+  const out = l.run(["bash", "-c", 'echo "$0 $1"; exit 3', "name", "--flag"]);
+  assert.equal(out.stdout, "name --flag\n", out.stderr);
+  assert.equal(out.status, 3);
+  assert.equal(l.run(["sh", "-c", "echo hi"]).stdout, "hi\n");
+});
