@@ -1,0 +1,158 @@
+namespace checkout
+
+@derive(cli.Command)
+@cli.Command(name: "checkout", version: "0.1.0")
+priv struct Cli {
+    @cli.Command(help: "Answer in JSON")
+    priv json: bool
+    priv command: Command
+}
+
+@derive(cli.Command)
+priv enum Command {
+    /// Open a private copy of a folder.
+    New {
+        @cli.Command(positional: true, default: ".")
+        dir: str,
+        name: Option<str>,
+        @cli.Command(help: "Start from this Git revision, not the files as they are")
+        rev: str = "",
+        @cli.Command(help: "Bring this ignored file or folder too", value_name: "PATH")
+        with: Vec<str>,
+    },
+    /// Show what was changed in a checkout.
+    Diff {
+        @cli.Command(positional: true)
+        name: str,
+        @cli.Command(short: "p", help: "The changed lines, not only the files")
+        patch: bool,
+        binary: bool,
+    },
+    /// Save the files as they are now as a Git tree, and print its store and id.
+    Tree {
+        @cli.Command(positional: true)
+        name: str,
+    },
+    /// Merge the changes into the folder the checkout came from.
+    Apply {
+        @cli.Command(positional: true)
+        name: str,
+        @cli.Command(help: "Say what would be written, and write nothing")
+        dry_run: bool,
+        @cli.Command(help: "Where both sides changed a file that cannot be merged, use the checkout's")
+        force: bool,
+    },
+    /// List the checkouts, of one folder or of all.
+    Ls {
+        @cli.Command(positional: true)
+        dir: Option<str>,
+    },
+    /// Delete a checkout.
+    Rm {
+        @cli.Command(positional: true)
+        name: str,
+        @cli.Command(help: "Even if it has changes that were not applied")
+        force: bool,
+    },
+}
+
+@derive(std.Json)
+priv struct Listed { name: str, path: str, source: str, created: str, dirty: bool }
+
+@derive(std.Json)
+priv struct Named { path: str, status: str }
+
+priv fn named(changes: Vec<Change>) -> Vec<Named> { [Named { path: c.path.clone(), status: c.kind.clone() } for c in changes] }
+
+priv fn say(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(text)?
+    if !text.is_empty() && !text.ends_with("\n") { std.sys.Stdio.write_out("\n")? }
+}
+
+priv fn lines_of(changes: Vec<Change>) -> str { std.text.join(["${c.kind}\t${c.path}" for c in changes], "\n") }
+
+priv fn listed(r: Record, dirty: bool) -> Listed { Listed { name: r.name.clone(), path: r.path.clone(), source: r.source.clone(), created: r.created.clone(), dirty } }
+
+priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    let p = places()?
+    match c.command {
+        .New { dir, name, rev, with } => {
+            let made = p.open(Wish { dir: dir.clone(), name: name.clone(), rev: rev.clone(), with: with.clone() })?
+            let r = made.record
+            if c.json {
+                say("{\"checkout\":${std.json.encode(listed(r, false))},\"files\":${made.files},\"caches\":${made.caches},\"left_out\":${std.json.encode(made.left_out)}}")?
+            } else {
+                say("${r.name}  <-  ${r.source}\n  ${r.path}\n  ${made.files} files, ${made.caches} package folders")?
+                if !made.left_out.is_empty() { say("  left out: ${std.text.join(made.left_out, ", ")}")? }
+            }
+        },
+        .Diff { name, patch, binary } => {
+            let r = p.find(name)?
+            let lock = hold(std.path.join(p.state, "$name/lock"))?
+            defer std.sys.Fs.close_quiet(move lock)
+            if patch || binary { p.patch(r, binary)?; return 0 }
+            let done = p.work_done(r)?
+            say(if c.json { "{\"changes\":${std.json.encode(named(done.1))},\"kept_in_checkout\":${done.2}}" } else { lines_of(done.1) })?
+            if done.2 > 0 && !c.json { std.sys.Stdio.eprintln("${done.2} changed in .beads, which stay in the checkout") }
+        },
+        .Tree { name } => {
+            let r = p.find(name)?
+            let lock = hold(std.path.join(p.state, "$name/lock"))?
+            defer std.sys.Fs.close_quiet(move lock)
+            let store = p.store(name)
+            let tree = p.repo(r).snapshot()?
+            say(if c.json { "{\"store\":${std.json.encode(store)},\"tree\":\"$tree\"}" } else { "$store $tree" })?
+        },
+        .Apply { name, dry_run, force } => {
+            let r = p.find(name)?
+            let lock = hold(std.path.join(p.state, "$name/lock"))?
+            defer std.sys.Fs.close_quiet(move lock)
+            let done = p.apply(r, dry_run, force)?
+            let stuck = !done.marked.is_empty() || !done.clashing.is_empty()
+            if c.json {
+                say("{\"applied\":${std.json.encode(named(done.written))},\"marked\":${std.json.encode(done.marked)},\"clashing\":${std.json.encode(done.clashing)},\"dry_run\":$dry_run}")?
+            } else if stuck {
+                for path in done.marked { say("both sides changed $path")? }
+                for path in done.clashing { say("both sides changed $path, and it cannot be merged")? }
+                std.sys.Stdio.eprintln("nothing was written to ${r.source}")
+                if !done.marked.is_empty() && !dry_run { std.sys.Stdio.eprintln("the conflicts are marked in ${r.path}; resolve them there, then run `checkout apply $name` again") }
+                if !done.clashing.is_empty() { std.sys.Stdio.eprintln("`checkout apply $name --force` uses the checkout's version of the files that cannot be merged") }
+            } else if done.written.is_empty() { std.sys.Stdio.eprintln("nothing to apply") } else { say(lines_of(done.written))? }
+            if stuck { return 1 }
+        },
+        .Ls { dir } => {
+            let only = match dir { .Some(d) => std.sys.Fs.resolve(d)?, .None => "" }
+            let found: Vec<Listed> = []
+            for e in std.sys.Fs.list(p.state)? {
+                if kind_of(std.path.join(p.state, "${e.name}/record.json")) is .None { continue }
+                let r = p.find(e.name)?
+                if only.is_empty() || r.source == only { found.push(listed(r, !p.work_done(r)?.1.is_empty())) }
+            }
+            if c.json { say("{\"checkouts\":${std.json.encode(found)}}")? } else {
+                for l in found { say("${l.name}  ${if l.dirty { "changed" } else { "unchanged" }}  ${l.source}\n  ${l.path}")? }
+            }
+        },
+        .Rm { name, force } => {
+            let r = p.find(name)?
+            let lock = hold(std.path.join(p.state, "$name/lock"))?
+            defer std.sys.Fs.close_quiet(move lock)
+            if !force {
+                let left = p.work_done(r)?.1.len()
+                if left > 0 { fail Refused { why: "$name has $left changed file(s) that were not applied; --force deletes them for good", exit: 1 } }
+            }
+            // The record goes last, so that a stopped removal can be repeated.
+            discard(p.work, r.path)?
+            std.sys.Fs.remove_tree(std.path.join(p.state, name))?
+        },
+    }
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { Mac, std.tasks.Tasks = std.tasks.PoolTasks } { try { run(cli.parse<Cli>(std.os.args())?)? } catch {
+        Refused { why, exit } => { std.sys.Stdio.eprintln("checkout: $why"); exit },
+        std.sys.IoError { kind, .. } if kind is .BrokenPipe => 0,
+        std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("checkout: ${kind.message()}"); 1 },
+        u => cli.report(u),
+    } }
+}

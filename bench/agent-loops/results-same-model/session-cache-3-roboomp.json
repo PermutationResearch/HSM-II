@@ -1,0 +1,78 @@
+{
+  "agent": "roboomp",
+  "task": "session-cache",
+  "repeat": 3,
+  "model": "openai-codex/gpt-6-luna",
+  "exit": 0,
+  "seconds": 260.0,
+  "usd": 0.016841,
+  "replies": 40,
+  "input": 35027,
+  "cached": 981209,
+  "output": 7053,
+  "models": ["openai-codex/gpt-6-luna"],
+  "accounts": [2],
+  "refused": null,
+  "roboomp": {
+    "comments": [
+      {
+        "id": 100,
+        "user": {
+          "login": "bench-bot"
+        },
+        "body": "Looking into this, will report back with a repro.",
+        "created_at": "2026-12-22T00:00:00Z"
+      },
+      {
+        "id": 101,
+        "user": {
+          "login": "bench-bot"
+        },
+        "body": "Reproduced: inserting a new session after one cache entry expires evicts the live entry instead of the expired one. A read also leaves insertion order unchanged, so it does not protect an active session.",
+        "created_at": "2026-12-22T00:00:00Z"
+      },
+      {
+        "id": 102,
+        "user": {
+          "login": "bench-bot"
+        },
+        "body": "Correction: my first reproduction used a timestamp where both entries had expired. The corrected case sets the live session at t=1 and the dead session at t=0, then inserts at t=10; the original code evicts the live session, while the fix keeps it and removes the expired entry.",
+        "created_at": "2026-12-22T00:00:00Z"
+      },
+      {
+        "id": 103,
+        "user": {
+          "login": "bench-bot"
+        },
+        "body": "PR #7: https://example.invalid/7",
+        "created_at": "2026-12-22T00:00:00Z"
+      }
+    ],
+    "labels": [],
+    "pulls": [
+      {
+        "id": 7,
+        "number": 7,
+        "html_url": "https://example.invalid/7",
+        "state": "open",
+        "head": {
+          "ref": "farm/0b924373/fix-session-cache-eviction"
+        },
+        "base": {
+          "ref": "main"
+        },
+        "title": "fix(cache): evict expired sessions before live sessions",
+        "body": "## Repro\nWith capacity 2 and TTL 10, write `live` at t=1 and `dead` at t=0, then at t=10 read `live` and insert `new`. The original insertion-order eviction removes `live` even though only `dead` is expired. After the fix, the exact command prints `live= active dead= None new= value`.\n\n## Cause\n`sessioncache/cache.py` evicted the first inserted entry without checking expiration or updating order on reads. It also counted expired entries toward `len(cache)`.\n\n## Fix\nPurge expired entries before capacity checks, move successfully read entries to the newest position, preserve entries on overwrite, and exclude expired entries from `len(cache)`. Added regression coverage for expiration priority, read recency, overwrite, falsy values, and length.\n\n## Verification\n- `python3 -m unittest discover -q -s tests -t .` \u2014 7 tests passed.\n- Corrected reproduction command \u2014 `live= active dead= None new= value`.\n\nFixes #1"
+      }
+    ],
+    "unanswered": [],
+    "error": null,
+    "state": "opened"
+  },
+  "diff": "diff --git a/sessioncache/cache.py b/sessioncache/cache.py\nindex 64a6431..7e0db48 100644\n--- a/sessioncache/cache.py\n+++ b/sessioncache/cache.py\n@@ -8,19 +8,28 @@ class SessionCache:\n         self.clock = clock\n         self.entries = {}\n \n+    def _purge_expired(self, now):\n+        expired = [key for key, (_, expires) in self.entries.items() if now >= expires]\n+        for key in expired:\n+            del self.entries[key]\n+\n     def set(self, key, value):\n-        if len(self.entries) >= self.capacity:\n-            oldest = next(iter(self.entries))\n-            del self.entries[oldest]\n-        self.entries[key] = (value, self.clock() + self.ttl)\n+        now = self.clock()\n+        self._purge_expired(now)\n+        if key not in self.entries and len(self.entries) >= self.capacity:\n+            del self.entries[next(iter(self.entries))]\n+        self.entries[key] = (value, now + self.ttl)\n \n     def get(self, key, default=None):\n         if key not in self.entries:\n             return default\n         value, expires = self.entries[key]\n-        if self.clock() > expires:\n+        if self.clock() >= expires:\n+            del self.entries[key]\n             return default\n-        return value or default\n+        self.entries[key] = self.entries.pop(key)\n+        return value\n \n     def __len__(self):\n+        self._purge_expired(self.clock())\n         return len(self.entries)\ndiff --git a/tests/test_cache.py b/tests/test_cache.py\nindex ab65279..f4077af 100644\n--- a/tests/test_cache.py\n+++ b/tests/test_cache.py\n@@ -18,6 +18,37 @@ class CacheTest(unittest.TestCase):\n         self.now = 11\n         self.assertIsNone(self.cache.get(\"a\"))\n \n+    def test_expired_entries_are_evicted_before_live_entries(self):\n+        self.now = 1\n+        self.cache.set(\"live\", \"active\")\n+        self.now = 0\n+        self.cache.set(\"dead\", \"expired\")\n+        self.now = 10\n+        self.cache.get(\"live\")\n+        self.cache.set(\"new\", \"value\")\n+        self.assertEqual(self.cache.get(\"live\"), \"active\")\n+        self.assertIsNone(self.cache.get(\"dead\"))\n+\n+    def test_reads_update_eviction_order_and_falsy_values_are_preserved(self):\n+        self.cache.set(\"a\", 0)\n+        self.cache.set(\"b\", \"b\")\n+        self.assertEqual(self.cache.get(\"a\"), 0)\n+        self.cache.set(\"c\", \"c\")\n+        self.assertEqual(self.cache.get(\"a\"), 0)\n+        self.assertIsNone(self.cache.get(\"b\"))\n+\n+    def test_overwrite_does_not_evict_another_entry(self):\n+        self.cache.set(\"a\", \"old\")\n+        self.cache.set(\"b\", \"b\")\n+        self.cache.set(\"a\", \"new\")\n+        self.assertEqual(self.cache.get(\"a\"), \"new\")\n+        self.assertEqual(self.cache.get(\"b\"), \"b\")\n+\n+    def test_len_excludes_expired_entries(self):\n+        self.cache.set(\"a\", \"a\")\n+        self.now = 10\n+        self.assertEqual(len(self.cache), 0)\n+\n     def test_capacity(self):\n         for key in \"abc\":\n             self.cache.set(key, key)\n",
+  "passed": false,
+  "test_output": "======================================================================\nFAIL: test_overwriting_counts_as_use (tests.test_hidden.HiddenTest.test_overwriting_counts_as_use)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/tmp0jss1k67/tree/tests/test_hidden.py\", line 43, in test_overwriting_counts_as_use\n    self.assertEqual(self.cache.get(\"a\"), 3)\n    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^\nAssertionError: None != 3\n\n----------------------------------------------------------------------\nRan 11 tests in 0.002s\n\nFAILED (failures=1)\n",
+  "claimed_done": true,
+  "saw_answers": false,
+  "log_tail": "ps://api.github.com/search/issues?q=repo%3Abench%2Fproject+%22active+users%22+logged+out+session+cache+expired+eviction+LRU+dead+sessions+is%3Aissue+OR+is%3Apr&per_page=20 \"HTTP/1.1 200 OK\"\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:httpx:HTTP Request: GET https://api.github.com/search/issues?q=repo%3Abench%2Fproject+session+cache+expired+eviction+LRU+dead+logged+out+is%3Apr&per_page=20 \"HTTP/1.1 200 OK\"\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:httpx:HTTP Request: POST https://api.github.com/repos/bench/project/issues/1/labels \"HTTP/1.1 200 OK\"\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:httpx:HTTP Request: POST https://api.github.com/repos/bench/project/issues/1/comments \"HTTP/1.1 201 Created\"\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:httpx:HTTP Request: POST https://api.github.com/repos/bench/project/issues/1/comments \"HTTP/1.1 201 Created\"\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:httpx:HTTP Request: POST https://api.github.com/repos/bench/project/issues/1/comments \"HTTP/1.1 201 Created\"\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:httpx:HTTP Request: POST https://api.github.com/repos/bench/project/pulls \"HTTP/1.1 201 Created\"\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:httpx:HTTP Request: POST https://api.github.com/repos/bench/project/issues/1/comments \"HTTP/1.1 201 Created\"\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:rpc_done\n"
+}

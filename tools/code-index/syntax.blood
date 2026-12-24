@@ -1,0 +1,78 @@
+namespace codeindex
+
+/// The grammars in bridge.c, in the same order.
+@derive(Copy)
+pub enum Language { Rust, Python, JavaScript, TypeScript, Tsx, Go, Java, C, Cpp }
+
+priv fn Language.number(l: Language) -> u32 {
+    match l {
+        .Rust => 0, .Python => 1, .JavaScript => 2, .TypeScript => 3, .Tsx => 4,
+        .Go => 5, .Java => 6, .C => 7, .Cpp => 8,
+    }
+}
+
+pub fn Language.of(path: str) -> Option<Language> {
+    let dot = path.rfind(".") ?? return .None
+    match path[dot + 1..path.len()] {
+        "rs" => .Some(.Rust),
+        "py" | "pyi" => .Some(.Python),
+        "js" | "jsx" | "mjs" | "cjs" => .Some(.JavaScript),
+        "ts" | "mts" | "cts" => .Some(.TypeScript),
+        "tsx" => .Some(.Tsx),
+        "go" => .Some(.Go),
+        "java" => .Some(.Java),
+        "c" | "h" => .Some(.C),
+        "cc" | "cpp" | "cxx" | "hh" | "hpp" | "hxx" => .Some(.Cpp),
+        _ => .None,
+    }
+}
+
+/// A parsed file and a position in it. Release it with [[Syntax.close]].
+@repr(transparent)
+pub linear struct Syntax { priv raw: u64 }
+
+pub extern service TreeSitter {
+    priv fn parse(language: u32, text: [u8]) -> Option<Syntax> = "ci_parse"
+    priv fn free(raw: u64) = "ci_syntax_free"
+    priv fn first_child(s: Syntax) -> bool = "ci_first_child"
+    priv fn next_sibling(s: Syntax) -> bool = "ci_next_sibling"
+    priv fn parent(s: Syntax) -> bool = "ci_parent"
+    priv fn is_named(s: Syntax) -> bool = "ci_is_named"
+    priv fn start_row(s: Syntax) -> u32 = "ci_start_row"
+    priv fn byte_len(s: Syntax) -> u32 = "ci_byte_len"
+    priv fn kind(s: Syntax, mut out: [u8]) -> u64 = "ci_kind"
+}
+
+/// One node of a parsed file.
+@derive(Copy)
+pub struct Node {
+    /// 0-based first line.
+    pub row: u64
+    pub bytes: u64
+    pub named: bool
+    /// Comments and attributes, which belong to the unit that follows them.
+    pub leads: bool
+}
+
+pub fn Syntax.parse(language: Language, text: str) -> Option<Syntax> needs { TreeSitter } {
+    TreeSitter.parse(language.number(), text)
+}
+
+pub fn Syntax.close(move s: Syntax) needs { TreeSitter } {
+    let Syntax { raw } = move s
+    TreeSitter.free(raw)
+}
+pub fn Syntax.first_child(s: Syntax) -> bool needs { TreeSitter } { TreeSitter.first_child(s) }
+pub fn Syntax.next_sibling(s: Syntax) -> bool needs { TreeSitter } { TreeSitter.next_sibling(s) }
+pub fn Syntax.parent(s: Syntax) needs { TreeSitter } { let _ = TreeSitter.parent(s) }
+
+pub fn Syntax.node(s: Syntax) -> Node needs { TreeSitter } {
+    let name: [u8; 32] = [0; 32]
+    let len = std.num.min(TreeSitter.kind(s, mut name), 32)
+    let kind: [u8] = name[0..len]
+    let leads = false
+    for lead in ["comment", "line_comment", "block_comment", "attribute_item", "decorator", "inner_attribute_item"] {
+        if std.bytes.eq(kind, lead) { leads = true }
+    }
+    Node { row: TreeSitter.start_row(s).to_u64(), bytes: TreeSitter.byte_len(s).to_u64(), named: TreeSitter.is_named(s), leads }
+}

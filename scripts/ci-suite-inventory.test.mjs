@@ -78,6 +78,7 @@ test("untracked work and explicitly documented vendor/evidence/fixture copies ar
     "tests/fixtures/sample/package.json": "unparsed fixture manifest",
     "scripts/fixtures/sample.test.mjs": fail,
     "docs/company-os/evidence/snapshot/test_snapshot.py": "not a current test",
+    "bench/agent-loops/tasks/sample/hidden/test/hidden.test.js": fail,
   });
   writeFileSync(join(repo.root, "scripts/untracked.test.mjs"), fail);
   const inventory = listing(repo.root);
@@ -86,8 +87,31 @@ test("untracked work and explicitly documented vendor/evidence/fixture copies ar
     ["node:scripts"],
   );
   assert.deepEqual(inventory.suites[0].inputs, ["scripts/authored.test.mjs"]);
-  assert.equal(inventory.excluded.length, 5);
+  assert.equal(inventory.excluded.length, 6);
   assert.ok(inventory.excluded.every(({ reason }) => reason.length > 0));
+});
+
+test("suites that need local programs are scenarios and leave the full profile alone", (t) => {
+  const { suites, profiles } = listing(
+    fixture(t, {
+      "scripts/a.test.mjs": pass,
+      "scripts/agent-stack.test.mjs": pass,
+      "tools/checkout/cli.test.mjs": pass,
+      "tools/other/cli.test.mjs": pass,
+      "bench/agent-loops/test_run.py": "import unittest\n",
+    }).root,
+  );
+  assert.deepEqual(profiles, {
+    full: ["node:scripts", "node:tools/other"],
+    scenario: [
+      "node:scripts:agent-stack",
+      "node:tools/checkout",
+      "python:bench/agent-loops:unittest",
+    ],
+  });
+  assert.deepEqual(suites.find(({ id }) => id === "node:scripts").inputs, ["scripts/a.test.mjs"]);
+  const checkout = suites.find(({ id }) => id === "node:tools/checkout");
+  assert.match(checkout.requirements.notes.at(-1), /Blood compiler/);
 });
 
 test("node suite execution preserves a failing test", (t) => {

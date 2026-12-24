@@ -1,0 +1,58 @@
+namespace agent
+
+priv fn painted(cols: u64, text: str) -> str {
+    let whole = Paint { cols }
+    let once = "${whole.feed(text)}${whole.end()}"
+    // The same must come out however it is cut up.
+    let p = Paint { cols }
+    let out: str = ""
+    let k: u64 = 0
+    while k < text.len() {
+        let to = k + 1
+        while !std.text.is_char_boundary(text, to) { to += 1 }
+        out.push(p.feed(text[k..to]))
+        k = to
+    }
+    out.push(p.end())
+    assert out == once
+    once
+}
+
+test "words are wrapped whole, and lists stay in line" {
+    assert painted(14, "one two three four") == "  one two\n  three four\n"
+    assert painted(14, "- one two three\n- x") == "  • one two\n    three\n  • x\n"
+    assert painted(14, "1. one two three") == "  1. one two\n     three\n"
+    assert painted(40, "a\n\nb") == "  a\n\n  b\n"
+}
+
+test "code, bold and headings" {
+    assert painted(60, "a `b c` d") == "  a \u{1b}[36mb c\u{1b}[39m d\n"
+    assert painted(60, "a **b c** d 2**3") == "  a \u{1b}[1mb c\u{1b}[22m d 2**3\n"
+    assert painted(60, "`**x**`") == "  \u{1b}[36m**x**\u{1b}[39m\n"
+    assert painted(60, "## Big **one**\nx") == "  \u{1b}[1mBig one\u{1b}[22m\n  x\n"
+}
+
+test "a code block keeps its lines as they are" {
+    assert painted(12, "```js x\nlet a  = 1 + 2 + 3\n  - b\n```\nend") == "  \u{1b}[36mlet a  = 1 + 2 + 3\u{1b}[39m\n  \u{1b}[36m  - b\u{1b}[39m\n  end\n"
+}
+
+test "a style that is never closed ends with its line" {
+    assert painted(60, "a `b\nc") == "  a \u{1b}[36mb\u{1b}[39m\n  c\n"
+}
+
+test "a code block that ends the answer leaves nothing behind" {
+    assert painted(60, "```\na\n```") == "  \u{1b}[36ma\u{1b}[39m\n"
+    assert painted(60, "```\na\n```\n") == "  \u{1b}[36ma\u{1b}[39m\n"
+    assert painted(60, "```\na") == "  \u{1b}[36ma\u{1b}[39m\n"
+}
+
+test "empty lines around an answer are not shown" {
+    assert painted(60, "\n\na\n\n\n\nb\n\n") == "  a\n\n  b\n"
+    assert painted(60, "```\na\n\n\nb\n```\n\n") == "  \u{1b}[36ma\u{1b}[39m\n  \u{1b}[36m\u{1b}[39m\n  \u{1b}[36m\u{1b}[39m\n  \u{1b}[36mb\u{1b}[39m\n"
+}
+
+test "a table has its columns under each other, unless it does not fit" {
+    let table = "a:\n\n| Name | n |\n|---|:--|\n| `漢字` x | 1 |\n| b | 22 |\n\nend"
+    assert painted(60, table) == "  a:\n\n\u{1b}[1m  Name    n\u{1b}[22m\n  漢字 x  1\n  b       22\n\n  end\n"
+    assert painted(9, "| Name | n |\n|---|---|\n| b | 22 |") == "  | Name | n |\n  |---|---|\n  | b | 22 |\n"
+}

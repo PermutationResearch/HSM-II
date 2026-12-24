@@ -1,0 +1,97 @@
+namespace e2b
+
+/// One message of a command's stream: a flag byte, four bytes of length, JSON.
+pub struct Frame { pub last: bool, pub text: str }
+
+@derive(Copy, std.Json)
+pub struct Started { pub pid: u64 = 0 }
+@derive(std.Json)
+pub struct Data { pub stdout: str = "", pub stderr: str = "" }
+@derive(std.Json)
+pub struct Ended { pub exitCode: i64 = 0, pub exited: bool = false, pub status: str = "" }
+@derive(std.Json)
+pub struct Event { pub start: Option<Started> = .None, pub data: Option<Data> = .None, pub end: Option<Ended> = .None }
+@derive(std.Json)
+priv struct Told { event: Event = Event {} }
+@derive(std.Json)
+priv struct Trouble { code: str = "", message: str = "" }
+@derive(std.Json)
+priv struct Trailer { error: Option<Trouble> = .None }
+
+/// More than any message envd sends; a larger length means we lost our place.
+priv const MOST_FRAME: u64 = 64 << 20
+
+pub fn frame(text: str) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(0)
+    out.push_u32_be(text.len().to_u32())
+    out.push_str(text)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// The messages that have arrived whole, and how many bytes they took.
+pub fn frames(bytes: [u8]) -> (Vec<Frame>, u64) fails { Failed } {
+    let found: Vec<Frame> = []
+    let at: u64 = 0
+    while at + 5 <= bytes.len() {
+        let size: u64 = 0
+        for k in 1..5 { size = size * 256 + bytes[at + k].to_u64() }
+        if size > MOST_FRAME { fail Failed { why: "the sandbox sent something that is not a command's output" } }
+        if at + 5 + size > bytes.len() { break }
+        let text = std.text.from_utf8_lossy(bytes[at + 5..at + 5 + size])
+        found.push(Frame { last: bytes[at] / 2 % 2 == 1, text })
+        at += 5 + size
+    }
+    (found, at)
+}
+
+pub fn Frame.event(f: Frame) -> Event fails { Failed } {
+    let read = try std.json.decode<Told>(f.text)
+    let .Ok(told) = read else { fail Failed { why: "the sandbox sent a message that is not understood: ${f.text}" } }
+    told.event
+}
+
+/// What the closing message complains about, if it does.
+pub fn Frame.trouble(f: Frame) -> str {
+    let read = try std.json.decode<Trailer>(f.text)
+    let .Ok(t) = read else { return f.text.clone() }
+    match t.error { .Some(e) => "${e.code}: ${e.message}", .None => "" }
+}
+
+pub fn plain(coded: str) -> Vec<u8> fails { Failed } {
+    let read = try std.enc.base64_decode_vec_with(std.bytes.of_str(coded), .Standard, .Strict)
+    let .Ok(bytes) = read else { fail Failed { why: "the sandbox sent output that is not base64" } }
+    bytes
+}
+
+/// Puts `[2] ` before every line, also when a line comes in pieces.
+pub struct Marker { pub mark: str, pub fresh: bool = true }
+
+pub fn Marker.lines(mut m: Marker, bytes: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    for b in bytes {
+        if m.fresh { out.push_str(m.mark) }
+        out.push_byte(b)
+        m.fresh = b == '\n'
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// https://e2b.dev/pricing on 2026-12-23: dollars for each CPU and GiB, per second.
+pub fn dollars(cpus: u64, memory_mb: u64, ms: u64) -> f64 {
+    ms.to_f64() / 1000.0 * (cpus.to_f64() * 0.000014 + memory_mb.to_f64() / 1024.0 * 0.0000045)
+}
+
+/// For a value in a URL.
+pub fn escaped(text: str) -> str {
+    let hex = "0123456789ABCDEF"
+    let out = std.bytes.Bytes.new()
+    for b in std.bytes.of_str(text) {
+        let safe = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.' || b == '~' || b == '/'
+        if safe { out.push_byte(b) } else { out.push_byte('%'); out.push_byte(hex.byte((b / 16).to_u64())); out.push_byte(hex.byte((b % 16).to_u64())) }
+    }
+    out.to_str() ?? ""
+}
+
+/// For a word in a shell command.
+pub fn quoted(word: str) -> str { "'${word.replace("'", "'\\''")}'" }

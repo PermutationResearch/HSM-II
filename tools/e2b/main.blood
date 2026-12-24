@@ -1,0 +1,86 @@
+namespace e2b
+
+pub struct Failed { pub why: str }
+
+@derive(cli.Command)
+@cli.Command(name: "e2b", version: "0.1.0")
+priv struct Cli { priv command: Command }
+
+@derive(cli.Command)
+priv enum Command {
+    /// Run a command in new Linux sandboxes, then destroy them.
+    Run {
+        @cli.Command(help: "How many sandboxes; each sees its number as JOB_INDEX", default: "1")
+        jobs: u64,
+        @cli.Command(help: "Destroy them after this long, even if this computer is gone", default: "30")
+        minutes: u64,
+        @cli.Command(help: "A template or snapshot", default: "base")
+        template: str,
+        @cli.Command(help: "Upload this committed file or folder; `.` is everything committed", value_name: "PATH")
+        send: Vec<str>,
+        @cli.Command(help: "The commit to upload from", default: "HEAD")
+        rev: str,
+        @cli.Command(help: "Where the files go and the command starts", default: "/home/user/work")
+        folder: str,
+        @cli.Command(help: "Copy a file back; {job} in FILE is the sandbox's number", value_name: "PATH=FILE")
+        get: Vec<str>,
+        @cli.Command(help: "Set a variable for the command", value_name: "NAME=VALUE")
+        env: Vec<str>,
+        @cli.Command(help: "Give the sandboxes no internet")
+        offline: bool,
+        @cli.Command(help: "If the command succeeds, keep the sandbox's state as a template")
+        snapshot: bool,
+        @cli.Command(help: "Write timings and cost to this JSON file", value_name: "FILE")
+        record: Option<str>,
+        @cli.Command(positional: true)
+        words: Vec<str>,
+    },
+    /// List the sandboxes this program left running.
+    Ls {},
+    /// Destroy one of them, or all.
+    Rm {
+        @cli.Command(positional: true)
+        id: Option<str>,
+        all: bool,
+    },
+}
+
+/// Marks our sandboxes, so that `rm --all` cannot reach another program's.
+priv const OWNER: str = "blood-e2b"
+
+priv fn run(command: Command) -> u8 needs { std.sys.Host } fails { Failed, std.sys.IoError } {
+    let key = std.sys.Env.var("E2B_API_KEY") ?? ""
+    if key.is_empty() { fail Failed { why: "set E2B_API_KEY" } }
+    let api = Api { key, base: std.sys.Env.var("E2B_API_URL") ?? "https://api.e2b.app", boxes: std.sys.Env.var("E2B_SANDBOX_URL") ?? "https://sandbox.e2b.app" }
+    match command {
+        .Run { jobs, minutes, template, send, rev, folder, get, env, offline, snapshot, record, words } => {
+            if words.is_empty() { fail Failed { why: "say what to run: e2b run -- COMMAND" } }
+            if jobs == 0 || jobs > 100 { fail Failed { why: "--jobs is from 1 to 100" } }
+            if minutes == 0 { fail Failed { why: "--minutes must be at least 1" } }
+            // One word is a shell command, several are a program and its arguments.
+            let line = if words.len() == 1 { words[0].clone() } else { std.text.join([quoted(w) for w in words], " ") }
+            api.run(Job { jobs, minutes, template: template.clone(), send: send.clone(), rev: rev.clone(), folder: folder.clone(), get: get.clone(), env: env.clone(), offline, snapshot, record: record.clone() ?? "", line })?
+        },
+        .Ls {} => {
+            for b in api.mine()? { std.sys.Stdio.write_out("${b.sandboxID}  ${b.state}  ${b.templateID}  since ${b.startedAt}\n")? }
+            0
+        },
+        .Rm { id, all } => {
+            let ids: Vec<str> = []
+            for b in api.mine()? { if all || (id ?? "") == b.sandboxID { ids.push(b.sandboxID.clone()) } }
+            if !all && id is .None { fail Failed { why: "name a sandbox, or say --all" } }
+            if !all && ids.is_empty() { fail Failed { why: "no such sandbox of ours" } }
+            let left = api.destroy(ids)
+            for one in ids { if !left.contains(one) { std.sys.Stdio.write_out("destroyed $one\n")? } }
+            if left.is_empty() { 0 } else { fail Failed { why: "still running: ${std.text.join(left, ", ")}" } }
+        },
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    try { run(cli.parse<Cli>(std.os.args())?.command)? } catch {
+        Failed { why } => { std.sys.Stdio.eprintln("e2b: $why"); 125 },
+        std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("e2b: ${kind.message()}"); 125 },
+        u => cli.report(u),
+    }
+}

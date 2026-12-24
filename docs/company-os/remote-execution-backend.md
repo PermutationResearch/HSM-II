@@ -3,18 +3,20 @@
 **Status:** design note plus a prototype (`crates/company-os-remote-exec`),
 2026-09-30. An E2B-protocol provider (`E2bProvider`) was added 2026-10-15. It
 has run only against a fake E2B in tests: no real E2B or SPACE sandbox has
-been provisioned, and nothing here runs in production.
+been provisioned. A local microVM provider (`VibemonProvider`) was added
+2026-12-22. Nothing here runs in production, and no Company OS lane uses
+either provider yet.
 
 ## Problem
 
 Every execution path today isolates on the host it runs on:
 
-| Path | Where code runs |
-|---|---|
-| `BashTool` | Docker (`HSM_DOCKER_BASH`, default on), Seatbelt, or firejail (`src/harness/posix_sandbox.rs`) |
-| `coding_worker` lane | `sandbox-exec` child of the Company OS host (`coding_worker_runtime.rs`, `sandboxed_worker_command`) |
-| Typed command lane | Host process (`company-os-command-runner`, `ProcessExecutor`) |
-| `company_sandbox_exec` | Apple Container on the operator's Mac ([APPLE_CONTAINER_SANDBOX.md](APPLE_CONTAINER_SANDBOX.md)) |
+| Path                      | Where code runs                                                                                                                                                   |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `BashTool`                | Docker (`HSM_DOCKER_BASH`, default on), Seatbelt, or firejail (`src/harness/posix_sandbox.rs`)                                                                    |
+| `coding_worker` lane      | `sandbox-exec` child of the Company OS host (`coding_worker_runtime.rs`, `sandboxed_worker_command`)                                                              |
+| Typed command lane        | Host process (`company-os-command-runner`, `ProcessExecutor`)                                                                                                     |
+| `company_sandbox_exec`    | Apple Container on the operator's Mac ([APPLE_CONTAINER_SANDBOX.md](APPLE_CONTAINER_SANDBOX.md))                                                                  |
 | `company_agent_substrate` | A remote Agent Substrate environment, but driven by the model as a tool, with a host-held bearer token ([AGENT_SUBSTRATE_SANDBOX.md](AGENT_SUBSTRATE_SANDBOX.md)) |
 
 That is enough for one company on one machine. It stops working when:
@@ -54,16 +56,16 @@ All facts below were read 2026-09-30. E2B is itself one Firecracker microVM
 per sandbox ([e2b-dev/infra](https://github.com/e2b-dev/infra), Apache-2.0),
 so the real choice is who operates the Firecracker fleet.
 
-| | E2B (managed) | Self-hosted Firecracker |
-|---|---|---|
-| Isolation | Firecracker microVM per sandbox | Same; you also own the jailer, seccomp, and host hardening ([prod-host-setup](https://github.com/firecracker-microvm/firecracker/blob/main/docs/prod-host-setup.md)) |
-| Start | Resume from snapshot with lazy memory loading. E2B publishes no first-party cold-start figure. | ≤125 ms to guest `/sbin/init` with a minimal kernel; ≤5 MiB VMM overhead per microVM ([SPECIFICATION.md](https://github.com/firecracker-microvm/firecracker/blob/main/SPECIFICATION.md)) |
-| Lifetime | REST `timeout` defaults to 300 s; maximum 1 h on Hobby, 24 h on Pro; pause and resume keep memory ([persistence](https://e2b.dev/docs/sandbox/persistence)) | Whatever you build |
-| Concurrency | 20 Hobby / 100 Pro / 600–1,100 with add-ons ([pricing](https://e2b.dev/pricing)) | Bounded by your hosts |
-| Host requirements | None | Linux with KVM. Use `.metal` instances, or nested virtualization, which AWS supports on M7i/C7i/R7i/M8i/C8i/R8i since Feb 2026 ([AWS](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/amazon-ec2-nested-virtualization.html)). The Firecracker project has not stated support for running nested. |
-| What you build | A provider: REST create/kill, plus a file upload and a process start through envd | Orchestration and scheduling, tap/netns networking and egress policy, the rootfs and kernel image pipeline, an in-guest agent, snapshot storage, autoscaling. Firecracker's own FAQ calls it nothing more than a VMM. |
-| Data residency | US/EU/APAC regions on the managed service; BYOC (AWS/GCP/Azure) is Enterprise-only | Anywhere you run hosts |
-| Auth surface | One team API key on the host; a per-sandbox `envdAccessToken` in secure mode ([secured access](https://e2b.dev/docs/sandbox/secured-access)) | Yours |
+|                   | E2B (managed)                                                                                                                                               | Self-hosted Firecracker                                                                                                                                                                                                                                                                               |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Isolation         | Firecracker microVM per sandbox                                                                                                                             | Same; you also own the jailer, seccomp, and host hardening ([prod-host-setup](https://github.com/firecracker-microvm/firecracker/blob/main/docs/prod-host-setup.md))                                                                                                                                  |
+| Start             | Resume from snapshot with lazy memory loading. E2B publishes no first-party cold-start figure.                                                              | ≤125 ms to guest `/sbin/init` with a minimal kernel; ≤5 MiB VMM overhead per microVM ([SPECIFICATION.md](https://github.com/firecracker-microvm/firecracker/blob/main/SPECIFICATION.md))                                                                                                              |
+| Lifetime          | REST `timeout` defaults to 300 s; maximum 1 h on Hobby, 24 h on Pro; pause and resume keep memory ([persistence](https://e2b.dev/docs/sandbox/persistence)) | Whatever you build                                                                                                                                                                                                                                                                                    |
+| Concurrency       | 20 Hobby / 100 Pro / 600–1,100 with add-ons ([pricing](https://e2b.dev/pricing))                                                                            | Bounded by your hosts                                                                                                                                                                                                                                                                                 |
+| Host requirements | None                                                                                                                                                        | Linux with KVM. Use `.metal` instances, or nested virtualization, which AWS supports on M7i/C7i/R7i/M8i/C8i/R8i since Feb 2026 ([AWS](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/amazon-ec2-nested-virtualization.html)). The Firecracker project has not stated support for running nested. |
+| What you build    | A provider: REST create/kill, plus a file upload and a process start through envd                                                                           | Orchestration and scheduling, tap/netns networking and egress policy, the rootfs and kernel image pipeline, an in-guest agent, snapshot storage, autoscaling. Firecracker's own FAQ calls it nothing more than a VMM.                                                                                 |
+| Data residency    | US/EU/APAC regions on the managed service; BYOC (AWS/GCP/Azure) is Enterprise-only                                                                          | Anywhere you run hosts                                                                                                                                                                                                                                                                                |
+| Auth surface      | One team API key on the host; a per-sandbox `envdAccessToken` in secure mode ([secured access](https://e2b.dev/docs/sandbox/secured-access))                | Yours                                                                                                                                                                                                                                                                                                 |
 
 There is a third option already in the tree: **Agent Substrate**, an
 opt-in remote environment backend (`--features agent-substrate`). It has
@@ -136,6 +138,7 @@ budget. The host already issues them per run (`run_capability_grant.rs`).
   - has no `workspace_roots` entry covering the sandbox workspace (403).
 
   The host provisions first, then issues the grant for that sandbox's workspace.
+
 - **No shell, no free-form commands.** The lane runs only digest-pinned
   artifacts that the host uploaded after the runner admitted the operation.
   Free-form shell (a future `BashTool` remote branch) would be checked against
@@ -156,11 +159,11 @@ budget. The host already issues them per run (`run_capability_grant.rs`).
 
 Worked example: a 10-minute run at 2 vCPU / 2 GiB.
 
-| Option | Arithmetic | Per run |
-|---|---|---|
-| E2B usage ([pricing](https://e2b.dev/pricing): $0.000014 per vCPU-s, $0.0000045 per GiB-s) | 600 s × (2 × 0.000014 + 2 × 0.0000045) | **$0.0222** |
-| E2B at its default 2 vCPU / 4 GiB | 600 s × (0.000028 + 0.000018) | $0.0276 |
-| Self-hosted, c6i.metal ($5.44/h on-demand us-east-1; 128 vCPU / 256 GiB) | Assume 8 vCPU reserved for the host and no vCPU overcommit: 60 VMs. $5.44 / 60 = $0.0907 per VM-hour. | **$0.0151** at 100% utilization; $0.0302 at 50%; $0.0504 at 30% |
+| Option                                                                                     | Arithmetic                                                                                            | Per run                                                         |
+| ------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
+| E2B usage ([pricing](https://e2b.dev/pricing): $0.000014 per vCPU-s, $0.0000045 per GiB-s) | 600 s × (2 × 0.000014 + 2 × 0.0000045)                                                                | **$0.0222**                                                     |
+| E2B at its default 2 vCPU / 4 GiB                                                          | 600 s × (0.000028 + 0.000018)                                                                         | $0.0276                                                         |
+| Self-hosted, c6i.metal ($5.44/h on-demand us-east-1; 128 vCPU / 256 GiB)                   | Assume 8 vCPU reserved for the host and no vCPU overcommit: 60 VMs. $5.44 / 60 = $0.0907 per VM-hour. | **$0.0151** at 100% utilization; $0.0302 at 50%; $0.0504 at 30% |
 
 - **Plan fees.** E2B Pro adds a $150/month base fee, which is about $0.022 per
   run at 6,750 runs a month. Enterprise starts at $3,000/month.
@@ -188,15 +191,16 @@ Worked example: a 10-minute run at 2 vCPU / 2 GiB.
 changes to the lane. It plugs into the typed command lane through that lane's
 existing `CommandExecutor` trait.
 
-| Piece | File |
-|---|---|
-| Exec server (in-sandbox): grant check, artifact upload, exec, proposals, shutdown | `src/server.rs`, `src/bin/company-os-remote-execd.rs` |
-| Blocking client | `src/client.rs` |
-| `SandboxProvider` / `Sandbox`, `RateCard::E2B_2026_09`, `LocalProcessProvider` | `src/provider.rs` |
-| `E2bProvider` / `E2bConfig` (hosted E2B or SPACE ECW) | `src/e2b.rs` |
-| `SandboxEndpoint`: loopback socket, or provider edge URL over HTTPS | `src/client.rs` |
-| `RemoteExecutor` (`impl CommandExecutor`) and `RemoteRunReport` | `src/executor.rs` |
-| Tests | `tests/typed_lane.rs` (end to end through `CommandRunner`), `tests/exec_server.rs` (boundary), `tests/e2b_provider.rs` (`E2bProvider` against a fake E2B that boots the real exec server) |
+| Piece                                                                             | File                                                                                                                                                                                      |
+| --------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Exec server (in-sandbox): grant check, artifact upload, exec, proposals, shutdown | `src/server.rs`, `src/bin/company-os-remote-execd.rs`                                                                                                                                     |
+| Blocking client                                                                   | `src/client.rs`                                                                                                                                                                           |
+| `SandboxProvider` / `Sandbox`, `RateCard::E2B_2026_09`, `LocalProcessProvider`    | `src/provider.rs`                                                                                                                                                                         |
+| `E2bProvider` / `E2bConfig` (hosted E2B or SPACE ECW)                             | `src/e2b.rs`                                                                                                                                                                              |
+| `SandboxEndpoint`: loopback socket, or provider edge URL over HTTPS               | `src/client.rs`                                                                                                                                                                           |
+| `VibemonProvider`: one microVM per run on this machine                            | `src/vibemon.rs` (host), `src/guest.rs` (init process), `src/serial.rs` (framing)                                                                                                         |
+| `RemoteExecutor` (`impl CommandExecutor`) and `RemoteRunReport`                   | `src/executor.rs`                                                                                                                                                                         |
+| Tests                                                                             | `tests/typed_lane.rs` (end to end through `CommandRunner`), `tests/exec_server.rs` (boundary), `tests/e2b_provider.rs` (`E2bProvider` against a fake E2B that boots the real exec server) |
 
 ```bash
 CARGO_BUILD_RUSTC_WRAPPER='' RUSTC_WRAPPER='' cargo test -p company-os-remote-exec
@@ -215,6 +219,41 @@ The exec server speaks a deliberately small HTTP/1.1 subset: one request per
 connection, `Content-Length` only, and bounded headers and bodies. It
 authenticates on headers before reading any body. A remote provider must put
 TLS in front of it, for example E2B's per-port HTTPS host.
+
+### Local microVMs (`VibemonProvider`)
+
+[vibemon](https://github.com/stencil-hq/vibemon) v0.4.1 (`4023d599`) supplies the
+monitor and the guest kernel. The provider starts `vmon vmm` directly, one
+process per sandbox. It does not use vibemon's server, templates, or registry
+pulls.
+
+- **The guest's filesystem is built per run, in memory.** It holds the exec
+  server as `/init` and the memory projection. There is no shell and no package
+  manager, so commands must be static Linux binaries.
+- **No network card, no disk.** Requests travel over one virtio-console port,
+  one at a time. A loopback listener on the host keeps the client unchanged.
+- **Commands run as an unprivileged user.** The server is root in the guest, so
+  file ownership protects the projection, the artifacts, and the server.
+- **One optional opening:** an ovnfs checkout as the workspace
+  (`SharedCheckout`). Guest writes stay in the checkout. The host decides
+  whether it is writable.
+- **The clock comes from the host.** The guest has no real-time clock, so every
+  request carries the host's time. Grant expiry depends on it.
+- **`vmon` itself is not sandboxed on macOS.** It runs as you and logs that its
+  host sandbox is unavailable. A flaw in the monitor would expose your account.
+- **Teardown kills the process.** If the host dies instead, the VM stops at
+  `max_lifetime`.
+
+```bash
+HSM_VMON_BIN=/path/to/vmon HSM_VMON_KERNEL=/path/to/vmon-kernel-aarch64 bash scripts/vibemon-sandbox-check.sh
+```
+
+On macOS sign the binary first, from the vibemon checkout:
+`codesign --sign - --entitlements hvf.entitlements --force /path/to/vmon`.
+The tests are ignored by default because they need these files.
+
+`RemoteExecutor` still builds the typed target for the host. Running that lane
+in a microVM needs a Linux build of the target.
 
 ## E2B provider
 
@@ -271,9 +310,10 @@ because E2B fixes vCPU and memory per template.
    (`--target x86_64-unknown-linux-musl`), because `RemoteExecutor::prepare`
    builds on the host. Then run a smoke gated on a real key, as with Agent
    Substrate, against E2B and, where a Linux KVM host exists, SPACE.
-2. **Run commands as another user.** Inside a VM, execd runs as root and
-   commands run as an unprivileged uid. Then the read-only memory and the
-   artifacts are enforced by ownership, not just file modes.
+2. **Run commands as another user at E2B.** Done for local microVMs: execd runs
+   as root and `--command-uid` runs commands as an unprivileged user, so
+   ownership protects the read-only memory and the artifacts, not just file
+   modes. `E2bProvider` must pass the flag too.
 3. **Lifecycle on the ledger.** Record provision and destroy as intent and
    settlement events, as the Agent Substrate backend already does, so a
    crashed host can find and kill orphaned sandboxes.
