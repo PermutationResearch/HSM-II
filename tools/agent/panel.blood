@@ -158,7 +158,7 @@ pub fn own_keys(s: Settings) -> Vec<(str, str)> fails { Failed } {
 pub const USUAL: [(str, str); 7] = [("ctrl-l", "/live"), ("ctrl-o", "/open"), ("alt-m", "/model next"), ("alt-a", "/hub"), ("alt-/", "/scroll"), ("alt-s", "/settings"), ("alt-g", "/git")]
 
 /// `/hotkeys`.
-pub fn Talk.hotkeys(t: Talk, v: View) needs { std.sys.Stdio } fails { Failed } {
+pub fn Talk.hotkeys(t: Talk, v: View) needs { std.sys.Stdio, std.sys.Fs } fails { Failed } {
     let given = t.set.value("chat", "keys") ?? std.json.Value.Null
     for k in USUAL { if text_at(given, k.0).is_empty() { v.say("${k.0}  $DIM${k.1}$OFF\n")? } }
     for n in names_in(given) { v.say("${plain(n)}  $DIM${plain(text_at(given, n))}$OFF\n")? }

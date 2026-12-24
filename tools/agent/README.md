@@ -551,6 +551,15 @@ The screen and its keys follow omp's settings of the same names: `statusLine`
 `keybindings.yml` in our settings folder moves the keys of editing and of our
 commands; it names those it cannot bind.
 
+`tui.screen: fullscreen` puts the chat on the terminal's other screen with the
+prompt at the bottom. PgUp, PgDn, Ctrl-Home, Ctrl-End, Ctrl-Up, Ctrl-Down and
+the wheel move the talk, Alt-PgUp and Alt-PgDn go from one of your requests to
+the next, Alt-/ searches, a drag copies (OSC 52; `tui.copyOnSelect`, else
+Alt-C), Ctrl-O shows what the tools answered in full and Ctrl-T the thoughts.
+The talk moves while the prompt waits, not while an answer arrives. Leaving
+writes the talk to the normal screen unless `tui.exitTranscript` is off. However
+a chat dies, the terminal is given back as it was.
+
 Language servers and debuggers are set in `lsp.*` and `dap.*`, as JSON or YAML,
 hidden or not. The weakest place first: your home folder, packs, our settings
 folder (its files, then `lsp` or `debug` of `config.json`), `.agent/` and `.omp/`
