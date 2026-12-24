@@ -1,0 +1,41 @@
+/// What opening a row really runs. A script stands in for Tern and writes down
+/// each word it was given, one a line.
+namespace desk.open_tests
+
+priv const TITLE: str = "It's $$(touch ran) `touch ran`"
+
+fn issue_chat() needs { std.sys.Host } {
+    let dir = std.path.join(std.sys.Fs.resolve(".") ?? ".", ".blood/desk-test")
+    let tern = "$dir/tern"
+    let made = try {
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write_atomic("$dir/words", "")?
+        std.sys.Fs.write_atomic(tern, "#!/bin/sh\nprintf '%s\\n' \"$$@\" > $dir/words\n")?
+        let cmd = std.sys.command("/bin/chmod")
+        for a in ["700", tern.clone()] { std.sys.arg(mut cmd, a) }
+        let _ = std.sys.Process.run_status(cmd)?
+    }
+    assert made is .Ok(_)
+    let s = desk.Site { repo: dir.clone(), node: "node", beads: "br", console: "http://127.0.0.1:1", tern, index: "code-index", agent: "code-agent" }
+
+    assert s.open(.Issue { id: "t-1", title: TITLE }, false).said.starts_with("Log this computer in")
+    let odd = s.open(.Issue { id: "-t;1", title: TITLE }, true)
+    assert odd.said == "unexpected issue id" && odd.run.is_empty()
+
+    let chat = s.open(.Issue { id: "t-1", title: TITLE }, true)
+    assert chat.said == "Started a governed chat on t-1"
+    let sent = try s.terminal(chat.run)
+    assert sent is .Ok(_)
+    let words = std.sys.Fs.read_text("$dir/words") ?? ""
+    assert words.starts_with("new\ntab\n--cwd\n$dir\n--keep-open\n--\n/bin/zsh\n")
+    assert words.contains("/scripts/company-os\nchat\n--start\nWork on Beads issue t-1: ${TITLE}\n")
+
+    assert s.start_agent(TITLE, "").run.is_empty()
+    let agent = s.start_agent("--dir / $TITLE", "npm test && true")
+    assert std.text.join(agent.run, "\n") == "code-agent\nrun\n--dir\n$dir\n--check\nnpm test && true\n--\n--dir / $TITLE"
+    assert !(std.sys.Fs.exists("$dir/ran") ?? true)
+}
+
+test "issues and tasks open in a terminal, and their words are never run" { provide { std.sys.Host } { issue_chat() } }
+
+test "a word for the shell stays one word" { assert desk.quoted("a'b c") == "'a'\\''b c'" }

@@ -1,0 +1,8 @@
+/// Private copies of a folder for agents to work in. See README.md.
+Package {
+    name: "checkout"
+    version: "0.1.0"
+    toolchain: "0.0.19"
+    entry: "checkout.main"
+    ffi: Ffi { symbols: ["clonefile"] }
+}

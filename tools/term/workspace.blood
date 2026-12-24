@@ -1,0 +1,9 @@
+Workspace {
+    toolchain: "0.0.19"
+    members: ["desk", "term"]
+    grants: [
+        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+        Grant { via: ["http", "tls"], caps: [.Fs] }
+        Grant { via: ["http", "schedule"], caps: [.Clock] }
+    ]
+}

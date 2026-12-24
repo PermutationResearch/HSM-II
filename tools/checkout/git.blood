@@ -1,0 +1,158 @@
+namespace checkout
+
+/// A request turned down, with what to tell the person.
+pub struct Refused {
+    pub why: str
+    pub exit: u8 = 2
+}
+
+pub bundle Disk = { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks, Mac }
+
+pub shareable extern service Mac {
+    priv fn clonefile(from: std.ffi.CStr, to: std.ffi.CStr, flags: u32) -> i32 fails { std.os.Errno } = "clonefile"
+}
+
+/// A Git store and the folder it describes.
+pub struct Repo {
+    pub store: str
+    pub tree: str
+    /// Another index than the store's own; empty for its own.
+    pub index: str = ""
+}
+
+/// Runs git and gives back its exit code and output, or lets it print straight
+/// to ours with `show`. `stdin` is a file.
+priv fn call(args: Vec<str>, index: str, stdin: str, show: bool) -> (i32, str, str) needs { Disk } fails { Refused } {
+    // A caller inside a hook has these set, and they would point git elsewhere.
+    let start = "unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_PREFIX GIT_COMMON_DIR; [ -z \"$$1\" ] || export GIT_INDEX_FILE=\"$$1\"; shift; exec git \"$$@\" <\"$$0\""
+    let cmd = std.sys.command("/bin/sh")
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, start)
+    std.sys.arg(mut cmd, if stdin.is_empty() { "/dev/null" } else { stdin })
+    std.sys.arg(mut cmd, index)
+    for a in args { std.sys.arg(mut cmd, a) }
+    cmd.stdout = if show { .Inherit } else { .Capture }
+    cmd.stderr = .Capture
+    try {
+        let done = std.sys.Process.run_status(cmd)?
+        let code: i32 = match done.status { .Code { code } => code.to_i32(), .Signal { number } => 128 + number.to_i32(), .Unknown => 255 }
+        (code, done.stdout.clone(), done.stderr.clone())
+    } catch { std.sys.IoError { kind, .. } => fail Refused { why: "cannot run git: ${kind.message()}" } }
+}
+
+/// Runs git in `dir` as anyone would, for questions about the source folder.
+pub fn ask(dir: str, args: [str]) -> Option<str> needs { Disk } fails { Refused } {
+    let all: Vec<str> = ["-C", dir.clone()]
+    for a in args { all.push(a.clone()) }
+    let done = call(all, "", "", false)?
+    if done.0 == 0 { .Some(std.text.trim_end(done.1)) } else { .None }
+}
+
+/// Runs git on this store and folder. The store's settings are ours, so
+/// nothing an agent writes in its checkout can make git run a program.
+pub fn Repo.git(r: Repo, args: [str], stdin: str = "") -> str needs { Disk } fails { Refused } {
+    let done = r.try_git(args, stdin)?
+    if done.0 != 0 { fail Refused { why: "git ${args[0]}: ${std.text.trim(done.2)}" } }
+    done.1
+}
+
+pub fn Repo.try_git(r: Repo, args: [str], stdin: str = "") -> (i32, str, str) needs { Disk } fails { Refused } {
+    let all: Vec<str> = ["--git-dir=${r.store}", "--work-tree=${r.tree}", "-C", r.tree.clone(), "--literal-pathspecs"]
+    for a in args { all.push(a.clone()) }
+    call(all, r.index, stdin, false)?
+}
+
+/// Runs git with its output going straight to ours, whatever bytes it holds.
+pub fn Repo.show(r: Repo, args: Vec<str>) needs { Disk } fails { Refused } {
+    let all: Vec<str> = ["--git-dir=${r.store}", "--work-tree=${r.tree}", "-C", r.tree.clone(), "--literal-pathspecs"]
+    for a in args { all.push(a.clone()) }
+    let done = call(all, r.index, "", true)?
+    if done.0 != 0 { fail Refused { why: "git ${args[0]}: ${std.text.trim(done.2)}" } }
+}
+
+/// Runs git with these names, each ended by a zero byte, as its input.
+pub fn Repo.feed(r: Repo, args: [str], names: Vec<str>) -> str needs { Disk } fails { Refused } {
+    let text: str = ""
+    for n in names { text.push(n); text.push_byte(0) }
+    let file = std.path.join(r.store, "input")
+    write(file, text)?
+    r.git(args, file)?
+}
+
+/// The parts of a list whose items end with a zero byte.
+pub fn items(text: str) -> Vec<str> { [part.clone() for part in std.text.split(text, "\0") if !part.is_empty()] }
+
+/// Puts the folder as it is now in the store, and gives the id of its tree.
+pub fn Repo.snapshot(r: Repo) -> str needs { Disk } fails { Refused } {
+    r.git(["add", "-A"])?
+    std.text.trim(r.git(["write-tree"])?)
+}
+
+pub struct Change {
+    /// A, M, D or T, as git names them.
+    pub kind: str
+    pub path: str
+    /// The file mode on either side; "160000" is a repository of its own.
+    pub before: str
+    pub after: str
+    pub blob: str
+}
+
+pub fn Repo.changes(r: Repo, from: str, to: str) -> Vec<Change> needs { Disk } fails { Refused } {
+    let parts = items(r.git(["diff-tree", "-r", "-z", "--no-renames", from.clone(), to.clone()])?)
+    let out: Vec<Change> = []
+    let at: u64 = 0
+    while at + 1 < parts.len() {
+        // `:100644 100755 <blob> <blob> M`, then the path.
+        let f = std.text.split(parts[at], " ")
+        if f.len() != 5 { fail Refused { why: "git diff-tree gave an answer this program does not understand" } }
+        out.push(Change { kind: f[4].clone(), path: parts[at + 1].clone(), before: std.text.trim_matches(f[0], ":"), after: f[1].clone(), blob: f[3].clone() })
+        at += 2
+    }
+    out
+}
+
+pub fn read(path: str) -> str needs { Disk } fails { Refused } {
+    try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { kind, .. } => fail Refused { why: "cannot read $path: ${kind.message()}" },
+        std.Malformed { .. } => fail Refused { why: "$path is not text" },
+    }
+}
+
+pub fn write(path: str, text: str) needs { Disk } fails { Refused } {
+    try { std.sys.Fs.write_atomic(path, text)? } catch { std.sys.IoError { kind, .. } => fail Refused { why: "cannot write $path: ${kind.message()}" } }
+}
+
+pub fn folder(path: str) needs { Disk } fails { Refused } {
+    try { std.sys.Fs.make_dir_all(path)? } catch { std.sys.IoError { kind, .. } => fail Refused { why: "cannot make $path: ${kind.message()}" } }
+}
+
+/// What stands at `path` itself, without following a link.
+pub fn kind_of(path: str) -> Option<std.sys.FileKind> needs { Disk } {
+    let s = try std.sys.Fs.lstat(path)
+    if s is .Ok(found) { .Some(found.kind) } else { .None }
+}
+
+/// Copies a file, link or whole folder without copying its data. The two
+/// share storage until one of them is written.
+pub fn clone(from: str, to: str) needs { Mac } fails { Refused } {
+    // 1: copy a link itself, not what it points to.
+    try { provide { std.mem.Arena } { let _ = Mac.clonefile(std.ffi.CStr.from_str(from)?, std.ffi.CStr.from_str(to)?, 1)? } } catch {
+        std.Malformed { .. } => fail Refused { why: "$from is not a usable name" },
+        std.os.Errno { code } => fail Refused { why: "cannot clone $from: ${std.os.Errno { code }.message()} (the folder and the checkouts must be on the same APFS disk)" },
+    }
+}
+
+/// Moves the checkout at `path` out of sight and leaves deleting it, which
+/// takes seconds, to a process that outlives us. That one also takes what an
+/// earlier one did not finish.
+pub fn discard(work: str, path: str) needs { Disk } fails { Refused, std.sys.IoError } {
+    if kind_of(path) is .None { return }
+    std.sys.Fs.rename(path, std.path.join(work, "$REMOVED${std.sys.Clock.wall().ns}"))?
+    let cmd = std.sys.command("/bin/sh")
+    for a in ["-c", "nohup /bin/rm -rf -- \"$$0/$REMOVED\"* </dev/null >/dev/null 2>&1 &", work.clone()] { std.sys.arg(mut cmd, a) }
+    let _ = std.sys.Process.run_status(cmd)?
+}
+
+/// No checkout can have such a name.
+priv const REMOVED: str = ".removed-"

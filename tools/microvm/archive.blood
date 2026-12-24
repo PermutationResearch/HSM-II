@@ -1,0 +1,34 @@
+namespace microvm
+
+/// The archive Linux unpacks into memory at start ("newc" cpio): only regular
+/// files at the top, all owned by root.
+pub struct Archive { priv bytes: Vec<u8> = [], priv count: u32 = 0 }
+
+priv fn hex(n: u32, mut out: Vec<u8>) {
+    let digits = std.bytes.of_str("0123456789abcdef")
+    for i in 0..8u32 { out.push(digits[((n >> (28 - i * 4)) & 15).to_u64()]) }
+}
+
+pub fn add(mut out: Vec<u8>, more: [u8]) { for b in more { out.push(b) } }
+
+priv fn pad(mut out: Vec<u8>) { while out.len() % 4 != 0 { out.push(0) } }
+
+priv fn entry(mut a: Archive, name: str, mode: u32, data: [u8]) {
+    a.count += 1
+    add(mut a.bytes, std.bytes.of_str("070701"))
+    // inode, mode, user, group, links, time, size, two devices, name length, checksum
+    for n in [a.count, mode, 0, 0, 1, 0, data.len().to_u32(), 0, 0, 0, 0, name.len().to_u32() + 1, 0] { hex(n, mut a.bytes) }
+    add(mut a.bytes, std.bytes.of_str(name))
+    a.bytes.push(0)
+    pad(mut a.bytes)
+    add(mut a.bytes, data)
+    pad(mut a.bytes)
+}
+
+pub fn Archive.file(mut a: Archive, name: str, permissions: u32, data: [u8]) { entry(mut a, name, 0x8000 | permissions, data) }
+
+pub fn Archive.finish(move a: Archive) -> Vec<u8> {
+    let all = move a
+    entry(mut all, "TRAILER!!!", 0, [])
+    all.bytes.clone()
+}

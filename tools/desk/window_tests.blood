@@ -1,0 +1,185 @@
+/// The window without a screen: what it lays out, and what keys and clicks do.
+namespace desk.tests
+
+fn board() -> desk.Board {
+    let rows: Vec<desk.Row> = []
+    for i in 0..60u64 { rows.push(desk.Row { text: "Issue $i with a title that is long enough to need more than one line in a narrow window, as real ones do", detail: "t-$i · someone", side: "P1", tone: .Warn }) }
+    desk.Board { ready: true, headline: "Company OS is ready", needs: 2, pages: [
+        desk.Page { name: "Today", count: 2, sections: [
+            desk.Section { title: "Needs you", rows: [desk.Row { text: "First", side: "3h" }, desk.Row { text: "Second" }] },
+            desk.Section { title: "Agents running", note: "None right now." },
+            desk.Section { title: "Broken", trouble: "company-os did not answer in 20 seconds" },
+        ] },
+        desk.Page { name: "Work", sections: [desk.Section { title: "Ready", rows }] },
+        desk.Page { name: "Agent", sections: [desk.Section { title: "Code index", rows: [desk.Row { text: "9 files" }] }] },
+    ] }
+}
+
+fn state() -> desk.State { desk.State { board: board(), me: "desk" } }
+
+fn faults(w: ui.Scene<desk.Msg>) -> str {
+    let out: str = ""
+    for f in ui.lint_layout(w, ui.LayoutLintConfig { check_text_below_6pt: true }) { out.push("${f.rule.slug()}: ${f.detail}\n") }
+    out
+}
+
+test "every page is laid out without overlaps, cut text or tiny targets" {
+    for tab in 0..3u64 {
+        for width in [860.0f32, 480.0f32, 360.0f32] {
+            let s = state()
+            s.tab = tab
+            let w = ui.Scene.open<desk.Msg>(2048, width, 720.0)
+            let sh = ui.FakeShell {}
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, desk.draw)
+            assert faults(w) == ""
+        }
+    }
+}
+
+/// Keeps the message a key sends, since the toolkit's test call cannot read or run things.
+struct Heard { s: desk.State, msgs: Vec<desk.Msg> = [] }
+fn heard_draw(h: Heard, mut v: ui.View<desk.Msg>) { desk.draw(h.s, mut v) }
+
+fn press(mut w: ui.Scene<desk.Msg>, mut h: Heard, key: ui.KeyIn) needs { desk.Desk } {
+    let sh = ui.FakeShell {}
+    h.msgs = []
+    w.input_with(mut h, ui.Input.Key { key }, heard_draw) { mut h, move msg, move cmds => h.msgs.push(move msg); cmds }
+    assert h.msgs.len() == 1
+    desk.on(mut h.s, h.msgs[0].clone())
+    w.invalidate()
+    let _ = w.step_with(h, mut sh, ui.OutlineText {}, heard_draw)
+}
+
+/// Where `page` draws the chosen row.
+fn row_id(s: desk.State) -> Option<ui.Id> {
+    let .Some(p) = s.page() else { return .None }
+    let left = s.row
+    for i in 0..p.sections.len() {
+        if left < p.sections[i].rows.len() {
+            return .Some(ui.key("root").child("page-${s.tab}-${s.first}").index(i).child("rows").index(s.row))
+        }
+        left -= p.sections[i].rows.len()
+    }
+    .None
+}
+
+/// The chosen row is drawn, wholly inside the page.
+fn in_sight(w: ui.Scene<desk.Msg>, s: desk.State) -> bool {
+    let .Some(id) = row_id(s) else { return false }
+    let .Some(row) = w.rect_of(id) else { return false }
+    let .Some(page) = w.rect_of(ui.key("root").child("page-${s.tab}-${s.first}")) else { return false }
+    row.h > 0.0 && row.y >= page.y && row.y + row.h <= page.y + page.h
+}
+
+fn arrows() needs { desk.Desk } {
+    let h = Heard { s: state() }
+    let w = ui.Scene.open<desk.Msg>(2048, 480.0, 720.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(h, mut sh, ui.OutlineText {}, heard_draw)
+    press(mut w, mut h, .Char { ch: 50 })
+    assert h.s.tab == 1
+    press(mut w, mut h, .Down)
+    assert h.s.row == 0 && h.s.chosen
+    for _i in 0..70 {
+        press(mut w, mut h, .Down)
+        assert in_sight(w, h.s)
+    }
+    assert h.s.row == 59
+    for _i in 0..70 {
+        press(mut w, mut h, .Up)
+        assert in_sight(w, h.s)
+    }
+    assert h.s.row == 0 && h.s.first == 0
+}
+
+test "arrows choose, and keep the choice in view" { provide { std.sys.Host } { arrows() } }
+
+fn clicks() needs { desk.Desk } {
+    let s = state()
+    desk.on(mut s, .Pick(0))
+    assert s.row == 0 && s.chosen && s.said == ""
+    desk.on(mut s, .Pick(1))
+    assert s.row == 1
+    desk.on(mut s, .Tab(1))
+    assert s.tab == 1 && s.row == 0 && !s.chosen
+    desk.on(mut s, .Tab(9))
+    assert s.tab == 1
+}
+
+fn click_title() needs { desk.Desk } {
+    let h = Heard { s: state() }
+    let w = ui.Scene.open<desk.Msg>(2048, 480.0, 720.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(h, mut sh, ui.OutlineText {}, heard_draw)
+    let .Some(id) = row_id(desk.State { row: 1, ..state() }) else { assert false; return }
+    let .Some(row) = w.rect_of(id) else { assert false; return }
+    // Far from the label at its right end.
+    send(mut w, mut h, .Down { x: row.x + 20.0, y: row.y + row.h / 2.0 })
+    send(mut w, mut h, .Up { x: row.x + 20.0, y: row.y + row.h / 2.0 })
+    assert h.s.chosen && h.s.row == 1
+}
+
+test "a row can be clicked anywhere" { provide { std.sys.Host } { click_title() } }
+
+test "beside a terminal, all six page names fit" {
+    let s = state()
+    s.hosted = true
+    s.board.pages = []
+    for name in ["Today", "Work", "Company", "Code", "Actions", "Agent"] { s.board.pages.push(desk.Page { name: name.clone(), count: 88 }) }
+    for tab in 0..6u64 {
+        s.tab = tab
+        let w = ui.Scene.open<desk.Msg>(2048, 380.0, 720.0)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, desk.draw)
+        assert faults(w) == ""
+    }
+}
+
+test "one click chooses and a new page forgets the choice" { provide { std.sys.Host } { clicks() } }
+
+fn send(mut w: ui.Scene<desk.Msg>, mut h: Heard, input: ui.Input) needs { desk.Desk } {
+    let sh = ui.FakeShell {}
+    h.msgs = []
+    w.input_with(mut h, input, heard_draw) { mut h, move msg, move cmds => h.msgs.push(move msg); cmds }
+    for m in h.msgs { desk.on(mut h.s, m.clone()) }
+    w.invalidate()
+    let _ = w.step_with(h, mut sh, ui.OutlineText {}, heard_draw)
+}
+
+fn typing() needs { desk.Desk } {
+    let h = Heard { s: state() }
+    h.s.tab = 2
+    // Refresh does nothing while reading, so this test starts no program.
+    h.s.board.reading = true
+    let w = ui.Scene.open<desk.Msg>(2048, 860.0, 720.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(h, mut sh, ui.OutlineText {}, heard_draw)
+    let .Some(at) = w.rect_of(ui.key("root").child("forms").child("task")) else { assert false; return }
+    send(mut w, mut h, .Down { x: at.x + 20.0, y: at.y + at.h / 2.0 })
+    send(mut w, mut h, .Up { x: at.x + 20.0, y: at.y + at.h / 2.0 })
+    // Every letter here is also a shortcut of the window.
+    for c in ["k", "j", "1", "2"] {
+        send(mut w, mut h, .Key { key: .Char { ch: c.byte(0).to_u32() } })
+    }
+    assert h.s.task == "kj12"
+    assert h.s.tab == 2 && !h.s.chosen
+}
+
+test "typing in a field does not press the window's shortcuts" { provide { std.sys.Host } { typing() } }
+
+fn finding() needs { desk.Desk } {
+    let s = state()
+    s.tab = 2
+    s.found = .Some(desk.Section { title: "Found", rows: [desk.Row { text: "a.rs" }, desk.Row { text: "b.rs" }] })
+    for _ in 0..3 { desk.on(mut s, .Step(1)) }
+    assert s.row == 2
+    desk.on(mut s, .Words("x"))
+    assert !s.chosen
+    desk.on(mut s, .Start)
+    assert s.said.starts_with("Say what to do")
+    desk.on(mut s, .Words("  "))
+    desk.on(mut s, .Find)
+    assert s.finding_ns == 0
+}
+
+test "found rows come before the index, and empty forms do nothing" { provide { std.sys.Host } { finding() } }

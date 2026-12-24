@@ -1,0 +1,61 @@
+{
+  "queries": 24,
+  "queries_sha256": "e3dda4d27ccb18e1b011ed4286c0c5e1b4cfbed25fbd9db558da44905621bf90",
+  "root": "crates",
+  "root_hash": "d431580f7fff26e4427d1183d4166d2d66f579a98d1e1f8f2d581139debd635e",
+  "chunks": 5452,
+  "modes": {
+    "keyword": {
+      "recall_at_1": 9,
+      "recall_at_5": 13,
+      "recall_at_10": 15,
+      "mrr": 0.463,
+      "median_ms": 75,
+      "max_ms": 349,
+      "ranks": [
+        2,
+        null,
+        1,
+        null,
+        1,
+        14,
+        1,
+        2,
+        1,
+        null,
+        null,
+        3,
+        27,
+        null,
+        1,
+        22,
+        1,
+        7,
+        3,
+        7,
+        1,
+        1,
+        null,
+        1
+      ]
+    },
+    "vector": {
+      "recall_at_1": 9,
+      "recall_at_5": 17,
+      "recall_at_10": 18,
+      "mrr": 0.503,
+      "median_ms": 217,
+      "max_ms": 584,
+      "ranks": [1, 2, 1, null, 1, 5, 1, 7, 1, null, null, 4, 16, 4, 3, 1, 2, 11, 5, 1, 1, 2, 26, 1]
+    },
+    "hybrid": {
+      "recall_at_1": 9,
+      "recall_at_5": 16,
+      "recall_at_10": 19,
+      "mrr": 0.51,
+      "median_ms": 241,
+      "max_ms": 608,
+      "ranks": [1, 7, 1, null, 1, 2, 1, 4, 1, null, null, 2, 8, 6, 1, 4, 1, 4, 19, 2, 1, 2, null, 1]
+    }
+  }
+}
