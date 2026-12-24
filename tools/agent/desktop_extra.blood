@@ -70,6 +70,8 @@ const computer = new Proxy({}, {
 });
 async function wait(what, timeout = 10000, interval = 100, label = "") {
   if (typeof what !== "function") return sleep(what);
+  // omp names them: wait(what, { timeout, interval, label }).
+  if (typeof timeout === "object") ({ timeout = 10000, interval = 100, label = "" } = timeout);
   const until = Date.now() + timeout;
   for (;;) {
     const got = await what();

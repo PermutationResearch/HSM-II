@@ -1173,7 +1173,10 @@ own keys and buttons. Input is sent only after five quiet seconds, stops when
 you touch something, and Escape during a call closes the desktop to that chat
 until `/computer on`; what a gesture holds is let go. Where it cannot listen, no
 input is sent. It needs `libXi` on X11 and, on a Mac, Input Monitoring for your
-terminal; Wayland gives no way to listen, so this protection is not there.
+terminal (System Settings > Privacy & Security > Input Monitoring). If you accept
+input with no listener, `agent config computer.unwatched_input true` sends it;
+it is off, and a project cannot turn it on. Wayland gives no way to listen, so
+this protection is not there.
 
 `capabilities`, `features`, `focused_window`, `tree_delta` and `close` answer
 what their names say. A `run` script sees `args`, and with `read_only` may only

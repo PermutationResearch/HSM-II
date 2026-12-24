@@ -228,7 +228,7 @@ test("dialogs wait, downloads arrive, and state is saved and loaded", async (t) 
 
 test("hover, drag, scroll, console, trace, recording, vitals and React", async (t) => {
   const at = await site(t);
-  const { s, ok, becomes } = await browser(t);
+  const { s, b, ok, becomes } = await browser(t);
   await ok({ action: "open", url: `${at}/` });
   await ok({ action: "hover", selector: "#tip" });
   await becomes("hovered");
@@ -245,6 +245,20 @@ test("hover, drag, scroll, console, trace, recording, vitals and React", async (
     "seen",
   );
   await ok({ action: "wait", url: "/^http:.*\\/$/" });
+  await ok({
+    action: "evaluate",
+    script: "document.body.insertAdjacentHTML('beforeend','<p id=note>ready now</p>')",
+  });
+  await ok({ action: "wait", selector: "#note", text: "ready now", exact: true });
+  await ok({ action: "wait", selector: "#note", text: "ready" });
+  const part = await b({
+    action: "wait",
+    selector: "#note",
+    text: "ready",
+    exact: true,
+    timeout_seconds: 1,
+  });
+  assert.match(part.text, /waited 1/);
   await ok({ action: "har_start" });
   assert.equal(await ok({ action: "screenshot", silent: true }), "a picture was taken");
   await ok({ action: "open", url: `${at}/`, wait_until: "networkidle0" });

@@ -519,6 +519,35 @@ print(ask.decompileFunction(found['gate'], 60, ghidra.getMonitor()).getDecompile
   },
 );
 
+// About 700 MB from GitHub and Adoptium, so only when asked for: GHIDRA_FETCH=1.
+test(
+  "Ghidra and Java fetched from their real releases decompile",
+  { skip: !process.env.GHIDRA_FETCH, timeout: 500_000 },
+  async (t) => {
+    const s = server(t, ["--network", "all", "--answering"], {
+      settings: { ghidra: { download: true }, disassembler: { backend: "binutils" } },
+      env: { JAVA_HOME: undefined },
+    });
+    built(s);
+    const d = async (args, ...answers) => {
+      const call = s.call("dsm", { path: "prog", ...args });
+      for (const said of answers) await s.answer(said);
+      const r = await call;
+      assert.equal(r.bad, false, `${JSON.stringify(args)}: ${r.text}`);
+      return r.text;
+    };
+    assert.match(await d({ action: "decompile", target: "gate" }, "y"), /secret_check\(/);
+    const id = (await d({ action: "open" })).match(/database (\S+)/)[1];
+    writeFileSync(join(s.root, "desk/leaves.json"), '{"ask":["python3*"]}');
+    const code =
+      "sorted(f.getName() for f in currentProgram.getFunctionManager().getFunctions(True))";
+    assert.match(
+      await d({ action: "exec", id, code, timeout: 240 }, "y"),
+      /'gate'[^]*'secret_check'/,
+    );
+  },
+);
+
 /** `exec` on a program of the project, with the person saying yes. */
 function scripts(t, disassembler, more = {}) {
   const s = server(t, ["--answering"], {
