@@ -114,7 +114,8 @@ await step("requests that meet a sandbox while it wakes", async () => {
   await other.pause();
   // Two at once: one wakes it, the other finds it awake.
   const both = await Promise.all([api("POST", "/connect"), api("POST", "/connect")]);
-  assert.deepEqual(both.map(([status]) => status).sort(), [201, 201], JSON.stringify(both));
+  // One of them woke it, and the other found it awake.
+  assert.deepEqual(both.map(([status]) => status).sort(), [200, 201], JSON.stringify(both));
   await other.pause();
   const waking = api("POST", "/resume");
   await new Promise((r) => setTimeout(r, 300));

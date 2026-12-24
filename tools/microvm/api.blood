@@ -387,7 +387,7 @@ pub fn rouse(id: str, me: str) needs { Stay } fails { Refused, std.sys.IoError }
     let life = life_in(dir)
     if life.asked > 0u64 {
         life.seconds = std.num.min(std.num.max(life.asked, 300u64), most_hours() * 3600u64)
-        life.ends = 0i64
+        life.ends = now_s() + life.seconds.to_i64()
         note_life(dir, life)?
     }
     go_on(id, me)?
@@ -525,12 +525,13 @@ priv fn pause_sandbox(id: str, memory: bool, me: str) needs { Serving } fails { 
 }
 
 /// Wakes a paused sandbox, with a new end.
-priv fn wake_sandbox(id: str, seconds: u64, memory: bool, me: str) needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+priv fn wake_sandbox(id: str, seconds: u64, memory: bool, me: str) -> bool needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
     team_has_room(1u64)?
     let dir = named(machines(), id)?
     let life = life_in(dir)
     life.seconds = seconds
-    life.ends = 0i64
+    // Set here, so that two that wake it at once do not leave it without an end.
+    life.ends = now_s() + seconds.to_i64()
     // Without its memory it starts afresh from its disk.
     let saved = std.path.join(dir, "state")
     if !memory && there(saved) {
@@ -540,7 +541,7 @@ priv fn wake_sandbox(id: str, seconds: u64, memory: bool, me: str) needs { Servi
         std.sys.Fs.remove(saved)?
     }
     note_life(dir, life)?
-    go_on(id, me)?
+    woken(id, me)?
 }
 
 /// A running sandbox that is to live longer; never shorter than it would.
@@ -620,7 +621,7 @@ priv fn sandbox_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Repl
         "resume" => {
             let seconds = lifetime(ask.timeout ?? 15i64)?
             if l.state == "running" { fail Wrong { status: 409u16, why: "Sandbox $id is already running" } }
-            wake_sandbox(id, seconds, ask.memory ?? true, s.me)?
+            let _ = wake_sandbox(id, seconds, ask.memory ?? true, s.me)?
             return json_reply(201u16, sandbox_of(s, id, life.template))
         },
         "connect" => {
@@ -629,9 +630,9 @@ priv fn sandbox_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Repl
             let older = !r.path.starts_with("/v2/")
             let said = if older { ask.timeout ?? fail wrong("timeout is required") } else { ask.timeout ?? 300i64 }
             let seconds = if older && said <= 0i64 { 0u64 } else { lifetime(said)? }
-            let slept = l.state != "running"
-            if slept { wake_sandbox(id, if seconds == 0u64 { 15u64 } else { seconds }, ask.memory ?? true, s.me)? } else if seconds > 0u64 { extend(id, seconds)? }
-            return json_reply(if slept { 201u16 } else { 200u16 }, sandbox_of(s, id, life.template))
+            let woke = l.state != "running" && wake_sandbox(id, if seconds == 0u64 { 15u64 } else { seconds }, ask.memory ?? true, s.me)?
+            if !woke && seconds > 0u64 { extend(id, seconds)? }
+            return json_reply(if woke { 201u16 } else { 200u16 }, sandbox_of(s, id, life.template))
         },
         "fork" => return fork_reply(s, id, ask, life)?,
         "snapshots" => {

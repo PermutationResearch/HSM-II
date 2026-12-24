@@ -210,14 +210,17 @@ priv fn machine_lock(dir: str) -> std.os.Fd needs { Stay } fails { std.sys.IoErr
 }
 
 /// A line to a machine's keeper. A paused machine goes on first.
-priv fn reach(name: str, me: str) -> i32 needs { Stay } fails { Refused, std.sys.IoError } {
+priv fn reach(name: str, me: str) -> i32 needs { Stay } fails { Refused, std.sys.IoError } { raised(name, me)?.0 }
+
+/// The line, and whether it was this call that woke the machine.
+priv fn raised(name: str, me: str) -> (i32, bool) needs { Stay } fails { Refused, std.sys.IoError } {
     let dir = named(machines(), name)?
     if !there(dir) { fail Refused { why: "there is no machine $name" } }
-    if call(std.path.join(dir, "line")) is .Some(line) { return line }
+    if call(std.path.join(dir, "line")) is .Some(line) { return (line, false) }
     let held = machine_lock(dir)?
     defer { let _ = try std.sys.Fs.close(move held) }
     // Whoever held it before may have woken it.
-    if call(std.path.join(dir, "line")) is .Some(line) { return line }
+    if call(std.path.join(dir, "line")) is .Some(line) { return (line, false) }
     if !there(std.path.join(dir, "state")) && !there(std.path.join(dir, "cold")) { fail Refused { why: "$name has ended without being paused, such as by a restart of the Mac; throw it away with: microvm stop $name" } }
     raise(dir, name, me)?
     // One that cannot be mounted again does not keep the machine from going on.
@@ -225,10 +228,17 @@ priv fn reach(name: str, me: str) -> i32 needs { Stay } fails { Refused, std.sys
         Refused { why } => log_line(dir, "error", why),
         std.sys.IoError { kind, path } => log_line(dir, "error", "$path: ${kind.message()}"),
     }
-    call(std.path.join(dir, "line")) ?? fail Refused { why: "$name did not go on" }
+    (call(std.path.join(dir, "line")) ?? fail Refused { why: "$name did not go on" }, true)
 }
 
 pub fn go_on(name: str, me: str) needs { Stay } fails { Refused, std.sys.IoError } { leave(reach(name, me)?) }
+
+/// Wakes a paused machine; false when it ran, or another woke it first.
+pub fn woken(name: str, me: str) -> bool needs { Stay } fails { Refused, std.sys.IoError } {
+    let (line, mine) = raised(name, me)?
+    leave(line)
+    mine
+}
 
 /// Asks the keeper for something that is done or refused.
 priv fn request(line: i32, kind: u8, body: [u8]) needs { Stay } fails { Refused } {
