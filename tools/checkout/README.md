@@ -346,8 +346,11 @@ run, then answers SMB 3.1.1, or SMB 2.1 to a client that does not offer it:
 
 - Package folders, and ignored files brought with `--with` or a `local` rule, are
   **the folder's own until the checkout writes them**: an install run in the
-  folder afterwards shows in the checkout. A copy keeps them as they were. Writes
-  in a checkout never reach the folder either way. `--take` always copies.
+  folder afterwards shows in the checkout. A copy keeps them as they were, which
+  is what `ovnfs` documents of its cache paths: a fence at the moment of opening.
+  Writes in a checkout never reach the folder either way. `--take` always copies.
+  For a copy that does follow the folder, name it with a rule, `cache
+  node_modules`: then it is the folder itself, and writes reach it too.
 - `serve stop` and a restart of the Mac unmount it. It is mounted again when the
   server next starts: by `serve start`, or by the next command that needs it.
   Until then its folder is empty.

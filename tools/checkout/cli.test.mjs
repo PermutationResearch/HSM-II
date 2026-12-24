@@ -960,3 +960,34 @@ test("an edit in the folder does not follow a file to the name the checkout gave
   assert.notEqual(l.run("apply", "c").status, 0);
   assert.deepEqual(l.state(), before);
 });
+
+test("a copy follows the folder's caches where a `cache` rule says so", (t) => {
+  const l = lab(t, { ".gitignore": "node_modules/\ntarget/\n", a: "a\n" });
+  l.put("node_modules/m/old.js", "old");
+  l.put("target/built", "old");
+  l.ok("new", ".", "--name", "kept", "--copy");
+  l.ok(
+    "new",
+    ".",
+    "--name",
+    "c",
+    "--copy",
+    "--rule",
+    "cache node_modules",
+    "--rule",
+    "cache target",
+  );
+  // What an install and a build in the folder leave afterwards.
+  l.put("node_modules/n/new.js", "new");
+  l.put("target/built", "new");
+  const read = (name, path) => {
+    const file = join(l.root, "work", name, path);
+    return existsSync(file) ? readFileSync(file, "utf8") : null;
+  };
+  assert.equal(read("c", "node_modules/n/new.js"), "new");
+  assert.equal(read("c", "target/built"), "new");
+  // Without the rule a copy is as the folder was, as ovnfs's cache paths are.
+  assert.equal(read("kept", "node_modules/n/new.js"), null);
+  assert.equal(read("kept", "node_modules/m/old.js"), "old");
+  assert.equal(read("kept", "target/built"), null);
+});
