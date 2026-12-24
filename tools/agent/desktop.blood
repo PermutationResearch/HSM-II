@@ -70,10 +70,15 @@ pub fn desk_run(words: [str], input: str = "") -> str needs { Machine } fails { 
     ran.text
 }
 
-/// The screen is shown no wider than this, and x and y mean the shown pixels.
-pub fn Shop.shown_width(s: Shop, real: u64) -> u64 needs { std.sys.Fs, std.sys.Env } fails { Failed } {
-    let most = settings(s.root, "")?.number(-1.0, "computer", "max_width", 1280.0).to_u64()
-    std.num.min(real, std.num.clamp(most, 320, 7680))
+/// The width a picture of `real` by `tall` is shown in: no wider than
+/// computer.max_width and no taller than computer.max_height. x and y mean the
+/// shown pixels. A height of 0 is not known.
+pub fn Shop.shown_width(s: Shop, real: u64, tall: u64) -> u64 needs { std.sys.Fs, std.sys.Env } fails { Failed } {
+    let set = settings(s.root, "")?
+    let wide = std.num.clamp(set.number(-1.0, "computer", "max_width", 1280.0).to_u64(), 320, 7680)
+    let high = std.num.clamp(set.number(-1.0, "computer", "max_height", 896.0).to_u64(), 200, 4320)
+    let most = if tall == 0 { wide } else { std.num.min(wide, high * real / tall) }
+    std.num.min(real, most)
 }
 
 /// The size of the screen in the units the mouse moves in.
@@ -89,7 +94,7 @@ pub fn screen_size() -> (u64, u64) needs { Machine } fails { Failed } {
 /// A shown position as the screen counts it.
 pub fn Shop.real(s: Shop, x: u64, y: u64) -> (str, str) needs { Machine } fails { Failed } {
     let (w, h) = screen_size()?
-    let shown = s.shown_width(w)?
+    let shown = s.shown_width(w, h)?
     if shown == 0 || x >= shown || y >= h * shown / w { fail Failed { why: "($x, $y) is off the screen, which is ${shown}x${h * shown / std.num.max(w, 1)}; take a screenshot" } }
     ("${x * w / shown}", "${y * w / shown}")
 }
@@ -113,6 +118,13 @@ pub fn Shop.computer(s: Shop, input: str) -> str needs { Machine } fails { Faile
     let a = given<Move>("computer", input)?
     s.may_drive()?
     s.give_notice()?
+    s.pick_display(mut a)?
+    if s.takes_over(mut a)? is .Some(said) { return said }
+    s.act_on_desktop(a)?
+}
+
+/// One action, as it is asked.
+pub fn Shop.act_on_desktop(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
     s.show_cursor(a)?
     if s.extra_desktop(a)? is .Some(said) { return said }
     if s.more_desktop(a)? is .Some(said) { return said }
@@ -176,7 +188,7 @@ priv fn Shop.on_x(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
 }
 
 /// Keys and clicks for one window without bringing it forward.
-priv fn Shop.behind(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
+pub fn Shop.behind(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
     let id = window_id(a.window)?
     let linux = std.os.linux()
     match a.action {
