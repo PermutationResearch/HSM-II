@@ -81,3 +81,24 @@ test("keybindings.yml moves editing keys and commands, and says what it cannot",
   assert.match(r.out, /app\.nothing: there is no such action/);
   assert.match(r.out, /cannot tell ctrl\+shift\+f apart/);
 });
+
+test("statusLine presets, own segments, separators and ascii symbols", async (t) => {
+  const l = await lab(t, []);
+  settings(l, { statusLine: { leftSegments: ["model", "path", "nothing"], rightSegments: ["pi"], separator: "slash" } });
+  const own = await l.type([["\u203a ", "\x04"]]);
+  assert.match(own.out, /m \/ src {10,}/, own.err + own.out);
+  assert.match(own.out, /there is no segment nothing/);
+  settings(l, { statusLine: { preset: "minimal" }, symbolPreset: "ascii" });
+  const minimal = await l.type([["\u203a ", "\x04"]]);
+  assert.match(minimal.out, /src > main \+1/, minimal.out);
+});
+
+test("theme.dark and colorBlindMode colour what is said", async (t) => {
+  const l = await lab(t, []);
+  settings(l, { theme: { dark: "light" } });
+  const light = await l.type([["\u203a ", "/nonsense\r"], ["/help", "\x04"]]);
+  assert.match(light.out, /\x1b\[38;5;/, light.out);
+  settings(l, { colorBlindMode: true });
+  const blind = await l.type([["\u203a ", "/nonsense\r"], ["/help", "\x04"]]);
+  assert.match(blind.out, /\x1b\[38;5;/, blind.out);
+});

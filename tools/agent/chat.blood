@@ -246,6 +246,7 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
         let chord = c.as_str() ?? continue
         line.keys.push((key_bytes(chord) ?? continue, "/shortcut $chord"))
     }
+    for n in status_unknown(t.set) { v.say("${DIM}statusLine: there is no segment ${plain(n)}$OFF\n")? }
     for said in line.bind()? { v.say("${DIM}keybindings: ${plain(said)}$OFF\n")? }
     t.ext_begin(mut v)?
     if links_on(t.set) && !ext_named(t.mind.desk, "linkSchemes").is_empty() && key_bytes("alt-o") is .Some(k) { line.keys.push((k, "/links")) }
