@@ -1216,3 +1216,14 @@ wants `chromium`, and `desktop.test.mjs` also `Xvfb`, `xdotool`, `xclip` and
 ImageMagick. `desktop-more.test.mjs` adds `tesseract`, GTK 3 and AT-SPI for
 Python, `dbus-daemon` and `xrandr`; `desktop-extra.test.mjs` also `ffmpeg` and
 `pulseaudio`. A test of `dsm.test.mjs` uses radare2 where it is installed.
+
+## Small commands
+
+`agent config` takes omp's `list`, `get KEY`, `set KEY VALUE`, `reset KEY` and
+`path` (`--json`; `list --scope global|project`), besides `config KEY [VALUE]`.
+`agent read PATH[:LINES]` shows a file or an address as the model would see it.
+`agent grep PATTERN [PATH]` searches with Git, in a repository or not (`-g`,
+`-C`, `-l`, `-f`, `-c`, `--no-gitignore`). `agent worktree list|clear` shows and
+removes the private copies we keep (`clear` leaves those with changes unless
+`--all`), and `worktree add PATH [COMMIT]` adds a Git worktree. `agent mv FROM
+TO` moves a folder together with the chats that belong to it.
