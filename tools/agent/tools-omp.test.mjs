@@ -859,3 +859,54 @@ test("magic mode has a second model write what the first one asks for", async (t
   assert.match(said, /\[a\.js\] changed\n@@ line 1\n-let retries = 1;\n\+let retries = 3;/);
   assert.match(said, /\[b\.js\] not applied: `nowhere` is not in the file/);
 });
+
+test("find.verifyModel names the judge and find.hitThreshold what counts", async (t) => {
+  const l = await lab(t, [
+    { calls: [["find", { query: "where the retry delay grows", grep_keywords: ["backoff"] }]] },
+    { say: '{"1":0.9,"2":0.05}' },
+    { say: "done" },
+  ]);
+  config(l, { find: { verifyModel: "judge-7", hitThreshold: 0.01 } });
+  put(l, "net.js", "function backoff(n) {\n  return 2 ** n; // retry delay grows\n}\n");
+  put(l, "other.js", "// backoff button\n");
+  await l.pipe("go\n");
+  assert.equal(l.asked[1].body.model, "judge-7");
+  assert.match(answers(l)[0], /^2 hits for .* \(τ 0\.01\)/);
+});
+
+test("ask.enabled, lsp.workspaceDiagnostics and edit.blackbox are kept to", async (t) => {
+  const a = await run(t, [["lsp", { action: "diagnostics", path: "*" }]], {
+    ask: { enabled: false },
+    lsp: { workspaceDiagnostics: false },
+  });
+  assert.ok(!offered(a.l).some((f) => f.name === "ask"));
+  assert.match(a.said[0], /lsp\.workspaceDiagnostics/);
+
+  for (const enabled of [true, false]) {
+    const b = await run(
+      t,
+      [["edit", { path: "ok.py", old: "x = 1", new: "x = (" }]],
+      { edit: { blackbox: { enabled } } },
+      (l) => put(l, "ok.py", "x = 1\n"),
+    );
+    assert.match(b.said[0], /now has errors/);
+    const kept = join(b.l.root, "state", b.l.state()[0], "blackbox.jsonl");
+    assert.equal(existsSync(kept), enabled);
+  }
+});
+
+test("bash.direnv loads .envrc, within its time, unless off", async (t) => {
+  for (const [bash, script, said] of [
+    [{}, "echo 'export WHO=mine'", "got mine"],
+    [{ direnv: "off" }, "echo 'export WHO=mine'", "got"],
+    [{ direnvLoadTimeoutMs: 1000 }, "sleep 20; echo 'export WHO=mine'", "got"],
+  ]) {
+    const a = await run(t, [["bash", { command: 'echo "got $WHO"' }]], { bash }, (l) => {
+      put(l, ".envrc", "");
+      mkdirSync(join(l.src, "bin"));
+      writeFileSync(join(l.src, "bin", "direnv"), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+      l.env.PATH = `${join(l.src, "bin")}:${l.env.PATH}`;
+    });
+    assert.equal(a.said[0].trim(), said, JSON.stringify(bash));
+  }
+});
