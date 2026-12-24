@@ -214,6 +214,11 @@ pub enum Command {
     },
     /// Print what happens to checkouts, as JSON lines, until interrupted.
     Subscribe,
+    /// Take a newer build from the release address in the settings.
+    Update {
+        @cli.Command(help: "only say whether there is one")
+        check: bool,
+    },
     /// Print the version and the Blood it was built with.
     Version,
     /// Show a checkout to another machine until stopped, read-only unless `--rw`.

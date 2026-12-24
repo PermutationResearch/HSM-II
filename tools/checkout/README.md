@@ -269,6 +269,16 @@ the same name. Two members need not reach each other, only the relay.
     checkout subscribe                                  what happens, one JSON line each
     checkout --mount /Volumes/x/co --state ~/co ls      other places, before the command
     checkout version --json
+    checkout update [--check]                           take a newer build
+
+`update` needs a release address, `release:` in the settings file or
+`CHECKOUTS_RELEASE`: an `https` address or a folder that holds, for each kind of
+machine, `checkout-SYSTEM-MACHINE` (as `uname -s` and `uname -m` say, the first
+in lower case) and its `.sha256`. With `release_key:` (an `ssh-ed25519 AAAA...`
+line) it also needs `.sig`, made by
+`ssh-keygen -Y sign -f KEY -n checkout FILE`, and plain `http` is then allowed.
+The build is checked, run once to ask its version, and put in place of this one
+only if newer. Nothing here publishes a build.
 
 `subscribe` prints each event from the moment it starts until Ctrl-C: `new`,
 `fork`, `snap`, `drop`, `apply`, `rm`, `send`, `pull` and `push`. No server is needed
@@ -300,7 +310,7 @@ are.
   between members that could reach each other are not tried.
 - `share` does not offer the `remote-fs` socket of ovnfs's own virtual machines.
 - WinFsp: it is Windows only, and `checkout` does not run there.
-- `update`: there are no releases to fetch. Build it again.
+- No releases are published: `update` takes them from where you put them.
 - Linux and Windows: copies are macOS `clonefile`.
 
 A repository inside the folder is left out and named when you open the checkout.
@@ -331,7 +341,7 @@ more), three runs each: `new` 5.2 to 6.1 s, `rm` 0.2 to 0.3 s; `ovnfs new` took
 
 ## Tests
 
-    blood build -o checkout && node --test cli.test.mjs serve.test.mjs mesh.test.mjs
+    blood build -o checkout && node --test cli.test.mjs serve.test.mjs mesh.test.mjs update.test.mjs
 
 `serve.test.mjs` mounts for real and starts an `sshd` of its own on 127.0.0.1.
 Last run on Linux only, with `mount_nfs` there standing for the one of macOS.

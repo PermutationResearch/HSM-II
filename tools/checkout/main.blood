@@ -24,13 +24,13 @@ priv fn list_snaps(snaps: Vec<Snap>, json: bool) needs { std.sys.Stdio } fails {
 priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.Poll } fails { Refused, std.sys.IoError } {
     // Before `places`, which makes the folders.
     if c.command is .Version {
-        // As in package.blood.
-        say(if c.json { "{\"version\":\"0.1.0\",\"toolchain\":\"blood 0.0.19\"}" } else { "checkout 0.1.0, built with blood 0.0.19" })?
+        say(if c.json { "{\"version\":\"$VERSION\",\"toolchain\":\"blood 0.0.19\"}" } else { "checkout $VERSION, built with blood 0.0.19" })?
         return 0
     }
     let p = places(c.mount, c.state)?
     match c.command {
         .Version => {},
+        .Update { check } => p.update(check)?,
         .Serve { action, memory } => {
             let limit = match memory { .Some(m) => size_of(m)?, .None => p.memory }
             return p.serve_command(action, limit, c.json)?
