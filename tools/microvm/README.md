@@ -521,6 +521,9 @@ fetches the one that vibemon pins and checks its hash;
 `vmon-kernel-aarch64` from a vibemon release works too. It is kept at
 `~/.local/share/microvm/kernel`, or where `MICROVM_KERNEL` says.
 
+If there is none at the usual place when a machine is started, it is fetched and
+checked there and then; `MICROVM_FETCH_KERNEL=0` turns that off.
+
     ./build.sh
 
 Or build the kernel: `kernel/build.sh` makes Linux 6.12.123 (checked by hash)

@@ -1,7 +1,7 @@
 // Who may do what: the operator, people who sign in and teams; and the server's
 // own housekeeping.
 import assert from "node:assert/strict";
-import { execFile, execFileSync, execSync } from "node:child_process";
+import { execFile, execFileSync, execSync, spawnSync } from "node:child_process";
 import { createHash, createHmac, generateKeyPairSync, randomBytes, verify } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
@@ -403,6 +403,50 @@ await step("fetching the guest kernel, only with the right hash", async () => {
   assert.equal(execSync(`sudo cat ${to}`, { encoding: "utf8" }), "not really a kernel");
   assert.match(fetched(hash), /there already/);
 });
+await step(
+  "run fetches the pinned kernel itself when there is none, unless told not to",
+  async () => {
+    const home = "/tmp/mv/no-kernel-home";
+    const there = `${home}/.local/share/microvm/kernel`;
+    const run = (...set) =>
+      spawnSync(
+        "sudo",
+        [
+          "env",
+          "-u",
+          "MICROVM_KERNEL",
+          `HOME=${home}`,
+          `MICROVM_HOME=${process.env.MICROVM_HOME}`,
+          `MV_GUEST=${process.env.MV_GUEST}`,
+          ...set,
+          process.env.MICROVM_BIN,
+          "run",
+          "--dir",
+          "/tmp/mv/no-kernel-folder",
+          "--",
+          "echo",
+          "started",
+        ],
+        { encoding: "utf8" },
+      );
+    execSync(`sudo mkdir -p ${home} /tmp/mv/no-kernel-folder`);
+    const off = run("MICROVM_FETCH_KERNEL=0");
+    assert.notEqual(off.status, 0);
+    assert.match(off.stderr, /no guest kernel/);
+    assert.notEqual(run("MICROVM_KERNEL=/tmp/mv/nowhere").status, 0, "a named place must hold one");
+    assert.equal(spawnSync("sudo", ["test", "-e", there]).status, 1);
+    const on = run();
+    assert.equal(on.status, 0, on.stderr);
+    assert.equal(on.stdout, "started\n");
+    assert.match(on.stderr, /fetching https:.*MICROVM_FETCH_KERNEL=0/);
+    assert.equal(
+      execSync(`sudo sha256sum ${there}`, { encoding: "utf8" }).split(" ")[0],
+      "69d1b1235381ec50f1b45cf771a7dff4a9013d452833ab34682d6283e2114010",
+    );
+    assert.doesNotMatch(run().stderr, /fetching/);
+  },
+  180_000,
+);
 await step("deleting a team ends what it had", async () => {
   const id = cli("team", "create", "gone");
   const key = { "X-API-KEY": cli("team", "key", id, "ci") };

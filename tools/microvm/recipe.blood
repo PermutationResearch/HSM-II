@@ -228,7 +228,7 @@ priv fn stage_of(stages: Vec<Stage>, name: str) -> Option<u64> {
 }
 
 /// The machine of a stage, started when it is first needed.
-priv fn machine_for(mut s: Stage, me: str, guarded: bool) -> str needs { Stay } fails { Refused, std.sys.IoError } {
+priv fn machine_for(mut s: Stage, me: str, guarded: bool) -> str needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
     if s.machine.is_empty() {
         let name = "build-${std.sys.Clock.wall().ns}"
         let k = Kind { disk: s.disk.clone(), own_disk: true, kernel: guest_kernel()?, memory: 4096, cpus: 4, mac: new_mac()?, quiet: true }

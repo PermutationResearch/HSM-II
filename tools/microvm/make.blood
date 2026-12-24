@@ -19,10 +19,8 @@ priv fn shared(dir: str) -> str needs { std.sys.Fs, std.sys.Env } fails { Refuse
     folder
 }
 
-priv fn guest_kernel() -> str needs { std.sys.Fs, std.sys.Env } fails { Refused } {
-    let kernel = kernel_path()
-    if !(std.sys.Fs.exists(kernel) ?? false) { fail Refused { why: "no guest kernel at $kernel; `microvm kernel` fetches one" } }
-    full(kernel)?
+priv fn guest_kernel() -> str needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
+    full(kernel_for_start()?)?
 }
 
 /// How the machine is made, as the guest program is told: the user; "disk",

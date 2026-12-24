@@ -21,9 +21,29 @@ pub fn fetch_kernel(from: str, hash: str) needs { Stay, std.sys.Tty } fails { Re
         std.sys.Stdio.write_out("$path is there already\n")?
         return
     }
+    bring_kernel(url, want, path)?
+    std.sys.Stdio.write_out("$path\n")?
+}
+
+/// The kernel to start a machine with. One that is not at the usual place is
+/// fetched there first, as vibemon does; a place named by MICROVM_KERNEL has to
+/// hold one, and MICROVM_FETCH_KERNEL=0 turns fetching off.
+pub fn kernel_for_start() -> str needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
+    let path = kernel_path()
+    if std.sys.Fs.exists(path) ?? false { return path }
+    if std.sys.Env.var("MICROVM_KERNEL") is .Some(_) || (std.sys.Env.var("MICROVM_FETCH_KERNEL") ?? "") == "0" {
+        fail Refused { why: "no guest kernel at $path; `microvm kernel` fetches one" }
+    }
+    std.sys.Stdio.eprintln("microvm: no guest kernel at $path; fetching $KERNEL_AT, checked by its hash (MICROVM_FETCH_KERNEL=0 turns this off)")
+    bring_kernel(KERNEL_AT, KERNEL_HASH, path)?
+    path
+}
+
+priv fn bring_kernel(url: str, want: str, path: str) needs { Stay } fails { Refused, std.sys.IoError } {
     let folder = std.path.parent(path) ?? "."
     if !there(folder) { std.sys.Fs.make_dir_all(folder)? }
-    let new = "$path.new"
+    // Its own name, so that two that fetch at once do not write into one file.
+    let new = "$path.new-${std.sys.Clock.wall().ns}"
     defer { let _ = try std.sys.Fs.remove(new) }
     let cmd = std.sys.command("/usr/bin/curl")
     for w in ["-fsSL", "--proto", "=https,file", "--max-time", "900", "-o", new.clone(), url.clone()] { std.sys.arg(mut cmd, w) }
@@ -32,7 +52,6 @@ pub fn fetch_kernel(from: str, hash: str) needs { Stay, std.sys.Tty } fails { Re
     let got = std.text.to_hex(sha_of(std.sys.Fs.read(new)?.view_of()))
     if got != want { fail Refused { why: "$url has the hash $got and not $want, so it is not used" } }
     std.sys.Fs.rename(new, path)?
-    std.sys.Stdio.write_out("$path\n")?
 }
 
 priv fn sha_of(bytes: [u8]) -> Vec<u8> {
