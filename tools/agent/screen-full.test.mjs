@@ -62,6 +62,7 @@ test("a drag copies, Alt-/ searches, and Ctrl-O and Ctrl-T open what is folded",
     [ESC + "[7mzeb", ESC],
     [PROMPT, "\x0f"],
     ["stripes-inside", "\x14"],
+    [PROMPT, "\x14"],
     ["quiet-musing", "\x04"],
   ]);
   assert.equal(r.code, 0, r.err + r.out);
