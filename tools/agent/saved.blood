@@ -345,16 +345,28 @@ pub fn Talk.restore(mut t: Talk) needs { Machine } fails { Failed } {
     if !asked.is_empty() { t.first = "You were cut off while you worked on this. See what is done already, and go on:\n\n$asked" }
 }
 
-/// A short title for a chat after its first answer, by the model or a cheaper one.
+/// A short title for a chat after its first answer, by the model or a cheaper
+/// one. `title.refresh_after_prompts` asks again every so many questions, and
+/// `title.refresh_on_replan` when the todo list is planned anew; a title the
+/// person gave is left alone.
 pub fn Talk.name_it(mut t: Talk, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty } {
-    let how = t.set.word("", "chat", "titles", "false")
+    let how: str = t.set.word("", "chat", "titles", "")
+    if how.is_empty() { how = match t.set.word("", "title", "generator", "") { "fork" => "true", "tiny" => "fast", _ => "false" } }
     let smol = t.set.role("smol")
-    if how == "false" || !t.kept.title.is_empty() || !(t.kept.engine is .Local) { return }
+    if how == "false" || !(t.kept.engine is .Local) { return }
     let all = exchanges(t.name)
-    if all.len() != 1 { return }
+    let replanned = std.path.join(t.mind.desk, "replanned")
+    let anew = (std.sys.Fs.read_text(replanned) ?? "-").is_empty() && t.set.on_or("title", "refresh_on_replan", true)
+    let _ = try std.sys.Fs.remove(replanned)
+    let every = t.set.number(-1.0, "title", "refresh_after_prompts", 0.0).to_u64()
+    let again = t.kept.named && (anew || every > 0 && !all.is_empty() && (all.len() - 1) % every == 0 && all.len() > 1)
+    if !again && (!t.kept.title.is_empty() || all.len() != 1) { return }
     let mind = t.mind.clone()
     if how != "true" { mind.model = how } else if !smol.is_empty() { mind.model = smol }
-    let ask: str = "Give this talk a title of at most six words. Answer with the title only.\n\n${clip(all[0].asked, 2_000)}\n\n${clip(all[0].said, 2_000)}"
+    let last = all.len() - 1
+    let emoji: str = if t.set.word("", "title", "icons", "").ends_with("emoji") { " Begin it with one fitting emoji." } else { "" }
+    let was: str = if again { "\nIt is called: ${t.kept.title}. Keep that if it still fits." } else { "" }
+    let ask: str = "Give this talk a title of at most six words.$emoji Answer with the title only.$was\n\n${clip(all[last].asked, 2_000)}\n\n${clip(all[last].said, 2_000)}"
     let got = try mind.aside_answer([], ask, mut v)
-    if got is .Ok(title) { t.kept.title = one_line(std.text.trim_matches(std.text.trim(title), "\""), 80); let _ = try t.settle() }
+    if got is .Ok(title) { t.kept.title = one_line(std.text.trim_matches(std.text.trim(title), "\""), 80); t.kept.named = true; let _ = try t.settle() }
 }

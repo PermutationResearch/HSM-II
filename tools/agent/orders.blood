@@ -151,7 +151,7 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
             let name = try { chat_before(t.name, std.num.parse_u64(rest) ?? 0)? } catch { Failed { why } => fail Failed { why }, std.sys.IoError { kind, path } => fail Failed { why: "$path: ${kind.message()}" } }
             return .Go { way: Way { name } }
         },
-        "/title" | "/rename" | "/name" => { if rest.is_empty() { v.say("${plain(title_of(t.name))}\n")? } else { t.kept.title = one_line(rest, 80); t.settle()?; tell("clear", "", false); Addons.note("bar_sent", "") } },
+        "/title" | "/rename" | "/name" => { if rest.is_empty() { v.say("${plain(title_of(t.name))}\n")? } else { t.kept.title = one_line(rest, 80); t.kept.named = false; t.settle()?; tell("clear", "", false); Addons.note("bar_sent", "") } },
         "/pin" => { t.kept.pinned = !t.kept.pinned; t.settle()?; v.say("$DIM${if t.kept.pinned { "pinned" } else { "no longer pinned" }}$OFF\n")? },
         "/delete" => {
             let name = meant(t.kept.root, rest)?
@@ -266,6 +266,8 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
             t.turn(rest, mut v)?
             if t.broke { return .Stay }
             t.lock(false)?
+            let all = exchanges(t.name)
+            if !all.is_empty() { t.autosave_plan(all[all.len() - 1].said)? }
             t.turn("Go ahead with the plan.", mut v)?
             t.follow(mut v)?
         },
@@ -277,6 +279,8 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
         "/go" => {
             if !t.shop.looking { fail Failed { why: "there is no plan; /plan starts one" } }
             t.lock(false)?
+            let all = exchanges(t.name)
+            if !all.is_empty() { t.autosave_plan(all[all.len() - 1].said)? }
             t.turn(if rest.is_empty() { "Go ahead with the plan." } else { "Go ahead with the plan. $rest" }, mut v)?
             t.follow(mut v)?
         },
@@ -296,6 +300,7 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
             if n == 0 || n > 1_000 || at == rest.len() { fail Failed { why: "it is /loop NUMBER QUESTION" } }
             t.again_ask = std.text.trim(rest[at..rest.len()])
             t.rounds = n
+            t.looped = 0
             t.every = 0
             t.broke = false
         },

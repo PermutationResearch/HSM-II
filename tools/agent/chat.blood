@@ -143,6 +143,8 @@ pub struct Talk {
     proof: str = ""
     /// Ask this again and again: how often still, and every so many seconds.
     again_ask: str = ""
+    /// Rounds of `/loop` begun so far.
+    looped: u64 = 0
     rounds: u64 = 0
     every: u64 = 0
     /// The last turn was stopped or failed.
@@ -335,7 +337,7 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
         t.ext_settle(mut v)?
         let text: str = ""
         if t.first.is_empty() && next_post(t.mind.desk) is .Some(from) { t.first = from }
-        if !t.first.is_empty() { text = t.first.clone(); t.first = ""; v.say("› ${plain(text)}\n")? } else if t.rounds > 0 && t.every == 0 && !t.broke { t.rounds -= 1; text = t.again_ask.clone(); v.say("› ${plain(text)}$DIM · ${t.rounds} more$OFF\n")? } else {
+        if !t.first.is_empty() { text = t.first.clone(); t.first = ""; v.say("› ${plain(text)}\n")? } else if t.rounds > 0 && t.every == 0 && !t.broke { t.between_rounds(mut v)?; t.rounds -= 1; text = t.again_ask.clone(); v.say("› ${plain(text)}$DIM · ${t.rounds} more$OFF\n")? } else {
             let scheduled: i64 = if t.every > 0 { next_at } else { 0 }
             let warm: i64 = warm_due(t.mind.desk, t.set)
             let due: i64 = scheduled

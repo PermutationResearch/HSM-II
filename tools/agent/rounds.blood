@@ -46,9 +46,35 @@ pub fn Talk.review_plan(mut t: Talk, mut v: View) needs { Machine, std.sys.Stdio
     let _ = ext_emit(t.mind.desk, "plan_review_resolved", "{\"reviewId\":\"$id\",\"choice\":\"$choice\",\"by\":\"$by\"}")?
     if choice == "refine" { t.turn("I changed your plan, or wrote remarks into it. Take them up, and show me the plan again:\n\n$remarks", mut v)?; return }
     t.lock(false)?
+    t.autosave_plan(plan)?
     if choice == "compact" { let _ = t.command("/compact", "", mut v)? }
     t.turn("Go ahead with the plan.", mut v)?
     t.follow(mut v)?
+}
+
+/// What is done before a question of `/loop` is asked once more: with
+/// `loop.mode` compact the talk is summed up, with reset it is forgotten.
+pub fn Talk.between_rounds(mut t: Talk, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed } {
+    t.looped += 1
+    let order: str = match t.set.word("", "loop", "mode", "prompt") { "compact" => "/compact", "reset" => "/new", _ => "" }
+    if t.looped == 1 || order.is_empty() { return }
+    let left = t.rounds
+    let ask = t.again_ask.clone()
+    if (try t.command(order, "", mut v)) is .Err(e) { v.say("${DIM}${plain(e.why)}$OFF\n")? }
+    t.rounds = left
+    t.again_ask = ask
+}
+
+/// With `plan.autosave` a plan that is carried out is kept in a file, in
+/// `plan.autosave_dir`: `~`, a whole path, or one within the project.
+pub fn Talk.autosave_plan(t: Talk, plan: str) needs { Machine } fails { Failed } {
+    if !t.set.yes("plan", "autosave") || std.text.trim(plan).is_empty() { return }
+    let given = t.set.word("", "plan", "autosave_dir", "")
+    let folder = if given.is_empty() { std.path.join(t.kept.root, ".agent/plans") } else if given.starts_with("~/") { std.path.join(std.sys.Env.var("HOME") ?? "/", given[2..given.len()].clone()) } else if given.starts_with("/") { given.clone() } else { std.path.join(t.kept.root, given) }
+    try {
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.Fs.write_atomic(std.path.join(folder, "plan-${std.sys.Clock.wall().ns / 1_000_000}.md"), "${std.text.trim(plan)}\n")?
+    } catch { std.sys.IoError { kind, path } => fail Failed { why: "$path: ${kind.message()}" } }
 }
 
 /// `/annotate`: remarks on what changed, on a file, or on the last answer.
