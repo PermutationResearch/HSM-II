@@ -494,3 +494,51 @@ test("a script has page and browser as puppeteer names them", async (t) => {
     pages: 1,
   });
 });
+
+// React is not a dependency of ours: point REACT_DIR at a folder holding the
+// production builds `react.production.min.js` and `react-dom.production.min.js`.
+test(
+  "the tree of a real React, after it has changed",
+  { skip: !process.env.REACT_DIR },
+  async (t) => {
+    const file = (name) => readFileSync(join(process.env.REACT_DIR, name), "utf8");
+    const web = createServer((req, res) => {
+      if (req.url === "/react.js") return res.end(file("react.production.min.js"));
+      if (req.url === "/dom.js") return res.end(file("react-dom.production.min.js"));
+      res.setHeader("content-type", "text/html");
+      res.end(`<title>Real</title><div id="root"></div><script src="/react.js"></script><script src="/dom.js"></script><script>
+const h = React.createElement;
+function Item({ label }) { return h('li', null, label); }
+class Total extends React.Component { state = { sum: 7 }; render() { return h('p', null, this.state.sum); } }
+function App() {
+  const [items, setItems] = React.useState(['one']);
+  return h('div', null, h('button', { onClick: () => setItems([...items, 'two']) }, 'Add'),
+    h('ul', null, items.map((i) => h(Item, { key: i, label: i }))), h(Total));
+}
+ReactDOM.createRoot(document.getElementById('root')).render(h(App));
+</script>`);
+    });
+    web.listen(0);
+    await once(web, "listening");
+    t.after(() => {
+      web.closeAllConnections();
+      web.close();
+    });
+    const { ok } = await browser(t);
+    await ok({ action: "open", url: `http://127.0.0.1:${web.address().port}/` });
+    await ok({ action: "wait", text: "Add" });
+    assert.equal(await ok({ action: "react_tree" }), 'App\n  Item label="one"\n  Total');
+    await ok({ action: "click", selector: "button" });
+    await ok({ action: "wait", text: "two" });
+    assert.equal(
+      await ok({ action: "react_tree" }),
+      'App\n  Item label="one"\n  Item label="two"\n  Total',
+    );
+    assert.match(await ok({ action: "react_inspect", key: "App" }), /state: \[\["one","two"\]\]/);
+    assert.match(await ok({ action: "react_inspect", key: "Total" }), /state: \{"sum":7\}/);
+    assert.match(
+      await ok({ action: "react_inspect", key: "Item" }),
+      /props: \{"label":"one"\}[^]*"two"/,
+    );
+  },
+);
