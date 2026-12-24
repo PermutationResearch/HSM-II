@@ -156,7 +156,8 @@ reports (`lsp`); a debugger (`debug`, below); a list of steps and notes. With
 this computer or your network.
 
 Search asks `searxng`, `brave`, `tavily`, `exa`, `perplexity`, `tinyfish`,
-`sofya`, `firecrawl`, `keenable`, `jina`, `kagi`, `parallel` and `anthropic`,
+`sofya`, `firecrawl`, `keenable`, `jina`, `kagi`, `parallel`, `anthropic`,
+`ollama`, `zai`, `synthetic`, `mojeek`, `hackernews` (only when named),
 those you have a key for (`NAME_API_KEY`, `ANTHROPIC_SEARCH_API_KEY`) or an
 address for (`searxng.endpoint`), in that order. After them come DuckDuckGo and
 the keyless services of Exa, Parallel, Firecrawl and Keenable, unless
