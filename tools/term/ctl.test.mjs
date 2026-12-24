@@ -314,6 +314,65 @@ test("open shows a file in the editor at its line and can wait for it", { skip }
   assert.notEqual(pane, "1.1");
 });
 
+test(
+  "a shell's commands, their output, the view and its scrolling are read from outside",
+  { skip },
+  async (t) => {
+    const m = machine(t);
+    await m.start();
+    await shows(m, "1.1", "$");
+    // What a shell with integration sends around one command.
+    const marked =
+      "printf '\\033]133;A\\007> \\033]133;B\\007count\\033]133;C\\007\\n'; seq 200; printf '\\033]133;D;2\\007'";
+    m.ok("type", "1.1", marked, "--enter");
+    await until(() => m.ok("text", "1.1").includes("\n200"), "the numbers");
+    assert.equal(m.ok("command"), "count");
+    assert.equal(m.ok("output"), Array.from({ length: 200 }, (_, i) => i + 1).join("\n"));
+    m.ok("do", "scroll_to_top");
+    await until(() => !m.ok("view").includes("199"), "the top of the scrollback");
+    m.ok("do", "scroll_page_down");
+    m.ok("do", "scroll_to_bottom");
+    await until(() => m.ok("view").includes("199"), "the bottom again");
+  },
+);
+
+test("a shell learns which pane it is in, and what terminal", { skip }, async (t) => {
+  const m = machine(t);
+  await m.start();
+  const pane = m.ok("split", "right");
+  await run(m, pane, `echo "$TERM_PROGRAM" "$("${BTERM}" ctl whoami)"`, `BloodTerminal ${pane}`);
+});
+
+test("a pane takes a share of its split", { skip }, async (t) => {
+  const m = machine(t);
+  await m.start();
+  m.ok("split", "right");
+  const width = () => m.panes().find((p) => p.focused).w;
+  const half = width();
+  m.ok("do", "size_pane:two_thirds");
+  assert.ok(width() > half * 1.25, `${width()} is two thirds where ${half} was half`);
+  m.ok("do", "size_pane:third");
+  assert.ok(width() < half * 0.75);
+});
+
+test("new tabs start in the home folder when the settings say so", { skip }, async (t) => {
+  const m = machine(t);
+  const work = path.join(m.root, "work");
+  mkdirSync(work);
+  mkdirSync(path.join(m.root, "config/bterm"), { recursive: true });
+  writeFileSync(path.join(m.root, "config/bterm/config.toml"), "new_tabs_in_home = true\n");
+  await m.start();
+  await run(
+    m,
+    "1.1",
+    `cd ${work} && printf '\\033]7;file://%s\\033\\\\' "$PWD" && echo moved`,
+    "moved",
+  );
+  const tab = m.ok("new-tab");
+  await run(m, tab, 'echo "at $PWD"', `at ${m.root}`);
+  assert.doesNotMatch(m.screen(m.pane(tab).kept), /at .*work/);
+});
+
 test("dropped paths land at the prompt, each as one word", { skip }, async (t) => {
   const m = machine(t);
   await m.start();

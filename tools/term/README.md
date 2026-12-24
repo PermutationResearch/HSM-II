@@ -49,6 +49,15 @@ It takes `bterm` from a clone of github.com/anomalyco/blood in
   goes to that side, and onto the bar it gets a tab of its own. ⌥⇧⌘ with an arrow
   swaps it with its neighbour.
 - Files dragged from the Finder onto a pane put their paths at its prompt.
+- ⌘⇞ ⌘⇟ ⌘↖ ⌘↘ scroll by a page and to either end. ⌘← ⌘→ ⌘⌫ go to the
+  start and end of a line and delete back to its start.
+- Where the shell marks its commands, the command list copies the last command or
+  its output, or those at the top of the view once you have scrolled back. It also
+  pastes the selection, opens all the pane holds in your editor, and sizes a pane
+  to a third, a half or two thirds. `bterm ctl` reads the same with `text`,
+  `view`, `command` and `output`, and `whoami` names the pane a shell is in.
+- `new_tabs_in_home = true` in the settings file starts new tabs and splits in
+  your home folder.
 - Scripts and agents tell the running app what to do with `bterm ctl`: list,
   open, split, focus, name, move and close tabs and panes, open `FILE:LINE` in
   your editor, and answer the pane that needs you. `bterm ctl --help` lists it

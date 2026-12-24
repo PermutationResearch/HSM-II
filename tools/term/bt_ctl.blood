@@ -11,6 +11,9 @@ priv const BT_CTL_HELP: str = "Tells the running Blood Terminal what to do.
   bterm ctl agents                               panes that say how they are doing
   bterm ctl answer [PANE] TEXT                   type TEXT and Enter into the pane that needs you
   bterm ctl type PANE TEXT [--enter]             type into a pane
+  bterm ctl text [PANE] | view [PANE]            all the pane holds, or what it shows
+  bterm ctl command [PANE] | output [PANE]       a marked shell's command and its output
+  bterm ctl whoami                               the pane this shell is in
   bterm ctl new-tab [--dir FOLDER] [-- PROGRAM ARGS]
   bterm ctl split right|down [PANE] [-- PROGRAM ARGS]
   bterm ctl focus PANE
@@ -274,6 +277,26 @@ priv fn bt_ctl_run(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64) -
             if !bt_type_into(mut app, at, pane, "${words[words.len() - 1u64]}\r", mux) { return bt_refuse("its program has ended") }
             bt_done("${app.wins[at].model.win_id}.${ly_pane_raw(pane)}\n")
         },
+        "text" | "view" | "command" | "output" => {
+            let found: Option<(u64, PaneId)> = if first.is_empty() { match ly_active_pane(app.wins[wi].model.ws) { .Some(p) => .Some((wi, p)), .None => .None } } else { bt_pane_numbered(app.wins.view_of(), first) }
+            let (at, pane) = found ?? return bt_refuse("there is no pane $first")
+            let pi: u64 = bt_find_pane_idx(app.wins[at].model.panes.view_of(), pane) ?? return bt_refuse("there is no pane $first")
+            if app.wins[at].model.panes[pi].state.has_pending_snapshot() { app.wins[at].model.panes[pi].state.flush_snapshot() }
+            if verb == "view" { return bt_done("${bt_view_text(app.wins[at].model.panes[pi].state.term)}\n") }
+            if verb == "text" { return bt_done("${bt_all_text(mut app.wins[at].model.panes[pi].state.term)}\n") }
+            let c: BtCommand = bt_command_in_view(app.wins[at].model.panes[pi].state.term) ?? return bt_refuse("the shell has marked no command there")
+            let out: str = if verb == "command" { bt_command_text(mut app.wins[at].model.panes[pi].state.term, c) } else { bt_output_text(mut app.wins[at].model.panes[pi].state.term, c) }
+            bt_done("$out\n")
+        },
+        "whoami" => {
+            for i in 0u64..app.wins.len() {
+                for j in 0u64..app.wins[i].model.panes.len() {
+                    if first.is_empty() || app.wins[i].model.panes[j].kept != first { continue }
+                    return bt_done("${app.wins[i].model.win_id}.${ly_pane_raw(app.wins[i].model.panes[j].id)}  ${app.wins[i].model.session}\n")
+                }
+            }
+            bt_refuse("this shell is not in a pane of the running terminal")
+        },
         "focus" | "gone" => {
             let found: Option<(u64, PaneId)> = bt_pane_numbered(app.wins.view_of(), first)
             if verb == "gone" {
@@ -494,6 +517,8 @@ priv fn bt_ctl_client(words: [str]) -> u8 needs { std.sys.Env, std.sys.Stdio, st
         if w == "--" { past = true }
         if !past && w == "--wait" && words[0u64] == "open" { wait = true } else { asked.words.push(w.clone()) }
     }
+    // `keep` names each program it holds, which is how a shell knows its pane.
+    if asked.words.len() == 1u64 && asked.words[0u64] == "whoami" { asked.words.push(std.sys.Env.var("KEEP_NAME") ?? "") }
     let path: str = std.path.join(bt_state_dir(), "control.sock")
     let got = try keep.ask_door(path, std.json.encode(asked))
     let (done, text) = match got {

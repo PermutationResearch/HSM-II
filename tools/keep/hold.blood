@@ -73,7 +73,8 @@ priv fn serve(name: str, words: [str], door: std.os.Fd) needs { Keep, pty.PtySys
             _ => { leave(guest); guest = -1i32 },
         }
     }
-    let p = pty.Pty.spawn(words[0], words[1..words.len()], pty.SpawnOptions.new(size))?
+    let opts = pty.SpawnOptions { env: .Overlay([("KEEP_NAME", name.clone())]), size }
+    let p = pty.Pty.spawn(words[0], words[1..words.len()], opts)?
     if !never_wait(p.wait_handle().as_raw_fd() ?? -1i32) {
         let _ = p.kill_and_close()
         leave(guest)
