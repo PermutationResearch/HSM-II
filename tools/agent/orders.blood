@@ -97,17 +97,17 @@ priv const ORDERS: [(str, str); 92] = [
 
 priv const INIT: str = "Write an AGENTS.md at the top of this project for agents that will work here. Look first: the README, the build files, the tests, the CI, and any AGENTS.md or CLAUDE.md there already, which you improve and do not replace. Say how to build, how to run all tests and just one, and what checks must pass; how the code is laid out, where that is not plain from the names; and rules that someone new would break. Try each command you write down. At most 60 lines. Nothing that a glance at the files shows, and nothing general about good code."
 
-priv const COMMIT: str = "Commit what is staged: it is what you wrote in this chat and nothing else, put there for you. Stage nothing more. Look at `git diff --cached` and the last ten messages with `git log`, and write the message in the style of the ones before: what changes and why, not how. Keep all hooks. If a hook fails, mend the cause in those files only."
+const COMMIT: str = "Commit what is staged: it is what you wrote in this chat and nothing else, put there for you. Stage nothing more. Look at `git diff --cached` and the last ten messages with `git log`, and write the message in the style of the ones before: what changes and why, not how. Keep all hooks. If a hook fails, mend the cause in those files only."
 
 pub enum Then { Stay, Leave, Go { way: Way } }
 
-/// `/commit`: only the lines this chat wrote.
+/// `/commit`: only the lines this chat wrote, and then their line in the changelog.
 priv fn Talk.commit_mine(mut t: Talk, rest: str, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed } {
     if !knob_on(t.kept.root, "commit", "enabled", true) { v.say("/commit is off (commit.enabled)\n")?; return }
     let (staged, left) = match (try t.shop.commit_stage()) { .Ok(x) => x, .Err(e) => { v.say("/commit: ${plain(e.why)}\n")?; return } }
     if !left.is_empty() { v.say("${DIM}left out, changed by someone else on the same lines: ${plain(std.text.join(left, ", "))}$OFF\n")? }
     if staged.is_empty() { v.say("/commit: nothing this chat wrote is left to commit\n")?; return }
-    t.turn("$COMMIT${if rest.is_empty() { "" } else { "\n\n$rest" }}", mut v)?
+    t.start_commit_order(rest, mut v)?
 }
 
 pub fn Talk.command(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed } {

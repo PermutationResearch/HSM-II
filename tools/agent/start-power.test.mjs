@@ -54,18 +54,20 @@ test("providers.maxInFlightRequests lets one request at a time through", async (
       open--;
     },
   };
-  for (const [limit, want] of [
-    [undefined, 2],
-    [1, 1],
+  for (const [name, providers, want] of [
+    ["stand", {}, 2],
+    ["stand", { maxInFlightRequests: { stand: 1 } }, 1],
+    ["ollama-cloud", { "ollama-cloud": { maxConcurrency: 1 } }, 1],
   ]) {
     most = open = 0;
     const l = await lab(t, [
       { ...step, say: "a".repeat(600) },
       { ...step, say: "b".repeat(600) },
     ]);
-    settings(l, { providers: { stand: { url: l.url }, maxInFlightRequests: { stand: limit } } });
+    const own = { url: l.url, key_env: "AGENT_API_KEY" };
+    settings(l, { providers: { ...providers, [name]: { ...providers[name], ...own } } });
     const one = () => {
-      const child = spawn(BIN, ["chat", l.src, "--model", "stand/m"], { env: l.env });
+      const child = spawn(BIN, ["chat", l.src, "--model", `${name}/m`], { env: l.env });
       let out = "";
       for (const x of [child.stdout, child.stderr])
         x.setEncoding("utf8").on("data", (d) => (out += d));
