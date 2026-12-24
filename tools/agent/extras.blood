@@ -1,7 +1,7 @@
 namespace agent
 
 /// The tools beyond the first ones, as JSON after a comma.
-priv const MORE_TOOLS: str = r#",{"name":"glob","description":"Find files by name, without those Git ignores, the last changed first, at most 200. `*.ts` fits in any folder; `src/**/*.rs`, `?` and `{a,b}` work too; a folder stands for its files; several patterns with `;` between them.","inputSchema":{"type":"object","required":["pattern"],"properties":{"pattern":{"type":"string"},"kind":{"type":"string","enum":["file","folder"]},"newest":{"type":"boolean","description":"Changed last first; false to sort by name"},"limit":{"type":"integer"},"gitignore":{"type":"boolean","description":"false also lists files Git ignores"},"hidden":{"type":"boolean"}}}},{"name":"apply_patch","description":"Change several files at once with a patch: `*** Begin Patch`, then `*** Update File: PATH` (and `*** Move to: PATH`), `*** Add File: PATH` or `*** Delete File: PATH`, then hunks after `@@` with lines starting with a space, - or +, and `*** End Patch`. All of it is done, or nothing.","inputSchema":{"type":"object","required":["patch"],"properties":{"patch":{"type":"string"}}}},{"name":"conflicts","description":"Merge conflicts left by Git. Without `take`, lists them with numbers. With it, settles number `at` (or all, without `at`) with `ours`, `theirs`, `both`, or with `text`.","inputSchema":{"type":"object","required":["path"],"properties":{"path":{"type":"string"},"at":{"type":"integer"},"take":{"type":"string","enum":["ours","theirs","both","text"]},"text":{"type":"string"}}}},{"name":"job","description":"Commands started with bash and `background`, also those that other chats left running in this project: list them, see output (from a position on), send text or a signal, wait for the end, stop, kill or restart one, or change how long it stays (`mode`).","inputSchema":{"type":"object","required":["action"],"properties":{"action":{"type":"string","enum":["list","output","send","signal","wait","stop","kill","restart","mode"]},"name":{"type":"string"},"text":{"type":"string"},"seconds":{"type":"integer"},"from":{"type":"integer"},"signal":{"type":"string"},"mode":{"type":"string","enum":["session","detached","persist"]}}}},{"name":"eval","description":"Run a cell of Python or JavaScript in a process that stays: variables and imports are still there in the next cell. The value of the last line is shown.","inputSchema":{"type":"object","required":["language","code"],"properties":{"language":{"type":"string","enum":["python","javascript"]},"code":{"type":"string"},"timeout_seconds":{"type":"integer"},"restart":{"type":"boolean"}}}},{"name":"todo","description":"Your list of steps, which the person sees. Give the whole list each time, for work of three steps or more, with one step in progress.","inputSchema":{"type":"object","required":["items"],"properties":{"items":{"type":"array","items":{"type":"object","required":["text","state"],"properties":{"text":{"type":"string"},"state":{"type":"string","enum":["open","doing","done","dropped"]}}}}}}},{"name":"notes","description":"What you must not forget in a long talk: it stays when the beginning is summed up. Without `add`, shows them.","inputSchema":{"type":"object","properties":{"add":{"type":"string"},"clear":{"type":"boolean"}}}},{"name":"skill","description":"Read the instructions of a skill by its name, or another file in its folder.","inputSchema":{"type":"object","required":["name"],"properties":{"name":{"type":"string"},"file":{"type":"string"}}}}"#
+priv const MORE_TOOLS: str = r#",{"name":"glob","description":"Find files by name, without those Git ignores, the last changed first, at most 200. `*.ts` fits in any folder; `src/**/*.rs`, `?` and `{a,b}` work too; a folder stands for its files; several patterns with `;` between them.","inputSchema":{"type":"object","required":["pattern"],"properties":{"pattern":{"type":"string"},"kind":{"type":"string","enum":["file","folder"]},"newest":{"type":"boolean","description":"Changed last first; false to sort by name"},"limit":{"type":"integer"},"gitignore":{"type":"boolean","description":"false also lists files Git ignores"},"hidden":{"type":"boolean"}}}},{"name":"apply_patch","description":"Change several files at once with a patch: `*** Begin Patch`, then `*** Update File: PATH` (and `*** Move to: PATH`), `*** Add File: PATH` or `*** Delete File: PATH`, then hunks after `@@` with lines starting with a space, - or +, and `*** End Patch`. All of it is done, or nothing.","inputSchema":{"type":"object","required":["patch"],"properties":{"patch":{"type":"string"}}}},{"name":"conflicts","description":"Merge conflicts left by Git. Without `take`, lists them with numbers. With it, settles number `at` (or all, without `at`) with `ours`, `theirs`, `both`, or with `text`.","inputSchema":{"type":"object","required":["path"],"properties":{"path":{"type":"string"},"at":{"type":"integer"},"take":{"type":"string","enum":["ours","theirs","both","text"]},"text":{"type":"string"}}}},{"name":"job","description":"Commands started with bash and `background`, also those that other chats left running in this project: list them, see output (from a position on), send text or a signal, wait for the end, stop, kill or restart one, or change how long it stays (`mode`).","inputSchema":{"type":"object","required":["action"],"properties":{"action":{"type":"string","enum":["list","output","send","signal","wait","stop","kill","restart","mode"]},"name":{"type":"string"},"text":{"type":"string"},"seconds":{"type":"integer"},"from":{"type":"integer"},"signal":{"type":"string"},"mode":{"type":"string","enum":["session","detached","persist"]}}}},{"name":"eval","description":"Run a cell of Python or JavaScript in a process that stays: variables and imports are still there in the next cell. The value of the last line is shown.","inputSchema":{"type":"object","required":["language","code"],"properties":{"language":{"type":"string","enum":["python","javascript"]},"code":{"type":"string"},"timeout_seconds":{"type":"integer"},"restart":{"type":"boolean"}}}},{"name":"todo","description":"Your list of steps, which the person sees, for work of three steps or more. `init` makes it, in phases; `start`, `done`, `drop` and `rm` aim at one `task`, else at a `phase`, else at all; `append` adds; `view` shows. One task is in progress at a time.","inputSchema":{"type":"object","required":["op"],"properties":{"op":{"type":"string","enum":["init","start","done","drop","rm","append","view"]},"list":{"type":"array","items":{"type":"object","required":["phase","items"],"properties":{"phase":{"type":"string"},"items":{"type":"array","items":{"type":"string"}}}}},"task":{"type":"string","description":"The exact words of a task"},"phase":{"type":"string"},"items":{"type":"array","items":{"type":"string"}}}}},{"name":"wait","description":"Wait until a background job or a helper ends, or a message comes. Only when there is nothing else to do.","inputSchema":{"type":"object","properties":{}}},{"name":"context_notes","description":"A notebook that stays when the beginning of a long talk is summed up: what you must not forget. With `text` it is replaced by that; without, it is read.","inputSchema":{"type":"object","properties":{"text":{"type":"string"}}}},{"name":"skill","description":"Read the instructions of a skill by its name, or another file in its folder.","inputSchema":{"type":"object","required":["name"],"properties":{"name":{"type":"string"},"file":{"type":"string"}}}}"#
 
 priv const ASK_TOOL: str = r#",{"name":"ask","description":"Ask the person one question, when only they can decide and the answer changes what you do. Offer choices where you can. They wait for you, so ask early and seldom.","inputSchema":{"type":"object","required":["question"],"properties":{"question":{"type":"string"},"choices":{"type":"array","items":{"type":"string"},"maxItems":9}}}}"#
 
@@ -10,6 +10,7 @@ priv const WEB_TOOL: str = r#",{"name":"web_search","description":"Search the we
 pub fn Shop.more_offers(s: Shop) -> str needs { std.sys.Fs, std.sys.Env } {
     let out = "$MORE_TOOLS$LANG_TOOL$DEBUG_TOOL$SHAPE_TOOL${s.memory_offers()}$SPEAK_TOOL${own_offers(s.root)}${ssh_offer()}${s.hands_offers()}${s.lent_offers()}"
     if by_lines(s.root) { out.push(LINES_TOOL) }
+    out.push(s.tool_learn_offer())
     if (settings(s.root, "") ?? return out).yes("chat", "manage_skills") { out.push(SKILL_TOOL) }
     if s.answering { out.push(ASK_TOOL) }
     if s.web { out.push("$WEB_TOOL$FORGE_TOOLS") }
@@ -24,7 +25,9 @@ pub fn Shop.more(s: Shop, name: str, input: str) -> Option<str> needs { Machine 
         "conflicts" => s.conflicts(input)?,
         "job" => s.job(input)?,
         "eval" => s.cell(input)?,
-        "todo" => s.todo(input)?,
+        "todo" => s.tool_todo(input)?,
+        "wait" => s.tool_wait()?,
+        "learn" => s.tool_learn(input)?,
         "code_shape" => s.code_shape(input)?,
         "make_speech" => s.make_speech(input)?,
         "make_picture" if s.web => s.make_picture(input)?,
@@ -33,7 +36,7 @@ pub fn Shop.more(s: Shop, name: str, input: str) -> Option<str> needs { Machine 
         "edit_lines" => s.edit_lines(input)?,
         "ssh" => s.ssh(input)?,
         "manage_skill" => s.manage_skill(input)?,
-        "notes" => s.notes(input)?,
+        "context_notes" => s.tool_notebook(input)?,
         "skill" => { let a = given<SkillCall>(name, input)?; knows_of(s.root).skill_text(a.name, a.file)? },
         "ask" if s.answering => s.ask_person(input)?,
         "web_search" if s.web => s.web_search(input)?,
@@ -45,17 +48,9 @@ pub fn Shop.more(s: Shop, name: str, input: str) -> Option<str> needs { Machine 
 priv struct SkillCall { name: str, file: str = "" }
 
 @derive(std.Json)
-pub struct Step { pub text: str, pub state: str = "open" }
+pub struct Step { pub text: str, pub state: str = "open", pub phase: str = "Tasks" }
 @derive(std.Json)
 pub struct Steps { pub items: Vec<Step> = [] }
-
-pub fn Shop.todo(s: Shop, input: str) -> str needs { Machine } fails { Failed } {
-    let t = given<Steps>("todo", input)?
-    for x in t.items { if !one_of(["open", "doing", "done", "dropped"], x.state) { fail Failed { why: "state is open, doing, done or dropped" } } }
-    ext_todo(s.desk(), s.root, t)?
-    s.keep_file("todo.json", std.json.encode(t))?
-    "noted"
-}
 
 pub fn Shop.steps(s: Shop) -> Steps needs { std.sys.Fs } {
     std.json.decode<Steps>(std.sys.Fs.read_text(std.path.join(s.desk(), "todo.json")) ?? "{}") ?? Steps {}
@@ -64,24 +59,15 @@ pub fn Shop.steps(s: Shop) -> Steps needs { std.sys.Fs } {
 /// The list as the person sees it.
 pub fn Steps.shown(t: Steps) -> str {
     let out: str = ""
+    let several = false
+    for x in t.items { if x.phase != t.items[0].phase { several = true } }
+    let phase: str = ""
     for x in t.items {
+        if several && x.phase != phase { phase = x.phase.clone(); out.push(" ${plain(one_line(phase, 200))}\n") }
         let mark = match x.state { "done" => "$GREEN✓$OFF", "doing" => "$BLUE▸$OFF", "dropped" => "$DIM-$OFF", _ => "$DIM○$OFF" }
         out.push("  $mark ${if x.state == "done" || x.state == "dropped" { "$DIM${plain(one_line(x.text, 200))}$OFF" } else { plain(one_line(x.text, 200)) }}\n")
     }
     out
-}
-
-@derive(std.Json)
-priv struct Note { add: str = "", clear: bool = false }
-
-pub fn Shop.notes(s: Shop, input: str) -> str needs { Machine } fails { Failed } {
-    let a = given<Note>("notes", input)?
-    let had = if a.clear { "" } else { std.sys.Fs.read_text(std.path.join(s.desk(), "notes.md")) ?? "" }
-    if a.add.is_empty() && !a.clear { return if had.is_empty() { "[no notes]" } else { had } }
-    let new = if a.add.is_empty() { had } else { "$had- ${std.text.trim(a.add)}\n" }
-    if new.len() > 20_000 { fail Failed { why: "the notes are full; clear them and write down what still matters" } }
-    s.keep_file("notes.md", new)?
-    "noted"
 }
 
 pub fn Shop.keep_file(s: Shop, name: str, text: str) needs { std.sys.Fs } fails { Failed } {

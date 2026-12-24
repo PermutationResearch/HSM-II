@@ -358,7 +358,7 @@ priv fn commands_in(line: str) -> Vec<str> {
 }
 
 /// The tools that change nothing here and send nothing out.
-priv const HARMLESS: [str; 12] = ["read", "find", "code_search", "code_grep", "glob", "todo", "ask", "skill", "papercut", "notes", "job", "lsp"]
+priv const HARMLESS: [str; 13] = ["read", "find", "code_search", "code_grep", "glob", "todo", "ask", "skill", "papercut", "context_notes", "wait", "job", "lsp"]
 
 /// Fails unless the action may go ahead, after asking where that is wanted.
 pub fn Shop.permit(s: Shop, name: str, input: str) needs { Machine } fails { Failed } {

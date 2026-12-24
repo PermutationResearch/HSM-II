@@ -214,6 +214,11 @@ The tools have the settings of omp, under its names, such as
 - `ask.timeout` and the `notify` of `ask`, `pty`, `completion` and `error`;
   `async.maxJobs`, `python.interpreter`, `python.kernelMode`,
   `ssh.multiplexing`, `git.enabled`.
+- `todo` changes its list one operation at a time, in phases. `wait` blocks
+  until a job or helper ends; `wait.idleTimeout` sets how long (`30s`, `5m`,
+  `none`). `context_notes` reads or replaces a notebook that stays through a
+  summing up. `checkpoint.enabled` adds `checkpoint` and `rewind`;
+  `autolearn.enabled` adds `learn`.
 
 A project may set only the parts for `edit`, `read`, `grep` and `shellMinimizer`,
 and may add to what is forbidden.

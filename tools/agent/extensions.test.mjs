@@ -296,10 +296,7 @@ test("dialogs, status, shortcuts and leaving work in a terminal", async (t) => {
 });
 
 test("a module serves models, keeps the steps, and can stop summing up", async (t) => {
-  const l = await lab(t, [
-    { calls: [["todo", { items: [{ text: "one", state: "doing" }] }]] },
-    { say: "done" },
-  ]);
+  const l = await lab(t, [{ calls: [["todo", { op: "init", items: ["one"] }]] }, { say: "done" }]);
   const provider = ext(
     l,
     "provider.ts",
@@ -487,7 +484,7 @@ test("flags are options of the chat, or come from the settings", async (t) => {
 
 test("a stop can be refused, a helper's model chosen, and a todo change refused", async (t) => {
   const l = await lab(t, [
-    { calls: [["todo", { items: [{ text: "forbidden", state: "doing" }] }]] },
+    { calls: [["todo", { op: "init", items: ["forbidden"] }]] },
     { calls: [["crew", { tasks: [{ what: "look around", write: false }] }]] },
     { calls: [["read", { path: "greet.txt" }]] },
     { say: "the helper saw it" },
