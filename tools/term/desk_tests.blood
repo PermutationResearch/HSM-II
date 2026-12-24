@@ -75,7 +75,6 @@ test "the browser takes half the window, in place of the panel, and leaves the p
     assert !bt_over_desk(m, at.x + 5.0, at.y + 5.0)
 }
 
-test "files and changes open with a login shell, whatever the app's folder is called" {
-    assert bt_look_line("/A b/look", true) == "exec /bin/zsh -l -c 'exec \"$$0\" \"$$@\"' '/A b/look' changes"
-    assert bt_look_line("/look", false).ends_with(" '/look'")
+test "a pane's program is started by a login shell, whatever the app's folder is called" {
+    assert bt_login_line(["/A b/look", "changes"]) == "exec /bin/zsh -l -c 'exec \"$$0\" \"$$@\"' '/A b/look' 'changes'"
 }

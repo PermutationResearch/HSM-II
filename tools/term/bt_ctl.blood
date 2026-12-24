@@ -33,8 +33,13 @@ priv const BT_CTL_HELP: str = "Tells the running Blood Terminal what to do.
   bterm ctl cd FOLDER [PANE]                     take the shell there
   bterm ctl events                               a line for each change, until stopped
   bterm ctl restart-app | quit --end-programs    start over; end everything
+  bterm ctl agent [WORDS]                       a pane with the agent: chat, ps, usage
+  bterm ctl to-agent TEXT                        into the agent's prompt, not sent
+  bterm ctl look [changes|find|processes|board FILE|db FILE|PATH]
+  bterm ctl notices                              what programs asked of you, by tab
   bterm ctl gone PANE                            yes once its program has ended
   bterm ctl drop [--pane PANE] PATH...           put paths at the prompt
+  bterm ctl drop --at X Y PATH...                above the panes they open instead
   bterm ctl session list | new NAME | switch NAME | rename NAME | close NAME | lock | unlock
   bterm ctl do ACTION                            an action of the keys, such as toggle_split_zoom
   bterm ctl set KEY VALUE                        change a setting, as in the settings file
@@ -47,6 +52,7 @@ priv const BT_CTL_HELP: str = "Tells the running Blood Terminal what to do.
   bterm ctl inspect [--json]                     that, the layouts and the sessions not shown
   bterm ctl send-pane PANE session NAME|window N  a pane to another session or window
   bterm ctl drag X1 Y1 X2 Y2                     the mouse drawn across the window
+  bterm ctl write TEXT                           typed into the window itself
   bterm ctl toast                                what the window says at the moment
   bterm ctl theme list | set NAME | colors       the colours
   bterm ctl theme import FILE|URL [--name NAME]  a Ghostty or Alacritty scheme
@@ -195,16 +201,28 @@ priv fn bt_drop_into(mut app: BtApp, wi: u64, pane: PaneId, paths: [str], mux: v
 
 /// Files were dragged from the Finder onto a window: their names go to the pane
 /// under them, else to the one with the keyboard.
-priv fn bt_take_drop(mut app: BtApp, win_id: u64, mux: view BtMux, now_ns: u64) needs { web.Web, ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.Log } {
+priv fn bt_take_drop(mut app: BtApp, win_id: u64, mux: view BtMux, now_ns: u64) needs { web.Web, ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
     let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return }
     let got: Vec<str> = web.dropped(app.wins[wi].sh.host_handle())
     if got.len() < 2u64 { return }
     let at: Vec<str> = std.text.split(got.try_remove(0u64) ?? "", " ")
     let x: f32 = (bt_number(at[0u64]) ?? 0u64).to_f32()
     let y: f32 = (bt_number(at[at.len() - 1u64]) ?? 0u64).to_f32()
+    bt_dropped_at(mut app, wi, x, y, got.view_of(), mux, now_ns)
+}
+
+/// What was dropped above the panes opens as blocks; on a pane, its names are
+/// put at that pane's prompt, which is how an agent is given a file.
+priv fn bt_dropped_at(mut app: BtApp, wi: u64, x: f32, y: f32, paths: [str], mux: view BtMux, now_ns: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let win_id: u64 = app.wins[wi].model.win_id
+    if y < bt_ws_bounds(app.wins[wi].model).y {
+        let look: str = bt_beside_me("look")
+        for p in paths { let _ = bt_run_beside(mut app, win_id, bt_login_line([look.clone(), p.clone()]), false, mux, now_ns) }
+        return
+    }
     let placed: LyLayoutResult = ly_compute_rects(app.wins[wi].model.ws, bt_ws_bounds(app.wins[wi].model), BT_DIVIDER_PT)
     let under: Option<PaneId> = match bt_hit_pane(placed.panes.view_of(), x, y) { .Some(hit) => .Some(hit.pane), .None => ly_active_pane(app.wins[wi].model.ws) }
-    if under is .Some(pane) && !bt_drop_into(mut app, wi, pane, got.view_of(), mux, now_ns) { bt_set_toast(mut app, win_id, "Its program has ended", now_ns) }
+    if under is .Some(pane) && !bt_drop_into(mut app, wi, pane, paths, mux, now_ns) { bt_set_toast(mut app, win_id, "Its program has ended", now_ns) }
 }
 
 /// The words after `--`, and those before it.
@@ -459,7 +477,14 @@ priv fn bt_ctl_run(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64) -
         },
         "drop" => {
             let named: Option<str> = bt_flag_value(mut words, "--pane")
-            if words.is_empty() { return bt_refuse("drop [--pane PANE] PATH...") }
+            // As let go at a place in the window.
+            if words.len() > 3u64 && words[0u64] == "--at" {
+                let x: u64 = bt_number(words[1u64]) ?? return bt_refuse("drop --at X Y PATH...")
+                let y: u64 = bt_number(words[2u64]) ?? return bt_refuse("drop --at X Y PATH...")
+                bt_dropped_at(mut app, wi, x.to_f32(), y.to_f32(), words[3u64..words.len()], mux, now_ns)
+                return bt_done("")
+            }
+            if words.is_empty() { return bt_refuse("drop [--pane PANE | --at X Y] PATH...") }
             let found: Option<(u64, PaneId)> = match named { .Some(n) => bt_pane_numbered(app.wins.view_of(), n), .None => match ly_active_pane(app.wins[wi].model.ws) { .Some(p) => .Some((wi, p)), .None => .None } }
             let (at, pane) = found ?? return bt_refuse("there is no such pane")
             if !bt_drop_into(mut app, at, pane, words.view_of(), mux, now_ns) { return bt_refuse("its program has ended") }
@@ -493,6 +518,12 @@ priv fn bt_ctl_run(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64) -
                 let ev: ui.engine.HostEvent = ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: shift | alt | ctrl | cmd_key, a: chord.key, b: 0i32, t_ns: now_ns }
                 let _ = bt_handle_host_event(mut app, win_id, ev, "", mux, now_ns)
             }
+            bt_done("")
+        },
+        // Text as typed into the window, say into the command list.
+        "write" => {
+            let ev: ui.engine.HostEvent = ui.engine.HostEvent { kind: ui.engine.EV_COMMIT, mods: 0u32, a: 0i32, b: 0i32, t_ns: now_ns }
+            let _ = bt_handle_host_event(mut app, win_id, ev, first, mux, now_ns)
             bt_done("")
         },
         "record" => {
@@ -610,6 +641,25 @@ priv fn bt_ctl_run(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64) -
             let out: str = ""
             for k in bt_programs(app) { out.push("${k.name}  ${if k.attached { "shown" } else { "waiting" }}  ${k.cwd}  ${std.text.join(k.words, " ")}\n") }
             bt_done(out)
+        },
+        "agent" => {
+            if !program.is_empty() { return bt_refuse("agent WORDS") }
+            if words.is_empty() { bt_agent_open(mut app, win_id, ["chat"], false, mux, now_ns) }
+            else { bt_agent_open(mut app, win_id, words.view_of(), words[0u64] != "chat", mux, now_ns) }
+            bt_done(bt_focused_text(app, win_id))
+        },
+        "to-agent" => {
+            if words.is_empty() { return bt_refuse("to-agent TEXT") }
+            let text: str = words[0u64].clone()
+            for i in 1u64..words.len() { text.push(" "); text.push(words[i]) }
+            bt_to_agent(mut app, win_id, text, mux, now_ns)
+            let here: u64 = bt_ctl_window(app) ?? win_id
+            bt_done(bt_focused_text(app, here))
+        },
+        "notices" => bt_done(bt_notices_text(app, now_ns)),
+        "look" => {
+            bt_look_open(mut app, win_id, words.view_of(), mux, now_ns)
+            bt_done(bt_focused_text(app, win_id))
         },
         "do" => {
             let texts: Vec<str> = Vec.new<str>()

@@ -17,6 +17,15 @@ priv fn bt_do_list() -> Vec<BtDo> {
         BtDo { name: "park_pane", title: "Park Pane", group: "Panes" },
         BtDo { name: "unpark_pane", title: "Unpark Last Parked Pane", group: "Panes" },
         BtDo { name: "go_to_directory", title: "Go to Directory…", group: "Panes" },
+        BtDo { name: "agent_chat", title: "New Agent Chat", group: "Agents" },
+        BtDo { name: "agent_ask", title: "Ask the Agent…", group: "Agents" },
+        BtDo { name: "agent_jobs", title: "Agent Jobs", group: "Agents" },
+        BtDo { name: "agent_sessions", title: "Agent Chats So Far", group: "Agents" },
+        BtDo { name: "agent_usage", title: "Agent Usage Limits", group: "Agents" },
+        BtDo { name: "send_to_agent", title: "Send Selection to Agent", group: "Agents" },
+        BtDo { name: "notification_center", title: "Notification Center", group: "Agents" },
+        BtDo { name: "open_file", title: "Open File by Name…", group: "Files" },
+        BtDo { name: "task_manager", title: "Task Manager", group: "Panes" },
     ]
 }
 
@@ -27,15 +36,22 @@ priv fn bt_do_named(name: str) -> Option<BtAction> {
 }
 
 priv const BT_GOING: str = "Go to directory: "
+priv const BT_ASKING: str = "Ask the agent: "
 
 /// The questions of `bt_prompt` that `bt_prompted` does not know.
-priv fn bt_prompted_more(mut app: BtApp, wi: u64, query: str, mux: view BtMux, now_ns: u64) -> bool needs { pty.PtySys, std.os.Libc, std.Log } {
-    if !query.starts_with(BT_GOING) { return false }
-    let said: str = query[BT_GOING.len()..query.len()].trim().clone()
+priv fn bt_prompted_more(mut app: BtApp, wi: u64, query: str, mux: view BtMux, now_ns: u64) -> bool needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let asks: str = ""
+    for a in [BT_GOING, BT_ASKING] { if query.starts_with(a) { asks = a.clone() } }
+    if asks.is_empty() { return false }
+    let said: str = query[asks.len()..query.len()].trim().clone()
     let win_id: u64 = app.wins[wi].model.win_id
     app.wins[wi].model.overlay = BtOverlay.None
     app.wins[wi].model.dirty = true
     if said.is_empty() { return true }
+    if asks == BT_ASKING {
+        bt_agent_open(mut app, win_id, ["ask", said.clone()], true, mux, now_ns)
+        return true
+    }
     let .Some(pane) = ly_active_pane(app.wins[wi].model.ws) else { return true }
     if !bt_type_into(mut app, wi, pane, bt_cd_line(said, app.home), mux) { bt_set_toast(mut app, win_id, "Its program has ended", now_ns) }
     true
@@ -62,6 +78,18 @@ priv fn bt_do(mut app: BtApp, win_id: u64, n: u64, mux: view BtMux, now_ns: u64)
             else if bt_unpark(mut app, win_id, parked[parked.len() - 1u64].name, mux, now_ns) is .Err(why) { bt_set_toast(mut app, win_id, why.clone(), now_ns) }
         },
         "go_to_directory" => bt_prompt(mut app, win_id, BT_GOING, now_ns),
+        "agent_chat" => bt_agent_open(mut app, win_id, ["chat"], false, mux, now_ns),
+        "agent_ask" => bt_prompt(mut app, win_id, BT_ASKING, now_ns),
+        "agent_jobs" => bt_agent_open(mut app, win_id, ["ps"], true, mux, now_ns),
+        "agent_sessions" => bt_agent_open(mut app, win_id, ["sessions"], true, mux, now_ns),
+        "agent_usage" => bt_agent_open(mut app, win_id, ["usage"], true, mux, now_ns),
+        "send_to_agent" => bt_send_selection(mut app, win_id, mux, now_ns),
+        "open_file" => bt_look_open(mut app, win_id, ["find"], mux, now_ns),
+        "task_manager" => bt_look_open(mut app, win_id, ["processes"], mux, now_ns),
+        "notification_center" => {
+            let me: str = bt_myself()
+            let _ = bt_run_beside(mut app, win_id, bt_login_line([me, "ctl", "notices"]), true, mux, now_ns)
+        },
         _ => {},
     }
 }

@@ -3,7 +3,15 @@
 // or, after a build, BTERM="…/Blood Terminal.app/Contents/MacOS/bterm" node --test ctl.test.mjs
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 
@@ -705,3 +713,104 @@ test("the app starts again, and can end everything on the way out", { skip }, as
   m.ok("quit", "--end-programs");
   await until(() => m.kept().length === 0, "the end of the programs");
 });
+
+/** A stand-in for the agent's program: it says what it was asked and then listens. */
+function agent(m) {
+  const bin = path.join(m.root, "agent");
+  writeFileSync(
+    bin,
+    '#!/bin/sh\nprintf \'\\033[?2004h\'\necho "agent $*"\ncase $1 in chat) cat >> "$HOME/heard" ;; ask) echo "answer-$2" ;; esac\n',
+  );
+  chmodSync(bin, 0o755);
+  m.env.CODE_AGENT_BIN = bin;
+}
+
+/** The shell's words to the terminal that report how a program is doing. */
+const report = (state, said) =>
+  `printf '\\033]7501;state=${state}:msg=${Buffer.from(said).toString("base64")}\\033\\\\'`;
+
+test("panes show the agent's chat, jobs and answers", { skip }, async (t) => {
+  const m = machine(t);
+  agent(m);
+  await m.start();
+  const chat = m.ok("agent");
+  await shows(m, chat, "agent chat");
+  // What it lists stays on screen after it has ended.
+  m.ok("do", "agent_jobs");
+  const jobs = await until(() => m.panes().find((p) => p.focused), "a pane");
+  // Its program has ended, so the pane is read and not what keeps it.
+  const says = (p, text) => until(() => m.ok("text", `${p.window}.${p.pane}`).includes(text), text);
+  await says(jobs, "agent ps");
+  await sleep(700);
+  assert.equal(m.panes().length, 3);
+  m.ok("do", "agent_ask");
+  m.ok("write", "why");
+  m.ok("press", "enter");
+  await until(() => m.panes().length === 4, "the question's pane");
+  const asked = m.panes().find((p) => p.focused);
+  await says(asked, "answer-why");
+});
+
+test("text and the last command are handed to the agent's prompt", { skip }, async (t) => {
+  const m = machine(t);
+  agent(m);
+  await m.start();
+  // With no agent at hand, one is opened.
+  const chat = m.ok("to-agent", "look at this");
+  await shows(m, chat, "look at this");
+  assert.equal(m.panes().length, 2);
+  m.ok("focus", "1.1");
+  await run(
+    m,
+    "1.1",
+    "printf '\\033]133;A\\007\\033]133;B\\007'; printf '\\033]133;C\\007zebra-%s\\n\\033]133;D;0\\007' 7",
+    "zebra-7",
+  );
+  m.ok("do", "send_to_agent");
+  await until(() => m.pane(chat).focused, "the chat's focus");
+  await shows(m, chat, "zebra-7");
+  assert.equal(m.panes().length, 2, "the same chat");
+});
+
+test("what programs asked of you is kept, by tab", { skip }, async (t) => {
+  const m = machine(t);
+  await m.start();
+  assert.match(m.ok("notices"), /Nothing has wanted you/);
+  await shows(m, "1.1", "$");
+  m.ok("type", "1.1", report("blocked", "may-I"), "--enter");
+  await until(() => /blocked {2}may-I/.test(m.ok("notices")), "the notice");
+  m.ok("type", "1.1", report("done", "finished"), "--enter");
+  await until(() => /done {2}finished/.test(m.ok("notices")), "the second");
+  const [head, first, second] = m.ok("notices").split("\n");
+  assert.match(head, /^tab 1 /);
+  assert.match(first, /1\.1 {2}done {2}finished {2}\(now\)/);
+  assert.match(second, /blocked/);
+  m.ok("do", "notification_center");
+  const pane = m.panes().find((p) => p.focused);
+  await until(() => m.ok("text", `${pane.window}.${pane.pane}`).includes("may-I"), "the list");
+});
+
+test(
+  "a file dropped above the panes opens as a block, and a pasted address is quoted",
+  { skip },
+  async (t) => {
+    const m = machine(t);
+    await m.start();
+    const file = path.join(m.root, "notes.txt");
+    writeFileSync(file, "dropped-words\n");
+    m.ok("drop", "--at", "20", "1", file);
+    await until(() => m.panes().length === 2, "a pane for it");
+    const block = m.panes().find((p) => p.focused);
+    await shows(m, `${block.window}.${block.pane}`, "dropped-words");
+
+    m.ok("close-pane");
+    m.ok("set", "quote_urls", "true");
+    await run(m, "1.1", "printf '\\033[H\\033[2Jhttp://x.test/?a=1&b=2\\n'", "b=2\n");
+    const [x, y, w] = m.ok("bounds").split(" ").map(Number);
+    m.ok("drag", String(x + 1), String(y + 1), String(x + w - 2), String(y + 2));
+    m.ok("type", "1.1", "echo ", "");
+    m.ok("do", "paste_from_selection");
+    m.ok("type", "1.1", "", "--enter");
+    await shows(m, "1.1", "\nhttp://x.test/?a=1&b=2\n");
+  },
+);

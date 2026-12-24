@@ -36,6 +36,12 @@ priv struct BtExtra {
     wake_win: u64 = 0u64,
     /// Kept programs whose pane stays when they end well.
     stays: Vec<str> = [],
+    /// Kept programs that are chats with the agent.
+    chats: Vec<str> = [],
+    notices: Vec<BtNotice> = [],
+    /// Text for a chat that has not drawn anything yet, by its kept program.
+    held_for: str = "",
+    held: str = "",
 }
 
 priv fn bt_state_dir() -> str needs { std.sys.Env } {

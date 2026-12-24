@@ -109,6 +109,17 @@ It takes `bterm` from a clone of github.com/anomalyco/blood in
 - `bterm ctl process` lists the processes of a pane, `clients` what `keep` runs,
   `events` says each change among the panes as a line, `restart-app` starts the
   app again, and `quit --end-programs` ends every program on the way out.
+- "New Agent Chat", "Agent Jobs", "Agent Chats So Far", "Agent Usage Limits"
+  and "Ask the Agent…" open `code-agent` (or `CODE_AGENT_BIN`) in a new pane.
+  "Send Selection to Agent" (or the last command and its output) puts the text
+  in the agent's prompt, unsent; `bterm ctl to-agent TEXT` does the same.
+- "Notification Center" and `bterm ctl notices` keep what programs asked of you,
+  grouped by tab, while the app runs.
+- Files dropped above the panes open in `look`; on a pane their paths are typed.
+- "Open File by Name…" and "Task Manager" are `look`; `bterm ctl look …` opens
+  any of its pages.
+- `quote_urls = true` quotes an address pasted alone; `auto_fetch = true` lets
+  the changes view fetch every five minutes.
 
 ## What Tern has and this does not
 

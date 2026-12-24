@@ -1,0 +1,188 @@
+/// Panes beside the terminal that show the coding agent, what is handed to it,
+/// and the history of what programs said of themselves. The agent is `code-agent`
+/// (or `CODE_AGENT_BIN`), which does the work; a pane only runs it.
+namespace bterm
+
+/// A report that wanted the person, as it was when it came.
+priv struct BtNotice {
+    at_ms: u64,
+    window: u64,
+    pane: u64,
+    tab: str,
+    mood: str,
+    said: str,
+}
+
+priv const BT_NOTICES: u64 = 200u64
+
+/// A login shell starts it, so that it is found as the person's shell finds it.
+priv fn bt_login_line(words: [str]) -> str {
+    let out: str = "exec /bin/zsh -l -c 'exec \"$$0\" \"$$@\"'"
+    for w in words { out.push(" "); out.push(desk.quoted(w)) }
+    out
+}
+
+priv fn bt_agent_words(words: [str]) -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = [std.sys.Env.var_non_empty("CODE_AGENT_BIN") ?? "code-agent"]
+    for w in words { out.push(w.clone()) }
+    out
+}
+
+/// Runs a command in a new pane, which stays after it ends if `stay`.
+priv fn bt_run_beside(mut app: BtApp, win_id: u64, line: str, stay: bool, mux: view BtMux, now_ns: u64) -> Option<str> needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let before: u64 = app.next_mux_id
+    bt_new_block(mut app, win_id, line, mux, now_ns)
+    if app.next_mux_id == before { return .None }
+    let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return .None }
+    let .Some(pi) = bt_active_index(app, wi) else { return .None }
+    let kept: str = app.wins[wi].model.panes[pi].kept.clone()
+    if stay && !kept.is_empty() { app.extra.stays.push(kept.clone()) }
+    .Some(kept)
+}
+
+/// A new pane with the agent doing `words`. A chat is remembered as one, so that
+/// text for the agent finds it.
+priv fn bt_agent_open(mut app: BtApp, win_id: u64, words: [str], stay: bool, mux: view BtMux, now_ns: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let all: Vec<str> = bt_agent_words(words)
+    let got: Option<str> = bt_run_beside(mut app, win_id, bt_login_line(all.view_of()), stay, mux, now_ns)
+    if got is .Some(kept) && !words.is_empty() && words[0u64] == "chat" { app.extra.chats.push(kept.clone()) }
+}
+
+/// The pane with an agent in it: one that says how it is doing, else a chat
+/// opened here. The window with the keyboard is looked at first.
+priv fn bt_agent_pane(app: BtApp, win_id: u64) -> Option<(u64, PaneId)> {
+    for reporting in [true, false] {
+        for here in [true, false] {
+            for i in 0u64..app.wins.len() {
+                if (app.wins[i].model.win_id == win_id) != here { continue }
+                for j in 0u64..app.wins[i].model.panes.len() {
+                    if !app.wins[i].model.panes[j].running { continue }
+                    let is_one: bool = if reporting { keep.most_urgent(app.wins[i].model.panes[j].reports) is .Some(_) } else { bt_has_name(app.extra.chats.view_of(), app.wins[i].model.panes[j].kept) }
+                    if is_one { return .Some((i, app.wins[i].model.panes[j].id)) }
+                }
+            }
+        }
+    }
+    .None
+}
+
+/// Puts `text` in the agent's prompt, for the person to add to and send. With no
+/// agent at hand a chat is opened first.
+priv fn bt_to_agent(mut app: BtApp, win_id: u64, text: str, mux: view BtMux, now_ns: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    if bt_agent_pane(app, win_id) is .Some((wi, pane)) { bt_go_to(mut app, wi, pane, mux, now_ns) }
+    else {
+        bt_agent_open(mut app, win_id, ["chat"], false, mux, now_ns)
+        // Sent once it has drawn something: what is typed before is thrown away.
+        let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return }
+        let .Some(pi) = bt_active_index(app, wi) else { return }
+        if !app.wins[wi].model.panes[pi].kept.is_empty() {
+            app.extra.held_for = app.wins[wi].model.panes[pi].kept.clone()
+            app.extra.held = text.clone()
+            return
+        }
+    }
+    let here: u64 = bt_ctl_window(app) ?? win_id
+    let .Some(wi) = bt_find_win_idx(app.wins.view_of(), here) else { return }
+    let .Some(pane) = ly_active_pane(app.wins[wi].model.ws) else { return }
+    bt_give(mut app, here, pane, text, mux, now_ns)
+}
+
+/// Pastes text the person chose to hand over. A program that takes a paste as one
+/// piece gets it at once; for any other, several lines are asked about first.
+priv fn bt_give(mut app: BtApp, win_id: u64, pane: PaneId, text: str, mux: view BtMux, now_ns: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.Log } {
+    let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return }
+    let .Some(pi) = bt_find_pane_idx(app.wins[wi].model.panes.view_of(), pane) else { return }
+    if app.wins[wi].model.panes[pi].state.has_pending_snapshot() { app.wins[wi].model.panes[pi].state.flush_snapshot() }
+    if app.wins[wi].model.panes[pi].state.term.modes().bracketed_paste {
+        let out: std.bytes.Bytes = std.bytes.Bytes.new()
+        vt.encode_paste_into(text, true, mut out)
+        bt_send_pty_bytes(mut app, app.wins[wi].model.panes[pi].mux_id, move out, mux)
+        return
+    }
+    let actions: Vec<ui.terminal.PaneAction> = Vec.new<ui.terminal.PaneAction>()
+    app.wins[wi].model.panes[pi].state.handle_input(ui.terminal.PaneInput.Paste(text.clone()), now_ns, mut actions)
+    bt_dispatch_pane_actions(mut app, win_id, pane, mut actions, mux, now_ns, false, true)
+}
+
+/// The selection, else the last command and its output, with the folder.
+priv fn bt_send_selection(mut app: BtApp, win_id: u64, mux: view BtMux, now_ns: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return }
+    let .Some(pi) = bt_active_index(app, wi) else { return }
+    let text: str = ""
+    if app.wins[wi].model.panes[pi].state.selection is .Some(sel) { text = bt_selected(mut app.wins[wi].model.panes[pi].state.term, sel) }
+    if text.is_empty() {
+        if bt_command_in_view(app.wins[wi].model.panes[pi].state.term) is .Some(c) {
+            text = "$$ ${bt_command_text(mut app.wins[wi].model.panes[pi].state.term, c)}\n${bt_output_text(mut app.wins[wi].model.panes[pi].state.term, c)}"
+        }
+    }
+    if text.is_empty() { bt_set_toast(mut app, win_id, "Nothing is selected", now_ns); return }
+    bt_to_agent(mut app, win_id, "From ${app.wins[wi].model.panes[pi].cwd}:\n```\n$text\n```\n", mux, now_ns)
+}
+
+priv fn bt_note_notice(mut app: BtApp, wi: u64, pane: PaneId, news: keep.News, now_ns: u64) {
+    let .Some(r) = news.calls else { return }
+    let tab: str = match ly_find_pane(app.wins[wi].model.ws, pane) {
+        .Some(at) => "tab ${at.tab_idx + 1u64} ${bt_tab_label(app.wins[wi].model, app.wins[wi].model.ws.tabs[at.tab_idx], at.tab_idx)}",
+        .None => "a closed tab",
+    }
+    app.extra.notices.push(BtNotice { at_ms: now_ns / 1_000_000u64, window: app.wins[wi].model.win_id, pane: ly_pane_raw(pane), tab, mood: keep.mood_word(r.mood), said: r.said.clone() })
+    if app.extra.notices.len() > BT_NOTICES { let _ = app.extra.notices.try_remove(0u64) }
+}
+
+/// The history, grouped by tab: the tab heard from last comes first, and in it
+/// the newest first.
+priv fn bt_notices_text(app: BtApp, now_ns: u64) -> str {
+    let now: u64 = now_ns / 1_000_000u64
+    let tabs: Vec<str> = Vec.new<str>()
+    let i: u64 = app.extra.notices.len()
+    while i > 0u64 {
+        i -= 1u64
+        if !bt_has_name(tabs.view_of(), app.extra.notices[i].tab) { tabs.push(app.extra.notices[i].tab.clone()) }
+    }
+    let out: str = ""
+    for tab in tabs {
+        out.push("$tab\n")
+        let j: u64 = app.extra.notices.len()
+        while j > 0u64 {
+            j -= 1u64
+            if app.extra.notices[j].tab != tab { continue }
+            let ago: u64 = (now - std.num.min(app.extra.notices[j].at_ms, now)) / 60_000u64
+            let when: str = if ago == 0u64 { "now" } else { "$ago min ago" }
+            out.push("  ${app.extra.notices[j].window}.${app.extra.notices[j].pane}  ${app.extra.notices[j].mood}  ${app.extra.notices[j].said}  ($when)\n")
+        }
+    }
+    if out.is_empty() { "Nothing has wanted you yet\n" } else { out }
+}
+
+/// This program, for a pane that runs one of its `ctl` words.
+priv fn bt_myself() -> str needs { std.os.Libc } { std.os.self_path() ?? "bterm" }
+
+/// A URL pasted alone at a prompt is quoted, so that `?` and `&` stay part of it.
+priv fn bt_pasted(cfg: BtConfig, text: str) -> str {
+    let web: bool = text.starts_with("http://") || text.starts_with("https://")
+    if !cfg.quote_urls || !web || text.contains(" ") || text.contains("\n") || text.contains("\t") { return text.clone() }
+    desk.quoted(text)
+}
+
+/// Hands a new chat the text that waited for it.
+priv fn bt_deliver(mut app: BtApp, win_id: u64, pane: PaneId, mux: view BtMux, now_ns: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.Log } {
+    if app.extra.held.is_empty() { return }
+    let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return }
+    let .Some(pi) = bt_find_pane_idx(app.wins[wi].model.panes.view_of(), pane) else { return }
+    if app.wins[wi].model.panes[pi].kept != app.extra.held_for { return }
+    if app.wins[wi].model.panes[pi].state.has_pending_snapshot() { app.wins[wi].model.panes[pi].state.flush_snapshot() }
+    if bt_view_text(app.wins[wi].model.panes[pi].state.term).is_empty() { return }
+    let text: str = app.extra.held.clone()
+    app.extra.held = ""
+    bt_give(mut app, win_id, pane, text, mux, now_ns)
+}
+
+/// `look` beside the terminal, told how to hand lines back to this program and,
+/// when the person asked for it, to fetch now and then.
+priv fn bt_look_open(mut app: BtApp, win_id: u64, words: [str], mux: view BtMux, now_ns: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let all: Vec<str> = ["env", "HSM_BTERM=${bt_myself()}"]
+    if app.cfg.auto_fetch { all.push("LOOK_AUTO_FETCH=${std.sys.Env.var("HSM_FETCH_SECONDS") ?? "300"}") }
+    all.push(bt_beside_me("look"))
+    for w in words { all.push(w.clone()) }
+    let _ = bt_run_beside(mut app, win_id, bt_login_line(all.view_of()), false, mux, now_ns)
+}

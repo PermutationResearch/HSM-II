@@ -153,7 +153,7 @@ priv fn bt_exec_pane_action(mut app: BtApp, win_id: u64, action: BtAction, mux: 
                 return
             }
             let text: str = bt_selected(mut app.wins[wi].model.panes[pi].state.term, sel)
-            if !text.is_empty() { bt_send_focused_input(mut app, win_id, ui.terminal.PaneInput.Paste(text), mux, now_ns) }
+            if !text.is_empty() { bt_send_focused_input(mut app, win_id, ui.terminal.PaneInput.Paste(bt_pasted(app.cfg, text)), mux, now_ns) }
         },
         .ScrollPageUp => bt_scroll_view(mut app, win_id, page, mux, now_ns),
         .ScrollPageDown => bt_scroll_view(mut app, win_id, 0i64 - page, mux, now_ns),
