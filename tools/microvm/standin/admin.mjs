@@ -163,6 +163,16 @@ await step("signing in, and what a token opens", async () => {
   const bearer = { Authorization: `Bearer ${got.get("accessToken")}` };
   const teams = await (await fetch(`${url}/teams`, { headers: bearer })).json();
   assert.equal(teams[0].teamID, process.env.TEAM_ID);
+  // A key that a person makes has their name on it.
+  const theirKey = await (
+    await fetch(`${url}/api-keys`, {
+      method: "POST",
+      headers: { ...bearer, "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "mine" }),
+    })
+  ).json();
+  assert.equal(theirKey.createdBy.email, "a@example.test");
+  await fetch(`${url}/api-keys/${theirKey.id}`, { method: "DELETE", headers: bearer });
   assert.equal(
     (await fetch(`${url}/sandboxes`, { headers: { ...bearer, "X-Team-ID": "local" } })).status,
     401,
@@ -177,11 +187,23 @@ await step("signing in, and what a token opens", async () => {
   );
   const refresh = (token) =>
     form("/auth/token", { grant_type: "refresh_token", refresh_token: token });
+  const elsewhere = new URL(
+    (
+      await form("/docs/api/cli", {
+        next,
+        email: "a@example.test",
+        password: process.env.USER_PASSWORD,
+      })
+    ).headers.get("location"),
+  ).searchParams.get("refreshToken");
+  const done = await fetch(`${url}/docs/api/cli?state=success&email=a%40example.test`);
+  assert.match(await done.text(), /signed in as a@example.test/);
   const second = await (await refresh(got.get("refreshToken"))).json();
   assert.ok(second.access_token && second.refresh_token);
-  // Using the first one again ends both.
+  // Using the first one again ends every sign-in of theirs, as vibemon does.
   assert.equal((await refresh(got.get("refreshToken"))).status, 400);
   assert.equal((await refresh(second.refresh_token)).status, 400);
+  assert.equal((await refresh(elsewhere)).status, 400);
   assert.equal((await form("/auth/revoke", { token: "unknown" })).status, 200);
   // The sandbox's own token keeps it alive; the operator may act for a team.
   const own = { "X-Access-Token": box.envdAccessToken, "Content-Type": "application/json" };
@@ -250,7 +272,8 @@ await step("a second team has its own things, and only those", async () => {
     const r = await api(method, `/clusters/x/${path}`, admin);
     assert.deepEqual([r.status, r.json.message], [501, "Not implemented by this deployment"], path);
   }
-  assert.equal((await api("DELETE", `/admin/teams/${process.env.TEAM_ID}`, admin)).status, 204);
+  const theirTeam = `/admin/teams/${process.env.TEAM_ID}?force=true`;
+  assert.equal((await api("DELETE", theirTeam, admin)).status, 204);
   assert.equal((await api("GET", "/sandboxes", team)).status, 401);
   assert.equal(await box.isRunning(), true);
 });
@@ -352,7 +375,9 @@ await step("teams and people, from the command line", async () => {
       steps: [{ type: "RUN", args: ["sleep 20"] }],
     });
   assert.equal((await go(first, "slow1")).status, 202);
-  assert.equal((await go(second, "slow2")).status, 429);
+  const full = await go(second, "slow2");
+  assert.equal(full.status, 429);
+  assert.match(full.json.message, /maximum number of concurrent template builds \(1\)/);
   await api("POST", `/admin/teams/${id}/builds/cancel`, admin);
   // A template that is deleted takes its running build with it.
   assert.equal((await go(second, "slow2")).status, 202);
@@ -513,6 +538,28 @@ await step("a volume's token, which holds for a day", async () => {
   const list = (token) =>
     api("GET", "/volumecontent/tok/dir?path=/", { Authorization: `Bearer ${token}` });
   assert.equal((await list(given)).status, 200);
+  // No key opens a volume's files, and a token opens only its own.
+  const refused = async (headers) => {
+    const got = await fetch(`${process.env.E2B_API_URL}/volumecontent/tok/dir?path=/`, { headers });
+    return [got.status, (await got.json()).message];
+  };
+  assert.deepEqual(await refused({ "X-API-KEY": process.env.E2B_API_KEY }), [
+    401,
+    "missing volume token",
+  ]);
+  await api("POST", "/volumes", user, { name: "other" });
+  const theirs = (await api("GET", "/volumes/other")).json.token;
+  assert.deepEqual(await refused({ Authorization: `Bearer ${theirs}` }), [
+    403,
+    "token is not valid for this volume",
+  ]);
+  await api("DELETE", "/volumes/other");
+  const as = async (headers) => (await api("GET", "/sandboxes", headers)).json.message;
+  assert.equal(await as({ "X-Admin-Token": "no" }), "Invalid admin token");
+  assert.match(
+    await as({ "X-Admin-Token": process.env.ADMIN_KEY }),
+    /X-Team-ID header is required/,
+  );
   const [until, mac] = given.split(".");
   const now = Math.floor(Date.now() / 1000);
   assert.ok(Math.abs(Number(until) - now - 86_400) < 60, until);
@@ -602,7 +649,9 @@ await step("deleting a team ends what it had", async () => {
   const key = { "X-API-KEY": cli("team", "key", id, "ci") };
   const made = await api("POST", "/sandboxes", key, { templateID: "base" });
   assert.equal(made.status, 201, made.text);
-  cli("team", "delete", id);
+  // A team with something running is not deleted by accident, and is named.
+  assert.throws(() => cli("team", "delete", "gone"), /has running or paused sandboxes/);
+  cli("team", "delete", "gone", "--force");
   assert.equal((await api("GET", "/sandboxes", key)).status, 401);
   assert.doesNotMatch(cli("team", "list"), new RegExp(id));
   assert.throws(() => execSync(`sudo test -e ${process.env.MICROVM_HOME}/t/${id}`));
@@ -875,6 +924,16 @@ await step("writes to the disk held back, and let go", async () => {
   await restart("");
 });
 await step("secrets, rules and variables are sealed on the disk", async () => {
+  const hooked = await api("POST", "/events/webhooks", user, {
+    name: "sealed",
+    url: "http://127.0.0.1:9/hook",
+    signatureSecret: "webhook-secret-in-the-clear",
+    events: ["sandbox.lifecycle.killed"],
+  });
+  assert.equal(hooked.status, 201, hooked.text);
+  const onDisk = String(execSync(`sudo cat ${process.env.MICROVM_HOME}/webhooks.json`));
+  assert.ok(!onDisk.includes("webhook-secret-in-the-clear"), onDisk);
+  await api("DELETE", `/events/webhooks/${hooked.json.id}`, user);
   await Secret.create("kept", "very-secret-value");
   const one = await Sandbox.create("base", {
     envs: { API_KEY: "very-secret-variable" },
@@ -1210,6 +1269,13 @@ await step("what E2B refuses, is refused in its words", async () => {
   assert.equal(longNamed.status, 201, longNamed.text);
   assert.deepEqual([longNamed.json.name, longNamed.json.lastUsed], ["n".repeat(200), null]);
   assert.equal((await api("DELETE", `/api-keys/${longNamed.json.id}`, user)).status, 204);
+  // Who made it, and when it was last used.
+  const used = (await api("POST", "/api-keys", user, { name: "used" })).json;
+  assert.equal(used.createdBy, null);
+  assert.equal((await api("GET", "/sandboxes", { "X-API-KEY": used.key })).status, 200);
+  const listed = (await api("GET", "/api-keys", user)).json.find((k) => k.id === used.id);
+  assert.match(listed.lastUsed, /^\d{4}-/);
+  await api("DELETE", `/api-keys/${used.id}`, user);
   await no(404, "API key 'gone' not found", "DELETE", "/api-keys/gone", user);
   await no(404, "API key 'gone' not found", "PATCH", "/api-keys/gone", user, { name: "x" });
   // Backward unless said, and from the time that the cursor names.

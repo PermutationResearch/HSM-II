@@ -133,9 +133,27 @@ priv fn not_by_team_key(s: Server, r: Request) needs { Stay } fails { Wrong } {
     if !same(given, s.key) && team_of_key(given) is .Some(_) { fail Wrong { status: 401u16, why: "authorization header is missing" } }
 }
 
+/// The signed-in person who asks, if it is one.
+priv fn maker_of(s: Server, r: Request) -> Option<Maker> needs { Stay } {
+    let bearer = r.header("authorization")
+    if !bearer.starts_with("Bearer ") { return .None }
+    let u = user_of_token(s.key, bearer[7..bearer.len()].clone()) ?? return .None
+    .Some(Maker { id: u.id.clone(), email: u.email.clone() })
+}
+
+/// What was wrong with a request that names no team.
+priv fn why_no_team(r: Request) -> str needs { Stay } {
+    let admin = r.header("x-admin-token")
+    if admin.is_empty() || !r.header("x-api-key").is_empty() || !r.header("authorization").is_empty() { return "give the server's key in X-API-KEY; `microvm key` prints it" }
+    let kept: Option<str> = try admin_key()
+    if !(match kept { .Some(k) => same(admin, k), .None => false }) { return "Invalid admin token" }
+    if r.header("x-team-id").is_empty() { return "X-Team-ID header is required with X-Admin-Token" }
+    "Team not found"
+}
+
 /// Goes to the home of the team whose key the request has.
 priv fn need_key(s: Server, r: Request) needs { Serving } fails { Wrong } {
-    let team = team_of_request(s, r) ?? fail Wrong { status: 401u16, why: "give the server's key in X-API-KEY; `microvm key` prints it" }
+    let team = team_of_request(s, r) ?? fail Wrong { status: 401u16, why: why_no_team(r) }
     // As vibemon: a blocked team may look, and change nothing.
     if team_of(team).blocked && !(r.method == "GET" || r.method == "HEAD" || r.method == "OPTIONS") { fail Wrong { status: 403u16, why: "team is blocked" } }
     enter(team)
@@ -284,13 +302,13 @@ priv fn route(s: Server, mut c: Conn, r: Request) -> Reply needs { Serving } fai
         return sandbox_route(s, mut c, r, seg)?
     }
     if top == "admin" || top == "nodes" {
-        if !same(r.header("x-admin-token"), admin_key()?) { fail Wrong { status: 401u16, why: "give the admin key in X-Admin-Token; `microvm key --admin` prints it" } }
+        if !same(r.header("x-admin-token"), admin_key()?) { fail Wrong { status: 401u16, why: if r.header("x-admin-token").is_empty() { "give the admin key in X-Admin-Token; `microvm key --admin` prints it" } else { "Invalid admin token" } } }
         return if top == "admin" { admin_route(s, mut c, r, seg)? } else { node_route(mut c, r, seg)? }
     }
     // Upstream's operations on pools of machines: there are none here, and only
     // the operator is told so.
     if top == "clusters" && seg.len() >= 3 && seg[2] == "rigs" {
-        if !same(r.header("x-admin-token"), admin_key()?) { fail Wrong { status: 401u16, why: "give the admin key in X-Admin-Token; `microvm key --admin` prints it" } }
+        if !same(r.header("x-admin-token"), admin_key()?) { fail Wrong { status: 401u16, why: if r.header("x-admin-token").is_empty() { "give the admin key in X-Admin-Token; `microvm key --admin` prints it" } else { "Invalid admin token" } } }
         fail Wrong { status: 501u16, why: "Not implemented by this deployment" }
     }
     need_key(s, r)?
@@ -304,7 +322,7 @@ priv fn route(s: Server, mut c: Conn, r: Request) -> Reply needs { Serving } fai
         "api-keys" => {
             // As vibemon: keys are not looked after with a key of the team.
             not_by_team_key(s, r)?
-            key_route(mut c, r, seg)?
+            key_route(mut c, r, seg, maker_of(s, r))?
         },
         "access-tokens" => fault_reply(410u16, "access tokens are gone; use a key from /api-keys"),
         "secrets" => secret_route(mut c, r, seg)?,

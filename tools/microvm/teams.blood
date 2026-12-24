@@ -142,6 +142,31 @@ pub fn block_team(id: str, blocked: bool) needs { Stay } fails { Refused, std.sy
 }
 
 /// Stops the team's sandboxes and throws away all it has.
+/// Why deleting this team would end something, as vibemon says it: empty where
+/// it would not.
+pub fn team_in_use(id: str) -> str needs { Stay, Door } {
+    let team = team_of(id)
+    if team.id != id { return "" }
+    if team.system { return "team '${team.name}' is a system team whose public templates other teams use; force the delete to remove it" }
+    let was = current_team()
+    enter(id)
+    let live: Vec<str> = []
+    for l in listed() { if l.state != "snapshot" && l.state != "stopped" { live.push(l.name.clone()) } }
+    let builds = building()
+    enter(was)
+    let parts: Vec<str> = []
+    if !live.is_empty() {
+        let names = live[0].clone()
+        for i in 1..live.len() { names = "$names, ${live[i]}" }
+        parts.push("running or paused sandboxes $names")
+    }
+    if builds > 0u64 { parts.push("$builds unfinished builds") }
+    if parts.is_empty() { return "" }
+    let both = parts[0].clone()
+    if parts.len() > 1u64 { both = "$both and ${parts[1]}" }
+    "team '${team.name}' has $both; force the delete to kill and cancel them"
+}
+
 pub fn remove_team(id: str) needs { Stay, Door } fails { Refused, std.sys.IoError } {
     let held = hold_shared("teams.json")?
     defer { release_shared(held) }

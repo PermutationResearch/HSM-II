@@ -304,8 +304,12 @@ priv fn begin_build(s: Server, mut c: Conn, name: str, id: str) -> Reply needs {
     let b = built(id)?
     if b.templateID != name { fail missing("$name has no build $id") }
     if b.status != "waiting" { fail Wrong { status: 409u16, why: "the build $id has been started already" } }
-    let most = team_of(current_team()).maxBuilds
-    if most > 0u64 && building() >= most { fail Wrong { status: 429u16, why: "this team may have $most builds at once" } }
+    // 20 at once where the team has no limit of its own, as vibemon.
+    let own = team_of(current_team()).maxBuilds
+    let most = if own == 0u64 { 20u64 } else { own }
+    if building() >= most {
+        fail Wrong { status: 429u16, why: "you have reached the maximum number of concurrent template builds ($most). Please wait for existing builds to complete or contact support if you need more concurrent builds." }
+    }
     if s.max_builds > 0u64 {
         let here = current_team()
         let going = 0u64

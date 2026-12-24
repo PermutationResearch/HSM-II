@@ -358,8 +358,9 @@ Served, under `/`, `/v2` or `/v3` as E2B has them:
 ### Teams
 
     microvm team create NAME [MOST-SANDBOXES]    prints the team's id
+                        [--system] [--if-missing]
     microvm team key ID NAME                     a key for it, printed once
-    microvm team list, block ID, unblock ID, delete ID
+    microvm team list, block ID, unblock ID, delete ID [--force]
     microvm team limit ID vcpus=2 memory=2048 disk=8192 hours=24 builds=2 sandboxes=5
 
 A team has its own sandboxes, snapshots, volumes, secrets, events, webhooks and
@@ -370,8 +371,10 @@ are kept once: what the operator made every team may use. What a team made only
 it may, unless it is public: others then start from it as `TEAM/NAME`, or by its
 bare name if `microvm team set-system ID` made the team a system team
 (`unset-system` undoes it). Unlike vibemon, two teams cannot each have a template
-of the same name. Deleting a team stops its sandboxes and removes all
-it had.
+of the same name. A team is named by its id or its name. Deleting one removes
+all it had; while it has sandboxes or builds going, or is a system team, that
+takes `--force` (`?force=true` through the API), as in vibemon. In a cluster
+only what this server has of the team is looked at.
 
 A team names places the server connects to from the Mac: a build's registry and
 where that registry sends it, a token address, a webhook, an egress proxy. The

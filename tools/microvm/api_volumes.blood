@@ -140,11 +140,23 @@ priv fn make_above(top: str, path: str, mode: u64) needs { Stay, Door } {
     }
 }
 
-/// `/volumecontent/NAME/...`: with the volume's token, or a key.
+/// As vibemon: the files of a volume are for whoever has its token, and no key
+/// opens them.
+priv fn need_volume_token(s: Server, name: str, bearer: str) needs { Serving } fails { Wrong } {
+    if volume_token_fits(s, name, bearer) { return }
+    if !bearer.starts_with("Bearer ") { fail Wrong { status: 401u16, why: "missing volume token" } }
+    for team in team_ids() {
+        enter(team)
+        for other in list_of_volumes() { if volume_token_fits(s, other, bearer) { fail Wrong { status: 403u16, why: "token is not valid for this volume" } } }
+    }
+    fail Wrong { status: 401u16, why: "invalid or expired volume token" }
+}
+
+/// `/volumecontent/NAME/...`: with the volume's token.
 priv fn content_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
     if seg.len() != 3 { fail missing("there is no such address") }
     let name = seg[1].clone()
-    if !volume_token_fits(s, name, r.header("authorization")) { need_key(s, r)? }
+    need_volume_token(s, name, r.header("authorization"))?
     let path = r.param("path")
     if path.is_empty() { fail wrong("path is needed") }
     // In an object store, a volume that no machine can write to is brought up to

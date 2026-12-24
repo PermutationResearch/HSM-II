@@ -261,9 +261,12 @@ priv fn team_route(r: Request, seg: Vec<str>) -> Reply needs { Serving } fails {
 priv struct KeyAsk { name: str = "" }
 
 @derive(std.Json)
-priv struct KeyShown { id: str, name: str, mask: Mask, createdAt: str, @std.Json(omit_empty: true) key: str = "", createdBy: Option<str> = .None, lastUsed: Option<str> = .None }
+priv struct KeyShown { id: str, name: str, mask: Mask, createdAt: str, @std.Json(omit_empty: true) key: str = "", createdBy: Option<Maker> = .None, lastUsed: Option<str> = .None }
 
-priv fn key_shown(k: Key, value: str) -> KeyShown { KeyShown { id: k.id.clone(), name: k.name.clone(), mask: k.mask.clone(), createdAt: k.createdAt.clone(), key: value.clone() } }
+priv fn key_shown(k: Key, value: str) -> KeyShown { KeyShown {
+    id: k.id.clone(), name: k.name.clone(), mask: k.mask.clone(), createdAt: k.createdAt.clone(), key: value.clone(),
+    createdBy: k.madeBy.clone(), lastUsed: if k.usedAt > 0i64 { .Some(rfc(k.usedAt)) } else { .None },
+} }
 
 priv fn key_name(name: str) fails { Wrong } {
     if std.text.trim(name).is_empty() || name.len() > 255u64 { fail wrong("name must be 1-255 characters") }
@@ -274,7 +277,7 @@ priv fn key_there(id: str) needs { Stay } fails { Wrong } {
     fail missing("API key '$id' not found")
 }
 
-priv fn key_route(mut c: Conn, r: Request, seg: Vec<str>) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+priv fn key_route(mut c: Conn, r: Request, seg: Vec<str>, by: Option<Maker>) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
     if seg.len() == 1 && r.method == "GET" {
         let all: Vec<KeyShown> = []
         for k in keys() { all.push(key_shown(k, "")) }
@@ -283,7 +286,7 @@ priv fn key_route(mut c: Conn, r: Request, seg: Vec<str>) -> Reply needs { Servi
     if seg.len() == 1 && r.method == "POST" {
         let ask: KeyAsk = read_json(mut c)?
         key_name(ask.name)?
-        let (k, value) = add_key(std.text.trim(ask.name).clone())?
+        let (k, value) = add_key(std.text.trim(ask.name).clone(), by)?
         return json_reply(201u16, key_shown(k, value))
     }
     if seg.len() == 2 && r.method == "PATCH" {
@@ -376,6 +379,10 @@ priv fn admin_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Reply 
         let team = team_id(seg[2])?
         if r.method == "DELETE" && seg.len() == 3 {
             if team.is_empty() { fail wrong("the operator's own team stays") }
+            if r.param("force") != "true" {
+                let why = team_in_use(team)
+                if !why.is_empty() { fail Wrong { status: 409u16, why } }
+            }
             remove_team(team)?
             return empty_reply(204u16)
         }
@@ -383,7 +390,7 @@ priv fn admin_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Reply 
         if seg.len() >= 4 && seg[3] == "api-keys" {
             let rest: Vec<str> = ["api-keys"]
             for i in 4..seg.len() { rest.push(seg[i].clone()) }
-            return key_route(mut c, r, rest)?
+            return key_route(mut c, r, rest, .None)?
         }
         if r.method == "POST" && seg.len() == 5 && seg[3] == "sandboxes" && seg[4] == "kill" {
             let n = 0u64

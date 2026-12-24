@@ -31,6 +31,14 @@ priv enum Command {
         what: str,
         @cli.Command(positional: true)
         words: Vec<str>,
+        /// With delete: end what it has going.
+        @cli.Command(help: "With delete: kill its sandboxes and cancel its builds")
+        force: bool,
+        /// With create, as `vmon admin create-team` has them.
+        @cli.Command(help: "With create: its public templates are known to every team by their bare names")
+        system: bool,
+        @cli.Command(help: "With create: leave a team of that name as it is")
+        if_missing: bool,
     },
     /// People who sign in to the server: create EMAIL [TEAM], add EMAIL TEAM,
     /// default EMAIL TEAM, list, delete EMAIL. The password of a new one is
@@ -632,7 +640,7 @@ priv fn run(command: Command) -> u8 needs { Serving, std.sys.Dns } fails { Refus
             }
             serve(listen, port, told, cluster, me)?
         },
-        .Team { what, words } => team_command(what, words)?,
+        .Team { what, words, force, system, if_missing } => team_command(what, words, force, system, if_missing)?,
         .User { what, words } => user_command(what, words)?,
         .Kernel { from, sha256 } => fetch_kernel(from ?? "", sha256 ?? "")?,
         .Key { admin } => std.sys.Stdio.write_out("${if admin { admin_key()? } else { server_key()? }}\n")?,
@@ -666,11 +674,23 @@ pub fn main() -> u8 needs { std.sys.Host } {
     }
 }
 
-priv fn team_command(what: str, words: Vec<str>) needs { Stay, Door } fails { Refused, std.sys.IoError } {
+priv fn team_command(what: str, words: Vec<str>, force: bool, system: bool, if_missing: bool) needs { Stay, Door } fails { Refused, std.sys.IoError } {
+    // As `vmon admin`, a team is named by its id or its name.
     let first = words.get(0u64) ?? ""
+    if what != "create" { for t in teams() { if t.name == first { first = t.id.clone() } } }
     match what {
         "create" => {
-            let t = add_team(first, std.num.parse_u64(words.get(1u64) ?? "0") ?? fail Refused { why: "the most sandboxes is a number" })?
+            // `--system` and `--if-missing` as `vmon admin create-team` has them.
+            let there: Option<Team> = .None
+            for t in teams() { if t.name == first { there = .Some(t.clone()) } }
+            if if_missing && there is .Some(t) {
+                std.sys.Stdio.write_out("${t.id}\n")?
+                std.sys.Stdio.eprintln("team $first already exists; left unchanged")
+                return
+            }
+            let most = words.get(1u64) ?? "0"
+            let t = add_team(first, std.num.parse_u64(most) ?? fail Refused { why: "the most sandboxes is a number" })?
+            if system { set_system(t.id, true)? }
             std.sys.Stdio.write_out("${t.id}\n")?
         },
         "list" => for t in teams() { std.sys.Stdio.write_out("${t.id}  ${t.name}${if t.blocked { "  blocked" } else { "" }}\n")? },
@@ -678,12 +698,18 @@ priv fn team_command(what: str, words: Vec<str>) needs { Stay, Door } fails { Re
         "unblock" => block_team(first, false)?,
         "set-system" => set_system(first, true)?,
         "unset-system" => set_system(first, false)?,
-        "delete" => remove_team(first)?,
+        "delete" => {
+            if !force {
+                let why = team_in_use(first)
+                if !why.is_empty() { fail Refused { why } }
+            }
+            remove_team(first)?
+        },
         "limit" => limit_team(first, words[1..words.len()])?,
         "key" => {
             if team_of(first).id != first { fail Refused { why: "there is no team $first" } }
             enter(first)
-            let (_, value) = add_key(words.get(1u64) ?? "")?
+            let (_, value) = add_key(words.get(1u64) ?? "", .None)?
             std.sys.Stdio.write_out("$value\n")?
         },
         _ => fail Refused { why: "say create, list, block, unblock, limit, set-system, unset-system, key or delete" },

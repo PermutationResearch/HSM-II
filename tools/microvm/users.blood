@@ -18,8 +18,6 @@ pub struct User {
 priv struct Again {
     hash: str
     user: str
-    /// All that follow from one sign-in; one used twice ends them all.
-    family: str
     expires: i64
     used: bool = false
 }
@@ -112,7 +110,7 @@ priv fn access_token(key: str, u: User) -> str needs { std.sys.Clock } {
 }
 
 /// The user that an access token stands for, if it is ours and in time.
-priv fn user_of_token(key: str, token: str) -> Option<User> needs { Stay } {
+pub fn user_of_token(key: str, token: str) -> Option<User> needs { Stay } {
     let p = std.text.split(token, ".")
     if p.len() != 3u64 || !same(p[2], mac_of(key, "${p[0]}.${p[1]}")) { return .None }
     let made = try std.enc.base64_decode_vec(std.bytes.of_str(p[1]), .UrlNoPad)
@@ -194,9 +192,9 @@ priv fn kept_again() -> Vec<Again> needs { Stay } {
     match made { .Ok(a) => a.clone(), .Err(_) => [] }
 }
 
-priv fn new_again(user: str, family: str) -> str needs { Stay } fails { Refused, std.sys.IoError } {
+priv fn new_again(user: str) -> str needs { Stay } fails { Refused, std.sys.IoError } {
     let value = random_hex(32)
-    let entry = Again { hash: hash_of_key(value), user: user.clone(), family: family.clone(), expires: now_s() + AGAIN_SECONDS }
+    let entry = Again { hash: hash_of_key(value), user: user.clone(), expires: now_s() + AGAIN_SECONDS }
     with_again({ all => { let out = all.clone(); out.push(entry.clone()); out } })?
     value
 }
@@ -216,6 +214,9 @@ priv fn encoded(text: str) -> str {
 /// `/docs/api/cli`: the form that a program sends the user's browser to.
 priv fn login_route(s: Server, mut c: Conn, r: Request) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
     if r.method == "GET" {
+        if r.param("state") == "success" { return login_page(200u16, "", "You are signed in as ${unescaped(r.param("email"))}. You can close this window.") }
+        let error = unescaped(r.param("error"))
+        if !error.is_empty() { return login_page(200u16, "", error) }
         let next = unescaped(r.param("next"))
         if !local_callback(next) { return login_page(400u16, "", "Start the sign-in from the program that wants it.") }
         return login_page(200u16, next, "")
@@ -234,7 +235,7 @@ priv fn login_route(s: Server, mut c: Conn, r: Request) -> Reply needs { Serving
     let right = match found { .Some(u) => same(u.hash, hash), .None => false }
     if !right { return login_page(401u16, next, "Wrong email or password.") }
     let u = found ?? return login_page(401u16, next, "Wrong email or password.")
-    let again = new_again(u.id, random_hex(8))?
+    let again = new_again(u.id)?
     let base = "${scheme(s, r.header("host"))}://${r.header("host")}"
     let mark = if std.text.contains(next, "?") { "&" } else { "?" }
     let to = "$next${mark}email=${encoded(u.email)}&accessToken=${encoded(access_token(s.key, u))}&refreshToken=$again&tokenEndpoint=${encoded("$base/auth/token")}&revokeEndpoint=${encoded("$base/auth/revoke")}&clientId=$CLIENT"
@@ -255,7 +256,14 @@ priv fn auth_route(s: Server, mut c: Conn, r: Request, what: str) -> Reply needs
     let form = form_body(mut c)?
     if what == "revoke" {
         let given = form.get("token") ?? ""
-        if !given.is_empty() { end_family_of(hash_of_key(given))? }
+        if !given.is_empty() {
+            let hash = hash_of_key(given)
+            with_again({ all => {
+                let out = all.clone()
+                for i in 0..out.len() { if out[i].hash == hash { out[i].used = true } }
+                out
+            } })?
+        }
         return empty_reply(200u16)
     }
     if what != "token" { fail missing("there is no such address") }
@@ -266,8 +274,8 @@ priv fn auth_route(s: Server, mut c: Conn, r: Request, what: str) -> Reply needs
     let found: Option<Again> = .None
     for a in kept_again() { if a.hash == hash && a.expires > now_s() { found = .Some(a.clone()) } }
     let old = found ?? return oauth_trouble("invalid_grant", "refresh token is invalid or expired")
-    // One that was used already was copied: none of its sign-in is good now.
-    if old.used { end_family_of(hash)?; return oauth_trouble("invalid_grant", "refresh token is invalid or expired") }
+    // One that was used already was copied: no sign-in of theirs is good now.
+    if old.used { end_sign_ins(old.user)?; return oauth_trouble("invalid_grant", "refresh token is invalid or expired") }
     with_again({ all => {
         let out = all.clone()
         for i in 0..out.len() { if out[i].hash == hash { out[i].used = true } }
@@ -275,19 +283,16 @@ priv fn auth_route(s: Server, mut c: Conn, r: Request, what: str) -> Reply needs
     } })?
     for u in users() {
         if u.id != old.user { continue }
-        let again = new_again(u.id, old.family)?
+        let again = new_again(u.id)?
         return json_reply(200u16, Tokens { access_token: access_token(s.key, u), expires_in: ACCESS_SECONDS, refresh_token: again })
     }
     oauth_trouble("invalid_grant", "user no longer exists")
 }
 
-priv fn end_family_of(hash: str) needs { Stay } fails { Refused, std.sys.IoError } {
-    let family = ""
-    for a in kept_again() { if a.hash == hash { family = a.family.clone() } }
-    if family.is_empty() { return }
+priv fn end_sign_ins(user: str) needs { Stay } fails { Refused, std.sys.IoError } {
     with_again({ all => {
         let out: Vec<Again> = []
-        for a in all { if a.family != family { out.push(a.clone()) } }
+        for a in all { if a.user != user { out.push(a.clone()) } }
         out
     } })?
 }

@@ -44,9 +44,16 @@ pub fn hooks() -> Vec<Hook> needs { Stay } {
     hooks_in(read ?? "")
 }
 
-priv fn hooks_in(text: str) -> Vec<Hook> {
+priv fn hooks_in(text: str) -> Vec<Hook> needs { std.sys.Fs, std.sys.Env } {
     let made = try std.json.decode<Vec<Hook>>(if text.is_empty() { "[]" } else { text.clone() })
-    match made { .Ok(h) => h.clone(), .Err(_) => [] }
+    let .Ok(all) = made else { return [] }
+    let out: Vec<Hook> = []
+    for h in all {
+        let one = h.clone()
+        one.signatureSecret = unsealed(h.signatureSecret)
+        out.push(one)
+    }
+    out
 }
 
 /// The secrets are in the file, so only the owner reads it.
@@ -60,7 +67,14 @@ priv fn note_private(path: str, text: str) needs { std.sys.Fs, std.sys.Clock } f
 }
 
 priv fn hooks_note(held: Shared, all: Vec<Hook>) needs { Stay } fails { Refused, std.sys.IoError } {
-    put_shared(held, std.json.encode(all))?
+    // The secrets are sealed on the disk, as vibemon keeps them.
+    let kept: Vec<Hook> = []
+    for h in all {
+        let one = h.clone()
+        one.signatureSecret = seal(h.signatureSecret)?
+        kept.push(one)
+    }
+    put_shared(held, std.json.encode(kept))?
 }
 
 priv fn good_url(url: str) -> bool {

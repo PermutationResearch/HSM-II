@@ -703,7 +703,7 @@ await step("what one server holds is reached through every one", async () => {
     await new Promise((done_) => setTimeout(done_, 500));
   }
   assert(spread(), "all on one server");
-  cli(n1, "team", "delete", team);
+  cli(n1, "team", "delete", team, "--force");
   await until("none left", () => [...nodes.values()].every((x) => machines(x).length === 0));
   await until(
     "its key opens nothing",
@@ -797,7 +797,7 @@ await step("a team's sandboxes stay through the servers' upkeep", async () => {
     start(n3);
   }
   await until("all are there", async () => (await members(n1)).every((m) => m.status === "ready"));
-  cli(n1, "team", "delete", team);
+  cli(n1, "team", "delete", team, "--force");
   await until("none left", () =>
     [...nodes.values()].every((x) => {
       try {
