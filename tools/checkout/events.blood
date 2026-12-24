@@ -2,7 +2,7 @@ namespace checkout
 
 /// One thing that happened, as a line of JSON in `events.jsonl`.
 @derive(std.Json)
-priv struct Event { at: str, event: str, checkout: str, detail: str }
+pub struct Event { pub at: str, pub event: str, pub checkout: str, pub detail: str }
 
 /// Records what a command did, for whoever is following along.
 pub fn Places.note(p: Places, event: str, name: str, detail: str = "") needs { Disk } fails { Refused } {

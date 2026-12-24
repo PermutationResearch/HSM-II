@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -145,4 +145,18 @@ test("what the upstream has is fetched from there, and only the rest over the li
   const read = (path) => readFileSync(l.far("far", join("agent-checkouts/c", path)), "utf8");
   assert.equal(read("d/only-here"), "not pushed\n");
   l.ok("rm", "--force", "c");
+});
+
+test("the link that send keeps ends when its state folder goes", async (t) => {
+  const l = remoteLab(t, { a: "1\n" });
+  l.ok("new", ".", "--name", "c", "--copy");
+  l.ok("send", "c", "far");
+  const state = l.env.CHECKOUTS_STATE;
+  const running = () =>
+    spawnSync("pgrep", ["-f", "--", `--state ${state} `], { encoding: "utf8" }).stdout.trim();
+  for (let i = 0; i < 100 && !running(); i++) await new Promise((done) => setTimeout(done, 100));
+  assert.ok(running(), "no link was kept");
+  rmSync(state, { recursive: true, force: true });
+  for (let i = 0; i < 300 && running(); i++) await new Promise((done) => setTimeout(done, 100));
+  assert.equal(running(), "");
 });

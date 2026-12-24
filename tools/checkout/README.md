@@ -197,6 +197,10 @@ had mounted is mounted again, until `unmount` or `rm` says otherwise, and a file
 that was open is then lost. FUSE mounts and `smb` end with their server either
 way. This has been tried with Linux's NFS client; on macOS it has not.
 
+The server, its watcher and the links kept for `send` end by themselves within
+about 10 s of their state folder being removed, and are not started again. A
+mount it served answers errors until you unmount it.
+
 A server that died under a mount is started again by the next `checkout`
 command (not after `serve stop`). To have it come back with no command:
 
@@ -226,12 +230,27 @@ With `--proto fuse`, on Linux, the same server speaks the kernel's protocol on
 `ctl OP 'JSON'` takes the request and argument names of `ovnfs` and prints one
 reply, `{"id":1,"ok":...}` or `{"id":1,"error":{"code","message"}}`. Each is
 done by the verb that does the same, so the fields inside `ok` are those of its
-`--json`, not ovnfs's. The requests: `start`, `status`, `restart`, `stop`
-(`keep_mount`), `version`, `ls`, `new`, `fork`, `snap`, `diff`, `apply`,
+`--json`, not ovnfs's. A refusal to land has the code `conflict`. The requests: `start`, `status`, `restart`, `stop`
+(`keep_mount`), `version`, `ls`, `new`, `fork`, `snap`, `diff`, `apply`, `land`, `stats`,
 `pull`, `push`, `rm`, `prune`, `drop`, `explain`, `plan`, `grep`, `glob`,
 `attach`, `share`. A field with no meaning here is refused, not ignored.
-`land`, `profile`, `stats`, `run` and `subscribe` answer `unsupported` and say
-why.
+`profile` answers `unsupported`: it returns a Go profile of ovnfs's daemon.
+
+`run` and `subscribe` answer with many lines, one JSON object each. ovnfs
+publishes no framing for this, so it is ours:
+
+    checkout ctl run '{"dir":".","command":["npm","test"]}'
+    {"id":1,"stream":{"stdout":"..."}}       or "stderr", as it comes
+    {"id":1,"ok":{"exit":0}}                 last
+
+    checkout ctl subscribe
+    {"at":"...","event":"new","checkout":"fix-dates","detail":"..."}
+
+`stats` has our own fields, not ovnfs's: `since_s`, the number of open
+`checkouts`, how many `events` of each kind there were, and the `server`'s
+status. ovnfs's totals of processor time, jobs and timers are not kept.
+
+    checkout stats --since 2h
 
 The server keeps in memory what it read from Git, at most 256M: `--memory`,
 `CHECKOUTS_MEMORY` or a `memory:` line in the settings file change that.
@@ -384,7 +403,9 @@ connection each, so reuse connections (`ControlMaster`) if there are many.
 machine mounts from it with `mount_nfs`, so it must be a Mac, and needs no
 `checkout`. It reads files as it uses them, what it writes is written here, and
 it is unmounted when the command ends. While it is attached, programs on that
-machine can reach the server's port.
+machine can reach the server's port. A change made through `attach` can take up
+to 5 s to show in the checkout's own mount here, which keeps what it read for
+that long; so can a change a `push` made in a linked checkout over there.
 
     checkout share fix-dates me@box           show it there, read-only, until stopped
     checkout share fix-dates me@box --rw      and let it write
@@ -469,6 +490,18 @@ that file. Checkouts go to `~/agent-checkouts` and records to
 the Blood it was built with.
 
 ## Landing commits
+
+    checkout land fix-dates          onto the branch the folder has checked out
+    checkout land fix-dates --dry-run
+
+`land` does what `ovnfs` documents for it: the commits made in the checkout go
+onto that branch as a fast-forward, and the files they changed are merged into
+the folder, whose uncommitted edits stay, as if you had committed there. It
+refuses, before writing anything, a detached `HEAD`, staged changes on the
+commits' paths, a branch that moved on (`--rebase` replays a clean checkout's
+commits), uncommitted changes in the checkout (`--skip-dirty` leaves them there,
+unless the commits change the same path), and both sides changing the same
+lines (`--markers` writes the markers into the folder and leaves the branch).
 
 `apply --branch NAME` puts the commits made in the checkout on a branch of the
 folder's repository. The files there and the branch checked out stay as they

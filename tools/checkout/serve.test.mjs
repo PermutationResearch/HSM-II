@@ -1205,6 +1205,65 @@ for (const tool of ["launchctl", "systemctl"]) {
   });
 }
 
+/** The programs running for a state folder, by what they were started with. */
+const runningFor = (state) =>
+  spawnSync("pgrep", ["-f", "--", `--state ${state} `], { encoding: "utf8" }).stdout.trim();
+
+const gone = async (what, state) => {
+  for (let i = 0; i < 300 && runningFor(state); i++)
+    await new Promise((done) => setTimeout(done, 100));
+  assert.equal(runningFor(state), "", what);
+};
+
+test("the server and a share end by themselves when their state folder goes", async (t) => {
+  const l = lab(t, { a: "1\n" });
+  l.ok("new", ".", "--name", "c", "--copy");
+  l.ok("serve", "start");
+  l.ok("share", "c");
+  const state = l.env.CHECKOUTS_STATE;
+  assert.equal(runningFor(state).split("\n").length, 2);
+  rmSync(state, { recursive: true, force: true });
+  await gone("still running without a state folder", state);
+  assert.ok(!existsSync(state), "made anew");
+});
+
+for (const tool of ["launchctl", "systemctl"]) {
+  const skip = tool === "systemctl" && process.platform === "darwin";
+  test(
+    `the watcher takes itself out of ${tool} when its state folder goes`,
+    { skip },
+    async (t) => {
+      const l = lab(t, { a: "1\n" });
+      const s = standIn(l, tool);
+      l.ok("new", ".", "--name", "c", "--copy");
+      const done = s.run("serve", "install");
+      assert.equal(done.status, 0, done.stderr);
+      const file = done.stdout.trim().split(", by ")[1];
+      const state = l.env.CHECKOUTS_STATE;
+      const keeper = spawn(
+        BIN,
+        ["--state", state, "--mount", l.env.CHECKOUTS_DIR, "serve", "keep"],
+        {
+          env: s.env,
+          stdio: "ignore",
+        },
+      );
+      l.cleanup.push(() => keeper.kill("SIGKILL"));
+      const ended = new Promise((done) => keeper.on("exit", done));
+      await until("the watcher started no server", () => running(l));
+      rmSync(state, { recursive: true, force: true });
+      assert.equal(await ended, 0);
+      await gone("still running without a state folder", state);
+      assert.ok(!existsSync(file), "the system would start it again");
+      assert.match(s.told().join("\n"), tool === "launchctl" ? /^bootout /m : /--user stop /);
+      // Started once more, as a system that had not forgotten it would.
+      const again = spawnSync(BIN, ["--state", state, "serve", "keep"], { env: s.env });
+      assert.equal(again.status, 0);
+      assert.ok(!existsSync(state), "made anew");
+    },
+  );
+}
+
 for (const how of ["is killed", "is restarted"]) {
   test(`a file open in a mount stays open when the server ${how}`, (t) => {
     const l = lab(t, { "d/a": "first\nsecond\n" });

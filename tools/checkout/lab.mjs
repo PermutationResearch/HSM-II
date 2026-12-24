@@ -41,6 +41,8 @@ export function lab(t, files = {}, git = true) {
   t.after(() => {
     for (const undo of cleanup.reverse()) undo();
     unmountAll(root, env);
+    // What was left running in these folders was started by this test.
+    spawnSync("pkill", ["-f", root]);
     rmSync(root, { recursive: true, force: true });
   });
   const src = join(root, "src");
