@@ -609,7 +609,10 @@ data changes, also only `when` something is true, and reads values, threads,
 modules, machine code and memory. Tested with real ones: gdb, lldb-dap, debugpy,
 Delve, js-debug and rdbg, on Linux. A started program stays in the sandbox. To go
 to one that runs already (`attach`, by process or port) it leaves the sandbox, so
-you are asked each time. On a Mac, compiled programs need developer mode.
+you are asked each time. A debugger that nobody has used for ten minutes
+(`debug.idleTimeout`, in seconds) is ended with the program it started; one that
+went to a program already running is left alone. On a Mac, compiled programs
+need developer mode.
 
 `"watch": [{"when": "\\bvar\\b", "say": "use let"}]`, also in a project, stops an
 answer that fits the pattern and tells the model why. This needs a server given
