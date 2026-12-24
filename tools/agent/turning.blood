@@ -10,7 +10,7 @@ priv struct ContextCall { action: str, text: str = "" }
 /// Where the model may go back to, and where it wants to go now.
 pub struct Turning { pub mark: u64 = 0, pub marking: bool = false, pub to: u64 = 0, pub fresh: bool = false, pub text: str = "" }
 
-pub fn context_offer(s: Shop) -> str { if s.may_use("context") { CONTEXT_TOOL.clone() } else { "" } }
+pub fn context_offer(s: Shop) -> str needs { std.sys.Fs, std.sys.Env } { if s.may_use("context") && !s.switched_off().contains("context") { CONTEXT_TOOL.clone() } else { "" } }
 
 /// Notes what the model wants; it happens when all its calls are answered.
 pub fn Turning.hear(mut t: Turning, input: str) -> str fails { Failed } {

@@ -443,3 +443,120 @@ test("lsp reports after a write, once, and can reload, ask and move", async (t) 
   assert.equal(file(l, "d/b.zz"), "ok\nbad\n");
   assert.match(said[6], /stopped 1 language server/);
 });
+
+test("fuzzy threshold, own patterns, env names and direnv hold", async (t) => {
+  const bash = (command) => ["bash", { command }];
+  const typo = [
+    "edit",
+    { path: "a.js", old: "const totl = prices.reduce((sum, price) => sum + price, 0);", new: "x;" },
+  ];
+  const prepare = (l) =>
+    put(l, "a.js", "const total = prices.reduce((sum, price) => sum + price, 0);\n");
+  const near = await run(t, [typo], undefined, prepare);
+  assert.equal(file(near.l, "a.js"), "x;\n");
+  const exact = await run(t, [typo], { edit: { fuzzyThreshold: 1 } }, prepare);
+  assert.match(exact.said[0], /not in the file/);
+
+  const env = await run(t, [bash("FOO=1 echo ok"), bash("BAR=1 echo ok")], {
+    tools: { approvalMode: "always-ask" },
+    bash: {
+      allowedEnvVars: ["FOO"],
+      patterns: [
+        { match: "echo *", approval: "allow" },
+        { match: "*", approval: "prompt" },
+      ],
+    },
+  });
+  assert.equal(env.said[0], "ok\n");
+  assert.match(env.said[1], /needs the person's leave/);
+
+  const own = await run(t, [bash("ls"), bash("cat greet.txt")], {
+    bashInterceptor: {
+      enabled: true,
+      patterns: [{ pattern: "^ls", tool: "glob", message: "Use glob." }],
+    },
+  });
+  assert.match(own.said[0], /Use glob\./);
+  assert.equal(own.said[1], "hello\n");
+});
+
+test("spill threshold, tail lines and the saved size are settings", async (t) => {
+  const bash = ["bash", { command: "seq 1 400" }];
+  const a = await run(t, [bash], {
+    tools: { artifactSpillThreshold: 1, artifactHeadBytes: 0, artifactTailLines: 3 },
+  });
+  assert.match(a.said[0], /398\n399\n400\n/);
+  assert.doesNotMatch(a.said[0], /\n397\n/);
+  const b = await run(
+    t,
+    [
+      ["bash", { command: "seq 1 2000000" }],
+      ["bash", { command: 'wc -c < "$(ls -S "$TMPDIR"/output-*.txt | head -1)"' }],
+    ],
+    { tools: { artifactMaxBytes: 1 }, shellMinimizer: { enabled: false } },
+  );
+  assert.ok(Number(b.said[1]) > 0 && Number(b.said[1]) < 1_200_000, b.said[1]);
+});
+
+test("the minimizer takes only, except and a most", async (t) => {
+  const noisy = `#!/bin/sh\nfor i in $(seq 40); do echo "   Compiling crate$i v1.0"; done; echo "error: broke"\n`;
+  const prepare = (l) => writeFileSync(join(l.src, "cargo"), noisy, { mode: 0o755 });
+  for (const shellMinimizer of [
+    { only: ["git"] },
+    { except: ["cargo"] },
+    { maxCaptureBytes: 10 },
+  ]) {
+    const a = await run(t, [["bash", { command: "./cargo build" }]], { shellMinimizer }, prepare);
+    assert.match(a.said[0], /Compiling crate40/, JSON.stringify(shellMinimizer));
+  }
+});
+
+test("each tool switch refuses its tool", async (t) => {
+  const calls = [
+    ["github", { words: ["pr", "list"] }],
+    ["gitlab", { words: ["mr", "list"] }],
+    ["debug", { action: "status" }],
+    ["context", { action: "mark" }],
+    ["code_shape", { pattern: "x", language: "js" }],
+    ["bash", { command: "sleep 1", background: true }],
+    ["eval", { language: "python", code: "1" }],
+  ];
+  const off = {
+    github: { enabled: false },
+    gitlab: { enabled: false },
+    debug: { enabled: false },
+    checkpoint: { enabled: false },
+    astGrep: { enabled: false },
+    astEdit: { enabled: false },
+    launch: { enabled: false },
+    eval: { py: false },
+  };
+  const { l, said } = await run(t, calls, off);
+  const names = offered(l).map((f) => f.name);
+  for (const name of ["github", "gitlab", "debug", "context", "code_shape"])
+    assert.ok(!names.includes(name), name);
+  for (const [i, one] of said.entries())
+    assert.match(one, /switched off|launch\.enabled/, calls[i][0]);
+});
+
+test("lsp takes a timeout, checks the whole project and formats or reports an edit", async (t) => {
+  const l = await lab(t, [
+    { calls: [["edit", { path: "a.zz", old: "ok", new: "bad" }]] },
+    { calls: [["lsp", { action: "diagnostics", path: "*", timeout: 60 }]] },
+    { say: "done" },
+  ]);
+  const server = join(l.src, "server.mjs");
+  writeFileSync(server, SERVER, { mode: 0o755 });
+  put(l, "a.zz", "ok\n");
+  config(l, {
+    lsp: {
+      diagnosticsOnEdit: true,
+      requestTimeout: 30,
+      zz: { command: "node", args: [server], fileTypes: [".zz"] },
+    },
+  });
+  await l.pipe("go\n");
+  const said = answers(l);
+  assert.match(said[0], /language server says:\na\.zz:1: error: bad thing/);
+  assert.match(said[1], /no checker for this project/);
+});
