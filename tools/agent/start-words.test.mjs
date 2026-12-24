@@ -89,3 +89,48 @@ test("ps takes omp's short flags", async (t) => {
   const r = run(l, "ps", "logs", "nothing", "-f", "-n", "5");
   assert.doesNotMatch(r.stderr, /unexpected|Usage/);
 });
+
+test("--plan-yolo plans with the files locked and hands the plan to another model", async (t) => {
+  const l = await lab(t, [{ say: "the plan" }, { say: "done" }]);
+  mkdirSync(l.env.AGENT_CONFIG, { recursive: true });
+  writeFileSync(
+    join(l.env.AGENT_CONFIG, "config.json"),
+    JSON.stringify({ providers: { stand: { url: l.url } } }),
+  );
+  const words = ["-p", "add the flag", "--plan-yolo", "--plan-yolo-into", "stand/fast"];
+  const child = spawn(BIN, ["chat", l.src, "--model", "stand/big", ...words], { env: l.env });
+  child.stdin.end();
+  let out = "";
+  for (const x of [child.stdout, child.stderr]) x.setEncoding("utf8").on("data", (d) => (out += d));
+  await new Promise((done) => child.on("close", done));
+  assert.deepEqual(
+    l.asked.map((x) => x.body.model),
+    ["big", "fast"],
+    out,
+  );
+  assert.match(l.asked[1].body.messages.at(-1).content, /Go ahead with the plan/);
+});
+
+test("--output-schema-mode: strict ends with 4, permissive takes what does not fit", async (t) => {
+  const wrong = { say: '{"n":"two"}' };
+  const l = await lab(t, [wrong, wrong, wrong, wrong, wrong, wrong]);
+  const schema = JSON.stringify({ type: "object", properties: { n: { type: "number" } } });
+  const ask = async (...more) => {
+    const words = ["ask", "how many?", "--engine", "local", "--model", "m", "--url", l.url];
+    words.push("--output-schema", schema);
+    const child = spawn(BIN, [...words, ...more], { cwd: l.src, env: l.env });
+    child.stdin.end();
+    let out = "";
+    let err = "";
+    child.stdout.setEncoding("utf8").on("data", (d) => (out += d));
+    child.stderr.setEncoding("utf8").on("data", (d) => (err += d));
+    const code = await new Promise((done) => child.on("close", done));
+    return { code, out, err };
+  };
+  const strict = await ask();
+  assert.equal(strict.code, 4, strict.err);
+  const taken = await ask("--output-schema-mode", "permissive");
+  assert.equal(taken.code, 0, taken.err);
+  assert.equal(taken.out.trim(), '{"n":"two"}');
+  assert.match(taken.err, /does not fit the schema/);
+});

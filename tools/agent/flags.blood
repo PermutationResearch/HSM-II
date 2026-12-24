@@ -110,6 +110,8 @@ pub fn omp_start(args: [str]) -> Start needs { std.sys.Fs, std.sys.Env, std.sys.
     let key: str = ""
     let no_tools = false
     let printing = false
+    let planning = false
+    let from_omp_schema = false
     let home = false
     let offline = false
     let plugins: Vec<str> = []
@@ -131,6 +133,7 @@ pub fn omp_start(args: [str]) -> Start needs { std.sys.Fs, std.sys.Env, std.sys.
         if name == "--no-judge" || name == "--no-spotlight" { continue }
         if name == "-p" || name == "--print" { printing = true; continue }
         if name == "--allow-home" { home = true; continue }
+        if name == "--plan-yolo" { planning = true; continue }
         if switched {
             if name == "--offline" { offline = true; turned.push(Turned9 { part: "update", key: "notify", json: "\"off\"", list: false }) }
             continue
@@ -142,7 +145,7 @@ pub fn omp_start(args: [str]) -> Start needs { std.sys.Fs, std.sys.Env, std.sys.
         if name == "--no-session" { words.push("--fleeting"); continue }
         if name == "--continue" || word == "-c" { words.push("--resume=last"); continue }
         if name == "--auto-approve" || name == "--yolo" { words.push("--approve=never"); continue }
-        let takes = one_of(["--config", "--provider", "--model", "--session-id", "--session-dir", "--api-key", "--cwd", "--max-time", "--approval-mode", "--mode", "--tools", "--output-schema", "--system-prompt", "--service-tier", "--prompt-cache-key", "--profile", "--export", "--goal", "--provider-session-id", "--plugin-dir", "--agent-name"], name)
+        let takes = one_of(["--config", "--provider", "--model", "--session-id", "--session-dir", "--api-key", "--cwd", "--max-time", "--approval-mode", "--mode", "--tools", "--output-schema", "--output-schema-mode", "--plan-yolo-into", "--system-prompt", "--service-tier", "--prompt-cache-key", "--profile", "--export", "--goal", "--provider-session-id", "--plugin-dir", "--agent-name"], name)
         let renamed: str = ""
         for r in RENAMED { if r.0 == name || word == "-r" && r.0 == "--resume" { renamed = r.1.clone() } }
         let valued = false
@@ -181,7 +184,9 @@ pub fn omp_start(args: [str]) -> Start needs { std.sys.Fs, std.sys.Env, std.sys.
             },
             "--mode" => match value { "text" => {}, "json" | "rpc" => words.push("--json"), "acp" => words.push("--acp"), _ => fail Failed { why: "--mode is text, json, rpc or acp" } },
             "--tools" => tools = value,
-            "--output-schema" => words.push("--schema=$value"),
+            "--output-schema" => { words.push("--schema=$value"); from_omp_schema = true },
+            "--output-schema-mode" => words.push("--schema-mode=$value"),
+            "--plan-yolo-into" => env.push(("AGENT_PLAN_INTO", value.clone())),
             "--system-prompt" => words.push("--system=$value"),
             "--service-tier" => if value != "none" { turned.push(Turned9 { part: "chat", key: "request", json: "{\"service_tier\":${std.json.encode(value)}}", list: false }) },
             "--prompt-cache-key" => turned.push(Turned9 { part: "chat", key: "request", json: "{\"prompt_cache_key\":${std.json.encode(value)}}", list: false }),
@@ -205,6 +210,21 @@ pub fn omp_start(args: [str]) -> Start needs { std.sys.Fs, std.sys.Env, std.sys.
     if printing {
         let .Some(at) = last_bare(words) else { fail Failed { why: "--print takes what to ask, as `chat -p \"why does it fail?\"`" } }
         words[at] = "--say=${words[at]}"
+    }
+    // omp's schema flag means strict unless a mode is named.
+    let moded = false
+    for w in words { if w.starts_with("--schema-mode=") { moded = true } }
+    if from_omp_schema && !moded { words.push("--schema-mode=strict") }
+    // omp plans with the files locked, takes the plan, and hands it to another model.
+    if planning {
+        let asked: u64 = 0
+        for k in 0..words.len() {
+            if words[k].starts_with("--say=") { words[k] = "--say=/plan-go ${words[k][6..words[k].len()]}"; asked += 1 }
+        }
+        if asked == 0 { fail Failed { why: "--plan-yolo takes a task, as `chat -p \"add the flag\" --plan-yolo`" } }
+        let named = false
+        for v in env { if v.0 == "AGENT_PLAN_INTO" { named = true } }
+        if !named { env.push(("AGENT_PLAN_INTO", "")) }
     }
     if chat && !home && !printing && last_bare(words) is .None { if away_from_home(words) is .Some(folder) { words.push(folder.clone()) } }
     // Offline wins over `--web`.

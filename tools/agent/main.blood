@@ -217,6 +217,8 @@ priv enum Command {
         json: bool = false,
         @cli.Command(help: "Answer with JSON that fits this JSON Schema: the text, or a file")
         schema: str = "",
+        @cli.Command(help: "With --schema: strict (exit 4 if it does not fit) or permissive (take it and warn); unset exits 2")
+        schema_mode: str = "",
         @cli.Command(help: "How much to think, in the engine's words, such as low or high")
         think: str = "",
     },
@@ -1104,8 +1106,8 @@ priv fn run(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.S
         .RenderSystem { dir, tool, tool_prompts } => render_system(dir, tool, tool_prompts)?,
         .Auth { what, file, show } => auth_cli(what, file, show)?,
         .Search { query, provider, limit, dir, compact } => search_cli(query, limit, provider, dir, compact)?,
-        .Ask { question, dir, budget, minutes, engine, model, url, json, schema, think } => {
-            ask(question, dir, engine_of(engine)?, model, url, Limits { budget, minutes }, json, me, schema, think)?
+        .Ask { question, dir, budget, minutes, engine, model, url, json, schema, think, schema_mode } => {
+            ask(question, dir, engine_of(engine)?, model, url, Limits { budget, minutes }, json, me, schema, think, schema_mode)?
         },
         .Chat { dir, say, resume, restore, fork: from, network, engine, model, think, url, budget, warn, minutes, worktree, helpers, mcp, approve, add, web, tools, advisor, planner, system, profile, fleeting, json, acp, extension, flag, hook, trusted_extension, no_extensions, motion, spinner_interval, max_fps, hide_thinking } => {
             // An exact list: what it names, and nothing that is found by itself.
