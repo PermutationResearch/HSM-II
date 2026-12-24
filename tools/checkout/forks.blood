@@ -64,6 +64,7 @@ pub fn Places.fork(p: Places, r: Record, given: Option<str>, id: Option<u64>) ->
         // cloned; it has only to be mounted, once that has its name.
         if record.lazy {
             try { std.sys.Fs.rename(half, own)? } catch { std.sys.IoError { kind, .. } => fail Refused { why: "cannot make $own: ${kind.message()}" } }
+            p.export(name)?.clear_side("")?
             p.attach_lazy(record)?
         } else {
             clone(r.path, record.path)?
@@ -91,6 +92,7 @@ pub fn Places.fork(p: Places, r: Record, given: Option<str>, id: Option<u64>) ->
             let _ = try std.sys.Fs.remove_tree(record.path)
             fail Refused { why, exit }
         },
+        std.sys.IoError { kind, .. } => fail Refused { why: "cannot copy ${r.name}: ${kind.message()}" },
     }
     p.note("fork", name, r.name)?
     record
@@ -170,4 +172,14 @@ pub fn attend(words: Vec<str>, dir: str, watch: view std.sys.SignalWatcher) -> i
         child.abort()
         code
     } catch { std.sys.IoError { kind, .. } => fail Refused { why: "cannot run ${words[0]}: ${kind.message()}" } }
+}
+
+/// Removes the `._` files of macOS from the writable folder, for a copy of it.
+priv fn Export.clear_side(e: Export, dir: str) needs { Disk } fails { std.sys.IoError } {
+    let at = join(e.upper, dir)
+    if kind_of(at) is .None { return }
+    let found = std.sys.Fs.list(at)?
+    // Those beside a file first, while it is there to be seen.
+    for f in found { if e.side(join(dir, f.name)) { std.sys.Fs.remove(join(at, f.name))? } }
+    for f in found { if f.kind is .Dir { e.clear_side(join(dir, f.name))? } }
 }

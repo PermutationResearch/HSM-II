@@ -12,6 +12,11 @@ pub fn Places.export(p: Places, what: str) -> Export needs { Disk } fails { Refu
     }
     let r = p.record(what)?
     let x = Export.empty(what, p.own_folder(r), p.store(what))
+    if !r.lazy {
+        for path in items(Repo { store: x.store.clone(), tree: "/" }.git(["ls-tree", "-r", "-z", "--name-only", r.base.clone()])?) {
+            if (std.path.file_name(path) ?? "").starts_with("._") { x.kept.insert(path.clone(), true) }
+        }
+    }
     if r.lazy {
         let listing = p.listing_file(what)
         x.linked = kind_of(listing) is .Some(_)

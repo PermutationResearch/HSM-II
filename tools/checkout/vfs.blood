@@ -44,10 +44,14 @@ pub struct Export {
     /// Node ids, which file handles hold, both ways.
     pub paths: Vec<str>
     pub ids: Map<str, u64>
+    /// Files named `._` that the source tracks, where there is no tree to say,
+    /// and paths removed since this began, whose `._` file may still come.
+    pub kept: Map<str, bool>
+    pub dropped: Map<str, bool>
 }
 
 pub fn Export.empty(name: str, upper: str, store: str) -> Export {
-    Export { name: name.clone(), read_only: false, upper: upper.clone(), store: store.clone(), tree: Map.new(), kids: Map.new(), gone: Map.new(), gone_file: "", linked: false, borrowed: [], rules: [], paths: [""], ids: Map.new() }
+    Export { name: name.clone(), read_only: false, upper: upper.clone(), store: store.clone(), tree: Map.new(), kids: Map.new(), gone: Map.new(), gone_file: "", linked: false, borrowed: [], rules: [], paths: [""], ids: Map.new(), kept: Map.new(), dropped: Map.new() }
 }
 
 pub fn Export.closed(e: Export) -> bool { e.read_only || e.upper.is_empty() }
@@ -127,8 +131,35 @@ pub fn Export.find(e: Export, path: str) -> Option<Node> needs { Disk } {
     e.under(path)
 }
 
-/// The names in a folder.
+/// macOS keeps what a file system over the network cannot hold, such as
+/// extended attributes, in a file `._X` beside `X`. It reads them by name, but
+/// they are not part of the files: in `.git` they even look like packs.
+pub fn Export.side(e: Export, path: str) -> bool needs { Disk } {
+    let name = std.path.file_name(path) ?? return false
+    if name.len() < 3 || !name.starts_with("._") || e.tree.contains(path) || e.kept.contains(path) { return false }
+    let node = e.find(path) ?? return false
+    if !node.own || node.kind != FILE || !apple_double(node.disk) { return false }
+    // A name that only happens to start this way is a file like any other.
+    let beside = join(parent_of(path), name[2..name.len()].clone())
+    e.tree.contains(beside) || e.gone.contains(beside) || e.dropped.contains(beside) || e.find(beside).is_some()
+}
+
+/// Whether the file starts as AppleDouble does.
+priv fn apple_double(path: str) -> bool needs { Disk } {
+    let fd = try { std.sys.Fs.open(path, .ReadNonBlockNoFollow)? } catch { std.sys.IoError { .. } => return false }
+    defer std.sys.Fs.close_quiet(move fd)
+    let head = std.bytes.Bytes.new()
+    let got = try std.sys.Fs.read_at(fd, 0, 4, mut head)
+    got is .Ok(_) && head.len() == 4 && std.bytes.load_u32_be(head.view_of(), 0) == 333319
+}
+
+/// The names in a folder, as one who lists it sees them.
 pub fn Export.names(e: Export, dir: str) -> Vec<str> needs { Disk } {
+    [name.clone() for name in e.all_names(dir) if !e.side(join(dir, name))]
+}
+
+/// Those and the `._` files that are not shown.
+pub fn Export.all_names(e: Export, dir: str) -> Vec<str> needs { Disk } {
     let out: Vec<str> = []
     let seen: Map<str, bool> = Map.new()
     if !e.upper.is_empty() { add_listed(join(e.upper, dir), mut out, mut seen) }

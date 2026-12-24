@@ -174,7 +174,7 @@ pub fn Share.nfs(mut s: Share, proc: u32, mut a: Xdr, mut out: std.bytes.Bytes) 
         let path = x.paths[id - 1].clone()
         // Held writes go out before anything else looks: all of them where
         // names move or a folder is listed with attributes.
-        if proc == 13 || proc == 14 || proc == 17 { s.cache.held.flush_all() }
+        if proc == 13 || proc == 14 || proc == 16 || proc == 17 { s.cache.held.flush_all() }
         else if proc != 7 && !x.upper.is_empty() { s.cache.held.flush(join(x.upper, path)) }
         s.call(mut x, e, proc, path, mut a, mut out)?
     }

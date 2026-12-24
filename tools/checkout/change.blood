@@ -191,18 +191,29 @@ pub fn Export.erase(mut e: Export, path: str, dir: bool) needs { Disk } fails { 
     if dir && node.kind != DIR { fail std.os.Errno { code: std.os.ENOTDIR } }
     if !dir && node.kind == DIR { fail std.os.Errno { code: std.os.EISDIR } }
     if dir && !e.names(path).is_empty() { fail std.os.Errno { code: std.os.ENOTEMPTY } }
+    // What is left in it is not shown, so the one who removes it cannot.
+    if dir { for name in e.all_names(path) { e.erase(join(path, name), false)? } }
+    let side = beside(path)
+    let along = e.side(side)
+    e.dropped.insert(path.clone(), true)
     if node.own {
         if node.kind == DIR { remove_dir(node.disk)? } else { std.sys.Fs.remove(node.disk)? }
     }
     // Something may still be below it.
     if e.find(path).is_some() { e.remember_gone(path)? }
     e.touch(parent_of(path))?
+    if along && e.find(side).is_some() { e.erase(side, false)? }
 }
+
+/// Where the `._` file of `path` would be.
+priv fn beside(path: str) -> str { join(parent_of(path), "._${std.path.file_name(path) ?? path.clone()}") }
 
 pub fn Export.rename(mut e: Export, from: str, to: str, mut cache: Cache) needs { Disk } fails { Refused, std.sys.IoError, std.os.Errno } {
     let node = e.find(from) ?? fail std.os.Errno { code: std.os.ENOENT }
     if from == to { return }
     if to.starts_with("$from/") { fail std.os.Errno { code: std.os.EINVAL } }
+    let side = beside(from)
+    let along = e.side(side)
     if e.find(to) is .Some(old) { e.erase(to, old.kind == DIR)? }
     e.own_tree(from, mut cache)?
     e.own_dirs(parent_of(to))?
@@ -213,4 +224,7 @@ pub fn Export.rename(mut e: Export, from: str, to: str, mut cache: Cache) needs 
     e.moved(from, to)
     e.touch(parent_of(from))?
     e.touch(parent_of(to))?
+    e.dropped.insert(from.clone(), true)
+    // Unless the one who renamed did it first.
+    if along && e.find(side).is_some() { e.rename(side, beside(to), mut cache)? }
 }

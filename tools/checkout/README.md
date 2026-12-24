@@ -170,8 +170,13 @@ The server keeps in memory what it read from Git, at most 256M: `--memory`,
 - Another user of this Mac can reach the port, but not mount or read: `mount`
   leaves a one-time ticket in the state folder, and file handles hold a number
   only the server knows.
-- macOS keeps file attributes in `._NAME` files on such a mount. Checkouts
-  ignore them.
+- macOS keeps the attributes of a file `X` in `._X` on such a mount. The
+  server leaves those out of listings (by NFS, FUSE and SMB), so Git, `rm -r`
+  and copies of a folder never meet them; opening one by name works, which is
+  how macOS finds them. Removing or renaming `X`, or removing its folder,
+  takes `._X` along. `fork`, `snap`, `send` and `diff` leave them behind. A
+  `._X` that the source tracks, or that does not start as AppleDouble does, is
+  a file like any other (an untracked one still stays out of `diff`).
 - Hard links, device files and sockets cannot be made on a mount.
 - The mount is `soft`: if the server dies, reads fail instead of hanging.
 - The state folder's path must be short: the control socket in it has 103 bytes.

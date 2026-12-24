@@ -552,6 +552,8 @@ test("a folder without Git opens as a copy, and so does one that cannot be mount
 });
 
 const hasFuse = existsSync("/dev/fuse");
+// How a file of macOS's own, `._X`, starts: AppleDouble.
+const DOUBLE = Buffer.concat([Buffer.from([0, 5, 0x16, 7, 0, 2, 0, 0]), Buffer.alloc(24)]);
 
 test(
   "mount --proto fuse serves a checkout that reads and writes like a folder",
@@ -572,6 +574,9 @@ test(
     );
     assert.deepEqual(readdirSync(l.at).sort(), [".git", ".gitignore", "a", "d", "node_modules"]);
     assert.equal(l.read("d/b"), "two\n");
+    writeFileSync(at("d/._b"), DOUBLE);
+    assert.deepEqual(readdirSync(at("d")), ["b"]);
+    assert.ok(readFileSync(at("d/._b")).equals(DOUBLE));
 
     writeFileSync(at("a"), "more\n", { flag: "a" });
     assert.equal(under("a"), "hello\nmore\n");
@@ -792,3 +797,109 @@ test(
     l.ok("unmount", l.at);
   },
 );
+
+const nfsOnly = { skip: !existsSync("/sbin/mount_nfs") };
+
+/** A lab whose source tracks a `._` file of its own, with checkout `c`. */
+function sided(t) {
+  const l = mounts(t);
+  writeFileSync(join(l.src, "._a"), DOUBLE);
+  l.git("add", "-A");
+  l.git("commit", "-qm", "its own ._ file");
+  l.ok("new", ".", "--name", "c");
+  assert.match(mountTable(), new RegExp(` on ${l.work} `));
+  return l;
+}
+
+test("the ._ files of macOS work by name and are not files of the checkout", nfsOnly, (t) => {
+  const l = sided(t);
+  const at = (p) => join(l.work, p);
+  const make = (p, what = DOUBLE) => writeFileSync(at(p), what);
+  const list = (p) =>
+    readdirSync(at(p))
+      .filter((n) => n !== ".git")
+      .sort();
+  mkdirSync(at("n"));
+  make("n/new.txt", "n\n");
+  make("n/._new.txt");
+  make("._d");
+  // Its X was never here, or it is not AppleDouble: a file like any other.
+  make("._solo");
+  make("plain", "p\n");
+  make("._plain", "not AppleDouble\n");
+  assert.deepEqual(list("n"), ["new.txt"]);
+  assert.deepEqual(list("."), ["._a", "._plain", "._solo", "a", "d", "n", "plain"]);
+  assert.ok(readFileSync(at("n/._new.txt")).equals(DOUBLE));
+  assert.doesNotMatch(l.ok("diff", "c"), /\._(new|d)\b/);
+
+  renameSync(at("n/new.txt"), at("n/two.txt"));
+  assert.ok(readFileSync(at("n/._two.txt")).equals(DOUBLE), "the ._ file stayed behind");
+  assert.ok(!existsSync(at("n/._new.txt")));
+  l.ok("snap", "c");
+  l.ok("fork", "c", "e");
+  assert.equal(readFileSync(join(l.root, "work/e/n/two.txt"), "utf8"), "n\n");
+  assert.ok(!existsSync(join(l.root, "work/e/n/._two.txt")), "the fork has it");
+  assert.ok(!existsSync(join(l.root, "work/e/._d")));
+  assert.ok(existsSync(join(l.root, "work/e/._a")));
+
+  rmSync(at("n/two.txt"));
+  assert.ok(!existsSync(at("n/._two.txt")), "the ._ file was left");
+  // The one who removes X may write its attributes after.
+  make("n/._two.txt");
+  assert.deepEqual(list("n"), []);
+  rmdirSync(at("n"));
+  assert.ok(!existsSync(at("n")));
+  rmSync(at("d"), { recursive: true });
+  assert.ok(!existsSync(at("._d")));
+});
+
+test("git packs, repacks and checks in a mount with ._ files beside its packs", nfsOnly, (t) => {
+  const l = sided(t);
+  const git = (...a) => {
+    const r = spawnSync("git", ["-C", l.work, "-c", "user.name=x", "-c", "user.email=x@x", ...a], {
+      encoding: "utf8",
+    });
+    assert.equal(r.status, 0, `${a[0]}: ${r.stderr}`);
+    assert.doesNotMatch(r.stderr, /error|fatal/i, a[0]);
+    return r.stdout;
+  };
+  const pack = join(l.work, ".git/objects/pack");
+  // As macOS does beside every file a program writes.
+  const beside = (dir) => {
+    for (const name of readdirSync(dir)) {
+      if (!name.startsWith("._")) writeFileSync(join(dir, `._${name}`), DOUBLE);
+    }
+  };
+  for (let k = 0; k < 3; k++) {
+    writeFileSync(join(l.work, `f${k}`), `n${k}\n`);
+    git("add", `f${k}`);
+    git("commit", "-qm", `c${k}`);
+  }
+  git("repack", "-a", "-d");
+  beside(pack);
+  beside(join(l.work, ".git/refs"));
+  git("branch", "side");
+  git("branch", "-a");
+  git("for-each-ref");
+  git("repack", "-a", "-d");
+  beside(pack);
+  git("gc", "-q");
+  git("fsck");
+  assert.match(git("log", "--oneline"), /c2/);
+  git("status", "--short");
+  assert.deepEqual(
+    readdirSync(pack).filter((n) => n.startsWith("._")),
+    [],
+  );
+});
+
+test("smb does not list the ._ files a Mac writes there", { skip: !hasSmb }, async (t) => {
+  const l = lab(t, FILES);
+  l.ok("new", ".", "--name", "c", "--copy");
+  const run = await smb(l, "c");
+  writeFileSync(join(l.root, "side"), DOUBLE);
+  const r = run("put side ._a; ls; get ._a back");
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.doesNotMatch(r.stdout, /\._a\s/);
+  assert.ok(readFileSync(join(l.root, "back")).equals(DOUBLE));
+});
