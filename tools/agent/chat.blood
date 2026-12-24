@@ -587,9 +587,20 @@ pub fn Talk.follow(mut t: Talk, mut v: View) needs { Machine, std.sys.Stdio, std
         }
         t.turn(why, mut v)?
     }
+    t.room_after(mut v)?
     t.remind(mut v)?
     t.capture(from, v)?
     t.ext_stop(mut v)?
+}
+
+/// After an answer: room is made if the talk has outgrown it, and with
+/// `compaction.auto_continue` the model is then told to go on.
+priv fn Talk.room_after(mut t: Talk, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    if !(t.kept.engine is .Local) || t.broke || t.shop.looking { return }
+    t.mind.look_ahead(t.messages)?
+    let room = t.mind.how.room.clone()
+    if !room.on || !room.auto_continue || t.mind.used() <= t.mind.room || t.mind.promote(v)? { return }
+    if t.mind.make_room(t.shop, mut t.messages, mut v)? { t.turn("[The talk was summed up to make room. If something of what was asked is left to do, go on; otherwise say so in one line.]", mut v)? }
 }
 
 /// With `todo.reminders`, a list with steps left is brought up again.

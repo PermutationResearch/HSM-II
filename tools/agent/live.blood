@@ -281,6 +281,7 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
             append(kept, "$more\n")?
             messages.push(more)
         }
+        me.look_ahead(messages)?
         if me.how.room.on && me.how.room.mid_turn && me.used() > me.room && !me.promote(v)? && me.make_room(s, mut messages, mut v)? { turning.mark = 0; advice.seen = messages.len() }
     }
     fail Failed { why: "it made $MOST_CALLS requests without finishing; say `go on` to let it" }
@@ -335,14 +336,18 @@ priv fn used_up(why: str) -> bool {
     false
 }
 
+/// How much of the end of a talk stays as it was when room is made.
+pub fn Mind.kept_of_last(m: Mind, messages: [str]) -> u64 {
+    // What was asked last stays, however little else is to.
+    let last = if messages.len() > 0 && messages[messages.len() - 1].starts_with("{\"role\":\"user\"") { messages[messages.len() - 1].len() } else { 0 }
+    std.num.max(std.num.min(m.how.room.keep * 4, std.num.max(m.room * 2, KEPT)), last)
+}
+
 /// Sums up because there is no more room, not because the person said so.
 pub fn Mind.sum_up_alone(m: Mind, mut messages: Vec<str>, mut v: View) -> bool needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
     ext_tell(m.desk, "auto_compaction_start", "{\"reason\":\"threshold\"}")?
     // Not more than half the room stays as it was, but room for a few answers.
-    // What was asked last stays, however little else is to.
-    let last = if messages.len() > 0 && messages[messages.len() - 1].starts_with("{\"role\":\"user\"") { messages[messages.len() - 1].len() } else { 0 }
-    let keep = std.num.max(std.num.min(m.how.room.keep * 4, std.num.max(m.room * 2, KEPT)), last)
-    let done = m.sum_up("", keep, mut messages, mut v)?
+    let done = m.sum_up("", m.kept_of_last(messages), mut messages, mut v)?
     ext_tell(m.desk, "auto_compaction_end", "{\"aborted\":${!done}}")?
     done
 }
@@ -407,7 +412,7 @@ priv fn Mind.stream_once(m: Mind, c: Choice, body: str, key: str, mut v: View) -
     let data = std.path.join(m.desk, "request.json")
     try { std.sys.Fs.write_atomic(data, body)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $data: ${kind.message()}" } }
     let cmd = std.sys.command("/usr/bin/curl")
-    for a in ["-sS", "-N", "--fail-with-body", "--connect-timeout", "20", "--max-time", "1800", "--retry", "0", "-K", "-", "--data-binary", "@$data", c.road(true)] { std.sys.arg(mut cmd, a) }
+    for a in ["-sS", "-N", "--fail-with-body", "--connect-timeout", "20", "--max-time", "${if m.how.retry.total_seconds > 0 { m.how.retry.total_seconds } else { 1800 }}", "--retry", "0", "-K", "-", "--data-binary", "@$data", c.road(true)] { std.sys.arg(mut cmd, a) }
     for x in ["-D", std.path.join(m.desk, "response.headers")] { std.sys.arg(mut cmd, x) }
     // curl gives up on a stream that stays silent this long.
     if m.how.retry.idle_seconds > 0 { for x in ["--speed-limit", "1", "--speed-time", "${m.how.retry.idle_seconds}"] { std.sys.arg(mut cmd, x) } }

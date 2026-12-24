@@ -201,6 +201,20 @@ can use them.
 | `autolearn.auto_continue`             | After an answer that took `min_tool_calls` (5), a turn of at most `max_turns` (10) writes lessons down. It costs requests  |
 | `memory.kind: sharpshooter`           | Another name of `decisions`, set by `sharpshooter.interval_minutes`, `min_prompt_length`, `injection_token_limit`, `model` |
 
+### Summing up (`compaction`)
+
+| Key                           | What it does                                                                                                                 |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `method_order`                | A method that fails or is refused leaves the talk whole, and the next one tries. `/context` names what made the last summary |
+| `remote_streaming_v2_enabled` | OpenAI is first asked in the stream, keeping what was asked up to `v2_retained_message_budget` (on)                          |
+| `handoff_timeout_seconds`     | How long `handoff` may take (0: no limit)                                                                                    |
+| `async_enabled`               | The maker's summary is asked for at 80% of the threshold, and may go unused; a paid request (off)                            |
+| `auto_continue`               | After an answer that outgrew the room, sums up and tells the model to go on; paid requests (off)                             |
+
+What the model or the maker takes to sum up counts in the chat's cost and
+against `--budget`. `retry.first_event_seconds` also bounds the maker's summary,
+600 seconds without it.
+
 ### Tools
 
 Besides files and commands: a shell that remembers its folder and variables;

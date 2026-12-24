@@ -123,7 +123,7 @@ export const speak = {
         arguments: JSON.stringify(args),
       });
     const usage = {
-      input_tokens: 100,
+      input_tokens: step.input ?? 100,
       output_tokens: 7,
       input_tokens_details: { cached_tokens: 60 },
     };
