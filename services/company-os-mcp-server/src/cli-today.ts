@@ -2,7 +2,14 @@ import type { createCompanyOsToolHandlers } from "./client.js";
 
 type Tools = ReturnType<typeof createCompanyOsToolHandlers>;
 
-export type TodayRow = { rank: number; kind: string; text: string; next: string; id?: string; age: string };
+export type TodayRow = {
+  rank: number;
+  kind: string;
+  text: string;
+  next: string;
+  id?: string;
+  age: string;
+};
 export type TodayReport = {
   schema: "company_os.today.v1";
   company_id?: string;
@@ -33,14 +40,20 @@ function age(seconds: number | undefined): string {
 }
 
 const words = (value: unknown) => String(value ?? "").replaceAll("_", " ");
-const text = (value: unknown) => (typeof value === "string" && value.trim() ? value.trim() : undefined);
+const text = (value: unknown) =>
+  typeof value === "string" && value.trim() ? value.trim() : undefined;
 
 /**
  * Pure ranking of what needs a human, most urgent first. The order is the
  * product decision: decide approvals, then look at failures, then pick up
  * tasks waiting on an admin. Each row carries the one command that acts on it.
  */
-export function buildToday(input: TodayInput, now: number, companyId?: string, limit = 5): TodayReport {
+export function buildToday(
+  input: TodayInput,
+  now: number,
+  companyId?: string,
+  limit = 5,
+): TodayReport {
   const needs: TodayRow[] = [];
   const at = (value: unknown) => {
     const seconds = epoch(value);
@@ -50,7 +63,9 @@ export function buildToday(input: TodayInput, now: number, companyId?: string, l
     const expires = epoch(approval.expires_at);
     if (expires !== undefined && expires <= now) continue;
     const id = String(approval.id ?? "");
-    const reason = text(approval.policy_reason) ?? (text(approval.action_type) ? words(approval.action_type) : "Approval request");
+    const reason =
+      text(approval.policy_reason) ??
+      (text(approval.action_type) ? words(approval.action_type) : "Approval request");
     needs.push({
       rank: 1,
       kind: "approve",
@@ -80,7 +95,10 @@ export function buildToday(input: TodayInput, now: number, companyId?: string, l
   }
   for (const task of input.waitingTasks) {
     const id = String(task.id ?? "");
-    const number = task.display_number !== undefined && task.display_number !== null ? `#${String(task.display_number)} ` : "";
+    const number =
+      task.display_number !== undefined && task.display_number !== null
+        ? `#${String(task.display_number)} `
+        : "";
     needs.push({
       rank: 3,
       kind: "task",
@@ -102,23 +120,53 @@ export function buildToday(input: TodayInput, now: number, companyId?: string, l
       age: at(run.started_at),
     };
   });
-  return { schema: "company_os.today.v1", ...(companyId ? { company_id: companyId } : {}), needs, running };
+  return {
+    schema: "company_os.today.v1",
+    ...(companyId ? { company_id: companyId } : {}),
+    needs,
+    running,
+  };
 }
 
 function rows(value: unknown, key: string): Array<Record<string, unknown>> {
-  const list = value !== null && typeof value === "object" ? (value as Record<string, unknown>)[key] : undefined;
-  return Array.isArray(list) ? list.filter((row): row is Record<string, unknown> => row !== null && typeof row === "object") : [];
+  const list =
+    value !== null && typeof value === "object"
+      ? (value as Record<string, unknown>)[key]
+      : undefined;
+  return Array.isArray(list)
+    ? list.filter((row): row is Record<string, unknown> => row !== null && typeof row === "object")
+    : [];
 }
 
 /**
  * Gather the four reads from one client. They run one after another: one
  * signed-in client, one access token, no parallel refresh.
  */
-export async function gatherToday(tools: Tools, companyId: string | undefined, limit = 5): Promise<TodayInput> {
-  const approvals = await tools.company_os_list_approvals({ company_id: companyId, status: "pending", limit: 50 });
-  const failedRuns = await tools.company_os_list_agent_runs({ company_id: companyId, status: "error", limit: FAILURES_READ });
-  const waitingTasks = await tools.company_os_list_tasks({ company_id: companyId, state: "waiting_admin", limit });
-  const runningRuns = await tools.company_os_list_agent_runs({ company_id: companyId, status: "running", limit });
+export async function gatherToday(
+  tools: Tools,
+  companyId: string | undefined,
+  limit = 5,
+): Promise<TodayInput> {
+  const approvals = await tools.company_os_list_approvals({
+    company_id: companyId,
+    status: "pending",
+    limit: 50,
+  });
+  const failedRuns = await tools.company_os_list_agent_runs({
+    company_id: companyId,
+    status: "error",
+    limit: FAILURES_READ,
+  });
+  const waitingTasks = await tools.company_os_list_tasks({
+    company_id: companyId,
+    state: "waiting_admin",
+    limit,
+  });
+  const runningRuns = await tools.company_os_list_agent_runs({
+    company_id: companyId,
+    status: "running",
+    limit,
+  });
   return {
     approvals: rows(approvals, "approvals"),
     failedRuns: rows(failedRuns, "runs"),
@@ -127,14 +175,23 @@ export async function gatherToday(tools: Tools, companyId: string | undefined, l
   };
 }
 
-const clip = (value: string, width: number) => (value.length > width ? `${value.slice(0, width - 1)}…` : value);
+const clip = (value: string, width: number) =>
+  value.length > width ? `${value.slice(0, width - 1)}…` : value;
 
 export function renderToday(report: TodayReport, width = 120): string {
   const textWidth = Math.max(30, width - 52);
-  const line = (row: TodayRow) => `  ${row.kind.padEnd(8)} ${clip(row.text, textWidth).padEnd(textWidth)} ${row.age.padStart(4)}  → ${row.next}`;
-  const lines = [report.needs.length === 0 ? "Needs you: nothing." : `Needs you (${report.needs.length})`];
+  const line = (row: TodayRow) =>
+    `  ${row.kind.padEnd(8)} ${clip(row.text, textWidth).padEnd(textWidth)} ${row.age.padStart(4)}  → ${row.next}`;
+  const lines = [
+    report.needs.length === 0 ? "Needs you: nothing." : `Needs you (${report.needs.length})`,
+  ];
   lines.push(...report.needs.map(line));
-  lines.push("", report.running.length === 0 ? "Agents running: none." : `Agents running (${report.running.length})`);
+  lines.push(
+    "",
+    report.running.length === 0
+      ? "Agents running: none."
+      : `Agents running (${report.running.length})`,
+  );
   lines.push(...report.running.map(line));
   return lines.join("\n");
 }

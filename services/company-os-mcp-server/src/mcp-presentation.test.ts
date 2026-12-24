@@ -2,10 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { z } from "zod";
 
-import {
-  ApprovalRequiredError,
-  CompanyOsMcpApiError,
-} from "./client.js";
+import { ApprovalRequiredError, CompanyOsMcpApiError } from "./client.js";
 import {
   COMPANY_OS_RESULT_SCHEMA,
   createCompanyOsMcpErrorResult,
@@ -51,9 +48,15 @@ test("result envelope preserves bounded task data and supplies a Console-ready p
   assert.equal(envelope.bounds.truncated, false);
   assert.equal(envelope.bounds.payload_bytes > 0, true);
   assert.equal(envelope.links[0]?.rel, "console");
-  assert.match(envelope.links[0]?.href ?? "", /^https:\/\/console\.example\.test\/workspace\/issues/);
+  assert.match(
+    envelope.links[0]?.href ?? "",
+    /^https:\/\/console\.example\.test\/workspace\/issues/,
+  );
   assert.match(result.content[0].text, /^# List Tasks/);
-  assert.match(result.content[0].text, /Verification:\*\* Not Available|Verification: Not Available/);
+  assert.match(
+    result.content[0].text,
+    /Verification:\*\* Not Available|Verification: Not Available/,
+  );
   assert.match(result.content[0].text, /tool success is not proof/);
 });
 
@@ -98,7 +101,10 @@ test("approval, refusal, and infrastructure failure remain distinct result state
     context,
   );
   assert.equal(refusal.structuredContent.outcome.state, "refused");
-  assert.equal(refusal.structuredContent.governance.refusal?.reason_code, "execution_intent_actor_claim_mismatch");
+  assert.equal(
+    refusal.structuredContent.governance.refusal?.reason_code,
+    "execution_intent_actor_claim_mismatch",
+  );
   assert.equal(refusal.structuredContent.governance.refusal?.receipt_ref, "receipt-1");
 
   const failure = createCompanyOsMcpErrorResult(
@@ -132,13 +138,16 @@ test("presentation data redacts secret-shaped fields and does not invent Console
   const result = createCompanyOsMcpSuccessResult(
     "company_os_get_company",
     {},
-    { company: { id: "company-1", token: "super-secret", name: "Gestion Velora" }, api_key: "sk-123456789012345" },
+    {
+      company: { id: "company-1", token: "super-secret", name: "Gestion Velora" },
+      api_key: "fake-api-key-value",
+    },
     { companyId: "company-1", observedAt: context.observedAt, toolAuthority: "read_only" },
   );
 
   const serialized = JSON.stringify(result.structuredContent);
   assert.equal(serialized.includes("super-secret"), false);
-  assert.equal(serialized.includes("sk-123456789012345"), false);
+  assert.equal(serialized.includes("fake-api-key-value"), false);
   assert.equal(result.structuredContent.links.length, 0);
 });
 
@@ -165,7 +174,9 @@ test("result projection sanitizes values that would violate the advertised envel
   assert.equal(result.structuredContent.bounds.total, null);
   assert.equal(result.structuredContent.bounds.limit, null);
   assert.equal(result.structuredContent.authority.evidence_refs[0]?.event_seq, undefined);
-  assert.doesNotThrow(() => z.object(COMPANY_OS_RESULT_OUTPUT_SHAPE).parse(result.structuredContent));
+  assert.doesNotThrow(() =>
+    z.object(COMPANY_OS_RESULT_OUTPUT_SHAPE).parse(result.structuredContent),
+  );
 });
 
 test("verbose:false returns a compact result without the operator brief boilerplate", () => {
@@ -204,14 +215,23 @@ test("verbose defaults to the full operator brief", () => {
 
 test("the text spends its limit on data, not on indentation", () => {
   const text = (rows: number) => {
-    const tasks = Array.from({ length: rows }, (_, id) => ({ id, state: "open", tags: ["a", "b"] }));
-    const shown = createCompanyOsMcpSuccessResult("company_os_list_tasks", {}, { tasks }, context).content[0].text;
+    const tasks = Array.from({ length: rows }, (_, id) => ({
+      id,
+      state: "open",
+      tags: ["a", "b"],
+    }));
+    const shown = createCompanyOsMcpSuccessResult("company_os_list_tasks", {}, { tasks }, context)
+      .content[0].text;
     return { tasks, body: shown.split("```json\n")[1].split("\n```")[0] };
   };
   const few = text(2);
   assert.equal(few.body, JSON.stringify({ tasks: few.tasks }, null, 2));
   const many = text(150);
-  assert.deepEqual(JSON.parse(many.body), { tasks: many.tasks }, "all of it, since it fits when compact");
+  assert.deepEqual(
+    JSON.parse(many.body),
+    { tasks: many.tasks },
+    "all of it, since it fits when compact",
+  );
   const tooMany = text(900);
   assert.ok(tooMany.body.startsWith(JSON.stringify({ tasks: tooMany.tasks }).slice(0, 8_000)));
   assert.match(tooMany.body, /canonical data truncated/);

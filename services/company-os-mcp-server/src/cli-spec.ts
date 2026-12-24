@@ -1,4 +1,10 @@
-import type { CompanyOsCliCommand, CompletionResource, CompletionShell, HttpMethod, OperatorUtility } from "./cli-command.js";
+import type {
+  CompanyOsCliCommand,
+  CompletionResource,
+  CompletionShell,
+  HttpMethod,
+  OperatorUtility,
+} from "./cli-command.js";
 import { CliUsageError } from "./cli-errors.js";
 import { COMPANY_OS_HOSTS, isCompanyOsHost } from "./integration.js";
 import { parseMcpArgs } from "./mcp-cli.js";
@@ -58,8 +64,20 @@ export type MutationContract = {
 
 /** Rust `operator_vocabulary()` verbs, for the drift contract test. */
 export type VocabularyVerb =
-  | "ps" | "inspect" | "what" | "why" | "pause" | "resume" | "signal" | "steer"
-  | "attach" | "timeline" | "diff" | "rewind" | "fork" | "replay";
+  | "ps"
+  | "inspect"
+  | "what"
+  | "why"
+  | "pause"
+  | "resume"
+  | "signal"
+  | "steer"
+  | "attach"
+  | "timeline"
+  | "diff"
+  | "rewind"
+  | "fork"
+  | "replay";
 
 export type ParsedInput = {
   /** Canonical command path. */
@@ -107,9 +125,30 @@ export type CommandSpec = {
 export const COMMAND_GROUPS: readonly { title: string; roots: readonly string[] }[] = [
   { title: "Start here", roots: ["today", "doctor", "login", "logout", "auth", "company"] },
   { title: "Work", roots: ["task", "run", "approval", "receipt", "verify", "memory"] },
-  { title: "Reports", roots: ["usage", "cost", "stats", "operator-status", "context", "vocabulary", "utilities"] },
+  {
+    title: "Reports",
+    roots: ["usage", "cost", "stats", "operator-status", "context", "vocabulary", "utilities"],
+  },
   { title: "Agents and MCP", roots: ["agent", "setup", "connect", "mcp", "action", "chat"] },
-  { title: "Local stack", roots: ["stack", "up", "down", "desktop", "tui", "map", "pack", "install", "upgrade", "rollback", "uninstall", "purge", "registry", "external-runner"] },
+  {
+    title: "Local stack",
+    roots: [
+      "stack",
+      "up",
+      "down",
+      "desktop",
+      "tui",
+      "map",
+      "pack",
+      "install",
+      "upgrade",
+      "rollback",
+      "uninstall",
+      "purge",
+      "registry",
+      "external-runner",
+    ],
+  },
   { title: "Machine interface", roots: ["schema", "api", "completion", "help"] },
 ];
 
@@ -125,24 +164,65 @@ const company: FlagSpec = {
   description: "Company to act on. Defaults to the company bound to your session.",
   complete: "company",
 };
-const confirm: FlagSpec = { name: "confirm", type: "boolean", description: "Acknowledge that you asked for this mutation. Not an approval; the host still applies its own checks." };
-const dryRun: FlagSpec = { name: "dry-run", type: "boolean", description: "Run the real handler (including reads) and print the planned request instead of sending it." };
+const confirm: FlagSpec = {
+  name: "confirm",
+  type: "boolean",
+  description:
+    "Acknowledge that you asked for this mutation. Not an approval; the host still applies its own checks.",
+};
+const dryRun: FlagSpec = {
+  name: "dry-run",
+  type: "boolean",
+  description:
+    "Run the real handler (including reads) and print the planned request instead of sending it.",
+};
 const idempotencyKey = (required = false): FlagSpec => ({
   name: "idempotency-key",
   type: "string",
   valueName: "KEY",
   required,
-  description: "Sent as the Idempotency-Key header so an exact retry is safe. Name the intent, e.g. task:ID:run:1.",
+  description:
+    "Sent as the Idempotency-Key header so an exact retry is safe. Name the intent, e.g. task:ID:run:1.",
 });
-const limit = (max: number, min = 1): FlagSpec => ({ name: "limit", type: "integer", min, max, valueName: "N", description: `Rows per page (${min}–${max}).` });
-const offset = (max: number): FlagSpec => ({ name: "offset", type: "integer", min: 0, max, valueName: "N", description: "Rows to skip. Prefer --all to read every page." });
-const reason: FlagSpec = { name: "reason", type: "string", valueName: "TEXT", description: "Why, recorded with the action." };
+const limit = (max: number, min = 1): FlagSpec => ({
+  name: "limit",
+  type: "integer",
+  min,
+  max,
+  valueName: "N",
+  description: `Rows per page (${min}–${max}).`,
+});
+const offset = (max: number): FlagSpec => ({
+  name: "offset",
+  type: "integer",
+  min: 0,
+  max,
+  valueName: "N",
+  description: "Rows to skip. Prefer --all to read every page.",
+});
+const reason: FlagSpec = {
+  name: "reason",
+  type: "string",
+  valueName: "TEXT",
+  description: "Why, recorded with the action.",
+};
 
 const runId: ArgSpec = { name: "run_id", description: "Agent run id.", complete: "run" };
 const taskId: ArgSpec = { name: "task_id", description: "Task id.", complete: "task" };
-const approvalId: ArgSpec = { name: "approval_id", description: "Approval id.", complete: "approval" };
-const receiptId: ArgSpec = { name: "receipt_id", description: "Receipt id with its family prefix, exactly as `receipt list` prints it.", complete: "receipt" };
-const frameId: ArgSpec = { name: "frame_id", description: "Workflow frame id from `run timeline`." };
+const approvalId: ArgSpec = {
+  name: "approval_id",
+  description: "Approval id.",
+  complete: "approval",
+};
+const receiptId: ArgSpec = {
+  name: "receipt_id",
+  description: "Receipt id with its family prefix, exactly as `receipt list` prints it.",
+  complete: "receipt",
+};
+const frameId: ArgSpec = {
+  name: "frame_id",
+  description: "Workflow frame id from `run timeline`.",
+};
 
 const WRITE: MutationContract = { confirm: true, dryRun: true };
 
@@ -157,7 +237,8 @@ function str(input: ParsedInput, name: string): string | undefined {
 
 function req(input: ParsedInput, name: string): string {
   const value = str(input, name);
-  if (value === undefined) throw new CliUsageError(`option --${name} is required`, input.path.join(" "));
+  if (value === undefined)
+    throw new CliUsageError(`option --${name} is required`, input.path.join(" "));
   return value;
 }
 
@@ -197,14 +278,18 @@ export function holdDuration(raw: string | undefined): number | undefined {
   return ms;
 }
 
-export function parseBranches(raw: string): Array<{ label: string; workspace_slug: string; budget_scope: string }> {
+export function parseBranches(
+  raw: string,
+): Array<{ label: string; workspace_slug: string; budget_scope: string }> {
   const fail = (message: string) => new CliUsageError(message, "run fork");
   if (raw.length > 16_000) throw fail("--branches JSON is too large");
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
   } catch (error) {
-    throw fail(`--branches must be valid JSON: ${error instanceof Error ? error.message : String(error)}`);
+    throw fail(
+      `--branches must be valid JSON: ${error instanceof Error ? error.message : String(error)}`,
+    );
   }
   if (!Array.isArray(parsed) || parsed.length < 2 || parsed.length > 16) {
     throw fail("--branches must contain between 2 and 16 branch objects");
@@ -215,10 +300,21 @@ export function parseBranches(raw: string): Array<{ label: string; workspace_slu
     }
     const candidate = branch as Record<string, unknown>;
     const label = typeof candidate.label === "string" ? candidate.label.trim() : "";
-    const workspaceSlug = typeof candidate.workspace_slug === "string" ? candidate.workspace_slug.trim() : "";
-    const budgetScope = typeof candidate.budget_scope === "string" ? candidate.budget_scope.trim() : "";
-    if (!label || label.length > 128 || !workspaceSlug || workspaceSlug.length > 256 || !budgetScope || budgetScope.length > 256) {
-      throw fail(`branch ${index + 1} requires bounded label, workspace_slug, and budget_scope strings`);
+    const workspaceSlug =
+      typeof candidate.workspace_slug === "string" ? candidate.workspace_slug.trim() : "";
+    const budgetScope =
+      typeof candidate.budget_scope === "string" ? candidate.budget_scope.trim() : "";
+    if (
+      !label ||
+      label.length > 128 ||
+      !workspaceSlug ||
+      workspaceSlug.length > 256 ||
+      !budgetScope ||
+      budgetScope.length > 256
+    ) {
+      throw fail(
+        `branch ${index + 1} requires bounded label, workspace_slug, and budget_scope strings`,
+      );
     }
     return { label, workspace_slug: workspaceSlug, budget_scope: budgetScope };
   });
@@ -231,24 +327,39 @@ export function validateApiPath(raw: string): string {
   const path = raw.trim();
   if (path.length > 2048) throw new CliUsageError("api path is too long", "api");
   if (!API_PATH.test(path)) {
-    throw new CliUsageError("api path must start with /api/ and contain no query string, fragment, spaces, or control characters; pass parameters with --query", "api");
+    throw new CliUsageError(
+      "api path must start with /api/ and contain no query string, fragment, spaces, or control characters; pass parameters with --query",
+      "api",
+    );
   }
   const segments = path.split("/");
-  if (segments.some((segment) => {
-    let decoded = segment;
-    try {
-      decoded = decodeURIComponent(segment);
-    } catch {
-      return true;
-    }
-    return decoded === ".." || decoded === "." || decoded.includes("/") || /[\u0000-\u001f\u007f]/.test(decoded);
-  })) {
+  if (
+    segments.some((segment) => {
+      let decoded = segment;
+      try {
+        decoded = decodeURIComponent(segment);
+      } catch {
+        return true;
+      }
+      return (
+        decoded === ".." ||
+        decoded === "." ||
+        decoded.includes("/") ||
+        /[\u0000-\u001f\u007f]/.test(decoded)
+      );
+    })
+  ) {
     throw new CliUsageError("api path must not contain dot segments or encoded separators", "api");
   }
   return path;
 }
 
-function utility(name: string, utilityName: OperatorUtility, summary: string, extra: Partial<CommandSpec> = {}): CommandSpec {
+function utility(
+  name: string,
+  utilityName: OperatorUtility,
+  summary: string,
+  extra: Partial<CommandSpec> = {},
+): CommandSpec {
   return {
     id: name,
     path: [name],
@@ -257,12 +368,23 @@ function utility(name: string, utilityName: OperatorUtility, summary: string, ex
     effect: "read",
     output: "object",
     tool: "company_os_operator_utility",
-    build: (input) => ({ kind: "utility", utility: utilityName, companyId: str(input, "company-id"), runId: undefined, limit: int(input, "limit") }),
+    build: (input) => ({
+      kind: "utility",
+      utility: utilityName,
+      companyId: str(input, "company-id"),
+      runId: undefined,
+      limit: int(input, "limit"),
+    }),
     ...extra,
   };
 }
 
-function launcherVerb(path: readonly string[], summary: string, launcherArgs: readonly string[], extra: Partial<CommandSpec> = {}): CommandSpec {
+function launcherVerb(
+  path: readonly string[],
+  summary: string,
+  launcherArgs: readonly string[],
+  extra: Partial<CommandSpec> = {},
+): CommandSpec {
   return {
     id: path.join("."),
     path,
@@ -283,24 +405,40 @@ export const COMMANDS: readonly CommandSpec[] = [
   {
     id: "today",
     path: ["today"],
-    summary: "What needs you now: pending approvals, failed runs, waiting tasks, and running agents.",
-    description: "One read-only list, most urgent first, each row with the command that acts on it. Off a terminal it prints the same rows as JSON.",
+    summary:
+      "What needs you now: pending approvals, failed runs, waiting tasks, and running agents.",
+    description:
+      "One read-only list, most urgent first, each row with the command that acts on it. Off a terminal it prints the same rows as JSON.",
     flags: [company, limit(50)],
     effect: "read",
     output: "object",
     examples: ["company-os today", "company-os today --json"],
-    build: (input) => ({ kind: "today", companyId: str(input, "company-id"), limit: int(input, "limit") }),
+    build: (input) => ({
+      kind: "today",
+      companyId: str(input, "company-id"),
+      limit: int(input, "limit"),
+    }),
   },
   {
     id: "doctor",
     path: ["doctor"],
     summary: "Check credentials, the company binding, and the host; exit 10 if any check fails.",
-    description: "Client preflight plus the host's authoritative checks. With --execution-path codex it runs the static native-Codex host check instead, which needs no running stack.",
+    description:
+      "Client preflight plus the host's authoritative checks. With --execution-path codex it runs the static native-Codex host check instead, which needs no running stack.",
     flags: [
       company,
       limit(200),
-      { name: "execution-path", type: "enum", values: ["codex"], description: "Run the static host check for this native execution path." },
-      { name: "offline", type: "boolean", description: "With --execution-path: skip checks that need the network." },
+      {
+        name: "execution-path",
+        type: "enum",
+        values: ["codex"],
+        description: "Run the static host check for this native execution path.",
+      },
+      {
+        name: "offline",
+        type: "boolean",
+        description: "With --execution-path: skip checks that need the network.",
+      },
     ],
     effect: "read",
     output: "object",
@@ -309,8 +447,15 @@ export const COMMANDS: readonly CommandSpec[] = [
       if (str(input, "execution-path") !== undefined) {
         return { kind: "launcher", args: ["doctor", ...input.tokens] };
       }
-      if (bool(input, "offline")) throw new CliUsageError("--offline needs --execution-path", "doctor");
-      return { kind: "utility", utility: "doctor", companyId: str(input, "company-id"), runId: undefined, limit: int(input, "limit") };
+      if (bool(input, "offline"))
+        throw new CliUsageError("--offline needs --execution-path", "doctor");
+      return {
+        kind: "utility",
+        utility: "doctor",
+        companyId: str(input, "company-id"),
+        runId: undefined,
+        limit: int(input, "limit"),
+      };
     },
   },
   {
@@ -318,13 +463,30 @@ export const COMMANDS: readonly CommandSpec[] = [
     path: ["login"],
     aliases: [["auth", "login"]],
     summary: "Sign this CLI in to a local or remote Company OS host.",
-    description: "Browser sign-in with PKCE; --device prints a URL and one-time code for a headless terminal. Only a refresh credential is stored, in the OS keychain or a 0600 file.",
+    description:
+      "Browser sign-in with PKCE; --device prints a URL and one-time code for a headless terminal. Only a refresh credential is stored, in the OS keychain or a 0600 file.",
     flags: [
-      { name: "console-url", type: "string", valueName: "URL", description: "Console origin. Default COMPANY_OS_CONSOLE_URL or http://127.0.0.1:3050. Remote hosts need HTTPS." },
-      { name: "company", type: "string", valueName: "ID_OR_SLUG", description: "Company to bind the session to.", complete: "company" },
+      {
+        name: "console-url",
+        type: "string",
+        valueName: "URL",
+        description:
+          "Console origin. Default COMPANY_OS_CONSOLE_URL or http://127.0.0.1:3050. Remote hosts need HTTPS.",
+      },
+      {
+        name: "company",
+        type: "string",
+        valueName: "ID_OR_SLUG",
+        description: "Company to bind the session to.",
+        complete: "company",
+      },
       { name: "force", type: "boolean", description: "Replace an existing session." },
       { name: "device", type: "boolean", description: "Use the device-code flow (headless)." },
-      { name: "no-open", type: "boolean", description: "Print the authorization URL instead of opening a browser." },
+      {
+        name: "no-open",
+        type: "boolean",
+        description: "Print the authorization URL instead of opening a browser.",
+      },
     ],
     effect: "session",
     output: "object",
@@ -352,7 +514,8 @@ export const COMMANDS: readonly CommandSpec[] = [
     path: ["auth", "status"],
     aliases: [["status"], ["whoami"]],
     summary: "Show whether this CLI is signed in, as whom, and to which company.",
-    description: "From a source checkout, `company-os status` is the launcher's workspace check (see `stack status`); use `auth status` for sign-in state.",
+    description:
+      "From a source checkout, `company-os status` is the launcher's workspace check (see `stack status`); use `auth status` for sign-in state.",
     effect: "read",
     output: "object",
     build: () => ({ kind: "auth_status" }),
@@ -383,13 +546,29 @@ export const COMMANDS: readonly CommandSpec[] = [
     effect: "read",
     output: "object",
     tool: "company_os_get_document_profile",
-    build: (input) => ({ kind: "document_profile_show", companyId: str(input, "company-id"), section: "profile" }),
+    build: (input) => ({
+      kind: "document_profile_show",
+      companyId: str(input, "company-id"),
+      section: "profile",
+    }),
   },
   {
     id: "company.profile.set",
     path: ["company", "profile", "set"],
     summary: "Store a governed document brand profile override from a JSON file (128 KiB max).",
-    flags: [company, { name: "file", type: "string", valueName: "PROFILE.json", required: true, description: "A company_os.document_brand_profile.v1 JSON file.", complete: "file" }, confirm, dryRun],
+    flags: [
+      company,
+      {
+        name: "file",
+        type: "string",
+        valueName: "PROFILE.json",
+        required: true,
+        description: "A company_os.document_brand_profile.v1 JSON file.",
+        complete: "file",
+      },
+      confirm,
+      dryRun,
+    ],
     effect: "write",
     mutation: WRITE,
     output: "object",
@@ -412,13 +591,29 @@ export const COMMANDS: readonly CommandSpec[] = [
     effect: "read",
     output: "object",
     tool: "company_os_get_document_profile",
-    build: (input) => ({ kind: "document_profile_show", companyId: str(input, "company-id"), section: "invoice_format" }),
+    build: (input) => ({
+      kind: "document_profile_show",
+      companyId: str(input, "company-id"),
+      section: "invoice_format",
+    }),
   },
   {
     id: "company.invoice-format.set",
     path: ["company", "invoice-format", "set"],
     summary: "Store an invoice format from a full profile or a format-only JSON file.",
-    flags: [company, { name: "file", type: "string", valueName: "FILE.json", required: true, description: "A full profile or an invoice format JSON file.", complete: "file" }, confirm, dryRun],
+    flags: [
+      company,
+      {
+        name: "file",
+        type: "string",
+        valueName: "FILE.json",
+        required: true,
+        description: "A full profile or an invoice format JSON file.",
+        complete: "file",
+      },
+      confirm,
+      dryRun,
+    ],
     effect: "write",
     mutation: WRITE,
     output: "object",
@@ -439,12 +634,31 @@ export const COMMANDS: readonly CommandSpec[] = [
     path: ["task", "list"],
     aliases: [["tasks"]],
     summary: "List tasks.",
-    flags: [company, { name: "state", type: "string", valueName: "STATE", description: "Only tasks in this state, e.g. open, waiting_admin." }, { name: "agent", type: "string", valueName: "REF", description: "Only tasks assigned to this agent." }, limit(200), offset(100_000)],
+    flags: [
+      company,
+      {
+        name: "state",
+        type: "string",
+        valueName: "STATE",
+        description: "Only tasks in this state, e.g. open, waiting_admin.",
+      },
+      {
+        name: "agent",
+        type: "string",
+        valueName: "REF",
+        description: "Only tasks assigned to this agent.",
+      },
+      limit(200),
+      offset(100_000),
+    ],
     effect: "read",
     output: "list",
     paging: "offset",
     tool: "company_os_list_tasks",
-    examples: ["company-os task list --state open", "company-os task list --all --fields id,title,state"],
+    examples: [
+      "company-os task list --state open",
+      "company-os task list --all --fields id,title,state",
+    ],
     build: (input) => ({
       kind: "task_list",
       companyId: str(input, "company-id"),
@@ -463,7 +677,11 @@ export const COMMANDS: readonly CommandSpec[] = [
     effect: "read",
     output: "object",
     tool: "company_os_get_task",
-    build: (input) => ({ kind: "task_show", companyId: str(input, "company-id"), taskId: arg(input, "task_id") }),
+    build: (input) => ({
+      kind: "task_show",
+      companyId: str(input, "company-id"),
+      taskId: arg(input, "task_id"),
+    }),
   },
   {
     id: "task.create",
@@ -471,10 +689,28 @@ export const COMMANDS: readonly CommandSpec[] = [
     summary: "Create a task.",
     flags: [
       company,
-      { name: "title", type: "string", valueName: "TEXT", required: true, description: "Task title." },
-      { name: "specification", type: "string", valueName: "TEXT", description: "What done looks like." },
+      {
+        name: "title",
+        type: "string",
+        valueName: "TEXT",
+        required: true,
+        description: "Task title.",
+      },
+      {
+        name: "specification",
+        type: "string",
+        valueName: "TEXT",
+        description: "What done looks like.",
+      },
       { name: "owner", type: "string", valueName: "REF", description: "Owning persona or agent." },
-      { name: "priority", type: "integer", min: 0, max: 100, valueName: "N", description: "Priority (0–100)." },
+      {
+        name: "priority",
+        type: "integer",
+        min: 0,
+        max: 100,
+        valueName: "N",
+        description: "Priority (0–100).",
+      },
       idempotencyKey(),
       confirm,
       dryRun,
@@ -483,7 +719,7 @@ export const COMMANDS: readonly CommandSpec[] = [
     mutation: { ...WRITE, idempotency: "optional" },
     output: "object",
     tool: "company_os_create_task",
-    examples: ["company-os task create --title \"Investigate deployment\" --confirm"],
+    examples: ['company-os task create --title "Investigate deployment" --confirm'],
     build: (input) => ({
       kind: "task_create",
       companyId: str(input, "company-id"),
@@ -501,7 +737,18 @@ export const COMMANDS: readonly CommandSpec[] = [
     path: ["task", "assign"],
     summary: "Assign a task to an agent.",
     args: [taskId],
-    flags: [company, { name: "agent", type: "string", valueName: "REF", required: true, description: "Agent to assign." }, confirm, dryRun],
+    flags: [
+      company,
+      {
+        name: "agent",
+        type: "string",
+        valueName: "REF",
+        required: true,
+        description: "Agent to assign.",
+      },
+      confirm,
+      dryRun,
+    ],
     effect: "write",
     mutation: WRITE,
     output: "object",
@@ -520,7 +767,18 @@ export const COMMANDS: readonly CommandSpec[] = [
     path: ["task", "events"],
     summary: "Page through a task's events.",
     args: [taskId],
-    flags: [company, { name: "after-seq", type: "integer", min: 0, max: Number.MAX_SAFE_INTEGER, valueName: "N", description: "Only events after this sequence number." }, limit(200)],
+    flags: [
+      company,
+      {
+        name: "after-seq",
+        type: "integer",
+        min: 0,
+        max: Number.MAX_SAFE_INTEGER,
+        valueName: "N",
+        description: "Only events after this sequence number.",
+      },
+      limit(200),
+    ],
     effect: "read",
     output: "list",
     tool: "company_os_list_task_events",
@@ -539,13 +797,27 @@ export const COMMANDS: readonly CommandSpec[] = [
     args: [taskId],
     flags: [
       company,
-      { name: "prompt", type: "string", valueName: "TEXT", description: "Instruction for this run." },
+      {
+        name: "prompt",
+        type: "string",
+        valueName: "TEXT",
+        description: "Instruction for this run.",
+      },
       { name: "skill", type: "string", valueName: "SLUG", description: "Skill to run." },
       { name: "risk", type: "string", valueName: "LEVEL", description: "Declared risk level." },
       { name: "backend", type: "string", valueName: "NAME", description: "Execution backend." },
       { name: "worker-lane", type: "string", valueName: "NAME", description: "Worker lane." },
-      { name: "resume-if-stale", type: "boolean", description: "Resume a stale run for the same intent instead of refusing." },
-      { name: "watch", type: "boolean", description: "Print the start response, then stream the run's events as NDJSON until it ends." },
+      {
+        name: "resume-if-stale",
+        type: "boolean",
+        description: "Resume a stale run for the same intent instead of refusing.",
+      },
+      {
+        name: "watch",
+        type: "boolean",
+        description:
+          "Print the start response, then stream the run's events as NDJSON until it ends.",
+      },
       idempotencyKey(true),
       confirm,
       dryRun,
@@ -554,7 +826,9 @@ export const COMMANDS: readonly CommandSpec[] = [
     mutation: { ...WRITE, idempotency: "required" },
     output: "object",
     tool: "company_os_execute_task",
-    examples: ["company-os task run TASK_ID --prompt \"Collect evidence\" --idempotency-key task:TASK_ID:run:1 --confirm --watch"],
+    examples: [
+      'company-os task run TASK_ID --prompt "Collect evidence" --idempotency-key task:TASK_ID:run:1 --confirm --watch',
+    ],
     build: (input) => ({
       kind: "task_run",
       companyId: str(input, "company-id"),
@@ -597,7 +871,24 @@ export const COMMANDS: readonly CommandSpec[] = [
     path: ["run", "list"],
     aliases: [["ps"], ["runs"]],
     summary: "List agent runs.",
-    flags: [company, { name: "task-id", type: "string", valueName: "ID", description: "Only runs of this task.", complete: "task" }, { name: "status", type: "string", valueName: "STATUS", description: "Only runs in this status, e.g. running, error." }, limit(200), offset(100_000)],
+    flags: [
+      company,
+      {
+        name: "task-id",
+        type: "string",
+        valueName: "ID",
+        description: "Only runs of this task.",
+        complete: "task",
+      },
+      {
+        name: "status",
+        type: "string",
+        valueName: "STATUS",
+        description: "Only runs in this status, e.g. running, error.",
+      },
+      limit(200),
+      offset(100_000),
+    ],
     effect: "read",
     output: "list",
     paging: "offset",
@@ -617,7 +908,8 @@ export const COMMANDS: readonly CommandSpec[] = [
     id: "run.show",
     path: ["run", "show"],
     aliases: [["inspect"], ["what"], ["why"]],
-    summary: "The run story: canonical status, recorded steps, blockers, and receipt-backed causes.",
+    summary:
+      "The run story: canonical status, recorded steps, blockers, and receipt-backed causes.",
     args: [runId],
     flags: [company],
     effect: "read",
@@ -639,26 +931,58 @@ export const COMMANDS: readonly CommandSpec[] = [
     path: ["run", "events"],
     aliases: [["events"]],
     summary: "Page through a run's execution events, or stream them with --follow.",
-    description: "--follow prints one JSON event per line, advancing by the host's last_seq, drains once after the run ends, then prints one summary line.",
+    description:
+      "--follow prints one JSON event per line, advancing by the host's last_seq, drains once after the run ends, then prints one summary line.",
     args: [runId],
     flags: [
       company,
-      { name: "after-seq", type: "integer", min: 0, max: Number.MAX_SAFE_INTEGER, valueName: "N", description: "Only events after this sequence number. Resume a stream from the last summary's last_seq." },
-      { name: "through-seq", type: "integer", min: 0, max: Number.MAX_SAFE_INTEGER, valueName: "N", description: "Stop at this sequence number (not with --follow)." },
+      {
+        name: "after-seq",
+        type: "integer",
+        min: 0,
+        max: Number.MAX_SAFE_INTEGER,
+        valueName: "N",
+        description:
+          "Only events after this sequence number. Resume a stream from the last summary's last_seq.",
+      },
+      {
+        name: "through-seq",
+        type: "integer",
+        min: 0,
+        max: Number.MAX_SAFE_INTEGER,
+        valueName: "N",
+        description: "Stop at this sequence number (not with --follow).",
+      },
       limit(200, 0),
-      { name: "follow", type: "boolean", description: "Stream NDJSON until the run reaches a terminal status." },
-      { name: "poll-ms", type: "integer", min: 100, max: 60_000, valueName: "N", description: "Polling interval while following (default 1000)." },
+      {
+        name: "follow",
+        type: "boolean",
+        description: "Stream NDJSON until the run reaches a terminal status.",
+      },
+      {
+        name: "poll-ms",
+        type: "integer",
+        min: 100,
+        max: 60_000,
+        valueName: "N",
+        description: "Polling interval while following (default 1000).",
+      },
     ],
     effect: "stream",
     output: "ndjson",
     tool: "company_os_list_run_events",
-    examples: ["company-os run events RUN_ID --follow", "company-os run events RUN_ID --follow --after-seq 120"],
+    examples: [
+      "company-os run events RUN_ID --follow",
+      "company-os run events RUN_ID --follow --after-seq 120",
+    ],
     build: (input) => {
       const throughSeq = int(input, "through-seq");
       const follow = bool(input, "follow");
-      if (follow && throughSeq !== undefined) throw new CliUsageError("--through-seq cannot be combined with --follow", "run events");
+      if (follow && throughSeq !== undefined)
+        throw new CliUsageError("--through-seq cannot be combined with --follow", "run events");
       const pageLimit = int(input, "limit");
-      if (follow && pageLimit === 0) throw new CliUsageError("--limit 0 cannot be combined with --follow", "run events");
+      if (follow && pageLimit === 0)
+        throw new CliUsageError("--limit 0 cannot be combined with --follow", "run events");
       return {
         kind: "run_events",
         companyId: str(input, "company-id"),
@@ -682,14 +1006,22 @@ export const COMMANDS: readonly CommandSpec[] = [
     output: "object",
     tool: "company_os_workflow_frame_timeline",
     verbs: ["timeline"],
-    build: (input) => ({ kind: "timeline", companyId: str(input, "company-id"), runId: arg(input, "run_id") }),
+    build: (input) => ({
+      kind: "timeline",
+      companyId: str(input, "company-id"),
+      runId: arg(input, "run_id"),
+    }),
   },
   {
     id: "run.diff",
     path: ["run", "diff"],
     aliases: [["diff"]],
     summary: "Compare two workflow frames of a run.",
-    args: [runId, { name: "from_frame_id", description: "Earlier frame id." }, { name: "to_frame_id", description: "Later frame id." }],
+    args: [
+      runId,
+      { name: "from_frame_id", description: "Earlier frame id." },
+      { name: "to_frame_id", description: "Later frame id." },
+    ],
     flags: [company],
     effect: "read",
     output: "object",
@@ -709,7 +1041,16 @@ export const COMMANDS: readonly CommandSpec[] = [
     aliases: [["preview"]],
     summary: "Preview a rewind, fork, or replay from a frame before proposing it.",
     args: [runId, frameId],
-    flags: [company, { name: "operation", type: "enum", values: ["rewind", "fork", "replay"], required: true, description: "Frame operation to preview." }],
+    flags: [
+      company,
+      {
+        name: "operation",
+        type: "enum",
+        values: ["rewind", "fork", "replay"],
+        required: true,
+        description: "Frame operation to preview.",
+      },
+    ],
     effect: "read",
     output: "object",
     tool: "company_os_workflow_frame_operation_preview",
@@ -732,7 +1073,13 @@ export const COMMANDS: readonly CommandSpec[] = [
     output: "object",
     tool: "company_os_rewind",
     verbs: ["rewind"],
-    build: (input) => ({ kind: "frame_operation", companyId: str(input, "company-id"), runId: arg(input, "run_id"), frameId: arg(input, "frame_id"), operation: "rewind" }),
+    build: (input) => ({
+      kind: "frame_operation",
+      companyId: str(input, "company-id"),
+      runId: arg(input, "run_id"),
+      frameId: arg(input, "frame_id"),
+      operation: "rewind",
+    }),
   },
   {
     id: "run.replay",
@@ -745,7 +1092,13 @@ export const COMMANDS: readonly CommandSpec[] = [
     output: "object",
     tool: "company_os_replay",
     verbs: ["replay"],
-    build: (input) => ({ kind: "frame_operation", companyId: str(input, "company-id"), runId: arg(input, "run_id"), frameId: arg(input, "frame_id"), operation: "replay" }),
+    build: (input) => ({
+      kind: "frame_operation",
+      companyId: str(input, "company-id"),
+      runId: arg(input, "run_id"),
+      frameId: arg(input, "frame_id"),
+      operation: "replay",
+    }),
   },
   {
     id: "run.steer",
@@ -753,7 +1106,18 @@ export const COMMANDS: readonly CommandSpec[] = [
     aliases: [["steer"]],
     summary: "Send guidance to a live run.",
     args: [runId],
-    flags: [company, { name: "text", type: "string", valueName: "TEXT", required: true, description: "Guidance for the run." }, confirm, dryRun],
+    flags: [
+      company,
+      {
+        name: "text",
+        type: "string",
+        valueName: "TEXT",
+        required: true,
+        description: "Guidance for the run.",
+      },
+      confirm,
+      dryRun,
+    ],
     effect: "write",
     mutation: WRITE,
     output: "object",
@@ -773,7 +1137,19 @@ export const COMMANDS: readonly CommandSpec[] = [
     path: ["run", "pause"],
     summary: "Pause a run, optionally with a hold of up to 7 days.",
     args: [runId],
-    flags: [company, reason, { name: "for", type: "string", valueName: "30m|2h|3d", description: "Hold duration, at most 7d." }, idempotencyKey(), confirm, dryRun],
+    flags: [
+      company,
+      reason,
+      {
+        name: "for",
+        type: "string",
+        valueName: "30m|2h|3d",
+        description: "Hold duration, at most 7d.",
+      },
+      idempotencyKey(),
+      confirm,
+      dryRun,
+    ],
     effect: "write",
     mutation: { ...WRITE, idempotency: "optional" },
     output: "object",
@@ -781,7 +1157,7 @@ export const COMMANDS: readonly CommandSpec[] = [
     verbs: ["pause"],
     hostCaveat:
       "The host refuses to pause a running worker until the cooperative yield lands (exit 7, error pause_pending_worker_yield); nothing is recorded. Use `run steer` to redirect, `task cancel` to stop, or have the agent park itself on operator_release. `run resume` releases such a hold.",
-    examples: ["company-os run pause RUN_ID --for 2h --reason \"Waiting on data\" --confirm"],
+    examples: ['company-os run pause RUN_ID --for 2h --reason "Waiting on data" --confirm'],
     build: (input) => {
       const holdMs = holdDuration(str(input, "for"));
       return {
@@ -825,8 +1201,20 @@ export const COMMANDS: readonly CommandSpec[] = [
     args: [runId, frameId],
     flags: [
       company,
-      { name: "source-checkpoint-id", type: "string", valueName: "ID", required: true, description: "Checkpoint to fork from." },
-      { name: "branches", type: "string", valueName: "JSON", required: true, description: "JSON array of {label, workspace_slug, budget_scope}." },
+      {
+        name: "source-checkpoint-id",
+        type: "string",
+        valueName: "ID",
+        required: true,
+        description: "Checkpoint to fork from.",
+      },
+      {
+        name: "branches",
+        type: "string",
+        valueName: "JSON",
+        required: true,
+        description: "JSON array of {label, workspace_slug, budget_scope}.",
+      },
       confirm,
       dryRun,
     ],
@@ -851,8 +1239,22 @@ export const COMMANDS: readonly CommandSpec[] = [
     path: ["run", "select-winner"],
     aliases: [["select-winner"]],
     summary: "Pick the winning branch of a fork.",
-    args: [{ name: "fork_id", description: "Fork id." }, { name: "winner_branch_id", description: "Winning branch id." }],
-    flags: [company, { name: "rationale", type: "string", valueName: "TEXT", required: true, description: "Why this branch won." }, confirm, dryRun],
+    args: [
+      { name: "fork_id", description: "Fork id." },
+      { name: "winner_branch_id", description: "Winning branch id." },
+    ],
+    flags: [
+      company,
+      {
+        name: "rationale",
+        type: "string",
+        valueName: "TEXT",
+        required: true,
+        description: "Why this branch won.",
+      },
+      confirm,
+      dryRun,
+    ],
     effect: "write",
     mutation: WRITE,
     output: "object",
@@ -867,9 +1269,14 @@ export const COMMANDS: readonly CommandSpec[] = [
       ...dry(input),
     }),
   },
-  launcherVerb(["run", "dump"], "Print everything recorded about one run as JSON, straight from the database (source checkout).", ["run"], {
-    usageLines: ["company-os run dump RUN_ID [--company ID] [--database-url URL]"],
-  }),
+  launcherVerb(
+    ["run", "dump"],
+    "Print everything recorded about one run as JSON, straight from the database (source checkout).",
+    ["run"],
+    {
+      usageLines: ["company-os run dump RUN_ID [--company ID] [--database-url URL]"],
+    },
+  ),
 
   // Work: approvals
   {
@@ -877,7 +1284,17 @@ export const COMMANDS: readonly CommandSpec[] = [
     path: ["approval", "list"],
     aliases: [["approvals"]],
     summary: "List the approval inbox.",
-    flags: [company, { name: "status", type: "string", valueName: "STATUS", description: "Only approvals in this status, e.g. pending." }, limit(200), offset(10_000)],
+    flags: [
+      company,
+      {
+        name: "status",
+        type: "string",
+        valueName: "STATUS",
+        description: "Only approvals in this status, e.g. pending.",
+      },
+      limit(200),
+      offset(10_000),
+    ],
     effect: "read",
     output: "list",
     paging: "offset",
@@ -900,13 +1317,18 @@ export const COMMANDS: readonly CommandSpec[] = [
     effect: "read",
     output: "object",
     tool: "company_os_show_approval",
-    build: (input) => ({ kind: "approval_show", companyId: str(input, "company-id"), approvalId: arg(input, "approval_id") }),
+    build: (input) => ({
+      kind: "approval_show",
+      companyId: str(input, "company-id"),
+      approvalId: arg(input, "approval_id"),
+    }),
   },
   ...(["approve", "reject"] as const).map((verb): CommandSpec => ({
     id: `approval.${verb}`,
     path: ["approval", verb],
     summary: verb === "approve" ? "Approve an approval request." : "Reject an approval request.",
-    description: "The CLI refreshes the inbox first and binds your choice to the stored presentation, subject, and request digests. Read `approval show` first.",
+    description:
+      "The CLI refreshes the inbox first and binds your choice to the stored presentation, subject, and request digests. Read `approval show` first.",
     args: [approvalId],
     flags: [company, reason, confirm, dryRun],
     effect: "write",
@@ -929,7 +1351,19 @@ export const COMMANDS: readonly CommandSpec[] = [
     path: ["approval", "decide"],
     summary: "Record approved or rejected for an approval request.",
     args: [approvalId],
-    flags: [company, { name: "decision", type: "enum", values: ["approved", "rejected"], required: true, description: "The decision." }, reason, confirm, dryRun],
+    flags: [
+      company,
+      {
+        name: "decision",
+        type: "enum",
+        values: ["approved", "rejected"],
+        required: true,
+        description: "The decision.",
+      },
+      reason,
+      confirm,
+      dryRun,
+    ],
     effect: "write",
     mutation: WRITE,
     output: "object",
@@ -955,7 +1389,11 @@ export const COMMANDS: readonly CommandSpec[] = [
     effect: "read",
     output: "list",
     tool: "company_os_list_receipts",
-    build: (input) => ({ kind: "receipt_list", companyId: str(input, "company-id"), limit: int(input, "limit") }),
+    build: (input) => ({
+      kind: "receipt_list",
+      companyId: str(input, "company-id"),
+      limit: int(input, "limit"),
+    }),
   },
   {
     id: "receipt.show",
@@ -966,18 +1404,27 @@ export const COMMANDS: readonly CommandSpec[] = [
     effect: "read",
     output: "object",
     tool: "company_os_show_receipt",
-    build: (input) => ({ kind: "receipt_show", companyId: str(input, "company-id"), receiptId: arg(input, "receipt_id") }),
+    build: (input) => ({
+      kind: "receipt_show",
+      companyId: str(input, "company-id"),
+      receiptId: arg(input, "receipt_id"),
+    }),
   },
   {
     id: "receipt.verify",
     path: ["receipt", "verify"],
-    summary: "Check a receipt against its source. verification_supported=false means unverifiable, never verified.",
+    summary:
+      "Check a receipt against its source. verification_supported=false means unverifiable, never verified.",
     args: [receiptId],
     flags: [company],
     effect: "read",
     output: "object",
     tool: "company_os_verify_receipt",
-    build: (input) => ({ kind: "receipt_verify", companyId: str(input, "company-id"), receiptId: arg(input, "receipt_id") }),
+    build: (input) => ({
+      kind: "receipt_verify",
+      companyId: str(input, "company-id"),
+      receiptId: arg(input, "receipt_id"),
+    }),
   },
   {
     id: "verify.task",
@@ -988,7 +1435,11 @@ export const COMMANDS: readonly CommandSpec[] = [
     effect: "read",
     output: "object",
     tool: "company_os_verify_task",
-    build: (input) => ({ kind: "verify_task", companyId: str(input, "company-id"), taskId: arg(input, "task_id") }),
+    build: (input) => ({
+      kind: "verify_task",
+      companyId: str(input, "company-id"),
+      taskId: arg(input, "task_id"),
+    }),
   },
   {
     id: "verify.run",
@@ -999,7 +1450,11 @@ export const COMMANDS: readonly CommandSpec[] = [
     effect: "read",
     output: "object",
     tool: "company_os_verify_run",
-    build: (input) => ({ kind: "verify_run", companyId: str(input, "company-id"), runId: arg(input, "run_id") }),
+    build: (input) => ({
+      kind: "verify_run",
+      companyId: str(input, "company-id"),
+      runId: arg(input, "run_id"),
+    }),
   },
   {
     id: "memory.search",
@@ -1009,8 +1464,17 @@ export const COMMANDS: readonly CommandSpec[] = [
     flags: [
       company,
       { name: "scope", type: "string", valueName: "SCOPE", description: "Memory scope." },
-      { name: "latest-only", type: "boolean", description: "Only the latest version of each entry." },
-      { name: "artifact-type", type: "string", valueName: "TYPE", description: "Only this artifact type." },
+      {
+        name: "latest-only",
+        type: "boolean",
+        description: "Only the latest version of each entry.",
+      },
+      {
+        name: "artifact-type",
+        type: "string",
+        valueName: "TYPE",
+        description: "Only this artifact type.",
+      },
     ],
     effect: "read",
     output: "list",
@@ -1035,11 +1499,28 @@ export const COMMANDS: readonly CommandSpec[] = [
     id: "context",
     path: ["context"],
     summary: "The host's context utility output for one run.",
-    flags: [company, { name: "run-id", type: "string", valueName: "RUN_ID", required: true, description: "Run to inspect.", complete: "run" }, limit(200)],
+    flags: [
+      company,
+      {
+        name: "run-id",
+        type: "string",
+        valueName: "RUN_ID",
+        required: true,
+        description: "Run to inspect.",
+        complete: "run",
+      },
+      limit(200),
+    ],
     effect: "read",
     output: "object",
     tool: "company_os_operator_utility",
-    build: (input) => ({ kind: "utility", utility: "context", companyId: str(input, "company-id"), runId: req(input, "run-id"), limit: int(input, "limit") }),
+    build: (input) => ({
+      kind: "utility",
+      utility: "context",
+      companyId: str(input, "company-id"),
+      runId: req(input, "run-id"),
+      limit: int(input, "limit"),
+    }),
   },
   {
     id: "vocabulary",
@@ -1066,22 +1547,44 @@ export const COMMANDS: readonly CommandSpec[] = [
   {
     id: "agent.setup",
     path: ["agent", "setup"],
-    summary: "Connect one coding agent: register the Company OS MCP server and install the CLI skill.",
-    description: "Writes the agent's MCP config (as `setup` does) and, for agents with a skills directory (claude-code, codex), a short SKILL.md generated from this CLI's spec. --status and --dry-run change nothing.",
+    summary:
+      "Connect one coding agent: register the Company OS MCP server and install the CLI skill.",
+    description:
+      "Writes the agent's MCP config (as `setup` does) and, for agents with a skills directory (claude-code, codex), a short SKILL.md generated from this CLI's spec. --status and --dry-run change nothing.",
     flags: [
-      { name: "client", type: "enum", values: SETUP_AGENT_IDS, required: true, description: "The agent to connect.", complete: "client" },
-      { name: "api-base", type: "string", valueName: "URL", description: "Company OS API origin (default http://127.0.0.1:3847)." },
+      {
+        name: "client",
+        type: "enum",
+        values: SETUP_AGENT_IDS,
+        required: true,
+        description: "The agent to connect.",
+        complete: "client",
+      },
+      {
+        name: "api-base",
+        type: "string",
+        valueName: "URL",
+        description: "Company OS API origin (default http://127.0.0.1:3847).",
+      },
       { name: "yes", type: "boolean", description: "Write without asking." },
-      { name: "status", type: "boolean", description: "Report what is installed and what would change; write nothing." },
+      {
+        name: "status",
+        type: "boolean",
+        description: "Report what is installed and what would change; write nothing.",
+      },
       { name: "no-skill", type: "boolean", description: "Only register the MCP server." },
       dryRun,
     ],
     effect: "session",
     output: "object",
-    examples: ["company-os agent setup --client claude-code --yes", "company-os agent setup --client codex --status"],
+    examples: [
+      "company-os agent setup --client claude-code --yes",
+      "company-os agent setup --client codex --status",
+    ],
     build: (input) => {
       const client = req(input, "client");
-      if (!isSetupAgentId(client)) throw new CliUsageError(`--client must be ${orList(SETUP_AGENT_IDS)}`, "agent setup");
+      if (!isSetupAgentId(client))
+        throw new CliUsageError(`--client must be ${orList(SETUP_AGENT_IDS)}`, "agent setup");
       return {
         kind: "agent_setup",
         client,
@@ -1096,7 +1599,8 @@ export const COMMANDS: readonly CommandSpec[] = [
   {
     id: "agent.skill",
     path: ["agent", "skill"],
-    summary: "Print the Company OS CLI skill (SKILL.md) for any agent that reads skills or rules files.",
+    summary:
+      "Print the Company OS CLI skill (SKILL.md) for any agent that reads skills or rules files.",
     effect: "local",
     output: "text",
     build: () => ({ kind: "agent_skill" }),
@@ -1106,9 +1610,19 @@ export const COMMANDS: readonly CommandSpec[] = [
     path: ["setup"],
     summary: "Register company-os with every detected coding agent (guided on a terminal).",
     flags: [
-      { name: "agents", type: "string", valueName: "LIST", description: `detected, all, or a comma list of ${SETUP_AGENT_IDS.join(", ")}.` },
+      {
+        name: "agents",
+        type: "string",
+        valueName: "LIST",
+        description: `detected, all, or a comma list of ${SETUP_AGENT_IDS.join(", ")}.`,
+      },
       { name: "api-base", type: "string", valueName: "URL", description: "Company OS API origin." },
-      { name: "hsmii-home", type: "string", valueName: "PATH", description: "Install home holding the host binding." },
+      {
+        name: "hsmii-home",
+        type: "string",
+        valueName: "PATH",
+        description: "Install home holding the host binding.",
+      },
       { name: "yes", type: "boolean", description: "Write without asking." },
       dryRun,
     ],
@@ -1126,13 +1640,34 @@ export const COMMANDS: readonly CommandSpec[] = [
   {
     id: "connect",
     path: ["connect"],
-    summary: "Configure one MCP client for this host, starting the local companion unless --no-start.",
-    args: [{ name: "host", description: `One of ${COMPANY_OS_HOSTS.join(", ")}.`, complete: "host" }],
+    summary:
+      "Configure one MCP client for this host, starting the local companion unless --no-start.",
+    args: [
+      { name: "host", description: `One of ${COMPANY_OS_HOSTS.join(", ")}.`, complete: "host" },
+    ],
     flags: [
-      { name: "project-dir", type: "string", valueName: "PATH", description: "Project to configure.", complete: "file" },
+      {
+        name: "project-dir",
+        type: "string",
+        valueName: "PATH",
+        description: "Project to configure.",
+        complete: "file",
+      },
       { name: "api-base", type: "string", valueName: "URL", description: "Company OS API origin." },
-      { name: "install-dir", type: "string", valueName: "PATH", description: "Companion install directory.", complete: "file" },
-      { name: "installer", type: "string", valueName: "PATH", description: "Installer to run.", complete: "file" },
+      {
+        name: "install-dir",
+        type: "string",
+        valueName: "PATH",
+        description: "Companion install directory.",
+        complete: "file",
+      },
+      {
+        name: "installer",
+        type: "string",
+        valueName: "PATH",
+        description: "Installer to run.",
+        complete: "file",
+      },
       { name: "no-start", type: "boolean", description: "Generate the host config only." },
       { name: "open", type: "boolean", description: "Open the Console in a browser afterwards." },
       { name: "no-open", type: "boolean", description: "Never open a browser (default)." },
@@ -1142,7 +1677,10 @@ export const COMMANDS: readonly CommandSpec[] = [
     build: (input) => {
       const host = arg(input, "host").toLowerCase();
       if (!isCompanyOsHost(host)) {
-        throw new CliUsageError(`connect host must be one of ${COMPANY_OS_HOSTS.join(", ")}`, "connect");
+        throw new CliUsageError(
+          `connect host must be one of ${COMPANY_OS_HOSTS.join(", ")}`,
+          "connect",
+        );
       }
       return {
         kind: "connect",
@@ -1163,7 +1701,15 @@ export const COMMANDS: readonly CommandSpec[] = [
     id: "connect.omp",
     path: ["connect", "omp"],
     summary: "Fresh CLI session, read-only MCP probe, OMP profile, and doctor.",
-    flags: [{ name: "agent-dir", type: "string", valueName: "PATH", description: "OMP agent directory.", complete: "file" }],
+    flags: [
+      {
+        name: "agent-dir",
+        type: "string",
+        valueName: "PATH",
+        description: "OMP agent directory.",
+        complete: "file",
+      },
+    ],
     effect: "session",
     output: "object",
     build: (input) => ({ kind: "connect_omp", agentDir: str(input, "agent-dir") }),
@@ -1205,23 +1751,58 @@ export const COMMANDS: readonly CommandSpec[] = [
     id: "chat",
     path: ["chat"],
     summary: "Chat with the authenticated host in this terminal.",
-    description: "From a source checkout, `company-os chat` opens the host-governed OMP terminal UI instead.",
-    flags: [{ name: "thread-id", type: "string", valueName: "ID", description: "Resume this hosted thread." }],
+    description:
+      "From a source checkout, `company-os chat` opens the host-governed OMP terminal UI instead.",
+    flags: [
+      {
+        name: "thread-id",
+        type: "string",
+        valueName: "ID",
+        description: "Resume this hosted thread.",
+      },
+    ],
     effect: "session",
     output: "text",
     build: (input) => ({ kind: "chat", threadId: str(input, "thread-id") }),
   },
 
   // Local stack (handed to the launcher)
-  launcherVerb(["stack", "status"], "Print the workspace URL when the API, runtime, and Workspace are healthy.", ["status"]),
-  launcherVerb(["stack", "up"], "Start or reuse the local workspace.", ["up"], { aliases: [["up"]], usageLines: ["company-os up [--no-open] [--force-restart] [--smoke]"] }),
-  launcherVerb(["stack", "down"], "Stop local services started from this checkout.", ["down"], { aliases: [["down"], ["stop"]] }),
-  launcherVerb(["stack", "install"], "Install or reinstall the local stack (install.sh).", ["install"], { aliases: [["install"]] }),
-  launcherVerb(["stack", "upgrade"], "Upgrade the local stack.", ["upgrade"], { aliases: [["upgrade"]] }),
-  launcherVerb(["stack", "rollback"], "Restore the previous stack and desktop.", ["rollback"], { aliases: [["rollback"]] }),
-  launcherVerb(["stack", "uninstall"], "Stop the stack and keep data volumes.", ["uninstall"], { aliases: [["uninstall"]] }),
-  launcherVerb(["stack", "purge"], "Remove the stack, data volumes, desktop app, and config.", ["purge"], { aliases: [["purge"]] }),
-  launcherVerb(["desktop"], "Start or reuse Company OS through the Zeron desktop app.", ["desktop"]),
+  launcherVerb(
+    ["stack", "status"],
+    "Print the workspace URL when the API, runtime, and Workspace are healthy.",
+    ["status"],
+  ),
+  launcherVerb(["stack", "up"], "Start or reuse the local workspace.", ["up"], {
+    aliases: [["up"]],
+    usageLines: ["company-os up [--no-open] [--force-restart] [--smoke]"],
+  }),
+  launcherVerb(["stack", "down"], "Stop local services started from this checkout.", ["down"], {
+    aliases: [["down"], ["stop"]],
+  }),
+  launcherVerb(
+    ["stack", "install"],
+    "Install or reinstall the local stack (install.sh).",
+    ["install"],
+    { aliases: [["install"]] },
+  ),
+  launcherVerb(["stack", "upgrade"], "Upgrade the local stack.", ["upgrade"], {
+    aliases: [["upgrade"]],
+  }),
+  launcherVerb(["stack", "rollback"], "Restore the previous stack and desktop.", ["rollback"], {
+    aliases: [["rollback"]],
+  }),
+  launcherVerb(["stack", "uninstall"], "Stop the stack and keep data volumes.", ["uninstall"], {
+    aliases: [["uninstall"]],
+  }),
+  launcherVerb(
+    ["stack", "purge"],
+    "Remove the stack, data volumes, desktop app, and config.",
+    ["purge"],
+    { aliases: [["purge"]] },
+  ),
+  launcherVerb(["desktop"], "Start or reuse Company OS through the Zeron desktop app.", [
+    "desktop",
+  ]),
   launcherVerb(["tui"], "Open the Zeron terminal projection.", ["tui"]),
   launcherVerb(["map"], "Measure source lines, tests, and recent edits as JSON.", ["map"]),
   launcherVerb(["pack"], "Offline pack tooling: validate, preview, test, export.", ["pack"]),
@@ -1232,8 +1813,15 @@ export const COMMANDS: readonly CommandSpec[] = [
   {
     id: "schema",
     path: ["schema"],
-    summary: "Print this CLI's command tree, flags, effects, and exit codes as versioned JSON. Works offline.",
-    args: [{ name: "command", description: "Limit to one command path, e.g. `task run`.", optional: true }],
+    summary:
+      "Print this CLI's command tree, flags, effects, and exit codes as versioned JSON. Works offline.",
+    args: [
+      {
+        name: "command",
+        description: "Limit to one command path, e.g. `task run`.",
+        optional: true,
+      },
+    ],
     effect: "local",
     output: "object",
     passthrough: true,
@@ -1244,15 +1832,40 @@ export const COMMANDS: readonly CommandSpec[] = [
     id: "api",
     path: ["api"],
     summary: "Call any host API path with this session's credentials. Mutations need --confirm.",
-    description: "The escape hatch for routes without a command. The path must start with /api/. GET is the default method; any other method is a mutation and follows --confirm and --dry-run like every other write.",
+    description:
+      "The escape hatch for routes without a command. The path must start with /api/. GET is the default method; any other method is a mutation and follows --confirm and --dry-run like every other write.",
     args: [
-      { name: "method_or_path", description: "GET, POST, PUT, PATCH, or DELETE, or the path for a GET." },
-      { name: "path", description: "API path, e.g. /api/company/companies/ID/tasks.", optional: true },
+      {
+        name: "method_or_path",
+        description: "GET, POST, PUT, PATCH, or DELETE, or the path for a GET.",
+      },
+      {
+        name: "path",
+        description: "API path, e.g. /api/company/companies/ID/tasks.",
+        optional: true,
+      },
     ],
     flags: [
-      { name: "query", type: "map", valueName: "KEY=VALUE", description: "Query parameter (repeatable)." },
-      { name: "field", short: "f", type: "map", valueName: "KEY=VALUE", description: "String field of the JSON body (repeatable)." },
-      { name: "input", type: "string", valueName: "FILE|-", description: "JSON body from a file or stdin; --field values are merged over it.", complete: "file" },
+      {
+        name: "query",
+        type: "map",
+        valueName: "KEY=VALUE",
+        description: "Query parameter (repeatable).",
+      },
+      {
+        name: "field",
+        short: "f",
+        type: "map",
+        valueName: "KEY=VALUE",
+        description: "String field of the JSON body (repeatable).",
+      },
+      {
+        name: "input",
+        type: "string",
+        valueName: "FILE|-",
+        description: "JSON body from a file or stdin; --field values are merged over it.",
+        complete: "file",
+      },
       idempotencyKey(),
       confirm,
       dryRun,
@@ -1270,7 +1883,8 @@ export const COMMANDS: readonly CommandSpec[] = [
       const first = arg(input, "method_or_path");
       const second = input.args.path;
       const method = (second === undefined ? "GET" : first.toUpperCase()) as HttpMethod;
-      if (!methods.includes(method)) throw new CliUsageError(`api method must be ${orList(methods)}`, "api");
+      if (!methods.includes(method))
+        throw new CliUsageError(`api method must be ${orList(methods)}`, "api");
       const path = validateApiPath(second ?? first);
       const fields = (input.values.field as Record<string, string> | undefined) ?? {};
       const inputFile = str(input, "input");
@@ -1294,12 +1908,13 @@ export const COMMANDS: readonly CommandSpec[] = [
     id: "completion",
     path: ["completion"],
     aliases: [["completions"]],
-    summary: "Print a shell completion script (bash, zsh, or fish). Ids complete from the host, cached.",
+    summary:
+      "Print a shell completion script (bash, zsh, or fish). Ids complete from the host, cached.",
     args: [{ name: "shell", description: "bash, zsh, or fish.", complete: "shell" }],
     effect: "local",
     output: "text",
     examples: [
-      "company-os completion zsh > \"${fpath[1]}/_company-os\"",
+      'company-os completion zsh > "${fpath[1]}/_company-os"',
       "company-os completion bash > ~/.local/share/bash-completion/completions/company-os",
       "company-os completion fish > ~/.config/fish/completions/company-os.fish",
     ],
@@ -1314,7 +1929,8 @@ export const COMMANDS: readonly CommandSpec[] = [
   {
     id: "__complete",
     path: ["__complete"],
-    summary: "Shell completion candidates for the words typed so far. Silent on failure; never prompts.",
+    summary:
+      "Shell completion candidates for the words typed so far. Silent on failure; never prompts.",
     effect: "read",
     output: "text",
     hidden: true,
@@ -1329,7 +1945,8 @@ export const COMMANDS: readonly CommandSpec[] = [
     effect: "local",
     output: "text",
     passthrough: true,
-    build: (input) => (input.tokens.length ? { kind: "help", topic: input.tokens } : { kind: "help" }),
+    build: (input) =>
+      input.tokens.length ? { kind: "help", topic: input.tokens } : { kind: "help" },
   },
 ];
 

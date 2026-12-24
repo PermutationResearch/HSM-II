@@ -6,7 +6,14 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { ApprovalRequiredError, CompanyOsMcpClient } from "./client.js";
-import { executeCli, followRunEvents, helpText, main, parseCliArgs, runTaskAndWatch } from "./cli.js";
+import {
+  executeCli,
+  followRunEvents,
+  helpText,
+  main,
+  parseCliArgs,
+  runTaskAndWatch,
+} from "./cli.js";
 import { helpFor } from "./cli-parse.js";
 import { connectCompanyOsHost } from "./integration.js";
 
@@ -41,10 +48,17 @@ test("--help after a command shows help instead of running the command", () => {
   ]) {
     const parsed = parseCliArgs(argv);
     assert.equal(parsed.kind, "help", `${argv.join(" ")} must print help, not run`);
-    assert.deepEqual((parsed as { topic?: string[] }).topic, argv.slice(0, argv[0] === "connect" ? 1 : argv[1]?.startsWith("-") ? 1 : 2),
-      `${argv.join(" ")} must print that command's own help`);
+    assert.deepEqual(
+      (parsed as { topic?: string[] }).topic,
+      argv.slice(0, argv[0] === "connect" ? 1 : argv[1]?.startsWith("-") ? 1 : 2),
+      `${argv.join(" ")} must print that command's own help`,
+    );
   }
-  assert.notDeepEqual(parseCliArgs(["mcp", "doctor", "--help"]), { kind: "help" }, "mcp keeps its per-command help");
+  assert.notDeepEqual(
+    parseCliArgs(["mcp", "doctor", "--help"]),
+    { kind: "help" },
+    "mcp keeps its per-command help",
+  );
 });
 
 test("CLI parser exposes browser login, authentication status, and logout", () => {
@@ -76,7 +90,11 @@ test("CLI parser exposes browser login, authentication status, and logout", () =
       openBrowser: false,
     },
   );
-  assert.throws(() => parseCliArgs(["login", "--scopes", "company_os:tasks"]), /unknown option --scopes/, "the CLI no longer requests custom scope sets");
+  assert.throws(
+    () => parseCliArgs(["login", "--scopes", "company_os:tasks"]),
+    /unknown option --scopes/,
+    "the CLI no longer requests custom scope sets",
+  );
   assert.deepEqual(parseCliArgs(["status"]), { kind: "auth_status" });
   assert.deepEqual(parseCliArgs(["logout"]), { kind: "logout" });
   assert.deepEqual(parseCliArgs(["operator-status"]), {
@@ -120,13 +138,21 @@ test("CLI company list reads authority and company use reauthorizes the selected
     loginDevice: async () => ({}),
     status: async () => ({}),
     logout: async () => ({}),
-    access: async () => ({ accessToken: "unused", apiBase: "http://company.test", companyId: "company-1", principal: "operator" }),
+    access: async () => ({
+      accessToken: "unused",
+      apiBase: "http://company.test",
+      companyId: "company-1",
+      principal: "operator",
+    }),
   };
-  assert.deepEqual(await executeCli(parseCliArgs(["company", "use", "company-2"]), undefined, auth), {
-    authenticated: true,
-    company_id: "company-2",
-    credential_store: "os_keychain",
-  });
+  assert.deepEqual(
+    await executeCli(parseCliArgs(["company", "use", "company-2"]), undefined, auth),
+    {
+      authenticated: true,
+      company_id: "company-2",
+      credential_store: "os_keychain",
+    },
+  );
   assert.deepEqual(loginInputs, [{ company: "company-2" }]);
 });
 
@@ -136,35 +162,41 @@ test("CLI exposes the company document profile and invoice-format override comma
     companyId: "company-1",
     section: "profile",
   });
-  assert.deepEqual(parseCliArgs(["company", "profile", "set", "--file", "PROFILE.json", "--dry-run"]), {
-    kind: "document_profile_set",
-    companyId: undefined,
-    section: "profile",
-    file: "PROFILE.json",
-    confirm: false,
-    dryRun: true,
-  });
+  assert.deepEqual(
+    parseCliArgs(["company", "profile", "set", "--file", "PROFILE.json", "--dry-run"]),
+    {
+      kind: "document_profile_set",
+      companyId: undefined,
+      section: "profile",
+      file: "PROFILE.json",
+      confirm: false,
+      dryRun: true,
+    },
+  );
   assert.deepEqual(parseCliArgs(["company", "invoice-format", "show"]), {
     kind: "document_profile_show",
     companyId: undefined,
     section: "invoice_format",
   });
-  assert.deepEqual(parseCliArgs([
-    "company",
-    "invoice-format",
-    "set",
-    "--file",
-    "INVOICE_FORMAT.json",
-    "--company-id",
-    "company-1",
-    "--confirm",
-  ]), {
-    kind: "document_profile_set",
-    companyId: "company-1",
-    section: "invoice_format",
-    file: "INVOICE_FORMAT.json",
-    confirm: true,
-  });
+  assert.deepEqual(
+    parseCliArgs([
+      "company",
+      "invoice-format",
+      "set",
+      "--file",
+      "INVOICE_FORMAT.json",
+      "--company-id",
+      "company-1",
+      "--confirm",
+    ]),
+    {
+      kind: "document_profile_set",
+      companyId: "company-1",
+      section: "invoice_format",
+      file: "INVOICE_FORMAT.json",
+      confirm: true,
+    },
+  );
 });
 
 test("CLI reads the resolved document profile and submits full or invoice-only overrides", async () => {
@@ -175,13 +207,26 @@ test("CLI reads the resolved document profile and submits full or invoice-only o
     brand: { display_name: "Gestion Velora" },
     invoice_format: { currency: "CAD", taxes: [{ code: "GST", rate_percent: 5 }] },
   };
-  const invoiceOnlyPath = join(mkdtempSync(join(tmpdir(), "companyos-invoice-format-")), "invoice.json");
-  writeFileSync(invoiceOnlyPath, JSON.stringify({
-    schema: "company_os.invoice_format.v1",
-    currency: "CAD",
-    taxes: [{ code: "GST", rate_percent: 5 }, { code: "QST", rate_percent: 9.975 }],
-  }), "utf8");
-  const fullProfilePath = join(mkdtempSync(join(tmpdir(), "companyos-document-profile-")), "profile.json");
+  const invoiceOnlyPath = join(
+    mkdtempSync(join(tmpdir(), "companyos-invoice-format-")),
+    "invoice.json",
+  );
+  writeFileSync(
+    invoiceOnlyPath,
+    JSON.stringify({
+      schema: "company_os.invoice_format.v1",
+      currency: "CAD",
+      taxes: [
+        { code: "GST", rate_percent: 5 },
+        { code: "QST", rate_percent: 9.975 },
+      ],
+    }),
+    "utf8",
+  );
+  const fullProfilePath = join(
+    mkdtempSync(join(tmpdir(), "companyos-document-profile-")),
+    "profile.json",
+  );
   writeFileSync(fullProfilePath, JSON.stringify({ document_profile: profile }), "utf8");
 
   const requests: Array<{ url: string; method: string; body?: unknown }> = [];
@@ -191,9 +236,10 @@ test("CLI reads the resolved document profile and submits full or invoice-only o
       method: init?.method ?? "GET",
       body: init?.body ? JSON.parse(String(init.body)) : undefined,
     });
-    const body = (init?.method ?? "GET") === "GET"
-      ? { schema: "company_os.document_profile_response.v1", document_profile: profile }
-      : { schema: "company_os.document_profile_response.v1", document_profile: profile };
+    const body =
+      (init?.method ?? "GET") === "GET"
+        ? { schema: "company_os.document_profile_response.v1", document_profile: profile }
+        : { schema: "company_os.document_profile_response.v1", document_profile: profile };
     return new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } });
   };
   const client = new CompanyOsMcpClient({
@@ -205,53 +251,52 @@ test("CLI reads the resolved document profile and submits full or invoice-only o
   const shown = await executeCli(parseCliArgs(["company", "profile", "show"]), client);
   assert.equal((shown as { schema?: string }).schema, "company_os.document_profile_response.v1");
   await assert.rejects(
-    () => executeCli(parseCliArgs(["company", "profile", "set", "--file", fullProfilePath]), client),
+    () =>
+      executeCli(parseCliArgs(["company", "profile", "set", "--file", fullProfilePath]), client),
     ApprovalRequiredError,
   );
   assert.equal(requests.length, 1, "unconfirmed profile mutation must not call the API");
 
-  await executeCli(parseCliArgs([
-    "company",
-    "profile",
-    "set",
-    "--file",
-    fullProfilePath,
-    "--confirm",
-  ]), client);
-  await executeCli(parseCliArgs([
-    "company",
-    "invoice-format",
-    "set",
-    "--file",
-    invoiceOnlyPath,
-    "--confirm",
-  ]), client);
+  await executeCli(
+    parseCliArgs(["company", "profile", "set", "--file", fullProfilePath, "--confirm"]),
+    client,
+  );
+  await executeCli(
+    parseCliArgs(["company", "invoice-format", "set", "--file", invoiceOnlyPath, "--confirm"]),
+    client,
+  );
 
-  assert.deepEqual(requests.slice(1).map(({ method, url, body }) => ({ method, url, body })), [
-    {
-      method: "PUT",
-      url: "http://company.test/api/company/companies/company-1/document-profile",
-      body: { document_profile: profile },
-    },
-    {
-      method: "GET",
-      url: "http://company.test/api/company/companies/company-1/document-profile",
-      body: undefined,
-    },
-    {
-      method: "PUT",
-      url: "http://company.test/api/company/companies/company-1/document-profile",
-      body: {
-        document_profile: {
-          ...profile,
-          invoice_format: {
-            currency: "CAD",
-            taxes: [{ code: "GST", rate_percent: 5 }, { code: "QST", rate_percent: 9.975 }],
+  assert.deepEqual(
+    requests.slice(1).map(({ method, url, body }) => ({ method, url, body })),
+    [
+      {
+        method: "PUT",
+        url: "http://company.test/api/company/companies/company-1/document-profile",
+        body: { document_profile: profile },
+      },
+      {
+        method: "GET",
+        url: "http://company.test/api/company/companies/company-1/document-profile",
+        body: undefined,
+      },
+      {
+        method: "PUT",
+        url: "http://company.test/api/company/companies/company-1/document-profile",
+        body: {
+          document_profile: {
+            ...profile,
+            invoice_format: {
+              currency: "CAD",
+              taxes: [
+                { code: "GST", rate_percent: 5 },
+                { code: "QST", rate_percent: 9.975 },
+              ],
+            },
           },
         },
       },
-    },
-  ]);
+    ],
+  );
 });
 
 test("CLI document profile dry-run performs read/validation and never sends the PUT", async () => {
@@ -270,14 +315,10 @@ test("CLI document profile dry-run performs read/validation and never sends the 
     defaultCompanyId: "company-1",
     fetchImpl,
   });
-  const planned = await executeCli(parseCliArgs([
-    "company",
-    "profile",
-    "set",
-    "--file",
-    file,
-    "--dry-run",
-  ]), client) as { dry_run?: boolean; planned_request?: { method?: string; path?: string } };
+  const planned = (await executeCli(
+    parseCliArgs(["company", "profile", "set", "--file", file, "--dry-run"]),
+    client,
+  )) as { dry_run?: boolean; planned_request?: { method?: string; path?: string } };
   assert.equal(planned.dry_run, true);
   assert.equal(planned.planned_request?.method, "PUT");
   assert.equal(planned.planned_request?.path, "/api/company/companies/company-1/document-profile");
@@ -332,14 +373,17 @@ test("CLI parser maps operator verbs to bounded canonical commands", () => {
 });
 
 test("CLI parser exposes the bounded task lifecycle and run-event surface", () => {
-  assert.deepEqual(parseCliArgs(["task", "list", "--company-id", "company-1", "--state", "open", "--limit", "25"]), {
-    kind: "task_list",
-    companyId: "company-1",
-    state: "open",
-    agent: undefined,
-    limit: 25,
-    offset: undefined,
-  });
+  assert.deepEqual(
+    parseCliArgs(["task", "list", "--company-id", "company-1", "--state", "open", "--limit", "25"]),
+    {
+      kind: "task_list",
+      companyId: "company-1",
+      state: "open",
+      agent: undefined,
+      limit: 25,
+      offset: undefined,
+    },
+  );
   assert.deepEqual(
     parseCliArgs([
       "task",
@@ -364,13 +408,16 @@ test("CLI parser exposes the bounded task lifecycle and run-event surface", () =
       confirm: true,
     },
   );
-  assert.deepEqual(parseCliArgs(["task", "events", "task-1", "--after-seq", "8", "--limit", "50"]), {
-    kind: "task_events",
-    companyId: undefined,
-    taskId: "task-1",
-    afterSeq: 8,
-    limit: 50,
-  });
+  assert.deepEqual(
+    parseCliArgs(["task", "events", "task-1", "--after-seq", "8", "--limit", "50"]),
+    {
+      kind: "task_events",
+      companyId: undefined,
+      taskId: "task-1",
+      afterSeq: 8,
+      limit: 50,
+    },
+  );
   assert.deepEqual(
     parseCliArgs([
       "task",
@@ -417,16 +464,19 @@ test("CLI parser exposes the bounded task lifecycle and run-event surface", () =
     reason: "superseded",
     confirm: false,
   });
-  assert.deepEqual(parseCliArgs(["events", "run-1", "--after-seq", "13", "--through-seq", "21", "--limit", "100"]), {
-    kind: "run_events",
-    companyId: undefined,
-    runId: "run-1",
-    afterSeq: 13,
-    throughSeq: 21,
-    limit: 100,
-    follow: false,
-    pollMs: undefined,
-  });
+  assert.deepEqual(
+    parseCliArgs(["events", "run-1", "--after-seq", "13", "--through-seq", "21", "--limit", "100"]),
+    {
+      kind: "run_events",
+      companyId: undefined,
+      runId: "run-1",
+      afterSeq: 13,
+      throughSeq: 21,
+      limit: 100,
+      follow: false,
+      pollMs: undefined,
+    },
+  );
   assert.throws(
     () => parseCliArgs(["events", "run-1", "--through-seq", "21", "--follow"]),
     /--through-seq cannot be combined with --follow/,
@@ -454,11 +504,18 @@ test("CLI task show reads one canonical company-scoped task", async () => {
     taskId: "task-1",
   });
   const { fetchImpl, requests } = mockFetch({ task: { id: "task-1", state: "open" } });
-  const client = new CompanyOsMcpClient({ apiBase: "http://company.test", defaultCompanyId: "company-1", fetchImpl });
+  const client = new CompanyOsMcpClient({
+    apiBase: "http://company.test",
+    defaultCompanyId: "company-1",
+    fetchImpl,
+  });
   assert.deepEqual(await executeCli(parseCliArgs(["task", "show", "task-1"]), client), {
     task: { id: "task-1", state: "open" },
   });
-  assert.equal(requests[0]?.url, "http://company.test/api/company/companies/company-1/tasks/task-1");
+  assert.equal(
+    requests[0]?.url,
+    "http://company.test/api/company/companies/company-1/tasks/task-1",
+  );
 });
 
 test("CLI task assign uses the governed metadata boundary and requires confirmation", async () => {
@@ -470,13 +527,20 @@ test("CLI task assign uses the governed metadata boundary and requires confirmat
     confirm: true,
   });
   const { fetchImpl, requests } = mockFetch({ task: { id: "task-1", owner_persona: "reviewer" } });
-  const client = new CompanyOsMcpClient({ apiBase: "http://company.test", defaultCompanyId: "company-1", fetchImpl });
+  const client = new CompanyOsMcpClient({
+    apiBase: "http://company.test",
+    defaultCompanyId: "company-1",
+    fetchImpl,
+  });
   await assert.rejects(
     () => executeCli(parseCliArgs(["task", "assign", "task-1", "--agent", "reviewer"]), client),
     ApprovalRequiredError,
   );
   assert.equal(requests.length, 0);
-  await executeCli(parseCliArgs(["task", "assign", "task-1", "--agent", "reviewer", "--confirm"]), client);
+  await executeCli(
+    parseCliArgs(["task", "assign", "task-1", "--agent", "reviewer", "--confirm"]),
+    client,
+  );
   assert.deepEqual(requests[0], {
     method: "PATCH",
     url: "http://company.test/api/company/tasks/task-1/context",
@@ -485,7 +549,15 @@ test("CLI task assign uses the governed metadata boundary and requires confirmat
 });
 
 test("CLI task run --watch streams the start receipt and canonical events through terminal state", async () => {
-  const command = parseCliArgs(["task", "run", "task-1", "--idempotency-key", "task-1:watch-1", "--watch", "--confirm"]);
+  const command = parseCliArgs([
+    "task",
+    "run",
+    "task-1",
+    "--idempotency-key",
+    "task-1:watch-1",
+    "--watch",
+    "--confirm",
+  ]);
   assert.equal(command.kind, "task_run");
   if (command.kind !== "task_run") return;
   assert.equal(command.watch, true);
@@ -496,10 +568,15 @@ test("CLI task run --watch streams the start receipt and canonical events throug
     { run: { status: "succeeded", terminal: true } },
     { events: [{ event_seq: 2, event_type: "settled" }], last_seq: 2 },
   ];
-  const fetchImpl: typeof fetch = async () => new Response(JSON.stringify(responses.shift()), {
-    headers: { "Content-Type": "application/json" },
+  const fetchImpl: typeof fetch = async () =>
+    new Response(JSON.stringify(responses.shift()), {
+      headers: { "Content-Type": "application/json" },
+    });
+  const client = new CompanyOsMcpClient({
+    apiBase: "http://company.test",
+    defaultCompanyId: "company-1",
+    fetchImpl,
   });
-  const client = new CompanyOsMcpClient({ apiBase: "http://company.test", defaultCompanyId: "company-1", fetchImpl });
   const lines: string[] = [];
   const terminal = await runTaskAndWatch(command, client, {
     stdout: (line) => lines.push(line),
@@ -507,16 +584,28 @@ test("CLI task run --watch streams the start receipt and canonical events throug
     maxPolls: 1,
   });
   assert.deepEqual(terminal, { run_id: "run-1", status: "succeeded", last_seq: 2 });
-  assert.deepEqual(lines.map((line) => JSON.parse(line)), [
-    { run_id: "run-1", receipt_id: "governance:receipt-1" },
-    { event_seq: 1, event_type: "started" },
-    { event_seq: 2, event_type: "settled" },
-  ]);
+  assert.deepEqual(
+    lines.map((line) => JSON.parse(line)),
+    [
+      { run_id: "run-1", receipt_id: "governance:receipt-1" },
+      { event_seq: 1, event_type: "started" },
+      { event_seq: 2, event_type: "settled" },
+    ],
+  );
 });
 
 test("CLI memory search stays a read-only proxy over the canonical memory route", async () => {
   assert.deepEqual(
-    parseCliArgs(["memory", "search", "pricing", "--scope", "company", "--latest-only", "--artifact-type", "decision"]),
+    parseCliArgs([
+      "memory",
+      "search",
+      "pricing",
+      "--scope",
+      "company",
+      "--latest-only",
+      "--artifact-type",
+      "decision",
+    ]),
     {
       kind: "memory_search",
       companyId: undefined,
@@ -536,7 +625,11 @@ test("CLI memory search stays a read-only proxy over the canonical memory route"
   });
   assert.throws(() => parseCliArgs(["memory", "append"]), /memory expects search/);
   const { fetchImpl, requests } = mockFetch({ artifacts: [{ id: "memory-1" }] });
-  const client = new CompanyOsMcpClient({ apiBase: "http://company.test", defaultCompanyId: "company-1", fetchImpl });
+  const client = new CompanyOsMcpClient({
+    apiBase: "http://company.test",
+    defaultCompanyId: "company-1",
+    fetchImpl,
+  });
   assert.deepEqual(await executeCli(parseCliArgs(["memory", "search", "pricing"]), client), {
     artifacts: [{ id: "memory-1" }],
   });
@@ -548,13 +641,16 @@ test("CLI memory search stays a read-only proxy over the canonical memory route"
 });
 
 test("CLI parser exposes authoritative approvals and receipt evidence commands", () => {
-  assert.deepEqual(parseCliArgs(["approvals", "--status", "pending", "--limit", "25", "--offset", "5"]), {
-    kind: "approval_list",
-    companyId: undefined,
-    status: "pending",
-    limit: 25,
-    offset: 5,
-  });
+  assert.deepEqual(
+    parseCliArgs(["approvals", "--status", "pending", "--limit", "25", "--offset", "5"]),
+    {
+      kind: "approval_list",
+      companyId: undefined,
+      status: "pending",
+      limit: 25,
+      offset: 5,
+    },
+  );
   assert.deepEqual(
     parseCliArgs(["approval", "decide", "approval-1", "--decision", "approved", "--confirm"]),
     {
@@ -593,18 +689,32 @@ test("CLI approval details and approve/reject aliases preserve the operator reas
     companyId: undefined,
     approvalId: "approval-1",
   });
-  assert.deepEqual(parseCliArgs(["approval", "reject", "approval-1", "--reason", "insufficient evidence", "--confirm"]), {
-    kind: "approval_decide",
-    companyId: undefined,
-    approvalId: "approval-1",
-    decision: "rejected",
-    reason: "insufficient evidence",
-    confirm: true,
-  });
+  assert.deepEqual(
+    parseCliArgs([
+      "approval",
+      "reject",
+      "approval-1",
+      "--reason",
+      "insufficient evidence",
+      "--confirm",
+    ]),
+    {
+      kind: "approval_decide",
+      companyId: undefined,
+      approvalId: "approval-1",
+      decision: "rejected",
+      reason: "insufficient evidence",
+      confirm: true,
+    },
+  );
 
   const envelope = {
     presentation_revision: 1,
-    digests: { subject: "sha256:subject", presentation: "sha256:presentation", request: "sha256:request" },
+    digests: {
+      subject: "sha256:subject",
+      presentation: "sha256:presentation",
+      request: "sha256:request",
+    },
   };
   const requests: Array<{ url: string; method: string; body?: unknown }> = [];
   const fetchImpl: typeof fetch = async (input, init) => {
@@ -613,9 +723,18 @@ test("CLI approval details and approve/reject aliases preserve the operator reas
       method: init?.method ?? "GET",
       body: init?.body ? JSON.parse(String(init.body)) : undefined,
     });
-    const body = (init?.method ?? "GET") === "GET"
-      ? { approvals: [{ id: "approval-1", status: "pending", decision_contract: { classification: "verifiable", envelope } }] }
-      : { status: "rejected" };
+    const body =
+      (init?.method ?? "GET") === "GET"
+        ? {
+            approvals: [
+              {
+                id: "approval-1",
+                status: "pending",
+                decision_contract: { classification: "verifiable", envelope },
+              },
+            ],
+          }
+        : { status: "rejected" };
     return new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } });
   };
   const client = new CompanyOsMcpClient({
@@ -627,7 +746,17 @@ test("CLI approval details and approve/reject aliases preserve the operator reas
   });
   const shown = await executeCli(parseCliArgs(["approval", "show", "approval-1"]), client);
   assert.equal((shown as { id?: string }).id, "approval-1");
-  await executeCli(parseCliArgs(["approval", "reject", "approval-1", "--reason", "insufficient evidence", "--confirm"]), client);
+  await executeCli(
+    parseCliArgs([
+      "approval",
+      "reject",
+      "approval-1",
+      "--reason",
+      "insufficient evidence",
+      "--confirm",
+    ]),
+    client,
+  );
   assert.equal((requests.at(-1)?.body as { reason?: string }).reason, "insufficient evidence");
 });
 
@@ -643,18 +772,40 @@ test("CLI verify task and run delegate to authoritative drift checks", async () 
     runId: "run-1",
   });
   const { fetchImpl, requests } = mockFetch({ verified: true });
-  const client = new CompanyOsMcpClient({ apiBase: "http://company.test", defaultCompanyId: "company-1", fetchImpl });
+  const client = new CompanyOsMcpClient({
+    apiBase: "http://company.test",
+    defaultCompanyId: "company-1",
+    fetchImpl,
+  });
   await executeCli(parseCliArgs(["verify", "task", "task-1"]), client);
   await executeCli(parseCliArgs(["verify", "run", "run-1"]), client);
-  assert.deepEqual(requests.map(({ method, url }) => ({ method, url })), [
-    { method: "GET", url: "http://company.test/api/company/companies/company-1/tasks/task-1/verify" },
-    { method: "GET", url: "http://company.test/api/company/companies/company-1/agent-runs/run-1/verify" },
-  ]);
+  assert.deepEqual(
+    requests.map(({ method, url }) => ({ method, url })),
+    [
+      {
+        method: "GET",
+        url: "http://company.test/api/company/companies/company-1/tasks/task-1/verify",
+      },
+      {
+        method: "GET",
+        url: "http://company.test/api/company/companies/company-1/agent-runs/run-1/verify",
+      },
+    ],
+  );
 });
 
 test("CLI help advertises the task lifecycle and JSONL follow path", () => {
   const help = helpText();
-  for (const command of ["task list", "task create", "task run", "task cancel", "run events", "approval list", "approval decide", "receipt verify"]) {
+  for (const command of [
+    "task list",
+    "task create",
+    "task run",
+    "task cancel",
+    "run events",
+    "approval list",
+    "approval decide",
+    "receipt verify",
+  ]) {
     assert.match(help, new RegExp(`^  ${command}\\s`, "m"), `root help lists ${command}`);
   }
   const events = helpFor(["events"]);
@@ -691,13 +842,22 @@ test("MCP parser distinguishes status, tools, connectors, client setup, and stdi
   assert.equal(parseCliArgs(["mcp", "connectors", "enable", "github", "--confirm"]).kind, "mcp");
   assert.equal(parseCliArgs(["mcp", "serve", "--stdio"]).kind, "mcp");
   assert.throws(() => parseCliArgs(["mcp", "connectors", "enable", "github"]), /--confirm/);
-  assert.throws(() => parseCliArgs(["mcp", "connectors", "reconnect", "github"]), /unknown|unsupported|expects/i);
+  assert.throws(
+    () => parseCliArgs(["mcp", "connectors", "reconnect", "github"]),
+    /unknown|unsupported|expects/i,
+  );
 });
 
 test("MCP subcommand help shows its real flags without authentication", async () => {
   for (const path of [
-    ["status"], ["doctor"], ["tools"], ["connect"],
-    ["connectors", "list"], ["connectors", "show"], ["connectors", "enable"], ["serve"],
+    ["status"],
+    ["doctor"],
+    ["tools"],
+    ["connect"],
+    ["connectors", "list"],
+    ["connectors", "show"],
+    ["connectors", "enable"],
+    ["serve"],
   ]) {
     const output: string[] = [];
     const exitCode = await main(["mcp", ...path, "--help"], {
@@ -726,9 +886,14 @@ test("CLI approval decision binds the current authoritative envelope and require
       method: init?.method ?? "GET",
       body: init?.body ? JSON.parse(String(init.body)) : undefined,
     });
-    const body = (init?.method ?? "GET") === "GET"
-      ? { approvals: [{ id: "approval-1", decision_contract: { classification: "verifiable", envelope } }] }
-      : { status: "approved" };
+    const body =
+      (init?.method ?? "GET") === "GET"
+        ? {
+            approvals: [
+              { id: "approval-1", decision_contract: { classification: "verifiable", envelope } },
+            ],
+          }
+        : { status: "approved" };
     return new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } });
   };
   const client = new CompanyOsMcpClient({
@@ -739,7 +904,11 @@ test("CLI approval decision binds the current authoritative envelope and require
     fetchImpl,
   });
   await assert.rejects(
-    () => executeCli(parseCliArgs(["approval", "decide", "approval-1", "--decision", "approved"]), client),
+    () =>
+      executeCli(
+        parseCliArgs(["approval", "decide", "approval-1", "--decision", "approved"]),
+        client,
+      ),
     ApprovalRequiredError,
   );
   assert.equal(requests.length, 0);
@@ -776,20 +945,32 @@ test("CLI approval and receipt reads delegate to authoritative server routes unc
     fetchImpl,
   });
 
-  await executeCli(parseCliArgs(["approvals", "--status", "pending", "--limit", "10", "--offset", "2"]), client);
+  await executeCli(
+    parseCliArgs(["approvals", "--status", "pending", "--limit", "10", "--offset", "2"]),
+    client,
+  );
   await executeCli(parseCliArgs(["receipt", "list"]), client);
   await executeCli(parseCliArgs(["receipt", "show", "terminal:receipt-1"]), client);
   await executeCli(parseCliArgs(["receipt", "verify", "terminal:receipt-1"]), client);
 
-  assert.deepEqual(requests.map(({ method, url }) => ({ method, url })), [
-    {
-      method: "GET",
-      url: "http://company.test/api/company/companies/company-1/workflow-approvals?status=pending&limit=10&offset=2",
-    },
-    { method: "GET", url: "http://company.test/api/company/companies/company-1/receipts" },
-    { method: "GET", url: "http://company.test/api/company/companies/company-1/receipts/terminal%3Areceipt-1" },
-    { method: "GET", url: "http://company.test/api/company/companies/company-1/receipts/terminal%3Areceipt-1/verify" },
-  ]);
+  assert.deepEqual(
+    requests.map(({ method, url }) => ({ method, url })),
+    [
+      {
+        method: "GET",
+        url: "http://company.test/api/company/companies/company-1/workflow-approvals?status=pending&limit=10&offset=2",
+      },
+      { method: "GET", url: "http://company.test/api/company/companies/company-1/receipts" },
+      {
+        method: "GET",
+        url: "http://company.test/api/company/companies/company-1/receipts/terminal%3Areceipt-1",
+      },
+      {
+        method: "GET",
+        url: "http://company.test/api/company/companies/company-1/receipts/terminal%3Areceipt-1/verify",
+      },
+    ],
+  );
 });
 
 test("CLI parser validates bounded successor branch input and confirmation is explicit", () => {
@@ -848,9 +1029,29 @@ test("CLI task and run reads delegate to canonical paginated routes", async () =
     fetchImpl,
   });
 
-  await executeCli(parseCliArgs(["task", "list", "--state", "open", "--agent", "sre", "--limit", "10", "--offset", "2"]), client);
-  await executeCli(parseCliArgs(["task", "events", "task-1", "--after-seq", "4", "--limit", "20"]), client);
-  await executeCli(parseCliArgs(["events", "run-1", "--after-seq", "7", "--through-seq", "15", "--limit", "30"]), client);
+  await executeCli(
+    parseCliArgs([
+      "task",
+      "list",
+      "--state",
+      "open",
+      "--agent",
+      "sre",
+      "--limit",
+      "10",
+      "--offset",
+      "2",
+    ]),
+    client,
+  );
+  await executeCli(
+    parseCliArgs(["task", "events", "task-1", "--after-seq", "4", "--limit", "20"]),
+    client,
+  );
+  await executeCli(
+    parseCliArgs(["events", "run-1", "--after-seq", "7", "--through-seq", "15", "--limit", "30"]),
+    client,
+  );
 
   assert.deepEqual(
     requests.map((request) => ({ method: request.method, url: request.url })),
@@ -891,12 +1092,29 @@ test("CLI task mutations are confirmed before canonical create, run, and cancel 
   }
   assert.equal(requests.length, 0);
 
-  await executeCli(parseCliArgs(["task", "create", "--title", "Investigate", "--priority", "2", "--confirm"]), client);
   await executeCli(
-    parseCliArgs(["task", "run", "task-1", "--prompt", "Collect evidence", "--skill", "diagnosing-bugs", "--idempotency-key", "task-1:run-1", "--confirm"]),
+    parseCliArgs(["task", "create", "--title", "Investigate", "--priority", "2", "--confirm"]),
     client,
   );
-  await executeCli(parseCliArgs(["task", "cancel", "task-1", "--reason", "obsolete", "--confirm"]), client);
+  await executeCli(
+    parseCliArgs([
+      "task",
+      "run",
+      "task-1",
+      "--prompt",
+      "Collect evidence",
+      "--skill",
+      "diagnosing-bugs",
+      "--idempotency-key",
+      "task-1:run-1",
+      "--confirm",
+    ]),
+    client,
+  );
+  await executeCli(
+    parseCliArgs(["task", "cancel", "task-1", "--reason", "obsolete", "--confirm"]),
+    client,
+  );
 
   assert.deepEqual(
     requests.map((request) => ({ method: request.method, url: request.url, body: request.body })),
@@ -936,7 +1154,9 @@ test("CLI follow streams canonical events and drains once after terminal status"
   const requests: string[] = [];
   const fetchImpl: typeof fetch = async (input) => {
     requests.push(input.toString());
-    return new Response(JSON.stringify(responses.shift()), { headers: { "Content-Type": "application/json" } });
+    return new Response(JSON.stringify(responses.shift()), {
+      headers: { "Content-Type": "application/json" },
+    });
   };
   const client = new CompanyOsMcpClient({
     apiBase: "http://company.test",
@@ -969,8 +1189,14 @@ test("CLI follow streams canonical events and drains once after terminal status"
 });
 
 test("CLI mutation commands reuse the existing strict confirmation gate", async () => {
-  const { fetchImpl, requests } = mockFetch({ schema: "hsm.company_os.run_fork_gate_selection.v1" });
-  const client = new CompanyOsMcpClient({ apiBase: "http://company.test", defaultCompanyId: "company-1", fetchImpl });
+  const { fetchImpl, requests } = mockFetch({
+    schema: "hsm.company_os.run_fork_gate_selection.v1",
+  });
+  const client = new CompanyOsMcpClient({
+    apiBase: "http://company.test",
+    defaultCompanyId: "company-1",
+    fetchImpl,
+  });
   const command = parseCliArgs([
     "select-winner",
     "fork-1",
@@ -985,7 +1211,10 @@ test("CLI mutation commands reuse the existing strict confirmation gate", async 
   await executeCli({ ...command, confirm: true }, client);
   assert.equal(requests.length, 1);
   assert.equal(requests[0].method, "POST");
-  assert.deepEqual(requests[0].body, { winner_branch_id: "branch-1", rationale: "stronger evidence" });
+  assert.deepEqual(requests[0].body, {
+    winner_branch_id: "branch-1",
+    rationale: "stronger evidence",
+  });
 });
 
 test("CLI rewind/replay aliases stay read-only and steer delegates to the governed route", async () => {
@@ -1074,7 +1303,9 @@ test("connect claude merges Company OS into the project MCP config", async () =>
     "utf8",
   );
 
-  const result = await executeCli(parseCliArgs(["connect", "claude", "--project-dir", projectDir, "--no-start"]));
+  const result = await executeCli(
+    parseCliArgs(["connect", "claude", "--project-dir", projectDir, "--no-start"]),
+  );
   assert.deepEqual(result, {
     host: "claude",
     manifest: join(projectDir, "companyos.integration.json"),
@@ -1107,7 +1338,11 @@ function connectResult(value: unknown): ConnectResult {
 
 test("connect cursor and gemini write their project files without a type field", async () => {
   const projectDir = mkdtempSync(join(tmpdir(), "companyos-connect-cursor-"));
-  const cursor = connectResult(await executeCli(parseCliArgs(["connect", "cursor", "--project-dir", projectDir, "--no-start"])));
+  const cursor = connectResult(
+    await executeCli(
+      parseCliArgs(["connect", "cursor", "--project-dir", projectDir, "--no-start"]),
+    ),
+  );
   assert.equal(cursor.config, join(projectDir, ".cursor", "mcp.json"));
   const cursorConfig = JSON.parse(readFileSync(join(projectDir, ".cursor", "mcp.json"), "utf8"));
   assert.deepEqual(cursorConfig.mcpServers["company-os"], {
@@ -1116,16 +1351,29 @@ test("connect cursor and gemini write their project files without a type field",
     env: { HSM_COMPANY_API_BASE: "http://127.0.0.1:3847" },
   });
 
-  const gemini = connectResult(await executeCli(parseCliArgs(["connect", "gemini", "--project-dir", projectDir, "--no-start"])));
+  const gemini = connectResult(
+    await executeCli(
+      parseCliArgs(["connect", "gemini", "--project-dir", projectDir, "--no-start"]),
+    ),
+  );
   assert.equal(gemini.config, join(projectDir, ".gemini", "settings.json"));
-  const geminiConfig = JSON.parse(readFileSync(join(projectDir, ".gemini", "settings.json"), "utf8"));
+  const geminiConfig = JSON.parse(
+    readFileSync(join(projectDir, ".gemini", "settings.json"), "utf8"),
+  );
   assert.equal(geminiConfig.mcpServers["company-os"].command, "npx");
-  assert.doesNotMatch(readFileSync(join(projectDir, ".cursor", "mcp.json"), "utf8"), /(?:TOKEN|SECRET|PASSWORD)/i);
+  assert.doesNotMatch(
+    readFileSync(join(projectDir, ".cursor", "mcp.json"), "utf8"),
+    /(?:TOKEN|SECRET|PASSWORD)/i,
+  );
 });
 
 test("connect generic writes no host file and returns the entry to paste", async () => {
   const projectDir = mkdtempSync(join(tmpdir(), "companyos-connect-generic-"));
-  const result = connectResult(await executeCli(parseCliArgs(["connect", "generic", "--project-dir", projectDir, "--no-start"])));
+  const result = connectResult(
+    await executeCli(
+      parseCliArgs(["connect", "generic", "--project-dir", projectDir, "--no-start"]),
+    ),
+  );
   assert.equal(result.config, null);
   assert.deepEqual(result.server, {
     type: "stdio",
@@ -1138,7 +1386,10 @@ test("connect generic writes no host file and returns the entry to paste", async
 });
 
 test("connect rejects an unknown host by name", () => {
-  assert.throws(() => parseCliArgs(["connect", "emacs"]), /connect host must be one of claude, codex, cursor, windsurf, gemini, generic/);
+  assert.throws(
+    () => parseCliArgs(["connect", "emacs"]),
+    /connect host must be one of claude, codex, cursor, windsurf, gemini, generic/,
+  );
 });
 
 test("connect defaults to companion bootstrap and accepts an explicit config-only mode", () => {
