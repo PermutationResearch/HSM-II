@@ -138,6 +138,7 @@ Mac. `attach --lazy` (below) reads over the connection instead.
     checkout serve start|stop|status|logs     `status` when none is given
     checkout mount fix-dates ~/mnt            a checkout, readable and writable
     checkout mount snap:1 ~/mnt-1             a snapshot, read-only
+    checkout mount c ~/mnt --proto fuse       on Linux: by FUSE, not NFS
     checkout unmount ~/mnt
 
 `serve` is an NFSv3 server written in Blood. It listens on 127.0.0.1 only, on a
@@ -145,6 +146,11 @@ port it is given, and `mount` starts it when it is not running. Mounting uses
 macOS's own `mount_nfs` as you, without `sudo`, into an empty folder of yours.
 `serve stop` unmounts everything first, and `serve restart` starts it anew.
 `--json` works on `start` and `status`.
+
+With `--proto fuse`, on Linux, a process of its own speaks the kernel's protocol
+on `/dev/fuse` for that one mount; `fusermount3` mounts it as you. `unmount` and
+`serve stop` end it. It does not come back by itself after a restart, `ctl` does
+not reach it, and a lazy checkout's own folder is still mounted by NFS.
 
     checkout ctl status|limit 64M|drop NAME|stop     one request to the server
     checkout serve start --memory 1G
@@ -276,7 +282,7 @@ are.
   between members that could reach each other are not tried.
 - Serving over SMB: NFS does what a Mac needs. `share` does not offer the
   `remote-fs` socket of ovnfs's own virtual machines.
-- FUSE and WinFsp: a Mac has neither, so these stay open.
+- WinFsp: it is Windows only, and `checkout` does not run there.
 - `update`: there are no releases to fetch. Build it again.
 - Linux and Windows: copies are macOS `clonefile`.
 

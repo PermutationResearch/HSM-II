@@ -6,7 +6,7 @@ pub struct Refused {
     pub exit: u8 = 2
 }
 
-pub bundle Disk = { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Unix, std.sys.Random, std.tasks.Tasks, Mac }
+pub bundle Disk = { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Unix, std.sys.Random, std.tasks.Tasks, Mac, Passing, std.os.Libc }
 
 pub shareable extern service Mac {
     priv fn clonefile(from: std.ffi.CStr, to: std.ffi.CStr, flags: u32) -> i32 fails { std.os.Errno } = "clonefile"

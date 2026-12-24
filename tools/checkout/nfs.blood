@@ -89,9 +89,9 @@ priv fn read_handle(s: Share, mut a: Xdr) -> Option<(u32, u64)> fails { Garbled 
 }
 
 /// A name that stays in its folder.
-priv fn plain(name: str) -> bool { !name.is_empty() && name != "." && name != ".." && !name.contains("/") && !name.contains("\0") && name.len() < 256 }
+pub fn plain(name: str) -> bool { !name.is_empty() && name != "." && name != ".." && !name.contains("/") && !name.contains("\0") && name.len() < 256 }
 
-struct Sattr { mode: Option<u32>, size: Option<u64>, atime: Option<i64>, mtime: Option<i64> }
+pub struct Sattr { pub mode: Option<u32>, pub size: Option<u64>, pub atime: Option<i64>, pub mtime: Option<i64> }
 
 priv fn read_time(mut a: Xdr) -> Option<i64> needs { Disk } fails { Garbled } {
     let how = a.u32()?
@@ -115,7 +115,7 @@ priv fn read_sattr(mut a: Xdr) -> Sattr needs { Disk } fails { Garbled } {
 
 /// Opens a file of the writable folder to write in, even a read-only one: who
 /// made it so may still be writing it.
-priv fn write_file(n: Node, at: u64, data: [u8], size: Option<u64>) needs { Disk } fails { std.sys.IoError, std.os.Errno } {
+pub fn write_file(n: Node, at: u64, data: [u8], size: Option<u64>) needs { Disk } fails { std.sys.IoError, std.os.Errno } {
     let locked = n.mode % 256 < 128 || n.mode / 256 % 2 == 0
     if locked { set_mode(n.disk, n.mode + 128)? }
     defer { if locked { let _ = try set_mode(n.disk, n.mode) } }
@@ -126,7 +126,7 @@ priv fn write_file(n: Node, at: u64, data: [u8], size: Option<u64>) needs { Disk
     while done < data.len() { done += std.sys.Fs.write_at(fd, at + done, data[done..data.len()])? }
 }
 
-priv fn apply_sattr(x: Export, path: str, a: Sattr, mut cache: Cache) needs { Disk } fails { Refused, std.sys.IoError, std.os.Errno } {
+pub fn apply_sattr(x: Export, path: str, a: Sattr, mut cache: Cache) needs { Disk } fails { Refused, std.sys.IoError, std.os.Errno } {
     x.own(path, mut cache)?
     let n = x.find(path) ?? fail std.os.Errno { code: std.os.ENOENT }
     if a.size is .Some(len) && n.kind == FILE { write_file(n, 0, [], .Some(len))? }
@@ -138,7 +138,7 @@ priv fn apply_sattr(x: Export, path: str, a: Sattr, mut cache: Cache) needs { Di
 }
 
 /// Makes a file, folder or link in `dir`.
-priv fn make(mut x: Export, dir: str, name: str, kind: u32, mode: u32, target: str, exclusive: bool) -> str needs { Disk } fails { std.sys.IoError, std.os.Errno } {
+pub fn make(mut x: Export, dir: str, name: str, kind: u32, mode: u32, target: str, exclusive: bool) -> str needs { Disk } fails { std.sys.IoError, std.os.Errno } {
     if !plain(name) { fail std.os.Errno { code: std.os.EINVAL } }
     let path = join(dir, name)
     if x.find(path) is .Some(old) {

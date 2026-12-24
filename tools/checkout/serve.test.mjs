@@ -546,3 +546,79 @@ test("a folder without Git opens as a copy, and so does one that cannot be mount
   assert.equal(readFileSync(join(l.work, "a"), "utf8"), "hello\n");
   assert.equal(l.run("new", ".", "--name", "d", "--lazy").status, 1);
 });
+
+const hasFuse = existsSync("/dev/fuse");
+
+test(
+  "mount --proto fuse serves a checkout that reads and writes like a folder",
+  { skip: !hasFuse },
+  (t) => {
+    const l = mounts(t, {
+      ...FILES,
+      ".gitignore": "node_modules/\n",
+      "node_modules/p/i.js": "1\n",
+    });
+    l.ok("new", ".", "--name", "c", "--copy");
+    l.ok("mount", "c", l.at, "--proto", "fuse");
+    const at = (p) => join(l.at, p);
+    const under = (p) => readFileSync(join(l.work, p), "utf8");
+    assert.match(
+      readFileSync("/proc/self/mounts", "utf8"),
+      new RegExp(` ${l.at} fuse\\.checkout `),
+    );
+    assert.deepEqual(readdirSync(l.at).sort(), [".git", ".gitignore", "a", "d", "node_modules"]);
+    assert.equal(l.read("d/b"), "two\n");
+
+    writeFileSync(at("a"), "more\n", { flag: "a" });
+    assert.equal(under("a"), "hello\nmore\n");
+    const big = Buffer.alloc(3_000_000, "abcdefgh");
+    writeFileSync(at("big"), big);
+    assert.ok(readFileSync(join(l.work, "big")).equals(big));
+    assert.ok(readFileSync(at("big")).equals(big));
+    truncateSync(at("big"), 5);
+    assert.equal(under("big"), "abcde");
+    mkdirSync(at("e/f"), { recursive: true });
+    writeFileSync(at("e/f/g"), "g\n");
+    renameSync(at("e"), at("h"));
+    assert.equal(under("h/f/g"), "g\n");
+    symlinkSync("d/b", at("s"));
+    assert.equal(readlinkSync(at("s")), "d/b");
+    assert.equal(l.read("s"), "two\n");
+    chmodSync(at("a"), 0o755);
+    assert.equal(statSync(join(l.work, "a")).mode & 0o777, 0o755);
+    const then = new Date("2001-02-03T04:05:06Z");
+    utimesSync(at("a"), then, then);
+    assert.equal(statSync(join(l.work, "a")).mtimeMs, then.getTime());
+    rmSync(at("h"), { recursive: true });
+    assert.ok(!existsSync(join(l.work, "h")));
+    assert.throws(() => rmdirSync(at("d")), /ENOTEMPTY/);
+    // Many names, more than one reply holds.
+    mkdirSync(at("many"));
+    for (let i = 0; i < 500; i++) writeFileSync(at(`many/file-with-a-rather-long-name-${i}`), "");
+    assert.equal(readdirSync(at("many")).length, 500);
+    assert.equal(
+      execFileSync("git", ["status", "--short", "d"], { cwd: l.at, encoding: "utf8" }),
+      "",
+    );
+
+    l.ok("unmount", l.at);
+    assert.deepEqual(readdirSync(l.at), []);
+  },
+);
+
+test(
+  "fuse shows a lazy checkout and a snapshot, and writes no snapshot",
+  { skip: !hasFuse },
+  (t) => {
+    const l = mounts(t);
+    l.ok("new", ".", "--name", "c");
+    writeFileSync(join(l.work, "a"), "changed\n");
+    l.ok("snap", "c");
+    l.ok("mount", "snap:1", l.at, "--proto", "fuse");
+    assert.equal(l.read("a"), "changed\n");
+    assert.equal(l.read("d/b"), "two\n");
+    assert.throws(() => writeFileSync(join(l.at, "a"), "x"), /EROFS|Read-only/);
+    l.ok("serve", "stop");
+    assert.ok(!readFileSync("/proc/self/mounts", "utf8").includes(l.at), "stop unmounts it too");
+  },
+);
