@@ -86,10 +86,18 @@ priv fn put_key(mut out: Vec<Held>, mut seen: Vec<str>, provider: str, host: str
 }
 
 /// One of them, as others see it. `open` shows the key.
-priv fn Held.json(h: Held, book: std.json.Value, open: bool) -> str needs { std.sys.Clock } {
+/// `meters`: who asks knows Codex's `chat` and `spark` blocks; for others they
+/// block the whole credential.
+priv fn Held.json(h: Held, book: std.json.Value, open: bool, meters: bool = true) -> str needs { std.sys.Clock } {
     let blocks: Vec<str> = []
     let all = dig(book, ["blocks", h.id.clone()])
-    for s in names_in(all) { let until = dig(all, [s.clone()]).as_i64() ?? 0; if until > now_ms() { blocks.push("{\"blockScope\":${std.json.encode(s)},\"blockedUntil\":$until}") } }
+    let shared: i64 = 0
+    for s in names_in(all) {
+        let until = dig(all, [s.clone()]).as_i64() ?? 0
+        if until <= now_ms() { continue }
+        if s == "shared" || !meters && (s == "chat" || s == "spark") { shared = std.num.max(shared, until) } else { blocks.push("{\"blockScope\":${std.json.encode(s)},\"blockedUntil\":$until}") }
+    }
+    if shared > 0 { blocks.push("{\"blockScope\":\"shared\",\"blockedUntil\":$shared}") }
     let sign = h.key.is_empty()
     let secret = if !open { "" } else if sign { ",\"credential\":{\"type\":\"oauth\",\"access\":${std.json.encode(h.sign.access_token)},\"refresh\":\"$REMOTE\",\"expires\":${h.sign.expires_at * 1000}}" } else { ",\"credential\":{\"type\":\"api_key\",\"key\":${std.json.encode(h.key)}}" }
     let rotates = if sign && h.sign.expires_at > 0 { ",\"rotatesInMs\":${std.num.max(h.sign.expires_at * 1000 - now_ms(), 0)}" } else { "" }
@@ -100,7 +108,7 @@ priv struct Shot { generation: u64, rows: Vec<(str, str, str)> }
 
 /// What is there now, by id: a mark that changes when it does, and its text. The
 /// generation goes up whenever any mark is not what it was.
-priv fn shot() -> Shot needs { Machine } {
+priv fn shot(meters: bool = true) -> Shot needs { Machine } {
     let book = ledger()
     let rows: Vec<(str, str, str)> = []
     let marks: str = ""
@@ -108,7 +116,7 @@ priv fn shot() -> Shot needs { Machine } {
         if !(dig(book, ["off", h.id.clone()]) is .Null) { continue }
         let mark = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str("${h.key}\n${h.sign.access_token}\n${h.sign.expires_at}\n${dig(book, ["blocks", h.id.clone()]).encode()}")))
         marks.push("${h.id}$mark")
-        rows.push((h.id.clone(), mark, h.json(book, true)))
+        rows.push((h.id.clone(), mark, h.json(book, true, meters)))
     }
     let print = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(marks)))
     let n = number_at(book, "generation")
@@ -145,6 +153,8 @@ priv fn unquoted(text: str) -> str {
     std.text.from_utf8_lossy(out.view_of())
 }
 
+priv fn Caller.meters(c: Caller) -> bool { c.header("omp-auth-broker-capabilities").contains("codex-meter-block-scopes") }
+
 priv fn Caller.generation(c: Caller) -> Option<u64> {
     let t = std.text.trim(c.header("if-none-match"))
     if t.starts_with("W/") { t = t[2..t.len()].clone() }
@@ -156,11 +166,12 @@ priv fn Caller.snapshot(mut c: Caller) needs { Serving } {
     let wait = std.num.clamp((std.num.parse_f64(c.asks("wait")) ?? 0.0).to_i64(), 0, 30_000)
     let had = c.generation()
     let until = now_ms() + wait
-    let now = shot()
+    let now = shot(c.meters())
     while had is .Some(g) && g == now.generation && now_ms() < until && !c.left() {
         std.sys.Clock.sleep(std.time.millis(200))
-        now = shot()
+        now = shot(c.meters())
     }
+    if c.gone { c.begin(499, "application/json", ["Content-Length: 0"]); return }
     let same = if had is .Some(g) { wait > 0 && g == now.generation } else { false }
     let body = if same { "" } else { now.json() }
     c.begin(if same { 304 } else { 200 }, "application/json", ["ETag: \"${now.generation}\"", "Content-Length: ${std.bytes.of_str(body).len()}"])
@@ -177,15 +188,16 @@ priv fn Caller.left(mut c: Caller) -> bool needs { std.sys.Net, std.sys.Clock } 
 
 /// `/v1/snapshot/stream`: all of it once, and from then on what changes.
 priv fn Caller.stream(mut c: Caller) needs { Serving } {
-    let had = shot()
+    let had = shot(c.meters())
     c.begin(200, "text/event-stream", ["ETag: \"${had.generation}\""])
     let full = had.json()
     c.send(std.bytes.of_str("event: snapshot\ndata: {\"kind\":\"snapshot\",${full[1..full.len()]}\n\n"))
     let quiet = now_ms()
-    while !c.gone {
+    let above = Posix.parent()
+    while !c.gone && Posix.parent() == above {
         std.sys.Clock.sleep(std.time.millis(250))
         if c.left() { return }
-        let now = shot()
+        let now = shot(c.meters())
         if now.generation != had.generation {
             let tail = "\"generation\":${now.generation},${times()}"
             for r in now.rows {
@@ -316,6 +328,7 @@ priv fn Broker.route(b: Broker, mut c: Caller) needs { Serving } fails { Wrong }
 }
 
 pub fn Broker.serve(b: Broker, mut c: Caller) needs { Serving } {
+    c.marked = "OMP-Auth-Broker-Version: $VERSION"
     let read = try c.read()
     let went: std.Result<(), Wrong> = match read { .Ok(_) => try b.route(mut c), .Err(w) => .Err(w.clone()) }
     if went is .Err(w) { if c.status == 0 { c.answer(w.status, trouble_as(.Chat, w.status, w.why)) } }
@@ -372,7 +385,7 @@ pub fn Lender.ask(l: Lender, method: str, path: str, body: str, more: str, secon
     let cmd = std.sys.command("/usr/bin/curl")
     for a in ["-sS", "--connect-timeout", "5", "--max-time", "$seconds", "-w", "\n%{http_code}", "-X", method.clone(), "-K", "-", "--", "${l.url}$path"] { std.sys.arg(mut cmd, a) }
     let given = if body.is_empty() { "" } else { "header = \"Content-Type: application/json\"\ndata-binary = \"${std.text.replace(std.text.replace(body, "\\", "\\\\"), "\"", "\\\"")}\"\n" }
-    let ran = talk(cmd, "header = \"Authorization: Bearer ${l.token}\"\nheader = \"X-Agent-Version: $VERSION\"\n$more$given") ?? return (0, "cannot run curl")
+    let ran = talk(cmd, "header = \"Authorization: Bearer ${l.token}\"\nheader = \"X-Agent-Version: $VERSION\"\nheader = \"x-omp-version: $VERSION\"\n$more$given") ?? return (0, "cannot run curl")
     let cut = std.text.rfind(ran.text, "\n") ?? return (0, ran.note.clone())
     let status = std.num.parse_u64(std.text.trim(ran.text[cut + 1..ran.text.len()])) ?? 0
     (status, if status == 0 { std.text.trim(ran.note) } else { ran.text[0..cut].clone() })
@@ -581,6 +594,19 @@ priv fn keys_in(path: str, provider: str, off_too: bool) -> Vec<(str, str, str)>
     out
 }
 
+/// Before it ends: a sign-in being renewed gets to keep its new token, as the
+/// old one is spent. A process supervisor has to wait longer than this.
+priv fn refreshes_finish() needs { Machine } {
+    let until = now_ms() + 125_000
+    while now_ms() < until {
+        let busy = false
+        let names = std.sys.Fs.list(settings_folder()) ?? []
+        for n in names { if n.name.starts_with("signin-") && n.name.ends_with(".lock") { busy = true } }
+        if !busy { return }
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+}
+
 pub fn broker(w: BrokerWords) -> u8 needs { Serving } fails { Failed, std.sys.IoError } {
     match w.what {
         "serve" => {
@@ -588,6 +614,7 @@ pub fn broker(w: BrokerWords) -> u8 needs { Serving } fails { Failed, std.sys.Io
             let above = Posix.pid()
             if Posix.copy() == 0 { sweeps(above); std.sys.Process.exit(0) }
             stand("broker", if w.bind.is_empty() { "127.0.0.1:8765" } else { w.bind.clone() }, .Broker(b), w.trust)?
+            refreshes_finish()
         },
         "token" => { let t = own_token("broker", w.again)?; std.sys.Stdio.write_out(if w.json { "{\"token\":\"$t\"}\n" } else { "$t\n" })? },
         "login" => return w.login()?,

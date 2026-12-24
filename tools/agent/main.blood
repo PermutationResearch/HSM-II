@@ -1226,7 +1226,9 @@ priv fn read_args(args: Vec<str>) -> (Cli, Vec<str>) needs { std.sys.Fs } fails 
 
 priv fn stoppable(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, std.sys.Signals, std.os.Libc, std.sys.Random, std.sys.Net } fails { Failed, std.sys.IoError } {
     if c.command is .Sessions { what, .. } && one_of(["share", "record", "play"], what) { return run(c, me, natives)? }
-    if c.command is .Chat { .. } | .Tools { .. } | .Post { .. } | .Config { .. } | .Key { .. } | .Mcp { .. } | .Pack { .. } | .Job { .. } | .Hand { .. } | .BrowserKeep { .. } | .BrowserRelay { .. } | .McpShare { .. } | .MemoryWork { .. } | .Say { .. } | .Login { .. } | .Logout { .. } | .Voice { .. } | .Predict { .. } | .TinyModels { .. } | .Shell { .. } | .Gateway { .. } | .Broker { .. } | .Relay { .. } | .Stats { .. } | .Bench { .. } | .IfBench { .. } | .WmBench { .. } | .SizeBench { .. } | .Room { .. } | .Shim { .. } | .Images { .. } | .Grievances { .. } { return run(c, me, natives)? }
+    // `broker serve` ends itself, once a sign-in being renewed is kept.
+    if c.command is .Broker { what, .. } && what != "serve" { return run(c, me, natives)? }
+    if c.command is .Chat { .. } | .Tools { .. } | .Post { .. } | .Config { .. } | .Key { .. } | .Mcp { .. } | .Pack { .. } | .Job { .. } | .Hand { .. } | .BrowserKeep { .. } | .BrowserRelay { .. } | .McpShare { .. } | .MemoryWork { .. } | .Say { .. } | .Login { .. } | .Logout { .. } | .Voice { .. } | .Predict { .. } | .TinyModels { .. } | .Shell { .. } | .Gateway { .. } | .Relay { .. } | .Stats { .. } | .Bench { .. } | .IfBench { .. } | .WmBench { .. } | .SizeBench { .. } | .Room { .. } | .Shim { .. } | .Images { .. } | .Grievances { .. } { return run(c, me, natives)? }
     let watch = std.sys.Signals.open([.Int, .Term, .Hup])?
     defer { let _ = try std.sys.Signals.close(move watch) }
     let wanted = std.sync.Shared.new_atomic(false)

@@ -561,8 +561,10 @@ Else it is translated: text, pictures, tools and thinking go across, but
 whatever runs on one server only (its web search, say) is refused with 400.
 `/v1/embeddings`, `/v1/images/generations`, `/v1/images/edits`,
 `/v1/audio/speech`, `/v1/audio/transcriptions`, `/v1/rerank` and `/v1/videos` go
-to the server of their model. `/v1/models`, `/v1/usage` and
-`/v1/credentials/check` tell what there is.
+to the server of their model, and `/v1/systemone` (also `/alpha/decisions`) to
+`/systemone` on it. `/v1/models`, `/v1/usage` and `/v1/credentials/check` tell
+what there is. A role or a model with `fallback_chains` moves on to its chain
+when a server refuses.
 
 `/v1/pi/stream` and `/v1/pi/models` speak pi-native, omp's own words for a
 talk. A chat on another computer uses them with a provider of this kind:
@@ -614,7 +616,8 @@ There, set `"broker": {"url": "https://…"}` and put the token in
 is not https is refused, except on this computer or with
 `"private_network": true` for one inside a tunnel. What the broker told last is
 kept for an hour, encrypted with the token, so that a short outage stops nobody.
-A key that is used up is blocked for all who borrow it. `"pool"` (or
+A key that is used up is blocked for all who borrow it. `serve`, when stopped,
+first lets a sign-in being renewed be kept. `"pool"` (or
 `$AGENT_BROKER_POOL_FILE`) hides accounts:
 `{"*": false, "openai": ["work"], "anthropic": true}`. It steers, and does not
 protect: whoever has the token can ask for everything. To give a program less,
