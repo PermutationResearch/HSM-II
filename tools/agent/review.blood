@@ -9,6 +9,7 @@ pub struct Review {
     pub model: str
     pub url: str
     pub json: bool
+    pub think: str = ""
     pub me: str
 }
 
@@ -19,7 +20,7 @@ pub struct Judgement { pub correct: bool, explanation: str = "", findings: Vec<F
 
 /// Everything that differs from the base, new files too. Those are noted in a
 /// copy of the index, with a store of its own, since the folder may not be changed.
-priv const CHANGES: str = r#"set -eo pipefail
+pub const CHANGES: str = r#"set -eo pipefail
 base=$(git rev-parse --verify --quiet "$1^{commit}") || { echo "there is no revision $1"; exit 3; }
 base=$(git merge-base "$base" HEAD)
 index=$(git rev-parse --git-path index)
@@ -27,7 +28,7 @@ index=$(git rev-parse --git-path index)
 export GIT_INDEX_FILE="$TMPDIR/index"
 export GIT_ALTERNATE_OBJECT_DIRECTORIES="$(cd "$(git rev-parse --git-path objects)" && pwd)" GIT_OBJECT_DIRECTORY="$TMPDIR/objects"
 mkdir -p "$GIT_OBJECT_DIRECTORY"
-git ls-files -z --others --exclude-standard | xargs -0 git add --intent-to-add --
+git ls-files -z --others --exclude-standard | xargs -0 -r git add --intent-to-add --
 git diff --no-ext-diff --no-textconv "$base" --"#
 
 priv fn review_rules(root: str) -> str needs { Machine } {
@@ -82,6 +83,7 @@ pub fn Aside.judge(b: Aside, change: str, task: str, budget: f64, seconds: u64) 
 /// Judges a change. The answer is 0 if it is correct, 1 if not.
 pub fn review(a: Review) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
     let b = aside("review", a.dir, a.engine, a.model, a.url, a.me)?
+    b.mind.think = a.think.clone()
     defer b.end()
     a.look(b)?
 }

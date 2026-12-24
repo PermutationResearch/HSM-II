@@ -1,0 +1,252 @@
+/// What there is to do, on disk: one file for each event. Every change is made
+/// under one lock, so the server, the workers and a person do not overwrite
+/// each other.
+namespace issues
+
+priv const TRIES: u64 = 3
+
+priv fn event_file(id: str) -> str needs { Own } { std.path.join(home(), "events/$id.json") }
+
+/// Does something while nobody else changes what is kept.
+pub fn alone<R>(f: || -> R from { f } fails E) -> R needs { Own } fails { Refused, E } {
+    let path = std.path.join(home(), "lock")
+    let made = try std.sys.Fs.open(path, .ReadWriteCreateNoFollow)
+    let .Ok(fd) = move made else { fail Refused { why: "cannot open $path" } }
+    defer { let _ = try std.sys.Fs.close(move fd) }
+    if (try std.sys.Fs.lock(fd, .Exclusive)) is .Err(e) { fail Refused { why: "cannot lock $path: ${e.kind.message()}" } }
+    f()?
+}
+
+pub fn event_named(id: str) -> Event needs { Own } fails { Refused } {
+    let text = std.sys.Fs.read_text(event_file(sound(id)?)) ?? fail Refused { why: "there is no event ${plain(id)}" }
+    std.json.decode<Event>(text) ?? fail Refused { why: "the record of $id is not understood" }
+}
+
+pub fn events() -> Vec<Event> needs { Own } {
+    let out: Vec<Event> = []
+    for n in names_in("events") { let e = try event_named(n); if e is .Ok(v) { out.push(v.clone()) } }
+    out
+}
+
+pub fn Event.keep(e: Event) needs { Own } fails { Refused } { put(event_file(e.id), std.json.encode(e))? }
+
+/// Takes something in, once. False if it was here already.
+pub fn take(s: Settings, given: Event) -> bool needs { Own } fails { Refused } {
+    let id = sound(given.id)?
+    alone(|| {
+        if std.sys.Fs.exists(event_file(id)) ?? false { return false }
+        let e = given.clone()
+        e.made = now()
+        if e.after == 0 { e.after = e.made }
+        let counts = one_of(["triage", "comment", "review"], e.kind)
+        if counts && s.repo(e.repo) is .Some(r) && s.most(r, e) is .Some(most) {
+            let n: u64 = 0
+            for o in events() {
+                if std.text.lower(o.who) == std.text.lower(e.who) && one_of(["triage", "comment", "review"], o.kind) && o.state != "skipped" && o.made > e.made - s.hours.to_i64() * 3_600 { n += 1 }
+            }
+            if n >= most { e.state = "skipped"; e.why = "${e.who} asked for $most things in ${s.hours} hours already"; e.ended = e.made }
+        }
+        e.keep()?
+        true
+    })?
+}
+
+/// Whether its worker is gone. One that was just started has not signed in yet.
+priv fn Event.lost(e: Event) -> bool needs { Own } { if e.pid > 0 { !Posix.alive(e.pid) } else { now() - e.begun > 60 } }
+
+/// The checkout its worker looks around in.
+pub fn Event.desk(e: Event) -> str { "issues-${e.id}" }
+
+/// What a worker that was cut off could not clear away.
+priv fn Event.sweep(e: Event) needs { Own } { let _ = try ran([checkout(), "rm", e.desk(), "--force"]) }
+
+/// The run its worker had begun, which can be gone on with.
+priv fn left_by(e: Event) -> str needs { Own } {
+    let base = std.path.join(home(), "logs/.${e.pid}")
+    let run = run_in(std.text.from_utf8_lossy(std.sys.Fs.read("$base.err") ?? []), "issue-${e.number}-")
+    for x in ["out", "err"] { let _ = try std.sys.Fs.remove("$base.$x") }
+    if run.is_empty() { e.run_left.clone() } else { run }
+}
+
+/// Puts it back for later, or gives up.
+pub fn Event.missed(mut e: Event, why: str) needs { std.sys.Clock } {
+    e.tries += 1
+    e.pid = 0
+    e.why = why.clone()
+    e.ended = now()
+    e.state = if e.tries < TRIES { "waiting" } else { "failed" }
+    // One minute, then four.
+    e.after = now() + (e.tries * e.tries * 60).to_i64()
+}
+
+/// What to start now: the most urgent first, one thing for each issue at a time.
+pub fn due(all: [Event], s: Settings, at: i64) -> Vec<str> {
+    let busy: Vec<str> = []
+    let wait: Vec<Event> = []
+    let lanes: Vec<str> = []
+    for e in all {
+        if e.state == "running" { busy.push("${e.repo}#${e.number}"); lanes.push(std.text.lower(e.repo)) }
+        if e.state == "waiting" && e.after <= at { wait.push(e.clone()) }
+    }
+    std.Vec.sort_by(mut wait) { a, b =>
+        if a.first != b.first { if a.first { .Less } else { .Greater } }
+        else if a.order != b.order { if a.order { .Less } else { .Greater } }
+        else if a.made != b.made { a.made.cmp(b.made) }
+        else { a.id.cmp(b.id) }
+    }
+    let out: Vec<str> = []
+    let running = busy.len()
+    for e in wait {
+        if running + out.len() >= s.parallel { break }
+        let on = "${e.repo}#${e.number}"
+        if one_of(busy, on) { continue }
+        let lane = std.text.lower(e.repo)
+        if s.repo(e.repo) is .Some(r) && r.parallel > 0 {
+            let n: u64 = 0
+            for l in lanes { if l == lane { n += 1 } }
+            if n >= r.parallel { continue }
+        }
+        lanes.push(lane)
+        busy.push(on)
+        out.push(e.id.clone())
+    }
+    out
+}
+
+/// Starts what is due, and takes back what a dead worker left. Returns how many
+/// were started.
+pub fn pump(s: Settings, me: str) -> u64 needs { Own } fails { Refused } {
+    let go = alone(|| {
+        for e in events() {
+            if e.state == "running" && e.lost() { let x = e.clone(); x.run_left = left_by(e); x.sweep(); x.missed("its worker ended without a word"); x.keep()? }
+        }
+        let ids = due(events(), s, now())
+        for id in ids {
+            let e = event_named(id)?
+            e.state = "running"; e.begun = now(); e.pid = 0; e.group = 0; e.why = ""
+            e.keep()?
+        }
+        ids
+    })?
+    for id in go { start_alone(me, ["work", id.clone()], std.path.join(home(), "logs/$id.log"))? }
+    go.len()
+}
+
+/// Starts one of our own commands that nothing waits for, in a session of its
+/// own. The shell between us ends at once, so that no dead worker stays ours and
+/// seems to be alive.
+pub fn start_alone(me: str, words: Vec<str>, log: str) needs { Own } fails { Refused } {
+    let cmd = std.sys.command("/bin/sh")
+    for w in ["-c", "log=$$1; shift; \"$$@\" >>\"$$log\" 2>&1 &", "sh", log.clone(), me.clone()] { std.sys.arg(mut cmd, w) }
+    for w in words { std.sys.arg(mut cmd, w) }
+    try {
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true, detached: true })?
+        let _ = child.wait()?
+    } catch { std.sys.IoError { kind, .. } => fail Refused { why: "cannot start $me: ${kind.message()}" } }
+}
+
+/// Stops it, whether it waits or runs.
+pub fn halt(id: str, why: str) needs { Own } fails { Refused } {
+    alone(|| {
+        let e = event_named(id)?
+        if e.state != "waiting" && e.state != "running" { fail Refused { why: "$id is ${e.state}" } }
+        // Its worker is in a group of its own, with all it started.
+        if e.state == "running" && e.group > 1 && e.group != Posix.group() && Posix.alive(e.pid) {
+            let _ = Posix.kill(0 - e.group, 15)
+            // `code-agent` ends its own programs first.
+            for _k in 0..50 { if Posix.kill(0 - e.group, 0) != 0 { break }; std.sys.Clock.sleep(std.time.millis(100)) }
+            e.sweep()
+        }
+        e.state = "stopped"; e.why = why.clone(); e.ended = now(); e.pid = 0
+        e.keep()?
+    })?
+}
+
+/// Once more, from the start.
+pub fn again(id: str) needs { Own } fails { Refused } {
+    alone(|| {
+        let e = event_named(id)?
+        if e.state == "waiting" || e.state == "running" { fail Refused { why: "$id is ${e.state} already" } }
+        e.state = "waiting"; e.why = ""; e.tries = 0; e.run_left = ""; e.after = now(); e.pid = 0
+        e.keep()?
+    })?
+}
+
+pub fn urge(id: str) needs { Own } fails { Refused } {
+    alone(|| {
+        let e = event_named(id)?
+        if e.state != "waiting" { fail Refused { why: "$id is ${e.state}" } }
+        e.first = true; e.after = now()
+        e.keep()?
+    })?
+}
+
+/// What we know of one issue, across its events.
+@derive(std.Json)
+pub struct Thread {
+    pub repo: str
+    pub number: u64
+    pub class: str = ""
+    pub title: str = ""
+    /// The run of `code-agent` that works on it.
+    pub run: str = ""
+    pub pr: u64 = 0
+    /// Addresses of what we said there.
+    pub said: Vec<str> = []
+    /// For a release: its tag, and what the tag stood on when it failed.
+    pub tag: str = ""
+    pub was: str = ""
+    /// The branch the model chose a name for.
+    pub branch: str = ""
+}
+
+priv fn thread_file(repo: str, number: u64) -> str needs { Own } { std.path.join(home(), "threads/${flat(repo)}__$number.json") }
+
+pub fn thread(repo: str, number: u64) -> Thread needs { Own } {
+    let new = Thread { repo: repo.clone(), number }
+    let t = std.json.decode<Thread>(std.sys.Fs.read_text(thread_file(repo, number)) ?? return new) ?? return new
+    // The pull request may have been posted with `code-agent post` itself.
+    if t.pr == 0 && !t.run.is_empty() { t.pr = pull_in(posted_of(t.run)) }
+    t
+}
+
+pub fn Thread.keep(t: Thread) needs { Own } fails { Refused } { put(thread_file(t.repo, t.number), std.json.encode(t))? }
+
+pub fn threads() -> Vec<Thread> needs { Own } {
+    let out: Vec<Thread> = []
+    for n in names_in("threads") {
+        let p = std.text.rfind(n, "__") ?? continue
+        let number = std.num.parse_u64(n[p + 2..n.len()]) ?? continue
+        out.push(thread(std.text.replace(n[0..p].clone(), "__", "/"), number))
+    }
+    out
+}
+
+/// The issue one of our pull requests is for, or 0.
+pub fn issue_of(repo: str, pr: u64) -> u64 needs { Own } {
+    for t in threads() { if t.pr == pr && std.text.lower(t.repo) == std.text.lower(repo) { return t.number } }
+    0
+}
+
+pub fn said_by_us(url: str) -> bool needs { Own } {
+    if url.is_empty() { return false }
+    for t in threads() { if one_of(t.said, url) { return true } }
+    false
+}
+
+/// The folder where `code-agent` keeps a run.
+pub fn desk_of(run: str) -> str needs { std.sys.Env } {
+    let state = std.sys.Env.var("XDG_STATE_HOME") ?? std.path.join(std.sys.Env.var("HOME") ?? "", ".local/state")
+    std.path.join(std.sys.Env.var("AGENT_STATE") ?? std.path.join(state, "agent"), run)
+}
+
+/// Where `code-agent` posted a run, or nothing.
+pub fn posted_of(run: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    text_at(std.json.Value.parse(std.sys.Fs.read_text(std.path.join(desk_of(run), "draft.json")) ?? "") ?? std.json.Value.Null, ["posted"])
+}
+
+/// The number in the address of a pull request, or 0.
+pub fn pull_in(url: str) -> u64 {
+    let at = std.text.rfind(url, "/pull/") ?? return 0
+    std.num.parse_u64(std.text.trim(url[at + 6..url.len()])) ?? 0
+}

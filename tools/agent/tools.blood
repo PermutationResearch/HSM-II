@@ -1,22 +1,16 @@
 namespace agent
 
 priv const SHOWN: u64 = 30_000
-priv const LONGEST: u64 = 600
+pub const LONGEST: u64 = 600
 
-pub const TOOLS: str = r#"[{"name":"bash","description":"Run a shell command in the checkout. Writes work only in the checkout and $TMPDIR. Nothing keeps running after the command ends.","inputSchema":{"type":"object","required":["command"],"properties":{"command":{"type":"string"},"timeout_seconds":{"type":"integer","minimum":1,"maximum":600,"description":"Default 120"}}}},{"name":"read","description":"Read a text file, with line numbers.","inputSchema":{"type":"object","required":["path"],"properties":{"path":{"type":"string"},"from":{"type":"integer","minimum":1,"description":"First line (default 1)"},"lines":{"type":"integer","minimum":1,"description":"Default 800"}}}},{"name":"edit","description":"Replace text in a file. `old` must match the file exactly and occur once, unless `all` is true. Give enough lines around it to make it unique.","inputSchema":{"type":"object","required":["path","old","new"],"properties":{"path":{"type":"string"},"old":{"type":"string"},"new":{"type":"string"},"all":{"type":"boolean"}}}},{"name":"write","description":"Create a file, or replace all of it.","inputSchema":{"type":"object","required":["path","content"],"properties":{"path":{"type":"string"},"content":{"type":"string"}}}},{"name":"code_search","description":"Find code by meaning or keywords, when you do not know the exact name. Always up to date.","inputSchema":{"type":"object","required":["query"],"properties":{"query":{"type":"string","description":"What the code does, or words it contains"},"limit":{"type":"integer","minimum":1,"maximum":50}}}},{"name":"code_grep","description":"Find every line with exact text, or matching a regular expression.","inputSchema":{"type":"object","required":["pattern"],"properties":{"pattern":{"type":"string"},"regex":{"type":"boolean"},"path":{"type":"string","description":"Only this file or folder"}}}},{"name":"papercut","description":"Note a dead end, a broken tool or a flaky command, for people to fix later. Never include secrets.","inputSchema":{"type":"object","required":["summary"],"properties":{"summary":{"type":"string"},"context":{"type":"string"},"category":{"type":"string","enum":["dead-end","broken-tool","flaky-command","friction","other"]}}}}]"#
+pub const TOOLS: str = r#"[{"name":"bash","description":"Run a shell command in the checkout. Writes work only in the checkout and $TMPDIR. The folder you `cd` to, variables and functions are still there for the next command. Nothing keeps running after it ends, unless `background` is set: then it goes on, and `job` watches it.","inputSchema":{"type":"object","required":["command"],"properties":{"command":{"type":"string"},"timeout_seconds":{"type":"integer","minimum":0,"maximum":3600,"description":"Default 300; 0 for no deadline"},"background":{"type":"boolean"},"name":{"type":"string","description":"For a job. One that runs under this name in this project is stopped first"},"stays":{"type":"string","enum":["session","detached","persist"],"description":"For a job. session (default): it ends with this chat; detached: it goes on until it ends; persist: it is also started again when it fails"},"ready":{"type":"object","description":"For a job: wait until a line of output fits `log` (a pattern), `port` answers, or both","properties":{"log":{"type":"string"},"port":{"type":"integer"},"host":{"type":"string"},"timeout":{"type":"number","description":"Seconds; default 30"}}},"notify":{"type":"string","description":"For a job: lines that fit this pattern are told to you"},"terminal":{"type":"boolean","description":"Run it as in a terminal. In a chat the person then sees it and types into it until it ends: for a command that asks for something only they know, or a program with a screen"}}}},{"name":"read","description":"Read a text file, with line numbers. Also a folder; a picture; a PDF, Word, Excel or PowerPoint file; an archive (`a.zip:inner`); a database (`a.db`, `a.db:table`, `a.db:SELECT ...`); and skill://NAME. Where the web is open: https://..., issue://N, pr://N and pr://N/diff. A path may end in a selector: `:50-100`, `:50+20`, `:50-` (from line 50), `:-30` (the last 30), `:5-16,200-210`, `:raw` (as it is, no numbers), `:conflicts`. Read what you need rather than a whole large file.","inputSchema":{"type":"object","required":["path"],"properties":{"path":{"type":"string"},"from":{"type":"integer","minimum":1,"description":"First line (default 1)"},"lines":{"type":"integer","minimum":1,"description":"Default 300"}}}},{"name":"edit"},{"name":"write","description":"Create a file, or replace all of it.","inputSchema":{"type":"object","required":["path","content"],"properties":{"path":{"type":"string"},"content":{"type":"string"}}}},{"name":"code_search","description":"Find code by meaning or keywords, when you do not know the exact name. Always up to date.","inputSchema":{"type":"object","required":["query"],"properties":{"query":{"type":"string","description":"What the code does, or words it contains"},"limit":{"type":"integer","minimum":1,"maximum":50}}}},{"name":"code_grep","description":"Find every line with exact text, or matching a regular expression. Pages of 20 files, at most 10 lines of each (50 of a single file).","inputSchema":{"type":"object","required":["pattern"],"properties":{"pattern":{"type":"string"},"regex":{"type":"boolean"},"path":{"type":"string","description":"Only this file or folder; several with `;` between them"},"i":{"type":"boolean","description":"Ignore case"},"skip":{"type":"integer","description":"Files to skip, for the next page"}}}},{"name":"papercut","description":"Note a dead end, a broken tool or a flaky command, for people to fix later. Never include secrets.","inputSchema":{"type":"object","required":["summary"],"properties":{"summary":{"type":"string"},"context":{"type":"string"},"category":{"type":"string","enum":["dead-end","broken-tool","flaky-command","friction","other"]}}}}]"#
 
 @derive(std.Json)
-priv struct Bash { command: str, timeout_seconds: u64 = 120 }
-@derive(std.Json)
-priv struct Read { path: str, from: u64 = 1, lines: u64 = 800 }
-@derive(std.Json)
-priv struct Edit { path: str, old: str, new: str, all: bool = false }
+priv struct Bash { command: str, timeout_seconds: f64 = -1.0, timeout: f64 = -1.0, background: bool = false, name: str = "", terminal: bool = false, stays: str = "session", ready: Ready = Ready {}, notify: str = "" }
 @derive(std.Json)
 priv struct Write { path: str, content: str }
 @derive(std.Json)
 priv struct Search { query: str, limit: u64 = 8 }
-@derive(std.Json)
-priv struct Grep { pattern: str, regex: bool = false, path: str = "" }
 @derive(std.Json)
 priv struct Papercut { summary: str, context: str = "", category: str = "friction" }
 
@@ -25,16 +19,36 @@ priv fn given<T: std.Json>(name: str, input: str) -> T fails { Failed } {
 }
 
 /// Does one action, with leave and on the record.
-pub fn Shop.act(s: Shop, id: str, name: str, input: str, mut far: Outside) -> str needs { Machine } fails { Failed } {
+pub fn Shop.act(s: Shop, id: str, name: str, asked: str, mut far: Outside) -> str needs { Machine } fails { Failed } {
     let started = std.sys.Clock.wall()
+    let desk = s.desk()
+    if name == "grep" { return s.act(id, "code_grep", if asked.contains("\"regex\"") { asked.clone() } else { "{\"regex\":true,${asked[1..asked.len()]}" }, mut far)? }
+    if !s.may_use(name) || !ext_active(desk, name) { fail Failed { why: "there is no tool $name" } }
+    s.tool_allows(name, asked)?
+    let input = ext_before(desk, id, name, s.hooks("before", name, asked, "")?)?
+    s.permit(name, input)?
+    wait_if_paused()?
     let leave = s.ask(id, name, input)?
-    let went = try s.perform(name, input, mut far)
-    let text = match went { .Ok(t) => t.clone(), .Err(e) => e.why.clone() }
+    s.debug_idle(mut far)
+    let theirs = ext_has_tool(desk, name)
+    if theirs && s.looking { fail Failed { why: "this is plan mode: the tools of extensions are off" } }
+    let went = try { if theirs { ext_tool(desk, id, name, input)? } else { s.perform(name, input, mut far)? } }
+    if name == "debug" { far.debug_used() }
+    let said = match went { .Ok(t) => t.clone(), .Err(e) => e.why.clone() }
+    let picture = said.starts_with(PICTURE)
+    let text = if picture { said } else { hidden(said) }
     let bad = went is .Err(_)
+    if !picture {
+        let (said_now, bad_now) = ext_after(desk, id, name, input, text, bad)?
+        text = said_now
+        bad = bad_now
+    }
+    let brief = if picture { "[a picture]" } else { text.clone() }
     let took = (std.sys.Clock.wall().ns - started.ns) / 1_000_000
-    let line = "{\"at\":\"${std.time.format_rfc3339(started)}\",\"tool\":${std.json.encode(name)},\"input\":$input,\"failed\":$bad,\"ms\":$took,\"output\":${std.json.encode(clip(text, 2_000))}}\n"
+    let line = "{\"at\":\"${std.time.format_rfc3339(started)}\",\"tool\":${std.json.encode(name)},\"input\":$input,\"failed\":$bad,\"ms\":$took,\"output\":${std.json.encode(clip(brief, 2_000))}}\n"
     append(s.log, line)?
-    s.settle(leave, text, bad)?
+    s.settle(leave, brief, bad)?
+    let _ = s.hooks("after", name, input, brief)?
     if bad { fail Failed { why: text } }
     text
 }
@@ -44,70 +58,48 @@ priv fn Shop.perform(s: Shop, name: str, input: str, mut far: Outside) -> str ne
         "bash" => {
             let a = given<Bash>(name, input)?
             if destroys_work(a.command) { fail Failed { why: DESTROYS_WHY.clone() } }
-            let ran = s.run(["/bin/bash", "-c", a.command], std.num.clamp(a.timeout_seconds, 1, LONGEST))?
+            if a.terminal && !settings(s.root, "")?.on_or("bash", "pty", true) { a.terminal = false }
+            if a.background { let name = s.begin_job(a.command, a.name, a.terminal, a.stays, a.ready, a.notify)?; return "started as $name; `job` shows its output" }
+            if a.terminal && Person.there() { return s.with_person(a.command)? }
+            let most = (knob_number(s.root, "tools", "artifactMaxBytes", 16.0) * 1_048_576.0).to_u64()
+            let ran = s.run(s.shell_call(a.command), s.seconds(if a.timeout >= 0.0 { a.timeout } else { a.timeout_seconds }), a.terminal, std.num.max(most, 1_024))?
             let end = if !ran.note.is_empty() { "\n[${ran.note}]" } else if ran.code != 0 { "\n[exit ${ran.code}]" } else { "" }
-            let text = "${s.shown(ran.text, SHOWN)?}$end"
+            let text = "${s.spilled(s.minimal(a.command, ran.text)?)?}$end"
             if ran.code != 0 { fail Failed { why: text } }
             if text.is_empty() { "[no output]" } else { text }
         },
-        "read" => {
-            let a = given<Read>(name, input)?
-            let lines = std.text.lines(s.text_of(a.path)?)
-            let first = std.num.max(a.from, 1)
-            if lines.is_empty() { return "[the file is empty]" }
-            if first > lines.len() { fail Failed { why: "${a.path} has only ${lines.len()} lines" } }
-            let out: str = ""
-            let n = first
-            while n <= lines.len() && n < first + a.lines && out.len() < SHOWN {
-                out.push("$n\t${clip(lines[n - 1], 2_000)}\n")
-                n += 1
-            }
-            if n <= lines.len() { out.push("[${lines.len() - n + 1} more lines, from $n]\n") }
-            out
-        },
-        "edit" => {
-            let a = given<Edit>(name, input)?
-            if a.old.is_empty() { fail Failed { why: "`old` is empty; use write to create a file" } }
-            if a.old == a.new { fail Failed { why: "`old` and `new` are the same" } }
-            let before = s.text_of(a.path)?
-            if before.contains("\u{FFFD}") { fail Failed { why: "${a.path} is not UTF-8 text; change it with a command" } }
-            let found = std.text.count(before, a.old)
-            if found == 0 { fail Failed { why: near(before, a.old) } }
-            if found > 1 && !a.all { fail Failed { why: "`old` occurs $found times in ${a.path}; add lines around it, or set `all`" } }
-            s.put(a.path, std.text.replace(before, a.old, a.new))?
-            "changed ${a.path} in $found place${if found == 1 { "" } else { "s" }}${s.faults(a.path)}"
-        },
+        "read" => s.read_call(input)?,
+        "edit" => s.edit_call(input, mut far)?,
         "write" => {
             let a = given<Write>(name, input)?
+            if s.row_written(a.path, a.content)? is .Some(said) { return said }
+            if knob_on(s.root, "edit", "blockAutoGenerated", true) && s.run(["/bin/test", "-f", a.path.clone()], 10)?.code == 0 { s.guard_generated(a.path, s.text_of(a.path)?)? }
             s.put(a.path, a.content)?
-            "wrote ${a.path}${s.faults(a.path)}"
+            s.formatted(a.path, mut far)
+            "wrote ${a.path}${s.faults(a.path)}${s.lsp_after(a.path, true, mut far)}"
         },
         "code_search" => {
             let a = given<Search>(name, input)?
             s.index(["search", "--json", "--limit", "${std.num.clamp(a.limit, 1, 50)}", "--", a.query])?
         },
-        "code_grep" => {
-            let a = given<Grep>(name, input)?
-            let words: Vec<str> = ["grep", "--limit", "200"]
-            if a.regex { words.push("--regex") }
-            if !a.path.is_empty() { words.push("--path"); words.push(a.path) }
-            words.push("--")
-            words.push(a.pattern)
-            let out = s.index(words)?
-            if out.is_empty() { "No matches." } else { out }
-        },
+        "code_grep" => s.grep(input)?,
         "papercut" => {
             let a = given<Papercut>(name, input)?
             note_papercut(s.root, a)?
         },
-        "ask_helpers" if s.helpers.most > 0 => s.ask_helpers(input)?,
-        _ => s.shown(far.call(name, input)? ?? fail Failed { why: "there is no tool $name" }, SHOWN)?,
+        "lsp" => s.lsp(input, mut far)?,
+        "debug" => s.debug(input, mut far)?,
+        "crew" if s.helpers.most > 0 => s.crew(input)?,
+        _ => {
+            if s.more(name, input)? is .Some(text) { return text.clone() }
+            s.shown(far.call(name, input)? ?? fail Failed { why: "there is no tool $name" }, SHOWN)?
+        },
     }
 }
 
 /// Reading and writing also happen inside the sandbox, so that neither a link
 /// nor `..` leads anywhere a command could not go.
-priv fn Shop.text_of(s: Shop, path: str) -> str needs { Machine } fails { Failed } {
+pub fn Shop.text_of(s: Shop, path: str) -> str needs { Machine } fails { Failed } {
     let ran = s.run(["/bin/cat", "--", path.clone()], 30)?
     if ran.code != 0 { fail Failed { why: std.text.trim(ran.text) } }
     ran.text
@@ -122,12 +114,12 @@ pub fn Shop.put(s: Shop, path: str, text: str) needs { Machine } fails { Failed 
 }
 
 /// Our own index program. It only reads the checkout.
-priv fn Shop.index(s: Shop, words: [str]) -> str needs { Machine } fails { Failed } {
+pub fn Shop.index(s: Shop, words: [str]) -> str needs { Machine } fails { Failed } {
     let cmd = std.sys.command(std.sys.Env.var("CODE_INDEX_BIN") ?? "code-index")
     for a in ["--root", s.root.clone()] { std.sys.arg(mut cmd, a) }
     for w in words { std.sys.arg(mut cmd, w) }
     cmd.timeout_ns = 600_000_000_000
-    try { clip(std.sys.Process.run(cmd)?.stdout, SHOWN) } catch {
+    try { clip(s.without_closed(std.sys.Process.run(cmd)?.stdout), SHOWN) } catch {
         std.sys.Nonzero { output } => fail Failed { why: "code-index: ${std.text.trim(output.stderr)}" },
         std.sys.IoError { kind, .. } => fail Failed { why: "cannot run code-index: ${kind.message()}" },
     }
@@ -137,7 +129,7 @@ priv fn Shop.index(s: Shop, words: [str]) -> str needs { Machine } fails { Faile
 pub fn Shop.forget(s: Shop) needs { Machine } fails { Failed } { let _ = s.index(["remove"])? }
 
 /// Helps when only the spaces are wrong, the usual reason an edit misses.
-priv fn near(text: str, old: str) -> str {
+pub fn near(text: str, old: str) -> str {
     let wanted = std.text.trim(old)
     let first = if wanted.is_empty() { "" } else { std.text.trim(std.text.lines(wanted)[0]) }
     let number: u64 = 0
@@ -147,6 +139,17 @@ priv fn near(text: str, old: str) -> str {
     }
     "`old` is not in the file"
 }
+
+pub fn one_of(all: [str], word: str) -> bool {
+    for x in all { if x == word { return true } }
+    false
+}
+
+/// A file's text, or none if it cannot be read as such.
+pub fn file_text(path: str) -> Option<str> needs { std.sys.Fs } { try { .Some(std.sys.Fs.read_text(path)?) } catch { _ => .None } }
+
+/// Where `what` stands in a text, from a place on.
+pub fn place(text: str, what: str, from: u64) -> Option<u64> { try std.text.find_from(text, what, from) }
 
 /// The start and the end of a long text.
 pub fn clip(text: str, most: u64) -> str {

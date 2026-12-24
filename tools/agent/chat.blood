@@ -9,30 +9,65 @@ pub struct Wish {
     pub think: str
     pub url: str
     pub budget: f64
+    pub minutes: u64 = 0
+    pub warn: f64 = 0.0
     pub helpers: u64
     pub servers: str
     pub me: str
+    pub set: Settings
+    pub approve: str = ""
+    pub also: Vec<str> = []
+    pub web: bool = false
+    pub tools: str = ""
+    /// Ask this at once.
+    pub first: str = ""
+    /// Put this into the line.
+    pub draft: str = ""
+    /// It was cut off, and goes on with what it did.
+    pub restore: bool = false
+    /// Keep nothing of the chat.
+    pub fleeting: bool = false
+    /// Another model that looks at every change, as ENGINE or ENGINE:MODEL.
+    pub advisor: str = ""
+    /// The model for plans.
+    pub planner: str = ""
+    pub system: str = ""
+    /// Extensions named with `-e`, and their flags.
+    pub extensions: Vec<str> = []
+    pub flags: Vec<str> = []
+    /// Those given as options of their own, which some module must have.
+    pub natives: Vec<str> = []
+    /// What the command line said of the screen and of loading, for `Addons`.
+    pub notes: Vec<(str, str)> = []
 }
 
 priv const DEEPSEEK: str = "https://api.deepseek.com"
 
-priv fn manners(root: str, skills: [Skill]) -> str needs { Machine } {
-    let project = std.sys.Fs.read_text(std.path.join(root, "AGENTS.md")) ?? ""
-    let extra = if project.is_empty() { "" } else { "\n\nThe project's own rules, from AGENTS.md:\n\n${clip(project, 40_000)}" }
-    if !skills.is_empty() {
-        extra.push("\n\nThe project has instructions for some kinds of work. Read the file first when one fits:\n")
+pub fn manners(set: Settings, k: Knows, given: str, skills: [Skill], model: str) -> str needs { Machine } {
+    let extra = "${k.guides()}${memory_opening(k.root)}"
+    if !skills.is_empty() && memory_yes(set, "chat", "skillful") {
+        extra.push("\n\nThere are instructions for some kinds of work. Read them first when one fits: the file, or for a bare name use the `skill` tool:\n")
         for x in skills { extra.push("\n- ${x.path}: ${x.about}") }
     }
-    "You are a coding agent talking with the person whose project this is, in a terminal. Do what they ask, no more, and answer briefly in plain text.
+    let ours = "You are a coding agent talking with the person whose project this is, in a terminal. Do what they ask, no more, and answer briefly in plain text.
 
-You work in $root itself, not in a copy, and others may be working there too: never undo or overwrite changes you did not make. Commands start there; give paths relative to it. Use only the tools offered. Commands cannot write outside the folder or $$TMPDIR, and may have no network. If something is refused, do not look for a way around it; say what was refused.
+You work in ${k.root} itself, not in a copy, and others may be working there too: never undo or overwrite changes you did not make. Commands start there; give paths relative to it. Use only the tools offered. Commands cannot write outside the folder or $$TMPDIR, and may have no network. If something is refused, do not look for a way around it; say what was refused.
 
-Find code with code_search and code_grep. Read a file before you change it. Fix the cause, with the smallest change, in the style of the code around it. Never weaken, skip or delete a test to make it pass. After a change, run the check that shows it works, and report failures as they are. Commit or push only when asked.$extra"
+Find code with code_search and code_grep. Read a file before you change it. Fix the cause, with the smallest change, in the style of the code around it. Never weaken, skip or delete a test to make it pass. After a change, run the check that shows it works, and report failures as they are. Commit or push only when asked."
+    let template: str = match run_setting(k.root, "prompt", "template") { .Some(v) => v.as_str() ?? "", .None => "" }
+    if run_setting(k.root, "prompt", "append") is .Some(v) { for x in parts_of(v) { if x.as_str() is .Some(more) { extra.push("\n\n${std.text.trim(more)}") } } }
+    "${k.system(if !given.is_empty() { given.clone() } else if !template.is_empty() { k.filled(template) } else { "$ours${told_of(set, k.root, model)}" })}$extra"
 }
 
 /// Talks until the person leaves. In a terminal the keyboard is ours all the
 /// while, so that keys pressed during an answer do not end up in the middle.
 pub fn chat_here(w: Wish) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed, std.sys.IoError } {
+    let host: std.sync.Shared<std.sync.Mutex<Hosted>> = std.sync.Shared.new_mutex(Hosted {})
+    defer std.sync.Shared.release_mutex_with(move host) { move h => ext_drop(move h) }
+    provide { Addons.Held(host) } { hosted(w)? }
+}
+
+priv fn hosted(w: Wish) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed, std.sys.IoError } {
     let typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>> = std.sync.Shared.new_mutex([])
     defer std.sync.Shared.release_mutex(move typed)
     if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) { return chats(w, typed, false)? }
@@ -40,15 +75,22 @@ pub fn chat_here(w: Wish) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, std
     defer std.sync.Shared.release_atomic(move wanted)
     let tty: std.os.Fd = std.os.from_raw(0i32)
     defer { let _ = std.os.into_raw(move tty) }
-    let before = std.sys.Tty.raw_mode(tty)?
+    let guard = guard_terminal()
+    let before = match (try std.sys.Tty.raw_mode(tty)) { .Ok(b) => b, .Err(e) => { guard_done(move guard); fail e } }
     let code: Result<u8, Failed> = try told(w, typed, wanted)
     let _ = try std.sys.Stdio.write_out("\u{1b}[?2004l")
-    std.sys.Tty.restore(tty, before)?
+    // A fullscreen chat that failed says why on the screen the person returns to.
+    if code is .Err(_) && Addons.noted("alt") == "on" { let _ = try std.sys.Stdio.write_out("\u{1b}[?1002l\u{1b}[?1006l\u{1b}[?1049l") }
+    let back = try std.sys.Tty.restore(tty, before)
+    guard_done(move guard)
+    back?
     code?
 }
 
 priv fn told(w: Wish, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, wanted: std.sync.Shared<std.sync.Atomic<bool>>) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed } {
-    try { provide { Halt.Key(wanted, typed) } { chats(w, typed, true)? } } catch {
+    let folder: std.sync.Shared<std.sync.Mutex<str>> = std.sync.Shared.new_mutex("")
+    defer std.sync.Shared.release_mutex(move folder)
+    try { provide { Halt.Key(wanted, typed, folder), Person.Here(folder, typed) } { chats(w, typed, true)? } } catch {
         std.sys.IoError { kind, path } => fail Failed { why: "$path: ${kind.message()}" },
         Failed { why } => fail Failed { why },
     }
@@ -58,17 +100,24 @@ priv fn told(w: Wish, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, wanted: s
 priv fn chats(w: Wish, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, screen: bool) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed, std.sys.IoError } {
     let input = std.bytes.Bytes.new()
     let next = w.clone()
+    for n in w.notes { Addons.note(n.0, n.1) }
     while true {
         let t = open_talk(next)?
-        let to = t.go_on(typed, View { screen }, mut input)?
-        if to.is_empty() { break }
-        next = Wish { resume: to, model: "", think: "", ..w.clone() }
+        let to = t.go_on(typed, View { screen, theme: theme_of(t.set), thoughts: t.set.yes("chat", "thoughts"), pace: spinner_pace(t.set)? }, mut input)?
+        if to.nowhere() { break }
+        next = Wish { restore: false, resume: to.name.clone(), model: "", think: "", first: to.first.clone(), draft: to.draft.clone(), dir: if to.dir.is_empty() { next.dir.clone() } else { to.dir.clone() }, ..w.clone() }
     }
     0
 }
 
+/// Where to go from a chat.
+pub struct Way { name: str = "", first: str = "", dir: str = "", draft: str = "" }
+pub fn Way.nowhere(w: Way) -> bool { w.name.is_empty() && w.first.is_empty() && w.dir.is_empty() }
+
 /// A chat that is going on.
-priv struct Talk {
+pub struct Talk {
+    /// Whether answers are read aloud, when the person said so in this chat.
+    said_on: Option<bool> = .None
     name: str
     kept: Kept
     shop: Shop
@@ -76,174 +125,284 @@ priv struct Talk {
     /// For an engine that keeps nothing itself: all that was said.
     messages: Vec<str>
     skills: Vec<Skill>
-    key: str
     again: bool
     budget: f64
     spent: f64 = 0.0
+    set: Settings
+    first: str = ""
+    fleeting: bool = false
+    advisor: str = ""
+    planner: str = ""
+    /// Go on until this is reached, and this command succeeds.
+    goal: str = ""
+    proof: str = ""
+    /// Ask this again and again: how often still, and every so many seconds.
+    again_ask: str = ""
+    rounds: u64 = 0
+    every: u64 = 0
+    /// The last turn was stopped or failed.
+    broke: bool = false
+    /// Say so when it has cost this much.
+    warn: f64 = 0.0
+    /// Put into the line before the person types on.
+    draft: str = ""
 }
 
 priv fn open_talk(w: Wish) -> Talk needs { Machine } fails { Failed, std.sys.IoError } {
     let root = std.sys.Fs.resolve(w.dir)?
-    for c in 0..w.think.len() { if w.think.byte(c) < 97 || w.think.byte(c) > 122 { fail Failed { why: "--think is a word such as low or high" } } }
+    if !((std.sys.Fs.stat(root) ?? fail Failed { why: "there is no folder ${w.dir}" }).kind is .Dir) { fail Failed { why: "${w.dir} is not a folder" } }
+    let _ = think_word(w.think)?
     let again = !w.resume.is_empty()
-    let name = if again { meant(root, w.resume)? } else { new_name() }
-    let kept = if again { kept_of(name)? } else { Kept { root, network: w.network, engine: w.engine, model: w.model.clone(), url: w.url.clone() } }
+    let name = if again { meant(root, w.resume)? } else { match std.sys.Env.var("AGENT_SESSION_ID") { .Some(id) => "${new_name()}-$id", .None => new_name() } }
+    let kept = if again { kept_of(name)? } else { Kept { root: root.clone(), network: w.network, engine: w.engine, model: w.model.clone(), url: w.url.clone() } }
     kept.network = w.network
     if !w.model.is_empty() { kept.model = w.model.clone() }
     if !w.think.is_empty() { kept.think = w.think.clone() }
+    if !w.set.preset_found() { fail Failed { why: "there is no model preset ${w.set.word("", "modelPreset", "modelPreset", "")} in modelPresets" } }
+    if kept.model.is_empty() { kept.model = w.set.role("default") }
+    if kept.think.is_empty() && !again { kept.think = text_at(w.set.preset(), "defaultThinkingLevel") }
     if kept.engine is .Local && kept.url.is_empty() { kept.url = DEEPSEEK.clone() }
     if kept.engine is .Local && kept.model.is_empty() { kept.model = "deepseek-flash" }
-    // Before anything is written, as this is what fails the first time.
-    let key = if kept.engine is .Local { key_for(kept.url)? } else { "" }
+    // A first chat with a model that cannot be used writes nothing. An extension
+    // may be what serves it, so with one we look again after loading.
+    if !again && kept.engine is .Local && (try model_ready(kept.model, kept.url)) is .Err(e) && !ext_any(root, w.extensions)? { fail e }
+    if w.natives.len() > 0 && !ext_any(root, w.extensions)? { fail Failed { why: "there is no option --${w.natives[0]}" } }
     let desk = desk_of(name)
     if !again {
         std.sys.Fs.make_dir_all(std.path.parent(desk) ?? desk)?
         std.sys.Fs.create_dir_mode(desk, 448)?
     }
+    // Before the model is looked for, since an extension may serve it.
+    let loaded: Result<str, Failed> = try ext_load(desk, root, w.extensions, w.flags, Person.there())
+    let unloaded = match loaded { .Ok(_) => "", .Err(e) => e.why.clone() }
+    for n in w.natives {
+        let has = false
+        for x in ext_named(desk, "flags") { if x.as_str() is .Some(f) && f == n { has = true } }
+        if !has && unloaded.is_empty() { if !again { let _ = try std.sys.Fs.remove_tree(desk) }; fail Failed { why: "there is no option --$n, and no extension has that flag" } }
+    }
+    // Nothing else was written yet, and this is what fails the first time.
+    if kept.engine is .Local {
+        let found = try model_ready(kept.model, kept.url)
+        if found is .Err(e) { let why = e.why.clone(); if !again { let _ = try std.sys.Fs.remove_tree(desk) }; fail Failed { why } }
+    }
+    if w.web { kept.web = true }
+    for a in w.also { kept.also.push(std.sys.Fs.resolve(a)?) }
+    for a in w.set.names_of("workspace", "additionalDirectories") {
+        if !(std.sys.Fs.exists(a) ?? false) { fail Failed { why: "workspace.additionalDirectories: there is no folder $a" } }
+        let real = std.sys.Fs.resolve(a)?
+        if !kept.also.contains(real) { kept.also.push(real) }
+    }
     let scratch = std.path.join(desk, "tmp")
     if !(std.sys.Fs.exists(scratch) ?? false) { std.sys.Fs.create_dir_mode(scratch, 448)? }
-    if !w.servers.is_empty() { std.sys.Fs.write_atomic(std.path.join(desk, "mcp.json"), read_servers(w.servers)?)? }
-    let skills = skills_of(kept.root)
-    let rules = manners(kept.root, skills)
+    let offered = if !w.servers.is_empty() { read_servers(w.servers)? } else if again { "" } else { usual_servers(kept.root)? }
+    if !again && w.servers.is_empty() && w.set.on_or("mcp", "enableProjectConfig", true) { offered = with_project(kept.root, offered, false)? }
+    // What an earlier part of the chat cost is not held against this one.
+    let _ = try std.sys.Fs.remove(std.path.join(desk, "paid"))
+    offered = chosen_servers(offered, w.set)
+    keep_chat_servers(desk, if again && w.servers.is_empty() { .None } else { .Some(offered) }, kept.root, w.me)?
+    let k = knows_of(kept.root)
+    let skills = k.skills()
+    let rules = manners(w.set, k, w.system, skills, kept.model)
+    if !kept.also.is_empty() { rules.push("\n\nYou may also read and change files in: ${std.text.join([a.clone() for a in kept.also], ", ")}") }
+    let own_room = if kept.engine is .Local { choose(kept.model, kept.url)?.room } else { 0 }
+    let usual = Mind { engine: kept.engine, model: "", url: "", rules: "", desk: "", me: "" }
+    let sees = !w.set.on_or("images", "blockImages", false) && match w.set.value("chat", "pictures") { .Some(v) => v.as_bool() ?? true, .None => if kept.engine is .Local { choose(kept.model, kept.url)?.place.pictures } else { true } }
+    let more = match w.set.value("chat", "request") { .Some(v) if v.is_object() && v.len() > 0 => { let e = v.encode(); e[1..e.len() - 1].clone() }, _ => "" }
     let messages: Vec<str> = ["{\"role\":\"system\",\"content\":${std.json.encode(rules)}}"]
     for m in std.text.lines(std.sys.Fs.read_text(std.path.join(desk, "talk.jsonl")) ?? "") { messages.push(m.clone()) }
     let t = Talk {
         name,
-        shop: Shop { root: kept.root.clone(), scratch: std.sys.Fs.resolve(scratch)?, network: kept.network, log: std.path.join(std.sys.Fs.resolve(desk)?, "log.jsonl"), looking: kept.looking, servers: servers_in(desk), helpers: Helpers { most: w.helpers, engine: kept.engine, model: kept.model.clone(), url: kept.url.clone(), share: w.budget / 4.0, me: w.me.clone() } },
-        mind: Mind { engine: kept.engine, model: kept.model.clone(), url: kept.url.clone(), rules, desk, me: w.me.clone(), think: kept.think.clone() },
-        kept, messages, skills, key, again, budget: w.budget,
+        shop: Shop { root: kept.root.clone(), scratch: std.sys.Fs.resolve(scratch)?, network: kept.network, log: std.path.join(std.sys.Fs.resolve(desk)?, "log.jsonl"), looking: kept.looking, servers: servers_in(desk), answering: Person.there(), web: kept.web, tidy: w.set.yes("chat", "tidy"), tools: tools_left(w.set, w.tools), also: kept.also.clone(), owner: Posix.pid(), helpers: Helpers { most: tasking(kept.root).helpers(w.helpers), engine: kept.engine, model: kept.model.clone(), url: kept.url.clone(), share: w.budget / 4.0, me: w.me.clone() } },
+        mind: Mind { engine: kept.engine, model: kept.model.clone(), url: kept.url.clone(), rules, desk, me: w.me.clone(), think: kept.think.clone(), room: ways_of(w.set).room.limit(kept.model, own_room, w.set.number(-1.0, "chat", "context", usual.room.to_f64()).to_u64()), others: w.set.list("chat", "fallback"), editor: w.set.word("", "chat", "edit_model", ""), extra: more, sees, watch: if memory_yes(w.set, "ttsr", "enabled") { watches(kept.root) } else { [] }, most: w.budget, until: if w.minutes == 0 { 0 } else { std.sys.Clock.wall().ns + w.minutes.to_i64() * 60_000_000_000 }, how: ways_of(w.set) },
+        kept, messages, skills, again, budget: w.budget, set: w.set.clone(), first: w.first.clone(), draft: w.draft.clone(), fleeting: w.fleeting, advisor: if w.advisor.is_empty() { w.set.role("advisor") } else { w.advisor.clone() }, planner: if w.planner.is_empty() { w.set.role("plan") } else { w.planner.clone() }, warn: w.warn,
     }
+    let l = t.shop.leaves()
+    if !again || !w.approve.is_empty() { l.mode = asking_of(w.set.word(w.approve, "chat", "approve", "never"))? }
+    l.deny = w.set.stricter("deny")
+    l.ask = w.set.stricter("ask")
+    l.allow = w.set.list("chat", "allow")
+    t.shop.keep_leaves(l)?
+    t.shop.keep_file("open", "${Posix.pid()}")?
+    if w.restore { t.restore()? }
+    if !again && memory_yes(t.set, "plan", "enabled") && t.set.yes("plan", "default_on_startup") { t.shop.looking = true; t.kept.looking = true }
+    if !again && t.kept.engine is .Local && t.set.yes("prewalk", "enabled") { t.mind.arm_prewalk(prewalk_target(t.set)) }
+    Person.at(std.path.parent(t.shop.log) ?? "")
     t.keep()?
+    if !unloaded.is_empty() { append(std.path.join(t.mind.desk, "ext-say"), "! $unloaded\n! no extension is loaded: nothing they would guard is guarded\n")? }
+    t.memory_opens()
     t
 }
 
-priv fn Talk.keep(t: Talk) needs { Machine } fails { std.sys.IoError } { std.sys.Fs.write_atomic(std.path.join(t.mind.desk, "chat.json"), std.json.encode(t.kept))? }
+/// The tools of this chat: those named, without those turned off.
+pub fn tools_left(set: Settings, named: str) -> str {
+    let out = if named.is_empty() { set.word("", "chat", "tools", "") } else { named.clone() }
+    for pair in [("lsp", "lsp"), ("web_search", "web_search"), ("generate_image", "make_picture"), ("speechgen", "make_speech"), ("todo", "todo")] {
+        if set.value(pair.0, "enabled") is .Some(v) && !(v.as_bool() ?? true) { out = if out.is_empty() { "-${pair.1}" } else { "$out,-${pair.1}" } }
+    }
+    out
+}
+
+priv fn model_ready(model: str, url: str) needs { Machine } fails { Failed } { let _ = choose(model, url)?.place.keys()? }
+
+pub fn Talk.keep(t: Talk) needs { Machine } fails { std.sys.IoError } { std.sys.Fs.write_atomic(std.path.join(t.mind.desk, "chat.json"), std.json.encode(t.kept))? }
 
 /// Until the person leaves, or goes to the chat whose name it gives back.
-priv fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, view_here: View, mut input: std.bytes.Bytes) -> str needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed, std.sys.IoError } {
+pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, view_here: View, mut input: std.bytes.Bytes) -> Way needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed, std.sys.IoError } {
     let t = given.clone()
     let v = view_here.clone()
+    // Thoughts are shown unless `chat.hide_thinking` is set.
+    v.thoughts = !t.set.yes("chat", "hide_thinking") && Addons.noted("hide_thinking") != "on"
+    let full = if v.screen { full_of(t.set, t.mind.desk)? } else { Full {} }
+    if full.on {
+        let _ = try std.sys.Fs.remove(full.log)
+        v.log = full.log.clone()
+        Addons.note("alt", "on")
+        let _ = try std.sys.Stdio.write_out("${full.enter()}\u{1b}[H\u{1b}[2J")
+    }
+    v.links = hyperlinks_on(t.set)?
+    v.urls = if t.set.value("tui", "showLinkUrl") is .Some(u) { u.as_bool() ?? true } else { true }
     let reach = match t.kept.network { .None => "no network", .Local => "this computer only", .All => "full network" }
-    v.say("$DIM${if t.kept.model.is_empty() { "the engine's own model" } else { plain(t.kept.model) }} in ${t.kept.root} · $reach${if t.shop.looking { " · plan mode" } else { "" }} · /help$OFF\n")?
+    if !t.set.on_or("startup", "quiet", false) {
+        v.say("$DIM${if t.kept.model.is_empty() { "the engine's own model" } else { plain(t.kept.model) }} in ${t.kept.root} · $reach${if t.shop.looking { " · plan mode" } else { "" }} · /help$OFF\n")?
+    }
+    if streamed(t.kept.root) || !t.set.word("", "collab", "auto", "off").is_empty() && t.set.word("", "collab", "auto", "off") != "off" {
+        v.feed = std.path.join(t.mind.desk, "feed.jsonl")
+        let _ = try std.sys.Fs.write_atomic(v.feed, "")
+        let word = t.set.word("", "collab", "auto", "off")
+        if word != "off" { if (try t.share_live(word == "view", "", false)) is .Err(e) { v.say("$DIM${plain(e.why)}$OFF\n")? } }
+    }
+    if v.screen && !t.fleeting { let news = packs_news(t.kept.root, t.set.word("", "packs", "update", "notify"), t.mind.me); if !news.is_empty() { v.say("$DIM$news$OFF\n")? } }
     let had = exchanges(t.name)
     let past: Vec<str> = []
+    if v.screen { past = asked_before(t.kept.root) }
     for x in had { past.push(x.asked.clone()) }
     if !had.is_empty() { v.recall(had[had.len() - 1])? }
     let commands: Vec<str> = []
-    for c in COMMANDS { commands.push("${c.0} ") }
-    for s in t.skills { commands.push("/${s.name} ") }
+    for c in ORDERS { commands.push("${c.0} ") }
+    for c in ext_named(t.mind.desk, "commands") { commands.push("/${text_at(c, "name")} ") }
+    if t.set.on_or("skills", "enableSkillCommands", true) { for x in t.skills { commands.push("/${x.name} ") } }
+    for x in knows_of(t.kept.root).sayings() { commands.push("/${x.name} ") }
     let line = Line.with(past)
-    let to: str = ""
+    line.keys = own_keys(t.set)?
+    line.ways = input_ways(t.set)?
+    line.full = full.clone()
+    line.full.thoughts = v.thoughts
+    terminal_told(t.set)
+    line.vim = t.set.yes("chat", "vim")
+    for c in ext_named(t.mind.desk, "shortcuts") {
+        let chord = c.as_str() ?? continue
+        line.keys.push((key_bytes(chord) ?? continue, "/shortcut $chord"))
+    }
+    for n in status_unknown(t.set) { v.say("${DIM}statusLine: there is no segment ${plain(n)}$OFF\n")? }
+    for said in line.bind()? { v.say("${DIM}keybindings: ${plain(said)}$OFF\n")? }
+    t.ext_begin(mut v)?
+    if links_on(t.set) && !ext_named(t.mind.desk, "linkSchemes").is_empty() && key_bytes("alt-o") is .Some(k) { line.keys.push((k, "/links")) }
+    let foot = if v.screen { t.foot() } else { "" }
+    if !t.draft.is_empty() { if v.screen { line.put(t.draft) } else { v.say("${plain(t.draft)}\n")? }; t.draft = "" }
+    let to = Way {}
+    let next_at: i64 = 0
+    // When a talk that waits is summed up (compaction.idle_*).
+    let idle_at: i64 = 0
     while true {
-        let asked = if v.screen { type_line(mut line, typed, t.kept.root, commands)? } else { next_line(mut input)? }
-        let .Some(text) = asked else { break }
+        t.ext_settle(mut v)?
+        let text: str = ""
+        if t.first.is_empty() && next_post(t.mind.desk) is .Some(from) { t.first = from }
+        if !t.first.is_empty() { text = t.first.clone(); t.first = ""; v.say("› ${plain(text)}\n")? } else if t.rounds > 0 && t.every == 0 && !t.broke { t.rounds -= 1; text = t.again_ask.clone(); v.say("› ${plain(text)}$DIM · ${t.rounds} more$OFF\n")? } else {
+            let scheduled: i64 = if t.every > 0 { next_at } else { 0 }
+            let warm: i64 = warm_due(t.mind.desk, t.set)
+            let due: i64 = scheduled
+            for x in [idle_at, warm] { if x > 0 && (due == 0 || x < due) { due = x } }
+            let got = if v.screen { type_line(mut line, typed, t.kept.root, t.mind.desk, commands, due, foot, t.mind.me, t.writing())? } else { match next_line(mut input)? { .Some(l) => Typed.Text { text: l.clone() }, .None => Typed.End } }
+            match got {
+                .Text { text: said } => text = said.clone(),
+                .End => if v.screen && t.ext_stays(v)? { continue } else { break },
+                .Due => {
+                    let now = std.sys.Clock.wall().ns
+                    if scheduled > 0 && now >= scheduled {
+                        next_at = now + t.every.to_i64() * 1_000_000_000
+                        text = t.again_ask.clone()
+                        v.say("› ${plain(text)}\n")?
+                    } else if idle_at > 0 && now >= idle_at {
+                        idle_at = 0
+                        if line.text.is_empty() { if (try t.idle_room(mut v)) is .Err(e) { v.say("$RED${plain(e.why)}$OFF\n")? } }
+                        continue
+                    } else {
+                        if (try t.warm()) is .Err(e) { v.say("${DIM}${plain(e.why)}$OFF\n")? }
+                        continue
+                    }
+                },
+                .Picture => { match (try t.pasted()) { .Ok(path) => line.put("@$path "), .Err(e) => v.say("$RED${plain(e.why)}$OFF\n")? }; continue },
+                .Find => { if choose_one("Search what you asked ·", newest_first(line.past), "", 0) is .Some(p) { line.text = line.past[line.past.len() - 1 - p.at].clone(); line.at = line.text.len() }; continue },
+                .Order { text: said } => { if (try t.command_line(said, mut v)) is .Err(e) { v.say("$RED${plain(e.why)}$OFF\n")? }; if !t.draft.is_empty() { line.put(t.draft); t.draft = "" }; line.vim = t.set.yes("chat", "vim"); foot = t.foot(); continue },
+                .Editor => { match (try t.edited(line.text)) { .Ok(new) => { line.text = new.clone(); line.at = new.len() }, .Err(e) => v.say("$RED${plain(e.why)}$OFF\n")? }; continue },
+            }
+        }
         let words = std.text.trim(text)
         if words.is_empty() { continue }
+        if v.screen && line.bare_words(words, !exchanges(t.name).is_empty(), commands) is .Some(meant) {
+            if meant.is_empty() { continue }
+            text = meant.clone()
+            words = std.text.trim(text)
+        }
+        text = t.ext_input(text, v)? ?? continue
+        words = std.text.trim(text)
+        if words.is_empty() { continue }
         if words.starts_with("!") { t.by_hand(words[1..words.len()].clone(), v)?; continue }
-        if !words.starts_with("/") || words.contains("\n") { t.turn(text, mut v)?; continue }
+        if !words.starts_with("/") || words.contains("\n") {
+            t.turn(text, mut v)?
+            t.follow(mut v)?
+            if v.screen { foot = t.foot() }
+            let room = t.mind.how.room
+            idle_at = if room.on && room.idle && t.mind.used() >= room.idle_tokens { std.sys.Clock.wall().ns + room.idle_seconds.to_i64() * 1_000_000_000 } else { 0 }
+            continue
+        }
         let at = std.text.find(words, " ") ?? words.len()
         let rest = std.text.trim(words[at..words.len()])
         let did = try t.command(words[0..at].clone(), rest, mut v)
         match did {
             .Ok(.Stay) => {},
-            .Ok(.Leave) => break,
-            .Ok(.Go { name }) => { to = name.clone(); break },
+            .Ok(.Leave) => if !t.ext_stays(v)? { break },
+            .Ok(.Go { way }) => { to = way.clone(); break },
             .Err(e) => v.say("$RED${plain(e.why)}$OFF\n")?,
         }
+        if !t.draft.is_empty() { if v.screen { line.put(t.draft) } else { v.say("${plain(t.draft)}\n")? }; t.draft = "" }
+        if v.screen { foot = t.foot(); line.vim = t.set.yes("chat", "vim") }
+        if t.every > 0 && next_at == 0 { next_at = std.sys.Clock.wall().ns + t.every.to_i64() * 1_000_000_000 }
     }
+    if t.set.yes("chat", "memory") && !one_of(["off", "decisions"], memory_kind(t.kept.root)) && !t.fleeting && exchanges(t.name).len() >= had.len() + 2 {
+        Halt.rearm()
+        v.begin()
+        if (try t.learn(mut v)) is .Err(e) { v.say("${DIM}nothing kept: ${plain(e.why)}$OFF\n")? }
+    }
+    t.memory_closes()
+    if to.nowhere() { t.ext_over(v)? }
     tell("clear", "", false)
+    let _ = t.end_live()
+    hush(t.mind.desk)
+    for f in ["voice", "listening"] { let _ = try std.sys.Fs.remove(std.path.join(t.mind.desk, f)) }
+    let _ = try std.sys.Fs.remove(std.path.join(t.mind.desk, "open"))
+    t.shop.end_jobs()
+    for x in t.shop.end_crew() { v.say("${DIM}not merged: $x; see `checkout diff $x`$OFF\n")? }
     let _ = try std.sys.Fs.remove_tree(t.shop.scratch)
-    if exchanges(t.name).is_empty() { let _ = try std.sys.Fs.remove_tree(t.mind.desk) } else if to.is_empty() {
-        v.say("${DIM}go on with it: ${std.path.file_name(t.mind.me) ?? "agent"} chat --resume ${t.name}$OFF\n")?
+    if to.nowhere() && line.full.on {
+        let _ = try std.sys.Stdio.write_out(line.full.leave())
+        v.log = ""
+        Addons.note("alt", "")
     }
+    if t.fleeting || exchanges(t.name).is_empty() && t.kept.brief.is_empty() && to.name != t.name { let _ = try std.sys.Fs.remove_tree(t.mind.desk) } else if to.nowhere() {
+        v.say("${DIM}go on with it: ${std.path.file_name(t.mind.me) ?? "agent"} chat --resume ${t.name}$OFF\n")?
+    } else if !to.name.is_empty() { t.tidy_copy() }
     to
 }
 
-priv const COMMANDS: [(str, str); 11] = [
-    ("/model", "what this server offers; with a name, use that model"),
-    ("/think", "how much to think, such as low or high"),
-    ("/plan", "look and plan, with the files locked; /go ends it"),
-    ("/go", "carry out the plan"),
-    ("/new", "forget what was said"),
-    ("/chats", "earlier chats in this folder"),
-    ("/resume", "go to one of them, by number or name"),
-    ("/fork", "copy this chat and go on in the copy"),
-    ("/export", "write this chat to a file"),
-    ("/help", "this"),
-    ("/quit", "leave (also Ctrl-D)"),
-]
-
-priv enum Then { Stay, Leave, Go { name: str } }
-
-priv fn Talk.command(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
-    match word {
-        "/quit" | "/exit" => return .Leave,
-        "/help" => {
-            for c in COMMANDS { v.say("${c.0}${std.text.repeat(" ", 10 - c.0.len())}$DIM${c.1}$OFF\n")? }
-            v.say("!COMMAND  ${DIM}run a command yourself, such as !git diff$OFF\n@FILE     ${DIM}in a question, gives the model that file or folder$OFF\n")?
-            if !t.skills.is_empty() { v.say("/SKILL    ${DIM}work by one of the project's ${t.skills.len()} skills, such as /${t.skills[0].name}$OFF\n")? }
-            v.say("\n${DIM}Ctrl-J or Alt-Enter starts a new line, Up and Down bring back what you sent, Tab\ncompletes. Ctrl-C stops the model; what you type meanwhile is kept.$OFF\n")?
-        },
-        "/chats" => {
-            let all = earlier(t.kept.root)
-            if all.is_empty() { v.say("${DIM}none yet$OFF\n")? }
-            for k in 0..all.len() {
-                let first = exchanges(all[k])[0].clone()
-                v.say("${if all[k] == t.name { "●" } else { " " }} ${k + 1}  ${all[k][5..13]}  $DIM${plain(one_line(first.asked, 60))}$OFF\n")?
-            }
-            if !all.is_empty() { v.say("${DIM}/resume NUMBER goes to one$OFF\n")? }
-        },
-        "/resume" => return .Go { name: meant(t.kept.root, if rest.is_empty() { "last" } else { rest })? },
-        "/fork" => {
-            if exchanges(t.name).is_empty() { fail Failed { why: "nothing was said yet" } }
-            return .Go { name: copied(t.name)? }
-        },
-        "/export" => {
-            let path = if rest.is_empty() { "${t.name}.md" } else { rest.clone() }
-            // With the limits of the tools, so it cannot land elsewhere.
-            t.shop.put(path, as_markdown(t.name, exchanges(t.name)))?
-            v.say("${DIM}wrote ${plain(path)}$OFF\n")?
-        },
-        "/new" => {
-            t.messages.truncate(1)
-            t.kept.talk = ""
-            t.kept.branch = false
-            let _ = try std.sys.Fs.remove(std.path.join(t.mind.desk, "talk.jsonl"))
-            t.settle()?
-            v.say("${DIM}forgotten$OFF\n")?
-        },
-        "/model" => {
-            if rest.is_empty() && t.kept.engine is .Local {
-                for n in offered(t.kept.url, t.key)? { v.say("${if n == t.kept.model { "●" } else { " " }} ${plain(n)}\n")? }
-                return .Stay
-            }
-            if !rest.is_empty() { t.kept.model = rest.clone(); t.mind.model = rest.clone(); t.settle()? }
-            v.say("${DIM}model: ${if t.kept.model.is_empty() { "the engine's own" } else { plain(t.kept.model) }}$OFF\n")?
-        },
-        "/think" => {
-            for c in 0..rest.len() { if rest.byte(c) < 97 || rest.byte(c) > 122 { fail Failed { why: "that is a word such as low or high" } } }
-            if !rest.is_empty() { t.kept.think = if rest == "default" { "" } else { rest.clone() }; t.mind.think = t.kept.think.clone(); t.settle()? }
-            v.say("${DIM}thinking: ${if t.kept.think.is_empty() { "the engine's default" } else { t.kept.think }}$OFF\n")?
-        },
-        "/plan" => {
-            t.lock(true)?
-            v.say("${DIM}plan mode: the files are locked until /go$OFF\n")?
-            if !rest.is_empty() { t.turn(rest, mut v)? }
-        },
-        "/go" => {
-            if !t.shop.looking { fail Failed { why: "there is no plan; /plan starts one" } }
-            t.lock(false)?
-            t.turn(if rest.is_empty() { "Go ahead with the plan." } else { "Go ahead with the plan. $rest" }, mut v)?
-        },
-        _ => {
-            for s in t.skills {
-                if word == "/${s.name}" { t.turn("Read ${s.path} and work by it.${if rest.is_empty() { "" } else { "\n\n$rest" }}", mut v)?; return .Stay }
-            }
-            fail Failed { why: "there is no $word; see /help" }
-        },
-    }
-    .Stay
+/// A command that a key stands for. It cannot go to another chat.
+priv fn Talk.command_line(mut t: Talk, said: str, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed } {
+    if !said.starts_with("/") { t.turn(said, mut v)?; return }
+    let at = std.text.find(said, " ") ?? said.len()
+    match t.command(said[0..at].clone(), std.text.trim(said[at..said.len()]), mut v)? { .Go { way } => { let _ = way; fail Failed { why: "type $said yourself; it leaves this chat" } }, _ => {} }
 }
+
+priv fn newest_first(all: [str]) -> Vec<str> { let out = [a.clone() for a in all]; out.reverse(); out }
 
 priv fn copied(name: str) -> str needs { Machine } fails { Failed } {
     try { fork(name)? } catch {
@@ -252,15 +411,24 @@ priv fn copied(name: str) -> str needs { Machine } fails { Failed } {
     }
 }
 
-priv fn Talk.lock(mut t: Talk, on: bool) needs { Machine } fails { Failed } { t.shop.looking = on; t.kept.looking = on; t.settle()? }
+pub fn Talk.lock(mut t: Talk, on: bool) needs { Machine } fails { Failed } { t.shop.looking = on; t.kept.looking = on; t.settle()? }
 
-priv fn Talk.settle(t: Talk) needs { Machine } fails { Failed } {
+pub fn Talk.settle(t: Talk) needs { Machine } fails { Failed } {
     try { t.keep()? } catch { std.sys.IoError { kind, path } => fail Failed { why: "$path: ${kind.message()}" } }
 }
 
 /// Runs a command for the person alone: the model does not get to see it.
-priv fn Talk.by_hand(t: Talk, command: str, v: View) needs { Machine, std.sys.Stdio } fails { Failed } {
+pub fn Talk.by_hand(t: Talk, command: str, v: View) needs { Machine, std.sys.Stdio } fails { Failed } {
     Halt.rearm()
+    if ext_hears(t.mind.desk, "user_bash") {
+        let r = ext_emit(t.mind.desk, "user_bash", "{\"command\":${std.json.encode(command)},\"excludeFromContext\":true,\"cwd\":${std.json.encode(t.kept.root)}}")?
+        t.ext_show(v)?
+        if !(dig(r, ["result"]) is .Null) {
+            v.say(plain(clip(text_at(dig(r, ["result"]), "output"), 20_000)))?
+            v.say("\n")?
+            return
+        }
+    }
     let ran = try t.shop.run(["/bin/bash", "-c", command.clone()], 600)
     match ran {
         .Ok(r) => {
@@ -273,7 +441,7 @@ priv fn Talk.by_hand(t: Talk, command: str, v: View) needs { Machine, std.sys.St
 }
 
 /// The files and folders named with `@` in `text`, for the model.
-priv fn Talk.attached(t: Talk, text: str, v: View) -> str needs { Machine, std.sys.Stdio } fails { Failed } {
+pub fn Talk.attached(t: Talk, text: str, v: View) -> str needs { Machine, std.sys.Stdio } fails { Failed } {
     let out: str = ""
     for part in std.text.split(std.text.replace(text, "\n", " "), " ") {
         if part.len() < 2 || !part.starts_with("@") { continue }
@@ -287,9 +455,10 @@ priv fn Talk.attached(t: Talk, text: str, v: View) -> str needs { Machine, std.s
         let found = try std.sys.Fs.stat(at)
         let .Ok(f) = found else { continue }
         let far = Outside.none()
-        let got = if f.kind is .Dir { try t.shop.act("attach", "bash", "{\"command\":${std.json.encode("ls -1p -- ${quoted(path)}")}}", mut far) } else { try t.shop.act("attach", "read", "{\"path\":${std.json.encode(path)}}", mut far) }
+        let got = try t.shop.act("attach", "read", "{\"path\":${std.json.encode(path)}}", mut far)
         far.close()
         match got {
+            .Ok(body) if body.starts_with(PICTURE) => { v.say("$DIM  + ${plain(path)}$OFF\n")?; out.push("\n\n[A picture: ${plain(path)}. Look at it with `read`.]") },
             .Ok(body) => { v.say("$DIM  + ${plain(path)}$OFF\n")?; out.push("\n\n<file path=${std.json.encode(path)}>\n$body\n</file>") },
             .Err(e) => v.say("$RED  ${plain(path)}: ${plain(e.why)}$OFF\n")?,
         }
@@ -301,32 +470,166 @@ priv fn quoted(word: str) -> str { "'${std.text.replace(word, "'", "'\\''")}'" }
 
 priv const PLANNING: str = "[Plan mode: the files are locked. Look into it, then answer with a short plan: what to change and where, and how to check it. Do not try to change anything.]\n\n"
 
+/// The tools of one who only directs others.
+priv const HANDS_OFF: str = "-edit,-write,-apply_patch,-conflicts,-bash,-eval"
+priv const DIRECTING: str = "[You direct; others do the work. Keep a few helpers of the `crew` going in the background, each with a part of its own, use `send` to steer them or give them the next part, and look at what they did before you go on. You cannot change files yourself.]\n\n"
+
+pub fn Talk.directing(t: Talk) -> bool { t.shop.tools == HANDS_OFF }
+
 /// Asks the model, and shows and keeps what comes of it.
-priv fn Talk.turn(mut t: Talk, text: str, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+pub fn Talk.turn(mut t: Talk, text: str, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    hush(t.mind.desk)
     Halt.rearm()
     v.begin()
-    let prompt = "${if t.shop.looking { PLANNING } else { "" }}$text${t.attached(text, v)?}"
+    t.mind.within()?
+    Addons.note("warm", if t.set.yes("cache", "warm") { "on" } else { "" })
+    let k = knows_of(t.kept.root)
+    let brief = "${if t.kept.brief.is_empty() { "" } else { "${summed(t.kept.brief)}\n\n" }}${if t.kept.other_way.is_empty() { "" } else { "[We also went another way from here, and left it. What came of it:]\n\n${t.kept.other_way}\n\n" }}"
+    Addons.note("abort", "")
+    let words = keywords(t.set, text, t.shop.may_use("crew") && t.shop.helpers.most > 0, if t.kept.engine is .Local { t.mind.choice()?.place.tongue } else { .Claude })
+    let _ = try std.sys.Fs.remove(std.path.join(t.mind.desk, "next"))
+    let prompt: str = "$brief${t.recalled(text, mut v)?}${k.reminder()}${t.shop.crew_news()}${t.shop.job_news()}${if t.directing() { DIRECTING } else { "" }}${if t.shop.looking { PLANNING } else { "" }}${t.mind.left_advice()}$text${t.attached(text, v)?}${words.1}"
     tell("working", text, false)
-    let went: Result<str, Failed> = if t.kept.engine is .Local { try t.mind.converse(t.shop, prompt, t.key, mut t.messages, mut v) } else { try t.elsewhere(prompt, mut v) }
-    match went {
-        .Ok(note) => { v.say("$DIM${v.took()}${if note.is_empty() { "" } else { " · $note" }}${if t.shop.looking { " · plan mode" } else { "" }}$OFF\n")?; tell("done", text, v.long()) },
-        .Err(e) => { v.rest()?; v.say("$RED${plain(e.why)}$OFF\n")?; tell("error", text, v.long()) },
+    v.tells(Fed { kind: "ask", text: text.clone(), who: guest_of(t.mind.desk, text) })
+    t.shop.keep_file("asking", text)?
+    if v.screen {
+        // For commands that get the screen.
+        let tty: std.os.Fd = std.os.from_raw(1i32)
+        let size = try std.sys.Tty.winsize(tty)
+        let _ = std.os.into_raw(move tty)
+        if size is .Ok(z) { let _ = try std.sys.Fs.write_atomic(std.path.join(t.shop.scratch, ".size"), "${z.rows} ${z.cols}\n") }
     }
-    append(std.path.join(t.mind.desk, "turns.jsonl"), "${std.json.encode(Exchange { asked: text.clone(), said: v.last.clone() })}\n")?
+    let at = t.messages.len()
+    let era = t.mind.era()
+    let mind = t.mind.clone()
+    // A word for how much to think, and another model for plans.
+    if !words.0.is_empty() { t.mind.think = words.0.clone() }
+    if t.shop.looking && !t.planner.is_empty() { t.mind.model = t.planner.clone() }
+    let system = t.messages[0].clone()
+    t.ext_note(v.screen, false)
+    if ext_hears(t.mind.desk, "before_agent_start") {
+        let r = ext_emit(t.mind.desk, "before_agent_start", "{\"prompt\":${std.json.encode(text)},\"systemPrompt\":${std.json.encode(t.mind.rules)},\"reason\":\"prompt\"}")?
+        if dig(r, ["systemPrompt"]).as_str() is .Some(new) { t.messages[0] = "{\"role\":\"system\",\"content\":${std.json.encode(new)}}" }
+        if !text_at(r, "message").is_empty() { prompt.push("\n\n${text_at(r, "message")}") }
+    }
+    let added = ext_added(t.mind.desk, "next")
+    if !added.is_empty() { prompt.push("\n\n[From an extension:]\n$added") }
+    let _ = ext_emit(t.mind.desk, "agent_start", "{}")?
+    t.ext_show(v)?
+    let listed = std.json.encode(t.shop.steps())
+    let went: Result<str, Failed> = if t.kept.engine is .Local { try t.mind.converse(t.shop, prompt, mut t.messages, mut v) } else { try t.elsewhere(prompt, mut v) }
+    t.mind = mind
+    t.messages[0] = system
+    t.broke = went is .Err(_)
+    if ext_hears(t.mind.desk, "agent_end") {
+        let all: Vec<str> = [std.json.encode(m) for m in t.messages[1..t.messages.len()]]
+        let _ = ext_emit(t.mind.desk, "agent_end", "{\"messages\":[${std.text.join(all, ",")}]}")?
+    }
+    t.ext_show(v)?
+    let steps = t.shop.steps()
+    if std.json.encode(steps) != listed { v.say(steps.shown())? }
+    match went {
+        .Ok(note) => {
+            if !brief.is_empty() { t.kept.brief = ""; t.kept.other_way = ""; t.settle()? }
+            v.say("$DIM${v.took()}${if note.is_empty() { "" } else { " · $note" }}${if t.shop.looking { " · plan mode" } else { "" }}${t.running()}$OFF\n")?
+            v.tells(Fed { kind: "done", text: t.foot() })
+            tell("done", text, v.long() && t.set.word("", "completion", "notify", "on") != "off")
+        },
+        .Err(e) => { v.rest()?; v.trouble = e.why.clone(); v.say("$RED${plain(e.why)}$OFF\n")?; v.tells(Fed { kind: "error", text: e.why.clone() }); tell("error", text, v.long() && t.set.word("", "error", "notify", "off") != "off") },
+    }
+    append(std.path.join(t.mind.desk, "turns.jsonl"), "${std.json.encode(Exchange { asked: text.clone(), said: v.last.clone(), at, era })}\n")?
+    if !t.broke { if v.screen { t.read_out(v.last) }; t.memory_hears(text); if v.screen && t.set.yes("chat", "predict") && !t.fleeting { memory_begin(t.mind.me, ["predict", t.name.clone()]) } }
+    let _ = try std.sys.Fs.remove(std.path.join(t.mind.desk, "asking"))
+    t.shop.freeze_tabs()
+    t.name_it(mut v)
+    t.warn_of_cost(v)?
+}
+
+pub fn Talk.running(t: Talk) -> str needs { Machine } {
+    let n: u64 = 0
+    for j in t.shop.jobs() { if j.contains("  running ") { n += 1 } }
+    let h = t.shop.crew_busy()
+    "${if n == 0 { "" } else { " · $n job${if n == 1 { "" } else { "s" }} running" }}${if h == 0 { "" } else { " · $h at work" }}"
+}
+
+/// What is asked after an answer without the person: what the other model
+/// found, and to go on until the goal is reached.
+pub fn Talk.follow(mut t: Talk, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    if !t.advisor.is_empty() && !t.broke && !t.shop.looking {
+        let change = t.shop.run(["/bin/bash", "-c", "git diff HEAD 2>/dev/null; git ls-files -oz --exclude-standard | head -c 20000 | xargs -0 -n1 git diff --no-index /dev/null 2>/dev/null; true"], 60)?.text
+        let mark = std.path.join(t.mind.desk, "advised")
+        if !std.text.trim(change).is_empty() && change != (std.sys.Fs.read_text(mark) ?? "") {
+            t.shop.keep_file("advised", change)?
+            v.say("${DIM}${plain(t.advisor)} looks at the change$OFF\n")?
+            let j = Saved { task: exchanges(t.name)[exchanges(t.name).len() - 1].asked.clone(), check: "", root: t.kept.root.clone(), network: .None, engine: t.kept.engine, model: "", url: t.kept.url.clone(), second: t.advisor.clone() }
+            match (try second_look(j, change, t.money_left()?, 900, t.mind.me)) {
+                .Ok(o) => { t.spent += o.1; if !o.0.correct { t.turn("${t.advisor} looked at your change:\n\n${o.0.shown()}\nTest each point before you believe it. Mend what is right, and say what is not.", mut v)? } else { v.say("${DIM}${plain(t.advisor)} found nothing$OFF\n")? } },
+                .Err(e) => v.say("$RED${plain(t.advisor)}: ${plain(e.why)}$OFF\n")?,
+            }
+        }
+    }
+    let round: u64 = 0
+    while !t.goal.is_empty() && !t.broke {
+        round += 1
+        if round > 50 { v.say("${DIM}50 rounds and no end; /goal starts again$OFF\n")?; t.goal = ""; t.ext_goal()?; return }
+        let claimed = v.last.contains("GOAL REACHED")
+        let why: str = "You have not said GOAL REACHED. Go on, or say what stops you."
+        if claimed {
+            if t.proof.is_empty() { t.goal = ""; t.ext_goal()?; v.say("${GREEN}✓$OFF goal reached\n")?; return }
+            let ran = t.shop.run(["/bin/bash", "-c", t.proof.clone()], LONGEST)?
+            if ran.code == 0 { t.goal = ""; t.ext_goal()?; v.say("${GREEN}✓$OFF goal reached: ${plain(t.proof)}\n")?; return }
+            why = "The goal is not reached: `${t.proof}` ends with [exit ${ran.code}]\n${t.shop.shown(ran.text, 8_000)?}"
+        }
+        t.turn(why, mut v)?
+    }
+    t.remind(mut v)?
+    t.ext_stop(mut v)?
+}
+
+/// With `todo.reminders`, a list with steps left is brought up again.
+priv fn Talk.remind(mut t: Talk, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    let most: f64 = t.set.number(-1.0, "todo", "remindersMax", 3.0)
+    let tried: u64 = 0
+    while t.set.yes("todo", "reminders") && !t.broke && !t.shop.looking && tried.to_f64() < most {
+        let todos: Vec<str> = []
+        let open: Vec<str> = []
+        for x in t.shop.steps().items {
+            if x.state != "open" && x.state != "doing" { continue }
+            todos.push("{\"content\":${std.json.encode(x.text)},\"status\":\"${if x.state == "doing" { "in_progress" } else { "pending" }}\"}")
+            open.push("- ${x.text}")
+        }
+        if open.is_empty() { return }
+        tried += 1
+        ext_tell(t.mind.desk, "todo_reminder", "{\"todos\":[${std.text.join(todos, ",")}],\"attempt\":$tried,\"maxAttempts\":${most.to_i64()}}")?
+        v.say("${DIM}steps are left; reminding ($tried of ${most.to_i64()})$OFF\n")?
+        t.turn("Your list still has steps that are not done:\n${std.text.join(open, "\n")}\n\nGo on with them, or mark as dropped those that need no doing.", mut v)?
+    }
+}
+
+pub fn Talk.money_left(t: Talk) -> f64 needs { Machine } fails { Failed } {
+    let left = t.budget - t.paid() - t.shop.reserved()
+    if left <= 0.0 { fail Failed { why: "the budget of this chat is spent; start again with a larger --budget" } }
+    left
 }
 
 /// A turn with an engine that runs its own loop. Gives back what it cost.
-priv fn Talk.elsewhere(mut t: Talk, prompt: str, mut v: View) -> str needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
-    let left = t.budget - t.spent - t.shop.helped() - t.shop.reserved()
-    if left <= 0.0 { fail Failed { why: "the budget of this chat is spent; start again with a larger --budget" } }
-    let turn = if t.kept.engine is .Claude { t.mind.claude_live(t.shop, prompt, t.kept.talk, t.kept.branch, left, mut v)? } else {
-        if v.screen { v.say("${DIM}working · Ctrl-C stops$OFF\n")? }
-        let got = t.mind.turn(t.shop, prompt, t.kept.talk, left, 3_600)?
-        if !got.said.is_empty() { v.speak(got.said)?; v.rest()? }
-        got
+pub fn Talk.elsewhere(mut t: Talk, prompt: str, mut v: View) -> str needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    let left = t.money_left()?
+    let turn = match t.kept.engine {
+        .Claude => t.mind.claude_live(t.shop, prompt, t.kept.talk, t.kept.branch, left, mut v)?,
+        .Codex => t.mind.codex_live(t.shop, prompt, t.kept.talk, mut v)?,
+        .Omp => t.mind.omp_live(t.shop, prompt, t.kept.talk, left, mut v)?,
+        .Acp => t.mind.outer_live(t.shop, t.set, prompt, t.so_far(), t.kept.talk, mut v)?,
+        .Local => fail Failed { why: "this engine has its loop here" },
     }
     t.spent += turn.cost
     if !turn.talk.is_empty() && turn.talk != t.kept.talk { t.kept.talk = turn.talk.clone(); t.kept.branch = false; t.settle()? }
     if !turn.trouble.is_empty() { fail Failed { why: turn.trouble } }
     if turn.cost > 0.0 && turn.cost < 0.001 { "under $$0.001" } else if turn.cost > 0.0 { "$$${std.text.fmt_f64_fixed(turn.cost, 3)}" } else { "" }
+}
+
+/// Help with writing is there unless it was turned off; correcting is not.
+priv fn Talk.writing(t: Talk) -> Help {
+    let spells = memory_yes(t.set, "chat", "spelling")
+    Help { on: spells || t.set.word("", "chat", "words", "auto") != "off", corrects: spells && t.set.yes("chat", "autocorrect"), emoji: memory_yes(t.set, "chat", "emoji"), holds: t.set.yes("voice", "hold"), submit: t.set.word("", "voice", "submit", "never") }
 }

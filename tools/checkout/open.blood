@@ -299,8 +299,7 @@ priv fn Places.fill(p: Places, r: Record, w: Wish, tracked: bool, origin: Option
             wanted.push(path.clone())
         }
         files = wanted.len()
-        let trouble = std.tasks.par_map_dynamic(wanted.view_of(), 64, { path: str => try clone(std.path.join(record.source, path), std.path.join(record.path, path)) })
-        for t in move trouble { t? }
+        clone_all([ (std.path.join(record.source, path), std.path.join(record.path, path)) for path in wanted ])?
     } else {
         if !head.is_empty() { Repo { store: theirs.clone(), tree: record.path.clone() }.git(["read-tree", "--reset", head.clone()])? }
         ours.git(["read-tree", "--reset", if tree.is_empty() { head.clone() } else { tree.clone() }])?

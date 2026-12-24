@@ -1,0 +1,149 @@
+namespace agent
+
+/// A WebSocket (RFC 6455) to a server on this computer or the person's own.
+pub struct Ws {
+    pub sock: i32
+    priv got: std.bytes.Bytes = std.bytes.Bytes.new()
+    priv part: Vec<u8> = []
+    /// We are the server: what we send is not masked.
+    pub serving: bool = false
+}
+
+priv const MOST_MESSAGE: u64 = 67_108_864
+
+priv fn four_bytes() -> Vec<u8> needs { std.sys.Clock } {
+    let seed = std.crypto.sha1(std.bytes.of_str("${std.sys.Clock.wall().ns}"))
+    [seed[0], seed[1], seed[2], seed[3]]
+}
+
+/// Opens `ws://HOST:PORT/PATH`.
+pub fn ws_open(url: str) -> Ws needs { Machine } fails { Failed } {
+    if !url.starts_with("ws://") { fail Failed { why: "$url is not a ws:// address" } }
+    let rest = url[5..url.len()].clone()
+    let slash = std.text.find(rest, "/") ?? rest.len()
+    let host = rest[0..slash].clone()
+    let colon = std.text.rfind(host, ":") ?? fail Failed { why: "$url has no port" }
+    let port = std.num.parse_u64(host[colon + 1..host.len()]) ?? fail Failed { why: "$url has no port" }
+    let name = std.text.trim_matches(std.text.trim_matches(host[0..colon].clone(), "["), "]")
+    let ip = if name == "localhost" { "127.0.0.1" } else { name }
+    let sock = dialled(ip, (port % 65_536).to_u16()) ?? fail Failed { why: "nothing listens at $host" }
+    ws_on(sock, host, rest[slash..rest.len()].clone(), "", url)?
+}
+
+/// Asks for a WebSocket on a connection that is open. `heads` are lines of our
+/// own, each with its end.
+pub fn ws_on(sock: i32, host: str, path: str, heads: str, url: str) -> Ws needs { Machine } fails { Failed } {
+    let ws = Ws { sock }
+    let key = std.enc.base64_str(std.crypto.sha1(std.bytes.of_str("${std.sys.Clock.wall().ns}/${Posix.pid()}"))[0..16], .Standard)
+    ws.send_bytes(std.bytes.of_str("GET $path HTTP/1.1\r\nHost: $host\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: $key\r\nSec-WebSocket-Version: 13\r\n$heads\r\n"))?
+    let until = std.sys.Clock.wall().ns + 10_000_000_000
+    let end: u64 = 0
+    while true {
+        let head = std.text.from_utf8_lossy(ws.got.view_of())
+        if place(head, "\r\n\r\n", 0) is .Some(at) { end = at + 4; break }
+        ws.more(until)?
+    }
+    let head = std.text.from_utf8_lossy(ws.got.view_range(0, end))
+    let proof = std.enc.base64_str(std.crypto.sha1(std.bytes.of_str("${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11")), .Standard)
+    if !head.starts_with("HTTP/1.1 101") || !head.contains(proof) { shut(sock); fail Failed { why: "$url did not take the WebSocket: ${clip(head, 300)}" } }
+    ws.got.consume(end)
+    ws
+}
+
+/// Waits for more bytes, until a time.
+priv fn Ws.more(mut w: Ws, until: i64) needs { Machine } fails { Failed } {
+    while true {
+        match came(w.sock, mut w.got) {
+            .Some => return,
+            .End => fail Failed { why: "the other side closed the connection" },
+            .Nothing => {},
+        }
+        if Halt.asked() { fail Failed { why: "stopped by the person" } }
+        if std.sys.Clock.wall().ns > until { fail Failed { why: "the other side did not answer in time" } }
+        std.sys.Clock.sleep(std.time.millis(2))
+    }
+}
+
+priv fn Ws.send_bytes(mut w: Ws, bytes: [u8]) needs { Machine } fails { Failed } {
+    let all = std.bytes.Bytes.new()
+    all.push_bytes(bytes)
+    let sent: u64 = 0
+    let until = std.sys.Clock.wall().ns + 30_000_000_000
+    while sent < all.len() {
+        let n = gave(w.sock, all, sent) ?? fail Failed { why: "the other side closed the connection" }
+        sent += n
+        if n == 0 {
+            if std.sys.Clock.wall().ns > until { fail Failed { why: "the other side takes nothing" } }
+            std.sys.Clock.sleep(std.time.millis(2))
+        }
+    }
+}
+
+/// A client's frames are masked.
+priv fn Ws.frame(mut w: Ws, kind: u8, body: [u8]) needs { Machine } fails { Failed } {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(128 + kind)
+    let n = body.len()
+    let marked: u8 = if w.serving { 0 } else { 128 }
+    if n < 126 { out.push_byte(marked + n.to_u8()) } else if n < 65_536 { out.push_byte(marked + 126); out.push_u16_be(n.to_u16()) } else { out.push_byte(marked + 127); out.push_u64_be(n) }
+    if w.serving { out.push_bytes(body) } else {
+        let mask = four_bytes()
+        out.push_bytes(mask)
+        for k in 0..n { out.push_byte(body[k] ^ mask[k % 4]) }
+    }
+    w.send_bytes(out.view_of())?
+}
+
+pub fn Ws.send(mut w: Ws, text: str) needs { Machine } fails { Failed } { w.frame(1, std.bytes.of_str(text))? }
+
+/// The next message, waiting until a time.
+pub fn Ws.read(mut w: Ws, until: i64) -> str needs { Machine } fails { Failed } {
+    while true {
+        while w.got.len() < 2 { w.more(until)? }
+        let head = w.got.view_range(0, 2)
+        let done = head[0] >= 128
+        let kind = head[0] % 16
+        let masked = head[1] >= 128
+        let short = (head[1] % 128).to_u64()
+        let extra: u64 = if short == 126 { 2 } else if short == 127 { 8 } else { 0 }
+        while w.got.len() < 2 + extra { w.more(until)? }
+        let n = short
+        if extra > 0 {
+            n = 0
+            for b in w.got.view_range(2, 2 + extra) { n = n * 256 + b.to_u64() }
+        }
+        if n > MOST_MESSAGE || w.part.len() + n > MOST_MESSAGE { fail Failed { why: "the browser sent more than 64 MB at once" } }
+        // What a client sends is masked.
+        let key: u64 = if masked { 4 } else { 0 }
+        while w.got.len() < 2 + extra + key + n { w.more(until)? }
+        let raw = w.got.view_range(2 + extra + key, 2 + extra + key + n)
+        let mask = w.got.view_range(2 + extra, 2 + extra + key)
+        let body: Vec<u8> = []
+        for k in 0..n { body.push(if key == 4 { raw[k] ^ mask[k % 4] } else { raw[k] }) }
+        if kind == 8 { fail Failed { why: "the other side closed the connection" } }
+        w.got.consume(2 + extra + key + n)
+        if kind == 9 { w.frame(10, body)?; continue }
+        if kind == 10 { continue }
+        for b in body { w.part.push(b) }
+        if done {
+            let text = std.text.from_utf8_lossy(w.part)
+            w.part = []
+            return text
+        }
+    }
+    ""
+}
+
+/// Whether a whole message, or a part of one, is here already.
+pub fn Ws.ready(mut w: Ws) -> bool needs { Machine } fails { Failed } {
+    while true {
+        match came(w.sock, mut w.got) { .Some => {}, .End => fail Failed { why: "the other side closed the connection" }, .Nothing => break }
+    }
+    if w.got.len() < 2 { return false }
+    let short = (w.got.view_range(1, 2)[0] % 128).to_u64()
+    let extra: u64 = if short == 126 { 2 } else if short == 127 { 8 } else { 0 }
+    if w.got.len() < 2 + extra { return false }
+    let n = short
+    if extra > 0 { n = 0; for b in w.got.view_range(2, 2 + extra) { n = n * 256 + b.to_u64() } }
+    w.got.len() >= 2 + extra + n
+}

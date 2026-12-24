@@ -30,7 +30,8 @@ what we use `ovnfs` for.
   runs for this; see "Mounted checkouts".
 - **`--copy` copies instead**, with macOS `clonefile`, so a copy uses new space
   only for what is changed in it. It needs no server and no mount. The folder
-  and the checkouts must be on one APFS disk. A folder without Git is always
+  and the checkouts must be on one APFS disk. On Linux the files are copied, so
+  such a checkout takes as much space as the folder. A folder without Git is always
   copied, and so is one that cannot be mounted (you are told why). `--lazy`
   fails in that case instead.
 - **You get the files as they are**, with edits not yet committed, and package
@@ -45,6 +46,8 @@ what we use `ovnfs` for.
   If anything conflicts, nothing is written to the folder. The conflict markers
   go in the checkout, to be resolved there before `apply` runs again.
   Applies of two checkouts of a folder take turns.
+- `apply` needs Git 2.50 or newer. Older versions follow renames in this merge
+  and cannot be told not to.
 - `apply` never carries package folders, ignored files, or `.beads`.
 
 ## Snapshots and forks

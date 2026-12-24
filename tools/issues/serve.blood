@@ -1,0 +1,195 @@
+/// The server: takes GitHub's webhook, starts what is due, and shows a page to
+/// the person at this computer. It never posts anything.
+namespace issues
+
+/// A secret of ours, made on first use and kept where only the owner reads it.
+pub fn secret(name: str) -> str needs { Own, std.sys.Random } fails { Refused } {
+    let path = std.path.join(home(), name)
+    let had = std.text.trim(std.sys.Fs.read_text(path) ?? "")
+    if !had.is_empty() { return had }
+    let b = std.sys.Random.bytes(24) ?? fail Refused { why: "no random numbers" }
+    let made = std.text.to_hex(b)
+    try {
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 384)?
+        let wrote = try std.sys.Fs.write_all(fd, std.bytes.of_str("$made\n"))
+        std.sys.Fs.close(move fd)?
+        if wrote is .Err(e) { fail e }
+    } catch { std.sys.IoError { kind, .. } => fail Refused { why: "cannot write $path: ${kind.message()}" } }
+    made
+}
+
+/// What the page shows.
+@derive(std.Json)
+priv struct State { events: Vec<Event>, drafts: Vec<Draft>, repos: Vec<Repo>, parallel: u64, at: i64 }
+@derive(std.Json)
+priv struct Told { said: str }
+@derive(std.Json)
+priv struct Asked { id: str = "", repo: str = "", number: u64 = 0, words: str = "" }
+@derive(std.Json)
+priv struct Holding { repo: Repo, items: Vec<Item>, fresh: u64, home: str }
+
+/// Without telling how much of it was right.
+priv fn same(a: str, b: str) -> bool { std.crypto.ct_eq(std.crypto.sha256(std.bytes.of_str(a)), std.crypto.sha256(std.bytes.of_str(b))) }
+
+/// A web page elsewhere must not reach us, whatever name it points at us.
+priv fn at_home(req: http.Request) -> bool {
+    let host = std.text.lower(req.header("host") ?? "")
+    let name = host.clone()
+    let port = try std.text.rfind(host, ":")
+    if port is .Ok(p) { name = host[0..p].clone() }
+    if !(name == "localhost" || name == "127.0.0.1") { return false }
+    let origin = std.text.lower(req.header("origin") ?? "")
+    origin.is_empty() || origin == "http://$host"
+}
+
+priv fn page(kind: str, text: str) -> http.Response {
+    http.Response.text(200u16, text.clone())
+        .with_content_type(kind)
+        .with_header("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+        .with_header("X-Content-Type-Options", "nosniff")
+        .with_header("Referrer-Policy", "no-referrer")
+        .with_header("Cache-Control", "no-store")
+}
+
+priv fn said(status: u16, what: str) -> http.Response { http.Response.json(status, Told { said: what.clone() }) }
+
+/// GitHub's delivery. Only its signature lets it in.
+priv fn delivery(hook: str, mut req: http.Request) -> http.Response needs { Own } fails { Refused } {
+    if !verified(hook, req.body_bytes(), req.header("x-hub-signature-256") ?? "") { return said(401u16, "the signature is not right") }
+    let kind = req.header("x-github-event") ?? ""
+    if kind == "ping" { return said(200u16, "pong") }
+    let p = std.json.Value.parse_bytes(req.body_bytes()) ?? return said(400u16, "this is not JSON")
+    said(202u16, arrive(settings()?, kind, p)?)
+}
+
+priv fn answer(key: str, me: str, mut req: http.Request) -> http.Response needs { Own } fails { Refused } {
+    if !at_home(req) { return said(403u16, "this Host or Origin is not the server's own") }
+    let id = req.route_id()
+    if id == 1u32 { return page("text/html; charset=utf-8", PAGE) }
+    if id == 2u32 { return page("text/javascript; charset=utf-8", SCRIPT) }
+    if id == 3u32 { return page("text/css; charset=utf-8", STYLE) }
+    if !same(req.header("x-key") ?? "", key) { return said(401u16, "the key is not right; `issues key` prints it") }
+    if id == 4u32 {
+        let s = settings()?
+        return http.Response.json(200u16, State { events: events(), drafts: drafts(), repos: s.repos, parallel: s.parallel, at: now() })
+    }
+    let w = std.json.decode<Asked>(std.text.from_utf8_lossy(req.body_bytes())) ?? return said(400u16, "this is not what is wanted")
+    match id {
+        5u32 => { again(w.id)?; said(200u16, "it is tried again") },
+        6u32 => { halt(w.id, "stopped by hand")?; said(200u16, "stopped") },
+        7u32 => { urge(w.id)?; said(200u16, "it is next") },
+        8u32 => { let s = settings()?; said(200u16, order(s, s.must(w.repo)?, w.number, [])?) },
+        9u32 => { start_alone(me, if w.repo.is_empty() { ["look"] } else { ["look", "--all", "--only", settings()?.must(w.repo)?.name] }, std.path.join(home(), "logs/look.log"))?; said(200u16, "looking at GitHub") },
+        10u32 => said(200u16, log_of(w.id)?),
+        11u32 => said(200u16, draft_named(w.id)?.shown()),
+        12u32 => {
+            let d = draft_named(w.id)?
+            if d.state != "ready" { return said(400u16, "it was ${d.state} already") }
+            d.state = "dropped"; d.why = "dropped by hand"; d.keep()?
+            said(200u16, "dropped")
+        },
+        13u32 => http.Response.json(200u16, std.json.Value.parse(steps(w.id)?) ?? std.json.Value.Null),
+        14u32 => http.Response.json(200u16, find(w.words)),
+        15u32 => {
+            let r = settings()?.must(w.repo)?
+            let all = items(r)
+            let fresh: u64 = 0
+            for i in all { if i.open && i.event.is_empty() { fresh += 1 } }
+            http.Response.json(200u16, Holding { repo: r, items: all, fresh, home: settings_file() })
+        },
+        16u32 => http.Response.json(200u16, checks(settings()?, true)?),
+        _ => said(404u16, "there is nothing here"),
+    }
+}
+
+pub fn log_of(id: str) -> str needs { Own } fails { Refused } {
+    let e = event_named(id)?
+    let own = std.sys.Fs.read_text(std.path.join(home(), "logs/$id.log")) ?? ""
+    let t = thread(e.repo, e.number)
+    // What the program that it waits for says right now.
+    let live = if e.state == "running" && e.pid > 0 { std.text.from_utf8_lossy(std.sys.Fs.read(std.path.join(home(), "logs/.${e.pid}.err")) ?? []) } else { "" }
+    let run = if t.run.is_empty() { "" } else { "\nThe run is ${t.run}; its log is ${std.path.join(desk_of(t.run), "log.jsonl")}\n" }
+    "${plain(clip("$own$live", 60_000))}$run"
+}
+
+/// Takes an issue in by hand, as an order.
+pub fn order(s: Settings, r: Repo, number: u64, skip: [str]) -> str needs { Own } fails { Refused } {
+    if number == 0 { fail Refused { why: "give the number of an issue" } }
+    for g in skip {
+        let there = false
+        for h in r.gates { if h.name == g { there = true } }
+        if !there { fail Refused { why: "${r.name} has no gate ${plain(g)}" } }
+    }
+    let e = Event { skip: [g.clone() for g in skip], id: "${flat(r.name)}-hand-$number-${now()}", kind: "triage", repo: r.name.clone(), number, order: true, first: true, who: "you" }
+    if !take(s, e)? { fail Refused { why: "it was taken in a moment ago" } }
+    "taken: ${e.id}"
+}
+
+priv layer Door(key: str, hook: str, me: str): http.Exchange needs { Own } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/", 1u32)?
+        b.add(.Get, "/page.js", 2u32)?
+        b.add(.Get, "/page.css", 3u32)?
+        b.add(.Get, "/api/state", 4u32)?
+        b.add(.Post, "/api/retry", 5u32)?
+        b.add(.Post, "/api/stop", 6u32)?
+        b.add(.Post, "/api/first", 7u32)?
+        b.add(.Post, "/api/do", 8u32)?
+        b.add(.Post, "/api/look", 9u32)?
+        b.add(.Post, "/api/log", 10u32)?
+        b.add(.Post, "/api/draft", 11u32)?
+        b.add(.Post, "/api/drop", 12u32)?
+        b.add(.Post, "/api/steps", 13u32)?
+        b.add(.Post, "/api/find", 14u32)?
+        b.add(.Post, "/api/repo", 15u32)?
+        b.add(.Post, "/api/setup", 16u32)?
+        b.add(.Post, "/webhook", 20u32)?
+        b.add(.Get, "/health", 21u32)?
+    }
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        let id = req.route_id()
+        let r = if id == 21u32 { said(200u16, "ok") } else {
+            try { if id == 20u32 { delivery(hook, mut req)? } else { answer(key, me, mut req)? } } catch { Refused { why } => said(400u16, why) }
+        }
+        http.Outcome.Reply(move r)
+    }
+}
+
+/// Every second: starts what is due, and looks at GitHub when it is time.
+priv layer Beat(me: str): http.Ticker needs { Own, std.sys.Stdio } {
+    let looked: std.sync.Atomic<i64> = std.sync.Atomic.new<i64>(0)
+    fn on_tick(_now_ms: u64) -> http.TickAction {
+        let went = try beat(me, looked.load(.SeqCst))
+        match went {
+            .Ok(at) => looked.store(at, .SeqCst),
+            .Err(Refused { why }) => std.sys.Stdio.eprintln("issues: $why"),
+        }
+        http.TickAction.Continue
+    }
+}
+
+priv fn beat(me: str, looked: i64) -> i64 needs { Own } fails { Refused } {
+    let s = settings()?
+    let _ = pump(s, me)?
+    if s.look_minutes == 0 || now() - looked < s.look_minutes.to_i64() * 60 { return looked }
+    start_alone(me, ["look"], std.path.join(home(), "logs/look.log"))?
+    now()
+}
+
+pub fn serve(me: str) -> u8 needs { std.sys.Host, Posix } fails { Refused, std.sys.IoError } {
+    let s = settings()?
+    let key = secret("key")?
+    let hook = secret("secret")?
+    let watch = std.sys.Signals.open([.Int, .Term])?
+    defer { let _ = try std.sys.Signals.close(move watch) }
+    // Bodies of GitHub's deliveries reach 25 MB.
+    let (server, handle) = http.BoundServer.bind(http.ServerConfig { port: s.port, tick_ms: .Some(1_000), drain_ms: 2_000, config: http.Config { max_body: 25_000_000 } })?
+    defer handle.release()
+    let _ = try std.sys.Stdio.write_out("page:    http://127.0.0.1:${server.port()}/#$key\nwebhook: http://127.0.0.1:${server.port()}/webhook\n")
+    provide { Door(key, hook, me.clone()), Beat(me.clone()), http.SseHub.None, http.WorkerLane.None, http.PipeLane.None } {
+        try { server.run_on_signals(watch)?; 0 } catch {
+            std.sys.IoError { kind, .. } => fail Refused { why: "the server stopped: ${kind.message()}" },
+            _ => fail Refused { why: "two addresses of the server are the same" },
+        }
+    }
+}

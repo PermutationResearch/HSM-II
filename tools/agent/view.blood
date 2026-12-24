@@ -20,10 +20,52 @@ pub struct View {
     priv thought: str = ""
     /// The last thing that was said in this answer.
     pub last: str = ""
+    /// Shows only that it works, not what is said.
+    priv hush: bool = false
+    /// Shows what the model thinks.
+    pub thoughts: bool = false
+    /// Nanoseconds between frames of the working line; 0 holds it still.
+    pub pace: i64 = 80_000_000
+    /// Part of a thought is on the screen.
+    priv musing: bool = false
+    /// It goes to a program and not to a person.
+    pub wire: Wire = .None
+    pub session: str = ""
+    priv calls: u64 = 0
+    /// Why the last answer broke off.
+    pub trouble: str = ""
+    /// The person's colours.
+    pub theme: Vec<(str, str)> = []
+    /// What the tools answered in full, the newest last.
+    pub cards: Vec<str> = []
+    priv card: str = ""
+    /// Where what happens is written down for those who share the chat.
+    pub feed: str = ""
+    /// Where a fullscreen chat keeps what was said.
+    pub log: str = ""
+    /// `tui.hyperlinks` and `tui.showLinkUrl`.
+    pub links: bool = false
+    pub urls: bool = true
 }
 
-pub fn View.say(v: View, text: str) needs { std.sys.Stdio } fails { Failed } {
-    let out = if v.screen { std.text.replace(text, "\n", "\r\n") } else { bare(text) }
+/// Writes down one thing that happened, for others who look on.
+pub fn View.tells(v: View, f: Fed) needs { std.sys.Fs } {
+    if v.feed.is_empty() || v.hush { return }
+    let _ = try {
+        let fd = std.sys.Fs.open(v.feed, .Append)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, "${std.json.encode(f)}\n")?
+    } catch { std.sys.IoError { .. } => {} }
+}
+
+pub fn View.hushed(v: View) -> View { View { hush: true, ..v.clone() } }
+
+pub fn View.say(v: View, text: str) needs { std.sys.Stdio, std.sys.Fs } fails { Failed } {
+    if !(v.wire is .None) { let note = std.text.trim(bare(text)); if !note.is_empty() { v.event("note", note, "")? }; return }
+    let themed: str = if v.theme.is_empty() { text.clone() } else { in_theme(text, v.theme) }
+    // The working line is written over, and is no part of the talk.
+    if !text.starts_with("\r") { v.note_down(themed) }
+    let out = if v.screen { std.text.replace(themed, "\n", "\r\n") } else { bare(text) }
     try { std.sys.Stdio.write_out(out)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write to the terminal: ${kind.message()}" } }
 }
 
@@ -50,10 +92,17 @@ pub fn columns() -> u64 needs { std.sys.Tty } {
     match size { .Ok(s) if s.cols > 0 => s.cols.to_u64(), _ => 80 }
 }
 
+pub fn screen_rows() -> u64 needs { std.sys.Tty } {
+    let tty: std.os.Fd = std.os.from_raw(1i32)
+    defer { let _ = std.os.into_raw(move tty) }
+    let size = try std.sys.Tty.winsize(tty)
+    match size { .Ok(s) if s.rows > 0 => s.rows.to_u64(), _ => 24 }
+}
+
 /// Starts on a new answer.
 pub fn View.begin(mut v: View) needs { std.sys.Clock, std.sys.Tty } {
     // Beyond this, lines are hard to read.
-    v.paint = Paint { cols: if v.screen { std.num.min(columns(), 100) } else { 1_000_000 } }
+    v.paint = Paint { cols: if v.screen { std.num.min(columns(), 100) } else { 1_000_000 }, links: v.screen && v.links, urls: v.urls }
     v.began = std.sys.Clock.wall().ns
     v.thought = ""
     v.last = ""
@@ -62,12 +111,12 @@ pub fn View.begin(mut v: View) needs { std.sys.Clock, std.sys.Tty } {
 priv const FRAMES: [str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
 
 /// Shows that something is going on. Call it often.
-pub fn View.tick(mut v: View) needs { std.sys.Clock, std.sys.Stdio, std.sys.Tty } fails { Failed } {
-    if !v.screen || v.spoke { return }
+pub fn View.tick(mut v: View) needs { std.sys.Clock, std.sys.Stdio, std.sys.Tty, std.sys.Fs } fails { Failed } {
+    if !v.screen || v.spoke || v.musing { return }
     let now = std.sys.Clock.wall().ns
-    if now - v.drawn < 80_000_000 { return }
+    if now - v.drawn < if v.pace > 0 { v.pace } else { 1_000_000_000 } { return }
     v.drawn = now
-    let frame = FRAMES[((now / 80_000_000) % 10).to_u64()]
+    let frame: str = if v.pace > 0 { FRAMES[((now / v.pace) % 10).to_u64()].clone() } else { "·" }
     let head = "$frame ${(now - v.began) / 1_000_000_000}s · Ctrl-C stops"
     let room = columns()
     let used = std.text.str_width(head) + 5
@@ -90,28 +139,52 @@ pub fn last_columns(text: str, room: u64) -> str {
     text[from..text.len()].clone()
 }
 
-priv fn View.wipe(mut v: View) needs { std.sys.Stdio } fails { Failed } {
-    if v.status { v.status = false; v.say("\r\u{1b}[2K")? }
+/// Writes to the talk of a fullscreen chat alone.
+pub fn View.note_down(v: View, text: str) needs { std.sys.Fs } {
+    if v.log.is_empty() { return }
+    Full { on: true, log: v.log.clone() }.note_down(text)
 }
 
-pub fn View.think(mut v: View, text: str) {
+priv fn View.wipe(mut v: View) needs { std.sys.Stdio, std.sys.Fs } fails { Failed } {
+    if v.status { v.status = false; v.say("\r\u{1b}[2K")? }
+    if v.musing { v.musing = false; v.say("$OFF\n")? }
+}
+
+pub fn View.think(mut v: View, text: str) needs { std.sys.Stdio, std.sys.Fs } fails { Failed } {
+    if !text.is_empty() { v.tells(Fed { kind: "thought", text: text.clone() }) }
+    if !(v.wire is .None) { if !v.hush { v.event("thought", text, "")? }; return }
+    if v.thoughts && !v.hush && !v.spoke && !text.is_empty() {
+        // In a fullscreen chat they can be folded away again with Ctrl-T.
+        v.note_down(MUSE)
+        if !v.musing { v.wipe()?; v.musing = true; v.say("\n$DIM")? }
+        v.say(plain(text))?
+        v.note_down(MARK_END)
+        return
+    }
+    if !v.hush && !v.spoke && !text.is_empty() { v.note_down("$MUSE${if v.thought.is_empty() { "\n" } else { "" }}$DIM${plain(text)}$OFF$MARK_END") }
     v.thought.push(plain(text))
     if v.thought.len() > 2_000 { v.thought = last_columns(v.thought, 500) }
 }
 
-pub fn View.speak(mut v: View, text: str) needs { std.sys.Stdio } fails { Failed } {
+pub fn View.speak(mut v: View, text: str) needs { std.sys.Stdio, std.sys.Fs } fails { Failed } {
+    if !text.is_empty() { v.tells(Fed { kind: "text", text: text.clone() }) }
+    if v.hush { v.last.push(text); return }
+    if !(v.wire is .None) { if !v.spoke { v.last = "" }; v.spoke = true; v.last.push(text); v.event("text", text, "")?; return }
     if !v.spoke && std.text.trim(text).is_empty() { return }
     v.wipe()?
-    if !v.spoke { v.say("\n")?; v.paint = Paint { cols: v.paint.cols }; v.last = "" }
+    if !v.spoke { v.say("\n")?; v.paint = Paint { cols: v.paint.cols, links: v.paint.links, urls: v.paint.urls }; v.last = "" }
     v.spoke = true
     v.last.push(text)
     v.say(v.paint.feed(text))?
 }
 
 /// Ends the part of the answer that is on the screen.
-pub fn View.rest(mut v: View) needs { std.sys.Stdio } fails { Failed } {
+pub fn View.rest(mut v: View) needs { std.sys.Stdio, std.sys.Fs } fails { Failed } {
+    if !(v.wire is .None) { v.spoke = false; return }
     v.wipe()?
     if v.spoke { v.spoke = false; v.say("${v.paint.end()}\n")? }
+    // A hidden thought ends its line before what follows.
+    if !v.thought.is_empty() { v.note_down("$MUSE\n$MARK_END") }
     v.thought = ""
 }
 
@@ -119,8 +192,17 @@ pub fn View.rest(mut v: View) needs { std.sys.Stdio } fails { Failed } {
 @derive(std.Json)
 priv struct Seen { command: str = "", path: str = "", query: str = "", pattern: str = "", summary: str = "", old: str = "", new: str = "", content: str = "" }
 
-pub fn View.call(mut v: View, name: str, input: str) needs { std.sys.Stdio } fails { Failed } {
+pub fn View.call(mut v: View, name: str, input: str) needs { std.sys.Stdio, std.sys.Fs } fails { Failed } {
+    v.tells(Fed { kind: "tool", text: input.clone(), tool: name.clone() })
     v.rest()?
+    if !(v.wire is .None) {
+        v.calls += 1
+        let sound = try std.json.Value.parse(input)
+        let given = if sound is .Ok(_) { input.clone() } else { std.json.encode(input) }
+        v.event("tool", name, if v.wire is .Lines { ",\"input\":$given" } else { ",\"rawInput\":$given" })?
+        return
+    }
+    v.card = "$BLUE● ${plain(name)}$OFF\n${plain(input)}\n\n"
     let e = std.json.decode<Seen>(input) ?? Seen {}
     v.say("$BLUE●$OFF ${plain(name)} $DIM${plain(clip("${e.command}${e.path}${e.query}${e.pattern}${e.summary}", 600))}$OFF\n")?
     for l in first_lines(e.old, 12) { v.say("$RED  - ${plain(l)}$OFF\n")? }
@@ -142,9 +224,14 @@ pub fn View.took(v: View) -> str needs { std.sys.Clock } {
     if s < 60 { "${s}s" } else { "${s / 60}m ${s % 60}s" }
 }
 
-pub fn View.result(mut v: View, name: str, text: str) needs { std.sys.Stdio } fails { Failed } {
+pub fn View.result(mut v: View, name: str, text: str) needs { std.sys.Stdio, std.sys.Fs } fails { Failed } {
+    v.tells(Fed { kind: "result", text: clip(text, 40_000), tool: name.clone() })
+    if !(v.wire is .None) { v.event("result", text, ",\"tool\":${std.json.encode(name)}")?; return }
     v.wipe()?
+    if v.cards.len() >= 50 { let _ = try v.cards.remove(0) }
+    v.cards.push("${v.card}${plain(text)}\n")
     let bad = text.starts_with("Failed: ")
+    v.note_down("$OPEN$DIM${plain(clip(text, 40_000))}$OFF\n$MARK_END")
     // The change itself was shown, and what was read is for the model.
     if !bad && (name == "read" || name == "edit" || name == "write") { return }
     let found = if name == "code_search" && !bad { std.json.decode<Found>(text) ?? Found {} } else { Found {} }
@@ -153,7 +240,9 @@ pub fn View.result(mut v: View, name: str, text: str) needs { std.sys.Stdio } fa
         v.say("$DIM  ${plain(h.path)}:${h.start_line}-${h.end_line}$OFF\n")?
     }
     if !found.hits.is_empty() { return }
+    v.note_down(SHUT)
     for l in first_lines(text, 8) { v.say("${if bad { RED } else { DIM }}  ${plain(clip(l, 300))}$OFF\n")? }
+    v.note_down(MARK_END)
 }
 
 priv fn first_lines(text: str, most: u64) -> Vec<str> {
@@ -166,7 +255,7 @@ priv fn first_lines(text: str, most: u64) -> Vec<str> {
 }
 
 /// The end of an earlier chat, to pick up the thread.
-pub fn View.recall(mut v: View, x: Exchange) needs { std.sys.Stdio, std.sys.Clock, std.sys.Tty } fails { Failed } {
+pub fn View.recall(mut v: View, x: Exchange) needs { std.sys.Stdio, std.sys.Clock, std.sys.Tty, std.sys.Fs } fails { Failed } {
     v.say("${DIM}› ${plain(clip(x.asked, 400))}$OFF\n")?
     if x.said.is_empty() { return }
     v.begin()

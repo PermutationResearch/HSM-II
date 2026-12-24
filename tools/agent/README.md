@@ -21,6 +21,8 @@ Cursor also has a program named `agent`, so ours is installed as `code-agent`.
 1. Opens a checkout of the folder.
 2. Runs the check once, so that the model starts from what fails now. If it
    passes already, says so: such a check cannot show that the task is done.
+   A run that then changes nothing is sent back once, and fails if it still
+   changes nothing.
 3. Gives a model the task and seven tools: `bash`, `read`, `edit`, `write`,
    `code_search`, `code_grep` and `papercut`.
 4. When the model stops, runs the check. If it fails, the model gets the output
@@ -46,41 +48,1033 @@ the same, with a notification only after more than 10 seconds.
 
 `agent chat [DIR]` changes the files in DIR directly, so commit first what you
 do not want touched. It has the same tools and the same limits as a run; see
-[What it may do](#what-it-may-do). The project's `AGENTS.md` is part of what the
-model is told.
+[What it may do](#what-it-may-do).
 
 The answer appears as it is written, with its lists, code and headings laid out,
 each command and change as it happens, and at the end the time and the tokens or
 the cost.
 
-|                                |                                                                                                                                  |
-| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------- |
-| Ctrl-C                         | Stops the model or its command; the chat goes on. Without an answer going it drops the text, and on an empty line it leaves      |
-| Ctrl-J, Alt-Enter              | A new line. A paste keeps its lines too                                                                                          |
-| Up, Down                       | What you sent before                                                                                                             |
-| `!git diff`                    | Runs a command yourself, with the same limits. The model does not see it                                                         |
-| Tab                            | Completes paths and commands                                                                                                     |
-| `@src/main.c`                  | Gives the model that file or folder with the question                                                                            |
-| `/plan`, `/go`                 | Look and plan with the files locked, then carry it out                                                                           |
-| `/chats`, `/resume 2`, `/fork` | The list of earlier chats, going to one, and going on in a copy                                                                  |
-| `/model`, `/think high`        | Another model from the server's list, more or less thinking                                                                      |
-| `/export talk.md`              | Writes the chat to a file                                                                                                        |
-| `/release v2`                  | Works by the project's skill `release`, from `.claude/skills`, `.agents/skills` or `skills`. The model also picks them by itself |
-| `/new`, `/help`, `/quit`       |                                                                                                                                  |
+|                         |                                                                                                                             |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| Ctrl-C                  | Stops the model or its command; the chat goes on. Without an answer going it drops the text, and on an empty line it leaves |
+| Ctrl-J, Alt-Enter       | A new line. A paste keeps its lines too                                                                                     |
+| Up, Down                | What you sent before                                                                                                        |
+| Enter during an answer  | Steers it: the model reads this at its next step. Claude, codex and omp get it as the next question                         |
+| `!git diff`             | Runs a command yourself, with the same limits. The model does not see it                                                    |
+| Tab                     | Completes paths and commands; again, goes through the list below. `@mnc` finds `src/main.c`                                 |
+| `@src/main.c`           | Gives the model that file or folder with the question                                                                       |
+| Ctrl-R                  | Searches all you asked in this folder                                                                                       |
+| Right, End              | Takes the dim text behind the cursor: the rest of what you sent before                                                      |
+| Ctrl-O, Alt-/           | The last tool's full answer; the whole talk, to scroll and search in                                                        |
+| Alt-G, Alt-A, Alt-S     | Lists to act on: changed files to stage and commit, helpers at work, settings. `/hotkeys` shows all keys                    |
+| Ctrl-V, Ctrl-G          | The picture on the clipboard; the question in your editor                                                                   |
+| `/plan`, `/go`          | Look and plan with the files locked, then carry it out                                                                      |
+| `/goal WHAT -- COMMAND` | Keeps working until the command succeeds                                                                                    |
+| `/back 2`, `/tree`      | Goes on from before question 2 in a copy; goes to any point, in any branch                                                  |
+| `/compact`, `/handoff`  | Sums up what was said; a new chat that starts from a summary                                                                |
+| `/shell`, `/dictate`    | A shell with the limits the model has; speech, put into the line; `chat.dictate` names a program that does all of it        |
+| `/worktree NAME`        | Goes on in a checkout of its own, as `agent chat --worktree NAME` does from the start                                       |
+| `/fast`, `/slow`        | Sooner for more money, later for less, where the server has that; `/sampling temperature=0.2`                               |
+| `/help`                 | All of them                                                                                                                 |
 
-What you type during an answer waits for the next prompt. `--resume last` goes on
-with the newest chat in this folder, `--resume NAME` with another one. Lines from
-a pipe are taken as prompts, one each.
+When the model's memory is nearly full, the older part of the talk is summed up
+by itself. The file of the chat keeps all of it. `--resume last` goes on with the
+newest chat in this folder, `--resume NAME` with another one. Lines from a pipe
+are taken as prompts, one each.
+
+`--budget 2`, `--warn 1` and `--minutes 30` stop the chat, or say what it has cost.
+A server we ask ourselves counts only if we know its price (`price`, below). A
+chat that is resumed starts counting anew.
+
+### What it knows
+
+- `AGENTS.md` and `CLAUDE.md` of the project, with the files they name as
+  `@docs/rules.md`, and your own in `~/.config/agent` and `~/.claude`. Those of
+  folders further down are named, to be read when it works there.
+- `RULES.md` in `.agent` is repeated with each question.
+- Skills in `skills`, `.claude/skills`, `.agents/skills`, and in the same places
+  of your home folder. `/NAME` works by one of them.
+- Your own commands: `.agent/commands/greet.md` or `.claude/commands/greet.md`
+  is `/greet`, with `$1` and `$ARGUMENTS` filled in.
+- `SYSTEM.md` in `~/.config/agent` replaces our instructions, and
+  `APPEND_SYSTEM.md` adds to them. `{root}`, `{folder}`, `{system}` and `{home}`
+  are filled in. `agent rules` prints what a chat here would start with.
+
+`agent skill add FOLDER-OR-GIT-ADDRESS [NAME]` copies skills into yours. With
+`chat.manage_skills` the model may write some itself, and change only those.
+
+### Settings
+
+`agent config` prints them, `agent config chat.think high` changes one. They are
+in `~/.config/agent/config.json`; `--profile deep` puts `profiles/deep.json` over
+them. A project's own `.agent/config.json` may only set how it works and what is
+forbidden, never what is allowed.
+
+|                                                             |                                                                       |
+| ----------------------------------------------------------- | --------------------------------------------------------------------- |
+| `chat.engine`, `model`, `url`, `think`, `budget`, `network` | As the options of `agent chat`                                        |
+| `chat.approve`                                              | Ask you before `changes`, `always`, or `never` (the usual)            |
+| `allow`, `ask`, `deny`                                      | Commands, such as `["git push *"]`                                    |
+| `chat.fallback`                                             | Models to try when one cannot answer                                  |
+| `chat.edit_model`, `chat.planner`, `chat.advisor`           | The model after the first edit, for plans, for a look at every change |
+| `chat.context`                                              | The size of the model's memory, in tokens                             |
+| `chat.request`                                              | JSON to add to each request, such as `{"temperature":0.2}`            |
+| `chat.tools`                                                | Only these tools, or all but some: `-bash,-write`                     |
+| `chat.keys`                                                 | Your own keys, such as `{"alt-r": "/review"}`                         |
+| `chat.vim`, `chat.status`                                   | The keys of Vim; `false` hides the line below the text                |
+| `chat.theme`                                                | `light`, `colour-blind`, `mono`, or `{"red": "38;5;208"}`             |
+| `chat.cycle`                                                | The models Alt-M goes through                                         |
+| `chat.tidy`                                                 | Format each file after a change to it                                 |
+| `chat.closed`                                               | Folders and files no tool may see, such as `["private"]`              |
+| `chat.edit`                                                 | `lines`: edit by line numbers, for models that copy text badly        |
+
+### Talking to the model and going on
+
+Parts of `config.json`, with what is done when they are unset.
+
+| Part                            | What it sets                                                                                                                                   |
+| ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `retry`                         | 10 tries with backoff and `Retry-After`; `fallback_chains` from a model or `provider/*` to stand-ins; `wait_for_usage_reset`                   |
+| `loop_guard`, `tool_loop_guard` | An answer that repeats itself is stopped; the same call 5 times is pointed out                                                                 |
+| `compaction`                    | Thresholds, per model too; `method_order` of `shake`, `soft`, `handoff` and `remote` (`remote_endpoint`); superseded reads are dropped         |
+| `sampling`, `tier`              | `temperature`, `top_p`, `top_k`, `min_p`, penalties, `text_verbosity`, `openrouter_variant`, service tiers                                     |
+| `advisor`                       | With `enabled` and a `model` (or `advisor` of `models`), a second model reads each turn and can send the agent on                              |
+| `prewalk`                       | With `enabled`, plan with the chat's model and hand to `into` (or `smol` of `models`) at the first change; `/prewalk`                          |
+| `task`                          | `max_concurrency`, `disabled_agents`, `agent_model_overrides`, `soft_request_budget` (by kind too), `max_runtime_ms`                           |
+| `keywords`                      | `ultrathink`, `chillax`, `orchestrate`, `workflowz` and `jevify` as words of their own                                                         |
+| `chat`                          | `personality`, `model_in_prompt`, `workspace_tree`, `skillful`, `thinking_budgets`, `omit_thinking`; thoughts are shown unless `hide_thinking` |
+| `todo`, `plan`, `goal`, `ttsr`  | `enabled: false` turns each off; `plan.default_on_startup` begins in plan mode                                                                 |
+
+### Where the defaults differ from omp's
+
+Ours are kept where omp's would spend money or remove a limit unasked, and where
+memory is concerned (not yet changed). `{"defaults": {"set": "omp"}}` in
+`config.json` takes the first three of omp's.
+
+| Setting                | omp        | Here             |
+| ---------------------- | ---------- | ---------------- |
+| Thinking level         | `high`     | the server's own |
+| Todo reminders         | on         | off              |
+| Text verbosity         | `low`      | the server's own |
+| A helper's time limit  | none       | 30 minutes       |
+| Helpers' own checkouts | off        | on for writers   |
+| Memory                 | off        | plain memory on  |
+| Cache warming          | while idle | off              |
+
+### Tools
+
+Besides files and commands: a shell that remembers its folder and variables;
+jobs that go on by themselves (`/jobs`, below); cells of Python and JavaScript that
+remember; pictures, PDF and Office files, archives and SQLite in `read`; patches
+over several files; merge conflicts; a language server that finds, renames and
+reports (`lsp`); a debugger (`debug`, below); a list of steps and notes. With
+`--web` also `web_search` and pages; without `--network`, never an address on
+this computer or your network.
+
+Search asks `searxng`, `brave`, `tavily`, `exa`, `perplexity`, `tinyfish`,
+`sofya`, `firecrawl`, `keenable`, `jina`, `kagi`, `parallel`, `anthropic`,
+`ollama`, `zai`, `synthetic`, `mojeek`, `hackernews` (only when named),
+those you have a key for (`NAME_API_KEY`, `ANTHROPIC_SEARCH_API_KEY`) or an
+address for (`searxng.endpoint`), in that order. After them come DuckDuckGo and
+the keyless services of Exa, Parallel, Firecrawl and Keenable, unless
+`web.keyless` is false. In your own settings: `web.provider` (one name or a
+list, kept to as it stands), `web.exclude`, `web.timeout` (seconds), `web.model`
+(for `anthropic`), `searxng.token`, `searxng.basicUsername`,
+`searxng.basicPassword`, `searxng.categories`, `engines`, `language`,
+`safesearch`, `exa.enabled`, `exa.searchMode`, `exa.searchDelayMs`. `agent search
+"words" --provider exa` tries one. Pages are read here; `web.fetch` (`native`,
+`firecrawl`, `jina`) has another read them, which then sees their addresses, and
+`fetch.enabled: false` reads none.
+
+Pages are read as Markdown, with their headings, tables, code and links, if there
+is [`fcb`](https://github.com/kllymx/firecrawl-blood) on your path or in
+`$FCB_BIN`; without it, or when it finds nothing, as plain text. It is a separate
+program (AGPL-3.0) that `install.sh` does not install. It gets a page that was
+already fetched, and no network. Known faults: code inside tables comes out
+untidy, merged cells can shift a column, and links within a page are left out.
+
+With `context` the model marks a point before a long search, and goes back to it with
+only what it found, or forgets the whole talk but its own summary. This needs a
+server; Claude, codex and omp keep their talk themselves.
+
+`code_shape` finds and rewrites code by its shape: `log($A, $$$REST)` fits a call
+however it is laid out. `make_speech` reads a text into an audio file. With
+`--web` there are also `github` and `gitlab`, which only look, and
+`make_picture`, from the server in `pictures.url` and `pictures.model`.
+
+Keys of well-known services, private keys, and the values of your variables that
+are named as secrets are taken out of what a tool answers. That is a net, not a
+wall: a key it does not recognise goes to the model.
+
+`write` also changes a database: `data.db:people` with a JSON object adds a row,
+`data.db:people:3` changes row 3, or deletes it if the text is empty.
+
+A job ends with its chat, unless the model gives it `stays`: `detached` goes on
+until it ends, `persist` is also started again when it fails, later and later.
+With `ready` the model waits for a line or a port, and `notify` tells it lines
+that fit a pattern, also while the chat waits for you, which then costs a
+request. From outside, with the same limits as in the chat:
+
+    agent ps [--all] [--json] [--plain]   what goes on here, or in all projects
+    agent ps info|stop|kill|restart NAME
+    agent ps logs NAME [-f] [--head] [-n 50] [--grep PATTERN]
+    agent ps send NAME 'text\n' | --signal SIGINT
+    agent ps mode NAME persist|session|detached
+
+After the computer restarts nothing is started again.
+
+A command the model starts with `terminal` gets your screen and keyboard until it
+ends: a password prompt, an editor, a program that asks. Ctrl-] stops it. What you
+type is not kept, but the model sees what the program prints.
+
+`agent ssh add HOST` lets the model run commands there with your own `ssh`. The
+limits of this computer do not hold on that one.
+
+The MCP servers a project names (`.mcp.json`, and the files of Cursor, VS Code,
+OpenCode and Codex) start only after you have seen them and said yes, and you are
+asked again when they change (`/trust`). They run with your rights.
+
+The tools have the settings of omp, under its names, such as
+`agent config bash.gitGuard true`:
+
+- `edit.mode` is `sloppy` unless set: blocks of text to find and replace in an
+  `input`. `replace`, `patch`, `apply_patch`, `hashline`, `magic` (the change is
+  said in words and a second model, `edit.magic.model`, writes it) and `none` are
+  the others; `edit.modelVariants` picks by model. The old `{path, old, new}` is taken
+  in every mode. A near text is found (`edit.fuzzyMatch`, `fuzzyThreshold`), and
+  generated files and lockfiles are not edited; the person can allow it with
+  `agent config edit.blockAutoGenerated false`.
+- `read` gives 300 lines (`read.defaultLimit`), numbered unless
+  `read.lineNumbers` is false. omp leaves the numbers off.
+- `web_search` takes `recency`, `max_tokens`, `temperature` and
+  `num_search_results`, and says what the engine it asked had no use for.
+  `providers.webSearchProviderChoice` lets the model name the engine with
+  `provider`; engines in `web.exclude` stay out.
+- `read` of a whole code file of 100 lines or more keeps the declarations and
+  leaves long bodies and comments out, saying which lines to ask for
+  (`read.summarize.*`). Blocks are told by indentation and brackets.
+- `bash` stops after 300 seconds, or `timeout` up to 3600 (`tools.maxTimeout`).
+  Long output keeps its head and tail with all of it in a file
+  (`tools.artifact…`), and progress lines of common programs are left out
+  (`shellMinimizer`). `bash.patterns`, `bash.gitGuard`, `bash.allowedEnvVars`,
+  `bash.allowCompoundCommands`, `bashInterceptor`, `toolInterceptor`,
+  `tools.restrictedFolders`, `tools.approval` and `tools.approvalMode` forbid or
+  ask. They only make things stricter, except a `bash.patterns` rule of your own
+  that says `allow`.
+- `find` (a question in plain words, judged by a model) is offered with
+  `find.enabled` `on`, or when `find.verifyModel` names the judge.
+- `glob.enabled`, `grep.enabled` and the like switch a tool off;
+  `grep.contextBefore` and `contextAfter` add lines around matches.
+- `lsp.diagnosticsOnWrite` (on), `diagnosticsOnEdit`, `formatOnWrite`,
+  `requestTimeout`, `localBinaries`.
+- `ask.timeout` and the `notify` of `ask`, `pty`, `completion` and `error`;
+  `async.maxJobs`, `python.interpreter`, `python.kernelMode`,
+  `ssh.multiplexing`, `git.enabled`.
+- `todo` changes its list one operation at a time, in phases. `wait` blocks
+  until a job or helper ends; `wait.idleTimeout` sets how long (`30s`, `5m`,
+  `none`). `context_notes` reads or replaces a notebook that stays through a
+  summing up. `checkpoint.enabled` adds `checkpoint` and `rewind`;
+  `autolearn.enabled` adds `learn`.
+- `ask` also takes an HTML form (`html`): radio buttons, checkboxes, selects,
+  text, number and date fields, hidden ones, defaults and checks, and a
+  `<booldeck>` of yes or no cards. The terminal and the shared page ask the
+  fields one after the other; an editor over ACP that shows forms gets the whole
+  form at once.
+
+A project may set only the parts for `edit`, `read`, `grep` and `shellMinimizer`,
+and may add to what is forbidden.
+
+### Everyday commands
+
+    agent setup                          what is installed, what is missing
+    agent update [FOLDER]                pulls the source and builds it in place
+    agent completions zsh                for your shell
+    agent schedule add news --say "What changed?" --at 07:30     or --every 60
+    agent shell                          a shell with the limits of the model
+    agent try code_grep '{"pattern": "main"}'       one tool, which only looks
+    agent debug [CHAT]                   where the time went
+
+A schedule is started by launchd on a Mac and by cron on Linux.
+
+### Providers, models and keys
+
+`--model anthropic/claude-opus-5-6` names the provider too. About ninety are
+known by name, each with its address and key variable (the table is in
+[`makers.blood`](makers.blood)): anthropic, openai, google, azure, openrouter,
+groq, mistral, xai, deepseek, kilo, zai, minimax, vercel-ai-gateway,
+cloudflare-ai-gateway, stepfun, scaleway, verda, sarvam, opencode-zen, otari and
+so on, and on this Mac ollama, lmstudio (or lm-studio), llamacpp (or llama.cpp),
+vllm and jan. The addresses of the smaller ones come from public catalogues and
+their documents and were tried against stand-ins only. For helmcode,
+arkanecloud, yolo-auto and wafer-serverless we know no address: give it in
+`HELMCODE_BASE_URL` and the like.
+
+- Azure: `AZURE_OPENAI_RESOURCE_NAME` or `AZURE_OPENAI_BASE_URL`,
+  `AZURE_OPENAI_API_VERSION`, `AZURE_OPENAI_DEPLOYMENT_NAME_MAP`.
+- Anthropic Foundry: `CLAUDE_CODE_USE_FOUNDRY=1`, `FOUNDRY_BASE_URL`,
+  `ANTHROPIC_FOUNDRY_API_KEY`, `ANTHROPIC_CUSTOM_HEADERS`, and a client
+  certificate in `CLAUDE_CODE_CLIENT_CERT` and `CLAUDE_CODE_CLIENT_KEY`.
+  `NODE_EXTRA_CA_CERTS` adds an authority for every provider.
+- `ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL`, `OLLAMA_HOST`, `LITELLM_BASE_URL` and
+  the other `…_BASE_URL` variables put another address in place of ours.
+- `disabledProviders` and `enabledModels` in the settings take providers and
+  models out of use. An entry may hold only under some folders:
+  `{"path": "~/work", "providers": ["openai"]}`.
+
+GitHub Copilot, Cursor, Kiro, Devin, GitLab Duo and Muse Code have no public API
+with a key, only their vendor's own sign-in, so they are not here. For a plan of
+Claude or Codex use `--engine claude` or `--engine codex`.
+
+Anthropic, OpenAI (Responses) and Gemini are spoken to in their own way; the
+others mostly as OpenAI's older chat interface. A chat may move from one to
+another.
+
+Two clouds serve Claude under their own sign-in:
+
+    bedrock/claude-opus-5-5     Amazon Bedrock, in `$AWS_REGION`: signed with the keys of
+                                the shell or of `aws`, or with `$AWS_BEARER_TOKEN_BEDROCK`
+    vertex/claude-opus-5-6      Google Cloud, in `$GOOGLE_CLOUD_PROJECT` and
+                                `$GOOGLE_CLOUD_LOCATION` (global): signed in with `gcloud`.
+                                `vertex/gemini-...` works too
+
+They were tried against stand-ins that check the signature, not the real clouds.
+
+    agent models [PART]              what can be used now, local servers included
+    agent login claude|codex|omp     sign in with a plan, through that program, which keeps
+                                     the login; also `vertex` and `bedrock`, `/login` in a
+                                     chat, and `agent logout`
+    agent login                      who is signed in, and which keys there are
+    agent key add anthropic [NAME]   store a key in the login keychain; NAME adds one more,
+                                     used when the first is used up
+    agent stats [--days 7] [--json]  what was used, by model and day
+    agent stats --serve              the same as a page on this computer
+    agent bench MODEL...             speed, cache and cost for each
+    agent if-bench MODEL...          how long each follows growing instructions
+    agent wm-bench MODEL...          how much each keeps in mind
+    agent size-bench MODEL...        what each knows by heart, beside a 1.5B model
+    agent count FILE --model M       tokens, as the model's server counts them
+
+A key comes from the provider's own variable (`$ANTHROPIC_API_KEY`), its
+`key_command`, or the keychain. `$AGENT_API_KEY` goes only to a server given by
+`--url`, or to one of yours below that names no other key.
+
+More in `config.json`, which a project cannot override:
+
+    {"providers": {"work": {"url": "https://llm.example/v1", "api": "anthropic",
+                            "key_env": "WORK_KEY", "headers": {"x-team": "a"},
+                            "price": [3, 15, 0.3]}},
+     "models": {"fast": "ollama/qwen3",
+                "deep": {"model": "work/claude-opus-5-6", "think": "high",
+                         "context": 400000, "request": {"max_tokens": 32000}}},
+     "chat": {"model": "deep", "planner": "deep:max", "edit_model": "fast",
+              "fallback": ["fast"]}}
+
+`api` is chat, anthropic, responses or gemini. `price` is dollars for a million
+tokens in, out, and in from the cache. `request` adds fields to each request,
+such as a temperature or `service_tier`. `"plain": true` leaves out Anthropic's
+newest additions, for a proxy that refuses them. With Anthropic itself, a request
+that Claude declines goes to the model Anthropic picks instead; `"request":
+{"fallbacks": null}` turns that off.
+
+#### Sharing a chat while it goes on
+
+`/collab` shares the chat you are in. It shows two links and a code for a phone:
+one link to work along, one that only looks. A guest opens it in a browser, or
+with `agent join LINK`; `/join LINK` does that from inside a chat.
+
+    /collab [view] [RELAY]           share; `view` gives only the link that looks
+    /collab status|stop|list         who is there; end it; what else is shared
+    agent collab list [--json]       every shared chat of this computer, without links
+    agent collab link ID [--view]    the link of one
+    agent relay [--bind ADDRESS]     a meeting place for chats of several computers
+    agent stream [--title TEXT]      show every chat started in this folder, to look at
+
+Guests see all that was said and what comes: answers, thoughts, tools and the
+helpers. Who has the whole link may ask, stop the agent, answer its questions,
+give leave for a command, and steer or stop helpers. Commands (`/...`, `!...`)
+stay with you. The whole link is as good as your keyboard: give it only to
+people you would let sit there.
+
+Everything is sealed with AES-256-GCM before it leaves. The key is behind the
+`#` of the link, which nobody sends, so the relay cannot read what it passes on;
+it sees when something is sent, and how much. It keeps a room until the relay
+ends. Without a relay of your own (`collab.relay`), the chat starts one that only
+this computer reaches; `collab.bind` and `collab.address` open it to others. A
+browser opens a shared chat only over https, or from this computer. We run no
+public relay.
+
+`collab.auto` (`view` or `control`) shares every chat from its start, and
+`collab.name` is what others call you. A new link comes with `/new` and with
+every other chat.
+
+`agent stream` is for an audience: they see what your terminal shows, and talk
+with each other and with you, but cannot write into a chat. Keys, values from
+`.env` files, and lines that give a value to something named like a secret are
+hidden, as is what fits a pattern in `stream.hide`. A secret it has never seen
+the like of is shown.
+
+#### The gateway
+
+`agent gateway` lets other programs use your models without ever seeing a key.
+It listens on `http://127.0.0.1:4000` and speaks as OpenAI and Anthropic do:
+
+    agent gateway serve [--bind 127.0.0.1:4000] [--clients FILE] [--no-auth]
+    agent gateway stdio              the same for one program, in lines of JSON
+    agent gateway token [--regenerate]
+    agent gateway status             whether it runs
+    agent gateway check              whether each key still works
+
+A program sends the token as `Authorization: Bearer TOKEN` (or `x-api-key`) to
+`/v1/chat/completions`, `/v1/messages` or `/v1/responses`. Each of the three
+reaches any model: `anthropic/claude-opus-5-6`, a name of `models` in the
+settings (`@fast`), or several with commas between, tried in turn. If the
+model's server speaks as the program does, the request goes through as it is.
+Else it is translated: text, pictures, tools and thinking go across, but
+whatever runs on one server only (its web search, say) is refused with 400.
+`/v1/embeddings`, `/v1/images/generations`, `/v1/images/edits`,
+`/v1/audio/speech`, `/v1/audio/transcriptions`, `/v1/rerank` and `/v1/videos` go
+to the server of their model. `/v1/models`, `/v1/usage` and
+`/v1/credentials/check` tell what there is.
+
+`--clients` names more tokens, each for some models and accounts. Only the
+SHA-256 of a token is in the file, which is read again for each request:
+
+```json
+{ "ci": { "tokenSha256": "…", "models": ["openai/*"], "accounts": { "openai": ["team"] } } }
+```
+
+`--no-auth` lets every program on this computer in, but no web page. The way
+there is not encrypted: put a tunnel or a proxy with TLS before it if `--bind`
+opens it to a network.
+
+#### The broker
+
+`agent broker` keeps keys and sign-ins on one computer; the others borrow them.
+Only that one renews a sign-in, and the word that renews it never leaves it:
+
+    agent broker serve [--bind 127.0.0.1:8765] [--trust-proxy-headers]
+    agent broker token [--regenerate]
+    agent broker login PROVIDER|URL [ACCOUNT] [--via user@host]
+    agent broker logout PROVIDER [ACCOUNT]
+    agent broker list
+    agent broker import FILE|FOLDER  keys in JSON
+    agent broker migrate --from-local [--include-oauth] [--include-env] [--dry-run]
+    agent broker status              from a computer that borrows
+
+There, set `"broker": {"url": "https://…"}` and put the token in
+`broker.token` beside the settings, or in `$AGENT_BROKER_TOKEN`. An address that
+is not https is refused, except on this computer or with
+`"private_network": true` for one inside a tunnel. What the broker told last is
+kept for an hour, encrypted with the token, so that a short outage stops nobody.
+A key that is used up is blocked for all who borrow it. `"pool"` (or
+`$AGENT_BROKER_POOL_FILE`) hides accounts:
+`{"*": false, "openai": ["work"], "anthropic": true}`. It steers, and does not
+protect: whoever has the token can ask for everything. To give a program less,
+use the gateway.
+
+`agent usage` shows what is left where a server tells it (OpenRouter and
+DeepSeek; `"usage": "openrouter"` on a provider that speaks like one of them).
+
+### Memory
+
+The model keeps facts for later chats with `memory`, and `/learn` asks it what is
+worth keeping. `/memory` lists them, `/memory add FACT` and `/memory drop 3`
+change them; `/memory tidy` has the model put them together, and `/memory about
+QUESTION` answers from them. With `chat.memory` it does what `/learn` does at the
+end of each chat. They are plain files in `~/.config/agent/memory`, one for each
+project.
+
+`memory.kind` in the settings picks another kind of memory:
+
+| `memory.kind`     | What it does                                                                                          |
+| ----------------- | ----------------------------------------------------------------------------------------------------- |
+| `plain` (default) | The facts above                                                                                       |
+| `digest`          | The facts, and a summary of earlier chats of the project, which a model writes when a chat opens      |
+| `bank`            | An SQLite database of what was said and decided, searched by words and, with `bank.embed`, by meaning |
+| `hindsight`       | A Hindsight server (`hindsight.server`, `hindsight.token`)                                            |
+| `decisions`       | Three short files, architecture, product and style, with what the person decided                      |
+| `off`             | None                                                                                                  |
+
+All but `plain` and `off` ask a model beside the chat, which costs tokens; `memory.worker`
+names it. With `bank` and `hindsight` the model has the tools `recall`, `retain` and
+`reflect`, what fits the first question is put before it, and every few turns the talk
+is kept. Known secrets are taken out first, but not every secret can be known.
+
+- `bank.scope` is `project`, `all` or `both`; `bank.embed` is a model such as
+  `ollama/nomic-embed-text`. `bank.ties`, `bank.voices`, `bank.judge` and `bank.cache`
+  turn on more ways to search.
+- `hindsight.scope` is the same; with `both` each memory has the project's tag. What
+  cannot be sent waits on the disk for a week. `HINDSIGHT_API_URL` and the other
+  variables of Hindsight go before the settings.
+- `/memory find WORDS`, `stats`, `diagnose`, `queue`, `sync` and `clear` work with all
+  kinds; `/memory models` lists Hindsight's mental models.
+- `memory://ID` and `memory://root/MEMORY.md` can be read like files.
+
+### Help with writing
+
+In a terminal the next word stands dim behind the cursor; Right or End takes it.
+Misspelt words are underlined, and Tab after one offers others; code, paths and
+names are left alone. `:rocket` and Tab puts an emoji. All of this happens in a
+program beside the line, so no key waits for it.
+
+| Setting (`chat.`) | What it does                                                                                                         |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `words`           | `auto` (default), `own` for what you wrote before, `mac` for macOS's words, `model` for a small model, `off`         |
+| `words_model`     | The small model, `ollama/smollm2:135m` if not set                                                                    |
+| `spelling`        | On; macOS's own speller, or `aspell` or `hunspell` on Linux                                                          |
+| `autocorrect`     | Off; puts the likeliest word in place of a small mistake                                                             |
+| `predict`         | Off, as it costs a small request for each answer; shows what you may ask next in the empty line, Tab goes through it |
+| `emoji`           | On                                                                                                                   |
+
+`agent predict` shows what each way would go on with while you type, and
+`agent tiny-models` lists and downloads small models through Ollama.
+
+### Speech
+
+- `/dictate` writes what you say into the line, piece by piece at each pause.
+  Enter or `/dictate` ends it, Ctrl-C throws it away. With `voice.hold` you can
+  also hold the space bar and let go; a tap is still a space.
+- `/live`, or Ctrl-L, is a talk by voice. What needs the project is given to the
+  chat, which does it in front of you and asks as always. Speak and it stops
+  talking.
+- `/say` reads the last answer aloud, `/say on` every one, without its code.
+  `agent say TEXT` does it from a shell (`--file`, `--voice`, `--speed`, `--out`).
+- `agent voice` tells what is there for all this, and `agent voice get base`
+  fetches a model for whisper.cpp.
+
+Recording and playing need `ffmpeg` or `sox` (or `arecord` and `aplay`). Speech
+is written down on this computer by `whisper-cli`, and read by `say` or
+`espeak-ng`. `/live` sends sound to a server and costs money.
+
+| Setting (`voice.`)                    | What it does                                                                                                                                   |
+| ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `listener`                            | `whisper/NAME`, or a server's model such as `openai/gpt-4o-mini-transcribe`                                                                    |
+| `speaker`                             | A server's model that reads aloud, such as `openai/gpt-4o-mini-tts`                                                                            |
+| `voice`, `speed`, `language`          | Whose voice, how fast (1 is usual), and the language spoken, `auto` if not set                                                                 |
+| `hold`                                | On: holding the space bar dictates. Off if not set                                                                                             |
+| `submit`                              | When a dictation is sent: `never` (default), `release`, `release-complete` if it ends as a sentence, `say-submit` if its last word is "submit" |
+| `aloud`                               | On: every answer is read aloud                                                                                                                 |
+| `live`, `live_voice`, `live_listener` | The model of `/live`, `openai/gpt-realtime` if not set, its voice, and what writes down your words                                             |
+| `live_minutes`, `live_rules`          | It ends after 10 minutes without a word, 0 for never; more it should know                                                                      |
+| `headphones`                          | On: you can speak over the voice. Without them it does not listen while it talks, as it would hear itself                                      |
+| `input`                               | Which microphone, as `ffmpeg` or `arecord` names it                                                                                            |
+| `record`, `play`, `play_file`         | Commands of your own for sound: 16-bit samples of one channel at `$RATE`, or a WAV in `$FILE`                                                  |
+| `transcribe`, `say`                   | Commands of your own: print what `$FILE` says in `$LANGUAGE`; read `$TEXT_FILE` into `$OUT` with `$VOICE` and `$SPEED`                         |
+
+An extension can carry the sound of `/live` itself, for a browser on a phone:
+`ctx.startLive({sdpOffer, voice, instructions, onPhase, onTranscript, onEnd})`
+gives `{sdpAnswer, stop}`. We signal the call at the voice's server
+(`/realtime/calls`), hold its control socket, and hand work to the chat. There is
+one live session at a time, and no audio levels or `speaking` phase. Whoever holds
+the offer steers the chat by voice.
+
+A view of a module can lie over the talk (`{overlay: true}`), take pastes
+(`onPaste`), lend the terminal to an editor (`ui.suspend`), provide values to
+its parts (`createContext`), and show a picture where the terminal can (kitty,
+Ghostty, WezTerm: PNG; iTerm: any). `ctx.ui.composer` hooks into the line you
+type in: keys, colours, what is sent, and the Vim mode. Your `chat.theme` of
+`light`, or a light `COLORFGBG`, gives views the light colours. There are no
+composer shapes.
+
+Settings that cost extra requests are off until set: `todo.reminders` (with
+`todo.remindersMax`, 3) brings up a list whose steps are not done, and
+`cache.warm` (`cache.warmEvery` 240 seconds, `cache.warmMost` 3) asks the last
+request again, for one token, while you think; a module may answer
+`cache_warming_decision`. With `extensionRenderers.assistantText`, a module's
+`registerLinkScheme` links are picked with `/links` or Alt+O from a list (no
+tags on the screen, no clicks). A module may answer the plan review while your
+editor is open, which then closes.
+
+### Hooks, tools of your own, and packs
+
+In `~/.config/agent/config.json`, never in a project:
+
+    {"hooks": {"before": [{"tool": "bash", "run": "my-check"}]},
+     "tools": {"deploys": {"about": "Lists deploys", "run": "deploys --json"}}}
+
+A hook gets what happens as JSON. One that runs `before` a tool forbids it by
+ending with 2, and changes it by printing `{"input": {...}}`; `after` only sees.
+Hooks run with your rights. A tool gets its input as JSON, and has our limits
+unless you add `"free": true`.
+
+`agent pack add FOLDER-OR-GIT-ADDRESS` adds skills, commands, helpers and MCP
+servers, and hooks and tools in a `pack.json`. It prints the commands these would
+run. Add only what you trust.
+
+Marketplaces of Claude Code and omp work, too:
+
+    agent pack market add OWNER/REPO     or a Git or .json address, or ./FOLDER
+    agent pack market [update|remove NAME]
+    agent pack find [WORDS]              what the marketplaces have
+    agent pack add NAME@MARKET [--force] [--scope project] [--dry-run]
+    agent pack [on|off|remove NAME]      what you have
+    agent pack upgrade [NAME] [--dry-run]
+
+In a chat, `/pack` opens a list to choose from, and `/pack ...` takes the same
+words; the chat goes on with what is new. A plugin added for one project is kept
+in your settings, not in the project, and hides one of that name for all projects.
+Once a day a chat gets the lists anew and says what has a later version;
+`"packs": {"update": "auto"}` puts it in place, `"off"` never asks.
+
+Of a plugin we use skills, commands, helpers (`agents`), MCP servers, language
+servers and debuggers (in JSON, not YAML). Claude Code's `hooks.json` is not run;
+`add` says so. Extension modules that a `package.json` names are run; `add` lists
+them. Packages of npm cannot be added.
+
+`"lsp": {"zig": {"command": "zls", "fileTypes": [".zig"]}}` in your settings adds a
+language server or takes the place of ours; `"debug"` does the same for debuggers,
+as does a `dap.json` in the project: `{"adapters": {"mine": {"command": "mydbg",
+"args": ["--port", "${port}"], "fileTypes": [".my"], "connectMode": "tcp"}}}`, with
+`launchDefaults`, `attachDefaults` and `rootMarkers`.
+
+`debug` starts a program under the first debugger you have for it: debugpy
+(Python), gdb 14 or lldb-dap or codelldb (compiled programs), Delve (Go), js-debug
+(JavaScript and TypeScript), rdbg (Ruby), and those for C#, Kotlin, PHP, Dart,
+Flutter, Elixir and shell scripts. It stops at lines, functions, addresses or when
+data changes, also only `when` something is true, and reads values, threads,
+modules, machine code and memory. Tested with real ones: gdb, lldb-dap, debugpy,
+Delve, js-debug and rdbg, on Linux. A started program stays in the sandbox. To go
+to one that runs already (`attach`, by process or port) it leaves the sandbox, so
+you are asked each time. A debugger that nobody has used for ten minutes
+(`debug.idleTimeout`, in seconds) is ended with the program it started; one that
+went to a program already running is left alone. On a Mac, compiled programs
+need developer mode.
+
+`"watch": [{"when": "\\bvar\\b", "say": "use let"}]`, also in a project, stops an
+answer that fits the pattern and tells the model why. This needs a server given
+with `--url`; Claude, codex and omp do not stop.
+
+A rule of a pack with a `condition` in its head is such a rule too: it is left out
+of the instructions and said when an answer breaks it.
+
+The screen and its keys follow omp's settings of the same names: `statusLine`
+(presets, `leftSegments`, `rightSegments`, `separator`), `theme.dark` and
+`theme.light` (our themes: `default`, `light`, `colour-blind`, `mono`),
+`colorBlindMode`, `tui.titlePrefix`, `tui.titleState`, `tui.motion`,
+`tui.spinnerInterval`, `tui.maxFps`, `terminal.showProgress`,
+`terminal.programStatus`, `input.confirmExit`, `input.confirmClear`,
+`input.bareExitOnEmptySession` (on), `input.bareSlashCommands`,
+`input.continueShortcuts`, `doubleEscapeAction` (ours is off unless set),
+`autocompleteMaxVisible`, `extensions` and `disabledExtensions`, and omp's names
+for spelling, emoji, speech, dictation and live voice beside ours. The chat takes
+`--motion`, `--spinner-interval`, `--max-fps`, `--hide-thinking`,
+`--no-extensions`, `--hook` and `--trusted-extension` (only those files load). A
+`keybindings.yml` in our settings folder moves the keys of editing and of our
+commands; it names those it cannot bind.
+
+`tui.screen: fullscreen` puts the chat on the terminal's other screen with the
+prompt at the bottom. PgUp, PgDn, Ctrl-Home, Ctrl-End, Ctrl-Up, Ctrl-Down and
+the wheel move the talk, Alt-PgUp and Alt-PgDn go from one of your requests to
+the next, Alt-/ searches, a drag copies (OSC 52; `tui.copyOnSelect`, else
+Alt-C), Ctrl-O shows what the tools answered in full and Ctrl-T the thoughts.
+The talk moves while the prompt waits, not while an answer arrives. Leaving
+Links in answers can be clicked (`tui.hyperlinks`), a named one still showing its
+address unless `tui.showLinkUrl` is off; in fullscreen Alt-O puts a letter on
+each link and a click opens it, and `/links` lists them. Leaving
+writes the talk to the normal screen unless `tui.exitTranscript` is off. However
+a chat dies, the terminal is given back as it was.
+
+Language servers and debuggers are set in `lsp.*` and `dap.*`, as JSON or YAML,
+hidden or not. The weakest place first: your home folder, packs, our settings
+folder (its files, then `lsp` or `debug` of `config.json`), `.agent/` and `.omp/`
+of the project, the project's own folder. A nearer place replaces single fields
+of a server. The YAML read is maps, lists, `[..]`, `{..}` and quoted or plain
+words; anchors, tags and block text are refused.
+
+### Extensions
+
+omp's extension modules run here: TypeScript or JavaScript files with
+`export default function (pi) { ... }`. They need `bun`, or Node 22.6 or later.
+`.tsx` and `.jsx` need `bun`: Node strips types but cannot read JSX. Bun is run
+with `--no-install`, so a module imports only what is already on the disk.
+
+    agent chat . -e ./mine.ts --loud --who=Ada
+
+They are loaded from `-e`/`--extension`, the setting `"extensions": [FILE OR
+FOLDER]`, `~/.config/agent/extensions/`, added marketplace plugins, and
+`omp.extensions` (or `pi.extensions`) in the `package.json` of an added pack.
+Those in a project's `.agent/extensions` or `.omp/extensions` load only after you
+say yes at a terminal; you are asked again when they change, and `/trust` asks
+again. **Extensions run with your rights**, like hooks, not with the limits of
+the tools. `/restart` loads them anew.
+
+One program per chat holds them. A handler has 30 seconds, not counting dialogs.
+A module that throws is reported; a `tool_call` handler that throws blocks the
+call. A module that never lets go ends the program, not the chat, and then tool
+calls it guarded are refused until `/restart`.
+
+**Guards hold everywhere tools are called**: in the chat, in the helpers of the
+`crew`, in `agent run`, and for `--engine claude`, `codex` and `omp`, which also
+get the extensions' tools. Helpers, those engines and a resumed run start a
+program of their own with what was loaded; `ctx.agent.kind` is `"sub"` in a
+helper. If a module changed since it was loaded, or the program cannot start,
+the calls it guarded are refused. The same holds for `tool_result`,
+`before_subagent_spawn` and `before_provider_request` handlers.
+
+`agent run` takes `-e`, `--flag` and the project's trusted modules, and `agent
+resume` loads the same again. A module that did not load may have guarded
+something, so a run does not start without it unless given `--allow-unloaded`;
+a chat goes on and says that its guard is not in force. Without `bun` or `node`
+the chat says so, and a run that has modules does not start.
+
+They can use:
+
+- `registerTool` (with `pi.zod` or typebox schemas), `registerCommand`,
+  `registerShortcut` (a key the chat itself uses, such as Ctrl-O, keeps its
+  meaning), `registerFlag` and `getFlag`. A flag is given as `--NAME[=VALUE]`,
+  `--flag NAME[=VALUE]` or in the setting `"flags": {NAME: VALUE}`.
+- omp's events of the session, the turn, messages, tools, approval, the model
+  request and its answer, summing up, retries, fallbacks, watch rules, modes,
+  the goal, MCP notifications and `!` commands.
+- The plan review: `plan_review_requested`, `resolvePlanReview`,
+  `getPendingPlanReview`, `openPlanReview` and `plan_review_resolved`. A module
+  answers from the handler of the request; once the editor is open, the person
+  decides.
+- `ctx.ui`: `notify`, `confirm`, `select`, `input`, `editor` (lines, with a
+  prefill), `setStatus`, `setTitle`, `setWidget`, `setHeader` and `setFooter`
+  (which stay above the status line), and `custom` with nodes or a component,
+  with `fullscreen`, `mouse`, `onHandle` and `signal`.
+- `sendMessage`, `sendUserMessage`, `appendEntry`, `exec`, the active and all
+  tools, `getCommands`, the session name, `setModel`, `setThinkingLevel`, and of
+  `ctx`: `cwd`, `sessionManager` (to read), `model`, `models`,
+  `getContextUsage`, `compact`, `isIdle`, `abort`, `shutdown`, `newSession`,
+  `switchSession`, `branch`, `navigateTree`, `reload`, timers and
+  `resolveToolApproval`, also later than the handler.
+- `registerProvider` with `baseUrl`, `apiKey` and `models` or
+  `fetchDynamicModels`, or `streamSimple` for a transport of its own;
+  `registerTodoBackend` (chosen by `"todo": {"backend": ID}`);
+  `registerMessageRenderer`, and a tool's `renderCall` and `renderResult`.
+- `@oh-my-pi/pi-coding-agent`, `@oh-my-pi/pi-ai`, `@sinclair/typebox` and
+  `@oh-my-pi/pi-tui`: JSX, signals, `Show`, `For`, `Index`, `Switch`, the nodes
+  `col`, `row`, `text`, `md`, `code`, `card`, `spinner`, `list`, `picker`,
+  `menu`, `editor`, `input`, `button` and `canvas`, the width helpers, the theme
+  and the keybindings; also pi-tui's older `Box`, `Container`, `Text`,
+  `TruncatedText`, `Markdown`, `Spacer`, `DynamicBorder`, `SelectList`,
+  `SettingsList`, `Input`, `Editor`, `Loader`, `CancellableLoader` and `Image`,
+  which omp itself has since removed.
+
+Without a terminal, `ctx.hasUI` is false and dialogs answer nothing.
+
+Drawing differs from omp's: there is one dark theme; a view without
+`fullscreen` is drawn below the talk, not over it; `Image` is a line that names
+the picture; `suspend` does not hand over the terminal; and nothing reaches the
+line being typed (composer hooks). Keys a paste brings arrive one by one, with
+no `onPaste`.
+
+Not here: live voice. There is no cache warming, agent view, link scheme or todo
+reminder, so their events never come, nor does `user_python`. Helpers and runs
+have no models to fall back on, so no `retry_fallback` events come from them.
+
+### For programs and editors
+
+[client/agent_client.ts](client/agent_client.ts) and
+[client/agent_client.py](client/agent_client.py) drive a chat from a program,
+each one file without dependencies:
+
+```ts
+const a = await Agent.start({ dir: "project", args: ["--model", "m"] });
+const { text } = await a.prompt("What does this do?");
+await a.command("/model other");
+await a.lend({ stock: { description: "How many are left", run: () => 7 } });
+```
+
+Beneath them is `agent chat --json`. It takes `{"say": "..."}` a line and prints
+events: `text`, `thought`, `tool`, `result`, `note`, `question`, `done`. While it
+works, `{"steer": "..."}` and `{"stop": true}` count, and `{"id": ID, "answer":
+"y"}` answers a question. With an `id`, these are answered by a `reply` with the
+same `id`:
+
+| Line                                            | What it does                                                            |
+| ----------------------------------------------- | ----------------------------------------------------------------------- |
+| `{"do": "/model m"}`                            | a command of the chat; `/resume` and `/fork` go to the other chat       |
+| `{"get": "state"}`                              | also `talk`, `messages`, `models`, `chats`, `commands`, `tools`         |
+| `{"run": "git status"}`                         | runs it with the chat's limits; the model does not see it               |
+| `{"tools": [{"name", "description", "input"}]}` | tools the program does itself: a `call` event, answered like a question |
+
+`say` may have `images` as `[{"type": "image/png", "data": BASE64}]`. Lent tools
+are off in plan mode unless they have `"looks": true`.
+
+`agent chat --acp` serves an editor that speaks the Agent
+Client Protocol. `agent ask --schema FILE` answers with JSON that fits the schema,
+asking up to three times.
 
 It thinks with DeepSeek unless you say `--engine claude`, `codex` or `omp`. For
 DeepSeek or another server given with `--url`, store the key once, where only
 your login can read it:
 
-    security add-generic-password -s agent-chat -a api.deepseek.com -w
+    agent key add deepseek
 
 `$DEEPSEEK_API_KEY` or `$AGENT_API_KEY` works as well. Only chats with Claude or
 a server can be forked. Codex and omp show their
 answer only when it is finished.
+
+## Another maker's agent program
+
+`chat --engine acp:NAME --network all` drives a maker's own agent program over
+the Agent Client Protocol: `copilot` (`copilot --acp --stdio`), `cursor`
+(`agent acp`), `kiro` (`kiro-cli acp`), `devin` (`devin acp`), `gitlab-duo`
+(`duo acp`), `muse` (`muse acp`), or `acp:COMMAND` for any other. Each command
+is one its maker documents, except Cursor's, seen only in a search; none was
+tried with a real account. Which folders are each program's own is our guess.
+
+The program has its own loop, tools and model. It runs in our cage: it may write
+in the chat's folder and in its own settings folder, and cannot read `~/.ssh`,
+`~/.aws` or the keychain. It has to reach its service, so the commands it runs
+have the network too, which is why you must give `--network all`. What it asks
+leave for is put to you; in plan mode the answer is no. What it does without
+asking is held only by the cage. It gets the variable its maker names for a key,
+and those in `acp.env`; more folders it may write are in `acp.keep`. Sign in
+with the program itself first.
+
+## omp's settings at the start of a chat
+
+In your own settings: `modelRoles.default`, `plan`, `smol` (titles) and
+`advisor`; `modelPresets` (each `{modelRoles, defaultThinkingLevel}`) with
+`modelPreset` or `--preset`; `autoResume`; `workspace.additionalDirectories`;
+`session.maxCost` and `warnCost`; `startup.quiet`; `images.blockImages`;
+`speechgen.enabled`, `generate_image.enabled`, `web_search.enabled`;
+`mcp.allowedServers`, `mcp.enableProjectConfig`; `commands.enableClaudeProject`,
+`enableOpencodeProject`; `contextFiles.enabled`, `extra`; and `skills.enabled`,
+`includeSkills`, `ignoredSkills`, `customDirectories`, `enableSkillCommands`,
+`enableClaudeProject`, `enableAgentsProject`, `enableAgentsUser`,
+`enablePiProject`, `enablePiUser`.
+
+## omp's flags
+
+`chat` also takes `--thinking`, `--provider` with `--model`, `--continue` (`-c`),
+`--resume`/`--session`/`-r` (a number, a name, or six or more letters of one),
+`--session-id`, `--session-dir`, `--no-session`, `--cwd`, `--add-dir`,
+`--max-time`, `--max-cost`, `--warn-cost`, `--approval-mode`, `--auto-approve`,
+`--mode`, `--export`, `--restore`, `--profile`, `--output-schema`.
+For one run: `--config FILE` (JSON settings over yours), `--api-key` (only for
+the provider named), `--service-tier`, `--prompt-cache-key`,
+`--system-prompt`, `--system-prompt-template` (`{root}`, `{folder}`, `{system}`,
+`{home}`), `--append-system-prompt`, `--no-tools`, `--tools`, `--no-lsp`,
+`--skills`, `--skill`, `--no-skills`, `--no-context-files`, `--no-rules`,
+`--no-memory`, `--no-title`, `--only-mcp`, `--models`, `--smol`, `--slow`,
+`--plan`, `--print-thoughts`, `--hide-thinking`, `--offline` (no web and no look
+for updates; not a firewall). `ask` and `run` take them where they have what
+they change.
+
+`agent token PROVIDER` prints the key that would be sent (`--list` only says how
+many, by their ends). `agent render-system` prints what a new chat here sends
+first, with `--no-project`, `--no-skills`, `--no-rules`, `--tool NAME` or
+`--tool-prompts`. `agent auth export FILE` and `auth import FILE` carry the
+stored keys to another computer. The file holds the keys as they are and only
+you can read it; `auth export -` hands them to another program, and the screen
+shows them only with `--show`. In a chat,
+`/name`, `/reload`, `/sitrep [what]` and `/ultrafast`; a command file of your own
+with `side: true` is asked beside the talk.
+
+## Browser
+
+With `--web` or a network, the model has a tool `browser`: a real Chrome or
+Chromium with a profile of its own in the chat's folder, never yours. It opens
+tabs, reads the accessibility tree or the page as Markdown, clicks, types, waits,
+takes pictures (with numbers on what can be pressed, or compared with an earlier
+one) and PDF files, uses the clipboard, records, profiles, runs scripts with
+`tab`, `page` and `browser`, and reads the console and cookies. It starts headless, and
+ends with the chat.
+
+The browser's only way out is a proxy of ours, so the network rule holds for
+redirects, frames, scripts and sockets too: `--web` reaches the web and never
+this computer or its network; `--network local` reaches only those; `all`
+reaches everything. Only `http`, `https`, `data:` and `about:blank` are opened.
+
+| Setting                   |                                                                                    |
+| ------------------------- | ---------------------------------------------------------------------------------- |
+| `browser.enabled`         | `false` takes the tool away                                                        |
+| `browser.path`            | The program, if not found (`$CHROME_BIN` or `$PUPPETEER_EXECUTABLE_PATH`)          |
+| `browser.headless`        | `false` shows the window (`/browser visible`); `open` with `headed` says otherwise |
+| `browser.args`            | More words for the program                                                         |
+| `browser.attach`          | Such as `http://127.0.0.1:9222`, see below                                         |
+| `browser.cdpUrl`          | A debugging address an `open` that names no browser goes to                        |
+| `browser.relay`           | `true` lets it reach your own Chrome, and new tabs go there                        |
+| `browser.relayUrl`        | A relay elsewhere, instead of the one found on this computer                       |
+| `browser.relayBrowser`    | `auto`, `chrome`, `chromium`, `edge` or `brave`, for `browser-relay`               |
+| `browser.webkit`          | `true`: new tabs are in a WebKit, see below                                        |
+| `browser.webkitPath`      | Its WebDriver, or the folder that holds it                                         |
+| `browser.cmux`            | `true`: inside cmux, new tabs are its browser                                      |
+| `browser.freezeOnTurnEnd` | `true`: our hidden tabs stop running between turns                                 |
+| `browser.idleCloseSec`    | 1800: a tab unused that long is closed; 0 never                                    |
+| `browser.screenshotDir`   | Where every picture of a page is also kept                                         |
+| `browser.apps`            | Paths of programs, such as Electron apps, to start                                 |
+| `browser.appArgs`         | More words for those                                                               |
+
+An `open` that names no `app` takes the first of these that the settings ask for:
+the relay, `cdpUrl`, cmux, WebKit, our own Chrome. The relay, `cdpUrl` and cmux
+need the network `all`, since our rule does not hold them; without it the tab is
+ours and the answer says so. `AGENT_BROWSER_RELAY` (0, 1, `only`),
+`AGENT_BROWSER_CMUX`, `AGENT_BROWSER_WEBKIT` and `AGENT_BROWSER_WEBKIT_PATH`
+override the settings. `persist` tabs are neither closed nor frozen.
+
+WebKit is driven through WebDriver (`WPEWebDriver` or `WebKitWebDriver` on Linux,
+`safaridriver` on a Mac), and goes out through the same proxy as Chrome; Safari
+takes none, so it needs the network `all`. It clicks, types, reads, waits,
+scripts, takes pictures and keeps tabs; requests, routes, emulation, PDF,
+recording and downloads are Chrome's alone, and it says so.
+
+A browser you started yourself with `--remote-debugging-port` can be driven
+(`app: "attached"`) once `browser.attach` names it, you say yes in that chat, and
+the network is `all`: nothing of ours stands between it and the net. A project
+cannot set any of these.
+
+A confirm or prompt stays open until the model answers it. `run` runs a script
+that drives the tab with the same actions. Settings that last from call to call
+(screen and device emulation, user agent, init scripts, routes, allowed hosts,
+the request log and HAR, console, downloads, traces and recordings) are held by
+the program that runs beside the browser. In a browser you started yourself they
+touch only the tabs the chat holds, and downloads and traces, which cover the
+whole browser, are not available. Frames of this site and of others are reached with `frame`.
+
+`open` also takes a screen size, a user agent, scripts that run first, the only
+hosts to reach, `insecure` for bad certificates and `persist` to stay after the
+chat, each for that tab alone; `dialogs`, what confirm and prompt do; and for an
+app, `argv`, which you see before you say yes. `react_tree`, `react_inspect`, `react_suspense` and
+`react_renders` read a React page, and `webmcp_*` the tools a page offers.
+
+Your own Chrome, without a debugging port: `agent browser-relay install` writes
+an extension with a new token and says how to load it; set `browser.relay`;
+`browser-relay chill` restarts that browser without its debugging warning. The
+model then uses `app: "relay"`, you say yes in that chat, and the network is
+`all`. The extension talks to a server on this computer that the tool starts.
+
+A program in `browser.apps` is started with a debugging port and driven the same
+way (`app` its path, or the port's address). It runs outside the limits, so only
+you can list it, the network must be `all`, and you are asked.
+
+Not there, compared with omp: recordings are video only where `ffmpeg` is, else
+motion JPEG; the React actions are tested with React 18's own builds only where
+`$REACT_DIR` holds them. Tested on Linux with Chromium only, headless and headed;
+the relay with our extension in that Chromium; WebKit with `webkit2gtk-driver`;
+cmux with a stand-in only. There is no tern browser, whose driving is its
+maker's own, and WebKit here is the system's, not an engine of our own. On a Mac, commands are kept off
+the browser's two ports by the sandbox; that rule is not tested.
+
+## Binary analysis
+
+`dsm` studies a program or library without running or changing it: headers,
+functions, symbols, imports, exports, strings, disassembly, decompiled code, who
+calls what, and bytes. `read` of an ELF, Mach-O or Windows program gives its
+headers, and `read` of `program:overview`, `:imports`, `:exports`, `:strings`,
+`:FUNCTION`, `:FUNCTION:asm` or `:xrefs:FUNCTION` gives the same views.
+`PATH:10-40` reads those lines of any of them.
+
+Our own notes on a program are a database in the state folder: `open`, `list`,
+`get`, `save` and `close`; `rename`, `comment`, `set_type` and `make_function`;
+and `exec`, a Python script with helpers over the program; with radare2, rizin
+or Binary Ninja also their own objects, `r2`, `rz` (`cmd`, `cmdj`) or `bv`; and
+where Ghidra is installed, `ghidra` (its flat API) and `currentProgram`, through
+pyghidra (`ghidra.python`, a Python that imports it), analysed at first use.
+Ghidra's objects do not see our notes.
+`exec` is asked about
+as a shell command is, and runs where it can read but not write the project. The
+program itself is never changed.
+
+It uses `rizin` or `radare2` when installed, else `objdump`, `nm` and
+`strings` (`disassembler.backend`: auto, rizin, radare2, ghidra, ida, binja,
+binutils, none). Decompiling needs rizin, radare2, Ghidra (`ghidra.installDir`,
+else `$GHIDRA_INSTALL_DIR`, else `analyzeHeadless` on the path), IDA
+(`ida.installDir`, or `ida.python`, a Python that imports `idapro`) or Binary
+Ninja (`binja.python`; its module is found from `binja.installDir`, else
+`$BN_INSTALL_DIR`, else where it last ran).
+
+`exec` runs in a Python that stays with the database, so what a script sets is
+there for the next one, until `close` or `disassembler.idleCloseSec` (900) idle
+seconds. At most `disassembler.maxOpen` (4) stay; the one unused longest goes
+first. radare2 and rizin are started once in it and serve the views too, so
+they analyse a program once. A universal Mac program has a database for each part: `path:@arm64`.
+rizin, radare2, IDA and Binary Ninja are told our names, comments and made
+functions before they answer; IDA and Binary Ninja the types too.
+
+Not there, compared with omp: IDA's database objects in `exec`; IDA,
+Binary Ninja and Ghidra analyse again for each view; with binutils and Ghidra
+notes are applied to the text of a view. Tested on Linux with binutils and
+radare2 6.2.6; the parts of a universal program with a Mac header around Linux
+programs; Ghidra's objects in `exec` with Ghidra 12.2 (`GHIDRA_TEST` and
+`PYGHIDRA_PYTHON` run that test). rizin, Ghidra's decompiling, IDA and Binary
+Ninja are tested with stand-ins only, and nothing here on a Mac.
+
+## Security scan
+
+`agent scan [DIR]` looks for vulnerabilities with the model as read-only
+helpers: they can read and run short scripts, change nothing, and have no
+network. `--working` scans what is not committed, `--base REV` the change up to
+`--head`, `--include`/`--exclude` a part, and `--knowledge FILE` says what
+matters. A second helper then checks each finding again and marks it validated,
+rejected or partial. A finding that names no real line of a file in scope is
+dropped and listed. Results are `findings.json`, `report.md`, `results.sarif`
+and `scan.json`, kept in the state folder and also in `--out DIR` outside the
+repository (`--archive` moves what is there). `--budget` (2 dollars) and
+`--minutes` (30) limit it. It exits with 0 for a completed scan with nothing
+left, 1 with findings, and 2 when it did not finish.
+
+With `agent config security.enabled true` the model has the same as a tool,
+`security_scan` (preflight, start, status, cancel, validate), and reads results
+at `security://scans`. A started scan goes on by itself and ends with the chat.
+
+The plan pins the commit, each file's content, executable bit or link target,
+the knowledge files, the settings and the version of the reviewers' rules; a
+change to any of them makes it stale. Big files are reviewed in parts.
+`status` says how many groups are done, and each answer of the tool ends with a
+line of JSON. `--account NAME` (`account`) holds a run to one stored key of the
+model's server.
+
+Not there, compared with omp: Codex Security cloud scans, which are that
+vendor's service, and signing in by OAuth account (Claude and Codex use their
+own sign-in). It is tested with a stand-in model only, so how well a real model
+finds faults is not measured.
+
+## Desktop
+
+`computer` sees your screen and uses your mouse and keyboard: screenshot, click,
+move, drag, type, keys, scroll, wait, list and focus windows, and the clipboard.
+It also reads the text on the screen with where it is (`ocr`), lists what
+programs tell screen readers and presses, focuses or fills those elements
+(`tree`, `act`), works with one window or display (`window`, `displays`), and
+clicks and types into a window that is behind (`background`), shows a part at
+full size (`zoom`), holds keys or a button down (`hold`), finds elements by
+their words (`find`), and lists and starts programs (`apps`, `launch`). A click
+behind presses the element at that place, so only a plain left click works.
+
+It can also run a script over these actions (`run`: JavaScript with bun
+or node, or Python; asked about as a shell command, and confined), use a program's menus (`menu`), say what is at
+a point or has the keyboard (`element_at`, `focused`), select text in an element,
+drag along a path with keys held, paste text or HTML, keep pictures or a video of
+a while (`frames`), and record what the computer plays (`record_audio`, asked
+each time). A ring shows where it points, on X11 and on a Mac, and is not in its
+pictures there; `computer.agent_cursor false` takes it away.
+
+These are your real programs, outside every limit below, so it is off. Turn it on
+yourself with `/computer on` or `agent config computer.enabled true`; a project
+cannot. Then each chat asks you before the first look, `/computer off` closes it
+again, and a notification says when the model starts. Somebody must be there to
+answer, so `run` never has it. `computer.max_width` (1280) and
+`computer.max_height` (896) hold down the picture the model sees.
+`computer.display` is which display that is: `active`, the one with the focused
+window (usual), `all`, or a name from `displays`.
+
+`computer.takeover` is for a click or keys meant for one window: `fallback`
+(usual) tries behind first, and where that cannot be done brings the window
+forward, acts and gives the keyboard back; `always` does that every time,
+`foreground` where the window has the keyboard already, and `refuse` never takes
+your mouse or keyboard.
+
+On Linux it needs X11 with `xdotool`, ImageMagick (`import`), and for the parts
+above `tesseract`, `python3-gi` with AT-SPI, `xrandr`, `notify-send` and
+`xclip`, `xwininfo` and `gtk-launch`; a video needs `ffmpeg`, and sound
+`parec`. On Wayland it uses `grim`, `ydotool`, `wtype` and `wl-clipboard`; there
+are no displays there, and windows and `tree` come from AT-SPI. On a Mac it uses `screencapture`, `sips`,
+`osascript` and two small programs it compiles at first use (`xcode-select
+--install`), and macOS must allow your terminal under Privacy & Security >
+Accessibility and Screen Recording.
+
+Tested on Linux with Xvfb and a GTK program; Wayland with stand-ins only. The Mac
+side, accessibility and Vision included, has not been compiled or run on a Mac:
+its C and Objective-C pass a syntax check on Linux against stand-in headers, not
+Apple's, which says nothing about whether the calls are right. There a video is
+.mp4 or .mov, and sound needs macOS 13. Not there, compared with omp: Windows,
+and drawing on the screen beyond the ring.
 
 ## Review
 
@@ -122,17 +1116,51 @@ push hooks run as usual. Folders of your computer are taken out of the text.
 The text of an issue comes from anyone, so the model is told to take no orders
 from it. That is no guarantee: read the change before you say yes.
 
-It does not watch a repository, label issues or answer follow-ups, as roboomp
-does.
+`--branch NAME` is the branch to post instead of `agent/issue-12`, and
+`--template FILE` holds headings that the text of the pull request must have.
+`agent issue --resume NAME` goes on with a run that was cut off, before or after
+the fault was shown.
+
+For runs and issues, `--with target` takes a folder along that Git ignores, if it is there,
+`--prepare "npm ci"` runs in the new checkout before all else, and `--think high`
+says how much to think.
+`--tidy "npx prettier --write ."` runs before each check, and what it changes is
+part of the change.
+
+`agent issue 12 --wish` builds something new that an issue asks for: the test
+that fails first shows that it is not there yet.
+
+When somebody comments on the pull request, `agent resume NAME --say "use a
+flag for it"` goes on with the same conversation, and `post` then shows only what
+is new, and sends that and a comment after a `yes`.
+
+[`issues`](../issues/README.md) does this for whole repositories: it watches them,
+sorts and labels issues, and reviews pull requests.
 
 ## Helpers, a second model and MCP servers
 
 All three are off unless you ask for them.
 
-`--helpers 4`, for a run or a chat, gives the model a tool that asks up to four
-questions about the project at once. Each goes to another model of the same
-engine, which reads and searches but changes nothing, and has no helpers of its
-own. A quarter of `--budget` is kept for them. You can ask such a question
+`--helpers 4`, for a run or a chat, gives the model a tool `crew` with which up
+to four other models work for it at once. Some only look; others change files,
+each in a checkout of its own, which is merged into the folder when its answer is
+taken. A change that no longer fits is not merged, and its checkout stays. A
+quarter of `--budget` is kept for them, and they have no helpers of their own.
+They can work in the background, be told more while they work, and be asked
+again later, since they remember.
+
+Kinds of helper are scout, builder, reviewer and planner, and any
+`agents/NAME.md` in `.agent`, `.claude`, `.omp` or your settings folder, with
+`description`, `tools`, `model` and `write: true` at its head. `agent kinds
+unpack` writes ours there to change them. Which model a kind gets is yours to say,
+never a project's: `{"crew": {"scout": "fast", "default": "work/claude-sonnet-5-6"}}`.
+
+In a chat, `/crew` lists them, `/crew NAME` shows what one did, `/crew NAME TEXT`
+tells it something. `/vibe` takes the model's own hands away, so that it only
+directs. The word "orchestrate" in a question asks it to split the work up.
+`/pause` holds all your agents on this computer before their next step.
+
+You can ask such a question
 yourself:
 
     agent ask "Who calls total(), and with what?"
@@ -148,10 +1176,18 @@ the one that does the work.
 
     {"mcpServers": {"docs": {"command": "docs-server", "args": [], "env": {}}}}
 
+Servers for every chat go in with `agent mcp add docs -- docs-server --port 1`, or
+`agent mcp add docs https://example.com/mcp 'X-Key: ${DOCS_KEY}'` for one at an
+address. `agent mcp login docs` signs in with the browser and keeps the token in
+the login keychain (on Linux, in a file); `test`, `on`, `off`, `remove` and `list` do what they say.
+
 These servers run with your rights and environment, outside the limits below, so
 name only those you trust. Every call is still on the record and passes the
-guard hook. They start again for each turn of a run and each prompt of a chat,
-and are left out in plan mode and for helpers and reviews. The file is copied
+guard hook. They start again for each turn of a run, and are left out in plan mode
+and for helpers and reviews. Chats in one folder share each server: it starts with
+the first call, keeps its state, and ends when the last of these chats closes.
+`"shared": false` beside a server's `command`, or `mcp.shared` in the settings,
+gives each prompt its own. The file is copied
 when the run or chat begins, so the agent cannot change which programs start.
 
 Ctrl-C or `kill` ends a run together with its models and helpers.
@@ -201,26 +1237,49 @@ without blaming the model, and `code-agent resume` goes on with it.
   its own tools are off. It is found on the `PATH`, in `$CLAUDE_BIN`, or in the
   desktop app. `--budget` stops it by cost.
 - `--engine codex` does the same with Codex. It does not say what it costs, so
-  only `--minutes` limits it.
+  only `--minutes` limits it. In a chat your own Codex tool servers and hooks are
+  turned off.
+- `--engine omp` does the same with omp and its models. In a chat all three show
+  their words and tool calls as they come.
 - `--engine local --model NAME --url URL` talks to an OpenAI-style server such
   as Ollama, and runs the loop itself. `$AGENT_API_KEY` is its key.
 
 ## What it may do
 
-Every command, read and write runs under macOS `sandbox-exec`, so a link or `..`
-does not lead out:
+Every command, read and write runs under macOS `sandbox-exec`, or `bwrap`
+(Bubblewrap) on Linux, so a link or `..` does not lead out:
 
 - Writes only in the checkout and a temporary folder of its own.
 - No changes to the folder's Git hooks and Git settings, which would run later
   without these limits.
 - No network, unless you say `--network local` or `--network all`.
-- No reading of SSH, cloud, GitHub or agent logins, keychains, or `.env` files.
+- No reading of SSH, cloud, GitHub or agent logins, keychains, or `.env` files,
+  the project's own among them.
 - None of your environment variables except `PATH`, `HOME`, the user name and
   the language.
-- No starting apps or background jobs, and no signals to other programs. What a
-  command leaves running is stopped when it ends.
+- No starting apps, and no signals to other programs. What a command leaves
+  running is stopped when it ends. Jobs end with the chat.
 
-It can still read your other files, and what it reads goes to the model.
+It can still read your other files, and what it reads goes to the model. Close
+what it should not with `chat.closed`; what Git remembers of those files can still
+be read, and an MCP server is not held by this.
+
+Linux differs in three ways:
+
+- `/usr/bin/bwrap` must be installed, and the system must allow it to make user
+  namespaces.
+- Your home folder, `/tmp`, `/var/tmp` and `/run` are hidden, apart from the
+  checkout, the temporary folder and the folders on `PATH`. A `.env` file
+  anywhere else can still be read.
+- `--network local` reaches only servers that the same command started.
+
+Linux has no program of its own for some things, so these must be installed for
+what they do: ImageMagick (pictures), `poppler-utils` (PDF), LibreOffice (`.doc`
+and `.rtf`; `.docx` and `.odt` need only `unzip`), `espeak-ng` with `ffmpeg`
+(speech), and `wl-clipboard` or `xclip` (the clipboard). Without one, the answer
+names it. There is no keychain on every Linux either: tokens and keys are files
+in `~/.local/share/agent/secrets`, not encrypted, which only you can read and the
+tools cannot see.
 
 Git commands that throw away uncommitted work are refused. If
 `HSM_COMPANY_OS_NATIVE_GUARD_HOOK` is set, as in a governed run, that hook must
@@ -231,19 +1290,103 @@ Long output is cut short for the model, with all of it in a file it can read.
 Every action is written to `~/.local/state/agent/NAME/log.jsonl`, which the
 agent cannot change.
 
+## Saved chats
+
+`agent sessions` lists the chats of all folders; a chat is named by its name,
+`last`, or words of its title.
+
+    agent sessions list WORD             also looks in what was said
+    agent sessions show|export CHAT      as text; export writes a page or .md
+    agent sessions import claude|codex   the newest session, or `ID` or a file
+    agent sessions pack CHAT FILE        and `unpack FILE FOLDER` elsewhere
+    agent sessions anonymize CHAT FILE   packed, without the names and keys we know of
+    agent sessions share CHAT            a GitHub gist, after you have read it and typed yes
+    agent sessions watch|say CHAT        follow an open chat from another terminal, or steer it
+    agent sessions record|play FILE      a whole chat in the terminal, with its timing
+    agent sessions move|delete|clean     delete and clean do it only with --yes
+
+An unpacked chat keeps none of the rights it had: no network, no other folders,
+and no server that is not already one of yours. `agent chat --restore` goes on
+with the chat of this folder that was cut off in the middle of an answer.
+`{"chat": {"titles": true}}` has the model name each chat, or `"titles": "fast"`
+a cheaper one.
+
+## Rounds
+
+`/plan-go TASK` plans and goes ahead at once. `/plan-review` opens the plan in
+your editor: unchanged, it is carried out; with remarks, it is planned again.
+`/annotate` does that for the change in your files, a FILE, or the `last` answer:
+put a line that starts with `>>` below what it is about.
+
+`/research 10 less COMMAND -- GOAL` has a helper try one idea at a time in a copy
+of its own. COMMAND prints a number, and only what makes it less (or `more`) is
+merged. Every try is kept in `research.md`, and told to the next one. `/cleanse`
+mends what the project's checks report, and `/compress FILE` shortens a file of
+instructions.
+
 ## Not carried over
 
-- The row-script edit format. `edit` replaces exact text.
 - Allowing single websites. The network is off, local or on.
 - The model-step receipts that `company-os-run-evidence.ts` sends to Company OS.
   Actions are recorded through the hook; model turns are only in the log.
-- From omp: its `eval` sessions that stay open (`bash` runs Python), images,
-  subagents that write (start several runs instead), a language server that
-  stays open, MCP servers at a URL, asking before each action (`/plan` and the
-  sandbox instead) and themes.
 
 ## Tests
 
-    blood build -o agent && node --test cli.test.mjs chat.test.mjs
+    blood build -o agent && node --test
 
-A stand-in model plays the steps, so the tests cost nothing.
+A stand-in model plays the steps, so the tests cost nothing. `browser.test.mjs`
+wants `chromium`, and `desktop.test.mjs` also `Xvfb`, `xdotool`, `xclip` and
+ImageMagick. `desktop-more.test.mjs` adds `tesseract`, GTK 3 and AT-SPI for
+Python, `dbus-daemon` and `xrandr`; `desktop-extra.test.mjs` also `ffmpeg` and
+`pulseaudio`. A test of `dsm.test.mjs` uses radare2 where it is installed.
+
+## Small commands
+
+`agent config` takes omp's `list`, `get KEY`, `set KEY VALUE`, `reset KEY` and
+`path` (`--json`; `list --scope global|project`), besides `config KEY [VALUE]`.
+`agent read PATH[:LINES]` shows a file or an address as the model would see it.
+`agent grep PATTERN [PATH]` searches with Git, in a repository or not (`-g`,
+`-C`, `-l`, `-f`, `-c`, `--no-gitignore`). `agent worktree list|clear` shows and
+removes the private copies we keep (`clear` leaves those with changes unless
+`--all`), and `worktree add PATH [COMMIT]` adds a Git worktree. `agent mv FROM
+TO` moves a folder together with the chats that belong to it. `models
+[ls|find|refresh|PROVIDER] [PATTERN] [--json]` and `session
+pack|unpack|import-claude` take omp's words, as do `acp`, `anonymize`, `share`
+and `play`, and `bench --runs --prefill-bytes --cache-prefix-file`.
+
+`agent gc` says what it would tidy and `--apply` does it: cold chats go to
+`archive/` (naming one brings it back), leftovers of commands and marks of dead
+chats go, and with `--strip` or `--compress` (Mac only) old talks lose what only
+their server could use or are compressed in place. It deletes no chat, unlike
+`sessions clean`. Ages and counts: `gc.*` in the settings, or omp's flags.
+
+`agent commit` has the model commit what changed (`--push`, `--dry-run`,
+`--no-changelog`, `-c`, `-m`); it asks nothing on the way. `agent agents unpack`
+writes the helper kinds out to change (`--user`, `--project`, `--dir`, `-f`,
+`--json`). `agent bash`, `sh` and `zsh` run this computer's shells with your own
+rights. Of omp's start flags, `-p`, `--goal`, `--allow-home`, `--plugin-dir`,
+`--agent-name` (rules may name `agents:`), `--prewalk`, `--no-pty`,
+`--provider-session-id` and `--from-claude` are taken too; a chat started in your
+home folder goes to an empty one unless `--allow-home` is given.
+
+## compress, ttsr, find, render, clip and dry-balance
+
+    agent compress FILE... [-i | -o OUT] [-r ROUNDS] [-m MODEL]
+    agent ttsr list|test SNIPPET|scan FOLDER [-r RULE] [--json] [-v]
+    agent find QUERY [FOLDER] [-k WORD] [--json]
+    agent render [CHAT]
+    agent clip [FILE] [-t TITLE] [-d TEXT] [--server URL]
+    agent dry-balance [MODEL] [--count N] [--json]
+
+`compress` asks a model to rewrite a file densely and then what the draft lost;
+a draft that still lacks something replaces nothing. `render` is `sessions show`
+and has no timing of tool calls.
+
+`clip` takes the newest `sessions record`. With no server set it only says where
+the file is. A server is `--server`, else `stream.serverUrl`, else
+`stream.relay`; you see the whole recording and type `yes` before it is sent.
+`agent relay` keeps recordings at `/clips/...`: **unsealed**, readable by anyone
+with the address, and only until the relay ends. Nothing goes to omp's service.
+
+Chats are spread over a provider's stored accounts: each chat begins on one and
+passes to the next when it is used up. `dry-balance` shows that spread.

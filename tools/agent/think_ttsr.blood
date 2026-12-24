@@ -1,0 +1,44 @@
+namespace agent
+
+// What follows when an answer breaks a watch rule (ttsr.*).
+
+pub struct Heeding {
+    /// What was said before the stop is left out of the talk.
+    pub discard: bool = true
+    /// always, prose-only, tool-only or never.
+    pub interrupt: str = "always"
+    /// once in a talk, or again after `gap` questions.
+    pub repeat: str = "once"
+    pub gap: u64 = 10
+    pub off: Vec<str> = []
+}
+
+pub fn heeding(s: Settings) -> Heeding {
+    let r = Heeding {}
+    Heeding { discard: s.word("", "ttsr", "context_mode", "discard") != "keep", interrupt: s.word("", "ttsr", "interrupt_mode", r.interrupt), repeat: s.word("", "ttsr", "repeat_mode", r.repeat), gap: s.number(-1.0, "ttsr", "repeat_gap", r.gap.to_f64()).to_u64(), off: s.list("ttsr", "disabled_rules") }
+}
+
+/// Whether a rule broken in the words, or in a call, stops the answer at once.
+pub fn Heeding.stops(r: Heeding, in_call: bool) -> bool { match r.interrupt { "never" => false, "prose-only" => !in_call, "tool-only" => in_call, _ => true } }
+
+priv fn questions(desk: str) -> u64 needs { std.sys.Fs } { std.text.lines(std.sys.Fs.read_text(std.path.join(desk, "turns.jsonl")) ?? "").len() }
+
+priv fn fired(desk: str) -> std.json.Value needs { std.sys.Fs } { std.json.Value.parse(std.sys.Fs.read_text(std.path.join(desk, "ruled")) ?? "{}") ?? std.json.Value.Null }
+
+/// The rules that may speak now.
+pub fn Mind.ripe_rules(m: Mind, all: [Watch]) -> Vec<Watch> needs { std.sys.Fs } {
+    let r = m.how.heed
+    let had = fired(m.desk)
+    let now = questions(m.desk)
+    let out: Vec<Watch> = []
+    for w in all {
+        if r.off.contains(w.name) || r.off.contains(w.when) { continue }
+        if dig(had, [w.when.clone()]).as_u64() is .Some(at) && (r.repeat != "after-gap" || now - std.num.min(at, now) < r.gap) { continue }
+        out.push(w.clone())
+    }
+    out
+}
+
+pub fn Mind.rule_fired(m: Mind, when: str) needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.write_atomic(std.path.join(m.desk, "ruled"), changed(fired(m.desk), when, .Some("${questions(m.desk)}")))
+}

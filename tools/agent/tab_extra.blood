@@ -1,0 +1,291 @@
+namespace agent
+
+/// What a page is read as: its words as Markdown, or as plain text.
+priv const EXTRACT: str = r#"function([format,outline]){
+const root=this;
+if(format==='text')return root.innerText??root.textContent;
+const skip=new Set(['SCRIPT','STYLE','NOSCRIPT','TEMPLATE','SVG','IFRAME']);
+const inline=n=>{if(n.nodeType===3)return n.textContent.replace(/\s+/g,' ');if(n.nodeType!==1||skip.has(n.tagName.toUpperCase())||getComputedStyle(n).display==='none')return'';
+const inside=[...n.childNodes].map(inline).join(''),t=inside.trim();
+switch(n.tagName){case'A':return n.getAttribute('href')&&t?`[${t}](${n.href})`:inside;case'IMG':return n.alt?`![${n.alt}](${n.src})`:'';
+case'STRONG':case'B':return t?`**${t}**`:'';case'EM':case'I':return t?`*${t}*`:'';case'CODE':return t?'`'+t+'`':'';case'BR':return'\n';default:return inside}};
+const block=n=>{if(n.nodeType===3)return n.textContent.replace(/\s+/g,' ').trim();if(n.nodeType!==1||skip.has(n.tagName.toUpperCase())||getComputedStyle(n).display==='none')return'';
+const tag=n.tagName;
+if(/^H[1-6]$/.test(tag))return'#'.repeat(+tag[1])+' '+inline(n).trim();
+if(tag==='PRE')return'```\n'+n.innerText.replace(/\n$/,'')+'\n```';
+if(tag==='UL'||tag==='OL')return[...n.children].filter(c=>c.tagName==='LI').map((c,i)=>(tag==='OL'?i+1+'. ':'- ')+block(c).replace(/\n+/g,'\n  ')).join('\n');
+if(tag==='TABLE')return[...n.rows].map((r,i)=>{const cells=[...r.cells].map(c=>inline(c).trim().replace(/\|/g,'\\|'));return'| '+cells.join(' | ')+' |'+(i===0?'\n|'+cells.map(()=>' --- |').join(''):'')}).join('\n');
+if(tag==='BLOCKQUOTE')return[...n.childNodes].map(block).filter(Boolean).join('\n\n').replace(/^/gm,'> ');
+if(tag==='HR')return'---';
+const kids=[...n.childNodes];
+const isBlock=c=>c.nodeType===1&&!/^inline/.test(getComputedStyle(c).display);
+if(!kids.some(isBlock))return inline(n).trim();
+const parts=[];let run='';
+for(const c of kids){if(isBlock(c)){if(run.trim())parts.push(run.trim());run='';const b=block(c);if(b)parts.push(b)}else run+=inline(c)}
+if(run.trim())parts.push(run.trim());return parts.join('\n\n')};
+if(outline)return[...root.querySelectorAll('h1,h2,h3,h4,h5,h6')].map(h=>'#'.repeat(+h.tagName[1])+' '+h.innerText.trim()).join('\n');
+return block(root)}"#
+
+/// Compares two pictures in a page of our own, and marks what differs in red.
+priv const COMPARE: str = r#"(async(a,b,level)=>{const load=d=>new Promise((yes,no)=>{const i=new Image();i.onload=()=>yes(i);i.onerror=()=>no(new Error('that is not a picture'));i.src='data:image/png;base64,'+d});
+const x=await load(a),y=await load(b),w=Math.max(x.width,y.width),h=Math.max(x.height,y.height);
+const c=document.createElement('canvas');c.width=w;c.height=h;const g=c.getContext('2d',{willReadFrequently:true});
+g.drawImage(x,0,0);const p=g.getImageData(0,0,w,h).data;g.clearRect(0,0,w,h);g.drawImage(y,0,0);const q=g.getImageData(0,0,w,h);
+let n=0;for(let k=0;k<p.length;k+=4){const same=Math.abs(p[k]-q.data[k])+Math.abs(p[k+1]-q.data[k+1])+Math.abs(p[k+2]-q.data[k+2])+Math.abs(p[k+3]-q.data[k+3])<=level;
+if(same){q.data[k+3]=64}else{n++;q.data[k]=255;q.data[k+1]=0;q.data[k+2]=0;q.data[k+3]=255}}
+g.putImageData(q,0,0);return{changed:n,pixels:w*h,sizes:x.width+'x'+x.height+' and '+y.width+'x'+y.height,picture:c.toDataURL('image/png').split(',')[1]}})"#
+
+/// Numbers over the things one can act on, taken away after the picture.
+priv const LABEL: str = r#"function(n){const r=this.getBoundingClientRect?this.getBoundingClientRect():null;if(!r||!r.width||!r.height)return false;
+const e=document.createElement('div');e.setAttribute('data-agent-label','');e.textContent=n;
+e.style.cssText=`position:absolute;z-index:2147483647;left:${r.x+scrollX}px;top:${r.y+scrollY}px;background:#ffe14d;color:#000;font:bold 11px monospace;padding:0 2px;border:1px solid #000;pointer-events:none`;
+document.documentElement.appendChild(e);return true}"#
+
+priv fn value_of(mut c: Cdp, script: str, seconds: u64 = 30) -> std.json.Value needs { Machine } fails { Failed } {
+    let r = c.ask("Runtime.evaluate", "{\"expression\":${std.json.encode(script)},\"awaitPromise\":true,\"returnByValue\":true,\"userGesture\":true}", seconds)?
+    thrown(r)?
+    dig(r, ["result", "value"])
+}
+
+/// The elements that fit, as their ids.
+priv fn matching(mut c: Cdp, selector: str) -> Vec<u64> needs { Machine } fails { Failed } {
+    if selector.is_empty() { fail Failed { why: "give a selector" } }
+    let script = "$EVERY(${std.json.encode(selector)},${c.root})"
+    let r = c.ask("Runtime.evaluate", "{\"expression\":${std.json.encode(script)}}")?
+    thrown(r)?
+    let list = text_at(dig(r, ["result"]), "objectId")
+    let got = c.ask("Runtime.getProperties", "{\"objectId\":${std.json.encode(list)},\"ownProperties\":true}")?
+    let out: Vec<u64> = []
+    for p in parts_of(dig(got, ["result"])) {
+        if (std.num.parse_u64(text_at(p, "name")) ?? continue) >= 500 { continue }
+        let el = text_at(dig(p, ["value"]), "objectId")
+        if el.is_empty() { continue }
+        let node = c.ask("DOM.describeNode", "{\"objectId\":${std.json.encode(el)}}")?
+        out.push(dig(node, ["node", "backendNodeId"]).as_u64() ?? continue)
+    }
+    out
+}
+
+/// A picture of the page as a PNG in Base64.
+priv fn png(mut c: Cdp, full: bool) -> str needs { Machine } fails { Failed } {
+    let more: str = ""
+    if full {
+        let size = dig(c.ask("Page.getLayoutMetrics")?, ["cssContentSize"])
+        more = ",\"clip\":{\"x\":0,\"y\":0,\"width\":${dig(size, ["width"]).encode()},\"height\":${dig(size, ["height"]).encode()},\"scale\":1},\"captureBeyondViewport\":true"
+    }
+    let data = text_at(c.ask("Page.captureScreenshot", "{\"format\":\"png\"$more}", 60)?, "data")
+    if data.is_empty() { fail Failed { why: "the browser gave no picture" } }
+    data
+}
+
+/// Compares in a blank tab, which the page compared cannot touch.
+priv fn compared(mut c: Cdp, before: str, after: str, level: u64) -> std.json.Value needs { Machine } fails { Failed } {
+    let driven = c.tab.clone()
+    let own = text_at(c.ask("Target.createTarget", "{\"url\":\"about:blank\",\"background\":true}")?, "targetId")
+    c.attach(own)?
+    let went = try value_of(mut c, "$COMPARE(${std.json.encode(before)},${std.json.encode(after)},$level)", 60)
+    c.tab = driven
+    let _ = c.ask("Target.closeTarget", "{\"targetId\":${std.json.encode(own)}}")?
+    went?
+}
+
+/// The picture with numbers on what can be acted on; the numbers are `id`s.
+pub fn Shop.annotated(s: Shop, mut c: Cdp, a: Act) -> str needs { Machine } fails { Failed } {
+    let tree = tree_of_page(mut c, false)?
+    let shown: u64 = 0
+    for line in std.text.lines(tree) {
+        if !line.starts_with("[") || shown >= 300 { continue }
+        let id = std.num.parse_u64(line[1..std.text.find(line, "]") ?? 1]) ?? continue
+        let el = try element(mut c, "", id, 1)
+        let .Ok(found) = el else { continue }
+        let marked = try on(mut c, found, LABEL, "$id")
+        if marked is .Ok(x) && x == "true" { shown += 1 }
+    }
+    let data = try png(mut c, a.full)
+    let _ = value_of(mut c, "document.querySelectorAll('[data-agent-label]').forEach(e=>e.remove())")?
+    let taken = data?
+    if a.path.is_empty() { return "${PICTURE}image/png $taken" }
+    s.put_coded(taken, a.path)?
+    "wrote ${a.path} with $shown label(s); look at it with `read`"
+}
+
+/// Whether the page looks as at the last look with `if_changed`.
+pub fn Shop.changed_picture(s: Shop, mut c: Cdp, a: Act) -> Option<str> needs { Machine } fails { Failed } {
+    let kept = std.path.join(s.browser_folder(), "last-${std.path.file_name(a.name) ?? "main"}.png64")
+    let now = png(mut c, a.full)?
+    let before = file_text(kept) ?? ""
+    try { std.sys.Fs.write_atomic(kept, now)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write: ${kind.message()}" } }
+    if before.is_empty() { return .None }
+    if before == now { return .Some("unchanged") }
+    let v = compared(mut c, before, now, 0)?
+    let ratio = (dig(v, ["changed"]).as_f64() ?? 0.0) / std.num.max(dig(v, ["pixels"]).as_f64() ?? 1.0, 1.0)
+    if ratio <= a.threshold { .Some("unchanged (${std.text.fmt_f64_fixed(ratio, 4)} of the pixels differ)") } else { .None }
+}
+
+/// The page as lines of roles and names, each element with a ref.
+priv fn aria(mut c: Cdp, a: Act) -> str needs { Machine } fails { Failed } {
+    let _ = c.ask("DOM.getDocument", "{\"depth\":0}")?
+    let nodes: Vec<std.json.Value> = []
+    if a.selector.is_empty() {
+        let which = if c.frame_id.is_empty() { "{}" } else { "{\"frameId\":${std.json.encode(c.frame_id)}}" }
+        nodes = parts_of(dig(c.ask("Accessibility.getFullAXTree", which, 60)?, ["nodes"]))
+    } else {
+        let el = element(mut c, a.selector, a.id, 5)?
+        nodes = parts_of(dig(c.ask("Accessibility.queryAXTree", "{\"objectId\":${std.json.encode(el)}}", 60)?, ["nodes"]))
+    }
+    let at: std.Map<str, u64> = std.Map.new()
+    for k in 0..nodes.len() { at.insert(text_at(nodes[k], "nodeId"), k) }
+    let out: str = ""
+    let todo: Vec<(u64, u64)> = []
+    if !nodes.is_empty() { todo.push((0, 0)) }
+    while !todo.is_empty() && out.len() < 400_000 {
+        let next = try todo.pop()
+        let .Ok((k, depth)) = next else { break }
+        let n = nodes[k].clone()
+        let role = text_at(dig(n, ["role"]), "value")
+        let name = text_at(dig(n, ["name"]), "value")
+        let acts = one_of(TO_ACT_ON, role)
+        let shown = !(dig(n, ["ignored"]).as_bool() ?? false) && !one_of(["InlineTextBox", "none", "generic", "RootWebArea"], role) && (!a.interactive || acts)
+        if shown && (a.depth == 0 || depth < a.depth) {
+            let line: str = ""
+            for _ in 0..std.num.min(depth, 20) { line.push("  ") }
+            line.push("- $role")
+            if !name.is_empty() { line.push(" \"${clip(name, 200)}\"") }
+            let id = dig(n, ["backendDOMNodeId"]).as_u64() ?? 0
+            if id != 0 && role != "StaticText" { line.push(" [ref=e$id]") }
+            for p in parts_of(dig(n, ["properties"])) {
+                let which = text_at(p, "name")
+                let v = dig(p, ["value", "value"])
+                if one_of(["checked", "selected", "expanded", "pressed", "disabled", "required", "level"], which) && v.as_bool() != .Some(false) && v.as_str() != .Some("false") { line.push(if v.as_bool() == .Some(true) { " [$which]" } else { " [$which=${v.as_str() ?? v.encode()}]" }) }
+                if a.full && which == "url" { line.push(" /url: ${v.as_str() ?? ""}") }
+            }
+            if a.boxes && id != 0 {
+                let box = try c.ask("DOM.getBoxModel", "{\"backendNodeId\":$id}")
+                if box is .Ok(m) {
+                    let q = dig(m, ["model", "border"])
+                    let x = (q.at(0) ?? std.json.Value.Null).as_f64() ?? 0.0
+                    let y = (q.at(1) ?? std.json.Value.Null).as_f64() ?? 0.0
+                    line.push(" [box=${x.to_i64()},${y.to_i64()},${dig(m, ["model", "width"]).encode()},${dig(m, ["model", "height"]).encode()}]")
+                }
+            }
+            out.push("$line\n")
+        }
+        let kids = parts_of(dig(n, ["childIds"]))
+        let i = kids.len()
+        while i > 0 {
+            i -= 1
+            if at.lookup(kids[i].as_str() ?? "") is .Some(j) { todo.push((j, if shown { depth + 1 } else { depth })) }
+        }
+    }
+    out
+}
+
+/// What changed in a snapshot since the last one asked with `diff`.
+priv fn Shop.snapshot_diff(s: Shop, name: str, now: str) -> str needs { Machine } fails { Failed } {
+    let kept = std.path.join(s.browser_folder(), "aria-${std.path.file_name(name) ?? "main"}.txt")
+    let before = file_text(kept)
+    try { std.sys.Fs.write_atomic(kept, now)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write: ${kind.message()}" } }
+    let .Some(old) = before else { return "full:\n$now" }
+    if old == now { return "unchanged" }
+    let was = std.text.lines(old)
+    let is_ = std.text.lines(now)
+    let out: str = "delta:\n"
+    for l in was { if !is_.contains(l) { out.push("removed $l\n") } }
+    for l in is_ { if !was.contains(l) { out.push("added $l\n") } }
+    out
+}
+
+priv fn split_press(mut c: Cdp, kind: str, key: str) needs { Machine } fails { Failed } {
+    if key.is_empty() { fail Failed { why: "give a key" } }
+    let held: u64 = match key { "Alt" => 1, "Control" => 2, "Meta" => 4, "Shift" => 8, _ => 0 }
+    let code: u64 = match key { "Alt" => 18, "Control" => 17, "Meta" => 91, "Shift" => 16, "Enter" => 13, "Tab" => 9, "Escape" => 27, "Backspace" => 8, "Delete" => 46, "ArrowLeft" => 37, "ArrowUp" => 38, "ArrowRight" => 39, "ArrowDown" => 40, _ => if key.len() == 1 { std.text.upper(key).byte(0).to_u64() } else { fail Failed { why: "there is no key $key" } } }
+    let text = if kind == "keyDown" && key.len() == 1 { ",\"text\":${std.json.encode(key)}" } else if kind == "keyDown" && key == "Enter" { ",\"text\":\"\\r\"" } else { "" }
+    let _ = c.ask("Input.dispatchKeyEvent", "{\"type\":\"$kind\",\"key\":${std.json.encode(key)},\"windowsVirtualKeyCode\":$code,\"modifiers\":${if kind == "keyDown" { held } else { 0 }}$text}")?
+}
+
+priv fn granted(mut c: Cdp) needs { Machine } fails { Failed } {
+    let _ = c.ask("Browser.grantPermissions", "{\"permissions\":[\"clipboardReadWrite\",\"clipboardSanitizedWrite\"]}")?
+    let _ = c.ask("Emulation.setFocusEmulationEnabled", "{\"enabled\":true}")?
+}
+
+/// The smaller helpers of a tab.
+pub fn Shop.extra_tab(s: Shop, mut c: Cdp, a: Act, seconds: u64) -> str needs { Machine } fails { Failed } {
+    match a.action {
+        "url" => value_of(mut c, "location.href")?.as_str() ?? "",
+        "title" => value_of(mut c, "document.title")?.as_str() ?? "",
+        "push_state" => {
+            if a.url.is_empty() { fail Failed { why: "push_state needs a url" } }
+            let _ = value_of(mut c, "history.pushState({},'',${std.json.encode(a.url)});dispatchEvent(new PopStateEvent('popstate'))")?
+            value_of(mut c, "location.href")?.as_str() ?? ""
+        },
+        "dblclick" => {
+            let step = std.json.decode<Act>(std.json.encode(a)) ?? fail Failed { why: "the call is not understood" }
+            step.action = "click"
+            step.count = 2
+            s.on_tab(mut c, step)?
+        },
+        "count" => "${matching(mut c, a.selector)?.len()}",
+        "query" => "[${std.text.join(["\"e$id\"" for id in matching(mut c, a.selector)?], ",")}]",
+        "box" => on(mut c, element(mut c, a.selector, a.id, seconds)?, "function(){const r=this.getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height}}", "")?,
+        "styles" => s.shown(on(mut c, element(mut c, a.selector, a.id, seconds)?, "function(w){const s=getComputedStyle(this);return Object.fromEntries((w.length?w:['display','visibility','position','color','background-color','font-size','font-weight','width','height','margin','padding','opacity','z-index']).map(k=>[k,s.getPropertyValue(k)]))}", std.json.encode(a.values))?, 20_000)?,
+        "is_visible" | "is_hidden" => {
+            let seen = !matching(mut c, a.selector)?.is_empty() && on(mut c, element(mut c, a.selector, a.id, seconds)?, "function(){const r=this.getBoundingClientRect();return !!(r.width||r.height)&&getComputedStyle(this).visibility!=='hidden'}", "")? == "true"
+            "${if a.action == "is_visible" { seen } else { !seen }}"
+        },
+        "is_enabled" => on(mut c, element(mut c, a.selector, a.id, seconds)?, "function(){return !this.matches(':disabled')&&this.getAttribute('aria-disabled')!=='true'}", "")?,
+        "is_checked" => on(mut c, element(mut c, a.selector, a.id, seconds)?, "function(){return !!this.checked||this.getAttribute('aria-checked')==='true'}", "")?,
+        "focus" => { let _ = on(mut c, element(mut c, a.selector, a.id, seconds)?, "function(){this.focus()}", "")?; "focused" },
+        "scroll_into_view" => { let _ = on(mut c, element(mut c, a.selector, a.id, seconds)?, "function(){this.scrollIntoView({block:'center',inline:'center'})}", "")?; "in view" },
+        "highlight" => { let _ = on(mut c, element(mut c, a.selector, a.id, seconds)?, "function(){this.scrollIntoView({block:'center'});const o=this.style.outline;this.style.outline='3px solid #f0f';setTimeout(()=>{this.style.outline=o},3000)}", "")?; "highlighted for 3 seconds" },
+        "key_down" => { split_press(mut c, "keyDown", a.key)?; "${a.key} is down" },
+        "key_up" => { split_press(mut c, "keyUp", a.key)?; "${a.key} is up" },
+        "mouse_move" => { mouse(mut c, "mouseMoved", a.x, a.y, "none", 0)?; "moved" },
+        "mouse_down" => { mouse(mut c, "mousePressed", a.x, a.y, a.button, std.num.max(a.count, 1))?; "pressed" },
+        "mouse_up" => { mouse(mut c, "mouseReleased", a.x, a.y, a.button, std.num.max(a.count, 1))?; "released" },
+        "click_at" => {
+            let times = std.num.clamp(a.count, 1, 3)
+            mouse(mut c, "mouseMoved", a.x, a.y, "none", 0)?
+            for n in 1..times + 1 {
+                mouse(mut c, "mousePressed", a.x, a.y, a.button, n)?
+                mouse(mut c, "mouseReleased", a.x, a.y, a.button, n)?
+            }
+            c.listen(100)?
+            "clicked at ${a.x.to_i64()},${a.y.to_i64()}"
+        },
+        "wheel" => {
+            let _ = c.ask("Input.dispatchMouseEvent", "{\"type\":\"mouseWheel\",\"x\":${std.text.fmt_f64_fixed(a.x, 1)},\"y\":${std.text.fmt_f64_fixed(a.y, 1)},\"deltaX\":${a.dx},\"deltaY\":${a.dy}}")?
+            c.listen(200)?
+            "scrolled"
+        },
+        "devices" => "iphone: 390x844 at 3\npixel: 412x915 at 2.625\nipad: 820x1180 at 2\ndesktop: 1920x1080 at 1",
+        "extract" => {
+            let format = if a.format.is_empty() { "markdown" } else { a.format }
+            if format != "markdown" && format != "text" { fail Failed { why: "format is markdown or text" } }
+            let el = element(mut c, if a.selector.is_empty() && a.id == 0 { "body" } else { a.selector }, a.id, seconds)?
+            let out = on(mut c, el, EXTRACT, "[${std.json.encode(format)},${a.outline}]")?
+            s.shown(if a.pattern.is_empty() { out } else { kept_lines(out, a.pattern) }, 30_000)?
+        },
+        "aria_snapshot" => {
+            let now = aria(mut c, a)?
+            s.shown(if a.diff { s.snapshot_diff(a.name, now)? } else { now }, 30_000)?
+        },
+        "diff_screenshot" => {
+            if a.path.is_empty() { fail Failed { why: "diff_screenshot needs path, the picture to compare with" } }
+            let before = std.text.trim(std.text.replace(s.told(["/usr/bin/base64", "--", a.path.clone()])?, "\n", ""))
+            let v = compared(mut c, before, png(mut c, a.full)?, (a.threshold * 1020.0).to_u64())?
+            let changed = dig(v, ["changed"]).as_u64() ?? 0
+            if !a.output.is_empty() { s.put_coded(text_at(v, "picture"), a.output)? }
+            "${changed} of ${dig(v, ["pixels"]).encode()} pixels differ (${text_at(v, "sizes")})${if changed > 0 && !a.output.is_empty() { "; wrote ${a.output} with them in red" } else { "" }}"
+        },
+        "clipboard_read" => { granted(mut c)?; s.shown(value_of(mut c, "navigator.clipboard.readText()")?.as_str() ?? "", 20_000)? },
+        "clipboard_write" => { granted(mut c)?; let _ = value_of(mut c, "navigator.clipboard.writeText(${std.json.encode(a.text)})")?; "copied" },
+        // As the keys would: what is selected goes out, and what is held comes in.
+        "clipboard_copy" => { granted(mut c)?; press(mut c, "Control+c")?; c.listen(100)?; "copied the selection" },
+        "clipboard_paste" => { granted(mut c)?; press(mut c, "Control+v")?; c.listen(100)?; "pasted" },
+        _ => s.more_tab(mut c, a, seconds)?,
+    }
+}
+
+priv fn kept_lines(text: str, part: str) -> str {
+    std.text.join([l.clone() for l in std.text.lines(text) if std.text.lower(l).contains(std.text.lower(part))], "\n")
+}

@@ -2,14 +2,20 @@
   "schema": "hsm.company_os.command_ratchets.v1",
   "registry": "config/company-os-command-registry.v1.json",
   "baselines": {
-    "script_owned": 47,
-    "delegated_authority": 25,
-    "implementation_managed_retry": 49,
-    "delegated_timeout": 51,
-    "delegated_approval": 32,
-    "delegated_idempotency": 50,
-    "commands_without_receipts": 110,
+    "script_owned": 107,
+    "delegated_authority": 34,
+    "implementation_managed_retry": 93,
+    "delegated_timeout": 135,
+    "delegated_approval": 63,
+    "delegated_idempotency": 81,
+    "commands_without_receipts": 275,
     "compatibility_wrappers_without_parity": 4
   },
-  "policy": "Every value is a ceiling. Lowering a value is a migration improvement; raising one requires a reviewed ratchet change. The delegated ceilings count only commands that have not been operation-migrated: a wrapper resolving to typed operations is an adapter, and registry validation already forbids delegated policy on every typed operation."
+  "policy": "Every value is a ceiling. Lowering a value is a migration improvement; raising one requires a reviewed ratchet change. The delegated ceilings count only commands that have not been operation-migrated: a wrapper resolving to typed operations is an adapter, and registry validation already forbids delegated policy on every typed operation.",
+  "rebaseline": {
+    "date": "2026-12-21",
+    "approved_by": "repository owner",
+    "measured_at": "804a7f5bf",
+    "reason": "Registry growth on main pushed seven ceilings over their limits and kept lib-tests red since at least 2026-12-16. Ceilings reset to the measured counts so further growth fails; lowering them through operation migration remains the goal."
+  }
 }

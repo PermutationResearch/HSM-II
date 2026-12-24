@@ -1,0 +1,291 @@
+namespace agent
+
+/// Sends a command to the keeper's connection, whose settings outlast a call.
+pub fn Shop.order(s: Shop, target: str, method: str, params: str = "{}") -> std.json.Value needs { Machine } fails { Failed } {
+    let folder = s.browser_folder()
+    let until = std.sys.Clock.wall().ns + 20_000_000_000
+    while true {
+        let n = std.sys.Clock.wall().ns
+        try { std.sys.Fs.write_atomic(std.path.join(folder, "cmd.json"), std.json.encode(Order { n, target: target.clone(), method: method.clone(), params: params.clone() }))? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write: ${kind.message()}" } }
+        let reply = std.path.join(folder, "reply-$n.json")
+        while file_text(reply) is .None {
+            if std.sys.Clock.wall().ns > until || Halt.asked() { fail Failed { why: "the browser's keeper does not answer" } }
+            std.sys.Clock.sleep(std.time.millis(5))
+        }
+        let v = std.json.Value.parse(file_text(reply) ?? "") ?? std.json.Value.Null
+        let _ = try std.sys.Fs.remove(reply)
+        let trouble = text_at(v, "error")
+        if trouble.is_empty() { return dig(v, ["ok"]) }
+        // A tab just made may not have reached the keeper yet.
+        if !trouble.contains("not watched") || std.sys.Clock.wall().ns > until { fail Failed { why: trouble } }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    std.json.Value.Null
+}
+
+pub fn Shop.keep_prefs(s: Shop, p: Prefs) needs { Machine } fails { Failed } {
+    try { std.sys.Fs.write_atomic(std.path.join(s.browser_folder(), "prefs.json"), std.json.encode(p))? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write: ${kind.message()}" } }
+    let _ = s.order("", "@apply")?
+}
+
+/// Screens to pretend to be: width, height, scale, mobile and what they call themselves.
+priv fn device(name: str) -> (u64, u64, f64, bool, str) fails { Failed } {
+    match std.text.lower(std.text.replace(name, " ", "")) {
+        "iphone" | "iphone14" => (390, 844, 3.0, true, "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"),
+        "pixel" | "pixel7" | "android" => (412, 915, 2.625, true, "Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"),
+        "ipad" => (820, 1180, 2.0, true, "Mozilla/5.0 (iPad; CPU OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"),
+        "desktop" => (1920, 1080, 1.0, false, ""),
+        _ => fail Failed { why: "device is iphone, pixel, ipad or desktop" },
+    }
+}
+
+/// Lines of one of the keeper's logs.
+priv fn Shop.logged(s: Shop, file: str) -> Vec<str> needs { std.sys.Fs } { std.text.lines(file_text(std.path.join(s.browser_folder(), file)) ?? "") }
+
+priv fn Shop.requests(s: Shop) -> Vec<Fetched> needs { std.sys.Fs } {
+    let out: Vec<Fetched> = []
+    for line in s.logged("requests.jsonl") { out.push(std.json.decode<Fetched>(line) ?? continue) }
+    out
+}
+
+priv const SECRET_HEADERS: [str; 4] = ["authorization", "cookie", "set-cookie", "proxy-authorization"]
+
+priv fn headers(raw: str, hide: bool) -> Vec<(str, str)> {
+    let v = std.json.Value.parse(raw) ?? std.json.Value.Null
+    let out: Vec<(str, str)> = []
+    match v {
+        .Object { keys, values } => for i in 0..keys.len() { out.push((keys[i].clone(), if hide && one_of(SECRET_HEADERS, std.text.lower(keys[i])) { "[redacted]" } else { values[i].as_str() ?? "" })) },
+        _ => {},
+    }
+    out
+}
+
+priv fn pairs(all: [(str, str)]) -> str { std.text.join(["{\"name\":${std.json.encode(n)},\"value\":${std.json.encode(v)}}" for (n, v) in all], ",") }
+
+priv fn har_of(all: [Fetched]) -> str {
+    let entries: Vec<str> = []
+    for r in all {
+        let body = if r.post.is_empty() { "" } else { ",\"postData\":{\"mimeType\":\"\",\"text\":${std.json.encode(r.post)}}" }
+        let when = std.time.format_rfc3339(std.time.Timestamp { ns: (r.started * 1.0e9).to_i64() })
+        entries.push("{\"startedDateTime\":\"$when\",\"time\":${std.text.fmt_f64_fixed(r.millis, 1)},\"request\":{\"method\":${std.json.encode(r.method)},\"url\":${std.json.encode(r.url)},\"httpVersion\":\"HTTP/1.1\",\"cookies\":[],\"queryString\":[],\"headersSize\":-1,\"bodySize\":${r.post.len()},\"headers\":[${pairs(headers(r.request_headers, true))}]$body},\"response\":{\"status\":${r.status},\"statusText\":\"\",\"httpVersion\":\"HTTP/1.1\",\"cookies\":[],\"headers\":[${pairs(headers(r.response_headers, true))}],\"content\":{\"size\":${r.size},\"mimeType\":${std.json.encode(r.mime)}},\"redirectURL\":\"\",\"headersSize\":-1,\"bodySize\":${r.size}},\"cache\":{},\"timings\":{\"send\":0,\"wait\":${std.text.fmt_f64_fixed(r.millis, 1)},\"receive\":0}}")
+    }
+    "{\"log\":{\"version\":\"1.2\",\"creator\":{\"name\":\"code-agent\",\"version\":\"1\"},\"entries\":[${std.text.join(entries, ",")}]}}"
+}
+
+/// The recording as a video, made by ffmpeg inside the limits, where it is there.
+priv fn Shop.video(s: Shop, from: str, to: str) -> str needs { Machine } fails { Failed } {
+    if s.run(["/bin/bash", "-c", "command -v ffmpeg"], 10)?.code != 0 { fail Failed { why: "a video needs ffmpeg, which is not here; a path ending in .mjpeg keeps the frames as they came" } }
+    let frames = std.path.join(s.scratch, ".recording-${std.sys.Clock.wall().ns}.mjpeg")
+    let data = try std.sys.Fs.read(from)
+    let .Ok(bytes) = data else { fail Failed { why: "there is nothing to write" } }
+    s.put_coded(std.enc.base64_str(bytes, .Standard), frames)?
+    // Both sides of a video must be even.
+    let ran = s.run(["/usr/bin/env", "ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-f", "mjpeg", "-framerate", "10", "-i", frames.clone(), "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", "-pix_fmt", "yuv420p", to.clone()], 300)?
+    let _ = s.run(["/bin/rm", "-f", "--", frames], 60)?
+    if ran.code != 0 { fail Failed { why: "ffmpeg: ${clip(std.text.trim(ran.text), 800)}" } }
+    "wrote $to"
+}
+
+/// A file of the keeper's, written into the project.
+priv fn Shop.hand_over(s: Shop, from: str, to: str) -> str needs { Machine } fails { Failed } {
+    if to.is_empty() { fail Failed { why: "give a path to write to" } }
+    let data = try std.sys.Fs.read(from)
+    let .Ok(bytes) = data else { fail Failed { why: "there is nothing to write" } }
+    s.put_coded(std.enc.base64_str(bytes, .Standard), to)?
+    "wrote $to (${bytes.len()} bytes)"
+}
+
+pub fn lasting_action(action: str) -> bool {
+    one_of(["emulate", "init_script", "route", "unroute", "routes", "requests", "request", "clear_requests", "har", "allowed_domains", "dialogs", "downloads", "wait_download", "errors", "console", "trace_start", "trace_stop", "record_start", "record_stop", "webmcp_list", "webmcp_invoke", "webmcp_events", "react_enable", "react_renders", "profile_start", "profile_stop"], action)
+}
+
+/// The actions that keep something from one call to the next.
+pub fn Shop.lasting(s: Shop, a: Act, target: str) -> str needs { Machine } fails { Failed } {
+    let folder = s.browser_folder()
+    let p = prefs_of(folder)
+    match a.action {
+        "emulate" => {
+            if a.reset { p.width = 0; p.height = 0; p.scale = 1.0; p.mobile = false; p.user_agent = ""; p.color_scheme = ""; p.reduced_motion = false; p.offline = false; p.timezone = ""; p.locale = ""; p.place = [] }
+            if !a.device.is_empty() { let (w, h, scale, mobile, agent) = device(a.device)?; p.width = w; p.height = h; p.scale = scale; p.mobile = mobile; p.user_agent = agent }
+            if a.width > 0 || a.height > 0 {
+                if a.width == 0 || a.height == 0 || a.width > 10_000 || a.height > 10_000 { fail Failed { why: "give both width and height" } }
+                p.width = a.width; p.height = a.height
+                p.scale = if a.scale > 0.0 { a.scale } else { 1.0 }
+            }
+            if a.mobile { p.mobile = true }
+            if !a.user_agent.is_empty() { p.user_agent = a.user_agent.clone() }
+            if !a.color_scheme.is_empty() { p.color_scheme = a.color_scheme.clone() }
+            if a.reduced_motion { p.reduced_motion = true }
+            if a.offline { p.offline = true }
+            if !a.timezone.is_empty() { p.timezone = a.timezone.clone() }
+            if !a.locale.is_empty() { p.locale = a.locale.clone() }
+            if a.latitude != 0.0 || a.longitude != 0.0 { p.place = [a.latitude, a.longitude] }
+            s.keep_prefs(p)?
+            "emulating"
+        },
+        "init_script" => {
+            if a.reset { p.init = [] }
+            if !a.script.is_empty() { p.init.push(a.script.clone()) }
+            for f in a.files { p.init.push(s.text_of(f)?) }
+            s.keep_prefs(p)?
+            "${p.init.len()} init script(s); they run first on the pages opened from now on"
+        },
+        "route" | "unroute" => {
+            if a.pattern.is_empty() && !(a.action == "unroute" && a.reset) { fail Failed { why: "give a pattern, such as *://example.com/*" } }
+            p.routes = [r.clone() for r in p.routes if !(a.action == "unroute" && a.reset) && r.pattern != a.pattern]
+            if a.action == "route" { p.routes.push(Route { pattern: a.pattern.clone(), abort: a.abort, status: if a.status == 0 { 200 } else { a.status }, body: a.body.clone(), content_type: if a.content_type.is_empty() { "text/plain" } else { a.content_type.clone() } }) }
+            s.keep_prefs(p)?
+            "${p.routes.len()} route(s)"
+        },
+        "routes" => std.json.encode(p.routes),
+        "allowed_domains" => {
+            p.only = a.values.clone()
+            s.keep_prefs(p)?
+            if p.only.is_empty() { "every host the chat's network rule allows" } else { "only ${std.text.join(p.only, ", ")}" }
+        },
+        "dialogs" => {
+            if !one_of(["accept", "dismiss", "wait"], a.value) { fail Failed { why: "value is accept, dismiss or wait" } }
+            p.dialogs = if a.value == "wait" { "" } else { a.value.clone() }
+            s.keep_prefs(p)?
+            "confirm and prompt dialogs: ${a.value}"
+        },
+        "requests" => {
+            let out: str = ""
+            for r in s.requests() {
+                if !a.pattern.is_empty() && !r.url.contains(a.pattern) { continue }
+                out.push("${r.id}  ${r.method} ${if r.error.is_empty() { "${r.status}" } else { r.error.clone() }} ${r.kind} ${r.size}B  ${clip(r.url, 300)}\n")
+            }
+            if out.is_empty() { "no requests" } else { s.shown(out, 20_000)? }
+        },
+        "request" => {
+            let all = s.requests()
+            let found: Option<Fetched> = .None
+            for r in all { if r.id == a.request_id { found = .Some(r.clone()) } }
+            let .Some(r) = found else { fail Failed { why: "there is no request ${a.request_id}" } }
+            let out: str = "${r.method} ${r.url}\nstatus ${r.status} ${r.mime} ${r.error}\n"
+            for (n, v) in headers(r.request_headers, true) { out.push("> $n: $v\n") }
+            for (n, v) in headers(r.response_headers, true) { out.push("< $n: $v\n") }
+            if !r.post.is_empty() { out.push("\nsent:\n${r.post}\n") }
+            let body = try s.order(target, "Network.getResponseBody", "{\"requestId\":${std.json.encode(r.id)}}")
+            if body is .Ok(v) { out.push("\nbody${if dig(v, ["base64Encoded"]).as_bool() ?? false { " (Base64)" } else { "" }}:\n${text_at(v, "body")}\n") }
+            s.shown(out, 20_000)?
+        },
+        "clear_requests" => { let _ = try std.sys.Fs.remove(std.path.join(folder, "requests.jsonl")); "cleared" },
+        "har" => {
+            if a.path.is_empty() { fail Failed { why: "give a path to write to" } }
+            let all = s.requests()
+            s.put(a.path, har_of(all))?
+            "wrote ${a.path} with ${all.len()} request(s)"
+        },
+        "console" | "errors" => {
+            let out: str = ""
+            for line in s.logged("console.jsonl") {
+                let said = std.json.decode<str>(line) ?? continue
+                if a.action == "errors" && !said.starts_with("uncaught:") && !said.starts_with("error:") { continue }
+                out.push("$said\n")
+            }
+            if a.reset { let _ = try std.sys.Fs.remove(std.path.join(folder, "console.jsonl")) }
+            if out.is_empty() { "nothing was written to the console" } else { s.shown(out, 20_000)? }
+        },
+        "downloads" => { let all = s.logged("downloads.jsonl"); if all.is_empty() { "no downloads" } else { std.text.join(all, "\n") } },
+        "wait_download" => {
+            let until = std.sys.Clock.wall().ns + std.num.clamp(a.timeout_seconds, 1, 300).to_i64() * 1_000_000_000
+            let taken = std.path.join(folder, "downloads-taken")
+            let seen = std.num.parse_u64(file_text(taken) ?? "0") ?? 0
+            while s.logged("downloads.jsonl").len() <= seen {
+                if std.sys.Clock.wall().ns > until || Halt.asked() { fail Failed { why: "no download finished in time" } }
+                std.sys.Clock.sleep(std.time.millis(50))
+            }
+            let v = std.json.Value.parse(s.logged("downloads.jsonl")[seen]) ?? std.json.Value.Null
+            let _ = try std.sys.Fs.write_atomic(taken, "${seen + 1}")
+            if text_at(v, "state") != "completed" { fail Failed { why: "the download of ${text_at(v, "file")} was ${text_at(v, "state")}" } }
+            let name = std.path.file_name(text_at(v, "file")) ?? "download"
+            s.hand_over(std.path.join(folder, "downloads/$name"), if a.path.is_empty() { name } else { a.path })?
+        },
+        "trace_start" => { let _ = s.order("", "Tracing.start", "{\"transferMode\":\"ReportEvents\",\"categories\":\"devtools.timeline,v8.execute,blink.user_timing,loading\"}")?; "tracing" },
+        "trace_stop" => {
+            let file = std.path.join(folder, "trace.json")
+            let _ = try std.sys.Fs.remove(file)
+            let _ = s.order("", "Tracing.end")?
+            let until = std.sys.Clock.wall().ns + 30_000_000_000
+            while !(std.sys.Fs.exists(file) ?? false) {
+                if std.sys.Clock.wall().ns > until { fail Failed { why: "the trace did not come" } }
+                std.sys.Clock.sleep(std.time.millis(50))
+            }
+            s.hand_over(file, a.path)?
+        },
+        "profile_start" => {
+            let _ = s.order(target, "Profiler.enable")?
+            let _ = s.order(target, "Profiler.start")?
+            "profiling"
+        },
+        "profile_stop" => {
+            if a.path.is_empty() { fail Failed { why: "give a path to write to" } }
+            let got = dig(s.order(target, "Profiler.stop")?, ["profile"])
+            if got is .Null { fail Failed { why: "nothing is being profiled; profile_start first" } }
+            s.put(a.path, got.encode())?
+            "wrote ${a.path} with ${dig(got, ["nodes"]).len()} node(s); open it in the DevTools of a browser"
+        },
+        "record_start" => {
+            let _ = try std.sys.Fs.remove(std.path.join(folder, "recording.mjpeg"))
+            let _ = s.order(target, "Page.startScreencast", "{\"format\":\"jpeg\",\"quality\":60}")?
+            "recording"
+        },
+        "record_stop" => {
+            let _ = s.order(target, "Page.stopScreencast")?
+            let taken = std.path.join(folder, "recording.mjpeg")
+            if !a.path.ends_with(".mp4") && !a.path.ends_with(".webm") { return s.hand_over(taken, a.path)? }
+            s.video(taken, a.path)?
+        },
+        "webmcp_list" => {
+            let _ = s.order(target, "Runtime.evaluate", "{\"expression\":\"1\"}")?
+            let out: str = ""
+            for t in s.offered(target) { let tool = dig(t, ["tool"]); out.push("${text_at(t, "name")}: ${clip(text_at(tool, "description"), 500)}  input ${clip(dig(tool, ["inputSchema"]).encode(), 1_000)}\n") }
+            if out.is_empty() { "this page offers no tools (it needs a Chrome with WebMCP: browser.args --enable-features=WebMCP)" } else { out }
+        },
+        "webmcp_events" => {
+            let _ = s.order(target, "Runtime.evaluate", "{\"expression\":\"1\"}")?
+            let out: str = ""
+            for line in s.logged("webmcp-events.jsonl") { out.push("${std.json.decode<str>(line) ?? continue}\n") }
+            if a.reset { let _ = try std.sys.Fs.remove(std.path.join(folder, "webmcp-events.jsonl")) }
+            if out.is_empty() { "nothing has happened with the page's tools" } else { s.shown(out, 20_000)? }
+        },
+        "react_enable" => {
+            let t = p.of_tab(target)
+            t.target = target.clone()
+            t.react = true
+            s.keep_tab(t)?
+            let _ = s.order(target, "Page.reload")?
+            "watching React in this tab; the page was loaded again"
+        },
+        "react_renders" => {
+            let script = "(()=>{const s=window.__agentRenders;if(!s)return 'call react_enable first';const all=Object.entries(s.counts).sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0]));const out=s.commits+' commit(s)\\n'+all.map(([n,c])=>n+': '+c).join('\\n');if(${a.reset}){s.commits=0;s.counts={}}return out})()"
+            let r = s.order(target, "Runtime.evaluate", "{\"expression\":${std.json.encode(script)},\"returnByValue\":true}")?
+            s.shown(text_at(dig(r, ["result"]), "value"), 20_000)?
+        },
+        "webmcp_invoke" => {
+            let found: Option<std.json.Value> = .None
+            for t in s.offered(target) { if text_at(t, "name") == a.key { found = .Some(dig(t, ["tool"])) } }
+            let .Some(tool) = found else { fail Failed { why: "the page offers no tool ${a.key}; see webmcp_list" } }
+            let input = std.json.Value.parse(if a.value.is_empty() { "{}" } else { a.value }) ?? fail Failed { why: "value is the tool's input as JSON" }
+            let id = text_at(s.order(target, "WebMCP.invokeTool", "{\"frameId\":${std.json.encode(text_at(tool, "frameId"))},\"toolName\":${std.json.encode(a.key)},\"input\":${input.encode()}}")?, "invocationId")
+            let file = std.path.join(folder, "webmcp-${std.path.file_name(id) ?? "x"}.json")
+            let until = std.sys.Clock.wall().ns + std.num.clamp(a.timeout_seconds, 1, 300).to_i64() * 1_000_000_000
+            while file_text(file) is .None {
+                if std.sys.Clock.wall().ns > until || Halt.asked() { fail Failed { why: "the page's tool did not answer in time" } }
+                std.sys.Clock.sleep(std.time.millis(20))
+            }
+            let v = std.json.Value.parse(file_text(file) ?? "") ?? std.json.Value.Null
+            let _ = try std.sys.Fs.remove(file)
+            if !text_at(v, "errorText").is_empty() || text_at(v, "status") == "Error" { fail Failed { why: "${a.key}: ${text_at(v, "errorText")} ${dig(v, ["exception", "description"]).encode()}" } }
+            let out = dig(v, ["output"])
+            s.shown(out.as_str() ?? out.encode(), 20_000)?
+        },
+        _ => fail Failed { why: "there is no action ${a.action}" },
+    }
+}
+
+priv fn Shop.offered(s: Shop, target: str) -> Vec<std.json.Value> needs { std.sys.Fs } {
+    let all = std.json.Value.parse(file_text(std.path.join(s.browser_folder(), "webmcp.json")) ?? "[]") ?? std.json.Value.Null
+    [t.clone() for t in parts_of(all) if text_at(t, "tab") == target]
+}

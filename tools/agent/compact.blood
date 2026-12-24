@@ -1,0 +1,168 @@
+namespace agent
+
+priv const SUM_UP: str = "Write down what is needed to go on with this work, for someone who sees nothing of the talk but your words. Under these heads, leaving out empty ones: what the person wants, in their words, with every limit they set; what was done, with files and names; what is half done, and the exact next step; decisions and why; what failed and why; commands that matter. Facts only, no praise. Do not call tools."
+
+/// How a summed-up beginning is put to the model.
+priv fn summed(text: str) -> str { "[The beginning of our talk was summed up to save room:]\n\n$text\n\n[End of the summary. Go on from there.]" }
+
+priv fn role_of(message: str) -> str {
+    for r in ["system", "user", "assistant", "tool"] { if message.starts_with("{\"role\":\"$r\"") { return r.clone() } }
+    ""
+}
+
+/// How many tokens the last request took.
+pub fn Mind.used(m: Mind) -> u64 needs { std.sys.Fs } { std.num.parse_u64(std.text.trim(std.sys.Fs.read_text(std.path.join(m.desk, "used")) ?? "0")) ?? 0 }
+
+pub fn Mind.note_used(m: Mind, n: u64) needs { std.sys.Fs } { let _ = try std.sys.Fs.write_atomic(std.path.join(m.desk, "used"), "$n") }
+
+/// Which writing of the talk this is: it counts up when the beginning is summed up.
+pub fn Mind.era(m: Mind) -> u64 needs { std.sys.Fs } {
+    let n: u64 = 0
+    while std.sys.Fs.exists(std.path.join(m.desk, "talk-$n.jsonl")) ?? false { n += 1 }
+    n
+}
+
+/// One answer without tools, not shown and not kept.
+pub fn Mind.aside_answer(m: Mind, messages: [str], question: str, mut v: View) -> str needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    let all: Vec<str> = [x.clone() for x in messages]
+    all.push("{\"role\":\"user\",\"content\":${std.json.encode(question)}}")
+    let quiet = v.hushed()
+    let a = m.stream(all, "", false, mut quiet)?
+    if a.halted { fail Failed { why: "stopped" } }
+    if !a.whole || std.text.trim(a.said).is_empty() { fail Failed { why: "the answer broke off" } }
+    a.said.clone()
+}
+
+@derive(std.Json)
+priv struct Away { summary: str = "" }
+
+/// The summary from `compaction.remote_endpoint`. It gets no key of ours.
+priv fn Mind.sent_away(m: Mind, head: [str], question: str) -> str needs { Machine } fails { Failed } {
+    let body = "{\"systemPrompt\":${std.json.encode(text_at(std.json.Value.parse(head[0]) ?? std.json.Value.Null, "content"))},\"prompt\":${std.json.encode("${std.text.join([x.clone() for x in head[1..head.len()]], "\n")}\n\n$question")},\"maxTokens\":${if m.how.room.most_summary > 0 { m.how.room.most_summary } else { 8_000 }}}"
+    let at = std.path.join(m.desk, "remote.json")
+    if (try std.sys.Fs.write_atomic(at, body)) is .Err(e) { fail Failed { why: "cannot write for compaction.remote_endpoint: $e" } }
+    let cmd = std.sys.command("curl")
+    for x in ["-sS", "--fail", "--max-time", "300", "-H", "content-type: application/json", "--data-binary", "@$at", m.how.room.endpoint.clone()] { std.sys.arg(mut cmd, x) }
+    let out = listen(cmd, 310)?
+    let _ = try std.sys.Fs.remove(at)
+    let summary = (std.json.decode<Away>(std.text.trim(out.stdout)) ?? Away {}).summary
+    if summary.is_empty() { fail Failed { why: "compaction.remote_endpoint gave no summary: ${clip(std.text.trim("${out.stderr}\n${out.stdout}"), 300)}" } }
+    summary
+}
+
+/// Sums up all but the last part of the talk, in memory and in the file.
+/// Gives back false if there is too little to sum up.
+pub fn Mind.sum_up(m: Mind, how: str, keep: u64, mut messages: Vec<str>, mut v: View) -> bool needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    let cut = messages.len()
+    let size: u64 = 0
+    while cut > 1 && size + messages[cut - 1].len() <= keep { cut -= 1; size += messages[cut].len() }
+    // An answer of a tool cannot stand without its call.
+    while cut < messages.len() && role_of(messages[cut]) == "tool" { cut += 1 }
+    if cut < 3 { return false }
+    let head: Vec<str> = [x.clone() for x in messages[0..cut]]
+    let _ = shorten(mut head)
+    v.say("${DIM}summing up the beginning$OFF\n")?
+    let before = ext_emit(m.desk, "session_before_compact", "{\"customInstructions\":${std.json.encode(how)}}")?
+    if (dig(before, ["cancel"]).as_bool() ?? false) { v.say("${DIM}an extension stopped the summing up$OFF\n")?; Addons.note("kept", "yes"); return false }
+    let known = file_text(std.path.join(m.desk, "remembered")) ?? ""
+    let question: str = "$SUM_UP${if known.is_empty() { "" } else { "\n\nRemembered from earlier work, as background; keep of it what still matters here:\n$known" }}${if how.is_empty() { "" } else { "\n\nAbove all: $how" }}"
+    // A module may add to what is asked, or ask something else.
+    if text_at(before, "summary").is_empty() && ext_hears(m.desk, "session.compacting") {
+        let all: Vec<str> = [std.json.encode(x) for x in head]
+        let r = ext_emit(m.desk, "session.compacting", "{\"messages\":[${std.text.join(all, ",")}]}")?
+        if !text_at(r, "prompt").is_empty() { question = text_at(r, "prompt") }
+        for c in parts_of(dig(r, ["context"])) { question.push("\n\n${c.as_str() ?? ""}") }
+    }
+    if m.how.room.native {
+        let block = m.sealed_summary(head[0..head.len()], how, mut v)? ?? return false
+        let new: Vec<str> = [messages[0].clone(), block]
+        for x in messages[cut..messages.len()] { new.push(x.clone()) }
+        unsign(mut new, 2)
+        m.write_talk(new)?
+        messages = new
+        let _ = ext_emit(m.desk, "session_compact", "{\"compactionEntry\":{\"summary\":\"\"}}")?
+        return true
+    }
+    let writer = m.clone()
+    if m.how.room.most_summary > 0 { writer.ask_with("max_tokens", .Some("${m.how.room.most_summary}")) }
+    let text = if !text_at(before, "summary").is_empty() { text_at(before, "summary") } else if m.how.room.endpoint.is_empty() { writer.aside_answer(head, question, mut v)? } else { m.sent_away(head, question)? }
+    if how.is_empty() && m.how.room.save_handoff && m.how.room.methods.contains("handoff") {
+        let _ = try std.sys.Fs.write_atomic(std.path.join(m.desk, "handoff-${std.sys.Clock.wall().ns}.md"), text)
+    }
+    let new: Vec<str> = [messages[0].clone(), "{\"role\":\"user\",\"content\":${std.json.encode(summed(text))}}"]
+    for x in messages[cut..messages.len()] { new.push(x.clone()) }
+    // Their thoughts were made with the old beginning before them.
+    unsign(mut new, 1)
+    m.write_talk(new)?
+    messages = new
+    let _ = ext_emit(m.desk, "session_compact", "{\"compactionEntry\":{\"summary\":${std.json.encode(text)}}}")?
+    true
+}
+
+/// Whether a server refused because the talk is too long for the model.
+pub fn too_long(why: str) -> bool {
+    let w = std.text.lower(why)
+    w.contains("context_length") || w.contains("prompt is too long") || w.contains("context") && (w.contains("exceed") || w.contains("maximum") || w.contains("too long"))
+}
+
+/// `/compact`: for an engine that keeps the talk itself, it writes the summary
+/// and we start a new talk from it.
+pub fn Talk.compact(mut t: Talk, how: str, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    Halt.rearm()
+    v.begin()
+    if t.kept.engine is .Local {
+        Addons.note("kept", "")
+        let own = t.mind.clone()
+        own.how.room.native = t.mind.how.room.methods.contains("remote")
+        let sealed = own.how.room.native && own.sum_up(how, 0, mut t.messages, mut v)?
+        if !sealed && !t.mind.sum_up(how, 0, mut t.messages, mut v)? { if !Addons.noted("kept").is_empty() { return }; fail Failed { why: "there is too little to sum up" } }
+    } else {
+        let text = t.brief(how, mut v)?
+        t.kept.talk = ""
+        t.kept.branch = false
+        t.kept.brief = text
+        t.settle()?
+    }
+    v.say("${DIM}summed up$OFF\n")?
+}
+
+/// What someone must know to go on with this talk.
+pub fn Talk.brief(mut t: Talk, how: str, mut v: View) -> str needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    if exchanges(t.name).is_empty() { fail Failed { why: "nothing was said yet" } }
+    let ask = "$SUM_UP${if how.is_empty() { "" } else { "\n\nAbove all: $how" }}"
+    if t.kept.engine is .Local { return t.mind.aside_answer(t.messages, ask, mut v)? }
+    let quiet = v.hushed()
+    t.side_turn(ask, mut quiet)?
+}
+
+/// A question to an engine that keeps the talk, without a trace in it.
+pub fn Talk.side_turn(mut t: Talk, ask: str, mut v: View) -> str needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    let left = t.money_left()?
+    let shop = Shop { looking: true, ..t.shop.clone() }
+    let turn = if t.kept.engine is .Claude { t.mind.claude_live(shop, ask, t.kept.talk, !t.kept.talk.is_empty(), left, mut v)? } else { t.mind.turn(shop, "${t.so_far()}$ask", "", left, 900)? }
+    t.spent += turn.cost
+    if !turn.trouble.is_empty() { fail Failed { why: turn.trouble } }
+    turn.said
+}
+
+/// Asks something about the talk that does not become part of it.
+pub fn Talk.beside(mut t: Talk, ask: str, mut v: View) -> str needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    if t.kept.engine is .Local { return t.mind.aside_answer(t.messages, ask, mut v)? }
+    let quiet = v.hushed()
+    t.side_turn(ask, mut quiet)?
+}
+
+/// The talk as text, for a model that was not there.
+pub fn Talk.so_far(t: Talk) -> str needs { Machine } {
+    let all = exchanges(t.name)
+    if all.is_empty() { return "" }
+    "[What was said so far:]\n\n${clip(as_markdown(t.name, all), 60_000)}\n\n[End.]\n\n"
+}
+
+/// What a chat is called: its title, or how it began.
+pub fn title_of(name: str) -> str needs { Machine } {
+    let kept = try kept_of(name)
+    if kept is .Ok(k) && !k.title.is_empty() { return k.title.clone() }
+    let all = exchanges(name)
+    if all.is_empty() { name.clone() } else { one_line(all[0].asked, 60) }
+}

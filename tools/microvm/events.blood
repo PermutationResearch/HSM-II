@@ -1,0 +1,94 @@
+/// What happens to machines: a list of events, kept after the machines are gone,
+/// a log for each machine, and webhooks that are told of events.
+namespace microvm
+
+@derive(std.Json)
+pub struct Event {
+    pub id: str = ""
+    pub version: str = "v1"
+    pub r#type: str = ""
+    pub timestamp: str = ""
+    pub sandboxId: str = ""
+    pub sandboxTemplateId: str = ""
+    pub sandboxTeamId: str = "local"
+    pub sandboxExecutionId: str = ""
+    pub sandboxBuildId: str = ""
+    /// Why, such as "timeout".
+    pub reason: str = ""
+}
+
+@derive(std.Json)
+pub struct LogLine { pub timestamp: str = "", pub level: str = "info", pub message: str = "" }
+
+priv fn events_file() -> str needs { std.sys.Env } { std.path.join(home(), "events.jsonl") }
+
+priv fn time_text() -> str needs { std.sys.Clock } { std.time.format_rfc3339(std.sys.Clock.wall()) }
+
+priv fn random_hex(bytes: u64) -> str needs { std.sys.Random, std.sys.Clock } {
+    let b = try std.sys.Random.bytes(bytes)
+    match b { .Ok(v) => std.text.to_hex(v), .Err(_) => "${std.sys.Clock.wall().ns}" }
+}
+
+/// An empty file that only the owner reads, if there is none yet.
+priv fn make_file(path: str) needs { std.sys.Fs } {
+    let opened: Option<std.os.Fd> = try std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 384u32)
+    if move opened is .Some(fd) { let _ = try std.sys.Fs.close(move fd) }
+}
+
+/// Adds a line to a file that several programs write.
+priv fn append_line(path: str, line: str) needs { std.sys.Fs, std.os.Libc } {
+    let opened: Option<std.os.Fd> = try std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .Append, 384u32)
+    let .Some(fd) = move opened else { return }
+    let _ = try std.os.write_raw_all(fd.borrow().raw_fd(), std.bytes.of_str("$line\n"))
+    let _ = try std.sys.Fs.close(move fd)
+}
+
+/// The lines of such a file that can still be read.
+priv fn lines_in(path: str) -> Vec<str> needs { std.sys.Fs } {
+    let read: Option<str> = try std.sys.Fs.read_text(path)
+    let out: Vec<str> = []
+    for l in std.text.split(read ?? "", "\n") { if !l.is_empty() { out.push(l.clone()) } }
+    out
+}
+
+pub fn emit(kind: str, machine: str, template: str, reason: str) needs { Stay } {
+    if !there(home()) { return }
+    let e = Event {
+        id: random_hex(16), r#type: kind.clone(), timestamp: time_text(), sandboxId: machine.clone(),
+        sandboxTemplateId: template.clone(), reason: reason.clone(),
+    }
+    let path = events_file()
+    if !there(path) { make_file(path) }
+    append_line(path, std.json.encode(e))
+    for h in hooks() {
+        if h.enabled && (h.events.is_empty() || h.events.contains(kind)) { send_to_hook(e.id, h.id) }
+    }
+}
+
+/// Events, oldest first; `machine` empty for all.
+pub fn events_of(machine: str) -> Vec<Event> needs { Stay } {
+    let out: Vec<Event> = []
+    for l in lines_in(events_file()) {
+        let made = try std.json.decode<Event>(l)
+        if made is .Ok(e) && (machine.is_empty() || e.sandboxId == machine) { out.push(e.clone()) }
+    }
+    out
+}
+
+/// A line in the log of a machine.
+pub fn log_line(dir: str, level: str, message: str) needs { std.sys.Fs, std.sys.Clock, std.os.Libc } {
+    let path = std.path.join(dir, "log.jsonl")
+    let size: Option<std.sys.Stat> = try std.sys.Fs.stat(path)
+    if size is .Some(s) && s.len > 4_194_304u64 { return }
+    if !there(path) { make_file(path) }
+    append_line(path, std.json.encode(LogLine { timestamp: time_text(), level: level.clone(), message: message.clone() }))
+}
+
+pub fn log_of_machine(name: str) -> Vec<LogLine> needs { Stay } fails { Refused } {
+    let out: Vec<LogLine> = []
+    for l in lines_in(std.path.join(named(machines(), name)?, "log.jsonl")) {
+        let made = try std.json.decode<LogLine>(l)
+        if made is .Ok(e) { out.push(e.clone()) }
+    }
+    out
+}

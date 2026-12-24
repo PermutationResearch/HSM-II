@@ -16,6 +16,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { createServer } from "node:http";
+import { PTY } from "./chat-bench.mjs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
@@ -31,6 +32,7 @@ function lab(t) {
   writeFileSync(join(root, "src/greet.txt"), "hello\n");
   const env = {
     ...process.env,
+    AGENT_CONFIG: join(root, "config"),
     AGENT_STATE: join(root, "state"),
     CHECKOUT_BIN: CHECKOUT,
     CHECKOUTS_DIR: join(root, "work"),
@@ -179,7 +181,7 @@ test("commands end: on time, when flooding, and with what they started", (t) => 
     sh("exit 3"),
   ]);
   assert.match(r[0].text, /stopped after 1 seconds/);
-  assert.match(r[1].text, /more than 8 MB/);
+  assert.match(r[1].text, /more than 64 MB/);
   assert.ok(r[1].text.length < 40_000);
   assert.deepEqual(r[2], { bad: false, text: "now\n" });
   assert.match(r[3].text, /exit 3/);
@@ -191,7 +193,7 @@ test("commands end: on time, when flooding, and with what they started", (t) => 
 test("all of a long output can be read afterwards", (t) => {
   const l = lab(t);
   const [long] = tools(l, [sh("seq 20000")]);
-  assert.match(long.text, /characters left out/);
+  assert.match(long.text, /bytes left out/);
   const path = /all of it is in (\S+)\]/.exec(long.text)?.[1];
   const [middle] = tools(l, [sh(`sed -n 10000p '${path}'`)]);
   assert.equal(middle.text.trim(), "10000");
@@ -294,27 +296,29 @@ async function play(t, l, steps, check = "grep -q goodbye greet.txt", resume = n
   await once(server, "listening");
   t.after(() => server.close());
   const url = `http://127.0.0.1:${server.address().port}/v1`;
+  const words = more.words
+    ? [...more.words, "--engine", "local", "--model", "m", "--url", url]
+    : resume
+      ? ["resume", "--engine", "local", "--model", "m", "--url", url, resume]
+      : [
+          "run",
+          "--engine",
+          "local",
+          "--model",
+          "m",
+          "--url",
+          url,
+          "--dir",
+          l.src,
+          "--check",
+          check,
+          ...(more.args ?? []),
+          "Change the greeting",
+        ];
+  // In a terminal of its own, as in a tab the person has left to it.
   const child = spawn(
-    BIN,
-    more.words
-      ? [...more.words, "--engine", "local", "--model", "m", "--url", url]
-      : resume
-        ? ["resume", "--engine", "local", "--model", "m", "--url", url, resume]
-        : [
-            "run",
-            "--engine",
-            "local",
-            "--model",
-            "m",
-            "--url",
-            url,
-            "--dir",
-            l.src,
-            "--check",
-            check,
-            ...(more.args ?? []),
-            "Change the greeting",
-          ],
+    more.terminal ? "python3" : BIN,
+    more.terminal ? ["-c", PTY, "[]", BIN, ...words] : words,
     {
       env: { ...l.env, AGENT_API_KEY: "k-1", ...more.env },
       stdio: ["ignore", "pipe", "pipe"],
@@ -331,6 +335,14 @@ async function play(t, l, steps, check = "grep -q goodbye greet.txt", resume = n
   const [code] = await once(child, "close");
   return { code, out, err, asked, name: /checkout rm (\S+)/.exec(err)?.[1] };
 }
+
+test("a run that fails tells the terminal it has stopped", async (t) => {
+  const l = lab(t);
+  const r = await play(t, l, [], "false", "", { terminal: true });
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /\u001b\]99;i=agent:[^\u0007]*o=unfocused;/);
+  assert.ok(r.out.includes(Buffer.from("Agent has stopped").toString("base64")), r.out);
+});
 
 test("a run that passes prints the diff and leaves the folder alone", async (t) => {
   const l = lab(t);
@@ -635,19 +647,21 @@ test("Tern is told how a run goes, and nothing else is", (t) => {
   );
   const states = (env) => {
     // `script` gives the program a terminal.
+    const command = [
+      BIN,
+      "run",
+      "--dir",
+      l.src,
+      "--check",
+      "grep -q goodbye greet.txt",
+      "Change the greeting",
+    ];
+    const quoted = command.map((word) => `'${word}'`).join(" ");
     const ran = spawnSync(
       "/usr/bin/script",
-      [
-        "-q",
-        "/dev/null",
-        BIN,
-        "run",
-        "--dir",
-        l.src,
-        "--check",
-        "grep -q goodbye greet.txt",
-        "Change the greeting",
-      ],
+      process.platform === "darwin"
+        ? ["-q", "/dev/null", ...command]
+        : ["-qec", quoted, "/dev/null"],
       {
         env: { ...l.env, CLAUDE_BIN: claude, ...env },
         encoding: "utf8",
@@ -709,6 +723,23 @@ test("a run that gets nowhere stops, and fails", async (t) => {
   assert.equal(r.asked.length, 2);
   assert.match(r.err, /changed nothing in its last round/);
   assert.doesNotMatch(r.err, /checkout apply/);
+});
+
+test("a check that passed all along does not vouch for a run that changed nothing", async (t) => {
+  const l = lab(t);
+  const nothing = await play(t, l, ["It works already."], "true");
+  assert.equal(nothing.code, 1, nothing.err);
+  assert.equal(nothing.asked.length, 2, "it is sent back once");
+  assert.match(nothing.err, /agent stopped: it changed nothing/);
+  assert.doesNotMatch(nothing.err, /checkout apply|check passed/);
+  const late = await play(
+    t,
+    l,
+    ["It works already.", ["write", { path: "greet.txt", content: "goodbye\n" }], "Now it is."],
+    "true",
+  );
+  assert.equal(late.code, 0, late.err);
+  assert.match(late.asked[1].body.messages.at(-1).content, /changed nothing/);
 });
 
 test("a model server that fails ends the run with the reason", (t) => {
@@ -833,7 +864,7 @@ test("helpers work at the same time, look only, and have no helpers of their own
     async (body) => {
       if (role(body) === "main") {
         const n = body.messages.filter((m) => m.role === "assistant").length;
-        if (n === 0) return ["ask_helpers", { questions: ["Where is A?", "Where is B?"] }];
+        if (n === 0) return ["crew", { tasks: [{ what: "Where is A?" }, { what: "Where is B?" }] }];
         seen.push(lastOf(body));
         return n === 1 ? ["write", { path: "greet.txt", content: "goodbye\n" }] : "Done.";
       }
@@ -854,14 +885,14 @@ test("helpers work at the same time, look only, and have no helpers of their own
   );
   assert.equal(r.code, 0, r.err);
   assert.equal(together, 2);
-  assert.ok(names(r.asked[0].body).includes("ask_helpers"));
+  assert.ok(names(r.asked[0].body).includes("crew"));
   const lists = seen.filter(Array.isArray);
   assert.equal(lists.length, 4);
-  for (const x of lists) assert.ok(!x.includes("ask_helpers"));
-  const answer = seen.find((x) => typeof x === "string" && x.startsWith("## Where"));
+  for (const x of lists) assert.ok(!x.includes("crew"));
+  const answer = seen.find((x) => typeof x === "string" && x.startsWith("## helper-1"));
   assert.match(
     answer,
-    /## Where is A\?\n\nIt said: Failed: this is plan mode[^]*## Where is B\?\n\nIt said: 1\thello/,
+    /## helper-1\n\nIt said: Failed: this is plan mode[^]*## helper-2\n\nIt said: 1\thello/,
   );
 });
 
@@ -873,8 +904,9 @@ test("a helper that fails is said to have failed, and nobody is offered help una
     l,
     (body) => {
       if (role(body) === "helper") return 401;
-      if (body.messages.length < 3) return ["ask_helpers", { questions: ["a", "b"] }];
+      if (body.messages.length < 3) return ["crew", { tasks: [{ what: "a" }, { what: "b" }] }];
       heard ||= lastOf(body);
+      if (body.messages.length < 5) return ["write", { path: "greet.txt", content: "goodbye\n" }];
       return "Done.";
     },
     "true",
@@ -883,9 +915,9 @@ test("a helper that fails is said to have failed, and nobody is offered help una
   );
   assert.equal(r.code, 0, r.err);
   assert.match(heard, /^Failed: no helper gave an answer:[^]*usage limit/);
-  const plain = await play(t, l, [["ask_helpers", { questions: ["a"] }], "Done."], "true");
-  assert.ok(!names(plain.asked[0].body).includes("ask_helpers"));
-  assert.match(lastOf(plain.asked[1].body), /there is no tool ask_helpers/);
+  const plain = await play(t, l, [["crew", { tasks: [{ what: "a" }] }], "Done."], "true");
+  assert.ok(!names(plain.asked[0].body).includes("crew"));
+  assert.match(lastOf(plain.asked[1].body), /there is no tool crew/);
 });
 
 const agreed = JSON.stringify({ correct: true, explanation: "Fine.", findings: [] });
@@ -1004,6 +1036,7 @@ test("the tools of an MCP server are offered beside ours, and it keeps its state
       ["my__bad_name", {}],
       ["my__quit", {}],
       ["my__count", { by: 1 }],
+      ["write", { path: "greet.txt", content: "goodbye\n" }],
       "Done.",
     ],
     "true",
@@ -1050,7 +1083,7 @@ test("our own server passes the MCP tools on, but not while only looking", (t) =
     assert.equal(r.status, 0, r.stderr);
     return JSON.parse(r.stdout).result.tools.map((x) => x.name);
   };
-  assert.ok(list("--helpers", "2").includes("ask_helpers"));
+  assert.ok(list("--helpers", "2").includes("crew"));
   assert.ok(list().includes("my__count"));
   assert.ok(!list("--looking").includes("my__count"));
 });
@@ -1059,7 +1092,8 @@ test("an MCP server that cannot work stops the run before a model is asked", asy
   const l = lab(t);
   for (const [more, why] of [
     [{ command: "/no/such/program" }, /cannot run MCP server my|MCP server my has stopped/],
-    [{ command: "", url: "https://example.com" }, /MCP server my has no command/],
+    [{ command: "" }, /MCP server my has neither a command nor a url/],
+    [{ url: "http://mcp.invalid/" }, /MCP server my is not at an https address/],
     [{ command: "/usr/bin/false", args: [] }, /MCP server my has stopped/],
   ]) {
     const { file } = other(l, more);
@@ -1086,7 +1120,7 @@ if (args[args.indexOf("--system-prompt") + 1].startsWith("You are a coding agent
   const { command, args: words } = JSON.parse(args[args.indexOf("--mcp-config") + 1]).mcpServers.agent;
   const tools = spawn(command, words, { stdio: ["pipe", "ignore", "inherit"] });
   appendFileSync(${JSON.stringify(pids)}, tools.pid + "\\n");
-  tools.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "ask_helpers", arguments: { questions: ["a", "b"] } } }) + "\\n");
+  tools.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "crew", arguments: { tasks: [{ what: "a" }, { what: "b" }] } } }) + "\\n");
 }
 setTimeout(() => {}, 60_000);
 `,
@@ -1284,6 +1318,40 @@ test("an issue is shown by a test, mended, and posted only after a typed yes", a
   assert.match(f.post(name, "yes").stdout, /posted already: https/);
 });
 
+test("what is said on a pull request is done, and only that is sent after it", async (t) => {
+  const l = lab(t);
+  const f = forge(l);
+  const r = await f.issue(t, mended, "--wish");
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.asked[0].body.messages.at(-1).content, /something new, and it is wanted/);
+  const name = f.name(r);
+  assert.equal(f.post(name, "yes").status, 0);
+  assert.equal(f.calls().at(-1).a[9], "Build #7: add.sh subtracts");
+  const more = [["write", { path: "HELP", content: "adds two numbers\n" }], "I added a help text."];
+  const again = await play(t, l, more, "", null, {
+    words: ["resume", name, "--say", "please add a help text"],
+  });
+  assert.equal(again.code, 0, again.err);
+  assert.match(
+    again.asked[0].body.messages.at(-1).content,
+    /said since:\n\nplease add a help text[^]*passes now/,
+  );
+  const before = f.calls().length;
+  assert.equal(f.post(name, "no").status, 1);
+  assert.equal(f.calls().length, before);
+  const yes = f.post(name, "yes");
+  assert.equal(yes.status, 0, yes.stdout);
+  assert.match(yes.stdout, /\+adds two numbers/);
+  assert.ok(!yes.stdout.includes("+echo"), "what was posted before is not shown again");
+  const last = f.calls().at(-1);
+  assert.deepEqual(last.a.slice(0, 3), ["pr", "comment", "https://github.com/o/r/pr/8"]);
+  assert.equal(last.body, "I added a help text.\n");
+  const there = (...a) => execFileSync("git", ["-C", f.remote, ...a], { encoding: "utf8" }).trim();
+  assert.equal(there("rev-list", "--count", "main..agent/issue-7"), "2");
+  assert.equal(there("show", "agent/issue-7:HELP"), "adds two numbers");
+  assert.match(f.post(name, "yes").stdout, /posted already/);
+});
+
 test("a problem that cannot be shown ends in an answer, not in a change", async (t) => {
   const l = lab(t);
   const f = forge(l);
@@ -1301,6 +1369,98 @@ test("a problem that cannot be shown ends in an answer, not in a change", async 
   const made = f.calls().at(-1);
   assert.deepEqual(made.a.slice(0, 5), ["issue", "comment", "7", "--repo", "o/r"]);
   assert.equal(made.body, "Which shell do you use?\n");
+});
+
+test("ask and review pass on how much to think", async (t) => {
+  const l = lab(t);
+  changed(l);
+  for (const words of [
+    ["ask", "why?", "--dir", l.src],
+    ["review", l.src],
+  ]) {
+    const r = await play(t, l, [], "", null, { words: [...words, "--think", "high"] });
+    assert.equal(r.asked[0]?.body.reasoning_effort, "high", words[0] + r.err);
+  }
+  const bad = await play(t, l, [], "", null, { words: ["ask", "why?", "--think", "a b"] });
+  assert.match(bad.err, /--think is a word/);
+});
+
+test("an issue run: branch, headings, folders taken along, and what runs first", async (t) => {
+  const l = lab(t);
+  const f = forge(l);
+  writeFileSync(join(l.src, ".gitignore"), "built/\nout/\n");
+  f.git("add", ".gitignore");
+  f.git("commit", "-qm", "ignore");
+  f.git("push", "-q", "origin", "main");
+  mkdirSync(join(l.src, "built"));
+  writeFileSync(join(l.src, "built/x"), "BUILT\n");
+  const heads = join(l.root, "heads.md");
+  writeFileSync(heads, "How to write it:\n\n## Cause\n## Fix\n");
+  const r = await f.issue(
+    t,
+    [...mended, "## Cause\nonly", "## Cause\nIt subtracted.\n\n## Fix\nIt adds."],
+    ...["--branch", "sam/add-7", "--template", heads, "--with", "built", "--think", "low"],
+    ...["--prepare", "mkdir out; cp built/x out/y", "--check", "grep -q BUILT out/y"],
+  );
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.asked[0].body.reasoning_effort, "low");
+  assert.match(r.asked.at(-1).body.messages.at(-1).content, /## Cause, ## Fix/);
+  const yes = f.post(f.name(r), "yes");
+  assert.equal(yes.status, 0, yes.stdout);
+  const made = f.calls().at(-1);
+  assert.equal(made.a[7], "sam/add-7");
+  assert.match(made.body, /^Fixes #7\.\n\n## Cause\nIt subtracted\.\n\n## Fix\nIt adds\./);
+
+  for (const branch of ["main", "-x", "a..b"]) {
+    const bad = await f.issue(t, [], `--branch=${branch}`);
+    assert.match(bad.err, /cannot be the branch/, branch);
+  }
+  const fails = await f.issue(t, [], "--prepare", "echo WHY; exit 3");
+  assert.match(fails.err, /preparing failed \(exit 3\):\nWHY/);
+  const dirty = await f.issue(t, [], "--prepare", "echo x > new.txt");
+  assert.match(dirty.err, /Git does not ignore[^]*new\.txt/);
+  assert.deepEqual([fails.code, dirty.code, fails.asked.length], [2, 2, 0]);
+});
+
+test("a formatter runs before each check, and its work is part of the change", async (t) => {
+  const l = lab(t);
+  const f = forge(l);
+  // Fails on a tab, and puts a mark at the end of every script without one.
+  const tidy = `if grep -l "$(printf '\\t')" *.sh; then exit 4; fi; for x in *.sh; do grep -q '# tidy' $x || echo '# tidy' >> $x; done`;
+  const steps = [
+    ...mended.slice(0, 2),
+    ["edit", { path: "add.sh", old: "-", new: "\t+" }],
+    "Done.",
+    ["edit", { path: "add.sh", old: "\t+", new: "+" }],
+    "It adds.",
+  ];
+  const r = await f.issue(t, steps, "--tidy", tidy, "--with", "target");
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.err, /note: target is not there/);
+  const told = r.asked.map((q) => q.body.messages.at(-1).content).join("\n");
+  assert.match(told, /runs before the check and failed[^]*add\.sh/);
+  assert.match(r.out, /\+# tidy/);
+});
+
+test("an issue run that was cut off goes on where it was", async (t) => {
+  const l = lab(t);
+  const f = forge(l);
+  const on = (steps, name) => play(t, l, steps, "", null, { words: ["issue", "--resume", name] });
+  // Before the fault was shown: nothing answers after the first step.
+  const early = await f.issue(t, [mended[0], 401], "--branch", "b7");
+  assert.notEqual(early.code, 0);
+  const name = f.name(early);
+  // While it was being mended.
+  const half = await on([mended[1], 401], name);
+  assert.notEqual(half.code, 0);
+  assert.match(half.err, /shown by: sh add\.test\.sh/);
+  const done = await on(mended.slice(2), name);
+  assert.equal(done.code, 0, done.err);
+  assert.ok(!done.asked.some((q) => /First find out whether/.test(q.body.messages.at(-1).content)));
+  assert.match(done.err, new RegExp(`code-agent post ${name}`));
+  assert.match((await on([], name)).err, /is finished/);
+  assert.equal(f.post(name, "yes").status, 0);
+  assert.equal(f.calls().at(-1).a[7], "b7");
 });
 
 test("a fix that bends the test, or an issue of another project, is not ready to post", async (t) => {

@@ -1,0 +1,80 @@
+namespace agent
+
+/// Dollars this chat has paid to servers that we ask ourselves.
+pub fn Mind.paid(m: Mind) -> f64 needs { std.sys.Fs } { std.num.parse_f64(std.text.trim(file_text(std.path.join(m.desk, "paid")) ?? "0")) ?? 0.0 }
+
+pub fn Mind.pay(m: Mind, u: Usage) needs { Machine } {
+    let c = m.choice() ?? return
+    if cost_of(c, u) is .Some(x) { let _ = try std.sys.Fs.write_atomic(std.path.join(m.desk, "paid"), "${m.paid() + x}") }
+}
+
+/// Fails once the time or the money of the chat is up.
+pub fn Mind.within(m: Mind) needs { Machine } fails { Failed } {
+    if m.until > 0 && std.sys.Clock.wall().ns > m.until { fail Failed { why: LATE.clone() } }
+    if m.most > 0.0 && m.paid() >= m.most { fail Failed { why: "the budget of this chat is spent; start again with a larger --budget" } }
+}
+
+pub const LATE: str = "the time of this chat is up; start again with more --minutes"
+
+/// Dollars for all that this chat did.
+pub fn Talk.paid(t: Talk) -> f64 needs { Machine } { t.spent + t.shop.helped() + t.mind.paid() }
+
+/// Says once that it became expensive.
+pub fn Talk.warn_of_cost(mut t: Talk, v: View) needs { Machine, std.sys.Stdio } fails { Failed } {
+    let sum = t.paid()
+    if t.warn <= 0.0 || sum < t.warn { return }
+    v.say("${RED}this chat has cost $$${std.text.fmt_f64_fixed(sum, 2)}; it stops at $$${std.text.fmt_f64_fixed(t.budget, 2)}$OFF\n")?
+    t.warn = 0.0
+}
+
+/// Sets a field of every request, or takes it out.
+pub fn Mind.ask_with(mut m: Mind, key: str, value: Option<str>) {
+    let all = changed(std.json.Value.parse("{${m.extra}}") ?? std.json.Value.Null, key, value)
+    m.extra = all[1..all.len() - 1].clone()
+}
+
+/// `/fast`, `/slow` and `/normal`: how soon the server answers, and its price.
+pub fn Talk.pace(mut t: Talk, word: str, v: View) needs { Machine, std.sys.Stdio } fails { Failed } {
+    if !(t.kept.engine is .Local) { fail Failed { why: "this engine asks the server itself; choose it there" } }
+    t.mind.ask_with("speed", .None)
+    t.mind.ask_with("service_tier", .None)
+    let claude = t.mind.choice()?.place.tongue is .Claude
+    let said = match word {
+        "/fast" if claude => { t.mind.ask_with("speed", .Some("\"fast\"")); "fast, for twice the price; some models refuse it" },
+        "/ultrafast" if claude => { t.mind.ask_with("speed", .Some("\"fast\"")); "fast; Claude has nothing faster" },
+        "/ultrafast" => { t.mind.ask_with("service_tier", .Some("\"ultrafast\"")); "ultrafast, where the server has that; else use /fast" },
+        "/fast" => { t.mind.ask_with("service_tier", .Some("\"priority\"")); "fast, where the server has that; it costs more than we count" },
+        "/slow" if claude => fail Failed { why: "Claude has no slower and cheaper way for a chat" },
+        "/slow" => { t.mind.ask_with("service_tier", .Some("\"flex\"")); "slow and cheaper, where the server has that" },
+        _ => "as usual",
+    }
+    v.say("$DIM$said$OFF\n")?
+}
+
+/// `/sampling temperature=0.2 top_p=0.9`, and `off`.
+pub fn Talk.sampling(mut t: Talk, rest: str, v: View) needs { Machine, std.sys.Stdio } fails { Failed } {
+    if !(t.kept.engine is .Local) { fail Failed { why: "this engine asks the server itself; choose it there" } }
+    for w in std.text.split(rest, " ") {
+        if w.is_empty() { continue }
+        if w == "off" { for k in SAMPLING { t.mind.ask_with(k, .None) }; continue }
+        let at = place(w, "=", 0) ?? fail Failed { why: "it is /sampling temperature=0.2, or /sampling off" }
+        let key = w[0..at].clone()
+        if !one_of(SAMPLING, key) { fail Failed { why: "there are ${std.text.join([k.clone() for k in SAMPLING], ", ")}" } }
+        let n = w[at + 1..w.len()].clone()
+        let _ = std.num.parse_f64(n) ?? fail Failed { why: "$n is not a number" }
+        t.mind.ask_with(key, .Some(n))
+    }
+    v.say("${DIM}sent with each request: ${if t.mind.extra.is_empty() { "nothing more" } else { plain(t.mind.extra) }}. Some models refuse these$OFF\n")?
+}
+
+priv const SAMPLING: [str; 7] = ["temperature", "top_p", "top_k", "min_p", "presence_penalty", "frequency_penalty", "seed"]
+
+/// `/room`: how much is said before the beginning is summed up.
+pub fn Talk.widen(mut t: Talk, rest: str, v: View) needs { Machine, std.sys.Stdio } fails { Failed } {
+    if !rest.is_empty() {
+        let n = std.num.parse_u64(std.text.replace(std.text.lower(rest), "k", "000")) ?? 0
+        if n < 1_000 { fail Failed { why: "it is /room TOKENS, such as /room 400k" } }
+        t.mind.room = n
+    }
+    v.say("${DIM}summed up beyond ${t.mind.room} tokens. More costs more with every request, and some servers charge a higher price for it$OFF\n")?
+}

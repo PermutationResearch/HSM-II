@@ -1,0 +1,307 @@
+namespace issues
+
+pub struct Refused { pub why: str }
+
+pub bundle Own = { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, Posix }
+
+pub extern service Posix {
+    fn pid() -> i32 = "getpid";
+    fn group() -> i32 = "getpgrp";
+    fn kill(pid: i32, signal: i32) -> i32 = "kill";
+}
+
+pub fn Posix.alive(pid: i32) -> bool needs { Posix } { pid > 0 && Posix.kill(pid, 0) == 0 }
+
+/// Seconds since 1970.
+pub fn now() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000_000 }
+pub fn when(seconds: i64) -> str { std.time.format_rfc3339(std.time.Timestamp { ns: seconds * 1_000_000_000 }) }
+
+/// Where everything is kept.
+pub fn home() -> str needs { std.sys.Env } {
+    let state = std.sys.Env.var("XDG_STATE_HOME") ?? std.path.join(std.sys.Env.var("HOME") ?? "", ".local/state")
+    std.sys.Env.var("ISSUES_HOME") ?? std.path.join(state, "issues")
+}
+
+pub fn put(path: str, text: str) needs { std.sys.Fs } fails { Refused } {
+    try { std.sys.Fs.write_atomic(path, text)? } catch { std.sys.IoError { kind, .. } => fail Refused { why: "cannot write $path: ${kind.message()}" } }
+}
+
+/// The folders, which only their owner can open: they hold private issues and
+/// the secret of the webhook.
+pub fn make_home() needs { Own } fails { Refused } {
+    try {
+        if !std.sys.Fs.exists(home())? {
+            std.sys.Fs.make_dir_all(std.path.parent(home()) ?? "/")?
+            std.sys.Fs.create_dir_mode(home(), 448)?
+        }
+        for d in ["events", "threads", "drafts", "logs", "index"] { std.sys.Fs.make_dir_all(std.path.join(home(), d))? }
+    } catch { std.sys.IoError { kind, path } => fail Refused { why: "cannot make $path: ${kind.message()}" } }
+}
+
+/// A kind of issue or change that gets a label, and when.
+@derive(std.Json)
+pub struct Label { pub name: str, pub when: str = "", pub color: str = "" }
+
+/// Something that must pass before a change is offered.
+@derive(std.Json)
+pub struct Gate {
+    pub name: str
+    pub run: str
+    /// Only if these files are there, or this script is in package.json.
+    pub when: Vec<str> = []
+    pub script: str = ""
+    /// It changes files itself, as a formatter does. That becomes part of the change.
+    pub changes: bool = false
+}
+
+@derive(std.Json)
+pub struct Repo {
+    /// `owner/name` at GitHub, and our clone of it.
+    pub name: str
+    pub dir: str
+    /// Must pass besides the new test before a change is offered.
+    pub check: str = ""
+    pub engine: str = "claude"
+    pub model: str = ""
+    pub url: str = ""
+    pub budget: f64 = 2.0
+    pub minutes: u64 = 30
+    pub network: str = "none"
+    pub second: str = ""
+    /// Who may give orders, besides the owner, members and collaborators.
+    pub maintainers: Vec<str> = []
+    /// Programs whose comments on our pull requests are followed.
+    pub reviewers: Vec<str> = []
+    /// Whose pull requests are not reviewed. Those of programs never are.
+    pub skip: Vec<str> = []
+    pub review: bool = true
+    /// Build what is asked for without waiting for an order.
+    pub wishes: bool = false
+    /// Labels besides the kind, given when what they say is plainly true.
+    pub labels: Vec<Label> = []
+    /// Labels for how ready a pull request is, the best first.
+    pub ranks: Vec<str> = []
+    /// Folders and files that a pull request should not touch.
+    pub protect: Vec<str> = []
+    /// What else to know when sorting and answering.
+    pub rules: str = ""
+    /// Offer to close an answered question after this many quiet hours.
+    pub quiet_hours: u64 = 0
+    /// How the message of a release commit starts. Its failed runs are looked into.
+    pub release: str = ""
+    /// How a release tag starts, and how often one release is mended.
+    pub tag: str = "v"
+    pub release_rounds: u64 = 5
+    /// How many things of this repository are worked on at once; 0 for no limit of its own.
+    pub parallel: u64 = 0
+    /// How hard the model thinks: low, medium, high and so on.
+    pub think: str = ""
+    /// Models to take turns with. `/model` finds one by a part of its name.
+    pub models: Vec<str> = []
+    pub gates: Vec<Gate> = []
+    /// Runs in a new checkout before anything else, such as `npm ci`.
+    pub prepare: str = ""
+    /// Folders with built things to take along from the clone, such as `target`.
+    pub with: Vec<str> = []
+    /// Read more gates, `prepare` and `with` from `.issues.json` in the default branch.
+    pub own: bool = false
+    /// Headings that the text of a pull request must have, for a fault and for a wish.
+    pub template: Vec<str> = []
+    pub wish_template: Vec<str> = []
+    /// Who is asked to review our pull requests, and who is assigned.
+    pub ask: Vec<str> = []
+    pub assign: Vec<str> = []
+    /// Who our commits are by, as `Name <mail>`; you if it is empty.
+    pub author: str = ""
+    /// Offer to put eyes on what came in.
+    pub eyes: bool = false
+}
+
+@derive(std.Json)
+pub struct Settings {
+    pub port: u16 = 8717
+    /// How much is worked on at once.
+    pub parallel: u64 = 2
+    /// Look for news by ourselves this often; 0 leaves it to the webhook.
+    pub look_minutes: u64 = 0
+    /// How a comment starts that is an order to us.
+    pub call: str = "/agent"
+    /// How many events of one person count in `hours`.
+    pub hours: u64 = 24
+    pub strangers: u64 = 5
+    pub contributors: u64 = 20
+    /// What else to know when sorting and answering, in all repositories.
+    pub rules: str = ""
+    pub repos: Vec<Repo> = []
+}
+
+pub fn settings_file() -> str needs { std.sys.Env } { std.path.join(home(), "config.json") }
+
+/// The settings as they are written, before profiles are laid under them.
+pub fn written() -> std.json.Value needs { Own } fails { Refused } {
+    let text = std.sys.Fs.read_text(settings_file()) ?? return std.json.object().finish()
+    std.json.Value.parse(text) ?? fail Refused { why: "${settings_file()} is not JSON" }
+}
+
+pub fn settings() -> Settings needs { Own } fails { Refused } {
+    std.json.decode<Settings>(resolved(written()?)?.encode()) ?? fail Refused { why: "${settings_file()} is not understood" }
+}
+
+pub fn Settings.repo(s: Settings, name: str) -> Option<Repo> {
+    for r in s.repos {
+        if std.text.lower(r.name) != std.text.lower(name) { continue }
+        let x = r.clone()
+        x.rules = std.text.trim("${s.rules}\n\n${r.rules}")
+        return .Some(x)
+    }
+    .None
+}
+
+pub fn Settings.must(s: Settings, name: str) -> Repo fails { Refused } {
+    s.repo(name) ?? fail Refused { why: "$name is not watched; add it with `issues watch`" }
+}
+
+pub struct Ran { pub code: i32, pub text: str, pub note: str }
+
+/// Runs a program as the person would. It stays in our group, so that whoever
+/// stops us stops it too; what it prints goes through files, of any length.
+pub fn ran(words: [str], dir: str = "", seconds: u64 = 120) -> Ran needs { Own } fails { Refused } {
+    let base = std.path.join(home(), "logs/.${Posix.pid()}")
+    let cmd = std.sys.command("/bin/sh")
+    for w in ["-c", "umask 077; out=$$1; shift; exec \"$$@\" >\"$$out.out\" 2>\"$$out.err\"", "sh", base.clone()] { std.sys.arg(mut cmd, w) }
+    for w in words { std.sys.arg(mut cmd, w) }
+    if !dir.is_empty() { std.sys.in_dir(mut cmd, dir) }
+    try {
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Inherit, own_group: false, reset_sigpipe: true })?
+        let left = child.wait_within(seconds * 1_000_000_000) ?? .None
+        let late = left is .None
+        if late {
+            // It may have programs of its own to end first.
+            let _ = Posix.kill(child.pid().to_i32(), 15)
+            left = child.wait_within(10_000_000_000) ?? .None
+        }
+        child.abort()
+        let text = std.text.from_utf8_lossy(std.sys.Fs.read("$base.out") ?? [])
+        let note = std.text.from_utf8_lossy(std.sys.Fs.read("$base.err") ?? [])
+        for x in ["out", "err"] { let _ = try std.sys.Fs.remove("$base.$x") }
+        if late { fail Refused { why: "${words[0]} took more than $seconds seconds" } }
+        Ran { code: match left { .Some(.Code { code }) => code.to_i32(), _ => 255 }, text, note }
+    } catch {
+        std.sys.IoError { kind, .. } => fail Refused { why: "cannot run ${words[0]}: ${kind.message()}" },
+        Refused { why } => fail Refused { why: why.clone() },
+    }
+}
+
+/// What a program prints, when it succeeds.
+pub fn told(words: [str], dir: str = "", seconds: u64 = 120) -> str needs { Own } fails { Refused } {
+    let r = ran(words, dir, seconds)?
+    if r.code != 0 { fail Refused { why: "${words[0]} ${if words.len() > 1 { words[1].clone() } else { "" }}: ${clip(std.text.trim("${r.note}\n${r.text}"), 1_500)}" } }
+    r.text
+}
+
+/// What GitHub's own program answers, as JSON.
+pub fn gh(words: [str]) -> std.json.Value needs { Own } fails { Refused } {
+    let all: Vec<str> = ["gh"]
+    for w in words { all.push(w.clone()) }
+    std.json.Value.parse(told(all)?) ?? fail Refused { why: "gh gave an answer that is not understood" }
+}
+
+pub fn agent() -> str needs { std.sys.Env } { std.sys.Env.var("AGENT_BIN") ?? "code-agent" }
+pub fn checkout() -> str needs { std.sys.Env } { std.sys.Env.var("CHECKOUT_BIN") ?? "checkout" }
+
+/// A part of some JSON; `Null` if it is not there.
+pub fn dig(v: std.json.Value, keys: [str]) -> std.json.Value {
+    let at = v.clone()
+    for k in keys { at = at.get(k) ?? std.json.Value.Null }
+    at
+}
+pub fn text_at(v: std.json.Value, keys: [str]) -> str { dig(v, keys).as_str() ?? "" }
+pub fn number_at(v: std.json.Value, keys: [str]) -> u64 { dig(v, keys).as_u64() ?? 0 }
+pub fn parts_of(v: std.json.Value) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    if v.is_array() { for k in 0..v.len() { out.push(v.at(k) ?? continue) } }
+    out
+}
+
+pub fn one_of(all: [str], word: str) -> bool {
+    for x in all { if x == word { return true } }
+    false
+}
+
+/// The start and the end of a long text.
+pub fn clip(text: str, most: u64) -> str {
+    if text.len() <= most { return text.clone() }
+    let head = most / 3
+    while !std.text.is_char_boundary(text, head) { head -= 1 }
+    let tail = text.len() - (most - most / 3)
+    while !std.text.is_char_boundary(text, tail) { tail += 1 }
+    "${text[0..head]}\n[... ${tail - head} characters left out ...]\n${text[tail..text.len()]}"
+}
+
+priv fn in_token(b: u8) -> bool { b >= 48 && b <= 57 || b >= 65 && b <= 90 || b >= 97 && b <= 122 || b == 95 || b == 45 }
+
+/// Text without keys and passwords that a program may have printed.
+pub fn masked(given: str) -> str {
+    let text = given.clone()
+    for start in ["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "sk-ant-", "sk-proj-", "xoxb-", "AKIA", "e2b_"] {
+        let from: u64 = 0
+        while from < text.len() {
+            let at = std.text.find_from(text, start, from) ?? break
+            let to = at + start.len()
+            while to < text.len() && in_token(text.byte(to)) { to += 1 }
+            from = to
+            if to - at < start.len() + 12 || at > 0 && in_token(text.byte(at - 1)) { continue }
+            text = "${text[0..at]}[secret]${text[to..text.len()]}"
+            from = at + 8
+        }
+    }
+    // https://name:password@host
+    let from: u64 = 0
+    while from < text.len() {
+        let at = std.text.find_from(text, "://", from) ?? break
+        let to = at + 3
+        let mark: u64 = 0
+        while to < text.len() && text.byte(to) > 32 && text.byte(to) != 47 && text.byte(to) != 34 { if text.byte(to) == 64 { mark = to }; to += 1 }
+        from = at + 3
+        if mark > at + 3 && text[at + 3..mark].contains(":") { text = "${text[0..at + 3]}[secret]${text[mark..text.len()]}" }
+    }
+    text
+}
+
+/// Text of others without what could steer a terminal, and without keys.
+pub fn plain(given: str) -> str {
+    let text = masked(given)
+    let out: str = ""
+    let k: u64 = 0
+    while k < text.len() {
+        let to = k + 1
+        while !std.text.is_char_boundary(text, to) { to += 1 }
+        let b = text.byte(k)
+        // C1 controls are 0xC2 0x80 to 0xC2 0x9F.
+        if !((b < 32 && b != 10 && b != 9) || b == 127 || (b == 194 && to == k + 2 && text.byte(k + 1) < 160)) { out.push(text[k..to]) }
+        k = to
+    }
+    out
+}
+
+/// A repository's name as part of a file's name.
+pub fn flat(repo: str) -> str { std.text.replace(std.text.lower(repo), "/", "__") }
+
+/// Names of the files in one of our folders, without `.json`.
+pub fn names_in(folder: str) -> Vec<str> needs { Own } {
+    let out: Vec<str> = []
+    for e in std.sys.Fs.list(std.path.join(home(), folder)) ?? [] {
+        if !e.hidden && e.name.ends_with(".json") { out.push(e.name[0..e.name.len() - 5].clone()) }
+    }
+    std.Vec.sort_by(mut out) { a, b => a.cmp(b) }
+    out
+}
+
+/// A name that came from outside, before it becomes part of a path.
+pub fn sound(id: str) -> str fails { Refused } {
+    for b in std.bytes.of_str(id) {
+        if !(b >= 48 && b <= 57 || b >= 65 && b <= 90 || b >= 97 && b <= 122 || b == 45 || b == 95 || b == 46) { fail Refused { why: "not a name of ours: ${plain(id)}" } }
+    }
+    if id.is_empty() || id.starts_with(".") { fail Refused { why: "a name is missing" } }
+    id.clone()
+}

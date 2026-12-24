@@ -1,0 +1,819 @@
+namespace agent
+
+/// The person's extensions: modules of TypeScript or JavaScript in the form omp
+/// has them. `EXT_HOST` runs them in one program of its own, with the person's
+/// rights, like hooks. What must be kept or done, we do here.
+priv struct Running { child: std.sys.IoChild, got: std.bytes.Bytes, err: std.bytes.Bytes }
+pub struct Hosted { priv run: Vec<Running> = [], priv notes: std.Map<str, str> = std.Map.new(), priv back: Vec<str> = [] }
+
+/// Ends a host that is still there.
+pub fn ext_drop(move h: Hosted) needs { std.sys.Process } {
+    let Hosted { run, .. } = move h
+    for r in move run { let Running { child, .. } = move r; child.abort() }
+}
+
+/// The one host of a chat: its pipes, and a few words that outlive a turn.
+pub service Addons {
+    /// Starts the host in place of an earlier one; empty, or why not.
+    fn start(cmd: std.sys.Command) -> str;
+    fn on() -> bool;
+    fn send(line: str) -> bool;
+    /// Its next line, or none if none came in time.
+    fn next(within_ns: u64) -> Option<str>;
+    /// A line that was not for whoever read it; `next` gives it again.
+    fn put_back(line: str);
+    /// What it last wrote to stderr.
+    fn trouble() -> str;
+    fn stop();
+    fn note(key: str, value: str);
+    fn noted(key: str) -> str;
+}
+
+pub layer Addons.Nobody: Addons {
+    fn start(cmd: std.sys.Command) -> str { "this is not a chat" }
+    fn on() -> bool { false }
+    fn send(line: str) -> bool { false }
+    fn next(within_ns: u64) -> Option<str> { .None }
+    fn put_back(line: str) {}
+    fn trouble() -> str { "" }
+    fn stop() {}
+    fn note(key: str, value: str) {}
+    fn noted(key: str) -> str { "" }
+}
+
+pub layer Addons.Held(cell: view std.sync.Shared<std.sync.Mutex<Hosted>>): Addons needs { std.sys.Process, std.sys.Clock } {
+    fn start(cmd: std.sys.Command) -> str {
+        let said: str = ""
+        std.sync.Shared.with_mutex(cell) { mut h => {
+            while (try h.run.pop()) is .Ok(r) { let Running { child, .. } = move r; child.abort() }
+            match (try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true })) {
+                .Ok(child) => h.run.push(Running { child, got: std.bytes.Bytes.new(), err: std.bytes.Bytes.new() }),
+                .Err(e) => said = e.kind.message(),
+            }
+        } }
+        said
+    }
+    fn on() -> bool {
+        let yes = false
+        std.sync.Shared.with_mutex(cell) { mut h => { yes = h.run.len() > 0 } }
+        yes
+    }
+    fn send(line: str) -> bool {
+        let sent = false
+        std.sync.Shared.with_mutex(cell) { mut h => {
+            if h.run.len() > 0 { sent = (try h.run[0].child.write_all(std.bytes.of_str("$line\n"))) is .Ok(_) }
+        } }
+        sent
+    }
+    fn next(within_ns: u64) -> Option<str> {
+        let line: Option<str> = .None
+        let until = std.sys.Clock.wall().ns + within_ns.to_i64()
+        std.sync.Shared.with_mutex(cell) { mut h => {
+            if h.back.len() > 0 { if (try h.back.remove(0)) is .Ok(x) { line = .Some(x.clone()) } }
+            while line is .None && h.run.len() > 0 {
+                let found: Option<u64> = .None
+                for k in 0..h.run[0].got.len() { if h.run[0].got.view_of()[k] == 10 { found = .Some(k); break } }
+                if found is .Some(k) {
+                    line = .Some(std.text.from_utf8_lossy(h.run[0].got.view_of()[0..k]))
+                    h.run[0].got.consume(k + 1)
+                    break
+                }
+                let _ = try h.run[0].child.read_stderr_within(mut h.run[0].err, 1_000)
+                if h.run[0].err.len() > 100_000 { h.run[0].err.consume(h.run[0].err.len() - 10_000) }
+                let n = try h.run[0].child.read_stdout_within(mut h.run[0].got, std.num.min(within_ns, 20_000_000))
+                let ended = match n { .Ok(got) => got == 0, .Err(e) => !(e.kind is .TimedOut) }
+                if ended {
+                    let _ = try h.run[0].child.read_stderr_within(mut h.run[0].err, 300_000_000)
+                    let _ = h.notes.insert("trouble", clip(std.text.trim(std.text.from_utf8_lossy(h.run[0].err.view_of())), 800))
+                    if (try h.run.remove(0)) is .Ok(r) { let Running { child, .. } = move r; child.abort() }
+                    break
+                }
+                if std.sys.Clock.wall().ns >= until && n is .Err(_) { break }
+            }
+        } }
+        line
+    }
+    fn put_back(line: str) { std.sync.Shared.with_mutex(cell) { mut h => { h.back.push(line.clone()) } } }
+    fn trouble() -> str {
+        let said: str = ""
+        std.sync.Shared.with_mutex(cell) { mut h => {
+            said = if h.run.len() > 0 { clip(std.text.trim(std.text.from_utf8_lossy(h.run[0].err.view_of())), 800) } else { h.notes.get("trouble") ?? "" }
+        } }
+        said
+    }
+    fn stop() {
+        std.sync.Shared.with_mutex(cell) { mut h => {
+            while (try h.run.pop()) is .Ok(r) { let Running { child, .. } = move r; child.abort() }
+        } }
+    }
+    fn note(key: str, value: str) { std.sync.Shared.with_mutex(cell) { mut h => { let _ = h.notes.insert(key.clone(), value.clone()) } } }
+    fn noted(key: str) -> str {
+        let said: str = ""
+        std.sync.Shared.with_mutex(cell) { mut h => { said = h.notes.get(key) ?? "" } }
+        said
+    }
+}
+
+/// How long a handler may take, as the host counts it.
+priv fn budget_ms() -> i64 needs { std.sys.Env } { (std.num.parse_u64(std.sys.Env.var("AGENT_EXTENSION_BUDGET_MS") ?? "") ?? 30_000).to_i64() }
+
+priv fn desk_file(desk: str, name: str) -> str needs { std.sys.Fs } { file_text(std.path.join(desk, name)) ?? "" }
+priv fn put_desk(desk: str, name: str, text: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.write_atomic(std.path.join(desk, name), text) }
+
+/// What the modules of this chat offer: tools, commands and the events they hear.
+pub fn ext_registry(desk: str) -> std.json.Value needs { std.sys.Fs } {
+    std.json.Value.parse(desk_file(desk, "ext.json")) ?? std.json.Value.Null
+}
+
+pub fn ext_named(desk: str, part: str) -> Vec<std.json.Value> needs { std.sys.Fs } {
+    parts_of(dig(ext_registry(desk), [part.clone()]))
+}
+
+/// Whether some module listens for `name`.
+pub fn ext_hears(desk: str, name: str) -> bool needs { std.sys.Fs } {
+    for x in ext_named(desk, "handlers") { if x.as_str() is .Some(n) && n == name { return true } }
+    false
+}
+
+/// What is to be shown the person at the next chance.
+priv fn ext_say(desk: str, line: str) needs { Machine } fails { Failed } { append(std.path.join(desk, "ext-say"), "$line\n")? }
+
+/// Lines the modules wanted shown, taken away.
+pub fn ext_said(desk: str) -> Vec<str> needs { std.sys.Fs } {
+    let all = desk_file(desk, "ext-say")
+    if all.is_empty() { return [] }
+    let _ = try std.sys.Fs.remove(std.path.join(desk, "ext-say"))
+    [l.clone() for l in std.text.lines(all)]
+}
+
+/// Actions for the chat itself, which only it can do, taken away.
+pub fn ext_later(desk: str) -> Vec<std.json.Value> needs { std.sys.Fs } {
+    let all = desk_file(desk, "ext-later")
+    if all.is_empty() { return [] }
+    let _ = try std.sys.Fs.remove(std.path.join(desk, "ext-later"))
+    let out: Vec<std.json.Value> = []
+    for l in std.text.lines(all) { out.push(std.json.Value.parse(l) ?? continue) }
+    out
+}
+
+/// Text the modules want the model to get: with `next`, the coming question,
+/// with `context`, after the tools that just ran.
+pub fn ext_added(desk: str, which: str) -> str needs { std.sys.Fs } {
+    let all = desk_file(desk, "ext-$which")
+    if all.is_empty() { return "" }
+    let _ = try std.sys.Fs.remove(std.path.join(desk, "ext-$which"))
+    std.text.trim_end(all).clone()
+}
+
+priv fn ext_add(desk: str, which: str, text: str) needs { Machine } fails { Failed } {
+    if !text.is_empty() { append(std.path.join(desk, "ext-$which"), "$text\n")? }
+}
+
+/// Sets or, with an empty value, removes one key of a JSON object in a file.
+priv fn ext_keyed(desk: str, name: str, key: str, value: str) needs { std.sys.Fs } {
+    let had = std.json.Value.parse(desk_file(desk, name)) ?? std.json.Value.Null
+    put_desk(desk, name, changed(had, key, if value.is_empty() { .None } else { .Some(value.clone()) }))
+}
+
+/// The terminal is a module's now: we neither read nor write until it gives it
+/// back.
+pub fn lend_terminal(group: u64) needs { Addons, std.sys.Clock, Posix } {
+    // The host runs in a group of its own, which may use the terminal only as
+    // the one in front. Taking it back from behind would stop us, unless we do
+    // not heed SIGTTOU.
+    let ignored = Posix.on_signal(22, 1)
+    let _ = Posix.foreground(0, group.to_i32())
+    defer { let _ = Posix.foreground(0, Posix.group()); let _ = Posix.on_signal(22, ignored) }
+    if !Addons.send("{\"type\":\"suspended\"}") { return }
+    let kept: Vec<str> = []
+    while Addons.on() {
+        let line = Addons.next(50_000_000) ?? continue
+        let m = std.json.Value.parse(line) ?? std.json.Value.Null
+        if text_at(m, "do") == "resume" { break }
+        kept.push(line.clone())
+    }
+    for line in kept { Addons.put_back(line) }
+}
+
+/// What the modules make of a key, of what is sent, or of a text being typed.
+/// None if they cannot say.
+pub fn ext_compose(desk: str, what: str, key: str, text: str, at: u64) -> Option<std.json.Value> needs { Machine } {
+    try { ext_ask(desk, "\"type\":\"composer\",\"what\":\"$what\",\"key\":${std.json.encode(key)},\"text\":${std.json.encode(text)},\"at\":$at", 10_000)? } catch { Failed { why } => .None }
+}
+
+/// What the host says that is not the answer we wait for.
+priv fn ext_heard(desk: str, m: std.json.Value) needs { Machine } fails { Failed } {
+    if !(dig(m, ["registry"]) is .Null) { put_desk(desk, "ext.json", dig(m, ["registry"]).encode()); Addons.note("providers", dig(m, ["registry", "providers"]).encode()); Addons.note("registry", dig(m, ["registry"]).encode()); return }
+    if dig(m, ["ask"]).as_u64() is .Some(id) {
+        let kind = text_at(m, "kind")
+        if kind == "custom" {
+            let lines: Vec<str> = []
+            for l in parts_of(dig(m, ["lines"])) { lines.push(l.as_str() ?? "") }
+            let key = Person.ask(Ask { kind: "custom", text: "", lines, frame: id, alt: dig(m, ["alt"]).as_bool() ?? false, mouse: text_at(m, "mouse") })
+            let _ = Addons.send("{\"type\":\"reply\",\"ask\":$id,\"value\":${match key { .Some(s) => std.json.encode(s), .None => "null" }}}")
+            return
+        }
+        let choices: Vec<str> = []
+        for c in parts_of(dig(m, ["options"])) { choices.push(c.as_str() ?? "") }
+        if kind == "confirm" { choices = ["yes", "no"] }
+        let title = text_at(m, "title")
+        let prefill = text_at(m, "prefill")
+        let said = Person.ask(Ask { kind: if kind == "editor" { "editor" } else { "ask" }, text: title, choices, prefill })
+        let _ = Addons.send("{\"type\":\"reply\",\"ask\":$id,\"value\":${match said { .Some(s) => std.json.encode(s), .None => "null" }}}")
+        return
+    }
+    match text_at(m, "do") {
+        "notify" => ext_say(desk, "${if text_at(m, "type") == "error" || text_at(m, "type") == "warning" { "! " } else { "" }}${one_line(text_at(m, "message"), 2_000)}")?,
+        "status" => ext_keyed(desk, "ext-status.json", text_at(m, "key"), if text_at(m, "value").is_empty() { "" } else { std.json.encode(text_at(m, "value")) }),
+        "widget" => {
+            let lines = parts_of(dig(m, ["lines"]))
+            ext_keyed(desk, "ext-widgets.json", text_at(m, "key"), if lines.is_empty() { "" } else { dig(m, ["lines"]).encode() })
+            // On a screen they stay above the line; elsewhere they are said.
+            if !Person.there() { for l in lines { ext_say(desk, one_line(l.as_str() ?? "", 500))? } }
+        },
+        "title" => put_desk(desk, "ext-title", one_line(text_at(m, "title"), 200)),
+        "entry" => append(std.path.join(desk, "ext-entries.jsonl"), "${text_at(m, "entry")}\n")?,
+        "active" => put_desk(desk, "ext-active.json", text_at(m, "names")),
+        "approval" => Addons.note("approval ${text_at(m, "id")}", text_at(m, "answer")),
+        "plan" => Addons.note("plan ${text_at(m, "id")}", m.encode()),
+        "composer" => Addons.note("composer", if dig(m, ["on"]).as_bool() ?? false { "on" } else { "" }),
+        "editor_set" => append(std.path.join(desk, "editor-set.jsonl"), "${m.encode()}\n")?,
+        "suspend" => lend_terminal(dig(m, ["group"]).as_u64() ?? 0),
+        "live_start" => live_start(desk, Addons.noted("chat"), Addons.noted("me"), m),
+        "live_stop" => live_stop(desk, m),
+        "later" => if text_at(m, "what") == "abort" { Addons.note("abort", "yes") } else { append(std.path.join(desk, "ext-later"), "${m.encode()}\n")? },
+        "say_user" => {
+            if (dig(m, ["steer"]).as_bool() ?? true) { append(std.path.join(desk, "mail-${std.sys.Clock.wall().ns}"), text_at(m, "content"))? } else { ext_add(desk, "next", text_at(m, "content"))? }
+        },
+        "message" => {
+            for l in std.text.lines(text_at(m, "shown")) { ext_say(desk, l)? }
+            let text = text_at(m, "content")
+            if text.is_empty() { return }
+            if (dig(m, ["turn"]).as_bool() ?? false) { append(std.path.join(desk, "mail-${std.sys.Clock.wall().ns}"), text)? } else { ext_add(desk, "next", text)? }
+        },
+        _ => {},
+    }
+}
+
+/// Takes in what the host has said on its own, from timers, without waiting.
+pub fn ext_drain(desk: str) needs { Machine } fails { Failed } {
+    while Addons.on() {
+        let line = Addons.next(1_000_000) ?? return
+        ext_heard(desk, std.json.Value.parse(line) ?? continue)?
+    }
+}
+
+/// Sends a request and hears the host out until it has answered it. None if it
+/// cannot: it is gone, stuck, or the person stopped it.
+priv fn ext_ask(desk: str, body: str, most_ms: i64) -> Option<std.json.Value> needs { Machine } fails { Failed } {
+    if !Addons.on() { return .None }
+    // Microseconds: JavaScript cannot hold the nanoseconds in a number.
+    let id = std.sys.Clock.wall().ns / 1_000
+    if !Addons.send("{\"id\":$id,$body}") { return .None }
+    let until = std.sys.Clock.wall().ns + most_ms * 1_000_000
+    let stopped = false
+    while true {
+        if Addons.next(50_000_000) is .Some(line) {
+            let m = std.json.Value.parse(line) ?? continue
+            if dig(m, ["done"]).as_i64() == .Some(id) { return .Some(dig(m, ["result"])) }
+            ext_heard(desk, m)?
+            // A sign of life, or a dialog that has just ended.
+            if !stopped { until = std.sys.Clock.wall().ns + most_ms * 1_000_000 }
+            continue
+        }
+        if !Addons.on() {
+            ext_say(desk, "! the extensions stopped: ${Addons.trouble()}")?
+            return .None
+        }
+        if Halt.asked() && !stopped {
+            stopped = true
+            let _ = Addons.send("{\"type\":\"abort\",\"id\":$id}")
+            until = std.sys.Clock.wall().ns + 3_000_000_000
+        }
+        if std.sys.Clock.wall().ns > until {
+            // A module that never lets go cannot be told anything.
+            Addons.stop()
+            ext_say(desk, "! the extensions did not answer and were ended; /restart starts them again")?
+            return .None
+        }
+    }
+    .None
+}
+
+/// Tells the modules that listen for `name`; what they want of it, or null.
+pub fn ext_emit(desk: str, name: str, event: str) -> std.json.Value needs { Machine } fails { Failed } {
+    if !ext_hears(desk, name) { return std.json.Value.Null }
+    let got = ext_ask(desk, "\"type\":\"event\",\"name\":\"$name\",\"event\":$event", budget_ms() + 10_000)?
+    match got {
+        .Some(v) => v.clone(),
+        .None => {
+            // What a module may forbid or hide does not pass without it.
+            if name == "tool_call" || name == "tool_result" || name == "before_subagent_spawn" || name == "before_provider_request" { fail Failed { why: "Not done: an extension checks $name, and the extensions are not running; /restart starts them again" } }
+            std.json.Value.Null
+        },
+    }
+}
+
+/// Whether the modules say no to a `session_before_` event.
+pub fn ext_forbids(desk: str, name: str, event: str) -> bool needs { Machine } fails { Failed } {
+    dig(ext_emit(desk, name, event)?, ["cancel"]).as_bool() ?? false
+}
+
+pub fn ext_has_tool(desk: str, name: str) -> bool needs { std.sys.Fs } {
+    for t in ext_named(desk, "tools") { if text_at(t, "name") == name { return true } }
+    false
+}
+
+/// Whether `setActiveTools` left this tool on. Without it all are, but those
+/// that ask to be off.
+pub fn ext_active(desk: str, name: str) -> bool needs { std.sys.Fs } {
+    let set = desk_file(desk, "ext-active.json")
+    if set.is_empty() {
+        for t in ext_named(desk, "tools") { if text_at(t, "name") == name { return !(dig(t, ["quiet"]).as_bool() ?? false) } }
+        return true
+    }
+    for x in parts_of(std.json.Value.parse(set) ?? std.json.Value.Null) { if x.as_str() is .Some(n) && n == name { return true } }
+    false
+}
+
+/// The tools of the modules as the model is offered them, after a comma each.
+pub fn ext_offers(desk: str) -> str needs { std.sys.Fs } {
+    let out: str = ""
+    for t in ext_named(desk, "tools") { out.push(",{\"name\":${std.json.encode(text_at(t, "name"))},\"description\":${std.json.encode(text_at(t, "description"))},\"inputSchema\":${dig(t, ["parameters"]).encode()}}") }
+    out
+}
+
+/// Runs a tool of a module.
+pub fn ext_tool(desk: str, id: str, name: str, input: str) -> str needs { Machine } fails { Failed } {
+    let got = ext_ask(desk, "\"type\":\"tool\",\"name\":${std.json.encode(name)},\"callId\":${std.json.encode(id)},\"params\":$input", 600_000)? ?? fail Failed { why: "the extension that has $name did not answer" }
+    ext_add(desk, "context", text_at(got, "additionalContext"))?
+    let text = if text_at(got, "text").is_empty() { text_at(got, "error") } else { text_at(got, "text") }
+    if (dig(got, ["isError"]).as_bool() ?? false) || !(dig(got, ["error"]) is .Null) { fail Failed { why: if text.is_empty() { "$name failed" } else { text } } }
+    if text.is_empty() { "[no output]" } else { text }
+}
+
+/// Before a tool: a module may forbid it, give it other input, or add words.
+pub fn ext_before(desk: str, id: str, name: str, input: str) -> str needs { Machine } fails { Failed } {
+    let r = ext_emit(desk, "tool_call", "{\"toolCallId\":${std.json.encode(id)},\"toolName\":${std.json.encode(name)},\"input\":$input}")?
+    if (dig(r, ["block"]).as_bool() ?? false) { fail Failed { why: "Blocked by an extension: ${text_at(r, "reason")}" } }
+    Addons.note("context $id", text_at(r, "additionalContext"))
+    ext_emit(desk, "tool_execution_start", "{\"toolCallId\":${std.json.encode(id)},\"toolName\":${std.json.encode(name)},\"args\":$input}")?
+    if dig(r, ["input"]) is .Object { .. } { dig(r, ["input"]).encode() } else { input.clone() }
+}
+
+/// After it: what it said may be changed. The words of `tool_call` go to the
+/// model only when the call went well.
+pub fn ext_after(desk: str, id: str, name: str, input: str, text: str, failed: bool) -> (str, bool) needs { Machine } fails { Failed } {
+    let call = "\"toolCallId\":${std.json.encode(id)},\"toolName\":${std.json.encode(name)}"
+    let r = ext_emit(desk, "tool_result", "{$call,\"input\":$input,\"content\":${std.json.encode(text)},\"isError\":$failed}")?
+    let out = if dig(r, ["content"]).as_str() is .Some(c) { c.clone() } else { text.clone() }
+    let bad = dig(r, ["isError"]).as_bool() ?? failed
+    ext_add(desk, "context", text_at(r, "additionalContext"))?
+    if !bad { ext_add(desk, "context", Addons.noted("context $id"))? }
+    ext_emit(desk, "tool_execution_end", "{$call,\"result\":${std.json.encode(clip(out, 20_000))},\"isError\":$bad}")?
+    (out, bad)
+}
+
+/// The person is about to be asked for leave. A module may answer first.
+pub fn ext_approval(desk: str, name: str, input: str, question: str) -> Option<str> needs { Machine } fails { Failed } {
+    if !ext_hears(desk, "tool_approval_requested") && !ext_hears(desk, "tool_approval_resolved") { return .None }
+    let id = "approval-${std.sys.Clock.wall().ns}"
+    let head = "\"approvalId\":\"$id\",\"toolName\":${std.json.encode(name)},\"input\":$input"
+    ext_emit(desk, "tool_approval_requested", "{$head,\"answerable\":true,\"prompt\":{\"full\":${std.json.encode(question)}}}")?
+    let said = Addons.noted("approval $id")
+    if said.is_empty() { Addons.note("asking", id); return .None }
+    ext_emit(desk, "tool_approval_resolved", "{$head,\"approved\":${said != "deny"},\"by\":\"extension\"}")?
+    .Some(match said { "once" => "y", "session" => "a", _ => "n" })
+}
+
+/// The person answered what `ext_approval` left to them.
+pub fn ext_approved(desk: str, name: str, input: str, yes: bool) needs { Machine } fails { Failed } {
+    let id = Addons.noted("asking")
+    if id.is_empty() { return }
+    Addons.note("asking", "")
+    let by = if Addons.noted("by").is_empty() { "local" } else { Addons.noted("by") }
+    Addons.note("by", "")
+    let _ = ext_emit(desk, "tool_approval_resolved", "{\"approvalId\":\"$id\",\"toolName\":${std.json.encode(name)},\"input\":$input,\"approved\":$yes,\"by\":\"$by\"}")?
+}
+
+/// Runs a command or shortcut of a module; false if none has it.
+pub fn ext_command(desk: str, name: str, args: str, chord: str) -> bool needs { Machine } fails { Failed } {
+    let has = false
+    if chord.is_empty() { for c in ext_named(desk, "commands") { if text_at(c, "name") == name { has = true } } } else { for c in ext_named(desk, "shortcuts") { if c.as_str() is .Some(s) && s == chord { has = true } } }
+    if !has { return false }
+    let _ = ext_ask(desk, "\"type\":\"command\",\"name\":${std.json.encode(name)},\"args\":${std.json.encode(args)},\"chord\":${std.json.encode(chord)}", 600_000)?
+    true
+}
+
+/// Hands the list of steps to the todo backend of the settings, which may
+/// refuse it.
+pub fn ext_todo(desk: str, root: str, steps: Steps) needs { Machine } fails { Failed } {
+    let wanted: str = ""
+    for v in plugged("todo", root) { if !text_at(v, "backend").is_empty() { wanted = text_at(v, "backend") } }
+    let has = false
+    for x in ext_named(desk, "todo") { if x.as_str() is .Some(n) && n == wanted { has = true } }
+    if wanted.is_empty() || wanted == "native" { return }
+    if !has {
+        if !ext_registry(desk).is_null() && Addons.noted("missing todo") != wanted { Addons.note("missing todo", wanted); ext_say(desk, "! no extension has the todo backend $wanted")? }
+        return
+    }
+    let tasks: Vec<str> = []
+    for x in steps.items { tasks.push("{\"content\":${std.json.encode(x.text)},\"status\":\"${match x.state { "doing" => "in_progress", "done" => "completed", "dropped" => "abandoned", _ => "pending" }}\"}") }
+    let got = ext_ask(desk, "\"type\":\"todo\",\"backend\":${std.json.encode(wanted)},\"phases\":[{\"name\":\"Tasks\",\"tasks\":[${std.text.join(tasks, ",")}]}]", budget_ms() + 10_000)? ?? return
+    if !text_at(got, "block").is_empty() { fail Failed { why: text_at(got, "block") } }
+}
+
+/// The folders of a project where extensions are.
+priv const PROJECT_FOLDERS: [str; 8] = [".agent/extensions", ".omp/extensions", ".agent/tools", ".omp/tools", ".agent/hooks/pre", ".omp/hooks/pre", ".agent/hooks/post", ".omp/hooks/post"]
+
+priv fn own_path(path: str, base: str) -> str needs { std.sys.Env } {
+    if path.starts_with("~/") { return std.path.join(std.sys.Env.var("HOME") ?? "/", path[2..path.len()].clone()) }
+    if path.starts_with("/") { path.clone() } else { std.path.join(base, path) }
+}
+
+/// Folders of modules that stand for something: `tools` are custom tools,
+/// `hooks/pre` and `hooks/post` handlers.
+priv const MODULE_KINDS: [str; 3] = ["tools", "hooks/pre", "hooks/post"]
+
+priv fn ours_and_project(root: str) -> Vec<str> needs { std.sys.Env } { [std.path.join(settings_folder(), k) for k in MODULE_KINDS] }
+
+/// The modules of such folders, as the host is told of them.
+priv fn modules_of(folders: [str]) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for f in folders {
+        let before = if f.ends_with("/tools") { "tool:" } else { "" }
+        for m in modules_in(f) { out.push("$before$m") }
+    }
+    out
+}
+
+/// What the project's own folders hold, to see whether it changed.
+priv fn folder_mark(root: str, folders: [str]) -> str needs { std.sys.Fs } {
+    let all: Vec<str> = []
+    let left: Vec<str> = [f.clone() for f in folders]
+    while left.len() > 0 && all.len() < 200 {
+        let at = left.remove(0) ?? break
+        for e in std.sys.Fs.list(at) ?? [] {
+            let path = std.path.join(at, e.name)
+            if e.kind is .Dir { if e.name != "node_modules" { left.push(path) } } else { all.push("$path ${std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(file_text(path) ?? "")))}") }
+        }
+    }
+    all.sort()
+    std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(std.text.join(all, "\n"))))
+}
+
+/// A project may bring extensions, but they run with the person's rights, so
+/// none is loaded before the person has said yes; and again when they change.
+priv fn project_extensions(root: str, again: bool) -> Vec<str> needs { Machine } fails { Failed } {
+    let there: Vec<str> = []
+    for f in PROJECT_FOLDERS { let at = std.path.join(root, f); if std.sys.Fs.exists(at) ?? false { there.push(at) } }
+    if there.is_empty() { return [] }
+    let file = std.path.join(settings_folder(), "trusted-extensions.json")
+    let known = std.json.Value.parse(file_text(file) ?? "{}") ?? std.json.Value.Null
+    let before = dig(known, [root.clone()])
+    let mark = folder_mark(root, there)
+    if text_at(before, "mark") == mark && !again { return if dig(before, ["yes"]).as_bool() ?? false { there } else { [] } }
+    if !Person.there() { Addons.note("untrusted", std.text.join(there, ", ")); return [] }
+    let list: str = ""
+    for f in there { for e in std.sys.Fs.list(f) ?? [] { list.push("\n  ${std.path.join(f, e.name)}") } }
+    let said = Person.ask(Ask { kind: "ask", text: "This project has extensions. They run with your rights, not with the limits of the tools:$list", choices: ["load them", "leave them out"] }) ?? return []
+    if said != "load them" && said != "leave them out" { return [] }
+    try {
+        std.sys.Fs.make_dir_all(settings_folder())?
+        std.sys.Fs.write_atomic(file, "${changed(known, root, .Some("{\"yes\":${said == "load them"},\"mark\":\"$mark\"}"))}\n")?
+    } catch { std.sys.IoError { kind, path } => fail Failed { why: "$path: ${kind.message()}" } }
+    if said == "load them" { there } else { [] }
+}
+
+/// Every module to load: `-e`, the settings, the person's folder, their packs,
+/// and the project's if they trust it.
+/// The names of `disabledExtensions`, for the host to leave out.
+priv fn names_off(root: str) -> str needs { std.sys.Fs, std.sys.Env } fails { Failed } {
+    let out: Vec<str> = []
+    for e in settings(root, "")?.list("chat", "disabledExtensions") { out.push(std.json.encode(std.text.replace(e, "extension-module:", ""))) }
+    "[${std.text.join(out, ",")}]"
+}
+
+priv fn ext_sources(root: str, given: [str], again: bool) -> Vec<str> needs { Machine } fails { Failed } {
+    let out: Vec<str> = []
+    // `--no-extensions` leaves only what was named.
+    if Addons.noted("no_extensions") == "on" {
+        let at = std.sys.Fs.resolve(".") ?? root.clone()
+        for e in given { out.push(own_path(e, at)) }
+        return out
+    }
+    let ours = std.path.join(settings_folder(), "extensions")
+    if std.sys.Fs.exists(ours) ?? false { out.push(ours) }
+    for p in project_extensions(root, again)? {
+        // Extensions are folders for the host to read; the others are kinds.
+        if p.ends_with("/extensions") { out.push(p.clone()) } else { for m in modules_of([p.clone()]) { out.push(m.clone()) } }
+    }
+    for m in modules_of(ours_and_project(root)) { out.push(m.clone()) }
+    for p in packs(root) { for e in pack_in_use(p) { out.push(e.clone()) } }
+    let here = std.sys.Fs.resolve(".") ?? root.clone()
+    for e in given { out.push(own_path(e, here)) }
+    for e in settings(root, "")?.list("chat", "extensions") { out.push(own_path(e, here)) }
+    for v in plugged("extensions", root) { for e in parts_of(v) { if e.as_str() is .Some(path) { out.push(own_path(path, root)) } } }
+    out
+}
+
+/// Bun, or else a Node that can read TypeScript.
+priv fn ext_runtime() -> Vec<str> needs { Machine } fails { Failed } {
+    if std.sys.which("bun", .BinaryOnly) is .Some(bun) { return [bun.clone(), "--no-install"] }
+    if std.sys.which("node", .BinaryOnly) is .Some(node) {
+        let cmd = std.sys.command(node)
+        std.sys.arg(mut cmd, "--version")
+        cmd.stdout = .Capture
+        cmd.timeout_ns = 10_000_000_000
+        let ran = try std.sys.Process.run_status(cmd)
+        let version = match ran { .Ok(r) => std.text.trim(r.stdout), .Err(_) => "" }
+        let parts = std.text.split(std.text.trim_matches(version, "v"), ".")
+        let major = if parts.len() > 1 { std.num.parse_u64(parts[0]) ?? 0 } else { 0 }
+        let minor = if parts.len() > 1 { std.num.parse_u64(parts[1]) ?? 0 } else { 0 }
+        if major > 22 || major == 22 && minor >= 6 { return [node.clone(), "--experimental-strip-types"] }
+        fail Failed { why: "extensions need bun or node 22.6 or later; the node here is $version" }
+    }
+    fail Failed { why: "extensions need bun or node 22.6 or later; neither is on the PATH" }
+}
+
+/// Starts the host of a chat and loads the modules, or keeps the one that runs
+/// for them already. Gives the registry as JSON; empty without extensions.
+pub fn ext_load(desk: str, root: str, given: [str], flags: [str], screen: bool, origin: str = "") -> str needs { Machine } fails { Failed } {
+    for f in ["ext.json", "ext-load.json", "ext-active.json", "ext-say", "ext-later", "ext-next", "ext-context", "ext-status.json", "ext-widgets.json", "ext-title"] { let _ = try std.sys.Fs.remove(std.path.join(desk, f)) }
+    let sources = ext_sources(if origin.is_empty() { root } else { origin }, given, false)?
+    let set: Vec<str> = []
+    for v in plugged("flags", root) { for n in names_in(v) { set.push("${std.json.encode(n)}:${std.json.encode(dig(v, [n.clone()]).as_str() ?? dig(v, [n.clone()]).encode())}") } }
+    for f in flags {
+        let at = std.text.find(f, "=") ?? f.len()
+        set.push("${std.json.encode(f[0..at].clone())}:${std.json.encode(if at < f.len() { f[at + 1..f.len()].clone() } else { "true" })}")
+    }
+    let marks: Vec<str> = [s.clone() for s in sources]
+    for s in set { marks.push(s.clone()) }
+    let sign = std.text.join(marks, "\n")
+    if sources.is_empty() { Addons.stop(); Addons.note("sign", ""); Addons.note("providers", ""); return "" }
+    Addons.note("desk", desk)
+    if Addons.on() && Addons.noted("sign") == sign {
+        // The same host goes on with another chat.
+        let was = Addons.noted("registry")
+        put_desk(desk, "ext.json", was)
+        let _ = ext_ask(desk, "\"type\":\"load\",\"again\":true,\"desk\":${std.json.encode(desk)}", budget_ms() + 10_000)?
+        keep_load(desk, sources, set, was)
+        return was
+    }
+    let list: Vec<str> = [std.json.encode(s) for s in sources]
+    let reg = ext_start(desk, root, list, set, screen, "")?
+    keep_load(desk, sources, set, reg)
+    for x in ext_named(desk, "failed") { ext_say(desk, "! ${x.as_str() ?? ""} did not load: if it guards tool calls, that guard is NOT in force")? }
+    Addons.note("sign", sign)
+    Addons.note("registry", reg)
+    reg
+}
+
+/// Starts a host and has it load. `agent` says who it works for, as omp's
+/// `ctx.agent`; empty for the chat.
+priv fn ext_start(desk: str, root: str, list: Vec<str>, set: Vec<str>, screen: bool, agent: str) -> str needs { Machine } fails { Failed } {
+    Addons.stop()
+    let words = ext_runtime()?
+    let script = std.path.join(desk, "ext-host.mjs")
+    put_desk(desk, "ext-tui.mjs", TUI_HOST)
+    try { std.sys.Fs.write_atomic(script, EXT_HOST)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $script: ${kind.message()}" } }
+    let cmd = std.sys.command(words[0])
+    for a in words[1..words.len()] { std.sys.arg(mut cmd, a) }
+    std.sys.arg(mut cmd, script)
+    std.sys.in_dir(mut cmd, root)
+    let why = Addons.start(cmd)
+    if !why.is_empty() { fail Failed { why: "cannot run the extensions: $why" } }
+    // Before they load, so that `ctx` answers from the start.
+    if desk_file(desk, "ext-state.json").is_empty() { put_desk(desk, "ext-state.json", "{\"cwd\":${std.json.encode(root)},\"screen\":$screen,\"hasUI\":${Person.there()},\"idle\":true}") }
+    let who = if agent.is_empty() { "" } else { ",\"agent\":{\"kind\":\"sub\",\"id\":${std.json.encode(agent)},\"name\":${std.json.encode(agent)},\"depth\":1}" }
+    let got = ext_ask(desk, "\"type\":\"load\",\"desk\":${std.json.encode(desk)},\"sources\":[${std.text.join(list, ",")}],\"flags\":{${std.text.join(set, ",")}}$who,${pack_told(packs(root))},\"off\":${names_off(root)?},\"theme\":${theme_named(root)}", budget_ms() + 15_000)?
+    let reg = match got { .Some(v) => v.encode(), .None => fail Failed { why: "the extensions did not load" } }
+    put_desk(desk, "ext.json", reg)
+    Addons.note("providers", dig(std.json.Value.parse(reg) ?? std.json.Value.Null, ["providers"]).encode())
+    reg
+}
+
+/// The theme of the settings, when it is one by name.
+priv fn theme_named(root: str) -> str needs { Machine } {
+    let name = try { (settings(root, "")?.value("chat", "theme") ?? std.json.Value.Null).as_str() ?? "" } catch { Failed { why } => "" }
+    std.json.encode(name)
+}
+
+/// What the modules hold now, to see whether it changed.
+priv fn sources_mark(sources: [str]) -> str needs { std.sys.Fs } {
+    let all: Vec<str> = []
+    for s in sources {
+        let at = if s.starts_with("tool:") { s[5..s.len()].clone() } else if s.starts_with("command:") { s[8..s.len()].clone() } else { s.clone() }
+        all.push("$s ${match file_text(at) { .Some(t) => std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(t))), .None => folder_mark("", [at.clone()]) }}")
+    }
+    std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(std.text.join(all, "\n"))))
+}
+
+/// Writes down what was loaded, for the others that work for this chat: its
+/// helpers, and the tools it serves to the engines of other programs.
+priv fn keep_load(desk: str, sources: [str], set: [str], registry: str) needs { std.sys.Fs } {
+    let list: Vec<str> = [std.json.encode(s) for s in sources]
+    put_desk(desk, "ext-load.json", "{\"mark\":\"${sources_mark(sources)}\",\"sources\":[${std.text.join(list, ",")}],\"flags\":[${std.text.join([std.json.encode(s) for s in set], ",")}],\"registry\":$registry}")
+}
+
+/// Loads, for work done in `desk`, what `from` had loaded. Where a module that
+/// guards tool calls cannot be had, the calls are refused.
+pub fn ext_join(desk: str, from: str, root: str, agent: str) needs { Machine } fails { Failed } {
+    let text = desk_file(from, "ext-load.json")
+    if text.is_empty() { return }
+    let v = std.json.Value.parse(text) ?? fail Failed { why: "the record of the extensions is not understood" }
+    put_desk(desk, "ext-load.json", text)
+    put_desk(desk, "ext.json", dig(v, ["registry"]).encode())
+    let sources: Vec<str> = []
+    for s in parts_of(dig(v, ["sources"])) { sources.push(s.as_str() ?? "") }
+    // Nobody was asked about what a module became since it was loaded.
+    if sources_mark(sources) != text_at(v, "mark") {
+        ext_say(desk, "! the extensions have changed since the chat loaded them; /restart")?
+        return
+    }
+    let set: Vec<str> = []
+    for s in parts_of(dig(v, ["flags"])) { set.push(s.as_str() ?? "") }
+    let list: Vec<str> = [std.json.encode(s) for s in sources]
+    let started = try ext_start(desk, root, list, set, false, agent)
+    if started is .Err(e) {
+        put_desk(desk, "ext.json", dig(v, ["registry"]).encode())
+        ext_say(desk, "! ${e.why}")?
+        return
+    }
+    // One that loaded for the chat and does not now may be what guards.
+    let had: Vec<str> = [x.as_str() ?? "" for x in parts_of(dig(v, ["registry", "failed"]))]
+    for x in ext_named(desk, "failed") {
+        if had.contains(x.as_str() ?? "") { continue }
+        Addons.stop()
+        put_desk(desk, "ext.json", dig(v, ["registry"]).encode())
+        ext_say(desk, "! ${x.as_str() ?? ""} did not load here; what it guards is refused")?
+        return
+    }
+    Addons.note("desk", desk)
+    let _ = ext_emit(desk, "session_start", "{}")?
+}
+
+/// Paths as given on the command line, made whole, for a later `resume`.
+pub fn ext_paths(given: [str]) -> Vec<str> needs { Machine } {
+    let here = std.sys.Fs.resolve(".") ?? "."
+    [own_path(e, here) for e in given]
+}
+
+/// Loads modules on their own, to see whether they do; what went wrong, or
+/// nothing.
+pub fn ext_check(sources: Vec<str>, root: str) -> str needs { Machine } fails { Failed, std.sys.IoError } {
+    if sources.is_empty() { return "" }
+    let desk = std.path.join(std.path.parent(root) ?? ".", ".try-${Posix.pid()}")
+    std.sys.Fs.make_dir_all(desk)?
+    defer { let _ = try std.sys.Fs.remove_tree(desk) }
+    let host: std.sync.Shared<std.sync.Mutex<Hosted>> = std.sync.Shared.new_mutex(Hosted {})
+    defer std.sync.Shared.release_mutex_with(move host) { move h => ext_drop(move h) }
+    let list: Vec<str> = [std.json.encode(s) for s in sources]
+    provide { Addons.Held(host) } {
+        ext_start(desk, root, list, [], false, "")?
+        let bad: Vec<str> = [x.as_str() ?? "" for x in ext_named(desk, "failed")]
+        let why = std.text.join(ext_said(desk), "; ")
+        Addons.stop()
+        if bad.is_empty() { "" } else if why.is_empty() { std.text.join(bad, ", ") } else { why }
+    }
+}
+
+/// What a run would go without: modules that did not load, or that nobody has
+/// said yes to. Empty if all is there.
+pub fn ext_missing(desk: str) -> str needs { Machine } {
+    let out: Vec<str> = [x.as_str() ?? "" for x in ext_named(desk, "failed")]
+    let untrusted = Addons.noted("untrusted")
+    if !untrusted.is_empty() { out.push("$untrusted (not trusted yet; a chat in the project asks)") }
+    std.text.join(out, ", ")
+}
+
+/// Tells those that listen what the model server answered with.
+pub fn ext_responded(desk: str) needs { Machine } fails { Failed } {
+    let at = std.path.join(desk, "response.headers")
+    let text = file_text(at) ?? return
+    let _ = try std.sys.Fs.remove(at)
+    let status: str = "0"
+    let headers: Vec<str> = []
+    for line in std.text.lines(text) {
+        if line.starts_with("HTTP/") { status = std.text.split(std.text.trim(line), " ")[1].clone(); headers = [] }
+        else if (try std.text.find(line, ":")) is .Ok(k) { headers.push("${std.json.encode(std.text.lower(line[0..k]))}:${std.json.encode(std.text.trim(line[k + 1..line.len()]))}") }
+    }
+    ext_tell(desk, "after_provider_response", "{\"status\":${std.num.parse_u64(status) ?? 0},\"headers\":{${std.text.join(headers, ",")}}}")?
+}
+
+/// The end of work that joined.
+pub fn ext_leave(desk: str) needs { Machine } fails { Failed } {
+    if Addons.on() { let _ = ext_emit(desk, "session_shutdown", "{}")? }
+    Addons.stop()
+}
+
+/// Asks a provider whose transport a module has; the number of the request.
+priv fn ext_call(provider: str, model: str, messages: [str], tools: str) -> i64 needs { Machine } fails { Failed } {
+    // Microseconds: JavaScript cannot hold the nanoseconds in a number.
+    let id = std.sys.Clock.wall().ns / 1_000
+    let list: Vec<str> = [std.json.encode(m) for m in messages]
+    if !Addons.send("{\"id\":$id,\"type\":\"stream\",\"provider\":${std.json.encode(provider)},\"model\":${std.json.encode(model)},\"context\":{\"messages\":[${std.text.join(list, ",")}],\"tools\":[$tools]}}") { fail Failed { why: "the extension that serves $provider is not running" } }
+    id
+}
+
+/// One thing the provider said. True once the answer is whole.
+priv fn ext_hear(desk: str, id: i64, provider: str, m: std.json.Value, mut a: Answer) -> bool needs { Machine } fails { Failed } {
+    if dig(m, ["delta"]).as_i64() == .Some(id) {
+        if !text_at(m, "text").is_empty() { a.said.push(text_at(m, "text")) }
+        if !text_at(m, "thought").is_empty() { a.thought.push(text_at(m, "thought")) }
+        return false
+    }
+    if dig(m, ["done"]).as_i64() != .Some(id) { ext_heard(desk, m)?; return false }
+    let r = dig(m, ["result"])
+    if !text_at(r, "error").is_empty() { fail Failed { why: "the provider $provider: ${text_at(r, "error")}" } }
+    for c in parts_of(dig(r, ["calls"])) { a.calls.push(ToolCall { id: text_at(c, "id"), function: Called { name: text_at(c, "name"), arguments: text_at(c, "arguments") } }) }
+    a.usage = Usage { prompt_tokens: number_at(r, "input"), completion_tokens: number_at(r, "output"), prompt_cache_hit_tokens: number_at(r, "cached") }
+    a.whole = true
+    true
+}
+
+priv fn ext_gone(provider: str, until: i64) needs { Machine } fails { Failed } {
+    if !Addons.on() { fail Failed { why: "the extension that serves $provider stopped: ${Addons.trouble()}" } }
+    if std.sys.Clock.wall().ns > until { fail Failed { why: "the provider $provider did not answer" } }
+}
+
+/// The same without anything to show: for helpers, whose work nobody watches.
+pub fn ext_post(desk: str, provider: str, model: str, messages: [str], tools: str, seconds: u64) -> Answer needs { Machine } fails { Failed } {
+    let id = ext_call(provider, model, messages, tools)?
+    let a = Answer {}
+    let until = std.sys.Clock.wall().ns + seconds.to_i64() * 1_000_000_000
+    while true {
+        if Halt.asked() { let _ = Addons.send("{\"type\":\"abort\",\"id\":$id}"); fail Failed { why: "stopped" } }
+        let line = Addons.next(80_000_000) ?? { ext_gone(provider, until)?; continue }
+        if ext_hear(desk, id, provider, std.json.Value.parse(line) ?? continue, mut a)? { return a }
+    }
+    a
+}
+
+/// A turn of the chat with such a provider, shown as it arrives.
+pub fn ext_stream(desk: str, provider: str, model: str, messages: [str], tools: str, mut v: View) -> Answer needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    let id = ext_call(provider, model, messages, tools)?
+    let a = Answer {}
+    let until = std.sys.Clock.wall().ns + 600_000_000_000
+    while true {
+        if Halt.asked() { let _ = Addons.send("{\"type\":\"abort\",\"id\":$id}"); a.halted = true; return a }
+        v.tick()?
+        let line = Addons.next(80_000_000) ?? { ext_gone(provider, until)?; continue }
+        let m = std.json.Value.parse(line) ?? continue
+        let (said, thought) = (a.said.len(), a.thought.len())
+        let over = ext_hear(desk, id, provider, m, mut a)?
+        if a.said.len() > said { v.speak(a.said[said..a.said.len()].clone())? }
+        if a.thought.len() > thought { v.think(a.thought[thought..a.thought.len()].clone())? }
+        if over { v.rest()?; return a }
+    }
+    a
+}
+
+/// The status lines of the modules, in the order of their names.
+pub fn ext_statuses(desk: str) -> Vec<str> needs { std.sys.Fs } {
+    let v = std.json.Value.parse(desk_file(desk, "ext-status.json")) ?? std.json.Value.Null
+    let out: Vec<str> = []
+    let names = names_in(v)
+    names.sort()
+    for n in names { out.push(plain(one_line(text_at(v, n), 200))) }
+    out
+}
+
+/// `/trust`: asks again about the project's extensions. True if it has any.
+pub fn ext_trust(root: str) -> bool needs { Machine } fails { Failed } { !project_extensions(root, true)?.is_empty() }
+
+/// Whether there is any module to load.
+pub fn ext_any(root: str, given: [str]) -> bool needs { Machine } fails { Failed } { !ext_sources(root, given, false)?.is_empty() }
+
+/// Tells the modules something without waiting for what they make of it.
+pub fn ext_tell(desk: str, name: str, event: str) needs { Machine } fails { Failed } {
+    if !ext_hears(desk, name) { return }
+    let _ = Addons.send("{\"id\":0,\"type\":\"event\",\"name\":\"$name\",\"event\":$event}")
+    ext_drain(desk)?
+}
+
+/// While the person is asked something: an answer to approval `approval` from a
+/// module, or a new drawing of frame `frame`. What else was said is kept.
+pub fn ext_poll(approval: str, frame: u64) -> Option<std.json.Value> needs { Addons } {
+    let found: Option<std.json.Value> = .None
+    let kept: Vec<str> = []
+    for _ in 0..50 {
+        let line = Addons.next(1_000_000) ?? break
+        let m = std.json.Value.parse(line) ?? continue
+        if !approval.is_empty() && text_at(m, "do") == "approval" && text_at(m, "id") == approval { found = .Some(m); break }
+        if frame > 0 && dig(m, ["frame"]).as_u64() == .Some(frame) { found = .Some(m); break }
+        kept.push(line.clone())
+    }
+    for line in kept { Addons.put_back(line) }
+    found
+}
+
+/// The lines of the modules' widgets, in the order of their names.
+pub fn ext_widgets(desk: str) -> Vec<str> needs { std.sys.Fs } {
+    let v = std.json.Value.parse(desk_file(desk, "ext-widgets.json")) ?? std.json.Value.Null
+    let out: Vec<str> = []
+    let names = names_in(v)
+    names.sort()
+    for n in names { for l in parts_of(dig(v, [n.clone()])) { out.push(one_line(l.as_str() ?? "", 200)) } }
+    out
+}

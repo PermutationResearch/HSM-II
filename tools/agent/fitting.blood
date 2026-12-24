@@ -1,0 +1,108 @@
+namespace agent
+
+/// Why a value does not fit a JSON Schema, or none. It knows what schemas for
+/// answers use: type, enum, const, properties, required, additionalProperties,
+/// items, minItems, maxItems, minimum, maximum, minLength, maxLength, anyOf.
+pub fn misfit(v: std.json.Value, schema: std.json.Value, at: str) -> Option<str> {
+    let here = if at.is_empty() { "the answer" } else { at }
+    let any = parts_of(dig(schema, ["anyOf"]))
+    if !any.is_empty() {
+        let fits_one = false
+        for a in any { if misfit(v, a, at) is .None { fits_one = true } }
+        if !fits_one { return .Some("$here fits none of the kinds that are possible") }
+    }
+    let kinds = parts_of(dig(schema, ["type"]))
+    let single = text_at(schema, "type")
+    if !single.is_empty() || !kinds.is_empty() {
+        let sound = !single.is_empty() && is_kind(v, single)
+        for k in kinds { if is_kind(v, k.as_str() ?? "") { sound = true } }
+        if !sound { return .Some("$here must be ${if single.is_empty() { dig(schema, ["type"]).encode() } else { single }}") }
+    }
+    if schema.get_view("const") is .Some(c) && c.encode() != v.encode() { return .Some("$here must be ${c.encode()}") }
+    let choices = parts_of(dig(schema, ["enum"]))
+    if !choices.is_empty() {
+        let hit = false
+        for c in choices { if c.encode() == v.encode() { hit = true } }
+        if !hit { return .Some("$here must be one of ${dig(schema, ["enum"]).encode()}") }
+    }
+    if v.as_f64() is .Some(n) {
+        if dig(schema, ["minimum"]).as_f64() is .Some(m) && n < m { return .Some("$here must be at least ${dig(schema, ["minimum"]).encode()}") }
+        if dig(schema, ["maximum"]).as_f64() is .Some(m) && n > m { return .Some("$here must be at most ${dig(schema, ["maximum"]).encode()}") }
+    }
+    if v.as_str() is .Some(s) {
+        if dig(schema, ["minLength"]).as_u64() is .Some(m) && letters_in(s) < m { return .Some("$here is too short") }
+        if dig(schema, ["maxLength"]).as_u64() is .Some(m) && letters_in(s) > m { return .Some("$here is too long") }
+    }
+    if v is .Object { .. } {
+        for r in parts_of(dig(schema, ["required"])) { if v.get_view(r.as_str() ?? "") is .None { return .Some("$here lacks ${r.encode()}") } }
+        let known = dig(schema, ["properties"])
+        for name in names_in(v) {
+            let its = dig(known, [name.clone()])
+            if its is .Null {
+                if dig(schema, ["additionalProperties"]).as_bool() == .Some(false) { return .Some("$here has ${std.json.encode(name)}, which is not in the schema") }
+                continue
+            }
+            if misfit(dig(v, [name.clone()]), its, if at.is_empty() { name } else { "$at.$name" }) is .Some(why) { return .Some(why) }
+        }
+    }
+    if v.is_array() {
+        let all = parts_of(v)
+        if dig(schema, ["minItems"]).as_u64() is .Some(m) && all.len() < m { return .Some("$here must have at least $m items") }
+        if dig(schema, ["maxItems"]).as_u64() is .Some(m) && all.len() > m { return .Some("$here must have at most $m items") }
+        let its = dig(schema, ["items"])
+        for k in 0..all.len() { if !(its is .Null) && misfit(all[k], its, "$at[$k]") is .Some(why) { return .Some(why) } }
+    }
+    .None
+}
+
+priv fn letters_in(s: str) -> u64 {
+    let n: u64 = 0
+    for k in 0..s.len() { if s.byte(k) < 128 || s.byte(k) >= 192 { n += 1 } }
+    n
+}
+
+priv fn is_kind(v: std.json.Value, kind: str) -> bool {
+    match kind {
+        "object" => v.is_object(),
+        "array" => v.is_array(),
+        "string" => v.as_str() is .Some(_),
+        "boolean" => v.as_bool() is .Some(_),
+        "number" => v.as_f64() is .Some(_),
+        "integer" => match v.as_f64() { .Some(n) => std.f64.floor(n) == n, .None => false },
+        "null" => v is .Null,
+        _ => true,
+    }
+}
+
+/// The JSON in an answer, which some put between ``` or words.
+pub fn json_in(text: str) -> Option<std.json.Value> {
+    let whole = try std.json.Value.parse(std.text.trim(text))
+    if whole is .Ok(v) { return .Some(v.clone()) }
+    for pair in [("{", "}"), ("[", "]")] {
+        let from = place(text, pair.0, 0) ?? continue
+        let to = std.text.rfind(text, pair.1) ?? continue
+        if to < from { continue }
+        let v = std.json.Value.parse(text[from..to + 1]) ?? continue
+        return .Some(v)
+    }
+    .None
+}
+
+/// An answer that fits the schema, asked for again if it does not, and its cost.
+pub fn Aside.fitted(a: Aside, question: str, schema: std.json.Value, limits: Limits) -> (str, f64) needs { Machine } fails { Failed } {
+    let prompt = "$question\n\nYour last answer must be only JSON that fits this schema, without anything around it:\n${schema.encode()}"
+    let cost: f64 = 0.0
+    let why = ""
+    for _ in 0..3 {
+        let turn = a.mind.turn(a.shop, prompt, "", limits.budget - cost, limits.minutes * 60)?
+        cost += turn.cost
+        if !turn.trouble.is_empty() { fail Failed { why: turn.trouble.clone() } }
+        match json_in(turn.said) {
+            .Some(v) => { match misfit(v, schema, "") { .None => return (v.encode(), cost), .Some(w) => why = w.clone() } },
+            .None => why = "the answer is not JSON",
+        }
+        if limits.budget - cost <= 0.0 { break }
+        prompt = "$question\n\nYou answered:\n${clip(turn.said, 20_000)}\n\nThat does not do: $why. Answer again, with only JSON that fits this schema:\n${schema.encode()}"
+    }
+    fail Failed { why: "no answer that fits the schema: $why" }
+}

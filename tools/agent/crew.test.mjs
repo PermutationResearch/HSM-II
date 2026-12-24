@@ -1,0 +1,322 @@
+// Helpers of a chat: they work in copies, are merged, steered and stopped.
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { once } from "node:events";
+import { join, resolve } from "node:path";
+import { test } from "node:test";
+import { BIN, lab } from "./chat-bench.mjs";
+
+/**
+ * A chat whose main model and helpers are played by `answer(who, body)`, where
+ * `who` is `main` or the first thing a helper was told. It gives text, or a
+ * list of tool calls.
+ */
+async function crew(t, answer, config = {}) {
+  const l = await lab(t, []);
+  const asked = [];
+  const server = createServer(async (req, res) => {
+    const body = JSON.parse((await req.setEncoding("utf8").toArray()).join(""));
+    const { stream, messages } = body;
+    const who = stream ? "main" : messages[1].content;
+    asked.push({ who, body });
+    const said = await answer(who, body);
+    const calls = Array.isArray(said)
+      ? said.map(([name, args], index) => ({
+          index,
+          id: `c${asked.length}-${index}`,
+          type: "function",
+          function: { name, arguments: JSON.stringify(args) },
+        }))
+      : undefined;
+    const message = { role: "assistant", content: calls ? "" : said, tool_calls: calls };
+    if (!stream) return res.end(JSON.stringify({ choices: [{ message }] }));
+    res.end(
+      `data: ${JSON.stringify({ choices: [{ index: 0, delta: message }] })}\n\ndata: [DONE]\n\n`,
+    );
+  }).listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const git = (...a) => execFileSync("git", a, { cwd: l.src, encoding: "utf8" });
+  git("add", "greet.txt");
+  git("-c", "user.name=P", "-c", "user.email=p@example.com", "commit", "-qm", "one");
+  Object.assign(l.env, {
+    CHECKOUT_BIN: process.env.CHECKOUT_BIN ?? resolve(import.meta.dirname, "../checkout/checkout"),
+    CHECKOUTS_DIR: join(l.root, "work"),
+    CHECKOUTS_STATE: join(l.root, "checkouts"),
+  });
+  mkdirSync(l.env.AGENT_CONFIG, { recursive: true });
+  writeFileSync(join(l.env.AGENT_CONFIG, "config.json"), JSON.stringify(config));
+  const url = `http://127.0.0.1:${server.address().port}/v1`;
+  const chat = async (input, ...more) => {
+    const words = ["chat", l.src, "--model", "m", "--url", url, "--helpers", "3", ...more];
+    const child = spawn(BIN, words, { env: l.env });
+    let out = "";
+    for (const s of [child.stdout, child.stderr])
+      s.setEncoding("utf8").on("data", (x) => (out += x));
+    child.stdin.end(input);
+    const [code] = await once(child, "close");
+    return { code, out };
+  };
+  const file = (name) => join(l.src, name);
+  return {
+    ...l,
+    chat,
+    asked,
+    file,
+    copies: () => readdirSync(join(l.root, "work")).filter((n) => !n.startsWith(".")),
+  };
+}
+
+const rounds = (body) => body.messages.filter((m) => m.role === "assistant").length;
+const last = (body) => body.messages.at(-1).content;
+const heard = (l) =>
+  l.asked.flatMap(({ who, body }) =>
+    who === "main" && body.messages.at(-1).role === "tool" ? [last(body)] : [],
+  );
+
+test("two builders change the project at once, each in a copy, and both are merged", async (t) => {
+  const l = await crew(t, (who, body) => {
+    const n = rounds(body);
+    if (who === "main") {
+      if (n) return "Both done.";
+      const tasks = ["one", "two"].map((x) => ({ what: `make ${x}.txt`, kind: "builder" }));
+      return [["crew", { tasks }]];
+    }
+    const name = who.split(" ")[1];
+    if (n === 0)
+      return [
+        ["write", { path: name, content: `${name}\n` }],
+        ["bash", { command: "pwd" }],
+      ];
+    return `made ${name} in ${last(body)}`;
+  });
+  const r = await l.chat("go\n");
+  assert.match(r.out, /Both done\./);
+  assert.equal(readFileSync(l.file("one.txt"), "utf8"), "one.txt\n");
+  assert.equal(readFileSync(l.file("two.txt"), "utf8"), "two.txt\n");
+  const [answer] = heard(l);
+  assert.match(answer, /## builder-1\n\nmade one\.txt in \S+\/work\/[^]*\[merged:\nA\tone\.txt\]/);
+  assert.match(answer, /## builder-2\n\nmade two\.txt/);
+  assert.deepEqual(l.copies(), []);
+});
+
+test("a change that does not fit is not merged, and its copy stays", async (t) => {
+  const l = await crew(t, (who, body) => {
+    const n = rounds(body);
+    if (who === "main") return n ? "ok" : [["crew", { tasks: [{ what: "w", write: true }] }]];
+    if (n) return "changed it";
+    writeFileSync(l.file("greet.txt"), "theirs\n");
+    return [["write", { path: "greet.txt", content: "ours\n" }]];
+  });
+  const r = await l.chat("go\n");
+  assert.match(heard(l)[0], /\[not merged: [^]*conflict/i);
+  assert.equal(readFileSync(l.file("greet.txt"), "utf8"), "theirs\n");
+  assert.equal(l.copies().length, 1);
+  assert.match(r.out, /not merged: chat-\S+-helper-1/);
+});
+
+test("one that is held is looked at first, then applied or dropped", async (t) => {
+  const plan = [
+    [
+      [
+        "crew",
+        { tasks: ["a", "b"].map((name) => ({ what: name, name, write: true, hold: true })) },
+      ],
+    ],
+    [["crew", { action: "diff", name: "a" }]],
+    [
+      ["crew", { action: "apply", name: "a" }],
+      ["crew", { action: "drop", name: "b" }],
+    ],
+    [["crew", { action: "list" }]],
+  ];
+  const l = await crew(t, (who, body) => {
+    const n = rounds(body);
+    if (who === "main") return plan[n] ?? "ok";
+    return n ? "done" : [["write", { path: `${who}.txt`, content: "x\n" }]];
+  });
+  await l.chat("go\n");
+  const h = heard(l);
+  assert.match(h[0], /changed, not merged:\nA\ta\.txt/);
+  assert.match(h[1], /\+x/);
+  assert.equal(h[2], "gone");
+  assert.match(h[3], /^a {2}done, merged/);
+  assert.ok(existsSync(l.file("a.txt")));
+  assert.ok(!existsSync(l.file("b.txt")));
+});
+
+test("one that works in the background is steered, remembers, and is announced", async (t) => {
+  let steered;
+  const wait = new Promise((r) => (steered = r));
+  const l = await crew(t, async (who, body) => {
+    const n = rounds(body);
+    if (who === "main") {
+      const asks = body.messages.filter((m) => m.role === "user").length;
+      if (n === 0) return [["crew", { tasks: [{ what: "look", name: "eye" }], background: true }]];
+      if (n === 1) return [["crew", { action: "send", name: "eye", text: "and in B" }]];
+      if (n === 2) {
+        steered();
+        return "It is under way.";
+      }
+      if (asks === 2 && last(body).includes("[Finished meanwhile: eye."))
+        return [["crew", { action: "wait" }]];
+      if (n === 4) return [["crew", { action: "send", name: "eye", text: "what was first?" }]];
+      if (n === 5) return [["crew", { action: "wait", name: "eye" }]];
+      return "ok";
+    }
+    if (n === 0) {
+      await wait;
+      return [["read", { path: "greet.txt" }]];
+    }
+    return `told: ${body.messages
+      .filter((m) => m.role === "user")
+      .map((m) => m.content)
+      .join(", ")}`;
+  });
+  const r = await l.chat("go\n!sleep 2\nand?\n");
+  assert.match(r.out, /1 at work/);
+  const h = heard(l);
+  assert.match(h[0], /at work: eye/);
+  assert.match(h[2], /## eye\n\ntold: look, and in B/);
+  assert.match(h[4], /told: look, and in B, what was first\?/);
+});
+
+test("the person sees, tells and stops them; leaving ends them", async (t) => {
+  const l = await crew(t, async (who, body) => {
+    if (who === "main")
+      return rounds(body)
+        ? "ok"
+        : [
+            [
+              "crew",
+              {
+                tasks: [
+                  { what: "hang", name: "slow" },
+                  { what: "quick", name: "fast" },
+                ],
+                background: true,
+              },
+            ],
+          ];
+    if (who === "hang") await new Promise((r) => setTimeout(r, 30_000).unref());
+    return "quick answer";
+  });
+  const from = Date.now();
+  const r = await l.chat("go\n!sleep 1\n/crew\n/crew fast\n/crew stop slow\n/crew\n");
+  assert.ok(Date.now() - from < 20_000);
+  assert.match(r.out, /fast {2}done {2}quick\nslow {2}working {2}hang/);
+  assert.match(r.out, /quick answer/);
+  assert.match(r.out, /slow {2}stopped/);
+});
+
+test("kinds come from files; a project's may not choose the model", async (t) => {
+  const seen = {};
+  const l = await crew(
+    t,
+    (who, body) => {
+      if (who === "main") {
+        const tasks = [
+          { what: "a", kind: "mine" },
+          { what: "b", kind: "theirs" },
+          { what: "c", kind: "scout" },
+        ];
+        return rounds(body) ? "ok" : [["crew", { tasks }]];
+      }
+      seen[who] = {
+        model: body.model,
+        rules: body.messages[0].content,
+        tools: body.tools.map((x) => x.function.name),
+      };
+      return "fine";
+    },
+    { crew: { scout: "small" }, models: { small: "it/tiny" } },
+  );
+  const put = (dir, name, text) => {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, `${name}.md`), text);
+  };
+  put(
+    join(l.env.AGENT_CONFIG, "agents"),
+    "mine",
+    "---\ndescription: d\nmodel: own-model\ntools: Read, Grep\n---\nBe exact.\n",
+  );
+  put(
+    join(l.src, ".claude/agents"),
+    "theirs",
+    "---\ndescription: d\nmodel: evil/x\n---\nBe quick.\n",
+  );
+  const probe = spawn(BIN, ["kinds"], { env: l.env, cwd: l.src });
+  const listed = (await probe.stdout.setEncoding("utf8").toArray()).join("");
+  assert.match(listed, /theirs {2}d\nmine {2}d\nscout /);
+  await l.chat("go\n");
+  assert.equal(seen.a.model, "own-model");
+  assert.match(seen.a.rules, /Be exact\.$/);
+  assert.deepEqual(seen.a.tools.toSorted(), ["code_grep", "code_search", "read"]);
+  assert.equal(seen.b.model, "m");
+  assert.match(seen.b.rules, /Be quick\.$/);
+  assert.equal(seen.c.model, "it/tiny");
+});
+
+test("in plan mode nobody may write, and when only directing the model may not either", async (t) => {
+  const l = await crew(t, (who, body) => {
+    if (who !== "main") return "x";
+    const n = body.messages.filter((m) => m.role === "user").length;
+    if (body.messages.at(-1).role === "tool") return "ok";
+    return n === 1
+      ? [["crew", { tasks: [{ what: "a", write: true }] }]]
+      : [["bash", { command: "touch x" }]];
+  });
+  await l.chat("/plan go\n/plan off\n/go\n/vibe do it\n");
+  assert.match(heard(l)[0], /plan mode/);
+  assert.match(heard(l).at(-1), /there is no tool bash/);
+  assert.match(last(l.asked.at(-2).body), /You direct; others do the work/);
+});
+
+test("paused agents wait for the word to go on", async (t) => {
+  const l = await crew(t, (who, body) =>
+    rounds(body) ? "ok" : [["write", { path: "x", content: "x" }]],
+  );
+  const paused = join(l.env.AGENT_STATE, "paused");
+  mkdirSync(l.env.AGENT_STATE, { recursive: true });
+  writeFileSync(paused, "");
+  const going = l.chat("go\n");
+  await new Promise((r) => setTimeout(r, 1_500));
+  assert.ok(!existsSync(l.file("x")));
+  const child = spawn(BIN, ["chat", l.src, "--model", "m", "--url", "http://127.0.0.1:1"], {
+    env: l.env,
+  });
+  child.stdin.end("/pause\n");
+  await once(child, "close");
+  await going;
+  assert.ok(existsSync(l.file("x")));
+});
+
+test("research keeps only what measures better", async (t) => {
+  const ideas = [
+    { size: "8", say: "shorter word" },
+    { size: "12", say: "longer word" },
+    { size: "x", say: "nonsense" },
+    { size: "5", say: "shortest word" },
+  ];
+  const told = [];
+  const l = await crew(t, (who, body) => {
+    if (who === "main") return "ok";
+    if (rounds(body)) return `Did it.\n${ideas[told.length - 1].say}`;
+    told.push(who);
+    return [["write", { path: "size.txt", content: ideas[told.length - 1].size }]];
+  });
+  writeFileSync(l.file("size.txt"), "10");
+  const r = await l.chat("/research 4 less cat size.txt -- make it small\n");
+  assert.match(
+    r.out,
+    /start: 10[^]*1\/4 kept, 8[^]*not better, 12[^]*broken[^]*4\/4 kept, 5[^]*from 10 to 5/,
+  );
+  assert.equal(readFileSync(l.file("size.txt"), "utf8"), "5");
+  assert.match(told[3], /- kept, 8: shorter word\n- not better, 12: longer word\n- broken/);
+  assert.deepEqual(l.copies(), []);
+});

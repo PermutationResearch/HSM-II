@@ -21,5 +21,6 @@ Package {
             "sqlite3_step"
         ]
         macos: Link { lib_dirs: ["native"], libs: ["codeindex", "sqlite3"] }
+        linux: Link { lib_dirs: ["native"], libs: ["codeindex", "sqlite3"] }
     }
 }

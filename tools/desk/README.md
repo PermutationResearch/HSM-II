@@ -8,14 +8,14 @@ the same panel inside a terminal of our own.
     desk read            print the same thing in a terminal
     desk read --json     for a program
 
-| Page    | What it shows                                                 | Where it comes from            |
-| ------- | ------------------------------------------------------------- | ------------------------------ |
-| Today   | what needs you, running agents, what is next                  | `scripts/company-os-today.mjs` |
-| Work    | issues in progress, ready and blocked                         | `flywheel`, or `br`            |
-| Company | approvals, tasks waiting on an admin, runs, setup             | the operator CLI               |
-| Code    | size, most edited files, edits by area                        | `scripts/company-os-map.mjs`   |
-| Actions | the commands Tern's palette had                               | `scripts/company-os`           |
-| Agent   | code search, the index, and a form that gives an agent a task | `code-index`, `code-agent`     |
+| Page    | What it shows                                                                       | Where it comes from            |
+| ------- | ----------------------------------------------------------------------------------- | ------------------------------ |
+| Today   | what needs you, running agents, what is next                                        | `scripts/company-os-today.mjs` |
+| Work    | issues in progress, ready and blocked                                               | `flywheel`, or `br`            |
+| Company | approvals, tasks waiting on an admin, runs, setup                                   | the operator CLI               |
+| Code    | size, most edited files, edits by area                                              | `scripts/company-os-map.mjs`   |
+| Actions | the commands Tern's palette had                                                     | `scripts/company-os`           |
+| Agent   | code search, a chat with an agent, the index, and a form that gives an agent a task | `code-index`, `code-agent`     |
 
 Keys: arrows or `j`/`k` choose, Enter opens, `1`–`6` change page, `R` or F5
 reads again, `W` opens the Console signed in. A first click chooses a row and a

@@ -1,0 +1,311 @@
+namespace agent
+
+/// Who is at the other end: a person, or a program that reads events, one JSON
+/// object a line. `Acp` is the Agent Client Protocol, which editors speak.
+@derive(Copy, Eq)
+pub enum Wire { None, Lines, Acp }
+
+/// What came in while we worked, and was not for that.
+pub struct Mail { pub raw: Vec<u8> = [], pub lines: Vec<str> = [], pub ended: bool = false }
+
+priv fn Mail.sort(mut m: Mail) {
+    let from: u64 = 0
+    for k in 0..m.raw.len() {
+        if m.raw[k] != 10 { continue }
+        let part: Vec<u8> = []
+        for b in m.raw[from..k] { part.push(b) }
+        let line = std.text.trim(std.text.from_utf8_lossy(part))
+        if !line.is_empty() { m.lines.push(line) }
+        from = k + 1
+    }
+    let rest: Vec<u8> = []
+    for b in m.raw[from..m.raw.len()] { rest.push(b) }
+    m.raw = rest
+}
+
+/// Reads what is there, waiting up to `ns` for the first of it.
+priv fn look_in(mail: std.sync.Shared<std.sync.Mutex<Mail>>, ns: u64) needs { std.os.Libc } {
+    let over = false
+    std.sync.Shared.with_mutex(mail) { mut m => { over = m.ended } }
+    if over { return }
+    let got = std.bytes.Bytes.new()
+    let read = try std.sys.read_fd_within(0, "the other program", mut got, ns, true)
+    std.sync.Shared.with_mutex(mail) { mut m => {
+        match read {
+            .Ok(0) => { m.ended = true; if m.raw.len() > 0 { m.raw.push(10) } },
+            .Ok(_) => { for b in got.view_of() { m.raw.push(b) } },
+            .Err(e) => if !(e.kind is .TimedOut | .WouldBlock) { m.ended = true },
+        }
+        m.sort()
+    } }
+}
+
+/// Takes out the first line that `wants` says yes to.
+priv fn take_mail(mail: std.sync.Shared<std.sync.Mutex<Mail>>, wants: |std.json.Value| -> bool) -> Option<std.json.Value> {
+    let out: Option<std.json.Value> = .None
+    std.sync.Shared.with_mutex(mail) { mut m => {
+        let rest: Vec<str> = []
+        for l in m.lines {
+            let v = std.json.Value.parse(l) ?? std.json.Value.Null
+            if out is .None && wants(v) { out = .Some(v) } else { rest.push(l.clone()) }
+        }
+        m.lines = rest
+    } }
+    out
+}
+
+pub layer Halt.Wire(wanted: view std.sync.Shared<std.sync.Atomic<bool>>, mail: view std.sync.Shared<std.sync.Mutex<Mail>>): Halt needs { std.os.Libc } {
+    fn asked() -> bool {
+        look_in(mail, 0)
+        if take_mail(mail, { v => dig(v, ["stop"]).as_bool() ?? false || text_at(v, "method") == "session/cancel" }) is .Some(_) { std.sync.Shared.with(wanted) { w => std.sync.Atomic.store(w, true, .Release) } }
+        std.sync.Shared.with(wanted) { w => std.sync.Atomic.load(w, .Acquire) }
+    }
+    fn rearm() { std.sync.Shared.with(wanted) { w => std.sync.Atomic.store(w, false, .Release) } }
+}
+
+pub layer Person.Wire(kind: Wire, folder: view std.sync.Shared<std.sync.Mutex<str>>, mail: view std.sync.Shared<std.sync.Mutex<Mail>>): Person needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc, Halt, Addons } {
+    fn there() -> bool { true }
+    fn ask(q: Ask) -> Option<str> {
+        let at = ""
+        std.sync.Shared.with_mutex(folder) { mut f => { at = f.clone() } }
+        ask_far(kind, at, q, mail)
+    }
+    fn at(given: str) { std.sync.Shared.with_mutex(folder) { mut f => { f = given.clone() } } }
+    fn attend() {
+        let at = ""
+        std.sync.Shared.with_mutex(folder) { mut f => { at = f.clone() } }
+        for x in letters(at) { let _ = try std.sys.Fs.write_atomic("${x.0}.answer", ask_far(kind, at, x.1, mail) ?? "") }
+    }
+    fn sent() -> Option<str> {
+        look_in(mail, 0)
+        match take_mail(mail, { v => !text_at(v, "steer").is_empty() }) { .Some(v) => .Some(text_at(v, "steer")), .None => .None }
+    }
+}
+
+/// Puts a question to the other program and waits for its answer.
+priv fn ask_far(kind: Wire, desk: str, q: Ask, mail: std.sync.Shared<std.sync.Mutex<Mail>>) -> Option<str> needs { std.sys.Stdio, std.sys.Clock, std.os.Libc, Halt, Addons } {
+    let id = "q-${std.sys.Clock.wall().ns}"
+    let session = std.json.encode(std.path.file_name(desk) ?? "")
+    // Only an editor that said it shows forms is given one.
+    if q.kind == "form" && !(kind is .Acp && Addons.noted("acp forms") == "1") { return .None }
+    let line = if q.kind == "call" {
+        if kind is .Acp { return .None }
+        "{\"type\":\"call\",\"id\":\"$id\",\"text\":${std.json.encode(q.text)},\"input\":${if q.choices.is_empty() { "null" } else { q.choices[0].clone() }}}"
+    } else if kind is .Acp && q.kind == "form" {
+        "{\"jsonrpc\":\"2.0\",\"id\":\"$id\",\"method\":\"elicitation/create\",\"params\":{\"sessionId\":$session,\"mode\":\"form\",\"message\":${std.json.encode(q.text)},\"requestedSchema\":${q.choices[0]}}}"
+    } else if kind is .Acp && q.kind == "ask" && !q.choices.is_empty() {
+        // A question with choices goes as leave with one button for each.
+        let options: Vec<str> = ["{\"optionId\":${std.json.encode(c)},\"name\":${std.json.encode(c)},\"kind\":\"allow_once\"}" for c in q.choices]
+        "{\"jsonrpc\":\"2.0\",\"id\":\"$id\",\"method\":\"session/request_permission\",\"params\":{\"sessionId\":$session,\"toolCall\":{\"toolCallId\":\"$id\",\"title\":${std.json.encode(q.text)}},\"options\":[${std.text.join(options, ",")}]}}"
+    } else if kind is .Acp {
+        // It has no way to ask for words.
+        if q.kind != "allow" { return .None }
+        "{\"jsonrpc\":\"2.0\",\"id\":\"$id\",\"method\":\"session/request_permission\",\"params\":{\"sessionId\":$session,\"toolCall\":{\"toolCallId\":\"$id\",\"title\":${std.json.encode(q.text)}},\"options\":[{\"optionId\":\"y\",\"name\":\"Yes\",\"kind\":\"allow_once\"},{\"optionId\":\"a\",\"name\":\"Always\",\"kind\":\"allow_always\"},{\"optionId\":\"n\",\"name\":\"No\",\"kind\":\"reject_once\"}]}}"
+    } else { "{\"type\":\"question\",\"id\":\"$id\",\"kind\":${std.json.encode(q.kind)},\"text\":${std.json.encode(q.text)},\"choices\":${std.json.encode(q.choices)}}" }
+    if (try std.sys.Stdio.write_out("$line\n")) is .Err(_) { return .None }
+    while !Halt.asked() {
+        if take_mail(mail, { v => text_at(v, "id") == id }) is .Some(v) {
+            if kind is .Acp && q.kind == "form" { return .Some(if text_at(dig(v, ["result"]), "action") == "accept" { dig(v, ["result", "content"]).encode() } else { "cancel" }) }
+            if kind is .Acp { let o = dig(v, ["result", "outcome"]); return .Some(if text_at(o, "outcome") == "selected" { text_at(o, "optionId") } else if q.kind == "allow" { "n" } else { "" }) }
+            if q.kind == "call" { return .Some("{\"text\":${std.json.encode(text_at(v, "answer"))},\"error\":${std.json.encode(text_at(v, "error"))}}") }
+            return .Some(text_at(v, "answer"))
+        }
+        let over = false
+        std.sync.Shared.with_mutex(mail) { mut m => { over = m.ended } }
+        if over { return .None }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    .None
+}
+
+/// Tells the other program that something happened. `kind` is one of text,
+/// thought, tool, result and note; `more` are further fields.
+pub fn View.event(v: View, kind: str, text: str, more: str) needs { std.sys.Stdio } fails { Failed } {
+    let line = if v.wire is .Lines { "{\"type\":\"$kind\",\"text\":${std.json.encode(text)}$more}" } else {
+        let what = match kind {
+            "text" => "\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":${std.json.encode(text)}}",
+            "thought" => "\"sessionUpdate\":\"agent_thought_chunk\",\"content\":{\"type\":\"text\",\"text\":${std.json.encode(text)}}",
+            "tool" => "\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"t${v.calls}\",\"title\":${std.json.encode(text)},\"status\":\"in_progress\"$more",
+            "result" => "\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"t${v.calls}\",\"status\":\"${if text.starts_with("Failed: ") { "failed" } else { "completed" }}\",\"content\":[{\"type\":\"content\",\"content\":{\"type\":\"text\",\"text\":${std.json.encode(clip(text, 20_000))}}}]",
+            _ => return,
+        }
+        "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":${std.json.encode(v.session)},\"update\":{$what}}}"
+    }
+    try { std.sys.Stdio.write_out("$line\n")? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write: ${kind.message()}" } }
+}
+
+/// A chat with a program: `--json` for one chat, `agent acp` for an editor.
+pub fn chat_far(w: Wish, kind: Wire) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed, std.sys.IoError } {
+    let mail: std.sync.Shared<std.sync.Mutex<Mail>> = std.sync.Shared.new_mutex(Mail {})
+    defer std.sync.Shared.release_mutex(move mail)
+    let wanted = std.sync.Shared.new_atomic(false)
+    defer std.sync.Shared.release_atomic(move wanted)
+    let folder: std.sync.Shared<std.sync.Mutex<str>> = std.sync.Shared.new_mutex("")
+    defer std.sync.Shared.release_mutex(move folder)
+    let host: std.sync.Shared<std.sync.Mutex<Hosted>> = std.sync.Shared.new_mutex(Hosted {})
+    defer std.sync.Shared.release_mutex_with(move host) { move h => ext_drop(move h) }
+    provide { Addons.Held(host), Halt.Wire(wanted, mail) } { provide { Person.Wire(kind, folder, mail) } { if kind is .Acp { editor(w, mail)? } else { lines(w, mail)? } } }
+}
+
+/// The next message; none when the other program is gone.
+priv fn next_mail(mail: std.sync.Shared<std.sync.Mutex<Mail>>) -> Option<std.json.Value> needs { std.os.Libc } {
+    while true {
+        if take_mail(mail, { _ => true }) is .Some(v) { return .Some(v) }
+        let over = false
+        std.sync.Shared.with_mutex(mail) { mut m => { over = m.ended && m.lines.is_empty() } }
+        if over { return .None }
+        look_in(mail, 500_000_000)
+    }
+    .None
+}
+
+/// Each line in is `{"say": TEXT}`; `{"steer": TEXT}` and `{"stop": true}` count
+/// while it works, and `{"id": ID, "answer": TEXT}` answers a question. A line
+/// with `get`, `do`, `run` or `tools` is a request: its reply has the same `id`.
+priv fn lines(w: Wish, mail: std.sync.Shared<std.sync.Mutex<Mail>>) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed, std.sys.IoError } {
+    let next = w.clone()
+    let v = View { screen: false, wire: .Lines }
+    // Who asked for what is under way: it ends with the chat they go to.
+    let asked = std.json.Value.Null
+    while true {
+        let t = open_talk(next)?
+        t.shop.keep_file("lent.json", "[]")?
+        v.event("chat", t.name, "")?
+        if !(asked is .Null) { v.event("reply", "", ",\"id\":${asked.encode()},\"ok\":true,\"data\":null")? }
+        asked = .Null
+        t.ext_begin(mut v)?
+        let to = Way {}
+        while true {
+            t.ext_settle(mut v)?
+            let id = std.json.Value.Null
+            let text = t.first.clone()
+            t.first = ""
+            if text.is_empty() && next_post(t.mind.desk) is .Some(from) { text = from }
+            if text.is_empty() && t.rounds > 0 && t.every == 0 && !t.broke { t.rounds -= 1; text = t.again_ask.clone(); v.event("asked", text, "")? }
+            if text.is_empty() {
+                let m = next_mail(mail) ?? break
+                id = m.get("id") ?? std.json.Value.Null
+                text = text_at(m, "say")
+                let order = text_at(m, "do")
+                if text.is_empty() && order.is_empty() {
+                    // Too late to stop or answer what is over.
+                    if m.get_view("stop") is .Some(_) || m.get_view("answer") is .Some(_) { continue }
+                    let steer = text_at(m, "steer")
+                    if steer.is_empty() {
+                        match (try t.answer(m, v)) {
+                            .Ok(data) => v.event("reply", "", ",\"id\":${id.encode()},\"ok\":true,\"data\":$data")?,
+                            .Err(e) => if id is .Null { v.event("error", e.why, "")? } else { v.event("reply", e.why, ",\"id\":${id.encode()},\"ok\":false")? },
+                        }
+                        continue
+                    }
+                    text = steer
+                }
+                if !order.is_empty() { text = order } else { match (try t.pictures_of(m)) { .Ok(more) => text.push(more), .Err(e) => { v.event("done", "", ",\"ok\":false,\"cost\":0,\"why\":${std.json.encode(e.why)}${if id is .Null { "" } else { ",\"id\":${id.encode()}" }}")?; continue } } }
+            }
+            let tag = if id is .Null { "" } else { ",\"id\":${id.encode()}" }
+            match t.ext_input(text, v)? {
+                .Some(new) => { text = new.clone() },
+                .None => { v.event("done", "", ",\"ok\":true,\"cost\":0$tag")?; continue },
+            }
+            if text.starts_with("/") && !text.contains("\n") {
+                let at = std.text.find(text, " ") ?? text.len()
+                let had = exchanges(t.name).len()
+                let paid = t.spent
+                let did = try t.command(text[0..at].clone(), std.text.trim(text[at..text.len()]), mut v)
+                match did {
+                    .Ok(.Leave) => { if !tag.is_empty() { v.event("reply", "", "$tag,\"ok\":true,\"data\":null")? }; break },
+                    .Ok(.Go { way }) => { to = way.clone(); asked = id.clone(); break },
+                    .Ok(.Stay) => {
+                        // Some commands have the model at work.
+                        if exchanges(t.name).len() > had { v.event("done", v.last, ",\"ok\":${!t.broke},\"cost\":${std.text.fmt_f64_fixed(t.spent - paid, 4)}")? }
+                        if !tag.is_empty() { v.event("reply", "", "$tag,\"ok\":true,\"data\":null")? }
+                    },
+                    .Err(e) => if tag.is_empty() { v.event("error", e.why, "")? } else { v.event("reply", e.why, "$tag,\"ok\":false")? },
+                }
+                continue
+            }
+            let had = t.spent
+            t.turn(text, mut v)?
+            t.follow(mut v)?
+            v.event("done", v.last, ",\"ok\":${!t.broke},\"cost\":${std.text.fmt_f64_fixed(t.spent - had, 4)}$tag")?
+        }
+        let bad = t.broke
+        t.memory_closes()
+        if to.nowhere() { t.ext_over(v)? }
+        let _ = t.end_live()
+        let _ = try std.sys.Fs.remove(std.path.join(t.mind.desk, "open"))
+        t.shop.end_jobs()
+        for x in t.shop.end_crew() { v.say("not merged: $x; see `checkout diff $x`\n")? }
+        let _ = try std.sys.Fs.remove_tree(t.shop.scratch)
+        if t.fleeting { let _ = try std.sys.Fs.remove_tree(t.mind.desk) }
+        if to.nowhere() { return if bad { 1 } else { 0 } }
+        next = Wish { restore: false, resume: to.name.clone(), model: "", think: "", first: to.first.clone(), dir: if to.dir.is_empty() { next.dir.clone() } else { to.dir.clone() }, ..w.clone() }
+    }
+    0
+}
+
+/// What an editor asked, as one text.
+priv fn prompt_of(parts: std.json.Value) -> str {
+    let out: str = ""
+    for p in parts_of(parts) {
+        match text_at(p, "type") {
+            "text" => out.push(text_at(p, "text")),
+            "resource_link" => out.push(" @${std.text.replace(text_at(p, "uri"), "file://", "")} "),
+            "resource" => out.push("\n\n<file path=${std.json.encode(std.text.replace(text_at(dig(p, ["resource"]), "uri"), "file://", ""))}>\n${text_at(dig(p, ["resource"]), "text")}\n</file>"),
+            _ => out.push("[${text_at(p, "type")} left out]"),
+        }
+    }
+    out
+}
+
+priv fn editor(w: Wish, mail: std.sync.Shared<std.sync.Mutex<Mail>>) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed, std.sys.IoError } {
+    let open: Vec<Talk> = []
+    while next_mail(mail) is .Some(m) {
+        let id = dig(m, ["id"])
+        let p = dig(m, ["params"])
+        let went = try answer_editor(w, text_at(m, "method"), p, mut open)
+        if id is .Null { continue }
+        let said = match went { .Ok(r) => "\"result\":$r", .Err(e) => "\"error\":{\"code\":-32000,\"message\":${std.json.encode(e.why)}}" }
+        std.sys.Stdio.write_out("{\"jsonrpc\":\"2.0\",\"id\":${id.encode()},$said}\n")?
+    }
+    for t in open { t.memory_closes(); t.ext_over(View { screen: false, wire: .Acp, session: t.name.clone() })?; t.shop.end_jobs(); let _ = try std.sys.Fs.remove_tree(t.shop.scratch) }
+    0
+}
+
+priv fn answer_editor(w: Wish, method: str, p: std.json.Value, mut open: Vec<Talk>) -> str needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed } {
+    match method {
+        "initialize" => { if !(dig(p, ["clientCapabilities", "elicitation", "form"]) is .Null) { Addons.note("acp forms", "1") }; "{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true,\"promptCapabilities\":{\"embeddedContext\":true}},\"authMethods\":[]}" },
+        "session/new" | "session/load" => {
+            let dir = text_at(p, "cwd")
+            let again = if method == "session/load" { text_at(p, "sessionId") } else { "" }
+            let t = try { open_talk(Wish { dir: if dir.is_empty() { w.dir.clone() } else { dir }, resume: again.clone(), ..w.clone() })? } catch {
+                std.sys.IoError { kind, path } => fail Failed { why: "$path: ${kind.message()}" },
+                Failed { why } => fail Failed { why },
+            }
+            let name = t.name.clone()
+            if !again.is_empty() {
+                let v = View { screen: false, wire: .Acp, session: name.clone() }
+                for x in exchanges(name) { v.event("text", "› ${x.asked}\n\n${x.said}\n\n", "")? }
+            }
+            let v = View { screen: false, wire: .Acp, session: name.clone() }
+            t.ext_begin(mut v)?
+            open.push(t)
+            "{\"sessionId\":${std.json.encode(name)}}"
+        },
+        "session/prompt" => {
+            let name = text_at(p, "sessionId")
+            for k in 0..open.len() {
+                if open[k].name != name { continue }
+                let v = View { screen: false, wire: .Acp, session: name.clone() }
+                Person.at(open[k].mind.desk)
+                let text = open[k].ext_input(prompt_of(dig(p, ["prompt"])), v)? ?? return "{\"stopReason\":\"end_turn\"}"
+                open[k].turn(text, mut v)?
+                if open[k].broke && !Halt.asked() { fail Failed { why: v.trouble.clone() } }
+                return "{\"stopReason\":\"${if open[k].broke { "cancelled" } else { "end_turn" }}\"}"
+            }
+            fail Failed { why: "there is no session $name" }
+        },
+        "session/cancel" => "null",
+        _ => fail Failed { why: "method not found: $method" },
+    }
+}

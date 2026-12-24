@@ -1,0 +1,143 @@
+namespace agent
+
+/// Editing by line numbers, where each number carries a mark of what the line
+/// says, so that a change cannot land on a line that has moved. For models that
+/// copy long texts badly: `"chat": {"edit": "lines"}`.
+pub const LINES_TOOL: str = r#",{"name":"edit_lines","description":"Change a file by its lines, named as `read` shows them, such as 12:3f. Each change puts `text` in place of the lines from `from` to `to`; or, with `where`, before or after `from`. All of it is done, or nothing.","inputSchema":{"type":"object","required":["path","changes"],"properties":{"path":{"type":"string"},"changes":{"type":"array","items":{"type":"object","required":["from","text"],"properties":{"from":{"type":"string"},"to":{"type":"string"},"text":{"type":"string"},"where":{"type":"string","enum":["before","after"]}}}}}}}"#
+
+pub fn by_lines(root: str) -> bool needs { std.sys.Fs, std.sys.Env } { let s = settings(root, "") ?? return false; s.word("", "chat", "edit", "") == "lines" }
+
+/// Two hexadecimal digits for what a line says.
+pub fn line_mark(line: str) -> str {
+    let n: u32 = 17
+    for i in 0..line.len() { n = (n * 31 + line.byte(i).to_u32()) % 65_521 }
+    let hex: str = "0123456789abcdef"
+    let a = (n % 16).to_u64()
+    let b = (n / 16 % 16).to_u64()
+    "${hex[b..b + 1]}${hex[a..a + 1]}"
+}
+
+@derive(std.Json)
+pub struct LineChange { from: str, to: str = "", text: str = "", where: str = "" }
+@derive(std.Json)
+priv struct LineChanges { path: str, changes: Vec<LineChange> }
+
+/// The number of a line named as `12:3f`, counted from 0.
+priv fn line_named(word: str, lines: [str]) -> u64 fails { Failed } {
+    let p = std.text.split(word, ":")
+    let n = if p.len() == 2 { std.num.parse_u64(p[0]) ?? 0 } else { 0 }
+    if n == 0 || n > lines.len() { fail Failed { why: "there is no line $word; a line is NUMBER:MARK, as `read` shows it" } }
+    if line_mark(lines[n - 1]) != p[1] { fail Failed { why: "line $n is not what it was; now it is $n:${line_mark(lines[n - 1])} ${clip(lines[n - 1], 200)}. Read the file again" } }
+    n - 1
+}
+
+/// The text with all changes in it, worked out from the last line up.
+pub fn relined(text: str, changes: [LineChange]) -> str fails { Failed } {
+    let lines = [l.clone() for l in std.text.split(text, "\n")]
+    let ended = text.ends_with("\n")
+    if ended { lines.truncate(lines.len() - 1) }
+    let spots: Vec<(u64, u64, str)> = []
+    for c in changes {
+        let from = line_named(c.from, lines)?
+        match c.where {
+            "before" => spots.push((from, from, c.text.clone())),
+            "after" => spots.push((from + 1, from + 1, c.text.clone())),
+            _ => { let to = if c.to.is_empty() { from } else { line_named(c.to, lines)? }; if to < from { fail Failed { why: "${c.to} comes before ${c.from}" } }; spots.push((from, to + 1, c.text.clone())) },
+        }
+    }
+    std.Vec.sort_by(mut spots) { x, y => x.0.cmp(y.0) }
+    for k in 1..spots.len() { if spots[k].0 < spots[k - 1].1 { fail Failed { why: "two of the changes touch the same lines" } } }
+    let out: Vec<str> = []
+    let at: u64 = 0
+    for s in spots {
+        for l in lines[at..s.0] { out.push(l.clone()) }
+        if !s.2.is_empty() { out.push(if s.2.ends_with("\n") { s.2[0..s.2.len() - 1].clone() } else { s.2.clone() }) }
+        at = s.1
+    }
+    for l in lines[at..lines.len()] { out.push(l.clone()) }
+    "${std.text.join(out, "\n")}${if ended { "\n" } else { "" }}"
+}
+
+pub fn Shop.edit_lines(s: Shop, input: str) -> str needs { Machine } fails { Failed } {
+    let a = given<LineChanges>("edit_lines", input)?
+    if a.changes.is_empty() { fail Failed { why: "there are no changes" } }
+    let before = s.text_of(a.path)?
+    if before.contains("\u{FFFD}") { fail Failed { why: "${a.path} is not UTF-8 text; change it with a command" } }
+    s.put(a.path, relined(before, a.changes)?)?
+    "changed ${a.path} in ${a.changes.len()} place${if a.changes.len() == 1 { "" } else { "s" }}${s.faults(a.path)}"
+}
+
+/// `data.db:table` and `data.db:table:ROW` as something to write: an object is
+/// a new row, or the new values of that one; nothing deletes it.
+pub fn Shop.row_written(s: Shop, path: str, content: str) -> Option<str> needs { Machine } fails { Failed } {
+    let at = place(path, ":", 0) ?? return .None
+    let file = path[0..at].clone()
+    if !one_of(TABLES, ending(file)) || s.run(["/bin/test", "-f", file.clone()], 10)?.code != 0 || s.run(["/bin/test", "-e", path.clone()], 10)?.code == 0 { return .None }
+    if s.looking { fail Failed { why: "this is plan mode: nothing may be changed" } }
+    let rest = path[at + 1..path.len()].clone()
+    let cut = std.text.rfind(rest, ":") ?? rest.len()
+    let table = sql_name(rest[0..cut])
+    let row: Option<u64> = if cut < rest.len() { .Some(std.num.parse_u64(rest[cut + 1..rest.len()]) ?? fail Failed { why: "a row is DATABASE:TABLE:NUMBER" }) } else { .None }
+    let sql: str = ""
+    if std.text.trim(content).is_empty() {
+        let n = row ?? fail Failed { why: "say which row to delete: DATABASE:TABLE:NUMBER" }
+        sql = "DELETE FROM $table WHERE rowid=$n;"
+    } else {
+        let v = std.json.Value.parse(content) ?? fail Failed { why: "a row is a JSON object with its columns" }
+        let rows: Vec<std.json.Value> = if v.is_object() { [v] } else { parts_of(v) }
+        if rows.is_empty() || row is .Some(_) && rows.len() != 1 { fail Failed { why: "a row is a JSON object with its columns" } }
+        for r in rows {
+            let names = names_in(r)
+            if names.is_empty() { fail Failed { why: "a row is a JSON object with its columns" } }
+            let values = [sql_value(dig(r, [n.clone()])) for n in names]
+            if row is .Some(n) {
+                let sets: Vec<str> = []
+                for k in 0..names.len() { sets.push("${sql_name(names[k])}=${values[k]}") }
+                sql.push("UPDATE $table SET ${std.text.join(sets, ",")} WHERE rowid=$n;")
+            } else { sql.push("INSERT INTO $table (${std.text.join([sql_name(n) for n in names], ",")}) VALUES (${std.text.join(values, ",")});") }
+        }
+    }
+    // In one piece, and it says how many rows there were.
+    let said = std.text.trim(s.told(["/usr/bin/sqlite3", "-bail", file, "BEGIN;${sql}SELECT total_changes();COMMIT;"])?)
+    if said == "0" { fail Failed { why: "there is no such row" } }
+    .Some("$said row${if said == "1" { "" } else { "s" }} changed")
+}
+
+priv fn sql_name(name: str) -> str { "\"${std.text.replace(name, "\"", "\"\"")}\"" }
+
+priv fn sql_value(v: std.json.Value) -> str {
+    if v is .Null { return "NULL" }
+    if v.as_bool() is .Some(b) { return if b { "1" } else { "0" } }
+    if v.as_f64() is .Some(_) { return v.encode() }
+    "'${std.text.replace(v.as_str() ?? v.encode(), "'", "''")}'"
+}
+
+/// Places the person wants closed to the tools: `"chat": {"closed": [...]}`.
+/// A project can close more. If the settings cannot be read, all is closed.
+pub fn Shop.closed(s: Shop) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    // There from the start, so that no job sees it made.
+    let _ = try std.sys.Fs.make_dir_all(rooms_folder())
+    let out: Vec<str> = [std.sys.Fs.resolve(rooms_folder()) ?? rooms_folder()]
+    let set = try settings(s.root, "")
+    let .Ok(have) = set else { return [s.root.clone(), out[0].clone()] }
+    for p in have.stricter("closed") {
+        let at = if p.starts_with("~/") { std.path.join(std.sys.Env.var("HOME") ?? "/", p[2..p.len()].clone()) } else if p.starts_with("/") { p.clone() } else { std.path.join(s.root, p) }
+        out.push(std.sys.Fs.resolve(at) ?? if at.ends_with("/") { at[0..at.len() - 1].clone() } else { at })
+    }
+    out
+}
+
+/// The lines of a search without what is closed: the index runs outside.
+pub fn Shop.without_closed(s: Shop, text: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    let names: Vec<str> = []
+    for c in s.closed() { if c == s.root { return "" }; if c.starts_with("${s.root}/") { names.push(c[s.root.len() + 1..c.len()].clone()) } }
+    if names.is_empty() { return text.clone() }
+    if (try std.json.Value.parse(text)) is .Ok(v) && dig(v, ["hits"]).is_array() {
+        let left: Vec<str> = []
+        for x in parts_of(dig(v, ["hits"])) { if !under(text_at(x, "path"), names) { left.push(x.encode()) } }
+        return changed(v, "hits", .Some("[${std.text.join(left, ",")}]"))
+    }
+    let out: str = ""
+    for l in std.text.lines(text) { if !under(l[0..std.text.find(l, ":") ?? l.len()].clone(), names) { out.push("$l\n") } }
+    out
+}

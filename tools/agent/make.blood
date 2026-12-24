@@ -1,0 +1,76 @@
+namespace agent
+
+pub const FORGE_TOOLS: str = r#",{"name":"github","description":"Look things up on GitHub with its program gh, for this repository or another with --repo. `words` are its words, such as [\"pr\",\"list\",\"--state\",\"all\"], [\"search\",\"issues\",\"crash\"], [\"run\",\"view\",\"123\",\"--log-failed\"]. It only looks: nothing can be posted or changed.","inputSchema":{"type":"object","required":["words"],"properties":{"words":{"type":"array","items":{"type":"string"}}}}},{"name":"gitlab","description":"The same for GitLab with its program glab, such as [\"mr\",\"list\"] or [\"ci\",\"view\"].","inputSchema":{"type":"object","required":["words"],"properties":{"words":{"type":"array","items":{"type":"string"}}}}},{"name":"make_picture","description":"Have a picture made from a description, and written to a PNG file.","inputSchema":{"type":"object","required":["about","path"],"properties":{"about":{"type":"string"},"path":{"type":"string"},"size":{"type":"string","description":"Such as 1024x1024"}}}}"#
+
+pub const SPEAK_TOOL: str = r#",{"name":"make_speech","description":"Read a text aloud into an audio file (.m4a), with a voice of this computer.","inputSchema":{"type":"object","required":["text","path"],"properties":{"text":{"type":"string"},"path":{"type":"string"},"voice":{"type":"string"}}}}"#
+
+@derive(std.Json)
+priv struct ForgeCall { words: Vec<str> }
+
+/// What only looks. Everything else could post or change something.
+priv const LOOKS: [str; 31] = ["pr list", "pr view", "pr diff", "pr checks", "pr status", "issue list", "issue view", "issue status", "run list", "run view", "run watch", "workflow list", "workflow view", "release list", "release view", "repo view", "repo list", "label list", "search issues", "search prs", "search code", "search repos", "search commits", "mr list", "mr view", "mr diff", "ci list", "ci get", "ci status", "ci trace", "pipeline list"]
+
+pub fn Shop.forge(s: Shop, name: str, input: str) -> str needs { Machine } fails { Failed } {
+    let a = given<ForgeCall>(name, input)?
+    let what = if a.words.len() > 1 { "${a.words[0]} ${a.words[1]}" } else { "" }
+    if !one_of(LOOKS, what) { fail Failed { why: "only these are possible: ${std.text.join([x.clone() for x in LOOKS], ", ")}" } }
+    for w in a.words { if w == "--web" || w == "-w" || w.starts_with("--web=") { fail Failed { why: "no browser is opened here" } } }
+    // Without its number it would ask, and nobody sees the question.
+    if what == "run watch" && a.words.len() < 3 { fail Failed { why: "say which run: its number is in `run list`" } }
+    let went = if name == "github" { s.hub(a.words)? } else { s.lab(a.words)? }
+    s.shown(if went.is_empty() { "[nothing]" } else { went }, SHOWN)?
+}
+
+priv fn Shop.lab(s: Shop, words: [str]) -> str needs { Machine } fails { Failed } {
+    let cmd = std.sys.command(std.sys.Env.var("GLAB_BIN") ?? "glab")
+    for w in words { std.sys.arg(mut cmd, w) }
+    std.sys.in_dir(mut cmd, s.root)
+    let ran = try { talk(cmd, "")? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot run glab: ${kind.message()}" } }
+    if ran.code != 0 && ran.text.is_empty() { fail Failed { why: "glab: ${clip(std.text.trim(ran.note), 1_000)}" } }
+    ran.text
+}
+
+@derive(std.Json)
+priv struct PictureCall { about: str, path: str, size: str = "1024x1024" }
+
+/// From any server that makes pictures as OpenAI's does.
+pub fn Shop.make_picture(s: Shop, input: str) -> str needs { Machine } fails { Failed } {
+    let a = given<PictureCall>("make_picture", input)?
+    let set = settings(s.root, "")?
+    let url = set.word("", "pictures", "url", "https://api.openai.com/v1")
+    let key = key_for(url)?
+    let sign = if key.is_empty() { "" } else { "header = \"Authorization: Bearer $key\"\n" }
+    let body = "{\"model\":${std.json.encode(set.word("", "pictures", "model", "gpt-image-1"))},\"prompt\":${std.json.encode(a.about)},\"size\":${std.json.encode(a.size)},\"n\":1}"
+    let (_, text) = s.fetch("${std.text.trim_matches(url, "/")}/images/generations", "header = \"Content-Type: application/json\"\n$sign", body, true, 300)?
+    let first = (dig(std.json.Value.parse(text) ?? std.json.Value.Null, ["data"])).at(0) ?? std.json.Value.Null
+    let coded = text_at(first, "b64_json")
+    if coded.is_empty() { fail Failed { why: "the server made no picture: ${clip(text, 400)}" } }
+    s.put_coded(coded, a.path)?
+    "made ${a.path}; look at it with `read`"
+}
+
+/// Writes what is given in Base64, inside the limits like every write.
+pub fn Shop.put_coded(s: Shop, coded: str, path: str) needs { Machine } fails { Failed } {
+    if s.looking { fail Failed { why: "this is plan mode: nothing may be changed" } }
+    let from = std.path.join(s.scratch, ".coded-${std.sys.Clock.wall().ns}")
+    try { std.sys.Fs.write_atomic(from, coded)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write: ${kind.message()}" } }
+    let ran = s.run(["/bin/bash", "-c", "mkdir -p -- \"$$(dirname -- \"$$2\")\" && /usr/bin/base64 -d -i \"$$1\" > \"$$2\"", "put", from.clone(), path.clone()], 60)?
+    let _ = try std.sys.Fs.remove(from)
+    if ran.code != 0 { fail Failed { why: std.text.trim(ran.text) } }
+}
+
+@derive(std.Json)
+priv struct SpeechCall { text: str, path: str, voice: str = "" }
+
+pub fn Shop.make_speech(s: Shop, input: str) -> str needs { Machine } fails { Failed } {
+    let a = given<SpeechCall>("make_speech", input)?
+    if s.looking { fail Failed { why: "this is plan mode: nothing may be changed" } }
+    let base = std.path.join(s.scratch, ".speech-${std.sys.Clock.wall().ns}")
+    try { std.sys.Fs.write_atomic("$base.txt", a.text)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write: ${kind.message()}" } }
+    let ran = s.converter(speaker("$base.txt", "$base.m4a", a.voice), 300)?
+    if ran.code != 0 { fail Failed { why: "cannot read it aloud: ${clip(std.text.trim(ran.text), 400)}" } }
+    let put = s.run(["/bin/bash", "-c", "mkdir -p -- \"$$(dirname -- \"$$2\")\" && cat < \"$$1\" > \"$$2\"", "put", "$base.m4a", a.path.clone()], 60)?
+    for f in ["$base.txt", "$base.m4a"] { let _ = try std.sys.Fs.remove(f) }
+    if put.code != 0 { fail Failed { why: std.text.trim(put.text) } }
+    "wrote ${a.path}"
+}

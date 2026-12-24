@@ -15,7 +15,9 @@ code-index status
 
 Keyword and exact search work immediately. Search by meaning needs vectors from Ollama's `qwen3-embedding:0.6b`. The first pass is slow (about 6 chunks a second on the Mac this was built on) and can be interrupted and resumed.
 
-It builds on macOS, where it uses the SQLite that comes with the system.
+While vectors are being computed, a search waits for the pieces before it and takes about 0.8 seconds in all. If a loaded model has not answered after 2 seconds, a default search ranks by words only and says so. `--mode vector` waits for its answer.
+
+It builds on macOS, where it uses the SQLite that comes with the system, and on Linux, where it needs `clang` and SQLite's development files (`libsqlite3-dev` on Debian).
 
 ## Use from an agent
 

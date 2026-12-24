@@ -1,0 +1,310 @@
+namespace agent
+
+// omp's small commands that a person runs without a model: `config`, `read`,
+// `grep`, `worktree` and `mv`.
+
+/// Runs a program of this computer for the person and shows what it says.
+priv fn start_tool(program: str, words: [str]) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let cmd = std.sys.command(program)
+    for w in words { std.sys.arg(mut cmd, w) }
+    let ran = talk(cmd, "")?
+    std.sys.Stdio.write_out(ran.text)?
+    if !ran.note.is_empty() { std.sys.Stdio.eprintln(std.text.trim(ran.note)) }
+    ran.code.to_u8()
+}
+
+/// Every setting under its whole name, as `chat.model`.
+priv fn start_keys(v: std.json.Value, under: str, mut out: Vec<str>) {
+    let names = names_in(v)
+    if names.is_empty() { if !under.is_empty() { out.push(under.clone()) }; return }
+    for n in names { start_keys(v.get(n) ?? std.json.Value.Null, if under.is_empty() { n.clone() } else { "$under.$n" }, mut out) }
+}
+
+priv struct StartAsked { word: str, key: str, value: str }
+
+/// `agent config`: omp's `list`, `get`, `set`, `reset` and `path`, and the
+/// shorter `config KEY [VALUE]`.
+pub fn start_config(first: str, second: str, third: str, unset: bool, json: bool, scope: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    if !one_of(["", "global", "project"], scope) { fail Failed { why: "--scope is global or project" } }
+    let word = if one_of(["list", "get", "set", "reset", "path"], first) { first.clone() } else { "" }
+    let a = if word.is_empty() { StartAsked { word, key: first.clone(), value: second.clone() } } else { StartAsked { word, key: second.clone(), value: third.clone() } }
+    let own = std.path.join(settings_folder(), "config.json")
+    match a.word {
+        "path" => { std.sys.Stdio.write_out("$own\n")?; return 0 },
+        "list" => {
+            let at = if scope == "project" { std.path.join(std.sys.Fs.resolve(".")?, ".agent/config.json") } else { own }
+            let now = settings_file(at)?
+            if json { std.sys.Stdio.write_out("${now.encode()}\n")?; return 0 }
+            let keys: Vec<str> = []
+            start_keys(now, "", mut keys)
+            for k in keys {
+                let path: Vec<str> = [p.clone() for p in std.text.split(k, ".")]
+                let v = dig(now, path)
+                std.sys.Stdio.write_out("$k = ${v.as_str() ?? v.encode()}\n")?
+            }
+            return 0
+        },
+        "get" | "reset" if a.key.is_empty() => fail Failed { why: "say which setting, as `config ${a.word} chat.model`" },
+        "set" if a.key.is_empty() || a.value.is_empty() => fail Failed { why: "it is `config set KEY VALUE`" },
+        _ => {},
+    }
+    if scope == "project" { fail Failed { why: "a project's settings are its own file, .agent/config.json; write them there" } }
+    if json && !a.key.is_empty() && a.value.is_empty() && !unset && a.word != "reset" {
+        let path: Vec<str> = [p.clone() for p in std.text.split(a.key, ".")]
+        let v = dig(settings_file(own)?, path)
+        std.sys.Stdio.write_out("{\"key\":${std.json.encode(a.key)},\"value\":${v.encode()}}\n")?
+        return 0
+    }
+    configure(a.key, a.value, unset || a.word == "reset")?
+}
+
+/// `agent read PATH[:LINES]`: a file or an address as the model would see it.
+pub fn start_read(path: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    if path.starts_with("http://") || path.starts_with("https://") {
+        let folder = std.path.join(settings_folder(), ".read-${std.sys.Clock.wall().ns}")
+        std.sys.Fs.make_dir_all(settings_folder())?
+        std.sys.Fs.create_dir_mode(folder, 448)?
+        defer { let _ = try std.sys.Fs.remove_tree(folder) }
+        let s = Shop { root: std.sys.Fs.resolve(".")?, scratch: std.sys.Fs.resolve(folder)?, network: .None, log: std.path.join(folder, "log"), looking: true, owner: Posix.pid() }
+        std.sys.Stdio.write_out("${plain(s.web_page(path)?)}\n")?
+        return 0
+    }
+    try_tool("read", "{\"path\":${std.json.encode(path)}}", ".", false)?
+}
+
+/// What `agent grep` was asked for.
+pub struct StartGrep { pub pattern: str, pub path: str, pub glob: str, pub limit: u64, pub context: u64, pub files: bool, pub count: bool, pub ignored: bool }
+
+/// `agent grep`: Git's search, in a repository or in any folder.
+pub fn start_grep(g: StartGrep) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let at = if g.path.is_empty() { "." } else { g.path.clone() }
+    if !std.sys.Fs.exists(at)? { fail Failed { why: "there is no $at" } }
+    let folder = std.sys.Fs.stat(at)?.kind is .Dir
+    let words: Vec<str> = ["-C", if folder { at.clone() } else { std.path.parent(at) ?? "." }, "grep", "--no-index", "-I", "-n", "-E"]
+    words.push(if g.ignored { "--no-exclude-standard" } else { "--exclude-standard" })
+    if g.files { words.push("-l") }
+    if g.count { words.push("-c") }
+    if g.context > 0 && !g.files && !g.count { words.push("-C"); words.push("${g.context}") }
+    words.push("-e"); words.push(g.pattern.clone()); words.push("--")
+    if !folder { words.push(std.path.file_name(at) ?? at.clone()) } else if !g.glob.is_empty() { words.push(":(glob)**/${g.glob}") } else { words.push(".") }
+    let cmd = std.sys.command("git")
+    for w in words { std.sys.arg(mut cmd, w) }
+    let ran = talk(cmd, "")?
+    if ran.code > 1 { fail Failed { why: std.text.trim(ran.note) } }
+    let shown: u64 = 0
+    for line in std.text.lines(ran.text) {
+        if g.limit > 0 && shown >= g.limit { break }
+        shown += 1
+        std.sys.Stdio.write_out("${plain(line)}\n")?
+    }
+    ran.code.to_u8()
+}
+
+/// What `agent worktree` was asked for.
+pub struct StartTree { pub what: str, pub path: str, pub commit: str, pub dir: str, pub branch: str, pub force_branch: str, pub detach: bool, pub quiet: bool, pub all: bool, pub dry: bool, pub json: bool }
+
+/// `agent worktree`: the private copies we keep (`list`, `clear`), and `add` of
+/// a Git worktree.
+pub fn start_worktree(t: StartTree) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let words: Vec<str> = if t.json { ["--json"] } else { [] }
+    match t.what {
+        "list" => words.push("ls"),
+        // A copy with changes nobody applied stays, unless `--all`.
+        "clear" => { words.push("prune"); if t.all { words.push("--force") }; if t.dry { words.push("--dry-run") } },
+        "add" => {
+            if t.path.is_empty() { fail Failed { why: "it is `worktree add PATH [COMMIT]`" } }
+            let git: Vec<str> = ["-C", if t.dir.is_empty() { "." } else { t.dir.clone() }, "worktree", "add"]
+            if !t.branch.is_empty() { git.push("-b"); git.push(t.branch.clone()) }
+            if !t.force_branch.is_empty() { git.push("-B"); git.push(t.force_branch.clone()) }
+            if t.detach { git.push("--detach") }
+            if t.quiet { git.push("--quiet") }
+            git.push("--"); git.push(t.path.clone())
+            if !t.commit.is_empty() { git.push(t.commit.clone()) }
+            return start_tool("git", git)?
+        },
+        _ => fail Failed { why: "worktree list, clear or add" },
+    }
+    start_tool(std.sys.Env.var("CHECKOUT_BIN") ?? "checkout", words)?
+}
+
+/// `agent mv SOURCE DESTINATION`: the folder, and the chats that belong to it.
+/// With `virtual` the folder was moved already.
+pub fn start_move(source: str, destination: str, virtual: bool) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let from = if virtual { std.path.join(std.sys.Fs.resolve(std.path.parent(source) ?? ".")?, std.path.file_name(source) ?? "") } else { std.sys.Fs.resolve(source)? }
+    if !virtual && std.sys.Fs.exists(destination)? { fail Failed { why: "$destination exists" } }
+    let ours = chats_under(from)
+    for n in ours { if is_open(n) { fail Failed { why: "$n is open in this folder; end it first" } } }
+    if !virtual && start_tool("/bin/mv", ["--", from.clone(), destination.clone()])? != 0 { fail Failed { why: "the folder was not moved" } }
+    let to = std.sys.Fs.resolve(destination)?
+    for n in ours {
+        let k = kept_of(n)?
+        k.root = "$to${k.root[from.len()..k.root.len()]}"
+        std.sys.Fs.write_atomic(std.path.join(desk_of(n), "chat.json"), std.json.encode(k))?
+    }
+    std.sys.Stdio.write_out("${ours.len()} chats belong to $to now\n")?
+    0
+}
+
+/// The chats of a folder, or of a folder inside it.
+priv fn chats_under(root: str) -> Vec<str> needs { Machine } {
+    let out: Vec<str> = []
+    for e in std.sys.Fs.list(desk_of("")) ?? [] {
+        if !e.name.starts_with("chat-") { continue }
+        let got = try kept_of(e.name)
+        if got is .Ok(k) && (k.root == root || k.root.starts_with("$root/")) { out.push(e.name.clone()) }
+    }
+    out
+}
+
+/// `agent models [ls|find|refresh|PROVIDER] [PATTERN]`. Nothing is cached here,
+/// so `refresh` lists what the servers say now.
+pub fn start_models(first: str, pattern: str, json: bool) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    if one_of(["ls", "find", "refresh"], first) {
+        if first == "find" && pattern.is_empty() { fail Failed { why: "it is `models find PATTERN`" } }
+        return list_models("", pattern, json)?
+    }
+    let provider = [p.name.clone() for p in places()? if p.name == first]
+    if !provider.is_empty() { return list_models(first, pattern, json)? }
+    if !pattern.is_empty() { fail Failed { why: "there is no provider $first" } }
+    list_models("", first, json)?
+}
+
+/// omp's `session` words as our `sessions` ones.
+pub fn start_session_words(args: [str]) -> Vec<str> {
+    let out: Vec<str> = ["sessions"]
+    let from: u64 = 1
+    if args.len() > 1 && args[1] == "import-claude" { out.push("import"); out.push("claude"); from = 2 }
+    let k = from
+    while k < args.len() {
+        let w = args[k].clone()
+        k += 1
+        // Where to go on is the word after, as `unpack` and `import` take it.
+        if w == "--cwd" && k < args.len() { out.push(args[k].clone()); k += 1 } else if w.starts_with("--cwd=") { out.push(w[6..w.len()].clone()) } else { out.push(w) }
+    }
+    out
+}
+
+/// Where omp has a command of its own for what is one of our `sessions` words,
+/// or a mode of `chat`.
+pub fn start_alias(args: [str]) -> Option<Vec<str>> {
+    if args.is_empty() { return .None }
+    let rest: Vec<str> = [a.clone() for a in args[1..args.len()]]
+    let out: Vec<str> = match args[0] {
+        "session" => return .Some(start_session_words(args)),
+        "bash" | "sh" | "zsh" => ["shim", args[0].clone(), "--"],
+        "commit" => return .Some(start_commit_words(rest)),
+        // We ask no Spotlight, print no progress, and judge with our own model.
+        "find" => return .Some(start_find_words(rest)),
+        "render" => return .Some(start_render_words(rest)),
+        "acp" => ["chat", "--acp"],
+        "anonymize" => ["sessions", "anonymize"],
+        // Ours always goes to a secret gist, which is what `--gist` asks.
+        "share" => return .Some(start_share_words(rest)),
+        "play" => ["sessions", "play"],
+        // The same numbers under omp's names.
+        "bench" => return .Some(start_renamed(args, [("--runs", "--times"), ("--prefill-bytes", "--bytes"), ("--cache-prefix-file", "--prefix")])),
+        _ => return .None,
+    }
+    // omp takes the latest session when none is named.
+    if args[0] == "anonymize" && rest.is_empty() { out.push("last") }
+    for r in rest { out.push(r.clone()) }
+    .Some(out)
+}
+
+priv fn start_renamed(args: [str], names: [(str, str)]) -> Vec<str> {
+    let out: Vec<str> = []
+    for a in args {
+        let w = a.clone()
+        for n in names { if w == n.0 { w = n.1.clone() } else if w.starts_with("${n.0}=") { w = "${n.1}${w[n.0.len()..w.len()]}" } }
+        out.push(w)
+    }
+    out
+}
+
+/// `agent bash`, `sh` and `zsh`: the shell of this computer, with the person's
+/// own rights, as omp's built-in engine has.
+pub fn start_shim(program: str, args: [str]) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let cmd = std.sys.command(program)
+    for a in args { std.sys.arg(mut cmd, a) }
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true })?
+    match child.wait()? { .Code { code } => code, _ => 1 }
+}
+
+/// `agent commit`: one turn of a chat that reads what changed and commits it.
+/// Nobody is asked, as the person asked for the commit; the commands stay in
+/// their limits.
+priv fn start_commit_words(args: [str]) -> Vec<str> {
+    let push = false
+    let dry = false
+    let log = true
+    let context: str = ""
+    let model: str = ""
+    let k: u64 = 0
+    while k < args.len() {
+        let a = args[k].clone()
+        k += 1
+        let value = if k < args.len() { args[k].clone() } else { "" }
+        match a {
+            "--push" => push = true,
+            "--dry-run" => dry = true,
+            "--no-changelog" => log = false,
+            "-c" | "--context" => { context = value; k += 1 },
+            "-m" | "--model" => { model = value; k += 1 },
+            _ if a.starts_with("--context=") => context = a[10..a.len()].clone(),
+            _ if a.starts_with("--model=") => model = a[8..a.len()].clone(),
+            // Not taken: our parser says so.
+            _ => return ["commit", a],
+        }
+    }
+    let said: str = if dry {
+        "Look at `git status` and `git diff HEAD`, and write the commit message these changes should have, and which files belong in it. Commit nothing and change nothing."
+    } else {
+        "/commit ${if log { "If there is a CHANGELOG.md, add a line for this under its Unreleased heading and commit it too." } else { "Leave CHANGELOG files as they are." }}${if push { " Then push the branch." } else { " Do not push." }}"
+    }
+    // A command of the chat is one line.
+    if !context.is_empty() { said.push(" About these changes: ${std.text.replace(context, "\n", " ")}") }
+    let out: Vec<str> = ["chat", "--fleeting", "--approve=${if dry { "always" } else { "never" }}", "--say=$said"]
+    if push && !dry { out.push("--network=all") }
+    if !model.is_empty() { out.push("--model=$model") }
+    out
+}
+
+/// We ask no Spotlight, print no progress, and judge with our own model.
+priv fn start_find_words(rest: [str]) -> Vec<str> {
+    let out: Vec<str> = ["seek"]
+    for r in rest { if r != "-q" && r != "--quiet" && r != "--no-spotlight" && r != "--offline" { out.push(r.clone()) } }
+    out
+}
+
+/// A session's transcript, the latest if none is named.
+priv fn start_render_words(rest: [str]) -> Vec<str> {
+    let out: Vec<str> = ["sessions", "show"]
+    if rest.is_empty() || rest[0].starts_with("-") { out.push("last") }
+    for r in rest { if r != "--plain" { out.push(r.clone()) } }
+    out
+}
+
+/// `agent update --check`: how many commits the source is behind, and nothing
+/// is changed but what Git has fetched.
+pub fn start_behind(source: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let _ = start_git(source, ["fetch", "--quiet"])?
+    let n = std.text.trim(start_git(source, ["rev-list", "--count", "HEAD..@{u}"])?)
+    std.sys.Stdio.write_out(if n == "0" { "up to date\n" } else { "$n new commits; `agent update` builds them\n" })?
+    0
+}
+
+priv fn start_git(source: str, words: [str]) -> str needs { Machine } fails { Failed, std.sys.IoError } {
+    let cmd = std.sys.command("git")
+    std.sys.arg(mut cmd, "-C")
+    std.sys.arg(mut cmd, source)
+    for w in words { std.sys.arg(mut cmd, w) }
+    let ran = talk(cmd, "")?
+    if ran.code != 0 { fail Failed { why: "git: ${clip(std.text.trim(ran.note), 1_000)}" } }
+    ran.text.clone()
+}
+
+priv fn start_share_words(rest: [str]) -> Vec<str> {
+    let out: Vec<str> = ["sessions", "share"]
+    for r in rest { if r != "--gist" { out.push(r.clone()) } }
+    out
+}

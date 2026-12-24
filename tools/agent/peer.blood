@@ -1,0 +1,180 @@
+namespace agent
+
+/// A language server or a debugger. Both speak JSON after a line that says how
+/// long it is, and both run with the limits of the tools.
+pub struct Peer {
+    pub name: str
+    priv child: std.sys.IoChild
+    priv got: std.bytes.Bytes
+    priv err: std.bytes.Bytes
+    priv sent: u64 = 0
+    /// Files it has been shown, as they were then.
+    pub open: std.Map<str, str>
+    /// What a language server said it can do.
+    pub can: str = ""
+    /// Counts the changes it was told of; they start with version 1.
+    pub turns: u64 = 1
+    /// What it found wrong, by file.
+    pub wrong: std.Map<str, std.json.Value>
+    /// Changes it asked for by itself, which come with some commands.
+    pub wishes: Vec<std.json.Value>
+    /// Events of a debugger that nobody has looked at yet.
+    pub events: Vec<std.json.Value>
+    /// Things it says it is still busy with.
+    priv busy: i64 = 0
+    /// Where a debugged program stands: its thread, or none while it runs, and
+    /// the numbers of its frames and where their code is.
+    pub thread: Option<u64> = .None
+    pub frames: Vec<u64> = []
+    pub codes: Vec<str> = []
+    /// The request that began it, whose refusal may come late.
+    pub began: u64 = 0
+}
+
+pub fn dig(v: std.json.Value, keys: [str]) -> std.json.Value {
+    let at = v.clone()
+    for k in keys { at = at.get(k) ?? std.json.Value.Null }
+    at
+}
+
+/// The parts of a list; none for anything else.
+pub fn parts_of(v: std.json.Value) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    match v { .List { .. } => { for k in 0..v.len() { out.push(v.at(k) ?? continue) } }, _ => {} }
+    out
+}
+
+pub fn Shop.peer(s: Shop, name: str, launcher: str, more: [str]) -> Peer needs { Machine } fails { Failed } {
+    let words: Vec<str> = ["/bin/bash", "-c", launcher.clone(), "peer"]
+    for m in more { words.push(m.clone()) }
+    peer_of(name, s.confined(words, false))?
+}
+
+/// The same for a command that is ready.
+pub fn peer_of(name: str, cmd: std.sys.Command) -> Peer needs { Machine } fails { Failed } {
+    let child = try { std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true })? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot start $name: ${kind.message()}" } }
+    Peer { name: name.clone(), child, got: std.bytes.Bytes.new(), err: std.bytes.Bytes.new(), open: std.Map.new(), wrong: std.Map.new(), wishes: [], events: [] }
+}
+
+pub fn Peer.end(move p: Peer) needs { Machine } { let Peer { child, .. } = move p; child.abort() }
+
+pub fn Peer.say(mut p: Peer, body: str) needs { Machine } fails { Failed } {
+    try { p.child.write_all(std.bytes.of_str("Content-Length: ${body.len()}\r\n\r\n$body"))? } catch { std.sys.IoError { .. } => fail Failed { why: "${p.name} has stopped: ${p.last_words()}" } }
+}
+
+priv fn Peer.last_words(mut p: Peer) -> str {
+    let _ = try p.child.read_stderr_within(mut p.err, 300_000_000)
+    let said = std.text.trim(std.text.from_utf8_lossy(p.err.view_of()))
+    if said.is_empty() { "it did not say why" } else { clip(said, 800) }
+}
+
+/// The next message, or none if none comes in time.
+pub fn Peer.next(mut p: Peer, within_ns: i64) -> Option<std.json.Value> needs { Machine } fails { Failed } {
+    let until = std.sys.Clock.wall().ns + within_ns
+    while true {
+        let text = std.text.from_utf8_lossy(p.got.view_range(0, std.num.min(p.got.len(), 400)))
+        if place(text, "\r\n\r\n", 0) is .Some(head) {
+            let from = place(std.text.lower(text[0..head]), "content-length:", 0) ?? fail Failed { why: "${p.name} says something that is not understood: ${clip(text, 200)}" }
+            let to = place(text, "\r\n", from) ?? head
+            let size = std.text.parse_u64(std.text.trim(text[from + 15..to])) ?? 0
+            if size > 67_108_864 { fail Failed { why: "${p.name} answered with more than 64 MB" } }
+            if p.got.len() >= head + 4 + size {
+                let read = try std.json.Value.parse(std.text.from_utf8_lossy(p.got.view_range(head + 4, head + 4 + size)))
+                p.got.consume(head + 4 + size)
+                if read is .Ok(v) { return .Some(v.clone()) }
+                continue
+            }
+        }
+        if Halt.asked() { fail Failed { why: "stopped by the person" } }
+        let n = try p.child.read_stdout_within(mut p.got, 50_000_000)
+        let _ = try p.child.read_stderr_within(mut p.err, 1_000_000)
+        if p.err.len() > 1_000_000 { p.err.consume(p.err.len() - 100_000) }
+        if n is .Ok(some) && some > 0 { continue }
+        let done = try p.child.try_wait()
+        if done is .Ok(.Some(_)) { fail Failed { why: "${p.name} has stopped: ${p.last_words()}" } }
+        if std.sys.Clock.wall().ns > until { return .None }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    .None
+}
+
+/// Takes note of a message of a language server that is not an answer.
+priv fn Peer.heed(mut p: Peer, m: std.json.Value) needs { Machine } fails { Failed } {
+    let method = text_at(m, "method")
+    let with = dig(m, ["params"])
+    match method {
+        "textDocument/publishDiagnostics" => { let _ = p.wrong.put(text_at(with, "uri"), dig(with, ["diagnostics"])) },
+        "$$/progress" => match text_at(dig(with, ["value"]), "kind") { "begin" => p.busy += 1, "end" => p.busy -= 1, _ => {} },
+        "workspace/applyEdit" => p.wishes.push(dig(with, ["edit"])),
+        _ => {},
+    }
+    let id = dig(m, ["id"])
+    if id is .Null || method.is_empty() { return }
+    let reply = match method {
+        "workspace/applyEdit" => "{\"applied\":true}",
+        "workspace/configuration" => { let all: Vec<str> = []; for _ in parts_of(dig(with, ["items"])) { all.push("null") }; "[${std.text.join(all, ",")}]" },
+        _ => "null",
+    }
+    p.say("{\"jsonrpc\":\"2.0\",\"id\":${id.encode()},\"result\":$reply}")?
+}
+
+/// Asks a language server, and waits for the answer to just that.
+pub fn Peer.ask(mut p: Peer, method: str, params: str, seconds: i64 = 60) -> std.json.Value needs { Machine } fails { Failed } {
+    p.sent += 1
+    let id = p.sent
+    p.say("{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"$method\",\"params\":$params}")?
+    let until = std.sys.Clock.wall().ns + seconds * 1_000_000_000
+    while true {
+        let left = until - std.sys.Clock.wall().ns
+        let m = p.next(left)? ?? fail Failed { why: "${p.name} did not answer in $seconds seconds" }
+        if text_at(m, "method").is_empty() && dig(m, ["id"]).as_u64() == .Some(id) {
+            let bad = dig(m, ["error"])
+            if !(bad is .Null) { fail Failed { why: "${p.name}: ${clip(text_at(bad, "message"), 1_000)}" } }
+            return dig(m, ["result"])
+        }
+        p.heed(m)?
+    }
+    std.json.Value.Null
+}
+
+pub fn Peer.tell(mut p: Peer, method: str, params: str) needs { Machine } fails { Failed } { p.say("{\"jsonrpc\":\"2.0\",\"method\":\"$method\",\"params\":$params}")? }
+
+/// Waits until a language server has read the project: nothing it says it is
+/// busy with, and nothing more to say for a moment.
+pub fn Peer.settle(mut p: Peer, quiet_ms: i64, most_s: i64) needs { Machine } fails { Failed } {
+    let until = std.sys.Clock.wall().ns + most_s * 1_000_000_000
+    while std.sys.Clock.wall().ns < until {
+        match p.next(quiet_ms * 1_000_000)? { .Some(m) => p.heed(m)?, .None => if p.busy <= 0 { return } }
+    }
+}
+
+/// Asks a debugger. Its answer to some requests comes only after later ones, so
+/// it can also be left for `reply`.
+pub fn Peer.order(mut p: Peer, command: str, arguments: str) -> u64 needs { Machine } fails { Failed } {
+    p.sent += 1
+    p.say("{\"seq\":${p.sent},\"type\":\"request\",\"command\":\"$command\",\"arguments\":$arguments}")?
+    p.sent
+}
+
+/// Answers a request of a debugger.
+pub fn Peer.agree(mut p: Peer, m: std.json.Value) needs { Machine } fails { Failed } {
+    p.sent += 1
+    p.say("{\"seq\":${p.sent},\"type\":\"response\",\"request_seq\":${dig(m, ["seq"]).encode()},\"success\":true,\"command\":${std.json.encode(text_at(m, "command"))},\"body\":{}}")?
+}
+
+pub fn Peer.reply(mut p: Peer, to: u64, seconds: i64 = 30) -> std.json.Value needs { Machine } fails { Failed } {
+    let until = std.sys.Clock.wall().ns + seconds * 1_000_000_000
+    while true {
+        let m = p.next(until - std.sys.Clock.wall().ns)? ?? fail Failed { why: "${p.name} did not answer in $seconds seconds" }
+        if text_at(m, "type") == "response" && dig(m, ["request_seq"]).as_u64() == .Some(to) {
+            if dig(m, ["success"]).as_bool() != .Some(true) {
+                let more = text_at(dig(m, ["body", "error"]), "format")
+                fail Failed { why: "${p.name}: ${clip(if more.is_empty() { text_at(m, "message") } else { more }, 1_000)}" }
+            }
+            return dig(m, ["body"])
+        }
+        let late = text_at(m, "type") == "response" && dig(m, ["success"]).as_bool() == .Some(true)
+        if !late { p.events.push(m) }
+    }
+    std.json.Value.Null
+}

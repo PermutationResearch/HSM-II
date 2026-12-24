@@ -78,3 +78,48 @@ test "the title says how it goes, and nothing in it can steer the terminal" {
     let done = title_line("done", "fix", true)
     assert done.contains("]2;✓ fix") && done.contains("]99;i=agent:d=1:e=1:p=body:o=unfocused;${coded("fix")}")
 }
+
+priv fn vim(text: str, keys: str) -> str {
+    let l = Line { text: text.clone(), vim: true }
+    l.at = text.len()
+    let _ = l.take([27])
+    l.settle()
+    let _ = l.take(std.bytes.of_str(keys))
+    l.text.clone()
+}
+
+test "the keys of vim" {
+    assert vim("one two three", "0dw") == "two three"
+    assert vim("one two three", "0wcwX") == "one X three"
+    assert vim("one two", "bD") == "one "
+    assert vim("one two", "ddu") == "one two"
+    assert vim("one two", "0ywP") == "one one two"
+    assert vim("one", "0rXA!") == "Xne!"
+    assert vim("a\nb", "ggx") == "\nb"
+    assert vim("né", "x") == "n"
+    // Typed so fast that Escape and the letter come together.
+    let l = Line { text: "ab", at: 2, vim: true }
+    let _ = l.take(std.bytes.of_str("\u{1b}x"))
+    assert l.text == "a"
+}
+
+test "keys of the person's own, and the rest of what was sent before" {
+    let l = Line.with(["fix the parser now"])
+    l.keys = [(key_bytes("alt-m") ?? "", "/model next")]
+    assert l.take(std.bytes.of_str("a\u{1b}m")) == .Order
+    assert l.order == "/model next" && l.text == "a"
+    assert key_bytes("ctrl-o") == .Some("\u{f}")
+    assert key_bytes("what") is .None
+    let g = typed(Line.with(["fix the parser now"]), "fix th")
+    assert g.ghost() == "e parser now"
+    assert typed(g, "\u{1b}[C").text == "fix the parser now"
+    assert typed(Line.with(["fix the parser now"]), "a par").ghost() == "ser"
+}
+
+test "names that fit, the best first" {
+    assert like(["src/main.c", "domain.txt", "src/m/a/x"], "main") == ["src/main.c", "domain.txt"]
+    let l = typed(Line {}, "see @ma")
+    l.swap_word("@src/main.c ")
+    l.swap_word("@domain.txt ")
+    assert l.text == "see @domain.txt "
+}

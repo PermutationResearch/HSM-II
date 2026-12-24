@@ -1,0 +1,80 @@
+/// Looks for news at GitHub by ourselves, for a computer that GitHub cannot
+/// reach. It makes what the webhook would have sent, so both go the same way.
+namespace issues
+
+priv fn as_event(name: str, action: str, fields: str) -> std.json.Value {
+    std.json.Value.parse("{\"action\":${std.json.encode(action)},\"repository\":{\"full_name\":${std.json.encode(name)}},$fields}") ?? std.json.Value.Null
+}
+
+/// Decides on what came, and keeps it if there is something to do.
+pub fn arrive(s: Settings, kind: str, p: std.json.Value) -> str needs { Own } fails { Refused } {
+    match route(s, kind, p, |repo, pr| issue_of(repo, pr), |url| said_by_us(url)) {
+        .Skip(why) => "skipped: $why",
+        .Take(e) => {
+            if !take(s, e)? { return "known: ${e.id}" }
+            if s.repo(e.repo) is .Some(r) && r.eyes && one_of(["triage", "comment", "note", "review"], e.kind) && event_named(e.id)?.state == "waiting" { offer_eyes(e)? }
+            "taken: ${e.id}"
+        },
+    }
+}
+
+/// Every page of a list at GitHub.
+priv fn pages(path: str) -> Vec<std.json.Value> needs { Own } fails { Refused } {
+    let out: Vec<std.json.Value> = []
+    for page in 1..100 {
+        let some = parts_of(gh(["api", "$path&per_page=100&page=$page"])?)
+        for x in some { out.push(x.clone()) }
+        if some.len() < 100 { break }
+    }
+    out
+}
+
+/// What is new in one repository since the last look; with `all`, every open
+/// issue and pull request too. Returns how much was taken in.
+pub fn look(s: Settings, r: Repo, all: bool) -> u64 needs { Own } fails { Refused } {
+    let mark = std.path.join(home(), "index/${flat(r.name)}.seen")
+    let last = std.text.trim(std.sys.Fs.read_text(mark) ?? "")
+    // Two minutes twice; what is known already is not taken again.
+    let next = when(now() - 120)
+    if last.is_empty() && !all { put(mark, next)?; return 0 }
+    let from = if last.is_empty() { next.clone() } else { last.clone() }
+    let start = stamp(from)
+    let taken: u64 = 0
+    let news = pages("repos/${r.name}/issues?state=all&sort=updated&direction=asc&since=$from")?
+    if all { for x in pages("repos/${r.name}/issues?state=open&sort=created&direction=asc")? { news.push(x.clone()) } }
+    for i in news {
+        let n = number_at(i, ["number"])
+        let pull = !dig(i, ["pull_request"]).is_null()
+        let open = text_at(i, ["state"]) == "open"
+        let fresh = stamp(text_at(i, ["created_at"])) >= start || all
+        let kind = if pull { "pull_request" } else { "issues" }
+        if open && !fresh || !open && stamp(text_at(i, ["closed_at"])) < start { continue }
+        let whole = if pull { gh(["api", "repos/${r.name}/pulls/$n"])? } else { i.clone() }
+        let said = arrive(s, kind, as_event(r.name, if open { "opened" } else { "closed" }, "\"${if pull { "pull_request" } else { "issue" }}\":${whole.encode()}"))?
+        if said.starts_with("taken") { taken += 1 }
+    }
+    for c in pages("repos/${r.name}/issues/comments?sort=updated&direction=asc&since=$from")? {
+        if stamp(text_at(c, ["created_at"])) < start { continue }
+        let n = last_number(text_at(c, ["issue_url"]))
+        let pull = if text_at(c, ["html_url"]).contains("/pull/") { ",\"pull_request\":{}" } else { "" }
+        let said = arrive(s, "issue_comment", as_event(r.name, "created", "\"issue\":{\"number\":$n$pull},\"comment\":${c.encode()}"))?
+        if said.starts_with("taken") { taken += 1 }
+    }
+    for c in pages("repos/${r.name}/pulls/comments?sort=updated&direction=asc&since=$from")? {
+        if stamp(text_at(c, ["created_at"])) < start { continue }
+        let said = arrive(s, "pull_request_review_comment", as_event(r.name, "created", "\"pull_request\":{\"number\":${last_number(text_at(c, ["pull_request_url"]))}},\"comment\":${c.encode()}"))?
+        if said.starts_with("taken") { taken += 1 }
+    }
+    if !r.release.is_empty() {
+        let branch = text_at(gh(["api", "repos/${r.name}"])?, ["default_branch"])
+        for w in parts_of(dig(gh(["api", "repos/${r.name}/actions/runs?status=completed&per_page=50"])?, ["workflow_runs"])) {
+            if stamp(text_at(w, ["updated_at"])) < start { continue }
+            let p = std.json.Value.parse("{\"action\":\"completed\",\"repository\":{\"full_name\":${std.json.encode(r.name)},\"default_branch\":${std.json.encode(branch)}},\"workflow_run\":${w.encode()}}") ?? continue
+            if arrive(s, "workflow_run", p)?.starts_with("taken") { taken += 1 }
+        }
+    }
+    put(mark, next)?
+    taken
+}
+
+priv fn last_number(url: str) -> u64 { let at = std.text.rfind(url, "/") ?? return 0; std.num.parse_u64(url[at + 1..url.len()]) ?? 0 }

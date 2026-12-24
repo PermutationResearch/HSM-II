@@ -1,0 +1,219 @@
+namespace agent
+
+// The `sloppy` edit mode: `@@:open PATH`, then `@@:find` and what to do there.
+
+priv struct Op { find: Vec<str>, kind: str, new: Vec<str> }
+priv struct SloppyWant { path: str, ops: Vec<Op> }
+/// Bytes of the file to be replaced by `text`.
+priv struct Cut { from: u64, to: u64, text: str }
+
+priv const HEADS: [str; 6] = ["@@:open", "@@:find", "@@:rep", "@@:repn", "@@:before", "@@:after"]
+
+/// A header is at the first column; `\@@:…` is the text `@@:…`.
+priv fn sloppy_line(line: str) -> str {
+    let k: u64 = 0
+    while k < line.len() && line.byte(k) == 92 { k += 1 }
+    if k > 0 && line[k..line.len()].starts_with("@@:") { line[1..line.len()].clone() } else { line.clone() }
+}
+
+/// Blank lines after a body are only spacing; one alone is a blank line.
+priv fn spaced(mut rows: Vec<str>) {
+    while rows.len() > 1 && std.text.trim(rows[rows.len() - 1]).is_empty() { rows.truncate(rows.len() - 1) }
+}
+
+priv fn parsed(input: str) -> Vec<SloppyWant> fails { Failed } {
+    let files: Vec<SloppyWant> = []
+    let find: Vec<str> = []
+    let new: Vec<str> = []
+    let kind: str = ""
+    let inside: str = ""
+    let lines = std.text.split(std.text.trim_matches(input, "\n"), "\n")
+    for k in 0..lines.len() + 1 {
+        let line = if k < lines.len() { lines[k].clone() } else { "@@:end" }
+        let head = if line.starts_with("@@:") { std.text.trim(line[0..std.text.find(line, " ") ?? line.len()]) } else { "" }
+        if !(one_of(HEADS, head) || k == lines.len()) {
+            if inside == "find" { find.push(sloppy_line(line)) } else if inside == "new" { new.push(sloppy_line(line)) } else if !std.text.trim(line).is_empty() { fail Failed { why: "before the first @@:find there is only @@:open PATH" } }
+            continue
+        }
+        // What a new header ends.
+        if head != "@@:rep" && head != "@@:repn" && head != "@@:before" && head != "@@:after" {
+            if inside == "find" { fail Failed { why: "@@:find without @@:rep, @@:repn, @@:before or @@:after" } }
+            if inside == "new" {
+                spaced(mut find)
+                spaced(mut new)
+                if std.text.trim(std.text.join(find, "")).is_empty() { fail Failed { why: "@@:find has no text" } }
+                files[files.len() - 1].ops.push(Op { find: find.clone(), kind: kind.clone(), new: new.clone() })
+            }
+            find = []
+            new = []
+        }
+        match head {
+            "@@:open" => {
+                let path = std.text.trim(line[7..line.len()])
+                if path.starts_with("\"") { if (try std.json.decode<str>(path)) is .Ok(p) { path = p.clone() } }
+                if path.is_empty() { fail Failed { why: "@@:open needs a path" } }
+                files.push(SloppyWant { path, ops: [] })
+                inside = "open"
+            },
+            "@@:find" => { if files.is_empty() { fail Failed { why: "say the file first: @@:open PATH" } }; inside = "find" },
+            "" | "@@:end" => {},
+            _ => {
+                if inside != "find" { fail Failed { why: "$head follows @@:find" } }
+                kind = head[3..head.len()].clone()
+                inside = "new"
+            },
+        }
+    }
+    if files.is_empty() { fail Failed { why: "the input has no @@:open PATH" } }
+    for f in files { if f.ops.is_empty() { fail Failed { why: "${f.path} has no operations" } } }
+    files
+}
+
+/// Where `what` stands, one after the other.
+priv fn spots_of(text: str, what: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let from: u64 = 0
+    while !what.is_empty() && place(text, what, from) is .Some(at) { out.push(at); from = at + what.len() }
+    out
+}
+
+priv fn on_whole_lines(text: str, from: u64, to: u64) -> bool { (from == 0 || text.byte(from - 1) == 10) && (to == text.len() || text.byte(to) == 10) }
+
+priv fn bare_name(what: str) -> bool {
+    if what.is_empty() { return false }
+    for k in 0..what.len() { if !letter(what.byte(k)) { return false } }
+    true
+}
+
+priv fn ambiguous(path: str, what: str, n: u64) -> Failed {
+    Failed { why: "$n places in $path fit `${clip(what, 200)}`; give lines around the one you mean, or use @@:repn for all" }
+}
+
+/// Text with lines left out as `…`: where it begins and ends, and what was
+/// left out each time.
+priv fn around(text: str, find: [str], path: str) -> (u64, u64, Vec<str>) fails { Failed } {
+    let parts: Vec<str> = []
+    let run: Vec<str> = []
+    for l in find {
+        if std.text.trim(l) == "…" { parts.push(std.text.join(run, "\n")); run = [] } else { run.push(l.clone()) }
+    }
+    parts.push(std.text.join(run, "\n"))
+    if parts[0].is_empty() || parts[parts.len() - 1].is_empty() { fail Failed { why: "`…` stands between lines of the text to find" } }
+    let found: Vec<(u64, u64, Vec<str>)> = []
+    for start in spots_of(text, parts[0]) {
+        let at = start + parts[0].len()
+        let left: Vec<str> = []
+        let fits = true
+        for k in 1..parts.len() {
+            let next: Option<u64> = place(text, parts[k], at)
+            let .Some(n) = next else { fits = false; break }
+            let gap = text[at..n].clone()
+            left.push(std.text.trim_matches(gap, "\n").clone())
+            at = n + parts[k].len()
+        }
+        if fits { found.push((start, at, left.clone())) }
+    }
+    if found.is_empty() { fail Failed { why: near(text, parts[0]) } }
+    if found.len() > 1 { fail ambiguous(path, parts[0], found.len()) }
+    (found[0].0, found[0].1, found[0].2.clone())
+}
+
+/// What one operation changes in the file as it was.
+priv fn Shop.cuts(s: Shop, text: str, op: Op, path: str) -> Vec<Cut> needs { std.sys.Fs, std.sys.Env } fails { Failed } {
+    let old = std.text.join(op.find, "\n")
+    let new = std.text.join(op.new, "\n")
+    let gone = op.new.is_empty()
+    let spots: Vec<(u64, u64, str)> = []
+    let left: Vec<str> = []
+    let skipped = false
+    for l in op.find { if std.text.trim(l) == "…" { skipped = true } }
+    if skipped {
+        let (a, b, l) = around(text, op.find, path)?
+        spots.push((a, b, new.clone()))
+        left = l
+    } else {
+        let all = spots_of(text, old)
+        let aligned = [a for a in all if on_whole_lines(text, a, a + old.len())]
+        if op.kind == "repn" {
+            for a in all {
+                if bare_name(old) && (a > 0 && letter(text.byte(a - 1)) || a + old.len() < text.len() && letter(text.byte(a + old.len()))) { continue }
+                spots.push((a, a + old.len(), new.clone()))
+            }
+            if spots.is_empty() { fail Failed { why: near(text, old) } }
+        } else if aligned.len() > 0 {
+            if aligned.len() > 1 { fail ambiguous(path, old, aligned.len()) }
+            spots.push((aligned[0], aligned[0] + old.len(), new.clone()))
+        } else if all.is_empty() || s.near_place(text, old) is .Some(_) {
+            // The same lines at another depth count before a piece of a line.
+            let (a, b, more) = s.near_place(text, old) ?? fail Failed { why: near(text, old) }
+            spots.push((a, b, if gone { "" } else { deepened(new, more) }))
+        } else {
+            if all.len() > 1 { fail ambiguous(path, old, all.len()) }
+            spots.push((all[0], all[0] + old.len(), new.clone()))
+        }
+    }
+    let out: Vec<Cut> = []
+    for spot in spots {
+        let (from, to, with) = (spot.0, spot.1, spot.2.clone())
+        if op.kind == "before" {
+            let at = from
+            while at > 0 && text.byte(at - 1) != 10 { at -= 1 }
+            out.push(Cut { from: at, to: at, text: "$new\n" })
+        } else if op.kind == "after" {
+            let at = if to > from && text.byte(to - 1) == 10 { to - 1 } else { to }
+            while at < text.len() && text.byte(at) != 10 { at += 1 }
+            out.push(Cut { from: at, to: at, text: "\n$new" })
+        } else {
+            if !left.is_empty() {
+                let rows: Vec<str> = []
+                let k: u64 = 0
+                for row in op.new {
+                    if std.text.trim(row) != "…" { rows.push(row.clone()); continue }
+                    if k >= left.len() { fail Failed { why: "the replacement has more `…` than the text to find" } }
+                    rows.push(left[k].clone())
+                    k += 1
+                }
+                with = std.text.join(rows, "\n")
+            }
+            // Whole lines that go take their line break with them.
+            let end = if gone && on_whole_lines(text, from, to) && to < text.len() { to + 1 } else { to }
+            out.push(Cut { from, to: end, text: with })
+        }
+    }
+    out
+}
+
+priv fn Shop.sloppy_text(s: Shop, text: str, ops: [Op], path: str) -> (str, u64) needs { std.sys.Fs, std.sys.Env } fails { Failed } {
+    let cuts: Vec<Cut> = []
+    for op in ops { for c in s.cuts(text, op, path)? { cuts.push(Cut { from: c.from, to: c.to, text: c.text.clone() }) } }
+    std.Vec.sort_by(mut cuts) { x, y => x.from.cmp(y.from) }
+    for k in 1..cuts.len() {
+        if cuts[k].from < cuts[k - 1].to { fail Failed { why: "two operations touch the same text of $path; put them into one, or make separate calls" } }
+    }
+    let out: str = ""
+    let at: u64 = 0
+    for c in cuts {
+        out.push(text[at..c.from])
+        out.push(c.text)
+        at = c.to
+    }
+    out.push(text[at..text.len()])
+    (out, cuts.len())
+}
+
+pub fn Shop.sloppy_edit(s: Shop, input: str, mut far: Outside) -> str needs { Machine } fails { Failed } {
+    let files = parsed(input)?
+    let made: Vec<(str, str, str, u64)> = []
+    for f in files {
+        let before = s.editable(f.path)?
+        let (after, n) = s.sloppy_text(before, f.ops, f.path)?
+        if after == before { fail Failed { why: "the edit changes nothing in ${f.path}" } }
+        made.push((f.path.clone(), before, after, n))
+    }
+    let out: Vec<str> = []
+    for m in made {
+        let faults = s.changed_file(m.0, m.1, m.2, mut far)?
+        out.push("changed ${m.0} in ${m.3} place${if m.3 == 1 { "" } else { "s" }}$faults")
+    }
+    std.text.join(out, "\n")
+}

@@ -1,0 +1,210 @@
+namespace agent
+
+// HTTP as far as the gateway and the broker need it. Each connection has a
+// process of its own, and takes one request.
+
+priv const MOST_HEAD: u64 = 32_768
+priv const MOST_BODY: u64 = 67_108_864
+
+/// Someone who asks: over a line, or, without one, in lines of JSON.
+pub struct Caller {
+    line: Option<std.os.Fd> = .None
+    method: str = ""
+    path: str = ""
+    query: str = ""
+    names: Vec<str> = []
+    values: Vec<str> = []
+    body: std.bytes.Bytes = std.bytes.Bytes.new()
+    /// What was answered so far, if there is no line.
+    status: u64 = 0
+    kind: str = ""
+    kept: std.bytes.Bytes = std.bytes.Bytes.new()
+    gone: bool = false
+}
+
+/// An answer that is not what was asked for.
+pub struct Wrong { status: u64, why: str }
+
+pub bundle Serving = { Machine, std.sys.Stdio, std.sys.Tty, std.sys.Net, std.sys.Random, std.os.Libc }
+
+/// Hangs up.
+pub fn Caller.end(move c: Caller) needs { std.sys.Net } {
+    let Caller { line, .. } = move c
+    if move line is .Some(l) { std.sys.Net.close_quiet(move l) }
+}
+
+pub fn Caller.header(c: Caller, name: str) -> str {
+    for i in 0..c.names.len() { if c.names[i] == name { return c.values[i].clone() } }
+    ""
+}
+
+/// What is there already, without waiting for it.
+priv fn take_now(line: std.os.Fd, mut got: std.bytes.Bytes, most: u64) -> std.Result<u64, std.sys.IoError> needs { std.sys.Net } {
+    let _ = try std.sys.Net.set_nonblocking(line, true)
+    let n = try std.sys.Net.recv_upto(line, mut got, most)
+    let _ = try std.sys.Net.set_nonblocking(line, false)
+    n
+}
+
+/// Takes in more; false if nothing comes for that long, or they have left.
+priv fn more_of(line: std.os.Fd, mut got: std.bytes.Bytes) -> bool needs { std.sys.Net, std.sys.Clock } {
+    let until = std.sys.Clock.wall().ns + 30_000_000_000
+    while std.sys.Clock.wall().ns < until {
+        let n = take_now(line, mut got, 65_536)
+        match n {
+            .Ok(k) => return k > 0,
+            .Err(e) => if !(e.kind is .WouldBlock) { return false },
+        }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    false
+}
+
+/// Reads one request, or says what is wrong with it.
+pub fn Caller.read(mut c: Caller) needs { std.sys.Net, std.sys.Clock } fails { Wrong } {
+    let bad = Wrong { status: 400, why: "that is no request" }
+    let got = std.bytes.Bytes.new()
+    let end: u64 = 0
+    while end == 0 {
+        let v = got.view_of()
+        for i in 3..std.num.max(v.len(), 3) { if v[i] == 10 && v[i - 1] == 13 && v[i - 2] == 10 && v[i - 3] == 13 { end = i + 1; break } }
+        if end > 0 { break }
+        if got.len() > MOST_HEAD { fail Wrong { status: 431, why: "the head of the request is too long" } }
+        let came = match c.line { .Some(l) => more_of(l, mut got), .None => false }
+        if !came { fail bad }
+    }
+    let lines = std.text.split(std.text.from_utf8_lossy(got.view_of()[0..end]), "\r\n")
+    got.consume(end)
+    let first = std.text.split(lines[0], " ")
+    if first.len() != 3 || !first[2].starts_with("HTTP/1.") || !first[1].starts_with("/") { fail bad }
+    c.method = first[0].clone()
+    let q = std.text.find(first[1], "?") ?? first[1].len()
+    c.path = first[1][0..q].clone()
+    if q < first[1].len() { c.query = first[1][q..first[1].len()].clone() }
+    for l in lines[1..lines.len()] {
+        if l.is_empty() { continue }
+        let k = std.text.find(l, ":") ?? fail bad
+        c.names.push(std.text.lower(l[0..k]))
+        c.values.push(std.text.trim(l[k + 1..l.len()]))
+    }
+    if !c.header("transfer-encoding").is_empty() { fail Wrong { status: 411, why: "send the length of the body" } }
+    let length = c.header("content-length")
+    let size = if length.is_empty() { 0 } else { std.num.parse_u64(length) ?? fail bad }
+    if size > MOST_BODY { fail Wrong { status: 413, why: "the request is too large" } }
+    if c.header("expect") == "100-continue" { c.send(std.bytes.of_str("HTTP/1.1 100 Continue\r\n\r\n")) }
+    while got.len() < size {
+        let came = match c.line { .Some(l) => more_of(l, mut got), .None => false }
+        if !came { fail Wrong { status: 400, why: "the request broke off" } }
+    }
+    c.body.push_bytes(got.view_of()[0..size])
+}
+
+pub fn Caller.send(mut c: Caller, bytes: [u8]) needs { std.sys.Net, std.sys.Clock } {
+    if c.gone { return }
+    match c.line {
+        .Some(l) => if (try std.sys.Net.send(l, bytes)) is .Err(_) { c.gone = true },
+        .None => c.kept.push_bytes(bytes),
+    }
+}
+
+/// The head of an answer, whose end is the end of the connection.
+pub fn Caller.begin(mut c: Caller, status: u64, kind: str, more: [str]) needs { std.sys.Net, std.sys.Clock } {
+    c.status = status
+    c.kind = kind.clone()
+    if c.line is .None { return }
+    let head = "HTTP/1.1 $status ${if status < 300 { "OK" } else { "No" }}\r\nContent-Type: $kind\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nX-Agent-Version: 0.1.0\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n"
+    for m in more { head.push("$m\r\n") }
+    c.send(std.bytes.of_str("$head\r\n"))
+}
+
+pub fn Caller.answer(mut c: Caller, status: u64, body: str) needs { std.sys.Net, std.sys.Clock } {
+    let bytes = std.bytes.of_str(body)
+    c.begin(status, "application/json", ["Content-Length: ${bytes.len()}"])
+    c.send(bytes)
+}
+
+/// Whose server it is.
+pub enum Host { Gate(Gate), Broker(Broker), Relay(Relay), Usage }
+
+/// An address such as 127.0.0.1:4000.
+priv fn address(bind: str) -> (std.sys.Ipv4Addr, u16) fails { Failed } {
+    let bad = Failed { why: "--bind is an address and a port, as 127.0.0.1:4000" }
+    let k = std.text.find(bind, ":") ?? fail bad
+    let ip = std.sys.Ipv4Addr.parse(bind[0..k]) ?? fail bad
+    let port = std.num.parse_u64(bind[k + 1..bind.len()]) ?? fail bad
+    if port > 65_535 { fail bad }
+    (ip, port.to_u16())
+}
+
+/// Where they call from.
+priv fn who_calls(raw: i32) -> str needs { std.os.Libc } {
+    let a = std.os.SockAddrIn { len: 0, family: 0, port: 0, addr: 0, zero: [0u8; 120] }
+    let n = std.os.SockLen { len: 16 }
+    if (try std.os.Libc.getpeername(raw, mut a, mut n)) is .Err(_) { return "?" }
+    "${a.addr & 255}.${a.addr >> 8 & 255}.${a.addr >> 16 & 255}.${a.addr >> 24}"
+}
+
+/// One line on who asked what. What a proxy says of them counts only if it is
+/// trusted, and only for those who got in.
+priv fn Caller.log(c: Caller, peer: str, trust: bool) needs { std.sys.Stdio, std.sys.Clock } {
+    let said = std.text.split(if c.header("x-forwarded-for").is_empty() { c.header("x-real-ip") } else { c.header("x-forwarded-for") }, ",")
+    let who = if trust && c.status != 401 && !said[0].is_empty() { plain(clip(std.text.trim(said[0]), 60)) } else { peer.clone() }
+    let version = c.header("x-agent-version")
+    let path = if c.status == 404 || c.status == 401 || c.status == 0 { "<unrouted>" } else { plain(clip(c.path, 200)) }
+    std.sys.Stdio.eprintln("${std.sys.Clock.wall().ns / 1_000_000_000} $who ${plain(clip(c.method, 10))} $path ${c.status}${if version.is_empty() { "" } else { " agent ${plain(clip(version, 20))}" }}")
+}
+
+/// Waits for callers, and answers each in a process of its own.
+pub fn stand(name: str, bind: str, host: Host, trust: bool) needs { Serving } fails { Failed, std.sys.IoError } {
+    let (ip, port) = address(bind)?
+    let door = std.sys.Net.listen(std.sys.SocketAddr.v4(ip, port), std.sys.ListenOptions {})?
+    let real = std.sys.Net.local_port(door) ?? port
+    if !bind.starts_with("127.") { std.sys.Stdio.eprintln("note: others on the network can reach this, and nothing on the way is encrypted") }
+    let said = try std.sys.Stdio.write_out("$name on http://${bind[0..std.text.find(bind, ":") ?? 0]}:$real\n")
+    if said is .Err(e) { std.sys.Net.close_quiet(move door); fail e }
+    while !Halt.asked() {
+        let new = try std.sys.Net.accept(door)
+        while Posix.ended(-1, 0, 1, 0) > 0 {}
+        let .Ok(line) = move new else { std.sys.Clock.sleep(std.time.millis(20)); continue }
+        if Posix.copy() == 0 {
+            let raw = std.os.into_raw(move line)
+            let peer = who_calls(raw)
+            let c = Caller { line: .Some(std.os.from_raw(raw)) }
+            match host { .Gate(g) => g.serve(mut c), .Broker(b) => b.serve(mut c), .Relay(r) => r.serve(mut c), .Usage => c.show_usage() }
+            c.log(peer, trust)
+            c.end()
+            std.sys.Process.exit(0)
+        } else { std.sys.Net.close_quiet(move line) }
+    }
+    std.sys.Net.close_quiet(move door)
+}
+
+/// A word only this server's users know, kept in a file only the owner reads.
+pub fn own_token(name: str, again: bool) -> str needs { Machine, std.sys.Random } fails { Failed } {
+    let path = std.path.join(settings_folder(), "$name.token")
+    let had = std.text.trim(std.sys.Fs.read_text(path) ?? "")
+    if !had.is_empty() && !again { return had }
+    let new = chance(40)?
+    try {
+        std.sys.Fs.make_dir_all(settings_folder())?
+        let part = "$path.new"
+        let _ = try std.sys.Fs.remove(part)
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(part), .CreateNew, 384)?
+        let went = try std.sys.Fs.write_all(fd, std.bytes.of_str("$new\n"))
+        std.sys.Fs.close(move fd)?
+        let _ = went?
+        std.sys.Fs.rename(part, path)?
+    } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $path: ${kind.message()}" } }
+    new
+}
+
+/// Whether two secrets are the same, without telling how much of it was right.
+pub fn same_secret(a: str, b: str) -> bool {
+    std.crypto.ct_eq(std.crypto.sha256(std.bytes.of_str(a)), std.crypto.sha256(std.bytes.of_str(b)))
+}
+
+/// The word a caller shows.
+pub fn Caller.bearer(c: Caller) -> str {
+    let h = c.header("authorization")
+    if h.starts_with("Bearer ") { std.text.trim(h[7..h.len()]) } else { c.header("x-api-key") }
+}

@@ -1,0 +1,63 @@
+namespace agent
+
+// Signing in with a plan or an account instead of a key. The vendor's own
+// program does it and keeps what it gets; none of it passes through here.
+
+/// How the program of `name` signs in and out, and tells who is signed in.
+priv fn sign_words(name: str, what: str) -> Option<Vec<str>> needs { Machine } fails { Failed } {
+    let out = what == "logout"
+    let status = what == "status"
+    if name == "claude" || name == "anthropic" {
+        let program = claude_program() ?? fail Failed { why: "Claude Code is not installed: https://claude.com/claude-code" }
+        return .Some([program, "auth", what.clone()])
+    }
+    if name == "codex" || name == "openai" || name == "openai-codex" {
+        let program = std.sys.which("codex", .AllowScripts) ?? fail Failed { why: "codex is not installed: https://developers.openai.com/codex" }
+        return .Some(if status { [program, "login", "status"] } else { [program, what.clone()] })
+    }
+    if name == "omp" {
+        if status { return .None }
+        if out { fail Failed { why: "omp signs out only from its own chat: start omp and type /logout" } }
+        let named = std.sys.Env.var("OMP_BIN") ?? ""
+        let program = if named.is_empty() { std.sys.which("omp", .AllowScripts) ?? fail Failed { why: "omp is not installed" } } else { named }
+        return .Some([program, "login"])
+    }
+    if name == "vertex" {
+        let program = std.sys.which("gcloud", .AllowScripts) ?? fail Failed { why: "gcloud is not installed" }
+        return .Some(if status { [program, "auth", "list"] } else if out { [program, "auth", "revoke"] } else { [program, "auth", "login"] })
+    }
+    if name == "bedrock" {
+        let program = std.sys.which("aws", .AllowScripts) ?? fail Failed { why: "aws is not installed" }
+        return .Some(if status { [program, "sts", "get-caller-identity"] } else { [program, "sso", what.clone()] })
+    }
+    .None
+}
+
+priv const SIGNERS: str = "claude, codex, omp, vertex or bedrock; for others, a provider's name and its key"
+
+/// `agent login` and `agent logout`.
+pub fn vendor_sign(what: str, name: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    if name.is_empty() {
+        if what == "logout" { fail Failed { why: "say of what: $SIGNERS" } }
+        for n in ["claude", "codex", "vertex", "bedrock"] {
+            let words = try sign_words(n, "status")
+            if words is .Ok(.Some(w)) {
+                let r = try hear_all(std.sys.argv_command(w), 20)
+                let on = r is .Ok(x) && x.code == 0 && !x.text.contains("\"loggedIn\": false") && !x.text.contains("\"loggedIn\":false") && !x.note.contains("No credentialed accounts")
+                std.sys.Stdio.write_out("${if on { "✓" } else { "·" }} $n${if on { "" } else { ": agent login $n" }}\n")?
+            } else { std.sys.Stdio.write_out("· $n: not installed\n")? }
+        }
+        let _ = manage_keys("list", "", "")?
+        return 0
+    }
+    let words = sign_words(name, what)? ?? return manage_keys(if what == "login" { "add" } else { "remove" }, name, "")?
+    let child = std.sys.spawn_io(std.sys.argv_command(words), std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true })?
+    match child.close()?.status { .Code { code } => code, _ => 1 }
+}
+
+/// `/login` and `/logout`: the same, which gets the terminal for a while.
+pub fn Talk.sign(t: Talk, what: str, name: str, v: View) needs { Machine, std.sys.Stdio } fails { Failed } {
+    if name.is_empty() { fail Failed { why: "say ${if what == "login" { "where" } else { "of what" }}: $SIGNERS" } }
+    if !v.screen { fail Failed { why: "that needs a terminal; from a shell: agent $what $name" } }
+    hand_over("${shell_line([t.mind.me.clone(), what.clone()])}", name)?
+}

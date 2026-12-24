@@ -1,0 +1,102 @@
+namespace agent
+
+/// What the text may go on with, shown dim behind the cursor: the rest of what
+/// was sent before, or of a word in it. Right or End takes it.
+pub fn Line.ghost(l: Line) -> str {
+    if l.text.is_empty() { return l.next_ask.clone() }
+    if l.at != l.text.len() || l.text.len() < 2 || l.text.contains("\n") { return "" }
+    for k in 0..l.past.len() {
+        let p = l.past[l.past.len() - 1 - k].clone()
+        if p.len() > l.text.len() && p.starts_with(l.text) { return std.text.split(p[l.text.len()..p.len()].clone(), "\n")[0].clone() }
+    }
+    if !l.offer.is_empty() && l.offer_for == l.text { return l.offer.clone() }
+    let word = l.word_before()
+    if word.len() < 3 || word.starts_with("/") || word.starts_with("@") { return "" }
+    for k in 0..std.num.min(l.past.len(), 200) {
+        for w in std.text.split(std.text.replace(l.past[l.past.len() - 1 - k].clone(), "\n", " "), " ") { if w.len() > word.len() && w.starts_with(word) { return w[word.len()..w.len()].clone() } }
+    }
+    ""
+}
+
+/// Escape: letters are commands from here on.
+pub fn Line.leave(mut l: Line) {
+    l.begun = ""
+    if !l.normal && l.at > l.start() { l.at = l.before(l.at) }
+    l.normal = true
+}
+
+pub fn Line.remember(mut l: Line) { if l.undo.len() > 200 { let _ = try l.undo.remove(0) }; l.undo.push((l.text.clone(), l.at)) }
+
+pub fn Line.kind(l: Line, at: u64) -> u64 {
+    let b = l.text.byte(at)
+    if b <= 32 { 0 } else if b >= 128 || b == 95 || (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) { 1 } else { 2 }
+}
+
+/// Where a movement leads.
+pub fn Line.motion(l: Line, name: str) -> Option<u64> {
+    let size = l.text.len()
+    let k = l.at
+    match name {
+        "h" => .Some(if k > l.start() { l.before(k) } else { k }),
+        "l" | " " => .Some(if k < l.end() { l.after(k) } else { k }),
+        "0" | "^" => .Some(l.start()),
+        "$$" => .Some(l.end()),
+        "G" => .Some(size),
+        "w" => {
+            if k < size { let now = l.kind(k); while k < size && l.kind(k) == now { k += 1 } }
+            while k < size && l.kind(k) == 0 { k += 1 }
+            .Some(k)
+        },
+        "b" => {
+            while k > 0 && l.kind(k - 1) == 0 { k -= 1 }
+            if k > 0 { let now = l.kind(k - 1); while k > 0 && l.kind(k - 1) == now { k -= 1 } }
+            .Some(k)
+        },
+        "e" => {
+            k = l.after(k)
+            while k < size && l.kind(k) == 0 { k += 1 }
+            if k < size { let now = l.kind(k); while k < size && l.kind(k) == now { k += 1 } }
+            .Some(l.before(k))
+        },
+        _ => .None,
+    }
+}
+
+pub fn Line.vim_key(mut l: Line, name: str) {
+    let begun = l.begun.clone()
+    l.begun = ""
+    if begun == "r" { if l.at < l.end() { l.remember(); let at = l.at; l.cut(at, l.after(at)); l.insert(name); l.at = at }; return }
+    if begun == "g" { if name == "g" { l.at = 0 }; return }
+    if !begun.is_empty() {
+        let (from, to) = if name == begun { (l.start(), l.end()) } else {
+            // Vim's `cw` ends with the word, not after the space behind it.
+            let there = l.motion(if begun == "c" && name == "w" { "e" } else { name }) ?? return
+            let far = if name == "e" || (begun == "c" && name == "w") { l.after(there) } else { there }
+            (std.num.min(l.at, far), std.num.max(l.at, far))
+        }
+        l.torn = l.text[from..to].clone()
+        if begun == "y" { return }
+        l.remember()
+        l.cut(from, to)
+        l.normal = begun != "c"
+        return
+    }
+    if l.motion(name) is .Some(to) { l.at = to; return }
+    match name {
+        "d" | "c" | "y" | "r" | "g" => l.begun = name.clone(),
+        "i" => { l.remember(); l.normal = false },
+        "a" => { l.remember(); l.normal = false; if l.at < l.end() { l.at = l.after(l.at) } },
+        "I" => { l.remember(); l.normal = false; l.at = l.start() },
+        "A" => { l.remember(); l.normal = false; l.at = l.end() },
+        "o" => { l.remember(); l.normal = false; l.at = l.end(); l.insert("\n") },
+        "O" => { l.remember(); l.normal = false; l.at = l.start(); let at = l.at; l.insert("\n"); l.at = at },
+        "x" => if l.at < l.end() { l.remember(); l.torn = l.text[l.at..l.after(l.at)].clone(); l.cut(l.at, l.after(l.at)) },
+        "D" | "C" => { l.remember(); l.torn = l.text[l.at..l.end()].clone(); l.cut(l.at, l.end()); l.normal = name == "D" },
+        "p" => { l.remember(); if l.at < l.end() { l.at = l.after(l.at) }; l.insert(l.torn) },
+        "P" => { l.remember(); l.insert(l.torn) },
+        "u" => if (try l.undo.pop()) is .Ok(old) { l.text = old.0.clone(); l.at = old.1 },
+        "k" => if l.shown > 0 { l.look(l.shown - 1) },
+        "j" => if l.shown < l.past.len() { l.look(l.shown + 1) },
+        _ => {},
+    }
+}

@@ -1,0 +1,141 @@
+namespace agent
+
+priv const CLEANSE: str = "Find every fault the project's own checks report: type checks, linters, compilers. Look in its files for how they are run, and run them. Then mend all of them, causes and not symptoms: never silence a rule, skip a file or weaken a check. If there are many, group them by part of the project and give the groups to helpers of the `crew`, if you have it, so that no two change the same file. Run all checks again at the end and report what is left."
+priv const COMPRESS: str = "Shorten the instructions in this file, which other models read, as far as you can without losing a rule, a limit, a name, a command or a number in them. Take out what is said twice, what anyone knows, and praise. Keep its structure and its links. Then compare old and new line by line, and list anything whose meaning changed. The file: "
+
+/// The person looks a text over in their editor. None if they left it as it was.
+priv fn Talk.looked_over(t: Talk, text: str, head: str, asked: str) -> Option<str> needs { Machine, std.sys.Tty, std.os.Libc } fails { Failed } {
+    let mark = "$head\n\n"
+    let got = t.edited_until("$mark$text", asked)?
+    let body = if got.starts_with(head) { std.text.trim(got[head.len()..got.len()]) } else { got }
+    if body == std.text.trim(text) { .None } else { .Some(body) }
+}
+
+/// `/plan-review`: the plan in the editor. Unchanged, it is carried out.
+pub fn Talk.review_plan(mut t: Talk, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed } {
+    let all = exchanges(t.name)
+    if !t.shop.looking || all.is_empty() { fail Failed { why: "there is no plan; /plan starts one" } }
+    let plan = all[all.len() - 1].said.clone()
+    // A module may answer the review in the person's place.
+    let id = "plan-${std.sys.Clock.wall().ns}"
+    let path = std.path.join(t.mind.desk, "plan.md")
+    if ext_hears(t.mind.desk, "plan_review_requested") {
+        t.shop.keep_file("plan.md", plan)?
+        t.ext_note(v.screen, false)
+        let _ = ext_emit(t.mind.desk, "plan_review_requested", "{\"reviewId\":\"$id\",\"title\":\"Plan review\",\"planFilePath\":${std.json.encode(path)},\"planContent\":${std.json.encode(plan)},\"options\":[{\"id\":\"execute\",\"label\":\"Carry it out\"},{\"id\":\"compact\",\"label\":\"Sum up, then carry it out\"},{\"id\":\"keep\",\"label\":\"Carry it out, keeping the talk\"},{\"id\":\"refine\",\"label\":\"Change it\"},{\"id\":\"save\",\"label\":\"Save it\"}]}")?
+        t.ext_show(v)?
+    }
+    let said = std.json.Value.parse(Addons.noted("plan $id")) ?? std.json.Value.Null
+    let choice = text_at(said, "choice")
+    let remarks: str = text_at(said, "feedback")
+    let by: str = "extension"
+    if choice.is_empty() || choice == "save" {
+        by = "local"
+        match t.looked_over(plan, "# Change the plan, or write remarks into it. Leave it as it is to have it carried out.", if ext_hears(t.mind.desk, "plan_review_requested") { "plan $id" } else { "" })? {
+            .None => choice = "execute",
+            .Some(new) => { choice = "refine"; remarks = new },
+        }
+        // A module that answered while the editor was open was first.
+        let meanwhile = std.json.Value.parse(Addons.noted("plan $id")) ?? std.json.Value.Null
+        if !text_at(meanwhile, "choice").is_empty() && text_at(meanwhile, "choice") != "save" {
+            choice = text_at(meanwhile, "choice")
+            remarks = text_at(meanwhile, "feedback")
+            by = "extension"
+        }
+    }
+    let _ = ext_emit(t.mind.desk, "plan_review_resolved", "{\"reviewId\":\"$id\",\"choice\":\"$choice\",\"by\":\"$by\"}")?
+    if choice == "refine" { t.turn("I changed your plan, or wrote remarks into it. Take them up, and show me the plan again:\n\n$remarks", mut v)?; return }
+    t.lock(false)?
+    if choice == "compact" { let _ = t.command("/compact", "", mut v)? }
+    t.turn("Go ahead with the plan.", mut v)?
+    t.follow(mut v)?
+}
+
+/// `/annotate`: remarks on what changed, on a file, or on the last answer.
+pub fn Talk.annotate(mut t: Talk, what: str, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed } {
+    let text = if what.is_empty() || what == "diff" { t.shop.run(["/bin/bash", "-c", "git --no-pager diff HEAD"], 60)?.text } else if what == "last" { let all = exchanges(t.name); if all.is_empty() { "" } else { all[all.len() - 1].said.clone() } } else { t.shop.text_of(what)? }
+    if std.text.trim(text).is_empty() { fail Failed { why: "there is nothing to write on" } }
+    let got = t.looked_over(text, "# Write each remark on a line of its own that starts with >> below the line it is about.", "")? ?? { v.say("${DIM}no remarks$OFF\n")?; return }
+    let out: Vec<str> = []
+    let last: Vec<str> = []
+    for l in std.text.lines(got) {
+        if !std.text.trim(l).starts_with(">>") { last.push(l.clone()); continue }
+        let from = std.num.max(last.len(), 4) - 4
+        out.push("${std.text.join([x.clone() for x in last[from..last.len()]], "\n")}\n    ${std.text.trim(l)}")
+    }
+    if out.is_empty() { fail Failed { why: "no line starts with >>, so nothing was sent" } }
+    t.turn("My remarks on ${if what.is_empty() || what == "diff" { "the change" } else if what == "last" { "your answer" } else { what }}, each (>>) below the lines it is about:\n\n${std.text.join(out, "\n\n")}\n\nTake them up.", mut v)?
+}
+
+/// A number as a person writes it.
+priv fn plain_number(x: f64) -> str { let s = "$x"; if s.ends_with(".0") { s[0..s.len() - 2].clone() } else { s } }
+
+/// The last number a command prints.
+pub fn number_in(text: str) -> Option<f64> {
+    let best: Option<f64> = .None
+    let k: u64 = 0
+    while k < text.len() {
+        let b = text.byte(k)
+        if !(b >= 48 && b <= 57) { k += 1; continue }
+        let from = if k > 0 && text.byte(k - 1) == 45 { k - 1 } else { k }
+        while k < text.len() && (text.byte(k) >= 48 && text.byte(k) <= 57 || text.byte(k) == 46 && k + 1 < text.len() && text.byte(k + 1) >= 48 && text.byte(k + 1) <= 57) { k += 1 }
+        let n = try std.num.parse_f64(text[from..k])
+        if n is .Ok(x) { best = .Some(x) }
+    }
+    best
+}
+
+priv fn Shop.measure(s: Shop, root: str, command: str) -> f64 needs { Machine } fails { Failed } {
+    let there = Shop { root: root.clone(), also: [], ..s.clone() }
+    let ran = there.run(["/bin/bash", "-c", command.clone()], LONGEST)?
+    if ran.code != 0 { fail Failed { why: "it ends with [exit ${ran.code}]: ${clip(std.text.trim(ran.text), 600)}" } }
+    number_in(ran.text) ?? fail Failed { why: "it prints no number" }
+}
+
+/// `/research ROUNDS less|more COMMAND -- GOAL`: again and again a helper tries
+/// something in a copy, the command measures it, and only what is better is
+/// merged. What was tried is told to the next one.
+pub fn Talk.research(mut t: Talk, rest: str, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    let usage = "it is /research ROUNDS less|more COMMAND -- GOAL, where COMMAND prints a number"
+    let words = std.text.split(rest, " ")
+    if words.len() < 5 { fail Failed { why: usage } }
+    let n = std.num.parse_u64(words[0]) ?? 0
+    let more = words[1] == "more"
+    let from = words[0].len() + words[1].len() + 2
+    let cut = place(rest, " -- ", from) ?? fail Failed { why: usage }
+    if n == 0 || n > 200 || !more && words[1] != "less" { fail Failed { why: usage } }
+    let command = std.text.trim(rest[from..cut])
+    let goal = std.text.trim(rest[cut + 4..rest.len()])
+    if t.shop.helpers.most == 0 { t.shop.helpers.most = 1 }
+    Halt.rearm()
+    let best = t.shop.measure(t.kept.root, command)?
+    let first = best
+    v.say("start: ${plain_number(best)}\n")?
+    let tried: Vec<str> = []
+    let book = std.path.join(t.mind.desk, "research.md")
+    append(book, "\n# $goal\n\n`$command`, ${words[1]} is better, start ${plain_number(best)}\n\n")?
+    for k in 1..n + 1 {
+        if Halt.asked() { break }
+        if t.shop.reserved() < 0.001 { v.say("${DIM}the money for helpers is spent$OFF\n")?; break }
+        let so_far = if tried.is_empty() { "Nothing was tried yet." } else { "Tried before:\n${std.text.join(tried, "\n")}" }
+        let what: str = "$goal\n\nThis is measured with `$command`, which prints a number; ${if more { "more" } else { "less" }} is better. It is ${plain_number(best)} now. Try one idea that was not tried yet, and measure it yourself. Never touch what measures, or make it easier.\n\n$so_far\n\nEnd with one sentence that says what you tried."
+        let name = "try-${std.sys.Clock.wall().ns}"
+        let _ = t.shop.crew("{\"tasks\":[{\"what\":${std.json.encode(what)},\"name\":\"$name\",\"write\":true,\"hold\":true}]}")?
+        let folder = std.path.join(t.shop.desk(), "crew/$name")
+        let idea = one_line(last_line(standing(folder).answer), 300)
+        let got = try t.shop.measure(hand_in(folder)?.root, command)
+        let line: str = match got {
+            .Ok(x) => if if more { x > best } else { x < best } {
+                match (try t.shop.merge_hand(name)) { .Ok(_) => { best = x; "- kept, ${plain_number(x)}: $idea" }, .Err(e) => "- ${plain_number(x)}, but it could not be merged (${one_line(e.why, 200)}): $idea" }
+            } else { "- not better, ${plain_number(x)}: $idea" },
+            .Err(e) => "- broken (${one_line(e.why, 200)}): $idea",
+        }
+        let _ = t.shop.crew("{\"action\":\"drop\",\"name\":\"$name\"}")?
+        tried.push(line.clone())
+        append(book, "$line\n")?
+        v.say("$k/$n ${plain(line[2..line.len()])}\n")?
+    }
+    v.say("from ${plain_number(first)} to ${plain_number(best)}; all tries are in $book\n")?
+}
+
+priv fn last_line(text: str) -> str { let all = std.text.lines(std.text.trim(text)); if all.is_empty() { "" } else { all[all.len() - 1].clone() } }

@@ -5,6 +5,7 @@
   run.py --out DIR [--tasks a,b] [--agents persist] [--repeats N] [--jobs N] [--total-usd N]
   run.py --out DIR --agents persist,roboomp,omp,code-agent    all four on one model, through one omp login
   run.py --out DIR --agents code-agent,claude --model haiku    our agent and plain Claude Code, on your Claude login
+  run.py --out DIR --agents code-agent --model qwen3:8b --url http://127.0.0.1:11434/v1    our agent on a local model
   run.py --report DIR                  rebuild the table from the saved records
 
 `oc persist` and roboomp get the same omp. All agents compared get the same model, thinking level, report, visible check, time
@@ -35,6 +36,7 @@ TOOLS = HERE.parents[1] / "tools"
 CODE_AGENT = (os.environ.get("AGENT_BIN") or str(TOOLS / "agent/agent"), "run")
 DEFAULT_MODEL, THINKING = "openai-codex/gpt-6-luna", "high"
 RUN_USD, RUN_MINUTES = 0.25, 10
+LOCAL_URL = ""
 # The provider refused the account. That says nothing about the agent, so it is never scored.
 ACCOUNT_ERROR = re.compile(r"\b(401|402|403|429)\b|insufficient.balance|usage limit|quota", re.I)
 GIT_ENV = {f"GIT_{role}_{field}": value for role in ("AUTHOR", "COMMITTER")
@@ -235,6 +237,8 @@ def run_on_claude(agent, task, repeat, model, keep, work, seed, check, report):
         env |= code_agent_env(work)
         command = [*CODE_AGENT, "--model", model, "--budget", str(RUN_USD), "--minutes", str(RUN_MINUTES),
                    "--dir", str(seed), "--check", check, report]
+        if LOCAL_URL:
+            command[-1:-1] = ["--engine", "local", "--url", LOCAL_URL]
     else:
         program = os.environ.get("CLAUDE_BIN") or shutil.which("claude") or os.environ["CLAUDE_CODE_EXECPATH"]
         command = [program, "--print", "--output-format", "stream-json", "--verbose", "--model", model, "--max-budget-usd", str(RUN_USD),
@@ -294,6 +298,7 @@ def report(folder):
 
 
 def main():
+    global LOCAL_URL, RUN_MINUTES
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--verify", action="store_true")
     parser.add_argument("--report", type=Path)
@@ -304,8 +309,11 @@ def main():
     parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument("--total-usd", type=float, default=3.0)
     parser.add_argument("--model", default=DEFAULT_MODEL)
+    parser.add_argument("--url", default="", help="an OpenAI-style server for code-agent, instead of your Claude login")
+    parser.add_argument("--minutes", type=int, default=RUN_MINUTES, help="time limit of one run")
     parser.add_argument("--keep", action="store_true", help="keep each run's folder")
     args = parser.parse_args()
+    LOCAL_URL, RUN_MINUTES = args.url, args.minutes
     if args.verify:
         return verify()
     if args.report:

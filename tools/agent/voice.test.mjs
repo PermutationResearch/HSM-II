@@ -1,0 +1,479 @@
+// Speech: dictation, reading aloud and talking by voice, with programs and a
+// server that stand in for a microphone, a loudspeaker and a model.
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { once } from "node:events";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { join } from "node:path";
+import { test } from "node:test";
+import { BIN, lab, typing } from "./chat-bench.mjs";
+
+/** Says `parts` seconds of silence (s) and speech (v), then stays silent. */
+const MIC = `#!/usr/bin/env python3
+import math,os,struct,sys,time
+rate=int(os.environ["RATE"])
+def out(kind,s):
+    n=int(rate*float(s));a=6000 if kind=="v" else 12
+    for k in range(0,n,rate//50):
+        sys.stdout.buffer.write(b"".join(struct.pack("<h",int(a*math.sin((k+j)*0.2))) for j in range(min(rate//50,n-k))))
+        sys.stdout.buffer.flush();time.sleep(0.004)
+for p in os.environ.get("PARTS","s0.5 v1 s0.8 v1").split(): out(p[0],p[1:])
+while True: out("s",0.02);time.sleep(0.016)
+`;
+/** Writes down whatever it gets as the next of these. */
+const EAR = `#!/usr/bin/env python3
+import os,wave
+w=wave.open(os.environ["FILE"]);assert (w.getframerate(),w.getnchannels(),w.getsampwidth())==(16000,1,2)
+f=os.environ["COUNT"];n=len(open(f).read()) if os.path.exists(f) else 0
+open(f,"a").write("x")
+print([" Hello there,"," general Kenobi."," (music)"][min(n,2)]);open(f+".len","a").write("%.1f "%(w.getnframes()/16000))
+`;
+
+async function sound(t, voice = {}, replies = []) {
+  const l = await lab(t, replies);
+  const bin = join(l.root, "bin");
+  mkdirSync(bin);
+  for (const [name, text] of [
+    ["mic", MIC],
+    ["ear", EAR],
+  ]) {
+    writeFileSync(join(bin, name), text);
+    chmodSync(join(bin, name), 0o755);
+  }
+  l.env.COUNT = join(l.root, "count");
+  l.played = join(l.root, "played");
+  mkdirSync(join(l.root, "config"), { recursive: true });
+  writeFileSync(
+    join(l.root, "config", "config.json"),
+    JSON.stringify({
+      chat: { words: "off", spelling: false },
+      voice: {
+        record: join(bin, "mic"),
+        transcribe: join(bin, "ear"),
+        play: `exec cat >> ${l.played}`,
+        play_file: `cat "$FILE" >> ${l.played}`,
+        ...voice,
+      },
+    }),
+  );
+  return l;
+}
+const chat = (l) => ["chat", l.src, "--url", l.url, "--model", "m"];
+const wait = (ms) =>
+  new Promise((r) => {
+    setTimeout(r, ms);
+  });
+async function until(what, why) {
+  for (let k = 0; k < 400; k += 1) {
+    const x = what();
+    if (x) return x;
+    await wait(25);
+  }
+  return assert.fail(`never: ${why}`);
+}
+const run = async (l, args, env = {}) => {
+  const child = spawn(BIN, args, {
+    cwd: l.src,
+    env: { ...l.env, ...env },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const r = { out: "", err: "" };
+  child.stdout.on("data", (d) => (r.out += d));
+  child.stderr.on("data", (d) => (r.err += d));
+  [r.code] = await once(child, "close");
+  return r;
+};
+
+test("/dictate writes at each pause what was said, and stops at Enter", async (t) => {
+  const l = await sound(t);
+  const s = await typing(t, l, ...chat(l));
+  await s.see(/›/);
+  s.type("/dictate\r");
+  await s.see(/● recording/);
+  await s.see(/› Hello there,/, "the first part while the second is spoken");
+  await s.see(/› Hello there, general Kenobi\./);
+  s.type("\r");
+  await wait(600);
+  assert.equal(l.asked.length, 0, "it is not sent by itself");
+  s.type(" And more\r");
+  await until(() => l.asked.length > 0, "a question");
+  assert.match(l.asked[0].body.messages.at(-1).content, /Hello there, general Kenobi\. And more/);
+  const long = readFileSync(`${l.env.COUNT}.len`, "utf8").trim().split(" ").map(Number);
+  assert.ok(
+    long.length === 2 && long.every((x) => x > 0.9 && x < 1.7),
+    `cut around the words: ${long}`,
+  );
+});
+
+test("holding space records and letting go sends, if so set; a tap is a space", async (t) => {
+  const l = await sound(t, { hold: true, submit: "release-complete" });
+  const s = await typing(t, l, ...chat(l));
+  await s.see(/›/);
+  s.type("a b");
+  await wait(300);
+  s.type(" ");
+  await wait(300);
+  for (let k = 0; k < 90; k += 1) {
+    s.type(" ");
+    await wait(35);
+  }
+  await until(() => l.asked.length > 0, "a question at release");
+  assert.match(l.asked[0].body.messages.at(-1).content, /a b +Hello there, general Kenobi\./);
+  assert.doesNotMatch(l.asked[0].body.messages.at(-1).content, / {4}/);
+});
+
+test("Ctrl-C drops a dictation, and trouble with the microphone is told", async (t) => {
+  const l = await sound(t);
+  const s = await typing(t, l, ...chat(l));
+  await s.see(/›/);
+  s.type("/dictate\r");
+  await s.see(/Hello there/);
+  s.type("\u0003");
+  await wait(400);
+  s.type("typed\r");
+  await until(() => l.asked.length > 0, "a question");
+  assert.doesNotMatch(l.asked[0].body.messages.at(-1).content, /Hello/);
+  const b = await sound(t, { record: "echo no microphone >&2; exit 1" });
+  const x = await typing(t, b, ...chat(b));
+  await x.see(/›/);
+  x.type("/dictate\r");
+  await x.see(/cannot record: no microphone/);
+});
+
+test("agent say and /say read text aloud, without code and marks", async (t) => {
+  const said = "Done, see **the file**.\n\n```\nsecret code\n```\nAll [is well](http://x.y).";
+  const l = await sound(
+    t,
+    { say: 'cat "$TEXT_FILE" > "$OUT"; echo " $VOICE $SPEED" >> "$OUT"', aloud: true },
+    [{ say: said }],
+  );
+  const r = await run(l, ["say", "good morning", "--voice", "edwin", "--speed", "1.2"]);
+  assert.equal(r.code, 0, r.err);
+  assert.equal(readFileSync(l.played, "utf8"), "good morning edwin 1.20\n");
+  const out = join(l.root, "x.wav");
+  writeFileSync(join(l.src, "notes.md"), "from a file");
+  assert.equal((await run(l, ["say", "-f", "notes.md", "-o", out])).code, 0);
+  assert.match(readFileSync(out, "utf8"), /^from a file/);
+  assert.notEqual((await run(l, ["say"])).code, 0);
+  const s = await typing(t, l, ...chat(l));
+  await s.see(/›/);
+  s.type("go\r");
+  const heard = () => readFileSync(l.played, "utf8");
+  await until(() => heard().includes("All is well."), "the answer aloud");
+  assert.match(heard(), /Done, see the file\./);
+  assert.doesNotMatch(heard(), /secret|http/);
+});
+
+/** Speaks and listens as OpenAI's servers do. */
+async function server(t, on) {
+  const s = { got: [], heads: [], forms: [] };
+  const http = createServer(async (req, res) => {
+    const body = [];
+    for await (const c of req) body.push(c);
+    s.forms.push([req.url, req.headers, Buffer.concat(body).toString("latin1")]);
+    if (req.url.includes("/realtime/calls")) {
+      res.writeHead(201, { Location: "/v1/realtime/calls/rtc_1" });
+      res.end("v=0 answer\r\n");
+    } else if (req.url.endsWith("/transcriptions")) res.end(JSON.stringify({ text: "from the server" }));
+    else res.end("RIFFsound");
+  });
+  http.on("upgrade", (req, sock) => {
+    s.heads.push([req.url, req.headers]);
+    const accept = createHash("sha1")
+      .update(`${req.headers["sec-websocket-key"]}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
+      .digest("base64");
+    sock.write(
+      `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`,
+    );
+    s.send = (x) => {
+      const b = Buffer.from(JSON.stringify(x));
+      const h =
+        b.length < 126
+          ? Buffer.from([129, b.length])
+          : Buffer.from([129, 126, b.length >> 8, b.length & 255]);
+      sock.write(Buffer.concat([h, b]));
+    };
+    let buf = Buffer.alloc(0);
+    sock.on("error", () => {});
+    sock.on("end", () => (s.closed = true));
+    sock.on("data", (d) => {
+      buf = Buffer.concat([buf, d]);
+      while (buf.length >= 6) {
+        let n = buf[1] & 127;
+        let at = 2;
+        if (n === 126) {
+          n = buf.readUInt16BE(2);
+          at = 4;
+        }
+        if (buf.length < at + 4 + n) return;
+        const mask = buf.subarray(at, at + 4);
+        const text = Buffer.from(
+          buf.subarray(at + 4, at + 4 + n).map((x, k) => x ^ mask[k % 4]),
+        ).toString();
+        buf = buf.subarray(at + 4 + n);
+        const m = JSON.parse(text);
+        s.got.push(m);
+        on?.(m, s);
+      }
+    });
+  });
+  http.listen(0, "127.0.0.1");
+  await once(http, "listening");
+  t.after(() => {
+    http.closeAllConnections();
+    http.close();
+  });
+  s.url = `http://127.0.0.1:${http.address().port}/v1`;
+  return s;
+}
+const provider = (l, url) => {
+  const at = join(l.root, "config", "config.json");
+  const c = JSON.parse(readFileSync(at, "utf8"));
+  c.providers = { far: { url, key_env: "FAR_KEY" } };
+  l.env.FAR_KEY = "sk-voice";
+  writeFileSync(at, JSON.stringify(c));
+};
+
+test("a server writes down speech and reads aloud", async (t) => {
+  const far = await server(t);
+  const l = await sound(t, {
+    transcribe: "",
+    listener: "far/scribe",
+    speaker: "far/reader",
+    language: "en",
+  });
+  provider(l, far.url);
+  const s = await typing(t, l, ...chat(l));
+  await s.see(/›/);
+  s.type("/dictate\r");
+  await s.see(/› from the server/);
+  const [, heads, form] = far.forms[0];
+  assert.equal(heads.authorization, "Bearer sk-voice");
+  assert.match(form, /name="model"\r\n\r\nscribe[^]*name="language"\r\n\r\nen/);
+  assert.match(form, /RIFF/);
+  assert.equal((await run(l, ["say", "hi", "--voice", "ash"])).code, 0);
+  const spoken = far.forms.find((f) => f[0].endsWith("/audio/speech"));
+  assert.deepEqual(JSON.parse(spoken[2]), {
+    model: "reader",
+    input: "hi",
+    voice: "ash",
+    response_format: "wav",
+    speed: 1,
+  });
+  assert.match(readFileSync(l.played, "latin1"), /RIFFsound/);
+});
+
+test("/live talks, gives work to the chat, and can be spoken over", async (t) => {
+  const pcm = Buffer.alloc(48_000, 7).toString("base64");
+  const far = await server(t, (m, s) => {
+    if (m.type === "session.update") {
+      s.send({ type: "response.output_audio.delta", item_id: "i1", delta: pcm });
+      s.send({ type: "response.output_audio_transcript.done", transcript: "Good morning." });
+    }
+    if (m.type === "conversation.item.create")
+      s.send({
+        type: "response.output_audio_transcript.done",
+        transcript: `It said ${m.item.output}`,
+      });
+  });
+  const l = await sound(t, { live: "far/talker", headphones: true }, [
+    { say: "there are 3 files" },
+  ]);
+  provider(l, far.url);
+  const s = await typing(t, l, ...chat(l));
+  await s.see(/›/);
+  s.type("/live\r");
+  await s.see(/● VOICE · voice: Good morning\./);
+  assert.equal(far.heads[0][0], "/v1/realtime?model=talker");
+  assert.equal(far.heads[0][1].authorization, "Bearer sk-voice");
+  const first = far.got[0].session;
+  assert.equal(first.tools[0].name, "work");
+  assert.equal(first.audio.input.format.rate, 24_000);
+  await until(
+    () => far.got.some((m) => m.type === "input_audio_buffer.append"),
+    "sound from the microphone",
+  );
+  await until(
+    () => existsSync(l.played) && readFileSync(l.played).length >= 48_000,
+    "sound played",
+  );
+  // The person speaks over an answer that is still being heard.
+  far.send({ type: "response.output_audio.delta", item_id: "i2", delta: pcm });
+  far.send({ type: "input_audio_buffer.speech_started" });
+  const cut = await until(
+    () => far.got.find((m) => m.type === "conversation.item.truncate"),
+    "it is cut off",
+  );
+  assert.ok(cut.item_id === "i2" && cut.audio_end_ms < 1000);
+  far.send({
+    type: "conversation.item.input_audio_transcription.completed",
+    transcript: "How many files?",
+  });
+  await s.see(/you: How many files\?/);
+  far.send({
+    type: "response.output_item.done",
+    item: {
+      type: "function_call",
+      name: "work",
+      call_id: "c1",
+      arguments: '{"request":"count the files"}',
+    },
+  });
+  await until(() => l.asked.length > 0, "the chat does it");
+  assert.match(l.asked[0].body.messages.at(-1).content, /count the files/);
+  await s.see(/It said there are 3 files/);
+  assert.equal(far.got.find((m) => m.type === "conversation.item.create").item.call_id, "c1");
+  assert.equal(
+    far.got.at(-1).type === "response.create" || far.got.some((m) => m.type === "response.create"),
+    true,
+  );
+  s.type("\u000c");
+  await until(() => far.closed, "Ctrl-L ends it");
+});
+
+test("a voice at an address of its own must prove who it is", async (t) => {
+  const l = await sound(t, { live: "far/talker" });
+  const key = join(l.root, "k.pem");
+  const cert = join(l.root, "c.pem");
+  const made = spawn(
+    "openssl",
+    [
+      "req",
+      "-x509",
+      "-newkey",
+      "rsa:2048",
+      "-nodes",
+      "-keyout",
+      key,
+      "-out",
+      cert,
+      "-days",
+      "2",
+      "-subj",
+      "/CN=localhost",
+      "-addext",
+      "subjectAltName=DNS:localhost",
+    ],
+    { stdio: "ignore" },
+  );
+  assert.equal((await once(made, "close"))[0], 0);
+  const { createServer: secure } = await import("node:https");
+  const seen = [];
+  const door = secure({ key: readFileSync(key), cert: readFileSync(cert) });
+  door.on("upgrade", (req, sock) => {
+    seen.push(req.headers.authorization);
+    const accept = createHash("sha1")
+      .update(`${req.headers["sec-websocket-key"]}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
+      .digest("base64");
+    sock.write(
+      `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`,
+    );
+    const b = Buffer.from(
+      '{"type":"response.output_audio_transcript.done","transcript":"over TLS"}',
+    );
+    sock.write(Buffer.concat([Buffer.from([129, b.length]), b]));
+  });
+  door.listen(0, "127.0.0.1");
+  await once(door, "listening");
+  t.after(() => {
+    door.closeAllConnections();
+    door.close();
+  });
+  provider(l, `https://localhost:${door.address().port}/v1`);
+  const s = await typing(t, l, ...chat(l));
+  await s.see(/›/);
+  s.type("/live\r");
+  await s.see(/○ voice · localhost:\d+ is not who it says/);
+  assert.deepEqual(seen, [], "the key is not sent to it");
+  l.env.SSL_CERT_FILE = cert;
+  const again = await typing(t, l, ...chat(l));
+  await again.see(/›/);
+  again.type("/live\r");
+  await again.see(/● VOICE · voice: over TLS/);
+  assert.deepEqual(seen, ["Bearer sk-voice"]);
+});
+
+test("agent voice fetches a model for whisper-cli and tells what is here", async (t) => {
+  const files = createServer((req, res) =>
+    res.end(req.url.includes("tiny") ? "lmggmodel" : "<html>no</html>"),
+  );
+  files.listen(0, "127.0.0.1");
+  await once(files, "listening");
+  t.after(() => files.close());
+  const l = await sound(t, { transcribe: "" });
+  const env = { AGENT_WHISPER_FROM: `http://127.0.0.1:${files.address().port}` };
+  assert.match((await run(l, ["voice"])).out, /listens +nothing/);
+  assert.notEqual((await run(l, ["voice", "get", "../x"], env)).code, 0);
+  assert.match((await run(l, ["voice", "get", "base"], env)).err, /no model of whisper\.cpp/);
+  assert.equal((await run(l, ["voice", "get", "tiny"], env)).code, 0);
+  const whisper = join(l.root, "bin", "whisper-cli");
+  writeFileSync(whisper, '#!/bin/sh\necho " heard with $2"\n');
+  chmodSync(whisper, 0o755);
+  l.env.PATH = `${join(l.root, "bin")}:${process.env.PATH}`;
+  assert.match((await run(l, ["voice"])).out, /listens .*ggml-tiny\.bin[^]*✓ whisper\/tiny/);
+  const s = await typing(t, l, ...chat(l));
+  await s.see(/›/);
+  s.type("/dictate\r");
+  await s.see(/heard with .*ggml-tiny\.bin/);
+});
+
+test("an extension starts a live voice on a connection of its own", async (t) => {
+  const far = await server(t, (m, s) => {
+    if (m.type === "session.update") {
+      s.send({ type: "conversation.item.input_audio_transcription.completed", transcript: "How many files?" });
+      s.send({ type: "response.output_item.done", item: { type: "function_call", name: "work", call_id: "c1", arguments: '{"request":"count the files"}' } });
+    }
+    if (m.type === "conversation.item.create")
+      s.send({ type: "response.output_audio_transcript.done", transcript: `It said ${m.item.output}` });
+  });
+  const l = await sound(t, { live: "far/talker" }, [{ say: "there are 3 files" }]);
+  provider(l, far.url);
+  const log = join(l.root, "log");
+  writeFileSync(
+    join(l.root, "call.mjs"),
+    `import { appendFileSync } from "node:fs";
+const note = (x) => appendFileSync(${JSON.stringify(log)}, JSON.stringify(x) + "\\n");
+let live;
+export default (pi) => {
+  pi.registerCommand("call", { handler: async (args, ctx) => {
+    try {
+      live = await ctx.startLive({ sdpOffer: args === "none" ? "" : "v=0 offer", voice: "alto", instructions: "Be kind.",
+        onPhase: (phase) => note({ phase }), onTranscript: (transcript) => note({ transcript }),
+        onEnd: (e) => note({ end: e?.message ?? null }) });
+      note({ answer: live.sdpAnswer });
+    } catch (e) { note({ failed: e.message }); }
+  } });
+  pi.registerCommand("hang", { handler: async () => { await live.stop(); note({ hung: true }); } });
+};
+`,
+  );
+  const s = await typing(t, l, ...chat(l), "-e", join(l.root, "call.mjs"));
+  const seen = () => (existsSync(log) ? readFileSync(log, "utf8") : "");
+  await s.see(/›/);
+  s.type("/call none\r");
+  await until(() => seen().includes("failed"), "an empty offer is refused");
+  assert.match(seen(), /\{"end":"there is no sdpOffer"\}\n\{"failed":"there is no sdpOffer"\}/);
+  writeFileSync(log, "");
+  s.type("/call\r");
+  await until(() => seen().includes('"answer"'), `the answer: ${seen()}`);
+  assert.match(seen(), /\{"answer":"v=0 answer/);
+  const [url, heads, body] = far.forms.find((f) => f[0].includes("/realtime/calls"));
+  assert.equal(url, "/v1/realtime/calls?model=talker");
+  assert.equal(heads.authorization, "Bearer sk-voice");
+  assert.equal(body, "v=0 offer");
+  assert.equal(far.heads[0][0], "/v1/realtime?call_id=rtc_1");
+  const first = far.got[0].session;
+  assert.equal(first.audio.output.voice, "alto");
+  assert.match(first.instructions, /Be kind\./);
+  await until(() => seen().includes("It said there are 3 files"), `the work: ${seen()}`);
+  assert.match(l.asked[0].body.messages.at(-1).content, /count the files/);
+  assert.match(seen(), /"phase":"working"/);
+  assert.match(seen(), /"transcript":\{"role":"user","text":"How many files\?"\}/);
+  s.type("/hang\r");
+  await until(() => seen().includes('"hung"'), `it hangs up: ${seen()}`);
+  assert.equal(seen().match(/"end"/g).length, 1);
+  assert.match(seen(), /\{"end":null\}/);
+  await until(() => far.closed, "the control socket closes");
+});

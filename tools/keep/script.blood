@@ -1,0 +1,150 @@
+/// What a script or an agent can do with a kept program, without a window.
+namespace keep
+
+priv const LATE: u8 = 124u8
+
+priv fn one_of(word: str, all: [str]) -> bool {
+    for w in all { if w == word { return true } }
+    false
+}
+
+/// The bytes a terminal sends for a key; none for a name that is not known.
+pub fn key_bytes(name: str, app_cursor: bool) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let plain = match name {
+        "enter" => "\r", "tab" => "\t", "esc" => "\u{1b}", "space" => " ", "backspace" => "\u{7f}", "shift-tab" => "\u{1b}[Z",
+        "delete" => "\u{1b}[3~", "insert" => "\u{1b}[2~", "page-up" => "\u{1b}[5~", "page-down" => "\u{1b}[6~",
+        "f1" => "\u{1b}OP", "f2" => "\u{1b}OQ", "f3" => "\u{1b}OR", "f4" => "\u{1b}OS", "f5" => "\u{1b}[15~", "f6" => "\u{1b}[17~",
+        "f7" => "\u{1b}[18~", "f8" => "\u{1b}[19~", "f9" => "\u{1b}[20~", "f10" => "\u{1b}[21~", "f11" => "\u{1b}[23~", "f12" => "\u{1b}[24~",
+        _ => "",
+    }
+    let turn = match name { "up" => "A", "down" => "B", "right" => "C", "left" => "D", "home" => "H", "end" => "F", _ => "" }
+    if !plain.is_empty() { out.push_bytes(std.bytes.of_str(plain).view_of()) }
+    if !turn.is_empty() { out.push_bytes(std.bytes.of_str("${if app_cursor { "\u{1b}O" } else { "\u{1b}[" }}$turn").view_of()) }
+    if name.len() == 6u64 && name.starts_with("ctrl-") {
+        let b: u8 = std.bytes.of_str(name)[5]
+        if b >= 97u8 && b <= 122u8 { out.push(b - 96u8) }
+    }
+    if name.len() == 5u64 && name.starts_with("alt-") { out.push(27u8); out.push(std.bytes.of_str(name)[4]) }
+    out
+}
+
+/// Asks the keeper of `name` one thing and gives its answer.
+priv fn ask_one(name: str, kind: u8, body: [u8], want: u8) -> Vec<u8> needs { Visit } fails { Failed } {
+    let line = reached(name)?
+    let box = Inbox {}
+    let _ = send(line, kind, body)
+    let got = first_frame(line, mut box)
+    leave(line)
+    match got {
+        .Some(f) if f.kind == want => f.body.clone(),
+        _ => fail Failed { why: "the keeper of $name does not know this yet: it was started by an older version. End the program and start it again" },
+    }
+}
+
+priv fn reached(name: str) -> i32 needs { Visit } fails { Failed } {
+    match call(socket_of(name)?) { .Ok(fd) => fd, .Err(_) => fail Failed { why: "nothing is kept as $name" } }
+}
+
+priv fn about(name: str) -> About needs { Visit } fails { Failed } {
+    let text = utf8(ask_one(name, ASK, [], ABOUT)?.view_of()) ?? ""
+    std.json.decode<About>(text) ?? fail Failed { why: "the keeper of $name gave an answer that is not understood" }
+}
+
+priv fn whole(text: str, what: str) -> u64 fails { Failed } {
+    let n = std.num.parse_u64(text) ?? 1_000_001
+    if n <= 1_000_000 { n } else { fail Failed { why: "$what is a whole number: $text" } }
+}
+
+priv fn size_from(text: str) -> [u8; 4] fails { Failed } {
+    let parts = std.text.split(text, "x")
+    if parts.len() != 2 { fail Failed { why: "--size is COLUMNSxROWS, such as 120x40" } }
+    let (cols, rows) = (whole(parts[0], "--size")?, whole(parts[1], "--size")?)
+    if cols < 2 || rows < 2 || cols > 1000 || rows > 1000 { fail Failed { why: "--size is from 2x2 to 1000x1000" } }
+    [(rows & 255u64).to_u8(), (rows >> 8u64).to_u8(), (cols & 255u64).to_u8(), (cols >> 8u64).to_u8()]
+}
+
+pub fn script(verb: str, name: str, more: [str], me: str) -> u8 needs { Keep, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    match verb {
+        "start" => {
+            let size = size_from("120x40")?
+            let at: u64 = 0
+            if more.len() > 1 && more[0] == "--size" { size = size_from(more[1])?; at = 2 }
+            let words = after_dashes(more[at..more.len()])?
+            if words.is_empty() { fail Failed { why: "say what to start: keep start $name -- PROGRAM" } }
+            if call(socket_of(name)?) is .Ok(there) { leave(there); fail Failed { why: "$name runs already" } }
+            leave(reach(name, words, me)?)
+            let _ = ask_one(name, START, size[0..4], HEARD)?
+            0u8
+        },
+        "show" => {
+            let lines: [u8; 1] = [if more.len() > 0 && more[0] == "--all" { 1u8 } else { 0u8 }]
+            let text = utf8(ask_one(name, SHOW, lines[0..1], SCREEN)?.view_of()) ?? ""
+            std.sys.Stdio.write_out("${std.text.trim_end(text)}\n")?
+            0u8
+        },
+        "type" => {
+            if more.is_empty() { fail Failed { why: "say what to type" } }
+            let _ = ask_one(name, TYPE, std.bytes.of_str(more[0]).view_of(), HEARD)?
+            if more.len() > 1 && more[1] == "--enter" { let _ = ask_one(name, PRESS, std.bytes.of_str("enter").view_of(), HEARD)? }
+            0u8
+        },
+        "press" => {
+            if more.is_empty() { fail Failed { why: "say which keys" } }
+            for k in more { if key_bytes(k, false).is_empty() { fail Failed { why: "there is no key $k" } } }
+            for k in more { let _ = ask_one(name, PRESS, std.bytes.of_str(k).view_of(), HEARD)? }
+            0u8
+        },
+        _ => patient(name, more)?,
+    }
+}
+
+priv fn patient(name: str, more: [str]) -> u8 needs { Keep, std.sys.Stdio } fails { Failed } {
+    let kind: str = ""
+    let what: str = ""
+    let until: Option<i64> = .None
+    let at: u64 = 0
+    while at < more.len() {
+        let w = more[at].clone()
+        if w == "--end" { kind = w; at += 1; continue }
+        if at + 1 >= more.len() || !one_of(w, ["--text", "--idle", "--state", "--timeout"]) { fail Failed { why: "wait for --text TEXT, --idle SECONDS, --state STATE or --end; and --timeout SECONDS" } }
+        if w == "--timeout" { until = .Some(std.sys.Clock.wall().ns + whole(more[at + 1], w)?.to_i64() * 1_000_000_000) } else { kind = w; what = more[at + 1].clone() }
+        at += 2
+    }
+    if kind.is_empty() || (kind == "--text" && what.is_empty()) { fail Failed { why: "say what to wait for" } }
+    if kind == "--state" && !one_of(what, ["idle", "working", "done", "blocked", "error"]) { fail Failed { why: "a state is idle, working, done, blocked or error" } }
+    let idle = if kind == "--idle" { whole(what, kind)?.to_i64() * 1000 } else { 0 }
+    // Staying connected tells us of the end, whatever we wait for.
+    let line = reached(name)?
+    let _ = send(line, WATCH, [])
+    let box = Inbox {}
+    if !(first_frame(line, mut box) is .Some(f) && f.kind == HEARD) { leave(line); fail Failed { why: "the keeper of $name was started by an older version. End the program and start it again" } }
+    let out: Result<u8, Failed> = try watch_for(name, line, mut box, kind, what, idle, until)
+    leave(line)
+    out?
+}
+
+priv fn watch_for(name: str, line: i32, mut box: Inbox, kind: str, what: str, idle: i64, until: Option<i64>) -> u8 needs { Keep } fails { Failed } {
+    while true {
+        while next_frame(mut box) is .Some(f) {
+            if f.kind != ENDED { continue }
+            if kind == "--end" { return if f.body.is_empty() { 1u8 } else { f.body[0] } }
+            fail Failed { why: "$name ended first" }
+        }
+        // It may end between two questions; the line then says so.
+        let met = match kind {
+            "--text" => { let got = try ask_one(name, SHOW, [1u8], SCREEN); got is .Ok(t) && (utf8(t.view_of()) ?? "").contains(what) },
+            "--idle" => { let got = try about(name); got is .Ok(a) && a.quiet_ms >= idle },
+            "--state" => { let got = try about(name); got is .Ok(a) && a.state == what },
+            _ => false,
+        }
+        if met { return 0u8 }
+        if until is .Some(end) && std.sys.Clock.wall().ns >= end { return LATE }
+        if wait([line], [false], 100i32)[0] != 0i16 {
+            let into = hear(line)
+            if into.len() == 0u64 { fail Failed { why: "the keeper of $name has stopped" } }
+            box.held.push_bytes(into.view_of())
+        }
+    }
+    LATE
+}

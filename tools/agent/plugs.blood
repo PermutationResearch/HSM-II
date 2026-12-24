@@ -1,0 +1,106 @@
+namespace agent
+
+/// Programs of the person's own around the tools and as tools. They are in the
+/// person's settings, or in a pack they added; a project cannot bring any,
+/// since anyone can write a project.
+@derive(std.Json)
+priv struct Hook { tool: str = "", run: str }
+@derive(std.Json)
+priv struct OwnTool { about: str = "", input: std.json.Value = .Null, run: str, free: bool = false }
+
+/// The settings `key` of the person and of each pack.
+pub fn plugged(key: str, root: str) -> Vec<std.json.Value> needs { std.sys.Fs, std.sys.Env } {
+    let ours = settings_folder()
+    let out: Vec<std.json.Value> = []
+    let files: Vec<str> = [std.path.join(ours, "config.json")]
+    for p in packs(root) { files.push(std.path.join(p, "pack.json")) }
+    for f in files {
+        let v = std.json.Value.parse(file_text(f) ?? "{}") ?? continue
+        let got = dig(v, [key.clone()])
+        if !(got is .Null) { out.push(got) }
+    }
+    out
+}
+
+/// Runs the hooks of a moment: `before` and `after` a tool, or at the `start`
+/// and `end` of a chat. Each is told what happens as JSON. One that ends with 2
+/// forbids it, and says why; one before a tool may print other input for it.
+pub fn Shop.hooks(s: Shop, when: str, tool: str, input: str, output: str) -> str needs { Machine } fails { Failed } {
+    let now = input.clone()
+    for group in plugged("hooks", s.root) {
+        for h in parts_of(dig(group, [when.clone()])) {
+            let one = std.json.decode<Hook>(h.encode()) ?? fail Failed { why: "a hook in the settings needs `run`, and may have `tool`" }
+            if !one.tool.is_empty() && !fits(one.tool, tool) { continue }
+            let cmd = std.sys.command("/bin/bash")
+            for a in ["-c", one.run.clone()] { std.sys.arg(mut cmd, a) }
+            std.sys.in_dir(mut cmd, s.root)
+            cmd.timeout_ns = 60_000_000_000
+            let ran = try { talk(cmd, "{\"when\":\"$when\",\"tool\":${std.json.encode(tool)},\"input\":${if now.is_empty() { "null" } else { now }},\"output\":${std.json.encode(output)},\"cwd\":${std.json.encode(s.root)}}")? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot run a hook: ${kind.message()}" } }
+            if ran.code == 2 { fail Failed { why: "Blocked by a hook of the person: ${clip(std.text.trim("${ran.text}${ran.note}"), 2_000)}" } }
+            // One that breaks must not let through what it was there to stop.
+            if ran.code != 0 && when == "before" { fail Failed { why: "Not done: a hook of the person failed: ${clip(std.text.trim(ran.note), 600)}" } }
+            if when != "before" || std.text.trim(ran.text).is_empty() { continue }
+            let new = dig(std.json.Value.parse(ran.text) ?? std.json.Value.Null, ["input"])
+            if new is .Object { .. } { now = new.encode() }
+        }
+    }
+    now
+}
+
+pub fn own_offers(root: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    let out: str = ""
+    for group in plugged("tools", root) {
+        // The same word in `chat.tools` chooses tools; this one is an object.
+        for name in names_in(group) {
+            let t = std.json.decode<OwnTool>(dig(group, [name.clone()]).encode()) ?? continue
+            out.push(",{\"name\":${std.json.encode(name)},\"description\":${std.json.encode(t.about)},\"inputSchema\":${if t.input is .Null { "{\"type\":\"object\"}" } else { t.input.encode() }}}")
+        }
+    }
+    out
+}
+
+/// One of their own tools: a command that gets its input as JSON, and as
+/// `$INPUT`. It has the limits of the others, unless they set `free`.
+pub fn Shop.own_tool(s: Shop, name: str, input: str) -> Option<str> needs { Machine } fails { Failed } {
+    for group in plugged("tools", s.root) {
+        if group.get_view(name) is .None { continue }
+        let t = std.json.decode<OwnTool>(dig(group, [name.clone()]).encode()) ?? fail Failed { why: "the settings of $name are not understood" }
+        let ran = if t.free {
+            let cmd = std.sys.command("/bin/bash")
+            for a in ["-c", t.run.clone()] { std.sys.arg(mut cmd, a) }
+            std.sys.in_dir(mut cmd, s.root)
+            cmd.timeout_ns = 600_000_000_000
+            let r = try { talk(cmd, input)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot run $name: ${kind.message()}" } }
+            Ran { code: r.code, text: "${r.text}${r.note}" }
+        } else { s.run(["/bin/bash", "-c", "export INPUT=\"$$1\"; printf %s \"$$1\" | { ${t.run}\n}", name.clone(), input.clone()], LONGEST)? }
+        let text = s.shown(ran.text, SHOWN)?
+        if ran.code != 0 { fail Failed { why: "$text\n[exit ${ran.code}] ${ran.note}" } }
+        return .Some(if text.is_empty() { "[no output]" } else { text })
+    }
+    .None
+}
+
+/// Rules that are said only when they are broken: a pattern in what the model
+/// writes, and the words it then gets. Theirs and the project's.
+@derive(std.Json)
+pub struct Watch { pub when: str, pub say: str, pub name: str = "" }
+
+pub fn watches(root: str) -> Vec<Watch> needs { std.sys.Fs, std.sys.Env } {
+    let out: Vec<Watch> = []
+    if !run_allows(root, "rules", "enabled") { return out }
+    let all = plugged("watch", root)
+    all.push(dig(std.json.Value.parse(file_text(std.path.join(root, ".agent/config.json")) ?? "{}") ?? std.json.Value.Null, ["watch"]))
+    for group in all { for w in parts_of(group) { out.push(std.json.decode<Watch>(w.encode()) ?? continue) } }
+    for w in pack_watches(root) { out.push(Watch { when: w.when.clone(), say: w.say.clone() }) }
+    out
+}
+
+/// The first rule that a text breaks.
+pub fn broken_rule(all: [Watch], text: str) -> Option<u64> {
+    for k in 0..all.len() {
+        let parsed = regex.parse_runtime(all[k].when) ?? continue
+        let m = regex.Matcher.from_parsed(parsed, regex.CompileOptions { budget: .Runtime }) ?? continue
+        if regex.is_match(m, text) { return .Some(k) }
+    }
+    .None
+}

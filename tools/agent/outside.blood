@@ -1,17 +1,18 @@
 namespace agent
 
 @derive(std.Json)
-priv struct Server { command: str = "", args: Vec<str> = [], env: std.Map<str, str> = std.Map.new(), url: str = "" }
+priv struct Server { command: str = "", cwd: str = "", args: Vec<str> = [], env: std.Map<str, str> = std.Map.new(), url: str = "", headers: std.Map<str, str> = std.Map.new(), disabled: bool = false }
 @derive(std.Json)
 priv struct Servers { mcpServers: std.Map<str, Server> }
 
 /// A server the person named, which runs with their own rights, not ours.
 priv struct Link { name: str, child: std.sys.IoChild, got: std.bytes.Bytes, sent: u64 = 0 }
-/// One of its tools, under a name that also says whose it is.
-priv struct Reach { name: str, link: u64, real: str, about: str, schema: str }
+/// One of its tools, under a name that also says whose it is. It is one of the
+/// `sites` if `far`, else of the `links`.
+priv struct Reach { name: str, far: bool, link: u64, real: str, about: str, schema: str }
 
 /// Tools of other programs (Model Context Protocol), for as long as one turn.
-pub struct Outside { priv links: Vec<Link>, priv reach: Vec<Reach> }
+pub struct Outside { priv links: Vec<Link>, priv sites: Vec<Site>, priv reach: Vec<Reach>, pub peers: Vec<Peer>, pub bug: Bug }
 
 @derive(std.Json)
 priv struct OutsideTool { name: str, description: str = "", inputSchema: std.json.Value = .Null }
@@ -22,7 +23,7 @@ priv struct OutsidePart { type: str = "", text: str = "" }
 @derive(std.Json)
 priv struct OutsideAnswer { content: Vec<OutsidePart> = [], isError: bool = false, structuredContent: std.json.Value = .Null }
 
-pub fn Outside.none() -> Outside { Outside { links: [], reach: [] } }
+pub fn Outside.none() -> Outside { Outside { links: [], sites: [], reach: [], peers: [], bug: Bug {} } }
 
 /// Starts the servers in the file of the shop. While only looking there are
 /// none: nobody knows what theirs change.
@@ -35,7 +36,8 @@ pub fn Shop.outside(s: Shop) -> Outside needs { Machine } fails { Failed } {
 }
 
 pub fn Outside.close(move o: Outside) needs { Machine } {
-    let Outside { links, .. } = move o
+    let Outside { links, peers, .. } = move o
+    for p in move peers { p.end() }
     for l in move links { let Link { child, .. } = move l; child.abort() }
 }
 
@@ -47,32 +49,39 @@ priv fn Outside.start_all(mut o: Outside, s: Shop) needs { Machine } fails { Fai
     names.sort()
     for name in names {
         let v = all.mcpServers.get(name) ?? continue
-        if v.command.is_empty() { fail Failed { why: "MCP server $name has no command. Only servers that run as a program work; reach one at a URL through a program such as mcp-remote" } }
+        if v.disabled { continue }
+        if !v.url.is_empty() {
+            o.sites.push(site(name, v.url, v.headers, s.scratch)?)
+            o.meet(true, o.sites.len() - 1)?
+            continue
+        }
+        if v.command.is_empty() { fail Failed { why: "MCP server $name has neither a command nor a url" } }
         let cmd = std.sys.command(v.command)
         for a in v.args { std.sys.arg(mut cmd, a) }
-        std.sys.in_dir(mut cmd, s.root)
+        std.sys.in_dir(mut cmd, if v.cwd.is_empty() { s.root.clone() } else { v.cwd.clone() })
         let env: Vec<str> = []
         for pair in std.sys.Env.vars() { if !v.env.contains(pair.0) { env.push("${pair.0}=${pair.1}") } }
         for key in v.env.keys() { env.push("$key=${v.env.get(key) ?? ""}") }
         cmd.env = .Some(env)
         let child = try { std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true })? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot run MCP server $name: ${kind.message()}" } }
         o.links.push(Link { name: name.clone(), child, got: std.bytes.Bytes.new() })
-        o.meet(o.links.len() - 1)?
+        o.meet(false, o.links.len() - 1)?
     }
 }
 
 /// Greets a server and asks what it can do.
-priv fn Outside.meet(mut o: Outside, k: u64) needs { Machine } fails { Failed } {
-    let _ = o.links[k].request("initialize", "{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"code-agent\",\"version\":\"0.1.0\"}}", 60)?
-    o.links[k].send("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}")?
+priv fn Outside.meet(mut o: Outside, far: bool, k: u64) needs { Machine } fails { Failed } {
+    let _ = o.request(far, k, "initialize", "{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"code-agent\",\"version\":\"0.1.0\"}}", 60)?
+    if far { o.sites[k].tell("notifications/initialized")? } else { o.links[k].send("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}")? }
+    let whose = if far { o.sites[k].name.clone() } else { o.links[k].name.clone() }
     let from: str = "{}"
     for _ in 0..50 {
-        let page = std.json.decode<OutsideTools>(o.links[k].request("tools/list", from, 60)?) ?? fail Failed { why: "the tools of MCP server ${o.links[k].name} are not understood" }
+        let page = std.json.decode<OutsideTools>(o.request(far, k, "tools/list", from, 60)?) ?? fail Failed { why: "the tools of MCP server $whose are not understood" }
         for t in page.tools {
-            let name = fit("${o.links[k].name}__${t.name}")
+            let name = fit("${whose}__${t.name}")
             for r in o.reach { if r.name == name { fail Failed { why: "two tools of MCP servers are both called $name" } } }
             let schema = if t.inputSchema is .Null { "{\"type\":\"object\"}" } else { t.inputSchema.encode() }
-            o.reach.push(Reach { name, link: k, real: t.name.clone(), about: clip(t.description, 2_000), schema })
+            o.reach.push(Reach { name, far, link: k, real: t.name.clone(), about: clip(t.description, 2_000), schema })
         }
         if page.nextCursor.is_empty() { break }
         from = "{\"cursor\":${std.json.encode(page.nextCursor)}}"
@@ -93,27 +102,49 @@ priv fn fit(name: str) -> str {
 /// What each server offers, for the person to read.
 pub fn Outside.summary(o: Outside) -> str {
     let out: Vec<str> = []
-    for k in 0..o.links.len() {
-        let n: u64 = 0
-        for r in o.reach { if r.link == k { n += 1 } }
-        out.push("${o.links[k].name} ($n tools)")
+    for far in [false, true] {
+        for k in 0..if far { o.sites.len() } else { o.links.len() } {
+            let n: u64 = 0
+            for r in o.reach { if r.far == far && r.link == k { n += 1 } }
+            out.push("${if far { o.sites[k].name.clone() } else { o.links[k].name.clone() }} ($n tools)")
+        }
     }
     std.text.join(out, ", ")
 }
 
-/// All tools there are, as JSON.
-pub fn Shop.offers(s: Shop, o: Outside) -> str {
-    let all = "${TOOLS[0..TOOLS.len() - 1]}${s.help_offer()}"
+/// Its tools, by the names the model gets.
+pub fn Outside.names(o: Outside) -> Vec<str> { [r.name.clone() for r in o.reach] }
+
+/// All tools it may use, as JSON.
+pub fn Shop.offers(s: Shop, o: Outside) -> str needs { std.sys.Fs, std.sys.Env } {
+    let all = std.text.replace("${TOOLS[0..TOOLS.len() - 1]}${s.more_offers()}${s.crew_offer()}${if s.finds() { FIND_TOOL } else { "" }}", "{\"name\":\"edit\"}", edit_offer(s.edit_mode()))
     for r in o.reach { all.push(",{\"name\":${std.json.encode(r.name)},\"description\":${std.json.encode(r.about)},\"inputSchema\":${r.schema}}") }
+    let desk = s.desk()
+    all.push(ext_offers(desk))
     all.push("]")
-    all
+    let ours = std.sys.Fs.exists(std.path.join(desk, "ext.json")) ?? false
+    let off = s.unoffered()
+    let list = parts_of(std.json.Value.parse(all) ?? std.json.Value.Null)
+    let out: Vec<str> = []
+    let seen: Vec<str> = []
+    // From the end, so that a tool of an extension takes the place of ours.
+    let k = list.len()
+    while k > 0 {
+        k -= 1
+        let name = text_at(list[k], "name")
+        if seen.contains(name) || off.contains(name) || !s.may_use(name) || ours && !ext_active(desk, name) { continue }
+        seen.push(name)
+        out.push(list[k].encode())
+    }
+    out.reverse()
+    "[${std.text.join(out, ",")}]"
 }
 
 /// The same for an OpenAI-style server.
-pub fn Shop.functions(s: Shop, o: Outside) -> str {
+pub fn Shop.functions(s: Shop, o: Outside) -> str needs { std.sys.Fs, std.sys.Env } {
     let tools: Vec<str> = []
-    for t in std.json.decode<Vec<Offered>>(s.offers(o)) ?? [] {
-        tools.push("{\"type\":\"function\",\"function\":{\"name\":${std.json.encode(t.name)},\"description\":${std.json.encode(t.description)},\"parameters\":${t.inputSchema.encode()}}}")
+    for t in parts_of(std.json.Value.parse(s.offers(o)) ?? std.json.Value.Null) {
+        tools.push("{\"type\":\"function\",\"function\":{\"name\":${std.json.encode(text_at(t, "name"))},\"description\":${std.json.encode(text_at(t, "description"))},\"parameters\":${dig(t, ["inputSchema"]).encode()}}}")
     }
     std.text.join(tools, ",")
 }
@@ -121,8 +152,8 @@ pub fn Shop.functions(s: Shop, o: Outside) -> str {
 /// Calls a tool of a server; none if no server has it.
 pub fn Outside.call(mut o: Outside, name: str, input: str) -> Option<str> needs { Machine } fails { Failed } {
     let at = std.Vec.find_index(o.reach) { r => r.name == name } ?? return .None
-    let k = o.reach[at].link
-    let said = o.links[k].request("tools/call", "{\"name\":${std.json.encode(o.reach[at].real)},\"arguments\":$input}", 300)?
+    let real = o.reach[at].real.clone()
+    let said = o.request(o.reach[at].far, o.reach[at].link, "tools/call", "{\"name\":${std.json.encode(real)},\"arguments\":$input}", 300)?
     let a = std.json.decode<OutsideAnswer>(said) ?? fail Failed { why: "the answer of $name is not understood" }
     let parts: Vec<str> = []
     for p in a.content { parts.push(if p.type == "text" { p.text.clone() } else { "[${p.type} left out]" }) }
@@ -130,6 +161,10 @@ pub fn Outside.call(mut o: Outside, name: str, input: str) -> Option<str> needs 
     let text = std.text.join(parts, "\n")
     if a.isError { fail Failed { why: if text.is_empty() { "$name failed" } else { text } } }
     .Some(if text.is_empty() { "[no output]" } else { text })
+}
+
+priv fn Outside.request(mut o: Outside, far: bool, k: u64, method: str, params: str, seconds: u64) -> str needs { Machine } fails { Failed } {
+    if far { o.sites[k].request(method, params, seconds)? } else { o.links[k].request(method, params, seconds)? }
 }
 
 priv fn Link.send(mut l: Link, line: str) needs { Machine } fails { Failed } {
@@ -152,6 +187,7 @@ priv fn Link.request(mut l: Link, method: str, params: str, seconds: u64) -> str
             // Some print other things too.
             let .Ok(v) = read else { continue }
             if v.get_view("method") is .Some(asked) {
+                if v.get_view("id") is .None { ext_tell(Addons.noted("desk"), "mcp_notification", "{\"server\":${std.json.encode(l.name)},\"method\":${asked.encode()},\"params\":${(v.get("params") ?? std.json.Value.Null).encode()}}")? }
                 // It may ask us things as well; all we offer is a sign of life.
                 if v.get_view("id") is .Some(theirs) {
                     let reply = if asked.as_str() == .Some("ping") { "\"result\":{}" } else { "\"error\":{\"code\":-32601,\"message\":\"method not found\"}" }

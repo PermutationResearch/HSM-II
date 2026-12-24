@@ -1,0 +1,116 @@
+namespace agent
+
+// `edit.mode: magic`, as omp has it: the model says in words what is to change,
+// and a second model writes the replacements of each file.
+
+pub const MAGIC_EDIT: str = r#"{"name":"edit","description":"Change files by saying what is to change; another model writes the change. `input` has one section for each file: a line `# PATH`, then what to change there, exactly: name the functions and the new names and values, and give code where the wording matters. That model sees only the file and your words.","inputSchema":{"type":"object","required":["input"],"properties":{"input":{"type":"string"}}}}"#
+
+/// The sections of the input, by path; a `# ` line inside a code fence is text.
+priv fn magic_sections(input: str) -> Vec<(str, str)> fails { Failed } {
+    let out: Vec<(str, str)> = []
+    let fenced = false
+    for line in std.text.split(input, "\n") {
+        if std.text.trim_start(line).starts_with("```") { fenced = !fenced }
+        if !fenced && line.starts_with("# ") {
+            let path = std.text.trim(line[2..line.len()]).clone()
+            let seen = false
+            for k in 0..out.len() { if out[k].0 == path { seen = true } }
+            if !seen { out.push((path, "")) }
+            continue
+        }
+        if out.is_empty() {
+            if std.text.trim(line).is_empty() { continue }
+            fail Failed { why: "begin each file's section with a line `# PATH`" }
+        }
+        let last = out.len() - 1
+        out[last].1.push("$line\n")
+    }
+    if out.is_empty() { fail Failed { why: "there is no `# PATH` section" } }
+    out
+}
+
+/// One answer of the writing model applied to the draft: the new draft, or why
+/// a replacement does not fit.
+priv fn magic_applied(draft: str, said: str) -> (str, str) {
+    let from = place(said, "{", 0) ?? return (draft.clone(), "answer with the JSON object only")
+    let to: Option<u64> = try std.text.rfind(said, "}")
+    let end = match to { .Some(n) => n, .None => return (draft.clone(), "answer with the JSON object only") }
+    let v = std.json.Value.parse(said[from..end + 1]) ?? return (draft.clone(), "that is not JSON")
+    let text = draft.clone()
+    let wrong: str = ""
+    let edits = parts_of(dig(v, ["edits"]))
+    if edits.is_empty() { return (text, "`edits` is empty") }
+    for e in edits {
+        let old = text_at(e, "old_string")
+        let at: Option<u64> = if old.is_empty() { .None } else { place(text, old, 0) }
+        if at is .Some(k) && place(text, old, k + 1) is .None {
+            text = "${text[0..k]}${text_at(e, "new_string")}${text[k + old.len()..text.len()]}"
+        } else {
+            wrong.push("`${one_line(old, 80)}` is ${if at is .None { "not in the file" } else { "there more than once; give more lines around it" }}. ")
+        }
+    }
+    (text, wrong)
+}
+
+/// Has the second model change one file, with three tries.
+priv fn Shop.magic_draft(s: Shop, path: str, before: str, wanted: str) -> str needs { Machine } fails { Failed } {
+    let named = knob_word(s.root, "edit", "magic.model", "")
+    let model = if named.is_empty() { s.helpers.model.clone() } else { named }
+    let a = aside("edit", s.root, .Local, model, s.helpers.url, s.helpers.me)?
+    let asked = "Make these changes to the file $path, and nothing else.\n\n$wanted\nAnswer with JSON only: {\"edits\": [{\"old_string\": \"...\", \"new_string\": \"...\"}]}. Each old_string is copied from the file exactly, with its indentation, and is there once.\n\nThe file:\n\n$before"
+    let messages: Vec<str> = ["{\"role\":\"user\",\"content\":${std.json.encode(asked)}}"]
+    let draft = before.clone()
+    let wrong: str = ""
+    for _ in 0..3 {
+        let got = try a.mind.post(messages, "", 120)
+        if got is .Err(e) { wrong = e.why.clone(); break }
+        let .Ok(answer) = got else { break }
+        let (next, why) = magic_applied(draft, answer.said)
+        draft = next
+        wrong = why
+        if wrong.is_empty() { break }
+        messages.push("{\"role\":\"assistant\",\"content\":${std.json.encode(answer.said)}}")
+        messages.push("{\"role\":\"user\",\"content\":${std.json.encode("$wrong The other replacements are made. Answer with JSON for what is left, against the file as it is now:\n\n$draft")}}")
+    }
+    a.end()
+    let _ = try std.sys.Fs.remove_tree(a.mind.desk)
+    if !wrong.is_empty() { fail Failed { why: wrong } }
+    draft
+}
+
+/// The part that changed, as lines taken out and put in.
+priv fn magic_diff(before: str, after: str) -> str {
+    let a = std.text.lines(before)
+    let b = std.text.lines(after)
+    let head: u64 = 0
+    while head < a.len() && head < b.len() && a[head] == b[head] { head += 1 }
+    let tail: u64 = 0
+    while tail < a.len() - head && tail < b.len() - head && a[a.len() - 1 - tail] == b[b.len() - 1 - tail] { tail += 1 }
+    let out: str = "@@ line ${head + 1}\n"
+    for k in head..a.len() - tail { out.push("-${a[k]}\n") }
+    for k in head..b.len() - tail { out.push("+${b[k]}\n") }
+    clip(out, 4_000)
+}
+
+/// `edit` in magic mode: each file is changed or left alone by itself.
+pub fn Shop.magic_edit(s: Shop, input: str, mut far: Outside) -> str needs { Machine } fails { Failed } {
+    let said: Vec<str> = []
+    let changed: u64 = 0
+    for (path, wanted) in magic_sections(input)? {
+        let went = try {
+            let before = s.editable(path)?
+            // The person may have changed it while the other model wrote.
+            let after = s.magic_draft(path, before, wanted)?
+            if after == before { fail Failed { why: "nothing would change" } }
+            if s.editable(path)? != before { fail Failed { why: "the file changed meanwhile; read it and ask again" } }
+            let faults = s.changed_file(path, before, after, mut far)?
+            "[$path] changed\n${magic_diff(before, after)}$faults"
+        }
+        match went {
+            .Ok(t) => { changed += 1; said.push(t.clone()) },
+            .Err(e) => said.push("[$path] not applied: ${e.why}"),
+        }
+    }
+    if changed == 0 { fail Failed { why: std.text.join(said, "\n") } }
+    std.text.join(said, "\n")
+}

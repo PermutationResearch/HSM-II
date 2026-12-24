@@ -1,0 +1,191 @@
+namespace issues
+
+@derive(cli.Command)
+@cli.Command(name: "issues", version: "0.1.0")
+priv struct Cli { priv command: Command }
+
+@derive(cli.Command)
+priv enum Command {
+    /// Watch a repository, or change how. The rest is in the settings file.
+    Watch {
+        @cli.Command(positional: true, help: "owner/name at GitHub")
+        repo: str,
+        @cli.Command(help: "Your clone of it")
+        dir: str = ".",
+        @cli.Command(help: "A command that must pass before a change is offered")
+        check: str = "",
+        @cli.Command(help: "How it is built and tested: rust, python, npm, bun, go, or a profile of yours")
+        profile: str = "",
+    },
+    /// Say what is missing to work, and how to have GitHub tell us the news.
+    Setup,
+    /// Take the webhook, look for news, do the work, and show a page. Posts nothing.
+    Serve,
+    /// Look at GitHub for news once.
+    Look {
+        @cli.Command(help: "Take in every open issue and pull request too")
+        all: bool,
+        @cli.Command(help: "Only this repository, owner/name")
+        only: str = "",
+    },
+    /// Start what is due and wait until all is done, without a server.
+    Run,
+    /// Work on one issue, whatever its class.
+    Do {
+        @cli.Command(positional: true, help: "owner/name#12")
+        issue: str,
+        @cli.Command(help: "Leave out this gate, which fails without the change too; may be repeated")
+        skip: Vec<str>,
+    },
+    /// List what came in.
+    Ls {
+        @cli.Command(help: "What is done too")
+        all: bool,
+        json: bool,
+    },
+    /// Show what a piece of work said.
+    Log { @cli.Command(positional: true) id: str },
+    /// Look for words in all logs.
+    Find { @cli.Command(positional: true) words: str },
+    /// Do it again from the start.
+    Retry { @cli.Command(positional: true) id: str },
+    /// Stop it, whether it waits or runs.
+    Stop { @cli.Command(positional: true) id: str },
+    /// Do it before all others.
+    First { @cli.Command(positional: true) id: str },
+    /// List what is ready to be posted.
+    Drafts { json: bool },
+    /// Show one, and post it once you type yes.
+    Post { @cli.Command(positional: true) id: str },
+    /// Drop a draft.
+    Drop { @cli.Command(positional: true) id: str },
+    /// Make the labels at GitHub that are missing, once you type yes.
+    Labels { @cli.Command(positional: true) repo: str },
+    /// Have GitHub send the news to an address of yours, once you type yes.
+    Hook {
+        @cli.Command(positional: true)
+        repo: str,
+        @cli.Command(positional: true, help: "https://YOUR-NAME/webhook")
+        url: str,
+    },
+    /// Print the key of the page.
+    Key,
+    /// What the server starts for each piece of work.
+    Work { @cli.Command(positional: true) id: str },
+}
+
+priv fn setup() -> u8 needs { std.sys.Host, Posix } fails { Refused, std.sys.IoError } {
+    let s = settings()?
+    let good = true
+    for c in checks(s, true)? {
+        if !c.ok { good = false }
+        std.sys.Stdio.write_out("${if c.ok { "ok     " } else { "wrong  " }} ${c.what}${if c.ok { "" } else { ": ${c.trouble}" }}${if c.help.is_empty() { "" } else { "\n         ${c.help}" }}\n")?
+    }
+    let _ = secret("secret")?
+    std.sys.Stdio.write_out("\nSettings: ${settings_file()}\n\nNews comes in one of two ways:\n\n- We ask GitHub: set `look_minutes` in the settings, such as 5.\n- GitHub tells us: let your tunnel or proxy send https://YOUR-NAME/webhook to port ${s.port}, and say `issues hook owner/name https://YOUR-NAME/webhook`. Send only that one path.\n")?
+    if good { 0 } else { 1 }
+}
+
+priv fn run(c: Command, me: str) -> u8 needs { std.sys.Host, Posix } fails { Refused, std.sys.IoError } {
+    make_home()?
+    match c {
+        .Watch { repo, dir, check, profile } => {
+            let named = std.text.split(repo, "/")
+            if named.len() != 2 || named[0].is_empty() || named[1].is_empty() { fail Refused { why: "name it as owner/name" } }
+            let _ = sound(std.text.replace(repo, "/", "-"))?
+            let at = std.sys.Fs.resolve(dir)?
+            alone(|| {
+                let all = written()?
+                let mine = std.json.object()
+                for (k, v) in [("name", repo.clone()), ("dir", at.clone()), ("check", check.clone()), ("profile", profile.clone())] { if !v.is_empty() { mine.push(k.clone(), std.json.Value.Str { value: v.clone() }) } }
+                let own = mine.finish()
+                let list: Vec<str> = []
+                let known = false
+                for r in parts_of(dig(all, ["repos"])) {
+                    if std.text.lower(text_at(r, ["name"])) == std.text.lower(repo) { known = true; list.push(laid(r, own).encode()) } else { list.push(r.encode()) }
+                }
+                if !known { list.push(own.encode()) }
+                let next = with_field(all, "repos", std.json.Value.parse("[${std.text.join(list, ",")}]") ?? std.json.Value.Null)
+                // A profile that is not there is told now, before it is written.
+                let _ = resolved(next)?
+                put(settings_file(), std.json.encode_pretty(next))?
+            })?
+            std.sys.Stdio.write_out("$repo is watched from now on. See ${settings_file()}\n")?
+            0
+        },
+        .Setup => setup()?,
+        .Serve => serve(me)?,
+        .Look { all, only } => {
+            let s = settings()?
+            let code: u8 = 0
+            for r in s.repos {
+                if !only.is_empty() && std.text.lower(only) != std.text.lower(r.name) { continue }
+                let went = try look(s, r, all)
+                match went {
+                    .Ok(n) => std.sys.Stdio.write_out("${r.name}: $n new\n")?,
+                    .Err(Refused { why }) => { code = 1; std.sys.Stdio.eprintln("${r.name}: $why") },
+                }
+            }
+            code
+        },
+        .Run => {
+            let s = settings()?
+            while true {
+                let _ = pump(s, me)?
+                let busy = false
+                let at = now()
+                for e in events() { if e.state == "running" || e.state == "waiting" && e.after <= at { busy = true } }
+                if !busy { break }
+                std.sys.Clock.sleep(std.time.millis(200))
+            }
+            0
+        },
+        .Do { issue, skip } => {
+            let p = std.text.split_once(issue, "#") ?? fail Refused { why: "name it as owner/name#12" }
+            let s = settings()?
+            std.sys.Stdio.write_out("${order(s, s.must(p.before)?, std.num.parse_u64(p.after) ?? 0, skip)?}\n")?
+            0
+        },
+        .Ls { all, json } => {
+            let some = [e.clone() for e in events() if all || e.state != "done" && e.state != "skipped"]
+            if json { std.sys.Stdio.write_out("${std.json.encode(some)}\n")?; return 0 }
+            for e in some { std.sys.Stdio.write_out("${e.state}  ${e.id}  ${plain(e.who)}\n")?; if !e.why.is_empty() { std.sys.Stdio.write_out("    ${std.text.replace(plain(clip(e.why, 600)), "\n", "\n    ")}\n")? } }
+            if some.is_empty() { std.sys.Stdio.eprintln("nothing to do") }
+            0
+        },
+        .Log { id } => { std.sys.Stdio.write_out(log_of(id)?)?; 0 },
+        .Find { words } => { for h in find(words) { std.sys.Stdio.write_out("${h.id}: ${h.line}\n")? }; 0 },
+        .Hook { repo, url } => make_hook(settings()?.must(repo)?, url, secret("secret")?)?,
+        .Retry { id } => { again(id)?; 0 },
+        .Stop { id } => { halt(id, "stopped by hand")?; 0 },
+        .First { id } => { urge(id)?; 0 },
+        .Drafts { json } => {
+            let some = [d.clone() for d in drafts() if d.state == "ready"]
+            if json { std.sys.Stdio.write_out("${std.json.encode(some)}\n")?; return 0 }
+            for d in some { std.sys.Stdio.write_out("${d.id}  ${d.kind} for ${d.repo}#${d.number}: ${plain(d.title)}\n")? }
+            if some.is_empty() { std.sys.Stdio.eprintln("nothing is ready") } else { std.sys.Stdio.eprintln("\nread and post one: issues post ID") }
+            0
+        },
+        .Post { id } => post(id, settings()?)?,
+        .Drop { id } => {
+            let d = draft_named(id)?
+            if d.state != "ready" { fail Refused { why: "$id was ${d.state} already" } }
+            d.state = "dropped"; d.why = "dropped by hand"; d.keep()?
+            0
+        },
+        .Labels { repo } => make_labels(settings()?.must(repo)?)?,
+        .Key => { std.sys.Stdio.write_out("${secret("key")?}\n")?; 0 },
+        .Work { id } => work(id)?,
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { std.os.Libc, Posix } {
+        let me = std.os.self_path() ?? "issues"
+        try { run(cli.parse<Cli>(std.os.args())?.command, me)? } catch {
+            Refused { why } => { std.sys.Stdio.eprintln("issues: ${plain(why)}"); 2 },
+            std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("issues: $path: ${kind.message()}"); 2 },
+            u => cli.report(u),
+        }
+    }
+}

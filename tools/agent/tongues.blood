@@ -1,0 +1,512 @@
+namespace agent
+
+// A talk is kept in the words of `Chat`. Here it is put in the words of other
+// servers and their answers back. What only the same server can read, such as
+// signed thoughts, is kept beside an answer as `native`.
+
+priv const NATIVE: str = ",\"native\":{\"tongue\":"
+
+priv fn tongue_word(t: Tongue) -> str { match t { .Chat => "chat", .Claude => "anthropic", .Replies => "responses", .Gemini => "gemini" } }
+
+/// One message, as far as the tongues care.
+priv struct Spoken {
+    role: str
+    /// Text, or a list with pictures.
+    content: std.json.Value
+    calls: Vec<ToolCall> = []
+    /// For the answer of a tool: which call it answers.
+    to: str = ""
+    /// The parts as this server itself gave them.
+    native: std.json.Value = .Null
+}
+
+priv fn said_in(line: str, t: Tongue, model: str) -> Spoken {
+    let v = std.json.Value.parse(line) ?? std.json.Value.Null
+    let calls: Vec<ToolCall> = []
+    for c in parts_of(dig(v, ["tool_calls"])) {
+        let f = dig(c, ["function"])
+        calls.push(ToolCall { id: text_at(c, "id"), function: Called { name: text_at(f, "name"), arguments: text_at(f, "arguments") } })
+    }
+    let kept = dig(v, ["native"])
+    // Claude itself says which model may read whose thoughts.
+    let ours = text_at(kept, "tongue") == tongue_word(t) && (t is .Claude || text_at(kept, "model") == model)
+    Spoken { role: text_at(v, "role"), content: dig(v, ["content"]), calls, to: text_at(v, "tool_call_id"), native: if ours { dig(kept, ["parts"]) } else { .Null } }
+}
+
+priv fn text_of(content: std.json.Value) -> str {
+    if content.as_str() is .Some(s) { return s.clone() }
+    let out: str = ""
+    for p in parts_of(content) { out.push(text_at(p, "text")) }
+    out
+}
+
+/// The pictures of a message, as kind and base64.
+priv fn pictures_of(content: std.json.Value) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for p in parts_of(content) {
+        let url = text_at(dig(p, ["image_url"]), "url")
+        let semi = std.text.find(url, ";base64,") ?? continue
+        if url.starts_with("data:") { out.push((url[5..semi].clone(), url[semi + 8..url.len()].clone())) }
+    }
+    out
+}
+
+/// Other servers number their calls anew each time, and here each must differ.
+priv fn marked(id: str, mark: str) -> str {
+    let out = mark.clone()
+    for i in 0..id.len() {
+        let b = id.byte(i)
+        let fine = b >= 48 && b <= 57 || b >= 65 && b <= 90 || b >= 97 && b <= 122 || b == 95 || b == 45
+        out.push(if fine { id[i..i + 1].clone() } else { "_" })
+    }
+    out
+}
+
+priv fn arguments_of(c: ToolCall) -> str {
+    let read = try std.json.Value.parse(c.function.arguments)
+    match read { .Ok(v) if v.is_object() => v.encode(), _ => "{}" }
+}
+
+/// The messages of someone, put in one, as several in a row are not allowed.
+priv struct Turns { roles: Vec<str> = [], parts: Vec<Vec<str>> = [] }
+priv fn Turns.put(mut r: Turns, role: str, part: str) {
+    let n = r.roles.len()
+    if n > 0 && r.roles[n - 1] == role { r.parts[n - 1].push(part.clone()); return }
+    r.roles.push(role.clone())
+    r.parts.push([part.clone()])
+}
+priv fn Turns.json(r: Turns, field: str) -> str {
+    let out: Vec<str> = []
+    for k in 0..r.roles.len() { out.push("{\"role\":\"${r.roles[k]}\",\"$field\":[${std.text.join(r.parts[k], ",")}]}") }
+    "[${std.text.join(out, ",")}]"
+}
+
+/// Whether Claude's thoughts, or calls, before the place where another model
+/// took over must be left out.
+priv fn claude_parts(parts: std.json.Value) -> Vec<std.json.Value> {
+    let all = parts_of(parts)
+    let turn: u64 = 0
+    for k in 0..all.len() { if text_at(all[k], "type") == "fallback" { turn = k + 1 } }
+    let out: Vec<std.json.Value> = []
+    for k in 0..all.len() {
+        let kind = text_at(all[k], "type")
+        if k + 1 < turn && !one_of(["text", "fallback"], kind) { continue }
+        if kind == "text" && std.text.trim(text_at(all[k], "text")).is_empty() { continue }
+        out.push(all[k].clone())
+    }
+    out
+}
+
+priv fn claude_messages(messages: [str], model: str, plain_one: bool) -> (str, str) {
+    let system: str = ""
+    let rows = Turns {}
+    let mark: str = ""
+    // Without the newest additions, only thoughts of the turn that goes on may
+    // come back after a change to what went before.
+    let asked: u64 = 0
+    for k in 0..messages.len() { if role_of(messages[k]) == "user" { asked = k } }
+    for k in 0..messages.len() {
+        let s = said_in(messages[k], .Claude, model)
+        match s.role {
+            "system" => system.push(text_of(s.content)),
+            "tool" => {
+                let text = text_of(s.content)
+                let failed = if text.starts_with("Failed:") { ",\"is_error\":true" } else { "" }
+                rows.put("user", "{\"type\":\"tool_result\",\"tool_use_id\":${std.json.encode(marked(s.to, mark))},\"content\":${std.json.encode(if text.is_empty() { "[no output]" } else { text })}$failed}")
+            },
+            "user" => {
+                for p in pictures_of(s.content) { rows.put("user", "{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"${p.0}\",\"data\":\"${p.1}\"}}") }
+                let text = text_of(s.content)
+                if !std.text.trim(text).is_empty() { rows.put("user", "{\"type\":\"text\",\"text\":${std.json.encode(text)}}") }
+            },
+            "assistant" => {
+                mark = if s.native is .Null { "m$k-" } else { "" }
+                for p in claude_parts(s.native) {
+                    if plain_one && k < asked && one_of(["thinking", "redacted_thinking"], text_at(p, "type")) { continue }
+                    // Input that was not sound is not taken back.
+                    rows.put("assistant", if text_at(p, "type") == "tool_use" && !dig(p, ["input"]).is_object() { changed(p, "input", .Some("{}")) } else { p.encode() })
+                }
+                if s.native is .Null {
+                    let text = text_of(s.content)
+                    if !std.text.trim(text).is_empty() { rows.put("assistant", "{\"type\":\"text\",\"text\":${std.json.encode(text)}}") }
+                    for c in s.calls { rows.put("assistant", "{\"type\":\"tool_use\",\"id\":${std.json.encode(marked(c.id, mark))},\"name\":${std.json.encode(c.function.name)},\"input\":${arguments_of(c)}}") }
+                }
+            },
+            _ => {},
+        }
+    }
+    (system, rows.json("content"))
+}
+
+/// Models from before thinking fitted itself to the task.
+pub fn old_claude(model: str) -> bool {
+    for x in ["-4-5", "-4-1", "-4-0", "claude-3", "-4-2025"] { if model.contains(x) { return true } }
+    false
+}
+
+/// Models that may hand a declined request to another one.
+priv fn has_stand_in(model: str) -> bool {
+    for x in ["claude-fable-5", "claude-opus-5", "claude-sonnet-5-5", "claude-sonnet-5-6"] { if model.starts_with(x) { return true } }
+    false
+}
+
+priv fn offers_as(tools: str, t: Tongue, streamed: bool) -> str {
+    let out: Vec<str> = []
+    for x in parts_of(std.json.Value.parse("[$tools]") ?? std.json.Value.Null) {
+        let f = dig(x, ["function"])
+        let head = "\"name\":${std.json.encode(text_at(f, "name"))},\"description\":${std.json.encode(text_at(f, "description"))}"
+        let takes = dig(f, ["parameters"]).encode()
+        out.push(match t {
+            .Claude => "{$head,\"input_schema\":$takes${if streamed { ",\"eager_input_streaming\":true" } else { "" }}}",
+            .Replies => "{\"type\":\"function\",$head,\"parameters\":$takes,\"strict\":false}",
+            _ => "{$head,\"parametersJsonSchema\":$takes}",
+        })
+    }
+    std.text.join(out, ",")
+}
+
+priv fn claude_body(c: Choice, messages: [str], tools: str, live: bool) -> str {
+    let read: Vec<str> = if c.place.compacts() { [x.clone() for x in messages] } else { [unsealed(x) for x in messages] }
+    let (system, said) = claude_messages(read, c.model, c.place.plain)
+    let out: Vec<str> = ["\"model\":${std.json.encode(c.model)}", "\"max_tokens\":64000", "\"cache_control\":{\"type\":\"ephemeral\"}"]
+    if !system.is_empty() { out.push("\"system\":${std.json.encode(system)}") }
+    if !tools.is_empty() { out.push("\"tools\":[${offers_as(tools, .Claude, live && !c.place.plain)}]") }
+    if !old_claude(c.model) {
+        // A summed-up beginning leaves later thoughts without their ground.
+        let binding = if c.place.plain { "" } else { ",\"block_binding\":{\"prefix_mismatch_behavior\":\"drop_block\"}" }
+        out.push("\"thinking\":{\"type\":\"adaptive\",\"display\":\"summarized\"$binding}")
+        if !c.think.is_empty() { out.push("\"output_config\":{\"effort\":${std.json.encode(c.think)}}") }
+    }
+    if !c.place.plain && has_stand_in(c.model) { out.push("\"fallbacks\":\"default\"") }
+    if live { out.push("\"stream\":true") }
+    out.push("\"messages\":$said")
+    "{${std.text.join(out, ",")}}"
+}
+
+priv fn replies_body(c: Choice, messages: [str], tools: str, live: bool) -> str {
+    let system: str = ""
+    let rows: Vec<str> = []
+    let mark: str = ""
+    for k in 0..messages.len() {
+        let s = said_in(messages[k], .Replies, c.model)
+        match s.role {
+            "system" => system.push(text_of(s.content)),
+            "tool" => rows.push("{\"type\":\"function_call_output\",\"call_id\":${std.json.encode(marked(s.to, mark))},\"output\":${std.json.encode(text_of(s.content))}}"),
+            "user" => {
+                let parts: Vec<str> = []
+                for p in pictures_of(s.content) { parts.push("{\"type\":\"input_image\",\"image_url\":\"data:${p.0};base64,${p.1}\"}") }
+                let text = text_of(s.content)
+                if !text.is_empty() { parts.push("{\"type\":\"input_text\",\"text\":${std.json.encode(text)}}") }
+                rows.push("{\"role\":\"user\",\"content\":[${std.text.join(parts, ",")}]}")
+            },
+            "assistant" => {
+                mark = if s.native is .Null { "m$k-" } else { "" }
+                for p in parts_of(s.native) { rows.push(p.encode()) }
+                if s.native is .Null {
+                    let text = text_of(s.content)
+                    if !text.is_empty() { rows.push("{\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":${std.json.encode(text)}}]}") }
+                    for x in s.calls { rows.push("{\"type\":\"function_call\",\"call_id\":${std.json.encode(marked(x.id, mark))},\"name\":${std.json.encode(x.function.name)},\"arguments\":${std.json.encode(arguments_of(x))}}") }
+                }
+            },
+            _ => {},
+        }
+    }
+    let out: Vec<str> = ["\"model\":${std.json.encode(c.model)}", "\"store\":false", "\"include\":[\"reasoning.encrypted_content\"]", "\"input\":[${std.text.join(rows, ",")}]"]
+    if !system.is_empty() { out.push("\"instructions\":${std.json.encode(system)}") }
+    if !tools.is_empty() { out.push("\"tools\":[${offers_as(tools, .Replies, live)}]") }
+    if !c.think.is_empty() { out.push("\"reasoning\":{\"effort\":${std.json.encode(c.think)},\"summary\":\"auto\"}") }
+    if live { out.push("\"stream\":true") }
+    "{${std.text.join(out, ",")}}"
+}
+
+/// Gemini wants the name of the tool with its answer, and signed calls. For a
+/// call that another model made, this is the word it takes instead.
+priv const UNSIGNED: str = ",\"thoughtSignature\":\"skip_thought_signature_validator\""
+
+priv fn gemini_body(c: Choice, messages: [str], tools: str) -> str {
+    let system: str = ""
+    let rows = Turns {}
+    let mark: str = ""
+    let names: std.Map<str, str> = std.Map.new()
+    for k in 0..messages.len() {
+        let s = said_in(messages[k], .Gemini, c.model)
+        match s.role {
+            "system" => system.push(text_of(s.content)),
+            "tool" => {
+                let id = marked(s.to, mark)
+                rows.put("user", "{\"functionResponse\":{\"id\":${std.json.encode(id)},\"name\":${std.json.encode(names.get(id) ?? "")},\"response\":{\"result\":${std.json.encode(text_of(s.content))}}}}")
+            },
+            "user" => {
+                for p in pictures_of(s.content) { rows.put("user", "{\"inlineData\":{\"mimeType\":\"${p.0}\",\"data\":\"${p.1}\"}}") }
+                let text = text_of(s.content)
+                if !text.is_empty() { rows.put("user", "{\"text\":${std.json.encode(text)}}") }
+            },
+            "assistant" => {
+                mark = if s.native is .Null { "m$k-" } else { "" }
+                for x in s.calls { names.insert(marked(x.id, mark), x.function.name.clone()) }
+                for p in parts_of(s.native) { rows.put("model", p.encode()) }
+                if s.native is .Null {
+                    let text = text_of(s.content)
+                    if !text.is_empty() { rows.put("model", "{\"text\":${std.json.encode(text)}}") }
+                    for i in 0..s.calls.len() {
+                        let x: view ToolCall = s.calls[i]
+                        rows.put("model", "{\"functionCall\":{\"id\":${std.json.encode(marked(x.id, mark))},\"name\":${std.json.encode(x.function.name)},\"args\":${arguments_of(x)}}${if i == 0 { UNSIGNED.clone() } else { "" }}}")
+                    }
+                }
+            },
+            _ => {},
+        }
+    }
+    let out: Vec<str> = ["\"contents\":${rows.json("parts")}"]
+    if !system.is_empty() { out.push("\"systemInstruction\":{\"parts\":[{\"text\":${std.json.encode(system)}}]}") }
+    if !tools.is_empty() { out.push("\"tools\":[{\"functionDeclarations\":[${offers_as(tools, .Gemini, false)}]}]") }
+    if !c.think.is_empty() { out.push("\"generationConfig\":{\"thinkingConfig\":{\"includeThoughts\":true,\"thinkingLevel\":${std.json.encode(c.think)}}}") }
+    "{${std.text.join(out, ",")}}"
+}
+
+priv fn chat_body(c: Choice, messages: [str], tools: str, live: bool) -> str {
+    let rows: Vec<str> = []
+    // Nobody else knows our field.
+    for m in messages { rows.push(if m.contains(NATIVE) { changed(std.json.Value.parse(m) ?? std.json.Value.Null, "native", .None) } else { m.clone() }) }
+    let think = if c.think.is_empty() { "" } else { ",\"reasoning_effort\":${std.json.encode(c.think)}" }
+    let offer = if tools.is_empty() { "" } else { ",\"tools\":[$tools]" }
+    let flow = if live { ",\"stream\":true,\"stream_options\":{\"include_usage\":true}" } else { "" }
+    "{\"model\":${std.json.encode(c.model)},\"messages\":[${std.text.join(rows, ",")}]$offer$flow$think}"
+}
+
+/// Puts the fields of `more` in place of, or beside, those of a request.
+/// Within an object, too, so that one field can be added.
+priv fn with_more(body: str, more: std.json.Value) -> str {
+    let out = body.clone()
+    for k in names_in(more) {
+        let v = std.json.Value.parse(out) ?? return body.clone()
+        let new = dig(more, [k.clone()])
+        let old = dig(v, [k.clone()])
+        out = changed(v, k, if new is .Null { .None } else if new.is_object() && old.is_object() { .Some(with_more(old.encode(), new)) } else { .Some(new.encode()) })
+    }
+    out
+}
+
+/// The request for these messages. `tools` as in `Shop.functions`.
+pub fn Mind.body_for(m: Mind, c: Choice, messages: [str], tools: str, live: bool) -> str {
+    let body = match c.place.tongue {
+        .Chat => chat_body(c, messages, tools, live),
+        .Claude => claude_body(c, messages, tools, live),
+        .Replies => replies_body(c, messages, tools, live),
+        .Gemini => gemini_body(c, messages, tools),
+    }
+    body = m.how.ask.into_body(c, body)
+    if !m.extra.is_empty() { body = with_more(body, std.json.Value.parse("{${m.extra}}") ?? std.json.Value.Null) }
+    for_cloud(c, with_more(body, c.more))
+}
+
+pub fn for_cloud(c: Choice, out: str) -> str {
+    // Google names the model in the address, and wants the version in here.
+    if c.place.cloud is .Google && c.place.tongue is .Claude { with_more(out, std.json.Value.parse("{\"model\":null,\"anthropic_version\":\"2026-10-21\"}") ?? std.json.Value.Null) } else { out.clone() }
+}
+
+/// Where such a request goes.
+pub fn Choice.road(c: Choice, live: bool) -> str {
+    if c.place.cloud is .Google && c.place.tongue is .Claude { return "${c.place.url}/anthropic/models/${c.model}:${if live { "streamRawPredict" } else { "rawPredict" }}" }
+    let whose: str = if c.place.cloud is .Google { "/google" } else { "" }
+    let end: str = match c.place.tongue {
+        .Chat => "/chat/completions",
+        .Claude => "/messages",
+        .Replies => "/responses",
+        .Gemini => if live { "/models/${c.model}:streamGenerateContent?alt=sse" } else { "/models/${c.model}:generateContent" },
+    }
+    "${c.place.url}$whose$end${c.place.query}"
+}
+
+/// A part of an answer of Claude that is still growing.
+priv struct Growing { start: std.json.Value, text: str = "", signature: str = "" }
+
+/// What was heard of an answer so far, in the server's own words.
+pub struct Ear {
+    tongue: Tongue = .Chat
+    growing: Vec<Growing> = []
+    parts: Vec<std.json.Value> = []
+    /// Why it stopped, in the server's word.
+    end: str = ""
+    /// What went wrong.
+    trouble: str = ""
+}
+
+priv fn Growing.json(g: Growing) -> std.json.Value {
+    let v = g.start
+    let made = match text_at(v, "type") {
+        "text" => changed(v, "text", .Some(std.json.encode(g.text))),
+        "thinking" => changed(std.json.Value.parse(changed(v, "thinking", .Some(std.json.encode(g.text)))) ?? std.json.Value.Null, "signature", .Some(std.json.encode(g.signature))),
+        "tool_use" => if g.text.is_empty() { v.encode() } else { changed(v, "input", .Some(if (try std.json.Value.parse(g.text)) is .Ok(_) { g.text.clone() } else { std.json.encode(g.text) })) },
+        _ => v.encode(),
+    }
+    std.json.Value.parse(made) ?? std.json.Value.Null
+}
+
+priv fn number_at(v: std.json.Value, key: str) -> u64 { dig(v, [key.clone()]).as_u64() ?? 0 }
+
+priv fn Answer.count_claude(mut a: Answer, u: std.json.Value) {
+    let cached = number_at(u, "cache_read_input_tokens")
+    let whole = number_at(u, "input_tokens") + cached + number_at(u, "cache_creation_input_tokens")
+    // The last event may tell only what went out.
+    if whole > 0 { a.usage.prompt_tokens = whole; a.usage.prompt_cache_hit_tokens = cached }
+    if number_at(u, "output_tokens") > 0 { a.usage.completion_tokens = number_at(u, "output_tokens") }
+}
+
+priv fn Ear.claude(mut e: Ear, mut a: Answer, v: std.json.Value, mut show: Vec<(bool, str)>) {
+    match text_at(v, "type") {
+        "message_start" => a.count_claude(dig(v, ["message", "usage"])),
+        "content_block_start" => {
+            let start = dig(v, ["content_block"])
+            e.growing.push(Growing { text: match text_at(start, "type") { "text" => text_at(start, "text"), "thinking" => text_at(start, "thinking"), _ => "" }, signature: text_at(start, "signature"), start })
+        },
+        "content_block_delta" => {
+            let k = number_at(v, "index")
+            if k >= e.growing.len() { return }
+            let d = dig(v, ["delta"])
+            match text_at(d, "type") {
+                "text_delta" => { e.growing[k].text.push(text_at(d, "text")); show.push((true, text_at(d, "text"))) },
+                "thinking_delta" => { e.growing[k].text.push(text_at(d, "thinking")); show.push((false, text_at(d, "thinking"))) },
+                "input_json_delta" => e.growing[k].text.push(text_at(d, "partial_json")),
+                "signature_delta" => e.growing[k].signature.push(text_at(d, "signature")),
+                _ => {},
+            }
+        },
+        "message_delta" => {
+            e.end = text_at(dig(v, ["delta"]), "stop_reason")
+            if e.end == "refusal" { e.trouble = declined(dig(v, ["delta", "stop_details"])) }
+            a.count_claude(dig(v, ["usage"]))
+        },
+        "message_stop" => { for g in e.growing { e.parts.push(g.json()) }; a.whole = true },
+        "error" => { e.trouble = text_at(dig(v, ["error"]), "message"); if e.trouble.is_empty() { e.trouble = v.encode() } },
+        _ => {},
+    }
+}
+
+priv fn declined(details: std.json.Value) -> str {
+    let kind = text_at(details, "category")
+    let why = text_at(details, "explanation")
+    "the model declined this${if kind.is_empty() { "" } else { " ($kind)" }}${if why.is_empty() { "" } else { ": $why" }}"
+}
+
+priv fn Answer.count_replies(mut a: Answer, u: std.json.Value) {
+    a.usage = Usage { prompt_tokens: number_at(u, "input_tokens"), completion_tokens: number_at(u, "output_tokens"), prompt_cache_hit_tokens: number_at(dig(u, ["input_tokens_details"]), "cached_tokens") }
+}
+
+priv fn Ear.replies(mut e: Ear, mut a: Answer, v: std.json.Value, mut show: Vec<(bool, str)>) {
+    match text_at(v, "type") {
+        "response.output_text.delta" | "response.refusal.delta" => show.push((true, text_at(v, "delta"))),
+        "response.reasoning_summary_text.delta" => show.push((false, text_at(v, "delta"))),
+        "response.output_item.done" => e.parts.push(dig(v, ["item"])),
+        "response.completed" => { a.count_replies(dig(v, ["response", "usage"])); a.whole = true },
+        "response.incomplete" => { a.count_replies(dig(v, ["response", "usage"])); e.end = "length"; e.trouble = "the answer was cut off: ${text_at(dig(v, ["response", "incomplete_details"]), "reason")}" },
+        "response.failed" => e.trouble = text_at(dig(v, ["response", "error"]), "message"),
+        "error" => { e.trouble = text_at(v, "message"); if e.trouble.is_empty() { e.trouble = v.encode() } },
+        _ => {},
+    }
+}
+
+priv fn Ear.gemini(mut e: Ear, mut a: Answer, v: std.json.Value, mut show: Vec<(bool, str)>) {
+    let u = dig(v, ["usageMetadata"])
+    if u.is_object() { a.usage = Usage { prompt_tokens: number_at(u, "promptTokenCount"), completion_tokens: number_at(u, "candidatesTokenCount") + number_at(u, "thoughtsTokenCount"), prompt_cache_hit_tokens: number_at(u, "cachedContentTokenCount") } }
+    let trouble = text_at(dig(v, ["error"]), "message")
+    if !trouble.is_empty() { e.trouble = trouble }
+    let block = text_at(dig(v, ["promptFeedback"]), "blockReason")
+    if !block.is_empty() { e.trouble = "the model declined this ($block)" }
+    let first = dig(v, ["candidates"]).at(0) ?? return
+    for p in parts_of(dig(first, ["content", "parts"])) {
+        if !text_at(p, "text").is_empty() { show.push((!(dig(p, ["thought"]).as_bool() ?? false), text_at(p, "text"))) }
+        e.parts.push(p.clone())
+    }
+    if !text_at(first, "finishReason").is_empty() { e.end = text_at(first, "finishReason") }
+}
+
+/// Takes in one event; gives back what to show, and whether it is said or thought.
+pub fn Ear.hear(mut e: Ear, mut a: Answer, piece: str) -> Vec<(bool, str)> {
+    let show: Vec<(bool, str)> = []
+    let read = try std.json.Value.parse(piece)
+    let .Ok(v) = read else { return show }
+    match e.tongue { .Claude => e.claude(mut a, v, mut show), .Replies => e.replies(mut a, v, mut show), .Gemini => e.gemini(mut a, v, mut show), .Chat => {} }
+    show
+}
+
+/// Puts the parts together, once all are there.
+pub fn Ear.finish(mut e: Ear, mut a: Answer, model: str) {
+    if e.tongue is .Chat { return }
+    // It never says that it is done, only why it stopped.
+    if e.tongue is .Gemini { a.whole = !e.end.is_empty() }
+    if e.tongue is .Gemini && !one_of(["STOP", "", "MAX_TOKENS"], e.end) && e.trouble.is_empty() { e.trouble = "the model stopped: ${e.end}" }
+    if one_of(["max_tokens", "MAX_TOKENS", "model_context_window_exceeded"], e.end) { a.whole = false; if e.trouble.is_empty() { e.trouble = "the answer was cut off: ${e.end}" } }
+    if e.tongue is .Claude && a.whole { e.parts = claude_parts(joined(e.parts)) }
+    let said: str = ""
+    let thought: str = ""
+    for p in e.parts {
+        match e.tongue {
+            .Claude => match text_at(p, "type") {
+                "text" => said.push(text_at(p, "text")),
+                "thinking" => thought.push(text_at(p, "thinking")),
+                "tool_use" => a.calls.push(ToolCall { id: text_at(p, "id"), function: Called { name: text_at(p, "name"), arguments: given_text(dig(p, ["input"])) } }),
+                _ => {},
+            },
+            .Replies => match text_at(p, "type") {
+                "message" => for x in parts_of(dig(p, ["content"])) { said.push(text_at(x, "text")); said.push(text_at(x, "refusal")) },
+                "reasoning" => for x in parts_of(dig(p, ["summary"])) { thought.push(text_at(x, "text")) },
+                "function_call" => a.calls.push(ToolCall { id: text_at(p, "call_id"), function: Called { name: text_at(p, "name"), arguments: text_at(p, "arguments") } }),
+                _ => {},
+            },
+            _ => {
+                let f = dig(p, ["functionCall"])
+                if f.is_object() {
+                    let id = text_at(f, "id")
+                    a.calls.push(ToolCall { id: if id.is_empty() { "call-${a.calls.len()}" } else { id }, function: Called { name: text_at(f, "name"), arguments: if dig(f, ["args"]) is .Null { "{}" } else { dig(f, ["args"]).encode() } } })
+                } else if dig(p, ["thought"]).as_bool() ?? false { thought.push(text_at(p, "text")) } else { said.push(text_at(p, "text")) }
+            },
+        }
+    }
+    if !said.is_empty() { a.said = said }
+    if !thought.is_empty() { a.thought = thought }
+    if a.whole && e.trouble.is_empty() && !e.parts.is_empty() { a.native = "$NATIVE\"${tongue_word(e.tongue)}\",\"model\":${std.json.encode(model)},\"parts\":${joined(e.parts).encode()}}" }
+    if !e.trouble.is_empty() { a.calls = [] }
+}
+
+/// The input of a call. It is text if it did not arrive as sound JSON.
+priv fn given_text(v: std.json.Value) -> str { v.as_str() ?? v.encode() }
+
+priv fn joined(parts: [std.json.Value]) -> std.json.Value {
+    std.json.Value.parse("[${std.text.join([p.encode() for p in parts], ",")}]") ?? std.json.Value.Null
+}
+
+/// An answer that came in one piece.
+pub fn whole_answer(t: Tongue, model: str, text: str) -> Answer fails { Failed } {
+    let v = std.json.Value.parse(text) ?? fail Failed { why: "the model server gave an answer that is not understood: ${clip(text, 400)}" }
+    let a = Answer {}
+    let e = Ear { tongue: t }
+    let none: Vec<(bool, str)> = []
+    match t {
+        .Chat => {
+            let first = dig(v, ["choices"]).at(0) ?? fail Failed { why: "the model server gave no answer: ${clip(text, 400)}" }
+            let m = said_in(dig(first, ["message"]).encode(), .Chat, model)
+            a.said = text_of(m.content)
+            a.calls = m.calls.clone()
+            let u = dig(v, ["usage"])
+            a.usage = Usage { prompt_tokens: number_at(u, "prompt_tokens"), completion_tokens: number_at(u, "completion_tokens"), prompt_cache_hit_tokens: number_at(u, "prompt_cache_hit_tokens") }
+            a.whole = true
+        },
+        .Claude => {
+            e.parts = parts_of(dig(v, ["content"]))
+            e.end = text_at(v, "stop_reason")
+            if e.end == "refusal" { e.trouble = declined(dig(v, ["stop_details"])) }
+            a.count_claude(dig(v, ["usage"]))
+            a.whole = true
+        },
+        .Replies => {
+            e.parts = parts_of(dig(v, ["output"]))
+            a.count_replies(dig(v, ["usage"]))
+            if text_at(v, "status") == "completed" { a.whole = true } else { e.trouble = "the answer was cut off: ${text_at(v, "status")}" }
+        },
+        .Gemini => e.gemini(mut a, v, mut none),
+    }
+    e.finish(mut a, model)
+    if !e.trouble.is_empty() { fail Failed { why: e.trouble.clone() } }
+    a
+}

@@ -1,0 +1,186 @@
+// `--engine acp:…`: another company's agent program over the Agent Client
+// Protocol, against a stand-in one.
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { BIN } from "./shop-bench.mjs";
+
+const AGENT = `
+import { appendFileSync, writeFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+const out = (m) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\\n");
+const say = (text) =>
+  out({ method: "session/update", params: { sessionId: "s1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } } });
+let open;
+for await (const line of createInterface({ input: process.stdin })) {
+  const m = JSON.parse(line);
+  appendFileSync("got.jsonl", line + "\\n");
+  if (m.method === "session/new" && process.argv[2] === "locked") out({ id: m.id, error: { code: -32000, message: "Authentication required" } });
+  else if (m.method === "initialize") out({ id: m.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: false } } });
+  else if (m.method === "session/new") out({ id: m.id, result: { sessionId: "s1" } });
+  else if (m.method === "session/prompt") {
+    const text = m.params.prompt[0].text;
+    open = m.id;
+    if (text.endsWith("crash")) { say("half"); process.stdout.write("boom: out of memory\\n"); process.exit(3); }
+    if (text.endsWith("slow")) { say("working"); continue; }
+    if (text.endsWith("risky")) {
+      out({ id: "p1", method: "session/request_permission", params: { sessionId: "s1", toolCall: { toolCallId: "t1", title: "Run rm -rf build", rawInput: { command: "rm -rf build" } }, options: [{ optionId: "yes", name: "Yes", kind: "allow_once" }, { optionId: "no", name: "No", kind: "reject_once" }] } });
+      continue;
+    }
+    if (text.endsWith("escape")) {
+      let done = "written";
+      try { writeFileSync("../outside.txt", "x"); } catch { done = "refused"; }
+      say("outside " + done + ", key " + (process.env.STAND_KEY ?? "none") + ", other " + (process.env.OTHER_KEY ?? "none"));
+    } else say("hello from outside");
+    out({ id: m.id, result: { stopReason: "end_turn" } });
+  } else if (m.method === "session/cancel") {
+    writeFileSync("cancelled", "yes");
+    out({ id: open, result: { stopReason: "cancelled" } });
+  } else if (m.id === "p1") {
+    say("chose " + JSON.stringify(m.result.outcome));
+    out({ id: open, result: { stopReason: "end_turn" } });
+  }
+}
+`;
+
+function lab(t, settings = {}) {
+  const root = realpathSync(mkdtempSync(join(homedir(), ".agent-outer-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const work = join(root, "work");
+  mkdirSync(work);
+  mkdirSync(join(root, "config"));
+  writeFileSync(join(root, "config/config.json"), JSON.stringify(settings));
+  writeFileSync(join(work, "fake.mjs"), AGENT);
+  const env = {
+    PATH: process.env.PATH,
+    HOME: homedir(),
+    AGENT_CONFIG: join(root, "config"),
+    AGENT_STATE: join(root, "state"),
+    STAND_KEY: "given",
+    OTHER_KEY: "kept-back",
+  };
+  const chat = (words = ["--network", "all"], engine = "acp:node fake.mjs") => {
+    const child = spawn(BIN, ["chat", work, "--engine", engine, "--json", ...words], { env });
+    t.after(() => child.kill("SIGKILL"));
+    const events = [];
+    let text = "";
+    let rest = "";
+    child.stdout.on("data", (d) => {
+      rest += d;
+      text += d;
+      const lines = rest.split("\n");
+      rest = lines.pop();
+      for (const l of lines) if (l.startsWith("{")) events.push(JSON.parse(l));
+    });
+    child.stderr.on("data", (d) => (text += d));
+    const send = (m) => child.stdin.write(JSON.stringify(m) + "\n");
+    const until = async (want) => {
+      const end = Date.now() + 20_000;
+      while (!want()) {
+        assert.ok(Date.now() < end, `nothing came:\n${text}`);
+        await new Promise((r) => setTimeout(r, 30));
+      }
+    };
+    const end = async () => {
+      child.stdin.end();
+      await once(child, "close");
+      return text;
+    };
+    return { child, events, send, until, end, all: () => text };
+  };
+  const got = () =>
+    readFileSync(join(work, "got.jsonl"), "utf8")
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l));
+  return { root, work, chat, got };
+}
+
+test("its words are shown, and it gets the folder and nothing of ours", async (t) => {
+  const l = lab(t);
+  const c = l.chat();
+  c.send({ say: "hi" });
+  await c.until(() => c.all().includes("hello from outside"));
+  const text = await c.end();
+  assert.match(text, /hello from outside/);
+  const [first, second] = l.got();
+  assert.equal(first.params.clientCapabilities.terminal, false);
+  assert.deepEqual(second.params, { cwd: l.work, mcpServers: [] });
+});
+
+test("what it asks leave for is asked of the person, and no stays no", async (t) => {
+  const l = lab(t);
+  const c = l.chat();
+  c.send({ say: "do something risky" });
+  await c.until(() => c.events.some((e) => e.type === "question"));
+  const q = c.events.find((e) => e.type === "question");
+  assert.match(q.text, /Run rm -rf build[^]*"command":"rm -rf build"/);
+  c.send({ id: q.id, answer: "n" });
+  await c.until(() => c.all().includes("chose"));
+  await c.end();
+  assert.deepEqual(l.got().at(-1).result.outcome, { outcome: "selected", optionId: "no" });
+});
+
+test("it is caged: nothing outside the folder, only the variables named", async (t) => {
+  const l = lab(t, { acp: { env: ["STAND_KEY"] } });
+  const c = l.chat();
+  c.send({ say: "escape" });
+  await c.until(() => c.all().includes("outside "));
+  await c.end();
+  assert.match(c.all(), /outside refused, key given, other none/);
+  assert.ok(!existsSync(join(l.root, "outside.txt")));
+});
+
+test("a stop is passed on to it", async (t) => {
+  const l = lab(t);
+  const c = l.chat();
+  c.send({ say: "be slow" });
+  await c.until(() => c.all().includes("working"));
+  c.send({ stop: true });
+  await c.until(() => existsSync(join(l.work, "cancelled")));
+  c.send({ say: "hi" });
+  await c.until(() => c.all().includes("hello from outside"));
+  await c.end();
+});
+
+test("a crash in the middle is said, with its last words", async (t) => {
+  const l = lab(t);
+  const c = l.chat();
+  c.send({ say: "crash" });
+  await c.until(() => c.all().includes("ended without an answer"));
+  await c.end();
+  assert.match(c.all(), /half[^]*node ended without an answer: boom: out of memory/);
+});
+
+test("without the network it does not start, and an unknown one is named", async (t) => {
+  const l = lab(t);
+  const shut = l.chat([]);
+  shut.send({ say: "hi" });
+  await shut.until(() => shut.all().includes("--network all"));
+  await shut.end();
+  const none = l.chat(["--network", "all"], "acp:no-such-program-here");
+  none.send({ say: "hi" });
+  await none.until(() => none.all().includes("is not installed"));
+  await none.end();
+});
+
+test("one that cannot sign in is said so, with what to do", async (t) => {
+  const l = lab(t);
+  const c = l.chat(["--network", "all"], "acp:node fake.mjs locked");
+  c.send({ say: "hi" });
+  await c.until(() => c.all().includes("could not sign in"));
+  await c.end();
+  assert.match(c.all(), /Sign in with its own command first[^]*cannot read the keychain/);
+});

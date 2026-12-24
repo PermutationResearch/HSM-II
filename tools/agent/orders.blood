@@ -1,0 +1,551 @@
+namespace agent
+
+priv const ORDERS: [(str, str); 89] = [
+    ("/name", "the same as /title"),
+    ("/reload", "the same as /restart"),
+    ("/sitrep", "where the work stands, asked beside the talk; words after it say what to look at"),
+    ("/ultrafast", "like /fast, asking for the fastest tier there is"),
+    ("/model", "what this server offers; with a name, use that model"),
+    ("/think", "how much to think, such as low or high"),
+    ("/plan", "look and plan, with the files locked; /go ends it"),
+    ("/go", "carry out the plan"),
+    ("/plan-go", "plan, then carry it out at once: /plan-go TASK"),
+    ("/plan-review", "write remarks into the plan in your editor; unchanged, it is carried out"),
+    ("/annotate", "write remarks on what has changed in your editor; or on FILE, or on `last`, the answer"),
+    ("/research", "try ideas in copies, measure, keep what is better: /research 10 less COMMAND -- GOAL"),
+    ("/cleanse", "mend all that the project's checks report"),
+    ("/compress", "shorten a file of instructions without losing a rule"),
+    ("/rename", "the same as /title"),
+    ("/goal", "keep working until this is reached; after ` -- `, a command that proves it"),
+    ("/loop", "ask the same N times: /loop 5 QUESTION"),
+    ("/every", "ask again every N minutes while the chat is open; /every off"),
+    ("/btw", "ask something beside the talk, which keeps no trace of it"),
+    ("/retry", "ask the last question again"),
+    ("/new", "forget what was said"),
+    ("/compact", "sum up what was said, to save room; add what matters most"),
+    ("/handoff", "a new chat that starts from a summary of this one"),
+    ("/back", "a copy of this chat from before question N"),
+    ("/chats", "earlier chats in this folder; with a word, those that contain it"),
+    ("/tree", "go to any point of this chat and its branches"),
+    ("/label", "name the last answer, or place N of /tree"),
+    ("/resume", "go to one of them, by number or name"),
+    ("/fork", "copy this chat and go on in the copy"),
+    ("/title", "give this chat a name"),
+    ("/pin", "keep this chat at the top of the list"),
+    ("/delete", "delete a chat, by number or name"),
+    ("/export", "write this chat to a file, .md or .html"),
+    ("/copy", "copy the last answer; /copy all for the whole chat"),
+    ("/diff", "what has changed in the folder"),
+    ("/todo", "the model's list of steps"),
+    ("/links", "open a link of the replies; also alt-o"),
+    ("/jobs", "commands that go on by themselves; /jobs stop NAME"),
+    ("/crew", "the helpers; /crew NAME shows one, /crew NAME TEXT tells it something, /crew stop|apply|drop|diff NAME"),
+    ("/vibe", "only direct: the model gives all work to helpers; again to end it"),
+    ("/pause", "make every agent of yours on this computer wait; again to go on"),
+    ("/approve", "ask before: never, changes or always"),
+    ("/forget", "forget what you allowed for good"),
+    ("/web", "let the model search and read the web, on or off"),
+    ("/computer", "whether the model may see and drive your desktop: on, off, or how it stands"),
+    ("/browser", "whether the browser shows its window: visible, headless, or how it stands"),
+    ("/add", "let the tools change another folder too"),
+    ("/move", "go on in another folder, with a summary"),
+    ("/context", "what fills the model's memory"),
+    ("/usage", "what this chat used"),
+    ("/prewalk", "hand the work to a cheaper model at the first change: /prewalk MODEL, or off"),
+    ("/advisor", "a second model that looks at every change, such as codex; or off"),
+    ("/thoughts", "show or hide what the model thinks"),
+    ("/skills", "the skills there are"),
+    ("/commands", "your own commands"),
+    ("/mcp", "the MCP servers of this chat; add FILE"),
+    ("/memory", "what stays known between chats; /memory add FACT, drop N, find, tidy, about QUESTION, view, stats, diagnose, queue, sync or clear"),
+    ("/learn", "keep what later chats should know from this one"),
+    ("/init", "write an AGENTS.md for this project"),
+    ("/commit", "commit what has changed, with a message by the model"),
+    ("/review", "look for bugs in what has changed"),
+    ("/paste", "put the picture on the clipboard into the question (also Ctrl-V)"),
+    ("/editor", "write the question in your editor (also Ctrl-G)"),
+    ("/open", "the last answer of a tool in full (also Ctrl-O); /open 2 the one before"),
+    ("/scroll", "the whole talk, to scroll and search in (also Alt-/)"),
+    ("/git", "stage, look at and commit what has changed (also Alt-G)"),
+    ("/hub", "the helpers as they work (also Alt-A)"),
+    ("/settings", "change settings from a list (also Alt-S)"),
+    ("/hotkeys", "which keys do what"),
+    ("/worktree", "go on in a checkout of its own; with a name, called that (also /wt)"),
+    ("/shell", "a shell with the limits the model has; /shell COMMAND runs that in the terminal"),
+    ("/fast", "answers sooner for more money, where the server has that"),
+    ("/slow", "answers later for less money, where the server has that"),
+    ("/normal", "neither"),
+    ("/sampling", "how the model picks words: /sampling temperature=0.2, or off"),
+    ("/room", "how many tokens the talk may grow to before it is summed up"),
+    ("/dictate", "speak instead of typing; again to stop"),
+    ("/live", "talk with it by voice; again to stop (also Ctrl-L)"),
+    ("/say", "reads the last answer aloud, or TEXT; /say on or off for every answer"),
+    ("/trust", "ask again whether to start the MCP servers this project names"),
+    ("/pack", "choose a plugin to add; or list, find, add, remove, on, off, upgrade, market"),
+    ("/restart", "read all settings and instructions again"),
+    ("/collab", "share this chat live: view for a link that only looks, stop, status, list, or a relay"),
+    ("/join", "take part in a chat that somebody shares: /join LINK"),
+    ("/leave", "stop sharing this chat"),
+    ("/help", "this"),
+    ("/login", "sign in with a plan: claude, codex, omp, vertex or bedrock"),
+    ("/logout", "sign out of one of these again"),
+    ("/quit", "leave (also Ctrl-D)"),
+]
+
+priv const INIT: str = "Write an AGENTS.md at the top of this project for agents that will work here. Look first: the README, the build files, the tests, the CI, and any AGENTS.md or CLAUDE.md there already, which you improve and do not replace. Say how to build, how to run all tests and just one, and what checks must pass; how the code is laid out, where that is not plain from the names; and rules that someone new would break. Try each command you write down. At most 60 lines. Nothing that a glance at the files shows, and nothing general about good code."
+
+priv const COMMIT: str = "Commit what has changed here. Look at `git status`, `git diff HEAD` and the last ten messages with `git log`. Leave out files that do not belong to one piece of work, secrets, and anything another person may be in the middle of, and say so. Stage by path. Write the message in the style of the ones before: what changes and why, not how. Keep all hooks. If a hook fails, mend the cause. If the project keeps a changelog, add what its users will notice to the part that is not released yet, in its own style, and commit that too."
+
+pub enum Then { Stay, Leave, Go { way: Way } }
+
+pub fn Talk.command(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed } {
+    if !t.ext_lets(word, rest, v)? { return .Stay }
+    let modes = t.ext_modes()
+    let then = t.order(word, rest, mut v)?
+    t.ext_moved(modes)?
+    then
+}
+
+priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed } {
+    match word {
+        "/quit" | "/exit" => return .Leave,
+        "/login" => t.sign("login", rest, v)?,
+        "/logout" => t.sign("logout", rest, v)?,
+        "/help" => t.help(v)?,
+        "/collab" => t.collab(rest, mut v)?,
+        "/leave" => t.collab("stop", mut v)?,
+        "/join" => {
+            if !v.screen { fail Failed { why: "use: agent join LINK" } }
+            for s in shared_now() { if s.desk == t.mind.desk { fail Failed { why: "this chat is shared itself; /leave first" } } }
+            let _ = link_of(rest, t.set.word("", "collab", "relay", ""))?
+            hand_over("${quoted(t.mind.me)} join", rest)?
+        },
+        "/chats" => t.list(rest, v)?,
+        "/tree" => { let way = t.tree(rest, mut v)?; if !way.nowhere() { return .Go { way } } },
+        "/label" => t.label(rest)?,
+        "/resume" if rest.is_empty() && v.screen => {
+            let all = earlier(t.kept.root)
+            let rows: Vec<str> = []
+            for n in all { rows.push("${n[5..13]}  ${title_of(n)}") }
+            let got = choose_one("Go to ·", rows, "", 0) ?? return .Stay
+            return .Go { way: Way { name: all[got.at].clone() } }
+        },
+        "/resume" => return .Go { way: Way { name: meant(t.kept.root, if rest.is_empty() { "last" } else { rest })? } },
+        "/fork" => {
+            if exchanges(t.name).is_empty() { fail Failed { why: "nothing was said yet" } }
+            return .Go { way: Way { name: copied(t.name)? } }
+        },
+        "/back" => {
+            if rest.is_empty() {
+                let all = exchanges(t.name)
+                for k in 0..all.len() { v.say("  ${k + 1}  $DIM${plain(one_line(all[k].asked, 70))}$OFF\n")? }
+                v.say("${DIM}/back NUMBER copies the chat from before that question. Files stay as they are.$OFF\n")?
+                return .Stay
+            }
+            let name = try { chat_before(t.name, std.num.parse_u64(rest) ?? 0)? } catch { Failed { why } => fail Failed { why }, std.sys.IoError { kind, path } => fail Failed { why: "$path: ${kind.message()}" } }
+            return .Go { way: Way { name } }
+        },
+        "/title" | "/rename" | "/name" => { if rest.is_empty() { v.say("${plain(title_of(t.name))}\n")? } else { t.kept.title = one_line(rest, 80); t.settle()?; tell("clear", "", false) } },
+        "/pin" => { t.kept.pinned = !t.kept.pinned; t.settle()?; v.say("$DIM${if t.kept.pinned { "pinned" } else { "no longer pinned" }}$OFF\n")? },
+        "/delete" => {
+            let name = meant(t.kept.root, rest)?
+            if name == t.name { fail Failed { why: "that is this chat; leave it first" } }
+            let title = title_of(name)
+            if (Person.ask(Ask { kind: "allow", text: "Delete \"$title\"? It cannot be brought back." }) ?? "") != "y" { fail Failed { why: "nothing was deleted" } }
+            let _ = try std.sys.Fs.remove_tree(desk_of(name))
+            v.say("${DIM}deleted$OFF\n")?
+        },
+        "/export" => {
+            let path = if rest.is_empty() { "${t.name}.md" } else { rest.clone() }
+            let all = exchanges(t.name)
+            // With the limits of the tools, so it cannot land elsewhere.
+            t.shop.put(path, if path.ends_with(".html") { as_page(title_of(t.name), all) } else { as_markdown(t.name, all) })?
+            v.say("${DIM}wrote ${plain(path)}$OFF\n")?
+        },
+        "/copy" => {
+            let all = exchanges(t.name)
+            if all.is_empty() { fail Failed { why: "nothing was said yet" } }
+            to_clipboard(if rest == "all" { as_markdown(t.name, all) } else { all[all.len() - 1].said.clone() })?
+            v.say("${DIM}copied$OFF\n")?
+        },
+        "/new" => {
+            t.messages.truncate(1)
+            t.kept.talk = ""
+            t.kept.branch = false
+            t.kept.brief = ""
+            t.goal = ""
+            t.rounds = 0
+            t.every = 0
+            t.mind.note_used(0)
+            for x in ["fallen", "prewalk", "advice"] { let _ = try std.sys.Fs.remove(std.path.join(t.mind.desk, x)) }
+            if t.set.yes("prewalk", "enabled") { t.mind.arm_prewalk(prewalk_target(t.set)) }
+            let _ = try std.sys.Fs.remove(std.path.join(t.mind.desk, "talk.jsonl"))
+            let _ = try std.sys.Fs.remove(std.path.join(t.mind.desk, "todo.json"))
+            t.settle()?
+            t.shop.keep_file("forgotten", "${exchanges(t.name).len()}")?
+            let _ = ext_emit(t.mind.desk, "session_switch", "{\"reason\":\"new\"}")?
+            let _ = ext_emit(t.mind.desk, "session_clear", "{}")?
+            // Who has the old link does not see the new talk.
+            if t.end_live() {
+                v.feed = ""
+                let word = t.set.word("", "collab", "auto", "off")
+                if word != "off" { v.feed = std.path.join(t.mind.desk, "feed.jsonl"); let _ = t.share_live(word == "view", "", false)? }
+            }
+            v.say("${DIM}forgotten$OFF\n")?
+        },
+        "/compact" => t.compact(rest, mut v)?,
+        "/handoff" | "/move" => {
+            let dir: str = ""
+            if word == "/move" {
+                dir = std.sys.Fs.resolve(if rest.starts_with("/") { rest } else { std.path.join(t.kept.root, rest) }) ?? fail Failed { why: "there is no folder $rest" }
+                if exchanges(t.name).is_empty() { return .Go { way: Way { dir } } }
+            }
+            Halt.rearm()
+            v.begin()
+            v.say("${DIM}writing down where things stand$OFF\n")?
+            let brief = t.brief(if word == "/handoff" { rest } else { "" }, mut v)?
+            let name = try { t.heir(brief, dir)? } catch { std.sys.IoError { kind, path } => fail Failed { why: "$path: ${kind.message()}" } }
+            v.say("${plain(brief)}\n")?
+            return .Go { way: Way { name, dir } }
+        },
+        "/model" => {
+            if rest.is_empty() && t.kept.engine is .Local {
+                for n in choose(t.kept.model, t.kept.url)?.place.offered(20)? { v.say("${if n == t.kept.model { "●" } else { " " }} ${plain(n)}\n")? }
+                return .Stay
+            }
+            if !rest.is_empty() { let name = if rest == "next" { t.next_model()? } else { t.model_named(rest)? }; t.kept.model = name.clone(); t.mind.model = name; t.settle()? }
+            v.say("${DIM}model: ${if t.kept.model.is_empty() { "the engine's own" } else { plain(t.kept.model) }}$OFF\n")?
+        },
+        "/think" => {
+            for c in 0..rest.len() { if rest.byte(c) < 97 || rest.byte(c) > 122 { fail Failed { why: "that is a word such as low or high" } } }
+            if !rest.is_empty() { t.kept.think = if rest == "default" { "" } else { rest.clone() }; t.mind.think = t.kept.think.clone(); t.settle()? }
+            v.say("${DIM}thinking: ${if t.kept.think.is_empty() { "the engine's default" } else { t.kept.think }}$OFF\n")?
+        },
+        "/plan" => {
+            if !memory_yes(t.set, "plan", "enabled") { fail Failed { why: "plan mode is turned off (plan.enabled)" } }
+            t.lock(true)?
+            v.say("${DIM}plan mode: the files are locked until /go$OFF\n")?
+            if !rest.is_empty() { t.turn(rest, mut v)? }
+        },
+        "/plan-go" => {
+            if !memory_yes(t.set, "plan", "enabled") { fail Failed { why: "plan mode is turned off (plan.enabled)" } }
+            if rest.is_empty() { fail Failed { why: "it is /plan-go TASK" } }
+            t.lock(true)?
+            t.turn(rest, mut v)?
+            if t.broke { return .Stay }
+            t.lock(false)?
+            t.turn("Go ahead with the plan.", mut v)?
+            t.follow(mut v)?
+        },
+        "/plan-review" => t.review_plan(mut v)?,
+        "/annotate" => t.annotate(rest, mut v)?,
+        "/research" => t.research(rest, mut v)?,
+        "/cleanse" => { t.turn("$CLEANSE${if rest.is_empty() { "" } else { "\n\n$rest" }}", mut v)?; t.follow(mut v)? },
+        "/compress" => { if rest.is_empty() { fail Failed { why: "it is /compress FILE" } }; t.turn("$COMPRESS$rest", mut v)? },
+        "/go" => {
+            if !t.shop.looking { fail Failed { why: "there is no plan; /plan starts one" } }
+            t.lock(false)?
+            t.turn(if rest.is_empty() { "Go ahead with the plan." } else { "Go ahead with the plan. $rest" }, mut v)?
+            t.follow(mut v)?
+        },
+        "/goal" => {
+            if !memory_yes(t.set, "goal", "enabled") { fail Failed { why: "goals are turned off (goal.enabled)" } }
+            if rest.is_empty() || rest == "off" { v.say("$DIM${if t.goal.is_empty() { "no goal" } else { "goal dropped: ${plain(t.goal)}" }}$OFF\n")?; t.goal = ""; t.ext_goal()?; return .Stay }
+            let at = std.text.find(rest, " -- ") ?? rest.len()
+            t.goal = std.text.trim(rest[0..at])
+            t.proof = if at < rest.len() { std.text.trim(rest[at + 4..rest.len()]) } else { "" }
+            t.ext_goal()?
+            t.turn("Work until this is reached, without asking: ${t.goal}\n\nWhen it is, and you have checked it, end with the words GOAL REACHED.${if t.proof.is_empty() { "" } else { " Then this must succeed: ${t.proof}" }}", mut v)?
+            t.follow(mut v)?
+        },
+        "/loop" => {
+            let at = std.text.find(rest, " ") ?? rest.len()
+            let n = std.num.parse_u64(rest[0..at]) ?? 0
+            if n == 0 || n > 1_000 || at == rest.len() { fail Failed { why: "it is /loop NUMBER QUESTION" } }
+            t.again_ask = std.text.trim(rest[at..rest.len()])
+            t.rounds = n
+            t.every = 0
+            t.broke = false
+        },
+        "/every" => {
+            if rest == "off" { t.every = 0; v.say("${DIM}no longer asked again$OFF\n")?; return .Stay }
+            let at = std.text.find(rest, " ") ?? rest.len()
+            let n = std.num.parse_f64(rest[0..at]) ?? 0.0
+            if n < 0.01 || at == rest.len() { fail Failed { why: "it is /every MINUTES QUESTION, or /every off" } }
+            t.again_ask = std.text.trim(rest[at..rest.len()])
+            t.every = (n * 60.0).to_u64()
+            if t.every == 0 { t.every = 1 }
+            v.say("${DIM}asked again every ${rest[0..at]} minutes while you type nothing; /every off ends it$OFF\n")?
+        },
+        "/btw" => {
+            if rest.is_empty() { fail Failed { why: "it is /btw QUESTION" } }
+            t.ask_beside(rest, mut v)?
+        },
+        "/retry" => {
+            let all = exchanges(t.name)
+            if all.is_empty() { fail Failed { why: "nothing was asked yet" } }
+            t.turn(all[all.len() - 1].asked, mut v)?
+        },
+        "/diff" => { t.by_hand("git --no-pager diff --color=always HEAD ${if rest.is_empty() { "" } else { "-- ${quoted(rest)}" }}; git ls-files -o --exclude-standard | sed 's/^/new: /'", v)? },
+        "/links" => t.links(rest, mut v)?,
+        "/todo" => { let s = t.shop.steps(); v.say(if s.items.is_empty() { "${DIM}no list$OFF\n" } else { s.shown() })? },
+        "/jobs" => {
+            if rest.starts_with("stop ") { v.say("${plain(t.shop.job("{\"action\":\"stop\",\"name\":${std.json.encode(std.text.trim(rest[5..rest.len()]))}}")?)}\n")?; return .Stay }
+            if !rest.is_empty() { v.say("${plain(t.shop.job("{\"action\":\"output\",\"name\":${std.json.encode(rest)}}")?)}\n")?; return .Stay }
+            let all = t.shop.jobs()
+            if all.is_empty() { v.say("${DIM}none$OFF\n")? }
+            for j in all { v.say("${plain(j)}\n")? }
+        },
+        "/crew" => {
+            let at = std.text.find(rest, " ") ?? rest.len()
+            let first = rest[0..at].clone()
+            let more = std.text.trim(rest[at..rest.len()])
+            let all = t.shop.crew_names()
+            if rest.is_empty() {
+                if all.is_empty() { v.say("${DIM}nobody${if t.shop.helpers.most == 0 { "; start with --helpers 3 to let the model call some in" } else { "" }}$OFF\n")? }
+                for x in all { v.say("${plain(t.shop.hand_line(x))}\n")? }
+            } else if one_of(["stop", "apply", "drop", "diff"], first) {
+                v.say("${plain(t.shop.crew("{\"action\":\"$first\",\"name\":${std.json.encode(more)}}")?)}\n")?
+            } else {
+                if !all.contains(first) { fail Failed { why: "there is no helper $first" } }
+                if more.is_empty() { v.say("${plain(t.shop.hand_view(first)?)}\n")? } else { t.shop.crew_send(first, more)?; v.say("${DIM}sent$OFF\n")? }
+            }
+        },
+        "/vibe" => {
+            if t.directing() { t.shop.tools = tools_left(t.set, ""); v.say("${DIM}the model works itself again$OFF\n")?; return .Stay }
+            if t.shop.helpers.most == 0 { t.shop.helpers.most = 3 }
+            t.shop.tools = HANDS_OFF.clone()
+            v.say("${DIM}the model only directs; up to ${t.shop.helpers.most} helpers do the work. /vibe ends it$OFF\n")?
+            if !rest.is_empty() { t.turn(rest, mut v)? }
+        },
+        "/pause" => {
+            let on = std.sys.Fs.exists(pause_file()) ?? false
+            let did = if on { try std.sys.Fs.remove(pause_file()) } else { try std.sys.Fs.write_atomic(pause_file(), "") }
+            if did is .Err(e) { fail Failed { why: "cannot do that: ${e.kind.message()}" } }
+            v.say("$DIM${if on { "all agents go on" } else { "all agents wait before their next step; /pause lets them go on" }}$OFF\n")?
+        },
+        "/approve" => {
+            let l = t.shop.leaves()
+            if !rest.is_empty() { l.mode = asking_of(rest)?; t.shop.keep_leaves(l)? }
+            v.say("${DIM}asks before: ${asking_word(l.mode)}; ${l.given.len()} allowed for good$OFF\n")?
+        },
+        "/forget" => { let l = t.shop.leaves(); l.given = []; t.shop.keep_leaves(l)?; v.say("${DIM}forgotten$OFF\n")? },
+        "/computer" => v.say("$DIM${t.shop.desktop_order(rest)?}$OFF\n")?,
+        "/browser" => v.say("$DIM${t.shop.browser_order(rest)?}$OFF\n")?,
+        "/web" => {
+            t.kept.web = if rest == "on" { true } else if rest == "off" { false } else { !t.kept.web }
+            t.shop.web = t.kept.web
+            t.settle()?
+            v.say("$DIM${if t.kept.web { "the model can search and read the web. Addresses it opens can carry away what it read here" } else { "the web is closed" }}$OFF\n")?
+        },
+        "/add" => {
+            if rest.is_empty() { for a in t.kept.also { v.say("${plain(a)}\n")? }; return .Stay }
+            let at = std.sys.Fs.resolve(rest) ?? fail Failed { why: "there is no folder $rest" }
+            if at == (std.sys.Env.var("HOME") ?? "") || at == "/" { fail Failed { why: "that is too much; name a project" } }
+            t.kept.also.push(at.clone())
+            t.shop.also = t.kept.also.clone()
+            t.settle()?
+            v.say("${DIM}the tools may change ${plain(at)} too$OFF\n")?
+        },
+        "/context" => t.weigh(v)?,
+        "/usage" => {
+            v.say("${exchanges(t.name).len()} questions; the last request held ${t.mind.used()} tokens of ${t.mind.room} before the talk is summed up\n")?
+            if t.paid() > 0.0 { v.say("$$${std.text.fmt_f64_fixed(t.paid(), 3)} of $$${std.text.fmt_f64_fixed(t.budget, 2)}\n")? }
+        },
+        "/prewalk" => t.prewalk(rest, v)?,
+        "/advisor" => {
+            if !rest.is_empty() { if rest != "off" { let _ = second_of(rest)? }; t.advisor = if rest == "off" { "" } else { rest.clone() } }
+            v.say("$DIM${if t.advisor.is_empty() { "no second model" } else { "${plain(t.advisor)} looks at every change" }}$OFF\n")?
+        },
+        "/thoughts" => { v.thoughts = !v.thoughts; v.say("${DIM}thoughts ${if v.thoughts { "shown" } else { "hidden" }}$OFF\n")? },
+        "/skills" => for s in t.skills { v.say("/${plain(s.name)}  $DIM${if s.own { "yours · " } else { "" }}${plain(s.about)}$OFF\n")? },
+        "/commands" => for s in knows_of(t.kept.root).sayings() { v.say("/${plain(s.name)}  $DIM${plain(s.about)}$OFF\n")? },
+        "/mcp" => {
+            if rest.starts_with("add ") {
+                let path = std.text.trim(rest[4..rest.len()])
+                let text = read_servers(if path.starts_with("/") { path } else { std.path.join(t.kept.root, path) })?
+                keep_chat_servers(t.mind.desk, .Some(text), t.kept.root, t.mind.me)?
+                t.shop.servers = servers_in(t.mind.desk)
+            }
+            let far = t.shop.outside()?
+            let all = far.summary()
+            far.close()
+            v.say("${if all.is_empty() { "${DIM}none; /mcp add FILE$OFF" } else { plain(all) }}\n")?
+        },
+        "/memory" => { t.memory_order(rest, mut v)? },
+        "/learn" => { Halt.rearm(); v.begin(); t.learn(mut v)? },
+        "/init" => t.turn("$INIT${if rest.is_empty() { "" } else { "\n\n$rest" }}", mut v)?,
+        "/commit" => t.turn("$COMMIT${if rest.is_empty() { "" } else { "\n\n$rest" }}", mut v)?,
+        "/review" => t.turn("Look for bugs in what has changed here (`git diff HEAD` and new files; $rest). Change nothing. Read the callers. List only what is really wrong, the worst first, each with file, line, and the case in which it fails.", mut v)?,
+        "/paste" => { t.first = "@${t.pasted()?} $rest"; if rest.is_empty() { v.say("${DIM}add what you want to know: /paste QUESTION, or press Ctrl-V while you type$OFF\n")?; t.first = "" } },
+        "/editor" => { let text = t.edited(rest)?; if !std.text.trim(text).is_empty() { t.first = text } },
+        "/open" => {
+            let n = if rest.is_empty() { 1 } else { std.num.parse_u64(rest) ?? 0 }
+            if n == 0 || n > v.cards.len() { fail Failed { why: "no tool has answered that yet" } }
+            t.paged(v.cards[v.cards.len() - n], v)?
+        },
+        "/scroll" => t.scroll(v)?,
+        "/git" => t.staging(mut v)?,
+        "/hub" => t.hub(mut v)?,
+        "/settings" => t.panel(mut v)?,
+        "/hotkeys" => t.hotkeys(v)?,
+        "/worktree" | "/wt" => {
+            let at = own_copy(t.kept.root, if rest.is_empty() { fresh_name("wt") } else { rest }, "", [])?
+            v.say("${DIM}in ${plain(at)}; `checkout diff` and `checkout apply` bring it back$OFF\n")?
+            return .Go { way: Way { dir: at } }
+        },
+        "/shell" => t.shell(rest, v)?,
+        "/fast" | "/ultrafast" | "/slow" | "/normal" => t.pace(word, v)?,
+        "/sampling" => t.sampling(rest, v)?,
+        "/room" | "/extended-context" => t.widen(rest, v)?,
+        "/dictate" => t.dictate(v)?,
+        "/live" => t.speak_live(v)?,
+        "/say" => t.say_order(rest, v)?,
+        "/trust" => {
+            t.offer_servers(true)?
+            t.shop.servers = servers_in(t.mind.desk)
+            if ext_trust(t.kept.root)? { Addons.note("sign", ""); return .Go { way: Way { name: t.name.clone() } } }
+        },
+        "/pack" | "/marketplace" | "/plugins" => if t.packs(rest, v)? { t.ext_reload()?; return .Go { way: Way { name: t.name.clone() } } },
+        "/restart" | "/reload" => { t.ext_reload()?; return .Go { way: Way { name: t.name.clone() } } },
+        _ => {
+            t.ext_note(v.screen, true)
+            let ran = if word == "/shortcut" { ext_command(t.mind.desk, "", "", rest)? } else { ext_command(t.mind.desk, word[1..word.len()], rest, "")? }
+            if ran { t.ext_settle(mut v)?; return .Stay }
+            for s in knows_of(t.kept.root).sayings() { if word == "/${s.name}" { if s.side { t.ask_beside(s.with(rest), mut v)? } else { t.turn(s.with(rest), mut v)?; t.follow(mut v)? }; return .Stay } }
+            // The person's own command of this name wins.
+            if word == "/sitrep" { t.ask_beside("Situation report. Focus on ${if rest.is_empty() { "the whole session" } else { rest.clone() }}: what was asked, what is done and checked, what is left, and what is in the way.", mut v)?; return .Stay }
+            for s in t.skills {
+                if !t.set.on_or("skills", "enableSkillCommands", true) { break }
+                if word == "/${s.name}" { t.turn("${if s.own { "Read the skill ${s.name} with the `skill` tool" } else { "Read ${s.path}" }} and work by it.${if rest.is_empty() { "" } else { "\n\n$rest" }}", mut v)?; return .Stay }
+            }
+            fail Failed { why: "there is no $word; see /help" }
+        },
+    }
+    .Stay
+}
+
+pub fn Talk.help(t: Talk, v: View) needs { std.sys.Stdio, std.sys.Fs } fails { Failed } {
+    for c in ORDERS { v.say("${padded(c.0, 14)}$DIM${c.1}$OFF\n")? }
+    for c in ext_named(t.mind.desk, "commands") { v.say("${padded("/${text_at(c, "name")}", 14)}$DIM${plain(text_at(c, "about"))}$OFF\n")? }
+    v.say("!COMMAND   ${DIM}run a command yourself, such as !git diff$OFF\n@FILE      ${DIM}in a question, gives the model that file, folder or picture$OFF\n")?
+    if !t.skills.is_empty() { v.say("/SKILL     ${DIM}work by one of the ${t.skills.len()} skills, such as /${t.skills[0].name}$OFF\n")? }
+    v.say("\n${DIM}Ctrl-J or Alt-Enter starts a new line, Up and Down bring back what you sent, Tab\ncompletes. What you send while the model works steers it. Ctrl-C stops it.$OFF\n")?
+}
+
+pub fn Talk.list(t: Talk, word: str, v: View) needs { Machine, std.sys.Stdio } fails { Failed } {
+    let all = earlier(t.kept.root)
+    let shown: u64 = 0
+    for k in 0..all.len() {
+        if !word.is_empty() {
+            let has = false
+            for x in exchanges(all[k]) { if std.text.lower("${x.asked} ${x.said}").contains(std.text.lower(word)) { has = true } }
+            if !has && !std.text.lower(title_of(all[k])).contains(std.text.lower(word)) { continue }
+        }
+        shown += 1
+        let pinned = match (try kept_of(all[k])) { .Ok(x) => x.pinned, .Err(_) => false }
+        v.say("${if all[k] == t.name { "●" } else if pinned { "*" } else { " " }} ${k + 1}  ${all[k][5..13]}  $DIM${plain(title_of(all[k]))}$OFF\n")?
+    }
+    v.say(if shown == 0 { "${DIM}none yet$OFF\n" } else { "${DIM}/resume NUMBER goes to one$OFF\n" })?
+}
+
+/// Where the room in the model's memory goes. Only the server counts tokens,
+/// so the parts are shares of what it counted.
+pub fn Talk.weigh(t: Talk, v: View) needs { Machine, std.sys.Stdio } fails { Failed } {
+    if !(t.kept.engine is .Local) { fail Failed { why: "this engine keeps the talk itself, and does not say" } }
+    let sizes: [u64; 5] = [0, 0, 0, 0, 0]
+    let names: [str; 5] = ["instructions", "tools", "you", "the model", "what tools answered"]
+    let far = Outside.none()
+    sizes[1] = t.shop.functions(far).len()
+    far.close()
+    for m in t.messages { let k: u64 = match role_of(m) { "system" => 0, "user" => 2, "assistant" => 3, _ => 4 }; sizes[k] += m.len() }
+    let sum: u64 = 0
+    for s in sizes { sum += s }
+    let used = t.mind.used()
+    for k in 0..5 { v.say("${std.text.repeat("█", sizes[k] * 30 / std.num.max(sum, 1))} ${sizes[k] * 100 / std.num.max(sum, 1)}%  $DIM${names[k]}$OFF\n")? }
+    v.say("$DIM${if used == 0 { "nothing counted yet" } else { "$used tokens in the last request" }}; summed up beyond ${t.mind.room}$OFF\n")?
+}
+
+pub fn Talk.models_here(t: Talk) -> Vec<str> needs { Machine } fails { Failed } { choose(t.kept.model, t.kept.url)?.place.offered(20)? }
+
+/// A model's name from a part of it, if only one fits.
+pub fn Talk.model_named(t: Talk, word: str) -> str needs { Machine } fails { Failed } {
+    if !(t.kept.engine is .Local) { return word.clone() }
+    // A name of ours, or a place and a model.
+    if own_part("models")?.get_view(word) is .Some(_) { return word.clone() }
+    let there = choose(word, t.kept.url)?
+    if there.place.url != std.text.trim_matches(t.kept.url, "/") { let _ = there.place.keys()?; return word.clone() }
+    let all: Option<Vec<str>> = try t.models_here()
+    let .Some(names) = all else { return word.clone() }
+    if names.contains(word) { return word.clone() }
+    let some = [n.clone() for n in names if std.text.lower(n).contains(std.text.lower(word))]
+    if some.len() == 1 { return some[0].clone() }
+    if some.len() > 1 { fail Failed { why: "$word may be ${std.text.join(some, ", ")}" } }
+    // Servers do not always list all they have.
+    word.clone()
+}
+
+/// A new chat like this one that knows only `brief`.
+pub fn Talk.heir(t: Talk, brief: str, dir: str) -> str needs { Machine } fails { std.sys.IoError } {
+    let other = new_name()
+    while std.sys.Fs.exists(desk_of(other))? { other = "$other-2" }
+    std.sys.Fs.create_dir_mode(desk_of(other), 448)?
+    let kept = Kept { talk: "", branch: false, title: "", pinned: false, parent: t.name.clone(), brief: brief.clone(), ..t.kept.clone() }
+    if !dir.is_empty() { kept.root = dir.clone() }
+    std.sys.Fs.write_atomic(std.path.join(desk_of(other), "chat.json"), std.json.encode(kept))?
+    other
+}
+
+priv fn to_clipboard(text: str) needs { Machine } fails { Failed } {
+    let ran = try { talk(copier(), text)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot copy: ${kind.message()}" } }
+    if ran.code != 0 { fail Failed { why: "cannot copy: ${ran.note}" } }
+}
+
+/// Puts the picture on the clipboard in a file, and gives back where it is.
+pub fn Talk.pasted(t: Talk) -> str needs { Machine } fails { Failed } {
+    let path = std.path.join(t.shop.scratch, "pasted-${std.sys.Clock.wall().ns}.png")
+    let ran = try { talk(paster(path), "")? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot read the clipboard: ${kind.message()}" } }
+    if std.text.trim(ran.text) != "ok" || !(std.sys.Fs.exists(path) ?? false) { fail Failed { why: "there is no picture on the clipboard" } }
+    path
+}
+
+/// Lets the person write in their own editor, which gets the terminal back.
+pub fn Talk.edited(t: Talk, text: str) -> str needs { Machine, std.sys.Tty, std.os.Libc } fails { Failed } {
+    t.edited_until(text, "")?
+}
+
+/// The same, ended early when a module has answered `asked`.
+pub fn Talk.edited_until(t: Talk, text: str, asked: str) -> str needs { Machine, std.sys.Tty, std.os.Libc } fails { Failed } {
+    let path = std.path.join(t.shop.scratch, "question.md")
+    let editor = std.sys.Env.var("VISUAL") ?? ""
+    if editor.is_empty() { editor = std.sys.Env.var("EDITOR") ?? "" }
+    if editor.is_empty() { editor = "vi" }
+    if (try std.sys.Fs.write_atomic(path, text)) is .Err(e) { fail Failed { why: "cannot use the editor: ${e.kind.message()}" } }
+    let stop: str = if asked.is_empty() { "" } else { std.path.join(t.shop.scratch, "editor-stop") }
+    hand_over_until(editor, path, stop, t.mind.desk, asked)?
+    std.text.trim_end(file_text(path) ?? "")
+}
+
+/// A chat as a page that needs nothing else.
+priv fn as_page(title: str, all: [Exchange]) -> str {
+    let out: str = "<!doctype html><meta charset=utf-8><meta name=viewport content=\"width=device-width\"><title>${escaped(title)}</title><style>body{font:16px/1.5 system-ui;max-width:46rem;margin:2rem auto;padding:0 1rem;color-scheme:light dark}section{white-space:pre-wrap;overflow-wrap:anywhere;margin:0 0 1.5rem}.q{border-left:3px solid #58a;padding-left:.8rem;font-weight:600}</style><h1>${escaped(title)}</h1>\n"
+    for x in all { out.push("<section class=q>${escaped(std.text.trim(x.asked))}</section>\n<section>${escaped(std.text.trim(x.said))}</section>\n") }
+    out
+}
+
+priv fn escaped(text: str) -> str { std.text.replace(std.text.replace(std.text.replace(std.text.replace(text, "&", "&amp;"), "<", "&lt;"), ">", "&gt;"), "\"", "&quot;") }
+
+/// A question beside the work, which keeps no trace in the talk.
+pub fn Talk.ask_beside(mut t: Talk, question: str, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    try { t.asked_beside(question, mut v)? } catch {
+        Failed { why } => fail Failed { why },
+        std.sys.IoError { kind, path } => fail Failed { why: "$path: ${kind.message()}" },
+    }
+}
+
+priv fn Talk.asked_beside(mut t: Talk, question: str, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed, std.sys.IoError } {
+    Halt.rearm()
+    v.begin()
+    if t.kept.engine is .Local { v.speak(t.mind.aside_answer(t.messages, "A question beside the work, answer it from what you know, briefly: $question", mut v)?)? } else { let quiet = v.hushed(); v.speak(t.side_turn("A question beside the work, answer it briefly: $question", mut quiet)?)? }
+    v.rest()?
+}

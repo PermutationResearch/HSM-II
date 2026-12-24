@@ -1,0 +1,403 @@
+namespace agent
+
+/// An address to answer for, or to stop.
+@derive(std.Json)
+pub struct Route {
+    pub pattern: str = "*"
+    pub abort: bool = false
+    pub status: u64 = 200
+    pub body: str = ""
+    pub content_type: str = "text/plain"
+}
+
+/// Stands where React's developer tools would, and counts what each commit
+/// rendered. A subtree React did not clone was not rendered again.
+priv const REACT_HOOK: str = r#"(()=>{if(window.__REACT_DEVTOOLS_GLOBAL_HOOK__)return;const seen=window.__agentRenders={commits:0,counts:{}};
+const named=f=>{const t=f.type;return typeof t==='function'?t.displayName||t.name||'Anonymous':t&&t.displayName};
+const walk=f=>{for(;f;f=f.sibling){const was=f.alternate;const n=named(f);if(n&&(!was||(f.flags&1)))seen.counts[n]=(seen.counts[n]||0)+1;if(!was||f.child!==was.child)walk(f.child)}};
+const renderers=new Map();window.__REACT_DEVTOOLS_GLOBAL_HOOK__={supportsFiber:true,renderers,isDisabled:false,checkDCE(){},inject(r){renderers.set(renderers.size+1,r);return renderers.size},onScheduleFiberRoot(){},onCommitFiberRoot(_,root){seen.commits++;walk(root.current)},onCommitFiberUnmount(){},onPostCommitFiberRoot(){}}})()"#
+
+/// What a chat has set for its browser, kept for tabs to come.
+@derive(std.Json)
+pub struct Prefs {
+    pub width: u64 = 0
+    pub height: u64 = 0
+    pub scale: f64 = 1.0
+    pub mobile: bool = false
+    pub user_agent: str = ""
+    pub color_scheme: str = ""
+    pub reduced_motion: bool = false
+    pub offline: bool = false
+    pub timezone: str = ""
+    pub locale: str = ""
+    pub place: Vec<f64> = []
+    pub init: Vec<str> = []
+    pub routes: Vec<Route> = []
+    pub only: Vec<str> = []
+    /// `accept` or `dismiss` for a confirm or prompt; empty leaves it open.
+    pub dialogs: str = ""
+    /// What `open` asked for one tab, and the popups and frames it makes.
+    pub tabs: Vec<TabPrefs> = []
+}
+
+@derive(std.Json)
+pub struct TabPrefs {
+    pub target: str = ""
+    pub width: u64 = 0
+    pub height: u64 = 0
+    pub scale: f64 = 1.0
+    pub mobile: bool = false
+    pub init: Vec<str> = []
+    pub only: Vec<str> = []
+    pub insecure: bool = false
+    /// Watch React's commits in it.
+    pub react: bool = false
+    pub user_agent: str = ""
+    /// The tab and its browser stay when the chat ends.
+    pub persist: bool = false
+    /// The browser context made for its limits.
+    pub context: str = ""
+}
+
+pub fn Prefs.of_tab(p: Prefs, target: str) -> TabPrefs {
+    for t in p.tabs { if t.target == target { return t.clone() } }
+    TabPrefs {}
+}
+
+pub fn prefs_of(folder: str) -> Prefs needs { std.sys.Fs } {
+    std.json.decode<Prefs>(file_text(std.path.join(folder, "prefs.json")) ?? "{}") ?? Prefs {}
+}
+
+/// One request a page made.
+@derive(std.Json)
+pub struct Fetched {
+    pub id: str = ""
+    pub session: str = ""
+    pub tab: str = ""
+    pub url: str = ""
+    pub method: str = ""
+    pub kind: str = ""
+    pub status: u64 = 0
+    pub mime: str = ""
+    pub size: u64 = 0
+    pub started: f64 = 0.0
+    pub millis: f64 = 0.0
+    pub request_headers: str = "{}"
+    pub response_headers: str = "{}"
+    pub post: str = ""
+    pub error: str = ""
+}
+
+/// A command for the keeper's own connection, whose settings last.
+@derive(std.Json)
+pub struct Order { pub n: i64 = 0, pub target: str = "", pub method: str = "", pub params: str = "{}" }
+
+/// `home` is the tab whose `open` options it takes: itself, or the one that
+/// made it.
+priv struct Sess { session: str, target: str, kind: str, home: str = "", scripts: Vec<str> = [] }
+
+/// The keeper's eye on every tab: it applies the settings, writes down what
+/// happens, and holds what only lasts as long as a connection.
+pub struct Watcher {
+    priv c: Cdp
+    priv folder: str
+    priv prefs: Prefs
+    priv tabs: Vec<Sess> = []
+    priv pending: std.Map<str, Fetched> = std.Map.new()
+    /// Ids of scripts being added, to take away again.
+    priv adding: std.Map<str, str> = std.Map.new()
+    priv trace: Vec<str> = []
+    priv frames: u64 = 0
+    priv downloads: std.Map<str, str> = std.Map.new()
+    /// The tools pages offer, each as JSON with the session that has it.
+    priv offered: Vec<str> = []
+    /// The browser is the person's own: only the tabs asked for are watched.
+    priv theirs: bool = false
+}
+
+pub fn watcher(url: str, folder: str, theirs: bool = false) -> Watcher needs { Machine } fails { Failed } {
+    let c = cdp_open(url)?
+    c.keeps_answers = true
+    let prefs = prefs_of(folder)
+    c.answer = match prefs.dialogs { "accept" => .Some(true), "dismiss" => .Some(false), _ => .None }
+    // Their downloads stay where they are, and their other tabs are left alone.
+    if !theirs {
+        let saving = std.path.join(folder, "downloads")
+        let _ = c.tell("", "Browser.setDownloadBehavior", "{\"behavior\":\"allow\",\"downloadPath\":${std.json.encode(saving)},\"eventsEnabled\":true}")?
+        let _ = c.tell("", "Target.setAutoAttach", "{\"autoAttach\":true,\"waitForDebuggerOnStart\":true,\"flatten\":true}")?
+    }
+    Watcher { c, folder: folder.clone(), prefs, theirs }
+}
+
+pub fn Watcher.close_tab(mut w: Watcher, target: str) needs { Machine } fails { Failed } {
+    let _ = w.c.ask("Target.closeTarget", "{\"targetId\":${std.json.encode(target)}}", 5)?
+}
+
+/// Sends a session every setting that lasts with it.
+priv fn Watcher.apply(mut w: Watcher, k: u64) needs { Machine } fails { Failed } {
+    let s = w.tabs[k].session.clone()
+    let p = w.prefs.clone()
+    let own = p.of_tab(w.tabs[k].home)
+    if own.width > 0 { p.width = own.width; p.height = own.height; p.scale = own.scale; p.mobile = own.mobile }
+    for script in own.init { p.init.push(script.clone()) }
+    if own.react { p.init.push(REACT_HOOK.clone()) }
+    if !own.user_agent.is_empty() { p.user_agent = own.user_agent.clone() }
+    let _ = w.c.tell(s, "Security.setIgnoreCertificateErrors", "{\"ignore\":${own.insecure}}")?
+    if p.width > 0 { let _ = w.c.tell(s, "Emulation.setDeviceMetricsOverride", "{\"width\":${p.width},\"height\":${p.height},\"deviceScaleFactor\":${p.scale},\"mobile\":${p.mobile}}")? } else { let _ = w.c.tell(s, "Emulation.clearDeviceMetricsOverride")? }
+    let _ = w.c.tell(s, "Emulation.setTouchEmulationEnabled", "{\"enabled\":${p.mobile}}")?
+    let _ = w.c.tell(s, "Network.setUserAgentOverride", "{\"userAgent\":${std.json.encode(p.user_agent)}}")?
+    let features: Vec<str> = []
+    if !p.color_scheme.is_empty() { features.push("{\"name\":\"prefers-color-scheme\",\"value\":${std.json.encode(p.color_scheme)}}") }
+    if p.reduced_motion { features.push("{\"name\":\"prefers-reduced-motion\",\"value\":\"reduce\"}") }
+    let _ = w.c.tell(s, "Emulation.setEmulatedMedia", "{\"features\":[${std.text.join(features, ",")}]}")?
+    let _ = w.c.tell(s, "Emulation.setTimezoneOverride", "{\"timezoneId\":${std.json.encode(p.timezone)}}")?
+    let _ = w.c.tell(s, "Emulation.setLocaleOverride", "{\"locale\":${std.json.encode(p.locale)}}")?
+    if p.place.len() == 2 {
+        let _ = w.c.tell("", "Browser.grantPermissions", "{\"permissions\":[\"geolocation\"]}")?
+        let _ = w.c.tell(s, "Emulation.setGeolocationOverride", "{\"latitude\":${p.place[0]},\"longitude\":${p.place[1]},\"accuracy\":1}")?
+    } else { let _ = w.c.tell(s, "Emulation.clearGeolocationOverride")? }
+    let _ = w.c.tell(s, "Network.emulateNetworkConditions", "{\"offline\":${p.offline},\"latency\":0,\"downloadThroughput\":-1,\"uploadThroughput\":-1}")?
+    let old = w.tabs[k].scripts.clone()
+    for id in old { let _ = w.c.tell(s, "Page.removeScriptToEvaluateOnNewDocument", "{\"identifier\":${std.json.encode(id)}}")? }
+    w.tabs[k].scripts = []
+    for script in p.init {
+        let n = w.c.tell(s, "Page.addScriptToEvaluateOnNewDocument", "{\"source\":${std.json.encode(script)}}")?
+        w.adding.insert("$n", s.clone())
+    }
+    let held = !p.routes.is_empty() || !p.only.is_empty() || !own.only.is_empty()
+    let _ = w.c.tell(s, if held { "Fetch.enable" } else { "Fetch.disable" }, if held { "{\"patterns\":[{\"urlPattern\":\"*\"}]}" } else { "{}" })?
+}
+
+priv fn Watcher.joined(mut w: Watcher, from: str, p: std.json.Value) needs { Machine } fails { Failed } {
+    let session = text_at(p, "sessionId")
+    let info = dig(p, ["targetInfo"])
+    let kind = text_at(info, "type")
+    if kind == "page" || kind == "iframe" {
+        let _ = w.c.tell(session, "Network.enable", "{\"maxPostDataSize\":65536}")?
+        let _ = w.c.tell(session, "Page.enable")?
+        let _ = w.c.tell(session, "Runtime.enable")?
+        // Only a Chrome with WebMCP takes this; others say no, which is fine.
+        let _ = w.c.tell(session, "WebMCP.enable")?
+        let _ = w.c.tell(session, "Target.setAutoAttach", "{\"autoAttach\":true,\"waitForDebuggerOnStart\":true,\"flatten\":true}")?
+        let target = text_at(info, "targetId")
+        // A frame is heard of through its tab; a popup names who opened it.
+        let home = target.clone()
+        let opener = text_at(info, "openerId")
+        for t in w.tabs { if kind == "iframe" && t.session == from || kind == "page" && !opener.is_empty() && t.target == opener { home = t.home.clone() } }
+        w.tabs.push(Sess { session: session.clone(), target, kind: kind.clone(), home })
+        w.apply(w.tabs.len() - 1)?
+    }
+    let _ = w.c.tell(session, "Runtime.runIfWaitingForDebugger")?
+}
+
+priv fn Watcher.note(mut w: Watcher, file: str, line: str) needs { Machine } fails { Failed } {
+    append(std.path.join(w.folder, file), "$line\n")?
+}
+
+priv fn glob(pattern: str, text: str) -> bool {
+    let parts = std.text.split(pattern, "*")
+    if parts.len() == 1 { return text == pattern }
+    let at: u64 = 0
+    for k in 0..parts.len() {
+        if k == 0 { if !text.starts_with(parts[0]) { return false }; at = parts[0].len(); continue }
+        if k == parts.len() - 1 { return text.len() >= at + parts[k].len() && text.ends_with(parts[k]) }
+        let found = place(text, parts[k], at) ?? return false
+        at = found + parts[k].len()
+    }
+    true
+}
+
+priv fn url_host(url: str) -> str {
+    let rest = url[(place(url, "//", 0) ?? return "") + 2..url.len()].clone()
+    let end = place(rest, "/", 0) ?? rest.len()
+    let host = rest[0..end].clone()
+    if host.starts_with("[") { return host[0..(place(host, "]", 0) ?? (host.len() - 1)) + 1].clone() }
+    host[0..place(host, ":", 0) ?? host.len()].clone()
+}
+
+/// A request held back: stopped, answered by us, or let go.
+priv fn Watcher.held(mut w: Watcher, session: str, p: std.json.Value) needs { Machine } fails { Failed } {
+    let id = std.json.encode(text_at(p, "requestId"))
+    let url = text_at(dig(p, ["request"]), "url")
+    let own: Vec<str> = []
+    for t in w.tabs { if t.session == session { own = w.prefs.of_tab(t.home).only.clone() } }
+    if url.starts_with("http") && !(named_in(w.prefs.only, url_host(url)) && named_in(own, url_host(url))) {
+        let _ = w.c.tell(session, "Fetch.failRequest", "{\"requestId\":$id,\"errorReason\":\"BlockedByClient\"}")?
+        return
+    }
+    for r in w.prefs.routes {
+        if !glob(r.pattern, url) { continue }
+        if r.abort { let _ = w.c.tell(session, "Fetch.failRequest", "{\"requestId\":$id,\"errorReason\":\"BlockedByClient\"}")? } else {
+            let _ = w.c.tell(session, "Fetch.fulfillRequest", "{\"requestId\":$id,\"responseCode\":${r.status},\"responseHeaders\":[{\"name\":\"Content-Type\",\"value\":${std.json.encode(r.content_type)}},{\"name\":\"Access-Control-Allow-Origin\",\"value\":\"*\"}],\"body\":\"${std.enc.base64_str(std.bytes.of_str(r.body), .Standard)}\"}")?
+        }
+        return
+    }
+    let _ = w.c.tell(session, "Fetch.continueRequest", "{\"requestId\":$id}")?
+}
+
+priv fn Watcher.finished(mut w: Watcher, key: str, p: std.json.Value, error: str) needs { Machine } fails { Failed } {
+    let held = w.pending.remove(key)
+    let .Some(r) = held else { return }
+    r.size = (dig(p, ["encodedDataLength"]).as_f64() ?? 0.0).to_u64()
+    r.millis = ((dig(p, ["timestamp"]).as_f64() ?? 0.0) - r.millis) * 1000.0
+    r.error = error.clone()
+    w.note("requests.jsonl", std.json.encode(r))?
+}
+
+priv fn Watcher.event(mut w: Watcher, v: std.json.Value) needs { Machine } fails { Failed } {
+    let session = text_at(v, "sessionId")
+    let p = dig(v, ["params"])
+    let key = "$session ${text_at(p, "requestId")}"
+    match text_at(v, "method") {
+        "" => {
+            let n = dig(v, ["id"]).as_u64() ?? 0
+            if w.adding.remove("$n") is .Some(s) {
+                for k in 0..w.tabs.len() { if w.tabs[k].session == s { w.tabs[k].scripts.push(text_at(dig(v, ["result"]), "identifier")) } }
+            }
+        },
+        "Target.attachedToTarget" => w.joined(session, p)?,
+        "Target.detachedFromTarget" => { let gone = text_at(p, "sessionId"); for k in 0..w.tabs.len() { if w.tabs[k].session == gone { let _ = try w.tabs.remove(k); break } } },
+        "Fetch.requestPaused" => w.held(session, p)?,
+        "Network.requestWillBeSent" => {
+            // A redirect ends the request that was.
+            if w.pending.lookup(key) is .Some(old) {
+                old.status = dig(p, ["redirectResponse", "status"]).as_u64() ?? 0
+                old.millis = 0.0
+                w.note("requests.jsonl", std.json.encode(old))?
+            }
+            let q = dig(p, ["request"])
+            w.pending.insert(key.clone(), Fetched { id: text_at(p, "requestId"), session: session.clone(), tab: for_target(w.tabs, session), url: text_at(q, "url"), method: text_at(q, "method"), kind: text_at(p, "type"), started: dig(p, ["wallTime"]).as_f64() ?? 0.0, millis: dig(p, ["timestamp"]).as_f64() ?? 0.0, request_headers: dig(q, ["headers"]).encode(), post: clip(text_at(q, "postData"), 20_000) })
+        },
+        "Network.responseReceived" => {
+            if w.pending.lookup(key) is .Some(r) {
+                let a = dig(p, ["response"])
+                r.status = dig(a, ["status"]).as_u64() ?? 0
+                r.mime = text_at(a, "mimeType")
+                r.response_headers = dig(a, ["headers"]).encode()
+                w.pending.insert(key.clone(), r)
+            }
+        },
+        "Network.loadingFinished" => w.finished(key, p, "")?,
+        "Network.loadingFailed" => w.finished(key, p, text_at(p, "errorText"))?,
+        "Runtime.consoleAPICalled" => {
+            let words: Vec<str> = []
+            for x in parts_of(dig(p, ["args"])) { let a = dig(x, ["value"]); words.push(if a is .Null { text_at(x, "description") } else { a.as_str() ?? a.encode() }) }
+            w.note("console.jsonl", std.json.encode("${text_at(p, "type")}: ${clip(std.text.join(words, " "), 1_000)}"))?
+        },
+        "Runtime.exceptionThrown" => w.note("console.jsonl", std.json.encode("uncaught: ${clip(text_at(dig(p, ["exceptionDetails", "exception"]), "description"), 1_000)}"))?,
+        "Page.javascriptDialogOpening" => if w.c.answer is .None && (text_at(p, "type") == "confirm" || text_at(p, "type") == "prompt") {
+            let open = "{\"session\":${std.json.encode(session)},\"type\":${std.json.encode(text_at(p, "type"))},\"message\":${std.json.encode(text_at(p, "message"))}}"
+            try { std.sys.Fs.write_atomic(std.path.join(w.folder, "dialog.json"), open)? } catch { std.sys.IoError { .. } => {} }
+        },
+        "Page.javascriptDialogClosed" => { let _ = try std.sys.Fs.remove(std.path.join(w.folder, "dialog.json")) },
+        "Browser.downloadWillBegin" => w.downloads.insert(text_at(p, "guid"), text_at(p, "suggestedFilename")),
+        "Browser.downloadProgress" => {
+            let state = text_at(p, "state")
+            if state != "inProgress" && w.downloads.remove(text_at(p, "guid")) is .Some(name) { w.note("downloads.jsonl", "{\"file\":${std.json.encode(name)},\"state\":${std.json.encode(state)}}")? }
+        },
+        "Tracing.dataCollected" => for x in parts_of(dig(p, ["value"])) { if w.trace.len() < 200_000 { w.trace.push(x.encode()) } },
+        "Tracing.tracingComplete" => try {
+            std.sys.Fs.write_atomic(std.path.join(w.folder, "trace.json"), "{\"traceEvents\":[${std.text.join(w.trace, ",")}]}")?
+            w.trace = []
+        } catch { std.sys.IoError { .. } => {} },
+        "WebMCP.toolsAdded" => {
+            let at = for_target(w.tabs, session)
+            for t in parts_of(dig(p, ["tools"])) { w.note("webmcp-events.jsonl", std.json.encode("added ${text_at(t, "name")}"))? }
+            for t in parts_of(dig(p, ["tools"])) { w.offered.push("{\"name\":${std.json.encode(text_at(t, "name"))},\"tab\":${std.json.encode(at)},\"tool\":${t.encode()}}") }
+            w.list_offered()?
+        },
+        "WebMCP.toolsRemoved" => {
+            let at = for_target(w.tabs, session)
+            for t in parts_of(dig(p, ["tools"])) {
+                w.note("webmcp-events.jsonl", std.json.encode("removed ${text_at(t, "name")}"))?
+                let mark = "{\"name\":${std.json.encode(text_at(t, "name"))},\"tab\":${std.json.encode(at)},"
+                w.offered = [o.clone() for o in w.offered if !o.starts_with(mark)]
+            }
+            w.list_offered()?
+        },
+        "WebMCP.toolInvoked" => w.note("webmcp-events.jsonl", std.json.encode("invoked ${text_at(p, "toolName")} ${clip(text_at(p, "input"), 1_000)} (${text_at(p, "invocationId")})"))?,
+        "WebMCP.toolResponded" => {
+            w.note("webmcp-events.jsonl", std.json.encode("answered ${text_at(p, "invocationId")}: ${text_at(p, "status")} ${clip(dig(p, ["output"]).encode(), 1_000)}${text_at(p, "errorText")}"))?
+            try {
+            std.sys.Fs.write_atomic(std.path.join(w.folder, "webmcp-${std.path.file_name(text_at(p, "invocationId")) ?? "x"}.json"), p.encode())?
+            } catch { std.sys.IoError { .. } => {} }
+        },
+        "Page.screencastFrame" => {
+            let _ = w.c.tell(session, "Page.screencastFrameAck", "{\"sessionId\":${dig(p, ["sessionId"]).encode()}}")?
+            let data = std.enc.base64_decode_vec(std.bytes.of_str(text_at(p, "data")), .Standard) ?? return
+            try {
+                let fd = std.sys.Fs.open(std.path.join(w.folder, "recording.mjpeg"), .Append)?
+                defer std.sys.Fs.close_quiet(move fd)
+                std.sys.Fs.write_all(fd, data)?
+            } catch { std.sys.IoError { .. } => {} }
+        },
+        _ => {},
+    }
+}
+
+/// The person's command for the keeper's connection, and its answer.
+priv fn Watcher.obey(mut w: Watcher, mut gate: WebGate) needs { Machine } fails { Failed } {
+    let file = std.path.join(w.folder, "cmd.json")
+    let text = file_text(file) ?? return
+    let _ = try std.sys.Fs.remove(file)
+    let o = std.json.decode<Order>(text) ?? return
+    let said = try w.order(o, mut gate)
+    let reply = match said { .Ok(v) => "{\"ok\":$v}", .Err(e) => "{\"error\":${std.json.encode(e.why.clone())}}" }
+    try { std.sys.Fs.write_atomic(std.path.join(w.folder, "reply-${o.n}.json"), reply)? } catch { std.sys.IoError { .. } => {} }
+}
+
+priv fn Watcher.order(mut w: Watcher, o: Order, mut gate: WebGate) -> str needs { Machine } fails { Failed } {
+    // `@door` is a way out of its own for a tab with a list of hosts.
+    if o.method == "@door" {
+        let only: Vec<str> = []
+        for v in parts_of(dig(std.json.Value.parse(o.params) ?? std.json.Value.Null, ["only"])) { only.push(v.as_str() ?? "") }
+        return "${gate.door(only)?}"
+    }
+    // `@apply` takes up the settings again.
+    if o.method == "@apply" {
+        w.prefs = prefs_of(w.folder)
+        gate.only = w.prefs.only.clone()
+        w.c.answer = match w.prefs.dialogs { "accept" => .Some(true), "dismiss" => .Some(false), _ => .None }
+        for k in 0..w.tabs.len() { w.apply(k)? }
+        return "true"
+    }
+    let session: str = ""
+    for t in w.tabs { if t.target == o.target { session = t.session.clone() } }
+    if !o.target.is_empty() && session.is_empty() {
+        if w.theirs { let _ = w.c.tell("", "Target.attachToTarget", "{\"targetId\":${std.json.encode(o.target)},\"flatten\":true}")? }
+        fail Failed { why: "that tab is not watched yet" }
+    }
+    // A dialog is answered to the session that heard it.
+    if o.method == "Page.handleJavaScriptDialog" {
+        let open = std.json.Value.parse(file_text(std.path.join(w.folder, "dialog.json")) ?? "{}") ?? std.json.Value.Null
+        session = text_at(open, "session")
+        if session.is_empty() { fail Failed { why: "no dialog is open" } }
+    }
+    w.c.tab = session
+    let result = w.c.ask(o.method, o.params, 20)?
+    w.c.tab = ""
+    result.encode()
+}
+
+/// What has come in, taken care of. Never waits for the browser.
+pub fn Watcher.turn(mut w: Watcher, mut gate: WebGate) needs { Machine } fails { Failed } {
+    for _ in 0..200 {
+        let heard = try w.c.hear(0)
+        if heard is .Err(_) { break }
+    }
+    while !w.c.events.is_empty() {
+        let taken = w.c.events.clone()
+        w.c.events = []
+        for v in taken { let _ = try w.event(v) }
+    }
+    w.obey(mut gate)?
+}
+
+priv fn for_target(tabs: [Sess], session: str) -> str {
+    for t in tabs { if t.session == session { return t.target.clone() } }
+    ""
+}
+
+priv fn Watcher.list_offered(w: Watcher) needs { Machine } fails { Failed } {
+    try { std.sys.Fs.write_atomic(std.path.join(w.folder, "webmcp.json"), "[${std.text.join(w.offered, ",")}]")? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write: ${kind.message()}" } }
+}
