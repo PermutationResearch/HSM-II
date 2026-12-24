@@ -22,7 +22,7 @@ priv struct Hand {
     web: bool = false
     owner: i32 = 0
     share: f64 = 0.0
-    minutes: u64 = 30
+    seconds: u64 = 1_800
 }
 
 /// How far it is. Only the helper writes this.
@@ -118,7 +118,8 @@ priv fn only_looks(input: str) -> bool {
 pub fn Shop.crew_offer(s: Shop) -> str needs { std.sys.Fs, std.sys.Env } {
     if s.helpers.most == 0 { return "" }
     let kinds: Vec<str> = []
-    for k in knows_of(s.root).kinds() { kinds.push("${k.name}${if k.write { " (writes)" } else { "" }}: ${k.about}") }
+    let off = tasking(s.root).off
+    for k in knows_of(s.root).kinds() { if off.contains(k.name) { continue }; kinds.push("${k.name}${if k.write { " (writes)" } else { "" }}: ${k.about}") }
     let models = names_in(try { own_part("models")? } catch { Failed { .. } => .Null })
     let which = if models.is_empty() { "" } else { ",\"model\":{\"type\":\"string\",\"enum\":${std.json.encode(models)},\"description\":\"Only if the person or the task calls for one\"}" }
     let about = "Other models that work for you, up to ${s.helpers.most} at once. Each knows only what `what` says. `start` gives out tasks and waits for the answers, or with `background` lets you go on; then `wait` gets them. Those that write work in a copy of the project, which is merged when you get the answer; with `hold` it is not, and you look at it with `diff`, then `apply` or `drop` it. `send` tells one something more, while it works or afterwards: it remembers. Use them when several separate parts must be understood or changed; do small things yourself. Never give two of them the same file to change.\\n\\nKinds:\\n${std.text.join(kinds, "\\n")}"
@@ -199,6 +200,8 @@ priv fn Shop.mind_named(s: Shop, word: str) -> (Engine, str) fails { Failed } {
 priv fn Shop.hire(s: Shop, t: Task, share: f64) -> str needs { Machine } fails { Failed } {
     if std.text.trim(t.what).is_empty() { fail Failed { why: "say what is to be done" } }
     let kinds = knows_of(s.root).kinds()
+    let tasks = tasking(s.root)
+    if tasks.off.contains(t.kind) { fail Failed { why: "the kind ${t.kind} is turned off (task.disabled_agents)" } }
     let kind = if t.kind.is_empty() { Kind { name: "", about: "", text: "" } } else {
         let at = std.Vec.find_index(kinds) { k => k.name == t.kind } ?? fail Failed { why: "there is no kind ${t.kind}; there are ${std.text.join([k.name.clone() for k in kinds], ", ")}" }
         kinds[at].clone()
@@ -218,7 +221,7 @@ priv fn Shop.hire(s: Shop, t: Task, share: f64) -> str needs { Machine } fails {
     let models = names_in(own_part("models")?)
     if !t.model.is_empty() && !models.contains(t.model) { fail Failed { why: "there is no model ${t.model} to choose" } }
     let word = ""
-    for w in [t.forced.clone(), if t.kind.is_empty() { "" } else { text_at(mine, t.kind) }, t.model.clone(), if kind.own { kind.model.clone() } else { "" }, text_at(mine, "default")] { if word.is_empty() && w != "inherit" { word = w.clone() } }
+    for w in [t.forced.clone(), text_at(tasks.models, if t.kind.is_empty() { "task" } else { t.kind }), if t.kind.is_empty() { "" } else { text_at(mine, t.kind) }, t.model.clone(), if kind.own { kind.model.clone() } else { "" }, text_at(mine, "default")] { if word.is_empty() && w != "inherit" { word = w.clone() } }
     let (engine, model) = s.mind_named(word)?
 
     let root = s.root.clone()
@@ -230,7 +233,7 @@ priv fn Shop.hire(s: Shop, t: Task, share: f64) -> str needs { Machine } fails {
     let rules = if write { "${working_rules(root)}$more\n\nOthers may be at work on other parts at the same time, each in a copy of their own; what you change is merged with theirs. End with one or two sentences on what you changed and what is left undone." } else {
         "You answer one question about the project in $root, for another programmer who will act on your answer without looking again. Find code with code_search and code_grep, read what matters, and run short scripts where that settles it. You can change nothing there; $$TMPDIR is yours. Answer briefly: the facts, each with its file and line. Say plainly what you did not find or are not sure of.$more"
     }
-    let h = Hand { name: name.clone(), kind: t.kind.clone(), what: t.what.clone(), write, hold: t.hold, engine, model, url: s.helpers.url.clone(), tools: kind.tools.clone(), rules, root, network: s.network, web: s.web, owner: s.owner, share }
+    let h = Hand { seconds: tasks.seconds, name: name.clone(), kind: t.kind.clone(), what: t.what.clone(), write, hold: t.hold, engine, model, url: s.helpers.url.clone(), tools: kind.tools.clone(), rules, root, network: s.network, web: s.web, owner: s.owner, share }
     try {
         std.sys.Fs.make_dir_all(s.crew_folder())?
         std.sys.Fs.create_dir_mode(folder, 448)?
@@ -442,7 +445,9 @@ priv fn Hand.work_on(h: Hand, folder: str, me: str) needs { Machine } fails { Fa
     if !std.sys.Fs.exists(scratch)? { std.sys.Fs.create_dir_mode(scratch, 448)? }
     let desk = std.sys.Fs.resolve(folder)?
     let shop = Shop { root: std.sys.Fs.resolve(h.root)?, scratch: std.sys.Fs.resolve(scratch)?, network: h.network, log: std.path.join(desk, "log.jsonl"), looking: !h.write, web: h.web, tools: h.tools.clone(), owner: Posix.pid(), helpers: Helpers { me: me.clone() } }
-    let mind = Mind { engine: h.engine, model: h.model.clone(), url: h.url.clone(), rules: h.rules.clone(), desk: desk.clone(), me: me.clone() }
+    let how = ways_at(h.root)
+    how.soft = tasking(h.root).soft
+    let mind = Mind { engine: h.engine, model: h.model.clone(), url: h.url.clone(), rules: h.rules.clone(), desk: desk.clone(), me: me.clone(), how }
     // What the chat loaded guards the helper, too.
     ext_join(desk, std.path.parent(std.path.parent(desk) ?? desk) ?? desk, h.root, "task")?
     defer { let _ = try ext_leave(desk) }
@@ -452,7 +457,7 @@ priv fn Hand.work_on(h: Hand, folder: str, me: str) needs { Machine } fails { Fa
     while next_post(folder) is .Some(text) {
         st.state = "working"
         std.sys.Fs.write_atomic(std.path.join(folder, "state.json"), std.json.encode(st))?
-        let went = try mind.turn(shop, text, st.talk, std.num.max(h.share - spent, 0.001), h.minutes * 60)
+        let went = try mind.turn(shop, text, st.talk, std.num.max(h.share - spent, 0.001), h.seconds)
         let told = Told {}
         match went {
             .Ok(t) => {

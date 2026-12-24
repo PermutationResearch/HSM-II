@@ -239,7 +239,7 @@ priv fn Stage.go(given: Stage, name: str, again: bool, budget: f64, until: i64, 
     let scratch = std.path.join(desk, "tmp")
     if !(std.sys.Fs.exists(scratch) ?? false) { std.sys.Fs.create_dir_mode(scratch, 448)? }
     let shop = Shop { root: root.clone(), scratch: std.sys.Fs.resolve(scratch)?, network: p.network, log: std.path.join(std.sys.Fs.resolve(desk)?, "log.jsonl"), owner: Posix.pid() }
-    let mind = Mind { engine: p.engine, model: p.model.clone(), url: p.url.clone(), rules: working_rules(root), desk: desk.clone(), me: me.clone(), think: p.think.clone() }
+    let mind = Mind { engine: p.engine, model: p.model.clone(), url: p.url.clone(), rules: working_rules(root), desk: desk.clone(), me: me.clone(), think: p.think.clone(), how: ways_at(root) }
     let spent: f64 = 0.0
 
     if p.command.is_empty() {

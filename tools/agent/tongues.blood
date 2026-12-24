@@ -139,7 +139,7 @@ priv fn claude_messages(messages: [str], model: str, plain_one: bool) -> (str, s
 }
 
 /// Models from before thinking fitted itself to the task.
-priv fn old_claude(model: str) -> bool {
+pub fn old_claude(model: str) -> bool {
     for x in ["-4-5", "-4-1", "-4-0", "claude-3", "-4-2025"] { if model.contains(x) { return true } }
     false
 }
@@ -294,6 +294,7 @@ pub fn Mind.body_for(m: Mind, c: Choice, messages: [str], tools: str, live: bool
         .Replies => replies_body(c, messages, tools, live),
         .Gemini => gemini_body(c, messages, tools),
     }
+    body = m.how.ask.into_body(c, body)
     if !m.extra.is_empty() { body = with_more(body, std.json.Value.parse("{${m.extra}}") ?? std.json.Value.Null) }
     for_cloud(c, with_more(body, c.more))
 }

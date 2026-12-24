@@ -1,6 +1,6 @@
 namespace agent
 
-priv const ORDERS: [(str, str); 82] = [
+priv const ORDERS: [(str, str); 83] = [
     ("/model", "what this server offers; with a name, use that model"),
     ("/think", "how much to think, such as low or high"),
     ("/plan", "look and plan, with the files locked; /go ends it"),
@@ -45,6 +45,7 @@ priv const ORDERS: [(str, str); 82] = [
     ("/move", "go on in another folder, with a summary"),
     ("/context", "what fills the model's memory"),
     ("/usage", "what this chat used"),
+    ("/prewalk", "hand the work to a cheaper model at the first change: /prewalk MODEL, or off"),
     ("/advisor", "a second model that looks at every change, such as codex; or off"),
     ("/thoughts", "show or hide what the model thinks"),
     ("/skills", "the skills there are"),
@@ -170,6 +171,8 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
             t.rounds = 0
             t.every = 0
             t.mind.note_used(0)
+            for x in ["fallen", "prewalk", "advice"] { let _ = try std.sys.Fs.remove(std.path.join(t.mind.desk, x)) }
+            if t.set.yes("prewalk", "enabled") { t.mind.arm_prewalk(prewalk_target(t.set)) }
             let _ = try std.sys.Fs.remove(std.path.join(t.mind.desk, "talk.jsonl"))
             let _ = try std.sys.Fs.remove(std.path.join(t.mind.desk, "todo.json"))
             t.settle()?
@@ -341,6 +344,7 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
             v.say("${exchanges(t.name).len()} questions; the last request held ${t.mind.used()} tokens of ${t.mind.room} before the talk is summed up\n")?
             if t.paid() > 0.0 { v.say("$$${std.text.fmt_f64_fixed(t.paid(), 3)} of $$${std.text.fmt_f64_fixed(t.budget, 2)}\n")? }
         },
+        "/prewalk" => t.prewalk(rest, v)?,
         "/advisor" => {
             if !rest.is_empty() { if rest != "off" { let _ = second_of(rest)? }; t.advisor = if rest == "off" { "" } else { rest.clone() } }
             v.say("$DIM${if t.advisor.is_empty() { "no second model" } else { "${plain(t.advisor)} looks at every change" }}$OFF\n")?
