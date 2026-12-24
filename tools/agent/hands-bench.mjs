@@ -8,6 +8,7 @@ import {
   readdirSync,
   realpathSync,
   rmSync,
+  renameSync,
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
@@ -56,7 +57,9 @@ export function server(t, more = [], { settings = {}, env = {} } = {}) {
       const name = readdirSync(desk).find((n) => n.startsWith("ask-") && n.endsWith(".json"));
       if (name && !existsSync(join(desk, name.replace(".json", ".answer")))) {
         const text = JSON.parse(readFileSync(join(desk, name), "utf8")).text;
-        writeFileSync(join(desk, name.replace(".json", ".answer")), said);
+        // In one step, as the chat does: a half-written answer reads as "no".
+        writeFileSync(join(desk, "answer.new"), said);
+        renameSync(join(desk, "answer.new"), join(desk, name.replace(".json", ".answer")));
         return text;
       }
       await new Promise((r) => setTimeout(r, 100));
