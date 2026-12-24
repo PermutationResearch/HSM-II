@@ -124,7 +124,7 @@ test("console artifact packaging and verification consume the same production bu
       "node:console-orphans",
       "node:scripts",
       "package:web/company-console",
-      "rust:workspace",
+      "rust:crates",
     ]) {
       assert.equal(
         Function("matrix", `return (${expression});`)({ suite: { id } }),

@@ -26,7 +26,7 @@ const parsed = spawnSync(
 assert.ifError(parsed.error);
 assert.equal(parsed.status, 0, parsed.stderr);
 const workflow = JSON.parse(parsed.stdout);
-const { inventory, suites, gate } = workflow.jobs;
+const { inventory, suites, rust, gate } = workflow.jobs;
 const suiteSteps = suites.steps;
 const inventoryStep = inventory.steps.find((step) => step.id === "inventory");
 const runIndex = suiteSteps.findIndex((step) =>
@@ -123,7 +123,7 @@ test("desktop suites fetch public pinned inputs with the read-only job token", (
     "package:web/company-console",
     "package:integrations/company-os-openui",
   ];
-  for (const id of [...required, "rust:workspace", "python:scripts"]) {
+  for (const id of [...required, "python:scripts"]) {
     assert.equal(
       evaluate(step.if, {
         matrix: { suite: { id } },
@@ -145,6 +145,7 @@ test("main, merge queue and PR events reach the complete inventory without path 
   }
   assert.equal(inventory.if, undefined, "inventory must run on every workflow event");
   assert.equal(suites.if, undefined, "every inventory matrix entry must run");
+  assert.equal(rust.if, undefined, "every Rust matrix entry must run");
   for (const job of Object.values(workflow.jobs)) {
     assert.ok(job["continue-on-error"] === undefined || job["continue-on-error"] === false);
     for (const step of job.steps ?? []) {
@@ -157,38 +158,50 @@ test("main, merge queue and PR events reach the complete inventory without path 
   }
 });
 
-test("the actual inventory shell includes every full profile entry and drives the matrix", (t) => {
-  const full = [
-    { id: "node:a", profile: "full" },
-    { id: "rust:b", profile: "full" },
-  ];
+test("the actual inventory shell includes every full profile entry and drives both matrices", (t) => {
+  const others = [{ id: "node:a", kind: "node", profile: "full" }];
+  const compiled = [{ id: "rust:b", kind: "rust", profile: "full" }];
+  const full = [...others, ...compiled];
   const discovered = discover(t, payload([...full, { id: "scenario:c", profile: "scenario" }]));
   assert.equal(discovered.status, 0, discovered.stderr);
-  const emitted = JSON.parse(discovered.output.match(/^suites=(.+)$/m)?.[1] ?? "null");
-  assert.deepEqual(emitted, full);
-  assert.equal(suites.needs, "inventory");
-  const output = evaluate(inventory.outputs.suites, {
-    steps: { inventory: { outputs: { suites: JSON.stringify(emitted) } } },
-  });
-  assert.deepEqual(
-    evaluate(suites.strategy.matrix.suite, {
-      needs: { inventory: { outputs: { suites: output } } },
-      fromJSON: JSON.parse,
-    }),
-    full,
-  );
-  assert.equal(
-    suites.strategy["fail-fast"],
-    false,
-    "one failed suite must not cancel sibling evidence",
-  );
+  for (const [name, job, expected] of [
+    ["suites", suites, others],
+    ["rust", rust, compiled],
+  ]) {
+    const emitted = discovered.output.match(new RegExp(`^${name}=(.+)$`, "m"))?.[1] ?? "null";
+    assert.deepEqual(JSON.parse(emitted), expected);
+    assert.equal(job.needs, "inventory");
+    const output = evaluate(inventory.outputs[name], {
+      steps: { inventory: { outputs: { [name]: emitted } } },
+    });
+    assert.deepEqual(
+      evaluate(job.strategy.matrix.suite, {
+        needs: { inventory: { outputs: { [name]: output } } },
+        fromJSON: JSON.parse,
+      }),
+      expected,
+    );
+    assert.equal(
+      job.strategy["fail-fast"],
+      false,
+      "one failed suite must not cancel sibling evidence",
+    );
+  }
 });
 
 test("the actual inventory shell rejects empty full profiles and unassigned authored tests", (t) => {
   for (const input of [
     payload([]),
     payload([{ id: "scenario:a", profile: "scenario" }]),
-    payload([{ id: "node:a", profile: "full" }], ["web/lost.test.mjs"]),
+    payload([{ id: "node:a", kind: "node", profile: "full" }]),
+    payload([{ id: "rust:a", kind: "rust", profile: "full" }]),
+    payload(
+      [
+        { id: "node:a", kind: "node", profile: "full" },
+        { id: "rust:a", kind: "rust", profile: "full" },
+      ],
+      ["web/lost.test.mjs"],
+    ),
   ]) {
     const child = discover(t, input);
     assert.notEqual(child.status, 0, child.stdout + child.stderr);
@@ -196,8 +209,8 @@ test("the actual inventory shell rejects empty full profiles and unassigned auth
   }
 });
 
-test("the actual final gate shell accepts only successful inventory and suites", (t) => {
-  assert.deepEqual([...gate.needs].sort(), ["inventory", "suites"]);
+test("the actual final gate shell accepts only successful inventory, suites and Rust", (t) => {
+  assert.deepEqual([...gate.needs].sort(), ["inventory", "rust", "suites"]);
   for (const status of ["success", "failure", "cancelled"]) {
     assert.equal(
       evaluate(gate.if, {
@@ -211,19 +224,24 @@ test("the actual final gate shell accepts only successful inventory and suites",
     );
   }
   const root = fixture(t);
-  for (const first of ["success", "failure", "cancelled", "skipped", ""]) {
-    for (const second of ["success", "failure", "cancelled", "skipped", ""]) {
-      const context = { needs: { inventory: { result: first }, suites: { result: second } } };
-      const values = Object.fromEntries(
-        Object.entries(gate.env).map(([key, value]) => [key, evaluate(value, context)]),
-      );
-      const child = shell(gate.steps.map((step) => step.run).join("\n"), root, values);
-      assert.equal(
-        child.status === 0,
-        first === "success" && second === "success",
-        `${first}/${second}`,
-      );
-    }
+  const results = ["success", "failure", "cancelled", "skipped", ""];
+  const triples = results.flatMap((first) =>
+    results.flatMap((second) => results.map((third) => [first, second, third])),
+  );
+  for (const outcome of triples) {
+    const [first, second, third] = outcome;
+    const context = {
+      needs: { inventory: { result: first }, suites: { result: second }, rust: { result: third } },
+    };
+    const values = Object.fromEntries(
+      Object.entries(gate.env).map(([key, value]) => [key, evaluate(value, context)]),
+    );
+    const child = shell(gate.steps.map((step) => step.run).join("\n"), root, values);
+    assert.equal(
+      child.status === 0,
+      outcome.every((result) => result === "success"),
+      outcome.join("/"),
+    );
   }
 });
 
@@ -361,6 +379,34 @@ globalThis.fetch = async (url, options) => {
   }
 });
 
+test("Rust tests compile before their clock starts, on their own database and complete selection", () => {
+  const index = (pattern) => rust.steps.findIndex((step) => pattern.test(step.run ?? ""));
+  const compile = index(/ci-suite-inventory\.mjs run\b.*--build-only/);
+  const run = index(/ci-suite-inventory\.mjs run\b(?!.*--build-only)/);
+  const roles = index(/ci-provision-sqlx-roles\.sh/);
+  assert.ok(roles >= 0 && compile > roles && run > compile);
+  const limits = [compile, run].map((at) => {
+    const step = rust.steps[at];
+    assert.equal(step.if, undefined, "Rust tests cannot be conditionally omitted");
+    const seconds = Number(step.run.match(/ci-budget\.mjs --seconds (\d+) /)?.[1]);
+    assert.ok(seconds > 0, "compiling and running each need their own limit");
+    return seconds;
+  });
+  assert.equal(
+    rust.steps[compile].run.replace(" --build-only", "").replace(/ci-budget.* -- /, ""),
+    rust.steps[run].run.replace(/ci-budget.* -- /, ""),
+    "the compiled selection must be the one that runs",
+  );
+  assert.ok(rust["timeout-minutes"] * 60 > limits[0] + limits[1]);
+  assert.equal(evaluate(rust.env.CI_SCRIPT_SHARD, { matrix: { suite: { shard: "2/4" } } }), "2/4");
+  assert.match(rust.services.postgres.image, /^pgvector\/pgvector:/);
+  for (const key of ["DATABASE_URL", "HSM_COMPANY_OS_DATABASE_URL"]) {
+    const url = new URL(rust.env[key]);
+    assert.equal(url.hostname, "127.0.0.1");
+    assert.equal(url.pathname.slice(1), rust.services.postgres.env.POSTGRES_DB);
+  }
+});
+
 test("dependency caches save complete prepared modules before tests and PRs only restore", () => {
   const restoreIndex = suiteSteps.findIndex((step) =>
     step.uses?.startsWith("actions/cache/restore@"),
@@ -458,15 +504,15 @@ test("dependency caches save complete prepared modules before tests and PRs only
     assert.ok(lockInputs.has(lock), lock);
 });
 
-test("Node suites report skips as failures and randomize order; each Rust matrix job owns its database", () => {
+test("Node suites report skips as failures and randomize order; only the handbook suite here owns a database", () => {
   const nodeOptions = suiteSteps[runIndex].env.NODE_OPTIONS;
   assert.match(nodeOptions, /--test-reporter=.*ci-no-skips-reporter\.mjs/);
   assert.match(nodeOptions, /--test-randomize\b/);
   const postgres = suites.services.postgres;
-  for (const kind of ["rust", "node", "python", "package"]) {
-    const image = evaluate(postgres.image, { matrix: { suite: { kind } } });
-    assert.equal(Boolean(image), kind === "rust", `${kind} service allocation`);
-    if (kind === "rust") assert.match(image, /^pgvector\/pgvector:/);
+  for (const id of ["node:scripts:handbook", "node:scripts", "python:scripts"]) {
+    const image = evaluate(postgres.image, { matrix: { suite: { id } } });
+    assert.equal(Boolean(image), id === "node:scripts:handbook", `${id} service allocation`);
+    if (image) assert.match(image, /^pgvector\/pgvector:/);
   }
   for (const key of ["DATABASE_URL", "HSM_COMPANY_OS_DATABASE_URL"]) {
     assert.equal(
@@ -552,6 +598,24 @@ test("matrix checkout avoids ad audio while retaining tracked tests and all hist
  `,
     root,
     { PATTERNS: paths },
+  );
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test("the shared checkout list is enough to list every suite", (t) => {
+  // Every partial checkout includes this list, and setup reads the whole inventory from it.
+  const root = fixture(t);
+  const repository = new URL("../", import.meta.url).pathname;
+  const result = shell(
+    `
+    git clone -q --shared --no-checkout "$REPOSITORY" checkout
+    printf '%s' "$PATTERNS" | git -C checkout sparse-checkout set --no-cone --stdin
+    git -C checkout checkout -q --detach
+    test ! -e checkout/README.md
+    node "$REPOSITORY/scripts/ci-suite-inventory.mjs" list --root checkout > /dev/null
+    `,
+    root,
+    { REPOSITORY: repository, PATTERNS: suites.env.INVENTORY_CHECKOUT },
   );
   assert.equal(result.status, 0, result.stderr);
 });
@@ -877,7 +941,13 @@ test("scripts shards run each tracked file once even when Node randomizes execut
       test("fixture", () => appendFileSync("seen", "${file}\\n"));`,
     );
   assert.equal(shell("git init -q && git add scripts", root).status, 0);
-  const discovered = discover(t, payload([{ id: "node:scripts", profile: "full", inputs: files }]));
+  const discovered = discover(
+    t,
+    payload([
+      { id: "node:scripts", kind: "node", profile: "full", inputs: files },
+      { id: "rust:crates", kind: "rust", profile: "full", inputs: ["Cargo.toml"] },
+    ]),
+  );
   assert.equal(discovered.status, 0, discovered.stderr);
   const jobs = JSON.parse(discovered.output.match(/^suites=(.+)$/m)[1]);
   assert.ok(jobs.length > 1);

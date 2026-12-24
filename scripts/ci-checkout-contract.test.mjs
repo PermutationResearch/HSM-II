@@ -39,7 +39,8 @@ function actionInputs(source, action) {
 function resolve(value, github) {
   if (value === undefined) return undefined;
   const expression = value.match(/^\$\{\{\s*(.*?)\s*\}\}$/)?.[1];
-  const matrix = { suite: { kind: "rust", id: "rust:workspace" } };
+  // A suite outside the Rust jobs that still compiles Rust, so its conditional steps apply.
+  const matrix = { suite: { kind: "package", id: "package:crates/hsm-agent-bindings" } };
   return expression === undefined
     ? value
     : Function("github", "matrix", `return (${expression});`)(github, matrix);

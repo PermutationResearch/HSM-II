@@ -26,5 +26,5 @@ test("impact report follows real dispatch, approval and field handlers without a
     report.routes.some((x) => x.entities.includes("episode_id") && x.path.endsWith("/executions")),
   );
   assert.deepEqual(report.unmapped, [unrelated]);
-  assert.ok(report.suites.includes("rust:workspace"));
+  for (const id of ["rust:app", "rust:crates"]) assert.ok(report.suites.includes(id), id);
 });

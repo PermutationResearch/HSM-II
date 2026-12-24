@@ -22,6 +22,7 @@ jobs:
     timeout-minutes: 1
     outputs:
       suites: ${{ steps.inventory.outputs.suites }}
+      rust: ${{ steps.inventory.outputs.rust }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -41,17 +42,22 @@ jobs:
           // Preserve the original suite ID for dependencies and preparation.
           // Give each scripts runner a distinct job clock and a disjoint file set.
           const suites = inventory.suites.filter(s => s.profile === 'full').flatMap(suite => {
-            if (suite.id !== 'node:scripts') return [suite];
-            // Six shards keep each runner inside the 60 s PR running budget
+            // Six scripts shards keep each runner inside the 60 s PR running budget
             // (four took ~66 s each on 2026-12-21).
-            const count = Math.min(6, suite.inputs.length);
-            if (!count) throw new Error('Scripts suite selected zero files');
+            const shards = { 'node:scripts': 6, 'rust:app': 4 }[suite.id];
+            if (!shards) return [suite];
+            const count = Math.min(shards, suite.inputs.length);
+            if (!count) throw new Error(suite.id + ' selected zero files');
             return Array.from({ length: count }, (_, i) => ({
               ...suite, shard: `${i + 1}/${count}`, suffix: ` [${i + 1}/${count}]`,
             }));
           });
           if (!suites.length) throw new Error('Full suite selected zero entrypoints');
-          appendFileSync(process.env.GITHUB_OUTPUT, 'suites=' + JSON.stringify(suites) + '\n');
+          // Compiling Rust takes longer than the whole time limit of the other suites.
+          const rust = suites.filter(s => s.kind === 'rust');
+          const others = suites.filter(s => s.kind !== 'rust');
+          if (!rust.length || !others.length) throw new Error('Full suite lost its Rust or its other entrypoints');
+          appendFileSync(process.env.GITHUB_OUTPUT, 'suites=' + JSON.stringify(others) + '\nrust=' + JSON.stringify(rust) + '\n');
           console.log('Full entrypoints:', suites.length);
           console.log('Separate deployment scenarios:', inventory.profiles.scenario);
           console.log('Inventory limitations:', inventory.gaps);
@@ -96,7 +102,7 @@ jobs:
         suite: ${{ fromJSON(needs.inventory.outputs.suites) }}
     services:
       postgres:
-        image: ${{ (matrix.suite.kind == 'rust' || matrix.suite.id == 'node:scripts:handbook') && 'pgvector/pgvector:pg16' || '' }}
+        image: ${{ matrix.suite.id == 'node:scripts:handbook' && 'pgvector/pgvector:pg16' || '' }}
         env:
           POSTGRES_USER: hsm
           POSTGRES_PASSWORD: hsm
@@ -114,6 +120,7 @@ jobs:
         /scripts/ci-*
         /scripts/console-orphan-tests.mjs
         /.bun-version
+        /Cargo.toml
         *.test.*
         *.spec.*
         test_*.py
@@ -213,13 +220,13 @@ jobs:
           fetch-depth: 0
           sparse-checkout-cone-mode: false
           sparse-checkout: "${{ matrix.suite.id == 'node:services/executor/seatbelt' && env.NATIVE_CHECKOUT || matrix.suite.id == 'node:skills/anatomy/scripts' && env.ANATOMY_CHECKOUT || matrix.suite.id == 'package:services/companyos-pi-durable' && env.DURABLE_CHECKOUT || matrix.suite.id == 'package:web/market-desk' && env.MARKET_CHECKOUT || (matrix.suite.id == 'node:console-orphans' || matrix.suite.id == 'package:web/company-console') && env.CONSOLE_CHECKOUT || (matrix.suite.id == 'package:services/company-os-mcp-server' || matrix.suite.id == 'package:integrations/company-os-chatgpt') && env.MCP_CHECKOUT || (matrix.suite.id == 'python:scripts/meta-harness:pytest' || matrix.suite.id == 'python:scripts/meta-harness:unittest' || matrix.suite.id == 'python:scripts/overeasy_experiment:unittest' || matrix.suite.id == 'python:tests:unittest') && env.PYTHON_CHECKOUT || '/*' }}\n${{ env.INVENTORY_CHECKOUT }}\n!/web/remotion-company-console-ad/public/**/*.wav"
-          # The SDK is needed by cross-package contracts and the Rust workspace.
-          submodules: ${{ (matrix.suite.kind == 'rust' || contains(fromJSON('["node:console-orphans","node:scripts","package:web/company-console","package:integrations/company-os-openui"]'), matrix.suite.id)) && 'recursive' || 'false' }}
+          # The SDK is needed by cross-package contracts.
+          submodules: ${{ contains(fromJSON('["node:console-orphans","node:scripts","package:web/company-console","package:integrations/company-os-openui"]'), matrix.suite.id) && 'recursive' || 'false' }}
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "24.22.1"
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        if: matrix.suite.kind != 'rust' && matrix.suite.kind != 'python' && matrix.suite.runner != 'npm' && (matrix.suite.kind != 'node' || matrix.suite.cacheDependencies)
+        if: matrix.suite.kind != 'python' && matrix.suite.runner != 'npm' && (matrix.suite.kind != 'node' || matrix.suite.cacheDependencies)
         with:
           bun-version-file: .bun-version
       - name: Install ripgrep for research and drift checks
@@ -251,11 +258,11 @@ jobs:
       # desktop-binding runs typed commands through company-os-command-bootstrap.sh,
       # which pins RUSTUP_TOOLCHAIN and forbids auto-install; install that pin.
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
-        if: matrix.suite.kind == 'rust' || matrix.suite.id == 'package:crates/hsm-agent-bindings' || matrix.suite.id == 'node:scripts:desktop-binding'
+        if: matrix.suite.id == 'package:crates/hsm-agent-bindings' || matrix.suite.id == 'node:scripts:desktop-binding'
         with:
           toolchain: ${{ matrix.suite.id == 'node:scripts:desktop-binding' && '1.97.0' || 'stable' }}
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-        if: matrix.suite.kind == 'rust' || matrix.suite.id == 'package:crates/hsm-agent-bindings' || matrix.suite.id == 'node:scripts:desktop-binding'
+        if: matrix.suite.id == 'package:crates/hsm-agent-bindings' || matrix.suite.id == 'node:scripts:desktop-binding'
         with:
           shared-key: full-${{ matrix.suite.id }}
           cache-on-failure: true
@@ -428,6 +435,73 @@ jobs:
           path: timings.jsonl
           if-no-files-found: warn
 
+  # The clock for these tests starts after they are compiled. On an 8-core machine with nothing
+  # cached, the smaller crates took 6 minutes to compile and 90 seconds to run. The application's
+  # 105 test files took 34 minutes to run one after another, one of them 10 minutes.
+  rust:
+    name: full / ${{ matrix.suite.id }}${{ matrix.suite.suffix }}
+    needs: inventory
+    runs-on: ${{ vars.CI_RUNNER_LINUX_8_CORE || vars.CI_RUNNER_LINUX || 'ubuntu-24.04' }}
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: ${{ fromJSON(needs.inventory.outputs.rust) }}
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: hsm
+          POSTGRES_PASSWORD: hsm
+          POSTGRES_DB: hsm_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U hsm -d hsm_ci"
+          --health-interval 1s
+          --health-timeout 1s
+          --health-retries 10
+    env:
+      CI_SCRIPT_SHARD: ${{ matrix.suite.shard }}
+      CI_TIMING_FILE: ${{ github.workspace }}/timings.jsonl
+      RUST_MIN_STACK: "8388608"
+      HSM_CARGO_TEST_JOBS: "4"
+      DATABASE_URL: postgres://hsm:hsm@127.0.0.1:5432/hsm_ci
+      HSM_COMPANY_OS_DATABASE_URL: postgres://hsm:hsm@127.0.0.1:5432/hsm_ci
+      HSM_COMMITTED_MIGRATIONS_DIR: ${{ github.workspace }}/migrations
+      # The model is a local stand-in. Paid work is refused until a price is declared.
+      HSM_LLM_PRICE_PER_1K_INPUT_TOKENS_USD: "0"
+      HSM_LLM_PRICE_PER_1K_OUTPUT_TOKENS_USD: "0"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          filter: blob:none
+          fetch-depth: 0
+          submodules: recursive
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24.22.1"
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          shared-key: full-${{ matrix.suite.id }}
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Provision SQLx roles once in the disposable PostgreSQL service
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: bash scripts/ci-provision-sqlx-roles.sh
+      - name: Compile the tests before their clock starts
+        run: node scripts/ci-budget.mjs --seconds 2400 --label '${{ matrix.suite.id }} compile' -- node scripts/ci-suite-inventory.mjs run --suite '${{ matrix.suite.id }}' --build-only
+      - name: Run every test in this suite exactly once
+        run: node scripts/ci-budget.mjs --seconds 2700 --label '${{ matrix.suite.id }}' -- node scripts/ci-suite-inventory.mjs run --suite '${{ matrix.suite.id }}'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: timings-rust-${{ strategy.job-index }}
+          path: timings.jsonl
+          if-no-files-found: warn
+
   # A timed-out install never reaches cache/save. Use a clean runner to seed
   # later runs only. The failed matrix result still blocks the gate.
   seed-market:
@@ -506,19 +580,20 @@ jobs:
   gate:
     name: Full suite gate
     if: always()
-    needs: [inventory, suites]
+    needs: [inventory, suites, rust]
     runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
     timeout-minutes: 1
     env:
       INVENTORY_RESULT: ${{ needs.inventory.result }}
       SUITES_RESULT: ${{ needs.suites.result }}
+      RUST_RESULT: ${{ needs.rust.result }}
     steps:
       - name: Refuse failed, cancelled, skipped or empty validation
-        run: test "$INVENTORY_RESULT" = success && test "$SUITES_RESULT" = success
+        run: test "$INVENTORY_RESULT" = success && test "$SUITES_RESULT" = success && test "$RUST_RESULT" = success
 
   repair-evidence:
     if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'PermutationResearch/HSM-II' && needs.inventory.result == 'success'
-    needs: [inventory, suites]
+    needs: [inventory, suites, rust]
     runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions:
