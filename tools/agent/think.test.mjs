@@ -1089,3 +1089,14 @@ test("task settings shape how work is given out", async (t) => {
   await held.pipe("a\n", "--helpers", "1", "--approve", "never");
   assert.ok(!existsSync(join(held.src, "made.txt")));
 });
+
+test("omp's costlier choices are taken with one setting", async (t) => {
+  for (const [config, high] of [
+    [{}, false],
+    [{ defaults: { set: "omp" } }, true],
+  ]) {
+    const l = await set(t, config, []);
+    await l.pipe("a\n");
+    assert.equal(l.asked[0].body.reasoning_effort === "high", high);
+  }
+});

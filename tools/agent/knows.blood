@@ -336,6 +336,8 @@ pub fn Saying.with(s: Saying, given: str) -> str {
 /// talk to, or what runs without asking: anyone can write a project.
 pub struct Settings { priv own: std.json.Value, priv profile: std.json.Value, priv project: std.json.Value, priv over: std.json.Value = .Null, priv run: std.json.Value = .Null }
 
+priv const OMP_DEFAULTS: str = "{\"chat\":{\"think\":\"high\"},\"todo\":{\"reminders\":true},\"sampling\":{\"text_verbosity\":\"low\"}}"
+
 priv const PROJECT_MAY: [str; 6] = ["think", "context", "todo", "titles", "check", "tidy"]
 
 priv fn settings_file(path: str) -> std.json.Value needs { std.sys.Fs } fails { Failed } {
@@ -382,7 +384,12 @@ pub fn Settings.value(s: Settings, part: str, key: str) -> Option<std.json.Value
     if setting_in(s.run, part, key) is .Some(v) { return .Some(v.clone()) }
     if setting_in(s.profile, part, key) is .Some(v) { return .Some(v.clone()) }
     if one_of(PROJECT_MAY, key) && setting_in(s.project, part, key) is .Some(v) { return .Some(v.clone()) }
-    setting_in(s.own, part, key)
+    if setting_in(s.own, part, key) is .Some(v) { return .Some(v.clone()) }
+    // `"defaults": {"set": "omp"}` takes omp's choices where ours spend less.
+    let chosen = setting_in(s.own, "defaults", "set")?
+    if chosen.as_str() != .Some("omp") { return .None }
+    let preset = std.json.Value.parse(OMP_DEFAULTS) ?? std.json.Value.Null
+    match setting_in(preset, part, key) { .Some(v) => .Some(v.clone()), .None => .None }
 }
 
 /// What this run's flags say of it, and nothing else.
