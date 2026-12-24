@@ -134,7 +134,7 @@ jobs:
       - name: Mutation authorization inventory
         run: node scripts/company-os-mutation-auth-inventory.mjs --check
       - name: Mutation authorization inventory self-tests
-        run: node --test scripts/company-os-mutation-auth-inventory.test.mjs
+        run: node --test scripts/company-os-mutation-auth-inventory.test.mjs scripts/mutation-auth-gate.test.mjs scripts/mutation-auth-human.test.mjs scripts/mutation-auth-issuers.test.mjs
       # Bead tbh.1.2.5.4, same reason as the gate above: this ratchet was also
       # hand-run, and it went red unnoticed the moment the zwzy migrations moved
       # 17 more routes into handler-owned admission — which is exactly when it
@@ -389,8 +389,9 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: true
-      - name: Core-only hsm_console compiles
-        run: cargo check --locked -p hyper-stigmergy --bin hsm_console --no-default-features --features otlp-telemetry
+      # The backfill binary needs otlp-telemetry, so --all-targets skips it.
+      - name: Core-only hsm_console and the OTel ledger backfill compile
+        run: cargo check --locked -p hyper-stigmergy --bin hsm_console --bin hsm_otel_ledger_backfill --no-default-features --features otlp-telemetry
 
   postgres-sacred-loops:
     runs-on: ${{ vars.CI_RUNNER_LINUX_8_CORE || vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}

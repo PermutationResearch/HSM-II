@@ -48,12 +48,12 @@ try {
   assert.equal(tops[0], tops[1], 'concentration inputs align');
   assert.equal(tops[2], tops[3], 'scenario inputs align');
   assert.equal(tops[3], tops[4], 'scenario inputs align');
-  await page.screenshot({ path: '/private/tmp/portfolio-settings-desktop.png', fullPage: true });
+  await page.screenshot({ path: join(dir, 'portfolio-settings-desktop.png'), fullPage: true });
   await page.setViewportSize({ width: 390, height: 844 });
   await open();
   const box = await page.locator('dialog[open]').boundingBox();
   assert.ok(box.x >= 0 && box.x + box.width <= 390, 'settings fits mobile');
-  await page.screenshot({ path: '/private/tmp/portfolio-settings-mobile.png' });
+  await page.screenshot({ path: join(dir, 'portfolio-settings-mobile.png') });
   await page.keyboard.press('Escape');
   await page.evaluate(() => localStorage.setItem('robinhood98.preferences.v1', '{broken'));
   await page.reload();

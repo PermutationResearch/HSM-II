@@ -32,6 +32,11 @@ const localSuites = new Map([
   ["node:tools/microvm", `${blood}; boots microVMs`],
   ["node:scripts:agent-stack", "macOS sandbox-exec, ovnfs, code-index, oc and omp"],
   ["python:bench/agent-loops:unittest", "The four agents it compares, built from tools/"],
+  ["node:scripts:srt", "macOS and the real sandbox: npm ci --ignore-scripts --prefix tools/srt"],
+  [
+    "bun:tools/omp-extensions/tests/sandbox-real",
+    "macOS and the real sandbox: bun install --frozen-lockfile in tools/omp-extensions",
+  ],
 ]);
 // Forwarding Node's test-child marker makes nested `node --test` skip its files
 // and return success. Each selected suite must start a real runner.
@@ -213,8 +218,10 @@ function inventory(root) {
     ["scripts/handbook-approval-race.test.mjs", "scripts:handbook"],
     ["scripts/handbook-publication-admission-race.test.mjs", "scripts:handbook"],
     ["scripts/handbook-proposals-postgres.test.mjs", "scripts:handbook"],
+    ["scripts/db-artifact-safety.test.mjs", "scripts:desktop-binding"],
     ["scripts/company-os-desktop-task-binding.test.mjs", "scripts:desktop-binding"],
     ["scripts/company-os-local-auth.test.mjs", "scripts:desktop-binding"],
+    ["scripts/srt-run.test.mjs", "scripts:srt"],
     ["scripts/agent-stack.test.mjs", "scripts:agent-stack"],
   ]);
   const nodeGroups = new Map();
@@ -381,6 +388,23 @@ function inventory(root) {
       inputs: [researchLiveSeries],
       requirements: {
         notes: ["Run with RESEARCH_LIVE_SERIES=1 and network access to the market data providers"],
+      },
+    });
+  }
+
+  // Split from its siblings so that localSuites can keep only this file local.
+  const ompSandbox = "tools/omp-extensions/tests/sandbox-real.test.ts";
+  if (canonical.includes(ompSandbox)) {
+    suites.push({
+      id: "bun:tools/omp-extensions/tests/sandbox-real",
+      kind: "bun",
+      runner: "bun",
+      cwd: "tools/omp-extensions",
+      args: ["test", "./tests/sandbox-real.test.ts"],
+      inputs: [ompSandbox],
+      requirements: {
+        manifest: "tools/omp-extensions/package.json",
+        notes: [],
       },
     });
   }

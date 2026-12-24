@@ -42,7 +42,9 @@ jobs:
           // Give each scripts runner a distinct job clock and a disjoint file set.
           const suites = inventory.suites.filter(s => s.profile === 'full').flatMap(suite => {
             if (suite.id !== 'node:scripts') return [suite];
-            const count = Math.min(4, suite.inputs.length);
+            // Six shards keep each runner inside the 60 s PR running budget
+            // (four took ~66 s each on 2026-12-21).
+            const count = Math.min(6, suite.inputs.length);
             if (!count) throw new Error('Scripts suite selected zero files');
             return Array.from({ length: count }, (_, i) => ({
               ...suite, shard: `${i + 1}/${count}`, suffix: ` [${i + 1}/${count}]`,
@@ -246,8 +248,12 @@ jobs:
         if: matrix.suite.kind == 'python'
         with:
           python-version: ${{ matrix.suite.id == 'python:tests:unittest' && '3.14' || '3.12' }}
+      # desktop-binding runs typed commands through company-os-command-bootstrap.sh,
+      # which pins RUSTUP_TOOLCHAIN and forbids auto-install; install that pin.
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
         if: matrix.suite.kind == 'rust' || matrix.suite.id == 'package:crates/hsm-agent-bindings' || matrix.suite.id == 'node:scripts:desktop-binding'
+        with:
+          toolchain: ${{ matrix.suite.id == 'node:scripts:desktop-binding' && '1.97.0' || 'stable' }}
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         if: matrix.suite.kind == 'rust' || matrix.suite.id == 'package:crates/hsm-agent-bindings' || matrix.suite.id == 'node:scripts:desktop-binding'
         with:
@@ -280,6 +286,20 @@ jobs:
           printf '%s  %s\n' "$BR_SHA256" "$bin/br.tar.gz" | sha256sum -c -
           tar -xzf "$bin/br.tar.gz" -C "$bin" br
           test "$("$bin/br" --version)" = "br 0.7.6"
+          echo "$bin" >> "$GITHUB_PATH"
+      - name: Install verified Beads viewer CLI for script tests
+        id: scripts_bv
+        if: matrix.suite.id == 'node:scripts'
+        env:
+          BV_SHA256: e9f52cda29bb074b166e7c89a3af075fa506e29734085bc4b55348b8a4aab4f1
+        run: |
+          set -euo pipefail
+          test "$RUNNER_OS/$RUNNER_ARCH" = Linux/X64
+          bin=$(mktemp -d "$RUNNER_TEMP/beads-viewer.XXXXXXXX")
+          curl --proto '=https' -fsSL https://github.com/Dicklesworthstone/beads_viewer/releases/download/v0.26.0/bv_0.26.0_linux_amd64.tar.gz > "$bin/bv.tar.gz"
+          printf '%s  %s\n' "$BV_SHA256" "$bin/bv.tar.gz" | sha256sum -c -
+          tar -xzf "$bin/bv.tar.gz" -C "$bin" bv
+          test "$("$bin/bv" --version)" = "bv v0.26.0"
           echo "$bin" >> "$GITHUB_PATH"
       - name: Locate PostgreSQL binaries for temporary script test clusters
         id: scripts_postgres
@@ -364,6 +384,12 @@ jobs:
           runner="$GITHUB_WORKSPACE/target/company-os-commands/debug/company-os-command-runner"
           install -D target/debug/company-os-command-runner "$runner"
           echo "HSM_COMMAND_RUNNER_EXECUTABLE=$runner" >> "$GITHUB_ENV"
+      # The test compiles this crate itself; do it here, outside its time limit.
+      - name: Build the database artifact tests
+        if: matrix.suite.id == 'node:scripts:desktop-binding'
+        env:
+          HSM_CARGO_TEST_JOBS: "4"
+        run: bash scripts/cargo-reliable.sh test --no-run -p company-os-db-cli --bin company-os-db
       - name: Company Console production build
         if: matrix.suite.id == 'node:console-orphans'
         working-directory: web/company-console

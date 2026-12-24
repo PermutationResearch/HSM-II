@@ -11,6 +11,7 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
+use hsm_agent_tools::{CleanupStatus, ExecutorExecutionEvidence, ToolOutcome};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -732,14 +733,23 @@ async fn dispatch_bridge_tool(
         "duration_ms": result.duration_ms,
     });
 
-    Ok(json!({
+    let mut response = json!({
         "jsonrpc": "2.0",
         "id": "rlm-call",
         "result": {
             "content": [{ "type": "text", "text": payload.to_string() }],
             "isError": !result.output.success,
         }
-    }))
+    });
+    // A completed directory listing drops its iterator before returning. Declare
+    // that fact at the producer, without inferring cleanup for other tools.
+    if name == "list_directory" && result.output.success {
+        response["result"]["executionEvidence"] = json!(ExecutorExecutionEvidence::finished(
+            ToolOutcome::Succeeded,
+            CleanupStatus::NotRequired,
+        ));
+    }
+    Ok(response)
 }
 
 async fn record_bridge_refusal(
@@ -1258,6 +1268,42 @@ mod tests {
         .await
         .expect("count Plan approval consumption receipt");
         assert_eq!(consumed_receipts, 1);
+    }
+
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn bridge_declares_cleanup_evidence_only_for_a_completed_listing(pool: sqlx::PgPool) {
+        let (capability, gateway, root) = admitted_bridge(&pool, "allow").await;
+        std::fs::write(root.path().join("listed.txt"), "content").unwrap();
+        let call = |tool: &'static str, arguments: Value| {
+            super::reenter_bridge_tool(
+                Some(&pool),
+                gateway.company_id,
+                gateway.task_id.unwrap(),
+                capability.token(),
+                tool,
+                arguments,
+            )
+        };
+        let listed = call("list_directory", json!({"path": "."})).await;
+        assert_eq!(bridge_payload(&listed)["ok"], true, "{listed}");
+        assert_eq!(
+            listed["result"]["executionEvidence"],
+            json!(super::ExecutorExecutionEvidence::finished(
+                super::ToolOutcome::Succeeded,
+                super::CleanupStatus::NotRequired,
+            )),
+            "{listed}"
+        );
+
+        let missing = call("list_directory", json!({"path": "absent"})).await;
+        assert_eq!(bridge_payload(&missing)["ok"], false, "{missing}");
+        assert!(missing["result"].get("executionEvidence").is_none());
+
+        let read = call("read", json!({"path": "listed.txt"})).await;
+        assert!(
+            read["result"].get("executionEvidence").is_none(),
+            "cleanup must not be inferred for other tools: {read}"
+        );
     }
 
     #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]

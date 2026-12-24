@@ -118,6 +118,7 @@ pub async fn append_session_event(
         .await?;
     f.write_all(line.as_bytes()).await?;
     f.write_all(b"\n").await?;
+    f.flush().await?;
     Ok(())
 }
 

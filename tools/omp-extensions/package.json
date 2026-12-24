@@ -6,10 +6,10 @@
   "type": "module",
   "scripts": {
     "test:company-os-governance": "bun test tests/company-os-governance.test.ts",
-    "test:sandbox": "bun test tests/sandbox-fail-closed.test.ts && bun test tests/sandbox-cancellation.test.ts"
+    "test:sandbox": "bun test tests/sandbox-fail-closed.test.ts && bun test tests/sandbox-cancellation.test.ts && bun test tests/sandbox-real.test.ts"
   },
   "dependencies": {
-    "@anthropic-ai/sandbox-runtime": "0.0.26",
+    "@anthropic-ai/sandbox-runtime": "0.0.84",
     "diff": "8.0.2"
   },
   "peerDependencies": {

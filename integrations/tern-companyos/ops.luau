@@ -165,8 +165,11 @@ ops.node_env = node_env
 -- The CLI's stored refresh token is single use and every command exchanges
 -- it. Two commands at once both present the same token; the server rotates it
 -- for the first, answers the second "revoked", and the CLI then deletes the
--- saved login. So the cockpit runs its CLI reads one at a time.
-type Job = { context: Context, arguments: { string }, done: (payload: any, failure: string?) -> () }
+-- saved login. So everything in this plugin that runs the CLI goes through
+-- one queue, one job at a time: the cockpit's reads and the Today read
+-- (today.luau), whose script runs `company-os today`.
+-- `start` begins the job and must call `finished` exactly once when it ends.
+type Job = { owner: any, start: (finished: () -> ()) -> () }
 local cli_queue: { Job } = {}
 local cli_busy = false
 
@@ -237,17 +240,46 @@ start_next_cli = function()
 		return
 	end
 	cli_busy = true
-	run_cli_now(job.context, job.arguments, function(payload, failure)
+	local ended = false
+	local function finished()
+		if ended then
+			return
+		end
+		ended = true
 		cli_busy = false
-		-- A callback error must not stall the queue.
-		pcall(job.done, payload, failure)
 		start_next_cli()
-	end)
+	end
+	-- A job that fails to start must not stall the queue.
+	if not pcall(job.start, finished) then
+		finished()
+	end
 end
 
-local function run_cli(context: Context, arguments: { string }, done: (payload: any, failure: string?) -> ())
-	table.insert(cli_queue, { context = context, arguments = arguments, done = done })
+-- Queues `start` behind every CLI job already waiting. `owner` names who
+-- asked, so `drop_queued` removes only that caller's waiting jobs.
+local function exclusive(owner: any, start: (finished: () -> ()) -> ())
+	table.insert(cli_queue, { owner = owner, start = start })
 	start_next_cli()
+end
+
+local function drop_queued(owner: any)
+	for index = #cli_queue, 1, -1 do
+		if cli_queue[index].owner == owner then
+			table.remove(cli_queue, index)
+		end
+	end
+end
+
+ops.exclusive = exclusive
+
+local function run_cli(owner: any, context: Context, arguments: { string }, done: (payload: any, failure: string?) -> ())
+	exclusive(owner, function(finished)
+		run_cli_now(context, arguments, function(payload, failure)
+			-- A callback error must not stall the queue.
+			pcall(done, payload, failure)
+			finished()
+		end)
+	end)
 end
 
 -- Which AI clients carry a Company OS MCP entry: Claude Code (user or this
@@ -383,7 +415,7 @@ end
 
 function ops.refresh(state: OpsState, cx: BlockCx, mounted: boolean, context: Context)
 	-- Reads still queued from an earlier refresh would only be discarded.
-	table.clear(cli_queue)
+	drop_queued(state)
 	state.attempt += 1
 	local attempt = state.attempt
 	state.approvals = new_section()
@@ -398,14 +430,14 @@ function ops.refresh(state: OpsState, cx: BlockCx, mounted: boolean, context: Co
 		return attempt == state.attempt
 	end
 
-	run_cli(context, { "approvals", "--status", "pending", "--limit", "50" }, function(payload, failure)
+	run_cli(state, context, { "approvals", "--status", "pending", "--limit", "50" }, function(payload, failure)
 		if current() then
 			settle(state.approvals, if failure == nil then read_approvals(payload) else nil, failure)
 			cx:render()
 		end
 	end)
 
-	run_cli(context, { "task", "list", "--state", "waiting_admin", "--limit", tostring(SHOWN_TASKS) }, function(payload, failure)
+	run_cli(state, context, { "task", "list", "--state", "waiting_admin", "--limit", tostring(SHOWN_TASKS) }, function(payload, failure)
 		if current() then
 			settle(state.tasks, if failure == nil then read_tasks(payload) else nil, failure)
 			cx:render()
@@ -437,12 +469,12 @@ function ops.refresh(state: OpsState, cx: BlockCx, mounted: boolean, context: Co
 		end
 		cx:render()
 	end
-	run_cli(context, { "ps", "--status", "running", "--limit", "20" }, function(payload, failure)
+	run_cli(state, context, { "ps", "--status", "running", "--limit", "20" }, function(payload, failure)
 		running = if failure == nil then read_runs(payload, "started_at") else {}
 		agents_failure = agents_failure or failure
 		settle_agents()
 	end)
-	run_cli(context, { "ps", "--status", "error", "--limit", tostring(SHOWN_FAILURES) }, function(payload, failure)
+	run_cli(state, context, { "ps", "--status", "error", "--limit", tostring(SHOWN_FAILURES) }, function(payload, failure)
 		failed = if failure == nil then read_runs(payload, "finished_at") else {}
 		agents_failure = agents_failure or failure
 		settle_agents()
@@ -476,7 +508,7 @@ function ops.refresh(state: OpsState, cx: BlockCx, mounted: boolean, context: Co
 		settle(state.setup, setup, nil)
 		cx:render()
 	end
-	run_cli(context, { "mcp", "status", "--json" }, function(payload, failure)
+	run_cli(state, context, { "mcp", "status", "--json" }, function(payload, failure)
 		status_payload = payload
 		status_failure = failure
 		status_done = true
