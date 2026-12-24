@@ -298,8 +298,37 @@ impl WorkerNudges {
 }
 
 /// Small models call a task blocked because a memory search came back empty,
-/// even when the task text holds all they need. The first `blocked` answer is
-/// therefore sent back once with that text; the second one stands.
+/// even when the task text holds all they need, so they get that text again
+/// with this rule before a `blocked` answer stands.
+fn blocked_or_do_it(operator_text: &str) -> String {
+    format!(
+        "read the task once more:\n\n{operator_text}\n\n\
+         If that text already holds what you need, or only asks you to write, translate, sort, \
+         classify, calculate or judge something it states, empty searches do not matter: do it now \
+         and call finalize_response with outcome \"completed\" and the result itself as message.\n\
+         If it needs a file, record, device, account or person you could not reach, call \
+         finalize_response with outcome \"blocked\" and say what is missing. Do not guess it."
+    )
+}
+
+fn final_turn_prompt(worker_task: Option<&str>) -> String {
+    let mut prompt =
+        "FINAL RESPONSE TURN. Use the evidence already gathered in this conversation. \
+         Do not call any research or workspace tools now. Call finalize_response exactly once \
+         with a concise, human-readable answer to the operator's original request. Include \
+         the concrete findings, supporting evidence or source references, key risks, and next \
+         steps when the request asks for research or a memo. Do not return an internal artifact \
+         wrapper or diagnostic JSON."
+            .to_string();
+    if let Some(task) = worker_task {
+        prompt.push_str("\n\nBefore you answer, ");
+        prompt.push_str(&blocked_or_do_it(task));
+    }
+    prompt
+}
+
+/// The first `blocked` answer is sent back once; the second one stands. The
+/// last turn has no room for that, so its prompt carries the same rule.
 fn blocked_answer_recheck(
     tool_name: &str,
     params: &serde_json::Value,
@@ -312,12 +341,8 @@ fn blocked_answer_recheck(
         return None;
     }
     Some(format!(
-        "System: Before this goes to a person, read the task once more:\n\n{operator_text}\n\n\
-         If that text already holds what you need, or only asks you to write, translate, sort, \
-         classify, calculate or judge something it states, empty searches do not matter: do it now \
-         and call finalize_response with outcome \"completed\" and the result itself as message.\n\
-         If it needs a file, record, device, account or person you could not reach, call \
-         finalize_response again with outcome \"blocked\" and say what is missing. Do not guess it."
+        "System: Before this goes to a person, {}",
+        blocked_or_do_it(operator_text)
     ))
 }
 
@@ -2862,14 +2887,7 @@ impl EnhancedPersonalAgent {
             let finalization_turn =
                 (turn + 1 == max_turns || force_finalization) && !tools_executed.is_empty();
             let provider_query = if finalization_turn {
-                "FINAL RESPONSE TURN. Use the evidence already gathered in this conversation. \
-                 Do not call any research or workspace tools now. Call finalize_response exactly once \
-                 with a concise, human-readable answer to the operator's original request, and with \
-                 outcome \"blocked\" if the work could not be done. Include \
-                 the concrete findings, supporting evidence or source references, key risks, and next \
-                 steps when the request asks for research or a memo. Do not return an internal artifact \
-                 wrapper or diagnostic JSON."
-                    .to_string()
+                final_turn_prompt(is_company_os_worker.then_some(operator_text.as_str()))
             } else {
                 current_query.clone()
             };
@@ -5300,7 +5318,7 @@ impl crate::personal::gateway::MessageHandler for ChannelMessageHandler {
 
 #[cfg(test)]
 mod company_scope_tests {
-    use super::{blocked_answer_recheck, EnhancedPersonalAgent};
+    use super::{blocked_answer_recheck, final_turn_prompt, EnhancedPersonalAgent};
     use crate::personal::task_trail::AppendTurnParams;
 
     async fn record_turn(agent: &EnhancedPersonalAgent) {
@@ -5350,6 +5368,13 @@ mod company_scope_tests {
         assert!(nudge.contains("Translate 'good morning'."), "{nudge}");
         assert!(recheck("finalize_response", "completed").is_none());
         assert!(recheck("read", "blocked").is_none());
+    }
+
+    #[test]
+    fn the_last_turn_of_a_worker_repeats_the_task() {
+        let task = "Translate 'good morning'.";
+        assert!(final_turn_prompt(Some(task)).contains(task));
+        assert!(!final_turn_prompt(None).contains("blocked"));
     }
 
     #[tokio::test]
