@@ -41,6 +41,9 @@ pub fn picked(path: str) -> Selected {
         if at == 0 { break }
         let word = p.path[at + 1..p.path.len()].clone()
         let head = p.path[0..at].clone()
+        // In an address without a path the number is the port.
+        let scheme: Option<u64> = try std.text.find(head, "://")
+        if scheme is .Some(k) && !head[k + 3..head.len()].contains("/") { break }
         if word == "raw" { p.raw = true; p.path = head; continue }
         if word == "conflicts" { p.conflicts = true; p.path = head; continue }
         // A database takes numbers for itself: a row of a table.

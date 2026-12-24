@@ -307,6 +307,8 @@ priv fn in_terminal(words: Vec<str>) -> Vec<str> {
 }
 
 /// The first part of a long output and its latest, in at most `keep` bytes.
+priv const MOST_PRINTED: u64 = 67_108_864
+
 priv fn thinned(all: std.bytes.Bytes, keep: u64) -> std.bytes.Bytes {
     let head = std.num.min(keep / 4, 3_145_728)
     let out = std.bytes.Bytes.new()
@@ -323,13 +325,20 @@ priv fn watch(cmd: std.sys.Command, seconds: u64, keep: u64) -> Ran needs { Mach
     let until = std.sys.Clock.wall().ns + seconds.to_i64() * 1_000_000_000
     let note: str = ""
     let ended: Option<std.sys.Exit> = .None
+    let dropped: u64 = 0
     while true {
         let got = try child.read_stdout_within(mut out, 200_000_000)
         let quiet = match got {
             .Ok(n) => n == 0,
             .Err(e) => if e.kind is .TimedOut { true } else { child.abort(); fail e },
         }
-        if keep > 0 && out.len() > keep { out = thinned(out, keep) }
+        if keep > 0 && out.len() > keep {
+            let had = out.len()
+            out = thinned(out, keep)
+            dropped += had - out.len()
+        }
+        // A command that only floods is ended, whatever is kept of it.
+        if keep > 0 && dropped + out.len() > MOST_PRINTED { note = "stopped: it printed more than 64 MB"; break }
         if keep == 0 && out.len() > MOST_OUTPUT { note = "stopped: it printed more than 8 MB"; break }
         if std.sys.Clock.wall().ns > until { note = "stopped after $seconds seconds"; break }
         if Halt.asked() { note = "stopped by the person"; break }
