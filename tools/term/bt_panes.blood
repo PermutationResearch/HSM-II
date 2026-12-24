@@ -26,6 +26,12 @@ priv fn bt_do_list() -> Vec<BtDo> {
         BtDo { name: "notification_center", title: "Notification Center", group: "Agents" },
         BtDo { name: "open_file", title: "Open File by Name…", group: "Files" },
         BtDo { name: "new_note", title: "New Note", group: "Files" },
+        BtDo { name: "peek_waiting", title: "Peek What Needs You", group: "Agents" },
+        BtDo { name: "chat_code", title: "Native Chat", group: "Agents" },
+        BtDo { name: "chat_claude", title: "Native Chat with Claude", group: "Agents" },
+        BtDo { name: "chat_codex", title: "Native Chat with Codex", group: "Agents" },
+        BtDo { name: "assistant", title: "Assistant", group: "Agents" },
+        BtDo { name: "agent_inspector", title: "Agent Inspector", group: "Agents" },
         BtDo { name: "session_note", title: "Session Note", group: "Files" },
         BtDo { name: "pane_note", title: "Pane Note", group: "Files" },
         BtDo { name: "task_manager", title: "Task Manager", group: "Panes" },
@@ -130,6 +136,12 @@ priv fn bt_do(mut app: BtApp, win_id: u64, n: u64, mux: view BtMux, now_ns: u64)
         "agent_usage" => bt_agent_open(mut app, win_id, ["usage"], true, mux, now_ns),
         "send_to_agent" => bt_send_selection(mut app, win_id, mux, now_ns),
         "open_file" => bt_look_open(mut app, win_id, ["find"], mux, now_ns),
+        "peek_waiting" => { let went = bt_peek(mut app, mux, now_ns); if went is .Err(e) { bt_set_toast(mut app, win_id, e.clone(), now_ns) } },
+        "chat_code" => bt_look_open(mut app, win_id, ["chat", "code"], mux, now_ns),
+        "chat_claude" => bt_look_open(mut app, win_id, ["chat", "claude"], mux, now_ns),
+        "chat_codex" => bt_look_open(mut app, win_id, ["chat", "codex"], mux, now_ns),
+        "assistant" => bt_look_open(mut app, win_id, ["chat", "code", "--assistant"], mux, now_ns),
+        "agent_inspector" => bt_look_open(mut app, win_id, ["cards", "inspector"], mux, now_ns),
         "new_note" => bt_look_open(mut app, win_id, ["note", "new"], mux, now_ns),
         "session_note" => bt_note_of(mut app, win_id, "session", mux, now_ns),
         "pane_note" => bt_note_of(mut app, win_id, "block", mux, now_ns),
@@ -388,9 +400,10 @@ priv fn bt_processes(app: BtApp, kept: str) -> Result<str, str> needs { std.sys.
 /// small and above the others.
 priv fn bt_float(mut win: BtWin, corner: u64) needs { ui.WindowHost } {
     let shown: Option<ui.DisplayMetrics> = match win.sh.display_at_pointer() { .Some(d) => .Some(d), .None => win.sh.window_display() }
-    let w: f32 = 560.0
-    let h: f32 = 340.0
-    win.sh.set_logical_size(560u32, 340u32)
+    // Corner 4 is the middle, larger: a pane brought there to be looked at.
+    let w: f32 = if corner == 4u64 { 900.0 } else { 560.0 }
+    let h: f32 = if corner == 4u64 { 560.0 } else { 340.0 }
+    win.sh.set_logical_size(if corner == 4u64 { 900u32 } else { 560u32 }, if corner == 4u64 { 560u32 } else { 340u32 })
     win.model.win_w = w
     win.model.win_h = h
     if shown is .Some(d) {
@@ -398,8 +411,8 @@ priv fn bt_float(mut win: BtWin, corner: u64) needs { ui.WindowHost } {
         let left: bool = corner == 0u64 || corner == 3u64
         // Some screens count down from the top, others up from the bottom.
         let low: bool = (corner >= 2u64) == d.top_left_origin()
-        let x: f32 = if left { vis.x + 16.0 } else { vis.x + vis.w - w - 16.0 }
-        let y: f32 = if low { vis.y + vis.h - h - 16.0 } else { vis.y + 16.0 }
+        let x: f32 = if corner == 4u64 { vis.x + (vis.w - w) / 2.0 } else if left { vis.x + 16.0 } else { vis.x + vis.w - w - 16.0 }
+        let y: f32 = if corner == 4u64 { vis.y + (vis.h - h) / 2.0 } else if low { vis.y + vis.h - h - 16.0 } else { vis.y + 16.0 }
         let _ = win.sh.set_panel_origin(x, y)
     }
     let _ = win.sh.set_window_level(ui.WindowLevel.Floating)
@@ -424,6 +437,20 @@ priv fn bt_pip(mut app: BtApp, win_id: u64, mux: view BtMux, now_ns: u64) -> Res
     app.extra.pip_hidden = false
     if bt_find_win_idx(app.wins.view_of(), new) is .Some(ni) { bt_float(mut app.wins[ni], 1u64) }
     let _ = pane
+    .Ok(())
+}
+
+/// Brings the pane that waits most urgently into the middle of the screen, over
+/// what is being done; `dock_pane` sends it back.
+priv fn bt_peek(mut app: BtApp, mux: view BtMux, now_ns: u64) -> Result<(), str> needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    if app.extra.pip != 0u64 && bt_find_win_idx(app.wins.view_of(), app.extra.pip) is .Some(_) { bt_dock(mut app, mux, now_ns)? }
+    let found: Option<(u64, PaneId)> = bt_waiting_pane(app.wins.view_of())
+    let .Some((wi, pane)) = found else { return .Err("nothing needs you") }
+    let win_id: u64 = app.wins[wi].model.win_id
+    bt_go_to(mut app, wi, pane, mux, now_ns)
+    bt_pip(mut app, win_id, mux, now_ns)?
+    app.extra.pip_corner = 4u64
+    if bt_find_win_idx(app.wins.view_of(), app.extra.pip) is .Some(ni) { bt_float(mut app.wins[ni], 4u64) }
     .Ok(())
 }
 

@@ -1064,3 +1064,98 @@ process.stdin.on("data", (d) => {
   w.press("alt-d");
   w.see("def part");
 });
+
+// Chat over the Agent Client Protocol -----------------------------------------
+
+/** A stand-in agent: it speaks the protocol and keeps what it was told. */
+function actor(d) {
+  const file = path.join(d.dir, "agent.mjs");
+  writeFileSync(
+    file,
+    `import fs from "node:fs";
+const dir = ${JSON.stringify(d.dir)};
+const send = (m) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\\n");
+const up = (update) => send({ method: "session/update", params: { sessionId: "s1", update } });
+const text = (t) => ({ type: "text", text: t });
+let buf = "";
+let turn;
+process.stdin.on("data", (data) => {
+  buf += data;
+  for (let at; (at = buf.indexOf("\\n")) >= 0; ) {
+    const m = JSON.parse(buf.slice(0, at));
+    buf = buf.slice(at + 1);
+    fs.appendFileSync(dir + "/heard", JSON.stringify(m) + "\\n");
+    const version = fs.existsSync(dir + "/version") ? fs.readFileSync(dir + "/version", "utf8") : "1.0";
+    if (m.method === "initialize") send({ id: m.id, result: { protocolVersion: 1, agentInfo: { name: "fake", version, _meta: { releaseNotes: "quicker answers" } } } });
+    if (m.method === "session/new") send({ id: m.id, result: { sessionId: "s1" } });
+    if (m.method === "session/load") {
+      up({ sessionUpdate: "user_message_chunk", content: text("an earlier question") });
+      up({ sessionUpdate: "agent_message_chunk", content: text("an earlier answer") });
+      send({ id: m.id, result: {} });
+    }
+    if (m.method === "session/prompt") {
+      turn = m.id;
+      up({ sessionUpdate: "agent_thought_chunk", content: text("let me think") });
+      up({ sessionUpdate: "agent_message_chunk", content: text("Hello **bold** ") });
+      up({ sessionUpdate: "agent_message_chunk", content: text("world") });
+      up({ sessionUpdate: "tool_call", toolCallId: "t1", title: "edit src/a.txt", status: "in_progress" });
+      send({ id: "p1", method: "session/request_permission", params: { sessionId: "s1", toolCall: { toolCallId: "t1", title: "write src/a.txt" }, options: [{ optionId: "y", name: "Yes", kind: "allow_once" }, { optionId: "n", name: "No", kind: "reject_once" }] } });
+    }
+    if (m.id === "p1") {
+      up({ sessionUpdate: "tool_call_update", toolCallId: "t1", status: "completed", content: [{ type: "diff", path: "src/a.txt", oldText: "same\\nold line\\n", newText: "same\\nnew line\\n" }] });
+      up({ sessionUpdate: "tool_call", toolCallId: "t2", title: "crew scout: look around", status: "in_progress" });
+      up({ sessionUpdate: "tool_call_update", toolCallId: "t2", status: "completed", content: [{ type: "content", content: text("scout found two files") }] });
+      send({ id: turn, result: { stopReason: "end_turn" } });
+    }
+  }
+});
+`,
+  );
+  mkdirSync(path.join(d.dir, ".config/look"), { recursive: true });
+  writeFileSync(path.join(d.dir, ".config/look/agents"), `fake = ${process.execPath} ${file}\n`);
+  writeFileSync(
+    path.join(d.dir, ".config/look/mcp.json"),
+    '{"mcpServers":{"docs":{"command":"docs-server","args":["--port","1"],"env":{"K":"v"}}}}',
+  );
+}
+
+test("chats with an agent over ACP: blocks, permission, diffs, subagents, files", async () => {
+  const d = desk("acp", {});
+  actor(d);
+  const w = openWith("acp", d.own, "chat", "fake");
+  w.see("bterm://chat/fake/s1");
+  w.type("change it");
+  w.press("enter");
+  w.see("write src/a.txt");
+  w.see("Hello bold world");
+  w.see("thought");
+  assert.doesNotMatch(w.screen(), /let me think/, "a thought is folded");
+  assert.equal(keep("wait", "acp", "--state", "blocked", "--timeout", "5").status, 0);
+  w.type("1");
+  w.see("Changed in this run");
+  w.see("a.txt  +1 -1");
+  w.see("◆ subagent: crew scout: look around");
+  w.see("scout found two files");
+  assert.equal(keep("wait", "acp", "--state", "done", "--timeout", "5").status, 0);
+  // The tool's block is folded; choosing it and space opens its diff.
+  assert.doesNotMatch(w.screen(), /old line/);
+  w.press("up", "up", "up", "up");
+  await settled();
+  w.type(" ");
+  w.see("- old line");
+  w.see("+ new line");
+  const heard = d.read("heard");
+  assert.match(
+    heard,
+    /"mcpServers":\[\{"name":"docs","command":"docs-server","args":\["--port","1"\],"env":\[\{"name":"K","value":"v"\}\]\}\]/,
+  );
+  assert.match(heard, /"outcome":\{"outcome":"selected","optionId":"y"\}/);
+  w.press("ctrl-q");
+
+  writeFileSync(path.join(d.dir, "version"), "2.0");
+  const again = openWith("acp-2", d.own, "chat", "fake", "--load", "s1");
+  again.see("an earlier question");
+  again.see("an earlier answer");
+  again.see("What is new: fake 2.0 (was 1.0)");
+  again.see("quicker answers");
+});

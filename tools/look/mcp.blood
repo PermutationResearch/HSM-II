@@ -1,0 +1,46 @@
+/// An MCP server over stdin and stdout with one tool: the terminal itself. An
+/// agent that has it can open panes and files, type into them and start agents.
+namespace look
+
+priv fn mcp_reply(id: str, result: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}\n")?
+}
+
+priv fn called(v: view std.json.Value) -> str needs { Disk } {
+    let .Some(params) = v.get_view("params") else { return "{\"content\":[],\"isError\":true}" }
+    let .Some(arguments) = params.get_view("arguments") else { return "{\"content\":[],\"isError\":true}" }
+    let words: Vec<str> = ["ctl"]
+    if arguments.get_view("words") is .Some(list) {
+        for i in 0..list.len() { if list.at_view(i) is .Some(w) { words.push(w.as_str() ?? "") } }
+    }
+    let program = std.sys.Env.var("HSM_BTERM") ?? "bterm"
+    let went = try said_by("/", program, words.view_of(), 0)
+    let (text, wrong) = match went { .Ok(t) => (t, "false"), .Err(e) => (e.why.clone(), "true") }
+    "{\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(text)}}],\"isError\":$wrong}"
+}
+
+pub fn serve_mcp() needs { All } fails { std.sys.IoError } {
+    let held: str = ""
+    loop {
+        while found(held, "\n") is .Some(end) {
+            let line = held[0..end].clone()
+            let rest = held[end + 1..held.len()].clone()
+            held = rest
+            let read = try std.json.Value.parse(line)
+            let .Ok(m) = read else { continue }
+            let .Some(i) = m.get_view("id") else { continue }
+            let id = std.json.Value.encode(i.to_owned())
+            let method = match m.get_view("method") { .Some(x) => x.as_str() ?? "", .None => "" }
+            match method {
+                "initialize" => mcp_reply(id, "{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"bterm\",\"version\":\"1\"}}")?,
+                "tools/list" => mcp_reply(id, "{\"tools\":[{\"name\":\"terminal\",\"description\":\"Operates Blood Terminal as `bterm ctl` does. Try [\\\"help\\\"] for the commands.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"words\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}},\"required\":[\"words\"]}}]}")?,
+                "tools/call" => mcp_reply(id, called(m))?,
+                _ => std.sys.Stdio.write_out("{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32601,\"message\":\"unknown\"}}\n")?,
+            }
+        }
+        if !typed(500) { continue }
+        let into = std.bytes.Bytes.new()
+        if std.sys.read_fd_within(0i32, "the agent", mut into, 0, true)? == 0 { return }
+        held.push(std.text.from_utf8_lossy(into.view_of()))
+    }
+}

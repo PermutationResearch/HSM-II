@@ -2430,15 +2430,24 @@ index d56fa02..d62796d 100644
  }
 \ No newline at end of file
 diff --git a/transport.blood b/transport.blood
-index d2d9fdd..6f1a397 100644
+index d2d9fdd..a94d21e 100644
 --- a/transport.blood
 +++ b/transport.blood
+@@ -440,7 +440,7 @@ priv fn bt_prepare_shell_env(
+     command: str,
+     enable_integration: bool,
+     login_shell: bool,
+-) -> (Vec<(str, str)>, Option<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
++) -> (Vec<(str, str)>, Option<str>) needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process } {
+     let env: Vec<(str, str)> = [
+         ("TERM_PROGRAM", "BloodTerminal"),
+         ("TERM_PROGRAM_VERSION", VERSION_TRIPLE),
 @@ -482,7 +482,7 @@ unset BTERM_ORIG_ZDOTDIR
  [[ -n "$__bt_user" && "$__bt_user" != "$__bt_self" && -r "$__bt_user/.zlogin" ]] && source "$__bt_user/.zlogin"
  unset __bt_self __bt_user
  "##
 -            let ok: bool = bt_write_str_file(hook_path, hook)
-+            let ok: bool = bt_write_str_file(hook_path, std.text.concat(hook, BT_ASK_LINE))
++            let ok: bool = bt_write_str_file(hook_path, std.text.concat(hook, bt_shell_extras()))
                  && bt_write_str_file(std.text.concat(zdir, "/.zshenv"), zshenv)
                  && bt_write_str_file(std.text.concat(zdir, "/.zprofile"), zprofile)
                  && bt_write_str_file(std.text.concat(zdir, "/.zshrc"), zshrc)
@@ -2447,7 +2456,7 @@ index d2d9fdd..6f1a397 100644
  unset BTERM_LOGIN BTERM_BASH_HOOK
  "##
 -            if bt_write_str_file(hook_path, ui.terminal.shell_integration_script(.Bash))
-+            if bt_write_str_file(hook_path, std.text.concat(ui.terminal.shell_integration_script(.Bash), BT_ASK_LINE))
++            if bt_write_str_file(hook_path, std.text.concat(ui.terminal.shell_integration_script(.Bash), bt_shell_extras()))
                  && bt_write_str_file(rc_path, rc)
              {
                  let login_val: str = if login_shell { "1" } else { "" }
@@ -2456,7 +2465,7 @@ index d2d9fdd..6f1a397 100644
              if !made { return (move env, .None) }
              let hook_path: str = std.text.concat(vdir, "/bterm-shell-integration.fish")
 -            if bt_write_str_file(hook_path, ui.terminal.shell_integration_script(.Fish)) {
-+            if bt_write_str_file(hook_path, std.text.concat(ui.terminal.shell_integration_script(.Fish), BT_ASK_FISH)) {
++            if bt_write_str_file(hook_path, std.text.concat(ui.terminal.shell_integration_script(.Fish), bt_fish_extras())) {
                  let prev: str = match std.sys.Env.var("XDG_DATA_DIRS") {
                      .Some(v) => if v.len() > 0u64 { v } else { "/usr/local/share:/usr/share" },
                      .None => "/usr/local/share:/usr/share",

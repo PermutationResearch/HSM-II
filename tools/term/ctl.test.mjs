@@ -1267,3 +1267,107 @@ test("pictures, PDFs, videos and sound are shown in a pane", { skip }, async (t)
   await shows(m, tab, "codec_name=pcm_s16le");
   await shows(m, tab, "space plays");
 });
+
+/** A stand-in agent that speaks the Agent Client Protocol, known as `claude`. */
+function acpAgent(m) {
+  const file = path.join(m.root, "acp.mjs");
+  writeFileSync(
+    file,
+    `const send = (x) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...x }) + "\\n");
+let buf = "";
+process.stdin.on("data", (d) => {
+  buf += d;
+  for (let at; (at = buf.indexOf("\\n")) >= 0; ) {
+    const q = JSON.parse(buf.slice(0, at));
+    buf = buf.slice(at + 1);
+    if (q.method === "initialize") send({ id: q.id, result: {} });
+    if (q.method === "session/new") send({ id: q.id, result: { sessionId: "s7" } });
+    if (q.method === "session/load") send({ id: q.id, result: {} });
+    if (q.method === "session/prompt") {
+      const up = (update) => send({ method: "session/update", params: { update } });
+      up({ sessionUpdate: "usage_update", used: 1200, size: 200000, cost: { amount: 0.25, currency: "USD" } });
+      up({ sessionUpdate: "tool_call", toolCallId: "a", title: "crew scout: map the code", status: "in_progress" });
+      up({ sessionUpdate: "tool_call", toolCallId: "b", title: "run tests", status: "in_progress" });
+    }
+  }
+});
+`,
+  );
+  mkdirSync(path.join(m.root, ".config/look"), { recursive: true });
+  writeFileSync(path.join(m.root, ".config/look/agents"), `claude = ${process.execPath} ${file}\n`);
+}
+
+test("an agent's name opens its native chat, and a chat link reopens it", { skip }, async (t) => {
+  const m = machine(t);
+  acpAgent(m);
+  writeFileSync(path.join(m.root, ".config/look/native-chat"), "");
+  await m.start();
+  for (const shell of ["/bin/bash", "/usr/bin/zsh", "/usr/bin/fish"]) {
+    if (!existsSync(shell)) continue;
+    m.ok("set", "shell", shell);
+    const tab = m.ok("new-tab");
+    await sleep(1500);
+    m.ok("type", tab, "claude", "--enter");
+    await shows(m, tab, "bterm://chat/claude/s7");
+    m.ok("type", tab, "\u0011");
+  }
+  const again = m.ok("open", "bterm://chat/claude/old1");
+  await shows(m, again, "bterm://chat/claude/old1");
+  assert.match(m.ctl("open", "bterm://chat/claude").stderr, /a chat link is/);
+});
+
+test(
+  "the inspector shows a chat's context, cost, tools and subagents, and it can be peeked",
+  { skip },
+  async (t) => {
+    const m = machine(t);
+    acpAgent(m);
+    await m.start();
+    m.ok("do", "chat_claude");
+    const chat = await focused(m);
+    await shows(m, chat, "bterm://chat/claude/s7");
+    m.ok("type", chat, "go", "--enter");
+    await shows(m, chat, "run tests");
+    m.ok("focus", "1.1");
+    m.ok("do", "agent_inspector");
+    const look = await focused(m);
+    await shows(m, look, "claude  working  context 1200/200000  cost 0.25");
+    await shows(m, look, "├ run tests");
+    await shows(m, look, "└ crew scout: map the code  running");
+  },
+);
+
+test("what needs you is brought into the middle and sent back", { skip }, async (t) => {
+  const m = machine(t);
+  await m.start();
+  const two = m.ok("split", "right");
+  await run(m, two, `${report("blocked", "which")}; read x`, "$");
+  await until(() => m.pane(two).state === "blocked", "the question");
+  m.ok("focus", "1.1");
+  m.ok("do", "peek_waiting");
+  await until(
+    () => m.panes().some((p) => p.window !== 1 && p.state === "blocked"),
+    "the pane brought forward",
+  );
+  m.ok("do", "dock_pane");
+  await until(() => m.panes().every((p) => p.window === 1), "it to go back");
+});
+
+test("the assistant's tool operates the terminal over MCP", { skip }, async (t) => {
+  const m = machine(t);
+  await m.start();
+  const ask = (id, method, params) => JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n";
+  const r = spawnSync(path.join(path.dirname(BTERM), "look"), ["mcp"], {
+    env: { ...m.env, HSM_BTERM: BTERM },
+    encoding: "utf8",
+    timeout: 20_000,
+    input:
+      ask(1, "initialize", {}) +
+      ask(2, "tools/list", {}) +
+      ask(3, "tools/call", { name: "terminal", arguments: { words: ["new-tab"] } }),
+  });
+  assert.match(r.stdout, /"serverInfo":\{"name":"bterm"/);
+  assert.match(r.stdout, /"name":"terminal"/);
+  assert.match(r.stdout, /"id":3,"result":\{"content":\[\{"type":"text","text":"1\.\d+/);
+  await until(() => m.panes().length === 2, "the new tab");
+});

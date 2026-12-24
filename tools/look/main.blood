@@ -11,6 +11,9 @@ Usage:
   look board FILE         a Markdown task list as cards
   look db FILE            an SQLite database
   look preview FILE       a picture, PDF, video or sound (`look FILE` does this too)
+  look chat [AGENT] [--load ID]
+                          chat with an agent over the Agent Client Protocol: code (ours),
+                          claude, codex, copilot, agy, vibe or one of your own
   look highlight FILE     its text with colors
   look edit FILE[:LINE]   edit a file: many cursors, undo, folding, comments, colors,
                           a language server, formatted Markdown, [[links]]
@@ -473,6 +476,13 @@ priv fn start(all: [str]) -> u8 needs { All } fails { Failed, std.sys.IoError } 
     if all.len() > 0 && (all[0] == "--help" || all[0] == "-h") { std.sys.Stdio.write_out(HELP)?; return 0u8 }
     // A picture, PDF, video or sound is shown, not read.
     if all.len() == 1 && !media_kind(all[0]).is_empty() && !is_folder(all[0]) { return preview(all[0])? }
+    if all.len() > 0 && all[0] == "chat" {
+        let name = if all.len() > 1 && !all[1].starts_with("--") { all[1].clone() } else { "code" }
+        let assistant = all[all.len() - 1] == "--assistant"
+        let load = if all.len() > 2 && all[all.len() - 2] == "--load" { all[all.len() - 1].clone() } else { "" }
+        return chat(name, load, assistant)?
+    }
+    if all.len() == 1 && all[0] == "mcp" { serve_mcp()?; return 0u8 }
     if all.len() == 2 && all[0] == "preview" { return preview(all[1])? }
     if all.len() == 2 && all[0] == "highlight" { std.sys.Stdio.write_out(highlighted(all[1])?)?; return 0u8 }
     if all.len() > 0 && all[0] == "edit" {

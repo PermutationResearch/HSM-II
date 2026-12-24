@@ -497,6 +497,10 @@ priv fn bt_ctl_run(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64) -
             let down: bool = bt_flag(mut words, "--down")
             let in_tab: bool = bt_flag(mut words, "--tab")
             if words.len() != 1u64 { return bt_refuse("open FILE[:LINE] [--down|--tab]") }
+            if words[0u64].starts_with(BT_CHAT_LINK) {
+                bt_chat_link(mut app, win_id, words[0u64], mux, now_ns)?
+                return bt_done(bt_focused_text(app, win_id))
+            }
             let (path, line) = bt_file_spot(words[0u64])
             let full: str = if path.starts_with("/") { path } else { std.path.join(asked.cwd, path) }
             let folder: str = std.path.parent(full) ?? ""

@@ -16,6 +16,13 @@ priv struct BtNotice {
 priv const BT_NOTICES: u64 = 200u64
 /// Added to the shell integration: `? how do I …` asks the agent.
 priv const BT_ASK_LINE: str = r##"
+# With ~/.config/look/native-chat, an agent's name alone opens its native chat.
+if [ -f "$HOME/.config/look/native-chat" ] && [ -x "$__bt_look" ]; then
+  for __bt_a in claude codex copilot agy vibe code-agent; do
+    eval "$__bt_a() { if [ \$# -eq 0 ]; then \"\$__bt_look\" chat ${__bt_a%-agent}; else command $__bt_a \"\$@\"; fi; }"
+  done
+  unset __bt_a
+fi
 # The answer is printed as it comes; a command it ends with waits to be accepted.
 __bt_ask() {
   local out cmd sh=bash; [[ -n "$ZSH_VERSION" ]] && sh=zsh; out=$(mktemp) || return
@@ -36,6 +43,11 @@ else PROMPT_COMMAND="${PROMPT_COMMAND:+$PROMPT_COMMAND;}__bt_bar"; PS0="${PS0-}"
 
 /// The same two things for fish, which reads its own language.
 priv const BT_ASK_FISH: str = r##"
+if test -f "$HOME/.config/look/native-chat" -a -x "$__bt_look"
+  for a in claude codex copilot agy vibe code-agent
+    eval "function $a; if test (count \$argv) -eq 0; \"\$__bt_look\" chat (string replace -- -agent '' $a); else; command $a \$argv; end; end"
+  end
+end
 function '?'
   set -l agent "$CODE_AGENT_BIN"; test -n "$agent"; or set agent code-agent
   set -l out (mktemp)
@@ -47,6 +59,10 @@ end
 function __bt_bar --on-event fish_prompt; printf '\e[6 q'; end
 function __bt_own --on-event fish_preexec; printf '\e[0 q'; end
 "##
+
+/// The shell additions, with where `look` is.
+priv fn bt_shell_extras() -> str needs { std.os.Libc, std.sys.Fs } { "__bt_look=${desk.quoted(bt_beside_me("look"))}\n$BT_ASK_LINE" }
+priv fn bt_fish_extras() -> str needs { std.os.Libc, std.sys.Fs } { "set -g __bt_look ${desk.quoted(bt_beside_me("look"))}\n$BT_ASK_FISH" }
 
 /// A login shell starts it, so that it is found as the person's shell finds it.
 priv fn bt_login_line(words: [str]) -> str {
@@ -180,12 +196,24 @@ priv fn bt_post_notes(m: BtWinModel, pane: PaneId, notes: [(str, str)], quiet: b
 priv fn bt_follow_link(mut app: BtApp, mux: view BtMux, now_ns: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
     let .Some((path, line, col)) = std.mem.replace(mut app.extra.link, .None) else { return }
     let win_id: u64 = bt_ctl_window(app) ?? return
+    if path.starts_with(BT_CHAT_LINK) { let _ = bt_chat_link(mut app, win_id, path, mux, now_ns); return }
     if app.cfg.file_links == "editor" {
         let words: str = bt_login_line(["/bin/sh", "-c", BT_EDITOR, path, "${if line == 0u64 { 1u64 } else { line }}", "${if col == 0u64 { 1u64 } else { col }}"])
         let _ = bt_run_beside(mut app, win_id, words, false, mux, now_ns)
     } else {
         bt_look_open(mut app, win_id, [if line > 0u64 { "$path:$line" } else { path.clone() }], mux, now_ns)
     }
+}
+
+priv const BT_CHAT_LINK: str = "bterm://chat/"
+
+/// Opens the chat a `bterm://chat/AGENT/ID` link names.
+priv fn bt_chat_link(mut app: BtApp, win_id: u64, url: str, mux: view BtMux, now_ns: u64) -> Result<(), str> needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let rest: str = url[BT_CHAT_LINK.len()..url.len()].clone()
+    let parts = std.text.split(rest, "/")
+    if parts.len() != 2 || parts[0].is_empty() || parts[1].is_empty() { return .Err("a chat link is bterm://chat/AGENT/ID") }
+    bt_look_open(mut app, win_id, ["chat", parts[0].clone(), "--load", parts[1].clone()], mux, now_ns)
+    .Ok(())
 }
 
 /// The person's editor at a line and column, each family spelled its own way.

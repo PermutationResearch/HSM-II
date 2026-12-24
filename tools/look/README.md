@@ -118,3 +118,21 @@ usual program, and space plays sound or video there. PNG is shown as it is. For
 the rest the system's tools make the picture: `sips` and `qlmanage` on macOS,
 ImageMagick, `pdftoppm` and `ffmpeg` elsewhere. Turning pages needs `pdftoppm`.
 Video is not played inside the pane.
+
+## Native chat
+
+`look chat [AGENT]` talks to an agent over the Agent Client Protocol: `code`
+(ours), `claude`, `codex`, `copilot`, `agy`, `vibe`, or your own, one
+`name = command` per line in `~/.config/look/agents`. A vendor's agent needs its
+own ACP program installed. MCP servers come from `~/.config/look/mcp.json`.
+Messages are formatted; thoughts and tool runs fold (↑↓ then space); changes are
+shown as diffs, with the files of each run under their folders; subagents have
+their own cards; a number answers a question; ^C stops a turn. The line at the
+top is the chat's link, which `bterm ctl open` or ⌘-click reopens. When the
+agent's version changes, the chat says so with the notes it sends.
+
+With the file `~/.config/look/native-chat`, typing `claude`, `codex`, `copilot`,
+`agy`, `vibe` or `code-agent` alone in a Blood Terminal shell opens this chat.
+Palette: Native Chat, Agent Inspector (context, cost, tools and subagents of
+every running chat), Peek What Needs You, and Assistant, a chat whose agent is
+given the terminal itself as an MCP tool (`look mcp`).

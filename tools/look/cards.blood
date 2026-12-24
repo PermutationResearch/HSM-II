@@ -28,6 +28,7 @@ pub fn cards(kind: str) -> Vec<Row> needs { Disk } fails { Failed } {
         for line in std.text.split(said_by("/", agent, ["ps"], 0)?, "\n") { out.push(Row { text: plain(line) }) }
         return out
     }
+    if kind == "inspector" { return inspected() }
     if kind == "parked" {
         for line in std.text.split(bterm_says(["parked"])?, "\n") {
             if line.is_empty() { continue }
@@ -55,6 +56,24 @@ pub fn cards(kind: str) -> Vec<Row> needs { Disk } fails { Failed } {
         }
     }
     if out.is_empty() { out.push(Row { text: if kind == "waiting" { "Nothing needs you" } else { "Nothing here" }, tone: .Quiet }) }
+    out
+}
+
+/// The chats that run, each with its context and cost and what works for it.
+priv fn inspected() -> Vec<Row> needs { Disk } {
+    let out: Vec<Row> = []
+    for f in std.sys.Fs.list(live_dir()) ?? [] {
+        let text = std.sys.Fs.read_text(std.path.join(live_dir(), f.name)) ?? ""
+        let read = try std.json.decode<Live>(text)
+        let .Ok(c) = read else { continue }
+        let context = if c.size == 0 { "" } else { "  context ${c.used}/${c.size}" }
+        let cost = if c.cost.is_empty() { "" } else { "  cost ${c.cost}" }
+        let place: Place = if c.pane.is_empty() { .Nowhere } else { .Card { kind: "all", pane: c.pane.clone() } }
+        out.push(Row { text: plain("${c.name}  ${c.state}$context$cost"), tone: if c.state == "needs you" { .Bad } else { .Strong }, place: place.clone() })
+        for t in c.tools { out.push(Row { text: plain("  ├ $t"), place: place.clone() }) }
+        for s in c.subagents { out.push(Row { text: plain("  └ $s"), tone: .Quiet, place: place.clone() }) }
+    }
+    if out.is_empty() { out.push(Row { text: "No native chat runs", tone: .Quiet }) }
     out
 }
 
