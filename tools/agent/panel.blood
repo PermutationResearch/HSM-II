@@ -63,12 +63,28 @@ pub fn choose_one(title: str, items: [str], keys: str, from: u64) -> Option<Pick
 
 /// Lets a program have the terminal until it ends.
 pub fn hand_over(run: str, path: str) needs { Machine } fails { Failed } {
+    hand_over_until(run, path, "", "", "")?
+}
+
+/// The same; and the program is ended once a module has answered `asked` of
+/// the chat at `desk`. Its shell watches for the file `stop`.
+pub fn hand_over_until(run: str, path: str, stop: str, desk: str, asked: str) needs { Machine } fails { Failed } {
     let cmd = std.sys.command("/bin/sh")
-    for a in ["-c", "exec < /dev/tty > /dev/tty; old=$$(stty -g); stty sane; $run \"$$1\"; stty \"$$old\"", "agent", path.clone()] { std.sys.arg(mut cmd, a) }
+    let ran: str = if stop.is_empty() { "$run \"$$1\"" } else { "$run \"$$1\" < /dev/tty & p=$$!; while kill -0 $$p 2>/dev/null; do if [ -e \"$$2\" ]; then kill $$p; sleep 0.3; kill -9 $$p 2>/dev/null; printf '\\033[?1049l'; fi; sleep 0.1; done; wait $$p" }
+    for a in ["-c", "exec < /dev/tty > /dev/tty; old=$$(stty -g); stty sane; $ran; stty \"$$old\"", "agent", path.clone(), stop.clone()] { std.sys.arg(mut cmd, a) }
+    if !stop.is_empty() { let _ = try std.sys.Fs.remove(stop) }
     try {
         let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true })?
-        while true { let done = try child.try_wait(); if !(done is .Ok(.None)) { break }; std.sys.Clock.sleep(std.time.millis(30)) }
+        while true {
+            let done = try child.try_wait()
+            if !(done is .Ok(.None)) { break }
+            std.sys.Clock.sleep(std.time.millis(30))
+            if stop.is_empty() { continue }
+            let _ = try ext_drain(desk)
+            if !Addons.noted(asked).is_empty() && text_at(std.json.Value.parse(Addons.noted(asked)) ?? std.json.Value.Null, "choice") != "save" { let _ = try std.sys.Fs.write_atomic(stop, "") }
+        }
         child.abort()
+        if !stop.is_empty() { let _ = try std.sys.Fs.remove(stop) }
     } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot start it: ${kind.message()}" } }
 }
 

@@ -152,3 +152,92 @@ test("a view lends the terminal to a program", async (t) => {
   assert.match(r.out, /GOT-bob;/);
   assert.match(seen(l), /"back":true/);
 });
+
+test("steps left are brought up again, with todo.reminders", async (t) => {
+  const steps = { items: [{ text: "write the thing", state: "open" }] };
+  const done = { items: [{ text: "write the thing", state: "done" }] };
+  const l = await lab(t, [{ calls: [["todo", steps]] }, { say: "stopping early" }, { calls: [["todo", done]] }, { say: "all done" }]);
+  mkdirSync(join(l.root, "config"), { recursive: true });
+  writeFileSync(join(l.root, "config", "config.json"), JSON.stringify({ todo: { reminders: true } }));
+  const file = module(l, `pi.on("todo_reminder", (e) => note({ reminded: e.todos, attempt: e.attempt, of: e.maxAttempts }));`);
+  const r = await l.pipe("go\n", "-e", file);
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.equal(l.asked.length, 4, r.out);
+  assert.match(l.asked[2].body.messages.at(-1).content, /not done:\n- write the thing/);
+  assert.match(seen(l), /\{"reminded":\[\{"content":"write the thing","status":"pending"\}\],"attempt":1,"of":3\}/);
+});
+
+test("a module answers the plan review while the editor is open", async (t) => {
+  const l = await lab(t, [{ say: "THE PLAN" }, { say: "carried out" }]);
+  const editor = join(l.root, "editor.sh");
+  writeFileSync(editor, '#!/bin/sh\necho EDITING > /dev/tty\nsleep 20\n', { mode: 0o755 });
+  const file = module(
+    l,
+    `pi.on("plan_review_requested", (e, ctx) => { setTimeout(() => note({ took: ctx.resolvePlanReview(e.reviewId, "execute") }), 900); });
+pi.on("plan_review_resolved", (e) => note({ choice: e.choice, by: e.by }));`,
+  );
+  const r = await l.type(
+    [
+      ["› ", "/plan make it\r"],
+      ["THE PLAN", ""],
+      ["› ", "/plan-review\r"],
+      ["EDITING", ""],
+      ["carried out", ""],
+      ["› ", "\x04"],
+    ],
+    "-e",
+    file,
+    { EDITOR: editor, VISUAL: editor },
+  );
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.match(seen(l), /\{"choice":"execute","by":"extension"\}/);
+});
+
+test("a link of a claimed scheme is handed to its module", async (t) => {
+  const l = await lab(t, [{ say: "see [Go on](cc:open/1) and [web](https://example.com)" }]);
+  mkdirSync(join(l.root, "config"), { recursive: true });
+  writeFileSync(join(l.root, "config", "config.json"), JSON.stringify({ extensionRenderers: { assistantText: true } }));
+  const file = module(
+    l,
+    `pi.registerLinkScheme("cc");
+pi.on("link_activate", async ({ url, scheme }, ctx) => note({ url, scheme, can: ctx.ui.getLinkClicksAvailable() }));`,
+  );
+  const r = await l.type(
+    [
+      ["› ", "hi\r"],
+      ["example.com", ""],
+      ["› ", "\x1bo"],
+      ["Open which link?", "1\r"],
+      ["› ", "\x04"],
+    ],
+    "-e",
+    file,
+  );
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.match(seen(l), /\{"url":"cc:open\/1","scheme":"cc","can":true\}/);
+});
+
+test("the cache is warmed while the person thinks, unless a module says stop", async (t) => {
+  const l = await lab(t, [{ say: "first" }, { say: "." }, { say: "." }]);
+  mkdirSync(join(l.root, "config"), { recursive: true });
+  writeFileSync(join(l.root, "config", "config.json"), JSON.stringify({ cache: { warm: true, warmEvery: 1, warmMost: 5 } }));
+  const file = module(
+    l,
+    `let n = 0;
+pi.on("cache_warming_decision", (e) => { note(e); return ++n > 2 ? { action: "stop" } : undefined; });`,
+  );
+  const r = await l.type(
+    [
+      ["› ", "hi\r"],
+      ["first", ""],
+      ["› ", ""],
+      ["NEVER-SHOWN", ""],
+    ],
+    "-e",
+    file,
+  );
+  assert.equal(l.asked.length, 3, r.out + seen(l));
+  assert.equal(l.asked[1].body.max_tokens ?? l.asked[1].body.max_completion_tokens, 1);
+  assert.deepEqual(l.asked[1].body.messages, l.asked[0].body.messages);
+  assert.equal(seen(l).split("\n").filter(Boolean).length, 3);
+});

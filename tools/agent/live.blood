@@ -258,6 +258,7 @@ pub fn Mind.stream(m: Mind, messages: [str], tools: str, mut v: View) -> Answer 
             .Ok(a) => {
                 if tries > 0 { ext_tell(m.desk, "auto_retry_end", "{\"success\":true,\"attempt\":$tries}")? }
                 note_usage(c, a.usage, std.sys.Clock.wall().ns - from, if a.first > from { a.first - from } else { 0 })
+                if Addons.noted("warm") == "on" { warm_keep(m.desk, body, a.usage.prompt_tokens) }
                 return a
             },
             .Err(e) => {

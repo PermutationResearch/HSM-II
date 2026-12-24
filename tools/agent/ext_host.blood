@@ -269,7 +269,9 @@ const renderers = new Map();
 const backends = new Map();
 const handlers = new Map();
 const events = new Map();
+const linkSchemes = new Map();
 let told = false;
+const RESERVED = new Set("http https file mailto ftp ws wss data javascript tel ssh local skill agent artifact memory pr issue mcp history rule omp".split(" "));
 const registry = () => ({
   tools: [...tools.values()].map(({ def }) => ({
     name: def.name,
@@ -281,6 +283,7 @@ const registry = () => ({
   shortcuts: [...shortcuts.keys()],
   flags: [...flags.keys()],
   handlers: [...handlers.keys()],
+  linkSchemes: [...linkSchemes.keys()],
   todo: [...backends.keys()],
   providers: [...providers].map(([name, c]) => ({
     name,
@@ -619,6 +622,7 @@ const ui = {
   getEditorText: () => typed().text,
   pasteToEditor,
   supportsEditor: true,
+  getLinkClicksAvailable: () => Boolean(state().screen && state().linksOn),
   onTerminalInput: adds(hooks.input),
   setTheme: (name) => tui.setTheme(typeof name === "string" ? name : name?.name),
   getTheme: (name) => tui.getThemeByName(name),
@@ -928,6 +932,12 @@ const api = (who) => {
       commands.set(name, { ...def, who });
       changed();
     },
+    registerLinkScheme: (name) => {
+      const scheme = String(name).toLowerCase();
+      if (!/^[a-z][a-z0-9+.-]+$/.test(scheme) || RESERVED.has(scheme)) throw new Error(`the scheme ${name} cannot be claimed`);
+      if (!linkSchemes.has(scheme)) linkSchemes.set(scheme, who);
+      changed();
+    },
     registerShortcut: (chord, def) => {
       shortcuts.set(chord.toLowerCase().replaceAll("+", "-"), { ...def, who });
       changed();
@@ -1172,11 +1182,13 @@ const dispatch = async (name, event, ctxSignal) => {
   if (name === "agent_end") event.messages = event.messages.map((raw) => toOmp(JSON.parse(raw)));
   if (name === "before_agent_start") event.systemPrompt = [event.systemPrompt];
   for (const { fn, who } of handlers.get(name) ?? []) {
+    // A link goes to the one that claimed its scheme, which may take its time.
+    if (name === "link_activate" && linkSchemes.get(event.scheme) !== who) continue;
     send({ alive: name });
     let r;
     try {
       const signal = event.signal ?? ctxSignal;
-      r = await within(fn({ type: name, ...event, signal }, context(who, signal)), name === "session_shutdown" ? 2000 : BUDGET);
+      r = await within(fn({ type: name, ...event, signal }, context(who, signal)), name === "session_shutdown" ? 2000 : name === "link_activate" ? 600000 : BUDGET);
     } catch (error) {
       report(who, `its ${name} handler`, error);
       // A guard that breaks must not let the call through.
@@ -1208,6 +1220,8 @@ const dispatch = async (name, event, ctxSignal) => {
         event.message.content = r.content;
         result.content = text(r.content);
       }
+    } else if (name === "cache_warming_decision") {
+      if (r.action) result.action = r.action;
     } else if (name === "session_stop") {
       if (r.decision === "block") {
         result.block = true;

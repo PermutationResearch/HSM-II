@@ -454,6 +454,15 @@ type in: keys, colours, what is sent, and the Vim mode. Your `chat.theme` of
 `light`, or a light `COLORFGBG`, gives views the light colours. There are no
 composer shapes.
 
+Settings that cost extra requests are off until set: `todo.reminders` (with
+`todo.remindersMax`, 3) brings up a list whose steps are not done, and
+`cache.warm` (`cache.warmEvery` 240 seconds, `cache.warmMost` 3) asks the last
+request again, for one token, while you think; a module may answer
+`cache_warming_decision`. With `extensionRenderers.assistantText`, a module's
+`registerLinkScheme` links are picked with `/links` or Alt+O from a list (no
+tags on the screen, no clicks). A module may answer the plan review while your
+editor is open, which then closes.
+
 ### Hooks, tools of your own, and packs
 
 In `~/.config/agent/config.json`, never in a project:
