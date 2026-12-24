@@ -215,9 +215,9 @@ pub fn start(cmd: std.sys.Command, stdin: std.sys.StdinMode) -> std.sys.IoChild 
 priv const KEPT: u64 = 60_000
 
 /// How often to try again when a server is too busy.
-priv const TRIES: u64 = 4
+pub const TRIES: u64 = 4
 
-priv fn busy(why: str) -> bool {
+pub fn busy(why: str) -> bool {
     let w = std.text.lower(why)
     for x in ["overloaded", "error: 529", "high demand"] { if w.contains(x) { return true } }
     false
@@ -228,20 +228,6 @@ priv fn used_up(why: str) -> bool {
     let w = std.text.lower(why)
     for x in ["error: 401", "error: 402", "error: 403", "error: 429", "insufficient", "credit balance", "quota", "rate limit"] { if w.contains(x) { return true } }
     false
-}
-
-/// What the server answered with, for the modules that want to know.
-priv fn Mind.tell_response(m: Mind) needs { Machine } fails { Failed } {
-    let at = std.path.join(m.desk, "response.headers")
-    let text = file_text(at) ?? return
-    let _ = try std.sys.Fs.remove(at)
-    let status: str = "0"
-    let headers: Vec<str> = []
-    for line in std.text.lines(text) {
-        if line.starts_with("HTTP/") { status = std.text.split(std.text.trim(line), " ")[1].clone(); headers = [] }
-        else if (try std.text.find(line, ":")) is .Ok(k) { headers.push("${std.json.encode(std.text.lower(line[0..k]))}:${std.json.encode(std.text.trim(line[k + 1..line.len()]))}") }
-    }
-    ext_tell(m.desk, "after_provider_response", "{\"status\":${std.num.parse_u64(status) ?? 0},\"headers\":{${std.text.join(headers, ",")}}}")?
 }
 
 /// Sums up because there is no more room, not because the person said so.
@@ -267,7 +253,7 @@ pub fn Mind.stream(m: Mind, messages: [str], tools: str, mut v: View) -> Answer 
     while true {
         let from = std.sys.Clock.wall().ns
         let got = try m.stream_once(c, body, keys[k], mut v)
-        m.tell_response()?
+        ext_responded(m.desk)?
         match got {
             .Ok(a) => {
                 if tries > 0 { ext_tell(m.desk, "auto_retry_end", "{\"success\":true,\"attempt\":$tries}")? }

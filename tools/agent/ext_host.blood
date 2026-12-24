@@ -8,6 +8,7 @@ import { pathToFileURL } from "node:url";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { join } from "node:path";
+import * as tui from "./ext-tui.mjs";
 
 // Only we write to stdout: what a module prints goes to stderr.
 const out = process.stdout.write.bind(process.stdout);
@@ -196,92 +197,13 @@ class AssistantMessageEventStream {
   }
 }
 
-// Components give lines of text and get keys. These are the few parts of pi-tui
-// that can be had that way.
-const KEYS = {
-  escape: ["\x1b"],
-  esc: ["\x1b"],
-  enter: ["\r", "\n"],
-  return: ["\r", "\n"],
-  tab: ["\t"],
-  space: [" "],
-  backspace: ["\x7f", "\b"],
-  delete: ["\x1b[3~"],
-  up: ["\x1b[A", "\x1bOA"],
-  down: ["\x1b[B", "\x1bOB"],
-  right: ["\x1b[C", "\x1bOC"],
-  left: ["\x1b[D", "\x1bOD"],
-  home: ["\x1b[H", "\x1bOH"],
-  end: ["\x1b[F", "\x1bOF"],
-  pageUp: ["\x1b[5~"],
-  pageDown: ["\x1b[6~"],
-};
-const matchesKey = (data, key) => {
-  const name = String(key);
-  const ctrl = /^ctrl\+([a-z])$/i.exec(name);
-  if (ctrl) return data === String.fromCharCode(ctrl[1].toLowerCase().charCodeAt(0) - 96);
-  if (/^alt\+.$/i.test(name)) return data === `\x1b${name.slice(4)}`;
-  return KEYS[name] ? KEYS[name].includes(data) : data === name;
-};
-const Key = new Proxy(
-  { ctrl: (k) => `ctrl+${k}`, alt: (k) => `alt+${k}`, shift: (k) => `shift+${k}` },
-  { get: (made, name) => made[name] ?? String(name) },
-);
-const plain = (line) => String(line).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
-const visibleWidth = (line) => [...plain(line)].length;
-const truncateToWidth = (line, width, more = "…") =>
-  visibleWidth(line) <= width ? line : [...plain(line)].slice(0, Math.max(width - more.length, 0)).join("") + more;
-class Text {
-  constructor(text = "") {
-    this.text = String(text);
-  }
-  setText(text) {
-    this.text = String(text);
-  }
-  render(width) {
-    return this.text.split("\n").map((l) => truncateToWidth(l, width));
-  }
-  invalidate() {}
-}
-class Spacer {
-  constructor(lines = 1) {
-    this.lines = lines;
-  }
-  render() {
-    return Array(this.lines).fill("");
-  }
-  invalidate() {}
-}
-class Container {
-  children = [];
-  addChild(child) {
-    this.children.push(child);
-  }
-  removeChild(child) {
-    this.children = this.children.filter((c) => c !== child);
-  }
-  clear() {
-    this.children = [];
-  }
-  render(width) {
-    return this.children.flatMap((c) => c.render(width));
-  }
-  invalidate() {}
-}
-
 // What a module may import from the host.
 const HOST = {
   z,
   Type,
   StringEnum,
   AssistantMessageEventStream,
-  Text,
-  Spacer,
-  Container,
-  Key,
-  matchesKey,
-  visibleWidth,
-  truncateToWidth,
+  ...tui,
 };
 const NAMES = [
   "@oh-my-pi/pi-coding-agent",
@@ -290,6 +212,10 @@ const NAMES = [
   "@mariozechner/pi-ai",
   "@oh-my-pi/pi-tui",
   "@mariozechner/pi-tui",
+  "@earendil-works/pi-tui",
+  ...["jsx-runtime", "jsx-dev-runtime", "text/width", "text/markdown", "theme/runtime", "theme/theme", "theme/schema", "theme/contract", "theme/loader", "term/keymap"].map(
+    (path) => `@oh-my-pi/pi-tui/${path}`,
+  ),
   "@sinclair/typebox",
   "typebox",
 ];
@@ -302,7 +228,7 @@ if (process.versions.bun) {
     },
   });
 } else {
-  const code = `const h = globalThis.__agentHost; export const { ${Object.keys(HOST)} } = h; export default h;`;
+  const code = `const agentHost = globalThis.__agentHost; export const { ${Object.keys(HOST)} } = agentHost; export default agentHost;`;
   const url = `data:text/javascript,${encodeURIComponent(code)}`;
   const hooks = `export async function resolve(name, context, next) {
     if (${JSON.stringify(NAMES)}.includes(name)) return { url: ${JSON.stringify(url)}, shortCircuit: true };
@@ -390,10 +316,6 @@ const ask = async (kind, more, signal) => {
     dialogs--;
   }
 };
-const plainTheme = new Proxy(
-  {},
-  { get: (_, key) => (key === "symbols" ? {} : (...words) => String(words.at(-1) ?? "")) },
-);
 const notThere = (what) => () => {
   throw new Error(`${what} is not there in this agent`);
 };
@@ -402,45 +324,96 @@ const text = (content) =>
     ? content
     : (content ?? []).map((c) => (c.type === "text" ? c.text : `[${c.type}]`)).join("\n");
 
+// What a module's view is given to draw with.
+const measure = () => {
+  const s = state();
+  tui.screenSize.columns = s.columns || 80;
+  tui.screenSize.rows = s.rows || 24;
+  tui.screenSize.color = Boolean(s.screen) && !process.env.NO_COLOR;
+};
 const screen = (refresh) => ({
   requestRender: () => refresh(),
-  terminal: { columns: 80, rows: 24 },
+  size: () => ({ columns: tui.screenSize.columns, rows: tui.screenSize.rows }),
+  // The terminal is the chat's: a program here has no screen to take.
+  suspend: async (run) => run(),
+  get terminal() {
+    return tui.screenSize;
+  },
 });
-const drawn = (component) => component.render(80).slice(0, 40).map(String);
-const frames = new Map();
+const drawn = (component, view, width = tui.screenSize.columns) => {
+  try {
+    return tui.paint(component, width, view).slice(0, Math.max(tui.screenSize.rows - 2, 3));
+  } catch (error) {
+    report("a view", "drawing it", error);
+    return [tui.theme.fg("error", `this view cannot be drawn: ${why(error)}`)];
+  }
+};
 
-/** `ctx.ui.custom`: draw its lines, hand it each key, until it calls `done`. */
-const custom = async (factory) => {
+/** `ctx.ui.custom`: draw it, hand it each key, until it calls `done`. */
+const custom = async (factory, options = {}) => {
   if (!state().screen || !state().hasUI) return undefined;
+  options.signal?.throwIfAborted();
+  measure();
   const id = ++asked;
+  const view = tui.newView();
   let over = false,
     result,
-    component;
+    component,
+    cleanup;
+  const lines = () => drawn(component, view);
   const refresh = () => {
-    if (component && asks.has(id)) send({ frame: id, lines: drawn(component), over });
+    if (component && asks.has(id)) send({ frame: id, lines: lines(), over });
   };
   const done = (value) => {
     over = true;
     result = value;
     refresh();
   };
+  const abort = () => done(undefined);
+  options.signal?.addEventListener("abort", abort);
+  tui.onChange(refresh);
   dialogs++;
   try {
-    component = await factory(screen(refresh), plainTheme, { matches: matchesKey }, done);
+    const [made, teardown] = tui.scope(() => factory(screen(refresh), tui.theme, tui.keybindings, done));
+    cleanup = teardown;
+    component = await made;
+    options.onHandle?.({
+      get closed() {
+        return over;
+      },
+      close: abort,
+      isFocused: () => !over,
+    });
     while (!over) {
-      const key = await new Promise((got) => {
+      const raw = await new Promise((got) => {
         asks.set(id, got);
-        send({ ask: id, kind: "custom", lines: drawn(component) });
+        send({
+          ask: id,
+          kind: "custom",
+          lines: lines(),
+          alt: Boolean(options.fullscreen),
+          mouse: options.mouse && options.mouse !== "off" ? options.mouse : "",
+        });
       });
       asks.delete(id);
-      if (key === undefined) break;
-      if (key) component.handleInput?.(key);
+      if (raw === undefined) break;
+      for (const key of tui.split(raw)) {
+        if (over) break;
+        if (component?.render) {
+          view.focusables = [{ key: (k) => (component.handleInput?.(k), true) }];
+          component.handleInput?.(key);
+        } else tui.press(view, key);
+      }
     }
   } finally {
+    tui.onChange(() => {});
+    options.signal?.removeEventListener("abort", abort);
     asks.delete(id);
     dialogs--;
     component?.dispose?.();
+    cleanup?.();
   }
+  options.signal?.throwIfAborted();
   return result;
 };
 
@@ -448,14 +421,13 @@ const widgets = new Map();
 const widget = (key, content) => {
   widgets.get(key)?.dispose?.();
   widgets.delete(key);
-  let lines = content;
-  if (typeof content === "function") {
-    const show = () => act("widget", { key, lines: drawn(widgets.get(key)).slice(0, 10) });
-    widgets.set(key, content(screen(() => widgets.has(key) && show()), plainTheme));
-    return show();
-  }
-  if (content !== undefined && !Array.isArray(content)) notThere("such a widget")();
-  act("widget", { key, lines: (lines ?? []).slice(0, 10).map(String) });
+  if (content === undefined) return act("widget", { key, lines: [] });
+  measure();
+  if (Array.isArray(content)) return act("widget", { key, lines: content.slice(0, 10).map(String) });
+  const show = () => act("widget", { key, lines: drawn(widgets.get(key)).slice(0, 10).map(tui.stripAnsi) });
+  const made = typeof content === "function" ? content(screen(() => widgets.has(key) && show()), tui.theme) : content;
+  widgets.set(key, made);
+  show();
 };
 
 const ui = {
@@ -480,7 +452,7 @@ const ui = {
   setTitle: (title) => act("title", { title: String(title) }),
   setWorkingMessage: () => {},
   custom,
-  theme: plainTheme,
+  theme: tui.theme,
 };
 
 const timers = new Set();
@@ -534,6 +506,7 @@ const findModel = (spec) =>
 const models = { list: modelList, current: modelNow, resolve: findModel };
 
 const approvals = new Map();
+const reviews = new Map();
 const context = (who, signal) => ({
   ui,
   get mode() {
@@ -598,6 +571,20 @@ const context = (who, signal) => ({
     return true;
   },
   getPendingToolApprovals: () => [...approvals.values()],
+  getPendingPlanReview: () => [...reviews.values()].at(-1),
+  resolvePlanReview: (reviewId, choice, input) => {
+    const review = reviews.get(reviewId);
+    if (!review || !review.options.some((o) => o.id === choice)) return false;
+    if (choice === "refine" && !input?.feedback) return false;
+    reviews.delete(reviewId);
+    act("plan", { id: reviewId, choice, feedback: input?.feedback ?? "" });
+    return true;
+  },
+  openPlanReview: async () => {
+    if (state().planning !== true) return false;
+    act("later", { what: "typed", text: "/plan-review" });
+    return true;
+  },
   setInterval: later(setInterval, who),
   setTimeout: later(setTimeout, who),
   clearTimer: (timer) => {
@@ -631,10 +618,9 @@ const deliver = (message, options = {}) => {
     const render = renderers.get(m.customType);
     if (render) {
       try {
-        const made = render(m, { expanded: false }, plainTheme);
-        if (typeof made === "string") shown = made;
-        else if (made?.render) shown = made.render(100).join("\n");
-        else if (made !== undefined) shown = notThere("a renderer made of components")();
+        measure();
+        const made = render(m, { expanded: false }, tui.theme);
+        if (made !== undefined) shown = tui.paint(made, tui.screenSize.columns).join("\n");
       } catch (error) {
         report(m.customType, "its message renderer", error);
       }
@@ -760,7 +746,7 @@ const active = () =>
   chosen ?? read("ext-active.json", null) ?? (state().allTools ?? []).map((t) => t.name);
 
 // Which files a source stands for.
-const INDEX = ["index.ts", "index.js", "index.mjs", "index.cjs"];
+const INDEX = ["index.ts", "index.tsx", "index.js", "index.jsx", "index.mjs", "index.cjs"];
 const manifest = (dir) => {
   try {
     const p = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
@@ -781,25 +767,29 @@ const expand = (path) => {
     .flatMap((name) => {
       const at = join(path, name);
       if (statSync(at).isDirectory()) return entryOf(at);
-      return /(?<!\.d)\.[tj]s$/.test(name) ? [at] : [];
+      return /(?<!\.d)\.[tj]sx?$/.test(name) ? [at] : [];
     });
 };
 
 const load = async () => {
   const seen = new Set();
   const loaded = [];
+  const failed = [];
+  measure();
   for (const source of hello.sources) {
     let paths = [];
     try {
       paths = expand(source);
     } catch (error) {
       report(source, "finding it", error);
+      failed.push(source);
     }
     for (const path of paths) {
       if (seen.has(path)) continue;
       seen.add(path);
       send({ alive: path });
       try {
+        if (/\.[tj]sx$/.test(path) && !process.versions.bun) throw new Error("JSX needs bun: Node cannot read it");
         const module = await within(import(pathToFileURL(path).href));
         const factory = typeof module === "function" ? module : module.default;
         if (typeof factory !== "function") throw new Error("it has no default function");
@@ -807,6 +797,7 @@ const load = async () => {
         loaded.push(path);
       } catch (error) {
         report(path, "loading it", error);
+        failed.push(path);
       }
     }
   }
@@ -825,7 +816,7 @@ const load = async () => {
   saved.push(...linesOf("ext-entries.jsonl"));
   loading = false;
   told = true;
-  return { ...registry(), loaded };
+  return { ...registry(), loaded, failed };
 };
 
 // Conversation messages, as omp has them and as the model's server does.
@@ -962,8 +953,21 @@ const tool = async ({ name, callId, params }, signal) => {
   const ctx = context(who, signal);
   const extra = [];
   ctx.addAdditionalContext = (c) => extra.push(c);
+  const rendered = (how, ...words) => {
+    if (!def[how]) return;
+    try {
+      measure();
+      const made = def[how](...words);
+      const lines = made === undefined ? [] : tui.paint(made, tui.screenSize.columns);
+      if (lines.length) act("message", { content: "", shown: lines.join("\n") });
+    } catch (error) {
+      report(who, `its ${how}`, error);
+    }
+  };
+  rendered("renderCall", withDefaults, { expanded: false, isPartial: false }, tui.theme);
   try {
     const r = await def.execute(callId, withDefaults, signal, update, ctx);
+    rendered("renderResult", r, { expanded: false, isPartial: false }, tui.theme, withDefaults);
     details.set(callId, r?.details);
     return { text: text(r?.content), isError: Boolean(r?.isError), additionalContext: joined(extra) };
   } catch (error) {
@@ -1056,6 +1060,8 @@ const work = async (message, signal) => {
         approvals.set(event.approvalId, event);
       }
       if (message.name === "tool_approval_resolved") approvals.delete(event.approvalId);
+      if (message.name === "plan_review_requested") reviews.set(event.reviewId, event);
+      if (message.name === "plan_review_resolved") reviews.delete(event.reviewId);
       if (message.name === "session_shutdown") for (const t of timers) clearTimeout(t);
       return dispatch(message.name, event, signal);
     }

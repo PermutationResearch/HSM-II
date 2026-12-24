@@ -452,6 +452,8 @@ with `--url`; Claude, codex and omp do not stop.
 
 omp's extension modules run here: TypeScript or JavaScript files with
 `export default function (pi) { ... }`. They need `bun`, or Node 22.6 or later.
+`.tsx` and `.jsx` need `bun`: Node strips types but cannot read JSX. Bun is run
+with `--no-install`, so a module imports only what is already on the disk.
 
     agent chat . -e ./mine.ts --loud --who=Ada
 
@@ -473,8 +475,14 @@ calls it guarded are refused until `/restart`.
 get the extensions' tools. Helpers, those engines and a resumed run start a
 program of their own with what was loaded; `ctx.agent.kind` is `"sub"` in a
 helper. If a module changed since it was loaded, or the program cannot start,
-the calls it guarded are refused. `agent run` takes modules from the settings,
-the folder and packs, not from `-e`.
+the calls it guarded are refused. The same holds for `tool_result`,
+`before_subagent_spawn` and `before_provider_request` handlers.
+
+`agent run` takes `-e`, `--flag` and the project's trusted modules, and `agent
+resume` loads the same again. A module that did not load may have guarded
+something, so a run does not start without it unless given `--allow-unloaded`;
+a chat goes on and says that its guard is not in force. Without `bun` or `node`
+the chat says so, and a run that has modules does not start.
 
 They can use:
 
@@ -485,10 +493,14 @@ They can use:
 - omp's events of the session, the turn, messages, tools, approval, the model
   request and its answer, summing up, retries, fallbacks, watch rules, modes,
   the goal, MCP notifications and `!` commands.
+- The plan review: `plan_review_requested`, `resolvePlanReview`,
+  `getPendingPlanReview`, `openPlanReview` and `plan_review_resolved`. A module
+  answers from the handler of the request; once the editor is open, the person
+  decides.
 - `ctx.ui`: `notify`, `confirm`, `select`, `input`, `editor` (lines, with a
   prefill), `setStatus`, `setTitle`, `setWidget`, `setHeader` and `setFooter`
-  (which stay above the status line), and `custom` with a component that renders
-  lines and takes keys.
+  (which stay above the status line), and `custom` with nodes or a component,
+  with `fullscreen`, `mouse`, `onHandle` and `signal`.
 - `sendMessage`, `sendUserMessage`, `appendEntry`, `exec`, the active and all
   tools, `getCommands`, the session name, `setModel`, `setThinkingLevel`, and of
   `ctx`: `cwd`, `sessionManager` (to read), `model`, `models`,
@@ -498,18 +510,27 @@ They can use:
 - `registerProvider` with `baseUrl`, `apiKey` and `models` or
   `fetchDynamicModels`, or `streamSimple` for a transport of its own;
   `registerTodoBackend` (chosen by `"todo": {"backend": ID}`);
-  `registerMessageRenderer` that returns text.
-- `@oh-my-pi/pi-coding-agent`, `@oh-my-pi/pi-ai`, `@sinclair/typebox` and, of
-  `@oh-my-pi/pi-tui`, `Text`, `Spacer`, `Container`, `Key`, `matchesKey`,
-  `visibleWidth` and `truncateToWidth` can be imported.
+  `registerMessageRenderer`, and a tool's `renderCall` and `renderResult`.
+- `@oh-my-pi/pi-coding-agent`, `@oh-my-pi/pi-ai`, `@sinclair/typebox` and
+  `@oh-my-pi/pi-tui`: JSX, signals, `Show`, `For`, `Index`, `Switch`, the nodes
+  `col`, `row`, `text`, `md`, `code`, `card`, `spinner`, `list`, `picker`,
+  `menu`, `editor`, `input`, `button` and `canvas`, the width helpers, the theme
+  and the keybindings; also pi-tui's older `Box`, `Container`, `Text`,
+  `TruncatedText`, `Markdown`, `Spacer`, `DynamicBorder`, `SelectList`,
+  `SettingsList`, `Input`, `Editor`, `Loader`, `CancellableLoader` and `Image`,
+  which omp itself has since removed.
 
 Without a terminal, `ctx.hasUI` is false and dialogs answer nothing.
 
-Not here: JSX, the rest of pi-tui (its other components, themes, overlays) and
-live voice. There is no cache warming, agent view, link scheme or todo reminder,
-so their events never come, nor do those of plan review or `user_python`. The
-events of the model request, its answer and the stream come from the chat's own
-requests, not from helpers or runs.
+Drawing differs from omp's: there is one dark theme; a view without
+`fullscreen` is drawn below the talk, not over it; `Image` is a line that names
+the picture; `suspend` does not hand over the terminal; and nothing reaches the
+line being typed (composer hooks). Keys a paste brings arrive one by one, with
+no `onPaste`.
+
+Not here: live voice. There is no cache warming, agent view, link scheme or todo
+reminder, so their events never come, nor does `user_python`. Helpers and runs
+have no models to fall back on, so no `retry_fallback` events come from them.
 
 ### For programs and editors
 

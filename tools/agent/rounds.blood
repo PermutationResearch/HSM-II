@@ -15,10 +15,33 @@ priv fn Talk.looked_over(t: Talk, text: str, head: str) -> Option<str> needs { M
 pub fn Talk.review_plan(mut t: Talk, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed } {
     let all = exchanges(t.name)
     if !t.shop.looking || all.is_empty() { fail Failed { why: "there is no plan; /plan starts one" } }
-    match t.looked_over(all[all.len() - 1].said, "# Change the plan, or write remarks into it. Leave it as it is to have it carried out.")? {
-        .None => { t.lock(false)?; t.turn("Go ahead with the plan.", mut v)?; t.follow(mut v)? },
-        .Some(new) => t.turn("I changed your plan, or wrote remarks into it. Take them up, and show me the plan again:\n\n$new", mut v)?,
+    let plan = all[all.len() - 1].said.clone()
+    // A module may answer the review in the person's place.
+    let id = "plan-${std.sys.Clock.wall().ns}"
+    let path = std.path.join(t.mind.desk, "plan.md")
+    if ext_hears(t.mind.desk, "plan_review_requested") {
+        t.shop.keep_file("plan.md", plan)?
+        t.ext_note(v.screen, false)
+        let _ = ext_emit(t.mind.desk, "plan_review_requested", "{\"reviewId\":\"$id\",\"title\":\"Plan review\",\"planFilePath\":${std.json.encode(path)},\"planContent\":${std.json.encode(plan)},\"options\":[{\"id\":\"execute\",\"label\":\"Carry it out\"},{\"id\":\"compact\",\"label\":\"Sum up, then carry it out\"},{\"id\":\"keep\",\"label\":\"Carry it out, keeping the talk\"},{\"id\":\"refine\",\"label\":\"Change it\"},{\"id\":\"save\",\"label\":\"Save it\"}]}")?
+        t.ext_show(v)?
     }
+    let said = std.json.Value.parse(Addons.noted("plan $id")) ?? std.json.Value.Null
+    let choice = text_at(said, "choice")
+    let remarks: str = text_at(said, "feedback")
+    let by: str = "extension"
+    if choice.is_empty() || choice == "save" {
+        by = "local"
+        match t.looked_over(plan, "# Change the plan, or write remarks into it. Leave it as it is to have it carried out.")? {
+            .None => choice = "execute",
+            .Some(new) => { choice = "refine"; remarks = new },
+        }
+    }
+    let _ = ext_emit(t.mind.desk, "plan_review_resolved", "{\"reviewId\":\"$id\",\"choice\":\"$choice\",\"by\":\"$by\"}")?
+    if choice == "refine" { t.turn("I changed your plan, or wrote remarks into it. Take them up, and show me the plan again:\n\n$remarks", mut v)?; return }
+    t.lock(false)?
+    if choice == "compact" { let _ = t.command("/compact", "", mut v)? }
+    t.turn("Go ahead with the plan.", mut v)?
+    t.follow(mut v)?
 }
 
 /// `/annotate`: remarks on what changed, on a file, or on the last answer.

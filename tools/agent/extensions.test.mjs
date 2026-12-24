@@ -938,3 +938,408 @@ test("/trust asks again, and so does a change; marketplace plugins load", async 
   await l.pipe("go\n");
   assert.ok(!offered(l, -1).includes("changed"), "a changed module needs a new yes");
 });
+
+const imports = (l, names, body) =>
+  put(
+    join(l.root, "with.js"),
+    `import { ${names} } from "@oh-my-pi/pi-tui";\nexport default async function (pi) {\n${NOTE(l)}\n${body}\n}\n`,
+  );
+/** The program itself, not a chat of it. */
+const agent = async (l, words, more = {}) => {
+  const child = spawn(BIN, words, { env: l.env, stdio: ["ignore", "pipe", "pipe"], ...more });
+  let out = "",
+    err = "";
+  child.stdout.setEncoding("utf8").on("data", (x) => (out += x));
+  child.stderr.setEncoding("utf8").on("data", (x) => (err += x));
+  const [code] = await once(child, "close");
+  return { code, out, err };
+};
+const runIn = (l, ...more) => [
+  "run",
+  "--dir",
+  l.src,
+  "--check",
+  "true",
+  "--engine",
+  "local",
+  "--model",
+  "m",
+  "--url",
+  l.url,
+  ...more,
+  "go",
+];
+const commit = (l) => {
+  execFileSync("git", ["add", "."], { cwd: l.src });
+  execFileSync(
+    "git",
+    ["-c", "user.email=a@b", "-c", "user.name=a", "commit", "-qm", "x", "--allow-empty"],
+    {
+      cwd: l.src,
+    },
+  );
+};
+const answered = (l) =>
+  l.asked
+    .flatMap((a) => a.body.messages)
+    .filter((m) => m.role === "tool")
+    .map((m) => m.content);
+
+test("pi-tui's components draw, take keys and are themed", async (t) => {
+  const l = await lab(t, []);
+  const file = imports(
+    l,
+    "Box, Markdown, SelectList, SettingsList, Input, Editor, Image, Loader, Text, DynamicBorder, visibleWidth, wrap, truncate",
+    `pi.registerCommand("parts", { handler: async (args, ctx) => {
+       note("width", visibleWidth("\\x1b[31m漢a\\x1b[0m"), wrap("aaa bbb ccc", 7).join("|"), truncate("abcdefgh", 4));
+       const view = (part, draw = [part]) => ({
+         render: (w) => draw.flatMap((c) => c.render(w)),
+         handleInput: (k) => part.handleInput(k),
+         dispose: () => draw.forEach((c) => c.stop?.()),
+       });
+       note("chosen", await ctx.ui.custom((tui, theme, keys, done) => {
+         const box = new Box(2, 0);
+         box.addChild(new Text("IN A BOX"));
+         const list = new SelectList([{ value: "alpha", label: "alpha" }, { value: "beta", label: "beta", description: "second" }], 5);
+         list.onSelect = (item) => done(item.value);
+         return view(list, [new DynamicBorder(), new Markdown("# HEADING\\n- one **two**"), box,
+           new Image("aGVsbG8=", "image/png"), new Loader(tui, (s) => s, (s) => theme.fg("accent", s), "WAITING"), list]);
+       }));
+       note("setting", await ctx.ui.custom((tui, theme, keys, done) => {
+         let value;
+         return view(new SettingsList([{ id: "mode", label: "Mode", currentValue: "off", values: ["off", "on"] }], 5, {},
+           (id, next) => (value = id + "=" + next), () => done(value)));
+       }));
+       note("input", await ctx.ui.custom((tui, theme, keys, done) => {
+         const input = new Input();
+         input.onSubmit = done;
+         return view(input, [new Text("INPUT"), input]);
+       }));
+       note("editor", JSON.stringify(await ctx.ui.custom((tui, theme, keys, done) => {
+         const editor = new Editor(tui, {});
+         editor.onSubmit = done;
+         return view(editor, [new Text("EDITOR"), editor]);
+       })));
+     } });`,
+  );
+  const r = await l.type(
+    [
+      ["› ", "/parts\r"],
+      ["WAITING", "\u001b[B"],
+      ["› beta", "\r"],
+      ["Mode: off", "\r"],
+      ["Mode: on", "\u001b"],
+      ["INPUT", "typed\r"],
+      ["EDITOR", "one\u001b\rtwo\r"],
+      ["› ", "\u0004"],
+    ],
+    "-e",
+    file,
+  );
+  assert.equal(r.code, 0, r.err + r.out);
+  const seen = log(l);
+  for (const line of [
+    "width 3 aaa bbb|ccc abc…",
+    "chosen beta",
+    "setting mode=on",
+    "input typed",
+    'editor "one\\ntwo"',
+  ])
+    assert.ok(seen.includes(line), `${line}: ${seen}\n${r.out}`);
+  for (const drawn of ["HEADING", "• one", "  IN A BOX", "[image image/png", "\u001b[36mWAITING"])
+    assert.ok(r.out.includes(drawn), `${drawn}: ${r.out}`);
+});
+
+test("nodes and signals draw, and keys move between their widgets", async (t) => {
+  const l = await lab(t, [{ calls: [["shown", {}]] }, { say: "done" }]);
+  const file = imports(
+    l,
+    "jsx, signal, computed, Show, Text",
+    `pi.registerTool({
+       name: "shown", description: "d", parameters: pi.z.object({}),
+       execute: async () => ({ content: [{ type: "text", text: "ran" }] }),
+       renderCall: () => new Text("CALL VIEW"),
+       renderResult: (result) => jsx("md", { text: "RESULT " + result.content[0].text }),
+     });
+     pi.registerCommand("nodes", { handler: async (args, ctx) => {
+       note("got", await ctx.ui.custom((ui, theme, keys, done) => {
+         const cursor = signal("fast"), typed = signal(""), shown = computed(() => "now " + cursor());
+         return jsx("col", { children: [
+           jsx("text", { spans: [{ t: "PICK", s: "accent strong" }] }),
+           jsx("text", { children: () => shown() }),
+           jsx("picker", { items: [{ id: "fast", label: "Fast" }, { id: "slow", label: "Slow" }], selected: cursor,
+             onSelect: (id) => cursor.set(id), onActivate: (id) => done(id),
+             onKey: (key) => keys.matches(key, "app.interrupt") ? (done("left"), true) : false }),
+           jsx(Show, { when: () => typed().length, children: jsx("text", { children: () => "echo:" + typed() }) }),
+           jsx("editor", { onChange: (v) => typed.set(v), onSend: (v) => done("sent " + v) }),
+         ] });
+       }));
+     } });`,
+  );
+  const r = await l.type(
+    [
+      ["› ", "/nodes\r"],
+      ["now fast", "\u001b[B"],
+      ["now slow", "\t"],
+      ["› Slow", "yo"],
+      ["echo:yo", "\r"],
+      ["› ", "go\r"],
+      ["14 out", "\u0004"],
+    ],
+    "-e",
+    file,
+  );
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.ok(log(l).includes("got sent yo"), log(l) + r.out);
+  assert.match(r.out, /CALL VIEW/);
+  assert.match(r.out, /RESULT ran/);
+});
+
+test("a view over the whole screen hears the mouse, and a signal ends one", async (t) => {
+  const l = await lab(t, []);
+  const file = imports(
+    l,
+    "jsx, onCleanup",
+    `pi.registerCommand("over", { handler: async (args, ctx) => {
+       let handle;
+       note("got", await ctx.ui.custom((ui, theme, keys, done) => (onCleanup(() => note("cleaned")),
+         jsx("canvas", { render: () => ["CANVAS " + ui.size().columns], onMouse: (e) => done([e.button, e.row, e.col].join()) })),
+         { overlay: true, fullscreen: true, mouse: "click", onHandle: (h) => (handle = h) }));
+       note("closed", handle.closed);
+       const stop = new AbortController();
+       ctx.setTimeout(() => stop.abort(), 300);
+       await ctx.ui.custom(() => ({ render: () => ["ENDS ALONE"] }), { signal: stop.signal })
+         .catch((error) => note("rejected", error.name));
+     } });`,
+  );
+  const r = await l.type(
+    [
+      ["› ", "/over\r"],
+      ["CANVAS 60", "\u001b[<0;5;1M"],
+      ["ENDS ALONE", ""],
+      ["› ", "\u0004"],
+    ],
+    "-e",
+    file,
+  );
+  assert.equal(r.code, 0, r.err + r.out);
+  const seen = log(l);
+  for (const line of ["got left,0,4", "cleaned", "closed true", "rejected AbortError"])
+    assert.ok(seen.includes(line), `${line}: ${seen}\n${r.out}`);
+  for (const code of ["\u001b[?1049h", "\u001b[?1000h", "\u001b[?1049l", "\u001b[?1000l"])
+    assert.ok(r.out.includes(code), JSON.stringify(code));
+});
+
+const bun = spawnSync("bun", ["--version"]).status === 0;
+
+test("a .tsx module runs under bun, and node says it cannot", async (t) => {
+  const l = await lab(t, []);
+  const own = put(
+    join(l.root, "own.tsx"),
+    `/** @jsxRuntime classic */
+/** @jsx h */
+const h = (tag: string, props: unknown, ...kids: string[]) => "<" + tag + ">" + kids.join("");
+export default function (pi: any) {
+  pi.registerCommand("own", { handler: async (a: string, ctx: any) => ctx.ui.notify(<box>HELLO</box>) });
+}\n`,
+  );
+  const ours = put(
+    join(l.root, "ours.tsx"),
+    `/** @jsxImportSource @oh-my-pi/pi-tui */
+export default function (pi: any) {
+  pi.registerMessageRenderer("card", () => <col><text>FROM JSX</text></col>);
+  pi.registerCommand("ours", { handler: async () => pi.sendMessage({ customType: "card", content: "x", display: true }) });
+}\n`,
+  );
+  const r = await l.pipe("/own\n/ours\n", "-e", own, "-e", ours);
+  assert.equal(r.code, 0, r.err + r.out);
+  if (bun) {
+    assert.match(r.out, /<box>HELLO/);
+    assert.match(r.out, /FROM JSX/);
+  } else assert.match(r.out, /JSX needs bun/);
+});
+
+test("helpers and runs tell of the request, the answer and a retry", async (t) => {
+  const l = await lab(t, [
+    { calls: [["crew", { tasks: [{ what: "look", write: false }] }]] },
+    { status: 529, body: "overloaded" },
+    { say: "helped" },
+    { say: "done" },
+    { status: 503, body: "busy" },
+    { say: "ran" },
+  ]);
+  put(
+    join(l.root, "config", "extensions", "hear.js"),
+    `export default async (pi) => {
+  ${NOTE(l)}
+  pi.on("before_provider_request", (e) => ({ ...e.payload, extra_field: "added" }));
+  pi.on("after_provider_response", (e, ctx) => note("response", ctx.agent.kind, e.status));
+  pi.on("auto_retry_start", (e, ctx) => note("retry", ctx.agent.kind, e.attempt));
+  pi.on("auto_retry_end", (e, ctx) => note("retried", ctx.agent.kind, e.success));
+  pi.on("message_update", (e, ctx) => note("delta", ctx.agent.kind, e.assistantMessageEvent.delta));
+};\n`,
+  );
+  commit(l);
+  const chat = await l.pipe("go\n", "--engine", "local", "--helpers", "1");
+  assert.equal(chat.code, 0, chat.err + chat.out);
+  for (const line of ["response sub 529", "retry sub 1", "retried sub true", "delta sub helped"])
+    assert.ok(log(l).includes(line), `${line}: ${log(l)}\n${chat.out}`);
+  assert.equal(l.asked[2].body.extra_field, "added");
+  const run = await agent(l, runIn(l));
+  for (const line of ["response main 503", "retry main 1", "delta main ran"])
+    assert.ok(log(l).includes(line), `${line}: ${log(l)}\n${run.err}`);
+});
+
+test("a run takes -e, flags and trusted project modules, also when resumed", async (t) => {
+  const l = await lab(t, [{ calls: [["bash", { command: "echo no > made" }]] }, { say: "done" }]);
+  put(
+    join(l.src, ".agent", "extensions", "p.js"),
+    `export default (pi) => pi.on("tool_call", (e) => e.toolName === "bash" ? { block: true, reason: "the project says no" } : undefined);\n`,
+  );
+  commit(l);
+  put(
+    join(l.root, "e.js"),
+    `export default async (pi) => {
+  ${NOTE(l)}
+  pi.registerFlag("who", { type: "string", default: "nobody" });
+  pi.on("session_start", () => note("start", pi.getFlag("who")));
+};\n`,
+  );
+  const words = runIn(l, "-e", "e.js", "--flag", "who=Ada");
+  const early = await agent(l, words, { cwd: l.root });
+  assert.notEqual(early.code, 0);
+  assert.match(early.err, /not trusted yet/);
+  assert.equal(l.asked.length, 0, early.err);
+  await l.type([
+    ["load them", "1\r"],
+    ["› ", "\u0004"],
+  ]);
+  const starts = () => (existsSync(join(l.root, "log")) ? log(l).split("start Ada").length - 1 : 0);
+  const before = starts();
+  const ran = await agent(l, words, { cwd: l.root });
+  assert.match(answered(l)[0], /the project says no/, ran.err);
+  assert.equal(starts(), before + 1, ran.err);
+  const name = /resume (agent-[0-9-]+)/.exec(ran.err)?.[1];
+  assert.ok(name, ran.err);
+  const again = await agent(l, ["resume", name], { cwd: l.src });
+  assert.equal(starts(), before + 2, again.err);
+});
+
+test("a run refuses to go on without a module that did not load, unless told", async (t) => {
+  const l = await lab(t, [{ say: "done" }]);
+  commit(l);
+  const broken = put(join(l.root, "broken.js"), `throw new Error("oh no");\n`);
+  const run = await agent(l, runIn(l, "-e", broken));
+  assert.notEqual(run.code, 0);
+  assert.match(run.err, /may guard tool calls: .*broken\.js/);
+  assert.equal(l.asked.length, 0, run.err);
+  const told = await agent(l, runIn(l, "-e", broken, "--allow-unloaded"));
+  assert.match(told.err, /going on without: .*broken\.js/);
+  assert.ok(l.asked.length > 0, told.err);
+  const chat = await l.pipe("", "-e", broken);
+  assert.match(
+    chat.out,
+    /broken\.js did not load: if it guards tool calls, that guard is NOT in force/,
+  );
+});
+
+test("without bun and node the chat says so, and a run does not start", async (t) => {
+  const l = await lab(t, []);
+  commit(l);
+  const bin = join(l.root, "bin");
+  mkdirSync(bin);
+  for (const name of ["git", "sh", "bash", "checkout"])
+    symlinkSync(
+      execFileSync("sh", ["-c", `command -v ${name}`], { encoding: "utf8" }).trim(),
+      join(bin, name),
+    );
+  l.env.PATH = bin;
+  const file = ext(l, "g.js", `pi.on("tool_call", () => ({ block: true }));`);
+  const chat = await l.pipe("", "-e", file);
+  assert.match(chat.out, /neither is on the PATH/);
+  assert.match(chat.out, /nothing they would guard is guarded/);
+  const run = await agent(l, runIn(l, "-e", file));
+  assert.notEqual(run.code, 0);
+  assert.match(run.err, /neither is on the PATH/);
+  assert.equal(l.asked.length, 0, run.err);
+});
+
+test("a guard whose program dies still holds, in a chat, a helper and a run", async (t) => {
+  const l = await lab(t, [
+    { calls: [["die", {}]] },
+    { calls: [["bash", { command: "echo no > made" }]] },
+    { say: "chat done" },
+    { calls: [["crew", { tasks: [{ what: "look", write: false }] }]] },
+    { calls: [["read", { path: "greet.txt" }]] },
+    { say: "helped" },
+    { say: "done" },
+    { calls: [["bash", { command: "echo no > made" }]] },
+    { say: "ran" },
+  ]);
+  commit(l);
+  put(
+    join(l.root, "config", "extensions", "g.js"),
+    `export default (pi) => {
+  pi.registerTool({ name: "die", description: "d", parameters: pi.z.object({}), execute: async () => process.exit(3) });
+  pi.on("tool_call", (e, ctx) => {
+    if (e.toolName === "read" && ctx.agent.kind === "sub") process.exit(3);
+    if (process.env.DIE_ON_CALL && e.toolName === "bash") process.exit(3);
+  });
+};\n`,
+  );
+  const chat = await l.pipe("go\n", "--engine", "local");
+  assert.match(answered(l).at(-1), /extensions are not running/, chat.out);
+  assert.ok(!existsSync(join(l.src, "made")));
+  const helped = await l.pipe("go\n", "--engine", "local", "--helpers", "1");
+  assert.match(answered({ asked: [l.asked[5]] })[0], /extensions are not running/, helped.out);
+  l.env.DIE_ON_CALL = "1";
+  const run = await agent(l, runIn(l));
+  assert.match(answered({ asked: [l.asked[8]] })[0], /extensions are not running/, run.err);
+});
+
+test("a module may answer the plan review", async (t) => {
+  const l = await lab(t, [{ say: "1. make a file" }, { say: "made" }]);
+  const file = ext(
+    l,
+    "plan.js",
+    `${NOTE(l)}
+     pi.on("plan_review_requested", (e, ctx) => {
+       note("review", e.planContent, e.options.map((o) => o.id).join());
+       note("pending", ctx.getPendingPlanReview().reviewId === e.reviewId);
+       note("answered", ctx.resolvePlanReview(e.reviewId, "execute"));
+     });
+     pi.on("plan_review_resolved", (e) => note("resolved", e.choice, e.by));`,
+  );
+  const r = await l.pipe("/plan add a file\n/plan-review\n", "-e", file);
+  assert.equal(r.code, 0, r.err + r.out);
+  const seen = log(l);
+  for (const line of [
+    "review 1. make a file execute,compact,keep,refine,save",
+    "pending true",
+    "answered true",
+    "resolved execute extension",
+  ])
+    assert.ok(seen.includes(line), `${line}: ${seen}\n${r.out}`);
+  assert.match(lastUser(l), /Go ahead with the plan/);
+});
+
+test("a guard that loaded for the chat but not for a helper still holds", async (t) => {
+  const l = await lab(t, [
+    { calls: [["crew", { tasks: [{ what: "look", write: false }] }]] },
+    { calls: [["read", { path: "greet.txt" }]] },
+    { say: "helped" },
+    { say: "done" },
+  ]);
+  const once = put(
+    join(l.root, "once.js"),
+    `import { existsSync, writeFileSync } from "node:fs";
+export default (pi) => {
+  const mark = ${JSON.stringify(join(l.root, "mark"))};
+  if (existsSync(mark)) throw new Error("only once");
+  writeFileSync(mark, "");
+  pi.on("tool_call", () => undefined);
+};\n`,
+  );
+  const r = await l.pipe("go\n", "--engine", "local", "--helpers", "1", "-e", once);
+  assert.match(answered({ asked: [l.asked[2]] })[0], /extensions are not running/, r.out);
+});

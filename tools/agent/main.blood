@@ -42,6 +42,12 @@ priv enum Command {
         prepare: str = "",
         @cli.Command(help: "Run this before each check; what it changes, as a formatter does, is part of the change")
         tidy: str = "",
+        @cli.Command(short: "e", help: "A TypeScript or JavaScript extension to load. May be repeated")
+        extension: Vec<str> = [],
+        @cli.Command(help: "A flag of an extension, as NAME or NAME=VALUE. May be repeated")
+        flag: Vec<str> = [],
+        @cli.Command(help: "Go on when an extension does not load, without what it guards")
+        allow_unloaded: bool = false,
     },
     /// Go on with a run that stopped, in the same checkout.
     Resume {
@@ -58,6 +64,8 @@ priv enum Command {
         say: str = "",
         @cli.Command(help: "How much to think, in the engine's words, such as low or high")
         think: str = "",
+        @cli.Command(help: "Go on when an extension does not load, without what it guards")
+        allow_unloaded: bool = false,
     },
     /// Look for bugs in a change, without changing anything. Exits with 1 if it finds serious ones.
     Review {
@@ -675,13 +683,13 @@ priv fn few(n: u64) -> u64 fails { Failed } {
 
 priv fn run(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc, std.sys.Random, std.sys.Net } fails { Failed, std.sys.IoError } {
     match c.command {
-        .Run { task, check, dir, rev, budget, minutes, network, engine, model, url, e2b, second, helpers, mcp, think, with, prepare, tidy } => {
+        .Run { task, check, dir, rev, budget, minutes, network, engine, model, url, e2b, second, helpers, mcp, think, with, prepare, tidy, extension, flag, allow_unloaded } => {
             if std.text.trim(task).is_empty() || std.text.trim(check).is_empty() { fail Failed { why: "give a task, and a --check that says when it is done" } }
-            run_job(Job { task: task.clone(), check: check.clone(), dir: dir.clone(), rev: rev.clone(), limits: Limits { budget, minutes }, network: network_of(network)?, engine: engine_of(engine)?, model: model.clone(), url: url.clone(), e2b: e2b.clone(), second: second.clone(), helpers: few(helpers)?, servers: mcp.clone(), think: think.clone(), with: with.clone(), prepare: prepare.clone(), tidy: tidy.clone(), me: me.clone() })?
+            run_job(Job { task: task.clone(), check: check.clone(), dir: dir.clone(), rev: rev.clone(), limits: Limits { budget, minutes }, network: network_of(network)?, engine: engine_of(engine)?, model: model.clone(), url: url.clone(), e2b: e2b.clone(), second: second.clone(), helpers: few(helpers)?, servers: mcp.clone(), think: think.clone(), with: with.clone(), prepare: prepare.clone(), tidy: tidy.clone(), extensions: extension.clone(), flags: flag.clone(), allow_unloaded, me: me.clone() })?
         },
-        .Resume { name, budget, minutes, engine, model, url, say, think } => {
+        .Resume { name, budget, minutes, engine, model, url, say, think, allow_unloaded } => {
             let other: Option<Engine> = if engine.is_empty() { .None } else { .Some(engine_of(engine)?) }
-            resume_job(name, other, model, url, Limits { budget, minutes }, me, say, think)?
+            resume_job(name, other, model, url, Limits { budget, minutes }, me, say, think, allow_unloaded)?
         },
         .Review { dir, base, budget, minutes, engine, model, url, json, think } => {
             review(Review { dir: dir.clone(), base: base.clone(), limits: Limits { budget, minutes }, engine: engine_of(engine)?, model: model.clone(), url: url.clone(), json, think: think_word(think)?, me: me.clone() })?
