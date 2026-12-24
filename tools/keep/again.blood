@@ -1,0 +1,60 @@
+/// Programs to start again after the computer was restarted. A program asks for
+/// it with `keep again`; a LaunchAgent runs `keep resume` at login.
+namespace keep
+
+@derive(std.Json)
+priv struct Again { name: str, cwd: str, words: Vec<str> }
+
+priv fn again_file(name: str) -> str needs { std.sys.Env } { std.path.join(home(), "$name.again") }
+
+/// Forgets that `name` is to be started again.
+priv fn forget(name: str) needs { std.sys.Env, std.sys.Fs } {
+    let _ = try std.sys.Fs.remove(again_file(name))
+}
+
+pub fn again(name: str, on: bool) needs { Keep, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    if !on { forget(name); return }
+    let a = about(name)?
+    let note = Again { name: name.clone(), cwd: a.cwd.clone(), words: a.words.clone() }
+    std.sys.Fs.write(again_file(name), std.bytes.of_str(std.json.encode(note)))?
+}
+
+/// Starts, with no window, what asked for it and does not run.
+pub fn resume(me: str) needs { Keep, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    for e in std.sys.Fs.list(home()) ?? [] {
+        if !e.name.ends_with(".again") { continue }
+        let text = std.sys.Fs.read_text(std.path.join(home(), e.name)) ?? ""
+        let read = try std.json.decode<Again>(text)
+        let .Ok(note) = read else { std.sys.Stdio.eprintln("keep: ${e.name} could not be read"); continue }
+        if call(socket_of(note.name)?) is .Ok(there) { leave(there); continue }
+        // A folder that is gone would keep the program from starting at all.
+        let at = if std.sys.Fs.exists(note.cwd) ?? false { note.cwd.clone() } else { "" }
+        leave(reach(note.name, note.words.view_of(), me, at)?)
+        let size = size_from("120x40")?
+        let _ = ask_one(note.name, START, size[0..4], HEARD)?
+        std.sys.Stdio.write_out("started ${note.name}\n")?
+    }
+}
+
+/// The LaunchAgent that runs `keep resume` at login: written, taken away, or looked for.
+pub fn at_login(how: str, me: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let dir = std.path.join(std.sys.Env.var("HOME") ?? "", "Library/LaunchAgents")
+    let file = std.path.join(dir, "dev.hsm.keep.plist")
+    match how {
+        "on" => {
+            std.sys.Fs.make_dir_all(dir)?
+            let kept_in = match std.sys.Env.var("HSM_KEEP_DIR") {
+                .Some(d) => "<key>EnvironmentVariables</key><dict><key>HSM_KEEP_DIR</key><string>${xml(d)}</string></dict>\n",
+                .None => "",
+            }
+            // Without AbandonProcessGroup launchd ends the programs when `resume` ends.
+            let text = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\n<key>Label</key><string>dev.hsm.keep</string>\n<key>ProgramArguments</key><array><string>${xml(me)}</string><string>resume</string></array>\n<key>RunAtLoad</key><true/>\n<key>AbandonProcessGroup</key><true/>\n$kept_in</dict></plist>\n"
+            std.sys.Fs.write(file, std.bytes.of_str(text))?
+        },
+        "off" => { let _ = try std.sys.Fs.remove(file) },
+        "status" => std.sys.Stdio.write_out(if std.sys.Fs.exists(file)? { "on\n" } else { "off\n" })?,
+        _ => fail Failed { why: "keep at-login on, off or status" },
+    }
+}
+
+priv fn xml(s: str) -> str { s.replace("&", "&amp;").replace("<", "&lt;") }

@@ -83,7 +83,7 @@ priv fn serve(name: str, words: [str], door: std.os.Fd) needs { Keep, pty.PtySys
         fail Failed { why: "cannot read the program's terminal" }
     }
     let screen = vt.Terminal.with_config(vt.Config { size: vt.GridSize { rows: size.rows.to_u64(), cols: size.cols.to_u64() }, scrollback: .Lines(LINES_KEPT) })
-    let seen = Seen { cwd: std.sys.Env.var("PWD") ?? "" }
+    let seen = Seen { cwd: std.sys.cwd() ?? "" }
     let typed: Vec<u8> = []
     // Those who want to hear how it ends.
     let watchers: Vec<i32> = []
@@ -170,6 +170,9 @@ priv fn serve(name: str, words: [str], door: std.os.Fd) needs { Keep, pty.PtySys
     let code: u8 = match p.close() { .Exited(c) => (c & 255u32).to_u8(), .Signaled(s) => (128u32 + (s & 127u32)).to_u8(), .Unknown => 1u8 }
     if guest >= 0i32 { let _ = send(guest, ENDED, [code]); leave(guest) }
     for w in watchers { let _ = send(w, ENDED, [code]); leave(w) }
+    // It ended well by itself, so nothing is left to start again. Ended by a signal,
+    // as at a shutdown, it is still wanted.
+    if code == 0u8 { forget(name) }
 }
 
 priv fn seen_words(words: [str]) -> Vec<str> { let out: Vec<str> = []; for w in words { out.push(w.clone()) }; out }

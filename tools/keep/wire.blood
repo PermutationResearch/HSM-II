@@ -6,7 +6,7 @@ pub struct Failed { pub why: str }
 
 /// What a visitor needs, such as the terminal that asks what is kept.
 pub bundle Visit = { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Unix, std.os.Libc }
-pub bundle Keep = { std.os.KqueueSys, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Unix, std.os.Libc }
+pub bundle Keep = { std.os.KqueueSys, std.sys.FsSys, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Unix, std.os.Libc }
 
 // To the keeper.
 priv const ATTACH: u8 = 97u8 // a: four bytes, rows and columns

@@ -2430,7 +2430,7 @@ index d56fa02..d62796d 100644
  }
 \ No newline at end of file
 diff --git a/transport.blood b/transport.blood
-index d2d9fdd..358a56d 100644
+index d2d9fdd..6f1a397 100644
 --- a/transport.blood
 +++ b/transport.blood
 @@ -482,7 +482,7 @@ unset BTERM_ORIG_ZDOTDIR
@@ -2451,6 +2451,15 @@ index d2d9fdd..358a56d 100644
                  && bt_write_str_file(rc_path, rc)
              {
                  let login_val: str = if login_shell { "1" } else { "" }
+@@ -535,7 +535,7 @@ unset BTERM_LOGIN BTERM_BASH_HOOK
+             let made: bool = try { std.sys.Fs.make_dir_all(vdir)?; true } catch { _ => false }
+             if !made { return (move env, .None) }
+             let hook_path: str = std.text.concat(vdir, "/bterm-shell-integration.fish")
+-            if bt_write_str_file(hook_path, ui.terminal.shell_integration_script(.Fish)) {
++            if bt_write_str_file(hook_path, std.text.concat(ui.terminal.shell_integration_script(.Fish), BT_ASK_FISH)) {
+                 let prev: str = match std.sys.Env.var("XDG_DATA_DIRS") {
+                     .Some(v) => if v.len() > 0u64 { v } else { "/usr/local/share:/usr/share" },
+                     .None => "/usr/local/share:/usr/share",
 @@ -553,7 +553,7 @@ unset BTERM_LOGIN BTERM_BASH_HOOK
  priv fn dm_open_transport(mode: DmMode, move auth_header: Option<str>, size: vt.GridSize, mut pane: ui.terminal.PaneState, now_ns: u64, mut actions: Vec<ui.terminal.PaneAction>) -> Option<DmTransport>
      needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, pty.PtySys, std.os.Libc, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup }

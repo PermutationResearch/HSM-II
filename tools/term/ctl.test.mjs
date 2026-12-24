@@ -637,6 +637,21 @@ test(
   },
 );
 
+test("parked panes are cards, and Enter brings one back", { skip }, async (t) => {
+  const m = machine(t);
+  await m.start();
+  const two = m.ok("split", "right");
+  await run(m, two, "echo parked-$((6*7))", "parked-42");
+  const kept = m.pane(two).kept;
+  m.ok("park", two);
+  m.ok("do", "parked_cards");
+  const cards = await focused(m);
+  await shows(m, cards, kept);
+  m.ok("type", cards, "", "--enter");
+  await until(() => m.panes().some((p) => p.kept === kept), "the parked pane");
+  await until(() => m.ok("parked") === "", "nothing parked");
+});
+
 test(
   "a parked pane leaves the tabs while its program runs, and comes back",
   { skip },
@@ -936,7 +951,7 @@ test("a line that starts with ? asks the agent", { skip }, async (t) => {
   const m = machine(t);
   agent(m);
   await m.start();
-  for (const shell of ["/bin/bash", "/usr/bin/zsh"]) {
+  for (const shell of ["/bin/bash", "/usr/bin/zsh", "/usr/bin/fish"]) {
     if (!existsSync(shell)) continue;
     m.ok("set", "shell", shell);
     const tab = m.ok("new-tab");
@@ -1069,7 +1084,7 @@ test("a pane is hibernated and woken", { skip }, async (t) => {
 test("the cursor is a bar at a prompt and not while a command runs", { skip }, async (t) => {
   const m = machine(t);
   await m.start();
-  for (const shell of ["/bin/bash", "/usr/bin/zsh"]) {
+  for (const shell of ["/bin/bash", "/usr/bin/zsh", "/usr/bin/fish"]) {
     if (!existsSync(shell)) continue;
     m.ok("set", "shell", shell);
     const tab = m.ok("new-tab");
@@ -1123,4 +1138,37 @@ test("a new block is chosen from a list", { skip }, async (t) => {
     () => m.panes().length === 2 && !m.panes().some((p) => `${p.window}.${p.pane}` === chooser),
     "the chosen block in its place",
   );
+});
+
+test("a kept program that asks for it is started again after a restart", { skip }, async (t) => {
+  const m = machine(t);
+  const keep = (...words) =>
+    spawnSync(KEEP, words, { env: m.env, cwd: m.root, encoding: "utf8", timeout: 20_000 });
+  const runs = path.join(m.root, "runs");
+  const count = () => (existsSync(runs) ? readFileSync(runs, "utf8").split("\n").length - 1 : 0);
+  const line = 'echo "$PWD" >> runs; exec sleep 300';
+  assert.equal(keep("start", "srv-again", "--", "/bin/sh", "-c", line).status, 0);
+  await until(() => count() === 1, "the first run");
+  assert.equal(keep("again", "srv-again").status, 0);
+  // A restart ends the keeper and the program without a word to either.
+  const pid = JSON.parse(keep("list", "--json").stdout).find((k) => k.name === "srv-again").pid;
+  spawnSync("pkill", ["-9", "-f", "hold srv-again --"]);
+  process.kill(pid, "SIGKILL");
+  await until(() => !keep("list").stdout.includes("srv-again"), "the programs to be gone");
+  assert.match(keep("resume").stdout, /started srv-again/);
+  await until(() => count() === 2, "the second run");
+  assert.equal(
+    readFileSync(runs, "utf8").split("\n")[1],
+    readFileSync(runs, "utf8").split("\n")[0],
+  );
+  assert.equal(keep("resume").stdout, "", "one that runs is left alone");
+  assert.equal(keep("end", "srv-again").status, 0);
+  assert.equal(keep("resume").stdout, "", "one that was ended stays ended");
+
+  assert.equal(keep("at-login", "on").status, 0);
+  const plist = readFileSync(path.join(m.root, "Library/LaunchAgents/dev.hsm.keep.plist"), "utf8");
+  assert.match(plist, /<string>resume<\/string>/);
+  assert.equal(keep("at-login").stdout, "on\n");
+  assert.equal(keep("at-login", "off").status, 0);
+  assert.equal(keep("at-login", "status").stdout, "off\n");
 });

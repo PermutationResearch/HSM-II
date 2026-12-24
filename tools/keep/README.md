@@ -42,3 +42,12 @@ come back, and the lock that `bterm` shows at a password prompt does not appear.
     blood test && blood build -o keep && python3 -m unittest test_keep.py
 
 `status.blood` reads the status reports (OSC 7501) for the terminal as well.
+
+## After a restart
+
+A restart of the computer ends every program. One that should come back asks with
+`keep again NAME` (from inside: `keep again $KEEP_NAME`), and `keep at-login on`
+writes a LaunchAgent that runs `keep resume` when you log in. The program starts
+again with no window, in the folder it was in, with the same words. What it had
+in memory and on screen is gone. `keep end NAME`, `keep again NAME --off`, or the
+program ending with exit code 0 takes the wish back.

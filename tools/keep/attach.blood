@@ -3,7 +3,7 @@ namespace keep
 /// Shows a kept program in this terminal, starting it first when it does not
 /// run yet. Ends with the program's own exit code.
 pub fn attach(name: str, words: [str], me: str) -> u8 needs { Keep, std.sys.Stdio, std.sys.Tty } fails { Failed, std.sys.IoError } {
-    let line = reach(name, words, me)?
+    let line = reach(name, words, me, "")?
     let tty: std.os.Fd = std.os.from_raw(0i32)
     defer { let _ = std.os.into_raw(move tty) }
     let before = std.sys.Tty.raw_mode(tty)?
@@ -20,7 +20,7 @@ priv fn show_or_say(line: i32, tty: std.os.Fd) -> u8 needs { Keep, std.sys.Stdio
     }
 }
 
-priv fn reach(name: str, words: [str], me: str) -> i32 needs { Keep } fails { Failed, std.sys.IoError } {
+priv fn reach(name: str, words: [str], me: str, at: str) -> i32 needs { Keep } fails { Failed, std.sys.IoError } {
     let path = socket_of(name)?
     if call(path) is .Ok(there) { return there }
     if words.is_empty() { fail Failed { why: "nothing is kept as $name" } }
@@ -29,6 +29,7 @@ priv fn reach(name: str, words: [str], me: str) -> i32 needs { Keep } fails { Fa
     let cmd = std.sys.command(me)
     for w in ["hold", name.clone(), "--"] { std.sys.arg(mut cmd, w) }
     for w in words { std.sys.arg(mut cmd, w) }
+    if !at.is_empty() { std.sys.in_dir(mut cmd, at) }
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true, detached: true })?
     match child.detach() {
         .Ok(_) => {},
@@ -117,6 +118,7 @@ pub fn all() -> Vec<About> needs { Visit } {
 pub fn finish(name: str) -> bool needs { Visit } {
     let path = try socket_of(name)
     let .Ok(at) = path else { return false }
+    forget(name)
     match call(at) {
         .Ok(fd) => {
             let went = send(fd, FINISH, [])

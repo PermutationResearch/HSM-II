@@ -7,6 +7,12 @@ Usage:
   keep list [--json]                    what is kept, and how each says it is doing
   keep end NAME                         end a program
 
+After a restart of the computer:
+  keep again NAME [--off]               start this program again at login; a program can
+                                        ask for itself with keep again $$KEEP_NAME
+  keep resume                           start now what asked for it and does not run
+  keep at-login [on|off|status]         run resume when you log in
+
 From a script:
   keep start NAME [--size COLSxROWS] -- PROGRAM ARGS...
                                         start it with no window
@@ -38,6 +44,9 @@ priv fn run(all: [str], me: str) -> u8 needs { Keep, pty.PtySys, std.sys.Stdio, 
         }
         return 0u8
     }
+    if first == "resume" { resume(me)?; return 0u8 }
+    if first == "at-login" { at_login(if all.len() > 1 { all[1].clone() } else { "status" }, me)?; return 0u8 }
+    if first == "again" && all.len() > 1 { again(all[1], !(all.len() > 2 && all[2] == "--off"))?; return 0u8 }
     if all.len() < 2 || !one_of(first, ["run", "end", "hold", "start", "show", "type", "press", "wait"]) {
         std.sys.Stdio.write_out(HELP)?
         return if first == "--help" || first == "-h" { 0u8 } else { 2u8 }
@@ -53,7 +62,7 @@ priv fn run(all: [str], me: str) -> u8 needs { Keep, pty.PtySys, std.sys.Stdio, 
 
 pub fn main() -> u8 needs { std.sys.Host } {
     let me = provide { std.os.Libc } { std.os.self_path() ?? "keep" }
-    provide { std.os.Libc, std.os.KqueueSys, pty.PtySys } { try { run(std.os.args(), me)? } catch {
+    provide { std.os.Libc, std.os.KqueueSys, std.sys.FsSys, pty.PtySys } { try { run(std.os.args(), me)? } catch {
         Failed { why } => { std.sys.Stdio.eprintln("keep: $why"); 1u8 },
         std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("keep: $path: ${kind.message()}"); 1u8 },
     } }

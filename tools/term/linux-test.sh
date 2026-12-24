@@ -9,7 +9,7 @@ export HSM_TERM_WORK=${HSM_TERM_WORK:-$HOME/tw}
 
 # The terminal starts commands through zsh, as on a Mac.
 # `look` reads databases and records with these, as a Mac has them already.
-for p in zsh sqlite3 jq perl; do
+for p in zsh fish sqlite3 jq perl; do
   command -v $p >/dev/null || { sudo apt-get update >/dev/null && sudo apt-get install -y $p >/dev/null; }
 done
 

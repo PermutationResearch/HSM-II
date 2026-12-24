@@ -73,7 +73,7 @@ pub fn script(verb: str, name: str, more: [str], me: str) -> u8 needs { Keep, st
             let words = after_dashes(more[at..more.len()])?
             if words.is_empty() { fail Failed { why: "say what to start: keep start $name -- PROGRAM" } }
             if call(socket_of(name)?) is .Ok(there) { leave(there); fail Failed { why: "$name runs already" } }
-            leave(reach(name, words, me)?)
+            leave(reach(name, words, me, "")?)
             let _ = ask_one(name, START, size[0..4], HEARD)?
             0u8
         },
