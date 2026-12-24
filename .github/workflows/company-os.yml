@@ -389,8 +389,9 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: true
-      - name: Core-only hsm_console compiles
-        run: cargo check --locked -p hyper-stigmergy --bin hsm_console --no-default-features --features otlp-telemetry
+      # The backfill binary needs otlp-telemetry, so --all-targets skips it.
+      - name: Core-only hsm_console and the OTel ledger backfill compile
+        run: cargo check --locked -p hyper-stigmergy --bin hsm_console --bin hsm_otel_ledger_backfill --no-default-features --features otlp-telemetry
 
   postgres-sacred-loops:
     runs-on: ${{ vars.CI_RUNNER_LINUX_8_CORE || vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}

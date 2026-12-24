@@ -212,6 +212,27 @@ pub async fn append_runtime_event(
     append(pool, run_id, company_id, task_id, &body).await
 }
 
+// Both callers already hold the parent run lock via ensure_append_allowed_tx.
+// The event ledger is append-only. FOR UPDATE would require UPDATE privileges
+// even for the first read of an empty history.
+async fn runtime_tail_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    run_id: Uuid,
+) -> Result<Option<SqlxJson<Value>>, sqlx::Error> {
+    sqlx::query_scalar(
+        r#"SELECT payload
+             FROM run_execution_events
+            WHERE company_id=$1 AND run_id=$2 AND lane='runtime_event_v2'
+            ORDER BY event_seq DESC
+            LIMIT 1"#,
+    )
+    .bind(company_id)
+    .bind(run_id)
+    .fetch_optional(&mut **tx)
+    .await
+}
+
 /// Append a runtime event using the next durable v2 sequence and parent. Live
 /// broadcast consumers do not own a durable sequence, so native workers use
 /// this helper instead of repeatedly submitting sequence `0` (which would be
@@ -236,18 +257,7 @@ pub async fn append_next_runtime_event(
     }
     let mut tx = pool.begin().await?;
     ensure_append_allowed_tx(&mut tx, run_id, company_id, task_id).await?;
-    let previous: Option<SqlxJson<Value>> = sqlx::query_scalar(
-        r#"SELECT payload
-             FROM run_execution_events
-            WHERE company_id=$1 AND run_id=$2 AND lane='runtime_event_v2'
-            ORDER BY event_seq DESC
-            LIMIT 1
-            FOR UPDATE"#,
-    )
-    .bind(company_id)
-    .bind(run_id)
-    .fetch_optional(&mut *tx)
-    .await?;
+    let previous = runtime_tail_tx(&mut tx, company_id, run_id).await?;
     let mut event = event.clone();
     if let Some(payload) = previous {
         let previous_event = payload.0.get("runtime_event").ok_or_else(|| {
@@ -398,7 +408,7 @@ pub struct RunExecutionEventRow {
 /// the additive columns are not present yet (or when reading a historical row
 /// written before those columns existed).  This keeps the public event shape
 /// stable without pretending the database migration has already run.
-fn apply_embedded_receipt_projection(row: &mut RunExecutionEventRow) {
+pub(super) fn apply_embedded_receipt_projection(row: &mut RunExecutionEventRow) {
     let Some(receipt) = row.payload.0.get("receipt").and_then(Value::as_object) else {
         return;
     };
@@ -1127,18 +1137,7 @@ async fn validate_runtime_event_sequence_and_lineage_tx(
         ));
     }
 
-    let previous: Option<SqlxJson<Value>> = sqlx::query_scalar(
-        r#"SELECT payload
-             FROM run_execution_events
-            WHERE company_id=$1 AND run_id=$2 AND lane='runtime_event_v2'
-            ORDER BY event_seq DESC
-            LIMIT 1
-            FOR UPDATE"#,
-    )
-    .bind(company_id)
-    .bind(run_id)
-    .fetch_optional(&mut **tx)
-    .await?;
+    let previous = runtime_tail_tx(tx, company_id, run_id).await?;
     if let Some(previous_payload) = previous {
         let previous_event = previous_payload.0.get("runtime_event").ok_or_else(|| {
             sqlx::Error::Protocol(
@@ -3852,6 +3851,20 @@ mod tests {
         .fetch_one(&pool)
         .await
         .expect("admit immutable model binding for lineage test");
+        // Exercise the same append-only capability used by a live worker.
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .after_connect(|conn, _| {
+                Box::pin(async move {
+                    sqlx::query("SET ROLE hsm_company_runtime")
+                        .execute(conn)
+                        .await?;
+                    Ok(())
+                })
+            })
+            .connect_with((*pool.connect_options()).clone())
+            .await
+            .expect("open runtime receipt writer");
         let first_event_id = Uuid::new_v4();
         let mut first_event = minimal_runtime_event(run_id, task_id, first_event_id);
         first_event.model_binding = Some(binding.clone());

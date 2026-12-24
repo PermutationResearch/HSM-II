@@ -1,0 +1,8 @@
+{
+  "name": "hsm-srt",
+  "private": true,
+  "description": "Pinned Anthropic Sandbox Runtime for scripts/srt-run.sh",
+  "dependencies": {
+    "@anthropic-ai/sandbox-runtime": "0.0.84"
+  }
+}

@@ -1399,6 +1399,11 @@ impl ToolExecutor {
         file.write_all(content.as_bytes())
             .await
             .map_err(|e| ToolError::IoError(format!("Cannot write file: {}", e)))?;
+        // `write_all` returns while the last write still runs in the background.
+        // Without this, success is reported early and a failed write is lost.
+        file.flush()
+            .await
+            .map_err(|e| ToolError::IoError(format!("Cannot write file: {}", e)))?;
 
         Ok(format!(
             "Wrote {} bytes to {}",

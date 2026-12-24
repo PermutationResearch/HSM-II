@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { unauthorizedResponse, verifyOperatorCandidate, verifyOperatorToken } from "@/app/lib/auth";
 import { isRecordValue, isStringValue } from "@/app/lib/json-value";
 import { localDeviceLoginAvailable } from "@/app/lib/operator-session-policy";
+import { OPERATOR_TICKET_TTL_MS, operatorSessionTickets } from "@/app/lib/operator-session-ticket";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -30,6 +31,25 @@ function sameOrigin(req: NextRequest): boolean {
   }
 }
 
+function bearerCandidate(req: NextRequest): string {
+  const header = req.headers.get("authorization") ?? "";
+  return header.startsWith("Bearer ") ? header.slice("Bearer ".length) : "";
+}
+
+function signedInResponse(req: NextRequest, secret: string): NextResponse {
+  const response = NextResponse.json({ ok: true, authenticated: true });
+  response.cookies.set({
+    name: COOKIE_NAME,
+    value: secret,
+    httpOnly: true,
+    sameSite: "strict",
+    secure: cookieSecure(req),
+    path: "/",
+    maxAge: MAX_AGE_SECONDS,
+  });
+  return response;
+}
+
 export async function GET(req: NextRequest) {
   if (!verifyOperatorToken(req)) return unauthorizedResponse("json");
   return NextResponse.json({ ok: true, authenticated: true });
@@ -45,20 +65,27 @@ export async function POST(req: NextRequest) {
     if (!localDeviceLoginAvailable(process.env)) return unauthorizedResponse("json");
     return NextResponse.json({ ok: true, authenticated: true });
   }
+  if (body.mode === "ticket") {
+    // The local launcher trades the secret for a one-time ticket. Only the
+    // Authorization header counts: a browser session must not mint tickets.
+    if (!verifyOperatorCandidate(bearerCandidate(req))) return unauthorizedResponse("json");
+    return NextResponse.json(
+      {
+        ok: true,
+        ticket: operatorSessionTickets.mint(),
+        expires_in: OPERATOR_TICKET_TTL_MS / 1000,
+      },
+      { headers: { "Cache-Control": "no-store" } },
+    );
+  }
+  if (isStringValue(body.ticket)) {
+    const secret = (process.env.OPERATOR_SECRET ?? "").trim();
+    if (!secret || !operatorSessionTickets.redeem(body.ticket)) return unauthorizedResponse("json");
+    return signedInResponse(req, secret);
+  }
   const candidate = isStringValue(body.token) ? body.token : "";
   if (!verifyOperatorCandidate(candidate)) return unauthorizedResponse("json");
-
-  const response = NextResponse.json({ ok: true, authenticated: true });
-  response.cookies.set({
-    name: COOKIE_NAME,
-    value: candidate.trim(),
-    httpOnly: true,
-    sameSite: "strict",
-    secure: cookieSecure(req),
-    path: "/",
-    maxAge: MAX_AGE_SECONDS,
-  });
-  return response;
+  return signedInResponse(req, candidate.trim());
 }
 
 export async function DELETE(req: NextRequest) {
