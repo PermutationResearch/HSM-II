@@ -60,3 +60,10 @@ pub fn Unwritten.flush(mut h: Unwritten, disk: str) needs { Disk, std.sys.Stdio 
 pub fn Unwritten.flush_all(mut h: Unwritten) needs { Disk, std.sys.Stdio } {
     for disk in h.files.keys_view().to_vec() { h.flush(disk) }
 }
+
+/// Has what is written to a file reach the disk. Only asked for with `fsync`.
+pub fn sync_disk(disk: str) needs { Disk } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(disk, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.sync(fd, .Stable)?
+}

@@ -27,6 +27,44 @@ pub fn Places.revive(p: Places) needs { Disk } fails { Refused, std.sys.IoError 
     }
 }
 
+/// How long the guardian waits between two restarts, in nanoseconds.
+priv const GUARD_AGAIN: i64 = 300_000_000_000
+
+/// Leaves a guardian beside NFS mounts, which hang while their server is gone,
+/// as `ovnfs` does with each mount. `serve install` has the system do it.
+pub fn Places.keep_guard(p: Places) needs { Disk } fails { Refused, std.sys.IoError } {
+    if p.kept()? || !free(std.path.join(p.serve_dir(), "guard.lock")) { return }
+    let cmd = std.sys.command(program()?)
+    for a in ["--state", p.state.clone(), "--mount", p.work.clone(), "serve", "guard"] { std.sys.arg(mut cmd, a) }
+    let log = std.path.join(p.serve_dir(), "keeper.log")
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .File { path: log, append: true }, own_group: true, reset_sigpipe: true, detached: true })?
+    match child.detach() {
+        .Ok(_) => {},
+        .Err(back) => {
+            let std.sys.IoDetachError { child, error } = back
+            child.abort()
+            fail error
+        },
+    }
+}
+
+/// `serve guard`: restarts a server that died under a mount, once in five
+/// minutes at most. It ends with the last mount, or when the server is stopped.
+pub fn Places.guard(p: Places) needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    let lock = hold(std.path.join(p.serve_dir(), "guard.lock"))?
+    defer std.sys.Fs.close_quiet(move lock)
+    let last: i64 = 0
+    while kind_of(p.state).is_some() && kind_of(p.stopped()).is_none() && !p.kept()? && !p.mounts()?.is_empty() {
+        if p.status() is .None && std.sys.Clock.wall().ns - last >= GUARD_AGAIN {
+            last = std.sys.Clock.wall().ns
+            std.sys.Stdio.eprintln("the server is gone under a mount; starting it")
+            // A failure is said, and tried again when the wait is over.
+            let _: Option<()> = try p.revive()
+        }
+        std.sys.Clock.sleep(std.time.millis(2000))
+    }
+}
+
 /// `serve keep`, what the system runs: starts the server whenever it is found
 /// gone, waiting longer each time that does not work.
 pub fn Places.watch_over(p: Places) needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
@@ -91,6 +129,11 @@ priv fn Places.unit_text(p: Places, launchd: bool) -> str needs { Disk } fails {
 
 priv fn told(words: Vec<str>) needs { Disk } fails { Refused } {
     if run_for(words) is .None { fail Refused { why: "this failed: ${std.text.join(words, " ")}", exit: 1 } }
+}
+
+/// Whether `serve install` was asked for.
+pub fn Places.kept(p: Places) -> bool needs { Disk } fails { Refused } {
+    kind_of(unit_file(p.state, on_path("launchctl"))?).is_some()
 }
 
 /// `serve install`: only ever when asked for.

@@ -46,7 +46,24 @@ pub struct Record {
     pub below: str = ""
     /// What a lazy one reads from where it is until it is written.
     pub borrowed: Vec<Borrow> = []
+    /// Tells this checkout from a later one of the same name.
+    pub id: str = ""
+    /// The tree it was opened on, which `new --base` opens again.
+    pub origin: str = ""
+    /// The snapshot it was opened from; 0 if none.
+    pub from_snap: u64 = 0
+    /// The agent session that opened it, as `PI_SESSION_ID` names it.
+    pub session: str = ""
+    /// The name of its `jj` workspace; empty if it has none.
+    pub jj: str = ""
+    /// Files of the folder that `apply` left conflict markers in.
+    pub in_folder: Vec<str> = []
+    /// Set once the folder holds all it has; it is removed some time after.
+    pub stale: Option<Stale> = .None
 }
+
+/// Records from before checkouts had ids go by their name and time.
+pub fn Record.ident(r: Record) -> str { if r.id.is_empty() { "${r.name}@${r.created}" } else { r.id.clone() } }
 
 /// A file or folder that a lazy checkout shows as it is on disk. Git does not
 /// know it, so it is not in `below`.
@@ -168,6 +185,8 @@ pub struct Wish {
     pub take: Vec<str> = []
     pub rules: Vec<str> = []
     pub lazy: bool = false
+    /// Open what this checkout, or the capture with this id, started from.
+    pub base: str = ""
 }
 
 pub struct Opened { pub record: Record, pub files: u64, pub caches: u64, pub left_out: Vec<str> }
@@ -182,6 +201,15 @@ pub fn Places.open(p: Places, w: Wish) -> Opened needs { Disk } fails { Refused,
         let found = p.holder(id)?
         from = .Some(Origin { held: found.0.clone(), snap: found.1.clone() })
     }
+    if !w.base.is_empty() {
+        if w.from is .Some(_) || !w.rev.is_empty() { fail Refused { why: "--base, --from and --rev are three places to start; give one" } }
+        let held = p.based_on(w.base)?
+        let record = held.record.clone()
+        // As it was when opened, not as later applies and pulls left it.
+        record.base = record.origin.clone()
+        let start = Snap { id: 0, label: "", tree: record.origin.clone(), commit: record.start.clone(), created: "" }
+        from = .Some(Origin { held: Held { dir: held.dir.clone(), open: held.open, record }, snap: start })
+    }
     let dir = match from { .Some(o) => o.held.record.source.clone(), .None => w.dir.clone() }
     let source = try { std.sys.Fs.resolve(dir)? } catch { std.sys.IoError { kind, .. } => fail Refused { why: "cannot use $dir: ${kind.message()}" } }
     let top = ask(source, ["rev-parse", "--show-toplevel"])?
@@ -195,7 +223,15 @@ pub fn Places.open(p: Places, w: Wish) -> Opened needs { Disk } fails { Refused,
     record.rules = match from { .Some(o) => o.held.record.rules.clone(), .None => rules_of(source, [])? }
     for rule in rules_of("/dev/null", w.rules.clone())? { record.rules.push(rule.clone()) }
     // What was taken in is the checkout's own.
-    for given in w.take { record.rules.push(Rule { class: "local", pattern: "/${taken(given)?.1}", from: "--take" }) }
+    // A version of a path is part of what the checkout starts from; a copy of
+    // something else is not a change to apply.
+    for given in w.take {
+        let take = take_of(source, given)?
+        if !take.version { record.rules.push(Rule { class: "local", pattern: "/${take.path}", from: "--take" }) }
+    }
+    record.id = "${std.sys.Clock.wall().ns}"
+    record.from_snap = w.from ?? 0
+    record.session = std.sys.Env.var("PI_SESSION_ID") ?? ""
     if kind_of(record.path) is .Some(_) { fail Refused { why: "${record.path} exists already", exit: 1 } }
     let own = std.path.join(p.state, name)
     try { std.sys.Fs.create_dir_mode(own, 448)? } catch {
@@ -252,7 +288,7 @@ priv fn Places.fill(p: Places, r: Record, w: Wish, tracked: bool, origin: Option
         let found = ask(record.source, ["rev-parse", "--verify", "--quiet", "--end-of-options", "$rev^{commit}"])?
         if found is .Some(id) { head = id.clone() } else if !w.rev.is_empty() { fail Refused { why: "no revision ${w.rev} in ${record.source}" } }
     }
-    ignored.push("\n")
+    ignored.push("\n.jj/\n")
     for c in CACHES { ignored.push("$c/\n") }
     for s in SECRETS { ignored.push("$s\n") }
     ignored.push("!.env.example\n!.env.sample\n!.env.template\n")
@@ -269,6 +305,13 @@ priv fn Places.fill(p: Places, r: Record, w: Wish, tracked: bool, origin: Option
     let wanted: Vec<str> = []
     let files: u64 = 0
     let unread: u64 = 0
+    // What has to be written out is not something a mount shows from Git.
+    if w.lazy {
+        let versions = false
+        for given in w.take { if take_of(record.source, given)?.version { versions = true } }
+        if versions { fail Refused { why: "--take of a version writes files", exit: CANNOT_MOUNT } }
+        if !w.rev.is_empty() && lfs_objects(record.source)?.is_some() { fail Refused { why: "--rev with Git LFS files writes them out", exit: CANNOT_MOUNT } }
+    }
     let tree = match origin { .Some(o) => o.snap.tree.clone(), .None => "" }
     if let_from_commit(origin) is .Some(commit) { head = commit.clone() }
     if origin is .Some(_) {
@@ -317,6 +360,8 @@ priv fn Places.fill(p: Places, r: Record, w: Wish, tracked: bool, origin: Option
                 left.push(path.clone())
             } else { files += 1 }
         }
+        // A revision names LFS files by pointers only.
+        if !w.rev.is_empty() { pointers(record.source, record.path, items(ours.git(["ls-files", "-z"])?))? }
     }
 
     // Git goes by the ignore files of the folder it looks at.
@@ -335,7 +380,7 @@ priv fn Places.fill(p: Places, r: Record, w: Wish, tracked: bool, origin: Option
 
     if !head.is_empty() {
         write(std.path.join(theirs, "HEAD"), "$head\n")?
-        let refs = ask(record.source, ["for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/remotes", "refs/tags"])? ?? ""
+        let refs = ask(record.source, ["for-each-ref", "--format=%(objectname) %(refname)", "--exclude=refs/remotes/ovnfs", "refs/heads", "refs/remotes", "refs/tags"])? ?? ""
         write(std.path.join(theirs, "packed-refs"), "$refs\n")?
     }
     record.start = head.clone()
@@ -349,11 +394,14 @@ priv fn Places.fill(p: Places, r: Record, w: Wish, tracked: bool, origin: Option
         record.base = o.held.record.base.clone()
         record.start = o.held.record.start.clone()
     }
+    record.origin = match origin { .Some(o) => o.held.record.origin.clone(), .None => record.base.clone() }
     record.borrowed = brought.borrowed.clone()
+    record.jj = p.add_jj(record, if w.lazy { p.upper(record.name) } else { record.path.clone() })
     p.save(record)?
     if record.lazy {
         try { p.attach_lazy(record)? } catch { Refused { why, .. } => fail Refused { why, exit: CANNOT_MOUNT } }
     }
+    p.link_git(record)?
     p.note("new", record.name, record.source)?
     Opened { record, files: files + unread, caches, left_out: left }
 }
