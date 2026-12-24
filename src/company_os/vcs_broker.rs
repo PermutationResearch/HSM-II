@@ -3697,6 +3697,10 @@ pub async fn initialize_pinned_jj_workspace(
             "broker",
             "--sparse-patterns",
             "full",
+            // Since 0.48 the default parent is the closest immutable
+            // ancestor, which can be the empty root commit.
+            "-r",
+            "@-",
             worktree_arg.as_str(),
         ],
     )

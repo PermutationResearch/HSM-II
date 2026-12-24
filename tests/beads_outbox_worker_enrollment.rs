@@ -218,6 +218,27 @@ fn admit_run(company_id: Uuid, principal_token: &str) -> Request<Body> {
         .unwrap()
 }
 
+/// A worker mutation outside the outbox, with or without the host credential.
+fn lane_post(
+    company_id: Uuid,
+    path: &str,
+    body: &Value,
+    executor: bool,
+    principal: &str,
+) -> Request<Body> {
+    let mut builder = Request::builder()
+        .method("POST")
+        .uri(format!("/api/company/companies/{company_id}/{path}"))
+        .header("content-type", "application/json")
+        .header("authorization", format!("Bearer {TRANSPORT_TOKEN}"))
+        .header("x-hsm-principal-token", principal)
+        .header("x-hsm-principal-company-id", company_id.to_string());
+    if executor {
+        builder = builder.header("x-hsm-beads-outbox-executor", EXECUTOR_TOKEN);
+    }
+    builder.body(Body::from(body.to_string())).unwrap()
+}
+
 async fn send(app: &Router, request: Request<Body>) -> (StatusCode, Value) {
     let response = app.clone().oneshot(request).await.unwrap();
     let status = response.status();
@@ -406,6 +427,52 @@ async fn an_approved_worker_works_on_the_outbox_lane_and_nowhere_else(pool: PgPo
         status == StatusCode::FORBIDDEN || status == StatusCode::UNAUTHORIZED,
         "the worker holds no delegation and must not admit a run: {status} {run}"
     );
+
+    // Three projection routes accept it through the real mutation guard, though
+    // it holds no delegation. The executor credential is still required, and an
+    // ordinary task write stays refused even on the executor lane.
+    let revision = format!(
+        "beads-snapshot-sha256:{};epoch-sha256:{}",
+        "a".repeat(64),
+        "b".repeat(64)
+    );
+    let apply = json!({
+        "reconciliation_id": Uuid::new_v4(),
+        "source_revision": revision,
+        "beads": [{
+            "bead_id": "hsm-closed", "status": "closed", "ready": false,
+            "updated_at": "2026-01-01T00:00:00Z", "title": "closed", "specification": "",
+            "priority": 0, "capability_refs": [],
+        }],
+    });
+    let started = json!({
+        "reconciliation_id": Uuid::new_v4(), "event_type": "started", "summary": {"trigger": "test"},
+    });
+    for (path, body, on_lane) in [
+        ("beads/projection/apply", &apply, StatusCode::OK),
+        (
+            "flywheel/projection-reconciliation-events",
+            &started,
+            StatusCode::CREATED,
+        ),
+    ] {
+        let (status, got) = send(&app, lane_post(company, path, body, true, &access)).await;
+        assert_eq!(status, on_lane, "{path}: {got}");
+        let (status, got) = send(&app, lane_post(company, path, body, false, &access)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{path} off the lane: {got}");
+        assert_eq!(got["code"], "delegation_required");
+    }
+    // Admitted by the guard, then judged on its own contents by the handler.
+    let (status, evidence) = send(
+        &app,
+        lane_post(company, "flywheel/bead-evidence", &json!({}), true, &access),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{evidence}");
+    let task = json!({"title": "ordinary work"});
+    let (status, refused) = send(&app, lane_post(company, "tasks", &task, true, &access)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+    assert_eq!(refused["code"], "delegation_required");
 
     // The refresh token is not a bearer, rotates once, and the old pair dies.
     let (status, as_bearer) = send(

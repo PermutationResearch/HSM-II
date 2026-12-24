@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, posix, resolve } from "node:path";
+import { basename, dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const exclusions = [
@@ -72,7 +72,7 @@ const appTargets = (files, bins) => [
 ];
 
 function shardArgs(suite, shard) {
-  if (suite.id === "node:scripts") return [`--test-shard=${shard}`, ...suite.args];
+  if (suite.id === "node:scripts") return scriptShardArgs(suite, shard);
   if (suite.id !== "rust:app") throw new Error("unexpected scripts shard");
   const [index, count] =
     shard
@@ -238,6 +238,7 @@ function inventory(root) {
     ["scripts/handbook-approval-race.test.mjs", "scripts:handbook"],
     ["scripts/handbook-publication-admission-race.test.mjs", "scripts:handbook"],
     ["scripts/handbook-proposals-postgres.test.mjs", "scripts:handbook"],
+    ["scripts/db-artifact-safety.test.mjs", "scripts:desktop-binding"],
     ["scripts/company-os-desktop-task-binding.test.mjs", "scripts:desktop-binding"],
     ["scripts/company-os-local-auth.test.mjs", "scripts:desktop-binding"],
     ["scripts/srt-run.test.mjs", "scripts:srt"],
@@ -536,6 +537,53 @@ function inventory(root) {
     coverage:
       "Tracked entrypoints and named test files only; not proof that every assertion, feature profile or runtime-specific scenario executed.",
   };
+}
+
+// Seconds each slow script test took alone on a Mac (2026-12-24). Every other file counts as one.
+// The shards differ only in speed if this is out of date: each file still runs exactly once.
+const slowScriptTests = {
+  "company-os-mutation-auth-inventory": 17,
+  "mutation-auth-human-locks": 14,
+  "company-os-mutation-receipt-coverage": 12,
+  "company-os-state-home": 12,
+  "mutation-auth-classes": 12,
+  "mutation-auth-gate": 12,
+  "mutation-auth-issuers": 12,
+  "br-bv-tldraw-generator": 11,
+  "mutation-auth-human": 11,
+  "mutation-auth-proofs": 9,
+  "agent-red-squigglies": 8,
+  "ci-smoke-contract": 8,
+  "company-os-integrate": 8,
+  "company-os-world-repair-worker": 7,
+  "br-governed": 6,
+  "runtime-inventory-contract": 6,
+  "beads-verification-gates": 5,
+  "ci-prepare-suite": 5,
+  "company-os-provider-readiness": 5,
+  "decision-curation-admission-contract": 5,
+  "governed-analytics-admission-contract": 5,
+};
+
+// Node's own --test-shard deals files out by name, so one new file can put the slowest together.
+// Slowest first, each file goes to the shard with the least work so far.
+function scriptShardArgs(suite, shard) {
+  const [index, count] = shard.split("/").map(Number);
+  if (!(Number.isInteger(index) && Number.isInteger(count) && index >= 1 && index <= count))
+    throw new Error(`invalid scripts shard: ${shard}`);
+  const seconds = (file) => slowScriptTests[basename(file, ".test.mjs")] ?? 1;
+  const shards = Array.from({ length: count }, () => ({ total: 0, files: new Set() }));
+  for (const file of [...suite.inputs].sort(
+    (a, b) => seconds(b) - seconds(a) || (a < b ? -1 : 1),
+  )) {
+    const lightest = shards.reduce((best, next) => (next.total < best.total ? next : best));
+    lightest.files.add(file);
+    lightest.total += seconds(file);
+  }
+  const { files } = shards[index - 1];
+  if (!files.size) throw new Error(`empty scripts shard: ${shard}`);
+  const inputs = new Set(suite.inputs);
+  return suite.args.filter((arg) => !inputs.has(arg) || files.has(arg));
 }
 
 function main(argv) {
