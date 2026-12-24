@@ -145,16 +145,16 @@ priv fn frame_drawn(letters: [u8], inks: [u8], font: [u8], shape: CellGrid) -> V
     frame_png(width, height, raw)
 }
 
-priv fn png_number(mut out: Vec<u8>, n: u64) { for s in [24u64, 16, 8, 0] { out.push((n >> s & 255).to_u8()) } }
+priv fn frame_number(mut out: Vec<u8>, n: u64) { for s in [24u64, 16, 8, 0] { out.push((n >> s & 255).to_u8()) } }
 
 priv fn png_chunk(mut out: Vec<u8>, kind: str, data: [u8], table: [u64]) {
-    png_number(mut out, data.len())
+    frame_number(mut out, data.len())
     let from = out.len()
     for b in std.bytes.of_str(kind) { out.push(b) }
     for b in data { out.push(b) }
     let crc: u64 = 0xffffffff
     for k in from..out.len() { crc = table[(crc ^ out[k].to_u64()) & 255] ^ crc >> 8 }
-    png_number(mut out, crc ^ 0xffffffff)
+    frame_number(mut out, crc ^ 0xffffffff)
 }
 
 /// A PNG of four shades of gray. `raw` is its rows, each after a filter byte;
@@ -167,8 +167,8 @@ priv fn frame_png(width: u64, height: u64, raw: [u8]) -> Vec<u8> {
         table.push(c)
     }
     let head: Vec<u8> = []
-    png_number(mut head, width)
-    png_number(mut head, height)
+    frame_number(mut head, width)
+    frame_number(mut head, height)
     for b in [2u8, 0, 0, 0, 0] { head.push(b) }
 
     let data: Vec<u8> = [0x78, 0x01]
@@ -186,7 +186,7 @@ priv fn frame_png(width: u64, height: u64, raw: [u8]) -> Vec<u8> {
     let a: u64 = 1
     let b: u64 = 0
     for x in raw { a = (a + x.to_u64()) % 65_521; b = (b + a) % 65_521 }
-    png_number(mut data, b << 16 | a)
+    frame_number(mut data, b << 16 | a)
 
     let out: Vec<u8> = [137, 80, 78, 71, 13, 10, 26, 10]
     png_chunk(mut out, "IHDR", head, table)
