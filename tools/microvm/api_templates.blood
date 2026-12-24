@@ -308,7 +308,11 @@ priv fn template_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Rep
     if seg.len() == 4 && seg[2] == "files" && get {
         let hash = seg[3].clone()
         if !good_hash(hash) { fail wrong("a hash has letters and digits") }
-        if there(upload_path(hash)) { return json_reply(201u16, Upload { present: true }) }
+        // One that is halfway to being thrown away is asked for again, so that it
+        // is not gone before the build that wants it.
+        let at = upload_path(hash)
+        let found: Option<std.sys.Stat> = try std.sys.Fs.stat(at)
+        if found is .Some(st) && std.sys.Clock.wall().ns - st.modified.ns <= kept_for() / 2i64 { return json_reply(201u16, Upload { present: true }) }
         return json_reply(201u16, Upload { present: false, url: "${scheme(s, r.header("host"))}://${r.header("host")}/uploads/${token_for(s, "upload:$hash")}/$hash" })
     }
     if seg.len() >= 4 && seg[2] == "builds" {

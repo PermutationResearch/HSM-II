@@ -154,15 +154,24 @@ pub fn remove_template(name: str) needs { Stay } fails { Refused, std.sys.IoErro
     }
 }
 
-/// Throws away the kept steps of builds that are older than MICROVM_STEP_DAYS,
-/// which is 7. A step that is gone is done again.
+/// How long a kept step of a build, or a file sent for one, is kept:
+/// MICROVM_STEP_DAYS days, which is 7. In nanoseconds.
+pub fn kept_for() -> i64 needs { std.sys.Env } {
+    (std.num.parse_u64(std.sys.Env.var("MICROVM_STEP_DAYS") ?? "") ?? 7u64).to_i64() * 86_400_000_000_000i64
+}
+
+/// Throws away what builds left that is older than that. A step that is gone is
+/// done again, and a file that is gone is sent again.
 priv fn trim_steps() needs { Stay } fails { std.sys.IoError } {
-    let days = std.num.parse_u64(std.sys.Env.var("MICROVM_STEP_DAYS") ?? "") ?? 7u64
-    let oldest = std.sys.Clock.wall().ns - days.to_i64() * 86_400_000_000_000i64
-    for e in std.sys.Fs.list(steps()) ?? [] {
-        let dir = std.path.join(steps(), e.name)
-        let found: Option<std.sys.Stat> = try std.sys.Fs.stat(dir)
-        if found is .Some(s) && s.modified.ns <= oldest { std.sys.Fs.remove_tree(dir)? }
+    let oldest = std.sys.Clock.wall().ns - kept_for()
+    for top in [steps(), std.path.join(home(), "uploads")] {
+        for e in std.sys.Fs.list(top) ?? [] {
+            let at = std.path.join(top, e.name)
+            let found: Option<std.sys.Stat> = try std.sys.Fs.stat(at)
+            if found is .Some(s) && s.modified.ns <= oldest {
+                if s.kind is .Dir { std.sys.Fs.remove_tree(at)? } else { std.sys.Fs.remove(at)? }
+            }
+        }
     }
 }
 

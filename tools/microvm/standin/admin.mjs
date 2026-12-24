@@ -658,9 +658,17 @@ await step("a deleted template leaves nothing, and old steps go", async () => {
   assert.ok(Number(left("steps")) > 0);
   assert.equal((await api("DELETE", "/templates/swept")).status, 204);
   assert.equal(Number(left("builds")), before);
+  const hash = "ab".repeat(32);
+  const file = () => api("GET", `/templates/swept/files/${hash}`);
+  const sent = await file();
+  assert.equal(sent.json.present, false);
+  await fetch(sent.json.url, { method: "PUT", body: "a file for a build" });
+  assert.equal((await file()).json.present, true);
   await restart("MICROVM_STEP_DAYS=0");
+  assert.equal((await file()).json.present, false);
   await build_();
   assert.equal(left("steps"), "0");
+  assert.equal(left("uploads"), "0");
   await restart("");
 });
 await step("the server starts anew and finds its sandboxes", async () => {
