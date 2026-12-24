@@ -33,7 +33,9 @@ runtime slug. `scripts/company-os-up.sh` orders repository roots as `skills/`,
 `.agents/skills/`, then `.claude/skills/`; `<HSMII_HOME>/skills` still precedes
 all external roots. Mirrors are allowed only when byte-identical. Run
 `node scripts/check-skill-catalog.mjs` before changing a portable pack; CI
-rejects divergent duplicate runtime slugs and declared names.
+rejects divergent duplicate runtime slugs and declared names. It
+also rejects broken links. A link to a third-party skill that `skills-lock.json`
+lists but nobody has installed is only counted as `not_installed`.
 
 ## Upstream Tooling
 
@@ -45,6 +47,16 @@ when installed:
 ```bash
 skills-ref validate ./my-skill
 ```
+
+## Measuring And Improving A Skill
+
+Follow the autoresearch section of `skills/research-experiment-loop/SKILL.md`.
+`bench/skills/verify/` grades what a skill changes in the result, and
+`scripts/skill_routing_eval/` whether the right skill loads.
+
+Claude Code cuts descriptions when the whole list is too long, least-used skills
+first. Check with `python3 bench/skills/listing/listing.py audit` before rewording
+a description that nobody sees; `bench/skills/listing/README.md` has the results.
 
 ## Seeds In This Repo
 
