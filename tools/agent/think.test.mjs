@@ -1047,3 +1047,25 @@ test("Claude and OpenAI sum up a talk themselves, and what they sealed is sent b
     assert.doesNotMatch(JSON.stringify(l.asked[2].body), /"ONE"/);
   }
 });
+
+test("a watch rule speaks once, again after a gap, or only after the answer, as told", async (t) => {
+  const rules = { "src/.agent/config.json": '{"watch":[{"when":"FORBIDDEN","say":"STOP-IT"}]}' };
+  const bad = { say: "a FORBIDDEN word" };
+  const asked = async (ttsr) => {
+    const l = await set(t, { ttsr }, [bad, { say: "fine" }, bad, { say: "fine" }]);
+    put(l.root, rules);
+    await l.pipe("a\nb\n");
+    return l.asked.map((a) => content(a.body));
+  };
+  const once = await asked({});
+  assert.equal(once.length, 3);
+  assert.match(once[1], /\[stopped\][^]*STOP-IT/);
+  assert.doesNotMatch(once[1], /a FORBIDDEN word/);
+  assert.match((await asked({ context_mode: "keep" }))[1], /a FORBIDDEN word[^]*STOP-IT/);
+  assert.equal((await asked({ repeat_mode: "after-gap", repeat_gap: 1 })).length, 4);
+  assert.match(
+    (await asked({ interrupt_mode: "never" }))[1],
+    /a FORBIDDEN word[^]*was broken: STOP-IT/,
+  );
+  assert.equal((await asked({ disabled_rules: ["FORBIDDEN"] })).length, 2);
+});

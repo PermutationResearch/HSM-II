@@ -91,6 +91,7 @@ pub struct Ways {
     pub ask: Sampled = Sampled {}
     pub advise: Advising = Advising {}
     /// One message sent while it works goes in at each step, not all.
+    pub heed: Heeding = Heeding {}
     pub one_steer: bool = true
     /// For a helper: the requests after which it is to finish.
     pub soft: u64 = 0
@@ -165,7 +166,7 @@ priv fn advising(s: Settings) -> Advising {
 }
 
 pub fn ways_of(s: Settings) -> Ways needs { std.sys.Env } {
-    Ways { retry: retrying(s), circles: circling(s), room: compacting(s), ask: asking(s), advise: advising(s), one_steer: s.word("", "chat", "steering_mode", "one-at-a-time") != "all" }
+    Ways { retry: retrying(s), circles: circling(s), room: compacting(s), ask: asking(s), advise: advising(s), one_steer: s.word("", "chat", "steering_mode", "one-at-a-time") != "all", heed: heeding(s) }
 }
 
 /// The same from the files, for work that has no settings at hand.
