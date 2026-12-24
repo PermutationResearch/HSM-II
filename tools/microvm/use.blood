@@ -8,7 +8,9 @@ priv struct Running { line: i32, box: Inbox, ahead: u64 = 0, over: bool = false,
 priv fn as_set(name: str, mut o: Order) needs { Stay } {
     let k = kind_in(std.path.join(machines(), name)) ?? Kind {}
     if o.user.is_empty() { o.user = k.user.clone() }
-    if o.folder.is_empty() { o.folder = if k.place.is_empty() { "/work" } else { k.place.clone() } }
+    let work = false
+    for s in k.shares { if s.at == "/work" { work = true } }
+    if o.folder.is_empty() { o.folder = if !k.place.is_empty() { k.place.clone() } else if work { "/work" } else { "/" } }
     let env = k.env.clone()
     for e in o.env { set_in(mut env, e) }
     o.env = env
@@ -161,6 +163,13 @@ pub fn logs(name: str, id: u8, follow: bool) -> u8 needs { Stay } fails { Refuse
         let j = job(name, id)?
         if there(path) {
             while true {
+                if j.framed {
+                    let pieces = frames_from(path, at)?
+                    if pieces.0.is_empty() { break }
+                    at = pieces.1
+                    for f in pieces.0 { if !to_screen(f.kind, f.body.view_of()) { return 125u8 } }
+                    continue
+                }
                 let into = piece_of(path, at, 262_144)?
                 if into.len() == 0 { break }
                 at += into.len()
@@ -172,6 +181,16 @@ pub fn logs(name: str, id: u8, follow: bool) -> u8 needs { Stay } fails { Refuse
         std.sys.Clock.sleep(std.time.millis(200))
     }
     0u8
+}
+
+/// The whole frames of a log from `at` on, and where the next one begins.
+priv fn frames_from(path: str, at: u64) -> (Vec<Frame>, u64) needs { Stay } fails { Refused, std.sys.IoError } {
+    let held = piece_of(path, at, 1_048_576)?
+    let box = Inbox {}
+    box.held.push_bytes(held.view_of())
+    let all: Vec<Frame> = []
+    while next_frame(mut box) is .Some(f) { all.push(Frame { kind: f.kind, channel: f.channel, body: f.body.clone() }) }
+    (all, at + box.at)
 }
 
 pub fn stop_job(name: str, id: u8, sign: u8) needs { Stay } fails { Refused } {

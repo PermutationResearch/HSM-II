@@ -192,6 +192,17 @@ pub fn pause(name: str) needs { Stay } fails { Refused } {
     if !there(std.path.join(dir, "state")) && !there(std.path.join(dir, "cold")) { fail Refused { why: "$name does not run" } }
 }
 
+/// Pauses without the memory: what is on the machine's own disk stays, and it
+/// starts afresh from that.
+pub fn pause_disk(name: str, me: str) needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
+    let dir = named(machines(), name)?
+    let k = kind_in(dir) ?? fail Refused { why: "there is no machine $name" }
+    if !k.own_disk { fail Refused { why: "$name has no disk of its own to keep" } }
+    if exec(name, Order { words: ["\x01sync"], user: "root", folder: "/" }, false, 60u32, me)? != 0u8 { fail Refused { why: "the machine's disk could not be written" } }
+    let line = call(std.path.join(dir, "line")) ?? fail Refused { why: "$name does not run" }
+    request(line, PAUSE, std.bytes.of_str("cold"))?
+}
+
 pub fn snapshot(name: str, as_name: str, me: str) needs { Stay } fails { Refused, std.sys.IoError } {
     let to = named(snapshots(), as_name)?
     if there(to) { fail Refused { why: "there is a snapshot $as_name already" } }

@@ -1,0 +1,129 @@
+/// Reaching a port of a sandbox through the server: by a Host of its own, by
+/// headers, or under `/sandboxes/ID/ports/PORT/`.
+namespace microvm
+
+/// Headers that are for the server and not for what runs in the sandbox.
+priv fn ours(name: str) -> bool {
+    name == "x-api-key" || name == "x-access-token" || name == "e2b-traffic-access-token" || name == "e2b-sandbox-id" || name == "e2b-sandbox-port"
+}
+
+priv fn port_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    if seg.len() < 4 { fail missing("there is no such address") }
+    let port = std.num.parse_u64(seg[3]) ?? 0u64
+    if port == 0u64 || port > 65_535u64 { fail missing("there is no such port") }
+    // What follows the port, as it was sent.
+    let prefix = "/ports/${seg[3]}"
+    let at = std.text.find(r.path, prefix) ?? fail missing("there is no such address")
+    let rest = r.path[at + prefix.len()..r.path.len()].clone()
+    proxy(s, mut c, r, seg[1], port.to_u16(), if rest.is_empty() { "/" } else { rest }, true)?
+}
+
+/// `${PORT}`, as E2B writes the place of the port in a masked Host.
+priv fn port_mark() -> str {
+    let mark: Vec<u8> = [36u8]
+    mark.push_bytes(std.bytes.of_str("{PORT}"))
+    std.text.from_utf8_lossy(mark.view_of())
+}
+
+/// The head of the request as the sandbox gets it.
+priv fn forwarded(r: Request, path: str, port: u16, mask: str, upgrade: bool) -> str {
+    let out = "${r.method} $path${if r.query.is_empty() { "" } else { "?${r.query}" }} HTTP/1.1\r\n"
+    for i in 0..r.names.len() {
+        let name = r.names[i].clone()
+        if ours(name) || (name == "connection" && !upgrade) || name == "expect" { continue }
+        if name == "authorization" && r.values[i].starts_with("Bearer e2b_") { continue }
+        if name == "host" && !mask.is_empty() { out = "${out}host: ${std.text.replace(mask, port_mark(), "$port")}\r\n"; continue }
+        out = "$out$name: ${r.values[i]}\r\n"
+    }
+    if !upgrade { out = "${out}connection: close\r\n" }
+    "$out\r\n"
+}
+
+/// `guarded`: the page is shown under the server's own address, so it may not
+/// act as the server's page does.
+priv fn proxy(s: Server, mut c: Conn, r: Request, id: str, port: u16, path: str, guarded: bool) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    let _ = found(id)?
+    let life = life_in(named(machines(), id)?)
+    let token = r.header("e2b-traffic-access-token")
+    if !life.public_traffic && !same(token, token_for(s, "traffic:$id")) && !has_key(s, r) {
+        fail Wrong { status: 403u16, why: "give the sandbox's token in e2b-traffic-access-token" }
+    }
+    if doing(id) is .None && !life.auto_resume { fail Wrong { status: 502u16, why: "the sandbox is paused" } }
+    let upgrade = !r.header("upgrade").is_empty()
+    let cmd = command_in(id, Order { words: ["\x01join", "$port"], folder: "/", user: "root" }, s.me)?
+    defer { leave(cmd.line) }
+    let head = forwarded(r, path, port, life.mask_host, upgrade)
+    let _ = give_input(mut cmd, std.bytes.of_str(head))
+    // The body goes as it came; in chunks, when that is how it came.
+    let chunked = c.chunked
+    while !c.body_over && !cmd.over {
+        let (piece, whole) = body_piece(mut c)
+        if !whole { fail wrong("the request broke off") }
+        if piece.len() == 0u64 { continue }
+        ahead_of(mut cmd, AHEAD - 131_072)?
+        if chunked {
+            let framed: Vec<u8> = []
+            framed.push_bytes(std.bytes.of_str("${hex_number(piece.len())}\r\n"))
+            framed.push_bytes(piece.view_of())
+            framed.push_bytes(std.bytes.of_str("\r\n"))
+            let _ = give_input(mut cmd, framed.view_of())
+        } else { let _ = give_input(mut cmd, piece.view_of()) }
+    }
+    if chunked { let _ = give_input(mut cmd, std.bytes.of_str("0\r\n\r\n")) }
+    carry_back(mut c, mut cmd, upgrade, guarded)?
+}
+
+priv fn hex_number(n: u64) -> str {
+    let digits = std.bytes.of_str("0123456789abcdef")
+    let size = n
+    let out = ""
+    while size > 0u64 { out = "${std.text.from_utf8_lossy([digits[size % 16u64]])}$out"; size /= 16u64 }
+    if out.is_empty() { "0" } else { out }
+}
+
+/// Passes on what the sandbox answers, and for an upgraded line what the caller
+/// goes on to send.
+priv fn carry_back(mut c: Conn, mut cmd: Running, upgrade: bool, guarded: bool) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    let head: Vec<u8> = []
+    let errors: Vec<u8> = []
+    let began = false
+    let blank = std.bytes.of_str("\r\n\r\n")
+    // The connection to the caller ends with this answer: its length is the sandbox's.
+    c.open = false
+    // What the caller sent ahead goes along.
+    if upgrade && c.held.len() > 0u64 { let _ = give_input(mut cmd, c.held.view_of()); c.held.consume(c.held.len()) }
+    while true {
+        while next_piece(mut cmd)? is .Some(f) {
+            if f.kind == ERR { errors.push_bytes(f.body.view_of()); continue }
+            if began { if !raw_send(mut c, f.body.view_of()) { return done_reply() }; continue }
+            head.push_bytes(f.body.view_of())
+            let end = std.bytes.find(head.view_of(), 0u64, head.len(), blank)
+            if end == head.len() {
+                if head.len() > 65_536u64 { fail Wrong { status: 502u16, why: "the sandbox's answer has too long a head" } }
+                continue
+            }
+            if !head.view_of().starts_with(std.bytes.of_str("HTTP/1.")) { fail Wrong { status: 502u16, why: "what listens there does not speak HTTP" } }
+            let all: Vec<u8> = []
+            all.push_bytes(head.view_of()[0u64..end])
+            if guarded { all.push_bytes(std.bytes.of_str("\r\nContent-Security-Policy: sandbox allow-scripts allow-forms\r\nX-Content-Type-Options: nosniff")) }
+            all.push_bytes(head.view_of()[end..head.len()])
+            began = true
+            c.answered = true
+            if !raw_send(mut c, all.view_of()) { return done_reply() }
+        }
+        if cmd.over {
+            if !began { fail Wrong { status: 502u16, why: std.text.trim(std.text.from_utf8_lossy(errors.view_of())) } }
+            return done_reply()
+        }
+        let fds: [i32; 2] = [cmd.line, c.sock]
+        let came = wait(fds, [TO_READ, if upgrade && cmd.ahead < AHEAD - 131_072 { TO_READ } else { 0u8 }], 1000i32)
+        if came[0] != 0u8 && !hear(cmd.line, mut cmd.box) && cmd.box.at >= cmd.box.held.len() { return done_reply() }
+        if came[1] != 0u8 {
+            if !more(mut c, 1) { let _ = send(cmd.line, IN, []); return done_reply() }
+            let _ = give_input(mut cmd, c.held.view_of())
+            c.held.consume(c.held.len())
+        }
+        if !upgrade && hung_up(mut c) { return done_reply() }
+    }
+    done_reply()
+}

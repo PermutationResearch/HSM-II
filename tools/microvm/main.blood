@@ -191,6 +191,15 @@ priv enum Command {
         @cli.Command(help: "Save it once this succeeds")
         ready: Option<str>,
     },
+    /// Build one of the known templates: base or code-interpreter-v1.
+    Template {
+        @cli.Command(positional: true)
+        name: str,
+        @cli.Command(help: "Start from this image instead")
+        from: Option<str>,
+        @cli.Command(help: "Only print its recipe")
+        print: bool,
+    },
     /// The images here.
     Images {
         json: bool,
@@ -200,7 +209,12 @@ priv enum Command {
         prune: bool,
     },
     /// Write a machine to disk and free its memory.
-    Pause { @cli.Command(positional: true) name: str },
+    Pause {
+        @cli.Command(positional: true)
+        name: str,
+        @cli.Command(help: "Keep only its own disk; it starts afresh from that", long: "disk-only")
+        disk_only: bool,
+    },
     /// Let a paused machine go on.
     Resume { @cli.Command(positional: true) name: str },
     /// Save a machine as it is now, to make others from. It runs on.
@@ -209,6 +223,15 @@ priv enum Command {
     Stop { @cli.Command(positional: true) name: str },
     /// Throw a snapshot away.
     Forget { @cli.Command(positional: true) snapshot: str },
+    /// A server like E2B's over these machines, for programs on this Mac.
+    Serve {
+        @cli.Command(help: "The address to answer on", default: "127.0.0.1")
+        listen: str,
+        @cli.Command(default: "3999")
+        port: u16,
+    },
+    /// Print the key that the server wants.
+    Key,
     /// Machines and snapshots.
     List {
         json: bool,
@@ -259,6 +282,8 @@ priv enum Command {
         secret: Option<str>,
     },
     @cli.Command(hidden: true)
+    BuildJob { @cli.Command(positional: true) id: str },
+    @cli.Command(hidden: true)
     Deliver { @cli.Command(positional: true) event: str, @cli.Command(positional: true) hook: str },
     @cli.Command(hidden: true)
     Hold { @cli.Command(positional: true) name: str },
@@ -296,7 +321,7 @@ priv fn made_ready(image: str, name: str, start: str, ready: str, me: str) needs
     fail Refused { why: "it was not ready after five minutes; its image is there" }
 }
 
-priv fn run(command: Command) -> u8 needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
+priv fn run(command: Command) -> u8 needs { Serving } fails { Refused, std.sys.IoError } {
     let me = std.os.self_path() ?? "microvm"
     match command {
         .Run { dir, rw, share, disk, image, own_disk, net, cpus, memory, from, env, folder, user, root, input, terminal, volume, seconds, words } => {
@@ -339,10 +364,14 @@ priv fn run(command: Command) -> u8 needs { Stay, std.sys.Tty } fails { Refused,
             build(Build { context: dir.clone(), file: match file { .Some(f) => f.clone(), .None => std.path.join(dir, "Dockerfile") }, args: arg.clone(), target: std.text.lower(target ?? ""), size, fresh, me: me.clone() }, name)?
             if start is .Some(s) { made_ready(name, name, s, ready ?? "", me)? }
         },
+        .Template { name, from, print } => {
+            if print { std.sys.Stdio.write_out(builtin_recipe(name))? } else { build_builtin(name, match from { .Some(f) => f.clone(), .None => "" }, me)? }
+        },
+        .BuildJob { id } => build_job(id, me)?,
         .Images { json, remove, prune } => {
             if remove is .Some(gone) { remove_image(gone)? } else if prune { if there(steps()) { std.sys.Fs.remove_tree(steps())? } } else { list_images(json)? }
         },
-        .Pause { name } => pause(name)?,
+        .Pause { name, disk_only } => if disk_only { pause_disk(name, me)? } else { pause(name)? },
         .Resume { name } => go_on(name, me)?,
         .Snapshot { name, snapshot: as_name } => snapshot(name, as_name, me)?,
         .Stop { name } => stop(name)?,
@@ -378,6 +407,8 @@ priv fn run(command: Command) -> u8 needs { Stay, std.sys.Tty } fails { Refused,
             _ => fail Refused { why: "write: webhook add URL, webhook list, or webhook remove ID" },
         },
         .Deliver { event, hook } => deliver(event, hook)?,
+        .Serve { listen, port } => serve(listen, port, me)?,
+        .Key => std.sys.Stdio.write_out("${server_key()?}\n")?,
         .List { json, tag, state } => {
             let all: Vec<Listed> = []
             for l in listed() {
@@ -394,7 +425,7 @@ priv fn run(command: Command) -> u8 needs { Stay, std.sys.Tty } fails { Refused,
 }
 
 pub fn main() -> u8 needs { std.sys.Host } {
-    provide { std.os.Libc, Machine } {
+    provide { std.os.Libc, Machine, Door } {
         try { run(cli.parse<Cli>(std.os.args())?.command)? } catch {
             Refused { why } => { std.sys.Stdio.eprintln("microvm: $why"); 125 },
             std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("microvm: $path: ${kind.message()}"); 125 },

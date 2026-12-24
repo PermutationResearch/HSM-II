@@ -1,0 +1,59 @@
+/// Keys beside the server's own: only their hashes are kept.
+namespace microvm
+
+@derive(std.Json)
+pub struct Mask { pub prefix: str = "", pub valueLength: u64 = 0u64, pub maskedValuePrefix: str = "", pub maskedValueSuffix: str = "" }
+
+@derive(std.Json)
+pub struct Key {
+    pub id: str = ""
+    pub name: str = ""
+    pub hash: str = ""
+    pub mask: Mask = Mask {}
+    pub createdAt: str = ""
+}
+
+priv fn keys_file() -> str needs { std.sys.Env } { std.path.join(home(), "keys.json") }
+
+pub fn keys() -> Vec<Key> needs { Stay } {
+    let read: Option<str> = try std.sys.Fs.read_text(keys_file())
+    let made = try std.json.decode<Vec<Key>>(read ?? "[]")
+    match made { .Ok(k) => k.clone(), .Err(_) => [] }
+}
+
+priv fn hash_of_key(key: str) -> str { hex_of(std.crypto.sha256(std.bytes.of_str(key))) }
+
+priv fn other_key(given: str) -> bool needs { Stay } {
+    let h = hash_of_key(given)
+    for k in keys() { if same(k.hash, h) { return true } }
+    false
+}
+
+/// A new key, which is returned once and never again.
+pub fn add_key(name: str) -> (Key, str) needs { Stay } fails { Refused, std.sys.IoError } {
+    if name.is_empty() || name.len() > 100 { fail Refused { why: "a key needs a name of up to 100 characters" } }
+    let value = "e2b_${random_hex(20)}"
+    let k = Key {
+        id: random_hex(16), name: name.clone(), hash: hash_of_key(value), createdAt: time_text(),
+        mask: Mask { prefix: "e2b_", valueLength: 40u64, maskedValuePrefix: value[4..6].clone(), maskedValueSuffix: value[value.len() - 4u64..value.len()].clone() },
+    }
+    let all = keys()
+    if all.len() >= 100 { fail Refused { why: "there are 100 keys already" } }
+    all.push(k.clone())
+    if !there(home()) { std.sys.Fs.make_dir_all(home())? }
+    note_private(keys_file(), std.json.encode(all))?
+    (k, value)
+}
+
+/// Renames a key, or with no name takes it away.
+pub fn change_key(id: str, name: Option<str>) needs { Stay } fails { Refused, std.sys.IoError } {
+    let all: Vec<Key> = []
+    let found = false
+    for k in keys() {
+        if k.id != id { all.push(k.clone()); continue }
+        found = true
+        if name is .Some(n) { let new = k.clone(); new.name = n.clone(); all.push(new) }
+    }
+    if !found { fail Refused { why: "there is no key $id" } }
+    note_private(keys_file(), std.json.encode(all))?
+}

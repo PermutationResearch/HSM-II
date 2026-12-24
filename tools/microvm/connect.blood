@@ -1,0 +1,69 @@
+/// The Connect protocol in JSON, as envd speaks it: one JSON body for one
+/// answer, or a stream of envelopes: a flag, a length in four bytes, the JSON.
+namespace microvm
+
+priv const END_OF_STREAM: u8 = 2u8
+
+priv fn envelope(flag: u8, text: str) -> Vec<u8> {
+    let body = std.bytes.of_str(text)
+    let n: u64 = body.len()
+    let out: Vec<u8> = [flag, ((n >> 24) & 255).to_u8(), ((n >> 16) & 255).to_u8(), ((n >> 8) & 255).to_u8(), (n & 255).to_u8()]
+    out.push_bytes(body)
+    out
+}
+
+/// The length of the message in the first envelope of `bytes`, once its head is there.
+priv fn envelope_length(bytes: [u8]) -> Option<u64> {
+    if bytes.len() < 5u64 { return .None }
+    .Some((bytes[1].to_u64() << 24) + (bytes[2].to_u64() << 16) + (bytes[3].to_u64() << 8) + bytes[4].to_u64())
+}
+
+@derive(std.Json)
+priv struct Fault { code: str, message: str }
+
+@derive(std.Json)
+priv struct Ending { @std.Json(omit_empty: true) error: Option<Fault> = .None }
+
+priv fn code_name(status: u16) -> str {
+    match status {
+        400u16 => "invalid_argument", 401u16 => "unauthenticated", 403u16 => "permission_denied", 404u16 => "not_found",
+        408u16 => "deadline_exceeded", 409u16 => "already_exists", 501u16 => "unimplemented", 503u16 => "unavailable",
+        _ => "internal",
+    }
+}
+
+priv fn fault_reply(status: u16, why: str) -> Reply {
+    json_reply(if status == 408u16 { 504u16 } else { status }, Fault { code: code_name(status), message: why.clone() })
+}
+
+priv fn start_stream(mut c: Conn) -> bool needs { std.sys.Net } { begin_answer(mut c, 200u16, "application/connect+json", .None, []) }
+
+priv fn stream_message<T: std.Json>(mut c: Conn, value: T) -> bool needs { std.sys.Net } {
+    send_chunk(mut c, envelope(0u8, std.json.encode(value)).view_of())
+}
+
+/// Ends a stream, well or with what went wrong.
+priv fn end_stream(mut c: Conn, status: u16, why: str) needs { std.sys.Net } {
+    let ending = Ending { error: if status == 0u16 { .None } else { .Some(Fault { code: code_name(status), message: why.clone() }) } }
+    let _ = send_chunk(mut c, envelope(END_OF_STREAM, std.json.encode(ending)).view_of())
+    let _ = end_chunks(mut c)
+}
+
+/// The one message that opens a stream.
+priv fn stream_request<T: std.Json + std.Clone>(mut c: Conn) -> T needs { std.sys.Net, std.sys.Clock, Machine } fails { Wrong } {
+    let body = body_all(mut c, MOST_JSON)?
+    let n = envelope_length(body.view_of()) ?? fail wrong("the stream has no message")
+    if body.len() < n + 5u64 { fail wrong("the message is cut short") }
+    decoded(std.text.from_utf8_lossy(body.view_of()[5u64..n + 5u64]))?
+}
+
+priv fn decoded<T: std.Json + std.Clone>(text: str) -> T fails { Wrong } {
+    let made = try std.json.decode<T>(if std.text.trim(text).is_empty() { "{}" } else { text.clone() })
+    match made { .Ok(v) => v.clone(), .Err(e) => fail wrong("the message is not the JSON that is wanted: ${e.format()}") }
+}
+
+/// Base64 as Connect's JSON has bytes.
+priv fn bytes_of_text(text: str) -> Vec<u8> fails { Wrong } {
+    let made = try std.enc.base64_decode_vec(std.bytes.of_str(text), .Standard)
+    match made { .Ok(v) => v.clone(), .Err(_) => fail wrong("the data is not base64") }
+}

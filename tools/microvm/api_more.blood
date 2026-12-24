@@ -1,0 +1,251 @@
+/// The rest of the E2B API that one machine of one owner can have: logs,
+/// events, webhooks, the one team, keys and the operator's view.
+namespace microvm
+
+@derive(std.Json)
+priv struct PlainLine { timestamp: str, line: str }
+
+@derive(std.Json)
+priv struct LogEntry { timestamp: str, message: str, level: str, fields: std.Map<str, str> = std.Map.new() }
+
+@derive(std.Json)
+priv struct OldLogs { logs: Vec<PlainLine>, logEntries: Vec<LogEntry> }
+
+@derive(std.Json)
+priv struct NewLogs { logs: Vec<LogEntry> }
+
+priv fn level_rank(level: str) -> u64 {
+    match level { "debug" => 0u64, "info" => 1u64, "warn" => 2u64, _ => 3u64 }
+}
+
+priv fn logs_reply(id: str, r: Request) -> Reply needs { Stay } fails { Refused } {
+    let level = r.param("level")
+    let search = r.param("search")
+    let most = std.num.min(number_param(r, "limit", 1000u64), 10_000u64)
+    let backward = r.param("direction") == "backward"
+    let all: Vec<LogEntry> = []
+    let lines = log_of_machine(id)?
+    for i in 0..lines.len() {
+        let l = lines[if backward { lines.len() - 1u64 - i } else { i }].clone()
+        if all.len() >= most { break }
+        if !level.is_empty() && level_rank(l.level) < level_rank(level) { continue }
+        if !search.is_empty() && !std.text.contains(l.message, search) { continue }
+        all.push(LogEntry { timestamp: l.timestamp.clone(), message: l.message.clone(), level: l.level.clone() })
+    }
+    if r.path.starts_with("/v2/") { return json_reply(200u16, NewLogs { logs: all }) }
+    let plain: Vec<PlainLine> = []
+    for l in all { plain.push(PlainLine { timestamp: l.timestamp.clone(), line: l.message.clone() }) }
+    json_reply(200u16, OldLogs { logs: plain, logEntries: all })
+}
+
+priv fn event_route(mut c: Conn, r: Request, seg: Vec<str>) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    if seg.len() >= 2 && seg[1] == "webhooks" { return hook_route(mut c, r, seg)? }
+    if r.method != "GET" || seg.len() < 2 || seg[1] != "sandboxes" { fail missing("there is no such address") }
+    let all = events_of(seg.get(2u64) ?? "")
+    if r.param("orderAsc") != "true" { all.reverse() }
+    let types: Vec<str> = []
+    for p in std.text.split(r.query, "&") { if p.starts_with("types=") { for t in std.text.split(unescaped(p[6..p.len()].clone()), ",") { types.push(t.clone()) } } }
+    let skip = number_param(r, "offset", 0u64)
+    let most = std.num.min(number_param(r, "limit", 100u64), 1000u64)
+    let out: Vec<Event> = []
+    for e in all {
+        if !types.is_empty() && !types.contains(e.r#type) { continue }
+        if skip > 0u64 { skip -= 1u64; continue }
+        if out.len() >= most { break }
+        out.push(e.clone())
+    }
+    json_reply(200u16, out)
+}
+
+@derive(std.Json)
+priv struct HookAsk { name: Option<str> = .None, url: Option<str> = .None, events: Option<Vec<str>> = .None, enabled: Option<bool> = .None, signatureSecret: Option<str> = .None }
+
+/// A webhook without its secret.
+@derive(std.Json)
+priv struct HookShown { id: str, teamId: str, name: str, createdAt: str, url: str, enabled: bool, events: Vec<str> }
+
+priv fn hook_shown(h: Hook) -> HookShown { HookShown { id: h.id.clone(), teamId: h.teamId.clone(), name: h.name.clone(), createdAt: h.createdAt.clone(), url: h.url.clone(), enabled: h.enabled, events: h.events.clone() } }
+
+@derive(std.Json)
+priv struct Deliveries { data: Vec<Delivery>, nextCursor: str = "" }
+
+@derive(std.Json)
+priv struct Stats { total: u64, failed: u64, buckets: Vec<u64> = [], durationMs: std.Map<str, u64> }
+
+priv fn hook_route(mut c: Conn, r: Request, seg: Vec<str>) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    let get = r.method == "GET"
+    if seg.len() == 2 {
+        if get {
+            let all: Vec<HookShown> = []
+            for h in hooks() { all.push(hook_shown(h)) }
+            return json_reply(200u16, all)
+        }
+        if r.method != "POST" { fail missing("there is no such address") }
+        let ask: HookAsk = read_json(mut c)?
+        let secret = ask.signatureSecret ?? fail wrong("signatureSecret is needed")
+        let h = Hook { name: ask.name ?? "", url: ask.url ?? fail wrong("url is needed"), events: ask.events ?? [], enabled: ask.enabled ?? true, signatureSecret: secret }
+        return json_reply(201u16, hook_shown(add_hook(mut h)?))
+    }
+    let found: Option<Hook> = .None
+    for h in hooks() { if h.id == seg[2] { found = .Some(h.clone()) } }
+    let h = found ?? fail missing("there is no webhook ${seg[2]}")
+    let what = seg.get(3u64) ?? ""
+    if get && what == "deliveries" {
+        let all = deliveries_of(h.id)
+        all.reverse()
+        let most = std.num.min(number_param(r, "limit", 100u64), 1000u64)
+        if all.len() > most { all.truncate(most) }
+        return json_reply(200u16, Deliveries { data: all })
+    }
+    if get && what == "stats" {
+        let failures = 0u64
+        let total_ms = 0u64
+        let most_ms = 0u64
+        let all = deliveries_of(h.id)
+        for d in all { if d.status != "success" { failures += 1u64 }; total_ms += d.durationMs; most_ms = std.num.max(most_ms, d.durationMs) }
+        let times: std.Map<str, u64> = std.Map.new()
+        times.insert("avg", if all.is_empty() { 0u64 } else { total_ms / all.len() })
+        times.insert("max", most_ms)
+        return json_reply(200u16, Stats { total: all.len(), failed: failures, durationMs: times })
+    }
+    if !what.is_empty() { fail missing("there is no such address") }
+    if get { return json_reply(200u16, hook_shown(h)) }
+    if r.method == "DELETE" { remove_hook(h.id)?; return empty_reply(200u16) }
+    if r.method != "PATCH" { fail missing("there is no such address") }
+    let ask: HookAsk = read_json(mut c)?
+    let new = h.clone()
+    if ask.name is .Some(v) { new.name = v.clone() }
+    if ask.url is .Some(v) { new.url = v.clone() }
+    if ask.events is .Some(v) { new.events = v.clone() }
+    if ask.enabled is .Some(v) { new.enabled = v }
+    if ask.signatureSecret is .Some(v) { new.signatureSecret = v.clone() }
+    change_hook(new)?
+    json_reply(200u16, hook_shown(new))
+}
+
+@derive(std.Json)
+priv struct Team { teamID: str = "local", name: str = "local", apiKey: str = "", isDefault: bool = true }
+
+@derive(std.Json)
+priv struct TeamNow { timestamp: str, timestampUnix: i64, concurrentSandboxes: u64, sandboxStartRate: f64 = 0.0f64 }
+
+@derive(std.Json)
+priv struct Most { timestamp: str, timestampUnix: i64, value: u64 }
+
+priv fn running_count() -> u64 needs { Stay } {
+    let n = 0u64
+    for l in listed() { if l.state == "running" { n += 1u64 } }
+    n
+}
+
+priv fn teams_reply() -> Reply {
+    let all: Vec<Team> = [Team {}]
+    json_reply(200u16, all)
+}
+
+priv fn team_route(r: Request, seg: Vec<str>) -> Reply needs { Serving } fails { Wrong } {
+    if r.method != "GET" { fail missing("there is no such address") }
+    if seg.len() == 1 { return teams_reply() }
+    if seg.len() < 3 || seg[1] != "local" || seg[2] != "metrics" { fail missing("there is no such team") }
+    if seg.len() == 3 {
+        let all: Vec<TeamNow> = [TeamNow { timestamp: time_text(), timestampUnix: now_s(), concurrentSandboxes: running_count() }]
+        return json_reply(200u16, all)
+    }
+    json_reply(200u16, Most { timestamp: time_text(), timestampUnix: now_s(), value: running_count() })
+}
+
+@derive(std.Json)
+priv struct KeyAsk { name: str = "" }
+
+@derive(std.Json)
+priv struct KeyShown { id: str, name: str, mask: Mask, createdAt: str, @std.Json(omit_empty: true) key: str = "" }
+
+priv fn key_shown(k: Key, value: str) -> KeyShown { KeyShown { id: k.id.clone(), name: k.name.clone(), mask: k.mask.clone(), createdAt: k.createdAt.clone(), key: value.clone() } }
+
+priv fn key_route(mut c: Conn, r: Request, seg: Vec<str>) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    if seg.len() == 1 && r.method == "GET" {
+        let all: Vec<KeyShown> = []
+        for k in keys() { all.push(key_shown(k, "")) }
+        return json_reply(200u16, all)
+    }
+    if seg.len() == 1 && r.method == "POST" {
+        let ask: KeyAsk = read_json(mut c)?
+        let (k, value) = add_key(ask.name)?
+        return json_reply(201u16, key_shown(k, value))
+    }
+    if seg.len() == 2 && r.method == "PATCH" {
+        let ask: KeyAsk = read_json(mut c)?
+        if ask.name.is_empty() { fail wrong("name is needed") }
+        change_key(seg[1], .Some(ask.name.clone()))?
+        return empty_reply(200u16)
+    }
+    if seg.len() == 2 && r.method == "DELETE" { change_key(seg[1], .None)?; return empty_reply(204u16) }
+    fail missing("there is no such address")
+}
+
+@derive(std.Json)
+priv struct Killed { killedCount: u64, failedCount: u64 }
+
+@derive(std.Json)
+priv struct Cancelled { cancelledCount: u64, failedCount: u64 }
+
+@derive(std.Json)
+priv struct Counts { teamID: str = "local", runningSandboxCount: u64 }
+
+/// Ends every build that is still going.
+priv fn cancel_builds() -> Cancelled needs { Stay } fails { Refused, std.sys.IoError } {
+    let n = 0u64
+    let failed = 0u64
+    for e in std.sys.Fs.list(std.path.join(home(), "builds")) ?? [] {
+        let read: Option<Built> = try built(e.name)
+        let .Some(b) = read else { continue }
+        if b.status != "building" { continue }
+        let text: Option<str> = try std.sys.Fs.read_text(std.path.join(std.path.join(std.path.join(home(), "builds"), e.name), "pid"))
+        let pid = std.num.parse_u64(std.text.trim(text ?? "")) ?? 0u64
+        if pid > 1u64 && stop_group(pid) { n += 1u64 } else { failed += 1u64 }
+        b.status = "error"
+        b.reason = "cancelled"
+        b.finishedAt = time_text()
+        note_build(b)?
+    }
+    Cancelled { cancelledCount: n, failedCount: failed }
+}
+
+/// A build leads its own group, which holds the programs that it started.
+priv fn stop_group(pid: u64) -> bool needs { std.sys.Process } {
+    let kill = std.sys.command("/bin/kill")
+    for w in ["-TERM", "--", "-$pid"] { std.sys.arg(mut kill, w) }
+    let ran: Option<std.sys.Output> = try with_input(kill, "")
+    let .Some(o) = ran else { return false }
+    o.status is .Code { code } && code == 0u8
+}
+
+priv fn admin_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    let get = r.method == "GET"
+    let what = seg.get(1u64) ?? ""
+    if get && what == "teams" { return teams_reply() }
+    if get && what == "sandboxes" {
+        if seg.len() == 2 { return json_reply(200u16, sandboxes(s, r)) }
+        if seg[2] == "running-counts" { let all: Vec<Counts> = [Counts { runningSandboxCount: running_count() }]; return json_reply(200u16, all) }
+        return json_reply(200u16, detail_of(s, found(seg[2])?))
+    }
+    if what == "teams" && seg.len() >= 4 && seg[2] == "local" {
+        if seg[3] == "api-keys" {
+            let rest: Vec<str> = ["api-keys"]
+            for i in 4..seg.len() { rest.push(seg[i].clone()) }
+            return key_route(mut c, r, rest)?
+        }
+        if r.method == "POST" && seg.len() == 5 && seg[3] == "sandboxes" && seg[4] == "kill" {
+            let n = 0u64
+            let failed = 0u64
+            for l in listed() {
+                if l.state == "snapshot" { continue }
+                let went: Option<()> = try stop(l.name)
+                if went is .Some(_) { n += 1u64 } else { failed += 1u64 }
+            }
+            return json_reply(200u16, Killed { killedCount: n, failedCount: failed })
+        }
+        if r.method == "POST" && seg.len() == 5 && seg[3] == "builds" && seg[4] == "cancel" { return json_reply(200u16, cancel_builds()?) }
+    }
+    fail missing("there is no such address")
+}

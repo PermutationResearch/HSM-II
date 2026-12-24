@@ -4,13 +4,24 @@ namespace microvm
 
 /// A command that nobody waits for. Its output goes to `ID.log`.
 @derive(std.Json)
-pub struct Job { pub id: u8, pub what: str, pub over: bool = false, pub code: u8 = 0, pub kept: u64 = 0 }
+pub struct Job {
+    pub id: u8
+    pub what: str
+    pub over: bool = false
+    pub code: u8 = 0
+    pub kept: u64 = 0
+    /// Its log holds frames: each piece of output says whether it was an error.
+    pub framed: bool = false
+    pub about: str = ""
+    /// Input fed to it that it has not taken yet.
+    pub ahead: u64 = 0
+}
 
 @derive(std.Json)
 pub struct Doing { pub waited_for: u64 = 0, pub jobs: Vec<Job> = [] }
 
 /// Someone on a line. `channel` is 0 until they have a command.
-priv struct Peer { line: i32, box: Inbox, out: Queue, channel: u8 = 0, quiet: bool = false, held: bool = false, gone: bool = false, leaving: bool = false }
+priv struct Peer { line: i32, box: Inbox, out: Queue, channel: u8 = 0, quiet: bool = false, about: str = "", held: bool = false, gone: bool = false, leaving: bool = false }
 
 priv struct Held { name: str, dir: str, kind: Kind, line: i32 }
 
@@ -139,7 +150,10 @@ priv fn waited_for(peers: [Peer]) -> u64 {
 
 priv fn log_of(dir: str, id: u8) -> str { std.path.join(dir, "$id.log") }
 
-priv fn to_log(dir: str, mut j: Job, bytes: [u8]) needs { std.sys.Fs } {
+priv fn to_log(dir: str, mut j: Job, kind: u8, piece: [u8]) needs { std.sys.Fs } {
+    let whole: Vec<u8> = []
+    if j.framed { let framed = frame(kind, 0u8, piece); whole.push_bytes(framed.view_of()) } else { whole.push_bytes(piece) }
+    let bytes = whole.view_of()
     if j.kept + bytes.len() > MOST_LOG { return }
     let opened: Option<std.os.Fd> = try std.sys.Fs.open(log_of(dir, j.id), .ReadWriteCreate)
     let .Some(fd) = move opened else { return }
@@ -176,7 +190,8 @@ priv fn attend(h: Held, door: std.os.Fd, mut from_guest: Inbox) -> End needs { S
             }
             for i in 0..doing.jobs.len() {
                 if doing.jobs[i].id != f.channel || doing.jobs[i].over { continue }
-                if f.kind == OUT || f.kind == ERR { to_log(h.dir, mut doing.jobs[i], f.body.view_of()) }
+                if f.kind == OUT || f.kind == ERR { to_log(h.dir, mut doing.jobs[i], f.kind, f.body.view_of()) }
+                if f.kind == TOOK { doing.jobs[i].ahead -= std.num.min(doing.jobs[i].ahead, number(f.body.view_of())) }
                 if f.kind == EXIT {
                     doing.jobs[i].over = true
                     doing.jobs[i].code = if f.body.is_empty() { 125u8 } else { f.body[0] }
@@ -204,13 +219,18 @@ priv fn attend(h: Held, door: std.os.Fd, mut from_guest: Inbox) -> End needs { S
                         if (f.body[0] & DETACHED) == 0u8 { peers[i].channel = id; continue }
                         let kept: Vec<Job> = []
                         for j in doing.jobs { if j.id != id { kept.push(j.clone()) } }
-                        kept.push(Job { id, what: words_of(f.body.view_of()) })
+                        kept.push(Job { id, what: words_of(f.body.view_of()), framed: (f.body[0] & FRAMED) != 0u8, about: peers[i].about.clone() })
                         doing.jobs = kept
                         let _ = try std.sys.Fs.remove(log_of(h.dir, id))
                         note_jobs(h.dir, doing)
                         log_line(h.dir, "info", "command $id started: ${words_of(f.body.view_of())}")
-                        to_guest.bytes.push_bytes(frame(IN, id, []).view_of())
+                        if (f.body[0] & KEEP_INPUT) == 0u8 { to_guest.bytes.push_bytes(frame(IN, id, []).view_of()) }
                         last_word(mut peers[i], READY, std.bytes.of_str("$id"))
+                    },
+                    ABOUT => peers[i].about = std.text.from_utf8_lossy(f.body.view_of()),
+                    FEED | SHUT | RESIZE => {
+                        let why = to_job(mut doing, mut to_guest, f.kind, f.body.view_of())
+                        if why.is_empty() { last_word(mut peers[i], READY, []) } else { last_word(mut peers[i], REFUSAL, std.bytes.of_str(why)) }
                     },
                     ASK => {
                         doing.waited_for = waited_for(peers.view_of())
@@ -224,6 +244,14 @@ priv fn attend(h: Held, door: std.os.Fd, mut from_guest: Inbox) -> End needs { S
                     PAUSE | SNAPSHOT => {
                         let n = waited_for(peers.view_of())
                         if n > 0 { last_word(mut peers[i], REFUSAL, std.bytes.of_str("someone waits for a command in ${h.name}")); continue }
+                        if f.kind == PAUSE && !f.body.is_empty() {
+                            // Its memory is not kept, nor the commands in it.
+                            let _ = try { std.sys.Fs.write_atomic(std.path.join(h.dir, "cold"), [])?; true } catch { std.sys.IoError { .. } => false }
+                            doing.jobs = []
+                            last_word(mut peers[i], READY, [])
+                            ending = .Some(.Paused)
+                            continue
+                        }
                         let why = saved(h, doing, if f.kind == PAUSE { "" } else { std.text.from_utf8_lossy(f.body.view_of()) })
                         if why is .Some(trouble) { last_word(mut peers[i], REFUSAL, std.bytes.of_str(trouble)); continue }
                         last_word(mut peers[i], READY, [])
@@ -307,6 +335,27 @@ priv fn attend(h: Held, door: std.os.Fd, mut from_guest: Inbox) -> End needs { S
     }
     for p in peers { leave(p.line) }
     .Over
+}
+
+/// Input, its end, or a new size for a command that nobody waits for. Why not,
+/// or nothing.
+priv fn to_job(mut doing: Doing, mut to_guest: Queue, kind: u8, body: [u8]) -> str {
+    if body.len() == 0u64 { return "no command is named" }
+    for i in 0..doing.jobs.len() {
+        if doing.jobs[i].id != body[0] || doing.jobs[i].over { continue }
+        let rest = body[1..body.len()]
+        if kind == FEED {
+            let n: u64 = rest.len()
+            if n == 0u64 { return "" }
+            if doing.jobs[i].ahead + n > AHEAD { return "the command has not taken its input yet" }
+            doing.jobs[i].ahead += n
+            to_guest.bytes.push_bytes(frame(IN, body[0], rest).view_of())
+        } else {
+            to_guest.bytes.push_bytes(frame(if kind == SHUT { IN } else { SIZE }, body[0], rest).view_of())
+        }
+        return ""
+    }
+    "there is no such command"
 }
 
 /// The command in an order, for people.

@@ -1,0 +1,170 @@
+/// Templates: what a sandbox is made from. A template is an image or a snapshot
+/// of that name; here is what else is known of it, its tags and its builds.
+namespace microvm
+
+@derive(std.Json)
+pub struct TagMade { pub tag: str = "", pub target: str = "", pub createdAt: str = "" }
+
+@derive(std.Json)
+pub struct Template {
+    pub cpuCount: u32 = 0u32
+    pub memoryMB: u64 = 0u64
+    pub isPublic: bool = false
+    pub createdAt: str = ""
+    pub updatedAt: str = ""
+    pub lastSpawnedAt: str = ""
+    pub spawnCount: u64 = 0u64
+    pub tags: Vec<TagMade> = []
+    /// Its builds through the server, oldest first.
+    pub builds: Vec<str> = []
+}
+
+@derive(std.Json)
+pub struct Built {
+    pub buildID: str = ""
+    pub templateID: str = ""
+    /// waiting, building, ready or error.
+    pub status: str = "waiting"
+    pub createdAt: str = ""
+    pub finishedAt: str = ""
+    pub reason: str = ""
+    pub start: str = ""
+    pub ready: str = ""
+    pub fresh: bool = false
+}
+
+priv fn templates() -> str needs { std.sys.Env } { std.path.join(home(), "templates") }
+priv fn builds() -> str needs { std.sys.Env } { std.path.join(home(), "builds") }
+
+/// What a `base` and a `code-interpreter-v1` template hold.
+pub fn builtin_recipe(name: str) -> str {
+    match name {
+        "base" => "FROM debian:bookworm-slim\nRUN apt-get update && apt-get install -y --no-install-recommends bash ca-certificates curl git procps sudo && rm -rf /var/lib/apt/lists/*\nRUN useradd --create-home --shell /bin/bash user\nUSER user\nWORKDIR /home/user\n",
+        "code-interpreter-v1" => "FROM python:3.12-slim-bookworm\nRUN apt-get update && apt-get install -y --no-install-recommends bash ca-certificates curl procps && rm -rf /var/lib/apt/lists/*\nRUN pip install --no-cache-dir ipython numpy pandas matplotlib requests\nRUN useradd --create-home --shell /bin/bash user\nUSER user\nWORKDIR /home/user\n",
+        _ => "",
+    }
+}
+
+/// Builds one of the recipes above; `from` takes the place of its first image.
+pub fn build_builtin(name: str, from: str, me: str) needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
+    let recipe = builtin_recipe(name)
+    if recipe.is_empty() { fail Refused { why: "the templates known here are base and code-interpreter-v1" } }
+    let work = work_folder()?
+    defer { let _ = try std.sys.Fs.remove_tree(work) }
+    let text = recipe
+    if !from.is_empty() { text = "FROM $from${recipe[std.text.find(recipe, "\n") ?? 0u64..recipe.len()]}" }
+    let file = std.path.join(work, "Dockerfile")
+    std.sys.Fs.write_atomic(file, std.bytes.of_str(text))?
+    build(Build { context: work.clone(), file, args: [], target: "", size: 8u64, fresh: false, me: me.clone() }, name)?
+}
+
+pub fn template_info(name: str) -> Template needs { Stay } {
+    let read: Option<str> = try std.sys.Fs.read_text(std.path.join(templates(), "$name.json"))
+    let made = try std.json.decode<Template>(read ?? "{}")
+    match made { .Ok(t) => t.clone(), .Err(_) => Template {} }
+}
+
+pub fn note_template(name: str, t: Template) needs { Stay } fails { Refused, std.sys.IoError } {
+    if !good_name(name) { fail Refused { why: "a template name has 1 to 40 characters, from a to z, 0 to 9 and -" } }
+    if !there(templates()) { std.sys.Fs.make_dir_all(home())?; std.sys.Fs.create_dir_mode(templates(), 448)? }
+    std.sys.Fs.write_atomic(std.path.join(templates(), "$name.json"), std.bytes.of_str(std.json.encode(t)))?
+}
+
+pub fn note_spawn(name: str) needs { Stay } {
+    let t = template_info(name)
+    t.spawnCount += 1u64
+    t.lastSpawnedAt = time_text()
+    let _ = try { note_template(name, t)?; true } catch { Refused { .. } => false, std.sys.IoError { .. } => false }
+}
+
+/// A name, with or without `:tag`, as the image or snapshot it stands for.
+pub fn resolve_template(text: str) -> str needs { Stay } fails { Refused } {
+    let p = std.text.split_once(text, ":") ?? std.text.Pair { before: text.clone(), after: "" }
+    if p.after.is_empty() || p.after == "default" || p.after == "latest" {
+        for t in template_info(p.before).tags { if t.tag == (if p.after.is_empty() { "default" } else { p.after.clone() }) { return t.target.clone() } }
+        return p.before.clone()
+    }
+    for t in template_info(p.before).tags { if t.tag == p.after { return t.target.clone() } }
+    fail Refused { why: "there is no template $text" }
+}
+
+/// The names of all templates: images, snapshots, and those only announced.
+pub fn template_names() -> Vec<str> needs { Stay } {
+    let out: Vec<str> = []
+    for (top, suffix) in [(images(), ""), (snapshots(), ""), (templates(), ".json")] {
+        for e in std.sys.Fs.list(top) ?? [] {
+            if !e.name.ends_with(suffix) { continue }
+            let name = e.name[0..e.name.len() - suffix.len()].clone()
+            if good_name(name) && !out.contains(name) { out.push(name.clone()) }
+        }
+    }
+    out.sort_by { a, b => std.Ord.cmp(a, b) }
+    out
+}
+
+pub fn remove_template(name: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    if !template_names().contains(name) { fail Refused { why: "there is no template $name" } }
+    if there(named(images(), name)?) { remove_image(name)? }
+    if there(named(snapshots(), name)?) { forget(name)? }
+    let info = std.path.join(templates(), "$name.json")
+    if there(info) { std.sys.Fs.remove(info)? }
+}
+
+// Builds through the server ------------------------------------------------------
+
+priv fn build_dir(id: str) -> str needs { std.sys.Env } fails { Refused } { named(builds(), id)? }
+
+pub fn built(id: str) -> Built needs { Stay } fails { Refused } {
+    let read: Option<str> = try std.sys.Fs.read_text(std.path.join(build_dir(id)?, "build.json"))
+    let .Some(text) = read else { fail Refused { why: "there is no build $id" } }
+    let made = try std.json.decode<Built>(text)
+    match made { .Ok(b) => b.clone(), .Err(_) => fail Refused { why: "the build $id is damaged" } }
+}
+
+pub fn note_build(b: Built) needs { Stay } fails { Refused, std.sys.IoError } {
+    let dir = build_dir(b.buildID)?
+    if !there(builds()) { std.sys.Fs.make_dir_all(home())?; std.sys.Fs.create_dir_mode(builds(), 448)? }
+    if !there(dir) { std.sys.Fs.create_dir_mode(dir, 448)? }
+    std.sys.Fs.write_atomic(std.path.join(dir, "build.json"), std.bytes.of_str(std.json.encode(b)))?
+}
+
+/// What a build has printed, a line each.
+pub fn build_log(id: str) -> Vec<str> needs { Stay } fails { Refused } { lines_in(std.path.join(build_dir(id)?, "log")) }
+
+/// Runs the build whose recipe is in its folder, and notes how it went.
+pub fn build_job(id: str, me: str) needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
+    let b = built(id)?
+    let dir = build_dir(id)?
+    b.status = "building"
+    note_build(b)?
+    let why = ""
+    try {
+        let context = std.path.join(dir, "context")
+        build(Build { context, file: std.path.join(dir, "Dockerfile"), args: [], target: "", size: 8u64, fresh: b.fresh, me: me.clone() }, b.templateID)?
+        if !b.start.is_empty() || !b.ready.is_empty() {
+            made_ready(b.templateID, b.templateID, if b.start.is_empty() { "true" } else { b.start.clone() }, if b.ready.is_empty() { "true" } else { b.ready.clone() }, me)?
+        }
+    } catch {
+        Refused { why: w } => why = w.clone(),
+        std.sys.IoError { kind, path } => why = "$path: ${kind.message()}",
+    }
+    b.status = if why.is_empty() { "ready" } else { "error" }
+    if !why.is_empty() { std.sys.Stdio.eprintln("microvm: $why") }
+    b.reason = why
+    b.finishedAt = time_text()
+    note_build(b)?
+}
+
+/// Starts a build in a program of its own, which writes to the build's log.
+pub fn start_build(id: str, me: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    let cmd = std.sys.command(me)
+    for w in ["build-job", id.clone()] { std.sys.arg(mut cmd, w) }
+    let log = std.path.join(build_dir(id)?, "log")
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .File { path: log.clone(), append: true }, stderr: .File { path: log.clone(), append: true }, own_group: true, reset_sigpipe: true, detached: true })?
+    let pid = child.pid()
+    match child.detach() {
+        .Ok(_) => {},
+        .Err(std.sys.IoDetachError { child: still, error }) => { std.sys.IoChild.abort(move still); fail Refused { why: "cannot let the build go: ${error.kind.message()}" } },
+    }
+    std.sys.Fs.write_atomic(std.path.join(build_dir(id)?, "pid"), std.bytes.of_str("$pid"))?
+}

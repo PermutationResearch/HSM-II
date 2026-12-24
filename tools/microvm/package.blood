@@ -7,7 +7,7 @@ Package {
     ffi: Ffi {
         symbols: ["mv_*", "getuid", "kill"]
         macos: Link {
-            c_sources: ["native/vm.m"]
+            c_sources: ["native/vm.m", "native/serve.m"]
             include_dirs: ["native"]
             c_flags: ["-std=c23", "-fobjc-arc"]
             frameworks: ["Foundation", "Virtualization", "vmnet"]

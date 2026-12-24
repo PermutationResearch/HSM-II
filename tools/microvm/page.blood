@@ -1,0 +1,12 @@
+/// The web page: three files built into the program, which ask the API for all
+/// they show.
+namespace microvm
+
+/// It may load nothing from elsewhere, and nothing may frame it.
+priv const POLICY: str = "Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'"
+
+priv fn page_reply(which: i32, kind: str) -> Reply needs { Door } {
+    let into: Vec<u8> = zeros(65_536u64)
+    let n = Door.page(which, mut into)
+    Reply { body: std.text.from_utf8_lossy(into[0u64..n]), kind: kind.clone(), headers: [POLICY, "Referrer-Policy: no-referrer"] }
+}

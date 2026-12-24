@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>microvm</title>
+    <link rel="stylesheet" href="/page.css" />
+  </head>
+  <body>
+    <h1>microvm</h1>
+    <form id="key-form">
+      <label>Key <input id="key" type="password" autocomplete="off" /></label>
+      <button>Use it</button>
+      <span>Print it with <code>microvm key</code>.</span>
+    </form>
+    <p id="trouble" role="alert"></p>
+    <main id="app" hidden>
+      <form id="new-form">
+        <label>Template <select id="template"></select></label>
+        <label>Minutes <input id="minutes" type="number" min="1" value="10" /></label>
+        <button>Start a sandbox</button>
+      </form>
+      <table>
+        <thead>
+          <tr>
+            <th>Sandbox</th>
+            <th>Template</th>
+            <th>State</th>
+            <th>CPU, memory</th>
+            <th>Ends</th>
+            <th>Do</th>
+          </tr>
+        </thead>
+        <tbody id="list"></tbody>
+      </table>
+      <p id="none">There are no sandboxes.</p>
+      <section id="one" hidden>
+        <h2 id="one-name"></h2>
+        <p id="one-use"></p>
+        <h3>Terminal</h3>
+        <p>
+          <label>Program <input id="program" value="/bin/sh" /></label>
+          <button id="open" type="button">Open</button>
+        </p>
+        <pre id="screen" tabindex="0" aria-label="Terminal"></pre>
+        <h3>Files</h3>
+        <form id="files-form">
+          <label>Folder <input id="folder" value="/" /></label> <button>List</button>
+        </form>
+        <ul id="files"></ul>
+        <h3>Log</h3>
+        <pre id="logs"></pre>
+      </section>
+    </main>
+    <script src="/page.js"></script>
+  </body>
+</html>

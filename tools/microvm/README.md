@@ -126,6 +126,55 @@ without `=`, as E2B signs them.
 A volume is a folder under `MICROVM_HOME`. It has no size of its own: it can
 fill the disk it is on.
 
+## The server and the web page
+
+    microvm serve [--port 3999] [--listen ADDRESS]
+    microvm key                                    the key it wants
+
+The server answers requests shaped like E2B's, so that programs written for E2B
+can use machines on this Mac. It listens on 127.0.0.1 only, without encryption;
+`--listen` with another address lets your network in, and says so. Every request
+needs the key, in `X-API-KEY`: it is made at the first start, kept in
+`MICROVM_HOME/key` for you alone, and printed only by `microvm key`. A web page
+elsewhere gets no answer: the Host and Origin of a request are checked.
+
+Open `http://127.0.0.1:3999/` and type the key: the page lists the sandboxes,
+starts, pauses, resumes and stops them, and shows each one's use, log, files
+and a plain terminal.
+
+A sandbox is a machine, so `microvm list` shows it too. Its template is an image
+or a snapshot of that name. A sandbox from an image sees no folder of the Mac and
+has the network unless `allow_internet_access` is false. Rules that let it reach
+some addresses and not others are refused, as they cannot be kept.
+
+Served, under `/`, `/v2` or `/v3` as E2B has them:
+
+- sandboxes: create, list, get, kill, timeout, refreshes, pause (also
+  `memory: false`, which keeps the disk only), resume, connect, fork, snapshots,
+  metrics, logs
+- templates, builds and tags; snapshots; volumes and their files
+- events, webhooks, teams, api-keys, and the operator's view under `/admin`
+- inside a sandbox (envd): `/files`, the filesystem service with watching, and
+  processes with input, signals and terminals, in Connect with JSON
+- a port of a sandbox: `/sandboxes/ID/ports/PORT/`, the headers
+  `E2b-Sandbox-Id` and `E2b-Sandbox-Port`, or the name
+  `PORT-ID.localhost`. It wants the sandbox's `e2b-traffic-access-token` or a
+  key, unless the sandbox was made with `allowPublicTraffic`.
+
+The envd side is reached the same ways, as port 49983, or under
+`/sandboxes/ID/envd/`. For E2B's SDKs set the API address and the sandbox
+address to the server's and the key to `microvm key`. The SDKs have not been
+tried against it: the tests send the documented requests themselves.
+
+Builds need the image in `FROM` and can use `RUN` only if it has a shell. Two
+templates are known:
+
+    microvm template base                  Debian with bash, curl, git
+    microvm template code-interpreter-v1   Python with IPython, numpy, pandas
+
+Both fetch from Docker Hub and the package servers. Not served: secrets, access
+tokens, nodes and clusters, filesystem freezing, TLS and HTTP/2.
+
 ## Setup
 
 Needs an Apple Silicon Mac, Rust's `aarch64-unknown-linux-musl` target (only
@@ -143,6 +192,9 @@ without it macOS refuses to start a machine.
 Each machine has a keeper, `microvm hold`, which owns it and answers on a socket
 in its folder (`keeper.blood`). `use.blood` is the other end of that socket:
 commands, files and ports. `images.blood` and `recipe.blood` make the disks.
+`serve.blood`, `http.blood` and the `api*`, `envd*` and `ports.blood` files are
+the server; `native/serve.m` gives each connection a process of its own and does
+the file work of volumes, which never goes through a link.
 `wire.blood` is how they talk. `native/vm.m` starts,
 saves and restores the machine through Apple's Virtualization framework.
 `native/guest.c` is the first program in the guest: it mounts, asks for a network
@@ -154,9 +206,11 @@ you name, not even through a link.
 
 ## Not carried over
 
-vibemon's server and E2B API, rules for where a machine may connect, and the Rust provider's grant protocol in
-`crates/company-os-remote-exec`, which still uses `vmon`. `tools/parity` lists
-every feature.
+Rules for where a machine may connect, and the Rust provider's grant protocol in
+`crates/company-os-remote-exec`, which still uses `vmon`. Copying a running
+machine's memory lazily, sharing equal memory, moving a machine's memory to
+another Mac, NVIDIA cards and vibemon's cluster have no counterpart on a Mac.
+`tools/parity` lists every feature.
 
 ## Tests
 

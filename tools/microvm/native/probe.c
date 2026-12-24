@@ -14,6 +14,7 @@ int main(int argc, char **argv) {
   char buffer[4096] = {0};
   const char *what = argc > 1 ? argv[1] : "", *path = argc > 2 ? argv[2] : "";
   if (!strcmp(what, "-c")) what = path; // in the place of a shell
+  if (argc == 1 && !strcmp(argv[0], "/bin/sh")) what = "cat"; // a shell for a look by hand
   if (!strcmp(what, "ready")) return open("/tmp/ready", 0) < 0;
   if (!strcmp(what, "become-ready")) { sleep(1); write(open("/tmp/ready", 0101, 0644), "from the guest\n", 15); sleep(1000); }
   if (!strcmp(what, "user")) return getuid() == 0;
@@ -86,6 +87,26 @@ int main(int argc, char **argv) {
     write(1, "size ", 5); buffer[n] = 0;
     char d[6] = {'0' + size[0] / 10, '0' + size[0] % 10, 'x', '0' + size[1] / 10 % 10, '0' + size[1] % 10, '\n'};
     write(1, d, 6); write(1, buffer, n);
+    return 0;
+  }
+  if (!strcmp(what, "page")) { // on port 3000, answers over HTTP with the request it got
+    unsigned char at[16] = {2, 0, 3000 >> 8, 3000 & 255};
+    int s = socket(2, 1, 0);
+    if (bind(s, at, 16) || listen(s, 9)) return 1;
+    for (;;) {
+      int c = accept(s, 0, 0);
+      long n = read(c, buffer, sizeof buffer);
+      static const char head[] = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n";
+      write(c, head, sizeof head - 1);
+      if (n > 0) write(c, buffer, n);
+      close(c);
+    }
+  }
+  if (!strcmp(what, "size-later")) { // the terminal's size once a line has come
+    unsigned short size[4] = {0};
+    if (read(0, buffer, sizeof buffer) <= 0 || ioctl(0, 0x5413, size)) return 1;
+    char d[11] = {'s', 'i', 'z', 'e', ' ', '0' + size[0] / 10, '0' + size[0] % 10, 'x', '0' + size[1] / 10 % 10, '0' + size[1] % 10, '\n'};
+    write(1, d, 11);
     return 0;
   }
   if (!strcmp(what, "echo")) { // answers on port 3000 with what it is told, in capitals

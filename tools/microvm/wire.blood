@@ -21,6 +21,10 @@ priv const PAUSE: u8 = 112u8 // p
 priv const SNAPSHOT: u8 = 115u8 // s: its name
 priv const DROP: u8 = 100u8 // d: throw the machine away
 priv const STOP_JOB: u8 = 106u8 // j: channel and signal
+priv const ABOUT: u8 = 97u8 // a: what the asker wants kept with the command of the next `RUN`
+priv const FEED: u8 = 110u8 // n: a channel, and input for its command
+priv const SHUT: u8 = 117u8 // u: a channel; no more input comes
+priv const RESIZE: u8 = 118u8 // v: a channel, rows and columns
 
 priv const MOST_FRAME: u64 = 1_000_000u64
 /// How much input may be under way to a command.
@@ -147,6 +151,10 @@ pub struct Order {
     pub user: str = ""
     pub terminal: bool = false
     pub detached: bool = false
+    /// A detached command whose input stays open, to be fed later.
+    pub keep_input: bool = false
+    /// The log of a detached command says which of its output was which.
+    pub framed: bool = false
     /// Does not count as use of the machine, so that it may still pause itself.
     pub quiet: bool = false
     pub rows: u16 = 24u16
@@ -154,6 +162,8 @@ pub struct Order {
 }
 
 priv const DETACHED: u8 = 4u8
+priv const KEEP_INPUT: u8 = 8u8
+priv const FRAMED: u8 = 16u8
 priv const QUIET: u8 = 32u8
 
 priv fn two(n: u16) -> [u8; 2] { [(n & 255u16).to_u8(), (n >> 8u16).to_u8()] }
@@ -168,7 +178,7 @@ priv fn number(b: [u8]) -> u64 {
 
 pub fn order_bytes(o: Order) -> Vec<u8> {
     let out: Vec<u8> = []
-    out.push((if o.terminal { 2u8 } else { 0u8 }) | (if o.detached { DETACHED } else { 0u8 }) | (if o.quiet { QUIET } else { 0u8 }))
+    out.push((if o.terminal { 2u8 } else { 0u8 }) | (if o.detached { DETACHED } else { 0u8 }) | (if o.keep_input { KEEP_INPUT } else { 0u8 }) | (if o.framed { FRAMED } else { 0u8 }) | (if o.quiet { QUIET } else { 0u8 }))
     out.push_bytes(two(o.rows)[0..2])
     out.push_bytes(two(o.cols)[0..2])
     let all: Vec<str> = [o.user.clone(), o.folder.clone()]

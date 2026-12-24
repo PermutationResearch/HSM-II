@@ -6,6 +6,15 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 out=$here/native/guest.inc
+# The web page, as arrays of bytes for the server to hand out.
+page=$here/native/page.inc
+for part in "$here"/page/page.* "$0"; do
+  if [[ ! $page -nt $part ]]; then
+    (cd "$here/page" && xxd -i page.html && xxd -i page.js && xxd -i page.css) >"$page.new"
+    mv "$page.new" "$page"
+    break
+  fi
+done
 if [[ $# -eq 0 && -f $out && $out -nt $here/native/guest.c && $out -nt $0 ]]; then exit 0; fi
 for libs in "${RUSTUP_HOME:-$HOME/.rustup}"/toolchains/*/lib/rustlib; do
   musl=$libs/aarch64-unknown-linux-musl/lib/self-contained

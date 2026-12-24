@@ -1,0 +1,322 @@
+/// The sandboxes of the E2B API: each is a machine of this program.
+namespace microvm
+
+priv const ENVD_VERSION: str = "0.4.0"
+
+@derive(std.Json)
+priv struct Resume { enabled: std.json.Value = std.json.Value.Null }
+
+@derive(std.Json)
+priv struct Mount { name: str = "", path: str = "" }
+
+@derive(std.Json)
+priv struct Network {
+    allowPublicTraffic: Option<bool> = .None
+    maskRequestHost: Option<str> = .None
+    allowOut: Option<Vec<str>> = .None
+    denyOut: Option<Vec<str>> = .None
+    egressProxy: Option<std.json.Value> = .None
+    rules: Option<std.json.Value> = .None
+}
+
+@derive(std.Json)
+priv struct NewSandbox {
+    templateID: str = ""
+    timeout: Option<u64> = .None
+    autoPause: Option<bool> = .None
+    autoResume: Option<Resume> = .None
+    allow_internet_access: Option<bool> = .None
+    network: Option<Network> = .None
+    metadata: Option<std.Map<str, str>> = .None
+    envVars: Option<std.Map<str, str>> = .None
+    volumeMounts: Option<Vec<Mount>> = .None
+    mcp: Option<std.json.Value> = .None
+}
+
+@derive(std.Json)
+priv struct Change {
+    timeout: Option<u64> = .None
+    duration: Option<u64> = .None
+    autoPause: Option<bool> = .None
+    memory: Option<bool> = .None
+    count: Option<u64> = .None
+    name: Option<str> = .None
+}
+
+@derive(std.Json)
+priv struct Sandbox {
+    templateID: str
+    sandboxID: str
+    @std.Json(omit_empty: true) alias: str = ""
+    clientID: str = "local"
+    envdVersion: str = ENVD_VERSION
+    envdAccessToken: str
+    trafficAccessToken: str
+    domain: str
+}
+
+@derive(std.Json)
+priv struct Lifecycle { autoResume: bool, onTimeout: str }
+
+@derive(std.Json)
+priv struct Detail {
+    templateID: str
+    sandboxID: str
+    clientID: str = "local"
+    envdVersion: str = ENVD_VERSION
+    startedAt: str
+    endAt: str
+    state: str
+    cpuCount: u32
+    memoryMB: u64
+    diskSizeMB: u64
+    metadata: std.Map<str, str>
+    volumeMounts: Vec<Mount>
+    envdAccessToken: str
+    domain: str
+    allowInternetAccess: bool
+    lifecycle: Lifecycle
+}
+
+@derive(std.Json)
+priv struct Snapshot { snapshotID: str, names: Vec<str> }
+
+priv fn domain_of(s: Server) -> str { "localhost:${s.port}" }
+
+priv fn rfc(seconds: i64) -> str { std.time.format_rfc3339(std.time.Timestamp { ns: seconds * 1_000_000_000 }) }
+
+priv fn new_id(prefix: str) -> str needs { std.sys.Random, std.sys.Clock } { "$prefix-${random_hex(8)}" }
+
+priv fn sandbox_of(s: Server, id: str, template: str) -> Sandbox {
+    Sandbox {
+        templateID: template.clone(), sandboxID: id.clone(), envdAccessToken: token_for(s, "envd:$id"),
+        trafficAccessToken: token_for(s, "traffic:$id"), domain: domain_of(s),
+    }
+}
+
+/// The sandbox of a request, or a refusal that says there is none.
+priv fn found(id: str) -> Listed needs { Stay } fails { Wrong } {
+    for l in listed() { if l.name == id && l.state != "snapshot" { return l.clone() } }
+    fail missing("there is no sandbox $id")
+}
+
+priv fn tags_map(tags: Vec<str>) -> std.Map<str, str> {
+    let out: std.Map<str, str> = std.Map.new()
+    for t in tags { if tag_of(t) is .Some(kv) { out.insert(kv.0.clone(), kv.1.clone()) } }
+    out
+}
+
+priv fn mounts_of(all: Vec<str>) -> Vec<Mount> {
+    let out: Vec<Mount> = []
+    for m in all { if (try std.text.split_once(m, ":")) is .Ok(p) { out.push(Mount { name: p.before.clone(), path: std.text.split(p.after, ":")[0].clone() }) } }
+    out
+}
+
+priv fn detail_of(s: Server, l: Listed) -> Detail needs { Stay } {
+    let dir = std.path.join(machines(), l.name)
+    let life = life_in(dir)
+    let k = kind_in(dir) ?? Kind {}
+    let disk: Option<std.sys.Stat> = if k.disk.is_empty() { .None } else { try std.sys.Fs.stat(if k.own_disk { std.path.join(dir, "disk") } else { k.disk.clone() }) }
+    // A machine without an end is told as one that ends far from now.
+    let ends = if life.ends > 0i64 { life.ends } else { now_s() + 31_536_000i64 }
+    Detail {
+        templateID: life.template.clone(), sandboxID: l.name.clone(), startedAt: rfc(life.started), endAt: rfc(ends),
+        state: if l.state == "running" { "running" } else { "paused" }, cpuCount: k.cpus, memoryMB: k.memory,
+        diskSizeMB: match disk { .Some(d) => d.len / 1_048_576u64, .None => 0u64 }, metadata: tags_map(life.tags),
+        volumeMounts: mounts_of(life.mounts), envdAccessToken: token_for(s, "envd:${l.name}"), domain: domain_of(s),
+        allowInternetAccess: !k.mac.is_empty(), lifecycle: Lifecycle { autoResume: life.auto_resume, onTimeout: life.at_end.clone() },
+    }
+}
+
+/// Every sandbox that passes the filter of the request.
+priv fn sandboxes(s: Server, r: Request) -> Vec<Detail> needs { Stay } {
+    let wanted: Vec<str> = []
+    for p in std.text.split(r.param("metadata"), "&") { if !p.is_empty() { wanted.push(unescaped(p)) } }
+    let states = r.param("state")
+    let out: Vec<Detail> = []
+    for l in listed() {
+        if l.state == "snapshot" || l.state == "lost" || !tagged(l.tags, wanted) { continue }
+        if !states.is_empty() && !std.text.split(states, ",").contains(l.state) { continue }
+        out.push(detail_of(s, l))
+    }
+    out
+}
+
+/// What a template name stands for: a snapshot, or else an image.
+priv fn template_of(name: str) -> (Option<str>, Option<str>) needs { Stay } fails { Wrong, Refused } {
+    let real = resolve_template(name)?
+    if good_name(real) && there(std.path.join(snapshots(), real)) { return (.Some(real), .None) }
+    if good_name(real) && there(std.path.join(images(), real)) { return (.None, .Some(real)) }
+    fail missing(if builtin_recipe(real).is_empty() { "there is no template $name" } else { "there is no template $name yet; build it with: microvm template $name" })
+}
+
+priv fn create(s: Server, mut c: Conn, r: Request) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    let ask: NewSandbox = read_json(mut c)?
+    if ask.mcp is .Some(m) && !m.is_null() { fail wrong("this server has no MCP gateway") }
+    if ask.templateID.is_empty() { fail wrong("templateID is needed") }
+    // A request that is sent again gets the sandbox that it made the first time.
+    let once = r.header("idempotency-key")
+    let kept = std.path.join(home(), "idem-${hex_of(std.crypto.sha256(std.bytes.of_str(once)))}")
+    if !once.is_empty() {
+        let was: Option<str> = try std.sys.Fs.read_text(kept)
+        if was is .Some(id) { for l in listed() { if l.name == id { return json_reply(201u16, sandbox_of(s, id, life_in(std.path.join(machines(), id)).template)) } } }
+    }
+    let public = false
+    let mask = ""
+    if ask.network is .Some(n) {
+        if n.allowOut is .Some(_) || n.denyOut is .Some(_) || n.egressProxy is .Some(_) || n.rules is .Some(_) {
+            fail wrong("this server cannot filter where a machine connects; only allow_internet_access false takes its network away")
+        }
+        if n.allowPublicTraffic is .Some(p) { public = p }
+        if n.maskRequestHost is .Some(h) { mask = h.clone() }
+    }
+    let internet = ask.allow_internet_access ?? true
+    let volume: Vec<str> = []
+    if ask.volumeMounts is .Some(all) { for m in all { volume.push("${m.name}:${m.path}") } }
+    let (snapshot, image) = template_of(ask.templateID)?
+    let wish = Wish { from: snapshot.clone(), image: image.clone(), net: internet && image is .Some(_), volume: volume.clone(), bare: true }
+    if image is .Some(_) && template_info(image ?? "").cpuCount > 0u32 { let t = template_info(image ?? ""); wish.cpus = t.cpuCount; wish.memory = t.memoryMB }
+    let k = kind_of(wish, s.me)?
+    if !internet && !k.mac.is_empty() { fail wrong("this template was saved with a network, which cannot be taken away") }
+    if ask.envVars is .Some(vars) { for n in vars.keys_view() { set_in(mut k.env, "$n=${vars.get_view(n) ?? ""}") } }
+    let tags: Vec<str> = []
+    if ask.metadata is .Some(m) {
+        for n in m.keys_view() {
+            if n.is_empty() || std.text.contains(n, "=") { fail wrong("a metadata key is not empty and has no =") }
+            tags.push("$n=${m.get_view(n) ?? ""}")
+        }
+    }
+    let life = life_of(0u64, ask.timeout ?? 15u64, if ask.autoPause ?? false { "pause" } else { "kill" }, tags, volume, ask.templateID)?
+    life.public_traffic = public
+    life.mask_host = mask
+    if ask.autoResume is .Some(a) { life.auto_resume = !a.enabled.is_null() && a.enabled.as_bool() != .Some(false) && a.enabled.as_str() != .Some("off") }
+    let id = new_id("sbx")
+    begin_with(id, k, life, s.me)?
+    note_spawn(snapshot ?? image ?? "")
+    if !once.is_empty() { std.sys.Fs.write_atomic(kept, std.bytes.of_str(id))? }
+    json_reply(201u16, sandbox_of(s, id, ask.templateID))
+}
+
+/// Writes a machine to disk, or without its memory only keeps its disk.
+priv fn pause_sandbox(id: str, memory: bool, me: str) needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    let l = found(id)?
+    if l.state != "running" { fail Wrong { status: 409u16, why: "$id is paused already" } }
+    if memory { pause(id)?; return }
+    pause_disk(id, me)?
+}
+
+/// Wakes a paused sandbox, with a new end.
+priv fn wake_sandbox(id: str, seconds: Option<u64>, auto_pause: Option<bool>, me: str) needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    let dir = named(machines(), id)?
+    let life = life_in(dir)
+    if seconds is .Some(n) { life.seconds = n; life.ends = 0i64 }
+    if auto_pause is .Some(p) { life.at_end = if p { "pause" } else { "kill" } }
+    note_life(dir, life)?
+    go_on(id, me)?
+}
+
+/// A running sandbox that is to live longer; never shorter than it would.
+priv fn extend(id: str, seconds: u64) needs { Stay } fails { Refused, std.sys.IoError } {
+    let life = life_in(named(machines(), id)?)
+    if life.ends > 0i64 && now_s() + seconds.to_i64() > life.ends { set_lifetime(id, seconds, "")? }
+}
+
+priv fn sandbox_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    let get = r.method == "GET"
+    let post = r.method == "POST"
+    if seg.len() == 1 {
+        if post { return create(s, mut c, r)? }
+        if get { return json_reply(200u16, sandboxes(s, r)) }
+        fail missing("there is no such address")
+    }
+    if seg.len() == 2 && seg[1] == "metrics" && get { return many_metrics(s, r)? }
+    let id = seg[1].clone()
+    let life = life_in(named(machines(), id)?)
+    // What is under a sandbox's ports and envd goes to its machine.
+    if seg.len() >= 3 && seg[2] == "ports" { return port_route(s, mut c, r, seg)? }
+    if seg.len() >= 3 && seg[2] == "envd" {
+        let rest = seg.clone()
+        for _i in 0..3 { let _ = try rest.remove(0u64) }
+        return envd_route(s, mut c, r, id, rest)?
+    }
+    let l = found(id)?
+    if seg.len() == 2 {
+        if get { return json_reply(200u16, detail_of(s, l)) }
+        if r.method == "DELETE" { stop(id)?; return empty_reply(204u16) }
+        fail missing("there is no such address")
+    }
+    let what = seg[2].clone()
+    if get && what == "metrics" {
+        let all: Vec<Metrics> = []
+        if l.state == "running" { all.push(metrics_of(id, s.me)?) }
+        return json_reply(200u16, all)
+    }
+    if get && what == "logs" { return logs_reply(id, r)? }
+    if r.method == "PUT" && what == "network" { fail wrong("the network of a running machine cannot be changed here") }
+    if !post { fail missing("there is no such address") }
+    let ask: Change = read_json(mut c)?
+    match what {
+        "timeout" => set_lifetime(id, ask.timeout ?? fail wrong("timeout is needed"), "")?,
+        "refreshes" => extend(id, std.num.min(ask.duration ?? 15u64, 3600u64))?,
+        "pause" => pause_sandbox(id, ask.memory ?? true, s.me)?,
+        "resume" => {
+            if l.state == "running" { fail Wrong { status: 409u16, why: "$id is running already" } }
+            wake_sandbox(id, ask.timeout, ask.autoPause, s.me)?
+            return json_reply(201u16, sandbox_of(s, id, life.template))
+        },
+        "connect" => {
+            let slept = l.state != "running"
+            if slept { wake_sandbox(id, ask.timeout, .None, s.me)? } else if ask.timeout is .Some(n) { extend(id, n)? }
+            return json_reply(if slept { 201u16 } else { 200u16 }, sandbox_of(s, id, life.template))
+        },
+        "fork" => return fork_reply(s, id, ask, life)?,
+        "snapshots" => {
+            let name = match ask.name { .Some(n) => snapshot_name(n), .None => new_id("snap") }
+            snapshot(id, name, s.me)?
+            return json_reply(201u16, Snapshot { snapshotID: name.clone(), names: [name.clone()] })
+        },
+        _ => fail missing("there is no such address"),
+    }
+    empty_reply(204u16)
+}
+
+/// A name of E2B, such as `me/thing:v1`, as one that a snapshot can have.
+priv fn snapshot_name(text: str) -> str { if good_name(text) { text.clone() } else { name_from(text) } }
+
+@derive(std.Json)
+priv struct Forked { @std.Json(omit_empty: true) sandbox: Option<Sandbox> = .None }
+
+priv fn fork_reply(s: Server, id: str, ask: Change, life: Life) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    let n = ask.count ?? 1u64
+    if n < 1u64 || n > 64u64 { fail wrong("count is 1 to 64") }
+    let prefix = new_id("sbx")
+    let each = life.clone()
+    each.seconds = ask.timeout ?? life.seconds
+    fork_of(id, prefix, n.to_u32(), false, each, s.me)?
+    let out: Vec<Forked> = []
+    if n == 1u64 { out.push(Forked { sandbox: .Some(sandbox_of(s, prefix, life.template)) }) } else {
+        for i in 1..n + 1u64 { out.push(Forked { sandbox: .Some(sandbox_of(s, "$prefix-$i", life.template)) }) }
+    }
+    json_reply(201u16, out)
+}
+
+priv fn snapshot_route(r: Request) -> Reply needs { Stay } fails { Wrong } {
+    if r.method != "GET" { fail missing("there is no such address") }
+    let out: Vec<Snapshot> = []
+    let only = r.param("name")
+    for l in listed() {
+        if l.state == "snapshot" && (only.is_empty() || l.name == only) { out.push(Snapshot { snapshotID: l.name.clone(), names: [l.name.clone()] }) }
+    }
+    json_reply(200u16, out)
+}
+
+@derive(std.Json)
+priv struct Many { sandboxes: std.Map<str, Metrics> }
+
+priv fn many_metrics(s: Server, r: Request) -> Reply needs { Serving } fails { Refused, std.sys.IoError } {
+    let all: std.Map<str, Metrics> = std.Map.new()
+    for id in std.text.split(r.param("sandbox_ids"), ",") {
+        if good_name(id) && doing(id) is .Some(_) { all.insert(id.clone(), metrics_of(id, s.me)?) }
+    }
+    json_reply(200u16, Many { sandboxes: all })
+}

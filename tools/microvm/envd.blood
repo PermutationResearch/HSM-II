@@ -1,0 +1,88 @@
+/// What E2B's envd does inside a sandbox, done from outside: files, processes
+/// and watching. It is reached under the sandbox's address.
+namespace microvm
+
+/// Which sandbox and port a request is for, when its Host or headers say so.
+priv fn envd_target(r: Request) -> Option<(str, u16)> {
+    let id = r.header("e2b-sandbox-id")
+    let port = r.header("e2b-sandbox-port")
+    if id.is_empty() {
+        let name = name_of_host(std.text.lower(r.header("host")))
+        if !name.ends_with(".localhost") { return .None }
+        let label = name[0..name.len() - 10u64].clone()
+        let p = std.text.split_once(label, "-") ?? return .None
+        port = p.before.clone()
+        id = p.after.clone()
+    }
+    let n = std.num.parse_u64(port) ?? return .None
+    if !good_name(id) || n == 0u64 || n > 65_535u64 { return .None }
+    .Some((id, n.to_u16()))
+}
+
+priv const ENVD_PORT: u16 = 49_983u16
+
+/// The user that a request names: empty for the machine's own.
+priv fn user_of(r: Request) -> str {
+    let name = r.param("username")
+    let basic = r.header("authorization")
+    if basic.starts_with("Basic ") {
+        let made = try std.enc.base64_decode_vec(std.bytes.of_str(basic[6u64..basic.len()]), .Standard)
+        if made is .Ok(bytes) {
+            let text = std.text.from_utf8_lossy(bytes.view_of())
+            name = (std.text.split_once(text, ":") ?? std.text.Pair { before: text.clone(), after: "" }).before.clone()
+        }
+    }
+    if name == "user" { "" } else { name }
+}
+
+/// A file address may carry a signature in the place of the token.
+priv fn signed(s: Server, r: Request, id: str, operation: str) -> bool needs { std.sys.Clock } {
+    let given = r.param("signature")
+    if given.is_empty() { return false }
+    let until = r.param("signature_expiration")
+    if !until.is_empty() && (std.num.parse_u64(until) ?? 0u64).to_i64() < now_s() { return false }
+    let text = "${r.param("path")}:$operation:${r.param("username")}:${token_for(s, "envd:$id")}"
+    if !until.is_empty() { text = "$text:$until" }
+    let h = std.crypto.sha256(std.bytes.of_str(text))
+    let bytes: Vec<u8> = []
+    bytes.push_bytes(h)
+    same(given, "v1_${std.enc.base64_str(bytes.view_of(), .StandardNoPad)}")
+}
+
+priv fn envd_route(s: Server, mut c: Conn, r: Request, id: str, seg: Vec<str>) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    let first = seg.get(0u64) ?? ""
+    let _ = named(machines(), id)?
+    if first == "health" { return if doing(id) is .Some(_) { empty_reply(204u16) } else { fault_reply(503u16, "the sandbox is not running") } }
+    let token = r.header("x-access-token")
+    let files = first == "files"
+    let allowed = same(token, token_for(s, "envd:$id")) || has_key(s, r) || (files && signed(s, r, id, if r.method == "GET" { "read" } else { "write" }))
+    if !allowed { fail Wrong { status: 401u16, why: "give the sandbox's access token in X-Access-Token" } }
+    let _ = found(id)?
+    let user = user_of(r)
+    if files { return files_route(s, mut c, r, id, user, seg)? }
+    if first == "metrics" && r.method == "GET" { return envd_metrics(s, id)? }
+    if first == "envs" && r.method == "GET" { return envs_reply(id) }
+    if r.method != "POST" || seg.len() != 2 { fail missing("there is no such address") }
+    match first {
+        "process.Process" => process_call(s, mut c, r, id, user, seg[1])?,
+        "filesystem.Filesystem" => filesystem_call(s, mut c, r, id, user, seg[1])?,
+        _ => fail missing("there is no such service"),
+    }
+}
+
+@derive(std.Json)
+priv struct EnvdMetrics { cpu_count: u64, cpu_used_pct: f64, mem_total: u64, mem_used: u64, disk_total: u64, disk_used: u64, ts: i64 }
+
+priv fn envd_metrics(s: Server, id: str) -> Reply needs { Serving } fails { Refused, std.sys.IoError } {
+    let m = metrics_of(id, s.me)?
+    json_reply(200u16, EnvdMetrics { cpu_count: m.cpuCount, cpu_used_pct: m.cpuUsedPct, mem_total: m.memTotal, mem_used: m.memUsed, disk_total: m.diskTotal, disk_used: m.diskUsed, ts: m.timestampUnix })
+}
+
+priv fn envs_reply(id: str) -> Reply needs { Stay } {
+    let out: std.Map<str, str> = std.Map.new()
+    for e in (kind_in(std.path.join(machines(), id)) ?? Kind {}).env {
+        let p = std.text.split_once(e, "=") ?? std.text.Pair { before: e.clone(), after: "" }
+        out.insert(p.before.clone(), p.after.clone())
+    }
+    json_reply(200u16, out)
+}

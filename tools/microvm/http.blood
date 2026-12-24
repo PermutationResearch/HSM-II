@@ -1,0 +1,214 @@
+/// HTTP as far as the server needs it: one connection, one request after the
+/// other. Heads and bodies have fixed limits, and nobody is waited for long.
+namespace microvm
+
+priv const MOST_HEAD: u64 = 32_768u64
+priv const MOST_JSON: u64 = 1_048_576u64
+pub const MOST_UPLOAD: u64 = 536_870_912u64
+
+pub struct Conn {
+    pub sock: i32
+    /// What has come and has not been used.
+    pub held: std.bytes.Bytes = std.bytes.Bytes.new()
+    /// The request body: what of its length, or of its present chunk, is to come.
+    pub left: u64 = 0u64
+    pub chunked: bool = false
+    pub body_over: bool = true
+    /// Whether an answer has begun, and whether the connection goes on after it.
+    pub answered: bool = false
+    pub open: bool = true
+}
+
+pub struct Request {
+    pub method: str = ""
+    /// The path as sent, without the query.
+    pub path: str = ""
+    pub query: str = ""
+    /// Names in small letters.
+    pub names: Vec<str> = []
+    pub values: Vec<str> = []
+}
+
+pub fn Request.header(r: Request, name: str) -> str {
+    for i in 0..r.names.len() { if r.names[i] == name { return r.values[i].clone() } }
+    ""
+}
+
+/// A value of the query, without its escapes.
+pub fn Request.param(r: Request, name: str) -> str {
+    for p in std.text.split(r.query, "&") {
+        let kv = std.text.split_once(p, "=") ?? std.text.Pair { before: p.clone(), after: "" }
+        if unescaped(kv.before) == name { return unescaped(kv.after) }
+    }
+    ""
+}
+
+pub fn unescaped(text: str) -> str {
+    let plain: Vec<u8> = []
+    for b in std.bytes.of_str(text) { plain.push(if b == 43u8 { 32u8 } else { b }) }
+    let made = try std.enc.percent_decode_bytes(plain.view_of())
+    match made { .Ok(v) => std.text.from_utf8_lossy(v.view_of()), .Err(_) => text.clone() }
+}
+
+/// Takes in more of what the other side sends. False when it has left, or said
+/// nothing for `ms`.
+priv fn more(mut c: Conn, ms: i64) -> bool needs { std.sys.Net, std.sys.Clock, Machine } {
+    let end = std.sys.Clock.wall().ns + ms * 1_000_000
+    while true {
+        let left = (end - std.sys.Clock.wall().ns) / 1_000_000
+        if left <= 0 { return false }
+        if wait([c.sock], [TO_READ], std.num.min(left, 1000).to_i32())[0] == 0u8 { continue }
+        let into = std.bytes.Bytes.new()
+        let fd: std.os.Fd = std.os.from_raw(c.sock)
+        let got = try std.sys.Net.recv_upto(fd, mut into, 65_536u64)
+        let _ = std.os.into_raw(move fd)
+        match got {
+            .Ok(n) => { if n == 0u64 { return false }; c.held.push_bytes(into.view_of()); return true },
+            .Err(std.sys.IoError { kind, .. }) => if kind is .WouldBlock {} else { return false },
+        }
+    }
+    false
+}
+
+/// The next line, without its end.
+priv fn line_of(mut c: Conn) -> Option<str> needs { std.sys.Net, std.sys.Clock, Machine } {
+    while true {
+        let view = c.held.view_of()
+        for i in 0..view.len() {
+            if view[i] == 10u8 {
+                let end = if i > 0u64 && view[i - 1u64] == 13u8 { i - 1u64 } else { i }
+                let text = std.text.from_utf8_lossy(view[0..end])
+                c.held.consume(i + 1u64)
+                return .Some(text)
+            }
+        }
+        if view.len() > MOST_HEAD || !more(mut c, 30_000) { return .None }
+    }
+    .None
+}
+
+/// The next request, or nothing when there is none that can be answered.
+pub fn read_request(mut c: Conn) -> Option<Request> needs { std.sys.Net, std.sys.Clock, Machine } {
+    if c.held.len() == 0u64 && !more(mut c, 60_000) { return .None }
+    let first = line_of(mut c) ?? return .None
+    let words = std.text.split(first, " ")
+    if words.len() != 3 || !words[2].starts_with("HTTP/1.") || !words[1].starts_with("/") { return .None }
+    let r = Request { method: words[0].clone() }
+    let at = std.text.find(words[1], "?") ?? words[1].len()
+    r.path = words[1][0..at].clone()
+    if at < words[1].len() { r.query = words[1][at + 1..words[1].len()].clone() }
+    let size = first.len()
+    while true {
+        let l = line_of(mut c) ?? return .None
+        if l.is_empty() { break }
+        size += l.len()
+        let colon = std.text.find(l, ":") ?? return .None
+        if size > MOST_HEAD || r.names.len() >= 100 || colon == 0u64 { return .None }
+        let name = std.text.lower(l[0..colon])
+        if std.text.contains(name, " ") || std.text.contains(name, "\t") { return .None }
+        r.names.push(name)
+        r.values.push(std.text.trim(l[colon + 1u64..l.len()]))
+    }
+    c.answered = false
+    c.open = std.text.lower(r.header("connection")) != "close" && words[2] == "HTTP/1.1"
+    let coding = std.text.lower(r.header("transfer-encoding"))
+    let length = r.header("content-length")
+    // Two ways to say how long it is are how requests are smuggled.
+    if !coding.is_empty() && (coding != "chunked" || !length.is_empty()) { return .None }
+    c.chunked = coding == "chunked"
+    c.left = if length.is_empty() { 0u64 } else { std.num.parse_u64(length) ?? return .None }
+    c.body_over = !c.chunked && c.left == 0u64
+    if std.text.lower(r.header("expect")) == "100-continue" { let _ = raw_send(mut c, std.bytes.of_str("HTTP/1.1 100 Continue\r\n\r\n")) }
+    .Some(r)
+}
+
+/// The next part of the request body; nothing at its end. False in `.1` when it
+/// broke off.
+pub fn body_piece(mut c: Conn) -> (std.bytes.Bytes, bool) needs { std.sys.Net, std.sys.Clock, Machine } {
+    let none = std.bytes.Bytes.new()
+    if c.body_over { return (none, true) }
+    if c.chunked && c.left == 0u64 {
+        let l = line_of(mut c) ?? return (none, false)
+        let hex = std.text.trim((std.text.split(l, ";"))[0])
+        c.left = std.num.parse_u64_radix(hex, 16) ?? return (none, false)
+        if c.left > MOST_UPLOAD { return (none, false) }
+        if c.left == 0u64 {
+            while true { let t = line_of(mut c) ?? return (none, false); if t.is_empty() { break } }
+            c.body_over = true
+            return (none, true)
+        }
+    }
+    if c.held.len() == 0u64 && !more(mut c, 30_000) { return (none, false) }
+    let n = std.num.min(c.left, c.held.len())
+    let piece = std.bytes.Bytes.new()
+    piece.push_bytes(c.held.view_of()[0..n])
+    c.held.consume(n)
+    c.left -= n
+    if c.left == 0u64 {
+        if c.chunked { let _ = line_of(mut c) ?? return (none, false) } else { c.body_over = true }
+    }
+    (piece, true)
+}
+
+/// The whole body, if it is no longer than `most`.
+pub fn body_all(mut c: Conn, most: u64) -> Vec<u8> needs { std.sys.Net, std.sys.Clock, Machine } fails { Wrong } {
+    let all: Vec<u8> = []
+    while !c.body_over {
+        let (piece, whole) = body_piece(mut c)
+        if !whole { fail Wrong { status: 400u16, why: "the request broke off" } }
+        if all.len() + piece.len() > most { fail Wrong { status: 413u16, why: "the request is too large" } }
+        all.push_bytes(piece.view_of())
+    }
+    all
+}
+
+pub fn raw_send(mut c: Conn, bytes: [u8]) -> bool needs { std.sys.Net } {
+    let fd: std.os.Fd = std.os.from_raw(c.sock)
+    let went = try std.sys.Net.send(fd, bytes)
+    let _ = std.os.into_raw(move fd)
+    if went is .Err(_) { c.open = false; return false }
+    true
+}
+
+priv fn reason(status: u16) -> str {
+    match status {
+        101u16 => "Switching Protocols", 200u16 => "OK", 201u16 => "Created", 202u16 => "Accepted", 204u16 => "No Content",
+        400u16 => "Bad Request", 401u16 => "Unauthorized", 403u16 => "Forbidden", 404u16 => "Not Found", 409u16 => "Conflict",
+        413u16 => "Content Too Large", 415u16 => "Unsupported Media Type", 500u16 => "Internal Server Error",
+        501u16 => "Not Implemented", 502u16 => "Bad Gateway", 503u16 => "Service Unavailable", 507u16 => "Insufficient Storage",
+        _ => "Error",
+    }
+}
+
+/// The head of an answer. `length` none: it comes in chunks.
+pub fn begin_answer(mut c: Conn, status: u16, kind: str, length: Option<u64>, more_headers: Vec<str>) -> bool needs { std.sys.Net } {
+    // What was not read cannot be passed over, so the connection ends.
+    if !c.body_over { c.open = false }
+    let head = "HTTP/1.1 $status ${reason(status)}\r\nContent-Type: $kind\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n"
+    head = match length { .Some(n) => "${head}Content-Length: $n\r\n", .None => "${head}Transfer-Encoding: chunked\r\n" }
+    if !c.open { head = "${head}Connection: close\r\n" }
+    for h in more_headers { head = "$head$h\r\n" }
+    c.answered = true
+    raw_send(mut c, std.bytes.of_str("$head\r\n"))
+}
+
+pub fn send_chunk(mut c: Conn, bytes: [u8]) -> bool needs { std.sys.Net } {
+    if bytes.len() == 0u64 { return true }
+    let size: u64 = bytes.len()
+    let head = ""
+    let digits = std.bytes.of_str("0123456789abcdef")
+    while size > 0u64 { head = "${std.text.from_utf8_lossy([digits[size % 16u64]])}$head"; size /= 16u64 }
+    let all: Vec<u8> = []
+    all.push_bytes(std.bytes.of_str("$head\r\n"))
+    all.push_bytes(bytes)
+    all.push_bytes(std.bytes.of_str("\r\n"))
+    raw_send(mut c, all.view_of())
+}
+
+pub fn end_chunks(mut c: Conn) -> bool needs { std.sys.Net } { raw_send(mut c, std.bytes.of_str("0\r\n\r\n")) }
+
+/// Whether the other side has hung up, without taking anything it sends.
+pub fn hung_up(mut c: Conn) -> bool needs { std.sys.Net, std.sys.Clock, Machine } {
+    if wait([c.sock], [TO_READ], 0i32)[0] == 0u8 { return false }
+    !more(mut c, 1)
+}

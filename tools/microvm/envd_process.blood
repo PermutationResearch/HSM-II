@@ -1,0 +1,315 @@
+/// envd's process service: each process is a command of the machine that nobody
+/// has to wait for, so it goes on when a caller leaves and can be found again.
+namespace microvm
+
+@derive(std.Json)
+priv struct Config {
+    cmd: str = ""
+    args: Vec<str> = []
+    envs: std.Map<str, str> = std.Map.new()
+    @std.Json(omit_empty: true) cwd: str = ""
+}
+
+/// What is kept with the command, to tell it apart and to show it.
+@derive(std.Json)
+priv struct About { config: Config = Config {}, tag: str = "", pty: bool = false, nonce: str = "" }
+
+@derive(std.Json)
+priv struct Size { cols: u32 = 80u32, rows: u32 = 24u32 }
+
+@derive(std.Json)
+priv struct Pty { size: Size = Size {} }
+
+@derive(std.Json)
+priv struct Begin { process: Config = Config {}, pty: Option<Pty> = .None, tag: Option<str> = .None, stdin: Option<bool> = .None }
+
+@derive(std.Json)
+priv struct Selector { pid: Option<u32> = .None, tag: Option<str> = .None }
+
+@derive(std.Json)
+priv struct Input { stdin: Option<str> = .None, pty: Option<str> = .None }
+
+@derive(std.Json)
+priv struct Ask {
+    process: Selector = Selector {}
+    input: Option<Input> = .None
+    pty: Option<Pty> = .None
+    signal: std.json.Value = std.json.Value.Null
+}
+
+@derive(std.Json)
+priv struct Started { pid: u32 }
+
+@derive(std.Json)
+priv struct Data {
+    @std.Json(omit_empty: true) stdout: str = ""
+    @std.Json(omit_empty: true) stderr: str = ""
+    @std.Json(omit_empty: true) pty: str = ""
+}
+
+@derive(std.Json)
+priv struct Ended { exitCode: i32, exited: bool, status: str, @std.Json(omit_empty: true) error: str = "" }
+
+@derive(std.Json)
+priv struct Alive {}
+
+@derive(std.Json)
+priv struct ProcessEvent {
+    @std.Json(omit_empty: true) start: Option<Started> = .None
+    @std.Json(omit_empty: true) data: Option<Data> = .None
+    @std.Json(omit_empty: true) end: Option<Ended> = .None
+    @std.Json(omit_empty: true) keepalive: Option<Alive> = .None
+}
+
+@derive(std.Json)
+priv struct Told { event: ProcessEvent }
+
+@derive(std.Json)
+priv struct ProcessLine { config: Config, pid: u32, @std.Json(omit_empty: true) tag: str = "" }
+
+@derive(std.Json)
+priv struct Processes { processes: Vec<ProcessLine> }
+
+@derive(std.Json)
+priv struct Done {}
+
+priv fn about_of(j: Job) -> About {
+    let made = try std.json.decode<About>(j.about)
+    match made {
+        .Ok(a) => a.clone(),
+        // Started from the command line: only its words are known.
+        .Err(_) => About { config: Config { cmd: j.what.clone() } },
+    }
+}
+
+/// The running process that a selector names.
+priv fn selected(id: str, which: Selector) -> Job needs { Stay } fails { Wrong } {
+    let d = doing(id) ?? fail Wrong { status: 503u16, why: "the sandbox is not running" }
+    for j in d.jobs {
+        if j.over || j.what.is_empty() || about_of(j).config.cmd.is_empty() { continue }
+        if which.pid is .Some(p) && p == j.id.to_u32() { return j.clone() }
+        if which.tag is .Some(t) && !t.is_empty() && about_of(j).tag == t { return j.clone() }
+    }
+    fail missing("there is no such process")
+}
+
+/// Tells the keeper something about one command; false when it says no.
+priv fn tell(id: str, kind: u8, body: [u8], me: str) -> str needs { Stay } fails { Refused, std.sys.IoError } {
+    let line = reach(id, me)?
+    let _ = send(line, kind, body)
+    let box = Inbox {}
+    let got = answer(line, mut box, 30_000)
+    leave(line)
+    match got {
+        .Some(f) if f.kind == READY => "",
+        .Some(f) if f.kind == REFUSAL => std.text.from_utf8_lossy(f.body.view_of()),
+        _ => "the machine's keeper has stopped",
+    }
+}
+
+/// Gives a process input, waiting while it does not take it.
+priv fn feed(id: str, job: u8, bytes: [u8], me: str) needs { Stay } fails { Wrong, Refused, std.sys.IoError } {
+    let at: u64 = 0
+    let end = std.sys.Clock.wall().ns + 30_000_000_000
+    while at < bytes.len() {
+        let n = std.num.min(bytes.len() - at, 65_536u64)
+        let body: Vec<u8> = [job]
+        body.push_bytes(bytes[at..at + n])
+        let why = tell(id, FEED, body.view_of(), me)?
+        if why.is_empty() { at += n; continue }
+        if !std.text.contains(why, "not taken") { fail wrong(why) }
+        if std.sys.Clock.wall().ns > end { fail Wrong { status: 408u16, why: why.clone() } }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+}
+
+priv fn input_of(i: Input) -> Vec<u8> fails { Wrong } {
+    if i.pty is .Some(p) { return bytes_of_text(p)? }
+    bytes_of_text(i.stdin ?? "")?
+}
+
+priv fn process_call(s: Server, mut c: Conn, r: Request, id: str, user: str, method: str) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    let said: Option<Reply> = .None
+    try { said = .Some(process_method(s, mut c, r, id, user, method)?) } catch {
+        Wrong { status, why } => if c.answered { c.open = false; said = .Some(done_reply()) } else { said = .Some(fault_reply(status, why)) },
+        Refused { why } => if c.answered { c.open = false; said = .Some(done_reply()) } else { said = .Some(fault_reply(status_of(why), why)) },
+        _ => ?,
+    }
+    said ?? done_reply()
+}
+
+priv fn process_method(s: Server, mut c: Conn, r: Request, id: str, user: str, method: str) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    if doing(id) is .None {
+        if !life_in(std.path.join(machines(), id)).auto_resume { fail Wrong { status: 503u16, why: "the sandbox is paused" } }
+        go_on(id, s.me)?
+    }
+    match method {
+        "Start" => {
+            let ask: Begin = stream_request(mut c)?
+            let job = start_process(id, user, ask, s.me)?
+            follow_process(mut c, r, id, job, 0u64, s.me)?
+            return done_reply()
+        },
+        "Connect" => {
+            let ask: Ask = stream_request(mut c)?
+            let job = selected(id, ask.process)?
+            follow_process(mut c, r, id, job, job.kept, s.me)?
+            return done_reply()
+        },
+        "StreamInput" => { stream_input(mut c, id, s.me)?; return done_reply() },
+        _ => {},
+    }
+    let ask: Ask = read_json(mut c)?
+    if method == "List" {
+        let all: Vec<ProcessLine> = []
+        for j in (doing(id) ?? Doing {}).jobs {
+            if j.over || j.what.is_empty() { continue }
+            let a = about_of(j)
+            if a.config.cmd.is_empty() { continue }
+            all.push(ProcessLine { config: a.config.clone(), pid: j.id.to_u32(), tag: a.tag.clone() })
+        }
+        return json_reply(200u16, Processes { processes: all })
+    }
+    let job = selected(id, ask.process)?
+    match method {
+        "SendInput" => feed(id, job.id, input_of(ask.input ?? Input {})?.view_of(), s.me)?,
+        "SendSignal" => {
+            let named = ask.signal.as_str() ?? ""
+            let number = ask.signal.as_u64() ?? 0u64
+            let sign: u8 = if named == "SIGNAL_SIGKILL" || number == 9u64 { 9u8 } else if named == "SIGNAL_SIGTERM" || number == 15u64 { 15u8 } else { fail wrong("the signal is SIGNAL_SIGTERM or SIGNAL_SIGKILL") }
+            let why = tell(id, STOP_JOB, [job.id, sign], s.me)?
+            if !why.is_empty() { fail wrong(why) }
+        },
+        "CloseStdin" => {
+            let why = tell(id, SHUT, [job.id], s.me)?
+            if !why.is_empty() { fail wrong(why) }
+        },
+        "Update" => {
+            let size = (ask.pty ?? fail wrong("pty is needed")).size
+            let body: Vec<u8> = [job.id]
+            body.push_bytes(two(size.rows.to_u16())[0..2])
+            body.push_bytes(two(size.cols.to_u16())[0..2])
+            let why = tell(id, RESIZE, body.view_of(), s.me)?
+            if !why.is_empty() { fail wrong(why) }
+        },
+        _ => fail missing("there is no such method"),
+    }
+    json_reply(200u16, Done {})
+}
+
+priv fn start_process(id: str, user: str, ask: Begin, me: str) -> Job needs { Stay } fails { Wrong, Refused, std.sys.IoError } {
+    if ask.process.cmd.is_empty() { fail wrong("process.cmd is needed") }
+    let words: Vec<str> = [ask.process.cmd.clone()]
+    for a in ask.process.args { words.push(a.clone()) }
+    let env: Vec<str> = []
+    for n in ask.process.envs.keys_view() { env.push("$n=${ask.process.envs.get_view(n) ?? ""}") }
+    let size = match ask.pty { .Some(p) => p.size.clone(), .None => Size {} }
+    let terminal = ask.pty is .Some(_)
+    let tag = match ask.tag { .Some(t) => t.clone(), .None => "" }
+    let about = About { config: ask.process.clone(), tag, pty: terminal, nonce: random_hex(8u64) }
+    let o = Order {
+        words, folder: ask.process.cwd.clone(), env, user: user.clone(), terminal, detached: true,
+        keep_input: terminal || (ask.stdin ?? false), framed: true, rows: size.rows.to_u16(), cols: size.cols.to_u16(),
+    }
+    let line = reach(id, me)?
+    as_set(id, mut o)
+    let _ = send(line, ABOUT, std.bytes.of_str(std.json.encode(about)))
+    let _ = send(line, RUN, order_bytes(o).view_of())
+    let made = std.num.parse_u64(answer_to(line)?) ?? fail wrong("the process did not start")
+    Job { id: made.to_u8(), what: o.words[0].clone(), about: std.json.encode(about), framed: true }
+}
+
+/// What has been written to a log since `at`, as events. The new place in it.
+priv fn pass_on(mut c: Conn, path: str, at: u64, terminal: bool) -> u64 needs { Stay } fails { Refused, std.sys.IoError } {
+    let place = at
+    while there(path) {
+        let pieces = frames_from(path, place)?
+        if pieces.0.is_empty() { break }
+        place = pieces.1
+        for f in pieces.0 {
+            let text = std.enc.base64_str(f.body.view_of(), .Standard)
+            let data = if terminal { Data { pty: text } } else if f.kind == ERR { Data { stderr: text } } else { Data { stdout: text } }
+            if !stream_message(mut c, Told { event: ProcessEvent { data: .Some(data) } }) { return place }
+        }
+    }
+    place
+}
+
+/// Streams a process's output until it ends or the caller leaves.
+priv fn follow_process(mut c: Conn, r: Request, id: str, job: Job, from: u64, me: str) needs { Serving } fails { Refused, std.sys.IoError } {
+    let dir = named(machines(), id)?
+    let about = about_of(job)
+    let path = log_of(dir, job.id)
+    if !start_stream(mut c) { return }
+    let _ = stream_message(mut c, Told { event: ProcessEvent { start: .Some(Started { pid: job.id.to_u32() }) } })
+    let limit = std.num.parse_u64(r.header("connect-timeout-ms")) ?? 0u64
+    let began = std.sys.Clock.wall().ns
+    let ping = std.num.max(std.num.parse_u64(r.header("keepalive-ping-interval")) ?? 50u64, 1u64).to_i64() * 1_000_000_000
+    let last = began
+    let at = from
+    while c.open {
+        // The state first: what was printed before it ended is then in the log.
+        let found: Option<Job> = .None
+        for j in doing_in(dir).jobs { if j.id == job.id && about_of(j).nonce == about.nonce { found = .Some(j.clone()) } }
+        let before = at
+        at = pass_on(mut c, path, at, about.pty)?
+        let .Some(now) = found else { end_stream(mut c, 404u16, "the process is gone"); return }
+        if now.over {
+            let code = now.code.to_i32()
+            let status = if code > 128 { "signal: ${code - 128}" } else { "exit status $code" }
+            let _ = stream_message(mut c, Told { event: ProcessEvent { end: .Some(Ended { exitCode: code, exited: code <= 128, status, error: if code == 0 { "" } else { status.clone() } }) } })
+            end_stream(mut c, 0u16, "")
+            return
+        }
+        if !there(std.path.join(dir, "line")) { end_stream(mut c, 503u16, "the sandbox stopped"); return }
+        if hung_up(mut c) { c.open = false; return }
+        let time = std.sys.Clock.wall().ns
+        if limit > 0u64 && (time - began) / 1_000_000 >= limit.to_i64() {
+            let _ = tell(id, STOP_JOB, [job.id, 9u8], me)?
+            end_stream(mut c, 408u16, "the process did not end within its time")
+            return
+        }
+        if time - last >= ping { last = time; let _ = stream_message(mut c, Told { event: ProcessEvent { keepalive: .Some(Alive {}) } }) }
+        if before == at { std.sys.Clock.sleep(std.time.millis(20)) }
+    }
+}
+
+@derive(std.Json)
+priv struct Opening { process: Selector = Selector {} }
+
+@derive(std.Json)
+priv struct More { input: Input = Input {} }
+
+@derive(std.Json)
+priv struct Piece { start: Option<Opening> = .None, data: Option<More> = .None }
+
+/// Input as it comes, one envelope after the other.
+priv fn stream_input(mut c: Conn, id: str, me: str) needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    let held = std.bytes.Bytes.new()
+    let job: u8 = 0
+    while true {
+        if envelope_length(held.view_of()) is .Some(n) {
+            if n > MOST_JSON { fail wrong("the message is too large") }
+            if held.len() >= n + 5u64 {
+                let flag = held.view_of()[0]
+                let piece: Piece = decoded(std.text.from_utf8_lossy(held.view_of()[5u64..n + 5u64]))?
+                held.consume(n + 5u64)
+                if (flag & END_OF_STREAM) != 0u8 { break }
+                if piece.start is .Some(o) { job = selected(id, o.process)?.id }
+                if piece.data is .Some(m) {
+                    if job == 0u8 { fail wrong("the first message names the process") }
+                    feed(id, job, input_of(m.input)?.view_of(), me)?
+                }
+                continue
+            }
+        }
+        if c.body_over { break }
+        let (more_of_it, whole) = body_piece(mut c)
+        if !whole { fail wrong("the stream broke off") }
+        held.push_bytes(more_of_it.view_of())
+    }
+    if start_stream(mut c) {
+        let _ = stream_message(mut c, Done {})
+        end_stream(mut c, 0u16, "")
+    }
+}
