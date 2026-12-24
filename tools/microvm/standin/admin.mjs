@@ -347,6 +347,24 @@ await step("teams and people, from the command line", async () => {
   assert.equal((await go(first, "slow1")).status, 202);
   assert.equal((await go(second, "slow2")).status, 429);
   await api("POST", `/admin/teams/${id}/builds/cancel`, admin);
+  // A template that is deleted takes its running build with it.
+  assert.equal((await go(second, "slow2")).status, 202);
+  const where = execSync(`sudo find /tmp/mv -path '*builds/${second.json.buildID}/pid'`);
+  const group = execSync(`sudo cat ${String(where).trim()}`)
+    .toString()
+    .trim();
+  const going = () => {
+    try {
+      execSync(`sudo kill -0 -- -${group} 2>/dev/null`);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  assert.ok(going());
+  assert.equal((await api("DELETE", "/templates/slow2", key)).status, 204);
+  for (let i = 0; i < 50 && going(); i++) await pause(100);
+  assert.ok(!going());
   cli("user", "create", "b@example.test");
   cli("user", "add", "b@example.test", id);
   assert.match(cli("user", "list"), /b@example\.test/);
@@ -387,6 +405,66 @@ await step("teams and people, from the command line", async () => {
   assert.equal((await api("DELETE", "/templates/betas", other)).status, 404);
   assert.equal((await api("PATCH", "/templates/betas", key, { public: true })).status, 200);
   assert.equal((await api("GET", "/templates/betas", other)).status, 200);
+
+  // Is a name free: 404 where it is, 403 where it is another team's.
+  const alias = (name, who) => api("GET", `/templates/aliases/${name}`, who);
+  assert.deepEqual((await alias("betas", key)).json, { templateID: "betas", public: true });
+  assert.equal((await alias("betas", other)).status, 403);
+  assert.equal((await alias("betas:nightly", key)).status, 404);
+  assert.equal((await alias("no-such", key)).status, 404);
+  const wrong = await alias("be.tas", key);
+  assert.equal(wrong.status, 400);
+  assert.equal(
+    wrong.json.message,
+    "Invalid alias: invalid alias 'be.tas': must match ^[a-z0-9-_]+$",
+  );
+  const named = await api("POST", "/v3/templates", key, { name: "no dots.here" });
+  assert.equal(named.status, 400);
+  assert.equal(named.json.message, "invalid alias 'no dots.here': must match ^[a-z0-9-_]+$");
+
+  // Tags, as vibemon takes and refuses them.
+  const listed = async () =>
+    (await api("GET", "/templates/betas/tags", key)).json.map((t) => t.tag).sort();
+  const refused = async (method, body, status, message) => {
+    const got = await api(method, "/templates/tags", key, body);
+    assert.equal(got.status, status);
+    assert.equal(got.json.message, message);
+  };
+  assert.deepEqual(await listed(), ["default"]);
+  const tagged = await api("POST", "/templates/tags", key, { target: "betas", tags: ["V1", "v1"] });
+  assert.equal(tagged.status, 201);
+  assert.deepEqual(tagged.json, { tags: ["v1"], buildID: "betas" });
+  assert.deepEqual(await listed(), ["default", "v1"]);
+  await refused("POST", { target: "betas", tags: [] }, 400, "tags must not be empty");
+  await refused(
+    "POST",
+    { target: "betas", tags: ["no spaces"] },
+    400,
+    "invalid tag 'no spaces': must match ^[a-z0-9-_.]+$",
+  );
+  await refused(
+    "POST",
+    { target: "betas:gone", tags: ["v2"] },
+    404,
+    "tag 'gone' does not exist for template 'betas'",
+  );
+  await refused(
+    "DELETE",
+    { name: "betas", tags: ["default"] },
+    400,
+    "the 'default' tag cannot be deleted",
+  );
+  await refused(
+    "DELETE",
+    { name: "betas", tags: ["v9"] },
+    404,
+    "none of the tags exist for template 'betas'",
+  );
+  assert.equal(
+    (await api("DELETE", "/templates/tags", key, { name: "betas", tags: ["v1"] })).status,
+    204,
+  );
+  assert.deepEqual(await listed(), ["default"]);
 });
 await step("a sandbox keeps itself alive, and only itself", async () => {
   const own = `http://self.microvm.internal/sandboxes/${box.sandboxId}`;
@@ -1177,6 +1255,21 @@ await step("a deleted template leaves nothing, and old steps go", async () => {
   assert.equal(sent.json.present, false);
   await fetch(sent.json.url, { method: "PUT", body: "a file for a build" });
   assert.equal((await file()).json.present, true);
+  // No more than 48 steps are kept: those used last.
+  const steps = `${process.env.MICROVM_HOME}/steps`;
+  execSync(
+    `sudo sh -c 'for i in $(seq 1 60); do mkdir -p ${steps}/old-$i && touch -d "@$(($(date +%s) - 7200 + i))" ${steps}/old-$i; done'`,
+  );
+  const stale = () =>
+    execSync(`sudo sh -c 'find ${steps} -mindepth 1 -maxdepth 1 -mmin +30 | wc -l'`, {
+      encoding: "utf8",
+    }).trim();
+  execSync(`sudo sh -c 'touch -d "1 hour ago" ${steps}/*'`);
+  const all = Number(left("steps"));
+  await build_();
+  assert.equal(left("steps"), "48");
+  // The step that was done before and used again is no longer stale.
+  assert.ok(Number(stale()) < 48, `${stale()} of ${all} are stale`);
   await restart("MICROVM_STEP_DAYS=0");
   assert.equal((await file()).json.present, false);
   await build_();
@@ -1779,6 +1872,34 @@ await step(
   },
   90_000,
 );
+await step("who reaches a sandbox's ports without a key is the owner's setting", async () => {
+  // A server in the sandbox, asked by the sandbox's address with no token or key.
+  const reach = async (box) => {
+    await box.commands.run("python3 -m http.server 8000", { background: true });
+    for (let i = 0; ; i++) {
+      const got = await fetch(`${url}/sandboxes/${box.sandboxId}/ports/8000/`);
+      if (got.status !== 502 || i === 50) return got.status;
+      await pause(100);
+    }
+  };
+  const make = (allowPublicTraffic) =>
+    Sandbox.create("base", {
+      timeoutMs: 60_000,
+      ...(allowPublicTraffic === undefined ? {} : { network: { allowPublicTraffic } }),
+    });
+  const seen = async () => {
+    const boxes = [await make(), await make(true), await make(false)];
+    const statuses = await Promise.all(boxes.map(reach));
+    await Promise.all(boxes.map((box) => box.kill()));
+    return statuses;
+  };
+  assert.deepEqual(await seen(), [403, 200, 403]);
+  await restart("MICROVM_PUBLIC_PORTS=true");
+  assert.deepEqual(await seen(), [200, 200, 403]);
+  await restart("", "--public-ports");
+  assert.deepEqual(await seen(), [200, 200, 403]);
+  await restart("");
+});
 await step("an image with an init system has it as its first process", async () => {
   // Stands for systemd: it notes who it is, says it is up, and reaps.
   const script =

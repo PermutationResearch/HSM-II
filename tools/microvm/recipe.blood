@@ -328,7 +328,12 @@ priv fn to_do(b: Build, l: Line, what: str, mut s: Stage) -> bool needs { Stay }
     let dir = std.path.join(steps(), key)
     let old = there(dir) && !b.fresh && s.machine.is_empty()
     std.sys.Stdio.eprintln("[${l.at}] ${l.word} ${l.rest}${if old { " (kept)" } else { "" }}")
-    if old { s.image.key = key; s.disk = std.path.join(dir, "disk") }
+    if old {
+        s.image.key = key
+        s.disk = std.path.join(dir, "disk")
+        // What was used last is kept longest.
+        let _ = try std.sys.Fs.write_atomic(std.path.join(dir, "used"), std.bytes.of_str(""))
+    }
     !old
 }
 

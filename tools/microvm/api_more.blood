@@ -331,15 +331,20 @@ priv fn cancel_builds() -> Cancelled needs { Stay } fails { Refused, std.sys.IoE
         let read: Option<Built> = try built(e.name)
         let .Some(b) = read else { continue }
         if b.status != "building" { continue }
-        let text: Option<str> = try std.sys.Fs.read_text(std.path.join(std.path.join(std.path.join(home(), "builds"), e.name), "pid"))
-        let pid = std.num.parse_u64(std.text.trim(text ?? "")) ?? 0u64
-        if pid > 1u64 && stop_group(pid) { n += 1u64 } else { failed += 1u64 }
+        if stop_build(std.path.join(std.path.join(home(), "builds"), e.name)) { n += 1u64 } else { failed += 1u64 }
         b.status = "error"
         b.reason = "cancelled"
         b.finishedAt = time_text()
         note_build(b)?
     }
     Cancelled { cancelledCount: n, failedCount: failed }
+}
+
+/// Stops the programs of the build that is kept in `dir`.
+fn stop_build(dir: str) -> bool needs { std.sys.Fs, std.sys.Process } {
+    let text: Option<str> = try std.sys.Fs.read_text(std.path.join(dir, "pid"))
+    let pid = std.num.parse_u64(std.text.trim(text ?? "")) ?? 0u64
+    pid > 1u64 && stop_group(pid)
 }
 
 /// A build leads its own group, which holds the programs that it started.

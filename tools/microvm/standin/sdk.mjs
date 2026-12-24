@@ -55,6 +55,13 @@ await step("files and processes answer as envd does", async () => {
     });
     return { status: r.status, ...(await r.json()) };
   };
+  // A file of which nothing was said has no `metadata` at all.
+  const octets = { "Content-Type": "application/octet-stream" };
+  const plain = await (await file("/tmp/bare", octets, { method: "POST", body: "x" })).json();
+  assert.equal(plain[0].name, "bare", JSON.stringify(plain));
+  assert.ok(!("metadata" in plain[0]), JSON.stringify(plain));
+  const { entry } = await rpc("filesystem.Filesystem/Stat", { path: "/tmp/bare" });
+  assert.ok(!("metadata" in entry), JSON.stringify(entry));
   // What a header says of a file is kept with it.
   const put = await file(
     "/var/tmp/about/m.txt",

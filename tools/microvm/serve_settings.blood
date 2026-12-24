@@ -16,6 +16,9 @@ pub struct ServeSettings {
     /// `off`, or `info` for a line for each request.
     pub log: str = ""
     pub log_json: bool = false
+    /// A sandbox's ports answer anyone who can reach the server, unless it was
+    /// made to be private. Off unless the owner says so.
+    pub open_ports: bool = false
 }
 
 /// What was given, else what the environment says.
@@ -24,6 +27,12 @@ pub fn setting(given: Option<str>, variable: str) -> str needs { std.sys.Env } {
         .Some(g) => g.clone(),
         .None => std.sys.Env.var(variable) ?? "",
     }
+}
+
+pub fn yes_or_no(text: str, what: str) -> bool fails { Refused } {
+    if text == "1" || text == "true" { return true }
+    if !(text.is_empty() || text == "0" || text == "false") { fail Refused { why: "$what is true or false" } }
+    false
 }
 
 pub fn count(text: str, what: str) -> u64 fails { Refused } {

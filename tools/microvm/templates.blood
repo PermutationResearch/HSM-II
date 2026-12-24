@@ -185,6 +185,8 @@ pub fn remove_template(name: str) needs { Stay } fails { Refused, std.sys.IoErro
     for e in std.sys.Fs.list(builds()) ?? [] {
         let made: Option<Built> = try built(e.name)
         if made is .Some(b) && b.templateID == name {
+            // One that is still going would bring the template back.
+            if b.status == "building" { let _ = stop_build(std.path.join(builds(), e.name)) }
             for f in ["build.json", "log"] {
                 let held = hold_shared(team_rel("builds/${e.name}/$f"))?
                 defer { release_shared(held) }
@@ -201,8 +203,14 @@ pub fn kept_for() -> i64 needs { std.sys.Env } {
     (std.num.parse_u64(std.sys.Env.var("MICROVM_STEP_DAYS") ?? "") ?? 7u64).to_i64() * 86_400_000_000_000i64
 }
 
-/// Throws away what builds left that is older than that. A step that is gone is
-/// done again, and a file that is gone is sent again.
+/// The most steps of builds that are kept, as vibemon keeps them.
+priv const MOST_STEPS: u64 = 48u64
+
+priv struct StepKept { at: i64, path: str }
+
+/// Throws away what builds left that is older than that, and of the kept steps
+/// all but those used last. A step that is gone is done again, and a file that
+/// is gone is sent again.
 priv fn trim_steps() needs { Stay } fails { std.sys.IoError } {
     let oldest = std.sys.Clock.wall().ns - kept_for()
     for top in [steps(), std.path.join(home(), "uploads")] {
@@ -214,6 +222,14 @@ priv fn trim_steps() needs { Stay } fails { std.sys.IoError } {
             }
         }
     }
+    let kept: Vec<StepKept> = []
+    for e in std.sys.Fs.list(steps()) ?? [] {
+        let path = std.path.join(steps(), e.name)
+        let found: Option<std.sys.Stat> = try std.sys.Fs.stat(path)
+        if found is .Some(s) { kept.push(StepKept { at: s.modified.ns, path: path.clone() }) }
+    }
+    kept.sort_by { a, b => std.Ord.cmp(b.at, a.at) }
+    for i in MOST_STEPS..std.num.max(kept.len(), MOST_STEPS) { std.sys.Fs.remove_tree(kept[i].path)? }
 }
 
 // Builds through the server ------------------------------------------------------

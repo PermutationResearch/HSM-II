@@ -22,7 +22,7 @@ pub struct Wrong { pub status: u16, pub why: str, pub code: str = "" }
 /// What a handler answers; status 0 when it has answered itself.
 pub struct Reply { pub status: u16 = 200u16, pub body: str = "", pub kind: str = "application/json", pub headers: Vec<str> = [] }
 
-pub struct Server { pub me: str, pub key: str, pub port: u16, pub listen: str, pub domain: str, pub tls_port: u16, pub max_builds: u64, pub log: bool, pub log_json: bool, pub secret: str, pub node_id: str }
+pub struct Server { pub me: str, pub key: str, pub port: u16, pub listen: str, pub domain: str, pub tls_port: u16, pub max_builds: u64, pub log: bool, pub log_json: bool, pub secret: str, pub node_id: str, pub open_ports: bool }
 
 priv fn done_reply() -> Reply { Reply { status: 0u16 } }
 priv fn empty_reply(status: u16) -> Reply { Reply { status } }
@@ -336,7 +336,7 @@ pub fn serve(listen: str, port: u16, told: ServeSettings, cluster: ClusterOption
     let (secret, node_id) = start_member(cluster, listen, real, me)?
     let key = server_key()?
     let s = Server {
-        me: me.clone(), key, port: real, listen: listen.clone(), tls_port, max_builds: told.max_builds, log: told.log == "info", log_json: told.log_json, secret, node_id,
+        me: me.clone(), key, port: real, listen: listen.clone(), tls_port, max_builds: told.max_builds, log: told.log == "info", log_json: told.log_json, secret, node_id, open_ports: told.open_ports,
         domain: if told.domain.is_empty() { "localhost:$real" } else { std.text.lower(told.domain) },
     }
     // Where the egress proxies send what a sandbox asks about itself.

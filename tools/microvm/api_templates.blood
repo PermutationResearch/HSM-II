@@ -92,6 +92,53 @@ priv fn shown(name: str, with_builds: bool) -> Shown needs { Stay } {
 }
 
 /// The name of a template, without a tag.
+/// Letters from a to z, digits, `-`, `_`, and `.` where `dots` says so.
+priv fn identifier(text: str, dots: bool) -> bool {
+    for b in std.bytes.of_str(text) { if !((b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8) || b == 45u8 || b == 95u8 || (dots && b == 46u8)) { return false } }
+    !text.is_empty()
+}
+
+priv fn like_uuid(text: str) -> bool {
+    let hex = 0u64
+    for b in std.bytes.of_str(text) {
+        if (b >= 48u8 && b <= 57u8) || (b >= 97u8 && b <= 102u8) { hex += 1u64 }
+        else if b != 45u8 { return false }
+    }
+    hex == 32u64 && (text.len() == 32 || text.len() == 36)
+}
+
+priv fn checked_tag(raw: str) -> str fails { Wrong } {
+    let tag = std.text.lower(std.text.trim(raw))
+    if !identifier(tag, true) { fail wrong("invalid tag '$raw': must match ^[a-z0-9-_.]+$$") }
+    if like_uuid(tag) { fail wrong("invalid tag '$raw': tags cannot be UUIDs") }
+    tag
+}
+
+priv fn checked_tags(asked: Vec<str>) -> Vec<str> fails { Wrong } {
+    if asked.is_empty() { fail wrong("tags must not be empty") }
+    let out: Vec<str> = []
+    for raw in asked {
+        let tag = checked_tag(raw)?
+        if !out.contains(tag) { out.push(tag.clone()) }
+    }
+    out
+}
+
+/// A name as vibemon takes it, `TEAM/NAME:TAG` with all but the name left out
+/// as wished, in small letters.
+priv fn checked_name(raw: str) -> str fails { Wrong } {
+    let whole = std.text.lower(std.text.trim(raw))
+    if whole.is_empty() { fail wrong("name must not be empty") }
+    let p = std.text.split_once(whole, ":") ?? std.text.Pair { before: whole.clone(), after: "" }
+    let q = std.text.split_once(p.before, "/") ?? std.text.Pair { before: "", after: p.before.clone() }
+    let space = q.before.clone()
+    let name = q.after.clone()
+    if p.before.contains("/") && !identifier(space, false) { fail wrong("invalid namespace '$space': must match ^[a-z0-9-_]+$$") }
+    if !identifier(name, false) || name.len() > 128 { fail wrong("invalid alias '$name': must match ^[a-z0-9-_]+$$") }
+    if whole.contains(":") { let _ = checked_tag(p.after)? }
+    whole
+}
+
 priv fn bare_name(text: str) -> str {
     let p = std.text.split_once(text, ":") ?? std.text.Pair { before: text.clone(), after: "" }
     if good_name(p.before) { p.before.clone() } else { name_from(p.before) }
@@ -100,9 +147,9 @@ priv fn bare_name(text: str) -> str {
 priv fn announce(mut c: Conn) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
     let ask: NewTemplate = read_json(mut c)?
     let text = if ask.name.is_empty() { ask.alias.clone() } else { ask.name.clone() }
-    if text.is_empty() { fail wrong("name is needed") }
-    let name = bare_name(text)
-    let tag = (std.text.split_once(text, ":") ?? std.text.Pair { before: "", after: "" }).after.clone()
+    let named = checked_name(text)?
+    let name = bare_name(named)
+    let tag = (std.text.split_once(named, ":") ?? std.text.Pair { before: "", after: "" }).after.clone()
     if template_names_all().contains(name) && !may_change(name) { fail wrong("another team or the operator has a template of this name") }
     let held = hold_template(name)?
     defer { release_shared(held) }
@@ -314,17 +361,26 @@ priv fn template_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Rep
         let held = hold_template(name)?
         defer { release_shared(held) }
         let t = template_in(held.text)
-        if !may_change(name) { fail missing("there is no template $name") }
+        if !may_change(name) || !template_names_all().contains(name) { fail missing("template '$name' not found") }
         if post {
+            let tags = checked_tags(ask.tags)?
+            // The tag that is handed on has to be there.
+            let from = (std.text.split_once(ask.target, ":") ?? std.text.Pair { before: "", after: "" }).after.clone()
+            let has = from.is_empty() || from == "default" || from == "latest"
+            for o in t.tags { if o.tag == from { has = true } }
+            if !has { fail missing("tag '$from' does not exist for template '$name'") }
             let target = resolve_template(ask.target)?
-            if !template_names().contains(target) { fail missing("there is no template ${ask.target}") }
-            for tag in ask.tags { tag_template(mut t, tag, target) }
+            if !template_names().contains(target) { fail missing("template '${ask.target}' not found") }
+            for tag in tags { tag_template(mut t, tag, target) }
             note_template(held, t)?
-            return json_reply(201u16, Tagged { tags: ask.tags.clone(), buildID: target })
+            return json_reply(201u16, Tagged { tags, buildID: target })
         }
         if r.method == "DELETE" {
+            let tags = checked_tags(ask.tags)?
+            if tags.contains("default") { fail wrong("the 'default' tag cannot be deleted") }
             let kept: Vec<TagMade> = []
-            for o in t.tags { if !ask.tags.contains(o.tag) { kept.push(o.clone()) } }
+            for o in t.tags { if !tags.contains(o.tag) { kept.push(o.clone()) } }
+            if kept.len() == t.tags.len() { fail missing("none of the tags exist for template '$name'") }
             t.tags = kept
             note_template(held, t)?
             return empty_reply(204u16)
@@ -333,12 +389,8 @@ priv fn template_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Rep
     }
     let name = bare_name(unescaped(seg[1]))
     // Another team's template is as if it were not there.
-    if seg[1] != "aliases" && template_names_all().contains(name) && !(if get { may_use(name) } else { may_change(name) }) { fail missing("there is no template $name") }
-    if seg.len() == 3 && seg[1] == "aliases" {
-        let alias = bare_name(unescaped(seg[2]))
-        if !template_names().contains(alias) { fail missing("there is no template $alias") }
-        return json_reply(200u16, Alias { templateID: alias.clone(), isPublic: template_info(alias).isPublic })
-    }
+    if seg[1] != "aliases" && template_names_all().contains(name) && !(if get { may_use(name) } else { may_change(name) }) { fail missing("template '$name' not found") }
+    if seg.len() == 3 && seg[1] == "aliases" { return alias_reply(unescaped(seg[2]))? }
     if seg.len() == 4 && seg[2] == "files" && get {
         let hash = seg[3].clone()
         if !good_hash(hash) { fail wrong("a hash has letters and digits") }
@@ -364,10 +416,17 @@ priv fn template_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Rep
         if get && what == "logs" { return json_reply(200u16, Logs { logs: entries(id, number_param(r, "cursor", 0u64), log_page(r)?)? }) }
         fail missing("there is no such address")
     }
-    if !template_names().contains(name) { fail missing("there is no template $name") }
+    if !template_names().contains(name) { fail missing("template '$name' not found") }
     if seg.len() == 3 && seg[2] == "tags" && get {
         let all: Vec<TagShown> = []
-        for t in template_info(name).tags { all.push(TagShown { tag: t.tag.clone(), buildID: t.target.clone(), createdAt: t.createdAt.clone() }) }
+        let info = template_info(name)
+        let had = false
+        for t in info.tags {
+            if t.tag == "default" { had = true }
+            all.push(TagShown { tag: t.tag.clone(), buildID: t.target.clone(), createdAt: t.createdAt.clone() })
+        }
+        // Every template goes by `default` until that is pointed elsewhere.
+        if !had { all.push(TagShown { tag: "default", buildID: name.clone(), createdAt: info.createdAt.clone() }) }
         return json_reply(200u16, all)
     }
     if seg.len() != 2 { fail missing("there is no such address") }
@@ -383,6 +442,22 @@ priv fn template_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Rep
         return json_reply(200u16, Names { names: [name.clone()] })
     }
     fail missing("there is no such address")
+}
+
+/// Whether a name is free, as E2B's client asks it: 404 for one that is not
+/// there, 403 for another's.
+priv fn alias_reply(asked: str) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    let named = try checked_name(asked)
+    let whole = match named { .Ok(w) => w.clone(), .Err(e) => fail wrong("Invalid alias: ${e.why}") }
+    let p = std.text.split_once(whole, ":") ?? std.text.Pair { before: whole.clone(), after: "" }
+    let alias = bare_name(p.before)
+    if !template_names_all().contains(alias) { fail missing("template '$asked' not found") }
+    if !may_change(alias) { fail Wrong { status: 403u16, why: "You don't have access to template '$asked'" } }
+    let t = template_info(alias)
+    let tagged = p.after.is_empty() || p.after == "default"
+    for o in t.tags { if o.tag == p.after { tagged = true } }
+    if !tagged { fail missing("tag does not exist for template '$asked'") }
+    json_reply(200u16, Alias { templateID: alias.clone(), isPublic: t.isPublic })
 }
 
 /// How many lines of a build's log one answer may hold: vibemon's 100.

@@ -452,7 +452,7 @@ priv fn create(s: Server, mut c: Conn, r: Request) -> Reply needs { Serving } fa
     // A create that fails leaves the key free for another try.
     let done = false
     defer { if !done && !once.is_empty() { let _ = try std.sys.Fs.remove(kept) } }
-    let public = false
+    let public = s.open_ports
     let mask = ""
     let https: Vec<u64> = []
     let internet = ask.allow_internet_access ?? true

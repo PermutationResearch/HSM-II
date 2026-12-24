@@ -348,7 +348,8 @@ Served, under `/`, `/v2` or `/v3` as E2B has them:
   `E2b-Sandbox-Id` and `E2b-Sandbox-Port`, or the name
   `PORT-ID.localhost`. It wants the sandbox's `e2b-traffic-access-token` or a
   key, unless the sandbox was made with `allowPublicTraffic` (E2B and vibemon
-  open it unless told not to; here it is shut unless told).
+  open it unless told not to; here it is shut unless told, or unless the server
+  has `--public-ports`).
 - by the headers or the name, a page of any site may ask (CORS), failures are
   told as E2B's proxy tells them, and `/init`, `/freeze` and the like are not to
   be had: those are under `/sandboxes/ID/envd/`.
@@ -390,6 +391,11 @@ for `COPY`, are thrown away after 7 days (`MICROVM_STEP_DAYS`), and all at once 
 `MICROVM_PORT` and `MICROVM_DOMAIN`; `MICROVM_ADMIN_TOKEN` gives the operator's
 key in place of the one the server makes. Also:
 
+- `--public-ports`, or `MICROVM_PUBLIC_PORTS=true`, makes the ports of a new
+  sandbox answer anyone who reaches the server, as E2B and vibemon do, unless
+  the sandbox is made with `allowPublicTraffic: false`. Without it they are
+  private unless the sandbox is made with `allowPublicTraffic: true`. In a
+  cluster it is set on each node, and the node that makes the sandbox decides.
 - `--tls-listen ADDRESS:PORT` with `--tls-cert` and `--tls-key` takes TLS there
   too, HTTP/2 or HTTP/1.1, through `template/tls.py`, which turns each stream
   of HTTP/2 into a request of its own to the server; the headers' compression is

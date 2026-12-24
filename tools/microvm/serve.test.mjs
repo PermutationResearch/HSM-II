@@ -71,24 +71,27 @@ test("a sandbox is made, seen, paused, woken, copied, saved and ended", { skip }
     network: { denyOut: ["example.com"] },
   });
 
-  const made = await s.want(
-    201,
-    "POST",
-    "/sandboxes",
-    { templateID: "tiny", timeout: 600, metadata: { who: "test a" }, envVars: { GREETING: "hi" } },
-    { "Idempotency-Key": "once" },
-  );
+  const ask = {
+    templateID: "tiny",
+    timeout: 600,
+    metadata: { who: "test a" },
+    envVars: { GREETING: "hi" },
+  };
+  const made = await s.want(201, "POST", "/sandboxes", ask, { "Idempotency-Key": "once" });
   const id = made.sandboxID;
   assert.match(id, /^sbx-/);
   assert.ok(made.envdAccessToken);
-  const again = await s.want(
-    201,
+  const again = await s.want(201, "POST", "/sandboxes", ask, { "Idempotency-Key": "once" });
+  assert.equal(again.sandboxID, id);
+  // The key stands for that request only, as vibemon keeps it.
+  const other = await s.want(
+    409,
     "POST",
     "/sandboxes",
     { templateID: "tiny" },
     { "Idempotency-Key": "once" },
   );
-  assert.equal(again.sandboxID, id);
+  assert.equal(other.error_code, "idempotency_request_mismatch");
   assert.equal(b.ok("exec", id, "--", "/probe", "env", "GREETING").split("\n")[0], "hi");
 
   const found = await s.want(
@@ -238,6 +241,7 @@ test(
     await s.want(200, "GET", `/templates/aliases/mine`);
     await s.want(201, "POST", "/templates/tags", { target: "mine", tags: ["old"] });
     assert.deepEqual((await s.want(200, "GET", `/templates/mine/tags`)).map((x) => x.tag).sort(), [
+      "default",
       "old",
       "v1",
     ]);

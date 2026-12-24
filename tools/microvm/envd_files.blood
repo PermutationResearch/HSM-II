@@ -33,7 +33,7 @@ priv struct FileEntry {
     modifiedTime: str
     @std.Json(omit_empty: true) symlinkTarget: str = ""
     isSymlink: bool
-    metadata: Option<std.Map<str, str>> = .None
+    @std.Json(omit_empty: true) metadata: Option<std.Map<str, str>> = .None
 }
 
 priv fn entry_of(f: Found) -> FileEntry {
@@ -157,7 +157,7 @@ priv fn files_route(s: Server, mut c: Conn, r: Request, id: str, user: str, seg:
 priv struct Composing { source_paths: Vec<str> = [], destination: str = "" }
 
 @derive(std.Json)
-priv struct Written { name: str, r#type: str, path: str, metadata: Option<std.Map<str, str>> = .None }
+priv struct Written { name: str, r#type: str, path: str, @std.Json(omit_empty: true) metadata: Option<std.Map<str, str>> = .None }
 
 priv fn written(e: FileEntry) -> Written { Written { name: e.name.clone(), r#type: "file", path: e.path.clone(), metadata: e.metadata.clone() } }
 
