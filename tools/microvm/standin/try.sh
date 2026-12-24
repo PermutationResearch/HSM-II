@@ -31,6 +31,10 @@ export ADMIN_KEY
 TEAM_ID=$(sudo env MICROVM_HOME=$MICROVM_HOME "$top/microvm" team create acme 1)
 TEAM_KEY=$(sudo env MICROVM_HOME=$MICROVM_HOME "$top/microvm" team key "$TEAM_ID" ci)
 export TEAM_ID TEAM_KEY
+# Made up for this run.
+USER_PASSWORD=$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')
+sudo env MICROVM_HOME=$MICROVM_HOME MICROVM_PASSWORD="$USER_PASSWORD" "$top/microvm" user create a@example.test "$TEAM_ID"
+export USER_PASSWORD
 timeout 200 node "$1" || echo "exit $?"
 echo '--- server log'; tail -20 /tmp/serve.log
 sudo pkill -9 -x microvm || true

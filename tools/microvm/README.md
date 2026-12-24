@@ -211,6 +211,18 @@ are kept once: what the operator made every team may use, what a team made only
 it may, unless it is public. Deleting a team stops its sandboxes and removes all
 it had.
 
+### Signing in
+
+    MICROVM_PASSWORD=... microvm user create EMAIL [TEAM]
+    microvm user add EMAIL TEAM, default EMAIL TEAM, list, delete EMAIL
+
+`/docs/api/cli?next=http://localhost:PORT` asks for the email and password and
+sends the browser back with a token that holds for an hour and one for getting
+the next (`/auth/token`, `/auth/revoke`). The first opens the user's default
+team, or the one named in `X-Team-ID`. A sandbox's own token may read it and
+move its end; the operator may act for a team with `X-Admin-Token` and
+`X-Team-ID`.
+
 Lists of sandboxes and snapshots come in parts with `limit` and `nextToken`.
 Files can be sent and fetched with gzip; a file over 8 MB is sent back as it is.
 

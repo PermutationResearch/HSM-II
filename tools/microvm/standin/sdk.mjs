@@ -303,6 +303,61 @@ await step("put files together, freeze and thaw, and what is gone", async () => 
     410,
   );
 });
+await step("signing in, and what a token opens", async () => {
+  const url = process.env.E2B_API_URL;
+  const next = "http://localhost:4567/cb";
+  const form = (path, fields) =>
+    fetch(url + path, { method: "POST", body: new URLSearchParams(fields), redirect: "manual" });
+  assert.equal((await fetch(`${url}/docs/api/cli?next=${encodeURIComponent(next)}`)).status, 200);
+  assert.equal((await fetch(`${url}/docs/api/cli?next=http://evil.example/`)).status, 400);
+  const wrong = await form("/docs/api/cli", {
+    next,
+    email: "a@example.test",
+    password: "not-it-at-all",
+  });
+  assert.equal(wrong.status, 401);
+  const right = await form("/docs/api/cli", {
+    next,
+    email: "a@example.test",
+    password: process.env.USER_PASSWORD,
+  });
+  assert.equal(right.status, 302);
+  const got = new URL(right.headers.get("location")).searchParams;
+  const bearer = { Authorization: `Bearer ${got.get("accessToken")}` };
+  const teams = await (await fetch(`${url}/teams`, { headers: bearer })).json();
+  assert.equal(teams[0].teamID, process.env.TEAM_ID);
+  assert.equal(
+    (await fetch(`${url}/sandboxes`, { headers: { ...bearer, "X-Team-ID": "local" } })).status,
+    401,
+  );
+  assert.equal(
+    (
+      await fetch(`${url}/sandboxes`, {
+        headers: { Authorization: `Bearer ${got.get("accessToken")}x` },
+      })
+    ).status,
+    401,
+  );
+  const refresh = (token) =>
+    form("/auth/token", { grant_type: "refresh_token", refresh_token: token });
+  const second = await (await refresh(got.get("refreshToken"))).json();
+  assert.ok(second.access_token && second.refresh_token);
+  // Using the first one again ends both.
+  assert.equal((await refresh(got.get("refreshToken"))).status, 400);
+  assert.equal((await refresh(second.refresh_token)).status, 400);
+  assert.equal((await form("/auth/revoke", { token: "unknown" })).status, 200);
+  // The sandbox's own token keeps it alive; the operator may act for a team.
+  const own = { "X-Access-Token": box.envdAccessToken, "Content-Type": "application/json" };
+  const kept = await fetch(`${url}/sandboxes/${box.sandboxId}/refreshes`, {
+    method: "POST",
+    headers: own,
+    body: "{}",
+  });
+  assert.equal(kept.status, 204);
+  assert.equal((await fetch(`${url}/sandboxes`, { headers: own })).status, 401);
+  const acting = { "X-Admin-Token": process.env.ADMIN_KEY, "X-Team-ID": process.env.TEAM_ID };
+  assert.equal((await fetch(`${url}/sandboxes`, { headers: acting })).status, 200);
+});
 await step("a second team has its own things, and only those", async () => {
   const theirs = { apiKey: process.env.TEAM_KEY };
   const other = await Sandbox.create("base", { ...theirs, timeoutMs: 120_000 });

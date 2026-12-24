@@ -28,6 +28,15 @@ priv enum Command {
         @cli.Command(positional: true)
         words: Vec<str>,
     },
+    /// People who sign in to the server: create EMAIL [TEAM], add EMAIL TEAM,
+    /// default EMAIL TEAM, list, delete EMAIL. The password of a new one is
+    /// read from MICROVM_PASSWORD.
+    User {
+        @cli.Command(positional: true)
+        what: str,
+        @cli.Command(positional: true)
+        words: Vec<str>,
+    },
     /// Run a command in a new machine, which is thrown away afterwards.
     Run {
         @cli.Command(help: "The folder it sees, as /work; by default this one, or that of the snapshot")
@@ -423,6 +432,7 @@ priv fn run(command: Command) -> u8 needs { Serving, std.sys.Dns } fails { Refus
         .Deliver { event, hook } => deliver(event, hook)?,
         .Serve { listen, port } => serve(listen, port, me)?,
         .Team { what, words } => team_command(what, words)?,
+        .User { what, words } => user_command(what, words)?,
         .Key { admin } => std.sys.Stdio.write_out("${if admin { admin_key()? } else { server_key()? }}\n")?,
         .List { json, tag, state } => {
             let all: Vec<Listed> = []
@@ -467,5 +477,20 @@ priv fn team_command(what: str, words: Vec<str>) needs { Stay, Door } fails { Re
             std.sys.Stdio.write_out("$value\n")?
         },
         _ => fail Refused { why: "say create, list, block, unblock, key or delete" },
+    }
+}
+
+priv fn user_command(what: str, words: Vec<str>) needs { Stay } fails { Refused, std.sys.IoError } {
+    let email = words.get(0u64) ?? ""
+    let asked = words.get(1u64) ?? "local"
+    let team = if asked == "local" { "" } else { asked.clone() }
+    if !team_ids().contains(team) { fail Refused { why: "there is no team $asked" } }
+    match what {
+        "create" => add_user(email, std.sys.Env.var("MICROVM_PASSWORD") ?? "", team)?,
+        "add" => add_member(email, team, false)?,
+        "default" => add_member(email, team, true)?,
+        "list" => for u in users() { std.sys.Stdio.write_out("${u.email}\n")? },
+        "delete" => remove_user(email)?,
+        _ => fail Refused { why: "say create, add, default, list or delete" },
     }
 }

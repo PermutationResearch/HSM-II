@@ -85,7 +85,17 @@ priv fn team_of_request(s: Server, r: Request) -> Option<str> needs { Stay } {
     let given = r.header("x-api-key")
     let bearer = r.header("authorization")
     if given.is_empty() && bearer.starts_with("Bearer ") { given = bearer[7..bearer.len()].clone() }
+    // The operator may act for any team.
+    let admin = r.header("x-admin-token")
+    if given.is_empty() && !admin.is_empty() && !r.header("x-team-id").is_empty() {
+        let asked = r.header("x-team-id")
+        let team = if asked == "local" { "" } else { asked.clone() }
+        let right: Option<str> = try admin_key()
+        let .Some(key) = right else { return .None }
+        return if same(admin, key) && team_ids().contains(team) { .Some(team) } else { .None }
+    }
     if given.is_empty() { return .None }
+    if team_of_token(s.key, given, r.header("x-team-id")) is .Some(team) { return .Some(team) }
     if same(given, s.key) { return .Some("") }
     team_of_key(given)
 }
@@ -203,6 +213,16 @@ priv fn route(s: Server, mut c: Conn, r: Request) -> Reply needs { Serving } fai
         fail Wrong { status: 401u16, why: "the signature fits no sandbox, or its time is over" }
     }
     let top = seg[0].clone()
+    if top == "docs" && seg.len() == 3 && seg[1] == "api" && seg[2] == "cli" { return login_route(s, mut c, r)? }
+    if top == "auth" && seg.len() == 2 { return auth_route(s, mut c, r, seg[1])? }
+    // A sandbox's own token may look at it and keep it alive.
+    let own = !r.header("x-access-token").is_empty() && top == "sandboxes" && seg.len() >= 2 && ((seg.len() == 2 && r.method == "GET") || (seg.len() == 3 && r.method == "POST" && (seg[2] == "timeout" || seg[2] == "refreshes")))
+    if own && team_of_request(s, r) is .None {
+        let _ = named(machines(), seg[1])?
+        enter_team_of(seg[1])?
+        if !same(r.header("x-access-token"), token_for(s, "envd:${seg[1]}")) { fail Wrong { status: 401u16, why: "this is not the sandbox's token" } }
+        return sandbox_route(s, mut c, r, seg)?
+    }
     if top == "admin" || top == "nodes" {
         if !same(r.header("x-admin-token"), admin_key()?) { fail Wrong { status: 401u16, why: "give the admin key in X-Admin-Token; `microvm key --admin` prints it" } }
         return if top == "admin" { admin_route(s, mut c, r, seg)? } else { node_route(mut c, r, seg)? }
