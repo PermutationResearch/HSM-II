@@ -1,0 +1,227 @@
+namespace agent
+
+/// One place in a chat to go to: a question, or the answer to it.
+priv struct Leaf {
+    chat: str
+    n: u64
+    yours: bool
+    text: str
+    deep: u64
+    /// On the way to where the person is now.
+    here: bool
+    label: str = ""
+    /// What the chat is called, where it begins.
+    title: str = ""
+    /// The first or the last of its branch.
+    edge: bool = false
+}
+
+/// A copy of a chat from before question `n`, in which to go another way.
+pub fn chat_before(name: str, n: u64) -> str needs { Machine } fails { Failed, std.sys.IoError } {
+    let all = exchanges(name)
+    if n < 1 || n > all.len() + 1 { fail Failed { why: "say which question to go back to, 1 to ${all.len()}" } }
+    let kept = kept_of(name)?
+    let other = new_name()
+    std.sys.Fs.create_dir_mode(desk_of(other), 448)?
+    kept.talk = ""
+    kept.branch = false
+    kept.parent = name.clone()
+    kept.title = ""
+    kept.brief = ""
+    let turns: str = ""
+    for k in 0..n - 1 { turns.push("${std.json.encode(all[k])}\n") }
+    // The exact messages, if they are still as they were then.
+    let era: u64 = 0
+    while std.sys.Fs.exists(std.path.join(desk_of(name), "talk-$era.jsonl")) ?? false { era += 1 }
+    let lines = std.text.lines(file_text(std.path.join(desk_of(name), "talk.jsonl")) ?? "")
+    let exact = false
+    if n <= all.len() {
+        let x: view Exchange = all[n - 1]
+        if kept.engine is .Local && x.at > 0 && x.era == era && x.at <= lines.len() + 1 {
+            exact = true
+            std.sys.Fs.write_atomic(std.path.join(desk_of(other), "talk.jsonl"), "${std.text.join([ l.clone() for l in lines[0..x.at - 1] ], "\n")}\n")?
+        }
+    }
+    if !exact && n > 1 { kept.brief = "[What was said before:]\n\n${clip(as_markdown(name, all[0..n - 1]), 60_000)}" }
+    std.sys.Fs.write_atomic(std.path.join(desk_of(other), "turns.jsonl"), turns)?
+    std.sys.Fs.write_atomic(std.path.join(desk_of(other), "chat.json"), std.json.encode(kept))?
+    other
+}
+
+/// How many questions and answers two chats begin with alike.
+priv fn alike(a: [Exchange], b: [Exchange]) -> u64 {
+    let n: u64 = 0
+    while n < a.len() && n < b.len() && a[n].asked == b[n].asked && a[n].said == b[n].said { n += 1 }
+    n
+}
+
+priv fn labels_of(name: str) -> std.json.Value needs { Machine } { std.json.Value.parse(file_text(std.path.join(desk_of(name), "labels.json")) ?? "{}") ?? std.json.Value.Null }
+
+/// The chat it came from first, and all that came from that one, the oldest
+/// first: name, mother, where it leaves the mother, and all that was said.
+priv struct Twig { name: str, mother: str, from: u64, all: Vec<Exchange> }
+
+priv fn twigs(name: str) -> Vec<Twig> needs { Machine } {
+    let first = name.clone()
+    for _ in 0..200 {
+        let k = kept_of(first) ?? break
+        if k.parent.is_empty() || (try kept_of(k.parent)) is .Err(_) { break }
+        first = k.parent
+    }
+    let out: Vec<Twig> = [Twig { name: first.clone(), mother: "", from: 0, all: exchanges(first) }]
+    let names: Vec<str> = []
+    for e in std.sys.Fs.list(desk_of("")) ?? [] { if e.name.starts_with("chat-") && e.name != first { names.push(e.name.clone()) } }
+    names.sort()
+    let more = true
+    while more {
+        more = false
+        for x in names {
+            let has = false
+            for t in out { if t.name == x { has = true } }
+            if has { continue }
+            let mother = (kept_of(x) ?? continue).parent
+            let all = exchanges(x)
+            // It may leave before its mother did, and then it belongs to hers.
+            while true {
+                let up: Option<Twig> = .None
+                for t in out { if t.name == mother { up = .Some(t.clone()) } }
+                let u = up ?? break
+                let from = alike(all, u.all)
+                if from < u.from { mother = u.mother; continue }
+                // A copy in which nothing was said yet is no branch.
+                if from < all.len() || x == name { out.push(Twig { name: x.clone(), mother: mother.clone(), from, all }); more = true }
+                break
+            }
+        }
+    }
+    out
+}
+
+/// Everything one can go to, each branch above the line it leaves.
+priv fn leaves_of(here: str) -> Vec<Leaf> needs { Machine } {
+    let all = twigs(here)
+    let out: Vec<Leaf> = []
+    let now = exchanges(here)
+    grow(all, 0, 0, now, mut out)
+    out
+}
+
+priv fn grow(all: [Twig], which: u64, deep: u64, now: [Exchange], mut out: Vec<Leaf>) needs { Machine } {
+    let t = all[which].clone()
+    let labels = labels_of(t.name)
+    let same = alike(t.all, now)
+    for n in t.from..t.all.len() + 1 {
+        for k in 0..all.len() { if k != which && all[k].mother == t.name && all[k].from == n && deep < 40 { grow(all, k, deep + 1, now, mut out) } }
+        if n == t.all.len() { break }
+        let x = t.all[n].clone()
+        out.push(Leaf { chat: t.name.clone(), n: n + 1, yours: true, text: x.asked, deep, here: n < same, label: text_at(labels, "${n + 1}"), edge: n == t.from, title: if n == t.from { (kept_of(t.name) ?? continue).title.clone() } else { "" } })
+        out.push(Leaf { chat: t.name.clone(), n: n + 1, yours: false, text: x.said, deep, here: n < same, label: text_at(labels, "${n + 1}a"), edge: n + 1 == t.all.len() })
+    }
+}
+
+priv fn leaf_line(l: Leaf) -> str {
+    "${if l.here { "•" } else { " " }} ${std.text.repeat("  ", l.deep)}${if l.label.is_empty() { "" } else { "[${l.label}] " }}${if l.title.is_empty() { "" } else { "(${l.title}) " }}${if l.yours { "you" } else { "agent" }}: ${one_line(l.text, 200)}"
+}
+
+/// Sets, or with no text takes away, the label of a place.
+priv fn put_label(l: Leaf, text: str) needs { Machine } fails { Failed } {
+    let path = std.path.join(desk_of(l.chat), "labels.json")
+    let old = labels_of(l.chat)
+    let new = changed_in(if old.is_object() { old } else { std.json.Value.parse("{}") ?? std.json.Value.Null }, ["${l.n}${if l.yours { "" } else { "a" }}"], if text.is_empty() { .None } else { .Some(std.json.encode(one_line(text, 60))) })
+    let went = try std.sys.Fs.write_atomic(path, new)
+    if went is .Err(e) { fail Failed { why: "cannot keep the label: ${e.kind.message()}" } }
+}
+
+/// `/label [N] TEXT`: names a place, by its number in `/tree`, or else the last
+/// answer.
+pub fn Talk.label(t: Talk, rest: str) needs { Machine } fails { Failed } {
+    let words = std.text.splitn(rest, " ", 2)
+    let all = leaves_of(t.name)
+    let n = std.num.parse_u64(words[0]) ?? 0
+    if n > 0 && n <= all.len() { put_label(all[n - 1], if words.len() > 1 { words[1].clone() } else { "" })?; return }
+    let last: Option<Leaf> = .None
+    for l in all { if l.here && !l.yours { last = .Some(l.clone()) } }
+    put_label(last ?? fail Failed { why: "nothing was said yet" }, rest)?
+}
+
+priv const TREE_SHOWS: [str; 4] = ["all", "you", "labels", "branches"]
+
+/// `/tree [all|you|labels|branches]`: every place of this chat and of those it
+/// shares a beginning with; `/tree N [sum [ABOUT]]` goes to one.
+pub fn Talk.tree(mut t: Talk, rest: str, mut v: View) -> Way needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed } {
+    let words = [ w.clone() for w in std.text.split(rest, " ") if !w.is_empty() ]
+    let only = if !words.is_empty() && one_of(TREE_SHOWS, words[0]) { words[0].clone() } else { "all" }
+    let sum: Option<str> = .None
+    let to: Option<Leaf> = .None
+    let number: Option<u64> = if words.is_empty() { .None } else { try std.num.parse_u64(words[0]) }
+    if number is .Some(n) {
+        let all = leaves_of(t.name)
+        if n < 1 || n > all.len() { fail Failed { why: "there is no place $n; /tree lists them" } }
+        to = .Some(all[n - 1].clone())
+        if words.len() > 1 && words[1] == "sum" { sum = .Some(std.text.join([ w.clone() for w in words[2..words.len()] ], " ")) }
+    } else {
+        let at: u64 = 0
+        let first = true
+        while true {
+            let all = leaves_of(t.name)
+            let some: Vec<u64> = []
+            for k in 0..all.len() {
+                let l: view Leaf = all[k]
+                if match only { "you" => l.yours, "labels" => !l.label.is_empty(), "branches" => l.edge, _ => true } { some.push(k) }
+            }
+            if some.is_empty() { fail Failed { why: "nothing to show" } }
+            if !v.screen {
+                for k in some { v.say("  ${k + 1}  ${plain(leaf_line(all[k]))}\n")? }
+                v.say("${DIM}/tree NUMBER goes to one, /label NUMBER TEXT names it$OFF\n")?
+                return Way {}
+            }
+            if first { for k in 0..some.len() { if all[some[k]].here { at = k } }; first = false }
+            let rows: Vec<str> = []
+            for k in some { rows.push(leaf_line(all[k])) }
+            let got = choose_one("Go to · L labels ·", rows, "+L", at) ?? return Way {}
+            at = got.at
+            let l = all[some[got.at]].clone()
+            if got.key == "L" {
+                put_label(l, Person.ask(Ask { kind: "ask", text: "A label for it; none takes it away" }) ?? continue)?
+                continue
+            }
+            to = .Some(l)
+            break
+        }
+    }
+    let l = to ?? return Way {}
+    let own = exchanges(l.chat)
+    let ends = !l.yours && l.n == own.len()
+    if ends && alike(own, exchanges(t.name)) == own.len() && exchanges(t.name).len() == own.len() { fail Failed { why: "you are there" } }
+    // What is left behind: only what the other place does not have.
+    let left = exchanges(t.name).len() > std.num.min(alike(own, exchanges(t.name)), if l.yours { l.n - 1 } else { l.n })
+    if v.screen && left {
+        let how = choose_one("And what you leave ·", ["Take nothing along", "Take a summary along", "Take a summary along, about ..."], "", 0) ?? return Way {}
+        if how.at == 1 { sum = .Some("") }
+        if how.at == 2 { sum = .Some(Person.ask(Ask { kind: "ask", text: "What should it be about?" }) ?? return Way {}) }
+    }
+    let told: str = ""
+    if left && sum is .Some(about) {
+        Halt.rearm()
+        v.begin()
+        told = t.brief(about, mut v)?
+    }
+    try {
+        let name = if ends { l.chat.clone() } else { chat_before(l.chat, if l.yours { l.n } else { l.n + 1 })? }
+        if !told.is_empty() {
+            let kept = kept_of(name)?
+            kept.other_way = told
+            std.sys.Fs.write_atomic(std.path.join(desk_of(name), "chat.json"), std.json.encode(kept))?
+        }
+        Way { name, draft: if l.yours { own[l.n - 1].asked.clone() } else { "" } }
+    } catch { Failed { why } => fail Failed { why }, std.sys.IoError { kind, path } => fail Failed { why: "$path: ${kind.message()}" } }
+}
+
+/// Takes away a copy in which nothing was said, when the person moves on.
+pub fn Talk.tidy_copy(t: Talk) needs { Machine } {
+    if t.kept.parent.is_empty() || t.kept.pinned || !t.kept.title.is_empty() || !t.kept.other_way.is_empty() { return }
+    let all = exchanges(t.name)
+    if alike(all, exchanges(t.kept.parent)) < all.len() { return }
+    for e in std.sys.Fs.list(desk_of("")) ?? [] { if e.name.starts_with("chat-") && (kept_of(e.name) ?? continue).parent == t.name { return } }
+    let _ = try std.sys.Fs.remove_tree(desk_of(t.name))
+}

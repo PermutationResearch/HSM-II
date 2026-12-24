@@ -5,9 +5,12 @@ pub struct Picked { pub at: u64, pub key: str }
 
 /// A list to choose from with the arrow keys. Typing narrows it down; with
 /// `keys`, those letters are actions instead, and it gives back "" each second,
-/// so that what it shows can be made anew.
+/// so that what it shows can be made anew. After a `+` they are actions only
+/// while nothing is typed.
 pub fn choose_one(title: str, items: [str], keys: str, from: u64) -> Option<Picked> needs { std.sys.Stdio, std.sys.Tty, std.os.Libc } {
     let line = Line.with([])
+    let mixed = keys.starts_with("+")
+    let only = !keys.is_empty() && !mixed
     let at = from
     let up: u64 = 0
     let found: Option<Picked> = .None
@@ -33,20 +36,25 @@ pub fn choose_one(title: str, items: [str], keys: str, from: u64) -> Option<Pick
         let got = try std.sys.read_fd_within(0, "the terminal", mut bytes, 1_000_000_000, true)
         match got {
             .Ok(n) => if n == 0 { break },
-            .Err(e) => if e.kind is .TimedOut { if keys.is_empty() { continue }; found = .Some(Picked { at: if some.is_empty() { 0 } else { some[at] }, key: "" }); break } else { break },
+            .Err(e) => if e.kind is .TimedOut { if !only { continue }; found = .Some(Picked { at: if some.is_empty() { 0 } else { some[at] }, key: "" }); break } else { break },
         }
         let key = std.text.from_utf8_lossy(bytes.view_of())
-        if key == "\x1b" || key == "\x03" || key == "\x04" || (key == "q" && !keys.is_empty()) { break }
-        if key == "\x1b[A" || key == "\x1bOA" { if at > 0 { at -= 1 }; continue }
-        if key == "\x1b[B" || key == "\x1bOB" { at += 1; continue }
-        if key.ends_with("\r") || (!keys.is_empty() && !key.is_empty() && keys.contains(key)) {
+        if key == "\x1b" && !line.text.is_empty() { line = Line.with([]); at = 0; continue }
+        if key == "\x1b" || key == "\x03" || key == "\x04" || (key == "q" && only) { break }
+        if key == "\x1b[A" || key == "\x1bOA" { at = if at > 0 { at - 1 } else { some.len() }; continue }
+        if key == "\x1b[B" || key == "\x1bOB" { at = if at + 1 < some.len() { at + 1 } else { 0 }; continue }
+        if key == "\x1b[5~" { at = if at > 12 { at - 12 } else { 0 }; continue }
+        if key == "\x1b[6~" { at += 12; continue }
+        if key == "\x1b[H" || key == "\x1b[1~" { at = 0; continue }
+        if key == "\x1b[F" || key == "\x1b[4~" { at = some.len(); continue }
+        if key.ends_with("\r") || (only && !key.is_empty() && keys.contains(key)) || (mixed && line.text.is_empty() && !key.is_empty() && key != "+" && keys.contains(key)) {
             if key.len() > 1 { let _ = line.take(std.bytes.of_str(key[0..key.len() - 1].clone())); at = 0
                 for k in 0..items.len() { if std.text.lower(items[k]).contains(std.text.lower(line.text)) { found = .Some(Picked { at: k, key: "\r" }); break } }
                 break }
             if !some.is_empty() { found = .Some(Picked { at: some[at], key }) }
             break
         }
-        if keys.is_empty() { let _ = line.take(bytes.view_of()); at = 0 }
+        if !only { let _ = line.take(bytes.view_of()); at = 0 }
     }
     let back: str = if up > 0 { "\x1b[${up}A" } else { "" }
     let _ = try std.sys.Stdio.write_out("\r$back\x1b[J\x1b[?25h")

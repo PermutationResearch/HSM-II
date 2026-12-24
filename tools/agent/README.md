@@ -70,7 +70,7 @@ the cost.
 | Ctrl-V, Ctrl-G          | The picture on the clipboard; the question in your editor                                                                   |
 | `/plan`, `/go`          | Look and plan with the files locked, then carry it out                                                                      |
 | `/goal WHAT -- COMMAND` | Keeps working until the command succeeds                                                                                    |
-| `/back 2`, `/tree`      | Goes on from before question 2 in a copy; shows which chat came from which                                                  |
+| `/back 2`, `/tree`      | Goes on from before question 2 in a copy; goes to any point, in any branch                                                  |
 | `/compact`, `/handoff`  | Sums up what was said; a new chat that starts from a summary                                                                |
 | `/shell`, `/dictate`    | A shell with the limits the model has; speech, by the program in `chat.dictate`, put into the line                          |
 | `/worktree NAME`        | Goes on in a checkout of its own, as `agent chat --worktree NAME` does from the start                                       |

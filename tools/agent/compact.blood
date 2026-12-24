@@ -109,63 +109,6 @@ pub fn Talk.so_far(t: Talk) -> str needs { Machine } {
     "[What was said so far:]\n\n${clip(as_markdown(t.name, all), 60_000)}\n\n[End.]\n\n"
 }
 
-/// A copy of this chat that ends before question `n`, counted from 1.
-pub fn Talk.back_to(t: Talk, n: u64) -> str needs { Machine } fails { Failed, std.sys.IoError } {
-    let all = exchanges(t.name)
-    if n < 1 || n > all.len() { fail Failed { why: "say which question to go back to, 1 to ${all.len()}" } }
-    let other = new_name()
-    while std.sys.Fs.exists(desk_of(other))? { other = "$other-2" }
-    std.sys.Fs.create_dir_mode(desk_of(other), 448)?
-    let kept = t.kept.clone()
-    kept.talk = ""
-    kept.branch = false
-    kept.parent = t.name.clone()
-    kept.title = ""
-    let turns: str = ""
-    for k in 0..n - 1 { turns.push("${std.json.encode(all[k])}\n") }
-    // The exact messages, if they are still as they were then.
-    let x: view Exchange = all[n - 1]
-    if t.kept.engine is .Local && x.at > 0 && x.era == t.mind.era() && x.at <= t.messages.len() {
-        let lines: str = ""
-        for k in 1..x.at { lines.push("${t.messages[k]}\n") }
-        std.sys.Fs.write_atomic(std.path.join(desk_of(other), "talk.jsonl"), lines)?
-    } else if n > 1 {
-        kept.brief = "[What was said before:]\n\n${clip(as_markdown(t.name, all[0..n - 1]), 60_000)}"
-    }
-    std.sys.Fs.write_atomic(std.path.join(desk_of(other), "turns.jsonl"), turns)?
-    std.sys.Fs.write_atomic(std.path.join(desk_of(other), "chat.json"), std.json.encode(kept))?
-    other
-}
-
-/// The chats of this folder as a tree of who came from whom.
-priv fn tree_of(root: str, here: str) -> str needs { Machine } {
-    let all = earlier(root)
-    let out: str = ""
-    let done: Vec<str> = []
-    // Oldest first, and each under the one it was copied from.
-    let k = all.len()
-    while k > 0 {
-        k -= 1
-        let mother = (kept_of(all[k]) ?? continue).parent
-        if mother.is_empty() || !all.contains(mother) { branch_of(all, all[k], 0, here, mut done, mut out) }
-    }
-    out
-}
-
-priv fn branch_of(all: [str], name: str, deep: u64, here: str, mut done: Vec<str>, mut out: str) needs { Machine } {
-    if done.contains(name) || deep > 20 { return }
-    done.push(name.clone())
-    let n: u64 = 0
-    for k in 0..all.len() { if all[k] == name { n = k + 1 } }
-    out.push("${if name == here { "●" } else { " " }} ${std.text.repeat("  ", deep)}$n  ${plain(title_of(name))}  $DIM${exchanges(name).len()} questions$OFF\n")
-    let k = all.len()
-    while k > 0 {
-        k -= 1
-        let x = kept_of(all[k]) ?? continue
-        if x.parent == name { branch_of(all, all[k], deep + 1, here, mut done, mut out) }
-    }
-}
-
 /// What a chat is called: its title, or how it began.
 pub fn title_of(name: str) -> str needs { Machine } {
     let kept = try kept_of(name)

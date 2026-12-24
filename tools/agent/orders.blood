@@ -1,6 +1,6 @@
 namespace agent
 
-priv const ORDERS: [(str, str); 72] = [
+priv const ORDERS: [(str, str); 73] = [
     ("/model", "what this server offers; with a name, use that model"),
     ("/think", "how much to think, such as low or high"),
     ("/plan", "look and plan, with the files locked; /go ends it"),
@@ -22,7 +22,8 @@ priv const ORDERS: [(str, str); 72] = [
     ("/handoff", "a new chat that starts from a summary of this one"),
     ("/back", "a copy of this chat from before question N"),
     ("/chats", "earlier chats in this folder; with a word, those that contain it"),
-    ("/tree", "which chat came from which"),
+    ("/tree", "go to any point of this chat and its branches"),
+    ("/label", "name the last answer, or place N of /tree"),
     ("/resume", "go to one of them, by number or name"),
     ("/fork", "copy this chat and go on in the copy"),
     ("/title", "give this chat a name"),
@@ -86,7 +87,8 @@ pub fn Talk.command(mut t: Talk, word: str, rest: str, mut v: View) -> Then need
         "/quit" | "/exit" => return .Leave,
         "/help" => t.help(v)?,
         "/chats" => t.list(rest, v)?,
-        "/tree" => v.say("${tree_of(t.kept.root, t.name)}${DIM}/resume NUMBER goes to one$OFF\n")?,
+        "/tree" => { let way = t.tree(rest, mut v)?; if !way.nowhere() { return .Go { way } } },
+        "/label" => t.label(rest)?,
         "/resume" if rest.is_empty() && v.screen => {
             let all = earlier(t.kept.root)
             let rows: Vec<str> = []
@@ -106,7 +108,7 @@ pub fn Talk.command(mut t: Talk, word: str, rest: str, mut v: View) -> Then need
                 v.say("${DIM}/back NUMBER copies the chat from before that question. Files stay as they are.$OFF\n")?
                 return .Stay
             }
-            let name = try { t.back_to(std.num.parse_u64(rest) ?? 0)? } catch { Failed { why } => fail Failed { why }, std.sys.IoError { kind, path } => fail Failed { why: "$path: ${kind.message()}" } }
+            let name = try { chat_before(t.name, std.num.parse_u64(rest) ?? 0)? } catch { Failed { why } => fail Failed { why }, std.sys.IoError { kind, path } => fail Failed { why: "$path: ${kind.message()}" } }
             return .Go { way: Way { name } }
         },
         "/title" | "/rename" => { if rest.is_empty() { v.say("${plain(title_of(t.name))}\n")? } else { t.kept.title = one_line(rest, 80); t.settle()?; tell("clear", "", false) } },

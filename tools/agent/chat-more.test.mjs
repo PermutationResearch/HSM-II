@@ -234,9 +234,9 @@ test("back to a question, a handoff, titles, the tree and searching chats", asyn
     "ONE",
     "other",
   ]);
-  const r = await l.pipe("/tree\n/chats second\n");
-  assert.match(r.out, /\d {2}Main work {2}2 questions\n.* {3}\d {2}Side {2}2 questions/);
-  assert.match(r.out, /Main work\n\/resume/);
+  const r = await l.pipe("/tree\n/chats second\n", "--resume", l.state().sort().at(-1));
+  assert.match(r.out, /\(Main work\) you: first[^]*\(Side\) you: other[^]*you: second/);
+  assert.match(r.out, /\/tree NUMBER[^]*Main work/);
   const m = await lab(t, [{ say: "ONE" }, { say: "THE-BRIEF" }, { say: "ok" }]);
   await m.pipe("first\n/handoff\ngo on\n");
   const got = m.asked[2].body.messages;
@@ -366,4 +366,76 @@ test("a chat can have a few tools, or none", async (t) => {
   assert.deepEqual(names(l), ["read", "glob"]);
   await l.pipe("a\n", "--tools", "none");
   assert.ok(!("tools" in l.asked[1].body));
+});
+
+/** A chat of three questions, with a second way taken from question 2. */
+async function branched(t, more = []) {
+  const steps = ["A1", "A2", "A3", "B2", ...more].map((say) => ({ say }));
+  const l = await lab(t, steps);
+  await l.pipe("one\ntwo\nthree\n/back 2\ntwo again\n");
+  const last = () => l.state().sort().at(-1);
+  return { ...l, last };
+}
+const contents = (a) => a.body.messages.slice(1).map((m) => m.content);
+
+test("the tree shows every branch, names places, and goes to any of them", async (t) => {
+  const l = await branched(t, ["C1", "D1"]);
+  const r = await l.pipe(
+    "/label good idea\n/tree\n/tree labels\n/tree branches\n",
+    "--resume",
+    l.last(),
+  );
+  const rows = r.out.split("\n").filter((x) => /^ +\d+ {2}/u.test(x));
+  assert.deepEqual(
+    rows.slice(0, 8).map((x) => x.replace(/^ +/u, "")),
+    [
+      "1  • you: one",
+      "2  • agent: A1",
+      "3  •   you: two again",
+      "4  •   [good idea] agent: B2",
+      "5    you: two",
+      "6    agent: A2",
+      "7    you: three",
+      "8    agent: A3",
+    ],
+  );
+  assert.match(rows[8], /4 .*good idea/);
+  assert.equal(rows.length, 9 + 4);
+  // The answer to question 2 of the other branch: on from there.
+  await l.pipe("/tree 6\nfrom A2\n", "--resume", l.last());
+  assert.deepEqual(contents(l.asked.at(-1)), ["one", "A1", "two", "A2", "from A2"]);
+  // The end of a branch is that chat itself, and a question comes back to be changed.
+  const chats = l.state().length;
+  const end = await l.pipe("/tree 4\n/tree 4\n/tree 1\n", "--resume", l.last());
+  assert.match(end.out, /you are there/);
+  assert.match(end.out, /^one$/m);
+  assert.equal(l.state().length, chats);
+});
+
+test("what came of a branch can be taken along", async (t) => {
+  const l = await branched(t, ["SUMMARY", "E1", "E2"]);
+  await l.pipe("/tree 8 sum the costs\ngo on\nand more\n", "--resume", l.last());
+  assert.match(l.asked[4].body.messages.at(-1).content, /Above all: the costs/);
+  assert.match(contents(l.asked[5]).at(-1), /We also went another way[^]*SUMMARY\n\ngo on$/);
+  assert.equal(contents(l.asked[6]).at(-1), "and more");
+});
+
+test("in a terminal the tree is searched, labelled and followed", async (t) => {
+  const l = await branched(t, ["F1"]);
+  const r = await l.type(
+    [
+      ["› ", "/tree\r"],
+      ["Go to", "L"],
+      ["none takes it away", "mine\r"],
+      ["[mine]", "three"],
+      ["three", "\r"],
+      ["And what you leave", "\r"],
+      ["› three", "!\r"],
+      ["7 out", "\u0004"],
+    ],
+    "--resume",
+    l.last(),
+  );
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.deepEqual(contents(l.asked.at(-1)), ["one", "A1", "two", "A2", "three!"]);
 });
