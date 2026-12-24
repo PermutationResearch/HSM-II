@@ -154,8 +154,11 @@ pub fn View.think(mut v: View, text: str) needs { std.sys.Stdio, std.sys.Fs } fa
     if !text.is_empty() { v.tells(Fed { kind: "thought", text: text.clone() }) }
     if !(v.wire is .None) { if !v.hush { v.event("thought", text, "")? }; return }
     if v.thoughts && !v.hush && !v.spoke && !text.is_empty() {
+        // In a fullscreen chat they can be folded away again with Ctrl-T.
+        v.note_down(MUSE)
         if !v.musing { v.wipe()?; v.musing = true; v.say("\n$DIM")? }
         v.say(plain(text))?
+        v.note_down(MARK_END)
         return
     }
     if !v.hush && !v.spoke && !text.is_empty() { v.note_down("$MUSE${if v.thought.is_empty() { "\n" } else { "" }}$DIM${plain(text)}$OFF$MARK_END") }

@@ -635,7 +635,10 @@ The screen and its keys follow omp's settings of the same names: `statusLine`
 `terminal.programStatus`, `input.confirmExit`, `input.confirmClear`,
 `input.bareExitOnEmptySession` (on), `input.bareSlashCommands`,
 `input.continueShortcuts`, `doubleEscapeAction` (ours is off unless set),
-`autocompleteMaxVisible`, `extensions` and `disabledExtensions`. A
+`autocompleteMaxVisible`, `extensions` and `disabledExtensions`, and omp's names
+for spelling, emoji, speech, dictation and live voice beside ours. The chat takes
+`--motion`, `--spinner-interval`, `--max-fps`, `--hide-thinking`,
+`--no-extensions`, `--hook` and `--trusted-extension` (only those files load). A
 `keybindings.yml` in our settings folder moves the keys of editing and of our
 commands; it names those it cannot bind.
 

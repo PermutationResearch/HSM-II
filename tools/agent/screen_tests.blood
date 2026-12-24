@@ -19,3 +19,14 @@ test "text emoticons become emoji once the word is done" {
     l.emoticon()
     assert l.text == "good 😄 a:D "
 }
+
+test "the working line moves no faster than tui.maxFps, and not at all without motion" {
+    let paced = settings_from("{\"tui\":{\"spinnerInterval\":10,\"maxFps\":10}}")
+    let still = settings_from("{\"tui\":{\"motion\":\"none\"}}")
+    provide { Addons.Nobody } {
+        assert (try spinner_pace(paced)) is .Ok(p) && p == 100_000_000
+        assert (try spinner_pace(still)) is .Ok(q) && q == 0
+    }
+}
+
+priv fn settings_from(text: str) -> Settings { Settings { own: std.json.Value.parse(text) ?? std.json.Value.Null, profile: .Null, project: .Null } }
