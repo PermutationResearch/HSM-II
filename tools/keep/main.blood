@@ -1,0 +1,60 @@
+namespace keep
+
+priv const HELP: str = "Keeps terminal programs running while no window shows them.
+
+Usage:
+  keep run NAME [-- PROGRAM ARGS...]    show a program here, starting it when it does not run yet
+  keep list [--json]                    what is kept, and how each says it is doing
+  keep end NAME                         end a program
+
+From a script:
+  keep start NAME [--size COLSxROWS] -- PROGRAM ARGS...
+                                        start it with no window
+  keep show NAME [--all]                its screen as text; --all adds the lines above
+  keep type NAME TEXT [--enter]         type into it
+  keep press NAME KEY...                enter, tab, esc, up, page-down, f5, ctrl-c, alt-b ...
+  keep wait NAME --text TEXT | --idle SECONDS | --state STATE | --end [--timeout SECONDS]
+                                        wait until it shows TEXT, prints nothing for that long,
+                                        says it is idle, working, done, blocked or error, or ends.
+                                        --end gives its exit code. Out of time: 124
+"
+
+priv fn after_dashes(all: [str]) -> Vec<str> fails { Failed } {
+    let out: Vec<str> = []
+    if all.is_empty() { return out }
+    if all[0] != "--" || all.len() < 2 { fail Failed { why: "put -- and then a program after the name" } }
+    for w in all[1..all.len()] { out.push(w.clone()) }
+    out
+}
+
+priv fn run(all: [str], me: str) -> u8 needs { Keep, pty.PtySys, std.sys.Stdio, std.sys.Tty } fails { Failed, std.sys.IoError } {
+    let first = if all.len() > 0 { all[0].clone() } else { "" }
+    if first == "list" {
+        let kept = keep.all()
+        if all.len() > 1 && all[1] == "--json" { std.sys.Stdio.write_out("${std.json.encode(kept)}\n")?; return 0u8 }
+        for a in kept {
+            let how = if a.state.is_empty() { "" } else { "  [${a.state}${if a.said.is_empty() { "" } else { ": ${a.said}" }}]" }
+            std.sys.Stdio.write_out("${a.name}  ${if a.attached { "shown" } else { "waiting" }}  ${a.cwd}  ${std.text.join(a.words, " ")}$how\n")?
+        }
+        return 0u8
+    }
+    if all.len() < 2 || !one_of(first, ["run", "end", "hold", "start", "show", "type", "press", "wait"]) {
+        std.sys.Stdio.write_out(HELP)?
+        return if first == "--help" || first == "-h" { 0u8 } else { 2u8 }
+    }
+    let name = all[1].clone()
+    match first {
+        "run" => attach(name, after_dashes(all[2..all.len()])?, me)?,
+        "end" => if finish(name) { 0u8 } else { fail Failed { why: "nothing is kept as $name" } },
+        "start" | "show" | "type" | "press" | "wait" => script(first, name, all[2..all.len()], me)?,
+        _ => { hold(name, after_dashes(all[2..all.len()])?)?; 0u8 },
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    let me = provide { std.os.Libc } { std.os.self_path() ?? "keep" }
+    provide { std.os.Libc, std.os.KqueueSys, pty.PtySys } { try { run(std.os.args(), me)? } catch {
+        Failed { why } => { std.sys.Stdio.eprintln("keep: $why"); 1u8 },
+        std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("keep: $path: ${kind.message()}"); 1u8 },
+    } }
+}

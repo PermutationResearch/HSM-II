@@ -1,0 +1,14 @@
+/// A web page beside the terminal's panes: WebKit's view with an address line.
+Package {
+    name: "web"
+    version: "0.1.0"
+    caps: []
+    ffi: Ffi {
+        symbols: ["hsm_web_*"]
+        macos: Link {
+            c_sources: ["web.m"]
+            c_flags: ["-std=c17", "-fobjc-arc", "-Wall", "-Wextra"]
+            frameworks: ["AppKit", "WebKit"]
+        }
+    }
+}

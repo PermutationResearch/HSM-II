@@ -21,15 +21,25 @@ priv fn topics_of(texts: [str]) -> Vec<Vec<f64>> {
 
 pub layer Embedder.Fake: Embedder {
     fn space() -> str { "fake" }
-    fn embed(texts: [str]) -> Vec<Vec<f64>> fails { Failed } { topics_of(texts) }
+    fn embed(texts: [str], _hurried: bool) -> Vec<Vec<f64>> fails { Failed } { topics_of(texts) }
     fn query_text(query: str) -> str { query.clone() }
 }
 
 /// The same model, stopping when it meets the text `poison`.
 pub layer Embedder.Stops: Embedder {
     fn space() -> str { "fake" }
-    fn embed(texts: [str]) -> Vec<Vec<f64>> fails { Failed } {
+    fn embed(texts: [str], _hurried: bool) -> Vec<Vec<f64>> fails { Failed } {
         for text in texts { if text.contains("poison") { fail Failed { why: "model stopped" } } }
+        topics_of(texts)
+    }
+    fn query_text(query: str) -> str { query.clone() }
+}
+
+/// The same model with a long line of other work before it.
+pub layer Embedder.Busy: Embedder {
+    fn space() -> str { "fake" }
+    fn embed(texts: [str], hurried: bool) -> Vec<Vec<f64>> fails { Failed } {
+        if hurried { fail Failed { why: "model is busy" } }
         topics_of(texts)
     }
     fn query_text(query: str) -> str { query.clone() }
@@ -269,5 +279,23 @@ test "grep finds every matching line and no other" {
         assert grep(mut db, id, root, Pattern.literal("alpha"), .None, 3)?.len() == 3
         let refused = try Pattern.regex("(")
         assert refused is .Err(_)
+    }
+}
+
+test "a busy model holds up only a search that needs it" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Clock.Live, Sqlite, TreeSitter, Embedder.Busy } {
+        let dir = std.test.TempDir.with_prefix("ci")?
+        defer dir.close()?
+        let root = checkout(dir, "one", [("a.rs", HELLO)])?
+        let db = open_store(dir.join("index.sqlite")?)?
+        defer db.close()
+        sync(mut db, root)?
+        embed_all(mut db, root)?
+        let quick = find(mut db, root, "hello", .Hybrid)?
+        assert paths(quick) == "a.rs"
+        assert (quick.note ?? "").contains("model is busy")
+        let patient = find(mut db, root, "greet", .Vector)?
+        assert paths(patient) == "a.rs"
+        assert patient.note is .None
     }
 }
