@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # On a Linux machine that is thrown away afterwards: builds the stand-in, starts
 # the server over it, installs the official e2b package and runs `standin/$1`
-# against this server. Its key is one the server made for this run.
+# against this server (or several such files in turn). Its key is one the server made for this run.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 top=$PWD
@@ -22,6 +22,7 @@ if [ "$1" = page.mjs ]; then
   npm i playwright@1 >/dev/null 2>&1
   npx playwright install --with-deps chromium >/dev/null 2>&1
 fi
+export MICROVM_BIN="$top/microvm"
 export E2B_API_URL=http://127.0.0.1:4999 E2B_SANDBOX_URL=http://127.0.0.1:4999 E2B_VOLUME_API_URL=http://127.0.0.1:4999
 E2B_API_KEY=$(sudo env MICROVM_HOME=$MICROVM_HOME "$top/microvm" key)
 export E2B_API_KEY
@@ -35,7 +36,7 @@ export TEAM_ID TEAM_KEY
 USER_PASSWORD=$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')
 sudo env MICROVM_HOME=$MICROVM_HOME MICROVM_PASSWORD="$USER_PASSWORD" "$top/microvm" user create a@example.test "$TEAM_ID"
 export USER_PASSWORD
-timeout 200 node "$1" || echo "exit $?"
+for file in "$@"; do timeout 200 node "$file" || echo "exit $?"; done
 echo '--- server log'; tail -20 /tmp/serve.log
 sudo pkill -9 -x microvm || true
 sudo pkill -9 -f standin/guest || true

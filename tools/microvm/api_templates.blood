@@ -103,10 +103,14 @@ priv fn announce(mut c: Conn) -> Reply needs { Serving } fails { Wrong, Refused,
     if text.is_empty() { fail wrong("name is needed") }
     let name = bare_name(text)
     let tag = (std.text.split_once(text, ":") ?? std.text.Pair { before: "", after: "" }).after.clone()
+    if template_names_all().contains(name) && !may_change(name) { fail wrong("another team or the operator has a template of this name") }
     let t = template_info(name)
     let id = new_id("build")
     note_build(Built { buildID: id.clone(), templateID: name.clone(), createdAt: time_text() })?
-    if t.createdAt.is_empty() { t.createdAt = time_text() }
+    if t.createdAt.is_empty() {
+        t.createdAt = time_text()
+        t.team = current_team()
+    }
     t.updatedAt = time_text()
     if ask.cpuCount is .Some(n) { if n < 1u32 || n > 16u32 { fail wrong("cpuCount is 1 to 16") }; t.cpuCount = n }
     if ask.memoryMB is .Some(n) { if n < 128u64 || n > 65_536u64 { fail wrong("memoryMB is 128 to 65536") }; t.memoryMB = n }

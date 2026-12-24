@@ -55,7 +55,8 @@ pub fn unescaped(text: str) -> str {
 priv fn more(mut c: Conn, ms: i64) -> bool needs { std.sys.Net, std.sys.Clock, Machine } {
     let end = std.sys.Clock.wall().ns + ms * 1_000_000
     while true {
-        let left = (end - std.sys.Clock.wall().ns) / 1_000_000
+        // Rounded up, so that a short wait looks at least once.
+        let left = (end - std.sys.Clock.wall().ns + 999_999) / 1_000_000
         if left <= 0 { return false }
         if wait([c.sock], [TO_READ], std.num.min(left, 1000).to_i32())[0] == 0u8 { continue }
         let into = std.bytes.Bytes.new()

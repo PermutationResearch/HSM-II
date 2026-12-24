@@ -1,0 +1,297 @@
+// Who may do what: the operator, people who sign in and teams; and the server's
+// own housekeeping.
+import assert from "node:assert/strict";
+import { execSync } from "node:child_process";
+import { request } from "node:http";
+import { Sandbox, Secret } from "e2b";
+import { admin, api, cli, done, pause, step, to, url, user } from "./steps.mjs";
+
+const box = await Sandbox.create("base", { timeoutMs: 300_000 });
+
+await step("the operator's key, this node, draining it, and /init", async () => {
+  const api = async (method, path, headers, body) => {
+    const r = await fetch(process.env.E2B_API_URL + path, {
+      method,
+      headers,
+      body: body && JSON.stringify(body),
+    });
+    return { status: r.status, json: await r.json().catch(() => null) };
+  };
+  const user = { "X-API-KEY": process.env.E2B_API_KEY };
+  const admin = { "X-Admin-Token": process.env.ADMIN_KEY };
+  assert.equal((await api("GET", "/admin/sandboxes", user)).status, 401);
+  assert.equal((await api("GET", "/nodes", user)).status, 401);
+  assert.equal((await api("GET", "/admin/sandboxes", admin)).status, 200);
+  assert.equal((await api("GET", "/nodes", admin)).json[0].status, "ready");
+  assert.equal((await api("POST", "/nodes/local", admin, { status: "draining" })).status, 204);
+  await assert.rejects(Sandbox.create("base"), /draining/);
+  assert.equal((await api("POST", "/nodes/local", admin, { status: "ready" })).status, 204);
+  const inside = {
+    "X-Access-Token": box.envdAccessToken,
+    "E2b-Sandbox-Id": box.sandboxId,
+    "E2b-Sandbox-Port": "49983",
+  };
+  assert.equal((await api("POST", "/init", inside, { envVars: { LATER: "yes" } })).status, 204);
+  assert.equal((await box.commands.run("echo $LATER")).stdout, "yes\n");
+});
+await step("signing in, and what a token opens", async () => {
+  const url = process.env.E2B_API_URL;
+  const next = "http://localhost:4567/cb";
+  const form = (path, fields) =>
+    fetch(url + path, { method: "POST", body: new URLSearchParams(fields), redirect: "manual" });
+  assert.equal((await fetch(`${url}/docs/api/cli?next=${encodeURIComponent(next)}`)).status, 200);
+  assert.equal((await fetch(`${url}/docs/api/cli?next=http://evil.example/`)).status, 400);
+  const wrong = await form("/docs/api/cli", {
+    next,
+    email: "a@example.test",
+    password: "not-it-at-all",
+  });
+  assert.equal(wrong.status, 401);
+  const right = await form("/docs/api/cli", {
+    next,
+    email: "a@example.test",
+    password: process.env.USER_PASSWORD,
+  });
+  assert.equal(right.status, 302);
+  const got = new URL(right.headers.get("location")).searchParams;
+  const bearer = { Authorization: `Bearer ${got.get("accessToken")}` };
+  const teams = await (await fetch(`${url}/teams`, { headers: bearer })).json();
+  assert.equal(teams[0].teamID, process.env.TEAM_ID);
+  assert.equal(
+    (await fetch(`${url}/sandboxes`, { headers: { ...bearer, "X-Team-ID": "local" } })).status,
+    401,
+  );
+  assert.equal(
+    (
+      await fetch(`${url}/sandboxes`, {
+        headers: { Authorization: `Bearer ${got.get("accessToken")}x` },
+      })
+    ).status,
+    401,
+  );
+  const refresh = (token) =>
+    form("/auth/token", { grant_type: "refresh_token", refresh_token: token });
+  const second = await (await refresh(got.get("refreshToken"))).json();
+  assert.ok(second.access_token && second.refresh_token);
+  // Using the first one again ends both.
+  assert.equal((await refresh(got.get("refreshToken"))).status, 400);
+  assert.equal((await refresh(second.refresh_token)).status, 400);
+  assert.equal((await form("/auth/revoke", { token: "unknown" })).status, 200);
+  // The sandbox's own token keeps it alive; the operator may act for a team.
+  const own = { "X-Access-Token": box.envdAccessToken, "Content-Type": "application/json" };
+  const kept = await fetch(`${url}/sandboxes/${box.sandboxId}/refreshes`, {
+    method: "POST",
+    headers: own,
+    body: "{}",
+  });
+  assert.equal(kept.status, 204);
+  assert.equal((await fetch(`${url}/sandboxes`, { headers: own })).status, 401);
+  const acting = { "X-Admin-Token": process.env.ADMIN_KEY, "X-Team-ID": process.env.TEAM_ID };
+  assert.equal((await fetch(`${url}/sandboxes`, { headers: acting })).status, 200);
+});
+await step("a second team has its own things, and only those", async () => {
+  const theirs = { apiKey: process.env.TEAM_KEY };
+  const other = await Sandbox.create("base", { ...theirs, timeoutMs: 120_000 });
+  const url = process.env.E2B_API_URL;
+  const api = async (method, path, headers) => {
+    const r = await fetch(url + path, { method, headers });
+    return { status: r.status, json: await r.json().catch(() => null) };
+  };
+  const user = { "X-API-KEY": process.env.E2B_API_KEY };
+  const team = { "X-API-KEY": process.env.TEAM_KEY };
+  const admin = { "X-Admin-Token": process.env.ADMIN_KEY };
+  assert.equal((await other.commands.run("echo ours")).stdout, "ours\n");
+  await other.files.write("/tmp/team", "x");
+  const signed = await other.downloadUrl("/tmp/team", { useSignatureExpiration: 60 });
+  assert.equal(await (await fetch(signed)).text(), "x");
+  await assert.rejects(Sandbox.create("base", theirs), /at once/);
+  const ids = async (headers) =>
+    (await api("GET", "/sandboxes", headers)).json.map((s) => s.sandboxID);
+  assert.deepEqual(await ids(team), [other.sandboxId]);
+  assert.ok(!(await ids(user)).includes(other.sandboxId));
+  assert.equal((await api("GET", `/sandboxes/${box.sandboxId}`, team)).status, 404);
+  assert.equal((await api("GET", `/sandboxes/${other.sandboxId}`, user)).status, 404);
+  const into = (id, headers) =>
+    api("GET", "/envs", { ...headers, "E2b-Sandbox-Id": id, "E2b-Sandbox-Port": "49983" });
+  assert.equal((await into(box.sandboxId, team)).status, 401);
+  assert.equal((await into(other.sandboxId, user)).status, 401);
+  await Secret.create("theirs", "v", theirs);
+  assert.ok(!(await Secret.list().nextItems()).some((s) => s.name === "theirs"));
+  assert.equal((await api("GET", "/teams", team)).json[0].teamID, process.env.TEAM_ID);
+  assert.equal((await api("GET", "/api-keys", team)).json.length, 1);
+  assert.equal((await api("GET", "/admin/teams", admin)).json.length, 2);
+  assert.equal((await api("GET", `/admin/sandboxes/${other.sandboxId}`, admin)).status, 200);
+  const counts = (await api("GET", "/admin/sandboxes/running-counts", admin)).json;
+  assert.equal(counts.find((c) => c.teamID === process.env.TEAM_ID).runningSandboxCount, 1);
+  const all = (await api("GET", "/admin/sandboxes", admin)).json.map((s) => s.sandboxID);
+  assert.ok(all.includes(other.sandboxId) && all.includes(box.sandboxId));
+  assert.equal((await api("GET", "/admin/cluster", admin)).json.members.length, 1);
+  assert.equal((await api("GET", "/clusters/x/rigs", user)).status, 501);
+  assert.equal((await api("DELETE", `/admin/teams/${process.env.TEAM_ID}`, admin)).status, 204);
+  assert.equal((await api("GET", "/sandboxes", team)).status, 401);
+  assert.equal(await box.isRunning(), true);
+});
+
+// A web server in the sandbox: it says which Host it was asked by, and echoes
+// what comes over an upgraded line.
+const web = `
+require("http")
+  .createServer((q, s) => s.end(q.headers.host))
+  .on("upgrade", (q, sock) => {
+    sock.write("HTTP/1.1 101 Switching Protocols\\r\\nUpgrade: websocket\\r\\nConnection: Upgrade\\r\\n\\r\\n");
+    sock.pipe(sock);
+  })
+  .listen(8080);
+`;
+const serveIn = async (sandbox) => {
+  await sandbox.files.write("/tmp/web.js", web);
+  await sandbox.commands.run(`${process.execPath} /tmp/web.js`, { background: true });
+  await pause(700);
+};
+
+await step("an upgraded line to a port of a sandbox", async () => {
+  await serveIn(box);
+  const line = request({
+    host: "127.0.0.1",
+    port: new URL(url).port,
+    path: `/sandboxes/${box.sandboxId}/ports/8080/`,
+    headers: { ...user, Connection: "Upgrade", Upgrade: "websocket" },
+  });
+  const got = await new Promise((yes, no) => {
+    line.on("upgrade", (r, sock) => {
+      sock.once("data", (d) => {
+        sock.destroy();
+        yes([r.statusCode, String(d)]);
+      });
+      sock.write("ping");
+    });
+    line.on("response", (r) => no(new Error(`${r.statusCode}`)));
+    line.on("error", no);
+    line.end();
+  });
+  assert.deepEqual(got, [101, "ping"]);
+});
+await step("a masked Host", async () => {
+  const masked = await Sandbox.create("base", {
+    timeoutMs: 60_000,
+    network: { maskRequestHost: "localhost:${PORT}" },
+  });
+  await serveIn(masked);
+  const r = await api("GET", `/sandboxes/${masked.sandboxId}/ports/8080/`);
+  assert.equal(r.text, "localhost:8080");
+  await masked.kill();
+});
+await step("teams and people, from the command line", async () => {
+  const id = cli("team", "create", "beta");
+  assert.match(cli("team", "list"), new RegExp(`${id}  beta`));
+  const key = { "X-API-KEY": cli("team", "key", id, "ci") };
+  cli("team", "block", id);
+  assert.equal((await api("GET", "/sandboxes", key)).status, 403);
+  assert.match(cli("team", "list"), /blocked/);
+  cli("team", "unblock", id);
+  assert.equal((await api("GET", "/sandboxes", key)).status, 200);
+  cli("user", "create", "b@example.test");
+  cli("user", "add", "b@example.test", id);
+  assert.match(cli("user", "list"), /b@example\.test/);
+  const next = "http://localhost:1/x";
+  const r = await fetch(`${url}/docs/api/cli`, {
+    method: "POST",
+    body: new URLSearchParams({
+      next,
+      email: "b@example.test",
+      password: process.env.USER_PASSWORD,
+    }),
+    redirect: "manual",
+  });
+  const token = new URL(r.headers.get("location")).searchParams.get("accessToken");
+  const bearer = { Authorization: `Bearer ${token}`, "X-Team-ID": id };
+  assert.equal((await api("GET", "/teams", bearer)).json[0].teamID, id);
+  cli("user", "delete", "b@example.test");
+  assert.equal((await api("GET", "/teams", bearer)).status, 401);
+
+  // The operator makes and takes away keys of a team.
+  const made = await api("POST", `/admin/teams/${id}/api-keys`, admin, { name: "op" });
+  assert.equal(made.status, 201);
+  const theirs = { "X-API-KEY": made.json.key };
+  assert.equal((await api("GET", "/sandboxes", theirs)).status, 200);
+  assert.equal(
+    (await api("DELETE", `/admin/teams/${id}/api-keys/${made.json.id}`, admin)).status,
+    204,
+  );
+  assert.equal((await api("GET", "/sandboxes", theirs)).status, 401);
+
+  // A team's template is its own until it is public.
+  assert.equal((await api("POST", "/v3/templates", key, { name: "betas" })).status, 202);
+  const other = { "X-API-KEY": cli("team", "key", cli("team", "create", "gamma"), "ci") };
+  assert.equal((await api("POST", "/v3/templates", other, { name: "betas" })).status, 400);
+  assert.equal((await api("GET", "/templates/betas", key)).status, 200);
+  assert.equal((await api("GET", "/templates/betas")).status, 200);
+  assert.equal((await api("GET", "/templates/betas", other)).status, 404);
+  assert.equal((await api("DELETE", "/templates/betas", other)).status, 404);
+  assert.equal((await api("PATCH", "/templates/betas", key, { public: true })).status, 200);
+  assert.equal((await api("GET", "/templates/betas", other)).status, 200);
+});
+await step("lists and single things", async () => {
+  const most = await api("GET", "/teams/local/metrics/max?metric=concurrent_sandboxes");
+  assert.ok(most.json.value >= 1, most.text);
+  assert.equal((await api("POST", "/volumes", user, { name: "kept" })).status, 201);
+  assert.equal((await api("GET", "/volumes")).json[0].name, "kept");
+  assert.equal((await api("GET", "/volumes/kept")).json.name, "kept");
+  assert.equal((await api("DELETE", "/volumes/kept")).status, 204);
+  const events = await api("GET", "/events/sandboxes?limit=100");
+  assert.ok(
+    events.json.some((e) => e.sandboxId === box.sandboxId),
+    events.text,
+  );
+  assert.equal((await api("GET", "/nodes/local", admin)).json.nodeID, "local");
+});
+
+// Starts a build through the server of a recipe on the image that is there.
+const build = async (name, steps) => {
+  const { json } = await api("POST", "/v3/templates", user, { name });
+  const at = `/templates/${name}/builds/${json.buildID}`;
+  const r = await api("POST", `/v2${at}`, user, { fromImage: "base", steps });
+  assert.equal(r.status, 202, r.text);
+  return at;
+};
+const ends = async (at) => {
+  for (;;) {
+    const { json } = await api("GET", `${at}/status`);
+    if (json.status === "ready" || json.status === "error") return json;
+    await pause(200);
+  }
+};
+
+await step("two builds at once, their log, and cancelling", async () => {
+  const [a, b] = await Promise.all([
+    build("one", [{ type: "ENV", args: ["A", "1"] }]),
+    build("two", [{ type: "ENV", args: ["B", "2"] }]),
+  ]);
+  for (const at of [a, b]) {
+    const end = await ends(at);
+    assert.equal(end.status, "ready", JSON.stringify(end));
+  }
+  assert.equal((await api("GET", `${a}/logs`)).status, 200);
+  const slow = await build("slow", [{ type: "RUN", args: ["sleep 30"] }]);
+  await pause(1500);
+  const cancelled = await api("POST", "/admin/teams/local/builds/cancel", admin);
+  assert.equal(cancelled.json.cancelledCount, 1, cancelled.text);
+  assert.equal((await ends(slow)).status, "error");
+});
+await step("the server starts anew and finds its sandboxes", async () => {
+  await box.files.write("/tmp/kept", "still here");
+  execSync("sudo pkill -f '[m]icrovm serve'");
+  await pause(500);
+  execSync(
+    `sudo env MICROVM_HOME=${process.env.MICROVM_HOME} MV_GUEST=${process.env.MV_GUEST} MICROVM_KERNEL=/bin/true ${process.env.MICROVM_BIN} serve --port ${new URL(url).port} >>/tmp/serve.log 2>&1 &`,
+  );
+  for (let i = 0; i < 50; i++) {
+    if (await fetch(`${url}/health`).catch(() => null)) break;
+    await pause(100);
+  }
+  assert.equal(await box.files.read("/tmp/kept"), "still here");
+  const again = await Sandbox.connect(box.sandboxId);
+  assert.equal((await again.commands.run("echo yes")).stdout, "yes\n");
+});
+await box.kill();
+done();
