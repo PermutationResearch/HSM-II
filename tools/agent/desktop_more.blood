@@ -5,12 +5,58 @@ pub const ATSPI: str = r#"import sys, gi
 gi.require_version("Atspi", "2.0")
 from gi.repository import Atspi
 what, arg, do, text, scale = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], float(sys.argv[5])
+extra = sys.argv[6:]
 desk = Atspi.get_desktop(0)
 def kids(a): return [c for c in (a.get_child_at_index(i) for i in range(a.get_child_count())) if c]
+def every(a, path, depth=0):
+    yield a, path, depth
+    if depth < 25:
+        for i, c in enumerate(kids(a)): yield from every(c, "%s.%d" % (path, i), depth + 1)
+def all_elements(part=""):
+    for i, app in enumerate(kids(desk)):
+        if part.lower() in (app.get_name() or "").lower(): yield from every(app, str(i))
+def shown(a, path): return "[%s] %s %r" % (path, a.get_role_name(), a.get_name() or "")
 if what == "windows":
     for i, app in enumerate(kids(desk)):
         for j, c in enumerate(kids(app)):
             if c.get_role_name() in ("frame", "window", "dialog"): print("%d.%d  %s  %s" % (i, j, app.get_name() or "", c.get_name() or ""))
+elif what == "menu":
+    ITEM = ("menu", "menu item", "check menu item", "radio menu item")
+    found = []
+    def items(a, trail, depth):
+        for c in kids(a):
+            if depth > 20: return
+            if c.get_role_name() in ITEM and (c.get_name() or ""):
+                found.append((trail + [c.get_name()], c))
+                items(c, trail + [c.get_name()], depth + 1)
+            else: items(c, trail, depth + 1)
+    for app in kids(desk):
+        if arg.lower() in (app.get_name() or "").lower(): items(app, [], 0)
+    want = [p.strip().lower() for p in text.split(">") if p.strip()]
+    if not want:
+        if not found: sys.exit("no program of that name has a menu")
+        for trail, c in found[:300]:
+            states = c.get_state_set()
+            print(" > ".join(trail) + ("" if states.contains(Atspi.StateType.ENABLED) else " (disabled)") + (" (checked)" if states.contains(Atspi.StateType.CHECKED) else ""))
+    else:
+        match = [c for trail, c in found if [t.lower() for t in trail] == want]
+        if len(match) != 1: sys.exit("there is no one menu command %s; list them with `menu`" % text)
+        if not match[0].get_state_set().contains(Atspi.StateType.ENABLED): sys.exit("that command is disabled")
+        acts = match[0].get_action_iface()
+        if not acts or not Atspi.Action.do_action(acts, 0): sys.exit("that command cannot be run")
+        print("ran " + text)
+elif what == "element_at":
+    x, y, best = int(arg), int(do), None
+    for a, path, depth in all_elements():
+        part = a.get_component_iface()
+        if not part or not depth: continue
+        r = Atspi.Component.get_extents(part, Atspi.CoordType.SCREEN)
+        if r.width > 0 and r.x <= x < r.x + r.width and r.y <= y < r.y + r.height and a.get_state_set().contains(Atspi.StateType.SHOWING):
+            if best is None or r.width * r.height <= best[0]: best = (r.width * r.height, a, path)
+    print(shown(best[1], best[2]) if best else "nothing is there")
+elif what == "focused":
+    found = [(a, path) for a, path, depth in all_elements() if depth and a.get_state_set().contains(Atspi.StateType.FOCUSED)]
+    print(shown(*found[-1]) if found else "nothing has the keyboard")
 elif what == "click":
     # The window is behind: what is at the point in it is pressed, without the mouse.
     pid, x, y, best = int(arg), int(do), int(text), [None]
@@ -64,6 +110,27 @@ else:
     elif do == "focus":
         i = a.get_component_iface()
         if not (i and Atspi.Component.grab_focus(i)): sys.exit("it takes no focus")
+    elif do == "actions":
+        i = a.get_action_iface()
+        print("\n".join(Atspi.Action.get_action_name(i, k) for k in range(Atspi.Action.get_n_actions(i) if i else 0)) or "it offers no actions")
+        sys.exit(0)
+    elif do == "perform":
+        i = a.get_action_iface()
+        names = [Atspi.Action.get_action_name(i, k) for k in range(Atspi.Action.get_n_actions(i) if i else 0)]
+        if text not in names: sys.exit("it offers no action %r; it has %s" % (text, names))
+        Atspi.Action.do_action(i, names.index(text))
+    elif do == "select_text":
+        words = a.get_text_iface()
+        if not words: sys.exit("it has no text")
+        said = Atspi.Text.get_text(words, 0, Atspi.Text.get_character_count(words))
+        before, after = extra[0], extra[1]
+        whole = before + text + after
+        first = said.find(whole)
+        if first < 0 or not text: sys.exit("that text is not there")
+        if said.find(whole, first + 1) >= 0: sys.exit("that text is there more than once; give prefix or suffix")
+        start = first + len(before)
+        done = Atspi.Text.set_selection(words, 0, start, start + len(text)) if Atspi.Text.get_n_selections(words) else Atspi.Text.add_selection(words, start, start + len(text))
+        if not done: sys.exit("its text cannot be selected")
     elif do == "set_text":
         i = a.get_editable_text_iface()
         if not i or not Atspi.EditableText.set_text_contents(i, text): sys.exit("its text cannot be set")
@@ -246,11 +313,12 @@ priv fn Shop.ocr(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
 
 /// `tree` and `act`: what programs say of themselves to screen readers.
 priv fn Shop.accessible(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
-    if a.action == "act" && (a.element.is_empty() || !one_of(["press", "focus", "set_text"], a.act)) { fail Failed { why: "act needs element (from tree) and act: press, focus or set_text" } }
+    if a.action == "act" && (a.element.is_empty() || !one_of(["press", "focus", "set_text", "select_text", "actions", "perform"], a.act)) { fail Failed { why: "act needs element (from tree) and act: press, focus, set_text, select_text, actions or perform" } }
+    if !std.os.linux() && one_of(["select_text", "actions", "perform"], a.act) { fail Failed { why: "${a.act} is for Linux only as yet" } }
     for c in std.text.chars(a.element) { if !(std.text.is_alphanumeric(c) || c == '.') { fail Failed { why: "element is an id from tree" } } }
     let scale = if wayland() { 1.0 } else { scale_to_shown(s)? }
     if std.os.linux() {
-        return s.shown(desk_run(["/usr/bin/env", "python3", "-I", "-c", ATSPI.clone(), a.action.clone(), if a.action == "tree" { a.name.clone() } else { a.element.clone() }, a.act.clone(), a.text.clone(), "$scale"])?, 30_000)?
+        return s.shown(desk_run(["/usr/bin/env", "python3", "-I", "-c", ATSPI.clone(), a.action.clone(), if a.action == "tree" { a.name.clone() } else { a.element.clone() }, a.act.clone(), a.text.clone(), "$scale", a.prefix.clone(), a.suffix.clone()])?, 30_000)?
     }
     let words: Vec<str> = [mac_hands()?, a.action.clone()]
     if a.action == "tree" { words.push(a.name.clone()) } else { words.push(a.element.clone()); words.push(a.act.clone()); words.push(a.text.clone()) }
