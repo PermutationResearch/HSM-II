@@ -357,6 +357,8 @@ priv fn shorten(mut messages: Vec<str>) -> bool {
     for m in messages { total += m.len() }
     let k: u64 = 0
     let first = messages.len()
+    // The pictures of an archive are not text to be dropped.
+    for m in messages { if is_archive(m) { total -= m.len() } }
     while total > MOST_TALK && k + 10 < messages.len() {
         let end = std.text.find(messages[k], "\",\"content\":") ?? messages[k].len()
         if messages[k].starts_with("{\"role\":\"tool\"") && end < messages[k].len() {

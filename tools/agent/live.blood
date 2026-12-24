@@ -89,7 +89,8 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
         me.probe(mut probe, messages)
         if Addons.on() { tools = "${s.functions(far)}${context_offer(s)}" }
         let _ = ext_emit(m.desk, "turn_start", "{}")?
-        let (going, offered) = me.as_begun(mut messages, tools)
+        let (as_said, offered) = me.as_begun(mut messages, tools)
+        let going = me.drawn_prompt(s.root, mut as_said)
         let got = if ext_hears(m.desk, "context") {
             let all: Vec<str> = [std.json.encode(x) for x in going]
             let r = ext_emit(m.desk, "context", "{\"messages\":[${std.text.join(all, ",")}]}")?
@@ -229,7 +230,11 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
                 }
                 v.result(c.function.name, text)?
             }
-            answers.push(tool_message(c.id, text, me.sees, mut pictures))
+            let drawn: Option<str> = if me.sees && me.how.room.pictured_results { result_picture(c.function.name, text) } else { .None }
+            if drawn is .Some(picture) {
+                pictures.push(picture.clone())
+                answers.push(tool_message(c.id, "[the output is drawn in the picture that follows]", me.sees, mut pictures))
+            } else { answers.push(tool_message(c.id, text, me.sees, mut pictures)) }
             if !me.editor.is_empty() && one_of(["edit", "write", "apply_patch"], c.function.name) { me.model = me.editor.clone() }
         }
         // Together, since a request without its answers cannot be sent again.

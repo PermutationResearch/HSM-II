@@ -71,6 +71,10 @@ pub struct Compacting {
     /// OpenAI is first asked in the stream, keeping this much of what was asked.
     pub streamed: bool = true
     pub retained: u64 = 64_000
+    /// `snapcompact.*`: the grid of the pictures, and what else is drawn.
+    pub shape: str = "auto"
+    pub pictured_results: bool = false
+    pub pictured_prompt: str = "none"
     /// The maker's summary is asked for before it is needed.
     pub ahead: bool = false
     pub auto_continue: bool = false
@@ -166,11 +170,14 @@ priv fn compacting(s: Settings) -> Compacting {
         keep: count_of(s, "compaction", "keep_recent_tokens", c.keep), most_summary: count_of(s, "compaction", "summary_max_tokens", c.most_summary), mid_turn: flag(s, "compaction", "mid_turn", c.mid_turn),
         drop_useless: flag(s, "compaction", "drop_useless", c.drop_useless), supersede: flag(s, "compaction", "supersede_reads", c.supersede),
         idle_methods: match s.value("compaction", "idle_method_order") { .Some(_) => s.list("compaction", "idle_method_order"), .None => ["spotlight", "shake"] },
-        methods: match s.value("compaction", "method_order") { .Some(_) => s.list("compaction", "method_order"), .None => ["remote", "snapcompact", "handoff", "spotlight", "shake", "smolscan", "soft"] },
+        methods: match s.value("compaction", "method_order") { .Some(_) => s.list("compaction", "method_order"), .None => ["remote", "handoff", "spotlight", "shake", "smolscan", "soft"] },
         idle: flag(s, "compaction", "idle_enabled", c.idle), idle_tokens: count_of(s, "compaction", "idle_threshold_tokens", c.idle_tokens),
         idle_seconds: std.num.max(count_of(s, "compaction", "idle_timeout_seconds", c.idle_seconds), 1), promote: flag(s, "compaction", "context_promotion", c.promote), save_handoff: flag(s, "compaction", "handoff_save_to_disk", c.save_handoff), endpoint: s.word("", "compaction", "remote_endpoint", ""),
         handoff_seconds: count_of(s, "compaction", "handoff_timeout_seconds", c.handoff_seconds), streamed: flag(s, "compaction", "remote_streaming_v2_enabled", c.streamed), retained: count_of(s, "compaction", "v2_retained_message_budget", c.retained),
         ahead: flag(s, "compaction", "async_enabled", c.ahead), auto_continue: flag(s, "compaction", "auto_continue", c.auto_continue),
+        shape: match s.value("snapcompact", "shape") { .Some(v) => v.as_str() ?? "auto", .None => "auto" },
+        pictured_results: flag(s, "snapcompact", "tool_results", false),
+        pictured_prompt: match s.value("snapcompact", "system_prompt") { .Some(v) => v.as_str() ?? "none", .None => "none" },
     }
 }
 
