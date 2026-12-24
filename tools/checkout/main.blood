@@ -55,7 +55,7 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
                 .None => p.share_socket(checkout, rw)?,
             }
         },
-        .Mesh { action, arg, relay, name, listen } => p.mesh_command(action, arg, relay, name, listen, c.json)?,
+        .Mesh { action, arg, relay, direct, name, listen } => p.mesh_command(action, arg, relay, direct ?? "", name, listen, c.json)?,
         .Link { host, remote_bin } => p.link(host, remote_bin)?,
         .Unlink { host } => p.unlink(host)?,
         .New { dir, name, rev, with, from, take, rule, lazy, copy } => {
@@ -227,13 +227,13 @@ priv fn needed(arg: Option<str>, what: str) -> str fails { Refused } {
 }
 
 /// `checkout mesh ACTION`. The last five are what members run on each other.
-priv fn Places.mesh_command(p: Places, action: str, arg: Option<str>, at: Option<str>, name: Option<str>, listen: str, json: bool) needs { Disk, std.sys.Stdio, std.sys.Poll } fails { Refused, std.sys.IoError } {
+priv fn Places.mesh_command(p: Places, action: str, arg: Option<str>, at: Option<str>, direct: str, name: Option<str>, listen: str, json: bool) needs { Disk, std.sys.Stdio, std.sys.Poll } fails { Refused, std.sys.IoError } {
     let called = match name { .Some(n) => n.clone(), .None => host_name()? }
     match action {
         "up" => { let _ = p.joined()?; p.mesh_up()? },
         "relay" => relay(listen)?,
-        "setup" => p.setup(match at { .Some(a) => a.clone(), .None => match p.me()? { .Some(m) => m.relay.clone(), .None => fail Refused { why: "checkout mesh setup --relay ADDRESS:PORT" } } }, called)?,
-        "join" => p.join_mesh(needed(arg, "join TOKEN")?, called)?,
+        "setup" => p.setup(match at { .Some(a) => a.clone(), .None => match p.me()? { .Some(m) => m.relay.clone(), .None => fail Refused { why: "checkout mesh setup --relay ADDRESS:PORT, or --relay off --direct ADDRESS:PORT" } } }, called, direct)?,
+        "join" => p.join_mesh(needed(arg, "join TOKEN")?, called, direct)?,
         "ls" => p.list_mesh(json)?,
         "rm" => p.remove_member(needed(arg, "rm MEMBER")?)?,
         "leave" => p.leave()?,

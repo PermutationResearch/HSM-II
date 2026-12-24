@@ -179,6 +179,49 @@ test("send, pull, push and attach go to a member by its name", async (t) => {
   assert.ok(!mountTable().includes(seen));
 });
 
+test("members with an address need no relay, and use it first where there is one", async (t) => {
+  const l = lab(t, { a: "one\n" });
+  const address = async () => `127.0.0.1:${await freePort()}`;
+
+  // No relay at all.
+  const [ann, bob, cat] = ["ann", "bob", "cat"].map((n) => machine(l, n));
+  assert.match(ann.run(["mesh", "setup", "--relay", "off"]).stderr, /--direct/);
+  const token = ann.ok("mesh", "setup", "--relay", "off", "--direct", await address());
+  assert.match(bob.run(["mesh", "join", token]).stderr, /--direct/);
+  bob.ok("mesh", "join", token, "--direct", await address());
+  cat.ok("mesh", "join", ann.ok("mesh", "setup"), "--direct", await address());
+  await settle(() => members(bob).length === 3, "bob never heard of cat");
+  assert.ok(
+    members(bob).every((m) => m.online),
+    JSON.stringify(members(bob)),
+  );
+  ann.ok("new", ".", "--name", "c", "--copy");
+  const there = join(l.root, "bob/sent");
+  ann.ok("send", "c", `bob:${there}`);
+  assert.equal(readFileSync(join(there, "a"), "utf8"), "one\n");
+  bob.ok("mesh", "leave");
+  cat.ok("mesh", "leave");
+  ann.ok("mesh", "leave");
+
+  // With a relay: it is stopped, and those with an address still reach each
+  // other; one whose address does not answer is reached through the relay.
+  const at = await address();
+  const through = await relay(l, at);
+  const [dan, eve, fay] = ["dan", "eve", "fay"].map((n) => machine(l, n));
+  const first = dan.ok("mesh", "setup", "--relay", at, "--direct", await address());
+  eve.ok("mesh", "join", first, "--direct", await address());
+  // Port 1 of the loopback: nothing there.
+  fay.ok("mesh", "join", dan.ok("mesh", "setup"), "--direct", "127.0.0.1:1");
+  dan.ok("new", ".", "--name", "d", "--copy");
+  dan.ok("send", "d", `fay:${join(l.root, "fay/sent")}`);
+  const stopped = new Promise((done) => through.on("exit", done));
+  through.kill();
+  await stopped;
+  dan.ok("send", "d", `eve:${join(l.root, "eve/sent")}`);
+  assert.equal(readFileSync(join(l.root, "eve/sent/a"), "utf8"), "one\n");
+  assert.notEqual(dan.run(["push", "d", "--to", "fay"]).status, 0);
+});
+
 const canSplit =
   process.platform === "linux" && spawnSync("sudo", ["-n", "ip", "netns", "list"]).status === 0;
 

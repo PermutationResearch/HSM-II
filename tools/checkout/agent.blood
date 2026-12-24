@@ -66,7 +66,10 @@ priv fn Places.sshd(p: Places, port: u16) -> std.sys.IoChild needs { Disk } fail
     let path = std.sys.Env.var("PATH") ?? "/usr/bin:/bin"
     let search = if here.contains("/") { "${std.path.parent(here) ?? ""}:$path" } else { path.clone() }
     let config = p.mesh_file("sshd_config")
-    write(config, "Port $port\nListenAddress 127.0.0.1\nHostKey \"${p.mesh_file("host")}\"\nAuthorizedKeysFile \"${p.mesh_file("authorized")}\"\nPidFile none\nStrictModes no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nAllowTcpForwarding yes\nSetEnv \"PATH=$search\" \"CHECKOUTS_DIR=${p.work}\" \"CHECKOUTS_STATE=${p.state}\"\n")?
+    // Besides our own end, the address the others were given, if any.
+    let me = p.joined()?
+    let direct = std.text.join(["ListenAddress ${m.direct}\n" for m in p.members()? if m.name == me.name && !m.direct.is_empty()], "")
+    write(config, "Port $port\nListenAddress 127.0.0.1\n${direct}HostKey \"${p.mesh_file("host")}\"\nAuthorizedKeysFile \"${p.mesh_file("authorized")}\"\nPidFile none\nStrictModes no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nAllowTcpForwarding yes\nSetEnv \"PATH=$search\" \"CHECKOUTS_DIR=${p.work}\" \"CHECKOUTS_STATE=${p.state}\"\n")?
     // Everyone comes in from 127.0.0.1, so one refused token must not shut the
     // others out. Older versions have no such penalty, and no such setting.
     let base = read(config)?
@@ -90,6 +93,8 @@ struct Agent {
     /// Listening sockets, and the member each leads to.
     pub doors: Map<i32, str>
     pub ports: Map<str, u16>
+    /// Where a member is reached without the relay.
+    pub direct: Map<str, str>
     /// The list the doors were last made for.
     pub seen: str
 }
@@ -106,7 +111,7 @@ priv fn Agent.dial_relay(a: Agent, line: str) -> std.os.Fd needs { Disk } fails 
 
 /// Keeps enough connections waiting for others.
 priv fn Agent.top_up(mut a: Agent, mut poll: std.sys.Poller) needs { Disk, std.sys.Poll } {
-    while a.waiting.len() < WAITING {
+    while a.me.relay != OFF && a.waiting.len() < WAITING {
         let got: Option<()> = try {
             let fd = adopt(a.dial_relay("wait ${a.me.id} ${a.me.name}")?, mut poll, mut a.sides)?
             a.waiting.insert(fd, std.bytes.Bytes.new())
@@ -124,6 +129,8 @@ priv fn Places.doors(p: Places, mut a: Agent, mut poll: std.sys.Poller) needs { 
     a.seen = text.clone()
     let others = [m.clone() for m in members_of(text)? if m.name != a.me.name]
     let names = [m.name.clone() for m in others]
+    a.direct = Map.new()
+    for m in others { if !m.direct.is_empty() { a.direct.insert(m.name.clone(), m.direct.clone()) } }
     for fd in a.doors.keys_view().to_vec() {
         let name = match a.doors.get_view(fd) { .Some(n) => n.to_owned(), .None => continue }
         if names.contains(name) { continue }
@@ -152,6 +159,20 @@ priv fn Places.doors(p: Places, mut a: Agent, mut poll: std.sys.Poller) needs { 
     write(p.mesh_file("ssh_config"), config)?
 }
 
+/// A connection to a member: to the address it gave, and if it gave none or
+/// does not answer there, by the relay.
+priv fn Agent.reach(a: Agent, name: str) -> std.os.Fd needs { Disk } fails { Refused, std.sys.IoError } {
+    if a.direct.get_view(name) is .Some(at) {
+        let got = try std.sys.Net.connect(address(at.to_owned())?, .Some(std.os.Timespec { sec: 1, nsec: 0 }))
+        match got {
+            .Ok(fd) => return fd,
+            .Err(e) => if a.me.relay == OFF { fail e.clone() },
+        }
+    }
+    if a.me.relay == OFF { fail Refused { why: "$name gave no address, and there is no relay" } }
+    a.dial_relay("dial ${a.me.id} $name")?
+}
+
 /// Someone here connected to a member's door.
 priv fn Agent.outward(mut a: Agent, door: i32, mut poll: std.sys.Poller) needs { Disk, std.sys.Poll, std.sys.Stdio } {
     let name = match a.doors.get_view(door) { .Some(n) => n.to_owned(), .None => return }
@@ -162,7 +183,7 @@ priv fn Agent.outward(mut a: Agent, door: i32, mut poll: std.sys.Poller) needs {
         .Ok(client) => {
             let got: Option<()> = try {
                 let inner = adopt(move client, mut poll, mut a.sides)?
-                let outer = adopt(a.dial_relay("dial ${a.me.id} $name")?, mut poll, mut a.sides)?
+                let outer = adopt(a.reach(name)?, mut poll, mut a.sides)?
                 join_sides(inner, outer, std.bytes.Bytes.new(), mut poll, mut a.sides)?
             }
             if got is .None { std.sys.Stdio.eprintln("could not reach $name") }
@@ -204,7 +225,7 @@ pub fn Places.mesh_run(p: Places) needs { Disk, std.sys.Poll, std.sys.Stdio } fa
     defer { let _ = try std.sys.Poll.close(mut poll) }
     let door: u64 = 1000000001
     std.sys.Poll.register_fd(mut poll, control_fd, std.sys.Token { raw: door }, std.sys.Interest.of(.Readable))?
-    let a = Agent { me: me.clone(), sshd_port: port, sides: Map.new(), waiting: Map.new(), doors: Map.new(), ports: Map.new(), seen: "" }
+    let a = Agent { me: me.clone(), sshd_port: port, sides: Map.new(), waiting: Map.new(), doors: Map.new(), ports: Map.new(), seen: "", direct: Map.new() }
     let ready: Vec<std.sys.PollEvent> = Vec.with_capacity(std.sys.POLL_BATCH)
     let asked: i64 = 0
     let running = true

@@ -283,6 +283,8 @@ checkout's folder (`tools/microvm`).
     checkout mesh relay --listen 0.0.0.0:4400           on a machine all can reach
     checkout mesh setup --relay 203.0.113.7:4400        on the first; prints a token
     checkout mesh join TOKEN --name laptop              on each other one
+    checkout mesh setup --relay off --direct 10.0.0.1:4500      or with no relay
+    checkout mesh join TOKEN --direct 10.0.0.2:4500             (all give --direct)
     checkout mesh ls                                    the members, and who is there
     checkout mesh rm laptop
     checkout mesh leave
@@ -291,8 +293,16 @@ Members then go by their names: `attach --to`, `send`, `pull`, `push`,
 `run --on`, `share` and `new NAME:CHECKOUT` take them, before any `ssh` host of
 the same name. Two members need not reach each other, only the relay.
 
-- Each member runs an `sshd` of its own, as you, on 127.0.0.1, and takes the
-  other members' keys alone. Connections to it come through the relay. So what
+`--direct ADDRESS:PORT`, on `setup` or `join`, says where other members reach
+this machine itself. A member that gave one is connected to there first, relay
+or not, and by the relay only if that does not answer within a second. There is
+no finding of addresses and no hole punching: you give the address. With
+`--relay off` there is no relay at all, so every member needs one. No relay is
+hosted for you, as `ovnfs` hosts one: run your own.
+
+- Each member runs an `sshd` of its own, as you, on 127.0.0.1 and on the
+  `--direct` address if you gave one, which others on that network can then try.
+  It takes the other members' keys alone. So what
   passes is `ssh` from end to end, and the relay cannot read it. No system
   setting is changed, and no key in `~/.ssh` is used.
 - **A member can run anything as you on every other member**, as anyone you give

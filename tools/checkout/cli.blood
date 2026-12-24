@@ -249,8 +249,10 @@ pub enum Command {
         action: str,
         @cli.Command(positional: true, value_name: "TOKEN|MEMBER")
         arg: Option<str>,
-        @cli.Command(help: "For setup: the relay, ADDRESS:PORT", value_name: "ADDRESS:PORT")
+        @cli.Command(help: "For setup: the relay, ADDRESS:PORT, or off", value_name: "ADDRESS:PORT|off")
         relay: Option<str>,
+        @cli.Command(help: "For setup and join: where others reach this machine itself", value_name: "ADDRESS:PORT")
+        direct: Option<str>,
         @cli.Command(help: "What this machine is called in the mesh")
         name: Option<str>,
         @cli.Command(help: "For relay: where to listen", value_name: "ADDRESS:PORT", default: "0.0.0.0:4400")
