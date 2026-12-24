@@ -434,9 +434,12 @@ test("settings, shortcuts of one and several presses, and recording one", { skip
   m.ok("press", "ctrl+a>n");
   await until(() => m.panes().length === before + 2, "the tab of the recorded keys");
   assert.equal(m.ctl("bind", "cmd+y", "no_such_action").status, 1);
+  m.ok("bind", "tap:cmd>tap:cmd", "new_tab");
+  m.ok("press", "tap:cmd>tap:cmd");
+  await until(() => m.panes().length === before + 3, "the tab of two taps");
   m.ok("set", "key_preset", "tmux");
   m.ok("press", "ctrl+b>shift+5");
-  await until(() => m.panes().length === before + 3, "tmux's split");
+  await until(() => m.panes().length === before + 4, "tmux's split");
 });
 
 test("a theme of one's own is imported from a file and chosen", { skip }, async (t) => {
@@ -454,4 +457,33 @@ test("a theme of one's own is imported from a file and chosen", { skip }, async 
   assert.equal(m.ctl("theme", "set", "nothing").status, 1);
   writeFileSync(source, "hello\n");
   assert.equal(m.ctl("theme", "import", source).status, 1);
+});
+
+test("tabs go down the side, list every session and show what an agent says", { skip }, async (t) => {
+  const m = machine(t);
+  await m.start();
+  const x = () => Number(m.ok("bounds").split(" ")[0]);
+  assert.ok(x() < 20);
+  m.ok("rename-tab", "build");
+  m.ok("do", "toggle_tab_orientation");
+  assert.ok(x() >= 200);
+  m.ok("session", "new", "other");
+  m.ok("rename-tab", "notes");
+  await until(() => /^other\n  \* notes\nmain\n  build$/m.test(m.ok("side")), `both sessions in ${m.ok("side")}`);
+  await run(m, "1.2", "printf '\\033]7501;state=working:msg=cmVhZGluZyB0aGUgdGVzdHM=\\007'; echo said", "said");
+  await until(() => m.ok("side").includes("notes — reading the tests"), `the agent's words in ${m.ok("side")}`);
+  m.ok("set", "agent_activity", "false");
+  assert.doesNotMatch(m.ok("side"), /reading the tests/);
+  m.ok("do", "toggle_sidebar");
+  assert.ok(x() < 20);
+});
+
+test("the cursor takes the shape the settings say", { skip }, async (t) => {
+  const m = machine(t);
+  await m.start();
+  m.ok("set", "cursor_style", "bar");
+  assert.equal(m.ok("cursor"), "bar blinking");
+  m.ok("set", "cursor_blink", "false");
+  m.ok("set", "cursor_style", "underline");
+  assert.equal(m.ok("cursor"), "underline");
 });

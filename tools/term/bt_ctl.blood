@@ -34,6 +34,8 @@ priv const BT_CTL_HELP: str = "Tells the running Blood Terminal what to do.
   bterm ctl bind KEYS ACTION | unbind KEYS       a shortcut; KEYS may be several, as ctrl+b>c
   bterm ctl press KEYS                           as if pressed in the window
   bterm ctl record ACTION                        the next presses, then Enter, are its shortcut
+  bterm ctl side                                 the side list: sessions, tabs, agents' words
+  bterm ctl cursor | bounds                      the cursor's shape, the panes' rectangle
   bterm ctl toast                                what the window says at the moment
   bterm ctl theme list | set NAME | colors       the colours
   bterm ctl theme import FILE|URL [--name NAME]  a Ghostty or Alacritty scheme
@@ -458,6 +460,13 @@ priv fn bt_ctl_run(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64) -
         },
         "press" => {
             for part in bt_sequence_parts(first) {
+                if part.starts_with("tap:") {
+                    let bit: u32 = match part { "tap:shift" => 2u32, "tap:alt" => 4u32, "tap:ctrl" => if app.platform is ui.terminal.HostPlatform.MacOs { 8u32 } else { 1u32 }, "tap:cmd" => if app.platform is ui.terminal.HostPlatform.MacOs { 1u32 } else { 8u32 }, _ => return bt_refuse("$part is not a key") }
+                    for held in [bit, 0u32] {
+                        let _ = bt_handle_host_event(mut app, win_id, ui.engine.HostEvent { kind: ui.engine.EV_MODS, mods: held, a: 0i32, b: 0i32, t_ns: now_ns }, "", mux, now_ns)
+                    }
+                    continue
+                }
                 let chord: BtChord = km_parse_chord(part, app.platform) ?? return bt_refuse("$part is not a key")
                 let shift: u32 = if chord.shift { 2u32 } else { 0u32 }
                 let alt: u32 = if chord.alt { 4u32 } else { 0u32 }
@@ -476,6 +485,19 @@ priv fn bt_ctl_run(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64) -
             app.extra.recording = first.clone()
             app.extra.recorded.clear()
             bt_done("")
+        },
+        "side" => {
+            bt_refresh_side(mut app)
+            bt_done(bt_side_text(app.wins[wi].model))
+        },
+        "cursor" => {
+            let pi: u64 = bt_active_index(app, wi) ?? return bt_refuse("there is no pane")
+            let cursor: vt.Cursor = app.wins[wi].model.panes[pi].state.term.cursor()
+            bt_done("${match cursor.shape { .Block => "block", .Underline => "underline", .Bar => "bar" }}${if cursor.blink { " blinking" } else { "" }}\n")
+        },
+        "bounds" => {
+            let r: LyRect = bt_ws_bounds(app.wins[wi].model)
+            bt_done("${r.x.to_i64()} ${r.y.to_i64()} ${r.w.to_i64()} ${r.h.to_i64()}\n")
         },
         "toast" => bt_done("${app.wins[wi].model.toast}\n"),
         "theme" => bt_ctl_theme(mut app, win_id, words.view_of(), mux, now_ns),

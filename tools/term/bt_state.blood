@@ -12,6 +12,8 @@ priv struct BtExtra {
     /// The presses of a sequence so far, and whether the next text is part of one.
     pending: Vec<BtChord> = [],
     swallow: bool = false,
+    /// The modifier that is down alone.
+    tap: str = "",
     /// The action a shortcut is being recorded for, and its presses.
     recording: str = "",
     recorded: Vec<str> = [],
@@ -123,6 +125,7 @@ priv fn bt_write_state(mut app: BtApp) needs { std.sys.Fs, std.Log } {
     if text == app.extra.written { return }
     bt_write_file(std.path.join(app.extra.dir, "layout.json"), text)
     app.extra.written = text
+    bt_refresh_side(mut app)
 }
 
 /// Called before a window goes: its layout is kept, to be reopened.

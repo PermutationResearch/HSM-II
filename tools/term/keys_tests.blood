@@ -55,3 +55,19 @@ test "a pasted theme page or file page becomes the address of the file" {
     assert bt_theme_url("https://github.com/o/r/blob/main/a/b.toml") == "https://raw.githubusercontent.com/o/r/main/a/b.toml"
     assert bt_theme_name_of("/x/y/gruvbox.toml") == "gruvbox"
 }
+
+test "a modifier tapped alone is a key; one that goes with another key is not" {
+    let held: str = ""
+    let mods = vt.KeyMods { super_key: true }
+    let none = vt.KeyMods {}
+    assert bt_tapped(mut held, mods) == ""
+    assert bt_tapped(mut held, none) == "tap:cmd"
+    assert bt_tapped(mut held, mods) == ""
+    held = "spoiled"
+    assert bt_tapped(mut held, none) == ""
+    let mac = ui.terminal.HostPlatform.MacOs
+    let km = bt_keymap_for(mac, BtConfig { keys: [BtKeybind { chord: "tap:cmd>tap:cmd", action: "open_config" }] })
+    let tap = km_parse_chord("tap:cmd", mac) ?? BtChord { key: 0i32, ctrl: false, alt: false, shift: false, super_key: false }
+    assert bt_chord_word(tap) == "tap:cmd"
+    assert bt_sequence_step(km.sequences.view_of(), [tap], tap) is .Done(_)
+}

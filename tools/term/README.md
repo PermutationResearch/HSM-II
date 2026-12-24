@@ -62,6 +62,14 @@ It takes `bterm` from a clone of github.com/anomalyco/blood in
 - A shortcut may be several presses in a row, written `ctrl+b>c`. The palette's
   "Record a Shortcut" takes an action's name, then the presses, then Enter.
   `bterm ctl bind KEYS ACTION` and `unbind KEYS` do the same.
+  A modifier tapped alone counts, written `tap:cmd`, so `tap:cmd>tap:cmd` is
+  Cmd twice.
+- `tabs = "side"` puts the tabs down the left, with every session's tabs, and
+  under a tab's name what an agent in it says it is doing
+  (`agent_activity = false` hides that). The palette has "Toggle Tab
+  Orientation" and "Show or Hide Sidebar".
+- `cursor_style = "block"`, `"bar"` or `"underline"` sets the cursor's shape for
+  new panes; a program may still change it.
 - `key_preset = "tmux"`, `"kitty"` or `"cmux"` lays that terminal's usual keys
   over ours. Your own `[keys]` win.
 - A theme of your own is a Ghostty or Alacritty colour file in the `themes`

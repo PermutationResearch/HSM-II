@@ -2,6 +2,29 @@
 /// recording a shortcut by pressing it.
 namespace bterm
 
+/// A modifier pressed and let go with nothing else: `tap:cmd`. Its key is one no
+/// keyboard sends.
+priv fn bt_tap_key(word: str) -> Option<i32> {
+    match word { "tap:ctrl" => .Some(-1i32), "tap:alt" => .Some(-2i32), "tap:shift" => .Some(-3i32), "tap:cmd" => .Some(-4i32), _ => .None }
+}
+
+/// The tap that a change of the held modifiers finishes. `held` remembers the one
+/// modifier that went down alone, until another key or modifier spoils it.
+priv fn bt_tapped(mut held: str, mods: vt.KeyMods) -> str {
+    let down: Vec<str> = Vec.new<str>()
+    if mods.ctrl { down.push("tap:ctrl") }
+    if mods.alt { down.push("tap:alt") }
+    if mods.shift { down.push("tap:shift") }
+    if mods.super_key { down.push("tap:cmd") }
+    if down.is_empty() {
+        let was: str = held.clone()
+        held = ""
+        return if was == "spoiled" { "" } else { was }
+    }
+    held = if down.len() == 1u64 && (held.is_empty() || held == down[0u64]) { down[0u64].clone() } else { "spoiled" }
+    ""
+}
+
 /// The key of one press, as a binding names it.
 priv fn bt_chord_of(ev: ui.engine.HostEvent, platform: ui.terminal.HostPlatform) -> Option<BtChord> {
     if ev.kind != ui.engine.EV_KEY { return .None }
@@ -25,6 +48,7 @@ priv fn bt_key_names() -> Vec<(str, i32)> {
 
 /// `chord` written as the settings file takes it.
 priv fn bt_chord_word(chord: BtChord) -> str {
+    for word in ["tap:ctrl", "tap:alt", "tap:shift", "tap:cmd"] { if bt_tap_key(word) == .Some(chord.key) { return word.clone() } }
     let out: str = "${if chord.ctrl { "ctrl+" } else { "" }}${if chord.alt { "alt+" } else { "" }}${if chord.shift { "shift+" } else { "" }}${if chord.super_key { "cmd+" } else { "" }}"
     for (name, key) in bt_key_names() { if key == chord.key { out.push(name); return out } }
     std.text.push_scalar(mut out, chord.key.to_u32())
@@ -111,9 +135,18 @@ priv fn bt_keymap_for(platform: ui.terminal.HostPlatform, cfg: BtConfig) -> BtKe
 /// no one else is to see it, nor the text that follows it.
 priv fn bt_take_key(mut app: BtApp, win_id: u64, ev: ui.engine.HostEvent, mux: view BtMux, now_ns: u64) -> bool needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
     if ev.kind == ui.engine.EV_TEXT || ev.kind == ui.engine.EV_COMMIT { return app.extra.swallow }
-    if ev.kind != ui.engine.EV_KEY { return false }
-    app.extra.swallow = false
-    let chord: BtChord = bt_chord_of(ev, app.platform) ?? return false
+    let chord: BtChord = BtChord { key: 0i32, ctrl: false, alt: false, shift: false, super_key: false }
+    if ev.kind == ui.engine.EV_MODS {
+        let tap: str = bt_tapped(mut app.extra.tap, ui.terminal.mods_from_host_for(ev.mods, app.platform))
+        chord.key = bt_tap_key(tap) ?? return false
+        // A tap nothing is bound to is not a press that ends a sequence.
+        if app.extra.recording.is_empty() && app.extra.pending.is_empty() && bt_sequence_step(app.keymap.sequences.view_of(), app.extra.pending.view_of(), chord) is .Nothing { return false }
+    } else {
+        if ev.kind != ui.engine.EV_KEY { return false }
+        if !app.extra.tap.is_empty() { app.extra.tap = "spoiled" }
+        app.extra.swallow = false
+        chord = bt_chord_of(ev, app.platform) ?? return false
+    }
     let bare: bool = !chord.ctrl && !chord.alt && !chord.shift && !chord.super_key
     if !app.extra.recording.is_empty() {
         app.extra.swallow = true
