@@ -55,7 +55,7 @@ pub fn Mind.make_room(m: Mind, s: Shop, mut messages: Vec<str>, mut v: View) -> 
             m.save_talk(messages)?
             m.note_used(used - std.num.min(freed, used))
             if m.used() <= m.room { return true }
-        } else if method == "soft" || method == "handoff" {
+        } else if method == "soft" || method == "handoff" || method == "remote" && !m.how.room.endpoint.is_empty() {
             if m.sum_up_alone(mut messages, mut v)? { return true }
         }
     }

@@ -297,7 +297,7 @@ priv fn Mind.local_with(m: Mind, s: Shop, prompt: str, talk: str, budget: f64, s
         if left <= 0 { trouble = "out of time"; break }
         if cost > budget { trouble = "the budget is spent"; break }
         if over_budget(m.how.soft, round) { trouble = "it used half as many requests again as task.soft_request_budget allows"; break }
-        if budget_note(m.how.soft, round) is .Some(note) { messages.push("{\"role\":\"user\",\"content\":${std.json.encode(note)}}") }
+        if budget_note(if m.how.unannounced { 0 } else { m.how.soft }, round) is .Some(note) { messages.push("{\"role\":\"user\",\"content\":${std.json.encode(note)}}") }
         let _ = shorten(mut messages)
         let answer = m.post(messages, tools, left.to_u64())?
         cost += cost_of(choice, answer.usage) ?? 0.0

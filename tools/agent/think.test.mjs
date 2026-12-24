@@ -3,7 +3,7 @@
 // question.
 //   blood build -o agent && node --test think.test.mjs
 import assert from "node:assert/strict";
-import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { dirname, join } from "node:path";
@@ -824,4 +824,79 @@ test("a helper is stopped when its time is up", async (t) => {
     /time/i,
     JSON.stringify(l.asked.map((a) => a.body.messages.slice(1))),
   );
+});
+
+test("a handoff is kept on disk when asked, and a summary can come from a server of one's own", async (t) => {
+  const sent = [];
+  const server = createServer(async (req, res) => {
+    sent.push(JSON.parse((await req.setEncoding("utf8").toArray()).join("")));
+    res.end('{"summary":"FAR-SUMMARY"}');
+  }).listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  const compaction = {
+    threshold_tokens: 20,
+    keep_recent_tokens: 1,
+    method_order: ["remote"],
+    remote_endpoint: `http://127.0.0.1:${server.address().port}/compact`,
+  };
+  const far = await set(t, { compaction }, [{ say: "ONE" }, { say: "TWO" }]);
+  await far.pipe("a\nb\n");
+  assert.equal(sent.length, 1);
+  assert.match(sent[0].prompt, /ONE/);
+  assert.match(content(far.asked.at(-1).body), /FAR-SUMMARY/);
+
+  const kept = await set(
+    t,
+    {
+      compaction: {
+        threshold_tokens: 20,
+        keep_recent_tokens: 1,
+        method_order: ["handoff"],
+        handoff_save_to_disk: true,
+      },
+    },
+    [{ say: "ONE" }, { say: "HANDOFF" }, { say: "TWO" }],
+  );
+  await kept.pipe("a\nb\n");
+  const desk = join(kept.root, "state", kept.state()[0]);
+  const [file] = readdirSync(desk).filter((n) => n.startsWith("handoff-"));
+  assert.equal(readFileSync(join(desk, file), "utf8"), "HANDOFF");
+});
+
+test("a usage limit the server times is waited out, only when asked", async (t) => {
+  const limit = { status: 429, body: "usage limit", headers: { "retry-after-ms": "30" } };
+  for (const [wait_for_usage_reset, times] of [
+    [true, 2],
+    [false, 1],
+  ]) {
+    const retry = { max_delay_ms: 5, model_fallback: false, wait_for_usage_reset };
+    const l = await set(t, { retry }, [limit, { say: "LATER" }]);
+    await l.pipe("a\n");
+    assert.equal(l.asked.length, times);
+  }
+});
+
+test("with revert never, the model that stood in stays", async (t) => {
+  const retry = { fallback_chains: { m: ["spare"] }, fallback_revert: "never" };
+  const l = await set(t, { retry }, [{ status: 500 }, { say: "ONE" }, { say: "TWO" }]);
+  await l.pipe("a\n");
+  await l.pipe("b\n", "--resume", "last");
+  assert.equal(l.asked.at(-1).body.model, "spare");
+});
+
+test("a helper's budget can be set by kind, and ends without notice if told so", async (t) => {
+  const l = await set(
+    t,
+    { task: { agent_soft_request_budget: { task: 1 }, soft_request_budget_notice: false } },
+    [
+      { calls: [["crew", { action: "start", tasks: [{ what: "look" }] }]] },
+      { calls: [read("greet.txt")] },
+      { calls: [read("greet.txt")] },
+      { say: "DONE" },
+    ],
+  );
+  await l.pipe("a\n", "--helpers", "1");
+  assert.ok(!JSON.stringify(l.asked.map((a) => a.body)).includes("budget of 1"));
+  assert.match(content(l.asked.at(-1).body), /soft_request_budget/);
 });

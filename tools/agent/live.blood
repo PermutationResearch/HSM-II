@@ -340,7 +340,8 @@ pub fn Mind.stream(m: Mind, messages: [str], tools: str, walk: bool, mut v: View
                 let r = m.how.retry
                 if !(walk && r.walks(e.why) && !(signed && !r.walk_on_limit && usage_limit(e.why))) && r.on && tries < r.most && passing(e.why) {
                     let ms = wait ?? backoff(r.base_ms, tries + 1)
-                    if r.most_ms > 0 && ms > r.most_ms { fail Failed { why: "${e.why}\nthe server asks to wait ${ms / 1000} s, longer than retry.max_delay_ms allows" } }
+                    // A wait the server timed itself may outlast the cap, if asked for.
+                    if r.most_ms > 0 && ms > r.most_ms && !(r.wait_reset && wait is .Some(_) && usage_limit(e.why)) { fail Failed { why: "${e.why}\nthe server asks to wait ${ms / 1000} s, longer than retry.max_delay_ms allows" } }
                     tries += 1
                     ext_tell(m.desk, "auto_retry_start", "{\"attempt\":$tries,\"maxAttempts\":${r.most},\"delayMs\":$ms,\"errorMessage\":${std.json.encode(clip(e.why, 300))}}")?
                     v.say("${DIM}the server failed; trying again ($tries of ${r.most}) in ${ms} ms$OFF\n")?
