@@ -63,6 +63,8 @@ int mv_start(const uint8_t *kernel, size_t kernel_n, const uint8_t *initrd, size
     execl(program, program, mac_n ? "net" : "", (char *)0);
     _exit(127);
   }
+  // A machine takes seconds to go on: long enough for a second request to come.
+  if (state_n) sleep(1);
   close(ends[1]);
   fcntl(ends[0], F_SETFD, FD_CLOEXEC);
   if (!state_n && mark_cap >= 1) *mark = 1, *mark_n = 1;

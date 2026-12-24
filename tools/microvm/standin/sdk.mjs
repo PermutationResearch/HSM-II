@@ -122,6 +122,26 @@ await step("pause and connect", async () => {
   await Sandbox.connect(box.sandboxId);
   assert.equal((await box.commands.run("echo back")).stdout, "back\n");
 });
+await step("requests that meet a sandbox while it wakes", async () => {
+  const other = await Sandbox.create("base", { timeoutMs: 300_000 });
+  const api = (method, path) =>
+    fetch(`${process.env.E2B_API_URL}/sandboxes/${other.sandboxId}${path}`, {
+      method,
+      headers: { "X-API-KEY": process.env.E2B_API_KEY },
+      body: method === "POST" ? "{}" : undefined,
+    }).then(async (r) => [r.status, await r.text()]);
+  await other.pause();
+  // Two at once: one wakes it, the other finds it awake.
+  const both = await Promise.all([api("POST", "/connect"), api("POST", "/connect")]);
+  assert.deepEqual(both.map(([status]) => status).sort(), [201, 201], JSON.stringify(both));
+  await other.pause();
+  const waking = api("POST", "/resume");
+  await new Promise((r) => setTimeout(r, 300));
+  const stopped = await api("DELETE", "");
+  const woke = await waking;
+  assert.equal(woke[0], 201, JSON.stringify(woke));
+  assert.equal(stopped[0], 204, JSON.stringify(stopped));
+});
 await step("network change", async () => {
   await box.updateNetwork({ allowOut: ["example.com"], denyOut: ["0.0.0.0/0"] });
   const info = await box.getInfo();
