@@ -205,3 +205,26 @@ test("edit hashline: MV moves a file and REM deletes it", async (t) => {
   assert.ok(!existsSync(join(l.src, "greet.txt")) && !existsSync(join(l.src, "gone.txt")));
   assert.equal(readFileSync(join(l.src, "docs/hi.txt"), "utf8"), "hello\n");
 });
+
+test("omp's names for arguments are taken too", async (t) => {
+  const { said } = await run(t, [
+    ["code_grep", { pattern: "HELLO", case: false }],
+    ["code_grep", { pattern: "HELLO", case: true }],
+    ["lsp", { action: "rename", file: "a.zz", symbol: "x", new_name: "y", apply: false }],
+  ]);
+  assert.match(said[0], /greet\.txt/);
+  assert.doesNotMatch(said[1], /greet\.txt/);
+  assert.match(said[2], /nothing was changed/);
+});
+
+test("lsp takes `file`, and a closed folder is closed under that name too", async (t) => {
+  const l = await lab(t, [
+    { calls: [["lsp", { action: "diagnostics", file: "secret/a.zz" }]] },
+    { say: "done" },
+  ]);
+  put(l, "secret/a.zz", "bad\n");
+  config(l, { ...zz(l), tools: { restrictedFolders: ["secret"] } });
+  await l.pipe("go\n");
+  assert.doesNotMatch(answers(l)[0], /bad thing/);
+  assert.match(answers(l)[0], /needs the person's leave/);
+});

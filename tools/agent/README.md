@@ -345,6 +345,9 @@ The tools have the settings of omp, under its names, such as
   `launch.ownerNotifications` false such a job's end is not told to the model.
   With `async.printWake`, a piped run waits for its jobs and gives the model one
   more turn.
+- omp's argument names are taken too: `pty` (bash), `case` (grep), `file`,
+  `new_name`, `query`, `apply` and `payload` (lsp). A rename is not previewed:
+  `apply: false` changes nothing and says so.
 - `tools.format` writes the tools and their calls as text, in one of omp's
   dialects (`hermes`, `qwen3`, `glm`, `kimi`, `xml`, `anthropic`, `deepseek`,
   `harmony`, `gemini`, `gemma`, `minimax`); a model with `supportsTools: false` in
