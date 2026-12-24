@@ -185,6 +185,8 @@ pub enum Command {
         to: str,
         @cli.Command(help: "The name of the checkout this opens for a folder")
         name: Option<str>,
+        /// Mount it there through ssh instead of copying it; needs a Mac there.
+        lazy: bool,
     },
     /// Merge what was changed on another machine into the checkout here.
     Pull {
@@ -208,6 +210,16 @@ pub enum Command {
     Subscribe,
     /// Print the version and the Blood it was built with.
     Version,
+    /// Link a machine, or list the linked ones and their checkouts.
+    Link {
+        @cli.Command(positional: true)
+        host: Option<str>,
+    },
+    /// Forget a linked machine.
+    Unlink {
+        @cli.Command(positional: true)
+        host: str,
+    },
     /// The server that mounts are read from: start, stop, status or logs.
     Serve {
         @cli.Command(positional: true, default: "status", value_name: "start|stop|status|logs")

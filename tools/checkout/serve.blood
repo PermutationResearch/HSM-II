@@ -30,7 +30,7 @@ pub fn Places.control(p: Places, line: str) -> Option<str> needs { Disk } {
     got
 }
 
-priv fn random_u64() -> u64 needs { std.sys.Random } fails { Refused } {
+pub fn random_u64() -> u64 needs { std.sys.Random } fails { Refused } {
     let bytes = try std.sys.Random.bytes(8)
     match bytes { .Ok(b) => std.bytes.load_u64_be(b.view_of(), 0), .Err(_) => fail Refused { why: "no random bytes to be had" } }
 }

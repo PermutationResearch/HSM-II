@@ -43,6 +43,7 @@ pub fn Places.apply(p: Places, r: Record, dry: bool, force: bool) -> Outcome nee
     let lock = hold(std.path.join(p.state, "apply.lock"))?
     defer std.sys.Fs.close_quiet(move lock)
     let record = r.clone()
+    if record.lazy && p.linked(record.source)?.is_some() { fail Refused { why: "${r.name} is a checkout on another machine; `checkout push ${r.name}` puts the changes there", exit: 1 } }
     let mine = p.repo(record)
     let done = p.work_done(record)?
     let theirs = done.0

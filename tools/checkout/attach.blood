@@ -1,0 +1,34 @@
+namespace checkout
+
+// `attach --lazy`: another machine mounts a checkout of this one through the
+// ssh connection, reading files as it uses them. What is written there is
+// written here.
+
+/// Mounts `HOST[:PATH]` from this server until we are stopped or our input ends.
+pub fn Places.attach_there(p: Places, within: str, to: str, name: Option<str>) needs { Disk, std.sys.Stdio, std.sys.Signals } fails { Refused, std.sys.IoError } {
+    let parts = std.text.split(to, ":")
+    let host = parts[0].clone()
+    check_host(host)?
+    let r = if is_name(within) && kind_of(std.path.join(p.state, "$within/record.json")) is .Some(_) {
+        p.find(within)?
+    } else {
+        p.open(Wish { dir: within.clone(), name: name.clone(), rev: "", with: [], lazy: true })?.record
+    }
+    let path = if parts.len() > 1 { to[host.len() + 1..to.len()].clone() } else { "agent-checkouts/${r.name}" }
+    if path.starts_with("~/") { path = path[2..path.len()].clone() }
+    if path.is_empty() || path.starts_with("-") || path.starts_with("~") { fail Refused { why: "not a folder to mount at: $path" } }
+    let port = p.start()?.port
+    // Any free port there will do; ssh says so if this one is taken.
+    let there_port = (20000 + random_u64()? % 40000).to_u16()
+    let ticket = p.ticket(r.name)?
+    let d = quote(path)
+    let script = "d=$d; mkdir -p \"$$d\" || exit 3; [ -z \"$$(ls -A \"$$d\")\" ] || { echo \"$$d is not empty\" >&2; exit 3; }; /sbin/mount_nfs -o ${mount_options(there_port, false)} 127.0.0.1:/${r.name}/$ticket \"$$d\" || exit 3; trap '/sbin/umount \"$$d\" 2>/dev/null || /sbin/umount -f \"$$d\"' EXIT; trap 'exit 0' HUP INT TERM; echo mounted; cat >/dev/null"
+    let watch = std.sys.Signals.open([.Int, .Term, .Hup])?
+    defer { let _ = try std.sys.Signals.close(move watch) }
+    std.sys.Stdio.eprintln("${r.name} at $host:$path, until stopped")
+    let code = attend(["ssh", "-o", "ExitOnForwardFailure=yes", "-R", "$there_port:127.0.0.1:$port", "--", host.clone(), "sh -c ${quote(script)}"], p.state, watch)?
+    // A connection that was cut leaves the shell there to do this; make sure.
+    let left = try there(host, "/sbin/umount $d 2>/dev/null; true")
+    if left is .Err(_) { std.sys.Stdio.eprintln("could not check that $host:$path is unmounted") }
+    if code != 0 && code != 130 { fail Refused { why: "could not mount on $host", exit: 1 } }
+}

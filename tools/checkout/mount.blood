@@ -83,6 +83,17 @@ priv fn Places.keep_mounts(p: Places, list: Vec<Mounted>) needs { Disk } fails {
     write(std.path.join(p.serve_dir(), "mounts"), std.text.join(["${std.json.encode(m)}\n" for m in list], ""))?
 }
 
+pub fn mount_options(port: u16, read_only: bool) -> str {
+    "vers=3,tcp,port=$port,mountport=$port,noresvport,locallocks,soft,intr,timeo=100,retrans=5,retrycnt=0,nobrowse,actimeo=1,nonegnamecache,rsize=524288,wsize=524288${if read_only { ",rdonly" } else { "" }}"
+}
+
+/// Leaves what lets one mount of `what` through.
+pub fn Places.ticket(p: Places, what: str) -> str needs { Disk } fails { Refused } {
+    let ticket = random_name()?
+    write(std.path.join(std.path.join(p.serve_dir(), "tickets"), ticket), what)?
+    ticket
+}
+
 /// Mounts a checkout or `snap:ID` at `dir`, which must be empty.
 pub fn Places.mount(p: Places, what: str, dir: str) -> str needs { Disk } fails { Refused, std.sys.IoError } {
     let snapshot = what.starts_with("snap:")
@@ -92,11 +103,9 @@ pub fn Places.mount(p: Places, what: str, dir: str) -> str needs { Disk } fails 
     let at = std.sys.Fs.resolve(dir)?
     if is_mounted(at)? { fail Refused { why: "something is mounted at $at already", exit: 1 } }
     if !std.sys.Fs.list(at)?.is_empty() { fail Refused { why: "$at is not empty", exit: 1 } }
-    let status = p.start()?
-    let ticket = random_name()?
-    write(std.path.join(std.path.join(p.serve_dir(), "tickets"), ticket), what)?
-    let port = status.port
-    let options = "vers=3,tcp,port=$port,mountport=$port,noresvport,locallocks,soft,intr,timeo=100,retrans=5,retrycnt=0,nobrowse,actimeo=1,nonegnamecache,rsize=524288,wsize=524288${if snapshot { ",rdonly" } else { "" }}"
+    let port = p.start()?.port
+    let ticket = p.ticket(what)?
+    let options = mount_options(port, snapshot)
     let cmd = std.sys.command("/sbin/mount_nfs")
     for a in ["-o", options, "127.0.0.1:/$what/$ticket", at.clone()] { std.sys.arg(mut cmd, a) }
     cmd.stderr = .Capture

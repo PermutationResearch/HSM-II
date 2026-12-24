@@ -1,7 +1,7 @@
 // The server and its mounts, with macOS's own NFS client. Build first:
 //   blood build -o checkout && node --test serve.test.mjs
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -19,6 +19,7 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
+import { createServer } from "node:net";
 import { join } from "node:path";
 import test from "node:test";
 import { BIN, lab } from "./lab.mjs";
@@ -227,4 +228,130 @@ test("diff, snapshot, apply, fork and rm work on a lazy checkout", (t) => {
   // Its snapshot outlives it.
   l.ok("new", "--from", id, "--name", "g", "--lazy");
   assert.equal(readFileSync(join(l.root, "work", "g", "added"), "utf8"), "add\n");
+});
+
+/** A second "machine": a real `sshd` of our own on 127.0.0.1, whose sessions
+ * keep their records and checkouts in a folder of their own. */
+async function linked(t) {
+  const l = mounts(t);
+  const dir = join(l.root, "sshd");
+  const far = join(l.root, "hosts", "box");
+  for (const d of [dir, far, join(l.root, "bin")]) mkdirSync(d, { recursive: true });
+  symlinkSync(BIN, join(l.root, "bin/checkout"));
+  for (const key of ["host", "me"]) {
+    execFileSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", join(dir, key)]);
+  }
+  writeFileSync(join(dir, "keys"), readFileSync(join(dir, "me.pub")), { mode: 0o600 });
+  const port = await new Promise((done) => {
+    const s = createServer().listen(0, "127.0.0.1", () => {
+      const { port } = s.address();
+      s.close(() => done(port));
+    });
+  });
+  const path = `${join(l.root, "bin")}:${process.env.PATH}`;
+  writeFileSync(
+    join(dir, "sshd_config"),
+    `Port ${port}
+ListenAddress 127.0.0.1
+HostKey ${dir}/host
+AuthorizedKeysFile ${dir}/keys
+PidFile ${dir}/pid
+StrictModes no
+PasswordAuthentication no
+SetEnv PATH=${path} CHECKOUTS_DIR=${far}/agent-checkouts CHECKOUTS_STATE=${far}/state
+`,
+  );
+  const client = (name, at) => `Host ${name}
+  HostName 127.0.0.1
+  Port ${at}
+  IdentityFile ${dir}/me
+  IdentitiesOnly yes
+  UserKnownHostsFile ${dir}/known
+  StrictHostKeyChecking no
+  LogLevel ERROR
+`;
+  writeFileSync(join(dir, "ssh_config"), client("box", port) + client("down", 1));
+  writeFileSync(join(l.root, "bin/ssh"), `#!/bin/sh\nexec /usr/bin/ssh -F ${dir}/ssh_config "$@"\n`, {
+    mode: 0o755,
+  });
+  const sshd = spawn("/usr/sbin/sshd", ["-D", "-f", join(dir, "sshd_config"), "-E", join(dir, "log")]);
+  l.cleanup.push(() => sshd.kill());
+  l.env.PATH = `${join(l.root, "bin")}:${l.env.PATH}`;
+  /** A path on the other machine. */
+  l.far = (p) => join(far, p);
+  /** Runs `checkout` there. */
+  l.there = (...a) => {
+    const r = spawnSync(join(l.root, "bin/ssh"), ["box", `checkout ${a.join(" ")}`], {
+      encoding: "utf8",
+      env: l.env,
+    });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.trimEnd();
+  };
+  for (let i = 0; ; i++) {
+    const r = spawnSync(join(l.root, "bin/ssh"), ["box", "true"], { encoding: "utf8", env: l.env });
+    if (r.status === 0) break;
+    assert.ok(i < 100, `no sshd: ${r.stderr}`);
+    await new Promise((done) => setTimeout(done, 50));
+  }
+  return l;
+}
+
+test("a linked machine's checkouts are listed and opened without copying files", async (t) => {
+  const l = await linked(t);
+  l.there("new", l.src, "--name", "far");
+  writeFileSync(l.far("agent-checkouts/far/a"), "over there\n");
+  assert.equal(l.run("link", "down").status, 1);
+  l.ok("link", "box");
+  assert.match(l.ok("link"), /box\n {2}box:far {2}changed/);
+  l.ok("new", "box:far", "--name", "c");
+  const at = (p) => join(l.work, p);
+  // No file was fetched yet: the store has trees, and no blob of `d/b`.
+  const store = join(l.root, "state", "c", "git");
+  const blob = l.git("rev-parse", "HEAD:d/b");
+  const have = () =>
+    spawnSync("git", [`--git-dir=${store}`, "cat-file", "-e", blob], {
+      env: { ...l.env, GIT_NO_LAZY_FETCH: "1" },
+    }).status === 0;
+  assert.ok(!have());
+  assert.equal(readFileSync(at("d/b"), "utf8"), "two\n");
+  assert.ok(have());
+  assert.equal(readFileSync(at("a"), "utf8"), "over there\n");
+
+  writeFileSync(at("new"), "from here\n");
+  assert.equal(l.ok("diff", "c"), "A\tnew");
+  assert.equal(l.run("apply", "c").status, 1);
+  l.ok("push", "c");
+  assert.equal(readFileSync(l.far("agent-checkouts/far/new"), "utf8"), "from here\n");
+  writeFileSync(l.far("agent-checkouts/far/later"), "later\n");
+  l.ok("pull", "c");
+  assert.equal(readFileSync(at("later"), "utf8"), "later\n");
+
+  l.ok("rm", "c", "--force");
+  l.ok("unlink", "box");
+  assert.equal(l.ok("link"), "");
+});
+
+test("attach --lazy mounts a checkout on the other machine until it is stopped", async (t) => {
+  const l = await linked(t);
+  l.ok("new", ".", "--name", "c", "--lazy");
+  const child = spawn(BIN, ["attach", "c", "--to", `box:${l.far("seen")}`, "--lazy"], {
+    cwd: l.src,
+    env: l.env,
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  l.cleanup.push(() => child.kill());
+  const ended = new Promise((done) => child.on("exit", done));
+  await new Promise((done, failed) => {
+    child.stdout.on("data", (d) => String(d).includes("mounted") && done());
+    let said = "";
+    child.stderr.on("data", (d) => (said += d));
+    child.on("exit", (code) => failed(new Error(`ended with ${code}: ${said}`)));
+  });
+  assert.equal(readFileSync(l.far("seen/d/b"), "utf8"), "two\n");
+  writeFileSync(l.far("seen/a"), "written there\n");
+  assert.equal(l.ok("diff", "c"), "M\ta");
+  child.stdin.end();
+  assert.equal(await ended, 0);
+  assert.ok(!mountTable().includes(l.far("seen")));
 });

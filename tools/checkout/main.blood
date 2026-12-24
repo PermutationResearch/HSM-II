@@ -1,7 +1,7 @@
 namespace checkout
 
 @derive(std.Json)
-priv struct Listed { name: str, path: str, source: str, created: str, dirty: bool }
+pub struct Listed { name: str, path: str, source: str, created: str, dirty: bool }
 
 @derive(std.Json)
 pub struct Named { pub path: str, pub status: str }
@@ -35,7 +35,14 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
         .Mount { what, dir } => say(p.mount(what, dir)?)?,
         .Unmount { dir } => p.unmount(dir)?,
         .Subscribe => p.subscribe()?,
+        .Link { host } => p.link(host)?,
+        .Unlink { host } => p.unlink(host)?,
         .New { dir, name, rev, with, from, take, rule, lazy } => {
+            if p.linked(dir)? is .Some(found) {
+                let r = p.open_linked(found.0, found.1, name.clone())?
+                say(if c.json { "{\"checkout\":${std.json.encode(listed(r, false))}}" } else { "${r.name}  <-  ${r.source}\n  ${r.path}" })?
+                return 0
+            }
             let made = p.open(Wish { dir: dir.clone(), name: name.clone(), rev: rev.clone(), with: with.clone(), from, take: take.clone(), rules: rule.clone(), lazy })?
             let r = made.record
             if c.json {
@@ -109,7 +116,10 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
             // From here on, being stopped must not leave the checkout behind.
             let watch = std.sys.Signals.open([.Int, .Term, .Hup])?
             defer { let _ = try std.sys.Signals.close(move watch) }
-            let made = p.open(Wish { dir: dir.clone(), name: name.clone(), rev: rev.clone(), with: with.clone(), take: take.clone(), rules: rule.clone() })?.record
+            let made = match p.linked(dir)? {
+                .Some(found) => p.open_linked(found.0, found.1, name.clone())?,
+                .None => p.open(Wish { dir: dir.clone(), name: name.clone(), rev: rev.clone(), with: with.clone(), take: take.clone(), rules: rule.clone() })?.record,
+            }
             if on is .Some(host) { return p.run_on(made, host, words, keep, watch)? }
             let code = try attend(words, made.path, watch)
             // The command may have taken snapshots, which outlive it.
@@ -154,7 +164,7 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
             let within = if words.len() == 2 { words[0].clone() } else { "." }
             p.send(within, words[words.len() - 1], name, c.json)?
         },
-        .Attach { within, to, name } => p.send(within, to, name, c.json)?,
+        .Attach { within, to, name, lazy } => if lazy { p.attach_there(within, to, name)? } else { p.send(within, to, name, c.json)? },
         .Pull { name, from, dry_run, force } => { return p.pull(name, from, dry_run, force, c.json)? },
         .Push { name, to } => p.push(name, to, c.json)?,
         .Prune { dir, idle, no_diff, dry_run, force } => p.prune(filter_of(dir, idle, no_diff)?, dry_run, force, c.json)?,

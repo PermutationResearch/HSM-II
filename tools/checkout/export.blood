@@ -7,25 +7,32 @@ pub fn Places.export(p: Places, what: str) -> Export needs { Disk } fails { Refu
         let number = match id { .Some(n) => n, .None => fail Refused { why: "not a snapshot: $what" } }
         let found = p.holder(number)?
         let x = Export.empty(what, "", std.path.join(found.0.dir, "git"))
-        x.add_tree(found.1.tree, found.1.created)?
+        x.add_rows(x.listed(found.1.tree)?, found.1.created)?
         return x
     }
     let r = p.record(what)?
     let x = Export.empty(what, p.own_folder(r), p.store(what))
     if r.lazy {
-        x.add_tree(r.below, r.created)?
+        let listing = p.listing_file(what)
+        let rows = if kind_of(listing) is .Some(_) { read(listing)? } else { x.listed(r.below)? }
+        x.add_rows(rows, r.created)?
         x.gone_file = p.gone_file(what)
         for path in gone_paths(x.gone_file)? { x.gone.insert(path.clone(), true) }
     }
     x
 }
 
-/// Puts the files of a Git tree below the export.
-pub fn Export.add_tree(mut e: Export, tree: str, created: str) needs { Disk } fails { Refused } {
+/// The files of a tree in the export's store, one row each with its size.
+pub fn Export.listed(e: Export, tree: str) -> str needs { Disk } fails { Refused } {
+    Repo { store: e.store.clone(), tree: "/" }.git(["ls-tree", "-r", "-t", "-l", "-z", "--full-tree", tree.clone()])?
+}
+
+/// Puts the files of a tree below the export.
+pub fn Export.add_rows(mut e: Export, rows: str, created: str) needs { Disk } fails { Refused } {
     let at: i64 = 0
     let made = try std.time.parse_rfc3339(created)
     if made is .Ok(t) { at = t.ns }
-    for row in items(Repo { store: e.store.clone(), tree: "/" }.git(["ls-tree", "-r", "-t", "-l", "-z", "--full-tree", tree.clone()])?) {
+    for row in items(rows) {
         // `100644 blob <id>    12\tpath`
         let halves = std.text.split(row, "\t")
         let f = [part.clone() for part in std.text.split(halves[0], " ") if !part.is_empty()]

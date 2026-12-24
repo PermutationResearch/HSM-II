@@ -101,7 +101,7 @@ pub fn make_above(to: str, path: str, mut made: Map<str, bool>) needs { Disk } f
 /// The settings both Git stores of a checkout need. Cloning keeps a file's
 /// size and time but not its number, so git must go by the first two or it
 /// would read everything again.
-priv fn prepare(store: str, objects: str, ignored: str) needs { Disk } fails { Refused } {
+pub fn prepare(store: str, objects: str, ignored: str) needs { Disk } fails { Refused } {
     let lines = "[core]\n\tbare = false\n\tcheckStat = minimal\n\ttrustctime = false\n\tfsmonitor = false\n\thooksPath = /dev/null\n[gc]\n\tauto = 0\n[merge]\n\trenames = false\n"
     write(std.path.join(store, "config"), "[core]\n\trepositoryformatversion = 0\n$lines")?
     folder(std.path.join(store, "info"))?

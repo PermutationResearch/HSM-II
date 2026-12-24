@@ -10,9 +10,9 @@ pub struct Remote {
 }
 
 /// One word of a command for the shell on the other side.
-priv fn quote(word: str) -> str { "'${word.replace("'", "'\\''")}'" }
+pub fn quote(word: str) -> str { "'${word.replace("'", "'\\''")}'" }
 
-priv fn check_host(host: str) fails { Refused } {
+pub fn check_host(host: str) fails { Refused } {
     if host.is_empty() || host.starts_with("-") || host.contains(" ") { fail Refused { why: "not a machine name: $host" } }
 }
 
@@ -32,7 +32,7 @@ priv fn pipe(line: str, words: Vec<str>) -> (i32, str) needs { Disk } fails { Re
 
 /// Runs `script` in a shell on `host`. `input` is what it reads, `output` where
 /// what it prints goes.
-priv fn there(host: str, script: str, input: str = "/dev/null", output: str = "/dev/null") needs { Disk } fails { Refused } {
+pub fn there(host: str, script: str, input: str = "/dev/null", output: str = "/dev/null") needs { Disk } fails { Refused } {
     let done = pipe("ssh -- \"$$1\" \"$$2\" <\"$$3\" >\"$$4\"", [host.clone(), "sh -c ${quote(script)}", input.clone(), output.clone()])?
     if done.0 != 0 { fail Refused { why: "on $host: ${std.text.trim(done.1)}", exit: 1 } }
 }

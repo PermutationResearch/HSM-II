@@ -30,7 +30,8 @@ pub fn Places.snapshot(p: Places, r: Record) -> str needs { Disk } fails { Refus
     if !gone.is_empty() { repo.feed(["rm", "--cached", "-r", "-f", "-q", "--ignore-unmatch", "--pathspec-from-file=-", "--pathspec-file-nul"], gone)? }
     // What is not in the private folder is still as it was.
     repo.git(["add", "--ignore-removal", "."])?
-    std.text.trim(repo.git(["write-tree"])?)
+    // A linked checkout has not fetched what nobody read.
+    std.text.trim(repo.git(["write-tree", "--missing-ok"])?)
 }
 
 /// Mounts a lazy checkout where it belongs, if it is not there and served now.

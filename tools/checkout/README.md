@@ -112,7 +112,7 @@ trust.
 
 The other machine needs only `ssh` access, a POSIX shell and `tar`. **The copy
 is a full one**: every file is there when `send` ends, so it works without this
-Mac, and nothing is fetched later on first read as `ovnfs attach` does.
+Mac. `attach --lazy` (below) reads over the connection instead.
 
 - Secrets, hidden paths, ignored files, package folders and Git history are not
   sent. `plan` lists them, and warns about sent files that look like credentials.
@@ -166,6 +166,27 @@ What is written goes to a private folder in the state folder. `diff`, `apply`,
   they are unchanged.
 - Reading through NFS is slower than reading a copy.
 
+## Linked machines
+
+    checkout link me@box                      link it
+    checkout link                             what the linked machines have open
+    checkout new me@box:fix-dates             open one here, lazily
+    checkout push fix-dates-1                 put what was changed here into it
+    checkout attach fix-dates --to me@box --lazy    mount it over there until stopped
+    checkout unlink me@box
+
+A linked machine needs `checkout` and `git` on the `PATH` that `ssh` gives a
+command. Opening one of its checkouts fetches the list of files and Git's tree
+objects; each file is fetched the first time it is read, over a new `ssh`
+connection each, so reuse connections (`ControlMaster`) if there are many.
+`apply` does not work on it, having no folder here: `push` and `pull` do.
+
+`attach --lazy` forwards a port there to this server with `ssh -R`, and the other
+machine mounts from it with `mount_nfs`, so it must be a Mac, and needs no
+`checkout`. It reads files as it uses them, what it writes is written here, and
+it is unmounted when the command ends. While it is attached, programs on that
+machine can reach the server's port.
+
 ## Events, settings and version
 
     checkout subscribe                                  what happens, one JSON line each
@@ -198,8 +219,7 @@ are.
 
 ## Not carried over from ovnfs
 
-- Reading a sent copy only when first used: `send` copies everything.
-- A mesh of machines, its relay and `link`: `send` needs only `ssh`.
+- A mesh of machines and its relay: `link` and `send` need only `ssh`.
 - `share`, and serving over SMB (NFS does what a Mac needs). A VM can be given
   the checkout's folder (`tools/microvm`).
 - `restart`, `ctl` and the server's memory settings.
