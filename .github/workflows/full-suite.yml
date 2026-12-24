@@ -364,6 +364,12 @@ jobs:
           runner="$GITHUB_WORKSPACE/target/company-os-commands/debug/company-os-command-runner"
           install -D target/debug/company-os-command-runner "$runner"
           echo "HSM_COMMAND_RUNNER_EXECUTABLE=$runner" >> "$GITHUB_ENV"
+      # The test compiles this crate itself; do it here, outside its time limit.
+      - name: Build the database artifact tests
+        if: matrix.suite.id == 'node:scripts:desktop-binding'
+        env:
+          HSM_CARGO_TEST_JOBS: "4"
+        run: bash scripts/cargo-reliable.sh test --no-run -p company-os-db-cli --bin company-os-db
       - name: Company Console production build
         if: matrix.suite.id == 'node:console-orphans'
         working-directory: web/company-console
