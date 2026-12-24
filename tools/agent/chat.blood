@@ -192,8 +192,8 @@ priv fn open_talk(w: Wish) -> Talk needs { Machine } fails { Failed, std.sys.IoE
     for m in std.text.lines(std.sys.Fs.read_text(std.path.join(desk, "talk.jsonl")) ?? "") { messages.push(m.clone()) }
     let t = Talk {
         name,
-        shop: Shop { root: kept.root.clone(), scratch: std.sys.Fs.resolve(scratch)?, network: kept.network, log: std.path.join(std.sys.Fs.resolve(desk)?, "log.jsonl"), looking: kept.looking, servers: servers_in(desk), answering: Person.there(), web: kept.web, tidy: w.set.yes("chat", "tidy"), tools: if w.tools.is_empty() { w.set.word("", "chat", "tools", "") } else { w.tools.clone() }, also: kept.also.clone(), owner: Posix.pid(), helpers: Helpers { most: tasking(kept.root).helpers(w.helpers), engine: kept.engine, model: kept.model.clone(), url: kept.url.clone(), share: w.budget / 4.0, me: w.me.clone() } },
-        mind: Mind { engine: kept.engine, model: kept.model.clone(), url: kept.url.clone(), rules, desk, me: w.me.clone(), think: kept.think.clone(), room: ways_of(w.set).room.limit(kept.model, own_room, w.set.number(-1.0, "chat", "context", usual.room.to_f64()).to_u64()), others: w.set.list("chat", "fallback"), editor: w.set.word("", "chat", "edit_model", ""), extra: more, sees, watch: watches(kept.root), most: w.budget, until: if w.minutes == 0 { 0 } else { std.sys.Clock.wall().ns + w.minutes.to_i64() * 60_000_000_000 }, how: ways_of(w.set) },
+        shop: Shop { root: kept.root.clone(), scratch: std.sys.Fs.resolve(scratch)?, network: kept.network, log: std.path.join(std.sys.Fs.resolve(desk)?, "log.jsonl"), looking: kept.looking, servers: servers_in(desk), answering: Person.there(), web: kept.web, tidy: w.set.yes("chat", "tidy"), tools: "${if w.tools.is_empty() { w.set.word("", "chat", "tools", "") } else { w.tools.clone() }}${if memory_yes(w.set, "todo", "enabled") { "" } else { ",-todo" }}", also: kept.also.clone(), owner: Posix.pid(), helpers: Helpers { most: tasking(kept.root).helpers(w.helpers), engine: kept.engine, model: kept.model.clone(), url: kept.url.clone(), share: w.budget / 4.0, me: w.me.clone() } },
+        mind: Mind { engine: kept.engine, model: kept.model.clone(), url: kept.url.clone(), rules, desk, me: w.me.clone(), think: kept.think.clone(), room: ways_of(w.set).room.limit(kept.model, own_room, w.set.number(-1.0, "chat", "context", usual.room.to_f64()).to_u64()), others: w.set.list("chat", "fallback"), editor: w.set.word("", "chat", "edit_model", ""), extra: more, sees, watch: if memory_yes(w.set, "ttsr", "enabled") { watches(kept.root) } else { [] }, most: w.budget, until: if w.minutes == 0 { 0 } else { std.sys.Clock.wall().ns + w.minutes.to_i64() * 60_000_000_000 }, how: ways_of(w.set) },
         kept, messages, skills, again, budget: w.budget, set: w.set.clone(), first: w.first.clone(), draft: w.draft.clone(), fleeting: w.fleeting, advisor: w.advisor.clone(), planner: w.planner.clone(), warn: w.warn,
     }
     let l = t.shop.leaves()
@@ -204,6 +204,7 @@ priv fn open_talk(w: Wish) -> Talk needs { Machine } fails { Failed, std.sys.IoE
     t.shop.keep_leaves(l)?
     t.shop.keep_file("open", "${Posix.pid()}")?
     if w.restore { t.restore()? }
+    if !again && memory_yes(t.set, "plan", "enabled") && t.set.yes("plan", "default_on_startup") { t.shop.looking = true; t.kept.looking = true }
     if !again && t.kept.engine is .Local && t.set.yes("prewalk", "enabled") { t.mind.arm_prewalk(prewalk_target(t.set)) }
     Person.at(std.path.parent(t.shop.log) ?? "")
     t.keep()?

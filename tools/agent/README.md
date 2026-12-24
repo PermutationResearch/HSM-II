@@ -128,6 +128,23 @@ forbidden, never what is allowed.
 | `chat.closed`                                               | Folders and files no tool may see, such as `["private"]`              |
 | `chat.edit`                                                 | `lines`: edit by line numbers, for models that copy text badly        |
 
+### Talking to the model and going on
+
+Parts of `config.json`, with what is done when they are unset.
+
+| Part                            | What it sets                                                                                                            |
+| ------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `retry`                         | 10 tries with backoff and `Retry-After`; `fallback_chains` from a model or `provider/*` to stand-ins                    |
+| `loop_guard`, `tool_loop_guard` | An answer that repeats itself is stopped; the same call 5 times is pointed out                                          |
+| `compaction`                    | Thresholds, per model too; `method_order` of `shake` and `soft`; superseded reads are dropped; a waiting chat is summed |
+| `sampling`, `tier`              | `temperature`, `top_p`, `top_k`, `min_p`, penalties, `text_verbosity`, `openrouter_variant`, service tiers              |
+| `advisor`                       | With `enabled` and a `model` (or `advisor` of `models`), a second model reads each turn and can send the agent on       |
+| `prewalk`                       | With `enabled`, plan with the chat's model and hand to `into` (or `smol` of `models`) at the first change; `/prewalk`   |
+| `task`                          | `max_concurrency`, `disabled_agents`, `agent_model_overrides`, `soft_request_budget`, `max_runtime_ms`                  |
+| `keywords`                      | `ultrathink`, `chillax`, `orchestrate`, `workflowz` and `jevify` as words of their own                                  |
+| `chat`                          | `personality`, `model_in_prompt`, `workspace_tree`, `skillful`, `thinking_budgets`, `omit_thinking`, `hide_thinking`    |
+| `todo`, `plan`, `goal`, `ttsr`  | `enabled: false` turns each off; `plan.default_on_startup` begins in plan mode                                          |
+
 ### Tools
 
 Besides files and commands: a shell that remembers its folder and variables;

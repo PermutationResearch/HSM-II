@@ -494,3 +494,50 @@ test("a helper takes the model set for its kind and is told when its budget ends
   assert.deepEqual(models(l), ["m", "cheap", "cheap", "m"]);
   assert.match(content(l.asked[2].body), /budget of 1 requests/);
 });
+
+test("todo, plans, goals and stream rules can be turned off, or planning be first", async (t) => {
+  const names = async (config) => {
+    const l = await set(t, config, []);
+    await l.pipe("a\n");
+    return l.asked[0].body.tools.map((x) => x.function.name);
+  };
+  assert.ok((await names({})).includes("todo"));
+  const without = await names({ todo: { enabled: false } });
+  assert.ok(!without.includes("todo") && without.includes("read"));
+  const off = await set(t, { plan: { enabled: false }, goal: { enabled: false } }, []);
+  const r = await off.pipe("/plan add a file\n/goal be done\n");
+  assert.match(r.out, /plan\.enabled[^]*goal\.enabled/);
+  assert.equal(off.asked.length, 0);
+  const first = await set(t, { plan: { default_on_startup: true } }, []);
+  await first.pipe("a\n");
+  assert.match(first.asked[0].body.messages.at(-1).content, /plan/i);
+  const rules = { "src/.agent/config.json": '{"watch":[{"when":"FORBIDDEN","say":"STOP-IT"}]}' };
+  for (const [enabled, times] of [
+    [true, 2],
+    [false, 1],
+  ]) {
+    const l = await set(t, { ttsr: { enabled } }, [{ say: "FORBIDDEN\n" }]);
+    put(l.root, rules);
+    await l.pipe("a\n");
+    assert.equal(l.asked.length, times);
+  }
+});
+
+test("an OpenRouter route is named beside the model", async (t) => {
+  const asked = [];
+  const server = createServer(async (req, res) => {
+    const text = (await req.setEncoding("utf8").toArray()).join("");
+    if (req.method !== "GET") asked.push(JSON.parse(text));
+    res.writeHead(400).end("no");
+  }).listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const url = `http://127.0.0.1:${server.address().port}/v1`;
+  const providers = { openrouter: { url, key_env: "AGENT_API_KEY" } };
+  const l = await set(t, { providers, sampling: { openrouter_variant: "nitro" } }, []);
+  await l.pipe("a\n", "--model", "openrouter/x/y");
+  assert.equal(asked[0].model, "x/y:nitro");
+});

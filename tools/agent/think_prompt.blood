@@ -19,6 +19,7 @@ pub fn Sampled.into_body(a: Sampled, c: Choice, body: str) -> str {
     }
     for f in fields { if f.1 >= 0.0 { out = set_at(out, f.0, number_word(f.1)) } }
     let openai = c.place.name == "openai" || c.place.name == "openrouter" && c.model.starts_with("openai/")
+    if c.place.name == "openrouter" && !a.route.is_empty() && a.route != "default" && !c.model.contains(":") { out = set_at(out, "model", std.json.encode("${c.model}:${a.route}")) }
     if openai && a.tier_openai != "none" && (c.place.tongue is .Chat || c.place.tongue is .Replies) { out = set_at(out, "service_tier", std.json.encode(a.tier_openai)) }
     if c.place.tongue is .Replies {
         let verbosity = if !a.verbosity.is_empty() { a.verbosity } else if c.place.name == "openai" { "low" } else { "" }

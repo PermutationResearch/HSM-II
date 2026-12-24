@@ -216,11 +216,13 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
             v.say("${DIM}thinking: ${if t.kept.think.is_empty() { "the engine's default" } else { t.kept.think }}$OFF\n")?
         },
         "/plan" => {
+            if !memory_yes(t.set, "plan", "enabled") { fail Failed { why: "plan mode is turned off (plan.enabled)" } }
             t.lock(true)?
             v.say("${DIM}plan mode: the files are locked until /go$OFF\n")?
             if !rest.is_empty() { t.turn(rest, mut v)? }
         },
         "/plan-go" => {
+            if !memory_yes(t.set, "plan", "enabled") { fail Failed { why: "plan mode is turned off (plan.enabled)" } }
             if rest.is_empty() { fail Failed { why: "it is /plan-go TASK" } }
             t.lock(true)?
             t.turn(rest, mut v)?
@@ -241,6 +243,7 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
             t.follow(mut v)?
         },
         "/goal" => {
+            if !memory_yes(t.set, "goal", "enabled") { fail Failed { why: "goals are turned off (goal.enabled)" } }
             if rest.is_empty() || rest == "off" { v.say("$DIM${if t.goal.is_empty() { "no goal" } else { "goal dropped: ${plain(t.goal)}" }}$OFF\n")?; t.goal = ""; t.ext_goal()?; return .Stay }
             let at = std.text.find(rest, " -- ") ?? rest.len()
             t.goal = std.text.trim(rest[0..at])

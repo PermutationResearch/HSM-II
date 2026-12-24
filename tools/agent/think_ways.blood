@@ -69,6 +69,8 @@ pub struct Sampled {
     pub tier_google: str = "none"
     /// Tokens of thinking for the models that take a number.
     pub budgets: std.json.Value = .Null
+    /// Which of a model's routes OpenRouter takes, such as nitro or floor.
+    pub route: str = ""
     /// Ask for no summaries of the thoughts.
     pub omit: bool = false
 }
@@ -136,7 +138,7 @@ priv fn asking(s: Settings) -> Sampled {
         temperature: s.number(-1.0, "sampling", "temperature", a.temperature), top_p: s.number(-1.0, "sampling", "top_p", a.top_p), top_k: s.number(-1.0, "sampling", "top_k", a.top_k), min_p: s.number(-1.0, "sampling", "min_p", a.min_p),
         presence: s.number(-1.0, "sampling", "presence_penalty", a.presence), repetition: s.number(-1.0, "sampling", "repetition_penalty", a.repetition),
         verbosity: s.word("", "sampling", "text_verbosity", ""), tier_openai: s.word("", "tier", "openai", "none"), tier_anthropic: s.word("", "tier", "anthropic", "none"), tier_google: s.word("", "tier", "google", "none"),
-        budgets: object(s, "chat", "thinking_budgets"), omit: flag(s, "chat", "omit_thinking", false),
+        budgets: object(s, "chat", "thinking_budgets"), route: s.word("", "sampling", "openrouter_variant", ""), omit: flag(s, "chat", "omit_thinking", false),
     }
 }
 
