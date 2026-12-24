@@ -414,16 +414,20 @@ pub fn Mind.post(m: Mind, messages: [str], tools: str, seconds: u64) -> Answer n
         }
         if tries > 0 { ext_tell(m.desk, "auto_retry_end", "{\"success\":${got is .Ok(_)},\"attempt\":$tries}")? }
         let a = whole_answer(c.place.tongue, c.model, got?)?
-        if ext_hears(m.desk, "message_start") || ext_hears(m.desk, "message_update") || ext_hears(m.desk, "message_end") {
-            let message = "{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(a.said)}}]}"
-            ext_tell(m.desk, "message_start", "{\"message\":$message}")?
-            ext_tell(m.desk, "message_update", "{\"message\":$message,\"assistantMessageEvent\":{\"type\":\"text_delta\",\"delta\":${std.json.encode(a.said)}}}")?
-            ext_tell(m.desk, "message_end", "{\"message\":$message}")?
-        }
+        ext_told_whole(m.desk, a.said)?
+        if ext_hears(m.desk, "message_end") { ext_tell(m.desk, "message_end", "{\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(a.said)}}]}}")? }
         note_usage(c, a.usage, std.sys.Clock.wall().ns - from, 0)
         return a
     }
     fail Failed { why: "no answer" }
+}
+
+/// Tells the extensions of an answer that came in one piece, but not of its end.
+pub fn ext_told_whole(desk: str, said: str) needs { Machine } fails { Failed } {
+    if !(ext_hears(desk, "message_start") || ext_hears(desk, "message_update")) { return }
+    let message = "{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(said)}}]}"
+    ext_tell(desk, "message_start", "{\"message\":$message}")?
+    ext_tell(desk, "message_update", "{\"message\":$message,\"assistantMessageEvent\":{\"type\":\"text_delta\",\"delta\":${std.json.encode(said)}}}")?
 }
 
 /// What the last answer's head said about waiting.

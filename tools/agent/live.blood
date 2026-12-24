@@ -430,6 +430,15 @@ priv fn Mind.stream_once(m: Mind, c: Choice, body: str, key: str, mut v: View) -
     a.why = e.trouble.clone()
     if Halt.asked() { a.halted = true }
     if !a.halted && !e.trouble.is_empty() && (a.whole || a.said.is_empty()) { fail Failed { why: "the model server: ${clip(e.trouble, 600)}" } }
+    // Some servers answer in one piece all the same.
+    if !a.halted && !a.whole && a.said.is_empty() && a.calls.is_empty() && other.starts_with("{") {
+        let read = try whole_answer(c.place.tongue, c.model, other)
+        if read is .Ok(one) && one.whole {
+            if !one.said.is_empty() { v.speak(one.said)?; v.rest()? }
+            ext_told_whole(m.desk, one.said)?
+            return one
+        }
+    }
     if !a.halted && !a.whole && a.said.is_empty() && a.calls.is_empty() { fail Failed { why: "the model server: ${clip(if other.is_empty() { "no answer" } else { std.text.trim(other) }, 600)}" } }
     // A call that did not fully arrive must not run.
     if !a.whole { a.calls = [] }

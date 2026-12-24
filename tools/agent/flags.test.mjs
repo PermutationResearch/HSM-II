@@ -420,7 +420,8 @@ test("find judges passages with the model", async (t) => {
   const l = await lab(t);
   execFileSync("git", ["init", "-q"], { cwd: l.work });
   writeFileSync(join(l.work, "retry.js"), "function retryRequest() {}\n");
-  l.thinks.calls.push({ content: '{"1":0.9}' });
+  // Two requests to choose, then one for each file: the second does not fit.
+  for (const p of [0.9, 0.9, 0.9, 0]) l.thinks.calls.push({ content: `{"1":${p}}` });
   const r = await l.run(["find", "retryRequest", "--model", "stand/m", "-q"]);
   assert.equal(r.code, 0, r.err);
   assert.match(r.out, /1 hit[^]*retry\.js/);
