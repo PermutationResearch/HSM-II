@@ -210,6 +210,8 @@ priv fn ext_heard(desk: str, m: std.json.Value) needs { Machine } fails { Failed
         "active" => put_desk(desk, "ext-active.json", text_at(m, "names")),
         "approval" => Addons.note("approval ${text_at(m, "id")}", text_at(m, "answer")),
         "plan" => Addons.note("plan ${text_at(m, "id")}", m.encode()),
+        "live_start" => live_start(desk, Addons.noted("chat"), Addons.noted("me"), m),
+        "live_stop" => live_stop(desk, m),
         "later" => if text_at(m, "what") == "abort" { Addons.note("abort", "yes") } else { append(std.path.join(desk, "ext-later"), "${m.encode()}\n")? },
         "say_user" => {
             if (dig(m, ["steer"]).as_bool() ?? true) { append(std.path.join(desk, "mail-${std.sys.Clock.wall().ns}"), text_at(m, "content"))? } else { ext_add(desk, "next", text_at(m, "content"))? }

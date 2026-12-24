@@ -508,8 +508,71 @@ const models = { list: modelList, current: modelNow, resolve: findModel };
 
 const approvals = new Map();
 const reviews = new Map();
+// A live voice on a WebRTC connection the module has. The chat does the rest,
+// and writes what there is to tell into a file beside it.
+let speaking;
+const eventsFile = () => join(hello.desk, "live-events.jsonl");
+const startLive = ({ sdpOffer, voice, instructions, onPhase, onTranscript, onEnd } = {}) =>
+  new Promise((resolve, reject) => {
+    const tell = (fn, value) => {
+      try {
+        fn?.(value);
+      } catch (error) {
+        report("startLive", "a callback", error);
+      }
+    };
+    const refuse = (why) => {
+      tell(onEnd, new Error(why));
+      reject(new Error(why));
+    };
+    if (!sdpOffer) return refuse("there is no sdpOffer");
+    if (speaking) return refuse("a live session is active already");
+    const id = Date.now() * 1000 + ++asked;
+    let seen = 0;
+    let answered = false;
+    let over;
+    const ended = new Promise((done) => (over = done));
+    const stop = async () => {
+      if (speaking === id) act("live_stop", { id });
+      await ended;
+    };
+    const look = () => {
+      let all;
+      try {
+        all = readFileSync(eventsFile(), "utf8");
+      } catch {
+        return;
+      }
+      const lines = all.split("\n").slice(0, -1);
+      for (const line of lines.slice(seen)) {
+        const m = JSON.parse(line);
+        if (m.id !== id) continue;
+        if (m.sdpAnswer !== undefined) {
+          answered = true;
+          resolve({ sdpAnswer: m.sdpAnswer, stop });
+        } else if (m.phase !== undefined) tell(onPhase, m.phase);
+        else if (m.transcript !== undefined) tell(onTranscript, m.transcript);
+        else if (m.end !== undefined) {
+          clearInterval(timer);
+          speaking = undefined;
+          over();
+          const error = m.end === null ? undefined : new Error(m.end);
+          tell(onEnd, error);
+          if (!answered) reject(error ?? new Error("the call ended before it began"));
+        }
+      }
+      seen = lines.length;
+    };
+    speaking = id;
+    const timer = setInterval(look, 50);
+    act("live_start", { id, sdpOffer, voice, instructions });
+  });
+
 const context = (who, signal) => ({
   ui,
+  get startLive() {
+    return state().screen ? startLive : undefined;
+  },
   get mode() {
     return state().screen ? "tui" : "print";
   },

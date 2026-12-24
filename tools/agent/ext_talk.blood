@@ -5,6 +5,8 @@ namespace agent
 /// Writes down where the chat stands, for the `ctx` of the modules.
 pub fn Talk.ext_note(t: Talk, screen: bool, idle: bool) needs { Machine, std.sys.Tty } {
     if ext_registry(t.mind.desk).is_null() && !Addons.on() { return }
+    Addons.note("chat", t.name)
+    Addons.note("me", t.mind.me)
     let all: Vec<str> = []
     let far = Outside.none()
     let offered = t.shop.offers(far)

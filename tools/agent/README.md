@@ -439,6 +439,13 @@ is written down on this computer by `whisper-cli`, and read by `say` or
 | `record`, `play`, `play_file`         | Commands of your own for sound: 16-bit samples of one channel at `$RATE`, or a WAV in `$FILE`                                                  |
 | `transcribe`, `say`                   | Commands of your own: print what `$FILE` says in `$LANGUAGE`; read `$TEXT_FILE` into `$OUT` with `$VOICE` and `$SPEED`                         |
 
+An extension can carry the sound of `/live` itself, for a browser on a phone:
+`ctx.startLive({sdpOffer, voice, instructions, onPhase, onTranscript, onEnd})`
+gives `{sdpAnswer, stop}`. We signal the call at the voice's server
+(`/realtime/calls`), hold its control socket, and hand work to the chat. There is
+one live session at a time, and no audio levels or `speaking` phase. Whoever holds
+the offer steers the chat by voice.
+
 ### Hooks, tools of your own, and packs
 
 In `~/.config/agent/config.json`, never in a project:

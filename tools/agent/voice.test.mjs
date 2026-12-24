@@ -173,7 +173,10 @@ async function server(t, on) {
     const body = [];
     for await (const c of req) body.push(c);
     s.forms.push([req.url, req.headers, Buffer.concat(body).toString("latin1")]);
-    if (req.url.endsWith("/transcriptions")) res.end(JSON.stringify({ text: "from the server" }));
+    if (req.url.includes("/realtime/calls")) {
+      res.writeHead(201, { Location: "/v1/realtime/calls/rtc_1" });
+      res.end("v=0 answer\r\n");
+    } else if (req.url.endsWith("/transcriptions")) res.end(JSON.stringify({ text: "from the server" }));
     else res.end("RIFFsound");
   });
   http.on("upgrade", (req, sock) => {
@@ -414,4 +417,63 @@ test("agent voice fetches a model for whisper-cli and tells what is here", async
   await s.see(/›/);
   s.type("/dictate\r");
   await s.see(/heard with .*ggml-tiny\.bin/);
+});
+
+test("an extension starts a live voice on a connection of its own", async (t) => {
+  const far = await server(t, (m, s) => {
+    if (m.type === "session.update") {
+      s.send({ type: "conversation.item.input_audio_transcription.completed", transcript: "How many files?" });
+      s.send({ type: "response.output_item.done", item: { type: "function_call", name: "work", call_id: "c1", arguments: '{"request":"count the files"}' } });
+    }
+    if (m.type === "conversation.item.create")
+      s.send({ type: "response.output_audio_transcript.done", transcript: `It said ${m.item.output}` });
+  });
+  const l = await sound(t, { live: "far/talker" }, [{ say: "there are 3 files" }]);
+  provider(l, far.url);
+  const log = join(l.root, "log");
+  writeFileSync(
+    join(l.root, "call.mjs"),
+    `import { appendFileSync } from "node:fs";
+const note = (x) => appendFileSync(${JSON.stringify(log)}, JSON.stringify(x) + "\\n");
+let live;
+export default (pi) => {
+  pi.registerCommand("call", { handler: async (args, ctx) => {
+    try {
+      live = await ctx.startLive({ sdpOffer: args === "none" ? "" : "v=0 offer", voice: "alto", instructions: "Be kind.",
+        onPhase: (phase) => note({ phase }), onTranscript: (transcript) => note({ transcript }),
+        onEnd: (e) => note({ end: e?.message ?? null }) });
+      note({ answer: live.sdpAnswer });
+    } catch (e) { note({ failed: e.message }); }
+  } });
+  pi.registerCommand("hang", { handler: async () => { await live.stop(); note({ hung: true }); } });
+};
+`,
+  );
+  const s = await typing(t, l, ...chat(l), "-e", join(l.root, "call.mjs"));
+  const seen = () => (existsSync(log) ? readFileSync(log, "utf8") : "");
+  await s.see(/›/);
+  s.type("/call none\r");
+  await until(() => seen().includes("failed"), "an empty offer is refused");
+  assert.match(seen(), /\{"end":"there is no sdpOffer"\}\n\{"failed":"there is no sdpOffer"\}/);
+  writeFileSync(log, "");
+  s.type("/call\r");
+  await until(() => seen().includes('"answer"'), `the answer: ${seen()}`);
+  assert.match(seen(), /\{"answer":"v=0 answer/);
+  const [url, heads, body] = far.forms.find((f) => f[0].includes("/realtime/calls"));
+  assert.equal(url, "/v1/realtime/calls?model=talker");
+  assert.equal(heads.authorization, "Bearer sk-voice");
+  assert.equal(body, "v=0 offer");
+  assert.equal(far.heads[0][0], "/v1/realtime?call_id=rtc_1");
+  const first = far.got[0].session;
+  assert.equal(first.audio.output.voice, "alto");
+  assert.match(first.instructions, /Be kind\./);
+  await until(() => seen().includes("It said there are 3 files"), `the work: ${seen()}`);
+  assert.match(l.asked[0].body.messages.at(-1).content, /count the files/);
+  assert.match(seen(), /"phase":"working"/);
+  assert.match(seen(), /"transcript":\{"role":"user","text":"How many files\?"\}/);
+  s.type("/hang\r");
+  await until(() => seen().includes('"hung"'), `it hangs up: ${seen()}`);
+  assert.equal(seen().match(/"end"/g).length, 1);
+  assert.match(seen(), /\{"end":null\}/);
+  await until(() => far.closed, "the control socket closes");
 });
