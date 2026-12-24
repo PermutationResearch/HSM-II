@@ -316,7 +316,7 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
     for said in line.bind()? { v.say("${DIM}keybindings: ${plain(said)}$OFF\n")? }
     t.ext_begin(mut v)?
     if links_on(t.set) && !ext_named(t.mind.desk, "linkSchemes").is_empty() && key_bytes("alt-o") is .Some(k) { line.keys.push((k, "/links")) }
-    let foot = if v.screen { t.foot() } else { "" }
+    let foot = if v.screen { t.tell_bar(); t.foot() } else { "" }
     if !t.draft.is_empty() { if v.screen { line.put(t.draft) } else { v.say("${plain(t.draft)}\n")? }; t.draft = "" }
     let to = Way {}
     let next_at: i64 = 0
@@ -354,7 +354,7 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
                 },
                 .Picture => { match (try t.pasted()) { .Ok(path) => line.put("@$path "), .Err(e) => v.say("$RED${plain(e.why)}$OFF\n")? }; continue },
                 .Find => { if choose_one("Search what you asked ·", newest_first(line.past), "", 0) is .Some(p) { line.text = line.past[line.past.len() - 1 - p.at].clone(); line.at = line.text.len() }; continue },
-                .Order { text: said } => { if (try t.command_line(said, mut v)) is .Err(e) { v.say("$RED${plain(e.why)}$OFF\n")? }; if !t.draft.is_empty() { line.put(t.draft); t.draft = "" }; line.vim = t.set.yes("chat", "vim"); foot = t.foot(); continue },
+                .Order { text: said } => { if (try t.command_line(said, mut v)) is .Err(e) { v.say("$RED${plain(e.why)}$OFF\n")? }; if !t.draft.is_empty() { line.put(t.draft); t.draft = "" }; line.vim = t.set.yes("chat", "vim"); t.tell_bar(); foot = t.foot(); continue },
                 .Editor => { match (try t.edited(line.text)) { .Ok(new) => { line.text = new.clone(); line.at = new.len() }, .Err(e) => v.say("$RED${plain(e.why)}$OFF\n")? }; continue },
             }
         }
@@ -374,7 +374,7 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
         if !words.starts_with("/") || words.contains("\n") {
             t.turn(text, mut v)?
             t.follow(mut v)?
-            if v.screen { foot = t.foot() }
+            if v.screen { t.tell_bar(); foot = t.foot() }
             let room = t.mind.how.room
             idle_at = if room.on && room.idle && t.mind.used() >= room.idle_tokens { std.sys.Clock.wall().ns + room.idle_seconds.to_i64() * 1_000_000_000 } else { 0 }
             continue
@@ -389,7 +389,7 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
             .Err(e) => v.say("$RED${plain(e.why)}$OFF\n")?,
         }
         if !t.draft.is_empty() { if v.screen { line.put(t.draft) } else { v.say("${plain(t.draft)}\n")? }; t.draft = "" }
-        if v.screen { foot = t.foot(); line.vim = t.set.yes("chat", "vim") }
+        if v.screen { t.tell_bar(); foot = t.foot(); line.vim = t.set.yes("chat", "vim") }
         if t.every > 0 && next_at == 0 { next_at = std.sys.Clock.wall().ns + t.every.to_i64() * 1_000_000_000 }
     }
     if t.set.yes("chat", "memory") && !one_of(["off", "decisions"], memory_kind(t.kept.root)) && !t.fleeting && exchanges(t.name).len() >= had.len() + 2 {
@@ -400,6 +400,7 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
     t.memory_closes()
     if to.nowhere() { t.ext_over(v)? }
     tell("clear", "", false)
+    Addons.note("bar_sent", "")
     let _ = t.end_live()
     hush(t.mind.desk)
     for f in ["voice", "listening"] { let _ = try std.sys.Fs.remove(std.path.join(t.mind.desk, f)) }

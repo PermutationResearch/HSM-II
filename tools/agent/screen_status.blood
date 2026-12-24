@@ -30,7 +30,7 @@ priv fn Talk.segment_option(t: Talk, segment: str, name: str) -> std.json.Value 
     dig(t.set.value("statusLine", "segmentOptions") ?? std.json.Value.Null, [segment.clone(), name.clone()])
 }
 
-priv fn Talk.segment(t: Talk, name: str, branch: str, ascii: bool) -> str needs { Machine } {
+pub fn Talk.segment(t: Talk, name: str, branch: str, ascii: bool) -> str needs { Machine } {
     match name {
         "vim" => if t.set.yes("chat", "vim") { VIM_SEGMENT.clone() } else { "" },
         "pr" => pull_request(t.mind.desk, t.kept.root, branch),
