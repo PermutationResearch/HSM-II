@@ -554,10 +554,14 @@ talk. A chat on another computer uses them with a provider of this kind:
 }
 ```
 
-Over a plain `http://` address (a tunnel such as WireGuard), its requests after
-the first upload only what changed, through `/v1/tunnel`;
-`providers.delta_tunnel` set to `false` turns that off. The tunnel's frames are
-our own, so it works between our chat and our gateway only.
+Its requests after the first upload only what changed, through `/v1/tunnel`
+(over `https://` this needs OpenSSL's `openssl`); `providers.delta_tunnel` set to
+`false` turns that off. The tunnel's frames are our own, so it works between our
+chat and our gateway only.
+
+Stopping an answer, or a chat that is killed, ends the request at the model's
+server, so no more is generated. A server that has not begun to write when its
+chat is killed outright, without the tunnel, is noticed at its next piece.
 
 `--clients` names more tokens, each for some models and accounts. Only the
 SHA-256 of a token is in the file, which is read again for each request:

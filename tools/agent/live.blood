@@ -368,7 +368,7 @@ pub fn start(cmd: std.sys.Command, stdin: std.sys.StdinMode) -> std.sys.IoChild 
 priv const KEPT: u64 = 60_000
 
 /// Whether another key may do what this one could not.
-priv fn used_up(why: str) -> bool {
+pub fn used_up(why: str) -> bool {
     let w = std.text.lower(why)
     for x in ["error: 401", "error: 402", "error: 403", "error: 429", "insufficient", "credit balance", "quota", "rate limit"] { if w.contains(x) { return true } }
     false
