@@ -92,6 +92,7 @@
       "src/company_os/native_runtime_adapter.rs",
       "src/company_os/python_ffi.rs",
       "src/company_os/colgrep_bridge.rs",
+      "crates/company-os-code-index/**",
       "src/company_os/searxng.rs",
       "src/company_os/executor_bridge.rs",
       "src/company_os/trigger_delivery.rs",
