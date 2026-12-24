@@ -45,7 +45,7 @@ priv fn host_port(at: str, usual: u64) -> (str, u16) {
 }
 
 /// Reads the request that opens a connection, and dials where it may.
-priv fn Way2.open(mut w: Way2, r: Reachable) needs { std.sys.Net, std.sys.Dns } {
+priv fn Way2.open(mut w: Way2, r: Reachable, only: [str]) needs { std.sys.Net, std.sys.Dns } {
     let text = std.text.from_utf8_lossy(w.head.view_of())
     let end = place(text, "\r\n\r\n", 0) ?? { if w.head.len() > 65_536 { w.closing = true }; return }
     let lines = std.text.split(text[0..end].clone(), "\r\n")
@@ -58,7 +58,7 @@ priv fn Way2.open(mut w: Way2, r: Reachable) needs { std.sys.Net, std.sys.Dns } 
     let slash = std.text.find(rest, "/") ?? rest.len()
     let named = rest[0..slash].clone()
     let (host, port) = host_port(named, if tunnel { 443 } else { 80 })
-    let ips = allowed_at(host, r)
+    let ips = if named_in(only, host) { allowed_at(host, r) } else { [] }
     for ip in ips {
         if dialled(ip, port) is .Some(sock) { w.server = sock; break }
     }
@@ -87,13 +87,13 @@ priv fn Way2.open(mut w: Way2, r: Reachable) needs { std.sys.Net, std.sys.Dns } 
 }
 
 /// Moves what it can; true if anything moved.
-priv fn Way2.pump(mut w: Way2, r: Reachable) -> bool needs { std.sys.Net, std.sys.Dns } {
+priv fn Way2.pump(mut w: Way2, r: Reachable, only: [str]) -> bool needs { std.sys.Net, std.sys.Dns } {
     let moved = false
     if !w.closing && w.up.len() < MOST_HELD {
         let opening = w.server < 0
         let said = if opening { came(w.client, mut w.head) } else { came(w.client, mut w.up) }
         if said is .End { w.closing = true }
-        if said is .Some { moved = true; if opening { w.open(r) } }
+        if said is .Some { moved = true; if opening { w.open(r, only) } }
     }
     if w.server >= 0 {
         if !w.closing && w.down.len() < MOST_HELD {
@@ -114,7 +114,13 @@ priv fn Way2.pump(mut w: Way2, r: Reachable) -> bool needs { std.sys.Net, std.sy
 }
 
 /// Serves the browser until `over` says so.
-pub struct Gate { priv door: i32, priv ways: Vec<Way2> = [], priv reach: Reachable }
+pub struct Gate {
+    priv door: i32
+    priv ways: Vec<Way2> = []
+    priv reach: Reachable
+    /// The only hosts allowed, as `example.com` or `*.example.com`; all if empty.
+    pub only: Vec<str> = []
+}
 
 pub fn gate_open(reach: Reachable) -> (Gate, u16) needs { std.sys.Net } fails { Failed } {
     let here = std.sys.SocketAddr.localhost(0u16)
@@ -133,7 +139,7 @@ pub fn Gate.turn(mut g: Gate) needs { std.sys.Net, std.sys.Dns, std.sys.Clock } 
         .Ok(line) => { g.ways.push(Way2 { client: loose(move line) }); moved = true },
         .Err(_) => {},
     }
-    for w in mut g.ways { if w.pump(g.reach) { moved = true } }
+    for w in mut g.ways { if w.pump(g.reach, g.only) { moved = true } }
     let i = g.ways.len()
     while i > 0 {
         i -= 1
@@ -144,4 +150,15 @@ pub fn Gate.turn(mut g: Gate) needs { std.sys.Net, std.sys.Dns, std.sys.Clock } 
         let _ = try g.ways.remove(i)
     }
     if !moved { std.sys.Clock.sleep(std.time.millis(4)) }
+}
+
+/// Whether a host is one of those listed, or the list is empty.
+pub fn named_in(only: [str], host: str) -> bool {
+    if only.is_empty() { return true }
+    let name = std.text.lower(host)
+    for p in only {
+        let want = std.text.lower(p)
+        if name == want || want.starts_with("*.") && (name == want[2..want.len()] || name.ends_with(want[1..want.len()])) { return true }
+    }
+    false
 }

@@ -293,78 +293,18 @@ A browser you started yourself with `--remote-debugging-port` can be driven
 the network is `all`: nothing of ours stands between it and the net. A project
 cannot set any of these.
 
-Not there, compared with omp: scripts that drive the tab from outside the page;
-a browser extension to reach your browser; frames of other sites; a list of
-network requests, request blocking, recordings, traces, device emulation,
-downloads you can wait for, WebMCP, and Electron apps. A dialog opened by a timer
-between two calls stays until the `dialog` action. Tested on Linux with Chromium
-only. On a Mac, commands are kept off the browser's two ports by the sandbox;
-that rule is not tested.
+A confirm or prompt stays open until the model answers it. `run` runs a script
+that drives the tab with the same actions. Settings that last from call to call
+(screen and device emulation, user agent, init scripts, routes, allowed hosts,
+the request log and HAR, console, downloads, traces and recordings) are held by
+the program that runs beside the browser; in a browser you started yourself they
+are not available. Frames of this site and of others are reached with `frame`.
 
-## Binary analysis
-
-`dsm` studies a program or library without running or changing it: headers,
-functions, symbols, imports, exports, strings, disassembly, decompiled code, who
-calls what, and bytes. `read` of an ELF or Mach-O program gives its headers, and
-`read` of `program:overview`, `:imports`, `:exports`, `:strings`,
-`:FUNCTION`, `:FUNCTION:asm` or `:xrefs:FUNCTION` gives the same views.
-
-It uses `rizin` or `radare2` when installed, else `objdump`, `nm` and
-`strings` (`disassembler.backend`: auto, rizin, radare2, ghidra, binutils,
-none). Decompiling needs rizin, radare2 or Ghidra (`ghidra.installDir`, else
-`$GHIDRA_INSTALL_DIR`, else `analyzeHeadless` on the path); Ghidra analyses the
-program again for each request, so it is slow.
-
-Not there, compared with omp: databases that stay open, renaming, comments,
-types and scripts; IDA and Binary Ninja; PE files with `read`; line ranges on a
-view. Tested on Linux with binutils. rizin and Ghidra are tested with stand-ins
-only, radare2 not at all, and nothing here on a Mac.
-
-## Security scan
-
-`agent scan [DIR]` looks for vulnerabilities with the model as read-only
-helpers: they can read and run short scripts, change nothing, and have no
-network. `--working` scans what is not committed, `--base REV` the change up to
-`--head`, `--include`/`--exclude` a part, and `--knowledge FILE` says what
-matters. A second helper then checks each finding again and marks it validated,
-rejected or partial. A finding that names no real line of a file in scope is
-dropped and listed. Results are `findings.json`, `report.md`, `results.sarif`
-and `scan.json`, kept in the state folder and also in `--out DIR` outside the
-repository (`--archive` moves what is there). `--budget` (2 dollars) and
-`--minutes` (30) limit it. It exits with 0 for a completed scan with nothing
-left, 1 with findings, and 2 when it did not finish.
-
-With `agent config security.enabled true` the model has the same as a tool,
-`security_scan` (preflight, start, status, cancel, validate), and reads results
-at `security://scans`. A started scan goes on by itself and ends with the chat.
-
-Not there, compared with omp: Codex Security cloud scans, choosing among stored
-sign-ins, and pinning the program and settings in the plan. Large files (over
-400 kB) are left out and listed, and only so many files are reviewed; the rest
-are listed as deferred. It is tested with a stand-in model only, so how well a
-real model finds faults is not measured.
-
-## Desktop
-
-`computer` sees your screen and uses your mouse and keyboard: screenshot, click,
-move, drag, type, keys, scroll, wait, list and focus windows, and the clipboard.
-These are your real programs, outside every limit below, so it is off. Turn it on
-yourself with `agent config computer.enabled true`; a project cannot. Then each
-chat asks you before the first look, and `/computer off` closes it again.
-Somebody must be there to answer, so `run` never has it. `computer.max_width`
-(1280) is how wide the model sees the screen.
-
-On Linux it needs X11 with `xdotool`, ImageMagick (`import`) and, for the
-clipboard, `xclip`; Wayland is not supported. On a Mac it uses `screencapture`,
-`sips`, `osascript` and a small C program it compiles at first use (`xcode-select
---install`), and macOS must allow your terminal under Privacy & Security >
-Accessibility and Screen Recording. The Mac side is written but has not been
-compiled or run on a Mac.
-
-Not there, compared with omp: the accessibility tree and acting through it,
-reading text off the screen (OCR), pictures of single windows or other displays,
-input to one window in the background, a sound and warning before it starts, and
-Windows.
+Not there, compared with omp: a browser extension to reach your browser;
+recordings are motion JPEG, not video; `react_tree` is tested with a stand-in,
+not with React. Tested on Linux with Chromium only, headless and headed. On a
+Mac, commands are kept off the browser's two ports by the sandbox; that rule is
+not tested.
 
 ## Review
 

@@ -1,0 +1,69 @@
+namespace agent
+
+/// The page the script runs in. Each `tab.name(args)` comes to us as a call of
+/// `__tab`, and we settle its promise.
+priv const BEFORE: str = "(async()=>{const waiting=new Map();let n=0;globalThis.__done=(k,ok,v)=>{const[yes,no]=waiting.get(k);waiting.delete(k);ok?yes(v):no(new Error(v))};const tab=new Proxy({wait:ms=>new Promise(r=>setTimeout(r,ms))},{get:(own,name)=>name in own?own[name]:name==='then'?undefined:(args={})=>new Promise((yes,no)=>{waiting.set(++n,[yes,no]);__tab(JSON.stringify({n,name:String(name),args}))})});const assert=(x,why)=>{if(!x)throw new Error(why||'assert failed')};const out=await(async()=>{"
+
+/// Runs the model's script, which drives the tab through us. It runs in a blank
+/// page of its own, so the page it drives cannot touch it.
+pub fn Shop.run_script(s: Shop, mut c: Cdp, a: Act, seconds: u64) -> str needs { Machine } fails { Failed } {
+    if a.script.is_empty() { fail Failed { why: "run needs a script" } }
+    let driven = c.tab.clone()
+    let own = text_at(c.ask("Target.createTarget", "{\"url\":\"about:blank\",\"background\":true}")?, "targetId")
+    let went = try s.drive(mut c, a, driven, own, std.num.max(seconds, 60))
+    c.tab = driven.clone()
+    let _ = c.ask("Target.closeTarget", "{\"targetId\":${std.json.encode(own)}}")?
+    went?
+}
+
+priv fn Shop.drive(s: Shop, mut c: Cdp, a: Act, driven: str, own: str, seconds: u64) -> str needs { Machine } fails { Failed } {
+    c.attach(own)?
+    let script = c.tab.clone()
+    let _ = c.ask("Runtime.enable")?
+    let _ = c.ask("Runtime.addBinding", "{\"name\":\"__tab\"}")?
+    c.calls = []
+    let id = c.tell(script, "Runtime.evaluate", "{\"expression\":${std.json.encode("$BEFORE${a.script}\n})();return out===undefined?'':typeof out==='string'?out:JSON.stringify(out)})()")},\"awaitPromise\":true,\"returnByValue\":true}")?
+    c.wanted = id
+    let until = std.sys.Clock.wall().ns + seconds.to_i64() * 1_000_000_000
+    while c.got is .None {
+        if c.calls.is_empty() {
+            let _ = c.hear(until)?
+            continue
+        }
+        let call = c.calls.remove(0) ?? break
+        let asked = std.json.Value.parse(text_at(dig(call, ["params"]), "payload")) ?? std.json.Value.Null
+        c.tab = driven.clone()
+        let did = try s.one_step(mut c, text_at(asked, "name"), dig(asked, ["args"]))
+        c.tab = script.clone()
+        let (ok, said) = match did { .Ok(v) => (true, v.clone()), .Err(e) => (false, e.why.clone()) }
+        let _ = c.tell(script, "Runtime.evaluate", "{\"expression\":${std.json.encode("__done(${dig(asked, ["n"]).encode()},$ok,${std.json.encode(said)})")}}")?
+    }
+    let answer = c.got.clone() ?? std.json.Value.Null
+    c.got = .None
+    c.wanted = 0
+    if answer.get_view("error") is .Some(e) { fail Failed { why: "run: ${text_at(e.clone(), "message")}" } }
+    let result = dig(answer, ["result"])
+    thrown(result)?
+    s.shown(dig(result, ["result", "value"]).as_str() ?? "", 30_000)?
+}
+
+/// One `tab.name(args)` of a script: the action of that name.
+priv fn Shop.one_step(s: Shop, mut c: Cdp, name: str, args: std.json.Value) -> str needs { Machine } fails { Failed } {
+    if name == "run" || name == "close" || name == "tabs" || lasting_action(name) { fail Failed { why: "tab.$name is not for a script" } }
+    let fields: Vec<str> = ["\"action\":${std.json.encode(name)}"]
+    match args {
+        .Object { keys, values } => for i in 0..keys.len() { if keys[i] != "action" { fields.push("${std.json.encode(keys[i])}:${values[i].encode()}") } },
+        _ => {},
+    }
+    let step = std.json.decode<Act>("{${std.text.join(fields, ",")}}") ?? fail Failed { why: "tab.$name has arguments that are not understood" }
+    if step.action == "open" { s.may_visit(step.url)? }
+    c.root = "document"
+    c.over = ""
+    c.left = 0.0
+    c.top = 0.0
+    let here = c.tab.clone()
+    if !step.frame.is_empty() { enter_frame(mut c, step.frame)? }
+    let said = try s.on_tab(mut c, step)
+    c.tab = here
+    match said { .Ok(v) => v.clone(), .Err(e) => fail Failed { why: e.why.clone() } }
+}
