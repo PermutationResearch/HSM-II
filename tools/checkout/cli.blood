@@ -48,6 +48,8 @@ pub enum Command {
         @cli.Command(short: "p", help: "The changed lines, not only the files")
         patch: bool,
         binary: bool,
+        @cli.Command(positional: true, value_name: "SNAPSHOT")
+        snapshot: Option<u64>,
         @cli.Command(help: "Count from this snapshot, not from the start", value_name: "SNAPSHOT")
         since: Option<u64>,
     },
@@ -73,12 +75,19 @@ pub enum Command {
         name: str,
         @cli.Command(short: "m", help: "What this moment is", default: "")
         label: str,
+        @cli.Command(help: "Return once it is saved, which `snap` always does")
+        wait: bool,
     },
     /// Open a second checkout that starts where this one is.
     Fork {
         @cli.Command(positional: true)
         from: str,
+        @cli.Command(positional: true)
+        to: Option<str>,
+        @cli.Command(help: "What the new one is called")
         name: Option<str>,
+        @cli.Command(short: "m", help: "Snapshot the files under this label first, and start there", value_name: "LABEL")
+        label: Option<str>,
         @cli.Command(help: "Start from this snapshot, not from the files as they are", value_name: "SNAPSHOT")
         at: Option<u64>,
     },
@@ -277,6 +286,14 @@ pub enum Command {
         @cli.Command(help: "Most to keep in memory of what was read, such as 64M", value_name: "SIZE")
         memory: Option<str>,
     },
+    /// `serve status`.
+    Status,
+    /// `serve start`.
+    Start,
+    /// `serve stop`.
+    Stop,
+    /// `serve restart`.
+    Restart,
     /// Send one request to the running server and print its answer.
     Ctl {
         @cli.Command(positional: true, value_name: "status|limit|drop|stop")

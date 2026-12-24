@@ -35,6 +35,10 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
             let limit = match memory { .Some(m) => size_of(m)?, .None => p.memory }
             return p.serve_command(action, limit, c.json)?
         },
+        .Status => { return p.serve_command("status", p.memory, c.json)? },
+        .Start => { return p.serve_command("start", p.memory, c.json)? },
+        .Stop => { return p.serve_command("stop", p.memory, c.json)? },
+        .Restart => { return p.serve_command("restart", p.memory, c.json)? },
         .Ctl { op, arg } => say(p.ctl(op, arg)?)?,
         .Mount { what, dir, proto } => say(p.mount(what, dir, proto)?)?,
         .MountFuse { what, dir } => p.fuse(what, dir)?,
@@ -63,9 +67,10 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
                 if !made.left_out.is_empty() { say("  left out: ${std.text.join(made.left_out, ", ")}")? }
             }
         },
-        .Diff { name, patch, binary, since } => {
+        .Diff { name, patch, binary, snapshot, since } => {
             let r = p.find(name)?.clone()
-            if since is .Some(id) { r.base = r.at(id)?.tree }
+            let from: Option<u64> = match since { .Some(n) => .Some(n), .None => snapshot }
+            if from is .Some(id) { r.base = r.at(id)?.tree }
             let lock = hold(std.path.join(p.state, "$name/lock"))?
             defer std.sys.Fs.close_quiet(move lock)
             if patch || binary { p.patch(r, binary)?; return 0 }
@@ -108,18 +113,20 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
             } else if done.written.is_empty() { std.sys.Stdio.eprintln("nothing to apply") } else { say(lines_of(done.written))? }
             if stuck { return 1 }
         },
-        .Snap { name, label } => {
+        .Snap { name, label, wait } => {
             let r = p.find(name)?
             let lock = hold(std.path.join(p.state, "$name/lock"))?
             defer std.sys.Fs.close_quiet(move lock)
             let made = p.snap(r, label.clone())?
             say(if c.json { std.json.encode(made) } else { "${made.id}" })?
         },
-        .Fork { from, name, at } => {
+        .Fork { from, to, name, label, at } => {
             let r = p.find(from)?
             let lock = hold(std.path.join(p.state, "$from/lock"))?
             defer std.sys.Fs.close_quiet(move lock)
-            let made = p.fork(r, name, at)?
+            if label is .Some(_) && at is .Some(_) { fail Refused { why: "-m labels a new snapshot, --at names an old one: give one of them" } }
+            let start: Option<u64> = if label is .Some(text) { .Some(p.snap(r, text.clone())?.id) } else { at }
+            let made = p.fork(p.find(from)?, match name { .Some(n) => Option.Some(n.clone()), .None => to.clone() }, start)?
             say(if c.json { "{\"checkout\":${std.json.encode(listed(made, !p.work_done(made)?.1.is_empty()))}}" } else { "${made.name}  <-  $from\n  ${made.path}" })?
         },
         .Run { dir, rev, with, name, take, rule, keep, on, lazy, copy, words } => {

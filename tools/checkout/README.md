@@ -136,6 +136,7 @@ Mac. `attach --lazy` (below) reads over the connection instead.
 ## Server and mounts
 
     checkout serve start|stop|status|logs     `status` when none is given
+    checkout start|stop|restart|status        the same, as `ovnfs` spells them
     checkout mount fix-dates ~/mnt            a checkout, readable and writable
     checkout mount snap:1 ~/mnt-1             a snapshot, read-only
     checkout mount c ~/mnt --proto fuse       on Linux: by FUSE, not NFS
@@ -341,7 +342,7 @@ more), three runs each: `new` 5.2 to 6.1 s, `rm` 0.2 to 0.3 s; `ovnfs new` took
 
 ## Tests
 
-    blood build -o checkout && node --test cli.test.mjs serve.test.mjs mesh.test.mjs update.test.mjs
+    blood build -o checkout && node --test cli.test.mjs serve.test.mjs mesh.test.mjs update.test.mjs verbs.test.mjs
 
 `serve.test.mjs` mounts for real and starts an `sshd` of its own on 127.0.0.1.
 Last run on Linux only, with `mount_nfs` there standing for the one of macOS.
