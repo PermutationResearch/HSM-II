@@ -1,0 +1,1114 @@
+namespace agent
+
+//! GitHub through `gh` and GitLab through `glab`, under omp's operation names.
+//! Whatever writes on the server asks the person first, every time.
+
+pub const TOOL_GITHUB: str = r#",{"name":"github","description":"GitHub, through its program gh. `repo` is owner/name and is this checkout's when left out. Looks: repo_view, file_read, search_issues, search_prs, search_code, search_commits, search_repos, run_watch (follows a workflow run, or all runs of a commit, and shows the end of failed logs). pr_checkout fetches pull requests into worktrees. pr_create, pr_update and pr_push write on GitHub: the person is asked each time. Read one issue or pull request with read on issue://N, pr://N, pr://N/diff, pr://owner/name/N.","inputSchema":{"type":"object","required":["op"],"properties":{"op":{"type":"string","enum":["repo_view","file_read","pr_create","pr_update","pr_checkout","pr_push","search_issues","search_prs","search_code","search_commits","search_repos","run_watch"]},"repo":{"type":"string"},"branch":{"type":"string"},"path":{"type":"string","description":"For file_read; may end in :12-30, :12- or :-20"},"pr":{"description":"A number, #number, branch or address; a list for pr_checkout","type":["string","integer","array"]},"force":{"type":"boolean"},"forceWithLease":{"type":"boolean"},"title":{"type":"string"},"body":{"type":"string"},"base":{"type":"string"},"head":{"type":"string"},"draft":{"type":"boolean"},"fill":{"type":"boolean"},"reviewer":{"type":"array","items":{"type":"string"}},"assignee":{"type":"array","items":{"type":"string"}},"label":{"type":"array","items":{"type":"string"}},"state":{"type":"string","enum":["open","closed"]},"query":{"type":"string"},"since":{"type":"string","description":"3d, 12h, 2w, 2mo (30 days each), 1y, or a date"},"until":{"type":"string"},"dateField":{"type":"string","enum":["created","updated"]},"limit":{"type":"integer","description":"10, at most 50"},"run":{"description":"A run's number or address","type":["string","integer"]},"tail":{"type":"integer","description":"Lines of each failed log, 15, at most 200"}}}}"#
+
+pub const TOOL_GITLAB: str = r#",{"name":"gitlab","description":"GitLab, through its program glab. `repo` is group/project and is this checkout's when left out. Looks: repo_view, file_read, issue_view, mr_discussions, search_mrs, search_issues, search_code, search_commits, search_projects, pipeline_list, pipeline_view, pipeline_watch, job_log. mr_checkout fetches a merge request into a worktree; ci_lint checks a CI file. mr_create, mr_update, mr_push, mr_note, mr_discussion_resolve and job_retry write on GitLab: the person is asked each time. Read merge requests with read on mr://N, mr://N/diff.","inputSchema":{"type":"object","required":["op"],"properties":{"op":{"type":"string","enum":["repo_view","file_read","issue_view","mr_create","mr_update","mr_checkout","mr_push","mr_note","mr_discussions","mr_discussion_resolve","search_mrs","search_issues","search_code","search_commits","search_projects","pipeline_list","pipeline_view","pipeline_watch","job_log","job_retry","ci_lint"]},"repo":{"type":"string"},"branch":{"type":"string"},"path":{"type":"string","description":"For file_read, ci_lint, or a note on a changed line"},"mr":{"type":"integer"},"issue":{"type":"integer"},"force":{"type":"boolean"},"forceWithLease":{"type":"boolean"},"title":{"type":"string"},"body":{"type":"string"},"base":{"type":"string"},"head":{"type":"string"},"draft":{"type":"boolean"},"fill":{"type":"boolean"},"reviewer":{"type":"array","items":{"type":"string"}},"assignee":{"type":"array","items":{"type":"string"}},"label":{"type":"array","items":{"type":"string"}},"state":{"type":"string"},"query":{"type":"string"},"limit":{"type":"integer","description":"10, at most 50"},"discussion":{"type":"string","description":"Its id, or 8 or more characters of its start"},"line":{"type":"integer"},"oldLine":{"type":"integer"},"internal":{"type":"boolean"},"resolved":{"type":"boolean","description":"For mr_discussion_resolve; true"},"pipeline":{"type":"integer"},"job":{"type":"integer"},"tail":{"type":"integer"}}}}"#
+
+priv const TOOL_FORGE_LOOKS: [str; 16] = ["repo_view", "file_read", "search_issues", "search_prs", "search_code", "search_commits", "search_repos", "run_watch", "issue_view", "mr_discussions", "search_mrs", "search_projects", "pipeline_list", "pipeline_view", "pipeline_watch", "job_log"]
+/// Change only this computer, or nothing: leave is asked as for any change.
+priv const TOOL_FORGE_HERE: [str; 3] = ["pr_checkout", "mr_checkout", "ci_lint"]
+
+priv fn tool_forge_op(input: str) -> str { text_at(std.json.Value.parse(input) ?? std.json.Value.Null, "op") }
+
+pub fn tool_forge_looks(input: str) -> bool { let op = tool_forge_op(input); !op.is_empty() && one_of(TOOL_FORGE_LOOKS, op) }
+
+/// Whether it writes on the server. What is not known to be harmless does.
+pub fn tool_forge_writes(input: str) -> bool { !tool_forge_looks(input) && !one_of(TOOL_FORGE_HERE, tool_forge_op(input)) }
+
+/// The person's leave for a write. Their own settings (never a project's) may
+/// name operations that need none: `{"github": {"allow": ["pr_create"]}}`.
+pub fn Shop.tool_forge_leave(s: Shop, name: str, input: str) needs { Machine } fails { Failed } {
+    let v = std.json.Value.parse(input) ?? std.json.Value.Null
+    let op = text_at(v, "op")
+    if knob(s.root, name, "allow") is .Some(list) { for x in parts_of(list) { if (x.as_str() ?? "") == op { return } } }
+    let shown = "$name $op writes on the server, as you:"
+    if op == "pr_push" || op == "mr_push" {
+        let t = s.tool_forge_target(text_at(v, "branch"))?
+        shown.push("\n  push ${t.branch} to ${t.head} of ${forge_without_login(t.url)}${if dig(v, ["forceWithLease"]).as_bool() ?? false { " (force with lease)" } else { "" }}")
+    } else {
+        match v {
+            .Object { keys, .. } => for k in 0..keys.len() {
+                let key = keys[k].clone()
+                if key == "op" { continue }
+                let it = dig(v, [key.clone()])
+                shown.push("\n  $key: ${clip(it.as_str() ?? it.encode(), 1_500)}")
+            },
+            _ => {},
+        }
+    }
+    let said = Person.ask(Ask { kind: "allow", text: shown, approval: Addons.noted("asking") }) ?? fail Failed { why: "Not done: $name $op writes on the server, which needs the person's leave, and there is nobody to give it (their settings may name it in $name.allow)" }
+    let word = std.text.lower(std.text.trim(said))
+    // Never remembered: the next write is asked about again.
+    if word == "y" || word == "yes" || word == "a" || word == "always" { return }
+    fail Failed { why: "The person did not allow this${if word.is_empty() || word == "n" || word == "no" { "" } else { ". They said: $said" }}" }
+}
+
+/// An address as it may be shown: no user or password in it.
+priv fn forge_without_login(url: str) -> str {
+    let from = match place(url, "://", 0) { .Some(at) => at + 3, .None => return url.clone() }
+    let slash = place(url, "/", from) ?? url.len()
+    match place(url, "@", from) { .Some(at) if at < slash => "${url[0..from]}${url[at + 1..url.len()]}", _ => url.clone() }
+}
+
+pub fn Shop.tool_forge(s: Shop, name: str, input: str) -> str needs { Machine } fails { Failed } {
+    let v = std.json.Value.parse(input) ?? fail Failed { why: "the arguments are not JSON" }
+    let op = text_at(v, "op")
+    if s.looking && !tool_forge_looks(input) { fail Failed { why: "this is plan mode: nothing may be changed" } }
+    let out = match op {
+        "pr_checkout" | "mr_checkout" => s.tool_forge_checkout(name, v)?,
+        "pr_push" | "mr_push" => s.tool_forge_push(v)?,
+        _ => if name == "github" { s.tool_hub(op, v)? } else { s.tool_lab(op, v)? },
+    }
+    if tool_forge_writes(input) { s.tool_forge_forget()? }
+    if out.starts_with(PICTURE) { return out }
+    s.shown(if out.is_empty() { "[nothing]" } else { out }, TOOL_FORGE_SHOWN)?
+}
+
+priv const TOOL_FORGE_SHOWN: u64 = 30_000
+
+priv fn Shop.tool_forge_run(s: Shop, program: str, words: [str]) -> Ran needs { Machine } fails { Failed } {
+    let path = match program { "gh" => std.sys.Env.var("GH_BIN") ?? "gh", "glab" => std.sys.Env.var("GLAB_BIN") ?? "glab", _ => program.clone() }
+    let cmd = std.sys.command(path)
+    for w in words { std.sys.arg(mut cmd, w) }
+    std.sys.in_dir(mut cmd, s.root)
+    std.sys.timeout(mut cmd, 120_000_000_000)
+    try { talk(cmd, "")? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot run $program: ${kind.message()}" } }
+}
+
+/// What a command wrote, when it did its work.
+priv fn Shop.tool_forge_say(s: Shop, program: str, words: [str]) -> str needs { Machine } fails { Failed } {
+    let ran = s.tool_forge_run(program, words)?
+    if ran.code != 0 { fail Failed { why: "$program: ${clip(std.text.trim("${ran.note}\n${ran.text}"), 1_500)}" } }
+    ran.text
+}
+
+priv fn Shop.tool_forge_json(s: Shop, program: str, words: [str]) -> std.json.Value needs { Machine } fails { Failed } {
+    let text = s.tool_forge_say(program, words)?
+    std.json.Value.parse(text) ?? fail Failed { why: "$program gave an answer that is not understood: ${clip(std.text.trim(text), 300)}" }
+}
+
+/// An argument that becomes a word of a command, so never one that is a flag.
+priv fn tool_forge_word(v: std.json.Value, key: str) -> str fails { Failed } {
+    let got = dig(v, [key.clone()])
+    let text: str = match got.as_str() { .Some(t) => std.text.trim(t), .None => match got.as_f64() { .Some(n) => "${n.to_u64()}", .None => "" } }
+    if text.starts_with("-") || text.contains("\n") { fail Failed { why: "$key cannot be $text" } }
+    text
+}
+
+priv fn tool_forge_list(v: std.json.Value, key: str) -> str fails { Failed } {
+    let out: Vec<str> = []
+    for x in parts_of(dig(v, [key.clone()])) {
+        let word = std.text.trim(x.as_str() ?? "")
+        if word.is_empty() || word.starts_with("-") || word.contains(",") { fail Failed { why: "$key cannot hold `$word`" } }
+        out.push(word)
+    }
+    std.text.join(out, ",")
+}
+
+priv fn tool_forge_count(v: std.json.Value, key: str, usual: u64, most: u64) -> u64 {
+    let n = match dig(v, [key.clone()]).as_f64() { .Some(x) => if x < 1.0 { usual } else { x.to_u64() }, .None => usual }
+    std.num.min(n, most)
+}
+
+priv fn tool_forge_number(v: std.json.Value, key: str) -> u64 { (dig(v, [key.clone()]).as_f64() ?? 0.0).to_u64() }
+
+priv fn tool_forge_flag(v: std.json.Value, key: str) -> bool { dig(v, [key.clone()]).as_bool() ?? false }
+
+// GitHub.
+
+/// The repository asked for, or the checkout's.
+priv fn Shop.tool_hub_repo(s: Shop, v: std.json.Value) -> str needs { Machine } fails { Failed } {
+    let repo = tool_forge_word(v, "repo")?
+    if !repo.is_empty() { return repo }
+    let here = s.tool_forge_json("gh", ["repo", "view", "--json", "nameWithOwner"])?
+    let name = text_at(here, "nameWithOwner")
+    if name.is_empty() { fail Failed { why: "say which repository: repo is owner/name" } }
+    name
+}
+
+priv fn Shop.tool_hub(s: Shop, op: str, v: std.json.Value) -> str needs { Machine } fails { Failed } {
+    match op {
+        "repo_view" => s.tool_hub_about(v)?,
+        "file_read" => s.tool_hub_file(v)?,
+        "pr_create" => s.tool_hub_create(v)?,
+        "pr_update" => s.tool_hub_update(v)?,
+        "search_issues" | "search_prs" | "search_code" | "search_commits" | "search_repos" => s.tool_hub_search(op, v)?,
+        "run_watch" => s.tool_hub_watch(v)?,
+        _ => fail Failed { why: "there is no github op `$op`" },
+    }
+}
+
+priv fn Shop.tool_hub_about(s: Shop, v: std.json.Value) -> str needs { Machine } fails { Failed } {
+    let repo = tool_forge_word(v, "repo")?
+    let branch = tool_forge_word(v, "branch")?
+    let words: Vec<str> = ["repo", "view"]
+    if !repo.is_empty() { words.push(repo) }
+    if !branch.is_empty() { words.push("--branch"); words.push(branch.clone()) }
+    words.push("--json")
+    words.push("nameWithOwner,description,url,defaultBranchRef,visibility,primaryLanguage,stargazerCount,forkCount,updatedAt")
+    let r = s.tool_forge_json("gh", words)?
+    "# ${text_at(r, "nameWithOwner")}\n${text_at(r, "description")}\nURL: ${text_at(r, "url")}\nDefault branch: ${dig(r, ["defaultBranchRef", "name"]).as_str() ?? ""}${if branch.is_empty() { "" } else { "\nBranch: $branch" }}\nVisibility: ${text_at(r, "visibility")}\nLanguage: ${dig(r, ["primaryLanguage", "name"]).as_str() ?? "none"}\nStars: ${tool_forge_number(r, "stargazerCount")}  Forks: ${tool_forge_number(r, "forkCount")}\nUpdated: ${text_at(r, "updatedAt")}"
+}
+
+/// `a.rs:4-9` asks for those lines: the path, the first and the last.
+/// Ranges count from 1; `:-N` is the last N, given as a first line of 0.
+priv struct ForgeSpan { path: str, from: u64 = 1, to: u64 = 0, ranged: bool = false }
+
+priv fn forge_span(path: str) -> ForgeSpan fails { Failed } {
+    let whole = ForgeSpan { path: path.clone() }
+    let found: Option<u64> = try std.text.rfind(path, ":")
+    let at = match found { .Some(n) => n, .None => return whole }
+    let range = path[at + 1..path.len()].clone()
+    let dash = match place(range, "-", 0) { .Some(n) => n, .None => return whole }
+    let a = range[0..dash].clone()
+    let b = range[dash + 1..range.len()].clone()
+    let first: u64 = if a.is_empty() { 0 } else { std.num.parse_u64(a) ?? return whole }
+    let last: u64 = if b.is_empty() { 0 } else { std.num.parse_u64(b) ?? return whole }
+    if a.is_empty() && b.is_empty() { return whole }
+    if a.is_empty() && last == 0 || !a.is_empty() && first == 0 || !a.is_empty() && !b.is_empty() && last < first { fail Failed { why: "`:$range` is not a range of lines" } }
+    ForgeSpan { path: path[0..at].clone(), from: first, to: last, ranged: true }
+}
+
+priv fn forge_url_path(path: str) -> str {
+    let parts = [web_quoted(p) for p in std.text.split(std.text.trim_matches(path, "/"), "/")]
+    std.text.join(parts, "/")
+}
+
+priv fn forge_lines(text: str, sp: ForgeSpan, path: str) -> str fails { Failed } {
+    if !sp.ranged { return text.clone() }
+    let lines = std.text.lines(text)
+    let n = lines.len()
+    let from = if sp.from == 0 { if sp.to >= n { 1 } else { n - sp.to + 1 } } else { sp.from }
+    let to = if sp.from == 0 || sp.to == 0 || sp.to > n { n } else { sp.to }
+    if from > n { fail Failed { why: "$path has $n line${if n == 1 { "" } else { "s" }}" } }
+    let kept = [l.clone() for l in lines[from - 1..to]]
+    "[lines $from-$to of $n]\n${std.text.join(kept, "\n")}"
+}
+
+/// A file as both forges give it: in base64.
+priv fn forge_decoded(coded: str, path: str, sp: ForgeSpan) -> str fails { Failed } {
+    let bytes = std.enc.base64_decode_vec(std.bytes.of_str(std.text.replace(coded, "\n", "")), .Standard) ?? fail Failed { why: "$path came in a form that is not understood" }
+    for kind in ["png", "jpeg", "gif", "webp"] {
+        if std.text.lower(sp.path).ends_with(".$kind") || kind == "jpeg" && std.text.lower(sp.path).ends_with(".jpg") { return "${PICTURE}image/$kind ${std.text.replace(coded, "\n", "")}" }
+    }
+    for k in 0..bytes.len() { if bytes[k] == 0 { return "[$path is binary, ${bytes.len()} bytes]" } }
+    let read: Option<str> = try std.text.from_utf8(bytes)
+    let text = match read { .Some(t) => t, .None => return "[$path is not UTF-8 text]" }
+    forge_lines(text, sp, path)?
+}
+
+priv fn Shop.tool_hub_contents(s: Shop, repo: str, path: str, branch: str) -> Ran needs { Machine } fails { Failed } {
+    let words: Vec<str> = ["api", "--method", "GET", "repos/$repo/contents/${forge_url_path(path)}"]
+    if !branch.is_empty() { words.push("-f"); words.push("ref=$branch") }
+    s.tool_forge_run("gh", words)?
+}
+
+priv fn Shop.tool_hub_file(s: Shop, v: std.json.Value) -> str needs { Machine } fails { Failed } {
+    let repo = s.tool_hub_repo(v)?
+    let branch = tool_forge_word(v, "branch")?
+    let asked = text_at(v, "path")
+    let sp = forge_span(asked)?
+    let ran = s.tool_hub_contents(repo, sp.path, branch)?
+    // A file may really be named like a range.
+    if ran.code != 0 && sp.ranged {
+        let again = s.tool_hub_contents(repo, asked, branch)?
+        if again.code == 0 { ran = again; sp = ForgeSpan { path: asked.clone() } }
+    }
+    let at = "${sp.path} of $repo${if branch.is_empty() { "" } else { " at $branch" }}"
+    if ran.code != 0 { fail Failed { why: "cannot read $at: ${clip(std.text.trim(ran.note), 500)}" } }
+    let got = std.json.Value.parse(ran.text) ?? fail Failed { why: "gh gave an answer that is not understood" }
+    if got is .List { .. } {
+        if sp.ranged { fail Failed { why: "$at is a folder: it has no lines" } }
+        let names = ["${text_at(x, "name")}${if text_at(x, "type") == "dir" { "/" } else { "" }}" for x in parts_of(got)]
+        return "# $at\n${std.text.join(names, "\n")}"
+    }
+    if text_at(got, "encoding") != "base64" { return "[$at cannot be read here: ${tool_forge_number(got, "size")} bytes; ${text_at(got, "download_url")}]" }
+    forge_decoded(text_at(got, "content"), at, sp)?
+}
+
+priv fn Shop.tool_hub_create(s: Shop, v: std.json.Value) -> str needs { Machine } fails { Failed } {
+    let repo = tool_forge_word(v, "repo")?
+    let title = text_at(v, "title")
+    let body = text_at(v, "body")
+    let fill = tool_forge_flag(v, "fill")
+    if fill && (!title.is_empty() || !body.is_empty()) { fail Failed { why: "fill takes the title and body from the commits: give neither" } }
+    if !fill && title.is_empty() { fail Failed { why: "give a title, or fill: true" } }
+    let words: Vec<str> = ["pr", "create"]
+    if !repo.is_empty() { words.push("--repo"); words.push(repo.clone()) }
+    // With a body, even an empty one, gh opens no editor.
+    if fill { words.push("--fill") } else { words.push("--title=$title"); words.push("--body=$body") }
+    for key in ["base", "head"] { let x = tool_forge_word(v, key)?; if !x.is_empty() { words.push("--$key"); words.push(x) } }
+    if tool_forge_flag(v, "draft") { words.push("--draft") }
+    for key in ["reviewer", "assignee", "label"] { let x = tool_forge_list(v, key)?; if !x.is_empty() { words.push("--$key"); words.push(x) } }
+    let made = std.text.trim(s.tool_forge_say("gh", words)?)
+    let lines = std.text.lines(made)
+    let url = if lines.is_empty() { "" } else { std.text.trim(lines[lines.len() - 1]) }
+    "# Created Pull Request\n${s.tool_hub_summary(url)}"
+}
+
+/// A short account of a pull request just written; the address if it cannot be had.
+priv fn Shop.tool_hub_summary(s: Shop, url: str) -> str needs { Machine } {
+    let got = try s.tool_forge_json("gh", ["pr", "view", url.clone(), "--json", "number,title,url,state,isDraft,baseRefName,headRefName,labels"])
+    let .Ok(p) = got else { return "URL: $url" }
+    let labels = [text_at(x, "name") for x in parts_of(dig(p, ["labels"]))]
+    "#${tool_forge_number(p, "number")}: ${text_at(p, "title")}\nURL: ${text_at(p, "url")}\nState: ${text_at(p, "state")}${if tool_forge_flag(p, "isDraft") { " (draft)" } else { "" }}\n${text_at(p, "headRefName")} -> ${text_at(p, "baseRefName")}${if labels.is_empty() { "" } else { "\nLabels: ${std.text.join(labels, ", ")}" }}"
+}
+
+priv fn Shop.tool_hub_update(s: Shop, v: std.json.Value) -> str needs { Machine } fails { Failed } {
+    if dig(v, ["pr"]) is .List { .. } { fail Failed { why: "pr_update takes one pull request" } }
+    let pr = tool_forge_word(v, "pr")?
+    if pr.starts_with("#") { pr = pr[1..pr.len()].clone() }
+    if pr.is_empty() { fail Failed { why: "say which pull request: pr" } }
+    let repo = tool_forge_word(v, "repo")?
+    if pr.contains("://") {
+        if !repo.is_empty() && !std.text.lower(pr).contains("/${std.text.lower(repo)}/pull/") { fail Failed { why: "$pr is not of $repo" } }
+    } else if !forge_is_number(pr) {
+        // Every step must reach the same one, so a branch is looked up first.
+        let words: Vec<str> = ["pr", "view", pr.clone(), "--json", "number,url"]
+        if !repo.is_empty() { words.push("--repo"); words.push(repo.clone()) }
+        let found = s.tool_forge_json("gh", words)?
+        pr = text_at(found, "url")
+    }
+    let state = text_at(v, "state")
+    let edit: Vec<str> = []
+    let title = std.text.trim(text_at(v, "title"))
+    let body = text_at(v, "body")
+    if !title.is_empty() { edit.push("--title=$title") }
+    if !std.text.trim(body).is_empty() { edit.push("--body=$body") }
+    let base = tool_forge_word(v, "base")?
+    if !base.is_empty() { edit.push("--base"); edit.push(base) }
+    for key in ["reviewer", "assignee", "label"] { let x = tool_forge_list(v, key)?; if !x.is_empty() { edit.push("--add-$key"); edit.push(x) } }
+    let draft = dig(v, ["draft"]).as_bool()
+    if edit.is_empty() && draft is .None && state != "open" && state != "closed" { fail Failed { why: "give something to change" } }
+    let steps: Vec<(str, Vec<str>)> = []
+    if state == "open" { steps.push(("reopen", [])) }
+    if !edit.is_empty() { steps.push(("edit", edit.clone())) }
+    if draft is .Some(d) { steps.push(("ready", if d { ["--undo"] } else { [] })) }
+    if state == "closed" { steps.push(("close", [])) }
+    let done: Vec<str> = []
+    for step in steps {
+        let words: Vec<str> = ["pr", step.0.clone(), pr.clone()]
+        for w in step.1 { words.push(w.clone()) }
+        if !repo.is_empty() { words.push("--repo"); words.push(repo.clone()) }
+        let got = try s.tool_forge_say("gh", words)
+        match got {
+            .Ok(_) => done.push(step.0.clone()),
+            .Err(e) => { fail Failed { why: "${e.why}${if done.is_empty() { "" } else { "\nAlready applied: ${std.text.join(done, ", ")}" }}" } },
+        }
+    }
+    let url = if pr.contains("://") { pr.clone() } else if repo.is_empty() { pr.clone() } else { "https://github.com/$repo/pull/$pr" }
+    "# Updated Pull Request\n${s.tool_hub_summary(url)}"
+}
+
+/// `3d`, `12h`, `2w`, `2mo`, `1y` back from now, or a date as it is.
+priv fn forge_date(word: str) -> str needs { std.sys.Clock } fails { Failed } {
+    let w = std.text.trim(word)
+    let bad = Failed { why: "`$w` is not a time: 3d, 12h, 2w, 2mo, 1y or a date such as 2026-01-31" }
+    if w.len() >= 10 && w[4..5] == "-" && w[7..8] == "-" && forge_is_number(w[0..4]) { return w }
+    let digits: u64 = 0
+    for b in std.bytes.of_str(w) { if b < 48 || b > 57 { break }; digits += 1 }
+    if digits == 0 || digits > 4 { fail bad }
+    let n = std.num.parse_u64(w[0..digits]) ?? fail bad
+    let hours: u64 = match w[digits..w.len()] { "h" => 1, "d" => 24, "w" => 168, "mo" => 720, "y" => 8_760, _ => fail bad }
+    let at = std.time.format_rfc3339(std.time.Timestamp { ns: std.sys.Clock.wall().ns - (n * hours).to_i64() * 3_600_000_000_000 })
+    if hours == 1 { "${at[0..19]}Z" } else { at[0..10].clone() }
+}
+
+priv fn Shop.tool_hub_search(s: Shop, op: str, v: std.json.Value) -> str needs { Machine } fails { Failed } {
+    let query = std.text.trim(text_at(v, "query"))
+    let since = text_at(v, "since")
+    let until = text_at(v, "until")
+    let dated = !since.is_empty() || !until.is_empty()
+    if op == "search_code" {
+        if dated { fail Failed { why: "GitHub's code search knows no dates" } }
+        if query.is_empty() { fail Failed { why: "give a query" } }
+    } else if query.is_empty() && !dated { fail Failed { why: "give a query, or since or until to search by date" } }
+    let q: Vec<str> = []
+    if !query.is_empty() { q.push(query.clone()) }
+    if dated {
+        let field: str = if op == "search_commits" { "committer-date" } else if text_at(v, "dateField") == "updated" { if op == "search_repos" { "pushed" } else { "updated" } } else { "created" }
+        if !since.is_empty() && !until.is_empty() { q.push("$field:${forge_date(since)?}..${forge_date(until)?}") } else if !since.is_empty() { q.push("$field:>=${forge_date(since)?}") } else { q.push("$field:<=${forge_date(until)?}") }
+    }
+    let repo = tool_forge_word(v, "repo")?
+    if op != "search_repos" {
+        let scoped: bool = false
+        for word in std.text.split(query, " ") { for lead in ["repo:", "org:", "user:", "owner:"] { if word.starts_with(lead) { scoped = true } } }
+        if repo.is_empty() && !scoped {
+            // Outside a GitHub checkout the search is of everything.
+            let here = try s.tool_hub_repo(v)
+            if here is .Ok(name) { q.push("repo:$name") }
+        }
+        if !repo.is_empty() { q.push("repo:$repo") }
+        if op == "search_issues" { q.push("is:issue") }
+        if op == "search_prs" { q.push("is:pr") }
+    }
+    let kind: str = match op { "search_code" => "code", "search_commits" => "commits", "search_repos" => "repositories", _ => "issues" }
+    let joined = std.text.join(q, " ")
+    let words: Vec<str> = ["api", "-X", "GET", "/search/$kind", "-f", "q=$joined", "-F", "per_page=${tool_forge_count(v, "limit", 10, 50)}"]
+    if op == "search_code" { words.push("-H"); words.push("Accept: application/vnd.github.text-match+json") }
+    let got = s.tool_forge_json("gh", words)?
+    let items = parts_of(dig(got, ["items"]))
+    let out: Vec<str> = ["# GitHub $kind search", "Query: $joined", "${items.len()} result${if items.len() == 1 { "" } else { "s" }}"]
+    for x in items {
+        let line = match op {
+            "search_code" => {
+                let found = parts_of(dig(x, ["text_matches"]))
+                let first = if found.is_empty() { "" } else { std.text.trim(std.text.replace(text_at(found[0], "fragment"), "\n", " ")) }
+                let sha = text_at(x, "sha")
+                "- ${text_at(x, "path")} (${dig(x, ["repository", "full_name"]).as_str() ?? ""}) Commit ${if sha.len() > 7 { sha[0..7].clone() } else { sha }}\n  ${text_at(x, "html_url")}${if first.is_empty() { "" } else { "\n  ${clip(first, 200)}" }}"
+            },
+            "search_commits" => {
+                let sha = text_at(x, "sha")
+                let message = std.text.lines(dig(x, ["commit", "message"]).as_str() ?? "")
+                "- ${if sha.len() > 7 { sha[0..7].clone() } else { sha }} ${if message.is_empty() { "" } else { message[0].clone() }}\n  ${dig(x, ["repository", "full_name"]).as_str() ?? ""} by ${dig(x, ["commit", "author", "name"]).as_str() ?? ""} on ${dig(x, ["commit", "author", "date"]).as_str() ?? ""}\n  ${text_at(x, "html_url")}"
+            },
+            "search_repos" => {
+                let about = std.text.lines(text_at(x, "description"))
+                "- ${text_at(x, "full_name")}: ${if about.is_empty() { "" } else { about[0].clone() }}\n  ${text_at(x, "language")} stars ${tool_forge_number(x, "stargazers_count")} forks ${tool_forge_number(x, "forks_count")} open issues ${tool_forge_number(x, "open_issues_count")} ${text_at(x, "visibility")}${if tool_forge_flag(x, "archived") { " archived" } else { "" }}${if tool_forge_flag(x, "fork") { " fork" } else { "" }} updated ${text_at(x, "updated_at")}\n  ${text_at(x, "html_url")}"
+            },
+            _ => {
+                let labels = [text_at(l, "name") for l in parts_of(dig(x, ["labels"]))]
+                "- #${tool_forge_number(x, "number")} ${text_at(x, "title")}\n  ${forge_after(text_at(x, "repository_url"), "/repos/")} ${text_at(x, "state")} by ${dig(x, ["user", "login"]).as_str() ?? ""}${if labels.is_empty() { "" } else { " [${std.text.join(labels, ", ")}]" }} created ${text_at(x, "created_at")} updated ${text_at(x, "updated_at")}\n  ${text_at(x, "html_url")}"
+            },
+        }
+        out.push(line)
+    }
+    std.text.join(out, "\n")
+}
+
+priv fn forge_after(text: str, lead: str) -> str { match place(text, lead, 0) { .Some(at) => text[at + lead.len()..text.len()].clone(), .None => text.clone() } }
+
+// Watching what a forge runs.
+
+/// A run or a pipeline job, as both forges have them.
+priv struct ForgeJob { id: u64, name: str, state: str, done: bool, failed: bool, step: str = "" }
+
+priv fn forge_jobs(jobs: [ForgeJob]) -> str {
+    let out: Vec<str> = []
+    for j in jobs { out.push("- ${j.name}: ${j.state}${if j.step.is_empty() { "" } else { " at step `${j.step}`" }}") }
+    std.text.join(out, "\n")
+}
+
+priv fn forge_plain_log(text: str) -> str {
+    let parts = std.text.split(std.text.replace(text, "\r", ""), "\x1b[")
+    let out: str = parts[0].clone()
+    for k in 1..parts.len() {
+        let p = parts[k].clone()
+        let end: u64 = 0
+        for b in std.bytes.of_str(p) { end += 1; if b >= 64 && b <= 126 { break } }
+        out.push(p[end..p.len()])
+    }
+    out
+}
+
+/// The end of each failed job's log; the whole of them in a file.
+priv fn Shop.tool_forge_logs(s: Shop, program: str, repo: str, jobs: [ForgeJob], tail: u64) -> str needs { Machine } fails { Failed } {
+    let out: str = ""
+    let whole: str = ""
+    for j in jobs {
+        if !j.failed { continue }
+        let path = if program == "gh" { "repos/$repo/actions/jobs/${j.id}/logs" } else { "projects/$repo/jobs/${j.id}/trace" }
+        let words: Vec<str> = ["api", path.clone()]
+        if program == "gh" { words.push("--allow-escape-sequences") }
+        let ran = s.tool_forge_run(program, words)?
+        if ran.code != 0 && ran.note.contains("unknown flag") { ran = s.tool_forge_run(program, ["api", path.clone()])? }
+        let log = std.text.trim(forge_plain_log(ran.text))
+        if ran.code != 0 || log.is_empty() { out.push("\n\n## ${j.name}: no log (${clip(std.text.trim(ran.note), 300)})"); continue }
+        let lines = std.text.lines(log)
+        let from = if lines.len() > tail { lines.len() - tail } else { 0 }
+        let end = [l.clone() for l in lines[from..lines.len()]]
+        out.push("\n\n## ${j.name}: the last ${end.len()} of ${lines.len()} lines\n${std.text.join(end, "\n")}")
+        whole.push("## ${j.name}\n$log\n\n")
+    }
+    if !whole.is_empty() {
+        let at = std.path.join(s.scratch, "job-logs-${std.sys.Clock.wall().ns}.txt")
+        try { std.sys.Fs.write_atomic(at, whole)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $at: ${kind.message()}" } }
+        out.push("\n\n[the whole logs are in $at]")
+    }
+    out
+}
+
+/// What is watched: one run, or all that run for one commit.
+priv struct ForgeWatched { jobs: Vec<ForgeJob>, ids: str, done: bool, about: str }
+
+priv fn forge_hub_job(j: std.json.Value) -> ForgeJob {
+    let status = text_at(j, "status")
+    let end = text_at(j, "conclusion")
+    let done = status == "completed"
+    let step: str = ""
+    for x in parts_of(dig(j, ["steps"])) { if text_at(x, "conclusion") == "failure" { step = text_at(x, "name"); break } }
+    ForgeJob { id: tool_forge_number(j, "id"), name: text_at(j, "name"), state: if done { end.clone() } else { status.clone() }, done, failed: done && end != "success" && end != "neutral" && end != "skipped", step }
+}
+
+priv fn Shop.tool_hub_look(s: Shop, repo: str, run: u64, sha: str) -> ForgeWatched needs { Machine } fails { Failed } {
+    let runs: Vec<std.json.Value> = []
+    if run > 0 { runs.push(s.tool_forge_json("gh", ["api", "--method", "GET", "repos/$repo/actions/runs/$run"])?) } else {
+        let got = s.tool_forge_json("gh", ["api", "--method", "GET", "repos/$repo/actions/runs", "-f", "head_sha=$sha", "-F", "per_page=100"])?
+        for r in parts_of(dig(got, ["workflow_runs"])) { runs.push(r.clone()) }
+    }
+    let jobs: Vec<ForgeJob> = []
+    let ids: str = ""
+    let done = !runs.is_empty()
+    let about: str = ""
+    for r in runs {
+        let id = tool_forge_number(r, "id")
+        ids.push("$id ")
+        let finished = text_at(r, "status") == "completed"
+        if !finished { done = false }
+        about.push("\nRun $id ${text_at(r, "name")}: ${if finished { text_at(r, "conclusion") } else { text_at(r, "status") }} ${text_at(r, "html_url")}")
+        let got = s.tool_forge_json("gh", ["api", "--method", "GET", "repos/$repo/actions/runs/$id/jobs", "-F", "per_page=100"])?
+        for j in parts_of(dig(got, ["jobs"])) { jobs.push(forge_hub_job(j)) }
+        if finished && text_at(r, "conclusion") != "success" && text_at(r, "conclusion") != "neutral" && text_at(r, "conclusion") != "skipped" { about.push(" (failed)") }
+    }
+    ForgeWatched { jobs, ids, done, about }
+}
+
+priv fn forge_any_failed(jobs: [ForgeJob]) -> bool {
+    for j in jobs { if j.failed { return true } }
+    false
+}
+
+/// Waits between two looks: often in the first minute, then seldom.
+priv fn forge_pause(began: i64) needs { std.sys.Clock } {
+    std.sys.Clock.sleep(std.time.millis(if std.sys.Clock.wall().ns - began < 60_000_000_000 { 3_000 } else { 15_000 }))
+}
+
+priv fn Shop.tool_watch_over(s: Shop, began: i64) -> str needs { Machine } {
+    let most = knob_number(s.root, "tools", "maxTimeout", 0.0)
+    let limit = if most >= 1.0 { most.to_i64() } else { 3_600 }
+    if std.sys.Clock.wall().ns - began > limit * 1_000_000_000 { return "Still running after $limit s; watch it again to go on." }
+    if Person.waiting() { return "Stopped watching: the person has written." }
+    ""
+}
+
+priv fn Shop.tool_hub_watch(s: Shop, v: std.json.Value) -> str needs { Machine } fails { Failed } {
+    let asked = tool_forge_word(v, "run")?
+    let repo = tool_forge_word(v, "repo")?
+    let run: u64 = 0
+    if asked.contains("/actions/runs/") {
+        let after_host = forge_after(asked, "github.com/")
+        let at = place(after_host, "/actions/runs/", 0) ?? 0
+        let of = after_host[0..at].clone()
+        if !repo.is_empty() && std.text.lower(of) != std.text.lower(repo) { fail Failed { why: "that run is of $of, not $repo" } }
+        repo = of
+        let rest = forge_after(asked, "/actions/runs/")
+        run = std.num.parse_u64(rest[0..place(rest, "/", 0) ?? rest.len()]) ?? fail Failed { why: "$asked names no run" }
+    } else if !asked.is_empty() {
+        run = std.num.parse_u64(asked) ?? fail Failed { why: "run is a number or an address" }
+    }
+    if repo.is_empty() { repo = s.tool_hub_repo(v)? }
+    let sha: str = ""
+    if run == 0 {
+        let branch = tool_forge_word(v, "branch")?
+        if branch.is_empty() {
+            if !tool_forge_word(v, "repo")?.is_empty() && std.text.lower(s.tool_hub_repo(std.json.Value.Null)?) != std.text.lower(repo) { fail Failed { why: "this checkout is not of $repo: give a branch or a run" } }
+            sha = std.text.trim(s.tool_forge_say("git", ["rev-parse", "HEAD"])?)
+        } else {
+            let got = s.tool_forge_json("gh", ["api", "--method", "GET", "repos/$repo/branches/${forge_url_path(branch)}"])?
+            sha = dig(got, ["commit", "sha"]).as_str() ?? fail Failed { why: "there is no branch $branch" }
+        }
+    }
+    let tail = tool_forge_count(v, "tail", 15, 200)
+    let began = std.sys.Clock.wall().ns
+    let failures: u64 = 0
+    let succeeded: str = ""
+    loop {
+        let got = try s.tool_hub_look(repo, run, sha)
+        match got {
+            .Err(e) => { failures += 1; if failures >= 5 { fail Failed { why: e.why.clone() } } },
+            .Ok(seen) => {
+                failures = 0
+                if forge_any_failed(seen.jobs) {
+                    // Others that fail at the same time are waited for.
+                    std.sys.Clock.sleep(std.time.millis(5_000))
+                    let again = s.tool_hub_look(repo, run, sha)?
+                    return "# Failed${again.about}\n${forge_jobs(again.jobs)}${s.tool_forge_logs("gh", repo, again.jobs, tail)?}"
+                }
+                if seen.done {
+                    let failed = seen.about.contains(" (failed)")
+                    // Of a commit, more runs may still appear.
+                    if run > 0 || failed || succeeded == seen.ids { return "# ${if failed { "Failed" } else { "Succeeded" }}${seen.about}\n${forge_jobs(seen.jobs)}" }
+                    succeeded = seen.ids.clone()
+                } else {
+                    succeeded = ""
+                    if seen.ids.is_empty() && std.sys.Clock.wall().ns - began > 90_000_000_000 { return "No runs appeared for $sha in 90 s." }
+                }
+                let over = s.tool_watch_over(began)
+                if !over.is_empty() { return "$over${seen.about}\n${forge_jobs(seen.jobs)}" }
+            },
+        }
+        forge_pause(began)
+    }
+}
+
+// Branches on this computer.
+
+/// The hooks of the main checkout, whatever a fetched branch carries.
+priv fn Shop.tool_forge_hooks(s: Shop) -> str needs { Machine } fails { Failed } {
+    let at = std.text.trim(s.tool_forge_say("git", ["rev-parse", "--path-format=absolute", "--git-path", "hooks"])?)
+    "core.hooksPath=$at"
+}
+
+priv fn Shop.tool_forge_setting(s: Shop, key: str) -> str needs { Machine } fails { Failed } { std.text.trim(s.tool_forge_run("git", ["config", "--get", key.clone()])?.text) }
+
+priv struct ForgeTarget { branch: str, remote: str, head: str, url: str, lab: bool }
+
+/// Where a push of a checked out pull or merge request goes.
+priv fn Shop.tool_forge_target(s: Shop, asked: str) -> ForgeTarget needs { Machine } fails { Failed } {
+    let branch: str = if asked.is_empty() { std.text.trim(s.tool_forge_say("git", ["rev-parse", "--abbrev-ref", "HEAD"])?) } else { asked.clone() }
+    if branch.starts_with("-") || branch.contains(":") { fail Failed { why: "$branch is not a branch" } }
+    let lab = false
+    let head = s.tool_forge_setting("branch.$branch.ompPrHeadRef")?
+    if head.is_empty() { head = s.tool_forge_setting("branch.$branch.ompMrHeadRef")?; lab = true }
+    let remote = s.tool_forge_setting("branch.$branch.pushRemote")?
+    if head.is_empty() || remote.is_empty() || head.starts_with("-") || head.contains(":") { fail Failed { why: "$branch was not made by pr_checkout or mr_checkout, so where it goes is not known" } }
+    let url = std.text.trim(s.tool_forge_say("git", ["remote", "get-url", "--push", remote.clone()])?)
+    ForgeTarget { branch, remote, head, url, lab }
+}
+
+priv fn Shop.tool_forge_push(s: Shop, v: std.json.Value) -> str needs { Machine } fails { Failed } {
+    let t = s.tool_forge_target(tool_forge_word(v, "branch")?)?
+    let lease = tool_forge_flag(v, "forceWithLease")
+    let words: Vec<str> = ["-c", s.tool_forge_hooks()?, "push"]
+    if lease { words.push("--force-with-lease") }
+    words.push(t.remote.clone())
+    words.push("refs/heads/${t.branch}:refs/heads/${t.head}")
+    let _ = s.tool_forge_say("git", words)?
+    let url = s.tool_forge_setting("branch.${t.branch}.omp${if t.lab { "Mr" } else { "Pr" }}Url")?
+    "# Pushed Branch\nLocal: ${t.branch}\nRemote: ${t.remote} ${forge_without_login(t.url)}\nRemote branch: ${t.head}\n${if t.lab { "MR" } else { "PR" }}: $url\nForce with lease: $lease"
+}
+
+/// What a forge says of a pull or merge request that is to be fetched.
+priv struct ForgeTheirs { number: u64, head: str, url: str, cross: bool, can: bool, owner: str = "", from: str = "" }
+
+/// A remote for the repository the branch lives in.
+priv fn Shop.tool_forge_remote(s: Shop, owner: str, url: str) -> str needs { Machine } fails { Failed } {
+    let names = std.text.lines(s.tool_forge_say("git", ["remote"])?)
+    for name in names { if std.text.trim(s.tool_forge_run("git", ["remote", "get-url", name.clone()])?.text) == url { return name.clone() } }
+    let name: str = "fork-$owner"
+    let k: u64 = 1
+    while names.contains(name) { k += 1; name = "fork-$owner-$k" }
+    let _ = s.tool_forge_say("git", ["remote", "add", name.clone(), url.clone()])?
+    name
+}
+
+/// Where the worktrees go: `worktree.base`, or a folder of the project that
+/// git is told to pass over.
+priv fn Shop.tool_forge_place(s: Shop, leaf: str) -> str needs { Machine } fails { Failed } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let base = knob_word(s.root, "worktree", "base", "")
+    if base.starts_with("~/") { base = std.path.join(home, base[2..base.len()].clone()) }
+    if base.starts_with("/") { return std.path.join(base, "$leaf-${std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(s.root)))[0..7]}") }
+    let exclude = std.text.trim(s.tool_forge_say("git", ["rev-parse", "--path-format=absolute", "--git-path", "info/exclude"])?)
+    let had = file_text(exclude) ?? ""
+    if !had.contains(".agent/worktrees/") {
+        try { std.sys.Fs.make_dir_all(std.path.parent(exclude) ?? s.root.clone())? } catch { _ => {} }
+        append(exclude, "\n.agent/worktrees/\n")?
+    }
+    std.path.join(s.root, ".agent/worktrees/$leaf")
+}
+
+/// The folder of the worktree that has this branch, or nothing.
+priv fn Shop.tool_forge_has(s: Shop, branch: str) -> str needs { Machine } fails { Failed } {
+    let folder: str = ""
+    for line in std.text.lines(s.tool_forge_say("git", ["worktree", "list", "--porcelain"])?) {
+        if line.starts_with("worktree ") { folder = line[9..line.len()].clone() }
+        if line == "branch refs/heads/$branch" { return folder }
+    }
+    ""
+}
+
+priv fn forge_is_number(text: str) -> bool {
+    let got: Option<u64> = try std.num.parse_u64(text)
+    got is .Some(_)
+}
+
+priv fn forge_part(text: str) -> bool {
+    if text.is_empty() || text.starts_with("-") || text.starts_with(".") { return false }
+    for b in std.bytes.of_str(text) { if !(b >= 48 && b <= 57 || b >= 65 && b <= 90 || b >= 97 && b <= 122 || b == 45 || b == 46 || b == 95 || b == 47) { return false } }
+    true
+}
+
+/// Fetches one, into the branch `pr-N` or `mr-N` and a worktree of its own.
+priv fn Shop.tool_forge_fetch(s: Shop, mark: str, t: ForgeTheirs, force: bool) -> str needs { Machine } fails { Failed } {
+    let kind = std.text.lower(mark)
+    let branch = "$kind-${t.number}"
+    let checked = try s.tool_forge_say("git", ["check-ref-format", "refs/heads/${t.head}"])
+    if t.head.starts_with("-") || checked is .Err(_) { fail Failed { why: "${t.head} is not a branch name git takes" } }
+    let remote: str = "origin"
+    if t.cross {
+        if !forge_part(t.owner) || !forge_part(t.from) { fail Failed { why: "the other repository has a name that is not understood" } }
+        let mine = std.text.trim(s.tool_forge_say("git", ["remote", "get-url", "origin"])?)
+        let host = if kind == "pr" { "github.com" } else { std.sys.Env.var("GITLAB_HOST") ?? "gitlab.com" }
+        let url = if mine.starts_with("git@") { "git@$host:${t.from}.git" } else { "https://$host/${t.from}.git" }
+        remote = s.tool_forge_remote(t.owner, url)?
+    }
+    let tracked = "refs/remotes/$remote/${t.head}"
+    let _ = s.tool_forge_say("git", ["fetch", "--no-tags", remote.clone(), "+refs/heads/${t.head}:$tracked"])?
+    let sha = std.text.trim(s.tool_forge_say("git", ["rev-parse", tracked.clone()])?)
+    let folder = s.tool_forge_has(branch)?
+    let reused = !folder.is_empty()
+    if !reused {
+        let old = std.text.trim(s.tool_forge_run("git", ["rev-parse", "--verify", "--quiet", "refs/heads/$branch"])?.text)
+        if !old.is_empty() && old != sha && !force { fail Failed { why: "the branch $branch is already at another commit; force: true resets it" } }
+        if old != sha { let _ = s.tool_forge_say("git", ["branch", "-f", branch.clone(), sha.clone()])? }
+        folder = s.tool_forge_place(branch)?
+        let k: u64 = 1
+        let free = folder.clone()
+        while std.sys.Fs.exists(free) ?? false { k += 1; free = "$folder-$k" }
+        folder = free
+        // What was fetched must not run here.
+        let _ = s.tool_forge_say("git", ["-c", "core.hooksPath=/dev/null", "worktree", "add", folder.clone(), branch.clone()])?
+    }
+    let settings: [(str, str); 6] = [("remote", remote.clone()), ("merge", "refs/heads/${t.head}"), ("pushRemote", remote.clone()), ("omp${mark}HeadRef", t.head.clone()), ("omp${mark}Url", t.url.clone()), ("omp${mark}IsCrossRepository", "${t.cross}")]
+    for pair in settings { let _ = s.tool_forge_say("git", ["config", "branch.$branch.${pair.0}", pair.1.clone()])? }
+    let _ = s.tool_forge_say("git", ["config", "branch.$branch.omp${mark}MaintainerCanModify", "${t.can}"])?
+    "${mark} #${t.number} ${if reused { "was already checked out" } else { "checked out" }}\nWorktree: $folder\nBranch: $branch (${sha[0..std.num.min(sha.len(), 9)]})\nRemote: $remote, branch ${t.head}"
+}
+
+priv fn Shop.tool_forge_checkout(s: Shop, name: str, v: std.json.Value) -> str needs { Machine } fails { Failed } {
+    let force = tool_forge_flag(v, "force")
+    if name == "gitlab" { return s.tool_forge_fetch("Mr", s.tool_lab_theirs(v)?, force)? }
+    let repo = tool_forge_word(v, "repo")?
+    let asked: Vec<str> = []
+    let given = dig(v, ["pr"])
+    let each: Vec<std.json.Value> = if given is .List { .. } { parts_of(given) } else { [given.clone()] }
+    for x in each {
+        let wrapped = std.json.Value.parse("{\"pr\":${x.encode()}}") ?? std.json.Value.Null
+        let word = tool_forge_word(wrapped, "pr")?
+        asked.push(if word.starts_with("#") { word[1..word.len()].clone() } else { word })
+    }
+    let out: Vec<str> = []
+    let failed: Vec<str> = []
+    for pr in asked {
+        let got = try s.tool_hub_theirs(pr, repo)
+        let made: Result<str, Failed> = match got { .Ok(t) => try s.tool_forge_fetch("Pr", t, force), .Err(e) => .Err(Failed { why: e.why.clone() }) }
+        match made { .Ok(text) => out.push(text), .Err(e) => failed.push("${if pr.is_empty() { "this branch's" } else { pr }}: ${e.why}") }
+    }
+    if out.is_empty() { fail Failed { why: std.text.join(failed, "\n") } }
+    if asked.len() == 1 { return out[0].clone() }
+    "# ${out.len()} of ${asked.len()} pull requests checked out\n\n${std.text.join(out, "\n\n")}${if failed.is_empty() { "" } else { "\n\n## Failed\n${std.text.join(failed, "\n")}" }}"
+}
+
+priv fn Shop.tool_hub_theirs(s: Shop, pr: str, repo: str) -> ForgeTheirs needs { Machine } fails { Failed } {
+    let words: Vec<str> = ["pr", "view"]
+    if !pr.is_empty() { words.push(pr.clone()) }
+    if !repo.is_empty() { words.push("--repo"); words.push(repo.clone()) }
+    words.push("--json")
+    words.push("number,headRefName,url,isCrossRepository,maintainerCanModify,headRepository,headRepositoryOwner")
+    let p = s.tool_forge_json("gh", words)?
+    let owner = dig(p, ["headRepositoryOwner", "login"]).as_str() ?? ""
+    ForgeTheirs { number: tool_forge_number(p, "number"), head: text_at(p, "headRefName"), url: text_at(p, "url"), cross: tool_forge_flag(p, "isCrossRepository"), can: tool_forge_flag(p, "maintainerCanModify"), owner, from: "$owner/${dig(p, ["headRepository", "name"]).as_str() ?? ""}" }
+}
+
+// `issue://`, `pr://` and `mr://`, with what was read kept for a while.
+
+priv fn forge_cache() -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    std.path.join(std.sys.Env.var("XDG_CACHE_HOME") ?? std.path.join(home, ".cache"), "agent/forge")
+}
+
+priv fn Shop.tool_forge_forget(s: Shop) needs { Machine } fails { Failed } {
+    let folder = forge_cache()
+    try { for name in std.sys.Fs.list(folder)? { std.sys.Fs.remove(std.path.join(folder, name.name))? } } catch { _ => {} }
+}
+
+/// A view of a forge, from the cache while it is fresh. An old copy is shown
+/// only when the forge cannot be asked.
+priv fn Shop.tool_forge_kept(s: Shop, program: str, words: [str]) -> str needs { Machine } fails { Failed } {
+    let group: str = if program == "gh" { "github" } else { "gitlab" }
+    // Both have their cache under `github.cache`, as in omp.
+    if !knob_on(s.root, "github", "cache.enabled", true) { return s.tool_forge_say(program, words)? }
+    let home = std.sys.Env.var("HOME") ?? ""
+    let config = std.sys.Env.var("XDG_CONFIG_HOME") ?? std.path.join(home, ".config")
+    // Another login has its own copies. Only the digest of this is kept.
+    let who: str = file_text(std.path.join(config, if group == "github" { "gh/hosts.yml" } else { "glab-cli/config.yml" })) ?? ""
+    for name in ["GH_TOKEN", "GITHUB_TOKEN", "GH_HOST", "GITLAB_TOKEN", "GITLAB_HOST"] { who.push("\n${std.sys.Env.var(name) ?? ""}") }
+    let every = [w.clone() for w in words]
+    let said = std.text.join(every, "\n")
+    let key = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str("$program\n${s.root}\n$who\n$said")))
+    let at = std.path.join(forge_cache(), key)
+    let now = std.sys.Clock.wall().ns / 1_000_000_000
+    let had = file_text(at) ?? ""
+    let cut = place(had, "\n", 0) ?? 0
+    let age: i64 = now - (std.num.parse_i64(had[0..cut]) ?? 0)
+    let soft = knob_number(s.root, "github", "cache.softTtlSec", 300.0).to_i64()
+    let hard = knob_number(s.root, "github", "cache.hardTtlSec", 604_800.0).to_i64()
+    if cut > 0 && age < soft { return had[cut + 1..had.len()].clone() }
+    let got = try s.tool_forge_say(program, words)
+    match got {
+        .Ok(text) => {
+            try {
+                std.sys.Fs.make_dir_all(std.path.parent(forge_cache()) ?? forge_cache())?
+                if !std.sys.Fs.exists(forge_cache())? { std.sys.Fs.create_dir_mode(forge_cache(), 448)? }
+                std.sys.Fs.write_atomic(at, "$now\n$text")?
+            } catch { _ => {} }
+            text
+        },
+        .Err(e) => {
+            if cut == 0 || age >= hard { fail Failed { why: e.why.clone() } }
+            "[a copy ${age} s old: ${e.why}]\n${had[cut + 1..had.len()]}"
+        },
+    }
+}
+
+/// `pr://`, `pr://N`, `pr://owner/name/N`, `…/diff`, `…/diff/K`, `…/diff/all`,
+/// and the list with `?state=&limit=&author=&label=`. The same for `issue://`
+/// and, on GitLab, `mr://`.
+pub fn Shop.tool_forge_page(s: Shop, kind: str, rest: str) -> str needs { Machine } fails { Failed } {
+    let ask = place(rest, "?", 0)
+    let query: str = match ask { .Some(at) => rest[at + 1..rest.len()].clone(), .None => "" }
+    let path: str = rest[0..ask ?? rest.len()].clone()
+    let bare: str = std.text.trim_matches(path, "/").clone()
+    let parts: Vec<str> = std.text.split(bare, "/")
+    let at: u64 = 0
+    let n: u64 = 0
+    while at < parts.len() {
+        let got: Option<u64> = try std.num.parse_u64(parts[at])
+        if got is .Some(x) { n = x; break }
+        at += 1
+    }
+    let names = [p.clone() for p in parts[0..at] if !p.is_empty()]
+    let repo = std.text.join(names, "/")
+    for p in names { if !forge_part(p) { fail Failed { why: "$p is not part of a repository's name" } } }
+    let tail = [p.clone() for p in parts[std.num.min(at + 1, parts.len())..parts.len()]]
+    let after_number = std.text.join(tail, "/")
+    let program: str = if kind == "mr" { "glab" } else { "gh" }
+    let noun: str = if kind == "mr" { "mr" } else { kind.clone() }
+    let scope: Vec<str> = if repo.is_empty() { [] } else { ["--repo", repo.clone()] }
+    if n == 0 {
+        let words: Vec<str> = [noun.clone(), "list"]
+        for w in scope { words.push(w.clone()) }
+        for pair in std.text.split(query, "&") {
+            let eq = place(pair, "=", 0) ?? continue
+            let name = pair[0..eq].clone()
+            let value = pair[eq + 1..pair.len()].clone()
+            if value.starts_with("-") || name != "state" && name != "limit" && name != "author" && name != "label" { fail Failed { why: "the list takes state, limit, author and label" } }
+            if name == "state" && kind == "mr" { if value == "closed" || value == "merged" || value == "all" { words.push("--$value") }; continue }
+            words.push("--${if name == "limit" && kind == "mr" { "per-page" } else { name }}=$value")
+        }
+        return s.tool_forge_say(program, words)?
+    }
+    let words: Vec<str> = [noun.clone()]
+    if after_number.starts_with("diff") || after_number == "checks" {
+        words.push(if after_number == "checks" { "checks" } else { "diff" })
+    } else if !after_number.is_empty() { fail Failed { why: "after the number comes diff or checks" } } else { words.push("view") }
+    words.push("$n")
+    for w in scope { words.push(w.clone()) }
+    if after_number.is_empty() { words.push("--comments") }
+    let text = s.tool_forge_kept(program, words)?
+    if !after_number.starts_with("diff") || after_number == "diff/all" { return text }
+    let files = std.text.split("\n$text", "\ndiff --git ")
+    if after_number == "diff" {
+        let out: Vec<str> = []
+        for k in 1..files.len() {
+            let lines = std.text.lines(files[k])
+            let added: u64 = 0
+            let taken: u64 = 0
+            for l in lines { if l.starts_with("+") && !l.starts_with("+++") { added += 1 } else if l.starts_with("-") && !l.starts_with("---") { taken += 1 } }
+            out.push("$k. ${forge_after(lines[0], " b/")} +$added -$taken")
+        }
+        return "${out.len()} changed file${if out.len() == 1 { "" } else { "s" }}; $kind://$n/diff/1 shows one, diff/all shows all\n${std.text.join(out, "\n")}"
+    }
+    let k = std.num.parse_u64(after_number[5..after_number.len()]) ?? fail Failed { why: "it is diff, diff/all or diff/NUMBER" }
+    if k == 0 || k >= files.len() { fail Failed { why: "there are ${files.len() - 1} changed files" } }
+    "diff --git ${files[k]}"
+}
+
+// GitLab.
+
+/// The project in an address of the API; `:id` is the checkout's.
+priv fn forge_lab_project(v: std.json.Value) -> str fails { Failed } {
+    let repo = tool_forge_word(v, "repo")?
+    if repo.is_empty() { return ":id" }
+    for p in std.text.split(repo, "/") { if !forge_part(p) { fail Failed { why: "repo is group/project" } } }
+    web_quoted(repo)
+}
+
+priv fn Shop.tool_lab_get(s: Shop, path: str) -> std.json.Value needs { Machine } fails { Failed } { s.tool_forge_json("glab", ["api", path.clone()])? }
+
+priv fn Shop.tool_lab_send(s: Shop, method: str, path: str, fields: [str]) -> std.json.Value needs { Machine } fails { Failed } {
+    let words: Vec<str> = ["api", "--method", method.clone(), path.clone()]
+    // As they are: a value that begins with @ is not a file to send.
+    for f in fields { words.push("--raw-field"); words.push(f.clone()) }
+    s.tool_forge_json("glab", words)?
+}
+
+priv fn forge_needed(v: std.json.Value, key: str) -> u64 fails { Failed } {
+    let n = tool_forge_number(v, key)
+    if n == 0 { fail Failed { why: "give $key" } }
+    n
+}
+
+priv fn forge_lab_row(x: std.json.Value) -> str {
+    let author = dig(x, ["author", "username"]).as_str() ?? ""
+    "- !${tool_forge_number(x, "iid")} ${text_at(x, "title")} (${text_at(x, "state")}${if author.is_empty() { "" } else { ", by $author" }})\n  ${text_at(x, "web_url")}"
+}
+
+priv fn forge_lab_job(j: std.json.Value) -> ForgeJob {
+    let status = text_at(j, "status")
+    let done = status == "success" || status == "failed" || status == "canceled" || status == "skipped" || status == "manual"
+    let allowed = tool_forge_flag(j, "allow_failure")
+    ForgeJob { id: tool_forge_number(j, "id"), name: text_at(j, "name"), state: "$status${if allowed && status == "failed" { " (allowed)" } else { "" }}", done, failed: status == "failed" && !allowed }
+}
+
+priv fn Shop.tool_lab_look(s: Shop, project: str, id: u64) -> ForgeWatched needs { Machine } fails { Failed } {
+    let p = s.tool_lab_get("projects/$project/pipelines/$id")?
+    let jobs: Vec<ForgeJob> = []
+    for x in parts_of(s.tool_lab_get("projects/$project/pipelines/$id/jobs?per_page=100")?) { jobs.push(forge_lab_job(x)) }
+    for x in parts_of(s.tool_lab_get("projects/$project/pipelines/$id/bridges?per_page=100")?) { jobs.push(forge_lab_job(x)) }
+    let status = text_at(p, "status")
+    let done = status == "success" || status == "failed" || status == "canceled" || status == "skipped" || status == "manual"
+    ForgeWatched { jobs, ids: "$id", done, about: "\nPipeline $id on ${text_at(p, "ref")}: $status ${text_at(p, "web_url")}" }
+}
+
+/// The pipeline asked for, or that of the branch's open merge request, or its last.
+priv fn Shop.tool_lab_pipeline(s: Shop, v: std.json.Value, project: str) -> u64 needs { Machine } fails { Failed } {
+    let id = tool_forge_number(v, "pipeline")
+    if id > 0 { return id }
+    let branch = tool_forge_word(v, "branch")?
+    if branch.is_empty() { branch = std.text.trim(s.tool_forge_say("git", ["rev-parse", "--abbrev-ref", "HEAD"])?) }
+    let open = parts_of(s.tool_lab_get("projects/$project/merge_requests?state=opened&source_branch=${web_quoted(branch)}")?)
+    if !open.is_empty() {
+        let mr = s.tool_lab_get("projects/$project/merge_requests/${tool_forge_number(open[0], "iid")}")?
+        let head = dig(mr, ["head_pipeline", "id"]).as_f64() ?? 0.0
+        if head > 0.0 { return head.to_u64() }
+    }
+    let last = parts_of(s.tool_lab_get("projects/$project/pipelines?ref=${web_quoted(branch)}&per_page=1")?)
+    if last.is_empty() { fail Failed { why: "there is no pipeline for $branch" } }
+    tool_forge_number(last[0], "id")
+}
+
+priv fn Shop.tool_lab_watch(s: Shop, v: std.json.Value) -> str needs { Machine } fails { Failed } {
+    let project = forge_lab_project(v)?
+    let id = s.tool_lab_pipeline(v, project)?
+    let tail = tool_forge_count(v, "tail", 15, 200)
+    let began = std.sys.Clock.wall().ns
+    let failures: u64 = 0
+    loop {
+        let got = try s.tool_lab_look(project, id)
+        match got {
+            .Err(e) => { failures += 1; if failures >= 5 { fail Failed { why: e.why.clone() } } },
+            .Ok(seen) => {
+                failures = 0
+                if forge_any_failed(seen.jobs) { return "# Failed${seen.about}\n${forge_jobs(seen.jobs)}${s.tool_forge_logs("glab", project, seen.jobs, tail)?}" }
+                if seen.done { return "# Finished${seen.about}\n${forge_jobs(seen.jobs)}" }
+                let over = s.tool_watch_over(began)
+                if !over.is_empty() { return "$over${seen.about}\n${forge_jobs(seen.jobs)}" }
+            },
+        }
+        forge_pause(began)
+    }
+}
+
+priv fn Shop.tool_lab_theirs(s: Shop, v: std.json.Value) -> ForgeTheirs needs { Machine } fails { Failed } {
+    let project = forge_lab_project(v)?
+    let n = forge_needed(v, "mr")?
+    let m = s.tool_lab_get("projects/$project/merge_requests/$n")?
+    let source = tool_forge_number(m, "source_project_id")
+    let cross = source != tool_forge_number(m, "target_project_id")
+    let from: str = ""
+    if cross { from = text_at(s.tool_lab_get("projects/$source")?, "path_with_namespace") }
+    let owner = if from.is_empty() { "" } else { std.text.split(from, "/")[0].clone() }
+    ForgeTheirs { number: n, head: text_at(m, "source_branch"), url: text_at(m, "web_url"), cross, can: tool_forge_flag(m, "allow_collaboration"), owner, from }
+}
+
+/// The whole id of a discussion, from its start.
+priv fn Shop.tool_lab_discussion(s: Shop, project: str, n: u64, start: str) -> str needs { Machine } fails { Failed } {
+    if start.len() < 8 { fail Failed { why: "give the discussion's id, or 8 or more characters of its start" } }
+    let found: Vec<str> = []
+    for d in parts_of(s.tool_lab_get("projects/$project/merge_requests/$n/discussions?per_page=100")?) { if text_at(d, "id").starts_with(start) { found.push(text_at(d, "id")) } }
+    if found.len() != 1 { fail Failed { why: if found.is_empty() { "no discussion starts with $start" } else { "more than one discussion starts with $start" } } }
+    found[0].clone()
+}
+
+priv fn Shop.tool_lab(s: Shop, op: str, v: std.json.Value) -> str needs { Machine } fails { Failed } {
+    let project = forge_lab_project(v)?
+    let limit = tool_forge_count(v, "limit", 10, 50)
+    match op {
+        "repo_view" => {
+            let r = s.tool_lab_get("projects/$project")?
+            "# ${text_at(r, "path_with_namespace")}\n${text_at(r, "description")}\nURL: ${text_at(r, "web_url")}\nDefault branch: ${text_at(r, "default_branch")}\nVisibility: ${text_at(r, "visibility")}\nStars: ${tool_forge_number(r, "star_count")}  Forks: ${tool_forge_number(r, "forks_count")}\nLast activity: ${text_at(r, "last_activity_at")}"
+        },
+        "file_read" => {
+            let asked = text_at(v, "path")
+            let branch = tool_forge_word(v, "branch")?
+            let at = web_quoted(if branch.is_empty() { "HEAD" } else { branch })
+            let sp = forge_span(asked)?
+            let path = std.text.trim_matches(sp.path, "/")
+            if path.is_empty() || path == "." {
+                if sp.ranged { fail Failed { why: "a folder has no lines" } }
+                return s.tool_lab_tree(project, "", at)?
+            }
+            let got = try s.tool_lab_get("projects/$project/repository/files/${web_quoted(path)}?ref=$at")
+            if got is .Err(_) && sp.ranged {
+                let whole = try s.tool_lab_get("projects/$project/repository/files/${web_quoted(asked)}?ref=$at")
+                if whole is .Ok(f) { return forge_decoded(text_at(f, "content"), asked, ForgeSpan { path: asked.clone() })? }
+            }
+            match got {
+                .Ok(f) => forge_decoded(text_at(f, "content"), path, sp)?,
+                .Err(e) => {
+                    let tree = try s.tool_lab_tree(project, path, at)
+                    let listed = match tree { .Ok(t) => t, .Err(_) => fail Failed { why: e.why.clone() } }
+                    if sp.ranged { fail Failed { why: "$path is a folder: it has no lines" } }
+                    listed
+                },
+            }
+        },
+        "issue_view" => {
+            let n = forge_needed(v, "issue")?
+            let i = s.tool_lab_get("projects/$project/issues/$n")?
+            let out: str = "# #$n ${text_at(i, "title")} (${text_at(i, "state")})\nby ${dig(i, ["author", "username"]).as_str() ?? ""}, ${text_at(i, "created_at")}\n${text_at(i, "web_url")}\n\n${text_at(i, "description")}"
+            for c in parts_of(s.tool_lab_get("projects/$project/issues/$n/notes?sort=asc&per_page=100")?) {
+                if !tool_forge_flag(c, "system") { out.push("\n\n## ${dig(c, ["author", "username"]).as_str() ?? ""}, ${text_at(c, "created_at")}\n${text_at(c, "body")}") }
+            }
+            out
+        },
+        "mr_create" | "mr_update" => {
+            let creating = op == "mr_create"
+            let words: Vec<str> = ["mr", if creating { "create" } else { "update" }]
+            if !creating { words.push("${forge_needed(v, "mr")?}") }
+            let repo = tool_forge_word(v, "repo")?
+            if !repo.is_empty() { words.push("--repo"); words.push(repo) }
+            // Nothing is pushed by the way: that is mr_push, asked for by itself.
+            if creating { words.push("--push=false"); words.push("--yes") }
+            let title = text_at(v, "title")
+            let body = text_at(v, "body")
+            let fill = tool_forge_flag(v, "fill")
+            if creating && !fill && title.is_empty() { fail Failed { why: "give a title, or fill: true" } }
+            if fill { words.push("--fill") }
+            if !title.is_empty() { words.push("--title=$title") }
+            if !body.is_empty() || creating && !fill { words.push("--description=$body") }
+            let base = tool_forge_word(v, "base")?
+            if !base.is_empty() { words.push("--target-branch"); words.push(base) }
+            let head = tool_forge_word(v, "head")?
+            if creating && !head.is_empty() { words.push("--source-branch"); words.push(head) }
+            for key in ["reviewer", "assignee", "label"] { let x = tool_forge_list(v, key)?; if !x.is_empty() { words.push("--$key"); words.push(x) } }
+            if dig(v, ["draft"]).as_bool() is .Some(d) { if d { words.push("--draft") } else if !creating { words.push("--ready") } }
+            let state = text_at(v, "state")
+            let changes = words.len() > if forge_repo_given(v) { 5 } else { 3 }
+            let done: str = ""
+            if creating || changes { done = s.tool_forge_say("glab", words)? }
+            if !creating && (state == "closed" || state == "open") {
+                let turn: Vec<str> = ["mr", if state == "closed" { "close" } else { "reopen" }, "${forge_needed(v, "mr")?}"]
+                if forge_repo_given(v) { turn.push("--repo"); turn.push(tool_forge_word(v, "repo")?) }
+                done.push(s.tool_forge_say("glab", turn)?)
+            } else if !creating && !changes { fail Failed { why: "give something to change" } }
+            "# ${if creating { "Created" } else { "Updated" }} Merge Request\n${std.text.trim(done)}"
+        },
+        "mr_discussions" => {
+            let n = forge_needed(v, "mr")?
+            let out: Vec<str> = ["# Discussions of !$n"]
+            for d in parts_of(s.tool_lab_get("projects/$project/merge_requests/$n/discussions?per_page=100")?) {
+                let id = text_at(d, "id")
+                let said: Vec<str> = []
+                for c in parts_of(dig(d, ["notes"])) {
+                    if tool_forge_flag(c, "system") { continue }
+                    let path = dig(c, ["position", "new_path"]).as_str() ?? ""
+                    let line = dig(c, ["position", "new_line"]).as_f64() ?? 0.0
+                    said.push("  ${dig(c, ["author", "username"]).as_str() ?? ""}${if path.is_empty() { "" } else { " on $path:${line.to_u64()}" }}${if tool_forge_flag(c, "resolved") { " (resolved)" } else { "" }}: ${text_at(c, "body")}")
+                }
+                if !said.is_empty() { out.push("- discussion ${id[0..std.num.min(id.len(), 12)]}\n${std.text.join(said, "\n")}") }
+            }
+            std.text.join(out, "\n")
+        },
+        "mr_note" => s.tool_lab_note(v, project)?,
+        "mr_discussion_resolve" => {
+            let n = forge_needed(v, "mr")?
+            let id = s.tool_lab_discussion(project, n, tool_forge_word(v, "discussion")?)?
+            let resolved = dig(v, ["resolved"]).as_bool() ?? true
+            let _ = s.tool_lab_send("PUT", "projects/$project/merge_requests/$n/discussions/$id?resolved=$resolved", [])?
+            "Discussion $id of !$n is now ${if resolved { "resolved" } else { "open" }}."
+        },
+        "search_mrs" | "search_issues" | "search_code" | "search_commits" | "search_projects" => {
+            let query = std.text.trim(text_at(v, "query"))
+            if query.is_empty() { fail Failed { why: "give a query" } }
+            let scope: str = match op { "search_mrs" => "merge_requests", "search_issues" => "issues", "search_code" => "blobs", "search_commits" => "commits", _ => "projects" }
+            let base = if op == "search_projects" { "search" } else { "projects/$project/search" }
+            let items = parts_of(s.tool_lab_get("$base?scope=$scope&search=${web_quoted(query)}&per_page=$limit")?)
+            let out: Vec<str> = ["# GitLab $scope search", "${items.len()} result${if items.len() == 1 { "" } else { "s" }}"]
+            for x in items {
+                out.push(match op {
+                    "search_code" => "- ${text_at(x, "path")}:${tool_forge_number(x, "startline")}\n  ${clip(std.text.trim(text_at(x, "data")), 300)}",
+                    "search_commits" => "- ${text_at(x, "short_id")} ${text_at(x, "title")} by ${text_at(x, "author_name")} on ${text_at(x, "created_at")}",
+                    "search_projects" => "- ${text_at(x, "path_with_namespace")}: ${text_at(x, "description")}\n  ${text_at(x, "web_url")}",
+                    _ => forge_lab_row(x),
+                })
+            }
+            std.text.join(out, "\n")
+        },
+        "pipeline_list" => {
+            let branch = tool_forge_word(v, "branch")?
+            let filter = if branch.is_empty() { "" } else { "&ref=${web_quoted(branch)}" }
+            let rows = ["- ${tool_forge_number(x, "id")} ${text_at(x, "status")} on ${text_at(x, "ref")}, ${text_at(x, "created_at")}\n  ${text_at(x, "web_url")}" for x in parts_of(s.tool_lab_get("projects/$project/pipelines?per_page=$limit$filter")?)]
+            "# Pipelines\n${std.text.join(rows, "\n")}"
+        },
+        "pipeline_view" => {
+            let id = s.tool_lab_pipeline(v, project)?
+            let seen = s.tool_lab_look(project, id)?
+            "# Pipeline${seen.about}\n${forge_jobs(seen.jobs)}"
+        },
+        "pipeline_watch" => s.tool_lab_watch(v)?,
+        "job_log" => {
+            let n = forge_needed(v, "job")?
+            let one = [ForgeJob { id: n, name: "job $n", state: "", done: true, failed: true }]
+            s.tool_forge_logs("glab", project, one, tool_forge_count(v, "tail", 100, 2_000))?
+        },
+        "job_retry" => {
+            let n = forge_needed(v, "job")?
+            let j = s.tool_lab_send("POST", "projects/$project/jobs/$n/retry", [])?
+            "Retried job $n: new job ${tool_forge_number(j, "id")}, ${text_at(j, "status")}"
+        },
+        "ci_lint" => {
+            let named = text_at(v, "path")
+            let content = s.text_of(if named.is_empty() { ".gitlab-ci.yml" } else { named })?
+            let r = s.tool_lab_send("POST", "projects/$project/ci/lint", ["content=$content"])?
+            let errors = [x.as_str() ?? "" for x in parts_of(dig(r, ["errors"]))]
+            let warnings = [x.as_str() ?? "" for x in parts_of(dig(r, ["warnings"]))]
+            "${if tool_forge_flag(r, "valid") { "The CI file is valid." } else { "The CI file is not valid." }}${if errors.is_empty() { "" } else { "\nErrors:\n${std.text.join(errors, "\n")}" }}${if warnings.is_empty() { "" } else { "\nWarnings:\n${std.text.join(warnings, "\n")}" }}"
+        },
+        _ => fail Failed { why: "there is no gitlab op `$op`" },
+    }
+}
+
+priv fn forge_repo_given(v: std.json.Value) -> bool { !text_at(v, "repo").is_empty() }
+
+priv fn Shop.tool_lab_tree(s: Shop, project: str, path: str, at: str) -> str needs { Machine } fails { Failed } {
+    let items = parts_of(s.tool_lab_get("projects/$project/repository/tree?ref=$at&per_page=100${if path.is_empty() { "" } else { "&path=${web_quoted(path)}" }}")?)
+    if items.is_empty() { fail Failed { why: "there is no folder $path" } }
+    let names = ["${text_at(x, "name")}${if text_at(x, "type") == "tree" { "/" } else { "" }}" for x in items]
+    std.text.join(names, "\n")
+}
+
+/// A note: a reply, a remark on a changed line, or one of the whole request.
+priv fn Shop.tool_lab_note(s: Shop, v: std.json.Value, project: str) -> str needs { Machine } fails { Failed } {
+    let n = forge_needed(v, "mr")?
+    let body = text_at(v, "body")
+    if std.text.trim(body).is_empty() { fail Failed { why: "give a body" } }
+    let at = "projects/$project/merge_requests/$n"
+    let start = tool_forge_word(v, "discussion")?
+    if !start.is_empty() {
+        let id = s.tool_lab_discussion(project, n, start)?
+        let _ = s.tool_lab_send("POST", "$at/discussions/$id/notes", ["body=$body"])?
+        return "Replied in discussion $id of !$n."
+    }
+    let path = text_at(v, "path")
+    if !path.is_empty() {
+        let line = tool_forge_number(v, "line")
+        let old = tool_forge_number(v, "oldLine")
+        if line == 0 && old == 0 { fail Failed { why: "a note on a file needs line or oldLine" } }
+        let refs = dig(s.tool_lab_get(at)?, ["diff_refs"])
+        let fields: Vec<str> = ["body=$body", "position[position_type]=text", "position[base_sha]=${text_at(refs, "base_sha")}", "position[start_sha]=${text_at(refs, "start_sha")}", "position[head_sha]=${text_at(refs, "head_sha")}", "position[new_path]=$path", "position[old_path]=$path"]
+        if line > 0 { fields.push("position[new_line]=$line") }
+        if old > 0 { fields.push("position[old_line]=$old") }
+        let _ = s.tool_lab_send("POST", "$at/discussions", fields)?
+        return "Remarked on $path of !$n."
+    }
+    let fields: Vec<str> = ["body=$body"]
+    if tool_forge_flag(v, "internal") { fields.push("internal=true") }
+    let _ = s.tool_lab_send("POST", "$at/notes", fields)?
+    "Noted on !$n."
+}

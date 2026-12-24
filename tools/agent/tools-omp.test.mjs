@@ -515,8 +515,8 @@ test("the minimizer takes only, except and a most", async (t) => {
 
 test("each tool switch refuses its tool", async (t) => {
   const calls = [
-    ["github", { words: ["pr", "list"] }],
-    ["gitlab", { words: ["mr", "list"] }],
+    ["github", { op: "repo_view" }],
+    ["gitlab", { op: "repo_view" }],
     ["debug", { action: "status" }],
     ["context", { action: "mark" }],
     ["ast_grep", { pat: "x" }],

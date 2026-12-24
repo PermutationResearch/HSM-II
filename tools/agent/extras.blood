@@ -12,7 +12,7 @@ pub fn Shop.more_offers(s: Shop) -> str needs { std.sys.Fs, std.sys.Env } {
     out.push(s.tool_learn_offer())
     if (settings(s.root, "") ?? return out).yes("chat", "manage_skills") { out.push(SKILL_TOOL) }
     if s.answering { out.push(ASK_TOOL) }
-    if s.web { out.push("${s.tool_web_offer()}$FORGE_TOOLS") }
+    if s.web { out.push("${s.tool_web_offer()}$TOOL_GITHUB$TOOL_GITLAB$PICTURE_TOOL") }
     out
 }
 
@@ -32,7 +32,7 @@ pub fn Shop.more(s: Shop, name: str, input: str) -> Option<str> needs { Machine 
         "reject" => s.tool_ast_resolve(false)?,
         "make_speech" => s.make_speech(input)?,
         "make_picture" if s.web => s.make_picture(input)?,
-        "github" | "gitlab" if s.web => s.forge(name, input)?,
+        "github" | "gitlab" if s.web => s.tool_forge(name, input)?,
         "find" => s.find(input)?,
         "edit_lines" => s.edit_lines(input)?,
         "ssh" => s.ssh(input)?,

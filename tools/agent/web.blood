@@ -127,7 +127,7 @@ priv fn squeezed(text: str) -> str {
     out
 }
 
-/// `https://…`, `issue://N`, `pr://N`, `pr://N/diff` and `skill://NAME`.
+/// `https://…`, `issue://N`, `pr://N`, `pr://N/diff`, `mr://N` and `skill://NAME`.
 pub fn Shop.read_far(s: Shop, kind: str, path: str) -> str needs { Machine } fails { Failed } {
     let rest = path[kind.len() + 3..path.len()].clone()
     match kind {
@@ -136,26 +136,12 @@ pub fn Shop.read_far(s: Shop, kind: str, path: str) -> str needs { Machine } fai
         "skill" => { let at = std.text.find(rest, "/") ?? rest.len(); knows_of(s.root).skill_text(rest[0..at].clone(), if at < rest.len() { rest[at + 1..rest.len()].clone() } else { "" })? },
         "memory" => s.memory_page(rest)?,
         "notes" => std.sys.Fs.read_text(std.path.join(s.desk(), "notes.md")) ?? "[no notes]",
-        "issue" | "pr" => {
+        "issue" | "pr" | "mr" => {
             if !s.web { fail Failed { why: NO_WEB.clone() } }
-            let at = std.text.find(rest, "/") ?? rest.len()
-            let n = std.num.parse_u64(rest[0..at]) ?? fail Failed { why: "it is $kind://NUMBER" }
-            let what = if at < rest.len() { rest[at + 1..rest.len()].clone() } else { "" }
-            let words: Vec<str> = if what == "diff" || what == "checks" { ["pr", what, "$n"] } else { [kind.clone(), "view", "$n", "--comments"] }
-            s.hub(words)?
+            s.tool_forge_page(kind, rest)?
         },
-        _ => fail Failed { why: "$kind:// is not known; there are https, issue, pr, skill, memory, notes and security" },
+        _ => fail Failed { why: "$kind:// is not known; there are https, issue, pr, mr, skill, memory, notes and security" },
     }
-}
-
-/// GitHub's own program, only to look.
-pub fn Shop.hub(s: Shop, words: [str]) -> str needs { Machine } fails { Failed } {
-    let cmd = std.sys.command(std.sys.Env.var("GH_BIN") ?? "gh")
-    for w in words { std.sys.arg(mut cmd, w) }
-    std.sys.in_dir(mut cmd, s.root)
-    let ran = try { talk(cmd, "")? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot run gh: ${kind.message()}" } }
-    if ran.code != 0 && ran.text.is_empty() { fail Failed { why: "gh: ${clip(std.text.trim(ran.note), 1_000)}" } }
-    ran.text
 }
 
 pub struct WebHit { title: str, url: str, about: str }
