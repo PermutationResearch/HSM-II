@@ -25,9 +25,32 @@ import {
 } from "./setup.js";
 import type { CompanyOsCliCommand, CompletionResource } from "./cli-command.js";
 import { approvalPendingOutcome, classifyError, CliUsageError, exitCodeFor } from "./cli-errors.js";
-import { cliSchema, cliVersion, commandForArgv, commandMap, findCommand, helpFor, parseCommandLine, parseMapFlag, rootHelp } from "./cli-parse.js";
-import { collectAllPages, extractGlobalOptions, renderValue, type GlobalOptions, type Terminal } from "./cli-output.js";
-import { cachedIdLister, candidatesFromPayload, completeWords, completionScript, formatCandidates, type Candidate } from "./cli-completions.js";
+import {
+  cliSchema,
+  cliVersion,
+  commandForArgv,
+  commandMap,
+  findCommand,
+  helpFor,
+  parseCommandLine,
+  parseMapFlag,
+  rootHelp,
+} from "./cli-parse.js";
+import {
+  collectAllPages,
+  extractGlobalOptions,
+  renderValue,
+  type GlobalOptions,
+  type Terminal,
+} from "./cli-output.js";
+import {
+  cachedIdLister,
+  candidatesFromPayload,
+  completeWords,
+  completionScript,
+  formatCandidates,
+  type Candidate,
+} from "./cli-completions.js";
 import { buildToday, gatherToday, renderToday } from "./cli-today.js";
 import { runAgentSetup, skillMarkdown } from "./cli-agent.js";
 import { runLauncher } from "./cli-launcher.js";
@@ -42,7 +65,10 @@ export type { CompanyOsCliCommand } from "./cli-command.js";
  * `cli-spec.ts`; this keeps the historical entry point and hands `help mcp`
  * to the MCP sub-CLI's own help.
  */
-export function parseCliArgs(argv: string[], env: Record<string, string | undefined> = process.env): CompanyOsCliCommand {
+export function parseCliArgs(
+  argv: string[],
+  env: Record<string, string | undefined> = process.env,
+): CompanyOsCliCommand {
   const command = parseCommandLine(argv, env);
   if (command.kind === "help" && command.topic?.[0]?.toLowerCase() === "mcp") {
     return { kind: "mcp", command: parseMcpArgs(["help", ...command.topic.slice(1)]) };
@@ -58,7 +84,7 @@ const MAX_DOCUMENT_PROFILE_FILE_BYTES = 128 * 1024;
 
 function asJsonObject(value: unknown): JsonObject | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? value as JsonObject
+    ? (value as JsonObject)
     : undefined;
 }
 
@@ -82,7 +108,9 @@ function readDocumentProfileFile(filePath: string): JsonValue {
     size = stat.size;
     isFile = stat.isFile();
   } catch (error) {
-    throw new Error(`cannot read document profile file ${resolvedPath}: ${error instanceof Error ? error.message : String(error)}`);
+    throw new Error(
+      `cannot read document profile file ${resolvedPath}: ${error instanceof Error ? error.message : String(error)}`,
+    );
   }
   if (!isFile) throw new Error(`document profile path is not a regular file: ${resolvedPath}`);
   if (size > MAX_DOCUMENT_PROFILE_FILE_BYTES) {
@@ -94,13 +122,17 @@ function readDocumentProfileFile(filePath: string): JsonValue {
   try {
     raw = readFileSync(resolvedPath, "utf8");
   } catch (error) {
-    throw new Error(`cannot read document profile file ${resolvedPath}: ${error instanceof Error ? error.message : String(error)}`);
+    throw new Error(
+      `cannot read document profile file ${resolvedPath}: ${error instanceof Error ? error.message : String(error)}`,
+    );
   }
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
   } catch (error) {
-    throw new Error(`document profile file is not valid JSON: ${error instanceof Error ? error.message : String(error)}`);
+    throw new Error(
+      `document profile file is not valid JSON: ${error instanceof Error ? error.message : String(error)}`,
+    );
   }
   if (!isJsonValue(parsed)) throw new Error("document profile file must contain JSON data");
   return parsed;
@@ -131,7 +163,8 @@ function invoiceFormatFromFile(value: JsonValue): JsonObject {
   if (!object) throw new Error("invoice format must be a JSON object");
   if (object.schema === DOCUMENT_PROFILE_SCHEMA) {
     const invoiceFormat = asJsonObject(object.invoice_format);
-    if (!invoiceFormat) throw new Error("document profile must contain object field invoice_format");
+    if (!invoiceFormat)
+      throw new Error("document profile must contain object field invoice_format");
     return invoiceFormat;
   }
   const nested = asJsonObject(object.invoice_format);
@@ -154,7 +187,8 @@ async function documentProfilePayload(
     return requireFullDocumentProfile(candidate);
   }
   const current = await tools.company_os_get_document_profile({ company_id: command.companyId });
-  if (!isJsonValue(current)) throw new Error("Company OS document profile response was not valid JSON");
+  if (!isJsonValue(current))
+    throw new Error("Company OS document profile response was not valid JSON");
   const currentProfile = requireFullDocumentProfile(current);
   return {
     ...currentProfile,
@@ -176,13 +210,18 @@ export async function executeCli(
   }
   if (command.kind === "agent_setup") {
     if (!command.yes && !command.dryRun && !command.status) {
-      throw new CliUsageError("agent setup writes your agent's config; pass --yes to apply, or --status / --dry-run to preview", "agent setup");
+      throw new CliUsageError(
+        "agent setup writes your agent's config; pass --yes to apply, or --status / --dry-run to preview",
+        "agent setup",
+      );
     }
     return runAgentSetup(command, defaultSetupEnvironment(), process.env.HSMII_HOME);
   }
   const authService = auth ?? defaultCliAuth(command.kind === "login" ? command.openBrowser : true);
   if (command.kind === "complete") {
-    const lister = cachedIdLister(async (resource) => fetchCompletionIds(resource, client ?? (await resolveCliClient(authService))));
+    const lister = cachedIdLister(async (resource) =>
+      fetchCompletionIds(resource, client ?? (await resolveCliClient(authService))),
+    );
     return formatCandidates(await completeWords(command.words, lister));
   }
   if (command.kind === "mcp") {
@@ -192,17 +231,26 @@ export async function executeCli(
     return executeMcpCommand(command.command, { auth: authService, client });
   }
   if (command.kind === "login") {
-    const input = { consoleUrl: command.consoleUrl, company: command.company, force: command.force };
+    const input = {
+      consoleUrl: command.consoleUrl,
+      company: command.company,
+      force: command.force,
+    };
     return command.device ? authService.loginDevice(input) : authService.login(input);
   }
   if (command.kind === "auth_status") return authService.status();
   if (command.kind === "logout") return authService.logout();
-  if (command.kind === "chat") throw new Error("Terminal chat must be started by the Company OS CLI host");
+  if (command.kind === "chat")
+    throw new Error("Terminal chat must be started by the Company OS CLI host");
   if (command.kind === "company_use") return authService.login({ company: command.company });
-  if (command.kind === "connect_omp") return connectCompanyOsOmp({ auth: authService, agentDir: command.agentDir });
+  if (command.kind === "connect_omp")
+    return connectCompanyOsOmp({ auth: authService, agentDir: command.agentDir });
   if (command.kind === "setup") {
     if (!command.yes && !command.dryRun) {
-      throw new CliUsageError("setup writes your agents' MCP configs; run it in a terminal to review first, or pass --yes (or --dry-run)", "setup");
+      throw new CliUsageError(
+        "setup writes your agents' MCP configs; run it in a terminal to review first, or pass --yes (or --dry-run)",
+        "setup",
+      );
     }
     const env = defaultSetupEnvironment();
     return runSetup({
@@ -239,7 +287,13 @@ export async function executeCli(
   ) {
     throw new ApprovalRequiredError("updating the governed company document profile");
   }
-  if (command.kind === "api" && command.method !== "GET" && resolvedClient.approvalMode === "strict" && !command.confirm && !command.dryRun) {
+  if (
+    command.kind === "api" &&
+    command.method !== "GET" &&
+    resolvedClient.approvalMode === "strict" &&
+    !command.confirm &&
+    !command.dryRun
+  ) {
     throw new ApprovalRequiredError(`${command.method} ${command.path}`);
   }
   if (command.kind === "today") {
@@ -247,6 +301,7 @@ export async function executeCli(
       await gatherToday(tools, command.companyId, command.limit ?? 5),
       Math.floor(Date.now() / 1000),
       command.companyId ?? resolvedClient.defaultCompanyId,
+      command.limit,
     );
     return report;
   }
@@ -279,17 +334,25 @@ function readApiInput(source: string): unknown {
     } else {
       const stat = statSync(source);
       if (!stat.isFile()) throw new Error("not a regular file");
-      if (stat.size > MAX_API_INPUT_BYTES) throw new Error(`larger than ${MAX_API_INPUT_BYTES} bytes`);
+      if (stat.size > MAX_API_INPUT_BYTES)
+        throw new Error(`larger than ${MAX_API_INPUT_BYTES} bytes`);
       raw = readFileSync(source, "utf8");
     }
   } catch (error) {
-    throw new CliUsageError(`cannot read --input ${source}: ${error instanceof Error ? error.message : String(error)}`, "api");
+    throw new CliUsageError(
+      `cannot read --input ${source}: ${error instanceof Error ? error.message : String(error)}`,
+      "api",
+    );
   }
-  if (Buffer.byteLength(raw) > MAX_API_INPUT_BYTES) throw new CliUsageError(`--input is larger than ${MAX_API_INPUT_BYTES} bytes`, "api");
+  if (Buffer.byteLength(raw) > MAX_API_INPUT_BYTES)
+    throw new CliUsageError(`--input is larger than ${MAX_API_INPUT_BYTES} bytes`, "api");
   try {
     return JSON.parse(raw);
   } catch (error) {
-    throw new CliUsageError(`--input is not valid JSON: ${error instanceof Error ? error.message : String(error)}`, "api");
+    throw new CliUsageError(
+      `--input is not valid JSON: ${error instanceof Error ? error.message : String(error)}`,
+      "api",
+    );
   }
 }
 
@@ -304,7 +367,10 @@ function apiBody(command: Extract<CompanyOsCliCommand, { kind: "api" }>): unknow
 }
 
 /** One bounded list read per resource, reduced to id + label for completion. */
-async function fetchCompletionIds(resource: CompletionResource, client: CompanyOsMcpClient): Promise<Candidate[]> {
+async function fetchCompletionIds(
+  resource: CompletionResource,
+  client: CompanyOsMcpClient,
+): Promise<Candidate[]> {
   const tools = createCompanyOsToolHandlers(client) as CompanyOsTools;
   switch (resource) {
     case "company":
@@ -314,19 +380,27 @@ async function fetchCompletionIds(resource: CompletionResource, client: CompanyO
     case "run":
       return candidatesFromPayload(await tools.company_os_list_agent_runs({ limit: 50 }));
     case "approval":
-      return candidatesFromPayload(await tools.company_os_list_approvals({ status: "pending", limit: 50 }));
+      return candidatesFromPayload(
+        await tools.company_os_list_approvals({ status: "pending", limit: 50 }),
+      );
     case "receipt":
       return candidatesFromPayload(await tools.company_os_list_receipts({}));
   }
 }
 
-async function dispatchCommand(command: CompanyOsCliCommand, tools: CompanyOsTools, client: CompanyOsMcpClient): Promise<unknown> {
+async function dispatchCommand(
+  command: CompanyOsCliCommand,
+  tools: CompanyOsTools,
+  client: CompanyOsMcpClient,
+): Promise<unknown> {
   switch (command.kind) {
     case "api":
       return client.request(command.method, command.path, {
         query: command.query,
         body: apiBody(command),
-        ...(command.idempotencyKey ? { headers: { "Idempotency-Key": command.idempotencyKey } } : {}),
+        ...(command.idempotencyKey
+          ? { headers: { "Idempotency-Key": command.idempotencyKey } }
+          : {}),
       });
     case "company_list":
       return tools.company_os_list_companies();
@@ -461,7 +535,10 @@ async function dispatchCommand(command: CompanyOsCliCommand, tools: CompanyOsToo
         confirm: command.confirm,
       });
     case "receipt_list":
-      return tools.company_os_list_receipts({ company_id: command.companyId });
+      return tools.company_os_list_receipts({
+        company_id: command.companyId,
+        limit: command.limit,
+      });
     case "receipt_show":
       return tools.company_os_show_receipt({
         company_id: command.companyId,
@@ -493,7 +570,10 @@ async function dispatchCommand(command: CompanyOsCliCommand, tools: CompanyOsToo
     case "run_story":
       return tools.company_os_run_story({ company_id: command.companyId, run_id: command.runId });
     case "timeline":
-      return tools.company_os_workflow_frame_timeline({ company_id: command.companyId, run_id: command.runId });
+      return tools.company_os_workflow_frame_timeline({
+        company_id: command.companyId,
+        run_id: command.runId,
+      });
     case "diff":
       return tools.company_os_workflow_frame_diff({
         company_id: command.companyId,
@@ -558,11 +638,15 @@ type FollowRunEventsOptions = {
 
 function objectValue(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? value as Record<string, unknown>
+    ? (value as Record<string, unknown>)
     : undefined;
 }
 
-function emitRunEventPage(value: unknown, stdout: (text: string) => void, previousSeq: number): number {
+function emitRunEventPage(
+  value: unknown,
+  stdout: (text: string) => void,
+  previousSeq: number,
+): number {
   const page = objectValue(value);
   const events = Array.isArray(page?.events) ? page.events : [];
   for (const event of events) stdout(`${JSON.stringify(event)}\n`);
@@ -589,7 +673,9 @@ export async function followRunEvents(
   auth?: CliAuthService,
 ): Promise<{ run_id: string; status: string; last_seq: number }> {
   const stdout = options.stdout ?? ((text: string) => process.stdout.write(text));
-  const sleep = options.sleep ?? ((milliseconds: number) => new Promise((resolve) => setTimeout(resolve, milliseconds)));
+  const sleep =
+    options.sleep ??
+    ((milliseconds: number) => new Promise((resolve) => setTimeout(resolve, milliseconds)));
   const maxPolls = options.maxPolls ?? Number.POSITIVE_INFINITY;
   if (!(maxPolls > 0)) throw new Error("follow maxPolls must be positive");
   let afterSeq = command.afterSeq ?? 0;
@@ -605,13 +691,19 @@ export async function followRunEvents(
     );
     const state = canonicalRunState(story);
     if (state.terminal) {
-      const trailing = await executeCli({ ...command, afterSeq, limit, follow: false }, client, auth);
+      const trailing = await executeCli(
+        { ...command, afterSeq, limit, follow: false },
+        client,
+        auth,
+      );
       afterSeq = emitRunEventPage(trailing, stdout, afterSeq);
       return { run_id: command.runId, status: state.status, last_seq: afterSeq };
     }
     await sleep(command.pollMs ?? 1_000);
   }
-  throw new Error(`run ${command.runId} did not reach a terminal status within the configured poll bound`);
+  throw new Error(
+    `run ${command.runId} did not reach a terminal status within the configured poll bound`,
+  );
 }
 
 function runIdFromTaskExecution(value: unknown): string {
@@ -664,7 +756,10 @@ async function runSetupInTerminal(
   const terminal = createInterface({ input: process.stdin, output: process.stderr });
   try {
     return await runInteractiveSetup(
-      { ask: (question) => terminal.question(question), write: (text) => process.stderr.write(text) },
+      {
+        ask: (question) => terminal.question(question),
+        write: (text) => process.stderr.write(text),
+      },
       { apiBase: command.apiBase, authHome: command.authHome ?? process.env.HSMII_HOME },
     );
   } finally {
@@ -714,7 +809,12 @@ function awaitsConfirmation(command: CompanyOsCliCommand): boolean {
 
 /** verify/receipt verify: drift, or a supported verification that did not verify. */
 function checkFailed(command: CompanyOsCliCommand, value: unknown): boolean {
-  if (command.kind !== "verify_task" && command.kind !== "verify_run" && command.kind !== "receipt_verify") return false;
+  if (
+    command.kind !== "verify_task" &&
+    command.kind !== "verify_run" &&
+    command.kind !== "receipt_verify"
+  )
+    return false;
   const record = objectValue(value);
   if (!record) return false;
   if (record.has_drift === true) return true;
@@ -722,10 +822,17 @@ function checkFailed(command: CompanyOsCliCommand, value: unknown): boolean {
   return record.verified === false;
 }
 
-function writeError(classified: ReturnType<typeof classifyError>, stderr: (text: string) => void, humanReadable: boolean): void {
+function writeError(
+  classified: ReturnType<typeof classifyError>,
+  stderr: (text: string) => void,
+  humanReadable: boolean,
+): void {
   if (humanReadable) {
-    const message = typeof classified.payload.message === "string" ? classified.payload.message : classified.kind;
-    stderr(`Error (${classified.kind}): ${message}\n${classified.hint ? `Hint: ${classified.hint}\n` : ""}`);
+    const message =
+      typeof classified.payload.message === "string" ? classified.payload.message : classified.kind;
+    stderr(
+      `Error (${classified.kind}): ${message}\n${classified.hint ? `Hint: ${classified.hint}\n` : ""}`,
+    );
     return;
   }
   // One line, so a caller can read the last stderr line as the error.
@@ -787,7 +894,10 @@ export async function main(argv = process.argv.slice(2), io: CliIo = {}): Promis
       case "chat": {
         const { client: chatClient, companyId } = await resolveTerminalChatClient(defaultCliAuth());
         const companyName = await verifyTerminalChatCompany(chatClient, companyId);
-        return await runTerminalChat(chatClient, companyId, { companyName, threadId: command.threadId });
+        return await runTerminalChat(chatClient, companyId, {
+          companyName,
+          threadId: command.threadId,
+        });
       }
       case "mcp": {
         if (command.command.kind === "serve") {
@@ -801,8 +911,7 @@ export async function main(argv = process.argv.slice(2), io: CliIo = {}): Promis
         return mcpExitCode(command.command, value);
       }
       case "setup": {
-        const interactive =
-          !command.yes && !command.dryRun && !command.agents && !options.noInput;
+        const interactive = !command.yes && !command.dryRun && !command.agents && !options.noInput;
         const report = interactive
           ? await runSetupInTerminal(command)
           : ((await executeCli(command)) as { ok: boolean });
@@ -813,7 +922,10 @@ export async function main(argv = process.argv.slice(2), io: CliIo = {}): Promis
         let current = command;
         if (!command.yes && !command.dryRun && !command.status) {
           if (options.noInput) {
-            throw new CliUsageError("agent setup writes your agent's config; pass --yes to apply, or --status / --dry-run to preview", "agent setup");
+            throw new CliUsageError(
+              "agent setup writes your agent's config; pass --yes to apply, or --status / --dry-run to preview",
+              "agent setup",
+            );
           }
           const preview = await executeCli({ ...command, dryRun: true }, io.client, io.auth);
           stderr(`${JSON.stringify(preview, null, 2)}\n`);
@@ -824,7 +936,9 @@ export async function main(argv = process.argv.slice(2), io: CliIo = {}): Promis
           current = { ...command, yes: true };
         }
         const report = (await executeCli(current, io.client, io.auth)) as { ok: boolean };
-        stdout(`${renderValue(report, { ...options, format: options.explicitFormat ? options.format : "json" })}\n`);
+        stdout(
+          `${renderValue(report, { ...options, format: options.explicitFormat ? options.format : "json" })}\n`,
+        );
         return report.ok ? 0 : 1;
       }
       default:
@@ -833,20 +947,35 @@ export async function main(argv = process.argv.slice(2), io: CliIo = {}): Promis
 
     if (command.kind === "utility" && command.utility === "doctor") {
       const report = await runCliDoctor(command);
-      stdout(`${renderValue(report, { ...options, format: options.explicitFormat ? options.format : "json" })}\n`);
+      stdout(
+        `${renderValue(report, { ...options, format: options.explicitFormat ? options.format : "json" })}\n`,
+      );
       return report.ok ? 0 : exitCodeFor("check_failed");
     }
-    const streaming = (command.kind === "task_run" && command.watch && !command.dryRun) || (command.kind === "run_events" && command.follow);
+    const streaming =
+      (command.kind === "task_run" && command.watch && !command.dryRun) ||
+      (command.kind === "run_events" && command.follow);
     if (streaming && (options.fields || options.all)) {
-      throw new CliUsageError("--fields and --all do not apply to streams", command.kind === "task_run" ? "task run" : "run events");
+      throw new CliUsageError(
+        "--fields and --all do not apply to streams",
+        command.kind === "task_run" ? "task run" : "run events",
+      );
     }
     if (options.all && !PAGED_KINDS.has(command.kind)) {
       throw new CliUsageError("--all applies to task list, run list, and approval list");
     }
 
     let runnable: CompanyOsCliCommand = command;
-    if (awaitsConfirmation(command) && !options.noInput && resolveConfig(env).approvalMode === "strict") {
-      const preview = await executeCli({ ...command, dryRun: true } as CompanyOsCliCommand, io.client, io.auth);
+    if (
+      awaitsConfirmation(command) &&
+      !options.noInput &&
+      resolveConfig(env).approvalMode === "strict"
+    ) {
+      const preview = await executeCli(
+        { ...command, dryRun: true } as CompanyOsCliCommand,
+        io.client,
+        io.auth,
+      );
       stderr(`${JSON.stringify(preview, null, 2)}\n`);
       if (!(await ask("Send this request to Company OS? [y/N] "))) {
         stderr("Cancelled; nothing was sent.\n");
@@ -867,23 +996,34 @@ export async function main(argv = process.argv.slice(2), io: CliIo = {}): Promis
     }
 
     const paged = runnable;
-    const value = options.all && (paged.kind === "task_list" || paged.kind === "approval_list" || paged.kind === "ps")
-      ? await collectAllPages((offset) =>
-          executeCli({ ...paged, offset: offset ?? paged.offset, limit: paged.limit ?? 200 }, io.client, io.auth))
-      : await executeCli(runnable, io.client, io.auth);
+    const value =
+      options.all &&
+      (paged.kind === "task_list" || paged.kind === "approval_list" || paged.kind === "ps")
+        ? await collectAllPages((offset) =>
+            executeCli(
+              { ...paged, offset: offset ?? paged.offset, limit: paged.limit ?? 200 },
+              io.client,
+              io.auth,
+            ),
+          )
+        : await executeCli(runnable, io.client, io.auth);
 
     if (runnable.kind === "today" && options.format === "table" && !options.fields) {
-      stdout(`${renderToday(value as ReturnType<typeof buildToday>, process.stdout.columns || 120)}\n`);
+      stdout(
+        `${renderToday(value as ReturnType<typeof buildToday>, process.stdout.columns || 120)}\n`,
+      );
       return 0;
     }
     stdout(`${renderValue(value, options)}\n`);
     if ("confirm" in runnable && approvalPendingOutcome(value)) {
-      stderr(`${JSON.stringify({
-        outcome: "approval_pending",
-        kind: "approval_pending",
-        exit_code: exitCodeFor("approval_pending"),
-        hint: "company-os approval list --status pending",
-      })}\n`);
+      stderr(
+        `${JSON.stringify({
+          outcome: "approval_pending",
+          kind: "approval_pending",
+          exit_code: exitCodeFor("approval_pending"),
+          hint: "company-os approval list --status pending",
+        })}\n`,
+      );
       return exitCodeFor("approval_pending");
     }
     if (checkFailed(runnable, value)) return exitCodeFor("check_failed");
