@@ -327,9 +327,10 @@ pub enum Command {
         @cli.Command(positional: true)
         host: str,
     },
-    /// The server that mounts are read from: start, stop, status or logs.
+    /// The server that mounts are read from: start, stop, status or logs;
+    /// `install` has the system start it again when it dies.
     Serve {
-        @cli.Command(positional: true, default: "status", value_name: "start|stop|status|logs")
+        @cli.Command(positional: true, default: "status", value_name: "start|stop|restart|status|logs|install|uninstall")
         action: str,
         @cli.Command(help: "Most to keep in memory of what was read, such as 64M", value_name: "SIZE")
         memory: Option<str>,
@@ -348,11 +349,12 @@ pub enum Command {
     Stop,
     /// `serve restart`.
     Restart,
-    /// Send one request to the running server and print its answer.
+    /// Send one request and print the answer: `status`, `limit N`, `drop NAME`
+    /// and `stop` go to the server; `OP '{...}'` is one of ovnfs's admin requests.
     Ctl {
-        @cli.Command(positional: true, value_name: "status|limit|drop|stop")
+        @cli.Command(positional: true, value_name: "OP")
         op: str,
-        @cli.Command(positional: true)
+        @cli.Command(positional: true, value_name: "WORD|JSON")
         arg: Option<str>,
     },
     /// Mount a checkout, or `snap:ID` read-only, on a folder of yours.

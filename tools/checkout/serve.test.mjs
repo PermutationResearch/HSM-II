@@ -1102,3 +1102,95 @@ test("serve --listen lets in only the machines named, each mount by a ticket", a
   assert.match(wide.stderr, /warning: NFS has no passwords/);
   l.ok("serve", "stop");
 });
+
+/** `launchctl` and `systemctl` that only write down what they were told. */
+function standIn(l, name) {
+  const bin = join(l.root, `bin-${name}`);
+  mkdirSync(bin);
+  const log = join(bin, "told");
+  writeFileSync(join(bin, name), `#!/bin/sh\necho "$@" >> "${log}"\n`, { mode: 0o755 });
+  const env = { ...l.env, HOME: join(l.root, "home"), PATH: `${bin}:${process.env.PATH}` };
+  delete env.XDG_CONFIG_HOME;
+  const run = (...a) => spawnSync(BIN, a, { cwd: l.src, encoding: "utf8", env });
+  return { env, run, told: () => readFileSync(log, "utf8").trim().split("\n") };
+}
+
+const running = (l) => {
+  const r = l.run("--json", "serve", "status");
+  return r.status === 0 ? JSON.parse(r.stdout) : null;
+};
+
+async function until(what, check) {
+  for (let i = 0; i < 200; i++) {
+    const found = check();
+    if (found) return found;
+    await new Promise((done) => setTimeout(done, 100));
+  }
+  assert.fail(`timed out: ${what}`);
+}
+
+test("a command starts a server that died under a mount", (t) => {
+  const l = mounts(t);
+  l.ok("new", ".", "--name", "c", "--copy");
+  l.ok("mount", "c", l.at);
+  const first = running(l).pid;
+  process.kill(first, "SIGKILL");
+  l.ok("ls");
+  assert.notEqual(running(l)?.pid, first);
+  assert.equal(l.read("a"), "hello\n");
+  l.ok("serve", "stop");
+  l.ok("ls");
+  assert.equal(running(l), null, "a server stopped on purpose was started");
+});
+
+for (const tool of ["launchctl", "systemctl"]) {
+  // On a Mac the real launchctl is always on the PATH, and is the one meant.
+  const skip = tool === "systemctl" && process.platform === "darwin";
+  test(`serve install has ${tool} keep a watcher that restarts the server`, { skip }, async (t) => {
+    const l = mounts(t);
+    const s = standIn(l, tool);
+    l.ok("new", ".", "--name", "c", "--copy");
+    l.ok("mount", "c", l.at);
+    const done = s.run("serve", "install");
+    assert.equal(done.status, 0, done.stderr);
+    const file = done.stdout.trim().split(", by ")[1];
+    assert.ok(file.startsWith(join(l.root, "home")), file);
+    const unit = readFileSync(file, "utf8");
+    assert.match(
+      s.told().join("\n"),
+      tool === "launchctl" ? /^bootstrap gui\/\d+ / : /--user enable --now/,
+    );
+
+    // Run what the unit says, as the system would.
+    const words =
+      tool === "launchctl"
+        ? [
+            ...unit
+              .split("<array>")[1]
+              .split("</array>")[0]
+              .matchAll(/<string>(.*)<\/string>/g),
+          ].map((m) => m[1])
+        : [...unit.match(/^ExecStart=(.*)$/m)[1].matchAll(/"([^"]*)"/g)].map((m) => m[1]);
+    const keeper = spawn(words[0], words.slice(1), { env: s.env, stdio: "ignore" });
+    l.cleanup.push(() => keeper.kill("SIGKILL"));
+
+    const first = running(l).pid;
+    process.kill(first, "SIGKILL");
+    await until("the watcher did not restart it", () => {
+      const now = running(l);
+      return now && now.pid !== first;
+    });
+    // Read by another process: reading here would hold up the whole test.
+    // Not by reading: a read before it is back waits out the dead mount. The new
+    // server has the export once it has been mounted from again.
+    await until("the mount did not come back", () => running(l)?.exports.includes("c"));
+    assert.equal(l.read("a"), "hello\n");
+    l.ok("serve", "stop");
+    await new Promise((done) => setTimeout(done, 3000));
+    assert.equal(running(l), null, "the watcher undid serve stop");
+
+    assert.equal(s.run("serve", "uninstall").status, 0);
+    assert.ok(!existsSync(file));
+    assert.match(s.told().join("\n"), tool === "launchctl" ? /^bootout /m : /--user disable --now/);
+  });
+}

@@ -48,7 +48,10 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
     let p = places(c.mount, c.state)?
     // What the server holds of small writes has to be in the folders before
     // anything here reads them.
-    if !(c.command is .Serve { .. }) && !(c.command is .Ctl { .. }) { let _ = p.control("flush") }
+    if !(c.command is .Serve { .. }) && !(c.command is .Ctl { .. }) && p.control("flush") is .None {
+        // It died: what is mounted would answer nothing until it is back.
+        if !(c.command is .Stop) { p.revive()? }
+    }
     match c.command {
         .Version | .Help { .. } => {},
         .Update { check } => p.update(check)?,
@@ -66,7 +69,15 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
         .Start => { return p.serve_command("start", p.memory, c.json)? },
         .Stop => { return p.serve_command("stop", p.memory, c.json)? },
         .Restart => { return p.serve_command("restart", p.memory, c.json)? },
-        .Ctl { op, arg } => say(p.ctl(op, arg)?)?,
+        .Ctl { op, arg } => {
+            // The four requests of this server take a word; all else is JSON.
+            let plain = (op == "status" || op == "limit" || op == "drop" || op == "stop") && !(arg is .Some(a) && a.starts_with("{"))
+            if plain { say(p.ctl(op, arg)?)? } else {
+                let done = p.admin(op, arg ?? "{}")?
+                say(done.0)?
+                return done.1
+            }
+        },
         .Mount { what, dir, proto } => say(p.mount(what, dir, proto)?)?,
         .Smb { what, listen } => p.smb(what, listen)?,
         .Unmount { dir } => p.unmount(dir)?,

@@ -114,3 +114,62 @@ test("help lists the verbs, and says what one takes", (t) => {
   assert.equal(one, l.ok("apply", "--help"));
   assert.match(one, /--dry-run/);
 });
+
+test("ctl answers the admin requests of ovnfs, one by one", (t) => {
+  const l = lab(t, { "d/a": "one\n", ".gitignore": "out/\n" });
+  const ask = (op, args, status = 0) => {
+    const r = l.run("ctl", op, JSON.stringify(args));
+    assert.equal(r.status, status, `${op}: ${r.stdout}${r.stderr}`);
+    const reply = JSON.parse(r.stdout);
+    assert.equal(reply.id, 1);
+    return status === 0 ? reply.ok : reply.error;
+  };
+  const code = (op, args, status) => ask(op, args, status).code;
+  const file = (name, path) => join(l.root, "work", name, path);
+
+  assert.equal(ask("start", {}).port > 0, true);
+  assert.equal(ask("status", {}).port > 0, true);
+  const first = ask("status", {}).pid;
+  assert.notEqual(ask("restart", {}).pid, first);
+  assert.match(ask("version", {}).version, /^\d/);
+
+  assert.equal(ask("new", { dir: ".", name: "c", take: [] }).checkout.name, "c");
+  writeFileSync(file("c", "d/a"), "two\n");
+  assert.equal(ask("snap", { checkout: "c", label: "first", wait: true }).id, 1);
+  assert.equal(ask("fork", { checkout: "c", name: "f" }).checkout.name, "f");
+  assert.equal(ask("diff", { checkout: "c" }).changes[0].path, "d/a");
+  assert.match(ask("diff", { checkout: "c", patch: true }).patch, /^\+two$/m);
+  assert.deepEqual(ask("diff", { checkout: "c", from: "1" }).changes, []);
+  assert.deepEqual(
+    ask("ls", { no_diff: true }).checkouts.map((c) => c.name),
+    [],
+  );
+  assert.equal(ask("explain", { checkout: "c", path: "d/a" }).class, "source");
+  assert.ok(ask("plan", { checkout: "c", on: "peer" }).lock);
+  assert.equal(ask("grep", { checkout: "c", pattern: "two" }).matches[0].path, "d/a");
+  assert.match(JSON.stringify(ask("glob", { dir: ".", pattern: "d/*", type: "file" })), /d\/a/);
+  assert.equal(ask("apply", { checkout: "c", dry_run: true }).dry_run, true);
+  assert.equal(ask("apply", { checkout: "c", atomic: true }).applied[0].path, "d/a");
+  assert.equal(l.has("d/a"), "two\n");
+
+  // Work that no snapshot holds.
+  writeFileSync(file("f", "d/a"), "three\n");
+  assert.equal(code("rm", { checkout: "f" }, 1), "failed");
+  ask("rm", { checkout: "f", force: true });
+  assert.deepEqual(ask("prune", { dir: ".", dry_run: true }).removed, ["c"]);
+  ask("drop", { snapshot: "1" });
+  ask("prune", { dir: ".", force: true });
+
+  // What is not there is said, not guessed at.
+  for (const op of ["profile", "stats", "land", "subscribe", "run", "nonsense"])
+    assert.equal(code(op, {}, 2), "unsupported");
+  assert.equal(code("new", { session: "x" }, 2), "bad_request");
+  assert.equal(code("apply", { checkout: "c", atomic: false }, 2), "bad_request");
+  assert.equal(code("share", { checkout: "c", kernel: true }, 2), "bad_request");
+  assert.equal(code("diff", {}, 2), "bad_request");
+  // A value that looks like an option stays a value.
+  assert.equal(code("rm", { checkout: "--force" }, 1), "failed");
+
+  ask("stop", {});
+  assert.equal(l.run("serve", "status").status, 1);
+});

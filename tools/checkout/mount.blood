@@ -22,6 +22,13 @@ pub fn Places.start_with(p: Places, limit: u64) -> Status needs { Disk } fails {
     }
     // Refused here, where it can be read, not in the server's log.
     if !p.listen.is_empty() { let _ = listen_at(p.listen, p.allow)? }
+    // Another command, or the watcher, may be starting it this moment. What is
+    // mounted again below finds the server up, and takes no turn.
+    if kind_of(p.serve_dir()) is .None { std.sys.Fs.create_dir_mode(p.serve_dir(), 448)? }
+    let lock = wait_turn(std.path.join(p.serve_dir(), "start.lock"))?
+    defer std.sys.Fs.close_quiet(move lock)
+    if p.status() is .Some(s) { return s.clone() }
+    p.note_start()?
     let s = p.launch(limit)?
     // A server that has just started puts back what was mounted before.
     p.remount()?
@@ -247,6 +254,8 @@ priv fn Places.detach(p: Places, at: str) needs { Disk } fails { Refused, std.sy
 /// Unmounts all that is served, then ends the server. The next one mounts it
 /// again.
 pub fn Places.stop(p: Places) -> bool needs { Disk } fails { Refused, std.sys.IoError } {
+    // First, so that the watcher does not start it while it is being stopped.
+    p.note_stop()?
     for m in p.mounts()? { p.detach(m.dir)? }
     p.unshare_all()?
     p.control("stop").is_some()
@@ -255,6 +264,15 @@ pub fn Places.stop(p: Places) -> bool needs { Disk } fails { Refused, std.sys.Io
 /// `checkout serve ACTION`.
 pub fn Places.serve_command(p: Places, action: str, limit: u64, json: bool) -> u8 needs { Disk, std.sys.Stdio, std.sys.Poll, std.os.Libc } fails { Refused, std.sys.IoError } {
     if action == "run" { p.serve(limit)?; return 0 }
+    if action == "keep" { p.watch_over()?; return 0 }
+    if action == "install" {
+        say("the server is now kept running, by ${p.install_keeper()?}")?
+        return 0
+    }
+    if action == "uninstall" {
+        if !p.uninstall_keeper()? { std.sys.Stdio.eprintln("it was not installed") }
+        return 0
+    }
     if action == "start" || action == "restart" {
         if action == "restart" { let _ = p.stop()? }
         let s = p.start_with(limit)?
@@ -276,7 +294,7 @@ pub fn Places.serve_command(p: Places, action: str, limit: u64, json: bool) -> u
         let file = std.path.join(p.serve_dir(), "log")
         if kind_of(file) is .Some(_) { say(read(file)?)? }
     } else {
-        fail Refused { why: "checkout serve start|stop|restart|status|logs" }
+        fail Refused { why: "checkout serve start|stop|restart|status|logs|install|uninstall" }
     }
     0
 }

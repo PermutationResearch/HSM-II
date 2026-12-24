@@ -179,8 +179,21 @@ macOS's own `mount_nfs` as you, without `sudo`, into an empty folder of yours.
 **What was mounted stays mounted across restarts**: a server that starts mounts
 again what `mount` and `new` had mounted, also after it was killed or the machine
 was restarted, until `unmount` or `rm` says otherwise. A file that was open in
-such a mount is lost with the old server. Nothing starts the server by itself,
-as `ovnfs` does after a crash of its daemon on macOS.
+such a mount is lost with the old server.
+
+A server that died under a mount is started again by the next `checkout`
+command (not after `serve stop`). To have it come back with no command:
+
+    checkout serve install       only this adds anything to your system
+    checkout serve uninstall
+
+`install` writes a launchd agent (`~/Library/LaunchAgents`) on macOS, or a
+systemd user unit on Linux, that keeps `checkout serve keep` running; that
+starts the server whenever it finds it gone. `serve stop` still stops it, until
+the next command that starts it. Reading a mount in the seconds before the
+server is back can wait until the old mount gives up. Run `install` again after
+moving the program. Tried with stand-ins for `launchctl` and `systemctl`, not
+with the real ones.
 `--json` works on `start` and `status`.
 
 Where there is no `mount_nfs`, as on most Linux systems, mounts are made by FUSE
@@ -192,6 +205,17 @@ With `--proto fuse`, on Linux, the same server speaks the kernel's protocol on
 
     checkout ctl status|limit 64M|drop NAME|stop     one request to the server
     checkout serve start --memory 1G
+    checkout ctl OP '{"checkout":"fix-dates"}'       ovnfs's admin requests
+
+`ctl OP 'JSON'` takes the request and argument names of `ovnfs` and prints one
+reply, `{"id":1,"ok":...}` or `{"id":1,"error":{"code","message"}}`. Each is
+done by the verb that does the same, so the fields inside `ok` are those of its
+`--json`, not ovnfs's. The requests: `start`, `status`, `restart`, `stop`
+(`keep_mount`), `version`, `ls`, `new`, `fork`, `snap`, `diff`, `apply`,
+`pull`, `push`, `rm`, `prune`, `drop`, `explain`, `plan`, `grep`, `glob`,
+`attach`, `share`. A field with no meaning here is refused, not ignored.
+`land`, `profile`, `stats`, `run` and `subscribe` answer `unsupported` and say
+why.
 
 The server keeps in memory what it read from Git, at most 256M: `--memory`,
 `CHECKOUTS_MEMORY` or a `memory:` line in the settings file change that.
