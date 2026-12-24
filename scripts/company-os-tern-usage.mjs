@@ -13,12 +13,28 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const PLUGIN_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "integrations", "tern-companyos");
+const PLUGIN_DIR = join(
+  dirname(fileURLToPath(import.meta.url)),
+  "..",
+  "integrations",
+  "tern-companyos",
+);
 const DAY_SECONDS = 86400;
 
 export function defaultUsageDir(env = process.env) {
   const config = env.TERN_CONFIG_DIR || join(homedir(), "Library", "Application Support", "Tern");
   return join(config, "plugin-data", "companyos", "usage");
+}
+
+// The host half's modules that record events: the cockpit's and the Today block's.
+const HOST_MODULES = ["host.luau", "today.luau"];
+
+// The plugin's source, as `knownEvents` takes it.
+export function readPluginSources(pluginDir) {
+  return {
+    windowSource: readFileSync(join(pluginDir, "window.luau"), "utf8"),
+    hostSource: HOST_MODULES.map((name) => readFileSync(join(pluginDir, name), "utf8")).join("\n"),
+  };
 }
 
 // Every event the plugin can record, read from its source so a new palette
@@ -44,7 +60,8 @@ export function parseEvents(text) {
     if (!line.trim()) continue;
     try {
       const value = JSON.parse(line);
-      if (typeof value.e === "string" && Number.isFinite(value.t)) events.push({ t: value.t, e: value.e });
+      if (typeof value.e === "string" && Number.isFinite(value.t))
+        events.push({ t: value.t, e: value.e });
     } catch {
       // A torn last line from an interrupted write.
     }
@@ -62,7 +79,9 @@ export function summarize(events, known, { now, days }) {
     entry.last = Math.max(entry.last, t);
     counts.set(e, entry);
   }
-  const used = [...counts.values()].sort((a, b) => b.count - a.count || b.last - a.last || a.event.localeCompare(b.event));
+  const used = [...counts.values()].sort(
+    (a, b) => b.count - a.count || b.last - a.last || a.event.localeCompare(b.event),
+  );
   const unused = known.filter((event) => !counts.has(event));
   const total = used.reduce((sum, entry) => sum + entry.count, 0);
   return { days, since, total, used, unused };
@@ -90,7 +109,9 @@ export function render(summary, now) {
   } else {
     const width = Math.max(...summary.used.map((entry) => entry.event.length));
     for (const entry of summary.used) {
-      lines.push(`  ${String(entry.count).padStart(4)}  ${entry.event.padEnd(width)}  ${ago(now - entry.last)}`);
+      lines.push(
+        `  ${String(entry.count).padStart(4)}  ${entry.event.padEnd(width)}  ${ago(now - entry.last)}`,
+      );
     }
   }
   if (summary.unused.length > 0) {
@@ -110,7 +131,9 @@ function main(argv) {
     else if (arg === "--dir") dir = argv[++index];
     else if (arg === "--json") json = true;
     else {
-      console.error(`unknown argument: ${arg}\nusage: company-os-tern-usage.mjs [--days N] [--dir PATH] [--json]`);
+      console.error(
+        `unknown argument: ${arg}\nusage: company-os-tern-usage.mjs [--days N] [--dir PATH] [--json]`,
+      );
       return 2;
     }
   }
@@ -118,10 +141,8 @@ function main(argv) {
     console.error("--days must be a positive number");
     return 2;
   }
-  const known = knownEvents(
-    readFileSync(join(PLUGIN_DIR, "window.luau"), "utf8"),
-    readFileSync(join(PLUGIN_DIR, "host.luau"), "utf8"),
-  );
+  const sources = readPluginSources(PLUGIN_DIR);
+  const known = knownEvents(sources.windowSource, sources.hostSource);
   const now = Math.floor(Date.now() / 1000);
   const summary = summarize(readUsageDir(dir), known, { now, days });
   console.log(json ? JSON.stringify({ dir, ...summary }, null, 2) : render(summary, now));

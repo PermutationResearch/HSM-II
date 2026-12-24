@@ -185,8 +185,9 @@ codes and their `company-os failed: … / log: …` stderr contract.
 | `company-os doctor [--company ID] [--limit N]`         | Client preflight (credentials, active company binding, server health) plus the host's authoritative checks. Exit 10 if any check fails.                                                                                                      |
 | `company-os doctor --execution-path codex [--offline]` | The static host check for the native Codex execution path. Needs no running stack (launcher).                                                                                                                                                |
 
-`scripts/company-os-today.mjs` stays as the Tern prototype; it adds Beads rows
-and the stack check.
+`scripts/company-os-today.mjs` builds on it for the Tern plugin's Today block
+and status count: it puts the stack and login blockers first and adds this
+checkout's Beads backlog (`company_os.tern_today.v1`).
 
 ## Local stack
 

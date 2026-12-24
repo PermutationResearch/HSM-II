@@ -437,6 +437,12 @@ pub fn plan_run_spans(run: &ProjectedRun, events: &[RunExecutionEventRow]) -> Ve
     let mut route_recorded = false;
     let mut terminal_recorded = false;
     let mut run_error_code: Option<String> = None;
+    let last_turn = events.iter().rev().find(|event| {
+        matches!(
+            event.event_type.as_str(),
+            "runtime_turn_failed" | "runtime_turn_completed" | "runtime_turn_cancelled"
+        )
+    });
     let mut refusals: i64 = 0;
     let mut last_event_ts: Option<DateTime<Utc>> = None;
     let mut prev_ts: Option<DateTime<Utc>> = None;
@@ -479,6 +485,19 @@ pub fn plan_run_spans(run: &ProjectedRun, events: &[RunExecutionEventRow]) -> Ve
                 let failed = row.event_type == "runtime_turn_failed";
                 let evidence = parse_turn_summary(payload);
                 let mut attrs = llm_attrs(row, &agent_name);
+                if failed {
+                    if let Some((class, reason)) = payload_str(payload, "error")
+                        .and_then(company_os_run_diagnostics::receipt_failure)
+                    {
+                        push_str(&mut attrs, "hsm.failure_class", Some(class));
+                        push_str(&mut attrs, "hsm.reason_code", Some(reason));
+                        if run.status == "error"
+                            && last_turn.is_some_and(|turn| turn.event_seq == row.event_seq)
+                        {
+                            run_error_code = Some(reason.to_owned());
+                        }
+                    }
+                }
                 if attrs.iter().all(|(k, _)| *k != "gen_ai.usage.input_tokens") {
                     push_int(
                         &mut attrs,
@@ -967,33 +986,59 @@ pub async fn list_all_run_events(
     Ok(all)
 }
 
-fn env_flag_enabled() -> bool {
-    std::env::var(ENV_ENABLED)
-        .map(|v| v.trim() == "1")
-        .unwrap_or(false)
+#[cfg(feature = "otlp-telemetry")]
+pub mod sentry;
+#[cfg(feature = "otlp-telemetry")]
+mod sentry_poll;
+
+fn env_flag_enabled(key: &str) -> bool {
+    std::env::var(key).map(|v| v.trim() == "1").unwrap_or(false)
 }
 
-/// Spawn the background projector when `HSM_OTEL_LEDGER_PROJECTION=1`.
+/// Independent opt-ins for OpenSearch and company-scoped Sentry export.
 ///
 /// Returns `None` when disabled, or when the binary was built without the
 /// `otlp-telemetry` feature (logged loudly so a misconfigured deployment does
 /// not look like "no runs happened").
 pub fn start_ledger_projection(pool: PgPool) -> Option<tokio::task::JoinHandle<()>> {
-    if !env_flag_enabled() {
+    let otlp = env_flag_enabled(ENV_ENABLED);
+    let sentry = env_flag_enabled("HSM_SENTRY_AGENT_TRACING");
+    if !otlp && !sentry {
         return None;
     }
     #[cfg(not(feature = "otlp-telemetry"))]
     {
         let _ = pool;
         tracing::warn!(
-            "{ENV_ENABLED}=1 but this binary was built without the `otlp-telemetry` feature; \
+            "ledger tracing requested but this binary was built without the `otlp-telemetry` feature; \
              ledger span projection is NOT running"
         );
         None
     }
     #[cfg(feature = "otlp-telemetry")]
     {
-        Some(tokio::spawn(export::run_projection_loop(pool)))
+        let sink = if sentry {
+            match sentry::SentryExporter::from_env() {
+                Ok(sink) => Some(sink),
+                Err(error) => {
+                    tracing::error!(%error, "Sentry agent tracing configuration rejected");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        match (otlp, sink) {
+            (false, None) => None,
+            (true, None) => Some(tokio::spawn(export::run_projection_loop(pool))),
+            (false, Some(sink)) => Some(tokio::spawn(sentry_poll::run(pool, sink))),
+            (true, Some(sink)) => Some(tokio::spawn(async move {
+                tokio::join!(
+                    export::run_projection_loop(pool.clone()),
+                    sentry_poll::run(pool, sink)
+                );
+            })),
+        }
     }
 }
 

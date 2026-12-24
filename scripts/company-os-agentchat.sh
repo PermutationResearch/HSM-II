@@ -13,6 +13,8 @@
 #   --force-restart   Stop repo-owned listeners before starting.
 #   --smoke           Run the new-operator AgentChat smoke after the stack is ready.
 #   --status          Print health and exit.
+#   --open            Open the running workspace, signed in; start nothing.
+#   --print-url       With --open: print the one-time signed-in link instead of opening it.
 #   --stop            Stop repo-owned Company OS listeners and exit.
 set -euo pipefail
 
@@ -95,6 +97,7 @@ fi
 WAIT_SECS="${HSM_AGENTCHAT_WAIT_SECS:-$DEFAULT_WAIT_SECS}"
 
 OPEN_BROWSER=1
+PRINT_OPEN_URL=0
 FORCE_RESTART="${HSM_AGENTCHAT_FORCE_RESTART:-0}"
 RUN_SMOKE=0
 MODE="launch"
@@ -115,6 +118,8 @@ Useful flags:
   --force-restart   Stop repo-owned listeners before starting.
   --smoke           Run the new-operator AgentChat smoke after the stack is ready.
   --status          Print health and exit.
+  --open            Open the running workspace, signed in; start nothing.
+  --print-url       With --open: print the one-time signed-in link instead of opening it.
   --stop            Stop repo-owned Company OS listeners and exit.
 
 Environment:
@@ -144,6 +149,12 @@ while [[ $# -gt 0 ]]; do
       ;;
     --status)
       MODE="status"
+      ;;
+    --open)
+      MODE="open"
+      ;;
+    --print-url)
+      PRINT_OPEN_URL=1
       ;;
     --stop)
       MODE="stop"
@@ -365,12 +376,35 @@ maybe_start_homebrew_postgres() {
   fi
 }
 
+# Opening the workspace signs the browser in. This launcher can read the operator
+# secret; the browser cannot. So it trades the secret for a one-time ticket
+# (web/company-console/app/lib/operator-session-ticket.ts) and opens the login
+# page on it. The secret stays off argv and out of the URL. With no secret (open
+# mode), or a Console that issues no ticket, the plain workspace URL opens.
+workspace_open_url() {
+  local secret ticket=""
+  secret="$(operator_probe_secret)"
+  if [[ -n "$secret" && "$OPEN_PATH" =~ ^/workspace/[A-Za-z0-9/_-]*$ ]]; then
+    ticket="$(printf 'Authorization: Bearer %s\n' "$secret" \
+      | curl -sfS -m "$PROBE_TIMEOUT_SECS" -H @- -H 'Content-Type: application/json' \
+        -d '{"mode":"ticket"}' "${WEB_BASE}/api/operator-session" 2>/dev/null \
+      | sed -n 's/.*"ticket":"\([A-Za-z0-9_-]\{32,\}\)".*/\1/p')" || ticket=""
+  fi
+  if [[ -n "$ticket" ]]; then
+    printf '%s/operator-login?ticket=%s&next=%s' "$WEB_BASE" "$ticket" "$OPEN_PATH"
+  else
+    printf '%s' "$OPEN_URL"
+  fi
+}
+
 open_workspace() {
   [[ "$OPEN_BROWSER" == "1" ]] || return 0
+  local url
+  url="$(workspace_open_url)"
   if command -v open >/dev/null 2>&1; then
-    open "$OPEN_URL" >/dev/null 2>&1 || true
+    open "$url" >/dev/null 2>&1 || true
   elif command -v xdg-open >/dev/null 2>&1; then
-    xdg-open "$OPEN_URL" >/dev/null 2>&1 || true
+    xdg-open "$url" >/dev/null 2>&1 || true
   fi
 }
 
@@ -394,6 +428,18 @@ if [[ "$MODE" == "status" ]]; then
     exit 0
   fi
   fail 'the workspace is not ready'
+fi
+
+if [[ "$MODE" == "open" ]]; then
+  stack_healthy || fail 'the workspace is not ready'
+  if [[ "$PRINT_OPEN_URL" == "1" ]]; then
+    # For a caller that opens the link in its own browser (the Tern cockpit).
+    printf '%s\n' "$(workspace_open_url)"
+    exit 0
+  fi
+  print_ready
+  open_workspace
+  exit 0
 fi
 
 if [[ "$MODE" == "stop" ]]; then
