@@ -76,7 +76,7 @@ def compile_probe(directory, source, zword, *, size=256):
     flag = "-dynamiclib" if sys.platform == "darwin" else "-shared"
     body = source if size > 256 else f"return {source};"
     (directory / "probe.c").write_text(f"unsigned probe(unsigned x) {{ {body} }}\n")
-    flags = ["-fno-unroll-loops", "-fno-vectorize", "-fno-slp-vectorize"] if size > 256 else []
+    flags = ["-fno-unroll-loops", "-fno-tree-vectorize", "-fno-tree-slp-vectorize"] if size > 256 else []
     run(directory, "cc", "-O2", *flags, flag, "-fPIC", "probe.c", "-o", path)
     binary = path.read_bytes()
     digest = hashlib.sha256(binary).hexdigest()

@@ -32,6 +32,8 @@ const localSuites = new Map([
   ["node:tools/microvm", `${blood}; boots microVMs`],
   ["node:scripts:agent-stack", "macOS sandbox-exec, ovnfs, code-index, oc and omp"],
   ["python:bench/agent-loops:unittest", "The four agents it compares, built from tools/"],
+  ["python:bench/binary-triage/lua:unittest", "LUA_TARBALL set to the Lua 5.4.9 source archive"],
+  ["python:tools/keep:pytest", blood],
   ["node:scripts:srt", "macOS and the real sandbox: npm ci --ignore-scripts --prefix tools/srt"],
   [
     "bun:tools/omp-extensions/tests/sandbox-real",

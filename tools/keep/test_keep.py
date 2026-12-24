@@ -12,8 +12,12 @@ class Window:
     def __init__(self, home, name, *words, rows=24, cols=80):
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
-            os.environ.update(HSM_KEEP_DIR=home, TERM="xterm-256color", PS1="$ ")
-            os.execv(BIN, [BIN, "run", name, *(["--", *words] if words else [])])
+            # Without this, a missing program leaves a second copy of the tests running.
+            try:
+                os.environ.update(HSM_KEEP_DIR=home, TERM="xterm-256color", PS1="$ ")
+                os.execv(BIN, [BIN, "run", name, *(["--", *words] if words else [])])
+            finally:
+                os._exit(127)
         self.size(rows, cols)
         self.seen = b""
 

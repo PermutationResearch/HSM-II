@@ -32,7 +32,8 @@ Download the source from lua.org. The builder checks its SHA-256.
 ```sh
 curl -O https://www.lua.org/ftp/lua-5.4.9.tar.gz
 python3 build.py lua-5.4.9.tar.gz triage --zword ~/.local/opt/zword-v0.2.3/zword
-LUA_TARBALL=lua-5.4.9.tar.gz python3 -B -m unittest -v
+python3 -B -m unittest -v
+(cd lua && LUA_TARBALL=$OLDPWD/lua-5.4.9.tar.gz python3 -B -m unittest -v)
 ```
 
 `triage/key.json` is the answer key; keep it away from agents. Give each agent
