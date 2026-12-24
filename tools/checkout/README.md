@@ -148,10 +148,9 @@ macOS's own `mount_nfs` as you, without `sudo`, into an empty folder of yours.
 `serve stop` unmounts everything first, and `serve restart` starts it anew.
 `--json` works on `start` and `status`.
 
-With `--proto fuse`, on Linux, a process of its own speaks the kernel's protocol
-on `/dev/fuse` for that one mount; `fusermount3` mounts it as you. `unmount` and
-`serve stop` end it. It does not come back by itself after a restart, `ctl` does
-not reach it, and a lazy checkout's own folder is still mounted by NFS.
+With `--proto fuse`, on Linux, the same server speaks the kernel's protocol on
+`/dev/fuse` and `fusermount3` mounts it as you. `ctl`, `unmount` and
+`serve stop` reach these mounts as they do the NFS ones.
 
     checkout ctl status|limit 64M|drop NAME|stop     one request to the server
     checkout serve start --memory 1G

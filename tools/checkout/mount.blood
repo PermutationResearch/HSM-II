@@ -111,7 +111,7 @@ pub fn Places.mount(p: Places, what: str, dir: str, proto: str = "nfs") -> str n
     if is_mounted(at)? { fail Refused { why: "something is mounted at $at already", exit: 1 } }
     if !std.sys.Fs.list(at)?.is_empty() { fail Refused { why: "$at is not empty", exit: 1 } }
     if proto == "fuse" {
-        p.start_fuse(what, at)?
+        p.mount_fused(what, at)?
     } else {
         p.mount_nfs(what, at, snapshot)?
     }
@@ -121,29 +121,12 @@ pub fn Places.mount(p: Places, what: str, dir: str, proto: str = "nfs") -> str n
     at
 }
 
-/// Starts the process that serves a FUSE mount, and waits for the mount.
-priv fn Places.start_fuse(p: Places, what: str, at: str) needs { Disk } fails { Refused, std.sys.IoError } {
+/// Has the server mount it by FUSE and answer for it.
+priv fn Places.mount_fused(p: Places, what: str, at: str) needs { Disk } fails { Refused, std.sys.IoError } {
     if kind_of("/dev/fuse") is .None { fail Refused { why: "there is no FUSE here: Linux has it, macOS does not", exit: 1 } }
-    let dir = p.serve_dir()
-    if kind_of(dir) is .None { std.sys.Fs.create_dir_mode(dir, 448)? }
-    let log = std.path.join(dir, "fuse.log")
-    let cmd = std.sys.command(program()?)
-    for a in ["--state", p.state.clone(), "--mount", p.work.clone(), "mount-fuse", what.clone(), at.clone()] { std.sys.arg(mut cmd, a) }
-    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .File { path: log.clone(), append: true }, stderr: .File { path: log.clone(), append: true }, own_group: true, reset_sigpipe: true })?
-    for _ in 0..200 {
-        std.sys.Clock.sleep(std.time.millis(50))
-        // Nothing may fail past `child` while it runs.
-        let there: Option<bool> = try { fused()?.contains(at) }
-        if there ?? false {
-            match child.detach() { .Ok(_) => {}, .Err(back) => { let std.sys.IoDetachError { child, error } = back; child.abort(); fail error } }
-            return
-        }
-        let state = try child.try_wait()
-        if state is .Ok(.Some(_)) { break }
-    }
-    child.abort()
-    let said: str = if kind_of(log) is .Some(_) { std.text.trim(read(log)?) } else { "" }
-    fail Refused { why: "it was not mounted: ${std.text.split(said, "\n")[std.text.split(said, "\n").len() - 1]}", exit: 1 }
+    let _ = p.start()?
+    let reply = p.control("fuse\t$what\t$at") ?? fail Refused { why: "the server did not answer", exit: 1 }
+    if reply != "ok" { fail Refused { why: "it was not mounted: $reply", exit: 1 } }
 }
 
 priv fn Places.mount_nfs(p: Places, what: str, at: str, snapshot: bool) needs { Disk } fails { Refused, std.sys.IoError } {

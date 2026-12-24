@@ -260,13 +260,6 @@ pub enum Command {
         @cli.Command(help: "where to listen", value_name: "ADDRESS:PORT", default: "127.0.0.1:0")
         listen: str,
     },
-    /// Serves one FUSE mount; `mount --proto fuse` starts it.
-    MountFuse {
-        @cli.Command(positional: true)
-        what: str,
-        @cli.Command(positional: true)
-        dir: str,
-    },
     /// Link a machine, or list the linked ones and their checkouts.
     Link {
         @cli.Command(positional: true)

@@ -1,7 +1,7 @@
 namespace checkout
 
-// The server: NFS on 127.0.0.1 for the mounts, and a Unix socket beside the
-// records for the commands that control it. One thread; a request is answered
+// The server: NFS on 127.0.0.1 for the mounts, the FUSE mounts where there are
+// some, and a Unix socket beside the records for the commands that control it. One thread; a request is answered
 // before the next is read.
 
 priv const LISTEN: u64 = 1000000001
@@ -116,11 +116,12 @@ priv fn Share.mount_request(mut s: Share, p: Places, path: str, mut out: std.byt
 pub struct Status { pub port: u16, pub pid: u64, pub exports: Vec<str>, pub cached: u64, pub limit: u64 }
 
 /// One control line; false ends the server.
-priv fn Share.command(mut s: Share, line: str, port: u16) -> (str, bool) needs { Disk } {
+priv fn Share.command(mut s: Share, mut devices: Map<i32, Fused>, line: str, port: u16) -> (str, bool) needs { Disk } {
     let words = std.text.split(std.text.trim(line), " ")
     if words[0] == "status" {
         let names: Vec<str> = []
         for id in s.exports.keys_view() { if s.exports.get_view(id) is .Some(x) { names.push(x.name.clone()) } }
+        for fd in devices.keys_view() { if devices.get_view(fd) is .Some(f) { names.push(f.x.name.clone()) } }
         return (std.json.encode(Status { port, pid: Mac.getpid().to_i64().to_u64(), exports: names, cached: s.cache.bytes, limit: s.cache.limit }), true)
     }
     if words[0] == "stop" { return ("ok", false) }
@@ -134,9 +135,33 @@ priv fn Share.command(mut s: Share, line: str, port: u16) -> (str, bool) needs {
     }
     if words[0] == "drop" && words.len() == 2 {
         for id in s.exports.keys_view().to_vec() { if s.exports.get_view(id) is .Some(x) && x.name == words[1] { let _ = s.exports.remove(id) } }
+        // Closing its device ends what a FUSE mount of it still answers.
+        for fd in devices.keys_view().to_vec() {
+            let f = devices.shift_remove(fd) ?? continue
+            if f.x.name != words[1] { devices.insert(fd, move f); continue }
+            close_fd(f.dev)
+        }
         return ("ok", true)
     }
     ("unknown request: $line", true)
+}
+
+/// `fuse<tab>WHAT<tab>FOLDER`: mounts it by FUSE, to be answered from here.
+priv fn mount_here(p: Places, line: str, mut poll: std.sys.Poller, mut devices: Map<i32, Fused>) -> str needs { Disk, std.sys.Poll } {
+    let words = std.text.split(line, "\t")
+    if words.len() != 3 { return "not a mount request" }
+    try {
+        let x = p.export(words[1])?
+        x.read_only = words[1].starts_with("snap:")
+        let dev = mount_fuse(words[2], words[1], x.closed())?
+        let fd = std.os.into_raw(move dev)
+        std.sys.Poll.register(mut poll, fd, std.sys.Token { raw: fd.to_i64().to_u64() }, std.sys.Interest.of(.Readable))?
+        devices.insert(fd, Fused { dev: fd, x, listings: Map.new() })
+        "ok"
+    } catch {
+        Refused { why, .. } => why.clone(),
+        std.sys.IoError { kind, .. } => kind.message(),
+    }
 }
 
 /// Serves until told to stop.
@@ -165,6 +190,9 @@ pub fn Places.serve(p: Places, limit: u64) needs { Disk, std.sys.Poll, std.sys.S
     std.sys.Poll.register_fd(mut poll, unix.borrow(), std.sys.Token { raw: CONTROL }, std.sys.Interest.of(.Readable))?
     std.sys.Stdio.eprintln("serving on 127.0.0.1:$port")
     let conns: Map<i32, Conn> = Map.new()
+    let devices: Map<i32, Fused> = Map.new()
+    // The largest request the kernel sends over FUSE.
+    let buffer: Vec<u8> = [0u8 for _ in 0..1052672]
     let ready: Vec<std.sys.PollEvent> = Vec.with_capacity(std.sys.POLL_BATCH)
     let running = true
     while running {
@@ -182,7 +210,8 @@ pub fn Places.serve(p: Places, limit: u64) needs { Disk, std.sys.Poll, std.sys.S
                         defer std.sys.Net.close_quiet(move client)
                         let line = std.bytes.Bytes.new()
                         let _ = std.sys.Net.recv_upto(client, mut line, 4096)?
-                        let done = share.command(line.to_str() catch { std.Malformed { .. } => "" }, port)
+                        let text = line.to_str() catch { std.Malformed { .. } => "" }
+                        let done = if text.starts_with("fuse\t") { (mount_here(p, std.text.trim(text), mut poll, mut devices), true) } else { share.command(mut devices, text, port) }
                         std.sys.Net.send(client, done.0)?
                         running = done.1
                     }
@@ -191,6 +220,16 @@ pub fn Places.serve(p: Places, limit: u64) needs { Disk, std.sys.Poll, std.sys.S
                 continue
             }
             let fd = token.to_i32()
+            if devices.shift_remove(fd) is .Some(f) {
+                if f.serve_one(mut share.cache, mut buffer) {
+                    devices.insert(fd, move f)
+                } else {
+                    let gone = try std.sys.Poll.deregister(mut poll, fd)
+                    if gone is .Err(_) {}
+                    close_fd(f.dev)
+                }
+                continue
+            }
             let c = conns.shift_remove(fd) ?? continue
             let f = std.os.from_raw(fd)
             let open = false

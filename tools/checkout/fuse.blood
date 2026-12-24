@@ -1,8 +1,8 @@
 namespace checkout
 
 // Serving a mount by FUSE, on Linux: we speak the kernel's protocol on
-// `/dev/fuse` ourselves, and `fusermount3` mounts it for us as the user. One
-// process serves one mount until it is unmounted.
+// `/dev/fuse` ourselves, and `fusermount3` mounts it for us as the user. The
+// server answers these mounts beside its NFS ones.
 
 /// What C gives us that the library does not: a descriptor passed over a
 /// socket, and memory to receive it in.
@@ -78,7 +78,7 @@ priv fn receive(socket: i32) -> i32 needs { Disk, Passing } fails { Refused, std
 }
 
 /// Has `fusermount3` mount at `dir`, and gives the descriptor to serve.
-priv fn mount_fuse(dir: str, what: str, read_only: bool) -> std.os.Fd needs { Disk } fails { Refused, std.sys.IoError } {
+pub fn mount_fuse(dir: str, what: str, read_only: bool) -> std.os.Fd needs { Disk } fails { Refused, std.sys.IoError } {
     let (a, b) = std.sys.Unix.pair()?
     let mine = std.os.into_raw(move a)
     defer std.sys.Net.close_quiet(std.os.from_raw(mine))
@@ -131,19 +131,19 @@ priv fn errno_of(kind: std.sys.IoKind) -> i32 {
     match kind { .NotFound => ENOENT, .Denied => EACCES, .Exists => EEXIST, .Other(code) => code, _ => EIO }
 }
 
-struct Fused {
+/// One FUSE mount.
+pub struct Fused {
+    /// The descriptor of its `/dev/fuse`, a number so that it can be kept.
+    pub dev: i32
     pub x: Export
-    pub cache: Cache
-    pub uid: u32
-    pub gid: u32
     /// What a folder held when it was opened, so that reading it in parts
     /// misses nothing that stayed.
     pub listings: Map<u64, Vec<str>>
-    pub next: u64
+    pub next: u64 = 0
 }
 
 /// `fuse_attr`.
-priv fn Fused.attr(mut f: Fused, path: str, n: Node, mut out: std.bytes.Bytes) {
+priv fn Fused.attr(mut f: Fused, path: str, n: Node, mut out: std.bytes.Bytes) needs { Mac } {
     add64(mut out, f.x.node_id(path))
     add64(mut out, n.size)
     add64(mut out, (n.size + 511) / 512)
@@ -158,8 +158,8 @@ priv fn Fused.attr(mut f: Fused, path: str, n: Node, mut out: std.bytes.Bytes) {
     let kind: u32 = if n.kind == DIR { 0o040000 } else if n.kind == LINK { 0o120000 } else { 0o100000 }
     add32(mut out, kind + n.mode)
     add32(mut out, if n.kind == DIR { 2 } else { 1 })
-    add32(mut out, f.uid)
-    add32(mut out, f.gid)
+    add32(mut out, Mac.getuid())
+    add32(mut out, Mac.getgid())
     add32(mut out, 0)
     add32(mut out, 4096)
     add32(mut out, 0)
@@ -193,7 +193,7 @@ priv fn open_reply(handle: u64, mut out: std.bytes.Bytes) {
 }
 
 /// Does one request on `path`; `body` follows the header. Gives 0 or an errno.
-priv fn Fused.act(mut f: Fused, opcode: u32, path: str, body: [u8], mut out: std.bytes.Bytes) -> i32 needs { Disk } fails { Refused, std.sys.IoError, std.os.Errno } {
+priv fn Fused.act(mut f: Fused, mut cache: Cache, opcode: u32, path: str, body: [u8], mut out: std.bytes.Bytes) -> i32 needs { Disk } fails { Refused, std.sys.IoError, std.os.Errno } {
     let changes = opcode == 4 || opcode == 6 || (opcode >= 8 && opcode <= 13) || opcode == 16 || opcode == 35 || opcode == 45
     if changes && f.x.closed() { return EROFS }
     match opcode {
@@ -216,14 +216,14 @@ priv fn Fused.act(mut f: Fused, opcode: u32, path: str, body: [u8], mut out: std
                 atime: if valid / 128 % 2 == 1 { .Some(now_ns()) } else if valid / 16 % 2 == 1 { .Some(atime) } else { .None },
                 mtime: if valid / 256 % 2 == 1 { .Some(now_ns()) } else if valid / 32 % 2 == 1 { .Some(mtime) } else { .None },
             }
-            apply_sattr(f.x, path, set, mut f.cache)?
+            apply_sattr(f.x, path, set, mut cache)?
             return f.attr_reply(path, mut out)
         },
         // READLINK
         5 => {
             let n = f.x.find(path) ?? return ENOENT
             if n.kind != LINK { return EINVAL }
-            let target = if n.disk.is_empty() { f.cache.content(f.x.store, n.oid)? } else { std.bytes.of_str(std.sys.Fs.read_link(n.disk)?) }
+            let target = if n.disk.is_empty() { cache.content(f.x.store, n.oid)? } else { std.bytes.of_str(std.sys.Fs.read_link(n.disk)?) }
             out.push_bytes(target.view_of())
         },
         // SYMLINK
@@ -261,7 +261,7 @@ priv fn Fused.act(mut f: Fused, opcode: u32, path: str, body: [u8], mut out: std
             let name = name_at(body, from.1).0
             if to == 0 || to > f.x.paths.len() + 1 || !plain(from.0) || !plain(name) { return EINVAL }
             let dir = f.path_of(to) ?? return ENOENT
-            f.x.rename(join(path, from.0), join(dir, name), mut f.cache)?
+            f.x.rename(join(path, from.0), join(dir, name), mut cache)?
         },
         // OPEN
         14 => open_reply(0, mut out),
@@ -272,8 +272,8 @@ priv fn Fused.act(mut f: Fused, opcode: u32, path: str, body: [u8], mut out: std
             let n = f.x.find(path) ?? return ENOENT
             if n.kind != FILE { return EINVAL }
             if n.disk.is_empty() {
-                if !f.x.linked { f.cache.ahead(f.x, path)? }
-                let all = f.cache.content(f.x.store, n.oid)?
+                if !f.x.linked { cache.ahead(f.x, path)? }
+                let all = cache.content(f.x.store, n.oid)?
                 if at < all.len() { out.push_bytes(all.view_of()[at..std.num.min(all.len(), at + want)]) }
             } else if at < n.size {
                 let fd = std.sys.Fs.open(n.disk, .ReadNonBlockNoFollow)?
@@ -287,7 +287,7 @@ priv fn Fused.act(mut f: Fused, opcode: u32, path: str, body: [u8], mut out: std
         16 => {
             let at = word64(body, 8)
             let size = word32(body, 16).to_u64()
-            f.x.own(path, mut f.cache)?
+            f.x.own(path, mut cache)?
             let n = f.x.find(path) ?? return ENOENT
             if n.kind != FILE || 40 + size > body.len() { return EINVAL }
             write_file(n, at, body[40..40 + size], .None)?
@@ -343,7 +343,7 @@ priv fn Fused.act(mut f: Fused, opcode: u32, path: str, body: [u8], mut out: std
             let flags = word32(body, 0)
             // O_EXCL and O_TRUNC
             let made = make(mut f.x, path, name_at(body, 16).0, FILE, word32(body, 4) % 4096, "", flags / 128 % 2 == 1)?
-            if flags / 512 % 2 == 1 { apply_sattr(f.x, made, Sattr { mode: .None, size: .Some(0), atime: .None, mtime: .None }, mut f.cache)? }
+            if flags / 512 % 2 == 1 { apply_sattr(f.x, made, Sattr { mode: .None, size: .Some(0), atime: .None, mtime: .None }, mut cache)? }
             let found = f.entry(made, mut out)
             if found != 0 { return found }
             open_reply(0, mut out)
@@ -361,7 +361,7 @@ priv fn Fused.path_of(f: Fused, id: u64) -> Option<str> {
 }
 
 /// The reply to one request, or nothing where none is due.
-priv fn Fused.answer(mut f: Fused, request: [u8]) -> Option<std.bytes.Bytes> needs { Disk } {
+priv fn Fused.answer(mut f: Fused, mut cache: Cache, request: [u8]) -> Option<std.bytes.Bytes> needs { Disk } {
     let opcode = word32(request, 4)
     let unique = word64(request, 8)
     let id = word64(request, 16)
@@ -383,7 +383,7 @@ priv fn Fused.answer(mut f: Fused, request: [u8]) -> Option<std.bytes.Bytes> nee
     } else if opcode != 38 {
         match f.path_of(id) {
             .None => code = ENOENT,
-            .Some(path) => try { code = f.act(opcode, path, body, mut out)? } catch {
+            .Some(path) => try { code = f.act(mut cache, opcode, path, body, mut out)? } catch {
                 std.sys.IoError { kind, .. } => code = errno_of(kind),
                 std.os.Errno { code: number } => code = number,
                 Refused { .. } => code = EIO,
@@ -399,30 +399,33 @@ priv fn Fused.answer(mut f: Fused, request: [u8]) -> Option<std.bytes.Bytes> nee
     .Some(reply)
 }
 
-/// Mounts `what` (a checkout or `snap:ID`) at `dir` and serves it until it is
-/// unmounted.
-pub fn Places.fuse(p: Places, what: str, dir: str) needs { Disk } fails { Refused, std.sys.IoError } {
-    let x = p.export(what)?
-    x.read_only = what.starts_with("snap:")
-    let cache_dir = std.path.join(p.serve_dir(), "fuse-${Mac.getpid()}")
-    folder(cache_dir)?
-    defer { let _ = try std.sys.Fs.remove_tree(cache_dir) }
-    let dev = mount_fuse(dir, what, x.closed())?
-    defer std.sys.Fs.close_quiet(move dev)
-    let f = Fused { x, cache: Cache { blobs: Map.new(), bytes: 0, limit: p.memory, dir: cache_dir.clone() }, uid: Mac.getuid(), gid: Mac.getgid(), listings: Map.new(), next: 0 }
-    let buffer: Vec<u8> = [0u8 for _ in 0..1052672]
-    while true {
-        let got = try std.os.read(dev, mut buffer)
-        let n = match got {
-            .Ok(count) => count,
+/// Answers the request that is waiting; false once it has been unmounted.
+pub fn Fused.serve_one(mut f: Fused, mut cache: Cache, mut buffer: Vec<u8>) -> bool needs { Disk, std.sys.Stdio } {
+    let dev = std.os.from_raw(f.dev)
+    let alive = f.serve_on(dev, mut cache, mut buffer)
+    let _ = std.os.into_raw(move dev)
+    alive
+}
+
+priv fn Fused.serve_on(mut f: Fused, dev: std.os.Fd, mut cache: Cache, mut buffer: Vec<u8>) -> bool needs { Disk, std.sys.Stdio } {
+    let got = try std.os.read(dev, mut buffer)
+    let n = match got {
+        .Ok(count) => count,
+        .Err(e) => {
             // Unmounted: nothing more will come.
-            .Err(e) => if e.code == 19 { break } else if e.code == std.os.EINTR || e.code == ENOENT { continue } else { fail Refused { why: "reading from /dev/fuse: ${e.message()}" } },
-        }
-        if n < 40 { break }
-        if f.answer(buffer[0..n]) is .Some(reply) {
-            // A request the kernel gave up on no longer takes its answer.
-            let sent = try std.sys.Fs.write_all(dev, reply.view_of())
-            if sent is .Err(_) {}
-        }
+            if e.code == 19 { return false }
+            if e.code != std.os.EINTR && e.code != ENOENT && e.code != std.os.EAGAIN {
+                std.sys.Stdio.eprintln("reading from /dev/fuse: ${e.message()}")
+                return false
+            }
+            return true
+        },
     }
+    if n < 40 { return false }
+    if f.answer(mut cache, buffer[0..n]) is .Some(reply) {
+        // A request the kernel gave up on no longer takes its answer.
+        let sent = try std.sys.Fs.write_all(dev, reply.view_of())
+        if sent is .Err(_) {}
+    }
+    true
 }
