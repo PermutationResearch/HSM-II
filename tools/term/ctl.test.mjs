@@ -281,6 +281,39 @@ test("a tab moves to a new window and back, with its program", { skip }, async (
   assert.equal(new Set(m.panes().map((p) => p.window)).size, 1);
 });
 
+test("an agent that needs you is listed and answered", { skip }, async (t) => {
+  const m = machine(t);
+  await m.start();
+  const agent = m.ok("split", "right");
+  await run(
+    m,
+    agent,
+    "printf '\\033]7501;state=blocked:msg=V2hpY2g/\\033\\\\'; read x; echo answered $x",
+    "$",
+  );
+  await until(() => m.ok("agents").includes("[blocked: Which?]"), "the question in the list");
+  m.ok("focus", "1.1");
+  assert.equal(m.ok("answer", "that one"), agent);
+  await shows(m, agent, "answered that one");
+});
+
+test("open shows a file in the editor at its line and can wait for it", { skip }, async (t) => {
+  const m = machine(t);
+  mkdirSync(path.join(m.root, "my files"));
+  const file = path.join(m.root, "my files", "a b.txt");
+  writeFileSync(file, "one\ntwo\n");
+  const seen = path.join(m.root, "seen");
+  const editor = path.join(m.root, "ed.sh");
+  writeFileSync(editor, `printf '%s\\n' "$@" >> ${seen}\nsleep 1\n`);
+  writeFileSync(path.join(m.root, ".zshenv"), `export EDITOR="/bin/sh ${editor}"\nunset VISUAL\n`);
+  await m.start();
+  const started = Date.now();
+  const pane = m.ok("open", "my files/a b.txt:2", "--wait");
+  assert.ok(Date.now() - started >= 900, "it waited for the editor");
+  assert.equal(readFileSync(seen, "utf8"), `+2\n${file}\n`);
+  assert.notEqual(pane, "1.1");
+});
+
 test("dropped paths land at the prompt, each as one word", { skip }, async (t) => {
   const m = machine(t);
   await m.start();

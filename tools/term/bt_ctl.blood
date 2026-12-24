@@ -8,6 +8,8 @@ priv const BT_EV_DROP: u32 = 0x4004u32
 priv const BT_CTL_HELP: str = "Tells the running Blood Terminal what to do.
 
   bterm ctl ls [--json]                          windows, tabs and panes
+  bterm ctl agents                               panes that say how they are doing
+  bterm ctl answer [PANE] TEXT                   type TEXT and Enter into the pane that needs you
   bterm ctl type PANE TEXT [--enter]             type into a pane
   bterm ctl new-tab [--dir FOLDER] [-- PROGRAM ARGS]
   bterm ctl split right|down [PANE] [-- PROGRAM ARGS]
@@ -19,6 +21,8 @@ priv const BT_CTL_HELP: str = "Tells the running Blood Terminal what to do.
   bterm ctl break-pane [PANE] | join-pane N      to a tab of its own, or into tab N
   bterm ctl move-tab-window [N] [--window W]     into window W, or a new one
   bterm ctl new-window | close-window [W]
+  bterm ctl open FILE[:LINE] [--down|--tab] [--wait]   in your editor
+  bterm ctl gone PANE                            yes once its program has ended
   bterm ctl drop [--pane PANE] PATH...           put paths at the prompt
   bterm ctl session list | new NAME | switch NAME | rename NAME | close NAME | lock | unlock
   bterm ctl do ACTION                            an action of the keys, such as toggle_split_zoom
@@ -106,12 +110,41 @@ priv fn bt_tab_rects(tab: LyTab, bounds: LyRect) -> LyLayoutResult {
     ly_compute_rects(LyWorkspace { tabs, active: 0u64, next_pane: 0u64, next_tab: 0u64, next_split: 0u64, next_seq: 0u64 }, bounds, BT_DIVIDER_PT)
 }
 
-priv fn bt_listed_text(rows: [BtListed]) -> str {
+priv fn bt_listed_text(rows: [BtListed], only_reporting: bool) -> str {
     let out: str = ""
     for r in rows {
+        if only_reporting && r.state.is_empty() { continue }
         let how: str = if r.state.is_empty() { "" } else { "  [${r.state}${if r.said.is_empty() { "" } else { ": ${r.said}" }}]" }
         out.push("${r.window}.${r.pane}  tab ${r.tab} ${r.tab_name}${if r.focused { " *" } else { "" }}  ${r.session}  ${r.cwd}$how\n")
     }
+    out
+}
+
+/// FILE, FILE:LINE or FILE:LINE:COLUMN as an editor wants it.
+priv fn bt_file_spot(text: str) -> (str, Option<u64>) {
+    let parts: Vec<str> = std.text.split(text, ":")
+    let n: u64 = parts.len()
+    if n >= 3u64 && bt_number(parts[n - 2u64]) is .Some(line) && bt_number(parts[n - 1u64]) is .Some(_) {
+        let path: str = parts[0u64].clone()
+        for i in 1u64..n - 2u64 { path.push(":"); path.push(parts[i]) }
+        return (path, .Some(line))
+    }
+    if n >= 2u64 && bt_number(parts[n - 1u64]) is .Some(line) {
+        let path: str = parts[0u64].clone()
+        for i in 1u64..n - 1u64 { path.push(":"); path.push(parts[i]) }
+        return (path, .Some(line))
+    }
+    (text.clone(), .None)
+}
+
+/// The person's editor, found as their shell finds it. The pane ends with it.
+/// Where the editor is this program, which would ask itself for ever, `vi` is used.
+priv fn bt_edit_line(path: str, line: Option<u64>) -> str {
+    let script: str = "e=$$VISUAL; e=$${e:-$$EDITOR}; case \"$$e\" in *\"ctl open\"*) e=vi ;; esac; exec $${=e:-vi} \"$$@\""
+    let out: str = "exec /bin/zsh -l -c ${desk.quoted(script)} editor"
+    if line is .Some(n) { out.push(" +$n") }
+    out.push(" ")
+    out.push(desk.quoted(path))
     out
 }
 
@@ -184,6 +217,18 @@ priv fn bt_type_into(mut app: BtApp, wi: u64, pane: PaneId, text: str, mux: view
     true
 }
 
+/// The first pane that waits for the person, those that stopped next.
+priv fn bt_waiting_pane(wins: [BtWin]) -> Option<(u64, PaneId)> {
+    for want in [keep.Mood.Blocked, .Error, .Done] {
+        for i in 0u64..wins.len() {
+            for j in 0u64..wins[i].model.panes.len() {
+                if keep.most_urgent(wins[i].model.panes[j].reports) is .Some(r) && r.mood == want { return .Some((i, wins[i].model.panes[j].id)) }
+            }
+        }
+    }
+    .None
+}
+
 /// Makes `pane` the one that has the keyboard, in its window.
 priv fn bt_go_to(mut app: BtApp, wi: u64, pane: PaneId, mux: view BtMux, now_ns: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.Log } {
     let win_id: u64 = app.wins[wi].model.win_id
@@ -213,7 +258,8 @@ priv fn bt_ctl_run(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64) -
     // A tab number counts from 1; none means the one shown.
     let tab_at: Option<u64> = if first.is_empty() { .Some(active) } else { match bt_number(first) { .Some(n) => if n >= 1u64 && n <= tabs { .Some(n - 1u64) } else { .None }, .None => .None } }
     match verb {
-        "ls" => if bt_flag(mut words, "--json") { bt_done("${std.json.encode(bt_listed(app))}\n") } else { bt_done(bt_listed_text(bt_listed(app).view_of())) },
+        "ls" => if bt_flag(mut words, "--json") { bt_done("${std.json.encode(bt_listed(app))}\n") } else { bt_done(bt_listed_text(bt_listed(app).view_of(), false)) },
+        "agents" => bt_done(bt_listed_text(bt_listed(app).view_of(), true)),
         "type" => {
             if words.len() < 2u64 { return bt_refuse("type PANE TEXT [--enter]") }
             let (at, pane) = bt_pane_numbered(app.wins.view_of(), words[0u64]) ?? return bt_refuse("there is no pane ${words[0u64]}")
@@ -221,8 +267,23 @@ priv fn bt_ctl_run(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64) -
             if !bt_type_into(mut app, at, pane, "${words[1u64]}$enter", mux) { return bt_refuse("its program has ended") }
             bt_done("")
         },
-        "focus" => {
-            let (at, pane) = bt_pane_numbered(app.wins.view_of(), first) ?? return bt_refuse("there is no pane $first")
+        "answer" => {
+            if words.is_empty() || words.len() > 2u64 { return bt_refuse("answer [PANE] TEXT") }
+            let found: Option<(u64, PaneId)> = if words.len() == 2u64 { bt_pane_numbered(app.wins.view_of(), words[0u64]) } else { bt_waiting_pane(app.wins.view_of()) }
+            let (at, pane) = found ?? return bt_refuse("nothing needs you")
+            if !bt_type_into(mut app, at, pane, "${words[words.len() - 1u64]}\r", mux) { return bt_refuse("its program has ended") }
+            bt_done("${app.wins[at].model.win_id}.${ly_pane_raw(pane)}\n")
+        },
+        "focus" | "gone" => {
+            let found: Option<(u64, PaneId)> = bt_pane_numbered(app.wins.view_of(), first)
+            if verb == "gone" {
+                let over: bool = match found {
+                    .Some(pair) => { let (at, pane) = pair; match bt_find_pane_idx(app.wins[at].model.panes.view_of(), pane) { .Some(pi) => !app.wins[at].model.panes[pi].running, .None => true } },
+                    .None => true,
+                }
+                return bt_done(if over { "yes\n" } else { "no\n" })
+            }
+            let (at, pane) = found ?? return bt_refuse("there is no pane $first")
             bt_go_to(mut app, at, pane, mux, now_ns)
             bt_done("")
         },
@@ -321,6 +382,18 @@ priv fn bt_ctl_run(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64) -
             bt_close_window_force(mut app, which, mux)
             bt_done("")
         },
+        "open" => {
+            let down: bool = bt_flag(mut words, "--down")
+            let in_tab: bool = bt_flag(mut words, "--tab")
+            if words.len() != 1u64 { return bt_refuse("open FILE[:LINE] [--down|--tab]") }
+            let (path, line) = bt_file_spot(words[0u64])
+            let full: str = if path.starts_with("/") { path } else { std.path.join(asked.cwd, path) }
+            let folder: str = std.path.parent(full) ?? ""
+            let edit: str = bt_edit_line(full, line)
+            if in_tab { bt_open_tab(mut app, win_id, folder, edit, mux, now_ns) }
+            else { bt_exec_split(mut app, win_id, if down { SplitDir.Vertical } else { SplitDir.Horizontal }, edit, mux, now_ns) }
+            bt_done(bt_focused_text(app, win_id))
+        },
         "drop" => {
             let named: Option<str> = bt_flag_value(mut words, "--pane")
             if words.is_empty() { return bt_refuse("drop [--pane PANE] PATH...") }
@@ -415,7 +488,12 @@ priv fn bt_ctl_client(words: [str]) -> u8 needs { std.sys.Env, std.sys.Stdio, st
         return if words.is_empty() { 2u8 } else { 0u8 }
     }
     let asked: BtAsk = BtAsk { cwd: std.sys.Env.var("PWD") ?? "" }
-    for w in words { asked.words.push(w.clone()) }
+    let wait: bool = false
+    let past: bool = false
+    for w in words {
+        if w == "--" { past = true }
+        if !past && w == "--wait" && words[0u64] == "open" { wait = true } else { asked.words.push(w.clone()) }
+    }
     let path: str = std.path.join(bt_state_dir(), "control.sock")
     let got = try keep.ask_door(path, std.json.encode(asked))
     let (done, text) = match got {
@@ -424,5 +502,16 @@ priv fn bt_ctl_client(words: [str]) -> u8 needs { std.sys.Env, std.sys.Stdio, st
     }
     if !done { std.sys.Stdio.eprintln("bterm: ${std.text.trim_end(text)}"); return 1u8 }
     let _ = try std.sys.Stdio.write_out(text)
+    if !wait { return 0u8 }
+    let watch: BtAsk = BtAsk { words: ["gone", std.text.trim_end(text).clone()] }
+    while true {
+        std.sys.Clock.sleep(std.time.millis(200))
+        let again = try keep.ask_door(path, std.json.encode(watch))
+        match again {
+            .Ok(pair) => { let (_, said) = pair; if said.starts_with("yes") { break } },
+            // The terminal has quit, and the editor's pane with it.
+            .Err(_) => break,
+        }
+    }
     0u8
 }

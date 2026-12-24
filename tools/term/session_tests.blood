@@ -112,11 +112,16 @@ test "dragging a tab along the bar asks to move it, a click does not" {
     assert picked > 0
 }
 
-test "session names are file names, and dropped paths stay one word each" {
+test "session names are file names, and files have places of their own" {
     assert bt_session_name_ok("web work") && !bt_session_name_ok("a/b") && !bt_session_name_ok("..") && !bt_session_name_ok("")
     assert bt_session_path("/s", "a") == "/s/sessions/a.json"
 }
 
 test "a file and its line, as an editor wants them" {
+    let (p, n) = bt_file_spot("src/a.rs:12:4")
+    assert p == "src/a.rs" && n == .Some(12)
+    let (q, m) = bt_file_spot("a:b.txt")
+    assert q == "a:b.txt" && m == .None
+    assert bt_edit_line("/a b", .Some(3)).ends_with(" editor +3 '/a b'")
     assert bt_drop_text(["/a b", "/it's"]) == "'/a b' '/it'\\''s' "
 }

@@ -50,9 +50,9 @@ It takes `bterm` from a clone of github.com/anomalyco/blood in
   swaps it with its neighbour.
 - Files dragged from the Finder onto a pane put their paths at its prompt.
 - Scripts and agents tell the running app what to do with `bterm ctl`: list,
-  open, split, focus, name, move and close tabs and panes, and type into them.
-  `bterm ctl --help` lists it all. The program is in the app at
-  `Contents/MacOS/bterm`.
+  open, split, focus, name, move and close tabs and panes, open `FILE:LINE` in
+  your editor, and answer the pane that needs you. `bterm ctl --help` lists it
+  all. The program is in the app at `Contents/MacOS/bterm`.
 - The command list (⌘⇧P, or the magnifying glass) starts with the other tabs,
   those that need you first, with what their program said. ⌘⇧A goes straight to
   the next one that waits, stopped or is done.
