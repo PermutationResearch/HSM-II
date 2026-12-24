@@ -50,13 +50,16 @@ export function server(t, more = [], { settings = {}, env = {} } = {}) {
     return { bad: r.isError, text: r.content[0].text ?? "", part: r.content[0] };
   };
   /** Waits for the next question to the person, answers it, and gives it back. */
+  // A question may lie there for a moment after its answer was taken.
+  const answered = new Set();
   const answer = async (said) => {
     const desk = join(root, "desk");
     for (let k = 0; k < 200; k++) {
-      const name = readdirSync(desk).find((n) => n.startsWith("ask-") && n.endsWith(".json"));
+      const name = readdirSync(desk).find((n) => n.startsWith("ask-") && n.endsWith(".json") && !answered.has(n));
       if (name && !existsSync(join(desk, name.replace(".json", ".answer")))) {
         const text = JSON.parse(readFileSync(join(desk, name), "utf8")).text;
         writeFileSync(join(desk, name.replace(".json", ".answer")), said);
+        answered.add(name);
         return text;
       }
       await new Promise((r) => setTimeout(r, 100));

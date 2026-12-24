@@ -165,16 +165,20 @@ priv fn Shop.desk_step(s: Shop, args: std.json.Value) -> str needs { Machine } f
     s.computer(args.encode())?
 }
 
-priv fn linux_only(what: str) fails { Failed } {
-    if !std.os.linux() { fail Failed { why: "$what is for Linux only as yet" } }
-}
-
 /// The picture's pixels of a point, as the screen reader counts them.
 priv fn Shop.on_screen(s: Shop, x: u64, y: u64) -> (str, str) needs { Machine } fails { Failed } { s.real(x, y)? }
 
 /// Menus, and what is at a point or has the keyboard, by the screen reader's tree.
 priv fn Shop.menu_or_point(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
-    linux_only(a.action)?
+    if !std.os.linux() {
+        let words: Vec<str> = [mac_hands()?, a.action.clone()]
+        match a.action {
+            "element_at" => { let (x, y) = s.on_screen(a.x, a.y)?; words.push(x); words.push(y) },
+            "menu" => { words.push(a.name.clone()); words.push(std.text.join([std.text.trim(part) for part in std.text.split(a.text, ">")], " > ")) },
+            _ => {},
+        }
+        return s.shown(desk_run(words)?, 30_000)?
+    }
     let (first, second) = match a.action { "element_at" => s.on_screen(a.x, a.y)?, "menu" => (a.name.clone(), ""), _ => ("", "") }
     let scale = if wayland() { 1.0 } else { screen_size()?.0.to_f64() }
     let shown = if wayland() { "1.0" } else { "${s.shown_width(screen_size()?.0)?.to_f64() / scale}" }
@@ -187,7 +191,6 @@ priv fn between(a: u64, b: u64, n: u64, of: u64) -> u64 {
 
 /// A drag through several places, with keys held if asked.
 priv fn Shop.drag_path(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
-    linux_only("a drag along a path or with keys")?
     let points = a.points.clone()
     if points.is_empty() {
         let from: Vec<u64> = [a.x, a.y]
@@ -197,10 +200,16 @@ priv fn Shop.drag_path(s: Shop, a: Move) -> str needs { Machine } fails { Failed
     if points.len() < 2 { fail Failed { why: "a drag needs two places or more" } }
     let button = match a.button { "left" => "1", "middle" => "2", "right" => "3", _ => fail Failed { why: "button is left, middle or right" } }
     if a.keys.starts_with("-") { fail Failed { why: "keys are names such as shift or ctrl" } }
+    for place in points { if place.len() != 2 { fail Failed { why: "each place is [x, y]" } } }
+    if !std.os.linux() {
+        let words: Vec<str> = [mac_hands()?, "path", button.clone(), mac_keys("${a.keys}+x").1]
+        for place in points { let (x, y) = s.placed(place[0], place[1], a.window, a.display)?; words.push(x); words.push(y) }
+        let _ = desk_run(words)?
+        return "dragged"
+    }
     let words: Vec<str> = ["xdotool"]
     let held = x_keys(a.keys)
     for k in 0..points.len() {
-        if points[k].len() != 2 { fail Failed { why: "each place is [x, y]" } }
         // Programs see a drag only if the pointer passes through the places between.
         let steps: u64 = if k == 0 { 1 } else { 8 }
         for n in 1..(steps + 1) {
@@ -221,12 +230,17 @@ priv fn Shop.drag_path(s: Shop, a: Move) -> str needs { Machine } fails { Failed
     "dragged"
 }
 
-/// Puts text, or HTML, on the clipboard and pastes it with ctrl+v.
+/// Puts text, or HTML, on the clipboard and pastes it with ctrl+v or cmd+v.
 priv fn Shop.paste_in(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
-    linux_only("paste")?
     if a.html.is_empty() && a.text.is_empty() { fail Failed { why: "paste needs text or html" } }
     let kind = if a.html.is_empty() { "UTF8_STRING" } else { "text/html" }
     let body = if a.html.is_empty() { a.text.clone() } else { a.html.clone() }
+    if !std.os.linux() {
+        let _ = desk_run([mac_hands()?, "paste", if a.html.is_empty() { "text" } else { "html" }], body)?
+        let (key, held) = mac_keys(if a.keys.is_empty() { "cmd+v" } else { a.keys })
+        let _ = desk_run([mac_hands()?, "key", key, held])?
+        return "pasted"
+    }
     let _ = if wayland() {
         desk_run(["/bin/bash", "-c", "wl-copy ${if a.html.is_empty() { "" } else { "-t text/html" }} >/dev/null 2>&1"], body)?
     } else { desk_run(["/bin/bash", "-c", "xclip -selection clipboard -t $kind -i >/dev/null 2>&1"], body)? }
@@ -241,11 +255,11 @@ priv fn Shop.paste_in(s: Shop, a: Move) -> str needs { Machine } fails { Failed 
 priv fn Shop.frames_over(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
     if a.path.is_empty() { fail Failed { why: "frames needs a path: a folder for pictures, or a .mp4 or .webm file" } }
     let seconds = std.num.clamp(a.seconds, 1, 60)
-    if a.path.ends_with(".mp4") || a.path.ends_with(".webm") {
-        linux_only("a video of the screen")?
+    if a.path.ends_with(".mp4") || a.path.ends_with(".webm") || a.path.ends_with(".mov") {
+        if !std.os.linux() { return s.mac_video(seconds, a.path)? }
         if wayland() { fail Failed { why: "a video works on an X display only" } }
         let (w, h) = screen_size()?
-        let kind = if a.path.ends_with(".mp4") { "mp4" } else { "webm" }
+        let kind = std.path.extension(a.path) ?? "mp4"
         let file = std.path.join(s.scratch, ".screen-${std.sys.Clock.wall().ns}.$kind")
         let _ = desk_run(["/usr/bin/env", "ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-f", "x11grab", "-framerate", "10", "-video_size", "${w}x$h", "-i", std.sys.Env.var("DISPLAY") ?? ":0", "-t", "$seconds", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", "-pix_fmt", "yuv420p", file.clone()])?
         return s.take_in(file, a.path)?
@@ -261,6 +275,19 @@ priv fn Shop.frames_over(s: Shop, a: Move) -> str needs { Machine } fails { Fail
     "wrote $count pictures to ${a.path}"
 }
 
+/// The Mac records a QuickTime file itself; an .mp4 is the same pictures
+/// in another box.
+priv fn Shop.mac_video(s: Shop, seconds: u64, to: str) -> str needs { Machine } fails { Failed } {
+    if to.ends_with(".webm") { fail Failed { why: "a video on a Mac is .mp4 or .mov" } }
+    let file = std.path.join(s.scratch, ".screen-${std.sys.Clock.wall().ns}.mov")
+    let _ = desk_run(["/usr/sbin/screencapture", "-x", "-v", "-V", "$seconds", file.clone()])?
+    if to.ends_with(".mov") { return s.take_in(file, to)? }
+    let boxed = "$file.mp4"
+    let _ = desk_run(["/usr/bin/avconvert", "--preset", "PresetPassthrough", "--source", file.clone(), "--output", boxed.clone()])?
+    let _ = try std.sys.Fs.remove(file)
+    s.take_in(boxed, to)?
+}
+
 /// A file made outside, taken into the project.
 priv fn Shop.take_in(s: Shop, file: str, to: str) -> str needs { Machine } fails { Failed } {
     let data = try std.sys.Fs.read(file)
@@ -273,12 +300,15 @@ priv fn Shop.take_in(s: Shop, file: str, to: str) -> str needs { Machine } fails
 
 /// What the computer plays, as a WAV file. It asks each time.
 priv fn Shop.record_audio(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
-    linux_only("record_audio")?
     if !a.path.ends_with(".wav") { fail Failed { why: "record_audio needs a path that ends in .wav" } }
     let seconds = std.num.clamp(a.seconds, 1, 300)
     let said = Person.ask(Ask { kind: "allow", text: "Let the model record everything this computer plays for $seconds second(s)?" }) ?? fail Failed { why: "only the person can allow that, and nobody is there" }
     if !one_of(["y", "yes", "a", "always"], std.text.lower(std.text.trim(said))) { fail Failed { why: "The person did not allow this" } }
     let file = std.path.join(s.scratch, ".sound-${std.sys.Clock.wall().ns}.wav")
+    if !std.os.linux() {
+        let _ = desk_run([mac_sound()?, "$seconds", file.clone()])?
+        return s.take_in(file, a.path)?
+    }
     // Stopped by the clock, which `timeout` says with 124.
     let _ = desk_run(["/bin/bash", "-c", "command -v parec >/dev/null || { echo 'parec is not here' >&2; exit 1; }; timeout -s INT \"$$1\" parec --latency-msec=100 -d @DEFAULT_MONITOR@ --file-format=wav \"$$2\"; r=$$?; [ $$r = 124 ] || [ $$r = 0 ] || exit $$r", "record", "$seconds", file.clone()])?
     s.take_in(file, a.path)?

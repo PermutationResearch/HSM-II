@@ -669,7 +669,7 @@ full size (`zoom`), holds keys or a button down (`hold`), finds elements by
 their words (`find`), and lists and starts programs (`apps`, `launch`). A click
 behind presses the element at that place, so only a plain left click works.
 
-On Linux it can also run a script over these actions (`run`: JavaScript with bun
+It can also run a script over these actions (`run`: JavaScript with bun
 or node, or Python; asked about as a shell command, and confined), use a program's menus (`menu`), say what is at
 a point or has the keyboard (`element_at`, `focused`), select text in an element,
 drag along a path with keys held, paste text or HTML, keep pictures or a video of
@@ -695,8 +695,9 @@ Accessibility and Screen Recording.
 
 Tested on Linux with Xvfb and a GTK program; Wayland with stand-ins only. The Mac
 side, accessibility and Vision included, is written but has not been compiled or
-run on a Mac. Not there, compared with omp: Windows, and drawing on the screen
-beyond the ring.
+run on a Mac. There a video is .mp4 or .mov, sound needs macOS 13, and `hold`
+and the ring are not there. Not there, compared with omp: Windows, and drawing on
+the screen beyond the ring.
 
 ## Review
 
