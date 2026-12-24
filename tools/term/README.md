@@ -20,14 +20,31 @@ It takes `bterm` from a clone of github.com/anomalyco/blood in
   terminal.
 - The look: panes are rounded with space around them, the one with the keyboard
   has a blue edge, and tabs are as wide as their names.
+- A tab shows how its programs are doing, when they say so in the
+  [Program Status Protocol](https://www.superlogical.com/rex/docs/build/program-status)
+  (OSC 7501), as omp and `code-agent` do: blue works, amber needs you, green is
+  done, red stopped. Out of sight, the last three also come as a Mac
+  notification. The reader is `status.blood` in [`tools/keep`](../keep/README.md).
+- Programs outlive the window: [`keep`](../keep/README.md) runs them. Closing a
+  pane or tab ends its program; closing the window or quitting does not, and the
+  next start shows each one in a tab. ⌘⇧T brings back those of a window closed
+  while others stayed open. Splits come back as tabs, and the quick terminal
+  still ends its program.
+- The command list (⌘⇧P, or the magnifying glass) starts with the other tabs,
+  those that need you first, with what their program said. ⌘⇧A goes straight to
+  the next one that waits, stopped or is done.
+- "Rename Tab" and "Type in All Panes" are in that list. With the second, every
+  pane of the tab has the blue edge and gets what you type.
 - Helpers such as VoiceOver can press the buttons, which `bterm` ignored.
 - Started from the Finder, it opens in the home folder.
+- The panel reads Company OS every five minutes only while its window has the
+  keyboard. A window opened in the background does not pretend to have it.
 
 ## What Tern has and this does not
 
-Programs end with the window; there is no background service that keeps them.
-Tabs do not show what an agent is doing or that it waits for you. There are no
-browser, file or git panes, no side tabs, and no phone access.
+Browser, file and Git panes, tabs down the side, control from other programs or a
+phone, and plugins. A split comes back as separate tabs after a restart of the
+app, where Tern keeps the layout.
 
 ## Changing it
 

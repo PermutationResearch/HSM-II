@@ -138,7 +138,7 @@ priv fn by_vector(mut db: Db, checkout: i64, query: Query) -> Vec<str> needs { S
     let any = db.prepare("SELECT 1 FROM vectors WHERE model = ?1 LIMIT 1")?
     any.bind_text(1, model)
     if db.one(any)? is .None { return [] }
-    let target = pack(Embedder.embed([Embedder.query_text(query.text)])?[0])?
+    let target = pack(Embedder.embed([Embedder.query_text(query.text)], query.mode == .Hybrid)?[0])?
     let count = db.prepare("SELECT count(*) FROM files f WHERE ?1 IS NULL AND f.namespace = ?2 AND $WITHIN")?
     count.bind_int(2, checkout)
     count.bind_option(3, query.within)

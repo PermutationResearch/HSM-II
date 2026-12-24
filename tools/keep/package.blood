@@ -1,0 +1,12 @@
+/// Keeps terminal programs running while no window shows them. See README.md.
+Package {
+    name: "keep"
+    version: "0.1.0"
+    toolchain: "0.0.19"
+    entry: "keep.main"
+    deps: [
+        Dep { name: "pty", source: .Blood, allow_ffi: true }
+        Dep { name: "vt", source: .Blood, caps: [.Env] }
+    ]
+    ffi: Ffi { symbols: ["kqueue", "kevent64"] }
+}

@@ -1,0 +1,135 @@
+namespace keep
+
+/// Shows a kept program in this terminal, starting it first when it does not
+/// run yet. Ends with the program's own exit code.
+pub fn attach(name: str, words: [str], me: str) -> u8 needs { Keep, std.sys.Stdio, std.sys.Tty } fails { Failed, std.sys.IoError } {
+    let line = reach(name, words, me)?
+    let tty: std.os.Fd = std.os.from_raw(0i32)
+    defer { let _ = std.os.into_raw(move tty) }
+    let before = std.sys.Tty.raw_mode(tty)?
+    let went: Result<u8, Failed> = try show_or_say(line, tty)
+    std.sys.Tty.restore(tty, before)?
+    leave(line)
+    went?
+}
+
+priv fn show_or_say(line: i32, tty: std.os.Fd) -> u8 needs { Keep, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    try { show(line, tty)? } catch {
+        std.sys.IoError { kind, path } => fail Failed { why: "$path: ${kind.message()}" },
+        Failed { why } => fail Failed { why },
+    }
+}
+
+priv fn reach(name: str, words: [str], me: str) -> i32 needs { Keep } fails { Failed, std.sys.IoError } {
+    let path = socket_of(name)?
+    if call(path) is .Ok(there) { return there }
+    if words.is_empty() { fail Failed { why: "nothing is kept as $name" } }
+    ready_home()?
+    let _ = try std.sys.Fs.remove(path)
+    let cmd = std.sys.command(me)
+    for w in ["hold", name.clone(), "--"] { std.sys.arg(mut cmd, w) }
+    for w in words { std.sys.arg(mut cmd, w) }
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true, detached: true })?
+    match child.detach() {
+        .Ok(_) => {},
+        .Err(std.sys.IoDetachError { child: still, error }) => { std.sys.IoChild.abort(move still); fail Failed { why: "cannot let the keeper go: ${error.kind.message()}" } },
+    }
+    for _ in 0..300u64 {
+        if call(path) is .Ok(there) { return there }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    fail Failed { why: "the keeper of $name did not start" }
+}
+
+priv fn ready_home() needs { Keep } fails { std.sys.IoError } {
+    let dir = home()
+    if std.sys.Fs.exists(dir)? { return }
+    std.sys.Fs.make_dir_all(std.path.parent(dir) ?? dir)?
+    std.sys.Fs.create_dir_mode(dir, 448u32)?
+}
+
+priv fn size_now(tty: std.os.Fd) -> [u8; 4] needs { std.sys.Tty } {
+    let got = try std.sys.Tty.winsize(tty)
+    let (rows, cols): (u16, u16) = match got { .Ok(w) => (w.rows, w.cols), .Err(_) => (24u16, 80u16) }
+    [(rows & 255u16).to_u8(), (rows >> 8u16).to_u8(), (cols & 255u16).to_u8(), (cols >> 8u16).to_u8()]
+}
+
+priv fn show(line: i32, tty: std.os.Fd) -> u8 needs { Keep, std.sys.Stdio, std.sys.Tty } fails { Failed, std.sys.IoError } {
+    let changed = bell(WINDOW_CHANGED)?
+    let size = size_now(tty)
+    let _ = send(line, ATTACH, size[0..4])
+    let box = Inbox {}
+    while true {
+        let came = wait([0i32, line, changed], [false, false, false], -1i32)
+        if came[2] != 0i16 && hush(changed) {
+            let size = size_now(tty)
+            let _ = send(line, SIZE, size[0..4])
+        }
+        if came[0] != 0i16 {
+            let into = std.bytes.Bytes.new()
+            // The window is gone; the program stays.
+            if std.sys.read_fd_within(0i32, "the terminal", mut into, 0u64, true)? == 0u64 { return 0u8 }
+            let _ = send(line, INPUT, into.view_of())
+        }
+        if came[1] != 0i16 {
+            let into = hear(line)
+            if into.len() == 0u64 { fail Failed { why: "the keeper of this program has stopped" } }
+            box.held.push_bytes(into.view_of())
+            while next_frame(mut box) is .Some(f) {
+                match f.kind {
+                    OUTPUT => to_screen(f.body.view_of())?,
+                    ENDED => return if f.body.is_empty() { 1u8 } else { f.body[0] },
+                    TAKEN => fail Failed { why: "another window shows this program now" },
+                    _ => {},
+                }
+            }
+        }
+    }
+    0u8
+}
+
+// For the window ----------------------------------------------------------------
+
+/// Every program that is kept, the oldest first. What is left of keepers that
+/// were killed is cleared away.
+pub fn all() -> Vec<About> needs { Visit } {
+    let out: Vec<About> = []
+    for e in std.sys.Fs.list(home()) ?? [] {
+        if !e.name.ends_with(".sock") { continue }
+        let path = std.path.join(home(), e.name)
+        match call(path) {
+            .Ok(fd) => {
+                let box = Inbox {}
+                if send(fd, ASK, []) && first_frame(fd, mut box) is .Some(f) && f.kind == ABOUT {
+                    let read = try std.json.decode<About>(utf8(f.body.view_of()) ?? "")
+                    if read is .Ok(a) { out.push(a.clone()) }
+                }
+                leave(fd)
+            },
+            .Err(std.sys.IoError { kind, .. }) => if kind is .Other { .. } { let _ = try std.sys.Fs.remove(path) },
+        }
+    }
+    out.sort_by { a, b => std.Ord.cmp(a.name, b.name) }
+    out
+}
+
+/// Ends a kept program, as closing its terminal would.
+pub fn finish(name: str) -> bool needs { Visit } {
+    let path = try socket_of(name)
+    let .Ok(at) = path else { return false }
+    match call(at) {
+        .Ok(fd) => {
+            let went = send(fd, FINISH, [])
+            // The keeper hangs up when it has heard. Leaving first would lose the
+            // request: macOS does not accept a connection that is already closed.
+            if went { let _ = hear(fd) }
+            leave(fd)
+            went
+        },
+        .Err(_) => false,
+    }
+}
+
+priv fn to_screen(bytes: [u8]) needs { std.os.Libc } fails { std.sys.IoError } {
+    try { std.os.write_raw_all(1i32, bytes)? } catch { std.os.Errno { code } => fail std.sys.io_of(code, "the terminal") }
+}
