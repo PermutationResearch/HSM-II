@@ -73,6 +73,16 @@ pub fn Mind.sum_up(m: Mind, how: str, keep: u64, mut messages: Vec<str>, mut v: 
         if !text_at(r, "prompt").is_empty() { question = text_at(r, "prompt") }
         for c in parts_of(dig(r, ["context"])) { question.push("\n\n${c.as_str() ?? ""}") }
     }
+    if m.how.room.native {
+        let block = m.sealed_summary(head[0..head.len()], how, mut v)? ?? return false
+        let new: Vec<str> = [messages[0].clone(), block]
+        for x in messages[cut..messages.len()] { new.push(x.clone()) }
+        unsign(mut new, 2)
+        m.write_talk(new)?
+        messages = new
+        let _ = ext_emit(m.desk, "session_compact", "{\"compactionEntry\":{\"summary\":\"\"}}")?
+        return true
+    }
     let writer = m.clone()
     if m.how.room.most_summary > 0 { writer.ask_with("max_tokens", .Some("${m.how.room.most_summary}")) }
     let text = if !text_at(before, "summary").is_empty() { text_at(before, "summary") } else if m.how.room.endpoint.is_empty() { writer.aside_answer(head, question, mut v)? } else { m.sent_away(head, question)? }
@@ -102,7 +112,10 @@ pub fn Talk.compact(mut t: Talk, how: str, mut v: View) needs { Machine, std.sys
     v.begin()
     if t.kept.engine is .Local {
         Addons.note("kept", "")
-        if !t.mind.sum_up(how, 0, mut t.messages, mut v)? { if !Addons.noted("kept").is_empty() { return }; fail Failed { why: "there is too little to sum up" } }
+        let own = t.mind.clone()
+        own.how.room.native = t.mind.how.room.methods.contains("remote")
+        let sealed = own.how.room.native && own.sum_up(how, 0, mut t.messages, mut v)?
+        if !sealed && !t.mind.sum_up(how, 0, mut t.messages, mut v)? { if !Addons.noted("kept").is_empty() { return }; fail Failed { why: "there is too little to sum up" } }
     } else {
         let text = t.brief(how, mut v)?
         t.kept.talk = ""

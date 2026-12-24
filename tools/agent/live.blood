@@ -56,6 +56,8 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
         append(kept, "$note\n")?
         messages.push(note)
     }
+    me.watch = me.ripe_rules(m.watch)
+    let late_note: str = ""
     let asked = "{\"role\":\"user\",\"content\":${std.json.encode(prompt)}}"
     messages.push(asked.clone())
     // Written with the first answer, so that what is kept can always be sent.
@@ -83,7 +85,9 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
             let r = ext_emit(m.desk, "context", "{\"messages\":[${std.text.join(all, ",")}]}")?
             let sent: Vec<str> = []
             for x in parts_of(dig(r, ["messages"])) { sent.push(x.as_str() ?? "") }
-            try me.stream(if sent.is_empty() { going } else { sent }, offered, me.others.len() > 0, mut v)
+            if sent.is_empty() { sent = [x.clone() for x in going] }
+            me.since_last(mut sent)
+            try me.stream(sent, offered, me.others.len() > 0, mut v)
         } else { try me.stream(going, offered, me.others.len() > 0, mut v) }
         if got is .Err(e) && !retried && too_long(e.why) {
             retried = true
@@ -125,9 +129,10 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
             let left: Vec<Watch> = []
             for x in me.watch { if x.when != w.when { left.push(x.clone()) } }
             me.watch = left
+            me.rule_fired(w.when)
             v.rest()?
             v.say("${DIM}rule: ${plain(one_line(w.say, 200))}$OFF\n")?
-            let pair = "{\"role\":\"assistant\",\"content\":${std.json.encode(if a.said.is_empty() { "[stopped]" } else { a.said.clone() })}$thought}\n{\"role\":\"user\",\"content\":${std.json.encode("[You were stopped, as this breaks a rule here: ${w.say}\nGo on without breaking it.]")}}"
+            let pair = "{\"role\":\"assistant\",\"content\":${std.json.encode(if a.said.is_empty() || me.how.heed.discard { "[stopped]" } else { a.said.clone() })}$thought}\n{\"role\":\"user\",\"content\":${std.json.encode("[You were stopped, as this breaks a rule here: ${w.say}\nGo on without breaking it.]")}}"
             append(kept, "$unsaved$pair\n")?
             unsaved = ""
             for x in std.text.lines(pair) { messages.push(x.clone()) }
@@ -153,6 +158,28 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
         if !a.halted && a.calls.is_empty() && !turning.goal.is_empty() && !reminded {
             reminded = true
             let pair = "{\"role\":\"assistant\",\"content\":${std.json.encode(a.said)}$thought${a.native}}\n{\"role\":\"user\",\"content\":${std.json.encode("<system-warning>You are in an active checkpoint. You MUST call rewind with your investigation findings before yielding.</system-warning>")}}"
+            append(kept, "$unsaved$pair\n")?
+            unsaved = ""
+            for x in std.text.lines(pair) { messages.push(x.clone()) }
+            continue
+        }
+        // A rule that may not stop an answer has its say after it.
+        if !a.halted && !me.watch.is_empty() {
+            let all = a.said.clone()
+            for c in a.calls { all.push("\n${c.function.arguments}") }
+            if broken_rule(me.watch, all) is .Some(k) {
+                let w = me.watch[k].clone()
+                me.watch = [x.clone() for x in me.watch if x.when != w.when]
+                me.rule_fired(w.when)
+                ext_tell(m.desk, "ttsr_triggered", "{\"rules\":[{\"when\":${std.json.encode(w.when)},\"say\":${std.json.encode(w.say)}}]}")?
+                v.rest()?
+                v.say("${DIM}rule: ${plain(one_line(w.say, 200))}$OFF\n")?
+                late_note = "{\"role\":\"user\",\"content\":${std.json.encode("[A rule here was broken: ${w.say}\nKeep to it, and mend what broke it.]")}}"
+            }
+        }
+        if !a.halted && a.calls.is_empty() && !late_note.is_empty() {
+            let pair = "{\"role\":\"assistant\",\"content\":${std.json.encode(a.said)}$thought${a.native}}\n$late_note"
+            late_note = ""
             append(kept, "$unsaved$pair\n")?
             unsaved = ""
             for x in std.text.lines(pair) { messages.push(x.clone()) }
@@ -197,6 +224,7 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
         let more: Vec<str> = ["{\"role\":\"assistant\",\"content\":${std.json.encode(a.said)}$thought,\"tool_calls\":[${std.text.join(named, ",")}]${a.native}}"]
         for x in answers { more.push(x.clone()) }
         for x in pictures { more.push(x.clone()) }
+        if !late_note.is_empty() { more.push(late_note.clone()); late_note = "" }
         let added = ext_added(m.desk, "context")
         if !added.is_empty() { more.push("{\"role\":\"user\",\"content\":${std.json.encode("[Context from an extension:]\n$added")}}") }
         let _ = ext_emit(m.desk, "turn_end", "{}")?
@@ -434,7 +462,8 @@ priv fn Mind.hear_answer(m: Mind, mut child: std.sys.IoChild, mut a: Answer, mut
             let all = a.said.clone()
             for c in a.calls { all.push("\n${c.function.arguments}") }
             for g in e.growing { all.push("\n${g.text}") }
-            if broken_rule(m.watch, all) is .Some(k) { a.broke = k + 1; a.whole = true; a.calls = [] }
+            let in_call = !a.calls.is_empty() || !e.growing.is_empty()
+            if m.how.heed.stops(in_call) && broken_rule(m.watch, all) is .Some(k) { a.broke = k + 1; a.whole = true; a.calls = [] }
         }
     }
     other
