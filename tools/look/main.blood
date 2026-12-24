@@ -123,10 +123,26 @@ priv fn file_here(s: State, here: Here) -> Option<str> {
 }
 
 /// Makes a change and keeps how to take it back.
-priv fn change(mut s: State, here: Here, step: Step) needs { Disk } {
+priv fn change(mut s: State, here: Here, step: Step) needs { Disk } { let _ = changed(mut s, here, step) }
+
+/// The same, saying whether it was done.
+priv fn changed(mut s: State, here: Here, step: Step) -> bool needs { Disk } {
     let went = try apply(here.root, step)
-    match went { .Ok(back) => { s.done.push(back.clone()); s.undone = [] }, .Err(e) => s.said = e.why.clone() }
+    let done = match went { .Ok(back) => { s.done.push(back.clone()); s.undone = []; true }, .Err(e) => { s.said = e.why.clone(); false } }
     again(mut s, here)
+    done
+}
+
+/// How many lines a patch changes: a line that was replaced counts once.
+priv fn lines_changed(patch: str) -> u64 {
+    let (came, went): (u64, u64) = (0, 0)
+    let within = false
+    for l in std.text.lines(patch) {
+        if l.starts_with("@@") { within = true }
+        else if within && l.starts_with("+") { came += 1 }
+        else if within && l.starts_with("-") { went += 1 }
+    }
+    std.num.max(came, went)
 }
 
 /// Takes the last change back, or makes it again.
@@ -162,12 +178,20 @@ priv fn stage(mut s: State, here: Here) needs { Disk } {
     let place = s.pages[last].place.clone()
     if place is .Diff { path, part } && part != .New {
         let got = try chosen_lines(s, here, path, part, part == .Staged)
-        match got { .Ok(text) => change(mut s, here, .Patch { text: text.clone(), index: true, reverse: part == .Staged }), .Err(e) => s.said = e.why.clone() }
+        let how = if part == .Staged { "Unstaged" } else { "Staged" }
+        match got {
+            .Ok(text) => {
+                let n = lines_changed(text)
+                if changed(mut s, here, .Patch { text: text.clone(), index: true, reverse: part == .Staged }) { s.said = "$how $n ${if n == 1 { "line" } else { "lines" }}" }
+            },
+            .Err(e) => s.said = e.why.clone(),
+        }
         return
     }
     let shown = if place is .Diff { .. } { place.clone() } else { match s.chosen() { .Some(r) => r.place.clone(), .None => Place.Nowhere } }
     let .Diff { path, part } = shown else { return }
-    change(mut s, here, if part == .Staged { .Unstage(path.clone()) } else { .Stage(path.clone()) })
+    let how = if part == .Staged { "Unstaged" } else { "Staged" }
+    if changed(mut s, here, if part == .Staged { .Unstage(path.clone()) } else { .Stage(path.clone()) }) { s.said = "$how ${plain(path)}" }
 }
 
 /// Asks before work is thrown away; nothing happens until the answer is yes.

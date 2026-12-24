@@ -23,6 +23,9 @@ priv fn bt_commands(term: vt.Terminal) -> Vec<BtCommand> {
             .Output { exit_code } => if !out.is_empty() {
                 let last: u64 = out.len() - 1u64
                 if out[last].from is .None { out[last].from = .Some(at) } else if out[last].to is .None { out[last].to = .Some(at); out[last].exit = exit_code }
+                // A command that printed nothing ends where it started, and the two
+                // marks are then one, which has the end's exit code.
+                if out[last].to is .None && exit_code is .Some(_) { out[last].to = .Some(at); out[last].exit = exit_code }
             },
         }
     }

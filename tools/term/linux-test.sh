@@ -9,9 +9,21 @@ export HSM_TERM_WORK=${HSM_TERM_WORK:-$HOME/tw}
 
 # The terminal starts commands through zsh, as on a Mac.
 # `look` reads databases and records with these, as a Mac has them already.
-for p in zsh fish sqlite3 jq perl pdftoppm:poppler-utils ffmpeg; do
+for p in zsh fish sqlite3 jq perl pdftoppm:poppler-utils ffmpeg yacc:bison; do
   command -v ${p%:*} >/dev/null || { sudo apt-get update >/dev/null && sudo apt-get install -y ${p#*:} >/dev/null; }
 done
+
+# macOS's own shell is bash 3.2, so the tests run its hooks in one too.
+if [ ! -x "$HOME/bash32/bin/bash" ]; then
+  (
+    mkdir -p /tmp/bash32 && cd /tmp/bash32 &&
+      curl -fsSL -o bash.tar.gz https://ftp.gnu.org/gnu/bash/bash-3.2.57.tar.gz &&
+      echo "3fa9daf85ebf35068f090ce51283ddeeb3c75eb5bc70b1a4a7cb05868bfe06a4  bash.tar.gz" | sha256sum -c --quiet && tar xzf bash.tar.gz && cd bash-3.2.57 &&
+      CC='gcc -std=gnu89 -w' CC_FOR_BUILD='gcc -std=gnu89 -w' ./configure --prefix="$HOME/bash32" --without-bash-malloc >/dev/null &&
+      make >/dev/null 2>&1 && make install >/dev/null 2>&1
+  ) || echo "bash 3.2 could not be built"
+fi
+export BT_BASH32=$HOME/bash32/bin/bash
 
 # Debian keeps some kernel headers behind links, which Blood refuses.
 for l in $(find /usr/include -type l); do

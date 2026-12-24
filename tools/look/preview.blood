@@ -148,10 +148,11 @@ pub fn preview(path: str) -> u8 needs { All } fails { Failed, std.sys.IoError } 
         if (got == "\u{1b}[C" || got == "n") && page < pages { page += 1; drawn = false }
         if (got == "\u{1b}[D" || got == "p") && page > 1 { page -= 1; drawn = false }
         if got == " " && (kind == "audio" || kind == "video") {
-            let player: Vec<str> = if has("afplay") && kind == "audio" { ["afplay", path.clone()] } else if has("open") { ["open", path.clone()] } else if has("ffplay") { ["ffplay", "-autoexit", "-loglevel", "quiet", path.clone()] } else { ["xdg-open", path.clone()] }
+            // LOOK_PLAYER and LOOK_OPENER name other programs for these.
+            let player: Vec<str> = if std.sys.Env.var("LOOK_PLAYER") is .Some(own) { [own.clone(), path.clone()] } else if has("afplay") && kind == "audio" { ["afplay", path.clone()] } else if has("open") { ["open", path.clone()] } else if has("ffplay") { ["ffplay", "-autoexit", "-loglevel", "quiet", path.clone()] } else { ["xdg-open", path.clone()] }
             let _ = ran(player.view_of())
         }
-        if got == "o" { let _ = ran([if has("open") { "open" } else { "xdg-open" }, path.clone()]) }
+        if got == "o" { let _ = ran([std.sys.Env.var("LOOK_OPENER") ?? if has("open") { "open" } else { "xdg-open" }, path.clone()]) }
     }
     std.sys.Stdio.write_out("\u{1b}_Ga=d,q=2\u{1b}\\\u{1b}[?25h\u{1b}[?1049l")?
     std.sys.Tty.restore(tty, before)?

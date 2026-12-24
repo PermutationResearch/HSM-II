@@ -205,6 +205,7 @@ test("stages and discards single lines, only after a yes, and takes it back", ()
   w.type("/+two");
   w.press("enter");
   w.type("s");
+  w.see("Staged 1 line");
   w.see("+thirteen");
   w.press("left");
   w.see("Staged · 1");
@@ -959,10 +960,10 @@ test("the reader and the editor show colors", async () => {
       "--",
       "env",
       ...set,
-      "script",
-      "-qfc",
-      `${LOOK} ${mode} ${path.join(d.dir, "r.py")}`,
-      log,
+      // macOS's `script` takes the file first and the command after it.
+      ...(process.platform === "darwin"
+        ? ["script", "-q", "-F", log, LOOK, ...(mode ? [mode] : []), path.join(d.dir, "r.py")]
+        : ["script", "-qfc", `${LOOK} ${mode} ${path.join(d.dir, "r.py")}`, log]),
     );
     assert.equal(r.status, 0, r.stderr);
     assert.equal(keep("wait", id, "--text", "hello", "--timeout", "6").status, 0);

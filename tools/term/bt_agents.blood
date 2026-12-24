@@ -31,7 +31,16 @@ __bt_ask() {
   cmd=$(awk '/^```/{n++; if(n==1){buf=""} else {last=buf; n=0} next} n==1{buf=buf (buf==""?"":"\n") $0} END{printf "%s", last}' "$out"); rm -f "$out"
   [[ -n "$cmd" ]] || return 0
   if [[ -n "$ZSH_VERSION" ]]; then print -z -- "$cmd"
-  elif read -r -e -i "$cmd" -p 'run: ' cmd; then history -s "$cmd"; eval "$cmd"; fi
+  elif (( BASH_VERSINFO[0] >= 4 )); then
+    if read -r -e -i "$cmd" -p 'run: ' cmd; then history -s "$cmd"; eval "$cmd"; fi
+  else
+    # An older bash, as macOS has, cannot fill its own line, so the terminal types
+    # it there, without Enter. A second line or a control character would run.
+    local pane
+    if [[ "$cmd" != *[[:cntrl:]]* && "$cmd" != -* && -n "$KEEP_NAME" ]] && pane=$("$__bt_term" ctl whoami 2>/dev/null); then
+      ( ( sleep 0.3; "$__bt_term" ctl type "${pane%% *}" "$cmd" >/dev/null 2>&1 ) & )
+    else printf 'run: %s\n' "$cmd"; fi
+  fi
 }
 if [[ -n "$ZSH_VERSION" ]]; then alias '?'='noglob __bt_ask'; else alias '?'=__bt_ask; fi
 # A bar while the line is typed; the chosen cursor while the command runs.
@@ -43,8 +52,14 @@ else
   # itself be taken for the person's command, and no command would be marked.
   if [[ "$(declare -p PROMPT_COMMAND 2>/dev/null)" == "declare -a"* ]]; then
     PROMPT_COMMAND=("${PROMPT_COMMAND[@]:0:${#PROMPT_COMMAND[@]}-1}" __bt_bar "${PROMPT_COMMAND[${#PROMPT_COMMAND[@]}-1]}")
-  else PROMPT_COMMAND="${PROMPT_COMMAND/__blood_term_arm/__bt_bar$'\n'__blood_term_arm}"; fi
-  PS0="${PS0-}"'\033[0 q'; PS0="${PS0//\\033/$'\033'}"; fi
+  else __bt_nl=$'\n'; PROMPT_COMMAND="${PROMPT_COMMAND/__blood_term_arm/__bt_bar${__bt_nl}__blood_term_arm}"; unset __bt_nl; fi
+  if (( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 404 )); then
+    PS0="${PS0-}"'\033[0 q'; PS0="${PS0//\\033/$'\033'}"
+  else
+    # No PS0 before 4.4: the hook that marks where output starts does it.
+    eval "$(declare -f __blood_term_preexec | sed 's/133;C\\007/133;C\\007\\033[0 q/')"
+  fi
+fi
 "##
 
 /// The same two things for fish, which reads its own language.
@@ -67,7 +82,7 @@ function __bt_own --on-event fish_preexec; printf '\e[0 q'; end
 "##
 
 /// The shell additions, with where `look` is.
-priv fn bt_shell_extras() -> str needs { std.os.Libc, std.sys.Fs } { "__bt_look=${desk.quoted(bt_beside_me("look"))}\n$BT_ASK_LINE" }
+priv fn bt_shell_extras() -> str needs { std.os.Libc, std.sys.Fs } { "__bt_look=${desk.quoted(bt_beside_me("look"))}\n__bt_term=${desk.quoted(bt_myself())}\n$BT_ASK_LINE" }
 priv fn bt_fish_extras() -> str needs { std.os.Libc, std.sys.Fs } { "set -g __bt_look ${desk.quoted(bt_beside_me("look"))}\n$BT_ASK_FISH" }
 
 /// A login shell starts it, so that it is found as the person's shell finds it.
