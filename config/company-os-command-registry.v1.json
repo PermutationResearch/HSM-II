@@ -4,7 +4,7 @@
   "inventory": {
     "root": "scripts",
     "filename_prefixes": ["company-os", "company_os", "companyos"],
-    "expected_count": 287
+    "expected_count": 291
   },
   "verification_profiles": [
     {
