@@ -25,7 +25,7 @@ export const MEASURED: Record<string, { count: number; loc: number }> = {
   'executor': { count: 63, loc: 16043 },
   'extensions': { count: 25, loc: 24362 },
   'financial-directory': { count: 5, loc: 359 },
-  'flywheel': { count: 107, loc: 80852 },
+  'flywheel': { count: 110, loc: 81238 },
   'hashline': { count: 5, loc: 3056 },
   'http-surface': { count: 101, loc: 85962 },
   'identity': { count: 36, loc: 18386 },
@@ -35,15 +35,9 @@ export const MEASURED: Record<string, { count: number; loc: number }> = {
   'policy': { count: 122, loc: 51007 },
   'review': { count: 45, loc: 31519 },
   'run-lifecycle': { count: 74, loc: 74138 },
-  'runtime-substrate': { count: 15, loc: 9837 },
+  'runtime-substrate': { count: 17, loc: 10405 },
   'sidecars': { count: 21, loc: 5614 },
   'vcs-broker': { count: 31, loc: 42313 },
 }
 
-export const UNCLAIMED: string[] = [
-  'crates/company-os-run-diagnostics/src/bin/company-os-regression-pilot/baseline.rs',
-  'crates/company-os-run-diagnostics/src/bin/company-os-regression-pilot/main.rs',
-  'crates/company-os-run-diagnostics/src/lib.rs',
-  'src/company_os/otel_projection/sentry.rs',
-  'src/company_os/otel_projection/sentry_poll.rs',
-]
+export const UNCLAIMED: string[] = []
