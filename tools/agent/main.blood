@@ -40,6 +40,8 @@ priv enum Command {
         with: Vec<str> = [],
         @cli.Command(help: "Run this in the new checkout before all else, with the limits of the run")
         prepare: str = "",
+        @cli.Command(help: "Run this before each check; what it changes, as a formatter does, is part of the change")
+        tidy: str = "",
     },
     /// Go on with a run that stopped, in the same checkout.
     Resume {
@@ -104,6 +106,8 @@ priv enum Command {
         with: Vec<str> = [],
         @cli.Command(help: "Run this in the new checkout before all else, with the limits of the run")
         prepare: str = "",
+        @cli.Command(help: "Run this before each check; what it changes, as a formatter does, is part of the change")
+        tidy: str = "",
         @cli.Command(help: "The branch for the pull request; agent/issue-N if none is given")
         branch: str = "",
         @cli.Command(help: "A file of headings, one a line, that the text of the pull request must have")
@@ -406,9 +410,9 @@ priv fn few(n: u64) -> u64 fails { Failed } {
 
 priv fn run(c: Cli, me: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc, std.sys.Random, std.sys.Net } fails { Failed, std.sys.IoError } {
     match c.command {
-        .Run { task, check, dir, rev, budget, minutes, network, engine, model, url, e2b, second, helpers, mcp, think, with, prepare } => {
+        .Run { task, check, dir, rev, budget, minutes, network, engine, model, url, e2b, second, helpers, mcp, think, with, prepare, tidy } => {
             if std.text.trim(task).is_empty() || std.text.trim(check).is_empty() { fail Failed { why: "give a task, and a --check that says when it is done" } }
-            run_job(Job { task: task.clone(), check: check.clone(), dir: dir.clone(), rev: rev.clone(), limits: Limits { budget, minutes }, network: network_of(network)?, engine: engine_of(engine)?, model: model.clone(), url: url.clone(), e2b: e2b.clone(), second: second.clone(), helpers: few(helpers)?, servers: mcp.clone(), think: think.clone(), with: with.clone(), prepare: prepare.clone(), me: me.clone() })?
+            run_job(Job { task: task.clone(), check: check.clone(), dir: dir.clone(), rev: rev.clone(), limits: Limits { budget, minutes }, network: network_of(network)?, engine: engine_of(engine)?, model: model.clone(), url: url.clone(), e2b: e2b.clone(), second: second.clone(), helpers: few(helpers)?, servers: mcp.clone(), think: think.clone(), with: with.clone(), prepare: prepare.clone(), tidy: tidy.clone(), me: me.clone() })?
         },
         .Resume { name, budget, minutes, engine, model, url, say, think } => {
             let other: Option<Engine> = if engine.is_empty() { .None } else { .Some(engine_of(engine)?) }
@@ -417,9 +421,9 @@ priv fn run(c: Cli, me: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, 
         .Review { dir, base, budget, minutes, engine, model, url, json, think } => {
             review(Review { dir: dir.clone(), base: base.clone(), limits: Limits { budget, minutes }, engine: engine_of(engine)?, model: model.clone(), url: url.clone(), json, think: think_word(think)?, me: me.clone() })?
         },
-        .Issue { issue: which, dir, rev, check, budget, minutes, network, engine, model, url, second, wish, think, with, prepare, branch, template, resume } => {
+        .Issue { issue: which, dir, rev, check, budget, minutes, network, engine, model, url, second, wish, think, with, prepare, tidy, branch, template, resume } => {
             if !resume.is_empty() { return issue_again(resume, Limits { budget, minutes }, if engine.is_empty() { .None } else { .Some(engine_of(engine)?) }, model, url, me)? }
-            issue(Case { issue: which.clone(), dir: dir.clone(), rev: rev.clone(), check: check.clone(), limits: Limits { budget, minutes }, network: network_of(network)?, engine: engine_of(if engine.is_empty() { "claude" } else { engine.clone() })?, model: model.clone(), url: if url.is_empty() { "http://127.0.0.1:11434/v1" } else { url.clone() }, second: second.clone(), wish, think: think.clone(), with: with.clone(), prepare: prepare.clone(), branch: branch.clone(), template: template.clone(), me: me.clone() })?
+            issue(Case { issue: which.clone(), dir: dir.clone(), rev: rev.clone(), check: check.clone(), limits: Limits { budget, minutes }, network: network_of(network)?, engine: engine_of(if engine.is_empty() { "claude" } else { engine.clone() })?, model: model.clone(), url: if url.is_empty() { "http://127.0.0.1:11434/v1" } else { url.clone() }, second: second.clone(), wish, think: think.clone(), with: with.clone(), prepare: prepare.clone(), tidy: tidy.clone(), branch: branch.clone(), template: template.clone(), me: me.clone() })?
         },
         .Post { name } => post(name)?,
         .Ask { question, dir, budget, minutes, engine, model, url, json, schema, think } => {
