@@ -17,11 +17,22 @@ sudo env MICROVM_HOME=$MICROVM_HOME MV_GUEST=$MV_GUEST MICROVM_KERNEL=$MICROVM_K
 for i in $(seq 50); do curl -s -o /dev/null http://127.0.0.1:4999/health && break; sleep 0.2; done
 mkdir -p /tmp/sdk && cp standin/*.mjs /tmp/sdk/ && cd /tmp/sdk
 npm i e2b@2.68.0 >/dev/null 2>&1
+# And E2B's Python package and command line, when asked for.
+case "$*" in *.py*)
+  cp "$top"/standin/*.py /tmp/sdk/
+  if ! python3 -m venv /tmp/py >/dev/null 2>&1; then
+    sudo apt-get update -qq && sudo apt-get install -qqy python3-venv >/dev/null
+    rm -rf /tmp/py && python3 -m venv /tmp/py
+  fi
+  /tmp/py/bin/pip install -q e2b==2.68.1 >/dev/null
+  ;;
+esac
 # The page is driven in a browser.
 if [ "$1" = page.mjs ]; then
   npm i playwright@1 >/dev/null 2>&1
   npx playwright install --with-deps chromium >/dev/null 2>&1
 fi
+case "$*" in *cli.mjs*) command -v e2b >/dev/null || sudo npm i -g @e2b/cli@2.26.2 >/dev/null 2>&1 ;; esac
 export MICROVM_BIN="$top/microvm"
 export E2B_API_URL=http://127.0.0.1:4999 E2B_SANDBOX_URL=http://127.0.0.1:4999 E2B_VOLUME_API_URL=http://127.0.0.1:4999
 E2B_API_KEY=$(sudo env MICROVM_HOME=$MICROVM_HOME "$top/microvm" key)
@@ -36,7 +47,12 @@ export TEAM_ID TEAM_KEY
 USER_PASSWORD=$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')
 sudo env MICROVM_HOME=$MICROVM_HOME MICROVM_PASSWORD="$USER_PASSWORD" "$top/microvm" user create a@example.test "$TEAM_ID"
 export USER_PASSWORD
-for file in "$@"; do timeout 200 node "$file" || echo "exit $?"; done
+for file in "$@"; do
+  case $file in
+  *.py) timeout 200 /tmp/py/bin/python "$file" || echo "exit $?" ;;
+  *) timeout 200 node "$file" || echo "exit $?" ;;
+  esac
+done
 echo '--- server log'; tail -20 /tmp/serve.log
 sudo pkill -9 -x microvm || true
 sudo pkill -9 -f standin/guest || true

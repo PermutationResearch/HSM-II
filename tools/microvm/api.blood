@@ -125,6 +125,10 @@ priv struct Detail {
     allowInternetAccess: bool
     @std.Json(omit_empty: true) network: Option<Policy> = .None
     lifecycle: Lifecycle
+    /// Always null: a paused sandbox is kept until it is ended. E2B's Python
+    /// package needs the two named.
+    pausedRetentionSeconds: Option<u64> = .None
+    expiresAt: Option<str> = .None
 }
 
 @derive(std.Json)

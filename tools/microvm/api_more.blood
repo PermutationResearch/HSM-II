@@ -11,6 +11,10 @@ priv struct LogEntry { timestamp: str, message: str, level: str, fields: std.Map
 @derive(std.Json)
 priv struct OldLogs { logs: Vec<PlainLine>, logEntries: Vec<LogEntry> }
 
+/// What E2B's command line expects each old `line` to hold.
+@derive(std.Json)
+priv struct LogSaid { level: str, message: str, logger: str = "microvm" }
+
 @derive(std.Json)
 priv struct NewLogs { logs: Vec<LogEntry> }
 
@@ -34,7 +38,7 @@ priv fn logs_reply(id: str, r: Request) -> Reply needs { Stay } fails { Refused 
     }
     if r.path.starts_with("/v2/") { return json_reply(200u16, NewLogs { logs: all }) }
     let plain: Vec<PlainLine> = []
-    for l in all { plain.push(PlainLine { timestamp: l.timestamp.clone(), line: l.message.clone() }) }
+    for l in all { plain.push(PlainLine { timestamp: l.timestamp.clone(), line: std.json.encode(LogSaid { level: l.level.clone(), message: l.message.clone() }) }) }
     json_reply(200u16, OldLogs { logs: plain, logEntries: all })
 }
 

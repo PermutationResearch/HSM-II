@@ -12,4 +12,4 @@ echo 'guest.c compiles for the guest'
 blood build microvm.main --emit ir --target aarch64-apple-darwin --all-errors -o /tmp/ir 2>&1 | grep -v '^ *|' | tail -5
 standin/build.sh >/dev/null 2>&1 # also writes native/page.inc
 blood test 2>&1 | tail -4
-standin/try.sh sdk.mjs admin.mjs
+standin/try.sh sdk.mjs admin.mjs sdk.py cli.mjs
