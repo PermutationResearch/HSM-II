@@ -34,7 +34,32 @@ pub struct Line {
     pub next_ask: str = ""
     /// Misspelt words, each followed by what it may have been.
     pub wrong: Vec<Vec<str>> = []
+    /// What modules colour in the text `marked_text`: from, to, and the code.
+    pub marks: Vec<(u64, u64, str)> = []
+    pub marked_text: str = ""
+    /// The person's chords for what the line does, each with what it stands for.
+    pub remap: Vec<(str, str)> = []
+    pub ways: InputWays = InputWays {}
+    /// Something to say under the line.
+    pub note: str = ""
+    pub armed_clear: i64 = 0
+    pub armed_quit: i64 = 0
+    pub armed_escape: i64 = 0
+    /// Escapes by themselves that nobody has counted yet.
+    pub escapes: u64 = 0
+    pub armed_slash: str = ""
 }
+
+/// Empties the line, keeping what was there for the arrow up.
+pub fn Line.clear(mut l: Line) {
+    if l.ways.recall && !std.text.trim(l.text).is_empty() { l.past.push(l.text.clone()) }
+    l.text = ""
+    l.at = 0
+    l.shown = l.past.len()
+}
+
+/// Keys that came with others and are for the next look.
+pub fn Line.hold(mut l: Line, bytes: [u8]) { for b in bytes { l.rest.push(b) } }
 
 priv const ESC: u8 = 27
 
@@ -119,7 +144,7 @@ pub fn Line.look(mut l: Line, to: u64) {
 }
 
 /// How long the key at the start of `b` is, or none if more has to come.
-priv fn key_length(b: [u8]) -> Option<u64> {
+pub fn key_length(b: [u8]) -> Option<u64> {
     if b[0] == ESC {
         if b.len() < 2 { return .None }
         if b[1] == 79 { return if b.len() < 3 { .None } else { .Some(3) } }
@@ -163,7 +188,12 @@ pub fn Line.take(mut l: Line, bytes: [u8]) -> Asked {
 
 /// A lone Escape looks like the start of a longer key. Call this when nothing
 /// followed it.
-pub fn Line.settle(mut l: Line) { if l.rest.len() == 1 && l.rest[0] == ESC { l.rest = []; if l.vim { l.leave() } } }
+pub fn Line.settle(mut l: Line) {
+    if !(l.rest.len() == 1 && l.rest[0] == ESC) { return }
+    l.rest = []
+    l.escapes += 1
+    if l.vim { l.leave() }
+}
 
 /// The bytes of a key by its name, such as ctrl-o, alt-m or f5.
 pub fn key_bytes(name: str) -> Option<str> {
@@ -176,11 +206,15 @@ pub fn key_bytes(name: str) -> Option<str> {
     .None
 }
 
-pub fn Line.press(mut l: Line, name: str) -> Asked {
+pub fn Line.press(mut l: Line, typed: str) -> Asked {
+    let name: str = typed.clone()
+    for r in l.remap { if r.0 == typed { name = r.1.clone() } }
+    if name.is_empty() { return .Nothing }
     for k in l.keys { if k.0 == name { l.order = k.1.clone(); return .Order } }
     if l.normal && name.byte(0) >= 32 && name.byte(0) != 127 { l.vim_key(name); return .Nothing }
     match name {
         "\r" => return .Send,
+        "\u{1b}" => l.escapes += 1,
         // Ctrl-J, and Alt-Enter.
         "\n" | "\u{1b}\r" => l.insert("\n"),
         "\u{3}" => return if l.text.is_empty() { .Quit } else { .Drop },
@@ -238,6 +272,7 @@ pub fn Line.rows(l: Line, cols: u64) -> Rows {
         let in_bad = false
         for b in bad { if k >= b.0 && k < b.1 { in_bad = true } }
         if in_bad != marked_now { row.push(if in_bad { "\u{1b}[4;31m" } else { "\u{1b}[24;39m" }); marked_now = in_bad }
+        if l.text == l.marked_text { for m in l.marks { if m.1 == k { row.push("\u{1b}[0m") }; if m.0 == k { row.push("\u{1b}[${m.2}m") } } }
         if k >= l.text.len() { break }
         let to = l.after(k)
         let c = l.text[k..to]

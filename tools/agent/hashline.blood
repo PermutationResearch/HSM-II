@@ -117,9 +117,9 @@ priv fn Shop.register_file(s: Shop, name: str) -> str fails { Failed } {
     std.path.join(s.desk(), "registers/$name")
 }
 
-priv struct Made { path: str, before: str, after: str, to: str, gone: bool }
+priv struct HashMade { path: str, before: str, after: str, to: str, gone: bool }
 
-priv fn Shop.lined(s: Shop, part: Section, mut held: Vec<str>, mut named: Vec<(str, Vec<str>)>) -> Made needs { Machine } fails { Failed } {
+priv fn Shop.lined(s: Shop, part: Section, mut held: Vec<str>, mut named: Vec<(str, Vec<str>)>) -> HashMade needs { Machine } fails { Failed } {
     let before = s.editable(part.path)?
     let tag = file_tag(before)
     let lines = [l.clone() for l in std.text.split(before, "\n")]
@@ -213,13 +213,13 @@ priv fn Shop.lined(s: Shop, part: Section, mut held: Vec<str>, mut named: Vec<(s
     for l in lines[done..lines.len()] { out.push(l.clone()) }
     let after = "${std.text.join(out, "\n")}${if ended && !out.is_empty() { "\n" } else { "" }}"
     if after == before && !gone && to.is_empty() { fail Failed { why: "the edit changes nothing in ${part.path}" } }
-    Made { path: part.path.clone(), before, after, to, gone }
+    HashMade { path: part.path.clone(), before, after, to, gone }
 }
 
 pub fn Shop.line_edit(s: Shop, input: str, mut far: Outside) -> str needs { Machine } fails { Failed } {
     let held: Vec<str> = []
     let named: Vec<(str, Vec<str>)> = []
-    let made: Vec<Made> = []
+    let made: Vec<HashMade> = []
     for part in sections(input)? { made.push(s.lined(part, mut held, mut named)?) }
     let out: Vec<str> = []
     for m in made {

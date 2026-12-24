@@ -32,31 +32,23 @@ pub struct Provider {
     given: str = ""
     /// An extension speaks to it itself.
     stream: bool = false
+    /// Other variables that may hold the key, tried after `env`.
+    also: Vec<str> = []
+    /// The start of the header that carries the key, where it is not the usual one.
+    keyed: str = ""
+    /// curl's lines for certificates.
+    tls: str = ""
+    /// After the address of each request.
+    query: str = ""
+    /// What must be set for it to have an address.
+    wants: str = ""
+    /// It speaks to each family of models its own way.
+    sorts: bool = false
 }
-
-priv const PLACES: [(str, str, Tongue, str); 17] = [
-    ("anthropic", "https://api.anthropic.com/v1", .Claude, "ANTHROPIC_API_KEY"),
-    ("openai", "https://api.openai.com/v1", .Replies, "OPENAI_API_KEY"),
-    ("google", "https://generativelanguage.googleapis.com/v1beta", .Gemini, "GEMINI_API_KEY"),
-    ("deepseek", "https://api.deepseek.com", .Chat, "DEEPSEEK_API_KEY"),
-    ("openrouter", "https://openrouter.ai/api/v1", .Chat, "OPENROUTER_API_KEY"),
-    ("groq", "https://api.groq.com/openai/v1", .Chat, "GROQ_API_KEY"),
-    ("mistral", "https://api.mistral.ai/v1", .Chat, "MISTRAL_API_KEY"),
-    ("xai", "https://api.x.ai/v1", .Chat, "XAI_API_KEY"),
-    ("together", "https://api.together.xyz/v1", .Chat, "TOGETHER_API_KEY"),
-    ("fireworks", "https://api.fireworks.ai/inference/v1", .Chat, "FIREWORKS_API_KEY"),
-    ("cerebras", "https://api.cerebras.ai/v1", .Chat, "CEREBRAS_API_KEY"),
-    ("moonshot", "https://api.moonshot.ai/v1", .Chat, "MOONSHOT_API_KEY"),
-    ("ollama", "http://127.0.0.1:11434/v1", .Chat, ""),
-    ("lmstudio", "http://127.0.0.1:1234/v1", .Chat, ""),
-    ("llamacpp", "http://127.0.0.1:8080/v1", .Chat, ""),
-    ("vllm", "http://127.0.0.1:8000/v1", .Chat, ""),
-    ("jan", "http://127.0.0.1:1337/v1", .Chat, ""),
-]
 
 priv const THOUGHTS: [str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
 
-priv fn on_this_mac(url: str) -> bool {
+pub fn on_this_mac(url: str) -> bool {
     // `http://localhost:x@elsewhere` leads elsewhere.
     if url.contains("@") { return false }
     for x in ["http://127.0.0.1", "http://localhost", "http://[::1]", "https://127.0.0.1", "https://localhost"] {
@@ -93,18 +85,21 @@ priv fn words_in(v: std.json.Value) -> Vec<str> {
 pub fn places() -> Vec<Provider> needs { Machine } fails { Failed } {
     let ours = own_part("providers")?
     let clouds = cloud_places()
+    let built = makers()?
+    let off = scoped_list(own_part("disabledProviders")?)
     let out: Vec<Provider> = []
     for name in names_in(ours) {
         let v = dig(ours, [name.clone()])
         let base = Provider { name: name.clone(), url: "" }
-        for p in PLACES { if p.0 == name { base = Provider { name: name.clone(), url: p.1.clone(), tongue: p.2, env: p.3.clone(), pictures: name != "deepseek" } } }
+        for p in built { if p.name == maker_named(name) { base = Provider { name: name.clone(), ..p.clone() } } }
         for p in clouds { if p.name == name { base = p.clone() } }
         if !text_at(v, "url").is_empty() { base.url = std.text.trim_matches(text_at(v, "url"), "/").clone() }
         if base.url.is_empty() && base.cloud is .Nobody { fail Failed { why: "the provider $name has no url in config.json" } }
         if !text_at(v, "api").is_empty() { base.tongue = tongue_named(text_at(v, "api"))? }
-        if !text_at(v, "key_env").is_empty() { base.env = text_at(v, "key_env") }
+        if !text_at(v, "key_env").is_empty() { base.env = text_at(v, "key_env"); base.also = [] }
         if !text_at(v, "key_command").is_empty() { base.command = text_at(v, "key_command") }
-        base.common = base.env.is_empty() && base.command.is_empty()
+        let local = one_of(["ollama", "lmstudio", "llamacpp", "vllm"], maker_named(name)) && text_at(v, "key_env").is_empty()
+        base.common = (base.env.is_empty() || local) && base.command.is_empty()
         base.accounts = words_in(dig(v, ["accounts"]))
         let heads = dig(v, ["headers"])
         for h in names_in(heads) { base.headers.push("$h: ${text_at(heads, h)}") }
@@ -124,17 +119,22 @@ pub fn places() -> Vec<Provider> needs { Machine } fails { Failed } {
         let tongue: Tongue = match text_at(v, "api") { "anthropic-messages" => .Claude, "openai-responses" => .Replies, "google-generative-ai" => .Gemini, _ => .Chat }
         out.push(Provider { name, url: std.text.trim_matches(text_at(v, "url"), "/").clone(), tongue, given: text_at(v, "key"), stream: dig(v, ["stream"]).as_bool() ?? false })
     }
-    for p in PLACES {
+    for p in built {
         let had = false
-        for x in out { if x.name == p.0 { had = true } }
-        if !had { out.push(Provider { name: p.0.clone(), url: p.1.clone(), tongue: p.2, env: p.3.clone(), pictures: p.0 != "deepseek" }) }
+        for x in out { if maker_named(x.name) == p.name { had = true } }
+        if !had { out.push(p.clone()) }
     }
     for p in clouds {
         let had = false
         for x in out { if x.name == p.name { had = true } }
         if !had { out.push(p.clone()) }
     }
-    out
+    [p.clone() for p in out if !switched_off(off, p.name)]
+}
+
+priv fn switched_off(off: [str], name: str) -> bool {
+    for x in off { if maker_named(x) == maker_named(name) { return true } }
+    false
 }
 
 priv fn place_at(url: str) -> Provider needs { Machine } fails { Failed } {
@@ -185,10 +185,16 @@ pub fn choose(named: str, url: str) -> Choice needs { Machine } fails { Failed }
         if next == word { break }
         word = next
     }
+    let c: Option<Choice> = .None
     if place(word, "/", 0) is .Some(k) {
-        for p in places()? { if p.name == word[0..k] { let c = Choice { model: word[k + 1..word.len()].clone(), place: p.clone(), think, more, room: if room > 0 { room } else { ext_room(p.name, word[k + 1..word.len()]) } }; return c.in_cloud() } }
+        let whose = word[0..k].clone()
+        let name = maker_named(whose)
+        if switched_off(scoped_list(own_part("disabledProviders")?), name) { fail Failed { why: "the provider $name is in disabledProviders" } }
+        for p in places()? { if maker_named(p.name) == name { c = .Some(Choice { model: word[k + 1..word.len()].clone(), place: p.clone(), think: think.clone(), more: more.clone(), room: if room > 0 { room } else { ext_room(p.name, word[k + 1..word.len()]) } }); break } }
     }
-    Choice { model: word, place: place_at(from)?, think, more, room }
+    let c = match c { .Some(x) => x.clone(), .None => Choice { model: word.clone(), place: place_at(from)?, think, more, room } }
+    if !model_enabled(scoped_list(own_part("enabledModels")?), c.place.name, c.model) { fail Failed { why: "${c.place.name}/${c.model} is not one of enabledModels" } }
+    c.in_cloud().at_maker()
 }
 
 /// The context window an extension gave for a model of its provider.
@@ -223,6 +229,8 @@ pub fn Provider.keys(p: Provider) -> Vec<str> needs { Machine } fails { Failed }
     let out: Vec<str> = []
     if p.stream { out.push(""); return out }
     if !p.given.is_empty() { out.push(sound_key(p.given)?); return out }
+    // The key given with `--api-key`, for that provider and no other.
+    if std.sys.Env.var("AGENT_RUN_KEY") is .Some(k) && std.sys.Env.var("AGENT_RUN_KEY_FOR") == .Some(p.name.clone()) { out.push(sound_key(k)?); return out }
     // A run may be held to one of the stored accounts.
     let wanted = std.sys.Env.var("AGENT_ACCOUNT") ?? ""
     if !wanted.is_empty() {
@@ -231,7 +239,10 @@ pub fn Provider.keys(p: Provider) -> Vec<str> needs { Machine } fails { Failed }
         out.push(sound_key(k)?)
         return out
     }
-    for name in [p.env.clone(), if p.common { "AGENT_API_KEY" } else { "" }] {
+    let names: Vec<str> = [p.env.clone()]
+    for n in p.also { names.push(n.clone()) }
+    names.push(if p.common { "AGENT_API_KEY" } else { "" })
+    for name in names {
         if out.is_empty() && !name.is_empty() && std.sys.Env.var(name) is .Some(k) && !k.is_empty() { out.push(sound_key(k)?) }
     }
     if out.is_empty() && p.cloud is .Amazon { let k = aws_keys(); if !k.is_empty() { out.push(sound_key(k)?) } }
@@ -261,12 +272,13 @@ pub fn key_for(url: str) -> str needs { Machine } fails { Failed } { place_at(ur
 /// Lines for curl's own settings, which no list of running programs shows.
 pub fn Provider.signs(p: Provider, key: str) -> str {
     let heads: Vec<str> = [h.clone() for h in p.headers]
-    if p.cloud is .Google { heads.push("Authorization: Bearer $key") } else if !key.is_empty() && !(p.cloud is .Amazon) { heads.push(match p.tongue { .Claude => "x-api-key: $key", .Gemini => "x-goog-api-key: $key", _ => "Authorization: Bearer $key" }) }
+    if !p.keyed.is_empty() { if !key.is_empty() { heads.push("${p.keyed}$key") } } else if p.cloud is .Google { heads.push("Authorization: Bearer $key") } else if !key.is_empty() && !(p.cloud is .Amazon) { heads.push(match p.tongue { .Claude => "x-api-key: $key", .Gemini => "x-goog-api-key: $key", _ => "Authorization: Bearer $key" }) }
     if p.tongue is .Claude && !(p.cloud is .Google) {
         heads.push("anthropic-version: 2026-10-21")
         if !p.plain { heads.push("anthropic-beta: thinking-binding-controls-2026-08-01,server-side-fallback-2026-07-01") }
     }
     let out: str = if p.cloud is .Amazon && !key.is_empty() { aws_lines(key) } else { "" }
+    out.push(p.tls)
     for h in heads { out.push("header = \"$h\"\n") }
     out
 }
@@ -303,6 +315,7 @@ pub fn list_models(only: str) -> u8 needs { Machine, std.sys.Stdio } fails { Fai
         if only.is_empty() || n.contains(only) { std.sys.Stdio.write_out("$n = ${c.place.name}/${c.model}${if c.think.is_empty() { "" } else { ":${c.think}" }}\n")? }
     }
     let any = false
+    let enabled = scoped_list(own_part("enabledModels")?)
     for p in places()? {
         let here = on_this_mac(p.url)
         // `ollama/q` asks only that one.
@@ -312,7 +325,7 @@ pub fn list_models(only: str) -> u8 needs { Machine, std.sys.Stdio } fails { Fai
         match got {
             .Ok(all) => for x in all {
                 let full = "${p.name}/$x"
-                if only.is_empty() || std.text.lower(full).contains(std.text.lower(only)) { any = true; std.sys.Stdio.write_out("${plain(full)}\n")? }
+                if model_enabled(enabled, p.name, x) && (only.is_empty() || std.text.lower(full).contains(std.text.lower(only))) { any = true; std.sys.Stdio.write_out("${plain(full)}\n")? }
             },
             // Nothing runs there, which is usual.
             .Err(e) => if !here { std.sys.Stdio.eprintln("${p.name}: ${plain(one_line(e.why, 200))}") },

@@ -1,0 +1,43 @@
+namespace agent
+
+// omp's model roles and presets, and the settings of theirs that a chat starts
+// with.
+
+/// The model for a role: this run's, else the preset's, else `modelRoles`.
+pub fn Settings.role(s: Settings, name: str) -> str needs { std.sys.Env } {
+    if std.sys.Env.var("PI_${std.text.upper(name)}_MODEL") is .Some(m) && !m.is_empty() && s.for_run("modelRoles", name) is .None { return m }
+    if s.for_run("modelRoles", name) is .Some(v) { return v.as_str() ?? "" }
+    if text_at(dig(s.preset(), ["modelRoles"]), name) != "" { return text_at(dig(s.preset(), ["modelRoles"]), name) }
+    match s.value("modelRoles", name) { .Some(v) => v.as_str() ?? "", .None => "" }
+}
+
+/// The preset in use: `--preset`, else `modelPreset`. Empty if none.
+pub fn Settings.preset(s: Settings) -> std.json.Value {
+    let name: str = s.word("", "modelPreset", "modelPreset", "")
+    if name.is_empty() { return std.json.Value.Null }
+    match s.value("modelPresets", name) { .Some(v) => v.clone(), .None => std.json.Value.Null }
+}
+
+/// A preset that is named but not there is said, not passed over.
+pub fn Settings.preset_found(s: Settings) -> bool {
+    let name: str = s.word("", "modelPreset", "modelPreset", "")
+    name.is_empty() || s.value("modelPresets", name) is .Some(_)
+}
+
+pub fn Settings.names_of(s: Settings, part: str, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if s.value(part, key) is .Some(v) { for x in parts_of(v) { if x.as_str() is .Some(w) { out.push(w.clone()) } } }
+    out
+}
+
+pub fn Settings.on_or(s: Settings, part: str, key: str, usual: bool) -> bool {
+    match s.value(part, key) { .Some(v) => v.as_bool() ?? usual, .None => usual }
+}
+
+/// The tool servers of the run, as `mcp.allowedServers` and `mcp.only` leave them.
+pub fn chosen_servers(offered: str, set: Settings) -> str {
+    let out = only_servers(offered, set.value("mcp", "only"))
+    let allowed = set.value("mcp", "allowedServers")
+    if allowed is .Some(v) && v.is_array() && v.len() > 0 { out = only_servers(out, allowed) }
+    out
+}

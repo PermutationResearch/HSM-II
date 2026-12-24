@@ -6,8 +6,8 @@ namespace agent
 pub const TUI_HOST: str = r#"export const screenSize = { columns: 80, rows: 24, color: true };
 
 // Width of text in terminal cells, seeing past escape sequences.
-const ESCAPE = /\x1b\[[0-9;?<>=]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(\x07|\x1b\\)|\x1b./g;
-const PIECE = /\x1b\[[0-9;?<>=]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(\x07|\x1b\\)|\x1b.|[^]/gu;
+const ESCAPE = /\x1b\[[0-9;?<>=]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(\x07|\x1b\\)|\x1b_[^\x1b]*\x1b\\|\x1b./g;
+const PIECE = /\x1b\[[0-9;?<>=]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(\x07|\x1b\\)|\x1b_[^\x1b]*\x1b\\|\x1b.|[^]/gu;
 export const stripAnsi = (s) => String(s).replace(ESCAPE, "");
 const wide = (n) =>
   (n >= 0x1100 && n <= 0x115f) || (n >= 0x2e80 && n <= 0xa4cf) || (n >= 0xac00 && n <= 0xd7a3) ||
@@ -76,14 +76,38 @@ export const wrap = (s, width) => {
 };
 export const wrapTextWithAnsi = wrap;
 
-// The theme.
-const COLOR = {
-  accent: 36, border: 90, borderAccent: 36, borderMuted: 90, success: 32, error: 31, warning: 33,
-  muted: 90, dim: 90, text: 39, thinkingText: 90, toolTitle: 39, toolOutput: 90, mdHeading: 33,
-  mdLink: 34, mdLinkUrl: 90, mdCode: 36, mdCodeBlock: 32, mdQuote: 90, userMessageText: 39,
-  customMessageText: 39, customMessageLabel: 35,
+// The theme, for a dark terminal and for a light one.
+const THEMES = {
+  dark: {
+    COLOR: {
+      accent: 36, border: 90, borderAccent: 36, borderMuted: 90, success: 32, error: 31, warning: 33,
+      muted: 90, dim: 90, text: 39, thinkingText: 90, toolTitle: 39, toolOutput: 90, mdHeading: 33,
+      mdLink: 34, mdLinkUrl: 90, mdCode: 36, mdCodeBlock: 32, mdQuote: 90, userMessageText: 39,
+      customMessageText: 39, customMessageLabel: 35,
+    },
+    BACK: { selectedBg: 7, userMessageBg: 100, customMessageBg: 100, toolPendingBg: 100, toolSuccessBg: 42, toolErrorBg: 41 },
+  },
+  light: {
+    COLOR: {
+      accent: "38;5;30", border: "38;5;245", borderAccent: "38;5;30", borderMuted: "38;5;250", success: "38;5;28",
+      error: "38;5;160", warning: "38;5;130", muted: "38;5;242", dim: "38;5;242", text: 39, thinkingText: "38;5;242",
+      toolTitle: 39, toolOutput: "38;5;242", mdHeading: "38;5;130", mdLink: "38;5;25", mdLinkUrl: "38;5;242",
+      mdCode: "38;5;30", mdCodeBlock: "38;5;28", mdQuote: "38;5;242", userMessageText: 39,
+      customMessageText: 39, customMessageLabel: "38;5;90",
+    },
+    BACK: {
+      selectedBg: "48;5;153", userMessageBg: "48;5;254", customMessageBg: "48;5;254", toolPendingBg: "48;5;254",
+      toolSuccessBg: "48;5;194", toolErrorBg: "48;5;224",
+    },
+  },
 };
-const BACK = { selectedBg: 7, userMessageBg: 100, customMessageBg: 100, toolPendingBg: 100, toolSuccessBg: 42, toolErrorBg: 41 };
+let { COLOR, BACK } = THEMES.dark;
+export const setTheme = (name) => {
+  if (!THEMES[name]) return { success: false, error: `no theme ${name}` };
+  ({ COLOR, BACK } = THEMES[name]);
+  theme.name = name;
+  return { success: true };
+};
 const sgr = (on, off) => (text) => (screenSize.color && on !== undefined ? `\x1b[${on}m${text}\x1b[${off}m` : String(text));
 export const bold = (t) => sgr(1, 22)(t);
 export const faint = (t) => sgr(2, 22)(t);
@@ -104,8 +128,8 @@ export const theme = {
   symbols: { bullet: "•", cursor: "›", check: "✓", cross: "✗", ellipsis: "…", horizontal: "─", vertical: "│" },
 };
 export const currentTheme = () => theme;
-export const getThemeByName = () => theme;
-export const getAvailableThemes = () => ["dark"];
+export const getThemeByName = (name) => (THEMES[name] ? theme : undefined);
+export const getAvailableThemes = () => Object.keys(THEMES);
 export const onThemeChange = () => () => {};
 export const thinkingColor = (level) => `thinking${String(level).replace(/^./, (c) => c.toUpperCase())}`;
 export const getMarkdownTheme = () => ({});
@@ -185,7 +209,36 @@ export const scope = (fn) => {
 
 // Nodes, as JSX makes them.
 export const Fragment = (props) => props?.children;
-const make = (type, props, key) => (typeof type === "function" ? type(props) : { tag: type, props, key });
+// Once there is a context, a component's body waits until it is drawn, so that
+// it runs inside its providers. It runs once.
+let deferring = false;
+const deferred = (type, props) => {
+  const owner = current;
+  let made, done;
+  return () => {
+    if (!done) {
+      const before = current;
+      current = owner;
+      try {
+        (made = type(props)), (done = true);
+      } finally {
+        current = before;
+      }
+    }
+    return made;
+  };
+};
+const make = (type, props, key) =>
+  typeof type !== "function" ? { tag: type, props, key } : deferring && !type.eager ? deferred(type, props) : type(props);
+const provided = new Map();
+export const createContext = (initial) => {
+  deferring = true;
+  const context = { initial };
+  context.Provider = (p) => ({ provide: context, value: p.value, children: p.children });
+  context.Provider.eager = true;
+  return context;
+};
+export const useContext = (context) => (provided.has(context) ? provided.get(context) : context.initial);
 export const jsx = (type, props, key) => make(type, props ?? {}, key);
 export const jsxs = jsx;
 export const jsxDEV = jsx;
@@ -209,6 +262,7 @@ export const Switch = (p) => () => {
   return found ? found.match.children : p.fallback;
 };
 export const Dynamic = ({ component, ...rest }) => () => h(value(component), rest);
+for (const part of [Fragment, Show, For, Index, Match, Switch, Dynamic]) part.eager = true;
 
 // Keys.
 const NAMED = {
@@ -220,10 +274,11 @@ const NAMED = {
   "\x1b[1;5A": "ctrl+up", "\x1b[1;5B": "ctrl+down", "\x1b[1;5C": "ctrl+right", "\x1b[1;5D": "ctrl+left",
   "\x1b[1;2A": "shift+up", "\x1b[1;2B": "shift+down",
 };
+const PASTE = /^\x1b\[200~([^]*)\x1b\[201~$/;
 const MOUSE = /^\x1b\[<(\d+);(\d+);(\d+)([Mm])$/;
 /** What the terminal sent, one key at a time. */
 export const split = (raw) =>
-  String(raw).match(/\x1b\[<\d+;\d+;\d+[Mm]|\x1b\[[0-9;]*[~A-Za-z]|\x1bO[A-Z]|\x1b[^\[O]|\x1b|[^]/gu) ?? [];
+  String(raw).match(/\x1b\[200~[^]*?\x1b\[201~|\x1b\[<\d+;\d+;\d+[Mm]|\x1b\[[0-9;]*[~A-Za-z]|\x1bO[A-Z]|\x1b[^\[O]|\x1b|[^]/gu) ?? [];
 export const keyId = (raw) => {
   if (NAMED[raw]) return NAMED[raw];
   if (MOUSE.test(raw)) return "mouse";
@@ -328,6 +383,16 @@ const draw = (node, width, view, path, above) => {
   if (node === undefined || node === null || typeof node === "boolean") return [];
   if (typeof node !== "object") return wrap(String(node), width);
   if (Array.isArray(node)) return node.flatMap((n, i) => draw(n, width, view, `${path}.${n?.key ?? i}`, above));
+  if (node.provide) {
+    const had = provided.has(node.provide);
+    const before = provided.get(node.provide);
+    provided.set(node.provide, value(node.value));
+    try {
+      return draw(node.children, width, view, path, above);
+    } finally {
+      had ? provided.set(node.provide, before) : provided.delete(node.provide);
+    }
+  }
   if (typeof node.render === "function") {
     if (node.handleInput) view.focusables.push({ path, above, key: (raw) => node.handleInput(raw), node });
     return node.render(width);
@@ -450,6 +515,14 @@ export const press = (view, raw) => {
     return;
   }
   const focused = view.focusables[view.focus];
+  const pasted = PASTE.exec(raw);
+  if (pasted) {
+    const text = pasted[1].replace(/\r\n?/g, "\n");
+    const own = focused?.node?.props?.onPaste;
+    if (own) own(text);
+    else for (const piece of text) focused?.key(piece === "\n" ? "\x1b\r" : piece);
+    return;
+  }
   const event = { id: keyId(raw), kind: "press", raw };
   for (const handler of focused?.above ?? []) if (handler(event) === true) return;
   if (focused?.key(raw)) return;
@@ -701,12 +774,40 @@ export class CancellableLoader extends Loader {
     this.onAbort?.();
   }
 }
+// Which way of showing pictures the terminal has, if any.
+const graphics = () => {
+  const env = process.env;
+  if (env.KITTY_WINDOW_ID || /kitty|ghostty/.test(env.TERM ?? "") || /^(ghostty|WezTerm)$/.test(env.TERM_PROGRAM ?? "")) return "kitty";
+  return env.TERM_PROGRAM === "iTerm.app" ? "iterm" : undefined;
+};
 export class Image {
   constructor(data, mimeType, _theme, options = {}) {
     Object.assign(this, { data, mimeType, options });
   }
   render(width) {
-    return [truncate(theme.fg("muted", `[image ${this.options.filename ?? this.mimeType}, ${Math.round((this.data.length * 3) / 4096)} KB]`), width)];
+    const way = screenSize.color && graphics();
+    const png = this.mimeType === "image/png";
+    if (!way || (way === "kitty" && !png) || !/^[A-Za-z0-9+/=]+$/.test(this.data))
+      return [truncate(theme.fg("muted", `[image ${this.options.filename ?? this.mimeType}, ${Math.round((this.data.length * 3) / 4096)} KB]`), width)];
+    const columns = Math.min(width, this.options.maxWidthCells ?? 40);
+    const tallest = Math.min(this.options.maxHeightCells ?? 12, Math.max(screenSize.rows - 4, 1));
+    let rows = Math.min(10, tallest);
+    if (png) {
+      const head = Buffer.from(this.data.slice(0, 32), "base64");
+      const shape = head.length >= 24 ? head.readUInt32BE(20) / (head.readUInt32BE(16) || 1) : 0;
+      // A cell is about twice as tall as it is wide.
+      if (shape) rows = Math.max(Math.min(Math.round((columns * shape) / 2), tallest), 1);
+    }
+    const blank = Array(rows - 1).fill("");
+    if (way === "iterm") {
+      const up = rows > 1 ? `\x1b[${rows - 1}A` : "";
+      return [...blank, `${up}\x1b]1337;File=inline=1;width=${columns};height=${rows};preserveAspectRatio=1:${this.data}\x07`];
+    }
+    const parts = this.data.match(/.{1,4096}/g) ?? [];
+    const sent = parts
+      .map((part, i) => `\x1b_G${i ? "" : `a=T,f=100,c=${columns},r=${rows},C=1,q=2,`}m=${i + 1 < parts.length ? 1 : 0};${part}\x1b\\`)
+      .join("");
+    return [sent, ...blank];
   }
   invalidate() {}
 }

@@ -84,7 +84,7 @@ pub fn letters(at: str) -> Vec<(str, Ask)> needs { std.sys.Fs } {
 }
 
 /// The person at this terminal, whose keys `typed` keeps.
-pub layer Person.Here(folder: view std.sync.Shared<std.sync.Mutex<str>>, typed: view std.sync.Shared<std.sync.Mutex<Vec<u8>>>): Person needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, Addons } {
+pub layer Person.Here(folder: view std.sync.Shared<std.sync.Mutex<str>>, typed: view std.sync.Shared<std.sync.Mutex<Vec<u8>>>): Person needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, Posix, Addons } {
     fn there() -> bool { true }
     fn ask(q: Ask) -> Option<str> {
         let at = ""
@@ -135,7 +135,7 @@ priv fn first_sent(mut keys: Vec<u8>) -> Option<str> {
 /// Shows a question and waits. The first keys of the answer are what the
 /// person types from now on: what was typed before was not meant for it. If the
 /// chat is shared, a guest may answer first.
-priv fn put_question(q: Ask, typed: view std.sync.Shared<std.sync.Mutex<Vec<u8>>>, at: str) -> Option<str> needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, Addons } {
+priv fn put_question(q: Ask, typed: view std.sync.Shared<std.sync.Mutex<Vec<u8>>>, at: str) -> Option<str> needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, Posix, Addons } {
     if !q.quiet && (!q.job.is_empty() || q.kind == "ask") { let _ = try std.sys.Stdio.write_out("\x1b]9;code agent is waiting for you\x07") }
     if !q.job.is_empty() { lend_keys(q.job, q.text); return .Some("done") }
     if q.kind == "custom" { return give_keys(q) }
@@ -201,6 +201,21 @@ priv fn put_question(q: Ask, typed: view std.sync.Shared<std.sync.Mutex<Vec<u8>>
 /// Ctrl-] stops it; every other key is for the job.
 /// Draws the lines of a module and gives back the next keys typed, or none for
 /// Ctrl-C. A module may draw anew while we wait, or be done.
+/// Where the picture that starts at `k` ends, in the form of kitty or of iTerm,
+/// with nothing in it but what such a picture is made of.
+priv fn picture_end(line: str, k: u64) -> Option<u64> {
+    if line.byte(k) != 27 { return .None }
+    let rest = line[k..line.len()]
+    let (start, close, more): (u64, str, str) = if rest.starts_with("\u{1b}_G") { (3, "\u{1b}\\", "=,;+/") } else if rest.starts_with("\u{1b}]1337;File=") { (12, "\u{7}", "=;:+/") } else { return .None }
+    let end: u64 = match (try std.text.find(rest, close)) { .Ok(at) => at, .Err(_) => return .None }
+    for i in start..end {
+        let b = rest.byte(i)
+        if b >= 128 { return .None }
+        if !(b >= 48 && b <= 57 || b >= 65 && b <= 90 || b >= 97 && b <= 122) && !more.contains(rest[i..i + 1]) { return .None }
+    }
+    .Some(k + end + close.len())
+}
+
 /// A row a module drew: its colours stay, anything else that steers the
 /// terminal goes.
 priv fn inked(line: str) -> str {
@@ -208,10 +223,18 @@ priv fn inked(line: str) -> str {
     let from: u64 = 0
     let k: u64 = 0
     while k + 1 < line.len() {
+        if picture_end(line, k) is .Some(end) {
+            out.push(plain(line[from..k]))
+            out.push(line[k..end])
+            from = end
+            k = end
+            continue
+        }
         if !(line.byte(k) == 27 && line.byte(k + 1) == 91) { k += 1; continue }
         let to = k + 2
         while to < line.len() && (line.byte(to) == 59 || line.byte(to) >= 48 && line.byte(to) <= 57) { to += 1 }
-        if to >= line.len() || line.byte(to) != 109 { k += 1; continue }
+        // Colours; and the way up that a picture of iTerm starts with.
+        if to >= line.len() || !(line.byte(to) == 109 || line.byte(to) == 65 && line[to + 1..line.len()].starts_with("\u{1b}]1337;File=")) { k += 1; continue }
         out.push(plain(line[from..k]))
         out.push(line[k..to + 1])
         from = to + 1
@@ -221,13 +244,13 @@ priv fn inked(line: str) -> str {
     out
 }
 
-priv fn give_keys(q: Ask) -> Option<str> needs { std.sys.Stdio, std.os.Libc, Addons } {
+priv fn give_keys(q: Ask) -> Option<str> needs { std.sys.Stdio, std.sys.Clock, std.os.Libc, Posix, Addons } {
     let lines: Vec<str> = [inked(l) for l in q.lines]
     let mouse = match q.mouse { "click" => "\x1b[?1000h\x1b[?1006h", "drag" => "\x1b[?1002h\x1b[?1006h", "any" => "\x1b[?1003h\x1b[?1006h", _ => "" }
-    let open = "${if q.alt { "\x1b[?1049h\x1b[H" } else { "" }}$mouse"
-    let shut = "${if mouse.is_empty() { "" } else { "\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l" }}${if q.alt { "\x1b[?1049l" } else { "" }}"
-    if !open.is_empty() { let _ = try std.sys.Stdio.write_out(open) }
-    defer { if !shut.is_empty() { let _ = try std.sys.Stdio.write_out(shut) } }
+    let open = "${if q.alt { "\x1b[?1049h\x1b[H" } else { "" }}$mouse\x1b[?2004h"
+    let shut = "\x1b[?2004l${if mouse.is_empty() { "" } else { "\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l" }}${if q.alt { "\x1b[?1049l" } else { "" }}"
+    let _ = try std.sys.Stdio.write_out(open)
+    defer { let _ = try std.sys.Stdio.write_out(shut) }
     let got: Option<str> = .None
     while true {
         if (try std.sys.Stdio.write_out("\r\x1b[J${std.text.join(lines, "\r\n")}\r\n")) is .Err(_) { break }
@@ -238,12 +261,21 @@ priv fn give_keys(q: Ask) -> Option<str> needs { std.sys.Stdio, std.os.Libc, Add
             match (try std.sys.read_fd_within(0, "the terminal", mut bytes, 100_000_000, true)) {
                 .Ok(n) => {
                     let keys = std.text.from_utf8_lossy(bytes.view_of())
+                    // A long paste comes in pieces.
+                    if n > 0 && keys.contains("\u{1b}[200~") && !keys.contains("\u{1b}[201~") && keys.len() < 1_000_000 { continue }
                     got = if n == 0 || keys == "\u{3}" { .None } else { .Some(keys) }
                     break
                 },
                 .Err(e) => {
                     if !(e.kind is .TimedOut) { break }
                     if ext_poll("", q.frame) is .Some(m) {
+                        if dig(m, ["suspend"]).as_bool() ?? false {
+                            let _ = try std.sys.Stdio.write_out("\x1b[${drawn}A\r\x1b[J$shut")
+                            lend_terminal(dig(m, ["group"]).as_u64() ?? 0)
+                            let _ = try std.sys.Stdio.write_out(open)
+                            fresh = true
+                            continue
+                        }
                         lines = []
                         for l in parts_of(dig(m, ["lines"])) { lines.push(inked(l.as_str() ?? "")) }
                         fresh = true
@@ -253,7 +285,10 @@ priv fn give_keys(q: Ask) -> Option<str> needs { std.sys.Stdio, std.os.Libc, Add
                 },
             }
         }
-        let _ = try std.sys.Stdio.write_out("\x1b[${drawn}A\r\x1b[J")
+        // Pictures of kitty stay where they are until they are told to go.
+        let pictured = false
+        for l in lines { if l.contains("\u{1b}_G") { pictured = true } }
+        let _ = try std.sys.Stdio.write_out("\x1b[${drawn}A\r\x1b[J${if pictured { "\u{1b}_Ga=d,d=A\u{1b}\\" } else { "" }}")
         if !fresh { break }
     }
     got

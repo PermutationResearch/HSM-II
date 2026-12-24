@@ -20,10 +20,6 @@ pub fn Settings.part(s: Settings, group: str, key: str) -> Option<std.json.Value
     in_group(s.own, group, key)
 }
 
-/// `chat.tools`: the tools to use. An object named `tools` is settings of the
-/// tools, not a choice among them.
-pub fn Settings.tool_choice(s: Settings) -> str { match s.value("chat", "tools") { .Some(v) => v.as_str() ?? "", .None => "" } }
-
 /// What is set for a list in a project, to be added where that only forbids.
 pub fn Settings.project_list(s: Settings, group: str, key: str) -> Vec<std.json.Value> {
     match in_group(s.project, group, key) { .Some(v) => parts_of(v), .None => [] }

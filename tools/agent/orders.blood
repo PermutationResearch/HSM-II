@@ -1,6 +1,10 @@
 namespace agent
 
-priv const ORDERS: [(str, str); 82] = [
+priv const ORDERS: [(str, str); 88] = [
+    ("/name", "the same as /title"),
+    ("/reload", "the same as /restart"),
+    ("/sitrep", "where the work stands, asked beside the talk; words after it say what to look at"),
+    ("/ultrafast", "like /fast, asking for the fastest tier there is"),
     ("/model", "what this server offers; with a name, use that model"),
     ("/think", "how much to think, such as low or high"),
     ("/plan", "look and plan, with the files locked; /go ends it"),
@@ -33,6 +37,7 @@ priv const ORDERS: [(str, str); 82] = [
     ("/copy", "copy the last answer; /copy all for the whole chat"),
     ("/diff", "what has changed in the folder"),
     ("/todo", "the model's list of steps"),
+    ("/links", "the links of extensions in the replies; also alt-o"),
     ("/jobs", "commands that go on by themselves; /jobs stop NAME"),
     ("/crew", "the helpers; /crew NAME shows one, /crew NAME TEXT tells it something, /crew stop|apply|drop|diff NAME"),
     ("/vibe", "only direct: the model gives all work to helpers; again to end it"),
@@ -45,6 +50,7 @@ priv const ORDERS: [(str, str); 82] = [
     ("/move", "go on in another folder, with a summary"),
     ("/context", "what fills the model's memory"),
     ("/usage", "what this chat used"),
+    ("/prewalk", "hand the work to a cheaper model at the first change: /prewalk MODEL, or off"),
     ("/advisor", "a second model that looks at every change, such as codex; or off"),
     ("/thoughts", "show or hide what the model thinks"),
     ("/skills", "the skills there are"),
@@ -138,7 +144,7 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
             let name = try { chat_before(t.name, std.num.parse_u64(rest) ?? 0)? } catch { Failed { why } => fail Failed { why }, std.sys.IoError { kind, path } => fail Failed { why: "$path: ${kind.message()}" } }
             return .Go { way: Way { name } }
         },
-        "/title" | "/rename" => { if rest.is_empty() { v.say("${plain(title_of(t.name))}\n")? } else { t.kept.title = one_line(rest, 80); t.settle()?; tell("clear", "", false) } },
+        "/title" | "/rename" | "/name" => { if rest.is_empty() { v.say("${plain(title_of(t.name))}\n")? } else { t.kept.title = one_line(rest, 80); t.settle()?; tell("clear", "", false) } },
         "/pin" => { t.kept.pinned = !t.kept.pinned; t.settle()?; v.say("$DIM${if t.kept.pinned { "pinned" } else { "no longer pinned" }}$OFF\n")? },
         "/delete" => {
             let name = meant(t.kept.root, rest)?
@@ -170,6 +176,8 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
             t.rounds = 0
             t.every = 0
             t.mind.note_used(0)
+            for x in ["fallen", "prewalk", "advice"] { let _ = try std.sys.Fs.remove(std.path.join(t.mind.desk, x)) }
+            if t.set.yes("prewalk", "enabled") { t.mind.arm_prewalk(prewalk_target(t.set)) }
             let _ = try std.sys.Fs.remove(std.path.join(t.mind.desk, "talk.jsonl"))
             let _ = try std.sys.Fs.remove(std.path.join(t.mind.desk, "todo.json"))
             t.settle()?
@@ -213,11 +221,13 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
             v.say("${DIM}thinking: ${if t.kept.think.is_empty() { "the engine's default" } else { t.kept.think }}$OFF\n")?
         },
         "/plan" => {
+            if !memory_yes(t.set, "plan", "enabled") { fail Failed { why: "plan mode is turned off (plan.enabled)" } }
             t.lock(true)?
             v.say("${DIM}plan mode: the files are locked until /go$OFF\n")?
             if !rest.is_empty() { t.turn(rest, mut v)? }
         },
         "/plan-go" => {
+            if !memory_yes(t.set, "plan", "enabled") { fail Failed { why: "plan mode is turned off (plan.enabled)" } }
             if rest.is_empty() { fail Failed { why: "it is /plan-go TASK" } }
             t.lock(true)?
             t.turn(rest, mut v)?
@@ -238,6 +248,7 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
             t.follow(mut v)?
         },
         "/goal" => {
+            if !memory_yes(t.set, "goal", "enabled") { fail Failed { why: "goals are turned off (goal.enabled)" } }
             if rest.is_empty() || rest == "off" { v.say("$DIM${if t.goal.is_empty() { "no goal" } else { "goal dropped: ${plain(t.goal)}" }}$OFF\n")?; t.goal = ""; t.ext_goal()?; return .Stay }
             let at = std.text.find(rest, " -- ") ?? rest.len()
             t.goal = std.text.trim(rest[0..at])
@@ -267,10 +278,7 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
         },
         "/btw" => {
             if rest.is_empty() { fail Failed { why: "it is /btw QUESTION" } }
-            Halt.rearm()
-            v.begin()
-            if t.kept.engine is .Local { v.speak(t.mind.aside_answer(t.messages, "A question beside the work, answer it from what you know, briefly: $rest", mut v)?)? } else { let quiet = v.hushed(); v.speak(t.side_turn("A question beside the work, answer it briefly: $rest", mut quiet)?)? }
-            v.rest()?
+            t.ask_beside(rest, mut v)?
         },
         "/retry" => {
             let all = exchanges(t.name)
@@ -278,6 +286,7 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
             t.turn(all[all.len() - 1].asked, mut v)?
         },
         "/diff" => { t.by_hand("git --no-pager diff --color=always HEAD ${if rest.is_empty() { "" } else { "-- ${quoted(rest)}" }}; git ls-files -o --exclude-standard | sed 's/^/new: /'", v)? },
+        "/links" => t.links(mut v)?,
         "/todo" => { let s = t.shop.steps(); v.say(if s.items.is_empty() { "${DIM}no list$OFF\n" } else { s.shown() })? },
         "/jobs" => {
             if rest.starts_with("stop ") { v.say("${plain(t.shop.job("{\"action\":\"stop\",\"name\":${std.json.encode(std.text.trim(rest[5..rest.len()]))}}")?)}\n")?; return .Stay }
@@ -302,7 +311,7 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
             }
         },
         "/vibe" => {
-            if t.directing() { t.shop.tools = t.set.tool_choice(); v.say("${DIM}the model works itself again$OFF\n")?; return .Stay }
+            if t.directing() { t.shop.tools = tools_left(t.set, ""); v.say("${DIM}the model works itself again$OFF\n")?; return .Stay }
             if t.shop.helpers.most == 0 { t.shop.helpers.most = 3 }
             t.shop.tools = HANDS_OFF.clone()
             v.say("${DIM}the model only directs; up to ${t.shop.helpers.most} helpers do the work. /vibe ends it$OFF\n")?
@@ -341,6 +350,7 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
             v.say("${exchanges(t.name).len()} questions; the last request held ${t.mind.used()} tokens of ${t.mind.room} before the talk is summed up\n")?
             if t.paid() > 0.0 { v.say("$$${std.text.fmt_f64_fixed(t.paid(), 3)} of $$${std.text.fmt_f64_fixed(t.budget, 2)}\n")? }
         },
+        "/prewalk" => t.prewalk(rest, v)?,
         "/advisor" => {
             if !rest.is_empty() { if rest != "off" { let _ = second_of(rest)? }; t.advisor = if rest == "off" { "" } else { rest.clone() } }
             v.say("$DIM${if t.advisor.is_empty() { "no second model" } else { "${plain(t.advisor)} looks at every change" }}$OFF\n")?
@@ -383,7 +393,7 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
             return .Go { way: Way { dir: at } }
         },
         "/shell" => t.shell(rest, v)?,
-        "/fast" | "/slow" | "/normal" => t.pace(word, v)?,
+        "/fast" | "/ultrafast" | "/slow" | "/normal" => t.pace(word, v)?,
         "/sampling" => t.sampling(rest, v)?,
         "/room" | "/extended-context" => t.widen(rest, v)?,
         "/dictate" => t.dictate(v)?,
@@ -395,13 +405,16 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
             if ext_trust(t.kept.root)? { Addons.note("sign", ""); return .Go { way: Way { name: t.name.clone() } } }
         },
         "/pack" | "/marketplace" | "/plugins" => if t.packs(rest, v)? { t.ext_reload()?; return .Go { way: Way { name: t.name.clone() } } },
-        "/restart" => { t.ext_reload()?; return .Go { way: Way { name: t.name.clone() } } },
+        "/restart" | "/reload" => { t.ext_reload()?; return .Go { way: Way { name: t.name.clone() } } },
         _ => {
             t.ext_note(v.screen, true)
             let ran = if word == "/shortcut" { ext_command(t.mind.desk, "", "", rest)? } else { ext_command(t.mind.desk, word[1..word.len()], rest, "")? }
             if ran { t.ext_settle(mut v)?; return .Stay }
-            for s in knows_of(t.kept.root).sayings() { if word == "/${s.name}" { t.turn(s.with(rest), mut v)?; t.follow(mut v)?; return .Stay } }
+            for s in knows_of(t.kept.root).sayings() { if word == "/${s.name}" { if s.side { t.ask_beside(s.with(rest), mut v)? } else { t.turn(s.with(rest), mut v)?; t.follow(mut v)? }; return .Stay } }
+            // The person's own command of this name wins.
+            if word == "/sitrep" { t.ask_beside("Situation report. Focus on ${if rest.is_empty() { "the whole session" } else { rest.clone() }}: what was asked, what is done and checked, what is left, and what is in the way.", mut v)?; return .Stay }
             for s in t.skills {
+                if !t.set.on_or("skills", "enableSkillCommands", true) { break }
                 if word == "/${s.name}" { t.turn("${if s.own { "Read the skill ${s.name} with the `skill` tool" } else { "Read ${s.path}" }} and work by it.${if rest.is_empty() { "" } else { "\n\n$rest" }}", mut v)?; return .Stay }
             }
             fail Failed { why: "there is no $word; see /help" }
@@ -496,12 +509,18 @@ pub fn Talk.pasted(t: Talk) -> str needs { Machine } fails { Failed } {
 
 /// Lets the person write in their own editor, which gets the terminal back.
 pub fn Talk.edited(t: Talk, text: str) -> str needs { Machine, std.sys.Tty, std.os.Libc } fails { Failed } {
+    t.edited_until(text, "")?
+}
+
+/// The same, ended early when a module has answered `asked`.
+pub fn Talk.edited_until(t: Talk, text: str, asked: str) -> str needs { Machine, std.sys.Tty, std.os.Libc } fails { Failed } {
     let path = std.path.join(t.shop.scratch, "question.md")
     let editor = std.sys.Env.var("VISUAL") ?? ""
     if editor.is_empty() { editor = std.sys.Env.var("EDITOR") ?? "" }
     if editor.is_empty() { editor = "vi" }
     if (try std.sys.Fs.write_atomic(path, text)) is .Err(e) { fail Failed { why: "cannot use the editor: ${e.kind.message()}" } }
-    hand_over(editor, path)?
+    let stop: str = if asked.is_empty() { "" } else { std.path.join(t.shop.scratch, "editor-stop") }
+    hand_over_until(editor, path, stop, t.mind.desk, asked)?
     std.text.trim_end(file_text(path) ?? "")
 }
 
@@ -513,3 +532,18 @@ priv fn as_page(title: str, all: [Exchange]) -> str {
 }
 
 priv fn escaped(text: str) -> str { std.text.replace(std.text.replace(std.text.replace(std.text.replace(text, "&", "&amp;"), "<", "&lt;"), ">", "&gt;"), "\"", "&quot;") }
+
+/// A question beside the work, which keeps no trace in the talk.
+pub fn Talk.ask_beside(mut t: Talk, question: str, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    try { t.asked_beside(question, mut v)? } catch {
+        Failed { why } => fail Failed { why },
+        std.sys.IoError { kind, path } => fail Failed { why: "$path: ${kind.message()}" },
+    }
+}
+
+priv fn Talk.asked_beside(mut t: Talk, question: str, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed, std.sys.IoError } {
+    Halt.rearm()
+    v.begin()
+    if t.kept.engine is .Local { v.speak(t.mind.aside_answer(t.messages, "A question beside the work, answer it from what you know, briefly: $question", mut v)?)? } else { let quiet = v.hushed(); v.speak(t.side_turn("A question beside the work, answer it briefly: $question", mut quiet)?)? }
+    v.rest()?
+}

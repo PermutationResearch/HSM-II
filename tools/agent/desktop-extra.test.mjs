@@ -167,6 +167,35 @@ open(os.path.expanduser("~/.from-script"), "w").write("x")`);
   assert.match((await run("computer.run(text='1')")).text, /does not run scripts/);
 });
 
+test("a script in JavaScript drives the desktop the same way", async (t) => {
+  const d = await desktop(t);
+  const { s, c } = computer(t, d);
+  await tree(c);
+  writeFileSync(join(s.root, "desk/leaves.json"), '{"ask":["node*"]}');
+  const run = async (script) => {
+    const call = s.call("computer", { action: "run", script });
+    await s.answer("y");
+    return call;
+  };
+  const r = await run(`const all = await wait(async () => (await computer.tree()) || null);
+await computer.menu({ text: "File > Close" });
+const [, x, y] = all.match(/\\] text [^\\n]*at (\\d+),(\\d+)/);
+await computer.click({ x: Number(x), y: Number(y) });
+console.log("at", (await computer.focused()).trim());
+const both = await Promise.all([computer.windows(), computer.focused()]);
+assert(both.length === 2);
+return { windows: both[0].length > 0 };`);
+  assert.equal(r.bad, false, r.text);
+  assert.match(r.text, /^at \[[\d.]+\] text/m);
+  assert.match(r.text, /\{"windows":true\}/);
+  await d.saw(/menu Close/);
+  const out = await run(`const fs = await import("node:fs");
+fs.writeFileSync(process.env.HOME + "/.from-script", "x");`);
+  assert.equal(out.bad, true, out.text);
+  assert.match((await run(`await computer.run({ script: "1" })`)).text, /does not run scripts/);
+  assert.match((await s.call("computer", { action: "run" })).text, /needs script/);
+});
+
 function writeAllow(s) {
   writeFileSync(join(s.root, "desk/leaves.json"), '{"ask":["python3*"]}');
 }

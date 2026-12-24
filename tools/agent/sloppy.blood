@@ -3,7 +3,7 @@ namespace agent
 // The `sloppy` edit mode: `@@:open PATH`, then `@@:find` and what to do there.
 
 priv struct Op { find: Vec<str>, kind: str, new: Vec<str> }
-priv struct Wanted { path: str, ops: Vec<Op> }
+priv struct SloppyWant { path: str, ops: Vec<Op> }
 /// Bytes of the file to be replaced by `text`.
 priv struct Cut { from: u64, to: u64, text: str }
 
@@ -21,8 +21,8 @@ priv fn spaced(mut rows: Vec<str>) {
     while rows.len() > 1 && std.text.trim(rows[rows.len() - 1]).is_empty() { rows.truncate(rows.len() - 1) }
 }
 
-priv fn parsed(input: str) -> Vec<Wanted> fails { Failed } {
-    let files: Vec<Wanted> = []
+priv fn parsed(input: str) -> Vec<SloppyWant> fails { Failed } {
+    let files: Vec<SloppyWant> = []
     let find: Vec<str> = []
     let new: Vec<str> = []
     let kind: str = ""
@@ -52,7 +52,7 @@ priv fn parsed(input: str) -> Vec<Wanted> fails { Failed } {
                 let path = std.text.trim(line[7..line.len()])
                 if path.starts_with("\"") { if (try std.json.decode<str>(path)) is .Ok(p) { path = p.clone() } }
                 if path.is_empty() { fail Failed { why: "@@:open needs a path" } }
-                files.push(Wanted { path, ops: [] })
+                files.push(SloppyWant { path, ops: [] })
                 inside = "open"
             },
             "@@:find" => { if files.is_empty() { fail Failed { why: "say the file first: @@:open PATH" } }; inside = "find" },

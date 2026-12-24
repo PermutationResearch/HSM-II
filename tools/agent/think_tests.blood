@@ -1,0 +1,27 @@
+namespace agent
+
+// Trimming a talk before it is sent.
+
+priv fn read_twice(thought: str) -> Vec<str> {
+    let call = "\"role\":\"assistant\"$thought,\"tool_calls\":[{\"id\":\"ID\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"a.txt\\\"}\"}}]"
+    let text = std.text.repeat("one two three ", 20)
+    [
+        "{\"role\":\"user\",\"content\":\"look\"}",
+        "{${std.text.replace(call, "ID", "c1")}}",
+        "{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":\"$text\"}",
+        "{${std.text.replace(call, "ID", "c2")}}",
+        "{\"role\":\"tool\",\"tool_call_id\":\"c2\",\"content\":\"$text\"}",
+    ]
+}
+
+test "an older read goes, but not from before a thought that Claude signed" {
+    let c = Compacting {}
+    let free = read_twice("")
+    c.prune(mut free)
+    assert free[2].contains("Superseded by a later read")
+    assert !free[4].contains("Superseded")
+    let signed = read_twice(",\"thoughts\":[{\"type\":\"thinking\",\"thinking\":\"\",\"signature\":\"abc\"}]")
+    let before = signed.clone()
+    c.prune(mut signed)
+    assert signed == before
+}

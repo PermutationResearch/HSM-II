@@ -3,7 +3,7 @@ namespace agent
 // Which tools are offered: each has omp's `NAME.enabled`, and `edit.mode`
 // picks between `edit` and `apply_patch`.
 
-priv const SWITCHES: [(str, str); 12] = [("bash", "bash"), ("bash", "job"), ("glob", "glob"), ("grep", "code_grep"), ("debug", "debug"), ("lsp", "lsp"), ("ask", "ask"), ("github", "github"), ("gitlab", "gitlab"), ("security", "security_scan"), ("checkpoint", "context"), ("read", "read")]
+priv const TOOL_SWITCHES: [(str, str); 12] = [("bash", "bash"), ("bash", "job"), ("glob", "glob"), ("grep", "code_grep"), ("debug", "debug"), ("lsp", "lsp"), ("ask", "ask"), ("github", "github"), ("gitlab", "gitlab"), ("security", "security_scan"), ("checkpoint", "context"), ("read", "read")]
 
 /// An `eval` language that is left on: `eval.py`, `eval.js`, or `PI_PY=0`.
 pub fn Shop.speaks(s: Shop, short: str) -> bool needs { std.sys.Fs, std.sys.Env } {
@@ -15,7 +15,7 @@ pub fn Shop.speaks(s: Shop, short: str) -> bool needs { std.sys.Fs, std.sys.Env 
 /// Tools the settings switch off.
 pub fn Shop.switched_off(s: Shop) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
     let out: Vec<str> = []
-    for pair in SWITCHES { if !knob_on(s.root, pair.0, "enabled", true) { out.push(pair.1.clone()) } }
+    for pair in TOOL_SWITCHES { if !knob_on(s.root, pair.0, "enabled", true) { out.push(pair.1.clone()) } }
     if !knob_on(s.root, "astGrep", "enabled", true) && !knob_on(s.root, "astEdit", "enabled", true) { out.push("code_shape") }
     if !s.speaks("py") && !s.speaks("js") { out.push("eval") }
     out

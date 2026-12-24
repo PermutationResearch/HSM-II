@@ -1,0 +1,40 @@
+namespace agent
+
+// What the settings say of the terminal around the talk: its title, its status
+// marks, and how fast the line of a working turn moves.
+
+priv fn said_off(s: Settings, part: str, key: str) -> bool { if s.value(part, key) is .Some(v) { !(v.as_bool() ?? true) } else { false } }
+
+/// Kept where `tell` and the view can read it, since neither has the settings.
+pub fn terminal_told(s: Settings) needs { Addons } {
+    Addons.note("title_state", if said_off(s, "tui", "titleState") { "off" } else { "" })
+    let prefix = one_line(plain(s.word("", "tui", "titlePrefix", "")), 40)
+    Addons.note("title_prefix", if prefix.is_empty() { "" } else { "$prefix " })
+    Addons.note("program_status", if s.value("terminal", "programStatus") is .Some(v) { if v.as_bool() ?? false { "on" } else { "off" } } else { "" })
+    Addons.note("progress", if s.yes("terminal", "showProgress") { "on" } else { "" })
+}
+
+/// Nanoseconds between the frames of the working line; 0 holds it still.
+/// `--motion`, `--spinner-interval` and `--max-fps` come before the settings.
+pub fn spinner_pace(s: Settings) -> i64 needs { Addons } fails { Failed } {
+    let flag_motion: str = Addons.noted("motion")
+    let motion = s.word(flag_motion, "tui", "motion", "full")
+    if motion != "full" && motion != "reduced" && motion != "none" { fail Failed { why: "tui.motion is full, reduced or none" } }
+    let flag_ms = std.num.parse_u64(Addons.noted("spinner_ms")) ?? 0
+    let ms = if flag_ms > 0 || Addons.noted("spinner_ms") == "0" { flag_ms } else { s.number(-1.0, "tui", "spinnerInterval", if motion == "reduced" { 250.0 } else { 80.0 }).to_u64() }
+    if motion == "none" || ms == 0 { return 0 }
+    let flag_fps = std.num.parse_u64(Addons.noted("max_fps")) ?? 0
+    let fps = std.num.min(std.num.max(if flag_fps > 0 { flag_fps } else { s.number(-1.0, "tui", "maxFps", 30.0).to_u64() }, 1), 120)
+    std.num.max(std.num.max(ms, 1000 / fps), 16).to_i64() * 1_000_000
+}
+
+/// What goes to the terminal when the state of a turn changes.
+pub fn state_marks(state: str, said: str, call: bool, marked: bool) -> str needs { Addons } {
+    let out: str = ""
+    let status = Addons.noted("program_status")
+    // Tern and its like read OSC 7501; others only the title, unless asked.
+    if marked && status != "off" || status == "on" { out.push(status_line(state, said)) }
+    if (!marked || status == "off") && Addons.noted("title_state") != "off" { out.push(title_line(state, said, call, Addons.noted("title_prefix"))) }
+    if Addons.noted("progress") == "on" && state != "clear" { out.push("\u{1b}]9;4;${if state == "working" { "3" } else { "0" }}\u{1b}\\") }
+    out
+}

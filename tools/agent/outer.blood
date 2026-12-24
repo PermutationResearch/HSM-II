@@ -1,0 +1,192 @@
+namespace agent
+
+// Another company's agent program in a chat, driven with the Agent Client
+// Protocol: `--engine acp:NAME` or `--engine acp:COMMAND`. It has its own loop
+// and tools, and signs in by its own means; we run it in our cage and answer
+// what it asks leave for with our own questions.
+
+/// Name, command, the variables it may have, and where it keeps its own files.
+/// Each command is one its maker documents.
+priv const OUTER: [(str, str, str, str); 6] = [
+    ("copilot", "copilot --acp --stdio", "COPILOT_GITHUB_TOKEN GH_TOKEN GITHUB_TOKEN", ".copilot"),
+    ("cursor", "agent acp", "CURSOR_API_KEY CURSOR_AUTH_TOKEN", ".cursor"),
+    ("kiro", "kiro-cli acp", "KIRO_API_KEY", ".kiro"),
+    ("devin", "devin acp", "WINDSURF_API_KEY DEVIN_MODEL", ".config/devin .local/share/devin"),
+    ("gitlab-duo", "duo acp", "GITLAB_TOKEN GITLAB_OAUTH_TOKEN GITLAB_URL GITLAB_BASE_URL GITLAB_HOST GITLAB_DUO_MODEL", ".gitlab"),
+    ("muse", "muse acp", "META_API_KEY", ".config/muse"),
+]
+priv const OUTER_NAMES: [(str, str); 3] = [("github-copilot", "copilot"), ("muse-code", "muse"), ("gitlab-duo-agent", "gitlab-duo")]
+
+priv struct Outer { name: str, words: Vec<str>, env: Vec<str>, keep: Vec<str> }
+
+priv fn outer_of(spec: str) -> Outer fails { Failed } {
+    let word: str = if spec.starts_with("acp:") { std.text.trim(spec[4..spec.len()]) } else { std.text.trim(spec) }
+    if word.is_empty() { fail Failed { why: "it is --engine acp:NAME or acp:COMMAND; there are ${std.text.join([o.0.clone() for o in OUTER], ", ")}" } }
+    for a in OUTER_NAMES { if a.0 == word { word = a.1.clone() } }
+    for o in OUTER {
+        if o.0 == word { return Outer { name: word, words: [w.clone() for w in std.text.split(o.1, " ")], env: [w.clone() for w in std.text.split(o.2, " ")], keep: [w.clone() for w in std.text.split(o.3, " ")] } }
+    }
+    let words = [w.clone() for w in std.text.split(word, " ") if !w.is_empty()]
+    Outer { name: words[0].clone(), words, env: [], keep: [] }
+}
+
+/// The program in our cage: it may write in the chat's folder and its own.
+priv fn Shop.outer_command(s: Shop, o: Outer, set: Settings) -> std.sys.Command needs { Machine } fails { Failed } {
+    if !(s.network is .All) { fail Failed { why: "${o.name} has to reach its own service, and so do the commands it runs: start the chat with --network all" } }
+    let home = std.sys.Env.var("HOME") ?? ""
+    let keep = o.keep.clone()
+    if set.value("acp", "keep") is .Some(v) { for x in parts_of(v) { if x.as_str() is .Some(p) { keep.push(p.clone()) } } }
+    let also = s.also.clone()
+    for k in keep {
+        let at = if k.starts_with("/") { k.clone() } else { std.path.join(home, k) }
+        let real = std.sys.Fs.resolve(at) ?? ""
+        if !real.is_empty() { also.push(real) }
+    }
+    let program = std.sys.which(o.words[0], .AllowScripts) ?? fail Failed { why: "${o.words[0]} is not installed" }
+    let words: Vec<str> = [program]
+    for k in 1..o.words.len() { words.push(o.words[k].clone()) }
+    let caged = Shop { also, ..s.clone() }
+    let cmd = caged.confined(words, false)
+    let env = match cmd.env { .Some(e) => e.clone(), .None => [] }
+    let names = o.env.clone()
+    if set.value("acp", "env") is .Some(v) { for x in parts_of(v) { if x.as_str() is .Some(n) { names.push(n.clone()) } } }
+    for n in names { if std.sys.Env.var(n) is .Some(v) { env.push("$n=$v") } }
+    cmd.env = .Some(env)
+    cmd
+}
+
+priv struct Line9 {
+    child: std.sys.IoChild
+    got: std.bytes.Bytes
+    name: str
+    /// Its last words that were not of the protocol.
+    other: str = ""
+}
+
+priv fn Line9.send(mut l: Line9, message: str) fails { Failed } {
+    try { l.child.write_all(std.bytes.of_str("{\"jsonrpc\":\"2.0\",$message}\n"))? } catch { std.sys.IoError { .. } => fail Failed { why: "${l.name} ended: ${l.other}" } }
+}
+
+/// The next message of the protocol; none at its end or when we are stopped.
+priv fn Line9.next(mut l: Line9, mut v: View) -> Option<std.json.Value> needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    while true {
+        let line = std.text.trim(next_of(mut l.child, mut l.got, mut v)? ?? return .None)
+        if line.is_empty() { continue }
+        let read = try std.json.Value.parse(line)
+        if read is .Ok(value) && !text_at(value, "jsonrpc").is_empty() { return .Some(value.clone()) }
+        l.other = clip(line, 600)
+    }
+    .None
+}
+
+/// What it asks leave for is put to the person; with nobody there, it is no.
+priv fn Line9.leave(mut l: Line9, id: std.json.Value, p: std.json.Value, looking: bool, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    let call = dig(p, ["toolCall"])
+    let title = text_at(call, "title")
+    let with = dig(call, ["rawInput"])
+    let what = "${l.name} asks: ${clip(if title.is_empty() { "to use a tool" } else { title }, 300)}${if with.is_null() { "" } else { "\n${clip(with.encode(), 600)}" }}"
+    v.rest()?
+    let said: str = if looking || !Person.there() { "n" } else { Person.ask(Ask { kind: "allow", text: what }) ?? "n" }
+    let wanted: Vec<str> = match said { "y" => ["allow_once"], "a" => ["allow_always", "allow_once"], _ => ["reject_once", "reject_always"] }
+    let choice: str = ""
+    for kind in wanted {
+        for o in parts_of(dig(p, ["options"])) { if choice.is_empty() && text_at(o, "kind") == kind { choice = text_at(o, "optionId") } }
+    }
+    let outcome = if choice.is_empty() || Halt.asked() { "{\"outcome\":\"cancelled\"}" } else { "{\"outcome\":\"selected\",\"optionId\":${std.json.encode(choice)}}" }
+    l.send("\"id\":${id.encode()},\"result\":{\"outcome\":$outcome}")?
+}
+
+/// Sends a request and reads until it is answered. None: we were stopped.
+priv fn Line9.ask(mut l: Line9, id: u64, method: str, params: str, show: bool, looking: bool, mut said: str, mut v: View) -> Option<std.json.Value> needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    l.send("\"id\":$id,\"method\":\"$method\",\"params\":$params")?
+    while true {
+        let m = l.next(mut v)? ?? { if Halt.asked() { return .None }; fail Failed { why: "${l.name} ended without an answer: ${if l.other.is_empty() { "it said nothing" } else { l.other.clone() }}" } }
+        let call = text_at(m, "method")
+        let theirs = dig(m, ["id"])
+        if call.is_empty() {
+            if (theirs.as_u64() ?? 0) == id { return .Some(m) }
+            continue
+        }
+        let p = dig(m, ["params"])
+        if !theirs.is_null() {
+            if call == "session/request_permission" { l.leave(theirs, p, looking, mut v)? } else { l.send("\"id\":${theirs.encode()},\"error\":{\"code\":-32601,\"message\":\"not offered here\"}")? }
+            continue
+        }
+        if call != "session/update" || !show { continue }
+        let u = dig(p, ["update"])
+        let kind = text_at(u, "sessionUpdate")
+        let text = text_at(dig(u, ["content"]), "text")
+        match kind {
+            "agent_message_chunk" => { said.push(text); v.speak(text)? },
+            "agent_thought_chunk" => v.think(text)?,
+            "tool_call" => { v.rest()?; v.call(text_at(u, "title"), dig(u, ["rawInput"]).encode())? },
+            "tool_call_update" => {
+                let status = text_at(u, "status")
+                if status == "completed" || status == "failed" {
+                    let out = std.text.join([text_at(dig(c, ["content"]), "text") for c in parts_of(dig(u, ["content"]))], "")
+                    v.result(text_at(u, "title"), if status == "failed" { "Failed: $out" } else { out })?
+                }
+            },
+            _ => {},
+        }
+    }
+    .None
+}
+
+priv fn outer_result(name: str, answer: std.json.Value) -> std.json.Value fails { Failed } {
+    let wrong = dig(answer, ["error"])
+    if wrong.is_null() { return dig(answer, ["result"]) }
+    let why = text_at(wrong, "message")
+    if (dig(wrong, ["code"]).as_i64() ?? 0) == -32000 { fail Failed { why: "$name wants you to sign in first, with its own command or its key variable: ${clip(why, 300)}" } }
+    fail Failed { why: "$name: ${clip(why, 600)}" }
+}
+
+priv fn Line9.turn9(mut l: Line9, root: str, prompt: str, history: str, looking: bool, mut turn: Turn, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    let said: str = ""
+    let first = l.ask(1, "initialize", "{\"protocolVersion\":1,\"clientCapabilities\":{\"fs\":{\"readTextFile\":false,\"writeTextFile\":false},\"terminal\":false}}", false, looking, mut said, mut v)? ?? return
+    let can = outer_result(l.name, first)?
+    let session: str = ""
+    let at = "\"cwd\":${std.json.encode(root)},\"mcpServers\":[]"
+    if !turn.talk.is_empty() && (dig(can, ["agentCapabilities", "loadSession"]).as_bool() ?? false) {
+        // It says the talk over again, which we have shown before.
+        let loaded = l.ask(2, "session/load", "{\"sessionId\":${std.json.encode(turn.talk)},$at}", false, looking, mut said, mut v)? ?? return
+        if dig(loaded, ["error"]).is_null() { session = turn.talk.clone() }
+    }
+    let ask = prompt.clone()
+    if session.is_empty() {
+        let new = l.ask(3, "session/new", "{$at}", false, looking, mut said, mut v)? ?? return
+        session = text_at(outer_result(l.name, new)?, "sessionId")
+        if session.is_empty() { fail Failed { why: "${l.name} did not name its talk" } }
+        ask = "$history$prompt"
+    }
+    turn.talk = session.clone()
+    let id = std.json.encode(session)
+    let done = l.ask(4, "session/prompt", "{\"sessionId\":$id,\"prompt\":[{\"type\":\"text\",\"text\":${std.json.encode(ask)}}]}", true, looking, mut said, mut v)?
+    turn.said = said
+    let answer = done ?? {
+        // Stopped: it is told, and given a moment to put things away.
+        l.send("\"method\":\"session/cancel\",\"params\":{\"sessionId\":$id}")?
+        let until = std.sys.Clock.wall().ns + 2_000_000_000
+        while std.sys.Clock.wall().ns < until {
+            let n = try l.child.read_stdout_within(mut l.got, 50_000_000)
+            if n is .Ok(0) { break }
+        }
+        return
+    }
+    let why = text_at(outer_result(l.name, answer)?, "stopReason")
+    turn.trouble = if why == "end_turn" { "" } else { "${l.name} stopped: $why" }
+}
+
+/// One turn of the other program.
+pub fn Mind.outer_live(m: Mind, s: Shop, set: Settings, prompt: str, history: str, talk: str, mut v: View) -> Turn needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    let o = outer_of(m.url)?
+    let child = start(s.outer_command(o, set)?, .Pipe)?
+    let l = Line9 { child, got: std.bytes.Bytes.new(), name: o.name.clone() }
+    let turn = Turn { said: "", talk: talk.clone(), cost: 0.0, trouble: "" }
+    let went = try l.turn9(s.root, prompt, history, s.looking, mut turn, mut v)
+    l.child.abort()
+    v.rest()?
+    went?
+    if Halt.asked() { turn.trouble = "stopped" }
+    turn
+}
