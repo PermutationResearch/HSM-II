@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Held-out recovery · HSM-II</title>
+<style>
+:root{color-scheme:dark;--fg:#eff3f6;--sub:#a1b0c0;--line:#303941;--ok:#7ce7c0;--bad:#ffc284}
+body{margin:auto;padding:34px 5vw;max-width:1100px;background:#0d1013;color:var(--fg);font:15px/1.5 "Helvetica Neue",Arial,sans-serif}
+header,.row{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
+header{border-bottom:1px solid var(--line);padding-bottom:20px;font:12px Menlo,monospace;color:var(--sub)}
+b:before{content:"";display:inline-block;vertical-align:middle;margin-right:10px;width:30px;height:13px;transform:skew(-20deg);background:repeating-linear-gradient(90deg,var(--ok) 0 3px,transparent 3px 6px)}
+h1{font-size:clamp(32px,5vw,52px);margin:24px 0 0;letter-spacing:-.045em}
+h2{font-size:21px;margin:30px 0 6px;letter-spacing:-.02em}
+p{color:var(--sub);margin:6px 0 20px;max-width:89ch}
+.scroll{overflow:auto}
+table{border-collapse:collapse;width:100%;text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+th,td{padding:11px 12px;border-bottom:1px solid var(--line)}
+th{text-transform:uppercase;color:var(--sub);letter-spacing:.08em;font:11px Menlo,monospace}
+th:first-child,td:first-child{text-align:left}
+tr.active{background:#192832;box-shadow:inset 3px 0 #81b7ff}
+#scores tr{cursor:pointer}
+#scores tr:hover{background:#202e38}
+button,select{background:none;color:inherit;font:inherit;border:0;cursor:pointer;padding:5px}
+select{border:1px solid var(--line);background:#151b20;padding:9px}
+button:hover,summary{color:#88bdff;cursor:pointer}
+button:focus-visible,summary:focus-visible,select:focus-visible{outline:2px solid #88bdff}
+.plus{color:var(--ok)}.minus{color:var(--bad)}
+#cases{display:grid;grid-template-columns:repeat(5,1fr);gap:6px}
+#cases button{padding:10px;background:#162027;text-align:left;font-size:13px}
+#cases button[aria-pressed=true]{outline:2px solid #88bdff;outline-offset:-2px}
+#cases span{display:block;font:12px/1.7 Menlo,monospace}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#13191f;padding:16px;font:13px/1.6 Menlo,monospace}
+details{margin:20px 0}
+#detail{border-bottom:1px solid var(--line)}
+@media(max-width:700px){body{padding:20px 4vw}#cases{grid-template-columns:repeat(2,1fr)}th,td{padding:9px 7px}th:first-child,td:first-child{position:sticky;left:0;background:#11171c}}
+</style>
+<header><b>HSM-II / RECOVERY</b><span>ARM64 · 4,096 inputs per function</span></header>
+<main>
+<div class="row"><h1>Held-out recovery</h1><select aria-label="Model" id="model"></select></div>
+<p id="context"></p>
+<div class="scroll">
+<table><thead><tr><th>Prompt</th><th>Evidence</th><th>Exact</th><th>With x0 alias</th><th>Outputs matched</th><th>Invalid</th><th>Predictions</th><th>Citations</th></tr></thead><tbody id="scores"></tbody></table>
+</div>
+<p>Select a row to inspect its cases. Exact recovery requires every output to match. Invalid rules receive no credit. The separate alias replay defines <code>x0 = x</code> for saved rules that use Zword’s input name. It has no effect on prompt selection or official scores.</p>
+<h2 id="heading"></h2>
+<div id="cases"></div>
+<section id="detail" aria-live="polite"><h2 id="title"></h2><p id="diagnosis"></p><pre id="rule"></pre></section>
+<h2>Paired changes</h2>
+<p>Each gain is a newly recovered function. Each loss is a previously recovered function that now fails. The numbers correspond to the cases above.</p>
+<div class="scroll"><table><thead><tr><th>Comparison</th><th>Net</th><th>Gains</th><th>Losses</th></tr></thead><tbody id="changes"></tbody></table></div>
+<details><summary>Frozen prompt variants</summary><div id="prompts"></div></details>
+<p id="method"></p>
+</main>
+<script id="data" type="application/json">__DATA__</script>
+<script>
+const $ = s=>document.querySelector(s);
+const {results,frozen,protocol,query}=JSON.parse($('#data').textContent);
+const labels={baseline:'Baseline',gepa:'GEPA',autoresearch:'GEPA + autoresearch',exploratory:'Rejected proposal',plain:'Assembly',zword:'+ Zword'};
+const label = s=>s.split('/').map(k=>labels[k]).join(' · ');
+const fmt = names=>names.map(n=>n.slice(-2)).join(', ') || '—';
+function cell(row,text,css=''){
+  const c=row.insertCell();c.className=css;c.textContent=text;return c;
+}
+function button(parent,text,action){
+  const b=document.createElement('button'); b.textContent=text;b.onclick=action;parent.append(b);return b;
+}
+let index=0, selected='';
+function render(){
+  const model=$('#model').value, data=results[model];
+  $('#context').textContent=data.scores[0].cases+' held-out functions · '+data.unique_calls+' distinct model calls. '+
+    (frozen.arms.gepa===frozen.arms.baseline?'GEPA retained the baseline prompt. Those rows share the same responses.':'Select a model to compare frozen prompts with and without Zword.');
+  $('#scores').replaceChildren();
+  data.scores.forEach((s,i)=>{
+    const tr=$('#scores').insertRow();
+    tr.classList.toggle('active',i===index);
+    const b=button(cell(tr,''),label(s.arm),()=>{index=i;render()});
+    tr.onclick=e=>{if(e.target!==b)b.click()};
+    b.setAttribute('aria-pressed',i===index);
+    b.setAttribute('aria-label',label(s.arm)+' '+label(s.mode));
+    cell(tr,label(s.mode));cell(tr,s.exact+' / '+s.cases,'plus');
+    cell(tr,s.alias_exact+' / '+s.cases);cell(tr,s.match_percent+'%');cell(tr,s.invalid);cell(tr,s.predicted);cell(tr,s.cited);
+  });
+  $('#changes').replaceChildren();
+  data.changes.forEach(c=>{
+    const tr=$('#changes').insertRow();
+    cell(tr,label(c.before)+' → '+label(c.after));
+    cell(tr,(c.delta>0?'+':'')+c.delta,c.delta>0?'plus':c.delta<0?'minus':'');
+    cell(tr,fmt(c.gains),'plus');cell(tr,fmt(c.losses),'minus');
+  });
+  const s=data.scores[index], rows=data.rows.filter(r=>r.arm===s.arm && r.mode===s.mode);
+  $('#heading').textContent=label(s.arm)+' · '+label(s.mode);
+  if(!selected)selected=(rows.find(r=>!r.error&&!r.recovered)||rows[0]).name;
+  $('#cases').replaceChildren();
+  for(const r of rows){
+    const b=button($('#cases'),r.family,()=>{selected=r.name;render()});
+    b.setAttribute('aria-pressed',r.name===selected);
+    const e=document.createElement('span');e.className=r.recovered?'plus':'minus';
+    e.textContent=r.name.slice(-2)+' · '+(r.error?'Invalid':r.matches+' / 4096');
+    b.append(e);
+  }
+  const r=rows.find(r=>r.name===selected), [x,truth]=query[selected], miss=r.first_mismatch;
+  $('#title').textContent=r.family;
+  $('#diagnosis').textContent='At x = '+x+', predicted '+(r.answer.prediction??'—')+', expected '+truth+'. '+
+    (r.error || (miss?'First mismatch at x = '+miss.x+', got '+miss.actual+', expected '+miss.expected+'.':'All inputs match.'));
+  if(r.alias_matches!==r.matches) $('#diagnosis').textContent+=' With the input alias, '+r.alias_matches+' of 4096 outputs match.';
+  $('#rule').textContent=r.answer.rule??'No complete rule returned.';
+}
+for(const m of Object.keys(results))$('#model').add(new Option(m,m));
+$('#model').onchange=render;
+for(const [arm,text] of Object.entries(frozen.arms)){
+  const h=document.createElement('h3'),p=document.createElement('pre');
+  h.textContent=label(arm);p.textContent=text;$('#prompts').append(h,p);
+}
+$('#method').textContent='Search model '+protocol.model.model+' · GEPA '+protocol.gepa+' · '+protocol.rounds+
+ ' proposal rounds per method. Four training families and three validation families. Identical prompts reuse the same recorded inference. The exploratory proposal, when shown, was rejected on development data. Each model used one seed. Small paired differences are descriptive.';
+render();
+</script>
+</html>
