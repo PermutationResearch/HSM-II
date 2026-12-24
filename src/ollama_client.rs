@@ -52,12 +52,22 @@ pub struct OllamaConfig {
     pub max_tokens: u32,
 }
 
+/// Whether this binary can call a local Ollama daemon at all.
+pub(crate) const LOCAL_OLLAMA_COMPILED: bool = cfg!(feature = "ollama-provider");
+
 fn latency_budget_ms_from_env(default_ms: u64) -> u64 {
-    std::env::var("OLLAMA_LATENCY_BUDGET_MS")
-        .ok()
+    latency_budget_ms(
+        std::env::var("OLLAMA_LATENCY_BUDGET_MS").ok().as_deref(),
+        default_ms,
+    )
+}
+
+/// An out-of-range budget is clamped, never replaced by the default: asking for
+/// more than the maximum must not silently give the caller 60 seconds.
+fn latency_budget_ms(configured: Option<&str>, default_ms: u64) -> u64 {
+    configured
         .and_then(|s| s.trim().parse::<u64>().ok())
-        .filter(|&n| (5_000..=900_000).contains(&n))
-        .unwrap_or(default_ms)
+        .map_or(default_ms, |n| n.clamp(5_000, 900_000))
 }
 
 impl Default for OllamaConfig {
@@ -370,6 +380,12 @@ fn openrouter_wire_model_id(model: &str) -> String {
         .filter(|rest| rest.contains('/'))
         .unwrap_or(model)
         .to_string()
+}
+
+/// Company OS names a local model `ollama/<tag>`; the daemon knows only `<tag>`
+/// and answers 404 to the prefixed form.
+fn ollama_wire_model_id(model: &str) -> &str {
+    model.strip_prefix("ollama/").unwrap_or(model)
 }
 
 /// Vendor namespaces that mark an OpenRouter model id. Shared by cloud routing
@@ -1192,6 +1208,9 @@ impl OllamaClient {
             .map(str::trim)
             .filter(|model| !model.is_empty())
             .ok_or_else(|| "bound Ollama response did not report a model identity".to_string())?;
+        if observed == ollama_wire_model_id(&binding.effective_model) {
+            return Ok(());
+        }
         binding.validate_observed_model(observed)
     }
 
@@ -1236,12 +1255,15 @@ impl OllamaClient {
         {
             // Local Ollama daemon; it also serves Ollama-hosted cloud tags such as
             // qwen3-coder:480b-cloud after `ollama signin`.
-            let request = GenerationRequest::new(self.config.model.clone(), prompt.to_string())
-                .options(
-                    ollama_rs::generation::options::GenerationOptions::default()
-                        .temperature(self.config.temperature as f32)
-                        .num_predict(self.config.max_tokens as i32),
-                );
+            let request = GenerationRequest::new(
+                ollama_wire_model_id(&self.config.model).to_string(),
+                prompt.to_string(),
+            )
+            .options(
+                ollama_rs::generation::options::GenerationOptions::default()
+                    .temperature(self.config.temperature as f32)
+                    .num_predict(self.config.max_tokens as i32),
+            );
 
             let ollama = self.ollama.clone();
 
@@ -1476,7 +1498,11 @@ impl OllamaClient {
             // outputs as the accumulated-context prompt grows — the e4/e5 cost blowup
             // (≈9 calls but 42k tokens / 110s). num_predict bounds completion to
             // max_tokens, the same cap generate() already applies.
-            let request = ChatMessageRequest::new(self.config.model.clone(), messages).options(
+            let request = ChatMessageRequest::new(
+                ollama_wire_model_id(&self.config.model).to_string(),
+                messages,
+            )
+            .options(
                 ollama_rs::generation::options::GenerationOptions::default()
                     .temperature(self.config.temperature as f32)
                     .num_predict(self.config.max_tokens as i32),
@@ -2282,6 +2308,31 @@ mod tests {
             .validate_host_model_binding(&ambiguous)
             .expect_err("OMP must not imply a provider for a local or bare model")
             .contains("requires a Zeron-attested explicit OpenRouter model"));
+    }
+
+    #[test]
+    fn a_prefixed_local_model_is_sent_and_matched_under_its_daemon_name() {
+        assert_eq!(ollama_wire_model_id("ollama/qwen3:8b"), "qwen3:8b");
+        assert_eq!(ollama_wire_model_id("qwen3:8b"), "qwen3:8b");
+        assert_eq!(ollama_wire_model_id("hf.co/acme/m:q4"), "hf.co/acme/m:q4");
+        let binding =
+            crate::company_os::host_model_binding::HostModelBinding::company_adopted_fallback(
+                "ollama/qwen3:8b",
+            )
+            .unwrap();
+        OllamaClient::validate_ollama_observed_model(&binding, Some("qwen3:8b"))
+            .expect("the daemon reports the tag without the prefix");
+        OllamaClient::validate_ollama_observed_model(&binding, Some("qwen3:4b"))
+            .expect_err("another installed tag still contradicts the binding");
+    }
+
+    #[test]
+    fn an_out_of_range_latency_budget_is_clamped_not_reset() {
+        assert_eq!(latency_budget_ms(Some("2000000"), 60_000), 900_000);
+        assert_eq!(latency_budget_ms(Some("1"), 60_000), 5_000);
+        assert_eq!(latency_budget_ms(Some("120000"), 60_000), 120_000);
+        assert_eq!(latency_budget_ms(Some("soon"), 60_000), 60_000);
+        assert_eq!(latency_budget_ms(None, 60_000), 60_000);
     }
 
     #[test]

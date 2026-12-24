@@ -54,6 +54,7 @@ const EXECUTION_INTENT_REPLAY_EVIDENCE_INVALID_PROTOCOL: &str =
     "normalized execution intent replay evidence is invalid";
 const SHARED_PACKAGE_ADMISSION_REFUSAL_PREFIX: &str = "shared_package_admission_refused:";
 const HANDBOOK_ADMISSION_REFUSAL_PREFIX: &str = "handbook_admission_refused:";
+const CAPACITY_ADMISSION_REFUSAL_PREFIX: &str = "capacity_admission_refused:";
 
 const NATIVE_WORKER_TASK_LOCK_SQL: &str = r#"SELECT state, requires_human, capability_refs,
                                                   COALESCE(step_policy,'{}'::jsonb)
@@ -250,6 +251,51 @@ fn handbook_admission_http_error(error: &sqlx::Error) -> Option<(StatusCode, Jso
             "component": "prepared_knowledge",
         })),
     ))
+}
+
+/// Capacity refusals are fixed by an owner in admission control, so the caller
+/// must see which one it was instead of a failed receipt.
+fn capacity_admission_http_error(error: &sqlx::Error) -> Option<(StatusCode, Json<Value>)> {
+    let sqlx::Error::Protocol(message) = error else {
+        return None;
+    };
+    let code = message.strip_prefix(CAPACITY_ADMISSION_REFUSAL_PREFIX)?;
+    let detail = match code {
+        "capacity_policy_missing" => {
+            "this company has no admission policy; an owner must confirm one in admission control before agents can run"
+        }
+        "company_daily_budget_exhausted" => "this company has used its daily budget",
+        _ => {
+            "this company cannot start another run now: autonomy is off, the kill switch is on, or every run slot is taken"
+        }
+    };
+    Some((
+        StatusCode::CONFLICT,
+        Json(json!({ "error": code, "code": code, "message": detail })),
+    ))
+}
+
+/// Why the model could not answer. A build without `ollama-provider` never
+/// reaches a local model, which otherwise looks like an outage.
+fn llm_unavailable_gate(provider: Option<&str>, local_models_compiled: bool) -> &'static str {
+    if !local_models_compiled && matches!(provider, Some("ollama" | "local")) {
+        "[gate] the company model is a local one, but this server was built without local model support; rebuild it with `--features ollama-provider` or adopt a hosted model.\n"
+    } else {
+        "[gate] worker LLM unavailable; run marked error before task completion.\n"
+    }
+}
+
+/// What the agent said about its own work in a `finalize_response` call.
+fn finalizer_reports_blocked(event: &crate::runtime_control::CompletionEvent) -> Option<bool> {
+    (event.event_type == "tool_start" && event.tool_name.as_deref() == Some("finalize_response"))
+        .then(|| {
+            event
+                .input
+                .as_ref()
+                .and_then(|input| input.get("outcome"))
+                .and_then(Value::as_str)
+                == Some(crate::tools::finalize_tool::OUTCOME_BLOCKED)
+        })
 }
 
 fn merge_shared_package_workflow_ref(
@@ -536,6 +582,14 @@ const NATIVE_WORKER_TERMINAL_TASK_LOCK_SQL: &str = r#"SELECT task.state,
        FROM tasks task
        WHERE task.id=$1 AND task.company_id=$2
        FOR UPDATE OF task"#;
+
+/// Same writes as the `requires-human` route, made by the run's own settlement.
+const NATIVE_WORKER_BLOCKED_TASK_SQL: &str = r#"UPDATE tasks
+       SET requires_human=true,
+           status_reason=CASE WHEN $3='' THEN status_reason
+                              ELSE COALESCE(status_reason,'') || ' | human_queue:' || $3 END,
+           updated_at=now()
+       WHERE id=$1 AND company_id=$2"#;
 
 const NATIVE_WORKER_SUCCESS_TASK_SQL: &str = r#"WITH target AS (
        SELECT id, COALESCE(checked_out_by=$5, FALSE) AS release_checkout
@@ -1338,6 +1392,8 @@ pub(crate) struct NativeWorkerTerminal {
     summary: Option<String>,
     completion_note: Option<String>,
     complete_task: bool,
+    /// Hand the task to a person in the same transaction that ends the run.
+    needs_person: bool,
 }
 
 impl NativeWorkerTerminal {
@@ -1353,6 +1409,16 @@ impl NativeWorkerTerminal {
             summary: summary.map(ToOwned::to_owned),
             completion_note: completion_note.map(ToOwned::to_owned),
             complete_task,
+            needs_person: false,
+        }
+    }
+
+    /// The agent ran to the end and reported that it could not do the work.
+    /// That is neither a finished task nor a broken worker.
+    fn blocked(backend: &str, summary: Option<&str>) -> Self {
+        Self {
+            needs_person: true,
+            ..Self::waiting(backend, summary)
         }
     }
 
@@ -1363,6 +1429,7 @@ impl NativeWorkerTerminal {
             summary: summary.map(ToOwned::to_owned),
             completion_note: None,
             complete_task: false,
+            needs_person: false,
         }
     }
 
@@ -1375,6 +1442,7 @@ impl NativeWorkerTerminal {
             summary: summary.map(ToOwned::to_owned),
             completion_note: None,
             complete_task: false,
+            needs_person: false,
         }
     }
 
@@ -1385,6 +1453,7 @@ impl NativeWorkerTerminal {
             summary: summary.map(ToOwned::to_owned),
             completion_note: None,
             complete_task: false,
+            needs_person: false,
         }
     }
 }
@@ -2287,9 +2356,16 @@ async fn begin_native_worker_dispatch_with_resume_and_envelope_for_branch(
     if let Some(reason) = super::company_capacity::admission_refusal(
         super::company_capacity::lock_company_capacity_tx(&mut tx, company_id, task_id).await?,
     ) {
-        return Err(native_worker_admission_row_not_found(
-            reason, company_id, task_id,
-        ));
+        tracing::warn!(
+            target: "hsm_worker_admission",
+            %company_id,
+            %task_id,
+            admission_stage = reason,
+            "native worker admission refused before execution_start"
+        );
+        return Err(sqlx::Error::Protocol(format!(
+            "{CAPACITY_ADMISSION_REFUSAL_PREFIX}{reason}"
+        )));
     }
     admit_handbook_revision_tx(
         &mut tx,
@@ -3020,6 +3096,16 @@ async fn settle_native_worker_run(
                 has_cost = true;
             }
         }
+    }
+    if terminal.needs_person {
+        sqlx::query(NATIVE_WORKER_BLOCKED_TASK_SQL)
+            .bind(task_id)
+            .bind(company_id)
+            .bind(super::work_package_governance::redact_text(
+                terminal.summary.as_deref().unwrap_or_default().trim(),
+            ))
+            .execute(&mut *tx)
+            .await?;
     }
     let (terminal_summary, terminal_reason) = native_terminal_receipt_reason(&terminal);
     if terminal_reason == Some(NATIVE_TERMINAL_REASON_UNSPECIFIED) {
@@ -5398,6 +5484,9 @@ async fn execute_worker_inner_for_surface_timed(
             if let Some(refusal) = shared_package_admission_http_error(&error) {
                 return Err(refusal);
             }
+            if let Some(refusal) = capacity_admission_http_error(&error) {
+                return Err(refusal);
+            }
             if let Some(refusal) = handbook_admission_http_error(&error) {
                 return Err(refusal);
             }
@@ -5862,6 +5951,10 @@ async fn execute_worker_inner_for_surface_timed(
     let high_risk_bg = high_risk;
     let context_digest_bg = context_digest.clone();
     let host_model_binding_bg = execution_envelope.host_model_binding.clone();
+    let model_provider_bg = host_model_binding_bg
+        .as_ref()
+        .and_then(|binding| binding["provider"].as_str())
+        .map(str::to_owned);
     let host_model_binding_typed_bg = host_model_binding_typed.clone();
     let branch_context_bg = branch.clone();
     let worker_environment_context_bg = worker_environment_context.clone();
@@ -6623,6 +6716,9 @@ async fn execute_worker_inner_for_surface_timed(
                 let live_finalizer_succeeded =
                     std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
                 let live_finalizer_clone = live_finalizer_succeeded.clone();
+                let live_reported_blocked =
+                    std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let live_reported_blocked_clone = live_reported_blocked.clone();
                 // First tool refused because a mutation evidence store is unconfigured.
                 // That is a lane misconfiguration, not something the model can retry
                 // around: every mutating tool will refuse for the whole run while
@@ -6646,6 +6742,10 @@ async fn execute_worker_inner_for_surface_timed(
                         let state = st_live.clone();
                         let counter = live_counter_clone.clone();
                         let finalizer = live_finalizer_clone.clone();
+                        if let Some(blocked) = finalizer_reports_blocked(&event) {
+                            live_reported_blocked_clone
+                                .store(blocked, std::sync::atomic::Ordering::Release);
+                        }
                         let blocked = live_blocked_clone.clone();
                         let host_binding = host_model_binding_bg.clone();
                         async move {
@@ -7202,9 +7302,10 @@ async fn execute_worker_inner_for_surface_timed(
                                     let mut status = "success".to_string();
                                     if worker_reply_is_llm_unavailable(&reply) {
                                         status = "error".to_string();
-                                        log.push_str(
-                                    "[gate] worker LLM unavailable; run marked error before task completion.\n",
-                                );
+                                        log.push_str(llm_unavailable_gate(
+                                            model_provider_bg.as_deref(),
+                                            crate::ollama_client::LOCAL_OLLAMA_COMPILED,
+                                        ));
                                     }
                                     if skill_slug.trim().eq_ignore_ascii_case("validate-delivery")
                                         && !shipping_verdict_present(&reply)
@@ -7695,7 +7796,9 @@ async fn execute_worker_inner_for_surface_timed(
                 }
                 }
 
-                if run_status == "success" && high_risk_bg {
+                let reported_blocked = run_status == "success"
+                    && live_reported_blocked.load(std::sync::atomic::Ordering::Acquire);
+                if run_status == "success" && high_risk_bg && !reported_blocked {
                     let answer = agent_reply.as_deref().unwrap_or("");
                     if let Err(failure) = super::grounded_answer::verify_high_risk_answer(
                         answer,
@@ -7770,7 +7873,9 @@ async fn execute_worker_inner_for_surface_timed(
                 let terminal_summary = agent_reply
                     .as_deref()
                     .map(|reply| truncate_worker_log(reply, WORKER_STIGMERGIC_NOTE_MAX_CHARS));
-                let terminal = if run_status == "success" {
+                let terminal = if reported_blocked {
+                    NativeWorkerTerminal::blocked(&worker_backend_bg, terminal_summary.as_deref())
+                } else if run_status == "success" {
                     NativeWorkerTerminal::success(
                         &worker_backend_bg,
                         terminal_summary.as_deref(),
@@ -7832,7 +7937,7 @@ async fn execute_worker_inner_for_surface_timed(
                 }
             };
                 let projected_run_status = projected_run.0;
-                if projected_run_status == "success"
+                if matches!(projected_run_status.as_str(), "success" | "waiting")
                     && projected_run.1.is_some()
                     && projected_run.2.is_some()
                 {
