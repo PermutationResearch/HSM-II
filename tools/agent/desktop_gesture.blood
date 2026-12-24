@@ -1,0 +1,146 @@
+namespace agent
+
+// Gestures with the real mouse and keyboard, in one call or step by step, by a
+// lease the person gave. What a gesture holds is also written down for the
+// listener, which lets go of it when the person touches anything.
+
+@derive(std.Json)
+priv struct Gesture { window: str = "", left: u64 = 0, top: u64 = 0, keys: Vec<str> = [], buttons: Vec<str> = [] }
+
+const STEPS: str = "start, startDrag, advance, moveRelative, holdKey, releaseKey, holdButton, releaseButton, scrollPage, scrollElement"
+
+/// The steps as words for the person, checked before any of them is made.
+priv fn told_steps(steps: Vec<GestureStep>, begins: bool) -> str fails { Failed } {
+    if steps.is_empty() { fail Failed { why: "a gesture needs steps" } }
+    if begins && !one_of(["start", "startDrag"], steps[0].op) { fail Failed { why: "a gesture's first step is start or startDrag" } }
+    if steps.len() > 64 { fail Failed { why: "a gesture has at most 64 steps" } }
+    let out: Vec<str> = []
+    for k in 0..steps.len() {
+        let step = steps[k].clone()
+        let said = match step.op {
+            "start" | "startDrag" => { if k > 0 || !begins { fail Failed { why: "${step.op} is the first step alone" } }; "${step.op} at ${step.x},${step.y}" },
+            "advance" => "go to ${step.x},${step.y}",
+            "moveRelative" => "move by ${step.x},${step.y}",
+            "holdKey" | "releaseKey" => { if step.key.is_empty() || step.key.starts_with("-") { fail Failed { why: "${step.op} needs key" } }; "${step.op} ${step.key}" },
+            "holdButton" | "releaseButton" => "${step.op} ${step.button}",
+            "scrollPage" => "scroll ${step.pages} page(s)",
+            "scrollElement" => { if step.reference.is_empty() { fail Failed { why: "scrollElement needs reference, an element of `tree`" } }; "scroll element ${step.reference} ${step.pages} page(s)" },
+            _ => fail Failed { why: "a step is one of $STEPS" },
+        }
+        out.push(said)
+    }
+    std.text.join(out, ", ")
+}
+
+/// Where an element of the tree is, in the pixels of the screen.
+priv fn Shop.element_place(s: Shop, reference: str) -> (str, str) needs { Machine } fails { Failed } {
+    let all = s.accessible(Move { action: "tree" })?
+    for line in std.text.lines(all) {
+        if !std.text.trim(line).starts_with("[$reference] ") { continue }
+        let at = std.text.find(line, " at ") ?? continue
+        let pair = std.text.split(std.text.split_whitespace(line[at + 4..line.len()])[0].clone(), ",")
+        if pair.len() == 2 {
+            return s.real(std.num.parse_u64(pair[0]) ?? 0, std.num.parse_u64(pair[1]) ?? 0)?
+        }
+    }
+    fail Failed { why: "there is no element $reference with a place on the screen; take `tree` again" }
+}
+
+/// Adds the steps to one command of the platform's own, and keeps what is held.
+priv fn Shop.step_words(s: Shop, steps: Vec<GestureStep>, mut held: Gesture, mut words: Vec<str>) needs { Machine } fails { Failed } {
+    let linux = std.os.linux()
+    for step in steps {
+        let button: str = match step.button { "left" => "1", "middle" => "2", "right" => "3", _ => fail Failed { why: "button is left, middle or right" } }
+        let x: str = "${held.left.to_i64() + step.x}"
+        let y: str = "${held.top.to_i64() + step.y}"
+        let key: str = if step.key.is_empty() { "" } else if linux { x_keys(step.key) } else { mac_keys(step.key).0 }
+        let pages: i64 = std.num.clamp(if step.pages < 0 { 0 - step.pages } else { step.pages }, 1, 20)
+        let more: Vec<str> = match step.op {
+            "start" | "advance" => if linux { ["mousemove", "--sync", x, y] } else { ["move", x, y] },
+            "startDrag" => { held.buttons.push(button.clone()); if linux { ["mousemove", "--sync", x, y, "mousedown", button.clone()] } else { ["move", x, y, "down", button.clone()] } },
+            "moveRelative" => if linux { ["mousemove_relative", "--sync", "--", "${step.x}", "${step.y}"] } else { ["rel", "${step.x}", "${step.y}"] },
+            "holdKey" => { held.keys.push(key.clone()); ["keydown", key.clone()] },
+            "releaseKey" => ["keyup", key.clone()],
+            "holdButton" => { held.buttons.push(button.clone()); if linux { ["mousedown", button.clone()] } else { ["down", button.clone()] } },
+            "releaseButton" => if linux { ["mouseup", button.clone()] } else { ["up", button.clone()] },
+            "scrollPage" => if linux { ["key", "--repeat", "$pages", if step.pages < 0 { "Page_Up" } else { "Page_Down" }] } else { ["page", "${step.pages}"] },
+            _ => {
+                let (ex, ey) = s.element_place(step.reference)?
+                if linux { ["mousemove", "--sync", ex, ey, "click", "--repeat", "${pages * 8}", "--delay", "20", if step.pages < 0 { "4" } else { "5" }] } else { ["move", ex, ey, "wheel", "${step.pages * 8}"] }
+            },
+        }
+        for w in more { words.push(w.clone()) }
+        if linux { words.push("sleep"); words.push("0.05") }
+    }
+}
+
+/// The command that lets go of everything held, or nothing.
+priv fn release_words(held: Gesture) -> Vec<str> needs { Machine } fails { Failed } {
+    let linux = std.os.linux()
+    let words: Vec<str> = if linux { ["xdotool"] } else { [mac_hands()?, "gesture"] }
+    let empty = words.len()
+    for b in held.buttons { words.push(if linux { "mouseup" } else { "up" }); words.push(b.clone()) }
+    for k in held.keys { words.push("keyup"); words.push(k.clone()) }
+    if words.len() == empty { return [] }
+    words
+}
+
+priv fn held_file() -> str needs { std.sys.Env } { desk_of("person/held") }
+
+/// Lets go of what a gesture still holds and forgets it.
+pub fn Shop.end_gesture(s: Shop) needs { Machine } {
+    let file = s.scoped_file("gesture")
+    let .Some(text) = file_text(file) else { return }
+    let held = std.json.decode<Gesture>(text) ?? Gesture {}
+    let let_up = try release_words(held)
+    if let_up is .Ok(words) && !words.is_empty() { let _ = try desk_plain(words) }
+    for f in [file.clone(), held_file()] { let _ = try std.sys.Fs.remove(f) }
+}
+
+/// Makes steps of a gesture; where it does not stay open, all it holds is let go.
+priv fn Shop.make_steps(s: Shop, steps: Vec<GestureStep>, mut held: Gesture, stays: bool) needs { Machine } fails { Failed } {
+    let words: Vec<str> = if std.os.linux() { ["xdotool"] } else { [mac_hands()?, "gesture"] }
+    s.step_words(steps, mut held, mut words)?
+    let file = s.scoped_file("gesture")
+    put_text(file, std.json.encode(held.clone()))?
+    let let_up = release_words(held)?
+    if let_up.is_empty() { let _ = try std.sys.Fs.remove(held_file()) } else { put_text(held_file(), std.text.join(let_up, "\n"))? }
+    let made = try desk_run(words)
+    if made is .Err(e) { s.end_gesture(); fail e }
+    if !stays { s.end_gesture() }
+}
+
+pub fn Shop.gesture(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
+    if std.os.linux() && wayland() { fail Failed { why: "a gesture is made on an X display or a Mac, not on Wayland" } }
+    if file_text(s.scoped_file("lease")) is .None { fail Failed { why: "a gesture takes the real mouse: `control` with op acquire first" } }
+    let open: Option<Gesture> = match file_text(s.scoped_file("gesture")) { .Some(t) => .Some(std.json.decode<Gesture>(t) ?? Gesture {}), .None => .None }
+    match a.action {
+        "gesture" | "gesture_start" => {
+            if a.window.is_empty() { fail Failed { why: "${a.action} needs window" } }
+            if open is .Some(_) { fail Failed { why: "a gesture is open; gesture_finish it first" } }
+            let said = told_steps(a.steps, true)?
+            let stays = a.action == "gesture_start"
+            s.dismiss_canvas()?
+            asked("make this gesture in window ${a.window}: $said${if stays { ", and hold it until it is finished" } else { "" }}")?
+            let id = window_id(a.window)?
+            let (x, y, _, _) = window_box(id)?
+            raise_window(id)?
+            let fresh = Gesture { window: id.clone(), left: x, top: y }
+            s.make_steps(a.steps, mut fresh, stays)?
+            if stays { "held: $said" } else { "made: $said" }
+        },
+        _ => {
+            let held = open ?? fail Failed { why: "no gesture is open; gesture_start makes one" }
+            if a.action == "gesture_finish" { s.end_gesture(); return "finished" }
+            // The listener let go when the person touched something.
+            let holds = !held.keys.is_empty() || !held.buttons.is_empty()
+            if holds && !(std.sys.Fs.exists(held_file()) ?? false) { let _ = try std.sys.Fs.remove(s.scoped_file("gesture")); fail Failed { why: "UserIntervened: the gesture ended when you used the mouse or keyboard" } }
+            if a.action == "gesture_refresh" { return s.capture(Move { action: "screenshot", window: held.window.clone() })? }
+            let said = told_steps(a.steps, false)?
+            asked("go on with the gesture in window ${held.window}: $said")?
+            let going = held
+            s.make_steps(a.steps, mut going, true)?
+            "made: $said"
+        },
+    }
+}

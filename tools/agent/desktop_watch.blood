@@ -1,0 +1,252 @@
+namespace agent
+
+// The person comes first. While the model can move the real mouse and
+// keyboard, a small program listens for theirs: Escape during a call stops the
+// desktop for that chat, and a key or button of theirs stops the input being
+// sent. Nothing is sent that cannot be watched.
+
+/// How long the person must have left mouse and keyboard alone before ours moves.
+const QUIET_NS: i64 = 5_000_000_000
+
+/// On X, the listener. Events of the XTEST devices are ours while we send, but
+/// an Escape we did not send; every other event is the person's.
+priv const WATCH_PY: str = r#"
+import ctypes as C, os, select, signal, subprocess, sys
+folder, owner = sys.argv[1], int(sys.argv[2])
+x, xi = C.CDLL("libX11.so.6"), C.CDLL("libXi.so.6")
+class Mask(C.Structure): _fields_ = [("deviceid", C.c_int), ("mask_len", C.c_int), ("mask", C.c_char_p)]
+class Device(C.Structure): _fields_ = [("deviceid", C.c_int), ("name", C.c_char_p), ("use", C.c_int), ("attachment", C.c_int), ("enabled", C.c_int), ("num_classes", C.c_int), ("classes", C.c_void_p)]
+class Cookie(C.Structure): _fields_ = [("type", C.c_int), ("serial", C.c_ulong), ("send_event", C.c_int), ("display", C.c_void_p), ("extension", C.c_int), ("evtype", C.c_int), ("cookie", C.c_uint), ("data", C.c_void_p)]
+class Event(C.Union): _fields_ = [("cookie", Cookie), ("pad", C.c_long * 24)]
+class Raw(C.Structure): _fields_ = [("type", C.c_int), ("serial", C.c_ulong), ("send_event", C.c_int), ("display", C.c_void_p), ("extension", C.c_int), ("evtype", C.c_int), ("time", C.c_ulong), ("deviceid", C.c_int), ("sourceid", C.c_int), ("detail", C.c_int)]
+x.XOpenDisplay.restype = C.c_void_p
+x.XKeysymToKeycode.argtypes = [C.c_void_p, C.c_ulong]
+x.XDefaultRootWindow.argtypes = [C.c_void_p]
+x.XDefaultRootWindow.restype = C.c_ulong
+for f in (x.XPending, x.XConnectionNumber, x.XSync): f.argtypes = [C.c_void_p] + ([C.c_int] if f is x.XSync else [])
+x.XNextEvent.argtypes = [C.c_void_p, C.POINTER(Event)]
+x.XGetEventData.argtypes = x.XFreeEventData.argtypes = [C.c_void_p, C.POINTER(Cookie)]
+x.XQueryExtension.argtypes = [C.c_void_p, C.c_char_p, C.POINTER(C.c_int), C.POINTER(C.c_int), C.POINTER(C.c_int)]
+xi.XIQueryVersion.argtypes = [C.c_void_p, C.POINTER(C.c_int), C.POINTER(C.c_int)]
+xi.XIQueryDevice.argtypes = [C.c_void_p, C.c_int, C.POINTER(C.c_int)]
+xi.XIQueryDevice.restype = C.POINTER(Device)
+xi.XISelectEvents.argtypes = [C.c_void_p, C.c_ulong, C.POINTER(Mask), C.c_int]
+d = x.XOpenDisplay(None)
+if not d: sys.exit("there is no X display")
+opcode, a, b = C.c_int(), C.c_int(), C.c_int()
+major, minor = C.c_int(2), C.c_int(2)
+if not x.XQueryExtension(d, b"XInputExtension", opcode, a, b) or xi.XIQueryVersion(d, major, minor): sys.exit("this X server has no XInput 2.2")
+count = C.c_int()
+found = xi.XIQueryDevice(d, 0, count)
+ours = {found[i].deviceid for i in range(count.value) if b"XTEST" in found[i].name}
+bits = bytearray(4)
+for kind in (13, 15): bits[kind >> 3] |= 1 << (kind & 7)
+mask = Mask(1, 4, bytes(bits))
+xi.XISelectEvents(d, x.XDefaultRootWindow(d), mask, 1)
+x.XSync(d, 0)
+escape = x.XKeysymToKeycode(d, 0xff1b)
+def at(name): return os.path.join(folder, name)
+def read(name):
+    try: return open(at(name)).read()
+    except OSError: return ""
+def put(path, text):
+    with open(path, "w") as f: f.write(text)
+def let_go():
+    words = read("held").split("\n")
+    if words[0]:
+        os.remove(at("held"))
+        subprocess.call(words)
+put(at("pid"), str(os.getpid()))
+event = Event()
+while True:
+    while x.XPending(d):
+        x.XNextEvent(d, event)
+        c = event.cookie
+        if c.type != 35 or c.extension != opcode.value or not x.XGetEventData(d, c): continue
+        raw = C.cast(c.data, C.POINTER(Raw)).contents
+        esc = c.evtype == 13 and raw.detail == escape
+        source = raw.sourceid
+        x.XFreeEventData(d, c)
+        acting = read("acting").split()
+        if acting and source in ours and not (esc and acting[1] == "0"): continue
+        put(at("last"), "")
+        let_go()
+        if acting:
+            try: os.kill(int(acting[0]), signal.SIGKILL)
+            except (OSError, ValueError): pass
+        chat = read("calling")
+        if esc and chat: put(os.path.join(chat, "person-stopped"), "")
+    try: os.kill(owner, 0)
+    except OSError:
+        let_go()
+        sys.exit()
+    if not os.path.isdir(folder): sys.exit()
+    select.select([x.XConnectionNumber(d)], [], [], 0.2)
+"#
+
+/// The same on a Mac, where events of the person's own hands carry no process.
+priv const WATCH_C: str = r#"#include <ApplicationServices/ApplicationServices.h>
+#include <signal.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+static const char *folder;
+
+static void named(char *into, size_t size, const char *dir, const char *name) { snprintf(into, size, "%s/%s", dir, name); }
+static int slurp(const char *name, char *into, size_t size) {
+  char path[2048];
+  named(path, sizeof path, folder, name);
+  FILE *f = fopen(path, "r");
+  if (!f) return 0;
+  size_t n = fread(into, 1, size - 1, f);
+  into[n] = 0;
+  fclose(f);
+  return n > 0;
+}
+static void put(const char *dir, const char *name, const char *text) {
+  char path[2048];
+  named(path, sizeof path, dir, name);
+  FILE *f = fopen(path, "w");
+  if (f) { fputs(text, f); fclose(f); }
+}
+
+/* Lets go of what a gesture holds: the words of a command, a line each. */
+static void let_go(void) {
+  static char words[4096];
+  char *argv[64], path[2048];
+  int n = 0;
+  if (!slurp("held", words, sizeof words)) return;
+  for (char *w = strtok(words, "\n"); w && n < 63; w = strtok(NULL, "\n")) argv[n++] = w;
+  argv[n] = NULL;
+  named(path, sizeof path, folder, "held");
+  unlink(path);
+  if (n && fork() == 0) { execv(argv[0], argv); _exit(1); }
+}
+
+static CGEventRef heard(CGEventTapProxy proxy, CGEventType type, CGEventRef e, void *arg) {
+  (void)proxy; (void)arg;
+  if (CGEventGetIntegerValueField(e, kCGEventSourceUnixProcessID) != 0) return e;
+  int esc = type == kCGEventKeyDown && CGEventGetIntegerValueField(e, kCGKeyboardEventKeycode) == 53;
+  char acting[64], chat[2048];
+  put(folder, "last", "");
+  let_go();
+  if (slurp("acting", acting, sizeof acting)) { int pid = atoi(acting); if (pid > 1) kill(pid, SIGKILL); }
+  if (esc && slurp("calling", chat, sizeof chat)) put(chat, "person-stopped", "");
+  return e;
+}
+
+int main(int argc, char **argv) {
+  if (argc < 3) return 2;
+  folder = argv[1];
+  pid_t owner = atoi(argv[2]);
+  CGEventMask mask = CGEventMaskBit(kCGEventKeyDown) | CGEventMaskBit(kCGEventLeftMouseDown) | CGEventMaskBit(kCGEventRightMouseDown) | CGEventMaskBit(kCGEventOtherMouseDown) | CGEventMaskBit(kCGEventScrollWheel);
+  CFMachPortRef tap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionListenOnly, mask, heard, NULL);
+  if (!tap) { fprintf(stderr, "macOS has not allowed this terminal under Privacy & Security > Input Monitoring\n"); return 1; }
+  CFRunLoopSourceRef source = CFMachPortCreateRunLoopSource(NULL, tap, 0);
+  CFRunLoopAddSource(CFRunLoopGetCurrent(), source, kCFRunLoopCommonModes);
+  CGEventTapEnable(tap, true);
+  char pid[32];
+  snprintf(pid, sizeof pid, "%d", getpid());
+  put(folder, "pid", pid);
+  while (kill(owner, 0) == 0 && access(folder, F_OK) == 0) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.2, false);
+  let_go();
+  return 0;
+}
+"#
+
+priv fn watch_file(name: str) -> str needs { std.sys.Env } { std.path.join(desk_of("person"), name) }
+
+priv fn watching() -> bool needs { Machine } {
+    Posix.alive((std.num.parse_u64(file_text(watch_file("pid")) ?? "") ?? 0).to_i32())
+}
+
+/// Wayland gives no program a way to hear the person's input.
+priv fn unheard() -> bool needs { std.sys.Env } { std.os.linux() && wayland() }
+
+/// Starts the listener where it does not run. It goes when `owner` does.
+pub fn watch_person(owner: i32) needs { Machine } fails { Failed } {
+    if unheard() || watching() { return }
+    let folder = desk_of("person")
+    try {
+        std.sys.Fs.make_dir_all(folder)?
+        for name in ["pid", "acting", "calling"] { let _ = try std.sys.Fs.remove(watch_file(name)) }
+    } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write: ${kind.message()}" } }
+    let words: Vec<str> = if std.os.linux() { ["/usr/bin/python3", "-I", "-c", WATCH_PY.clone()] } else { [mac_built("watch", "c", WATCH_C, ["-framework", "ApplicationServices"])?] }
+    let cmd = std.sys.command(words[0])
+    for w in words[1..words.len()] { std.sys.arg(mut cmd, w) }
+    for w in [folder.clone(), "$owner"] { std.sys.arg(mut cmd, w) }
+    let child = try { std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true })? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot listen for your input: ${kind.message()}" } }
+    match child.detach() {
+        .Ok(_) => {},
+        .Err(std.sys.IoDetachError { child: still, .. }) => { std.sys.IoChild.abort(move still) },
+    }
+    // Where it cannot listen it ends at once; input is then refused.
+    let until = std.sys.Clock.wall().ns + 3_000_000_000
+    while !watching() && std.sys.Clock.wall().ns < until && !Halt.asked() { std.sys.Clock.sleep(std.time.millis(20)) }
+}
+
+/// Marks that a call of this chat is running, or that none is.
+pub fn Shop.calling(s: Shop, running: bool) needs { Machine } {
+    if running { let _ = try std.sys.Fs.write(watch_file("calling"), std.bytes.of_str(s.desk())) }
+    else { let _ = try std.sys.Fs.remove(watch_file("calling")) }
+}
+
+/// The person pressed Escape while this chat was at the desktop.
+pub fn Shop.stopped_by_person(s: Shop) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(std.path.join(s.desk(), "person-stopped")) ?? false }
+
+pub fn Shop.go_on(s: Shop) needs { std.sys.Fs } { let _ = try std.sys.Fs.remove(std.path.join(s.desk(), "person-stopped")) }
+
+/// Whether these words move the real mouse or keyboard.
+pub fn is_input(words: [str]) -> bool {
+    if words.len() < 2 { return false }
+    if words[0] == "xdotool" {
+        for w in words { if one_of(["click", "mousemove", "mousedown", "mouseup", "key", "type", "keydown", "keyup"], w) { return true } }
+        return false
+    }
+    words[0].contains("/hands-") && one_of(["click", "click_to", "move", "drag", "path", "scroll", "type", "type_to", "key", "key_to", "hold_key", "hold_button", "gesture"], words[1])
+}
+
+/// When the person last touched anything, as far as the listener heard.
+priv fn last_touch() -> i64 needs { std.sys.Fs, std.sys.Env } {
+    let seen = try std.sys.Fs.stat(watch_file("last"))
+    match seen { .Ok(m) => m.modified.ns, .Err(_) => 0 }
+}
+
+/// Lets go of what an interrupted command of xdotool still holds.
+priv fn let_go(words: [str]) needs { Machine } {
+    for i in 0..words.len() {
+        if i + 1 >= words.len() || words[0] != "xdotool" { break }
+        let up = match words[i] { "keydown" => "keyup", "mousedown" => "mouseup", _ => "" }
+        if !up.is_empty() { let _ = try desk_plain(["xdotool", up.clone(), words[i + 1].clone()]) }
+    }
+}
+
+/// Sends real input once the person has left things alone, and stops sending
+/// the moment they do not.
+pub fn guarded_run(words: [str], input: str) -> str needs { Machine } fails { Failed } {
+    if unheard() { return desk_plain(words, input)? }
+    if !watching() { fail Failed { why: "UserIntervened: your mouse and keyboard cannot be listened to here, so no input is sent (on Linux this needs python3 and libXi; on a Mac, Input Monitoring for this terminal)" } }
+    let deadline = std.sys.Clock.wall().ns + 30_000_000_000
+    while std.sys.Clock.wall().ns - last_touch() < QUIET_NS {
+        if std.sys.Clock.wall().ns > deadline || Halt.asked() { fail Failed { why: "UserIntervened: you are using the mouse or keyboard; nothing was sent" } }
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+    let began = last_touch()
+    // An Escape of our own is not a stop.
+    let escapes: str = "0"
+    for w in words { if w.contains("Escape") { escapes = "1" } }
+    let wrapped: Vec<str> = ["/bin/bash", "-c", "printf '%s %s' $$$$ \"$$1\" > \"$$2\"; shift 2; exec \"$$@\"", "input", escapes.clone(), watch_file("acting")]
+    for w in words { wrapped.push(w.clone()) }
+    let ran = try desk_plain(wrapped, input)
+    // Our own events are still on their way to the listener.
+    std.sys.Clock.sleep(std.time.millis(100))
+    let _ = try std.sys.Fs.remove(watch_file("acting"))
+    if last_touch() != began {
+        let_go(words)
+        fail Failed { why: "UserIntervened: you used the mouse or keyboard, so the input stopped; some of it may have landed" }
+    }
+    match ran { .Ok(said) => said, .Err(e) => fail e }
+}

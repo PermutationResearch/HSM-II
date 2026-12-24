@@ -64,7 +64,8 @@ test("a listed app is started, driven and ended", async (t) => {
     }
   };
   assert.ok(running());
-  await ok({ action: "close" });
+  await ok({ action: "open", name: "two", app: path });
+  await ok({ action: "close", kill: true });
   await new Promise((r) => setTimeout(r, 1500));
   assert.equal(running(), "");
 });
