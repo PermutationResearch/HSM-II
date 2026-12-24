@@ -1208,3 +1208,20 @@ test("a command the agent proposes waits on the line until Enter", { skip }, asy
     await shows(m, tab, "proposed-42");
   }
 });
+
+test("notes belong to the session and to the pane", { skip }, async (t) => {
+  const m = machine(t);
+  m.env.LOOK_NOTES = path.join(m.root, "notes");
+  await m.start();
+  const kept = m.pane("1.1").kept;
+  m.ok("do", "pane_note");
+  await until(() => existsSync(path.join(m.env.LOOK_NOTES, `block-${kept}.md`)), "the pane's note");
+  const note = await focused(m);
+  await shows(m, note, "Pane note");
+  m.ok("focus", "1.1");
+  m.ok("do", "session_note");
+  await until(
+    () => existsSync(path.join(m.env.LOOK_NOTES, "session-main.md")),
+    "the session's note",
+  );
+});

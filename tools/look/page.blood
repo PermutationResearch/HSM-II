@@ -25,7 +25,7 @@ pub enum Place {
 }
 
 @derive(Eq, Show)
-pub struct Row { pub text: str, pub tone: Tone = .Plain, pub place: Place = .Nowhere, pub marked: bool = false }
+pub struct Row { pub text: str, pub tone: Tone = .Plain, pub place: Place = .Nowhere, pub marked: bool = false, pub inks: Vec<Ink> = [] }
 
 pub struct Page {
     pub place: Place
@@ -212,7 +212,16 @@ pub fn draw(s: State) -> str {
         if at >= p.rows.len() { line(mut out, s.width, i + 2, "", ""); continue }
         let r: view Row = p.rows[at]
         let mark = if r.marked { "▌" } else if (p.place is .Diff { .. } || p.place is .File(_)) && !p.text { " " } else { "" }
-        line(mut out, s.width, i + 2, "${color(r.tone)}${if !p.text && at == p.at { "\u{1b}[7m" } else { "" }}", "$mark${r.text}")
+        let style = "${color(r.tone)}${if !p.text && at == p.at { "\u{1b}[7m" } else { "" }}"
+        if r.inks.is_empty() {
+            line(mut out, s.width, i + 2, style, "$mark${r.text}")
+        } else {
+            // A colored line of a file, already without controls.
+            let text = "$mark${r.text}"
+            let inks: Vec<Ink> = []
+            for x in r.inks { inks.push(Ink { lo: x.lo + mark.len(), hi: x.hi + mark.len(), scope: x.scope.clone() }) }
+            out.push("\u{1b}[${i + 2};1H\u{1b}[0m\u{1b}[K${painted(text, inks, [], s.width)}")
+        }
     }
     let foot = if s.asking == .Say { "${s.label}: ${s.words}▏" } else if s.asking == .Sure { "${s.label}?  y does it" } else if s.asking == .Find { "/${s.words}▏" } else if s.asking == .NewBranch { "New branch: ${s.words}▏" } else if !s.said.is_empty() { plain(s.said) } else { help(p) }
     line(mut out, s.width, s.height, if s.asking != .Nothing || !s.said.is_empty() { "\u{1b}[33m" } else { "\u{1b}[2m" }, foot)

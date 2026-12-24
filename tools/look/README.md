@@ -74,3 +74,38 @@ that the repository names, such as an external diff.
     blood test && blood build -o look && node --test
 
 The tests run it in a real terminal through [`keep`](../keep/README.md).
+
+## The editor
+
+`look edit FILE[:LINE]`, and `e` in the viewer when neither `VISUAL` nor `EDITOR`
+is set.
+
+| Key                  | What it does                                                                 |
+| -------------------- | ---------------------------------------------------------------------------- |
+| ^S, ^Z, ^Y, ^Q       | save, undo, redo, quit                                                       |
+| ^D                   | one more cursor at the next place this word stands                           |
+| alt-j, alt-k         | one more cursor below or above; esc keeps one                                |
+| ^T                   | fold or unfold the deeper lines below                                        |
+| ^_ (ctrl-/) or alt-c | comment or uncomment                                                         |
+| ^F, ^G               | find, go to a line                                                           |
+| ^N                   | complete: the language server, note names after `[[`, else words of the text |
+| alt-d or F12         | follow a `[[link]]` or go to the definition; alt-b comes back                |
+| alt-r or F2, alt-a   | rename everywhere, what the server offers                                    |
+| alt-m                | Markdown formatted (on for `.md`; the line with the cursor is as written)    |
+| alt-s                | auto-save on or off, kept for next time                                      |
+
+A quit saves nothing and loses nothing: unsaved text is kept in
+`~/.local/state/look/drafts` and comes back when the file is opened again.
+
+Colors come from `.sublime-syntax` files: built-in ones for Rust, Blood, Python,
+JavaScript and TypeScript, shell, C-like languages, data files and Markdown, and
+yours in `~/.config/look/syntaxes`. Read are `variables`, `contexts`, `match`,
+`scope`, `captures`, `push`, `set`, `pop`, `include` and `meta_scope`; `embed`,
+`branch_point` and `extends` are not. `look highlight FILE` prints a file colored.
+
+The language server for a file name ending is set in `~/.config/look/languages`,
+one `ending = command` per line; without it rust-analyzer, pylsp, gopls,
+typescript-language-server, clangd or bls is tried. Diagnostics are not shown.
+
+`look note new`, `look note session NAME` and `look note block ID` open Markdown
+notes in `~/.local/share/look/notes`.

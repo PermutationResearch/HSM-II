@@ -25,6 +25,9 @@ priv fn bt_do_list() -> Vec<BtDo> {
         BtDo { name: "send_to_agent", title: "Send Selection to Agent", group: "Agents" },
         BtDo { name: "notification_center", title: "Notification Center", group: "Agents" },
         BtDo { name: "open_file", title: "Open File by Name…", group: "Files" },
+        BtDo { name: "new_note", title: "New Note", group: "Files" },
+        BtDo { name: "session_note", title: "Session Note", group: "Files" },
+        BtDo { name: "pane_note", title: "Pane Note", group: "Files" },
         BtDo { name: "task_manager", title: "Task Manager", group: "Panes" },
         BtDo { name: "move_to_session", title: "Move Pane to Session…", group: "Panes" },
         BtDo { name: "move_to_window", title: "Move Pane to Window…", group: "Panes" },
@@ -127,6 +130,9 @@ priv fn bt_do(mut app: BtApp, win_id: u64, n: u64, mux: view BtMux, now_ns: u64)
         "agent_usage" => bt_agent_open(mut app, win_id, ["usage"], true, mux, now_ns),
         "send_to_agent" => bt_send_selection(mut app, win_id, mux, now_ns),
         "open_file" => bt_look_open(mut app, win_id, ["find"], mux, now_ns),
+        "new_note" => bt_look_open(mut app, win_id, ["note", "new"], mux, now_ns),
+        "session_note" => bt_note_of(mut app, win_id, "session", mux, now_ns),
+        "pane_note" => bt_note_of(mut app, win_id, "block", mux, now_ns),
         "task_manager" => bt_look_open(mut app, win_id, ["processes"], mux, now_ns),
         "notification_center" => {
             let me: str = bt_myself()
@@ -269,6 +275,18 @@ priv fn bt_park(mut app: BtApp, win_id: u64, mux: view BtMux, now_ns: u64) needs
     let _ = ly_close_pane(mut app.wins[wi].model.ws, pane)
     bt_sync_window_layout(mut app, win_id, mux, now_ns, false)
     bt_set_toast(mut app, win_id, "Parked; its program runs on", now_ns)
+}
+
+/// The note that goes with this session, or with the pane that has the keyboard.
+priv fn bt_note_of(mut app: BtApp, win_id: u64, which: str, mux: view BtMux, now_ns: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return }
+    let name: str = app.wins[wi].model.session.clone()
+    if which == "block" {
+        let .Some(pane) = ly_active_pane(app.wins[wi].model.ws) else { return }
+        let .Some(pi) = bt_find_pane_idx(app.wins[wi].model.panes.view_of(), pane) else { return }
+        name = app.wins[wi].model.panes[pi].kept.clone()
+    }
+    bt_look_open(mut app, win_id, ["note", which.clone(), name], mux, now_ns)
 }
 
 /// Whether the program kept as `name` runs, waiting up to two seconds for it.

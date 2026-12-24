@@ -837,3 +837,230 @@ test("stages what a description names, and sets how Git signs", () => {
   assert.equal(git(dir, "config", "commit.gpgsign"), "true\n");
   w.type("q");
 });
+
+// The editor ------------------------------------------------------------------
+
+/** A folder and an environment of the editor's own, so drafts stay inside. */
+function desk(name, files) {
+  const dir = path.join(base, name);
+  mkdirSync(dir, { recursive: true });
+  for (const [f, text] of Object.entries(files)) {
+    mkdirSync(path.dirname(path.join(dir, f)), { recursive: true });
+    writeFileSync(path.join(dir, f), text);
+  }
+  const own = {
+    HOME: dir,
+    XDG_STATE_HOME: path.join(dir, "state"),
+    LOOK_NOTES: path.join(dir, "notes"),
+  };
+  const read = (f) => readFileSync(path.join(dir, f), "utf8");
+  return { dir, own, read, edit: (id, f) => openWith(id, own, "edit", path.join(dir, f)) };
+}
+
+const settled = () => new Promise((done) => setTimeout(done, 700));
+
+/** Waits until a file holds exactly this. */
+async function holds(d, f, text) {
+  for (let i = 0; i < 60; i++) {
+    if (existsSync(path.join(d.dir, f)) && d.read(f) === text) return;
+    await new Promise((done) => setTimeout(done, 100));
+  }
+  assert.equal(d.read(f), text);
+}
+
+test("edits with many cursors, undoes, saves and comments", async () => {
+  const d = desk("ed-many", { "t.txt": "aa = 1\naa = 2\naa\n" });
+  const w = d.edit("ed-many", "t.txt");
+  w.see("aa = 2");
+  w.press("ctrl-d", "ctrl-d");
+  w.see("3 cursors");
+  w.type("x");
+  w.press("ctrl-s");
+  await holds(d, "t.txt", "xaa = 1\nxaa = 2\nxaa\n");
+  w.press("ctrl-z", "ctrl-s");
+  await holds(d, "t.txt", "aa = 1\naa = 2\naa\n");
+  w.press("ctrl-y", "ctrl-s");
+  await holds(d, "t.txt", "xaa = 1\nxaa = 2\nxaa\n");
+  w.press("esc");
+  await settled();
+  w.type("\u001f");
+  w.press("ctrl-s");
+  await holds(d, "t.txt", "xaa = 1\nxaa = 2\n# xaa\n");
+  w.press("home", "up", "up", "alt-j");
+  w.see("2 cursors");
+  w.type("> ");
+  w.press("ctrl-s");
+  await holds(d, "t.txt", "> xaa = 1\n> xaa = 2\n# xaa\n");
+});
+
+test("folds a block and keeps unsaved text over a quit, or saves it itself", async () => {
+  const d = desk("ed-fold", { "f.py": "def one():\n    inside = 1\n    more = 2\nafter = 3\n" });
+  const w = d.edit("ed-fold", "f.py");
+  w.see("inside");
+  w.press("ctrl-t");
+  w.see("2 lines");
+  assert.doesNotMatch(w.screen(), /inside/);
+  w.press("ctrl-t");
+  w.see("inside");
+  w.press("end");
+  w.type("  # kept");
+  w.see("# kept");
+  w.press("ctrl-q");
+  await settled();
+  assert.doesNotMatch(d.read("f.py"), /kept/, "a quit saves nothing");
+  const again = d.edit("ed-fold-2", "f.py");
+  again.see("Unsaved text from before");
+  again.see("# kept");
+  again.press("ctrl-s");
+  await holds(d, "f.py", "def one():  # kept\n    inside = 1\n    more = 2\nafter = 3\n");
+  again.press("alt-s");
+  again.see("Auto-save is on");
+  again.press("end");
+  again.type("!");
+  await holds(d, "f.py", "def one():  # kept!\n    inside = 1\n    more = 2\nafter = 3\n");
+});
+
+test("colors source text, with a syntax of one's own", () => {
+  const d = desk("ed-color", {
+    "c.rs": '// note\nfn main() { let s = "hi"; }\n',
+    ".config/look/syntaxes/frob.sublime-syntax":
+      "%YAML 1.2\n---\nname: Frob\nfile_extensions:\n  - frob\nvariables:\n  word: '[a-z]+'\ncontexts:\n  main:\n    - match: 'let ({{word}})'\n      captures:\n        1: entity.name\n    - match: '<'\n      push: angle\n  angle:\n    - meta_scope: string.quoted\n    - match: '>'\n      pop: true\n",
+    "x.frob": "let thing <a\nb> done\n",
+  });
+  const paint = (f) =>
+    execFileSync(LOOK, ["highlight", path.join(d.dir, f)], {
+      env: { ...env, ...d.own },
+      encoding: "utf8",
+    });
+  const rust = paint("c.rs");
+  assert.match(rust, /\u001b\[90m\/\/ note/);
+  assert.match(rust, /\u001b\[34mfn/);
+  assert.match(rust, /\u001b\[32m"hi"/);
+  const own = paint("x.frob");
+  assert.match(own, /\u001b\[33mthing/);
+  assert.match(own, /\u001b\[32m<a/);
+  assert.match(own, /\n\u001b\[0m\u001b\[32mb>/, "a string goes on over lines");
+});
+
+test("the reader and the editor show colors", async () => {
+  const d = desk("ed-raw", { "r.py": "x = 1\n# hello\n" });
+  for (const [id, mode] of [
+    ["raw-read", ""],
+    ["raw-edit", "edit"],
+  ]) {
+    const log = path.join(d.dir, `${id}.log`);
+    names.push(id);
+    const set = Object.entries(d.own).map(([k, v]) => `${k}=${v}`);
+    const r = keep(
+      "start",
+      id,
+      "--size",
+      "90x20",
+      "--",
+      "env",
+      ...set,
+      "script",
+      "-qfc",
+      `${LOOK} ${mode} ${path.join(d.dir, "r.py")}`,
+      log,
+    );
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(keep("wait", id, "--text", "hello", "--timeout", "6").status, 0);
+    await settled();
+    assert.match(readFileSync(log, "utf8"), /\u001b\[90m[^\n]*# hello/);
+  }
+});
+
+test("shows Markdown formatted while it is edited", async () => {
+  const d = desk("ed-md", {
+    "m.md": "# Title\n\nsome **bold** word\n- item\n- [x] done\n[name](http://x)\n",
+  });
+  const w = d.edit("ed-md", "m.md");
+  w.see("bold word");
+  w.see("• item");
+  w.see("☑ done");
+  assert.match(w.screen(), /# Title/, "the line with the cursor is as written");
+  assert.doesNotMatch(w.screen(), /\*\*bold|\(http/);
+  w.press("down");
+  await settled();
+  assert.doesNotMatch(w.screen(), /# Title/);
+  w.press("alt-m");
+  w.see("**bold**");
+});
+
+test("completes and follows links between notes, and keeps notes", async () => {
+  const d = desk("ed-wiki", { "one.md": "see \n", "other.md": "the other page\n" });
+  const w = d.edit("ed-wiki", "one.md");
+  w.see("see");
+  w.press("end");
+  w.type("[[oth");
+  w.press("ctrl-n");
+  w.see("▶ other");
+  w.press("enter", "ctrl-s");
+  await holds(d, "one.md", "see [[other]]\n");
+  w.press("left", "left", "left", "alt-d");
+  w.see("the other page");
+  w.press("alt-b");
+  w.see("one.md");
+  const n = openWith("ed-note", d.own, "note", "session", "main");
+  n.see("Session main");
+  n.type("remember this");
+  n.press("ctrl-s");
+  await holds(d, "notes/session-main.md", "# Session main\n\nremember this\n");
+});
+
+test("asks a language server for completion, definition, rename and actions", async () => {
+  const d = desk("ed-lsp", { "a.zz": "gad\nwidget()\n", "b.zz": "def widget\n" });
+  const server = path.join(d.dir, "server.mjs");
+  writeFileSync(
+    server,
+    `const uri = (f) => "file://${d.dir}/" + f;
+let buf = Buffer.alloc(0);
+const send = (m) => { const b = JSON.stringify(m); process.stdout.write("Content-Length: " + Buffer.byteLength(b) + "\\r\\n\\r\\n" + b); };
+const span = (l, a, b) => ({ start: { line: l, character: a }, end: { line: l, character: b } });
+process.stdin.on("data", (d) => {
+  buf = Buffer.concat([buf, d]);
+  for (;;) {
+    const head = buf.indexOf("\\r\\n\\r\\n");
+    if (head < 0) return;
+    const n = Number(/Content-Length: (\\d+)/.exec(buf.subarray(0, head))[1]);
+    if (buf.length < head + 4 + n) return;
+    const m = JSON.parse(buf.subarray(head + 4, head + 4 + n));
+    buf = buf.subarray(head + 4 + n);
+    if (m.id === undefined) continue;
+    const answer = {
+      initialize: () => ({ capabilities: {} }),
+      "textDocument/completion": () => ({ items: [{ label: "gadget" }, { label: "gadfly" }] }),
+      "textDocument/definition": () => [{ uri: uri("b.zz"), range: span(0, 4, 10) }],
+      "textDocument/rename": () => ({ changes: { [uri("a.zz")]: [{ range: span(1, 0, 6), newText: m.params.newName }], [uri("b.zz")]: [{ range: span(0, 4, 10), newText: m.params.newName }] } }),
+      "textDocument/codeAction": () => [{ title: "Add a header", edit: { changes: { [m.params.textDocument.uri]: [{ range: span(0, 0, 0), newText: "header\\n" }] } } }],
+    }[m.method];
+    send({ jsonrpc: "2.0", method: "window/logMessage", params: {} });
+    send({ jsonrpc: "2.0", id: m.id, result: answer ? answer() : null });
+  }
+});
+`,
+  );
+  mkdirSync(path.join(d.dir, ".config/look"), { recursive: true });
+  writeFileSync(path.join(d.dir, ".config/look/languages"), `zz = ${process.execPath} ${server}\n`);
+  const w = d.edit("ed-lsp", "a.zz");
+  w.see("widget");
+  w.press("end", "ctrl-n");
+  w.see("▶ gadget");
+  w.press("enter", "ctrl-s");
+  await holds(d, "a.zz", "gadget\nwidget()\n");
+  w.press("down", "home", "alt-r");
+  w.see("Rename to");
+  w.type("part");
+  w.press("enter");
+  w.see("Renamed in 2 files");
+  await holds(d, "b.zz", "def part\n");
+  w.press("ctrl-s");
+  await holds(d, "a.zz", "gadget\npart()\n");
+  w.press("alt-a");
+  w.see("Add a header");
+  w.press("enter", "ctrl-s");
+  await holds(d, "a.zz", "header\ngadget\npart()\n");
+  w.press("alt-d");
+  w.see("def part");
+});

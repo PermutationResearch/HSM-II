@@ -1,0 +1,497 @@
+/// The editor on the screen: keys, drawing, formatted Markdown, links between
+/// notes and what the language server offers.
+namespace look
+
+priv enum Press {
+    Up, Down, Left, Right, Home, End, PgUp, PgDn, Del, Enter, Rub, Tab, Esc,
+    Ctrl(u8), Alt(str), Text(str), F2, F12, Other,
+}
+
+/// Splits what the terminal sent into keys; text between them stays whole.
+priv fn presses(bytes: [u8]) -> Vec<Press> {
+    let out: Vec<Press> = []
+    let text = std.text.from_utf8_lossy(bytes)
+    let i: u64 = 0
+    let run: str = ""
+    while i < text.len() {
+        let b = text.byte(i)
+        if b >= 32 && b != 127 { let j = after(text, i); run.push(text[i..j]); i = j; continue }
+        if !run.is_empty() { out.push(.Text(run.clone())); run = "" }
+        if b == 27 {
+            let rest = text[i + 1..text.len()].clone()
+            let hit: Option<(u64, Press)> = .None
+            for (seq, key) in [
+                ("[A", Press.Up), ("[B", Press.Down), ("[C", Press.Right), ("[D", Press.Left), ("[H", Press.Home), ("[F", Press.End),
+                ("OA", Press.Up), ("OB", Press.Down), ("OC", Press.Right), ("OD", Press.Left), ("OH", Press.Home), ("OF", Press.End),
+                ("[1~", Press.Home), ("[4~", Press.End), ("[3~", Press.Del), ("[5~", Press.PgUp), ("[6~", Press.PgDn),
+                ("OQ", Press.F2), ("[12~", Press.F2), ("[24~", Press.F12),
+            ] {
+                if hit is .None && rest.starts_with(seq) { hit = .Some((seq.len(), key.clone())) }
+            }
+            match hit {
+                .Some((n, key)) => { out.push(key); i += 1 + n },
+                .None => if rest.len() > 0 && rest.byte(0) != 27 && rest.byte(0) != 91 {
+                    out.push(.Alt(rest[0..after(rest, 0)].clone()))
+                    i += 1 + after(rest, 0)
+                } else {
+                    out.push(.Esc)
+                    i += 1
+                },
+            }
+            continue
+        }
+        out.push(match b { 13 | 10 => .Enter, 127 | 8 => .Rub, 9 => .Tab, _ => .Ctrl(b) })
+        i += 1
+    }
+    if !run.is_empty() { out.push(.Text(run)) }
+    out
+}
+
+// Formatted Markdown -----------------------------------------------------------
+
+/// A Markdown line as it reads: the marks gone, and the colors in their place.
+pub fn formed(line: str) -> (str, Vec<Ink>) {
+    let inks: Vec<Ink> = []
+    let out: str = ""
+    let rest = line.clone()
+    let hashes: u64 = 0
+    while hashes < rest.len() && rest.byte(hashes) == 35 { hashes += 1 }
+    let heading = hashes > 0 && hashes < 7 && rest[hashes..rest.len()].starts_with(" ")
+    let lead: u64 = 0
+    while lead < rest.len() && rest.byte(lead) == 32 { lead += 1 }
+    if heading {
+        rest = rest[hashes + 1..rest.len()].clone()
+    } else {
+        let body = rest[lead..rest.len()].clone()
+        out.push(rest[0..lead])
+        rest = body.clone()
+        for (mark, reads) in [("- [ ] ", "☐ "), ("- [x] ", "☑ "), ("- ", "• "), ("* ", "• "), ("> ", "│ ")] {
+            if body.starts_with(mark) { out.push(reads); rest = body[mark.len()..body.len()].clone(); break }
+        }
+    }
+    let i: u64 = 0
+    while i < rest.len() {
+        let matched = false
+        for (open, close, scope) in [("**", "**", "markup.bold"), ("`", "`", "markup.raw"), ("[[", "]]", "markup.underline.link"), ("*", "*", "markup.italic")] {
+            if matched || !rest[i..rest.len()].starts_with(open) { continue }
+            let from = i + open.len()
+            if found(rest[from..rest.len()], close) is .Some(n) && n > 0 {
+                let lo = out.len()
+                out.push(rest[from..from + n])
+                inks.push(Ink { lo, hi: out.len(), scope: scope.clone() })
+                i = from + n + close.len()
+                matched = true
+            }
+        }
+        if matched { continue }
+        // [words](address) shows the words.
+        if rest.byte(i) == 91 && found(rest[i..rest.len()], "](") is .Some(mid) && found(rest[i + mid..rest.len()], ")") is .Some(end) {
+            let lo = out.len()
+            out.push(rest[i + 1..i + mid])
+            inks.push(Ink { lo, hi: out.len(), scope: "markup.underline.link" })
+            i += mid + end + 1
+            continue
+        }
+        let j = after(rest, i)
+        out.push(rest[i..j])
+        i = j
+    }
+    if heading { inks = [Ink { lo: 0, hi: out.len(), scope: "markup.heading" }] }
+    (out, inks)
+}
+
+// Drawing ----------------------------------------------------------------------
+
+priv fn row_out(mut to: str, at: u64, text: str) { to.push("\u{1b}[$at;1H\u{1b}[0m\u{1b}[K$text\u{1b}[0m") }
+
+priv fn Ed.picture(mut e: Ed) -> str {
+    let shown = e.shown()
+    let main = e.curs[e.curs.len() - 1].clone()
+    let room: u64 = if e.height > 3 { e.height - 2 } else { 1 }
+    let at: u64 = 0
+    for k in 0..shown.len() { if shown[k] <= main.row { at = k } }
+    if at < e.top { e.top = at }
+    if at >= e.top + room { e.top = at + 1 - room }
+    if e.top >= shown.len() { e.top = shown.len() - 1 }
+    let wide = "${e.lines.len()}".len()
+    let out: str = "\u{1b}[?2026h\u{1b}[?7l\u{1b}[?25l"
+    let name = std.path.file_name(e.path) ?? e.path.clone()
+    let more = if e.curs.len() > 1 { "  ·  ${e.curs.len()} cursors" } else { "" }
+    row_out(mut out, 1, "\u{1b}[1m${plain(name)}${if e.changed() { " ●" } else { "" }}  ${main.row + 1}:${main.col + 1}$more")
+    // The colors of a line follow from all the lines before it.
+    let stack: Vec<u64> = []
+    let done: u64 = 0
+    for k in 0..room {
+        let i = e.top + k
+        if i >= shown.len() { row_out(mut out, k + 2, ""); continue }
+        let r = shown[i]
+        let inks: Vec<Ink> = []
+        if e.syntax is .Some(sx) {
+            while done < r { let _ = highlight(sx, e.lines[done], mut stack); done += 1 }
+            inks = highlight(sx, e.lines[r], mut stack)
+            done = r + 1
+        }
+        let marks: Vec<u64> = []
+        for c in e.curs { if c.row == r { marks.push(c.col) } }
+        let text = e.lines[r].clone()
+        if e.formed && marks.is_empty() {
+            let (as_read, its) = formed(text)
+            text = as_read
+            inks = its
+        }
+        let n = "${r + 1}"
+        while n.len() < wide { n = " $n" }
+        let folds = if e.folded.contains(r) { "  ⋯ ${e.block_end(r) - r - 1} lines" } else { "" }
+        let width = if e.width > wide + 3 { e.width - wide - 3 } else { 1 }
+        // A long line slides so that its cursor is seen.
+        let from: u64 = 0
+        if !marks.is_empty() {
+            let col = std.num.min(main.col, text.len())
+            if col >= width { from = col + 1 - width; while from < text.len() && (text.byte(from) & 0xC0) == 0x80 { from += 1 } }
+        }
+        let cut_inks: Vec<Ink> = []
+        for x in inks { if x.hi > from { cut_inks.push(Ink { lo: if x.lo > from { x.lo - from } else { 0 }, hi: x.hi - from, scope: x.scope.clone() }) } }
+        let cut_marks: Vec<u64> = []
+        for m in marks { if m >= from { cut_marks.push(m - from) } }
+        row_out(mut out, k + 2, "\u{1b}[90m$n \u{1b}[0m${if e.folded.contains(r) { "▸" } else { " " }} ${painted(text[from..text.len()], cut_inks, cut_marks, width)}\u{1b}[90m$folds")
+    }
+    if e.menu is .Some(menu) {
+        let first: u64 = if menu.at >= 8 { menu.at - 7 } else { 0 }
+        let under = at - e.top + 3
+        for k in 0..std.num.min(menu.items.len() - first, 8) {
+            let (label, _) = menu.items[first + k]
+            let row = if under + 8 < e.height { under + k } else { 2 + k }
+            row_out(mut out, row, "\u{1b}[7m${if first + k == menu.at { "▶" } else { " " }} ${cut(plain(label), 40)} ")
+        }
+    }
+    let foot = if !e.asks.is_empty() { "${e.asks}: ${e.words}▏" } else if !e.said.is_empty() { plain(e.said) } else { "^S save  ^Z undo  ^Y redo  ^D next same  alt-j/k more cursors  ^T fold  ^_ comment  ^F find  ^N complete  alt-d follow  ^Q quit" }
+    row_out(mut out, e.height, "\u{1b}[${if e.asks.is_empty() && e.said.is_empty() { "2" } else { "33" }}m${cut(foot, e.width)}")
+    out.push("\u{1b}[?2026l")
+    out
+}
+
+// Links between notes ----------------------------------------------------------
+
+/// Where new notes are kept.
+pub fn notes_dir() -> str needs { std.sys.Env } {
+    let data = std.sys.Env.var("XDG_DATA_HOME") ?? std.path.join(std.sys.Env.var("HOME") ?? "", ".local/share")
+    std.sys.Env.var("LOOK_NOTES") ?? std.path.join(data, "look/notes")
+}
+
+/// The file `[[name]]` in `path` stands for: beside it, or among the notes.
+priv fn linked(path: str, name: str) -> str needs { Disk } {
+    let file = if name.ends_with(".md") { name.clone() } else { "$name.md" }
+    let beside = std.path.join(std.path.parent(path) ?? "/", file)
+    if std.sys.Fs.exists(beside) ?? false { return beside }
+    let note = std.path.join(notes_dir(), file)
+    if std.sys.Fs.exists(note) ?? false { return note }
+    beside
+}
+
+/// The link the cursor stands in: a note's name or an address.
+priv fn link_at(line: str, col: u64) -> str {
+    for (open, close) in [("[[", "]]"), ("](", ")")] {
+        let from: u64 = 0
+        while found(line[from..line.len()], open) is .Some(n) {
+            let start = from + n
+            let inner = start + open.len()
+            let .Some(m) = found(line[inner..line.len()], close) else { break }
+            let lo = if open == "](" { rfound(line[0..start], "[") ?? start } else { start }
+            if col >= lo && col <= inner + m + close.len() { return line[inner..inner + m].clone() }
+            from = inner + m
+        }
+    }
+    ""
+}
+
+/// Names of notes that start as what stands after an open `[[`.
+priv fn note_names(path: str, start: str) -> Vec<(str, str)> needs { Disk } {
+    let out: Vec<(str, str)> = []
+    let seen: Vec<str> = []
+    for dir in [std.path.parent(path) ?? "/", notes_dir()] {
+        for f in std.sys.Fs.list(dir) ?? [] {
+            if !f.name.ends_with(".md") { continue }
+            let name = f.name[0..f.name.len() - 3].clone()
+            if std.text.lower(name).starts_with(std.text.lower(start)) && !seen.contains(name) {
+                seen.push(name.clone())
+                out.push((name.clone(), "$name]]"))
+            }
+        }
+    }
+    out
+}
+
+// The loop ---------------------------------------------------------------------
+
+/// Opens another file, remembering where to come back to.
+priv fn Ed.go(mut e: Ed, path: str, row: u64, col: u64) needs { Disk } {
+    let here = (e.path.clone(), e.curs[e.curs.len() - 1].clone())
+    if path == e.path {
+        e.from.push(here)
+    } else {
+        if e.auto && e.changed() { e.save() }
+        e.remember()
+        let made = try open_text(path, 0)
+        let .Ok(other) = made else { e.said = "Cannot open $path"; return }
+        let trail = e.from.clone()
+        trail.push(here)
+        let (height, width) = (e.height, e.width)
+        e = other
+        e.from = trail
+        e.height = height
+        e.width = width
+    }
+    e.curs = [Cur { row, col }]
+    e.tidy()
+}
+
+priv fn Ed.go_back(mut e: Ed) needs { Disk } {
+    let .Ok((path, c)) = try e.from.pop() else { e.said = "Nowhere to go back to"; return }
+    let trail = e.from.clone()
+    e.go(path, c.row, c.col)
+    e.from = trail
+}
+
+/// Opens the list of what could be written here.
+priv fn Ed.offer(mut e: Ed, mut server: Vec<Lsp>) needs { Disk } {
+    let c = e.curs[e.curs.len() - 1].clone()
+    let head = e.lines[c.row][0..c.col].clone()
+    let items: Vec<(str, str)> = []
+    let what = "word"
+    let open = rfound(head, "[[")
+    if open is .Some(at) && found(head[at..head.len()], "]]") is .None {
+        what = "link"
+        items = note_names(e.path, head[at + 2..head.len()])
+    } else {
+        if !server.is_empty() { items = server[0].complete(e) }
+        if items.is_empty() {
+            // Without a server: the words of the text itself.
+            let (lo, _) = word_at(head, head.len())
+            let start = head[lo..head.len()].clone()
+            let seen: Vec<str> = []
+            for line in e.lines {
+                let i: u64 = 0
+                while i < line.len() {
+                    let (a, b) = word_at(line, i)
+                    if b > a && b - a > start.len() && line[a..b].starts_with(start) && !seen.contains(line[a..b].clone()) { seen.push(line[a..b].clone()) }
+                    i = if b > i { b } else { after(line, i) }
+                }
+            }
+            for w in seen { items.push((w.clone(), w.clone())) }
+        }
+    }
+    if items.is_empty() { e.said = "Nothing to complete"; return }
+    e.menu = .Some(Menu { what, items })
+}
+
+/// Puts the chosen entry in place of what was typed of it.
+priv fn Ed.take(mut e: Ed, mut pending: Vec<(str, Vec<Change>)>) {
+    let .Some(menu) = e.menu.clone() else { return }
+    e.menu = .None
+    let (label, insert) = menu.items[menu.at]
+    if menu.what == "action" {
+        for (title, changes) in pending {
+            if title == label { e.keep_step(); apply_changes(mut e.lines, changes, e.path) }
+        }
+        e.tidy()
+        return
+    }
+    let c = e.curs[e.curs.len() - 1].clone()
+    let head = e.lines[c.row][0..c.col].clone()
+    let from: u64 = if menu.what == "link" { match rfound(head, "[[") { .Some(at) => at + 2, .None => c.col } } else { let (lo, _) = word_at(head, head.len()); lo }
+    e.keep_step()
+    let line = e.lines[c.row].clone()
+    let to = c.col
+    e.lines[c.row] = "${line[0..from]}$insert${line[to..line.len()]}"
+    e.curs = [Cur { row: c.row, col: from + insert.len() }]
+}
+
+priv fn Ed.follow(mut e: Ed, mut server: Vec<Lsp>) needs { Disk } {
+    let c = e.curs[e.curs.len() - 1].clone()
+    let link = link_at(e.lines[c.row], c.col)
+    if !link.is_empty() {
+        if link.starts_with("http://") || link.starts_with("https://") { e.said = link; return }
+        let to = if found(e.lines[c.row], "[[$link]]") is .Some(_) { linked(e.path, link) } else { std.path.join(std.path.parent(e.path) ?? "/", link) }
+        e.go(to, 0, 0)
+        return
+    }
+    if !server.is_empty() && server[0].definition(e) is .Some((path, row, unit)) {
+        e.go(path, row, unit)
+        return
+    }
+    e.said = "No link or definition here"
+}
+
+/// Gives the word under the cursor another name, here and in the other files.
+priv fn Ed.rename(mut e: Ed, mut server: Vec<Lsp>, name: str) needs { Disk } {
+    let changes: Vec<Change> = []
+    if !server.is_empty() { changes = server[0].rename(e, name) }
+    if changes.is_empty() { e.said = "The language server renamed nothing"; return }
+    e.keep_step()
+    apply_changes(mut e.lines, changes, e.path)
+    e.tidy()
+    let others: Vec<str> = []
+    for c in changes { if c.path != e.path && !others.contains(c.path) { others.push(c.path.clone()) } }
+    for path in others {
+        let text = std.sys.Fs.read_text(path) ?? continue
+        let lines = split_lines(text)
+        apply_changes(mut lines, changes, path)
+        let made = "${std.text.join(lines, "\n")}${if text.ends_with("\n") { "\n" } else { "" }}"
+        let _ = try std.sys.Fs.write(path, std.bytes.of_str(made))
+    }
+    e.said = "Renamed in ${others.len() + 1} files"
+}
+
+/// Acts on one key; false leaves the editor.
+priv fn Ed.on_key(mut e: Ed, key: Press, mut server: Vec<Lsp>, mut pending: Vec<(str, Vec<Change>)>) -> bool needs { Disk } {
+    if e.menu is .Some(menu) {
+        match key {
+            .Up => { e.menu = .Some(Menu { what: menu.what.clone(), items: menu.items.clone(), at: if menu.at > 0 { menu.at - 1 } else { 0 } }); return true },
+            .Down => { e.menu = .Some(Menu { what: menu.what.clone(), items: menu.items.clone(), at: std.num.min(menu.at + 1, menu.items.len() - 1) }); return true },
+            .Enter | .Tab => { e.take(mut pending); return true },
+            .Esc => { e.menu = .None; return true },
+            _ => e.menu = .None,
+        }
+    }
+    if !e.asks.is_empty() {
+        match key {
+            .Text(t) => e.words.push(t),
+            .Rub => e.words = e.words[0..before(e.words, e.words.len())].clone(),
+            .Esc => e.asks = "",
+            .Enter => {
+                let (asked, words) = (e.asks.clone(), e.words.clone())
+                e.asks = ""
+                if asked == "Find" { e.find(words) }
+                if asked == "Line" { let n = std.num.parse_u64(words) ?? 0; if n > 0 { e.curs = [Cur { row: n - 1, col: 0 }]; e.tidy() } }
+                if asked == "Rename to" && !words.is_empty() { e.rename(mut server, words) }
+            },
+            _ => {},
+        }
+        return true
+    }
+    match key {
+        .Text(t) => {
+            if !e.typing || t == " " { e.keep_step() }
+            e.typing = t != " "
+            e.insert(t)
+            return true
+        },
+        _ => e.typing = false,
+    }
+    match key {
+        .Up => e.up_down(0 - 1),
+        .Down => e.up_down(1),
+        .PgUp => e.up_down(0 - e.height.to_i64()),
+        .PgDn => e.up_down(e.height.to_i64()),
+        .Left => e.sideways(false),
+        .Right => e.sideways(true),
+        .Home => e.line_end(false),
+        .End => e.line_end(true),
+        .Enter => { e.keep_step(); e.newline() },
+        .Rub => { e.keep_step(); e.rub() },
+        .Del => { e.keep_step(); e.cut_ahead() },
+        .Tab => { e.keep_step(); e.insert("    ") },
+        .Esc => e.curs = [e.curs[e.curs.len() - 1].clone()],
+        .F2 => { e.asks = "Rename to"; e.words = "" },
+        .F12 => e.follow(mut server),
+        .Alt(c) => match c {
+            "j" => e.cursor_beside(true),
+            "k" => e.cursor_beside(false),
+            "c" => { e.keep_step(); e.comment() },
+            "m" => e.formed = !e.formed,
+            "s" => e.set_auto(!e.auto),
+            "d" => e.follow(mut server),
+            "b" => e.go_back(),
+            "r" => { e.asks = "Rename to"; e.words = "" },
+            "a" => {
+                pending.clear()
+                if !server.is_empty() { pending = server[0].actions(e) }
+                if pending.is_empty() { e.said = "Nothing is offered here" } else {
+                    let items: Vec<(str, str)> = []
+                    for (title, _) in pending { items.push((title.clone(), "")) }
+                    e.menu = .Some(Menu { what: "action", items })
+                }
+            },
+            _ => {},
+        },
+        .Ctrl(b) => match b {
+            19 => e.save(),
+            26 => e.undo(false),
+            25 => e.undo(true),
+            4 => e.next_same(),
+            20 => e.fold(),
+            31 => { e.keep_step(); e.comment() },
+            6 => { e.asks = "Find"; e.words = "" },
+            7 => { e.asks = "Line"; e.words = "" },
+            0 | 14 => e.offer(mut server),
+            17 | 3 => return false,
+            _ => {},
+        },
+        _ => {},
+    }
+    e.tidy()
+    true
+}
+
+priv fn Ed.find(mut e: Ed, words: str) {
+    if words.is_empty() { return }
+    let c = e.curs[e.curs.len() - 1].clone()
+    let low = std.text.lower(words)
+    let n = e.lines.len()
+    for k in 0..n + 1 {
+        let r = (c.row + k) % n
+        let line = std.text.lower(e.lines[r])
+        let from: u64 = if k == 0 { std.num.min(c.col + 1, line.len()) } else { 0 }
+        while from < line.len() && (line.byte(from) & 0xC0) == 0x80 { from += 1 }
+        if found(line[from..line.len()], low) is .Some(at) {
+            e.folded.clear()
+            e.curs = [Cur { row: r, col: std.num.min(from + at, e.lines[r].len()) }]
+            return
+        }
+    }
+    e.said = "$words is not here"
+}
+
+/// Edits `path` until the person leaves.
+pub fn edit(path: str, line: u64) -> u8 needs { All } fails { Failed, std.sys.IoError } {
+    let e = open_text(path, line)?
+    let tty: std.os.Fd = std.os.from_raw(0i32)
+    defer { let _ = std.os.into_raw(move tty) }
+    let before = std.sys.Tty.raw_mode(tty)?
+    std.sys.Stdio.write_out("\u{1b}[?1049h\u{1b}[?2004l")?
+    let server: Vec<Lsp> = []
+    if lsp_for(e.path, e.text()) is .Some(l) { server.push(l) }
+    let went = try edit_loop(mut e, mut server, tty)
+    for l in move server { l.stop() }
+    std.sys.Stdio.write_out("\u{1b}[?25h\u{1b}[?7h\u{1b}[?1049l")?
+    std.sys.Tty.restore(tty, before)?
+    went?
+    0u8
+}
+
+priv fn edit_loop(mut e: Ed, mut server: Vec<Lsp>, tty: std.os.Fd) needs { All } fails { std.sys.IoError } {
+    let pending: Vec<(str, Vec<Change>)> = []
+    let drawn = ""
+    let written = e.text()
+    loop {
+        let got = try std.sys.Tty.winsize(tty)
+        if got is .Ok(size) && size.rows > 0 && size.cols > 0 { e.height = size.rows.to_u64(); e.width = size.cols.to_u64() }
+        let now = e.picture()
+        if now != drawn { std.sys.Stdio.write_out(now)?; drawn = now }
+        if !typed(500) {
+            // A pause in typing.
+            if e.auto && e.changed() && !e.overwrite { e.save() }
+            continue
+        }
+        let into = std.bytes.Bytes.new()
+        if std.sys.read_fd_within(0i32, "the terminal", mut into, 0, true)? == 0 { break }
+        e.said = ""
+        let stay = true
+        for key in presses(into.view_of()) { if stay { stay = e.on_key(key, mut server, mut pending) } }
+        // What is not saved yet outlives a quit or a crash.
+        let text = e.text()
+        if text != written { e.remember(); written = text }
+        if !stay { break }
+    }
+    if e.auto && e.changed() { e.save() }
+}

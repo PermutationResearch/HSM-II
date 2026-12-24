@@ -10,6 +10,11 @@ Usage:
   look processes          what runs on this machine, the busiest first
   look board FILE         a Markdown task list as cards
   look db FILE            an SQLite database
+  look highlight FILE     its text with colors
+  look edit FILE[:LINE]   edit a file: many cursors, undo, folding, comments, colors,
+                          a language server, formatted Markdown, [[links]]
+  look note new | session NAME | block ID
+                          a Markdown note, kept among the notes
 "
 
 priv bundle All = { Disk, std.sys.Stdio, std.sys.Tty, std.os.Libc }
@@ -416,7 +421,8 @@ priv fn run(mut s: State, mut here: Here, tty: std.os.Fd, before: std.sys.TtyMod
                             again(mut s, here)
                         },
                         "e" => if file_here(s, here) is .Some(path) {
-                            let editor = std.sys.Env.var("VISUAL") ?? std.sys.Env.var("EDITOR") ?? "vi"
+                            let own = provide { std.os.Libc } { std.os.self_path() ?? "look" }
+                            let editor = std.sys.Env.var("VISUAL") ?? std.sys.Env.var("EDITOR") ?? "$own edit"
                             // An editor may be set with options, so a shell takes it apart.
                             let _ = lend("/bin/sh", ["-c", "exec $editor \"$$1\"", "sh", path.clone()], std.path.parent(path) ?? "/", tty, before)?
                             std.sys.Stdio.write_out(OPEN)?
@@ -458,6 +464,27 @@ priv fn at_line(asked: str) -> (str, u64) {
 
 priv fn start(all: [str]) -> u8 needs { All } fails { Failed, std.sys.IoError } {
     if all.len() > 0 && (all[0] == "--help" || all[0] == "-h") { std.sys.Stdio.write_out(HELP)?; return 0u8 }
+    if all.len() == 2 && all[0] == "highlight" { std.sys.Stdio.write_out(highlighted(all[1])?)?; return 0u8 }
+    if all.len() > 0 && all[0] == "edit" {
+        if all.len() != 2 { std.sys.Stdio.write_out(HELP)?; return 2u8 }
+        let (name, line) = if std.sys.Fs.exists(all[1]) ?? false { (all[1].clone(), 0u64) } else { at_line(all[1]) }
+        let full = if name.starts_with("/") { name.clone() } else { std.path.join(std.sys.Fs.resolve(".")?, name) }
+        return edit(full, line)?
+    }
+    if all.len() > 1 && all[0] == "note" {
+        let dir = notes_dir()
+        std.sys.Fs.make_dir_all(dir)?
+        let which = if all.len() > 2 { all[2].clone() } else { "" }
+        let (name, title) = match all[1] {
+            "new" => { let at = std.sys.Clock.wall().ns / 1_000_000_000; ("note-$at", "Note") },
+            "session" if !which.is_empty() => ("session-${which.replace("/", "-")}", "Session $which"),
+            "block" if !which.is_empty() => ("block-${which.replace("/", "-")}", "Pane note"),
+            _ => fail Failed { why: "look note new, session NAME or block ID" },
+        }
+        let path = std.path.join(dir, "$name.md")
+        if !std.sys.Fs.exists(path)? { std.sys.Fs.write(path, std.bytes.of_str("# $title\n\n\n"))? }
+        return edit(path, 3)?
+    }
     let mode = if all.len() > 0 && (all[0] == "changes" || all[0] == "find" || all[0] == "processes" || all[0] == "board" || all[0] == "db" || all[0] == "pick" || all[0] == "cards" || all[0] == "settings" || all[0] == "choose") { all[0].clone() } else { "" }
     let rest = if mode.is_empty() { 0 } else { 1 }
     if all.len() > rest + 1 || ((mode == "board" || mode == "db" || mode == "cards") && all.len() != 2) { std.sys.Stdio.write_out(HELP)?; return 2u8 }
