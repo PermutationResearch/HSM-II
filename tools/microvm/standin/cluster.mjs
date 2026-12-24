@@ -535,7 +535,8 @@ await step("many changes at once from several servers, and none is lost", async 
     ),
     Promise.all(
       changes.map(async (name) => {
-        const hook = { name, url: "http://127.0.0.1:9/", signatureSecret: `hook-${name}` };
+        const events = ["sandbox.lifecycle.created"];
+        const hook = { name, events, url: "http://127.0.0.1:9/", signatureSecret: `hook-${name}` };
         const r = await call(at(name), "POST", "/events/webhooks", own, hook);
         assert(r.status === 201, `webhook ${name}: ${r.status} ${r.text}`);
       }),
@@ -749,6 +750,19 @@ await step("a team's sandboxes stay through the servers' upkeep", async () => {
     assert(one.status === 200, `the one on the node: ${one.status} ${one.text}`);
     await new Promise((done_) => setTimeout(done_, 500));
   }
+  // In parts, the sandboxes of all the nodes come once each.
+  const paged = [];
+  let next = "";
+  do {
+    const more = next ? `&nextToken=${encodeURIComponent(next)}` : "";
+    const at = `http://127.0.0.1:${n2.http}/v2/sandboxes?limit=2${more}`;
+    const r = await fetch(at, { headers: own });
+    const part = await r.json();
+    assert(r.status === 200 && part.length <= 2, `a part: ${r.status}`);
+    paged.push(...part.map((x) => x.sandboxID));
+    next = r.headers.get("x-next-token");
+  } while (next && paged.length <= made.length);
+  assert([...paged].sort().join() === [...made].sort().join(), `in parts: ${paged}`);
   // A member that cannot be asked is named: the answer is never short unsaid.
   const all = async (path, headers = admin, method = "GET") => {
     const r = await fetch(`http://127.0.0.1:${n2.http}${path}`, { method, headers });

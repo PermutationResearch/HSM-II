@@ -411,17 +411,22 @@ priv fn cluster_create(s: Server, mut c: Conn, r: Request, peer: bool) -> Reply 
 /// Every node's sandboxes, as one list.
 priv fn cluster_list(s: Server, r: Request) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
     let st = cluster_now()?
-    let all: Vec<Detail> = sandboxes(s, r)
-    let query: Vec<str> = []
-    for p in std.text.split(r.query, "&") { if !p.is_empty() && !p.starts_with("limit=") && !p.starts_with("nextToken=") { query.push(p.clone()) } }
+    let all: Vec<Detail> = sandboxes(s, r)?
     let headers = passed_on(r)
     headers.push(for_team(current_team()))
-    let others = ask_others(s, st, "GET", r.path, std.text.join(query, "&"), headers)?
+    let others = ask_others(s, st, "GET", r.path, unpaged(r.query), headers)?
     for o in others.said {
         let made = try std.json.decode<Vec<Detail>>(o.text)
         match made { .Ok(theirs) => for d in theirs { all.push(d.clone()) }, .Err(_) => others.missing.push(o.id.clone()) }
     }
-    named_missing(paged(r, mut all, { d => d.sandboxID.clone() }), others.missing)
+    named_missing(sandbox_page(s, r, mut all, 100u64, 100u64)?, others.missing)
+}
+
+/// A query for another server: it sends all, and the parts are made here.
+priv fn unpaged(query: str) -> str {
+    let kept: Vec<str> = []
+    for p in std.text.split(query, "&") { if !p.is_empty() && !p.starts_with("limit=") && !p.starts_with("nextToken=") { kept.push(p.clone()) } }
+    std.text.join(kept, "&")
 }
 
 /// What several sandboxes use, each asked of the node that has it.
@@ -608,17 +613,17 @@ priv fn cluster_admin(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Opti
         return .Some(json_reply(200u16, ClusterMembers { members: out, history }))
     }
     if get && what == "sandboxes" && seg.len() == 2u64 {
-        let all = every_team(s, r)
-        let others = ask_all(s, "GET", "/admin/sandboxes")?
+        let all = every_team(s, r)?
+        let others = ask_others(s, cluster_now()?, "GET", r.path, unpaged(r.query), ["x-admin-token: ${admin_key()?}"])?
         for o in others.said {
             let made = try std.json.decode<Vec<Detail>>(o.text)
             match made { .Ok(theirs) => for d in theirs { all.push(d.clone()) }, .Err(_) => others.missing.push(o.id.clone()) }
         }
-        return .Some(named_missing(json_reply(200u16, all), others.missing))
+        return .Some(named_missing(sandbox_page(s, r, mut all, 500u64, 1000u64)?, others.missing))
     }
     if get && what == "sandboxes" && seg.len() == 3u64 && seg[2] == "running-counts" {
         let sum: std.Map<str, u64> = std.Map.new()
-        for d in every_team(s, r) { if d.state == "running" { sum.insert(d.clientID.clone(), 0u64) } }
+        for d in every_team(s, r)? { if d.state == "running" { sum.insert(d.clientID.clone(), 0u64) } }
         let mine: Vec<RunningCount> = []
         for team in team_ids() {
             enter(team)
@@ -670,7 +675,7 @@ priv fn cluster_admin(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Opti
 /// Moves a sandbox to the node asked for, or to one that has room.
 priv fn move_sandbox(s: Server, id: str, wanted: str) needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
     let st = cluster_now()?
-    let owner = store_get("sbx/$id")? ?? fail missing("there is no sandbox $id")
+    let owner = store_get("sbx/$id")? ?? fail unknown(id)
     let to = if wanted.is_empty() { node_for(st, "", 2u64, 512u64, false, [owner.clone()])? } else {
         member_named(st, wanted) ?? fail missing("there is no node $wanted")
     }

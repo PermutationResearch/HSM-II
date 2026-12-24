@@ -78,7 +78,7 @@ priv fn told_rules(dir: str) -> Option<Policy> needs { std.sys.Env, std.sys.Fs }
 /// New rules for a sandbox that has some: they hold from its next connection on.
 priv fn change_rules(id: str, n: Network, me: str) needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
     let dir = named(machines(), id)?
-    let k = kind_in(dir) ?? fail missing("there is no sandbox $id")
+    let k = kind_in(dir) ?? fail unknown(id)
     if !k.mac.is_empty() {
         fail Wrong { status: 409u16, why: "$id has a network of its own, which rules cannot reach; it was started from the command line with --net" }
     }
@@ -168,10 +168,13 @@ priv fn sandbox_of(s: Server, id: str, template: str) -> Sandbox needs { std.sys
     }
 }
 
+/// As E2B words it for one that is not there or is another team's.
+priv fn unknown(id: str) -> Wrong { Wrong { status: 404u16, why: "Sandbox \"$id\" doesn't exist or you don't have access to it" } }
+
 /// The sandbox of a request, or a refusal that says there is none.
 priv fn found(id: str) -> Listed needs { Stay } fails { Wrong } {
     for l in listed() { if l.name == id && l.state != "snapshot" { return l.clone() } }
-    fail missing("there is no sandbox $id")
+    fail unknown(id)
 }
 
 priv fn tags_map(tags: Vec<str>) -> std.Map<str, str> {
@@ -202,33 +205,58 @@ priv fn detail_of(s: Server, l: Listed) -> Detail needs { Stay } {
     }
 }
 
-/// The part of a list that a request asks for: up to `limit` entries after the
-/// one that `nextToken` names. The header tells where the next part starts.
-priv fn paged<T: std.Json + std.Clone>(r: Request, mut all: Vec<T>, id_of: |T| -> str) -> Reply {
-    all.sort_by { x, y => std.Ord.cmp(id_of(x.clone()), id_of(y.clone())) }
+/// The part of a list that a request asks for: up to `limit` entries, of
+/// `fallback` when none is said and at most `most`, after the one that
+/// `nextToken` names, in the order of their keys or `down` from the last. The
+/// header tells where the next part starts.
+priv fn paged<T: std.Json + std.Clone>(r: Request, mut all: Vec<T>, key_of: |T| -> str, fallback: u64, most: u64, down: bool) -> Reply fails { Wrong } {
+    let said = r.param("limit")
+    let size = if said.is_empty() { fallback } else { std.num.parse_u64(said) ?? 0u64 }
+    if size < 1u64 || size > most { fail wrong("limit must be between 1 and $most") }
+    all.sort_by { x, y => if down { std.Ord.cmp(key_of(y.clone()), key_of(x.clone())) } else { std.Ord.cmp(key_of(x.clone()), key_of(y.clone())) } }
     let after = r.param("nextToken")
-    let most = std.num.max(std.num.min(number_param(r, "limit", 1000u64), 1000u64), 1u64)
     let part: Vec<T> = []
     let more = false
+    let past = if down { std.Ordering.Less } else { std.Ordering.Greater }
     for one in all {
-        if !after.is_empty() && std.Ord.cmp(id_of(one.clone()), after.clone()) != std.Ordering.Greater { continue }
-        if part.len() == most { more = true; break }
+        if !after.is_empty() && std.Ord.cmp(key_of(one.clone()), after.clone()) != past { continue }
+        if part.len() == size { more = true; break }
         part.push(one.clone())
     }
     let reply = json_reply(200u16, part)
-    if more { reply.headers.push("x-next-token: ${id_of(part[part.len() - 1u64].clone())}") }
+    if more { reply.headers.push("x-next-token: ${key_of(part[part.len() - 1u64].clone())}") }
     reply
 }
 
+/// A list of sandboxes, newest first unless `order=asc` says otherwise. Another
+/// server of the cluster gets them all, as it puts them together itself.
+priv fn sandbox_page(s: Server, r: Request, mut all: Vec<Detail>, fallback: u64, most: u64) -> Reply needs { Serving } fails { Wrong } {
+    if (try from_peer(s, r)) is .Ok(true) { return json_reply(200u16, all) }
+    let down = match r.param("order") { "" => true, "desc" => true, "asc" => false, other => fail wrong("Invalid order: $other") }
+    if !r.param("nextToken").is_empty() && !std.text.contains(r.param("nextToken"), "__") { fail wrong("Invalid next token") }
+    paged(r, mut all, { d => "${d.startedAt}__${d.sandboxID}" }, fallback, most, down)?
+}
+
 /// Every sandbox that passes the filter of the request.
-priv fn sandboxes(s: Server, r: Request) -> Vec<Detail> needs { Stay } {
+priv fn sandboxes(s: Server, r: Request) -> Vec<Detail> needs { Stay } fails { Wrong } {
     let wanted: Vec<str> = []
-    for p in std.text.split(r.param("metadata"), "&") { if !p.is_empty() { wanted.push(unescaped(p)) } }
-    let states = r.param("state")
+    for p in std.text.split(r.param("metadata"), "&") {
+        if p.is_empty() { continue }
+        let pair = unescaped(p)
+        if !std.text.contains(pair, "=") || pair.starts_with("=") { fail wrong("Invalid metadata filter") }
+        wanted.push(pair)
+    }
+    let states: Vec<str> = []
+    for part in std.text.split(r.param("state"), ",") {
+        let word = std.text.trim(part)
+        if word.is_empty() { continue }
+        if word != "running" && word != "paused" { fail wrong("Invalid state: $word") }
+        states.push(word.clone())
+    }
     let out: Vec<Detail> = []
     for l in listed() {
         if l.state == "snapshot" || l.state == "lost" || !tagged(l.tags, wanted) { continue }
-        if !states.is_empty() && !std.text.split(states, ",").contains(l.state) { continue }
+        if !states.is_empty() && !states.contains(l.state) { continue }
         out.push(detail_of(s, l))
     }
     out
@@ -266,17 +294,34 @@ priv fn not_too_long(seconds: u64) needs { Stay } fails { Wrong } {
     if hours > 0u64 && seconds > hours * 3600u64 { fail wrong("Timeout cannot be greater than $hours hours") }
 }
 
+priv fn idempotency_key(key: str) -> bool {
+    if key.len() > 255u64 { return false }
+    for b in std.bytes.of_str(key) { if !((b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8)) { return false } }
+    true
+}
+
 priv fn create(s: Server, mut c: Conn, r: Request) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
     let ask: NewSandbox = read_json(mut c)?
-    if ask.templateID.is_empty() { fail wrong("templateID is needed") }
+    if ask.templateID.is_empty() { fail wrong("templateID is required") }
+    if (ask.timeout ?? 1u64) == 0u64 { fail wrong("Timeout must be greater than 0") }
     if there(draining()) { fail Wrong { status: 503u16, why: "this node is draining and starts no new sandbox" } }
     team_has_room()?
     // A request that is sent again gets the sandbox that it made the first time.
     let once = r.header("idempotency-key")
+    if !once.is_empty() && !idempotency_key(once) { fail wrong("Idempotency-Key must match ^[a-z0-9]{1,255}$$") }
     let kept = std.path.join(home(), "idem-${hex_of(std.crypto.sha256(std.bytes.of_str(once)))}")
+    let asked = hex_of(std.crypto.sha256(std.bytes.of_str(std.json.encode(ask))))
     if !once.is_empty() {
+        // Kept for a day: the request that was made, and the sandbox it made.
+        let found: Option<std.sys.Stat> = try std.sys.Fs.stat(kept)
+        let fresh = match found { .Some(st) => std.sys.Clock.wall().ns - st.modified.ns < 86_400_000_000_000i64, .None => false }
         let was: Option<str> = try std.sys.Fs.read_text(kept)
-        if was is .Some(id) { for l in listed() { if l.name == id { return json_reply(201u16, sandbox_of(s, id, life_in(std.path.join(machines(), id)).template)) } } }
+        if fresh && was is .Some(line) {
+            let parts = std.text.split(line, " ")
+            if parts[0] != asked { fail Wrong { status: 409u16, why: "Idempotency-Key was already used with a different request" } }
+            let id = parts.get(1u64) ?? ""
+            for l in listed() { if l.name == id { return json_reply(201u16, sandbox_of(s, id, life_in(std.path.join(machines(), id)).template)) } }
+        }
     }
     let public = false
     let mask = ""
@@ -333,7 +378,7 @@ priv fn create(s: Server, mut c: Conn, r: Request) -> Reply needs { Serving } fa
     let id = new_id("sbx")
     begin_with(id, k, life, s.me)?
     note_spawn(snapshot ?? image ?? "")
-    if !once.is_empty() { std.sys.Fs.write_atomic(kept, std.bytes.of_str(id))? }
+    if !once.is_empty() { std.sys.Fs.write_atomic(kept, std.bytes.of_str("$asked $id"))? }
     json_reply(201u16, sandbox_of(s, id, ask.templateID))
 }
 
@@ -366,7 +411,7 @@ priv fn sandbox_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Repl
     let post = r.method == "POST"
     if seg.len() == 1 {
         if post { return create(s, mut c, r)? }
-        if get { let all = sandboxes(s, r); return paged(r, mut all, { d => d.sandboxID.clone() }) }
+        if get { let all = sandboxes(s, r)?; return sandbox_page(s, r, mut all, 100u64, 100u64)? }
         fail missing("there is no such address")
     }
     if seg.len() == 2 && seg[1] == "metrics" && get { return many_metrics(s, r)? }
@@ -389,8 +434,10 @@ priv fn sandbox_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Repl
     // The history that the keeper has kept, from `start` to `end`, and what it
     // uses now when that time is asked for.
     if get && what == "metrics" {
-        let until = number_param(r, "end", 9_999_999_999u64).to_i64()
-        let all = metrics_history(id, number_param(r, "start", 0u64).to_i64(), until)?
+        let since = count_param(r, "start", 0u64)?.to_i64()
+        let until = count_param(r, "end", 9_999_999_999u64)?.to_i64()
+        if since > until { fail wrong("start must not be after end") }
+        let all = metrics_history(id, since, until)?
         if l.state == "running" && until >= now_s() { all.push(metrics_of(id, s.me)?) }
         return json_reply(200u16, all)
     }
@@ -405,7 +452,7 @@ priv fn sandbox_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Repl
     if what == "fork" { team_has_room()? }
     not_too_long(ask.timeout ?? ask.duration ?? 0u64)?
     match what {
-        "timeout" => set_lifetime(id, ask.timeout ?? fail wrong("timeout is needed"), "")?,
+        "timeout" => set_lifetime(id, ask.timeout ?? fail wrong("timeout is required"), "")?,
         "refreshes" => extend(id, std.num.min(ask.duration ?? 15u64, 3600u64))?,
         "pause" => pause_sandbox(id, ask.memory ?? true, s.me)?,
         "resume" => {
@@ -459,15 +506,17 @@ priv fn snapshot_route(r: Request) -> Reply needs { Stay } fails { Wrong } {
     for name in owned_names("snapshot") {
         if (only.is_empty() || name == only) && !there(std.path.join(snapshots(), name)) { out.push(Snapshot { snapshotID: name.clone(), names: [name.clone()] }) }
     }
-    paged(r, mut out, { x => x.snapshotID.clone() })
+    paged(r, mut out, { x => x.snapshotID.clone() }, 100u64, 100u64, false)?
 }
 
 @derive(std.Json)
 pub struct Many { sandboxes: std.Map<str, Metrics> }
 
-pub fn many_metrics(s: Server, r: Request) -> Reply needs { Serving } fails { Refused, std.sys.IoError } {
+pub fn many_metrics(s: Server, r: Request) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
     let all: std.Map<str, Metrics> = std.Map.new()
-    for id in std.text.split(r.param("sandbox_ids"), ",") {
+    let ids = std.text.split(r.param("sandbox_ids"), ",")
+    if ids.len() > 100u64 { fail wrong("at most 100 sandbox IDs are allowed") }
+    for id in ids {
         if good_name(id) && doing(id) is .Some(_) { all.insert(id.clone(), metrics_of(id, s.me)?) }
     }
     json_reply(200u16, Many { sandboxes: all })

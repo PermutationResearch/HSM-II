@@ -8,6 +8,25 @@ let chosen = null;
 let terminal = null;
 
 async function ask(method, path, body, headers = {}) {
+  return (await answer(method, path, body, headers)).json;
+}
+
+/** Every part of a list, however many the server gives at a time. */
+async function askAll(path) {
+  const all = [];
+  let next = "";
+  do {
+    const more = next
+      ? `${path.includes("?") ? "&" : "?"}nextToken=${encodeURIComponent(next)}`
+      : "";
+    const part = await answer("GET", path + more);
+    all.push(...part.json);
+    next = part.next;
+  } while (next);
+  return all;
+}
+
+async function answer(method, path, body, headers = {}) {
   const r = await fetch(path, {
     method,
     headers: { "X-API-KEY": key, ...headers },
@@ -17,7 +36,7 @@ async function ask(method, path, body, headers = {}) {
   const json =
     text && r.headers.get("content-type") === "application/json" ? JSON.parse(text) : text;
   if (!r.ok) throw new Error(json.message || `${r.status}`);
-  return json;
+  return { json, next: r.headers.get("x-next-token") };
 }
 
 /** Runs what a button asks for, and says what went wrong. */
@@ -112,7 +131,15 @@ function chart(figure, title, points, { kind, top, unit }) {
 
 // What was started in each of the last 24 hours, from the events.
 async function showActivity() {
-  const events = await ask("GET", "/events/sandboxes?types=sandbox.lifecycle.created&limit=1000");
+  const events = [];
+  let part;
+  do {
+    part = await ask(
+      "GET",
+      `/events/sandboxes?types=sandbox.lifecycle.created&limit=100&offset=${events.length}`,
+    );
+    events.push(...part);
+  } while (part.length === 100 && events.length < 1000);
   const hour = 3_600_000;
   const first = Math.floor(Date.now() / hour) - 23;
   const points = Array.from({ length: 24 }, (_, i) => ({
@@ -175,7 +202,7 @@ async function showUse() {
 }
 
 async function refresh() {
-  const all = await ask("GET", `/v2/sandboxes${filter}`);
+  const all = await askAll(`/v2/sandboxes${filter}`);
   $("app").hidden = false;
   $("key-form").hidden = true;
   $("none").hidden = all.length > 0;
@@ -497,7 +524,7 @@ async function listFiles() {
 
 async function templates() {
   const all = await ask("GET", "/templates");
-  const snapshots = await ask("GET", "/snapshots");
+  const snapshots = await askAll("/snapshots");
   const names = [
     ...new Set([...all.map((t) => t.templateID), ...snapshots.map((s) => s.snapshotID)]),
   ];

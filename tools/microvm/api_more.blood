@@ -22,21 +22,41 @@ priv fn level_rank(level: str) -> u64 {
     match level { "debug" => 0u64, "info" => 1u64, "warn" => 2u64, _ => 3u64 }
 }
 
-priv fn logs_reply(id: str, r: Request) -> Reply needs { Stay } fails { Refused } {
+/// A number of the query, zero or more; `fallback` when it is not said.
+priv fn count_param(r: Request, name: str, fallback: u64) -> u64 fails { Wrong } {
+    let said = r.param(name)
+    if said.is_empty() { return fallback }
+    std.num.parse_u64(said) ?? fail wrong("$name must be >= 0")
+}
+
+priv fn logs_reply(id: str, r: Request) -> Reply needs { Stay } fails { Wrong, Refused } {
     let level = r.param("level")
     let search = r.param("search")
-    let most = std.num.min(number_param(r, "limit", 1000u64), 10_000u64)
-    let backward = r.param("direction") == "backward"
+    let new = r.path.starts_with("/v2/")
+    // From the time `cursor` names, or `start` of the older address, in ms.
+    let cursor = count_param(r, if new { "cursor" } else { "start" }, 0u64)?
+    let most = count_param(r, "limit", 1000u64)?
+    let backward = new && match r.param("direction") { "" => true, "backward" => true, "forward" => false, other => fail wrong("Invalid direction: $other") }
+    if new {
+        if most > 1000u64 { fail wrong("limit must be between 0 and 1000") }
+        if !level.is_empty() && level != "debug" && level != "info" && level != "warn" && level != "error" { fail wrong("Invalid level: $level") }
+        if search.len() > 256u64 { fail wrong("search must be at most 256 characters") }
+    }
     let all: Vec<LogEntry> = []
     let lines = log_of_machine(id)?
     for i in 0..lines.len() {
         let l = lines[if backward { lines.len() - 1u64 - i } else { i }].clone()
-        if all.len() >= most { break }
+        if all.len() >= std.num.min(most, 1000u64) { break }
+        if cursor > 0u64 {
+            let parsed = try std.time.parse_rfc3339(l.timestamp)
+            let at = match parsed { .Ok(t) => (t.ns / 1_000_000).to_u64(), .Err(_) => cursor }
+            if if backward { at > cursor } else { at < cursor } { continue }
+        }
         if !level.is_empty() && level_rank(l.level) < level_rank(level) { continue }
         if !search.is_empty() && !std.text.contains(l.message, search) { continue }
         all.push(LogEntry { timestamp: l.timestamp.clone(), message: l.message.clone(), level: l.level.clone() })
     }
-    if r.path.starts_with("/v2/") { return json_reply(200u16, NewLogs { logs: all }) }
+    if new { return json_reply(200u16, NewLogs { logs: all }) }
     let plain: Vec<PlainLine> = []
     for l in all { plain.push(PlainLine { timestamp: l.timestamp.clone(), line: std.json.encode(LogSaid { level: l.level.clone(), message: l.message.clone() }) }) }
     json_reply(200u16, OldLogs { logs: plain, logEntries: all })
@@ -49,8 +69,11 @@ priv fn event_route(mut c: Conn, r: Request, seg: Vec<str>) -> Reply needs { Ser
     if r.param("orderAsc") != "true" { all.reverse() }
     let types: Vec<str> = []
     for p in std.text.split(r.query, "&") { if p.starts_with("types=") { for t in std.text.split(unescaped(p[6..p.len()].clone()), ",") { types.push(t.clone()) } } }
-    let skip = number_param(r, "offset", 0u64)
-    let most = std.num.min(number_param(r, "limit", 100u64), 1000u64)
+    let skip = count_param(r, "offset", 0u64)?
+    let most = count_param(r, "limit", 10u64)?
+    if most < 1u64 || most > 100u64 { fail wrong("limit must be between 1 and 100") }
+    let order = r.param("orderAsc")
+    if order != "" && order != "true" && order != "false" { fail wrong("orderAsc must be a boolean") }
     let out: Vec<Event> = []
     for e in all {
         if !types.is_empty() && !types.contains(e.r#type) { continue }
@@ -76,6 +99,21 @@ priv struct Deliveries { data: Vec<Delivery>, nextCursor: str = "" }
 @derive(std.Json)
 priv struct Stats { total: u64, failed: u64, buckets: Vec<u64> = [], durationMs: std.Map<str, u64> }
 
+/// What E2B asks of a webhook that is made or changed through the API.
+priv fn check_hook(h: Hook) fails { Wrong } {
+    let name = std.text.trim(h.name)
+    if name.is_empty() || name.len() > 255u64 { fail wrong("name must be 1-255 characters") }
+    if h.url.len() > 2048u64 { fail wrong("url must be at most 2048 characters") }
+    if h.events.is_empty() { fail wrong("events must not be empty") }
+    let known = ["sandbox.lifecycle.created", "sandbox.lifecycle.killed", "sandbox.lifecycle.updated", "sandbox.lifecycle.paused", "sandbox.lifecycle.resumed", "sandbox.lifecycle.checkpointed"]
+    for e in h.events {
+        let found = false
+        for k in known { if k == e { found = true } }
+        if !found { fail wrong("unknown event type '$e', expected one of: sandbox.lifecycle.created, sandbox.lifecycle.killed, sandbox.lifecycle.updated, sandbox.lifecycle.paused, sandbox.lifecycle.resumed, sandbox.lifecycle.checkpointed") }
+    }
+    if h.signatureSecret.is_empty() || h.signatureSecret.len() > 512u64 { fail wrong("signatureSecret must be 1-512 characters") }
+}
+
 priv fn hook_route(mut c: Conn, r: Request, seg: Vec<str>) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
     let get = r.method == "GET"
     if seg.len() == 2 {
@@ -87,7 +125,8 @@ priv fn hook_route(mut c: Conn, r: Request, seg: Vec<str>) -> Reply needs { Serv
         if r.method != "POST" { fail missing("there is no such address") }
         let ask: HookAsk = read_json(mut c)?
         let secret = ask.signatureSecret ?? fail wrong("signatureSecret is needed")
-        let h = Hook { name: ask.name ?? "", url: ask.url ?? fail wrong("url is needed"), events: ask.events ?? [], enabled: ask.enabled ?? true, signatureSecret: secret }
+        let h = Hook { name: ask.name ?? fail wrong("name is needed"), url: ask.url ?? fail wrong("url is needed"), events: ask.events ?? fail wrong("events must not be empty"), enabled: ask.enabled ?? true, signatureSecret: secret }
+        check_hook(h)?
         return json_reply(201u16, hook_shown(add_hook(mut h)?))
     }
     let found: Option<Hook> = .None
@@ -97,7 +136,8 @@ priv fn hook_route(mut c: Conn, r: Request, seg: Vec<str>) -> Reply needs { Serv
     if get && what == "deliveries" {
         let all = deliveries_of(h.id)
         all.reverse()
-        let most = std.num.min(number_param(r, "limit", 100u64), 1000u64)
+        let most = count_param(r, "limit", 25u64)?
+        if most < 1u64 || most > 100u64 { fail wrong("limit must be between 1 and 100") }
         if all.len() > most { all.truncate(most) }
         return json_reply(200u16, Deliveries { data: all })
     }
@@ -123,6 +163,7 @@ priv fn hook_route(mut c: Conn, r: Request, seg: Vec<str>) -> Reply needs { Serv
     if ask.events is .Some(v) { new.events = v.clone() }
     if ask.enabled is .Some(v) { new.enabled = v }
     if ask.signatureSecret is .Some(v) { new.signatureSecret = v.clone() }
+    check_hook(new)?
     change_hook(new)?
     json_reply(200u16, hook_shown(new))
 }
@@ -247,6 +288,10 @@ priv struct KeyShown { id: str, name: str, mask: Mask, createdAt: str, @std.Json
 
 priv fn key_shown(k: Key, value: str) -> KeyShown { KeyShown { id: k.id.clone(), name: k.name.clone(), mask: k.mask.clone(), createdAt: k.createdAt.clone(), key: value.clone() } }
 
+priv fn key_name(name: str) fails { Wrong } {
+    if std.text.trim(name).is_empty() || name.len() > 255u64 { fail wrong("name must be 1-255 characters") }
+}
+
 priv fn key_route(mut c: Conn, r: Request, seg: Vec<str>) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
     if seg.len() == 1 && r.method == "GET" {
         let all: Vec<KeyShown> = []
@@ -255,12 +300,13 @@ priv fn key_route(mut c: Conn, r: Request, seg: Vec<str>) -> Reply needs { Servi
     }
     if seg.len() == 1 && r.method == "POST" {
         let ask: KeyAsk = read_json(mut c)?
+        key_name(ask.name)?
         let (k, value) = add_key(ask.name)?
         return json_reply(201u16, key_shown(k, value))
     }
     if seg.len() == 2 && r.method == "PATCH" {
         let ask: KeyAsk = read_json(mut c)?
-        if ask.name.is_empty() { fail wrong("name is needed") }
+        key_name(ask.name)?
         change_key(seg[1], .Some(ask.name.clone()))?
         return empty_reply(200u16)
     }
@@ -306,11 +352,11 @@ priv fn stop_group(pid: u64) -> bool needs { std.sys.Process } {
 }
 
 /// Every team's sandboxes, or how many each has running.
-priv fn every_team(s: Server, r: Request) -> Vec<Detail> needs { Serving } {
+priv fn every_team(s: Server, r: Request) -> Vec<Detail> needs { Serving } fails { Wrong } {
     let out: Vec<Detail> = []
     for team in team_ids() {
         enter(team)
-        for d in sandboxes(s, r) { out.push(d.clone()) }
+        for d in sandboxes(s, r)? { out.push(d.clone()) }
     }
     enter("")
     out
@@ -325,7 +371,7 @@ priv fn admin_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Reply 
         return json_reply(200u16, all)
     }
     if get && what == "sandboxes" {
-        if seg.len() == 2 { return json_reply(200u16, every_team(s, r)) }
+        if seg.len() == 2 { let all = every_team(s, r)?; return sandbox_page(s, r, mut all, 500u64, 1000u64)? }
         if seg[2] == "running-counts" {
             let all: Vec<Counts> = []
             for team in team_ids() {

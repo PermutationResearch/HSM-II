@@ -402,7 +402,10 @@ team, or the one named in `X-Team-ID`. A sandbox's own token may read it and
 move its end, also from inside, at `http://self.microvm.internal`; the operator may act for a team with `X-Admin-Token` and
 `X-Team-ID`.
 
-Lists of sandboxes and snapshots come in parts with `limit` and `nextToken`.
+Lists come in parts, as vibemon's do: sandboxes newest first (`order=asc` turns
+that) and snapshots, 100 at a time at most, with `limit` and `nextToken`; the
+operator's list 500, at most 1000; events 10, at most 100, with `offset`.
+What is out of range is refused, not cut down.
 Files can be sent and fetched with gzip; a file over 8 MB is sent back as it is.
 
 The envd side is reached the same ways, as port 49983, or under

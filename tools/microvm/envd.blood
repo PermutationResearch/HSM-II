@@ -165,7 +165,7 @@ priv fn envd_init(s: Server, mut c: Conn, id: str, keyed: bool) -> Reply needs {
     let mounts = ask.volumeMounts ?? []
     if !mounts.is_empty() && !keyed { fail Wrong { status: 401u16, why: "give the team's key in X-API-KEY to mount a volume" } }
     let dir = std.path.join(machines(), id)
-    let k = kind_in(dir) ?? fail missing("there is no sandbox $id")
+    let k = kind_in(dir) ?? fail unknown(id)
     // Looked at before anything is done, so that a refused call changes nothing.
     let wanted = new_mounts(k, mounts)?
     if ask.timestamp is .Some(t) {

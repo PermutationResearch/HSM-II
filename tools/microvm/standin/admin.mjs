@@ -775,6 +775,152 @@ await step("lists and single things", async () => {
   assert.equal(cluster.json.members[0].nodeID, "local", cluster.text);
 });
 
+await step("what E2B refuses, is refused in its words", async () => {
+  const no = async (status, message, method, path, headers = user, body) => {
+    const r = await api(method, path, headers, body);
+    assert.deepEqual(
+      [r.status, r.json?.message],
+      [status, message],
+      `${method} ${path}: ${r.text}`,
+    );
+  };
+  const one = await Sandbox.create("base", { metadata: { kind: "listed", n: "1" } });
+  const two = await Sandbox.create("base", { metadata: { kind: "listed", n: "2" } });
+  const list = async (query) => {
+    const r = await api("GET", `/v2/sandboxes?metadata=kind%3Dlisted${query}`);
+    assert.equal(r.status, 200, r.text);
+    return { ids: r.json.map((s) => s.sandboxID), next: r.headers.get("x-next-token") };
+  };
+  // Newest first, unless asked for the other way, and in parts.
+  const both = (await list("")).ids;
+  assert.deepEqual((await list("&order=asc")).ids, both.toReversed());
+  assert.deepEqual([...both].sort(), [one.sandboxId, two.sandboxId].sort());
+  for (const order of ["", "&order=asc"]) {
+    const all = (await list(order)).ids;
+    const first = await list(`${order}&limit=1`);
+    const second = await list(`${order}&limit=1&nextToken=${encodeURIComponent(first.next)}`);
+    assert.deepEqual([...first.ids, ...second.ids, second.next], [...all, null]);
+  }
+  // The operator's list is in parts too.
+  const part = await api("GET", "/admin/sandboxes?limit=1", admin);
+  assert.equal(part.json.length, 1, part.text);
+  assert.ok(part.headers.get("x-next-token"));
+  await no(400, "limit must be between 1 and 100", "GET", "/v2/sandboxes?limit=0");
+  await no(400, "limit must be between 1 and 100", "GET", "/v2/sandboxes?limit=101");
+  await no(400, "limit must be between 1 and 1000", "GET", "/admin/sandboxes?limit=1001", admin);
+  await no(400, "limit must be between 1 and 100", "GET", "/snapshots?limit=101");
+  await no(400, "Invalid state: asleep", "GET", "/v2/sandboxes?state=running,asleep");
+  await no(400, "Invalid order: up", "GET", "/v2/sandboxes?order=up");
+  await no(400, "Invalid next token", "GET", "/v2/sandboxes?nextToken=nonsense");
+  await no(400, "Invalid metadata filter", "GET", "/v2/sandboxes?metadata=kind");
+  const gone = `Sandbox "nosuch" doesn't exist or you don't have access to it`;
+  await no(404, gone, "GET", "/sandboxes/nosuch");
+  await no(404, gone, "DELETE", "/sandboxes/nosuch");
+  await no(400, "templateID is required", "POST", "/sandboxes", user, {});
+  const soon = { templateID: "base", timeout: 0 };
+  await no(400, "Timeout must be greater than 0", "POST", "/sandboxes", user, soon);
+  const at = `/sandboxes/${one.sandboxId}`;
+  await no(400, "timeout is required", "POST", `${at}/timeout`, user, {});
+  // A key stands for one request.
+  const once = { ...user, "Idempotency-Key": "once1" };
+  const made = await api("POST", "/sandboxes", once, { templateID: "base" });
+  const again = await api("POST", "/sandboxes", once, { templateID: "base" });
+  assert.equal(again.json.sandboxID, made.json.sandboxID, again.text);
+  const reused = "Idempotency-Key was already used with a different request";
+  await no(409, reused, "POST", "/sandboxes", once, { templateID: "base", timeout: 99 });
+  const shape = "Idempotency-Key must match ^[a-z0-9]{1,255}$";
+  const bad = { ...user, "Idempotency-Key": "No-such" };
+  await no(400, shape, "POST", "/sandboxes", bad, { templateID: "base" });
+  await no(400, "start must be >= 0", "GET", `${at}/metrics?start=-1`);
+  await no(400, "start must not be after end", "GET", `${at}/metrics?start=5&end=4`);
+  const many = Array.from({ length: 101 }, (_, i) => `a${i}`).join(",");
+  await no(
+    400,
+    "at most 100 sandbox IDs are allowed",
+    "GET",
+    `/sandboxes/metrics?sandbox_ids=${many}`,
+  );
+  const logs = `/v2/sandboxes/${one.sandboxId}/logs`;
+  await no(400, "limit must be between 0 and 1000", "GET", `${logs}?limit=1001`);
+  await no(400, "cursor must be >= 0", "GET", `${logs}?cursor=-1`);
+  await no(400, "Invalid direction: sideways", "GET", `${logs}?direction=sideways`);
+  await no(400, "Invalid level: loud", "GET", `${logs}?level=loud`);
+  await no(
+    400,
+    "search must be at most 256 characters",
+    "GET",
+    `${logs}?search=${"a".repeat(257)}`,
+  );
+  const hook = { name: "h", url: "https://example.com/h", events: ["sandbox.lifecycle.killed"] };
+  const hooked = (change) => [user, { ...hook, signatureSecret: "s", ...change }];
+  await no(
+    400,
+    "name must be 1-255 characters",
+    "POST",
+    "/events/webhooks",
+    ...hooked({ name: " " }),
+  );
+  await no(400, "events must not be empty", "POST", "/events/webhooks", ...hooked({ events: [] }));
+  const long = "s".repeat(513);
+  await no(
+    400,
+    "signatureSecret must be 1-512 characters",
+    "POST",
+    "/events/webhooks",
+    ...hooked({ signatureSecret: long }),
+  );
+  const odd = await api("POST", "/events/webhooks", ...hooked({ events: ["sandbox.born"] }));
+  assert.match(odd.json.message, /^unknown event type 'sandbox.born', expected one of: /);
+  await no(400, "limit must be between 1 and 100", "GET", "/events/sandboxes?limit=101");
+  await no(400, "orderAsc must be a boolean", "GET", "/events/sandboxes?orderAsc=yes");
+  assert.equal((await api("GET", "/events/sandboxes")).json.length, 10);
+  const secret = (change) => [user, { name: "rules", value: "v", ...change }];
+  await no(
+    400,
+    "Secret name may only contain letters, digits, '_' and '-'",
+    "POST",
+    "/secrets",
+    ...secret({ name: "a.b" }),
+  );
+  await no(
+    400,
+    "Secret names must not start with 'sec_'",
+    "POST",
+    "/secrets",
+    ...secret({ name: "SEC_x" }),
+  );
+  await no(
+    400,
+    "Secret value must be at most 65536 bytes",
+    "POST",
+    "/secrets",
+    ...secret({ value: "v".repeat(65537) }),
+  );
+  const crowd = Object.fromEntries(Array.from({ length: 33 }, (_, i) => [`k${i}`, "v"]));
+  await no(
+    400,
+    "Secret metadata may have at most 32 entries",
+    "POST",
+    "/secrets",
+    ...secret({ metadata: crowd }),
+  );
+  assert.equal((await api("POST", "/secrets", ...secret({}))).status, 201);
+  await no(409, "Secret with name 'rules' already exists", "POST", "/secrets", ...secret({}));
+  await no(404, "Secret 'nosuch' not found", "GET", "/secrets/nosuch");
+  await api("DELETE", "/secrets/rules");
+  await no(400, "name must be 1-255 characters", "POST", "/api-keys", user, { name: "" });
+  // Backward unless said, and from the time that the cursor names.
+  const back = (await api("GET", logs)).json.logs;
+  const forth = (await api("GET", `${logs}?direction=forward`)).json.logs;
+  assert.ok(forth.length > 0);
+  assert.deepEqual(back, forth.toReversed());
+  const later = Date.now() + 60_000;
+  assert.deepEqual((await api("GET", `${logs}?direction=forward&cursor=${later}`)).json.logs, []);
+  await api("DELETE", `/sandboxes/${made.json.sandboxID}`);
+  await one.kill();
+  await two.kill();
+});
+
 // Starts a build through the server of a recipe on the image that is there.
 const build = async (name, steps) => {
   const { json } = await api("POST", "/v3/templates", user, { name });
