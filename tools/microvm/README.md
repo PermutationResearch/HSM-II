@@ -273,7 +273,10 @@ TCP connections to the same process and has their names looked up on the Mac.
 - the Mac, its network and other private addresses are always shut;
 - `allowOut` (addresses, blocks, names, `*.name`) goes before `denyOut`
   (addresses and blocks);
-- `egressProxy` sends everything on through a SOCKS5 proxy;
+- names in `allowOut` need `denyOut` to hold `0.0.0.0/0`, and what is written
+  badly is refused in E2B's words;
+- `egressProxy` sends everything on through a SOCKS5 proxy, reached without TLS:
+  `egressProxy.tls.enabled` is refused;
 - a change (`PUT /sandboxes/ID/network`) holds from the next connection on.
 
 What this enforces: root in a sandbox cannot get round it, as there is no other
@@ -344,7 +347,11 @@ Served, under `/`, `/v2` or `/v3` as E2B has them:
 - a port of a sandbox: `/sandboxes/ID/ports/PORT/`, the headers
   `E2b-Sandbox-Id` and `E2b-Sandbox-Port`, or the name
   `PORT-ID.localhost`. It wants the sandbox's `e2b-traffic-access-token` or a
-  key, unless the sandbox was made with `allowPublicTraffic`.
+  key, unless the sandbox was made with `allowPublicTraffic` (E2B and vibemon
+  open it unless told not to; here it is shut unless told).
+- by the headers or the name, a page of any site may ask (CORS), failures are
+  told as E2B's proxy tells them, and `/init`, `/freeze` and the like are not to
+  be had: those are under `/sandboxes/ID/envd/`.
 
 ### Teams
 

@@ -78,10 +78,13 @@ priv fn name_of_host(host: str) -> str {
 
 /// A web page elsewhere must not reach us, whatever name it points at us: the
 /// Host has to be one of ours, and an Origin that is sent has to be that Host.
-priv fn known_caller(s: Server, r: Request) -> bool {
+priv fn known_caller(s: Server, r: Request, for_sandbox: bool) -> bool {
     let host = std.text.lower(r.header("host"))
     let name = name_of_host(host)
     if !(name == "localhost" || name == "127.0.0.1" || name == "[::1]" || name.ends_with(".localhost") || name == s.listen || name == name_of_host(s.domain) || name.ends_with(".${name_of_host(s.domain)}")) { return false }
+    // What is in a sandbox may be asked from a page of anywhere: it has its own
+    // tokens, and takes nothing from the browser by itself.
+    if for_sandbox { return true }
     let origin = std.text.lower(r.header("origin"))
     origin.is_empty() || origin == "${scheme(s, host)}://$host"
 }
@@ -189,19 +192,31 @@ priv fn status_of(why: str) -> u16 {
 priv fn route(s: Server, mut c: Conn, r: Request) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
     // A connection may bring several requests, of several teams.
     enter("")
-    if !known_caller(s, r) { fail Wrong { status: 403u16, why: "this Host or Origin is not the server's own" } }
+    let target = envd_target(r, name_of_host(s.domain))
+    c.any_site = false
+    if !known_caller(s, r, target is .Some(_)) { fail Wrong { status: 403u16, why: "this Host or Origin is not the server's own" } }
+    let amiss = header_fault(r)
+    if !amiss.is_empty() {
+        c.any_site = true
+        return Reply { status: 400u16, body: "$amiss\n", kind: "text/plain; charset=utf-8" }
+    }
     let parts = std.text.split(r.path[1..r.path.len()].clone(), "/")
     let seg: Vec<str> = []
     for p in parts { if !p.is_empty() { seg.push(p.clone()) } }
-    if envd_target(r, name_of_host(s.domain)) is .Some(target) {
+    if target is .Some(target) {
         if !s.secret.is_empty() { if cluster_route(s, mut c, r, seg, target.0)? is .Some(done) { return done } }
+        c.any_site = true
+        // envd's own calls for the server are not to be had by a sandbox's address.
+        if target.1 == ENVD_PORT && is_control_path(seg) { return reserved(r) }
+        let preflight = r.method == "OPTIONS" && !r.header("origin").is_empty() && !r.header("access-control-request-method").is_empty()
         let _ = named(machines(), target.0)?
         enter_team_of(target.0)?
-        if !there(std.path.join(machines(), target.0)) {
-            // What asks whether a sandbox runs takes this for "no".
-            if seg.len() == 1 && seg[0] == "health" { fail Wrong { status: 502u16, why: "there is no sandbox ${target.0}" } }
-            fail missing("there is no sandbox ${target.0}")
-        }
+        // Gone, or paused for good: E2B's proxy says the same of both, and its
+        // clients take it for "not running".
+        let dir = std.path.join(machines(), target.0)
+        let lost = !there(dir) || (doing(target.0) is .None && !life_in(dir).auto_resume)
+        if preflight && (lost || target.1 == ENVD_PORT) { return preflight_reply(r) }
+        if lost { return proxy_fault(r, 502u16, target.0, "The sandbox was not found", .None) }
         if target.1 == ENVD_PORT { return envd_route(s, mut c, r, target.0, seg)? }
         return proxy(s, mut c, r, target.0, target.1, r.path, false)?
     }

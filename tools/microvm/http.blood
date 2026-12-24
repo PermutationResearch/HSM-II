@@ -17,6 +17,9 @@ pub struct Conn {
     /// Whether an answer has begun, and whether the connection goes on after it.
     pub answered: bool = false
     pub open: bool = true
+    /// The answer comes from a sandbox's own address, which pages of any site
+    /// may ask.
+    pub any_site: bool = false
 }
 
 pub struct Request {
@@ -192,6 +195,9 @@ priv fn reason(status: u16) -> str {
     }
 }
 
+/// As E2B's proxy says that any page may read the answer.
+pub const ANY_SITE: str = "Access-Control-Allow-Origin: *\r\nAccess-Control-Expose-Headers: x-next-token, x-total-running, retry-after, content-disposition\r\n"
+
 /// The head of an answer. `length` none: it comes in chunks.
 pub fn begin_answer(mut c: Conn, status: u16, kind: str, length: Option<u64>, more_headers: Vec<str>) -> bool needs { std.sys.Net } {
     // What was not read cannot be passed over, so the connection ends.
@@ -200,6 +206,7 @@ pub fn begin_answer(mut c: Conn, status: u16, kind: str, length: Option<u64>, mo
     head = match length { .Some(n) => "${head}Content-Length: $n\r\n", .None => "${head}Transfer-Encoding: chunked\r\n" }
     if !c.open { head = "${head}Connection: close\r\n" }
     for h in more_headers { head = "$head$h\r\n" }
+    if c.any_site { head = "$head$ANY_SITE" }
     c.answered = true
     raw_send(mut c, std.bytes.of_str("$head\r\n"))
 }

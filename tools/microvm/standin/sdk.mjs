@@ -5,6 +5,12 @@ import { Sandbox, Secret, Volume } from "e2b";
 import { done, step } from "./steps.mjs";
 
 let box;
+// Freeze and thaw are the server's to call: a sandbox's own address does not have them.
+const own = (path, headers) => {
+  const { "E2b-Sandbox-Id": id, "E2b-Sandbox-Port": _, ...rest } = headers;
+  return [`/sandboxes/${id}/envd${path}`, rest];
+};
+
 await step("create", async () => {
   box = await Sandbox.create("base", {
     timeoutMs: 300_000,
@@ -223,6 +229,89 @@ await step("files and processes answer as envd does", async () => {
     401,
     "access token present in header but does not match",
   );
+});
+await step("a sandbox's own address answers as E2B's proxy does", async () => {
+  const base = process.env.E2B_API_URL;
+  const at = (id, port, path = "/", headers = {}, more = {}) =>
+    fetch(`${base}${path}`, {
+      ...more,
+      headers: { "E2b-Sandbox-Id": id, "E2b-Sandbox-Port": `${port}`, ...headers },
+    });
+  const answered = async (r, status, body) =>
+    assert.deepEqual([r.status, await r.json()], [status, body]);
+  const id = box.sandboxId;
+  // A port is private unless the sandbox was made public: the key opens it.
+  await answered(await at(id, 8999, "/", { "X-API-KEY": process.env.E2B_API_KEY }), 502, {
+    sandboxId: id,
+    message: "The sandbox is running but port is not open",
+    port: 8999,
+    code: 502,
+  });
+  await answered(await at("nothere", 8999), 502, {
+    sandboxId: "nothere",
+    message: "The sandbox was not found",
+    code: 502,
+  });
+  const bad = await at(id, 70_000);
+  assert.deepEqual([bad.status, await bad.text()], [400, "Invalid sandbox port\n"]);
+  for (const path of ["/init", "/x/../freeze", "/%69nit"]) {
+    const r = await at(
+      id,
+      49983,
+      path,
+      { "X-API-KEY": process.env.E2B_API_KEY },
+      { method: "POST" },
+    );
+    assert.equal(r.status, 404, path);
+    assert.match((await r.json()).message, /reserved for the E2B control plane/);
+  }
+  // A page of any site may ask, and may read what comes back.
+  const page = { Origin: "https://app.example", "Sec-Fetch-Mode": "cors" };
+  const health = await at(id, 49983, "/health", page);
+  assert.equal(health.status, 204);
+  assert.equal(health.headers.get("access-control-allow-origin"), "*");
+  const first = await at(
+    id,
+    49983,
+    "/files",
+    {
+      ...page,
+      "Access-Control-Request-Method": "POST",
+      "Access-Control-Request-Headers": "x-mine",
+    },
+    { method: "OPTIONS" },
+  );
+  assert.equal(first.status, 204);
+  assert.match(first.headers.get("access-control-allow-headers"), /x-access-token.*, x-mine$/);
+  // A person in a browser gets a page. (`fetch` says it is a script.)
+  const { get } = await import("node:http");
+  const seen = await new Promise((yes, no) => {
+    const headers = {
+      "E2b-Sandbox-Id": "nothere",
+      "E2b-Sandbox-Port": "80",
+      "User-Agent": "Mozilla/5.0",
+      Accept: "text/html",
+    };
+    get(base, { headers }, (r) => (r.resume(), yes(r))).on("error", no);
+  });
+  assert.equal(seen.headers["content-type"], "text/html; charset=utf-8");
+  // A private sandbox says what it wants.
+  const closed = await Sandbox.create("base", {
+    timeoutMs: 60_000,
+    network: { allowPublicTraffic: false },
+  });
+  const told = "Sandbox is secured with traffic access token. ";
+  await answered(await at(closed.sandboxId, 80), 403, {
+    sandboxId: closed.sandboxId,
+    message: `${told}Token header 'e2b-traffic-access-token' is missing`,
+    code: 403,
+  });
+  await answered(await at(closed.sandboxId, 80, "/", { "e2b-traffic-access-token": "no" }), 403, {
+    sandboxId: closed.sandboxId,
+    message: `${told}Provided token in header 'e2b-traffic-access-token' is invalid`,
+    code: 403,
+  });
+  await closed.kill();
 });
 await step("run a command", async () => {
   const r = await box.commands.run("echo $A-$((1+1)); echo no >&2");
@@ -472,17 +561,17 @@ await step("put files together, freeze and thaw, and what is gone", async () => 
   });
   const ticks = async () => Number((await box.commands.run("wc -l </tmp/ticks")).stdout);
   await new Promise((done) => setTimeout(done, 1000));
-  assert.equal((await post("/freeze", inside)).status, 204);
+  assert.equal((await post(...own("/freeze", inside))).status, 204);
   // A command after this one still runs: only what ran at the freeze stands still.
   const before = await ticks();
   await new Promise((done) => setTimeout(done, 800));
   assert.equal(await ticks(), before);
-  assert.equal((await post("/unfreeze", inside)).status, 204);
+  assert.equal((await post(...own("/unfreeze", inside))).status, 204);
   await new Promise((done) => setTimeout(done, 800));
   assert.ok((await ticks()) > before);
   await ticking.kill();
-  assert.equal((await post("/fsfreeze", inside)).status, 204);
-  assert.equal((await post("/fsthaw", inside)).status, 204);
+  assert.equal((await post(...own("/fsfreeze", inside))).status, 204);
+  assert.equal((await post(...own("/fsthaw", inside))).status, 204);
   assert.equal(
     (await post("/access-tokens", { "X-API-KEY": process.env.E2B_API_KEY })).status,
     410,

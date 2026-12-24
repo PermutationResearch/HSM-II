@@ -12,6 +12,12 @@ import { admin, api, cli, done, pause, step, to, url, user } from "./steps.mjs";
 
 const box = await Sandbox.create("base", { timeoutMs: 300_000 });
 
+// /init, freeze and thaw are the server's to call: a sandbox's own address does not have them.
+const own = (path, headers) => {
+  const { "E2b-Sandbox-Id": id, "E2b-Sandbox-Port": _, ...rest } = headers;
+  return [`/sandboxes/${id}/envd${path}`, rest];
+};
+
 await step("every known template's user has sudo without a password, as vibemon's", async () => {
   const { execFileSync } = await import("node:child_process");
   const names = ["base", "code-interpreter-v1", "desktop", "ubuntu-systemd", "debian-uefi"];
@@ -44,7 +50,10 @@ await step("the operator's key, this node, draining it, and /init", async () => 
     "E2b-Sandbox-Id": box.sandboxId,
     "E2b-Sandbox-Port": "49983",
   };
-  assert.equal((await api("POST", "/init", inside, { envVars: { LATER: "yes" } })).status, 204);
+  assert.equal(
+    (await api("POST", ...own("/init", inside), { envVars: { LATER: "yes" } })).status,
+    204,
+  );
   assert.equal((await box.commands.run("echo $LATER")).stdout, "yes\n");
   // The time, a certificate, a name for the events host, the ids and a new token.
   const at = new Date(Date.now() + 100_000).toISOString();
@@ -60,7 +69,7 @@ await step("the operator's key, this node, draining it, and /init", async () => 
     sandboxID: "me'; false",
     accessToken: "a-token-of-our-own",
   };
-  assert.equal((await api("POST", "/init", inside, given)).status, 204);
+  assert.equal((await api("POST", ...own("/init", inside), given)).status, 204);
   assert.equal((await api("GET", "/envs", inside)).status, 401);
   const renewed = { ...inside, "X-Access-Token": "a-token-of-our-own" };
   assert.equal((await api("GET", "/envs", renewed)).status, 200);
@@ -78,7 +87,7 @@ await step("the operator's key, this node, draining it, and /init", async () => 
   assert.equal(rest.join("\n"), `${pem}\n192.0.2.7 events.e2b.local\nme'; false`);
   // A call that is older than the last one changes nothing.
   const old = { timestamp: "2001-01-01T00:00:00Z", envVars: { LATER: "no" } };
-  assert.equal((await api("POST", "/init", renewed, old)).status, 204);
+  assert.equal((await api("POST", ...own("/init", renewed), old)).status, 204);
   assert.equal((await again.commands.run("echo $LATER")).stdout, "yes\n");
   // A volume of this host comes to a sandbox that runs: only the one asked for
   // is in the folder that the machine shares.
@@ -90,9 +99,9 @@ await step("the operator's key, this node, draining it, and /init", async () => 
     "E2b-Sandbox-Id": held.sandboxId,
     "E2b-Sandbox-Port": "49983",
   };
-  assert.equal((await api("POST", "/init", its, local)).status, 401);
+  assert.equal((await api("POST", ...own("/init", its), local)).status, 401);
   const keyed = { ...its, ...user };
-  assert.equal((await api("POST", "/init", keyed, local)).status, 204);
+  assert.equal((await api("POST", ...own("/init", keyed), local)).status, 204);
   assert.equal(
     (await held.commands.run("echo in >/mnt/given/a; cat /mnt/given/a", { user: "root" })).stdout,
     "in\n",
@@ -103,33 +112,33 @@ await step("the operator's key, this node, draining it, and /init", async () => 
   const shared = () =>
     execSync("ls -1 /tmp/mvv.*/ | grep -v -e mvv -e '^$' | sort -u", { encoding: "utf8" });
   assert.equal(shared(), "given\n");
-  assert.equal((await api("POST", "/init", keyed, local)).status, 204);
+  assert.equal((await api("POST", ...own("/init", keyed), local)).status, 204);
   const other = { volumeMounts: [{ path: "/mnt/given", name: "withheld" }] };
-  assert.equal((await api("POST", "/init", keyed, other)).status, 409);
+  assert.equal((await api("POST", ...own("/init", keyed), other)).status, 409);
   assert.notEqual((await api("DELETE", "/volumes/given", user)).status, 204);
   // The machine that goes on after a pause has it again.
   await held.pause();
   const woken = await Sandbox.connect(held.sandboxId);
   assert.equal((await woken.commands.run("cat /mnt/given/a", { user: "root" })).stdout, "in\n");
   const second = { volumeMounts: [{ path: "/mnt/second", name: "withheld" }] };
-  assert.equal((await api("POST", "/init", keyed, second)).status, 204);
+  assert.equal((await api("POST", ...own("/init", keyed), second)).status, 204);
   assert.equal(shared(), "given\nwithheld\n");
   await woken.kill();
   for (const name of ["given", "withheld"])
     assert.equal((await api("DELETE", `/volumes/${name}`, user)).status, 204);
   // Processors are taken out and put back.
   const cpus = () => execSync("cat /tmp/cpus/cpu*/online", { encoding: "utf8" });
-  assert.equal((await api("POST", "/init", renewed, { cpuCount: 2 })).status, 204);
+  assert.equal((await api("POST", ...own("/init", renewed), { cpuCount: 2 })).status, 204);
   assert.equal(cpus(), "1\n0\n0\n");
   assert.equal((await api("GET", `/sandboxes/${box.sandboxId}`, user)).json.cpuCount, 2);
-  assert.equal((await api("POST", "/init", renewed, { cpuCount: 5 })).status, 400);
+  assert.equal((await api("POST", ...own("/init", renewed), { cpuCount: 5 })).status, 400);
   assert.equal(cpus(), "1\n0\n0\n");
-  assert.equal((await api("POST", "/init", renewed, { cpuCount: 4 })).status, 204);
+  assert.equal((await api("POST", ...own("/init", renewed), { cpuCount: 4 })).status, 204);
   assert.equal(cpus(), "1\n1\n1\n");
-  assert.equal((await api("POST", "/init", renewed, { hyperloopIp: "a b" })).status, 400);
+  assert.equal((await api("POST", ...own("/init", renewed), { hyperloopIp: "a b" })).status, 400);
   // Back to the token it had, for what follows.
   const back = { accessToken: box.envdAccessToken };
-  assert.equal((await api("POST", "/init", renewed, back)).status, 204);
+  assert.equal((await api("POST", ...own("/init", renewed), back)).status, 204);
 });
 await step("signing in, and what a token opens", async () => {
   const url = process.env.E2B_API_URL;
@@ -749,13 +758,13 @@ await step("writes to the disk held back, and let go", async () => {
   };
   let written = false;
   let late;
-  assert.equal((await api("POST", "/fsfreeze", inside)).status, 204);
+  assert.equal((await api("POST", ...own("/fsfreeze", inside))).status, 204);
   try {
     late = writeFile("/var/tmp/late", "x").then(() => (written = true));
     await pause(1500);
     assert.equal(written, false);
   } finally {
-    assert.equal((await api("POST", "/fsthaw", inside)).status, 204);
+    assert.equal((await api("POST", ...own("/fsthaw", inside))).status, 204);
   }
   await late;
   assert.equal(written, true);
@@ -1693,15 +1702,15 @@ await step(
     const late = await Sandbox.create("base", { timeoutMs: 60_000 });
     const inside = { ...to(late, 49983), "X-Access-Token": late.envdAccessToken, ...user };
     const wanted = { volumeMounts: [{ path: "/later", name: volume.volumeId }] };
-    assert.equal((await api("POST", "/init", inside, wanted)).status, 204);
+    assert.equal((await api("POST", ...own("/init", inside), wanted)).status, 204);
     assert.equal((await late.commands.run("cat /later/guest.txt")).stdout, "from-the-guest+more");
     const told = (await api("GET", `/sandboxes/${late.sandboxId}`, user)).json.volumeMounts;
     assert.deepEqual(told, [{ name: volume.volumeId, path: "/later" }]);
     // The same again changes nothing; another volume there is refused.
-    assert.equal((await api("POST", "/init", inside, wanted)).status, 204);
+    assert.equal((await api("POST", ...own("/init", inside), wanted)).status, 204);
     await api("POST", "/volumes", user, { name: "other" });
     const clash = { volumeMounts: [{ path: "/later", name: "other" }] };
-    assert.equal((await api("POST", "/init", inside, clash)).status, 409);
+    assert.equal((await api("POST", ...own("/init", inside), clash)).status, 409);
     await api("DELETE", "/volumes/other", user);
     await late.kill();
     // After a pause it is mounted again.
@@ -1763,10 +1772,10 @@ await step("an image with an init system has it as its first process", async () 
     const inside = { ...to(box, 49983), "X-Access-Token": box.envdAccessToken };
     await box.commands.run("sleep 30", { background: true });
     const stopped = () => run("ps -o stat= -C sleep | grep -c '^T' || true");
-    assert.equal((await api("POST", "/freeze", inside)).status, 204);
+    assert.equal((await api("POST", ...own("/freeze", inside))).status, 204);
     assert.notEqual(await stopped(), "0\n");
     assert.match(await run("ps -o stat= -p 1"), /^[SR]/);
-    assert.equal((await api("POST", "/unfreeze", inside)).status, 204);
+    assert.equal((await api("POST", ...own("/unfreeze", inside))).status, 204);
     assert.equal(await stopped(), "0\n");
     assert.equal(await run("echo back"), "back\n");
     await box.kill();

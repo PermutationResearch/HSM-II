@@ -57,10 +57,11 @@ priv fn proxy(s: Server, mut c: Conn, r: Request, id: str, port: u16, path: str,
     let life = life_in(named(machines(), id)?)
     let token = r.header("e2b-traffic-access-token")
     if !life.public_traffic && !same(token, token_for(s, "traffic:$id")) && !has_key(s, r) {
-        fail Wrong { status: 403u16, why: "give the sandbox's token in e2b-traffic-access-token" }
+        let how = if token.is_empty() { "Token header 'e2b-traffic-access-token' is missing" } else { "Provided token in header 'e2b-traffic-access-token' is invalid" }
+        return proxy_fault(r, 403u16, id, "Sandbox is secured with traffic access token. $how", .None)
     }
     if doing(id) is .None {
-        if !life.auto_resume { fail Wrong { status: 502u16, why: "the sandbox is paused" } }
+        if !life.auto_resume { return proxy_fault(r, 502u16, id, "The sandbox was not found", .None) }
         rouse(id, s.me)?
     }
     let upgrade = !r.header("upgrade").is_empty()
@@ -86,7 +87,7 @@ priv fn proxy(s: Server, mut c: Conn, r: Request, id: str, port: u16, path: str,
         } else { let _ = give_input(mut cmd, piece.view_of()) }
     }
     if chunked { let _ = give_input(mut cmd, std.bytes.of_str("0\r\n\r\n")) }
-    carry_back(mut c, mut cmd, upgrade, guarded)?
+    carry_back(mut c, mut cmd, upgrade, guarded, r, id, port)?
 }
 
 priv fn hex_number(n: u64) -> str {
@@ -99,7 +100,7 @@ priv fn hex_number(n: u64) -> str {
 
 /// Passes on what the sandbox answers, and for an upgraded line what the caller
 /// goes on to send.
-priv fn carry_back(mut c: Conn, mut cmd: Running, upgrade: bool, guarded: bool) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+priv fn carry_back(mut c: Conn, mut cmd: Running, upgrade: bool, guarded: bool, r: Request, id: str, port: u16) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
     let head: Vec<u8> = []
     let errors: Vec<u8> = []
     let began = false
@@ -122,13 +123,22 @@ priv fn carry_back(mut c: Conn, mut cmd: Running, upgrade: bool, guarded: bool) 
             let all: Vec<u8> = []
             all.push_bytes(head.view_of()[0u64..end])
             if guarded { all.push_bytes(std.bytes.of_str("\r\nContent-Security-Policy: sandbox allow-scripts allow-forms\r\nX-Content-Type-Options: nosniff")) }
+            // What the sandbox says of who may read it stands.
+            let said = std.text.lower(std.text.from_utf8_lossy(head.view_of()[0u64..end]))
+            if c.any_site && !said.starts_with("http/1.1 101") && !std.text.contains(said, "\naccess-control-allow-origin:") {
+                all.push_bytes(std.bytes.of_str("\r\n${ANY_SITE[0..ANY_SITE.len() - 2u64]}"))
+            }
             all.push_bytes(head.view_of()[end..head.len()])
             began = true
             c.answered = true
             if !raw_send(mut c, all.view_of()) { return done_reply() }
         }
         if cmd.over {
-            if !began { fail Wrong { status: 502u16, why: std.text.trim(std.text.from_utf8_lossy(errors.view_of())) } }
+            if !began {
+                let why = std.text.trim(std.text.from_utf8_lossy(errors.view_of()))
+                if std.text.contains(why, "nothing listens") { return proxy_fault(r, 502u16, id, "The sandbox is running but port is not open", .Some(port)) }
+                fail Wrong { status: 502u16, why: why.clone() }
+            }
             return done_reply()
         }
         let fds: [i32; 2] = [cmd.line, c.sock]
@@ -142,4 +152,65 @@ priv fn carry_back(mut c: Conn, mut cmd: Running, upgrade: bool, guarded: bool) 
         if !upgrade && hung_up(mut c) { return done_reply() }
     }
     done_reply()
+}
+
+/// Why the headers that name a sandbox cannot be followed, or "".
+priv fn header_fault(r: Request) -> str {
+    let id = r.header("e2b-sandbox-id")
+    let port = r.header("e2b-sandbox-port")
+    if id.is_empty() && port.is_empty() { return "" }
+    if id.is_empty() || port.is_empty() { return "missing header" }
+    if (std.num.parse_u64(std.text.trim(port)) ?? 65_536u64) > 65_535u64 { return "Invalid sandbox port" }
+    if good_name(id) { "" } else { "Invalid sandbox ID" }
+}
+
+/// Whether a path, with "." and ".." worked out, is one of envd's calls for the
+/// server that runs it.
+priv fn is_control_path(seg: Vec<str>) -> bool {
+    let kept: Vec<str> = []
+    for part in seg {
+        for piece in std.text.split(unescaped(part), "/") {
+            if piece == ".." { let _ = try kept.pop() } else if !piece.is_empty() && piece != "." { kept.push("$piece") }
+        }
+    }
+    let one = std.text.join(kept, "/")
+    one == "init" || one == "freeze" || one == "unfreeze" || one == "collapse" || one == "fsfreeze" || one == "fsthaw" || one == "upgrade"
+}
+
+@derive(std.Json)
+priv struct Reserved { message: str, path: str, code: u16 }
+
+priv fn reserved(r: Request) -> Reply {
+    json_reply(404u16, Reserved { message: "This endpoint is reserved for the E2B control plane and is not reachable through the sandbox URL", path: r.path.clone(), code: 404u16 })
+}
+
+@derive(std.Json)
+priv struct Unreached { sandboxId: str, message: str, @std.Json(omit_empty: true) port: Option<u16> = .None, code: u16 }
+
+/// A failure of the way to a sandbox, as E2B's proxy says it: a page for a
+/// person in a browser, JSON for a program.
+priv fn proxy_fault(r: Request, status: u16, id: str, message: str, port: Option<u16>) -> Reply {
+    if wants_page(r) {
+        let safe = std.text.replace(std.text.replace(std.text.replace(message, "&", "&amp;"), "<", "&lt;"), ">", "&gt;")
+        return Reply { status, body: "<!doctype html><html><head><meta charset=\"utf-8\"><title>$status</title></head><body><h1>$status</h1><p>$safe</p></body></html>", kind: "text/html; charset=utf-8" }
+    }
+    json_reply(status, Unreached { sandboxId: id.clone(), message: message.clone(), port, code: status })
+}
+
+/// A browser that goes to the address itself, not a script in a page.
+priv fn wants_page(r: Request) -> bool {
+    let accept = std.text.lower(r.header("accept"))
+    if std.text.contains(accept, "application/json") && !std.text.contains(accept, "text/html") { return false }
+    let mode = r.header("sec-fetch-mode")
+    if mode == "cors" || mode == "no-cors" || mode == "same-origin" || mode == "websocket" || !r.header("x-requested-with").is_empty() { return false }
+    let agent = std.text.lower(r.header("user-agent"))
+    std.text.contains(agent, "mozilla") || std.text.contains(agent, "chrome") || std.text.contains(agent, "safari") || std.text.contains(agent, "firefox") || std.text.contains(agent, "edge") || std.text.contains(agent, "opera") || std.text.contains(agent, "msie")
+}
+
+/// The answer to a browser that asks first whether a page may ask at all.
+priv fn preflight_reply(r: Request) -> Reply {
+    let allowed = "authorization, content-type, x-api-key, x-access-token, x-team-id, idempotency-key, e2b-sandbox-id, e2b-sandbox-port, e2b-traffic-access-token, connect-protocol-version, connect-timeout-ms, connect-content-encoding, connect-accept-encoding, keepalive-ping-interval, lang, lang_version, package_version, publisher, sdk_runtime, system"
+    let asked = std.text.trim(r.header("access-control-request-headers"))
+    let all = if asked.is_empty() { allowed.clone() } else { "$allowed, $asked" }
+    Reply { status: 204u16, headers: ["Access-Control-Allow-Methods: *", "Access-Control-Allow-Headers: $all", "Access-Control-Max-Age: 86400"] }
 }

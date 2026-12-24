@@ -31,7 +31,7 @@ priv fn policy_of(n: Network, internet: bool) -> Option<Policy> fails { Wrong } 
     let p = Policy { internet, allowOut: n.allowOut.clone() ?? [], denyOut: n.denyOut.clone() ?? [], rules: n.rules.clone() ?? std.Map.new(), egressProxy: n.egressProxy.clone() }
     let why = policy_trouble(p)
     if !why.is_empty() { fail wrong(why) }
-    .Some(p)
+    .Some(normalized(p))
 }
 
 /// What a program in a machine with rules is told, so that it asks the proxy.
