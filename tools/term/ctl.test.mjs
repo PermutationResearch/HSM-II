@@ -1986,13 +1986,20 @@ test("updates from the owner's checkout, only after a yes, and goes back", { ski
   };
   const git = (dir, ...words) =>
     execFileSync("git", ["-C", at(dir), ...words], { env, stdio: "pipe" });
+  // A compiler that only writes the program it was asked for.
+  mkdirSync(at("bin"));
+  writeFileSync(at("bin/blood"), '#!/bin/sh\ncat version > "$3"\n', { mode: 0o755 });
+  m.env.PATH = `${at("bin")}:${m.env.PATH}`;
   // A source whose build only says which version it installed.
   const release = (version) => {
+    writeFileSync(at("there/tools/agent/version"), version);
     writeFileSync(at("there/tools/term/build.sh"), `echo ${version} $1 >> "$HOME/installed"\n`);
     git("there", "add", "-A");
     git("there", "commit", "-qm", `release ${version}`);
   };
   mkdirSync(at("there/tools/term"), { recursive: true });
+  mkdirSync(at("there/tools/agent"), { recursive: true });
+  writeFileSync(at("there/tools/agent/package.blood"), "Package {}\n");
   git("there", "init", "-q", "-b", "main");
   release("one");
   execFileSync("git", ["clone", "-q", at("there"), at("mine")], { env, stdio: "pipe" });
@@ -2007,8 +2014,10 @@ test("updates from the owner's checkout, only after a yes, and goes back", { ski
   assert.ok(!existsSync(at("installed")));
   atTerminal(m, ["update", "apply"], "yes");
   assert.equal(readFileSync(at("installed"), "utf8"), "two --install\n");
+  assert.equal(readFileSync(at(".local/bin/code-agent"), "utf8"), "two");
   atTerminal(m, ["update", "back"], "yes");
   assert.equal(readFileSync(at("installed"), "utf8"), "two --install\none --install\n");
+  assert.equal(readFileSync(at(".local/bin/code-agent"), "utf8"), "one");
   m.ok("update", "from", "off");
   assert.match(m.ctl("update").stderr, /updates are off/);
 });
