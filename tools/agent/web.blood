@@ -4,14 +4,23 @@ namespace agent
 /// when the person has allowed the web: an address can carry secrets away.
 priv const NO_WEB: str = "the web is closed here; the person can open it with --web, or with /web in a chat"
 
-/// Asks with curl: a page's kind and content, following it to its place.
+/// What an address answered, and where it was in the end.
+priv struct Got { kind: str, text: str, url: str }
+
+/// A page's kind and content.
 pub fn Shop.fetch(s: Shop, url: str, headers: str, body: str, near: bool, seconds: u64 = 40) -> (str, str) needs { Machine } fails { Failed } {
+    let got = s.follow(url, headers, body, near, seconds)?
+    (got.kind.clone(), got.text.clone())
+}
+
+/// Asks with curl, following a page to its place.
+priv fn Shop.follow(s: Shop, url: str, headers: str, body: str, near: bool, seconds: u64 = 40) -> Got needs { Machine } fails { Failed } {
     if !s.web { fail Failed { why: NO_WEB.clone() } }
     if !url.starts_with("https://") && !url.starts_with("http://") { fail Failed { why: "$url is not a web address" } }
     if url.contains("\n") || url.contains(" ") { fail Failed { why: "the address has a space or line break" } }
     let out = std.path.join(s.scratch, ".page-${std.sys.Clock.wall().ns}")
     let cmd = std.sys.command("/usr/bin/curl")
-    for a in ["-sS", "-L", "--globoff", "--max-redirs", "5", "--proto", "=http,https", "--max-time", "$seconds", "--max-filesize", "20000000", "-A", "Mozilla/5.0 (compatible; code-agent)", "-o", out.clone(), "-w", "%{http_code} %{remote_ip} %{content_type}", "-K", "-"] { std.sys.arg(mut cmd, a) }
+    for a in ["-sS", "-L", "--globoff", "--max-redirs", "5", "--proto", "=http,https", "--max-time", "$seconds", "--max-filesize", "20000000", "-A", "Mozilla/5.0 (compatible; code-agent)", "-o", out.clone(), "-w", "%{http_code} %{remote_ip} %{url_effective} %{content_type}", "-K", "-"] { std.sys.arg(mut cmd, a) }
     if !body.is_empty() { std.sys.arg(mut cmd, "--data-binary"); std.sys.arg(mut cmd, body) }
     std.sys.arg(mut cmd, "--")
     std.sys.arg(mut cmd, url)
@@ -24,7 +33,7 @@ pub fn Shop.fetch(s: Shop, url: str, headers: str, body: str, near: bool, second
     if !near && s.network is .None && private_place(if said.len() > 1 { said[1] } else { "" }) { fail Failed { why: "$url leads to this computer or its own network, which is closed here" } }
     let text = match bytes { .Ok(b) => std.text.from_utf8_lossy(b), .Err(_) => "" }
     if said[0].starts_with("4") || said[0].starts_with("5") { fail Failed { why: "$url answered ${said[0]}: ${clip(std.text.trim(without_tags(text)), 600)}" } }
-    (if said.len() > 2 { said[2].clone() } else { "" }, text)
+    Got { kind: if said.len() > 3 { said[3].clone() } else { "" }, text, url: if said.len() > 2 { said[2].clone() } else { url.clone() } }
 }
 
 pub fn private_place(ip: str) -> bool {
@@ -38,17 +47,71 @@ pub fn private_place(ip: str) -> bool {
     parts[0] == "172" && second >= 16 && second < 32 || parts[0] == "100" && second >= 64 && second < 128
 }
 
-/// A web page as text.
+/// A web page as Markdown if there is `fcb` (firecrawl-blood), else as text.
 pub fn Shop.page(s: Shop, url: str) -> str needs { Machine } fails { Failed } {
-    let (kind, text) = s.fetch(url, "", "", false)?
-    if !kind.contains("html") { return text }
+    let got = s.follow(url, "", "", false)?
+    if !got.kind.contains("html") { return got.text }
     let file = std.path.join(s.scratch, ".page-${std.sys.Clock.wall().ns}.html")
-    try { std.sys.Fs.write_atomic(file, text)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write: ${kind.message()}" } }
+    try { std.sys.Fs.write_atomic(file, notes_opened(got.text))? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write: ${kind.message()}" } }
     // It loads what a page names, so it runs where there is no network.
     let quiet = Shop { network: .None, ..s.clone() }
-    let plain_text = quiet.told(["/usr/bin/textutil", "-convert", "txt", "-format", "html", "-inputencoding", "UTF-8", "-stdout", file.clone()]) ?? without_tags(text)
+    // It only converts the file: the address is for the links in it.
+    // It takes a moment or it is stuck, and then the other one reads the page.
+    let marked = quiet.run([std.sys.Env.var("FCB_BIN") ?? "fcb", "file", file.clone(), got.url.clone()], 10) ?? Ran { code: 1, text: "" }
+    let read = if marked.code == 0 && !std.text.trim(marked.text).is_empty() { marked.text } else {
+        squeezed(quiet.told(["/usr/bin/textutil", "-convert", "txt", "-format", "html", "-inputencoding", "UTF-8", "-stdout", file.clone()]) ?? without_tags(in_lines(got.text)))
+    }
     let _ = try std.sys.Fs.remove(file)
-    squeezed(plain_text)
+    read
+}
+
+/// Each block of a page on a line of its own, also once its tags are gone.
+priv fn in_lines(html: str) -> str {
+    let out = html.clone()
+    for end in ["</p>", "</div>", "</li>", "</tr>", "</h1>", "</h2>", "</h3>", "</h4>", "</h5>", "</h6>", "</pre>", "</blockquote>", "</section>", "</aside>", "</table>", "<br>", "<br/>", "<br />"] { out = std.text.replace(out, end, "$end\n") }
+    out
+}
+
+/// The page with its notes and warnings as plain blocks. `fcb` leaves out every
+/// `<aside>`, which is right for a sidebar and loses what a note says.
+pub fn notes_opened(html: str) -> str {
+    let out: str = ""
+    let from: u64 = 0
+    let k: u64 = 0
+    let open: Vec<bool> = []
+    while place(html, "<", k) is .Some(i) {
+        let rest = html[i..html.len()]
+        k = i + 1
+        if rest.starts_with("<script") { k = place(html, "</script", i) ?? html.len(); continue }
+        let starts = rest.starts_with("<aside>") || rest.starts_with("<aside ") || rest.starts_with("<aside\n")
+        if !starts && !rest.starts_with("</aside") { continue }
+        let end = (place(html, ">", i) ?? break) + 1
+        let note = if starts { is_note(html[i..end]) } else { open.pop() ?? false }
+        if starts { open.push(note) }
+        if note {
+            out.push(html[from..i])
+            out.push(if starts { "<div>" } else { "</div>" })
+            from = end
+        }
+        k = end
+    }
+    out.push(html[from..html.len()])
+    out
+}
+
+/// Whether an `<aside …>` is part of the text, by its class or role.
+priv fn is_note(tag: str) -> bool {
+    if tag.contains(" hidden") { return false }
+    let said = false
+    for name in [" class=\"", " role=\""] {
+        let at = (place(tag, name, 0) ?? continue) + name.len()
+        let value = std.text.lower(tag[at..place(tag, "\"", at) ?? tag.len()])
+        for w in std.text.split(std.text.replace(std.text.replace(value, "-", " "), "_", " "), " ") {
+            if one_of(["sidebar", "nav", "toc", "menu"], w) { return false }
+            if one_of(["note", "tip", "hint", "info", "important", "caution", "warning", "danger", "callout", "admonition"], w) { said = true }
+        }
+    }
+    said
 }
 
 /// Without long runs of empty lines.
@@ -70,6 +133,12 @@ pub fn Shop.read_far(s: Shop, kind: str, path: str) -> str needs { Machine } fai
     match kind {
         "http" | "https" => s.page(path)?,
         "skill" => { let at = std.text.find(rest, "/") ?? rest.len(); knows_of(s.root).skill_text(rest[0..at].clone(), if at < rest.len() { rest[at + 1..rest.len()].clone() } else { "" })? },
+        "memory" => {
+            let all = memories(s.root)
+            let out: str = ""
+            for k in 0..all.len() { out.push("${k + 1}. ${all[k]}\n") }
+            if out.is_empty() { "[nothing is remembered]" } else { out }
+        },
         "notes" => std.sys.Fs.read_text(std.path.join(s.desk(), "notes.md")) ?? "[no notes]",
         "issue" | "pr" => {
             if !s.web { fail Failed { why: NO_WEB.clone() } }
@@ -79,7 +148,7 @@ pub fn Shop.read_far(s: Shop, kind: str, path: str) -> str needs { Machine } fai
             let words: Vec<str> = if what == "diff" || what == "checks" { ["pr", what, "$n"] } else { [kind.clone(), "view", "$n", "--comments"] }
             s.hub(words)?
         },
-        _ => fail Failed { why: "$kind:// is not known; there are https, issue, pr, skill and notes" },
+        _ => fail Failed { why: "$kind:// is not known; there are https, issue, pr, skill, memory and notes" },
     }
 }
 

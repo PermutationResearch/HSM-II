@@ -88,8 +88,7 @@ export async function lab(t, steps) {
   const words = (...more) => [
     "chat",
     src,
-    "--model",
-    "m",
+    ...(more.includes("--model") ? [] : ["--model", "m"]),
     ...(more.includes("--resume") ? [] : ["--url", url]),
     ...more,
   ];

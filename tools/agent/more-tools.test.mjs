@@ -492,5 +492,6 @@ test("a text is read aloud into a file", async (t) => {
   ]);
   await l.pipe("go\n");
   assert.equal(answers(l)[0], "wrote hi.m4a");
-  assert.match(execFileSync("file", [join(l.src, "hi.m4a")], { encoding: "utf8" }), /M4A|MP4/);
+  // An MP4 file says so in its first box.
+  assert.equal(readFileSync(join(l.src, "hi.m4a")).toString("latin1", 4, 8), "ftyp");
 });

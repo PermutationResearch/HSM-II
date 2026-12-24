@@ -15,7 +15,42 @@ pub struct Case {
     pub second: str
     /// It asks for something new, and that is wanted.
     pub wish: bool
+    pub think: str = ""
+    pub with: Vec<str> = []
+    pub prepare: str = ""
+    /// For the pull request, or empty for ours.
+    pub branch: str = ""
+    /// A file with the headings its text must have, or empty.
+    pub template: str = ""
     pub me: str
+}
+
+/// How far a run for an issue has come, so that it can go on after being cut
+/// off. Kept out of the agent's reach.
+@derive(std.Json)
+priv struct Stage {
+    draft: Draft
+    title: str
+    /// The report, as the model is told it.
+    told: str
+    wish: bool
+    check: str
+    prepare: str
+    branch: str
+    heads: Vec<str>
+    network: Network
+    engine: Engine
+    model: str
+    url: str
+    second: str
+    think: str
+    ready: bool = false
+    talk: str = ""
+    /// What shows the fault, once it was shown.
+    command: str = ""
+    failure: str = ""
+    tests: Vec<str> = []
+    mark: str = ""
 }
 
 @derive(std.Json)
@@ -123,104 +158,194 @@ priv fn touched(name: str, since: str) -> Vec<str> needs { Machine } fails { Fai
     [e.path.clone() for e in read.changes]
 }
 
+/// The headings a pull request must have, from a file with one a line.
+priv fn heads_in(path: str) -> Vec<str> needs { std.sys.Fs } fails { Failed } {
+    if path.is_empty() { return [] }
+    let text = std.sys.Fs.read_text(path) ?? fail Failed { why: "cannot read the template $path" }
+    let out: Vec<str> = []
+    for l in std.text.lines(text) { let t = std.text.trim(l); if t.starts_with("#") { out.push(t) } }
+    if out.is_empty() { fail Failed { why: "$path has no headings such as ## Why" } }
+    out
+}
+
+/// The headings that a text does not have on a line of their own.
+pub fn heads_missing(text: str, heads: [str]) -> Vec<str> {
+    let lines = [std.text.trim(l) for l in std.text.lines(text)]
+    [h.clone() for h in heads if !lines.contains(h)]
+}
+
+priv fn Stage.keep(p: Stage, name: str) needs { Machine } fails { std.sys.IoError } { std.sys.Fs.write_atomic(std.path.join(desk_of(name), "issue.json"), std.json.encode(p))? }
+
 /// Shows the fault of an issue with a test, mends it, and leaves what could be
 /// posted. Posts nothing itself.
 pub fn issue(c: Case) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
     if !c.second.is_empty() { let _ = second_of(c.second)? }
+    let think = think_word(c.think)?
+    let heads = heads_in(c.template)?
     let source = std.sys.Fs.resolve(c.dir)?
     let home = std.json.decode<Home>(host(["gh", "repo", "view", "--json", "nameWithOwner,url,defaultBranchRef"], source)?) ?? fail Failed { why: "gh gave an answer that is not understood" }
-    if c.issue.starts_with("-") { fail Failed { why: "give the number or the address of an issue" } }
+    if c.issue.is_empty() || c.issue.starts_with("-") { fail Failed { why: "give the number or the address of an issue" } }
     let i = std.json.decode<Issue>(host(["gh", "issue", "view", c.issue.clone(), "--json", "number,title,body,url,state,comments"], source)?) ?? fail Failed { why: "gh gave an answer that is not understood" }
     if i.url != "${home.url}/issues/${i.number}" { fail Failed { why: "${i.url} is not an issue of ${home.nameWithOwner}, which $source belongs to" } }
     if i.state == "CLOSED" { std.sys.Stdio.eprintln("note: the issue is closed") }
     let into = home.defaultBranchRef.name.clone()
+    let branch = if c.branch.is_empty() { "agent/issue-${i.number}" } else { c.branch.clone() }
+    if branch == into || branch.starts_with("-") || (try host(["git", "check-ref-format", "refs/heads/$branch"], source)) is .Err(_) { fail Failed { why: "$branch cannot be the branch of the pull request" } }
     let rev = c.rev.clone()
     if rev.is_empty() {
         let _ = host(["git", "fetch", "-q", "origin", into.clone()], source)?
         rev = host(["git", "rev-parse", "FETCH_HEAD"], source)?
     }
     let until = std.sys.Clock.wall().ns + c.limits.minutes.to_i64() * 60_000_000_000
-    let at = open_run("issue-${i.number}", source, rev)?
-    let desk = at.desk.clone()
+    let at = open_run("issue-${i.number}", source, rev, c.with)?
     std.sys.Stdio.eprintln("issue:    ${plain(i.title)}\ncheckout: ${at.root}")
+    let p = Stage {
+        draft: Draft { repo: home.nameWithOwner.clone(), number: i.number, source: source.clone(), root: at.root.clone(), into, body: "" },
+        title: i.title.clone(), told: i.told(), wish: c.wish, check: c.check.clone(), prepare: c.prepare.clone(), branch, heads,
+        network: c.network, engine: c.engine, model: c.model.clone(), url: c.url.clone(), second: c.second.clone(), think,
+    }
+    p.keep(at.name)?
+    p.go(at.name, false, c.limits.budget, until, c.me)?
+}
 
+/// Goes on with a run for an issue that was cut off, wherever that was, and if
+/// named with another engine, model or server.
+pub fn issue_again(name: str, limits: Limits, engine: Option<Engine>, model: str, url: str, me: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    if name.contains("/") { fail Failed { why: "give the name of a run, not a path" } }
+    let text = std.sys.Fs.read_text(std.path.join(desk_of(name), "issue.json")) ?? fail Failed { why: "there is no run $name for an issue to go on with" }
+    let p = std.json.decode<Stage>(text) ?? fail Failed { why: "the record of $name is not understood" }
+    if std.sys.Fs.exists(std.path.join(desk_of(name), "draft.json")) ?? false { fail Failed { why: "$name is finished: code-agent post $name" } }
+    if !(std.sys.Fs.exists(p.draft.root) ?? false) { fail Failed { why: "the checkout of $name is gone" } }
+    // Another engine knows neither the conversation nor the model.
+    if engine is .Some(e) && e != p.engine { p.engine = e; p.model = ""; p.talk = "" }
+    if !model.is_empty() { p.model = model.clone() }
+    if !url.is_empty() { p.url = url.clone() }
+    std.sys.Stdio.eprintln("issue:    ${plain(p.title)}\ncheckout: ${p.draft.root}")
+    p.go(name, true, limits.budget, std.sys.Clock.wall().ns + limits.minutes.to_i64() * 60_000_000_000, me)?
+}
+
+priv fn Stage.go(given: Stage, name: str, again: bool, budget: f64, until: i64, me: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let p = given.clone()
+    let number = p.draft.number
+    let root = p.draft.root.clone()
+    let desk = desk_of(name)
+    if !p.ready {
+        if !p.prepare.is_empty() { prepare(name, root, p.network, p.prepare, std.num.max((until - std.sys.Clock.wall().ns) / 60_000_000_000, 1).to_u64())? }
+        p.ready = true
+        p.keep(name)?
+    }
     let scratch = std.path.join(desk, "tmp")
-    std.sys.Fs.create_dir_mode(scratch, 448)?
-    let shop = Shop { root: at.root.clone(), scratch: std.sys.Fs.resolve(scratch)?, network: c.network, log: std.path.join(std.sys.Fs.resolve(desk)?, "log.jsonl") }
-    let mind = Mind { engine: c.engine, model: c.model.clone(), url: c.url.clone(), rules: working_rules(at.root), desk: desk.clone(), me: c.me.clone() }
-    let draft = Draft { repo: home.nameWithOwner.clone(), number: i.number, source: source.clone(), root: at.root.clone(), into, body: "" }
-
-    tell("working", "reproducing #${i.number}: ${i.title}")
-    let prompt = "${i.told()}\n\n${if c.wish { BUILD } else { REPRODUCE }}"
-    let talk: str = ""
+    if !(std.sys.Fs.exists(scratch) ?? false) { std.sys.Fs.create_dir_mode(scratch, 448)? }
+    let shop = Shop { root: root.clone(), scratch: std.sys.Fs.resolve(scratch)?, network: p.network, log: std.path.join(std.sys.Fs.resolve(desk)?, "log.jsonl"), owner: Posix.pid() }
+    let mind = Mind { engine: p.engine, model: p.model.clone(), url: p.url.clone(), rules: working_rules(root), desk: desk.clone(), me: me.clone(), think: p.think.clone() }
     let spent: f64 = 0.0
-    let shown: Option<Shown> = .None
-    let failure: str = ""
-    for round in 1..4 {
-        let left = (until - std.sys.Clock.wall().ns) / 1_000_000_000
-        if left <= 0 || spent >= c.limits.budget { fail Failed { why: "the time or the money ran out before the problem was shown. Discard: checkout rm ${at.name} --force" } }
-        let turn = mind.turn(shop, prompt, talk, c.limits.budget - spent, left.to_u64())?
-        spent += turn.cost
-        talk = turn.talk.clone()
-        append(shop.log, "{\"at\":\"${std.time.format_rfc3339(std.sys.Clock.wall())}\",\"reproduce\":$round,\"said\":${std.json.encode(turn.said)},\"trouble\":${std.json.encode(turn.trouble)},\"cost_usd\":${turn.cost}}\n")?
-        if !turn.trouble.is_empty() { fail Failed { why: "${turn.trouble}. Discard: checkout rm ${at.name} --force" } }
-        let found = last_json<Shown>(turn.said)
-        let wrong = "your answer did not end with the JSON object"
-        if found is .Some(f) {
-            if !f.reproduced && !std.text.trim(f.answer).is_empty() { shown = .Some(f.clone()); break }
-            wrong = "a reproduction needs a command, and anything else an answer"
-            if f.reproduced && !std.text.trim(f.command).is_empty() {
-                // Its own word is not evidence. Twice, since some tests fail by chance.
-                let first = shop.run(["/bin/bash", "-c", f.command.clone()], 600)?
-                let again = shop.run(["/bin/bash", "-c", f.command.clone()], 600)?
-                wrong = if !c.wish && touched(at.name, "")?.is_empty() { "no test was added to the project" }
-                    else if f.command.contains(shop.scratch) || f.command.contains("TMPDIR") { "the command must work without $$TMPDIR" }
-                    else if first.code == 0 || again.code == 0 { "the command passes, so it shows no fault" }
-                    else if !first.note.is_empty() || !again.note.is_empty() { "the command was ${first.note}${again.note}" }
-                    else { "" }
-                if wrong.is_empty() { shown = .Some(f.clone()); failure = first.text.clone(); break }
+
+    if p.command.is_empty() {
+        tell("working", "reproducing #$number: ${p.title}")
+        let prompt = if !p.talk.is_empty() { "You were cut off. Go on with what was asked, and end with the JSON object." } else { "${p.told}\n\n${if p.wish { BUILD } else { REPRODUCE }}${if again { "\n\nAn earlier attempt was cut off. What it changed is still in the files; see it with `git status` and `git diff`." } else { "" }}" }
+        let shown: Option<Shown> = .None
+        for round in 1..4 {
+            let left = (until - std.sys.Clock.wall().ns) / 1_000_000_000
+            if left <= 0 || spent >= budget { fail Failed { why: "the time or the money ran out before the problem was shown. Go on: code-agent issue --resume $name. Discard: checkout rm $name --force" } }
+            let turn = match (try mind.turn(shop, prompt, p.talk, budget - spent, left.to_u64())) { .Ok(x) => x, .Err(e) => Turn { said: "", talk: "", cost: 0.0, trouble: e.why.clone() } }
+            spent += turn.cost
+            if !turn.talk.is_empty() { p.talk = turn.talk.clone(); p.keep(name)? }
+            append(shop.log, "{\"at\":\"${std.time.format_rfc3339(std.sys.Clock.wall())}\",\"reproduce\":$round,\"said\":${std.json.encode(turn.said)},\"trouble\":${std.json.encode(turn.trouble)},\"cost_usd\":${turn.cost}}\n")?
+            if !turn.trouble.is_empty() { fail Failed { why: "${turn.trouble}. Go on: code-agent issue --resume $name. Discard: checkout rm $name --force" } }
+            let found = last_json<Shown>(turn.said)
+            let wrong = "your answer did not end with the JSON object"
+            if found is .Some(f) {
+                if !f.reproduced && !std.text.trim(f.answer).is_empty() { shown = .Some(f.clone()); break }
+                wrong = "a reproduction needs a command, and anything else an answer"
+                if f.reproduced && !std.text.trim(f.command).is_empty() {
+                    // Its own word is not evidence. Twice, since some tests fail by chance.
+                    let first = shop.run(["/bin/bash", "-c", f.command.clone()], 600)?
+                    let twice = shop.run(["/bin/bash", "-c", f.command.clone()], 600)?
+                    wrong = if !p.wish && touched(name, "")?.is_empty() { "no test was added to the project" }
+                        else if f.command.contains(shop.scratch) || f.command.contains("TMPDIR") { "the command must work without $$TMPDIR" }
+                        else if first.code == 0 || twice.code == 0 { "the command passes, so it shows no fault" }
+                        else if !first.note.is_empty() || !twice.note.is_empty() { "the command was ${first.note}${twice.note}" }
+                        else { "" }
+                    if wrong.is_empty() { shown = .Some(f.clone()); p.failure = first.text.clone(); break }
+                }
             }
+            std.sys.Stdio.eprintln("not shown yet, round $round: $wrong")
+            prompt = "Not accepted: $wrong. Go on, and end with the JSON object."
         }
-        std.sys.Stdio.eprintln("not shown yet, round $round: $wrong")
-        prompt = "Not accepted: $wrong. Go on, and end with the JSON object."
-    }
-    let .Some(f) = shown else { tell("error", "Not reproduced: ${i.title}", true); std.sys.Stdio.eprintln("the problem was not shown in 3 rounds\ndiscard: checkout rm ${at.name} --force"); return 1 }
+        let .Some(f) = shown else { tell("error", "Not reproduced: ${p.title}", true); std.sys.Stdio.eprintln("the problem was not shown in 3 rounds\ndiscard: checkout rm $name --force"); return 1 }
 
-    if !f.reproduced {
-        draft.body = public(std.text.trim(f.answer), at.root)
-        std.sys.Fs.write_atomic(std.path.join(desk, "draft.json"), std.json.encode(draft))?
-        let _ = try shop.forget()
-        std.sys.Stdio.write_out("${draft.body}\n")?
-        if spent > 0.0 { std.sys.Stdio.eprintln("cost:    $$${std.text.fmt_f64_fixed(spent, 3)}") }
-        std.sys.Stdio.eprintln("\nNo fault was shown. This answer could go on the issue.\npost:    code-agent post ${at.name}\ndiscard: checkout rm ${at.name} --force")
-        tell("done", "An answer is ready for #${i.number}", true)
-        return 0
+        if !f.reproduced {
+            p.draft.body = public(std.text.trim(f.answer), root)
+            std.sys.Fs.write_atomic(std.path.join(desk, "draft.json"), std.json.encode(p.draft))?
+            let _ = try shop.forget()
+            std.sys.Stdio.write_out("${p.draft.body}\n")?
+            if spent > 0.0 { std.sys.Stdio.eprintln("cost:    $$${std.text.fmt_f64_fixed(spent, 3)}") }
+            std.sys.Stdio.eprintln("\nNo fault was shown. This answer could go on the issue.\npost:    code-agent post $name\ndiscard: checkout rm $name --force")
+            tell("done", "An answer is ready for #$number", true)
+            return 0
+        }
+        p.command = f.command.clone()
+        p.tests = touched(name, "")?
+        p.mark = std.text.trim(checkout(["snap", name.clone(), "-m", "the test that shows the problem"])?)
+        p.keep(name)?
     }
 
-    let tests = touched(at.name, "")?
-    let mark = std.text.trim(checkout(["snap", at.name.clone(), "-m", "the test that shows the problem"])?)
-    std.sys.Stdio.eprintln("shown by: ${plain(f.command)}\n")
-    let check = if c.check.is_empty() { f.command.clone() } else { "( ${f.command}\n) && ( ${c.check}\n)" }
-    let there = if tests.is_empty() { "" } else { "A test that fails because of it is there already: ${std.text.join(tests, ", ")}. Do not change that. " }
-    let task = if c.wish { "Build what is asked for here, and no more than that.\n\n${i.told()}\n\n${there}Your last sentences go into the pull request: say what you built and what you decided yourself." } else { "Mend the fault in this report.\n\n${i.told()}\n\n${there}Your last sentences go into the pull request: say what caused the fault and how you mended it." }
-    let saved = Saved { task, check, root: at.root.clone(), network: c.network, engine: c.engine, model: c.model.clone(), url: c.url.clone(), second: c.second.clone(), talk }
+    std.sys.Stdio.eprintln("shown by: ${plain(p.command)}\n")
+    // A run that was cut off while it mended goes on with its own conversation.
+    let before = try std.json.decode<Saved>(std.sys.Fs.read_text(std.path.join(desk, "run.json")) ?? "")
+    let going = before is .Ok(_)
+    let saved = match before { .Ok(j) => Saved { engine: p.engine, model: p.model.clone(), url: p.url.clone(), talk: if j.engine == p.engine { j.talk.clone() } else { "" }, ..j.clone() }, .Err(_) => p.mending() }
     let left = std.num.max((until - std.sys.Clock.wall().ns) / 60_000_000_000, 1).to_u64()
-    let code = work(at.name, saved, false, Limits { budget: c.limits.budget - spent, minutes: left }, c.me)?
+    let code = work(name, saved, going, Limits { budget: budget - spent, minutes: left }, me)?
     if spent > 0.0 { std.sys.Stdio.eprintln("showing the problem cost $$${std.text.fmt_f64_fixed(spent, 3)} more") }
     if code != 0 { return code }
 
     // A test it changed on the way proves nothing.
-    let later = touched(at.name, mark)?
-    let bent = [path.clone() for path in later if tests.contains(path)]
+    let later = touched(name, p.mark)?
+    let bent = [path.clone() for path in later if p.tests.contains(path)]
     if !bent.is_empty() { fail Failed { why: "it changed the test that shows the problem: ${std.text.join(bent, ", ")}. Nothing is ready to post" } }
     if later.is_empty() { fail Failed { why: "the test passes now although nothing else was changed. Nothing is ready to post" } }
 
-    draft.branch = "agent/issue-${i.number}"
-    draft.title = one_line(plain("${if c.wish { "Build" } else { "Fix" }} #${i.number}: ${i.title}"), 200)
-    draft.body = public("Fixes #${i.number}.\n\n${last_said(shop.log)}\n\n## How it was shown\n\nThis failed before the fix and passes with it:\n\n${indented(f.command)}\n\nBefore:\n\n${indented(clip(std.text.trim(failure), 2_000))}\n\nWritten by `code-agent`, and posted after a person read it.", at.root)
-    std.sys.Fs.write_atomic(std.path.join(desk, "draft.json"), std.json.encode(draft))?
-    std.sys.Stdio.eprintln("post:    code-agent post ${at.name}   (shows it all and asks first)")
+    let said = p.with_heads(name, shop, mind, until)?
+    p.draft.branch = p.branch.clone()
+    p.draft.title = one_line(plain("${if p.wish { "Build" } else { "Fix" }} #$number: ${p.title}"), 200)
+    p.draft.body = public("Fixes #$number.\n\n$said\n\n## How it was shown\n\nThis failed before the fix and passes with it:\n\n${indented(p.command)}\n\nBefore:\n\n${indented(clip(std.text.trim(p.failure), 2_000))}\n\nWritten by `code-agent`, and posted after a person read it.", root)
+    std.sys.Fs.write_atomic(std.path.join(desk, "draft.json"), std.json.encode(p.draft))?
+    std.sys.Stdio.eprintln("post:    code-agent post $name   (shows it all and asks first)")
     0
+}
+
+/// The run that mends what was shown.
+priv fn Stage.mending(p: Stage) -> Saved {
+    let check = if p.check.is_empty() { p.command.clone() } else { "( ${p.command}\n) && ( ${p.check}\n)" }
+    let there = if p.tests.is_empty() { "" } else { "A test that fails because of it is there already: ${std.text.join(p.tests, ", ")}. Do not change that. " }
+    let form = if p.heads.is_empty() { "" } else { " Give them these headings, each on a line of its own: ${std.text.join(p.heads, ", ")}." }
+    let task = if p.wish { "Build what is asked for here, and no more than that.\n\n${p.told}\n\n${there}Your last sentences go into the pull request: say what you built and what you decided yourself.$form" } else { "Mend the fault in this report.\n\n${p.told}\n\n${there}Your last sentences go into the pull request: say what caused the fault and how you mended it.$form" }
+    Saved { task, check, root: p.draft.root.clone(), network: p.network, engine: p.engine, model: p.model.clone(), url: p.url.clone(), second: p.second.clone(), think: p.think.clone(), talk: p.talk.clone() }
+}
+
+/// What it said last, with all the headings a pull request needs here. It is
+/// asked again for one that is missing, and can change no file while it writes.
+priv fn Stage.with_heads(p: Stage, name: str, s: Shop, mind: Mind, until: i64) -> str needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let said = last_said(s.log)
+    if heads_missing(said, p.heads).is_empty() { return said }
+    let desk = desk_of(name)
+    let talk = match (try std.json.decode<Saved>(std.sys.Fs.read_text(std.path.join(desk, "run.json")) ?? "")) { .Ok(j) => j.talk.clone(), .Err(_) => "" }
+    if !(std.sys.Fs.exists(s.scratch) ?? false) { std.sys.Fs.create_dir_mode(s.scratch, 448)? }
+    let quiet = Shop { looking: true, ..s.clone() }
+    for _ in 0..2 {
+        let missing = heads_missing(said, p.heads)
+        if missing.is_empty() { break }
+        std.sys.Stdio.eprintln("the text has no ${std.text.join(missing, ", ")}; asking for it")
+        let time = std.num.clamp((until - std.sys.Clock.wall().ns) / 1_000_000_000, 60, 300).to_u64()
+        let turn = mind.turn(quiet, "Write the text of the pull request for your change, and nothing else. It must have each of these headings on a line of its own: ${std.text.join(p.heads, ", ")}. You wrote:\n\n$said", talk, 0.25, time)?
+        if !turn.talk.is_empty() { talk = turn.talk.clone() }
+        if !turn.said.is_empty() { said = std.text.trim(turn.said) }
+    }
+    let _ = try std.sys.Fs.remove_tree(s.scratch)
+    let missing = heads_missing(said, p.heads)
+    if !missing.is_empty() { fail Failed { why: "the text for the pull request still has no ${std.text.join(missing, ", ")}. Go on: code-agent issue --resume $name" } }
+    said
 }
 
 /// Text for others to read: without the folders of this computer, which name

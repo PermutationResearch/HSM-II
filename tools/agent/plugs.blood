@@ -108,14 +108,7 @@ pub fn pack(what: str, from: str) -> u8 needs { Machine, std.sys.Stdio } fails {
             let to = std.path.join(folder, name)
             if std.sys.Fs.exists(to)? { fail Failed { why: "there is a pack $name already; remove it first" } }
             std.sys.Fs.make_dir_all(folder)?
-            let cmd = std.sys.command("git")
-            let here = std.sys.Fs.exists(from) ?? false
-            if here { cmd = std.sys.command("/bin/cp"); for a in ["-R", std.sys.Fs.resolve(from)?, to.clone()] { std.sys.arg(mut cmd, a) } } else {
-                if !from.starts_with("https://") && !from.starts_with("ssh://") && !from.starts_with("git@") { fail Failed { why: "$from is no folder and no https or ssh address" } }
-                for a in ["clone", "--quiet", "--depth", "1", "--", from.clone(), to.clone()] { std.sys.arg(mut cmd, a) }
-            }
-            let ran = talk(cmd, "")?
-            if ran.code != 0 { fail Failed { why: "cannot get it: ${clip(std.text.trim(ran.note), 600)}" } }
+            fetched(from, to)?
             let v = std.json.Value.parse(file_text(std.path.join(to, "pack.json")) ?? "{}") ?? std.json.Value.Null
             // What it brings runs with the person's rights, so they get to see it.
             for name in names_in(dig(v, ["tools"])) { std.sys.Stdio.eprintln("tool $name runs: ${text_at(dig(v, ["tools", name.clone()]), "run")}") }

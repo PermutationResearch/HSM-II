@@ -127,6 +127,8 @@ pub struct Choice {
     /// More for the request: an object, or null.
     more: std.json.Value = .Null
     room: u64 = 0
+    /// How many times the usual price.
+    dear: f64 = 1.0
 }
 
 /// What `named` stands for: a name from `models` in the settings, or
@@ -166,6 +168,8 @@ pub fn choose(named: str, url: str) -> Choice needs { Machine } fails { Failed }
 pub fn Mind.choice(m: Mind) -> Choice needs { Machine } fails { Failed } {
     let c = choose(m.model, m.url)?
     if c.think.is_empty() { c.think = m.think.clone() }
+    // Claude's fast mode costs twice as much, whatever is read or written.
+    if m.extra.contains("\"speed\":\"fast\"") { c.dear = 2.0 }
     c
 }
 

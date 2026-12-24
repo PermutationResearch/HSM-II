@@ -68,9 +68,10 @@ priv fn Shop.perform(s: Shop, name: str, input: str, mut far: Outside) -> str ne
             if lines.is_empty() { return "[the file is empty]" }
             if first > lines.len() { fail Failed { why: "${a.path} has only ${lines.len()} lines" } }
             let out: str = ""
+            let marks = by_lines(s.root)
             let n = first
             while n <= lines.len() && n < first + a.lines && out.len() < SHOWN {
-                out.push("$n\t${clip(lines[n - 1], 2_000)}\n")
+                out.push("$n${if marks { ":${line_mark(lines[n - 1])}" } else { "" }}\t${clip(lines[n - 1], 2_000)}\n")
                 n += 1
             }
             if n <= lines.len() { out.push("[${lines.len() - n + 1} more lines, from $n]\n") }
@@ -89,6 +90,7 @@ priv fn Shop.perform(s: Shop, name: str, input: str, mut far: Outside) -> str ne
         },
         "write" => {
             let a = given<Write>(name, input)?
+            if s.row_written(a.path, a.content)? is .Some(said) { return said }
             s.put(a.path, a.content)?
             s.tidy_up(a.path, mut far)
             "wrote ${a.path}${s.faults(a.path)}"
@@ -143,7 +145,7 @@ priv fn Shop.index(s: Shop, words: [str]) -> str needs { Machine } fails { Faile
     for a in ["--root", s.root.clone()] { std.sys.arg(mut cmd, a) }
     for w in words { std.sys.arg(mut cmd, w) }
     cmd.timeout_ns = 600_000_000_000
-    try { clip(std.sys.Process.run(cmd)?.stdout, SHOWN) } catch {
+    try { clip(s.without_closed(std.sys.Process.run(cmd)?.stdout), SHOWN) } catch {
         std.sys.Nonzero { output } => fail Failed { why: "code-index: ${std.text.trim(output.stderr)}" },
         std.sys.IoError { kind, .. } => fail Failed { why: "cannot run code-index: ${kind.message()}" },
     }

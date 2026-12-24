@@ -226,7 +226,7 @@ priv const HARMLESS: [str; 11] = ["read", "code_search", "code_grep", "glob", "t
 pub fn Shop.permit(s: Shop, name: str, input: str) needs { Machine } fails { Failed } {
     let l = s.leaves()
     let v = std.json.Value.parse(input) ?? std.json.Value.Null
-    let line = if name == "bash" { text_at(v, "command") } else { "" }
+    let line = if name == "bash" || name == "ssh" { text_at(v, "command") } else { "" }
     let parts = commands_in(line)
     for p in l.deny { for c in parts { if fits(p, c) { fail Failed { why: "Blocked: the settings do not allow `$c`" } } } }
     let must = false
@@ -239,7 +239,7 @@ pub fn Shop.permit(s: Shop, name: str, input: str) needs { Machine } fails { Fai
             if free { return }
         } else if l.allow.contains(name) || l.given.contains(name) { return }
     }
-    let shown = if name == "bash" { "Run: $line" } else { "$name ${clip(if text_at(v, "path").is_empty() { input } else { text_at(v, "path") }, 600)}" }
+    let shown = if name == "bash" { "Run: $line" } else if name == "ssh" { "Run on ${text_at(v, "host")}: $line" } else { "$name ${clip(if text_at(v, "path").is_empty() { input } else { text_at(v, "path") }, 600)}" }
     let said = Person.ask(Ask { kind: "allow", text: shown }) ?? fail Failed { why: "Not done: this needs the person's leave, and there is nobody to give it" }
     let word = std.text.lower(std.text.trim(said))
     if word == "y" || word == "yes" { return }

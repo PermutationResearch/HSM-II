@@ -1360,6 +1360,78 @@ test("a problem that cannot be shown ends in an answer, not in a change", async 
   assert.equal(made.body, "Which shell do you use?\n");
 });
 
+test("ask and review pass on how much to think", async (t) => {
+  const l = lab(t);
+  changed(l);
+  for (const words of [
+    ["ask", "why?", "--dir", l.src],
+    ["review", l.src],
+  ]) {
+    const r = await play(t, l, [], "", null, { words: [...words, "--think", "high"] });
+    assert.equal(r.asked[0]?.body.reasoning_effort, "high", words[0] + r.err);
+  }
+  const bad = await play(t, l, [], "", null, { words: ["ask", "why?", "--think", "a b"] });
+  assert.match(bad.err, /--think is a word/);
+});
+
+test("an issue run: branch, headings, folders taken along, and what runs first", async (t) => {
+  const l = lab(t);
+  const f = forge(l);
+  writeFileSync(join(l.src, ".gitignore"), "built/\nout/\n");
+  f.git("add", ".gitignore");
+  f.git("commit", "-qm", "ignore");
+  f.git("push", "-q", "origin", "main");
+  mkdirSync(join(l.src, "built"));
+  writeFileSync(join(l.src, "built/x"), "BUILT\n");
+  const heads = join(l.root, "heads.md");
+  writeFileSync(heads, "How to write it:\n\n## Cause\n## Fix\n");
+  const r = await f.issue(
+    t,
+    [...mended, "## Cause\nonly", "## Cause\nIt subtracted.\n\n## Fix\nIt adds."],
+    ...["--branch", "sam/add-7", "--template", heads, "--with", "built", "--think", "low"],
+    ...["--prepare", "mkdir out; cp built/x out/y", "--check", "grep -q BUILT out/y"],
+  );
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.asked[0].body.reasoning_effort, "low");
+  assert.match(r.asked.at(-1).body.messages.at(-1).content, /## Cause, ## Fix/);
+  const yes = f.post(f.name(r), "yes");
+  assert.equal(yes.status, 0, yes.stdout);
+  const made = f.calls().at(-1);
+  assert.equal(made.a[7], "sam/add-7");
+  assert.match(made.body, /^Fixes #7\.\n\n## Cause\nIt subtracted\.\n\n## Fix\nIt adds\./);
+
+  for (const branch of ["main", "-x", "a..b"]) {
+    const bad = await f.issue(t, [], `--branch=${branch}`);
+    assert.match(bad.err, /cannot be the branch/, branch);
+  }
+  const fails = await f.issue(t, [], "--prepare", "echo WHY; exit 3");
+  assert.match(fails.err, /preparing failed \(exit 3\):\nWHY/);
+  const dirty = await f.issue(t, [], "--prepare", "echo x > new.txt");
+  assert.match(dirty.err, /Git does not ignore[^]*new\.txt/);
+  assert.deepEqual([fails.code, dirty.code, fails.asked.length], [2, 2, 0]);
+});
+
+test("an issue run that was cut off goes on where it was", async (t) => {
+  const l = lab(t);
+  const f = forge(l);
+  const on = (steps, name) => play(t, l, steps, "", null, { words: ["issue", "--resume", name] });
+  // Before the fault was shown: nothing answers after the first step.
+  const early = await f.issue(t, [mended[0], 401], "--branch", "b7");
+  assert.notEqual(early.code, 0);
+  const name = f.name(early);
+  // While it was being mended.
+  const half = await on([mended[1], 401], name);
+  assert.notEqual(half.code, 0);
+  assert.match(half.err, /shown by: sh add\.test\.sh/);
+  const done = await on(mended.slice(2), name);
+  assert.equal(done.code, 0, done.err);
+  assert.ok(!done.asked.some((q) => /First find out whether/.test(q.body.messages.at(-1).content)));
+  assert.match(done.err, new RegExp(`code-agent post ${name}`));
+  assert.match((await on([], name)).err, /is finished/);
+  assert.equal(f.post(name, "yes").status, 0);
+  assert.equal(f.calls().at(-1).a[7], "b7");
+});
+
 test("a fix that bends the test, or an issue of another project, is not ready to post", async (t) => {
   const l = lab(t);
   const f = forge(l);

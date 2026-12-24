@@ -23,7 +23,7 @@ priv fn cost_of(c: Choice, u: Usage) -> Option<f64> {
     if p.len() < 2 { return .None }
     let cached = std.num.min(u.prompt_cache_hit_tokens, u.prompt_tokens)
     let again = if p.len() > 2 { p[2] } else { p[0] }
-    .Some(((u.prompt_tokens - cached).to_f64() * p[0] + cached.to_f64() * again + u.completion_tokens.to_f64() * p[1]) / 1_000_000.0)
+    .Some(((u.prompt_tokens - cached).to_f64() * p[0] + cached.to_f64() * again + u.completion_tokens.to_f64() * p[1]) * c.dear / 1_000_000.0)
 }
 
 pub fn Mind.money(m: Mind, u: Usage) -> str needs { Machine } {

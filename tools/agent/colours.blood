@@ -1,0 +1,79 @@
+namespace agent
+
+/// The colours of the person, in place of ours: what we write, and what goes
+/// to the terminal instead.
+pub fn theme_of(s: Settings) -> Vec<(str, str)> {
+    let given = s.value("chat", "theme") ?? return []
+    let names: [str; 5] = ["dim", "red", "green", "blue", "code"]
+    let ours: [str; 5] = ["2", "31", "32", "34", "36"]
+    let theirs: [str; 5] = match given.as_str() ?? "" {
+        // Blue and orange can be told apart by nearly everyone.
+        "colour-blind" => ["2", "38;5;208", "38;5;33", "34", "36"],
+        "light" => ["38;5;242", "38;5;160", "38;5;28", "38;5;25", "38;5;30"],
+        "mono" => ["2", "1", "1", "1", "4"],
+        _ => ours.clone(),
+    }
+    let out: Vec<(str, str)> = []
+    for k in 0..5 {
+        let own = text_at(given, names[k])
+        let sound = !own.is_empty()
+        for c in 0..own.len() { if own.byte(c) != 59 && (own.byte(c) < 48 || own.byte(c) > 57) { sound = false } }
+        let to = if sound { own } else { theirs[k].clone() }
+        if to != ours[k] { out.push(("\u{1b}[${ours[k]}m", "\u{1b}[${to}m")) }
+    }
+    out
+}
+
+pub const THEMES: [str; 4] = ["default", "light", "colour-blind", "mono"]
+
+pub fn in_theme(text: str, theme: [(str, str)]) -> str {
+    // First to marks, so that a colour put in is not replaced again.
+    let out = text.clone()
+    for k in 0..theme.len() { out = std.text.replace(out, theme[k].0, "\u{1b}<$k>") }
+    for k in 0..theme.len() { out = std.text.replace(out, "\u{1b}<$k>", theme[k].1) }
+    out
+}
+
+priv const WORDS: str = " and as async await bool break case catch class const continue def default defer del do done elif else elsif end enum esac except export extends extern false fi final finally float fn for from func function go goto if impl import in int interface is let long loop match mod module mut namespace new nil none None not null or package pass private pub public raise return self Self static str string struct super switch then this throw throws trait true True False try type typedef undefined union unless unsafe unsigned until use using var void when where while with yield select insert update delete create table into values set join on group by order limit "
+
+/// How the comments of a language begin.
+priv fn remark(lang: str) -> str {
+    match lang {
+        "sh" | "bash" | "zsh" | "shell" | "python" | "py" | "ruby" | "rb" | "yaml" | "yml" | "toml" | "perl" | "make" | "makefile" | "dockerfile" | "r" | "elixir" | "nix" | "conf" | "ini" => "#",
+        "sql" | "lua" | "haskell" | "hs" | "ada" => "--",
+        "c" | "cpp" | "c++" | "h" | "cs" | "csharp" | "java" | "js" | "javascript" | "jsx" | "ts" | "typescript" | "tsx" | "go" | "rust" | "rs" | "swift" | "kotlin" | "kt" | "scala" | "php" | "dart" | "zig" | "blood" | "css" | "scss" | "json" | "jsonc" | "proto" => "//",
+        _ => "",
+    }
+}
+
+/// A line of code with its strings, numbers, words and comments in colour. One
+/// in a language we do not know has one colour.
+pub fn coloured(line: str, lang: str) -> str {
+    if lang == "diff" || lang == "patch" {
+        let c = if line.starts_with("+") { GREEN } else if line.starts_with("-") { RED } else if line.starts_with("@@") { BLUE } else { "" }
+        return if c.is_empty() { line.clone() } else { "$c$line\u{1b}[39m" }
+    }
+    let mark = remark(lang)
+    if mark.is_empty() { return "$CODE$line\u{1b}[39m" }
+    let out: str = ""
+    let k: u64 = 0
+    while k < line.len() {
+        let from = k
+        let b = line.byte(k)
+        if line[k..line.len()].starts_with(mark) && (k == 0 || line.byte(k - 1) == 32 || mark == "//") { out.push("$DIM${line[k..line.len()]}\u{1b}[22m"); break }
+        if b == 34 || b == 39 || b == 96 {
+            k += 1
+            while k < line.len() && line.byte(k) != b { k += if line.byte(k) == 92 { 2 } else { 1 } }
+            k = std.num.min(k + 1, line.len())
+            while !std.text.is_char_boundary(line, k) { k += 1 }
+            // One alone is an apostrophe or a lifetime.
+            if line.byte(k - 1) != b || k == from + 1 { k = from + 1; out.push(line[from..k]) } else { out.push("$GREEN${line[from..k]}\u{1b}[39m") }
+            continue
+        }
+        while k < line.len() && (line.byte(k) == 95 || line.byte(k) >= 128 || (line.byte(k) >= 48 && line.byte(k) <= 57) || (line.byte(k) >= 65 && line.byte(k) <= 90) || (line.byte(k) >= 97 && line.byte(k) <= 122)) { k += 1 }
+        if k == from { k += 1; out.push(line[from..k]); continue }
+        let word = line[from..k]
+        if b >= 48 && b <= 57 { out.push("$CODE$word\u{1b}[39m") } else if WORDS.contains(" $word ") { out.push("$BLUE$word\u{1b}[39m") } else { out.push(word) }
+    }
+    out
+}

@@ -1,0 +1,69 @@
+namespace agent
+
+/// Other machines the person has named, reached with their own ssh.
+pub fn ssh_hosts() -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    let v = std.json.Value.parse(file_text(std.path.join(settings_folder(), "config.json")) ?? "{}") ?? std.json.Value.Null
+    let out: Vec<str> = []
+    for h in parts_of(dig(v, ["ssh", "hosts"])) { if h.as_str() is .Some(t) { out.push(t) } }
+    out
+}
+
+pub fn ssh_offer() -> str needs { std.sys.Fs, std.sys.Env } {
+    let all = ssh_hosts()
+    if all.is_empty() { return "" }
+    ",{\"name\":\"ssh\",\"description\":\"Run a shell command on another machine of the person: ${std.text.join([std.text.trim_matches(std.json.encode(h), "\"") for h in all], ", ")}. It has no limits there but the account's, so change nothing you were not asked to change.\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"host\",\"command\"],\"properties\":{\"host\":{\"type\":\"string\"},\"command\":{\"type\":\"string\"},\"timeout_seconds\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":600,\"description\":\"Default 60\"}}}}"
+}
+
+@derive(std.Json)
+priv struct SshCall { host: str, command: str, timeout_seconds: u64 = 60 }
+
+pub fn Shop.ssh(s: Shop, input: str) -> str needs { Machine } fails { Failed } {
+    let a = given<SshCall>("ssh", input)?
+    if s.looking { fail Failed { why: "this is plan mode: nothing may be changed, and nobody can tell what a command does there" } }
+    if !ssh_hosts().contains(a.host) { fail Failed { why: "the person has not named ${a.host}; they can, with `agent ssh add HOST`" } }
+    if destroys_work(a.command) { fail Failed { why: DESTROYS_WHY.clone() } }
+    let ran = on_host(a.host, a.command, std.num.clamp(a.timeout_seconds, 1, 600))?
+    let text = "${s.shown(ran.text, 30_000)?}${if ran.note.is_empty() { "" } else { "\n${clip(ran.note, 4_000)}" }}${if ran.code == 0 { "" } else { "\n[exit ${ran.code}]" }}"
+    if ran.code != 0 { fail Failed { why: text } }
+    if text.is_empty() { "[no output]" } else { text }
+}
+
+/// It may never ask for a password: nobody would see the question.
+priv fn on_host(host: str, command: str, seconds: u64) -> Ran needs { Machine } fails { Failed } {
+    let cmd = std.sys.command(std.sys.Env.var("SSH_BIN") ?? "/usr/bin/ssh")
+    for a in ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "--", host.clone(), command.clone()] { std.sys.arg(mut cmd, a) }
+    try { hear_all(cmd, seconds)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "ssh $host: ${kind.message()}" } }
+}
+
+/// Like `talk` without anything to say, but it ends when the time is up or the
+/// person stops it.
+pub fn hear_all(cmd: std.sys.Command, seconds: u64) -> Ran needs { Machine } fails { std.sys.IoError } {
+    let c = cmd.clone()
+    c.timeout_ns = seconds * 1_000_000_000
+    talk(c, "")?
+}
+
+/// `agent ssh`.
+pub fn manage_hosts(what: str, name: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let all = ssh_hosts()
+    match what {
+        "list" => { for h in all { std.sys.Stdio.write_out("$h\n")? }; if all.is_empty() { std.sys.Stdio.eprintln("none; agent ssh add HOST names one, as in `ssh HOST`") } },
+        "add" => {
+            if name.is_empty() || name.starts_with("-") || name.contains(" ") { fail Failed { why: "it is agent ssh add HOST, as in `ssh HOST`" } }
+            if !all.contains(name) { all.push(name.clone()) }
+            let _ = configure("ssh.hosts", std.json.encode(all), false)?
+        },
+        "remove" => {
+            if !all.contains(name) { fail Failed { why: "there is no host $name" } }
+            let _ = configure("ssh.hosts", std.json.encode([h.clone() for h in all if h != name]), false)?
+        },
+        "test" => {
+            if !all.contains(name) { fail Failed { why: "there is no host $name" } }
+            let ran = on_host(name, "uname -a", 20)?
+            if ran.code != 0 { fail Failed { why: "$name: ${std.text.trim(ran.note)}" } }
+            std.sys.Stdio.write_out("${plain(ran.text)}")?
+        },
+        _ => fail Failed { why: "it is agent ssh list, add, remove or test" },
+    }
+    0
+}

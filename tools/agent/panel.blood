@@ -1,0 +1,231 @@
+namespace agent
+
+/// What the person did in a list: which line, and the key, "\\r" for Enter.
+pub struct Picked { pub at: u64, pub key: str }
+
+/// A list to choose from with the arrow keys. Typing narrows it down; with
+/// `keys`, those letters are actions instead, and it gives back "" each second,
+/// so that what it shows can be made anew.
+pub fn choose_one(title: str, items: [str], keys: str, from: u64) -> Option<Picked> needs { std.sys.Stdio, std.sys.Tty, std.os.Libc } {
+    let line = Line.with([])
+    let at = from
+    let up: u64 = 0
+    let found: Option<Picked> = .None
+    let _ = try std.sys.Stdio.write_out("\x1b[?25l")
+    while true {
+        let words = std.text.split(std.text.lower(line.text), " ")
+        let some: Vec<u64> = []
+        for k in 0..items.len() {
+            let has = true
+            for w in words { if !std.text.lower(items[k]).contains(w) { has = false } }
+            if has { some.push(k) }
+        }
+        at = std.num.min(at, if some.is_empty() { 0 } else { some.len() - 1 })
+        let room = columns() - 3
+        let first = if at >= 12 { at - 11 } else { 0 }
+        let rows: Vec<str> = ["$BLUE${plain(first_columns(title, room))}$OFF ${plain(line.text)}"]
+        for k in first..std.num.min(some.len(), first + 12) { rows.push("${if k == at { "›" } else { " " }} ${if k == at { "" } else { DIM }}${plain(first_columns(one_line(items[some[k]], 400), room))}$OFF") }
+        if some.is_empty() { rows.push("  ${DIM}nothing$OFF") }
+        let back: str = if up > 0 { "\x1b[${up}A" } else { "" }
+        if (try std.sys.Stdio.write_out("\r$back\x1b[J${std.text.join(rows, "\r\n")}")) is .Err(_) { break }
+        up = rows.len() - 1
+        let bytes = std.bytes.Bytes.new()
+        let got = try std.sys.read_fd_within(0, "the terminal", mut bytes, 1_000_000_000, true)
+        match got {
+            .Ok(n) => if n == 0 { break },
+            .Err(e) => if e.kind is .TimedOut { if keys.is_empty() { continue }; found = .Some(Picked { at: if some.is_empty() { 0 } else { some[at] }, key: "" }); break } else { break },
+        }
+        let key = std.text.from_utf8_lossy(bytes.view_of())
+        if key == "\x1b" || key == "\x03" || key == "\x04" || (key == "q" && !keys.is_empty()) { break }
+        if key == "\x1b[A" || key == "\x1bOA" { if at > 0 { at -= 1 }; continue }
+        if key == "\x1b[B" || key == "\x1bOB" { at += 1; continue }
+        if key.ends_with("\r") || (!keys.is_empty() && !key.is_empty() && keys.contains(key)) {
+            if key.len() > 1 { let _ = line.take(std.bytes.of_str(key[0..key.len() - 1].clone())); at = 0
+                for k in 0..items.len() { if std.text.lower(items[k]).contains(std.text.lower(line.text)) { found = .Some(Picked { at: k, key: "\r" }); break } }
+                break }
+            if !some.is_empty() { found = .Some(Picked { at: some[at], key }) }
+            break
+        }
+        if keys.is_empty() { let _ = line.take(bytes.view_of()); at = 0 }
+    }
+    let back: str = if up > 0 { "\x1b[${up}A" } else { "" }
+    let _ = try std.sys.Stdio.write_out("\r$back\x1b[J\x1b[?25h")
+    found
+}
+
+/// Lets a program have the terminal until it ends.
+pub fn hand_over(run: str, path: str) needs { Machine } fails { Failed } {
+    let cmd = std.sys.command("/bin/sh")
+    for a in ["-c", "exec < /dev/tty > /dev/tty; old=$$(stty -g); stty sane; $run \"$$1\"; stty \"$$old\"", "agent", path.clone()] { std.sys.arg(mut cmd, a) }
+    try {
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true })?
+        while true { let done = try child.try_wait(); if !(done is .Ok(.None)) { break }; std.sys.Clock.sleep(std.time.millis(30)) }
+        child.abort()
+    } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot start it: ${kind.message()}" } }
+}
+
+/// Shows a long text a screen at a time: it scrolls with the wheel, and `/`
+/// searches in it.
+pub fn Talk.paged(t: Talk, text: str, v: View) needs { Machine, std.sys.Stdio } fails { Failed } {
+    if !v.screen { v.say(text)?; return }
+    t.shop.keep_file("page", in_theme(text, v.theme))?
+    hand_over("less -R --mouse +G", std.path.join(t.mind.desk, "page"))?
+}
+
+/// The whole talk, as it was shown.
+pub fn Talk.scroll(t: Talk, v: View) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    let out: str = ""
+    for x in exchanges(t.name) {
+        let p = Paint { cols: std.num.min(columns(), 100) }
+        out.push("$BLUE› ${plain(x.asked)}$OFF\n\n${p.feed(x.said)}${p.end()}\n")
+    }
+    t.paged(out, v)?
+}
+
+/// Everything the person asked in this folder, the newest last.
+pub fn asked_before(root: str) -> Vec<str> needs { Machine } {
+    let out: Vec<str> = []
+    let all = earlier(root)
+    for k in 0..all.len() { for x in exchanges(all[all.len() - 1 - k]) { if out.is_empty() || out[out.len() - 1] != x.asked { out.push(x.asked.clone()) } } }
+    out
+}
+
+/// The line below the text: what one wants to know before asking.
+pub fn Talk.foot(t: Talk) -> str needs { Machine } {
+    if t.set.value("chat", "status") is .Some(v) && v.as_bool() is .Some(on) && !on { return "" }
+    let git = std.sys.command("git")
+    for a in ["-C", t.kept.root.clone(), "status", "--porcelain", "--branch"] { std.sys.arg(mut git, a) }
+    git.stdout = .Capture
+    git.stderr = .Null
+    git.timeout_ns = 2_000_000_000
+    let where: str = ""
+    if (try std.sys.Process.run_status(git)) is .Ok(r) && r.stdout.starts_with("## ") {
+        let rows = std.text.lines(r.stdout)
+        where = " · ${std.text.split(std.text.split(std.text.replace(rows[0][3..rows[0].len()].clone(), "No commits yet on ", ""), "...")[0].clone(), " ")[0]}${if rows.len() > 1 { " +${rows.len() - 1}" } else { "" }}"
+    }
+    let full = if t.mind.room > 0 && t.mind.used() > 0 { " · ${t.mind.used() * 100 / t.mind.room}% of memory" } else { "" }
+    let cost = t.paid()
+    "${if t.kept.model.is_empty() { "own model" } else { t.kept.model }} · ${std.path.file_name(t.kept.root) ?? "/"}$where$full${if cost > 0.0 { " · $$${std.text.fmt_f64_fixed(cost, 2)}" } else { "" }}${if t.shop.looking { " · plan mode" } else { "" }}${t.running()}"
+}
+
+/// The person's own keys: `{"chat": {"keys": {"alt-r": "/review"}}}`.
+pub fn own_keys(s: Settings) -> Vec<(str, str)> fails { Failed } {
+    let out: Vec<(str, str)> = []
+    let given = s.value("chat", "keys") ?? std.json.Value.Null
+    for name in names_in(given) { out.push((key_bytes(name) ?? fail Failed { why: "chat.keys: $name is not a key such as ctrl-o, alt-r or f5" }, text_at(given, name))) }
+    for k in USUAL { let key = key_bytes(k.0) ?? continue; let has = false; for o in out { if o.0 == key { has = true } }; if !has { out.push((key, k.1.clone())) } }
+    out
+}
+
+pub const USUAL: [(str, str); 6] = [("ctrl-o", "/open"), ("alt-m", "/model next"), ("alt-a", "/hub"), ("alt-/", "/scroll"), ("alt-s", "/settings"), ("alt-g", "/git")]
+
+/// `/hotkeys`.
+pub fn Talk.hotkeys(t: Talk, v: View) needs { std.sys.Stdio } fails { Failed } {
+    let given = t.set.value("chat", "keys") ?? std.json.Value.Null
+    for k in USUAL { if text_at(given, k.0).is_empty() { v.say("${k.0}  $DIM${k.1}$OFF\n")? } }
+    for n in names_in(given) { v.say("${plain(n)}  $DIM${plain(text_at(given, n))}$OFF\n")? }
+    v.say("${DIM}ctrl-r searches what you asked before. Others: {\"chat\": {\"keys\": {\"alt-r\": \"/review\"}}}$OFF\n")?
+}
+
+/// The settings a person changes now and then, with what they may be.
+priv const PANEL: [(str, str); 14] = [
+    ("chat.approve", "never changes always"), ("chat.think", "default low medium high"), ("chat.model", ""), ("chat.planner", ""), ("chat.advisor", ""),
+    ("chat.web", "true false"), ("chat.tidy", "true false"), ("chat.titles", "true false fast"), ("chat.status", "true false"), ("chat.vim", "true false"),
+    ("chat.theme", "default light colour-blind mono"), ("chat.memory", "true false"), ("chat.budget", ""), ("chat.context", ""),
+]
+
+/// `/settings`: a list of them; Enter changes one, for all chats from now on.
+pub fn Talk.panel(mut t: Talk, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed } {
+    let at: u64 = 0
+    while true {
+        let rows: Vec<str> = []
+        for p in PANEL { rows.push("${p.0[5..p.0.len()]}${std.text.repeat(" ", 12 - (p.0.len() - 5))}${t.set.word("", "chat", p.0[5..p.0.len()].clone(), "-")}") }
+        if !v.screen { v.say("${std.text.join(rows, "\n")}\n")?; return }
+        let got = choose_one("Settings · Enter changes one, Escape leaves ·", rows, "", at) ?? return
+        at = got.at
+        let (key, may) = PANEL[at]
+        let new: str = ""
+        if may.is_empty() { new = Person.ask(Ask { kind: "text", text: "$key (- for none)" }) ?? "" } else {
+            let words = std.text.split(may, " ")
+            let pick = choose_one("$key ·", words, "", 0) ?? continue
+            new = words[pick.at].clone()
+        }
+        if new.is_empty() { continue }
+        try { let _ = configure(key, if new == "-" { "" } else { new }, new == "-" || new == "default")? } catch { std.sys.IoError { kind, path } => fail Failed { why: "$path: ${kind.message()}" }, Failed { why } => fail Failed { why } }
+        t.set = settings(t.kept.root, "")?
+        v.theme = theme_of(t.set)
+    }
+}
+
+/// `/git`: what has changed, staged or not, and a commit of it.
+pub fn Talk.staging(t: Talk, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed } {
+    if !v.screen { t.by_hand("git status --short --branch", v)?; return }
+    let at: u64 = 0
+    let last: str = ""
+    while true {
+        let rows = [r.clone() for r in std.text.lines(git_out(t.kept.root, ["status", "--porcelain", "-uall"])?)]
+        // Staging moves a file in the list; stay on it.
+        for k in 0..rows.len() { if !last.is_empty() && rows[k].ends_with(last) { at = k } }
+        let got = choose_one("Git · space stages, enter shows, p by parts, c commits, q leaves ·", rows, " pc", at) ?? return
+        at = got.at
+        if got.key.is_empty() || rows.is_empty() { continue }
+        let row = rows[at].clone()
+        let path = std.text.trim_matches(row[3..row.len()].clone(), "\"")
+        if (try std.text.find(path, " -> ")) is .Ok(k) { path = path[k + 4..path.len()].clone() }
+        last = path.clone()
+        let staged = row.byte(0) != 32 && row.byte(0) != 63 && row.byte(1) == 32
+        match got.key {
+            " " => { let _ = git_out(t.kept.root, ["${if staged { "reset" } else { "add" }}", "--", path.clone()])? },
+            "p" => hand_over("cd ${quoted(t.kept.root)} && git add -p --", path)?,
+            "c" => {
+                let say = Person.ask(Ask { kind: "text", text: "The commit message (empty: none)" }) ?? ""
+                if !std.text.trim(say).is_empty() { v.say("${plain(git_out(t.kept.root, ["commit", "-m", say])?)}\n")?; return }
+            },
+            _ => {
+                let words: Vec<str> = ["diff", "--color=always"]
+                if row.starts_with("??") { words.push("--no-index"); words.push("/dev/null") } else { if staged { words.push("--cached") }; words.push("--") }
+                words.push(path)
+                t.paged(git_out(t.kept.root, words)?, v)?
+            },
+        }
+    }
+}
+
+/// Git as the person runs it, hooks and all.
+priv fn git_out(root: str, words: [str]) -> str needs { Machine } fails { Failed } {
+    let cmd = std.sys.command("git")
+    std.sys.in_dir(mut cmd, root)
+    for a in words { std.sys.arg(mut cmd, a.clone()) }
+    let ran = try { talk(cmd, "")? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot run git: ${kind.message()}" } }
+    if ran.code > 1 || (ran.code == 1 && words[0] != "diff") { fail Failed { why: clip(std.text.trim("${ran.text}${ran.note}"), 2_000) } }
+    ran.text.clone()
+}
+
+/// `/hub`: the helpers as they work.
+pub fn Talk.hub(t: Talk, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed } {
+    let at: u64 = 0
+    while true {
+        let names = t.shop.crew_names()
+        let rows = [t.shop.hand_line(n) for n in names]
+        if !v.screen || names.is_empty() { v.say(if names.is_empty() { "${DIM}nobody is at work$OFF\n" } else { "${plain(std.text.join(rows, "\n"))}\n" })?; return }
+        let got = choose_one("Helpers · enter shows, t tells, d diff, a merges, s stops, q leaves ·", rows, "tdas", at) ?? return
+        at = got.at
+        if got.key.is_empty() { continue }
+        let name = names[at].clone()
+        match got.key {
+            "t" => if Person.ask(Ask { kind: "text", text: "Tell $name" }) is .Some(say) && !say.is_empty() { t.shop.crew_send(name, say)? },
+            "\r" => t.paged(plain(t.shop.hand_view(name)?), v)?,
+            _ => { let what = match got.key { "d" => "diff", "a" => "apply", _ => "stop" }; t.paged(plain(t.shop.crew("{\"action\":\"$what\",\"name\":${std.json.encode(name)}}")?), v)? },
+        }
+    }
+}
+
+/// `/model next`: the next of the models one named.
+pub fn Talk.next_model(t: Talk) -> str needs { Machine } fails { Failed } {
+    let all = names_in(own_part("models")?)
+    let more = t.set.list("chat", "cycle")
+    let round = if more.is_empty() { all } else { more }
+    if round.is_empty() { fail Failed { why: "name some first: {\"chat\": {\"cycle\": [\"fast\", \"deep\"]}}" } }
+    for k in 0..round.len() { if round[k] == t.kept.model { return round[(k + 1) % round.len()].clone() } }
+    round[0].clone()
+}

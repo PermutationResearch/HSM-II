@@ -282,6 +282,34 @@ test("the web is closed unless opened, and never leads to this computer", async 
   assert.match((await near.call("read", { path: at })).text, /SECRET ADMIN/);
 });
 
+test("a page is converted by fcb, or by textutil without it", async (t) => {
+  const server = createServer((req, res) => {
+    if (req.url === "/old") return res.writeHead(302, { location: "/new/" }).end();
+    res.setHeader("content-type", "text/html");
+    res.end('<h1>Title</h1><aside class="note">Use ARM64</aside><aside>Menu</aside>');
+  }).listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  const at = `http://127.0.0.1:${server.address().port}`;
+  const dir = realpathSync(mkdtempSync(join(homedir(), ".agent-fcb-")));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const read = async (body) => {
+    const bin = join(dir, `fcb-${body.length}`);
+    if (body) writeFileSync(bin, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    const s = shop(t, ["--web", "--network", "local"], { FCB_BIN: bin });
+    return (await s.call("read", { path: `${at}/old` })).text;
+  };
+  const good = await read('echo "# $1 $3"; cat "$2"');
+  assert.ok(good.includes(`# file ${at}/new/`), good);
+  assert.ok(good.includes("<div>Use ARM64</div><aside>Menu</aside>"), good);
+  // Not installed, failing, and finding nothing.
+  for (const body of ["", "echo BROKEN; exit 1", "echo"]) {
+    const text = await read(body);
+    assert.match(text, /Title\n2\tUse ARM64/);
+    assert.ok(!text.includes("BROKEN") && !text.includes("<h1>"), text);
+  }
+});
+
 test("another folder can be opened for changes, but not its Git settings", async (t) => {
   const other = realpathSync(mkdtempSync(join(homedir(), ".agent-also-")));
   t.after(() => rmSync(other, { recursive: true, force: true }));

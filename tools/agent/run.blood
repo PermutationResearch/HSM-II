@@ -17,6 +17,10 @@ pub struct Job {
     pub helpers: u64
     /// A file of MCP servers, or empty.
     pub servers: str
+    pub think: str = ""
+    /// Folders to take along that Git ignores, and what to run before all else.
+    pub with: Vec<str> = []
+    pub prepare: str = ""
     /// This program's own path.
     pub me: str
 }
@@ -85,6 +89,7 @@ pub struct Saved {
     pub e2b: str = ""
     pub second: str = ""
     pub helpers: u64 = 0
+    pub think: str = ""
     /// The conversation so far, or empty.
     pub talk: str = ""
 }
@@ -131,15 +136,34 @@ pub fn servers_in(desk: str) -> str needs { Machine } {
 pub struct Place { pub name: str, pub desk: str, pub root: str }
 
 /// A new checkout of `dir`, and a folder of our own beside it.
-pub fn open_run(kind: str, dir: str, rev: str) -> Place needs { Machine } fails { Failed, std.sys.IoError } {
+pub fn open_run(kind: str, dir: str, rev: str, with: [str]) -> Place needs { Machine } fails { Failed, std.sys.IoError } {
     let name = fresh_name(kind)
-    let words: Vec<str> = ["--json", "new", dir.clone(), "--name", name.clone()]
-    if !rev.is_empty() { words.push("--rev"); words.push(rev.clone()) }
-    let made = std.json.decode<NewReply>(checkout(words)?) ?? fail Failed { why: "checkout gave an answer that is not understood" }
+    let root = own_copy(dir, name, rev, with)?
     let desk = desk_of(name)
     std.sys.Fs.make_dir_all(std.path.parent(desk) ?? desk)?
     std.sys.Fs.create_dir_mode(desk, 448)?
-    Place { name, desk, root: made.checkout.path.clone() }
+    Place { name, desk, root }
+}
+
+/// How much to think, which goes to other programs as a word of theirs.
+pub fn think_word(word: str) -> str fails { Failed } {
+    for k in 0..word.len() { if word.byte(k) < 97 || word.byte(k) > 122 { fail Failed { why: "--think is a word such as low or high" } } }
+    word.clone()
+}
+
+/// Runs what a new checkout needs before the work, with the limits of the run.
+/// What it leaves behind must be ignored by Git, or it would be part of the
+/// change.
+pub fn prepare(name: str, root: str, network: Network, command: str, minutes: u64) needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let desk = desk_of(name)
+    let scratch = std.path.join(desk, "tmp")
+    if !(std.sys.Fs.exists(scratch) ?? false) { std.sys.Fs.create_dir_mode(scratch, 448)? }
+    let shop = Shop { root: root.clone(), scratch: std.sys.Fs.resolve(scratch)?, network, log: std.path.join(std.sys.Fs.resolve(desk)?, "log.jsonl"), owner: Posix.pid() }
+    std.sys.Stdio.eprintln("prepare: ${plain(command)}")
+    let ran = shop.run(["/bin/bash", "-c", command.clone()], minutes * 60)?
+    if ran.code != 0 || !ran.note.is_empty() { fail Failed { why: "preparing failed (exit ${ran.code}${if ran.note.is_empty() { "" } else { ", ${ran.note}" }}):\n${clip(std.text.trim(ran.text), 8_000)}\ndiscard: checkout rm $name --force" } }
+    let left = touched(name, "")?
+    if !left.is_empty() { fail Failed { why: "preparing changed files that Git does not ignore, which would be part of the change: ${clip(std.text.join(left, ", "), 600)}\ndiscard: checkout rm $name --force" } }
 }
 
 /// Runs a task in a checkout of its own.
@@ -147,15 +171,19 @@ pub fn run_job(j: Job) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, st
     if !j.e2b.is_empty() { far_options(j.e2b)? }
     if !j.second.is_empty() { let _ = second_of(j.second)? }
     let servers = if j.servers.is_empty() { "" } else { read_servers(j.servers)? }
-    let at = open_run("agent", j.dir, j.rev)?
+    let at = open_run("agent", j.dir, j.rev, j.with)?
     if !servers.is_empty() { std.sys.Fs.write_atomic(std.path.join(at.desk, "mcp.json"), servers)? }
-    let saved = Saved { task: j.task.clone(), check: j.check.clone(), root: at.root.clone(), network: j.network, engine: j.engine, model: j.model.clone(), url: j.url.clone(), e2b: j.e2b.clone(), second: j.second.clone(), helpers: j.helpers }
+    let saved = Saved { task: j.task.clone(), check: j.check.clone(), root: at.root.clone(), network: j.network, engine: j.engine, model: j.model.clone(), url: j.url.clone(), e2b: j.e2b.clone(), second: j.second.clone(), helpers: j.helpers, think: think_word(j.think)? }
+    if !j.prepare.is_empty() {
+        std.sys.Stdio.eprintln("checkout: ${at.root}")
+        prepare(at.name, at.root, j.network, j.prepare, j.limits.minutes)?
+    }
     work(at.name, saved, false, j.limits, j.me)?
 }
 
 /// Goes on with a run that stopped, with fresh limits and, if named, another
 /// engine or model.
-pub fn resume_job(name: str, engine: Option<Engine>, model: str, url: str, limits: Limits, me: str, say: str = "") -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+pub fn resume_job(name: str, engine: Option<Engine>, model: str, url: str, limits: Limits, me: str, say: str = "", think: str = "") -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
     if name.contains("/") { fail Failed { why: "give the name of a run, not a path" } }
     let text = std.sys.Fs.read_text(std.path.join(desk_of(name), "run.json")) ?? fail Failed { why: "there is no run $name to go on with" }
     let saved = std.json.decode<Saved>(text) ?? fail Failed { why: "the record of $name is not understood" }
@@ -168,6 +196,7 @@ pub fn resume_job(name: str, engine: Option<Engine>, model: str, url: str, limit
     }
     if !model.is_empty() { saved.model = model.clone() }
     if !url.is_empty() { saved.url = url.clone() }
+    if !think.is_empty() { saved.think = think_word(think)? }
     let code = work(name, saved, true, limits, me, std.text.trim(say))?
     if code == 0 && !std.text.trim(say).is_empty() { more_to_post(name)? }
     code
@@ -220,7 +249,7 @@ priv fn work(name: str, given: Saved, again: bool, limits: Limits, me: str, say:
         std.sys.Stdio.eprintln("mcp:      ${far.summary()}")
         far.close()
     }
-    let mind = Mind { engine: j.engine, model: j.model.clone(), url: j.url.clone(), rules: rules_for(j.root, j.check, j.e2b), desk: desk.clone(), me: me.clone() }
+    let mind = Mind { engine: j.engine, model: j.model.clone(), url: j.url.clone(), rules: rules_for(j.root, j.check, j.e2b), desk: desk.clone(), me: me.clone(), think: j.think.clone() }
     keep(desk, j)?
 
     tell("working", j.task)

@@ -107,9 +107,10 @@ pub struct Ran { pub code: i32, pub text: str, pub note: str = "" }
 priv const MOST_OUTPUT: u64 = 8_388_608
 
 /// What a command may do. The last rule that matches wins.
-priv fn rules(network: Network, looking: bool, also: u64) -> str {
+priv fn rules(network: Network, looking: bool, also: u64, closed: u64) -> str {
     let own = if looking { "(deny file-write* (subpath (param \"ROOT\")))\n" } else { "" }
     if !looking { for k in 0..also { own.push("(allow file-write* (subpath (param \"ALSO$k\")))\n(deny file-write* (subpath (string-append (param \"ALSO$k\") \"/.git/hooks\")) (literal (string-append (param \"ALSO$k\") \"/.git/config\")))\n") } }
+    for k in 0..closed { own.push("(deny file-read* file-write* (subpath (param \"CLOSED$k\")))\n") }
     let reach = match network {
         .None => "(deny network*)",
         .Local => "(deny network*)\n(allow network* (local ip \"localhost:*\"))\n(allow network-outbound (remote ip \"localhost:*\"))",
@@ -156,7 +157,7 @@ priv fn rules(network: Network, looking: bool, also: u64) -> str {
 /// name, so the places people keep private things in are hidden whole, and
 /// only what the work needs is shown again. `.Local` reaches only servers that
 /// the command itself started.
-priv fn Shop.walls(s: Shop, home: str, terminal: bool) -> Vec<str> needs { Machine } {
+priv fn Shop.walls(s: Shop, home: str, terminal: bool, shut: [str]) -> Vec<str> needs { Machine } {
     let out: Vec<str> = ["--die-with-parent", "--unshare-all", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/run"]
     // Without this a command could type into the terminal we run in. One with a
     // terminal of its own has only that one to type into, and needs it.
@@ -170,6 +171,8 @@ priv fn Shop.walls(s: Shop, home: str, terminal: bool) -> Vec<str> needs { Machi
     for p in std.text.split(std.sys.Env.var("PATH") ?? "", ":") {
         if p.starts_with("/") && under(p, hidden) { shown.push(p.clone()) }
     }
+    // One the person named that is on no path.
+    if std.sys.Env.var("FCB_BIN") is .Some(p) && p.starts_with("/") && under(p, hidden) { shown.push(p) }
     // A checkout borrows the objects of its source. Only a folder of Git
     // objects is shown: an agent may have written this line itself.
     let lines = std.sys.Fs.read_text(std.path.join(s.root, ".git/objects/info/alternates")) ?? ""
@@ -201,6 +204,12 @@ priv fn Shop.walls(s: Shop, home: str, terminal: bool) -> Vec<str> needs { Machi
     let places = changing.clone()
     if s.looking { places.push(s.root.clone()) }
     for p in secrets_in(places) { for a in ["--ro-bind-try", "/dev/null", p.clone()] { out.push(a.clone()) } }
+    for p in shut {
+        let found = try std.sys.Fs.stat(p)
+        let .Ok(f) = found else { continue }
+        let how: Vec<str> = if f.kind is .Dir { ["--tmpfs", p.clone(), "--remount-ro", p.clone()] } else { ["--ro-bind", "/dev/null", p.clone()] }
+        for a in how { out.push(a.clone()) }
+    }
     for h in hidden { out.push("--remount-ro"); out.push(h.clone()) }
     out.push("--")
     out
@@ -234,13 +243,15 @@ pub fn Shop.run(s: Shop, words: [str], seconds: u64, terminal: bool = false) -> 
 /// wants one: inside, it could open the terminals of others.
 pub fn Shop.confined(s: Shop, words: [str], terminal: bool) -> std.sys.Command needs { Machine } {
     let home = std.sys.Env.var("HOME") ?? ""
+    let shut = s.closed()
     let all: Vec<str> = []
     if std.os.linux() {
         all.push("/usr/bin/bwrap")
-        for a in s.walls(home, terminal) { all.push(a.clone()) }
+        for a in s.walls(home, terminal, shut) { all.push(a.clone()) }
     } else {
-        for a in ["/usr/bin/sandbox-exec", "-p", rules(s.network, s.looking, s.also.len()), "-D", "ROOT=${s.root}", "-D", "SCRATCH=${s.scratch}", "-D", "HOME=$home"] { all.push(a.clone()) }
+        for a in ["/usr/bin/sandbox-exec", "-p", rules(s.network, s.looking, s.also.len(), shut.len()), "-D", "ROOT=${s.root}", "-D", "SCRATCH=${s.scratch}", "-D", "HOME=$home"] { all.push(a.clone()) }
         for k in 0..s.also.len() { all.push("-D"); all.push("ALSO$k=${s.also[k]}") }
+        for k in 0..shut.len() { all.push("-D"); all.push("CLOSED$k=${shut[k]}") }
     }
     for w in words { all.push(w.clone()) }
     if terminal { all = in_terminal(all) }

@@ -16,6 +16,8 @@ pub struct Paint {
     priv code: bool = false
     priv heading: bool = false
     priv fence: bool = false
+    /// The language of the code block.
+    priv lang: str = ""
     /// The line is only a mark, so nothing of it is shown.
     priv hidden: bool = false
     /// The next word comes without the space before it.
@@ -99,12 +101,12 @@ priv fn Paint.word(mut p: Paint, word: str, mut out: str) {
         p.started = true
     }
     if p.fence {
-        if std.text.trim(word).starts_with("```") { p.fence = false; p.hidden = true } else { out.push("  $CODE$word\u{1b}[39m") }
+        if std.text.trim(word).starts_with("```") { p.fence = false; p.hidden = true } else { out.push("  ${coloured(word, p.lang)}") }
         return
     }
     if word.is_empty() { return }
     if p.fresh {
-        if word.starts_with("```") { p.fence = true; p.hidden = true; return }
+        if word.starts_with("```") { p.fence = true; p.lang = std.text.lower(word[3..word.len()]); p.hidden = true; return }
         p.fresh = false
         p.indent = 2 + std.num.min(p.spaces, 12)
         p.spaces = 0

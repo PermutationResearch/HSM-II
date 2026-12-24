@@ -114,14 +114,21 @@ pub fn Knows.reminder(k: Knows) -> str needs { std.sys.Fs } {
     if out.is_empty() { "" } else { "[Always: ${clip(std.text.trim(out), 4_000)}]\n\n" }
 }
 
+/// `{root}`, `{folder}`, `{system}` and `{home}` in a text stand for what they say.
+priv fn Knows.filled(k: Knows, text: str) -> str {
+    let out = text.clone()
+    for pair in [("{root}", k.root.clone()), ("{folder}", std.path.file_name(k.root) ?? k.root.clone()), ("{system}", if std.os.linux() { "Linux" } else { "macOS" }), ("{home}", k.home.clone())] { out = std.text.replace(out, pair.0, pair.1) }
+    out
+}
+
 /// The words the model starts from: ours, or those of a SYSTEM.md, with what
 /// an APPEND_SYSTEM.md adds.
 pub fn Knows.system(k: Knows, ours: str) -> str needs { std.sys.Fs } {
     let out = ours.clone()
     let more: str = ""
     for pair in [(k.ours.clone(), k.ours.clone()), (std.path.join(k.root, ".agent"), k.root.clone())] {
-        if read_within(std.path.join(pair.0, "SYSTEM.md"), pair.1) is .Some(got) { out = std.text.replace(got.1, "{root}", k.root) }
-        if read_within(std.path.join(pair.0, "APPEND_SYSTEM.md"), pair.1) is .Some(got) { more.push("\n\n${std.text.trim(got.1)}") }
+        if read_within(std.path.join(pair.0, "SYSTEM.md"), pair.1) is .Some(got) { out = k.filled(got.1) }
+        if read_within(std.path.join(pair.0, "APPEND_SYSTEM.md"), pair.1) is .Some(got) { more.push("\n\n${std.text.trim(k.filled(got.1))}") }
     }
     "$out$more"
 }
