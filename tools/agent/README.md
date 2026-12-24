@@ -1420,3 +1420,12 @@ off). `mcp.builtinTransforms` (on) leaves out Codex's `node_repl` while `eval`
 runs JavaScript. `mcp.notifications` subscribes to a server's resources and says
 at the next turn which changed. A session an editor drives over ACP takes the
 editor's servers, and of those on this computer only `mcp.acpServers`.
+
+## Sealed links
+
+With `share.serverUrl` set to a server of yours (`agent relay` serves `/s`),
+`/share` and `agent sessions share` seal the chat on this computer and upload the
+sealed bytes only; the link's part after `#` is the key. `share.redactSecrets`
+(on) hides keys first. `share.store: "gist"` keeps the sealed bytes in a secret
+gist instead. Unset, `sessions share` makes a plain gist after you have read it.
+`stream.serverUrl` is the server of `agent stream`.

@@ -1,0 +1,114 @@
+namespace agent
+
+// `/share` as a sealed link: the chat is sealed here (AES-256-GCM), only the
+// sealed bytes go to the server, and the key is in the part of the link that a
+// browser does not send. `agent relay` is such a server.
+
+const START_SHARE_PAGE: str = "<!doctype html><meta charset=utf-8><title>A shared chat</title><meta name=viewport content='width=device-width'><style>body{font:15px/1.5 system-ui;max-width:52rem;margin:2rem auto;padding:0 1rem}pre{white-space:pre-wrap;word-wrap:break-word}</style><pre id=out>Opening…</pre><script>(async()=>{const out=document.getElementById('out');try{const b=s=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));const id=location.pathname.split('/').pop();let data;if(id.length==32){const g=await(await fetch('https://api.github.com/gists/'+id)).json();data=b(Object.values(g.files)[0].content.trim())}else{const r=await fetch(location.pathname+'/raw');if(!r.ok)throw new Error('gone');data=new Uint8Array(await r.arrayBuffer())}const key=await crypto.subtle.importKey('raw',b(location.hash.slice(1)),'AES-GCM',false,['decrypt']);const plain=await crypto.subtle.decrypt({name:'AES-GCM',iv:data.slice(0,12)},key,data.slice(12));out.textContent=new TextDecoder().decode(plain)}catch(e){out.textContent='This chat cannot be opened: the link is not whole, or it is gone.'}})()</script>"
+
+/// The viewer's headers: nothing is loaded from anywhere else.
+const START_SHARE_HEADERS: str = "Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self' https://api.github.com; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+
+priv const MOST_SHARED: u64 = 1_000_000
+
+/// Where sealed chats go, if the person has a server for them.
+pub fn start_share_to(set: Settings) -> str { std.text.trim_matches(set.word("", "share", "serverUrl", ""), "/") }
+
+/// The words of a chat as they may leave: secrets hidden, unless
+/// `share.redactSecrets` is off.
+pub fn start_share_words_of(set: Settings, text: str) -> str needs { std.sys.Env } {
+    if (set.value("share", "redactSecrets") ?? std.json.Value.Null).as_bool() ?? true { hidden(text) } else { text.clone() }
+}
+
+/// The end of a chat that is too long to share.
+priv fn start_within(text: str) -> str {
+    if text.len() <= MOST_SHARED { return text.clone() }
+    let from = text.len() - MOST_SHARED
+    while from < text.len() && text.byte(from) != 10 { from += 1 }
+    "[the beginning is left out: the chat is too long to share]\n${text[from..text.len()]}"
+}
+
+/// Bytes from the system's source, for a key and the number used once.
+priv fn start_random(n: u64) -> std.bytes.Bytes needs { std.sys.Fs } {
+    let out = std.bytes.Bytes.new()
+    let _ = try { let fd = std.sys.Fs.open("/dev/urandom", .Read)?; defer std.sys.Fs.close_quiet(move fd); let _ = std.sys.Fs.read_at(fd, 0, n, mut out)? } catch { std.sys.IoError { .. } => {} }
+    out
+}
+
+/// Seals the text, puts the sealed bytes on the server or in a secret gist, and
+/// gives the link that opens them.
+pub fn start_sealed_share(set: Settings, text: str) -> str needs { Machine } fails { Failed, std.sys.IoError } {
+    let to = start_share_to(set)
+    if !to.starts_with("https://") && !to.starts_with("http://127.0.0.1") && !to.starts_with("http://localhost") { fail Failed { why: "share.serverUrl is not https" } }
+    let random = start_random(44)
+    if random.len() != 44 { fail Failed { why: "no random numbers" } }
+    let made = random.view_of()
+    let sealed = std.bytes.Bytes.new()
+    sealed.push_bytes(made[0..12])
+    let body = std.bytes.Bytes.new()
+    if (try std.crypto.aes_gcm_seal(made[12..44], made[0..12], std.bytes.of_str(""), std.bytes.of_str(start_within(text)), mut body)) is .Err(_) { fail Failed { why: "cannot seal the chat" } }
+    sealed.push_bytes(body.view_of())
+    let folder = std.path.parent(desk_of("x")) ?? "."
+    std.sys.Fs.make_dir_all(folder)?
+    let file = std.path.join(folder, ".share-${Posix.pid()}")
+    let gist = set.word("", "share", "store", "") == "gist"
+    if gist { std.sys.Fs.write_atomic(file, std.enc.base64_str(sealed.view_of(), .Standard))? } else { std.sys.Fs.write_atomic(file, sealed.view_of())? }
+    defer { let _ = try std.sys.Fs.remove(file) }
+    "$to/${start_put_share(to, file, gist)?}#${std.enc.base64_str(made[12..44], .UrlNoPad)}"
+}
+
+/// The name the server, or GitHub, gave the sealed bytes.
+priv fn start_put_share(to: str, file: str, gist: bool) -> str needs { Machine } fails { Failed, std.sys.IoError } {
+    if gist {
+        let url = std.text.trim(host([std.sys.Env.var("GH_BIN") ?? "gh", "gist", "create", "--filename", "session.share.txt", file.clone()], "")?)
+        let parts = std.text.split(url, "/")
+        return parts[parts.len() - 1].clone()
+    }
+    let key: str = std.sys.Env.var("AGENT_RELAY_TOKEN") ?? ""
+    // A relay on this computer is ours.
+    if key.is_empty() && !to.starts_with("https://") { key = std.text.trim(std.sys.Fs.read_text(std.path.join(settings_folder(), "relay.token")) ?? "") }
+    if !key.is_empty() { let _ = sound_key(key)? }
+    let cmd = std.sys.command("/usr/bin/curl")
+    for a in ["-sS", "--fail", "--max-time", "60", "-X", "POST", "-H", "Content-Type: application/octet-stream", "-K", "-", "--data-binary", "@$file", "--", to.clone()] { std.sys.arg(mut cmd, a) }
+    let ran = talk(cmd, if key.is_empty() { "" } else { "header = \"Authorization: Bearer $key\"\n" })?
+    let id = text_at(std.json.Value.parse(ran.text) ?? std.json.Value.Null, "id")
+    if ran.code != 0 || !room_name(id) { fail Failed { why: "the upload failed: ${clip(std.text.trim(ran.note), 300)}" } }
+    id
+}
+
+/// `POST /s`, `GET /s/ID` (the page) and `GET /s/ID/raw` (the sealed bytes).
+pub fn start_share_route(folder: str, token: str, mut c: Caller) needs { Serving } fails { Wrong } {
+    let kept = std.path.join(folder, "shares")
+    let none = Wrong { status: 404, why: "there is nothing here" }
+    let parts = std.text.split(c.path, "/")
+    if c.method == "POST" && parts.len() == 2 {
+        if !token.is_empty() && !same_secret(c.bearer(), token) { fail Wrong { status: 401, why: "sharing needs the relay's token: `agent relay --token` prints it" } }
+        if c.body.len() > MOST_SHARED + 100 { fail Wrong { status: 413, why: "that is too long" } }
+        if (std.sys.Fs.list(kept) ?? []).len() >= MOST_ROOMS { fail Wrong { status: 503, why: "there are too many shared chats" } }
+        let id = std.enc.hex_str(std.crypto.sha256(c.body.view_of()))[0..24].clone()
+        if !(try { std.sys.Fs.make_dir_all(kept)?; std.sys.Fs.write_atomic(std.path.join(kept, id), c.body.view_of())?; true } catch { _ => false }) { fail Wrong { status: 500, why: "it could not be kept" } }
+        c.answer(200, "{\"id\":\"$id\"}")
+        return
+    }
+    if c.method != "GET" || parts.len() < 3 || !room_name(parts[2]) { fail none }
+    if parts.len() == 3 {
+        let page = std.bytes.of_str(START_SHARE_PAGE)
+        c.begin(200, "text/html; charset=utf-8", ["Content-Length: ${page.len()}", "Referrer-Policy: no-referrer", START_SHARE_HEADERS])
+        c.send(page)
+        return
+    }
+    let body = start_bytes_of(std.path.join(kept, parts[2]))
+    if parts.len() != 4 || parts[3] != "raw" || body.len() == 0 { fail none }
+    c.begin(200, "application/octet-stream", ["Content-Length: ${body.len()}", "X-Content-Type-Options: nosniff"])
+    c.send(body.view_of())
+}
+
+/// `/share` in a chat: to the person's own server only, sealed.
+pub fn Talk.start_share_chat(t: Talk) -> str needs { Machine } fails { Failed } {
+    let set = settings(t.kept.root, "")?
+    if start_share_to(set).is_empty() { return "set share.serverUrl to a server of yours, such as `agent relay` with /s; or `agent sessions share ${t.name}` makes a gist after you read it" }
+    try { "Anyone with this whole link can read the chat as it is now:\n${start_sealed_share(set, start_share_words_of(set, as_markdown(title_of(t.name), exchanges(t.name))))?}" } catch {
+        std.sys.IoError { kind, path } => fail Failed { why: "$path: ${kind.message()}" },
+        Failed { why } => fail Failed { why },
+    }
+}

@@ -1,6 +1,6 @@
 namespace agent
 
-priv const ORDERS: [(str, str); 89] = [
+priv const ORDERS: [(str, str); 90] = [
     ("/name", "the same as /title"),
     ("/reload", "the same as /restart"),
     ("/sitrep", "where the work stands, asked beside the talk; words after it say what to look at"),
@@ -84,6 +84,7 @@ priv const ORDERS: [(str, str); 89] = [
     ("/pack", "choose a plugin to add; or list, find, add, remove, on, off, upgrade, market"),
     ("/restart", "read all settings and instructions again"),
     ("/collab", "share this chat live: view for a link that only looks, stop, status, list, or a relay"),
+    ("/share", "a sealed link to this chat as it is now, on your share.serverUrl"),
     ("/join", "take part in a chat that somebody shares: /join LINK"),
     ("/leave", "stop sharing this chat"),
     ("/help", "this"),
@@ -348,6 +349,7 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
             v.say("${DIM}the tools may change ${plain(at)} too$OFF\n")?
         },
         "/context" => t.weigh(v)?,
+        "/share" => v.say("${t.start_share_chat()?}\n")?,
         "/usage" => {
             let account = std.sys.Fs.read_text(std.path.join(t.mind.desk, "account")) ?? ""
             if !account.is_empty() { v.say("account: ${plain(account)}\n")? }

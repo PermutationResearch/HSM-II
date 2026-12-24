@@ -212,6 +212,13 @@ pub fn start_unfetched(why: str) -> bool {
     low.contains("url") || low.contains("fetch") || low.contains("download")
 }
 
+/// The bytes of a file, none where it cannot be read.
+pub fn start_bytes_of(path: str) -> std.bytes.Bytes needs { std.sys.Fs } {
+    let body = std.bytes.Bytes.new()
+    let _ = try { let fd = std.sys.Fs.open(path, .Read)?; defer std.sys.Fs.close_quiet(move fd); let _ = std.sys.Fs.read_at(fd, 0, 33_554_432, mut body)? } catch { std.sys.IoError { .. } => {} }
+    body
+}
+
 /// Serves the pictures kept here by their names, until it is ended.
 pub struct Blobs { folder: str, ttl: f64 }
 
@@ -225,8 +232,7 @@ pub fn Blobs.serve(b: Blobs, mut c: Caller) needs { Serving } {
     let seen = try std.sys.Fs.stat(path)
     let fresh = match seen { .Ok(s) => b.ttl <= 0.0 || (std.sys.Clock.wall().ns - s.modified.ns).to_f64() < b.ttl * 3_600_000_000_000.0, .Err(_) => false }
     if !fine || !fresh || c.method != "GET" && c.method != "HEAD" { c.answer(404, "{}"); return }
-    let body = std.bytes.Bytes.new()
-    let _ = try { let fd = std.sys.Fs.open(path, .Read)?; defer std.sys.Fs.close_quiet(move fd); let _ = std.sys.Fs.read_at(fd, 0, 33_554_432, mut body)? } catch { std.sys.IoError { .. } => {} }
+    let body = start_bytes_of(path)
     let kind: str = if name.ends_with(".png") { "image/png" } else if name.ends_with(".gif") { "image/gif" } else if name.ends_with(".webp") { "image/webp" } else { "image/jpeg" }
     c.begin(200, kind, ["Content-Length: ${body.len()}", "X-Content-Type-Options: nosniff"])
     if c.method == "GET" { c.send(body.view_of()) }
