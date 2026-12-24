@@ -580,3 +580,24 @@ test("find judges passages and reports what reaches the threshold", async (t) =>
   const off = await run(t, [["read", { path: "greet.txt" }]]);
   assert.ok(!offered(off.l).some((f) => f.name === "find"));
 });
+
+test("a question rings the terminal and may go unanswered after ask.timeout", async (t) => {
+  const ask = { calls: [["ask", { question: "Which one?" }]] };
+  const l = await lab(t, [ask, { say: "done" }]);
+  config(l, { ask: { timeout: 1 } });
+  const r = await l.type([
+    ["› ", "go\r"],
+    ["14 out", "\u0004"],
+  ]);
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.match(answers(l)[0], /gave no answer/);
+  assert.ok(r.out.includes("\u001b]9;"), "it rings");
+
+  const q = await lab(t, [ask, { say: "done" }]);
+  config(q, { ask: { timeout: 1, notify: "off" } });
+  const quiet = await q.type([
+    ["› ", "go\r"],
+    ["14 out", "\u0004"],
+  ]);
+  assert.ok(!quiet.out.includes("\u001b]9;"), "it does not ring");
+});

@@ -286,7 +286,7 @@ pub fn Shop.hold_job(s: Shop, name: str, command: str, terminal: bool, notify: s
 pub fn Shop.with_person(s: Shop, command: str) -> str needs { Machine } fails { Failed } {
     let name = s.begin_job("export TERM=xterm-256color; unset NO_COLOR; read -r r c < \"$$TMPDIR/.size\" && stty rows $$r cols $$c 2>/dev/null; $command", "", true)?
     let base = std.path.join(s.jobs_folder(), name)
-    let _ = Person.ask(Ask { kind: "keys", text: command.clone(), job: base.clone() })
+    let _ = Person.ask(Ask { kind: "keys", text: command.clone(), job: base.clone(), quiet: knob_word(s.root, "pty", "notify", "on") == "off" })
     // Nobody was there to answer after all.
     stop_job(base, 2)
     let text = no_escapes(file_text("$base.log") ?? "")
