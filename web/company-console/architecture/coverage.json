@@ -315,6 +315,7 @@
       "src/company_os/agent_substrate_state.rs",
       "src/company_os/fleet_telemetry.rs",
       "src/company_os/otel_projection.rs",
+      "src/company_os/otel_projection/**",
       "src/company_os/runtime_console/rust_space.rs",
       "crates/nkeys-compat/src/**"
     ]
@@ -455,6 +456,7 @@
       "src/company_os/company_resilience/**",
       "src/company_os/self_improvement.rs",
       "src/company_os/self_improvement/**",
+      "crates/company-os-run-diagnostics/src/**",
       "src/company_os/trace*.rs",
       "src/company_os/trace_skill_promotion/**",
       "src/company_os/observed_si_cycle.rs",
