@@ -173,6 +173,11 @@ every file from here, and the lock is not the number ovnfs would give.
 port it is given, and `mount` starts it when it is not running. Mounting uses
 macOS's own `mount_nfs` as you, without `sudo`, into an empty folder of yours.
 `serve stop` unmounts everything first, and `serve restart` starts it anew.
+**What was mounted stays mounted across restarts**: a server that starts mounts
+again what `mount` and `new` had mounted, also after it was killed or the machine
+was restarted, until `unmount` or `rm` says otherwise. A file that was open in
+such a mount is lost with the old server. Nothing starts the server by itself,
+as `ovnfs` does after a crash of its daemon on macOS.
 `--json` works on `start` and `status`.
 
 Where there is no `mount_nfs`, as on most Linux systems, mounts are made by FUSE
@@ -290,8 +295,9 @@ run, then answers SMB 3.1.1, or SMB 2.1 to a client that does not offer it:
   **the folder's own until the checkout writes them**: an install run in the
   folder afterwards shows in the checkout. A copy keeps them as they were. Writes
   in a checkout never reach the folder either way. `--take` always copies.
-- `serve stop` and a restart of the Mac unmount it; the next command that names
-  it mounts it again. Until then its folder is empty.
+- `serve stop` and a restart of the Mac unmount it. It is mounted again when the
+  server next starts: by `serve start`, or by the next command that needs it.
+  Until then its folder is empty.
 - `git status` run inside it reads every file once, since Git cannot tell that
   they are unchanged.
 - Reading through NFS is slower than reading a copy.

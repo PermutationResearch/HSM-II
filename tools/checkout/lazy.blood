@@ -40,6 +40,8 @@ pub fn Places.snapshot(p: Places, r: Record) -> str needs { Disk } fails { Refus
 /// Mounts a lazy checkout where it belongs, if it is not there and served now.
 pub fn Places.attach_lazy(p: Places, r: Record) needs { Disk } fails { Refused } {
     try {
+        // A server that starts now mounts it itself.
+        if !is_mounted(r.path)? { let _ = p.start()? }
         // The mount table first: a mount whose server is gone answers nothing.
         if is_mounted(r.path)? {
             if p.status() is .Some(s) && s.exports.contains(r.name) { return }
@@ -57,5 +59,6 @@ pub fn Places.attach_lazy(p: Places, r: Record) needs { Disk } fails { Refused }
 /// Unmounts a lazy checkout and makes the server forget it.
 pub fn Places.detach_lazy(p: Places, r: Record) needs { Disk } fails { Refused, std.sys.IoError } {
     if is_mounted(r.path)? { p.unmount(r.path)? }
+    p.forget_mount(r.path)?
     let _ = p.control("drop ${r.name}")
 }

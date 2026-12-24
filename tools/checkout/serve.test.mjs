@@ -1006,3 +1006,34 @@ test("a mounted checkout of many files says that a copy reads faster", nfsOnly, 
   assert.match(l.run("new", ".", "--name", "c").stderr, /5001 tracked files: `--copy`/);
   assert.doesNotMatch(l.run("new", ".", "--name", "d", "--copy").stderr, /tracked files/);
 });
+
+test("what was mounted is mounted again when the server next starts", (t) => {
+  const l = mounts(t);
+  l.ok("new", ".", "--name", "own", "--lazy");
+  l.ok("mount", "own", l.at);
+  const own = join(l.root, "work/own");
+  const is = (dir) => mountTable().includes(` on ${dir} `);
+  const both = () => {
+    assert.ok(is(l.at) && is(own), mountTable());
+    assert.equal(l.read("a"), "hello\n");
+  };
+  l.ok("serve", "restart");
+  both();
+  // As after a restart of the machine: nothing is mounted until a server is.
+  l.ok("serve", "stop");
+  assert.ok(!is(l.at) && !is(own));
+  l.ok("serve", "start");
+  both();
+  // A server that is killed leaves mounts that answer nothing.
+  process.kill(JSON.parse(l.ok("--json", "serve", "status")).pid, "SIGKILL");
+  l.ok("serve", "start");
+  both();
+  // `unmount` is for good, whether or not it is mounted just then.
+  l.ok("serve", "stop");
+  l.ok("unmount", l.at);
+  l.ok("serve", "start");
+  assert.ok(!is(l.at) && is(own), mountTable());
+  l.ok("rm", "--force", "own");
+  l.ok("serve", "restart");
+  assert.ok(!is(own), mountTable());
+});
