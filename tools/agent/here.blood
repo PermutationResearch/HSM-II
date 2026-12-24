@@ -38,7 +38,7 @@ pub fn secret_put(service: str, account: str, text: str) needs { Machine } fails
     if ran.code != 0 { fail Failed { why: "the keychain did not take it: ${std.text.trim(ran.note)}" } }
 }
 
-priv fn write_secret(path: str, text: [u8]) needs { Machine } fails { std.sys.IoError } {
+pub fn write_secret(path: str, text: [u8]) needs { Machine } fails { std.sys.IoError } {
     let folder = secrets_folder()
     if !std.sys.Fs.exists(folder)? {
         std.sys.Fs.make_dir_all(std.path.parent(folder) ?? "/")?

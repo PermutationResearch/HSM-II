@@ -27,7 +27,8 @@ let open;
 for await (const line of createInterface({ input: process.stdin })) {
   const m = JSON.parse(line);
   appendFileSync("got.jsonl", line + "\\n");
-  if (m.method === "initialize") out({ id: m.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: false } } });
+  if (m.method === "session/new" && process.argv[2] === "locked") out({ id: m.id, error: { code: -32000, message: "Authentication required" } });
+  else if (m.method === "initialize") out({ id: m.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: false } } });
   else if (m.method === "session/new") out({ id: m.id, result: { sessionId: "s1" } });
   else if (m.method === "session/prompt") {
     const text = m.params.prompt[0].text;
@@ -173,4 +174,13 @@ test("without the network it does not start, and an unknown one is named", async
   none.send({ say: "hi" });
   await none.until(() => none.all().includes("is not installed"));
   await none.end();
+});
+
+test("one that cannot sign in is said so, with what to do", async (t) => {
+  const l = lab(t);
+  const c = l.chat(["--network", "all"], "acp:node fake.mjs locked");
+  c.send({ say: "hi" });
+  await c.until(() => c.all().includes("could not sign in"));
+  await c.end();
+  assert.match(c.all(), /Sign in with its own command first[^]*cannot read the keychain/);
 });

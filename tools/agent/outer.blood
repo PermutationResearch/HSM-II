@@ -6,7 +6,9 @@ namespace agent
 // what it asks leave for with our own questions.
 
 /// Name, command, the variables it may have, and where it keeps its own files.
-/// Each command is one its maker documents.
+/// Each command is one its maker documents, except that Cursor's could only be
+/// seen in a search: its page sends the reader to another company's site. The
+/// folders are our guess at where each keeps its files; `acp.keep` adds more.
 priv const OUTER: [(str, str, str, str); 6] = [
     ("copilot", "copilot --acp --stdio", "COPILOT_GITHUB_TOKEN GH_TOKEN GITHUB_TOKEN", ".copilot"),
     ("cursor", "agent acp", "CURSOR_API_KEY CURSOR_AUTH_TOKEN", ".cursor"),
@@ -16,6 +18,19 @@ priv const OUTER: [(str, str, str, str); 6] = [
     ("muse", "muse acp", "META_API_KEY", ".config/muse"),
 ]
 priv const OUTER_NAMES: [(str, str); 3] = [("github-copilot", "copilot"), ("muse-code", "muse"), ("gitlab-duo-agent", "gitlab-duo")]
+
+/// What to do when a program cannot sign in.
+priv fn start_sign_in(name: str) -> str {
+    let names: str = ""
+    for o in OUTER { if o.0 == name { names = std.text.replace(o.2, " ", " or ") } }
+    "$name could not sign in. Sign in with its own command first${if names.is_empty() { "" } else { ", or give $names" }}; in our cage it cannot read the keychain, and writes only in this folder and the ones in `acp.keep`"
+}
+
+priv fn start_about_signing_in(said: str) -> bool {
+    let w = std.text.lower(said)
+    for x in ["sign in", "signed in", "log in", "logged in", "login", "unauthorized", "unauthorised", "authenticat", "401", "api key", "credential", "keychain"] { if w.contains(x) { return true } }
+    false
+}
 
 priv struct Outer { name: str, words: Vec<str>, env: Vec<str>, keep: Vec<str> }
 
@@ -100,7 +115,7 @@ priv fn Line9.leave(mut l: Line9, id: std.json.Value, p: std.json.Value, looking
 priv fn Line9.ask(mut l: Line9, id: u64, method: str, params: str, show: bool, looking: bool, mut said: str, mut v: View) -> Option<std.json.Value> needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
     l.send("\"id\":$id,\"method\":\"$method\",\"params\":$params")?
     while true {
-        let m = l.next(mut v)? ?? { if Halt.asked() { return .None }; fail Failed { why: "${l.name} ended without an answer: ${if l.other.is_empty() { "it said nothing" } else { l.other.clone() }}" } }
+        let m = l.next(mut v)? ?? { if Halt.asked() { return .None }; fail Failed { why: "${l.name} ended without an answer: ${if l.other.is_empty() { "it said nothing" } else { l.other.clone() }}${if start_about_signing_in(l.other) { ". ${start_sign_in(l.name)}" } else { "" }}" } }
         let call = text_at(m, "method")
         let theirs = dig(m, ["id"])
         if call.is_empty() {
@@ -137,7 +152,8 @@ priv fn result_of(name: str, answer: std.json.Value) -> std.json.Value fails { F
     let wrong = dig(answer, ["error"])
     if wrong.is_null() { return dig(answer, ["result"]) }
     let why = text_at(wrong, "message")
-    if (dig(wrong, ["code"]).as_i64() ?? 0) == -32000 { fail Failed { why: "$name wants you to sign in first, with its own command or its key variable: ${clip(why, 300)}" } }
+    if (dig(wrong, ["code"]).as_i64() ?? 0) == -32000 { fail Failed { why: "${start_sign_in(name)}: ${clip(why, 300)}" } }
+    if start_about_signing_in(why) { fail Failed { why: "${start_sign_in(name)}: ${clip(why, 300)}" } }
     fail Failed { why: "$name: ${clip(why, 600)}" }
 }
 

@@ -666,7 +666,8 @@ answer only when it is finished.
 the Agent Client Protocol: `copilot` (`copilot --acp --stdio`), `cursor`
 (`agent acp`), `kiro` (`kiro-cli acp`), `devin` (`devin acp`), `gitlab-duo`
 (`duo acp`), `muse` (`muse acp`), or `acp:COMMAND` for any other. Each command
-is one its maker documents; none was tried with a real account.
+is one its maker documents, except Cursor's, seen only in a search; none was
+tried with a real account. Which folders are each program's own is our guess.
 
 The program has its own loop, tools and model. It runs in our cage: it may write
 in the chat's folder and in its own settings folder, and cannot read `~/.ssh`,
@@ -710,8 +711,10 @@ they change.
 `agent token PROVIDER` prints the key that would be sent (`--list` only says how
 many, by their ends). `agent render-system` prints what a new chat here sends
 first, with `--no-project`, `--no-skills`, `--no-rules`, `--tool NAME` or
-`--tool-prompts`. `agent auth export` and `auth import FILE` carry the stored
-keys to another computer; what they write holds the keys as they are. In a chat,
+`--tool-prompts`. `agent auth export FILE` and `auth import FILE` carry the
+stored keys to another computer. The file holds the keys as they are and only
+you can read it; `auth export -` hands them to another program, and the screen
+shows them only with `--show`. In a chat,
 `/name`, `/reload`, `/sitrep [what]` and `/ultrafast`; a command file of your own
 with `side: true` is asked beside the talk.
 

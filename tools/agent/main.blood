@@ -177,12 +177,14 @@ priv enum Command {
         @cli.Command(help: "Every tool offered, with what it takes")
         tool_prompts: bool = false,
     },
-    /// Carry the stored keys to another computer: export, or import FILE.
+    /// Carry the stored keys to another computer: export FILE, or import FILE.
     Auth {
         @cli.Command(positional: true)
         what: str,
         @cli.Command(positional: true)
         file: str = "",
+        @cli.Command(help: "For export: put the keys on the screen")
+        show: bool = false,
     },
     /// Search the web as the model would.
     Search {
@@ -779,7 +781,7 @@ priv fn run(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.S
         .Post { name } => post(name)?,
         .Token { provider, account, list } => token_cli(provider, account, list)?,
         .RenderSystem { dir, tool, tool_prompts } => render_system(dir, tool, tool_prompts)?,
-        .Auth { what, file } => auth_cli(what, file)?,
+        .Auth { what, file, show } => auth_cli(what, file, show)?,
         .Search { query, provider, limit, dir } => search_cli(query, limit, provider, dir)?,
         .Ask { question, dir, budget, minutes, engine, model, url, json, schema, think } => {
             ask(question, dir, engine_of(engine)?, model, url, Limits { budget, minutes }, json, me, schema, think)?
