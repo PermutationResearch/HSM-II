@@ -1,7 +1,7 @@
 namespace agent
 
 @derive(Copy, Eq, std.Json)
-pub enum Engine { Claude, Codex, Omp, Local }
+pub enum Engine { Claude, Codex, Omp, Local, Acp }
 
 /// How to reach a model, and what it was told.
 pub struct Mind {
@@ -125,6 +125,7 @@ pub fn Mind.turn(m: Mind, s: Shop, prompt: str, talk: str, budget: f64, seconds:
         .Codex => m.codex(s, prompt, talk, seconds)?,
         .Omp => m.omp(s, prompt, talk, budget, seconds)?,
         .Local => m.local(s, prompt, talk, budget, seconds)?,
+        .Acp => fail Failed { why: "--engine acp: is for `chat`" },
     }
 }
 

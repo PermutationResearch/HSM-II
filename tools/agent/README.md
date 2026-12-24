@@ -153,8 +153,21 @@ remember; pictures, PDF and Office files, archives and SQLite in `read`; patches
 over several files; merge conflicts; a language server that finds, renames and
 reports (`lsp`); a debugger (`debug`, below); a list of steps and notes. With
 `--web` also `web_search` and pages; without `--network`, never an address on
-this computer or your network. Search uses the first of `$SEARXNG_URL`,
-`$BRAVE_API_KEY`, `$TAVILY_API_KEY` and `$EXA_API_KEY` there is, else DuckDuckGo.
+this computer or your network.
+
+Search asks `searxng`, `brave`, `tavily`, `exa`, `perplexity`, `tinyfish`,
+`sofya`, `firecrawl`, `keenable`, `jina`, `kagi`, `parallel` and `anthropic`,
+those you have a key for (`NAME_API_KEY`, `ANTHROPIC_SEARCH_API_KEY`) or an
+address for (`searxng.endpoint`), in that order. After them come DuckDuckGo and
+the keyless services of Exa, Parallel, Firecrawl and Keenable, unless
+`web.keyless` is false. In your own settings: `web.provider` (one name or a
+list, kept to as it stands), `web.exclude`, `web.timeout` (seconds), `web.model`
+(for `anthropic`), `searxng.token`, `searxng.basicUsername`,
+`searxng.basicPassword`, `searxng.categories`, `engines`, `language`,
+`safesearch`, `exa.enabled`, `exa.searchMode`, `exa.searchDelayMs`. `agent search
+"words" --provider exa` tries one. Pages are read here; `web.fetch` (`native`,
+`firecrawl`, `jina`) has another read them, which then sees their addresses, and
+`fetch.enabled: false` reads none.
 
 Pages are read as Markdown, with their headings, tables, code and links, if there
 is [`fcb`](https://github.com/kllymx/firecrawl-blood) on your path or in
@@ -218,11 +231,36 @@ A schedule is started by launchd on a Mac and by cron on Linux.
 
 ### Providers, models and keys
 
-`--model anthropic/claude-opus-5-6` names the provider too. Known are anthropic,
-openai, google, deepseek, openrouter, groq, mistral, xai, together, fireworks,
-cerebras, moonshot, and on this Mac ollama, lmstudio, llamacpp, vllm and jan.
+`--model anthropic/claude-opus-5-6` names the provider too. About ninety are
+known by name, each with its address and key variable (the table is in
+[`makers.blood`](makers.blood)): anthropic, openai, google, azure, openrouter,
+groq, mistral, xai, deepseek, kilo, zai, minimax, vercel-ai-gateway,
+cloudflare-ai-gateway, stepfun, scaleway, verda, sarvam, opencode-zen, otari and
+so on, and on this Mac ollama, lmstudio (or lm-studio), llamacpp (or llama.cpp),
+vllm and jan. The addresses of the smaller ones come from public catalogues and
+their documents and were tried against stand-ins only. For helmcode,
+arkanecloud, yolo-auto and wafer-serverless we know no address: give it in
+`HELMCODE_BASE_URL` and the like.
+
+- Azure: `AZURE_OPENAI_RESOURCE_NAME` or `AZURE_OPENAI_BASE_URL`,
+  `AZURE_OPENAI_API_VERSION`, `AZURE_OPENAI_DEPLOYMENT_NAME_MAP`.
+- Anthropic Foundry: `CLAUDE_CODE_USE_FOUNDRY=1`, `FOUNDRY_BASE_URL`,
+  `ANTHROPIC_FOUNDRY_API_KEY`, `ANTHROPIC_CUSTOM_HEADERS`, and a client
+  certificate in `CLAUDE_CODE_CLIENT_CERT` and `CLAUDE_CODE_CLIENT_KEY`.
+  `NODE_EXTRA_CA_CERTS` adds an authority for every provider.
+- `ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL`, `OLLAMA_HOST`, `LITELLM_BASE_URL` and
+  the other `…_BASE_URL` variables put another address in place of ours.
+- `disabledProviders` and `enabledModels` in the settings take providers and
+  models out of use. An entry may hold only under some folders:
+  `{"path": "~/work", "providers": ["openai"]}`.
+
+GitHub Copilot, Cursor, Kiro, Devin, GitLab Duo and Muse Code have no public API
+with a key, only their vendor's own sign-in, so they are not here. For a plan of
+Claude or Codex use `--engine claude` or `--engine codex`.
+
 Anthropic, OpenAI (Responses) and Gemini are spoken to in their own way; the
-others as OpenAI's older chat interface. A chat may move from one to another.
+others mostly as OpenAI's older chat interface. A chat may move from one to
+another.
 
 Two clouds serve Claude under their own sign-in:
 
@@ -684,6 +722,61 @@ your login can read it:
 `$DEEPSEEK_API_KEY` or `$AGENT_API_KEY` works as well. Only chats with Claude or
 a server can be forked. Codex and omp show their
 answer only when it is finished.
+
+## Another maker's agent program
+
+`chat --engine acp:NAME --network all` drives a maker's own agent program over
+the Agent Client Protocol: `copilot` (`copilot --acp --stdio`), `cursor`
+(`agent acp`), `kiro` (`kiro-cli acp`), `devin` (`devin acp`), `gitlab-duo`
+(`duo acp`), `muse` (`muse acp`), or `acp:COMMAND` for any other. Each command
+is one its maker documents; none was tried with a real account.
+
+The program has its own loop, tools and model. It runs in our cage: it may write
+in the chat's folder and in its own settings folder, and cannot read `~/.ssh`,
+`~/.aws` or the keychain. It has to reach its service, so the commands it runs
+have the network too, which is why you must give `--network all`. What it asks
+leave for is put to you; in plan mode the answer is no. What it does without
+asking is held only by the cage. It gets the variable its maker names for a key,
+and those in `acp.env`; more folders it may write are in `acp.keep`. Sign in
+with the program itself first.
+
+## omp's settings at the start of a chat
+
+In your own settings: `modelRoles.default`, `plan`, `smol` (titles) and
+`advisor`; `modelPresets` (each `{modelRoles, defaultThinkingLevel}`) with
+`modelPreset` or `--preset`; `autoResume`; `workspace.additionalDirectories`;
+`session.maxCost` and `warnCost`; `startup.quiet`; `images.blockImages`;
+`speechgen.enabled`, `generate_image.enabled`, `web_search.enabled`;
+`mcp.allowedServers`, `mcp.enableProjectConfig`; `commands.enableClaudeProject`,
+`enableOpencodeProject`; `contextFiles.enabled`, `extra`; and `skills.enabled`,
+`includeSkills`, `ignoredSkills`, `customDirectories`, `enableSkillCommands`,
+`enableClaudeProject`, `enableAgentsProject`, `enableAgentsUser`,
+`enablePiProject`, `enablePiUser`.
+
+## omp's flags
+
+`chat` also takes `--thinking`, `--provider` with `--model`, `--continue` (`-c`),
+`--resume`/`--session`/`-r` (a number, a name, or six or more letters of one),
+`--session-id`, `--session-dir`, `--no-session`, `--cwd`, `--add-dir`,
+`--max-time`, `--max-cost`, `--warn-cost`, `--approval-mode`, `--auto-approve`,
+`--mode`, `--export`, `--restore`, `--profile`, `--output-schema`.
+For one run: `--config FILE` (JSON settings over yours), `--api-key` (only for
+the provider named), `--service-tier`, `--prompt-cache-key`,
+`--system-prompt`, `--system-prompt-template` (`{root}`, `{folder}`, `{system}`,
+`{home}`), `--append-system-prompt`, `--no-tools`, `--tools`, `--no-lsp`,
+`--skills`, `--skill`, `--no-skills`, `--no-context-files`, `--no-rules`,
+`--no-memory`, `--no-title`, `--only-mcp`, `--models`, `--smol`, `--slow`,
+`--plan`, `--print-thoughts`, `--hide-thinking`, `--offline` (no web and no look
+for updates; not a firewall). `ask` and `run` take them where they have what
+they change.
+
+`agent token PROVIDER` prints the key that would be sent (`--list` only says how
+many, by their ends). `agent render-system` prints what a new chat here sends
+first, with `--no-project`, `--no-skills`, `--no-rules`, `--tool NAME` or
+`--tool-prompts`. `agent auth export` and `auth import FILE` carry the stored
+keys to another computer; what they write holds the keys as they are. In a chat,
+`/name`, `/reload`, `/sitrep [what]` and `/ultrafast`; a command file of your own
+with `side: true` is asked beside the talk.
 
 ## Browser
 

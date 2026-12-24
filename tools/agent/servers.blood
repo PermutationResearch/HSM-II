@@ -26,6 +26,18 @@ pub fn usual_servers(root: str) -> str needs { std.sys.Fs, std.sys.Env } fails {
     if out.is_empty() { "" } else { "{\"mcpServers\":{${std.text.join(out, ",")}}}" }
 }
 
+/// `mcp.only` holds a run to the servers it names.
+pub fn only_servers(offered: str, only: Option<std.json.Value>) -> str {
+    let named = only ?? return offered.clone()
+    let all = dig(std.json.Value.parse(offered) ?? std.json.Value.Null, ["mcpServers"])
+    let out: Vec<str> = []
+    for x in parts_of(named) {
+        let name = x.as_str() ?? continue
+        if names_in(all).contains(name) { out.push("${std.json.encode(name)}:${dig(all, [name.clone()]).encode()}") }
+    }
+    if out.is_empty() { "" } else { "{\"mcpServers\":{${std.text.join(out, ",")}}}" }
+}
+
 /// `agent mcp`.
 pub fn manage_servers(what: str, name: str, words: [str]) -> u8 needs { Machine, std.sys.Stdio, std.sys.Random, std.sys.Net } fails { Failed, std.sys.IoError } {
     let now = servers_of(own_file())?

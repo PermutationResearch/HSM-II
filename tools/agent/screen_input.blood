@@ -3,7 +3,7 @@ namespace agent
 // How the line one types in takes leaving, clearing and lone words.
 
 /// What the settings say of the prompt's keys.
-pub struct Ways {
+pub struct InputWays {
     /// What Ctrl-D on an empty line, and Ctrl-C on a full one, ask for first:
     /// nothing, the same key again, or a yes: `none`, `double`, `confirm`.
     pub exit: str = "none"
@@ -22,8 +22,8 @@ pub struct Ways {
     pub shown: u64 = 6
 }
 
-pub fn ways_of(s: Settings) -> Ways fails { Failed } {
-    let w = Ways {}
+pub fn input_ways(s: Settings) -> InputWays fails { Failed } {
+    let w = InputWays {}
     w.exit = one_of_these(s.word("", "input", "confirmExit", "none"), "input.confirmExit", ["none", "double", "confirm"])?
     w.clear = one_of_these(s.word("", "input", "confirmClear", "none"), "input.confirmClear", ["none", "double", "confirm"])?
     w.recall = if s.value("composer", "recallClearedDrafts") is .Some(v) { v.as_bool() ?? true } else { true }
@@ -41,12 +41,12 @@ priv fn one_of_these(given: str, name: str, words: [str]) -> str fails { Failed 
 }
 
 /// A second press of the same key soon after the first.
-priv const AGAIN: i64 = 1_500_000_000
+priv const PRESS_AGAIN: i64 = 1_500_000_000
 
 /// Whether what is typed may go. With `confirmClear`, not at the first try.
 pub fn Line.may_clear(mut l: Line, now: i64) -> bool needs { Person } {
     if l.ways.clear == "double" {
-        if l.armed_clear > 0 && now - l.armed_clear < AGAIN { l.armed_clear = 0; l.note = ""; return true }
+        if l.armed_clear > 0 && now - l.armed_clear < PRESS_AGAIN { l.armed_clear = 0; l.note = ""; return true }
         l.armed_clear = now
         l.note = "Ctrl-C again clears the line"
         return false
@@ -57,7 +57,7 @@ pub fn Line.may_clear(mut l: Line, now: i64) -> bool needs { Person } {
 /// Whether to leave. With `confirmExit`, not at the first try.
 pub fn Line.may_quit(mut l: Line, now: i64) -> bool needs { Person } {
     if l.ways.exit == "double" {
-        if l.armed_quit > 0 && now - l.armed_quit < AGAIN { return true }
+        if l.armed_quit > 0 && now - l.armed_quit < PRESS_AGAIN { return true }
         l.armed_quit = now
         l.note = "the same key again leaves"
         return false
@@ -68,7 +68,7 @@ pub fn Line.may_quit(mut l: Line, now: i64) -> bool needs { Person } {
 /// An Escape on an empty line. True at the second one in a row.
 pub fn Line.escaped(mut l: Line, now: i64) -> bool {
     if l.ways.escapes == "none" || !l.text.is_empty() { return false }
-    if l.armed_escape > 0 && now - l.armed_escape < AGAIN { l.armed_escape = 0; return true }
+    if l.armed_escape > 0 && now - l.armed_escape < PRESS_AGAIN { l.armed_escape = 0; return true }
     l.armed_escape = now
     false
 }
