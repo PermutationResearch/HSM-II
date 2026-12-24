@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
 
 function run(command, args, env = {}) {
   const result = spawnSync(command, args, {
@@ -20,6 +23,22 @@ function activeIssues() {
   );
   return (allEnvelope.issues ?? allEnvelope).filter((issue) => issue.status !== "closed");
 }
+
+// Each report takes seconds to make and none depends on another, so all three start at once.
+function generate(script, env) {
+  const child = execFileAsync("node", [script], {
+    maxBuffer: 32 * 1024 * 1024,
+    env: { ...process.env, HSM_CONSOLE_URL: "", HSM_COMPANY_ID: "", ...env },
+  }).then(({ stdout }) => stdout);
+  // The test that awaits the report is the one that fails.
+  child.catch(() => {});
+  return child;
+}
+const envelope = generate("scripts/generate-br-bv-decision-envelope.mjs");
+const offlinePayload = generate("scripts/generate-br-bv-tldraw-payload.mjs");
+const linkedPayload = generate("scripts/generate-br-bv-tldraw-payload.mjs", {
+  HSM_COMPANY_CONSOLE_URL: "http://127.0.0.1:3050",
+});
 
 function payloadModel(payload) {
   const match = payload.match(/const model = (.*)\nconst previousModel/);
@@ -101,14 +120,9 @@ function connectorsConflict(left, right) {
   );
 }
 
-test("decision envelope separates graph importance, claimability, evidence, and authority", () => {
+test("decision envelope separates graph importance, claimability, evidence, and authority", async () => {
   const active = activeIssues();
-  const model = JSON.parse(
-    run("node", ["scripts/generate-br-bv-decision-envelope.mjs"], {
-      HSM_CONSOLE_URL: "",
-      HSM_COMPANY_ID: "",
-    }),
-  );
+  const model = JSON.parse(await envelope);
 
   assert.equal(model.schema, "hsm.operator.control-map.v1");
   assert.equal(model.decisions.length, active.length);
@@ -171,12 +185,9 @@ test("BR/BV projection requests linked-Bead admission scope", () => {
   assert.match(source, /linked_beads_only[^\n]*true/);
 });
 
-test("tldraw payload creates five lenses, a Signifier dossier, and guarded refresh", () => {
+test("tldraw payload creates five lenses, a Signifier dossier, and guarded refresh", async () => {
   const active = activeIssues();
-  const payload = run("node", ["scripts/generate-br-bv-tldraw-payload.mjs"], {
-    HSM_CONSOLE_URL: "",
-    HSM_COMPANY_ID: "",
-  });
+  const payload = await offlinePayload;
 
   const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
   assert.doesNotThrow(
@@ -282,12 +293,8 @@ test("tldraw payload creates five lenses, a Signifier dossier, and guarded refre
   assert.match(payload, /lintCount: lintResult\.lints\.length/);
 });
 
-test("decision cockpit provides keyboard reduction, read-only simulation, history, and honest learning evidence", () => {
-  const payload = run("node", ["scripts/generate-br-bv-tldraw-payload.mjs"], {
-    HSM_CONSOLE_URL: "",
-    HSM_COMPANY_CONSOLE_URL: "http://127.0.0.1:3050",
-    HSM_COMPANY_ID: "",
-  });
+test("decision cockpit provides keyboard reduction, read-only simulation, history, and honest learning evidence", async () => {
+  const payload = await linkedPayload;
   const model = payloadModel(payload);
 
   assert.equal(model.companyConsoleUrl, "http://127.0.0.1:3050");
@@ -335,11 +342,8 @@ test("Console claim handoff requires an explicit authenticated receipt-backed ac
   assert.match(issuesPage, /<FlywheelClaimHandoff/);
 });
 
-test("dependency connectors are confined to Critical Path and cannot cross cards or each other", () => {
-  const payload = run("node", ["scripts/generate-br-bv-tldraw-payload.mjs"], {
-    HSM_CONSOLE_URL: "",
-    HSM_COMPANY_ID: "",
-  });
+test("dependency connectors are confined to Critical Path and cannot cross cards or each other", async () => {
+  const payload = await offlinePayload;
   const model = payloadModel(payload);
   const now = model.boards.find((board) => board.id === "now");
   const critical = model.boards.find((board) => board.id === "critical");
