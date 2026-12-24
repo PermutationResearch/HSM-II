@@ -1,0 +1,67 @@
+namespace agent
+
+// The helpers, as `task.*` of the settings has them.
+
+pub struct Tasking {
+    /// Helpers at once, beside `--helpers`.
+    pub most: u64 = 32
+    /// 0 offers no helpers; they cannot call their own.
+    pub depth: u64 = 1
+    /// Seconds a helper may work at one thing.
+    pub seconds: u64 = 1_800
+    /// Requests after which a helper is told to finish; 0 never tells.
+    pub soft: u64 = 200
+    pub notice: bool = true
+    /// Several tasks in one call.
+    pub batch: bool = true
+    /// What a helper changed is merged when its answer is taken.
+    pub apply: bool = true
+    /// The model may say how hard a helper is to think.
+    pub effort: bool = false
+    pub max_effort: str = "max"
+    /// default, preferred or always: how readily work is given out.
+    pub eager: str = "default"
+    /// Budgets of requests by kind of helper.
+    pub budgets: std.json.Value = .Null
+    pub off: Vec<str> = []
+    pub models: std.json.Value = .Null
+}
+
+pub fn tasking(root: str) -> Tasking needs { std.sys.Fs, std.sys.Env } {
+    let t = Tasking {}
+    let .Ok(s) = try settings(root, "") else { return t }
+    let ms = s.number(-1.0, "task", "max_runtime_ms", 0.0)
+    Tasking {
+        most: s.number(-1.0, "task", "max_concurrency", t.most.to_f64()).to_u64(), depth: s.number(-1.0, "task", "max_recursion_depth", t.depth.to_f64()).to_u64(),
+        seconds: if ms > 0.0 { std.num.max(ms / 1000.0, 1.0).to_u64() } else { t.seconds },
+        soft: s.number(-1.0, "task", "soft_request_budget", t.soft.to_f64()).to_u64(), off: s.list("task", "disabled_agents"), notice: s.value("task", "soft_request_budget_notice") is .None || s.yes("task", "soft_request_budget_notice"),
+        batch: s.value("task", "batch") is .None || s.yes("task", "batch"), apply: s.value("task", "isolation_apply") is .None || s.yes("task", "isolation_apply"), effort: s.yes("task", "enable_effort"), max_effort: s.word("", "task", "max_effort", t.max_effort), eager: s.word("", "task", "eager", t.eager), budgets: s.value("task", "agent_soft_request_budget") ?? std.json.Value.Null, models: s.value("task", "agent_model_overrides") ?? std.json.Value.Null,
+    }
+}
+
+/// How many helpers a chat may have, given what `--helpers` allows.
+pub fn Tasking.helpers(t: Tasking, asked: u64) -> u64 { if t.depth == 0 { 0 } else { std.num.min(asked, t.most) } }
+
+/// What a helper is told at request `round`; after half as many again it is
+/// stopped.
+pub fn budget_note(soft: u64, round: u64) -> Option<str> {
+    if soft > 0 && round == soft { .Some("[You have used your budget of $soft requests. Wrap up now: finish what is in hand and report what you did and what is left.]") } else { .None }
+}
+
+pub fn over_budget(soft: u64, round: u64) -> bool { soft > 0 && round >= soft + soft / 2 + 1 }
+
+/// How hard a helper thinks for `lo`, `med` or `hi`, never above `max_effort`.
+pub fn Tasking.effort_of(t: Tasking, asked: str) -> str {
+    let want: u64 = match asked { "lo" => 0, "med" => 1, "hi" => 2, _ => return "" }
+    let most: u64 = match t.max_effort { "low" => 0, "medium" => 1, _ => 2 }
+    match std.num.min(want, most) { 0 => "low", 1 => "medium", _ => "high" }
+}
+
+/// What the model is told about how readily to give work out.
+pub fn Tasking.readiness(t: Tasking) -> str {
+    match t.eager {
+        "preferred" => "\n\nPrefer giving work out to doing it yourself wherever the parts are separate.",
+        "always" => "\n\nGive every task of any size to them; do yourself only what joins their answers.",
+        _ => "",
+    }
+}

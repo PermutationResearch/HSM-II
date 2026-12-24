@@ -1,0 +1,175 @@
+namespace checkout
+
+// What SMB clients wait for: byte-range locks that others hold, and changes in a
+// folder they watch. The request is answered "pending" at once, and again when
+// there is something to say.
+
+pub const PENDING: u32 = 0x103
+pub const NOT_GRANTED: u32 = 0xc0000055
+pub const LOCKED: u32 = 0xc0000054
+pub const NOT_LOCKED: u32 = 0xc000007e
+pub const CANCELLED: u32 = 0xc0000120
+/// The watched folder's handle was closed.
+pub const CLEANUP: u32 = 0x10b
+/// More changed than fits: list the folder again.
+pub const LIST_AGAIN: u32 = 0x10c
+
+pub struct Range { pub owner: str, pub path: str, pub from: u64, pub len: u64, pub exclusive: bool }
+
+/// A request that was answered "pending".
+pub struct Waiting {
+    pub client: i32
+    pub id: u64
+    pub owner: str
+    /// The request's header, to answer it with.
+    pub asked: Vec<u8>
+    pub path: str
+    /// The ranges wanted; none for a watched folder.
+    pub wanted: Vec<Range>
+    /// For a watched folder: the most that fits in the answer.
+    pub most: u64
+}
+
+/// What one handle watches, kept from its first request until it is closed, so
+/// that nothing between two requests is missed.
+pub struct Watch {
+    pub path: str
+    pub tree: bool
+    /// The kinds of change asked for, as `CHANGE_NOTIFY` numbers them.
+    pub filter: u32
+    /// The most its first request had room for, which holds for the later ones.
+    pub most: u64
+    /// What the folder held when last looked at.
+    pub before: Map<str, str>
+    /// Seen and not yet told.
+    pub found: Vec<(u32, str)>
+}
+
+/// The answer to a request that waited.
+pub struct Done { pub client: i32, pub id: u64, pub asked: Vec<u8>, pub status: u32, pub body: Vec<u8> }
+
+// Two ranges meet if each starts before the other ends, as Windows has it: an
+// empty range meets one that it lies strictly inside, and no other empty one.
+priv fn overlap(a: Range, path: str, from: u64, len: u64) -> bool {
+    a.path == path && (a.from < from && from - a.from < a.len || from < a.from && a.from - from < len || a.from == from && a.len > 0 && len > 0)
+}
+
+/// Takes all of `wanted`, or none of it.
+pub fn take_locks(mut held: Vec<Range>, wanted: Vec<Range>) -> bool {
+    for w in wanted {
+        for h in held {
+            // An exclusive lock keeps everything out, its owner included, but
+            // for reading; a shared one only keeps out writers.
+            if overlap(h, w.path, w.from, w.len) && (w.exclusive || h.exclusive && h.owner != w.owner) { return false }
+        }
+    }
+    for w in wanted { held.push(w.clone()) }
+    true
+}
+
+/// Gives up each of `wanted`; false if one was not held just so.
+pub fn drop_locks(mut held: Vec<Range>, wanted: Vec<Range>) -> bool {
+    for w in wanted {
+        // Where one range is held both ways, the exclusive one goes first.
+        let at: Option<u64> = .None
+        for i in 0..held.len() {
+            if held[i].owner == w.owner && held[i].path == w.path && held[i].from == w.from && held[i].len == w.len && (at is .None || held[i].exclusive) { at = .Some(i) }
+        }
+        let Some(found) = at else { return false }
+        held = [held[i].clone() for i in 0..held.len() if i != found]
+    }
+    true
+}
+
+/// Whether a lock stands in the way of reading, or of writing.
+pub fn locked(held: Vec<Range>, owner: str, path: str, from: u64, len: u64, writing: bool) -> bool {
+    // Reading or writing nothing is never in the way.
+    if len == 0 { return false }
+    for h in held {
+        if !overlap(h, path, from, len) { continue }
+        if h.owner != owner && (h.exclusive || writing) { return true }
+        if writing && !h.exclusive { return true }
+    }
+    false
+}
+
+/// How a picture has a file or folder.
+pub fn state_of(n: Node) -> str { if n.kind == DIR { "dir" } else { "${n.size} ${n.mtime}" } }
+
+/// Tells those who watch there what a client just did: 1 added, 2 removed, 3
+/// modified, 4 and 5 the old and new name. `now` is nothing for what is gone.
+pub fn note(mut watches: Map<str, Watch>, x: Export, action: u32, path: str, kinds: u32, now: Option<str>) needs { Disk } {
+    for owner in watches.keys_view().to_vec() {
+        let w = watches.shift_remove(owner) ?? continue
+        if w.path.is_empty() || path.starts_with("${w.path}/") {
+            let below = if w.path.is_empty() { path.clone() } else { path[w.path.len() + 1..path.len()].clone() }
+            if w.tree || !below.contains("/") {
+                match now {
+                    .Some(state) => w.before.insert(below.clone(), state.clone()),
+                    .None => { let _ = w.before.shift_remove(below) },
+                }
+                // A renamed folder takes what is in it along.
+                if (action == 5 || action == 1) && kinds == 2 { w.before = picture(x, w.path, w.tree) }
+                let again = action == 3 && !w.found.is_empty() && w.found[w.found.len() - 1].0 == 3 && w.found[w.found.len() - 1].1 == below
+                if w.filter & kinds != 0 && !again { w.found.push((action, below.clone())) }
+            }
+        }
+        watches.insert(owner.clone(), move w)
+    }
+}
+
+/// What a folder holds, to see what changed: each name with its kind, size and
+/// time.
+pub fn picture(x: Export, dir: str, tree: bool) -> Map<str, str> needs { Disk } {
+    let out: Map<str, str> = Map.new()
+    let folders: Vec<str> = [""]
+    let i: u64 = 0
+    while i < folders.len() {
+        let below = folders[i].clone()
+        i += 1
+        let path = join(dir, below)
+        for name in x.names(path) {
+            let n = x.find(join(path, name)) ?? continue
+            let shown = join(below, name)
+            if n.kind == DIR && tree { folders.push(shown.clone()) }
+            out.insert(shown.clone(), state_of(n))
+        }
+    }
+    out
+}
+
+/// The records that say what changed between two pictures: 1 added, 2 removed,
+/// 3 modified.
+pub fn changes_between(before: Map<str, str>, after: Map<str, str>) -> Vec<(u32, str)> {
+    let out: Vec<(u32, str)> = []
+    for name in after.keys_view() {
+        match before.get_view(name) {
+            .None => out.push((1u32, name.clone())),
+            .Some(old) => if after.get_view(name) is .Some(new) && old.to_owned() != new.to_owned() { out.push((3u32, name.clone())) },
+        }
+    }
+    for name in before.keys_view() { if !after.contains(name) { out.push((2u32, name.clone())) } }
+    out
+}
+
+/// `CHANGE_NOTIFY`'s answer, or nothing if it does not fit.
+pub fn notify_body(found: Vec<(u32, str)>, most: u64) -> Option<Vec<u8>> {
+    let records = std.bytes.Bytes.new()
+    for i in 0..found.len() {
+        let name = utf16(found[i].1.replace("/", "\\"))
+        let size = 12 + name.len()
+        let padded = (size + 3) / 4 * 4
+        records.push_u32_le(if i + 1 == found.len() { 0 } else { padded.to_u32() })
+        records.push_u32_le(found[i].0)
+        records.push_u32_le(name.len().to_u32())
+        records.push_bytes(name.view_of())
+        if i + 1 < found.len() { for _ in size..padded { records.push_byte(0) } }
+    }
+    if records.len() > most { return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_u16_le(9)
+    out.push_u16_le(72)
+    out.push_u32_le(records.len().to_u32())
+    out.push_bytes(records.view_of())
+    .Some(out.view_of().to_vec())
+}

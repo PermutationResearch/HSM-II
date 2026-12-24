@@ -1,0 +1,152 @@
+namespace agent
+
+// A second model that reads each turn and leaves notes for the one at work
+// (advisor.*). It has no tools: it sees what was said, called and answered.
+
+pub struct Advising {
+    pub on: bool = false
+    /// The model that advises; `advisor` of `models` unless named.
+    pub model: str = ""
+    /// turn reviews every turn, agent-end only the last one.
+    pub mode: str = "turn"
+    pub every: u64 = 1
+    pub most: u64 = 4
+    /// Turns after an interruption in which a concern only waits its turn.
+    pub immune: u64 = 3
+    /// The least severity that wakes an agent that had finished.
+    pub wake: str = "concern"
+}
+
+pub struct Advised { pub severity: str = "nit", pub note: str }
+
+/// What the advisor has seen and said in one turn of the person.
+pub struct Advice {
+    pub seen: u64 = 0
+    pub turns: u64 = 0
+    pub told: Vec<(str, u64)> = []
+    /// Notes that wait for the end of the work.
+    pub held: Vec<Advised> = []
+    pub quiet_until: u64 = 0
+    pub woke: bool = false
+}
+
+priv const ADVISE: str = "You watch a coding agent over its shoulder. You get what it was asked, what it said, the tools it called and their answers. Say only what would change what it does: a wrong direction, a missed requirement, an invented API, a bug it is about to leave. Do not praise, do not repeat what it knows, do not tell it what you told it before.\n\nAnswer with only a JSON object: {\"notes\": [{\"severity\": \"nit\" | \"concern\" | \"blocker\", \"note\": \"...\"}]}. nit is cleanup; concern is a real risk; blocker means going on would be wrong or harmful. With nothing to say, answer {\"notes\": []}."
+
+priv fn rank(severity: str) -> u64 { match severity { "blocker" => 3, "concern" => 2, _ => 1 } }
+
+/// The messages of a talk as text for the advisor.
+pub fn talk_as_text(messages: [str]) -> str {
+    let out: str = ""
+    for m in messages {
+        let v = std.json.Value.parse(m) ?? continue
+        let role = text_at(v, "role")
+        if role == "system" { continue }
+        let text = text_at(v, "content")
+        if !text.is_empty() { out.push("$role: ${clip(text, 4_000)}\n\n") }
+        for c in parts_of(dig(v, ["tool_calls"])) { out.push("call ${text_at(dig(c, ["function"]), "name")} ${clip(text_at(dig(c, ["function"]), "arguments"), 2_000)}\n\n") }
+    }
+    clip(out, 60_000)
+}
+
+priv fn notes_in(said: str) -> Vec<Advised> {
+    let from = place(said, "{", 0) ?? return []
+    let to = said.len()
+    while to > from && said.byte(to - 1) != 125 { to -= 1 }
+    let v = std.json.Value.parse(said[from..to]) ?? return []
+    let out: Vec<Advised> = []
+    for n in parts_of(dig(v, ["notes"])) {
+        let note = std.text.trim(text_at(n, "note"))
+        let severity = text_at(n, "severity")
+        if !note.is_empty() { out.push(Advised { severity: if one_of(["nit", "concern", "blocker"], severity) { severity } else { "nit" }, note }) }
+    }
+    out
+}
+
+pub fn advisory(notes: [Advised]) -> str {
+    let out: str = ""
+    for n in notes { out.push("<advisory advisor=\"advisor\" severity=\"${n.severity}\" guidance=\"weigh, don't blindly obey\">\n${n.note}\n</advisory>\n") }
+    std.text.trim(out)
+}
+
+/// Asks the advisor about what is new. Gives the notes it has not given
+/// before at that weight, no more than `most` beside blockers.
+pub fn Advice.review(mut a: Advice, m: Mind, messages: [str], mut v: View) -> Vec<Advised> needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    let start = std.num.min(a.seen, messages.len())
+    a.seen = messages.len()
+    let text = talk_as_text(messages[start..messages.len()])
+    if text.is_empty() { return [] }
+    let other = Mind { model: m.how.advise.model.clone(), others: [], watch: [], editor: "", ..m.clone() }
+    let already = if a.told.is_empty() { "" } else { "\n\nYou said before: ${std.text.join([t.0.clone() for t in a.told], "; ")}" }
+    let ask: Vec<str> = ["{\"role\":\"system\",\"content\":${std.json.encode(ADVISE)}}", "{\"role\":\"user\",\"content\":${std.json.encode("$text$already")}}"]
+    let quiet = v.hushed()
+    let got = try other.stream(ask, "", false, mut quiet)
+    let answer = match got {
+        .Ok(x) => x,
+        .Err(e) => { v.say("${DIM}advisor: ${plain(clip(e.why, 200))}$OFF\n")?; return [] },
+    }
+    other.pay(answer.usage)
+    let out: Vec<Advised> = []
+    let many: u64 = 0
+    for n in notes_in(answer.said) {
+        let weight = rank(n.severity)
+        let old = false
+        for t in a.told { if t.0 == n.note && t.1 >= weight { old = true } }
+        if old || weight < 3 && many >= m.how.advise.most { continue }
+        if weight < 3 { many += 1 }
+        a.told.push((n.note.clone(), weight))
+        out.push(n.clone())
+    }
+    out
+}
+
+/// After a turn with tool calls: the message to put before the next request,
+/// if something cannot wait for the end.
+pub fn Advice.between(mut a: Advice, m: Mind, messages: [str], mut v: View) -> Option<str> needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    let how = m.how.advise
+    a.turns += 1
+    if !how.on || how.mode != "turn" || a.turns % std.num.max(how.every, 1) != 0 { return .None }
+    let now: Vec<Advised> = []
+    for n in a.review(m, messages, mut v)? {
+        if n.severity == "blocker" { now.push(n.clone()) } else { a.held.push(n.clone()) }
+    }
+    if now.is_empty() { return .None }
+    a.quiet_until = a.turns + how.immune
+    for n in now { v.say("${DIM}advisor, ${n.severity}: ${plain(one_line(n.note, 200))}$OFF\n")? }
+    .Some(advisory(now))
+}
+
+/// At a final answer: the message that sends the agent on, if a note is worth
+/// it. Lesser notes are shown and go with the next question.
+pub fn Advice.at_end(mut a: Advice, m: Mind, messages: [str], mut v: View) -> Option<str> needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    let how = m.how.advise
+    // Going on once is enough, and what comes of it is not reviewed again.
+    if !how.on || a.woke { return .None }
+    a.turns += 1
+    let notes: Vec<Advised> = [Advised { severity: n.severity.clone(), note: n.note.clone() } for n in a.held]
+    a.held = []
+    for n in a.review(m, messages, mut v)? { notes.push(n.clone()) }
+    if notes.is_empty() { return .None }
+    v.rest()?
+    for n in notes { v.say("${DIM}advisor, ${n.severity}: ${plain(one_line(n.note, 200))}$OFF\n")? }
+    let wakes = false
+    for n in notes {
+        let least = rank(how.wake)
+        // Within the quiet turns only a blocker still does.
+        if rank(n.severity) >= least && (n.severity != "concern" || a.turns >= a.quiet_until) { wakes = true }
+    }
+    if !wakes {
+        append(std.path.join(m.desk, "advice"), "${std.text.replace(advisory(notes), "\n", " ")}\n")?
+        return .None
+    }
+    a.woke = true
+    a.quiet_until = a.turns + how.immune
+    .Some(advisory(notes))
+}
+
+/// Notes of an earlier turn that did not wake the agent.
+pub fn Mind.left_advice(m: Mind) -> str needs { std.sys.Fs } {
+    let path = std.path.join(m.desk, "advice")
+    let text = std.sys.Fs.read_text(path) ?? return ""
+    let _ = try std.sys.Fs.remove(path)
+    "${std.text.trim(text)}\n\n"
+}

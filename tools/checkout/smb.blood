@@ -1,0 +1,1061 @@
+namespace checkout
+
+// An SMB 2.1 server (MS-SMB2) for one checkout or snapshot: a machine that
+// speaks SMB and neither NFS nor FUSE can use it. It asks for the password it
+// prints when it starts, and answers until it is stopped. One thread.
+//
+// Links are left out: following one here could lead out of the checkout.
+
+priv const SMB_DOOR: u64 = 1000000001
+priv const CHUNK: u64 = 65536
+
+priv const OK: u32 = 0
+priv const NO_MORE_FILES: u32 = 0x80000006
+priv const MORE: u32 = 0xc0000016
+priv const BAD_PARAMETER: u32 = 0xc000000d
+priv const END_OF_FILE: u32 = 0xc0000011
+priv const DENIED: u32 = 0xc0000022
+priv const NO_SUCH_NAME: u32 = 0xc0000034
+priv const NAME_TAKEN: u32 = 0xc0000035
+priv const NO_SUCH_PATH: u32 = 0xc000003a
+priv const LOGON_FAILURE: u32 = 0xc000006d
+priv const WRITE_PROTECTED: u32 = 0xc00000a2
+priv const IS_A_FOLDER: u32 = 0xc00000ba
+priv const NOT_SUPPORTED: u32 = 0xc00000bb
+priv const NO_SUCH_SHARE: u32 = 0xc00000cc
+priv const NOT_EMPTY: u32 = 0xc0000101
+priv const NOT_A_FOLDER: u32 = 0xc0000103
+priv const CLOSED: u32 = 0xc0000128
+priv const NO_SESSION: u32 = 0xc0000203
+priv const DELETE_PENDING: u32 = 0xc0000056
+priv const IO_ERROR: u32 = 0xc00000e9
+
+/// One open file or folder.
+priv struct Handle {
+    pub path: str
+    pub delete: bool = false
+    /// What a folder held when the listing started, and how far it got.
+    pub names: Vec<str>
+    pub next: u64 = 0
+    pub listing: bool = false
+}
+
+priv struct Client {
+    pub inbox: std.bytes.Bytes
+    pub challenge: std.bytes.Bytes
+    /// Set once the password was proven; signs what we send.
+    pub key: Option<std.bytes.Bytes> = .None
+    pub opens: Map<u64, Handle>
+    pub next: u64 = 0
+    /// The connection's socket, which tells clients apart.
+    pub fd: i32
+    pub dialect: u16 = 0x0210
+    pub sealing: Sealing
+    /// Set while what is answered came encrypted.
+    pub sealed: bool = false
+}
+
+struct Smb {
+    pub x: Export
+    pub cache: Cache
+    pub password: str
+    /// The share's name.
+    pub share: str
+    pub locks: Vec<Range>
+    pub waiting: Vec<Waiting>
+    /// The watched folders, by handle.
+    pub watches: Map<str, Watch>
+    /// When the watched folders were last looked at.
+    pub looked: i64
+    /// Answers to send to those who waited.
+    pub done: Vec<Done>
+}
+
+priv fn add16(mut out: std.bytes.Bytes, v: u64) { out.push_u16_le((v % 65536).to_u16()) }
+/// `bytes` with the four at `at` set to `v`.
+priv fn with_word(bytes: [u8], at: u64, v: u32) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(bytes[0..at])
+    out.push_u32_le(v)
+    out.push_bytes(bytes[at + 4..bytes.len()])
+    out
+}
+
+priv fn zeros(mut out: std.bytes.Bytes, n: u64) { for _ in 0..n { out.push_byte(0) } }
+
+/// Time as Windows counts it: tenths of microseconds since 1601.
+priv fn filetime(ns: i64) -> u64 { if ns <= 0 { 0 } else { (ns / 100).to_u64() + 116444736000000000 } }
+priv fn unix_ns(t: u64) -> Option<i64> {
+    if t == 0 || t >= 9000000000000000000 || t < 116444736000000000 { return .None }
+    .Some((t - 116444736000000000).to_i64() * 100)
+}
+
+priv fn attributes(n: Node) -> u32 {
+    let read_only: u32 = if n.mode / 128 % 2 == 0 && n.kind != DIR { 1 } else { 0 }
+    if n.kind == DIR { 16 } else { 32 + read_only }
+}
+
+/// Creation, access, write and change: the four times most answers carry.
+priv fn add_times(mut out: std.bytes.Bytes, n: Node) {
+    add64(mut out, filetime(n.mtime))
+    add64(mut out, filetime(n.mtime))
+    add64(mut out, filetime(n.mtime))
+    add64(mut out, filetime(n.ctime))
+}
+
+priv fn allocation(n: Node) -> u64 { if n.kind == DIR { 0 } else { (n.size + 4095) / 4096 * 4096 } }
+priv fn length(n: Node) -> u64 { if n.kind == DIR { 0 } else { n.size } }
+
+/// The node at `path`, reached through folders only.
+priv fn Smb.node(s: Smb, path: str) -> Option<Node> needs { Disk } {
+    let above = parent_of(path)
+    if !above.is_empty() {
+        let dir = s.node(above) ?? return .None
+        if dir.kind != DIR { return .None }
+    }
+    let n = s.x.find(path) ?? return .None
+    if n.kind == LINK { return .None }
+    .Some(n.clone())
+}
+
+/// A name from the client as a path below the share; nothing if it leaves it.
+priv fn share_path(name: [u8]) -> Option<str> {
+    let out = ""
+    for part in std.text.split(from_utf16(name), "\\") {
+        if part.is_empty() { continue }
+        if !plain(part) || part.contains(":") { return .None }
+        out = join(out, part)
+    }
+    .Some(out)
+}
+
+/// Whether `name` fits a pattern of `*` and `?`, whatever the case.
+priv fn fits(pattern: [u8], name: [u8]) -> bool {
+    if pattern.is_empty() { return name.is_empty() }
+    if pattern[0] == 42 { return fits(pattern[1..pattern.len()], name) || (!name.is_empty() && fits(pattern, name[1..name.len()])) }
+    !name.is_empty() && (pattern[0] == 63 || pattern[0] == name[0]) && fits(pattern[1..pattern.len()], name[1..name.len()])
+}
+
+/// One entry of a listing, in the layout the class asks for.
+priv fn Smb.entry(mut s: Smb, class: u8, name: str, path: str, n: Node) -> std.bytes.Bytes {
+    let wide = utf16(name)
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(0)
+    out.push_u32_le(0)
+    if class == 12 {
+        out.push_u32_le(wide.len().to_u32())
+    } else {
+        add_times(mut out, n)
+        add64(mut out, length(n))
+        add64(mut out, allocation(n))
+        out.push_u32_le(attributes(n))
+        out.push_u32_le(wide.len().to_u32())
+        // Full, Both, IdFull, IdBoth: each adds to the one before.
+        if class != 1 { out.push_u32_le(0) }
+        if class == 3 || class == 37 { zeros(mut out, 26) }
+        if class == 37 { zeros(mut out, 2) }
+        if class == 38 { zeros(mut out, 4) }
+        if class == 37 || class == 38 { add64(mut out, s.x.node_id(path)) }
+    }
+    out.push_bytes(wide.view_of())
+    zeros(mut out, (8 - out.len() % 8) % 8)
+    out
+}
+
+priv fn Smb.list(mut s: Smb, mut h: Handle, body: [u8], message: [u8], mut out: std.bytes.Bytes) -> u32 needs { Disk } {
+    let class = body[2]
+    if class != 1 && class != 2 && class != 3 && class != 12 && class != 37 && class != 38 { return NOT_SUPPORTED }
+    let flags = body[3]
+    let at = word16(body, 24).to_u64()
+    let len = word16(body, 26).to_u64()
+    let most = std.num.min(word32(body, 28).to_u64(), CHUNK)
+    if at + len > message.len() { return BAD_PARAMETER }
+    let pattern = from_utf16(message[at..at + len])
+    let n = s.node(h.path) ?? return NO_SUCH_NAME
+    if n.kind != DIR { return BAD_PARAMETER }
+    let first = !h.listing || flags & 0x11 != 0
+    if first {
+        h.listing = true
+        h.next = 0
+        let all: Vec<str> = [".", ".."]
+        for name in s.x.names(h.path) { all.push(name.clone()) }
+        let lower = std.text.upper(pattern)
+        h.names = [name.clone() for name in all if fits(std.bytes.of_str(lower), std.bytes.of_str(std.text.upper(name)))]
+    }
+    let found = std.bytes.Bytes.new()
+    let last: u64 = 0
+    while h.next < h.names.len() {
+        let name = h.names[h.next].clone()
+        let path = if name == "." { h.path.clone() } else if name == ".." { parent_of(h.path) } else { join(h.path, name) }
+        let Some(child) = s.node(path) else { h.next += 1; continue }
+        let entry = s.entry(class, name, path, child)
+        if found.len() + entry.len() > most { break }
+        let gap = (found.len() - last).to_u32()
+        if !found.is_empty() { found = with_word(found.view_of(), last, gap) }
+        last = found.len()
+        found.push_bytes(entry.view_of())
+        h.next += 1
+        if flags & 2 != 0 { break }
+    }
+    if found.is_empty() { return if first { 0xc000000f } else { NO_MORE_FILES } }
+    add16(mut out, 9)
+    add16(mut out, 72)
+    out.push_u32_le(found.len().to_u32())
+    out.push_bytes(found.view_of())
+    OK
+}
+
+/// `QUERY_INFO`: what is asked about a file, or about the file system.
+priv fn Smb.info(mut s: Smb, h: Handle, body: [u8], mut out: std.bytes.Bytes) -> u32 needs { Disk } {
+    let kind = body[2]
+    let class = body[3]
+    let data = std.bytes.Bytes.new()
+    if kind == 1 {
+        let n = s.node(h.path) ?? return NO_SUCH_NAME
+        let standard = std.bytes.Bytes.new()
+        add64(mut standard, allocation(n))
+        add64(mut standard, length(n))
+        standard.push_u32_le(1)
+        standard.push_byte(if h.delete { 1 } else { 0 })
+        standard.push_byte(if n.kind == DIR { 1 } else { 0 })
+        zeros(mut standard, 2)
+        let basic = std.bytes.Bytes.new()
+        add_times(mut basic, n)
+        basic.push_u32_le(attributes(n))
+        basic.push_u32_le(0)
+        match class {
+            4 => data.push_bytes(basic.view_of()),
+            5 => data.push_bytes(standard.view_of()),
+            6 => add64(mut data, s.x.node_id(h.path)),
+            7 => data.push_u32_le(0),
+            8 => data.push_u32_le(0x001f01ff),
+            18 => {
+                data.push_bytes(basic.view_of())
+                data.push_bytes(standard.view_of())
+                add64(mut data, s.x.node_id(h.path))
+                data.push_u32_le(0)
+                data.push_u32_le(0x001f01ff)
+                add64(mut data, 0)
+                data.push_u32_le(0)
+                data.push_u32_le(0)
+                let name = utf16("\\${h.path.replace("/", "\\")}")
+                data.push_u32_le(name.len().to_u32())
+                data.push_bytes(name.view_of())
+            },
+            22 => if n.kind != DIR {
+                let stream = utf16("::$$DATA")
+                data.push_u32_le(0)
+                data.push_u32_le(stream.len().to_u32())
+                add64(mut data, length(n))
+                add64(mut data, allocation(n))
+                data.push_bytes(stream.view_of())
+            },
+            34 => {
+                add_times(mut data, n)
+                add64(mut data, allocation(n))
+                add64(mut data, length(n))
+                data.push_u32_le(attributes(n))
+                data.push_u32_le(0)
+            },
+            35 => {
+                data.push_u32_le(attributes(n))
+                data.push_u32_le(0)
+            },
+            _ => return NOT_SUPPORTED,
+        }
+    } else if kind == 2 {
+        // Plenty: the disk itself says when it is full.
+        let units: u64 = 268435456
+        match class {
+            1 => {
+                add64(mut data, 0)
+                data.push_u32_le(1)
+                let label = utf16(s.share)
+                data.push_u32_le(label.len().to_u32())
+                zeros(mut data, 2)
+                data.push_bytes(label.view_of())
+            },
+            3 => {
+                add64(mut data, units)
+                add64(mut data, units)
+                data.push_u32_le(1)
+                data.push_u32_le(4096)
+            },
+            4 => {
+                data.push_u32_le(7)
+                data.push_u32_le(0)
+            },
+            5 => {
+                // Case matters in names, and they are Unicode.
+                data.push_u32_le(7)
+                data.push_u32_le(255)
+                let name = utf16("NTFS")
+                data.push_u32_le(name.len().to_u32())
+                data.push_bytes(name.view_of())
+            },
+            7 => {
+                add64(mut data, units)
+                add64(mut data, units)
+                add64(mut data, units)
+                data.push_u32_le(1)
+                data.push_u32_le(4096)
+            },
+            _ => return NOT_SUPPORTED,
+        }
+    } else {
+        // Who may do what is the file mode's business, not ours to tell.
+        return NOT_SUPPORTED
+    }
+    if data.len() > word32(body, 4).to_u64() { return 0xc0000004 }
+    add16(mut out, 9)
+    add16(mut out, 72)
+    out.push_u32_le(data.len().to_u32())
+    out.push_bytes(data.view_of())
+    OK
+}
+
+/// `SET_INFO`: times and size, a new name, or removal once closed.
+priv fn Smb.set(mut s: Smb, mut h: Handle, body: [u8], message: [u8]) -> u32 needs { Disk } fails { Refused, std.sys.IoError, std.os.Errno } {
+    let kind = body[2]
+    let class = body[3]
+    let len = word32(body, 4).to_u64()
+    let at = word16(body, 8).to_u64()
+    if at > message.len() || len > message.len() - at { return BAD_PARAMETER }
+    let data = message[at..at + len]
+    // What is not kept here is taken as done.
+    if kind != 1 { return OK }
+    if s.x.closed() { return WRITE_PROTECTED }
+    if h.path.is_empty() { return DENIED }
+    match class {
+        4 => {
+            if len < 36 { return BAD_PARAMETER }
+            let atime = unix_ns(word64(data, 8))
+            let mtime = unix_ns(word64(data, 16))
+            let attrs = word32(data, 32)
+            let n = s.node(h.path) ?? return NO_SUCH_NAME
+            // The read-only attribute is the owner's write bit.
+            let mode: Option<u32> = if attrs == 0 || n.kind != FILE { .None } else if attrs & 1 != 0 { .Some(n.mode & 4294967149u32) } else { .Some(n.mode | 128) }
+            if atime is .Some(_) || mtime is .Some(_) || mode is .Some(_) { apply_sattr(s.x, h.path, Sattr { mode, size: .None, atime, mtime }, mut s.cache)? }
+            s.changed(h.path, (if attrs != 0 { 0x4u32 } else { 0 }) | (if mtime is .Some(_) { 0x10u32 } else { 0 }) | (if atime is .Some(_) { 0x20u32 } else { 0 }))
+        },
+        10 => {
+            if len < 20 { return BAD_PARAMETER }
+            let replace = data[0] != 0
+            let n = word32(data, 16).to_u64()
+            if n > len - 20 { return BAD_PARAMETER }
+            let to = share_path(data[20..20 + n]) ?? return DENIED
+            if to.is_empty() { return DENIED }
+            if s.x.find(to) is .Some(_) && !replace { return NAME_TAKEN }
+            let dir = parent_of(to)
+            if !dir.is_empty() {
+                let above = s.node(dir) ?? return NO_SUCH_PATH
+                if above.kind != DIR { return NO_SUCH_PATH }
+            }
+            s.x.rename(h.path, to, mut s.cache)?
+            if s.node(to) is .Some(moved) {
+                // Within one folder a new name; else gone from here, new there.
+                let here = parent_of(h.path) == dir
+                note(mut s.watches, s.x, if here { 4 } else { 2 }, h.path, name_kind(moved), .None)
+                note(mut s.watches, s.x, if here { 5 } else { 1 }, to, name_kind(moved), .Some(state_of(moved)))
+            }
+            h.path = to
+        },
+        13 => {
+            if len < 1 { return BAD_PARAMETER }
+            let n = s.node(h.path) ?? return NO_SUCH_NAME
+            if data[0] != 0 && n.kind == DIR && !s.x.names(h.path).is_empty() { return NOT_EMPTY }
+            h.delete = data[0] != 0
+        },
+        19 => {},
+        20 => {
+            if len < 8 { return BAD_PARAMETER }
+            apply_sattr(s.x, h.path, Sattr { mode: .None, size: .Some(word64(data, 0)), atime: .None, mtime: .None }, mut s.cache)?
+            s.changed(h.path, 0x8)
+        },
+        _ => return NOT_SUPPORTED,
+    }
+    OK
+}
+
+/// `CREATE`: opens or makes a file or folder.
+priv fn Smb.create(mut s: Smb, mut c: Client, body: [u8], message: [u8], mut out: std.bytes.Bytes) -> (u32, u64) needs { Disk } fails { Refused, std.sys.IoError, std.os.Errno } {
+    if body.len() < 56 { return (BAD_PARAMETER, 0) }
+    let access = word32(body, 24)
+    let disposition = word32(body, 36)
+    let options = word32(body, 40)
+    let at = word16(body, 44).to_u64()
+    let len = word16(body, 46).to_u64()
+    if at + len > message.len() { return (BAD_PARAMETER, 0) }
+    let path = share_path(message[at..at + len]) ?? return (DENIED, 0)
+    let dir = parent_of(path)
+    if !dir.is_empty() {
+        let above = s.node(dir) ?? return (NO_SUCH_PATH, 0)
+        if above.kind != DIR { return (NO_SUCH_PATH, 0) }
+    }
+    let old = if path.is_empty() { s.x.find("") } else { s.x.find(path) }
+    if old is .Some(n) && n.kind == LINK { return (DENIED, 0) }
+    let delete = options & 0x1000 != 0
+    // Writing, adding, deleting or changing anything.
+    let changes = access & 0x500d0156 != 0 || delete || disposition == 0 || disposition == 2 || disposition >= 4 || (disposition == 3 && old is .None)
+    if s.x.closed() && changes && !(access & 0x02000000 != 0 && disposition == 1) { return (WRITE_PROTECTED, 0) }
+    let action: u32 = 1
+    match old {
+        .Some(n) => {
+            if disposition == 2 { return (NAME_TAKEN, 0) }
+            if n.kind == DIR && options & 0x40 != 0 { return (IS_A_FOLDER, 0) }
+            if n.kind != DIR && options & 1 != 0 { return (NOT_A_FOLDER, 0) }
+            if (disposition == 0 || disposition == 4 || disposition == 5) && n.kind == FILE {
+                apply_sattr(s.x, path, Sattr { mode: .None, size: .Some(0), atime: .None, mtime: .None }, mut s.cache)?
+                action = 3
+                s.changed(path, 0x1c)
+            }
+        },
+        .None => {
+            if disposition == 1 || disposition == 4 { return (NO_SUCH_NAME, 0) }
+            let name = std.path.file_name(path) ?? return (DENIED, 0)
+            let kind = if options & 1 != 0 { DIR } else { FILE }
+            let _ = make(mut s.x, dir, name, kind, if kind == DIR { 493 } else { 420 }, "", true)?
+            action = 2
+            if s.node(path) is .Some(made) { note(mut s.watches, s.x, 1, path, name_kind(made), .Some(state_of(made))) }
+        },
+    }
+    let n = s.node(path) ?? return (NO_SUCH_NAME, 0)
+    if delete && n.kind == DIR && !s.x.names(path).is_empty() { return (NOT_EMPTY, 0) }
+    c.next += 1
+    let id = c.next
+    c.opens.insert(id, Handle { path: path.clone(), delete, names: [] })
+    add16(mut out, 89)
+    zeros(mut out, 2)
+    out.push_u32_le(action)
+    add_times(mut out, n)
+    add64(mut out, allocation(n))
+    add64(mut out, length(n))
+    out.push_u32_le(attributes(n))
+    out.push_u32_le(0)
+    add64(mut out, id)
+    add64(mut out, id)
+    add64(mut out, 0)
+    out.push_byte(0)
+    (OK, id)
+}
+
+priv fn Smb.read(mut s: Smb, h: Handle, body: [u8], mut out: std.bytes.Bytes) -> u32 needs { Disk } fails { Refused, std.sys.IoError } {
+    let want = std.num.min(word32(body, 4).to_u64(), CHUNK)
+    let at = word64(body, 8)
+    let n = s.node(h.path) ?? return NO_SUCH_NAME
+    if n.kind != FILE { return BAD_PARAMETER }
+    let data = std.bytes.Bytes.new()
+    if n.disk.is_empty() {
+        if !s.x.linked { s.cache.ahead(s.x, h.path)? }
+        let all = s.cache.content(s.x.store, n.oid)?
+        if at < all.len() { data.push_bytes(all.view_of()[at..std.num.min(all.len(), at + want)]) }
+    } else if at < n.size {
+        let fd = std.sys.Fs.open(n.disk, .ReadNonBlockNoFollow)?
+        defer std.sys.Fs.close_quiet(move fd)
+        while data.len() < want {
+            if std.sys.Fs.read_at(fd, at + data.len(), want - data.len(), mut data)? == 0 { break }
+        }
+    }
+    if data.is_empty() && want > 0 { return END_OF_FILE }
+    add16(mut out, 17)
+    out.push_byte(80)
+    out.push_byte(0)
+    out.push_u32_le(data.len().to_u32())
+    add64(mut out, 0)
+    out.push_bytes(data.view_of())
+    OK
+}
+
+priv fn Smb.write(mut s: Smb, h: Handle, body: [u8], message: [u8], mut out: std.bytes.Bytes) -> u32 needs { Disk } fails { Refused, std.sys.IoError, std.os.Errno } {
+    let from = word16(body, 2).to_u64()
+    let len = word32(body, 4).to_u64()
+    let at = word64(body, 8)
+    if from > message.len() || len > message.len() - from { return BAD_PARAMETER }
+    if s.x.closed() { return WRITE_PROTECTED }
+    s.x.own(h.path, mut s.cache)?
+    let n = s.node(h.path) ?? return NO_SUCH_NAME
+    if n.kind != FILE { return BAD_PARAMETER }
+    write_file(n, at, message[from..from + len], .None)?
+    s.changed(h.path, 0x18)
+    add16(mut out, 17)
+    add16(mut out, 0)
+    out.push_u32_le(len.to_u32())
+    zeros(mut out, 9)
+    OK
+}
+
+/// Closes a handle, removing what was marked to go.
+priv fn Smb.close(mut s: Smb, h: Handle) -> Option<Node> needs { Disk } fails { std.sys.IoError, std.os.Errno } {
+    let n = s.node(h.path)
+    if h.delete && !h.path.is_empty() && !s.x.closed() && n is .Some(found) {
+        s.x.erase(h.path, found.kind == DIR)?
+        note(mut s.watches, s.x, 2, h.path, name_kind(found), .None)
+    }
+    n
+}
+
+/// The kind of change that adding, removing or renaming this is.
+priv fn name_kind(n: Node) -> u32 { if n.kind == DIR { 2 } else { 1 } }
+
+priv fn Smb.changed(mut s: Smb, path: str, kinds: u32) needs { Disk } {
+    if s.node(path) is .Some(n) { note(mut s.watches, s.x, 3, path, kinds, .Some(state_of(n))) }
+}
+
+/// Closes all that a client has open; false if something marked to go stayed.
+priv fn Smb.close_all(mut s: Smb, mut c: Client) -> bool needs { Disk } {
+    let all = true
+    for id in c.opens.keys_view().to_vec() {
+        let h = c.opens.shift_remove(id) ?? continue
+        s.forget("${c.fd}:$id")
+        let closed: Option<()> = try { let _ = s.close(h)? }
+        if closed is .None { all = false }
+    }
+    all
+}
+
+/// `NEGOTIATE`'s answer: SMB 2.1 or 3.1.1, or "ask again in SMB 2" to a client
+/// that started in SMB 1.
+priv fn negotiated(dialect: u64, mut out: std.bytes.Bytes) needs { Disk } {
+    add16(mut out, 65)
+    // We can sign; a client that wants it may.
+    add16(mut out, 1)
+    add16(mut out, dialect)
+    add16(mut out, if dialect == 0x0311 { 3 } else { 0 })
+    out.push_str("checkout-server\0")
+    out.push_u32_le(0)
+    for _ in 0..3 { out.push_u32_le(CHUNK.to_u32()) }
+    add64(mut out, filetime(now_ns()))
+    add64(mut out, 0)
+    add16(mut out, 128)
+    add16(mut out, 0)
+    // Where the 3.1.1 settings start, after the 64 bytes of this and the header.
+    out.push_u32_le(if dialect == 0x0311 { 128 } else { 0 })
+}
+
+/// A DER item: its tag, its length, its content.
+priv fn der(tag: u8, content: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(tag)
+    let n = content.len()
+    if n >= 256 { out.push_byte(130); out.push_byte((n / 256 % 256).to_u8()) }
+    else if n >= 128 { out.push_byte(129) }
+    out.push_byte((n % 256).to_u8())
+    out.push_bytes(content)
+    out
+}
+
+/// `SESSION_SETUP`: a challenge, then the check of its answer. The NTLM
+/// messages may come bare or wrapped in SPNEGO, and are answered alike.
+priv fn Smb.session(mut s: Smb, mut c: Client, body: [u8], message: [u8], mut out: std.bytes.Bytes) -> u32 needs { Disk, std.sys.Random } fails { Refused } {
+    if body.len() < 24 { return BAD_PARAMETER }
+    let at = word16(body, 12).to_u64()
+    let len = word16(body, 14).to_u64()
+    if at + len > message.len() { return BAD_PARAMETER }
+    let blob = message[at..at + len]
+    let start: Option<u64> = .None
+    let i: u64 = 0
+    while i + 12 <= blob.len() && start is .None {
+        if blob[i] == 78 && blob[i + 1] == 84 && blob[i + 2] == 76 && blob[i + 3] == 77 && blob[i + 4] == 83 && blob[i + 5] == 83 && blob[i + 6] == 80 && blob[i + 7] == 0 { start = .Some(i) }
+        i += 1
+    }
+    let Some(from) = start else { return LOGON_FAILURE }
+    let ntlm = blob[from..blob.len()]
+    let wrapped = from > 0
+    let reply = std.bytes.Bytes.new()
+    let status = MORE
+    if word32(ntlm, 8) == 1 {
+        c.challenge = std.bytes.Bytes.new()
+        c.challenge.push_u64_le(random_u64()?)
+        let challenge = challenge_message(c.challenge.view_of())
+        if wrapped {
+            // NegTokenResp: go on, with NTLM, and this.
+            let inner = std.bytes.Bytes.new()
+            inner.push_bytes(der(0xa0, der(0x0a, std.bytes.of_str("\x01")).view_of()).view_of())
+            let ntlmssp: Vec<u8> = [0x2b, 6, 1, 4, 1, 0x82, 0x37, 2, 2, 10]
+            inner.push_bytes(der(0xa1, der(0x06, ntlmssp.view_of()).view_of()).view_of())
+            inner.push_bytes(der(0xa2, der(0x04, challenge.view_of()).view_of()).view_of())
+            reply.push_bytes(der(0xa1, der(0x30, inner.view_of()).view_of()).view_of())
+        } else {
+            reply.push_bytes(challenge.view_of())
+        }
+    } else {
+        if c.challenge.is_empty() { return LOGON_FAILURE }
+        let key = check_answer(ntlm, c.challenge.view_of(), s.password)
+        c.challenge = std.bytes.Bytes.new()
+        let Some(found) = key else { return LOGON_FAILURE }
+        // 3.1.1 signs with a key made from the log-on, not the log-on's own.
+        c.key = .Some(if c.dialect == 0x0311 { c.sealing.keys(found.view_of()) } else { found.clone() })
+        status = OK
+        // NegTokenResp: accepted.
+        if wrapped { reply.push_bytes(der(0xa1, der(0x30, der(0xa0, der(0x0a, std.bytes.of_str("\0")).view_of()).view_of()).view_of()).view_of()) }
+    }
+    add16(mut out, 9)
+    add16(mut out, 0)
+    add16(mut out, 72)
+    add16(mut out, reply.len())
+    out.push_bytes(reply.view_of())
+    status
+}
+
+/// What a request refers to in the ones before it of the same message.
+priv struct Chain { pub open: u64 = 0, pub status: u32 = 0 }
+
+/// The handle a request names, at `at` in its body.
+priv fn named_handle(body: [u8], at: u64, chain: Chain) -> u64 {
+    // Its two halves are the same number.
+    if at + 16 > body.len() || word64(body, at) != word64(body, at + 8) { return 0 }
+    let id = word64(body, at + 8)
+    if id == 18446744073709551615 { chain.open } else { id }
+}
+
+/// Does one request; `message` begins with its header.
+priv fn Smb.request(mut s: Smb, mut c: Client, message: [u8], mut chain: Chain, mut out: std.bytes.Bytes) -> u32 needs { Disk, std.sys.Random } fails { Refused, std.sys.IoError, std.os.Errno } {
+    let command = word16(message, 12)
+    let body = message[64..message.len()]
+    if command == 0 {
+        c.dialect = if asks_311(body, message) { 0x0311 } else { 0x0210 }
+        negotiated(c.dialect.to_u64(), mut out)
+        if c.dialect == 0x0311 { add_contexts(mut out, random_u64()?) }
+        return OK
+    }
+    if command == 1 { return s.session(mut c, body, message, mut out)? }
+    if c.key is .None { return NO_SESSION }
+    // Every body here is at least this long.
+    if body.len() < 4 { return BAD_PARAMETER }
+    match command {
+        // LOGOFF and TREE_DISCONNECT close what was open.
+        2 | 4 => { if !s.close_all(mut c) { return IO_ERROR }; add16(mut out, 4); add16(mut out, 0) },
+        // ECHO, FLUSH
+        7 | 13 => { add16(mut out, 4); add16(mut out, 0) },
+        // TREE_CONNECT
+        3 => {
+            if body.len() < 8 { return BAD_PARAMETER }
+            let at = word16(body, 4).to_u64()
+            let len = word16(body, 6).to_u64()
+            if at + len > message.len() { return BAD_PARAMETER }
+            let parts = std.text.split(from_utf16(message[at..at + len]), "\\")
+            if std.text.upper(parts[parts.len() - 1]) != std.text.upper(s.share) { return NO_SUCH_SHARE }
+            add16(mut out, 16)
+            // A disk.
+            out.push_byte(1)
+            out.push_byte(0)
+            add64(mut out, 0)
+            out.push_u32_le(0x001f01ff)
+        },
+        // CREATE
+        5 => {
+            let (status, id) = s.create(mut c, body, message, mut out)?
+            chain.open = id
+            return status
+        },
+        // CLOSE
+        6 => {
+            let id = named_handle(body, 8, chain)
+            let h = c.opens.shift_remove(id) ?? return CLOSED
+            let gone = h.delete
+            s.forget("${c.fd}:$id")
+            let n = s.close(h)?
+            add16(mut out, 60)
+            let show = !gone && word16(body, 2) & 1 != 0
+            add16(mut out, if show { 1 } else { 0 })
+            out.push_u32_le(0)
+            if show && n is .Some(found) {
+                add_times(mut out, found)
+                add64(mut out, allocation(found))
+                add64(mut out, length(found))
+                out.push_u32_le(attributes(found))
+            } else {
+                zeros(mut out, 52)
+            }
+        },
+        // READ, WRITE, QUERY_DIRECTORY, QUERY_INFO, SET_INFO
+        8 | 9 | 14 | 16 | 17 => {
+            let at: u64 = if command == 8 || command == 9 { 16 } else if command == 14 { 8 } else if command == 16 { 24 } else { 16 }
+            if body.len() < at + 16 || body.len() < 32 { return BAD_PARAMETER }
+            let id = named_handle(body, at, chain)
+            let h = c.opens.shift_remove(id) ?? return CLOSED
+            chain.open = id
+            if (command == 8 || command == 9) && locked(s.locks, "${c.fd}:$id", h.path, word64(body, 8), word32(body, 4).to_u64(), command == 9) {
+                c.opens.insert(id, move h)
+                return LOCKED
+            }
+            let result: Option<u32> = .None
+            let failed: Option<std.os.Errno> = .None
+            try {
+                result = .Some(if command == 8 { s.read(h, body, mut out)? }
+                else if command == 9 { s.write(h, body, message, mut out)? }
+                else if command == 14 { s.list(mut h, body, message, mut out) }
+                else if command == 16 { s.info(h, body, mut out) }
+                else {
+                    let status = s.set(mut h, body, message)?
+                    if status == OK { add16(mut out, 2) }
+                    status
+                })
+            } catch {
+                std.os.Errno { code } => failed = .Some(std.os.Errno { code }),
+                std.sys.IoError { .. } => result = .Some(IO_ERROR),
+                Refused { .. } => result = .Some(IO_ERROR),
+            }
+            c.opens.insert(id, move h)
+            if failed is .Some(e) { fail e.clone() }
+            return result ?? IO_ERROR
+        },
+        // LOCK: kept among those who connect here. Programs on this machine
+        // read and write the files without asking.
+        10 => return s.lock(c, body, message, chain, mut out),
+        // CHANGE_NOTIFY
+        15 => return s.watch(c, body, message, chain),
+        _ => return NOT_SUPPORTED,
+    }
+    OK
+}
+
+priv fn smb_status(code: i32) -> u32 {
+    if code == std.os.ENOENT { NO_SUCH_NAME } else if code == std.os.EEXIST { NAME_TAKEN } else if code == std.os.EINVAL { BAD_PARAMETER } else if code == 1 || code == 13 { DENIED } else if code == 30 { WRITE_PROTECTED } else if code == 39 || code == 66 { NOT_EMPTY } else { IO_ERROR }
+}
+
+/// A response's header, for the request `asked`.
+priv fn header(asked: [u8], status: u32, mut out: std.bytes.Bytes) {
+    out.push_u32_le(0x424d53fe)
+    add16(mut out, 64)
+    add16(mut out, 0)
+    out.push_u32_le(status)
+    add16(mut out, word16(asked, 12).to_u64())
+    add16(mut out, std.num.min(std.num.max(word16(asked, 14).to_u64(), 1), 512))
+    // A response, and related to the one before if the request was.
+    out.push_u32_le(1 | (word32(asked, 16) & 4))
+    out.push_u32_le(0)
+    add64(mut out, word64(asked, 24))
+    out.push_u32_le(0)
+    // One tree and one session: the numbers only have to match.
+    out.push_u32_le(1)
+    add64(mut out, 1)
+    zeros(mut out, 16)
+}
+
+/// A whole response, signed: flagged so, with the HMAC of itself in the header.
+priv fn signed(reply: [u8], key: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(reply[0..16])
+    out.push_u32_le(word32(reply, 16) | 8)
+    out.push_bytes(reply[20..48])
+    zeros(mut out, 16)
+    out.push_bytes(reply[64..reply.len()])
+    let mac = std.crypto.hmac_sha256(key, out.view_of())
+    let whole = std.bytes.Bytes.new()
+    whole.push_bytes(out.view_of()[0..48])
+    whole.push_bytes(mac[0..16])
+    whole.push_bytes(out.view_of()[64..out.len()])
+    whole
+}
+
+/// `LOCK`: takes or gives up ranges of an open file.
+priv fn Smb.lock(mut s: Smb, c: Client, body: [u8], message: [u8], chain: Chain, mut out: std.bytes.Bytes) -> u32 {
+    if body.len() < 48 { return BAD_PARAMETER }
+    let count = word16(body, 2).to_u64()
+    let id = named_handle(body, 8, chain)
+    let path = match c.opens.get_view(id) { .Some(h) => h.path.clone(), .None => return CLOSED }
+    if count == 0 || 24 + 24 * count > body.len() { return BAD_PARAMETER }
+    let owner = "${c.fd}:$id"
+    let wanted: Vec<Range> = []
+    let flags = word32(body, 40)
+    for i in 0..count {
+        let at = 24 + 24 * i
+        let kind = word32(body, at + 16)
+        // Shared or exclusive, either at once or not; or unlock, alone.
+        if !(kind == 1 || kind == 2 || kind == 17 || kind == 18 || kind == 4) || (kind == 4) != (flags == 4) {
+            // What an unlock named before this is given up all the same.
+            if flags == 4 && !drop_locks(mut s.locks, wanted) { return NOT_LOCKED }
+            return BAD_PARAMETER
+        }
+        // Of several locks, none may wait.
+        if flags != 4 && count > 1 && kind & 16 == 0 { return BAD_PARAMETER }
+        let from = word64(body, at)
+        let len = word64(body, at + 8)
+        if len > 0 && len - 1 > 18446744073709551615 - from { return 0xc00001a1 }
+        wanted.push(Range { owner: owner.clone(), path: path.clone(), from, len, exclusive: kind & 2 != 0 })
+    }
+    if flags == 4 {
+        if !drop_locks(mut s.locks, wanted) { return NOT_LOCKED }
+    } else if !take_locks(mut s.locks, wanted) {
+        // One that would rather wait does, if it asked for a single range.
+        if flags & 16 != 0 { return NOT_GRANTED }
+        s.waiting.push(Waiting { client: c.fd, id: word64(message, 24), owner, asked: message[0..64].to_vec(), path, wanted, most: 0 })
+        return PENDING
+    }
+    add16(mut out, 4)
+    add16(mut out, 0)
+    OK
+}
+
+/// `CHANGE_NOTIFY`: answered when the folder changes.
+priv fn Smb.watch(mut s: Smb, c: Client, body: [u8], message: [u8], chain: Chain) -> u32 needs { Disk } {
+    if body.len() < 32 { return BAD_PARAMETER }
+    let id = named_handle(body, 8, chain)
+    let path = match c.opens.get_view(id) { .Some(h) => h.path.clone(), .None => return CLOSED }
+    if !(s.node(path) is .Some(n) && n.kind == DIR) || word32(body, 4).to_u64() > CHUNK { return BAD_PARAMETER }
+    let owner = "${c.fd}:$id"
+    if !s.watches.contains(owner) {
+        // The first request says what is watched for as long as the handle is.
+        let tree = word16(body, 2) & 1 != 0
+        s.watches.insert(owner.clone(), Watch { path: path.clone(), tree, filter: word32(body, 24), most: word32(body, 4).to_u64(), before: picture(s.x, path, tree), found: [] })
+    }
+    s.waiting.push(Waiting { client: c.fd, id: word64(message, 24), owner, asked: message[0..64].to_vec(), path, wanted: [], most: word32(body, 4).to_u64() })
+    PENDING
+}
+
+priv fn finished(w: Waiting, status: u32, body: Vec<u8>) -> Done { Done { client: w.client, id: w.id, asked: w.asked.clone(), status, body: body.clone() } }
+
+/// Looks again at all that waits.
+priv fn Smb.look(mut s: Smb) needs { Disk } {
+    // Folders are read at most twice a second; locks are tried whenever
+    // something happened.
+    let folders = now_ns() - s.looked >= 500_000_000
+    if folders { s.looked = now_ns() }
+    let left: Vec<Waiting> = []
+    for w in s.waiting {
+        if !w.wanted.is_empty() {
+            if take_locks(mut s.locks, w.wanted) {
+                let body: Vec<u8> = [4u8, 0, 0, 0]
+                s.done.push(finished(w, OK, body))
+            } else { left.push(w.clone()) }
+            continue
+        }
+        if s.node(w.path) is .None { s.done.push(finished(w, DELETE_PENDING, [])); continue }
+        let watch = s.watches.shift_remove(w.owner) ?? continue
+        // What was done beside us is found by looking.
+        if folders {
+            let now = picture(s.x, watch.path, watch.tree)
+            for change in changes_between(watch.before, now) {
+                let kinds: u32 = if change.0 == 3 { 0x1c } else { 0x3 }
+                if watch.filter & kinds != 0 { watch.found.push(change.clone()) }
+            }
+            watch.before = move now
+        }
+        // Told at the first change; what follows waits for the next request.
+        if watch.found.is_empty() { left.push(w.clone()) }
+        else {
+            match notify_body(watch.found, std.num.min(w.most, watch.most)) {
+                .Some(body) => s.done.push(finished(w, OK, body.clone())),
+                .None => s.done.push(finished(w, LIST_AGAIN, [])),
+            }
+            watch.found = []
+        }
+        s.watches.insert(w.owner.clone(), move watch)
+    }
+    s.waiting = left
+}
+
+/// What a closed handle held or waited for goes.
+priv fn Smb.forget(mut s: Smb, owner: str) {
+    s.locks = [l.clone() for l in s.locks if l.owner != owner]
+    let _ = s.watches.shift_remove(owner)
+    let left: Vec<Waiting> = []
+    for w in s.waiting {
+        if w.owner == owner { s.done.push(finished(w, if w.wanted.is_empty() { CLEANUP } else { NOT_LOCKED }, [])) } else { left.push(w.clone()) }
+    }
+    s.waiting = left
+}
+
+/// `CANCEL` names what it gives up by the number we gave it or by its own.
+priv fn Smb.cancel(mut s: Smb, c: Client, message: [u8]) {
+    let by_ours = word32(message, 16) & 2 != 0
+    let left: Vec<Waiting> = []
+    for w in s.waiting {
+        if w.client == c.fd && w.id == (if by_ours { word64(message, 32) } else { word64(message, 24) }) { s.done.push(finished(w, CANCELLED, [])) } else { left.push(w.clone()) }
+    }
+    s.waiting = left
+}
+
+/// The header and body of one response; `id` marks one that is, or was,
+/// pending.
+priv fn response(asked: [u8], status: u32, body: [u8], id: Option<u64>) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    header(asked, status, mut out)
+    if id is .Some(number) {
+        let flags = word32(out.view_of(), 16) | 2
+        out = with_word(out.view_of(), 16, flags)
+        out = with_word(out.view_of(), 32, (number % 4294967296).to_u32())
+        out = with_word(out.view_of(), 36, (number / 4294967296).to_u32())
+    }
+    if status == OK || (status == MORE && word16(asked, 12) == 1) {
+        out.push_bytes(body)
+    } else {
+        add16(mut out, 9)
+        zeros(mut out, 7)
+    }
+    out
+}
+
+/// Sends what has become due to those who waited. Nothing is sent to one that
+/// has gone.
+priv fn Smb.deliver(mut s: Smb, mut clients: Map<i32, Client>) needs { std.sys.Net, std.sys.Stdio } {
+    for d in s.done {
+        let c = clients.shift_remove(d.client) ?? continue
+        let reply = response(d.asked.view_of(), d.status, d.body.view_of(), .Some(d.id))
+        // Encrypted once the client encrypts, else signed if it asked signed.
+        let out: Option<std.bytes.Bytes> = .None
+        if c.sealed {
+            let done = try c.sealing.seal(reply.view_of())
+            if done is .Ok(r) { out = .Some(r.clone()) }
+        } else if c.key is .Some(key) && word32(d.asked.view_of(), 16) & 8 != 0 {
+            out = .Some(signed(reply.view_of(), key.view_of()))
+        } else {
+            out = .Some(reply)
+        }
+        if out is .Some(bytes) {
+            let f = std.os.from_raw(d.client)
+            let sent = try std.sys.Net.send(f, framed(bytes.view_of()).view_of())
+            let _ = std.os.into_raw(move f)
+            if sent is .Err(_) { std.sys.Stdio.eprintln("a connection was lost") }
+        }
+        clients.insert(d.client, move c)
+    }
+    s.done = []
+}
+
+priv fn framed(message: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_u32_be(message.len().to_u32())
+    out.push_bytes(message)
+    out
+}
+
+/// Answers one message, which may hold several requests in a row. Nothing
+/// when the connection should end.
+priv fn Smb.answer(mut s: Smb, mut c: Client, message: [u8]) -> Option<std.bytes.Bytes> needs { Disk, std.sys.Random } {
+    if message.len() >= 4 && message[0] == 255 && message[1] == 83 {
+        // SMB 1 asks to negotiate: say SMB 2, and it asks again.
+        let asked = std.bytes.Bytes.new()
+        zeros(mut asked, 64)
+        let out = std.bytes.Bytes.new()
+        header(asked.view_of(), OK, mut out)
+        negotiated(0x02ff, mut out)
+        return .Some(out)
+    }
+    let all = std.bytes.Bytes.new()
+    let chain = Chain {}
+    let at: u64 = 0
+    while at + 64 <= message.len() {
+        let next = word32(message, at + 20).to_u64()
+        if next != 0 && (next < 64 || at + next > message.len()) { return .None }
+        let one = message[at..if next == 0 { message.len() } else { at + next }]
+        if word32(one, 0) != 0x424d53fe { return .None }
+        // The negotiation is taken in before the dialect is known.
+        if c.key is .None && word16(one, 12) <= 1 { c.sealing.saw(one) }
+        // CANCEL is not answered itself.
+        if word16(one, 12) == 12 { s.cancel(c, one) } else {
+            let body = std.bytes.Bytes.new()
+            let status: u32 = OK
+            let before = c.key.is_some()
+            // A related request fails as the one that opened its handle did.
+            if word32(one, 16) & 4 != 0 && chain.open == 0 && chain.status != 0 { status = chain.status }
+            else {
+                try { status = s.request(mut c, one, mut chain, mut body)? } catch {
+                    std.os.Errno { code } => status = smb_status(code),
+                    std.sys.IoError { .. } => status = IO_ERROR,
+                    Refused { .. } => status = IO_ERROR,
+                }
+            }
+            chain.status = status
+            let pending: Option<u64> = if status == PENDING { .Some(word64(one, 24)) } else { .None }
+            let reply = response(one, status, body.view_of(), pending)
+            if next != 0 {
+                zeros(mut reply, (8 - reply.len() % 8) % 8)
+                let size = reply.len().to_u32()
+                reply = with_word(reply.view_of(), 20, size)
+            }
+            let command = word16(one, 12)
+            // The 3.1.1 hash takes in the log-on's answers but the last.
+            if c.dialect == 0x0311 && !before && (command == 0 || (command == 1 && status == MORE)) { c.sealing.saw(reply.view_of()) }
+            // Signed if the request was, and the answer that ends the log-on.
+            // What goes encrypted is not signed, and nor is "pending".
+            if !c.sealed && status != PENDING && (word32(one, 16) & 8 != 0 || (command == 1 && status == OK)) && c.key is .Some(key) {
+                reply = signed(reply.view_of(), key.view_of())
+            }
+            all.push_bytes(reply.view_of())
+        }
+        if next == 0 { break }
+        at += next
+    }
+    .Some(all)
+}
+
+/// Takes what arrived on a connection and answers it; false to end it.
+priv fn Smb.serve_client(mut s: Smb, mut c: Client, f: std.os.Fd) -> bool needs { Disk, std.sys.Random } fails { std.sys.IoError } {
+    if std.sys.Net.recv_upto(f, mut c.inbox, 1048576)? == 0 { return false }
+    while c.inbox.len() >= 4 {
+        let n = (std.bytes.load_u32_be(c.inbox.view_of(), 0) & 0xffffff).to_u64()
+        if n > CHUNK + 4096 || c.inbox.view_of()[0] != 0 { return false }
+        if c.inbox.len() < 4 + n { break }
+        let message = c.inbox.view_of()[4..4 + n].to_vec()
+        c.inbox.consume(4 + n)
+        c.sealed = message.len() >= 4 && message[0] == 0xfd
+        if c.sealed {
+            let inside = c.sealing.open(message.view_of()) ?? return false
+            message = inside.view_of().to_vec()
+        }
+        let reply = s.answer(mut c, message.view_of()) ?? return false
+        if reply.is_empty() { continue }
+        if c.sealed {
+            let done = try c.sealing.seal(reply.view_of())
+            match done { .Ok(r) => reply = r.clone(), .Err(_) => return false }
+        }
+        std.sys.Net.send(f, framed(reply.view_of()).view_of())?
+    }
+    true
+}
+
+/// Serves `what` (a checkout or `snap:ID`) by SMB until stopped.
+pub fn Places.smb(p: Places, what: str, listen: str) needs { Disk, std.sys.Poll, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    let x = p.export(what)?
+    x.read_only = what.starts_with("snap:")
+    let dir = p.serve_dir()
+    if kind_of(dir) is .None { std.sys.Fs.create_dir_mode(dir, 448)? }
+    let cache_dir = std.path.join(dir, "smb-${Mac.getpid()}")
+    folder(cache_dir)?
+    defer { let _ = try std.sys.Fs.remove_tree(cache_dir) }
+    let s = Smb { x, cache: Cache { blobs: Map.new(), bytes: 0, limit: p.memory, dir: cache_dir.clone(), held: Unwritten.none(0) }, password: random_name()?, share: what.replace(":", "-"), locks: [], waiting: [], watches: Map.new(), looked: now_ns(), done: [] }
+    let tcp = std.sys.Net.listen(address(listen)?, std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move tcp)
+    let port = std.sys.Net.local_port(tcp)?
+    say("share ${s.share}\nport ${port}\nuser checkout\npassword ${s.password}")?
+    let poll = std.sys.Poll.open()?
+    defer { let _ = try std.sys.Poll.close(mut poll) }
+    std.sys.Poll.register_fd(mut poll, tcp.borrow(), std.sys.Token { raw: SMB_DOOR }, std.sys.Interest.of(.Readable))?
+    let clients: Map<i32, Client> = Map.new()
+    let ready: Vec<std.sys.PollEvent> = Vec.with_capacity(std.sys.POLL_BATCH)
+    while true {
+        // While something waits, look again soon.
+        let _ = std.sys.Poll.wait(mut poll, mut ready, if s.waiting.is_empty() { .None } else { .Some(100_000_000) })?
+        for i in 0..ready.len() {
+            let token = ready[i].token.raw
+            if token == SMB_DOOR {
+                let got: Option<()> = try {
+                    let client = std.sys.Net.accept(tcp)?
+                    let fd = std.os.into_raw(move client)
+                    std.sys.Poll.register(mut poll, fd, std.sys.Token { raw: fd.to_i64().to_u64() }, std.sys.Interest.of(.Readable))?
+                    clients.insert(fd, Client { inbox: std.bytes.Bytes.new(), challenge: std.bytes.Bytes.new(), opens: Map.new(), fd, sealing: Sealing.new() })
+                }
+                if got is .None { std.sys.Stdio.eprintln("a connection was lost") }
+                continue
+            }
+            let fd = token.to_i32()
+            let c = clients.shift_remove(fd) ?? continue
+            let f = std.os.from_raw(fd)
+            let served: Option<bool> = try { s.serve_client(mut c, f)? }
+            if served ?? false {
+                let _ = std.os.into_raw(move f)
+                clients.insert(fd, move c)
+            } else {
+                let gone = try std.sys.Poll.deregister(mut poll, fd)
+                if gone is .Err(_) {}
+                std.sys.Net.close_quiet(move f)
+                // What it marked to remove goes, though it never closed it.
+                if !s.close_all(mut c) { std.sys.Stdio.eprintln("a file marked to remove stayed") }
+            }
+        }
+        s.look()
+        s.deliver(mut clients)
+    }
+}

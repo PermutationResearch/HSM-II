@@ -9,6 +9,26 @@ eval "$1""#
 
 pub fn shell_words(command: str) -> Vec<str> { ["/bin/bash", "-c", SHELL.clone(), "bash", command.clone()] }
 
+/// Loads what an allowed `.envrc` of the project sets, with a limit on how long
+/// that may take. It runs inside the limits of the command.
+priv const DIRENV: str = r#"if [ -f .envrc ] && command -v direnv >/dev/null 2>&1; then
+  direnv export bash > "$TMPDIR/.direnv" 2>/dev/null & p=$!
+  (sleep LIMIT; kill $p) >/dev/null 2>&1 & w=$!
+  wait $p 2>/dev/null && . "$TMPDIR/.direnv"
+  kill $w 2>/dev/null
+fi
+"#
+
+/// The words for a command of the model: with `bash.direnv`, in the project's
+/// environment.
+pub fn Shop.shell_call(s: Shop, command: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    let words = shell_words(command)
+    if knob_word(s.root, "bash", "direnv", "auto") == "off" || !(std.sys.Fs.exists(std.path.join(s.root, ".envrc")) ?? false) { return words }
+    let limit = std.num.clamp(knob_number(s.root, "bash", "direnvLoadTimeoutMs", 30_000.0).to_u64() / 1_000, 1, 600)
+    words[2] = "${std.text.replace(DIRENV, "LIMIT", "$limit")}${words[2]}"
+    words
+}
+
 /// The chat's or run's own folder, which the agent can read but not write.
 pub fn Shop.desk(s: Shop) -> str { std.path.parent(s.log) ?? "." }
 
@@ -55,6 +75,13 @@ pub fn Shop.begin_job(s: Shop, command: str, wanted: str, terminal: bool, stays:
     if !letters_only(wanted) { fail Failed { why: "a job's name has at most 48 letters, digits, dots, - and _" } }
     if !one_of(MODES, stays) { fail Failed { why: "stays is session, detached or persist" } }
     for p in [notify.clone(), ready.log.clone()] { if !p.is_empty() && matcher_of(p) is .None { fail Failed { why: "not a pattern: $p" } } }
+    // The kernels of eval are no jobs of the person's.
+    if !wanted.starts_with("cells-") {
+        let most = knob_number(s.root, "async", "maxJobs", 100.0).to_u64()
+        let going: u64 = 0
+        for j in s.jobs() { if j.contains("  running ") { going += 1 } }
+        if going >= most { fail Failed { why: "$going background jobs run already, the most async.maxJobs allows; stop one with `job`" } }
+    }
     let folder = s.jobs_folder()
     let name = wanted.clone()
     let n: u64 = 1
@@ -266,7 +293,7 @@ pub fn Shop.hold_job(s: Shop, name: str, command: str, terminal: bool, notify: s
 pub fn Shop.with_person(s: Shop, command: str) -> str needs { Machine } fails { Failed } {
     let name = s.begin_job("export TERM=xterm-256color; unset NO_COLOR; read -r r c < \"$$TMPDIR/.size\" && stty rows $$r cols $$c 2>/dev/null; $command", "", true)?
     let base = std.path.join(s.jobs_folder(), name)
-    let _ = Person.ask(Ask { kind: "keys", text: command.clone(), job: base.clone() })
+    let _ = Person.ask(Ask { kind: "keys", text: command.clone(), job: base.clone(), quiet: knob_word(s.root, "pty", "notify", "on") == "off" })
     // Nobody was there to answer after all.
     stop_job(base, 2)
     let text = no_escapes(file_text("$base.log") ?? "")
@@ -531,12 +558,16 @@ priv struct Cell { language: str, code: str, timeout_seconds: u64 = 120, restart
 pub fn Shop.cell(s: Shop, input: str) -> str needs { Machine } fails { Failed } {
     let a = given<Cell>("eval", input)?
     let (name, command): (str, str) = match a.language {
-        "python" => ("cells-python", "exec python3 -u -c ${quoted(PYTHON_CELLS)}"),
+        "python" => {
+            let exact = knob_word(s.root, "python", "interpreter", "")
+            ("cells-python", "exec ${if exact.is_empty() { "python3" } else { quoted(exact) }} -u -c ${quoted(PYTHON_CELLS)}")
+        },
         "javascript" => ("cells-javascript", "exec node -e ${quoted(SCRIPT_CELLS)}"),
         _ => fail Failed { why: "language is python or javascript" },
     }
     let base = std.path.join(s.jobs_folder(), name)
-    if a.restart { stop_job(base, 0) }
+    // With `python.kernelMode` "per-call" nothing is kept from cell to cell.
+    if a.restart || a.language == "python" && knob_word(s.root, "python", "kernelMode", "session") == "per-call" { stop_job(base, 2) }
     if !job_goes(base) { let _ = s.begin_job(command, name, false)? }
     let end = "--cell-${std.sys.Clock.wall().ns}--"
     let from = (std.sys.Fs.read_text("$base.log") ?? "").len()

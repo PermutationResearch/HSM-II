@@ -1,0 +1,192 @@
+namespace agent
+
+// The tools of omp that are other faces of ours, or small: `todo` with its
+// operations and phases, `wait`, `context_notes`, `learn`, and the arguments
+// omp gives `manage_skill`.
+
+@derive(std.Json)
+priv struct ToolTodoPhase { phase: str = "", items: Vec<str> = [] }
+@derive(std.Json)
+priv struct ToolTodoCall { op: str = "", list: Vec<ToolTodoPhase> = [], task: str = "", phase: str = "" }
+
+priv fn tool_todo_has(t: Steps, text: str) -> bool {
+    for x in t.items { if x.text == text { return true } }
+    false
+}
+
+priv fn tool_todo_aimed(x: Step, a: ToolTodoCall) -> bool {
+    if !a.task.is_empty() { return x.text == a.task }
+    a.phase.is_empty() || x.phase == a.phase
+}
+
+/// One operation on the list. Exactly one task is in progress while any is left.
+pub fn Shop.tool_todo(s: Shop, input: str) -> str needs { Machine } fails { Failed } {
+    let v = std.json.Value.parse(input) ?? fail Failed { why: "Invalid todo arguments: not JSON" }
+    let a = given<ToolTodoCall>("todo", changed(v, "items", .None))?
+    let items: Vec<str> = []
+    for x in parts_of(dig(v, ["items"])) {
+        if std.text.trim(x.as_str() ?? "").is_empty() { fail Failed { why: "Invalid todo arguments: each of `items` is the text of a task" } }
+        items.push(x.as_str() ?? "")
+    }
+    let op = a.op.clone()
+    let t = s.steps()
+    if op.is_empty() { op = if !a.list.is_empty() || !items.is_empty() && a.phase.is_empty() && t.items.is_empty() { "init" } else if !items.is_empty() && !a.phase.is_empty() { "append" } else { fail Failed { why: "Invalid todo arguments: say which `op`" } } }
+    if op == "view" { return tool_todo_shown(t) }
+    match op {
+        "init" => {
+            t = Steps { items: [] }
+            let phases: Vec<str> = []
+            for p in a.list {
+                let name = if p.phase.is_empty() { "Tasks" } else { p.phase.clone() }
+                if phases.contains(name) { fail Failed { why: "Errors: the phase $name is given twice" } }
+                phases.push(name.clone())
+                for x in p.items { t.items.push(Step { text: x.clone(), phase: name.clone() }) }
+            }
+            if a.list.is_empty() {
+                if items.is_empty() && dig(v, ["list"]) is .Null { fail Failed { why: "Errors: init needs `list` or `items`" } }
+                for x in items { t.items.push(Step { text: x.clone(), phase: if a.phase.is_empty() { "Tasks" } else { a.phase.clone() } }) }
+            }
+        },
+        "append" => {
+            if items.is_empty() { fail Failed { why: "Errors: append needs `items`" } }
+            let phase = a.phase.clone()
+            if phase.is_empty() {
+                for x in t.items { if x.state == "doing" && phase.is_empty() { phase = x.phase.clone() } }
+                for x in t.items { if x.state == "open" && phase.is_empty() { phase = x.phase.clone() } }
+                if phase.is_empty() && !t.items.is_empty() { phase = t.items[t.items.len() - 1].phase.clone() }
+                if phase.is_empty() { phase = "Tasks" }
+            }
+            for x in items { if !tool_todo_has(t, x) { t.items.push(Step { text: x.clone(), phase: phase.clone() }) } }
+        },
+        "start" | "done" | "drop" | "rm" => {
+            if op == "start" && a.task.is_empty() { fail Failed { why: "Errors: start needs `task`" } }
+            let found = false
+            for x in t.items { if tool_todo_aimed(x, a) { found = true } }
+            if !found && !(a.task.is_empty() && a.phase.is_empty()) { fail Failed { why: "Errors: there is no ${if a.task.is_empty() { "phase ${a.phase}" } else { "task ${a.task}" }} in the list" } }
+            if op == "rm" {
+                t = Steps { items: [x.clone() for x in t.items if !tool_todo_aimed(x, a)] }
+            } else {
+                for k in 0..t.items.len() {
+                    if op == "start" && t.items[k].state == "doing" { t.items[k].state = "open" }
+                    if !tool_todo_aimed(t.items[k], a) { continue }
+                    t.items[k].state = match op { "start" => "doing", "done" => "done", _ => "dropped" }
+                }
+            }
+        },
+        _ => fail Failed { why: "Invalid todo arguments: op is init, start, done, drop, rm, append or view" },
+    }
+    let busy = false
+    for k in 0..t.items.len() { if t.items[k].state == "doing" { if busy { t.items[k].state = "open" }; busy = true } }
+    for k in 0..t.items.len() { if !busy && t.items[k].state == "open" { t.items[k].state = "doing"; busy = true } }
+    ext_todo(s.desk(), s.root, t)?
+    s.keep_file("todo.json", std.json.encode(t))?
+    tool_todo_shown(t)
+}
+
+/// What remains, how far the phase in hand is, and the whole list by phase.
+priv fn tool_todo_shown(t: Steps) -> str {
+    if t.items.is_empty() { return "Todo list cleared." }
+    let left: Vec<str> = []
+    let now: str = ""
+    for x in t.items {
+        if x.state == "open" || x.state == "doing" { left.push("  - ${x.text} [${if x.state == "doing" { "in_progress" } else { "pending" }}] (${x.phase})") }
+        if x.state == "doing" { now = x.phase.clone() }
+    }
+    let out: str = "Remaining items (${left.len()}):\n${std.text.join(left, "\n")}\n"
+    let phases: Vec<str> = []
+    for x in t.items { if !phases.contains(x.phase) { phases.push(x.phase.clone()) } }
+    if !now.is_empty() {
+        let done: u64 = 0
+        let all: u64 = 0
+        for x in t.items { if x.phase == now { all += 1; if x.state == "done" || x.state == "dropped" { done += 1 } } }
+        out.push("Phase $now: $done of $all closed\n")
+    }
+    for p in phases {
+        out.push("$p:\n")
+        for x in t.items { if x.phase == p { out.push("  [${match x.state { "done" => "x", "doing" => "/", "dropped" => "-", _ => " " }}] ${x.text}\n") } }
+    }
+    out
+}
+
+@derive(std.Json)
+priv struct ToolNotebook { text: Option<str> = .None }
+
+/// `context_notes`: one notebook that stays when the talk is summed up. Given
+/// `text` it replaces it, without it reads it.
+pub fn Shop.tool_notebook(s: Shop, input: str) -> str needs { Machine } fails { Failed } {
+    let a = given<ToolNotebook>("context_notes", input)?
+    if a.text is .Some(t) {
+        if t.len() > 16_384 { fail Failed { why: "the notebook holds 16384 bytes, and this is ${t.len()}; shorten it" } }
+        s.keep_file("notes.md", t)?
+        return "Context notes saved."
+    }
+    let had = std.sys.Fs.read_text(std.path.join(s.desk(), "notes.md")) ?? ""
+    if had.is_empty() { "No context notes are stored for this session branch." } else { had }
+}
+
+@derive(std.Json)
+priv struct ToolLesson { memory: str, context: str = "", scope: str = "project", skill: std.json.Value = .Null }
+
+/// `learn`: a lesson into memory, and with `skill` a managed skill after it.
+pub fn Shop.tool_learn(s: Shop, input: str) -> str needs { Machine } fails { Failed } {
+    let a = given<ToolLesson>("learn", input)?
+    if std.text.trim(a.memory).is_empty() { fail Failed { why: "say what was learned in `memory`" } }
+    let item = "{\"content\":${std.json.encode(a.memory)},\"context\":${std.json.encode(a.context)},\"scope\":${std.json.encode(a.scope)}}"
+    let kept = s.memory_tool("retain", "{\"items\":[$item]}")? ?? (s.memory_tool("memory", "{\"action\":\"keep\",\"text\":${std.json.encode(a.memory)},\"everywhere\":${a.scope == "global"}}")? ?? fail Failed { why: "memory is off, so there is nowhere to keep it" })
+    if a.skill is .Null { return kept }
+    "$kept\n${s.manage_skill(a.skill.encode())?}"
+}
+
+/// The arguments of `wait`, which has none; `wait.idleTimeout` says how long it
+/// may block.
+priv fn Shop.tool_wait_limit(s: Shop, desk: str) -> u64 needs { Machine } {
+    let set = std.text.trim(knob_word(s.root, "wait", "idleTimeout", "ladder"))
+    if set == "none" { return 86_400_000 }
+    if set != "ladder" {
+        let digits = set[0..set.len() - (if set.ends_with("ms") { 2 } else if set.ends_with("s") || set.ends_with("m") || set.ends_with("h") { 1 } else { 0 })].clone()
+        let unit = if set.ends_with("ms") { 1 } else if set.ends_with("s") { 1_000 } else if set.ends_with("m") { 60_000 } else if set.ends_with("h") { 3_600_000 } else { 1 }
+        let n: u64 = std.num.parse_u64(digits) ?? 0
+        if n > 0 { return n * unit }
+    }
+    // The ladder: a short first wait, then four minutes for each after it that
+    // brought nothing.
+    if std.sys.Fs.exists(std.path.join(desk, "waited_idle")) ?? false { 240_000 } else { 5_000 }
+}
+
+/// `wait`: blocks until a job or a helper of this chat ends, or a message comes.
+pub fn Shop.tool_wait(s: Shop) -> str needs { Machine } fails { Failed } {
+    let own = s.jobs_folder()
+    let jobs: Vec<(str, str)> = [(k.name.clone(), k.base.clone()) for k in known_jobs(s.root) if k.base.starts_with("$own/") && !(std.sys.Fs.exists("${k.base}.heard") ?? false)]
+    let helpers: Vec<str> = []
+    for x in s.crew_names() { if !(std.sys.Fs.exists(std.path.join(s.desk(), "crew/$x/told")) ?? false) { helpers.push(x.clone()) } }
+    if jobs.is_empty() && helpers.is_empty() { return "Nothing to wait for" }
+    let desk = s.desk()
+    let until = std.sys.Clock.wall().ns + s.tool_wait_limit(desk).to_i64() * 1_000_000
+    let mark = std.path.join(desk, "waited_idle")
+    while true {
+        for j in jobs {
+            if !job_goes(j.1) {
+                let _ = try std.sys.Fs.remove(mark)
+                return s.job("{\"action\":\"output\",\"name\":${std.json.encode(j.0)}}")?
+            }
+        }
+        for x in helpers {
+            if !s.crew_working(x) {
+                let _ = try std.sys.Fs.remove(mark)
+                return s.crew("{\"action\":\"wait\",\"name\":${std.json.encode(x)},\"seconds\":1}")?
+            }
+        }
+        if has_post(desk) { return "Wait interrupted by message." }
+        if Halt.asked() || std.sys.Clock.wall().ns >= until { break }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    let _ = try std.sys.Fs.write_atomic(mark, "")
+    let still: Vec<str> = [j.0.clone() for j in jobs]
+    for x in helpers { still.push(x.clone()) }
+    "Still running: ${std.text.join(still, ", ")}. Wait again only if there is nothing else to do."
+}
+
+priv const LEARN_TOOL: str = r#",{"name":"learn","description":"Keep a lesson this work taught, for later chats: `memory` says it so that it makes sense by itself. With `skill`, a way of working is kept as a skill too. Never secrets.","inputSchema":{"type":"object","required":["memory"],"properties":{"memory":{"type":"string"},"context":{"type":"string"},"scope":{"type":"string","enum":["project","global"]},"skill":{"type":"object","required":["action","name"],"properties":{"action":{"type":"string","enum":["create","update"]},"name":{"type":"string"},"description":{"type":"string"},"body":{"type":"string"}}}}}}"#
+
+/// `learn` is offered when `autolearn.enabled` is set.
+pub fn Shop.tool_learn_offer(s: Shop) -> str needs { std.sys.Fs, std.sys.Env } { if knob_on(s.root, "autolearn", "enabled", false) { LEARN_TOOL.clone() } else { "" } }

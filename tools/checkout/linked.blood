@@ -1,0 +1,255 @@
+namespace checkout
+
+// A checkout sent elsewhere reads its files from here, over a connection made
+// from here: ssh carries a socket there back to one here. Git there asks on it
+// for what it lacks, and gets only what is in the tree that was sent.
+
+/// The ref of the tree that was sent, in the checkout's store.
+pub const SENT: str = "refs/linked"
+
+/// Starts the link to each machine that needs one and has none running.
+pub fn Places.keep_links(p: Places, r: Record) needs { Disk } fails { Refused, std.sys.IoError } {
+    for remote in r.remotes {
+        if remote.socket.is_empty() { continue }
+        let lock = std.path.join(p.state, "${r.name}/${remote.host}.lock")
+        if !free(lock) { continue }
+        let log = std.path.join(p.state, "${r.name}/${remote.host}.log")
+        let cmd = std.sys.command(program()?)
+        for a in ["--state", p.state.clone(), "--mount", p.work.clone(), "link-serve", r.name.clone(), remote.socket.clone()] { std.sys.arg(mut cmd, a) }
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .File { path: log, append: true }, own_group: true, reset_sigpipe: true, detached: true })?
+        match child.detach() {
+            .Ok(_) => {},
+            .Err(back) => {
+                let std.sys.IoDetachError { child, error } = back
+                child.abort()
+                fail error
+            },
+        }
+    }
+}
+
+priv fn Places.wanted(p: Places, name: str, socket: str) -> Option<Remote> needs { Disk } fails { Refused } {
+    let file = std.path.join(p.state, "$name/record.json")
+    if kind_of(file) is .None { return .None }
+    for r in decode_record(file)?.remotes { if r.socket == socket { return .Some(r.clone()) } }
+    .None
+}
+
+/// Serves the link to one machine until the checkout is gone, connecting
+/// again when the connection is lost.
+pub fn Places.link_serve(p: Places, name: str, socket: str) needs { Disk, std.sys.Stdio, std.sys.Poll } fails { Refused, std.sys.IoError } {
+    let host = (p.wanted(name, socket)? ?? return).host.clone()
+    let lockfile = std.path.join(p.state, "$name/$host.lock")
+    let lock = try { std.sys.Fs.open(lockfile, .ReadWriteCreateNoFollow)? } catch { std.sys.IoError { .. } => return }
+    let taken = try std.sys.Fs.lock(lock, .ExclusiveNonBlocking)
+    defer std.sys.Fs.close_quiet(move lock)
+    if taken is .Err(_) { return }
+    let here = std.path.join(p.state, "$name/$host.sock")
+    let wait: u64 = 1
+    while p.wanted(name, socket)? is .Some(_) {
+        try {
+            if kind_of(here) is .Some(_) { std.sys.Fs.remove(here)? }
+            let door = std.sys.Unix.listen(here, 16)?
+            defer std.sys.Fs.close_quiet(move door)
+            // A socket left by an earlier connection would be in the way.
+            p.there(host, "mkdir -p -m 700 \"$$HOME/.checkout-link\" && rm -f ${quote(socket)}")?
+            let ssh = std.sys.command("ssh")
+            let config = p.through(host)?
+            if !config.is_empty() { std.sys.arg(mut ssh, "-F"); std.sys.arg(mut ssh, config) }
+            for a in ["-N", "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=15", "-o", "BatchMode=yes", "-R", "$socket:$here", "--", host.clone()] { std.sys.arg(mut ssh, a) }
+            let child = std.sys.spawn_io(ssh, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Inherit, own_group: false, reset_sigpipe: true })?
+            try {
+                let poll = std.sys.Poll.open()?
+                std.sys.Poll.register_fd(mut poll, door.borrow(), std.sys.Token { raw: 0 }, std.sys.Interest.of(.Readable))?
+                let ready: Vec<std.sys.PollEvent> = Vec.with_capacity(4)
+                while p.wanted(name, socket)? is .Some(_) {
+                    if child.try_wait()? is .Some(_) { break }
+                    if std.sys.Poll.wait(mut poll, mut ready, .Some(500_000_000))? == 0 { continue }
+                    let client = std.sys.Unix.accept(door)?
+                    wait = 1
+                    let asked: Option<()> = try p.answer_git(name, client)
+                    if asked is .None { std.sys.Stdio.eprintln("a question from $host was lost") }
+                }
+            } catch {
+                Refused { why, .. } => std.sys.Stdio.eprintln(why),
+                std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln(kind.message()),
+            }
+            child.abort()
+        } catch {
+            Refused { why, .. } => std.sys.Stdio.eprintln(why),
+            std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln(kind.message()),
+        }
+        for _ in 0..wait * 10 {
+            if p.wanted(name, socket)? is .None { break }
+            std.sys.Clock.sleep(std.time.millis(100))
+        }
+        wait = std.num.min(wait * 2, 30)
+    }
+    if kind_of(here) is .Some(_) { std.sys.Fs.remove(here)? }
+    // The checkout is gone: take the socket there away as well.
+    try { p.there(host, "rm -f ${quote(socket)}")? } catch { Refused { .. } => {}, std.sys.IoError { .. } => {} }
+}
+
+/// The value of the four hex digits a Git packet starts with.
+priv fn packet_length(b: [u8]) -> Option<u64> {
+    let n: u64 = 0
+    for c in b[0..4] {
+        let d: u8 = if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else { return .None }
+        n = n * 16 + d.to_u64()
+    }
+    .Some(n)
+}
+
+priv fn refuse(client: std.os.Fd, why: str) needs { std.sys.Net } fails { std.sys.IoError } {
+    let text = "ERR $why\n"
+    let digits: [u8] = "0123456789abcdef"
+    let size = text.len() + 4
+    let packet: str = ""
+    for shift in [12u64, 8, 4, 0] { packet.push_byte(digits[((size >> shift) & 15)]) }
+    packet.push(text)
+    std.sys.Net.send(client, packet)?
+}
+
+/// Passes one `git fetch` to `git upload-pack`, but only the name of this
+/// checkout and only requests for what is in the tree that was sent. Git's own
+/// setting for that does not check files.
+priv fn Places.answer_git(p: Places, name: str, move client: std.os.Fd) needs { Disk, std.sys.Stdio, std.sys.Poll } fails { Refused, std.sys.IoError } {
+    defer std.sys.Net.close_quiet(move client)
+    if std.sys.Unix.peer(client)?.uid() != (std.os.current_euid() ?? 0) { return }
+    let poll = std.sys.Poll.open()?
+    std.sys.Poll.register_fd(mut poll, client.borrow(), std.sys.Token { raw: 0 }, std.sys.Interest.of(.Readable))?
+    let ready: Vec<std.sys.PollEvent> = Vec.with_capacity(4)
+    let inbox = std.bytes.Bytes.new()
+    // The first line says which checkout is wanted.
+    let asked: Option<str> = .None
+    while asked is .None {
+        if std.sys.Poll.wait(mut poll, mut ready, .Some(30_000_000_000))? == 0 { return }
+        if std.sys.Net.recv_upto(client, mut inbox, 65536)? == 0 { return }
+        let seen = inbox.view_of()
+        for i in 0..seen.len() {
+            if seen[i] != '\n' { continue }
+            asked = .Some(seen[0..i].to_str() catch { std.Malformed { .. } => "" })
+            inbox.consume(i + 1)
+            break
+        }
+        if asked is .None && inbox.len() > 1024 { return }
+    }
+    if asked is .Some(other) && other != name { refuse(client, "this link gives only $name")?; return }
+    let store = p.store(name)
+    let repo = Repo { store: store.clone(), tree: p.state.clone() }
+    let allowed: Map<str, bool> = Map.new()
+    for spec in ["$SENT", "$SENT^{tree}"] { allowed.insert(std.text.trim(repo.git(["rev-parse", spec.clone()])?), true) }
+    for entry in items(repo.git(["ls-tree", "-r", "-t", "-z", "--full-tree", SENT])?) {
+        // `mode kind id`, a tab, the path. A repository inside is left out.
+        let words = std.text.split(std.text.split(entry, "\t")[0], " ")
+        if words.len() == 3 && words[1] != "commit" { allowed.insert(words[2].clone(), true) }
+    }
+    let cmd = std.sys.command("/bin/sh")
+    for a in ["-c", "unset GIT_PROTOCOL GIT_DIR; exec git --git-dir=\"$$1\" -c uploadpack.allowFilter=true -c uploadpack.allowAnySHA1InWant=true -c uploadpack.hideRefs=refs/ -c 'uploadpack.hideRefs=!$SENT' -c uploadpack.hideRefs=HEAD upload-pack \"$$1\"", "sh", store.clone()] { std.sys.arg(mut cmd, a) }
+    let git = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: true })?
+    let from_git = std.bytes.Bytes.new()
+    let done = try {
+        let quiet: u64 = 0
+        let open = true
+        let waiting = !inbox.is_empty()
+        while quiet < 60_000 {
+            // Whole packets only, so that each request can be read before it
+            // is passed on.
+            while inbox.len() >= 4 {
+                let size = packet_length(inbox.view_of()) ?? fail std.sys.io(std.sys.IoKind.Invalid, "packet")
+                if size < 4 { git.write_all(inbox.view_of()[0..4])?; inbox.consume(4); continue }
+                if inbox.len() < size { break }
+                let line = inbox.view_of()[4..size].to_str() catch { std.Malformed { .. } => "" }
+                let words = std.text.split(std.text.trim(line), " ")
+                let fine = if (words[0] == "want" || words[0] == "have") && words.len() > 1 {
+                    allowed.contains(words[1])
+                } else {
+                    words[0] == "done" || words[0] == "shallow" || words[0] == "deepen" || std.text.trim(line) == "filter blob:none"
+                }
+                if !fine { refuse(client, "this link does not give that")?; fail std.sys.io(std.sys.IoKind.Denied, "asked for more") }
+                git.write_all(inbox.view_of()[0..size])?
+                inbox.consume(size)
+            }
+            if open && std.sys.Poll.wait(mut poll, mut ready, .Some(2_000_000))? > 0 {
+                if std.sys.Net.recv_upto(client, mut inbox, 65536)? == 0 {
+                    open = false
+                    git.close_stdin()
+                    let gone = try std.sys.Poll.deregister_fd(mut poll, client.borrow())
+                    if gone is .Err(_) {}
+                }
+                quiet = 0
+                continue
+            }
+            from_git.clear()
+            let got = try git.read_stdout_within(mut from_git, 2_000_000)
+            match got {
+                .Ok(n) => {
+                    if n == 0 { break }
+                    std.sys.Net.send(client, from_git.view_of())?
+                    quiet = 0
+                },
+                .Err(e) => { if !(e.kind is .TimedOut) { fail std.sys.io(std.sys.IoKind.Invalid, "git") }; quiet += 4 },
+            }
+        }
+    }
+    git.abort()
+    if done is .Err(e) { fail std.sys.io(std.sys.IoKind.Invalid, e.path) }
+}
+
+/// What Git on the far machine talks through: its input and output, joined to
+/// the socket that leads back.
+pub fn link_pipe(socket: str, name: str) needs { Disk, std.sys.Stdio, std.sys.Poll } fails { Refused, std.sys.IoError } {
+    let there = try { std.sys.Unix.connect(socket)? } catch { std.sys.IoError { kind, .. } => fail Refused { why: "the machine this came from cannot be reached: ${kind.message()}", exit: 1 } }
+    defer std.sys.Fs.close_quiet(move there)
+    std.sys.Net.send(there, "$name\n")?
+    let poll = std.sys.Poll.open()?
+    std.sys.Poll.register(mut poll, 0, std.sys.Token { raw: 0 }, std.sys.Interest.of(.Readable))?
+    std.sys.Poll.register_fd(mut poll, there.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+    let ready: Vec<std.sys.PollEvent> = Vec.with_capacity(4)
+    let bytes = std.bytes.Bytes.new()
+    while true {
+        let n = std.sys.Poll.wait(mut poll, mut ready, .None)?
+        for i in 0..n {
+            bytes.clear()
+            if ready[i].token.raw == 0 {
+                if std.sys.Stdio.read_in(mut bytes)? == 0 {
+                    std.sys.Poll.deregister(mut poll, 0)?
+                    std.sys.Net.shutdown_write(there)?
+                } else {
+                    std.sys.Net.send(there, bytes.view_of())?
+                }
+            } else {
+                if std.sys.Net.recv_upto(there, mut bytes, 65536)? == 0 { return }
+                std.sys.Stdio.write_out(bytes.view_of())?
+            }
+        }
+    }
+}
+
+/// `fill`, run on the machine a checkout was sent to: fetches what has not been
+/// read there, so that it works without the sender.
+pub fn Places.fetch_rest(p: Places, name: str) needs { Disk } fails { Refused, std.sys.IoError } {
+    let r = p.find(name)?
+    let repo = Repo { store: p.store(name), tree: p.state.clone() }
+    let listed = repo.git(["rev-list", "--objects", "--missing=print", r.base.clone()])?
+    let missing: str = ""
+    for line in std.text.lines(listed) {
+        if line.starts_with("?") { missing.push(line[1..line.len()]); missing.push_byte('\n') }
+    }
+    if missing.is_empty() { return }
+    let file = std.path.join(repo.store, "input")
+    write(file, missing)?
+    let _ = repo.git(["-c", "fetch.negotiationAlgorithm=noop", "fetch", "-q", "--no-tags", "--no-write-fetch-head", "--filter=blob:none", "--stdin", "linked"], file)?
+}
+
+/// `receive`, run on the machine a checkout is sent to: opens one that reads
+/// from the sender, and prints its name and folder.
+pub fn Places.receive(p: Places, name: str, source: str, socket: str, tree: str, listing: str) needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    let taken = kind_of(std.path.join(p.state, name)).is_some() || kind_of(std.path.join(p.work, name)).is_some()
+    let local = if taken { p.unused(name)? } else { name.clone() }
+    let record = p.linked_record(local, "$source:$name", tree)?
+    let helper = program()?.replace("%", "%%").replace(" ", "% ")
+    let url = "ext::$helper link-pipe ${socket.replace("%", "%%").replace(" ", "% ")} $name"
+    p.from_elsewhere(record, [("protocol.ext.allow", "always"), ("remote.linked.url", url)], listing)?
+    say("$local\n${record.path}")?
+}

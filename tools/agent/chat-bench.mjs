@@ -32,7 +32,8 @@ export async function lab(t, steps) {
     const body = JSON.parse((await req.setEncoding("utf8").toArray()).join(""));
     asked.push({ body, auth: req.headers.authorization });
     const step = steps[asked.length - 1] ?? { say: "ok" };
-    if (step.status) return res.writeHead(step.status).end(step.body ?? "no");
+    step.meanwhile?.();
+    if (step.status) return res.writeHead(step.status, step.headers).end(step.body ?? "no");
     if (!body.stream) {
       const message = { role: "assistant", content: step.say ?? "" };
       if (step.calls)

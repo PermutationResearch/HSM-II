@@ -207,12 +207,13 @@ test("a long talk is summed up, and the whole of it stays on disk", async (t) =>
 });
 
 test("it sums up by itself when the memory is full, or the server says so", async (t) => {
-  const l = await lab(t, [{ say: "x".repeat(70000) }, { say: "SUM" }, { say: "TWO" }]);
+  const long = (n) => Array.from({ length: n }, (_, k) => `line ${k} of the answer`).join("\n");
+  const l = await lab(t, [{ say: long(3500) }, { say: "SUM" }, { say: "TWO" }]);
   put(l.root, { "config/config.json": '{"context":100}' });
   await l.pipe("a\nb\nc\n");
   assert.match(l.asked[1].body.messages.at(-1).content, /what is needed to go on|^b$/);
   const m = await lab(t, [
-    { say: "y".repeat(70000) },
+    { say: long(3500) },
     { say: "z" },
     { status: 400, body: '{"error":{"code":"context_length_exceeded"}}' },
     { say: "SUM" },
@@ -293,19 +294,12 @@ test("the list of steps is shown; notes and the rest of the desk are out of the 
   const l = await lab(t, [
     {
       calls: [
-        [
-          "todo",
-          {
-            items: [
-              { text: "dig", state: "done" },
-              { text: "plant", state: "doing" },
-            ],
-          },
-        ],
+        ["todo", { op: "init", items: ["dig", "plant"] }],
+        ["todo", { op: "done", task: "dig" }],
       ],
     },
-    { calls: [["notes", { add: "remember me" }]] },
-    { calls: [["notes", {}]] },
+    { calls: [["context_notes", { text: "- remember me\n" }]] },
+    { calls: [["context_notes", {}]] },
     { calls: [["bash", { command: "echo x > $TMPDIR/../leaves.json" }]] },
   ]);
   const r = await l.pipe("a\n/todo\n");
@@ -350,12 +344,12 @@ test("a second model looks at every change once", async (t) => {
   assert.ok(readdirSync(join(l.root, "state")).length > 0);
 });
 
-test("thoughts are shown when asked for", async (t) => {
+test("thoughts are shown, unless hidden", async (t) => {
   const l = await lab(t, [
     { think: "HIDDEN", say: "one" },
     { think: "MUSING on\n\u0007it", say: "two" },
   ]);
-  const r = await l.pipe("a\n/thoughts\nb\n");
+  const r = await l.pipe("/thoughts\na\n/thoughts\nb\n");
   assert.ok(!r.out.includes("HIDDEN"));
   assert.match(r.out, /MUSING on\nit\n[^]*two/);
 });

@@ -161,7 +161,12 @@ test("a database holds names, comments, types and functions; the program stays a
     2,
   );
   const read = async (path) => (await s.call("read", { path })).text;
-  assert.match(await read("prog:strings:2-4"), /^2\t[^\n]*\n3\t[^\n]*\n4\t/);
+  // One range comes with a line before it and three after, as omp gives it.
+  assert.match(
+    await read("prog:strings:2-4"),
+    /^1\t[^]*\n2\t[^]*\n7\t[^\n]*\n\[\d+ more lines, from 8\]/,
+  );
+  assert.equal((await read("prog:strings:raw:2-4")).trim().split("\n").length, 3);
   assert.match(await read("prog:gate:asm"), /password_ok/);
   assert.match(await d({ action: "get", id }), /"renames":\[\{/);
 

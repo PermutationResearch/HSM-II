@@ -74,7 +74,7 @@ priv fn BenchWords.shoot(w: BenchWords, model: str, work: str, messages: [str], 
         .Ok(c) => {
             a.mind.extra = w.fields(c, most)
             let v = View { screen: false }.hushed()
-            try a.mind.stream(messages, "", mut v)
+            try a.mind.stream(messages, "", false, mut v)
         },
     }
     s.seconds = (std.sys.Clock.wall().ns - from).to_f64() / 1_000_000_000.0

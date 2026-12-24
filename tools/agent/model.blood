@@ -1,7 +1,7 @@
 namespace agent
 
 @derive(Copy, Eq, std.Json)
-pub enum Engine { Claude, Codex, Omp, Local }
+pub enum Engine { Claude, Codex, Omp, Local, Acp }
 
 /// How to reach a model, and what it was told.
 pub struct Mind {
@@ -32,6 +32,8 @@ pub struct Mind {
     /// no limit.
     pub most: f64 = 0.0
     pub until: i64 = 0
+    /// How it retries, sums up and asks, as the settings say.
+    pub how: Ways = Ways {}
 }
 
 /// One turn: from a prompt until the model stops by itself.
@@ -123,6 +125,7 @@ pub fn Mind.turn(m: Mind, s: Shop, prompt: str, talk: str, budget: f64, seconds:
         .Codex => m.codex(s, prompt, talk, seconds)?,
         .Omp => m.omp(s, prompt, talk, budget, seconds)?,
         .Local => m.local(s, prompt, talk, budget, seconds)?,
+        .Acp => fail Failed { why: "--engine acp: is for `chat`" },
     }
 }
 
@@ -288,11 +291,15 @@ priv fn Mind.local_with(m: Mind, s: Shop, prompt: str, talk: str, budget: f64, s
     let cost: f64 = 0.0
     let choice = m.choice()?
     let trouble = "it made $MOST_CALLS requests without finishing"
+    let rounds = Rounds {}
     for round in 0..MOST_CALLS {
-        let left = (until - std.sys.Clock.wall().ns) / 1_000_000_000
+        // Rounded up: a part of a second is still time.
+        let left = (until - std.sys.Clock.wall().ns + 999_999_999) / 1_000_000_000
         if left <= 0 { trouble = "out of time"; break }
         if cost > budget { trouble = "the budget is spent"; break }
-        shorten(mut messages)
+        if over_budget(m.how.soft, round) { trouble = "it used half as many requests again as task.soft_request_budget allows"; break }
+        if budget_note(if m.how.unannounced { 0 } else { m.how.soft }, round) is .Some(note) { messages.push("{\"role\":\"user\",\"content\":${std.json.encode(note)}}") }
+        let _ = shorten(mut messages)
         let answer = m.post(messages, tools, left.to_u64())?
         cost += cost_of(choice, answer.usage) ?? 0.0
         let content = answer.said.clone()
@@ -323,6 +330,8 @@ priv fn Mind.local_with(m: Mind, s: Shop, prompt: str, talk: str, budget: f64, s
         messages.push("{\"role\":\"assistant\",\"content\":${std.json.encode(content)},\"tool_calls\":[${std.text.join(named, ",")}]${answer.native}}")
         for a in answers { messages.push(a.clone()) }
         for p in pictures { messages.push(p.clone()) }
+        let made: Vec<(str, str)> = [(c.function.name.clone(), c.function.arguments.clone()) for c in calls]
+        if rounds.heard(m.how.circles, made) is .Some(steer) { messages.push("{\"role\":\"user\",\"content\":${std.json.encode(steer)}}") }
         // For a helper: what it was sent meanwhile.
         while something_new(s.desk()) is .Some(text) { messages.push("{\"role\":\"user\",\"content\":${std.json.encode(text)}}") }
     }
@@ -341,23 +350,27 @@ pub fn tool_message(id: str, text: str, sees: bool, mut pictures: Vec<str>) -> s
     "{\"role\":\"tool\",\"tool_call_id\":${std.json.encode(id)},\"content\":${std.json.encode(shown)}}"
 }
 
-priv fn shorten(mut messages: Vec<str>) {
+priv fn shorten(mut messages: Vec<str>) -> bool {
     let total: u64 = 0
     for m in messages { total += m.len() }
     let k: u64 = 0
+    let first = messages.len()
     while total > MOST_TALK && k + 10 < messages.len() {
         let end = std.text.find(messages[k], "\",\"content\":") ?? messages[k].len()
         if messages[k].starts_with("{\"role\":\"tool\"") && end < messages[k].len() {
             let short = "${messages[k][0..end]}\",\"content\":\"[dropped to save room; ask again if you need it]\"}"
             total = total - messages[k].len() + short.len()
-            messages[k] = short
+            if messages[k] != short { messages[k] = short; first = std.num.min(first, k) }
         } else if messages[k].starts_with("{\"role\":\"user\",\"content\":[{\"type\":\"image_url\"") {
             let short: str = "{\"role\":\"user\",\"content\":\"[a picture, dropped to save room]\"}"
             total = total - messages[k].len() + short.len()
             messages[k] = short
+            first = std.num.min(first, k)
         }
         k += 1
     }
+    unsign(mut messages, first)
+    first < messages.len()
 }
 
 /// Asks with curl, which has a tested TLS and tries again when the server is
@@ -372,13 +385,13 @@ pub fn Mind.post(m: Mind, messages: [str], tools: str, seconds: u64) -> Answer n
         if dig(r, ["payload"]) is .Object { .. } { body = dig(r, ["payload"]).encode() }
     }
     let keys = c.place.keys()?
-    let k: u64 = 0
-    // Modules that hear of retries get ours in place of curl's, which are silent.
-    let heard = ext_hears(m.desk, "auto_retry_start") || ext_hears(m.desk, "auto_retry_end")
+    let k = start_key(m.desk, keys.len())
+    let spent: u64 = 0
     let tries: u64 = 0
     while true {
         let from = std.sys.Clock.wall().ns
-        let got = try m.post_once(c, body, keys[k], seconds, if heard { "0" } else { "4" })
+        let got = try m.post_once(c, body, keys[k], seconds)
+        let wait = m.asked_to_wait()
         ext_responded(m.desk)?
         if got is .Err(e) {
             note_failure(c, std.sys.Clock.wall().ns - from)
@@ -387,12 +400,16 @@ pub fn Mind.post(m: Mind, messages: [str], tools: str, seconds: u64) -> Answer n
                 ext_tell(m.desk, "credential_disabled", "{\"provider\":${std.json.encode(c.place.name)},\"disabledCause\":${std.json.encode(clip(e.why, 300))}}")?
             }
         }
-        if got is .Err(e) && k + 1 < keys.len() && used_up(e.why) { k += 1; continue }
-        if got is .Err(e) && heard && tries < TRIES && transient(e.why) {
-            tries += 1
-            ext_tell(m.desk, "auto_retry_start", "{\"attempt\":$tries,\"maxAttempts\":$TRIES,\"delayMs\":${500 << tries.to_i64()},\"errorMessage\":${std.json.encode(clip(e.why, 300))}}")?
-            std.sys.Clock.sleep(std.time.millis(500 << tries.to_i64()))
-            continue
+        if got is .Err(e) && spent + 1 < keys.len() && used_up(e.why) { spent += 1; k = (k + 1) % keys.len(); continue }
+        let r = m.how.retry
+        if got is .Err(e) && r.on && tries < r.most && passing(e.why) {
+            let ms = wait ?? backoff(r.base_ms, tries + 1)
+            if !(r.most_ms > 0 && ms > r.most_ms) && ms < seconds * 1_000 {
+                tries += 1
+                ext_tell(m.desk, "auto_retry_start", "{\"attempt\":$tries,\"maxAttempts\":${r.most},\"delayMs\":$ms,\"errorMessage\":${std.json.encode(clip(e.why, 300))}}")?
+                std.sys.Clock.sleep(std.time.millis(ms.to_i64()))
+                continue
+            }
         }
         if tries > 0 { ext_tell(m.desk, "auto_retry_end", "{\"success\":${got is .Ok(_)},\"attempt\":$tries}")? }
         let a = whole_answer(c.place.tongue, c.model, got?)?
@@ -408,13 +425,10 @@ pub fn Mind.post(m: Mind, messages: [str], tools: str, seconds: u64) -> Answer n
     fail Failed { why: "no answer" }
 }
 
-/// A failure worth another try.
-priv fn transient(why: str) -> bool {
-    for x in ["error: 429", "error: 500", "error: 502", "error: 503", "error: 504"] { if why.contains(x) { return true } }
-    busy(why)
-}
+/// What the last answer's head said about waiting.
+pub fn Mind.asked_to_wait(m: Mind) -> Option<u64> needs { std.sys.Fs } { asked_wait(std.sys.Fs.read_text(std.path.join(m.desk, "response.headers")) ?? "") }
 
-priv fn Mind.post_once(m: Mind, c: Choice, body: str, key: str, seconds: u64, retries: str) -> str needs { Machine } fails { Failed } {
+priv fn Mind.post_once(m: Mind, c: Choice, body: str, key: str, seconds: u64) -> str needs { Machine } fails { Failed } {
     let data = std.path.join(m.desk, "request.json")
     let config = std.path.join(m.desk, "curl")
     let answer = std.path.join(m.desk, "answer.json")
@@ -423,8 +437,8 @@ priv fn Mind.post_once(m: Mind, c: Choice, body: str, key: str, seconds: u64, re
         std.sys.Fs.write_atomic(config, "header = \"Content-Type: application/json\"\n${c.place.signs(key)}")?
     } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write in ${m.desk}: ${kind.message()}" } }
     let cmd = std.sys.command("/usr/bin/curl")
-    for a in ["-sS", "--fail-with-body", "--retry", retries.clone(), "--retry-max-time", "$seconds", "--max-time", "$seconds", "-o", answer.clone(), "-K", config.clone(), "--data-binary", "@$data", c.road(false)] { std.sys.arg(mut cmd, a) }
-    if ext_hears(m.desk, "after_provider_response") { std.sys.arg(mut cmd, "-D"); std.sys.arg(mut cmd, std.path.join(m.desk, "response.headers")) }
+    for a in ["-sS", "--fail-with-body", "--max-time", "$seconds", "-o", answer.clone(), "-K", config.clone(), "--data-binary", "@$data", c.road(false)] { std.sys.arg(mut cmd, a) }
+    for x in ["-D", std.path.join(m.desk, "response.headers")] { std.sys.arg(mut cmd, x) }
     let went = try listen(cmd, seconds + 5)
     // It may hold the server's key.
     try { std.sys.Fs.remove(config)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot remove $config, which may hold a key: ${kind.message()}" } }

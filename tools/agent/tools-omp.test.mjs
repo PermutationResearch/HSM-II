@@ -1,0 +1,912 @@
+// The tools as omp has them: edit modes, read selectors, bash rules, what is
+// left out of long output, switches, grep, glob and the language server tool.
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import { lab } from "./chat-bench.mjs";
+
+const answers = (l) =>
+  l.asked
+    .at(-1)
+    .body.messages.filter((m) => m.role === "tool")
+    .map((m) => m.content);
+const config = (l, value) => {
+  mkdirSync(join(l.root, "config"), { recursive: true });
+  writeFileSync(join(l.root, "config", "config.json"), JSON.stringify(value));
+};
+const offered = (l) => l.asked[0].body.tools.map((t) => t.function);
+const file = (l, name) => readFileSync(join(l.src, name), "utf8");
+const put = (l, name, text) => writeFileSync(join(l.src, name), text);
+
+/** Makes the calls one after the other and gives their answers. */
+async function run(t, calls, settings, prepare) {
+  const l = await lab(t, [...calls.map((c) => ({ calls: [c] })), { say: "done" }]);
+  if (settings) config(l, settings);
+  prepare?.(l);
+  await l.pipe("go\n");
+  return { l, said: answers(l) };
+}
+
+test("edit is sloppy unless set, and keeps what it cannot place", async (t) => {
+  const input = (text) => ["edit", { input: text }];
+  const { l, said } = await run(
+    t,
+    [
+      input(
+        "@@:open a.js\n@@:find\nfunction start() {\n  retries = 1;\n@@:rep\nfunction start() {\n  retries = 3;\n@@:find\nretrunValue\n@@:repn\nreturnValue\n@@:find\nlast();\n@@:after\nmore();",
+      ),
+      input("@@:open a.js\n@@:find\nsame();\n@@:rep\nother();"),
+      input(
+        "@@:open a.js\n@@:find\nfunction keep() {\n…\n  end();\n@@:rep\nfunction kept() {\n…\n  end(1);",
+      ),
+      input("@@:open a.js\n@@:find\nmore();\n@@:rep"),
+    ],
+    undefined,
+    (l) =>
+      put(
+        l,
+        "a.js",
+        "function start() {\n  retries = 1;\n  return retrunValue + retrunValueX + retrunValue;\n}\nsame();\nsame();\nfunction keep() {\n  one();\n  two();\n  end();\n}\nlast();\n",
+      ),
+  );
+  const edit = offered(l).find((f) => f.name === "edit");
+  assert.match(edit.description, /@@:repn/);
+  assert.deepEqual(Object.keys(edit.parameters.properties), ["input"]);
+  assert.ok(!offered(l).some((f) => f.name === "apply_patch"));
+  assert.match(said[0], /changed a\.js in 4 places/);
+  assert.match(said[1], /2 places in a\.js fit/);
+  assert.match(said[2], /changed a\.js in 1 place/);
+  assert.equal(
+    file(l, "a.js"),
+    "function start() {\n  retries = 3;\n  return returnValue + retrunValueX + returnValue;\n}\nsame();\nsame();\nfunction kept() {\n  one();\n  two();\n  end(1);\n}\nlast();\n",
+  );
+});
+
+test("edit.mode picks patch, replace, apply_patch or none, and a model its own", async (t) => {
+  const patch = [
+    "edit",
+    { path: "greet.txt", edits: [{ diff: "@@\n-hello\n+hi" }, { op: "update", rename: "hi.txt" }] },
+  ];
+  const made = ["edit", { path: "new.txt", edits: [{ op: "create", diff: "a\nb" }] }];
+  const a = await run(t, [patch, made], { edit: { mode: "patch" } });
+  assert.deepEqual(Object.keys(offered(a.l).find((f) => f.name === "edit").parameters.properties), [
+    "path",
+    "edits",
+  ]);
+  assert.equal(file(a.l, "hi.txt"), "hi\n");
+  assert.ok(!existsSync(join(a.l.src, "greet.txt")));
+  assert.equal(file(a.l, "new.txt"), "a\nb\n");
+
+  const replace = ["edit", { path: "greet.txt", old_string: "hello", new_string: "hey" }];
+  const b = await run(t, [replace], { edit: { mode: "replace" } });
+  assert.ok(offered(b.l).find((f) => f.name === "edit").parameters.properties.old);
+  assert.equal(file(b.l, "greet.txt"), "hey\n");
+
+  const c = await run(t, [["read", { path: "greet.txt" }]], {
+    edit: { modelVariants: { m: "apply_patch" } },
+  });
+  assert.ok(offered(c.l).some((f) => f.name === "apply_patch"));
+  assert.ok(!offered(c.l).some((f) => f.name === "edit"));
+
+  const d = await run(t, [replace], { edit: { mode: "none" } });
+  assert.ok(!offered(d.l).some((f) => f.name === "edit" || f.name === "apply_patch"));
+  assert.match(d.said[0], /editing is off/);
+});
+
+test("a near text is found, unless fuzzyMatch is off or it is not near enough", async (t) => {
+  const text =
+    "\t\tconst total = prices.reduce((sum, price) => sum + price, 0);\n\t\treturn total;\n";
+  const near = [
+    "edit",
+    {
+      path: "a.js",
+      old: "const total = prices.reduce((sum, price) => sum + price,  0);\nreturn total;",
+      new: "return prices.length;",
+    },
+  ];
+  const far = [
+    "edit",
+    { path: "a.js", old: "const total = prices.map(x);\nreturn total;", new: "x" },
+  ];
+  const prepare = (l) => put(l, "a.js", text);
+  const a = await run(t, [far, near], undefined, prepare);
+  assert.match(a.said[0], /not in the file/);
+  assert.equal(file(a.l, "a.js"), "\t\treturn prices.length;\n");
+  const b = await run(t, [near], { edit: { fuzzyMatch: false } }, prepare);
+  assert.match(b.said[0], /not in the file/);
+  assert.equal(file(b.l, "a.js"), text);
+});
+
+test("generated files are not edited, unless that is allowed", async (t) => {
+  const calls = [
+    ["edit", { path: "a.go", old: "x = 1", new: "x = 2" }],
+    ["write", { path: "a.go", content: "y\n" }],
+    ["edit", { path: "Cargo.lock", old: "v", new: "w" }],
+  ];
+  const go = "// Code generated by protoc-gen-go. DO NOT EDIT.\nx = 1\n";
+  const prepare = (l) => {
+    put(l, "a.go", go);
+    put(l, "Cargo.lock", "v\n");
+  };
+  const a = await run(t, calls, undefined, prepare);
+  for (const said of a.said)
+    assert.match(said, /is generated[^]*agent config edit\.blockAutoGenerated false/);
+  assert.equal(file(a.l, "a.go"), go);
+  const b = await run(t, [calls[0]], { edit: { blockAutoGenerated: false } }, prepare);
+  assert.match(b.said[0], /changed a\.go/);
+});
+
+test("hashline edits name lines of a tag, and only lines that were shown", async (t) => {
+  const tag = (text) =>
+    execFileSync("shasum", ["-a", "256"], { input: text }).toString().slice(0, 4).toUpperCase();
+  const lines = Array.from({ length: 30 }, (_, i) => `line ${i + 1}`);
+  const text = `fn one() {\n  a\n}\n${lines.join("\n")}\n`;
+  const head = `[a.rs#${tag(text)}]`;
+  const edit = (ops, h = head) => [
+    "edit",
+    { input: `*** Begin Patch\n${h}\n${ops}\n*** End Patch` },
+  ];
+  const { l, said } = await run(
+    t,
+    [
+      ["read", { path: "a.rs:1-3" }],
+      edit("PUT 20.=20:\n+twenty"),
+      edit("PUT 1*:\n+fn two() {\n+  b\n+}\nPUT >5:\n+after two\nCUT 4.=4 @x\nPUT >6 @x"),
+      edit("PUT 1.=1:\n+z", "[a.rs#0000]"),
+    ],
+    { edit: { mode: "hashline" } },
+    (l) => put(l, "a.rs", text),
+  );
+  assert.equal(
+    said[0],
+    `${head}\n1:fn one() {\n2:  a\n3:}\n4:line 1\n5:line 2\n6:line 3\n[27 more lines, from 7]\n`,
+  );
+  assert.match(said[1], /line 20 of a\.rs was not shown[^]*20:line 17/);
+  assert.match(said[2], /^\[a\.rs#[0-9A-F]{4}\]/);
+  assert.match(said[3], /is not what it was/);
+  assert.equal(
+    file(l, "a.rs"),
+    `fn two() {\n  b\n}\nline 2\nafter two\nline 3\nline 1\n${lines.slice(3).join("\n")}\n`,
+  );
+});
+
+test("read takes selectors, 300 lines unless said, and cuts long lines", async (t) => {
+  const lines = Array.from({ length: 1000 }, (_, i) => `l${i + 1}`).join("\n");
+  const read = (path) => ["read", { path }];
+  const { said } = await run(
+    t,
+    [
+      read("big"),
+      read("big:500-501"),
+      read("big:-2"),
+      read("big:7+1:raw"),
+      read("big:1-1,900-900:raw"),
+      read("wide"),
+      read("t:1"),
+    ],
+    undefined,
+    (l) => {
+      put(l, "big", `${lines}\n`);
+      put(l, "wide", `${"w".repeat(900)}\n`);
+      put(l, "t:1", "a file of that name\n");
+    },
+  );
+  assert.ok(said[0].endsWith("300\tl300\n[700 more lines, from 301]\n"));
+  assert.ok(said[1].startsWith("499\tl499\n") && said[1].includes("504\tl504\n[496 more"));
+  assert.equal(said[2], "999\tl999\n1000\tl1000\n");
+  assert.equal(said[3], "l7\n");
+  assert.equal(said[4], "l1\nl900\n");
+  assert.equal(said[5], `1\t${"w".repeat(768)}…\n`);
+  assert.equal(said[6], "1\ta file of that name\n");
+  const plain = await run(t, [read("greet.txt")], {
+    read: { lineNumbers: false, defaultLimit: 1 },
+    tools: { outputMaxColumns: 0 },
+  });
+  assert.equal(plain.said[0], "hello\n");
+});
+
+test("bash.patterns deny in every mode, and allow only what they can see", async (t) => {
+  const bash = (command) => ["bash", { command }];
+  const settings = {
+    tools: { approvalMode: "always-ask" },
+    bash: {
+      patterns: [
+        { match: "rm -rf *", approval: "deny" },
+        { match: "echo *", approval: "allow" },
+        { match: "*", approval: "prompt" },
+      ],
+    },
+  };
+  const { said } = await run(
+    t,
+    [bash("echo fine"), bash("echo a; rm -rf b"), bash("ls"), bash("echo a && echo b")],
+    settings,
+  );
+  assert.equal(said[0], "fine\n");
+  assert.match(said[1], /bash\.patterns does not allow/);
+  assert.match(said[2], /needs the person's leave/);
+  assert.match(said[3], /needs the person's leave/);
+  const chain = await run(t, [bash("echo a && echo b")], {
+    tools: settings.tools,
+    bash: { allowCompoundCommands: true, patterns: settings.bash.patterns },
+  });
+  assert.equal(chain.said[0], "a\nb\n");
+});
+
+test("the interceptor points to the tool, and gitGuard keeps the checkout", async (t) => {
+  const bash = (command) => ["bash", { command }];
+  const calls = [
+    bash("cat greet.txt"),
+    bash("cd . && grep h greet.txt"),
+    bash("echo hello > made"),
+    bash("echo hello | grep h"),
+    bash("echo hi 2>&1"),
+    bash("git stash"),
+    bash("git stash list"),
+    bash("git switch -c other"),
+  ];
+  const { l, said } = await run(t, calls, {
+    bashInterceptor: { enabled: true },
+    bash: { gitGuard: true },
+  });
+  assert.match(said[0], /Use the `read` tool/);
+  assert.match(said[1], /Use the `code_grep` tool/);
+  assert.match(said[2], /Use the `write` tool/);
+  assert.equal(said[3], "hello\n");
+  assert.equal(said[4], "hi\n");
+  assert.match(said[5], /bash\.gitGuard/);
+  assert.doesNotMatch(said[6], /gitGuard/);
+  assert.match(said[7], /bash\.gitGuard/);
+  assert.ok(!existsSync(join(l.src, "made")));
+  const off = await run(t, [bash("cat greet.txt")]);
+  assert.equal(off.said[0], "hello\n");
+});
+
+test("tools.approval, restrictedFolders and toolInterceptor rules hold", async (t) => {
+  const calls = [
+    ["read", { path: "secret/a" }],
+    ["glob", { pattern: "secret/*" }],
+    ["bash", { command: "cat secret/a" }],
+    ["write", { path: "b", content: "x" }],
+    ["bash", { command: "curl example.com" }],
+    ["code_grep", { pattern: "x" }],
+  ];
+  const { said } = await run(
+    t,
+    calls,
+    {
+      tools: { restrictedFolders: ["secret"], approval: { write: "prompt", grep: "deny" } },
+      toolInterceptor: {
+        enabled: true,
+        rules: [
+          { tools: ["bash"], pattern: "curl", message: "No network here.", suggestedTool: "read" },
+        ],
+      },
+    },
+    (l) => {
+      mkdirSync(join(l.src, "secret"));
+      put(l, "secret/a", "s\n");
+    },
+  );
+  assert.match(said[0], /needs the person's leave/);
+  assert.match(said[1], /needs the person's leave/);
+  assert.match(said[2], /needs the person's leave/);
+  assert.match(said[3], /needs the person's leave/);
+  assert.match(said[4], /No network here\. \(use `read`\)/);
+  assert.match(said[5], /tools\.approval does not allow grep/);
+});
+
+test("long output keeps its head and tail, and noise of known programs is left out", async (t) => {
+  const bash = (command, more) => ["bash", { command, ...more }];
+  const long = `i=0; while [ $i -lt 3000 ]; do echo "row $i ....................................."; i=$((i+1)); done`;
+  const cargo = "./cargo build";
+  const noisy = `#!/bin/sh\nfor i in $(seq 40); do echo "   Compiling crate$i v1.0"; done; echo "error: broke"\n`;
+  const prepare = (l) => writeFileSync(join(l.src, "cargo"), noisy, { mode: 0o755 });
+  const { said } = await run(
+    t,
+    [bash(long), bash(cargo), bash("sleep 5", { timeout: 1 })],
+    {
+      tools: { artifactHeadBytes: 1, artifactTailBytes: 1 },
+    },
+    prepare,
+  );
+  assert.ok(said[0].startsWith("row 0 ") && said[0].length < 2500, `${said[0].length}`);
+  assert.match(said[0], /bytes left out[^]*row 2999[^]*all of it is in \S+output-/);
+  assert.doesNotMatch(said[1], /Compiling/);
+  assert.match(said[1], /error: broke\n\[40 lines of progress[^]*\[raw output: \S+raw-/);
+  assert.match(said[2], /stopped after 1 seconds/);
+  const off = await run(
+    t,
+    [bash(cargo), bash("sleep 3", { timeout: 60 })],
+    {
+      shellMinimizer: { enabled: false },
+      tools: { maxTimeout: 1 },
+    },
+    prepare,
+  );
+  assert.match(off.said[0], /Compiling crate40/);
+  assert.match(off.said[1], /stopped after 1 seconds/);
+});
+
+test("switched off tools are neither offered nor run", async (t) => {
+  const off = {
+    bash: { enabled: false },
+    glob: { enabled: false },
+    grep: { enabled: false },
+    lsp: { enabled: false },
+    eval: { js: false },
+  };
+  const { l, said } = await run(
+    t,
+    [
+      ["bash", { command: "echo x" }],
+      ["eval", { language: "javascript", code: "1" }],
+    ],
+    off,
+  );
+  const names = offered(l).map((f) => f.name);
+  for (const name of ["bash", "job", "glob", "code_grep", "lsp"])
+    assert.ok(!names.includes(name), name);
+  assert.ok(names.includes("eval") && names.includes("read"));
+  assert.match(said[0], /switched off/);
+  assert.match(said[1], /javascript cells are switched off/);
+});
+
+test("grep pages by file with context, and glob gives the newest of what fits", async (t) => {
+  const { said } = await run(
+    t,
+    [
+      ["code_grep", { pattern: "NEEDLE", i: true }],
+      ["grep", { pattern: "nee.le", path: "f01", skip: 0 }],
+      ["code_grep", { pattern: "needle", skip: 20 }],
+      ["glob", { path: "sub;f01" }],
+      ["glob", { pattern: "*.log", gitignore: false }],
+    ],
+    { grep: { contextBefore: 1, contextAfter: 1 } },
+    (l) => {
+      for (let i = 1; i <= 23; i++)
+        put(l, `f${String(i).padStart(2, "0")}`, "above\nneedle\nbelow\nfar\n");
+      mkdirSync(join(l.src, "sub"));
+      put(l, "sub/x", "1\n");
+      put(l, "a.log", "1\n");
+      put(l, ".gitignore", "*.log\n");
+    },
+  );
+  assert.match(said[0], /^f01-1-above\nf01:2:needle\nf01-3-below\n/);
+  assert.match(said[0], /\[3 more files; use skip=20/);
+  assert.match(said[1], /f01:2:needle/);
+  assert.match(said[2], /^f21-1-above/);
+  assert.deepEqual(said[3].split("\n").sort(), ["f01", "sub/x"]);
+  assert.equal(said[4], "a.log");
+});
+
+// A language server that finds `bad` wrong and answers anything else.
+const SERVER = `#!/usr/bin/env node
+let got = Buffer.alloc(0);
+const send = (m) => {
+  const body = JSON.stringify({ jsonrpc: "2.0", ...m });
+  process.stdout.write("Content-Length: " + Buffer.byteLength(body) + "\\r\\n\\r\\n" + body);
+};
+const texts = {};
+process.stdin.on("data", (d) => {
+  got = Buffer.concat([got, d]);
+  for (;;) {
+    const at = got.indexOf("\\r\\n\\r\\n");
+    const n = Number(/Content-Length: (\\d+)/.exec(got.subarray(0, at))?.[1]);
+    if (at < 0 || got.length < at + 4 + n) return;
+    const m = JSON.parse(got.subarray(at + 4, at + 4 + n));
+    got = got.subarray(at + 4 + n);
+    const doc = m.params?.textDocument;
+    if (m.method === "textDocument/didOpen" || m.method === "textDocument/didChange") {
+      const text = doc.text ?? m.params.contentChanges[0].text;
+      const diagnostics = text.split("\\n").flatMap((l, line) =>
+        l.includes("bad") ? [{ range: { start: { line, character: 0 }, end: { line, character: 1 } }, message: "bad thing" }] : []);
+      texts[doc.uri] = diagnostics;
+      send({ method: "textDocument/publishDiagnostics", params: { uri: doc.uri, diagnostics } });
+    } else if (m.method === "initialize") send({ id: m.id, result: { capabilities: { hoverProvider: true } } });
+    else if (m.method === "custom/echo") send({ id: m.id, result: m.params });
+    else if (m.method === "textDocument/diagnostic") send({ id: m.id, result: { items: texts[doc.uri] ?? [] } });
+    else if (m.id !== undefined) send({ id: m.id, result: null });
+  }
+});
+`;
+
+test("lsp reports after a write, once, and can reload, ask and move", async (t) => {
+  const l = await lab(t, [
+    { calls: [["write", { path: "a.zz", content: "bad\n" }]] },
+    { calls: [["write", { path: "a.zz", content: "ok\nbad\n" }]] },
+    { calls: [["lsp", { action: "capabilities", path: "a.zz" }]] },
+    {
+      calls: [
+        ["lsp", { action: "request", path: "a.zz", method: "custom/echo", params: '{"n":7}' }],
+      ],
+    },
+    { calls: [["lsp", { action: "status" }]] },
+    { calls: [["lsp", { action: "rename_file", path: "a.zz", to: "d/b.zz" }]] },
+    { calls: [["lsp", { action: "reload" }]] },
+    { say: "done" },
+  ]);
+  const server = join(l.src, "server.mjs");
+  writeFileSync(server, SERVER, { mode: 0o755 });
+  config(l, {
+    lsp: { zz: { command: "node", args: [server], fileTypes: [".zz"] } },
+  });
+  await l.pipe("go\n");
+  const said = answers(l);
+  assert.match(said[0], /language server says:\na\.zz:1: error: bad thing/);
+  assert.doesNotMatch(said[1], /language server says/);
+  assert.match(said[2], /hoverProvider/);
+  assert.equal(said[3], '{"n":7}');
+  assert.match(said[4], /running/);
+  assert.match(said[5], /moved a\.zz to d\/b\.zz/);
+  assert.equal(file(l, "d/b.zz"), "ok\nbad\n");
+  assert.match(said[6], /stopped 1 language server/);
+});
+
+test("fuzzy threshold, own patterns, env names and direnv hold", async (t) => {
+  const bash = (command) => ["bash", { command }];
+  const typo = [
+    "edit",
+    { path: "a.js", old: "const totl = prices.reduce((sum, price) => sum + price, 0);", new: "x;" },
+  ];
+  const prepare = (l) =>
+    put(l, "a.js", "const total = prices.reduce((sum, price) => sum + price, 0);\n");
+  const near = await run(t, [typo], undefined, prepare);
+  assert.equal(file(near.l, "a.js"), "x;\n");
+  const exact = await run(t, [typo], { edit: { fuzzyThreshold: 1 } }, prepare);
+  assert.match(exact.said[0], /not in the file/);
+
+  const env = await run(t, [bash("FOO=1 echo ok"), bash("BAR=1 echo ok")], {
+    tools: { approvalMode: "always-ask" },
+    bash: {
+      allowedEnvVars: ["FOO"],
+      patterns: [
+        { match: "echo *", approval: "allow" },
+        { match: "*", approval: "prompt" },
+      ],
+    },
+  });
+  assert.equal(env.said[0], "ok\n");
+  assert.match(env.said[1], /needs the person's leave/);
+
+  const own = await run(t, [bash("ls"), bash("cat greet.txt")], {
+    bashInterceptor: {
+      enabled: true,
+      patterns: [{ pattern: "^ls", tool: "glob", message: "Use glob." }],
+    },
+  });
+  assert.match(own.said[0], /Use glob\./);
+  assert.equal(own.said[1], "hello\n");
+});
+
+test("spill threshold, tail lines and the saved size are settings", async (t) => {
+  const bash = ["bash", { command: "seq 1 400" }];
+  const a = await run(t, [bash], {
+    tools: { artifactSpillThreshold: 1, artifactHeadBytes: 0, artifactTailLines: 3 },
+  });
+  assert.match(a.said[0], /398\n399\n400\n/);
+  assert.doesNotMatch(a.said[0], /\n397\n/);
+  const b = await run(
+    t,
+    [
+      ["bash", { command: "seq 1 2000000" }],
+      ["bash", { command: 'wc -c < "$(ls -S "$TMPDIR"/output-*.txt | head -1)"' }],
+    ],
+    { tools: { artifactMaxBytes: 1 }, shellMinimizer: { enabled: false } },
+  );
+  assert.ok(Number(b.said[1]) > 0 && Number(b.said[1]) < 1_200_000, b.said[1]);
+});
+
+test("the minimizer takes only, except and a most", async (t) => {
+  const noisy = `#!/bin/sh\nfor i in $(seq 40); do echo "   Compiling crate$i v1.0"; done; echo "error: broke"\n`;
+  const prepare = (l) => writeFileSync(join(l.src, "cargo"), noisy, { mode: 0o755 });
+  for (const shellMinimizer of [
+    { only: ["git"] },
+    { except: ["cargo"] },
+    { maxCaptureBytes: 10 },
+  ]) {
+    const a = await run(t, [["bash", { command: "./cargo build" }]], { shellMinimizer }, prepare);
+    assert.match(a.said[0], /Compiling crate40/, JSON.stringify(shellMinimizer));
+  }
+});
+
+test("each tool switch refuses its tool", async (t) => {
+  const calls = [
+    ["github", { words: ["pr", "list"] }],
+    ["gitlab", { words: ["mr", "list"] }],
+    ["debug", { action: "status" }],
+    ["context", { action: "mark" }],
+    ["code_shape", { pattern: "x", language: "js" }],
+    ["bash", { command: "sleep 1", background: true }],
+    ["eval", { language: "python", code: "1" }],
+  ];
+  const off = {
+    github: { enabled: false },
+    gitlab: { enabled: false },
+    debug: { enabled: false },
+    checkpoint: { enabled: false },
+    astGrep: { enabled: false },
+    astEdit: { enabled: false },
+    launch: { enabled: false },
+    eval: { py: false },
+  };
+  const { l, said } = await run(t, calls, off);
+  const names = offered(l).map((f) => f.name);
+  for (const name of ["github", "gitlab", "debug", "context", "code_shape"])
+    assert.ok(!names.includes(name), name);
+  for (const [i, one] of said.entries())
+    assert.match(one, /switched off|launch\.enabled/, calls[i][0]);
+});
+
+test("lsp takes a timeout, checks the whole project and formats or reports an edit", async (t) => {
+  const l = await lab(t, [
+    { calls: [["edit", { path: "a.zz", old: "ok", new: "bad" }]] },
+    { calls: [["lsp", { action: "diagnostics", path: "*", timeout: 60 }]] },
+    { say: "done" },
+  ]);
+  const server = join(l.src, "server.mjs");
+  writeFileSync(server, SERVER, { mode: 0o755 });
+  put(l, "a.zz", "ok\n");
+  config(l, {
+    lsp: {
+      diagnosticsOnEdit: true,
+      requestTimeout: 30,
+      zz: { command: "node", args: [server], fileTypes: [".zz"] },
+    },
+  });
+  await l.pipe("go\n");
+  const said = answers(l);
+  assert.match(said[0], /language server says:\na\.zz:1: error: bad thing/);
+  assert.match(said[1], /no checker for this project/);
+});
+
+test("find judges passages and reports what reaches the threshold", async (t) => {
+  const l = await lab(t, [
+    { calls: [["find", { query: "where the retry delay grows", grep_keywords: ["backoff"] }]] },
+    { say: '{"1":0.9,"2":0.05}' },
+    { say: "done" },
+  ]);
+  config(l, { find: { enabled: "on" } });
+  put(l, "net.js", "function backoff(n) {\n  return 2 ** n; // retry delay grows\n}\n");
+  put(l, "other.js", "// retry button\n");
+  await l.pipe("go\n");
+  assert.ok(offered(l).some((f) => f.name === "find"));
+  const said = answers(l)[0];
+  assert.match(
+    said,
+    /^1 hit for "where the retry delay grows" \(τ 0\.2\), strongest first\nnet\.js {2}0\.9\n {2}net\.js:1-3/,
+  );
+  const off = await run(t, [["read", { path: "greet.txt" }]]);
+  assert.ok(!offered(off.l).some((f) => f.name === "find"));
+});
+
+test("a question rings the terminal and may go unanswered after ask.timeout", async (t) => {
+  const ask = { calls: [["ask", { question: "Which one?" }]] };
+  const l = await lab(t, [ask, { say: "done" }]);
+  config(l, { ask: { timeout: 1 } });
+  const r = await l.type([
+    ["› ", "go\r"],
+    ["14 out", "\u0004"],
+  ]);
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.match(answers(l)[0], /gave no answer/);
+  assert.ok(r.out.includes("\u001b]9;"), "it rings");
+
+  const q = await lab(t, [ask, { say: "done" }]);
+  config(q, { ask: { timeout: 1, notify: "off" } });
+  const quiet = await q.type([
+    ["› ", "go\r"],
+    ["14 out", "\u0004"],
+  ]);
+  assert.ok(!quiet.out.includes("\u001b]9;"), "it does not ring");
+});
+
+test("jobs have a most, python a program and a kernel way, ssh one connection", async (t) => {
+  const job = (name) => ["bash", { command: "sleep 30", background: true, name }];
+  const a = await run(t, [job("one"), job("two")], { async: { maxJobs: 1 } });
+  assert.match(a.said[0], /started as one/);
+  assert.match(a.said[1], /async\.maxJobs/);
+
+  const cell = (code) => ["eval", { language: "python", code }];
+  const b = await run(
+    t,
+    [cell("x = 1\nimport os\nprint(os.environ.get('WHO'))"), cell("print(x)")],
+    { python: { interpreter: "./mine", kernelMode: "per-call" } },
+    (l) =>
+      writeFileSync(join(l.src, "mine"), '#!/bin/sh\nWHO=mine exec python3 "$@"\n', {
+        mode: 0o755,
+      }),
+  );
+  assert.equal(b.said[0], "mine");
+  assert.match(b.said[1], /NameError/);
+
+  for (const multiplexing of [true, false]) {
+    const c = await run(
+      t,
+      [["ssh", { host: "box", command: "true" }]],
+      { ssh: { hosts: ["box"], multiplexing } },
+      (l) => {
+        writeFileSync(join(l.root, "ssh"), '#!/bin/sh\necho "$@"\n', { mode: 0o755 });
+        l.env.SSH_BIN = join(l.root, "ssh");
+      },
+    );
+    assert.equal(/ControlMaster=auto/.test(c.said[0]), multiplexing, c.said[0]);
+  }
+});
+
+test("git.enabled false leaves the branch out of the status line", async (t) => {
+  for (const enabled of [true, false]) {
+    const l = await lab(t, [{ say: "ok" }]);
+    config(l, { git: { enabled } });
+    const r = await l.type([
+      ["› ", "hi\r"],
+      ["7 out", "\u0004"],
+    ]);
+    assert.equal(r.code, 0, r.err + r.out);
+    assert.equal(r.out.includes("· main"), enabled, r.out);
+  }
+});
+
+test("todo takes one operation at a time and keeps one task in progress", async (t) => {
+  const { said } = await run(t, [
+    [
+      "todo",
+      {
+        op: "init",
+        list: [
+          { phase: "A", items: ["one", "two"] },
+          { phase: "B", items: ["three"] },
+        ],
+      },
+    ],
+    ["todo", { op: "done", task: "one" }],
+    ["todo", { op: "done", task: "nine" }],
+    ["todo", { op: "append", phase: "B", items: ["four"] }],
+    ["todo", { op: "drop", phase: "B" }],
+    ["todo", { op: "rm" }],
+    ["todo", { op: "init", items: [{ text: "an object", state: "open" }] }],
+  ]);
+  assert.match(said[0], /Remaining items \(3\):\n {2}- one \[in_progress\] \(A\)/);
+  assert.match(said[1], /two \[in_progress\][^]*Phase A: 1 of 2 closed[^]*\[x\] one/);
+  assert.match(said[2], /Errors: there is no task nine/);
+  assert.match(said[3], /three \[pending\] \(B\)[^]*four \[pending\]/);
+  assert.match(said[4], /\[-\] three\n {2}\[-\] four/);
+  assert.equal(said[5], "Todo list cleared.");
+  assert.match(said[6], /each of `items` is the text of a task/);
+});
+
+test("context_notes replaces its notebook, and manage_skill and learn take omp's words", async (t) => {
+  const body = "Run it twice.";
+  const { l, said } = await run(
+    t,
+    [
+      ["context_notes", {}],
+      ["context_notes", { text: "port 80" }],
+      ["context_notes", { text: "port 81" }],
+      ["context_notes", {}],
+      ["manage_skill", { action: "update", name: "twice", description: "d", body }],
+      ["manage_skill", { action: "create", name: " Twice ", description: "d", body }],
+      ["manage_skill", { action: "create", name: "twice", description: "d", body }],
+      [
+        "learn",
+        {
+          memory: "The port is 81.",
+          skill: { action: "update", name: "twice", description: "again", body },
+        },
+      ],
+    ],
+    { autolearn: { enabled: true } },
+  );
+  assert.ok(offered(l).some((f) => f.name === "learn"));
+  assert.match(said[0], /No context notes/);
+  assert.equal(said[3], "port 81");
+  assert.match(said[4], /there is no skill twice/);
+  assert.match(said[5], /saved/);
+  assert.match(said[6], /use update/);
+  assert.match(said[7], /kept|known|saved/);
+  assert.match(
+    readFileSync(join(l.root, "config", "skills", "twice", "SKILL.md"), "utf8"),
+    /again/,
+  );
+});
+
+test("wait blocks until a job ends, and says when there is nothing to wait for", async (t) => {
+  const { said } = await run(t, [
+    ["wait", {}],
+    ["bash", { command: "sleep 2; echo ripe", background: true, name: "fruit" }],
+    ["wait", {}],
+    ["wait", {}],
+  ]);
+  assert.equal(said[0], "Nothing to wait for");
+  assert.match(said[2], /ripe[^]*ended with 0/);
+  assert.equal(said[3], "Nothing to wait for");
+});
+
+test("checkpoint and rewind are offered when set, and rewind is asked for", async (t) => {
+  const l = await lab(t, [
+    { calls: [["checkpoint", { goal: "find the port" }]] },
+    { say: "forgot" },
+    { calls: [["rewind", { report: "it is 81" }]] },
+    { say: "done" },
+  ]);
+  config(l, { checkpoint: { enabled: true } });
+  await l.pipe("go\n");
+  const sent = JSON.stringify(l.asked.map((a) => a.body.messages));
+  assert.match(sent, /Checkpoint: find the port/);
+  assert.match(sent, /You MUST call rewind/);
+  assert.match(JSON.stringify(l.asked.at(-1).body.messages), /went back[^"]*it is 81/);
+});
+
+const FORM = `<form>
+<p>Before we deploy.</p>
+<fieldset><legend>Database</legend>
+<label><input type="radio" name="db" value="pg" checked> Postgres</label>
+<label><input type="radio" name="db" value="lite"> SQLite</label>
+</fieldset>
+<p>What else?</p>
+<input type="checkbox" name="extra" value="ci" id="ci"><label for="ci">CI</label>
+<input type="checkbox" name="extra" value="docs"> <label>Docs</label>
+<label>Replicas <input type="number" name="replicas" value="1" max="10"></label>
+<label>Name <input name="title" value="api" pattern="[a-z]+"></label>
+<input type="hidden" name="v" value="2">
+<booldeck yes="Keep" no="Drop"><card name="logs"><p>Keep the logs?</p></card></booldeck>
+</form>`;
+
+test("ask walks a whole form in the terminal and checks each answer", async (t) => {
+  const l = await lab(t, [{ calls: [["ask", { html: FORM }]] }, { say: "done" }]);
+  const r = await l.type([
+    ["› ", "go\r"],
+    ["Database", "2\r"],
+    ["What else?", "1, terraform\r"],
+    ["Replicas", "99\r"],
+    ["at most 10", "7\r"],
+    ["Name", "\r"],
+    ["Keep the logs?", "1\r"],
+    ["14 out", "\u0004"],
+  ]);
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.match(r.out, /Other \(type your own\)/);
+  const said = answers(l)[0];
+  assert.match(said, /^User answers:\n/);
+  assert.deepEqual(JSON.parse(said.slice(said.indexOf("{"))), {
+    db: "lite",
+    extra: ["ci", "terraform"],
+    replicas: 7,
+    title: "api",
+    v: "2",
+    logs: true,
+  });
+});
+
+test("a form nobody fills in submits what it holds after ask.timeout", async (t) => {
+  const l = await lab(t, [{ calls: [["ask", { html: FORM }]] }, { say: "done" }]);
+  config(l, { ask: { timeout: 1 } });
+  const r = await l.type([
+    ["› ", "go\r"],
+    ["14 out", "\u0004"],
+  ]);
+  assert.equal(r.code, 0, r.err + r.out);
+  const said = answers(l)[0];
+  assert.match(said, /^No answer before the timeout/);
+  assert.deepEqual(JSON.parse(said.slice(said.indexOf("{"))), {
+    db: "pg",
+    replicas: 1,
+    title: "api",
+    v: "2",
+  });
+});
+
+test("read sums up a long code file and leaves ranges as they are", async (t) => {
+  const body = Array.from({ length: 30 }, (_, k) => `    step(${k});`).join("\n");
+  const note = Array.from({ length: 8 }, (_, k) => `// line ${k} of the note`).join("\n");
+  const code = `${note}\nclass Box {\n  open() {\n${body}\n  }\n  shut() {\n${body}\n  }\n  tiny() {\n    return 1;\n  }\n}\nfunction far() {\n${body}\n}\n`;
+  const limits = { read: { summarize: { unfoldUntil: 0 } } };
+  const prepare = (l) => {
+    put(l, "box.js", code);
+    put(l, "box.txt", code);
+  };
+  const { said } = await run(
+    t,
+    [
+      ["read", { path: "box.js" }],
+      ["read", { path: "box.js:12-13" }],
+      ["read", { path: "box.txt" }],
+    ],
+    limits,
+    prepare,
+  );
+  assert.match(
+    said[0],
+    /class Box \{\n\d+\t {2}open\(\) \{\n…\n\d+\t {2}\}\n\d+\t {2}shut\(\) \{\n…/,
+  );
+  assert.match(said[0], /return 1;/);
+  assert.match(said[0], /function far\(\) \{\n…\n/);
+  assert.doesNotMatch(said[0], /line 3 of the note|step\(/);
+  assert.match(said[0], /\[…\d+ln elided; re-read needed ranges, e\.g\. box\.js:2-8,/);
+  assert.match(said[1], /step\(/);
+  assert.match(said[2], /line 3 of the note/);
+  const off = await run(
+    t,
+    [["read", { path: "box.js" }]],
+    { read: { summarize: { enabled: false } } },
+    prepare,
+  );
+  assert.match(off.said[0], /step\(29\)/);
+});
+
+test("magic mode has a second model write what the first one asks for", async (t) => {
+  const write = (edits) => ({ say: JSON.stringify({ edits }) });
+  const l = await lab(t, [
+    { calls: [["edit", { input: "# a.js\nSet retries to 3.\n# b.js\nRename it.\n" }]] },
+    write([{ old_string: "retries = 9", new_string: "retries = 3" }]),
+    write([{ old_string: "retries = 1", new_string: "retries = 3" }]),
+    write([{ old_string: "nowhere", new_string: "x" }]),
+    write([{ old_string: "nowhere", new_string: "x" }]),
+    write([{ old_string: "nowhere", new_string: "x" }]),
+    { say: "done" },
+  ]);
+  config(l, { edit: { mode: "magic", magic: { model: "writer" } } });
+  put(l, "a.js", "let retries = 1;\nrun();\n");
+  put(l, "b.js", "keep();\n");
+  await l.pipe("go\n");
+  assert.equal(file(l, "a.js"), "let retries = 3;\nrun();\n");
+  assert.equal(file(l, "b.js"), "keep();\n");
+  assert.equal(l.asked[1].body.model, "writer");
+  assert.match(JSON.stringify(l.asked[2].body.messages), /not in the file/);
+  const said = answers(l)[0];
+  assert.match(said, /\[a\.js\] changed\n@@ line 1\n-let retries = 1;\n\+let retries = 3;/);
+  assert.match(said, /\[b\.js\] not applied: `nowhere` is not in the file/);
+});
+
+test("find.verifyModel names the judge and find.hitThreshold what counts", async (t) => {
+  const l = await lab(t, [
+    { calls: [["find", { query: "where the retry delay grows", grep_keywords: ["backoff"] }]] },
+    { say: '{"1":0.9,"2":0.05}' },
+    { say: "done" },
+  ]);
+  config(l, { find: { verifyModel: "judge-7", hitThreshold: 0.01 } });
+  put(l, "net.js", "function backoff(n) {\n  return 2 ** n; // retry delay grows\n}\n");
+  put(l, "other.js", "// backoff button\n");
+  await l.pipe("go\n");
+  assert.equal(l.asked[1].body.model, "judge-7");
+  assert.match(answers(l)[0], /^2 hits for .* \(τ 0\.01\)/);
+});
+
+test("ask.enabled, lsp.workspaceDiagnostics and edit.blackbox are kept to", async (t) => {
+  const a = await run(t, [["lsp", { action: "diagnostics", path: "*" }]], {
+    ask: { enabled: false },
+    lsp: { workspaceDiagnostics: false },
+  });
+  assert.ok(!offered(a.l).some((f) => f.name === "ask"));
+  assert.match(a.said[0], /lsp\.workspaceDiagnostics/);
+
+  for (const enabled of [true, false]) {
+    const b = await run(
+      t,
+      [["edit", { path: "ok.py", old: "x = 1", new: "x = (" }]],
+      { edit: { blackbox: { enabled } } },
+      (l) => put(l, "ok.py", "x = 1\n"),
+    );
+    assert.match(b.said[0], /now has errors/);
+    const kept = join(b.l.root, "state", b.l.state()[0], "blackbox.jsonl");
+    assert.equal(existsSync(kept), enabled);
+  }
+});
+
+test("bash.direnv loads .envrc, within its time, unless off", async (t) => {
+  for (const [bash, script, said] of [
+    [{}, "echo 'export WHO=mine'", "got mine"],
+    [{ direnv: "off" }, "echo 'export WHO=mine'", "got"],
+    [{ direnvLoadTimeoutMs: 1000 }, "sleep 20; echo 'export WHO=mine'", "got"],
+  ]) {
+    const a = await run(t, [["bash", { command: 'echo "got $WHO"' }]], { bash }, (l) => {
+      put(l, ".envrc", "");
+      mkdirSync(join(l.src, "bin"));
+      writeFileSync(join(l.src, "bin", "direnv"), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+      l.env.PATH = `${join(l.src, "bin")}:${l.env.PATH}`;
+    });
+    assert.equal(a.said[0].trim(), said, JSON.stringify(bash));
+  }
+});

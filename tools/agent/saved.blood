@@ -154,6 +154,7 @@ pub fn sessions(what: str, name: str, words: [str], days: u64, yes: bool, me: st
             if name.is_empty() { fail Failed { why: "it is `sessions $what FILE`" } }
             let run: Vec<str> = [me.clone(), "chat"]
             for w in words { run.push(w.clone()) }
+            if what == "record" { start_recorded(name) }
             let all = if what == "play" { player(name) } else { recorder(name, run) }
             let cmd = std.sys.command(all[0])
             for k in 1..all.len() { std.sys.arg(mut cmd, all[k]) }
@@ -179,7 +180,7 @@ priv fn clean(days: u64, yes: bool) -> u8 needs { Machine, std.sys.Stdio } fails
     let line = std.sys.Clock.wall().ns - days.to_i64() * 86_400_000_000_000
     let n: u64 = 0
     for e in std.sys.Fs.list(desk_of("")) ?? [] {
-        if !(e.kind is .Dir) || e.hidden { continue }
+        if !(e.kind is .Dir) || e.hidden || e.name == "archive" { continue }
         let at = desk_of(e.name)
         let newest = std.sys.Fs.stat(at)?.modified.ns
         for f in std.sys.Fs.list(at) ?? [] { let s = std.sys.Fs.stat(std.path.join(at, f.name)) ?? continue; newest = std.num.max(newest, s.modified.ns) }
@@ -343,11 +344,12 @@ pub fn Talk.restore(mut t: Talk) needs { Machine } fails { Failed } {
 /// A short title for a chat after its first answer, by the model or a cheaper one.
 pub fn Talk.name_it(mut t: Talk, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty } {
     let how = t.set.word("", "chat", "titles", "false")
+    let smol = t.set.role("smol")
     if how == "false" || !t.kept.title.is_empty() || !(t.kept.engine is .Local) { return }
     let all = exchanges(t.name)
     if all.len() != 1 { return }
     let mind = t.mind.clone()
-    if how != "true" { mind.model = how }
+    if how != "true" { mind.model = how } else if !smol.is_empty() { mind.model = smol }
     let ask: str = "Give this talk a title of at most six words. Answer with the title only.\n\n${clip(all[0].asked, 2_000)}\n\n${clip(all[0].said, 2_000)}"
     let got = try mind.aside_answer([], ask, mut v)
     if got is .Ok(title) { t.kept.title = one_line(std.text.trim_matches(std.text.trim(title), "\""), 80); let _ = try t.settle() }

@@ -63,7 +63,7 @@ pub layer Halt.Wire(wanted: view std.sync.Shared<std.sync.Atomic<bool>>, mail: v
     fn rearm() { std.sync.Shared.with(wanted) { w => std.sync.Atomic.store(w, false, .Release) } }
 }
 
-pub layer Person.Wire(kind: Wire, folder: view std.sync.Shared<std.sync.Mutex<str>>, mail: view std.sync.Shared<std.sync.Mutex<Mail>>): Person needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc, Halt } {
+pub layer Person.Wire(kind: Wire, folder: view std.sync.Shared<std.sync.Mutex<str>>, mail: view std.sync.Shared<std.sync.Mutex<Mail>>): Person needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc, Halt, Addons } {
     fn there() -> bool { true }
     fn ask(q: Ask) -> Option<str> {
         let at = ""
@@ -83,20 +83,30 @@ pub layer Person.Wire(kind: Wire, folder: view std.sync.Shared<std.sync.Mutex<st
 }
 
 /// Puts a question to the other program and waits for its answer.
-priv fn ask_far(kind: Wire, desk: str, q: Ask, mail: std.sync.Shared<std.sync.Mutex<Mail>>) -> Option<str> needs { std.sys.Stdio, std.sys.Clock, std.os.Libc, Halt } {
+priv fn ask_far(kind: Wire, desk: str, q: Ask, mail: std.sync.Shared<std.sync.Mutex<Mail>>) -> Option<str> needs { std.sys.Stdio, std.sys.Clock, std.os.Libc, Halt, Addons } {
     let id = "q-${std.sys.Clock.wall().ns}"
+    let session = std.json.encode(std.path.file_name(desk) ?? "")
+    // Only an editor that said it shows forms is given one.
+    if q.kind == "form" && !(kind is .Acp && Addons.noted("acp forms") == "1") { return .None }
     let line = if q.kind == "call" {
         if kind is .Acp { return .None }
         "{\"type\":\"call\",\"id\":\"$id\",\"text\":${std.json.encode(q.text)},\"input\":${if q.choices.is_empty() { "null" } else { q.choices[0].clone() }}}"
+    } else if kind is .Acp && q.kind == "form" {
+        "{\"jsonrpc\":\"2.0\",\"id\":\"$id\",\"method\":\"elicitation/create\",\"params\":{\"sessionId\":$session,\"mode\":\"form\",\"message\":${std.json.encode(q.text)},\"requestedSchema\":${q.choices[0]}}}"
+    } else if kind is .Acp && q.kind == "ask" && !q.choices.is_empty() {
+        // A question with choices goes as leave with one button for each.
+        let options: Vec<str> = ["{\"optionId\":${std.json.encode(c)},\"name\":${std.json.encode(c)},\"kind\":\"allow_once\"}" for c in q.choices]
+        "{\"jsonrpc\":\"2.0\",\"id\":\"$id\",\"method\":\"session/request_permission\",\"params\":{\"sessionId\":$session,\"toolCall\":{\"toolCallId\":\"$id\",\"title\":${std.json.encode(q.text)}},\"options\":[${std.text.join(options, ",")}]}}"
     } else if kind is .Acp {
-        // It knows only leave to do something, which is what is asked most.
+        // It has no way to ask for words.
         if q.kind != "allow" { return .None }
-        "{\"jsonrpc\":\"2.0\",\"id\":\"$id\",\"method\":\"session/request_permission\",\"params\":{\"sessionId\":${std.json.encode(std.path.file_name(desk) ?? "")},\"toolCall\":{\"toolCallId\":\"$id\",\"title\":${std.json.encode(q.text)}},\"options\":[{\"optionId\":\"y\",\"name\":\"Yes\",\"kind\":\"allow_once\"},{\"optionId\":\"a\",\"name\":\"Always\",\"kind\":\"allow_always\"},{\"optionId\":\"n\",\"name\":\"No\",\"kind\":\"reject_once\"}]}}"
+        "{\"jsonrpc\":\"2.0\",\"id\":\"$id\",\"method\":\"session/request_permission\",\"params\":{\"sessionId\":$session,\"toolCall\":{\"toolCallId\":\"$id\",\"title\":${std.json.encode(q.text)}},\"options\":[{\"optionId\":\"y\",\"name\":\"Yes\",\"kind\":\"allow_once\"},{\"optionId\":\"a\",\"name\":\"Always\",\"kind\":\"allow_always\"},{\"optionId\":\"n\",\"name\":\"No\",\"kind\":\"reject_once\"}]}}"
     } else { "{\"type\":\"question\",\"id\":\"$id\",\"kind\":${std.json.encode(q.kind)},\"text\":${std.json.encode(q.text)},\"choices\":${std.json.encode(q.choices)}}" }
     if (try std.sys.Stdio.write_out("$line\n")) is .Err(_) { return .None }
     while !Halt.asked() {
         if take_mail(mail, { v => text_at(v, "id") == id }) is .Some(v) {
-            if kind is .Acp { let o = dig(v, ["result", "outcome"]); return .Some(if text_at(o, "outcome") == "selected" { text_at(o, "optionId") } else { "n" }) }
+            if kind is .Acp && q.kind == "form" { return .Some(if text_at(dig(v, ["result"]), "action") == "accept" { dig(v, ["result", "content"]).encode() } else { "cancel" }) }
+            if kind is .Acp { let o = dig(v, ["result", "outcome"]); return .Some(if text_at(o, "outcome") == "selected" { text_at(o, "optionId") } else if q.kind == "allow" { "n" } else { "" }) }
             if q.kind == "call" { return .Some("{\"text\":${std.json.encode(text_at(v, "answer"))},\"error\":${std.json.encode(text_at(v, "error"))}}") }
             return .Some(text_at(v, "answer"))
         }
@@ -264,7 +274,7 @@ priv fn editor(w: Wish, mail: std.sync.Shared<std.sync.Mutex<Mail>>) -> u8 needs
 
 priv fn answer_editor(w: Wish, method: str, p: std.json.Value, mut open: Vec<Talk>) -> str needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed } {
     match method {
-        "initialize" => "{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true,\"promptCapabilities\":{\"embeddedContext\":true}},\"authMethods\":[]}",
+        "initialize" => { if !(dig(p, ["clientCapabilities", "elicitation", "form"]) is .Null) { Addons.note("acp forms", "1") }; "{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true,\"promptCapabilities\":{\"embeddedContext\":true}},\"authMethods\":[]}" },
         "session/new" | "session/load" => {
             let dir = text_at(p, "cwd")
             let again = if method == "session/load" { text_at(p, "sessionId") } else { "" }

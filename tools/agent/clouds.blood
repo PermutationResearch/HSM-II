@@ -19,14 +19,16 @@ priv fn plain_part(word: str) -> bool {
 /// The clouds, as this shell is set up for them. One that is not has no address.
 priv fn cloud_places() -> Vec<Provider> needs { std.sys.Env } {
     let zone = first_set(["AWS_REGION", "AWS_DEFAULT_REGION"])
-    let project = first_set(["ANTHROPIC_VERTEX_PROJECT_ID", "GOOGLE_CLOUD_PROJECT"])
-    let part = first_set(["CLOUD_ML_REGION", "GOOGLE_CLOUD_LOCATION"])
+    let project = first_set(["ANTHROPIC_VERTEX_PROJECT_ID", "GOOGLE_CLOUD_PROJECT", "GCP_PROJECT", "GCLOUD_PROJECT"])
+    let part = first_set(["CLOUD_ML_REGION", "GOOGLE_VERTEX_LOCATION", "GOOGLE_CLOUD_LOCATION", "VERTEX_LOCATION"])
+    // A service account's file is read by gcloud only for its default sign-in.
+    let token = if first_set(["GOOGLE_APPLICATION_CREDENTIALS"]).is_empty() { "gcloud auth print-access-token" } else { "gcloud auth application-default print-access-token" }
     if part.is_empty() { part = "global" }
     let host: str = match part { "global" => "aiplatform.googleapis.com", "us" | "eu" => "aiplatform.$part.rep.googleapis.com", _ => "$part-aiplatform.googleapis.com" }
     [
         Provider { name: "bedrock", tongue: .Claude, cloud: .Amazon, plain: true, env: "AWS_BEARER_TOKEN_BEDROCK",
             url: if plain_part(zone) { "https://bedrock-mantle.$zone.api.aws/anthropic/v1" } else { "" } },
-        Provider { name: "vertex", tongue: .Claude, cloud: .Google, plain: true, command: "gcloud auth print-access-token",
+        Provider { name: "vertex", tongue: .Claude, cloud: .Google, plain: true, command: token.clone(),
             url: if plain_part(project) && plain_part(part) { "https://$host/v1/projects/$project/locations/$part/publishers" } else { "" } },
     ]
 }
@@ -36,7 +38,7 @@ pub fn Provider.unset(p: Provider) -> str {
     match p.cloud {
         .Amazon => "set AWS_REGION, such as us-east-1, to use bedrock",
         .Google => "set GOOGLE_CLOUD_PROJECT to use vertex, and GOOGLE_CLOUD_LOCATION if not global",
-        .Nobody => "the provider ${p.name} has no url",
+        .Nobody => if p.wants.is_empty() { "the provider ${p.name} has no url" } else { "set ${p.wants} to use ${p.name}" },
     }
 }
 

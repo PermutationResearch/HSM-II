@@ -29,6 +29,8 @@ pub fn packs(root: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
         for n in here { out.push(std.path.join(folder, n)); seen.push(n.clone()) }
         if root.is_empty() { break }
     }
+    // Folders named for this run with `--plugin-dir`.
+    for d in std.text.split(std.sys.Env.var("AGENT_PLUGIN_DIRS") ?? "", ":") { if !d.is_empty() { out.push(d.clone()) } }
     out
 }
 

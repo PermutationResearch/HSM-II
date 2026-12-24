@@ -137,16 +137,30 @@ pub fn Shop.table(s: Shop, path: str, part: str) -> str needs { Machine } fails 
 }
 
 @derive(std.Json)
-priv struct Glob { pattern: str, kind: str = "file", limit: u64 = 200, newest: bool = false }
+priv struct Glob { pattern: str = "", path: str = "", kind: str = "file", limit: u64 = 200, newest: bool = true, gitignore: bool = true, hidden: bool = true }
 
 /// Names of files, without those Git ignores.
 pub fn Shop.glob(s: Shop, input: str) -> str needs { Machine } fails { Failed } {
     let a = given<Glob>("glob", input)?
-    let list = s.run(["/bin/bash", "-c", "git ls-files -co --exclude-standard -z 2>/dev/null | tr '\\0' '\\n' | sort -u || true; git rev-parse --git-dir >/dev/null 2>&1 || find . -type f -not -path '*/.git/*' | sed 's/^..//'"], 60)?
+    // omp puts the pattern in `path`; several with `;` between them.
+    let patterns: Vec<str> = []
+    for p in std.text.split(if a.pattern.is_empty() { a.path.clone() } else { a.pattern.clone() }, ";") {
+        let one = std.text.trim(p)
+        if !one.is_empty() { patterns.push(if one == "." || one == "/" { "**" } else { one }) }
+    }
+    if patterns.is_empty() { patterns.push("**") }
+    let ignored = "git ls-files -co --exclude-standard -z 2>/dev/null | tr '\\0' '\\n' | sort -u || true; git rev-parse --git-dir >/dev/null 2>&1 || find . -type f -not -path '*/.git/*' | sed 's/^..//'"
+    let every = "find . -type f -not -path '*/.git/*' | sed 's/^..//' | sort"
+    let list = s.run(["/bin/bash", "-c", if a.gitignore { ignored } else { every }], 60)?
     let found: Vec<str> = []
     for f in std.text.lines(list.text) {
         let name = if a.kind == "folder" { std.path.parent(f) ?? "" } else { f.clone() }
-        if name.is_empty() || found.contains(name) && a.kind == "folder" || !glob_fits(a.pattern, name) { continue }
+        if name.is_empty() || found.contains(name) && a.kind == "folder" { continue }
+        if !a.hidden && (name.starts_with(".") || name.contains("/.")) { continue }
+        // A folder or a file named as it is stands for what is under it.
+        let fits_one = false
+        for p in patterns { if glob_fits(p, name) || name.starts_with("$p/") { fits_one = true } }
+        if !fits_one { continue }
         found.push(name)
     }
     if a.newest {
@@ -156,7 +170,7 @@ pub fn Shop.glob(s: Shop, input: str) -> str needs { Machine } fails { Failed } 
         found = [t.1.clone() for t in times]
     }
     if found.is_empty() { return "No files." }
-    let n = std.num.min(found.len(), std.num.clamp(a.limit, 1, 2_000))
+    let n = std.num.min(found.len(), std.num.clamp(a.limit, 1, 200))
     let shown = [f.clone() for f in found[0..n]]
     "${std.text.join(shown, "\n")}${if n < found.len() { "\n[${found.len() - n} more]" } else { "" }}"
 }

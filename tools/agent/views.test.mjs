@@ -20,7 +20,8 @@ ${body}
   );
   return path;
 };
-const seen = (l) => (existsSync(join(l.root, "log")) ? readFileSync(join(l.root, "log"), "utf8") : "");
+const seen = (l) =>
+  existsSync(join(l.root, "log")) ? readFileSync(join(l.root, "log"), "utf8") : "";
 
 test("a module hooks into the line one types in", async (t) => {
   const l = await lab(t, [{ say: "ok" }]);
@@ -62,8 +63,12 @@ pi.registerCommand("fill", { handler: async (args, ctx) => ctx.ui.setEditorText(
 test("views: an overlay over the talk, contexts, pictures, paste, the light theme", async (t) => {
   const l = await lab(t, [{ say: "earlier words of the model" }]);
   mkdirSync(join(l.root, "config"), { recursive: true });
-  writeFileSync(join(l.root, "config", "config.json"), JSON.stringify({ chat: { theme: "light" } }));
-  const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+  writeFileSync(
+    join(l.root, "config", "config.json"),
+    JSON.stringify({ chat: { theme: "light" } }),
+  );
+  const png =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
   const file = module(
     l,
     `const Who = createContext("nobody");
@@ -131,7 +136,9 @@ test("a view lends the terminal to a program", async (t) => {
     render: () => ["PRESS"],
     handleInput: async () => {
       await ui.suspend(() => spawnSync("sh", ["-c", 'printf "WHO? "; read x; printf "GOT-%s;\\\\n" "$x"'], { stdio: "inherit" }));
-      note({ back: true });
+      const bun = globalThis.Bun;
+      if (bun) await ui.suspend(() => bun.spawn(["sh", "-c", "echo BUN-$((1+1))"], { stdin: "inherit", stdout: "inherit" }).exited);
+      note({ back: true, bun: !!bun });
       done();
     },
   }));
@@ -151,26 +158,41 @@ test("a view lends the terminal to a program", async (t) => {
   assert.equal(r.code, 0, r.err + r.out);
   assert.match(r.out, /GOT-bob;/);
   assert.match(seen(l), /"back":true/);
+  if (/"bun":true/.test(seen(l))) assert.match(r.out, /BUN-2/);
 });
 
 test("steps left are brought up again, with todo.reminders", async (t) => {
-  const steps = { items: [{ text: "write the thing", state: "open" }] };
-  const done = { items: [{ text: "write the thing", state: "done" }] };
-  const l = await lab(t, [{ calls: [["todo", steps]] }, { say: "stopping early" }, { calls: [["todo", done]] }, { say: "all done" }]);
+  const steps = { op: "init", items: ["write the thing"] };
+  const done = { op: "done", task: "write the thing" };
+  const l = await lab(t, [
+    { calls: [["todo", steps]] },
+    { say: "stopping early" },
+    { calls: [["todo", done]] },
+    { say: "all done" },
+  ]);
   mkdirSync(join(l.root, "config"), { recursive: true });
-  writeFileSync(join(l.root, "config", "config.json"), JSON.stringify({ todo: { reminders: true } }));
-  const file = module(l, `pi.on("todo_reminder", (e) => note({ reminded: e.todos, attempt: e.attempt, of: e.maxAttempts }));`);
+  writeFileSync(
+    join(l.root, "config", "config.json"),
+    JSON.stringify({ todo: { reminders: true } }),
+  );
+  const file = module(
+    l,
+    `pi.on("todo_reminder", (e) => note({ reminded: e.todos, attempt: e.attempt, of: e.maxAttempts }));`,
+  );
   const r = await l.pipe("go\n", "-e", file);
   assert.equal(r.code, 0, r.err + r.out);
   assert.equal(l.asked.length, 4, r.out);
   assert.match(l.asked[2].body.messages.at(-1).content, /not done:\n- write the thing/);
-  assert.match(seen(l), /\{"reminded":\[\{"content":"write the thing","status":"pending"\}\],"attempt":1,"of":3\}/);
+  assert.match(
+    seen(l),
+    /\{"reminded":\[\{"content":"write the thing","status":"in_progress"\}\],"attempt":1,"of":3\}/,
+  );
 });
 
 test("a module answers the plan review while the editor is open", async (t) => {
   const l = await lab(t, [{ say: "THE PLAN" }, { say: "carried out" }]);
   const editor = join(l.root, "editor.sh");
-  writeFileSync(editor, '#!/bin/sh\necho EDITING > /dev/tty\nsleep 20\n', { mode: 0o755 });
+  writeFileSync(editor, "#!/bin/sh\necho EDITING > /dev/tty\nsleep 20\n", { mode: 0o755 });
   const file = module(
     l,
     `pi.on("plan_review_requested", (e, ctx) => { setTimeout(() => note({ took: ctx.resolvePlanReview(e.reviewId, "execute") }), 900); });
@@ -196,7 +218,10 @@ pi.on("plan_review_resolved", (e) => note({ choice: e.choice, by: e.by }));`,
 test("a link of a claimed scheme is handed to its module", async (t) => {
   const l = await lab(t, [{ say: "see [Go on](cc:open/1) and [web](https://example.com)" }]);
   mkdirSync(join(l.root, "config"), { recursive: true });
-  writeFileSync(join(l.root, "config", "config.json"), JSON.stringify({ extensionRenderers: { assistantText: true } }));
+  writeFileSync(
+    join(l.root, "config", "config.json"),
+    JSON.stringify({ extensionRenderers: { assistantText: true } }),
+  );
   const file = module(
     l,
     `pi.registerLinkScheme("cc");
@@ -220,7 +245,10 @@ pi.on("link_activate", async ({ url, scheme }, ctx) => note({ url, scheme, can: 
 test("the cache is warmed while the person thinks, unless a module says stop", async (t) => {
   const l = await lab(t, [{ say: "first" }, { say: "." }, { say: "." }]);
   mkdirSync(join(l.root, "config"), { recursive: true });
-  writeFileSync(join(l.root, "config", "config.json"), JSON.stringify({ cache: { warm: true, warmEvery: 1, warmMost: 5 } }));
+  writeFileSync(
+    join(l.root, "config", "config.json"),
+    JSON.stringify({ cache: { warm: true, warmEvery: 1, warmMost: 5 } }),
+  );
   const file = module(
     l,
     `let n = 0;

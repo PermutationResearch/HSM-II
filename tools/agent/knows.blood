@@ -57,6 +57,7 @@ priv fn guide(path: str, within: str, title: str, deep: u64, mut seen: Vec<str>,
 
 /// All instructions that hold here: the person's own, then the project's.
 pub fn Knows.guides(k: Knows) -> str needs { std.sys.Fs, std.sys.Env } {
+    if !run_allows(k.root, "contextFiles", "enabled") { return "" }
     let out: str = ""
     let seen: Vec<str> = []
     guide(std.path.join(k.ours, "AGENTS.md"), k.ours, "The person's own rules", 0, mut seen, mut out)
@@ -73,6 +74,10 @@ pub fn Knows.guides(k: Knows) -> str needs { std.sys.Fs, std.sys.Env } {
         for name in ["AGENTS.md", "CLAUDE.md", ".agent/AGENTS.md"] { guide(std.path.join(above[i], name), top, "The project's own rules", 0, mut seen, mut out) }
     }
     for p in packs(k.root) { pack_guides(p, mut out) }
+    for extra in run_words(k.root, "contextFiles", "extra") {
+        let path = if extra.starts_with("~/") { let rest = extra[2..extra.len()].clone(); std.path.join(k.home, rest) } else if extra.starts_with("/") { extra.clone() } else { std.path.join(k.root, extra) }
+        guide(path, std.path.parent(path) ?? k.root, "Rules the person added", 0, mut seen, mut out)
+    }
     let deeper = k.deeper(k.root, 0)
     if !deeper.is_empty() { out.push("\n\nThese folders have rules of their own. Read the file before you change anything beside or below it:\n") }
     for d in deeper { out.push("\n- ${d[k.root.len() + 1..d.len()]}") }
@@ -81,10 +86,13 @@ pub fn Knows.guides(k: Knows) -> str needs { std.sys.Fs, std.sys.Env } {
 
 /// The rules of a pack: one that always holds is given whole; the others are
 /// named, with what they are about, to be read when they fit.
-priv fn pack_guides(pack: str, mut out: str) needs { std.sys.Fs } {
+priv fn pack_guides(pack: str, mut out: str) needs { std.sys.Fs, std.sys.Env } {
     let listed: str = ""
     for f in pack_rules(pack) {
         let text = std.sys.Fs.read_text(f) ?? continue
+        if !rule_for_agent(text) { continue }
+        // One with a `condition` is said when it is broken, and not before.
+        if !head_value(text, "condition").is_empty() { continue }
         if head_value(text, "alwaysApply") == "true" { out.push("\n\nA rule of a pack, from $f:\n\n${clip(std.text.trim(body_of(text)), LONGEST_GUIDE)}"); continue }
         let about = one_line(head_value(text, "description"), 200)
         if about.is_empty() { continue }
@@ -122,7 +130,8 @@ pub fn Knows.deeper(k: Knows, folder: str, deep: u64) -> Vec<str> needs { std.sy
 }
 
 /// Said again with every question, since long chats forget the beginning.
-pub fn Knows.reminder(k: Knows) -> str needs { std.sys.Fs } {
+pub fn Knows.reminder(k: Knows) -> str needs { std.sys.Fs, std.sys.Env } {
+    if !run_allows(k.root, "rules", "enabled") { return "" }
     let out: str = ""
     for pair in [(k.ours.clone(), k.ours.clone()), (std.path.join(k.root, ".agent"), k.root.clone())] {
         if read_within(std.path.join(pair.0, "RULES.md"), pair.1) is .Some(got) { out.push("${std.text.trim(got.1)}\n") }
@@ -131,7 +140,7 @@ pub fn Knows.reminder(k: Knows) -> str needs { std.sys.Fs } {
 }
 
 /// `{root}`, `{folder}`, `{system}` and `{home}` in a text stand for what they say.
-priv fn Knows.filled(k: Knows, text: str) -> str {
+pub fn Knows.filled(k: Knows, text: str) -> str {
     let out = text.clone()
     for pair in [("{root}", k.root.clone()), ("{folder}", std.path.file_name(k.root) ?? k.root.clone()), ("{system}", if std.os.linux() { "Linux" } else { "macOS" }), ("{home}", k.home.clone())] { out = std.text.replace(out, pair.0, pair.1) }
     out
@@ -161,7 +170,40 @@ pub struct Skill {
     pub own: bool = false
 }
 
+/// A rule with `agents: a, b` is only for those, by the name `--agent-name`
+/// gives this one.
+priv fn rule_for_agent(text: str) -> bool needs { std.sys.Env } {
+    let listed = std.text.trim_matches(head_value(text, "agents"), "[]")
+    if listed.is_empty() { return true }
+    let me = std.sys.Env.var("AGENT_NAME") ?? "main"
+    for one in std.text.split(listed, ",") { if std.text.trim_matches(std.text.trim(one), "\"'") == me { return true } }
+    false
+}
+
 /// One value from the head of a file.
+/// One rule of a file that has a `condition`, whoever it is for.
+pub fn rule_file(path: str) -> Option<Watch> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) ?? return .None
+    let when = std.text.trim_matches(head_value(text, "condition"), "'")
+    if when.is_empty() { return .None }
+    .Some(Watch { when: std.text.replace(when, "\\\\", "\\"), say: "A rule of $path: ${clip(std.text.trim(body_of(text)), LONGEST_GUIDE)}" })
+}
+
+/// The rules of packs that have a `condition`, as patterns and what to say.
+pub fn pack_watches(root: str) -> Vec<Watch> needs { std.sys.Fs, std.sys.Env } {
+    let out: Vec<Watch> = []
+    for pack in packs(root) {
+        for f in pack_rules(pack) {
+            let text = std.sys.Fs.read_text(f) ?? continue
+            let when = std.text.trim_matches(head_value(text, "condition"), "'")
+            // Between double quotes a backslash is written twice.
+            if when.is_empty() || !rule_for_agent(text) { continue }
+            out.push(Watch { when: std.text.replace(when, "\\\\", "\\"), say: "A rule of a pack, from $f: ${clip(std.text.trim(body_of(text)), LONGEST_GUIDE)}" })
+        }
+    }
+    out
+}
+
 priv fn head_value(text: str, key: str) -> str {
     let lines = std.text.lines(text)
     if lines.is_empty() || std.text.trim(lines[0]) != "---" { return "" }
@@ -188,15 +230,45 @@ priv fn body_of(text: str) -> str {
     text.clone()
 }
 
-/// The project's skills, and then the person's own.
+/// The project's skills, and then the person's own. `skills.enabled` turns
+/// discovery off; `skills.extra` and `customDirectories` are always taken.
 pub fn Knows.skills(k: Knows) -> Vec<Skill> needs { std.sys.Fs, std.sys.Env } {
     let out: Vec<Skill> = []
-    for folder in [".claude/skills", ".agents/skills", ".agent/skills", ".omp/skills", "skills"] { k.skills_in(std.path.join(k.root, folder), folder, false, mut out) }
-    let own: Vec<str> = [std.path.join(k.ours, "skills")]
-    for p in packs(k.root) { own.push(std.path.join(p, "skills")) }
-    for h in HOLDERS { own.push(std.path.join(k.home, "$h/skills")) }
-    for o in own { k.skills_in(o, "", true, mut out) }
-    out
+    if run_allows(k.root, "skills", "enabled") {
+        let claude = run_allows(k.root, "skills", "enableClaudeProject")
+        let agents = run_allows(k.root, "skills", "enableAgentsProject")
+        let omp = run_allows(k.root, "skills", "enablePiProject")
+        for folder in [".claude/skills", ".agents/skills", ".agent/skills", ".omp/skills", "skills"] {
+            if folder == ".claude/skills" && !claude || folder == ".agents/skills" && !agents || folder == ".omp/skills" && !omp { continue }
+            k.skills_in(std.path.join(k.root, folder), folder, false, mut out)
+        }
+        let own: Vec<str> = [std.path.join(k.ours, "skills")]
+        for p in packs(k.root) { own.push(std.path.join(p, "skills")) }
+        for h in HOLDERS {
+            if h == ".agents" && !run_allows(k.root, "skills", "enableAgentsUser") || h == ".omp" && !run_allows(k.root, "skills", "enablePiUser") { continue }
+            own.push(std.path.join(k.home, "$h/skills"))
+        }
+        for o in own { k.skills_in(o, "", true, mut out) }
+    }
+    for folder in run_words(k.root, "skills", "customDirectories") { k.skills_in(folder, "", true, mut out) }
+    let only = run_words(k.root, "skills", "includeSkills")
+    let never = run_words(k.root, "skills", "ignoredSkills")
+    let kept: Vec<Skill> = []
+    for s in out {
+        let named = only.is_empty()
+        for p in only { if glob_fits(p, s.name) { named = true } }
+        for p in never { if glob_fits(p, s.name) { named = false } }
+        if named { kept.push(s.clone()) }
+    }
+    // Those named one by one are taken whatever else is said.
+    for at in run_words(k.root, "skills", "extra") {
+        let file = if at.ends_with(".md") { at.clone() } else { std.path.join(at, "SKILL.md") }
+        let text = std.sys.Fs.read_text(file) ?? continue
+        let name = head_value(text, "name")
+        let name = if name.is_empty() { std.path.file_name(std.path.parent(file) ?? "") ?? "skill" } else { name }
+        kept.push(Skill { name: name.clone(), about: one_line(head_value(text, "description"), 160), path: name.clone(), file: file.clone(), own: true })
+    }
+    kept
 }
 
 pub fn Knows.skills_in(k: Knows, folder: str, shown: str, own: bool, mut out: Vec<Skill>) needs { std.sys.Fs } {
@@ -225,12 +297,15 @@ pub fn Knows.skill_text(k: Knows, name: str, file: str) -> str needs { std.sys.F
 }
 
 /// A question the person has written down to ask again.
-pub struct Saying { pub name: str, pub about: str, priv text: str }
+pub struct Saying { pub name: str, pub about: str, priv text: str, pub side: bool = false }
 
 pub fn Knows.sayings(k: Knows) -> Vec<Saying> needs { std.sys.Fs, std.sys.Env } {
     let out: Vec<Saying> = []
     let folders: Vec<str> = []
-    for h in HOLDERS { folders.push(std.path.join(k.root, "$h/commands")) }
+    for h in HOLDERS {
+        if h == ".claude" && !run_allows(k.root, "commands", "enableClaudeProject") || h == ".opencode" && !run_allows(k.root, "commands", "enableOpencodeProject") { continue }
+        folders.push(std.path.join(k.root, "$h/commands"))
+    }
     folders.push(std.path.join(k.ours, "commands"))
     for p in packs(k.root) { folders.push(std.path.join(p, "commands")); for f in pack_sayings(p) { folders.push(f.clone()) } }
     for h in HOLDERS { folders.push(std.path.join(k.home, "$h/commands")) }
@@ -256,7 +331,7 @@ priv fn sayings_in(folder: str, before: str, mut out: Vec<Saying>) needs { std.s
         for s in out { if s.name == name { known = true } }
         if known { continue }
         let text = std.sys.Fs.read_text(std.path.join(folder, e.name)) ?? continue
-        out.push(Saying { name, about: one_line(head_value(text, "description"), 100), text: body_of(text) })
+        out.push(Saying { name, about: one_line(head_value(text, "description"), 100), text: body_of(text), side: head_value(text, "side") == "true" })
     }
 }
 
@@ -278,7 +353,9 @@ pub fn Saying.with(s: Saying, given: str) -> str {
 
 /// Settings from files. The project's may not decide what we may reach, whom we
 /// talk to, or what runs without asking: anyone can write a project.
-pub struct Settings { priv own: std.json.Value, priv profile: std.json.Value, priv project: std.json.Value }
+pub struct Settings { priv own: std.json.Value, priv profile: std.json.Value, priv project: std.json.Value, priv over: std.json.Value = .Null, priv run: std.json.Value = .Null }
+
+priv const OMP_DEFAULTS: str = "{\"chat\":{\"think\":\"high\"},\"todo\":{\"reminders\":true},\"sampling\":{\"text_verbosity\":\"low\"}}"
 
 priv const PROJECT_MAY: [str; 6] = ["think", "context", "todo", "titles", "check", "tidy"]
 
@@ -294,7 +371,8 @@ pub fn settings(root: str, profile: str) -> Settings needs { std.sys.Fs, std.sys
     if name.contains("/") { fail Failed { why: "a profile is a name, not a path" } }
     let path = std.path.join(ours, "profiles/$name.json")
     if !name.is_empty() && !(std.sys.Fs.exists(path) ?? false) { fail Failed { why: "there is no profile $name: $path" } }
-    Settings { own: settings_file(std.path.join(ours, "config.json"))?, profile: if name.is_empty() { .Null } else { settings_file(path)? }, project: settings_file(std.path.join(root, ".agent/config.json"))? }
+    let given = std.json.Value.parse(std.sys.Env.var("AGENT_OVERLAY") ?? "") ?? std.json.Value.Null
+    Settings { run: given, own: settings_file(std.path.join(ours, "config.json"))?, profile: if name.is_empty() { .Null } else { settings_file(path)? }, project: settings_file(std.path.join(root, ".agent/config.json"))? }
 }
 
 priv fn setting_in(v: std.json.Value, part: str, key: str) -> Option<std.json.Value> {
@@ -303,11 +381,63 @@ priv fn setting_in(v: std.json.Value, part: str, key: str) -> Option<std.json.Va
     .None
 }
 
+/// A setting that holds in a folder, for those that have no settings at hand.
+pub fn run_setting(root: str, part: str, key: str) -> Option<std.json.Value> needs { std.sys.Fs, std.sys.Env } {
+    match (try settings(root, "")) { .Ok(s) => s.value(part, key), .Err(_) => .None }
+}
+
+/// Whether it was not turned off.
+pub fn run_allows(root: str, part: str, key: str) -> bool needs { std.sys.Fs, std.sys.Env } {
+    match run_setting(root, part, key) { .Some(v) => v.as_bool() ?? true, .None => true }
+}
+
+priv fn run_words(root: str, part: str, key: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    let out: Vec<str> = []
+    if run_setting(root, part, key) is .Some(v) { for x in parts_of(v) { if x.as_str() is .Some(s) { out.push(s.clone()) } } }
+    out
+}
+
 /// A setting for one command, such as `chat`, or for all.
 pub fn Settings.value(s: Settings, part: str, key: str) -> Option<std.json.Value> {
+    let own = s.stored(part, key)
+    for a in OMP_NAMES {
+        if a.0 != part || a.1 != key { continue }
+        // omp's group of the same name, such as `spelling`, is not a value of ours.
+        if own is .Some(v) && !(v is .Object { .. }) { return .Some(v.clone()) }
+        return s.stored(a.2, a.3)
+    }
+    own
+}
+
+priv const OMP_NAMES: [(str, str, str, str); 13] = [
+    ("chat", "spelling", "spelling", "typoDetection"), ("chat", "autocorrect", "spelling", "autocorrect"),
+    ("chat", "words", "spelling", "autocomplete"), ("chat", "emoji", "chat", "emojiAutocomplete"),
+    ("voice", "aloud", "speech", "enabled"), ("voice", "speed", "speech", "speed"), ("voice", "voice", "speech", "voice"),
+    ("voice", "language", "stt", "language"), ("voice", "submit", "stt", "submitTrigger"),
+    ("voice", "live", "live", "model"), ("voice", "live_voice", "live", "voice"),
+    ("voice", "input", "live", "inputDevice"), ("voice", "live_minutes", "live", "idleStopMinutes"),
+]
+
+priv fn Settings.stored(s: Settings, part: str, key: str) -> Option<std.json.Value> {
+    if setting_in(s.over, part, key) is .Some(v) { return .Some(v.clone()) }
+    if setting_in(s.run, part, key) is .Some(v) { return .Some(v.clone()) }
     if setting_in(s.profile, part, key) is .Some(v) { return .Some(v.clone()) }
     if one_of(PROJECT_MAY, key) && setting_in(s.project, part, key) is .Some(v) { return .Some(v.clone()) }
-    setting_in(s.own, part, key)
+    if setting_in(s.own, part, key) is .Some(v) { return .Some(v.clone()) }
+    // `"defaults": {"set": "omp"}` takes omp's choices where ours spend less.
+    let chosen = setting_in(s.own, "defaults", "set")?
+    if chosen.as_str() != .Some("omp") { return .None }
+    let preset = std.json.Value.parse(OMP_DEFAULTS) ?? std.json.Value.Null
+    match setting_in(preset, part, key) { .Some(v) => .Some(v.clone()), .None => .None }
+}
+
+/// What this run's flags say of it, and nothing else.
+pub fn Settings.for_run(s: Settings, part: str, key: str) -> Option<std.json.Value> { setting_in(s.run, part, key) }
+
+/// The same settings with one of them given for this run.
+pub fn Settings.with(s: Settings, part: str, key: str, value: str) -> Settings {
+    let one = std.json.Value.parse("{${std.json.encode(part)}:{${std.json.encode(key)}:${std.json.encode(value)}}}") ?? std.json.Value.Null
+    Settings { over: one, ..s.clone() }
 }
 
 pub fn Settings.yes(s: Settings, part: str, key: str) -> bool { match s.value(part, key) { .Some(v) => v.as_bool() ?? false, .None => false } }
@@ -315,7 +445,7 @@ pub fn Settings.yes(s: Settings, part: str, key: str) -> bool { match s.value(pa
 /// What was given on the command line, else what the files say, else `usual`.
 pub fn Settings.word(s: Settings, given: str, part: str, key: str, usual: str) -> str {
     if !given.is_empty() { return given.clone() }
-    match s.value(part, key) { .Some(v) => v.as_str() ?? v.encode(), .None => usual.clone() }
+    match s.value(part, key) { .Some(v) if !v.is_object() => v.as_str() ?? v.encode(), _ => usual.clone() }
 }
 
 pub fn Settings.number(s: Settings, given: f64, part: str, key: str, usual: f64) -> f64 {

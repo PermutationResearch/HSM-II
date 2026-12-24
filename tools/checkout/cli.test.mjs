@@ -7,74 +7,17 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   readdirSync,
   readlinkSync,
-  realpathSync,
   rmSync,
   symlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { join } from "node:path";
 import test from "node:test";
-
-const BIN = process.env.CHECKOUT_BIN ?? resolve(import.meta.dirname, "checkout");
-
-/** A repository with `files` committed, and places of its own for checkouts. */
-function lab(t, files = {}, git = true) {
-  const root = realpathSync(mkdtempSync(join(homedir(), ".checkout-test-")));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  const src = join(root, "src");
-  mkdirSync(src);
-  const env = {
-    ...process.env,
-    CHECKOUTS_DIR: join(root, "work"),
-    CHECKOUTS_STATE: join(root, "state"),
-  };
-  const put = (base) => (path, text) => {
-    mkdirSync(dirname(join(base, path)), { recursive: true });
-    writeFileSync(join(base, path), text);
-  };
-  const l = {
-    root,
-    src,
-    env,
-    work: join(root, "work", "c"),
-    put: put(src),
-    edit: put(join(root, "work", "c")),
-    run: (...a) => spawnSync(BIN, a, { cwd: src, encoding: "utf8", env }),
-    ok: (...a) => {
-      const r = l.run(...a);
-      assert.equal(r.status, 0, `${a.join(" ")}: ${r.stderr}`);
-      return r.stdout.trimEnd();
-    },
-    git: (...a) =>
-      execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...a], {
-        cwd: src,
-        encoding: "utf8",
-      }).trimEnd(),
-    has: (path) => readFileSync(join(src, path), "utf8"),
-    /** Every file and its content, to show that nothing was touched. */
-    state: () =>
-      readdirSync(src, { recursive: true })
-        .filter((p) => !p.startsWith(".git/") && p !== ".git")
-        .sort()
-        .map((p) => {
-          const s = lstatSync(join(src, p));
-          return [p, s.mode, s.isFile() ? readFileSync(join(src, p), "utf8") : ""];
-        }),
-  };
-  for (const [path, text] of Object.entries(files)) l.put(path, text);
-  if (git) {
-    l.git("init", "-q");
-    l.git("add", "-A");
-    l.git("commit", "-qm", "start");
-  }
-  return l;
-}
+import { BIN, lab, remoteLab } from "./lab.mjs";
 
 test("a checkout has the files as they are, packages, and no secrets", (t) => {
   const l = lab(t, {
@@ -779,31 +722,6 @@ test("glob lists paths by pattern, type, age and number", (t) => {
   assert.deepEqual(list("*.js", "c", "--type", "file"), ["new.js", "src/a.js", "src/deep/b.js"]);
 });
 
-/**
- * A lab with an `ssh` on the PATH that runs the command here, in a home folder
- * per machine name, and notes what it was asked.
- */
-function remoteLab(t, files) {
-  const l = lab(t, files);
-  mkdirSync(join(l.root, "bin"));
-  writeFileSync(
-    join(l.root, "bin/ssh"),
-    `#!/bin/sh
-[ "$1" = -t ] && shift
-[ "$1" = -- ] && shift
-host=$1
-shift
-echo "$host $*" >>"${l.root}/ssh.log"
-[ "$host" = down ] && { echo "ssh: cannot reach $host" >&2; exit 255; }
-mkdir -p "${l.root}/hosts/$host" && cd "${l.root}/hosts/$host" && HOME=$PWD exec sh -c "$*"
-`,
-    { mode: 0o755 },
-  );
-  l.env.PATH = `${join(l.root, "bin")}:${l.env.PATH}`;
-  l.far = (host, path) => join(l.root, "hosts", host, path);
-  return l;
-}
-
 test("plan says what would be sent, rebuilt and left, and warns", (t) => {
   const l = lab(t, {
     ".gitignore": "node_modules/\nout/\n",
@@ -818,6 +736,10 @@ test("plan says what would be sent, rebuilt and left, and warns", (t) => {
   assert.deepEqual(plan.leave.sort(), [".env", "a", "out"]);
   assert.deepEqual(plan.warnings, ["config/api-token.json"]);
   assert.equal(plan.files, 2);
+  assert.equal(plan.on, "cloud");
+  const there = JSON.parse(l.ok("--json", "plan", "--rule", "hidden a", "--on", "peer"));
+  assert.deepEqual(there, { ...plan, on: "peer" });
+  assert.match(l.run("plan", "--on", "moon").stderr, /cloud or peer/);
   l.ok("new", ".", "--name", "c");
   assert.match(l.ok("plan", "c"), /^send     3 files, \d+ bytes\n/);
 });
