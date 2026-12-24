@@ -36,7 +36,7 @@ priv fn user_of(r: Request) -> str {
 }
 
 /// A file address may carry a signature in the place of the token.
-priv fn signed(s: Server, r: Request, id: str, operation: str) -> bool needs { std.sys.Clock } {
+priv fn signed(s: Server, r: Request, id: str, operation: str) -> bool needs { std.sys.Clock, std.sys.Env } {
     let given = r.param("signature")
     if given.is_empty() { return false }
     let until = r.param("signature_expiration")

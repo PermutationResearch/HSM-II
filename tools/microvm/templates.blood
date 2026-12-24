@@ -15,6 +15,8 @@ pub struct Template {
     pub lastSpawnedAt: str = ""
     pub spawnCount: u64 = 0u64
     pub tags: Vec<TagMade> = []
+    /// The team that made it; empty for the operator's, which all may use.
+    pub team: str = ""
     /// Its builds through the server, oldest first.
     pub builds: Vec<str> = []
 }
@@ -33,7 +35,7 @@ pub struct Built {
     pub fresh: bool = false
 }
 
-priv fn templates() -> str needs { std.sys.Env } { std.path.join(home(), "templates") }
+priv fn templates() -> str needs { std.sys.Env } { std.path.join(main_home(), "templates") }
 priv fn builds() -> str needs { std.sys.Env } { std.path.join(home(), "builds") }
 
 /// What a `base` and a `code-interpreter-v1` template hold.
@@ -66,7 +68,7 @@ pub fn template_info(name: str) -> Template needs { Stay } {
 
 pub fn note_template(name: str, t: Template) needs { Stay } fails { Refused, std.sys.IoError } {
     if !good_name(name) { fail Refused { why: "a template name has 1 to 40 characters, from a to z, 0 to 9 and -" } }
-    if !there(templates()) { std.sys.Fs.make_dir_all(home())?; std.sys.Fs.create_dir_mode(templates(), 448)? }
+    if !there(templates()) { std.sys.Fs.make_dir_all(main_home())?; std.sys.Fs.create_dir_mode(templates(), 448)? }
     std.sys.Fs.write_atomic(std.path.join(templates(), "$name.json"), std.bytes.of_str(std.json.encode(t)))?
 }
 
@@ -88,8 +90,27 @@ pub fn resolve_template(text: str) -> str needs { Stay } fails { Refused } {
     fail Refused { why: "there is no template $text" }
 }
 
+/// Whether the team in use may use this template, or change it.
+pub fn may_use(name: str) -> bool needs { Stay } {
+    let t = template_info(name)
+    let team = current_team()
+    team.is_empty() || t.team.is_empty() || t.team == team || t.isPublic || there(std.path.join(snapshots(), name))
+}
+
+pub fn may_change(name: str) -> bool needs { Stay } {
+    let team = current_team()
+    team.is_empty() || template_info(name).team == team || there(std.path.join(snapshots(), name))
+}
+
 /// The names of all templates: images, snapshots, and those only announced.
 pub fn template_names() -> Vec<str> needs { Stay } {
+    let out: Vec<str> = []
+    for n in template_names_all() { if may_use(n) { out.push(n.clone()) } }
+    out
+}
+
+/// Every team's.
+pub fn template_names_all() -> Vec<str> needs { Stay } {
     let out: Vec<str> = []
     for (top, suffix) in [(images(), ""), (snapshots(), ""), (templates(), ".json")] {
         for e in std.sys.Fs.list(top) ?? [] {

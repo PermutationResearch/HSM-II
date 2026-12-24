@@ -16,8 +16,8 @@ pub struct Image {
     pub command: Vec<str> = []
 }
 
-priv fn images() -> str needs { std.sys.Env } { std.path.join(home(), "images") }
-priv fn steps() -> str needs { std.sys.Env } { std.path.join(home(), "steps") }
+priv fn images() -> str needs { std.sys.Env } { std.path.join(main_home(), "images") }
+priv fn steps() -> str needs { std.sys.Env } { std.path.join(main_home(), "steps") }
 
 priv fn image_in(dir: str) -> Option<Image> needs { std.sys.Fs } {
     let read: Option<str> = try std.sys.Fs.read_text(std.path.join(dir, "about.json"))
@@ -225,7 +225,7 @@ priv fn place(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError }
 
 /// A new folder to work in, which the caller removes.
 priv fn work_folder() -> str needs { Stay } fails { std.sys.IoError } {
-    for d in [images(), steps(), machines(), snapshots()] { if !there(d) { std.sys.Fs.make_dir_all(home())?; std.sys.Fs.create_dir_mode(d, 448)? } }
+    for d in [images(), steps(), machines(), snapshots()] { if !there(d) { std.sys.Fs.make_dir_all(home())?; std.sys.Fs.make_dir_all(main_home())?; std.sys.Fs.create_dir_mode(d, 448)? } }
     let work = std.path.join(home(), "work-${std.sys.Clock.wall().ns}")
     std.sys.Fs.create_dir_mode(work, 448)?
     work

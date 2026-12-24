@@ -25,7 +25,7 @@ priv struct Info {
     gid: u64
 }
 
-priv fn with_token(s: Server, name: str) -> WithToken { WithToken { volumeID: name.clone(), name: name.clone(), token: token_for(s, "volume:$name"), domain: domain_of(s) } }
+priv fn with_token(s: Server, name: str) -> WithToken needs { std.sys.Env } { WithToken { volumeID: name.clone(), name: name.clone(), token: token_for(s, "volume:$name"), domain: domain_of(s) } }
 
 priv fn volume_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
     let get = r.method == "GET"

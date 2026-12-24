@@ -132,3 +132,11 @@ int64_t mv_look(const uint8_t *path, size_t n, int32_t list, uint8_t *out, size_
   closedir(d);
   return (int64_t)at;
 }
+
+// Which home this process, and what it starts, keeps its things in.
+void mv_home(const uint8_t *at, size_t at_n, const uint8_t *root, size_t root_n) {
+  char a[PATH_MAX], r[PATH_MAX];
+  if (!text_of(a, at, at_n) || !text_of(r, root, root_n)) _exit(1); // never another team's by mistake
+  setenv("MICROVM_HOME", a, 1);
+  setenv("MICROVM_ROOT", r, 1);
+}

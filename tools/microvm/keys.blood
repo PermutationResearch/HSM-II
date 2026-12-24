@@ -11,11 +11,13 @@ pub struct Key {
     pub hash: str = ""
     pub mask: Mask = Mask {}
     pub createdAt: str = ""
+    /// Empty for the operator's team.
+    pub team: str = ""
 }
 
-priv fn keys_file() -> str needs { std.sys.Env } { std.path.join(home(), "keys.json") }
+priv fn keys_file() -> str needs { std.sys.Env } { std.path.join(main_home(), "keys.json") }
 
-pub fn keys() -> Vec<Key> needs { Stay } {
+priv fn all_keys() -> Vec<Key> needs { Stay } {
     let read: Option<str> = try std.sys.Fs.read_text(keys_file())
     let made = try std.json.decode<Vec<Key>>(read ?? "[]")
     match made { .Ok(k) => k.clone(), .Err(_) => [] }
@@ -23,10 +25,24 @@ pub fn keys() -> Vec<Key> needs { Stay } {
 
 priv fn hash_of_key(key: str) -> str { hex_of(std.crypto.sha256(std.bytes.of_str(key))) }
 
-priv fn other_key(given: str) -> bool needs { Stay } {
+priv fn team_of_key(given: str) -> Option<str> needs { Stay } {
     let h = hash_of_key(given)
-    for k in keys() { if same(k.hash, h) { return true } }
-    false
+    for k in all_keys() { if same(k.hash, h) { return .Some(k.team.clone()) } }
+    .None
+}
+
+/// The keys of the team in use.
+pub fn keys() -> Vec<Key> needs { Stay } {
+    let team = current_team()
+    let out: Vec<Key> = []
+    for k in all_keys() { if k.team == team { out.push(k.clone()) } }
+    out
+}
+
+pub fn drop_keys_of(team: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    let kept: Vec<Key> = []
+    for k in all_keys() { if k.team != team { kept.push(k.clone()) } }
+    note_private(keys_file(), std.json.encode(kept))?
 }
 
 /// A new key, which is returned once and never again.
@@ -34,13 +50,13 @@ pub fn add_key(name: str) -> (Key, str) needs { Stay } fails { Refused, std.sys.
     if name.is_empty() || name.len() > 100 { fail Refused { why: "a key needs a name of up to 100 characters" } }
     let value = "e2b_${random_hex(20)}"
     let k = Key {
-        id: random_hex(16), name: name.clone(), hash: hash_of_key(value), createdAt: time_text(),
+        id: random_hex(16), name: name.clone(), team: current_team(), hash: hash_of_key(value), createdAt: time_text(),
         mask: Mask { prefix: "e2b_", valueLength: 40u64, maskedValuePrefix: value[4..6].clone(), maskedValueSuffix: value[value.len() - 4u64..value.len()].clone() },
     }
-    let all = keys()
-    if all.len() >= 100 { fail Refused { why: "there are 100 keys already" } }
+    if keys().len() >= 100 { fail Refused { why: "there are 100 keys already" } }
+    let all = all_keys()
     all.push(k.clone())
-    if !there(home()) { std.sys.Fs.make_dir_all(home())? }
+    if !there(main_home()) { std.sys.Fs.make_dir_all(main_home())? }
     note_private(keys_file(), std.json.encode(all))?
     (k, value)
 }
@@ -49,8 +65,9 @@ pub fn add_key(name: str) -> (Key, str) needs { Stay } fails { Refused, std.sys.
 pub fn change_key(id: str, name: Option<str>) needs { Stay } fails { Refused, std.sys.IoError } {
     let all: Vec<Key> = []
     let found = false
-    for k in keys() {
-        if k.id != id { all.push(k.clone()); continue }
+    let team = current_team()
+    for k in all_keys() {
+        if k.id != id || k.team != team { all.push(k.clone()); continue }
         found = true
         if name is .Some(n) { let new = k.clone(); new.name = n.clone(); all.push(new) }
     }

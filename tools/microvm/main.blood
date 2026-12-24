@@ -20,6 +20,14 @@ priv struct Cli { priv command: Command }
 
 @derive(cli.Command)
 priv enum Command {
+    /// Teams on the server: create NAME [MOST-SANDBOXES], list, block ID,
+    /// unblock ID, key ID NAME, delete ID.
+    Team {
+        @cli.Command(positional: true)
+        what: str,
+        @cli.Command(positional: true)
+        words: Vec<str>,
+    },
     /// Run a command in a new machine, which is thrown away afterwards.
     Run {
         @cli.Command(help: "The folder it sees, as /work; by default this one, or that of the snapshot")
@@ -414,6 +422,7 @@ priv fn run(command: Command) -> u8 needs { Serving, std.sys.Dns } fails { Refus
         },
         .Deliver { event, hook } => deliver(event, hook)?,
         .Serve { listen, port } => serve(listen, port, me)?,
+        .Team { what, words } => team_command(what, words)?,
         .Key { admin } => std.sys.Stdio.write_out("${if admin { admin_key()? } else { server_key()? }}\n")?,
         .List { json, tag, state } => {
             let all: Vec<Listed> = []
@@ -437,5 +446,26 @@ pub fn main() -> u8 needs { std.sys.Host } {
             std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("microvm: $path: ${kind.message()}"); 125 },
             u => cli.report(u),
         }
+    }
+}
+
+priv fn team_command(what: str, words: Vec<str>) needs { Stay, Door } fails { Refused, std.sys.IoError } {
+    let first = words.get(0u64) ?? ""
+    match what {
+        "create" => {
+            let t = add_team(first, std.num.parse_u64(words.get(1u64) ?? "0") ?? fail Refused { why: "the most sandboxes is a number" })?
+            std.sys.Stdio.write_out("${t.id}\n")?
+        },
+        "list" => for t in teams() { std.sys.Stdio.write_out("${t.id}  ${t.name}${if t.blocked { "  blocked" } else { "" }}\n")? },
+        "block" => block_team(first, true)?,
+        "unblock" => block_team(first, false)?,
+        "delete" => remove_team(first)?,
+        "key" => {
+            if team_of(first).id != first { fail Refused { why: "there is no team $first" } }
+            enter(first)
+            let (_, value) = add_key(words.get(1u64) ?? "")?
+            std.sys.Stdio.write_out("$value\n")?
+        },
+        _ => fail Refused { why: "say create, list, block, unblock, key or delete" },
     }
 }

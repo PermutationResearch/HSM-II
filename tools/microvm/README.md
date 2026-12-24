@@ -196,6 +196,20 @@ Served, under `/`, `/v2` or `/v3` as E2B has them:
   `PORT-ID.localhost`. It wants the sandbox's `e2b-traffic-access-token` or a
   key, unless the sandbox was made with `allowPublicTraffic`.
 
+### Teams
+
+    microvm team create NAME [MOST-SANDBOXES]    prints the team's id
+    microvm team key ID NAME                     a key for it, printed once
+    microvm team list, block ID, unblock ID, delete ID
+
+A team has its own sandboxes, snapshots, volumes, secrets, events, webhooks and
+keys, in `MICROVM_HOME/t/ID`; the key of one opens nothing of another. The
+server's own key and the CLI are the operator's team, `local`
+(`MICROVM_HOME=.../t/ID microvm list` looks into another). Images and templates
+are kept once: what the operator made every team may use, what a team made only
+it may, unless it is public. Deleting a team stops its sandboxes and removes all
+it had.
+
 Lists of sandboxes and snapshots come in parts with `limit` and `nextToken`.
 Files can be sent and fetched with gzip; a file over 8 MB is sent back as it is.
 

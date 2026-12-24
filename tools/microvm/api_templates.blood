@@ -257,6 +257,7 @@ priv fn template_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Rep
         let ask: Tagging = read_json(mut c)?
         let name = bare_name(if ask.target.is_empty() { ask.name.clone() } else { ask.target.clone() })
         let t = template_info(name)
+        if !may_change(name) { fail missing("there is no template $name") }
         if post {
             let target = resolve_template(ask.target)?
             if !template_names().contains(target) { fail missing("there is no template ${ask.target}") }
@@ -274,6 +275,8 @@ priv fn template_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Rep
         fail missing("there is no such address")
     }
     let name = bare_name(unescaped(seg[1]))
+    // Another team's template is as if it were not there.
+    if seg[1] != "aliases" && template_names_all().contains(name) && !(if get { may_use(name) } else { may_change(name) }) { fail missing("there is no template $name") }
     if seg.len() == 3 && seg[1] == "aliases" {
         let alias = bare_name(unescaped(seg[2]))
         if !template_names().contains(alias) { fail missing("there is no template $alias") }

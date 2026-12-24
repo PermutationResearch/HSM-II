@@ -128,7 +128,7 @@ priv fn rfc(seconds: i64) -> str { std.time.format_rfc3339(std.time.Timestamp { 
 
 priv fn new_id(prefix: str) -> str needs { std.sys.Random, std.sys.Clock } { "$prefix-${random_hex(8)}" }
 
-priv fn sandbox_of(s: Server, id: str, template: str) -> Sandbox {
+priv fn sandbox_of(s: Server, id: str, template: str) -> Sandbox needs { std.sys.Env } {
     Sandbox {
         templateID: template.clone(), sandboxID: id.clone(), envdAccessToken: token_for(s, "envd:$id"),
         trafficAccessToken: token_for(s, "traffic:$id"), domain: domain_of(s),
@@ -209,11 +209,20 @@ priv fn template_of(name: str) -> (Option<str>, Option<str>) needs { Stay } fail
     fail missing(if builtin_recipe(real).is_empty() { "there is no template $name" } else { "there is no template $name yet; build it with: microvm template $name" })
 }
 
+priv fn team_has_room() needs { Stay } fails { Wrong } {
+    let most = team_of(current_team()).maxSandboxes
+    if most == 0u64 { return }
+    let n = 0u64
+    for l in listed() { if l.state != "snapshot" { n += 1u64 } }
+    if n >= most { fail Wrong { status: 429u16, why: "this team may have $most sandboxes at once" } }
+}
+
 priv fn create(s: Server, mut c: Conn, r: Request) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
     let ask: NewSandbox = read_json(mut c)?
     if ask.mcp is .Some(m) && !m.is_null() { fail wrong("this server has no MCP gateway") }
     if ask.templateID.is_empty() { fail wrong("templateID is needed") }
     if there(draining()) { fail Wrong { status: 503u16, why: "this node is draining and starts no new sandbox" } }
+    team_has_room()?
     // A request that is sent again gets the sandbox that it made the first time.
     let once = r.header("idempotency-key")
     let kept = std.path.join(home(), "idem-${hex_of(std.crypto.sha256(std.bytes.of_str(once)))}")
@@ -324,6 +333,7 @@ priv fn sandbox_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Repl
     }
     if !post { fail missing("there is no such address") }
     let ask: Change = read_json(mut c)?
+    if what == "fork" { team_has_room()? }
     match what {
         "timeout" => set_lifetime(id, ask.timeout ?? fail wrong("timeout is needed"), "")?,
         "refreshes" => extend(id, std.num.min(ask.duration ?? 15u64, 3600u64))?,

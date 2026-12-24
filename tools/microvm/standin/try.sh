@@ -27,6 +27,10 @@ E2B_API_KEY=$(sudo env MICROVM_HOME=$MICROVM_HOME "$top/microvm" key)
 export E2B_API_KEY
 ADMIN_KEY=$(sudo env MICROVM_HOME=$MICROVM_HOME "$top/microvm" key --admin)
 export ADMIN_KEY
+# A second team, which may have one sandbox at a time.
+TEAM_ID=$(sudo env MICROVM_HOME=$MICROVM_HOME "$top/microvm" team create acme 1)
+TEAM_KEY=$(sudo env MICROVM_HOME=$MICROVM_HOME "$top/microvm" team key "$TEAM_ID" ci)
+export TEAM_ID TEAM_KEY
 timeout 200 node "$1" || echo "exit $?"
 echo '--- server log'; tail -20 /tmp/serve.log
 sudo pkill -9 -x microvm || true

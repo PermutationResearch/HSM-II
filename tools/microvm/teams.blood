@@ -1,0 +1,99 @@
+/// Teams: each has its own sandboxes, snapshots, volumes, secrets, events and
+/// keys, in a home of its own under the main one. Images and templates are kept
+/// once, in the main home. The main home is the team `local`, the operator's.
+namespace microvm
+
+@derive(std.Json)
+pub struct Team {
+    pub id: str = ""
+    pub name: str = ""
+    pub blocked: bool = false
+    /// The most sandboxes it may have at once; 0 for no limit.
+    pub maxSandboxes: u64 = 0u64
+    pub createdAt: str = ""
+}
+
+/// The main home, whichever team's home is in use.
+pub fn main_home() -> str needs { std.sys.Env } {
+    let root = std.sys.Env.var("MICROVM_ROOT") ?? ""
+    if root.is_empty() { home() } else { root }
+}
+
+/// The team whose home is in use; empty for the main one.
+pub fn current_team() -> str needs { std.sys.Env } {
+    let at = home()
+    let under = "${main_home()}/t/"
+    if at.starts_with(under) { at[under.len()..at.len()].clone() } else { "" }
+}
+
+pub fn team_home(id: str) -> str needs { std.sys.Env } {
+    if id.is_empty() { main_home() } else { std.path.join(std.path.join(main_home(), "t"), id) }
+}
+
+priv fn teams_file() -> str needs { std.sys.Env } { std.path.join(main_home(), "teams.json") }
+
+pub fn teams() -> Vec<Team> needs { std.sys.Fs, std.sys.Env } {
+    let read: Option<str> = try std.sys.Fs.read_text(teams_file())
+    let made = try std.json.decode<Vec<Team>>(read ?? "[]")
+    match made { .Ok(t) => t.clone(), .Err(_) => [] }
+}
+
+/// The main team's id and every other one's, as the homes are named.
+pub fn team_ids() -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    let all: Vec<str> = [""]
+    for t in teams() { all.push(t.id.clone()) }
+    all
+}
+
+pub fn team_of(id: str) -> Team needs { std.sys.Fs, std.sys.Env } {
+    for t in teams() { if t.id == id { return t.clone() } }
+    Team { id: "local", name: "local" }
+}
+
+priv fn note_teams(all: Vec<Team>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(main_home())?
+    note_private(teams_file(), std.json.encode(all))?
+}
+
+pub fn add_team(name: str, most: u64) -> Team needs { Stay } fails { Refused, std.sys.IoError } {
+    if name.is_empty() || name.len() > 100u64 { fail Refused { why: "a team needs a name of up to 100 characters" } }
+    let all = teams()
+    for t in all { if t.name == name { fail Refused { why: "there is a team $name already" } } }
+    // Short, as the path of a machine's socket may have 104 characters.
+    let t = Team { id: random_hex(3), name: name.clone(), maxSandboxes: most, createdAt: time_text() }
+    let dir = team_home(t.id)
+    std.sys.Fs.make_dir_all(dir)?
+    all.push(t.clone())
+    note_teams(all)?
+    t
+}
+
+pub fn block_team(id: str, blocked: bool) needs { Stay } fails { Refused, std.sys.IoError } {
+    let all = teams()
+    let found = false
+    for i in 0..all.len() { if all[i].id == id { all[i].blocked = blocked; found = true } }
+    if !found { fail Refused { why: "there is no team $id" } }
+    note_teams(all)?
+}
+
+/// Stops the team's sandboxes and throws away all it has.
+pub fn remove_team(id: str) needs { Stay, Door } fails { Refused, std.sys.IoError } {
+    let kept: Vec<Team> = []
+    let found = false
+    for t in teams() { if t.id == id { found = true } else { kept.push(t.clone()) } }
+    if !found { fail Refused { why: "there is no team $id" } }
+    let was = current_team()
+    enter(id)
+    for l in listed() { if l.state != "snapshot" { stop(l.name)? } }
+    enter(was)
+    note_teams(kept)?
+    drop_keys_of(id)?
+    std.sys.Fs.remove_tree(team_home(id))?
+}
+
+/// Makes the team's home the one that this process, and what it starts, uses.
+pub fn enter(id: str) needs { std.sys.Env, Door } {
+    let root = main_home()
+    let at = team_home(id)
+    Door.home(std.bytes.of_str(at), std.bytes.of_str(root))
+}

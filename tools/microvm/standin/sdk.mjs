@@ -303,6 +303,48 @@ await step("put files together, freeze and thaw, and what is gone", async () => 
     410,
   );
 });
+await step("a second team has its own things, and only those", async () => {
+  const theirs = { apiKey: process.env.TEAM_KEY };
+  const other = await Sandbox.create("base", { ...theirs, timeoutMs: 120_000 });
+  const url = process.env.E2B_API_URL;
+  const api = async (method, path, headers) => {
+    const r = await fetch(url + path, { method, headers });
+    return { status: r.status, json: await r.json().catch(() => null) };
+  };
+  const user = { "X-API-KEY": process.env.E2B_API_KEY };
+  const team = { "X-API-KEY": process.env.TEAM_KEY };
+  const admin = { "X-Admin-Token": process.env.ADMIN_KEY };
+  assert.equal((await other.commands.run("echo ours")).stdout, "ours\n");
+  await other.files.write("/tmp/team", "x");
+  const signed = await other.downloadUrl("/tmp/team", { useSignatureExpiration: 60 });
+  assert.equal(await (await fetch(signed)).text(), "x");
+  await assert.rejects(Sandbox.create("base", theirs), /at once/);
+  const ids = async (headers) =>
+    (await api("GET", "/sandboxes", headers)).json.map((s) => s.sandboxID);
+  assert.deepEqual(await ids(team), [other.sandboxId]);
+  assert.ok(!(await ids(user)).includes(other.sandboxId));
+  assert.equal((await api("GET", `/sandboxes/${box.sandboxId}`, team)).status, 404);
+  assert.equal((await api("GET", `/sandboxes/${other.sandboxId}`, user)).status, 404);
+  const into = (id, headers) =>
+    api("GET", "/envs", { ...headers, "E2b-Sandbox-Id": id, "E2b-Sandbox-Port": "49983" });
+  assert.equal((await into(box.sandboxId, team)).status, 401);
+  assert.equal((await into(other.sandboxId, user)).status, 401);
+  await Secret.create("theirs", "v", theirs);
+  assert.ok(!(await Secret.list().nextItems()).some((s) => s.name === "theirs"));
+  assert.equal((await api("GET", "/teams", team)).json[0].teamID, process.env.TEAM_ID);
+  assert.equal((await api("GET", "/api-keys", team)).json.length, 1);
+  assert.equal((await api("GET", "/admin/teams", admin)).json.length, 2);
+  assert.equal((await api("GET", `/admin/sandboxes/${other.sandboxId}`, admin)).status, 200);
+  const counts = (await api("GET", "/admin/sandboxes/running-counts", admin)).json;
+  assert.equal(counts.find((c) => c.teamID === process.env.TEAM_ID).runningSandboxCount, 1);
+  const all = (await api("GET", "/admin/sandboxes", admin)).json.map((s) => s.sandboxID);
+  assert.ok(all.includes(other.sandboxId) && all.includes(box.sandboxId));
+  assert.equal((await api("GET", "/admin/cluster", admin)).json.members.length, 1);
+  assert.equal((await api("GET", "/clusters/x/rigs", user)).status, 501);
+  assert.equal((await api("DELETE", `/admin/teams/${process.env.TEAM_ID}`, admin)).status, 204);
+  assert.equal((await api("GET", "/sandboxes", team)).status, 401);
+  assert.equal(await box.isRunning(), true);
+});
 await step("volumes", async () => {
   const v = await Volume.create("vol1");
   await v.writeFile("/x", "vx");

@@ -124,7 +124,19 @@ priv fn hook_route(mut c: Conn, r: Request, seg: Vec<str>) -> Reply needs { Serv
 }
 
 @derive(std.Json)
-priv struct Team { teamID: str = "local", name: str = "local", apiKey: str = "", isDefault: bool = true }
+priv struct TeamShown { teamID: str, name: str, apiKey: str = "", isDefault: bool }
+
+priv fn team_shown(id: str) -> TeamShown needs { Stay } {
+    let t = team_of(id)
+    TeamShown { teamID: t.id.clone(), name: t.name.clone(), isDefault: id.is_empty() }
+}
+
+/// `local` in addresses is the main team, whose id is empty.
+priv fn team_id(text: str) -> str needs { Stay } fails { Wrong } {
+    if text == "local" { return "" }
+    for t in teams() { if t.id == text { return text.clone() } }
+    fail missing("there is no team $text")
+}
 
 @derive(std.Json)
 priv struct TeamNow { timestamp: str, timestampUnix: i64, concurrentSandboxes: u64, sandboxStartRate: f64 = 0.0f64 }
@@ -138,15 +150,17 @@ priv fn running_count() -> u64 needs { Stay } {
     n
 }
 
-priv fn teams_reply() -> Reply {
-    let all: Vec<Team> = [Team {}]
+/// The teams that the asker may see: its own.
+priv fn teams_reply() -> Reply needs { Stay } {
+    let all: Vec<TeamShown> = [team_shown(current_team())]
     json_reply(200u16, all)
 }
 
 priv fn team_route(r: Request, seg: Vec<str>) -> Reply needs { Serving } fails { Wrong } {
+    let own = if current_team().is_empty() { "local" } else { current_team() }
     if r.method != "GET" { fail missing("there is no such address") }
     if seg.len() == 1 { return teams_reply() }
-    if seg.len() < 3 || seg[1] != "local" || seg[2] != "metrics" { fail missing("there is no such team") }
+    if seg.len() < 3 || seg[1] != own || seg[2] != "metrics" { fail missing("there is no such team") }
     if seg.len() == 3 {
         let all: Vec<TeamNow> = [TeamNow { timestamp: time_text(), timestampUnix: now_s(), concurrentSandboxes: running_count() }]
         return json_reply(200u16, all)
@@ -220,17 +234,48 @@ priv fn stop_group(pid: u64) -> bool needs { std.sys.Process } {
     o.status is .Code { code } && code == 0u8
 }
 
+/// Every team's sandboxes, or how many each has running.
+priv fn every_team(s: Server, r: Request) -> Vec<Detail> needs { Serving } {
+    let out: Vec<Detail> = []
+    for team in team_ids() {
+        enter(team)
+        for d in sandboxes(s, r) { out.push(d.clone()) }
+    }
+    enter("")
+    out
+}
+
 priv fn admin_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
     let get = r.method == "GET"
     let what = seg.get(1u64) ?? ""
-    if get && what == "teams" { return teams_reply() }
+    if get && what == "teams" && seg.len() == 2 {
+        let all: Vec<TeamShown> = []
+        for team in team_ids() { all.push(team_shown(team)) }
+        return json_reply(200u16, all)
+    }
     if get && what == "sandboxes" {
-        if seg.len() == 2 { return json_reply(200u16, sandboxes(s, r)) }
-        if seg[2] == "running-counts" { let all: Vec<Counts> = [Counts { runningSandboxCount: running_count() }]; return json_reply(200u16, all) }
+        if seg.len() == 2 { return json_reply(200u16, every_team(s, r)) }
+        if seg[2] == "running-counts" {
+            let all: Vec<Counts> = []
+            for team in team_ids() {
+                enter(team)
+                all.push(Counts { teamID: team_of(team).id, runningSandboxCount: running_count() })
+            }
+            return json_reply(200u16, all)
+        }
+        let _ = named(machines(), seg[2])?
+        enter_team_of(seg[2])?
         return json_reply(200u16, detail_of(s, found(seg[2])?))
     }
-    if what == "teams" && seg.len() >= 4 && seg[2] == "local" {
-        if seg[3] == "api-keys" {
+    if what == "teams" && seg.len() >= 3 {
+        let team = team_id(seg[2])?
+        if r.method == "DELETE" && seg.len() == 3 {
+            if team.is_empty() { fail wrong("the operator's own team stays") }
+            remove_team(team)?
+            return empty_reply(204u16)
+        }
+        enter(team)
+        if seg.len() >= 4 && seg[3] == "api-keys" {
             let rest: Vec<str> = ["api-keys"]
             for i in 4..seg.len() { rest.push(seg[i].clone()) }
             return key_route(mut c, r, rest)?
@@ -247,8 +292,13 @@ priv fn admin_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Reply 
         }
         if r.method == "POST" && seg.len() == 5 && seg[3] == "builds" && seg[4] == "cancel" { return json_reply(200u16, cancel_builds()?) }
     }
+    if get && what == "cluster" { return json_reply(200u16, Cluster { members: [node()] }) }
     fail missing("there is no such address")
 }
+
+/// This Mac is the whole cluster.
+@derive(std.Json)
+priv struct Cluster { members: Vec<Node>, history: Vec<str> = [] }
 
 /// This Mac, as the one node there is. A draining one starts no new sandbox.
 @derive(std.Json)
@@ -257,10 +307,14 @@ priv struct Node { nodeID: str = "local", id: str = "local", clusterID: str = "l
 @derive(std.Json)
 priv struct NodeAsk { status: str = "" }
 
-priv fn draining() -> str needs { std.sys.Env } { std.path.join(home(), "draining") }
+priv fn draining() -> str needs { std.sys.Env } { std.path.join(main_home(), "draining") }
 
-priv fn node() -> Node needs { Stay } {
-    Node { status: if there(draining()) { "draining" } else { "ready" }, sandboxCount: running_count() }
+priv fn node() -> Node needs { Serving } {
+    let n = 0u64
+    let was = current_team()
+    for team in team_ids() { enter(team); n += running_count() }
+    enter(was)
+    Node { status: if there(draining()) { "draining" } else { "ready" }, sandboxCount: n }
 }
 
 priv fn node_route(mut c: Conn, r: Request, seg: Vec<str>) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
