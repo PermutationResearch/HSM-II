@@ -284,7 +284,7 @@ priv fn worked(name: str, given: Saved, again: bool, limits: Limits, me: str, sa
     let scratch = std.path.join(desk, "tmp")
     std.sys.Stdio.eprintln("checkout: ${j.root}")
     if !(std.sys.Fs.exists(scratch) ?? false) { std.sys.Fs.create_dir_mode(scratch, 448)? }
-    let shop = Shop { root: j.root.clone(), scratch: std.sys.Fs.resolve(scratch)?, network: j.network, log: std.path.join(std.sys.Fs.resolve(desk)?, "log.jsonl"), servers: servers_in(desk), owner: Posix.pid(), helpers: Helpers { most: j.helpers, engine: j.engine, model: j.model.clone(), url: j.url.clone(), share: limits.budget / 4.0, me: me.clone() } }
+    let shop = Shop { root: j.root.clone(), scratch: std.sys.Fs.resolve(scratch)?, network: j.network, log: std.path.join(std.sys.Fs.resolve(desk)?, "log.jsonl"), servers: servers_in(desk), owner: Posix.pid(), helpers: Helpers { most: j.helpers, engine: j.engine, model: j.model.clone(), url: j.url.clone(), share: limits.budget / 4.0, me: me.clone(), think: j.think.clone(), deeper: deeper_than(j.root) } }
     // What helpers cost before a resume is not part of these limits.
     let billed = shop.helped()
     shop.helpers.share += billed

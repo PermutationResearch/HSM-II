@@ -148,8 +148,9 @@ Parts of `config.json`, with what is done when they are unset.
 ### Where the defaults differ from omp's
 
 Ours are kept where omp's would spend money or remove a limit unasked, and where
-memory is concerned (not yet changed). `{"defaults": {"set": "omp"}}` in
-`config.json` takes the first three of omp's.
+they keep work apart or remembered, as our tools did before.
+`{"defaults": {"set": "omp"}}` in `config.json` takes all of omp's but the time
+limit of a helper: limits on time and money stay.
 
 | Setting                | omp        | Here             |
 | ---------------------- | ---------- | ---------------- |
@@ -160,6 +161,28 @@ memory is concerned (not yet changed). `{"defaults": {"set": "omp"}}` in
 | Helpers' own checkouts | off        | on for writers   |
 | Memory                 | off        | plain memory on  |
 | Cache warming          | while idle | off              |
+
+### Helpers (`task`)
+
+A helper of `--engine local` works in the loop of a chat: it retries, falls back,
+sums up, and takes rules and advice as a chat does. `task` of `config.json`:
+
+| Key                                                                                                       | What it does                                                                              |
+| --------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `steps`, `structured`                                                                                     | A call may give prompts to take one by one, or a JSON Schema the answer must fit          |
+| `per_call_model`, `per_call_model_allow`                                                                  | A call may name PROVIDER/MODEL[:level]; a project can only narrow this                    |
+| `enable_effort`, `max_effort`, `max_effort_by_model`, `cap_effort_at_parent`                              | How hard a helper thinks; never harder than the chat, unless that is turned off           |
+| `max_recursion_depth`                                                                                     | Generations of helpers; 1                                                                 |
+| `isolation_enabled`, `isolation_merge`, `isolation_commits`                                               | Writers in checkouts (on); `patch` or `branch`                                            |
+| `pending_jobs`                                                                                            | `handoff`: jobs a helper leaves running go to the chat; `block`: it waits for them        |
+| `peer_messaging`                                                                                          | Helpers have `message`, to the chat or to each other                                      |
+| `agent_idle_ttl_ms`, `max_idle_agents`                                                                    | How long a finished helper stays in memory (7 minutes), and how many (16)                 |
+| `auto_parallel`, `agent_prewalk_auto`                                                                     | The model `judge` of `models` says which parts can go at once, or which work to hand over |
+| `agent_prewalk`, `prewalk`, `agent_advisor`, `agent_mcp`, `agent_account_pools`                           | By kind of helper (`task` for one of none)                                                |
+| `agent_service_tier_overrides`, `agent_compaction_threshold_overrides`, `agent_cache_retention_overrides` | The same                                                                                  |
+
+A helper gets no MCP server unless `agent_mcp` names it, and only one that writes
+can use them.
 
 ### Tools
 

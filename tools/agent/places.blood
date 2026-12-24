@@ -48,7 +48,7 @@ pub struct Provider {
     compaction: Option<bool> = .None
 }
 
-priv const THOUGHTS: [str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+pub const THOUGHTS: [str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
 
 pub fn on_this_mac(url: str) -> bool {
     // `http://localhost:x@elsewhere` leads elsewhere.
@@ -152,6 +152,8 @@ pub struct Choice {
     model: str
     place: Provider
     think: str = ""
+    /// How long Claude is to keep the prompt: "", long or none.
+    cache: str = ""
     /// More for the request: an object, or null.
     more: std.json.Value = .Null
     room: u64 = 0
@@ -213,6 +215,8 @@ priv fn ext_room(provider: str, model: str) -> u64 needs { Machine } {
 pub fn Mind.choice(m: Mind) -> Choice needs { Machine } fails { Failed } {
     let c = choose(m.model, m.url)?
     if c.think.is_empty() { c.think = m.think.clone() }
+    c.think = lowered(c.think, [m.how.ceiling.clone()])
+    c.cache = m.how.cache_ttl.clone()
     // Claude's fast mode costs twice as much, whatever is read or written.
     if m.extra.contains("\"speed\":\"fast\"") { c.dear = 2.0 }
     c
@@ -235,6 +239,13 @@ pub fn Provider.keys(p: Provider) -> Vec<str> needs { Machine } fails { Failed }
     if !p.given.is_empty() { out.push(sound_key(p.given)?); return out }
     // The key given with `--api-key`, for that provider and no other.
     if std.sys.Env.var("AGENT_RUN_KEY") is .Some(k) && std.sys.Env.var("AGENT_RUN_KEY_FOR") == .Some(p.name.clone()) { out.push(sound_key(k)?); return out }
+    // A helper may be held to a few of the stored accounts.
+    let pool = parts_of(dig(std.json.Value.parse(std.sys.Env.var("AGENT_ACCOUNT_POOL") ?? "") ?? std.json.Value.Null, [p.name.clone()]))
+    if !pool.is_empty() {
+        for a in pool { let k = secret_get("agent-chat", "$host#${a.as_str() ?? ""}"); if !k.is_empty() { out.push(sound_key(k)?) } }
+        if out.is_empty() { fail Failed { why: "task.agent_account_pools names no stored account of $host; see `agent key list`" } }
+        return out
+    }
     // A run may be held to one of the stored accounts.
     let wanted = std.sys.Env.var("AGENT_ACCOUNT") ?? ""
     if !wanted.is_empty() {

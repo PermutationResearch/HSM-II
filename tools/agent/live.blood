@@ -72,7 +72,10 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
     let circled: u64 = 0
     let moved = false
     let gate = Prewalk {}
-    for _ in 0..MOST_CALLS {
+    for round in 0..MOST_CALLS {
+        // A helper is told to finish, and after half as many again is stopped.
+        if over_budget(me.how.soft, round) { fail Failed { why: "it used half as many requests again as task.soft_request_budget allows" } }
+        if budget_note(if me.how.unannounced { 0 } else { me.how.soft }, round) is .Some(note) { messages.push("{\"role\":\"user\",\"content\":${std.json.encode(note)}}"); append(kept, "${messages[messages.len() - 1]}\n")? }
         // Not between a question and its first answer: that is kept as one.
         if unsaved.is_empty() { me.within()? }
         if shorten(mut messages) && unsaved.is_empty() { me.save_talk(messages)? }
