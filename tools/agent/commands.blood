@@ -74,10 +74,23 @@ priv fn stored_keys() -> Carried needs { Machine } fails { Failed } {
     out
 }
 
-/// `agent auth export` and `import FILE`: keys from one computer to another.
-pub fn auth_cli(what: str, file: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+/// What an export holds, said wherever one goes.
+priv fn start_warning(n: u64) -> str { "agent: this holds $n keys as they are; keep it private, and delete it once it is imported" }
+
+/// `agent auth export FILE` and `import FILE`: keys from one computer to
+/// another. The file is the owner's alone; a terminal shows keys only with
+/// `--show`.
+pub fn auth_cli(what: str, file: str, show: bool) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
     match what {
-        "export" => std.sys.Stdio.write_out("${std.json.encode(stored_keys()?)}\n")?,
+        "export" => {
+            let to_screen = file.is_empty() || file == "-"
+            if to_screen && std.sys.Stdio.is_tty(1) && !show { fail Failed { why: "that would show your keys on the screen: give a file, as `auth export keys.json`, or say --show" } }
+            if file.is_empty() && !show { fail Failed { why: "say where to: `auth export FILE`, or `auth export -` to hand it to another program" } }
+            let all = stored_keys()?
+            let text = "${std.json.encode(all)}\n"
+            std.sys.Stdio.eprintln(start_warning(all.credentials.len()))
+            if to_screen { std.sys.Stdio.write_out(text)? } else { write_secret(file, std.bytes.of_str(text))? }
+        },
         "import" => {
             let text: str = ""
             if file == "-" {

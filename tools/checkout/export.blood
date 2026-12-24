@@ -1,0 +1,56 @@
+namespace checkout
+
+/// Builds the export a mount asks for: a checkout by name, or `snap:ID`.
+pub fn Places.export(p: Places, what: str) -> Export needs { Disk } fails { Refused, std.sys.IoError } {
+    if what.starts_with("snap:") {
+        let id: Option<u64> = try std.num.parse_u64(what[5..what.len()].clone())
+        let number = match id { .Some(n) => n, .None => fail Refused { why: "not a snapshot: $what" } }
+        let found = p.holder(number)?
+        let x = Export.empty(what, "", std.path.join(found.0.dir, "git"))
+        x.add_rows(x.listed(found.1.tree)?, found.1.created)?
+        return x
+    }
+    let r = p.record(what)?
+    let x = Export.empty(what, p.own_folder(r), p.store(what))
+    x.dropped_file = std.path.join(std.path.join(p.state, what), "dropped")
+    for path in gone_paths(x.dropped_file)? { x.dropped.insert(path.clone(), true) }
+    if !r.lazy {
+        for path in items(Repo { store: x.store.clone(), tree: "/" }.git(["ls-tree", "-r", "-z", "--name-only", r.base.clone()])?) {
+            if (std.path.file_name(path) ?? "").starts_with("._") { x.kept.insert(path.clone(), true) }
+        }
+    }
+    if r.lazy {
+        let listing = p.listing_file(what)
+        x.linked = kind_of(listing) is .Some(_)
+        let rows = if x.linked { read(listing)? } else { x.listed(r.below)? }
+        x.add_rows(rows, r.created)?
+        x.gone_file = p.gone_file(what)
+        x.borrowed = r.borrowed.clone()
+        x.rules = r.rules.clone()
+        for path in gone_paths(x.gone_file)? { x.gone.insert(path.clone(), true) }
+    }
+    x
+}
+
+/// The files of a tree in the export's store, one row each with its size.
+pub fn Export.listed(e: Export, tree: str) -> str needs { Disk } fails { Refused } {
+    Repo { store: e.store.clone(), tree: "/" }.git(["ls-tree", "-r", "-t", "-l", "-z", "--full-tree", tree.clone()])?
+}
+
+/// Puts the files of a tree below the export.
+pub fn Export.add_rows(mut e: Export, rows: str, created: str) needs { Disk } fails { Refused } {
+    let at: i64 = 0
+    let made = try std.time.parse_rfc3339(created)
+    if made is .Ok(t) { at = t.ns }
+    for row in items(rows) {
+        // `100644 blob <id>    12\tpath`
+        let halves = std.text.split(row, "\t")
+        let f = [part.clone() for part in std.text.split(halves[0], " ") if !part.is_empty()]
+        if halves.len() < 2 || f.len() != 4 { fail Refused { why: "git ls-tree gave an answer this program does not understand" } }
+        let path = row[halves[0].len() + 1..row.len()].clone()
+        let kind = if f[1] == "blob" { if f[0] == "120000" { LINK } else { FILE } } else { DIR }
+        let size: Option<u64> = try std.num.parse_u64(f[3])
+        let mode: u32 = if kind == DIR || f[0] == "100755" { 493 } else { 420 }
+        e.below(path, Node { kind, mode, size: size ?? 0, mtime: at, ctime: at, disk: "", oid: f[2].clone(), own: false })
+    }
+}

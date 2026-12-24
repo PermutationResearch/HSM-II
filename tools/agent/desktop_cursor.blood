@@ -1,7 +1,9 @@
 namespace agent
 
-/// A ring that shows where the agent points, on an X display. It takes no
-/// clicks, never moves the pointer, and is put away while a picture is taken.
+/// A ring that shows where the agent points, on an X display or a Mac. It takes
+/// no clicks, never moves the pointer, is put away while a picture is taken and
+/// goes a moment after the last action. It reads a file: `x y seconds`, or
+/// nothing.
 priv const CURSOR: str = r#"import ctypes as C, os, sys, time
 FILE, OWNER, SIZE = sys.argv[1], int(sys.argv[2]), 32
 x, shape = C.CDLL("libX11.so.6"), C.CDLL("libXext.so.6")
@@ -36,7 +38,7 @@ for y in range(SIZE):
 rects = (Rect * len(rows))(*[Rect(*v) for v in rows])
 shape.XShapeCombineRectangles(d, w, 0, 0, 0, rects, len(rows), 0, 0)
 shape.XShapeCombineRectangles(d, w, 2, 0, 0, None, 0, 0, 0)
-last = None
+last, until = None, 0
 while True:
     try: os.kill(OWNER, 0)
     except OSError: break
@@ -44,23 +46,88 @@ while True:
     except OSError: said = []
     seen = FILE + ".seen"
     if said != last or not os.path.exists(seen):
-        if len(said) == 2:
+        if len(said) == 3:
+            until = time.time() + float(said[2])
             x.XMoveWindow(d, w, int(said[0]) - SIZE // 2, int(said[1]) - SIZE // 2)
             x.XMapRaised(d, w)
         else: x.XUnmapWindow(d, w)
         x.XSync(d, 0)
         open(seen, "w").write(" ".join(said))
         last = said
+    elif until and time.time() > until:
+        x.XUnmapWindow(d, w)
+        x.XSync(d, 0)
+        until = 0
     time.sleep(0.02)
 "#
 
+/// The same on a Mac: a window that lets every click through, above the others,
+/// and left out of pictures of the screen.
+priv const CURSOR_M: str = r#"#import <Cocoa/Cocoa.h>
+#include <signal.h>
+@interface Ring : NSView
+@end
+@implementation Ring
+- (void)drawRect:(NSRect)r {
+  NSBezierPath *p = [NSBezierPath bezierPathWithOvalInRect:NSInsetRect(self.bounds, 3, 3)];
+  p.lineWidth = 5;
+  [NSColor.redColor setStroke];
+  [p stroke];
+}
+@end
+int main(int argc, char **argv) {
+  if (argc < 3) return 2;
+  @autoreleasepool {
+    NSString *file = @(argv[1]), *seen = [file stringByAppendingString:@".seen"], *last = nil;
+    pid_t owner = (pid_t)atoi(argv[2]);
+    NSDate *until = nil;
+    [NSApplication sharedApplication];
+    [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
+    NSWindow *w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 32, 32) styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
+    w.opaque = NO;
+    w.backgroundColor = NSColor.clearColor;
+    w.ignoresMouseEvents = YES;
+    w.level = NSScreenSaverWindowLevel;
+    w.sharingType = NSWindowSharingNone;
+    w.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces;
+    w.contentView = [[Ring alloc] initWithFrame:NSMakeRect(0, 0, 32, 32)];
+    while (kill(owner, 0) == 0) {
+      @autoreleasepool {
+        NSString *said = [NSString stringWithContentsOfFile:file encoding:NSUTF8StringEncoding error:NULL] ?: @"";
+        if (![said isEqualToString:last] || ![NSFileManager.defaultManager fileExistsAtPath:seen]) {
+          NSArray<NSString *> *at = [said componentsSeparatedByString:@" "];
+          if (at.count == 3) {
+            /* The file counts from the top of the main screen, Cocoa from its foot. */
+            CGFloat high = NSScreen.screens.firstObject.frame.size.height;
+            [w setFrameOrigin:NSMakePoint(at[0].doubleValue - 16, high - at[1].doubleValue - 16)];
+            [w orderFrontRegardless];
+            until = [NSDate dateWithTimeIntervalSinceNow:at[2].doubleValue];
+          } else {
+            [w orderOut:nil];
+            until = nil;
+          }
+          [said writeToFile:seen atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+          last = said;
+        } else if (until && until.timeIntervalSinceNow < 0) {
+          [w orderOut:nil];
+          until = nil;
+        }
+        NSEvent *e = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:[NSDate dateWithTimeIntervalSinceNow:0.02] inMode:NSDefaultRunLoopMode dequeue:YES];
+        if (e) [NSApp sendEvent:e];
+      }
+    }
+  }
+  return 0;
+}
+"#
+
 priv fn Shop.cursor_wanted(s: Shop) -> bool needs { std.sys.Fs, std.sys.Env } {
-    if !std.os.linux() || wayland() { return false }
+    if wayland() { return false }
     let set = settings(s.root, "") ?? return false
-    set.yes("computer", "agent_cursor")
+    match set.value("computer", "agent_cursor") { .Some(v) => v.as_bool() ?? true, .None => true }
 }
 
-/// Writes where the ring is to be, `x y` or nothing, and waits for it to say
+/// Writes where the ring is to be and for how long, or nothing, and waits for it to say
 /// it has seen that.
 priv fn Shop.ring_at(s: Shop, place_text: str) needs { Machine } fails { Failed } {
     let file = std.path.join(s.desk(), "cursor")
@@ -68,11 +135,13 @@ priv fn Shop.ring_at(s: Shop, place_text: str) needs { Machine } fails { Failed 
     let _ = try std.sys.Fs.remove(seen)
     try { std.sys.Fs.write_atomic(file, place_text)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write: ${kind.message()}" } }
     let pid_file = std.path.join(s.desk(), "cursor.pid")
-    let pid = (std.num.parse_u64(file_text(pid_file) ?? "") ?? 0).to_i32()
+    let pid: i32 = (std.num.parse_u64(file_text(pid_file) ?? "") ?? 0).to_i32()
     if pid <= 0 || !Posix.alive(pid) {
         let owner = if s.owner > 0 { s.owner } else { Posix.pid() }
-        let cmd = std.sys.command("/usr/bin/python3")
-        for w in ["-I", "-c", CURSOR.clone(), file.clone(), "$owner"] { std.sys.arg(mut cmd, w) }
+        let program: Vec<str> = if std.os.linux() { ["/usr/bin/python3", "-I", "-c", CURSOR.clone()] } else { [mac_built("cursor", "m", CURSOR_M, ["-fobjc-arc", "-framework", "Cocoa"])?] }
+        let cmd = std.sys.command(program[0])
+        for w in program[1..program.len()] { std.sys.arg(mut cmd, w) }
+        for w in [file.clone(), "$owner"] { std.sys.arg(mut cmd, w) }
         let child = try { std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true })? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot show the cursor: ${kind.message()}" } }
         let started = child.pid()
         match child.detach() {
@@ -80,10 +149,11 @@ priv fn Shop.ring_at(s: Shop, place_text: str) needs { Machine } fails { Failed 
             .Err(std.sys.IoDetachError { child: still, .. }) => { std.sys.IoChild.abort(move still) },
         }
         let _ = try std.sys.Fs.write_atomic(pid_file, "$started")
+        pid = started.to_i32()
     }
     // A ring that cannot come up holds nothing back.
     let until = std.sys.Clock.wall().ns + 3_000_000_000
-    while file_text(seen) is .None && std.sys.Clock.wall().ns < until && !Halt.asked() { std.sys.Clock.sleep(std.time.millis(10)) }
+    while file_text(seen) is .None && Posix.alive(pid) && std.sys.Clock.wall().ns < until && !Halt.asked() { std.sys.Clock.sleep(std.time.millis(10)) }
 }
 
 /// Before an action: the ring goes where it points, or away for a picture.
@@ -91,6 +161,6 @@ pub fn Shop.show_cursor(s: Shop, a: Move) needs { Machine } fails { Failed } {
     if !s.cursor_wanted() { return }
     if one_of(["click", "move", "drag", "hold"], a.action) && (a.x > 0 || a.y > 0) {
         let (x, y) = s.placed(if a.action == "drag" && a.to_x > 0 { a.to_x } else { a.x }, if a.action == "drag" && a.to_y > 0 { a.to_y } else { a.y }, a.window, a.display)?
-        s.ring_at("$x $y")?
+        s.ring_at("$x $y ${if a.action == "hold" { "${a.seconds + 1}" } else { "1.5" }}")?
     } else if one_of(["screenshot", "zoom", "ocr", "frames"], a.action) { s.ring_at("")? }
 }

@@ -114,7 +114,7 @@ test("speed: several workloads, at once, with what failed", async (t) => {
     await new Promise((r) => setTimeout(r, 150));
     return n === 2 ? { status: 400, say: "no such thing" } : { say: "ready", slow: 50 };
   });
-  const r = await b.run(["bench", "m", "--times", "4", "--par", "4", "--max-tokens", "33"]);
+  const r = await b.run(["bench", "m", "--runs=4", "--par", "4", "--max-tokens", "33"]);
   assert.equal(r.code, 1);
   assert.match(r.out, /m +chat x4 +3\/4 +0\.\d\ds, 0\.\d\ds/);
   assert.match(r.out, /together [\d.]+ tokens\/s/);

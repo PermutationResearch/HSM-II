@@ -244,7 +244,7 @@ test("the list has no links, and the link is given when asked for", async (t) =>
   steps[0].calls[0][1].command = `ls -la ${at}; cat ${at}/*`;
   assert.match((await agent(l, ["collab", "list"])).out, /no chat is shared/);
   const { full, look } = await shared(h);
-  const list = await agent(l, ["collab", "list", "--json"]);
+  const list = await agent(l, ["collab", "list", "-j"]);
   const { version, hosts } = JSON.parse(list.out);
   assert.equal(version, 1);
   assert.equal(hosts.length, 1);
@@ -289,7 +289,7 @@ test("a guest answers a question and gives leave", async (t) => {
   await g.send("say", "go");
   const q = await g.sees("question", "Which colour?");
   assert.deepEqual(q.choices, ["red", "blue"]);
-  const list = async () => JSON.parse((await agent(l, ["collab", "list", "--json"])).out).hosts[0];
+  const list = async () => JSON.parse((await agent(l, ["collab", "list", "-j"])).out).hosts[0];
   assert.deepEqual([(await list()).inputKind, (await list()).busy], ["ask", true]);
   await s.send("answer", "1", q.id);
   await s.sees("refused");

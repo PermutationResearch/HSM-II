@@ -162,8 +162,8 @@ test("a view lends the terminal to a program", async (t) => {
 });
 
 test("steps left are brought up again, with todo.reminders", async (t) => {
-  const steps = { items: [{ text: "write the thing", state: "open" }] };
-  const done = { items: [{ text: "write the thing", state: "done" }] };
+  const steps = { op: "init", items: ["write the thing"] };
+  const done = { op: "done", task: "write the thing" };
   const l = await lab(t, [
     { calls: [["todo", steps]] },
     { say: "stopping early" },
@@ -185,7 +185,7 @@ test("steps left are brought up again, with todo.reminders", async (t) => {
   assert.match(l.asked[2].body.messages.at(-1).content, /not done:\n- write the thing/);
   assert.match(
     seen(l),
-    /\{"reminded":\[\{"content":"write the thing","status":"pending"\}\],"attempt":1,"of":3\}/,
+    /\{"reminded":\[\{"content":"write the thing","status":"in_progress"\}\],"attempt":1,"of":3\}/,
   );
 });
 

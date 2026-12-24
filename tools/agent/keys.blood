@@ -53,6 +53,7 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
     let spoken = Speaking {}
     spoken.enter(line, desk)
     defer { let _ = try std.sys.Fs.remove(std.path.join(desk, "typing")) }
+    let _ = try std.sys.Stdio.write_out(line.full.enter())
     while true {
         let size = try std.sys.Tty.winsize(tty)
         let (cols, high): (u64, u64) = match size { .Ok(s) if s.cols > 0 && s.rows > 0 => (s.cols.to_u64(), s.rows.to_u64()), _ => (80, 24) }
@@ -120,9 +121,20 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
         out.push("\r")
         if r.col > 0 { out.push("\u{1b}[${r.col}C") }
         up = r.row - first
+        if line.full.on {
+            let prompt: Vec<str> = []
+            for k in first..last { prompt.push(r.rows[k].clone()) }
+            let ghost = plain(line.ghost())
+            if asked is .Nothing && !ghost.is_empty() && r.col + 1 < cols && prompt.len() > 0 { prompt[prompt.len() - 1].push("$DIM${first_columns(ghost, cols - r.col - 1)}$OFF") }
+            for x in extra { prompt.push(x.clone()) }
+            out = line.full.frame(cols, high, prompt, r.row - first, r.col)
+            line.full.send = ""
+        }
+        // What is left of the prompt once it is done with.
+        let done: str = if !line.full.on { "$out\r\n" } else if asked is .Nothing || asked is .Complete || asked is .Drop || asked is .Quit { "" } else { line.full.note_down("$BLUE› $OFF${line.text}\n"); line.full.follow(cols, high) }
         match asked {
-            .Send => { std.sys.Stdio.write_out("$out\r\n")?; let text = line.text.clone(); line.next(); return .Text { text } },
-            .Quit => { if line.may_quit(std.sys.Clock.wall().ns) { std.sys.Stdio.write_out("$out\r\n")?; return .End }; asked = .Nothing; continue },
+            .Send => { std.sys.Stdio.write_out(done)?; let text = line.text.clone(); line.next(); return .Text { text } },
+            .Quit => { if line.may_quit(std.sys.Clock.wall().ns) { std.sys.Stdio.write_out(done)?; return .End }; asked = .Nothing; continue },
             .Drop => { if line.may_clear(std.sys.Clock.wall().ns) { line.clear() }; asked = .Nothing; continue },
             .Complete => {
                 asked = .Nothing
@@ -151,10 +163,10 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
                 turn = turn % offers.len() + 1
                 continue
             },
-            .Find => { std.sys.Stdio.write_out("$out\r\n")?; return .Find },
-            .Order => { std.sys.Stdio.write_out("$out\r\n")?; return .Order { text: line.order.clone() } },
-            .Picture => { std.sys.Stdio.write_out("$out\r\n")?; return .Picture },
-            .Editor => { std.sys.Stdio.write_out("$out\r\n")?; return .Editor },
+            .Find => { std.sys.Stdio.write_out(done)?; return .Find },
+            .Order => { std.sys.Stdio.write_out(done)?; return .Order { text: line.order.clone() } },
+            .Picture => { std.sys.Stdio.write_out(done)?; return .Picture },
+            .Editor => { std.sys.Stdio.write_out(done)?; return .Editor },
             // Untouched, it is not drawn again, which would end a selection.
             .Nothing => if out != drawn { std.sys.Stdio.write_out(out)?; drawn = out.clone() },
         }
@@ -180,10 +192,19 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
             .Err(e) => if e.kind is .TimedOut { line.settle(); if Addons.on() { let _ = try ext_drain(desk) }; if !spoken.on && line.text.is_empty() && something_new(desk) is .Some(text) { std.sys.Stdio.write_out("\r\x1b[J› ${std.text.replace(plain(text), "\n", "\r\n")}\r\n")?; return .Text { text } }; if due > 0 && line.text.is_empty() && std.sys.Clock.wall().ns >= due { std.sys.Stdio.write_out("\r\x1b[J")?; return .Due }; Person.attend() } else { fail e },
         }
         if bytes.len() > 0 { line.note = "" }
-        let to_line = !spoken.key(bytes.view_of(), mut line, help.holds, desk, me)
-        asked = if !to_line { .Nothing } else if Addons.noted("composer") == "on" { hooked_take(desk, mut line, bytes.view_of()) } else { line.take(bytes.view_of()) }
+        let left: Vec<u8> = []
+        line.full.chosen = ""
+        if line.full.on { left = line.full.take(bytes.view_of(), mut line.note) } else { for i in 0..bytes.len() { left.push(bytes.view_of()[i]) } }
+        let to_line = !spoken.key(left, mut line, help.holds, desk, me)
+        asked = if !to_line { .Nothing } else if Addons.noted("composer") == "on" { hooked_take(desk, mut line, left) } else { line.take(left) }
+        if !line.full.chosen.is_empty() {
+            line.order = "/links ${line.full.chosen}"
+            std.sys.Stdio.write_out(line.full.follow(cols, high))?
+            return .Order { text: line.order.clone() }
+        }
         if spoken.look(mut line, desk) && goes_off(help.submit, mut line) { asked = .Send }
         if !(asked is .Complete) { offers = []; turn = 0 }
+        if help.emoji && asked is .Nothing && left.len() == 1 && left[0] == 32 { line.emoticon() }
     }
     .End
 }

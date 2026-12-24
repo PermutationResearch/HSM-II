@@ -3,7 +3,15 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer } from "node:http";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -95,9 +103,21 @@ test("auth export and import carry the stored keys", async (t) => {
   });
   const taken = await l.run(["auth", "import", "-"], {}, carried);
   assert.equal(taken.out, "imported 1\n", taken.err);
-  const given = await l.run(["auth", "export"]);
+  const none = await l.run(["auth", "export"]);
+  assert.equal(none.code, 2);
+  assert.equal(none.out, "");
+  const file = join(l.root, "keys.json");
+  writeFileSync(file, "old", { mode: 0o644 });
+  const made = await l.run(["auth", "export", file]);
+  assert.equal(made.out, "", made.err);
+  assert.match(made.err, /holds 1 keys as they are/);
+  assert.equal(statSync(file).mode & 0o777, 0o600);
+  assert.deepEqual(
+    JSON.parse(readFileSync(file, "utf8")).credentials,
+    JSON.parse(carried).credentials,
+  );
+  const given = await l.run(["auth", "export", "-"]);
   assert.deepEqual(JSON.parse(given.out).credentials, JSON.parse(carried).credentials);
-  writeFileSync(join(l.root, "keys.json"), given.out);
   await l.run(["auth", "import", join(l.root, "keys.json")], other);
   assert.equal((await l.run(["token", "far"], other)).out, "made-up-carried\n");
   const bad = await l.run(["auth", "import", "-"], {}, "not keys made-up-word");

@@ -37,6 +37,8 @@ pub struct Line {
     /// What modules colour in the text `marked_text`: from, to, and the code.
     pub marks: Vec<(u64, u64, str)> = []
     pub marked_text: str = ""
+    /// The window of a fullscreen chat.
+    pub full: Full = Full {}
     /// The person's chords for what the line does, each with what it stands for.
     pub remap: Vec<(str, str)> = []
     pub ways: InputWays = InputWays {}

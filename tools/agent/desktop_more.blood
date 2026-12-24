@@ -163,7 +163,7 @@ int main(int argc, char **argv) {
 pub fn wayland() -> bool needs { std.sys.Env } { std.os.linux() && (std.sys.Env.var("DISPLAY") ?? "").is_empty() && !(std.sys.Env.var("WAYLAND_DISPLAY") ?? "").is_empty() }
 
 /// Where a window stands on the screen: x, y, width, height.
-priv fn window_box(id: str) -> (u64, u64, u64, u64) needs { Machine } fails { Failed } {
+pub fn window_box(id: str) -> (u64, u64, u64, u64) needs { Machine } fails { Failed } {
     let number = window_id(id)?
     if !std.os.linux() {
         let said = desk_run([mac_hands()?, "box", number])?
@@ -186,7 +186,7 @@ pub fn window_id(id: str) -> str fails { Failed } {
 }
 
 /// Where a display stands: x, y, width, height.
-priv fn display_box(name: str) -> (u64, u64, u64, u64) needs { Machine } fails { Failed } {
+pub fn display_box(name: str) -> (u64, u64, u64, u64) needs { Machine } fails { Failed } {
     if !std.os.linux() {
         for line in std.text.lines(desk_run([mac_hands()?, "displays"])?) {
             let w = std.text.split_whitespace(line)
@@ -217,14 +217,14 @@ priv fn display_box(name: str) -> (u64, u64, u64, u64) needs { Machine } fails {
 pub fn Shop.placed(s: Shop, x: u64, y: u64, window: str, display: str = "") -> (str, str) needs { Machine } fails { Failed } {
     if window.is_empty() && display.is_empty() { return s.real(x, y)? }
     let (left, top, w, h) = if window.is_empty() { display_box(display)? } else { window_box(window)? }
-    let shown = s.shown_width(w)?
+    let shown = s.shown_width(w, h)?
     if shown == 0 || x >= shown || y >= h * shown / w { fail Failed { why: "($x, $y) is off the ${if window.is_empty() { "display" } else { "window" }}" } }
     ("${left + x * w / shown}", "${top + y * w / shown}")
 }
 
 priv fn scale_to_shown(s: Shop) -> f64 needs { Machine } fails { Failed } {
-    let (w, _) = screen_size()?
-    s.shown_width(w)?.to_f64() / std.num.max(w, 1).to_f64()
+    let (w, h) = screen_size()?
+    s.shown_width(w, h)?.to_f64() / std.num.max(w, 1).to_f64()
 }
 
 /// The screen, one window or one display, as a picture file.
@@ -244,6 +244,7 @@ priv fn Shop.grab(s: Shop, file: str, a: Move) needs { Machine } fails { Failed 
         words.push("-quality"); words.push("85"); words.push("jpg:$file")
         let _ = desk_run(words)?
     } else {
+        may_record()?
         let words: Vec<str> = ["/usr/sbin/screencapture", "-x", "-t", "jpg"]
         if !a.window.is_empty() { words.push("-o"); words.push("-l${window_id(a.window)?}") }
         if !a.display.is_empty() { words.push("-D"); words.push(window_id(a.display)?) }
@@ -254,10 +255,10 @@ priv fn Shop.grab(s: Shop, file: str, a: Move) needs { Machine } fails { Failed 
 
 /// How wide the picture of what is asked for is shown.
 priv fn Shop.most_wide(s: Shop, a: Move) -> u64 needs { Machine } fails { Failed } {
-    if wayland() { return s.shown_width(65_535)? }
-    if a.window.is_empty() && a.display.is_empty() { let (w, _) = screen_size()?; return s.shown_width(w)? }
-    let (_, _, w, _) = if a.window.is_empty() { display_box(a.display)? } else { window_box(a.window)? }
-    s.shown_width(w)?
+    if wayland() { return s.shown_width(65_535, 0)? }
+    if a.window.is_empty() && a.display.is_empty() { let (w, h) = screen_size()?; return s.shown_width(w, h)? }
+    let (_, _, w, h) = if a.window.is_empty() { display_box(a.display)? } else { window_box(a.window)? }
+    s.shown_width(w, h)?
 }
 
 pub fn Shop.capture(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
@@ -386,9 +387,20 @@ priv fn Shop.zoom(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
 
 /// Keys, or the mouse button, kept down for a while and always let go.
 priv fn Shop.hold_down(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
-    if !std.os.linux() || wayland() { fail Failed { why: "hold works on an X display only" } }
+    if wayland() { fail Failed { why: "hold works on an X display or a Mac, not on Wayland" } }
     let pause = std.num.clamp(a.seconds, 1, 60)
     let button = match a.button { "left" => "1", "middle" => "2", "right" => "3", _ => fail Failed { why: "button is left, middle or right" } }
+    if !std.os.linux() {
+        let words: Vec<str> = if a.keys.is_empty() {
+            let (x, y) = s.placed(a.x, a.y, a.window, a.display)?
+            [mac_hands()?, "hold_button", x.clone(), y.clone(), button.clone(), "$pause"]
+        } else {
+            let (key, held) = mac_keys(a.keys)
+            [mac_hands()?, "hold_key", key.clone(), held.clone(), "$pause"]
+        }
+        let _ = desk_run(words)?
+        return "held for $pause second(s)"
+    }
     let words: Vec<str> = ["xdotool"]
     if a.keys.is_empty() {
         let (x, y) = s.placed(a.x, a.y, a.window, a.display)?

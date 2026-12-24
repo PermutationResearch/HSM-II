@@ -48,14 +48,28 @@ tcp() {
   asks </dev/null >/dev/null 2>&1 &
   exec 4<&0; cat <&4 >&3 & cat <&3; exit 0
 }
-# One that waits at a port speaks for itself: only the words go to and fro.
-there() { echo "$id" >"$d/which"; exec 3<>"/dev/tcp/$1/$2" || exit 3; asks </dev/null >/dev/null 2>&1 & exec 4<&0; cat <&4 >&3 & cat <&3; exit 0; }
+# One that waits at a port speaks for itself: only the words go to and fro,
+# after those we have heard already.
+there() { echo "$id" >"$d/which"; asks </dev/null >/dev/null 2>&1 & exec 4<&0; cat <&4 >&3 & printf %s "$1"; cat <&3; exit 0; }
+# Who waits at a port? debugpy speaks first. It may not take a second
+# connection after one that was dropped, so the one that heard it is kept.
+# A JavaScript program answers when it is asked for its version.
+at_port() {
+  exec 3<>"/dev/tcp/$1/$2" || exit 3
+  id=debugpy; IFS= read -r -t 3 -n 1 -u 3 x && there "$x"
+  printf 'GET /json/version HTTP/1.1\r\nHost: %s:%s\r\nConnection: close\r\n\r\n' "$1" "$2" >&3
+  js=; while IFS= read -r -t 2 -u 3 x; do case $x in *Protocol-Version*) js=1; break ;; esac; done
+  exec 3>&-
+  [ "$js" ] && { id=js-debug-adapter; has $id && tcp $id $port 127.0.0.1; w="$w, $id (from github.com/microsoft/vscode-js-debug)"; return; }
+  exec 3<>"/dev/tcp/$1/$2" && there; exit 3
+}
 native() { # Without this a password window would open, and nobody may be there.
   [ -x /usr/sbin/DevToolsSecurity ] && /usr/sbin/DevToolsSecurity -status 2>&1 | grep -q disabled && { echo "this Mac does not let programs be debugged. Its owner can allow that with: sudo DevToolsSecurity -enable" >&2; exit 3; }; }
 w=
 for id in $want; do case $id in
   own-stdio|own-tcp) id=${id#own-}; how=$id; id=$program; for x; do shift; set -- "$@" "${x//\$\{port\}/$port}"; done; has "$1" && $how "$@"; w="$w, $1" ;;
-  debugpy-there) id=debugpy; there "$1" "$2" ;;
+  at-port) at_port "$1" "$2" ;;
+  debugpy-there) id=debugpy; exec 3<>"/dev/tcp/$1/$2" && there; exit 3 ;;
   debugpy) for p in .venv/bin/python python3; do has $p && $p -c 'import debugpy' 2>/dev/null && stdio $p -m debugpy.adapter; done; w="$w, debugpy (pip install debugpy)" ;;
   lldb-dap) native; for p in lldb-dap lldb-vscode lldb-dap-{22,21,20,19,18} lldb-vscode-{17,16,15,14}; do has $p && stdio $p; done; p=$(xcrun -f lldb-dap 2>/dev/null) && stdio "$p"; w="$w, lldb-dap" ;;
   gdb) native; has gdb && v=$(gdb --version | sed -n '1s/.* \([0-9]*\)\..*/\1/p') && [ "${v:-0}" -ge 14 ] && stdio gdb --quiet --interpreter=dap; w="$w, gdb 14 or later" ;;
@@ -570,7 +584,7 @@ priv fn Shop.begin_debug(s: Shop, a: DebugCall, mut o: Outside) -> (str, bool) n
     if attach && a.pid == 0 && a.port == 0 && own is .None { fail Failed { why: "say which `pid` or `port`" } }
     if a.port > 65_535 { fail Failed { why: "there is no port ${a.port}" } }
     let host = if a.host.is_empty() { "127.0.0.1" } else { a.host.clone() }
-    let want = if own is .Some(_) { "" } else if !a.adapter.is_empty() { a.adapter.clone() } else if !attach { debuggers_for(a.program, s.root) } else if a.pid > 0 { debugger_of(a.pid) } else if inspected(host, a.port) { "js-debug-adapter" } else { "debugpy" }
+    let want = if own is .Some(_) { "" } else if !a.adapter.is_empty() { a.adapter.clone() } else if !attach { debuggers_for(a.program, s.root) } else if a.pid > 0 { debugger_of(a.pid) } else { "at-port" }
     let words: Vec<str> = ["/bin/bash", "-c", DEBUGGERS.clone(), "debugger"]
     let dir = std.path.join(if attach { s.desk() } else { s.scratch }, "debug-${std.sys.Clock.wall().ns}")
     let program = if a.program.starts_with("/") || a.program.is_empty() { a.program.clone() } else { std.path.join(s.root, a.program) }
@@ -589,7 +603,7 @@ priv fn Shop.begin_debug(s: Shop, a: DebugCall, mut o: Outside) -> (str, bool) n
             let there = attach && a.port > 0 && want == "debugpy"
             words.push(if there { "debugpy-there" } else { want.clone() })
             words.push(program.clone())
-            if there { words.push(host.clone()); words.push("${a.port}") }
+            if there || want == "at-port" { words.push(host.clone()); words.push("${a.port}") }
             for w in a.args { words.push(w.clone()) }
         },
     }
@@ -598,7 +612,7 @@ priv fn Shop.begin_debug(s: Shop, a: DebugCall, mut o: Outside) -> (str, bool) n
         // It reaches a program outside of the sandbox, so it is never without
         // a yes, whatever the settings say.
         let what = if a.pid > 0 { "the running program ${a.pid}${named(a.pid)}" } else if a.port > 0 { "what listens at $host:${a.port}" } else { "what its settings name" }
-        let with = match own { .Some(x) => "${text_at(x.1, "command")} (${x.0})", .None => want }
+        let with = match own { .Some(x) => "${text_at(x.1, "command")} (${x.0})", .None => if want == "at-port" { "the debugger that fits it" } else { want } }
         let said = Person.ask(Ask { kind: "allow", text: "Debug $what with $with, outside of the sandbox: read and change it" }) ?? fail Failed { why: "Not done: this needs the person's leave, and there is nobody to give it" }
         if !one_of(["y", "yes", "a", "always"], std.text.lower(std.text.trim(said))) { fail Failed { why: "The person did not allow this" } }
     }
@@ -706,16 +720,4 @@ priv fn Shop.unconfined(s: Shop, words: [str]) -> std.sys.Command needs { Machin
 priv fn named(pid: u64) -> str needs { Machine } {
     let r = try hear_all(std.sys.argv_command(["/bin/ps", "-o", "args=", "-p", "$pid"]), 5)
     match r { .Ok(x) => " (${clip(one_line(x.text, 200), 200)})", .Err(_) => "" }
-}
-
-/// Whether a JavaScript program listens there for its debugger. debugpy speaks
-/// first and gives up on who then says something else, so it is heard before
-/// anything is asked.
-priv const ASK_PORT: str = r#"exec 3<>"/dev/tcp/$1/$2" || exit 1
-IFS= read -r -t 1 -n 1 -u 3 x && exit 1
-printf 'GET /json/version HTTP/1.1\r\nHost: %s:%s\r\nConnection: close\r\n\r\n' "$1" "$2" >&3
-while IFS= read -r -t 2 -u 3 x; do case $x in *Protocol-Version*) echo yes; exit 0 ;; esac; done; exit 1"#
-priv fn inspected(host: str, port: u64) -> bool needs { Machine } {
-    let r = try hear_all(std.sys.argv_command(["/bin/bash", "-c", ASK_PORT.clone(), "ask", host.clone(), "$port"]), 5)
-    r is .Ok(x) && x.text.contains("yes")
 }

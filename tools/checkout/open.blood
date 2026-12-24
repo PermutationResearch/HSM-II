@@ -41,6 +41,45 @@ pub struct Record {
     pub rules: Vec<Rule> = []
     /// The machines it was sent to.
     pub remotes: Vec<Remote> = []
+    /// A mount over `below`, not a copy of the files.
+    pub lazy: bool = false
+    pub below: str = ""
+    /// What a lazy one reads from where it is until it is written.
+    pub borrowed: Vec<Borrow> = []
+}
+
+/// A file or folder that a lazy checkout shows as it is on disk. Git does not
+/// know it, so it is not in `below`.
+@derive(std.Json)
+pub struct Borrow {
+    pub path: str
+    pub from: str
+    /// Whether the secrets and hidden paths in it are kept out.
+    pub hide: bool
+}
+
+/// The exit code of a checkout that could be made but not mounted.
+priv const CANNOT_MOUNT: u8 = 3
+
+/// Opens `w` as a mount where that can be done, and as a copy where it cannot.
+pub fn Places.open_either(p: Places, w: Wish, copy: bool) -> Opened needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    if w.lazy && copy { fail Refused { why: "--lazy and --copy are two ways to open; give one" } }
+    // A folder without Git has to be read through to be shown as a tree.
+    let tracked = w.from.is_some() || (kind_of(w.dir) is .Some(_) && ask(w.dir, ["rev-parse", "--git-dir"])?.is_some())
+    let lazy = w.lazy
+    let asked = w.clone()
+    asked.lazy = lazy || (!copy && tracked)
+    try { p.open(asked)? } catch {
+        Refused { why, exit } => {
+            if exit != CANNOT_MOUNT { fail Refused { why, exit } }
+            if lazy { fail Refused { why, exit: 1 } }
+            std.sys.Stdio.eprintln("checkout: $why; copying the files instead")
+            let plain = w.clone()
+            plain.lazy = false
+            p.open(plain)?
+        },
+        e => fail e,
+    }
 }
 
 pub fn Places.store(p: Places, name: str) -> str { std.path.join(std.path.join(p.state, name), "git") }
@@ -50,7 +89,15 @@ pub fn Places.save(p: Places, r: Record) needs { Disk } fails { Refused } {
     write(std.path.join(std.path.join(p.state, r.name), "record.json"), std.json.encode(r))?
 }
 
+/// The checkout called `name`, its files where its record says.
 pub fn Places.find(p: Places, name: str) -> Record needs { Disk } fails { Refused } {
+    let r = p.record(name)?
+    if r.lazy { p.attach_lazy(r)? }
+    r
+}
+
+/// Its record only, which leaves a lazy one unmounted.
+pub fn Places.record(p: Places, name: str) -> Record needs { Disk } fails { Refused } {
     let file = std.path.join(std.path.join(p.state, name), "record.json")
     if !is_name(name) || kind_of(file) is .None { fail Refused { why: "no checkout $name", exit: 1 } }
     decode_record(file)?
@@ -90,7 +137,7 @@ pub fn make_above(to: str, path: str, mut made: Map<str, bool>) needs { Disk } f
 /// The settings both Git stores of a checkout need. Cloning keeps a file's
 /// size and time but not its number, so git must go by the first two or it
 /// would read everything again.
-priv fn prepare(store: str, objects: str, ignored: str) needs { Disk } fails { Refused } {
+pub fn prepare(store: str, objects: str, ignored: str) needs { Disk } fails { Refused } {
     let lines = "[core]\n\tbare = false\n\tcheckStat = minimal\n\ttrustctime = false\n\tfsmonitor = false\n\thooksPath = /dev/null\n[gc]\n\tauto = 0\n[merge]\n\trenames = false\n"
     write(std.path.join(store, "config"), "[core]\n\trepositoryformatversion = 0\n$lines")?
     folder(std.path.join(store, "info"))?
@@ -110,6 +157,7 @@ pub struct Wish {
     /// `SRC:PATH`: copy SRC to PATH in the checkout.
     pub take: Vec<str> = []
     pub rules: Vec<str> = []
+    pub lazy: bool = false
 }
 
 pub struct Opened { pub record: Record, pub files: u64, pub caches: u64, pub left_out: Vec<str> }
@@ -168,11 +216,20 @@ pub fn Places.unused(p: Places, stem: str) -> str needs { Disk } fails { Refused
 
 priv fn Places.fill(p: Places, r: Record, w: Wish, tracked: bool, origin: Option<Origin>) -> Opened needs { Disk } fails { Refused } {
     let record = r.clone()
+    // A lazy checkout is mounted at its path; what it is given goes in the
+    // private folder under the mount.
+    let at = record.path.clone()
+    record.lazy = w.lazy
+    if w.lazy {
+        folder(at)?
+        record.path = p.upper(record.name)
+    }
     let ours = p.repo(record)
     folder(record.path)?
     let theirs = std.path.join(record.path, ".git")
     let objects: str = ""
-    let ignored: str = ""
+    // macOS keeps what a mount cannot hold (file attributes) in `._` files.
+    let ignored: str = "._*\n"
     let index: str = ""
     let head: str = ""
     if tracked {
@@ -180,7 +237,7 @@ priv fn Places.fill(p: Places, r: Record, w: Wish, tracked: bool, origin: Option
         let at = std.text.split(where, "\n")
         objects = at[0].clone()
         if kind_of(at[1]) is .Some(_) { index = at[1].clone() }
-        if kind_of(at[2]) is .Some(_) { ignored = read(at[2])? }
+        if kind_of(at[2]) is .Some(_) { ignored.push(read(at[2])?) }
         let rev = if w.rev.is_empty() { "HEAD" } else { w.rev.clone() }
         let found = ask(record.source, ["rev-parse", "--verify", "--quiet", "--end-of-options", "$rev^{commit}"])?
         if found is .Some(id) { head = id.clone() } else if !w.rev.is_empty() { fail Refused { why: "no revision ${w.rev} in ${record.source}" } }
@@ -201,6 +258,7 @@ priv fn Places.fill(p: Places, r: Record, w: Wish, tracked: bool, origin: Option
     let left: Vec<str> = []
     let wanted: Vec<str> = []
     let files: u64 = 0
+    let unread: u64 = 0
     let tree = match origin { .Some(o) => o.snap.tree.clone(), .None => "" }
     if let_from_commit(origin) is .Some(commit) { head = commit.clone() }
     if origin is .Some(_) {
@@ -208,17 +266,25 @@ priv fn Places.fill(p: Places, r: Record, w: Wish, tracked: bool, origin: Option
         if !head.is_empty() { write(std.path.join(theirs, "objects/info/alternates"), "$objects\n${ours.store}/objects\n")? }
     }
     if w.rev.is_empty() && tree.is_empty() {
+        // Only what changed since the source's index was written gets read.
+        if w.lazy { from.git(["add", "-A"])? }
         for path in items(from.git(["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--deduplicate"])?) {
             let kind = kind_of(std.path.join(record.source, path)) ?? continue
             let class = class_of(record.rules, path, kind is .Dir)
-            if class == "hidden" { left.push(path.clone()); continue }
-            if class == "cache" { fail Refused { why: "a cache rule reaches $path, which Git does not ignore; writing through it would change your files" } }
-            if kind is .Dir {
-                // A repository of its own. Git only needs the empty folder.
-                folder(std.path.join(record.path, path))?
+            if class == "hidden" {
+                if w.lazy { ours.git(["update-index", "--force-remove", "--", path.clone()])? }
                 left.push(path.clone())
                 continue
             }
+            if class == "cache" { fail Refused { why: "a cache rule reaches $path, which Git does not ignore; writing through it would change your files" } }
+            if kind is .Dir {
+                // A repository of its own. Git only needs the empty folder.
+                if !w.lazy { folder(std.path.join(record.path, path))? }
+                left.push(path.clone())
+                continue
+            }
+            // A lazy one reads it from Git when it is asked for.
+            if w.lazy { unread += 1; continue }
             make_above(record.path, path, mut made)?
             wanted.push(path.clone())
         }
@@ -227,17 +293,26 @@ priv fn Places.fill(p: Places, r: Record, w: Wish, tracked: bool, origin: Option
     } else {
         if !head.is_empty() { Repo { store: theirs.clone(), tree: record.path.clone() }.git(["read-tree", "--reset", head.clone()])? }
         ours.git(["read-tree", "--reset", if tree.is_empty() { head.clone() } else { tree.clone() }])?
-        ours.git(["checkout-index", "-a", "-q"])?
+        if !w.lazy { ours.git(["checkout-index", "-a", "-q"])? }
         for path in items(ours.git(["ls-files", "-z"])?) {
             let class = class_of(record.rules, path, false)
             if class == "cache" { fail Refused { why: "a cache rule reaches $path, which Git tracks; writing through it would change your files" } }
-            if class == "hidden" {
+            if class == "hidden" && w.lazy {
+                ours.git(["update-index", "--force-remove", "--", path.clone()])?
+                left.push(path.clone())
+            } else if class == "hidden" {
                 try { std.sys.Fs.remove(std.path.join(record.path, path))? } catch {
                     std.sys.IoError { kind, .. } => if !(kind is .NotFound) { fail Refused { why: "cannot keep $path out of the checkout: ${kind.message()}" } },
                 }
                 left.push(path.clone())
             } else { files += 1 }
         }
+    }
+
+    // Git goes by the ignore files of the folder it looks at.
+    if w.lazy {
+        let kept = [path.clone() for path in items(ours.git(["ls-files", "-z"])?) if path == ".gitignore" || path.ends_with("/.gitignore")]
+        if !kept.is_empty() { ours.feed(["checkout-index", "-f", "-z", "--stdin"], kept)? }
     }
 
     let brought = p.bring(record, from, w, mut made)?
@@ -254,15 +329,23 @@ priv fn Places.fill(p: Places, r: Record, w: Wish, tracked: bool, origin: Option
         write(std.path.join(theirs, "packed-refs"), "$refs\n")?
     }
     record.start = head.clone()
-    record.base = ours.snapshot()?
+    record.base = if w.lazy { std.text.trim(ours.git(["write-tree"])?) } else { ours.snapshot()? }
+    if w.lazy {
+        record.below = record.base.clone()
+        record.path = at.clone()
+    }
     if origin is .Some(o) {
         // Changes are counted from where the first checkout counted them.
         record.base = o.held.record.base.clone()
         record.start = o.held.record.start.clone()
     }
+    record.borrowed = brought.borrowed.clone()
     p.save(record)?
+    if record.lazy {
+        try { p.attach_lazy(record)? } catch { Refused { why, .. } => fail Refused { why, exit: CANNOT_MOUNT } }
+    }
     p.note("new", record.name, record.source)?
-    Opened { record, files, caches, left_out: left }
+    Opened { record, files: files + unread, caches, left_out: left }
 }
 
 /// The commit a snapshot stood on, if there was one.

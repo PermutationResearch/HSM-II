@@ -58,6 +58,24 @@ test("the person's Chrome is driven through our extension", async (t) => {
     rmSync(state, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   });
 
+  // A relay given by its address is used as it is, and browser.relay alone
+  // sends an open that names no browser to it.
+  const served = spawn(BIN, ["browser-relay", "serve"], {
+    env: { ...process.env, ...env },
+    stdio: "ignore",
+  });
+  t.after(() => served.kill());
+  const away = server(t, ["--network", "all", "--answering"], {
+    env,
+    settings: { browser: { relay: true, relayUrl: `http://127.0.0.1:${port}` } },
+  });
+  const yes = away.answer("y");
+  const opened = await away.call("browser", { action: "open", url: `${at}/elsewhere` });
+  assert.equal(opened.bad, false, opened.text);
+  assert.match(await yes, /your own Chrome/);
+  assert.match(opened.text, /Theirs \/elsewhere/);
+  await away.call("browser", { action: "close" });
+
   const off = server(t, ["--network", "all"], { env });
   assert.match((await off.call("browser", { action: "open", app: "relay" })).text, /relay is off/);
 

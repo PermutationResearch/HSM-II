@@ -24,6 +24,11 @@ const NAMES = [
   "kagi",
   "parallel",
   "anthropic",
+  "ollama",
+  "zai",
+  "synthetic",
+  "mojeek",
+  "hackernews",
 ];
 const KEYS = [
   "EXA",
@@ -39,6 +44,10 @@ const KEYS = [
   "PARALLEL",
   "ANTHROPIC_SEARCH",
   "ANTHROPIC",
+  "OLLAMA",
+  "ZAI",
+  "SYNTHETIC",
+  "MOJEEK",
 ];
 
 async function stand(t) {
@@ -74,8 +83,13 @@ async function stand(t) {
       );
     if (at.startsWith("/duck"))
       return res.end('<a class="result__a" href="https://duck.example/">Duck</a>');
+    const linked = { title: HIT.title, link: HIT.url, content: HIT.snippet };
+    if (at.startsWith("/hackernews"))
+      return res.end(JSON.stringify({ hits: [HIT, { title: "Ask", objectID: "7" }] }));
     res.end(
       JSON.stringify({
+        search_result: [linked],
+        response: { results: [HIT] },
         results: [HIT],
         web: { results: [HIT] },
         data: at.startsWith("/firecrawl") ? { web: [HIT] } : [HIT],
@@ -142,6 +156,10 @@ test("each provider gets its own request with its key", async (t) => {
     kagi: ["/kagi/search?limit=8&q=%C3%A9%20b", "authorization", "Bot key-kagi"],
     parallel: ["/parallel/v1beta/search", "x-api-key", "key-parallel"],
     anthropic: ["/anthropic/messages", "x-api-key", "key-anthropic_search"],
+    ollama: ["/ollama/web_search", "authorization", "Bearer key-ollama"],
+    zai: ["/zai/web_search", "authorization", "Bearer key-zai"],
+    synthetic: ["/synthetic/search", "authorization", "Bearer key-synthetic"],
+    mojeek: ["/mojeek/search?fmt=json&t=8&q=%C3%A9%20b&api_key=key-mojeek", "host", undefined],
   };
   for (const [name, [path, head, value]] of Object.entries(want)) {
     l.got.length = 0;
@@ -149,8 +167,16 @@ test("each provider gets its own request with its key", async (t) => {
     assert.equal(r.code, 0, `${name}: ${r.err}`);
     assert.match(r.out, /1\. A title\n {3}https:\/\/ex\.org\/a\n/, name);
     assert.equal(l.got[0].path, path, name);
-    assert.equal(l.got[0].head[head], value, name);
+    if (value) assert.equal(l.got[0].head[head], value, name);
   }
+});
+
+test("Hacker News is asked only when named, and links a post without an address", async (t) => {
+  const l = await lab(t);
+  const r = await l.search(["--provider", "hackernews"]);
+  assert.equal(r.code, 0, r.err);
+  assert.equal(l.got[0].path, "/hackernews/search?tags=story&hitsPerPage=8&query=%C3%A9%20b");
+  assert.match(r.out, /2\. Ask\n {3}https:\/\/news\.ycombinator\.com\/item\?id=7/);
 });
 
 test("Perplexity and Anthropic answer in words too, with the model given", async (t) => {

@@ -4,6 +4,7 @@ namespace agent
 /// one is compiled at first use. macOS must allow the terminal under
 /// Privacy & Security > Accessibility and Screen Recording.
 priv const HANDS_C: str = r#"#include <ApplicationServices/ApplicationServices.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -51,6 +52,17 @@ static pid_t windows(int want, int print) {
   }
   if (all) CFRelease(all);
   return pid;
+}
+/* The window in front: the first of an ordinary layer. */
+static int front(void) {
+  CFArrayRef all = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID);
+  int id = 0;
+  for (CFIndex i = 0; all && i < CFArrayGetCount(all) && !id; i++) {
+    CFDictionaryRef d = CFArrayGetValueAtIndex(all, i);
+    if (num(d, kCGWindowLayer) == 0) id = num(d, kCGWindowNumber);
+  }
+  if (all) CFRelease(all);
+  return id;
 }
 static CFTypeRef attr(AXUIElementRef e, CFStringRef k) { CFTypeRef v = NULL; return AXUIElementCopyAttributeValue(e, k, &v) == kAXErrorSuccess ? v : NULL; }
 static int left = 3000;
@@ -142,13 +154,53 @@ static int put(int html) {
   return 0;
 }
 static void key(int c, int down, CGEventFlags f) { CGEventRef e = CGEventCreateKeyboardEvent(NULL, (CGKeyCode)c, down); CGEventSetFlags(e, f); post(e); }
+static int holding_key = -1, holding_button = -1;
+static CGPoint holding_at;
+static void button(int down) {
+  int b = holding_button;
+  CGEventType t = b == 0 ? (down ? kCGEventLeftMouseDown : kCGEventLeftMouseUp) : b == 2 ? (down ? kCGEventRightMouseDown : kCGEventRightMouseUp) : (down ? kCGEventOtherMouseDown : kCGEventOtherMouseUp);
+  mouse(t, holding_at, b == 0 ? kCGMouseButtonLeft : b == 2 ? kCGMouseButtonRight : kCGMouseButtonCenter, 1, 0);
+}
+static void let_go(int sig) {
+  if (holding_key >= 0) key(holding_key, 0, 0);
+  if (holding_button >= 0) button(0);
+  _exit(128 + sig);
+}
+static void watch_signals(void) { signal(SIGINT, let_go); signal(SIGTERM, let_go); signal(SIGHUP, let_go); }
 int main(int argc, char **argv) {
   if (argc < 2) return 2;
   const char *what = argv[1];
   if (!strcmp(what, "size")) { CGRect r = CGDisplayBounds(CGMainDisplayID()); printf("%d %d\n", (int)r.size.width, (int)r.size.height); return 0; }
   if (!strcmp(what, "windows")) { windows(-1, 0); return 0; }
+  if (!strcmp(what, "front")) { int id = front(); if (id) printf("%d\n", id); return 0; }
+  /* Without this leave a picture of the screen holds the desktop's background and nothing else. */
+  if (!strcmp(what, "may_record")) {
+    if (CGPreflightScreenCaptureAccess()) return 0;
+    fprintf(stderr, "macOS has not allowed this terminal under Privacy & Security > Screen Recording\n"); return 1;
+  }
   if (!strcmp(what, "box") && argc >= 3) { windows(atoi(argv[2]), 1); return 0; }
   if (!strcmp(what, "displays")) { CGDirectDisplayID ids[16]; uint32_t n = 0; CGGetActiveDisplayList(16, ids, &n); for (uint32_t i = 0; i < n; i++) { CGRect r = CGDisplayBounds(ids[i]); printf("%u: %dx%d at %d,%d\n", i + 1, (int)r.size.width, (int)r.size.height, (int)r.origin.x, (int)r.origin.y); } return 0; }
+  /* The clipboard needs no leave; everything after it does, and says so. */
+  if (!strcmp(what, "paste") && argc >= 3) return put(!strcmp(argv[2], "html"));
+  if (!AXIsProcessTrusted()) { fprintf(stderr, "macOS has not allowed this terminal under Privacy & Security > Accessibility\n"); return 1; }
+  if (!strcmp(what, "raise") && argc >= 3) {
+    pid_t pid = windows(atoi(argv[2]), 0); if (!pid) { fprintf(stderr, "there is no window %s\n", argv[2]); return 1; }
+    if (AXUIElementSetAttributeValue(AXUIElementCreateApplication(pid), kAXFrontmostAttribute, kCFBooleanTrue) != kAXErrorSuccess) { fprintf(stderr, "that program cannot be brought forward\n"); return 1; }
+    return 0;
+  }
+  /* What is held is let go however this ends. */
+  if (!strcmp(what, "hold_key") && argc >= 5) {
+    int c = code(argv[2]); if (c < 0) { fprintf(stderr, "there is no key %s\n", argv[2]); return 1; }
+    holding_key = c; watch_signals();
+    key(c, 1, flags(argv[3])); sleep((unsigned)atoi(argv[4])); key(c, 0, flags(argv[3])); return 0;
+  }
+  if (!strcmp(what, "hold_button") && argc >= 6) {
+    holding_button = atoi(argv[4]) - 1;
+    holding_at = CGPointMake(atof(argv[2]), atof(argv[3]));
+    watch_signals();
+    mouse(kCGEventMouseMoved, holding_at, kCGMouseButtonLeft, 0, 0);
+    button(1); sleep((unsigned)atoi(argv[5])); button(0); return 0;
+  }
   if ((!strcmp(what, "type_to") || !strcmp(what, "key_to")) && argc >= 3) {
     only = windows(atoi(argv[2]), 0); if (!only) { fprintf(stderr, "there is no window %s\n", argv[2]); return 1; }
     what = !strcmp(what, "type_to") ? "type" : "key"; argv++; argc--;
@@ -158,7 +210,6 @@ int main(int argc, char **argv) {
     CGPoint at = CGPointMake(atof(argv[3]), atof(argv[4]));
     mouse(kCGEventLeftMouseDown, at, kCGMouseButtonLeft, 1, 0); mouse(kCGEventLeftMouseUp, at, kCGMouseButtonLeft, 1, 0); return 0;
   }
-  if (!AXIsProcessTrusted()) { fprintf(stderr, "macOS has not allowed this terminal under Privacy & Security > Accessibility\n"); return 1; }
   if (!strcmp(what, "key") && argc >= 4) {
     int c = code(argv[2]); if (c < 0) { fprintf(stderr, "there is no key %s\n", argv[2]); return 1; }
     key(c, 1, flags(argv[3])); key(c, 0, flags(argv[3])); return 0;
@@ -173,7 +224,6 @@ int main(int argc, char **argv) {
     }
     return 0;
   }
-  if (!strcmp(what, "paste") && argc >= 3) return put(!strcmp(argv[2], "html"));
   if (!strcmp(what, "menu") && argc >= 4) {
     named = argv[2];
     pid_t pid = windows(0, 0); if (!pid) { fprintf(stderr, "no program of that name has a window\n"); return 1; }
@@ -280,12 +330,16 @@ pub fn mac_built(name: str, suffix: str, source_text: str, flags: [str]) -> str 
     let cmd = std.sys.command("/usr/bin/cc")
     for w in ["-O2", "-o", program.clone(), source.clone()] { std.sys.arg(mut cmd, w) }
     for w in flags { std.sys.arg(mut cmd, w) }
-    let got: Option<std.sys.Output> = try std.sys.Process.run(cmd)
-    if got is .None { fail Failed { why: "cannot compile the $name helper; install the command line tools with xcode-select --install" } }
+    let got: Option<std.sys.Output> = try std.sys.Process.run_status(cmd)
+    let .Some(o) = got else { fail Failed { why: "cannot compile the $name helper; install the command line tools with xcode-select --install" } }
+    if !(std.sys.Fs.exists(program) ?? false) { fail Failed { why: "cannot compile the $name helper: ${clip(std.text.trim(o.stderr), 800)}" } }
     program
 }
 
 pub fn mac_hands() -> str needs { Machine } fails { Failed } { mac_built("hands", "c", HANDS_C, ["-framework", "ApplicationServices"])? }
+
+/// Says so where macOS does not let this terminal see the screen.
+pub fn may_record() needs { Machine } fails { Failed } { let _ = desk_run([mac_hands()?, "may_record"])? }
 
 /// What the Mac plays, by ScreenCaptureKit (macOS 13 or later), as a WAV file.
 priv const SOUND_M: str = r#"#import <Foundation/Foundation.h>

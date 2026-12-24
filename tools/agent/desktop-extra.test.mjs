@@ -202,7 +202,7 @@ function writeAllow(s) {
 
 test("a ring shows where the agent points and is not in its pictures", async (t) => {
   const d = await desktop(t);
-  const { s, c } = computer(t, d, { agent_cursor: true });
+  const { s, c } = computer(t, d);
   await c({ action: "move", x: 700, y: 500 });
   const env = { ...process.env, ...d.env };
   const ring = () => execFileSync("xwininfo", ["-name", "agent-cursor"], { env }).toString();
@@ -219,6 +219,11 @@ test("a ring shows where the agent points and is not in its pictures", async (t)
   ]).toString();
   const [r, g] = red.split(" ").map(Number);
   assert.ok(!(r > 180 && g < 80), red);
+  // It goes by itself a moment after the last action.
+  await c({ action: "move", x: 300, y: 300 });
+  assert.match(ring(), /IsViewable/);
+  await new Promise((r) => setTimeout(r, 2500));
+  assert.match(ring(), /IsUnMapped/);
 });
 
 test("pictures over a while, a video, and what is played", async (t) => {

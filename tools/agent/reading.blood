@@ -122,7 +122,8 @@ pub fn Shop.read_call(s: Shop, input: str) -> str needs { Machine } fails { Fail
     if !p.raw && a.from == 0 && a.lines == 0 && p.ranges.is_empty() && p.tail == 0 && !p.path.contains(":") {
         if s.tool_summary(p.path, whole, lines, numbers, hashed)? is .Some(said) { return said }
     }
-    let cut = if p.raw { 0 } else { knob_number(s.root, "tools", "outputMaxColumns", 768.0).to_u64() }
+    // A memory is one long line, and all of it was asked for.
+    let cut = if p.raw || p.path.starts_with("memory://") { 0 } else { knob_number(s.root, "tools", "outputMaxColumns", 768.0).to_u64() }
     let out: str = if hashed { "[${p.path}#${file_tag(whole)}]\n" } else { "" }
     let done: u64 = 0
     for r in wanted {
