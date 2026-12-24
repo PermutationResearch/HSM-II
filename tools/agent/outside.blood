@@ -12,7 +12,7 @@ priv struct Link { name: str, child: std.sys.IoChild, got: std.bytes.Bytes, sent
 priv struct Reach { name: str, far: bool, link: u64, real: str, about: str, schema: str }
 
 /// Tools of other programs (Model Context Protocol), for as long as one turn.
-pub struct Outside { priv links: Vec<Link>, priv sites: Vec<Site>, priv reach: Vec<Reach>, pub peers: Vec<Peer> }
+pub struct Outside { priv links: Vec<Link>, priv sites: Vec<Site>, priv reach: Vec<Reach>, pub peers: Vec<Peer>, pub bug: Bug }
 
 @derive(std.Json)
 priv struct OutsideTool { name: str, description: str = "", inputSchema: std.json.Value = .Null }
@@ -23,7 +23,7 @@ priv struct OutsidePart { type: str = "", text: str = "" }
 @derive(std.Json)
 priv struct OutsideAnswer { content: Vec<OutsidePart> = [], isError: bool = false, structuredContent: std.json.Value = .Null }
 
-pub fn Outside.none() -> Outside { Outside { links: [], sites: [], reach: [], peers: [] } }
+pub fn Outside.none() -> Outside { Outside { links: [], sites: [], reach: [], peers: [], bug: Bug {} } }
 
 /// Starts the servers in the file of the shop. While only looking there are
 /// none: nobody knows what theirs change.

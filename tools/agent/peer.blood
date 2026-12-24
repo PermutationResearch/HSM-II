@@ -20,10 +20,13 @@ pub struct Peer {
     pub events: Vec<std.json.Value>
     /// Things it says it is still busy with.
     priv busy: i64 = 0
-    /// Where a debugged program stands: its thread, or 0 while it runs, and the
-    /// numbers of its frames.
-    pub thread: u64 = 0
+    /// Where a debugged program stands: its thread, or none while it runs, and
+    /// the numbers of its frames and where their code is.
+    pub thread: Option<u64> = .None
     pub frames: Vec<u64> = []
+    pub codes: Vec<str> = []
+    /// The request that began it, whose refusal may come late.
+    pub began: u64 = 0
 }
 
 pub fn dig(v: std.json.Value, keys: [str]) -> std.json.Value {
@@ -42,7 +45,11 @@ pub fn parts_of(v: std.json.Value) -> Vec<std.json.Value> {
 pub fn Shop.peer(s: Shop, name: str, launcher: str, more: [str]) -> Peer needs { Machine } fails { Failed } {
     let words: Vec<str> = ["/bin/bash", "-c", launcher.clone(), "peer"]
     for m in more { words.push(m.clone()) }
-    let cmd = s.confined(words, false)
+    peer_of(name, s.confined(words, false))?
+}
+
+/// The same for a command that is ready.
+pub fn peer_of(name: str, cmd: std.sys.Command) -> Peer needs { Machine } fails { Failed } {
     let child = try { std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true })? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot start $name: ${kind.message()}" } }
     Peer { name: name.clone(), child, got: std.bytes.Bytes.new(), err: std.bytes.Bytes.new(), open: std.Map.new(), wrong: std.Map.new(), wishes: [], events: [] }
 }
@@ -147,6 +154,12 @@ pub fn Peer.order(mut p: Peer, command: str, arguments: str) -> u64 needs { Mach
     p.sent
 }
 
+/// Answers a request of a debugger.
+pub fn Peer.agree(mut p: Peer, m: std.json.Value) needs { Machine } fails { Failed } {
+    p.sent += 1
+    p.say("{\"seq\":${p.sent},\"type\":\"response\",\"request_seq\":${dig(m, ["seq"]).encode()},\"success\":true,\"command\":${std.json.encode(text_at(m, "command"))},\"body\":{}}")?
+}
+
 pub fn Peer.reply(mut p: Peer, to: u64, seconds: i64 = 30) -> std.json.Value needs { Machine } fails { Failed } {
     let until = std.sys.Clock.wall().ns + seconds * 1_000_000_000
     while true {
@@ -158,7 +171,8 @@ pub fn Peer.reply(mut p: Peer, to: u64, seconds: i64 = 30) -> std.json.Value nee
             }
             return dig(m, ["body"])
         }
-        if text_at(m, "type") == "event" { p.events.push(m) }
+        let late = text_at(m, "type") == "response" && dig(m, ["success"]).as_bool() == .Some(true)
+        if !late { p.events.push(m) }
     }
     std.json.Value.Null
 }

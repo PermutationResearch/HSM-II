@@ -134,8 +134,7 @@ Besides files and commands: a shell that remembers its folder and variables;
 jobs that go on by themselves (`/jobs`, below); cells of Python and JavaScript that
 remember; pictures, PDF and Office files, archives and SQLite in `read`; patches
 over several files; merge conflicts; a language server that finds, renames and
-reports (`lsp`); a debugger (`debug`, for Python with debugpy and for compiled
-programs with lldb, once your Mac allows it); a list of steps and notes. With
+reports (`lsp`); a debugger (`debug`, below); a list of steps and notes. With
 `--web` also `web_search` and pages; without `--network`, never an address on
 this computer or your network. Search uses the first of `$SEARXNG_URL`,
 `$BRAVE_API_KEY`, `$TAVILY_API_KEY` and `$EXA_API_KEY` there is, else DuckDuckGo.
@@ -478,7 +477,19 @@ them. Packages of npm cannot be added.
 
 `"lsp": {"zig": {"command": "zls", "fileTypes": [".zig"]}}` in your settings adds a
 language server or takes the place of ours; `"debug"` does the same for debuggers,
-with `launchDefaults`.
+as does a `dap.json` in the project: `{"adapters": {"mine": {"command": "mydbg",
+"args": ["--port", "${port}"], "fileTypes": [".my"], "connectMode": "tcp"}}}`, with
+`launchDefaults`, `attachDefaults` and `rootMarkers`.
+
+`debug` starts a program under the first debugger you have for it: debugpy
+(Python), gdb 14 or lldb-dap or codelldb (compiled programs), Delve (Go), js-debug
+(JavaScript and TypeScript), rdbg (Ruby), and those for C#, Kotlin, PHP, Dart,
+Flutter, Elixir and shell scripts. It stops at lines, functions, addresses or when
+data changes, also only `when` something is true, and reads values, threads,
+modules, machine code and memory. Tested with real ones: gdb, lldb-dap, debugpy,
+Delve, js-debug and rdbg, on Linux. A started program stays in the sandbox. To go
+to one that runs already (`attach`, by process or port) it leaves the sandbox, so
+you are asked each time. On a Mac, compiled programs need developer mode.
 
 `"watch": [{"when": "\\bvar\\b", "say": "use let"}]`, also in a project, stops an
 answer that fits the pattern and tells the model why. This needs a server given

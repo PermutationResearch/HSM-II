@@ -281,7 +281,7 @@ while True:
     if m.get("type")=="request":
         if what=="launch" and p.get("extra")!="yes":
             send({"type":"response","request_seq":m["seq"],"success":False,"message":"no extra"}); continue
-        send({"type":"response","request_seq":m["seq"],"success":True,"body":{}})
+        send({"type":"response","request_seq":m["seq"],"success":True,"body":{"supportsConfigurationDoneRequest":True} if what=="initialize" else {}})
         if what=="launch": send({"type":"event","event":"initialized"})
         if what=="configurationDone":
             send({"type":"event","event":"output","body":{"category":"stdout","output":"ran by "+sys.argv[1]}}); send({"type":"event","event":"terminated"})
