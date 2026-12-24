@@ -26,9 +26,12 @@ priv struct Here {
 
 priv fn page_of(place: Place, here: Here) -> Page needs { Disk } fails { Failed } {
     match place {
+        .Settings => Page { place: place.clone(), title: "Git settings of ${here.root}", rows: git_settings(here.root) },
+        .Setting(_) => fail Failed { why: "nothing to open there" },
+        .PrDiff(id) => Page { place: place.clone(), title: "Pull request $id", rows: pr_diff(here.root, id)? },
         .Card { .. } => Page { place: .Nowhere, title: "", rows: [] },
         .Cards(kind) => Page { place: place.clone(), title: if kind == "waiting" { "Waiting for you" } else if kind == "parked" { "Parked panes" } else if kind == "agents" { "Agent jobs" } else { "All panes" }, rows: cards(kind)? },
-        .Folder(dir) => Page { place: place.clone(), title: "$dir${if here.sort == 1 { "  · newest first" } else if here.sort == 2 { "  · largest first" } else { "" }}", rows: listed(dir, here.hidden, here.sort)? },
+        .Folder(dir) => Page { place: place.clone(), title: "$dir${if here.sort == 1 { "  · newest first" } else if here.sort == 2 { "  · largest first" } else if here.sort == 3 { "  · your order" } else { "" }}", rows: listed(dir, here.hidden, here.sort)? },
         .File(path) => if path.ends_with(".jsonl") || path.ends_with(".ndjson") {
             Page { place: .Records(path.clone()), title: path.clone(), rows: records(path)? }
         } else { Page { place: place.clone(), title: path.clone(), rows: file(path)?, text: true } },
@@ -42,7 +45,7 @@ priv fn page_of(place: Place, here: Here) -> Page needs { Disk } fails { Failed 
         .Processes => Page { place: .Processes, title: "Processes, the busiest first", rows: processes()? },
         .Board(path) => Page { place: place.clone(), title: path.clone(), rows: board(path)? },
         .Db(db) => Page { place: place.clone(), title: db.clone(), rows: tables(db)? },
-        .Table { db, name } => Page { place: place.clone(), title: "$name · first 500 rows", rows: answer(db, "select * from \"${std.text.replace(name, "\"", "\"\"")}\" limit 500")?, text: true },
+        .Table { db, name } => Page { place: place.clone(), title: "$name · first 500 rows", rows: with_rowids(db, name)?, text: true },
         .Records(path) => Page { place: place.clone(), title: path.clone(), rows: records(path)? },
         .Proc(_) => fail Failed { why: "nothing to open there" },
         .Changes => Page { place: .Changes, title: standing(here.root), rows: changes(here.root)?, at: 1 },
@@ -70,7 +73,7 @@ priv fn go(mut s: State, place: Place, here: Here) needs { Disk } {
 /// Reads the shown page again, if it lists things that change.
 priv fn again(mut s: State, here: Here) needs { Disk } {
     let place = s.pages[s.pages.len() - 1].place.clone()
-    if place is .Changes || place is .Folder(_) || place is .Branches || place is .Processes || place is .Board(_) || place is .Review(_) || place is .Cards(_) || (place is .Diff { .. } && !s.pages[s.pages.len() - 1].text) {
+    if place is .Changes || place is .Folder(_) || place is .Branches || place is .Processes || place is .Board(_) || place is .Review(_) || place is .Cards(_) || place is .Settings || (place is .Diff { .. } && !s.pages[s.pages.len() - 1].text) {
         let got = try page_of(place, here)
         if got is .Ok(p) {
             s.pages[s.pages.len() - 1].title = p.title.clone()
@@ -306,7 +309,9 @@ priv fn run(mut s: State, mut here: Here, tty: std.os.Fd, before: std.sys.TtyMod
                 .End => s.move_by(1_000_000_000),
                 .Back | .Rub => back(mut s, here),
                 .Enter => if s.chosen() is .Some(r) {
-                    if r.place is .Card { .. } {
+                    if r.place is .Setting(_) {
+                        match r.place { .Setting(key) => ask(mut s, "$key (empty to unset)", "setting", key), _ => {} }
+                    } else if r.place is .Card { .. } {
                         match r.place { .Card { kind, pane } => open_card(mut s, kind, pane), _ => {} }
                         again(mut s, here)
                     } else if here.pick && r.place is .File(_) {

@@ -51,6 +51,21 @@ and moves the default branch up where that loses nothing.
 A file of JSON lines (`.jsonl`) lists its records; Enter shows one and `:` puts
 a `jq` filter to the file. In a database, `:` runs the SQL you write.
 
+`o` also has your own order, where `J` and `K` move a name (kept in
+`~/.look-order`). In a replacement `$1` to `$9` are what the pattern caught.
+
+On a pull request, `d` shows its diff. `C` keeps a comment on the marked lines
+and `A` sends all the comments to the agent. In the changes, `S` stages the files
+the agent says fit your description, and `G` shows Git's signing, SSH and diff
+tool settings; Enter changes one.
+
+On records, `t` lists the key paths and `w` changes a record with a `jq`
+expression. On a table, `w` sets one cell (`ROWID column=value`) and `p` plots
+the last column as bars.
+
+`look cards waiting|all|parked|agents` shows panes of Blood Terminal as cards:
+Enter answers a waiting one, brings a parked one back or goes to it.
+
 It shows text without colors for the language, up to 8 MB. What a file or
 its name holds cannot steer the terminal, and showing a change starts no program
 that the repository names, such as an external diff.

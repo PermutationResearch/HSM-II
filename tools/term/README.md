@@ -124,6 +124,12 @@ It takes `bterm` from a clone of github.com/anomalyco/blood in
   Finder).
 - "Move Pane to Session…" and "Move Pane to Window…" ask for the name or number;
   "Insert Path…" picks a file and types it, quoted, at the prompt.
+- "Waiting Cards", "Mission Control", "Parked Panes" and "Agent Job Cards" are
+  `look cards`.
+- At a zsh or bash prompt, `? how do I …` asks the agent.
+- `file_links = "editor"` opens a clicked path in `$EDITOR` at its line and
+  column.
+- `bterm ctl closed` lists what was closed; `reopen N` brings that one back.
 - Notes sent with OSC 9 or OSC 777 come as notifications when the pane is out of
   sight, and are kept in the Notification Center.
 - `quote_urls = true` quotes an address pasted alone; `auto_fetch = true` lets

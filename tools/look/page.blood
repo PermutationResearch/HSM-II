@@ -21,6 +21,7 @@ pub enum Place {
     Processes, Proc(u64), Board(str), Db(str), Table { db: str, name: str }, Records(str),
     /// Panes as cards, and one of them.
     Cards(str), Card { kind: str, pane: str },
+    PrDiff(str), Settings, Setting(str),
 }
 
 @derive(Eq, Show)
@@ -53,6 +54,8 @@ pub struct State {
     pub height: u64 = 24
     pub width: u64 = 80
     pub said: str = ""
+    /// Comments kept to be sent to the agent together.
+    pub review: Vec<str> = []
     pub asking: Asking = .Nothing
     pub words: str = ""
     /// The question at the bottom, what its answer does, and to what.

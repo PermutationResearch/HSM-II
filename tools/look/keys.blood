@@ -37,6 +37,7 @@ priv fn extra(mut s: State, mut here: Here, c: str) -> bool needs { All } {
     let place = s.pages[last].place.clone()
     let text = s.pages[last].text
     let chosen = match s.chosen() { .Some(r) => r.place.clone(), .None => Place.Nowhere }
+    if more_keys(mut s, mut here, c) { return true }
     match c {
         "N" if place is .Folder(_) => ask(mut s, "New folder", "mkdir", ""),
         "r" if place is .Folder(_) && !target(s).is_empty() => {
@@ -44,14 +45,14 @@ priv fn extra(mut s: State, mut here: Here, c: str) -> bool needs { All } {
             ask(mut s, "Rename or move to", "rename", from)
             s.words = (std.path.file_name(from) ?? "").clone()
         },
-        "o" if place is .Folder(_) => { here.sort = (here.sort + 1) % 3; reread(mut s, here) },
+        "o" if place is .Folder(_) => { here.sort = (here.sort + 1) % 4; reread(mut s, here) },
         "f" if place is .Folder(_) => { here.root = folder_of(s); ask(mut s, "Open by name", "name", "") },
         "F" if place is .Folder(_) => { here.root = folder_of(s); ask(mut s, "Search", "search", "") },
         "R" if place is .Matches(_) => ask(mut s, "Replace with", "replace", ""),
         "L" if (place is .File(_) || place is .Folder(_)) && !target(s).is_empty() => converted(mut s, here, target(s), false),
         "E" if (place is .File(_) || place is .Folder(_)) && !target(s).is_empty() => converted(mut s, here, target(s), true),
         // The first mark turns the lines of a file into ones that are chosen.
-        " " if place is .File(_) || place is .Range { .. } => {
+        " " if place is .File(_) || place is .Range { .. } || place is .PrDiff(_) => {
             if text { s.pages[last].text = false; s.pages[last].at = s.pages[last].top } else {
                 let at = s.pages[last].at
                 if at < s.pages[last].rows.len() { s.pages[last].rows[at].marked = !s.pages[last].rows[at].marked }
@@ -83,7 +84,7 @@ priv fn extra(mut s: State, mut here: Here, c: str) -> bool needs { All } {
         "d" if place is .Branches => if chosen is .Branch(full) { confirm(mut s, "Delete ${base_name(full)}", "branch", full) },
         "z" if place is .Log => confirm(mut s, "Take the last commit back, keeping its changes", "uncommit", ""),
         "z" if place is .Changes => change(mut s, here, .Run { go: ["stash", "push", "--include-untracked", "--quiet"], back: ["stash", "pop", "--quiet"] }),
-        "u" if place is .Folder(_) || place is .Branches || place is .Log || place is .File(_) || place is .Matches(_) || place is .Board(_) => retrace(mut s, here, false),
+        "u" if place is .Records(_) || place is .Table { .. } || place is .Folder(_) || place is .Branches || place is .Log || place is .File(_) || place is .Matches(_) || place is .Board(_) => retrace(mut s, here, false),
         "U" if place is .Folder(_) || place is .Branches || place is .Log || place is .File(_) || place is .Matches(_) || place is .Board(_) => retrace(mut s, here, true),
         "h" if place is .Changes => go(mut s, .Hub(""), here),
         "m" if place is .Item { kind: "pr", .. } => confirm(mut s, "Merge this pull request", "merge", ""),
@@ -131,6 +132,7 @@ priv fn answered(mut s: State, here: Here) needs { All } {
     let words = s.words.clone()
     let then = s.then.clone()
     let about = s.about.clone()
+    if more_answered(mut s, here, then, about, words) { return }
     if words.is_empty() && then != "to-agent" { return }
     let last = s.pages.len() - 1
     let place = s.pages[last].place.clone()

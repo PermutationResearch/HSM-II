@@ -678,3 +678,148 @@ function until(done) {
     spawnSync("sleep", ["0.05"]);
   }
 }
+
+test("keeps a hand-made order of a folder", () => {
+  const dir = path.join(base, "byhand");
+  mkdirSync(dir);
+  for (const f of ["a.txt", "b.txt", "c.txt"]) writeFileSync(path.join(dir, f), f);
+  const w = open("byhand", dir);
+  w.see("c.txt");
+  w.type("ooo");
+  w.see("your order");
+  w.type("J");
+  until(() => /b\.txt[\s\S]*a\.txt[\s\S]*c\.txt/.test(w.screen()));
+  w.type("q");
+  const again = open("byhand2", dir);
+  again.see("c.txt");
+  again.type("ooo");
+  until(() => /b\.txt[\s\S]*a\.txt[\s\S]*c\.txt/.test(again.screen()));
+  again.type("q");
+});
+
+test("outlines and updates records and cells, and plots a result", () => {
+  const file = path.join(base, "r.jsonl");
+  writeFileSync(file, '{"a":{"b":1}}\n{"a":{"b":2},"c":3}\n');
+  const r = open("outline", file);
+  r.see('{"a":{"b":1}}');
+  r.type("t");
+  r.see(".a.b  in 2");
+  r.see(".c  in 1");
+  r.press("left", "down");
+  r.type("w");
+  r.type(".c = 30");
+  r.press("enter");
+  until(() => readFileSync(file, "utf8") === '{"a":{"b":1}}\n{"a":{"b":2},"c":30}\n');
+  r.type("u");
+  r.see("Taken back");
+  assert.match(readFileSync(file, "utf8"), /"c":3\}/);
+  r.type("q");
+
+  const db = path.join(base, "plot.db");
+  execFileSync("sqlite3", [
+    db,
+    "create table t(name, n); insert into t values('one', 1), ('four', 4);",
+  ]);
+  const count = () =>
+    execFileSync("sqlite3", [db, "select n from t where name='one'"], { encoding: "utf8" });
+  const w = open("cells", "db", db);
+  w.see("t");
+  w.press("enter");
+  w.see("four");
+  w.type("w");
+  w.type("1 n=2");
+  w.press("enter");
+  w.see("Changed");
+  assert.equal(count(), "2\n");
+  w.type("p");
+  w.see("████████████████████████████████████████ 4");
+  w.press("left");
+  w.type("u");
+  w.see("Taken back");
+  assert.equal(count(), "1\n");
+  w.type("q");
+});
+
+test("replaces with what the pattern caught", () => {
+  const dir = repo("captures");
+  writeFileSync(path.join(dir, "n.txt"), "key=value\n");
+  const w = open("captures", dir);
+  w.see("n.txt");
+  w.type("F");
+  w.type("(key)=(value)");
+  w.press("enter");
+  w.see("n.txt:1");
+  w.type("R");
+  w.type("$2:$1 $$");
+  w.press("enter");
+  w.see("Replaced");
+  assert.equal(readFileSync(path.join(dir, "n.txt"), "utf8"), "value:key $$\n");
+  w.type("q");
+});
+
+test("reviews a pull request's diff and sends several comments together", () => {
+  const dir = repo("prreview");
+  const handed = path.join(base, "review-handed");
+  const bin = stubs("prreview-bin", {
+    gh: `case "$1 $2" in
+"pr list") echo '[{"number":7,"title":"Add pears","state":"OPEN"}]' ;;
+"pr view") echo "body" ;;
+"pr diff") printf 'diff --git a/x b/x\\n@@ -1 +1,2 @@\\n+pear\\n+plum\\n' ;;
+esac`,
+    bterm: `printf '%s' "$3" > "${handed}"`,
+  });
+  const w = openWith(
+    "prreview",
+    { PATH: `${bin}:${process.env.PATH}`, HSM_BTERM: path.join(bin, "bterm") },
+    "changes",
+    dir,
+  );
+  w.see("Nothing has changed");
+  w.type("h");
+  w.press("enter");
+  w.see("#7");
+  w.press("enter");
+  w.see("body");
+  w.type("d");
+  w.see("+plum");
+  w.type("/+pear");
+  w.press("enter");
+  w.type("C");
+  w.type("first");
+  w.press("enter");
+  w.see("Comment 1 kept");
+  w.type("/+plum");
+  w.press("enter");
+  w.type("C");
+  w.type("second");
+  w.press("enter");
+  w.see("Comment 2 kept");
+  w.type("A");
+  w.see("Sent to the agent");
+  const said = readFileSync(handed, "utf8");
+  assert.match(said, /pull request 7[\s\S]*\+pear[\s\S]*first[\s\S]*\+plum[\s\S]*second/);
+  w.type("q");
+});
+
+test("stages what a description names, and sets how Git signs", () => {
+  const dir = repo("describe");
+  writeFileSync(path.join(dir, "a.txt"), "one more\n");
+  writeFileSync(path.join(dir, "sub/b.txt"), "other\n");
+  const bin = stubs("describe-bin", { agent: 'echo "sub/b.txt"; echo "/etc/passwd"' });
+  const w = openWith("describe", { CODE_AGENT_BIN: path.join(bin, "agent") }, "changes", dir);
+  w.see("sub/b.txt");
+  w.type("S");
+  w.type("the deeper file");
+  w.press("enter");
+  until(() => git(dir, "diff", "--cached", "--name-only") === "sub/b.txt\n");
+  w.type("u");
+  until(() => git(dir, "diff", "--cached", "--name-only") === "");
+  w.type("G");
+  w.see("commit.gpgsign =");
+  w.press("enter");
+  w.type("true");
+  w.press("enter");
+  w.see("commit.gpgsign = true");
+  assert.equal(git(dir, "config", "commit.gpgsign"), "true\n");
+  w.type("q");
+});
