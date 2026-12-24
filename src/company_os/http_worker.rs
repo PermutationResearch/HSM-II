@@ -2625,12 +2625,20 @@ fn native_worker_private_tool_cycle_scope(
     .map(|scope| scope.with_lease_generation(identity.dispatch_generation))
 }
 
+tokio::task_local! {
+    /// The run this worker task executes, and whether it has begun to settle it.
+    static NATIVE_WORKER_SETTLING: (Uuid, std::sync::Arc<std::sync::atomic::AtomicBool>);
+}
+
 /// A lost lease is a hard authority boundary: the worker may still finish a
 /// local computation, but its receipts and terminal state are fenced out.  The
 /// task owns this monitor, so dropping it aborts the background heartbeat on
 /// every early-return path.
 struct NativeWorkerLeaseHeartbeat {
     lost: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Set by `settle_native_worker_run`. A settled run has no lease to renew,
+    /// so from then on a failed renewal says nothing about the worker.
+    settling: std::sync::Arc<std::sync::atomic::AtomicBool>,
     #[cfg(test)]
     lost_tx: tokio::sync::watch::Sender<bool>,
     lost_rx: tokio::sync::watch::Receiver<bool>,
@@ -2691,6 +2699,7 @@ impl NativeWorkerLeaseHeartbeat {
         });
         Self {
             lost,
+            settling: Default::default(),
             #[cfg(test)]
             lost_tx,
             lost_rx,
@@ -2714,12 +2723,18 @@ impl NativeWorkerLeaseHeartbeat {
         self.lost.clone()
     }
 
+    /// Resolves once the lease is lost, unless the worker is already settling
+    /// its run. Dropping it there would skip the cleanup after the terminal
+    /// receipt; settlement checks the lease itself and stops the worker.
     async fn cancelled(&self) {
         let mut lost_rx = self.lost_rx.clone();
         while !*lost_rx.borrow_and_update() {
             if lost_rx.changed().await.is_err() {
-                return;
+                break;
             }
+        }
+        if self.settling.load(std::sync::atomic::Ordering::Acquire) {
+            std::future::pending::<()>().await;
         }
     }
 
@@ -2816,6 +2831,12 @@ async fn settle_native_worker_run(
     actor: &str,
     terminal: NativeWorkerTerminal,
 ) -> Result<(), sqlx::Error> {
+    // A parent can settle a child it failed to start, so compare the run.
+    let _ = NATIVE_WORKER_SETTLING.try_with(|(run_id, settling)| {
+        if *run_id == identity.run_id {
+            settling.store(true, std::sync::atomic::Ordering::Release);
+        }
+    });
     let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
         .await
         .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
@@ -8134,6 +8155,10 @@ async fn execute_worker_inner_for_surface_timed(
             }
         )
         .instrument(worker_span);
+        let work = NATIVE_WORKER_SETTLING.scope(
+            (dispatch_identity.run_id, lease_heartbeat.settling.clone()),
+            work,
+        );
         tokio::pin!(work);
         tokio::select! {
             _ = lease_heartbeat.cancelled() => {

@@ -200,6 +200,7 @@ async fn native_lease_loss_signal_preempts_and_drops_the_active_worker_future() 
     let (_cancel_requested_tx, cancel_requested_rx) = tokio::sync::watch::channel(false);
     let mut heartbeat = NativeWorkerLeaseHeartbeat {
         lost,
+        settling: Default::default(),
         lost_tx,
         lost_rx,
         cancel_requested_rx,
@@ -1942,6 +1943,52 @@ async fn native_terminal_settlement_releases_matching_checkout_with_audit(pool: 
         .expect("count checkout release receipts");
     assert_eq!(checkout, None);
     assert_eq!(receipts, 1);
+}
+
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+async fn a_failed_renewal_after_settlement_does_not_stop_the_cleanup(pool: PgPool) {
+    let (company_id, task_id) = seed_native_receipt_task(&pool, "native-renewal-race").await;
+    let identity = NativeWorkerDispatchIdentity::new();
+    begin_native_worker_dispatch(
+        &pool,
+        task_id,
+        company_id,
+        identity,
+        "worker-test",
+        "hsm_native_worker",
+        super::super::worker_lane::WorkerLane::Full,
+    )
+    .await
+    .expect("begin native dispatch");
+
+    // The second worker settles somebody else's run, as a parent does for a
+    // child it failed to start. It must still stop when its own lease is lost.
+    for (own_run, finishes) in [(identity.run_id, true), (Uuid::new_v4(), false)] {
+        let heartbeat =
+            NativeWorkerLeaseHeartbeat::spawn(pool.clone(), task_id, company_id, identity);
+        let work = NATIVE_WORKER_SETTLING.scope((own_run, heartbeat.settling.clone()), async {
+            settle_native_worker_run(
+                &pool,
+                task_id,
+                company_id,
+                identity,
+                "worker-test",
+                NativeWorkerTerminal::error("hsm_native_worker", Some("expected failure")),
+            )
+            .await
+            .expect("settle the run");
+            renew_native_worker_lease(&pool, task_id, company_id, identity)
+                .await
+                .expect_err("a settled run has no lease to renew");
+            heartbeat.signal_loss_for_test();
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        });
+        let finished = tokio::select! {
+            _ = heartbeat.cancelled() => false,
+            _ = work => true,
+        };
+        assert_eq!(finished, finishes);
+    }
 }
 
 #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
