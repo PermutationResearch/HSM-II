@@ -183,7 +183,7 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
                 for l in found { say("${l.name}  ${if l.dirty { "changed" } else { "unchanged" }}  ${l.source}\n  ${l.path}")? }
             }
         },
-        .Plan { within, rule } => p.plan(within, rule, c.json)?,
+        .Plan { within, rule, on } => p.plan(within, rule, on, c.json)?,
         .Send { words, name } => {
             if words.is_empty() || words.len() > 2 { fail Refused { why: "checkout send [DIR|CHECKOUT] HOST[:PATH]" } }
             let within = if words.len() == 2 { words[0].clone() } else { "." }

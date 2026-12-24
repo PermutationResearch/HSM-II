@@ -5,6 +5,7 @@ priv const SUSPECT: [str; 8] = ["secret", "token", "credential", "password", "pa
 
 @derive(std.Json)
 priv struct Plan {
+    on: str
     files: u64
     bytes: u64
     /// Package folders, to be installed again there.
@@ -16,7 +17,10 @@ priv struct Plan {
 }
 
 /// What `send` would take from a folder or checkout, without sending.
-pub fn Places.plan(p: Places, within: str, given: Vec<str>, json: bool) needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+/// `on` says where it would be launched. It changes nothing in the answer, as
+/// with ovnfs, whose public source only repeats it back.
+pub fn Places.plan(p: Places, within: str, given: Vec<str>, on: str, json: bool) needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    if on != "cloud" && on != "peer" { fail Refused { why: "--on is cloud or peer, not $on" } }
     let dir: str = ""
     let store: str = ""
     let rules: Vec<Rule> = []
@@ -30,7 +34,7 @@ pub fn Places.plan(p: Places, within: str, given: Vec<str>, json: bool) needs { 
         dir = std.sys.Fs.resolve(within)?
         rules = rules_of(dir, given)?
     }
-    let plan = Plan { files: 0, bytes: 0, rebuild: [], leave: [], warnings: [] }
+    let plan = Plan { on: on.clone(), files: 0, bytes: 0, rebuild: [], leave: [], warnings: [] }
     for path in files_of(dir, store)? {
         let s = try std.sys.Fs.lstat(std.path.join(dir, path))
         if s is .Ok(st) {

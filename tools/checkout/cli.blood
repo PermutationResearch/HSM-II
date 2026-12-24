@@ -184,6 +184,8 @@ pub enum Command {
         within: str,
         @cli.Command(help: "`hidden`, `local` or `cache`, then a pattern", value_name: "LINE")
         rule: Vec<str>,
+        @cli.Command(help: "Where it would be launched: cloud or peer", default: "cloud", value_name: "WHERE")
+        on: str,
     },
     /// Copy a checkout to another machine over ssh.
     Send {

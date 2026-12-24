@@ -761,6 +761,10 @@ test("plan says what would be sent, rebuilt and left, and warns", (t) => {
   assert.deepEqual(plan.leave.sort(), [".env", "a", "out"]);
   assert.deepEqual(plan.warnings, ["config/api-token.json"]);
   assert.equal(plan.files, 2);
+  assert.equal(plan.on, "cloud");
+  const there = JSON.parse(l.ok("--json", "plan", "--rule", "hidden a", "--on", "peer"));
+  assert.deepEqual(there, { ...plan, on: "peer" });
+  assert.match(l.run("plan", "--on", "moon").stderr, /cloud or peer/);
   l.ok("new", ".", "--name", "c");
   assert.match(l.ok("plan", "c"), /^send     3 files, \d+ bytes\n/);
 });
