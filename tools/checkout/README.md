@@ -167,6 +167,24 @@ The server keeps in memory what it read from Git, at most 256M: `--memory`,
 - The mount is `soft`: if the server dies, reads fail instead of hanging.
 - The state folder's path must be short: the control socket in it has 103 bytes.
 
+## SMB
+
+    checkout smb fix-dates                        serves until you stop it
+    checkout smb snap:1 --listen 0.0.0.0:4450     read-only, for other machines
+
+It prints the share, the port, the user `checkout` and a password made for this
+run, then answers SMB 2.1:
+
+    smbclient //127.0.0.1/fix-dates -p PORT -U checkout%PASSWORD
+    mount -t cifs //127.0.0.1/fix-dates /mnt -o port=PORT,user=checkout,vers=2.1
+
+- It listens on 127.0.0.1 unless `--listen` says otherwise. The password is
+  proven by NTLMv2 and never sent; what passes is signed if the client asks, but
+  never encrypted, so keep it to machines and networks you trust.
+- Links in the checkout are not shown: following one here could lead out of it.
+- Locks are granted and not kept. A folder is not watched for changes.
+- Tested with `smbclient` on Linux, not with the kernel's `cifs` nor with macOS.
+
 ## Mounted checkouts
 
     checkout new . --name big              mounted, if the folder has Git
@@ -280,8 +298,7 @@ are.
 
 - A hosted relay: you run `checkout mesh relay` yourself, and direct connections
   between members that could reach each other are not tried.
-- Serving over SMB: NFS does what a Mac needs. `share` does not offer the
-  `remote-fs` socket of ovnfs's own virtual machines.
+- `share` does not offer the `remote-fs` socket of ovnfs's own virtual machines.
 - WinFsp: it is Windows only, and `checkout` does not run there.
 - `update`: there are no releases to fetch. Build it again.
 - Linux and Windows: copies are macOS `clonefile`.

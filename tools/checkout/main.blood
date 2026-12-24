@@ -38,6 +38,7 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
         .Ctl { op, arg } => say(p.ctl(op, arg)?)?,
         .Mount { what, dir, proto } => say(p.mount(what, dir, proto)?)?,
         .MountFuse { what, dir } => p.fuse(what, dir)?,
+        .Smb { what, listen } => p.smb(what, listen)?,
         .Unmount { dir } => p.unmount(dir)?,
         .Subscribe => p.subscribe()?,
         .Share { checkout, to, rw } => {

@@ -1,0 +1,128 @@
+namespace checkout
+
+// What SMB asks a client to prove: that it knows the password, by NTLMv2
+// (MS-NLMP). The password itself never goes over the connection.
+
+pub fn utf16(s: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let units = std.sys.utf8_to_utf16_nul(s)
+    // Without the zero it ends with.
+    for i in 0..units.len() - 1 { out.push_u16_le(units[i]) }
+    out
+}
+
+pub fn from_utf16(b: [u8]) -> str {
+    let units: Vec<u16> = []
+    for i in 0..b.len() / 2 { units.push(b[2 * i].to_u16() + b[2 * i + 1].to_u16() * 256) }
+    std.sys.utf16_to_utf8(units) catch { std.sys.Utf16Invalid { .. } => "" }
+}
+
+/// MD4 (RFC 1320). Broken as a hash; the protocol names the password with it.
+pub fn md4(data: [u8]) -> [u8; 16] {
+    let text: Vec<u8> = data.to_vec()
+    text.push(128)
+    while text.len() % 64 != 56 { text.push(0) }
+    let bits = data.len() * 8
+    for i in 0..8u64 { text.push(((bits >> (8 * i)) % 256).to_u8()) }
+    let h: [u32; 4] = [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476]
+    let x: [u32; 16] = [0; 16]
+    for block in 0..text.len() / 64 {
+        for i in 0..16u64 {
+            let at = block * 64 + 4 * i
+            x[i] = text[at].to_u32() | (text[at + 1].to_u32() << 8) | (text[at + 2].to_u32() << 16) | (text[at + 3].to_u32() << 24)
+        }
+        let v = h
+        for i in 0..48u64 {
+            // Which of the four changes, and from which three.
+            let a = (4 - i % 4) % 4
+            let b = v[(a + 1) % 4]
+            let c = v[(a + 2) % 4]
+            let d = v[(a + 3) % 4]
+            let round = i / 16
+            let mixed: u32 = if round == 0 { (b & c) | ((b ^ 0xffffffff) & d) } else if round == 1 { (b & c) | (b & d) | (c & d) } else { b ^ c ^ d }
+            let k: u64 = if round == 0 { i } else if round == 1 { (i % 4) * 4 + (i % 16) / 4 } else { [0u64, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15][i % 16] }
+            let shift: u32 = if round == 0 { [3u32, 7, 11, 19][i % 4] } else if round == 1 { [3u32, 5, 9, 13][i % 4] } else { [3u32, 9, 11, 15][i % 4] }
+            let add: u32 = if round == 0 { 0 } else if round == 1 { 0x5a827999 } else { 0x6ed9eba1 }
+            v[a] = std.u32.rotate_left(std.u32.wrapping_add(std.u32.wrapping_add(std.u32.wrapping_add(v[a], mixed), x[k]), add), shift)
+        }
+        for i in 0..4u64 { h[i] = std.u32.wrapping_add(h[i], v[i]) }
+    }
+    let out: [u8; 16] = [0; 16]
+    for i in 0..16u64 { out[i] = ((h[i / 4] >> (8 * (i % 4).to_u32())) % 256).to_u8() }
+    out
+}
+
+/// HMAC-MD5 (RFC 2104).
+pub fn hmac_md5(key: [u8], data: [u8]) -> [u8; 16] {
+    let inner: Vec<u8> = [54u8 for _ in 0..64]
+    let outer: Vec<u8> = [92u8 for _ in 0..64]
+    for i in 0..std.num.min(key.len(), 64) {
+        inner[i] = inner[i] ^ key[i]
+        outer[i] = outer[i] ^ key[i]
+    }
+    for byte in data { inner.push(byte) }
+    let first = std.crypto.md5(inner.view_of())
+    for i in 0..16u64 { outer.push(first[i]) }
+    std.crypto.md5(outer.view_of())
+}
+
+/// The session key, if `answer` (an AUTHENTICATE message) shows that who sent
+/// it knows `password` and was answering `challenge`.
+pub fn check_answer(answer: [u8], challenge: [u8], password: str) -> Option<std.bytes.Bytes> {
+    if answer.len() < 64 || word32(answer, 8) != 3 { return .None }
+    let response = field(answer, 20) ?? return .None
+    let domain = field(answer, 28) ?? return .None
+    let user = field(answer, 36) ?? return .None
+    if response.len() < 24 { return .None }
+    let secret = md4(utf16(password).view_of())
+    let named = utf16(std.text.upper(from_utf16(user.view_of())))
+    named.push_bytes(domain.view_of())
+    let key = hmac_md5(secret[0..16], named.view_of())
+    let proven: Vec<u8> = challenge.to_vec()
+    for i in 16..response.len() { proven.push(response[i]) }
+    let proof = hmac_md5(key[0..16], proven.view_of())
+    let differs: u8 = 0
+    for i in 0..16u64 { differs = differs | (proof[i] ^ response[i]) }
+    if differs != 0 { return .None }
+    let session = hmac_md5(key[0..16], proof[0..16])
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(session[0..16])
+    .Some(out)
+}
+
+/// What a field of the message points at.
+priv fn field(m: [u8], at: u64) -> Option<Vec<u8>> {
+    let len = word16(m, at).to_u64()
+    let from = word32(m, at + 4).to_u64()
+    if from > m.len() || len > m.len() - from { return .None }
+    .Some(m[from..from + len].to_vec())
+}
+
+/// The CHALLENGE message.
+pub fn challenge_message(challenge: [u8]) -> std.bytes.Bytes {
+    let name = utf16("CHECKOUT")
+    let info = std.bytes.Bytes.new()
+    // The domain and the machine, then the end of the list.
+    for kind in [2u16, 1] {
+        info.push_u16_le(kind)
+        info.push_u16_le(name.len().to_u16())
+        info.push_bytes(name.view_of())
+    }
+    info.push_u32_le(0)
+    let out = std.bytes.Bytes.new()
+    out.push_str("NTLMSSP\0")
+    out.push_u32_le(2)
+    out.push_u16_le(name.len().to_u16())
+    out.push_u16_le(name.len().to_u16())
+    out.push_u32_le(48)
+    // Unicode, signing, NTLMv2 session security; no exchange of keys.
+    out.push_u32_le(0xa08a8215)
+    out.push_bytes(challenge)
+    out.push_u64_le(0)
+    out.push_u16_le(info.len().to_u16())
+    out.push_u16_le(info.len().to_u16())
+    out.push_u32_le(48 + name.len().to_u32())
+    out.push_bytes(name.view_of())
+    out.push_bytes(info.view_of())
+    out
+}

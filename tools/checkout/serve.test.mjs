@@ -622,3 +622,89 @@ test(
     assert.ok(!readFileSync("/proc/self/mounts", "utf8").includes(l.at), "stop unmounts it too");
   },
 );
+
+const hasSmb = spawnSync("smbclient", ["--version"]).status === 0;
+
+/** Starts `checkout smb` and gives a way to run smbclient against it. */
+async function smb(l, what) {
+  const child = spawn(BIN, ["smb", what], { env: l.env, stdio: ["ignore", "pipe", "pipe"] });
+  l.cleanup.push(() => child.kill());
+  let out = "";
+  let err = "";
+  child.stderr.on("data", (d) => (err += d));
+  await new Promise((done, failed) => {
+    child.stdout.on("data", (d) => (out += d).includes("password") && done());
+    child.on("exit", (code) => failed(new Error(`smb ended with ${code}: ${err}`)));
+  });
+  const said = Object.fromEntries(
+    out
+      .trim()
+      .split("\n")
+      .map((x) => x.split(" ")),
+  );
+  return (commands, password = said.password, flags = []) =>
+    spawnSync(
+      "smbclient",
+      [
+        `//127.0.0.1/${said.share}`,
+        "-p",
+        said.port,
+        "-U",
+        `${said.user}%${password}`,
+        ...flags,
+        "-c",
+        commands,
+      ],
+      { cwd: l.root, encoding: "utf8", timeout: 30_000 },
+    );
+}
+
+test("smb serves a checkout to smbclient, with a password", { skip: !hasSmb }, async (t) => {
+  const l = lab(t, FILES);
+  l.ok("new", ".", "--name", "c", "--copy");
+  symlinkSync("/etc", join(l.work, "out"));
+  const run = await smb(l, "c");
+  const under = (p) => join(l.work, p);
+  const ok = (commands, flags) => {
+    const r = run(commands, undefined, flags);
+    assert.equal(r.status, 0, `${commands}: ${r.stdout}${r.stderr}`);
+    return r.stdout;
+  };
+
+  assert.notEqual(run("ls", "wrong").status, 0, "a wrong password gets in");
+  assert.match(ok("ls"), /^\s+a\s.*\n/m);
+  assert.doesNotMatch(ok("ls"), /\sout\s/, "a link that leaves the checkout is shown");
+  assert.notEqual(run("get out\\hostname h").status, 0, "a link is followed");
+  ok("get d\\b got");
+  assert.equal(readFileSync(join(l.root, "got"), "utf8"), "two\n");
+
+  const big = Buffer.alloc(3_000_000, "abcdefgh");
+  writeFileSync(join(l.root, "big"), big);
+  ok("put big big; mkdir e; put big e\\f; rename e g");
+  assert.ok(readFileSync(under("big")).equals(big));
+  assert.ok(readFileSync(under("g/f")).equals(big));
+  ok("get big back");
+  assert.ok(readFileSync(join(l.root, "back")).equals(big));
+  ok("del g\\f; rmdir g; del big");
+  assert.ok(!existsSync(under("g")));
+  assert.ok(!existsSync(under("big")));
+  assert.notEqual(run("rmdir d; ls d").stdout.indexOf("b"), -1, "a folder with files went");
+  // The messages may be signed, and the server signs what it answers.
+  ok("get a signed", ["--client-protection=sign"]);
+  assert.equal(readFileSync(join(l.root, "signed"), "utf8"), "hello\n");
+});
+
+test("smb gives a lazy checkout, and writes no snapshot", { skip: !hasSmb }, async (t) => {
+  const l = lab(t, FILES);
+  l.ok("new", ".", "--name", "c");
+  l.ok("snap", "c");
+  const live = await smb(l, "c");
+  assert.equal(live("get d\\b lazy").status, 0);
+  assert.equal(readFileSync(join(l.root, "lazy"), "utf8"), "two\n");
+  const snap = await smb(l, "snap:1");
+  assert.equal(snap("get a from-snap").status, 0);
+  writeFileSync(join(l.root, "new"), "x");
+  assert.match(snap("put new a").stdout, /NT_STATUS_MEDIA_WRITE_PROTECTED/);
+  assert.match(snap("del a").stdout, /NT_STATUS_/);
+  assert.equal(snap("get a again").status, 0);
+});

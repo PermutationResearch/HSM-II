@@ -103,12 +103,12 @@ priv fn mount_fuse(dir: str, what: str, read_only: bool) -> std.os.Fd needs { Di
     std.os.from_raw(receive(mine)?)
 }
 
-priv fn word16(b: [u8], at: u64) -> u32 { b[at].to_u32() + b[at + 1].to_u32() * 256 }
-priv fn word32(b: [u8], at: u64) -> u32 { word16(b, at) + word16(b, at + 2) * 65536 }
-priv fn word64(b: [u8], at: u64) -> u64 { word32(b, at).to_u64() + word32(b, at + 4).to_u64() * 4294967296 }
+pub fn word16(b: [u8], at: u64) -> u32 { b[at].to_u32() + b[at + 1].to_u32() * 256 }
+pub fn word32(b: [u8], at: u64) -> u32 { word16(b, at) + word16(b, at + 2) * 65536 }
+pub fn word64(b: [u8], at: u64) -> u64 { word32(b, at).to_u64() + word32(b, at + 4).to_u64() * 4294967296 }
 
-priv fn add32(mut out: std.bytes.Bytes, v: u32) { out.push_u32_le(v) }
-priv fn add64(mut out: std.bytes.Bytes, v: u64) { out.push_u64_le(v) }
+pub fn add32(mut out: std.bytes.Bytes, v: u32) { out.push_u32_le(v) }
+pub fn add64(mut out: std.bytes.Bytes, v: u64) { out.push_u64_le(v) }
 
 /// The name at `at`, up to the zero that ends it, and where the next one is.
 priv fn name_at(b: [u8], at: u64) -> (str, u64) {

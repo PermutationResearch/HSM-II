@@ -239,6 +239,13 @@ pub enum Command {
         @cli.Command(help: "For relay: where to listen", value_name: "ADDRESS:PORT", default: "0.0.0.0:4400")
         listen: str,
     },
+    /// Serves a checkout or snap:ID by SMB until stopped.
+    Smb {
+        @cli.Command(positional: true, help: "a checkout, or snap:ID")
+        what: str,
+        @cli.Command(help: "where to listen", value_name: "ADDRESS:PORT", default: "127.0.0.1:0")
+        listen: str,
+    },
     /// Serves one FUSE mount; `mount --proto fuse` starts it.
     MountFuse {
         @cli.Command(positional: true)
