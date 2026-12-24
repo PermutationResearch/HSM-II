@@ -249,6 +249,11 @@ The tools have the settings of omp, under its names, such as
   `none`). `context_notes` reads or replaces a notebook that stays through a
   summing up. `checkpoint.enabled` adds `checkpoint` and `rewind`;
   `autolearn.enabled` adds `learn`.
+- `ask` also takes an HTML form (`html`): radio buttons, checkboxes, selects,
+  text, number and date fields, hidden ones, defaults and checks, and a
+  `<booldeck>` of yes or no cards. The terminal and the shared page ask the
+  fields one after the other; an editor over ACP that shows forms gets the whole
+  form at once.
 
 A project may set only the parts for `edit`, `read`, `grep` and `shellMinimizer`,
 and may add to what is forbidden.

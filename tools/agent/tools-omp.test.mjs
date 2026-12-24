@@ -735,3 +735,62 @@ test("checkpoint and rewind are offered when set, and rewind is asked for", asyn
   assert.match(sent, /You MUST call rewind/);
   assert.match(JSON.stringify(l.asked.at(-1).body.messages), /went back[^"]*it is 81/);
 });
+
+const FORM = `<form>
+<p>Before we deploy.</p>
+<fieldset><legend>Database</legend>
+<label><input type="radio" name="db" value="pg" checked> Postgres</label>
+<label><input type="radio" name="db" value="lite"> SQLite</label>
+</fieldset>
+<p>What else?</p>
+<input type="checkbox" name="extra" value="ci" id="ci"><label for="ci">CI</label>
+<input type="checkbox" name="extra" value="docs"> <label>Docs</label>
+<label>Replicas <input type="number" name="replicas" value="1" max="10"></label>
+<label>Name <input name="title" value="api" pattern="[a-z]+"></label>
+<input type="hidden" name="v" value="2">
+<booldeck yes="Keep" no="Drop"><card name="logs"><p>Keep the logs?</p></card></booldeck>
+</form>`;
+
+test("ask walks a whole form in the terminal and checks each answer", async (t) => {
+  const l = await lab(t, [{ calls: [["ask", { html: FORM }]] }, { say: "done" }]);
+  const r = await l.type([
+    ["› ", "go\r"],
+    ["Database", "2\r"],
+    ["What else?", "1, terraform\r"],
+    ["Replicas", "99\r"],
+    ["at most 10", "7\r"],
+    ["Name", "\r"],
+    ["Keep the logs?", "1\r"],
+    ["14 out", "\u0004"],
+  ]);
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.match(r.out, /Other \(type your own\)/);
+  const said = answers(l)[0];
+  assert.match(said, /^User answers:\n/);
+  assert.deepEqual(JSON.parse(said.slice(said.indexOf("{"))), {
+    db: "lite",
+    extra: ["ci", "terraform"],
+    replicas: 7,
+    title: "api",
+    v: "2",
+    logs: true,
+  });
+});
+
+test("a form nobody fills in submits what it holds after ask.timeout", async (t) => {
+  const l = await lab(t, [{ calls: [["ask", { html: FORM }]] }, { say: "done" }]);
+  config(l, { ask: { timeout: 1 } });
+  const r = await l.type([
+    ["› ", "go\r"],
+    ["14 out", "\u0004"],
+  ]);
+  assert.equal(r.code, 0, r.err + r.out);
+  const said = answers(l)[0];
+  assert.match(said, /^No answer before the timeout/);
+  assert.deepEqual(JSON.parse(said.slice(said.indexOf("{"))), {
+    db: "pg",
+    replicas: 1,
+    title: "api",
+    v: "2",
+  });
+});
