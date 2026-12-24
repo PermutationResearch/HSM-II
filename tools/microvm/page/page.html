@@ -23,6 +23,10 @@
         <label>Minutes <input id="minutes" type="number" min="1" value="10" /></label>
         <button>Start a sandbox</button>
       </form>
+      <section>
+        <h2>Activity</h2>
+        <figure id="started-chart"></figure>
+      </section>
       <form id="filter-form">
         <label
           >State
@@ -57,6 +61,12 @@
           <label>End it in <input id="timeout" type="number" min="1" value="30" /> minutes</label>
           <button>Set</button>
         </form>
+        <h3>Use</h3>
+        <div class="charts">
+          <figure id="cpu-chart"></figure>
+          <figure id="memory-chart"></figure>
+          <figure id="disk-chart"></figure>
+        </div>
         <h3>Terminal</h3>
         <p>
           <label>Program <input id="program" value="/bin/sh" /></label>

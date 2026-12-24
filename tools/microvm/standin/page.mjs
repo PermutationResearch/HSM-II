@@ -47,6 +47,17 @@ await step("open it and set its end", async () => {
   await page.waitForTimeout(1000);
   assert.equal(await page.textContent("#trouble"), "");
 });
+await step("charts of what was started and what it uses", async () => {
+  await seen("#started-chart figcaption", "started in the last 24 hours: 1");
+  assert.ok((await page.locator("#started-chart path.bar").count()) >= 1);
+  await seen("#memory-chart figcaption", "Memory, now");
+  // Another look comes by itself, and the line has two points.
+  await page.locator("#cpu-chart circle").nth(1).waitFor({ state: "attached", timeout: 15_000 });
+  await page.locator("#disk-chart summary").click();
+  await seen("#disk-chart td", "MB");
+  await page.screenshot({ path: "/tmp/page.png", fullPage: true });
+  assert.equal(await page.textContent("#trouble"), "");
+});
 await step("add, look at, rename and delete a file", async () => {
   await page.fill("#folder", "/tmp");
   await page.click("#files-form button");

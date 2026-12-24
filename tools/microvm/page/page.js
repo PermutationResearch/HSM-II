@@ -44,6 +44,125 @@ const busy = new Set();
 // What the list shows, as the API's own filters.
 let filter = "";
 
+// Charts ----------------------------------------------------------------------
+
+// A node of a drawing, with its attributes.
+const draw = (tag, set = {}, text) => {
+  const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [n, v] of Object.entries(set)) node.setAttribute(n, v);
+  if (text !== undefined) node.textContent = text;
+  return node;
+};
+
+// One series over time: bars for counts, a line for a level. Each mark says its
+// value when pointed at, and the numbers are also there as a table.
+function chart(figure, title, points, { kind, top, unit }) {
+  const [w, h, left, low] = [320, 110, 34, 16];
+  const most = Math.max(top ?? 0, ...points.map((p) => p.value), 1);
+  const svg = draw("svg", { viewBox: `0 0 ${w} ${h + low}`, role: "img", "aria-label": title });
+  for (const part of [0, 0.5, 1]) {
+    const y = 4 + (h - 4) * (1 - part);
+    svg.append(draw("line", { class: "grid", x1: left, x2: w, y1: y, y2: y }));
+    const at = Math.round(most * part * 10) / 10;
+    svg.append(draw("text", { x: left - 4, y: y + 3, "text-anchor": "end" }, at));
+  }
+  const step = (w - left) / Math.max(points.length, 1);
+  const x = (i) => left + step * (i + 0.5);
+  const y = (v) => 4 + (h - 4) * (1 - v / most);
+  const said = (p) => `${p.label}: ${p.value} ${unit}`;
+  if (kind === "line") {
+    const path = points.map((p, i) => `${x(i)},${y(p.value)}`).join(" ");
+    svg.append(draw("polyline", { class: "line", points: path }));
+  }
+  points.forEach((p, i) => {
+    const mark = draw("g");
+    mark.append(draw("title", {}, said(p)));
+    mark.append(draw("rect", { class: "hit", x: x(i) - step / 2, y: 0, width: step, height: h }));
+    if (kind === "line") {
+      const last = i === points.length - 1;
+      const dot = { class: last ? "point last" : "point", cx: x(i), cy: y(p.value), r: 4 };
+      mark.append(draw("circle", dot));
+    } else if (p.value) {
+      // Rounded at the end of the data, square at the baseline.
+      const [a, b, t] = [x(i) - step / 2 + 1, x(i) + step / 2 - 1, y(p.value)];
+      const r = Math.min(4, (b - a) / 2, h - t);
+      const d = `M${a} ${h}V${t + r}Q${a} ${t} ${a + r} ${t}H${b - r}Q${b} ${t} ${b} ${t + r}V${h}Z`;
+      mark.append(draw("path", { class: "bar", d }));
+    }
+    svg.append(mark);
+  });
+  if (points.length) {
+    svg.append(draw("text", { x: left, y: h + low - 3 }, points[0].label));
+    const end = points[points.length - 1].label;
+    svg.append(draw("text", { x: w, y: h + low - 3, "text-anchor": "end" }, end));
+  }
+  const now = points.length ? `, now ${points[points.length - 1].value} ${unit}` : "";
+  const table = make("table", "");
+  for (const p of points) {
+    const tr = make("tr", "");
+    tr.append(make("td", p.label), make("td", `${p.value} ${unit}`));
+    table.append(tr);
+  }
+  const more = make("details", "");
+  more.open = figure.querySelector("details")?.open ?? false;
+  more.append(make("summary", "As a table"), table);
+  const head = make("figcaption", kind === "line" ? `${title}${now}` : title);
+  figure.replaceChildren(head, svg, more);
+}
+
+// What was started in each of the last 24 hours, from the events.
+async function showActivity() {
+  const events = await ask("GET", "/events/sandboxes?types=sandbox.lifecycle.created&limit=1000");
+  const hour = 3_600_000;
+  const first = Math.floor(Date.now() / hour) - 23;
+  const points = Array.from({ length: 24 }, (_, i) => ({
+    label: `${new Date((first + i) * hour).getHours()}:00`,
+    value: 0,
+  }));
+  for (const e of events) {
+    const at = Math.floor(Date.parse(e.timestamp) / hour) - first;
+    if (at >= 0 && at < 24) points[at].value++;
+  }
+  const total = points.reduce((sum, p) => sum + p.value, 0);
+  chart($("started-chart"), `Sandboxes started in the last 24 hours: ${total}`, points, {
+    kind: "bar",
+    unit: "started",
+  });
+}
+
+// What the open sandbox used, each time the page looked while it was open.
+let used = [];
+
+async function showUse() {
+  if (!chosen) return;
+  const id = chosen.sandboxID;
+  const [m] = await ask("GET", `/sandboxes/${id}/metrics`);
+  if (!m || chosen?.sandboxID !== id) return;
+  const mib = (n) => Math.round(n / 1048576);
+  $("one-use").textContent =
+    `CPU ${m.cpuUsedPct.toFixed(0)} %, memory ${mib(m.memUsed)} of ${mib(m.memTotal)} MB, ` +
+    `disk ${mib(m.diskUsed)} of ${mib(m.diskTotal)} MB`;
+  used.push({
+    label: new Date().toLocaleTimeString(),
+    cpu: Math.round(m.cpuUsedPct),
+    memory: mib(m.memUsed),
+    disk: mib(m.diskUsed),
+  });
+  used = used.slice(-60);
+  const series = (name) => used.map((u) => ({ label: u.label, value: u[name] }));
+  chart($("cpu-chart"), "CPU", series("cpu"), { kind: "line", top: 100, unit: "%" });
+  chart($("memory-chart"), "Memory", series("memory"), {
+    kind: "line",
+    top: mib(m.memTotal),
+    unit: "MB",
+  });
+  chart($("disk-chart"), "Disk", series("disk"), {
+    kind: "line",
+    top: mib(m.diskTotal),
+    unit: "MB",
+  });
+}
+
 async function refresh() {
   const all = await ask("GET", `/v2/sandboxes${filter}`);
   $("app").hidden = false;
@@ -52,6 +171,10 @@ async function refresh() {
   $("list").replaceChildren(...all.map(row));
   if (chosen && !all.some((s) => s.sandboxID === chosen.sandboxID)) choose(null);
   if (chosen) await showLogs();
+  if (chosen && all.some((s) => s.sandboxID === chosen.sandboxID && s.state === "running")) {
+    await showUse();
+  }
+  await showActivity();
   if (admin) await showNode();
 }
 
@@ -150,15 +273,9 @@ function choose(s) {
     .join("  ");
   $("one-name").textContent = s.sandboxID;
   $("one-use").textContent = "";
-  if (s.state !== "running") return;
-  ask("GET", `/sandboxes/${s.sandboxID}/metrics`).then(([m]) => {
-    if (m) {
-      const mib = (n) => Math.round(n / 1048576);
-      $("one-use").textContent =
-        `CPU ${m.cpuUsedPct.toFixed(0)} %, memory ${mib(m.memUsed)} of ${mib(m.memTotal)} MB, ` +
-        `disk ${mib(m.diskUsed)} of ${mib(m.diskTotal)} MB`;
-    }
-  });
+  used = [];
+  for (const id of ["cpu-chart", "memory-chart", "disk-chart"]) $(id).replaceChildren();
+  if (s.state === "running") showUse().catch((e) => ($("trouble").textContent = e.message));
 }
 
 async function showLogs() {

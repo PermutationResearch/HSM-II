@@ -193,7 +193,9 @@ elsewhere gets no answer: the Host and Origin of a request are checked.
 Open `http://127.0.0.1:3999/` and type the key: the page lists the sandboxes
 (all, by state or by metadata), starts, pauses, resumes and stops them, sets
 when one ends, and shows each one's use, log, a plain terminal and its files,
-which can be looked at, added, renamed and deleted. With the operator's key it
+which can be looked at, added, renamed and deleted. It draws what was started in
+the last 24 hours, and the open sandbox's CPU, memory and disk for as long as the
+page has watched it: the server keeps no history of those. With the operator's key it
 also drains this Mac, and lists the teams, stops their sandboxes and deletes
 them.
 

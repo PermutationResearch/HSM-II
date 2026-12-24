@@ -36,3 +36,50 @@ pre {
 #trouble {
   color: #c33;
 }
+/* One series a chart, so one hue and no legend. */
+:root {
+  --series: light-dark(#2a78d6, #3987e5);
+}
+figure {
+  margin: 0 0 1rem;
+}
+.charts {
+  display: grid;
+  gap: 1rem;
+  grid-template-columns: repeat(auto-fit, minmax(17rem, 1fr));
+}
+figure svg {
+  display: block;
+  overflow: visible;
+  width: 100%;
+}
+figure svg text {
+  fill: currentColor;
+  font-size: 11px;
+  opacity: 0.7;
+}
+figure .grid {
+  stroke: #8884;
+}
+figure .bar {
+  fill: var(--series);
+}
+figure .line {
+  fill: none;
+  stroke: var(--series);
+  stroke-width: 2;
+}
+figure .point {
+  fill: var(--series);
+  opacity: 0;
+}
+figure .point:hover,
+figure .point:last-of-type {
+  opacity: 1;
+}
+figure .hit {
+  fill: transparent;
+}
+figure details table {
+  width: auto;
+}
