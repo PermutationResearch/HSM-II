@@ -345,7 +345,7 @@ test("the page is the program's own, and may load nothing from elsewhere", async
 });
 
 test(
-  "a sandbox without internet access, or with rules, has no network of its own",
+  "no sandbox has a network device, and rules can be given to any of them",
   { skip },
   async (t) => {
     const b = box(t);
