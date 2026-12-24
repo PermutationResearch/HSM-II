@@ -446,6 +446,14 @@ gives `{sdpAnswer, stop}`. We signal the call at the voice's server
 one live session at a time, and no audio levels or `speaking` phase. Whoever holds
 the offer steers the chat by voice.
 
+A view of a module can lie over the talk (`{overlay: true}`), take pastes
+(`onPaste`), lend the terminal to an editor (`ui.suspend`), provide values to
+its parts (`createContext`), and show a picture where the terminal can (kitty,
+Ghostty, WezTerm: PNG; iTerm: any). `ctx.ui.composer` hooks into the line you
+type in: keys, colours, what is sent, and the Vim mode. Your `chat.theme` of
+`light`, or a light `COLORFGBG`, gives views the light colours. There are no
+composer shapes.
+
 ### Hooks, tools of your own, and packs
 
 In `~/.config/agent/config.json`, never in a project:

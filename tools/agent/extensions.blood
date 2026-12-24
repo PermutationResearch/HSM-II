@@ -175,6 +175,32 @@ priv fn ext_keyed(desk: str, name: str, key: str, value: str) needs { std.sys.Fs
     put_desk(desk, name, changed(had, key, if value.is_empty() { .None } else { .Some(value.clone()) }))
 }
 
+/// The terminal is a module's now: we neither read nor write until it gives it
+/// back.
+pub fn lend_terminal(group: u64) needs { Addons, std.sys.Clock, Posix } {
+    // The host runs in a group of its own, which may use the terminal only as
+    // the one in front. Taking it back from behind would stop us, unless we do
+    // not heed SIGTTOU.
+    let ignored = Posix.on_signal(22, 1)
+    let _ = Posix.foreground(0, group.to_i32())
+    defer { let _ = Posix.foreground(0, Posix.group()); let _ = Posix.on_signal(22, ignored) }
+    if !Addons.send("{\"type\":\"suspended\"}") { return }
+    let kept: Vec<str> = []
+    while Addons.on() {
+        let line = Addons.next(50_000_000) ?? continue
+        let m = std.json.Value.parse(line) ?? std.json.Value.Null
+        if text_at(m, "do") == "resume" { break }
+        kept.push(line.clone())
+    }
+    for line in kept { Addons.put_back(line) }
+}
+
+/// What the modules make of a key, of what is sent, or of a text being typed.
+/// None if they cannot say.
+pub fn ext_compose(desk: str, what: str, key: str, text: str, at: u64) -> Option<std.json.Value> needs { Machine } {
+    try { ext_ask(desk, "\"type\":\"composer\",\"what\":\"$what\",\"key\":${std.json.encode(key)},\"text\":${std.json.encode(text)},\"at\":$at", 10_000)? } catch { Failed { why } => .None }
+}
+
 /// What the host says that is not the answer we wait for.
 priv fn ext_heard(desk: str, m: std.json.Value) needs { Machine } fails { Failed } {
     if !(dig(m, ["registry"]) is .Null) { put_desk(desk, "ext.json", dig(m, ["registry"]).encode()); Addons.note("providers", dig(m, ["registry", "providers"]).encode()); Addons.note("registry", dig(m, ["registry"]).encode()); return }
@@ -210,6 +236,9 @@ priv fn ext_heard(desk: str, m: std.json.Value) needs { Machine } fails { Failed
         "active" => put_desk(desk, "ext-active.json", text_at(m, "names")),
         "approval" => Addons.note("approval ${text_at(m, "id")}", text_at(m, "answer")),
         "plan" => Addons.note("plan ${text_at(m, "id")}", m.encode()),
+        "composer" => Addons.note("composer", if dig(m, ["on"]).as_bool() ?? false { "on" } else { "" }),
+        "editor_set" => append(std.path.join(desk, "editor-set.jsonl"), "${m.encode()}\n")?,
+        "suspend" => lend_terminal(dig(m, ["group"]).as_u64() ?? 0),
         "live_start" => live_start(desk, Addons.noted("chat"), Addons.noted("me"), m),
         "live_stop" => live_stop(desk, m),
         "later" => if text_at(m, "what") == "abort" { Addons.note("abort", "yes") } else { append(std.path.join(desk, "ext-later"), "${m.encode()}\n")? },
@@ -543,11 +572,17 @@ priv fn ext_start(desk: str, root: str, list: Vec<str>, set: Vec<str>, screen: b
     // Before they load, so that `ctx` answers from the start.
     if desk_file(desk, "ext-state.json").is_empty() { put_desk(desk, "ext-state.json", "{\"cwd\":${std.json.encode(root)},\"screen\":$screen,\"hasUI\":${Person.there()},\"idle\":true}") }
     let who = if agent.is_empty() { "" } else { ",\"agent\":{\"kind\":\"sub\",\"id\":${std.json.encode(agent)},\"name\":${std.json.encode(agent)},\"depth\":1}" }
-    let got = ext_ask(desk, "\"type\":\"load\",\"desk\":${std.json.encode(desk)},\"sources\":[${std.text.join(list, ",")}],\"flags\":{${std.text.join(set, ",")}}$who,${pack_told(packs(root))}", budget_ms() + 15_000)?
+    let got = ext_ask(desk, "\"type\":\"load\",\"desk\":${std.json.encode(desk)},\"sources\":[${std.text.join(list, ",")}],\"flags\":{${std.text.join(set, ",")}}$who,${pack_told(packs(root))},\"theme\":${theme_named(root)}", budget_ms() + 15_000)?
     let reg = match got { .Some(v) => v.encode(), .None => fail Failed { why: "the extensions did not load" } }
     put_desk(desk, "ext.json", reg)
     Addons.note("providers", dig(std.json.Value.parse(reg) ?? std.json.Value.Null, ["providers"]).encode())
     reg
+}
+
+/// The theme of the settings, when it is one by name.
+priv fn theme_named(root: str) -> str needs { Machine } {
+    let name = try { (settings(root, "")?.value("chat", "theme") ?? std.json.Value.Null).as_str() ?? "" } catch { Failed { why } => "" }
+    std.json.encode(name)
 }
 
 /// What the modules hold now, to see whether it changed.

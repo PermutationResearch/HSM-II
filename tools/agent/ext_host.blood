@@ -5,8 +5,9 @@ namespace agent
 /// It keeps nothing of the chat; whatever must stay it tells us.
 pub const EXT_HOST: str = r#"import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { spawn } from "node:child_process";
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, statSync } from "node:fs";
+import childProcess, { execFileSync, spawn } from "node:child_process";
+import * as nodeModule from "node:module";
 import { join } from "node:path";
 import * as tui from "./ext-tui.mjs";
 
@@ -335,12 +336,104 @@ const measure = () => {
 const screen = (refresh) => ({
   requestRender: () => refresh(),
   size: () => ({ columns: tui.screenSize.columns, rows: tui.screenSize.rows }),
-  // The terminal is the chat's: a program here has no screen to take.
-  suspend: async (run) => run(),
+  suspend: (run) => suspend(run),
   get terminal() {
     return tui.screenSize;
   },
 });
+// Lending the terminal: the chat lets go of the keyboard and the screen, and
+// what `run` starts with "inherit" gets them.
+let lent;
+let letGo;
+let frameAsked;
+const INHERITING = ["spawn", "spawnSync", "execSync", "execFileSync", "execFile", "fork"];
+const onTheTerminal = async (run) => {
+  let tty;
+  try {
+    tty = openSync("/dev/tty", "r+");
+  } catch {
+    return run();
+  }
+  const stty = (...args) => execFileSync("stty", args, { stdio: [tty, "pipe", "ignore"] }).toString().trim();
+  let before;
+  try {
+    before = stty("-g");
+    stty("sane");
+  } catch {}
+  const own = Object.fromEntries(INHERITING.map((name) => [name, childProcess[name]]));
+  const given = (options) => {
+    if (!options?.stdio) return options;
+    const each = Array.isArray(options.stdio) ? options.stdio : Array(3).fill(options.stdio);
+    return { ...options, stdio: each.map((x) => (x === "inherit" ? tty : x)) };
+  };
+  for (const name of INHERITING)
+    childProcess[name] = (...args) => own[name](...args.map((a) => (a && typeof a === "object" && !Array.isArray(a) ? given(a) : a)));
+  nodeModule.syncBuiltinESMExports?.();
+  // Ctrl-C is for the program now, not for us.
+  const heed = () => {};
+  process.on("SIGINT", heed);
+  try {
+    return await run();
+  } finally {
+    process.off("SIGINT", heed);
+    Object.assign(childProcess, own);
+    nodeModule.syncBuiltinESMExports?.();
+    try {
+      if (before) stty(before);
+    } catch {}
+    closeSync(tty);
+  }
+};
+const suspend = async (run) => {
+  if (!state().screen) return run();
+  while (lent) await lent;
+  let free;
+  lent = new Promise((done) => (free = done));
+  try {
+    await new Promise((done) => {
+      letGo = done;
+      // A view that waits for a key hears only of its own frame.
+      if (asks.has(frameAsked)) send({ frame: frameAsked, suspend: true, group: process.pid });
+      else act("suspend", { group: process.pid });
+    });
+    try {
+      return await onTheTerminal(run);
+    } finally {
+      act("resume");
+    }
+  } finally {
+    lent = undefined;
+    free();
+  }
+};
+
+/** An overlay: the view painted over the last of the talk. */
+const placed = (options) => {
+  const o = (typeof options.overlayOptions === "function" ? options.overlayOptions() : options.overlayOptions) ?? {};
+  const { columns, rows } = tui.screenSize;
+  const of = (x, all) => (typeof x === "string" && x.endsWith("%") ? Math.floor((all * parseFloat(x)) / 100) : (x ?? all));
+  const height = Math.max(rows - 2, 3);
+  const width = Math.max(Math.min(of(o.width, columns), columns), 1);
+  return { anchor: o.anchor ?? "center", width, height, most: Math.min(of(o.maxHeight, height), height), columns };
+};
+const overTalk = (mine, place) => {
+  const { anchor, width, height, columns } = place;
+  const said = branch()
+    .filter((e) => e.type === "message")
+    .flatMap((e) => tui.wrap(`${e.message.role === "user" ? "› " : ""}${text(e.message.content)}`, columns))
+    .slice(-height);
+  const talk = [...said, ...Array(height - said.length).fill("")];
+  const shown = mine.slice(0, place.most);
+  const top = anchor.startsWith("top") ? 0 : anchor.startsWith("bottom") ? height - shown.length : Math.floor((height - shown.length) / 2);
+  const left = anchor.includes("left") ? 0 : anchor.includes("right") ? columns - width : Math.floor((columns - width) / 2);
+  place.top = top;
+  place.left = left;
+  shown.forEach((row, i) => {
+    const behind = tui.padToWidth(tui.truncate(tui.stripAnsi(talk[top + i]), left, ""), left);
+    talk[top + i] = `${tui.theme.fg("muted", behind)}${tui.padToWidth(tui.truncate(row, width), width)}\x1b[0m`;
+  });
+  return talk;
+};
 const drawn = (component, view, width = tui.screenSize.columns) => {
   try {
     return tui.paint(component, width, view).slice(0, Math.max(tui.screenSize.rows - 2, 3));
@@ -361,7 +454,13 @@ const custom = async (factory, options = {}) => {
     result,
     component,
     cleanup;
-  const lines = () => drawn(component, view);
+  const overlay = options.overlay && !options.fullscreen;
+  let place;
+  const lines = () => {
+    if (!overlay) return drawn(component, view);
+    place = placed(options);
+    return overTalk(drawn(component, view, place.width), place);
+  };
   const refresh = () => {
     if (component && asks.has(id)) send({ frame: id, lines: lines(), over });
   };
@@ -388,23 +487,27 @@ const custom = async (factory, options = {}) => {
     while (!over) {
       const raw = await new Promise((got) => {
         asks.set(id, got);
+        frameAsked = id;
         send({
           ask: id,
           kind: "custom",
           lines: lines(),
-          alt: Boolean(options.fullscreen),
+          alt: Boolean(options.fullscreen || overlay),
           mouse: options.mouse && options.mouse !== "off" ? options.mouse : "",
         });
       });
       asks.delete(id);
       if (raw === undefined) break;
-      for (const key of tui.split(raw)) {
+      for (let key of tui.split(raw)) {
         if (over) break;
+        const mouse = overlay && /^\x1b\[<(\d+);(\d+);(\d+)([Mm])$/.exec(key);
+        if (mouse) key = `\x1b[<${mouse[1]};${mouse[2] - place.left};${mouse[3] - place.top}${mouse[4]}`;
         if (component?.render) {
           view.focusables = [{ key: (k) => (component.handleInput?.(k), true) }];
           component.handleInput?.(key);
         } else tui.press(view, key);
       }
+      while (lent) await lent;
     }
   } finally {
     tui.onChange(() => {});
@@ -431,7 +534,95 @@ const widget = (key, content) => {
   show();
 };
 
+// The line editor of the chat, and what modules hook into it.
+const hooks = { keys: [], input: [], marks: [], vim: [], submit: undefined };
+let draft; // What is typed, while the chat waits to hear what we make of it.
+let vimNow = { mode: null, pending: "", selectedLines: 0 };
+const hooked = () =>
+  act("composer", { on: Boolean(hooks.submit) || [hooks.keys, hooks.input, hooks.marks, hooks.vim].some((l) => l.length) });
+const adds = (list) => (fn) => {
+  list.push(fn);
+  hooked();
+  return () => {
+    const at = list.indexOf(fn);
+    if (at >= 0) list.splice(at, 1);
+    hooked();
+  };
+};
+const typed = () => draft ?? read("composer.json", { text: "" });
+const setEditorText = (value) => {
+  const next = String(value ?? "");
+  if (draft) Object.assign(draft, { text: next, at: next.length, changed: true });
+  else act("editor_set", { text: next });
+};
+const pasteToEditor = (value) => {
+  if (!draft) return act("editor_set", { paste: String(value) });
+  draft.text = draft.text.slice(0, draft.at) + value + draft.text.slice(draft.at);
+  draft.at += String(value).length;
+  draft.changed = true;
+};
+const composer = {
+  addKeyHandler: adds(hooks.keys),
+  addDecorator: adds(hooks.marks),
+  setSubmitTransform: (fn) => {
+    hooks.submit = fn;
+    hooked();
+  },
+  setShape: () => {},
+  vimState: () => vimNow,
+  onVimChange: adds(hooks.vim),
+};
+const safely = (what, fn) => {
+  try {
+    return fn();
+  } catch (error) {
+    report("composer", what, error);
+    return undefined;
+  }
+};
+const composing = (message) => {
+  const start = Buffer.from(message.text).subarray(0, message.at).toString().length;
+  draft = { text: message.text, at: start };
+  const made = { taken: false, key: message.key };
+  try {
+    if (message.what === "key") {
+      for (const fn of hooks.input) {
+        const said = safely("a terminal input handler", () => fn(made.key));
+        if (said?.data !== undefined) made.key = said.data;
+        if (said?.consume) made.taken = true;
+      }
+      const key = { id: tui.keyId(made.key), kind: "press", raw: made.key };
+      for (const fn of hooks.keys) if (!made.taken && safely("a key handler", () => fn(key)) === true) made.taken = true;
+    } else if (message.what === "submit" && hooks.submit) {
+      const out = safely("the submit transform", () => hooks.submit(draft.text));
+      if (out === undefined) made.cancel = true;
+      else if (out !== draft.text) setEditorText(out);
+    } else if (message.what === "vim") {
+      vimNow = { mode: message.key || null, pending: "", selectedLines: 0 };
+      for (const fn of hooks.vim) safely("a Vim listener", () => fn(vimNow));
+    }
+    const bytes = (at) => Buffer.byteLength(draft.text.slice(0, at));
+    made.marks = hooks.marks
+      .flatMap((fn) => safely("a decorator", () => fn(draft.text)) ?? [])
+      .map((m) => ({ from: bytes(m.from), to: bytes(m.to), on: /\x1b\[([0-9;]*)m/.exec(tui.theme.style(m.s, "x"))?.[1] ?? "" }))
+      .filter((m) => m.on && m.to > m.from);
+    if (draft.changed) Object.assign(made, { text: draft.text, at: bytes(draft.at) });
+    return made;
+  } finally {
+    draft = undefined;
+  }
+};
+
 const ui = {
+  composer,
+  setEditorText,
+  getEditorText: () => typed().text,
+  pasteToEditor,
+  supportsEditor: true,
+  onTerminalInput: adds(hooks.input),
+  setTheme: (name) => tui.setTheme(typeof name === "string" ? name : name?.name),
+  getTheme: (name) => tui.getThemeByName(name),
+  getAllThemes: () => tui.getAvailableThemes().map((name) => ({ name })),
   notify: (message, type = "info") => act("notify", { message: String(message), type }),
   confirm: async (title, message, options) =>
     (await ask("confirm", { title: [title, message].filter(Boolean).join("\n") }, options?.signal)) ===
@@ -1157,6 +1348,8 @@ const work = async (message, signal) => {
     case "load":
       if (message.again) return (hello = { ...hello, desk: message.desk }), {};
       hello = message;
+      // The person's theme, or what the terminal says of its background.
+      tui.setTheme(hello.theme === "light" || (!hello.theme && /;(7|15)$/.test(process.env.COLORFGBG ?? "")) ? "light" : "dark");
       return load();
     case "event": {
       const event = message.event ?? {};
@@ -1180,6 +1373,8 @@ const work = async (message, signal) => {
       return command(message, signal);
     case "todo":
       return todo(message);
+    case "composer":
+      return composing(message);
     case "stream":
       return stream(message, signal);
   }
@@ -1189,6 +1384,7 @@ createInterface({ input: process.stdin })
   .on("line", async (line) => {
     const message = JSON.parse(line);
     if (message.type === "reply") return asks.get(message.ask)?.(message.value ?? undefined);
+    if (message.type === "suspended") return letGo?.();
     if (message.type === "abort") return running.get(message.id)?.abort();
     const stop = new AbortController();
     running.set(message.id, stop);
