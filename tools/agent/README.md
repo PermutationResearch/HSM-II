@@ -128,6 +128,43 @@ Keys of well-known services, private keys, and the values of your variables that
 are named as secrets are taken out of what a tool answers. That is a net, not a
 wall: a key it does not recognise goes to the model.
 
+### Providers, models and keys
+
+`--model anthropic/claude-opus-5-6` names the provider too. Known are anthropic,
+openai, google, deepseek, openrouter, groq, mistral, xai, together, fireworks,
+cerebras, moonshot, and on this Mac ollama, lmstudio, llamacpp, vllm and jan.
+Anthropic, OpenAI (Responses) and Gemini are spoken to in their own way; the
+others as OpenAI's older chat interface. A chat may move from one to another.
+
+    agent models [PART]              what can be used now, local servers included
+    agent key add anthropic [NAME]   store a key in the login keychain; NAME adds one more,
+                                     used when the first is used up
+    agent stats [--days 7] [--json]  what was used, by model and day
+    agent bench MODEL...             the same small task for each
+    agent count FILE --model M       tokens, as the model's server counts them
+
+A key comes from the provider's own variable (`$ANTHROPIC_API_KEY`), its
+`key_command`, or the keychain. `$AGENT_API_KEY` goes only to a server given by
+`--url`, or to one of yours below that names no other key.
+
+More in `config.json`, which a project cannot override:
+
+    {"providers": {"work": {"url": "https://llm.example/v1", "api": "anthropic",
+                            "key_env": "WORK_KEY", "headers": {"x-team": "a"},
+                            "price": [3, 15, 0.3]}},
+     "models": {"fast": "ollama/qwen3",
+                "deep": {"model": "work/claude-opus-5-6", "think": "high",
+                         "context": 400000, "request": {"max_tokens": 32000}}},
+     "chat": {"model": "deep", "planner": "deep:max", "edit_model": "fast",
+              "fallback": ["fast"]}}
+
+`api` is chat, anthropic, responses or gemini. `price` is dollars for a million
+tokens in, out, and in from the cache. `request` adds fields to each request,
+such as a temperature or `service_tier`. `"plain": true` leaves out Anthropic's
+newest additions, for a proxy that refuses them. With Anthropic itself, a request
+that Claude declines goes to the model Anthropic picks instead; `"request":
+{"fallbacks": null}` turns that off.
+
 ### Memory
 
 The model keeps facts for later chats with `memory`, and `/learn` asks it what is
@@ -168,7 +205,7 @@ It thinks with DeepSeek unless you say `--engine claude`, `codex` or `omp`. For
 DeepSeek or another server given with `--url`, store the key once, where only
 your login can read it:
 
-    security add-generic-password -s agent-chat -a api.deepseek.com -w
+    agent key add deepseek
 
 `$DEEPSEEK_API_KEY` or `$AGENT_API_KEY` works as well. Only chats with Claude or
 a server can be forked. Codex and omp show their
@@ -221,10 +258,26 @@ does.
 
 All three are off unless you ask for them.
 
-`--helpers 4`, for a run or a chat, gives the model a tool that asks up to four
-questions about the project at once. Each goes to another model of the same
-engine, which reads and searches but changes nothing, and has no helpers of its
-own. A quarter of `--budget` is kept for them. You can ask such a question
+`--helpers 4`, for a run or a chat, gives the model a tool `crew` with which up
+to four other models work for it at once. Some only look; others change files,
+each in a checkout of its own, which is merged into the folder when its answer is
+taken. A change that no longer fits is not merged, and its checkout stays. A
+quarter of `--budget` is kept for them, and they have no helpers of their own.
+They can work in the background, be told more while they work, and be asked
+again later, since they remember.
+
+Kinds of helper are scout, builder, reviewer and planner, and any
+`agents/NAME.md` in `.agent`, `.claude`, `.omp` or your settings folder, with
+`description`, `tools`, `model` and `write: true` at its head. `agent kinds
+unpack` writes ours there to change them. Which model a kind gets is yours to say,
+never a project's: `{"crew": {"scout": "fast", "default": "work/claude-sonnet-5-6"}}`.
+
+In a chat, `/crew` lists them, `/crew NAME` shows what one did, `/crew NAME TEXT`
+tells it something. `/vibe` takes the model's own hands away, so that it only
+directs. The word "orchestrate" in a question asks it to split the work up.
+`/pause` holds all your agents on this computer before their next step.
+
+You can ask such a question
 yourself:
 
     agent ask "Who calls total(), and with what?"

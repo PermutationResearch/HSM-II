@@ -319,20 +319,26 @@ pub fn configure(key: str, value: str, unset: bool) -> u8 needs { std.sys.Fs, st
         return 0
     }
     let at = std.text.split(key, ".")
-    if at.len() > 2 { fail Failed { why: "a setting is KEY or COMMAND.KEY, such as chat.model" } }
-    let part = if at.len() == 2 { now.get(at[0]) ?? std.json.Value.Null } else { now.clone() }
+    let keys: Vec<str> = [k.clone() for k in at]
     if value.is_empty() && !unset {
-        let v = part.get(at[at.len() - 1]) ?? fail Failed { why: "$key is not set" }
+        let v = dig(now, keys)
+        if v is .Null { fail Failed { why: "$key is not set" } }
         std.sys.Stdio.write_out("${v.as_str() ?? v.encode()}\n")?
         return 0
     }
     // A word that is not JSON is text.
     let read = try std.json.Value.parse(value)
     let new: Option<str> = if unset { .None } else { .Some(match read { .Ok(v) => v.encode(), .Err(_) => std.json.encode(value) }) }
-    let text = if at.len() == 2 { changed(now, at[0], .Some(changed(part, at[1], new))) } else { changed(now, at[0], new) }
+    let text = changed_in(now, keys, new)
     std.sys.Fs.make_dir_all(settings_folder())?
     std.sys.Fs.write_atomic(path, "${laid_out(std.json.Value.parse(text) ?? std.json.Value.Null, "")}\n")?
     0
+}
+
+/// `changed` for a field deeper in, such as chat.model.
+priv fn changed_in(v: std.json.Value, keys: [str], new: Option<str>) -> str {
+    if keys.len() < 2 { return changed(v, keys[0], new) }
+    changed(v, keys[0], .Some(changed_in(v.get(keys[0]) ?? std.json.Value.Null, keys[1..keys.len()], new)))
 }
 
 /// An object as JSON, with one field set or taken out.
