@@ -324,9 +324,15 @@ test("all six setup/running budgets count complete elapsed time with strict boun
   const date = join(root, "date");
   writeFileSync(date, "#!/bin/sh\necho 1000\n");
   chmodSync(date, 0o755);
+  // The ollama-tui feature build is the one job with a cold-build budget.
+  const limits = (id) =>
+    id === "cognitive-build-features"
+      ? { minutes: 35, running: 1800 }
+      : { minutes: 4, running: 150 };
   for (const id of bounded) {
     const job = jobs[id];
-    assert.equal(job["timeout-minutes"], 4, id);
+    const limit = limits(id);
+    assert.equal(job["timeout-minutes"], limit.minutes, id);
     const setup = stepNamed(job, "Enforce complete setup budget").run;
     const running = stepNamed(job, "Enforce total running budget").run;
     for (const elapsed of [59, 60, 61]) {
@@ -337,15 +343,17 @@ test("all six setup/running budgets count complete elapsed time with strict boun
       });
       assert.equal(result.status === 0, elapsed < 60, `${id} setup ${elapsed}`);
     }
-    for (const elapsed of [149, 150, 151]) {
+    for (const elapsed of [limit.running - 1, limit.running, limit.running + 1]) {
       const result = shell(running, {
         PATH: `${root}:${process.env.PATH}`,
         CI_RUNNING_STARTED: String(1000 - elapsed),
       });
-      assert.equal(result.status === 0, elapsed < 150, `${id} running ${elapsed}`);
+      assert.equal(result.status === 0, elapsed < limit.running, `${id} running ${elapsed}`);
     }
     assert.ok(
-      job.steps.some((step) => /ci-budget\.mjs --seconds (150|\$\{\{)/.test(step.run ?? "")),
+      job.steps.some((step) =>
+        new RegExp(`ci-budget\\.mjs --seconds (${limit.running}|\\$\\{\\{)`).test(step.run ?? ""),
+      ),
       id,
     );
   }
