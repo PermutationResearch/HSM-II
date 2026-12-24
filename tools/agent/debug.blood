@@ -92,19 +92,13 @@ priv fn debuggers_for(path: str, root: str) -> str needs { std.sys.Fs } {
     }
 }
 
-/// A debugger of the settings, a pack or the project's `dap.json`: by its name,
-/// or for a file or a folder.
-priv fn Shop.own_debugger(s: Shop, name: str, path: str) -> Option<(str, std.json.Value)> needs { std.sys.Fs, std.sys.Env } {
-    let groups = plugged("debug", s.root)
-    for f in ["dap.json", ".dap.json"] {
-        let v = std.json.Value.parse(file_text(std.path.join(s.root, f)) ?? "") ?? continue
-        groups.push(if dig(v, ["adapters"]) is .Null { v } else { dig(v, ["adapters"]) })
-    }
+/// A debugger of the settings, a pack or a `dap.json` or `dap.yaml`: by its
+/// name, or for a file or a folder.
+priv fn Shop.own_debugger(s: Shop, name: str, path: str) -> Option<(str, std.json.Value)> needs { std.sys.Fs, std.sys.Env } fails { Failed } {
     let full = if path.starts_with("/") { path.clone() } else { std.path.join(s.root, path) }
     let folder = !path.is_empty() && (try std.sys.Fs.stat(full)) is .Ok(f) && f.kind is .Dir
-    for g in groups {
-        for n in names_in(g) {
-            let one = dig(g, [n.clone()])
+    for set in s.tool_servers("debug")? {
+            let (n, one) = (set.0.clone(), set.1.clone())
             if (dig(one, ["disabled"]).as_bool() ?? false) || text_at(one, "command").is_empty() { continue }
             if !name.is_empty() { if n == name { return .Some((n.clone(), one)) }; continue }
             if folder {
@@ -116,7 +110,6 @@ priv fn Shop.own_debugger(s: Shop, name: str, path: str) -> Option<(str, std.jso
                 let end = std.text.lower(k.as_str() ?? "")
                 if !end.is_empty() && !path.is_empty() && std.text.lower(path).ends_with(if end.starts_with(".") { end } else { ".$end" }) { return .Some((n.clone(), one)) }
             }
-        }
     }
     .None
 }
@@ -557,7 +550,7 @@ priv fn debugger_of(pid: u64) -> str needs { Machine } {
 priv fn Shop.begin_debug(s: Shop, a: DebugCall, mut o: Outside) -> (str, bool) needs { Machine } fails { Failed } {
     let attach = a.action == "attach"
     if !attach && a.program.is_empty() { fail Failed { why: "say which `program`" } }
-    let own = s.own_debugger(a.adapter, a.program)
+    let own = s.own_debugger(a.adapter, a.program)?
     if attach && a.pid == 0 && a.port == 0 && own is .None { fail Failed { why: "say which `pid` or `port`" } }
     if a.port > 65_535 { fail Failed { why: "there is no port ${a.port}" } }
     let host = if a.host.is_empty() { "127.0.0.1" } else { a.host.clone() }

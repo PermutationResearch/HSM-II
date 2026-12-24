@@ -263,7 +263,7 @@ priv fn lay_out(pack: str, p: std.json.Value, home: str) needs { Machine } fails
 }
 
 /// Plugins name their own folder by one of these.
-priv fn at_home(text: str, home: str) -> str {
+pub fn at_home(text: str, home: str) -> str {
     let out = text.clone()
     for w in ["CLAUDE_PLUGIN_ROOT", "OMP_PLUGIN_ROOT", "PLUGIN_ROOT"] { out = std.text.replace(out, "$${$w}", home) }
     out
@@ -320,7 +320,7 @@ pub fn tell_pack(at: str) needs { std.sys.Fs, std.sys.Stdio } {
             std.sys.Stdio.eprintln("${x.0} $n is: ${plain(one_line(std.text.join(words, " "), 400))}")
         }
     }
-    for f in [("hooks/hooks.json", "hooks for Claude Code"), (".dap.yaml", "a debugger set in YAML"), (".lsp.yaml", "a language server set in YAML")] { if std.sys.Fs.exists(std.path.join(at, f.0)) ?? false { std.sys.Stdio.eprintln("not used: ${f.0}, ${f.1}") } }
+    for f in [("hooks/hooks.json", "hooks for Claude Code")] { if std.sys.Fs.exists(std.path.join(at, f.0)) ?? false { std.sys.Stdio.eprintln("not used: ${f.0}, ${f.1}") } }
 }
 
 /// Adds `plugin@market` in place of an earlier one, which may be switched off.
@@ -588,11 +588,10 @@ pub fn Talk.packs(t: Talk, rest: str, v: View) -> bool needs { Machine, std.sys.
 
 /// A server for a kind of file from the settings or a pack: its name, words,
 /// what it calls the language, and what else is set.
-pub fn Shop.set_server(s: Shop, key: str, path: str) -> Option<(str, Vec<str>, str, std.json.Value)> needs { std.sys.Fs, std.sys.Env } {
+pub fn Shop.set_server(s: Shop, key: str, path: str) -> Option<(str, Vec<str>, str, std.json.Value)> needs { std.sys.Fs, std.sys.Env } fails { Failed } {
     let file = std.text.lower(std.path.file_name(path) ?? path)
-    for group in plugged(key, s.root) {
-        for name in names_in(group) {
-            let one = dig(group, [name.clone()])
+    for set in s.tool_servers(key)? {
+            let (name, one) = (set.0.clone(), set.1.clone())
             if (dig(one, ["disabled"]).as_bool() ?? false) || text_at(one, "command").is_empty() { continue }
             let kinds: Vec<str> = []
             for k in parts_of(dig(one, ["fileTypes"])) { kinds.push(k.as_str() ?? "") }
@@ -606,7 +605,6 @@ pub fn Shop.set_server(s: Shop, key: str, path: str) -> Option<(str, Vec<str>, s
                 if called.is_empty() { called = text_at(one, "languageId") }
                 return .Some((name.clone(), words, if called.is_empty() { std.text.trim_matches(end, ".").clone() } else { called }, one))
             }
-        }
     }
     .None
 }

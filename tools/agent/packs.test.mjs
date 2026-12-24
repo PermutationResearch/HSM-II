@@ -244,6 +244,84 @@ test("a package comes from Git without its password, and upgrades with the branc
   assert.match(l.pack("add", "git+http://github.com/ann/gadget").all, /only https and ssh/);
 });
 
+const SPEAK = `import sys,json
+def send(m):
+    b=json.dumps(m); sys.stdout.write("Content-Length: %d\\r\\n\\r\\n%s"%(len(b),b)); sys.stdout.flush()
+seen=[]
+while True:
+    n=0
+    while True:
+        h=sys.stdin.readline()
+        if not h: sys.exit()
+        if h.strip()=="" : break
+        if h.lower().startswith("content-length:"): n=int(h[15:])
+    m=json.loads(sys.stdin.read(n)); what=m.get("method") or m.get("command"); seen.append(what)
+    p=m.get("params") or m.get("arguments") or {}
+    if m.get("type")=="request":
+        if what=="launch" and p.get("extra")!="yes":
+            send({"type":"response","request_seq":m["seq"],"success":False,"message":"no extra"}); continue
+        send({"type":"response","request_seq":m["seq"],"success":True,"body":{"supportsConfigurationDoneRequest":True} if what=="initialize" else {}})
+        if what=="launch": send({"type":"event","event":"initialized"})
+        if what=="configurationDone":
+            send({"type":"event","event":"output","body":{"category":"stdout","output":"ran by "+sys.argv[1]}}); send({"type":"event","event":"terminated"})
+    elif "id" in m:
+        if what=="initialize": init=p.get("initializationOptions"); r={"capabilities":{}}
+        elif what=="textDocument/hover": r={"contents":"%s %s %s"%(lang,json.dumps(init),sys.argv[1])}
+        else: r=None
+        send({"jsonrpc":"2.0","id":m["id"],"result":r})
+    elif what=="textDocument/didOpen": lang=p["textDocument"]["languageId"]
+`;
+
+test("language servers and debuggers are set in YAML too, the nearer place winning", async (t) => {
+  const l = await bench(t, [
+    { calls: [["lsp", { action: "hover", path: "a.zz", symbol: "word" }]] },
+    { calls: [["debug", { action: "start", program: "a.zz" }]] },
+    { say: "ok" },
+    { calls: [["lsp", { action: "hover", path: "a.zz", symbol: "word" }]] },
+    { say: "ok" },
+  ]);
+  files(l.src, { "a.zz": "word\n", "speak.py": SPEAK });
+  const dir = files(join(l.root, "mine"), {
+    "package.json": { name: "zz", version: "1.0.0", omp: {} },
+    "lsp.yaml": [
+      "# the pack's own",
+      "servers:",
+      "  zzls:",
+      "    command: python3   # found on the PATH",
+      "    args: [speak.py, pack]",
+      "    fileTypes: ['.zz']",
+      "    initOptions:",
+      "      deep: 1",
+      "      words:",
+      "      - \"a: b\"",
+      "      - {n: 2, on: true}",
+    ].join("\n"),
+    "dap.yml": [
+      "adapters:",
+      "  zzdb:",
+      "    command: python3",
+      "    args:",
+      "      - speak.py",
+      "      - packdb",
+      "    fileTypes: [zz]",
+    ].join("\n"),
+  });
+  assert.equal(l.pack("link", dir).code, 0);
+  files(l.env.AGENT_CONFIG, { "lsp.json": { zzls: { args: ["speak.py", "ours"] } } });
+  files(l.src, {
+    ".omp/lsp.yml": "zzls:\n  args: [speak.py, dotdir]\n",
+    "lsp.yaml": "servers:\n  zzls:\n    args: [speak.py, root]\n",
+    "dap.yaml": "zzdb:\n  launchDefaults:\n    extra: 'yes'\n",
+  });
+  const r = await l.pipe("go\n");
+  const [hover, run] = [l.asked[1], l.asked[2]].map((a) => a?.body.messages.at(-1).content);
+  assert.match(hover, /zz \{"deep": 1, "words": \["a: b", \{"n": 2, "on": true\}\]\} root/, r.out + r.err);
+  assert.match(run, /ran by packdb/, r.out);
+  files(l.src, { "lsp.yaml": "zzls: &x\n  args: [1]\n" });
+  await l.pipe("again\n");
+  assert.match(l.asked[4].body.messages.at(-1).content, /lsp\.yaml: line 1: `&` starts something that is not read/);
+});
+
 test("tools and hooks in our folder are there, a project's only when trusted", async (t) => {
   const l = await bench(t, [{ calls: [["ours", { who: "Ada" }]] }, { say: "done" }]);
   files(l.env.AGENT_CONFIG, { "tools/ours.mjs": "", "tools/ours.js": `module.exports = 0;` });

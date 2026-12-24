@@ -495,6 +495,13 @@ you are asked each time. On a Mac, compiled programs need developer mode.
 answer that fits the pattern and tells the model why. This needs a server given
 with `--url`; Claude, codex and omp do not stop.
 
+Language servers and debuggers are set in `lsp.*` and `dap.*`, as JSON or YAML,
+hidden or not. The weakest place first: your home folder, packs, our settings
+folder (its files, then `lsp` or `debug` of `config.json`), `.agent/` and `.omp/`
+of the project, the project's own folder. A nearer place replaces single fields
+of a server. The YAML read is maps, lists, `[..]`, `{..}` and quoted or plain
+words; anchors, tags and block text are refused.
+
 ### Extensions
 
 omp's extension modules run here: TypeScript or JavaScript files with
