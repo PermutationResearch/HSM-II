@@ -42,10 +42,14 @@ priv const BT_CTL_HELP: str = "Tells the running Blood Terminal what to do.
   bterm ctl browser wait PANE [--timeout SECONDS]  until the page has loaded
   bterm ctl browser snapshot PANE | act PANE click|type|select REF [TEXT]
   bterm ctl browser eval PANE SCRIPT | capture PANE FILE.png | pick|picked PANE
+  bterm ctl clip on|off [PANE]                   record what a pane shows; `share` plays it
+  bterm ctl docs [WORDS] | diagnostics | report WHAT | perf [SECONDS]
+  bterm ctl permissions disk|developer|accessibility|screen|network|automation
   bterm ctl browser find PANE TEXT | found | extension FOLDER | downloads [FOLDER]
   bterm ctl browser pdf PANE FILE.pdf | record PANE start FILE.mov | record PANE stop
   bterm ctl browser key PANE ctrl-a|tab|enter|x | mouse PANE move|down|up|click X Y
   bterm ctl browser console|requests|dialogs PANE [--since N] | log [--since N]
+  bterm ctl browser request PANE N (its headers and bodies)
   bterm ctl browser dialog PANE accept|dismiss [TEXT] | upload PANE REF FILE...
   bterm ctl browser allow|deny ORIGIN camera|microphone
   bterm ctl remote add|hosts|discover|doctor|sessions|open|files|get|put ...
@@ -698,8 +702,8 @@ priv fn bt_ctl_run(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64) -
         "toast" => bt_done("${app.wins[wi].model.toast}\n"),
         "theme" => bt_ctl_theme(mut app, win_id, words.view_of(), mux, now_ns),
         "session" => bt_ctl_session(mut app, win_id, words.view_of(), mux, now_ns),
-        "park" | "restart" | "keep-open" | "process" | "cd" => {
-            let which: str = if verb == "cd" { if words.len() > 1u64 { words[1u64].clone() } else { "" } } else { first.clone() }
+        "park" | "restart" | "keep-open" | "process" | "cd" | "clip" => {
+            let which: str = if verb == "cd" || verb == "clip" { if words.len() > 1u64 { words[1u64].clone() } else { "" } } else { first.clone() }
             if !which.is_empty() {
                 let (at, pane) = bt_pane_numbered(app.wins.view_of(), which) ?? return bt_refuse("there is no pane $which")
                 bt_go_to(mut app, at, pane, mux, now_ns)
@@ -709,6 +713,16 @@ priv fn bt_ctl_run(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64) -
             let pane: PaneId = ly_active_pane(app.wins[at].model.ws) ?? return bt_refuse("there is no pane")
             let pi: u64 = bt_find_pane_idx(app.wins[at].model.panes.view_of(), pane) ?? return bt_refuse("there is no pane")
             if verb == "process" { return bt_processes(app, app.wins[at].model.panes[pi].kept) }
+            if verb == "clip" {
+                let kept: str = app.wins[at].model.panes[pi].kept.clone()
+                if first != "on" && first != "off" { return bt_refuse("clip on|off [PANE]") }
+                if kept.is_empty() { return bt_refuse("this pane's program is not kept, so it cannot be recorded") }
+                let keeper: str = std.path.join(std.path.parent(bt_myself()) ?? ".", "keep")
+                return match bt_over_local([keeper, "record", kept, first.clone()]) {
+                    .Ok(file) => bt_done(file),
+                    .Err(why) => bt_refuse(why),
+                }
+            }
             if verb == "cd" {
                 if first.is_empty() { return bt_refuse("cd FOLDER [PANE]") }
                 if !bt_type_into(mut app, at, pane, bt_cd_line(first, app.home), mux) { return bt_refuse("its program has ended") }
@@ -749,6 +763,10 @@ priv fn bt_ctl_run(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64) -
             bt_done(bt_focused_text(app, here))
         },
         "notices" => bt_done(bt_notices_text(app, now_ns)),
+        "perf" => {
+            bt_look_open(mut app, win_id, ["profile", "${std.sys.Process.pid()}", if first.is_empty() { "5" } else { first.clone() }], mux, now_ns)
+            bt_done(bt_focused_text(app, win_id))
+        },
         "look" => {
             bt_look_open(mut app, win_id, words.view_of(), mux, now_ns)
             bt_done(bt_focused_text(app, win_id))
@@ -920,6 +938,9 @@ priv fn bt_ctl_client(words: [str]) -> u8 needs { std.sys.Env, std.sys.Stdio, st
         }
         asked.words.push("--yes")
         asked.words.push(name)
+    }
+    if asked.words.len() >= 1u64 && (asked.words[0u64] == "docs" || asked.words[0u64] == "diagnostics" || asked.words[0u64] == "report" || asked.words[0u64] == "permissions") {
+        return bt_ctl_help(asked.words.view_of())
     }
     // `keep` names each program it holds, which is how a shell knows its pane.
     if asked.words.len() == 1u64 && asked.words[0u64] == "whoami" { asked.words.push(std.sys.Env.var("KEEP_NAME") ?? "") }

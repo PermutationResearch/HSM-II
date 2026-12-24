@@ -169,7 +169,10 @@ for it with `wait PANE`. `bterm ctl --help` lists every word. In each shell of a
 pane `HSM_BTERM` is the path of the running `bterm`.
 
 It can also send real keys and pointer events (`key`, `mouse`), read the page's
-`console` lines, `requests` and `dialogs` (`--since N` for what is new), answer a
+`console` lines, `requests` and `dialogs` (`--since N` for what is new), one
+request's headers and bodies (`request PANE N`: the page's `fetch` and
+`XMLHttpRequest` calls, the first 3000 characters of a body; of the page itself
+only what came back in the headers; images and scripts have neither), answer a
 `dialog`, give files to a file field (`upload`), and save a `pdf` or a `record`ing.
 `eval` waits for a promise. The page's own lines are told by a script in the page,
 so a hostile page can add to them or leave some out.
@@ -181,8 +184,8 @@ so a hostile page can add to them or leave some out.
 `bterm ctl remote add NAME user@host` reaches a machine over ssh and keeps
 programs there with `keep`; `remote open NAME` is a pane on one, which comes back
 when the line drops. `bterm ctl share` serves this machine's panes to a browser,
-with a token in the address and a code for a phone; it is not encrypted, so
-listen beyond this machine only on a network you trust.
+sealed with a key that is in the address and in a code for a phone; the page
+itself is not sealed, so listen beyond this machine only on a network you trust.
 
 ## Plugins
 

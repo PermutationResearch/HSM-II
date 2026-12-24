@@ -95,6 +95,14 @@ pub fn script(verb: str, name: str, more: [str], me: str) -> u8 needs { Keep, st
             for k in more { let _ = ask_one(name, PRESS, std.bytes.of_str(k).view_of(), HEARD)? }
             0u8
         },
+        "record" => {
+            let on: bool = more.len() > 0 && more[0] == "on"
+            if !on && !(more.len() > 0 && more[0] == "off") { fail Failed { why: "keep record $name on|off" } }
+            let file = utf8(ask_one(name, RECORD, [if on { 1u8 } else { 0u8 }], SCREEN)?.view_of()) ?? ""
+            if file.is_empty() { fail Failed { why: if on { "the clip cannot be written" } else { "$name is not being recorded" } } }
+            std.sys.Stdio.write_out("$file\n")?
+            0u8
+        },
         _ => patient(name, more)?,
     }
 }

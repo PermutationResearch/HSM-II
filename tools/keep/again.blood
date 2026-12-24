@@ -59,6 +59,23 @@ pub fn at_login(how: str, me: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdi
     }
 }
 
+/// Starting at boot, before anyone logs in, needs the owner's password. So the
+/// commands are written out for the owner to run, and nothing is run here.
+pub fn boot_offer(me: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    if !(std.sys.Fs.exists("/System/Library/CoreServices")?) {
+        std.sys.Stdio.write_out("To start at boot, after `keep at-login on`, run:\n  sudo loginctl enable-linger ${std.sys.Env.var("USER") ?? "$$USER"}\n")?
+        return
+    }
+    let user = std.sys.Env.var("USER") ?? fail Failed { why: "USER is not set" }
+    let kept_in = match std.sys.Env.var("HSM_KEEP_DIR") { .Some(d) => "<key>HSM_KEEP_DIR</key><string>${xml(d)}</string>", .None => "" }
+    let text = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\n<key>Label</key><string>dev.hsm.keep.boot</string>\n<key>UserName</key><string>${xml(user)}</string>\n<key>ProgramArguments</key><array><string>${xml(me)}</string><string>resume</string></array>\n<key>EnvironmentVariables</key><dict><key>HOME</key><string>${xml(std.sys.Env.var("HOME") ?? "")}</string>$kept_in</dict>\n<key>RunAtLoad</key><true/>\n<key>AbandonProcessGroup</key><true/>\n</dict></plist>\n"
+    std.sys.Fs.make_dir_all(std.path.parent(home()) ?? home())?
+    if !(std.sys.Fs.exists(home())?) { std.sys.Fs.create_dir_mode(home(), 448u32)? }
+    let made = std.path.join(home(), "dev.hsm.keep.boot.plist")
+    std.sys.Fs.write(made, std.bytes.of_str(text))?
+    std.sys.Stdio.write_out("To start at boot, run:\n  sudo install -o root -g wheel -m 644 '$made' /Library/LaunchDaemons/\n  sudo launchctl bootstrap system /Library/LaunchDaemons/dev.hsm.keep.boot.plist\n")?
+}
+
 /// The same with systemd, which also starts it at boot, before anyone logs in,
 /// once `loginctl enable-linger` was run.
 priv fn at_boot(how: str, me: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Failed, std.sys.IoError } {

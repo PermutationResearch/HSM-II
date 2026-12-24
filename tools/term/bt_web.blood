@@ -50,6 +50,10 @@ priv struct BtWeb {
     /// The window that the command list asked a browser pane for; 0 is none.
     wanted: u64 = 0,
     wanted_canvas: bool = false,
+    /// Views whose page waits for an answer, and what it asks.
+    asking: Vec<(u64, str)> = [],
+    /// Requests no answer has come to: number, view and how often it was asked for.
+    waiting: Vec<(u64, u64, u64)> = [],
 }
 
 priv fn bt_web_file(app: BtApp) -> str { if app.extra.dir.is_empty() { "" } else { std.path.join(app.extra.dir, "browsers.json") } }
@@ -204,11 +208,37 @@ priv fn bt_web_close_tab(mut app: BtApp, i: u64, id: u64) -> bool needs { web.We
     false
 }
 
+priv fn bt_web_asks(app: BtApp, view: u64) -> Option<str> {
+    for (v, said) in app.extra.web.asking { if v == view { return .Some(said.clone()) } }
+    .None
+}
+
+priv fn bt_web_waits(said: str) -> str { "the page waits for an answer: $said (browser dialog PANE accept|dismiss)" }
+
+priv fn bt_web_dialog(mut app: BtApp, view: u64, kind: str, message: str) {
+    for k in 0u64..app.extra.web.asking.len() {
+        if app.extra.web.asking[k].0 == view { let _ = app.extra.web.asking.try_remove(k); break }
+    }
+    if kind != "closed" {
+        app.extra.web.asking.push((view, "$kind $message"))
+        bt_web_saw(mut app, view, "dialog", "$kind $message")
+    }
+}
+
 /// Asks a view for something that answers later: gives `?REQUEST`, which
 /// `browser result` turns into the answer.
 priv fn bt_web_ask(mut app: BtApp, view: u64, verb: str, what: str) -> str needs { web.Web } {
     let id: u64 = app.extra.web.next_request
     app.extra.web.next_request = id + 1u64
+    // A page with a dialog open runs nothing until it is answered.
+    if verb != "dialog" && verb != "ext" {
+        if bt_web_asks(app, view) is .Some(said) {
+            app.extra.web.results.push((id, false, bt_web_waits(said)))
+            return "?$id\n"
+        }
+        if app.extra.web.waiting.len() >= 100u64 { let _ = app.extra.web.waiting.try_remove(0u64) }
+        app.extra.web.waiting.push((id, view, 0u64))
+    }
     web.tell(view, "$verb\t$id\t${web.word(what)}")
     "?$id\n"
 }
@@ -273,7 +303,22 @@ priv fn bt_web_ctl(mut app: BtApp, win_id: u64, mut words: Vec<str>, cwd: str, m
                 if app.extra.web.results[k].0 != id { continue }
                 let (_, ok, text) = app.extra.web.results[k].clone()
                 let _ = app.extra.web.results.try_remove(k)
+                for n in 0u64..app.extra.web.waiting.len() {
+                    if app.extra.web.waiting[n].0 == id { let _ = app.extra.web.waiting.try_remove(n); break }
+                }
                 return if ok { .Ok("=$text\n") } else { .Err(text.clone()) }
+            }
+            // A script that opened a dialog answers only once the dialog does. Give
+            // it a second, then say what stands in the way.
+            for n in 0u64..app.extra.web.waiting.len() {
+                let (of, view, polls) = app.extra.web.waiting[n]
+                if of != id { continue }
+                app.extra.web.waiting[n] = (of, view, polls + 1u64)
+                if polls >= 10u64 && bt_web_asks(app, view) is .Some(said) {
+                    let _ = app.extra.web.waiting.try_remove(n)
+                    return .Err(bt_web_waits(said))
+                }
+                break
             }
             .Ok("")
         },
@@ -378,8 +423,21 @@ priv fn bt_web_ctl(mut app: BtApp, win_id: u64, mut words: Vec<str>, cwd: str, m
             let view: u64 = app.extra.web.saved.browsers[i].view
             let kind: str = if verb == "console" { "console" } else if verb == "requests" { "request" } else { "dialog" }
             let out: str = ""
-            for (n, of, was, line) in app.extra.web.seen { if of == view && n > since && was == kind { out.push("$n $line\n") } }
+            for (n, of, was, line) in app.extra.web.seen {
+                if of != view || n <= since || was != kind { continue }
+                // A request's headers and body are asked for by its number.
+                let said: str = if verb == "requests" { std.text.lines(line).get_cloned(0u64) ?? "" } else { line.clone() }
+                out.push("$n $said\n")
+            }
             .Ok(out)
+        },
+        "request" => {
+            let i: u64 = bt_web_of(app, win_id, one)?
+            let view: u64 = app.extra.web.saved.browsers[i].view
+            if bt_number(two) is .Some(want) {
+                for (n, of, was, line) in app.extra.web.seen { if of == view && was == "request" && n == want { return .Ok("$line\n") } }
+            }
+            .Err("browser request PANE N, with a number that `browser requests` gave")
         },
         "pdf" => {
             let i: u64 = bt_web_of(app, win_id, one)?
@@ -447,7 +505,7 @@ priv fn bt_web_hear(mut app: BtApp, line: str, mux: view BtMux, now_ns: u64) nee
         "download" => bt_web_logged(mut app, "download ${w[3u64]} ${w[2u64]}"),
         "permission" => bt_web_logged(mut app, "permission ${w[2u64]} ${w[3u64]} ${w[4u64]}"),
         "seen" => bt_web_saw(mut app, view, w[2u64], w[3u64]),
-        "dialog" => bt_web_saw(mut app, view, "dialog", "${w[2u64]} ${w[3u64]}"),
+        "dialog" => bt_web_dialog(mut app, view, w[2u64], w[3u64]),
         "found" => app.extra.web.found = w[2u64] == "1",
         "load" => bt_web_loading(mut app, view, w[2u64] == "1"),
         _ => {},

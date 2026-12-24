@@ -57,12 +57,26 @@ static NSMutableDictionary<NSString *, NSNumber *> *grants(void) {
 /// Put into every page: what it prints and what it asks for, told to the terminal
 /// as `console` and `request` lines. A page can write what it likes there, so
 /// the lines are only ever shown.
-static NSString *const WATCHING = @"(()=>{const send=(k,t)=>{try{webkit.messageHandlers.seen.postMessage([k,String(t).slice(0,2000)])}catch(e){}};"
+static NSString *const WATCHING = @"(()=>{const send=(k,t)=>{try{webkit.messageHandlers.seen.postMessage([k,String(t).slice(0,8000)])}catch(e){}};"
     "for(const l of ['log','info','warn','error','debug']){const was=console[l];console[l]=function(...a){send('console',l+' '+a.map(x=>{try{return typeof x==='string'?x:JSON.stringify(x)}catch(e){return String(x)}}).join(' '));return was.apply(this,a)}}"
     "addEventListener('error',e=>send('console','uncaught '+e.message+' '+e.filename+':'+e.lineno));"
     "addEventListener('unhandledrejection',e=>send('console','uncaught '+e.reason));"
-    "const f=window.fetch;window.fetch=function(i,o){const m=(o&&o.method)||(i&&i.method)||'GET',u=new URL((i&&i.url)||i,location.href).href;return f.apply(this,arguments).then(r=>{send('request',m+' '+r.status+' '+u);return r},e=>{send('request',m+' failed '+u+' '+e);throw e})};"
-    "const open=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){this.addEventListener('loadend',()=>send('request',m+' '+(this.status||'failed')+' '+new URL(u,location.href).href));return open.apply(this,arguments)};"
+    // A request is told as its line, then its headers and the start of each body,
+    // marked `>` for what went out and `<` for what came back.
+    "const head=(m,h)=>[...new Headers(h||[])].map(([k,v])=>m+' '+k+': '+v+'\\n').join('');"
+    "const part=(m,b)=>typeof b==='string'&&b?m+m+' '+b.slice(0,3000)+'\\n':'';"
+    "const text=t=>!t||/text|json|xml|javascript|urlencoded/i.test(t);"
+    "const peek=async r=>{if(!r.body||!text(r.headers.get('content-type')))return '';let t='';const d=new TextDecoder(),rd=r.clone().body.getReader(),stop=new Promise(x=>setTimeout(x,1000,{done:true}));"
+    "while(t.length<3000){const n=await Promise.race([rd.read(),stop]);if(n.done)break;t+=d.decode(n.value,{stream:true})}rd.cancel().catch(()=>{});return t};"
+    "const f=window.fetch;window.fetch=function(i,o){const m=(o&&o.method)||(i&&i.method)||'GET',u=new URL((i&&i.url)||i,location.href).href,"
+    "out=head('>',(o&&o.headers)||(i&&i.headers))+part('>',o&&o.body);"
+    "return f.apply(this,arguments).then(r=>{const line=m+' '+r.status+' '+u+'\\n'+out+head('<',r.headers);peek(r).then(b=>send('request',line+part('<',b)),()=>send('request',line));return r},e=>{send('request',m+' failed '+u+' '+e+'\\n'+out);throw e})};"
+    "const X=XMLHttpRequest.prototype,open=X.open,set=X.setRequestHeader,go=X.send;"
+    "X.open=function(m,u){this.__bt={m,u:new URL(u,location.href).href,out:''};return open.apply(this,arguments)};"
+    "X.setRequestHeader=function(k,v){if(this.__bt)this.__bt.out+='> '+k+': '+v+'\\n';return set.apply(this,arguments)};"
+    "X.send=function(b){const q=this.__bt;if(q)this.addEventListener('loadend',()=>{const back=this.getAllResponseHeaders().trim().split(/\\r\\n/).filter(x=>x).map(x=>'< '+x+'\\n').join('');"
+    "let got='';try{got=this.responseType===''||this.responseType==='text'?this.responseText:''}catch(e){}"
+    "send('request',q.m+' '+(this.status||'failed')+' '+q.u+'\\n'+q.out+part('>',b)+back+part('<',text(this.getResponseHeader('content-type'))?got:''))},{once:true});return go.apply(this,arguments)};"
     "new PerformanceObserver(l=>{for(const e of l.getEntries())if(e.initiatorType!=='fetch'&&e.initiatorType!=='xmlhttprequest')send('request','GET '+(e.responseStatus||'-')+' '+e.name+' ('+e.initiatorType+')')}).observe({type:'resource',buffered:true})})()";
 
 /// The key codes of keys that are named, and what they type.
@@ -384,8 +398,11 @@ static void load_extension(NSString *path, void (^told)(NSString *)) {
 }
 
 - (void)webView:(WKWebView *)w decidePolicyForNavigationResponse:(WKNavigationResponse *)r decisionHandler:(void (^)(WKNavigationResponsePolicy))answer {
-    if (r.isForMainFrame && _view >= PANES && [r.response isKindOfClass:NSHTTPURLResponse.class])
-        [self tell:@[ @"seen", @"request", [NSString stringWithFormat:@"GET %ld %@ (page)", (long)[(NSHTTPURLResponse *)r.response statusCode], r.response.URL.absoluteString] ]];
+    if (r.isForMainFrame && _view >= PANES && [r.response isKindOfClass:NSHTTPURLResponse.class]) {
+        NSMutableString *line = [NSMutableString stringWithFormat:@"GET %ld %@ (page)", (long)[(NSHTTPURLResponse *)r.response statusCode], r.response.URL.absoluteString];
+        [[(NSHTTPURLResponse *)r.response allHeaderFields] enumerateKeysAndObjectsUsingBlock:^(id k, id v, BOOL *stop) { (void)stop; [line appendFormat:@"\n< %@: %@", k, v]; }];
+        [self tell:@[ @"seen", @"request", line ]];
+    }
     (void)w;
     BOOL attached = [r.response isKindOfClass:NSHTTPURLResponse.class] &&
         [[(NSHTTPURLResponse *)r.response valueForHTTPHeaderField:@"Content-Disposition"].lowercaseString hasPrefix:@"attachment"];
@@ -665,11 +682,17 @@ static void load_extension(NSString *path, void (^told)(NSString *)) {
         if (e) [self result:req ok:NO text:e.userInfo[@"WKJavaScriptExceptionMessage"] ?: e.localizedDescription];
         else [self result:req ok:YES text:r && r != NSNull.null ? [NSString stringWithFormat:@"%@", r] : @""];
     };
-    // A promise is waited for. A page that forbids `eval` gets the script as it is.
-    [_page callAsyncJavaScript:@"return await eval(script)" arguments:@{ @"script": script } inFrame:nil inContentWorld:WKContentWorld.pageWorld completionHandler:^(id r, NSError *e) {
+    // A script's value is answered as soon as it is there, before anything it set
+    // going, such as a dialog, holds up the page. Only a promise is waited for.
+    // A page that forbids `eval` gets the script as it is.
+    NSData *json = [NSJSONSerialization dataWithJSONObject:@[ script ] options:0 error:nil];
+    NSString *quoted = [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
+    NSString *first = [NSString stringWithFormat:@"(()=>{const r=(0,eval)(%@[0]);if(r&&typeof r.then==='function'){window.__btWaited=r;return '__bterm_promise__'}return r})()", quoted];
+    [_page evaluateJavaScript:first completionHandler:^(id r, NSError *e) {
         NSString *why = e.userInfo[@"WKJavaScriptExceptionMessage"];
-        if ([why hasPrefix:@"EvalError"]) [self.page evaluateJavaScript:script completionHandler:told];
-        else told(r, e);
+        if ([why hasPrefix:@"EvalError"]) { [self.page evaluateJavaScript:script completionHandler:told]; return; }
+        if (e || ![r isEqual:@"__bterm_promise__"]) { told(r, e); return; }
+        [self.page callAsyncJavaScript:@"const p=window.__btWaited;delete window.__btWaited;return await p" arguments:nil inFrame:nil inContentWorld:WKContentWorld.pageWorld completionHandler:told];
     }];
 }
 

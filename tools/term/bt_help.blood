@@ -1,0 +1,121 @@
+/// Help with the terminal itself, answered without asking the running one: the
+/// manual, what to send with a fault report, and the Mac's permission pages.
+namespace bterm
+
+priv const BT_MANUAL: str = r##"## panes
+⌘D splits to the right, ⌘⇧D down. Drag a divider to resize. `bterm ctl split`,
+`focus`, `close` and `ls` do the same from a program.
+
+## sessions
+Programs run in `keep`, so they outlive the window. `bterm ctl park` puts a pane
+away and `parked` lists them.
+
+## browser
+`bterm ctl browser open URL` puts a page in a pane. `bterm ctl --help` lists the
+words that drive it.
+
+## remote
+`bterm ctl remote add NAME user@host`, then `remote open NAME`. `bterm ctl share`
+serves the panes to a web browser.
+
+## files
+⌘⇧F opens the files of the pane's folder; `look remote NAME` another machine's.
+
+## settings
+`bterm ctl set KEY VALUE` changes one at once. They are kept in
+~/.config/bterm/config.toml.
+
+## links
+`web_links = "pane"` opens clicked web links in a browser pane. `hidden_links =
+"ask"` or "ignore" holds back links whose address is not on screen.
+
+## plugins
+A folder with plugin.json in ~/.config/bterm/plugins; `bterm ctl plugin install`.
+
+## trouble
+`bterm ctl diagnostics` prints what a fault report needs, `report` keeps it in a
+folder with your words, and `perf` measures where the terminal spends its time.
+"##
+
+/// The topics of the manual that hold every one of `words`; all of it with none.
+priv fn bt_manual(words: [str]) -> str {
+    let out: str = ""
+    for part in std.text.split(BT_MANUAL, "## ") {
+        if part.is_empty() { continue }
+        let low: str = std.text.lower(part.clone())
+        let all: bool = true
+        for w in words { if !low.contains(std.text.lower(w.clone())) { all = false } }
+        if all { out.push("## $part") }
+    }
+    out
+}
+
+/// The crash reports the system kept of this program, newest names last.
+priv fn bt_crashes(home: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for e in std.sys.Fs.list(std.path.join(home, "Library/Logs/DiagnosticReports")) ?? [] {
+        if e.name.starts_with("bterm") { out.push(e.name.clone()) }
+    }
+    out
+}
+
+/// What a fault report needs. No pane's text, names or folders are in it.
+priv fn bt_diagnostics() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc } {
+    let home: str = std.sys.Env.var("HOME") ?? ""
+    let out: str = "Blood Terminal\nprogram: ${bt_myself()}\n"
+    let cmd = std.sys.command("/usr/bin/uname")
+    std.sys.arg(mut cmd, "-srm")
+    let told = try std.sys.Process.run_status(cmd)
+    if told is .Ok(ran) { out.push("system: ${std.text.trim(ran.stdout)}\n") }
+    out.push("TERM: ${std.sys.Env.var("TERM") ?? ""}\nshell: ${std.sys.Env.var("SHELL") ?? ""}\n\n## settings\n")
+    let file: str = cio_default_config_path() ?? ""
+    out.push(std.sys.Fs.read_text(file) ?? "(none)\n")
+    out.push("\n## crash reports\n")
+    let crashes = bt_crashes(home)
+    for name in crashes { out.push("$name\n") }
+    if crashes.is_empty() { out.push("(none)\n") }
+    out
+}
+
+/// The pages of System Settings a terminal's programs need.
+priv fn bt_permission_page(which: str) -> Option<str> {
+    let page: str = match which {
+        "disk" => "Privacy_AllFiles",
+        "developer" => "Privacy_DevTools",
+        "accessibility" => "Privacy_Accessibility",
+        "screen" => "Privacy_ScreenCapture",
+        "network" => "Privacy_LocalNetwork",
+        "automation" => "Privacy_Automation",
+        _ => return .None,
+    }
+    .Some("x-apple.systempreferences:com.apple.preference.security?$page")
+}
+
+/// `bterm ctl docs|diagnostics|report|permissions`.
+priv fn bt_ctl_help(words: [str]) -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.os.Libc } {
+    let rest: Vec<str> = []
+    for i in 1u64..words.len() { rest.push(words[i].clone()) }
+    match words[0u64] {
+        "docs" => {
+            let found: str = bt_manual(rest.view_of())
+            if found.is_empty() { std.sys.Stdio.eprintln("bterm: the manual has nothing on that"); return 1u8 }
+            let _ = try std.sys.Stdio.write_out(found)
+        },
+        "diagnostics" => { let _ = try std.sys.Stdio.write_out(bt_diagnostics()) },
+        "report" => {
+            if rest.is_empty() { std.sys.Stdio.eprintln("bterm: report WHAT WENT WRONG"); return 2u8 }
+            let dir: str = std.path.join(bt_state_dir(), "reports/${std.sys.Clock.wall().ns / 1_000_000_000}")
+            let said: str = "${std.text.join(rest, " ")}\n\n${bt_diagnostics()}"
+            let kept = try { std.sys.Fs.make_dir_all(dir)?; std.sys.Fs.write(std.path.join(dir, "report.md"), std.bytes.of_str(said))? }
+            if kept is .Err(_) { std.sys.Stdio.eprintln("bterm: cannot write $dir"); return 1u8 }
+            // Nothing is sent: what goes in a report is for its writer to read first.
+            let _ = try std.sys.Stdio.write_out("$dir/report.md\n")
+        },
+        _ => {
+            let which: str = if rest.is_empty() { "" } else { rest[0u64].clone() }
+            let .Some(page) = bt_permission_page(which) else { std.sys.Stdio.eprintln("bterm: permissions disk|developer|accessibility|screen|network|automation"); return 2u8 }
+            if bt_over_local([std.sys.Env.var("LOOK_OPENER") ?? "/usr/bin/open", page.clone()]) is .Err(_) { std.sys.Stdio.eprintln("bterm: cannot open System Settings"); return 1u8 }
+        },
+    }
+    0u8
+}

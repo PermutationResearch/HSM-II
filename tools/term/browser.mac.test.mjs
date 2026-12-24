@@ -48,7 +48,7 @@ const s = http.createServer((q, r) => {
 s.listen(0, "127.0.0.1", () => console.log(s.address().port));
 `;
 
-test("browser panes with the real view", { skip, timeout: 240_000 }, async (t) => {
+test("browser panes with the real view", { skip, timeout: 400_000 }, async (t) => {
   const root = mkdtempSync(path.join(process.env.BT_TEST_TMP ?? "/tmp", "bw-"));
   const env = {
     HOME: root,
@@ -62,6 +62,8 @@ test("browser panes with the real view", { skip, timeout: 240_000 }, async (t) =
   const server = spawn(process.execPath, ["-e", SERVER], { stdio: ["ignore", "pipe", "inherit"] });
   const port = await new Promise((done) => server.stdout.once("data", (d) => done(`${d}`.trim())));
   const site = `127.0.0.1:${port}`;
+  // macOS checks a new build when it first starts, which can take long.
+  spawnSync(BTERM, ["--help"], { env, timeout: 90_000 });
   let log = "";
   const app = spawn(BTERM, [], { env, cwd: root, stdio: ["ignore", "pipe", "pipe"] });
   for (const s of [app.stdout, app.stderr]) s.on("data", (d) => (log += d));
@@ -110,8 +112,22 @@ test("browser panes with the real view", { skip, timeout: 240_000 }, async (t) =
   await t.test("a pane opens a page and tells its title", async () => {
     ok("browser", "downloads", path.join(root, "got"));
     pane = ok("browser", "open", site, "--profile", "one");
-    await until(() => ok("browser", "ls").includes("First") || ok("browser", "ls"), "the title");
+    // The first page also starts the web process.
+    await until(
+      () => ok("browser", "ls").includes("First") || ok("browser", "ls"),
+      "the title",
+      60_000,
+    );
   });
+  /** Each step starts from the first page, whatever the one before left open. */
+  const afresh = async () => {
+    ctl("browser", "dialog", pane, "dismiss");
+    ctl("browser", "goto", pane, site);
+    await until(
+      () => ctl("browser", "eval", pane, "document.title").stdout.trim() === "First" || "not yet",
+      "the first page again",
+    );
+  };
   const js = (code) => ok("browser", "eval", pane, code);
 
   if (extensions)
@@ -158,6 +174,25 @@ test("browser panes with the real view", { skip, timeout: 240_000 }, async (t) =
         ok("browser", "requests", pane),
       "the request",
     );
+    js(
+      "fetch('/second', { method: 'POST', headers: { 'x-asked': 'me' }, body: 'the question' }).then(r => r.text())",
+    );
+    await until(
+      () => ok("browser", "requests", pane).includes("POST 200") || ok("browser", "requests", pane),
+      "the posted request",
+    );
+    const number = ok("browser", "requests", pane)
+      .split("\n")
+      .find((l) => l.includes("POST 200"))
+      .split(" ")[0];
+    const whole = ok("browser", "request", pane, number);
+    for (const part of [
+      "> x-asked: me",
+      ">> the question",
+      "< content-type: text/html",
+      "<< <!doctype html><title>Second",
+    ])
+      assert.ok(whole.includes(part), whole);
     assert.equal(js("new Promise(done => setTimeout(() => done('later'), 50))"), "later");
     js(
       "window.got = []; for (const k of ['keydown','mousedown']) addEventListener(k, e => got.push(k + ' ' + e.isTrusted + ' ' + (e.key || ''))); document.getElementById('i').focus(); document.getElementById('i').value = ''; 1",
@@ -176,6 +211,7 @@ test("browser panes with the real view", { skip, timeout: 240_000 }, async (t) =
   });
 
   await t.test("a dialog is answered, a file chosen, a PDF and a recording made", async () => {
+    await afresh();
     js("window.said = 'waiting'; setTimeout(() => { said = String(confirm('Sure?')) }, 0); 1");
     await until(
       () => ok("browser", "dialogs", pane).includes("confirm Sure?") || "not yet",
@@ -198,6 +234,7 @@ test("browser panes with the real view", { skip, timeout: 240_000 }, async (t) =
   });
 
   await t.test("find on the page", async () => {
+    await afresh();
     ok("browser", "find", pane, "needle");
     await until(() => ok("browser", "found") === "yes" || "no", "the needle");
     ok("browser", "find", pane, "haystack-not-there");
@@ -205,7 +242,8 @@ test("browser panes with the real view", { skip, timeout: 240_000 }, async (t) =
     assert.equal(ok("browser", "found"), "no");
   });
 
-  await t.test("a capture is a PNG of the page", () => {
+  await t.test("a capture is a PNG of the page", async () => {
+    await afresh();
     const shot = path.join(root, "shot.png");
     ok("browser", "capture", pane, shot);
     const bytes = readFileSync(shot);
@@ -214,6 +252,7 @@ test("browser panes with the real view", { skip, timeout: 240_000 }, async (t) =
   });
 
   await t.test("a link for a new window opens a tab; back and forward", async () => {
+    await afresh();
     js("document.getElementById('n').click()");
     await until(() => ok("browser", "ls").includes("Second") || ok("browser", "ls"), "the tab");
     assert.equal(ok("browser", "ls").split("\n").length, 2);
@@ -232,6 +271,7 @@ test("browser panes with the real view", { skip, timeout: 240_000 }, async (t) =
   });
 
   await t.test("a download is saved", async () => {
+    await afresh();
     js("document.getElementById('f').click()");
     await until(
       () => ok("browser", "log").includes("done") || ok("browser", "log"),
@@ -241,6 +281,7 @@ test("browser panes with the real view", { skip, timeout: 240_000 }, async (t) =
   });
 
   await t.test("profiles keep their cookies apart", async () => {
+    await afresh();
     js(`document.cookie='who=one-${port}; max-age=60'`);
     const other = ok("browser", "open", site, "--profile", "two", "--down");
     const read = (p) => ok("browser", "eval", p, "document.cookie");

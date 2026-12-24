@@ -2,6 +2,7 @@
 // Build both first: (cd ../keep && blood build -o keep) && blood build -o look && node --test
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -15,6 +16,8 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, test } from "node:test";
+import vm from "node:vm";
+import { sealed, webCall } from "../keep/webcall.mjs";
 
 const here = import.meta.dirname;
 const LOOK = process.env.LOOK_BIN ?? path.join(here, "look");
@@ -1215,6 +1218,42 @@ test("runs a notebook's cells in one kernel, adds, edits and takes back", () => 
   until(() => read().cells.length === 3);
 });
 
+// The test above runs without Jupyter. This one needs `jupyter_client` and
+// `ipykernel`: name a Python that has them in LOOK_JUPYTER_PYTHON.
+const jupyter = process.env.LOOK_JUPYTER_PYTHON;
+test("runs cells in a real Jupyter kernel", { skip: !jupyter && "no Jupyter named" }, () => {
+  const book = path.join(base, "real.ipynb");
+  const code = (source) => ({
+    cell_type: "code",
+    metadata: {},
+    source: [source],
+    outputs: [],
+    execution_count: null,
+  });
+  writeFileSync(
+    book,
+    JSON.stringify({
+      cells: [
+        code("x = 40"),
+        code("!echo from-a-shell\nprint(type(get_ipython()).__name__)\nx + 2"),
+      ],
+      metadata: { kernelspec: { name: "python3", display_name: "Python 3" } },
+      nbformat: 4,
+      nbformat_minor: 5,
+    }),
+  );
+  const w = openWith("jupyter", { LOOK_PYTHON: jupyter }, book);
+  w.see("x = 40");
+  w.press("space");
+  w.see("In [1]");
+  w.press("down", "down", "space");
+  const outputs = () => JSON.stringify(JSON.parse(readFileSync(book, "utf8")).cells[1].outputs);
+  // Only IPython knows `!` and `get_ipython`.
+  until(() => outputs().includes("ZMQInteractiveShell"));
+  until(() => outputs().includes("from-a-shell"));
+  until(() => outputs().includes("42"));
+});
+
 test("draws a process's sampled stacks as a flame graph and goes into a frame", () => {
   const sampler = standIn(
     "sampler",
@@ -1265,10 +1304,43 @@ test("shows a screen and passes clicks and keys to it", () => {
   w.type("\u001d");
 });
 
-test("serves kept programs to a browser that has the token", async () => {
+// Runs the served page's own script against the server, with just enough of a page.
+function openPage(html, url) {
+  const made = () => ({
+    children: [],
+    textContent: "",
+    value: "",
+    style: {},
+    append(...c) {
+      this.children.push(...c);
+    },
+    replaceChildren(...c) {
+      this.children = c;
+      this.textContent = "";
+    },
+    addEventListener() {},
+  });
+  const parts = { list: made(), clips: made(), screen: made(), keys: made(), more: made() };
+  const context = vm.createContext({
+    document: { getElementById: (id) => parts[id], createElement: made },
+    location: { hash: url.hash },
+    fetch: (to, init) => fetch(url.origin + to, init),
+    setInterval: () => 0,
+    crypto,
+    TextEncoder,
+    TextDecoder,
+    btoa,
+    atob,
+  });
+  vm.runInContext(html.split("<script>")[1].split("</script>")[0], context);
+  return { parts, run: (code) => vm.runInContext(code, context) };
+}
+
+test("serves kept programs to a browser, sealed, with their colours", async () => {
   const dir = path.join(base, "web");
   mkdirSync(dir);
-  keep("start", "seen", "--size", "60x10", "--", "sh", "-c", "printf 'hello web\\n'; exec sh");
+  const shows = "printf '\\033[31mhello\\033[0m web\\n'; exec sh";
+  keep("start", "seen", "--size", "60x10", "--", "sh", "-c", shows);
   names.push("seen");
   const server = spawn(KEEP, ["serve", "--listen", "127.0.0.1:0"], { env });
   try {
@@ -1280,26 +1352,58 @@ test("serves kept programs to a browser that has the token", async () => {
       await new Promise((r) => setTimeout(r, 50));
     assert.equal(wrong, "");
     const url = new URL(said.trim().split("\n")[0]);
-    const token = url.hash.slice(1);
-    assert.equal(token.length, 32);
-    const at = (p, init = {}) =>
-      fetch(url.origin + p, { ...init, headers: { authorization: `Bearer ${token}` } });
-    assert.match(await (await fetch(url.origin + "/")).text(), /Kept programs/);
-    assert.equal((await fetch(url.origin + "/sessions")).status, 401);
-    assert.equal(
-      (await fetch(url.origin + "/type?name=seen", { method: "POST", body: "x" })).status,
-      401,
-    );
-    assert.ok((await (await at("/sessions")).json()).some((s) => s.name === "seen"));
-    assert.match(await (await at("/screen?name=seen")).text(), /hello web/);
-    await at("/type?name=seen", { method: "POST", body: "echo $((40+2))-web" });
-    await at("/press?name=seen", { method: "POST", body: "enter" });
-    let shown = "";
-    for (let i = 0; i < 100 && !shown.includes("42-web"); i++)
-      shown = await (await at("/screen?name=seen")).text();
-    assert.match(shown, /42-web/);
-    assert.equal((await at("/press?name=seen", { method: "POST", body: "nokey" })).status, 404);
-    assert.equal((await at("/screen?name=none")).status, 404);
+    assert.match(url.hash, /^#[0-9a-f]{64}$/);
+    const key = Buffer.from(url.hash.slice(1), "hex");
+    const call = (...words) => webCall(url.origin, key, ...words);
+    const html = await (await fetch(url.origin + "/")).text();
+    assert.match(html, /Kept programs/);
+    const post = (body) => fetch(url.origin + "/call", { method: "POST", body });
+    assert.equal((await post(sealed(randomBytes(32), "sessions"))).status, 401, "another key");
+    assert.equal((await post("")).status, 401);
+    assert.equal((await post(sealed(key, "sessions", "", "", 1))).status, 401, "too late");
+    const once = sealed(key, "sessions");
+    assert.equal((await post(once)).status, 200);
+    assert.equal((await post(once)).status, 401, "asked twice");
+    assert.ok(!(await (await post(sealed(key, "screen", "seen"))).text()).includes("hello"));
+
+    // The page's own cipher and painter, against the real server.
+    const page = openPage(html, url);
+    // Other tests keep programs here too.
+    await page.run('on = "seen"');
+    const shown = () => page.parts.screen.children.map((c) => c.textContent).join("");
+    for (let i = 0; i < 100 && !shown().includes("hello web"); i++) await page.run("draw()");
+    assert.match(shown(), /hello web/);
+    const red = page.parts.screen.children.find((c) => c.textContent === "hello");
+    assert.match(red.style.cssText, /color:#cd3131/);
+    await page.run('type("echo $((40+2))-web").then(() => press("enter"))');
+    for (let i = 0; i < 100 && !shown().includes("42-web"); i++) await page.run("draw()");
+    assert.match(shown(), /42-web/);
+    // A clip of it, asked for by a link.
+    const clip = keep("record", "seen", "on").stdout.trim();
+    assert.match(clip, /clips\/seen-\d+\.cast$/);
+    keep("type", "seen", "echo recorded-$((6*7))", "--enter");
+    for (let i = 0; i < 100 && !readFileSync(clip, "utf8").includes("recorded-42"); i++)
+      await new Promise((r) => setTimeout(r, 50));
+    assert.equal(keep("record", "seen", "off").stdout.trim(), clip);
+    const [head, ...events] = readFileSync(clip, "utf8")
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l));
+    assert.deepEqual(head, { version: 2, width: 60, height: 10 });
+    assert.ok(events.every(([at, kind]) => at >= 0 && kind === "o"));
+    keep("type", "seen", "clear; echo after", "--enter");
+    const linked = openPage(html, new URL(`${url.href}:${path.basename(clip)}`));
+    await linked.run('on = "seen"');
+    const played = () => linked.parts.screen.children.map((c) => c.textContent).join("");
+    for (let i = 0; i < 100 && !played().includes("recorded-42"); i++) {
+      await new Promise((r) => setTimeout(r, 50));
+      await linked.run("draw()");
+    }
+    assert.match(played(), /recorded-42/);
+    assert.equal(linked.parts.clips.children.length, 1);
+    assert.equal((await call("clip", "../serve.key")).ok, false);
+    assert.equal((await call("press", "seen", "nokey")).ok, false);
+    assert.equal((await call("screen", "none")).ok, false);
   } finally {
     server.kill();
   }

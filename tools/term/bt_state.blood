@@ -56,6 +56,9 @@ priv struct BtExtra {
     pip_hidden: bool = false,
     /// A clicked file path that is still to be opened.
     link: Option<(str, u64, u64)> = .None,
+    /// The hidden address a click last asked about, and when.
+    asked_link: str = "",
+    asked_link_at: u64 = 0u64,
     held: str = "",
 }
 
@@ -148,7 +151,7 @@ priv fn bt_write_state(mut app: BtApp) needs { std.sys.Fs, std.Log } {
     }
     if all.windows.is_empty() { return }
     let text: str = std.json.encode(all)
-    if text == app.extra.written { return }
+    if text == app.extra.written || !bt_make_state_dir(app.extra.dir) { return }
     bt_write_file(std.path.join(app.extra.dir, "layout.json"), text)
     app.extra.written = text
     bt_refresh_side(mut app)

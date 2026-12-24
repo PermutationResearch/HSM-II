@@ -15,6 +15,8 @@ After a restart of the computer:
                                         ask for itself with keep again $$KEEP_NAME
   keep resume                           start now what asked for it and does not run
   keep at-login [on|off|status]         run resume when you log in
+  keep at-boot                          the commands that run it at boot
+  keep record NAME on|off               keep what it shows; `serve` plays it
 
 From a script:
   keep start NAME [--size COLSxROWS] -- PROGRAM ARGS...
@@ -58,9 +60,10 @@ priv fn run(all: [str], me: str) -> u8 needs { Keep, pty.PtySys, std.sys.Stdio, 
         std.sys.Stdio.write_out(code)?
         return 0u8
     }
+    if first == "at-boot" { boot_offer(me)?; return 0u8 }
     if first == "at-login" { at_login(if all.len() > 1 { all[1].clone() } else { "status" }, me)?; return 0u8 }
     if first == "again" && all.len() > 1 { again(all[1], !(all.len() > 2 && all[2] == "--off"))?; return 0u8 }
-    if all.len() < 2 || !one_of(first, ["run", "end", "hold", "start", "show", "type", "press", "wait"]) {
+    if all.len() < 2 || !one_of(first, ["run", "end", "hold", "start", "show", "type", "press", "wait", "record"]) {
         std.sys.Stdio.write_out(HELP)?
         return if first == "--help" || first == "-h" { 0u8 } else { 2u8 }
     }
@@ -68,7 +71,7 @@ priv fn run(all: [str], me: str) -> u8 needs { Keep, pty.PtySys, std.sys.Stdio, 
     match first {
         "run" => attach(name, after_dashes(all[2..all.len()])?, me)?,
         "end" => if finish(name) { 0u8 } else { fail Failed { why: "nothing is kept as $name" } },
-        "start" | "show" | "type" | "press" | "wait" => script(first, name, all[2..all.len()], me)?,
+        "start" | "show" | "type" | "press" | "wait" | "record" => script(first, name, all[2..all.len()], me)?,
         _ => { hold(name, after_dashes(all[2..all.len()])?)?; 0u8 },
     }
 }

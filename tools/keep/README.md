@@ -55,6 +55,7 @@ program ending with exit code 0 takes the wish back.
 ## From a web browser
 
 `keep serve [--listen ADDRESS:PORT]` shows what is kept and types into it from a
-browser. It prints the address, with its token, and the same as a code for a
-phone. Only this machine reaches it unless `--listen` says otherwise, and it is
-not encrypted. `keep again` and `keep at-login on` bring it back after a restart.
+browser. It prints the address, with its key after `#`, and the same as a code
+for a phone. Only this machine reaches it unless `--listen` says otherwise. What
+is shown and typed is sealed with that key (AES-256-GCM); the page itself is not,
+so someone who can change the traffic, not only read it, could change the page. `keep again` and `keep at-login on` bring it back after a restart.

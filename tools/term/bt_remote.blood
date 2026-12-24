@@ -162,7 +162,11 @@ priv fn bt_ctl_share(given: [str]) -> u8 needs { std.sys.Env, std.sys.Stdio, std
         match bt_over_local([keeper.clone(), "again", "web-share"]) {
             .Ok(_) => {
                 return match bt_over_local([keeper.clone(), "at-login", "on"]) {
-                    .Ok(said) => { let _ = try std.sys.Stdio.write_out(said); 0u8 },
+                    .Ok(said) => {
+                        let _ = try std.sys.Stdio.write_out(said)
+                        if bt_over_local([keeper.clone(), "at-boot"]) is .Ok(how) { let _ = try std.sys.Stdio.write_out(how) }
+                        0u8
+                    },
                     .Err(why) => { std.sys.Stdio.eprintln("bterm: $why"); 1u8 },
                 }
             },

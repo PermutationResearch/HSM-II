@@ -17,6 +17,7 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
+import { webCall } from "../keep/webcall.mjs";
 
 const BTERM =
   process.env.BTERM ??
@@ -354,6 +355,8 @@ test(
     m.ok("do", "scroll_page_down");
     m.ok("do", "scroll_to_bottom");
     await until(() => m.ok("view").includes("199"), "the bottom again");
+    m.ok("do", "jump_to_prompt:-1");
+    await until(() => m.ok("view").includes("count"), "the prompt before");
   },
 );
 
@@ -748,8 +751,11 @@ test("the app starts again, and can end everything on the way out", { skip }, as
   m.ok("restart-app", "--headless");
   await until(() => old.exitCode !== null, "the old app's end");
   await until(() => m.ctl("ls").status === 0, "the new one's answer");
-  assert.equal(m.pane("1.1").kept, kept);
-  await shows(m, "1.1", "still-42");
+  // The pane comes back with a new number: the app counts from the start.
+  const [back, ...more] = m.panes();
+  assert.equal(more.length, 0);
+  assert.equal(back.kept, kept);
+  await shows(m, `${back.window}.${back.pane}`, "still-42");
   m.ok("quit", "--end-programs");
   await until(() => m.kept().length === 0, "the end of the programs");
 });
@@ -1807,22 +1813,19 @@ test(
     const m = machine(t);
     await m.start();
     const port = 30000 + (process.pid % 20000);
-    m.ok("share", "--listen", `127.0.0.1:${port}`, "--at-boot");
+    const offered = m.ok("share", "--listen", `127.0.0.1:${port}`, "--at-boot");
+    assert.match(offered, /sudo loginctl enable-linger/);
     const unit = readFileSync(
       path.join(m.env.XDG_CONFIG_HOME, "systemd/user/keep-resume.service"),
       "utf8",
     );
     assert.match(unit, /ExecStart=".*keep" resume/);
-    const token = await until(() => {
-      const f = path.join(m.env.HSM_KEEP_DIR, "serve.token");
-      return existsSync(f) && readFileSync(f, "utf8");
-    }, "the token");
+    const key = await until(() => {
+      const f = path.join(m.env.HSM_KEEP_DIR, "serve.key");
+      return existsSync(f) && Buffer.from(readFileSync(f, "utf8"), "base64");
+    }, "the key");
     const list = async () =>
-      (
-        await fetch(`http://127.0.0.1:${port}/sessions`, {
-          headers: { authorization: `Bearer ${token}` },
-        })
-      ).json();
+      JSON.parse((await webCall(`http://127.0.0.1:${port}`, key, "sessions")).text);
     await until(
       async () => (await list().catch(() => [])).some((s) => s.name === "web-share"),
       "the server",
@@ -1874,12 +1877,24 @@ test(
     view.report("seen", "console", "warn careful");
     await until(() => /^\d+ warn careful$/.test(m.ok("browser", "console", one)), "the console");
     const at = m.ok("browser", "console", one).split(" ")[0];
-    view.report("seen", "request", "GET 404 http://example.com/x");
+    view.report("seen", "request", "GET 404 http://example.com/x\\n< server: stand-in\\n<< gone");
     await until(() => m.ok("browser", "requests", one).includes("GET 404"), "the request");
+    const [asked, ...rest] = m.ok("browser", "requests", one).split("\n");
+    assert.match(asked, /^\d+ GET 404 http:\/\/example\.com\/x$/);
+    assert.equal(rest.length, 0, "the headers and body are not in the list");
+    assert.match(
+      m.ok("browser", "request", one, asked.split(" ")[0]),
+      /< server: stand-in\n<< gone/,
+    );
     assert.equal(m.ok("browser", "console", one, "--since", at), "");
     view.report("dialog", "confirm", "Sure?");
     await until(() => m.ok("browser", "dialogs", one).includes("confirm Sure?"), "the dialog");
+    // Until it is answered, the page runs nothing, and says why at once.
+    assert.match(m.ctl("browser", "eval", one, "1").stderr, /waits for an answer: confirm Sure\?/);
+    assert.match(m.ctl("browser", "capture", one, "x.png").stderr, /waits for an answer/);
     m.ok("browser", "dialog", one, "accept", "yes please");
+    view.report("dialog", "closed", "");
+    await until(() => m.ctl("browser", "key", one, "tab").status === 0, "the dialog to be gone");
     m.ok("browser", "key", one, "ctrl-a");
     m.ok("browser", "mouse", one, "click", "10", "20");
     assert.match(m.ctl("browser", "mouse", one, "wave", "1", "2").stderr, /move\|down/);
@@ -1898,3 +1913,185 @@ test(
     assert.match(told, /\tunrecord\t/);
   },
 );
+
+test("web links open in a pane, and hidden ones are asked about or ignored", onLinux, async (t) => {
+  const m = machine(t);
+  webView(m);
+  await m.start();
+  await shows(m, "1.1", "$");
+  m.ok("set", "web_links", "pane");
+  const open = () => m.ok("browser", "ls");
+  const link = (to, words) =>
+    `printf '\\033[H\\033[2J\\033]8;;${to}\\033\\\\${words}\\033]8;;\\033\\\\\\n'`;
+  const click = () => {
+    const [x, y] = m.ok("bounds").split(" ").map(Number);
+    m.ok("pointer", String(x + 30), String(y + 14));
+    m.ok("click", String(x + 30), String(y + 14), "--follow");
+  };
+  m.ok("set", "hidden_links", "ignore");
+  await run(
+    m,
+    "1.1",
+    link("http://127.0.0.1:1/hidden", "read-the-docs-here"),
+    "read-the-docs-here\n",
+  );
+  click();
+  await sleep(500);
+  assert.equal(open(), "");
+  m.ok("set", "hidden_links", "ask");
+  click();
+  await sleep(500);
+  assert.equal(open(), "");
+  click();
+  await until(() => open().includes("/hidden"), "the asked link");
+});
+
+test("has a manual, gathers what a fault report needs, and measures itself", onLinux, async (t) => {
+  const m = machine(t);
+  const seen = path.join(m.root, "opened");
+  const sampled = path.join(m.root, "sampled");
+  for (const [name, body] of [
+    ["opener", `echo "$1" >> ${seen}`],
+    ["sampler", `echo "$1" > ${sampled}; echo "main;draw 3"`],
+  ]) {
+    writeFileSync(path.join(m.root, name), `#!/bin/sh\n${body}\n`);
+    chmodSync(path.join(m.root, name), 0o755);
+  }
+  m.env.LOOK_OPENER = path.join(m.root, "opener");
+  m.env.LOOK_SAMPLER = path.join(m.root, "sampler");
+  await m.start();
+  assert.match(m.ok("docs", "hidden_links"), /## links/);
+  assert.doesNotMatch(m.ok("docs", "hidden_links"), /## panes/);
+  assert.equal(m.ctl("docs", "nothing-like-this").status, 1);
+  m.ok("set", "web_links", "pane");
+  assert.match(m.ok("diagnostics"), /web_links = "pane"/);
+  const report = m.ok("report", "it", "froze");
+  assert.match(readFileSync(report, "utf8"), /^it froze\n\nBlood Terminal/);
+  m.ok("permissions", "disk");
+  assert.match(readFileSync(seen, "utf8"), /Privacy_AllFiles/);
+  assert.equal(m.ctl("permissions", "moon").status, 2);
+  m.ok("perf", "1");
+  await until(() => existsSync(sampled), "the sampler");
+  await until(async () => m.panes().length === 2, "the flame graph");
+});
+
+test("records a pane into a clip", { skip }, async (t) => {
+  const m = machine(t);
+  await m.start();
+  await shows(m, "1.1", "$");
+  const file = m.ok("clip", "on");
+  await run(m, "1.1", "echo clipped-$((6*7))", "clipped-42");
+  await until(() => readFileSync(file, "utf8").includes("clipped-42"), "the clip");
+  assert.equal(m.ok("clip", "off"), file);
+  assert.equal(m.ctl("clip", "sideways").status, 1);
+});
+
+test(
+  "windows, tab order, focus by direction, zoom, even splits and typing to all",
+  { skip },
+  async (t) => {
+    const m = machine(t);
+    await m.start();
+    await shows(m, "1.1", "$");
+    const windows = () => new Set(m.panes().map((p) => p.window)).size;
+    m.ok("new-window");
+    await until(() => windows() === 2, "a second window");
+    m.ok("close-window", String(m.panes().at(-1).window));
+    await until(() => windows() === 1, "one window again");
+    m.ok("new-tab");
+    m.ok("rename-tab", "second");
+    const names = () => [...m.ok("side").matchAll(/second/g)].length;
+    assert.equal(names(), 1);
+    const before = m.ok("side");
+    m.ok("move-tab", "2", "1");
+    assert.notEqual(m.ok("side"), before);
+    m.ok("close-tab", "1");
+    const two = m.ok("split", "right");
+    const focused = () => m.panes().find((p) => p.focused);
+    const id = () => `${focused().window}.${focused().pane}`;
+    assert.equal(id(), two);
+    m.ok("do", "goto_split:left");
+    assert.equal(id(), "1.1");
+    m.ok("do", "goto_split:right");
+    assert.equal(id(), two);
+    const width = () => m.pane("1.1").w;
+    const half = width();
+    const columns = async (word) => {
+      // A change of size reaches the program a moment later.
+      await sleep(800);
+      await run(m, "1.1", `clear; echo ${word}; stty size`, `${word}\n`);
+      await sleep(300);
+      const found = new RegExp(`^${word} *\\n\\d+ (\\d+)`, "m").exec(m.screen(m.pane("1.1").kept));
+      assert.ok(found, m.screen(m.pane("1.1").kept));
+      return Number(found[1]);
+    };
+    m.ok("do", "resize_split:right");
+    await until(() => width() > half, "a wider left pane");
+    m.ok("do", "equalize_splits");
+    await until(() => Math.abs(width() - half) <= 1, "even panes");
+    m.ok("do", "goto_split:left");
+    const narrow = await columns("narrow");
+    m.ok("do", "toggle_split_zoom");
+    await sleep(500);
+    const zoomed = await columns("zoomed");
+    assert.ok(zoomed > narrow * 1.5, `${zoomed} columns zoomed, ${narrow} before`);
+    m.ok("do", "toggle_split_zoom");
+    await sleep(500);
+    assert.equal(await columns("shared"), narrow);
+    m.ok("do", "type_together");
+    m.ok("write", "echo all-$((6*7))");
+    m.ok("press", "enter");
+    await shows(m, "1.1", "all-42");
+    await shows(m, two, "all-42");
+  },
+);
+
+test(
+  "asks before closing, keeps as many lines as set and clears the scrollback",
+  { skip },
+  async (t) => {
+    const m = machine(t);
+    await m.start();
+    await shows(m, "1.1", "$");
+    const two = m.ok("split", "right");
+    await run(m, two, "sleep 30", "sleep 30");
+    await sleep(500);
+    m.ok("do", "close_pane");
+    await sleep(500);
+    assert.equal(m.panes().length, 2, "a running program is asked about first");
+    m.ok("press", "escape");
+    m.ok("set", "confirm_close", "false");
+    m.ok("do", "close_pane");
+    await until(() => m.panes().length === 1, "the pane to close");
+
+    m.ok("set", "scrollback_lines", "100");
+    const three = m.ok("split", "right");
+    await run(m, three, "seq 1 20000; echo done-$((6*7))", "done-42");
+    const held = m.ok("text", three).split("\n");
+    assert.ok(held.length < 5000 && !held.includes("5"), `${held.length} lines are held`);
+    m.ok("do", "clear_screen");
+    await until(
+      () => m.ok("text", three).split("\n").length < 100 || "lines still held",
+      "the scrollback to go",
+    );
+  },
+);
+
+test("a bigger font leaves the programs fewer columns", { skip }, async (t) => {
+  const m = machine(t);
+  await m.start();
+  const columns = async (word) => {
+    // A change of size reaches the program a moment later.
+    await sleep(800);
+    await run(m, "1.1", `clear; echo ${word}; stty size`, `${word}\n`);
+    await sleep(300);
+    const found = new RegExp(`^${word} *\\n\\d+ (\\d+)`, "m").exec(m.screen(m.pane("1.1").kept));
+    assert.ok(found, m.screen(m.pane("1.1").kept));
+    return Number(found[1]);
+  };
+  const small = await columns("first");
+  m.ok("set", "font_size", "26");
+  await sleep(500);
+  const big = await columns("second");
+  assert.ok(big < small, `${big} columns after ${small}`);
+});

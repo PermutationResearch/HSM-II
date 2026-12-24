@@ -85,6 +85,7 @@ priv fn serve(name: str, words: [str], door: std.os.Fd) needs { Keep, pty.PtySys
     let screen = vt.Terminal.with_config(vt.Config { size: vt.GridSize { rows: size.rows.to_u64(), cols: size.cols.to_u64() }, scrollback: .Lines(LINES_KEPT) })
     let seen = Seen { cwd: std.sys.cwd() ?? "" }
     let typed: Vec<u8> = []
+    let clip = Clip {}
     // Those who want to hear how it ends.
     let watchers: Vec<i32> = []
     let printed = std.sys.Clock.wall().ns
@@ -97,10 +98,10 @@ priv fn serve(name: str, words: [str], door: std.os.Fd) needs { Keep, pty.PtySys
         let wants: Vec<bool> = [!typed.is_empty(), false, false, false]
         let came = wait(fds.view_of(), wants[0..fds.len()], -1i32)
         // The program printed.
-        if (came[0] & (std.os.POLLIN | std.os.POLLHUP | std.os.POLLERR)) != 0i16 { printed = std.sys.Clock.wall().ns; over = !pass_on(mut p, mut guest, mut screen, mut seen, mut events, mut typed) }
+        if (came[0] & (std.os.POLLIN | std.os.POLLHUP | std.os.POLLERR)) != 0i16 { printed = std.sys.Clock.wall().ns; over = !pass_on(mut p, mut guest, mut screen, mut seen, mut events, mut typed, mut clip) }
         if !over && came[2] != 0i16 && hush(children) && p.try_wait() is .Some(_) {
             // What it left behind may hold the terminal open, so only what is there is read.
-            while wait([master], [false], 50i32)[0] != 0i16 && pass_on(mut p, mut guest, mut screen, mut seen, mut events, mut typed) {}
+            while wait([master], [false], 50i32)[0] != 0i16 && pass_on(mut p, mut guest, mut screen, mut seen, mut events, mut typed, mut clip) {}
             over = true
         }
         if !over && !typed.is_empty() && (came[0] & std.os.POLLOUT) != 0i16 {
@@ -152,7 +153,8 @@ priv fn serve(name: str, words: [str], door: std.os.Fd) needs { Keep, pty.PtySys
                     leave(who)
                 },
                 .Some(f) if f.kind == SHOW => {
-                    let text = vt.format_terminal_plain(screen, if f.body.is_empty() || f.body[0] == 0u8 { 0u64 } else { LINES_KEPT })
+                    // 2 asks for the screen with its colours.
+                    let text = if f.body.len() > 0u64 && f.body[0] == 2u8 { vt.format_terminal_vt(screen, 0u64) } else { vt.format_terminal_plain(screen, if f.body.is_empty() || f.body[0] == 0u8 { 0u64 } else { LINES_KEPT }) }
                     let _ = send(who, SCREEN, std.bytes.of_str(text).view_of())
                     leave(who)
                 },
@@ -160,6 +162,17 @@ priv fn serve(name: str, words: [str], door: std.os.Fd) needs { Keep, pty.PtySys
                     let bytes: Vec<u8> = if f.kind == TYPE { f.body.clone() } else { key_bytes(utf8(f.body.view_of()) ?? "", screen.modes.app_cursor) }
                     typed.push_bytes(bytes.view_of())
                     let _ = send(who, HEARD, [])
+                    leave(who)
+                },
+                .Some(f) if f.kind == RECORD => {
+                    let file: str = if f.body.len() > 0u64 && f.body[0] == 1u8 {
+                        clip_start(mut clip, name, picture(mut screen, seen), size)
+                    } else {
+                        let was: str = clip.path.clone()
+                        clip.path = ""
+                        was
+                    }
+                    let _ = send(who, SCREEN, std.bytes.of_str(file).view_of())
                     leave(who)
                 },
                 .Some(f) if f.kind == WATCH && watchers.len() < 64u64 => { let _ = send(who, HEARD, []); watchers.push(who) },
@@ -194,7 +207,7 @@ priv fn resize(p: pty.Pty, mut screen: vt.Terminal, size: pty.WinSize) needs { p
 priv struct Seen { title: str = "", cwd: str = "", place: str = "", reports: Reports = Reports {} }
 
 /// Takes what the program printed to the window and to our own screen. False once there is no more.
-priv fn pass_on(mut p: pty.Pty, mut guest: i32, mut screen: vt.Terminal, mut seen: Seen, mut events: Vec<vt.Event>, mut typed: Vec<u8>) -> bool needs { Keep, pty.PtySys } {
+priv fn pass_on(mut p: pty.Pty, mut guest: i32, mut screen: vt.Terminal, mut seen: Seen, mut events: Vec<vt.Event>, mut typed: Vec<u8>, mut clip: Clip) -> bool needs { Keep, pty.PtySys } {
     // The system gives about 1 KB at a time, so all that is ready goes on together.
     let into = std.bytes.Bytes.with_capacity(MOST_AT_ONCE + 4096u64)
     let ended = false
@@ -207,6 +220,7 @@ priv fn pass_on(mut p: pty.Pty, mut guest: i32, mut screen: vt.Terminal, mut see
     if into.len() == 0u64 { return !ended }
     if guest >= 0i32 && !send(guest, OUTPUT, into.view_of()) { leave(guest); guest = -1i32 }
     screen.feed(into.view_of())
+    clip_printed(mut clip, into.view_of())
     let news = read_reports(mut seen.reports, into.view_of())
     screen.drain_events(mut events)
     let alone: bool = guest < 0i32
