@@ -390,7 +390,7 @@ The tools have the settings of omp, under its names, such as
   the reply (`edit.recoverInlineEdits`). Such a call passes the
   same approval, plan and sandbox checks as any. One in a code fence, a quoted
   line, backticks or after a quotation mark is not run; a model that repeats a
-  call bare from a file or page still has it run, as in omp.
+  call bare from a file or page still has it run.
 - `read` gives 300 lines (`read.defaultLimit`), numbered unless
   `read.lineNumbers` is false. omp leaves the numbers off.
 - `web_search` takes `recency`, `max_tokens`, `temperature` and
