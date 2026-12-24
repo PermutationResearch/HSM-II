@@ -206,4 +206,21 @@ pub enum Command {
     Subscribe,
     /// Print the version and the Blood it was built with.
     Version,
+    /// The server that mounts are read from: start, stop, status or logs.
+    Serve {
+        @cli.Command(positional: true, default: "status", value_name: "start|stop|status|logs")
+        action: str,
+    },
+    /// Mount a checkout, or `snap:ID` read-only, on a folder of yours.
+    Mount {
+        @cli.Command(positional: true, value_name: "CHECKOUT|snap:ID")
+        what: str,
+        @cli.Command(positional: true)
+        dir: str,
+    },
+    /// Unmount a folder.
+    Unmount {
+        @cli.Command(positional: true)
+        dir: str,
+    },
 }

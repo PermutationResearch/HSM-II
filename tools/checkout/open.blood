@@ -172,7 +172,8 @@ priv fn Places.fill(p: Places, r: Record, w: Wish, tracked: bool, origin: Option
     folder(record.path)?
     let theirs = std.path.join(record.path, ".git")
     let objects: str = ""
-    let ignored: str = ""
+    // macOS keeps what a mount cannot hold (file attributes) in `._` files.
+    let ignored: str = "._*\n"
     let index: str = ""
     let head: str = ""
     if tracked {
@@ -180,7 +181,7 @@ priv fn Places.fill(p: Places, r: Record, w: Wish, tracked: bool, origin: Option
         let at = std.text.split(where, "\n")
         objects = at[0].clone()
         if kind_of(at[1]) is .Some(_) { index = at[1].clone() }
-        if kind_of(at[2]) is .Some(_) { ignored = read(at[2])? }
+        if kind_of(at[2]) is .Some(_) { ignored.push(read(at[2])?) }
         let rev = if w.rev.is_empty() { "HEAD" } else { w.rev.clone() }
         let found = ask(record.source, ["rev-parse", "--verify", "--quiet", "--end-of-options", "$rev^{commit}"])?
         if found is .Some(id) { head = id.clone() } else if !w.rev.is_empty() { fail Refused { why: "no revision ${w.rev} in ${record.source}" } }

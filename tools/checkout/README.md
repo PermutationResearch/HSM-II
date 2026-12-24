@@ -25,8 +25,8 @@ what we use `ovnfs` for.
 ## How it works
 
 - **Copies share storage.** Files are cloned with macOS `clonefile`, so a copy
-  uses new space only for what is changed in it. There is no background service
-  and no network mount. The folder and the checkouts must be on one APFS disk.
+  uses new space only for what is changed in it. A copy needs no background
+  service and no mount. The folder and the checkouts must be on one APFS disk.
 - **You get the files as they are**, with edits not yet committed, and package
   folders such as `node_modules`. Other ignored files stay behind unless you ask
   for them: `--with target`.
@@ -127,6 +127,27 @@ Mac, and nothing is fetched later on first read as `ovnfs attach` does.
   the connection but may leave the command running there.
 - `rm` does not touch what was sent.
 
+## Server and mounts
+
+    checkout serve start|stop|status|logs     `status` when none is given
+    checkout mount fix-dates ~/mnt            a checkout, readable and writable
+    checkout mount snap:1 ~/mnt-1             a snapshot, read-only
+    checkout unmount ~/mnt
+
+`serve` is an NFSv3 server written in Blood. It listens on 127.0.0.1 only, on a
+port it is given, and `mount` starts it when it is not running. Mounting uses
+macOS's own `mount_nfs` as you, without `sudo`, into an empty folder of yours.
+`serve stop` unmounts everything first. `--json` works on `start` and `status`.
+
+- Another user of this Mac can reach the port, but not mount or read: `mount`
+  leaves a one-time ticket in the state folder, and file handles hold a number
+  only the server knows.
+- macOS keeps file attributes in `._NAME` files on such a mount. Checkouts
+  ignore them.
+- Hard links, device files and sockets cannot be made on a mount.
+- The mount is `soft`: if the server dies, reads fail instead of hanging.
+- The state folder's path must be short: the control socket in it has 103 bytes.
+
 ## Events, settings and version
 
     checkout subscribe                                  what happens, one JSON line each
@@ -161,10 +182,10 @@ are.
 
 - Reading files only when first used: `new` and `send` copy everything.
 - A mesh of machines, its relay and `link`: `send` needs only `ssh`.
-- `share` and serving over NFS, SMB, FUSE or WinFsp: nothing here runs as a
-  server. A VM can be given the checkout's folder (`tools/microvm`).
-- `status`, `start`, `stop`, `restart`, `serve`, `ctl` and the daemon's memory
-  settings: there is no daemon.
+- `share`, and serving over SMB (NFS does what a Mac needs). A VM can be given
+  the checkout's folder (`tools/microvm`).
+- `restart`, `ctl` and the server's memory settings.
+- FUSE and WinFsp: a Mac has neither, so these stay open.
 - `update`: there are no releases to fetch. Build it again.
 - Linux and Windows: copies are macOS `clonefile`.
 
@@ -185,4 +206,4 @@ until a file is read.
 
 ## Tests
 
-    blood build -o checkout && node --test cli.test.mjs
+    blood build -o checkout && node --test cli.test.mjs serve.test.mjs

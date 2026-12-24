@@ -1,0 +1,76 @@
+// Throwaway repositories and places for the tests of the built program.
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import {
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+
+export const BIN = process.env.CHECKOUT_BIN ?? resolve(import.meta.dirname, "checkout");
+
+/** A repository with `files` committed, and places of its own for checkouts. */
+export function lab(t, files = {}, git = true) {
+  const root = realpathSync(mkdtempSync(join(homedir(), ".checkout-test-")));
+  // What must happen before the folders go, such as unmounting.
+  const cleanup = [];
+  t.after(() => {
+    for (const undo of cleanup.reverse()) undo();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const src = join(root, "src");
+  mkdirSync(src);
+  const env = {
+    ...process.env,
+    CHECKOUTS_DIR: join(root, "work"),
+    CHECKOUTS_STATE: join(root, "state"),
+  };
+  const put = (base) => (path, text) => {
+    mkdirSync(dirname(join(base, path)), { recursive: true });
+    writeFileSync(join(base, path), text);
+  };
+  const l = {
+    cleanup,
+    root,
+    src,
+    env,
+    work: join(root, "work", "c"),
+    put: put(src),
+    edit: put(join(root, "work", "c")),
+    run: (...a) => spawnSync(BIN, a, { cwd: src, encoding: "utf8", env }),
+    ok: (...a) => {
+      const r = l.run(...a);
+      assert.equal(r.status, 0, `${a.join(" ")}: ${r.stderr}`);
+      return r.stdout.trimEnd();
+    },
+    git: (...a) =>
+      execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...a], {
+        cwd: src,
+        encoding: "utf8",
+      }).trimEnd(),
+    has: (path) => readFileSync(join(src, path), "utf8"),
+    /** Every file and its content, to show that nothing was touched. */
+    state: () =>
+      readdirSync(src, { recursive: true })
+        .filter((p) => !p.startsWith(".git/") && p !== ".git")
+        .sort()
+        .map((p) => {
+          const s = lstatSync(join(src, p));
+          return [p, s.mode, s.isFile() ? readFileSync(join(src, p), "utf8") : ""];
+        }),
+  };
+  for (const [path, text] of Object.entries(files)) l.put(path, text);
+  if (git) {
+    l.git("init", "-q");
+    l.git("add", "-A");
+    l.git("commit", "-qm", "start");
+  }
+  return l;
+}
