@@ -665,8 +665,8 @@ full size (`zoom`), holds keys or a button down (`hold`), finds elements by
 their words (`find`), and lists and starts programs (`apps`, `launch`). A click
 behind presses the element at that place, so only a plain left click works.
 
-On Linux it can also run a Python script over these actions (`run`, asked about
-as a shell command, and confined), use a program's menus (`menu`), say what is at
+On Linux it can also run a script over these actions (`run`: JavaScript with bun
+or node, or Python; asked about as a shell command, and confined), use a program's menus (`menu`), say what is at
 a point or has the keyboard (`element_at`, `focused`), select text in an element,
 drag along a path with keys held, paste text or HTML, keep pictures or a video of
 a while (`frames`), and record what the computer plays (`record_audio`, asked

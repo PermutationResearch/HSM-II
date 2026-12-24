@@ -40,26 +40,87 @@ except BaseException as why:
     sys.exit(1)
 "#
 
+/// The same for a script in JavaScript, a function body, in bun or node.
+priv const DESK_RUNNER_JS: str = r#"import fs from "node:fs";
+import path from "node:path";
+const FOLDER = process.argv[2];
+let count = 0;
+let turns = Promise.resolve();
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function ask(action, args) {
+  const n = ++count;
+  const made = path.join(FOLDER, "req.new");
+  fs.writeFileSync(made, JSON.stringify({ n, args: { ...args, action } }));
+  fs.renameSync(made, path.join(FOLDER, "req.json"));
+  const answer = path.join(FOLDER, `res-${n}.json`);
+  while (!fs.existsSync(answer)) await sleep(5);
+  const v = JSON.parse(fs.readFileSync(answer, "utf8"));
+  fs.unlinkSync(answer);
+  if (!v.ok) throw new Error(v.said);
+  return v.said;
+}
+// One at a time, also when a script starts several.
+function call(action, args = {}) {
+  const got = turns.then(() => ask(action, args));
+  turns = got.catch(() => {});
+  return got;
+}
+const computer = new Proxy({}, {
+  get: (_, name) => (typeof name !== "string" || name === "then" ? undefined : (args) => call(name, args)),
+});
+async function wait(what, timeout = 10000, interval = 100) {
+  if (typeof what !== "function") return sleep(what);
+  const until = Date.now() + timeout;
+  for (;;) {
+    const got = await what();
+    if (got) return got;
+    if (Date.now() > until) throw new Error("waited in vain");
+    await sleep(interval);
+  }
+}
+function assert(held, why = "assertion failed") {
+  if (!held) throw new Error(why);
+}
+const Body = Object.getPrototypeOf(async () => {}).constructor;
+try {
+  const code = fs.readFileSync(path.join(FOLDER, "code.js"), "utf8");
+  const out = await new Body("computer", "wait", "assert", code)(computer, wait, assert);
+  await turns;
+  if (out !== undefined) console.log(typeof out === "string" ? out : JSON.stringify(out));
+} catch (why) {
+  console.log(String(why));
+  process.exitCode = 1;
+}
+"#
+
 @derive(std.Json)
 priv struct DeskAsk { n: i64 = 0, args: std.json.Value = std.json.Value.Null }
 
-/// Runs a Python script that drives the desktop. The script itself is confined:
+/// Runs a script that drives the desktop. The script itself is confined:
 /// it reads the project, writes its folder, and reaches the desktop only by
 /// asking us.
 priv fn Shop.desk_script(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
-    if a.text.is_empty() { fail Failed { why: "run needs text, a Python script" } }
-    let command = "python3 -c '${std.text.replace(a.text, "'", "'\\''")}'"
+    if a.text.is_empty() == a.script.is_empty() { fail Failed { why: "run needs script, in JavaScript, or text, in Python" } }
+    let js = !a.script.is_empty()
+    let code = if js { a.script.clone() } else { a.text.clone() }
+    let runtime = if !js { "python3" } else if std.sys.which("bun", .BinaryOnly) is .Some(bun) { bun.clone() } else if std.sys.which("node", .BinaryOnly) is .Some(node) { node.clone() } else { fail Failed { why: "a JavaScript script needs bun or node on the PATH" } }
+    let command = "${if js { "node -e" } else { "python3 -c" }} '${std.text.replace(code, "'", "'\\''")}'"
     s.permit("bash", "{\"command\":${std.json.encode(command)}}")?
     let folder = std.path.join(s.scratch, ".desk-run-${std.sys.Clock.wall().ns}")
+    let runner = if js { "runner.mjs" } else { "runner.py" }
     try {
         std.sys.Fs.make_dir_all(folder)?
-        std.sys.Fs.write_atomic(std.path.join(folder, "runner.py"), DESK_RUNNER)?
-        std.sys.Fs.write_atomic(std.path.join(folder, "code.py"), a.text)?
+        std.sys.Fs.write_atomic(std.path.join(folder, runner), if js { DESK_RUNNER_JS } else { DESK_RUNNER })?
+        std.sys.Fs.write_atomic(std.path.join(folder, if js { "code.js" } else { "code.py" }), code)?
     } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write: ${kind.message()}" } }
     let inside = try { std.sys.Fs.resolve(folder)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: kind.message() } }
     let box = Shop { root: s.root.clone(), scratch: inside.clone(), network: .None, log: std.path.join(inside, "log.jsonl"), looking: true }
-    let cmd = box.confined(["/usr/bin/env", "python3", "-I", std.path.join(inside, "runner.py"), inside.clone()], false)
-    let child = try { std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .MergeStdout, own_group: true, reset_sigpipe: true })? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot start python3: ${kind.message()}" } }
+    let words: Vec<str> = ["/usr/bin/env", runtime.clone()]
+    if !js { words.push("-I") }
+    words.push(std.path.join(inside, runner))
+    words.push(inside.clone())
+    let cmd = box.confined(words, false)
+    let child = try { std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .MergeStdout, own_group: true, reset_sigpipe: true })? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot start $runtime: ${kind.message()}" } }
     let out = std.bytes.Bytes.new()
     let seconds = std.num.clamp(if a.seconds <= 1 { 120 } else { a.seconds }, 1, 600)
     // The script is stopped however its turns end.
