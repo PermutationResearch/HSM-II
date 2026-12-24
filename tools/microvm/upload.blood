@@ -42,13 +42,38 @@ priv fn quoted_value(head: str, name: str) -> str {
 }
 
 /// Takes the next piece of the body into `held`. Refuses at the body's end.
-priv fn draw(mut c: Conn, mut held: std.bytes.Bytes, mut taken: u64) needs { std.sys.Net, std.sys.Clock, Machine } fails { Wrong } {
+/// An upload may come packed.
+priv struct Unpacking { on: bool, gzip: std.compress.gzip.Decoder }
+
+priv fn draw(mut c: Conn, mut u: Unpacking, mut held: std.bytes.Bytes, mut taken: u64) needs { std.sys.Net, std.sys.Clock, Machine } fails { Wrong } {
     if c.body_over { fail wrong("the form is cut short") }
     let (piece, whole) = body_piece(mut c)
     if !whole { fail wrong("the upload broke off") }
-    taken += piece.len()
-    if taken > MOST_UPLOAD { fail Wrong { status: 413u16, why: "the upload is too large" } }
-    held.push_bytes(piece.view_of())
+    if !u.on {
+        taken += piece.len()
+        if taken > MOST_UPLOAD { fail Wrong { status: 413u16, why: "the upload is too large" } }
+        held.push_bytes(piece.view_of())
+        return
+    }
+    let at: u64 = 0
+    while true {
+        let out: Vec<u8> = []
+        let did = try u.gzip.push_bounded(piece.view_of()[at..piece.len()], 1_048_576u64, mut out)
+        let (used, made) = match did { .Ok((a, b)) => (a, b), .Err(_) => fail wrong("the upload is not gzip as it says") }
+        at += used
+        taken += out.len()
+        if taken > MOST_UPLOAD { fail Wrong { status: 413u16, why: "the upload is too large" } }
+        held.push_bytes(out.view_of())
+        if (used == 0u64 && made == 0u64) || (at >= piece.len() && made == 0u64) { break }
+    }
+    if c.body_over {
+        let rest: Vec<u8> = []
+        let ended = try u.gzip.finish(mut rest)
+        if ended is .Err(_) { fail wrong("the gzip upload is cut short") }
+        taken += rest.len()
+        if taken > MOST_UPLOAD { fail Wrong { status: 413u16, why: "the upload is too large" } }
+        held.push_bytes(rest.view_of())
+    }
 }
 
 priv fn upload(mut c: Conn, r: Request, id: str, user: str, me: str) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
@@ -57,10 +82,11 @@ priv fn upload(mut c: Conn, r: Request, id: str, user: str, me: str) -> Reply ne
     let all: Vec<Written> = []
     let held = std.bytes.Bytes.new()
     let taken: u64 = 0
+    let u = Unpacking { on: std.text.lower(r.header("content-encoding")) == "gzip", gzip: std.compress.gzip.Decoder.new() }
     if !std.text.lower(kind).starts_with("multipart/form-data") {
         let p = put_start(id, user, needed(asked)?, me)?
         while !c.body_over {
-            draw(mut c, mut held, mut taken)?
+            draw(mut c, mut u, mut held, mut taken)?
             put_more(mut p, held.view_of())?
             held.consume(held.len())
         }
@@ -77,15 +103,15 @@ priv fn upload(mut c: Conn, r: Request, id: str, user: str, me: str) -> Reply ne
         // Up to the boundary there is nothing for us.
         while std.bytes.find(held.view_of(), 0u64, held.len(), needle) == held.len() {
             if held.len() > MOST_JSON { fail wrong("the form is not as its boundary says") }
-            draw(mut c, mut held, mut taken)?
+            draw(mut c, mut u, mut held, mut taken)?
         }
         held.consume(std.bytes.find(held.view_of(), 0u64, held.len(), needle) + needle.len())
-        while held.len() < 2u64 { draw(mut c, mut held, mut taken)? }
+        while held.len() < 2u64 { draw(mut c, mut u, mut held, mut taken)? }
         if held.view_of()[0] == 45u8 && held.view_of()[1] == 45u8 { break }
         let blank = std.bytes.of_str("\r\n\r\n")
         while std.bytes.find(held.view_of(), 0u64, held.len(), blank) == held.len() {
             if held.len() > 16_384u64 { fail wrong("a part of the form has too long a head") }
-            draw(mut c, mut held, mut taken)?
+            draw(mut c, mut u, mut held, mut taken)?
         }
         let end = std.bytes.find(held.view_of(), 0u64, held.len(), blank)
         let head = std.text.from_utf8_lossy(held.view_of()[0u64..end])
@@ -108,12 +134,12 @@ priv fn upload(mut c: Conn, r: Request, id: str, user: str, me: str) -> Reply ne
                 put_more(mut p, held.view_of()[0u64..sure])?
                 held.consume(sure)
             }
-            draw(mut c, mut held, mut taken)?
+            draw(mut c, mut u, mut held, mut taken)?
         }
         all.push(written(put_end(mut p)?))
     }
     // Whatever follows the last boundary is taken in, so the line can be used again.
-    while !c.body_over { held.consume(held.len()); draw(mut c, mut held, mut taken)? }
+    while !c.body_over { held.consume(held.len()); draw(mut c, mut u, mut held, mut taken)? }
     if all.is_empty() { fail wrong("the form holds no file") }
     json_reply(200u16, all)
 }

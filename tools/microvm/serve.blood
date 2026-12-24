@@ -123,7 +123,11 @@ priv fn route(s: Server, mut c: Conn, r: Request) -> Reply needs { Serving } fai
     for p in parts { if !p.is_empty() { seg.push(p.clone()) } }
     if envd_target(r) is .Some(target) {
         let dir = named(machines(), target.0)?
-        if !there(dir) { fail missing("there is no sandbox ${target.0}") }
+        if !there(dir) {
+            // What asks whether a sandbox runs takes this for "no".
+            if seg.len() == 1 && seg[0] == "health" { fail Wrong { status: 502u16, why: "there is no sandbox ${target.0}" } }
+            fail missing("there is no sandbox ${target.0}")
+        }
         if target.1 == ENVD_PORT { return envd_route(s, mut c, r, target.0, seg)? }
         return proxy(s, mut c, r, target.0, target.1, r.path, false)?
     }
@@ -139,6 +143,14 @@ priv fn route(s: Server, mut c: Conn, r: Request) -> Reply needs { Serving } fai
     // The sandbox, its envd and its ports have their tokens too.
     if seg[0] == "sandboxes" && seg.len() >= 3 && (seg[2] == "envd" || seg[2] == "ports") { return sandbox_route(s, mut c, r, seg)? }
     if seg[0] == "volumecontent" { return content_route(s, mut c, r, seg)? }
+    // A signed address of the E2B client, reaching us without a host or header of
+    // the sandbox: the signature fits only the one it was made for.
+    if seg.len() == 1 && seg[0] == "files" && !r.param("signature").is_empty() {
+        for l in listed() {
+            if l.state != "snapshot" && signed(s, r, l.name, if r.method == "GET" { "read" } else { "write" }) { return envd_route(s, mut c, r, l.name, seg)? }
+        }
+        fail Wrong { status: 401u16, why: "the signature fits no sandbox, or its time is over" }
+    }
     need_key(s, r)?
     let top = seg[0].clone()
     match top {

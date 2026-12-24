@@ -6,14 +6,12 @@ namespace microvm
 priv struct Changed { name: str = "", r#type: str = "", @std.Json(omit_empty: true) entry: Option<FileEntry> = .None }
 
 @derive(std.Json)
-priv struct Watched {
-    @std.Json(omit_empty: true) start: Option<Alive> = .None
-    @std.Json(omit_empty: true) filesystem: Option<Changed> = .None
-    @std.Json(omit_empty: true) keepalive: Option<Alive> = .None
-}
+priv struct Watched { filesystem: Changed }
 
+// `{}` is what says these, and an optional empty value would be left out.
 @derive(std.Json)
-priv struct WatchTold { event: Watched }
+priv struct Starting { start: Alive }
+
 
 @derive(std.Json)
 priv struct WatcherMade { watcherId: str }
@@ -66,10 +64,10 @@ priv fn watch_stream(mut c: Conn, r: Request, id: str, user: str, ask: FileAsk, 
         for line in whole_lines(mut held) {
             if !started {
                 started = true
-                if !start_stream(mut c) || !stream_message(mut c, WatchTold { event: Watched { start: .Some(Alive {}) } }) { return }
+                if !start_stream(mut c) || !stream_message(mut c, Starting { start: Alive {} }) { return }
             }
             if change_of(id, user, path, line, ask.includeEntry, me) is .Some(change) {
-                if !stream_message(mut c, WatchTold { event: Watched { filesystem: .Some(change) } }) { return }
+                if !stream_message(mut c, Watched { filesystem: change.clone() }) { return }
             }
         }
         if cmd.over {
@@ -78,7 +76,7 @@ priv fn watch_stream(mut c: Conn, r: Request, id: str, user: str, ask: FileAsk, 
             return
         }
         if hung_up(mut c) { c.open = false; return }
-        if started && std.sys.Clock.wall().ns - last >= ping { last = std.sys.Clock.wall().ns; let _ = stream_message(mut c, WatchTold { event: Watched { keepalive: .Some(Alive {}) } }) }
+        if started && std.sys.Clock.wall().ns - last >= ping { last = std.sys.Clock.wall().ns; let _ = stream_message(mut c, Waiting { keepalive: Alive {} }) }
         if wait([cmd.line], [TO_READ], 100i32)[0] != 0u8 && !hear(cmd.line, mut cmd.box) && cmd.box.at >= cmd.box.held.len() {
             if started { end_stream(mut c, 503u16, "the sandbox stopped"); return }
             fail Wrong { status: 503u16, why: "the sandbox stopped" }

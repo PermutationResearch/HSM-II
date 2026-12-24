@@ -1,0 +1,84 @@
+// A stand-in for the machine, so that the server and the guest's first program
+// can be tried on Linux, where the Mac's framework is not. The "machine" is that
+// program run as a plain process. It keeps nothing apart and saves no memory:
+// use it only on a machine that is thrown away afterwards.
+#define _GNU_SOURCE
+#include <fcntl.h>
+#include <limits.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+// The nearest Linux has: only the last part of a path is not followed.
+#define O_NOFOLLOW_ANY O_NOFOLLOW
+#include "../native/serve.m"
+
+size_t mv_guest(uint8_t *out, size_t cap) { (void)out, (void)cap; return 0; }
+
+int mv_wait(const int32_t *fds, size_t n, const uint8_t *wants, size_t wants_n, uint8_t *came, size_t came_n, int32_t ms) {
+  if (n > 128 || wants_n < n || came_n < n) return -1;
+  struct pollfd w[128];
+  for (size_t i = 0; i < n; i++) w[i] = (struct pollfd){fds[i], (wants[i] & 1 ? POLLIN : 0) | (wants[i] & 4 ? POLLOUT : 0), 0};
+  int got = poll(w, n, ms);
+  for (size_t i = 0; i < n; i++) came[i] = got <= 0 ? 0 : (w[i].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL) ? 1 : 0) | (w[i].revents & POLLOUT ? 4 : 0);
+  return got;
+}
+
+bool mv_clone(const uint8_t *from, size_t from_n, const uint8_t *to, size_t to_n) {
+  char a[PATH_MAX], b[PATH_MAX], piece[65536];
+  if (!text_of(a, from, from_n) || !text_of(b, to, to_n)) return false;
+  int in = open(a, O_RDONLY), out = open(b, O_WRONLY | O_CREAT | O_EXCL, 0600);
+  ssize_t got = -1;
+  while (in >= 0 && out >= 0 && (got = read(in, piece, sizeof piece)) > 0)
+    if (write(out, piece, got) != got) got = -1;
+  close(in);
+  close(out);
+  return got == 0;
+}
+
+static pid_t guest;
+
+int mv_start(const uint8_t *kernel, size_t kernel_n, const uint8_t *initrd, size_t initrd_n, const uint8_t *shares, size_t shares_n,
+             const uint8_t *disk, size_t disk_n, bool own_disk, const uint8_t *mac, size_t mac_n, uint32_t cpus, uint64_t memory_mib,
+             const uint8_t *state, size_t state_n, uint8_t *mark, size_t mark_cap, uint64_t *mark_n,
+             uint8_t *log, size_t log_cap, uint64_t *log_n, int32_t *line) {
+  const char *program = getenv("MV_GUEST");
+  int ends[2];
+  if (!program || socketpair(AF_UNIX, SOCK_STREAM, 0, ends)) {
+    *log_n = snprintf((char *)log, log_cap, "the stand-in needs MV_GUEST");
+    return 1;
+  }
+  guest = fork();
+  if (!guest) {
+    setsid();
+    dup2(ends[1], 3);
+    closefrom(4);
+    execl(program, program, mac_n ? "net" : "", (char *)0);
+    _exit(127);
+  }
+  close(ends[1]);
+  fcntl(ends[0], F_SETFD, FD_CLOEXEC);
+  if (!state_n && mark_cap >= 1) *mark = 1, *mark_n = 1;
+  *line = ends[0];
+  return guest < 0;
+}
+
+int mv_save(const uint8_t *path, size_t path_n, uint8_t *log, size_t log_cap, uint64_t *log_n) {
+  char a[PATH_MAX];
+  int fd = text_of(a, path, path_n) ? open(a, O_WRONLY | O_CREAT | O_TRUNC, 0600) : -1;
+  bool ok = fd >= 0 && write(fd, "stand-in\n", 9) == 9;
+  close(fd);
+  if (!ok) *log_n = snprintf((char *)log, log_cap, "cannot write the state");
+  return !ok;
+}
+
+bool mv_go_on(void) { return true; }
+bool mv_alive(void) { return waitpid(guest, 0, WNOHANG) == 0; }
+void mv_end(void) { kill(-guest, SIGKILL); waitpid(guest, 0, 0); }

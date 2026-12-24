@@ -25,6 +25,13 @@ extern char **environ;
 enum { RDONLY = 0, WRONLY = 1, RDWR = 2, CREATE = 0100, EXCL = 0200, NOCTTY = 0400, NONBLOCK = 04000, CLOEXEC = 02000000 };
 enum { MS_RDONLY = 1, MS_NOSUID = 2, MS_NODEV = 4, MS_REMOUNT = 32, KILL = 9, POWER_OFF = 0x4321fedc, IN = 1, OUT = 4 };
 
+// Where struct stat keeps what we read of it.
+#ifdef __x86_64__
+enum { STAT_MODE = 24, STAT_UID = 28, STAT_GID = 32 };
+#else
+enum { STAT_MODE = 16, STAT_UID = 24, STAT_GID = 28 };
+#endif
+
 static char words[1 << 20];
 static const char *root = "/";
 static int line, has_net;
@@ -32,6 +39,9 @@ static int line, has_net;
 static void say(int out, const char *text) { write(out, text, strlen(text)); }
 
 _Noreturn static void end(void) {
+#ifdef STANDIN
+  _exit(0);
+#endif
   sync();
   reboot(POWER_OFF);
   for (;;) waitpid(-1, 0, 0);
@@ -230,6 +240,9 @@ static int join_network(void) {
 // After a pause or in a copy: other random numbers than the copies beside this
 // one, the time of day, the folders, and an address of its own.
 static const char *wake(const byte *body) {
+#ifdef STANDIN
+  return 0; // nothing here is ours to change
+#endif
   struct { int bits, size; byte bytes[32]; } fresh = {256, 32, {0}};
   long now[2] = {0, 0};
   memcpy(fresh.bytes, body, 32);
@@ -261,7 +274,7 @@ static int give(char *path, size_t at, size_t from) {
   static char piece[65536];
   byte s[256];
   if (lstat(path, s)) { complain("read", path); return 1; }
-  unsigned mode; memcpy(&mode, s + 16, 4);
+  unsigned mode; memcpy(&mode, s + STAT_MODE, 4);
   unsigned long size; memcpy(&size, s + 48, 8);
   char kind = (mode & 0170000) == 0040000 ? 'd' : (mode & 0170000) == 0120000 ? 'l' : (mode & 0170000) == 0100000 ? 'f' : 0;
   if (!kind) return 0; // a socket or device is of no use elsewhere
@@ -308,7 +321,7 @@ static int is_folder(const char *path) {
   byte s[256];
   unsigned mode;
   if (stat(path, s)) return 0;
-  memcpy(&mode, s + 16, 4);
+  memcpy(&mode, s + STAT_MODE, 4);
   return (mode & 0170000) == 0040000;
 }
 
@@ -658,17 +671,17 @@ static int entry(const char *path) {
   if (lstat(path, s)) return -1;
   unsigned mode, uid, gid;
   unsigned long size, when;
-  memcpy(&mode, s + 16, 4);
+  memcpy(&mode, s + STAT_MODE, 4);
   int is_link = (mode & 0170000) == 0120000;
   long n = 0;
   if (is_link) {
     n = readlink(path, to, sizeof to - 1);
     if (!stat(path, behind)) memcpy(s, behind, sizeof s);
-    memcpy(&mode, s + 16, 4);
+    memcpy(&mode, s + STAT_MODE, 4);
   }
   to[n < 0 ? 0 : n] = 0;
-  memcpy(&uid, s + 24, 4);
-  memcpy(&gid, s + 28, 4);
+  memcpy(&uid, s + STAT_UID, 4);
+  memcpy(&gid, s + STAT_GID, 4);
   memcpy(&size, s + 48, 8);
   memcpy(&when, s + 88, 8);
   unsigned kind = mode & 0170000;
@@ -707,7 +720,7 @@ static int list_dir(char *path, size_t at, int depth) {
     byte s[256];
     unsigned mode = 0;
     if (!entry(path) && depth > 1 && !lstat(path, s)) {
-      memcpy(&mode, s + 16, 4);
+      memcpy(&mode, s + STAT_MODE, 4);
       if ((mode & 0170000) == 0040000) list_dir(path, at + 1 + n, depth - 1);
     }
     path[at] = 0;
@@ -733,7 +746,7 @@ static int plain_file(const char *path) {
   byte s[256];
   unsigned mode;
   if (stat(path, s)) return -1;
-  memcpy(&mode, s + 16, 4);
+  memcpy(&mode, s + STAT_MODE, 4);
   return (mode & 0170000) == 0100000;
 }
 
@@ -1126,6 +1139,16 @@ _Noreturn static void serve(void) {
   }
 }
 
+#ifdef STANDIN
+// Run by standin/vm.c on Linux, as a plain process: nothing is mounted, and the
+// line to the host is handed to us.
+int main(int argc, char **argv) {
+  line = 3;
+  user = 1000;
+  has_net = argc > 1 && !strcmp(argv[1], "net");
+  serve();
+}
+#else
 int main(void) {
   static char setup[1 << 17];
   system_folders("/");
@@ -1171,3 +1194,4 @@ int main(void) {
   if (has_net) need(join_network(), "the network gives no address");
   serve();
 }
+#endif

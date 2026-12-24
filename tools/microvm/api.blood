@@ -1,7 +1,7 @@
 /// The sandboxes of the E2B API: each is a machine of this program.
 namespace microvm
 
-priv const ENVD_VERSION: str = "0.4.0"
+priv const ENVD_VERSION: str = "0.5.7"
 
 @derive(std.Json)
 priv struct Resume { enabled: std.json.Value = std.json.Value.Null }
@@ -128,6 +128,24 @@ priv fn detail_of(s: Server, l: Listed) -> Detail needs { Stay } {
     }
 }
 
+/// The part of a list that a request asks for: up to `limit` entries after the
+/// one that `nextToken` names. The header tells where the next part starts.
+priv fn paged<T: std.Json + std.Clone>(r: Request, mut all: Vec<T>, id_of: |T| -> str) -> Reply {
+    all.sort_by { x, y => std.Ord.cmp(id_of(x.clone()), id_of(y.clone())) }
+    let after = r.param("nextToken")
+    let most = std.num.max(std.num.min(number_param(r, "limit", 1000u64), 1000u64), 1u64)
+    let part: Vec<T> = []
+    let more = false
+    for one in all {
+        if !after.is_empty() && std.Ord.cmp(id_of(one.clone()), after.clone()) != std.Ordering.Greater { continue }
+        if part.len() == most { more = true; break }
+        part.push(one.clone())
+    }
+    let reply = json_reply(200u16, part)
+    if more { reply.headers.push("x-next-token: ${id_of(part[part.len() - 1u64].clone())}") }
+    reply
+}
+
 /// Every sandbox that passes the filter of the request.
 priv fn sandboxes(s: Server, r: Request) -> Vec<Detail> needs { Stay } {
     let wanted: Vec<str> = []
@@ -226,7 +244,7 @@ priv fn sandbox_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Repl
     let post = r.method == "POST"
     if seg.len() == 1 {
         if post { return create(s, mut c, r)? }
-        if get { return json_reply(200u16, sandboxes(s, r)) }
+        if get { let all = sandboxes(s, r); return paged(r, mut all, { d => d.sandboxID.clone() }) }
         fail missing("there is no such address")
     }
     if seg.len() == 2 && seg[1] == "metrics" && get { return many_metrics(s, r)? }
@@ -307,7 +325,7 @@ priv fn snapshot_route(r: Request) -> Reply needs { Stay } fails { Wrong } {
     for l in listed() {
         if l.state == "snapshot" && (only.is_empty() || l.name == only) { out.push(Snapshot { snapshotID: l.name.clone(), names: [l.name.clone()] }) }
     }
-    json_reply(200u16, out)
+    paged(r, mut out, { x => x.snapshotID.clone() })
 }
 
 @derive(std.Json)

@@ -37,6 +37,9 @@ const make = (tag, text, then) => {
   return node;
 };
 
+// Sandboxes with a press that is not answered yet.
+const busy = new Set();
+
 async function refresh() {
   const all = await ask("GET", "/sandboxes");
   $("app").hidden = false;
@@ -53,7 +56,21 @@ function row(s) {
   name.append(make("button", s.sandboxID, () => doing(async () => choose(s))));
   const act = make("td", "");
   const id = s.sandboxID;
-  const button = (text, run) => act.append(make("button", text, () => doing(run)));
+  const button = (text, run) => {
+    const b = make("button", busy.has(id) ? "waiting…" : text, async () => {
+      busy.add(id);
+      for (const other of act.children) other.disabled = true;
+      b.textContent = "waiting…";
+      try {
+        await doing(run);
+      } finally {
+        busy.delete(id);
+        await doing(async () => {});
+      }
+    });
+    b.disabled = busy.has(id);
+    act.append(b);
+  };
   if (s.state === "running") {
     button("Pause", () => ask("POST", `/sandboxes/${id}/pause`, {}));
   } else {

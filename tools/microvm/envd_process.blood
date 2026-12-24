@@ -53,12 +53,18 @@ priv struct Ended { exitCode: i32, exited: bool, status: str, @std.Json(omit_emp
 @derive(std.Json)
 priv struct Alive {}
 
+// `{}` is what says it, and an optional empty value would be left out.
+@derive(std.Json)
+priv struct Waiting { keepalive: Alive }
+
+@derive(std.Json)
+priv struct StillThere { event: Waiting }
+
 @derive(std.Json)
 priv struct ProcessEvent {
     @std.Json(omit_empty: true) start: Option<Started> = .None
     @std.Json(omit_empty: true) data: Option<Data> = .None
     @std.Json(omit_empty: true) end: Option<Ended> = .None
-    @std.Json(omit_empty: true) keepalive: Option<Alive> = .None
 }
 
 @derive(std.Json)
@@ -269,7 +275,7 @@ priv fn follow_process(mut c: Conn, r: Request, id: str, job: Job, from: u64, me
             end_stream(mut c, 408u16, "the process did not end within its time")
             return
         }
-        if time - last >= ping { last = time; let _ = stream_message(mut c, Told { event: ProcessEvent { keepalive: .Some(Alive {}) } }) }
+        if time - last >= ping { last = time; let _ = stream_message(mut c, StillThere { event: Waiting { keepalive: Alive {} } }) }
         if before == at { std.sys.Clock.sleep(std.time.millis(20)) }
     }
 }

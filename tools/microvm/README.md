@@ -161,10 +161,19 @@ Served, under `/`, `/v2` or `/v3` as E2B has them:
   `PORT-ID.localhost`. It wants the sandbox's `e2b-traffic-access-token` or a
   key, unless the sandbox was made with `allowPublicTraffic`.
 
+Lists of sandboxes and snapshots come in parts with `limit` and `nextToken`.
+Files can be sent and fetched with gzip; a file over 8 MB is sent back as it is.
+
 The envd side is reached the same ways, as port 49983, or under
-`/sandboxes/ID/envd/`. For E2B's SDKs set the API address and the sandbox
-address to the server's and the key to `microvm key`. The SDKs have not been
-tried against it: the tests send the documented requests themselves.
+`/sandboxes/ID/envd/`. For E2B's SDKs set:
+
+    E2B_API_URL=http://127.0.0.1:3999
+    E2B_SANDBOX_URL=http://127.0.0.1:3999
+    E2B_VOLUME_API_URL=http://127.0.0.1:3999
+    E2B_API_KEY=$(microvm key)
+
+The JavaScript SDK (`e2b` 2.68.0) has been tried against the server on Linux,
+with a stand-in for the machines (`standin/`, see below), not yet on a Mac.
 
 Builds need the image in `FROM` and can use `RUN` only if it has a shell. Two
 templates are known:
@@ -174,6 +183,11 @@ templates are known:
 
 Both fetch from Docker Hub and the package servers. Not served: secrets, access
 tokens, nodes and clusters, filesystem freezing, TLS and HTTP/2.
+
+`standin/` is for tests only: it runs the guest's first program as a plain
+process on Linux, so that the server can be tried where there is no Mac.
+`standin/check.sh` does that with the SDK, on a machine to throw away. A pause
+there keeps no memory, and a command is not kept apart from the machine.
 
 ## Setup
 

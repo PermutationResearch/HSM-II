@@ -2,3 +2,4 @@
 /microvm
 native/guest.inc
 native/page.inc
+standin/guest

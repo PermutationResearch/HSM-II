@@ -1,0 +1,159 @@
+// The official e2b package against the server over the stand-in (try.sh).
+import assert from "node:assert/strict";
+import { Sandbox, Secret, Volume } from "e2b";
+
+let failed = 0;
+async function step(name, work) {
+  let timer;
+  try {
+    const late = new Promise(
+      (_, no) => (timer = setTimeout(() => no(new Error("too slow")), 20_000)),
+    );
+    await Promise.race([work(), late]);
+    console.log(`ok   ${name}`);
+  } catch (e) {
+    failed++;
+    console.log(
+      `FAIL ${name}: ${String(e?.message ?? e)
+        .split("\n")[0]
+        .slice(0, 200)}`,
+    );
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+let box;
+await step("create", async () => {
+  box = await Sandbox.create("base", {
+    timeoutMs: 300_000,
+    metadata: { team: "red" },
+    envs: { A: "1" },
+  });
+});
+if (!box) process.exit(1);
+await step("info", async () => {
+  const info = await box.getInfo();
+  assert.equal(info.metadata.team, "red");
+  assert.equal(info.state, "running");
+});
+await step("list, page by page", async () => {
+  const more = await Sandbox.create("base", { timeoutMs: 300_000 });
+  const pages = Sandbox.list({ limit: 1 });
+  const first = await pages.nextItems();
+  assert.equal(first.length, 1);
+  assert.ok(pages.hasNext, "no next page");
+  const second = await pages.nextItems();
+  assert.equal(second.length, 1);
+  assert.notEqual(first[0].sandboxId, second[0].sandboxId);
+  await more.kill();
+});
+await step("run a command", async () => {
+  const r = await box.commands.run("echo $A-$((1+1)); echo no >&2");
+  assert.equal(r.stdout, "1-2\n");
+  assert.equal(r.stderr, "no\n");
+});
+await step("an exit code", async () => {
+  await assert.rejects(box.commands.run("exit 3"), /exit status 3/);
+});
+await step("background, list, input, kill", async () => {
+  const cat = await box.commands.run("cat", { background: true, stdin: true });
+  assert.ok((await box.commands.list()).some((p) => p.pid === cat.pid));
+  await box.commands.sendStdin(cat.pid, "over\n");
+  await box.commands.closeStdin(cat.pid);
+  assert.equal((await cat.wait()).stdout, "over\n");
+  const nap = await box.commands.run("sleep 30", { background: true });
+  assert.ok(await box.commands.kill(nap.pid));
+});
+await step("a terminal", async () => {
+  let seen = "";
+  const t = await box.pty.create({
+    cols: 80,
+    rows: 24,
+    onData: (d) => (seen += new TextDecoder().decode(d)),
+  });
+  await box.pty.sendInput(t.pid, new TextEncoder().encode("echo te''rm\nexit\n"));
+  await t.wait();
+  assert.match(seen, /term/);
+});
+await step("files", async () => {
+  await box.files.write("/tmp/d/a.txt", "hello");
+  assert.equal(await box.files.read("/tmp/d/a.txt"), "hello");
+  await box.files.makeDir("/tmp/d/sub");
+  assert.deepEqual((await box.files.list("/tmp/d")).map((e) => e.name).sort(), ["a.txt", "sub"]);
+  await box.files.rename("/tmp/d/a.txt", "/tmp/d/b.txt");
+  assert.equal((await box.files.getInfo("/tmp/d/b.txt")).size, 5);
+  await box.files.remove("/tmp/d/b.txt");
+  assert.equal(await box.files.exists("/tmp/d/b.txt"), false);
+});
+await step("many files at once", async () => {
+  await box.files.write([
+    { path: "/tmp/many/1", data: "one" },
+    { path: "/tmp/many/2", data: "two" },
+  ]);
+  assert.equal(await box.files.read("/tmp/many/2"), "two");
+});
+await step("files, gzip", async () => {
+  await box.files.write("/tmp/z", "z".repeat(100_000), { gzip: true });
+  assert.equal((await box.files.read("/tmp/z", { gzip: true })).length, 100_000);
+});
+await step("watch", async () => {
+  await box.files.makeDir("/tmp/w");
+  const seen = [];
+  const watch = await box.files.watchDir("/tmp/w", (e) => seen.push(e.name));
+  await box.files.write("/tmp/w/new", "x");
+  for (let i = 0; i < 50 && !seen.includes("new"); i++)
+    await new Promise((r) => setTimeout(r, 100));
+  await watch.stop();
+  assert.ok(seen.includes("new"));
+});
+await step("signed addresses", async () => {
+  await box.files.write("/tmp/signed", "s");
+  const url = await box.downloadUrl("/tmp/signed", { useSignatureExpiration: 60_000 });
+  assert.equal(await (await fetch(url)).text(), "s");
+});
+await step("timeout and metrics", async () => {
+  await box.setTimeout(120_000);
+  assert.ok(Array.isArray(await box.getMetrics()));
+});
+await step("pause and connect", async () => {
+  await box.pause();
+  assert.equal((await box.getInfo()).state, "paused");
+  await Sandbox.connect(box.sandboxId);
+  assert.equal((await box.commands.run("echo back")).stdout, "back\n");
+});
+await step("network change", async () => {
+  await box.updateNetwork({ allowOut: ["example.com"], denyOut: ["0.0.0.0/0"] });
+  const info = await box.getInfo();
+  assert.deepEqual(info.network?.allowOut, ["example.com"]);
+});
+await step("secrets", async () => {
+  await Secret.create("api-token", "v1");
+  const info = await Secret.getInfo("api-token");
+  assert.equal(info.name, "api-token");
+  await Secret.update("api-token", { value: "v2" });
+  assert.ok((await Secret.list().nextItems()).some((s) => s.name === "api-token"));
+  assert.ok(await Secret.destroy("api-token"));
+});
+await step("volumes", async () => {
+  const v = await Volume.create("vol1");
+  await v.writeFile("/x", "vx");
+  assert.equal(await v.readFile("/x"), "vx");
+  await Volume.destroy(v.volumeId);
+});
+await step("snapshot", async () => {
+  const s = await box.createSnapshot();
+  assert.ok(s.snapshotId);
+});
+await step("a lifetime counts from when the sandbox runs, and ends it", async () => {
+  const short = await Sandbox.create("base", { timeoutMs: 2000 });
+  assert.equal((await short.commands.run("echo here")).stdout, "here\n");
+  await new Promise((r) => setTimeout(r, 4000));
+  assert.equal(await short.isRunning(), false);
+});
+await step("kill", async () => {
+  assert.ok(await box.kill());
+  assert.equal(await box.isRunning(), false);
+});
+console.log(`${failed} failed`);
+process.exit(failed ? 1 : 0);

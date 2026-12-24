@@ -136,7 +136,7 @@ priv fn files_route(s: Server, mut c: Conn, r: Request, id: str, user: str, seg:
     }
     if seg.len() == 2 && seg[1] == "compose" && r.method == "POST" { return compose(mut c, id, user, s.me)? }
     if seg.len() != 1 { fail missing("there is no such address") }
-    if r.method == "GET" { return download(mut c, id, user, needed(r.param("path"))?, s.me)? }
+    if r.method == "GET" { return download(mut c, id, user, needed(r.param("path"))?, std.text.contains(r.header("accept-encoding"), "gzip"), s.me)? }
     if r.method != "POST" { fail missing("there is no such address") }
     upload(mut c, r, id, user, s.me)?
 }
@@ -159,16 +159,29 @@ priv fn compose(mut c: Conn, id: str, user: str, me: str) -> Reply needs { Servi
     json_reply(200u16, written(all[0]))
 }
 
-priv fn download(mut c: Conn, id: str, user: str, path: str, me: str) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+/// A file that fits is packed when the caller takes that; a larger one goes as it is.
+priv const MOST_PACKED: u64 = 8_388_608
+
+priv fn download(mut c: Conn, id: str, user: str, path: str, packed: bool, me: str) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
     let cmd = command_in(id, Order { words: ["\x01file-cat", path.clone()], user: user.clone() }, me)?
     defer { leave(cmd.line) }
     let _ = send(cmd.line, IN, [])
     let errors: Vec<u8> = []
+    let held: Vec<u8> = []
+    let packing = packed
     while true {
         while next_piece(mut cmd)? is .Some(f) {
             if f.kind == ERR { errors.push_bytes(f.body.view_of()); continue }
+            if packing {
+                held.push_bytes(f.body.view_of())
+                if held.len() <= MOST_PACKED { continue }
+                packing = false
+            }
             if !c.answered && !begin_answer(mut c, 200u16, "application/octet-stream", .None, []) { return done_reply() }
-            if !send_chunk(mut c, f.body.view_of()) { return done_reply() }
+            if !held.is_empty() {
+                if !send_chunk(mut c, held.view_of()) { return done_reply() }
+                held = []
+            } else if !send_chunk(mut c, f.body.view_of()) { return done_reply() }
         }
         if cmd.over { break }
         if wait([cmd.line], [TO_READ], 1000i32)[0] != 0u8 && !hear(cmd.line, mut cmd.box) && cmd.box.at >= cmd.box.held.len() { fail Wrong { status: 500u16, why: "the sandbox ended" } }
@@ -178,7 +191,12 @@ priv fn download(mut c: Conn, id: str, user: str, path: str, me: str) -> Reply n
         if c.answered { c.open = false; return done_reply() }
         fail guest_fault(cmd.code, std.text.from_utf8_lossy(errors.view_of()))
     }
-    if !c.answered && !begin_answer(mut c, 200u16, "application/octet-stream", .None, []) { return done_reply() }
+    if packing {
+        let small = std.compress.gzip.compress(held.view_of())
+        let how: Vec<str> = ["Content-Encoding: gzip"]
+        if !begin_answer(mut c, 200u16, "application/octet-stream", .None, how) { return done_reply() }
+        let _ = send_chunk(mut c, small.view_of())
+    } else if !c.answered && !begin_answer(mut c, 200u16, "application/octet-stream", .None, []) { return done_reply() }
     let _ = end_chunks(mut c)
     done_reply()
 }

@@ -108,7 +108,13 @@ priv fn hold_in(dir: str, name: str) needs { Stay } fails { Refused, std.sys.IoE
     // It has gone on from there, so that is no longer where it stands.
     if paused { std.sys.Fs.remove(own)? }
     if from_disk { std.sys.Fs.remove(cold)? }
+    // A lifetime counts from when the machine runs, not from when it was asked
+    // for. One that goes on after its time was over gets as long again.
     let life = life_in(dir)
+    if life.seconds > 0u64 && (!(paused || from_disk) || life.ends <= now_s()) {
+        life.ends = now_s() + life.seconds.to_i64()
+        note_life(dir, life)?
+    }
     if !k.quiet && !k.once { emit(if paused || from_disk { "sandbox.lifecycle.resumed" } else { "sandbox.lifecycle.created" }, name, life.template, "") }
     log_line(dir, "info", if paused || from_disk { "the machine went on" } else { "the machine started" })
 

@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# On a Linux machine that is thrown away afterwards: builds the stand-in, starts
+# the server over it, installs the official e2b package and runs `standin/$1`
+# against this server. Its key is one the server made for this run.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+top=$PWD
+standin/build.sh 2>&1 | grep -v '^ *|'
+export MICROVM_HOME=/tmp/mv MV_GUEST=$top/standin/guest MICROVM_KERNEL=/bin/true
+# An image that no machine boots: the stand-in only copies it.
+mkdir -p $MICROVM_HOME/images/base
+echo '{"of":"stand-in","key":"x","env":[],"folder":"","user":"","entry":[],"command":[]}' >$MICROVM_HOME/images/base/about.json
+echo disk >$MICROVM_HOME/images/base/disk
+chmod 700 $MICROVM_HOME
+# As root, as the guest changes to the user it is asked for.
+sudo env MICROVM_HOME=$MICROVM_HOME MV_GUEST=$MV_GUEST MICROVM_KERNEL=$MICROVM_KERNEL "$top/microvm" serve --port 4999 >/tmp/serve.log 2>&1 &
+for i in $(seq 50); do curl -s -o /dev/null http://127.0.0.1:4999/health && break; sleep 0.2; done
+mkdir -p /tmp/sdk && cp standin/*.mjs /tmp/sdk/ && cd /tmp/sdk
+npm i e2b@2.68.0 >/dev/null 2>&1
+export E2B_API_URL=http://127.0.0.1:4999 E2B_SANDBOX_URL=http://127.0.0.1:4999 E2B_VOLUME_API_URL=http://127.0.0.1:4999
+E2B_API_KEY=$(sudo env MICROVM_HOME=$MICROVM_HOME "$top/microvm" key)
+export E2B_API_KEY
+timeout 200 node "$1" || echo "exit $?"
+echo '--- server log'; tail -20 /tmp/serve.log
+sudo pkill -9 -x microvm || true
+sudo pkill -9 -f standin/guest || true

@@ -133,9 +133,6 @@ priv fn begin_in(dir: str, name: str, k: Kind, me: str) needs { Stay } fails { R
 
 /// Starts the keeper of a machine and waits for it.
 priv fn raise(dir: str, name: str, me: str) needs { Stay } fails { Refused, std.sys.IoError } {
-    // A machine that goes on after its time was over gets as long again.
-    let life = life_in(dir)
-    if life.seconds > 0u64 && life.ends <= now_s() { life.ends = now_s() + life.seconds.to_i64(); note_life(dir, life)? }
     let trouble = std.path.join(dir, "trouble")
     let _ = try std.sys.Fs.remove(trouble)
     let cmd = std.sys.command(me)
@@ -160,10 +157,24 @@ priv fn raise(dir: str, name: str, me: str) needs { Stay } fails { Refused, std.
     }
 }
 
+/// Held while a machine is woken or thrown away, so that only one does that at a
+/// time: two would start two keepers, and a removed folder would fail the other.
+/// The lock ends with the file, when what holds it is done or dies.
+priv fn machine_lock(dir: str) -> std.os.Fd needs { Stay } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(std.path.join(dir, "waking"), .ReadWriteCreate)?
+    let locked = try std.sys.Fs.lock(fd, .Exclusive)
+    if locked is .Err(_) { std.sys.Fs.close(move fd)?; fail std.sys.IoError { kind: .WouldBlock, path: dir.clone() } }
+    fd
+}
+
 /// A line to a machine's keeper. A paused machine goes on first.
 priv fn reach(name: str, me: str) -> i32 needs { Stay } fails { Refused, std.sys.IoError } {
     let dir = named(machines(), name)?
     if !there(dir) { fail Refused { why: "there is no machine $name" } }
+    if call(std.path.join(dir, "line")) is .Some(line) { return line }
+    let held = machine_lock(dir)?
+    defer { let _ = try std.sys.Fs.close(move held) }
+    // Whoever held it before may have woken it.
     if call(std.path.join(dir, "line")) is .Some(line) { return line }
     if !there(std.path.join(dir, "state")) && !there(std.path.join(dir, "cold")) { fail Refused { why: "$name has ended without being paused, such as by a restart of the Mac; throw it away with: microvm stop $name" } }
     raise(dir, name, me)?
@@ -213,6 +224,8 @@ pub fn snapshot(name: str, as_name: str, me: str) needs { Stay } fails { Refused
 pub fn stop(name: str) needs { Stay } fails { Refused, std.sys.IoError } {
     let dir = named(machines(), name)?
     if !there(dir) { fail Refused { why: "there is no machine $name" } }
+    let held = machine_lock(dir)?
+    defer { let _ = try std.sys.Fs.close(move held) }
     let k = kind_in(dir) ?? Kind {}
     if call(std.path.join(dir, "line")) is .Some(line) { request(line, DROP, [])? } else if !k.quiet && !k.once && there(dir) {
         emit("sandbox.lifecycle.killed", name, life_in(dir).template, "stopped")
