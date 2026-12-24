@@ -37,6 +37,8 @@ pub struct Wish {
     pub flags: Vec<str> = []
     /// Those given as options of their own, which some module must have.
     pub natives: Vec<str> = []
+    /// What the command line said of the screen and of loading, for `Addons`.
+    pub notes: Vec<(str, str)> = []
 }
 
 priv const DEEPSEEK: str = "https://api.deepseek.com"
@@ -91,9 +93,10 @@ priv fn told(w: Wish, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, wanted: s
 priv fn chats(w: Wish, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, screen: bool) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed, std.sys.IoError } {
     let input = std.bytes.Bytes.new()
     let next = w.clone()
+    for n in w.notes { Addons.note(n.0, n.1) }
     while true {
         let t = open_talk(next)?
-        let to = t.go_on(typed, View { screen, theme: theme_of(t.set) }, mut input)?
+        let to = t.go_on(typed, View { screen, theme: theme_of(t.set), pace: spinner_pace(t.set)? }, mut input)?
         if to.nowhere() { break }
         next = Wish { restore: false, resume: to.name.clone(), model: "", think: "", first: to.first.clone(), draft: to.draft.clone(), dir: if to.dir.is_empty() { next.dir.clone() } else { to.dir.clone() }, ..w.clone() }
     }
@@ -243,11 +246,15 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
     for x in knows_of(t.kept.root).sayings() { commands.push("/${x.name} ") }
     let line = Line.with(past)
     line.keys = own_keys(t.set)?
+    line.ways = ways_of(t.set)?
+    terminal_told(t.set)
     line.vim = t.set.yes("chat", "vim")
     for c in ext_named(t.mind.desk, "shortcuts") {
         let chord = c.as_str() ?? continue
         line.keys.push((key_bytes(chord) ?? continue, "/shortcut $chord"))
     }
+    for n in status_unknown(t.set) { v.say("${DIM}statusLine: there is no segment ${plain(n)}$OFF\n")? }
+    for said in line.bind()? { v.say("${DIM}keybindings: ${plain(said)}$OFF\n")? }
     t.ext_begin(mut v)?
     if links_on(t.set) && !ext_named(t.mind.desk, "linkSchemes").is_empty() && key_bytes("alt-o") is .Some(k) { line.keys.push((k, "/links")) }
     let foot = if v.screen { t.foot() } else { "" }
@@ -292,6 +299,11 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
         }
         let words = std.text.trim(text)
         if words.is_empty() { continue }
+        if v.screen && line.bare_words(words, !exchanges(t.name).is_empty(), commands) is .Some(meant) {
+            if meant.is_empty() { continue }
+            text = meant.clone()
+            words = std.text.trim(text)
+        }
         text = t.ext_input(text, v)? ?? continue
         words = std.text.trim(text)
         if words.is_empty() { continue }

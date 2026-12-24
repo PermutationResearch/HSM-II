@@ -536,6 +536,21 @@ you are asked each time. On a Mac, compiled programs need developer mode.
 answer that fits the pattern and tells the model why. This needs a server given
 with `--url`; Claude, codex and omp do not stop.
 
+A rule of a pack with a `condition` in its head is such a rule too: it is left out
+of the instructions and said when an answer breaks it.
+
+The screen and its keys follow omp's settings of the same names: `statusLine`
+(presets, `leftSegments`, `rightSegments`, `separator`), `theme.dark` and
+`theme.light` (our themes: `default`, `light`, `colour-blind`, `mono`),
+`colorBlindMode`, `tui.titlePrefix`, `tui.titleState`, `tui.motion`,
+`tui.spinnerInterval`, `tui.maxFps`, `terminal.showProgress`,
+`terminal.programStatus`, `input.confirmExit`, `input.confirmClear`,
+`input.bareExitOnEmptySession` (on), `input.bareSlashCommands`,
+`input.continueShortcuts`, `doubleEscapeAction` (ours is off unless set),
+`autocompleteMaxVisible`, `extensions` and `disabledExtensions`. A
+`keybindings.yml` in our settings folder moves the keys of editing and of our
+commands; it names those it cannot bind.
+
 Language servers and debuggers are set in `lsp.*` and `dap.*`, as JSON or YAML,
 hidden or not. The weakest place first: your home folder, packs, our settings
 folder (its files, then `lsp` or `debug` of `config.json`), `.agent/` and `.omp/`

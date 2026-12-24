@@ -487,8 +487,21 @@ priv fn project_extensions(root: str, again: bool) -> Vec<str> needs { Machine }
 
 /// Every module to load: `-e`, the settings, the person's folder, their packs,
 /// and the project's if they trust it.
+/// The names of `disabledExtensions`, for the host to leave out.
+priv fn names_off(root: str) -> str needs { std.sys.Fs, std.sys.Env } fails { Failed } {
+    let out: Vec<str> = []
+    for e in settings(root, "")?.list("chat", "disabledExtensions") { out.push(std.json.encode(std.text.replace(e, "extension-module:", ""))) }
+    "[${std.text.join(out, ",")}]"
+}
+
 priv fn ext_sources(root: str, given: [str], again: bool) -> Vec<str> needs { Machine } fails { Failed } {
     let out: Vec<str> = []
+    // `--no-extensions` leaves only what was named.
+    if Addons.noted("no_extensions") == "on" {
+        let at = std.sys.Fs.resolve(".") ?? root.clone()
+        for e in given { out.push(own_path(e, at)) }
+        return out
+    }
     let ours = std.path.join(settings_folder(), "extensions")
     if std.sys.Fs.exists(ours) ?? false { out.push(ours) }
     for p in project_extensions(root, again)? {
@@ -499,6 +512,7 @@ priv fn ext_sources(root: str, given: [str], again: bool) -> Vec<str> needs { Ma
     for p in packs(root) { for e in pack_in_use(p) { out.push(e.clone()) } }
     let here = std.sys.Fs.resolve(".") ?? root.clone()
     for e in given { out.push(own_path(e, here)) }
+    for e in settings(root, "")?.list("chat", "extensions") { out.push(own_path(e, here)) }
     for v in plugged("extensions", root) { for e in parts_of(v) { if e.as_str() is .Some(path) { out.push(own_path(path, root)) } } }
     out
 }
@@ -572,7 +586,7 @@ priv fn ext_start(desk: str, root: str, list: Vec<str>, set: Vec<str>, screen: b
     // Before they load, so that `ctx` answers from the start.
     if desk_file(desk, "ext-state.json").is_empty() { put_desk(desk, "ext-state.json", "{\"cwd\":${std.json.encode(root)},\"screen\":$screen,\"hasUI\":${Person.there()},\"idle\":true}") }
     let who = if agent.is_empty() { "" } else { ",\"agent\":{\"kind\":\"sub\",\"id\":${std.json.encode(agent)},\"name\":${std.json.encode(agent)},\"depth\":1}" }
-    let got = ext_ask(desk, "\"type\":\"load\",\"desk\":${std.json.encode(desk)},\"sources\":[${std.text.join(list, ",")}],\"flags\":{${std.text.join(set, ",")}}$who,${pack_told(packs(root))},\"theme\":${theme_named(root)}", budget_ms() + 15_000)?
+    let got = ext_ask(desk, "\"type\":\"load\",\"desk\":${std.json.encode(desk)},\"sources\":[${std.text.join(list, ",")}],\"flags\":{${std.text.join(set, ",")}}$who,${pack_told(packs(root))},\"off\":${names_off(root)?},\"theme\":${theme_named(root)}", budget_ms() + 15_000)?
     let reg = match got { .Some(v) => v.encode(), .None => fail Failed { why: "the extensions did not load" } }
     put_desk(desk, "ext.json", reg)
     Addons.note("providers", dig(std.json.Value.parse(reg) ?? std.json.Value.Null, ["providers"]).encode())

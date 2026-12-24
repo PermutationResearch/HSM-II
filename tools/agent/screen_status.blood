@@ -1,0 +1,115 @@
+namespace agent
+
+// The line under the prompt, as `statusLine` of the settings has it: a preset
+// or one's own segments on the left and on the right, and what parts them.
+// Without any of it the line is as it always was.
+
+/// Segments of each preset, left and right of the gap.
+priv const PRESETS: [(str, str, str); 7] = [
+    ("default", "pi model mode path git", "context_pct cost"),
+    ("minimal", "path git", "context_pct"),
+    ("compact", "model mode git", "cost context_pct"),
+    ("full", "pi hostname model mode path git subagents", "session_name context_total context_pct cost time"),
+    ("nerd", "pi hostname model mode path git subagents", "session_name context_total context_pct cost time"),
+    ("ascii", "model mode path git", "context_pct cost"),
+    ("custom", "", ""),
+]
+
+priv const SEGMENTS: str = " pi model mode path git subagents context_pct context_total cost time session session_name hostname "
+
+/// Whether the person chose anything of the status line.
+pub fn status_chosen(s: Settings) -> bool {
+    for k in ["preset", "separator", "leftSegments", "rightSegments", "segmentOptions"] { if s.value("statusLine", k) is .Some(_) { return true } }
+    false
+}
+
+priv fn Talk.segment_option(t: Talk, segment: str, name: str) -> std.json.Value {
+    dig(t.set.value("statusLine", "segmentOptions") ?? std.json.Value.Null, [segment.clone(), name.clone()])
+}
+
+priv fn Talk.segment(t: Talk, name: str, branch: str, ascii: bool) -> str needs { Machine } {
+    match name {
+        "pi" => if ascii { "agent" } else { "π" },
+        "model" => {
+            let model: str = if t.kept.model.is_empty() { "own model" } else { t.kept.model.clone() }
+            let think = t.segment_option("model", "showThinkingLevel").as_bool() ?? true
+            if think && !t.kept.think.is_empty() { "$model (${t.kept.think})" } else { model }
+        },
+        "mode" => if t.shop.looking { "plan mode" } else { "" },
+        "path" => {
+            let full = t.kept.root.clone()
+            let most = t.segment_option("path", "maxLength").as_u64() ?? 0
+            let short: str = std.path.file_name(full) ?? "/"
+            if most > 0 && std.text.str_width(full) <= most { full } else { short }
+        },
+        "git" => branch.clone(),
+        "subagents" => { let n = t.shop.crew_busy(); if n == 0 { "" } else { "$n at work" } },
+        "context_pct" => if t.mind.room > 0 { "${t.mind.used() * 100 / t.mind.room}% of memory" } else { "" },
+        "context_total" => if t.mind.room > 0 { "${t.mind.room / 1000}k" } else { "" },
+        "cost" => { let c = t.paid(); if c > 0.0 { "$$${std.text.fmt_f64_fixed(c, 2)}" } else { "" } },
+        "time" => clock_now(),
+        "session" => t.name.clone(),
+        "session_name" => t.kept.title.clone(),
+        "hostname" => std.sys.Env.var("HOSTNAME") ?? "",
+        _ => "",
+    }
+}
+
+/// The time of day where the person is.
+priv fn clock_now() -> str needs { Machine } {
+    let cmd = std.sys.command("date")
+    std.sys.arg(mut cmd, "+%H:%M")
+    cmd.stdout = .Capture
+    cmd.timeout_ns = 2_000_000_000
+    match (try std.sys.Process.run_status(cmd)) { .Ok(r) => std.text.trim(r.stdout), .Err(_) => "" }
+}
+
+priv fn Talk.segments(t: Talk, names: [str], branch: str, ascii: bool, between: str) -> str needs { Machine } {
+    let shown: Vec<str> = []
+    for name in names {
+        let text = t.segment(name, branch, ascii)
+        if !text.is_empty() { shown.push(text) }
+    }
+    std.text.join(shown, between)
+}
+
+/// The names the settings give for one side, else those of the preset.
+priv fn Talk.side(t: Talk, key: str, usual: str) -> Vec<str> {
+    if t.set.value("statusLine", key) is .Some(_) { return t.set.list("statusLine", key) }
+    let out: Vec<str> = []
+    for n in std.text.split(usual, " ") { if !n.is_empty() { out.push(n.clone()) } }
+    out
+}
+
+/// Names of segments there are none of, to say at the start.
+pub fn status_unknown(s: Settings) -> Vec<str> {
+    let out: Vec<str> = []
+    for key in ["leftSegments", "rightSegments"] {
+        for n in s.list("statusLine", key) { if !SEGMENTS.contains(" $n ") { out.push(n.clone()) } }
+    }
+    out
+}
+
+/// The whole line, the right segments pushed to the edge.
+pub fn Talk.status_line(t: Talk, branch: str, room: u64) -> str needs { Machine } {
+    let symbols = t.set.word("", "chat", "symbolPreset", "unicode")
+    let preset = t.set.word("", "statusLine", "preset", "default")
+    let ascii = symbols == "ascii" || preset == "ascii"
+    let between: str = match t.set.word("", "statusLine", "separator", if ascii { "ascii" } else { "powerline-thin" }) {
+        "slash" => " / ",
+        "pipe" => " │ ",
+        "block" => " █ ",
+        "none" => "  ",
+        "ascii" => " > ",
+        _ => if ascii { " - " } else { " · " },
+    }
+    let left_names: str = ""
+    let right_names: str = ""
+    for p in PRESETS { if p.0 == preset { left_names = p.1.clone(); right_names = p.2.clone() } }
+    let left = t.segments(t.side("leftSegments", left_names), branch, ascii, between)
+    let right = t.segments(t.side("rightSegments", right_names), branch, ascii, between)
+    if right.is_empty() { return left }
+    let used = std.text.str_width(left) + std.text.str_width(right)
+    let gap: str = if room > used + 2 { std.text.repeat(" ", room - used) } else { between.clone() }
+    "$left$gap$right"
+}

@@ -85,6 +85,8 @@ priv fn pack_guides(pack: str, mut out: str) needs { std.sys.Fs } {
     let listed: str = ""
     for f in pack_rules(pack) {
         let text = std.sys.Fs.read_text(f) ?? continue
+        // One with a `condition` is said when it is broken, and not before.
+        if !head_value(text, "condition").is_empty() { continue }
         if head_value(text, "alwaysApply") == "true" { out.push("\n\nA rule of a pack, from $f:\n\n${clip(std.text.trim(body_of(text)), LONGEST_GUIDE)}"); continue }
         let about = one_line(head_value(text, "description"), 200)
         if about.is_empty() { continue }
@@ -162,6 +164,21 @@ pub struct Skill {
 }
 
 /// One value from the head of a file.
+/// The rules of packs that have a `condition`, as patterns and what to say.
+pub fn pack_watches(root: str) -> Vec<Watch> needs { std.sys.Fs, std.sys.Env } {
+    let out: Vec<Watch> = []
+    for pack in packs(root) {
+        for f in pack_rules(pack) {
+            let text = std.sys.Fs.read_text(f) ?? continue
+            let when = std.text.trim_matches(head_value(text, "condition"), "'")
+            // Between double quotes a backslash is written twice.
+            if when.is_empty() { continue }
+            out.push(Watch { when: std.text.replace(when, "\\\\", "\\"), say: "A rule of a pack, from $f: ${clip(std.text.trim(body_of(text)), LONGEST_GUIDE)}" })
+        }
+    }
+    out
+}
+
 priv fn head_value(text: str, key: str) -> str {
     let lines = std.text.lines(text)
     if lines.is_empty() || std.text.trim(lines[0]) != "---" { return "" }

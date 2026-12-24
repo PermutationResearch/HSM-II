@@ -115,16 +115,16 @@ pub fn asked_before(root: str) -> Vec<str> needs { Machine } {
 }
 
 /// The line below the text: what one wants to know before asking.
-pub fn Talk.foot(t: Talk) -> str needs { Machine } {
+pub fn Talk.foot(t: Talk) -> str needs { Machine, std.sys.Tty } {
     let out = t.own_foot()
-    for x in ext_statuses(t.mind.desk) { out.push("${if out.is_empty() { "" } else { " · " }}$x") }
+    for x in if t.set.value("statusLine", "showHookStatus") is .Some(v) && !(v.as_bool() ?? true) { [] } else { ext_statuses(t.mind.desk) } { out.push("${if out.is_empty() { "" } else { " · " }}$x") }
     let widgets = ext_widgets(t.mind.desk)
     if widgets.is_empty() { return out }
     widgets.push(out)
     std.text.join(widgets, "\n")
 }
 
-priv fn Talk.own_foot(t: Talk) -> str needs { Machine } {
+priv fn Talk.own_foot(t: Talk) -> str needs { Machine, std.sys.Tty } {
     if t.set.value("chat", "status") is .Some(v) && v.as_bool() is .Some(on) && !on { return "" }
     let git = std.sys.command("git")
     for a in ["-C", t.kept.root.clone(), "status", "--porcelain", "--branch"] { std.sys.arg(mut git, a) }
@@ -135,6 +135,11 @@ priv fn Talk.own_foot(t: Talk) -> str needs { Machine } {
     if (try std.sys.Process.run_status(git)) is .Ok(r) && r.stdout.starts_with("## ") {
         let rows = std.text.lines(r.stdout)
         where = " · ${std.text.split(std.text.split(std.text.replace(rows[0][3..rows[0].len()].clone(), "No commits yet on ", ""), "...")[0].clone(), " ")[0]}${if rows.len() > 1 { " +${rows.len() - 1}" } else { "" }}"
+    }
+    // The chosen line leaves what running jobs say at its end.
+    if status_chosen(t.set) {
+        let branch: str = if where.is_empty() { "" } else { std.text.trim(where[3..where.len()]) }
+        return "${t.status_line(branch, std.num.max(columns(), 20) - 9)}${t.running()}"
     }
     let full = if t.mind.room > 0 && t.mind.used() > 0 { " · ${t.mind.used() * 100 / t.mind.room}% of memory" } else { "" }
     let cost = t.paid()
