@@ -241,13 +241,13 @@ priv fn keep(desk: str, saved: Saved) needs { Machine } fails { std.sys.IoError 
 /// when the person may have gone to do something else.
 priv fn tell(state: str, said: str, call: bool = false) needs { Machine, std.sys.Stdio } {
     if !std.sys.Stdio.is_tty(2) { return }
-    let _ = try std.sys.Stdio.write_err_bytes(if std.sys.Env.var("TERN_PANE") is .None && (std.sys.Env.var("TERM_PROGRAM") ?? "") != "BloodTerminal" { title_line(state, said, call) } else { status_line(state, said) })
+    let _ = try std.sys.Stdio.write_err_bytes(state_marks(state, said, call, !(std.sys.Env.var("TERN_PANE") is .None) || (std.sys.Env.var("TERM_PROGRAM") ?? "") == "BloodTerminal"))
 }
 
-priv fn title_line(state: str, said: str, call: bool) -> str {
+pub fn title_line(state: str, said: str, call: bool, prefix: str = "") -> str {
     let mark = match state { "working" => "●", "done" => "✓", "error" => "✗", _ => "" }
     let words = one_line(plain(said), 60)
-    let title = "\u{1b}]2;${if mark.is_empty() { "" } else { "$mark $words" }}\u{1b}\\"
+    let title = "\u{1b}]2;${if mark.is_empty() { "" } else { "$prefix$mark $words" }}\u{1b}\\"
     if !call { return title }
     let head = if state == "done" { "Agent is done" } else { "Agent has stopped" }
     "$title\u{1b}]99;i=agent:d=0:e=1:o=unfocused;${coded(head)}\u{1b}\\\u{1b}]99;i=agent:d=1:e=1:p=body:o=unfocused;${coded(words)}\u{1b}\\"
@@ -255,7 +255,7 @@ priv fn title_line(state: str, said: str, call: bool) -> str {
 
 priv fn coded(text: str) -> str { std.enc.base64_str(text, .Standard) }
 
-priv fn status_line(state: str, said: str) -> str {
+pub fn status_line(state: str, said: str) -> str {
     if state == "clear" { return "\u{1b}]7501;state=clear\u{1b}\\" }
     "\u{1b}]7501;state=$state:title=${coded("Agent")}:msg=${coded(clip(said, 200))}\u{1b}\\"
 }

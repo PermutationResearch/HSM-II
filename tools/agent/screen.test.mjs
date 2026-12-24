@@ -1,6 +1,6 @@
 // How the screen and its keys follow the settings.
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { lab } from "./chat-bench.mjs";
@@ -101,4 +101,30 @@ test("theme.dark and colorBlindMode colour what is said", async (t) => {
   settings(l, { colorBlindMode: true });
   const blind = await l.type([["\u203a ", "/nonsense\r"], ["/help", "\x04"]]);
   assert.match(blind.out, /\x1b\[38;5;/, blind.out);
+});
+
+test("the title, progress and spinner follow the settings", async (t) => {
+  const l = await lab(t, [{ say: "answer" }]);
+  settings(l, { tui: { titlePrefix: "P ", motion: "none" }, terminal: { showProgress: true, programStatus: false } });
+  const r = await l.type([
+    ["› ", "hi" + String.fromCharCode(13)],
+    ["answer", String.fromCharCode(4)],
+  ]);
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.match(r.out, /2;P . hi/);
+  assert.match(r.out, /9;4;3/);
+  assert.doesNotMatch(r.out, /7501/);
+});
+
+test("disabledExtensions, the extensions setting and --no-extensions", async (t) => {
+  const l = await lab(t, []);
+  mkdirSync(join(l.root, "config", "extensions"), { recursive: true });
+  const module = (name) => `import { writeFileSync } from "node:fs";\nexport default () => writeFileSync(${JSON.stringify(join(l.root, "loaded-"))} + "${name}", "");`;
+  writeFileSync(join(l.root, "config", "extensions", "one.ts"), module("one"));
+  writeFileSync(join(l.root, "config", "extensions", "two.ts"), module("two"));
+  writeFileSync(join(l.root, "config", "more.ts"), module("more"));
+  settings(l, { extensions: [join(l.root, "config", "more.ts")], disabledExtensions: ["extension-module:two"] });
+  const r = await l.type([["› ", String.fromCharCode(4)]]);
+  const loaded = (name) => existsSync(join(l.root, `loaded-${name}`));
+  assert.deepEqual([loaded("one"), loaded("more"), loaded("two")], [true, true, false], r.err + r.out);
 });

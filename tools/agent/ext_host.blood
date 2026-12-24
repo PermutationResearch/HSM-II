@@ -8,7 +8,7 @@ import { pathToFileURL } from "node:url";
 import { closeSync, existsSync, openSync, readdirSync, readFileSync, statSync } from "node:fs";
 import childProcess, { execFileSync, spawn } from "node:child_process";
 import * as nodeModule from "node:module";
-import { join } from "node:path";
+import { join, basename, dirname } from "node:path";
 import * as tui from "./ext-tui.mjs";
 
 // Only we write to stdout: what a module prints goes to stderr.
@@ -1036,7 +1036,14 @@ const expand = (path) => {
     });
 };
 
+// What an extension is called: its file, or its folder for an index.
+const calledAs = (path) => {
+  const file = basename(path).replace(/[.][tj]sx?$/, "");
+  return file === "index" ? basename(dirname(path)) : file;
+};
+
 const load = async () => {
+  const off = new Set(hello.off ?? []);
   const seen = new Set();
   const loaded = [];
   const failed = [];
@@ -1047,7 +1054,7 @@ const load = async () => {
     const source = kind ? given.slice(kind.length + 1) : given;
     let paths = [];
     try {
-      paths = kind ? [source] : expand(source);
+      paths = kind ? [source] : expand(source).filter((path) => !off.has(calledAs(path)));
     } catch (error) {
       report(source, "finding it", error);
       failed.push(source);
