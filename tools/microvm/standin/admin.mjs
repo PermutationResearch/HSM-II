@@ -12,6 +12,15 @@ import { admin, api, cli, done, pause, step, to, url, user } from "./steps.mjs";
 
 const box = await Sandbox.create("base", { timeoutMs: 300_000 });
 
+await step("every known template's user has sudo without a password, as vibemon's", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const names = ["base", "code-interpreter-v1", "desktop", "ubuntu-systemd", "debian-uefi"];
+  for (const name of [...names, "alpine-uefi"]) {
+    const recipe = execFileSync(process.env.MICROVM_BIN, ["template", name, "--print"]).toString();
+    assert.match(recipe, /user ALL=\(ALL\) NOPASSWD:ALL' >\/etc\/sudoers\.d\/user/, name);
+    assert.match(recipe, /(install|add) [^\n]*\bsudo\b/, name);
+  }
+});
 await step("the operator's key, this node, draining it, and /init", async () => {
   const api = async (method, path, headers, body) => {
     const r = await fetch(process.env.E2B_API_URL + path, {

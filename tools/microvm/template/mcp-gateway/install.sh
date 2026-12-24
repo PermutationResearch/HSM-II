@@ -55,3 +55,4 @@ curl -fsSL -o /root/.docker/mcp/catalogs/docker-mcp.yaml "https://desktop.docker
 mcp-gateway --help >/dev/null
 
 useradd --create-home --shell /bin/bash user
+echo 'user ALL=(ALL) NOPASSWD:ALL' >/etc/sudoers.d/user
