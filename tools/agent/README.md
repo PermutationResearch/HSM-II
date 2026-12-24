@@ -1,9 +1,11 @@
 # agent
 
 Does one coding task in a private copy of a folder, checks the result itself,
-and leaves a diff for you to review.
+and leaves a diff for you to review. Or talks with you while it works in the
+folder itself, as omp does.
 
     agent run --check "npm test" "Fix the date parser"
+    agent chat
 
 It needs [`checkout`](../checkout) and [`code-index`](../code-index) on the
 `PATH`. It takes the place of `scripts/agent-stack.sh`, `oc persist` and our omp
@@ -11,7 +13,9 @@ extensions for this kind of work.
 
     blood build -o agent
 
-## How it works
+Cursor also has a program named `agent`, so ours is installed as `code-agent`.
+
+## How a run works
 
 1. Opens a checkout of the folder.
 2. Runs the check once, so that the model starts from what fails now. If it
@@ -28,33 +32,92 @@ with `agent resume NAME`. `--engine`, `--model` and
 `--url` go on with another model, which is told the whole task.
 
 In a Tern tab the run shows on the tab while it works, and lands in Tern's
-inbox when it is done or has stopped.
+inbox when it is done or has stopped. In other terminals, such as Blood Terminal,
+the title says how it goes, and a notification comes when it ends. A chat does
+the same, with a notification only after more than 10 seconds.
+
+## Chat
+
+`agent chat [DIR]` changes the files in DIR directly, so commit first what you
+do not want touched. It has the same tools and the same limits as a run; see
+[What it may do](#what-it-may-do). The project's `AGENTS.md` is part of what the
+model is told.
+
+The answer appears as it is written, with its lists, code and headings laid out,
+each command and change as it happens, and at the end the time and the tokens or
+the cost.
+
+|                                |                                                                                                                                  |
+| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------- |
+| Ctrl-C                         | Stops the model or its command; the chat goes on. Without an answer going it drops the text, and on an empty line it leaves      |
+| Ctrl-J, Alt-Enter              | A new line. A paste keeps its lines too                                                                                          |
+| Up, Down                       | What you sent before                                                                                                             |
+| `!git diff`                    | Runs a command yourself, with the same limits. The model does not see it                                                         |
+| Tab                            | Completes paths and commands                                                                                                     |
+| `@src/main.c`                  | Gives the model that file or folder with the question                                                                            |
+| `/plan`, `/go`                 | Look and plan with the files locked, then carry it out                                                                           |
+| `/chats`, `/resume 2`, `/fork` | The list of earlier chats, going to one, and going on in a copy                                                                  |
+| `/model`, `/think high`        | Another model from the server's list, more or less thinking                                                                      |
+| `/export talk.md`              | Writes the chat to a file                                                                                                        |
+| `/release v2`                  | Works by the project's skill `release`, from `.claude/skills`, `.agents/skills` or `skills`. The model also picks them by itself |
+| `/new`, `/help`, `/quit`       |                                                                                                                                  |
+
+What you type during an answer waits for the next prompt. `--resume last` goes on
+with the newest chat in this folder, `--resume NAME` with another one. Lines from
+a pipe are taken as prompts, one each.
+
+It thinks with DeepSeek unless you say `--engine claude`, `codex` or `omp`. For
+DeepSeek or another server given with `--url`, store the key once, where only
+your login can read it:
+
+    security add-generic-password -s agent-chat -a api.deepseek.com -w
+
+`$DEEPSEEK_API_KEY` or `$AGENT_API_KEY` works as well. Only chats with Claude or
+a server can be forked. Codex and omp show their
+answer only when it is finished.
 
 ## Measured
 
 With Haiku on 2026-12-23, on six bug reports scored by tests no agent sees
 ([bench/agent-loops](../../bench/agent-loops/README.md)):
 
-| | Hidden tests passed | Median time | Median cost |
-|---|---|---|---|
-| This agent | 29/36 | 28 s | $0.0057 |
-| This agent before it had to reproduce the problem | 17/36 | 15 s | $0.0028 |
-| Claude Code alone | 25/36 | 29 s | $0.0089 |
+|                                                   | Hidden tests passed | Median time | Median cost |
+| ------------------------------------------------- | ------------------- | ----------- | ----------- |
+| This agent                                        | 29/36               | 28 s        | $0.0057     |
+| This agent before it had to reproduce the problem | 17/36               | 15 s        | $0.0028     |
+| Claude Code alone                                 | 25/36               | 29 s        | $0.0089     |
 
 29 against 25 is within chance; 29 against 17 is not. On Haiku it says "done"
 when it is wrong about one time in five, so review the diff.
 
-With Sonnet, two runs of each report: both passed 12/12, this agent in 18 s
-for $0.0466, Claude Code alone in 19 s for $0.0965. Use Sonnet (`--model
-sonnet`) when the check does not show the problem.
+On ten reports, four of them new, Haiku passed 48/60.
+
+With Sonnet, two runs of each of the six reports: both passed 12/12, this agent in 18 s
+for $0.0466, Claude Code alone in 19 s for $0.0965. It also passed the four
+new ones, 12/12. Use Sonnet (`--model sonnet`) when the check does not show the
+problem.
 
 On three simple tasks with a check that shows the problem
 (`bench/agent/compare.py`) both pass every time. This agent takes 16 s and
 $0.0061 a run, Claude Code alone 10 s and $0.0103.
 
+## Checks on Linux
+
+    code-agent run --e2b='--send .' --check "npm test" "Make it work on Linux"
+
+`--e2b` runs the check, and only the check, in a new Linux sandbox through
+[`e2b`](../e2b). Its value is options for `e2b run`; `--send` must say which
+folders may be uploaded. The files go as they are at that moment, without
+ignored files and secrets. The model still works here, under the limits below,
+and never gets the E2B key.
+
+The sandbox has no internet unless you say `--network all`, so use a
+`--template` that has what the check needs. If E2B itself fails, the run stops
+without blaming the model, and `code-agent resume` goes on with it.
+
 ## Which model
 
-- `--engine claude` (the default) runs the Claude program with your plan. All
+- `--engine claude` (the default of a run) runs the Claude program with your plan. All
   its own tools are off. It is found on the `PATH`, in `$CLAUDE_BIN`, or in the
   desktop app. `--budget` stops it by cost.
 - `--engine codex` does the same with Codex. It does not say what it costs, so
@@ -68,6 +131,8 @@ Every command, read and write runs under macOS `sandbox-exec`, so a link or `..`
 does not lead out:
 
 - Writes only in the checkout and a temporary folder of its own.
+- No changes to the folder's Git hooks and Git settings, which would run later
+  without these limits.
 - No network, unless you say `--network local` or `--network all`.
 - No reading of SSH, cloud, GitHub or agent logins, keychains, or `.env` files.
 - None of your environment variables except `PATH`, `HOME`, the user name and
@@ -92,10 +157,12 @@ agent cannot change.
 - Allowing single websites. The network is off, local or on.
 - The model-step receipts that `company-os-run-evidence.ts` sends to Company OS.
   Actions are recorded through the hook; model turns are only in the log.
-- A chat window. Use omp or Claude for that.
+- From omp: its `eval` sessions that stay open (`bash` runs Python), images,
+  subagents, MCP servers, asking before each action (`/plan` and the sandbox
+  instead) and themes.
 
 ## Tests
 
-    blood build -o agent && node --test cli.test.mjs
+    blood build -o agent && node --test cli.test.mjs chat.test.mjs
 
 A stand-in model plays the steps, so the tests cost nothing.

@@ -3,7 +3,36 @@ namespace agent
 /// Why something could not be done, for the model or the person to read.
 pub struct Failed { pub why: str }
 
-pub bundle Machine = { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, Posix }
+pub bundle Machine = { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, Posix, Halt }
+
+/// Whether the person wants what is going on to stop. Only a chat has someone
+/// there to ask for it.
+pub service Halt {
+    fn asked() -> bool;
+    /// Forgets the request, for the next piece of work.
+    fn rearm();
+}
+
+pub layer Halt.Never: Halt {
+    fn asked() -> bool { false }
+    fn rearm() {}
+}
+
+/// Ctrl-C asks. The keyboard must be in raw mode, where it is a key like the
+/// others; those are kept in `typed` for the next prompt.
+pub layer Halt.Key(wanted: view std.sync.Shared<std.sync.Atomic<bool>>, typed: view std.sync.Shared<std.sync.Mutex<Vec<u8>>>): Halt needs { std.os.Libc } {
+    fn asked() -> bool {
+        let got = std.bytes.Bytes.new()
+        let read = try std.sys.read_fd_within(0, "the terminal", mut got, 0, true)
+        if read is .Ok(n) && n > 0 {
+            let stop = false
+            std.sync.Shared.with_mutex(typed) { mut t => { for b in got.view_of() { if b == 3 { stop = true } else { t.push(b) } } } }
+            if stop { std.sync.Shared.with(wanted) { w => std.sync.Atomic.store(w, true, .Release) } }
+        }
+        std.sync.Shared.with(wanted) { w => std.sync.Atomic.load(w, .Acquire) }
+    }
+    fn rearm() { std.sync.Shared.with(wanted) { w => std.sync.Atomic.store(w, false, .Release) } }
+}
 
 pub extern service Posix {
     fn parent() -> i32 = "getppid";
@@ -22,6 +51,8 @@ pub struct Shop {
     pub network: Network
     /// Every action is written here, out of the agent's reach.
     pub log: str
+    /// Only look: the checkout may not be changed either.
+    pub looking: bool = false
 }
 
 pub struct Ran { pub code: i32, pub text: str, pub note: str = "" }
@@ -30,7 +61,8 @@ pub struct Ran { pub code: i32, pub text: str, pub note: str = "" }
 priv const MOST_OUTPUT: u64 = 8_388_608
 
 /// What a command may do. The last rule that matches wins.
-priv fn rules(network: Network) -> str {
+priv fn rules(network: Network, looking: bool) -> str {
+    let own = if looking { "(deny file-write* (subpath (param \"ROOT\")))\n" } else { "" }
     let reach = match network {
         .None => "(deny network*)",
         .Local => "(deny network*)\n(allow network* (local ip \"localhost:*\"))\n(allow network-outbound (remote ip \"localhost:*\"))",
@@ -56,6 +88,9 @@ priv fn rules(network: Network) -> str {
   (regex #"/\.env(\.[^/]*)?$"))
 (allow file-read* (regex #"/\.env\.(example|sample|template)$"))
 (allow file-read* file-write* (subpath (param "ROOT")) (subpath (param "SCRATCH")))
+;; Git runs what these say, later and without these rules.
+(deny file-write* (subpath (string-append (param "ROOT") "/.git/hooks")) (literal (string-append (param "ROOT") "/.git/config")))
+(deny file-write-unlink (literal (string-append (param "ROOT") "/.git")))
 (allow file-write* (literal "/dev/null") (literal "/dev/tty") (literal "/dev/dtracehelper") (regex #"^/dev/fd/"))
 (deny process-exec
   (literal "/usr/bin/open") (literal "/usr/bin/osascript") (literal "/bin/launchctl")
@@ -65,7 +100,7 @@ priv fn rules(network: Network) -> str {
 (deny signal)
 (allow signal (target same-sandbox))
 "#
-    "$fixed$reach"
+    "$fixed$own$reach"
 }
 
 /// Runs a program confined to the shop, in it, for at most `seconds`. It gets
@@ -73,7 +108,7 @@ priv fn rules(network: Network) -> str {
 pub fn Shop.run(s: Shop, words: [str], seconds: u64) -> Ran needs { Machine } fails { Failed } {
     let home = std.sys.Env.var("HOME") ?? ""
     let cmd = std.sys.command("/usr/bin/sandbox-exec")
-    for a in ["-p", rules(s.network), "-D", "ROOT=${s.root}", "-D", "SCRATCH=${s.scratch}", "-D", "HOME=$home"] { std.sys.arg(mut cmd, a) }
+    for a in ["-p", rules(s.network, s.looking), "-D", "ROOT=${s.root}", "-D", "SCRATCH=${s.scratch}", "-D", "HOME=$home"] { std.sys.arg(mut cmd, a) }
     for w in words { std.sys.arg(mut cmd, w) }
     std.sys.in_dir(mut cmd, s.root)
     let env: Vec<str> = ["TMPDIR=${s.scratch}", "HOME=$home", "SHELL=/bin/bash", "TERM=dumb", "GIT_TERMINAL_PROMPT=0", "GIT_PAGER=cat", "PAGER=cat", "NO_COLOR=1"]
@@ -99,6 +134,7 @@ priv fn watch(cmd: std.sys.Command, seconds: u64) -> Ran needs { Machine } fails
         }
         if out.len() > MOST_OUTPUT { note = "stopped: it printed more than 8 MB"; break }
         if std.sys.Clock.wall().ns > until { note = "stopped after $seconds seconds"; break }
+        if Halt.asked() { note = "stopped by the person"; break }
         // Whoever asked is gone, so nobody will read the answer.
         if Posix.parent() != us { note = "stopped: the caller went away"; break }
         if quiet {

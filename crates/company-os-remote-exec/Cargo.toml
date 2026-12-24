@@ -20,21 +20,24 @@ required-features = ["host"]
 
 [[test]]
 name = "e2b_provider"
-required-features = ["host", "e2b"]
+required-features = ["host"]
+
+[[test]]
+name = "vibemon"
+required-features = ["vm-tests"]
 
 [features]
-default = ["host", "e2b"]
-# The host side of the typed command lane. Off for the in-guest server build,
+default = ["host"]
+# Tests that boot a microVM; scripts/vibemon-sandbox-check.sh prepares what they need and turns this on.
+vm-tests = []
+# The host side: the typed command lane and HTTPS to remote providers. Off for the in-guest server build,
 # which must cross-compile to aarch64-unknown-linux-musl without a C toolchain.
 host = [
     "dep:company-os-command-runner",
     "dep:company-os-core",
+    "dep:reqwest",
     "company-os-run-capability/shell-effect",
 ]
-
-# Providers reached over HTTPS. Off for the in-guest build: rustls needs a C
-# toolchain.
-e2b = ["dep:reqwest"]
 
 [dependencies]
 anyhow = "1.0"

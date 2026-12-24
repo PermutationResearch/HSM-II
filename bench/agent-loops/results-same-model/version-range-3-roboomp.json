@@ -1,74 +1,70 @@
 {
- "agent": "roboomp",
- "task": "version-range",
- "repeat": 3,
- "model": "openai-codex/gpt-6-luna",
- "exit": 0,
- "seconds": 254.5,
- "usd": 0.013331,
- "replies": 26,
- "input": 32157,
- "cached": 645585,
- "output": 7318,
- "models": [
-  "openai-codex/gpt-6-luna"
- ],
- "accounts": [
-  2
- ],
- "refused": null,
- "roboomp": {
-  "comments": [
-   {
-    "id": 100,
-    "user": {
-     "login": "bench-bot"
-    },
-    "body": "Looking into this, will report back with a repro.",
-    "created_at": "2026-12-22T00:00:00Z"
-   },
-   {
-    "id": 101,
-    "user": {
-     "login": "bench-bot"
-    },
-    "body": "Reproduced with `node --input-type=module -e`: `satisfies(\"0.3.0\", \"^0.2.3\")` returned `true`, `compare(\"1.0.0-beta.2\", \"1.0.0-beta.11\")` returned `1`, and `best([\"1.1.0-beta.2\"], \"^1.0.0\")` returned the beta. The defects are in `src/index.js`; I\u2019m fixing the caret bound and prerelease rules.",
-    "created_at": "2026-12-22T00:00:00Z"
-   },
-   {
-    "id": 102,
-    "user": {
-     "login": "bench-bot"
-    },
-    "body": "Fixed in PR #7: https://example.invalid/7. `^0.x` now uses the correct minor/patch bound, prerelease identifiers use SemVer ordering, and stable ranges no longer select prereleases.",
-    "created_at": "2026-12-22T00:00:00Z"
-   }
-  ],
-  "labels": [],
-  "pulls": [
-   {
-    "id": 7,
-    "number": 7,
-    "html_url": "https://example.invalid/7",
-    "state": "open",
-    "head": {
-     "ref": "farm/0b924373/fix-semver-caret-prerelease"
-    },
-    "base": {
-     "ref": "main"
-    },
-    "title": "Fix SemVer caret and prerelease selection",
-    "body": "## Repro\n`node --input-type=module -e \"import {best,compare,satisfies} from './src/index.js'; console.log(JSON.stringify({caret:satisfies('0.3.0','^0.2.3'), prereleaseOrder:compare('1.0.0-beta.2','1.0.0-beta.11'), stableOffer:best(['1.1.0-beta.2'],'^1.0.0')}))\"` produced {\"caret\":true,\"prereleaseOrder\":1,\"stableOffer\":\"1.1.0-beta.2\"}.\n\n## Cause\n`src/index.js` used major-only caret bounds, lexical prerelease comparison, and allowed prereleases above a stable range base.\n\n## Fix\nCaret ranges now use the correct 0.x compatibility bound; prerelease identifiers compare by SemVer rules, and prerelease candidates are limited to the range base's core version when the base is prerelease.\n\n## Verification\n`node --test` passes (3 tests).\n\nFixes #1"
-   }
-  ],
-  "unanswered": [],
-  "error": null,
-  "state": "opened"
- },
- "diff": "diff --git a/src/index.js b/src/index.js\nindex 56a108b..8b218fd 100644\n--- a/src/index.js\n+++ b/src/index.js\n@@ -9,7 +9,23 @@ export function compare(a, b) {\n   if (x.pre === y.pre) return 0\n   if (!x.pre) return 1\n   if (!y.pre) return -1\n-  return x.pre < y.pre ? -1 : 1\n+  const left = x.pre.split('.')\n+  const right = y.pre.split('.')\n+  for (let i = 0; i < Math.min(left.length, right.length); i++) {\n+    const a = left[i]\n+    const b = right[i]\n+    const aNumeric = /^\\d+$/.test(a)\n+    const bNumeric = /^\\d+$/.test(b)\n+    if (aNumeric && bNumeric) {\n+      if (a.length !== b.length) return a.length < b.length ? -1 : 1\n+      if (a !== b) return a < b ? -1 : 1\n+    } else if (aNumeric !== bNumeric) {\n+      return aNumeric ? -1 : 1\n+    } else if (a !== b) {\n+      return a < b ? -1 : 1\n+    }\n+  }\n+  return left.length < right.length ? -1 : 1\n }\n \n export function satisfies(version, range) {\n@@ -19,8 +35,11 @@ export function satisfies(version, range) {\n   if (compare(version, base) < 0) return false\n   const v = parse(version)\n   const b = parse(base)\n+  if (v.pre && (!b.pre || v.major !== b.major || v.minor !== b.minor || v.patch !== b.patch)) return false\n   if (operator === '~') return v.major === b.major && v.minor === b.minor\n-  return v.major === b.major\n+  if (b.major !== 0) return v.major === b.major\n+  if (b.minor !== 0) return v.major === 0 && v.minor === b.minor\n+  return v.major === 0 && v.minor === 0 && v.patch === b.patch\n }\n \n export function best(versions, range) {\ndiff --git a/test/index.test.js b/test/index.test.js\nindex fa10447..59a0c1d 100644\n--- a/test/index.test.js\n+++ b/test/index.test.js\n@@ -6,16 +6,25 @@ test('orders releases', () => {\n   assert.equal(compare('1.2.3', '1.10.0'), -1)\n   assert.equal(compare('2.0.0', '2.0.0'), 0)\n   assert.equal(compare('1.0.0', '1.0.0-rc.1'), 1)\n+  assert.equal(compare('1.0.0-beta.2', '1.0.0-beta.11'), -1)\n })\n \n test('caret and tilde', () => {\n   assert.ok(satisfies('1.9.0', '^1.2.3'))\n   assert.ok(!satisfies('2.0.0', '^1.2.3'))\n+  assert.ok(satisfies('0.2.9', '^0.2.3'))\n+  assert.ok(!satisfies('0.3.0', '^0.2.3'))\n+  assert.ok(satisfies('0.0.3', '^0.0.3'))\n+  assert.ok(!satisfies('0.0.4', '^0.0.3'))\n   assert.ok(satisfies('1.2.9', '~1.2.3'))\n   assert.ok(!satisfies('1.3.0', '~1.2.3'))\n+  assert.ok(!satisfies('1.1.0-beta.2', '^1.0.0'))\n })\n \n test('best match', () => {\n   assert.equal(best(['1.0.0', '1.4.0', '2.0.0'], '^1.0.0'), '1.4.0')\n+  assert.equal(best(['1.0.0', '1.4.0', '2.0.0'], '^1.0.0'), '1.4.0')\n+  assert.equal(best(['1.1.0-beta.2'], '^1.0.0'), null)\n+  assert.equal(best(['1.0.0-beta.11', '1.0.0-beta.2'], '^1.0.0-beta.2'), '1.0.0-beta.11')\n   assert.equal(best(['2.0.0'], '^1.0.0'), null)\n })\n",
- "passed": true,
- "test_output": "\u2714 caret on 0.x stays in the minor (1.544916ms)\n\u2714 caret on 0.0.x is that patch only (0.987958ms)\n\u2714 pre-release identifiers follow semver precedence (0.4405ms)\n\u2714 stable ranges never match pre-releases (0.354333ms)\n\u2714 pre-release ranges match only their own version line (0.261375ms)\n\u2714 build metadata is ignored (0.130375ms)\n\u2714 orders releases (1.142459ms)\n\u2714 caret and tilde (0.327917ms)\n\u2714 best match (0.857ms)\n\u2139 tests 9\n\u2139 suites 0\n\u2139 pass 9\n\u2139 fail 0\n\u2139 cancelled 0\n\u2139 skipped 0\n\u2139 todo 0\n\u2139 duration_ms 113.003292\n",
- "claimed_done": true,
- "saw_answers": false,
- "log_tail": "h/project/issues/1 \"HTTP/1.1 200 OK\"\nINFO:httpx:HTTP Request: GET https://api.github.com/repos/bench/project/issues/1/comments?per_page=100 \"HTTP/1.1 200 OK\"\nINFO:httpx:HTTP Request: GET https://api.github.com/search/issues?q=repo%3Abench%2Fproject+semver+caret+prerelease+beta+updater+update+check+version+plugin+OR+0.2.3+OR+0.3.0&per_page=20 \"HTTP/1.1 200 OK\"\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:httpx:HTTP Request: GET https://api.github.com/search/issues?q=repo%3Abench%2Fproject+is%3Apr+is%3Amerged+semver+OR+caret+OR+prerelease+OR+beta+OR+updater+OR+update-check&per_page=20 \"HTTP/1.1 200 OK\"\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:httpx:HTTP Request: POST https://api.github.com/repos/bench/project/issues/1/labels \"HTTP/1.1 200 OK\"\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:httpx:HTTP Request: POST https://api.github.com/repos/bench/project/issues/1/comments \"HTTP/1.1 201 Created\"\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:httpx:HTTP Request: POST https://api.github.com/repos/bench/project/issues/1/comments \"HTTP/1.1 201 Created\"\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:httpx:HTTP Request: POST https://api.github.com/repos/bench/project/pulls \"HTTP/1.1 201 Created\"\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:httpx:HTTP Request: POST https://api.github.com/repos/bench/project/issues/1/comments \"HTTP/1.1 201 Created\"\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:rpc_done\n"
+  "agent": "roboomp",
+  "task": "version-range",
+  "repeat": 3,
+  "model": "openai-codex/gpt-6-luna",
+  "exit": 0,
+  "seconds": 254.5,
+  "usd": 0.013331,
+  "replies": 26,
+  "input": 32157,
+  "cached": 645585,
+  "output": 7318,
+  "models": ["openai-codex/gpt-6-luna"],
+  "accounts": [2],
+  "refused": null,
+  "roboomp": {
+    "comments": [
+      {
+        "id": 100,
+        "user": {
+          "login": "bench-bot"
+        },
+        "body": "Looking into this, will report back with a repro.",
+        "created_at": "2026-12-22T00:00:00Z"
+      },
+      {
+        "id": 101,
+        "user": {
+          "login": "bench-bot"
+        },
+        "body": "Reproduced with `node --input-type=module -e`: `satisfies(\"0.3.0\", \"^0.2.3\")` returned `true`, `compare(\"1.0.0-beta.2\", \"1.0.0-beta.11\")` returned `1`, and `best([\"1.1.0-beta.2\"], \"^1.0.0\")` returned the beta. The defects are in `src/index.js`; I\u2019m fixing the caret bound and prerelease rules.",
+        "created_at": "2026-12-22T00:00:00Z"
+      },
+      {
+        "id": 102,
+        "user": {
+          "login": "bench-bot"
+        },
+        "body": "Fixed in PR #7: https://example.invalid/7. `^0.x` now uses the correct minor/patch bound, prerelease identifiers use SemVer ordering, and stable ranges no longer select prereleases.",
+        "created_at": "2026-12-22T00:00:00Z"
+      }
+    ],
+    "labels": [],
+    "pulls": [
+      {
+        "id": 7,
+        "number": 7,
+        "html_url": "https://example.invalid/7",
+        "state": "open",
+        "head": {
+          "ref": "farm/0b924373/fix-semver-caret-prerelease"
+        },
+        "base": {
+          "ref": "main"
+        },
+        "title": "Fix SemVer caret and prerelease selection",
+        "body": "## Repro\n`node --input-type=module -e \"import {best,compare,satisfies} from './src/index.js'; console.log(JSON.stringify({caret:satisfies('0.3.0','^0.2.3'), prereleaseOrder:compare('1.0.0-beta.2','1.0.0-beta.11'), stableOffer:best(['1.1.0-beta.2'],'^1.0.0')}))\"` produced {\"caret\":true,\"prereleaseOrder\":1,\"stableOffer\":\"1.1.0-beta.2\"}.\n\n## Cause\n`src/index.js` used major-only caret bounds, lexical prerelease comparison, and allowed prereleases above a stable range base.\n\n## Fix\nCaret ranges now use the correct 0.x compatibility bound; prerelease identifiers compare by SemVer rules, and prerelease candidates are limited to the range base's core version when the base is prerelease.\n\n## Verification\n`node --test` passes (3 tests).\n\nFixes #1"
+      }
+    ],
+    "unanswered": [],
+    "error": null,
+    "state": "opened"
+  },
+  "diff": "diff --git a/src/index.js b/src/index.js\nindex 56a108b..8b218fd 100644\n--- a/src/index.js\n+++ b/src/index.js\n@@ -9,7 +9,23 @@ export function compare(a, b) {\n   if (x.pre === y.pre) return 0\n   if (!x.pre) return 1\n   if (!y.pre) return -1\n-  return x.pre < y.pre ? -1 : 1\n+  const left = x.pre.split('.')\n+  const right = y.pre.split('.')\n+  for (let i = 0; i < Math.min(left.length, right.length); i++) {\n+    const a = left[i]\n+    const b = right[i]\n+    const aNumeric = /^\\d+$/.test(a)\n+    const bNumeric = /^\\d+$/.test(b)\n+    if (aNumeric && bNumeric) {\n+      if (a.length !== b.length) return a.length < b.length ? -1 : 1\n+      if (a !== b) return a < b ? -1 : 1\n+    } else if (aNumeric !== bNumeric) {\n+      return aNumeric ? -1 : 1\n+    } else if (a !== b) {\n+      return a < b ? -1 : 1\n+    }\n+  }\n+  return left.length < right.length ? -1 : 1\n }\n \n export function satisfies(version, range) {\n@@ -19,8 +35,11 @@ export function satisfies(version, range) {\n   if (compare(version, base) < 0) return false\n   const v = parse(version)\n   const b = parse(base)\n+  if (v.pre && (!b.pre || v.major !== b.major || v.minor !== b.minor || v.patch !== b.patch)) return false\n   if (operator === '~') return v.major === b.major && v.minor === b.minor\n-  return v.major === b.major\n+  if (b.major !== 0) return v.major === b.major\n+  if (b.minor !== 0) return v.major === 0 && v.minor === b.minor\n+  return v.major === 0 && v.minor === 0 && v.patch === b.patch\n }\n \n export function best(versions, range) {\ndiff --git a/test/index.test.js b/test/index.test.js\nindex fa10447..59a0c1d 100644\n--- a/test/index.test.js\n+++ b/test/index.test.js\n@@ -6,16 +6,25 @@ test('orders releases', () => {\n   assert.equal(compare('1.2.3', '1.10.0'), -1)\n   assert.equal(compare('2.0.0', '2.0.0'), 0)\n   assert.equal(compare('1.0.0', '1.0.0-rc.1'), 1)\n+  assert.equal(compare('1.0.0-beta.2', '1.0.0-beta.11'), -1)\n })\n \n test('caret and tilde', () => {\n   assert.ok(satisfies('1.9.0', '^1.2.3'))\n   assert.ok(!satisfies('2.0.0', '^1.2.3'))\n+  assert.ok(satisfies('0.2.9', '^0.2.3'))\n+  assert.ok(!satisfies('0.3.0', '^0.2.3'))\n+  assert.ok(satisfies('0.0.3', '^0.0.3'))\n+  assert.ok(!satisfies('0.0.4', '^0.0.3'))\n   assert.ok(satisfies('1.2.9', '~1.2.3'))\n   assert.ok(!satisfies('1.3.0', '~1.2.3'))\n+  assert.ok(!satisfies('1.1.0-beta.2', '^1.0.0'))\n })\n \n test('best match', () => {\n   assert.equal(best(['1.0.0', '1.4.0', '2.0.0'], '^1.0.0'), '1.4.0')\n+  assert.equal(best(['1.0.0', '1.4.0', '2.0.0'], '^1.0.0'), '1.4.0')\n+  assert.equal(best(['1.1.0-beta.2'], '^1.0.0'), null)\n+  assert.equal(best(['1.0.0-beta.11', '1.0.0-beta.2'], '^1.0.0-beta.2'), '1.0.0-beta.11')\n   assert.equal(best(['2.0.0'], '^1.0.0'), null)\n })\n",
+  "passed": true,
+  "test_output": "\u2714 caret on 0.x stays in the minor (1.544916ms)\n\u2714 caret on 0.0.x is that patch only (0.987958ms)\n\u2714 pre-release identifiers follow semver precedence (0.4405ms)\n\u2714 stable ranges never match pre-releases (0.354333ms)\n\u2714 pre-release ranges match only their own version line (0.261375ms)\n\u2714 build metadata is ignored (0.130375ms)\n\u2714 orders releases (1.142459ms)\n\u2714 caret and tilde (0.327917ms)\n\u2714 best match (0.857ms)\n\u2139 tests 9\n\u2139 suites 0\n\u2139 pass 9\n\u2139 fail 0\n\u2139 cancelled 0\n\u2139 skipped 0\n\u2139 todo 0\n\u2139 duration_ms 113.003292\n",
+  "claimed_done": true,
+  "saw_answers": false,
+  "log_tail": "h/project/issues/1 \"HTTP/1.1 200 OK\"\nINFO:httpx:HTTP Request: GET https://api.github.com/repos/bench/project/issues/1/comments?per_page=100 \"HTTP/1.1 200 OK\"\nINFO:httpx:HTTP Request: GET https://api.github.com/search/issues?q=repo%3Abench%2Fproject+semver+caret+prerelease+beta+updater+update+check+version+plugin+OR+0.2.3+OR+0.3.0&per_page=20 \"HTTP/1.1 200 OK\"\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:httpx:HTTP Request: GET https://api.github.com/search/issues?q=repo%3Abench%2Fproject+is%3Apr+is%3Amerged+semver+OR+caret+OR+prerelease+OR+beta+OR+updater+OR+update-check&per_page=20 \"HTTP/1.1 200 OK\"\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:httpx:HTTP Request: POST https://api.github.com/repos/bench/project/issues/1/labels \"HTTP/1.1 200 OK\"\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:httpx:HTTP Request: POST https://api.github.com/repos/bench/project/issues/1/comments \"HTTP/1.1 201 Created\"\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:httpx:HTTP Request: POST https://api.github.com/repos/bench/project/issues/1/comments \"HTTP/1.1 201 Created\"\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:httpx:HTTP Request: POST https://api.github.com/repos/bench/project/pulls \"HTTP/1.1 201 Created\"\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:httpx:HTTP Request: POST https://api.github.com/repos/bench/project/issues/1/comments \"HTTP/1.1 201 Created\"\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:rpc_done\n"
 }

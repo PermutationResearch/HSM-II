@@ -1,6 +1,6 @@
 {
   "source": "plans/UNIFIED-MASTER-REVIEW.md A8",
-  "binary_count": 64,
+  "binary_count": 68,
   "target_count": 9,
   "targets": [
     "canonical",
@@ -544,6 +544,38 @@
       "file": "company-os-remote-execd.rs",
       "target": "daemon",
       "notes": "Prototype disposable remote sandbox executor adapter over the typed command lane; capability and company authority remain host-owned."
+    },
+    {
+      "file": "hsm_dylan_eval.rs",
+      "target": "eval",
+      "notes": "Offline paired retrieval evaluation over the Company OS memory search; not a production backend.",
+      "package": "hyper-stigmergy",
+      "cargo_target": "hsm_dylan_eval",
+      "source_path": "src/bin/hsm_dylan_eval.rs"
+    },
+    {
+      "package": "company-os-governed-compiler",
+      "cargo_target": "company-os-governed-compiler",
+      "source_path": "crates/company-os-governed-compiler/src/main.rs",
+      "file": "main.rs",
+      "target": "ops",
+      "notes": "Offline authoring interface for governed analytics candidates; holds no database credentials or network access."
+    },
+    {
+      "package": "company-os-code-index",
+      "cargo_target": "code-index",
+      "source_path": "crates/company-os-code-index/src/main.rs",
+      "file": "main.rs",
+      "target": "ops",
+      "notes": "Local code search index for agents and developers; reads checkouts and writes its own SQLite index."
+    },
+    {
+      "package": "company-os-run-diagnostics",
+      "cargo_target": "company-os-regression-pilot",
+      "source_path": "crates/company-os-run-diagnostics/src/bin/company-os-regression-pilot/main.rs",
+      "file": "main.rs",
+      "target": "eval",
+      "notes": "Runs recorded failures against a baseline and a candidate for the E2B regression pilot."
     }
   ],
   "retired_binaries": [

@@ -1,0 +1,7 @@
+/// Commands in Linux sandboxes at e2b.dev. See README.md.
+Package {
+    name: "e2b"
+    version: "0.1.0"
+    toolchain: "0.0.19"
+    entry: "e2b.main"
+}

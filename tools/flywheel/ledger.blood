@@ -232,7 +232,7 @@ pub fn Ledger.blockers(l: Ledger, id: str) -> Vec<str> {
 
 pub fn Ledger.open_kids(l: Ledger, id: str) -> Vec<str> { [k.clone() for k in l.kids(id) if l.is_open(k)] }
 
-/// Open blockers of `id` and of everything it is part of.
+/// Open blockers of `id` and of what it is part of, up to a parent that is closed.
 pub fn Ledger.holders(l: Ledger, id: str) -> Vec<str> {
     let out: Vec<str> = []
     let at = id.clone()
@@ -241,6 +241,7 @@ pub fn Ledger.holders(l: Ledger, id: str) -> Vec<str> {
         for b in l.blockers(at) { if !out.contains(b) { out.push(b.clone()) } }
         let .Some(issue) = l.find(at) else { break }
         at = issue.parent() ?? break
+        if !l.is_open(at) { break }
     }
     out
 }

@@ -27,15 +27,15 @@ It builds on macOS, where it uses the SQLite that comes with the system.
 
 ## How it works
 
-| Step | File |
-|---|---|
-| Hash files and folders; find what changed | `merkle.blood` |
-| Split files into functions and types with Tree-sitter | `chunk.blood`, `syntax.blood` |
-| Keep everything in one SQLite file | `store.blood`, `sql.blood` |
-| Turn chunks into vectors, once per distinct chunk | `embed.blood`, `sync.blood` |
-| Merge keyword and vector rankings | `search.blood` |
-| Narrow by three-letter sequences, then check the real files | `grep.blood` |
-| Commands, and the server for agents | `main.blood`, `mcp.blood` |
+| Step                                                        | File                          |
+| ----------------------------------------------------------- | ----------------------------- |
+| Hash files and folders; find what changed                   | `merkle.blood`                |
+| Split files into functions and types with Tree-sitter       | `chunk.blood`, `syntax.blood` |
+| Keep everything in one SQLite file                          | `store.blood`, `sql.blood`    |
+| Turn chunks into vectors, once per distinct chunk           | `embed.blood`, `sync.blood`   |
+| Merge keyword and vector rankings                           | `search.blood`                |
+| Narrow by three-letter sequences, then check the real files | `grep.blood`                  |
+| Commands, and the server for agents                         | `main.blood`, `mcp.blood`     |
 
 - **What is stored:** paths, line ranges, hashes, vectors, and word and trigram indexes, in `~/.local/state/code-index/index.sqlite` (or `$CODE_INDEX_DB`), readable only by you. Source lines are not stored. The word index still reveals which words a file contains, so treat the file as private.
 - **Results are read from disk.** A chunk that changed since indexing is left out rather than shown wrong.
@@ -58,33 +58,35 @@ node --test cli.test.mjs    # the built program, from outside; CODE_INDEX_BIN pi
 
 Measured 2026-12-23 on one Mac, both as optimized builds.
 
-| | Result |
-|---|---|
-| Whole repository: 38,418 files, 457,629 chunks | same files, lines and hashes |
-| 5,356 vectors, 68 of them computed fresh by each | same bytes |
-| 198 searches over `crates/` | same hits, order and scores |
-| 147 exact and regular expression greps over `crates/` | same lines |
-| First index of `research/` (27,251 files), two runs each | Blood 93 s and 94 s, Rust 131 s and 197 s |
-| Most memory during that index | Blood 157 MB, Rust 83 MB |
-| Six processes creating one new index at once | Blood never failed in 60 rounds; Rust failed in 12 of 25 |
+|                                                          | Result                                                   |
+| -------------------------------------------------------- | -------------------------------------------------------- |
+| Whole repository: 38,418 files, 457,629 chunks           | same files, lines and hashes                             |
+| 5,356 vectors, 68 of them computed fresh by each         | same bytes                                               |
+| 198 searches over `crates/`                              | same hits, order and scores                              |
+| 147 exact and regular expression greps over `crates/`    | same lines                                               |
+| First index of `research/` (27,251 files), two runs each | Blood 93 s and 94 s, Rust 131 s and 197 s                |
+| Most memory during that index                            | Blood 157 MB, Rust 83 MB                                 |
+| Six processes creating one new index at once             | Blood never failed in 60 rounds; Rust failed in 12 of 25 |
 
 On a checkout of 11,229 files (three old copies of it, 27,190 files, were indexed before), medians of five to nine:
 
-| | Before | Now |
-|---|---|---|
-| `search`, both signals | 4,788 ms (Rust version) | 150 ms |
-| `status` | 573 ms (Rust version) | 80 ms |
-| `grep` while other programs used the index | 160 s (Rust version) | 0.12 s |
+|                                            | Before                  | Now    |
+| ------------------------------------------ | ----------------------- | ------ |
+| `search`, both signals                     | 4,788 ms (Rust version) | 150 ms |
+| `status`                                   | 573 ms (Rust version)   | 80 ms  |
+| `grep` while other programs used the index | 160 s (Rust version)    | 0.12 s |
 
 `bench/code-index/history.mjs` asks 240 times for a file that a past commit changed, from the commit's subject (`history-2026-12-23.json`). The default search puts one first 146 times, and 200 times in the first five; before the ranking was tuned on half of these questions it was 135 and 189.
 
+Two ranking ideas were replayed on 452 such questions on 2026-12-23 and not kept. Matching word endings ("retries" finds "retry") helped keyword search a little (+0.020 mean reciprocal rank, 95% interval -0.001 to +0.041) but added nothing to the default search, and made the 24 plain questions below worse. Letting a file's other hits count for 20% gave the default search +0.008 (0.000 to +0.015), and +0.003 (-0.028 to +0.033) on 48 fresh questions about `crates/`.
+
 Accuracy on 24 questions with known answers over the 5,489 chunks of `crates/` (`bench/code-index/result-2026-12-23.json`). The Rust version scored the same; since then the default search went to 11, 16, 19 and 0.538:
 
-| Mode | Right file first | In the top 5 | In the top 10 | Mean reciprocal rank | Median time |
-|---|---|---|---|---|---|
-| keyword | 8 | 13 | 15 | 0.430 | 25 ms |
-| vector | 9 | 17 | 18 | 0.503 | 61 ms |
-| hybrid (default) | 10 | 16 | 19 | 0.526 | 70 ms |
+| Mode             | Right file first | In the top 5 | In the top 10 | Mean reciprocal rank | Median time |
+| ---------------- | ---------------- | ------------ | ------------- | -------------------- | ----------- |
+| keyword          | 8                | 13           | 15            | 0.430                | 25 ms       |
+| vector           | 9                | 17           | 18            | 0.503                | 61 ms       |
+| hybrid (default) | 10               | 16           | 19            | 0.526                | 70 ms       |
 
 Hybrid finds more than keyword search alone. Its lead over vector search is one question, too small to mean much on 24.
 

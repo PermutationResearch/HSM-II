@@ -30,7 +30,7 @@
 //!   boundary.
 
 pub mod client;
-#[cfg(feature = "e2b")]
+#[cfg(feature = "host")]
 pub mod e2b;
 #[cfg(feature = "host")]
 pub mod executor;
@@ -49,7 +49,7 @@ pub mod server;
 pub mod vibemon;
 
 pub use client::{SandboxClient, SandboxEndpoint};
-#[cfg(feature = "e2b")]
+#[cfg(feature = "host")]
 pub use e2b::{E2bConfig, E2bProvider};
 #[cfg(feature = "host")]
 pub use executor::{RemoteExecutor, RemoteRunReport};

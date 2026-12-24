@@ -168,9 +168,12 @@ fn destroying_or_dropping_a_sandbox_leaves_no_vm() {
     for explicitly in [true, false] {
         let run = Run::new();
         let (sandbox, _client) = boot(&run);
-        #[allow(irrefutable_let_patterns)]
+        #[allow(
+            irrefutable_let_patterns,
+            reason = "only host builds have the other kind"
+        )]
         let SandboxEndpoint::Socket(address) = sandbox.endpoint() else {
-            panic!("a local VM answers on a socket");
+            panic!("a local microVM answers on a loopback socket");
         };
         assert_eq!(vm_processes(&run), 1, "the VM is running");
         if explicitly {

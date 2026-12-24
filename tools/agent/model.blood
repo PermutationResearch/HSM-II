@@ -14,6 +14,8 @@ pub struct Mind {
     pub desk: str
     /// This program, which the engines start again to serve the tools.
     pub me: str
+    /// How much to think, in the engine's own words; empty for its default.
+    pub think: str = ""
 }
 
 /// One turn: from a prompt until the model stops by itself.
@@ -50,17 +52,41 @@ pub fn claude_program() -> Option<str> needs { Machine } {
 }
 
 priv fn Shop.server_words(s: Shop) -> Vec<str> {
-    ["tools", "--root", s.root.clone(), "--scratch", s.scratch.clone(), "--log", s.log.clone(), "--network", match s.network { .None => "none", .Local => "local", .All => "all" }]
+    let words: Vec<str> = ["tools", "--root", s.root.clone(), "--scratch", s.scratch.clone(), "--log", s.log.clone(), "--network", match s.network { .None => "none", .Local => "local", .All => "all" }]
+    if s.looking { words.push("--looking") }
+    words
 }
 
 /// Runs a program and gives back its output even if it fails.
 priv fn listen(cmd: std.sys.Command, seconds: u64) -> std.sys.Output needs { Machine } fails { Failed } {
-    let c = cmd.clone()
-    c.timeout_ns = seconds * 1_000_000_000
-    try { std.sys.Process.run_status(c)? } catch {
-        std.sys.IoError { kind, .. } if kind is .TimedOut => fail Failed { why: "out of time" },
+    try { hear(cmd, seconds)? } catch {
         std.sys.IoError { kind, .. } => fail Failed { why: "cannot run ${cmd.program}: ${kind.message()}" },
+        Failed { why } => fail Failed { why },
     }
+}
+
+priv fn hear(cmd: std.sys.Command, seconds: u64) -> std.sys.Output needs { Machine } fails { Failed, std.sys.IoError } {
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true })?
+    let until = std.sys.Clock.wall().ns + seconds.to_i64() * 1_000_000_000
+    let out = std.bytes.Bytes.new()
+    let err = std.bytes.Bytes.new()
+    let status = std.sys.Exit.Unknown
+    while true {
+        let said = try child.read_stdout_within(mut out, 100_000_000)
+        let _ = try child.read_stderr_within(mut err, 1_000_000)
+        if Halt.asked() { child.abort(); fail Failed { why: "stopped" } }
+        if std.sys.Clock.wall().ns > until { child.abort(); fail Failed { why: "out of time" } }
+        if said is .Ok(n) && n > 0 { continue }
+        // Something left running may hold the output open for ever.
+        let done = try child.try_wait()
+        if done is .Ok(.Some(exit)) { status = exit; break }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    // What it said last may have come after we looked.
+    while (try child.read_stdout_within(mut out, 1_000_000)) is .Ok(n) && n > 0 {}
+    while (try child.read_stderr_within(mut err, 1_000_000)) is .Ok(n) && n > 0 {}
+    child.abort()
+    std.sys.Output { status, stdout: std.text.from_utf8_lossy(out.view_of()), stderr: std.text.from_utf8_lossy(err.view_of()) }
 }
 
 pub fn Mind.turn(m: Mind, s: Shop, prompt: str, talk: str, budget: f64, seconds: u64) -> Turn needs { Machine } fails { Failed } {
@@ -73,17 +99,24 @@ pub fn Mind.turn(m: Mind, s: Shop, prompt: str, talk: str, budget: f64, seconds:
 }
 
 /// Claude runs its own loop, with no tools but ours.
-priv fn Mind.claude(m: Mind, s: Shop, prompt: str, talk: str, budget: f64, seconds: u64) -> Turn needs { Machine } fails { Failed } {
+pub fn Mind.claude_command(m: Mind, s: Shop, prompt: str, talk: str, budget: f64, how: [str]) -> std.sys.Command needs { Machine } fails { Failed } {
     let program = claude_program() ?? fail Failed { why: "the Claude program is not installed; set CLAUDE_BIN" }
     let servers = "{\"mcpServers\":{\"agent\":{\"command\":${std.json.encode(m.me)},\"args\":${std.json.encode(s.server_words())}}}}"
     let cmd = std.sys.command("/usr/bin/env")
     // Our few tools are always needed, so they should not have to be looked up.
-    for a in ["ENABLE_TOOL_SEARCH=false", "MCP_TOOL_TIMEOUT=900000", program, "--print", "--output-format", "json", "--tools", "", "--strict-mcp-config", "--mcp-config", servers, "--allowedTools", "mcp__agent", "--permission-mode", "dontAsk", "--setting-sources", "", "--disable-slash-commands", "--system-prompt", m.rules.clone(), "--max-budget-usd", std.text.fmt_f64_fixed(std.num.max(budget, 0.0001), 4)] { std.sys.arg(mut cmd, a) }
+    for a in ["ENABLE_TOOL_SEARCH=false", "MCP_TOOL_TIMEOUT=900000", program, "--print", "--tools", "", "--strict-mcp-config", "--mcp-config", servers, "--allowedTools", "mcp__agent", "--permission-mode", "dontAsk", "--setting-sources", "", "--disable-slash-commands", "--system-prompt", m.rules.clone(), "--max-budget-usd", std.text.fmt_f64_fixed(std.num.max(budget, 0.0001), 4)] { std.sys.arg(mut cmd, a) }
+    for a in how { std.sys.arg(mut cmd, a) }
     if !m.model.is_empty() { std.sys.arg(mut cmd, "--model"); std.sys.arg(mut cmd, m.model) }
+    if !m.think.is_empty() { std.sys.arg(mut cmd, "--effort"); std.sys.arg(mut cmd, m.think) }
     if !talk.is_empty() { std.sys.arg(mut cmd, "--resume"); std.sys.arg(mut cmd, talk) }
     std.sys.arg(mut cmd, "--")
     std.sys.arg(mut cmd, prompt)
     std.sys.in_dir(mut cmd, s.root)
+    cmd
+}
+
+priv fn Mind.claude(m: Mind, s: Shop, prompt: str, talk: str, budget: f64, seconds: u64) -> Turn needs { Machine } fails { Failed } {
+    let cmd = m.claude_command(s, prompt, talk, budget, ["--output-format", "json"])?
     let out = listen(cmd, seconds)?
     let read = try std.json.decode<ClaudeReply>(std.text.trim(out.stdout))
     let .Ok(r) = read else { fail Failed { why: "claude: ${clip(std.text.trim("${out.stderr}\n${out.stdout}"), 600)}" } }
@@ -111,6 +144,7 @@ priv fn Mind.codex(m: Mind, s: Shop, prompt: str, talk: str, seconds: u64) -> Tu
         "-c", "mcp_servers.agent.default_tools_approval_mode=\"approve\"", "-c", "mcp_servers.agent.tool_timeout_sec=900",
         "-c", "developer_instructions=${std.json.encode(m.rules)}"] { std.sys.arg(mut cmd, a) }
     if !m.model.is_empty() { std.sys.arg(mut cmd, "--model"); std.sys.arg(mut cmd, m.model) }
+    if !m.think.is_empty() { std.sys.arg(mut cmd, "-c"); std.sys.arg(mut cmd, "model_reasoning_effort=${std.json.encode(m.think)}") }
     std.sys.arg(mut cmd, "--")
     if !talk.is_empty() { std.sys.arg(mut cmd, talk) }
     std.sys.arg(mut cmd, prompt)
@@ -161,6 +195,7 @@ priv fn Mind.omp(m: Mind, s: Shop, prompt: str, talk: str, budget: f64, seconds:
     for a in ["--print", "--mode", "json", "--tools=", "--only-mcp", "agent", "--no-extensions", "--no-skills", "--no-rules", "--no-context-files", "--no-lsp", "--no-title", "--auto-approve",
         "--session-dir", std.path.join(home, "sessions"), "--system-prompt", m.rules.clone(), "--max-cost", std.text.fmt_f64_fixed(std.num.max(budget, 0.0001), 4)] { std.sys.arg(mut cmd, a) }
     if !m.model.is_empty() { std.sys.arg(mut cmd, "--model"); std.sys.arg(mut cmd, m.model) }
+    if !m.think.is_empty() { std.sys.arg(mut cmd, "--thinking"); std.sys.arg(mut cmd, m.think) }
     if !talk.is_empty() { std.sys.arg(mut cmd, "--continue") }
     std.sys.arg(mut cmd, prompt)
     std.sys.in_dir(mut cmd, home)

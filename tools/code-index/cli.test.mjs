@@ -1,7 +1,16 @@
 // Drives the built program from outside. CODE_INDEX_BIN picks another binary.
 import assert from "node:assert/strict";
 import { execFile, spawn, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -27,9 +36,17 @@ function fixture(t, files) {
 }
 
 test("an agent can search and grep over MCP", (t) => {
-  const f = fixture(t, { "src/a.rs": "fn say_hello() {}\n", "long.txt": `${"é".repeat(900)}needle\n` });
+  const f = fixture(t, {
+    "src/a.rs": "fn say_hello() {}\n",
+    "long.txt": `${"é".repeat(900)}needle\n`,
+  });
   writeFileSync(join(f.dir, "secret.txt"), "outside marker");
-  const call = (id, name, args) => ({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } });
+  const call = (id, name, args) => ({
+    jsonrpc: "2.0",
+    id,
+    method: "tools/call",
+    params: { name, arguments: args },
+  });
   const requests = [
     { jsonrpc: "2.0", id: 0, method: "initialize", params: {} },
     { jsonrpc: "2.0", method: "notifications/initialized" },
@@ -46,7 +63,10 @@ test("an agent can search and grep over MCP", (t) => {
   const input = `${requests.map((r) => JSON.stringify(r)).join("\n")}\nnot json`;
   const out = spawnSync(bin, [...f.args, "mcp"], { input, encoding: "utf8" });
   assert.equal(out.status, 0, out.stderr);
-  const replies = out.stdout.trim().split("\n").map((line) => JSON.parse(line));
+  const replies = out.stdout
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
   assert.equal(replies.length, 11, "the notification gets no reply");
   assert.equal(replies[0].result.protocolVersion, "2025-06-18");
   assert.equal(replies[1].id, "one");
@@ -71,7 +91,10 @@ test("searching does not wait for a writer when nothing changed", (t) => {
   t.after(() => writer.close());
   writer.exec("BEGIN IMMEDIATE");
   const options = { encoding: "utf8", timeout: 10_000 };
-  for (const words of [["grep", "say_"], ["search", "--mode", "keyword", "hello"]]) {
+  for (const words of [
+    ["grep", "say_"],
+    ["search", "--mode", "keyword", "hello"],
+  ]) {
     const out = spawnSync(bin, [...f.args, ...words], options);
     assert.equal(out.status, 0, `${words[0]}: ${out.stderr || "timed out"}`);
     assert.match(out.stdout, /a\.rs/);
@@ -93,8 +116,15 @@ test("the index is private and holds no source line", (t) => {
 test("concurrent first syncs leave one clean index", async (t) => {
   // Several rounds, because the first openers of a new file collide only sometimes.
   for (let round = 0; round < 8; round++) {
-    const f = fixture(t, Object.fromEntries(Array.from({ length: 10 }, (_, i) => [`f${i}.rs`, `fn shared_${i}() {}\n`])));
-    await Promise.all(Array.from({ length: 6 }, () => promisify(execFile)(bin, [...f.args, "sync"])));
+    const f = fixture(
+      t,
+      Object.fromEntries(
+        Array.from({ length: 10 }, (_, i) => [`f${i}.rs`, `fn shared_${i}() {}\n`]),
+      ),
+    );
+    await Promise.all(
+      Array.from({ length: 6 }, () => promisify(execFile)(bin, [...f.args, "sync"])),
+    );
     const status = JSON.parse(f.run("status").stdout);
     assert.deepEqual([status.files, status.chunks], [10, 10]);
   }
@@ -122,14 +152,24 @@ test("commands print what scripts rely on", (t) => {
   const f = fixture(t, { "a.rs": "fn alpha() {}\n", "b/c.rs": "fn beta() {}\n" });
   assert.equal(f.run("status").stdout, `not indexed: ${f.root}\n`);
   assert.equal(f.run("sync").stdout, "2 files; 2 updated, 0 removed\n");
-  assert.equal(f.run("grep", "-e", "alpha|beta").stdout, "a.rs:1:fn alpha() {}\nb/c.rs:1:fn beta() {}\n");
+  assert.equal(
+    f.run("grep", "-e", "alpha|beta").stdout,
+    "a.rs:1:fn alpha() {}\nb/c.rs:1:fn beta() {}\n",
+  );
   assert.equal(f.run("grep", "fn", "--path", "b").stdout, "b/c.rs:1:fn beta() {}\n");
   assert.equal(f.run("grep", "fn", "--limit", "1").stdout, "a.rs:1:fn alpha() {}\n");
   assert.equal(f.run("grep", "--", "-e").stdout, "");
   assert.equal(f.run("search", "alpha", "--mode", "keyword").stdout, "a.rs:1-1  [keyword]\n");
   const found = JSON.parse(f.run("search", "alpha", "--mode", "keyword", "--json").stdout);
   assert.deepEqual(Object.keys(found), ["hits", "note"]);
-  assert.deepEqual(Object.keys(found.hits[0]), ["path", "start_line", "end_line", "score", "signals", "text"]);
+  assert.deepEqual(Object.keys(found.hits[0]), [
+    "path",
+    "start_line",
+    "end_line",
+    "score",
+    "signals",
+    "text",
+  ]);
   // The checkout may also be named after the command.
   const after = spawnSync(bin, ["status", ...f.args], { encoding: "utf8" });
   assert.equal(JSON.parse(after.stdout).files, 2);

@@ -1,26 +1,104 @@
 [
- {"q": "how much money does a virtual machine run cost per second", "files": ["crates/company-os-remote-exec/src/provider.rs"]},
- {"q": "stop a compromised worker from widening its own permissions", "files": ["crates/company-os-run-capability/src/lib.rs"]},
- {"q": "decide whether a bash command only reads or also changes things", "files": ["crates/company-os-run-capability/src/shell_effect.rs"]},
- {"q": "cut a long tool output down and record what was dropped", "files": ["crates/hsm-agent-context/src/estimate.rs"]},
- {"q": "how many tokens is this text", "files": ["crates/hsm-agent-context/src/token_count.rs", "crates/hsm-agent-context/src/estimate.rs"]},
- {"q": "pick which old memories should be merged together", "files": ["crates/company-os-core/src/memory_consolidation.rs"]},
- {"q": "refuse to change the database when the migration file was never committed", "files": ["crates/company-os-core/src/migration_provenance.rs"]},
- {"q": "try a failed workflow step again with increasing delay", "files": ["crates/company-os-core/src/step_policy.rs"]},
- {"q": "put a run to sleep until some external condition becomes true", "files": ["crates/company-os-core/src/wait_condition.rs"]},
- {"q": "make sure one customer cannot see another customer's rows", "files": ["crates/company-os-core/src/tenant.rs"]},
- {"q": "should the watching model interrupt the running agent", "files": ["crates/company-os-core/src/run_advisor.rs"]},
- {"q": "find a tool by describing it when not all tools are loaded", "files": ["crates/hsm-agent-tools/src/tool_search.rs"]},
- {"q": "limit how deep and how long a user-written program may run", "files": ["crates/company-os-world/src/eval.rs"]},
- {"q": "parse parentheses and symbols into an expression tree", "files": ["crates/company-os-world/src/reader.rs"]},
- {"q": "how much stock to reorder when demand is uncertain", "files": ["crates/company-os-decision-engine/src/inventory.rs"]},
- {"q": "reproducible random numbers from a fixed seed", "files": ["crates/company-os-decision-engine/src/stats.rs"]},
- {"q": "keep an interactive terminal attached to a background coding session", "files": ["crates/companyos-device/src/terminal.rs", "crates/companyos-device/src/pty.rs"]},
- {"q": "continue a conversation after a crash without running the same tool twice", "files": ["crates/hsm-agent-runtime/src/resume.rs"]},
- {"q": "keep the start of the prompt identical so the provider cache is reused", "files": ["crates/hsm-agent-transport/src/cache_identity.rs"]},
- {"q": "check that a tool server entry in the settings file is valid", "files": ["crates/hsm-agent-tools/src/mcp_config.rs"]},
- {"q": "call the agent from Python", "files": ["crates/hsm-agent-bindings/src/python.rs", "crates/hsm-agent-bindings/src/blocking.rs"]},
- {"q": "reject oversized or deeply nested GraphQL before parsing it", "files": ["crates/company-os-governed-compiler/src/graphql/limits.rs"]},
- {"q": "what a helper agent must report when it finishes its work", "files": ["crates/company-os-core/src/subagent_close.rs"]},
- {"q": "work out how far a message got: sent, received, or acted on", "files": ["crates/company-os-core/src/ack.rs"]}
+  {
+    "q": "how much money does a virtual machine run cost per second",
+    "files": ["crates/company-os-remote-exec/src/provider.rs"]
+  },
+  {
+    "q": "stop a compromised worker from widening its own permissions",
+    "files": ["crates/company-os-run-capability/src/lib.rs"]
+  },
+  {
+    "q": "decide whether a bash command only reads or also changes things",
+    "files": ["crates/company-os-run-capability/src/shell_effect.rs"]
+  },
+  {
+    "q": "cut a long tool output down and record what was dropped",
+    "files": ["crates/hsm-agent-context/src/estimate.rs"]
+  },
+  {
+    "q": "how many tokens is this text",
+    "files": [
+      "crates/hsm-agent-context/src/token_count.rs",
+      "crates/hsm-agent-context/src/estimate.rs"
+    ]
+  },
+  {
+    "q": "pick which old memories should be merged together",
+    "files": ["crates/company-os-core/src/memory_consolidation.rs"]
+  },
+  {
+    "q": "refuse to change the database when the migration file was never committed",
+    "files": ["crates/company-os-core/src/migration_provenance.rs"]
+  },
+  {
+    "q": "try a failed workflow step again with increasing delay",
+    "files": ["crates/company-os-core/src/step_policy.rs"]
+  },
+  {
+    "q": "put a run to sleep until some external condition becomes true",
+    "files": ["crates/company-os-core/src/wait_condition.rs"]
+  },
+  {
+    "q": "make sure one customer cannot see another customer's rows",
+    "files": ["crates/company-os-core/src/tenant.rs"]
+  },
+  {
+    "q": "should the watching model interrupt the running agent",
+    "files": ["crates/company-os-core/src/run_advisor.rs"]
+  },
+  {
+    "q": "find a tool by describing it when not all tools are loaded",
+    "files": ["crates/hsm-agent-tools/src/tool_search.rs"]
+  },
+  {
+    "q": "limit how deep and how long a user-written program may run",
+    "files": ["crates/company-os-world/src/eval.rs"]
+  },
+  {
+    "q": "parse parentheses and symbols into an expression tree",
+    "files": ["crates/company-os-world/src/reader.rs"]
+  },
+  {
+    "q": "how much stock to reorder when demand is uncertain",
+    "files": ["crates/company-os-decision-engine/src/inventory.rs"]
+  },
+  {
+    "q": "reproducible random numbers from a fixed seed",
+    "files": ["crates/company-os-decision-engine/src/stats.rs"]
+  },
+  {
+    "q": "keep an interactive terminal attached to a background coding session",
+    "files": ["crates/companyos-device/src/terminal.rs", "crates/companyos-device/src/pty.rs"]
+  },
+  {
+    "q": "continue a conversation after a crash without running the same tool twice",
+    "files": ["crates/hsm-agent-runtime/src/resume.rs"]
+  },
+  {
+    "q": "keep the start of the prompt identical so the provider cache is reused",
+    "files": ["crates/hsm-agent-transport/src/cache_identity.rs"]
+  },
+  {
+    "q": "check that a tool server entry in the settings file is valid",
+    "files": ["crates/hsm-agent-tools/src/mcp_config.rs"]
+  },
+  {
+    "q": "call the agent from Python",
+    "files": [
+      "crates/hsm-agent-bindings/src/python.rs",
+      "crates/hsm-agent-bindings/src/blocking.rs"
+    ]
+  },
+  {
+    "q": "reject oversized or deeply nested GraphQL before parsing it",
+    "files": ["crates/company-os-governed-compiler/src/graphql/limits.rs"]
+  },
+  {
+    "q": "what a helper agent must report when it finishes its work",
+    "files": ["crates/company-os-core/src/subagent_close.rs"]
+  },
+  {
+    "q": "work out how far a message got: sent, received, or acted on",
+    "files": ["crates/company-os-core/src/ack.rs"]
+  }
 ]

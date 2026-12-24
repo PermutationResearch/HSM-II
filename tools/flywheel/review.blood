@@ -1,0 +1,258 @@
+namespace flywheel
+
+/// What an issue of this type should say, and why.
+priv fn sections(kind: str) -> Vec<(str, str)> {
+    match kind {
+        "bug" => [("Steps to Reproduce", "Describe how to reproduce the bug"), ("Acceptance Criteria", "Define criteria to verify completion")],
+        "task" | "feature" => [("Acceptance Criteria", "Define criteria to verify completion")],
+        "epic" => [("Success Criteria", "Define high-level success criteria")],
+        _ => [],
+    }
+}
+
+/// Whether the issue has the section, as a heading or in the field for it.
+priv fn Issue.says(i: Issue, section: str) -> bool {
+    if section == "Acceptance Criteria" && !i.acceptance_criteria.is_empty() { return true }
+    let want = std.text.ascii_lower_str(section)
+    for line in std.text.lines(i.description) {
+        if line.starts_with("#") && std.text.ascii_lower_str(line).contains(want) { return true }
+    }
+    false
+}
+
+/// Issues that leave out what the next one to read them needs. Exit 1 if any do.
+pub fn missing_sections(issues: [Issue], json: bool) -> (str, u8) {
+    let rows: Vec<str> = []
+    let text: str = ""
+    let total: u64 = 0
+    for i in issues {
+        let gone = [s.clone() for s in sections(i.issue_type) if !i.says(s.0)]
+        if gone.is_empty() { continue }
+        total += gone.len()
+        let names = ["## ${s.0}" for s in gone]
+        let hints = ["{\"section\":\"## ${s.0}\",\"hint\":\"${s.1}\"}" for s in gone]
+        rows.push("{\"id\":${std.json.encode(i.id)},\"title\":${std.json.encode(i.title)},\"type\":${std.json.encode(i.issue_type)},\"missing\":${std.json.encode(names)},\"warnings\":${gone.len()},\"suggestions\":${listed(hints)}}")
+        text.push("${line_of(i)}    lacks ${std.text.join(names, ", ")}\n")
+    }
+    let exit: u8 = if rows.is_empty() { 0 } else { 1 }
+    if json { return ("{\"total\":$total,\"issues\":${rows.len()},\"results\":${listed(rows)}}", exit) }
+    if rows.is_empty() { return ("Nothing is missing in ${issues.len()} issues.", exit) }
+    ("$text\n$total sections missing in ${rows.len()} of ${issues.len()} issues.\n", exit)
+}
+
+/// The commit `given` means: a git ref, or the last one before a date or an age such as `7d`.
+priv fn commit_at(dir: str, given: str, now: str) -> str needs { Disk } fails { Refused } {
+    if given.starts_with("-") || given.is_empty() { fail against("give a commit, a date, or an age such as 7d") }
+    let named: Option<str> = try git(dir, ["rev-parse", "--verify", "--quiet", "$given^{commit}"])
+    if named is .Some(sha) { return std.text.trim(sha) }
+    let date = since_date(given, now)
+    // Git takes any words for a date, and reads what it does not know as now.
+    let _ = moment(date)?
+    let sha = std.text.trim(git(dir, ["rev-list", "-1", "--before=$date", "HEAD"])?)
+    if sha.is_empty() { fail against("there is no commit before $given") }
+    sha
+}
+
+/// Closed issues by type, the most urgent first, for release notes.
+pub fn Ledger.changelog(l: Ledger, since: str, now: str, json: bool) -> str needs { Disk } fails { Refused } {
+    let from = if since.is_empty() { "" } else {
+        let ref: Option<str> = if since.starts_with("-") { .None } else { try git(l.dir, ["rev-parse", "--verify", "--quiet", "$since^{commit}"]) }
+        match ref {
+            .Some(sha) => moment(std.text.trim(git(l.dir, ["show", "-s", "--format=%cI", std.text.trim(sha)])?))?,
+            .None => { let date = since_date(since, now); let exact = moment(date)?; if date.len() == 10 { date } else { exact } },
+        }
+    }
+    // Without the Z, as a time with a fraction sorts before one that ends in it.
+    let start = std.text.trim_matches(from, "Z")
+    let done = [row.issue.clone() for row in l.rows if row.issue.status == "closed" && row.issue.closed_at >= start]
+    done.sort_by { a, b => if a.priority != b.priority { a.priority.cmp(b.priority) } else { b.closed_at.cmp(a.closed_at) } }
+    let known: Vec<(str, str)> = [("feature", "Features"), ("bug", "Bug Fixes"), ("epic", "Epics"), ("task", "Tasks")]
+    for i in done {
+        let named = false
+        for k in known { if k.0 == i.issue_type { named = true } }
+        if !named { known.push((i.issue_type.clone(), i.issue_type.clone())) }
+    }
+    let groups: Vec<str> = []
+    let text = "Changelog since ${if since.is_empty() { "the start" } else { since }} (${done.len()} closed issues)\n"
+    for k in known {
+        let own = [i.clone() for i in done if i.issue_type == k.0]
+        if own.is_empty() { continue }
+        let rows = ["{\"id\":${std.json.encode(i.id)},\"title\":${std.json.encode(i.title)},\"priority\":\"P${i.priority}\",\"closed_at\":\"${i.closed_at}\"}" for i in own]
+        groups.push("{\"issue_type\":${std.json.encode(k.0)},\"label\":${std.json.encode(k.1)},\"issues\":${listed(rows)}}")
+        text.push("\n${k.1}:\n")
+        for i in own { text.push("- [P${i.priority}] ${i.id} ${i.title}\n") }
+    }
+    if json { "{\"since\":${std.json.encode(if since.is_empty() { "all" } else { since })},\"until\":\"$now\",\"total_closed\":${done.len()},\"groups\":${listed(groups)}}" } else { text }
+}
+
+/// How many of `issues` have each status, label and so on.
+pub fn count_by(issues: [Issue], field: str, json: bool) -> str fails { Refused } {
+    let counts: Map<str, u64> = Map.new()
+    let names: Vec<str> = []
+    for i in issues {
+        let own: Vec<str> = match field {
+            "status" => [i.status.clone()],
+            "priority" => ["P${i.priority}"],
+            "type" => [i.issue_type.clone()],
+            "assignee" => [if i.assignee.is_empty() { "(unassigned)" } else { i.assignee.clone() }],
+            "label" => if i.labels.is_empty() { ["(no labels)"] } else { i.labels.clone() },
+            _ => fail against("--by is status, priority, type, assignee or label"),
+        }
+        for name in own {
+            if counts.lookup(name) is .None { names.push(name.clone()) }
+            counts.insert(name.clone(), (counts.lookup(name) ?? 0) + 1)
+        }
+    }
+    names.sort()
+    if json { return "{\"total\":${issues.len()},\"groups\":${listed(["{\"group\":${std.json.encode(n)},\"count\":${counts.lookup(n) ?? 0}}" for n in names])}}" }
+    let out: str = ""
+    for n in names { out.push("${counts.lookup(n) ?? 0}\t$n\n") }
+    out
+}
+
+/// An issue as an earlier ledger had it.
+@derive(std.Json)
+priv struct Was { id: str, title: str = "", status: str = "open", priority: u64 = 2, assignee: str = "", description: str = "", labels: Vec<str> = [], updated_at: str = "" }
+
+/// What became of the issues since `since`.
+pub fn Ledger.diff(l: Ledger, since: str, now: str, json: bool) -> str needs { Disk } fails { Refused } {
+    let sha = commit_at(l.dir, since, now)?
+    let before: Map<str, Was> = Map.new()
+    let ids: Vec<str> = []
+    for line in std.text.lines(git(l.dir, ["show", "$sha:./issues.jsonl"])?) {
+        let read = try std.json.decode<Was>(line)
+        if read is .Ok(w) { ids.push(w.id.clone()); before.insert(w.id.clone(), w.clone()) }
+    }
+    let new: Vec<Issue> = []
+    let closed: Vec<Issue> = []
+    let reopened: Vec<Issue> = []
+    let deleted: Vec<Issue> = []
+    let changed: Vec<Issue> = []
+    let how: Vec<Vec<str>> = []
+    for row in l.rows {
+        let i = row.issue.clone()
+        let .Some(w) = before.lookup(i.id) else {
+            if i.status != "tombstone" { new.push(i) }
+            continue
+        }
+        if i.status == "tombstone" { if w.status != "tombstone" { deleted.push(i) }; continue }
+        if i.status == "closed" && !is_over(w.status) { closed.push(i); continue }
+        if i.open() && is_over(w.status) { reopened.push(i); continue }
+        let what: Vec<str> = []
+        if i.title != w.title { what.push("title") }
+        if i.status != w.status { what.push("status ${w.status} to ${i.status}") }
+        if i.priority != w.priority { what.push("priority P${w.priority} to P${i.priority}") }
+        if i.assignee != w.assignee { what.push("assignee") }
+        if i.description != w.description { what.push("description") }
+        if i.labels != w.labels { what.push("labels") }
+        if what.is_empty() && i.updated_at != w.updated_at { what.push("other fields") }
+        if !what.is_empty() { changed.push(i); how.push(what) }
+    }
+    let lost = [id.clone() for id in ids if l.find(id) is .None]
+    if json {
+        let mods: Vec<str> = []
+        for k in 0..changed.len() { mods.push("{\"issue_id\":${std.json.encode(changed[k].id)},\"title\":${std.json.encode(changed[k].title)},\"changes\":${std.json.encode(how[k])}}") }
+        return "${l.origin(now)},\"resolved_revision\":\"$sha\",\"diff\":{\"new_issues\":${listed([l.row_json(i) for i in new])},\"closed_issues\":${listed([l.row_json(i) for i in closed])},\"reopened_issues\":${listed([l.row_json(i) for i in reopened])},\"removed_issues\":${std.json.encode([i.id.clone() for i in deleted])},\"lost_issues\":${std.json.encode(lost)},\"modified_issues\":${listed(mods)}}}"
+    }
+    let out = "Since ${sha[0..10]}: ${new.len()} new, ${closed.len()} closed, ${reopened.len()} reopened, ${deleted.len()} deleted, ${changed.len()} changed\n"
+    for part in [("New", new), ("Closed", closed), ("Reopened", reopened), ("Deleted", deleted)] {
+        if part.1.is_empty() { continue }
+        out.push("\n${part.0}:\n")
+        for i in part.1 { out.push(line_of(i)) }
+    }
+    if !changed.is_empty() { out.push("\nChanged:\n") }
+    for k in 0..changed.len() { out.push("${line_of(changed[k])}    ${std.text.join(how[k], ", ")}\n") }
+    if !lost.is_empty() { out.push("\nGone without a trace:\n${std.text.join(lost, "\n")}\n") }
+    out
+}
+
+/// Whether `text` names the issue, rather than a child of it or a longer name.
+pub fn names(text: str, id: str) -> bool {
+    let from: u64 = 0
+    while true {
+        let at = from + (std.text.find(text[from..text.len()].clone(), id) ?? return false)
+        let end = at + id.len()
+        let before = at == 0 || !in_name(text.byte(at - 1))
+        let after = end == text.len() || !in_name(text.byte(end)) && !(text.byte(end) == 46 && end + 1 < text.len() && in_name(text.byte(end + 1)))
+        if before && after { return true }
+        from = end
+    }
+    false
+}
+
+/// A letter, a digit or `-`.
+priv fn in_name(c: u8) -> bool { c >= 48 && c <= 57 || c >= 97 && c <= 122 || c >= 65 && c <= 90 || c == 45 }
+
+/// Issues worked on in the commits that changed `paths`: claimed or closed
+/// there, or named in the message. Being filed in one says nothing.
+pub fn Ledger.touched(l: Ledger, paths: [str], now: str, json: bool) -> str needs { Disk } fails { Refused } {
+    if paths.is_empty() { fail against("give a file or a folder") }
+    let ask: Vec<str> = ["log", "--no-color", "--format=%H%x09%B%x01", "--"]
+    for path in paths { ask.push(path.clone()) }
+    let found: Vec<Issue> = []
+    let at: Map<str, Vec<str>> = Map.new()
+    let moved: Map<str, Vec<str>> = Map.new()
+    for e in events(l.dir, "", "")? { if e.event_type != "created" { note(mut moved, e.commit_sha, e.bead_id) } }
+    for record in std.text.split(git(std.path.parent(l.dir) ?? ".", ask)?, "\x01") {
+        let part = std.text.trim(record)
+        let gap = std.text.find(part, "\t") ?? continue
+        let sha = part[0..gap].clone()
+        let own = moved.lookup(sha) ?? []
+        for row in l.rows {
+            let id = row.issue.id.clone()
+            if row.issue.status == "tombstone" || !own.contains(id) && !names(part, id) { continue }
+            if at.lookup(id) is .None { found.push(row.issue.clone()) }
+            note(mut at, id, sha)
+        }
+    }
+    found.sort_by { a, b => b.updated_at.cmp(a.updated_at) }
+    let order = [i.clone() for i in found if i.open()]
+    for i in found { if !i.open() { order.push(i.clone()) } }
+    if json {
+        let rows = [plus(l.row_json(i), "commits", std.json.encode(at.lookup(i.id) ?? [])) for i in order]
+        return "${l.origin(now)},\"paths\":${std.json.encode([p.clone() for p in paths])},\"total\":${found.len()},\"issues\":${listed(rows)}}"
+    }
+    if found.is_empty() { return "No commit that changed that claimed, closed or named an issue." }
+    std.text.join([line_of(i) for i in order], "")
+}
+
+/// A ranked issue for a person: what it is, then why it is there.
+priv fn Work.told(w: Work) -> str { "${line_of(w.issue)}    ${std.text.join(w.reasons, " · ")}\n" }
+
+pub fn Ledger.next_text(l: Ledger, now: str) -> str {
+    let able = startable(l.weigh(now))
+    if able.is_empty() { return "Nothing can start now. `flywheel blocked` shows what waits for what." }
+    let w: view Work = able[0]
+    let claim = if w.issue.status == "in_progress" { "" } else { "\nflywheel update ${w.issue.id} --claim\n" }
+    "${w.told()}\n${if w.issue.description.is_empty() { "" } else { "${std.text.trim(w.issue.description)}\n" }}$claim"
+}
+
+pub fn Ledger.triage_text(l: Ledger, now: str) -> str {
+    let works = l.weigh(now)
+    let able = startable(works)
+    let out = "${works.len()} unfinished: ${able.len()} can go on, ${l.with_status("in_progress")} in progress, ${l.blocked().len()} blocked\n\nCan go on:\n"
+    for w in able[0..std.num.min(able.len(), 10)] { out.push(w.told()) }
+    if able.len() > 10 { out.push("(${able.len() - 10} more; `flywheel ready` lists them)\n") }
+    let stuck = [w.clone() for w in works if !w.ready && !w.behind.is_empty() && w.issue.issue_type != "epic"]
+    if !stuck.is_empty() { out.push("\nBlocked, with others waiting:\n") }
+    for w in stuck[0..std.num.min(stuck.len(), 5)] { out.push("${line_of(w.issue)}    waits for ${std.text.join(l.waits_for(w.issue.id), ", ")}; ${w.behind.len()} wait for it\n") }
+    let alerts = l.alerts(now)
+    if !alerts.is_empty() { out.push("\n${alerts.len()} alerts; `flywheel alerts` lists them\n") }
+    out
+}
+
+pub fn Ledger.plan_text(l: Ledger, now: str) -> str {
+    let tracks = l.tracks(now)
+    if tracks.is_empty() { return "Nothing can start now." }
+    let out: str = ""
+    for k in 0..tracks.len() {
+        out.push("${if k > 0 { "\n" } else { "" }}Track ${k + 1}\n")
+        for w in tracks[k] { out.push(line_of(w.issue)) }
+    }
+    out
+}
+
+pub fn alerts_text(alerts: [Alert]) -> str {
+    if alerts.is_empty() { return "No alerts." }
+    std.text.join(["${a.severity}\t${a.issue_id}  ${a.message}\n" for a in alerts], "")
+}

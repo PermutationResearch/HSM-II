@@ -185,9 +185,8 @@ codes and their `company-os failed: … / log: …` stderr contract.
 | `company-os doctor [--company ID] [--limit N]`         | Client preflight (credentials, active company binding, server health) plus the host's authoritative checks. Exit 10 if any check fails.                                                                                                      |
 | `company-os doctor --execution-path codex [--offline]` | The static host check for the native Codex execution path. Needs no running stack (launcher).                                                                                                                                                |
 
-`scripts/company-os-today.mjs` builds on it for the Tern plugin's Today block
-and status count: it puts the stack and login blockers first and adds this
-checkout's Beads backlog (`company_os.tern_today.v1`).
+`scripts/company-os-today.mjs` stays as the Tern prototype; it adds Beads rows
+and the stack check.
 
 ## Local stack
 
@@ -343,13 +342,13 @@ refuses model-driven principals. Review with `approval show` before you decide.
 
 ## Receipts and verification
 
-| Command                                | Purpose                                                                                      |
-| -------------------------------------- | -------------------------------------------------------------------------------------------- |
-| `company-os receipt list` (`receipts`) | List receipts.                                                                               |
-| `company-os receipt show RECEIPT_ID`   | Show one receipt.                                                                            |
-| `company-os receipt verify RECEIPT_ID` | Check a receipt against its source. Exit 10 when a supported verification fails.             |
-| `company-os verify task TASK_ID`       | Replay a task's lifecycle history and compare it with the live projection. Exit 10 on drift. |
-| `company-os verify run RUN_ID`         | The same check for a run.                                                                    |
+| Command                                            | Purpose                                                                                                 |
+| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `company-os receipt list [--limit N]` (`receipts`) | List receipts, newest first. Without `--limit` it returns every receipt the host sends, often hundreds. |
+| `company-os receipt show RECEIPT_ID`               | Show one receipt.                                                                                       |
+| `company-os receipt verify RECEIPT_ID`             | Check a receipt against its source. Exit 10 when a supported verification fails.                        |
+| `company-os verify task TASK_ID`                   | Replay a task's lifecycle history and compare it with the live projection. Exit 10 on drift.            |
+| `company-os verify run RUN_ID`                     | The same check for a run.                                                                               |
 
 Receipt ids carry a family prefix: `terminal:`, `run_event:`, `governance:`, or
 `spend:`. Use the id exactly as `receipt list` prints it, for example

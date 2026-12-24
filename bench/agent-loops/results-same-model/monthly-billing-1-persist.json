@@ -1,26 +1,22 @@
 {
- "agent": "persist",
- "task": "monthly-billing",
- "repeat": 1,
- "model": "openai-codex/gpt-6-luna",
- "exit": 0,
- "seconds": 69.1,
- "usd": 0.005836,
- "replies": 13,
- "input": 26885,
- "cached": 213947,
- "output": 2016,
- "models": [
-  "openai-codex/gpt-6-luna"
- ],
- "accounts": [
-  2
- ],
- "refused": null,
- "diff": "diff --git a/billing/schedule.py b/billing/schedule.py\nindex 2207213..9590b74 100644\n--- a/billing/schedule.py\n+++ b/billing/schedule.py\n@@ -1,25 +1,22 @@\n+import calendar\n from datetime import date\n \n \n def add_months(day, months):\n     index = day.month - 1 + months\n     year, month = day.year + index // 12, index % 12 + 1\n-    if months % 12 == 0:\n-        return day.replace(year=year)\n-    last = {2: 28, 4: 30, 6: 30, 9: 30, 11: 30}.get(month, 31)\n+    last = calendar.monthrange(year, month)[1]\n     return date(year, month, min(day.day, last))\n \n \n def charge_dates(signup, count, months=1):\n-    dates, day = [], signup\n-    for _ in range(count):\n-        day = add_months(day, months)\n-        dates.append(day)\n-    return dates\n+    return [add_months(signup, i * months) for i in range(1, count + 1)]\n \n \n def next_charge(signup, today, months=1):\n-    day = signup\n+    interval = 1\n+    day = add_months(signup, interval * months)\n     while day <= today:\n-        day = add_months(day, months)\n+        interval += 1\n+        day = add_months(signup, interval * months)\n     return day\ndiff --git a/tests/test_schedule.py b/tests/test_schedule.py\nindex fb4fdec..a879b57 100644\n--- a/tests/test_schedule.py\n+++ b/tests/test_schedule.py\n@@ -11,5 +11,15 @@ class ScheduleTest(unittest.TestCase):\n     def test_short_month(self):\n         self.assertEqual(charge_dates(date(2025, 1, 31), 1), [date(2025, 2, 28)])\n \n+    def test_month_end_recovers_after_short_month(self):\n+        self.assertEqual(charge_dates(date(2025, 1, 31), 4), [\n+            date(2025, 2, 28), date(2025, 3, 31), date(2025, 4, 30), date(2025, 5, 31),\n+        ])\n+\n+    def test_leap_day_yearly_plan(self):\n+        self.assertEqual(charge_dates(date(2024, 2, 29), 2, months=12), [\n+            date(2025, 2, 28), date(2026, 2, 28),\n+        ])\n+\n     def test_next_charge(self):\n         self.assertEqual(next_charge(date(2025, 1, 10), date(2025, 3, 10)), date(2025, 4, 10))\n",
- "passed": true,
- "test_output": "----------------------------------------------------------------------\nRan 10 tests in 0.000s\n\nOK\n",
- "claimed_done": true,
- "saw_answers": false,
- "log_tail": "Working...\noc persist: done (check passed)\n`persistent_verify` passed. [oc:done]\n"
+  "agent": "persist",
+  "task": "monthly-billing",
+  "repeat": 1,
+  "model": "openai-codex/gpt-6-luna",
+  "exit": 0,
+  "seconds": 69.1,
+  "usd": 0.005836,
+  "replies": 13,
+  "input": 26885,
+  "cached": 213947,
+  "output": 2016,
+  "models": ["openai-codex/gpt-6-luna"],
+  "accounts": [2],
+  "refused": null,
+  "diff": "diff --git a/billing/schedule.py b/billing/schedule.py\nindex 2207213..9590b74 100644\n--- a/billing/schedule.py\n+++ b/billing/schedule.py\n@@ -1,25 +1,22 @@\n+import calendar\n from datetime import date\n \n \n def add_months(day, months):\n     index = day.month - 1 + months\n     year, month = day.year + index // 12, index % 12 + 1\n-    if months % 12 == 0:\n-        return day.replace(year=year)\n-    last = {2: 28, 4: 30, 6: 30, 9: 30, 11: 30}.get(month, 31)\n+    last = calendar.monthrange(year, month)[1]\n     return date(year, month, min(day.day, last))\n \n \n def charge_dates(signup, count, months=1):\n-    dates, day = [], signup\n-    for _ in range(count):\n-        day = add_months(day, months)\n-        dates.append(day)\n-    return dates\n+    return [add_months(signup, i * months) for i in range(1, count + 1)]\n \n \n def next_charge(signup, today, months=1):\n-    day = signup\n+    interval = 1\n+    day = add_months(signup, interval * months)\n     while day <= today:\n-        day = add_months(day, months)\n+        interval += 1\n+        day = add_months(signup, interval * months)\n     return day\ndiff --git a/tests/test_schedule.py b/tests/test_schedule.py\nindex fb4fdec..a879b57 100644\n--- a/tests/test_schedule.py\n+++ b/tests/test_schedule.py\n@@ -11,5 +11,15 @@ class ScheduleTest(unittest.TestCase):\n     def test_short_month(self):\n         self.assertEqual(charge_dates(date(2025, 1, 31), 1), [date(2025, 2, 28)])\n \n+    def test_month_end_recovers_after_short_month(self):\n+        self.assertEqual(charge_dates(date(2025, 1, 31), 4), [\n+            date(2025, 2, 28), date(2025, 3, 31), date(2025, 4, 30), date(2025, 5, 31),\n+        ])\n+\n+    def test_leap_day_yearly_plan(self):\n+        self.assertEqual(charge_dates(date(2024, 2, 29), 2, months=12), [\n+            date(2025, 2, 28), date(2026, 2, 28),\n+        ])\n+\n     def test_next_charge(self):\n         self.assertEqual(next_charge(date(2025, 1, 10), date(2025, 3, 10)), date(2025, 4, 10))\n",
+  "passed": true,
+  "test_output": "----------------------------------------------------------------------\nRan 10 tests in 0.000s\n\nOK\n",
+  "claimed_done": true,
+  "saw_answers": false,
+  "log_tail": "Working...\noc persist: done (check passed)\n`persistent_verify` passed. [oc:done]\n"
 }

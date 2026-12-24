@@ -4,7 +4,7 @@
   "inventory": {
     "root": "scripts",
     "filename_prefixes": ["company-os", "company_os", "companyos"],
-    "expected_count": 299
+    "expected_count": 300
   },
   "verification_profiles": [
     {
@@ -7795,6 +7795,43 @@
         "status": "script-owned",
         "typed_target": null,
         "parity_test": "scripts/company-os-tenant-isolation-probe.test.mjs",
+        "usage_evidence": null
+      }
+    },
+    {
+      "id": "script:scripts/company-os-tenant-isolation-probe-seed.sql",
+      "version": "1.0.0",
+      "path": "scripts/company-os-tenant-isolation-probe-seed.sql",
+      "capability": "governance-admission",
+      "classification": "contract-verifier-test",
+      "owner": "company-os-core",
+      "inputs": ["an empty throwaway database"],
+      "outputs": ["two companies' fixture rows and exit status"],
+      "side_effects": ["database"],
+      "authority": "not-applicable",
+      "approval_class": "not-applicable",
+      "timeout": {
+        "mode": "fixed",
+        "seconds": 120
+      },
+      "retry_policy": {
+        "strategy": "not-applicable",
+        "max_attempts": 1
+      },
+      "idempotency": {
+        "mode": "inherent",
+        "key_source": null
+      },
+      "receipt_schema": "none",
+      "test_tier": "contract",
+      "deprecation": {
+        "status": "active",
+        "replacement": null
+      },
+      "migration": {
+        "status": "test-only",
+        "typed_target": null,
+        "parity_test": null,
         "usage_evidence": null
       }
     },

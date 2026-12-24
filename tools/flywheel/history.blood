@@ -10,7 +10,7 @@ pub struct Event {
     pub commit_message: str
 }
 
-priv fn git(dir: str, args: [str]) -> str needs { Disk } fails { Refused } {
+pub fn git(dir: str, args: [str]) -> str needs { Disk } fails { Refused } {
     let cmd = std.sys.command("git")
     std.sys.arg(mut cmd, "-C")
     std.sys.arg(mut cmd, dir)
@@ -107,11 +107,12 @@ pub fn Ledger.history_json(l: Ledger, only: str, since: str, at: str, now: str) 
 @derive(std.Json)
 priv struct Hotspot { file_path: str, total_beads: u64, open_beads: u64, closed_beads: u64 }
 
-/// Files most often committed together with a change of some issue's status.
+/// Files most often committed together with claiming or closing some issue.
 pub fn Ledger.hotspots_json(l: Ledger, limit: u64, now: str) -> str needs { Disk } fails { Refused } {
     let beads: Map<str, Vec<str>> = Map.new()
     let ask: Vec<str> = ["log", "--no-walk", "--no-color", "--format=%x01%H", "--name-only"]
     for e in events(l.dir, "", "")? {
+        if e.event_type == "created" { continue }
         if beads.lookup(e.commit_sha) is .None { ask.push(e.commit_sha.clone()) }
         note(mut beads, e.commit_sha, e.bead_id)
     }

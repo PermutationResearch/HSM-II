@@ -28,6 +28,11 @@ priv enum Command {
         patch: bool,
         binary: bool,
     },
+    /// Save the files as they are now as a Git tree, and print its store and id.
+    Tree {
+        @cli.Command(positional: true)
+        name: str,
+    },
     /// Merge the changes into the folder the checkout came from.
     Apply {
         @cli.Command(positional: true)
@@ -89,6 +94,14 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio } fails { Refused, std.sys
             let done = p.work_done(r)?
             say(if c.json { "{\"changes\":${std.json.encode(named(done.1))},\"kept_in_checkout\":${done.2}}" } else { lines_of(done.1) })?
             if done.2 > 0 && !c.json { std.sys.Stdio.eprintln("${done.2} changed in .beads, which stay in the checkout") }
+        },
+        .Tree { name } => {
+            let r = p.find(name)?
+            let lock = hold(std.path.join(p.state, "$name/lock"))?
+            defer std.sys.Fs.close_quiet(move lock)
+            let store = p.store(name)
+            let tree = p.repo(r).snapshot()?
+            say(if c.json { "{\"store\":${std.json.encode(store)},\"tree\":\"$tree\"}" } else { "$store $tree" })?
         },
         .Apply { name, dry_run, force } => {
             let r = p.find(name)?

@@ -1,0 +1,104 @@
+namespace agent
+
+/// One line from a pipe, or none at its end.
+priv fn next_line(mut input: std.bytes.Bytes) -> Option<str> needs { std.sys.Stdio } fails { std.sys.IoError } {
+    while true {
+        for k in 0..input.len() {
+            if input.view_of()[k] != 10 { continue }
+            let line = std.text.from_utf8_lossy(input.view_of()[0..k])
+            input.consume(k + 1)
+            return .Some(line)
+        }
+        if std.sys.Stdio.read_in(mut input)? == 0 {
+            if input.len() == 0 { return .None }
+            let rest = std.text.from_utf8_lossy(input.view_of())
+            input.clear()
+            return .Some(rest)
+        }
+    }
+    .None
+}
+
+/// Lets the person type, starting with what came in during the last answer.
+priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, root: str, commands: [str]) -> Option<str> needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { std.sys.IoError } {
+    let tty: std.os.Fd = std.os.from_raw(1i32)
+    defer { let _ = std.os.into_raw(move tty) }
+    std.sys.Stdio.write_out("\u{1b}[?2004h")?
+    let up: u64 = 0
+    let drawn: str = ""
+    let early: Vec<u8> = []
+    std.sync.Shared.with_mutex(typed) { mut t => { early = t.clone(); t.clear() } }
+    // `line` itself may also hold keys, which came after a return.
+    let asked = line.take(early)
+    while true {
+        let size = try std.sys.Tty.winsize(tty)
+        let (cols, high): (u64, u64) = match size { .Ok(s) if s.cols > 0 && s.rows > 0 => (s.cols.to_u64(), s.rows.to_u64()), _ => (80, 24) }
+        if asked is .Send || asked is .Quit { line.at = line.text.len() }
+        let r = line.rows(cols)
+        // Only what fits; the part with the cursor when not all of it does.
+        let most = std.num.max(high, 3) - 1
+        let first = if r.row >= most { r.row + 1 - most } else { 0 }
+        let last = std.num.min(r.rows.len(), first + most)
+        let back: str = if up > 0 { "\u{1b}[${up}A" } else { "" }
+        let seen: Vec<str> = []
+        for k in first..last { seen.push(r.rows[k].clone()) }
+        let out: str = "\r$back\u{1b}[J${std.text.join(seen, "\r\n")}"
+        let below = last - 1 - r.row
+        if below > 0 { out.push("\u{1b}[${below}A") }
+        out.push("\r")
+        if r.col > 0 { out.push("\u{1b}[${r.col}C") }
+        up = r.row - first
+        match asked {
+            .Send => { std.sys.Stdio.write_out("$out\r\n")?; let text = line.text.clone(); line.next(); return .Some(text) },
+            .Quit => { std.sys.Stdio.write_out("$out\r\n")?; return .None },
+            .Drop => { line.text = ""; line.at = 0; asked = .Nothing; continue },
+            .Complete => { line.put(completion(root, line.word_before(), commands)); asked = .Nothing; continue },
+            // Untouched, it is not drawn again, which would end a selection.
+            .Nothing => if out != drawn { std.sys.Stdio.write_out(out)?; drawn = out.clone() },
+        }
+        let bytes = std.bytes.Bytes.new()
+        let got = try std.sys.read_fd_within(0, "the terminal", mut bytes, 200_000_000, true)
+        match got {
+            .Ok(n) => if n == 0 { return .None },
+            .Err(e) => if e.kind is .TimedOut { line.settle() } else { fail e },
+        }
+        asked = line.take(bytes.view_of())
+    }
+    .None
+}
+
+/// What can be added to the start of a path or command without guessing.
+priv fn completion(root: str, given: str, commands: [str]) -> str needs { std.sys.Fs } {
+    let word = if given.starts_with("@") { given[1..given.len()].clone() } else { given.clone() }
+    if word.is_empty() { return "" }
+    let names: Vec<str> = []
+    let start = word.clone()
+    if given.starts_with("/") && !word[1..word.len()].contains("/") {
+        for x in commands { names.push(x.clone()) }
+    } else {
+        let cut = std.text.rfind(word, "/") ?? 0
+        let folder = if word.contains("/") { word[0..cut + 1].clone() } else { "" }
+        start = word[folder.len()..word.len()].clone()
+        let at = if folder.starts_with("/") { folder } else { std.path.join(root, folder) }
+        for e in std.sys.Fs.list(at) ?? [] {
+            if e.hidden && !start.starts_with(".") { continue }
+            names.push("${e.name}${if e.kind is .Dir { "/" } else { " " }}")
+        }
+    }
+    shared_start(names, start)
+}
+
+/// What all names that begin with `start` have in common after it.
+pub fn shared_start(names: [str], start: str) -> str {
+    let best: Option<str> = .None
+    for n in names {
+        if !n.starts_with(start) { continue }
+        let rest = n[start.len()..n.len()].clone()
+        let .Some(b) = best else { best = .Some(rest); continue }
+        let k: u64 = 0
+        while k < b.len() && k < rest.len() && b.byte(k) == rest.byte(k) { k += 1 }
+        while !std.text.is_char_boundary(b, k) { k -= 1 }
+        best = .Some(b[0..k].clone())
+    }
+    best ?? ""
+}

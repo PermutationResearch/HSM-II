@@ -1,74 +1,70 @@
 {
- "agent": "roboomp",
- "task": "invoice-split",
- "repeat": 3,
- "model": "openai-codex/gpt-6-luna",
- "exit": 0,
- "seconds": 167.7,
- "usd": 0.01312,
- "replies": 26,
- "input": 33583,
- "cached": 672127,
- "output": 6080,
- "models": [
-  "openai-codex/gpt-6-luna"
- ],
- "accounts": [
-  2
- ],
- "refused": null,
- "roboomp": {
-  "comments": [
-   {
-    "id": 100,
-    "user": {
-     "login": "bench-bot"
-    },
-    "body": "Looking into this, will report back with a repro.",
-    "created_at": "2026-12-22T00:00:00Z"
-   },
-   {
-    "id": 101,
-    "user": {
-     "login": "bench-bot"
-    },
-    "body": "Reproduced as recorded: equal three-way splits returned 99.99 for a 100.00 invoice and -99.99 for its credit note. The shared splitter now distributes leftover cents, and invoice tax/total use that same allocator.",
-    "created_at": "2026-12-22T00:00:00Z"
-   },
-   {
-    "id": 102,
-    "user": {
-     "login": "bench-bot"
-    },
-    "body": "Fix is in PR #7: https://example.invalid/7",
-    "created_at": "2026-12-22T00:00:00Z"
-   }
-  ],
-  "labels": [],
-  "pulls": [
-   {
-    "id": 7,
-    "number": 7,
-    "html_url": "https://example.invalid/7",
-    "state": "open",
-    "head": {
-     "ref": "farm/0b924373/fix-invoice-split-rounding"
-    },
-    "base": {
-     "ref": "main"
-    },
-    "title": "fix(invoicing): distribute split remainder cents",
-    "body": "## Repro\n`python3 -c 'from invoicing.split import split_amount; print(split_amount(10000, [1, 1, 1])); print(split_amount(-10000, [1, 1, 1]))'` returned `[3333, 3333, 3333]` and `[-3333, -3333, -3333]`, so the invoice and credit note each lost one cent.\n\n## Cause\n`invoicing/split.py` truncated every weighted share independently. `invoicing/invoice.py` also rounded tax and total independently.\n\n## Fix\nDistribute leftover cents by largest fractional remainder, with ties going to earlier cost centres and sign preserved for credit notes. Use the shared splitter for invoice tax and totals.\n\n## Verification\n`python3 -m unittest tests.test_split -q` \u2014 passed (6 tests).\n`python3 -m unittest discover -q -s tests -t .` \u2014 passed (6 tests).\n\nFixes #1"
-   }
-  ],
-  "unanswered": [],
-  "error": null,
-  "state": "opened"
- },
- "diff": "diff --git a/invoicing/invoice.py b/invoicing/invoice.py\nindex 81da74f..b259ca1 100644\n--- a/invoicing/invoice.py\n+++ b/invoicing/invoice.py\n@@ -9,7 +9,9 @@ def split_invoice(invoice, centres):\n         for name, cents in zip(names, split_amount(line[\"cents\"], weights)):\n             parts[name][\"lines\"].append({\"text\": line[\"text\"], \"cents\": cents})\n     net = sum(line[\"cents\"] for line in invoice[\"lines\"])\n-    for name, weight in centres.items():\n-        parts[name][\"tax\"] = round(invoice[\"tax\"] * weight / sum(weights))\n-        parts[name][\"total\"] = round((net + invoice[\"tax\"]) * weight / sum(weights))\n+    taxes = split_amount(invoice[\"tax\"], weights)\n+    totals = split_amount(net + invoice[\"tax\"], weights)\n+    for name, tax, total in zip(names, taxes, totals):\n+        parts[name][\"tax\"] = tax\n+        parts[name][\"total\"] = total\n     return [parts[name] for name in names]\ndiff --git a/invoicing/split.py b/invoicing/split.py\nindex deb4309..0dd36fd 100644\n--- a/invoicing/split.py\n+++ b/invoicing/split.py\n@@ -2,4 +2,11 @@ def split_amount(cents, weights):\n     if not weights or any(w < 0 for w in weights) or sum(weights) == 0:\n         raise ValueError(\"weights must be non-negative and not all zero\")\n     total = sum(weights)\n-    return [int(cents * w / total) for w in weights]\n+    sign = -1 if cents < 0 else 1\n+    cents = abs(cents)\n+    shares = [divmod(cents * weight, total) for weight in weights]\n+    parts = [whole for whole, _ in shares]\n+    order = sorted(range(len(weights)), key=lambda i: (-(cents * weights[i] % total), i))\n+    for i in order[:cents - sum(parts)]:\n+        parts[i] += 1\n+    return [sign * part for part in parts]\ndiff --git a/tests/test_split.py b/tests/test_split.py\nindex 63ca5a8..86e93be 100644\n--- a/tests/test_split.py\n+++ b/tests/test_split.py\n@@ -8,6 +8,10 @@ class SplitTest(unittest.TestCase):\n     def test_even_split(self):\n         self.assertEqual(split_amount(1000, [1, 1]), [500, 500])\n \n+    def test_leftover_cents(self):\n+        self.assertEqual(split_amount(10000, [1, 1, 1]), [3334, 3333, 3333])\n+        self.assertEqual(split_amount(-10000, [1, 1, 1]), [-3334, -3333, -3333])\n+\n     def test_weights(self):\n         self.assertEqual(split_amount(1000, [3, 1]), [750, 250])\n \n@@ -16,6 +20,12 @@ class SplitTest(unittest.TestCase):\n             with self.assertRaises(ValueError):\n                 split_amount(100, weights)\n \n+    def test_invoice_totals_conserve_cents(self):\n+        for amount in (10000, -10000):\n+            parts = split_invoice({\"lines\": [{\"text\": \"Paper\", \"cents\": amount}], \"tax\": 0}, {\"a\": 1, \"b\": 1, \"c\": 1})\n+            self.assertEqual(sum(part[\"total\"] for part in parts), amount)\n+            self.assertEqual(sum(part[\"lines\"][0][\"cents\"] for part in parts), amount)\n+\n     def test_invoice(self):\n         invoice = {\"lines\": [{\"text\": \"Paper\", \"cents\": 1000}], \"tax\": 200}\n         parts = split_invoice(invoice, {\"ops\": 1, \"sales\": 1})\n",
- "passed": false,
- "test_output": "======================================================================\nFAIL: test_invoice_parts_agree_with_the_original_and_themselves (tests.test_hidden.HiddenTest.test_invoice_parts_agree_with_the_original_and_themselves)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/tmpwkfmgli7/tree/tests/test_hidden.py\", line 42, in test_invoice_parts_agree_with_the_original_and_themselves\n    self.assertEqual(part[\"total\"], part[\"tax\"] + sum(line[\"cents\"] for line in part[\"lines\"]))\n    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nAssertionError: 5334 != 5335\n\n----------------------------------------------------------------------\nRan 11 tests in 0.013s\n\nFAILED (failures=1)\n",
- "claimed_done": true,
- "saw_answers": false,
- "log_tail": "omp.worker:rpc_model_pick\nINFO:robomp.worker:rpc_start\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:httpx:HTTP Request: GET https://api.github.com/repos/bench/project/issues/1 \"HTTP/1.1 200 OK\"\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:httpx:HTTP Request: GET https://api.github.com/search/issues?q=repo%3Abench%2Fproject+%22split+invoices%22+allocation+rounding+cents+invoice+equal+weights+credit+notes&per_page=20 \"HTTP/1.1 200 OK\"\nINFO:httpx:HTTP Request: GET https://api.github.com/repos/bench/project/issues/1/comments?per_page=100 \"HTTP/1.1 200 OK\"\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:httpx:HTTP Request: POST https://api.github.com/repos/bench/project/issues/1/labels \"HTTP/1.1 200 OK\"\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:httpx:HTTP Request: POST https://api.github.com/repos/bench/project/issues/1/comments \"HTTP/1.1 201 Created\"\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:httpx:HTTP Request: POST https://api.github.com/repos/bench/project/issues/1/comments \"HTTP/1.1 201 Created\"\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:httpx:HTTP Request: POST https://api.github.com/repos/bench/project/pulls \"HTTP/1.1 201 Created\"\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:httpx:HTTP Request: POST https://api.github.com/repos/bench/project/issues/1/comments \"HTTP/1.1 201 Created\"\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:rpc_done\n"
+  "agent": "roboomp",
+  "task": "invoice-split",
+  "repeat": 3,
+  "model": "openai-codex/gpt-6-luna",
+  "exit": 0,
+  "seconds": 167.7,
+  "usd": 0.01312,
+  "replies": 26,
+  "input": 33583,
+  "cached": 672127,
+  "output": 6080,
+  "models": ["openai-codex/gpt-6-luna"],
+  "accounts": [2],
+  "refused": null,
+  "roboomp": {
+    "comments": [
+      {
+        "id": 100,
+        "user": {
+          "login": "bench-bot"
+        },
+        "body": "Looking into this, will report back with a repro.",
+        "created_at": "2026-12-22T00:00:00Z"
+      },
+      {
+        "id": 101,
+        "user": {
+          "login": "bench-bot"
+        },
+        "body": "Reproduced as recorded: equal three-way splits returned 99.99 for a 100.00 invoice and -99.99 for its credit note. The shared splitter now distributes leftover cents, and invoice tax/total use that same allocator.",
+        "created_at": "2026-12-22T00:00:00Z"
+      },
+      {
+        "id": 102,
+        "user": {
+          "login": "bench-bot"
+        },
+        "body": "Fix is in PR #7: https://example.invalid/7",
+        "created_at": "2026-12-22T00:00:00Z"
+      }
+    ],
+    "labels": [],
+    "pulls": [
+      {
+        "id": 7,
+        "number": 7,
+        "html_url": "https://example.invalid/7",
+        "state": "open",
+        "head": {
+          "ref": "farm/0b924373/fix-invoice-split-rounding"
+        },
+        "base": {
+          "ref": "main"
+        },
+        "title": "fix(invoicing): distribute split remainder cents",
+        "body": "## Repro\n`python3 -c 'from invoicing.split import split_amount; print(split_amount(10000, [1, 1, 1])); print(split_amount(-10000, [1, 1, 1]))'` returned `[3333, 3333, 3333]` and `[-3333, -3333, -3333]`, so the invoice and credit note each lost one cent.\n\n## Cause\n`invoicing/split.py` truncated every weighted share independently. `invoicing/invoice.py` also rounded tax and total independently.\n\n## Fix\nDistribute leftover cents by largest fractional remainder, with ties going to earlier cost centres and sign preserved for credit notes. Use the shared splitter for invoice tax and totals.\n\n## Verification\n`python3 -m unittest tests.test_split -q` \u2014 passed (6 tests).\n`python3 -m unittest discover -q -s tests -t .` \u2014 passed (6 tests).\n\nFixes #1"
+      }
+    ],
+    "unanswered": [],
+    "error": null,
+    "state": "opened"
+  },
+  "diff": "diff --git a/invoicing/invoice.py b/invoicing/invoice.py\nindex 81da74f..b259ca1 100644\n--- a/invoicing/invoice.py\n+++ b/invoicing/invoice.py\n@@ -9,7 +9,9 @@ def split_invoice(invoice, centres):\n         for name, cents in zip(names, split_amount(line[\"cents\"], weights)):\n             parts[name][\"lines\"].append({\"text\": line[\"text\"], \"cents\": cents})\n     net = sum(line[\"cents\"] for line in invoice[\"lines\"])\n-    for name, weight in centres.items():\n-        parts[name][\"tax\"] = round(invoice[\"tax\"] * weight / sum(weights))\n-        parts[name][\"total\"] = round((net + invoice[\"tax\"]) * weight / sum(weights))\n+    taxes = split_amount(invoice[\"tax\"], weights)\n+    totals = split_amount(net + invoice[\"tax\"], weights)\n+    for name, tax, total in zip(names, taxes, totals):\n+        parts[name][\"tax\"] = tax\n+        parts[name][\"total\"] = total\n     return [parts[name] for name in names]\ndiff --git a/invoicing/split.py b/invoicing/split.py\nindex deb4309..0dd36fd 100644\n--- a/invoicing/split.py\n+++ b/invoicing/split.py\n@@ -2,4 +2,11 @@ def split_amount(cents, weights):\n     if not weights or any(w < 0 for w in weights) or sum(weights) == 0:\n         raise ValueError(\"weights must be non-negative and not all zero\")\n     total = sum(weights)\n-    return [int(cents * w / total) for w in weights]\n+    sign = -1 if cents < 0 else 1\n+    cents = abs(cents)\n+    shares = [divmod(cents * weight, total) for weight in weights]\n+    parts = [whole for whole, _ in shares]\n+    order = sorted(range(len(weights)), key=lambda i: (-(cents * weights[i] % total), i))\n+    for i in order[:cents - sum(parts)]:\n+        parts[i] += 1\n+    return [sign * part for part in parts]\ndiff --git a/tests/test_split.py b/tests/test_split.py\nindex 63ca5a8..86e93be 100644\n--- a/tests/test_split.py\n+++ b/tests/test_split.py\n@@ -8,6 +8,10 @@ class SplitTest(unittest.TestCase):\n     def test_even_split(self):\n         self.assertEqual(split_amount(1000, [1, 1]), [500, 500])\n \n+    def test_leftover_cents(self):\n+        self.assertEqual(split_amount(10000, [1, 1, 1]), [3334, 3333, 3333])\n+        self.assertEqual(split_amount(-10000, [1, 1, 1]), [-3334, -3333, -3333])\n+\n     def test_weights(self):\n         self.assertEqual(split_amount(1000, [3, 1]), [750, 250])\n \n@@ -16,6 +20,12 @@ class SplitTest(unittest.TestCase):\n             with self.assertRaises(ValueError):\n                 split_amount(100, weights)\n \n+    def test_invoice_totals_conserve_cents(self):\n+        for amount in (10000, -10000):\n+            parts = split_invoice({\"lines\": [{\"text\": \"Paper\", \"cents\": amount}], \"tax\": 0}, {\"a\": 1, \"b\": 1, \"c\": 1})\n+            self.assertEqual(sum(part[\"total\"] for part in parts), amount)\n+            self.assertEqual(sum(part[\"lines\"][0][\"cents\"] for part in parts), amount)\n+\n     def test_invoice(self):\n         invoice = {\"lines\": [{\"text\": \"Paper\", \"cents\": 1000}], \"tax\": 200}\n         parts = split_invoice(invoice, {\"ops\": 1, \"sales\": 1})\n",
+  "passed": false,
+  "test_output": "======================================================================\nFAIL: test_invoice_parts_agree_with_the_original_and_themselves (tests.test_hidden.HiddenTest.test_invoice_parts_agree_with_the_original_and_themselves)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/private/var/folders/bc/_hmrgqjs4xdbn66pr415v39c0000gn/T/tmpwkfmgli7/tree/tests/test_hidden.py\", line 42, in test_invoice_parts_agree_with_the_original_and_themselves\n    self.assertEqual(part[\"total\"], part[\"tax\"] + sum(line[\"cents\"] for line in part[\"lines\"]))\n    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nAssertionError: 5334 != 5335\n\n----------------------------------------------------------------------\nRan 11 tests in 0.013s\n\nFAILED (failures=1)\n",
+  "claimed_done": true,
+  "saw_answers": false,
+  "log_tail": "omp.worker:rpc_model_pick\nINFO:robomp.worker:rpc_start\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:httpx:HTTP Request: GET https://api.github.com/repos/bench/project/issues/1 \"HTTP/1.1 200 OK\"\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:httpx:HTTP Request: GET https://api.github.com/search/issues?q=repo%3Abench%2Fproject+%22split+invoices%22+allocation+rounding+cents+invoice+equal+weights+credit+notes&per_page=20 \"HTTP/1.1 200 OK\"\nINFO:httpx:HTTP Request: GET https://api.github.com/repos/bench/project/issues/1/comments?per_page=100 \"HTTP/1.1 200 OK\"\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:httpx:HTTP Request: POST https://api.github.com/repos/bench/project/issues/1/labels \"HTTP/1.1 200 OK\"\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:httpx:HTTP Request: POST https://api.github.com/repos/bench/project/issues/1/comments \"HTTP/1.1 201 Created\"\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:httpx:HTTP Request: POST https://api.github.com/repos/bench/project/issues/1/comments \"HTTP/1.1 201 Created\"\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:httpx:HTTP Request: POST https://api.github.com/repos/bench/project/pulls \"HTTP/1.1 201 Created\"\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:httpx:HTTP Request: POST https://api.github.com/repos/bench/project/issues/1/comments \"HTTP/1.1 201 Created\"\nINFO:robomp.worker:host_tool_completed\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:tool_end\nINFO:robomp.worker:rpc_done\n"
 }

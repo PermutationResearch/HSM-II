@@ -112,7 +112,8 @@ priv fn Shop.text_of(s: Shop, path: str) -> str needs { Machine } fails { Failed
     ran.text
 }
 
-priv fn Shop.put(s: Shop, path: str, text: str) needs { Machine } fails { Failed } {
+pub fn Shop.put(s: Shop, path: str, text: str) needs { Machine } fails { Failed } {
+    if s.looking { fail Failed { why: "this is plan mode: nothing may be changed" } }
     let from = std.path.join(s.scratch, ".incoming")
     try { std.sys.Fs.write_atomic(from, text)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write: ${kind.message()}" } }
     let ran = s.run(["/bin/bash", "-c", "mkdir -p -- \"$$(dirname -- \"$$2\")\" && cat < \"$$1\" > \"$$2\"", "put", from, path.clone()], 30)?
