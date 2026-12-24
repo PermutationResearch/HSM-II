@@ -31,9 +31,11 @@ pub fn snapshot_disk(name: str, as_name: str, me: str) needs { Stay, std.sys.Tty
     let image = Image { of: "the disk of $name", key: "${std.sys.Clock.wall().ns}", env: k.env.clone(), folder: k.place.clone(), user: k.user.clone(), entry: [], command: k.command.clone() }
     std.sys.Fs.write_atomic(std.path.join(whole, "about.json"), std.bytes.of_str(std.json.encode(image)))?
     // A team's stays its own.
-    let t = template_info(as_name)
+    let held = hold_template(as_name)?
+    defer { release_shared(held) }
+    let t = template_in(held.text)
     t.team = current_team()
-    note_template(as_name, t)?
+    note_template(held, t)?
     place(whole, to)?
 }
 

@@ -260,7 +260,11 @@ pub fn pause_disk(name: str, me: str) needs { Stay, std.sys.Tty } fails { Refuse
 pub fn snapshot(name: str, as_name: str, me: str) needs { Stay } fails { Refused, std.sys.IoError } {
     let to = named(snapshots(), as_name)?
     if there(to) { fail Refused { why: "there is a snapshot $as_name already" } }
+    claim_own("snapshot", as_name)?
+    let made = false
+    defer { if !made { try { drop_own("snapshot", as_name)? } catch { Refused { .. } => {} } } }
     request(reach(name, me)?, SNAPSHOT, std.bytes.of_str(as_name))?
+    made = true
 }
 
 /// Throws a machine away, whether it runs or not.
@@ -274,6 +278,7 @@ pub fn stop(name: str) needs { Stay } fails { Refused, std.sys.IoError } {
         if !k.quiet && !k.once { emit("sandbox.lifecycle.killed", name, life_in(dir).template, "stopped") }
     }
     if there(dir) { std.sys.Fs.remove_tree(dir)? }
+    drop_route(name)
 }
 
 pub fn forget(name: str) needs { Stay } fails { Refused, std.sys.IoError } {

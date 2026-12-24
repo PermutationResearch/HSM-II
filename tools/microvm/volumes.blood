@@ -15,9 +15,22 @@ pub fn create_volume(name: str) needs { Stay } fails { Refused, std.sys.IoError 
     if !there(volumes()) { std.sys.Fs.make_dir_all(home())?; std.sys.Fs.create_dir_mode(volumes(), 448)? }
     let made = try std.sys.Fs.create_dir_mode(dir, 448)
     if made is .Err(_) { fail Refused { why: "there is a volume $name already" } }
+    // Another server of the cluster may have one of that name.
+    let claimed = false
+    defer { if !claimed { let _ = try std.sys.Fs.remove_tree(dir) } }
+    claim_own("volume", name)?
+    claimed = true
 }
 
 pub fn list_of_volumes() -> Vec<str> needs { Stay } {
+    let out = local_volumes()
+    for name in owned_names("volume") { if !out.contains(name) { out.push(name.clone()) } }
+    out.sort_by { a, b => std.Ord.cmp(a, b) }
+    out
+}
+
+/// Those that are on this server.
+priv fn local_volumes() -> Vec<str> needs { Stay } {
     let all = std.sys.Fs.list(volumes()) ?? []
     all.sort_by { a, b => std.Ord.cmp(a.name, b.name) }
     let out: Vec<str> = []
@@ -61,4 +74,5 @@ pub fn remove_volume(name: str) needs { Stay } fails { Refused, std.sys.IoError 
         let _ = try std.sys.Fs.remove("$dir.held")
     }
     std.sys.Fs.remove_tree(dir)?
+    drop_own("volume", name)?
 }

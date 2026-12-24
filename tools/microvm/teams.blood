@@ -43,7 +43,11 @@ priv fn teams_file() -> str needs { std.sys.Env } { std.path.join(main_home(), "
 
 pub fn teams() -> Vec<Team> needs { std.sys.Fs, std.sys.Env } {
     let read: Option<str> = try std.sys.Fs.read_text(teams_file())
-    let made = try std.json.decode<Vec<Team>>(read ?? "[]")
+    teams_in(read ?? "")
+}
+
+priv fn teams_in(text: str) -> Vec<Team> {
+    let made = try std.json.decode<Vec<Team>>(if text.is_empty() { "[]" } else { text.clone() })
     match made { .Ok(t) => t.clone(), .Err(_) => [] }
 }
 
@@ -59,27 +63,30 @@ pub fn team_of(id: str) -> Team needs { std.sys.Fs, std.sys.Env } {
     Team { id: "local", name: "local" }
 }
 
-priv fn note_teams(all: Vec<Team>) needs { Stay } fails { Refused, std.sys.IoError } {
-    std.sys.Fs.make_dir_all(main_home())?
-    note_shared("teams.json", std.json.encode(all))?
+priv fn note_teams(held: Shared, all: Vec<Team>) needs { Stay } fails { Refused, std.sys.IoError } {
+    put_shared(held, std.json.encode(all))?
 }
 
 pub fn add_team(name: str, most: u64) -> Team needs { Stay } fails { Refused, std.sys.IoError } {
     if name.is_empty() || name.len() > 100u64 { fail Refused { why: "a team needs a name of up to 100 characters" } }
-    let all = teams()
+    let held = hold_shared("teams.json")?
+    defer { release_shared(held) }
+    let all = teams_in(held.text)
     for t in all { if t.name == name { fail Refused { why: "there is a team $name already" } } }
     // Short, as the path of a machine's socket may have 104 characters.
     let t = Team { id: random_hex(3), name: name.clone(), maxSandboxes: most, createdAt: time_text() }
     let dir = team_home(t.id)
     std.sys.Fs.make_dir_all(dir)?
     all.push(t.clone())
-    note_teams(all)?
+    note_teams(held, all)?
     t
 }
 
 /// Sets limits given as NAME=NUMBER; the others stay as they are.
 pub fn limit_team(id: str, words: [str]) needs { Stay } fails { Refused, std.sys.IoError } {
-    let all = teams()
+    let held = hold_shared("teams.json")?
+    defer { release_shared(held) }
+    let all = teams_in(held.text)
     for i in 0..all.len() {
         if all[i].id != id { continue }
         let t = all[i].clone()
@@ -97,43 +104,51 @@ pub fn limit_team(id: str, words: [str]) needs { Stay } fails { Refused, std.sys
             }
         }
         all[i] = t
-        note_teams(all)?
+        note_teams(held, all)?
         return
     }
     fail Refused { why: "there is no team $id" }
 }
 
 pub fn set_system(id: str, system: bool) needs { Stay } fails { Refused, std.sys.IoError } {
-    let all = teams()
+    let held = hold_shared("teams.json")?
+    defer { release_shared(held) }
+    let all = teams_in(held.text)
     for i in 0..all.len() {
         if all[i].id != id { continue }
         all[i].system = system
-        note_teams(all)?
+        note_teams(held, all)?
         return
     }
     fail Refused { why: "there is no team $id" }
 }
 
 pub fn block_team(id: str, blocked: bool) needs { Stay } fails { Refused, std.sys.IoError } {
-    let all = teams()
+    let held = hold_shared("teams.json")?
+    defer { release_shared(held) }
+    let all = teams_in(held.text)
     let found = false
     for i in 0..all.len() { if all[i].id == id { all[i].blocked = blocked; found = true } }
     if !found { fail Refused { why: "there is no team $id" } }
-    note_teams(all)?
+    note_teams(held, all)?
 }
 
 /// Stops the team's sandboxes and throws away all it has.
 pub fn remove_team(id: str) needs { Stay, Door } fails { Refused, std.sys.IoError } {
+    let held = hold_shared("teams.json")?
+    defer { release_shared(held) }
     let kept: Vec<Team> = []
     let found = false
-    for t in teams() { if t.id == id { found = true } else { kept.push(t.clone()) } }
+    for t in teams_in(held.text) { if t.id == id { found = true } else { kept.push(t.clone()) } }
     if !found { fail Refused { why: "there is no team $id" } }
     let was = current_team()
     enter(id)
     for l in listed() { if l.state != "snapshot" { stop(l.name)? } }
     enter(was)
-    note_teams(kept)?
+    note_teams(held, kept)?
     drop_keys_of(id)?
+    // In a cluster, each member ends what the team had there.
+    note_gone(id)?
     std.sys.Fs.remove_tree(team_home(id))?
 }
 

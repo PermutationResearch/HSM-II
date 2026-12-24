@@ -36,13 +36,16 @@ priv fn again_file() -> str needs { std.sys.Env } { std.path.join(main_home(), "
 
 pub fn users() -> Vec<User> needs { std.sys.Fs, std.sys.Env } {
     let read: Option<str> = try std.sys.Fs.read_text(users_file())
-    let made = try std.json.decode<Vec<User>>(read ?? "[]")
+    users_in(read ?? "")
+}
+
+priv fn users_in(text: str) -> Vec<User> {
+    let made = try std.json.decode<Vec<User>>(if text.is_empty() { "[]" } else { text.clone() })
     match made { .Ok(u) => u.clone(), .Err(_) => [] }
 }
 
-priv fn note_users(all: Vec<User>) needs { Stay } fails { Refused, std.sys.IoError } {
-    std.sys.Fs.make_dir_all(main_home())?
-    note_shared("users.json", std.json.encode(all))?
+priv fn note_users(held: Shared, all: Vec<User>) needs { Stay } fails { Refused, std.sys.IoError } {
+    put_shared(held, std.json.encode(all))?
 }
 
 priv fn password_hash(password: str, salt: str) -> str fails { Refused } {
@@ -55,16 +58,20 @@ pub fn add_user(email: str, password: str, team: str) needs { Stay } fails { Ref
     let mail = std.text.lower(email)
     if !std.text.contains(mail, "@") || mail.len() > 254u64 { fail Refused { why: "an email address is needed" } }
     if password.len() < 8u64 { fail Refused { why: "a password has 8 characters or more" } }
-    let all = users()
+    let held = hold_shared("users.json")?
+    defer { release_shared(held) }
+    let all = users_in(held.text)
     for u in all { if u.email == mail { fail Refused { why: "there is a user $mail already" } } }
     let salt = random_hex(16)
     all.push(User { id: random_hex(8), email: mail.clone(), salt: salt.clone(), hash: password_hash(password, salt)?, teams: [team.clone()] })
-    note_users(all)?
+    note_users(held, all)?
 }
 
 /// Adds a user to a team, or with `first` makes that the team used by default.
 pub fn add_member(email: str, team: str, first: bool) needs { Stay } fails { Refused, std.sys.IoError } {
-    let all = users()
+    let held = hold_shared("users.json")?
+    defer { release_shared(held) }
+    let all = users_in(held.text)
     let found = false
     for i in 0..all.len() {
         if all[i].email != std.text.lower(email) { continue }
@@ -76,15 +83,17 @@ pub fn add_member(email: str, team: str, first: bool) needs { Stay } fails { Ref
         all[i].teams = teams
     }
     if !found { fail Refused { why: "there is no user $email" } }
-    note_users(all)?
+    note_users(held, all)?
 }
 
 pub fn remove_user(email: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    let held = hold_shared("users.json")?
+    defer { release_shared(held) }
     let kept: Vec<User> = []
     let found = false
-    for u in users() { if u.email == std.text.lower(email) { found = true } else { kept.push(u.clone()) } }
+    for u in users_in(held.text) { if u.email == std.text.lower(email) { found = true } else { kept.push(u.clone()) } }
     if !found { fail Refused { why: "there is no user $email" } }
-    note_users(kept)?
+    note_users(held, kept)?
 }
 
 priv fn part(bytes: [u8]) -> str { std.enc.base64_str(bytes, .UrlNoPad) }
@@ -170,12 +179,13 @@ priv fn form_body(mut c: Conn) -> std.Map<str, str> needs { std.sys.Net, std.sys
 priv fn with_again(change: |Vec<Again>| -> Vec<Again>) needs { Stay } fails { Refused, std.sys.IoError } {
     let lock = machine_lock(main_home())?
     defer { let _ = try std.sys.Fs.close(move lock) }
-    let read: Option<str> = try std.sys.Fs.read_text(again_file())
-    let made = try std.json.decode<Vec<Again>>(read ?? "[]")
+    let held = hold_shared("refresh.json")?
+    defer { release_shared(held) }
+    let made = try std.json.decode<Vec<Again>>(if held.text.is_empty() { "[]" } else { held.text.clone() })
     let all = match made { .Ok(a) => a.clone(), .Err(_) => [] }
     let kept: Vec<Again> = []
     for a in change(all) { if a.expires > now_s() { kept.push(a.clone()) } }
-    note_private(again_file(), std.json.encode(kept))?
+    put_shared(held, std.json.encode(kept))?
 }
 
 priv fn kept_again() -> Vec<Again> needs { Stay } {

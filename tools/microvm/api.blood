@@ -456,6 +456,9 @@ priv fn snapshot_route(r: Request) -> Reply needs { Stay } fails { Wrong } {
     for l in listed() {
         if l.state == "snapshot" && (only.is_empty() || l.name == only) { out.push(Snapshot { snapshotID: l.name.clone(), names: [l.name.clone()] }) }
     }
+    for name in owned_names("snapshot") {
+        if (only.is_empty() || name == only) && !there(std.path.join(snapshots(), name)) { out.push(Snapshot { snapshotID: name.clone(), names: [name.clone()] }) }
+    }
     paged(r, mut out, { x => x.snapshotID.clone() })
 }
 

@@ -1,6 +1,6 @@
 // Several `microvm serve` processes as one cluster, on this host: each has a
 // folder, an HTTP port and a member port of its own. Run by cluster.sh.
-import { execFileSync, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import {
   existsSync,
@@ -12,6 +12,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import net from "node:net";
+import { promisify } from "node:util";
 import { done, pause, step as timed } from "./steps.mjs";
 
 const bin = process.env.MICROVM_BIN;
@@ -506,6 +507,202 @@ await step("teams, keys, templates and events made on one server are on all", as
   await until("the late key on another", async () => (await listed(two, late)).status === 200);
   start(leader);
   await until("the returned one knows it", async () => (await listed(leader, late)).status === 200);
+});
+
+const later = (one, ...words) =>
+  promisify(execFile)(bin, words, {
+    env: { ...process.env, MICROVM_HOME: one.home, MICROVM_PASSWORD: secret },
+  }).then((r) => r.stdout.trim());
+
+await step("many changes at once from several servers, and none is lost", async () => {
+  await until("all are there", async () => (await members(n1)).every((m) => m.status === "ready"));
+  const servers = [n1, n2, n3];
+  const team = cli(n1, "team", "create", "many");
+  const own = { "X-API-KEY": cli(n1, "team", "key", team, "mine") };
+  await until("its key on all", async () =>
+    (await Promise.all(servers.map((x) => call(x, "GET", "/secrets", own)))).every(
+      (r) => r.status === 200,
+    ),
+  );
+  const each = [0, 1, 2, 3, 4, 5, 6, 7];
+  const changes = servers.flatMap((x) => each.map((i) => `${x.name}-${i}`));
+  const at = (name) => nodes.get(name.split("-")[0]);
+  const [keys, teams] = await Promise.all([
+    Promise.all(changes.map((name) => later(at(name), "team", "key", team, name))),
+    Promise.all(changes.map((name) => later(at(name), "team", "create", `t-${name}`))),
+    Promise.all(
+      changes.map((name) => later(at(name), "user", "create", `${name}@example.test`, team)),
+    ),
+    Promise.all(
+      changes.map(async (name) => {
+        const hook = { name, url: "http://127.0.0.1:9/", signatureSecret: `hook-${name}` };
+        const r = await call(at(name), "POST", "/events/webhooks", own, hook);
+        assert(r.status === 201, `webhook ${name}: ${r.status} ${r.text}`);
+      }),
+    ),
+    Promise.all(
+      changes.map(async (name) => {
+        const r = await call(at(name), "POST", "/secrets", own, { name, value: `v-${name}` });
+        assert(r.status === 201, `secret ${name}: ${r.status} ${r.text}`);
+      }),
+    ),
+  ]);
+  for (const one of servers) {
+    await until(`all on ${one.name}`, async () => {
+      const listed = await Promise.all(
+        keys.map((k) => call(one, "GET", "/secrets", { "X-API-KEY": k })),
+      );
+      const made = cli(one, "team", "list");
+      const people = cli(one, "user", "list").split("\n");
+      const hooks = (await call(one, "GET", "/events/webhooks", own)).json;
+      const held = (await call(one, "GET", "/secrets?limit=100", own)).text;
+      return (
+        listed.every((r) => r.status === 200) &&
+        teams.every((id) => made.includes(id)) &&
+        changes.every((name) => people.includes(`${name}@example.test`)) &&
+        changes.every((name) => hooks.some((h) => h.name === name)) &&
+        changes.every((name) => held.includes(`"${name}"`))
+      );
+    });
+    // What holds secrets is sealed where it travels, and a secret also at rest.
+    const file = readFileSync(`${one.home}/t/${team}/secrets/n1-0.json`, "utf8");
+    assert(file.includes("sealed1:") && !file.includes("v-n1-0"), "a secret is kept as it is");
+  }
+  const log = readdirSync(`${n1.home}/cluster`)
+    .filter((f) => statSync(`${n1.home}/cluster/${f}`).isFile())
+    .map((f) => readFileSync(`${n1.home}/cluster/${f}`, "latin1"))
+    .join("");
+  assert(!log.includes("hook-n2-3") && !log.includes("v-n2-3"), "the store holds it as it is");
+});
+
+await step("what one server holds is reached through every one", async () => {
+  const servers = [n1, n2, n3];
+  const team = cli(n1, "team", "create", "holds");
+  const own = { "X-API-KEY": cli(n1, "team", "key", team, "mine") };
+  const ok = (one) => call(one, "GET", "/volumes", own).then((r) => r.status === 200);
+  await until("its key on all", async () => (await Promise.all(servers.map(ok))).every(Boolean));
+  const box = async (via, more = {}) => {
+    const r = await call(via, "POST", "/sandboxes", own, {
+      templateID: "base",
+      timeout: 900,
+      ...more,
+    });
+    assert(r.status === 201, `sandbox: ${r.status} ${r.text}`);
+    return r.json.sandboxID;
+  };
+  const whose = async (id) => {
+    for (const m of await members(n1)) {
+      const said = (await call(n1, "GET", `/nodes/${m.nodeID}`, admin)).json.sandboxes;
+      if (said.includes(id)) return m.nodeID;
+    }
+  };
+  const machines = (one) => {
+    try {
+      return readdirSync(`${one.home}/t/${team}/machines`);
+    } catch {
+      return [];
+    }
+  };
+
+  // A volume of one server.
+  assert((await call(n2, "POST", "/volumes", own, { name: "kept" })).status === 201, "no volume");
+  const again = await call(n3, "POST", "/volumes", own, { name: "kept" });
+  assert(again.status === 409, `the same name twice: ${again.status} ${again.text}`);
+  await until("it is listed on another", async () =>
+    (await call(n1, "GET", "/volumes", own)).text.includes("kept"),
+  );
+  const token = (await call(n3, "GET", "/volumes/kept", own)).json.token;
+  const wrote = await call(
+    n1,
+    "PUT",
+    "/volumecontent/kept/file?path=/a",
+    { Authorization: `Bearer ${token}` },
+    "from n1",
+  );
+  assert(wrote.status < 300, `written: ${wrote.status} ${wrote.text}`);
+  assert(readFileSync(`${n2.home}/t/${team}/volumes/kept/a`, "utf8") === "from n1", "elsewhere");
+  const user_of_it = await box(n1, { volumeMounts: [{ path: "/mnt/kept", name: "kept" }] });
+  assert((await whose(user_of_it)) === "n2", "it is not where its volume is");
+  assert((await call(n3, "DELETE", `/sandboxes/${user_of_it}`, own)).status === 204, "not ended");
+  assert((await call(n3, "DELETE", "/volumes/kept", own)).status === 204, "not removed");
+  await until(
+    "the name is free",
+    async () => (await call(n3, "POST", "/volumes", own, { name: "kept" })).status === 201,
+  );
+
+  // A snapshot of one server.
+  const source = await box(n2);
+  const at = await whose(source);
+  const other = servers.find((x) => x.name !== at);
+  const saved = await call(other, "POST", `/sandboxes/${source}/snapshots`, own, { name: "saved" });
+  assert(saved.status === 201, `snapshot: ${saved.status} ${saved.text}`);
+  for (const one of servers) {
+    await until(`the snapshot on ${one.name}`, async () =>
+      (await call(one, "GET", "/snapshots", own)).text.includes("saved"),
+    );
+  }
+  const from = await box(other, { templateID: "saved" });
+  assert((await whose(from)) === at, "it is not where its snapshot is");
+
+  // A build of one server.
+  const made = (await call(n2, "POST", "/v3/templates", own, { name: "built" })).json;
+  const where = `/templates/built/builds/${made.buildID}`;
+  const begun = await call(n2, "POST", `/v2${where}`, own, { fromImage: "base", steps: [] });
+  assert(begun.status === 202, `build: ${begun.status} ${begun.text}`);
+  await until(
+    "ready, as another says",
+    async () => (await call(n3, "GET", `${where}/status`, own)).json.status === "ready",
+    60_000,
+  );
+  await until("its record and log there", async () => {
+    const r = await call(n1, "GET", `${where}/logs`, own);
+    return r.status === 200 && existsSync(`${n1.home}/t/${team}/builds/${made.buildID}/log`);
+  });
+
+  // A sign-in on one server, renewed on another.
+  await later(n1, "user", "create", "signs@example.test", team);
+  const form = (one, path, fields) =>
+    fetch(`http://127.0.0.1:${one.http}${path}`, {
+      method: "POST",
+      body: new URLSearchParams(fields),
+      redirect: "manual",
+    });
+  const next = "http://localhost:4567/cb";
+  const inn = await until("signed in", async () => {
+    const r = await form(n1, "/docs/api/cli", {
+      next,
+      email: "signs@example.test",
+      password: secret,
+    });
+    return r.status === 302 && r;
+  });
+  const first = new URL(inn.headers.get("location")).searchParams.get("refreshToken");
+  const second = await until("renewed on another", async () => {
+    const r = await form(n3, "/auth/token", { grant_type: "refresh_token", refresh_token: first });
+    return r.status === 200 && r.json();
+  });
+  const spent = await form(n2, "/auth/token", {
+    grant_type: "refresh_token",
+    refresh_token: first,
+  });
+  assert(spent.status === 400, `a spent token: ${spent.status}`);
+  await until("its family too", async () => {
+    const r = await form(n1, "/auth/token", {
+      grant_type: "refresh_token",
+      refresh_token: second.refresh_token,
+    });
+    return r.status === 400;
+  });
+
+  // The team goes, and with it its sandboxes on every server.
+  for (const one of servers) await box(one);
+  assert([...nodes.values()].filter((x) => machines(x).length).length > 1, "all on one server");
+  cli(n1, "team", "delete", team);
+  await until("none left", () => [...nodes.values()].every((x) => machines(x).length === 0));
+  await until(
+    "its key opens nothing",
+    async () => (await call(n3, "GET", "/sandboxes", own)).status === 401,
+  );
 });
 
 await step("a member that is cut off refuses writes, and catches up when it is back", async () => {

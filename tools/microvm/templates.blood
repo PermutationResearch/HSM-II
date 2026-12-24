@@ -67,30 +67,46 @@ pub fn build_builtin(name: str, from: str, me: str) needs { Stay, Door, std.sys.
     build(Build { context: work.clone(), file, args: [], target: "", size: 8u64, fresh: false, me: me.clone() }, name)?
     // A Docker engine and the servers it runs do not fit the usual 512 MiB.
     if name == "mcp-gateway" {
-        let t = template_info(name)
+        let held = hold_template(name)?
+        defer { release_shared(held) }
+        let t = template_in(held.text)
         t.cpuCount = 2u32
         t.memoryMB = 2048u64
-        note_template(name, t)?
+        note_template(held, t)?
     }
 }
 
 pub fn template_info(name: str) -> Template needs { Stay } {
     let read: Option<str> = try std.sys.Fs.read_text(std.path.join(templates(), "$name.json"))
-    let made = try std.json.decode<Template>(read ?? "{}")
+    template_in(read ?? "")
+}
+
+priv fn template_in(text: str) -> Template {
+    let made = try std.json.decode<Template>(if text.is_empty() { "{}" } else { text.clone() })
     match made { .Ok(t) => t.clone(), .Err(_) => Template {} }
 }
 
-pub fn note_template(name: str, t: Template) needs { Stay } fails { Refused, std.sys.IoError } {
+/// What is known of a template is changed between this and `release_shared`.
+pub fn hold_template(name: str) -> Shared needs { Stay } fails { Refused, std.sys.IoError } {
     if !good_name(name) { fail Refused { why: "a template name has 1 to 40 characters, from a to z, 0 to 9 and -" } }
     if !there(templates()) { std.sys.Fs.make_dir_all(main_home())?; std.sys.Fs.create_dir_mode(templates(), 448)? }
-    note_shared("templates/$name.json", std.json.encode(t))?
+    hold_shared("templates/$name.json")?
+}
+
+pub fn note_template(held: Shared, t: Template) needs { Stay } fails { Refused, std.sys.IoError } {
+    put_shared(held, std.json.encode(t))?
 }
 
 pub fn note_spawn(name: str) needs { Stay } {
-    let t = template_info(name)
-    t.spawnCount += 1u64
-    t.lastSpawnedAt = time_text()
-    let _ = try { note_template(name, t)?; true } catch { Refused { .. } => false, std.sys.IoError { .. } => false }
+    let _ = try {
+        let held = hold_template(name)?
+        defer { release_shared(held) }
+        let t = template_in(held.text)
+        t.spawnCount += 1u64
+        t.lastSpawnedAt = time_text()
+        note_template(held, t)?
+        true
+    } catch { Refused { .. } => false, std.sys.IoError { .. } => false }
 }
 
 /// A name, with or without `:tag`, as the image or snapshot it stands for.
@@ -141,7 +157,7 @@ pub fn template_names() -> Vec<str> needs { Stay } {
 
 /// Every team's.
 pub fn template_names_all() -> Vec<str> needs { Stay } {
-    let out: Vec<str> = []
+    let out = owned_names("snapshot")
     for (top, suffix) in [(images(), ""), (snapshots(), ""), (templates(), ".json")] {
         for e in std.sys.Fs.list(top) ?? [] {
             if !e.name.ends_with(suffix) { continue }
@@ -158,11 +174,22 @@ pub fn remove_template(name: str) needs { Stay } fails { Refused, std.sys.IoErro
     if there(named(images(), name)?) { remove_image(name)? }
     if there(named(snapshots(), name)?) { forget(name)? }
     let info = std.path.join(templates(), "$name.json")
-    if there(info) { remove_shared("templates/$name.json")? }
+    if there(info) {
+        let held = hold_template(name)?
+        defer { release_shared(held) }
+        remove_shared(held)?
+    }
     // Its builds go with it: their recipes, logs and the files sent for them.
     for e in std.sys.Fs.list(builds()) ?? [] {
         let made: Option<Built> = try built(e.name)
-        if made is .Some(b) && b.templateID == name { std.sys.Fs.remove_tree(std.path.join(builds(), e.name))? }
+        if made is .Some(b) && b.templateID == name {
+            for f in ["build.json", "log"] {
+                let held = hold_shared(team_rel("builds/${e.name}/$f"))?
+                defer { release_shared(held) }
+                remove_shared(held)?
+            }
+            std.sys.Fs.remove_tree(std.path.join(builds(), e.name))?
+        }
     }
 }
 
@@ -203,6 +230,7 @@ pub fn note_build(b: Built) needs { Stay } fails { Refused, std.sys.IoError } {
     if !there(builds()) { std.sys.Fs.make_dir_all(home())?; std.sys.Fs.create_dir_mode(builds(), 448)? }
     if !there(dir) { std.sys.Fs.create_dir_mode(dir, 448)? }
     std.sys.Fs.write_atomic(std.path.join(dir, "build.json"), std.bytes.of_str(std.json.encode(b)))?
+    publish_file(team_rel("builds/${b.buildID}/build.json"))?
 }
 
 /// What a build has printed, a line each.
@@ -235,6 +263,7 @@ pub fn build_job(id: str, me: str) needs { Stay, std.sys.Tty } fails { Refused, 
     b.finishedAt = time_text()
     // Before the build is told to be over, so that what it left is in order.
     trim_steps()?
+    publish_file(team_rel("builds/$id/log"))?
     note_build(b)?
 }
 

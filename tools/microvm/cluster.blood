@@ -186,6 +186,8 @@ priv struct Core {
     base_term: u64 = 0u64
     base_voters: Vec<str> = []
     log: Vec<RaftEntry> = []
+    /// How many at the end of the log are not on disk yet.
+    unkept: u64 = 0u64
     kv: std.Map<str, Val> = std.Map.new()
     commit: u64 = 0u64
     applied: u64 = 0u64
@@ -328,12 +330,12 @@ priv fn voters_of(c: Core) -> Vec<str> {
     c.base_voters.clone()
 }
 
-priv fn keep_meta(c: Core) needs { std.sys.Fs, std.sys.Clock, std.os.Libc } {
+priv fn keep_meta(c: Core) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc } {
     let _ = try std.sys.Fs.write_atomic(std.path.join(c.dir, "meta.json"), std.bytes.of_str(std.json.encode(c.meta)))
 }
 
 /// Adds lines to the log on disk and waits until they are on it.
-priv fn keep_entries(c: Core, from: u64) needs { std.sys.Fs, std.os.Libc } {
+priv fn keep_entries(c: Core, from: u64) needs { std.sys.Fs, std.sys.Env, std.os.Libc } {
     let path = std.path.join(c.dir, "log.jsonl")
     let text = std.bytes.Bytes.new()
     for i in from..c.log.len() { text.push_bytes(std.bytes.of_str("${std.json.encode(c.log[i])}\n")) }
@@ -345,7 +347,7 @@ priv fn keep_entries(c: Core, from: u64) needs { std.sys.Fs, std.os.Libc } {
 }
 
 /// Writes the log anew, after entries were taken off it.
-priv fn keep_log(c: Core) needs { std.sys.Fs, std.sys.Clock, std.os.Libc } {
+priv fn keep_log(c: Core) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc } {
     let text = std.bytes.Bytes.new()
     for e in c.log { text.push_bytes(std.bytes.of_str("${std.json.encode(e)}\n")) }
     let _ = try std.sys.Fs.write_atomic(std.path.join(c.dir, "log.jsonl"), text.view_of())
@@ -361,7 +363,7 @@ priv fn snapshot_of(c: Core) -> str {
 }
 
 /// Takes a snapshot for what the log held up to it.
-priv fn take_snapshot(mut c: Core, text: str) needs { std.sys.Fs, std.sys.Clock, std.os.Libc } {
+priv fn take_snapshot(mut c: Core, text: str) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc } {
     let made = try std.json.decode<RaftSnapshot>(text)
     let .Ok(s) = made else { return }
     let rest: Vec<RaftEntry> = []
@@ -380,16 +382,15 @@ priv fn take_snapshot(mut c: Core, text: str) needs { std.sys.Fs, std.sys.Clock,
         for k in s.kv.keys_view() { if s.kv.get_cloned(k) is .Some(v) { c.kv.insert(k.clone(), v) } }
         c.applied = s.index
         c.commit = std.num.max(c.commit, s.index)
-        // The templates that went while this member was away go from its home.
-        let templates = std.path.join(home_of(c), "templates")
-        for e in std.sys.Fs.list(templates) ?? [] {
-            if c.kv.get_cloned("seeded") is .Some(_) && c.kv.get_cloned("file/templates/${e.name}") is .None { let _ = try std.sys.Fs.remove(std.path.join(templates, e.name)) }
+        // What went while this member was away goes from its home.
+        if c.kv.get_cloned("seeded") is .Some(_) {
+            for rel in local_shared() { if c.kv.get_cloned("file/$rel") is .None { let _ = try std.sys.Fs.remove(std.path.join(main_home(), rel)) } }
         }
         for k in s.kv.keys_view() { mirror(c, k) }
     }
 }
 
-priv fn load(mut c: Core) needs { std.sys.Fs } {
+priv fn load(mut c: Core) needs { std.sys.Fs, std.sys.Env } {
     let meta: Option<str> = try std.sys.Fs.read_text(std.path.join(c.dir, "meta.json"))
     if meta is .Some(t) { let m = try std.json.decode<Meta>(t); if m is .Ok(x) { c.meta = x.clone() } }
     let snap: Option<str> = try std.sys.Fs.read_text(std.path.join(c.dir, "snap.json"))
@@ -466,30 +467,27 @@ priv fn answer_waiting(mut c: Core, w: Asker, a: Answer) needs { std.sys.Net, st
     }
 }
 
-/// The main home of the server this member belongs to.
-priv fn home_of(c: Core) -> str { c.dir[0..c.dir.len() - "/cluster".len()].clone() }
-
 /// The content that "file/NAME" stands for, from its parts.
-priv fn content_of(c: Core, rel: str, head: str) -> Option<str> {
-    let (n, sum) = parts_of(head)
-    let all: Vec<u8> = []
+priv fn content_of(c: Core, rel: str, head: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    let (n, id) = parts_of(head)
+    let all = std.bytes.Bytes.new()
     for i in 0..n {
-        let part = c.kv.get_cloned("part/$rel/$sum/$i")?
-        all.push_bytes((std.enc.hex_decode_vec(part.value) ?? return .None).view_of())
+        let part = c.kv.get_cloned("part/$rel/$id/$i")?
+        all.push_bytes(std.bytes.of_str(part.value))
     }
-    .Some(std.text.from_utf8_lossy(all.view_of()))
+    .Some(unsealed(std.text.from_utf8_lossy(all.view_of())))
 }
 
 /// Writes to the server's home what a key of the store says, where it says
 /// something for a file: "file/NAME" is the file, "event/TEAM/ID" a line of the
 /// team's events.
-priv fn mirror(c: Core, key: str) needs { std.sys.Fs, std.sys.Clock, std.os.Libc } {
-    let home = home_of(c)
+priv fn mirror(c: Core, key: str) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc } {
+    let home = main_home()
     if key.starts_with("event/") {
         let .Some(v) = c.kv.get_cloned(key) else { return }
         let p = std.text.split_once(key[6..key.len()], "/") ?? std.text.Pair { before: "", after: "" }
         if !p.before.is_empty() && !good_name(p.before) { return }
-        let dir = if p.before.is_empty() { home.clone() } else { std.path.join(std.path.join(home, "t"), p.before) }
+        let dir = team_home(p.before)
         let _ = try std.sys.Fs.make_dir_all(dir)
         let path = std.path.join(dir, "events-shared.jsonl")
         if !there(path) { make_file(path) }
@@ -502,16 +500,16 @@ priv fn mirror(c: Core, key: str) needs { std.sys.Fs, std.sys.Clock, std.os.Libc
     let path = std.path.join(home, rel)
     let .Some(v) = c.kv.get_cloned(key) else { let _ = try std.sys.Fs.remove(path); return }
     let .Some(text) = content_of(c, rel, v.value) else { return }
-    if rel.starts_with("templates/") { let _ = try std.sys.Fs.make_dir_all(std.path.join(home, "templates")) }
+    if (try std.path.parent(path)) is .Ok(dir) { let _ = try std.sys.Fs.make_dir_all(dir) }
     let _ = try { note_private(path, text)?; true } catch { std.sys.IoError { .. } => false }
     if rel != "teams.json" { return }
     let made = try std.json.decode<Vec<Team>>(text)
-    if made is .Ok(all) { for t in all { let _ = try std.sys.Fs.make_dir_all(std.path.join(std.path.join(home, "t"), t.id)) } }
+    if made is .Ok(all) { for t in all { let _ = try std.sys.Fs.make_dir_all(team_home(t.id)) } }
 }
 
 /// Applies what a majority holds, and answers who waits for it. `lines` get
 /// their answers from the caller, which owns them.
-priv fn apply(mut c: Core, mut lines: Vec<Talk>) needs { std.sys.Net, std.sys.Clock, std.sys.Fs, std.os.Libc } {
+priv fn apply(mut c: Core, mut lines: Vec<Talk>) needs { std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Env, std.os.Libc } {
     while c.applied < c.commit && c.applied < last_index(c) {
         let index = c.applied + 1u64
         let e = c.log[index - c.base - 1u64].clone()
@@ -533,11 +531,15 @@ priv fn apply(mut c: Core, mut lines: Vec<Talk>) needs { std.sys.Net, std.sys.Cl
 
 // Elections and replication ------------------------------------------------------
 
-priv fn step_down(mut c: Core, term: u64, mut lines: Vec<Talk>) needs { std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Random, std.os.Libc } {
+priv fn step_down(mut c: Core, term: u64, mut lines: Vec<Talk>) needs { std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Random, std.os.Libc } {
     if term > c.meta.term {
         c.meta.term = term
         c.meta.voted = ""
         keep_meta(c)
+    }
+    if c.unkept > 0u64 {
+        keep_entries(c, c.log.len() - std.num.min(c.unkept, c.log.len()))
+        c.unkept = 0u64
     }
     if c.role == LEADER {
         // What was not taken in may never be: who waits is told so.
@@ -554,11 +556,23 @@ priv fn step_down(mut c: Core, term: u64, mut lines: Vec<Talk>) needs { std.sys.
     c.stand_at = now_ms() + ELECTION_MS + random_ms(ELECTION_MS)
 }
 
-priv fn append(mut c: Core, move cmd: Cmd) -> u64 needs { std.sys.Fs, std.sys.Clock, std.os.Libc } {
+priv fn append(mut c: Core, move cmd: Cmd) -> u64 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc } {
     cmd.now_ms = now_ms()
     c.log.push(RaftEntry { term: c.meta.term, cmd })
-    keep_entries(c, c.log.len() - 1u64)
+    c.unkept += 1u64
     last_index(c)
+}
+
+/// Writes what was asked since the last round, with one sync for all of it, and
+/// sends it to the others. Only what is on disk counts for this member.
+priv fn flush_log(mut c: Core, mut lines: Vec<Talk>) needs { std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Env, std.os.Libc } {
+    if c.unkept == 0u64 { return }
+    keep_entries(c, c.log.len() - std.num.min(c.unkept, c.log.len()))
+    c.unkept = 0u64
+    if c.role != LEADER { return }
+    advance(mut c)
+    replicate_all(mut c)
+    apply(mut c, mut lines)
 }
 
 /// What the other member lacks, as far as one datagram holds.
@@ -597,14 +611,14 @@ priv fn advance(mut c: Core) {
     while i > c.commit && term_at(c, i) == c.meta.term {
         let has = 0u64
         for v in voters {
-            if v == c.me.id { has += 1u64 } else if (c.peers.get_cloned(v) ?? Other {}).matched >= i { has += 1u64 }
+            if v == c.me.id { if i + c.unkept <= last_index(c) { has += 1u64 } } else if (c.peers.get_cloned(v) ?? Other {}).matched >= i { has += 1u64 }
         }
         if has * 2u64 > voters.len() { c.commit = i; break }
         i -= 1u64
     }
 }
 
-priv fn lead(mut c: Core) needs { std.sys.Net, std.sys.Clock, std.sys.Fs, std.os.Libc } {
+priv fn lead(mut c: Core) needs { std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Env, std.os.Libc } {
     c.role = LEADER
     c.leader = c.me.id.clone()
     c.led_since = now_ms()
@@ -625,7 +639,7 @@ priv fn lead(mut c: Core) needs { std.sys.Net, std.sys.Clock, std.sys.Fs, std.os
     c.send_at = now_ms() + HEARTBEAT_MS
 }
 
-priv fn counted(mut c: Core) needs { std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Random, std.os.Libc } {
+priv fn counted(mut c: Core) needs { std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Random, std.os.Libc } {
     let voters = voters_of(c)
     let got = 0u64
     for v in voters { if v == c.me.id || c.votes.contains(v) { got += 1u64 } }
@@ -635,7 +649,7 @@ priv fn counted(mut c: Core) needs { std.sys.Net, std.sys.Clock, std.sys.Fs, std
 
 /// Asks the others whether they would vote for this member, before it raises the
 /// term: one that was cut off so does not put down a leader that works.
-priv fn canvass(mut c: Core) needs { std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Random, std.os.Libc } {
+priv fn canvass(mut c: Core) needs { std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Random, std.os.Libc } {
     c.stand_at = now_ms() + ELECTION_MS + random_ms(ELECTION_MS)
     if !voters_of(c).contains(c.me.id) { return }
     c.role = PRE
@@ -647,7 +661,7 @@ priv fn canvass(mut c: Core) needs { std.sys.Net, std.sys.Clock, std.sys.Fs, std
     counted(mut c)
 }
 
-priv fn stand(mut c: Core) needs { std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Random, std.os.Libc } {
+priv fn stand(mut c: Core) needs { std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Random, std.os.Libc } {
     c.role = CANDIDATE
     c.meta.term += 1u64
     c.meta.voted = c.me.id.clone()
@@ -678,14 +692,11 @@ priv fn met(mut c: Core, m: Msg) needs { std.sys.Clock } {
     }
 }
 
-priv fn client_ask(mut c: Core, move cmd: Cmd, move w: Asker, mut lines: Vec<Talk>) needs { std.sys.Net, std.sys.Clock, std.sys.Fs, std.os.Libc } {
+priv fn client_ask(mut c: Core, move cmd: Cmd, move w: Asker, mut lines: Vec<Talk>) needs { std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Env, std.os.Libc } {
     if c.role == LEADER {
         w.index = append(mut c, cmd)
         w.term = c.meta.term
         c.waiting.push(w)
-        advance(mut c)
-        replicate_all(mut c)
-        apply(mut c, mut lines)
         return
     }
     if !w.member.is_empty() {
@@ -701,7 +712,7 @@ priv fn client_ask(mut c: Core, move cmd: Cmd, move w: Asker, mut lines: Vec<Tal
     c.waiting.push(w)
 }
 
-priv fn heard_member(mut c: Core, m: Msg, mut lines: Vec<Talk>) needs { std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Random, std.os.Libc } {
+priv fn heard_member(mut c: Core, m: Msg, mut lines: Vec<Talk>) needs { std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Random, std.os.Libc } {
     if m.kind == "beat" {
         met(mut c, m)
         // A node has no log: who leads it learns from the drivers.
@@ -820,7 +831,7 @@ priv fn heard_member(mut c: Core, m: Msg, mut lines: Vec<Talk>) needs { std.sys.
     }
 }
 
-priv fn receive(mut c: Core, mut lines: Vec<Talk>) needs { std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Random, std.os.Libc } {
+priv fn receive(mut c: Core, mut lines: Vec<Talk>) needs { std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Random, std.os.Libc } {
     for _ in 0..200 {
         let into = std.bytes.Bytes.new()
         let fd: std.os.Fd = std.os.from_raw(c.udp)
@@ -850,7 +861,7 @@ priv fn receive(mut c: Core, mut lines: Vec<Talk>) needs { std.sys.Net, std.sys.
 }
 
 /// What is due now.
-priv fn tick(mut c: Core, mut lines: Vec<Talk>) needs { std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Random, std.os.Libc } {
+priv fn tick(mut c: Core, mut lines: Vec<Talk>) needs { std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Random, std.os.Libc } {
     let now = now_ms()
     let driver = c.set.role != "node"
     // The first log entry: once the expected drivers know of each other, the one
@@ -893,7 +904,7 @@ priv fn tick(mut c: Core, mut lines: Vec<Talk>) needs { std.sys.Net, std.sys.Clo
 
 /// One voter more or less at a time: a driver that came is counted, one that has
 /// long been gone is not.
-priv fn change_voters(mut c: Core) needs { std.sys.Net, std.sys.Clock, std.sys.Fs, std.os.Libc } {
+priv fn change_voters(mut c: Core) needs { std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Env, std.os.Libc } {
     for i in c.commit - c.base..c.log.len() { if c.log[i].cmd.op == "voters" { return } }
     let now = now_ms()
     if now - c.led_since < 3_000u64 { return }
@@ -940,7 +951,7 @@ priv fn status_of_core(c: Core) -> Answer needs { std.sys.Clock } {
     Answer { ok: true, me: c.me.id.clone(), leader: c.leader.clone(), term: c.meta.term, cluster: c.meta.cluster.clone(), voters: voters_of(c), members: members_of(c, now_ms()) }
 }
 
-priv fn take_request(mut c: Core, mut lines: Vec<Talk>, i: u64) needs { std.sys.Net, std.sys.Clock, std.sys.Fs, std.os.Libc } {
+priv fn take_request(mut c: Core, mut lines: Vec<Talk>, i: u64) needs { std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Env, std.os.Libc } {
     let fd = lines[i].fd
     let mut_cmd: Option<Cmd> = .None
     if lines[i].resp {
@@ -1035,6 +1046,7 @@ pub fn member(dir: str) needs { Stay } fails { Refused, std.sys.IoError } {
         for i in 0..lines.len() {
             if !lines[i].busy && !lines[i].leaving && !lines[i].gone && lines[i].got.len() > 0u64 { take_request(mut c, mut lines, i) }
         }
+        flush_log(mut c, mut lines)
         let now = now_ms()
         if now >= beat_at { beat_at = now + BEAT_MS; beat(mut c) }
         if now >= look_at {
@@ -1042,6 +1054,7 @@ pub fn member(dir: str) needs { Stay } fails { Refused, std.sys.IoError } {
             look_at_self(mut c.me)
         }
         tick(mut c, mut lines)
+        flush_log(mut c, mut lines)
         let i = lines.len()
         while i > 0u64 {
             i -= 1u64

@@ -447,14 +447,23 @@ microvm serve --cluster-listen 10.0.0.4:7100 --cluster-secret-file secret --role
   disk of its own stays.
 - A node that is not heard for some seconds has its sandboxes given up (the
   event's reason is `orphaned`), and ends them when it returns.
-- Sandboxes, routes, teams, their keys, users and what is known of templates are
-  in the store, and each member writes them to its own folder. Changing them
-  needs a majority; two changes of one file at once refuse the later one. Events
-  are there for a week; each server keeps its own for good.
-- Secrets, webhooks, volumes, refresh tokens, template builds and their logs,
-  and saved snapshots stay on the server that has them. A template that is a
-  snapshot runs where it was saved. A deleted team's sandboxes on other servers
-  are not stopped.
+- Sandboxes, routes, teams, their keys, users, refresh tokens, what is known of
+  templates, secrets, webhooks, and builds with their logs are in the store,
+  sealed, and each member writes them to its own folder. Changing them needs a
+  majority. A change holds its file for the whole cluster, starts from what the
+  store has, and is taken only if the store still has that, so two changes at
+  once from two servers are both kept. Events are there for a week; each server
+  keeps its own for good.
+- They are sealed with a key made from the cluster secret, which a member
+  therefore has as soon as it can join. `MICROVM_SECRET`, where it is set, must
+  be the same on every server. Each member keeps them in its folder as a single
+  server does: values of secrets sealed, a webhook's signing secret not.
+- A volume, a saved snapshot and a running build are on the server that made
+  them, and the store says which: every server lists them, sends a request for
+  one to that server, and puts a new sandbox that needs one there. Two volumes or
+  snapshots of one name are refused. Their data is not copied, so it is out of
+  reach while that server is away.
+- A deleted team's sandboxes are ended on every server.
 - Members' messages are signed with the secret, and requests between servers
   carry a proof made from it, but nothing is encrypted: use a private network or
   a tunnel.

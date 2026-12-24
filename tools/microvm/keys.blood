@@ -19,7 +19,11 @@ priv fn keys_file() -> str needs { std.sys.Env } { std.path.join(main_home(), "k
 
 priv fn all_keys() -> Vec<Key> needs { Stay } {
     let read: Option<str> = try std.sys.Fs.read_text(keys_file())
-    let made = try std.json.decode<Vec<Key>>(read ?? "[]")
+    keys_in(read ?? "")
+}
+
+priv fn keys_in(text: str) -> Vec<Key> {
+    let made = try std.json.decode<Vec<Key>>(if text.is_empty() { "[]" } else { text.clone() })
     match made { .Ok(k) => k.clone(), .Err(_) => [] }
 }
 
@@ -40,9 +44,11 @@ pub fn keys() -> Vec<Key> needs { Stay } {
 }
 
 pub fn drop_keys_of(team: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    let held = hold_shared("keys.json")?
+    defer { release_shared(held) }
     let kept: Vec<Key> = []
-    for k in all_keys() { if k.team != team { kept.push(k.clone()) } }
-    note_shared("keys.json", std.json.encode(kept))?
+    for k in keys_in(held.text) { if k.team != team { kept.push(k.clone()) } }
+    put_shared(held, std.json.encode(kept))?
 }
 
 /// A new key, which is returned once and never again.
@@ -53,11 +59,14 @@ pub fn add_key(name: str) -> (Key, str) needs { Stay } fails { Refused, std.sys.
         id: random_hex(16), name: name.clone(), team: current_team(), hash: hash_of_key(value), createdAt: time_text(),
         mask: Mask { prefix: "e2b_", valueLength: 40u64, maskedValuePrefix: value[4..6].clone(), maskedValueSuffix: value[value.len() - 4u64..value.len()].clone() },
     }
-    if keys().len() >= 100 { fail Refused { why: "there are 100 keys already" } }
-    let all = all_keys()
+    let held = hold_shared("keys.json")?
+    defer { release_shared(held) }
+    let all = keys_in(held.text)
+    let theirs = 0u64
+    for o in all { if o.team == k.team { theirs += 1u64 } }
+    if theirs >= 100u64 { fail Refused { why: "there are 100 keys already" } }
     all.push(k.clone())
-    if !there(main_home()) { std.sys.Fs.make_dir_all(main_home())? }
-    note_shared("keys.json", std.json.encode(all))?
+    put_shared(held, std.json.encode(all))?
     (k, value)
 }
 
@@ -66,11 +75,13 @@ pub fn change_key(id: str, name: Option<str>) needs { Stay } fails { Refused, st
     let all: Vec<Key> = []
     let found = false
     let team = current_team()
-    for k in all_keys() {
+    let held = hold_shared("keys.json")?
+    defer { release_shared(held) }
+    for k in keys_in(held.text) {
         if k.id != id || k.team != team { all.push(k.clone()); continue }
         found = true
         if name is .Some(n) { let new = k.clone(); new.name = n.clone(); all.push(new) }
     }
     if !found { fail Refused { why: "there is no key $id" } }
-    note_shared("keys.json", std.json.encode(all))?
+    put_shared(held, std.json.encode(all))?
 }

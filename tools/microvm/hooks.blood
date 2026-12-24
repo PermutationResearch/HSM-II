@@ -33,7 +33,11 @@ priv fn deliveries_file() -> str needs { std.sys.Env } { std.path.join(home(), "
 
 pub fn hooks() -> Vec<Hook> needs { Stay } {
     let read: Option<str> = try std.sys.Fs.read_text(hooks_file())
-    let made = try std.json.decode<Vec<Hook>>(read ?? "[]")
+    hooks_in(read ?? "")
+}
+
+priv fn hooks_in(text: str) -> Vec<Hook> {
+    let made = try std.json.decode<Vec<Hook>>(if text.is_empty() { "[]" } else { text.clone() })
     match made { .Ok(h) => h.clone(), .Err(_) => [] }
 }
 
@@ -47,9 +51,8 @@ priv fn note_private(path: str, text: str) needs { std.sys.Fs, std.sys.Clock } f
     std.sys.Fs.rename(new, path)?
 }
 
-priv fn hooks_note(all: Vec<Hook>) needs { Stay } fails { std.sys.IoError } {
-    if !there(home()) { std.sys.Fs.make_dir_all(home())? }
-    note_private(hooks_file(), std.json.encode(all))?
+priv fn hooks_note(held: Shared, all: Vec<Hook>) needs { Stay } fails { Refused, std.sys.IoError } {
+    put_shared(held, std.json.encode(all))?
 }
 
 priv fn good_url(url: str) -> bool {
@@ -63,26 +66,32 @@ pub fn add_hook(mut h: Hook) -> Hook needs { Stay } fails { Refused, std.sys.IoE
     h.id = random_hex(16)
     h.createdAt = time_text()
     if h.signatureSecret.is_empty() { h.signatureSecret = random_hex(32) }
-    let all = hooks()
+    let held = hold_shared(team_rel("webhooks.json"))?
+    defer { release_shared(held) }
+    let all = hooks_in(held.text)
     if all.len() >= 32 { fail Refused { why: "there are 32 webhooks already" } }
     all.push(h.clone())
-    hooks_note(all)?
+    hooks_note(held, all)?
     h.clone()
 }
 
 pub fn change_hook(h: Hook) needs { Stay } fails { Refused, std.sys.IoError } {
     if !good_url(h.url) { fail Refused { why: "a webhook needs an http or https address" } }
     let all: Vec<Hook> = []
-    for o in hooks() { all.push(if o.id == h.id { h.clone() } else { o.clone() }) }
-    hooks_note(all)?
+    let held = hold_shared(team_rel("webhooks.json"))?
+    defer { release_shared(held) }
+    for o in hooks_in(held.text) { all.push(if o.id == h.id { h.clone() } else { o.clone() }) }
+    hooks_note(held, all)?
 }
 
 pub fn remove_hook(id: str) needs { Stay } fails { Refused, std.sys.IoError } {
     let all: Vec<Hook> = []
     let found = false
-    for o in hooks() { if o.id == id { found = true } else { all.push(o.clone()) } }
+    let held = hold_shared(team_rel("webhooks.json"))?
+    defer { release_shared(held) }
+    for o in hooks_in(held.text) { if o.id == id { found = true } else { all.push(o.clone()) } }
     if !found { fail Refused { why: "there is no webhook $id" } }
-    hooks_note(all)?
+    hooks_note(held, all)?
 }
 
 pub fn deliveries_of(hook: str) -> Vec<Delivery> needs { Stay } {

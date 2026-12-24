@@ -104,7 +104,9 @@ priv fn announce(mut c: Conn) -> Reply needs { Serving } fails { Wrong, Refused,
     let name = bare_name(text)
     let tag = (std.text.split_once(text, ":") ?? std.text.Pair { before: "", after: "" }).after.clone()
     if template_names_all().contains(name) && !may_change(name) { fail wrong("another team or the operator has a template of this name") }
-    let t = template_info(name)
+    let held = hold_template(name)?
+    defer { release_shared(held) }
+    let t = template_in(held.text)
     let id = new_id("build")
     note_build(Built { buildID: id.clone(), templateID: name.clone(), createdAt: time_text() })?
     if t.createdAt.is_empty() {
@@ -116,7 +118,7 @@ priv fn announce(mut c: Conn) -> Reply needs { Serving } fails { Wrong, Refused,
     if ask.memoryMB is .Some(n) { if n < 128u64 || n > 65_536u64 { fail wrong("memoryMB is 128 to 65536") }; t.memoryMB = n }
     t.builds.push(id.clone())
     if !tag.is_empty() { tag_template(mut t, tag, name) }
-    note_template(name, t)?
+    note_template(held, t)?
     json_reply(202u16, Announced { templateID: name.clone(), buildID: id, names: [name.clone()], tags: if tag.is_empty() { [] } else { [tag.clone()] }, aliases: [name.clone()] })
 }
 
@@ -240,6 +242,8 @@ priv fn begin_build(s: Server, mut c: Conn, name: str, id: str) -> Reply needs {
     let dir = std.path.join(std.path.join(home(), "builds"), id)
     let context = std.path.join(dir, "context")
     if !there(context) { std.sys.Fs.create_dir_mode(context, 448)? }
+    // The files of its steps may have been sent to another server.
+    if !s.secret.is_empty() { for step in ask.steps { if good_hash(step.filesHash) && !there(upload_path(step.filesHash)) { fetch_upload(s, step.filesHash)? } } }
     std.sys.Fs.write_atomic(std.path.join(dir, "Dockerfile"), std.bytes.of_str(recipe_of(ask, context)?))?
     if ask.fromImageRegistry is .Some(auth) { note_private(std.path.join(dir, "registry.json"), std.json.encode(auth.clone()))? }
     b.start = ask.startCmd.clone()
@@ -280,20 +284,22 @@ priv fn template_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Rep
     if seg.len() == 2 && seg[1] == "tags" {
         let ask: Tagging = read_json(mut c)?
         let name = bare_name(if ask.target.is_empty() { ask.name.clone() } else { ask.target.clone() })
-        let t = template_info(name)
+        let held = hold_template(name)?
+        defer { release_shared(held) }
+        let t = template_in(held.text)
         if !may_change(name) { fail missing("there is no template $name") }
         if post {
             let target = resolve_template(ask.target)?
             if !template_names().contains(target) { fail missing("there is no template ${ask.target}") }
             for tag in ask.tags { tag_template(mut t, tag, target) }
-            note_template(name, t)?
+            note_template(held, t)?
             return json_reply(201u16, Tagged { tags: ask.tags.clone(), buildID: target })
         }
         if r.method == "DELETE" {
             let kept: Vec<TagMade> = []
             for o in t.tags { if !ask.tags.contains(o.tag) { kept.push(o.clone()) } }
             t.tags = kept
-            note_template(name, t)?
+            note_template(held, t)?
             return empty_reply(204u16)
         }
         fail missing("there is no such address")
@@ -342,9 +348,11 @@ priv fn template_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Rep
     if r.method == "DELETE" { remove_template(name)?; return empty_reply(204u16) }
     if r.method == "PATCH" {
         let ask: Publish = read_json(mut c)?
-        let t = template_info(name)
+        let held = hold_template(name)?
+        defer { release_shared(held) }
+        let t = template_in(held.text)
         if ask.isPublic is .Some(p) { t.isPublic = p }
-        note_template(name, t)?
+        note_template(held, t)?
         return json_reply(200u16, Names { names: [name.clone()] })
     }
     fail missing("there is no such address")
