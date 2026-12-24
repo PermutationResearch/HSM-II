@@ -56,8 +56,9 @@ test("read shows a file as the model would, with lines", (t) => {
   writeFileSync(join(l.src, "a.txt"), "one\ntwo\nthree\n");
   const out = l.run(["read", "a.txt:2-2"]);
   assert.equal(out.status, 0, out.stderr);
-  assert.match(out.stdout, /two/);
-  assert.doesNotMatch(out.stdout, /one|three/);
+  // One range comes with a line before it and three after, as omp gives it.
+  assert.equal(out.stdout, "1\tone\n2\ttwo\n3\tthree\n\n");
+  assert.equal(l.run(["read", "a.txt:raw:2-2"]).stdout.trim(), "two");
 });
 
 test("grep searches a folder, a file and ignored files when asked", (t) => {

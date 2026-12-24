@@ -665,6 +665,7 @@ test("todo takes one operation at a time and keeps one task in progress", async 
     ["todo", { op: "append", phase: "B", items: ["four"] }],
     ["todo", { op: "drop", phase: "B" }],
     ["todo", { op: "rm" }],
+    ["todo", { op: "init", items: [{ text: "an object", state: "open" }] }],
   ]);
   assert.match(said[0], /Remaining items \(3\):\n {2}- one \[in_progress\] \(A\)/);
   assert.match(said[1], /two \[in_progress\][^]*Phase A: 1 of 2 closed[^]*\[x\] one/);
@@ -672,6 +673,7 @@ test("todo takes one operation at a time and keeps one task in progress", async 
   assert.match(said[3], /three \[pending\] \(B\)[^]*four \[pending\]/);
   assert.match(said[4], /\[-\] three\n {2}\[-\] four/);
   assert.equal(said[5], "Todo list cleared.");
+  assert.match(said[6], /each of `items` is the text of a task/);
 });
 
 test("context_notes replaces its notebook, and manage_skill and learn take omp's words", async (t) => {

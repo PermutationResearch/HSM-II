@@ -280,7 +280,7 @@ test("the advisor reads each turn and a concern sends the agent on", async (t) =
 test("a plan is asked for, and a cheaper model takes the first change", async (t) => {
   const l = await set(t, { prewalk: { enabled: true }, models: { smol: "cheap" } }, [
     { calls: [read("greet.txt")] },
-    { calls: [["todo", { items: [{ text: "write x", state: "doing" }] }]] },
+    { calls: [["todo", { op: "init", items: ["write x"] }]] },
     { calls: [["write", { path: "x", content: "1" }]] },
     { say: "DONE" },
   ]);
