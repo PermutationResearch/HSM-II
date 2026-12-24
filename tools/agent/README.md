@@ -659,16 +659,29 @@ The screen and its keys follow omp's settings of the same names: `statusLine`
 for spelling, emoji, speech, dictation and live voice beside ours. The chat takes
 `--motion`, `--spinner-interval`, `--max-fps`, `--hide-thinking`,
 `--no-extensions`, `--hook` and `--trusted-extension` (only those files load). A
-`keybindings.yml` in our settings folder moves the keys of editing and of our
-commands; it names those it cannot bind.
+`keybindings.yml` in our settings folder moves the keys of editing, of lists and
+questions, and of our commands; it names those it cannot bind.
+
+Out of the box the keys are omp's: words by Alt-Left and Alt-Right, Ctrl-Y and
+Alt-Y put back what was cut, Ctrl-- undoes, Ctrl-] jumps to a letter,
+Alt-Shift-L and Alt-Shift-C copy the line or the draft, Alt-L draws anew, Ctrl-P
+goes to the next model and Alt-M or Alt-P picks one, Shift-Tab changes how much
+to think, Alt-Shift-V pastes the clipboard. Ctrl-Enter or Ctrl-Q during an answer
+queues what you typed, Alt-Up right after takes it back; at a question of leave
+they approve. Alt-H folds a question and Alt-N adds a note to the answer. In
+`/resume`, Delete deletes a chat and Alt-K pins it. A chord a terminal cannot
+tell apart (Ctrl-Shift-letter) does nothing until you give it another.
 
 `tui.screen: fullscreen` puts the chat on the terminal's other screen with the
 prompt at the bottom. PgUp, PgDn, Ctrl-Home, Ctrl-End, Ctrl-Up, Ctrl-Down and
 the wheel move the talk, Alt-PgUp and Alt-PgDn go from one of your requests to
-the next, Alt-/ searches, a drag copies (OSC 52; `tui.copyOnSelect`, else
-Alt-C), Ctrl-O shows what the tools answered in full and Ctrl-T the thoughts.
-The talk moves while the prompt waits, not while an answer arrives. Leaving
-Links in answers can be clicked (`tui.hyperlinks`), a named one still showing its
+the next, Alt-/ searches (Enter and Shift-Enter step, Esc goes back, Ctrl-Enter
+stays), a drag copies, two clicks take a word and three a row (OSC 52;
+`tui.copyOnSelect`, else Alt-C), Ctrl-O shows what the tools answered in full
+and Ctrl-T the thoughts. All of this works while an answer arrives too: what you
+look at stays put until Ctrl-End. `keybindings.yml` moves these keys
+(`app.transcript.*`, which also has selection by keys). A question in the middle
+of a turn stays on that screen. Links in answers can be clicked (`tui.hyperlinks`), a named one still showing its
 address unless `tui.showLinkUrl` is off; in fullscreen Alt-O puts a letter on
 each link and a click opens it, and `/links` lists them. Leaving
 writes the talk to the normal screen unless `tui.exitTranscript` is off. However

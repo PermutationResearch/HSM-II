@@ -102,6 +102,14 @@ pub fn copier() -> std.sys.Command needs { std.sys.Env } {
     cmd
 }
 
+/// Writes the text on the clipboard.
+pub fn text_paster() -> std.sys.Command {
+    if !std.os.linux() { return std.sys.command("/usr/bin/pbpaste") }
+    let cmd = std.sys.command("/bin/sh")
+    for a in ["-c", "if [ -n \"$$WAYLAND_DISPLAY\" ]; then exec wl-paste --no-newline; fi; exec xclip -selection clipboard -o"] { std.sys.arg(mut cmd, a) }
+    cmd
+}
+
 /// Writes the picture on the clipboard to `path` and says `ok`.
 pub fn paster(path: str) -> std.sys.Command {
     if std.os.linux() {
