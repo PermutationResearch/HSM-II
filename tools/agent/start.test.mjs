@@ -213,6 +213,20 @@ test("gc takes its phases and ages from the gc settings", (t) => {
   assert.match(gc(all), /archive {2}chat-old/);
   assert.doesNotMatch(gc({ ...all, archive: false }), /chat-old/);
   assert.doesNotMatch(gc({ ...all, coldArchiveAfterDays: 5 }), /chat-old/);
+  writeFileSync(join(desk, "talk.jsonl"), '{"role":"assistant","content":"a","reasoning":"b"}\n');
+  const off = { archive: false };
+  assert.doesNotMatch(gc(off), /strip/);
+  assert.match(gc({ ...off, strip: true, stripAfterDays: 0 }), /strip {2,}chat-old/);
+  assert.doesNotMatch(gc({ ...off, strip: true, stripAfterDays: 5 }), /strip/);
+  const tenDays = Date.now() / 1000 - 10 * 86400;
+  for (const name of [".try-1", ".try-2"]) {
+    mkdirSync(join(l.root, "config", name), { recursive: true });
+    utimesSync(join(l.root, "config", name), tenDays, tenDays);
+  }
+  const stale = (more) => gc({ ...off, staleRetainDays: 5, staleRetainNewest: 0, ...more });
+  assert.match(stale({}), /\.try-1[^]*\.try-2/);
+  assert.doesNotMatch(stale({ staleRetainNewest: 1 }), /\.try-2/);
+  assert.doesNotMatch(stale({ staleRetainDays: 20 }), /\.try-/);
 });
 
 test("agents lists the kinds and unpacks them where asked", (t) => {
@@ -316,6 +330,8 @@ test("clip uploads to our relay after yes", async (t) => {
   });
   const at = out.match(/http:\/\/127\.0\.0\.1:\d+\/clips\/[0-9a-f]{32}/)[0];
   assert.equal(await (await fetch(at)).text(), "Demo\nhello from the recording\n");
+  const bare = await fetch(`${url}/clips`, { method: "POST", body: "x" });
+  assert.equal(bare.status, 401);
 });
 
 test("dry-balance shows how chats spread over a provider's keys", (t) => {

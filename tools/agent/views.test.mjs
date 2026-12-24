@@ -247,7 +247,7 @@ test("the cache is warmed while the person thinks, unless a module says stop", a
   mkdirSync(join(l.root, "config"), { recursive: true });
   writeFileSync(
     join(l.root, "config", "config.json"),
-    JSON.stringify({ cache: { warm: true, warmEvery: 1, warmMost: 5 } }),
+    JSON.stringify({ providers: { cacheWarming: "idle" }, cache: { warmEvery: 1, warmMost: 5 } }),
   );
   const file = module(
     l,

@@ -378,6 +378,9 @@ pub fn settings(root: str, profile: str) -> Settings needs { std.sys.Fs, std.sys
 priv fn setting_in(v: std.json.Value, part: str, key: str) -> Option<std.json.Value> {
     if v.get_view(part) is .Some(inner) && inner.get_view(key) is .Some(x) { return .Some(x.to_owned()) }
     if v.get_view(key) is .Some(x) { return .Some(x.to_owned()) }
+    let (other, name) = start_omp_name(part, key)
+    if other == part && name == key { return .None }
+    if v.get_view(other) is .Some(inner) && inner.get_view(name) is .Some(x) { return .Some(x.to_owned()) }
     .None
 }
 

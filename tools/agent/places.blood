@@ -92,6 +92,7 @@ pub fn places() -> Vec<Provider> needs { Machine } fails { Failed } {
     let out: Vec<Provider> = []
     for name in names_in(ours) {
         let v = dig(ours, [name.clone()])
+        if start_not_a_provider(name, v) { continue }
         let base = Provider { name: name.clone(), url: "" }
         for p in built { if p.name == maker_named(name) { base = Provider { name: name.clone(), ..p.clone() } } }
         for p in clouds { if p.name == name { base = p.clone() } }
