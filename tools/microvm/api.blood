@@ -134,7 +134,7 @@ priv struct Detail {
 @derive(std.Json)
 priv struct Snapshot { snapshotID: str, names: Vec<str> }
 
-priv fn domain_of(s: Server) -> str { "localhost:${s.port}" }
+priv fn domain_of(s: Server) -> str { s.domain.clone() }
 
 priv fn rfc(seconds: i64) -> str { std.time.format_rfc3339(std.time.Timestamp { ns: seconds * 1_000_000_000 }) }
 

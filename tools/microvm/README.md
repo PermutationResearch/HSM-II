@@ -222,6 +222,10 @@ it had.
     MICROVM_PASSWORD=... microvm user create EMAIL [TEAM]
     microvm user add EMAIL TEAM, default EMAIL TEAM, list, delete EMAIL
 
+`microvm serve` takes `--listen`, `--port` and `--domain`, or `MICROVM_LISTEN`,
+`MICROVM_PORT` and `MICROVM_DOMAIN`; `MICROVM_ADMIN_TOKEN` gives the operator's
+key in place of the one the server makes.
+
 `/docs/api/cli?next=http://localhost:PORT` asks for the email and password and
 sends the browser back with a token that holds for an hour and one for getting
 the next (`/auth/token`, `/auth/revoke`). The first opens the user's default
@@ -240,7 +244,8 @@ The envd side is reached the same ways, as port 49983, or under
     E2B_VOLUME_API_URL=http://127.0.0.1:3999
     E2B_API_KEY=$(microvm key)
 
-The JavaScript SDK (`e2b` 2.68.0) has been tried against the server on Linux,
+E2B's JavaScript package (`e2b` 2.68.0), Python package (`e2b` 2.68.1) and
+command line (`@e2b/cli` 2.26.2) have been tried against the server on Linux,
 with a stand-in for the machines (`standin/`, see below), not yet on a Mac.
 
 Builds need the image in `FROM` and can use `RUN` only if it has a shell. Two

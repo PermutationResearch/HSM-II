@@ -242,10 +242,12 @@ priv enum Command {
     Forget { @cli.Command(positional: true) snapshot: str },
     /// A server like E2B's over these machines, for programs on this Mac.
     Serve {
-        @cli.Command(help: "The address to answer on", default: "127.0.0.1")
-        listen: str,
-        @cli.Command(default: "3999")
-        port: u16,
+        @cli.Command(help: "The address to answer on; MICROVM_LISTEN, else 127.0.0.1")
+        listen: Option<str>,
+        @cli.Command(help: "MICROVM_PORT, else 3999")
+        port: Option<u16>,
+        @cli.Command(help: "The domain sandboxes are told; MICROVM_DOMAIN, else localhost:PORT")
+        domain: Option<str>,
     },
     /// Print the key that the server wants.
     Key {
@@ -431,7 +433,12 @@ priv fn run(command: Command) -> u8 needs { Serving, std.sys.Dns } fails { Refus
             _ => fail Refused { why: "write: webhook add URL, webhook list, or webhook remove ID" },
         },
         .Deliver { event, hook } => deliver(event, hook)?,
-        .Serve { listen, port } => serve(listen, port, me)?,
+        .Serve { listen, port, domain } => {
+            let listen = listen ?? std.sys.Env.var("MICROVM_LISTEN") ?? "127.0.0.1"
+            let given = std.sys.Env.var("MICROVM_PORT") ?? "3999"
+            let port = port ?? (std.num.parse_u64(given) ?? fail Refused { why: "MICROVM_PORT is a number" }).to_u16()
+            serve(listen, port, domain ?? std.sys.Env.var("MICROVM_DOMAIN") ?? "", me)?
+        },
         .Team { what, words } => team_command(what, words)?,
         .User { what, words } => user_command(what, words)?,
         .Key { admin } => std.sys.Stdio.write_out("${if admin { admin_key()? } else { server_key()? }}\n")?,

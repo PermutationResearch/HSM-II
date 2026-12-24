@@ -21,7 +21,7 @@ pub struct Wrong { pub status: u16, pub why: str }
 /// What a handler answers; status 0 when it has answered itself.
 pub struct Reply { pub status: u16 = 200u16, pub body: str = "", pub kind: str = "application/json", pub headers: Vec<str> = [] }
 
-pub struct Server { pub me: str, pub key: str, pub port: u16, pub listen: str }
+pub struct Server { pub me: str, pub key: str, pub port: u16, pub listen: str, pub domain: str }
 
 priv fn done_reply() -> Reply { Reply { status: 0u16 } }
 priv fn empty_reply(status: u16) -> Reply { Reply { status } }
@@ -34,7 +34,12 @@ pub fn server_key() -> str needs { Stay } fails { Refused, std.sys.IoError } { k
 
 /// The operator's, for `/admin` and `/nodes`: apart from the keys that use
 /// sandboxes.
-pub fn admin_key() -> str needs { Stay } fails { Refused, std.sys.IoError } { kept_key("admin-key", "admin_")? }
+pub fn admin_key() -> str needs { Stay } fails { Refused, std.sys.IoError } {
+    let given = std.sys.Env.var("MICROVM_ADMIN_TOKEN") ?? ""
+    if given.is_empty() { return kept_key("admin-key", "admin_")? }
+    if given.len() < 20 { fail Refused { why: "MICROVM_ADMIN_TOKEN has 20 characters or more" } }
+    given
+}
 
 priv fn kept_key(file: str, mark: str) -> str needs { Stay } fails { Refused, std.sys.IoError } {
     let path = std.path.join(main_home(), file)
@@ -75,7 +80,7 @@ priv fn name_of_host(host: str) -> str {
 priv fn known_caller(s: Server, r: Request) -> bool {
     let host = std.text.lower(r.header("host"))
     let name = name_of_host(host)
-    if !(name == "localhost" || name == "127.0.0.1" || name == "[::1]" || name.ends_with(".localhost") || name == s.listen) { return false }
+    if !(name == "localhost" || name == "127.0.0.1" || name == "[::1]" || name.ends_with(".localhost") || name == s.listen || name == name_of_host(s.domain) || name.ends_with(".${name_of_host(s.domain)}")) { return false }
     let origin = std.text.lower(r.header("origin"))
     origin.is_empty() || origin == "http://$host"
 }
@@ -265,7 +270,7 @@ priv fn talk(s: Server, sock: i32) needs { Serving } {
 
 priv const MOST_AT_ONCE: u32 = 128u32
 
-pub fn serve(listen: str, port: u16, me: str) needs { Serving } fails { Refused, std.sys.IoError } {
+pub fn serve(listen: str, port: u16, domain: str, me: str) needs { Serving } fails { Refused, std.sys.IoError } {
     let ip = std.sys.Ipv4Addr.parse(listen) ?? fail Refused { why: "--listen is an IPv4 address, such as 127.0.0.1" }
     let key = server_key()?
     enter("")
@@ -273,7 +278,7 @@ pub fn serve(listen: str, port: u16, me: str) needs { Serving } fails { Refused,
     let real = std.sys.Net.local_port(door) ?? port
     let sock = std.os.into_raw(move door)
     Door.keep(sock)
-    let s = Server { me: me.clone(), key, port: real, listen: listen.clone() }
+    let s = Server { me: me.clone(), key, port: real, listen: listen.clone(), domain: if domain.is_empty() { "localhost:$real" } else { std.text.lower(domain) } }
     // Where the egress proxies send what a sandbox asks about itself.
     note_private(std.path.join(main_home(), "port"), "$real")?
     if listen != "127.0.0.1" { std.sys.Stdio.eprintln("microvm: warning: others on your network can reach this server, without encryption") }

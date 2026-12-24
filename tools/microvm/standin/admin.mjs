@@ -347,7 +347,7 @@ await step("the server starts anew and finds its sandboxes", async () => {
   execSync("sudo pkill -f '[m]icrovm serve'");
   await pause(500);
   execSync(
-    `sudo env MICROVM_HOME=${process.env.MICROVM_HOME} MV_GUEST=${process.env.MV_GUEST} MICROVM_KERNEL=/bin/true ${process.env.MICROVM_BIN} serve --port ${new URL(url).port} >>/tmp/serve.log 2>&1 &`,
+    `sudo env MICROVM_HOME=${process.env.MICROVM_HOME} MV_GUEST=${process.env.MV_GUEST} MICROVM_KERNEL=/bin/true MICROVM_PORT=${new URL(url).port} MICROVM_DOMAIN=vm.test MICROVM_ADMIN_TOKEN=given-for-this-test-only ${process.env.MICROVM_BIN} serve >>/tmp/serve.log 2>&1 &`,
   );
   for (let i = 0; i < 50; i++) {
     if (await fetch(`${url}/health`).catch(() => null)) break;
@@ -356,6 +356,11 @@ await step("the server starts anew and finds its sandboxes", async () => {
   assert.equal(await box.files.read("/tmp/kept"), "still here");
   const again = await Sandbox.connect(box.sandboxId);
   assert.equal((await again.commands.run("echo yes")).stdout, "yes\n");
+  // Its settings came from the environment.
+  assert.equal((await api("GET", `/sandboxes/${box.sandboxId}`)).json.domain, "vm.test");
+  const other = { "X-Admin-Token": "given-for-this-test-only" };
+  assert.equal((await api("GET", "/nodes", other)).status, 200);
+  assert.equal((await api("GET", "/nodes", admin)).status, 401);
 });
 await box.kill();
 done();
