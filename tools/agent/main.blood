@@ -160,6 +160,16 @@ priv enum Command {
         @cli.Command(positional: true, help: "The run's name, as in `checkout ls`")
         name: str,
     },
+    /// Search the web as the model would.
+    Search {
+        @cli.Command(positional: true)
+        query: str,
+        @cli.Command(help: "Ask only this provider")
+        provider: str = "",
+        @cli.Command(short: "n", help: "How many results")
+        limit: u64 = 8,
+        dir: str = ".",
+    },
     /// Ask one question about a folder. The model reads and searches, and changes nothing.
     Ask {
         @cli.Command(positional: true)
@@ -742,6 +752,7 @@ priv fn run(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.S
             issue(Case { issue: which.clone(), dir: dir.clone(), rev: rev.clone(), check: check.clone(), limits: Limits { budget, minutes }, network: network_of(network)?, engine: engine_of(if engine.is_empty() { "claude" } else { engine.clone() })?, model: model.clone(), url: if url.is_empty() { "http://127.0.0.1:11434/v1" } else { url.clone() }, second: second.clone(), wish, think: think.clone(), with: with.clone(), prepare: prepare.clone(), tidy: tidy.clone(), branch: branch.clone(), template: template.clone(), me: me.clone() })?
         },
         .Post { name } => post(name)?,
+        .Search { query, provider, limit, dir } => search_cli(query, limit, provider, dir)?,
         .Ask { question, dir, budget, minutes, engine, model, url, json, schema, think } => {
             ask(question, dir, engine_of(engine)?, model, url, Limits { budget, minutes }, json, me, schema, think)?
         },

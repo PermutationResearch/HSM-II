@@ -136,8 +136,21 @@ remember; pictures, PDF and Office files, archives and SQLite in `read`; patches
 over several files; merge conflicts; a language server that finds, renames and
 reports (`lsp`); a debugger (`debug`, below); a list of steps and notes. With
 `--web` also `web_search` and pages; without `--network`, never an address on
-this computer or your network. Search uses the first of `$SEARXNG_URL`,
-`$BRAVE_API_KEY`, `$TAVILY_API_KEY` and `$EXA_API_KEY` there is, else DuckDuckGo.
+this computer or your network.
+
+Search asks `searxng`, `brave`, `tavily`, `exa`, `perplexity`, `tinyfish`,
+`sofya`, `firecrawl`, `keenable`, `jina`, `kagi`, `parallel` and `anthropic`,
+those you have a key for (`NAME_API_KEY`, `ANTHROPIC_SEARCH_API_KEY`) or an
+address for (`searxng.endpoint`), in that order. After them come DuckDuckGo and
+the keyless services of Exa, Parallel, Firecrawl and Keenable, unless
+`web.keyless` is false. In your own settings: `web.provider` (one name or a
+list, kept to as it stands), `web.exclude`, `web.timeout` (seconds), `web.model`
+(for `anthropic`), `searxng.token`, `searxng.basicUsername`,
+`searxng.basicPassword`, `searxng.categories`, `engines`, `language`,
+`safesearch`, `exa.enabled`, `exa.searchMode`, `exa.searchDelayMs`. `agent search
+"words" --provider exa` tries one. Pages are read here; `web.fetch` (`native`,
+`firecrawl`, `jina`) has another read them, which then sees their addresses, and
+`fetch.enabled: false` reads none.
 
 Pages are read as Markdown, with their headings, tables, code and links, if there
 is [`fcb`](https://github.com/kllymx/firecrawl-blood) on your path or in

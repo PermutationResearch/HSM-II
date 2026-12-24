@@ -253,7 +253,7 @@ pub fn Saying.with(s: Saying, given: str) -> str {
 
 /// Settings from files. The project's may not decide what we may reach, whom we
 /// talk to, or what runs without asking: anyone can write a project.
-pub struct Settings { priv own: std.json.Value, priv profile: std.json.Value, priv project: std.json.Value }
+pub struct Settings { priv own: std.json.Value, priv profile: std.json.Value, priv project: std.json.Value, priv over: std.json.Value = .Null }
 
 priv const PROJECT_MAY: [str; 6] = ["think", "context", "todo", "titles", "check", "tidy"]
 
@@ -280,9 +280,16 @@ priv fn setting_in(v: std.json.Value, part: str, key: str) -> Option<std.json.Va
 
 /// A setting for one command, such as `chat`, or for all.
 pub fn Settings.value(s: Settings, part: str, key: str) -> Option<std.json.Value> {
+    if setting_in(s.over, part, key) is .Some(v) { return .Some(v.clone()) }
     if setting_in(s.profile, part, key) is .Some(v) { return .Some(v.clone()) }
     if one_of(PROJECT_MAY, key) && setting_in(s.project, part, key) is .Some(v) { return .Some(v.clone()) }
     setting_in(s.own, part, key)
+}
+
+/// The same settings with one of them given for this run.
+pub fn Settings.with(s: Settings, part: str, key: str, value: str) -> Settings {
+    let one = std.json.Value.parse("{${std.json.encode(part)}:{${std.json.encode(key)}:${std.json.encode(value)}}}") ?? std.json.Value.Null
+    Settings { over: one, ..s.clone() }
 }
 
 pub fn Settings.yes(s: Settings, part: str, key: str) -> bool { match s.value(part, key) { .Some(v) => v.as_bool() ?? false, .None => false } }
