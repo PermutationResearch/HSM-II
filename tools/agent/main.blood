@@ -62,6 +62,34 @@ priv enum Command {
         url: str = "http://127.0.0.1:11434/v1",
         json: bool = false,
     },
+    /// Show the fault of a GitHub issue with a test, mend it, and prepare a pull request.
+    Issue {
+        @cli.Command(positional: true, help: "Its number, or its address")
+        issue: str,
+        @cli.Command(help: "Your clone of the repository")
+        dir: str = ".",
+        @cli.Command(help: "Start from this Git revision, not from the newest default branch")
+        rev: str = "",
+        @cli.Command(help: "A command that must pass too, besides the new test")
+        check: str = "",
+        @cli.Command(help: "Stop at this many dollars. Only Claude and omp say what it costs")
+        budget: f64 = 2.0,
+        minutes: u64 = 30,
+        @cli.Command(help: "What commands may reach: none, local (this computer) or all")
+        network: str = "none",
+        @cli.Command(help: "claude, codex, omp or local")
+        engine: str = "claude",
+        model: str = "",
+        @cli.Command(help: "For local: an OpenAI-style server. $$AGENT_API_KEY is its key")
+        url: str = "http://127.0.0.1:11434/v1",
+        @cli.Command(help: "Another model that must agree with the change, such as codex or claude:opus")
+        second: str = "",
+    },
+    /// Read what a finished `issue` would post, and post it if you say yes.
+    Post {
+        @cli.Command(positional: true, help: "The run's name, as in `checkout ls`")
+        name: str,
+    },
     /// Ask one question about a folder. The model reads and searches, and changes nothing.
     Ask {
         @cli.Command(positional: true)
@@ -148,6 +176,10 @@ priv fn run(c: Cli, me: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, 
         .Review { dir, base, budget, minutes, engine, model, url, json } => {
             review(Review { dir: dir.clone(), base: base.clone(), limits: Limits { budget, minutes }, engine: engine_of(engine)?, model: model.clone(), url: url.clone(), json, me: me.clone() })?
         },
+        .Issue { issue: which, dir, rev, check, budget, minutes, network, engine, model, url, second } => {
+            issue(Case { issue: which.clone(), dir: dir.clone(), rev: rev.clone(), check: check.clone(), limits: Limits { budget, minutes }, network: network_of(network)?, engine: engine_of(engine)?, model: model.clone(), url: url.clone(), second: second.clone(), me: me.clone() })?
+        },
+        .Post { name } => post(name)?,
         .Ask { question, dir, budget, minutes, engine, model, url, json, helping } => {
             ask(question, dir, engine_of(engine)?, model, url, Limits { budget, minutes }, json, helping, me)?
         },
@@ -163,9 +195,10 @@ priv fn run(c: Cli, me: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, 
     }
 }
 
-/// A chat has its own way to stop, and the tools end with whoever they serve.
+/// A chat has its own way to stop, the tools end with whoever they serve, and
+/// posting waits for a person, whose Ctrl-C must end it.
 priv fn stoppable(c: Cli, me: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, std.sys.Signals, std.os.Libc } fails { Failed, std.sys.IoError } {
-    if c.command is .Chat { .. } | .Tools { .. } { return run(c, me)? }
+    if c.command is .Chat { .. } | .Tools { .. } | .Post { .. } { return run(c, me)? }
     let watch = std.sys.Signals.open([.Int, .Term, .Hup])?
     defer { let _ = try std.sys.Signals.close(move watch) }
     let wanted = std.sync.Shared.new_atomic(false)

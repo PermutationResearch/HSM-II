@@ -39,21 +39,26 @@ pub fn checkout(words: [str]) -> str needs { Machine } fails { Failed } {
     }
 }
 
-priv fn rules_for(root: str, check: str, e2b: str) -> str needs { Machine } {
+/// What holds for every run in a checkout.
+pub fn working_rules(root: str, last: str = "") -> str needs { Machine } {
     let project = std.sys.Fs.read_text(std.path.join(root, "AGENTS.md")) ?? ""
     let extra = if project.is_empty() { "" } else { "\n\nThe project's own rules, from AGENTS.md:\n\n${clip(project, 40_000)}" }
-    let far = if e2b.is_empty() { "" } else { " It runs on a new Linux machine that gets a copy of your files (`e2b run $e2b`), so it may not work here." }
     "You are a coding agent. Finish the task you are given without asking questions; nobody is there to answer.
 
 You work in a private copy of the project, $root. Commands start there; give paths relative to it. Use only the tools offered. Commands cannot write outside the copy or $$TMPDIR, and may have no network. If something is refused, do not look for a way around it; do the rest and say what was refused.
 
-Find code with code_search and code_grep. Read a file before you change it. Fix the cause, not only the case that was reported: read the documentation and the callers, and look for the same mistake nearby. Make the smallest change that does that, in the style of the code around it. Never weaken, skip or delete a test to make a check pass. Do not commit.
+Find code with code_search and code_grep. Read a file before you change it. Fix the cause, not only the case that was reported: read the documentation and the callers, and look for the same mistake nearby. Make the smallest change that does that, in the style of the code around it. Never weaken, skip or delete a test to make a check pass. Do not commit.$last$extra"
+}
+
+priv fn rules_for(root: str, check: str, e2b: str) -> str needs { Machine } {
+    let far = if e2b.is_empty() { "" } else { " It runs on a new Linux machine that gets a copy of your files (`e2b run $e2b`), so it may not work here." }
+    working_rules(root, "
 
 You are done when this command succeeds:
 
     $check
 
-It is run as soon as you stop, and you are shown its output if it fails.$far So there is no need to run it yourself. But it may not cover the task: before you stop, try your change with a short script on the case in the task and on the cases next to it (empty, repeated, at the limits, in another order), and compare each result with what the documentation or the task promises. End with one or two sentences on what you changed and anything left undone.$extra"
+It is run as soon as you stop, and you are shown its output if it fails.$far So there is no need to run it yourself. But it may not cover the task: before you stop, try your change with a short script on the case in the task and on the cases next to it (empty, repeated, at the limits, in another order), and compare each result with what the documentation or the task promises. End with one or two sentences on what you changed and anything left undone.")
 }
 
 /// Runs the check, on the record. It gets a minute even when time is up.
@@ -120,21 +125,29 @@ pub fn servers_in(desk: str) -> str needs { Machine } {
     if std.sys.Fs.exists(path) ?? false { path } else { "" }
 }
 
+pub struct Place { pub name: str, pub desk: str, pub root: str }
+
+/// A new checkout of `dir`, and a folder of our own beside it.
+pub fn open_run(kind: str, dir: str, rev: str) -> Place needs { Machine } fails { Failed, std.sys.IoError } {
+    let name = fresh_name(kind)
+    let words: Vec<str> = ["--json", "new", dir.clone(), "--name", name.clone()]
+    if !rev.is_empty() { words.push("--rev"); words.push(rev.clone()) }
+    let made = std.json.decode<NewReply>(checkout(words)?) ?? fail Failed { why: "checkout gave an answer that is not understood" }
+    let desk = desk_of(name)
+    std.sys.Fs.make_dir_all(std.path.parent(desk) ?? desk)?
+    std.sys.Fs.create_dir_mode(desk, 448)?
+    Place { name, desk, root: made.checkout.path.clone() }
+}
+
 /// Runs a task in a checkout of its own.
 pub fn run_job(j: Job) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
     if !j.e2b.is_empty() { far_options(j.e2b)? }
     if !j.second.is_empty() { let _ = second_of(j.second)? }
     let servers = if j.servers.is_empty() { "" } else { read_servers(j.servers)? }
-    let name = fresh_name("agent")
-    let words: Vec<str> = ["--json", "new", j.dir.clone(), "--name", name.clone()]
-    if !j.rev.is_empty() { words.push("--rev"); words.push(j.rev.clone()) }
-    let made = std.json.decode<NewReply>(checkout(words)?) ?? fail Failed { why: "checkout gave an answer that is not understood" }
-    let desk = desk_of(name)
-    std.sys.Fs.make_dir_all(std.path.parent(desk) ?? desk)?
-    std.sys.Fs.create_dir_mode(desk, 448)?
-    if !servers.is_empty() { std.sys.Fs.write_atomic(std.path.join(desk, "mcp.json"), servers)? }
-    let saved = Saved { task: j.task.clone(), check: j.check.clone(), root: made.checkout.path.clone(), network: j.network, engine: j.engine, model: j.model.clone(), url: j.url.clone(), e2b: j.e2b.clone(), second: j.second.clone(), helpers: j.helpers }
-    work(name, saved, false, j.limits, j.me)?
+    let at = open_run("agent", j.dir, j.rev)?
+    if !servers.is_empty() { std.sys.Fs.write_atomic(std.path.join(at.desk, "mcp.json"), servers)? }
+    let saved = Saved { task: j.task.clone(), check: j.check.clone(), root: at.root.clone(), network: j.network, engine: j.engine, model: j.model.clone(), url: j.url.clone(), e2b: j.e2b.clone(), second: j.second.clone(), helpers: j.helpers }
+    work(at.name, saved, false, j.limits, j.me)?
 }
 
 /// Goes on with a run that stopped, with fresh limits and, if named, another

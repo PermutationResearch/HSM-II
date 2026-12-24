@@ -46,19 +46,6 @@ End with one JSON object and nothing after it:
 {\"correct\": false, \"explanation\": \"one to three sentences\", \"findings\": [{\"priority\": 1, \"file\": \"src/a.c\", \"line\": 12, \"title\": \"what to mend, in a few words\", \"body\": \"when it goes wrong, and what happens\"}]}$extra"
 }
 
-/// The verdict at the end of an answer, with or without words before it.
-priv fn verdict_in(said: str) -> Option<Judgement> {
-    let end = std.text.rfind(said, "}") ?? return .None
-    let from: u64 = 0
-    while from <= end {
-        let at = std.text.find(said[from..end + 1], "{") ?? break
-        let read = try std.json.decode<Judgement>(said[from + at..end + 1])
-        if read is .Ok(v) { return .Some(v) }
-        from += at + 1
-    }
-    .None
-}
-
 /// For the person, and for the model that has to mend it.
 pub fn Judgement.shown(v: Judgement) -> str {
     let out: str = ""
@@ -77,11 +64,11 @@ pub fn Aside.judge(b: Aside, change: str, task: str, budget: f64, seconds: u64) 
     let meant = if task.is_empty() { "" } else { "The change was meant to do this; it is also a problem if it does not:\n\n$task\n\n" }
     let turn = mind.turn(b.shop, "${meant}Review this change, given as `git diff`:\n\n${b.shop.shown(change, 100_000)?}", "", budget, seconds)?
     let spent = turn.cost
-    let found = verdict_in(turn.said)
+    let found = last_json<Judgement>(turn.said)
     if found is .None && turn.trouble.is_empty() && spent < budget {
         turn = mind.turn(b.shop, "Give your verdict now: only the JSON object.", turn.talk, budget - spent, seconds)?
         spent += turn.cost
-        found = verdict_in(turn.said)
+        found = last_json<Judgement>(turn.said)
     }
     let .Some(v) = found else { fail Failed { why: "the review ended without a verdict: ${clip(if turn.trouble.is_empty() { turn.said } else { turn.trouble }, 600)}" } }
     // Its word for the whole must fit what it found.

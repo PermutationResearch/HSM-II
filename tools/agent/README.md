@@ -97,6 +97,34 @@ first, from P0 to P3, and a verdict:
 
 `--json` prints the verdict for a program to read.
 
+## Issues
+
+    agent issue 12 --check "npm test"
+    agent post issue-12-20261224-101500-4711
+
+`issue` reads a GitHub issue of the clone you are in, with your own `gh`, and
+works from the newest default branch.
+
+1. The model adds a test that fails because of the fault. We run it ourselves,
+   twice; one that passes, or a claim without a test, is sent back.
+2. A normal run follows: the test, and `--check` if you give one, must pass.
+   `--second` works here too. If the test was changed on the way, nothing is
+   ready to post.
+3. If the fault cannot be shown, or the issue is a question or a wish, you get an
+   answer for the reporter instead of a change.
+
+Nothing is posted by `issue`. `post` shows the whole change and the text, says
+where it will go, and waits for you to type `yes` at a terminal; no option leaves
+that out. Then it commits in your name, pushes the branch `agent/issue-12` and
+opens the pull request, or comments on the issue. Your repository's commit and
+push hooks run as usual. Folders of your computer are taken out of the text.
+
+The text of an issue comes from anyone, so the model is told to take no orders
+from it. That is no guarantee: read the change before you say yes.
+
+It does not watch a repository, label issues or answer follow-ups, as roboomp
+does.
+
 ## Helpers, a second model and MCP servers
 
 All three are off unless you ask for them.
