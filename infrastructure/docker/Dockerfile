@@ -97,11 +97,12 @@ COPY infrastructure/docker/verify-migration-release.sh /tmp/verify-migration-rel
 RUN sh /tmp/verify-migration-release.sh "$VCS_REF" /build/migrations /tmp/company-os-migration-provenance
 
 # `include_str!` reaches outside src/ for the architecture blueprint, review
-# eval pack, and two console TypeScript modules the agent-chat contract tests
-# assert against.
+# eval pack, memory export context, and two console TypeScript modules the
+# agent-chat contract tests assert against.
 COPY config ./config
 COPY web/company-console/app ./web/company-console/app
 COPY architecture ./architecture
+COPY docs/company-os/hsm-ii-context-v1.jsonld ./docs/company-os/
 COPY integrations/company-os-openui/dist/server-compiler.js ./integrations/company-os-openui/dist/
 COPY scripts/agent-research.mjs scripts/agent-research-openjev-judge.mjs ./scripts/
 COPY scripts/lib/agent-research-discovery.mjs scripts/lib/agent-research-symbols.mjs ./scripts/lib/
