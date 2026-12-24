@@ -28,22 +28,17 @@ const requiredCredentials = [
   "COMPANY_OS_API_TOKEN",
 ];
 
-const fixtureImage =
-  "ghcr.io/permutationresearch/company-os@sha256:" + "a".repeat(64);
+const fixtureImage = "ghcr.io/permutationresearch/company-os@sha256:" + "a".repeat(64);
 
 function runInstall(dir) {
-  return spawnSync("bash", [
-    install,
-    "--dir",
-    dir,
-    "--image",
-    fixtureImage,
-    "--no-start",
-    "--no-open",
-  ], {
-    cwd: root,
-    encoding: "utf8",
-  });
+  return spawnSync(
+    "bash",
+    [install, "--dir", dir, "--image", fixtureImage, "--no-start", "--no-open"],
+    {
+      cwd: root,
+      encoding: "utf8",
+    },
+  );
 }
 
 test("installer creates and reuses only a complete owner-only credential file", () => {
@@ -73,11 +68,9 @@ test("installer rejects symlink and incomplete credential reuse", () => {
 
   const incompleteDir = mkdtempSync(join(tmpdir(), "hsm-install-incomplete-"));
   mkdirSync(incompleteDir, { recursive: true });
-  writeFileSync(
-    join(incompleteDir, ".env"),
-    "COMPANY_OS_RUNTIME_PASSWORD=present\n",
-    { mode: 0o600 },
-  );
+  writeFileSync(join(incompleteDir, ".env"), "COMPANY_OS_RUNTIME_PASSWORD=present\n", {
+    mode: 0o600,
+  });
   const incomplete = runInstall(incompleteDir);
   assert.notEqual(incomplete.status, 0);
   assert.match(incomplete.stderr, /missing non-empty COMPANY_OS_SUPERUSER_PASSWORD/);
