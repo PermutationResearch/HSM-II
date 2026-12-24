@@ -40,6 +40,6 @@ pub fn keep_browser(chrome: str, folder: str, reach: Reachable, owner: i32, args
     }
     let _ = try std.sys.Fs.write_atomic(std.path.join(folder, "browser.log"), std.text.from_utf8_lossy(log.view_of()))
     child.abort()
-    for name in ["ports", "profile/DevToolsActivePort", "stop", "cmd.json", "dialog.json"] { let _ = try std.sys.Fs.remove(std.path.join(folder, name)) }
+    for name in ["ports", "profile/DevToolsActivePort", "stop", "cmd.json", "dialog.json", "webmcp.json"] { let _ = try std.sys.Fs.remove(std.path.join(folder, name)) }
     0
 }

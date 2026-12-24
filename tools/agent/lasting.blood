@@ -82,7 +82,7 @@ priv fn Shop.hand_over(s: Shop, from: str, to: str) -> str needs { Machine } fai
 }
 
 pub fn lasting_action(action: str) -> bool {
-    one_of(["emulate", "init_script", "route", "unroute", "routes", "requests", "request", "clear_requests", "har", "allowed_domains", "dialogs", "downloads", "wait_download", "errors", "console", "trace_start", "trace_stop", "record_start", "record_stop"], action)
+    one_of(["emulate", "init_script", "route", "unroute", "routes", "requests", "request", "clear_requests", "har", "allowed_domains", "dialogs", "downloads", "wait_download", "errors", "console", "trace_start", "trace_stop", "record_start", "record_stop", "webmcp_list", "webmcp_invoke"], action)
 }
 
 /// The actions that keep something from one call to the next.
@@ -209,6 +209,35 @@ pub fn Shop.lasting(s: Shop, a: Act, target: str) -> str needs { Machine } fails
             let _ = s.order(target, "Page.stopScreencast")?
             s.hand_over(std.path.join(folder, "recording.mjpeg"), a.path)?
         },
+        "webmcp_list" => {
+            let _ = s.order(target, "Runtime.evaluate", "{\"expression\":\"1\"}")?
+            let out: str = ""
+            for t in s.offered(target) { let tool = dig(t, ["tool"]); out.push("${text_at(t, "name")}: ${clip(text_at(tool, "description"), 500)}  input ${clip(dig(tool, ["inputSchema"]).encode(), 1_000)}\n") }
+            if out.is_empty() { "this page offers no tools (it needs a Chrome with WebMCP: browser.args --enable-features=WebMCP)" } else { out }
+        },
+        "webmcp_invoke" => {
+            let found: Option<std.json.Value> = .None
+            for t in s.offered(target) { if text_at(t, "name") == a.key { found = .Some(dig(t, ["tool"])) } }
+            let .Some(tool) = found else { fail Failed { why: "the page offers no tool ${a.key}; see webmcp_list" } }
+            let input = std.json.Value.parse(if a.value.is_empty() { "{}" } else { a.value }) ?? fail Failed { why: "value is the tool's input as JSON" }
+            let id = text_at(s.order(target, "WebMCP.invokeTool", "{\"frameId\":${std.json.encode(text_at(tool, "frameId"))},\"toolName\":${std.json.encode(a.key)},\"input\":${input.encode()}}")?, "invocationId")
+            let file = std.path.join(folder, "webmcp-${std.path.file_name(id) ?? "x"}.json")
+            let until = std.sys.Clock.wall().ns + std.num.clamp(a.timeout_seconds, 1, 300).to_i64() * 1_000_000_000
+            while file_text(file) is .None {
+                if std.sys.Clock.wall().ns > until || Halt.asked() { fail Failed { why: "the page's tool did not answer in time" } }
+                std.sys.Clock.sleep(std.time.millis(20))
+            }
+            let v = std.json.Value.parse(file_text(file) ?? "") ?? std.json.Value.Null
+            let _ = try std.sys.Fs.remove(file)
+            if !text_at(v, "errorText").is_empty() || text_at(v, "status") == "Error" { fail Failed { why: "${a.key}: ${text_at(v, "errorText")} ${dig(v, ["exception", "description"]).encode()}" } }
+            let out = dig(v, ["output"])
+            s.shown(out.as_str() ?? out.encode(), 20_000)?
+        },
         _ => fail Failed { why: "there is no action ${a.action}" },
     }
+}
+
+priv fn Shop.offered(s: Shop, target: str) -> Vec<std.json.Value> needs { std.sys.Fs } {
+    let all = std.json.Value.parse(file_text(std.path.join(s.browser_folder(), "webmcp.json")) ?? "[]") ?? std.json.Value.Null
+    [t.clone() for t in parts_of(all) if text_at(t, "tab") == target]
 }

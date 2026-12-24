@@ -73,6 +73,8 @@ pub struct Watcher {
     priv trace: Vec<str> = []
     priv frames: u64 = 0
     priv downloads: std.Map<str, str> = std.Map.new()
+    /// The tools pages offer, each as JSON with the session that has it.
+    priv offered: Vec<str> = []
 }
 
 pub fn watcher(url: str, folder: str) -> Watcher needs { Machine } fails { Failed } {
@@ -123,6 +125,8 @@ priv fn Watcher.joined(mut w: Watcher, p: std.json.Value) needs { Machine } fail
         let _ = w.c.tell(session, "Network.enable", "{\"maxPostDataSize\":65536}")?
         let _ = w.c.tell(session, "Page.enable")?
         let _ = w.c.tell(session, "Runtime.enable")?
+        // Only a Chrome with WebMCP takes this; others say no, which is fine.
+        let _ = w.c.tell(session, "WebMCP.enable")?
         let _ = w.c.tell(session, "Target.setAutoAttach", "{\"autoAttach\":true,\"waitForDebuggerOnStart\":true,\"flatten\":true}")?
         w.tabs.push(Sess { session: session.clone(), target: text_at(info, "targetId"), kind: kind.clone() })
         w.apply(w.tabs.len() - 1)?
@@ -238,6 +242,22 @@ priv fn Watcher.event(mut w: Watcher, v: std.json.Value) needs { Machine } fails
             std.sys.Fs.write_atomic(std.path.join(w.folder, "trace.json"), "{\"traceEvents\":[${std.text.join(w.trace, ",")}]}")?
             w.trace = []
         } catch { std.sys.IoError { .. } => {} },
+        "WebMCP.toolsAdded" => {
+            let at = for_target(w.tabs, session)
+            for t in parts_of(dig(p, ["tools"])) { w.offered.push("{\"name\":${std.json.encode(text_at(t, "name"))},\"tab\":${std.json.encode(at)},\"tool\":${t.encode()}}") }
+            w.list_offered()?
+        },
+        "WebMCP.toolsRemoved" => {
+            let at = for_target(w.tabs, session)
+            for t in parts_of(dig(p, ["tools"])) {
+                let mark = "{\"name\":${std.json.encode(text_at(t, "name"))},\"tab\":${std.json.encode(at)},"
+                w.offered = [o.clone() for o in w.offered if !o.starts_with(mark)]
+            }
+            w.list_offered()?
+        },
+        "WebMCP.toolResponded" => try {
+            std.sys.Fs.write_atomic(std.path.join(w.folder, "webmcp-${std.path.file_name(text_at(p, "invocationId")) ?? "x"}.json"), p.encode())?
+        } catch { std.sys.IoError { .. } => {} },
         "Page.screencastFrame" => {
             let _ = w.c.tell(session, "Page.screencastFrameAck", "{\"sessionId\":${dig(p, ["sessionId"]).encode()}}")?
             let data = std.enc.base64_decode_vec(std.bytes.of_str(text_at(p, "data")), .Standard) ?? return
@@ -298,4 +318,13 @@ pub fn Watcher.turn(mut w: Watcher, mut gate: Gate) needs { Machine } fails { Fa
         for v in taken { let _ = try w.event(v) }
     }
     w.obey(mut gate)?
+}
+
+priv fn for_target(tabs: [Sess], session: str) -> str {
+    for t in tabs { if t.session == session { return t.target.clone() } }
+    ""
+}
+
+priv fn Watcher.list_offered(w: Watcher) needs { Machine } fails { Failed } {
+    try { std.sys.Fs.write_atomic(std.path.join(w.folder, "webmcp.json"), "[${std.text.join(w.offered, ",")}]")? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write: ${kind.message()}" } }
 }

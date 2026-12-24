@@ -60,6 +60,11 @@ async function site(t) {
       return res.end(
         `<title>Inner</title><p id="where">inside</p><button onclick="where.textContent='pressed '+location.hostname">Press</button>`,
       );
+    if (req.url === "/mcp")
+      return res.end(`<title>Tools</title><script>
+        (document.modelContext || navigator.modelContext).registerTool({ name: 'add', description: 'Adds two numbers',
+          inputSchema: { type: 'object', properties: { a: { type: 'number' }, b: { type: 'number' } } },
+          execute: async ({ a, b }) => ({ content: [{ type: 'text', text: String(a + b) }] }) });</script>`);
     if (req.url === "/react")
       return res.end(`<title>R</title><div id="root"></div><script>
         function App(){} function Item(){}
@@ -272,6 +277,17 @@ test("frames of this site and of another, sockets and requests through the proxy
   });
   await web.ok({ action: "wait", selector: "iframe" });
   assert.doesNotMatch((await web.b({ action: "text", frame: "iframe" })).text, /inside/);
+});
+
+test("a page's own tools are listed and called", async (t) => {
+  const at = await site(t);
+  const { ok, b } = await browser(t, ["--network", "local"], {
+    settings: { browser: { args: ["--enable-features=WebMCP"] } },
+  });
+  await ok({ action: "open", url: `${at}/mcp` });
+  assert.match(await ok({ action: "webmcp_list" }), /add: Adds two numbers/);
+  assert.match(await ok({ action: "webmcp_invoke", key: "add", value: '{"a":2,"b":3}' }), /5/);
+  assert.match((await b({ action: "webmcp_invoke", key: "no" })).text, /no tool no/);
 });
 
 test("a script drives the tab with the same actions", async (t) => {
