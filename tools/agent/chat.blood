@@ -41,7 +41,7 @@ pub struct Wish {
 
 priv const DEEPSEEK: str = "https://api.deepseek.com"
 
-priv fn manners(k: Knows, given: str, skills: [Skill]) -> str needs { Machine } {
+pub fn manners(k: Knows, given: str, skills: [Skill]) -> str needs { Machine } {
     let extra = "${k.guides()}${memory_opening(k.root)}"
     if !skills.is_empty() {
         extra.push("\n\nThere are instructions for some kinds of work. Read them first when one fits: the file, or for a bare name use the `skill` tool:\n")

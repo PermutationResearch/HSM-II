@@ -64,7 +64,7 @@ priv fn file_settings(path: str, mut out: Vec<Turned9>) needs { std.sys.Fs } fai
 
 /// omp's flags, taken apart. Words we do not know stay where they are.
 pub fn omp_start(args: [str]) -> Start needs { std.sys.Fs, std.sys.Env } fails { Failed } {
-    if args.is_empty() || !one_of(["chat", "ask", "run"], args[0]) { return Start { words: [a.clone() for a in args] } }
+    if args.is_empty() || !one_of(["chat", "ask", "run", "render-system"], args[0]) { return Start { words: [a.clone() for a in args] } }
     let chat = args[0] == "chat"
     let words: Vec<str> = [args[0].clone()]
     let env: Vec<(str, str)> = []
@@ -85,6 +85,7 @@ pub fn omp_start(args: [str]) -> Start needs { std.sys.Fs, std.sys.Env } fails {
         let name: str = match at { .Some(n) => word[0..n].clone(), .None => word.clone() }
         let joined: str = match at { .Some(n) => word[n + 1..word.len()].clone(), .None => "" }
         let has = at is .Some(_)
+        if name == "--no-project" && args[0] == "render-system" { turned.push(Turned9 { part: "contextFiles", key: "enabled", json: "false", list: false }); continue }
         let switched = false
         for s in SWITCHES { if s.0 == name { turned.push(Turned9 { part: s.1.clone(), key: s.2.clone(), json: s.3.clone(), list: false }); switched = true } }
         if switched {

@@ -160,6 +160,30 @@ priv enum Command {
         @cli.Command(positional: true, help: "The run's name, as in `checkout ls`")
         name: str,
     },
+    /// The key of a provider, as it would be sent.
+    Token {
+        @cli.Command(positional: true)
+        provider: str,
+        @cli.Command(short: "a", help: "Which of several, from 1")
+        account: u64 = 0,
+        @cli.Command(short: "l", help: "Say which there are, not what they are")
+        list: bool = false,
+    },
+    /// Print what a new chat in a folder sends first.
+    RenderSystem {
+        dir: str = ".",
+        @cli.Command(help: "Only this tool. May be repeated")
+        tool: Vec<str> = [],
+        @cli.Command(help: "Every tool offered, with what it takes")
+        tool_prompts: bool = false,
+    },
+    /// Carry the stored keys to another computer: export, or import FILE.
+    Auth {
+        @cli.Command(positional: true)
+        what: str,
+        @cli.Command(positional: true)
+        file: str = "",
+    },
     /// Search the web as the model would.
     Search {
         @cli.Command(positional: true)
@@ -752,6 +776,9 @@ priv fn run(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.S
             issue(Case { issue: which.clone(), dir: dir.clone(), rev: rev.clone(), check: check.clone(), limits: Limits { budget, minutes }, network: network_of(network)?, engine: engine_of(if engine.is_empty() { "claude" } else { engine.clone() })?, model: model.clone(), url: if url.is_empty() { "http://127.0.0.1:11434/v1" } else { url.clone() }, second: second.clone(), wish, think: think.clone(), with: with.clone(), prepare: prepare.clone(), tidy: tidy.clone(), branch: branch.clone(), template: template.clone(), me: me.clone() })?
         },
         .Post { name } => post(name)?,
+        .Token { provider, account, list } => token_cli(provider, account, list)?,
+        .RenderSystem { dir, tool, tool_prompts } => render_system(dir, tool, tool_prompts)?,
+        .Auth { what, file } => auth_cli(what, file)?,
         .Search { query, provider, limit, dir } => search_cli(query, limit, provider, dir)?,
         .Ask { question, dir, budget, minutes, engine, model, url, json, schema, think } => {
             ask(question, dir, engine_of(engine)?, model, url, Limits { budget, minutes }, json, me, schema, think)?

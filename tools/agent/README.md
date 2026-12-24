@@ -677,6 +677,14 @@ the provider named), `--service-tier`, `--prompt-cache-key`,
 for updates; not a firewall). `ask` and `run` take them where they have what
 they change.
 
+`agent token PROVIDER` prints the key that would be sent (`--list` only says how
+many, by their ends). `agent render-system` prints what a new chat here sends
+first, with `--no-project`, `--no-skills`, `--no-rules`, `--tool NAME` or
+`--tool-prompts`. `agent auth export` and `auth import FILE` carry the stored
+keys to another computer; what they write holds the keys as they are. In a chat,
+`/name`, `/reload`, `/sitrep [what]` and `/ultrafast`; a command file of your own
+with `side: true` is asked beside the talk.
+
 ## Browser
 
 With `--web` or a network, the model has a tool `browser`: a real Chrome or

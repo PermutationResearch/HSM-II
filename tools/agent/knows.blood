@@ -245,7 +245,7 @@ pub fn Knows.skill_text(k: Knows, name: str, file: str) -> str needs { std.sys.F
 }
 
 /// A question the person has written down to ask again.
-pub struct Saying { pub name: str, pub about: str, priv text: str }
+pub struct Saying { pub name: str, pub about: str, priv text: str, pub side: bool = false }
 
 pub fn Knows.sayings(k: Knows) -> Vec<Saying> needs { std.sys.Fs, std.sys.Env } {
     let out: Vec<Saying> = []
@@ -267,7 +267,7 @@ priv fn sayings_in(folder: str, before: str, mut out: Vec<Saying>) needs { std.s
         for s in out { if s.name == name { known = true } }
         if known { continue }
         let text = std.sys.Fs.read_text(std.path.join(folder, e.name)) ?? continue
-        out.push(Saying { name, about: one_line(head_value(text, "description"), 100), text: body_of(text) })
+        out.push(Saying { name, about: one_line(head_value(text, "description"), 100), text: body_of(text), side: head_value(text, "side") == "true" })
     }
 }
 
