@@ -51,6 +51,8 @@ pub struct Settings {
     pub write_memory: Option<str> = .None
     pub release: Option<str> = .None
     pub release_key: Option<str> = .None
+    /// How `new` opens a Git folder: `mount` or `copy`.
+    pub open: Option<str> = .None
 }
 
 /// The lines of `~/.config/checkouts/settings`, where one is set.
@@ -63,8 +65,13 @@ pub fn settings(home: str) -> Settings needs { Disk } fails { Refused } {
         let text = std.text.trim(line)
         if text.is_empty() || text.starts_with("#") { continue }
         let key = std.text.split(text, ":")[0].clone()
-        if key.len() == text.len() || (key != "mount" && key != "state" && key != "memory" && key != "release" && key != "release_key" && key != "write_memory") { fail Refused { why: "$file: not a setting: $text" } }
+        if key.len() == text.len() || (key != "mount" && key != "state" && key != "memory" && key != "release" && key != "release_key" && key != "write_memory" && key != "open") { fail Refused { why: "$file: not a setting: $text" } }
         let value = std.text.trim(text[key.len() + 1..text.len()])
+        if key == "open" {
+            if value != "mount" && value != "copy" { fail Refused { why: "$file: open is `mount` or `copy`" } }
+            set.open = .Some(value)
+            continue
+        }
         if key == "memory" { set.memory = .Some(value); continue }
         if key == "write_memory" { set.write_memory = .Some(value); continue }
         if key == "release_key" { set.release_key = .Some(value); continue }
@@ -74,4 +81,22 @@ pub fn settings(home: str) -> Settings needs { Disk } fails { Refused } {
         if key == "mount" { set.mount = .Some(value) } else { set.state = .Some(value) }
     }
     set
+}
+
+/// Whether `new` is to copy the files of `dir`: what its `.checkout-rules`
+/// says in an `open:` line, else what the settings file says.
+pub fn prefers_copy(dir: str) -> bool needs { Disk } fails { Refused } {
+    let own = std.path.join(dir, ".checkout-rules")
+    if kind_of(own) is .Some(_) {
+        for line in std.text.lines(read(own)?) {
+            let text = std.text.trim(line)
+            if !text.starts_with("open:") { continue }
+            let value = std.text.trim(text[5..text.len()])
+            if value != "mount" && value != "copy" { fail Refused { why: ".checkout-rules: open is `mount` or `copy`" } }
+            return value == "copy"
+        }
+    }
+    let home = std.sys.Env.var("HOME") ?? fail Refused { why: "HOME is not set" }
+    let set = settings(home)?.open ?? return false
+    set == "copy"
 }

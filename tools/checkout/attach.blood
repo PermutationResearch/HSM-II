@@ -22,7 +22,7 @@ pub fn Places.attach_there(p: Places, within: str, to: str, name: Option<str>, r
     let there_port = (20000 + random_u64()? % 40000).to_u16()
     let ticket = p.ticket(if read_only { "ro:${r.name}" } else { r.name.clone() })?
     let d = quote(path)
-    let script = "d=$d; mkdir -p \"$$d\" || exit 3; [ -z \"$$(ls -A \"$$d\")\" ] || { echo \"$$d is not empty\" >&2; exit 3; }; /sbin/mount_nfs -o ${mount_options(there_port, read_only)} 127.0.0.1:/${r.name}/$ticket \"$$d\" || exit 3; trap '/sbin/umount \"$$d\" 2>/dev/null || /sbin/umount -f \"$$d\"' EXIT; trap 'exit 0' HUP INT TERM; echo mounted; cat >/dev/null"
+    let script = "d=$d; mkdir -p \"$$d\" || exit 3; [ -z \"$$(ls -A \"$$d\")\" ] || { echo \"$$d is not empty\" >&2; exit 3; }; /sbin/mount_nfs -o ${mount_options(there_port, read_only, 1)} 127.0.0.1:/${r.name}/$ticket \"$$d\" || exit 3; trap '/sbin/umount \"$$d\" 2>/dev/null || /sbin/umount -f \"$$d\"' EXIT; trap 'exit 0' HUP INT TERM; echo mounted; cat >/dev/null"
     let watch = std.sys.Signals.open([.Int, .Term, .Hup])?
     defer { let _ = try std.sys.Signals.close(move watch) }
     std.sys.Stdio.eprintln("${r.name} at $host:$path, until stopped")

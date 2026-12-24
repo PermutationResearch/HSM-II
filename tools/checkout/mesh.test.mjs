@@ -3,7 +3,7 @@
 //   blood build -o checkout && node --test mesh.test.mjs
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { userInfo } from "node:os";
 import { join } from "node:path";
@@ -130,6 +130,8 @@ test("send, pull, push and attach go to a member by its name", async (t) => {
   ann.ok("new", ".", "--name", "c");
   const there = join(l.root, "bob/sent");
   ann.ok("send", "c", `bob:${there}`);
+  // A linked checkout there, through real ssh: the path is a link to a mount.
+  assert.ok(lstatSync(there).isSymbolicLink(), "the files were copied");
   assert.equal(readFileSync(join(there, "a"), "utf8"), "one\n");
   writeFileSync(join(there, "new"), "from bob\n");
   ann.ok("pull", "c");
@@ -280,7 +282,8 @@ test(
     bob.ok("mesh", "join", ann.ok("mesh", "setup", "--relay", at));
     ann.ok("new", ".", "--name", "c", "--copy");
     const there = join(l.root, "bob/sent");
-    ann.ok("send", "c", `bob:${there}`);
+    // Each `ip netns exec` has mounts of its own, which we could not look into.
+    ann.ok("send", "c", `bob:${there}`, "--copy");
     assert.equal(readFileSync(join(there, "a"), "utf8"), "far\n");
     writeFileSync(join(there, "a"), "changed there\n");
     ann.ok("pull", "c");

@@ -15,6 +15,9 @@ pub fn say(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
 
 pub fn lines_of(changes: Vec<Change>) -> str { std.text.join(["${c.kind}\t${c.path}" for c in changes], "\n") }
 
+/// From about here a mounted checkout is the slower one to read through.
+priv const MANY_FILES: u64 = 5000
+
 priv fn listed(r: Record, dirty: bool) -> Listed { Listed { name: r.name.clone(), path: r.path.clone(), source: r.source.clone(), created: r.created.clone(), dirty } }
 
 priv fn list_snaps(snaps: Vec<Snap>, json: bool) needs { std.sys.Stdio } fails { std.sys.IoError } {
@@ -27,6 +30,9 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
         say(if c.json { "{\"version\":\"$VERSION\",\"toolchain\":\"blood 0.0.19\"}" } else { "checkout $VERSION, built with blood 0.0.19" })?
         return 0
     }
+    // Git runs this from inside a server that is waiting for its answer, so it
+    // must not ask the server anything.
+    if c.command is .LinkPipe { socket, name } { link_pipe(socket, name)?; return 0 }
     let p = places(c.mount, c.state)?
     // What the server holds of small writes has to be in the folders before
     // anything here reads them.
@@ -52,7 +58,7 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
             let _ = p.record(checkout)?
             match to {
                 .Some(there) => p.attach_there(checkout, there, .None, !rw)?,
-                .None => p.share_socket(checkout, rw)?,
+                .None => p.share(checkout, rw)?,
             }
         },
         .Mesh { action, arg, relay, direct, name, listen } => p.mesh_command(action, arg, relay, direct ?? "", name, listen, c.json)?,
@@ -71,6 +77,7 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
             } else {
                 say("${r.name}  <-  ${r.source}\n  ${r.path}\n  ${made.files} files, ${made.caches} package folders")?
                 if !made.left_out.is_empty() { say("  left out: ${std.text.join(made.left_out, ", ")}")? }
+                if r.lazy && made.files > MANY_FILES { std.sys.Stdio.eprintln("${made.files} tracked files: `--copy` takes longer to open, and reads them several times faster than this mount") }
             }
         },
         .Diff { name, patch, binary, snapshot, since } => {
@@ -84,6 +91,10 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
             say(if c.json { "{\"changes\":${std.json.encode(named(done.1))},\"kept_in_checkout\":${done.2}}" } else { lines_of(done.1) })?
             if done.2 > 0 && !c.json { std.sys.Stdio.eprintln("${done.2} changed in .beads, which stay in the checkout") }
         },
+        .LinkServe { name, socket } => p.link_serve(name, socket)?,
+        .LinkPipe { .. } => {},
+        .ShareServe { checkout, mode } => p.share_serve(checkout, mode == "rw")?,
+        .Receive { name, source, socket, tree, listing } => p.receive(name, source, socket, tree, listing)?,
         .Tree { name } => {
             let r = p.find(name)?
             let lock = hold(std.path.join(p.state, "$name/lock"))?
@@ -184,12 +195,12 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
             }
         },
         .Plan { within, rule, on } => p.plan(within, rule, on, c.json)?,
-        .Send { words, name } => {
+        .Send { words, name, copy } => {
             if words.is_empty() || words.len() > 2 { fail Refused { why: "checkout send [DIR|CHECKOUT] HOST[:PATH]" } }
             let within = if words.len() == 2 { words[0].clone() } else { "." }
-            p.send(within, words[words.len() - 1], name, c.json)?
+            p.send(within, words[words.len() - 1], name, copy, c.json)?
         },
-        .Attach { within, to, name, lazy } => if lazy { p.attach_there(within, to, name, false)? } else { p.send(within, to, name, c.json)? },
+        .Attach { within, to, name, lazy } => if lazy { p.attach_there(within, to, name, false)? } else { p.send(within, to, name, false, c.json)? },
         .Pull { name, from, dry_run, force } => { return p.pull(name, from, dry_run, force, c.json)? },
         .Push { name, to } => p.push(name, to, c.json)?,
         .Prune { dir, idle, no_diff, dry_run, force } => p.prune(filter_of(dir, idle, no_diff)?, dry_run, force, c.json)?,

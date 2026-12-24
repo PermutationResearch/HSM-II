@@ -14,6 +14,40 @@ priv struct Plan {
     leave: Vec<str>
     /// Would be sent, and look like credentials.
     warnings: Vec<str>
+    /// Of what would be sent: what the upstream of the branch has too, and what
+    /// only this machine has. `send` itself takes all of it from here.
+    origin: PlanSet
+    here: PlanSet
+    upstream: Option<str>
+    cache: Vec<PlanCache>
+    local: Vec<str>
+    /// Changes when the rules or what the caches are declared to be change.
+    lock: str
+}
+
+@derive(std.Json)
+priv struct PlanSet {
+    files: u64
+    bytes: u64
+    /// The first 20.
+    paths: Vec<str>
+}
+
+priv fn PlanSet.add(mut s: PlanSet, path: str, bytes: u64) {
+    s.files += 1
+    s.bytes += bytes
+    if s.paths.len() < 20 { s.paths.push(path.clone()) }
+}
+
+/// A package or build folder: how to make it again, and what decides what is
+/// in it.
+@derive(std.Json)
+priv struct PlanCache {
+    root: str
+    rebuild: str
+    key: Vec<str>
+    /// Changes when one of those files does.
+    key_hash: str
 }
 
 /// What `send` would take from a folder or checkout, without sending.
@@ -34,11 +68,16 @@ pub fn Places.plan(p: Places, within: str, given: Vec<str>, on: str, json: bool)
         dir = std.sys.Fs.resolve(within)?
         rules = rules_of(dir, given)?
     }
-    let plan = Plan { on: on.clone(), files: 0, bytes: 0, rebuild: [], leave: [], warnings: [] }
+    let base = upstream_of(dir)?
+    let plan = Plan { on: on.clone(), files: 0, bytes: 0, rebuild: [], leave: [], warnings: [], origin: PlanSet { files: 0, bytes: 0, paths: [] }, here: PlanSet { files: 0, bytes: 0, paths: [] }, upstream: .None, cache: [], local: [], lock: "" }
+    if base is .Some(b) { plan.upstream = .Some(b.name.clone()) }
     for path in files_of(dir, store)? {
         let s = try std.sys.Fs.lstat(std.path.join(dir, path))
         if s is .Ok(st) {
-            if class_of(rules, path, st.kind is .Dir) == "hidden" { plan.leave.push(path.clone()); continue }
+            let class = class_of(rules, path, st.kind is .Dir)
+            if class == "hidden" { plan.leave.push(path.clone()); continue }
+            if class == "local" { plan.local.push(path.clone()) }
+            if base is .Some(b) && b.same.contains(path) { plan.origin.add(path, st.len) } else { plan.here.add(path, st.len) }
             plan.files += 1
             plan.bytes += st.len
             let name = std.text.ascii_lower_str(std.path.file_name(path) ?? "")
@@ -49,14 +88,131 @@ pub fn Places.plan(p: Places, within: str, given: Vec<str>, on: str, json: bool)
     let args = ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"]
     if !store.is_empty() { ignored = items(Repo { store, tree: dir.clone() }.git(args)?) }
     else if ask(dir, ["rev-parse", "--git-dir"])? is .Some(_) { ignored = items(ask(dir, args)? ?? "") }
+    let declared = declared_caches(dir)?
     for found in ignored {
         let path = std.text.trim_matches(found, "/")
-        if found.ends_with("/") && is_cache(path) { plan.rebuild.push(path.clone()) } else { plan.leave.push(path.clone()) }
+        if found.ends_with("/") && (is_cache(path) || declared.contains(path)) { plan.rebuild.push(path.clone()) } else { plan.leave.push(path.clone()) }
     }
+    for root in plan.rebuild { plan.cache.push(cache_of(dir, root, declared)?) }
+    plan.lock = lock_of(rules, plan.cache)
     if json { say(std.json.encode(plan))? } else {
         say("send     ${plan.files} files, ${plan.bytes} bytes")?
-        for path in plan.rebuild { say("rebuild  $path")? }
+        match plan.upstream {
+            .Some(name) => {
+                say("origin   ${plan.origin.files} files, ${plan.origin.bytes} bytes are at $name too")?
+                say("here     ${plan.here.files} files, ${plan.here.bytes} bytes are only on this machine")?
+            },
+            .None => say("warning  there is no upstream; all of the files are only on this machine")?,
+        }
+        for c in plan.cache {
+            say("rebuild  ${c.root}${if c.rebuild.is_empty() { "" } else { ": ${c.rebuild}" }}")?
+            if !c.key.is_empty() { say("  key    ${std.text.join(c.key, ", ")}  ${c.key_hash}")? }
+        }
         for path in plan.leave { say("leave    $path")? }
+        for path in plan.local { say("local    $path")? }
         for path in plan.warnings { say("warning  $path looks like a credential and would be sent")? }
+        say("lock     ${plan.lock}")?
     }
+}
+
+/// The files that the upstream of the current branch has just as they are.
+priv struct Upstream {
+    name: str
+    same: Map<str, bool>
+}
+
+priv fn upstream_of(dir: str) -> Option<Upstream> needs { Disk } fails { Refused } {
+    let name = std.text.trim(ask(dir, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"])? ?? return .None)
+    let head = std.text.trim(ask(dir, ["rev-parse", "HEAD"])? ?? return .None)
+    // What the other side of the branch has of our work: all of it once pushed.
+    let fetched = if ask(dir, ["merge-base", "--is-ancestor", head.clone(), name.clone()])? is .Some(_) { head.clone() }
+        else { std.text.trim(ask(dir, ["merge-base", head.clone(), name.clone()])? ?? return .None) }
+    let same: Map<str, bool> = Map.new()
+    for path in items(ask(dir, ["ls-tree", "-r", "-z", "--name-only", fetched.clone()])? ?? "") { same.insert(path.clone(), true) }
+    for path in items(ask(dir, ["diff", "--name-only", "-z", "--relative", fetched.clone(), "--"])? ?? "") { let _ = same.remove(path) }
+    .Some(Upstream { name, same })
+}
+
+/// The `cache:` blocks of `~/.o2/ovnfs.yml`, then of the project's, which wins.
+priv fn declared_caches(dir: str) -> Map<str, PlanCache> needs { Disk } fails { Refused } {
+    let out: Map<str, PlanCache> = Map.new()
+    let home = std.sys.Env.var("HOME") ?? ""
+    for file in [std.path.join(home, ".o2/ovnfs.yml"), std.path.join(dir, ".o2/ovnfs.yml")] {
+        if kind_of(file) is .None { continue }
+        let inside = false
+        let root: str = ""
+        let listing = false
+        for line in std.text.lines(read(file)?) {
+            let text = std.text.trim(line)
+            if text.is_empty() || text.starts_with("#") { continue }
+            let indent = line.len() - std.text.trim_start(line).len()
+            if indent == 0 { inside = text == "cache:"; continue }
+            if !inside { continue }
+            if text.starts_with("- ") && listing {
+                if out.get_view(root) is .Some(found) {
+                    let c = found.to_owned()
+                    c.key.push(unquoted(text[2..text.len()]))
+                    out.insert(root.clone(), c)
+                }
+            } else if text.starts_with("rebuild:") || text.starts_with("key:") {
+                let found = out.get_view(root) ?? continue
+                let c = found.to_owned()
+                if text.starts_with("rebuild:") { c.rebuild = unquoted(text[8..text.len()]) }
+                else {
+                    for k in std.text.split(std.text.trim_matches(std.text.trim(text[4..text.len()]), "[]"), ",") {
+                        if !std.text.trim(k).is_empty() { c.key.push(unquoted(k)) }
+                    }
+                }
+                listing = text == "key:"
+                out.insert(root.clone(), c)
+            } else if text.ends_with(":") {
+                let given = unquoted(text[0..text.len() - 1])
+                root = std.text.trim_matches(if given.starts_with("./") { given[2..given.len()].clone() } else { given }, "/")
+                out.insert(root.clone(), PlanCache { root: root.clone(), rebuild: "", key: [], key_hash: "" })
+                listing = false
+            }
+        }
+    }
+    out
+}
+
+priv fn unquoted(text: str) -> str { std.text.trim_matches(std.text.trim(text), "\"'") }
+
+/// What package managers write down of what they installed.
+priv const LOCKFILES: [str; 8] = ["package-lock.json", "bun.lock", "bun.lockb", "yarn.lock", "pnpm-lock.yaml", "Cargo.lock", "uv.lock", "poetry.lock"]
+
+/// The declared entry for this folder or one of its name; else its key is the
+/// lockfiles beside it.
+priv fn cache_of(dir: str, root: str, declared: Map<str, PlanCache>) -> PlanCache needs { Disk } fails { Refused, std.sys.IoError } {
+    let c = PlanCache { root: root.clone(), rebuild: "", key: [], key_hash: "" }
+    let name = std.path.file_name(root) ?? root.clone()
+    let key = if declared.contains(root) { root.clone() } else { name }
+    let found: Option<PlanCache> = match declared.get_view(key) { .Some(v) => .Some(v.to_owned()), .None => .None }
+    let beside = std.path.join(dir, parent_of(root))
+    match found {
+        .Some(d) => { c.rebuild = d.rebuild.clone(); c.key = d.key.clone() },
+        .None => { for lock in LOCKFILES { if kind_of(std.path.join(beside, lock)) is .Some(_) { c.key.push(lock.clone()) } } },
+    }
+    if c.key.is_empty() { return c }
+    // As ovnfs has it: each name, a zero byte, then the file's digest, in
+    // the order of the names.
+    c.key.sort()
+    let all = std.bytes.Bytes.new()
+    for k in c.key {
+        if k.starts_with("/") || std.text.split(k, "/")[0] == ".." { fail Refused { why: "a cache key names a file outside: $k" } }
+        all.push_str(k)
+        all.push_byte(0)
+        let at = std.path.join(beside, k)
+        let digest = if kind_of(at) is .None { "missing" } else { hex(std.crypto.sha256(std.sys.Fs.read(at)?.view_of())[0..32]) }
+        all.push_str("$digest\n")
+    }
+    c.key_hash = "sha256:${hex(std.crypto.sha256(all.view_of())[0..32])}"
+    c
+}
+
+priv fn lock_of(rules: Vec<Rule>, caches: Vec<PlanCache>) -> str {
+    let all = std.bytes.Bytes.new()
+    for r in rules { all.push_str("${r.class} ${r.pattern}\n") }
+    for c in caches { all.push_str(std.json.encode(c)); all.push_str("\n") }
+    "sha256:${hex(std.crypto.sha256(all.view_of())[0..32])}"
 }

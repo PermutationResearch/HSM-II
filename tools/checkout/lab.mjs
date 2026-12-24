@@ -103,18 +103,39 @@ export function remoteLab(t, files) {
   writeFileSync(
     join(l.root, "bin/ssh"),
     `#!/bin/sh
+if [ "$1" = -F ]; then shift 2; fi
+if [ "$1" = -N ]; then
+  # A forwarded socket: here both ends are one disk, so a symlink does it.
+  while [ "$1" != -R ]; do shift; done
+  there=\${2%%:*} back=\${2#*:}
+  ln -sfn "$back" "$there"
+  trap 'rm -f "$there"; exit' TERM INT HUP
+  while :; do sleep 0.2; done
+fi
 [ "$1" = -t ] && shift
 [ "$1" = -- ] && shift
 host=$1
 shift
 echo "$host $*" >>"${l.root}/ssh.log"
 [ "$host" = down ] && { echo "ssh: cannot reach $host" >&2; exit 255; }
+unset CHECKOUTS_DIR CHECKOUTS_STATE
 mkdir -p "${l.root}/hosts/$host" && cd "${l.root}/hosts/$host" && HOME=$PWD exec sh -c "$*"
 `,
     { mode: 0o755 },
   );
-  l.env.PATH = `${join(l.root, "bin")}:${l.env.PATH}`;
+  // The other machines have this build, not another `checkout` there may be.
+  l.env.PATH = `${join(l.root, "bin")}:${dirname(BIN)}:${l.env.PATH}`;
   l.far = (host, path) => join(l.root, "hosts", host, path);
+  // The servers those machines started.
+  l.cleanup.push(() => {
+    const hosts = join(l.root, "hosts");
+    for (const host of existsSync(hosts) ? readdirSync(hosts) : []) {
+      const env = { ...l.env, HOME: join(hosts, host) };
+      delete env.CHECKOUTS_DIR;
+      delete env.CHECKOUTS_STATE;
+      spawnSync(BIN, ["serve", "stop"], { env });
+    }
+  });
   return l;
 }
 

@@ -7,6 +7,16 @@ pub struct Remote {
     pub host: str
     pub path: str
     pub tree: str
+    /// For one that reads its files from here as it uses them: its name there,
+    /// the tree it was made from, and where it asks for them.
+    pub linked: str = ""
+    pub sent: str = ""
+    pub socket: str = ""
+}
+
+/// The same place, holding another tree.
+pub fn Remote.at(r: Remote, tree: str) -> Remote {
+    Remote { host: r.host.clone(), path: r.path.clone(), tree: tree.clone(), linked: r.linked.clone(), sent: r.sent.clone(), socket: r.socket.clone() }
 }
 
 /// One word of a command for the shell on the other side.
@@ -66,23 +76,27 @@ priv fn Places.put(p: Places, r: Record, host: str, path: str) -> Remote needs {
     Remote { host: host.clone(), path: path.clone(), tree }
 }
 
+/// Where `checkout` is on a machine.
+priv const PROGRAM: str = "$$(command -v checkout || echo \"$$HOME/.local/bin/checkout\")"
+
 /// Puts this program on a machine that has no `checkout`, if it is one this
-/// program runs on; else says what to do there. The files go all the same.
-priv fn Places.install(p: Places, host: str) needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+/// program runs on; else says what to do there. True if it has one now.
+priv fn Places.install(p: Places, host: str) -> bool needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
     let found = std.text.trim(p.answer(host, "if command -v checkout >/dev/null 2>&1 || [ -x \"$$HOME/.local/bin/checkout\" ]; then echo has; else uname -sm; fi")?)
-    if found == "has" { return }
+    if found == "has" { return true }
     let here = run_for(["uname", "-sm"]) ?? fail Refused { why: "uname does not run here" }
     if found != here {
         std.sys.Stdio.eprintln("$host has no checkout and is $found, not $here as here: build tools/checkout there and put `checkout` on its PATH")
-        return
+        return false
     }
     let to = "\"$$HOME/.local/bin/checkout\""
     p.there(host, "set -e; mkdir -p \"$$HOME/.local/bin\"; cat >$to.new; chmod 755 $to.new; mv $to.new $to", own_file()?)?
     std.sys.Stdio.eprintln("put checkout on $host, at ~/.local/bin/checkout")
+    true
 }
 
 /// Sends a checkout to `HOST[:PATH]`, opening one first if a folder was given.
-pub fn Places.send(p: Places, within: str, to: str, name: Option<str>, json: bool) needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+pub fn Places.send(p: Places, within: str, to: str, name: Option<str>, copy: bool, json: bool) needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
     let parts = std.text.split(to, ":")
     let host = parts[0].clone()
     check_host(host)?
@@ -98,13 +112,68 @@ pub fn Places.send(p: Places, within: str, to: str, name: Option<str>, json: boo
     if path.starts_with("~/") { path = path[2..path.len()].clone() }
     if path.is_empty() || path.starts_with("-") || path.starts_with("~") { fail Refused { why: "not a folder to send to: $path" } }
     if !([x.host.clone() for x in r.remotes if x.host == host && x.path == path]).is_empty() { fail Refused { why: "${r.name} is at $host:$path already; `checkout push ${r.name}` updates it" } }
-    p.install(host)?
-    let record = r.clone()
-    record.remotes.push(p.put(r, host, path)?)
-    p.save(record)?
+    let linked = p.install(host)? && !copy && p.send_linked(r, host, path)?
+    let record = p.record(r.name)?
+    if !linked {
+        record.remotes.push(p.put(r, host, path)?)
+        p.save(record)?
+    }
     p.note("send", record.name, "$host:$path")?
     say(if json { "{\"checkout\":${std.json.encode(record.name)},\"host\":${std.json.encode(host)},\"path\":${std.json.encode(path)}}" } else { "${record.name}  ->  $host:$path" })?
 }
+
+/// Makes a checkout there that reads each file from here when it is first
+/// used, with a folder link to it at `path`. False if that cannot be done
+/// there, and the files have to be copied.
+priv fn Places.send_linked(p: Places, r: Record, host: str, path: str) -> bool needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    let d = quote(path)
+    let free = "set -e; d=$d; if [ ! -L \"$$d\" ] && [ -e \"$$d\" ] && { [ ! -d \"$$d\" ] || [ -n \"$$(ls -A \"$$d\")\" ]; }; then echo \"$$d is there already and not empty\" >&2; exit 3; fi; printf %s \"$$HOME\""
+    let home = std.text.trim(p.answer(host, free)?)
+    let tree = p.snapshot(r)?
+    let repo = p.repo(r)
+    // What is hidden is not part of what can be asked for.
+    let hidden: Vec<(str, str, str)> = [(name.clone(), "000000", "") for name in items(repo.git(["ls-tree", "-r", "-z", "--name-only", tree.clone()])?) if class_of(r.rules, name, false) == "hidden"]
+    let shown = if hidden.is_empty() { tree.clone() } else { repo.with(tree, hidden)? }
+    // Git fetches commits, so the tree gets one.
+    let commit = std.text.trim(repo.git(["-c", "user.name=checkout", "-c", "user.email=checkout@localhost", "commit-tree", shown.clone(), "-m", "sent"])?)
+    repo.git(["update-ref", SENT, commit.clone()])?
+    let remote = Remote { host: host.clone(), path: path.clone(), tree: tree.clone(), sent: tree.clone(), socket: "$home/.checkout-link/${r.name}-${std.sys.Clock.wall().ns}.sock" }
+    // Saved before the link starts, which stops when it is not wanted.
+    let record = r.clone()
+    record.remotes.push(remote.clone())
+    p.save(record)?
+    try {
+        p.keep_links(record)?
+        let listing = std.path.join(p.state, "${r.name}/sent.list")
+        write(listing, repo.git(["ls-tree", "-r", "-t", "-l", "-z", "--full-tree", shown.clone()])?)?
+        let q = quote(remote.socket)
+        let script = "set -e; n=0; until [ -S $q ]; do n=$$((n+1)); [ $$n -lt 100 ] || { echo 'the link back did not come up' >&2; exit 1; }; sleep 0.1; done; t=$$(mktemp); trap 'rm -f \"$$t\"' EXIT; cat >\"$$t\"; c=$PROGRAM; made=$$(\"$$c\" receive ${quote(r.name)} ${quote(source_name()?)} $q $shown \"$$t\"); d=$d; mkdir -p \"$$(dirname \"$$d\")\"; if [ -L \"$$d\" ]; then rm \"$$d\"; fi; printf '%s\\n' \"$$made\" | { read -r name; read -r at; [ \"$$d\" -ef \"$$at\" ] || { [ ! -d \"$$d\" ] || rmdir \"$$d\"; ln -s \"$$at\" \"$$d\"; }; echo \"$$name\"; }"
+        let out = std.path.join(p.state, "${r.name}/sent.name")
+        p.there(host, script, listing, out)?
+        let made = std.text.trim(read(out)?)
+        record.remotes = [if x.socket == remote.socket { Remote { host: x.host.clone(), path: x.path.clone(), tree: x.tree.clone(), linked: made.clone(), sent: x.sent.clone(), socket: x.socket.clone() } } else { x.clone() } for x in record.remotes]
+        p.save(record)?
+    } catch {
+        Refused { why, .. } => {
+            // Without it the link stops.
+            record.remotes = [x.clone() for x in record.remotes if x.socket != remote.socket]
+            p.save(record)?
+            std.sys.Stdio.eprintln("the files are copied, as no linked checkout can be made there: $why")
+            return false
+        },
+        e => fail e,
+    }
+    true
+}
+
+/// What this machine is called, for where a checkout elsewhere came from.
+priv fn source_name() -> str needs { Disk } fails { Refused } { run_for(["uname", "-n"]) ?? "elsewhere" }
+
+@derive(std.Json)
+priv struct TheirChange { status: str, path: str }
+
+@derive(std.Json)
+priv struct TheirWork { changes: Vec<TheirChange> }
 
 /// What is in the folder there now, as a tree in our store. Only files Git
 /// would not ignore are fetched.
@@ -114,13 +183,23 @@ priv fn Places.fetch(p: Places, r: Record, remote: Remote) -> str needs { Disk }
     if kind_of(dir) is .Some(_) { std.sys.Fs.remove_tree(dir)? }
     folder(dir)?
     let here = Repo { store: p.store(r.name), tree: dir.clone(), index: std.path.join(own, "pull.index") }
-    here.git(["read-tree", remote.tree.clone()])?
     let q = quote(remote.path)
     let listing = std.path.join(own, "pull.list")
-    p.there(remote.host, "cd $q && find . -name .git -prune -o \\( -type f -o -type l \\) -print0", "/dev/null", listing)?
     let all: str = ""
-    for name in items(read(listing)?) {
-        if name.starts_with("./") { all.push(name[2..name.len()]); all.push_byte(0) }
+    if remote.linked.is_empty() {
+        here.git(["read-tree", remote.tree.clone()])?
+        p.there(remote.host, "cd $q && find . -name .git -prune -o \\( -type f -o -type l \\) -print0", "/dev/null", listing)?
+        for name in items(read(listing)?) {
+            if name.starts_with("./") { all.push(name[2..name.len()]); all.push_byte(0) }
+        }
+    } else {
+        // It says what changed, so that what nobody read there stays unread.
+        here.git(["read-tree", remote.sent.clone()])?
+        let found = try std.json.decode<TheirWork>(p.answer(remote.host, "c=$PROGRAM; \"$$c\" --json diff ${quote(remote.linked)}")?)
+        let work = match found { .Ok(w) => w.clone(), .Err(_) => fail Refused { why: "${remote.host} did not answer as `checkout` does" } }
+        let gone: Vec<str> = [c.path.clone() for c in work.changes if c.status == "D"]
+        if !gone.is_empty() { here.feed(["rm", "--cached", "-r", "-f", "-q", "--ignore-unmatch", "--pathspec-from-file=-", "--pathspec-file-nul"], gone)? }
+        for c in work.changes { if c.status != "D" { all.push(c.path); all.push_byte(0) } }
     }
     write(listing, all)?
     // Ignore rules are read from the checkout; what is tracked is never ignored.
@@ -143,7 +222,7 @@ priv fn Places.fetch(p: Places, r: Record, remote: Remote) -> str needs { Disk }
         if done.0 != 0 { fail Refused { why: "cannot unpack what ${remote.host} sent: ${std.text.trim(done.1)}" } }
         std.sys.Fs.remove(packed)?
     }
-    here.git(["add", "-A"])?
+    here.git(["add", if remote.linked.is_empty() { "-A" } else { "--ignore-removal" }, "."])?
     let tree = std.text.trim(here.git(["write-tree"])?)
     std.sys.Fs.remove_tree(dir)?
     tree
@@ -211,7 +290,7 @@ pub fn Places.pull(p: Places, name: str, from: Option<str>, dry: bool, force: bo
         }
     }
     if !dry {
-        record.remotes = [if i == k { Remote { host: remote.host.clone(), path: remote.path.clone(), tree: theirs.clone() } } else { record.remotes[i].clone() } for i in 0..record.remotes.len()]
+        record.remotes = [if i == k { remote.at(theirs) } else { record.remotes[i].clone() } for i in 0..record.remotes.len()]
         p.save(record)?
         p.note("pull", record.name, remote.host)?
     }
@@ -253,7 +332,7 @@ pub fn Places.push(p: Places, name: Option<str>, to: Option<str>, json: bool) ne
             for c in changed { if c.kind != "D" { fresh.insert(c.path.clone(), true) } }
             let paths = [path.clone() for path in p.sendable(r, now)? if fresh.contains(path)]
             p.upload(r, remote.host, paths, "set -e; cd ${quote(remote.path)}; ${removal}tar -xf -")?
-            remotes.push(Remote { host: remote.host.clone(), path: remote.path.clone(), tree: now.clone() })
+            remotes.push(remote.at(now))
             p.note("push", n, "${remote.host}:${remote.path}")?
             done.push("$n  ->  ${remote.host}:${remote.path}")
         }

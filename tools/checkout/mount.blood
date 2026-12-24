@@ -92,8 +92,11 @@ priv fn Places.keep_mounts(p: Places, list: Vec<Mounted>) needs { Disk } fails {
     write(std.path.join(p.serve_dir(), "mounts"), std.text.join(["${std.json.encode(m)}\n" for m in list], ""))?
 }
 
-pub fn mount_options(port: u16, read_only: bool) -> str {
-    "vers=3,tcp,port=$port,mountport=$port,noresvport,locallocks,soft,intr,timeo=100,retrans=5,retrycnt=0,nobrowse,actimeo=1,nonegnamecache,rsize=524288,wsize=524288${if read_only { ",rdonly" } else { "" }}"
+///
+/// `kept` is how many seconds the client may go by what it was last told of a
+/// file: longer where only what it sends here changes them.
+pub fn mount_options(port: u16, read_only: bool, kept: u32) -> str {
+    "vers=3,tcp,port=$port,mountport=$port,noresvport,locallocks,soft,intr,timeo=100,retrans=5,retrycnt=0,nobrowse,actimeo=$kept,nonegnamecache,rsize=524288,wsize=524288${if read_only { ",rdonly" } else { "" }}"
 }
 
 /// Leaves what lets one mount of `what` through.
@@ -118,7 +121,10 @@ pub fn Places.mount(p: Places, what: str, dir: str, proto: str = "") -> str need
     if by_fuse {
         p.mount_fused(what, at)?
     } else {
-        p.mount_nfs(what, at, snapshot)?
+        // A snapshot never changes, and a lazy checkout in its own place is
+        // written through this mount. A plain folder is written beside it.
+        let own = !snapshot && p.record(what)?.lazy && p.record(what)?.path == at
+        p.mount_nfs(what, at, snapshot, if own || snapshot { 5 } else { 1 })?
     }
     let list = p.mounts()?
     if [m.dir.clone() for m in list if m.dir == at].is_empty() { list.push(Mounted { dir: at.clone(), what: what.clone() }) }
@@ -134,10 +140,10 @@ priv fn Places.mount_fused(p: Places, what: str, at: str) needs { Disk } fails {
     if reply != "ok" { fail Refused { why: "it was not mounted: $reply", exit: 1 } }
 }
 
-priv fn Places.mount_nfs(p: Places, what: str, at: str, snapshot: bool) needs { Disk } fails { Refused, std.sys.IoError } {
+priv fn Places.mount_nfs(p: Places, what: str, at: str, snapshot: bool, kept: u32) needs { Disk } fails { Refused, std.sys.IoError } {
     let port = p.start()?.port
     let ticket = p.ticket(what)?
-    let options = mount_options(port, snapshot)
+    let options = mount_options(port, snapshot, kept)
     let cmd = std.sys.command("/sbin/mount_nfs")
     for a in ["-o", options, "127.0.0.1:/$what/$ticket", at.clone()] { std.sys.arg(mut cmd, a) }
     cmd.stderr = .Capture
@@ -171,6 +177,7 @@ pub fn Places.unmount(p: Places, dir: str) needs { Disk } fails { Refused, std.s
 /// Unmounts all that is served, then ends the server.
 pub fn Places.stop(p: Places) -> bool needs { Disk } fails { Refused, std.sys.IoError } {
     for m in p.mounts()? { p.unmount(m.dir)? }
+    p.unshare_all()?
     p.control("stop").is_some()
 }
 
