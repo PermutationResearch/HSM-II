@@ -428,8 +428,19 @@ The tools have the settings of omp, under its names, such as
   fields one after the other; an editor over ACP that shows forms gets the whole
   form at once.
 
-A project may set only the parts for `edit`, `read`, `grep` and `shellMinimizer`,
-and may add to what is forbidden.
+- `tools.commands` (off unless set; omp: on): tools that are used rarely are
+  commands of bash, with `NAME --help`, `NAME '{JSON}'` or `NAME --key value`,
+  and only one line about each is sent with a request. `tools.commandDocs` is
+  `catalog` (usual), `builtins` or `inline`; `tools.commandInline` names tools
+  of servers and extensions whose help `builtins` also sends;
+  `tools.commandNotices` says when such a tool becomes a command. A call made
+  this way is approved and logged as any other. It works in commands that are
+  not run in a terminal or as a job.
+- `shellMinimizer.sourceOutlineLevel`: `cat` of one long source file keeps the
+  declarations and leaves out bodies (`default`: those `read` would leave out;
+  `aggressive`: all); the whole output stays in a file.
+  A project may set only the parts for `edit`, `read`, `grep` and `shellMinimizer`,
+  and may add to what is forbidden.
 
 ### Everyday commands
 

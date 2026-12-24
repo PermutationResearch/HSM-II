@@ -94,7 +94,7 @@ priv fn Shop.tool_env_passed(s: Shop) -> str needs { std.sys.Fs, std.sys.Env } {
 }
 
 /// A setting that is a list of words.
-priv fn tool_words(root: str, group: str, key: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+pub fn tool_words(root: str, group: str, key: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
     match knob(root, group, key) { .Some(v) => [x.as_str() ?? "" for x in parts_of(v)], .None => [] }
 }
 
