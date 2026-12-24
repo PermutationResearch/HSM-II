@@ -18,6 +18,17 @@ pub layer Halt.Never: Halt {
     fn rearm() {}
 }
 
+/// Ctrl-C, or whoever ends us, asks. Then what we started is ended too: a model
+/// left alone would go on working, and costing money.
+pub layer Halt.Signal(watch: view std.sys.SignalWatcher, wanted: view std.sync.Shared<std.sync.Atomic<bool>>): Halt needs { std.sys.Signals } {
+    fn asked() -> bool {
+        let got = try std.sys.Signals.try_recv(watch)
+        if got is .Ok(.Some(_)) { std.sync.Shared.with(wanted) { w => std.sync.Atomic.store(w, true, .Release) } }
+        std.sync.Shared.with(wanted) { w => std.sync.Atomic.load(w, .Acquire) }
+    }
+    fn rearm() {}
+}
+
 /// Ctrl-C asks. The keyboard must be in raw mode, where it is a key like the
 /// others; those are kept in `typed` for the next prompt.
 pub layer Halt.Key(wanted: view std.sync.Shared<std.sync.Atomic<bool>>, typed: view std.sync.Shared<std.sync.Mutex<Vec<u8>>>): Halt needs { std.os.Libc } {
@@ -53,6 +64,9 @@ pub struct Shop {
     pub log: str
     /// Only look: the checkout may not be changed either.
     pub looking: bool = false
+    pub helpers: Helpers = Helpers {}
+    /// A file that names MCP servers, out of the agent's reach, or empty.
+    pub servers: str = ""
 }
 
 pub struct Ran { pub code: i32, pub text: str, pub note: str = "" }

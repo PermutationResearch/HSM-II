@@ -65,21 +65,25 @@ priv struct Answer {
 /// Asks, shows the answer as it comes, does what the model asks for, and goes
 /// on until it asks for nothing more. Gives back what it used.
 pub fn Mind.converse(m: Mind, s: Shop, prompt: str, key: str, mut messages: Vec<str>, mut v: View) -> str needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    let far = s.outside()?
+    let went = try m.converse_with(s, prompt, key, mut messages, mut v, mut far)
+    far.close()
+    went?
+}
+
+priv fn Mind.converse_with(m: Mind, s: Shop, prompt: str, key: str, mut messages: Vec<str>, mut v: View, mut far: Outside) -> str needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
     let kept = std.path.join(m.desk, "talk.jsonl")
     let asked = "{\"role\":\"user\",\"content\":${std.json.encode(prompt)}}"
     messages.push(asked.clone())
     // Written with the first answer, so that what is kept can always be sent.
     let unsaved = "$asked\n"
-    let tools: Vec<str> = []
-    for t in std.json.decode<Vec<Offered>>(TOOLS) ?? [] {
-        tools.push("{\"type\":\"function\",\"function\":{\"name\":\"${t.name}\",\"description\":${std.json.encode(t.description)},\"parameters\":${t.inputSchema.encode()}}}")
-    }
+    let tools = s.functions(far)
     let total = Usage {}
     let think = if m.think.is_empty() { "" } else { ",\"reasoning_effort\":\"${m.think}\"" }
     for _ in 0..MOST_CALLS {
         shorten(mut messages)
         v.tick()?
-        let body = "{\"model\":${std.json.encode(m.model)},\"messages\":[${std.text.join(messages, ",")}],\"tools\":[${std.text.join(tools, ",")}],\"stream\":true,\"stream_options\":{\"include_usage\":true}$think}"
+        let body = "{\"model\":${std.json.encode(m.model)},\"messages\":[${std.text.join(messages, ",")}],\"tools\":[$tools],\"stream\":true,\"stream_options\":{\"include_usage\":true}$think}"
         let got = try m.stream(body, key, mut v)
         let a = match got {
             .Ok(x) => x,
@@ -111,7 +115,7 @@ pub fn Mind.converse(m: Mind, s: Shop, prompt: str, key: str, mut messages: Vec<
                 let sound = try std.json.Value.parse(c.function.arguments)
                 text = "Failed: the arguments are not JSON"
                 if sound is .Ok(_) {
-                    let went = try s.act(c.id, c.function.name, c.function.arguments)
+                    let went = try s.act(c.id, c.function.name, c.function.arguments, mut far)
                     text = match went { .Ok(t) => t.clone(), .Err(e) => "Failed: ${e.why}" }
                 }
                 v.result(c.function.name, text)?

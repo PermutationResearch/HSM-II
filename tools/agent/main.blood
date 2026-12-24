@@ -28,6 +28,12 @@ priv enum Command {
         url: str = "http://127.0.0.1:11434/v1",
         @cli.Command(help: "Run the check on Linux at E2B, with these `e2b run` options, such as '--send .'")
         e2b: str = "",
+        @cli.Command(help: "Another model that must agree with the change, such as codex or claude:opus")
+        second: str = "",
+        @cli.Command(help: "Let the model ask up to this many others at once, which only look. A quarter of the budget is theirs")
+        helpers: u64 = 0,
+        @cli.Command(help: "A file with the MCP servers to offer. They run without our limits")
+        mcp: str = "",
     },
     /// Go on with a run that stopped, in the same checkout.
     Resume {
@@ -40,6 +46,37 @@ priv enum Command {
         model: str = "",
         @cli.Command(help: "For local: where its server is, if not as before")
         url: str = "",
+    },
+    /// Look for bugs in a change, without changing anything. Exits with 1 if it finds serious ones.
+    Review {
+        @cli.Command(positional: true, help: "The folder with the change")
+        dir: str = ".",
+        @cli.Command(help: "Compare with this Git revision, such as main, not with the last commit")
+        base: str = "HEAD",
+        budget: f64 = 2.0,
+        minutes: u64 = 15,
+        @cli.Command(help: "claude, codex, omp or local")
+        engine: str = "claude",
+        model: str = "",
+        @cli.Command(help: "For local: an OpenAI-style server. $$AGENT_API_KEY is its key")
+        url: str = "http://127.0.0.1:11434/v1",
+        json: bool = false,
+    },
+    /// Ask one question about a folder. The model reads and searches, and changes nothing.
+    Ask {
+        @cli.Command(positional: true)
+        question: str,
+        dir: str = ".",
+        budget: f64 = 0.5,
+        minutes: u64 = 10,
+        @cli.Command(help: "claude, codex, omp or local")
+        engine: str = "claude",
+        model: str = "",
+        @cli.Command(help: "For local: an OpenAI-style server. $$AGENT_API_KEY is its key")
+        url: str = "http://127.0.0.1:11434/v1",
+        json: bool = false,
+        @cli.Command(help: "It works for another run, which ends it")
+        helping: bool = false,
     },
     /// Talk with a model that works in a folder, with the same confined tools.
     Chat {
@@ -59,6 +96,10 @@ priv enum Command {
         url: str = "",
         @cli.Command(help: "For claude and omp: stop the chat at this many dollars")
         budget: f64 = 5.0,
+        @cli.Command(help: "Let the model ask up to this many others at once, which only look. A quarter of the budget is theirs")
+        helpers: u64 = 0,
+        @cli.Command(help: "A file with the MCP servers to offer. They run without our limits")
+        mcp: str = "",
     },
     /// Offer the tools, confined to a folder, over stdio (Model Context Protocol).
     Tools {
@@ -69,6 +110,15 @@ priv enum Command {
         network: str = "none",
         @cli.Command(help: "Allow no changes in the folder")
         looking: bool = false,
+        @cli.Command(help: "A file with MCP servers to offer as well")
+        mcp: str = "",
+        @cli.Command(help: "Offer this many helpers at once, on this engine, model and server")
+        helpers: u64 = 0,
+        engine: str = "claude",
+        model: str = "",
+        url: str = "",
+        @cli.Command(help: "Dollars for all helpers together")
+        share: f64 = 0.0,
     },
 }
 
@@ -80,31 +130,52 @@ priv fn engine_of(word: str) -> Engine fails { Failed } {
     match word { "claude" => .Claude, "codex" => .Codex, "omp" => .Omp, "local" => .Local, _ => fail Failed { why: "--engine is claude, codex, omp or local" } }
 }
 
+priv fn few(n: u64) -> u64 fails { Failed } {
+    if n > 8 { fail Failed { why: "--helpers is at most 8" } }
+    n
+}
+
 priv fn run(c: Cli, me: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed, std.sys.IoError } {
     match c.command {
-        .Run { task, check, dir, rev, budget, minutes, network, engine, model, url, e2b } => {
+        .Run { task, check, dir, rev, budget, minutes, network, engine, model, url, e2b, second, helpers, mcp } => {
             if std.text.trim(task).is_empty() || std.text.trim(check).is_empty() { fail Failed { why: "give a task, and a --check that says when it is done" } }
-            run_job(Job { task: task.clone(), check: check.clone(), dir: dir.clone(), rev: rev.clone(), limits: Limits { budget, minutes }, network: network_of(network)?, engine: engine_of(engine)?, model: model.clone(), url: url.clone(), e2b: e2b.clone(), me: me.clone() })?
+            run_job(Job { task: task.clone(), check: check.clone(), dir: dir.clone(), rev: rev.clone(), limits: Limits { budget, minutes }, network: network_of(network)?, engine: engine_of(engine)?, model: model.clone(), url: url.clone(), e2b: e2b.clone(), second: second.clone(), helpers: few(helpers)?, servers: mcp.clone(), me: me.clone() })?
         },
         .Resume { name, budget, minutes, engine, model, url } => {
             let other: Option<Engine> = if engine.is_empty() { .None } else { .Some(engine_of(engine)?) }
             resume_job(name, other, model, url, Limits { budget, minutes }, me)?
         },
-        .Chat { dir, resume, network, engine, model, think, url, budget } => {
-            let w = Wish { dir: dir.clone(), resume: resume.clone(), network: network_of(network)?, engine: engine_of(engine)?, model: model.clone(), think: think.clone(), url: url.clone(), budget, me: me.clone() }
+        .Review { dir, base, budget, minutes, engine, model, url, json } => {
+            review(Review { dir: dir.clone(), base: base.clone(), limits: Limits { budget, minutes }, engine: engine_of(engine)?, model: model.clone(), url: url.clone(), json, me: me.clone() })?
+        },
+        .Ask { question, dir, budget, minutes, engine, model, url, json, helping } => {
+            ask(question, dir, engine_of(engine)?, model, url, Limits { budget, minutes }, json, helping, me)?
+        },
+        .Chat { dir, resume, network, engine, model, think, url, budget, helpers, mcp } => {
+            let w = Wish { dir: dir.clone(), resume: resume.clone(), network: network_of(network)?, engine: engine_of(engine)?, model: model.clone(), think: think.clone(), url: url.clone(), budget, helpers: few(helpers)?, servers: mcp.clone(), me: me.clone() }
             chat_here(w)?
         },
-        .Tools { root, scratch, log, network, looking } => {
-            let s = Shop { root: std.sys.Fs.resolve(root)?, scratch: std.sys.Fs.resolve(scratch)?, network: network_of(network)?, log: log.clone(), looking }
+        .Tools { root, scratch, log, network, looking, mcp, helpers, engine, model, url, share } => {
+            let s = Shop { root: std.sys.Fs.resolve(root)?, scratch: std.sys.Fs.resolve(scratch)?, network: network_of(network)?, log: log.clone(), looking, servers: mcp.clone(), helpers: Helpers { most: helpers, engine: engine_of(engine)?, model: model.clone(), url: url.clone(), share, me: me.clone() } }
             s.serve()?
             0
         },
     }
 }
 
+/// A chat has its own way to stop, and the tools end with whoever they serve.
+priv fn stoppable(c: Cli, me: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, std.sys.Signals, std.os.Libc } fails { Failed, std.sys.IoError } {
+    if c.command is .Chat { .. } | .Tools { .. } { return run(c, me)? }
+    let watch = std.sys.Signals.open([.Int, .Term, .Hup])?
+    defer { let _ = try std.sys.Signals.close(move watch) }
+    let wanted = std.sync.Shared.new_atomic(false)
+    defer std.sync.Shared.release_atomic(move wanted)
+    provide { Halt.Signal(watch, wanted) } { run(c, me)? }
+}
+
 pub fn main() -> u8 needs { std.sys.Host } {
     let me = provide { std.os.Libc } { std.os.self_path() ?? "agent" }
-    provide { Posix, Halt.Never, std.os.Libc } { try { run(cli.parse<Cli>(std.os.args())?, me)? } catch {
+    provide { Posix, Halt.Never, std.os.Libc } { try { stoppable(cli.parse<Cli>(std.os.args())?, me)? } catch {
         Failed { why } => { std.sys.Stdio.eprintln("agent: $why"); 2 },
         std.sys.IoError { kind, .. } if kind is .BrokenPipe => 0,
         std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("agent: ${kind.message()}"); 1 },

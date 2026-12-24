@@ -16,6 +16,8 @@ pub struct Mind {
     pub me: str
     /// How much to think, in the engine's own words; empty for its default.
     pub think: str = ""
+    /// It works for another run, and ends with it.
+    pub helping: bool = false
 }
 
 /// One turn: from a prompt until the model stops by itself.
@@ -54,20 +56,24 @@ pub fn claude_program() -> Option<str> needs { Machine } {
 priv fn Shop.server_words(s: Shop) -> Vec<str> {
     let words: Vec<str> = ["tools", "--root", s.root.clone(), "--scratch", s.scratch.clone(), "--log", s.log.clone(), "--network", match s.network { .None => "none", .Local => "local", .All => "all" }]
     if s.looking { words.push("--looking") }
+    if !s.servers.is_empty() { words.push("--mcp"); words.push(s.servers.clone()) }
+    let h = s.helpers
+    if h.most > 0 { for a in ["--helpers", "${h.most}", "--engine", engine_word(h.engine), "--model=${h.model}", "--url=${h.url}", "--share", std.text.fmt_f64_fixed(h.share, 4)] { words.push(a.clone()) } }
     words
 }
 
 /// Runs a program and gives back its output even if it fails.
-priv fn listen(cmd: std.sys.Command, seconds: u64) -> std.sys.Output needs { Machine } fails { Failed } {
-    try { hear(cmd, seconds)? } catch {
+priv fn listen(cmd: std.sys.Command, seconds: u64, group: bool = true) -> std.sys.Output needs { Machine } fails { Failed } {
+    try { hear(cmd, seconds, group)? } catch {
         std.sys.IoError { kind, .. } => fail Failed { why: "cannot run ${cmd.program}: ${kind.message()}" },
         Failed { why } => fail Failed { why },
     }
 }
 
-priv fn hear(cmd: std.sys.Command, seconds: u64) -> std.sys.Output needs { Machine } fails { Failed, std.sys.IoError } {
-    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true })?
+priv fn hear(cmd: std.sys.Command, seconds: u64, group: bool) -> std.sys.Output needs { Machine } fails { Failed, std.sys.IoError } {
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: group, reset_sigpipe: true })?
     let until = std.sys.Clock.wall().ns + seconds.to_i64() * 1_000_000_000
+    let us = Posix.parent()
     let out = std.bytes.Bytes.new()
     let err = std.bytes.Bytes.new()
     let status = std.sys.Exit.Unknown
@@ -76,6 +82,8 @@ priv fn hear(cmd: std.sys.Command, seconds: u64) -> std.sys.Output needs { Machi
         let _ = try child.read_stderr_within(mut err, 1_000_000)
         if Halt.asked() { child.abort(); fail Failed { why: "stopped" } }
         if std.sys.Clock.wall().ns > until { child.abort(); fail Failed { why: "out of time" } }
+        // A helper is of no use to anyone once its run is gone.
+        if !group && Posix.parent() != us { child.abort(); fail Failed { why: "the caller went away" } }
         if said is .Ok(n) && n > 0 { continue }
         // Something left running may hold the output open for ever.
         let done = try child.try_wait()
@@ -117,7 +125,7 @@ pub fn Mind.claude_command(m: Mind, s: Shop, prompt: str, talk: str, budget: f64
 
 priv fn Mind.claude(m: Mind, s: Shop, prompt: str, talk: str, budget: f64, seconds: u64) -> Turn needs { Machine } fails { Failed } {
     let cmd = m.claude_command(s, prompt, talk, budget, ["--output-format", "json"])?
-    let out = listen(cmd, seconds)?
+    let out = listen(cmd, seconds, !m.helping)?
     let read = try std.json.decode<ClaudeReply>(std.text.trim(out.stdout))
     let .Ok(r) = read else { fail Failed { why: "claude: ${clip(std.text.trim("${out.stderr}\n${out.stdout}"), 600)}" } }
     let trouble = if r.is_error || r.subtype.starts_with("error") { if r.result.is_empty() { r.subtype.clone() } else { r.result.clone() } } else { "" }
@@ -149,7 +157,7 @@ priv fn Mind.codex(m: Mind, s: Shop, prompt: str, talk: str, seconds: u64) -> Tu
     if !talk.is_empty() { std.sys.arg(mut cmd, talk) }
     std.sys.arg(mut cmd, prompt)
     std.sys.in_dir(mut cmd, s.root)
-    let out = listen(cmd, seconds)?
+    let out = listen(cmd, seconds, !m.helping)?
     let turn = Turn { said: "", talk: talk.clone(), cost: 0.0 }
     for line in std.text.lines(out.stdout) {
         let read = try std.json.decode<CodexEvent>(line)
@@ -199,7 +207,7 @@ priv fn Mind.omp(m: Mind, s: Shop, prompt: str, talk: str, budget: f64, seconds:
     if !talk.is_empty() { std.sys.arg(mut cmd, "--continue") }
     std.sys.arg(mut cmd, prompt)
     std.sys.in_dir(mut cmd, home)
-    let out = listen(cmd, seconds)?
+    let out = listen(cmd, seconds, !m.helping)?
     let turn = Turn { said: "", talk: "", cost: 0.0 }
     for line in std.text.lines(out.stdout) {
         let read = try std.json.decode<OmpEvent>(line)
@@ -236,6 +244,13 @@ priv const MOST_TALK: u64 = 400_000
 /// tell it how that went, until it asks for nothing more.
 priv fn Mind.local(m: Mind, s: Shop, prompt: str, talk: str, seconds: u64) -> Turn needs { Machine } fails { Failed } {
     if m.model.is_empty() { fail Failed { why: "--engine local needs --model" } }
+    let far = s.outside()?
+    let went = try m.local_with(s, prompt, talk, seconds, mut far)
+    far.close()
+    went?
+}
+
+priv fn Mind.local_with(m: Mind, s: Shop, prompt: str, talk: str, seconds: u64, mut far: Outside) -> Turn needs { Machine } fails { Failed } {
     let until = std.sys.Clock.wall().ns + seconds.to_i64() * 1_000_000_000
     let kept = std.path.join(m.desk, "talk.json")
     let messages: Vec<str> = ["{\"role\":\"system\",\"content\":${std.json.encode(m.rules)}}"]
@@ -244,17 +259,14 @@ priv fn Mind.local(m: Mind, s: Shop, prompt: str, talk: str, seconds: u64) -> Tu
         messages = std.text.lines(text)
     }
     messages.push("{\"role\":\"user\",\"content\":${std.json.encode(prompt)}}")
-    let tools: Vec<str> = []
-    for t in std.json.decode<Vec<Offered>>(TOOLS) ?? [] {
-        tools.push("{\"type\":\"function\",\"function\":{\"name\":\"${t.name}\",\"description\":${std.json.encode(t.description)},\"parameters\":${t.inputSchema.encode()}}}")
-    }
+    let tools = s.functions(far)
     let said: str = ""
     let trouble = "it made $MOST_CALLS requests without finishing"
     for round in 0..MOST_CALLS {
         let left = (until - std.sys.Clock.wall().ns) / 1_000_000_000
         if left <= 0 { trouble = "out of time"; break }
         shorten(mut messages)
-        let body = "{\"model\":${std.json.encode(m.model)},\"messages\":[${std.text.join(messages, ",")}],\"tools\":[${std.text.join(tools, ",")}]}"
+        let body = "{\"model\":${std.json.encode(m.model)},\"messages\":[${std.text.join(messages, ",")}],\"tools\":[$tools]}"
         let reply = m.post(body, left.to_u64())?
         let read = try std.json.decode<Completion>(reply)
         let .Ok(done) = read else { fail Failed { why: "the model server gave an answer that is not understood: ${clip(reply, 400)}" } }
@@ -279,7 +291,7 @@ priv fn Mind.local(m: Mind, s: Shop, prompt: str, talk: str, seconds: u64) -> Tu
             let sound = try std.json.Value.parse(c.function.arguments)
             let text: str = "Failed: the arguments are not JSON"
             if sound is .Ok(_) {
-                let went = try s.act(id, c.function.name, c.function.arguments)
+                let went = try s.act(id, c.function.name, c.function.arguments, mut far)
                 text = match went { .Ok(t) => t.clone(), .Err(e) => "Failed: ${e.why}" }
             }
             answers.push("{\"role\":\"tool\",\"tool_call_id\":${std.json.encode(id)},\"content\":${std.json.encode(text)}}")
@@ -314,6 +326,7 @@ priv fn Mind.post(m: Mind, body: str, seconds: u64) -> str needs { Machine } fai
     let config = std.path.join(m.desk, "curl")
     let answer = std.path.join(m.desk, "answer.json")
     let key = std.sys.Env.var("AGENT_API_KEY") ?? ""
+    if key.is_empty() { key = key_for(m.url) ?? "" }
     if key.contains("\n") || key.contains("\"") { fail Failed { why: "AGENT_API_KEY has characters no key has" } }
     let sign = if key.is_empty() { "" } else { "header = \"Authorization: Bearer $key\"\n" }
     try {
@@ -322,7 +335,7 @@ priv fn Mind.post(m: Mind, body: str, seconds: u64) -> str needs { Machine } fai
     } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write in ${m.desk}: ${kind.message()}" } }
     let cmd = std.sys.command("/usr/bin/curl")
     for a in ["-sS", "--fail-with-body", "--retry", "4", "--retry-max-time", "$seconds", "--max-time", "$seconds", "-o", answer.clone(), "-K", config.clone(), "--data-binary", "@$data", "${std.text.trim_matches(m.url, "/")}/chat/completions"] { std.sys.arg(mut cmd, a) }
-    let went = try listen(cmd, seconds + 5)
+    let went = try listen(cmd, seconds + 5, !m.helping)
     // It may hold the server's key.
     try { std.sys.Fs.remove(config)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot remove $config, which may hold a key: ${kind.message()}" } }
     let out = went?

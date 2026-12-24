@@ -92,6 +92,42 @@ test("files can be read, edited and written", (t) => {
   assert.equal(readFileSync(join(l.src, "new dir/b"), "utf8"), "y\ny\n");
 });
 
+test("a change that breaks a file says so at once, and a sound one says nothing", (t) => {
+  const l = lab(t);
+  const texts = (calls) => tools(l, calls).map((x) => (assert.equal(x.bad, false, x.text), x.text));
+  const broken = texts([
+    ["write", { path: "a.mjs", content: "export const a = ;\n" }],
+    ["write", { path: "b.py", content: "def f(:\n    pass\n" }],
+    ["write", { path: "c.json", content: '{"a": 1,}\n' }],
+    ["write", { path: "a folder/d.sh", content: "if true; then\n" }],
+    ["write", { path: "-e.py", content: "x = (\n" }],
+  ]);
+  for (const text of broken) assert.match(text, /now has errors:\n./);
+  assert.match(broken[0], /SyntaxError/);
+  assert.match(broken[1], /b\.py:1/);
+  assert.deepEqual(
+    texts([
+      ["edit", { path: "a.mjs", old: "= ;", new: "= 1;" }],
+      ["write", { path: "b.py", content: "def f():\n    pass\n" }],
+      ["write", { path: "notes.txt", content: "if true; then\n" }],
+    ]),
+    ["changed a.mjs in 1 place", "wrote b.py", "wrote notes.txt"],
+  );
+});
+
+test("TypeScript is checked by the project's own compiler, for the changed file only", (t) => {
+  const l = lab(t);
+  mkdirSync(join(l.src, "node_modules/.bin"), { recursive: true });
+  writeFileSync(join(l.src, "tsconfig.json"), "{}");
+  writeFileSync(
+    join(l.src, "node_modules/.bin/tsc"),
+    "#!/bin/sh\necho 'app/a.ts(1,7): error TS2322: wrong type'\necho 'app/b.ts(1,1): error TS1: old'\n",
+    { mode: 0o755 },
+  );
+  const [r] = tools(l, [["write", { path: "app/a.ts", content: "const a: string = 1;\n" }]]);
+  assert.match(r.text, /now has errors:\napp\/a\.ts\(1,7\): error TS2322: wrong type$/);
+});
+
 test("no tool reaches outside the checkout", async (t) => {
   const l = lab(t);
   const out = join(l.root, "outside");
@@ -242,7 +278,8 @@ async function play(t, l, steps, check = "grep -q goodbye greet.txt", resume = n
   const server = createServer(async (req, res) => {
     const body = JSON.parse((await req.setEncoding("utf8").toArray()).join(""));
     asked.push({ body, auth: req.headers.authorization });
-    const step = steps[asked.length - 1] ?? "I am done.";
+    const step =
+      (typeof steps === "function" ? await steps(body) : steps[asked.length - 1]) ?? "I am done.";
     if (step === 401) return res.writeHead(401).end("usage limit");
     if (step === 503) return res.writeHead(503).end("busy");
     const call = (name, args) => ({
@@ -259,23 +296,25 @@ async function play(t, l, steps, check = "grep -q goodbye greet.txt", resume = n
   const url = `http://127.0.0.1:${server.address().port}/v1`;
   const child = spawn(
     BIN,
-    resume
-      ? ["resume", "--engine", "local", "--model", "m", "--url", url, resume]
-      : [
-          "run",
-          "--engine",
-          "local",
-          "--model",
-          "m",
-          "--url",
-          url,
-          "--dir",
-          l.src,
-          "--check",
-          check,
-          ...(more.args ?? []),
-          "Change the greeting",
-        ],
+    more.words
+      ? [...more.words, "--engine", "local", "--model", "m", "--url", url]
+      : resume
+        ? ["resume", "--engine", "local", "--model", "m", "--url", url, resume]
+        : [
+            "run",
+            "--engine",
+            "local",
+            "--model",
+            "m",
+            "--url",
+            url,
+            "--dir",
+            l.src,
+            "--check",
+            check,
+            ...(more.args ?? []),
+            "Change the greeting",
+          ],
     {
       env: { ...l.env, AGENT_API_KEY: "k-1", ...more.env },
       stdio: ["ignore", "pipe", "pipe"],
@@ -694,4 +733,402 @@ test("a model server that fails ends the run with the reason", (t) => {
   );
   assert.equal(r.status, 1);
   assert.match(r.stderr, /agent stopped: the model server: .*connect/i);
+});
+
+/** A project with one commit, a change, and a new file. */
+function changed(l) {
+  const git = (...a) =>
+    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@localhost", ...a], {
+      cwd: l.src,
+      encoding: "utf8",
+    });
+  git("init", "-q", "-b", "main");
+  git("add", "greet.txt");
+  git("commit", "-qm", "one");
+  writeFileSync(join(l.src, "greet.txt"), "goodbye\n");
+  writeFileSync(join(l.src, "it's new.txt"), "fresh\n");
+  return git;
+}
+const finding = (priority, title) => ({
+  priority,
+  file: "greet.txt",
+  line: 1,
+  title,
+  body: "Why.",
+});
+const judge = (t, l, steps, ...args) =>
+  play(t, l, steps, "", null, { words: ["review", l.src, ...args] });
+
+test("a review sees the whole change, changes nothing, and lists the worst first", async (t) => {
+  const l = lab(t);
+  const git = changed(l);
+  const before = git("status", "--porcelain");
+  const verdict = {
+    correct: true,
+    explanation: "It loses the greeting.",
+    findings: [finding(2, "Rare"), finding(0, "Grave")],
+  };
+  const r = await judge(t, l, [
+    ["write", { path: "greet.txt", content: "x" }],
+    ["bash", { command: "echo x > greet.txt" }],
+    `Here {it} is:\n\`\`\`json\n${JSON.stringify(verdict)}\n\`\`\``,
+  ]);
+  assert.equal(r.code, 1, r.err);
+  assert.match(
+    r.out,
+    /^P0 {2}greet\.txt:1 {2}Grave\n {4}Why\.\n\nP2 [^]*\nNot correct: It loses the greeting\.\n$/,
+  );
+  const prompt = r.asked[0].body.messages.at(-1).content;
+  assert.match(prompt, /-hello\n\+goodbye/);
+  assert.match(prompt, /\+fresh/);
+  assert.equal(readFileSync(join(l.src, "greet.txt"), "utf8"), "goodbye\n");
+  assert.equal(git("status", "--porcelain"), before);
+});
+
+test("a sound change passes, against another branch too, and as JSON", async (t) => {
+  const l = lab(t);
+  const git = changed(l);
+  git("checkout", "-qb", "work");
+  git("commit", "-qam", "two");
+  const sound = JSON.stringify({ correct: true, explanation: "Fine.", findings: [] });
+  const r = await judge(t, l, ["Looks good.", sound], "--base", "main", "--json");
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(JSON.parse(r.out), JSON.parse(sound));
+  assert.match(r.asked[0].body.messages.at(-1).content, /-hello\n\+goodbye/);
+});
+
+test("a review without a verdict or a change is a failure, not a pass", async (t) => {
+  const l = lab(t);
+  const git = changed(l);
+  const none = await judge(t, l, ["Looks good.", "Still good."]);
+  assert.equal(none.code, 2);
+  assert.match(none.err, /ended without a verdict: Still good/);
+  const lost = await judge(t, l, [], "--base", "nowhere");
+  assert.equal(lost.code, 2);
+  assert.match(lost.err, /there is no revision nowhere/);
+  git("add", "greet.txt", "it's new.txt");
+  git("commit", "-qm", "two");
+  const same = await judge(t, l, []);
+  assert.equal(same.code, 2);
+  assert.match(same.err, /nothing has changed since HEAD/);
+});
+
+/** Who is asking, by what it was told. */
+const role = (body) => {
+  const rules = body.messages[0].content;
+  if (rules.startsWith("You answer one question")) return "helper";
+  return rules.startsWith("You review a change") ? "judge" : "main";
+};
+const names = (body) => body.tools.map((x) => x.function.name);
+const lastOf = (body) => body.messages.at(-1).content;
+
+test("helpers work at the same time, look only, and have no helpers of their own", async (t) => {
+  const l = lab(t);
+  let waiting = 0;
+  let together = 0;
+  const seen = [];
+  const r = await play(
+    t,
+    l,
+    async (body) => {
+      if (role(body) === "main") {
+        const n = body.messages.filter((m) => m.role === "assistant").length;
+        if (n === 0) return ["ask_helpers", { questions: ["Where is A?", "Where is B?"] }];
+        seen.push(lastOf(body));
+        return n === 1 ? ["write", { path: "greet.txt", content: "goodbye\n" }] : "Done.";
+      }
+      seen.push(names(body));
+      if (body.messages.length > 2) return `It said: ${lastOf(body)}`;
+      waiting += 1;
+      together = Math.max(together, waiting);
+      const until = Date.now() + 5_000;
+      while (together < 2 && Date.now() < until) await new Promise((go) => setTimeout(go, 20));
+      waiting -= 1;
+      return lastOf(body).includes("A?")
+        ? ["write", { path: "greet.txt", content: "helped" }]
+        : ["read", { path: "greet.txt" }];
+    },
+    undefined,
+    null,
+    { args: ["--helpers", "2"] },
+  );
+  assert.equal(r.code, 0, r.err);
+  assert.equal(together, 2);
+  assert.ok(names(r.asked[0].body).includes("ask_helpers"));
+  const lists = seen.filter(Array.isArray);
+  assert.equal(lists.length, 4);
+  for (const x of lists) assert.ok(!x.includes("ask_helpers"));
+  const answer = seen.find((x) => typeof x === "string" && x.startsWith("## Where"));
+  assert.match(
+    answer,
+    /## Where is A\?\n\nIt said: Failed: this is plan mode[^]*## Where is B\?\n\nIt said: 1\thello/,
+  );
+});
+
+test("a helper that fails is said to have failed, and nobody is offered help unasked", async (t) => {
+  const l = lab(t);
+  let heard = "";
+  const r = await play(
+    t,
+    l,
+    (body) => {
+      if (role(body) === "helper") return 401;
+      if (body.messages.length < 3) return ["ask_helpers", { questions: ["a", "b"] }];
+      heard ||= lastOf(body);
+      return "Done.";
+    },
+    "true",
+    null,
+    { args: ["--helpers", "2"] },
+  );
+  assert.equal(r.code, 0, r.err);
+  assert.match(heard, /^Failed: no helper gave an answer:[^]*usage limit/);
+  const plain = await play(t, l, [["ask_helpers", { questions: ["a"] }], "Done."], "true");
+  assert.ok(!names(plain.asked[0].body).includes("ask_helpers"));
+  assert.match(lastOf(plain.asked[1].body), /there is no tool ask_helpers/);
+});
+
+const agreed = JSON.stringify({ correct: true, explanation: "Fine.", findings: [] });
+const against = JSON.stringify({
+  correct: false,
+  explanation: "No.",
+  findings: [finding(1, "Loses it")],
+});
+
+test("a second model must agree, and its doubts go back to the first", async (t) => {
+  const l = lab(t);
+  const told = [];
+  let judged = 0;
+  const r = await play(
+    t,
+    l,
+    (body) => {
+      if (role(body) === "judge") {
+        told.push(lastOf(body));
+        judged += 1;
+        return judged === 1 ? against : agreed;
+      }
+      const last = body.messages.at(-1);
+      if (last.role === "tool") return "Done.";
+      if (!last.content.includes("Another programmer"))
+        return ["write", { path: "greet.txt", content: "goodbye" }];
+      told.push(last.content);
+      return ["write", { path: "greet.txt", content: "goodbye\n" }];
+    },
+    undefined,
+    null,
+    { args: ["--second", "local:m"] },
+  );
+  assert.equal(r.code, 0, r.err);
+  assert.equal(told.length, 3);
+  assert.match(told[0], /meant to do this[^]*Change the greeting[^]*\+goodbye/);
+  assert.match(told[1], /P1 {2}greet\.txt:1 {2}Loses it/);
+  assert.match(r.err, /check passed/);
+});
+
+test("a run the second model does not accept fails, also when it gives no verdict", async (t) => {
+  const l = lab(t);
+  const change = (judge) => (body) => {
+    if (role(body) === "judge") return judge;
+    return body.messages.length < 3
+      ? ["write", { path: "greet.txt", content: "goodbye\n" }]
+      : "Done.";
+  };
+  const more = { args: ["--second", "local:m"] };
+  const no = await play(t, l, change(against), undefined, null, more);
+  assert.equal(no.code, 1);
+  assert.match(
+    no.err,
+    /The check passed, but local:m did not agree:\n\nP1 [^]*apply|apply[^]*did not agree/,
+  );
+  assert.equal(
+    no.asked.filter((x) => role(x.body) === "judge").length,
+    1,
+    "the change stayed the same",
+  );
+  const silent = await play(t, l, change("Hm."), undefined, null, more);
+  assert.equal(silent.code, 1);
+  assert.match(silent.err, /ended without a verdict/);
+  const wrong = await play(t, l, [], undefined, null, { args: ["--second", "nobody"] });
+  assert.equal(wrong.code, 2);
+});
+
+/** A small MCP server, and the file that names it. */
+function other(l, more = {}) {
+  const at = join(l.root, "server.mjs");
+  writeFileSync(
+    at,
+    `import { createInterface } from "node:readline";
+import { appendFileSync } from "node:fs";
+const say = (x) => console.log(JSON.stringify({ jsonrpc: "2.0", ...x }));
+let count = 0;
+console.log("starting up");
+console.error("x".repeat(200000));
+for await (const line of createInterface({ input: process.stdin })) {
+  const { id, method, params, result } = JSON.parse(line);
+  if (id === "p") { appendFileSync(process.env.NOTES, "pong " + JSON.stringify(result) + "\\n"); continue; }
+  if (id === undefined) continue;
+  if (method === "initialize") say({ id, result: { protocolVersion: "2025-06-18", capabilities: {} } });
+  if (method === "tools/list") {
+    say({ id: "p", method: "ping" });
+    say(params.cursor
+      ? { id, result: { tools: [{ name: "quit" }, { name: "bad.name", inputSchema: { type: "object" } }] } }
+      : { id, result: { tools: [{ name: "count", description: "Counts", inputSchema: { type: "object", properties: { by: { type: "integer" } } } }], nextCursor: "2" } });
+  }
+  if (method === "tools/call") {
+    if (params.name === "quit") process.exit(3);
+    if (params.name === "bad.name") say({ id, result: { isError: true, content: [{ type: "text", text: "refused" }] } });
+    else say({ id, result: { content: [{ type: "text", text: String((count += params.arguments.by)) }, { type: "image", data: "" }] } });
+  }
+}
+appendFileSync(process.env.NOTES, "ended\\n");
+`,
+  );
+  const file = join(l.root, "mcp.json");
+  const notes = join(l.root, "notes");
+  writeFileSync(notes, "");
+  const servers = { my: { command: process.execPath, args: [at], env: { NOTES: notes }, ...more } };
+  writeFileSync(file, JSON.stringify({ mcpServers: servers }));
+  return { file, notes };
+}
+
+test("the tools of an MCP server are offered beside ours, and it keeps its state", async (t) => {
+  const l = lab(t);
+  const { file, notes } = other(l);
+  const r = await play(
+    t,
+    l,
+    [
+      ["my__count", { by: 2 }],
+      ["my__count", { by: 3 }],
+      ["my__bad_name", {}],
+      ["my__quit", {}],
+      ["my__count", { by: 1 }],
+      "Done.",
+    ],
+    "true",
+    null,
+    { args: ["--mcp", file] },
+  );
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.err, /mcp: {6}my \(3 tools\)/);
+  assert.deepEqual(names(r.asked[0].body).slice(-3), ["my__count", "my__quit", "my__bad_name"]);
+  const heard = r.asked.slice(1).map((x) => lastOf(x.body));
+  assert.equal(heard[0], "2\n[image left out]");
+  assert.equal(heard[1], "5\n[image left out]");
+  assert.equal(heard[2], "Failed: refused");
+  assert.match(heard[3], /^Failed: MCP server my has stopped/);
+  assert.match(heard[4], /^Failed: MCP server my has stopped/);
+  assert.match(readFileSync(notes, "utf8"), /pong \{\}/);
+});
+
+test("our own server passes the MCP tools on, but not while only looking", (t) => {
+  const l = lab(t);
+  const { file } = other(l);
+  const list = (...more) => {
+    const r = spawnSync(
+      BIN,
+      [
+        "tools",
+        "--root",
+        l.src,
+        "--scratch",
+        join(l.root, "tmp"),
+        "--log",
+        join(l.root, "log"),
+        "--mcp",
+        file,
+        ...more,
+      ],
+      {
+        input: '{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n',
+        encoding: "utf8",
+        env: l.env,
+        timeout: 60_000,
+      },
+    );
+    assert.equal(r.status, 0, r.stderr);
+    return JSON.parse(r.stdout).result.tools.map((x) => x.name);
+  };
+  assert.ok(list("--helpers", "2").includes("ask_helpers"));
+  assert.ok(list().includes("my__count"));
+  assert.ok(!list("--looking").includes("my__count"));
+});
+
+test("an MCP server that cannot work stops the run before a model is asked", async (t) => {
+  const l = lab(t);
+  for (const [more, why] of [
+    [{ command: "/no/such/program" }, /cannot run MCP server my|MCP server my has stopped/],
+    [{ command: "", url: "https://example.com" }, /MCP server my has no command/],
+    [{ command: "/usr/bin/false", args: [] }, /MCP server my has stopped/],
+  ]) {
+    const { file } = other(l, more);
+    const r = await play(t, l, [], "true", null, { args: ["--mcp", file] });
+    assert.equal(r.code, 2, r.err);
+    assert.match(r.err, why);
+    assert.equal(r.asked.length, 0);
+  }
+});
+
+test("stopping a run ends everything it started, helpers and their models too", async (t) => {
+  const l = lab(t);
+  const pids = join(l.root, "pids");
+  // Stands in for Claude: the main one asks for help, a helper only waits.
+  const claude = join(l.root, "claude.mjs");
+  writeFileSync(
+    claude,
+    `#!${process.execPath}
+import { spawn } from "node:child_process";
+import { appendFileSync } from "node:fs";
+appendFileSync(${JSON.stringify(pids)}, process.pid + "\\n");
+const args = process.argv.slice(2);
+if (args[args.indexOf("--system-prompt") + 1].startsWith("You are a coding agent")) {
+  const { command, args: words } = JSON.parse(args[args.indexOf("--mcp-config") + 1]).mcpServers.agent;
+  const tools = spawn(command, words, { stdio: ["pipe", "ignore", "inherit"] });
+  appendFileSync(${JSON.stringify(pids)}, tools.pid + "\\n");
+  tools.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "ask_helpers", arguments: { questions: ["a", "b"] } } }) + "\\n");
+}
+setTimeout(() => {}, 60_000);
+`,
+    { mode: 0o755 },
+  );
+  const alive = () =>
+    readFileSync(pids, "utf8")
+      .trim()
+      .split("\n")
+      .map(Number)
+      .filter((pid) => {
+        try {
+          return process.kill(pid, 0);
+        } catch {
+          return false;
+        }
+      });
+  const soon = async (done) => {
+    const until = Date.now() + 10_000;
+    while (!done() && Date.now() < until) await new Promise((go) => setTimeout(go, 50));
+    return done();
+  };
+  for (const signal of ["SIGINT", "SIGTERM"]) {
+    writeFileSync(pids, "");
+    const run = spawn(BIN, ["run", "--dir", l.src, "--check", "false", "--helpers", "2", "Go"], {
+      env: { ...l.env, CLAUDE_BIN: claude },
+      stdio: ["ignore", "ignore", "pipe"],
+    });
+    let err = "";
+    run.stderr.setEncoding("utf8").on("data", (x) => {
+      err += x;
+    });
+    const ended = once(run, "close");
+    try {
+      assert.ok(await soon(() => alive().length === 4), `started: ${alive()}`);
+      run.kill(signal);
+      const [code] = await ended;
+      assert.equal(code, 1, err);
+      assert.match(err, /agent stopped: stopped[^]*resume:/);
+      assert.ok(await soon(() => alive().length === 0), `left after ${signal}: ${alive()}`);
+    } finally {
+      for (const pid of alive()) process.kill(pid, "SIGKILL");
+    }
+  }
 });

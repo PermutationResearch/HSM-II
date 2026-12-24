@@ -1,0 +1,177 @@
+namespace agent
+
+@derive(std.Json)
+priv struct Server { command: str = "", args: Vec<str> = [], env: std.Map<str, str> = std.Map.new(), url: str = "" }
+@derive(std.Json)
+priv struct Servers { mcpServers: std.Map<str, Server> }
+
+/// A server the person named, which runs with their own rights, not ours.
+priv struct Link { name: str, child: std.sys.IoChild, got: std.bytes.Bytes, sent: u64 = 0 }
+/// One of its tools, under a name that also says whose it is.
+priv struct Reach { name: str, link: u64, real: str, about: str, schema: str }
+
+/// Tools of other programs (Model Context Protocol), for as long as one turn.
+pub struct Outside { priv links: Vec<Link>, priv reach: Vec<Reach> }
+
+@derive(std.Json)
+priv struct OutsideTool { name: str, description: str = "", inputSchema: std.json.Value = .Null }
+@derive(std.Json)
+priv struct OutsideTools { tools: Vec<OutsideTool> = [], nextCursor: str = "" }
+@derive(std.Json)
+priv struct OutsidePart { type: str = "", text: str = "" }
+@derive(std.Json)
+priv struct OutsideAnswer { content: Vec<OutsidePart> = [], isError: bool = false, structuredContent: std.json.Value = .Null }
+
+pub fn Outside.none() -> Outside { Outside { links: [], reach: [] } }
+
+/// Starts the servers in the file of the shop. While only looking there are
+/// none: nobody knows what theirs change.
+pub fn Shop.outside(s: Shop) -> Outside needs { Machine } fails { Failed } {
+    let out = Outside.none()
+    if s.looking || s.servers.is_empty() { return out }
+    let went = try out.start_all(s)
+    if went is .Err(e) { let why = e.why.clone(); out.close(); fail Failed { why } }
+    out
+}
+
+pub fn Outside.close(move o: Outside) needs { Machine } {
+    let Outside { links, .. } = move o
+    for l in move links { let Link { child, .. } = move l; child.abort() }
+}
+
+priv fn Outside.start_all(mut o: Outside, s: Shop) needs { Machine } fails { Failed } {
+    let text = std.sys.Fs.read_text(s.servers) ?? fail Failed { why: "cannot read ${s.servers}" }
+    let read = try std.json.decode<Servers>(text)
+    let .Ok(all) = read else { fail Failed { why: "the file of MCP servers is not {\"mcpServers\": {NAME: {\"command\": ..., \"args\": [...]}}}" } }
+    let names = all.mcpServers.keys()
+    names.sort()
+    for name in names {
+        let v = all.mcpServers.get(name) ?? continue
+        if v.command.is_empty() { fail Failed { why: "MCP server $name has no command. Only servers that run as a program work; reach one at a URL through a program such as mcp-remote" } }
+        let cmd = std.sys.command(v.command)
+        for a in v.args { std.sys.arg(mut cmd, a) }
+        std.sys.in_dir(mut cmd, s.root)
+        let env: Vec<str> = []
+        for pair in std.sys.Env.vars() { if !v.env.contains(pair.0) { env.push("${pair.0}=${pair.1}") } }
+        for key in v.env.keys() { env.push("$key=${v.env.get(key) ?? ""}") }
+        cmd.env = .Some(env)
+        let child = try { std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true })? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot run MCP server $name: ${kind.message()}" } }
+        o.links.push(Link { name: name.clone(), child, got: std.bytes.Bytes.new() })
+        o.meet(o.links.len() - 1)?
+    }
+}
+
+/// Greets a server and asks what it can do.
+priv fn Outside.meet(mut o: Outside, k: u64) needs { Machine } fails { Failed } {
+    let _ = o.links[k].request("initialize", "{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"code-agent\",\"version\":\"0.1.0\"}}", 60)?
+    o.links[k].send("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}")?
+    let from: str = "{}"
+    for _ in 0..50 {
+        let page = std.json.decode<OutsideTools>(o.links[k].request("tools/list", from, 60)?) ?? fail Failed { why: "the tools of MCP server ${o.links[k].name} are not understood" }
+        for t in page.tools {
+            let name = fit("${o.links[k].name}__${t.name}")
+            for r in o.reach { if r.name == name { fail Failed { why: "two tools of MCP servers are both called $name" } } }
+            let schema = if t.inputSchema is .Null { "{\"type\":\"object\"}" } else { t.inputSchema.encode() }
+            o.reach.push(Reach { name, link: k, real: t.name.clone(), about: clip(t.description, 2_000), schema })
+        }
+        if page.nextCursor.is_empty() { break }
+        from = "{\"cursor\":${std.json.encode(page.nextCursor)}}"
+    }
+}
+
+/// Models take only these characters, and 64 of them; Claude puts `mcp__agent__` before it.
+priv fn fit(name: str) -> str {
+    let out: str = ""
+    for i in 0..std.num.min(name.len(), 52) {
+        let b = name.byte(i)
+        let sound = b >= 48 && b <= 57 || b >= 65 && b <= 90 || b >= 97 && b <= 122 || b == 45 || b == 95
+        out.push(if sound { name[i..i + 1] } else { "_" })
+    }
+    out
+}
+
+/// What each server offers, for the person to read.
+pub fn Outside.summary(o: Outside) -> str {
+    let out: Vec<str> = []
+    for k in 0..o.links.len() {
+        let n: u64 = 0
+        for r in o.reach { if r.link == k { n += 1 } }
+        out.push("${o.links[k].name} ($n tools)")
+    }
+    std.text.join(out, ", ")
+}
+
+/// All tools there are, as JSON.
+pub fn Shop.offers(s: Shop, o: Outside) -> str {
+    let all = "${TOOLS[0..TOOLS.len() - 1]}${s.help_offer()}"
+    for r in o.reach { all.push(",{\"name\":${std.json.encode(r.name)},\"description\":${std.json.encode(r.about)},\"inputSchema\":${r.schema}}") }
+    all.push("]")
+    all
+}
+
+/// The same for an OpenAI-style server.
+pub fn Shop.functions(s: Shop, o: Outside) -> str {
+    let tools: Vec<str> = []
+    for t in std.json.decode<Vec<Offered>>(s.offers(o)) ?? [] {
+        tools.push("{\"type\":\"function\",\"function\":{\"name\":${std.json.encode(t.name)},\"description\":${std.json.encode(t.description)},\"parameters\":${t.inputSchema.encode()}}}")
+    }
+    std.text.join(tools, ",")
+}
+
+/// Calls a tool of a server; none if no server has it.
+pub fn Outside.call(mut o: Outside, name: str, input: str) -> Option<str> needs { Machine } fails { Failed } {
+    let at = std.Vec.find_index(o.reach) { r => r.name == name } ?? return .None
+    let k = o.reach[at].link
+    let said = o.links[k].request("tools/call", "{\"name\":${std.json.encode(o.reach[at].real)},\"arguments\":$input}", 300)?
+    let a = std.json.decode<OutsideAnswer>(said) ?? fail Failed { why: "the answer of $name is not understood" }
+    let parts: Vec<str> = []
+    for p in a.content { parts.push(if p.type == "text" { p.text.clone() } else { "[${p.type} left out]" }) }
+    if parts.is_empty() && !(a.structuredContent is .Null) { parts.push(a.structuredContent.encode()) }
+    let text = std.text.join(parts, "\n")
+    if a.isError { fail Failed { why: if text.is_empty() { "$name failed" } else { text } } }
+    .Some(if text.is_empty() { "[no output]" } else { text })
+}
+
+priv fn Link.send(mut l: Link, line: str) needs { Machine } fails { Failed } {
+    try { l.child.write_all(std.bytes.of_str("$line\n"))? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "MCP server ${l.name} has stopped: ${kind.message()}" } }
+}
+
+/// Asks, and waits for the answer to just that. Gives back its `result`.
+priv fn Link.request(mut l: Link, method: str, params: str, seconds: u64) -> str needs { Machine } fails { Failed } {
+    l.sent += 1
+    let id = l.sent
+    l.send("{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"$method\",\"params\":$params}")?
+    let until = std.sys.Clock.wall().ns + seconds.to_i64() * 1_000_000_000
+    let err = std.bytes.Bytes.new()
+    while true {
+        let end = std.bytes.find_byte(l.got, 0, l.got.len(), '\n')
+        if end < l.got.len() {
+            let line = std.text.from_utf8_lossy(l.got.view_range(0, end))
+            l.got.consume(end + 1)
+            let read = try std.json.Value.parse(line)
+            // Some print other things too.
+            let .Ok(v) = read else { continue }
+            if v.get_view("method") is .Some(asked) {
+                // It may ask us things as well; all we offer is a sign of life.
+                if v.get_view("id") is .Some(theirs) {
+                    let reply = if asked.as_str() == .Some("ping") { "\"result\":{}" } else { "\"error\":{\"code\":-32601,\"message\":\"method not found\"}" }
+                    l.send("{\"jsonrpc\":\"2.0\",\"id\":${theirs.encode()},$reply}")?
+                }
+                continue
+            }
+            if (v.get(("id")) ?? std.json.Value.Null).as_u64() != .Some(id) { continue }
+            if v.get_view("error") is .Some(e) { fail Failed { why: "MCP server ${l.name}: ${clip((e.get("message") ?? std.json.Value.Null).as_str() ?? e.encode(), 2_000)}" } }
+            return (v.get("result") ?? std.json.Value.Null).encode()
+        }
+        if l.got.len() > MOST_OUTPUT { fail Failed { why: "MCP server ${l.name} answered with more than 8 MB" } }
+        if Halt.asked() { fail Failed { why: "stopped by the person" } }
+        if std.sys.Clock.wall().ns > until { fail Failed { why: "MCP server ${l.name} did not answer in $seconds seconds" } }
+        let n = try l.child.read_stdout_within(mut l.got, 100_000_000)
+        let _ = try l.child.read_stderr_within(mut err, 1_000_000)
+        if n is .Ok(some) && some > 0 { continue }
+        let done = try l.child.try_wait()
+        if done is .Ok(.Some(_)) { fail Failed { why: "MCP server ${l.name} has stopped: ${clip(std.text.trim(std.text.from_utf8_lossy(err.view_of())), 600)}" } }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    ""
+}

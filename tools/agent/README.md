@@ -6,6 +6,7 @@ folder itself, as omp does.
 
     agent run --check "npm test" "Fix the date parser"
     agent chat
+    agent review --base main
 
 It needs [`checkout`](../checkout) and [`code-index`](../code-index) on the
 `PATH`. It takes the place of `scripts/agent-stack.sh`, `oc persist` and our omp
@@ -26,6 +27,11 @@ Cursor also has a program named `agent`, so ours is installed as `code-agent`.
    and goes on. The run ends when the check passes, when the money or the time
    is spent, or when a round changes nothing.
 5. Prints the diff and the commands to apply or discard it.
+
+After `edit` or `write` the model is told at once if the file no longer parses
+or, for TypeScript, no longer compiles. This uses what is installed: `ruff` or
+Python, Node, the project's own `tsc`, `bash`, Ruby, `gofmt` and `rustfmt`. It
+gets 20 seconds; a file that cannot be checked is passed over in silence.
 
 A run that stopped early, say at a usage limit, goes on in the same checkout
 with `agent resume NAME`. `--engine`, `--model` and
@@ -75,6 +81,52 @@ your login can read it:
 `$DEEPSEEK_API_KEY` or `$AGENT_API_KEY` works as well. Only chats with Claude or
 a server can be forked. Codex and omp show their
 answer only when it is finished.
+
+## Review
+
+`agent review [DIR]` looks for bugs in what is not committed yet, new files too;
+with `--base main`, in everything since the branch left `main`. The model reads
+the callers and runs short scripts, with the folder locked. It prints the worst
+first, from P0 to P3, and a verdict:
+
+|        |                                                        |
+| ------ | ------------------------------------------------------ |
+| Exit 0 | Correct: nothing of P0 or P1                           |
+| Exit 1 | Not correct                                            |
+| Exit 2 | No verdict, or nothing to review. This is never a pass |
+
+`--json` prints the verdict for a program to read.
+
+## Helpers, a second model and MCP servers
+
+All three are off unless you ask for them.
+
+`--helpers 4`, for a run or a chat, gives the model a tool that asks up to four
+questions about the project at once. Each goes to another model of the same
+engine, which reads and searches but changes nothing, and has no helpers of its
+own. A quarter of `--budget` is kept for them. You can ask such a question
+yourself:
+
+    agent ask "Who calls total(), and with what?"
+
+`--second codex` or `--second claude:opus` lets another model review the change
+once the check passes. What it finds goes back to the first model, once. If it
+still does not agree, or gives no verdict, the run ends with exit code 1 and
+says why; the diff is there for you to judge. In our own trials a review round
+did not make Haiku pass more hidden tests, so use it with a stronger model than
+the one that does the work.
+
+`--mcp servers.json` offers the tools of MCP servers as well, in the usual form:
+
+    {"mcpServers": {"docs": {"command": "docs-server", "args": [], "env": {}}}}
+
+These servers run with your rights and environment, outside the limits below, so
+name only those you trust. Every call is still on the record and passes the
+guard hook. They start again for each turn of a run and each prompt of a chat,
+and are left out in plan mode and for helpers and reviews. The file is copied
+when the run or chat begins, so the agent cannot change which programs start.
+
+Ctrl-C or `kill` ends a run together with its models and helpers.
 
 ## Measured
 
@@ -158,8 +210,9 @@ agent cannot change.
 - The model-step receipts that `company-os-run-evidence.ts` sends to Company OS.
   Actions are recorded through the hook; model turns are only in the log.
 - From omp: its `eval` sessions that stay open (`bash` runs Python), images,
-  subagents, MCP servers, asking before each action (`/plan` and the sandbox
-  instead) and themes.
+  subagents that write (start several runs instead), a language server that
+  stays open, MCP servers at a URL, asking before each action (`/plan` and the
+  sandbox instead) and themes.
 
 ## Tests
 

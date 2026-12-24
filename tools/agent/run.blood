@@ -12,6 +12,11 @@ pub struct Job {
     pub url: str
     /// Options for `e2b run`, if the check runs there.
     pub e2b: str
+    /// Another model that must agree, as ENGINE or ENGINE:MODEL, or empty.
+    pub second: str
+    pub helpers: u64
+    /// A file of MCP servers, or empty.
+    pub servers: str
     /// This program's own path.
     pub me: str
 }
@@ -70,6 +75,8 @@ pub struct Saved {
     pub model: str
     pub url: str
     pub e2b: str = ""
+    pub second: str = ""
+    pub helpers: u64 = 0
     /// The conversation so far, or empty.
     pub talk: str = ""
 }
@@ -80,18 +87,53 @@ priv fn desk_of(name: str) -> str needs { Machine } {
     std.path.join(std.sys.Env.var("AGENT_STATE") ?? std.path.join(state, "agent"), name)
 }
 
+priv fn fresh_name(kind: str) -> str needs { Machine } {
+    let stamp = std.text.replace(std.text.replace(std.text.replace(std.time.format_rfc3339(std.sys.Clock.wall())[0..19].clone(), "-", ""), ":", ""), "T", "-")
+    "$kind-$stamp-${Posix.pid()}"
+}
+
+/// ENGINE or ENGINE:MODEL.
+priv fn second_of(words: str) -> (Engine, str) fails { Failed } {
+    let at = std.text.find(words, ":") ?? words.len()
+    (engine_of(words[0..at])?, if at < words.len() { words[at + 1..words.len()].clone() } else { "" })
+}
+
+/// Another model reads the change. It can alter nothing, and does not see what
+/// the first one said for itself.
+priv fn second_look(j: Saved, change: str, budget: f64, seconds: u64, me: str) -> (Judgement, f64) needs { Machine } fails { Failed } {
+    if change.is_empty() { fail Failed { why: "nothing was changed" } }
+    let (engine, model) = second_of(j.second)?
+    let b = aside("second", j.root, engine, model, j.url, me)?
+    let went = try b.judge(change, j.task, budget, seconds)
+    b.end()
+    went?
+}
+
+pub fn read_servers(path: str) -> str needs { Machine } fails { Failed } {
+    std.sys.Fs.read_text(path) ?? fail Failed { why: "cannot read the MCP servers in $path" }
+}
+
+/// The MCP servers of a run or chat, if it has any. They are kept here, where
+/// the agent cannot name another program to be started.
+pub fn servers_in(desk: str) -> str needs { Machine } {
+    let path = std.path.join(desk, "mcp.json")
+    if std.sys.Fs.exists(path) ?? false { path } else { "" }
+}
+
 /// Runs a task in a checkout of its own.
 pub fn run_job(j: Job) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
     if !j.e2b.is_empty() { far_options(j.e2b)? }
-    let stamp = std.text.replace(std.text.replace(std.text.replace(std.time.format_rfc3339(std.sys.Clock.wall())[0..19].clone(), "-", ""), ":", ""), "T", "-")
-    let name = "agent-$stamp-${Posix.pid()}"
+    if !j.second.is_empty() { let _ = second_of(j.second)? }
+    let servers = if j.servers.is_empty() { "" } else { read_servers(j.servers)? }
+    let name = fresh_name("agent")
     let words: Vec<str> = ["--json", "new", j.dir.clone(), "--name", name.clone()]
     if !j.rev.is_empty() { words.push("--rev"); words.push(j.rev.clone()) }
     let made = std.json.decode<NewReply>(checkout(words)?) ?? fail Failed { why: "checkout gave an answer that is not understood" }
     let desk = desk_of(name)
     std.sys.Fs.make_dir_all(std.path.parent(desk) ?? desk)?
     std.sys.Fs.create_dir_mode(desk, 448)?
-    let saved = Saved { task: j.task.clone(), check: j.check.clone(), root: made.checkout.path.clone(), network: j.network, engine: j.engine, model: j.model.clone(), url: j.url.clone(), e2b: j.e2b.clone() }
+    if !servers.is_empty() { std.sys.Fs.write_atomic(std.path.join(desk, "mcp.json"), servers)? }
+    let saved = Saved { task: j.task.clone(), check: j.check.clone(), root: made.checkout.path.clone(), network: j.network, engine: j.engine, model: j.model.clone(), url: j.url.clone(), e2b: j.e2b.clone(), second: j.second.clone(), helpers: j.helpers }
     work(name, saved, false, j.limits, j.me)?
 }
 
@@ -150,7 +192,16 @@ priv fn work(name: str, given: Saved, again: bool, limits: Limits, me: str) -> u
     let scratch = std.path.join(desk, "tmp")
     std.sys.Stdio.eprintln("checkout: ${j.root}")
     if !(std.sys.Fs.exists(scratch) ?? false) { std.sys.Fs.create_dir_mode(scratch, 448)? }
-    let shop = Shop { root: j.root.clone(), scratch: std.sys.Fs.resolve(scratch)?, network: j.network, log: std.path.join(std.sys.Fs.resolve(desk)?, "log.jsonl") }
+    let shop = Shop { root: j.root.clone(), scratch: std.sys.Fs.resolve(scratch)?, network: j.network, log: std.path.join(std.sys.Fs.resolve(desk)?, "log.jsonl"), servers: servers_in(desk), helpers: Helpers { most: j.helpers, engine: j.engine, model: j.model.clone(), url: j.url.clone(), share: limits.budget / 4.0, me: me.clone() } }
+    // What helpers cost before a resume is not part of these limits.
+    let billed = shop.helped()
+    shop.helpers.share += billed
+    if !shop.servers.is_empty() {
+        // Said now, and not only to the model.
+        let far = shop.outside()?
+        std.sys.Stdio.eprintln("mcp:      ${far.summary()}")
+        far.close()
+    }
     let mind = Mind { engine: j.engine, model: j.model.clone(), url: j.url.clone(), rules: rules_for(j.root, j.check, j.e2b), desk: desk.clone(), me: me.clone() }
     keep(desk, j)?
 
@@ -169,12 +220,19 @@ priv fn work(name: str, given: Saved, again: bool, limits: Limits, me: str) -> u
     let last: str = ""
     let why: str = ""
     let round: u64 = 0
-    while !passed {
+    let settled = passed
+    // What the second model holds against it, and which change it saw.
+    let doubts: str = ""
+    let judged: str = ""
+    let asked: u64 = 0
+    while !settled {
         round += 1
         let left = (until - std.sys.Clock.wall().ns) / 1_000_000_000
         if left <= 0 { why = "out of time"; break }
-        if spent >= limits.budget { why = "the budget of $$${std.text.fmt_f64_fixed(limits.budget, 2)} is spent"; break }
-        let went = try mind.turn(shop, prompt, j.talk, limits.budget - spent, left.to_u64())
+        // The helpers may spend what is kept for them, and only that.
+        let room = limits.budget - spent - (shop.helped() - billed) - shop.reserved()
+        if room <= 0.0 { why = "the budget of $$${std.text.fmt_f64_fixed(limits.budget, 2)} is spent"; break }
+        let went = try mind.turn(shop, prompt, j.talk, room, left.to_u64())
         let turn = match went { .Ok(t) => t, .Err(e) => Turn { said: "", talk: "", cost: 0.0, trouble: e.why.clone() } }
         spent += turn.cost
         if !turn.talk.is_empty() { j.talk = turn.talk.clone(); keep(desk, j)? }
@@ -183,7 +241,29 @@ priv fn work(name: str, given: Saved, again: bool, limits: Limits, me: str) -> u
         // Its own word is not evidence.
         let ran = shop.check(name, j, until)?
         passed = ran.code == 0
-        if passed { why = turn.trouble.clone(); break }
+        if passed {
+            why = turn.trouble.clone()
+            if j.second.is_empty() { break }
+            let change = checkout(["diff", name.clone(), "--patch"])?
+            // It was told what is wrong and left it so. A person must decide.
+            if asked > 0 && change == judged { break }
+            judged = change
+            asked += 1
+            let more = limits.budget - spent - (shop.helped() - billed)
+            let time = (until - std.sys.Clock.wall().ns) / 1_000_000_000
+            if more <= 0.0 || time <= 0 { doubts = "there was no money or time left to ask it"; break }
+            let went = try second_look(j, judged, more, time.to_u64(), me)
+            match went {
+                .Ok(o) => { spent += o.1; doubts = if o.0.correct { "" } else { o.0.shown() } },
+                .Err(e) => doubts = e.why.clone(),
+            }
+            append(shop.log, "{\"at\":\"${std.time.format_rfc3339(std.sys.Clock.wall())}\",\"second\":${std.json.encode(j.second)},\"doubts\":${std.json.encode(doubts)}}\n")?
+            if doubts.is_empty() || went is .Err(_) || asked == 2 || !why.is_empty() { break }
+            tell("working", "mending what the second model found: ${j.task}")
+            std.sys.Stdio.eprintln("${j.second} does not agree yet:\n\n$doubts")
+            prompt = "The check passes. Another programmer reviewed your change:\n\n$doubts\nTest each point before you believe it. Mend what is right. Leave what is wrong as it is, and say why."
+            continue
+        }
         tell("working", "round $round did not pass the check yet: ${j.task}")
         std.sys.Stdio.eprintln("check failed (exit ${ran.code}), round $round:\n${clip(std.text.trim(ran.text), 2_000)}")
         if !turn.trouble.is_empty() { why = turn.trouble.clone(); break }
@@ -198,6 +278,7 @@ priv fn work(name: str, given: Saved, again: bool, limits: Limits, me: str) -> u
     std.sys.Stdio.write_out(checkout(["diff", name.clone(), "--patch"])?)?
     std.sys.Stdio.eprintln("")
     if !why.is_empty() { std.sys.Stdio.eprintln("agent stopped: $why") }
+    spent += shop.helped() - billed
     if spent > 0.0 { std.sys.Stdio.eprintln("cost:    $$${std.text.fmt_f64_fixed(spent, 3)}") }
     std.sys.Stdio.eprintln("log:     ${shop.log}")
     if passed {
@@ -206,5 +287,10 @@ priv fn work(name: str, given: Saved, again: bool, limits: Limits, me: str) -> u
         std.sys.Stdio.eprintln("check FAILED: ${j.check}\nresume:  code-agent resume $name")
     }
     std.sys.Stdio.eprintln("discard: checkout rm $name --force")
+    if passed && !doubts.is_empty() {
+        std.sys.Stdio.eprintln("\nThe check passed, but ${j.second} did not agree:\n\n$doubts")
+        tell("error", "The second model did not agree: ${j.task}", true)
+        return 1
+    }
     if passed { tell("done", "Ready to review: ${j.task}", true); 0 } else { tell("error", "Not done, ${if why.is_empty() { "the check fails" } else { why }}: ${j.task}", true); 1 }
 }
