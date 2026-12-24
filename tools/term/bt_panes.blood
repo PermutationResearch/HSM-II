@@ -244,7 +244,7 @@ priv fn bt_write_parked(dir: str, all: Vec<BtParked>) needs { std.sys.Fs, std.Lo
     if bt_make_state_dir(dir) { bt_write_file(std.path.join(dir, "parked.json"), std.json.encode(all)) }
 }
 
-priv fn bt_park(mut app: BtApp, win_id: u64, mux: view BtMux, now_ns: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Fs, std.Log } {
+priv fn bt_park(mut app: BtApp, win_id: u64, mux: view BtMux, now_ns: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock, std.Log } {
     let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return }
     let .Some(pane) = ly_active_pane(app.wins[wi].model.ws) else { return }
     let .Some(pi) = bt_find_pane_idx(app.wins[wi].model.panes.view_of(), pane) else { return }
@@ -256,6 +256,12 @@ priv fn bt_park(mut app: BtApp, win_id: u64, mux: view BtMux, now_ns: u64) needs
         bt_set_toast(mut app, win_id, "The last pane stays", now_ns)
         return
     }
+    // A pane opened a moment ago has not started its program yet, and taking it
+    // now would leave nothing to park.
+    if !bt_wait_begun(app, app.wins[wi].model.panes[pi].kept) {
+        bt_set_toast(mut app, win_id, "Its program has not started yet", now_ns)
+        return
+    }
     let all: Vec<BtParked> = bt_parked(app.extra.dir)
     all.push(BtParked { name: app.wins[wi].model.panes[pi].kept.clone(), cwd: app.wins[wi].model.panes[pi].cwd.clone(), title: app.wins[wi].model.panes[pi].title.clone() })
     bt_write_parked(app.extra.dir, all)
@@ -263,6 +269,15 @@ priv fn bt_park(mut app: BtApp, win_id: u64, mux: view BtMux, now_ns: u64) needs
     let _ = ly_close_pane(mut app.wins[wi].model.ws, pane)
     bt_sync_window_layout(mut app, win_id, mux, now_ns, false)
     bt_set_toast(mut app, win_id, "Parked; its program runs on", now_ns)
+}
+
+/// Whether the program kept as `name` runs, waiting up to two seconds for it.
+priv fn bt_wait_begun(app: BtApp, name: str) -> bool needs { std.sys.Process, std.sys.Clock } {
+    for _ in 0u64..40u64 {
+        for k in bt_programs(app) { if k.name == name { return true } }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    false
 }
 
 /// Shows a parked program again, beside the pane with the keyboard.

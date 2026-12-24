@@ -652,6 +652,18 @@ test("parked panes are cards, and Enter brings one back", { skip }, async (t) =>
   await until(() => m.ok("parked") === "", "nothing parked");
 });
 
+test("a pane parked as soon as it opens keeps its program", { skip }, async (t) => {
+  const m = machine(t);
+  await m.start();
+  const two = m.ok("split", "right");
+  const kept = m.pane(two).kept;
+  m.ok("park", two);
+  assert.equal(m.panes().length, 1);
+  await sleep(17_000);
+  const back = m.ok("unpark", kept);
+  await run(m, back, "echo early-$((6*7))", "early-42");
+});
+
 test(
   "a parked pane leaves the tabs while its program runs, and comes back",
   { skip },
