@@ -93,7 +93,7 @@ bash scripts/install-git-hook-dispatch.sh
 ```
 
 ```bash
-npm --prefix web/company-console ci
+(cd web/company-console && bun install --frozen-lockfile)
 ```
 
 The installer copies one dispatcher into the git common dir and points

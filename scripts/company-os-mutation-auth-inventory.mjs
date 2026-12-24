@@ -444,6 +444,7 @@ function resolveFunction(file, expression, seen = new Set()) {
   const parts = expression.split("::");
   const name = parts.pop();
   let target = file;
+  const qualified = parts.length > 0;
   if (parts.length && !["self", "super", "crate"].includes(parts[0])) {
     const binding = importedBindings.get(file)?.get(parts[0]);
     if (binding) {
@@ -456,6 +457,13 @@ function resolveFunction(file, expression, seen = new Set()) {
         seen,
       );
     }
+  }
+  // An absolute path names its module from the crate root, whose file is not
+  // scanned; the scanned trees hang off it by name.
+  if (parts[0] === "crate") {
+    target = join(root, "src", parts[1] ?? "", "mod.rs");
+    if (!sources.has(target)) return undefined;
+    parts.splice(0, 2);
   }
   for (const part of parts) {
     target =
@@ -487,7 +495,7 @@ function resolveFunction(file, expression, seen = new Set()) {
       if (inherited) return inherited;
     }
   }
-  if (parts.length > 0) return undefined;
+  if (qualified) return undefined;
   const candidates = functionRefs.get(name) ?? [];
   return candidates.length === 1 ? functionEntries.get(candidates[0]) : undefined;
 }
@@ -501,6 +509,7 @@ function resolveFunction(file, expression, seen = new Set()) {
 // Method calls such as tx.rollback() must never resolve to an unrelated
 // free route handler named rollback and borrow that handler's authority lock.
 const freeCallsByBody = new Map();
+const rawString = /(?:br|r)(#*)"/y;
 function maskRustTrivia(body) {
   const masked = body.split("");
   const blank = (start, end) => {
@@ -527,7 +536,8 @@ function maskRustTrivia(body) {
       blank(i, end);
       i = end - 1;
     } else {
-      const raw = /^(?:br|r)(#*)"/.exec(body.slice(i));
+      rawString.lastIndex = i;
+      const raw = body[i] === "r" || body[i] === "b" ? rawString.exec(body) : null;
       if (raw) {
         const close = body.indexOf(`"${raw[1]}`, i + raw[0].length);
         const end = close < 0 ? body.length : close + 1 + raw[1].length;
@@ -1110,11 +1120,16 @@ if (nonMutatingPatterns.length === 0) {
 }
 // `*` matches exactly one segment, and a declared route segment like `:company_id` is one
 // concrete segment at runtime, so the same segment-wise comparison works against both.
+const segmentsByPath = new Map();
+const segmentsOf = (path) => {
+  if (!segmentsByPath.has(path)) segmentsByPath.set(path, path.split("/"));
+  return segmentsByPath.get(path);
+};
 const patternBinds = (entry, method, path) => {
   if (entry.method && entry.method !== method) return false;
   if (entry.kind === "exact") return path === entry.pattern;
-  const want = entry.pattern.split("/");
-  const got = path.split("/");
+  const want = segmentsOf(entry.pattern);
+  const got = segmentsOf(path);
   if (want.length !== got.length) return false;
   return want.every((segment, index) =>
     segment === "*" ? got[index].length > 0 : segment === got[index],
@@ -2848,6 +2863,14 @@ const allowedException = (row) =>
 const reviewRequired = rows.filter(
   (row) => !row.principal_guard && !row.central_admission && !allowedException(row),
 );
+// Reaching middleware is not taking its lock: device/executor lanes bypass it.
+const centralGuardOnly = rows.filter(
+  (row) =>
+    row.central_preflight &&
+    !guardBypassed(row.path) &&
+    !row.principal_guard &&
+    !allowedException(row),
+);
 const classifiedExceptions = rows.filter((row) => allowedException(row));
 const output = {
   schema: "hsm.company-os-mutation-auth-inventory.v2",
@@ -2856,14 +2879,7 @@ const output = {
     principal_guarded: rows.filter((row) => row.principal_guard).length,
     central_admission_guarded: rows.filter((row) => row.central_admission && !row.classification)
       .length,
-    central_lock_guard_only: rows.filter(
-      // Reaching middleware is not taking its lock: device/executor lanes bypass it.
-      (row) =>
-        row.central_preflight &&
-        !guardBypassed(row.path) &&
-        !row.principal_guard &&
-        !allowedException(row),
-    ).length,
+    central_lock_guard_only: centralGuardOnly.length,
     classified_exceptions: classifiedExceptions.length,
     guard_held_across_handler: guardHeldRoutes.length,
     // Helpers that reach the authority lock but are absent from the
@@ -2905,6 +2921,9 @@ const renderedOutput = process.argv.includes("--summary")
       schema: output.schema,
       summary: output.summary,
       classification_errors: output.classification_errors,
+      central_lock_guard_only_routes: centralGuardOnly.map(
+        (row) => `${row.method} ${row.path} -> ${row.handler}`,
+      ),
       unmatched_scope_routes: rows
         .filter((row) => !row.route_scope_matched && !scopeExempt(row))
         .map((row) => `${row.method} ${row.path} -> ${row.handler}`),
@@ -2928,6 +2947,7 @@ process.stdout.write(`${JSON.stringify(renderedOutput, null, 2)}\n`);
 if (
   process.argv.includes("--check") &&
   (reviewRequired.length > 0 ||
+    centralGuardOnly.length > 0 ||
     classificationErrors.length > 0 ||
     undiscoveredLockingHelpers.length > 0)
 ) {

@@ -48,6 +48,8 @@ export async function verifyPostgres({ checkout, out, manifest, checks, gate, as
   for (const key of ["PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "SYSTEMROOT"]) {
     if (process.env[key]) env[key] = process.env[key];
   }
+  // Without any locale, macOS makes the postmaster multithreaded and it refuses to start.
+  if (!env.LC_ALL && !env.LANG) env.LC_ALL = "C";
   env.PATH = `${pg}:${env.PATH ?? ""}`;
   env.PGHOST = sockets;
   env.PGPORT = String(port);
