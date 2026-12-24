@@ -6,6 +6,7 @@ folder itself, as omp does.
 
     agent run --check "npm test" "Fix the date parser"
     agent chat
+    agent review --base main
 
 It needs [`checkout`](../checkout) and [`code-index`](../code-index) on the
 `PATH`. It takes the place of `scripts/agent-stack.sh`, `oc persist` and our omp
@@ -26,6 +27,11 @@ Cursor also has a program named `agent`, so ours is installed as `code-agent`.
    and goes on. The run ends when the check passes, when the money or the time
    is spent, or when a round changes nothing.
 5. Prints the diff and the commands to apply or discard it.
+
+After `edit` or `write` the model is told at once if the file no longer parses
+or, for TypeScript, no longer compiles. This uses what is installed: `ruff` or
+Python, Node, the project's own `tsc`, `bash`, Ruby, `gofmt` and `rustfmt`. It
+gets 20 seconds; a file that cannot be checked is passed over in silence.
 
 A run that stopped early, say at a usage limit, goes on in the same checkout
 with `agent resume NAME`. `--engine`, `--model` and
@@ -75,6 +81,21 @@ your login can read it:
 `$DEEPSEEK_API_KEY` or `$AGENT_API_KEY` works as well. Only chats with Claude or
 a server can be forked. Codex and omp show their
 answer only when it is finished.
+
+## Review
+
+`agent review [DIR]` looks for bugs in what is not committed yet, new files too;
+with `--base main`, in everything since the branch left `main`. The model reads
+the callers and runs short scripts, with the folder locked. It prints the worst
+first, from P0 to P3, and a verdict:
+
+|        |                                                        |
+| ------ | ------------------------------------------------------ |
+| Exit 0 | Correct: nothing of P0 or P1                           |
+| Exit 1 | Not correct                                            |
+| Exit 2 | No verdict, or nothing to review. This is never a pass |
+
+`--json` prints the verdict for a program to read.
 
 ## Measured
 

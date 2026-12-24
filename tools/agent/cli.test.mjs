@@ -92,6 +92,42 @@ test("files can be read, edited and written", (t) => {
   assert.equal(readFileSync(join(l.src, "new dir/b"), "utf8"), "y\ny\n");
 });
 
+test("a change that breaks a file says so at once, and a sound one says nothing", (t) => {
+  const l = lab(t);
+  const texts = (calls) => tools(l, calls).map((x) => (assert.equal(x.bad, false, x.text), x.text));
+  const broken = texts([
+    ["write", { path: "a.mjs", content: "export const a = ;\n" }],
+    ["write", { path: "b.py", content: "def f(:\n    pass\n" }],
+    ["write", { path: "c.json", content: '{"a": 1,}\n' }],
+    ["write", { path: "a folder/d.sh", content: "if true; then\n" }],
+    ["write", { path: "-e.py", content: "x = (\n" }],
+  ]);
+  for (const text of broken) assert.match(text, /now has errors:\n./);
+  assert.match(broken[0], /SyntaxError/);
+  assert.match(broken[1], /b\.py:1/);
+  assert.deepEqual(
+    texts([
+      ["edit", { path: "a.mjs", old: "= ;", new: "= 1;" }],
+      ["write", { path: "b.py", content: "def f():\n    pass\n" }],
+      ["write", { path: "notes.txt", content: "if true; then\n" }],
+    ]),
+    ["changed a.mjs in 1 place", "wrote b.py", "wrote notes.txt"],
+  );
+});
+
+test("TypeScript is checked by the project's own compiler, for the changed file only", (t) => {
+  const l = lab(t);
+  mkdirSync(join(l.src, "node_modules/.bin"), { recursive: true });
+  writeFileSync(join(l.src, "tsconfig.json"), "{}");
+  writeFileSync(
+    join(l.src, "node_modules/.bin/tsc"),
+    "#!/bin/sh\necho 'app/a.ts(1,7): error TS2322: wrong type'\necho 'app/b.ts(1,1): error TS1: old'\n",
+    { mode: 0o755 },
+  );
+  const [r] = tools(l, [["write", { path: "app/a.ts", content: "const a: string = 1;\n" }]]);
+  assert.match(r.text, /now has errors:\napp\/a\.ts\(1,7\): error TS2322: wrong type$/);
+});
+
 test("no tool reaches outside the checkout", async (t) => {
   const l = lab(t);
   const out = join(l.root, "outside");
@@ -259,23 +295,25 @@ async function play(t, l, steps, check = "grep -q goodbye greet.txt", resume = n
   const url = `http://127.0.0.1:${server.address().port}/v1`;
   const child = spawn(
     BIN,
-    resume
-      ? ["resume", "--engine", "local", "--model", "m", "--url", url, resume]
-      : [
-          "run",
-          "--engine",
-          "local",
-          "--model",
-          "m",
-          "--url",
-          url,
-          "--dir",
-          l.src,
-          "--check",
-          check,
-          ...(more.args ?? []),
-          "Change the greeting",
-        ],
+    more.words
+      ? [...more.words, "--engine", "local", "--model", "m", "--url", url]
+      : resume
+        ? ["resume", "--engine", "local", "--model", "m", "--url", url, resume]
+        : [
+            "run",
+            "--engine",
+            "local",
+            "--model",
+            "m",
+            "--url",
+            url,
+            "--dir",
+            l.src,
+            "--check",
+            check,
+            ...(more.args ?? []),
+            "Change the greeting",
+          ],
     {
       env: { ...l.env, AGENT_API_KEY: "k-1", ...more.env },
       stdio: ["ignore", "pipe", "pipe"],
@@ -694,4 +732,82 @@ test("a model server that fails ends the run with the reason", (t) => {
   );
   assert.equal(r.status, 1);
   assert.match(r.stderr, /agent stopped: the model server: .*connect/i);
+});
+
+/** A project with one commit, a change, and a new file. */
+function changed(l) {
+  const git = (...a) =>
+    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@localhost", ...a], {
+      cwd: l.src,
+      encoding: "utf8",
+    });
+  git("init", "-q", "-b", "main");
+  git("add", "greet.txt");
+  git("commit", "-qm", "one");
+  writeFileSync(join(l.src, "greet.txt"), "goodbye\n");
+  writeFileSync(join(l.src, "it's new.txt"), "fresh\n");
+  return git;
+}
+const finding = (priority, title) => ({
+  priority,
+  file: "greet.txt",
+  line: 1,
+  title,
+  body: "Why.",
+});
+const judge = (t, l, steps, ...args) =>
+  play(t, l, steps, "", null, { words: ["review", l.src, ...args] });
+
+test("a review sees the whole change, changes nothing, and lists the worst first", async (t) => {
+  const l = lab(t);
+  const git = changed(l);
+  const before = git("status", "--porcelain");
+  const verdict = {
+    correct: true,
+    explanation: "It loses the greeting.",
+    findings: [finding(2, "Rare"), finding(0, "Grave")],
+  };
+  const r = await judge(t, l, [
+    ["write", { path: "greet.txt", content: "x" }],
+    ["bash", { command: "echo x > greet.txt" }],
+    `Here {it} is:\n\`\`\`json\n${JSON.stringify(verdict)}\n\`\`\``,
+  ]);
+  assert.equal(r.code, 1, r.err);
+  assert.match(
+    r.out,
+    /^P0 {2}greet\.txt:1 {2}Grave\n {4}Why\.\n\nP2 [^]*\nNot correct: It loses the greeting\.\n$/,
+  );
+  const prompt = r.asked[0].body.messages.at(-1).content;
+  assert.match(prompt, /-hello\n\+goodbye/);
+  assert.match(prompt, /\+fresh/);
+  assert.equal(readFileSync(join(l.src, "greet.txt"), "utf8"), "goodbye\n");
+  assert.equal(git("status", "--porcelain"), before);
+});
+
+test("a sound change passes, against another branch too, and as JSON", async (t) => {
+  const l = lab(t);
+  const git = changed(l);
+  git("checkout", "-qb", "work");
+  git("commit", "-qam", "two");
+  const sound = JSON.stringify({ correct: true, explanation: "Fine.", findings: [] });
+  const r = await judge(t, l, ["Looks good.", sound], "--base", "main", "--json");
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(JSON.parse(r.out), JSON.parse(sound));
+  assert.match(r.asked[0].body.messages.at(-1).content, /-hello\n\+goodbye/);
+});
+
+test("a review without a verdict or a change is a failure, not a pass", async (t) => {
+  const l = lab(t);
+  const git = changed(l);
+  const none = await judge(t, l, ["Looks good.", "Still good."]);
+  assert.equal(none.code, 2);
+  assert.match(none.err, /ended without a verdict: Still good/);
+  const lost = await judge(t, l, [], "--base", "nowhere");
+  assert.equal(lost.code, 2);
+  assert.match(lost.err, /there is no revision nowhere/);
+  git("add", "greet.txt", "it's new.txt");
+  git("commit", "-qm", "two");
+  const same = await judge(t, l, []);
+  assert.equal(same.code, 2);
+  assert.match(same.err, /nothing has changed since HEAD/);
 });

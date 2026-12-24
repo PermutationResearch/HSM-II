@@ -75,12 +75,12 @@ priv fn Shop.perform(s: Shop, name: str, input: str) -> str needs { Machine } fa
             if found == 0 { fail Failed { why: near(before, a.old) } }
             if found > 1 && !a.all { fail Failed { why: "`old` occurs $found times in ${a.path}; add lines around it, or set `all`" } }
             s.put(a.path, std.text.replace(before, a.old, a.new))?
-            "changed ${a.path} in $found place${if found == 1 { "" } else { "s" }}"
+            "changed ${a.path} in $found place${if found == 1 { "" } else { "s" }}${s.faults(a.path)}"
         },
         "write" => {
             let a = given<Write>(name, input)?
             s.put(a.path, a.content)?
-            "wrote ${a.path}"
+            "wrote ${a.path}${s.faults(a.path)}"
         },
         "code_search" => {
             let a = given<Search>(name, input)?

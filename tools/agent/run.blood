@@ -80,11 +80,15 @@ priv fn desk_of(name: str) -> str needs { Machine } {
     std.path.join(std.sys.Env.var("AGENT_STATE") ?? std.path.join(state, "agent"), name)
 }
 
+priv fn fresh_name(kind: str) -> str needs { Machine } {
+    let stamp = std.text.replace(std.text.replace(std.text.replace(std.time.format_rfc3339(std.sys.Clock.wall())[0..19].clone(), "-", ""), ":", ""), "T", "-")
+    "$kind-$stamp-${Posix.pid()}"
+}
+
 /// Runs a task in a checkout of its own.
 pub fn run_job(j: Job) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
     if !j.e2b.is_empty() { far_options(j.e2b)? }
-    let stamp = std.text.replace(std.text.replace(std.text.replace(std.time.format_rfc3339(std.sys.Clock.wall())[0..19].clone(), "-", ""), ":", ""), "T", "-")
-    let name = "agent-$stamp-${Posix.pid()}"
+    let name = fresh_name("agent")
     let words: Vec<str> = ["--json", "new", j.dir.clone(), "--name", name.clone()]
     if !j.rev.is_empty() { words.push("--rev"); words.push(j.rev.clone()) }
     let made = std.json.decode<NewReply>(checkout(words)?) ?? fail Failed { why: "checkout gave an answer that is not understood" }
