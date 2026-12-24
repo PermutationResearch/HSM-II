@@ -113,3 +113,6 @@ pub fn Mind.since_last(m: Mind, mut sent: Vec<str>) needs { std.sys.Fs } {
     }
     let _ = try std.sys.Fs.write_atomic(at, std.json.encode(Sent { bare: now, dead }))
 }
+
+/// The tools the talk began with.
+pub fn Mind.begun_tools(m: Mind) -> str needs { std.sys.Fs } { m.ground().tools }

@@ -1,0 +1,54 @@
+namespace agent
+
+// `compaction.method_order: remote` without an endpoint of one's own: Claude
+// and OpenAI sum up a talk themselves and give back a sealed block that stands
+// for it from then on.
+
+/// Whether this server sums up talks itself. `remote_compaction` of a provider
+/// says so for one that is not the maker's own.
+pub fn Provider.compacts(p: Provider) -> bool {
+    !p.plain && (p.tongue is .Claude || p.tongue is .Replies) && (p.compaction ?? (p.url.starts_with("https://api.anthropic.com/") || p.url.starts_with("https://api.openai.com/")))
+}
+
+/// The message that stands for `head` from now on, or nothing if this server
+/// cannot make one or did not.
+pub fn Mind.sealed_summary(m: Mind, head: [str], how: str, mut v: View) -> Option<str> needs { Machine, std.sys.Stdio } fails { Failed } {
+    let c = m.choice()?
+    if !c.place.compacts() || old_claude(c.model) && c.place.tongue is .Claude { return .None }
+    // OpenAI takes no instructions for this.
+    if c.place.tongue is .Replies && !how.is_empty() { return .None }
+    let got = try m.seal(c, head, how)
+    match got {
+        .Ok(x) => .Some(x),
+        .Err(e) => { v.say("${DIM}the server could not sum up: ${plain(one_line(e.why, 300))}$OFF\n")?; .None },
+    }
+}
+
+priv fn Mind.seal(m: Mind, c: Choice, head: [str], how: str) -> str needs { Machine } fails { Failed } {
+    let key = c.place.keys()?[0]
+    let sent = std.json.Value.parse(m.body_for(c, head, m.begun_tools(), false)) ?? std.json.Value.Null
+    if c.place.tongue is .Claude {
+        let asked = "{\"type\":\"summarize\"${if how.is_empty() { "" } else { ",\"instructions\":${std.json.encode(how)}" }}}"
+        let body = with_more(sent.encode(), std.json.Value.parse("{\"compaction\":$asked,\"max_tokens\":32000,\"fallbacks\":null}") ?? std.json.Value.Null)
+        let got = far_json(c.road(false), "POST", body, c.place.signs(key), 600)?
+        let parts = parts_of(dig(got, ["content"]))
+        if parts.len() == 0 || text_at(parts[0], "type") != "compaction" { fail Failed { why: "no summary came back (${text_at(got, "stop_reason")})" } }
+        return sealed("anthropic", c.model, text_at(parts[0], "content"), parts[0].encode())
+    }
+    let body = "{\"model\":${std.json.encode(c.model)},\"input\":${dig(sent, ["input"]).encode()}${if dig(sent, ["instructions"]) is .Null { "" } else { ",\"instructions\":${dig(sent, ["instructions"]).encode()}" }}}"
+    let got = far_json("${c.place.url}/responses/compact${c.place.query}", "POST", body, c.place.signs(key), 600)?
+    let out = parts_of(dig(got, ["output"]))
+    if out.len() == 0 { fail Failed { why: "no summary came back" } }
+    // Another model cannot read what is sealed, and gets the words instead.
+    sealed("responses", c.model, "[The talk so far:]\n${talk_as_text(head)}", std.text.join([x.encode() for x in out], ","))
+}
+
+priv fn sealed(tongue: str, model: str, content: str, parts: str) -> str {
+    "{\"role\":\"assistant\",\"content\":${std.json.encode(content)},\"native\":{\"tongue\":\"$tongue\",\"model\":${std.json.encode(model)},\"parts\":[$parts]}}"
+}
+
+/// A block of Claude's for a server that would not know it: its words only.
+pub fn unsealed(message: str) -> str {
+    if !message.contains("\"type\":\"compaction\"") { return message.clone() }
+    changed(std.json.Value.parse(message) ?? std.json.Value.Null, "native", .None)
+}

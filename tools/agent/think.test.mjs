@@ -988,3 +988,62 @@ for (const api of ["anthropic", "responses"]) {
     assert.equal(l.asked.at(-1).model, "cheap", ran.out);
   });
 }
+
+/** A maker's server that sums up: Claude by a block, OpenAI by its own address. */
+async function summing(t, api, steps) {
+  const asked = [];
+  const server = createServer(async (req, res) => {
+    const text = (await req.setEncoding("utf8").toArray()).join("");
+    const body = text ? JSON.parse(text) : null;
+    if (req.method === "GET") return res.end('{"data":[]}');
+    asked.push({ url: req.url, beta: req.headers["anthropic-beta"] ?? "", body });
+    if (req.url.endsWith("/responses/compact"))
+      return res.end(
+        JSON.stringify({ output: [{ type: "compaction", encrypted_content: "SEALED-OPENAI" }] }),
+      );
+    if (body.compaction)
+      return res.end(
+        JSON.stringify({
+          content: [{ type: "compaction", content: "SEALED-CLAUDE", signature: "sig" }],
+          stop_reason: "compaction",
+        }),
+      );
+    res.end(speak[api](steps[asked.length - 1] ?? { say: "ok" }, asked.length, body.stream));
+  }).listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const url = `http://127.0.0.1:${server.address().port}/v1`;
+  const provider = { url, api, key_env: "AGENT_API_KEY", remote_compaction: true };
+  const config = {
+    providers: { it: provider },
+    compaction: { threshold_tokens: 20, keep_recent_tokens: 1 },
+  };
+  const l = await set(t, config, []);
+  const model = api === "anthropic" ? "it/claude-opus-5-6" : "it/gpt-6.2";
+  return { ...l, asked, run: (input) => l.pipe(input, "--model", model) };
+}
+
+test("Claude and OpenAI sum up a talk themselves, and what they sealed is sent back", async (t) => {
+  for (const [api, seal] of [
+    ["anthropic", "SEALED-CLAUDE"],
+    ["responses", "SEALED-OPENAI"],
+  ]) {
+    const l = await summing(t, api, [{ say: "ONE" }, { say: "unused" }, { say: "TWO" }]);
+    const r = await l.run("a\nb\n");
+    assert.equal(r.code, 0, r.err);
+    assert.equal(l.asked.length, 3, r.out);
+    if (api === "anthropic") {
+      assert.deepEqual(l.asked[1].body.compaction, { type: "summarize" });
+      assert.match(l.asked[2].beta, /compact-2026-09-04/);
+      const [block] = l.asked[2].body.messages[0].content;
+      assert.deepEqual(block, { type: "compaction", content: seal, signature: "sig" });
+    } else {
+      assert.match(l.asked[1].url, /responses\/compact$/);
+      assert.equal(l.asked[2].body.input[0].encrypted_content, seal);
+    }
+    assert.doesNotMatch(JSON.stringify(l.asked[2].body), /"ONE"/);
+  }
+});

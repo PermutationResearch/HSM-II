@@ -57,6 +57,10 @@ pub fn Mind.make_room(m: Mind, s: Shop, mut messages: Vec<str>, mut v: View) -> 
             if m.used() <= m.room { return true }
         } else if method == "soft" || method == "handoff" || method == "remote" && !m.how.room.endpoint.is_empty() {
             if m.sum_up_alone(mut messages, mut v)? { return true }
+        } else if method == "remote" {
+            let own = m.clone()
+            own.how.room.native = true
+            if own.sum_up_alone(mut messages, mut v)? { return true }
         }
     }
     false
