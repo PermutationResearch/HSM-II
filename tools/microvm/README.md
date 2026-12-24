@@ -525,11 +525,14 @@ microvm serve --cluster-listen 10.0.0.4:7100 --cluster-secret-file secret --role
 Needs an Apple Silicon Mac, Rust's `aarch64-unknown-linux-musl` target (only
 its musl library and linker) and a guest kernel. After building, `microvm kernel`
 fetches the one that vibemon pins and checks its hash;
-`vmon-kernel-aarch64` from a vibemon release works too. It is kept at
-`~/.local/share/microvm/kernel`, or where `MICROVM_KERNEL` says.
+A kernel of one's own, such as `vmon-kernel-aarch64` from a vibemon release, goes
+to `~/.local/share/microvm/kernel`, or where `MICROVM_KERNEL` says, and is taken
+as it is.
 
-If there is none at the usual place when a machine is started, it is fetched and
-checked there and then; `MICROVM_FETCH_KERNEL=0` turns that off.
+If there is none at the usual place when a machine is started, the pinned one is
+used from `~/.local/share/microvm/assets/`, where `microvm kernel` also puts it.
+It is fetched there when it is missing or no longer has its hash;
+`MICROVM_FETCH_KERNEL=0` turns that off.
 
     ./build.sh
 

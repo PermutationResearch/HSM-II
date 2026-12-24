@@ -407,7 +407,10 @@ await step(
   "run fetches the pinned kernel itself when there is none, unless told not to",
   async () => {
     const home = "/tmp/mv/no-kernel-home";
-    const there = `${home}/.local/share/microvm/kernel`;
+    const own = `${home}/.local/share/microvm/kernel`;
+    const there = `${home}/.local/share/microvm/assets/Image-arm64`;
+    const pinned = "69d1b1235381ec50f1b45cf771a7dff4a9013d452833ab34682d6283e2114010";
+    const hash = () => execSync(`sudo sha256sum ${there}`, { encoding: "utf8" }).split(" ")[0];
     const run = (...set) =>
       spawnSync(
         "sudo",
@@ -439,11 +442,21 @@ await step(
     assert.equal(on.status, 0, on.stderr);
     assert.equal(on.stdout, "started\n");
     assert.match(on.stderr, /fetching https:.*MICROVM_FETCH_KERNEL=0/);
-    assert.equal(
-      execSync(`sudo sha256sum ${there}`, { encoding: "utf8" }).split(" ")[0],
-      "69d1b1235381ec50f1b45cf771a7dff4a9013d452833ab34682d6283e2114010",
-    );
+    assert.equal(hash(), pinned);
+    const began = Date.now();
     assert.doesNotMatch(run().stderr, /fetching/);
+    console.log(`     a start that checks the kept kernel took ${Date.now() - began} ms in all`);
+    execSync(`echo spoiled | sudo tee -a ${there} >/dev/null`);
+    const kept = run("MICROVM_FETCH_KERNEL=0");
+    assert.match(kept.stderr, /does not have its hash/);
+    assert.notEqual(hash(), pinned, "fetched although told not to");
+    const again = run();
+    assert.equal(again.status, 0, again.stderr);
+    assert.match(again.stderr, /does not have its hash; fetching/);
+    assert.equal(hash(), pinned);
+    // One's own kernel is taken as it is.
+    execSync(`echo mine | sudo tee ${own} >/dev/null`);
+    assert.doesNotMatch(run().stderr, /fetching|hash/);
   },
   180_000,
 );
