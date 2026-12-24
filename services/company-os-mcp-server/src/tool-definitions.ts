@@ -751,9 +751,9 @@ export function createCompanyOsMcpServer(
 
   tool(
     "company_os_list_receipts",
-    "List governed receipts for a company. Read-only.",
-    { company_id: companyId },
-    (input) => tools.company_os_list_receipts(input),
+    "List governed receipts for a company, newest first: 20 unless limit says otherwise. `omitted` counts those left out. Read-only.",
+    { company_id: companyId, limit: z.number().int().min(1).max(500).optional() },
+    (input) => tools.company_os_list_receipts({ ...input, limit: input.limit ?? 20 }),
   );
 
   tool(
