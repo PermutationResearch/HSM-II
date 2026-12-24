@@ -123,7 +123,8 @@ int mv_start(const uint8_t *kernel, size_t kernel_n, const uint8_t *initrd, size
     VZVirtualMachineConfiguration *c = [[VZVirtualMachineConfiguration alloc] init];
     VZLinuxBootLoader *boot = [[VZLinuxBootLoader alloc] initWithKernelURL:file(kernel, kernel_n)];
     boot.initialRamdiskURL = file(initrd, initrd_n);
-    boot.commandLine = @"console=hvc0 quiet panic=-1 rdinit=/init";
+    // The guest makes a compressed swap beside the balloon, if its kernel can.
+    boot.commandLine = balloon ? @"console=hvc0 quiet panic=-1 rdinit=/init microvm.zram=1" : @"console=hvc0 quiet panic=-1 rdinit=/init";
     c.bootLoader = boot;
     c.CPUCount = cpus;
     c.memorySize = memory_mib << 20;

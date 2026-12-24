@@ -20,11 +20,14 @@ extern int strcmp(const char *, const char *), strncmp(const char *, const char 
 extern int rmdir(const char *), link(const char *, const char *), mknod(const char *, unsigned, unsigned long), lchown(const char *, unsigned, unsigned), utimensat(int, const char *, const long *, int);
 extern int statfs(const char *, void *), usleep(unsigned), rename(const char *, const char *), *__errno_location(void);
 extern int inotify_init1(int), inotify_add_watch(int, const char *, unsigned);
+extern int getpagesize(void), swapon(const char *, int);
+extern long sysconf(int);
+extern char *strstr(const char *, const char *);
 extern char *getenv(const char *);
 extern char **environ;
 
 enum { RDONLY = 0, WRONLY = 1, RDWR = 2, CREATE = 0100, EXCL = 0200, NOCTTY = 0400, NONBLOCK = 04000, CLOEXEC = 02000000 };
-enum { MS_RDONLY = 1, MS_NOSUID = 2, MS_NODEV = 4, MS_REMOUNT = 32, KILL = 9, POWER_OFF = 0x4321fedc, IN = 1, OUT = 4 };
+enum { MS_RDONLY = 1, MS_NOSUID = 2, MS_NODEV = 4, MS_REMOUNT = 32, PHYS_PAGES = 85, KILL = 9, POWER_OFF = 0x4321fedc, IN = 1, OUT = 4 };
 
 // Where struct stat keeps what we read of it.
 #ifdef __x86_64__
@@ -1702,9 +1705,48 @@ int main(int argc, char **argv) {
   serve();
 }
 #else
+// With a balloon, part of the memory can be taken back: a compressed swap in
+// what is left lets programs go on where they would be killed. Nothing when the
+// kernel has no zram.
+static void compressed_swap(void) {
+  static char cmdline[4096];
+  static unsigned char head[1 << 16];
+  int in = open("/proc/cmdline", RDONLY | CLOEXEC);
+  long n = read(in, cmdline, sizeof cmdline - 1);
+  close(in);
+  if (n <= 0 || !strstr(cmdline, "microvm.zram=1")) return;
+  unsigned long page = getpagesize(), pages = 0;
+  if (page > sizeof head) return;
+  // Half of the memory the machine has, counted in pages.
+  unsigned long bytes = sysconf(PHYS_PAGES) * page / 2;
+  pages = bytes / page;
+  char size[32];
+  size_t len = 0;
+  for (unsigned long v = bytes; v; v /= 10) len++;
+  unsigned long v = bytes;
+  for (size_t i = len; i--; v /= 10) size[i] = '0' + v % 10;
+  // /sys is read-only for programs of the machine.
+  mount("sysfs", "sys", "sysfs", MS_REMOUNT | MS_NOSUID | MS_NODEV, 0);
+  int sized = pages >= 16 && put("/sys/block/zram0/disksize", size, len) == (long)len;
+  mount("sysfs", "sys", "sysfs", MS_REMOUNT | MS_RDONLY | MS_NOSUID | MS_NODEV, 0);
+  if (!sized) return;
+  // The header that mkswap writes: version 1, the last page, and the mark.
+  *(unsigned *)(head + 1024) = 1;
+  *(unsigned *)(head + 1028) = pages - 1;
+  memcpy(head + page - 10, "SWAPSPACE2", 10);
+  int out = open("/dev/zram0", RDWR | CLOEXEC);
+  long wrote = write(out, head, page);
+  close(out);
+  if (wrote != (long)page || swapon("/dev/zram0", 0)) return;
+  int log = open("/dev/kmsg", RDWR | CLOEXEC);
+  say(log, "<2>microvm: compressed swap is on\n");
+  close(log);
+}
+
 int main(void) {
   static char setup[1 << 17];
   system_folders("/");
+  compressed_swap();
   for (int i = 0; i < 3; i++) open("/dev/null", RDWR);
   line = open("/dev/hvc1", RDWR | NOCTTY | CLOEXEC);
   char tty[256];

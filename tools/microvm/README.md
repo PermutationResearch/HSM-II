@@ -476,9 +476,11 @@ without it macOS refuses to start a machine.
 
 `start --mem-target MIB` gives the machine a balloon: after a few seconds with
 nothing to do it keeps what it uses and 128 MiB more, and no less than MIB; the
-rest goes back to the Mac until there is work again. It is told apart from
-vibemon's pager by what it cannot do: memory in use is not squeezed or
-compressed.
+rest goes back to the Mac until there is work again. With a kernel of
+`kernel/build.sh`, the guest then also has a compressed swap (zram) of half its
+memory, so programs can go on where they would run out; `kernel/test.sh` boots
+such a kernel in QEMU and checks it. It is not vibemon's pager: the host does not
+squeeze memory in use, the guest does, and only when it runs short.
 
 Each machine has a keeper, `microvm hold`, which owns it and answers on a socket
 in its folder (`keeper.blood`). `use.blood` is the other end of that socket:
