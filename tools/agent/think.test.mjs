@@ -565,6 +565,13 @@ async function signing(t, api, config, steps) {
   const parted = (body) => {
     const thoughts = [];
     const messages = [];
+    for (const m of body.contents ?? []) {
+      const parts = m.parts.map(({ thoughtSignature, ...p }) => {
+        if (thoughtSignature) thoughts.push([thoughtSignature, messages.length]);
+        return p;
+      });
+      messages.push({ ...m, parts });
+    }
     for (const m of (api === "anthropic" ? body.messages : body.input) ?? []) {
       if (thought(m)) {
         thoughts.push([signature(m), messages.length]);
@@ -578,7 +585,8 @@ async function signing(t, api, config, steps) {
       for (const p of m.content) if (thought(p)) thoughts.push([signature(p), messages.length]);
       messages.push({ ...m, content: m.content.filter((p) => !thought(p)) });
     }
-    return { head: same([body.system ?? body.instructions, body.tools]), messages, thoughts };
+    const system = body.system ?? body.instructions ?? body.systemInstruction;
+    return { head: same([system, body.tools]), messages, thoughts };
   };
   const server = createServer(async (req, res) => {
     const text = (await req.setEncoding("utf8").toArray()).join("");
@@ -601,7 +609,7 @@ async function signing(t, api, config, steps) {
     const step = steps[asked.length - 1] ?? { say: "ok" };
     if (step.status) return res.writeHead(step.status).end("rate limit");
     const out = speak[api](step, asked.length, body.stream || req.url.includes("stream"));
-    for (const m of out.matchAll(/"(?:signature|encrypted_content)":"([^"]+)"/gu))
+    for (const m of out.matchAll(/"(?:signature|encrypted_content|thoughtSignature)":"([^"]+)"/gu))
       made.set(m[1], {
         head: now.head,
         messages: same(now.messages),
@@ -900,3 +908,83 @@ test("a helper's budget can be set by kind, and ends without notice if told so",
   assert.ok(!JSON.stringify(l.asked.map((a) => a.body)).includes("budget of 1"));
   assert.match(content(l.asked.at(-1).body), /soft_request_budget/);
 });
+
+test("gemini: the instructions of the beginning stay while its calls are signed", async (t) => {
+  const l = await signing(t, "gemini", {}, [{ calls: [read("greet.txt")] }, { say: "A" }]);
+  put(l.root, { "src/AGENTS.md": "OLD-RULE" });
+  await l.run("a\n");
+  put(l.root, { "src/AGENTS.md": "NEW-RULE" });
+  await l.run("b\n", "--resume", "last");
+  assert.deepEqual(l.bad, []);
+  assert.equal(l.held(), 1);
+  assert.match(JSON.stringify(l.asked.at(-1).contents), /instructions have changed[^]*NEW-RULE/);
+});
+
+const rewriting = `let n = 0;
+export default (pi) => {
+  pi.on("context", (e) => {
+    n += 1;
+    const messages = [...e.messages];
+    if (n === 3) messages[1] = { ...messages[1], content: [{ type: "text", text: "REWRITTEN" }] };
+    return { messages };
+  });
+};`;
+const retelling = `let n = 0;
+export default (pi) => {
+  pi.on("before_agent_start", (e) => ({ systemPrompt: e.systemPrompt + " TURN-" + (n += 1) }));
+};`;
+const SERVER = `require("readline").createInterface({input:process.stdin}).on("line",l=>{const q=JSON.parse(l);if(q.id===undefined)return;const r=q.method==="tools/list"?{tools:[{name:"hi",inputSchema:{type:"object"}}]}:{protocolVersion:"2025-06-18",capabilities:{},serverInfo:{name:"s",version:"1"}};console.log(JSON.stringify({jsonrpc:"2.0",id:q.id,result:r}))})`;
+
+for (const api of ["anthropic", "responses"]) {
+  const said = (n) => Array.from({ length: n }, (_, k) => step(k + 1, { say: `S${k}` }));
+
+  test(`${api}: a module that rewrites what is sent, or the instructions, costs no refusal`, async (t) => {
+    const l = await signing(t, api, {}, said(5));
+    put(l.root, { "rewrite.mjs": rewriting });
+    await l.run("a\nb\nc\nd\ne\n", "-e", join(l.root, "rewrite.mjs"));
+    assert.deepEqual(l.bad, []);
+    assert.match(JSON.stringify(l.asked[2]), /REWRITTEN/);
+    assert.ok(l.held() > 0, "thoughts made after the rewriting stand");
+
+    const told = await signing(t, api, {}, said(3));
+    put(told.root, { "retell.mjs": retelling });
+    await told.run("a\nb\nc\n", "-e", join(told.root, "retell.mjs"));
+    assert.deepEqual(told.bad, []);
+    assert.equal(told.held(), 2);
+    assert.match(JSON.stringify(told.asked.at(-1)), /TURN-3/);
+  });
+
+  test(`${api}: a server of tools that goes away leaves the thoughts standing`, async (t) => {
+    const l = await signing(t, api, {}, [step(1, { say: "A" }), step(2, { say: "B" })]);
+    const list = join(l.env.AGENT_CONFIG, "mcp.json");
+    put(l.env.AGENT_CONFIG, {
+      "mcp.json": JSON.stringify({
+        mcpServers: { near: { command: process.execPath, args: ["-e", SERVER] } },
+      }),
+    });
+    await l.run("a\n");
+    assert.match(JSON.stringify(l.asked[0].tools), /near__hi/);
+    writeFileSync(list, '{"mcpServers":{}}');
+    await l.run("b\n", "--resume", "last");
+    assert.deepEqual(l.bad, []);
+    assert.equal(l.held(), 1);
+  });
+
+  test(`${api}: plan mode and a handoff to a cheaper model leave the thoughts standing`, async (t) => {
+    const l = await signing(t, api, { prewalk: { enabled: true, into: "it/cheap" } }, [
+      step(1, { say: "PLANNED" }),
+      step(2, {
+        calls: [
+          ["todo", { items: [{ text: "write x", state: "doing" }] }],
+          ["write", { path: "new.txt", content: "x" }],
+        ],
+      }),
+      step(3, { say: "B" }),
+      step(4, { say: "C" }),
+    ]);
+    const ran = await l.run("/plan look\n/go\nmore\n", "--approve", "never");
+    assert.deepEqual(l.bad, []);
+    assert.ok(l.held() > 0);
+    assert.equal(l.asked.at(-1).model, "cheap", ran.out);
+  });
+}

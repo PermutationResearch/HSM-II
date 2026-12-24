@@ -83,7 +83,9 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
             let r = ext_emit(m.desk, "context", "{\"messages\":[${std.text.join(all, ",")}]}")?
             let sent: Vec<str> = []
             for x in parts_of(dig(r, ["messages"])) { sent.push(x.as_str() ?? "") }
-            try me.stream(if sent.is_empty() { going } else { sent }, offered, me.others.len() > 0, mut v)
+            if sent.is_empty() { sent = [x.clone() for x in going] }
+            me.since_last(mut sent)
+            try me.stream(sent, offered, me.others.len() > 0, mut v)
         } else { try me.stream(going, offered, me.others.len() > 0, mut v) }
         if got is .Err(e) && !retried && too_long(e.why) {
             retried = true
