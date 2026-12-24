@@ -76,6 +76,77 @@ Gate 6's second half. Budget: a runtime module should own one responsibility;
 the contract script records the baseline so growth fails loudly. Split work
 happens in later slices; rows here are the measured 2026-07-22 baseline.
 
+### Owner-approved rebaseline (2026-12-21)
+
+`lib-tests` had failed on `main` since at least 2026-12-16 because these modules
+grew past their ceilings without a ledger update. The owner chose to raise the
+ceilings rather than block on splitting them. Each ceiling is the size measured
+on `main` at `804a7f5bf`, so any further growth fails again. The justification
+column records the previous ceiling and the latest commit that touched the file;
+it is not a per-file design review. Every row remains a decomposition target.
+The first row for a path is its active ceiling.
+
+| Path                                                                                          |    LOC | Owner-approved 2026-12-21 justification            |
+| --------------------------------------------------------------------------------------------- | -----: | -------------------------------------------------- |
+| `src/company_os/vcs_broker/workspace_clone.rs`                                                |  1,372 | Was 1,343; latest change `490c46352` (2026-12-13). |
+| `src/company_os/vcs_broker/workspace_clone/tests.rs`                                          |  1,581 | Was 1,389; latest change `3ddab5ec5` (2026-10-10). |
+| `src/company_os/vcs_broker/fs_safety.rs`                                                      |    404 | Was 400; latest change `4d51c1c6d` (2026-12-13).   |
+| `crates/company-os-core/src/task_admission.rs`                                                |  1,380 | Was 1,332; latest change `e76ebc6bc` (2026-10-14). |
+| `src/tools/registry.rs`                                                                       | 10,198 | Was 8,868; latest change `da9456b5e` (2026-10-16). |
+| `src/company_os/http_api.rs`                                                                  |    149 | Was 127; latest change `da9456b5e` (2026-10-16).   |
+| `src/company_os/http_companies.rs`                                                            |  7,553 | Was 4,269; latest change `db41e6e37` (2026-12-13). |
+| `src/company_os/http_ops.rs`                                                                  | 10,742 | Was 7,118; latest change `bd93091a0` (2026-12-21). |
+| `src/company_os/http_api/auto_dispatch/tests.rs`                                              |  1,672 | Was 879; latest change `3ddab5ec5` (2026-10-10).   |
+| `src/company_os/http_api/background_scheduler_regression_tests.rs`                            |    947 | Was 801; latest change `3ddab5ec5` (2026-10-10).   |
+| `src/tools/company_os_tools.rs`                                                               |  8,689 | Was 7,686; latest change `fbad15746` (2026-12-12). |
+| `src/tools/company_os_tools/tests.rs`                                                         |  1,013 | Was 779; latest change `3ddab5ec5` (2026-10-10).   |
+| `src/company_os/http_worker.rs`                                                               |  9,921 | Was 5,129; latest change `5ed4d55f8` (2026-12-13). |
+| `src/company_os/http_worker/tests.rs`                                                         |  5,272 | Was 3,066; latest change `a641929f7` (2026-10-14). |
+| `src/company_os/agent_runs.rs`                                                                |  4,732 | Was 2,126; latest change `e92d590a1` (2026-12-12). |
+| `src/company_os/external_adapter.rs`                                                          |  6,173 | Was 5,238; latest change `eabc167b8` (2026-10-10). |
+| `src/company_os/http_onboarding.rs`                                                           |  1,503 | Was 689; latest change `d117fbe18` (2026-10-06).   |
+| `src/company_os/http_tasks.rs`                                                                |  6,379 | Was 4,399; latest change `809fe4833` (2026-12-11). |
+| `src/company_os/http_tasks/governance_adoption_tests/mod.rs`                                  |  3,199 | Was 2,624; latest change `813fb8498` (2026-12-13). |
+| `src/company_os/http_tasks/governance_adoption_tests/close_pending_state_regression_tests.rs` |    136 | Was 132; latest change `3ddab5ec5` (2026-10-10).   |
+| `src/company_os/run_execution_events.rs`                                                      |  3,889 | Was 1,431; latest change `3ddab5ec5` (2026-10-10). |
+| `src/company_os/trace_skill_promotion.rs`                                                     |  3,372 | Was 2,269; latest change `f7a768f60` (2026-10-10). |
+| `src/company_os/self_improvement.rs`                                                          |  4,324 | Was 3,372; latest change `db41e6e37` (2026-12-13). |
+| `src/company_os/paperclip_parity.rs`                                                          |  2,970 | Was 2,254; latest change `3ddab5ec5` (2026-10-10). |
+| `src/company_os/run_fork.rs`                                                                  |  2,086 | Was 2,053; latest change `3ddab5ec5` (2026-10-10). |
+| `src/company_os/flywheel_selector.rs`                                                         |  2,161 | Was 2,037; latest change `809fe4833` (2026-12-11). |
+| `src/personal/enhanced_agent.rs`                                                              |  5,377 | Was 4,681; latest change `5ed4d55f8` (2026-12-13). |
+| `src/company_os/vcs_broker/authorization.rs`                                                  |    430 | Was 429; latest change `4d51c1c6d` (2026-12-13).   |
+| `crates/hsm-api-contract/src/control_plane/wire.rs`                                           |    645 | Was 641; latest change `809fe4833` (2026-12-11).   |
+| `crates/hsm-api-contract/src/control_plane/tests/protocol.rs`                                 |    589 | Was 577; latest change `809fe4833` (2026-12-11).   |
+| `crates/hsm-api-contract/src/control_plane/tests/outcomes.rs`                                 |    552 | Was 550; latest change `809fe4833` (2026-12-11).   |
+| `crates/company-os-api/src/control_plane.rs`                                                  |     45 | Was 43; latest change `809fe4833` (2026-12-11).    |
+| `src/company_os/control_plane.rs`                                                             |    884 | Was 879; latest change `809fe4833` (2026-12-11).   |
+| `src/company_os/control_plane/tests/concurrency.rs`                                           |    410 | Was 408; latest change `809fe4833` (2026-12-11).   |
+| `src/company_os/control_plane/tests/claim_result.rs`                                          |     57 | Was 55; latest change `809fe4833` (2026-12-11).    |
+| `src/company_os/control_plane/tests/reconciliation.rs`                                        |    489 | Was 483; latest change `809fe4833` (2026-12-11).   |
+| `src/company_os/control_plane/tests/settlement.rs`                                            |    203 | Was 191; latest change `809fe4833` (2026-12-11).   |
+| `src/company_os/http_api/auto_dispatch.rs`                                                    |    295 | Was 168; latest change `df1fb9aa8` (2026-09-16).   |
+| `src/company_os/http_worker/tests/personal_recovery_tests.rs`                                 |    874 | Was 729; latest change `5ed4d55f8` (2026-12-13).   |
+| `src/company_os/http_worker/external_dispatch.rs`                                             |    395 | Was 377; latest change `3ddab5ec5` (2026-10-10).   |
+| `src/company_os/agent_runs/feedback_learning.rs`                                              |     67 | Was 64; latest change `09652ee52` (2026-09-26).    |
+| `src/company_os/external_adapter/tests/cross_lane_snapshot_regression_tests.rs`               |    162 | Was 150; latest change `3ddab5ec5` (2026-10-10).   |
+| `src/company_os/task_terminal_settlement/tests/trace_derivation_reconciliation_tests.rs`      |    424 | Was 409; latest change `3ddab5ec5` (2026-10-10).   |
+| `src/company_os/context_map_promotion.rs`                                                     |    476 | Was 335; latest change `bbad64275` (2026-10-07).   |
+| `src/company_os/context_map_promotion/pending_source_trace_tests.rs`                          |    329 | Was 298; latest change `3ddab5ec5` (2026-10-10).   |
+| `src/company_os/trace_store.rs`                                                               |  1,330 | Was 680; latest change `3ddab5ec5` (2026-10-10).   |
+| `src/lcm/recall_tools.rs`                                                                     |    565 | Was 559; latest change `3ddab5ec5` (2026-10-10).   |
+| `src/company_os/http_api/background_scheduler_settlement_projection_tests.rs`                 |     16 | Was 14; latest change `b75cd8f0e` (2026-08-27).    |
+| `src/company_os/trace_derivation_reconciler.rs`                                               |    398 | Was 382; latest change `51dc70ec8` (2026-09-27).   |
+| `src/company_os/self_improvement/tests.rs`                                                    |  2,601 | Was 1,961; latest change `3ddab5ec5` (2026-10-10). |
+| `src/company_os/paperclip_parity/receipts_tests.rs`                                           |    467 | Was 147; latest change `3ddab5ec5` (2026-10-10).   |
+| `src/company_os/flywheel_dynamics/tests/integrity/outcome_lineage.rs`                         |  1,241 | Was 1,226; latest change `809fe4833` (2026-12-11). |
+| `src/company_os/flywheel_outcome_lineage.rs`                                                  |     85 | Was 64; latest change `809fe4833` (2026-12-11).    |
+| `src/company_os/company_capacity.rs`                                                          |    191 | Was 99; latest change `fbf943edc` (2026-09-27).    |
+| `src/company_os/bead_outbox.rs`                                                               |  2,920 | Was 2,611; latest change `eabc167b8` (2026-10-10). |
+| `src/company_os/claim_preparation.rs`                                                         |    609 | Was 571; latest change `74af0c93b` (2026-09-27).   |
+| `src/company_os/claim_preparation/eligibility.rs`                                             |    249 | Was 244; latest change `eabc167b8` (2026-10-10).   |
+| `src/company_os/flywheel_selector/decision_identity_tests.rs`                                 |  1,302 | Was 1,254; latest change `3ddab5ec5` (2026-10-10). |
+
 ### Gate 7 reviewed rebaseline (2026-08-10)
 
 These formatted post-Phase-7 ceilings account for the runtime-authority,
