@@ -1,0 +1,145 @@
+namespace checkout
+
+/// What becomes of the paths a pattern names. `hidden` ones are left out of the
+/// checkout, `local` ones are a copy whose changes stay there, and `cache` ones
+/// are the folder's own, shared and written through.
+@derive(std.Json)
+pub struct Rule {
+    pub class: str
+    pub pattern: str
+    /// Where it was written, to tell the person.
+    pub from: str
+}
+
+priv fn rule(line: str, from: str) -> Rule fails { Refused } {
+    let text = std.text.trim(line)
+    for class in ["hidden", "local", "cache"] {
+        if !text.starts_with("$class ") && !text.starts_with("$class\t") { continue }
+        let pattern = std.text.trim(text[class.len()..text.len()])
+        if !std.text.trim_matches(pattern, "/").is_empty() { return Rule { class: class.clone(), pattern, from: from.clone() } }
+    }
+    fail Refused { why: "not a rule: $text ($from); write `hidden PATTERN`, `local PATTERN` or `cache PATTERN`" }
+}
+
+/// The rules of a folder, then the ones given on the command line. A later rule
+/// wins over an earlier one.
+pub fn rules_of(source: str, given: Vec<str>) -> Vec<Rule> needs { Disk } fails { Refused } {
+    let out: Vec<Rule> = []
+    let own = std.path.join(source, ".checkout-rules")
+    let ovnfs = std.path.join(source, ".o2/ovnfs.yml")
+    if kind_of(own) is .Some(_) {
+        add_lines(mut out, std.text.lines(read(own)?), ".checkout-rules")?
+    } else if kind_of(ovnfs) is .Some(_) {
+        // Rules already written for ovnfs: the block under `rules:`.
+        let block: Vec<str> = []
+        let inside = false
+        for line in std.text.lines(read(ovnfs)?) {
+            if line.starts_with("rules:") { inside = true }
+            else if inside && (line.starts_with(" ") || line.is_empty()) { block.push(line.clone()) }
+            else { inside = false }
+        }
+        add_lines(mut out, block, ".o2/ovnfs.yml")?
+    }
+    for line in given { out.push(rule(line, "--rule")?) }
+    out
+}
+
+priv fn add_lines(mut out: Vec<Rule>, lines: Vec<str>, file: str) fails { Refused } {
+    for line in lines {
+        let text = std.text.trim(line)
+        if !text.is_empty() && !text.starts_with("#") { out.push(rule(text, file)?) }
+    }
+}
+
+/// `*` is any run of characters in one name, `?` any one.
+priv fn name_matches(pattern: str, name: str) -> bool {
+    let p: [u8] = pattern
+    let n: [u8] = name
+    let i: u64 = 0
+    let j: u64 = 0
+    // Where to go back to when the last `*` has to take one more.
+    let star: Option<u64> = .None
+    let held: u64 = 0
+    while j < n.len() {
+        if i < p.len() && p[i] == '*' { star = .Some(i); held = j; i += 1 }
+        else if i < p.len() && (p[i] == '?' || p[i] == n[j]) { i += 1; j += 1 }
+        else if star is .Some(s) { held += 1; j = held; i = s + 1 }
+        else { return false }
+    }
+    while i < p.len() && p[i] == '*' { i += 1 }
+    i == p.len()
+}
+
+priv fn parts_match(pattern: [str], path: [str]) -> bool {
+    if pattern.is_empty() { return path.is_empty() }
+    if pattern[0] == "**" {
+        for skip in 0..=path.len() { if parts_match(pattern[1..pattern.len()], path[skip..path.len()]) { return true } }
+        return false
+    }
+    !path.is_empty() && name_matches(pattern[0], path[0]) && parts_match(pattern[1..pattern.len()], path[1..path.len()])
+}
+
+/// Whether `pattern` names `path` itself. As in `.gitignore`: without a slash
+/// it matches a name anywhere, with one it starts at the top, and one ending in
+/// a slash matches only folders.
+pub fn matches(pattern: str, path: str, dir: bool) -> bool {
+    if pattern.ends_with("/") && !dir { return false }
+    let parts = std.text.split(path, "/")
+    let bare = std.text.trim_matches(pattern, "/")
+    if !pattern.starts_with("/") && !bare.contains("/") { return name_matches(bare, parts[parts.len() - 1]) }
+    parts_match(std.text.split(bare, "/").view_of(), parts.view_of())
+}
+
+/// The rule that decides a path: the last one that names it or a folder it is in.
+pub fn deciding(rules: Vec<Rule>, path: str, dir: bool) -> Option<Rule> {
+    let parts = std.text.split(path, "/")
+    let n = rules.len()
+    while n > 0 {
+        n -= 1
+        let upto: str = ""
+        for k in 0..parts.len() {
+            if k > 0 { upto.push("/") }
+            upto.push(parts[k])
+            if matches(rules[n].pattern, upto, dir || k + 1 < parts.len()) { return .Some(rules[n].clone()) }
+        }
+    }
+    .None
+}
+
+/// The class of a path: `hidden`, `local`, `cache` or `source`. No rule can
+/// bring a secret in.
+pub fn class_of(rules: Vec<Rule>, path: str, dir: bool) -> str {
+    if is_secret(path) { return "hidden" }
+    match deciding(rules, path, dir) {
+        .Some(r) => r.class.clone(),
+        .None => if path == ".beads" || path.starts_with(".beads/") { "local" } else { "source" },
+    }
+}
+
+@derive(std.Json)
+pub struct Why { pub path: str, pub class: str, pub why: str }
+
+/// What a path gets, and what decided it.
+pub fn explain(source: str, rules: Vec<Rule>, given: str) -> Why needs { Disk } fails { Refused } {
+    let path = std.text.trim_matches(given, "/")
+    let real = std.path.join(source, path)
+    let dir = given.ends_with("/") || (kind_of(real) is .Some(k) && k is .Dir)
+    let why: str = ""
+    let class = class_of(rules, path, dir)
+    if is_secret(path) { why = "built-in: a secret name, never copied" }
+    else if deciding(rules, path, dir) is .Some(r) { why = "`${r.class} ${r.pattern}` (${r.from})" }
+    else if class == "local" { why = "built-in: the issue ledger" }
+    else if in_package_folder(path, dir) { class = "cache"; why = "built-in: a package folder, copied; changes in it are never applied" }
+    else if ask(source, ["check-ignore", "-q", "--", path.clone()])? is .Some(_) { class = "ignored"; why = "Git ignores it: left behind unless --with or --take brings it" }
+    else { why = "no rule: copied, and changes to it are applied" }
+    Why { path, class, why }
+}
+
+priv fn in_package_folder(path: str, dir: bool) -> bool {
+    let parts = std.text.split(path, "/")
+    for k in 0..parts.len() {
+        if k + 1 == parts.len() && !dir { break }
+        for c in CACHES { if parts[k] == c { return true } }
+    }
+    false
+}

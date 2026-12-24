@@ -1,8 +1,8 @@
 namespace checkout
 
-/// Kept to the checkout: an agent's notes in its copy of the issue ledger
-/// would overwrite what others wrote meanwhile.
-priv fn is_local(path: str) -> bool { path.starts_with(".beads/") }
+/// Kept to the checkout: what a rule does not class as source. The issue ledger
+/// is one, since an agent's copy would overwrite what others wrote meanwhile.
+priv fn is_local(r: Record, path: str) -> bool { class_of(r.rules, path, false) != "source" }
 
 /// What was changed in the checkout, and how many changes stay there.
 pub fn Places.work_done(p: Places, r: Record) -> (str, Vec<Change>, u64) needs { Disk } fails { Refused } {
@@ -10,7 +10,7 @@ pub fn Places.work_done(p: Places, r: Record) -> (str, Vec<Change>, u64) needs {
     let now = repo.snapshot()?
     let out: Vec<Change> = []
     let local: u64 = 0
-    for c in repo.changes(r.base, now)? { if is_local(c.path) { local += 1 } else { out.push(c.clone()) } }
+    for c in repo.changes(r.base, now)? { if is_local(r, c.path) { local += 1 } else { out.push(c.clone()) } }
     (now, out, local)
 }
 
@@ -24,7 +24,7 @@ pub fn Places.patch(p: Places, r: Record, binary: bool) needs { Disk } fails { R
     args.push(now)
     args.push("--")
     let any = false
-    for c in repo.changes(r.base, args[args.len() - 2])? { if !is_local(c.path) { args.push(c.path.clone()); any = true } }
+    for c in repo.changes(r.base, args[args.len() - 2])? { if !is_local(r, c.path) { args.push(c.path.clone()); any = true } }
     if any { repo.show(args)? }
 }
 
@@ -100,6 +100,7 @@ pub fn Places.apply(p: Places, r: Record, dry: bool, force: bool) -> Outcome nee
     record.base = theirs
     record.unresolved = []
     p.save(record)?
+    p.note("apply", record.name, record.source)?
     out
 }
 
@@ -113,7 +114,7 @@ pub fn Repo.become(r: Repo, changes: Vec<Change>, tree: str) needs { Disk } fail
 }
 
 /// Merges two trees: the result, and the paths that conflict.
-priv fn Repo.merge(r: Repo, base: str, folder_side: str, checkout_side: str) -> (str, Vec<str>) needs { Disk } fails { Refused } {
+pub fn Repo.merge(r: Repo, base: str, folder_side: str, checkout_side: str) -> (str, Vec<str>) needs { Disk } fails { Refused } {
     let done = r.try_git(["merge-tree", "--write-tree", "-z", "--name-only", "--no-messages", "--merge-base=$base", folder_side.clone(), checkout_side.clone()])?
     let parts = items(done.1)
     if done.0 > 1 || parts.is_empty() { fail Refused { why: "git merge-tree: ${std.text.trim(done.2)}" } }
@@ -123,7 +124,7 @@ priv fn Repo.merge(r: Repo, base: str, folder_side: str, checkout_side: str) -> 
 }
 
 /// `tree` with these paths set to a mode and blob, or removed at mode 000000.
-priv fn Repo.with(r: Repo, tree: str, entries: Vec<(str, str, str)>) -> str needs { Disk } fails { Refused } {
+pub fn Repo.with(r: Repo, tree: str, entries: Vec<(str, str, str)>) -> str needs { Disk } fails { Refused } {
     r.git(["read-tree", tree.clone()])?
     // Removals first, so that a folder can take the place of a file.
     let lines: Vec<str> = []
@@ -133,7 +134,7 @@ priv fn Repo.with(r: Repo, tree: str, entries: Vec<(str, str, str)>) -> str need
     std.text.trim(r.git(["write-tree"])?)
 }
 
-priv fn Repo.text_at(r: Repo, changed: Vec<Change>, path: str) -> Option<str> needs { Disk } fails { Refused } {
+pub fn Repo.text_at(r: Repo, changed: Vec<Change>, path: str) -> Option<str> needs { Disk } fails { Refused } {
     for c in changed {
         if c.path == path && c.kind != "D" && c.after != "120000" { return .Some(r.git(["cat-file", "blob", c.blob.clone()])?) }
     }
@@ -152,10 +153,10 @@ pub fn has_markers(text: str) -> bool {
 }
 
 /// Names the two sides instead of giving their ids.
-priv fn relabel(text: str) -> str {
+pub fn relabel(text: str, ours: str = "folder", theirs: str = "checkout") -> str {
     let out: Vec<str> = []
     for line in std.text.split(text, "\n") {
-        out.push(if line.starts_with("<<<<<<< ") { "<<<<<<< folder" } else if line.starts_with(">>>>>>> ") { ">>>>>>> checkout" } else { line.clone() })
+        out.push(if line.starts_with("<<<<<<< ") { "<<<<<<< $ours" } else if line.starts_with(">>>>>>> ") { ">>>>>>> $theirs" } else { line.clone() })
     }
     std.text.join(out, "\n")
 }
@@ -197,7 +198,7 @@ priv fn Repo.take_away(r: Repo, path: str) needs { Disk } fails { Refused } {
 }
 
 /// Writes a file in the checkout, keeping its mode.
-priv fn write_through(path: str, text: str) needs { Disk } fails { Refused } {
+pub fn write_through(path: str, text: str) needs { Disk } fails { Refused } {
     try {
         let fd = std.sys.Fs.open(path, .WriteOnlyNoFollow)?
         defer std.sys.Fs.close_quiet(move fd)
