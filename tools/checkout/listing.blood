@@ -1,0 +1,98 @@
+namespace checkout
+
+// One NFSv4 folder that holds every checkout: `checkout mount @all DIR`, or
+// `checkout ticket @all` on another machine.
+
+/// What stands for all of them: no checkout can have this name.
+pub const ALL: str = "@all"
+
+/// Whether the walk to `ALL/ticket` is allowed. The ticket is used up; the same
+/// connection may walk there again.
+pub fn Share.open_listing(mut s: Share, ticket: str, conn: u64) -> bool needs { Disk, std.sys.Stdio } {
+    let path = "$ALL/$ticket"
+    if s.v4.walked.get_view(path) is .Some(held) { return held.to_owned() / 4294967296 == conn }
+    let said: Option<Option<str>> = try claim(s.tickets, ticket)
+    if !(said is .Some(.Some(what)) && what == ALL) { return false }
+    s.note_walked(path, conn, 0)
+    true
+}
+
+/// Keeps what was walked to, also for a server that comes after: its mounts go
+/// on asking by the same handles.
+priv fn Share.note_walked(mut s: Share, path: str, conn: u64, id: u32) needs { Disk, std.sys.Stdio } {
+    s.v4.walked.insert(path.clone(), conn * 4294967296 + id.to_u64())
+    let file = std.path.join(s.live, "listings")
+    let kept: Option<()> = try { add_path(file, path)?; add_path(file, "$id")? }
+    if kept is .None { std.sys.Stdio.eprintln("cannot keep the mount of $ALL: it will not survive a restart") }
+}
+
+pub fn Share.take_up_listings(mut s: Share) needs { Disk } fails { std.sys.IoError } {
+    let kept: Option<str> = try std.sys.Fs.read_text(std.path.join(s.live, "listings"))
+    let .Some(text) = kept else { return }
+    let parts = std.text.split(text, "\0")
+    for k in 0..(parts.len() - 1) / 2 {
+        let id: Option<u64> = try std.num.parse_u64(parts[2 * k + 1].clone())
+        if id is .Some(n) { s.v4.walked.insert(parts[2 * k].clone(), n) }
+    }
+}
+
+/// The export of the checkout `name` below a listing that was walked to.
+pub fn Share.listed_child(mut s: Share, p: Places, listing: str, name: str, conn: u64) -> Option<u32> needs { Disk, std.sys.Stdio } {
+    if !s.v4.walked.contains(listing) || !is_name(name) { return .None }
+    let path = "$listing/$name"
+    if s.v4.walked.get_view(path) is .Some(held) {
+        let id = (held.to_owned() % 4294967296).to_u32()
+        if s.exports.get_view(id) is .Some(x) && x.name == name { return .Some(id) }
+    }
+    try {
+        let x = p.export(name)?
+        let id = s.keep_export(move x, name)?
+        s.note_walked(path, conn, id)
+        .Some(id)
+    } catch {
+        std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("cannot list $name: ${kind.message()}"); .None },
+        Refused { why, .. } => { std.sys.Stdio.eprintln("cannot list $name: $why"); .None },
+    }
+}
+
+/// READDIR of a folder that is made up: the checkouts of a listing, and nothing
+/// of the root and the folders that only lead on.
+pub fn Share.list_made_up(mut s: Share, p: Places, at: Fh, conn: u64, limit: u64, mut a: Xdr, mut out: std.bytes.Bytes) -> u32 needs { Disk, std.sys.Stdio } fails { Garbled } {
+    let cookie = a.u64()?
+    let _ = a.u64()?
+    let _ = a.u32()?
+    let most = a.u32()?.to_u64()
+    let asked = read_bits(mut a)?
+    let names: Vec<str> = []
+    if at.name.starts_with("$ALL/") && s.v4.walked.contains(at.name) {
+        let all: Option<Vec<Held>> = try p.records()
+        let .Some(records) = all else { return 5 }
+        for h in records { if is_name(h.record.name) { names.push(h.record.name.clone()) } }
+        names.sort()
+    }
+    if cookie == 1 || cookie == 2 || cookie > names.len() + 2 { return BAD_COOKIE }
+    let k = if cookie == 0 { 0 } else { cookie - 2 }
+    put_u64(mut out, 0)
+    let start = out.len()
+    let whole = true
+    while k < names.len() {
+        // Linux keeps the handle it is given here, so it has to be the
+        // checkout's own.
+        let .Some(e) = s.listed_child(p, at.name, names[k], conn) else { k += 1; continue }
+        let mark = out.len()
+        put_bool(mut out, true)
+        put_u64(mut out, k + 3)
+        put_opaque(mut out, std.bytes.of_str(names[k]).view_of())
+        put_fattr(mut out, s.export_root(e), Bits { a: asked.a, b: asked.b, more: false })
+        if 8 + out.len() - start + 8 > most || out.len() > limit {
+            out.truncate(mark)
+            if mark == start { return TOOSMALL }
+            whole = false
+            break
+        }
+        k += 1
+    }
+    put_bool(mut out, false)
+    put_bool(mut out, whole)
+    0
+}

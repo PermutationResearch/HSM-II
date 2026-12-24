@@ -503,7 +503,7 @@ pub enum Command {
     },
     /// Mount a checkout, or `snap:ID` read-only, on a folder of yours.
     Mount {
-        @cli.Command(positional: true, value_name: "CHECKOUT|snap:ID")
+        @cli.Command(positional: true, value_name: "CHECKOUT|snap:ID|@all")
         what: str,
         @cli.Command(positional: true)
         dir: str,
@@ -513,7 +513,7 @@ pub enum Command {
     /// Print the command by which a machine listed with `serve --allow` mounts
     /// a checkout or snap:ID, once.
     Ticket {
-        @cli.Command(positional: true, value_name: "CHECKOUT|snap:ID")
+        @cli.Command(positional: true, value_name: "CHECKOUT|snap:ID|@all")
         what: str,
     },
     /// Say what there is, or what one verb takes; `--help` does the same.

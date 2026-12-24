@@ -43,6 +43,8 @@ the branch checked out there. The folder also has a remote `ovnfs/NAME` to
     checkout source                            the folder of the one you are in
     checkout grep PATTERN NAME --glob '*.rs'
     checkout glob '**/*.md' NAME
+    checkout mount @all DIR                    every checkout under one folder
+    checkout bench                             how fast a mount is beside the disk
 
 ## Elsewhere and throwaway
 

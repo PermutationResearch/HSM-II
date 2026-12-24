@@ -195,15 +195,21 @@ priv fn Share.command(mut s: Share, mut devices: Map<i32, Fused>, line: str, por
 
 /// Uses up the ticket named `ticket` if it is for `what`, and gives the export.
 pub fn Places.redeem(p: Places, tickets: str, what: str, ticket: str) -> Option<Export> needs { Disk } fails { Refused, std.sys.IoError, std.Malformed } {
-    if !is_name(ticket) { return .None }
-    let file = std.path.join(tickets, ticket)
-    let said = std.sys.Fs.read_text(file)?
-    std.sys.Fs.remove(file)?
+    let said = claim(tickets, ticket)? ?? return .None
     // A ticket for `ro:NAME` gives NAME and takes no changes.
     if said != what && said != "ro:$what" { return .None }
     let x = p.export(what)?
     x.read_only = said != what
     .Some(x)
+}
+
+/// What the ticket named `ticket` is for; it cannot be used again.
+pub fn claim(tickets: str, ticket: str) -> Option<str> needs { Disk } fails { std.sys.IoError, std.Malformed } {
+    if !is_name(ticket) { return .None }
+    let file = std.path.join(tickets, ticket)
+    let said = std.sys.Fs.read_text(file)?
+    std.sys.Fs.remove(file)?
+    .Some(said)
 }
 
 /// `FUSE WHAT TICKET UID GID`: a machine with no `mount_nfs` has mounted, or is

@@ -136,8 +136,9 @@ priv fn Places.remount(p: Places) needs { Disk } fails { Refused, std.sys.IoErro
     let serving: Vec<str> = match p.status() { .Some(s) => s.exports.clone(), .None => [] }
     for m in p.kept_mounts()? {
         // An SMB mount has a server of its own, which outlives ours.
-        if (m.proto == "smb" || (m.proto != "fuse" && serving.contains(m.what))) && is_mounted(m.dir)? { continue }
-        let there: Option<()> = try { let _ = p.export(m.what)? }
+        let served = serving.contains(m.what) || (m.what == ALL && !serving.is_empty())
+        if (m.proto == "smb" || (m.proto != "fuse" && served)) && is_mounted(m.dir)? { continue }
+        let there: Option<()> = try { if m.what != ALL { let _ = p.export(m.what)? } }
         let done: Option<()> = try {
             // The server that answered this mount is gone.
             if is_mounted(m.dir)? { p.detach(m.dir)? }
@@ -169,7 +170,7 @@ pub fn Places.ticket(p: Places, what: str) -> str needs { Disk } fails { Refused
 
 /// What a listed machine runs to mount `what`, on macOS or on Linux.
 pub fn Places.client_command(p: Places, what: str) -> str needs { Disk } fails { Refused, std.sys.IoError } {
-    let _ = p.export(what)?
+    if what != ALL { let _ = p.export(what)? }
     let s = p.status() ?? fail Refused { why: "the server is not running", exit: 1 }
     if s.listen.is_empty() { fail Refused { why: "the server answers only this machine: `checkout serve restart --listen ADDRESS:PORT --allow IP`", exit: 1 } }
     let at = address(s.listen)?
@@ -179,6 +180,7 @@ pub fn Places.client_command(p: Places, what: str) -> str needs { Disk } fails {
     let read_only = what.starts_with("snap:")
     let ro = if read_only { ",ro" } else { "" }
     let port = at.port()
+    if what == ALL { return "NFSv4:  mount -t nfs4 -o vers=4.0,port=$port,soft,actimeo=1 $from" }
     "macOS:  mount_nfs -o ${p.tuned(mount_options(port, read_only, 1))?} $from\nLinux:  mount -t nfs -o vers=3,tcp,port=$port,mountport=$port,nolock,soft$ro $from\nNFSv4:  mount -t nfs4 -o vers=4.0,port=$port,soft$ro $from"
 }
 
@@ -198,14 +200,17 @@ priv fn Places.attach(p: Places, what: str, dir: str, proto: str) -> str needs {
     // NFS where the system can mount it for us, else FUSE where there is one.
     let by_fuse = how == "fuse" || (how.is_empty() && kind_of("/sbin/mount_nfs") is .None && kind_of("/dev/fuse") is .Some(_))
     let snapshot = what.starts_with("snap:")
+    if what == ALL && !proto.is_empty() && proto != "nfs" { fail Refused { why: "$ALL is one NFSv4 mount; --proto $proto cannot show it" } }
     // Says now what is wrong with it, not the server.
-    let _ = p.export(what)?
+    if what != ALL { let _ = p.export(what)? }
     folder(dir)?
     let _ = p.start()?
     let at = std.sys.Fs.resolve(dir)?
     if is_mounted(at)? { fail Refused { why: "something is mounted at $at already", exit: 1 } }
     if !std.sys.Fs.list(at)?.is_empty() { fail Refused { why: "$at is not empty", exit: 1 } }
-    if by_fuse {
+    if what == ALL {
+        p.mount_all(at)?
+    } else if by_fuse {
         p.mount_fused(what, at)?
     } else if how == "smb" {
         p.mount_smb(what, at)?
@@ -245,6 +250,23 @@ priv fn Places.mount_nfs(p: Places, what: str, at: str, snapshot: bool, kept: u3
         if !(out.status is .Code(code) && code == 0) { trouble = std.text.trim(out.stderr) }
     } else { trouble = "cannot run mount" }
     if !trouble.is_empty() { fail Refused { why: "it was not mounted by NFS: $trouble", exit: 1 } }
+}
+
+/// Mounts the folder of all checkouts, which only NFSv4 can tell apart.
+priv fn Places.mount_all(p: Places, at: str) needs { Disk } fails { Refused, std.sys.IoError } {
+    let port = p.start()?.port
+    let from = "127.0.0.1:/$ALL/${p.ticket(ALL)?}"
+    let mac = kind_of("/proc/self/mounts") is .None
+    let cmd = std.sys.command(if mac { "/sbin/mount_nfs" } else { "mount" })
+    if !mac { std.sys.arg(mut cmd, "-t"); std.sys.arg(mut cmd, "nfs4") }
+    for a in ["-o", "vers=4.0,port=$port,soft,actimeo=1", from, at.clone()] { std.sys.arg(mut cmd, a.clone()) }
+    cmd.stderr = .Capture
+    let done = try std.sys.Process.run_status(cmd)
+    let trouble: str = ""
+    if done is .Ok(out) {
+        if !(out.status is .Code(code) && code == 0) { trouble = std.text.trim(out.stderr) }
+    } else { trouble = "cannot run mount" }
+    if !trouble.is_empty() { fail Refused { why: "it was not mounted by NFSv4: $trouble", exit: 1 } }
 }
 
 /// Where each SMB mount has its server's say: it serves while the file is there.

@@ -391,6 +391,11 @@ while their server is gone, a guardian runs as with `ovnfs`: it starts a server
 that died, once in five minutes at most, until the last mount goes or `serve
 stop`.
 
+`checkout mount @all DIR` mounts one folder, by NFSv4.0, that holds every
+checkout under its name, those made later too. Where only root may mount, as on
+Linux, run it as one who may, or take the line of `checkout ticket @all` (for a
+machine listed with `--allow`).
+
 ## Holding small writes
 
     checkout serve start --write-memory 64M     or CHECKOUTS_WRITE_MEMORY, or
