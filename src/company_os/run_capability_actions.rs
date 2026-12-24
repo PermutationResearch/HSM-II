@@ -2501,7 +2501,9 @@ mod tests {
     async fn provider_evidence_requires_the_issued_model_and_records_one_snapshot(
         pool: sqlx::PgPool,
     ) {
-        let _env = super::super::tool_cycle_journal::credential_env_lock_for_tests().await;
+        let _env =
+            super::super::http_ops::centralized_mutation_admission_tests::pinned_transport_env()
+                .await;
         let previous = std::env::var("HSM_RUN_CAPABILITY_SIGNING_KEY").ok();
         std::env::set_var("HSM_RUN_CAPABILITY_SIGNING_KEY", TEST_SIGNING_KEY_ENV);
         let now = now_unix().unwrap();

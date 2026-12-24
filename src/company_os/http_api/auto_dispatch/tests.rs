@@ -650,6 +650,10 @@ async fn unattended_scheduler_does_not_execute_governed_session_anchors(pool: Pg
 
 #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn unattended_scheduler_starts_canonical_leased_native_run_not_hsm_auto(pool: PgPool) {
+    // Without the lock this test sees another test's browser settings, starts a
+    // worker with them and opens sessions on that test's fixture.
+    let _credential_env =
+        crate::company_os::tool_cycle_journal::credential_env_lock_for_tests().await;
     let (company_id, task_id) =
         seed_scheduler_task(&pool, "canonical-unattended-native-dispatch").await;
     adopt_company_model(&pool, company_id).await;
@@ -722,6 +726,10 @@ async fn unattended_scheduler_starts_canonical_leased_native_run_not_hsm_auto(po
 
 #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
 async fn unresolved_agent_assignments_do_not_starve_dispatchable_work(pool: PgPool) {
+    // Without the lock this test sees another test's browser settings, starts a
+    // worker with them and opens sessions on that test's fixture.
+    let _credential_env =
+        crate::company_os::tool_cycle_journal::credential_env_lock_for_tests().await;
     let (company_id, dispatchable_task_id) =
         seed_scheduler_task(&pool, "dispatch-skips-unresolved-agent-assignments").await;
     adopt_company_model(&pool, company_id).await;

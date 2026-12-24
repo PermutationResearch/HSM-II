@@ -33,7 +33,7 @@ use uuid::Uuid;
 
 use super::agent_channel::{acknowledge_tx, send_message_tx, EnvelopeScope};
 #[cfg(test)]
-use super::agent_channel::{wait_for_test_barrier, MESSAGE_BEFORE_CHANNEL_LOCK_BARRIER};
+use super::agent_channel::{wait_before_channel_lock, MESSAGE_BEFORE_CHANNEL_LOCK_BARRIERS};
 use super::agent_file_leases::active_lease_tx;
 use super::governed_diff_review::{
     file_lease_fence_digest, AnnotationRefusal, GovernedAnnotation, ReviewProvenance, ReviewScope,
@@ -1111,14 +1111,7 @@ pub async fn deliver_annotation(
     }
 
     #[cfg(test)]
-    {
-        let barrier = MESSAGE_BEFORE_CHANNEL_LOCK_BARRIER.lock().await.clone();
-        if let Some((scoped_company, barrier)) = barrier {
-            if scoped_company == company_id {
-                wait_for_test_barrier(&barrier, "message_before_channel_lock").await;
-            }
-        }
-    }
+    wait_before_channel_lock(company_id).await;
     let channel: Option<(String, Option<String>)> = sqlx::query_as(
         "SELECT kind, bead_id FROM agent_channels
          WHERE company_id=$1 AND id=$2
@@ -2472,10 +2465,10 @@ mod tests {
         .await
         .unwrap();
 
-        *MESSAGE_BEFORE_CHANNEL_LOCK_BARRIER.lock().await = Some((
+        MESSAGE_BEFORE_CHANNEL_LOCK_BARRIERS.lock().await.insert(
             company_id,
             std::sync::Arc::new(tokio::sync::Barrier::new(2)),
-        ));
+        );
         let (first_delivery, second_delivery) = tokio::join!(
             deliver_annotation(
                 &pool,
@@ -2496,7 +2489,10 @@ mod tests {
                 "concurrent-second-delivery",
             )
         );
-        *MESSAGE_BEFORE_CHANNEL_LOCK_BARRIER.lock().await = None;
+        MESSAGE_BEFORE_CHANNEL_LOCK_BARRIERS
+            .lock()
+            .await
+            .remove(&company_id);
         first_delivery.unwrap();
         second_delivery.unwrap();
 
@@ -2550,10 +2546,10 @@ mod tests {
         .unwrap();
         let ordinary_scope = EnvelopeScope::default();
 
-        *MESSAGE_BEFORE_CHANNEL_LOCK_BARRIER.lock().await = Some((
+        MESSAGE_BEFORE_CHANNEL_LOCK_BARRIERS.lock().await.insert(
             company_id,
             std::sync::Arc::new(tokio::sync::Barrier::new(2)),
-        ));
+        );
         let (ordinary, delivery) = tokio::join!(
             send_message(
                 &pool,
@@ -2575,7 +2571,10 @@ mod tests {
                 "mixed-lock-delivery",
             )
         );
-        *MESSAGE_BEFORE_CHANNEL_LOCK_BARRIER.lock().await = None;
+        MESSAGE_BEFORE_CHANNEL_LOCK_BARRIERS
+            .lock()
+            .await
+            .remove(&company_id);
         ordinary.unwrap();
         delivery.unwrap();
 
@@ -2645,10 +2644,10 @@ mod tests {
         let scoped_scope = EnvelopeScope::default();
         let other_scope = EnvelopeScope::default();
 
-        *MESSAGE_BEFORE_CHANNEL_LOCK_BARRIER.lock().await = Some((
+        MESSAGE_BEFORE_CHANNEL_LOCK_BARRIERS.lock().await.insert(
             scoped_company,
             std::sync::Arc::new(tokio::sync::Barrier::new(2)),
-        ));
+        );
         let (ordinary, delivery, other) = tokio::join!(
             send_message(
                 &pool,
@@ -2680,7 +2679,10 @@ mod tests {
                 &other_scope,
             ),
         );
-        *MESSAGE_BEFORE_CHANNEL_LOCK_BARRIER.lock().await = None;
+        MESSAGE_BEFORE_CHANNEL_LOCK_BARRIERS
+            .lock()
+            .await
+            .remove(&scoped_company);
 
         ordinary.unwrap();
         delivery.unwrap();

@@ -873,6 +873,9 @@ async fn broker_daemon_restart_replaces_a_proven_stale_socket() {
     let first_runtime = first_config.build_runtime().unwrap();
     let stale_identity = std::fs::symlink_metadata(&socket_path).unwrap();
     drop(first_runtime);
+    // A second name keeps the stale socket's inode number taken. Linux would
+    // otherwise give the same number to the socket that replaces it.
+    std::fs::hard_link(&socket_path, operator.path().join("stale-broker.sock")).unwrap();
 
     let restart_config =
         super::VcsBrokerDaemonConfig::load(&config_path, identity.uid(), identity.gid()).unwrap();
