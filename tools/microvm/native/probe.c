@@ -6,6 +6,8 @@ extern long read(int, void *, size_t), write(int, const void *, size_t);
 extern unsigned sleep(unsigned);
 extern int usleep(unsigned), close(int);
 extern long time(long *);
+extern int isatty(int), ioctl(int, int, ...), socket(int, int, int), bind(int, const void *, unsigned), listen(int, int), accept(int, void *, void *), connect(int, const void *, unsigned);
+extern char *getenv(const char *), *getcwd(char *, size_t);
 extern void *opendir(const char *), *readdir(void *);
 
 int main(int argc, char **argv) {
@@ -70,6 +72,34 @@ int main(int argc, char **argv) {
   if (!strcmp(what, "much")) { // 20 MiB, each piece different from the next
     for (int i = 0; i < 5120; i++) { for (int j = 0; j < 4096; j++) buffer[j] = 'a' + (i + j) % 23; for (int at = 0; at < 4096; ) at += write(1, buffer + at, 4096 - at); }
     return 0;
+  }
+  if (!strcmp(what, "cat")) { long n; while ((n = read(0, buffer, sizeof buffer)) > 0) write(1, buffer, n); return 0; }
+  if (!strcmp(what, "number")) { char digits[2] = {'0' + (getuid() ? 1 : 0), '\n'}; return write(1, digits, 2) != 2; }
+  if (!strcmp(what, "env")) { puts(getenv(path) ? getenv(path) : "none"); puts(getcwd(buffer, sizeof buffer)); return 0; }
+  if (!strcmp(what, "tty")) {
+    unsigned short size[4] = {0};
+    if (!isatty(0) || !isatty(1) || ioctl(0, 0x5413, size)) return 1;
+    long n = read(0, buffer, sizeof buffer - 1);
+    write(1, "size ", 5); buffer[n] = 0;
+    char d[6] = {'0' + size[0] / 10, '0' + size[0] % 10, 'x', '0' + size[1] / 10 % 10, '0' + size[1] % 10, '\n'};
+    write(1, d, 6); write(1, buffer, n);
+    return 0;
+  }
+  if (!strcmp(what, "echo")) { // answers on port 3000 with what it is told, in capitals
+    unsigned char at[16] = {2, 0, 3000 >> 8, 3000 & 255};
+    int s = socket(2, 1, 0);
+    if (bind(s, at, 16) || listen(s, 9)) return 1;
+    for (;;) {
+      int c = accept(s, 0, 0);
+      if (fork()) { close(c); continue; }
+      long n;
+      while ((n = read(c, buffer, sizeof buffer)) > 0) { for (long i = 0; i < n; i++) if (buffer[i] >= 'a' && buffer[i] <= 'z') buffer[i] -= 32; for (long k = 0; k < n; ) k += write(c, buffer + k, n - k); }
+      return 0;
+    }
+  }
+  if (!strcmp(what, "reach")) { // 1.1.1.1, a public server
+    unsigned char at[16] = {2, 0, 443 >> 8, 443 & 255, 1, 1, 1, 1};
+    return connect(socket(2, 1, 0), at, 16) ? 1 : 0;
   }
   if (!strcmp(what, "root")) return !(mount("none", "/tmp", "tmpfs", 0, 0) < 0 && kill(1, 9) < 0 && reboot(0x01234567) < 0);
   return 2;

@@ -1,47 +1,61 @@
-// One virtual machine through Apple's Virtualization framework. It gets a
-// kernel, the guest program, one shared folder and two consoles. No network
-// device is attached, so the guest has no way to reach one.
+// One virtual machine through Apple's Virtualization framework, which can save
+// and restore it. One in each process, driven from one thread. Without `mac` it
+// has no network device, so the guest has no way to reach a network.
 #import <Virtualization/Virtualization.h>
-#include <pthread.h>
-#include <stdatomic.h>
-#include <unistd.h>
+#include <poll.h>
+#include <sys/clonefile.h>
+#include <vmnet/vmnet.h>
 #include <sys/socket.h>
+#include <unistd.h>
 #include "guest.inc"
 
-enum { STOPPED, REFUSED, OUT_OF_TIME, TOO_MUCH };
+enum { DONE, REFUSED };
 
 size_t mv_guest(uint8_t *out, size_t cap) {
   if (cap >= guest_len) memcpy(out, guest, guest_len);
   return guest_len;
 }
 
-typedef struct { int fd; uint8_t *to; size_t cap; _Atomic size_t len; _Atomic bool over; dispatch_semaphore_t wake; } Sink;
+// Waits for any number of files: 1 is something to read, 4 room to write. A
+// number below zero is passed over.
+int mv_wait(const int32_t *fds, size_t n, const uint8_t *wants, size_t wants_n, uint8_t *came, size_t came_n, int32_t ms) {
+  if (n > 128 || wants_n < n || came_n < n) return -1;
+  struct pollfd w[128];
+  for (size_t i = 0; i < n; i++) w[i] = (struct pollfd){fds[i], (wants[i] & 1 ? POLLIN : 0) | (wants[i] & 4 ? POLLOUT : 0), 0};
+  int got = poll(w, (nfds_t)n, ms);
+  for (size_t i = 0; i < n; i++) came[i] = got <= 0 ? 0 : (w[i].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL) ? 1 : 0) | (w[i].revents & POLLOUT ? 4 : 0);
+  return got;
+}
 
-// Keeps what fits and reads on, so a full pipe never blocks the machine.
-static void *drain(void *arg) {
-  Sink *s = arg;
-  uint8_t spare[65536];
-  ssize_t n;
-  while ((n = read(s->fd, spare, sizeof spare)) > 0) {
-    size_t have = s->len, take = MIN((size_t)n, s->cap - have);
-    memcpy(s->to + have, spare, take);
-    s->len = have + take;
-    if (take < (size_t)n && !atomic_exchange(&s->over, true) && s->wake) dispatch_semaphore_signal(s->wake);
+// A copy that takes no room until one of the two changes. Only within one APFS volume.
+bool mv_clone(const uint8_t *from, size_t from_n, const uint8_t *to, size_t to_n) {
+  char a[PATH_MAX], b[PATH_MAX];
+  if (from_n >= sizeof a || to_n >= sizeof b) return false;
+  memcpy(a, from, from_n); a[from_n] = 0;
+  memcpy(b, to, to_n); b[to_n] = 0;
+  return !clonefile(a, b, 0);
+}
+
+// A network for this machine alone, behind the Mac's address. Copies of a machine
+// have the same hardware address, so they could not share one; and machines do
+// not see each other. Before macOS 26 there is only the shared one.
+static VZNetworkDeviceAttachment *own_network(void) {
+  if (@available(macOS 26.0, *)) {
+    vmnet_return_t status = VMNET_SUCCESS;
+    vmnet_network_configuration_ref how = vmnet_network_configuration_create(VMNET_SHARED_MODE, &status);
+    if (!how) return nil;
+    vmnet_network_ref network = vmnet_network_create(how, &status);
+    CFRelease(how);
+    if (!network) return nil;
+    VZNetworkDeviceAttachment *made = [[VZVmnetNetworkDeviceAttachment alloc] initWithNetwork:network];
+    CFRelease(network);
+    return made;
   }
-  return NULL;
+  return [[VZNATNetworkDeviceAttachment alloc] init];
 }
 
 static NSString *text(const uint8_t *p, size_t n) { return [[NSString alloc] initWithBytes:p length:n encoding:NSUTF8StringEncoding]; }
 static NSURL *file(const uint8_t *p, size_t n) { return [NSURL fileURLWithPath:text(p, n)]; }
-
-@interface Watch : NSObject <VZVirtualMachineDelegate>
-@property dispatch_semaphore_t wake;
-@property NSError *error;
-@end
-@implementation Watch
-- (void)guestDidStopVirtualMachine:(VZVirtualMachine *)vm { dispatch_semaphore_signal(self.wake); }
-- (void)virtualMachine:(VZVirtualMachine *)vm didStopWithError:(NSError *)error { self.error = error; dispatch_semaphore_signal(self.wake); }
-@end
 
 static int refuse(NSError *e, uint8_t *log, size_t cap, uint64_t *len) {
   const char *why = (e.localizedFailureReason ?: e.localizedDescription ?: @"unknown reason").UTF8String;
@@ -50,26 +64,25 @@ static int refuse(NSError *e, uint8_t *log, size_t cap, uint64_t *len) {
   return REFUSED;
 }
 
-// What every machine has: a kernel, the guest program, one folder and maybe a disk.
-static VZVirtualMachineConfiguration *machine(NSURL *kernel, NSURL *initrd, NSURL *folder, bool writable, NSURL *disk, uint32_t cpus, uint64_t memory_mib, NSArray *ports, NSError **e) {
-  VZVirtualMachineConfiguration *c = [[VZVirtualMachineConfiguration alloc] init];
-  VZLinuxBootLoader *boot = [[VZLinuxBootLoader alloc] initWithKernelURL:kernel];
-  boot.initialRamdiskURL = initrd;
-  boot.commandLine = @"console=hvc0 quiet panic=-1 rdinit=/init";
-  c.bootLoader = boot;
-  c.CPUCount = cpus;
-  c.memorySize = memory_mib << 20;
-  c.entropyDevices = @[ [[VZVirtioEntropyDeviceConfiguration alloc] init] ];
-  c.serialPorts = ports;
-  VZVirtioFileSystemDeviceConfiguration *share = [[VZVirtioFileSystemDeviceConfiguration alloc] initWithTag:@"work"];
-  share.share = [[VZSingleDirectoryShare alloc] initWithDirectory:[[VZSharedDirectory alloc] initWithURL:folder readOnly:!writable]];
-  c.directorySharingDevices = @[ share ];
-  if (disk) {
-    VZDiskImageStorageDeviceAttachment *image = [[VZDiskImageStorageDeviceAttachment alloc] initWithURL:disk readOnly:YES error:e];
-    if (!image) return nil;
-    c.storageDevices = @[ [[VZVirtioBlockDeviceConfiguration alloc] initWithAttachment:image] ];
-  }
-  return c;
+@interface Watch : NSObject <VZVirtualMachineDelegate>
+@property dispatch_semaphore_t over;
+@end
+@implementation Watch
+- (void)guestDidStopVirtualMachine:(VZVirtualMachine *)vm { dispatch_semaphore_signal(self.over); }
+- (void)virtualMachine:(VZVirtualMachine *)vm didStopWithError:(NSError *)error { dispatch_semaphore_signal(self.over); }
+@end
+
+static VZVirtualMachine *vm;
+static dispatch_queue_t queue;
+static Watch *watch;
+
+// Asks the machine for something and waits until it is done.
+static NSError *ask(void (^what)(void (^done)(NSError *))) {
+  dispatch_semaphore_t over = dispatch_semaphore_create(0);
+  __block NSError *error = nil;
+  dispatch_async(queue, ^{ what(^(NSError *e) { error = e; dispatch_semaphore_signal(over); }); });
+  dispatch_semaphore_wait(over, DISPATCH_TIME_FOREVER);
+  return error;
 }
 
 static VZSerialPortConfiguration *port(NSFileHandle *from, NSFileHandle *to) {
@@ -78,77 +91,26 @@ static VZSerialPortConfiguration *port(NSFileHandle *from, NSFileHandle *to) {
   return p;
 }
 
-// `sizes` receives how much of `out` and of `log` was written.
-int mv_run(const uint8_t *kernel, size_t kernel_n, const uint8_t *initrd, size_t initrd_n, const uint8_t *folder, size_t folder_n,
-           const uint8_t *disk, size_t disk_n, bool writable, uint32_t cpus, uint64_t memory_mib, uint32_t seconds,
-           uint8_t *out, size_t out_cap, uint8_t *log, size_t log_cap, uint64_t *sizes, size_t sizes_n) {
-  @autoreleasepool {
-    if (sizes_n < 2) return REFUSED;
-    NSError *e = nil;
-    dispatch_semaphore_t wake = dispatch_semaphore_create(0);
-    Sink sinks[2] = {{.to = log, .cap = log_cap}, {.to = out, .cap = out_cap, .wake = wake}};
-    NSMutableArray *ports = [NSMutableArray new];
-    NSMutableArray<NSPipe *> *pipes = [NSMutableArray new];
-    for (int i = 0; i < 2; i++) {
-      NSPipe *p = [NSPipe pipe];
-      sinks[i].fd = p.fileHandleForReading.fileDescriptor;
-      [ports addObject:port(nil, p.fileHandleForWriting)];
-      [pipes addObject:p];
-    }
-    VZVirtualMachineConfiguration *c = machine(file(kernel, kernel_n), file(initrd, initrd_n), file(folder, folder_n), writable, disk_n ? file(disk, disk_n) : nil, cpus, memory_mib, ports, &e);
-    if (!c) return refuse(e, log, log_cap, &sizes[1]);
-    if (![c validateWithError:&e]) return refuse(e, log, log_cap, &sizes[1]);
-
-    dispatch_queue_t queue = dispatch_queue_create("microvm", DISPATCH_QUEUE_SERIAL);
-    VZVirtualMachine *vm = [[VZVirtualMachine alloc] initWithConfiguration:c queue:queue];
-    Watch *watch = [Watch new];
-    watch.wake = wake;
-    pthread_t readers[2];
-    for (int i = 0; i < 2; i++) pthread_create(&readers[i], NULL, drain, &sinks[i]);
-    dispatch_async(queue, ^{
-      vm.delegate = watch;
-      [vm startWithCompletionHandler:^(NSError *error) { if (error) { watch.error = error; dispatch_semaphore_signal(wake); } }];
-    });
-    bool late = dispatch_semaphore_wait(wake, dispatch_time(DISPATCH_TIME_NOW, (int64_t)seconds * NSEC_PER_SEC)) != 0;
-
-    dispatch_semaphore_t gone = dispatch_semaphore_create(0);
-    dispatch_async(queue, ^{
-      if (vm.canStop) [vm stopWithCompletionHandler:^(NSError *error) { dispatch_semaphore_signal(gone); }];
-      else dispatch_semaphore_signal(gone);
-    });
-    dispatch_semaphore_wait(gone, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC));
-    for (int i = 0; i < 2; i++) {
-      [pipes[i].fileHandleForWriting closeFile];
-      pthread_join(readers[i], NULL);
-      sizes[1 - i] = sinks[i].len;
-    }
-    if (watch.error) return refuse(watch.error, log, log_cap, &sizes[1]);
-    return sinks[1].over ? TOO_MUCH : late ? OUT_OF_TIME : STOPPED;
+// `shares`: for each folder "r" or "w", its path and a zero byte.
+static NSArray *folders(const uint8_t *shares, size_t n) {
+  NSMutableArray *all = [NSMutableArray new];
+  for (size_t at = 0; at < n; ) {
+    size_t len = strnlen((const char *)shares + at, n - at);
+    VZVirtioFileSystemDeviceConfiguration *share = [[VZVirtioFileSystemDeviceConfiguration alloc] initWithTag:[NSString stringWithFormat:@"share%lu", all.count]];
+    share.share = [[VZSingleDirectoryShare alloc] initWithDirectory:[[VZSharedDirectory alloc] initWithURL:file(shares + at + 1, len - 1) readOnly:shares[at] != 'w']];
+    [all addObject:share];
+    at += len + 1;
   }
-}
-
-// A machine that stays ----------------------------------------------------------
-// One in each process, driven from one thread.
-
-static VZVirtualMachine *kept;
-static dispatch_queue_t kept_queue;
-static Watch *kept_watch;
-
-// Asks the machine for something and waits until it is done.
-static NSError *ask(void (^what)(void (^done)(NSError *))) {
-  dispatch_semaphore_t over = dispatch_semaphore_create(0);
-  __block NSError *error = nil;
-  dispatch_async(kept_queue, ^{ what(^(NSError *e) { error = e; dispatch_semaphore_signal(over); }); });
-  dispatch_semaphore_wait(over, DISPATCH_TIME_FOREVER);
-  return error;
+  return all;
 }
 
 // Starts a machine, from `state` if there is one. `mark` tells saved machines
 // apart: it is filled for a new one and must be the same for a saved one.
 // `line` receives our end of its line to the guest.
-int mv_keep(const uint8_t *kernel, size_t kernel_n, const uint8_t *initrd, size_t initrd_n, const uint8_t *folder, size_t folder_n,
-            const uint8_t *disk, size_t disk_n, bool writable, uint32_t cpus, uint64_t memory_mib, const uint8_t *state, size_t state_n,
-            uint8_t *mark, size_t mark_cap, uint64_t *mark_n, uint8_t *log, size_t log_cap, uint64_t *log_n, int32_t *line) {
+int mv_start(const uint8_t *kernel, size_t kernel_n, const uint8_t *initrd, size_t initrd_n, const uint8_t *shares, size_t shares_n,
+             const uint8_t *disk, size_t disk_n, bool own_disk, const uint8_t *mac, size_t mac_n, uint32_t cpus, uint64_t memory_mib,
+             const uint8_t *state, size_t state_n, uint8_t *mark, size_t mark_cap, uint64_t *mark_n,
+             uint8_t *log, size_t log_cap, uint64_t *log_n, int32_t *line) {
   @autoreleasepool {
     NSError *e = nil;
     int ends[2];
@@ -156,10 +118,30 @@ int mv_keep(const uint8_t *kernel, size_t kernel_n, const uint8_t *initrd, size_
     // Room for a large piece, so that the machine seldom waits for us.
     int room = 1 << 20;
     for (int i = 0; i < 2; i++) setsockopt(ends[i], SOL_SOCKET, SO_SNDBUF, &room, sizeof room);
-    NSFileHandle *guest = [[NSFileHandle alloc] initWithFileDescriptor:ends[1] closeOnDealloc:YES];
-    NSArray *ports = @[ port(nil, [NSFileHandle fileHandleForWritingAtPath:@"/dev/null"]), port(guest, guest) ];
-    VZVirtualMachineConfiguration *c = machine(file(kernel, kernel_n), file(initrd, initrd_n), file(folder, folder_n), writable, disk_n ? file(disk, disk_n) : nil, cpus, memory_mib, ports, &e);
-    if (!c) return refuse(e, log, log_cap, log_n);
+    NSFileHandle *guest_end = [[NSFileHandle alloc] initWithFileDescriptor:ends[1] closeOnDealloc:YES];
+
+    VZVirtualMachineConfiguration *c = [[VZVirtualMachineConfiguration alloc] init];
+    VZLinuxBootLoader *boot = [[VZLinuxBootLoader alloc] initWithKernelURL:file(kernel, kernel_n)];
+    boot.initialRamdiskURL = file(initrd, initrd_n);
+    boot.commandLine = @"console=hvc0 quiet panic=-1 rdinit=/init";
+    c.bootLoader = boot;
+    c.CPUCount = cpus;
+    c.memorySize = memory_mib << 20;
+    c.entropyDevices = @[ [[VZVirtioEntropyDeviceConfiguration alloc] init] ];
+    c.serialPorts = @[ port(nil, [NSFileHandle fileHandleForWritingAtPath:@"/dev/null"]), port(guest_end, guest_end) ];
+    c.directorySharingDevices = folders(shares, shares_n);
+    if (disk_n) {
+      VZDiskImageStorageDeviceAttachment *image = [[VZDiskImageStorageDeviceAttachment alloc] initWithURL:file(disk, disk_n) readOnly:!own_disk error:&e];
+      if (!image) return refuse(e, log, log_cap, log_n);
+      c.storageDevices = @[ [[VZVirtioBlockDeviceConfiguration alloc] initWithAttachment:image] ];
+    }
+    if (mac_n) {
+      VZVirtioNetworkDeviceConfiguration *net = [[VZVirtioNetworkDeviceConfiguration alloc] init];
+      net.attachment = own_network();
+      if (!net.attachment) return refuse([NSError errorWithDomain:@"microvm" code:1 userInfo:@{NSLocalizedDescriptionKey : @"macOS gave the machine no network."}], log, log_cap, log_n);
+      net.MACAddress = [[VZMACAddress alloc] initWithString:text(mac, mac_n)];
+      c.networkDevices = @[ net ];
+    }
     VZGenericPlatformConfiguration *who = [[VZGenericPlatformConfiguration alloc] init];
     if (state_n) {
       VZGenericMachineIdentifier *same = [[VZGenericMachineIdentifier alloc] initWithDataRepresentation:[NSData dataWithBytes:mark length:*mark_n]];
@@ -173,40 +155,43 @@ int mv_keep(const uint8_t *kernel, size_t kernel_n, const uint8_t *initrd, size_
     }
     c.platform = who;
     if (![c validateWithError:&e] || ![c validateSaveRestoreSupportWithError:&e]) return refuse(e, log, log_cap, log_n);
-    kept_queue = dispatch_queue_create("microvm", DISPATCH_QUEUE_SERIAL);
-    kept = [[VZVirtualMachine alloc] initWithConfiguration:c queue:kept_queue];
-    kept_watch = [Watch new];
-    kept_watch.wake = dispatch_semaphore_create(0);
-    dispatch_sync(kept_queue, ^{ kept.delegate = kept_watch; });
+
+    queue = dispatch_queue_create("microvm", DISPATCH_QUEUE_SERIAL);
+    vm = [[VZVirtualMachine alloc] initWithConfiguration:c queue:queue];
+    watch = [Watch new];
+    watch.over = dispatch_semaphore_create(0);
+    dispatch_sync(queue, ^{ vm.delegate = watch; });
     if (state_n) {
       NSURL *from = file(state, state_n);
-      e = ask(^(void (^done)(NSError *)) { [kept restoreMachineStateFromURL:from completionHandler:done]; });
-      if (!e) e = ask(^(void (^done)(NSError *)) { [kept resumeWithCompletionHandler:done]; });
-    } else e = ask(^(void (^done)(NSError *)) { [kept startWithCompletionHandler:done]; });
+      e = ask(^(void (^done)(NSError *)) { [vm restoreMachineStateFromURL:from completionHandler:done]; });
+      if (!e) e = ask(^(void (^done)(NSError *)) { [vm resumeWithCompletionHandler:done]; });
+    } else e = ask(^(void (^done)(NSError *)) { [vm startWithCompletionHandler:done]; });
     if (e) return refuse(e, log, log_cap, log_n);
     *line = ends[0];
-    return STOPPED;
+    return DONE;
   }
 }
 
-// Writes the machine to a file. It runs on afterwards if `on`, or if it could not be written.
-int mv_save(const uint8_t *path, size_t path_n, bool on, uint8_t *log, size_t log_cap, uint64_t *log_n) {
+// Holds the machine still and writes its memory to a file. After a failure it runs on.
+int mv_save(const uint8_t *path, size_t path_n, uint8_t *log, size_t log_cap, uint64_t *log_n) {
   @autoreleasepool {
     NSURL *to = file(path, path_n);
-    NSError *e = ask(^(void (^done)(NSError *)) { [kept pauseWithCompletionHandler:done]; });
+    NSError *e = ask(^(void (^done)(NSError *)) { [vm pauseWithCompletionHandler:done]; });
     if (e) return refuse(e, log, log_cap, log_n);
-    e = ask(^(void (^done)(NSError *)) { [kept saveMachineStateToURL:to completionHandler:done]; });
-    if (on || e) {
-      NSError *stuck = ask(^(void (^done)(NSError *)) { [kept resumeWithCompletionHandler:done]; });
-      if (!e) e = stuck;
-    }
-    return e ? refuse(e, log, log_cap, log_n) : STOPPED;
+    e = ask(^(void (^done)(NSError *)) { [vm saveMachineStateToURL:to completionHandler:done]; });
+    if (!e) return DONE;
+    ask(^(void (^done)(NSError *)) { [vm resumeWithCompletionHandler:done]; });
+    return refuse(e, log, log_cap, log_n);
   }
+}
+
+bool mv_go_on(void) {
+  @autoreleasepool { return !ask(^(void (^done)(NSError *)) { [vm resumeWithCompletionHandler:done]; }); }
 }
 
 // Whether it still runs, by itself or because we have not ended it.
-bool mv_alive(void) { return dispatch_semaphore_wait(kept_watch.wake, DISPATCH_TIME_NOW) != 0; }
+bool mv_alive(void) { return dispatch_semaphore_wait(watch.over, DISPATCH_TIME_NOW) != 0; }
 
 void mv_end(void) {
-  @autoreleasepool { ask(^(void (^done)(NSError *)) { if (kept.canStop) [kept stopWithCompletionHandler:done]; else done(nil); }); }
+  @autoreleasepool { ask(^(void (^done)(NSError *)) { if (vm.canStop) [vm stopWithCompletionHandler:done]; else done(nil); }); }
 }

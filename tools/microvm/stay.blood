@@ -2,16 +2,24 @@
 /// while it runs, a keeper: this program with `hold`, which owns the machine.
 namespace microvm
 
-pub bundle Stay = { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Unix, std.sys.Random, std.os.Libc, Machine }
+pub bundle Stay = { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Unix, std.sys.Random, std.sys.Stdio, std.os.Libc, Machine }
+
+/// A folder of the Mac that the machine sees.
+@derive(std.Json)
+pub struct Share { pub folder: str, pub at: str = "/work", pub rw: bool = false }
 
 /// How a machine was made. A saved one can only go on with exactly this.
 @derive(std.Json)
 pub struct Kind {
-    pub folder: str
-    pub rw: bool = false
+    /// The first is the project's, at /work.
+    pub shares: Vec<Share> = []
     pub disk: str = ""
+    /// The disk is the machine's own copy, and keeps what is written to it.
+    pub own_disk: bool = false
     /// The disk's size and time of change: a saved machine relies on what it held.
     pub disk_was: str = ""
+    /// Its address on the network, or none for no network.
+    pub mac: str = ""
     pub cpus: u32 = 2
     pub memory: u64 = 512
     pub kernel: str = ""
@@ -19,10 +27,14 @@ pub struct Kind {
     pub mark: str = ""
     /// The snapshot it was made from.
     pub from: str = ""
+    /// Thrown away after one command.
+    pub once: bool = false
+    /// Paused by itself after so many seconds without a command; 0 for never.
+    pub idle: u32 = 0
 }
 
 @derive(std.Json)
-pub struct Listed { pub name: str, pub state: str, pub folder: str, pub from: str }
+pub struct Listed { pub name: str, pub state: str, pub folder: str, pub from: str, pub commands: u64 = 0, pub network: bool = false }
 
 priv fn home() -> str needs { std.sys.Env } {
     std.sys.Env.var("MICROVM_HOME") ?? std.path.join(std.sys.Env.var("HOME") ?? "", ".local/share/microvm")
@@ -73,6 +85,16 @@ pub fn begin(name: str, move k: Kind, me: str) needs { Stay } fails { Refused, s
 }
 
 priv fn begin_in(dir: str, name: str, k: Kind, me: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    if k.own_disk {
+        let base = if k.from.is_empty() { k.disk.clone() } else { std.path.join(std.path.join(snapshots(), k.from), "disk") }
+        if !Machine.clone(std.bytes.of_str(base), std.bytes.of_str(std.path.join(dir, "disk"))) {
+            fail Refused { why: "cannot copy $base without using its whole size; keep it on the same APFS disk as ${home()}, or move that with MICROVM_HOME" }
+        }
+    } else if !k.from.is_empty() && !there(std.path.join(std.path.join(snapshots(), k.from), "state")) { fail Refused { why: "the snapshot ${k.from} is damaged" } }
+    if !k.from.is_empty() {
+        let jobs = std.path.join(std.path.join(snapshots(), k.from), "jobs.json")
+        if there(jobs) { std.sys.Fs.write_atomic(std.path.join(dir, "jobs.json"), std.sys.Fs.read(jobs)?)? }
+    }
     note(dir, k)?
     raise(dir, name, me)?
 }
@@ -145,7 +167,7 @@ pub fn snapshot(name: str, as_name: str, me: str) needs { Stay } fails { Refused
 pub fn stop(name: str) needs { Stay } fails { Refused, std.sys.IoError } {
     let dir = named(machines(), name)?
     if !there(dir) { fail Refused { why: "there is no machine $name" } }
-    if call(std.path.join(dir, "line")) is .Some(line) { request(line, HALT, [])? }
+    if call(std.path.join(dir, "line")) is .Some(line) { request(line, DROP, [])? }
     if there(dir) { std.sys.Fs.remove_tree(dir)? }
 }
 
@@ -153,6 +175,18 @@ pub fn forget(name: str) needs { Stay } fails { Refused, std.sys.IoError } {
     let dir = named(snapshots(), name)?
     if !there(dir) { fail Refused { why: "there is no snapshot $name" } }
     std.sys.Fs.remove_tree(dir)?
+}
+
+/// What a running machine does.
+pub fn doing(name: str) -> Option<Doing> needs { Stay } {
+    let line = call(std.path.join(std.path.join(machines(), name), "line")) ?? return .None
+    let box = Inbox {}
+    let _ = send(line, ASK, [])
+    let got = answer(line, mut box, 5000)
+    leave(line)
+    let .Some(f) = got else { return .None }
+    let made = try std.json.decode<Doing>(std.text.from_utf8_lossy(f.body.view_of()))
+    match made { .Ok(d) => .Some(d.clone()), .Err(_) => .None }
 }
 
 /// Machines and then snapshots, each by name.
@@ -165,17 +199,26 @@ pub fn listed() -> Vec<Listed> needs { Stay } {
             if !good_name(e.name) { continue }
             let dir = std.path.join(top, e.name)
             let .Some(k) = kind_in(dir) else { continue }
-            let state = if saved { "snapshot" } else if call(std.path.join(dir, "line")) is .Some(line) {
-                let box = Inbox {}
-                let _ = send(line, ASK, [])
-                let got = answer(line, mut box, 2000)
-                leave(line)
-                if got is .Some(f) && f.kind == READY { "running" } else { "busy" }
-            } else if there(std.path.join(dir, "state")) { "paused" } else { "lost" }
-            out.push(Listed { name: e.name.clone(), state, folder: k.folder.clone(), from: k.from.clone() })
+            let l = Listed { name: e.name.clone(), state: "snapshot", folder: if k.shares.is_empty() { "" } else { k.shares[0].folder.clone() }, from: k.from.clone(), network: !k.mac.is_empty() }
+            if !saved {
+                l.state = if there(std.path.join(dir, "state")) { "paused" } else { "lost" }
+                if doing(e.name) is .Some(d) {
+                    l.state = "running"
+                    l.commands = d.waited_for
+                    for j in d.jobs { if !j.over { l.commands += 1 } }
+                }
+            }
+            out.push(l)
         }
     }
     out
+}
+
+/// A network address that no other machine has: the second digit marks it as made up.
+pub fn new_mac() -> str needs { std.sys.Random } fails { Refused } {
+    let b = std.sys.Random.bytes(5) ?? fail Refused { why: "no random numbers" }
+    let hex = std.text.to_hex(b)
+    "02:${hex[0..2]}:${hex[2..4]}:${hex[4..6]}:${hex[6..8]}:${hex[8..10]}"
 }
 
 /// The settings of a snapshot for a machine made from it.
@@ -186,188 +229,3 @@ pub fn copy_of(snapshot: str) -> Kind needs { Stay } fails { Refused, std.sys.Io
     k
 }
 
-/// Runs a command in a machine; its output becomes ours, and so does its exit code.
-pub fn exec(name: str, words: [str], seconds: u32, me: str) -> u8 needs { Stay, std.sys.Stdio } fails { Refused, std.sys.IoError } {
-    let line = reach(name, me)?
-    let body: Vec<u8> = []
-    for w in words { body.push_bytes(std.bytes.of_str(w)); body.push(0u8) }
-    let _ = send(line, RUN, body.view_of())
-    let box = Inbox {}
-    let end = std.sys.Clock.wall().ns + seconds.to_i64() * 1_000_000_000
-    while true {
-        let left = (end - std.sys.Clock.wall().ns) / 1_000_000
-        if left <= 0 {
-            // Until it has ended, nobody else could run one.
-            let _ = send(line, HALT, [])
-            while answer(line, mut box, 5000) is .Some(f) { if f.kind == EXIT { break } }
-            leave(line)
-            std.sys.Stdio.eprintln("microvm: stopped after $seconds seconds")
-            return 124u8
-        }
-        let .Some(f) = answer(line, mut box, left) else {
-            if std.sys.Clock.wall().ns >= end { continue }
-            leave(line)
-            fail Refused { why: "the machine has ended" }
-        }
-        match f.kind {
-            OUT | ERR => {
-                let went = try std.os.write_raw_all(if f.kind == OUT { 1i32 } else { 2i32 }, f.body.view_of())
-                if went is .Err(_) { leave(line); return 125u8 }
-            },
-            EXIT => { leave(line); return if f.body.is_empty() { 125u8 } else { f.body[0] } },
-            REFUSAL => { leave(line); fail Refused { why: std.text.from_utf8_lossy(f.body.view_of()) } },
-            _ => {},
-        }
-    }
-    125u8
-}
-
-// The keeper --------------------------------------------------------------------
-
-priv struct Held { name: str, dir: str, kind: Kind, line: i32 }
-
-/// Runs one machine until it is paused, thrown away or ends by itself.
-pub fn hold(name: str) needs { Stay } fails { Refused } {
-    let dir = named(machines(), name)?
-    try { hold_in(dir, name)? } catch {
-        Refused { why } => tell_trouble(dir, why),
-        std.sys.IoError { kind, path } => tell_trouble(dir, "$path: ${kind.message()}"),
-    }
-}
-
-priv fn tell_trouble(dir: str, why: str) needs { std.sys.Fs } {
-    let _ = try std.sys.Fs.write_atomic(std.path.join(dir, "trouble"), std.bytes.of_str(why))
-}
-
-priv fn hold_in(dir: str, name: str) needs { Stay } fails { Refused, std.sys.IoError } {
-    let k = kind_in(dir) ?? fail Refused { why: "there is no machine $name" }
-    let own = std.path.join(dir, "state")
-    let paused = there(own)
-    let state = if paused { own.clone() } else if !k.from.is_empty() { std.path.join(std.path.join(snapshots(), k.from), "state") } else { "" }
-    if !state.is_empty() && disk_now(k.disk)? != k.disk_was { fail Refused { why: "${k.disk} has changed since the machine was saved" } }
-    k.disk_was = disk_now(k.disk)?
-    let initrd = std.path.join(dir, "initrd")
-    if !there(initrd) { std.sys.Fs.write_atomic(initrd, guest_archive([], !k.disk.is_empty()))? }
-
-    let mark: Vec<u8> = zeros(256)
-    let old = if k.mark.is_empty() { zeros(0) } else { std.enc.hex_decode_vec(k.mark) ?? zeros(0) }
-    if old.len() > 256 { fail Refused { why: "about.json is damaged" } }
-    for i in 0..old.len() { mark[i] = old[i] }
-    let mark_n = old.len()
-    let log = zeros(4096)
-    let log_n: u64 = 0
-    let line: i32 = -1i32
-    let went = Machine.keep(std.bytes.of_str(k.kernel), std.bytes.of_str(initrd), std.bytes.of_str(k.folder), std.bytes.of_str(k.disk), k.rw, k.cpus, k.memory, std.bytes.of_str(state), mut mark, mut mark_n, mut log, mut log_n, mut line)
-    if went != 0i32 { fail Refused { why: "the machine did not ${if state.is_empty() { "start" } else { "go on" }}. ${std.text.from_utf8_lossy(log[0..log_n])}" } }
-    let same: Vec<u8> = []
-    same.push_bytes(mark[0..mark_n])
-    k.mark = std.text.to_hex(same)
-
-    let box = Inbox {}
-    if !state.is_empty() {
-        let body: Vec<u8> = std.sys.Random.bytes(32) ?? fail Refused { why: "no random numbers" }
-        let now: u64 = (std.sys.Clock.wall().ns / 1_000_000_000).to_u64()
-        for i in 0..8u64 { body.push(((now >> (8 * i)) & 255).to_u8()) }
-        let _ = send(line, WAKE, body.view_of())
-    }
-    let up = answer(line, mut box, 30_000)
-    if !(up is .Some(f) && f.kind == READY) { Machine.end(); fail Refused { why: "the machine started, but nothing answers in it" } }
-    note(dir, k)?
-    // It has gone on from there, so that is no longer where it stands.
-    if paused { std.sys.Fs.remove(own)? }
-
-    let at = std.path.join(dir, "line")
-    let _ = try std.sys.Fs.remove(at)
-    let door = std.sys.Unix.listen(at, 8i32)?
-    let held = Held { name: name.clone(), dir: dir.clone(), kind: k, line }
-    let paused_now = attend(held, door, mut box)
-    let _ = try std.sys.Net.close(move door)
-    let _ = try std.sys.Fs.remove(at)
-    if !paused_now { std.sys.Fs.remove_tree(dir)? }
-}
-
-/// Serves until the machine is over. True if it has been paused.
-priv fn attend(h: Held, door: std.os.Fd, mut from_guest: Inbox) -> bool needs { Stay } {
-    // Who has a command running, below 0 for nobody, and whether one runs.
-    let user: i32 = -1i32
-    let busy = false
-    while Machine.alive() {
-        let came = wait([door.borrow().raw_fd(), h.line, user], 1000i32)
-        if came[1] && !hear(h.line, mut from_guest) { break }
-        while next_frame(mut from_guest) is .Some(f) {
-            if user >= 0i32 && !send(user, f.kind, f.body.view_of()) { leave(user); user = -1i32; let _ = send(h.line, HALT, []) }
-            if f.kind == EXIT { leave(user); user = -1i32; busy = false }
-        }
-        // Someone with a command only says to stop it, or leaves.
-        if came[2] && busy && user >= 0i32 {
-            if !hear(user, mut Inbox {}) { leave(user); user = -1i32 }
-            let _ = send(h.line, HALT, [])
-        }
-        if !came[0] { continue }
-        let who = meet(door)
-        if who < 0i32 { continue }
-        let box = Inbox {}
-        let .Some(f) = answer(who, mut box, 1000) else { leave(who); continue }
-        if busy && f.kind != HALT { let _ = send(who, REFUSAL, std.bytes.of_str("a command is running in ${h.name}")); leave(who); continue }
-        match f.kind {
-            RUN => { busy = send(h.line, RUN, f.body.view_of()); user = who; continue },
-            ASK => { let _ = send(who, READY, []) },
-            HALT => {
-                Machine.end()
-                leave(user)
-                // Before the answer, so that the name is free when it comes.
-                let _ = try std.sys.Fs.remove_tree(h.dir)
-                let _ = send(who, READY, [])
-                leave(who)
-                return false
-            },
-            PAUSE | SNAPSHOT => {
-                let why = saved(h, if f.kind == PAUSE { "" } else { std.text.from_utf8_lossy(f.body.view_of()) })
-                if why is .Some(trouble) { let _ = send(who, REFUSAL, std.bytes.of_str(trouble)); leave(who); continue }
-                if f.kind == PAUSE {
-                    // Nobody may find the line of a machine that is no longer there.
-                    let _ = try std.sys.Fs.remove(std.path.join(h.dir, "line"))
-                    Machine.end()
-                }
-                let _ = send(who, READY, [])
-                leave(who)
-                if f.kind == PAUSE { return true }
-                continue
-            },
-            _ => {},
-        }
-        leave(who)
-    }
-    leave(user)
-    false
-}
-
-/// Why the machine could not be saved, or nothing.
-priv fn saved(h: Held, snapshot: str) -> Option<str> needs { Stay } {
-    try { keep_state(h, snapshot)?; .None } catch {
-        Refused { why } => .Some(why.clone()),
-        std.sys.IoError { kind, path } => .Some("$path: ${kind.message()}"),
-    }
-}
-
-/// Writes the machine to its own folder, or with a name to a snapshot. It takes
-/// its place only once it is whole.
-priv fn keep_state(h: Held, snapshot: str) needs { Stay } fails { Refused, std.sys.IoError } {
-    let pausing = snapshot.is_empty()
-    let to = if pausing { h.dir.clone() } else { named(snapshots(), snapshot)? }
-    if !pausing && there(to) { fail Refused { why: "there is a snapshot $snapshot already" } }
-    let work = if pausing { h.dir.clone() } else { "$to.new" }
-    if !pausing {
-        if there(work) { std.sys.Fs.remove_tree(work)? }
-        std.sys.Fs.create_dir_mode(work, 448)?
-        note(work, h.kind)?
-    }
-    let file = std.path.join(work, if pausing { "state.new" } else { "state" })
-    let log = zeros(4096)
-    let log_n: u64 = 0
-    if Machine.save(std.bytes.of_str(file), !pausing, mut log, mut log_n) != 0i32 {
-        if pausing { let _ = try std.sys.Fs.remove(file) } else { let _ = try std.sys.Fs.remove_tree(work) }
-        fail Refused { why: "the machine could not be saved, and runs on. ${std.text.from_utf8_lossy(log[0..log_n])}" }
-    }
-    if pausing { std.sys.Fs.rename(file, std.path.join(h.dir, "state"))? } else { std.sys.Fs.rename(work, to)? }
-}

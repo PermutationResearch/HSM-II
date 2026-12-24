@@ -1,20 +1,31 @@
 # microvm
 
-Small Linux machines on a Mac, without a network: one for a single command, or
-one that stays, can be paused, and can be copied. It replaces what we used of
-vibemon.
+Small Linux machines on a Mac: one for a single command, or one that stays, can
+be paused, and can be copied. It replaces what we used of vibemon.
 
     microvm run --dir CHECKOUT -- /work/program ARGS
     microvm run --dir CHECKOUT --rw --disk system.ext4 -- sh -c "make test"
 
 The command sees the folder as `/work`, read-only without `--rw`, and nothing
-else of the Mac. It runs as an ordinary user. No network device is attached.
-Its exit code becomes yours; 124 means it ran out of time, 125 that the machine
-failed or the command printed more than 8 MiB.
+else of the Mac. It runs as an ordinary user, or as root of the machine with
+`--root`. Its exit code becomes yours; 124 means it ran out of time, 125 that
+the machine failed.
 
 Without `--disk` the machine holds no shell and no tools, so only static Linux
 programs in the folder can run. `--disk` takes an ext4 image with a Linux
-system in it; writes to it are kept in memory and lost at the end.
+system in it. What is written to it is kept in memory and lost at the end, or
+kept for good in the machine's own copy with `--own-disk`. The image itself
+stays as it was either way. The copy takes no room until something changes, so
+the image and `MICROVM_HOME` have to be on the same APFS disk.
+
+    --net                      a network of its own, behind the Mac's address
+    --share FOLDER:/PLACE[:rw] another folder; may be given again
+    --env NAME=VALUE, --folder /PLACE, --input, --terminal
+
+Without `--net` no network device is attached. With it the machine reaches the
+internet and also what the Mac can reach at home or at work: there are no rules
+for where it may go. Before macOS 26 all machines share one network, and copies
+of one snapshot cannot use it at the same time.
 
 A folder that contains your home folder is refused.
 
@@ -32,11 +43,26 @@ A folder that contains your home folder is refused.
     microvm forget ready
 
 What a command leaves running goes on after it, through a pause and in copies.
-A machine runs one command at a time. A command is stopped when its time is up
-or when nobody waits for it any more. `exec` keeps output and errors apart.
+Up to 63 commands run at once. A command is stopped when its time is up or when
+nobody waits for it any more. `--detach` starts one that nobody has to wait for:
 
-- A copy sees the folder of its snapshot, or another one with `--dir`. It may
-  change it only with its own `--rw`.
+    microvm exec build --detach -- npm run dev      prints its number
+    microvm ps build [--json]
+    microvm logs build 1 [--follow]                 the first 64 MiB are kept
+    microvm kill build 1 [--signal 9]
+
+Files, ports and a shell:
+
+    microvm cp notes build:/tmp/notes        folders too, and back
+    microvm forward build 3000 [--as 8080]   for programs on this Mac; no --net needed
+    microvm exec build --terminal -- sh
+
+`start --idle 600` pauses a machine by itself after ten minutes in which nobody
+used it and no command ran.
+
+- A copy sees the folders of its snapshot, or another `/work` with `--dir`. It
+  may change them only with its own `--rw`.
+- A machine is not paused or saved while someone waits for a command in it.
 - After a pause and in a copy the time of day is set, the random numbers are
   new, and the folder is mounted again. A program that had files of `/work`
   open has to open them again.
@@ -64,24 +90,23 @@ without it macOS refuses to start a machine.
 
 ## How it works
 
-`main.blood` packs the guest program and the command into a memory archive.
-`native/vm.m` starts it through Apple's Virtualization framework.
-`native/guest.c` is the only program in the guest: it mounts, runs the command,
-kills whatever is left, reports the exit code and powers off. For a machine that
-stays, it takes one command after another from the host instead. Both are C
-because the framework is Objective-C and Blood cannot link Linux programs on
-this Mac.
+Each machine has a keeper, `microvm hold`, which owns it and answers on a socket
+in its folder (`keeper.blood`). `use.blood` is the other end of that socket:
+commands, files and ports. `wire.blood` is how they talk. `native/vm.m` starts,
+saves and restores the machine through Apple's Virtualization framework.
+`native/guest.c` is the first program in the guest: it mounts, asks for a network
+address, runs commands and carries their input and output. Both are C because the
+framework is Objective-C and Blood cannot link Linux programs on this Mac.
 
-Each machine that stays has a keeper, `microvm hold`, which owns it
-(`stay.blood`). It answers on a socket in the machine's folder. macOS saves and
-restores the machine.
+The guest is not trusted. A file copied out of it cannot land outside the folder
+you name, not even through a link.
 
 ## Not carried over
 
-vibemon's server, its E2B API, templates built from recipes, and the Rust
-provider's grant protocol in `crates/company-os-remote-exec`, which still
-uses `vmon`. roboomp is not ported: we only measured it against `oc persist`,
-which stayed the default.
+vibemon's server and E2B API, templates built from recipes, rules for where a
+machine may connect, and the Rust provider's grant protocol in
+`crates/company-os-remote-exec`, which still uses `vmon`. `tools/parity` lists
+every feature.
 
 ## Tests
 
