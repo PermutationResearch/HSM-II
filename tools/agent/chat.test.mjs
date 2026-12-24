@@ -477,7 +477,8 @@ test("Blood Terminal gets the full status, and nothing twice", async (t) => {
     { TERN_PANE: undefined, TERM_PROGRAM: "BloodTerminal" },
   );
   assert.deepEqual(
-    [...r.out.matchAll(/\]7501;state=(\w+)/g)].map((x) => x[1]),
+    // The composer bar is a report of its own, told apart by its id.
+    [...r.out.matchAll(/\]7501;state=(\w+)\b(?!:id=composer)/g)].map((x) => x[1]),
     ["working", "done", "clear"],
   );
   assert.ok(!r.out.includes("]2;") && !r.out.includes("]99;"));

@@ -270,11 +270,14 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
         let _ = try std.sys.Stdio.write_out("${full.enter()}\u{1b}[H\u{1b}[2J")
     }
     v.links = hyperlinks_on(t.set)?
+    v.look = md_look(t.set)
     v.urls = if t.set.value("tui", "showLinkUrl") is .Some(u) { u.as_bool() ?? true } else { true }
     v.rate_shown = t.set.yes("composer", "tokenRate")
     v.cache_marked = t.set.yes("display", "cacheMissMarker")
     v.reads_thoughts = t.set.word("", "speech", "mode", "assistant") == "all"
     v.status_delay = t.set.number(-1.0, "display", "requestStatusDelaySeconds", 60.0).to_i64()
+    v.read_shown = knob_on(t.kept.root, "read", "toolResultPreview", false)
+    v.read_marked = knob_on(t.kept.root, "read", "renderMarkdown", false)
     v.activity = t.set.word("", "display", "toolActivity", "detailed")
     if links_on(t.set) { v.claimed = [x.as_str() ?? "" for x in ext_named(t.mind.desk, "linkSchemes")] }
     let reach = match t.kept.network { .None => "no network", .Local => "this computer only", .All => "full network" }
@@ -289,6 +292,8 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
     }
     if !t.fleeting && start_news_of_us(t.set, t.mind.me) is .Some(news) { v.say("$DIM${plain(news)}$OFF\n")? }
     if v.screen && !t.fleeting { let news = packs_news(t.kept.root, start_pack_news(t.set), t.mind.me); if !news.is_empty() { v.say("$DIM$news$OFF\n")? } }
+    let round = t.set.list("chat", "cycle")
+    if v.screen && t.set.yes("startup", "modelScopeNotice") && !t.set.on_or("startup", "quiet", false) && !round.is_empty() { v.say("${DIM}/model next goes round: ${plain(std.text.join(round, ", "))}$OFF\n")? }
     let had = exchanges(t.name)
     let past: Vec<str> = []
     if v.screen { past = asked_before(t.kept.root) }
@@ -316,12 +321,14 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
     for said in line.bind()? { v.say("${DIM}keybindings: ${plain(said)}$OFF\n")? }
     t.ext_begin(mut v)?
     if links_on(t.set) && !ext_named(t.mind.desk, "linkSchemes").is_empty() && key_bytes("alt-o") is .Some(k) { line.keys.push((k, "/links")) }
-    let foot = if v.screen { t.foot() } else { "" }
+    let foot = if v.screen { t.tell_bar(); t.foot() } else { "" }
     if !t.draft.is_empty() { if v.screen { line.put(t.draft) } else { v.say("${plain(t.draft)}\n")? }; t.draft = "" }
     let to = Way {}
     let next_at: i64 = 0
     // When a talk that waits is summed up (compaction.idle_*).
     let idle_at: i64 = 0
+    // When a chat that waits says where it stands (recap.*).
+    let recap_at: i64 = 0
     while true {
         // What was folded and scrolled during the turn stays so at the prompt.
         if v.full.on { line.full = v.full.clone(); v.full.on = false }
@@ -332,17 +339,21 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
             let scheduled: i64 = if t.every > 0 { next_at } else { 0 }
             let warm: i64 = warm_due(t.mind.desk, t.set)
             let due: i64 = scheduled
-            for x in [idle_at, warm] { if x > 0 && (due == 0 || x < due) { due = x } }
+            for x in [idle_at, warm, recap_at] { if x > 0 && (due == 0 || x < due) { due = x } }
             let got = if v.screen { type_line(mut line, typed, t.kept.root, t.mind.desk, commands, due, foot, t.mind.me, t.writing())? } else { match next_line(mut input)? { .Some(l) => Typed.Text { text: l.clone() }, .None => Typed.End } }
             match got {
                 .Text { text: said } => text = said.clone(),
-                .End => if v.screen && t.ext_stays(v)? { continue } else { break },
+                .End => if v.screen && t.ext_stays(v)? { continue } else if !v.screen && t.shop.job_owed() { text = "A background job has ended or has something to report." } else { break },
                 .Due => {
                     let now = std.sys.Clock.wall().ns
                     if scheduled > 0 && now >= scheduled {
                         next_at = now + t.every.to_i64() * 1_000_000_000
                         text = t.again_ask.clone()
                         v.say("› ${plain(text)}\n")?
+                    } else if recap_at > 0 && now >= recap_at {
+                        recap_at = 0
+                        if line.text.is_empty() { if (try t.recap(v)) is .Err(e) { v.say("${DIM}${plain(e.why)}$OFF\n")? } }
+                        continue
                     } else if idle_at > 0 && now >= idle_at {
                         idle_at = 0
                         if line.text.is_empty() { if (try t.idle_room(mut v)) is .Err(e) { v.say("$RED${plain(e.why)}$OFF\n")? } }
@@ -354,7 +365,7 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
                 },
                 .Picture => { match (try t.pasted()) { .Ok(path) => line.put("@$path "), .Err(e) => v.say("$RED${plain(e.why)}$OFF\n")? }; continue },
                 .Find => { if choose_one("Search what you asked ·", newest_first(line.past), "", 0) is .Some(p) { line.text = line.past[line.past.len() - 1 - p.at].clone(); line.at = line.text.len() }; continue },
-                .Order { text: said } => { if (try t.command_line(said, mut v)) is .Err(e) { v.say("$RED${plain(e.why)}$OFF\n")? }; if !t.draft.is_empty() { line.put(t.draft); t.draft = "" }; line.vim = t.set.yes("chat", "vim"); foot = t.foot(); continue },
+                .Order { text: said } => { if (try t.command_line(said, mut v)) is .Err(e) { v.say("$RED${plain(e.why)}$OFF\n")? }; if !t.draft.is_empty() { line.put(t.draft); t.draft = "" }; line.vim = t.set.yes("chat", "vim"); t.tell_bar(); foot = t.foot(); continue },
                 .Editor => { match (try t.edited(line.text)) { .Ok(new) => { line.text = new.clone(); line.at = new.len() }, .Err(e) => v.say("$RED${plain(e.why)}$OFF\n")? }; continue },
             }
         }
@@ -374,7 +385,7 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
         if !words.starts_with("/") || words.contains("\n") {
             t.turn(text, mut v)?
             t.follow(mut v)?
-            if v.screen { foot = t.foot() }
+            if v.screen { t.tell_bar(); foot = t.foot(); recap_at = recap_due(t) }
             let room = t.mind.how.room
             idle_at = if room.on && room.idle && t.mind.used() >= room.idle_tokens { std.sys.Clock.wall().ns + room.idle_seconds.to_i64() * 1_000_000_000 } else { 0 }
             continue
@@ -389,7 +400,7 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
             .Err(e) => v.say("$RED${plain(e.why)}$OFF\n")?,
         }
         if !t.draft.is_empty() { if v.screen { line.put(t.draft) } else { v.say("${plain(t.draft)}\n")? }; t.draft = "" }
-        if v.screen { foot = t.foot(); line.vim = t.set.yes("chat", "vim") }
+        if v.screen { t.tell_bar(); foot = t.foot(); line.vim = t.set.yes("chat", "vim") }
         if t.every > 0 && next_at == 0 { next_at = std.sys.Clock.wall().ns + t.every.to_i64() * 1_000_000_000 }
     }
     if t.set.yes("chat", "memory") && !one_of(["off", "decisions"], memory_kind(t.kept.root)) && !t.fleeting && exchanges(t.name).len() >= had.len() + 2 {
@@ -400,6 +411,7 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
     t.memory_closes()
     if to.nowhere() { t.ext_over(v)? }
     tell("clear", "", false)
+    Addons.note("bar_sent", "")
     let _ = t.end_live()
     hush(t.mind.desk)
     for f in ["voice", "listening"] { let _ = try std.sys.Fs.remove(std.path.join(t.mind.desk, f)) }
@@ -549,6 +561,8 @@ pub fn Talk.turn(mut t: Talk, text: str, mut v: View) needs { Machine, std.sys.S
     t.ext_show(v)?
     let listed = std.json.encode(t.shop.steps())
     if t.kept.engine is .Local && t.mind.before_task(t.set, prompt, mut v)? is .Some(note) { prompt.push("\n\n$note") }
+    // A saved secret leaves as its placeholder, however it got into the words.
+    prompt = start_veiled(t.kept.root, prompt)
     let went: Result<str, Failed> = if t.kept.engine is .Local { try t.mind.converse(t.shop, prompt, mut t.messages, mut v) } else { try t.elsewhere(prompt, mut v) }
     t.mind = mind
     t.messages[0] = system

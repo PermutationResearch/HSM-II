@@ -6,7 +6,7 @@ namespace agent
 // settings; a project cannot choose where our questions go.
 
 /// Those we ask with a key or an address of the person's, best first.
-priv const ENGINES: [str; 22] = ["searxng", "brave", "tavily", "exa", "perplexity", "tinyfish", "sofya", "firecrawl", "keenable", "jina", "kagi", "parallel", "anthropic", "ollama", "zai", "synthetic", "mojeek", "deepseek", "openai", "gemini", "hackernews", "duckduckgo"]
+priv const ENGINES: [str; 23] = ["searxng", "brave", "tavily", "exa", "perplexity", "tinyfish", "sofya", "firecrawl", "keenable", "jina", "kagi", "parallel", "anthropic", "ollama", "zai", "synthetic", "mojeek", "deepseek", "moonshot", "openai", "gemini", "hackernews", "duckduckgo"]
 /// Those that answer without one.
 priv const KEYLESS: [str; 6] = ["duckduckgo", "exa", "parallel", "firecrawl", "keenable", "hackernews"]
 
@@ -46,6 +46,7 @@ priv fn WebAsk.has(a: WebAsk, engine: str) -> str needs { std.sys.Env } {
         "mojeek" => env_key(["MOJEEK_API_KEY"]),
         // As with Anthropic: a chat's key is used for searching only when the engine is named.
         "deepseek" => env_key(["DEEPSEEK_SEARCH_API_KEY"]),
+        "moonshot" => env_key(["MOONSHOT_SEARCH_API_KEY"]),
         "openai" => env_key(["OPENAI_SEARCH_API_KEY"]),
         "gemini" => env_key(["GEMINI_SEARCH_API_KEY"]),
         _ => "",
@@ -250,6 +251,7 @@ priv fn Shop.ask_engine(s: Shop, a: WebAsk, engine: str, keyless: bool) -> WebRe
         },
         "anthropic" => s.claude_search(a, key, mut f)?,
         "deepseek" => s.start_deepseek_search(a, key, mut f)?,
+        "moonshot" => s.start_moonshot_search(a, key, mut f)?,
         "openai" => s.start_openai_search(a, key, mut f)?,
         "gemini" => s.start_gemini_search(a, key, mut f)?,
         "ollama" => {

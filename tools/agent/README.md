@@ -372,6 +372,15 @@ The tools have the settings of omp, under its names, such as
   `lsp.lazy false` starts the project's language servers at once. Outside a
   repository, the one repository below is where Git work happens
   (`git.childRepoDiscovery`).
+- `read.toolResultPreview` shows the start of what was read, and
+  `read.renderMarkdown` a Markdown file as it is meant to look.
+- `launch.persist` lets a named job outlive the chat; with
+  `launch.ownerNotifications` false such a job's end is not told to the model.
+  With `async.printWake`, a piped run waits for its jobs and gives the model one
+  more turn.
+- omp's argument names are taken too: `pty` (bash), `case` (grep), `file`,
+  `new_name`, `query`, `apply` and `payload` (lsp). A rename is not previewed:
+  `apply: false` changes nothing and says so.
 - `tools.format` writes the tools and their calls as text, in one of omp's
   dialects (`hermes`, `qwen3`, `glm`, `kimi`, `xml`, `anthropic`, `deepseek`,
   `harmony`, `gemini`, `gemma`, `minimax`); a model with `supportsTools: false` in
@@ -381,7 +390,7 @@ The tools have the settings of omp, under its names, such as
   the reply (`edit.recoverInlineEdits`). Such a call passes the
   same approval, plan and sandbox checks as any. One in a code fence, a quoted
   line, backticks or after a quotation mark is not run; a model that repeats a
-  call bare from a file or page still has it run, as in omp.
+  call bare from a file or page still has it run.
 - `read` gives 300 lines (`read.defaultLimit`), numbered unless
   `read.lineNumbers` is false. omp leaves the numbers off.
 - `web_search` takes `recency`, `max_tokens`, `temperature` and
@@ -585,10 +594,14 @@ talk. A chat on another computer uses them with a provider of this kind:
 }
 ```
 
-Over a plain `http://` address (a tunnel such as WireGuard), its requests after
-the first upload only what changed, through `/v1/tunnel`;
-`providers.delta_tunnel` set to `false` turns that off. The tunnel's frames are
-our own, so it works between our chat and our gateway only.
+Its requests after the first upload only what changed, through `/v1/tunnel`
+(over `https://` this needs OpenSSL's `openssl`); `providers.delta_tunnel` set to
+`false` turns that off. The tunnel's frames are our own, so it works between our
+chat and our gateway only.
+
+Stopping an answer, or a chat that is killed, ends the request at the model's
+server, so no more is generated. A server that has not begun to write when its
+chat is killed outright, without the tunnel, is noticed at its next piece.
 
 `--clients` names more tokens, each for some models and accounts. Only the
 SHA-256 of a token is in the file, which is read again for each request:
@@ -1628,6 +1641,17 @@ rights. Of omp's start flags, `-p`, `--goal`, `--allow-home`, `--plugin-dir`,
 `--agent-name` (rules may name `agents:`), `--prewalk`, `--no-pty`,
 `--provider-session-id` and `--from-claude` are taken too; a chat started in your
 home folder goes to an empty one unless `--allow-home` is given.
+
+`agent secrets add NAME` keeps a value (`--stdin` for a pipe) that the model
+sees only as `$$NAME$$`: say `@s:NAME` in a chat, and a tool gets the value
+itself. Text a tool returns is hidden again. Unlike omp, pasted text is not
+looked through for things that resemble a secret; `list`, `rm` and `rename`
+manage them, and `secrets.enabled: "off"` turns the placeholders off.
+
+`agent cleanse` runs the checkers it finds in `package.json`, `Cargo.toml`,
+`go.mod` and Python projects, inside the usual limits and with no network, and
+has a chat mend what fails (`-t` also tests, `-a` without asking which, `-n`
+helpers, `-m` the model, or say what to fix).
 
 ## compress, ttsr, find, render, clip and dry-balance
 
