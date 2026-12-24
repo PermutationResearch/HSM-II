@@ -15,6 +15,9 @@ what we use `ovnfs` for.
     checkout diff fix-dates --since 1             what changed after snapshot 1
     checkout fork fix-dates --at 1 --name other   a second checkout from there
     checkout run -- npm test                      run in a copy, deleted afterwards
+    checkout new --from 2                         open snapshot 2 again, even after rm
+    checkout drop 2                               release snapshot 2
+    checkout explain target/x                     which class a path gets, and why
     checkout apply fix-dates --branch dates       put its commits on a branch
 
     blood build -o checkout
@@ -40,10 +43,32 @@ what we use `ovnfs` for.
 ## Snapshots and forks
 
 A snapshot holds the files that count as changes, and the commit the checkout
-stood on. A fork copies the whole checkout, with its snapshots. With `--at` those
-files and that commit are put back, while package folders and ignored files come
-along as they are now. Snapshots go when their checkout is deleted, so `rm` asks
-for `--force`.
+stood on. Its number is never given twice. A fork copies the whole checkout, with
+its snapshots. With `--at` those files and that commit are put back, while
+package folders and ignored files come along as they are now.
+
+`rm` keeps the snapshots, and `ls NAME` still lists them. `new --from 2` opens
+one in a new checkout, and counts changes from where the first one did, so
+`apply` carries them. `drop 2` releases it, in every fork that has it.
+
+## Path rules
+
+    checkout new . --rule "hidden docs/private" --rule "cache target"
+
+- `hidden`: left out of the checkout, like a secret.
+- `local`: copied, ignored or not, and changes to it stay in the checkout.
+- `cache`: an ignored file or folder that is a link to the folder's own, so
+  **writes in the checkout change your files**. Both sides see each other at once.
+
+Rules come from `.checkout-rules` in the folder, one a line, or else from the
+`rules:` block of `.o2/ovnfs.yml`, then from `--rule`; the last one that matches
+wins. Patterns are those of `.gitignore`, without `!`. They are fixed when the
+checkout opens. No rule brings a secret in. A rule inside an ignored folder
+must name the path without `*`.
+
+`explain [DIR|CHECKOUT] PATH` prints the class of a path and what decided it.
+`--take SRC:PATH` copies a file or folder from anywhere to PATH in the checkout,
+where it stays. `run` takes `--name`, `--rule` and `--take` too.
 
 ## Throwaway runs
 
@@ -70,11 +95,11 @@ are.
 
 ## Not carried over from ovnfs
 
-Checkouts on other machines, sharing with a microVM, snapshots that outlive their
-checkout, and Windows. A repository inside the folder is left out and named when you open the
-checkout.
+Checkouts on other machines, sharing with a microVM, and Windows. A repository
+inside the folder is left out and named when you open the checkout.
 
-`rm` deletes for good, so it asks for `--force` if changes were not applied.
+`rm` deletes the files for good, so it asks for `--force` if changes were neither
+applied nor in a snapshot.
 
 ## Speed
 

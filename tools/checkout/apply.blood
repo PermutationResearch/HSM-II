@@ -1,8 +1,8 @@
 namespace checkout
 
-/// Kept to the checkout: an agent's notes in its copy of the issue ledger
-/// would overwrite what others wrote meanwhile.
-priv fn is_local(path: str) -> bool { path.starts_with(".beads/") }
+/// Kept to the checkout: what a rule does not class as source. The issue ledger
+/// is one, since an agent's copy would overwrite what others wrote meanwhile.
+priv fn is_local(r: Record, path: str) -> bool { class_of(r.rules, path, false) != "source" }
 
 /// What was changed in the checkout, and how many changes stay there.
 pub fn Places.work_done(p: Places, r: Record) -> (str, Vec<Change>, u64) needs { Disk } fails { Refused } {
@@ -10,7 +10,7 @@ pub fn Places.work_done(p: Places, r: Record) -> (str, Vec<Change>, u64) needs {
     let now = repo.snapshot()?
     let out: Vec<Change> = []
     let local: u64 = 0
-    for c in repo.changes(r.base, now)? { if is_local(c.path) { local += 1 } else { out.push(c.clone()) } }
+    for c in repo.changes(r.base, now)? { if is_local(r, c.path) { local += 1 } else { out.push(c.clone()) } }
     (now, out, local)
 }
 
@@ -24,7 +24,7 @@ pub fn Places.patch(p: Places, r: Record, binary: bool) needs { Disk } fails { R
     args.push(now)
     args.push("--")
     let any = false
-    for c in repo.changes(r.base, args[args.len() - 2])? { if !is_local(c.path) { args.push(c.path.clone()); any = true } }
+    for c in repo.changes(r.base, args[args.len() - 2])? { if !is_local(r, c.path) { args.push(c.path.clone()); any = true } }
     if any { repo.show(args)? }
 }
 

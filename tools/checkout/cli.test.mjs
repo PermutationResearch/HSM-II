@@ -392,9 +392,60 @@ test("snapshots can be listed, compared with and forked from", (t) => {
 
   assert.equal(l.run("fork", "c", "--name", "then").status, 1);
   assert.equal(l.run("fork", "c", "--at", "9").status, 1);
-  assert.match(l.run("rm", "then").stderr, /snapshot/);
   l.ok("rm", "then", "--force");
   assert.equal(at("c", "a"), "3\n");
+});
+
+test("removing a checkout keeps its snapshots, and one can be opened again", (t) => {
+  const l = lab(t, { a: "1\n", b: "b\n", ".env": "KEY=1\n", ".gitignore": "node_modules/\n" });
+  l.put("node_modules/m", "m");
+  l.ok("new", ".", "--name", "c");
+  l.edit("a", "2\n");
+  inside(l.work, "commit", "-qm", "two", "a");
+  l.edit("new", "n\n");
+  assert.equal(l.ok("snap", "c", "-m", "keep me"), "1");
+  // What a snapshot holds is not lost, so this needs no --force.
+  const gone = l.run("rm", "c");
+  assert.equal(gone.status, 0, gone.stderr);
+  assert.match(gone.stderr, /kept: snapshot\(s\) 1;/);
+  assert.equal(l.ok("ls"), "");
+  assert.match(l.ok("ls", "c"), /^1  \S+  keep me$/);
+  l.git("gc", "-q", "--prune=now");
+
+  l.ok("new", "--from", "1", "--name", "c");
+  const read = (p) => readFileSync(join(l.work, p), "utf8");
+  assert.deepEqual(
+    [read("a"), read("b"), read("new"), read("node_modules/m")],
+    ["2\n", "b\n", "n\n", "m"],
+  );
+  assert.ok(!existsSync(join(l.work, ".env")));
+  assert.equal(inside(l.work, "log", "-1", "--format=%s"), "two");
+  assert.deepEqual(l.ok("diff", "c").split("\n"), ["M\ta", "A\tnew"]);
+  l.ok("apply", "c");
+  assert.deepEqual([l.has("a"), l.has("new")], ["2\n", "n\n"]);
+  assert.equal(l.ok("snap", "c"), "2", "a number is not given twice");
+  assert.equal(l.run("new", "--from", "1", "--rev", "HEAD").status, 2);
+  assert.equal(l.run("new", "--from", "7").status, 1);
+});
+
+test("a dropped snapshot is gone, from the forks and the removed checkouts too", (t) => {
+  const l = lab(t, { a: "1\n" });
+  l.ok("new", ".", "--name", "c");
+  l.ok("snap", "c", "-m", "one");
+  l.ok("snap", "c", "-m", "two");
+  l.ok("fork", "c", "--name", "d");
+  l.ok("rm", "c");
+  l.ok("drop", "1");
+  assert.match(l.ok("ls", "d"), /^2  /);
+  assert.match(l.ok("ls", "c"), /^2  /);
+  assert.equal(l.run("new", "--from", "1").status, 1);
+  assert.equal(l.run("drop", "1").status, 1);
+  l.ok("rm", "d");
+  l.ok("drop", "2");
+  assert.deepEqual(
+    readdirSync(join(l.root, "state")).filter((n) => n.startsWith(".kept")),
+    [],
+  );
 });
 
 test("a fork that cannot be made leaves nothing behind", (t) => {
@@ -544,3 +595,83 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"])
     await settled(() => readdirSync(join(l.root, "work")).length === 0);
     assert.equal(l.ok("ls"), "");
   });
+
+test("rules hide paths, keep changes local, and share caches with the folder", (t) => {
+  const l = lab(t, {
+    ".gitignore": "target/\nmine/\nnode_modules/\n",
+    ".checkout-rules": "# ours\nhidden secret\nlocal /notes\ncache target\nlocal mine\n",
+    "a/secret": "s\n",
+    "notes/n": "1\n",
+    src: "1\n",
+    "docs/big.bin": "b\n",
+  });
+  l.put("target/built", "old\n");
+  l.put("mine/m", "1\n");
+  l.put("mine/server.pem", "KEY");
+  l.ok("new", ".", "--name", "c", "--rule", "hidden *.bin");
+  const here = (p) => existsSync(join(l.work, p));
+  assert.deepEqual(["a/secret", "docs/big.bin", "mine/server.pem", "mine/m"].map(here), [
+    false,
+    false,
+    false,
+    true,
+  ]);
+  assert.equal(readlinkSync(join(l.work, "target")), join(l.src, "target"));
+  l.edit("target/built", "new\n");
+  assert.equal(l.has("target/built"), "new\n", "a cache is the folder's own");
+  l.edit("mine/m", "2\n");
+  l.edit("notes/n", "2\n");
+  l.edit("src", "2\n");
+  l.edit("a/secret", "made up\n");
+  assert.equal(inside(l.work, "status", "--short", "target"), "");
+  assert.equal(l.ok("apply", "c"), "M\tsrc");
+  assert.deepEqual([l.has("notes/n"), l.has("mine/m"), l.has("a/secret")], ["1\n", "1\n", "s\n"]);
+  l.ok("rm", "c", "--force");
+  assert.equal(l.has("target/built"), "new\n", "removing a checkout leaves the cache");
+  assert.match(l.run("new", ".", "--rule", "cache src").stderr, /Git tracks|does not ignore/);
+  assert.match(l.run("new", ".", "--rule", "gone x").stderr, /not a rule/);
+});
+
+test("explain names the class of a path and what decided it", (t) => {
+  const l = lab(t, {
+    ".gitignore": "out/\n",
+    ".o2/ovnfs.yml": "rules: |\n  # ovnfs rules\n  local /keep\n",
+  });
+  const say = (...a) => l.ok("explain", ...a).split("\t");
+  assert.deepEqual(say("keep/x").slice(0, 2), ["local", "keep/x"]);
+  assert.match(say("keep/x")[2], /`local \/keep` \(\.o2\/ovnfs\.yml\)/);
+  assert.equal(say("sub/keep")[0], "source");
+  assert.equal(say(".env")[0], "hidden");
+  assert.equal(say(".env", "--rule", "local .env")[0], "hidden");
+  assert.equal(say("node_modules/x")[0], "cache");
+  assert.equal(say("out/x")[0], "ignored");
+  assert.equal(say("src/a.log", "--rule", "hidden **/*.log")[0], "hidden");
+  l.ok("new", ".", "--name", "c", "--rule", "cache out");
+  assert.equal(say("c", "out/x")[0], "cache");
+  assert.equal(say("c", "out/x", "--rule", "hidden out")[0], "hidden");
+});
+
+test("files from elsewhere can be taken into a checkout, and stay there", (t) => {
+  const l = lab(t, { a: "1\n", ".env": "K=1\n" });
+  writeFileSync(join(l.root, "outside"), "o\n");
+  l.ok("new", ".", "--name", "c", "--take", `${join(l.root, "outside")}:in/taken`);
+  assert.equal(readFileSync(join(l.work, "in/taken"), "utf8"), "o\n");
+  l.edit("in/taken", "changed\n");
+  assert.equal(l.ok("diff", "c"), "");
+  assert.equal(l.run("new", ".", "--take", ".env:x").status, 2);
+  assert.equal(l.run("new", ".", "--take", `${join(l.root, "outside")}:../x`).status, 2);
+  const r = l.ok(
+    "run",
+    "--name",
+    "r",
+    "--take",
+    `${join(l.root, "outside")}:t`,
+    "--rule",
+    "hidden a",
+    "--",
+    "sh",
+    "-c",
+    "cat t; ls; pwd",
+  );
+  assert.match(r, /^o\nt\n.*\/work\/r$/);
+});

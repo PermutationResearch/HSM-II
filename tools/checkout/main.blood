@@ -19,6 +19,19 @@ priv enum Command {
         rev: str = "",
         @cli.Command(help: "Bring this ignored file or folder too", value_name: "PATH")
         with: Vec<str>,
+        @cli.Command(help: "Start from this snapshot; its checkout may be gone", value_name: "SNAPSHOT")
+        from: Option<u64>,
+        @cli.Command(help: "Copy SRC to PATH in the checkout", value_name: "SRC:PATH")
+        take: Vec<str>,
+        @cli.Command(help: "`hidden`, `local` or `cache`, then a pattern", value_name: "LINE")
+        rule: Vec<str>,
+    },
+    /// Show which class a path gets, and which rule decided.
+    Explain {
+        @cli.Command(positional: true, value_name: "[DIR|CHECKOUT] PATH")
+        words: Vec<str>,
+        @cli.Command(help: "Try this rule too", value_name: "LINE")
+        rule: Vec<str>,
     },
     /// Show what was changed in a checkout.
     Diff {
@@ -68,6 +81,11 @@ priv enum Command {
         rev: str = "",
         @cli.Command(help: "Bring this ignored file or folder too", value_name: "PATH")
         with: Vec<str>,
+        name: Option<str>,
+        @cli.Command(help: "Copy SRC to PATH in the checkout", value_name: "SRC:PATH")
+        take: Vec<str>,
+        @cli.Command(help: "`hidden`, `local` or `cache`, then a pattern", value_name: "LINE")
+        rule: Vec<str>,
         @cli.Command(help: "Do not delete the checkout")
         keep: bool,
         @cli.Command(positional: true, trailing_var_arg: true, value_name: "COMMAND")
@@ -78,7 +96,12 @@ priv enum Command {
         @cli.Command(positional: true)
         dir: Option<str>,
     },
-    /// Delete a checkout.
+    /// Release a snapshot.
+    Drop {
+        @cli.Command(positional: true)
+        snapshot: u64,
+    },
+    /// Delete a checkout. Its snapshots stay.
     Rm {
         @cli.Command(positional: true)
         name: str,
@@ -104,17 +127,15 @@ priv fn lines_of(changes: Vec<Change>) -> str { std.text.join(["${c.kind}\t${c.p
 
 priv fn listed(r: Record, dirty: bool) -> Listed { Listed { name: r.name.clone(), path: r.path.clone(), source: r.source.clone(), created: r.created.clone(), dirty } }
 
-/// The record goes last, so that a stopped removal can be repeated.
-priv fn Places.drop(p: Places, r: Record) needs { Disk } fails { Refused, std.sys.IoError } {
-    discard(p.work, r.path)?
-    std.sys.Fs.remove_tree(std.path.join(p.state, r.name))?
+priv fn list_snaps(snaps: Vec<Snap>, json: bool) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if json { say("{\"snapshots\":${std.json.encode(snaps)}}")? } else { for s in snaps { say("${s.id}  ${s.created}  ${s.label}")? } }
 }
 
 priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals } fails { Refused, std.sys.IoError } {
     let p = places()?
     match c.command {
-        .New { dir, name, rev, with } => {
-            let made = p.open(Wish { dir: dir.clone(), name: name.clone(), rev: rev.clone(), with: with.clone() })?
+        .New { dir, name, rev, with, from, take, rule } => {
+            let made = p.open(Wish { dir: dir.clone(), name: name.clone(), rev: rev.clone(), with: with.clone(), from, take: take.clone(), rules: rule.clone() })?
             let r = made.record
             if c.json {
                 say("{\"checkout\":${std.json.encode(listed(r, false))},\"files\":${made.files},\"caches\":${made.caches},\"left_out\":${std.json.encode(made.left_out)}}")?
@@ -182,23 +203,42 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals } fails {
             let made = p.fork(r, name, at)?
             say(if c.json { "{\"checkout\":${std.json.encode(listed(made, !p.work_done(made)?.1.is_empty()))}}" } else { "${made.name}  <-  $from\n  ${made.path}" })?
         },
-        .Run { dir, rev, with, keep, words } => {
+        .Run { dir, rev, with, name, take, rule, keep, words } => {
             if words.is_empty() { fail Refused { why: "say what to run: checkout run -- COMMAND" } }
             // From here on, being stopped must not leave the checkout behind.
             let watch = std.sys.Signals.open([.Int, .Term, .Hup])?
             defer { let _ = try std.sys.Signals.close(move watch) }
-            let made = p.open(Wish { dir: dir.clone(), name: .None, rev: rev.clone(), with: with.clone() })?.record
+            let made = p.open(Wish { dir: dir.clone(), name: name.clone(), rev: rev.clone(), with: with.clone(), take: take.clone(), rules: rule.clone() })?.record
             let code = try attend(words, made.path, watch)
-            if keep { std.sys.Stdio.eprintln("kept: ${made.path}") } else { p.drop(made)? }
+            // The command may have taken snapshots, which outlive it.
+            if keep { std.sys.Stdio.eprintln("kept: ${made.path}") } else { p.retire(p.find(made.name)?)? }
             let ended = code?
             return if ended >= 0 && ended < 256 { ended.to_u8() } else { 255 }
+        },
+        .Explain { words, rule } => {
+            if words.is_empty() || words.len() > 2 { fail Refused { why: "checkout explain [DIR|CHECKOUT] PATH" } }
+            let about = if words.len() == 2 { words[0].clone() } else { "." }
+            let found = if is_name(about) && kind_of(std.path.join(p.state, "$about/record.json")) is .Some(_) {
+                let r = p.find(about)?.clone()
+                for extra in rules_of("/dev/null", rule.clone())? { r.rules.push(extra.clone()) }
+                explain(r.source, r.rules, words[words.len() - 1])?
+            } else {
+                let source = std.sys.Fs.resolve(about)?
+                explain(source, rules_of(source, rule.clone())?, words[words.len() - 1])?
+            }
+            say(if c.json { std.json.encode(found) } else { "${found.class}\t${found.path}\t${found.why}" })?
         },
         .Ls { dir } => {
             // A plain name is a checkout, if there is one; a folder can be given as ./name.
             if dir is .Some(d) && is_name(d) && kind_of(std.path.join(p.state, "$d/record.json")) is .Some(_) {
-                let snaps = p.find(d)?.snaps.clone()
-                if c.json { say("{\"snapshots\":${std.json.encode(snaps)}}")? } else { for s in snaps { say("${s.id}  ${s.created}  ${s.label}")? } }
+                list_snaps(p.find(d)?.snaps, c.json)?
                 return 0
+            }
+            // A removed checkout is still known by its name, for its snapshots.
+            if dir is .Some(d) && is_name(d) && kind_of(d) is .None {
+                let kept: Vec<Snap> = []
+                for h in p.records()? { if h.record.name == d { for s in h.record.snaps { kept.push(s.clone()) } } }
+                if !kept.is_empty() { list_snaps(kept, c.json)?; return 0 }
             }
             let only = match dir { .Some(d) => std.sys.Fs.resolve(d)?, .None => "" }
             let found: Vec<Listed> = []
@@ -211,16 +251,20 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals } fails {
                 for l in found { say("${l.name}  ${if l.dirty { "changed" } else { "unchanged" }}  ${l.source}\n  ${l.path}")? }
             }
         },
+        .Drop { snapshot } => p.release(snapshot)?,
         .Rm { name, force } => {
             let r = p.find(name)?
             let lock = hold(std.path.join(p.state, "$name/lock"))?
             defer std.sys.Fs.close_quiet(move lock)
             if !force {
                 let left = if r.landed.is_empty() { p.work_done(r)?.1.len() } else { p.loose(r, r.landed)?.len() }
-                if left > 0 { fail Refused { why: "$name has $left changed file(s) that were not applied; --force deletes them for good", exit: 1 } }
-                if !r.snaps.is_empty() { fail Refused { why: "$name has ${r.snaps.len()} snapshot(s), which go with it; --force deletes them for good", exit: 1 } }
+                // A snapshot of the files as they are keeps them.
+                let now = p.repo(r).snapshot()?
+                let saved = [s.id for s in r.snaps if s.tree == now]
+                if left > 0 && saved.is_empty() { fail Refused { why: "$name has $left changed file(s) that were not applied; --force deletes them for good", exit: 1 } }
             }
-            p.drop(r)?
+            p.retire(r)?
+            if !r.snaps.is_empty() { std.sys.Stdio.eprintln("kept: snapshot(s) ${std.text.join(["${s.id}" for s in r.snaps], ", ")}; `checkout new --from ID` opens one, `checkout drop ID` releases it") }
         },
     }
     0
