@@ -177,6 +177,7 @@ pub fn Places.unmount(p: Places, dir: str) needs { Disk } fails { Refused, std.s
 /// Unmounts all that is served, then ends the server.
 pub fn Places.stop(p: Places) -> bool needs { Disk } fails { Refused, std.sys.IoError } {
     for m in p.mounts()? { p.unmount(m.dir)? }
+    p.unshare_all()?
     p.control("stop").is_some()
 }
 

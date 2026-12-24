@@ -12,7 +12,7 @@ pub fn Places.keep_links(p: Places, r: Record) needs { Disk } fails { Refused, s
     for remote in r.remotes {
         if remote.socket.is_empty() { continue }
         let lock = std.path.join(p.state, "${r.name}/${remote.host}.lock")
-        if free(lock) is .None { continue }
+        if !free(lock) { continue }
         let log = std.path.join(p.state, "${r.name}/${remote.host}.log")
         let cmd = std.sys.command(program()?)
         for a in ["--state", p.state.clone(), "--mount", p.work.clone(), "link-serve", r.name.clone(), remote.socket.clone()] { std.sys.arg(mut cmd, a) }
@@ -26,14 +26,6 @@ pub fn Places.keep_links(p: Places, r: Record) needs { Disk } fails { Refused, s
             },
         }
     }
-}
-
-/// The lock, if nobody holds it. Closing it gives it up.
-priv fn free(path: str) -> Option<()> needs { Disk } {
-    let fd = try { std.sys.Fs.open(path, .ReadWriteCreateNoFollow)? } catch { std.sys.IoError { .. } => return .None }
-    let taken = try std.sys.Fs.lock(fd, .ExclusiveNonBlocking)
-    std.sys.Fs.close_quiet(move fd)
-    if taken is .Ok(_) { .Some(()) } else { .None }
 }
 
 priv fn Places.wanted(p: Places, name: str, socket: str) -> Option<Remote> needs { Disk } fails { Refused } {

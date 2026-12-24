@@ -140,6 +140,13 @@ kept there. What it writes stays there, for `pull`. It also needs `git` there.
 
 The other machine needs `ssh` access, a POSIX shell and `tar`.
 
+`plan` also says, as `ovnfs plan` does, which of the files the upstream of your
+branch has as they are (`origin`) and which only this machine has (`here`); each
+package folder with the files that decide what is in it and a hash of them
+(`cache:` entries of `.o2/ovnfs.yml`, else the lockfiles beside the folder); and
+a `lock`, which changes with the rules and those hashes. `send` itself takes
+every file from here, and the lock is not the number ovnfs would give.
+
 - Secrets, hidden paths, ignored files, package folders and Git history are not
   sent. `plan` lists them, and warns about sent files that look like credentials.
   `attach . --to me@box` is another way to write `send`.
@@ -228,14 +235,16 @@ see it up to 5 seconds late. `smb` writes through.
 
 ## Sharing with a virtual machine (remote-fs)
 
-    checkout share c [--rw]      prints STATE/shares/c.sock and serves it until
-                                 stopped; read-only without --rw
+    checkout share c [--rw]      prints STATE/shares/c.sock and serves it in the
+                                 background; read-only without --rw
 
 It speaks remote-fs version 1, what `ovnfs share` serves to a virtual machine's
 shared home (`--remote-fs home:SOCK[:rw]`), written from ovnfs's public source
-(MIT). Only your own user may connect. **Untried against a virtual machine**: the
-test speaks the frames itself. Unlike `ovnfs share` it stays in the foreground;
-`--kernel`, for ovnfs's own guest kernel driver, is not there.
+(MIT). Only your own user may connect. It runs until the checkout is removed or
+`serve stop`; sharing again prints the same socket, and with the other of the two
+modes makes it anew. **Untried against a virtual machine**: the test speaks the
+frames itself. `--kernel`, for ovnfs's own guest kernel driver, is not there:
+it takes that driver and a virtual machine monitor with a device for it.
 
 With a second argument, `share c HOST[:PATH]` shows the checkout to another
 machine over ssh, as before.

@@ -69,6 +69,14 @@ pub enum Command {
         @cli.Command(positional: true)
         name: str,
     },
+    /// What `share` leaves running.
+    @cli.Command(hidden: true)
+    ShareServe {
+        @cli.Command(positional: true)
+        checkout: str,
+        @cli.Command(positional: true)
+        mode: str,
+    },
     /// What `send` runs on the other machine.
     @cli.Command(hidden: true)
     Receive {
@@ -265,7 +273,7 @@ pub enum Command {
     /// Print the version and the Blood it was built with.
     Version,
     /// Show a checkout to another machine, or with no HOST serve it over
-    /// remote-fs on a Unix socket; until stopped, read-only unless `--rw`.
+    /// remote-fs on a Unix socket, in the background; read-only unless `--rw`.
     Share {
         @cli.Command(positional: true)
         checkout: str,
