@@ -133,3 +133,82 @@ pub fn start_find(query: str, path: str, keywords: Vec<str>, json: bool, model: 
     if json { std.sys.Stdio.write_out("{\"query\":${std.json.encode(query)},\"text\":${std.json.encode(said)}}\n")? } else { std.sys.Stdio.write_out("${plain(said)}\n")? }
     0
 }
+
+/// The key a chat begins with: chats are spread over the keys of a provider,
+/// and one chat stays on its own.
+pub fn start_key(chat: str, keys: u64) -> u64 {
+    if keys < 2 { return 0 }
+    let sum = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(chat)))
+    let n: u64 = 0
+    for i in 0..8 { let b = sum.byte(i).to_u64(); n = n * 16 + if b >= 97 { b - 87 } else { b - 48 } }
+    n % keys
+}
+
+/// Which keys a provider's model has, and how chats would be spread over them.
+/// It reads and changes nothing, and shows no key.
+pub fn start_spread(model: str, url: str, count: u64, json: bool, me: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let a = aside("dry-balance", ".", .Local, model, url, me)?
+    let chosen = try a.mind.choice()
+    a.end()
+    let _ = try std.sys.Fs.remove_tree(a.mind.desk)
+    let c = chosen?
+    let keys = c.place.keys()?
+    // Stored accounts come last among the keys, in the order they are listed.
+    let named: Vec<str> = []
+    for acct in c.place.accounts { if !secret_get("agent-chat", "${host_of(c.place.url)}#$acct").is_empty() { named.push(acct.clone()) } }
+    let labels: Vec<str> = []
+    for k in 0..keys.len() {
+        let first = keys.len() - named.len()
+        labels.push(if k >= first && named.len() <= keys.len() { named[k - first].clone() } else { "default" })
+    }
+    let counts: Vec<u64> = [0 for _ in keys]
+    let n = std.num.clamp(count, 1, 10_000)
+    for i in 0..n { counts[start_key("chat-$i", keys.len())] += 1 }
+    if json {
+        let rows: Vec<str> = ["{\"account\":${std.json.encode(labels[k])},\"sessions\":${counts[k]}}" for k in 0..keys.len()]
+        std.sys.Stdio.write_out("{\"provider\":${std.json.encode(c.place.name)},\"sessions\":$n,\"accounts\":[${std.text.join(rows, ",")}]}\n")?
+        return 0
+    }
+    std.sys.Stdio.write_out("${c.place.name}: $n chats over ${keys.len()} key${if keys.len() == 1 { "" } else { "s" }}; a used-up one passes to the next\n")?
+    for k in 0..keys.len() { std.sys.Stdio.write_out("  ${plain(labels[k])}  ${counts[k]}\n")? }
+    0
+}
+
+priv fn start_last_clip() -> str needs { std.sys.Env } { std.path.join(std.path.parent(desk_of("x")) ?? ".", "last-recording") }
+
+/// Keeps where the newest recording is, for `clip`.
+pub fn start_recorded(file: str) needs { std.sys.Fs, std.sys.Env } {
+    let at = std.sys.Fs.resolve(file) ?? file
+    let _ = try std.sys.Fs.make_dir_all(std.path.parent(start_last_clip()) ?? ".")
+    let _ = try std.sys.Fs.write_atomic(start_last_clip(), at)
+}
+
+/// `agent clip`: the newest recording, or FILE, to a server the person set,
+/// after they have seen it and said yes.
+pub fn start_clip(file: str, title: str, description: str, server: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let path = if file.is_empty() { std.sys.Fs.read_text(start_last_clip()) ?? "" } else { file.clone() }
+    if path.is_empty() { fail Failed { why: "nothing is recorded yet: `agent sessions record FILE` records, or name a FILE" } }
+    let text = std.sys.Fs.read_text(path) ?? fail Failed { why: "cannot read $path" }
+    let set = settings(std.sys.Fs.resolve(".")?, "")?
+    let to = set.word(set.word(server, "stream", "serverUrl", ""), "stream", "relay", "")
+    if to.is_empty() {
+        std.sys.Stdio.write_out("$path\nit was not uploaded: set stream.serverUrl (or give --server) to a server of yours, such as one running `agent relay`\n")?
+        return 0
+    }
+    if !to.starts_with("https://") && !to.starts_with("http://127.0.0.1") && !to.starts_with("http://localhost") { fail Failed { why: "$to is not https, so the recording would travel in the open" } }
+    let head = "${if title.is_empty() { "" } else { "$title\n" }}${if description.is_empty() { "" } else { "$description\n" }}"
+    let all = "$head$text"
+    if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) { fail Failed { why: "uploading needs a person at a terminal, who reads it and says yes" } }
+    std.sys.Stdio.write_out("${plain(all)}\n\nThese ${all.len()} bytes go to $to, which keeps them unsealed: anyone with the address it gives can read them. Upload? Type yes: ")?
+    let typed = std.bytes.Bytes.new()
+    let _ = std.sys.Stdio.read_in(mut typed)?
+    if std.text.trim(std.text.from_utf8_lossy(typed.view_of())) != "yes" { std.sys.Stdio.eprintln("nothing was uploaded"); return 1 }
+    let base = std.text.trim_matches(to, "/")
+    let cmd = std.sys.command("/usr/bin/curl")
+    for a in ["-sS", "--fail", "--max-time", "60", "-X", "POST", "-H", "Content-Type: text/plain", "--data-binary", "@-", "--", "$base/clips"] { std.sys.arg(mut cmd, a) }
+    let ran = talk(cmd, all)?
+    if ran.code != 0 { fail Failed { why: "it was not taken: ${clip(std.text.trim(ran.note), 400)}" } }
+    let at = text_at(std.json.Value.parse(ran.text) ?? std.json.Value.Null, "url")
+    std.sys.Stdio.write_out("${if at.starts_with("/") { "$base$at" } else { plain(ran.text) }}\n")?
+    0
+}

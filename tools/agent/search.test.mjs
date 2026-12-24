@@ -290,3 +290,10 @@ test("web.fetch chooses who reads a page, and fetch.enabled whether any", async 
   l.settings({ fetch: { enabled: false } });
   assert.match((await s.call("read", { path: page })).text, /reading pages is turned off/);
 });
+
+test("--compact gives names and addresses only", async (t) => {
+  const l = await lab(t);
+  const r = await l.search(["--provider", "exa", "--compact"], { EXA_API_KEY: "k" });
+  assert.match(r.out, /1\. A title\n {3}https:\/\/ex\.org\/a\n/);
+  assert.doesNotMatch(r.out, /About it/);
+});

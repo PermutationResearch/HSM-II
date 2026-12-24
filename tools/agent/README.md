@@ -1287,3 +1287,25 @@ rights. Of omp's start flags, `-p`, `--goal`, `--allow-home`, `--plugin-dir`,
 `--agent-name` (rules may name `agents:`), `--prewalk`, `--no-pty`,
 `--provider-session-id` and `--from-claude` are taken too; a chat started in your
 home folder goes to an empty one unless `--allow-home` is given.
+
+## compress, ttsr, find, render, clip and dry-balance
+
+    agent compress FILE... [-i | -o OUT] [-r ROUNDS] [-m MODEL]
+    agent ttsr list|test SNIPPET|scan FOLDER [-r RULE] [--json] [-v]
+    agent find QUERY [FOLDER] [-k WORD] [--json]
+    agent render [CHAT]
+    agent clip [FILE] [-t TITLE] [-d TEXT] [--server URL]
+    agent dry-balance [MODEL] [--count N] [--json]
+
+`compress` asks a model to rewrite a file densely and then what the draft lost;
+a draft that still lacks something replaces nothing. `render` is `sessions show`
+and has no timing of tool calls.
+
+`clip` takes the newest `sessions record`. With no server set it only says where
+the file is. A server is `--server`, else `stream.serverUrl`, else
+`stream.relay`; you see the whole recording and type `yes` before it is sent.
+`agent relay` keeps recordings at `/clips/...`: **unsealed**, readable by anyone
+with the address, and only until the relay ends. Nothing goes to omp's service.
+
+Chats are spread over a provider's stored accounts: each chat begins on one and
+passes to the next when it is used up. `dry-balance` shows that spread.

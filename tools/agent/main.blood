@@ -195,6 +195,8 @@ priv enum Command {
         @cli.Command(short: "n", help: "How many results")
         limit: u64 = 8,
         dir: str = ".",
+        @cli.Command(help: "Names and addresses only")
+        compact: bool = false,
     },
     /// Ask one question about a folder. The model reads and searches, and changes nothing.
     Ask {
@@ -368,6 +370,8 @@ priv enum Command {
     Update {
         @cli.Command(positional: true, help: "The folder with the source, if it is not beside this program")
         from: str = "",
+        @cli.Command(short: "c", help: "Only say what there is")
+        check: bool = false,
     },
     /// Print what a shell needs to complete our commands: bash, zsh or fish.
     Completions {
@@ -403,6 +407,8 @@ priv enum Command {
         looking: bool = false,
         @cli.Command(help: "Run only this")
         run: str = "",
+        @cli.Command(short: "C", help: "The folder, as omp names it")
+        cwd: str = "",
     },
     /// The kinds of helper a chat may call in; `unpack` writes ours to change them.
     Kinds {
@@ -511,7 +517,7 @@ priv enum Command {
     Gateway {
         @cli.Command(positional: true)
         what: str = "serve",
-        @cli.Command(help: "Where it listens")
+        @cli.Command(short: "b", help: "Where it listens")
         bind: str = "127.0.0.1:4000",
         @cli.Command(help: "A file of more tokens, each for some models and accounts")
         clients: str = "",
@@ -577,7 +583,7 @@ priv enum Command {
         name: str = "",
         @cli.Command(positional: true, help: "Which key, if there are several")
         account: str = "",
-        @cli.Command(help: "Where it listens; 127.0.0.1:8765 if left out")
+        @cli.Command(short: "b", help: "Where it listens; 127.0.0.1:8765 if left out")
         bind: str = "",
         trust_proxy_headers: bool = false,
         regenerate: bool = false,
@@ -605,6 +611,12 @@ priv enum Command {
         @cli.Arg(help: "Show it as a page with charts, on --bind")
         serve: bool = false,
         bind: str = "127.0.0.1:3847",
+        @cli.Command(short: "p", help: "Serve the page on this port")
+        port: u64 = 0,
+        @cli.Command(help: "The address to serve on, with --port")
+        host: str = "127.0.0.1",
+        @cli.Command(short: "s", help: "Print the summary")
+        summary: bool = false,
     },
     /// How fast models answer: the first word, the pace, the cache, the cost.
     Bench {
@@ -784,6 +796,27 @@ priv enum Command {
         model: str = "",
         url: str = "http://127.0.0.1:11434/v1",
     },
+    /// Upload a recording to a server you set, after you have seen it.
+    Clip {
+        @cli.Command(positional: true, help: "Default: the newest `sessions record`")
+        file: str = "",
+        @cli.Command(short: "t")
+        title: str = "",
+        @cli.Command(short: "d")
+        description: str = "",
+        @cli.Command(help: "Else stream.serverUrl, else stream.relay")
+        server: str = "",
+    },
+    /// How chats would be spread over a provider's keys; changes nothing.
+    DryBalance {
+        @cli.Command(positional: true)
+        of: str = "",
+        @cli.Command(short: "m")
+        model: str = "",
+        count: u64 = 100,
+        json: bool = false,
+        url: str = "http://127.0.0.1:11434/v1",
+    },
     /// The kinds of helper (`list`), and their files written out to change (`unpack`).
     Agents {
         @cli.Command(positional: true, help: "unpack")
@@ -949,7 +982,7 @@ priv fn run(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.S
         .Token { provider, account, list } => token_cli(provider, account, list)?,
         .RenderSystem { dir, tool, tool_prompts } => render_system(dir, tool, tool_prompts)?,
         .Auth { what, file, show } => auth_cli(what, file, show)?,
-        .Search { query, provider, limit, dir } => search_cli(query, limit, provider, dir)?,
+        .Search { query, provider, limit, dir, compact } => search_cli(query, limit, provider, dir, compact)?,
         .Ask { question, dir, budget, minutes, engine, model, url, json, schema, think } => {
             ask(question, dir, engine_of(engine)?, model, url, Limits { budget, minutes }, json, me, schema, think)?
         },
@@ -978,7 +1011,7 @@ priv fn run(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.S
         .Ssh { what, host } => manage_hosts(what, host)?,
         .Schedule { what, name, say, dir, every, at } => schedule(what, name, say, dir, every, at, me)?,
         .Setup => setup()?,
-        .Update { from } => update(from, me)?,
+        .Update { from, check } => update(from, check, me)?,
         .Completions { shell } => {
             let kind: cli.Shell = match shell { "bash" => .Bash, "zsh" => .Zsh, "fish" => .Fish, _ => fail Failed { why: "it is agent completions bash, zsh or fish" } }
             std.sys.Stdio.write_out(cli.complete(cli.describe<Cli>("agent"), kind))?
@@ -991,13 +1024,15 @@ priv fn run(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.S
         },
         .Debug { name } => debug_report(name)?,
         .Try { tool, input, dir, change } => try_tool(tool, input, dir, change)?,
-        .Shell { dir, network, looking, run: command } => shell_here(dir, network_of(network)?, command, looking)?,
+        .Shell { dir, network, looking, run: command, cwd } => shell_here(if cwd.is_empty() { dir.clone() } else { cwd.clone() }, network_of(network)?, command, looking)?,
         .Kinds { what } => manage_kinds(what, "", false, false)?,
         .Agents { what, force, json, dir, user, project } => {
             if user && project { fail Failed { why: "--user or --project, not both" } }
             manage_kinds(if what.is_empty() { "list" } else { what.clone() }, if !dir.is_empty() { dir.clone() } else if project { std.path.join(std.sys.Fs.resolve(".")?, ".agent/agents") } else { "" }, force, json)?
         },
         .Shim { program, args } => start_shim(program, args)?,
+        .Clip { file, title, description, server } => start_clip(file, title, description, server)?,
+        .DryBalance { of, model, count, json, url } => start_spread(if model.is_empty() { of.clone() } else { model.clone() }, url, count, json, me)?,
         .Compress { files, out, in_place, rounds, agents: _, model, url } => start_compress_files(StartPress { files: [f.clone() for f in files], out: out.clone(), in_place, rounds, model: model.clone(), url: url.clone(), me: me.clone() })?,
         .Ttsr { what, snippet, file, rule, json, verbose, max_bytes } => start_ttsr(StartRules { what: what.clone(), snippet: snippet.clone(), file: file.clone(), rule: rule.clone(), json, verbose, max_bytes })?,
         .Seek { query, path, keyword, json, model, url } => start_find(query, path, [k.clone() for k in keyword], json, model, url, me)?,
@@ -1027,7 +1062,7 @@ priv fn run(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.S
             hold_room(RoomWords { desk: "", root: root.clone(), id: "stream-${Posix.pid()}", title: clip(if title.is_empty() { std.path.file_name(root) ?? "" } else { title.clone() }, 120), relay: relay_url(if server.is_empty() { set.word("", "stream", "relay", "") } else { server.clone() }), web: set.word("", "collab", "address", ""), bind: if bind.is_empty() { set.word("", "collab", "bind", "") } else { bind.clone() }, look: true, stream: true, me: me.clone(), hide: set.list("stream", "hide") })?
         },
         .Usage { provider, json } => usage_left(provider, json)?,
-        .Stats { days, json, serve, bind } => if serve { stand("usage", bind, .Usage, false)?; 0 } else { stats(days, json)? },
+        .Stats { days, json, serve, bind, port, host: at, summary } => if (serve || port > 0) && !summary && !json { stand("usage", if port > 0 { "$at:$port" } else { bind.clone() }, .Usage, false)?; 0 } else { stats(days, json)? },
         .Bench { models, prompt, times, profile, par, detailed, cache, bytes, prefix, max_tokens, service_tier, json, url } => bench(BenchWords { what: "speed", models: [ m.clone() for m in models ], url: url.clone(), me: me.clone(), json, par: std.num.clamp(if detailed && par < 2 { 4 } else { par }, 1, 64), most: max_tokens, tier: service_tier.clone(), profile: profile.clone(), prompt: prompt.clone(), times: std.num.min(times, 1000), detailed, cache, bytes: std.num.clamp(if cache && bytes == 32768 { 8192 } else { bytes }, 100, 4_000_000), prefix: if prefix.is_empty() { "" } else { file_text(prefix) ?? fail Failed { why: "cannot read $prefix" } } })?,
         .IfBench { models, turns, length, nya_max, seed, max_tokens, par, json, url } => bench(BenchWords { what: "follow", models: [ m.clone() for m in models ], url: url.clone(), me: me.clone(), json, par, most: max_tokens, turns: std.num.clamp(turns, 1, 200), length, sound: std.num.clamp(nya_max, 1, 100), seed })?,
         .WmBench { models, start, max, refine, seed, max_tokens, par, json, url } => bench(BenchWords { what: "span", models: [ m.clone() for m in models ], url: url.clone(), me: me.clone(), json, par, most: max_tokens, start, end: max, refine: std.num.min(refine, 10), seed })?,

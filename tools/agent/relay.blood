@@ -33,6 +33,7 @@ priv fn Relay.route(r: Relay, mut c: Caller) needs { Serving } fails { Wrong } {
     }
     let none = Wrong { status: 404, why: "there is nothing here" }
     let parts = std.text.split(c.path, "/")
+    if parts.len() >= 2 && parts[1] == "clips" { r.clips(mut c)?; return }
     if parts.len() != 4 || parts[1] != "r" || !room_name(parts[2]) { fail none }
     let folder = std.path.join(r.folder, parts[2])
     let hash = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(c.bearer())))
@@ -59,6 +60,29 @@ priv fn Relay.route(r: Relay, mut c: Caller) needs { Serving } fails { Wrong } {
         _ => fail none,
     }
     if c.status == 0 { c.answer(200, "{\"ok\":true}") }
+}
+
+/// Recordings put here to be read at their address. Unlike a room's words they
+/// are not sealed, and they go when the relay ends.
+priv fn Relay.clips(r: Relay, mut c: Caller) needs { Serving } fails { Wrong } {
+    let folder = std.path.join(r.folder, "clips")
+    let none = Wrong { status: 404, why: "there is nothing here" }
+    let failed = Wrong { status: 500, why: "it could not be kept" }
+    if c.method == "POST" && c.path == "/clips" {
+        if c.body.len() > 16_777_216 { fail Wrong { status: 413, why: "that is too long" } }
+        if (std.sys.Fs.list(folder) ?? []).len() >= MOST_ROOMS { fail Wrong { status: 503, why: "there are too many clips" } }
+        let text = std.text.from_utf8_lossy(c.body.view_of())
+        let name = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(text)))[0..32].clone()
+        if !(try { std.sys.Fs.make_dir_all(folder)?; std.sys.Fs.write_atomic(std.path.join(folder, name), text)?; true } catch { _ => false }) { fail failed }
+        c.answer(200, "{\"url\":\"/clips/$name\"}")
+        return
+    }
+    let parts = std.text.split(c.path, "/")
+    if c.method != "GET" || parts.len() != 3 || !room_name(parts[2]) { fail none }
+    let text = std.sys.Fs.read_text(std.path.join(folder, parts[2])) ?? fail none
+    let body = std.bytes.of_str(text)
+    c.begin(200, "text/plain; charset=utf-8", ["Content-Length: ${body.len()}", "X-Content-Type-Options: nosniff", "Referrer-Policy: no-referrer"])
+    c.send(body)
 }
 
 priv fn Relay.keep(r: Relay, folder: str, name: str, c: Caller, most: u64) needs { Machine } fails { Wrong } {
