@@ -337,3 +337,39 @@ priv fn bt_move_tab_to_window(mut app: BtApp, win_id: u64, idx: u64, to: Option<
     }
     .Ok(())
 }
+
+/// Takes a pane to a window, or to a session, that may not be shown: its program
+/// stays in `keep` and is attached where it arrives.
+priv fn bt_send_pane(mut app: BtApp, wi: u64, pane: PaneId, to_window: bool, name: str, mux: view BtMux, now_ns: u64) -> Result<(), str> needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let pi: u64 = bt_find_pane_idx(app.wins[wi].model.panes.view_of(), pane) ?? return .Err("there is no such pane")
+    let kept: str = app.wins[wi].model.panes[pi].kept.clone()
+    if kept.is_empty() { return .Err("without keep its program cannot move") }
+    let tab: BtSavedTab = BtSavedTab { nodes: [BtSavedNode { kept: kept.clone(), cwd: app.wins[wi].model.panes[pi].cwd.clone() }] }
+    let from: u64 = app.wins[wi].model.win_id
+    let goes: Option<u64> = .None
+    if to_window {
+        let id: u64 = std.num.parse_u64(name) ?? return .Err("there is no such window")
+        if bt_find_win_idx(app.wins.view_of(), id) is .None || id == from { return .Err("send it to another window") }
+        goes = .Some(id)
+    } else {
+        if app.extra.dir.is_empty() { return .Err("sessions are not kept here") }
+        if !bt_session_name_ok(name) { return .Err("a session name has 1 to 40 characters and no /") }
+        if app.wins[wi].model.session == name { return .Err("it is in that session") }
+        for i in 0u64..app.wins.len() {
+            if app.wins[i].model.session == name && !app.wins[i].model.is_quick { goes = .Some(app.wins[i].model.win_id) }
+        }
+    }
+    if goes is .Some(id) {
+        app.extra.alive = bt_all_kept(app)
+        if bt_build_tabs(mut app, id, [tab], mux, now_ns) == 0u64 { return .Err("it could not be shown there") }
+    } else {
+        let saved: BtSavedWindow = bt_read_session(app.extra.dir, name) ?? BtSavedWindow { session: name.clone() }
+        saved.tabs.push(tab)
+        bt_write_file(bt_session_path(app.extra.dir, name), std.json.encode(saved))
+    }
+    // The pane goes without its program being ended.
+    let now: u64 = bt_find_win_idx(app.wins.view_of(), from) ?? return .Ok(())
+    if bt_find_pane_idx(app.wins[now].model.panes.view_of(), pane) is .Some(p) { app.wins[now].model.panes[p].kept = "" }
+    bt_close_pane_force(mut app, from, pane, mux, now_ns)
+    .Ok(())
+}

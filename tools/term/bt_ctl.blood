@@ -37,6 +37,9 @@ priv const BT_CTL_HELP: str = "Tells the running Blood Terminal what to do.
   bterm ctl side                                 the side list: sessions, tabs, agents' words
   bterm ctl cursor | bounds                      the cursor's shape, the panes' rectangle
   bterm ctl click|pointer X Y | scroll X Y DY    the mouse in the window
+  bterm ctl inspect [--json]                     that, the layouts and the sessions not shown
+  bterm ctl send-pane PANE session NAME|window N  a pane to another session or window
+  bterm ctl drag X1 Y1 X2 Y2                     the mouse drawn across the window
   bterm ctl toast                                what the window says at the moment
   bterm ctl theme list | set NAME | colors       the colours
   bterm ctl theme import FILE|URL [--name NAME]  a Ghostty or Alacritty scheme
@@ -84,6 +87,11 @@ priv fn bt_ctl_window(app: BtApp) -> Option<u64> {
     for i in 0u64..app.wins.len() { if !app.wins[i].model.is_quick { return .Some(app.wins[i].model.win_id) } }
     .None
 }
+
+/// Everything `inspect` tells: the panes on screen, the windows' layouts and the
+/// sessions that no window shows.
+@derive(std.Json)
+priv struct BtSeen { panes: Vec<BtListed> = [], windows: Vec<BtSavedWindow> = [], stored: Vec<BtSavedWindow> = [] }
 
 priv fn bt_listed(app: BtApp) -> Vec<BtListed> {
     let out: Vec<BtListed> = Vec.new<BtListed>()
@@ -501,6 +509,45 @@ priv fn bt_ctl_run(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64) -
             bt_done("${r.x.to_i64()} ${r.y.to_i64()} ${r.w.to_i64()} ${r.h.to_i64()}\n")
         },
         // As the window system would tell it: a move there, then the button or the wheel.
+        "drag" => {
+            if words.len() != 4u64 { return bt_refuse("drag X1 Y1 X2 Y2") }
+            let at: Vec<i32> = Vec.new<i32>()
+            for w in words { at.push((std.num.parse_i32(w) ?? return bt_refuse("$w is not a number")) * 16i32) }
+            let steps: Vec<(u32, u64)> = [(ui.engine.EV_MOVE, 0u64), (ui.engine.EV_DOWN, 0u64), (ui.engine.EV_MOVE, 2u64), (ui.engine.EV_UP, 2u64)]
+            for (kind, from) in steps {
+                let _ = bt_handle_host_event(mut app, win_id, ui.engine.HostEvent { kind, mods: 0u32, a: at[from], b: at[from + 1u64], t_ns: now_ns }, "", mux, now_ns)
+            }
+            // What the drag selected.
+            let now: u64 = bt_find_win_idx(app.wins.view_of(), win_id) ?? return bt_refuse("the window has gone")
+            let pi: u64 = bt_active_index(app, now) ?? return bt_done("")
+            let sel: vt.Selection = app.wins[now].model.panes[pi].state.selection ?? return bt_done("")
+            bt_done("${bt_selected(mut app.wins[now].model.panes[pi].state.term, sel)}\n")
+        },
+        "inspect" => {
+            let json: bool = bt_flag(mut words, "--json")
+            let seen: BtSeen = BtSeen { panes: bt_listed(app) }
+            for i in 0u64..app.wins.len() {
+                if !app.wins[i].model.is_quick { seen.windows.push(bt_save_window(app.wins[i].model)) }
+            }
+            for name in bt_stored_sessions(app.extra.dir) {
+                if bt_read_session(app.extra.dir, name) is .Some(saved) { seen.stored.push(saved.clone()) }
+            }
+            if json { return bt_done("${std.json.encode(seen)}\n") }
+            let out: str = bt_listed_text(seen.panes.view_of(), false)
+            for s in seen.stored {
+                for t in 0u64..s.tabs.len() {
+                    for n in s.tabs[t].nodes {
+                        if !n.kept.is_empty() { out.push("-  tab ${t + 1u64} ${s.tabs[t].name}  ${s.session}  ${n.cwd}  (not shown: ${n.kept})\n") }
+                    }
+                }
+            }
+            bt_done(out)
+        },
+        "send-pane" => {
+            if words.len() != 3u64 || (words[1u64] != "session" && words[1u64] != "window") { return bt_refuse("send-pane PANE session NAME | window N") }
+            let (at, pane) = bt_pane_numbered(app.wins.view_of(), words[0u64]) ?? return bt_refuse("there is no pane ${words[0u64]}")
+            match bt_send_pane(mut app, at, pane, words[1u64] == "window", words[2u64].clone(), mux, now_ns) { .Ok(_) => bt_done(""), .Err(why) => bt_refuse(why.clone()) }
+        },
         "click" | "scroll" | "pointer" => {
             if words.len() < 2u64 { return bt_refuse("$verb X Y") }
             let x: i32 = std.num.parse_i32(words[0u64]) ?? return bt_refuse("X is a number")

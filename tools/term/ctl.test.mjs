@@ -511,3 +511,38 @@ test("the cursor takes the shape the settings say", { skip }, async (t) => {
   m.ok("set", "cursor_style", "underline");
   assert.equal(m.ok("cursor"), "underline");
 });
+
+test("a selection made with the mouse is pasted again", { skip }, async (t) => {
+  const m = machine(t);
+  await m.start();
+  await run(m, "1.1", "printf '\\033[H\\033[2Jzebraword\\n'", "zebraword\n");
+  const [x, y, w] = m.ok("bounds").split(" ").map(Number);
+  // The first line only: several lines would be asked about before they are pasted.
+  assert.equal(m.ok("drag", String(x + 1), String(y + 1), String(x + w - 2), String(y + 2)), "zebraword");
+  m.ok("type", "1.1", "cat > got", "--enter");
+  await until(() => existsSync(path.join(m.root, "got")), "cat");
+  m.ok("do", "paste_from_selection");
+  m.ok("type", "1.1", "", "--enter");
+  await until(() => readFileSync(path.join(m.root, "got"), "utf8").includes("zebraword"), "the pasted selection");
+});
+
+test("a pane goes to another session, and inspect shows it there", { skip }, async (t) => {
+  const m = machine(t);
+  await m.start();
+  const two = m.ok("split", "right");
+  await run(m, two, "echo traveller", "traveller");
+  const kept = m.pane(two).kept;
+  m.ok("send-pane", two, "session", "away");
+  assert.equal(m.panes().length, 1);
+  const seen = JSON.parse(m.ok("inspect", "--json"));
+  assert.equal(seen.stored.find((s) => s.session === "away").tabs[0].nodes[0].kept, kept);
+  assert.match(m.ok("inspect"), new RegExp(`away.*not shown: ${kept}`));
+  m.ok("session", "switch", "away");
+  await until(() => m.panes().some((p) => p.kept === kept), "the pane in its new session");
+  assert.match(m.screen(kept), /traveller/);
+  // And to another window.
+  const window = m.ok("new-window");
+  const moving = m.panes().find((p) => p.kept === kept);
+  m.ok("send-pane", `${moving.window}.${moving.pane}`, "window", window);
+  await until(() => m.panes().some((p) => p.kept === kept && String(p.window) === window), "the pane in the other window");
+});

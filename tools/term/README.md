@@ -81,6 +81,9 @@ It takes `bterm` from a clone of github.com/anomalyco/blood in
   web address, a GitHub file page or a terminalcolors.com theme page.
   `theme list` and `theme set NAME` choose.
 - `bterm ctl set KEY VALUE` changes a setting and it applies at once.
+- `bterm ctl send-pane PANE session NAME` or `window N` takes a pane to another
+  session or window while its program runs on; `bterm ctl inspect` lists every
+  pane, those of sessions not shown too.
 - `new_tabs_in_home = true` in the settings file starts new tabs and splits in
   your home folder.
 - Scripts and agents tell the running app what to do with `bterm ctl`: list,
