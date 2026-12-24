@@ -115,8 +115,9 @@ pub fn challenge_message(challenge: [u8]) -> std.bytes.Bytes {
     out.push_u16_le(name.len().to_u16())
     out.push_u16_le(name.len().to_u16())
     out.push_u32_le(48)
-    // Unicode, signing, NTLMv2 session security; no exchange of keys.
-    out.push_u32_le(0xa08a8215)
+    // Unicode, signing and sealing, NTLMv2 session security; no exchange of
+    // keys. SMB encrypts for itself, but only for a log-on that could seal.
+    out.push_u32_le(0xa08a8235)
     out.push_bytes(challenge)
     out.push_u64_le(0)
     out.push_u16_le(info.len().to_u16())

@@ -1,0 +1,101 @@
+// `smb`: SMB 3.1.1 encryption, locks and change notices, spoken to by Samba's
+// `smbclient` and `smbtorture`.
+
+import assert from "node:assert/strict";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import { BIN, hasSmb, lab } from "./lab.mjs";
+
+const hasTorture = spawnSync("smbtorture", ["--help"]).status === 0;
+
+/** A copy `c` served by SMB, and what a Samba program needs to reach it. */
+async function served(t) {
+  const l = lab(t, { a: "hello\n", "d/b": "two\n" });
+  l.ok("new", ".", "--name", "c", "--copy");
+  const child = spawn(BIN, ["smb", "c"], { env: l.env, stdio: ["ignore", "pipe", "inherit"] });
+  l.cleanup.push(() => child.kill());
+  let out = "";
+  await new Promise((done, failed) => {
+    child.stdout.on("data", (d) => (out += d).includes("password") && done());
+    child.on("exit", (code) => failed(new Error(`smb ended with ${code}`)));
+  });
+  const said = Object.fromEntries(
+    out
+      .trim()
+      .split("\n")
+      .map((x) => x.split(" ")),
+  );
+  const args = [
+    `//127.0.0.1/${said.share}`,
+    "-p",
+    said.port,
+    "-U",
+    `${said.user}%${said.password}`,
+  ];
+  return { l, args };
+}
+
+test("smb speaks SMB 3.1.1, encrypted or signed", { skip: !hasSmb }, async (t) => {
+  const { l, args } = await served(t);
+  const run = (flags, commands) =>
+    spawnSync("smbclient", [...args, ...flags, "-c", commands], {
+      cwd: l.root,
+      encoding: "utf8",
+      timeout: 30_000,
+    });
+  // A client that requires encryption gets nowhere without it.
+  const secret = run(["--client-protection=encrypt", "-d", "4"], "get a sealed; put sealed b");
+  assert.equal(secret.status, 0, secret.stderr);
+  assert.match(secret.stdout + secret.stderr, /negotiated dialect\[SMB3_11\]/);
+  assert.equal(readFileSync(join(l.root, "sealed"), "utf8"), "hello\n");
+  assert.equal(readFileSync(join(l.work, "b"), "utf8"), "hello\n");
+  const signed = run(["--client-protection=sign"], "get d\\b signed");
+  assert.equal(signed.status, 0, signed.stdout + signed.stderr);
+  assert.equal(readFileSync(join(l.root, "signed"), "utf8"), "two\n");
+  // An older client still gets SMB 2.1.
+  const older = run(["-m", "SMB2_10"], "get a old");
+  assert.equal(older.status, 0, older.stdout + older.stderr);
+});
+
+test("smb tells a watcher what changed in a folder", { skip: !hasSmb }, async (t) => {
+  const { l, args } = await served(t);
+  const watcher = spawn("stdbuf", ["-oL", "smbclient", ...args, "-c", "notify d"]);
+  l.cleanup.push(() => watcher.kill());
+  let said = "";
+  watcher.stdout.on("data", (d) => (said += d));
+  const until = async (what) => {
+    for (let i = 0; i < 100 && !what.test(said); i++) await new Promise((r) => setTimeout(r, 100));
+    assert.match(said, what);
+  };
+  // Not before the watch is in place.
+  await new Promise((r) => setTimeout(r, 1500));
+  writeFileSync(join(l.work, "d/new"), "n\n");
+  await until(/0001 new/);
+  execFileSync("rm", [join(l.work, "d/b")]);
+  await until(/0002 b/);
+});
+
+test("smb keeps byte-range locks between clients", { skip: !hasTorture }, async (t) => {
+  const { l, args } = await served(t);
+  const tests = [
+    "lock.rw-shared",
+    "lock.rw-exclusive",
+    "lock.auto-unlock",
+    "lock.stacking",
+    "lock.contend",
+    "lock.context",
+    "lock.async",
+    "lock.zerobyteread",
+    "notify.close",
+  ];
+  for (const name of tests) {
+    const r = spawnSync("smbtorture", [...args, `smb2.${name}`], {
+      cwd: l.root,
+      encoding: "utf8",
+      timeout: 60_000,
+    });
+    assert.match(r.stdout, /^success: /m, `${name}: ${r.stdout}${r.stderr}`);
+  }
+});

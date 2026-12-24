@@ -26,7 +26,7 @@ import {
 import { createServer } from "node:net";
 import { join } from "node:path";
 import test from "node:test";
-import { BIN, lab, mountTable } from "./lab.mjs";
+import { BIN, lab, mountTable, hasSmb, smb } from "./lab.mjs";
 
 const FILES = { a: "hello\n", "d/b": "two\n" };
 
@@ -626,42 +626,6 @@ test(
     assert.ok(!readFileSync("/proc/self/mounts", "utf8").includes(l.at), "stop unmounts it too");
   },
 );
-
-const hasSmb = spawnSync("smbclient", ["--version"]).status === 0;
-
-/** Starts `checkout smb` and gives a way to run smbclient against it. */
-async function smb(l, what) {
-  const child = spawn(BIN, ["smb", what], { env: l.env, stdio: ["ignore", "pipe", "pipe"] });
-  l.cleanup.push(() => child.kill());
-  let out = "";
-  let err = "";
-  child.stderr.on("data", (d) => (err += d));
-  await new Promise((done, failed) => {
-    child.stdout.on("data", (d) => (out += d).includes("password") && done());
-    child.on("exit", (code) => failed(new Error(`smb ended with ${code}: ${err}`)));
-  });
-  const said = Object.fromEntries(
-    out
-      .trim()
-      .split("\n")
-      .map((x) => x.split(" ")),
-  );
-  return (commands, password = said.password, flags = []) =>
-    spawnSync(
-      "smbclient",
-      [
-        `//127.0.0.1/${said.share}`,
-        "-p",
-        said.port,
-        "-U",
-        `${said.user}%${password}`,
-        ...flags,
-        "-c",
-        commands,
-      ],
-      { cwd: l.root, encoding: "utf8", timeout: 30_000 },
-    );
-}
 
 test("smb serves a checkout to smbclient, with a password", { skip: !hasSmb }, async (t) => {
   const l = lab(t, FILES);

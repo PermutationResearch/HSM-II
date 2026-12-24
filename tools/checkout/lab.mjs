@@ -1,6 +1,6 @@
 // Throwaway repositories and places for the tests of the built program.
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawnSync, spawn } from "node:child_process";
 import {
   existsSync,
   lstatSync,
@@ -116,4 +116,40 @@ mkdir -p "${l.root}/hosts/$host" && cd "${l.root}/hosts/$host" && HOME=$PWD exec
   l.env.PATH = `${join(l.root, "bin")}:${l.env.PATH}`;
   l.far = (host, path) => join(l.root, "hosts", host, path);
   return l;
+}
+
+export const hasSmb = spawnSync("smbclient", ["--version"]).status === 0;
+
+/** Starts `checkout smb` and gives a way to run smbclient against it. */
+export async function smb(l, what) {
+  const child = spawn(BIN, ["smb", what], { env: l.env, stdio: ["ignore", "pipe", "pipe"] });
+  l.cleanup.push(() => child.kill());
+  let out = "";
+  let err = "";
+  child.stderr.on("data", (d) => (err += d));
+  await new Promise((done, failed) => {
+    child.stdout.on("data", (d) => (out += d).includes("password") && done());
+    child.on("exit", (code) => failed(new Error(`smb ended with ${code}: ${err}`)));
+  });
+  const said = Object.fromEntries(
+    out
+      .trim()
+      .split("\n")
+      .map((x) => x.split(" ")),
+  );
+  return (commands, password = said.password, flags = []) =>
+    spawnSync(
+      "smbclient",
+      [
+        `//127.0.0.1/${said.share}`,
+        "-p",
+        said.port,
+        "-U",
+        `${said.user}%${password}`,
+        ...flags,
+        "-c",
+        commands,
+      ],
+      { cwd: l.root, encoding: "utf8", timeout: 30_000 },
+    );
 }
