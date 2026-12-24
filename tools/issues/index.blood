@@ -9,7 +9,7 @@ pub struct Known { pub number: u64, pub title: str, pub text: str = "", pub open
 priv struct Shelf { since: str = "", all: Vec<Known> = [] }
 
 /// The words of a text that say what it is about: 32 at most.
-priv fn terms(title: str, text: str) -> Vec<str> {
+pub fn terms(title: str, text: str) -> Vec<str> {
     let out: Vec<str> = []
     let low = std.text.lower("$title ${if text.len() > 2_000 { clip(text, 2_000) } else { text.clone() }} ")
     let from: u64 = 0
@@ -45,6 +45,12 @@ pub fn alike(all: [Known], number: u64, title: str, text: str, most: u64) -> Vec
         score[best] = 0.0
     }
     out
+}
+
+/// What is known already, without asking GitHub.
+pub fn shelved(r: Repo) -> Vec<Known> needs { Own } {
+    let shelf = std.json.decode<Shelf>(std.sys.Fs.read_text(std.path.join(home(), "index/${flat(r.name)}.json")) ?? "{}") ?? Shelf {}
+    shelf.all
 }
 
 /// Everything of the repository, brought up to date first.

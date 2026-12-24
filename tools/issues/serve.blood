@@ -24,7 +24,9 @@ priv struct State { events: Vec<Event>, drafts: Vec<Draft>, repos: Vec<Repo>, pa
 @derive(std.Json)
 priv struct Told { said: str }
 @derive(std.Json)
-priv struct Wanted { id: str = "", repo: str = "", number: u64 = 0 }
+priv struct Asked { id: str = "", repo: str = "", number: u64 = 0, words: str = "" }
+@derive(std.Json)
+priv struct Holding { repo: Repo, items: Vec<Item>, fresh: u64, home: str }
 
 /// Without telling how much of it was right.
 priv fn same(a: str, b: str) -> bool { std.crypto.ct_eq(std.crypto.sha256(std.bytes.of_str(a)), std.crypto.sha256(std.bytes.of_str(b))) }
@@ -71,13 +73,13 @@ priv fn answer(key: str, me: str, mut req: http.Request) -> http.Response needs 
         let s = settings()?
         return http.Response.json(200u16, State { events: events(), drafts: drafts(), repos: s.repos, parallel: s.parallel, at: now() })
     }
-    let w = std.json.decode<Wanted>(std.text.from_utf8_lossy(req.body_bytes())) ?? return said(400u16, "this is not what is wanted")
+    let w = std.json.decode<Asked>(std.text.from_utf8_lossy(req.body_bytes())) ?? return said(400u16, "this is not what is wanted")
     match id {
         5u32 => { again(w.id)?; said(200u16, "it is tried again") },
         6u32 => { halt(w.id, "stopped by hand")?; said(200u16, "stopped") },
         7u32 => { urge(w.id)?; said(200u16, "it is next") },
-        8u32 => { let s = settings()?; said(200u16, order(s, s.must(w.repo)?, w.number)?) },
-        9u32 => { start_alone(me, ["look"], std.path.join(home(), "logs/look.log"))?; said(200u16, "looking at GitHub") },
+        8u32 => { let s = settings()?; said(200u16, order(s, s.must(w.repo)?, w.number, [])?) },
+        9u32 => { start_alone(me, if w.repo.is_empty() { ["look"] } else { ["look", "--all", "--only", settings()?.must(w.repo)?.name] }, std.path.join(home(), "logs/look.log"))?; said(200u16, "looking at GitHub") },
         10u32 => said(200u16, log_of(w.id)?),
         11u32 => said(200u16, draft_named(w.id)?.shown()),
         12u32 => {
@@ -86,6 +88,16 @@ priv fn answer(key: str, me: str, mut req: http.Request) -> http.Response needs 
             d.state = "dropped"; d.why = "dropped by hand"; d.keep()?
             said(200u16, "dropped")
         },
+        13u32 => http.Response.json(200u16, std.json.Value.parse(steps(w.id)?) ?? std.json.Value.Null),
+        14u32 => http.Response.json(200u16, find(w.words)),
+        15u32 => {
+            let r = settings()?.must(w.repo)?
+            let all = items(r)
+            let fresh: u64 = 0
+            for i in all { if i.open && i.event.is_empty() { fresh += 1 } }
+            http.Response.json(200u16, Holding { repo: r, items: all, fresh, home: settings_file() })
+        },
+        16u32 => http.Response.json(200u16, checks(settings()?, true)?),
         _ => said(404u16, "there is nothing here"),
     }
 }
@@ -101,9 +113,14 @@ pub fn log_of(id: str) -> str needs { Own } fails { Refused } {
 }
 
 /// Takes an issue in by hand, as an order.
-pub fn order(s: Settings, r: Repo, number: u64) -> str needs { Own } fails { Refused } {
+pub fn order(s: Settings, r: Repo, number: u64, skip: [str]) -> str needs { Own } fails { Refused } {
     if number == 0 { fail Refused { why: "give the number of an issue" } }
-    let e = Event { id: "${flat(r.name)}-hand-$number-${now()}", kind: "triage", repo: r.name.clone(), number, order: true, first: true, who: "you" }
+    for g in skip {
+        let there = false
+        for h in r.gates { if h.name == g { there = true } }
+        if !there { fail Refused { why: "${r.name} has no gate ${plain(g)}" } }
+    }
+    let e = Event { skip: [g.clone() for g in skip], id: "${flat(r.name)}-hand-$number-${now()}", kind: "triage", repo: r.name.clone(), number, order: true, first: true, who: "you" }
     if !take(s, e)? { fail Refused { why: "it was taken in a moment ago" } }
     "taken: ${e.id}"
 }
@@ -122,6 +139,10 @@ priv layer Door(key: str, hook: str, me: str): http.Exchange needs { Own } {
         b.add(.Post, "/api/log", 10u32)?
         b.add(.Post, "/api/draft", 11u32)?
         b.add(.Post, "/api/drop", 12u32)?
+        b.add(.Post, "/api/steps", 13u32)?
+        b.add(.Post, "/api/find", 14u32)?
+        b.add(.Post, "/api/repo", 15u32)?
+        b.add(.Post, "/api/setup", 16u32)?
         b.add(.Post, "/webhook", 20u32)?
         b.add(.Get, "/health", 21u32)?
     }

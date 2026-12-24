@@ -40,7 +40,19 @@ pub fn make_home() needs { Own } fails { Refused } {
 
 /// A kind of issue or change that gets a label, and when.
 @derive(std.Json)
-pub struct Label { pub name: str, pub when: str = "" }
+pub struct Label { pub name: str, pub when: str = "", pub color: str = "" }
+
+/// Something that must pass before a change is offered.
+@derive(std.Json)
+pub struct Gate {
+    pub name: str
+    pub run: str
+    /// Only if these files are there, or this script is in package.json.
+    pub when: Vec<str> = []
+    pub script: str = ""
+    /// It changes files itself, as a formatter does. That becomes part of the change.
+    pub changes: bool = false
+}
 
 @derive(std.Json)
 pub struct Repo {
@@ -77,6 +89,32 @@ pub struct Repo {
     pub quiet_hours: u64 = 0
     /// How the message of a release commit starts. Its failed runs are looked into.
     pub release: str = ""
+    /// How a release tag starts, and how often one release is mended.
+    pub tag: str = "v"
+    pub release_rounds: u64 = 5
+    /// How many things of this repository are worked on at once; 0 for no limit of its own.
+    pub parallel: u64 = 0
+    /// How hard the model thinks: low, medium, high and so on.
+    pub think: str = ""
+    /// Models to take turns with. `/model` finds one by a part of its name.
+    pub models: Vec<str> = []
+    pub gates: Vec<Gate> = []
+    /// Runs in a new checkout before anything else, such as `npm ci`.
+    pub prepare: str = ""
+    /// Folders with built things to take along from the clone, such as `target`.
+    pub with: Vec<str> = []
+    /// Read more gates, `prepare` and `with` from `.issues.json` in the default branch.
+    pub own: bool = false
+    /// Headings that the text of a pull request must have, for a fault and for a wish.
+    pub template: Vec<str> = []
+    pub wish_template: Vec<str> = []
+    /// Who is asked to review our pull requests, and who is assigned.
+    pub ask: Vec<str> = []
+    pub assign: Vec<str> = []
+    /// Who our commits are by, as `Name <mail>`; you if it is empty.
+    pub author: str = ""
+    /// Offer to put eyes on what came in.
+    pub eyes: bool = false
 }
 
 @derive(std.Json)
@@ -92,18 +130,30 @@ pub struct Settings {
     pub hours: u64 = 24
     pub strangers: u64 = 5
     pub contributors: u64 = 20
+    /// What else to know when sorting and answering, in all repositories.
+    pub rules: str = ""
     pub repos: Vec<Repo> = []
 }
 
 pub fn settings_file() -> str needs { std.sys.Env } { std.path.join(home(), "config.json") }
 
+/// The settings as they are written, before profiles are laid under them.
+pub fn written() -> std.json.Value needs { Own } fails { Refused } {
+    let text = std.sys.Fs.read_text(settings_file()) ?? return std.json.object().finish()
+    std.json.Value.parse(text) ?? fail Refused { why: "${settings_file()} is not JSON" }
+}
+
 pub fn settings() -> Settings needs { Own } fails { Refused } {
-    let text = std.sys.Fs.read_text(settings_file()) ?? return Settings {}
-    std.json.decode<Settings>(text) ?? fail Refused { why: "${settings_file()} is not understood" }
+    std.json.decode<Settings>(resolved(written()?)?.encode()) ?? fail Refused { why: "${settings_file()} is not understood" }
 }
 
 pub fn Settings.repo(s: Settings, name: str) -> Option<Repo> {
-    for r in s.repos { if std.text.lower(r.name) == std.text.lower(name) { return .Some(r.clone()) } }
+    for r in s.repos {
+        if std.text.lower(r.name) != std.text.lower(name) { continue }
+        let x = r.clone()
+        x.rules = std.text.trim("${s.rules}\n\n${r.rules}")
+        return .Some(x)
+    }
     .None
 }
 
@@ -188,8 +238,39 @@ pub fn clip(text: str, most: u64) -> str {
     "${text[0..head]}\n[... ${tail - head} characters left out ...]\n${text[tail..text.len()]}"
 }
 
-/// Text of others without what could steer a terminal.
-pub fn plain(text: str) -> str {
+priv fn in_token(b: u8) -> bool { b >= 48 && b <= 57 || b >= 65 && b <= 90 || b >= 97 && b <= 122 || b == 95 || b == 45 }
+
+/// Text without keys and passwords that a program may have printed.
+pub fn masked(given: str) -> str {
+    let text = given.clone()
+    for start in ["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "sk-ant-", "sk-proj-", "xoxb-", "AKIA", "e2b_"] {
+        let from: u64 = 0
+        while from < text.len() {
+            let at = std.text.find_from(text, start, from) ?? break
+            let to = at + start.len()
+            while to < text.len() && in_token(text.byte(to)) { to += 1 }
+            from = to
+            if to - at < start.len() + 12 || at > 0 && in_token(text.byte(at - 1)) { continue }
+            text = "${text[0..at]}[secret]${text[to..text.len()]}"
+            from = at + 8
+        }
+    }
+    // https://name:password@host
+    let from: u64 = 0
+    while from < text.len() {
+        let at = std.text.find_from(text, "://", from) ?? break
+        let to = at + 3
+        let mark: u64 = 0
+        while to < text.len() && text.byte(to) > 32 && text.byte(to) != 47 && text.byte(to) != 34 { if text.byte(to) == 64 { mark = to }; to += 1 }
+        from = at + 3
+        if mark > at + 3 && text[at + 3..mark].contains(":") { text = "${text[0..at + 3]}[secret]${text[mark..text.len()]}" }
+    }
+    text
+}
+
+/// Text of others without what could steer a terminal, and without keys.
+pub fn plain(given: str) -> str {
+    let text = masked(given)
     let out: str = ""
     let k: u64 = 0
     while k < text.len() {

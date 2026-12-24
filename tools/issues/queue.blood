@@ -60,6 +60,14 @@ pub fn Event.desk(e: Event) -> str { "issues-${e.id}" }
 /// What a worker that was cut off could not clear away.
 priv fn Event.sweep(e: Event) needs { Own } { let _ = try ran([checkout(), "rm", e.desk(), "--force"]) }
 
+/// The run its worker had begun, which can be gone on with.
+priv fn left_by(e: Event) -> str needs { Own } {
+    let base = std.path.join(home(), "logs/.${e.pid}")
+    let run = run_in(std.text.from_utf8_lossy(std.sys.Fs.read("$base.err") ?? []), "issue-${e.number}-")
+    for x in ["out", "err"] { let _ = try std.sys.Fs.remove("$base.$x") }
+    if run.is_empty() { e.run_left.clone() } else { run }
+}
+
 /// Puts it back for later, or gives up.
 pub fn Event.missed(mut e: Event, why: str) needs { std.sys.Clock } {
     e.tries += 1
@@ -72,11 +80,12 @@ pub fn Event.missed(mut e: Event, why: str) needs { std.sys.Clock } {
 }
 
 /// What to start now: the most urgent first, one thing for each issue at a time.
-pub fn due(all: [Event], parallel: u64, at: i64) -> Vec<str> {
+pub fn due(all: [Event], s: Settings, at: i64) -> Vec<str> {
     let busy: Vec<str> = []
     let wait: Vec<Event> = []
+    let lanes: Vec<str> = []
     for e in all {
-        if e.state == "running" { busy.push("${e.repo}#${e.number}") }
+        if e.state == "running" { busy.push("${e.repo}#${e.number}"); lanes.push(std.text.lower(e.repo)) }
         if e.state == "waiting" && e.after <= at { wait.push(e.clone()) }
     }
     std.Vec.sort_by(mut wait) { a, b =>
@@ -88,9 +97,16 @@ pub fn due(all: [Event], parallel: u64, at: i64) -> Vec<str> {
     let out: Vec<str> = []
     let running = busy.len()
     for e in wait {
-        if running + out.len() >= parallel { break }
+        if running + out.len() >= s.parallel { break }
         let on = "${e.repo}#${e.number}"
         if one_of(busy, on) { continue }
+        let lane = std.text.lower(e.repo)
+        if s.repo(e.repo) is .Some(r) && r.parallel > 0 {
+            let n: u64 = 0
+            for l in lanes { if l == lane { n += 1 } }
+            if n >= r.parallel { continue }
+        }
+        lanes.push(lane)
         busy.push(on)
         out.push(e.id.clone())
     }
@@ -102,9 +118,9 @@ pub fn due(all: [Event], parallel: u64, at: i64) -> Vec<str> {
 pub fn pump(s: Settings, me: str) -> u64 needs { Own } fails { Refused } {
     let go = alone(|| {
         for e in events() {
-            if e.state == "running" && e.lost() { let x = e.clone(); x.sweep(); x.missed("its worker ended without a word"); x.keep()? }
+            if e.state == "running" && e.lost() { let x = e.clone(); x.run_left = left_by(e); x.sweep(); x.missed("its worker ended without a word"); x.keep()? }
         }
-        let ids = due(events(), s.parallel, now())
+        let ids = due(events(), s, now())
         for id in ids {
             let e = event_named(id)?
             e.state = "running"; e.begun = now(); e.pid = 0; e.group = 0; e.why = ""
@@ -151,7 +167,7 @@ pub fn again(id: str) needs { Own } fails { Refused } {
     alone(|| {
         let e = event_named(id)?
         if e.state == "waiting" || e.state == "running" { fail Refused { why: "$id is ${e.state} already" } }
-        e.state = "waiting"; e.why = ""; e.tries = 0; e.after = now(); e.pid = 0
+        e.state = "waiting"; e.why = ""; e.tries = 0; e.run_left = ""; e.after = now(); e.pid = 0
         e.keep()?
     })?
 }
@@ -177,6 +193,11 @@ pub struct Thread {
     pub pr: u64 = 0
     /// Addresses of what we said there.
     pub said: Vec<str> = []
+    /// For a release: its tag, and what the tag stood on when it failed.
+    pub tag: str = ""
+    pub was: str = ""
+    /// The branch the model chose a name for.
+    pub branch: str = ""
 }
 
 priv fn thread_file(repo: str, number: u64) -> str needs { Own } { std.path.join(home(), "threads/${flat(repo)}__$number.json") }

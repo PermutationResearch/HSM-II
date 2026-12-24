@@ -14,6 +14,8 @@ priv enum Command {
         dir: str = ".",
         @cli.Command(help: "A command that must pass before a change is offered")
         check: str = "",
+        @cli.Command(help: "How it is built and tested: rust, python, npm, bun, go, or a profile of yours")
+        profile: str = "",
     },
     /// Say what is missing to work, and how to have GitHub tell us the news.
     Setup,
@@ -23,11 +25,18 @@ priv enum Command {
     Look {
         @cli.Command(help: "Take in every open issue and pull request too")
         all: bool,
+        @cli.Command(help: "Only this repository, owner/name")
+        only: str = "",
     },
     /// Start what is due and wait until all is done, without a server.
     Run,
     /// Work on one issue, whatever its class.
-    Do { @cli.Command(positional: true, help: "owner/name#12") issue: str },
+    Do {
+        @cli.Command(positional: true, help: "owner/name#12")
+        issue: str,
+        @cli.Command(help: "Leave out this gate, which fails without the change too; may be repeated")
+        skip: Vec<str>,
+    },
     /// List what came in.
     Ls {
         @cli.Command(help: "What is done too")
@@ -36,6 +45,8 @@ priv enum Command {
     },
     /// Show what a piece of work said.
     Log { @cli.Command(positional: true) id: str },
+    /// Look for words in all logs.
+    Find { @cli.Command(positional: true) words: str },
     /// Do it again from the start.
     Retry { @cli.Command(positional: true) id: str },
     /// Stop it, whether it waits or runs.
@@ -50,6 +61,13 @@ priv enum Command {
     Drop { @cli.Command(positional: true) id: str },
     /// Make the labels at GitHub that are missing, once you type yes.
     Labels { @cli.Command(positional: true) repo: str },
+    /// Have GitHub send the news to an address of yours, once you type yes.
+    Hook {
+        @cli.Command(positional: true)
+        repo: str,
+        @cli.Command(positional: true, help: "https://YOUR-NAME/webhook")
+        url: str,
+    },
     /// Print the key of the page.
     Key,
     /// What the server starts for each piece of work.
@@ -59,55 +77,49 @@ priv enum Command {
 priv fn setup() -> u8 needs { std.sys.Host, Posix } fails { Refused, std.sys.IoError } {
     let s = settings()?
     let good = true
-    let trials: Vec<Vec<str>> = [["gh", "auth", "status"], ["git", "--version"], [agent(), "--version"], [checkout(), "version"]]
-    for t in trials {
-        let went = try ran(t)
-        let fine = went is .Ok(x) && x.code == 0
-        if !fine { good = false }
-        std.sys.Stdio.write_out("${if fine { "ok     " } else { "missing" }} ${std.text.join(t, " ")}\n")?
+    for c in checks(s, true)? {
+        if !c.ok { good = false }
+        std.sys.Stdio.write_out("${if c.ok { "ok     " } else { "wrong  " }} ${c.what}${if c.ok { "" } else { ": ${c.trouble}" }}${if c.help.is_empty() { "" } else { "\n         ${c.help}" }}\n")?
     }
-    for r in s.repos {
-        let trouble = ""
-        let went = try told(["git", "remote", "get-url", "origin"], r.dir)
-        match went {
-            .Err(Refused { .. }) => trouble = "${r.dir} is not a clone",
-            .Ok(u) => { let at = std.text.lower(std.text.trim(u)); if at.ends_with(".git") { at = at[0..at.len() - 4].clone() }; if !at.ends_with("/${std.text.lower(r.name)}") && !at.ends_with(":${std.text.lower(r.name)}") { trouble = "`origin` of ${r.dir} is another repository" } },
-        }
-        if !trouble.is_empty() { good = false }
-        std.sys.Stdio.write_out("${if trouble.is_empty() { "ok     " } else { "wrong  " }} ${r.name}${if trouble.is_empty() { "" } else { ": $trouble" }}${if r.check.is_empty() { " (no check is set)" } else { "" }}\n")?
-    }
-    if s.repos.is_empty() { good = false; std.sys.Stdio.write_out("missing a repository: issues watch owner/name --dir CLONE --check \"npm test\"\n")? }
     let _ = secret("secret")?
-    std.sys.Stdio.write_out("\nSettings: ${settings_file()}\n\nNews comes in one of two ways:\n\n- We ask GitHub: set `look_minutes` in the settings, such as 5.\n- GitHub tells us: let your tunnel or proxy send https://YOUR-NAME/webhook to port ${s.port}, and add a webhook in the settings of the repository with that address, the content type application/json, the secret in ${std.path.join(home(), "secret")}, and the events Issues, Issue comments, Pull requests, Pull request review comments and Workflow runs. Send only that one path.\n")?
+    std.sys.Stdio.write_out("\nSettings: ${settings_file()}\n\nNews comes in one of two ways:\n\n- We ask GitHub: set `look_minutes` in the settings, such as 5.\n- GitHub tells us: let your tunnel or proxy send https://YOUR-NAME/webhook to port ${s.port}, and say `issues hook owner/name https://YOUR-NAME/webhook`. Send only that one path.\n")?
     if good { 0 } else { 1 }
 }
 
 priv fn run(c: Command, me: str) -> u8 needs { std.sys.Host, Posix } fails { Refused, std.sys.IoError } {
     make_home()?
     match c {
-        .Watch { repo, dir, check } => {
+        .Watch { repo, dir, check, profile } => {
             let named = std.text.split(repo, "/")
             if named.len() != 2 || named[0].is_empty() || named[1].is_empty() { fail Refused { why: "name it as owner/name" } }
             let _ = sound(std.text.replace(repo, "/", "-"))?
             let at = std.sys.Fs.resolve(dir)?
             alone(|| {
-                let s = settings()?
+                let all = written()?
+                let mine = std.json.object()
+                for (k, v) in [("name", repo.clone()), ("dir", at.clone()), ("check", check.clone()), ("profile", profile.clone())] { if !v.is_empty() { mine.push(k.clone(), std.json.Value.Str { value: v.clone() }) } }
+                let own = mine.finish()
+                let list: Vec<str> = []
                 let known = false
-                for k in 0..s.repos.len() {
-                    if std.text.lower(s.repos[k].name) == std.text.lower(repo) { known = true; s.repos[k].dir = at.clone(); if !check.is_empty() { s.repos[k].check = check.clone() } }
+                for r in parts_of(dig(all, ["repos"])) {
+                    if std.text.lower(text_at(r, ["name"])) == std.text.lower(repo) { known = true; list.push(laid(r, own).encode()) } else { list.push(r.encode()) }
                 }
-                if !known { s.repos.push(Repo { name: repo.clone(), dir: at.clone(), check: check.clone() }) }
-                put(settings_file(), std.json.encode_pretty(s))?
+                if !known { list.push(own.encode()) }
+                let next = with_field(all, "repos", std.json.Value.parse("[${std.text.join(list, ",")}]") ?? std.json.Value.Null)
+                // A profile that is not there is told now, before it is written.
+                let _ = resolved(next)?
+                put(settings_file(), std.json.encode_pretty(next))?
             })?
             std.sys.Stdio.write_out("$repo is watched from now on. See ${settings_file()}\n")?
             0
         },
         .Setup => setup()?,
         .Serve => serve(me)?,
-        .Look { all } => {
+        .Look { all, only } => {
             let s = settings()?
             let code: u8 = 0
             for r in s.repos {
+                if !only.is_empty() && std.text.lower(only) != std.text.lower(r.name) { continue }
                 let went = try look(s, r, all)
                 match went {
                     .Ok(n) => std.sys.Stdio.write_out("${r.name}: $n new\n")?,
@@ -128,10 +140,10 @@ priv fn run(c: Command, me: str) -> u8 needs { std.sys.Host, Posix } fails { Ref
             }
             0
         },
-        .Do { issue } => {
+        .Do { issue, skip } => {
             let p = std.text.split_once(issue, "#") ?? fail Refused { why: "name it as owner/name#12" }
             let s = settings()?
-            std.sys.Stdio.write_out("${order(s, s.must(p.before)?, std.num.parse_u64(p.after) ?? 0)?}\n")?
+            std.sys.Stdio.write_out("${order(s, s.must(p.before)?, std.num.parse_u64(p.after) ?? 0, skip)?}\n")?
             0
         },
         .Ls { all, json } => {
@@ -142,6 +154,8 @@ priv fn run(c: Command, me: str) -> u8 needs { std.sys.Host, Posix } fails { Ref
             0
         },
         .Log { id } => { std.sys.Stdio.write_out(log_of(id)?)?; 0 },
+        .Find { words } => { for h in find(words) { std.sys.Stdio.write_out("${h.id}: ${h.line}\n")? }; 0 },
+        .Hook { repo, url } => make_hook(settings()?.must(repo)?, url, secret("secret")?)?,
         .Retry { id } => { again(id)?; 0 },
         .Stop { id } => { halt(id, "stopped by hand")?; 0 },
         .First { id } => { urge(id)?; 0 },

@@ -10,7 +10,11 @@ priv fn as_event(name: str, action: str, fields: str) -> std.json.Value {
 pub fn arrive(s: Settings, kind: str, p: std.json.Value) -> str needs { Own } fails { Refused } {
     match route(s, kind, p, |repo, pr| issue_of(repo, pr), |url| said_by_us(url)) {
         .Skip(why) => "skipped: $why",
-        .Take(e) => if take(s, e)? { "taken: ${e.id}" } else { "known: ${e.id}" },
+        .Take(e) => {
+            if !take(s, e)? { return "known: ${e.id}" }
+            if s.repo(e.repo) is .Some(r) && r.eyes && one_of(["triage", "comment", "note", "review"], e.kind) && event_named(e.id)?.state == "waiting" { offer_eyes(e)? }
+            "taken: ${e.id}"
+        },
     }
 }
 
