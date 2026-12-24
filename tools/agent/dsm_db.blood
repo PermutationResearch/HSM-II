@@ -285,7 +285,23 @@ def xrefs_from(t):
     return [{"at": a, "function": _new(d)} for a, c, d in _calls() if _new(c) == n]
 def callers(t): return sorted({x["function"] for x in xrefs_to(t)})
 def callees(t): return sorted({x["function"] for x in xrefs_from(t)})
-pseudocode = asm
+def pseudocode(t):
+    """C from the decompiler of the product that is there; without one, the instructions."""
+    if BACKEND in ("radare2", "rizin"): return _view({"action": "decompile", "target": str(t), "size": 0})
+    if BACKEND == "ida":
+        _ida()
+        return str(ida_hexrays.decompile(resolve(t) if isinstance(t, int) else idc.get_name_ea_simple(t)))
+    if BACKEND == "binja": return "\n".join(str(l) for l in bv.get_functions_by_name(t)[0].hlil.instructions)
+    if not GHIDRA: return asm(t)
+    from_name = [str(t)] + [m["from"] for m in NOTES["renames"] if m["to"] == t]
+    manager = currentProgram.getFunctionManager()
+    found = [f for f in manager.getFunctions(True) if f.getName() in from_name]
+    if not found: raise KeyError("Ghidra has no function %s" % t)
+    from ghidra.app.decompiler import DecompInterface
+    decompiler = DecompInterface()
+    decompiler.openProgram(found[0].getProgram())
+    try: return str(decompiler.decompileFunction(found[0], 60, None).getDecompiledFunction().getC())
+    finally: decompiler.dispose()
 def _edit(action, t, value):
     open(EDITS, "a").write(json.dumps({"at": t if isinstance(t, str) else hex(t), "from": action, "to": value}) + "\n")
 def rename(t, name): _edit("rename", t, name)
