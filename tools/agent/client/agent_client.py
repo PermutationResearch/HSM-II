@@ -169,6 +169,31 @@ class Agent:
         """Goes on with another chat, by its number or name."""
         self.command(f"/resume {chat}")
 
+    def fork(self) -> None:
+        """Copies the chat and goes on in the copy."""
+        self.command("/fork")
+
+    def handoff(self, instructions: str = "") -> str:
+        """A new chat that starts from a summary of this one."""
+        return self.command(f"/handoff {instructions}".strip())
+
+    def cycle_model(self) -> None:
+        """The next model of `chat.cycle`."""
+        self.command("/model next")
+
+    def set_fast_mode(self, enabled: bool) -> None:
+        self.command("/fast" if enabled else "/normal")
+
+    def set_slow_mode(self, enabled: bool) -> None:
+        self.command("/slow" if enabled else "/normal")
+
+    def get_session_stats(self) -> str:
+        """What this chat used."""
+        return self.command("/usage")
+
+    def bash(self, command: str) -> dict:
+        return self.run(command)
+
     def export_html(self, path: str) -> None:
         """Writes the chat to a `.md` or `.html` file."""
         self.command(f"/export {path}")

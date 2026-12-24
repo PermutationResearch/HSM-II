@@ -207,6 +207,38 @@ export class Agent {
     await this.command(`/resume ${chat}`);
   }
 
+  /** Copies the chat and goes on in the copy. */
+  async fork(): Promise<void> {
+    await this.command("/fork");
+  }
+
+  /** A new chat that starts from a summary of this one. */
+  handoff(instructions = ""): Promise<string> {
+    return this.command(`/handoff ${instructions}`.trim());
+  }
+
+  /** The next model of `chat.cycle`. */
+  async cycleModel(): Promise<void> {
+    await this.command("/model next");
+  }
+
+  async setFastMode(enabled: boolean): Promise<void> {
+    await this.command(enabled ? "/fast" : "/normal");
+  }
+
+  async setSlowMode(enabled: boolean): Promise<void> {
+    await this.command(enabled ? "/slow" : "/normal");
+  }
+
+  /** What this chat used. */
+  getSessionStats(): Promise<string> {
+    return this.command("/usage");
+  }
+
+  bash(command: string): Promise<{ code: number; text: string; note: string }> {
+    return this.run(command);
+  }
+
   /** Writes the chat to a `.md` or `.html` file. */
   async exportHtml(path: string): Promise<void> {
     await this.command(`/export ${path}`);

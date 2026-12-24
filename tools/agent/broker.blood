@@ -380,15 +380,31 @@ pub fn lender() -> Option<Lender> needs { std.sys.Fs, std.sys.Env } fails { Fail
     .Some(Lender { url, token })
 }
 
+/// A line on standard error, where nothing else reads it.
+priv fn broker_notes(line: str) needs { Machine } {
+    let fd: std.os.Fd = std.os.from_raw(2i32)
+    let _ = try std.sys.Fs.write_all(fd, "$line\n")
+    let _ = std.os.into_raw(move fd)
+}
+
 /// Asks the broker. The status is 0 if it was not reached.
 pub fn Lender.ask(l: Lender, method: str, path: str, body: str, more: str, seconds: u64) -> (u64, str) needs { Machine } {
     let cmd = std.sys.command("/usr/bin/curl")
-    for a in ["-sS", "--connect-timeout", "5", "--max-time", "$seconds", "-w", "\n%{http_code}", "-X", method.clone(), "-K", "-", "--", "${l.url}$path"] { std.sys.arg(mut cmd, a) }
+    for a in ["-sS", "--connect-timeout", "5", "--max-time", "$seconds", "-w", "\n%header{omp-auth-broker-version}\n%{http_code}", "-X", method.clone(), "-K", "-", "--", "${l.url}$path"] { std.sys.arg(mut cmd, a) }
     let given = if body.is_empty() { "" } else { "header = \"Content-Type: application/json\"\ndata-binary = \"${std.text.replace(std.text.replace(body, "\\", "\\\\"), "\"", "\\\"")}\"\n" }
     let ran = talk(cmd, "header = \"Authorization: Bearer ${l.token}\"\nheader = \"X-Agent-Version: $VERSION\"\nheader = \"x-omp-version: $VERSION\"\n$more$given") ?? return (0, "cannot run curl")
     let cut = std.text.rfind(ran.text, "\n") ?? return (0, ran.note.clone())
     let status = std.num.parse_u64(std.text.trim(ran.text[cut + 1..ran.text.len()])) ?? 0
-    (status, if status == 0 { std.text.trim(ran.note) } else { ran.text[0..cut].clone() })
+    let head = std.text.rfind(ran.text[0..cut].clone(), "\n") ?? 0
+    let theirs = std.text.trim(ran.text[head..cut].clone())
+    // Said once each time the broker's version changes, as omp does.
+    let seen = std.path.join(std.path.parent(desk_of("x")) ?? ".", "broker-version")
+    if !theirs.is_empty() && theirs != VERSION && (std.sys.Fs.read_text(seen) ?? "") != theirs {
+        let _ = try std.sys.Fs.make_dir_all(std.path.parent(seen) ?? ".")
+        let _ = try std.sys.Fs.write_atomic(seen, theirs)
+        broker_notes("the broker at ${l.url} is version ${plain(clip(theirs, 20))}, this program $VERSION")
+    }
+    (status, if status == 0 { std.text.trim(ran.note) } else { ran.text[0..head].clone() })
 }
 
 priv fn cache_path() -> str needs { Machine } { std.path.join(std.path.parent(desk_of("x")) ?? ".", "broker-snapshot.enc") }
@@ -434,6 +450,7 @@ priv fn Lender.snapshot(l: Lender, fresh: bool = false) -> std.json.Value needs 
         if later && good { return l.seen(snap)? }
         if !later { fail Failed { why: "the broker at ${l.url} refused ($status): ${why_in(text)}" } }
         if now_ms() + wait > until || Halt.asked() { fail Failed { why: "cannot reach the broker at ${l.url}: ${one_line(text, 200)}" } }
+        if wait == 500 { broker_notes("Waiting for auth broker at ${l.url} …") }
         std.sys.Clock.sleep(std.time.millis(wait))
         wait = std.num.min(wait * 2, 8_000)
     }

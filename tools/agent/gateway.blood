@@ -561,7 +561,12 @@ pub fn Gate.route(g: Gate, mut c: Caller) needs { Serving } fails { Wrong } {
     if c.path == "/healthz" { c.answer(200, "{\"ok\":true,\"version\":\"0.1.0\"}"); return }
     if c.method == "OPTIONS" { c.begin(204, "text/plain", ["Access-Control-Allow-Methods: GET, POST", "Access-Control-Allow-Headers: *, Authorization"]); return }
     let k = g.who(c)?
-    if c.line is .Some(_) && k.whole && !g.open && c.query.contains(g.token) { fail Wrong { status: 400, why: "a token does not belong in an address" } }
+    // The caller's token stays out of what is logged or passed on.
+    let mine = c.bearer()
+    if c.line is .Some(_) && !g.open && !mine.is_empty() {
+        if c.query.contains(mine) { fail Wrong { status: 400, why: "a token does not belong in an address" } }
+        for name in ["x-forwarded-for", "x-real-ip", "x-agent-version"] { if c.header(name).contains(mine) { fail Wrong { status: 400, why: "a token does not belong in the header $name" } } }
+    }
     if c.method == "GET" {
         match c.path {
             "/v1/models" => {

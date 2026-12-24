@@ -246,6 +246,13 @@ with Agent(dir=sys.argv[3], program=sys.argv[2], args=["--model", "m", "--url", 
     a.new_session()
     a.switch_session(first)
     print(json.dumps([said, state["model"], state["title"], a.get_state()["chat"] == first, a.get_last_assistant_text()]))
+    a.fork()
+    assert a.get_state()["chat"] != first
+    a.set_fast_mode(True)
+    a.set_slow_mode(True)
+    a.set_fast_mode(False)
+    assert a.get_session_stats()
+    assert a.bash("printf hi")["text"] == "hi"
 `;
 
 test("both libraries have omp's names for the session methods", async (t) => {
@@ -267,6 +274,13 @@ test("both libraries have omp's names for the session methods", async (t) => {
   assert.equal(await a.getLastAssistantText(), null);
   await a.switchSession(first);
   assert.equal((await a.getState()).chat, first);
+  await a.fork();
+  assert.notEqual((await a.getState()).chat, first);
+  await a.setFastMode(true);
+  await a.setSlowMode(true);
+  await a.setFastMode(false);
+  assert.match(await a.getSessionStats(), /\S/u);
+  assert.equal((await a.bash("printf hi")).text, "hi");
 
   const file = join(l.root, "named.py");
   writeFileSync(file, NAMED);

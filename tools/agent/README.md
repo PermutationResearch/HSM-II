@@ -661,7 +661,9 @@ is not https is refused, except on this computer or with
 `"private_network": true` for one inside a tunnel. What the broker told last is
 kept for an hour, encrypted with the token, so that a short outage stops nobody.
 A key that is used up is blocked for all who borrow it. `serve`, when stopped,
-first lets a sign-in being renewed be kept. `"pool"` (or
+first lets a sign-in being renewed be kept. A client that cannot reach it at its
+start tries for 30 seconds, and says once when the broker's version differs.
+`"pool"` (or
 `$AGENT_BROKER_POOL_FILE`) hides accounts:
 `{"*": false, "openai": ["work"], "anthropic": true}`. It steers, and does not
 protect: whoever has the token can ask for everything. To give a program less,
