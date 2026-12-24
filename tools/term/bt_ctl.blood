@@ -508,6 +508,9 @@ priv fn bt_ctl_run(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64) -
                 }
                 return bt_done("")
             }
+            if (first == "install" || first == "link") && !(words.len() == 4u64 && words[2u64] == "--yes" && words[3u64] == bt_plugin_called(second)) {
+                return bt_refuse("installing a plugin takes the person's yes: run `bterm ctl plugin $first` at a terminal")
+            }
             bt_plugin_manage(first, second, asked.cwd)
         },
         "open" => {
@@ -881,6 +884,25 @@ priv fn bt_ctl_client(words: [str]) -> u8 needs { std.sys.Env, std.sys.Stdio, st
     for w in words {
         if w == "--" { past = true }
         if !past && w == "--wait" && words[0u64] == "open" { wait = true } else { asked.words.push(w.clone()) }
+    }
+    // A plugin runs as the person, so putting one in takes their yes: its name,
+    // typed at a terminal. A tool an agent runs has none.
+    if asked.words.len() >= 2u64 && asked.words[0u64] == "plugin" && (asked.words[1u64] == "install" || asked.words[1u64] == "link") {
+        if asked.words.len() != 3u64 { std.sys.Stdio.eprintln("bterm: plugin install|link FOLDER|REPOSITORY"); return 1u8 }
+        let name: str = bt_plugin_called(asked.words[2u64])
+        if !std.sys.Stdio.is_tty(0i32) {
+            std.sys.Stdio.eprintln("bterm: a plugin runs as you, so installing one takes a person at a terminal")
+            return 1u8
+        }
+        std.sys.Stdio.eprintln("A plugin runs programs as you, without limits. To install $name from ${asked.words[2u64]}, type its name:")
+        let into: std.bytes.Bytes = std.bytes.Bytes.new()
+        let read = try std.sys.Stdio.read_in(mut into)
+        if read is .Err(_) || std.text.trim(std.text.from_utf8_lossy(into.view_of())) != name {
+            std.sys.Stdio.eprintln("bterm: not installed")
+            return 1u8
+        }
+        asked.words.push("--yes")
+        asked.words.push(name)
     }
     // `keep` names each program it holds, which is how a shell knows its pane.
     if asked.words.len() == 1u64 && asked.words[0u64] == "whoami" { asked.words.push(std.sys.Env.var("KEEP_NAME") ?? "") }

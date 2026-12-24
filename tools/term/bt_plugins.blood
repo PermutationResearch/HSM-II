@@ -58,6 +58,12 @@ priv fn bt_plugin_ran(line: str) -> Result<str, str> needs { std.sys.Process } {
     .Ok(out.stdout.clone())
 }
 
+/// The name a plugin from `source` is installed under.
+priv fn bt_plugin_called(source: str) -> str {
+    let base: str = std.path.file_name(source) ?? return ""
+    if base.ends_with(".git") { base[0u64..base.len() - 4u64].clone() } else { base.clone() }
+}
+
 /// `install` a folder or a git address, `link` a folder being worked on,
 /// `remove`, `list`, `commands` and `test`.
 priv fn bt_plugin_manage(verb: str, what: str, cwd: str) -> Result<str, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
@@ -65,8 +71,8 @@ priv fn bt_plugin_manage(verb: str, what: str, cwd: str) -> Result<str, str> nee
     let full: str = if what.starts_with("/") || what.contains("://") || what.starts_with("git@") { what.clone() } else { std.path.join(cwd, what) }
     match verb {
         "install" | "link" => {
-            let base: str = std.path.file_name(what) ?? return .Err("say which folder or repository")
-            let name: str = if base.ends_with(".git") { base[0u64..base.len() - 4u64].clone() } else { base.clone() }
+            let name: str = bt_plugin_called(what)
+            if name.is_empty() || name.starts_with(".") { return .Err("say which folder or repository") }
             let to: str = std.path.join(home, name)
             if std.sys.Fs.exists(to) ?? false { return .Err("$name is installed already; remove it first") }
             let _ = try std.sys.Fs.make_dir_all(home)

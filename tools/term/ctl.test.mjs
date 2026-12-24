@@ -1377,6 +1377,17 @@ test("the assistant's tool operates the terminal over MCP", { skip }, async (t) 
   await until(() => m.panes().length === 2, "the new tab");
 });
 
+/** `plugin install|link` at a terminal, where the person types `answer`. */
+function atTerminal(m, how, source, answer) {
+  return spawnSync("script", ["-qec", `${BTERM} ctl plugin ${how} '${source}'`, "/dev/null"], {
+    env: m.env,
+    cwd: m.root,
+    encoding: "utf8",
+    input: `${answer}\n`,
+    timeout: 20_000,
+  });
+}
+
 /** A plugin folder whose programs write down what they were given. */
 function plugin(m) {
   const dir = path.join(m.root, "tools-plugin");
@@ -1428,8 +1439,14 @@ test(
     const dir = plugin(m);
     await m.start();
     assert.equal(m.ok("plugin", "test", dir), "6 programs can be run");
-    assert.equal(m.ok("plugin", "install", dir), "tools-plugin is installed");
-    assert.match(m.ctl("plugin", "install", dir).stderr, /installed already/);
+    // Without a terminal, as an agent's tool runs it, nothing is installed; nor
+    // with another answer than its name; nor by asking the terminal directly.
+    assert.match(m.ctl("plugin", "install", dir).stderr, /takes a person at a terminal/);
+    assert.match(m.ctl("plugin", "install", dir, "--yes").stderr, /plugin install\|link/);
+    assert.match(atTerminal(m, "install", dir, "yes").stdout, /not installed/);
+    assert.equal(m.ok("plugin", "list"), "");
+    assert.match(atTerminal(m, "install", dir, "tools-plugin").stdout, /tools-plugin is installed/);
+    assert.match(atTerminal(m, "install", dir, "tools-plugin").stdout, /installed already/);
     assert.equal(m.ok("plugin", "list"), "tools-plugin");
     assert.match(m.ok("plugin", "commands"), /tools-plugin\.hello  Say Hello/);
     const hello = m.ok("plugin", "run", "tools-plugin.hello");
@@ -1463,7 +1480,7 @@ test(
       assert.equal(spawnSync("git", words, { cwd: dir }).status, 0);
     const repo = path.join(m.root, "from-git.git");
     assert.equal(spawnSync("git", ["clone", "-q", "--bare", dir, repo]).status, 0);
-    assert.equal(m.ok("plugin", "install", `file://${repo}`), "from-git is installed");
+    assert.match(atTerminal(m, "install", `file://${repo}`, "from-git").stdout, /from-git is installed/);
     assert.match(m.ok("plugin", "commands"), /from-git\.hello  Say Hello/);
     assert.equal(m.ok("plugin", "remove", "from-git"), "");
     assert.match(m.ctl("plugin", "run", "tools-plugin.hello").stderr, /plugin\.json/);
@@ -1477,7 +1494,7 @@ test("a plugin hears of finished commands and reads what they printed", { skip }
   m.ok("set", "shell", "/bin/bash");
   const pane = m.ok("new-tab");
   await sleep(1500);
-  m.ok("plugin", "link", dir);
+  assert.match(atTerminal(m, "link", dir, "tools-plugin").stdout, /tools-plugin is installed/);
   m.ok("type", pane, "seq 3", "--enter");
   await until(() => m.ok("output", pane) === "1\n2\n3", "bash marking what the command printed");
   await until(() => m.panes().length >= 3, "the lens's pane");

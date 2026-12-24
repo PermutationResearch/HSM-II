@@ -190,4 +190,7 @@ would run and may print something else. Manage them with
 `bterm ctl plugin install|link|remove|list|test` and run them with
 `bterm ctl plugin run NAME.COMMAND` or `plugin layout NAME.LAYOUT`. Plugins run
 with your rights, without budgets, and cannot add keys or change the window's
-own parts.
+own parts. Nothing is brought in by a project folder. `install` and `link` ask
+you to type the plugin's name at a terminal, so an agent's tool call cannot do
+it. This stops accidents, not a hostile program: whatever already runs as you
+can write into the plugin folder itself.
