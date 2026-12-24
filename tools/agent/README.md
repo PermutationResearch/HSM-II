@@ -103,6 +103,23 @@ chat that is resumed starts counting anew.
 `agent skill add FOLDER-OR-GIT-ADDRESS [NAME]` copies skills into yours. With
 `chat.manage_skills` the model may write some itself, and change only those.
 
+A registry of your own is a folder, a Git repository, or a web address serving
+the same files (read only). `--registry` or `skills.registry_url` names it:
+
+    agent skill publish [FOLDER] [--scope WHO] [--tag T] [--dry-run]
+    agent skill version major|minor|patch|1.2.3 [FOLDER]
+    agent skill search WORDS    agent skill info NAME
+    agent skill install [NAME@^1.0.0] [-g] [-y]
+    agent skill update [NAME]   agent skill uninstall NAME
+    agent skill tag NAME@1.0.0 stable
+    agent skill yank NAME@1.0.0 [--undo]
+    agent skill deprecate NAME@1.0.0 why [--undo]
+
+`install` writes `skills.json` and `skills.lock.json`, checks each version
+against its published sum, and wants `-y` for one that ships scripts. `publish`
+refuses files that hold what looks like a key. The protocol of skills.omp.sh is
+not published, so that registry cannot be used.
+
 ### Settings
 
 `agent config` prints them, `agent config chat.think high` changes one. They are
@@ -509,7 +526,7 @@ It listens on `http://127.0.0.1:4000` and speaks as OpenAI and Anthropic do:
     agent gateway stdio              the same for one program, in lines of JSON
     agent gateway token [--regenerate]
     agent gateway status             whether it runs
-    agent gateway check              whether each key still works
+    agent gateway check [--strict]   whether each key still works, and answers
 
 A program sends the token as `Authorization: Bearer TOKEN` (or `x-api-key`) to
 `/v1/chat/completions`, `/v1/messages` or `/v1/responses`. Each of the three
@@ -522,6 +539,22 @@ whatever runs on one server only (its web search, say) is refused with 400.
 `/v1/audio/speech`, `/v1/audio/transcriptions`, `/v1/rerank` and `/v1/videos` go
 to the server of their model. `/v1/models`, `/v1/usage` and
 `/v1/credentials/check` tell what there is.
+
+`/v1/pi/stream` and `/v1/pi/models` speak pi-native, omp's own words for a
+talk. A chat on another computer uses them with a provider of this kind:
+
+```json
+{
+  "providers": {
+    "far": { "url": "https://my-gateway/v1", "transport": "pi-native", "key_env": "FAR_TOKEN" }
+  }
+}
+```
+
+Over a plain `http://` address (a tunnel such as WireGuard), its requests after
+the first upload only what changed, through `/v1/tunnel`;
+`providers.delta_tunnel` set to `false` turns that off. The tunnel's frames are
+our own, so it works between our chat and our gateway only.
 
 `--clients` names more tokens, each for some models and accounts. Only the
 SHA-256 of a token is in the file, which is read again for each request:
@@ -558,6 +591,10 @@ A key that is used up is blocked for all who borrow it. `"pool"` (or
 `{"*": false, "openai": ["work"], "anthropic": true}`. It steers, and does not
 protect: whoever has the token can ask for everything. To give a program less,
 use the gateway.
+
+`agent usage accounts` names every account (`--redact` shortens the names),
+`invalidate` makes the next report a new one, `clients` says who used what
+through a broker, and `--history [--days N]` shows earlier reports.
 
 `agent usage` shows what is left where a server tells it (OpenRouter and
 DeepSeek; `"usage": "openrouter"` on a provider that speaks like one of them).

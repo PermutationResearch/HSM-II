@@ -31,7 +31,7 @@ priv fn clients_in(path: str) -> Vec<(str, Client)> needs { std.sys.Fs } fails {
 
 /// Who is asking.
 priv fn Gate.who(g: Gate, c: Caller) -> Client needs { Machine } fails { Wrong } {
-    if c.line is .None { return Client {} }
+    if c.line is .None && c.tunnel < 0 { return Client {} }
     if g.open {
         // Any page in a browser could ask, under any name for this address.
         let host = c.header("host")
@@ -91,9 +91,9 @@ priv fn Client.choices(k: Client, word: str) -> Vec<Choice> needs { Machine } fa
 }
 
 /// A line to a model's server.
-priv struct Far { child: std.sys.IoChild, got: std.bytes.Bytes, status: u64 = 0, names: Vec<str> = [], values: Vec<str> = [] }
+pub struct Far { child: std.sys.IoChild, got: std.bytes.Bytes, status: u64 = 0, names: Vec<str> = [], values: Vec<str> = [] }
 
-priv fn Far.header(f: Far, name: str) -> str {
+pub fn Far.header(f: Far, name: str) -> str {
     for i in 0..f.names.len() { if f.names[i] == name { return f.values[i].clone() } }
     ""
 }
@@ -131,7 +131,7 @@ priv fn reach(url: str, method: str, file: str, heads: str) -> Far needs { Machi
 }
 
 /// The next bytes of the answer; false at its end.
-priv fn Far.more(mut f: Far) -> bool needs { std.sys.Process, std.sys.Clock, Halt } {
+pub fn Far.more(mut f: Far) -> bool needs { std.sys.Process, std.sys.Clock, Halt } {
     while !Halt.asked() {
         let n = try f.child.read_stdout_within(mut f.got, 1_000_000_000)
         match n { .Ok(k) => return k > 0, .Err(e) => if !(e.kind is .TimedOut) { return false } }
@@ -139,7 +139,7 @@ priv fn Far.more(mut f: Far) -> bool needs { std.sys.Process, std.sys.Clock, Hal
     false
 }
 
-priv fn Far.line(mut f: Far) -> Option<str> needs { std.sys.Process, std.sys.Clock, Halt } {
+pub fn Far.line(mut f: Far) -> Option<str> needs { std.sys.Process, std.sys.Clock, Halt } {
     let seen: u64 = 0
     while true {
         for k in seen..f.got.len() {
@@ -159,9 +159,9 @@ priv fn Far.line(mut f: Far) -> Option<str> needs { std.sys.Process, std.sys.Clo
     .None
 }
 
-priv fn Far.end(move f: Far) needs { std.sys.Process } { let Far { child, .. } = move f; child.abort() }
+pub fn Far.end(move f: Far) needs { std.sys.Process } { let Far { child, .. } = move f; child.abort() }
 
-priv fn Far.rest(mut f: Far) -> str needs { std.sys.Process, std.sys.Clock, Halt } {
+pub fn Far.rest(mut f: Far) -> str needs { std.sys.Process, std.sys.Clock, Halt } {
     while f.got.len() < MOST_BODY && f.more() {}
     std.text.from_utf8_lossy(f.got.view_of())
 }
@@ -243,7 +243,7 @@ priv fn Caller.pass(mut c: Caller, move f: Far, pick: Choice, from: i64, count: 
 }
 
 /// One event of any server.
-priv fn Answer.take_in(mut a: Answer, mut e: Ear, piece: str) -> Vec<(bool, str)> { if piece == "[DONE]" { a.whole = true; [] } else if e.tongue is .Chat { a.take(piece) } else { e.hear(mut a, piece) } }
+pub fn Answer.take_in(mut a: Answer, mut e: Ear, piece: str) -> Vec<(bool, str)> { if piece == "[DONE]" { a.whole = true; [] } else if e.tongue is .Chat { a.take(piece) } else { e.hear(mut a, piece) } }
 
 /// Tells the answer of a server that speaks otherwise.
 priv fn Caller.translate(mut c: Caller, move f: Far, pick: Choice, t: Tongue, live: bool, id: str, from: i64) needs { Machine, std.sys.Net } {
@@ -260,7 +260,7 @@ priv fn Caller.translate(mut c: Caller, move f: Far, pick: Choice, t: Tongue, li
         return
     }
     let a = Answer {}
-    let e = Ear { tongue: pick.place.tongue }
+    let e = Ear { tongue: pick.place.tongue, native: pick.place.native }
     c.begin(200, "text/event-stream", [])
     c.send(std.bytes.of_str(v.start()))
     let said: str = ""
@@ -282,23 +282,25 @@ priv fn Caller.translate(mut c: Caller, move f: Far, pick: Choice, t: Tongue, li
 }
 
 /// A chat, in any of the three forms.
-priv fn Gate.talk(g: Gate, mut c: Caller, k: Client, t: Tongue) needs { Serving } fails { Wrong } {
+priv fn Gate.talk(g: Gate, mut c: Caller, k: Client, t: Tongue, pi: bool = false) needs { Serving } fails { Wrong } {
     let v = std.json.Value.parse(std.text.from_utf8_lossy(c.body.view_of())) ?? fail Wrong { status: 400, why: "the body is not JSON" }
-    let picks = k.choices(text_at(v, "model"))?
+    let word: Vec<str> = []
+    for w in [text_at(v, "modelId"), text_at(v, "model"), text_at(dig(v, ["model"]), "id")] { if !w.is_empty() { word.push(w.clone()) } }
+    let picks = k.choices(if word.is_empty() { "" } else { word[0].clone() })?
     let a = aside("gateway", "/", .Local, "", "", g.me) ?? fail Wrong { status: 500, why: "cannot write in our own folder" }
-    let went = try g.talk_with(mut c, k, t, v, picks, a.mind)
+    let went = try g.talk_with(mut c, k, t, v, picks, a.mind, pi)
     a.end()
     let _ = try std.sys.Fs.remove_tree(a.mind.desk)
     went?
 }
 
-priv fn Gate.talk_with(g: Gate, mut c: Caller, k: Client, t: Tongue, v: std.json.Value, picks: [Choice], m: Mind) needs { Serving } fails { Wrong } {
-    let live = dig(v, ["stream"]).as_bool() ?? false
+priv fn Gate.talk_with(g: Gate, mut c: Caller, k: Client, t: Tongue, v: std.json.Value, picks: [Choice], m: Mind, pi: bool) needs { Serving } fails { Wrong } {
+    let live = dig(v, ["stream"]).as_bool() ?? pi
     let last = Wrong { status: 502, why: "no server answered" }
     for i in 0..picks.len() {
         let pick = picks[i].clone()
         pick.who = k.name.clone()
-        let as_is = pick.place.tongue == t
+        let as_is = !pi && pick.place.tongue == t && !pick.place.native
         let body: str = ""
         if as_is {
             // Who asks, and who pays, is not for a client to say.
@@ -306,7 +308,7 @@ priv fn Gate.talk_with(g: Gate, mut c: Caller, k: Client, t: Tongue, v: std.json
             if !k.whole { for x in ["metadata", "service_tier", "user", "safety_identifier"] { own = changed(std.json.Value.parse(own) ?? std.json.Value.Null, x, .None) } }
             body = for_cloud(pick, with_more(changed(std.json.Value.parse(own) ?? std.json.Value.Null, "model", .Some(std.json.encode(pick.model))), pick.more))
         } else {
-            let q = asked_in(t, v)?
+            let q = if pi { pi_asked(v)? } else { asked_in(t, v)? }
             if !q.think.is_empty() { pick.think = q.think.clone() }
             body = with_more(m.body_for(pick, q.messages, std.text.join(q.tools, ","), live), q.more_for(pick))
         }
@@ -322,7 +324,7 @@ priv fn Gate.talk_with(g: Gate, mut c: Caller, k: Client, t: Tongue, v: std.json
                 .Ok(f) => {
                     if f.status == 429 || f.status == 402 { tell_used_up(keys[j], "error: ${f.status}") }
                     if !final && worth_another(f.status) { f.end(); continue }
-                    if as_is { c.pass(move f, pick, from, true) } else { c.translate(move f, pick, t, live, "gw_${std.sys.Clock.wall().ns}", from) }
+                    if as_is { c.pass(move f, pick, from, true) } else if pi { c.translate_pi(move f, pick, live, from) } else { c.translate(move f, pick, t, live, "gw_${std.sys.Clock.wall().ns}", from) }
                     return
                 },
             }
@@ -432,16 +434,53 @@ priv fn all_models() -> Vec<str> needs { Machine } {
     let had = std.json.Value.parse(std.sys.Fs.read_text(file) ?? "") ?? std.json.Value.Null
     if text_at(had, "set") == set && (dig(had, ["at"]).as_i64() ?? 0) > now / 1_000_000_000 - 900 { return words_in(dig(had, ["models"])) }
     let out: Vec<str> = [n.clone() for n in names_in(own_part("models") ?? std.json.Value.Null)]
+    let stored = secret_names("agent-chat")
     for p in places() ?? [] {
-        if p.url.is_empty() || (try p.keys()) is .Err(_) { continue }
+        if p.url.is_empty() || (try p.keys(stored.clone())) is .Err(_) { continue }
         for x in p.offered(if on_this_mac(p.url) { 2 } else { 20 }) ?? [] { out.push("${p.name}/$x") }
     }
     let _ = try std.sys.Fs.write_atomic(file, "{\"at\":${now / 1_000_000_000},\"set\":\"$set\",\"models\":${std.json.encode(out)}}")
     out
 }
 
-/// Whether each key still opens its server.
-pub fn keys_checked() -> Vec<str> needs { Machine } {
+priv fn chat_model(name: str) -> bool {
+    let low = std.text.lower(name)
+    for x in ["embed", "whisper", "tts", "image", "audio", "moderation", "rerank", "video", "transcribe", "realtime", "dall-e"] { if low.contains(x) { return false } }
+    true
+}
+
+/// Asks up to three of the models that key lists for one word, as `--strict`
+/// does; an empty text if one answers, else what the last one said. Nothing if
+/// none is one to chat with.
+priv fn completes(p: Provider, key: str, models: [str]) -> Option<str> needs { Machine } {
+    let desk = std.path.join(std.path.parent(desk_of("x")) ?? ".", "check-${std.sys.Clock.wall().ns}")
+    let _ = try std.sys.Fs.make_dir_all(std.path.parent(desk) ?? ".")
+    if (try std.sys.Fs.create_dir_mode(desk, 448)) is .Err(_) { return .Some("cannot write in our own folder") }
+    let why: str = "cannot write in our own folder"
+    let tried: u64 = 0
+    for m in models {
+        if tried == 3 || why.is_empty() || !chat_model(m) { continue }
+        tried += 1
+        let ask = std.json.encode(m)
+        let body: str = match p.tongue {
+            .Claude | .Chat => "{\"model\":$ask,\"max_tokens\":16,\"messages\":[{\"role\":\"user\",\"content\":\"Say ok.\"}]}",
+            .Replies => "{\"model\":$ask,\"max_output_tokens\":16,\"input\":\"Say ok.\"}",
+            .Gemini => "{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"Say ok.\"}]}]}",
+        }
+        let file = std.path.join(desk, "request.json")
+        if (try std.sys.Fs.write_atomic(file, body)) is .Err(_) { break }
+        let got = try reach(Choice { model: m.clone(), place: p.clone() }.road(false), "POST", file, "header = \"Content-Type: application/json\"\n${p.signs(key)}")
+        match move got {
+            .Err(w) => why = w.why,
+            .Ok(f) => { let text = f.rest(); why = if f.status < 300 { "" } else { "${f.status}: ${why_in(text)}" }; f.end() },
+        }
+    }
+    let _ = try std.sys.Fs.remove_tree(desk)
+    if tried == 0 { .None } else { .Some(why) }
+}
+
+/// Whether each key still opens its server, and with `strict` also answers.
+pub fn keys_checked(strict: bool = false) -> Vec<str> needs { Machine } {
     let out: Vec<str> = []
     for p in places() ?? [] {
         if p.url.is_empty() || !(p.cloud is .Nobody) { continue }
@@ -449,13 +488,23 @@ pub fn keys_checked() -> Vec<str> needs { Machine } {
         for i in 0..keys.len() {
             let got = try p.offered_with(keys[i], if on_this_mac(p.url) { 2 } else { 20 })
             if got is .Err(_) && on_this_mac(p.url) && keys[i].is_empty() { continue }
-            out.push("{\"provider\":${std.json.encode(p.name)},\"key\":${i + 1},\"ok\":${got is .Ok(_)}${match got { .Err(e) => ",\"error\":${std.json.encode(one_line(e.why, 200))}", .Ok(_) => "" }}}")
+            let why: str = match got { .Err(e) => one_line(e.why, 200), .Ok(_) => "" }
+            let probed: str = ""
+            if strict && got is .Ok(models) {
+                // A gateway behind another one has no completion of its own to try.
+                let tried: Option<str> = if p.native { .None } else { completes(p, keys[i], models) }
+                match tried {
+                    .None => probed = ",\"completion\":\"cannot be probed\"",
+                    .Some(said) => { why = one_line(said, 200); probed = ",\"completion\":\"${if why.is_empty() { "ok" } else { "failed" }}\"" },
+                }
+            }
+            out.push("{\"provider\":${std.json.encode(p.name)},\"key\":${i + 1},\"ok\":${why.is_empty()}$probed${if why.is_empty() { "" } else { ",\"error\":${std.json.encode(why)}" }}}")
         }
     }
     out
 }
 
-priv fn Gate.route(g: Gate, mut c: Caller) needs { Serving } fails { Wrong } {
+pub fn Gate.route(g: Gate, mut c: Caller) needs { Serving } fails { Wrong } {
     if c.path == "/healthz" { c.answer(200, "{\"ok\":true,\"version\":\"0.1.0\"}"); return }
     if c.method == "OPTIONS" { c.begin(204, "text/plain", ["Access-Control-Allow-Methods: GET, POST", "Access-Control-Allow-Headers: *, Authorization"]); return }
     let k = g.who(c)?
@@ -471,6 +520,12 @@ priv fn Gate.route(g: Gate, mut c: Caller) needs { Serving } fails { Wrong } {
                 if !k.whole { fail Wrong { status: 403, why: "this is not for client tokens" } }
                 c.answer(200, if c.path == "/v1/usage" { "{\"usage\":${stats_json(30)}}" } else { "{\"credentials\":[${std.text.join(keys_checked(), ",")}]}" })
             },
+            "/v1/pi/models" => {
+                let served: Vec<str> = []
+                for m in all_models() { if k.whole || (try k.choices(m)) is .Ok(_) { served.push(m.clone()) } }
+                c.answer(200, pi_specs(served))
+            },
+            "/v1/tunnel" => g.tunnel(mut c)?,
             _ => if c.path.starts_with("/v1/videos/") { g.film(mut c, k)? } else { fail Wrong { status: 404, why: "there is nothing at ${plain(c.path)}" } },
         }
         return
@@ -480,6 +535,7 @@ priv fn Gate.route(g: Gate, mut c: Caller) needs { Serving } fails { Wrong } {
         "/v1/chat/completions" => g.talk(mut c, k, .Chat)?,
         "/v1/messages" => g.talk(mut c, k, .Claude)?,
         "/v1/responses" => g.talk(mut c, k, .Replies)?,
+        "/v1/pi/stream" => g.talk(mut c, k, .Chat, true)?,
         "/v1/images" => g.through(mut c, k, "/images/generations")?,
         "/v1/embeddings" | "/v1/images/generations" | "/v1/images/edits" | "/v1/audio/speech" | "/v1/audio/transcriptions" | "/v1/rerank" | "/v1/videos" => g.through(mut c, k, c.path[3..c.path.len()])?,
         _ => fail Wrong { status: 404, why: "there is nothing at ${plain(c.path)}" },
@@ -542,7 +598,7 @@ priv fn Gate.one_line_of(g: Gate, line: str, lock: str) needs { Serving } fails 
 }
 
 /// `agent gateway`.
-pub fn gateway(what: str, bind: str, clients: str, no_auth: bool, trust: bool, again: bool, json: bool, me: str) -> u8 needs { Serving } fails { Failed, std.sys.IoError } {
+pub fn gateway(what: str, bind: str, clients: str, no_auth: bool, trust: bool, again: bool, json: bool, me: str, strict: bool = false) -> u8 needs { Serving } fails { Failed, std.sys.IoError } {
     match what {
         "serve" => {
             if no_auth && !clients.is_empty() { fail Failed { why: "--clients has no meaning with --no-auth" } }
@@ -565,7 +621,7 @@ pub fn gateway(what: str, bind: str, clients: str, no_auth: bool, trust: bool, a
             return if up { 0 } else { 1 }
         },
         "check" => {
-            let all = keys_checked()
+            let all = keys_checked(strict)
             if json { std.sys.Stdio.write_out("[${std.text.join(all, ",")}]\n")? }
             let bad = false
             for x in all {

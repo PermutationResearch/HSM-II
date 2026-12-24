@@ -1,0 +1,269 @@
+namespace agent
+
+// The pi-native transport: a gateway is asked and answers in the words omp keeps
+// a talk in, so nothing is lost on the way. `"transport": "pi-native"` on a
+// provider uses it, and our own gateway serves it.
+
+/// Where the gateway's routes begin, whether or not the address ends in `/v1`.
+pub fn pi_base(url: str) -> str { if url.ends_with("/v1") { url[0..url.len() - 3].clone() } else { url.clone() } }
+
+/// The model as the gateway names it: with the provider before it.
+priv fn pi_model_id(c: Choice) -> str { if c.model.contains("/") { c.model.clone() } else { "${c.place.name}/${c.model}" } }
+
+priv fn pi_part(p: std.json.Value) -> str {
+    let url = text_at(dig(p, ["image_url"]), "url")
+    if text_at(p, "type") != "image_url" { return text_part(text_at(p, "text")) }
+    let semi = std.text.find(url, ";base64,") ?? return text_part("[a picture left out]")
+    "{\"type\":\"image\",\"data\":${std.json.encode(url[semi + 8..url.len()].clone())},\"mimeType\":${std.json.encode(url[5..semi].clone())}}"
+}
+
+priv fn pi_content(c: std.json.Value) -> str {
+    if c.as_str() is .Some(s) { return std.json.encode(s) }
+    "[${std.text.join([pi_part(p) for p in parts_of(c)], ",")}]"
+}
+
+/// Our request, which is Chat's, as the pi-native one.
+priv fn pi_from_chat(c: Choice, body: str, live: bool) -> str {
+    let v = std.json.Value.parse(body) ?? std.json.Value.Null
+    let system: Vec<str> = []
+    let out: Vec<str> = []
+    let names: Vec<(str, str)> = []
+    for m in parts_of(dig(v, ["messages"])) {
+        let content = dig(m, ["content"])
+        match text_at(m, "role") {
+            "system" | "developer" => system.push(std.json.encode(as_text(content))),
+            "tool" => {
+                let id = text_at(m, "tool_call_id")
+                let name = ""
+                for n in names { if n.0 == id { name = n.1.clone() } }
+                out.push("{\"role\":\"toolResult\",\"toolCallId\":${std.json.encode(id)},\"toolName\":${std.json.encode(name)},\"content\":[${text_part(as_text(content))}],\"isError\":false,\"timestamp\":0}")
+            },
+            "assistant" => {
+                let parts: Vec<str> = []
+                let said = as_text(content)
+                if !said.is_empty() { parts.push(text_part(said)) }
+                for x in parts_of(dig(m, ["tool_calls"])) {
+                    let f = dig(x, ["function"])
+                    names.push((text_at(x, "id"), text_at(f, "name")))
+                    let args = std.json.Value.parse(text_at(f, "arguments")) ?? std.json.Value.Null
+                    parts.push("{\"type\":\"toolCall\",\"id\":${std.json.encode(text_at(x, "id"))},\"name\":${std.json.encode(text_at(f, "name"))},\"arguments\":${if args.is_object() { args.encode() } else { "{}" }}}")
+                }
+                out.push("{\"role\":\"assistant\",\"content\":[${std.text.join(parts, ",")}],\"timestamp\":0}")
+            },
+            _ => out.push("{\"role\":\"user\",\"content\":${pi_content(content)},\"timestamp\":0}"),
+        }
+    }
+    let tools: Vec<str> = []
+    for t in parts_of(dig(v, ["tools"])) {
+        let f = dig(t, ["function"])
+        tools.push("{\"name\":${std.json.encode(text_at(f, "name"))},\"description\":${std.json.encode(text_at(f, "description"))},\"parameters\":${dig(f, ["parameters"]).encode()}}")
+    }
+    let options: Vec<str> = []
+    for k in [("temperature", "temperature"), ("top_p", "topP"), ("top_k", "topK"), ("min_p", "minP"), ("presence_penalty", "presencePenalty"), ("frequency_penalty", "frequencyPenalty"), ("repetition_penalty", "repetitionPenalty"), ("stop", "stopSequences"), ("max_tokens", "maxTokens"), ("max_completion_tokens", "maxTokens"), ("service_tier", "serviceTier"), ("tool_choice", "toolChoice"), ("prompt_cache_key", "promptCacheKey")] {
+        let x = dig(v, [k.0.clone()])
+        if !(x is .Null) { options.push("\"${k.1}\":${x.encode()}") }
+    }
+    let think = text_at(v, "reasoning_effort")
+    if think == "none" { options.push("\"disableReasoning\":true") } else if !think.is_empty() { options.push("\"reasoning\":${std.json.encode(think)}") }
+    "{\"modelId\":${std.json.encode(pi_model_id(c))},\"context\":{\"systemPrompt\":[${std.text.join(system, ",")}],\"messages\":[${std.text.join(out, ",")}],\"tools\":[${std.text.join(tools, ",")}]},\"options\":{${std.text.join(options, ",")}},\"stream\":$live}"
+}
+
+/// A pi-native request read as one of the others: the gateway's side.
+pub fn pi_asked(v: std.json.Value) -> Inquiry fails { Wrong } {
+    let context = dig(v, ["context"])
+    let bad = Wrong { status: 400, why: "`context` is an object with a `messages` array, and `systemPrompt` and `tools` are arrays" }
+    if !context.is_object() || !dig(context, ["messages"]).is_array() { fail bad }
+    for k in ["systemPrompt", "tools"] { let x = dig(context, [k.clone()]); if !(x is .Null) && !x.is_array() { fail bad } }
+    let a = Inquiry { live: dig(v, ["stream"]).as_bool() ?? true }
+    for s in parts_of(dig(context, ["systemPrompt"])) { put_message(mut a, "system", std.json.encode(as_text(s)), "") }
+    for m in parts_of(dig(context, ["messages"])) {
+        let content = dig(m, ["content"])
+        let parts: Vec<str> = []
+        let calls: Vec<str> = []
+        for p in parts_of(content) {
+            match text_at(p, "type") {
+                "image" => parts.push(picture_part("data:${text_at(p, "mimeType")};base64,${text_at(p, "data")}")),
+                "toolCall" => calls.push(call_json(text_at(p, "id"), text_at(p, "name"), dig(p, ["arguments"]).encode())),
+                "text" => parts.push(text_part(text_at(p, "text"))),
+                // Only the model that thought them can read them.
+                _ => {},
+            }
+        }
+        let joined = if content.as_str() is .Some(s) { std.json.encode(s) } else { "[${std.text.join(parts, ",")}]" }
+        match text_at(m, "role") {
+            "toolResult" => put_message(mut a, "tool", std.json.encode(as_text(content)), ",\"tool_call_id\":${std.json.encode(text_at(m, "toolCallId"))}"),
+            "developer" => put_message(mut a, "system", joined, ""),
+            "assistant" => if !parts.is_empty() || !calls.is_empty() { put_message(mut a, "assistant", joined, if calls.is_empty() { "" } else { ",\"tool_calls\":[${std.text.join(calls, ",")}]" }) },
+            "user" => put_message(mut a, "user", joined, ""),
+            role => fail Wrong { status: 400, why: "there is no message of role `$role`" },
+        }
+    }
+    if a.messages.is_empty() { fail Wrong { status: 400, why: "there are no messages" } }
+    for t in parts_of(dig(context, ["tools"])) { a.tools.push(offer_of(text_at(t, "name"), text_at(t, "description"), dig(t, ["parameters"]))) }
+    let options = dig(v, ["options"])
+    // Unknown and null options are dropped, as omp's gateway does.
+    for k in [("temperature", "temperature"), ("topP", "top_p"), ("stopSequences", "stop")] {
+        let x = dig(options, [k.0.clone()])
+        if !(x is .Null) { a.settings.push((k.1.clone(), x)) }
+    }
+    a.limit = number_at(options, "maxTokens")
+    a.think = if dig(options, ["disableReasoning"]).as_bool() ?? false { "none" } else { text_at(options, "reasoning") }
+    let choice = dig(options, ["toolChoice"])
+    a.choice = choice.as_str() ?? text_at(choice, "type")
+    a.tool = if text_at(choice, "name").is_empty() { text_at(dig(choice, ["function"]), "name") } else { text_at(choice, "name") }
+    a
+}
+
+priv fn pi_usage(c: Choice, u: Usage) -> str {
+    let cost = cost_of(c, u) ?? 0.0
+    "{\"input\":${std.num.max(u.prompt_tokens, u.prompt_cache_hit_tokens) - u.prompt_cache_hit_tokens},\"output\":${u.completion_tokens},\"cacheRead\":${u.prompt_cache_hit_tokens},\"cacheWrite\":0,\"totalTokens\":${u.prompt_tokens + u.completion_tokens},\"cost\":{\"total\":${std.text.fmt_f64_fixed(cost, 6)}}}"
+}
+
+/// The answer as pi keeps it.
+priv fn pi_message(c: Choice, said: str, thought: str, calls: [ToolCall], usage: Usage, reason: str) -> str {
+    let parts: Vec<str> = []
+    if !thought.is_empty() { parts.push("{\"type\":\"thinking\",\"thinking\":${std.json.encode(thought)}}") }
+    if !said.is_empty() { parts.push(text_part(said)) }
+    for x in calls {
+        let args = std.json.Value.parse(x.function.arguments) ?? std.json.Value.Null
+        parts.push("{\"type\":\"toolCall\",\"id\":${std.json.encode(x.id)},\"name\":${std.json.encode(x.function.name)},\"arguments\":${if args.is_object() { args.encode() } else { "{}" }}}")
+    }
+    "{\"role\":\"assistant\",\"content\":[${std.text.join(parts, ",")}],\"api\":\"pi-native\",\"provider\":${std.json.encode(c.place.name)},\"model\":${std.json.encode(c.model)},\"usage\":${pi_usage(c, usage)},\"stopReason\":\"$reason\",\"timestamp\":0}"
+}
+
+priv fn pi_reason(calls: [ToolCall], end: str) -> str { if end == "length" { "length" } else if calls.is_empty() { "stop" } else { "toolUse" } }
+
+/// Tells the answer of a model's server as pi-native events, or as one message.
+pub fn Caller.translate_pi(mut c: Caller, move f: Far, pick: Choice, live: bool, from: i64) needs { Machine, std.sys.Net } {
+    if f.status >= 300 { let text = f.rest(); c.answer(f.status, trouble_as(.Chat, f.status, why_in(text))); f.end(); return }
+    if !live {
+        let text = f.rest()
+        f.end()
+        let read = try whole_answer(pick.place.tongue, pick.model, text)
+        match read {
+            .Ok(a) => { note_usage(pick, a.usage, std.sys.Clock.wall().ns - from, 0); c.answer(200, "{\"message\":${pi_message(pick, a.said, a.thought, a.calls, a.usage, pi_reason(a.calls, ""))}}") },
+            .Err(x) => c.answer(502, trouble_as(.Chat, 502, x.why)),
+        }
+        return
+    }
+    let a = Answer {}
+    let e = Ear { tongue: pick.place.tongue, native: pick.place.native }
+    let said: str = ""
+    let thought: str = ""
+    // The part being written: 1 words, 2 thought, and where it stands.
+    let open: u8 = 0
+    let at: u64 = 0
+    let parts: u64 = 0
+    c.begin(200, "text/event-stream", [])
+    c.send(std.bytes.of_str("data: {\"type\":\"start\",\"partial\":${pi_message(pick, "", "", [], Usage {}, "stop")}}\n\n"))
+    while !a.whole && !c.gone {
+        let l = f.line() ?? break
+        if !l.starts_with("data:") { continue }
+        for x in a.take_in(mut e, std.text.trim(l[5..l.len()])) {
+            if x.1.is_empty() { continue }
+            let kind: u8 = if x.0 { 1 } else { 2 }
+            if kind != open {
+                if open != 0 { c.send(std.bytes.of_str(pi_close(open, at, if open == 1 { said.clone() } else { thought.clone() }))) }
+                open = kind
+                at = parts
+                parts += 1
+                c.send(std.bytes.of_str("data: {\"type\":\"${pi_part_name(kind)}_start\",\"contentIndex\":$at,\"partial\":${pi_message(pick, said, thought, [], Usage {}, "stop")}}\n\n"))
+            }
+            if x.0 { said.push(x.1) } else { thought.push(x.1) }
+            c.send(std.bytes.of_str("data: {\"type\":\"${pi_part_name(kind)}_delta\",\"contentIndex\":$at,\"delta\":${std.json.encode(x.1)},\"partial\":${pi_message(pick, said, thought, [], Usage {}, "stop")}}\n\n"))
+        }
+    }
+    f.end()
+    e.finish(mut a, pick.model)
+    if a.usage.prompt_tokens + a.usage.completion_tokens > 0 { note_usage(pick, a.usage, std.sys.Clock.wall().ns - from, 0) }
+    if open != 0 { c.send(std.bytes.of_str(pi_close(open, at, if open == 1 { said.clone() } else { thought.clone() }))) }
+    let end = early(e.trouble)
+    if end != "length" && (!e.trouble.is_empty() || !a.whole) {
+        let why = if e.trouble.is_empty() { "the answer broke off" } else { e.trouble.clone() }
+        c.send(std.bytes.of_str("data: {\"type\":\"error\",\"reason\":\"error\",\"errorMessage\":${std.json.encode(why)},\"error\":${changed(std.json.Value.parse(pi_message(pick, said, thought, [], a.usage, "error")) ?? std.json.Value.Null, "errorMessage", .Some(std.json.encode(why)))}}}\n\ndata: [DONE]\n\n"))
+        return
+    }
+    for k in 0..a.calls.len() {
+        let x = a.calls[k].clone()
+        let args = std.json.Value.parse(x.function.arguments) ?? std.json.Value.Null
+        let call = "{\"type\":\"toolCall\",\"id\":${std.json.encode(x.id)},\"name\":${std.json.encode(x.function.name)},\"arguments\":${if args.is_object() { args.encode() } else { "{}" }}}"
+        let so_far = pi_message(pick, said, thought, a.calls[0..k + 1], Usage {}, "stop")
+        c.send(std.bytes.of_str("data: {\"type\":\"toolcall_start\",\"contentIndex\":${parts + k},\"partial\":$so_far}\n\ndata: {\"type\":\"toolcall_delta\",\"contentIndex\":${parts + k},\"delta\":${std.json.encode(x.function.arguments)},\"partial\":$so_far}\n\ndata: {\"type\":\"toolcall_end\",\"contentIndex\":${parts + k},\"toolCall\":$call,\"partial\":$so_far}\n\n"))
+    }
+    let reason = pi_reason(a.calls, end)
+    c.send(std.bytes.of_str("data: {\"type\":\"done\",\"reason\":\"$reason\",\"message\":${pi_message(pick, said, thought, a.calls, a.usage, reason)}}\n\ndata: [DONE]\n\n"))
+}
+
+priv fn pi_part_name(kind: u8) -> str { if kind == 1 { "text" } else { "thinking" } }
+
+priv fn pi_close(kind: u8, at: u64, all: str) -> str { "data: {\"type\":\"${pi_part_name(kind)}_end\",\"contentIndex\":$at,\"content\":${std.json.encode(all)}}\n\n" }
+
+pub fn Answer.pi_counts(mut a: Answer, u: std.json.Value) {
+    let cached = number_at(u, "cacheRead")
+    let whole = number_at(u, "input") + cached + number_at(u, "cacheWrite")
+    if whole + number_at(u, "output") > 0 { a.usage = Usage { prompt_tokens: whole, completion_tokens: number_at(u, "output"), prompt_cache_hit_tokens: cached } }
+}
+
+priv fn pi_call(p: std.json.Value) -> ToolCall { ToolCall { id: text_at(p, "id"), function: Called { name: text_at(p, "name"), arguments: dig(p, ["arguments"]).encode() } } }
+
+/// One event of a gateway, heard by the chat.
+pub fn Ear.pi(mut e: Ear, mut a: Answer, v: std.json.Value, mut show: Vec<(bool, str)>) {
+    match text_at(v, "type") {
+        "text_delta" => show.push((true, text_at(v, "delta"))),
+        "thinking_delta" => show.push((false, text_at(v, "delta"))),
+        "toolcall_end" => a.calls.push(pi_call(dig(v, ["toolCall"]))),
+        "done" => {
+            a.pi_counts(dig(v, ["message", "usage"]))
+            if text_at(v, "reason") == "length" { e.trouble = "the answer was cut off: length"; a.calls = [] }
+            a.whole = true
+        },
+        "error" => {
+            let why = text_at(v, "errorMessage")
+            let inner = text_at(dig(v, ["error"]), "errorMessage")
+            e.trouble = if !why.is_empty() { why } else if !inner.is_empty() { inner } else { "the gateway's model failed" }
+        },
+        _ => {},
+    }
+}
+
+/// A gateway's answer that came in one piece.
+priv fn pi_whole(message: std.json.Value) -> Answer fails { Failed } {
+    let a = Answer { whole: true }
+    for p in parts_of(dig(message, ["content"])) {
+        match text_at(p, "type") {
+            "text" => a.said.push(text_at(p, "text")),
+            "thinking" => a.thought.push(text_at(p, "thinking")),
+            "toolCall" => a.calls.push(pi_call(p)),
+            _ => {},
+        }
+    }
+    a.pi_counts(dig(message, ["usage"]))
+    if one_of(["error", "aborted", "length"], text_at(message, "stopReason")) {
+        let why = text_at(message, "errorMessage")
+        fail Failed { why: if why.is_empty() { "the answer was cut off: ${text_at(message, "stopReason")}" } else { why } }
+    }
+    a
+}
+
+/// `/v1/pi/models`: what `/v1/models` lists, as omp's model specs.
+priv fn pi_specs(names: [str]) -> str needs { Machine } {
+    let rows: Vec<str> = []
+    for n in names {
+        let c = choose(n, "") ?? continue
+        let price = if c.place.price.len() >= 3 { ",\"cost\":{\"input\":${std.text.fmt_f64_fixed(c.place.price[0], 4)},\"output\":${std.text.fmt_f64_fixed(c.place.price[1], 4)},\"cacheRead\":${std.text.fmt_f64_fixed(c.place.price[2], 4)},\"cacheWrite\":0}" } else { "" }
+        rows.push("{\"id\":${std.json.encode(c.model)},\"name\":${std.json.encode(c.model)},\"provider\":${std.json.encode(c.place.name)},\"api\":\"pi-native\",\"input\":${if c.place.pictures { "[\"text\",\"image\"]" } else { "[\"text\"]" }}${if c.room > 0 { ",\"contextWindow\":${c.room}" } else { "" }}$price}")
+    }
+    "{\"models\":[${std.text.join(rows, ",")}]}"
+}
+
+/// The models a gateway lists, as they are written after the provider's name.
+priv fn pi_offered(p: Provider, text: str) -> Vec<str> fails { Failed } {
+    let v = std.json.Value.parse(text) ?? std.json.Value.Null
+    if !dig(v, ["models"]).is_array() { fail Failed { why: "the gateway did not list its models: ${clip(text, 300)}" } }
+    let out: Vec<str> = []
+    for m in parts_of(dig(v, ["models"])) {
+        let whose = text_at(m, "provider")
+        out.push(if whose == p.name || whose.is_empty() { text_at(m, "id") } else { "$whose/${text_at(m, "id")}" })
+    }
+    out
+}

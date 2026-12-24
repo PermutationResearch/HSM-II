@@ -44,6 +44,8 @@ pub struct Provider {
     wants: str = ""
     /// It speaks to each family of models its own way.
     sorts: bool = false
+    /// A gateway that is spoken to in pi-native.
+    native: bool = false
     /// Whether it sums up talks itself; the makers' own servers do.
     compaction: Option<bool> = .None
 }
@@ -107,6 +109,7 @@ pub fn places() -> Vec<Provider> needs { Machine } fails { Failed } {
         let heads = dig(v, ["headers"])
         for h in names_in(heads) { base.headers.push("$h: ${text_at(heads, h)}") }
         for h in base.headers { if h.contains("\n") || h.contains("\"") || h.contains("\\") { fail Failed { why: "a header of the provider $name has characters no header has" } } }
+        match text_at(v, "transport") { "" => {}, "pi-native" => { base.native = true; base.tongue = .Chat }, t => fail Failed { why: "the only transport of a provider is pi-native, not $t" } }
         base.plain = dig(v, ["plain"]).as_bool() ?? base.plain
         base.pictures = dig(v, ["pictures"]).as_bool() ?? base.pictures
         base.usage_as = text_at(v, "usage")
@@ -234,7 +237,7 @@ priv fn sound_key(key: str) -> str fails { Failed } {
 
 /// The keys for a server, best first: from its own variable, $AGENT_API_KEY,
 /// its command, and the login keychain. One empty key if it needs none.
-pub fn Provider.keys(p: Provider) -> Vec<str> needs { Machine } fails { Failed } {
+pub fn Provider.keys(p: Provider, stored: Option<Vec<str>> = .None) -> Vec<str> needs { Machine } fails { Failed } {
     let ours = on_this_mac(p.url)
     if p.url.is_empty() { fail Failed { why: p.unset() } }
     if !ours && !p.url.starts_with("https://") { fail Failed { why: "${p.url} is not https, so a key and your code would travel in the open" } }
@@ -247,14 +250,14 @@ pub fn Provider.keys(p: Provider) -> Vec<str> needs { Machine } fails { Failed }
     // A helper may be held to a few of the stored accounts.
     let pool = parts_of(dig(std.json.Value.parse(std.sys.Env.var("AGENT_ACCOUNT_POOL") ?? "") ?? std.json.Value.Null, [p.name.clone()]))
     if !pool.is_empty() {
-        for a in pool { let k = secret_get("agent-chat", "$host#${a.as_str() ?? ""}"); if !k.is_empty() { out.push(sound_key(k)?) } }
+        for a in pool { let k = secret_if(stored, "agent-chat", "$host#${a.as_str() ?? ""}"); if !k.is_empty() { out.push(sound_key(k)?) } }
         if out.is_empty() { fail Failed { why: "task.agent_account_pools names no stored account of $host; see `agent key list`" } }
         return out
     }
     // A run may be held to one of the stored accounts.
     let wanted = std.sys.Env.var("AGENT_ACCOUNT") ?? ""
     if !wanted.is_empty() {
-        let k = secret_get("agent-chat", "$host#$wanted")
+        let k = secret_if(stored, "agent-chat", "$host#$wanted")
         if k.is_empty() { fail Failed { why: "there is no stored key for the account $wanted of $host; see `agent key list`" } }
         out.push(sound_key(k)?)
         return out
@@ -276,9 +279,9 @@ pub fn Provider.keys(p: Provider) -> Vec<str> needs { Machine } fails { Failed }
     }
     if !ours {
         if out.is_empty() { out = lent_keys(host)? }
-        if out.is_empty() { let k = secret_get("agent-chat", host); if !k.is_empty() { out.push(sound_key(k)?) } }
+        if out.is_empty() { let k = secret_if(stored, "agent-chat", host); if !k.is_empty() { out.push(sound_key(k)?) } }
     }
-    for a in p.accounts { let k = secret_get("agent-chat", "$host#$a"); if !k.is_empty() { out.push(sound_key(k)?) } }
+    for a in p.accounts { let k = secret_if(stored, "agent-chat", "$host#$a"); if !k.is_empty() { out.push(sound_key(k)?) } }
     if out.is_empty() {
         if !ours { fail Failed { why: "no key for $host. Store one with\n  agent key add ${p.name}\nor set ${if p.env.is_empty() || p.common { "AGENT_API_KEY" } else { p.env.clone() }}" } }
         out.push("")
@@ -314,6 +317,11 @@ pub fn Provider.offered(p: Provider, seconds: u64) -> Vec<str> needs { Machine }
 pub fn Provider.offered_with(p: Provider, key: str, seconds: u64) -> Vec<str> needs { Machine } fails { Failed } {
     if !(p.cloud is .Nobody) { fail Failed { why: "a cloud does not list its models here; name one, such as ${p.name}/claude-opus-5-5" } }
     let cmd = std.sys.command("/usr/bin/curl")
+    if p.native {
+        for a in ["-sS", "--fail-with-body", "--max-time", "$seconds", "-K", "-", "${pi_base(p.url)}/v1/pi/models"] { std.sys.arg(mut cmd, a) }
+        let ran = try { talk(cmd, p.signs(key))? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot run curl: ${kind.message()}" } }
+        return pi_offered(p, ran.text)?
+    }
     let more = match p.tongue { .Claude => "?limit=1000", .Gemini => "?pageSize=1000", _ => "" }
     for a in ["-sS", "--fail-with-body", "--max-time", "$seconds", "-K", "-", "${p.url}/models$more"] { std.sys.arg(mut cmd, a) }
     let ran = try { talk(cmd, p.signs(key))? } catch {
@@ -337,12 +345,13 @@ pub fn list_models(of: str, only: str, json: bool) -> u8 needs { Machine, std.sy
     }
     let any = false
     let enabled = scoped_list(own_part("enabledModels")?)
+    let stored = secret_names("agent-chat")
     for p in places()? {
         if !of.is_empty() && p.name != of { continue }
         let here = on_this_mac(p.url)
         // `ollama/q` asks only that one.
         if place(only, "/", 0) is .Some(k) && only[0..k] != p.name { continue }
-        if !here && (try p.keys()) is .Err(_) { continue }
+        if !here && (try p.keys(stored.clone())) is .Err(_) { continue }
         let got = try p.offered(if here { 2 } else { 20 })
         match got {
             .Ok(all) => for x in all {
@@ -362,17 +371,23 @@ pub fn list_models(of: str, only: str, json: bool) -> u8 needs { Machine, std.sy
 }
 
 /// `agent key`: the keys in the login keychain. The Mac itself asks for them.
+priv fn has_secret(stored: Option<Vec<str>>, account: str) -> bool needs { Machine } {
+    if stored is .Some(all) { return all.contains(account) }
+    !secret_get("agent-chat", account).is_empty()
+}
+
 pub fn manage_keys(what: str, name: str, account: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
     if what == "list" {
         let lent = lent_snapshot() ?? std.json.Value.Null
+        let stored = secret_names("agent-chat")
         for p in places()? {
             if p.url.is_empty() || on_this_mac(p.url) { continue }
             let from: Vec<str> = []
             if !p.env.is_empty() && !(std.sys.Env.var(p.env) ?? "").is_empty() { from.push("$$${p.env}") }
             if !p.command.is_empty() { from.push("its command") }
             if !(lent_from(lent, host_of(p.url)) ?? []).is_empty() { from.push("the broker") }
-            if !secret_get("agent-chat", host_of(p.url)).is_empty() { from.push(vault_name()) }
-            for a in p.accounts { if !secret_get("agent-chat", "${host_of(p.url)}#$a").is_empty() { from.push("${vault_name()}, as $a") } }
+            if has_secret(stored, host_of(p.url)) { from.push(vault_name()) }
+            for a in p.accounts { if has_secret(stored, "${host_of(p.url)}#$a") { from.push("${vault_name()}, as $a") } }
             if !from.is_empty() { std.sys.Stdio.write_out("${p.name}: ${std.text.join(from, ", ")}\n")? }
         }
         return 0

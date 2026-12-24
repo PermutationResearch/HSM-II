@@ -22,6 +22,8 @@ pub struct Mind {
     pub others: Vec<str> = []
     /// Go on with this model after the first change of a turn.
     pub editor: str = ""
+    /// Which of the provider's keys to use, from 1; 0 for the chat's own.
+    pub account: u64 = 0
     /// More fields for the request, as JSON without the outer brackets.
     pub extra: str = ""
     /// What it must not write, and what it is then told.

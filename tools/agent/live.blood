@@ -378,7 +378,8 @@ priv fn Mind.stream_seeing(m: Mind, messages: [str], tools: str, walk: bool, loo
         if dig(r, ["payload"]) is .Object { .. } { body = dig(r, ["payload"]).encode() }
     }
     let keys = c.place.keys()?
-    let k = start_key(c.place, m.desk, keys.len())
+    if m.account > keys.len() { fail Failed { why: "there are ${keys.len()} keys for ${c.place.name}" } }
+    let k = if m.account > 0 { m.account - 1 } else { start_key(c.place, m.desk, keys.len()) }
     let spent: u64 = 0
     let _ = start_on_account(m.desk, c.place, keys.len(), k)
     let tries: u64 = 0
@@ -409,7 +410,7 @@ priv fn Mind.stream_seeing(m: Mind, messages: [str], tools: str, walk: bool, loo
                     tell_used_up(keys[k], e.why)
                     ext_tell(m.desk, "credential_disabled", "{\"provider\":${std.json.encode(c.place.name)},\"disabledCause\":${std.json.encode(clip(e.why, 300))}}")?
                 }
-                if spent + 1 < keys.len() && used_up(e.why) {
+                if m.account == 0 && spent + 1 < keys.len() && used_up(e.why) {
                     spent += 1
                     k = (k + 1) % keys.len()
                     let name = start_on_account(m.desk, c.place, keys.len(), k)
@@ -439,7 +440,7 @@ priv fn Mind.stream_once(m: Mind, c: Choice, body: str, key: str, look: Option<S
     let data = std.path.join(m.desk, "request.json")
     try { std.sys.Fs.write_atomic(data, body)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $data: ${kind.message()}" } }
     let cmd = std.sys.command("/usr/bin/curl")
-    for a in ["-sS", "-N", "--fail-with-body", "--connect-timeout", "20", "--max-time", "${if m.how.retry.total_seconds > 0 { m.how.retry.total_seconds } else { 1800 }}", "--retry", "0", "-K", "-", "--data-binary", "@$data", c.road(true)] { std.sys.arg(mut cmd, a) }
+    for a in ["-sS", "-N", "--fail-with-body", "--connect-timeout", "20", "--max-time", "${if m.how.retry.total_seconds > 0 { m.how.retry.total_seconds } else { 1800 }}", "--retry", "0", "-K", "-", "--data-binary", "@$data", if c.place.native { "${tunnel_road(pi_base(c.place.url), key, m.desk)}/v1/pi/stream" } else { c.road(true) }] { std.sys.arg(mut cmd, a) }
     for x in ["-D", std.path.join(m.desk, "response.headers")] { std.sys.arg(mut cmd, x) }
     // curl gives up on a stream that stays silent this long.
     if m.how.retry.idle_seconds > 0 { for x in ["--speed-limit", "1", "--speed-time", "${m.how.retry.idle_seconds}"] { std.sys.arg(mut cmd, x) } }
@@ -448,7 +449,7 @@ priv fn Mind.stream_once(m: Mind, c: Choice, body: str, key: str, look: Option<S
     let _ = try child.write_all(std.bytes.of_str("header = \"Content-Type: application/json\"\n${c.place.signs(key)}"))
     child.close_stdin()
     let a = Answer {}
-    let e = Ear { tongue: c.place.tongue }
+    let e = Ear { tongue: c.place.tongue, native: c.place.native }
     let dialect = inband_dialect(m.how.inband.format, c.model, c.bare)
     let heard = try m.hear_answer(dialect, look, mut child, mut a, mut e, mut v)
     child.abort()
@@ -490,7 +491,7 @@ priv fn Mind.hear_answer(m: Mind, dialect: str, look: Option<Shop>, mut child: s
         }
         let piece = std.text.trim(line[5..line.len()])
         if a.first == 0 && !(a.said.is_empty() && a.thought.is_empty() && a.calls.is_empty()) { a.first = std.sys.Clock.wall().ns }
-        if piece == "[DONE]" { a.whole = true } else if e.tongue is .Chat {
+        if piece == "[DONE]" { if !e.native { a.whole = true } } else if e.tongue is .Chat && !e.native {
             if dialect.is_empty() { a.add(piece, mut v)? } else { for x in a.take(piece) { if x.0 { a.said.push(x.1) } else { a.thought.push(x.1); v.think(x.1)? } } }
         } else {
             for x in e.hear(mut a, piece) {
