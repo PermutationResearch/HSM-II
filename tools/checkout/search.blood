@@ -304,14 +304,14 @@ priv fn size_at(path: str) -> u64 needs { Disk } {
 }
 
 /// Searches file contents. Gives 1 if nothing matched.
-pub fn Places.grep(p: Places, given: str, s: Search, json: bool, color: bool) -> u8 needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+pub fn Places.grep(p: Places, given: str, s: Search, json: bool, color: bool) -> u8 needs { Disk, std.sys.Stdio, std.sys.Poll } fails { Refused, std.sys.IoError } {
     if s.mode != "content" && s.mode != "filesWithMatches" && s.mode != "count" { fail Refused { why: "--mode is content, filesWithMatches or count", exit: 2 } }
     // A lazy checkout is searched as a tree, so that no file is read from it.
     let tree: str = ""
     let at: (str, str) = ("", "")
     match p.lazy_one(given)? {
         .Some(r) if !s.multiline && !s.walk.no_ignore => {
-            tree = p.snapshot(r)?
+            tree = p.worth_reading(r, s.fixed, s.ignore_case, s.pattern, p.snapshot(r)?)?
             at = (p.upper(r.name), p.store(r.name))
         },
         _ => at = p.target(given)?,

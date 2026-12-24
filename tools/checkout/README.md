@@ -183,6 +183,8 @@ kept there. What it writes stays there, for `pull`. It also needs `git` there.
 - While the link is down (this Mac asleep or off), files already read work and
   the others fail to read. The next command naming the checkout starts the link
   again. `rm` here ends it, and leaves their checkout with what it had read.
+- `grep` there asks this machine which of the files not read yet hold the
+  pattern, and fetches only those (`--multiline` reads them all).
 - `--copy` copies every file instead, so that it works without this Mac; `send`
   does the same by itself, and says why, where no checkout can be mounted there
   or there is no program for that machine.
