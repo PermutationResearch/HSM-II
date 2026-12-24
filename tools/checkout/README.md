@@ -44,6 +44,7 @@ what we use `ovnfs` for.
 - **`apply` is a three-way merge** against the folder as it is at that moment.
   If anything conflicts, nothing is written to the folder. The conflict markers
   go in the checkout, to be resolved there before `apply` runs again.
+  Applies of two checkouts of a folder take turns.
 - `apply` never carries package folders, ignored files, or `.beads`.
 
 ## Snapshots and forks
@@ -219,6 +220,20 @@ The server keeps in memory what it read from Git, at most 256M: `--memory`,
 - Hard links, device files and sockets cannot be made on a mount.
 - The mount is `soft`: if the server dies, reads fail instead of hanging.
 - The state folder's path must be short: the control socket in it has 103 bytes.
+
+### Other machines mounting
+
+    checkout serve restart --listen 192.168.1.10:2049 --allow 192.168.1.20
+    checkout ticket fix-dates        prints the mount command for that machine
+
+With `--listen`, the server also answers at that address, and only to the IPv4
+addresses named by `--allow`; this machine's own mounts keep to 127.0.0.1. Each
+mount still needs a ticket, which works once. `serve restart` without
+`--listen`, or a server started again after a crash, answers this machine alone.
+
+**NFS has no passwords and encrypts nothing.** Whoever is at a listed address,
+or can pass for it on the network, can read what is served, and change it.
+Use it only on a network you trust; `serve` warns when you do.
 
 ## Holding small writes
 

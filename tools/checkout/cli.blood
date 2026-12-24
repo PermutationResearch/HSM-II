@@ -335,6 +335,10 @@ pub enum Command {
         memory: Option<str>,
         @cli.Command(help: "Hold up to this much of small writes before writing them to disk", value_name: "SIZE")
         write_memory: Option<str>,
+        @cli.Command(help: "Let listed machines mount too, at this address of this one", value_name: "ADDRESS:PORT")
+        listen: Option<str>,
+        @cli.Command(help: "With --listen: a machine that may", value_name: "IP")
+        allow: Vec<str>,
     },
     /// `serve status`.
     Status,
@@ -359,6 +363,17 @@ pub enum Command {
         dir: str,
         @cli.Command(help: "nfs, or fuse on Linux; nfs where `mount_nfs` is", value_name: "PROTO", default: "")
         proto: str,
+    },
+    /// Print the command by which a machine listed with `serve --allow` mounts
+    /// a checkout or snap:ID, once.
+    Ticket {
+        @cli.Command(positional: true, value_name: "CHECKOUT|snap:ID")
+        what: str,
+    },
+    /// Say what there is, or what one verb takes; `--help` does the same.
+    Help {
+        @cli.Command(positional: true)
+        verb: Option<str>,
     },
     /// Unmount a folder.
     Unmount {

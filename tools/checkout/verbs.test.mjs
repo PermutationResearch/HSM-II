@@ -1,11 +1,14 @@
 // The spellings `ovnfs` has for what `checkout` does under other names too.
 // Build first: blood build -o checkout && node --test verbs.test.mjs
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
+import { once } from "node:events";
 import { join } from "node:path";
 import test from "node:test";
-import { lab } from "./lab.mjs";
+import { setTimeout as sleep } from "node:timers/promises";
+import { BIN, lab } from "./lab.mjs";
 
 test("snap --wait, diff CHECKOUT SNAPSHOT, and fork --name -m", (t) => {
   const l = lab(t, { a: "one\n" });
@@ -67,4 +70,47 @@ test("plan splits what the upstream has, and says what the caches go by", (t) =>
   assert.equal(cache.dist.key_hash, `sha256:${sha(`b\0${sha("changed\n")}\n`)}`);
   assert.notEqual(split.lock, alone.lock);
   assert.equal(plan().lock, split.lock);
+});
+
+test("applies from two checkouts of a folder take turns", async (t) => {
+  const l = lab(t, { a: "a\n", b: "b\n" });
+  for (const name of ["one", "two"]) l.ok("new", ".", "--name", name, "--copy");
+  writeFileSync(join(l.root, "work/one/a"), "from one\n");
+  writeFileSync(join(l.root, "work/two/b"), "from two\n");
+  // Stands for an apply that is still at work.
+  const holder = spawn("python3", [
+    "-I",
+    "-c",
+    "import fcntl,sys\nf=open(sys.argv[1],'a')\nfcntl.flock(f,fcntl.LOCK_EX)\nprint('held',flush=True)\nsys.stdin.read()",
+    join(l.root, "state/apply.lock"),
+  ]);
+  t.after(() => holder.stdin.end());
+  await once(holder.stdout, "data");
+  const applies = ["one", "two"].map((name) => {
+    const child = spawn(BIN, ["apply", name], { cwd: l.src, env: l.env });
+    return { child, done: once(child, "exit") };
+  });
+  await sleep(700);
+  assert.deepEqual(
+    applies.map((a) => a.child.exitCode),
+    [null, null],
+    "an apply did not wait for its turn",
+  );
+  assert.equal(l.has("a"), "a\n");
+  holder.stdin.end();
+  for (const { done } of applies) assert.equal((await done)[0], 0);
+  assert.equal(l.has("a"), "from one\n");
+  assert.equal(l.has("b"), "from two\n");
+});
+
+test("help lists the verbs, and says what one takes", (t) => {
+  const l = lab(t, { a: "a\n" });
+  const all = l.run("--help");
+  assert.equal(all.status, 0, all.stderr);
+  for (const verb of ["new", "apply", "serve", "ticket", "send", "mesh", "ctl"])
+    assert.match(all.stdout, new RegExp(`^ +${verb}\\b`, "m"));
+  assert.equal(l.ok("help"), all.stdout.trimEnd());
+  const one = l.ok("help", "apply");
+  assert.equal(one, l.ok("apply", "--help"));
+  assert.match(one, /--dry-run/);
 });

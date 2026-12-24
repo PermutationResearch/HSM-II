@@ -16,7 +16,12 @@ pub fn Places.start(p: Places) -> Status needs { Disk } fails { Refused, std.sys
 
 /// The same, keeping at most `limit` bytes of what was read.
 pub fn Places.start_with(p: Places, limit: u64) -> Status needs { Disk } fails { Refused, std.sys.IoError } {
-    if p.status() is .Some(s) { return s.clone() }
+    if p.status() is .Some(s) {
+        if !p.listen.is_empty() { fail Refused { why: "the server is running already: `checkout serve restart --listen ...`", exit: 1 } }
+        return s.clone()
+    }
+    // Refused here, where it can be read, not in the server's log.
+    if !p.listen.is_empty() { let _ = listen_at(p.listen, p.allow)? }
     let s = p.launch(limit)?
     // A server that has just started puts back what was mounted before.
     p.remount()?
@@ -29,6 +34,10 @@ priv fn Places.launch(p: Places, limit: u64) -> Status needs { Disk } fails { Re
     let log = std.path.join(dir, "log")
     let cmd = std.sys.command(program()?)
     for a in ["--state", p.state.clone(), "--mount", p.work.clone(), "serve", "run", "--memory", "$limit", "--write-memory", "${p.write_memory}"] { std.sys.arg(mut cmd, a) }
+    if !p.listen.is_empty() {
+        for a in ["--listen", p.listen.clone()] { std.sys.arg(mut cmd, a) }
+        for ip in std.text.split(p.allow, ",") { if !ip.is_empty() { for a in ["--allow", ip.clone()] { std.sys.arg(mut cmd, a) } } }
+    }
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .File { path: log.clone(), append: true }, stderr: .File { path: log.clone(), append: true }, own_group: true, reset_sigpipe: true, detached: true })?
     match child.detach() {
         .Ok(_) => {},
@@ -139,6 +148,20 @@ pub fn Places.ticket(p: Places, what: str) -> str needs { Disk } fails { Refused
     ticket
 }
 
+/// What a listed machine runs to mount `what`, on macOS or on Linux.
+pub fn Places.client_command(p: Places, what: str) -> str needs { Disk } fails { Refused, std.sys.IoError } {
+    let _ = p.export(what)?
+    let s = p.status() ?? fail Refused { why: "the server is not running", exit: 1 }
+    if s.listen.is_empty() { fail Refused { why: "the server answers only this machine: `checkout serve restart --listen ADDRESS:PORT --allow IP`", exit: 1 } }
+    let at = address(s.listen)?
+    let parts = std.text.split(s.listen, ":")
+    let host = if parts[0] == "0.0.0.0" { "THIS-MACHINE" } else { parts[0].clone() }
+    let from = "$host:/$what/${p.ticket(what)?} FOLDER"
+    let read_only = what.starts_with("snap:")
+    let ro = if read_only { ",ro" } else { "" }
+    "macOS:  mount_nfs -o ${mount_options(at.port(), read_only, 1)} $from\nLinux:  mount -t nfs -o vers=3,tcp,port=${parts[1]},mountport=${parts[1]},nolock,soft$ro $from"
+}
+
 /// Mounts a checkout or `snap:ID` at `dir`, which must be empty.
 pub fn Places.mount(p: Places, what: str, dir: str, proto: str = "") -> str needs { Disk } fails { Refused, std.sys.IoError } {
     // Asked for anew: what was kept for this folder is not to come back first.
@@ -230,17 +253,23 @@ pub fn Places.stop(p: Places) -> bool needs { Disk } fails { Refused, std.sys.Io
 }
 
 /// `checkout serve ACTION`.
-pub fn Places.serve_command(p: Places, action: str, limit: u64, json: bool) -> u8 needs { Disk, std.sys.Stdio, std.sys.Poll } fails { Refused, std.sys.IoError } {
+pub fn Places.serve_command(p: Places, action: str, limit: u64, json: bool) -> u8 needs { Disk, std.sys.Stdio, std.sys.Poll, std.os.Libc } fails { Refused, std.sys.IoError } {
     if action == "run" { p.serve(limit)?; return 0 }
     if action == "start" || action == "restart" {
         if action == "restart" { let _ = p.stop()? }
         let s = p.start_with(limit)?
         say(if json { std.json.encode(s) } else { "serving on 127.0.0.1:${s.port}" })?
+        if !s.listen.is_empty() {
+            if !json { say("and on ${s.listen} for ${s.allow}")? }
+            if !s.listen.starts_with("127.") {
+                std.sys.Stdio.eprintln("warning: NFS has no passwords and encrypts nothing. Whoever is at ${s.allow}, or can pass for it on this network, can read and change what it mounts. Use it only on a network you trust.")
+            }
+        }
     } else if action == "stop" {
         if !p.stop()? { std.sys.Stdio.eprintln("the server was not running") }
     } else if action == "status" {
         match p.status() {
-            .Some(s) => say(if json { std.json.encode(s) } else { "running (pid ${s.pid}) on 127.0.0.1:${s.port}, ${s.cached} of ${s.limit} bytes cached\n${std.text.join(["${m.what}  ${m.dir}" for m in p.mounts()?], "\n")}" })?,
+            .Some(s) => say(if json { std.json.encode(s) } else { "running (pid ${s.pid}) on 127.0.0.1:${s.port}${if s.listen.is_empty() { "" } else { " and ${s.listen} for ${s.allow}" }}, ${s.cached} of ${s.limit} bytes cached\n${std.text.join(["${m.what}  ${m.dir}" for m in p.mounts()?], "\n")}" })?,
             .None => { say(if json { "null" } else { "not running" })?; return 1 },
         }
     } else if action == "logs" {

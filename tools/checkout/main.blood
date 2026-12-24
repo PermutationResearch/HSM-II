@@ -30,6 +30,18 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
         say(if c.json { "{\"version\":\"$VERSION\",\"toolchain\":\"blood 0.0.19\"}" } else { "checkout $VERSION, built with blood 0.0.19" })?
         return 0
     }
+    if c.command is .Help { verb } {
+        let cmd = std.sys.command(program()?)
+        if verb is .Some(name) {
+            if name.starts_with("-") { fail Refused { why: "not a verb: $name" } }
+            std.sys.arg(mut cmd, name.clone())
+        }
+        std.sys.arg(mut cmd, "--help")
+        cmd.stdout = .Inherit
+        cmd.stderr = .Inherit
+        let done = std.sys.Process.run_status(cmd)?
+        return if done.status is .Code(code) && code == 0 { 0 } else { 2 }
+    }
     // Git runs this from inside a server that is waiting for its answer, so it
     // must not ask the server anything.
     if c.command is .LinkPipe { socket, name } { link_pipe(socket, name)?; return 0 }
@@ -38,9 +50,14 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
     // anything here reads them.
     if !(c.command is .Serve { .. }) && !(c.command is .Ctl { .. }) { let _ = p.control("flush") }
     match c.command {
-        .Version => {},
+        .Version | .Help { .. } => {},
         .Update { check } => p.update(check)?,
-        .Serve { action, memory, write_memory } => {
+        .Serve { action, memory, write_memory, listen, allow } => {
+            if listen is .Some(at) {
+                if action != "start" && action != "restart" && action != "run" { fail Refused { why: "--listen goes with serve start or restart" } }
+                p.listen = at.clone()
+                p.allow = std.text.join(allow, ",")
+            } else if !allow.is_empty() { fail Refused { why: "--allow goes with --listen" } }
             let limit = match memory { .Some(m) => size_of(m)?, .None => p.memory }
             if write_memory is .Some(m) { p.write_memory = size_of(m)? }
             return p.serve_command(action, limit, c.json)?
@@ -53,6 +70,7 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
         .Mount { what, dir, proto } => say(p.mount(what, dir, proto)?)?,
         .Smb { what, listen } => p.smb(what, listen)?,
         .Unmount { dir } => p.unmount(dir)?,
+        .Ticket { what } => say(p.client_command(what)?)?,
         .Subscribe => p.subscribe()?,
         .Share { checkout, to, rw } => {
             let _ = p.record(checkout)?

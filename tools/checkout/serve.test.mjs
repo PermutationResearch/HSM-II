@@ -23,7 +23,7 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { createServer } from "node:net";
+import { connect, createServer } from "node:net";
 import { join } from "node:path";
 import test from "node:test";
 import { BIN, lab, mountTable, hasSmb, smb } from "./lab.mjs";
@@ -1036,4 +1036,69 @@ test("what was mounted is mounted again when the server next starts", (t) => {
   l.ok("rm", "--force", "own");
   l.ok("serve", "restart");
   assert.ok(!is(own), mountTable());
+});
+
+/** One NFS or mount call, as a client on another machine would make it. The
+ * answer is what follows the reply header, or null if the door was shut. */
+function call(port, program, proc, args = Buffer.alloc(0)) {
+  const words = (...n) => Buffer.from(new Uint32Array(n).buffer).swap32();
+  const body = Buffer.concat([words(1, 0, 2, program, 3, proc, 0, 0, 0, 0), args]);
+  return new Promise((done) => {
+    const socket = connect(port, "127.0.0.1");
+    let got = Buffer.alloc(0);
+    socket.on("connect", () =>
+      socket.write(Buffer.concat([words(0x80000000 + body.length), body])),
+    );
+    socket.on("data", (chunk) => {
+      got = Buffer.concat([got, chunk]);
+      if (got.length < 4 || got.length < 4 + (got.readUInt32BE(0) % 0x80000000)) return;
+      socket.destroy();
+      done(got.subarray(4 + 24));
+    });
+    socket.on("error", () => done(null));
+    socket.on("close", () => done(null));
+  });
+}
+
+/** What a mount asks for first: the handle of the folder `path`. */
+function askMount(port, path) {
+  const name = Buffer.alloc(Math.ceil(path.length / 4) * 4);
+  name.write(path);
+  const length = Buffer.alloc(4);
+  length.writeUInt32BE(path.length);
+  return call(port, 100005, 1, Buffer.concat([length, name]));
+}
+
+test("serve --listen lets in only the machines named, each mount by a ticket", async (t) => {
+  const l = lab(t, { a: "a\n" });
+  l.ok("new", ".", "--name", "c", "--copy");
+  l.ok("serve", "start");
+  assert.match(l.run("ticket", "c").stderr, /answers only this machine/);
+  const open = ["--listen", "127.0.0.1:0"];
+  assert.match(l.run("serve", "start", ...open, "--allow", "127.0.0.1").stderr, /running already/);
+  assert.match(l.run("serve", "restart", ...open).stderr, /--allow IP/);
+  assert.match(l.run("serve", "restart", "--allow", "127.0.0.1").stderr, /goes with --listen/);
+  const status = () => JSON.parse(l.ok("--json", "serve", "status"));
+  const port = () => Number(status().listen.split(":")[1]);
+
+  l.ok("serve", "restart", ...open, "--allow", "192.0.2.1");
+  assert.equal(status().allow, "192.0.2.1");
+  assert.equal(await askMount(port(), "/c/none"), null, "an address not listed was let in");
+  assert.match(l.ok("serve", "logs"), /turned away an address not on the list: 127\.0\.0\.1/);
+
+  l.ok("serve", "restart", ...open, "--allow", "192.0.2.1", "--allow", "127.0.0.1");
+  const command = l.ok("ticket", "c");
+  const path = command.match(/:(\/c\/\w+) FOLDER/)[1];
+  assert.match(command, new RegExp(`mount_nfs -o \\S*port=${port()},`));
+  assert.equal((await askMount(port(), "/c/wrong")).readUInt32BE(0), 13, "no ticket, no mount");
+  assert.equal((await askMount(port(), path)).readUInt32BE(0), 0);
+  assert.equal((await askMount(port(), path)).readUInt32BE(0), 13, "a ticket works once");
+  l.ok("serve", "restart");
+  assert.equal(status().listen, "", "it is open to others only when asked");
+
+  // Only where the test machine is nobody's: the others can reach this port.
+  if (process.platform !== "linux") return;
+  const wide = l.run("serve", "restart", "--listen", "0.0.0.0:0", "--allow", "127.0.0.1");
+  assert.match(wide.stderr, /warning: NFS has no passwords/);
+  l.ok("serve", "stop");
 });

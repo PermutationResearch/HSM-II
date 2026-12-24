@@ -127,6 +127,14 @@ pub fn hold(path: str) -> std.os.Fd from {} needs { Disk } fails { Refused } {
     fd
 }
 
+/// The same, but waiting until whoever has it now is done.
+pub fn wait_turn(path: str) -> std.os.Fd from {} needs { Disk } fails { Refused } {
+    let fd = try { std.sys.Fs.open(path, .ReadWriteCreateNoFollow)? } catch { std.sys.IoError { kind, .. } => fail Refused { why: "cannot open $path: ${kind.message()}" } }
+    let taken = try std.sys.Fs.lock(fd, .Exclusive)
+    if taken is .Err(_) { std.sys.Fs.close_quiet(move fd); fail Refused { why: "cannot lock $path" } }
+    fd
+}
+
 /// Makes the folders above `path` in the checkout.
 pub fn make_above(to: str, path: str, mut made: Map<str, bool>) needs { Disk } fails { Refused } {
     let above = std.path.parent(path) ?? ""
