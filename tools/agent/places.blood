@@ -1,0 +1,308 @@
+namespace agent
+
+/// How a server wants to be spoken to: `Chat` is what most servers copied from
+/// OpenAI, `Replies` is OpenAI's newer way.
+@derive(Copy, Eq)
+pub enum Tongue { Chat, Claude, Replies, Gemini }
+
+/// A company or program that serves models.
+pub struct Provider {
+    name: str
+    url: str
+    tongue: Tongue = .Chat
+    /// The environment variable with its key.
+    env: str = ""
+    /// A command that prints its key.
+    command: str = ""
+    /// More keys in the login keychain, to go on with when one is used up.
+    accounts: Vec<str> = []
+    /// Header lines, as `Name: value`.
+    headers: Vec<str> = []
+    /// It speaks the tongue without the newest additions.
+    plain: bool = false
+    /// $AGENT_API_KEY is meant for it. It must not go to whoever else we know.
+    common: bool = false
+    pictures: bool = true
+    /// Dollars for a million tokens: in, out, and in again from the cache.
+    price: Vec<f64> = []
+}
+
+priv const PLACES: [(str, str, Tongue, str); 17] = [
+    ("anthropic", "https://api.anthropic.com/v1", .Claude, "ANTHROPIC_API_KEY"),
+    ("openai", "https://api.openai.com/v1", .Replies, "OPENAI_API_KEY"),
+    ("google", "https://generativelanguage.googleapis.com/v1beta", .Gemini, "GEMINI_API_KEY"),
+    ("deepseek", "https://api.deepseek.com", .Chat, "DEEPSEEK_API_KEY"),
+    ("openrouter", "https://openrouter.ai/api/v1", .Chat, "OPENROUTER_API_KEY"),
+    ("groq", "https://api.groq.com/openai/v1", .Chat, "GROQ_API_KEY"),
+    ("mistral", "https://api.mistral.ai/v1", .Chat, "MISTRAL_API_KEY"),
+    ("xai", "https://api.x.ai/v1", .Chat, "XAI_API_KEY"),
+    ("together", "https://api.together.xyz/v1", .Chat, "TOGETHER_API_KEY"),
+    ("fireworks", "https://api.fireworks.ai/inference/v1", .Chat, "FIREWORKS_API_KEY"),
+    ("cerebras", "https://api.cerebras.ai/v1", .Chat, "CEREBRAS_API_KEY"),
+    ("moonshot", "https://api.moonshot.ai/v1", .Chat, "MOONSHOT_API_KEY"),
+    ("ollama", "http://127.0.0.1:11434/v1", .Chat, ""),
+    ("lmstudio", "http://127.0.0.1:1234/v1", .Chat, ""),
+    ("llamacpp", "http://127.0.0.1:8080/v1", .Chat, ""),
+    ("vllm", "http://127.0.0.1:8000/v1", .Chat, ""),
+    ("jan", "http://127.0.0.1:1337/v1", .Chat, ""),
+]
+
+priv const THOUGHTS: [str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+
+priv fn on_this_mac(url: str) -> bool {
+    for x in ["http://127.0.0.1", "http://localhost", "http://[::1]", "https://127.0.0.1", "https://localhost"] {
+        if url.starts_with(x) && (url.len() == x.len() || url.byte(x.len()) == 58 || url.byte(x.len()) == 47) { return true }
+    }
+    false
+}
+
+priv fn host_of(url: str) -> str {
+    let rest = std.text.replace(std.text.replace(url, "https://", ""), "http://", "")
+    let end = std.text.find(rest, "/") ?? rest.len()
+    rest[0..end].clone()
+}
+
+/// The person's own settings. A project may not say where our words go.
+priv fn own_part(part: str) -> std.json.Value needs { Machine } fails { Failed } {
+    dig(settings_file(std.path.join(settings_folder(), "config.json"))?, [part.clone()])
+}
+
+priv fn tongue_named(word: str) -> Tongue fails { Failed } {
+    match word {
+        "" | "chat" => .Chat, "anthropic" => .Claude, "responses" => .Replies, "gemini" => .Gemini,
+        _ => fail Failed { why: "the api of a provider is chat, anthropic, responses or gemini, not $word" },
+    }
+}
+
+priv fn words_in(v: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in parts_of(v) { if x.as_str() is .Some(s) { out.push(s.clone()) } }
+    out
+}
+
+/// All we know, the person's own first.
+pub fn places() -> Vec<Provider> needs { Machine } fails { Failed } {
+    let ours = own_part("providers")?
+    let out: Vec<Provider> = []
+    for name in names_in(ours) {
+        let v = dig(ours, [name.clone()])
+        let base = Provider { name: name.clone(), url: "" }
+        for p in PLACES { if p.0 == name { base = Provider { name: name.clone(), url: p.1.clone(), tongue: p.2, env: p.3.clone(), pictures: name != "deepseek" } } }
+        if !text_at(v, "url").is_empty() { base.url = std.text.trim_matches(text_at(v, "url"), "/").clone() }
+        if base.url.is_empty() { fail Failed { why: "the provider $name has no url in config.json" } }
+        if !text_at(v, "api").is_empty() { base.tongue = tongue_named(text_at(v, "api"))? }
+        if !text_at(v, "key_env").is_empty() { base.env = text_at(v, "key_env") }
+        base.command = text_at(v, "key_command")
+        base.common = base.env.is_empty() && base.command.is_empty()
+        base.accounts = words_in(dig(v, ["accounts"]))
+        let heads = dig(v, ["headers"])
+        for h in names_in(heads) { base.headers.push("$h: ${text_at(heads, h)}") }
+        for h in base.headers { if h.contains("\n") || h.contains("\"") || h.contains("\\") { fail Failed { why: "a header of the provider $name has characters no header has" } } }
+        base.plain = dig(v, ["plain"]).as_bool() ?? false
+        base.pictures = dig(v, ["pictures"]).as_bool() ?? base.pictures
+        for x in parts_of(dig(v, ["price"])) { base.price.push(x.as_f64() ?? 0.0) }
+        out.push(base)
+    }
+    for p in PLACES {
+        let had = false
+        for x in out { if x.name == p.0 { had = true } }
+        if !had { out.push(Provider { name: p.0.clone(), url: p.1.clone(), tongue: p.2, env: p.3.clone(), pictures: p.0 != "deepseek" }) }
+    }
+    out
+}
+
+priv fn place_at(url: str) -> Provider needs { Machine } fails { Failed } {
+    let bare = std.text.trim_matches(url, "/").clone()
+    for p in places()? { if p.url == bare { return Provider { common: true, ..p.clone() } } }
+    Provider { name: host_of(bare), url: bare, common: true }
+}
+
+/// A model, where it is, and how to ask it.
+pub struct Choice {
+    model: str
+    place: Provider
+    think: str = ""
+    /// More for the request: an object, or null.
+    more: std.json.Value = .Null
+    room: u64 = 0
+}
+
+/// What `named` stands for: a name from `models` in the settings, or
+/// PROVIDER/MODEL, or else a model of the server at `url`. How much to think
+/// may follow, as in `fast:low`.
+pub fn choose(named: str, url: str) -> Choice needs { Machine } fails { Failed } {
+    let word = named.clone()
+    let think: str = ""
+    let more: std.json.Value = .Null
+    let from = url.clone()
+    let room: u64 = 0
+    let ours = own_part("models")?
+    for _ in 0..4 {
+        let colon = word.len()
+        while colon > 0 && word.byte(colon - 1) != 58 { colon -= 1 }
+        if colon > 1 && one_of(THOUGHTS, word[colon..word.len()]) {
+            if think.is_empty() { think = word[colon..word.len()].clone() }
+            word = word[0..colon - 1].clone()
+        }
+        if !names_in(ours).contains(word) { break }
+        let v = dig(ours, [word.clone()])
+        let next = v.as_str() ?? text_at(v, "model")
+        if next.is_empty() { fail Failed { why: "the model $word has no `model` in config.json" } }
+        if think.is_empty() { think = text_at(v, "think") }
+        if more is .Null { more = dig(v, ["request"]) }
+        if !text_at(v, "url").is_empty() { from = text_at(v, "url") }
+        if room == 0 { room = dig(v, ["context"]).as_u64() ?? 0 }
+        if next == word { break }
+        word = next
+    }
+    if place(word, "/", 0) is .Some(k) {
+        for p in places()? { if p.name == word[0..k] { return Choice { model: word[k + 1..word.len()].clone(), place: p.clone(), think, more, room } } }
+    }
+    Choice { model: word, place: place_at(from)?, think, more, room }
+}
+
+pub fn Mind.choice(m: Mind) -> Choice needs { Machine } fails { Failed } {
+    let c = choose(m.model, m.url)?
+    if c.think.is_empty() { c.think = m.think.clone() }
+    c
+}
+
+priv fn sound_key(key: str) -> str fails { Failed } {
+    if key.contains("\n") || key.contains("\"") || key.contains("\\") { fail Failed { why: "the key has characters no key has" } }
+    key.clone()
+}
+
+priv fn from_keychain(account: str) -> str needs { Machine } {
+    let cmd = std.sys.command("/usr/bin/security")
+    for a in ["find-generic-password", "-s", "agent-chat", "-a", account.clone(), "-w"] { std.sys.arg(mut cmd, a) }
+    let got: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    match got { .Some(out) => std.text.trim(out.stdout), .None => "" }
+}
+
+/// The keys for a server, best first: from its own variable, $AGENT_API_KEY,
+/// its command, and the login keychain. One empty key if it needs none.
+pub fn Provider.keys(p: Provider) -> Vec<str> needs { Machine } fails { Failed } {
+    let ours = on_this_mac(p.url)
+    if !ours && !p.url.starts_with("https://") { fail Failed { why: "${p.url} is not https, so a key and your code would travel in the open" } }
+    let host = host_of(p.url)
+    let out: Vec<str> = []
+    for name in [p.env.clone(), if p.common { "AGENT_API_KEY" } else { "" }] {
+        if out.is_empty() && !name.is_empty() && std.sys.Env.var(name) is .Some(k) && !k.is_empty() { out.push(sound_key(k)?) }
+    }
+    if out.is_empty() && !p.command.is_empty() {
+        let cmd = std.sys.command("/bin/sh")
+        for a in ["-c", p.command.clone()] { std.sys.arg(mut cmd, a) }
+        let got: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+        let k = match got { .Some(o) => std.text.trim(o.stdout), .None => "" }
+        if k.is_empty() { fail Failed { why: "the key_command of ${p.name} printed nothing" } }
+        out.push(sound_key(k)?)
+    }
+    if !ours {
+        if out.is_empty() { let k = from_keychain(host); if !k.is_empty() { out.push(sound_key(k)?) } }
+        for a in p.accounts { let k = from_keychain("$host#$a"); if !k.is_empty() { out.push(sound_key(k)?) } }
+    }
+    if out.is_empty() {
+        if !ours { fail Failed { why: "no key for $host. Store one with\n  agent key add ${p.name}\nor set ${if p.env.is_empty() || p.common { "AGENT_API_KEY" } else { p.env.clone() }}" } }
+        out.push("")
+    }
+    out
+}
+
+/// The key for the server at `url`.
+pub fn key_for(url: str) -> str needs { Machine } fails { Failed } { place_at(url)?.keys()?[0].clone() }
+
+/// Lines for curl's own settings, which no list of running programs shows.
+pub fn Provider.signs(p: Provider, key: str) -> str {
+    let heads: Vec<str> = [h.clone() for h in p.headers]
+    if !key.is_empty() { heads.push(match p.tongue { .Claude => "x-api-key: $key", .Gemini => "x-goog-api-key: $key", _ => "Authorization: Bearer $key" }) }
+    if p.tongue is .Claude {
+        heads.push("anthropic-version: 2026-10-21")
+        if !p.plain { heads.push("anthropic-beta: thinking-binding-controls-2026-08-01,server-side-fallback-2026-07-01") }
+    }
+    let out: str = ""
+    for h in heads { out.push("header = \"$h\"\n") }
+    out
+}
+
+@derive(std.Json)
+priv struct Offers { data: Vec<Offer> = [], models: Vec<Offer> = [] }
+@derive(std.Json)
+priv struct Offer { id: str = "", name: str = "" }
+
+/// The models of a server.
+pub fn Provider.offered(p: Provider, seconds: u64) -> Vec<str> needs { Machine } fails { Failed } {
+    let cmd = std.sys.command("/usr/bin/curl")
+    let more = match p.tongue { .Claude => "?limit=1000", .Gemini => "?pageSize=1000", _ => "" }
+    for a in ["-sS", "--fail-with-body", "--max-time", "$seconds", "-K", "-", "${p.url}/models$more"] { std.sys.arg(mut cmd, a) }
+    let ran = try { talk(cmd, p.signs(p.keys()?[0]))? } catch {
+        std.sys.IoError { kind, .. } => fail Failed { why: "cannot run curl: ${kind.message()}" },
+        Failed { why } => fail Failed { why },
+    }
+    let read = try std.json.decode<Offers>(ran.text)
+    let .Ok(o) = read else { fail Failed { why: "the server did not list its models: ${clip(if ran.text.is_empty() { ran.note } else { ran.text }, 300)}" } }
+    let out: Vec<str> = []
+    for x in o.data { out.push(x.id.clone()) }
+    for x in o.models { if !x.name.is_empty() { out.push(std.text.replace(x.name, "models/", "")) } }
+    out
+}
+
+/// `agent models`: what each server offers that we have a key for, or that runs here.
+pub fn list_models(only: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let ours = own_part("models")?
+    for n in names_in(ours) {
+        let c = choose(n, "")?
+        if only.is_empty() || n.contains(only) { std.sys.Stdio.write_out("$n = ${c.place.name}/${c.model}${if c.think.is_empty() { "" } else { ":${c.think}" }}\n")? }
+    }
+    let any = false
+    for p in places()? {
+        let here = on_this_mac(p.url)
+        // `ollama/q` asks only that one.
+        if place(only, "/", 0) is .Some(k) && only[0..k] != p.name { continue }
+        if !here && (try p.keys()) is .Err(_) { continue }
+        let got = try p.offered(if here { 2 } else { 20 })
+        match got {
+            .Ok(all) => for x in all {
+                let full = "${p.name}/$x"
+                if only.is_empty() || std.text.lower(full).contains(std.text.lower(only)) { any = true; std.sys.Stdio.write_out("${plain(full)}\n")? }
+            },
+            // Nothing runs there, which is usual.
+            .Err(e) => if !here { std.sys.Stdio.eprintln("${p.name}: ${plain(one_line(e.why, 200))}") },
+        }
+    }
+    if !any { std.sys.Stdio.eprintln("no server answered with such a model. `agent key add NAME` stores a key") }
+    if any { 0 } else { 1 }
+}
+
+/// `agent key`: the keys in the login keychain. The Mac itself asks for them.
+pub fn manage_keys(what: str, name: str, account: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    if what == "list" {
+        for p in places()? {
+            if on_this_mac(p.url) { continue }
+            let from: Vec<str> = []
+            if !p.env.is_empty() && !(std.sys.Env.var(p.env) ?? "").is_empty() { from.push("$$${p.env}") }
+            if !p.command.is_empty() { from.push("its command") }
+            if !from_keychain(host_of(p.url)).is_empty() { from.push("the keychain") }
+            for a in p.accounts { if !from_keychain("${host_of(p.url)}#$a").is_empty() { from.push("the keychain, as $a") } }
+            if !from.is_empty() { std.sys.Stdio.write_out("${p.name}: ${std.text.join(from, ", ")}\n")? }
+        }
+        return 0
+    }
+    if name.is_empty() || !one_of(["add", "remove"], what) { fail Failed { why: "say `key list`, `key add PROVIDER [ACCOUNT]` or `key remove PROVIDER [ACCOUNT]`" } }
+    if account.contains("#") { fail Failed { why: "an account is a plain word" } }
+    let host: str = ""
+    let known: Vec<str> = []
+    for p in places()? { if p.name == name { host = host_of(p.url); known = p.accounts.clone() } }
+    if host.is_empty() { fail Failed { why: "there is no provider $name; add it to `providers` in ${std.path.join(settings_folder(), "config.json")}" } }
+    let full = if account.is_empty() { host } else { "$host#$account" }
+    let cmd = std.sys.command("/usr/bin/security")
+    let words: Vec<str> = if what == "add" { ["add-generic-password", "-U", "-s", "agent-chat", "-a", full, "-w"] } else { ["delete-generic-password", "-s", "agent-chat", "-a", full] }
+    for a in words { std.sys.arg(mut cmd, a) }
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Inherit, stdout: .Null, stderr: .Inherit, own_group: false, reset_sigpipe: true })?
+    if !(child.wait()? is .Code { code: 0 }) { fail Failed { why: "the keychain did not do it" } }
+    if what == "add" && !account.is_empty() && !known.contains(account) {
+        known.push(account.clone())
+        let _ = configure("providers.$name.accounts", std.json.encode(known), false)?
+    }
+    std.sys.Stdio.write_out("${if what == "add" { "stored" } else { "removed" }}\n")?
+    0
+}

@@ -23,11 +23,11 @@ pub fn Mind.era(m: Mind) -> u64 needs { std.sys.Fs } {
 }
 
 /// One answer without tools, not shown and not kept.
-pub fn Mind.aside_answer(m: Mind, messages: [str], question: str, key: str, mut v: View) -> str needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+pub fn Mind.aside_answer(m: Mind, messages: [str], question: str, mut v: View) -> str needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
     let all: Vec<str> = [x.clone() for x in messages]
     all.push("{\"role\":\"user\",\"content\":${std.json.encode(question)}}")
     let quiet = v.hushed()
-    let a = m.stream(m.body(all, "", false), key, mut quiet)?
+    let a = m.stream(all, "", mut quiet)?
     if a.halted { fail Failed { why: "stopped" } }
     if !a.whole || std.text.trim(a.said).is_empty() { fail Failed { why: "the answer broke off" } }
     a.said.clone()
@@ -35,7 +35,7 @@ pub fn Mind.aside_answer(m: Mind, messages: [str], question: str, key: str, mut 
 
 /// Sums up all but the last part of the talk, in memory and in the file.
 /// Gives back false if there is too little to sum up.
-pub fn Mind.sum_up(m: Mind, key: str, how: str, keep: u64, mut messages: Vec<str>, mut v: View) -> bool needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+pub fn Mind.sum_up(m: Mind, how: str, keep: u64, mut messages: Vec<str>, mut v: View) -> bool needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
     let cut = messages.len()
     let size: u64 = 0
     while cut > 1 && size + messages[cut - 1].len() <= keep { cut -= 1; size += messages[cut].len() }
@@ -45,7 +45,7 @@ pub fn Mind.sum_up(m: Mind, key: str, how: str, keep: u64, mut messages: Vec<str
     let head: Vec<str> = [x.clone() for x in messages[0..cut]]
     shorten(mut head)
     v.say("${DIM}summing up the beginning$OFF\n")?
-    let text = m.aside_answer(head, "$SUM_UP${if how.is_empty() { "" } else { "\n\nAbove all: $how" }}", key, mut v)?
+    let text = m.aside_answer(head, "$SUM_UP${if how.is_empty() { "" } else { "\n\nAbove all: $how" }}", mut v)?
     let new: Vec<str> = ["{\"role\":\"user\",\"content\":${std.json.encode(summed(text))}}"]
     for x in messages[cut..messages.len()] { new.push(x.clone()) }
     let path = std.path.join(m.desk, "talk.jsonl")
@@ -73,7 +73,7 @@ pub fn Talk.compact(mut t: Talk, how: str, mut v: View) needs { Machine, std.sys
     Halt.rearm()
     v.begin()
     if t.kept.engine is .Local {
-        if !t.mind.sum_up(t.key, how, 0, mut t.messages, mut v)? { fail Failed { why: "there is too little to sum up" } }
+        if !t.mind.sum_up(how, 0, mut t.messages, mut v)? { fail Failed { why: "there is too little to sum up" } }
     } else {
         let text = t.brief(how, mut v)?
         t.kept.talk = ""
@@ -88,7 +88,7 @@ pub fn Talk.compact(mut t: Talk, how: str, mut v: View) needs { Machine, std.sys
 pub fn Talk.brief(mut t: Talk, how: str, mut v: View) -> str needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
     if exchanges(t.name).is_empty() { fail Failed { why: "nothing was said yet" } }
     let ask = "$SUM_UP${if how.is_empty() { "" } else { "\n\nAbove all: $how" }}"
-    if t.kept.engine is .Local { return t.mind.aside_answer(t.messages, ask, t.key, mut v)? }
+    if t.kept.engine is .Local { return t.mind.aside_answer(t.messages, ask, mut v)? }
     let quiet = v.hushed()
     t.side_turn(ask, mut quiet)?
 }
@@ -105,7 +105,7 @@ pub fn Talk.side_turn(mut t: Talk, ask: str, mut v: View) -> str needs { Machine
 
 /// Asks something about the talk that does not become part of it.
 pub fn Talk.beside(mut t: Talk, ask: str, mut v: View) -> str needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
-    if t.kept.engine is .Local { return t.mind.aside_answer(t.messages, ask, t.key, mut v)? }
+    if t.kept.engine is .Local { return t.mind.aside_answer(t.messages, ask, mut v)? }
     let quiet = v.hushed()
     t.side_turn(ask, mut quiet)?
 }

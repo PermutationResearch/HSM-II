@@ -247,12 +247,6 @@ priv fn Mind.omp(m: Mind, s: Shop, prompt: str, talk: str, budget: f64, seconds:
 priv struct Called { name: str = "", arguments: str = "{}" }
 @derive(std.Json)
 priv struct ToolCall { id: str = "", function: Called = Called {} }
-@derive(std.Json)
-priv struct Message { content: Option<str> = .None, tool_calls: Option<Vec<ToolCall>> = .None }
-@derive(std.Json)
-priv struct Choice { message: Message = Message {} }
-@derive(std.Json)
-priv struct Completion { choices: Vec<Choice> = [] }
 priv const MOST_CALLS: u64 = 200
 /// About 100,000 tokens. Beyond it the oldest tool answers are dropped.
 priv const MOST_TALK: u64 = 400_000
@@ -283,16 +277,11 @@ priv fn Mind.local_with(m: Mind, s: Shop, prompt: str, talk: str, seconds: u64, 
         let left = (until - std.sys.Clock.wall().ns) / 1_000_000_000
         if left <= 0 { trouble = "out of time"; break }
         shorten(mut messages)
-        let body = "{\"model\":${std.json.encode(m.model)},\"messages\":[${std.text.join(messages, ",")}],\"tools\":[$tools]}"
-        let reply = m.post(body, left.to_u64())?
-        let read = try std.json.decode<Completion>(reply)
-        let .Ok(done) = read else { fail Failed { why: "the model server gave an answer that is not understood: ${clip(reply, 400)}" } }
-        if done.choices.is_empty() { fail Failed { why: "the model server gave no answer: ${clip(reply, 400)}" } }
-        let answer: view Message = done.choices[0].message
-        let content: str = match answer.content { .Some(t) => t.clone(), .None => "" }
-        let calls: Vec<ToolCall> = answer.tool_calls ?? []
+        let answer = m.post(messages, tools, left.to_u64())?
+        let content = answer.said.clone()
+        let calls: Vec<ToolCall> = answer.calls.clone()
         if calls.is_empty() {
-            messages.push("{\"role\":\"assistant\",\"content\":${std.json.encode(content)}}")
+            messages.push("{\"role\":\"assistant\",\"content\":${std.json.encode(content)}${answer.native}}")
             said = content.clone()
             trouble = ""
             break
@@ -314,7 +303,7 @@ priv fn Mind.local_with(m: Mind, s: Shop, prompt: str, talk: str, seconds: u64, 
             }
             answers.push(tool_message(id, text, m.sees, mut pictures))
         }
-        messages.push("{\"role\":\"assistant\",\"content\":${std.json.encode(content)},\"tool_calls\":[${std.text.join(named, ",")}]}")
+        messages.push("{\"role\":\"assistant\",\"content\":${std.json.encode(content)},\"tool_calls\":[${std.text.join(named, ",")}]${answer.native}}")
         for a in answers { messages.push(a.clone()) }
         for p in pictures { messages.push(p.clone()) }
     }
@@ -352,23 +341,35 @@ priv fn shorten(mut messages: Vec<str>) {
     }
 }
 
-/// Sends a request with curl, which has a tested TLS and tries again when the
-/// server is busy. The key goes in a file
-/// only we can read, not on the command line.
-priv fn Mind.post(m: Mind, body: str, seconds: u64) -> str needs { Machine } fails { Failed } {
+/// Asks with curl, which has a tested TLS and tries again when the server is
+/// busy, and waits for the whole answer. The key goes in a file only we can
+/// read, not on the command line.
+pub fn Mind.post(m: Mind, messages: [str], tools: str, seconds: u64) -> Answer needs { Machine } fails { Failed } {
+    let c = m.choice()?
+    let body = m.body_for(c, messages, tools, false)
+    let keys = c.place.keys()?
+    let k: u64 = 0
+    while true {
+        let from = std.sys.Clock.wall().ns
+        let got = try m.post_once(c, body, keys[k], seconds)
+        if got is .Err(e) && k + 1 < keys.len() && used_up(e.why) { k += 1; continue }
+        let a = whole_answer(c.place.tongue, c.model, got?)?
+        note_usage(c, a.usage, std.sys.Clock.wall().ns - from)
+        return a
+    }
+    fail Failed { why: "no answer" }
+}
+
+priv fn Mind.post_once(m: Mind, c: Choice, body: str, key: str, seconds: u64) -> str needs { Machine } fails { Failed } {
     let data = std.path.join(m.desk, "request.json")
     let config = std.path.join(m.desk, "curl")
     let answer = std.path.join(m.desk, "answer.json")
-    let key = std.sys.Env.var("AGENT_API_KEY") ?? ""
-    if key.is_empty() { key = key_for(m.url) ?? "" }
-    if key.contains("\n") || key.contains("\"") { fail Failed { why: "AGENT_API_KEY has characters no key has" } }
-    let sign = if key.is_empty() { "" } else { "header = \"Authorization: Bearer $key\"\n" }
     try {
         std.sys.Fs.write_atomic(data, body)?
-        std.sys.Fs.write_atomic(config, "header = \"Content-Type: application/json\"\n$sign")?
+        std.sys.Fs.write_atomic(config, "header = \"Content-Type: application/json\"\n${c.place.signs(key)}")?
     } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write in ${m.desk}: ${kind.message()}" } }
     let cmd = std.sys.command("/usr/bin/curl")
-    for a in ["-sS", "--fail-with-body", "--retry", "4", "--retry-max-time", "$seconds", "--max-time", "$seconds", "-o", answer.clone(), "-K", config.clone(), "--data-binary", "@$data", "${std.text.trim_matches(m.url, "/")}/chat/completions"] { std.sys.arg(mut cmd, a) }
+    for a in ["-sS", "--fail-with-body", "--retry", "4", "--retry-max-time", "$seconds", "--max-time", "$seconds", "-o", answer.clone(), "-K", config.clone(), "--data-binary", "@$data", c.road(false)] { std.sys.arg(mut cmd, a) }
     let went = try listen(cmd, seconds + 5, !m.helping)
     // It may hold the server's key.
     try { std.sys.Fs.remove(config)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot remove $config, which may hold a key: ${kind.message()}" } }

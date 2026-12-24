@@ -174,6 +174,40 @@ priv enum Command {
         @cli.Command(positional: true, help: "For add: a folder, or the address of a Git repository")
         from: str = "",
     },
+    /// The models of every provider there is a key for, or that runs on this Mac.
+    Models {
+        @cli.Command(positional: true, help: "Only names with this in them")
+        only: str = "",
+    },
+    /// Keys in the login keychain: list, add, remove.
+    Key {
+        @cli.Command(positional: true)
+        what: str = "list",
+        @cli.Command(positional: true, help: "The provider, such as anthropic")
+        name: str = "",
+        @cli.Command(positional: true, help: "A name for one more key, used when the first is used up")
+        account: str = "",
+    },
+    /// What the servers were asked for, by model and by day.
+    Stats {
+        days: u64 = 30,
+        json: bool = false,
+    },
+    /// Give several models the same small task, and compare speed and cost.
+    Bench {
+        @cli.Command(positional: true, help: "Such as anthropic/claude-haiku-5-5 or ollama/qwen3")
+        models: Vec<str>,
+        prompt: str = "Write a function that reverses the words of a sentence, in three languages.",
+        times: u64 = 1,
+        url: str = "http://127.0.0.1:11434/v1",
+    },
+    /// Count the tokens of a file for a model. The model's server counts.
+    Count {
+        @cli.Command(positional: true)
+        file: str,
+        model: str,
+        url: str = "http://127.0.0.1:11434/v1",
+    },
     /// Show the settings, one of them (`chat.model`), or change it.
     Config {
         @cli.Command(positional: true)
@@ -275,6 +309,11 @@ priv fn run(c: Cli, me: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, 
         },
         .Mcp { what, name, words } => manage_servers(what, name, words)?,
         .Pack { what, from } => pack(what, from)?,
+        .Models { only } => list_models(only)?,
+        .Key { what, name, account } => manage_keys(what, name, account)?,
+        .Stats { days, json } => stats(days, json)?,
+        .Bench { models, prompt, times, url } => bench(models, url, prompt, std.num.clamp(times, 1, 100), me)?,
+        .Count { file, model, url } => count(file_text(file) ?? fail Failed { why: "cannot read $file" }, model, url, me)?,
         .Config { key, value, unset } => configure(key, value, unset)?,
         .Job { command, root, scratch, log, network, owner, name, looking, terminal, also } => {
             let s = Shop { root: root.clone(), scratch: scratch.clone(), network: network_of(network)?, log: log.clone(), looking, also: also.clone(), owner: owner.to_i32() }
@@ -291,7 +330,7 @@ priv fn run(c: Cli, me: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, 
 /// A chat has its own way to stop, the tools end with whoever they serve, and
 /// posting waits for a person, whose Ctrl-C must end it.
 priv fn stoppable(c: Cli, me: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, std.sys.Signals, std.os.Libc, std.sys.Random, std.sys.Net } fails { Failed, std.sys.IoError } {
-    if c.command is .Chat { .. } | .Tools { .. } | .Post { .. } | .Config { .. } | .Mcp { .. } | .Pack { .. } | .Job { .. } { return run(c, me)? }
+    if c.command is .Chat { .. } | .Tools { .. } | .Post { .. } | .Config { .. } | .Key { .. } | .Mcp { .. } | .Pack { .. } | .Job { .. } { return run(c, me)? }
     let watch = std.sys.Signals.open([.Int, .Term, .Hup])?
     defer { let _ = try std.sys.Signals.close(move watch) }
     let wanted = std.sync.Shared.new_atomic(false)

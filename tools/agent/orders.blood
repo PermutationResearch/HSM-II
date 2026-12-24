@@ -131,7 +131,7 @@ pub fn Talk.command(mut t: Talk, word: str, rest: str, mut v: View) -> Then need
         },
         "/model" => {
             if rest.is_empty() && t.kept.engine is .Local {
-                for n in offered(t.kept.url, t.key)? { v.say("${if n == t.kept.model { "●" } else { " " }} ${plain(n)}\n")? }
+                for n in choose(t.kept.model, t.kept.url)?.place.offered(20)? { v.say("${if n == t.kept.model { "●" } else { " " }} ${plain(n)}\n")? }
                 return .Stay
             }
             if !rest.is_empty() { let name = t.model_named(rest)?; t.kept.model = name.clone(); t.mind.model = name; t.settle()? }
@@ -184,7 +184,7 @@ pub fn Talk.command(mut t: Talk, word: str, rest: str, mut v: View) -> Then need
             if rest.is_empty() { fail Failed { why: "it is /btw QUESTION" } }
             Halt.rearm()
             v.begin()
-            if t.kept.engine is .Local { v.speak(t.mind.aside_answer(t.messages, "A question beside the work, answer it from what you know, briefly: $rest", t.key, mut v)?)? } else { let quiet = v.hushed(); v.speak(t.side_turn("A question beside the work, answer it briefly: $rest", mut quiet)?)? }
+            if t.kept.engine is .Local { v.speak(t.mind.aside_answer(t.messages, "A question beside the work, answer it from what you know, briefly: $rest", mut v)?)? } else { let quiet = v.hushed(); v.speak(t.side_turn("A question beside the work, answer it briefly: $rest", mut quiet)?)? }
             v.rest()?
         },
         "/retry" => {
@@ -310,10 +310,16 @@ pub fn Talk.weigh(t: Talk, v: View) needs { Machine, std.sys.Stdio } fails { Fai
     v.say("$DIM${if used == 0 { "nothing counted yet" } else { "$used tokens in the last request" }}; summed up beyond ${t.mind.room}$OFF\n")?
 }
 
+priv fn Talk.models_here(t: Talk) -> Vec<str> needs { Machine } fails { Failed } { choose(t.kept.model, t.kept.url)?.place.offered(20)? }
+
 /// A model's name from a part of it, if only one fits.
 pub fn Talk.model_named(t: Talk, word: str) -> str needs { Machine } fails { Failed } {
     if !(t.kept.engine is .Local) { return word.clone() }
-    let all: Option<Vec<str>> = try offered(t.kept.url, t.key)
+    // A name of ours, or a place and a model.
+    if own_part("models")?.get_view(word) is .Some(_) { return word.clone() }
+    let there = choose(word, t.kept.url)?
+    if there.place.url != std.text.trim_matches(t.kept.url, "/") { let _ = there.place.keys()?; return word.clone() }
+    let all: Option<Vec<str>> = try t.models_here()
     let .Some(names) = all else { return word.clone() }
     if names.contains(word) { return word.clone() }
     let some = [n.clone() for n in names if std.text.lower(n).contains(std.text.lower(word))]

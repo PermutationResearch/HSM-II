@@ -96,7 +96,6 @@ pub struct Talk {
     /// For an engine that keeps nothing itself: all that was said.
     messages: Vec<str>
     skills: Vec<Skill>
-    key: str
     again: bool
     budget: f64
     spent: f64 = 0.0
@@ -128,7 +127,7 @@ priv fn open_talk(w: Wish) -> Talk needs { Machine } fails { Failed, std.sys.IoE
     if kept.engine is .Local && kept.url.is_empty() { kept.url = DEEPSEEK.clone() }
     if kept.engine is .Local && kept.model.is_empty() { kept.model = "deepseek-flash" }
     // Before anything is written, as this is what fails the first time.
-    let key = if kept.engine is .Local { key_for(kept.url)? } else { "" }
+    if kept.engine is .Local { let _ = choose(kept.model, kept.url)?.place.keys()? }
     let desk = desk_of(name)
     if !again {
         std.sys.Fs.make_dir_all(std.path.parent(desk) ?? desk)?
@@ -143,16 +142,17 @@ priv fn open_talk(w: Wish) -> Talk needs { Machine } fails { Failed, std.sys.IoE
     let k = knows_of(kept.root)
     let skills = k.skills()
     let rules = manners(k, w.system, skills)
+    let own_room = if kept.engine is .Local { choose(kept.model, kept.url)?.room } else { 0 }
     let usual = Mind { engine: kept.engine, model: "", url: "", rules: "", desk: "", me: "" }
-    let sees = match w.set.value("chat", "pictures") { .Some(v) => v.as_bool() ?? true, .None => !kept.url.starts_with(DEEPSEEK) }
+    let sees = match w.set.value("chat", "pictures") { .Some(v) => v.as_bool() ?? true, .None => if kept.engine is .Local { choose(kept.model, kept.url)?.place.pictures } else { true } }
     let more = match w.set.value("chat", "request") { .Some(v) if v.is_object() && v.len() > 0 => { let e = v.encode(); e[1..e.len() - 1].clone() }, _ => "" }
     let messages: Vec<str> = ["{\"role\":\"system\",\"content\":${std.json.encode(rules)}}"]
     for m in std.text.lines(std.sys.Fs.read_text(std.path.join(desk, "talk.jsonl")) ?? "") { messages.push(m.clone()) }
     let t = Talk {
         name,
         shop: Shop { root: kept.root.clone(), scratch: std.sys.Fs.resolve(scratch)?, network: kept.network, log: std.path.join(std.sys.Fs.resolve(desk)?, "log.jsonl"), looking: kept.looking, servers: servers_in(desk), answering: Person.there(), web: kept.web, tidy: w.set.yes("chat", "tidy"), tools: if w.tools.is_empty() { w.set.word("", "chat", "tools", "") } else { w.tools.clone() }, also: kept.also.clone(), owner: Posix.pid(), helpers: Helpers { most: w.helpers, engine: kept.engine, model: kept.model.clone(), url: kept.url.clone(), share: w.budget / 4.0, me: w.me.clone() } },
-        mind: Mind { engine: kept.engine, model: kept.model.clone(), url: kept.url.clone(), rules, desk, me: w.me.clone(), think: kept.think.clone(), room: w.set.number(-1.0, "chat", "context", usual.room.to_f64()).to_u64(), others: w.set.list("chat", "fallback"), editor: w.set.word("", "chat", "edit_model", ""), extra: more, sees, watch: watches(kept.root) },
-        kept, messages, skills, key, again, budget: w.budget, set: w.set.clone(), first: w.first.clone(), fleeting: w.fleeting, advisor: w.advisor.clone(), planner: w.planner.clone(),
+        mind: Mind { engine: kept.engine, model: kept.model.clone(), url: kept.url.clone(), rules, desk, me: w.me.clone(), think: kept.think.clone(), room: if own_room > 0 { own_room } else { w.set.number(-1.0, "chat", "context", usual.room.to_f64()).to_u64() }, others: w.set.list("chat", "fallback"), editor: w.set.word("", "chat", "edit_model", ""), extra: more, sees, watch: watches(kept.root) },
+        kept, messages, skills, again, budget: w.budget, set: w.set.clone(), first: w.first.clone(), fleeting: w.fleeting, advisor: w.advisor.clone(), planner: w.planner.clone(),
     }
     let l = t.shop.leaves()
     if !again || !w.approve.is_empty() { l.mode = asking_of(w.set.word(w.approve, "chat", "approve", "never"))? }
@@ -292,7 +292,7 @@ pub fn Talk.turn(mut t: Talk, text: str, mut v: View) needs { Machine, std.sys.S
     if std.text.lower(text).contains("ultrathink") { t.mind.think = "high" }
     if t.shop.looking && !t.planner.is_empty() { t.mind.model = t.planner.clone() }
     let listed = std.json.encode(t.shop.steps())
-    let went: Result<str, Failed> = if t.kept.engine is .Local { try t.mind.converse(t.shop, prompt, t.key, mut t.messages, mut v) } else { try t.elsewhere(prompt, mut v) }
+    let went: Result<str, Failed> = if t.kept.engine is .Local { try t.mind.converse(t.shop, prompt, mut t.messages, mut v) } else { try t.elsewhere(prompt, mut v) }
     t.mind = mind
     t.broke = went is .Err(_)
     let steps = t.shop.steps()
