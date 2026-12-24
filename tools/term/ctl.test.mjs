@@ -388,6 +388,19 @@ test("a pane is found in a window or in a session that is not shown", { skip }, 
   assert.match(m.panes().find((p) => p.focused).cwd, /needle$/);
 });
 
+test("all a pane holds opens in the editor", { skip }, async (t) => {
+  const m = machine(t);
+  const seen = path.join(m.root, "seen");
+  const editor = path.join(m.root, "ed.sh");
+  writeFileSync(editor, `cp "$1" ${seen}\n`);
+  writeFileSync(path.join(m.root, ".zshenv"), `export EDITOR="/bin/sh ${editor}"\nunset VISUAL\n`);
+  await m.start();
+  await run(m, "1.1", "seq 100", "\n100");
+  m.ok("do", "write_scrollback_file");
+  await until(() => existsSync(seen) && readFileSync(seen, "utf8").includes("\n100"), "the copy");
+  assert.match(readFileSync(seen, "utf8"), /seq 100\n1\n2\n/);
+});
+
 test("dropped paths land at the prompt, each as one word", { skip }, async (t) => {
   const m = machine(t);
   await m.start();
