@@ -14,7 +14,9 @@
 #   3. the worker redeems once, claims a scratch bead behind --if-revision, and
 #      the outbox operation settles `applied`;
 #   4. after its access token is aged out, the worker renews it by single-use
-#      rotation and closes the bead, which also settles `applied`.
+#      rotation and closes the bead, which also settles `applied`;
+#   5. the Beads projection sync (hsm-ym6r) runs as that same worker, with no
+#      owner token: it gives a new bead a task and cancels it once the bead closes.
 #
 # It never touches the operating database (5432), the live API, or the real
 # ledger: the cluster admin URL must not be 5432, and BEADS_DIR, HSMII_HOME and
@@ -71,6 +73,12 @@ for r in hsm_vcs_ledger_owner hsm_vcs_ledger_client hsm_vcs_broker hsm_review_le
 done
 adm "DO \$\$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='hsm_admin')
      THEN CREATE ROLE hsm_admin NOLOGIN BYPASSRLS; END IF; END \$\$;"
+adm "DO \$\$ BEGIN
+       IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='hsm_vcs_broker_login') THEN
+         CREATE ROLE hsm_vcs_broker_login LOGIN NOINHERIT $NOAUTH CONNECTION LIMIT 4 PASSWORD NULL;
+         GRANT hsm_vcs_broker TO hsm_vcs_broker_login WITH INHERIT FALSE, SET TRUE;
+       END IF;
+     END \$\$;"
 adm "GRANT hsm_vcs_ledger_owner, hsm_vcs_ledger_client, hsm_vcs_broker, hsm_review_ledger_owner
      TO hsm_company_migration_owner WITH ADMIN OPTION, INHERIT TRUE, SET TRUE;"
 adm "CREATE DATABASE $SCRATCH_DB OWNER hsm_company_migration_owner"
@@ -232,6 +240,25 @@ after_refresh="$(node -e 'process.stdout.write(require(process.argv[1]).credenti
 [[ "$(op_status close)" == "applied" ]] || fail "close operation is $(op_status close)"
 [[ "$(bead_field status)" == "closed" ]] || fail "bead status is $(bead_field status)"
 
+step "projection sync as the same worker: a new bead gets a task, a closed one loses it"
+db "INSERT INTO company_agents(company_id,name,role,status) VALUES('$COMPANY','codex','engineer','active') ON CONFLICT DO NOTHING" >/dev/null
+project() {
+  env -u HSM_PRINCIPAL_TOKEN HSM_COMPANY_ID="$COMPANY" HSM_CONSOLE_URL="$API" HSM_BR_BV_BINDING_FILE="$WORK/no-binding" \
+    HSM_BEADS_OUTBOX_WORKER_IDENTITY_FILE="$WORK/identity/$COMPANY.json" HSM_COMPANY_OS_WORKSPACE_ROOT="$WORK" \
+    node scripts/sync-br-bv-company-os.mjs >>"$WORK/sync.log" 2>&1 || fail "projection sync: $(tail -3 "$WORK/sync.log")"
+}
+projected_state() { db "SELECT string_agg(state, ',') FROM tasks WHERE company_id='$COMPANY' AND title LIKE '$PROJECTED: %'"; }
+health() { curl -fsS -m 5 "$API/api/company/companies/$COMPANY/flywheel/projection-health" -H "authorization: Bearer $TRANSPORT" | node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(0,"utf8")).status)'; }
+PROJECTED="$(node scripts/br-governed.mjs create "projected smoke bead" --silent 2>>"$WORK/worker.log")"
+[[ -n "$PROJECTED" ]] || fail "could not create the projected bead"
+project; project
+[[ "$(projected_state)" == "open" ]] || fail "expected one open task for $PROJECTED, got '$(projected_state)'"
+node scripts/br-governed.mjs close "$PROJECTED" --reason "smoke" >>"$WORK/worker.log" 2>&1 || fail "could not close $PROJECTED"
+project
+[[ "$(projected_state)" == "cancelled" ]] || fail "expected a cancelled task, got '$(projected_state)'"
+[[ "$(health)" == "healthy" ]] || fail "projection health is $(health)"
+
 echo
 echo "PASS: outbox worker enrolled as $PRINCIPAL (zero delegations), approved by a device-signed owner,"
 echo "      claimed and closed $BEAD with both operations applied, and renewed its access by rotation."
+echo "      The projection sync used the same identity for $PROJECTED, with no owner token."

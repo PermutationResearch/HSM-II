@@ -79,51 +79,54 @@ node scripts/br-governed.mjs repair
 Repair preserves closed historical prerequisites; it is not permission to
 rewrite task history.
 
-## Check or refresh the local Company OS binding
+## The Beads projection and its sign-in
 
-Use the saved `.env.br-bv.local` binding and selected API bearer to diagnose
-transport authentication, the company principal session, and the company's
-exact workspace without synchronizing Beads:
+`scripts/sync-br-bv-company-os.mjs` copies the ledger into Company OS tasks. It
+signs in as the **enrolled Beads outbox worker**, so one approval under
+Workspace → Governance covers both, and the token renews itself. No owner token
+is stored on disk.
+
+The worker holds no delegation. The mutation guard lets it, together with the
+host executor credential, use exactly three extra routes: the projection route,
+Bead evidence, and projection health events. It cannot create or change an
+ordinary task.
+
+The sync sends facts about Beads. The server decides what they mean
+(`src/company_os/bead_outbox/projection.rs`):
+
+| Bead                          | Its task              |
+| ----------------------------- | --------------------- |
+| ready                         | open                  |
+| not ready                     | blocked               |
+| in progress                   | open or in progress   |
+| closed or tombstone           | cancelled, never done |
+| reopened after its task ended | a new linked task     |
+
+A task with a running run or a live checkout is `deferred`, a closed Bead whose
+task waits for a person is `held`, and a Bead the server cannot apply is
+`refused`. The other Beads still go through, but the run reports failure until
+nothing is out of step.
+
+### Set up
+
+1. Create `.env.br-bv.local` with mode 600 and these unquoted values:
+   `HSM_COMPANY_ID`, `HSM_BEADS_OUTBOX_EXECUTOR_TOKEN` (the same value the
+   server uses) and `HSM_FLYWHEEL_AGENT_REF=codex`. Remove `HSM_PRINCIPAL_TOKEN`
+   if it is there.
+2. As an owner, create the active agent `codex`. Projected tasks belong to it.
+3. Start Company OS and approve the printed code under Workspace → Governance.
+4. Check the result. This only reads:
 
 ```bash
 node scripts/sync-br-bv-company-os.mjs --check-binding
 ```
 
-The JSON result separates accepted transport from a rejected principal. A
-principal-session HTTP 401 means the selected credential is invalid, expired,
-revoked, inactive, or bound to another company; API health alone does not
-establish principal authority. This command performs only three GET reads and
-does not write the binding or acquire a synchronization lock.
-Health sends only transport headers; principal and company binding headers
-are added to the company-scoped reads so a rejected principal cannot mask
-accepted transport health.
-
-Once an authorized operator has selected an existing valid principal
-credential in `HSM_PRINCIPAL_TOKEN`, persist that credential locally with:
-
-```bash
-node scripts/sync-br-bv-company-os.mjs --refresh-binding
-```
-
-Refresh uses the existing synchronization lock, validates the exact saved
-company and `HSM_COMPANY_OS_WORKSPACE_ROOT` (the repository by default), and
-replaces only `HSM_PRINCIPAL_TOKEN`. It preserves the company, outbox executor,
-unknown keys, comments, line endings and private file mode. Unsafe/symlinked
-files, concurrent edits, redirects, failed authentication and workspace
-mismatches refuse the write. `HSM_BR_BV_BINDING_FILE` selects another existing
-private binding. Binding maintenance cannot be combined with watch/sync options.
-
-A rejected credential cannot renew itself. An authenticated owner/admin must
-use the supported Governance issuance path:
-`POST /api/company/companies/<bound-company>/work-packages/principal-tokens`,
-with the existing transport bearer, valid issuing principal token and exact
-`x-hsm-principal-company-id` header. The request names the existing intended
-principal, authenticated actor and bounded `expires_in_hours`; server role,
-delegation and member-reserved authority checks remain authoritative. Handle
-the returned show-once credential through protected local input, then select
-it for the check/refresh commands. Neither maintenance command issues tokens,
-changes grants, rebinds a company, or changes the outbox executor secret. A
-successful principal check does not verify outbox executor admission or scopes.
+`enrollment_required` means nobody has approved the worker, or its access was
+revoked. `GET .../flywheel/projection-health` shows the same status when the
+sync has gone quiet for that reason. Approve the new code to continue; nothing
+is changed until then. Revoking the worker stops the outbox worker, world repair
+and the projection together. To stop only the projection, set
+`HSM_BEADS_PROJECTION_SYNC=0`.
 
 ## Audit plan-to-Beads transfer
 

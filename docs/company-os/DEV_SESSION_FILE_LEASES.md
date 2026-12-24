@@ -9,7 +9,7 @@ Bead: `hsm-flywheel-guide-adoption-ydfh.4`. Status: **decisions taken
 Several Claude Code and Codex sessions edit one checkout at the same time. The
 rules for that are in AGENTS.md ("Shared Working Tree"). Breakage is caught
 after the fact by `scripts/shared-tree-doctor.mjs`. Nothing tells a session,
-*before* it edits a file, that another live session is editing it.
+_before_ it edits a file, that another live session is editing it.
 
 Company OS already has the right primitive, but these sessions never use it.
 
@@ -34,7 +34,7 @@ Company OS already has the right primitive, but these sessions never use it.
 - `GET .../admission-control/lease-conflicts` projects active holds and 24 h
   conflicts. The Console Admission page shows them.
 - There is **no HTTP route that acquires a lease.** The hook admission route
-  (`agent_hooks.rs`, `POST .../agent-hooks/admission`) checks the *task*
+  (`agent_hooks.rs`, `POST .../agent-hooks/admission`) checks the _task_
   checkout (`tasks.checked_out_by`), not file leases.
 - `acquire` is **not re-entrant.** A second exclusive acquire by the same
   holder conflicts with its own active lease. A session that edits a file
@@ -46,8 +46,8 @@ Company OS already has the right primitive, but these sessions never use it.
   - It classifies tool effects (`classify()`) and already talks to Company OS.
   - It receives `session_id` on stdin.
 - The checkout is already bound to a company for Beads projection through
-  `.env.br-bv.local`, which holds `HSM_COMPANY_ID` and `HSM_PRINCIPAL_TOKEN`
-  (see `scripts/sync-br-bv-company-os.mjs`).
+  `.env.br-bv.local`, which holds `HSM_COMPANY_ID`. When this was written it
+  also held an owner's `HSM_PRINCIPAL_TOKEN`; see the status note below.
 
 ## Proposal
 
@@ -110,14 +110,14 @@ problem. The prefix passes `validate_path`.
 
 ### 5. Behaviour
 
-| Situation | Result |
-|---|---|
-| Path free | lease acquired; edit proceeds |
-| Same session edits again | lease renewed; edit proceeds |
-| Another live session holds it | **phase 1:** edit proceeds, the agent sees `Shared tree: <path> is being edited by dev:codex:<id> (lease 4 min old, expires in 11 min)`. **Phase 2:** `PreToolUse` denies, with the same reason. |
-| Company OS down, slow (>300 ms), or no binding | fail open. The edit proceeds with one warning per session. |
-| Session crashes | its leases expire within the TTL |
-| Session ends | `release-session` |
+| Situation                                      | Result                                                                                                                                                                                           |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Path free                                      | lease acquired; edit proceeds                                                                                                                                                                    |
+| Same session edits again                       | lease renewed; edit proceeds                                                                                                                                                                     |
+| Another live session holds it                  | **phase 1:** edit proceeds, the agent sees `Shared tree: <path> is being edited by dev:codex:<id> (lease 4 min old, expires in 11 min)`. **Phase 2:** `PreToolUse` denies, with the same reason. |
+| Company OS down, slow (>300 ms), or no binding | fail open. The edit proceeds with one warning per session.                                                                                                                                       |
+| Session crashes                                | its leases expire within the TTL                                                                                                                                                                 |
+| Session ends                                   | `release-session`                                                                                                                                                                                |
 
 - TTL is 15 min, renewed on every edit to that path.
 - Phase 1 runs until the receipts show how often real conflicts happen and
@@ -175,6 +175,10 @@ The operator accepted the recommendations:
      renew or release only its own sessions' leases.
    - Follow-up: move to the CLI device-session grant
      (`claudedocs/cli-authorization-ux-2026-09-30.md`).
+   - **Status 2026-12-23: off by default.** The Beads projection no longer
+     needs an owner token (hsm-ym6r), so new bindings do not hold one and the
+     hook makes no calls. The Beads worker's identity must not be used here: it
+     has no workspace-file scope. Leases return with that follow-up.
 
 ## As implemented (phase 1)
 

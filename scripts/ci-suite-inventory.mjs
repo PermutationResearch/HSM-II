@@ -218,6 +218,7 @@ function inventory(root) {
     ["scripts/handbook-approval-race.test.mjs", "scripts:handbook"],
     ["scripts/handbook-publication-admission-race.test.mjs", "scripts:handbook"],
     ["scripts/handbook-proposals-postgres.test.mjs", "scripts:handbook"],
+    ["scripts/db-artifact-safety.test.mjs", "scripts:desktop-binding"],
     ["scripts/company-os-desktop-task-binding.test.mjs", "scripts:desktop-binding"],
     ["scripts/company-os-local-auth.test.mjs", "scripts:desktop-binding"],
     ["scripts/srt-run.test.mjs", "scripts:srt"],
