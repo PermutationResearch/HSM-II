@@ -6,6 +6,8 @@ pub enum Engine { Claude, Codex, Omp, Local, Acp }
 /// How to reach a model, and what it was told.
 pub struct Mind {
     pub engine: Engine
+    /// Where helpers may be launched while their call is still coming.
+    pub early: Option<Shop> = .None
     pub model: str
     /// For `Local`: where an OpenAI-style server listens.
     pub url: str

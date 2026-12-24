@@ -1839,3 +1839,46 @@ test("OpenRouter is asked what is left of a key", async (t) => {
   await l.pipe("a\n", "--model", "openrouter/a");
   assert.equal(l.asked[0].body.model, "b");
 });
+
+test("with speculative_launch a helper that only looks starts while its call still comes", async (t) => {
+  const look = (more) => [
+    "crew",
+    { tasks: [{ what: "look", name: "early-one", ...more }], background: true },
+  ];
+  for (const [task, args, approve, early] of [
+    [{ speculative_launch: true }, { write: false }, "never", true],
+    [{ speculative_launch: true }, { write: false }, "changes", true],
+    [{}, { write: false }, "never", false],
+    [{ speculative_launch: true }, { write: true }, "never", false],
+    [{ speculative_launch: true }, { write: false }, "always", false],
+  ]) {
+    let started = 0;
+    let helper = 0;
+    const l = await set(t, { task }, [
+      {
+        calls: [look(args)],
+        later: [" "],
+        wait: 3000,
+        meanwhile: () => (started = Date.now()),
+      },
+      { say: "looked", meanwhile: () => (helper = Date.now()) },
+    ]);
+    const r = await l.pipe("a\n", "--helpers", "1", "--approve", approve);
+    const note = `${JSON.stringify([task, args, approve])}: ${helper - started} ${r.out}`;
+    if (early) assert.ok(helper && helper - started < 2500, note);
+    else assert.ok(!helper || helper - started >= 3000, note);
+    // The call takes up the helper it had started, and makes no second one.
+    if (early)
+      assert.equal(
+        l.asked.filter((a) => a.body.tools?.some((x) => x.function.name === "crew")).length,
+        2,
+      );
+  }
+});
+
+test("task.worker_threads is taken and changes nothing", async (t) => {
+  const l = await set(t, { task: { worker_threads: 8 } }, []);
+  const r = await l.pipe("a\n");
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /worker_threads changes nothing/);
+});
