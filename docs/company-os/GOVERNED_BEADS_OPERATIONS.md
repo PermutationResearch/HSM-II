@@ -94,13 +94,13 @@ ordinary task.
 The sync sends facts about Beads. The server decides what they mean
 (`src/company_os/bead_outbox/projection.rs`):
 
-| Bead | Its task |
-|---|---|
-| ready | open |
-| not ready | blocked |
-| in progress | open or in progress |
-| closed or tombstone | cancelled, never done |
-| reopened after its task ended | a new linked task |
+| Bead                          | Its task              |
+| ----------------------------- | --------------------- |
+| ready                         | open                  |
+| not ready                     | blocked               |
+| in progress                   | open or in progress   |
+| closed or tombstone           | cancelled, never done |
+| reopened after its task ended | a new linked task     |
 
 A task with a running run or a live checkout is `deferred`, a closed Bead whose
 task waits for a person is `held`, and a Bead the server cannot apply is

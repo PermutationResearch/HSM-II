@@ -126,7 +126,9 @@
       "src/company_os/script_run/**",
       "src/company_os/session_gateway.rs",
       "src/company_os/session_gateway_tests.rs",
-      "src/company_os/trigger_check.rs"
+      "src/company_os/trigger_check.rs",
+      "src/company_os/enterprise_context/**",
+      "src/company_os/web_search_gateway.rs"
     ]
   },
   "identity": {
@@ -209,7 +211,9 @@
       "src/company_os/model_governance/**",
       "src/company_os/model_governance_probe.rs",
       "src/company_os/policy_rules.rs",
-      "src/company_os/runtime_policy_activation/**"
+      "src/company_os/runtime_policy_activation/**",
+      "crates/company-os-governed-compiler/src/**",
+      "src/company_os/governed_analytics/**"
     ]
   },
   "review": {
@@ -340,7 +344,8 @@
       "src/company_os/tool_catalog/reconciliation.rs",
       "crates/hsm-lsp-bridge/src/**",
       "src/company_os/agent_channel/**",
-      "src/company_os/agent_hooks/**"
+      "src/company_os/agent_hooks/**",
+      "src/company_os/agent_transport_adapter/**"
     ]
   },
   "vcs-broker": {
@@ -365,7 +370,11 @@
     ]
   },
   "executor": {
-    "owns": ["services/executor/**", "crates/company-os-remote-exec/src/**"]
+    "owns": [
+      "services/executor/**",
+      "crates/company-os-remote-exec/src/**",
+      "src/company_os/workspace_baseline/**"
+    ]
   },
   "sidecars": {
     "owns": ["services/vendor-cli-shim/**", "services/companyos-pi-durable/src/**"]

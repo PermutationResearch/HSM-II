@@ -1,0 +1,260 @@
+namespace flywheel
+
+/// What a change printed, and why part of it did not happen, if so.
+pub struct Done {
+    pub text: str
+    pub refused: Option<Refused> = .None
+}
+
+pub fn done(text: str) -> Option<Done> { .Some(Done { text: text.clone() }) }
+
+priv fn named(ids: [str], verb: str) fails { Refused } {
+    if ids.is_empty() { fail against("`$verb` requires an explicit issue ID") }
+}
+
+/// Makes a ledger in the current folder.
+pub fn start(prefix: Option<str>) -> str needs { Disk } fails { Refused } {
+    let here = std.sys.Fs.resolve(".") ?? "."
+    let dir = std.path.join(here, ".beads")
+    let name = prefix.clone() ?? std.path.file_name(here) ?? "bd"
+    check_label(name)?
+    let issues = std.path.join(dir, "issues.jsonl")
+    if read_text(issues)? is .Some(_) { fail Refused { code: "ALREADY_INITIALIZED", why: "$issues already exists", exit: 2 } }
+    try { std.sys.Fs.make_dir_all(dir)? } catch { e => fail unreadable("create $dir", e) }
+    write_text(std.path.join(dir, "config.yaml"), "issue_prefix: $name\n")?
+    write_text(std.path.join(dir, ".gitignore"), "# The lock, and what the older br keeps beside the ledger.\n*.lock\n*.db*\n.br_history/\nlast-touched\n")?
+    write_text(issues, "")?
+    "Started a ledger in $dir with prefix $name"
+}
+
+/// Does what `command` asks if it is a change. Returns none if it only reads.
+pub fn act(dir: str, by: By, guard: Guard, command: Command, json: bool) -> Option<Done> needs { Disk } fails { Refused } {
+    match command {
+        .Create { words, title, kind, slug, priority, status, description, description_file, design, notes, acceptance_criteria, prerequisites, assignee, owner, labels, parent, deps, estimate, due, defer: later, external_ref, silent } => {
+            let draft = Draft {
+                title: title.clone() ?? std.text.join(words, " "), issue_type: kind.clone(), slug: slug.clone() ?? "",
+                priority: number("Priority", priority)?, status: status.clone(),
+                description: body(description, description_file)? ?? "", design: design.clone() ?? "", notes: notes.clone() ?? "",
+                acceptance_criteria: acceptance_criteria.clone() ?? "", prerequisites: prerequisites.clone() ?? "",
+                assignee: assignee.clone() ?? "", owner: owner.clone() ?? "", labels: labels.clone(), parent: parent.clone(), deps: deps.clone(),
+                estimated_minutes: estimate, due_at: when(due.clone() ?? "")?, defer_until: when(later.clone() ?? "")?,
+                external_ref: external_ref.clone() ?? "",
+            }
+            let made = edit(dir) { mut l => l.create(by, draft)? }?
+            done(if silent { made.id.clone() } else if json { std.json.encode(made) } else { "Created ${made.id}: ${made.title}" })
+        },
+        .Q { words } => {
+            let draft = Draft { title: std.text.join(words, " ") }
+            let made = edit(dir) { mut l => l.create(by, draft)? }?
+            done(made.id)
+        },
+        .Update { ids, title, description, description_file, design, acceptance_criteria, prerequisites, notes, append_notes, transition_comment, status, priority, kind, assignee, owner, claim, if_unchanged, force, due, defer: later, estimate, add_label, remove_label, set_labels, parent, external_ref, session: _ } => {
+            named(ids, "update")?
+            let edits = Edits {
+                title: title.clone(), description: body(description, description_file)?, design: design.clone(),
+                acceptance_criteria: acceptance_criteria.clone(), prerequisites: prerequisites.clone(), notes: notes.clone(),
+                append_notes: append_notes.clone(), comment: transition_comment.clone(), status: status.clone(),
+                priority: match priority { .Some(p) => .Some(number("Priority", p)?), .None => .None },
+                issue_type: kind.clone(), assignee: assignee.clone(), owner: owner.clone(), claim, if_unchanged: if_unchanged.clone(), force,
+                due_at: match due { .Some(d) => .Some(when(d)?), .None => .None },
+                defer_until: match later { .Some(d) => .Some(when(d)?), .None => .None },
+                estimated_minutes: estimate, add_labels: add_label.clone(), remove_labels: remove_label.clone(),
+                set_labels: match set_labels { .Some(s) => .Some([p.clone() for p in std.text.split(s, ",") if !p.is_empty()]), .None => .None },
+                parent: parent.clone(), external_ref: external_ref.clone(),
+            }
+            let changed = edit(dir) { mut l =>
+                l.check(guard, ids)?
+                let out: Vec<Issue> = []
+                for id in ids { out.push(l.update(by, id, edits)?) }
+                out
+            }?
+            if json { return done(listed([changed_json(i) for i in changed])) }
+            let out: str = ""
+            for i in changed { out.push("Updated ${line_of(i)}") }
+            done(out)
+        },
+        .Close { ids, reason, transition_comment, force, suggest_next, session } => {
+            named(ids, "close")?
+            .Some(close_all(dir, by, guard, ids, reason, transition_comment, session.clone() ?? "", force, suggest_next, json)?)
+        },
+        .Reopen { ids, reason } => {
+            named(ids, "reopen")?
+            let out = edit(dir) { mut l =>
+                l.check(guard, ids)?
+                let moved: Vec<str> = []
+                let skipped: Vec<str> = []
+                for given in ids {
+                    let i = l.get(l.resolve(given)?)?
+                    if i.open() { skipped.push("{\"id\":\"${i.id}\",\"reason\":\"already ${i.status}\"}"); continue }
+                    let _ = l.move_to(by, i.id, "open", "")?
+                    if reason is .Some(why) { let _ = l.comment(by, i.id, "Reopened: $why")? }
+                    moved.push("{\"id\":\"${i.id}\",\"title\":${std.json.encode(i.title)},\"status\":\"open\"}")
+                }
+                let text = "{\"reopened\":${listed(moved)}}"
+                if skipped.is_empty() { text } else { plus(text, "skipped", listed(skipped)) }
+            }?
+            done(out)
+        },
+        .Defer { ids, until } => {
+            named(ids, "defer")?
+            let date = when(until.clone() ?? "")?
+            done(shift(dir, by, guard, ids, "deferred", date, "deferred")?)
+        },
+        .Undefer { ids } => {
+            named(ids, "undefer")?
+            done(shift(dir, by, guard, ids, "open", "", "undeferred")?)
+        },
+        .Delete { ids, reason, force, dry_run } => {
+            named(ids, "delete")?
+            let l = load(dir)?
+            let left: Vec<str> = []
+            for given in ids {
+                for d in l.dependents(l.resolve(given)?) { if !ids.contains(d.id) { left.push(d.id.clone()) } }
+            }
+            if dry_run || !force && !left.is_empty() {
+                return done("{\"preview\":true,\"would_delete\":${std.json.encode(ids)},\"dependents\":${std.json.encode(left)}}")
+            }
+            let gone = edit(dir) { mut l =>
+                l.check(guard, ids)?
+                let out: Vec<str> = []
+                for given in ids {
+                    let id = l.resolve(given)?
+                    l.delete(by, id, reason)?
+                    out.push(id)
+                }
+                out
+            }?
+            done("{\"deleted\":${std.json.encode(gone)},\"deleted_count\":${gone.len()},\"orphaned_issues\":${std.json.encode(left)}}")
+        },
+        .Comments { action: .Add { id, words, file } } => {
+            let text = body(.Some(std.text.join(words, " ")), file)? ?? ""
+            let made = edit(dir) { mut l => l.check(guard, [id.clone()])?; l.comment(by, id, text)? }?
+            done(if json { std.json.encode(made) } else { "Comment added to ${made.issue_id}" })
+        },
+        .Label { action: .Add { id, words, label } } => done(relabel(dir, by, guard, id, words, label, true, json)?),
+        .Label { action: .Remove { id, words, label } } => done(relabel(dir, by, guard, id, words, label, false, json)?),
+        .Dep { action: .Add { issue, depends_on, kind } } => {
+            let out = edit(dir) { mut l =>
+                l.check(guard, [issue.clone()])?
+                let added = l.connect(by, issue, depends_on, kind)?
+                let from = l.resolve(issue)?
+                let to = l.resolve(depends_on) ?? depends_on.clone()
+                if !json { return if added { "Added: $from -> $to ($kind)" } else { "Already there: $from -> $to ($kind)" } }
+                let word = if added { ("ok", "added") } else { ("exists", "already_exists") }
+                "{\"status\":\"${word.0}\",\"issue_id\":\"$from\",\"depends_on_id\":\"$to\",\"type\":\"$kind\",\"action\":\"${word.1}\"}"
+            }?
+            done(out)
+        },
+        .Dep { action: .Remove { issue, depends_on, kind } } => {
+            let out = edit(dir) { mut l =>
+                l.check(guard, [issue.clone()])?
+                let from = l.resolve(issue)?
+                let to = l.resolve(depends_on) ?? depends_on.clone()
+                let gone = l.disconnect(by, from, to, kind)?
+                let word = if gone is .Some(_) { ("ok", "removed") } else { ("not_found", "not_found") }
+                "{\"status\":\"${word.0}\",\"issue_id\":\"$from\",\"depends_on_id\":\"$to\",\"type\":\"${gone.clone() ?? "unknown"}\",\"action\":\"${word.1}\"}"
+            }?
+            done(out)
+        },
+        .Epic { action: .CloseEligible } => {
+            let ids = [e.issue.id.clone() for e in load(dir)?.epics() if e.eligible_for_close]
+            if ids.is_empty() { return done(if json { "[]" } else { "No epic is ready to close." }) }
+            .Some(close_all(dir, by, guard, ids, "all children closed", .None, "", false, false, json)?)
+        },
+        .Gate { action: .Report { id, gate, provider, status, to, note } } => {
+            if status != "pass" && status != "fail" { fail invalid("status", "must be pass or fail") }
+            let report = GateReport { gate: gate.clone(), provider: provider.clone(), passed: status == "pass", note: note.clone() ?? "", to: to.clone() }
+            let made = edit(dir) { mut l => l.check(guard, [id.clone()])?; l.report_gate(by, l.resolve(id)?, report)? }?
+            done(if json { std.json.encode(made) } else { "Recorded ${made.gate} by ${made.provider}: $status" })
+        },
+        .Gate { action: .Import { file } } => {
+            let text = read_text(file)? ?? fail against("no such file: $file")
+            let rows = try { std.json.decode<Vec<BrResult>>(text)? } catch { e => fail invalid("file", e.format()) }
+            let made = edit(dir) { mut l => l.check(guard, [])?; let taken = rows.clone(); l.import_gates(by, mut taken)? }?
+            if json { return done(std.json.encode(made)) }
+            let skipped = if made.unknown_issues.is_empty() { "" } else { "\nSkipped issues not in the ledger: ${std.text.join(made.unknown_issues, ", ")}" }
+            done("Imported ${made.imported} gate results$skipped")
+        },
+        .Repair => {
+            let anchor = std.path.join(dir, "beads.base.jsonl")
+            if !(std.sys.Fs.exists(anchor) ?? true) { write_text(anchor, "")? }
+            let kept = edit(dir) { mut l =>
+                let n: u64 = 0
+                for row in l.rows {
+                    if !row.issue.open() { continue }
+                    for e in row.issue.dependencies {
+                        if e.kind == "blocks" && l.find(e.depends_on_id) is .Some(t) && !t.open() { n += 1 }
+                    }
+                }
+                n
+            }?
+            done("{\"schema\":\"hsm.br_governed.repair.v1\",\"preserved_satisfied_blockers\":$kept,\"anchor_updated\":true}")
+        },
+        _ => .None,
+    }
+}
+
+priv fn close_all(dir: str, by: By, guard: Guard, ids: [str], reason: str, comment: Option<str>, session: str, force: bool, suggest: bool, json: bool) -> Done
+    needs { Disk } fails { Refused } {
+    edit(dir) { mut l =>
+        l.check(guard, ids)?
+        let before = [i.id.clone() for i in l.ready(Filter {}, by.now)]
+        let closed: Vec<str> = []
+        let skipped: Vec<str> = []
+        let reasons: Vec<str> = []
+        for given in ids {
+            let id = l.resolve(given)?
+            if l.close(by, id, reason, session, force)? is .Some(why) {
+                skipped.push("{\"id\":\"$id\",\"reason\":${std.json.encode(why)}}")
+                reasons.push("$id: $why")
+                continue
+            }
+            if comment is .Some(text) { let _ = l.comment(by, id, text)? }
+            let i = l.get(id)?
+            closed.push("{\"id\":\"$id\",\"title\":${std.json.encode(i.title)},\"status\":\"closed\",\"closed_at\":\"${i.closed_at}\",\"close_reason\":${std.json.encode(reason)}}")
+        }
+        let why = std.text.join(reasons, "; ")
+        let refused: Option<Refused> = if skipped.is_empty() { .None }
+            else if closed.is_empty() { .Some(Refused { code: "NOTHING_TO_DO", why: "Nothing to do: all ${skipped.len()} issue(s) skipped — $why", exit: 3 }) }
+            else { .Some(Refused { code: "CLOSE_INCOMPLETE", why: "Partially applied: ${closed.len()} closed, ${skipped.len()} skipped — $why", exit: 3 }) }
+        if !json { return Done { text: if closed.is_empty() { "" } else { "Closed ${closed.len()} issue(s)" }, refused } }
+        if skipped.is_empty() && !suggest { return Done { text: listed(closed) } }
+        let text = "{\"closed\":${listed(closed)}}"
+        if !skipped.is_empty() { text = plus(text, "skipped", listed(skipped)) }
+        if suggest {
+            let freed = ["{\"id\":\"${i.id}\",\"title\":${std.json.encode(i.title)},\"priority\":${i.priority}}" for i in l.ready(Filter {}, by.now) if !before.contains(i.id)]
+            text = plus(text, "unblocked", listed(freed))
+        }
+        Done { text, refused }
+    }?
+}
+
+/// Moves issues between open and deferred.
+priv fn shift(dir: str, by: By, guard: Guard, ids: [str], status: str, until: str, word: str) -> str needs { Disk } fails { Refused } {
+    edit(dir) { mut l =>
+        l.check(guard, ids)?
+        let out: Vec<str> = []
+        for given in ids {
+            let id = l.resolve(given)?
+            let now = l.get(id)?
+            if !now.open() { fail invalid("status", "$id is ${now.status}") }
+            if status == "open" && now.status != "deferred" { fail invalid("status", "$id is not deferred") }
+            let was = l.move_to(by, id, status, until)?
+            let row = "{\"id\":\"$id\",\"title\":${std.json.encode(now.title)},\"previous_status\":\"$was\",\"status\":\"$status\"}"
+            out.push(if until.is_empty() { row } else { plus(row, "defer_until", std.json.encode(until)) })
+        }
+        "{\"$word\":${listed(out)}}"
+    }?
+}
+
+priv fn relabel(dir: str, by: By, guard: Guard, id: str, words: [str], given: [str], add: bool, json: bool) -> str needs { Disk } fails { Refused } {
+    let labels: Vec<str> = []
+    for word in words { for label in std.text.split(word, ",") { labels.push(label.clone()) } }
+    for label in given { labels.push(label.clone()) }
+    if labels.is_empty() { fail invalid("label", "name at least one") }
+    let edits = if add { Edits { add_labels: labels.clone() } } else { Edits { remove_labels: labels.clone() } }
+    let i = edit(dir) { mut l => l.check(guard, [id.clone()])?; l.update(by, id, edits)? }?
+    let word = if add { "added" } else { "removed" }
+    if json { listed(["{\"status\":\"$word\",\"issue_id\":\"${i.id}\",\"label\":${std.json.encode(label)}}" for label in labels]) }
+    else { "${i.id}: $word ${std.text.join(labels, ", ")}" }
+}

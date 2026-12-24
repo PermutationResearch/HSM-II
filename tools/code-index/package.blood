@@ -1,0 +1,25 @@
+/// Local code search for agents. See README.md.
+Package {
+    name: "codeindex"
+    version: "0.2.0"
+    toolchain: "0.0.19"
+    entry: "codeindex.main"
+    deps: [
+        Dep { name: "regex", source: .Blood }
+        Dep { name: "walk", source: .Blood, caps: [.Env, .Fs], allow_ffi: true }
+    ]
+    ffi: Ffi {
+        symbols: [
+            "ci_*"
+            "sqlite3_bind_int64"
+            "sqlite3_busy_timeout"
+            "sqlite3_close"
+            "sqlite3_column_int64"
+            "sqlite3_column_type"
+            "sqlite3_finalize"
+            "sqlite3_last_insert_rowid"
+            "sqlite3_step"
+        ]
+        macos: Link { lib_dirs: ["native"], libs: ["codeindex", "sqlite3"] }
+    }
+}

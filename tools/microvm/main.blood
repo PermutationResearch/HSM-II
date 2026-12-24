@@ -1,0 +1,114 @@
+namespace microvm
+
+priv extern service Machine {
+    fn guest(mut out: [u8]) -> u64 = "mv_guest"
+    fn run(kernel: [u8], initrd: [u8], folder: [u8], disk: [u8], writable: bool, cpus: u32, memory_mib: u64, seconds: u32, mut out: [u8], mut log: [u8], mut sizes: [u64]) -> i32 = "mv_run"
+    fn user() -> u32 = "getuid"
+}
+
+pub struct Refused { pub why: str }
+
+@derive(cli.Command)
+@cli.Command(name: "microvm", version: "0.1.0")
+priv struct Cli { priv command: Command }
+
+@derive(cli.Command)
+priv enum Command {
+    /// Run a command in a new machine that sees one folder and no network.
+    Run {
+        @cli.Command(help: "The folder it sees, as /work", default: ".")
+        dir: str,
+        @cli.Command(help: "Let it change that folder")
+        rw: bool,
+        @cli.Command(help: "An ext4 image with a Linux system; what the command writes to it is thrown away")
+        disk: Option<str>,
+        @cli.Command(default: "2")
+        cpus: u32,
+        @cli.Command(help: "In MiB", default: "512")
+        memory: u64,
+        @cli.Command(help: "Stop it after this long", default: "300")
+        seconds: u32,
+        @cli.Command(positional: true)
+        words: Vec<str>,
+    },
+}
+
+/// What a command may print before it is stopped.
+priv const MOST_OUTPUT: u64 = 8 << 20
+
+priv fn full(path: str) -> str needs { std.sys.Fs } fails { Refused } {
+    try { std.sys.Fs.resolve(path)? } catch { std.sys.IoError { kind, .. } => fail Refused { why: "$path: ${kind.message()}" } }
+}
+
+/// A folder that holds the home folder holds every key and password file.
+pub fn too_wide(folder: str, home: str) -> bool {
+    folder == "/" || home == folder || home.starts_with("$folder/")
+}
+
+/// The guest ends its output with a NUL byte, "exit" and a number. The last
+/// one counts: by then every other program in the guest is gone.
+pub fn ending(out: [u8]) -> Option<(u64, u8)> {
+    let at = out.len()
+    while at > 0 {
+        at -= 1
+        if out[at] != 0 { continue }
+        let read = try std.text.from_utf8_slice(out[at + 1..out.len()])
+        let .Ok(line) = read else { return .None }
+        if !line.starts_with("exit ") || !line.ends_with("\n") { return .None }
+        let code = std.num.parse_u64(line[5..line.len() - 1]) ?? return .None
+        return if code < 256 { .Some((at, code.to_u8())) } else { .None }
+    }
+    .None
+}
+
+priv fn zeros(n: u64) -> Vec<u8> { Vec.filled(n, 0u8) }
+
+priv fn run(command: Command) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, Machine } fails { Refused, std.sys.IoError } {
+    let .Run { dir, rw, disk, cpus, memory, seconds, words } = command
+    if words.is_empty() { fail Refused { why: "say what to run: microvm run -- COMMAND" } }
+    let home = full(std.sys.Env.var("HOME") ?? "/")?
+    let folder = full(dir)?
+    if too_wide(folder, home) { fail Refused { why: "$folder holds your home folder; name a project folder with --dir" } }
+    let kernel = std.sys.Env.var("MICROVM_KERNEL") ?? std.path.join(home, ".local/share/microvm/kernel")
+    if !(std.sys.Fs.exists(kernel) ?? false) { fail Refused { why: "no guest kernel at $kernel" } }
+    let image = match disk { .Some(d) => full(d)?, .None => "" }
+
+    let guest = zeros(4 << 20)
+    let size = Machine.guest(mut guest)
+    let list: Vec<u8> = []
+    for w in ["${Machine.user()}", if image.is_empty() { "" } else { "disk" }] { add(mut list, std.bytes.of_str(w)); list.push(0) }
+    for w in words { add(mut list, std.bytes.of_str(w)); list.push(0) }
+    let archive = Archive {}
+    archive.file("init", 448, guest[0..size])
+    archive.file("words", 384, list)
+
+    let temp = std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "microvm-${std.sys.Clock.wall().ns}")
+    std.sys.Fs.create_dir_mode(temp, 448)?
+    defer { let _ = try std.sys.Fs.remove_tree(temp) }
+    let initrd = std.path.join(temp, "initrd")
+    std.sys.Fs.write_atomic(initrd, archive.finish())?
+
+    let out = zeros(MOST_OUTPUT)
+    let log = zeros(64 << 10)
+    let sizes: [u64; 2] = [0, 0]
+    let went = Machine.run(std.bytes.of_str(kernel), std.bytes.of_str(initrd), std.bytes.of_str(folder), std.bytes.of_str(image), rw, cpus, memory, seconds, mut out, mut log, mut sizes)
+    let said = out[0..sizes[0]]
+    let end = ending(said)
+    std.sys.Stdio.write_out(match end { .Some(e) => said[0..e.0], .None => said })?
+    // A command can print a false ending, so it counts only if the machine itself stopped.
+    if went == 0 && end is .Some(e) { return e.1 }
+    let kernel_said = std.text.trim(std.text.from_utf8_lossy(log[0..sizes[1]]))
+    if went == 2 { std.sys.Stdio.eprintln("microvm: stopped after $seconds seconds"); return 124 }
+    if went == 3 { std.sys.Stdio.eprintln("microvm: stopped, it printed more than ${MOST_OUTPUT >> 20} MiB"); return 125 }
+    fail Refused { why: "the machine did not work. $kernel_said" }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { Machine } {
+        try { run(cli.parse<Cli>(std.os.args())?.command)? } catch {
+            Refused { why } => { std.sys.Stdio.eprintln("microvm: $why"); 125 },
+            std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("microvm: ${kind.message()}"); 125 },
+            u => cli.report(u),
+        }
+    }
+}

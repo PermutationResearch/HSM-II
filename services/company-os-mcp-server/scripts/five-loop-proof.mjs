@@ -8,7 +8,10 @@ import { resolve } from "node:path";
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { modelAuthorityFromActiveResponse, validateFiveLoopArtifact } from "./five-loop-artifact.mjs";
+import {
+  modelAuthorityFromActiveResponse,
+  validateFiveLoopArtifact,
+} from "./five-loop-artifact.mjs";
 
 const serviceRoot = resolve(import.meta.dirname, "..");
 const repoRoot = resolve(serviceRoot, "../..");
@@ -32,7 +35,10 @@ function required(value, name) {
 
 function safeFailureMessage(error) {
   return String(error instanceof Error ? error.message : error)
-    .replace(/(authorization|bearer|principal[ _-]?token|api[ _-]?key|password|secret)\s*[:=]\s*\S+/gi, "$1=[redacted]")
+    .replace(
+      /(authorization|bearer|principal[ _-]?token|api[ _-]?key|password|secret)\s*[:=]\s*\S+/gi,
+      "$1=[redacted]",
+    )
     .replace(/[A-Za-z0-9_-]{64,}/g, "[redacted-long-value]")
     .slice(0, 1_000);
 }
@@ -52,19 +58,23 @@ function boundValue(envValue, bindingValue, name) {
 const PREFLIGHT_GATES = {
   isolated_runtime: {
     gate: "operator_authorization",
-    remediation: "Operator sets HSM_FIVE_LOOP_ISOLATED_RUNTIME=1, asserting the proof is bound to a disposable database and company tenant.",
+    remediation:
+      "Operator sets HSM_FIVE_LOOP_ISOLATED_RUNTIME=1, asserting the proof is bound to a disposable database and company tenant.",
   },
   mutation_authorization: {
     gate: "operator_authorization",
-    remediation: "Operator sets HSM_FIVE_LOOP_ALLOW_MUTATION=1 to authorize creating governed proof Beads and tasks.",
+    remediation:
+      "Operator sets HSM_FIVE_LOOP_ALLOW_MUTATION=1 to authorize creating governed proof Beads and tasks.",
   },
   process_kill_authorization: {
     gate: "operator_authorization",
-    remediation: "Operator sets HSM_FIVE_LOOP_ALLOW_PROCESS_KILL=1 to authorize the controlled hsm_console and outbox sidecar kills.",
+    remediation:
+      "Operator sets HSM_FIVE_LOOP_ALLOW_PROCESS_KILL=1 to authorize the controlled hsm_console and outbox sidecar kills.",
   },
   scope_binding: {
     gate: "environment",
-    remediation: "Export HSM_FIVE_LOOP_SCOPE_LABEL as a unique mcp-five-loop-proof-scope-<8-24 chars of [a-z0-9-]> label before starting the runtime, and do not disagree with HSM_BR_BV_PROJECTION_SCOPE_LABEL in the binding file.",
+    remediation:
+      "Export HSM_FIVE_LOOP_SCOPE_LABEL as a unique mcp-five-loop-proof-scope-<8-24 chars of [a-z0-9-]> label before starting the runtime, and do not disagree with HSM_BR_BV_PROJECTION_SCOPE_LABEL in the binding file.",
   },
   checkpoint_directory: {
     gate: "environment",
@@ -72,31 +82,38 @@ const PREFLIGHT_GATES = {
   },
   tool_checkpoint_directory: {
     gate: "environment",
-    remediation: "Create the directory named by HSM_HARNESS_TOOL_CHECKPOINT_DIR and export that path. This is a DIFFERENT variable from HSM_HARNESS_CHECKPOINT_DIR: without it every mutating worker tool is refused with 'required mutation evidence store HSM_HARNESS_TOOL_CHECKPOINT_DIR is unset or blank', so the proof task can never complete.",
+    remediation:
+      "Create the directory named by HSM_HARNESS_TOOL_CHECKPOINT_DIR and export that path. This is a DIFFERENT variable from HSM_HARNESS_CHECKPOINT_DIR: without it every mutating worker tool is refused with 'required mutation evidence store HSM_HARNESS_TOOL_CHECKPOINT_DIR is unset or blank', so the proof task can never complete.",
   },
   company_binding: {
     gate: "environment",
-    remediation: "Bind HSM_COMPANY_ID to the proof tenant UUID via the environment or the HSM_BR_BV_BINDING_FILE, with no disagreement between them.",
+    remediation:
+      "Bind HSM_COMPANY_ID to the proof tenant UUID via the environment or the HSM_BR_BV_BINDING_FILE, with no disagreement between them.",
   },
   principal_binding: {
     gate: "environment",
-    remediation: "Bind HSM_PRINCIPAL_TOKEN for the proof tenant via the environment or the HSM_BR_BV_BINDING_FILE, with no disagreement between them.",
+    remediation:
+      "Bind HSM_PRINCIPAL_TOKEN for the proof tenant via the environment or the HSM_BR_BV_BINDING_FILE, with no disagreement between them.",
   },
   executor_binding: {
     gate: "environment",
-    remediation: "Bind HSM_BEADS_OUTBOX_EXECUTOR_TOKEN for the proof tenant via the environment or the HSM_BR_BV_BINDING_FILE, with no disagreement between them.",
+    remediation:
+      "Bind HSM_BEADS_OUTBOX_EXECUTOR_TOKEN for the proof tenant via the environment or the HSM_BR_BV_BINDING_FILE, with no disagreement between them.",
   },
   canonical_bearer: {
     gate: "environment",
-    remediation: "Provide the canonical Company OS bearer as HSM_COMPANY_API_BEARER_TOKEN, or write it to the file named by HSM_COMPANY_API_BEARER_FILE (default company-os-api.bearer under the auth home).",
+    remediation:
+      "Provide the canonical Company OS bearer as HSM_COMPANY_API_BEARER_TOKEN, or write it to the file named by HSM_COMPANY_API_BEARER_FILE (default company-os-api.bearer under the auth home).",
   },
   sidecar_pid_files: {
     gate: "environment",
-    remediation: "Start the isolated stack with scripts/company-os-up.sh under the proof HSM_COMPANY_OS_AUTH_HOME so the Beads projection and outbox sidecars are live and their PID files current.",
+    remediation:
+      "Start the isolated stack with scripts/company-os-up.sh under the proof HSM_COMPANY_OS_AUTH_HOME so the Beads projection and outbox sidecars are live and their PID files current.",
   },
   loopback_api: {
     gate: "environment",
-    remediation: "Point HSM_COMPANY_API_BASE at a loopback origin (127.0.0.1, localhost, or ::1); the proof refuses a non-loopback runtime.",
+    remediation:
+      "Point HSM_COMPANY_API_BASE at a loopback origin (127.0.0.1, localhost, or ::1); the proof refuses a non-loopback runtime.",
   },
 };
 
@@ -144,10 +161,7 @@ function preflightReport() {
   // A proof whose task body is "run the shell command sleep 90" then cannot
   // possibly complete, and the failure surfaces as an unexplained timeout.
   const toolCheckpointDir = process.env.HSM_HARNESS_TOOL_CHECKPOINT_DIR?.trim() || "";
-  add(
-    "tool_checkpoint_directory",
-    toolCheckpointDir.length > 0 && existsSync(toolCheckpointDir),
-  );
+  add("tool_checkpoint_directory", toolCheckpointDir.length > 0 && existsSync(toolCheckpointDir));
 
   const company = bound("HSM_COMPANY_ID");
   add("company_binding", company.matches && UUID_RE.test(company.value));
@@ -156,8 +170,10 @@ function preflightReport() {
   const executor = bound("HSM_BEADS_OUTBOX_EXECUTOR_TOKEN");
   add("executor_binding", executor.matches && executor.value.length > 0);
 
-  const authHome = process.env.HSM_COMPANY_OS_AUTH_HOME || process.env.HSMII_HOME || resolve(homedir(), ".hsmii");
-  const bearerPath = process.env.HSM_COMPANY_API_BEARER_FILE || resolve(authHome, "company-os-api.bearer");
+  const authHome =
+    process.env.HSM_COMPANY_OS_AUTH_HOME || process.env.HSMII_HOME || resolve(homedir(), ".hsmii");
+  const bearerPath =
+    process.env.HSM_COMPANY_API_BEARER_FILE || resolve(authHome, "company-os-api.bearer");
   let bearerAvailable = Boolean(process.env.HSM_COMPANY_API_BEARER_TOKEN?.trim());
   if (!bearerAvailable && existsSync(bearerPath)) {
     try {
@@ -168,16 +184,25 @@ function preflightReport() {
   }
   add("canonical_bearer", bearerAvailable);
 
-  const projectionPidFile = process.env.HSM_BEADS_PROJECTION_PID_FILE || resolve(authHome, "beads-projection-sync.pid");
-  const outboxPidFile = process.env.HSM_BEADS_OUTBOX_PID_FILE || resolve(authHome, "beads-outbox-worker.pid");
+  const projectionPidFile =
+    process.env.HSM_BEADS_PROJECTION_PID_FILE || resolve(authHome, "beads-projection-sync.pid");
+  const outboxPidFile =
+    process.env.HSM_BEADS_OUTBOX_PID_FILE || resolve(authHome, "beads-outbox-worker.pid");
   const projectionPid = readPid(projectionPidFile);
   const outboxPid = readPid(outboxPidFile);
-  add("sidecar_pid_files", Boolean(projectionPid && pidAlive(projectionPid) && outboxPid && pidAlive(outboxPid)));
+  add(
+    "sidecar_pid_files",
+    Boolean(projectionPid && pidAlive(projectionPid) && outboxPid && pidAlive(outboxPid)),
+  );
 
   let loopbackApi = false;
   try {
     const apiUrl = new URL(
-      (process.env.HSM_COMPANY_API_BASE || process.env.HSM_CONSOLE_URL || "http://127.0.0.1:3847").replace(/\/+$/, ""),
+      (
+        process.env.HSM_COMPANY_API_BASE ||
+        process.env.HSM_CONSOLE_URL ||
+        "http://127.0.0.1:3847"
+      ).replace(/\/+$/, ""),
     );
     loopbackApi = ["127.0.0.1", "localhost", "::1"].includes(apiUrl.hostname);
   } catch {
@@ -219,14 +244,16 @@ function command(commandName, args, env, timeout = 120_000) {
     timeout,
   });
   if (result.status !== 0) {
-    throw new Error(`${commandName} ${args.join(" ")} failed (${result.status}): ${(result.stderr || result.stdout || result.error || "").toString().trim()}`);
+    throw new Error(
+      `${commandName} ${args.join(" ")} failed (${result.status}): ${(result.stderr || result.stdout || result.error || "").toString().trim()}`,
+    );
   }
   return result.stdout.trim();
 }
 
 function parseIssue(stdout) {
   const payload = JSON.parse(stdout);
-  const issue = Array.isArray(payload) ? payload[0] : payload?.issue ?? payload;
+  const issue = Array.isArray(payload) ? payload[0] : (payload?.issue ?? payload);
   if (!issue?.id) throw new Error("governed Beads creation returned no issue id");
   return issue;
 }
@@ -257,7 +284,12 @@ function readPid(path) {
 }
 
 function pidAlive(pid) {
-  try { process.kill(pid, 0); return true; } catch { return false; }
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function toolPayload(result) {
@@ -269,13 +301,17 @@ function toolPayload(result) {
 
 async function run() {
   if (process.env.HSM_FIVE_LOOP_ISOLATED_RUNTIME !== "1") {
-    throw new Error("set HSM_FIVE_LOOP_ISOLATED_RUNTIME=1 only after binding the proof to an isolated database/company runtime");
+    throw new Error(
+      "set HSM_FIVE_LOOP_ISOLATED_RUNTIME=1 only after binding the proof to an isolated database/company runtime",
+    );
   }
   if (process.env.HSM_FIVE_LOOP_ALLOW_MUTATION !== "1") {
     throw new Error("set HSM_FIVE_LOOP_ALLOW_MUTATION=1 to create isolated proof Beads/tasks");
   }
   if (process.env.HSM_FIVE_LOOP_ALLOW_PROCESS_KILL !== "1") {
-    throw new Error("set HSM_FIVE_LOOP_ALLOW_PROCESS_KILL=1 to authorize the controlled hsm_console crash");
+    throw new Error(
+      "set HSM_FIVE_LOOP_ALLOW_PROCESS_KILL=1 to authorize the controlled hsm_console crash",
+    );
   }
   const scopeLabel = boundValue(
     process.env.HSM_FIVE_LOOP_SCOPE_LABEL,
@@ -283,7 +319,9 @@ async function run() {
     "HSM_FIVE_LOOP_SCOPE_LABEL",
   );
   if (!/^mcp-five-loop-proof-scope-[a-z0-9-]{8,24}$/.test(scopeLabel)) {
-    throw new Error("HSM_FIVE_LOOP_SCOPE_LABEL must be a unique mcp-five-loop-proof-scope-* label supplied before runtime startup");
+    throw new Error(
+      "HSM_FIVE_LOOP_SCOPE_LABEL must be a unique mcp-five-loop-proof-scope-* label supplied before runtime startup",
+    );
   }
   const checkpointDir = required(
     process.env.HSM_HARNESS_CHECKPOINT_DIR?.trim(),
@@ -292,25 +330,46 @@ async function run() {
   if (!existsSync(checkpointDir)) {
     throw new Error(`HSM_HARNESS_CHECKPOINT_DIR does not exist: ${checkpointDir}`);
   }
-  const binding = parseBinding(resolve(repoRoot, process.env.HSM_BR_BV_BINDING_FILE || ".env.br-bv.local"));
-  const authHome = process.env.HSM_COMPANY_OS_AUTH_HOME || process.env.HSMII_HOME || resolve(homedir(), ".hsmii");
-  const bearerPath = process.env.HSM_COMPANY_API_BEARER_FILE || resolve(authHome, "company-os-api.bearer");
-  const companyId = boundValue(process.env.HSM_COMPANY_ID, binding.HSM_COMPANY_ID, "HSM_COMPANY_ID");
+  const binding = parseBinding(
+    resolve(repoRoot, process.env.HSM_BR_BV_BINDING_FILE || ".env.br-bv.local"),
+  );
+  const authHome =
+    process.env.HSM_COMPANY_OS_AUTH_HOME || process.env.HSMII_HOME || resolve(homedir(), ".hsmii");
+  const bearerPath =
+    process.env.HSM_COMPANY_API_BEARER_FILE || resolve(authHome, "company-os-api.bearer");
+  const companyId = boundValue(
+    process.env.HSM_COMPANY_ID,
+    binding.HSM_COMPANY_ID,
+    "HSM_COMPANY_ID",
+  );
   if (!UUID_RE.test(companyId)) throw new Error("HSM_COMPANY_ID must be a UUID");
-  const principalToken = boundValue(process.env.HSM_PRINCIPAL_TOKEN, binding.HSM_PRINCIPAL_TOKEN, "HSM_PRINCIPAL_TOKEN");
+  const principalToken = boundValue(
+    process.env.HSM_PRINCIPAL_TOKEN,
+    binding.HSM_PRINCIPAL_TOKEN,
+    "HSM_PRINCIPAL_TOKEN",
+  );
   const executorToken = boundValue(
     process.env.HSM_BEADS_OUTBOX_EXECUTOR_TOKEN,
     binding.HSM_BEADS_OUTBOX_EXECUTOR_TOKEN,
     "HSM_BEADS_OUTBOX_EXECUTOR_TOKEN",
   );
-  if (!process.env.HSM_COMPANY_API_BEARER_TOKEN && (!existsSync(bearerPath) || !readFileSync(bearerPath, "utf8").trim())) {
-    throw new Error(`canonical Company OS bearer is required: set HSM_COMPANY_API_BEARER_FILE or create ${bearerPath}`);
+  if (
+    !process.env.HSM_COMPANY_API_BEARER_TOKEN &&
+    (!existsSync(bearerPath) || !readFileSync(bearerPath, "utf8").trim())
+  ) {
+    throw new Error(
+      `canonical Company OS bearer is required: set HSM_COMPANY_API_BEARER_FILE or create ${bearerPath}`,
+    );
   }
   const bearerToken = required(
     process.env.HSM_COMPANY_API_BEARER_TOKEN || readFileSync(bearerPath, "utf8").trim(),
     "HSM_COMPANY_API_BEARER_TOKEN",
   );
-  const apiBase = (process.env.HSM_COMPANY_API_BASE || process.env.HSM_CONSOLE_URL || "http://127.0.0.1:3847").replace(/\/+$/, "");
+  const apiBase = (
+    process.env.HSM_COMPANY_API_BASE ||
+    process.env.HSM_CONSOLE_URL ||
+    "http://127.0.0.1:3847"
+  ).replace(/\/+$/, "");
   const apiUrl = new URL(apiBase);
   if (!["127.0.0.1", "localhost", "::1"].includes(apiUrl.hostname)) {
     throw new Error("five-loop crash proof is restricted to a loopback Company OS API");
@@ -318,8 +377,10 @@ async function run() {
   const timeoutMs = Number(process.env.HSM_FIVE_LOOP_TIMEOUT_MS || 15 * 60_000);
   const soakMs = Number(process.env.HSM_FIVE_LOOP_SOAK_MS || 120_000);
   const pidFile = process.env.HSM_CONSOLE_PID_FILE || resolve(authHome, "hsm-console.pid");
-  const projectionPidFile = process.env.HSM_BEADS_PROJECTION_PID_FILE || resolve(authHome, "beads-projection-sync.pid");
-  const outboxPidFile = process.env.HSM_BEADS_OUTBOX_PID_FILE || resolve(authHome, "beads-outbox-worker.pid");
+  const projectionPidFile =
+    process.env.HSM_BEADS_PROJECTION_PID_FILE || resolve(authHome, "beads-projection-sync.pid");
+  const outboxPidFile =
+    process.env.HSM_BEADS_OUTBOX_PID_FILE || resolve(authHome, "beads-outbox-worker.pid");
   const suffix = `${Date.now()}-${randomUUID().slice(0, 8)}`;
   const env = {
     ...process.env,
@@ -341,7 +402,13 @@ async function run() {
     HSM_BR_BV_PROJECTION_SCOPE_LABEL: scopeLabel,
     HSM_HARNESS_CHECKPOINT_DIR: checkpointDir,
   };
-  const apiRequest = async (method, path, body, idempotencyKey, requestPrincipalToken = principalToken) => {
+  const apiRequest = async (
+    method,
+    path,
+    body,
+    idempotencyKey,
+    requestPrincipalToken = principalToken,
+  ) => {
     const headers = {
       Accept: "application/json",
       Authorization: `Bearer ${bearerToken}`,
@@ -400,17 +467,23 @@ async function run() {
   });
   const client = new Client({ name: "company-os-five-loop-proof", version: "1.0.0" });
   await client.connect(transport);
-  const call = async (name, args = {}) => toolPayload(await client.callTool({ name, arguments: args }));
+  const call = async (name, args = {}) =>
+    toolPayload(await client.callTool({ name, arguments: args }));
   const listTasks = async () => {
     const tasks = [];
     for (let offset = 0; ; offset += 500) {
-      const page = await call("company_os_list_tasks", { company_id: companyId, limit: 500, offset });
+      const page = await call("company_os_list_tasks", {
+        company_id: companyId,
+        limit: 500,
+        offset,
+      });
       const rows = Array.isArray(page?.tasks) ? page.tasks : [];
       tasks.push(...rows);
       if (rows.length < 500) return tasks;
     }
   };
-  const taskForBead = async (beadId) => (await listTasks()).find((task) => task.title?.startsWith(`${beadId}:`));
+  const taskForBead = async (beadId) =>
+    (await listTasks()).find((task) => task.title?.startsWith(`${beadId}:`));
   const projectionProofForBead = async (beadId, taskId) => {
     let cursor;
     do {
@@ -419,8 +492,8 @@ async function run() {
         limit: 500,
         ...(cursor ? { cursor } : {}),
       });
-      const proof = page?.proofs?.find((candidate) =>
-        candidate.bead_id === beadId && candidate.task_id === taskId
+      const proof = page?.proofs?.find(
+        (candidate) => candidate.bead_id === beadId && candidate.task_id === taskId,
       );
       if (proof) return proof;
       cursor = page?.next_cursor || undefined;
@@ -428,7 +501,11 @@ async function run() {
     return null;
   };
   const runsForTask = async (taskId) => {
-    const page = await call("company_os_list_agent_runs", { company_id: companyId, task_id: taskId, limit: 200 });
+    const page = await call("company_os_list_agent_runs", {
+      company_id: companyId,
+      task_id: taskId,
+      limit: 200,
+    });
     return Array.isArray(page?.runs) ? page.runs : [];
   };
   const recoveryReceiptForRun = async (taskId, runId) => {
@@ -438,9 +515,8 @@ async function run() {
       limit: 2_000,
     });
     const events = Array.isArray(page?.events) ? page.events : [];
-    const receipts = events.filter((event) =>
-      event.event_type === "execution_recovered"
-      && event.payload?.run_id === runId
+    const receipts = events.filter(
+      (event) => event.event_type === "execution_recovered" && event.payload?.run_id === runId,
     );
     return receipts.length > 0 ? { count: receipts.length, latest: receipts.at(-1) } : null;
   };
@@ -472,8 +548,17 @@ async function run() {
   };
   const sync = () => {
     try {
-      const stdout = command(process.execPath, [resolve(repoRoot, "scripts/sync-br-bv-company-os.mjs")], env, 180_000);
-      evidence.fixture_setup.push({ kind: "projection_sync", at: new Date().toISOString(), summary: JSON.parse(stdout) });
+      const stdout = command(
+        process.execPath,
+        [resolve(repoRoot, "scripts/sync-br-bv-company-os.mjs")],
+        env,
+        180_000,
+      );
+      evidence.fixture_setup.push({
+        kind: "projection_sync",
+        at: new Date().toISOString(),
+        summary: JSON.parse(stdout),
+      });
     } catch (error) {
       if (!String(error.message).includes("another Beads projection sync owns")) throw error;
       evidence.fixture_setup.push({
@@ -484,18 +569,32 @@ async function run() {
     }
   };
   const createBead = (title, description) => {
-    const stdout = command(process.execPath, [
-      resolve(repoRoot, "scripts/br-governed.mjs"),
-      "create", title,
-      "--type", "task",
-      "--description", description,
-      "--labels", `company-os-auto,mcp-five-loop-proof,${scopeLabel}`,
-      "--priority", "0",
-      "--actor", "five-loop-proof",
-      "--json",
-    ], env);
+    const stdout = command(
+      process.execPath,
+      [
+        resolve(repoRoot, "scripts/br-governed.mjs"),
+        "create",
+        title,
+        "--type",
+        "task",
+        "--description",
+        description,
+        "--labels",
+        `company-os-auto,mcp-five-loop-proof,${scopeLabel}`,
+        "--priority",
+        "0",
+        "--actor",
+        "five-loop-proof",
+        "--json",
+      ],
+      env,
+    );
     const issue = parseIssue(stdout);
-    evidence.fixture_setup.push({ kind: "governed_bead_created", bead_id: issue.id, at: new Date().toISOString() });
+    evidence.fixture_setup.push({
+      kind: "governed_bead_created",
+      bead_id: issue.id,
+      at: new Date().toISOString(),
+    });
     return issue;
   };
   const ensureProofWorkerAuthority = async () => {
@@ -503,7 +602,9 @@ async function run() {
       "GET",
       `/api/company/companies/${companyId}/agents?limit=500&offset=0`,
     );
-    let owner = agentsEnvelope?.agents?.find((agent) => agent.name === "owner" && agent.status === "active");
+    let owner = agentsEnvelope?.agents?.find(
+      (agent) => agent.name === "owner" && agent.status === "active",
+    );
     if (!owner) {
       const created = await apiRequest("POST", `/api/company/companies/${companyId}/agents`, {
         name: "owner",
@@ -515,7 +616,9 @@ async function run() {
     }
     if (!owner?.id) throw new Error("failed to establish the active owner proof agent");
 
-    let worker = agentsEnvelope?.agents?.find((agent) => agent.name === "codex" && agent.status === "active");
+    let worker = agentsEnvelope?.agents?.find(
+      (agent) => agent.name === "codex" && agent.status === "active",
+    );
     if (!worker) {
       const created = await apiRequest("POST", `/api/company/companies/${companyId}/agents`, {
         name: "codex",
@@ -535,7 +638,8 @@ async function run() {
       worker = updated?.agent;
     }
     if (!worker?.id) throw new Error("failed to establish the active codex proof worker");
-    if (worker.reports_to !== owner.id) throw new Error("codex proof worker is not attached to the owner reporting line");
+    if (worker.reports_to !== owner.id)
+      throw new Error("codex proof worker is not attached to the owner reporting line");
 
     const issued = await apiRequest(
       "POST",
@@ -551,10 +655,11 @@ async function run() {
     const requiredScopes = ["company_os:tasks", "company_os:validation"];
     const workerDelegations = [];
     for (const actionScope of requiredScopes) {
-      let delegation = delegations?.delegations?.find((candidate) =>
-        candidate.grantee === "codex"
-        && candidate.action_scope === actionScope
-        && candidate.status === "active"
+      let delegation = delegations?.delegations?.find(
+        (candidate) =>
+          candidate.grantee === "codex" &&
+          candidate.action_scope === actionScope &&
+          candidate.status === "active",
       );
       if (!delegation) {
         const granted = await apiRequest(
@@ -602,10 +707,14 @@ async function run() {
     return workerToken;
   };
   const prepareAndAwaitClaim = async (bead, task, workerToken) => {
-    await waitFor("current Beads eligibility evidence", async () => {
-      const proof = await projectionProofForBead(bead.id, task.id);
-      return proof?.evidence_state === "current" ? proof : null;
-    }, { timeoutMs: 240_000, intervalMs: 1_000 });
+    await waitFor(
+      "current Beads eligibility evidence",
+      async () => {
+        const proof = await projectionProofForBead(bead.id, task.id);
+        return proof?.evidence_state === "current" ? proof : null;
+      },
+      { timeoutMs: 240_000, intervalMs: 1_000 },
+    );
     const prepared = await apiRequest(
       "POST",
       `/api/company/companies/${companyId}/flywheel/claim-offers`,
@@ -618,13 +727,17 @@ async function run() {
       workerToken,
     );
     const operationId = required(prepared?.operation?.id, "prepared governed claim operation id");
-    const applied = await waitFor("applied governed Beads claim", async () => {
-      const detail = await call("company_os_get_beads_outbox_operation", {
-        company_id: companyId,
-        operation_id: operationId,
-      });
-      return detail?.operation?.status === "applied" ? detail.operation : null;
-    }, { timeoutMs: 180_000, intervalMs: 1_000 });
+    const applied = await waitFor(
+      "applied governed Beads claim",
+      async () => {
+        const detail = await call("company_os_get_beads_outbox_operation", {
+          company_id: companyId,
+          operation_id: operationId,
+        });
+        return detail?.operation?.status === "applied" ? detail.operation : null;
+      },
+      { timeoutMs: 180_000, intervalMs: 1_000 },
+    );
     evidence.fixture_setup.push({
       kind: "governed_worker_claim_handoff",
       at: new Date().toISOString(),
@@ -661,30 +774,36 @@ async function run() {
   let failure = null;
   try {
     const initialHealth = await call("company_os_health");
-    if (initialHealth?.postgres_ok !== true) throw new Error("Company OS PostgreSQL is not healthy");
+    if (initialHealth?.postgres_ok !== true)
+      throw new Error("Company OS PostgreSQL is not healthy");
     const companyEnvelope = await call("company_os_get_company", { company_id: companyId });
     const authenticatedCompany = companyEnvelope?.company ?? companyEnvelope;
     if (authenticatedCompany?.id !== companyId) {
       throw new Error("authenticated MCP company preflight returned the wrong tenant");
     }
     await recordModelAuthority();
-    const initialExecutor = initialHealth?.worker_supervision?.workers?.["beads-outbox-executor"]?.health;
-    await delay(Math.max(2_500, Number(process.env.HSM_BEADS_OUTBOX_WORKER_INTERVAL_MS || 2_000) + 250));
+    const initialExecutor =
+      initialHealth?.worker_supervision?.workers?.["beads-outbox-executor"]?.health;
+    await delay(
+      Math.max(2_500, Number(process.env.HSM_BEADS_OUTBOX_WORKER_INTERVAL_MS || 2_000) + 250),
+    );
     const stableHealth = await call("company_os_health");
-    const stableExecutor = stableHealth?.worker_supervision?.workers?.["beads-outbox-executor"]?.health;
+    const stableExecutor =
+      stableHealth?.worker_supervision?.workers?.["beads-outbox-executor"]?.health;
     // Two independent conditions used to share one message that named only the
     // Beads executor. A stale unrelated worker flips the aggregate `healthy`
     // flag, and the proof would then report "duplicate or unstable Beads
     // executors" while the executor was perfectly stable — sending whoever runs
     // this to debug the wrong subsystem. Report which one actually failed.
-    const executorUnstable = !initialExecutor?.external_instance_id
-      || initialExecutor.external_instance_id !== stableExecutor?.external_instance_id
-      || initialExecutor.restart_count !== stableExecutor?.restart_count;
+    const executorUnstable =
+      !initialExecutor?.external_instance_id ||
+      initialExecutor.external_instance_id !== stableExecutor?.external_instance_id ||
+      initialExecutor.restart_count !== stableExecutor?.restart_count;
     if (executorUnstable) {
       throw new Error(
-        "Company OS supervisor preflight detected duplicate or unstable Beads executors: "
-        + `instance ${initialExecutor?.external_instance_id ?? "absent"} -> ${stableExecutor?.external_instance_id ?? "absent"}, `
-        + `restart_count ${initialExecutor?.restart_count ?? "absent"} -> ${stableExecutor?.restart_count ?? "absent"}`,
+        "Company OS supervisor preflight detected duplicate or unstable Beads executors: " +
+          `instance ${initialExecutor?.external_instance_id ?? "absent"} -> ${stableExecutor?.external_instance_id ?? "absent"}, ` +
+          `restart_count ${initialExecutor?.restart_count ?? "absent"} -> ${stableExecutor?.restart_count ?? "absent"}`,
       );
     }
     const unhealthy = [initialHealth, stableHealth].find(
@@ -694,11 +813,13 @@ async function run() {
       const supervision = unhealthy.worker_supervision ?? {};
       const failing = Array.isArray(supervision.failing_workers) ? supervision.failing_workers : [];
       const reasons = Array.isArray(supervision.reasons)
-        ? supervision.reasons.map((reason) => `${reason?.worker_id ?? "unknown"}:${reason?.code ?? "unknown"}`)
+        ? supervision.reasons.map(
+            (reason) => `${reason?.worker_id ?? "unknown"}:${reason?.code ?? "unknown"}`,
+          )
         : [];
       throw new Error(
-        "Company OS worker supervision is not healthy, so the proof cannot attribute later failures: "
-        + `status=${supervision.status ?? "unknown"}, failing=[${failing.join(", ")}], reasons=[${reasons.join(", ")}]`,
+        "Company OS worker supervision is not healthy, so the proof cannot attribute later failures: " +
+          `status=${supervision.status ?? "unknown"}, failing=[${failing.join(", ")}], reasons=[${reasons.join(", ")}]`,
       );
     }
     evidence.fixture_setup.push({
@@ -708,24 +829,36 @@ async function run() {
       executor_instance_id: stableExecutor.external_instance_id,
       executor_restart_count: stableExecutor.restart_count,
     });
-    const initialOutboxPid = required(readPid(outboxPidFile), `live Beads outbox pid file ${outboxPidFile}`);
+    const initialOutboxPid = required(
+      readPid(outboxPidFile),
+      `live Beads outbox pid file ${outboxPidFile}`,
+    );
     const outboxCommand = command("ps", ["-p", String(initialOutboxPid), "-o", "command="], env);
-    if (!outboxCommand.includes("company-os-beads-outbox-worker.mjs") || !outboxCommand.includes("--watch")) {
-      throw new Error(`refused to kill pid ${initialOutboxPid}: command is not the supervised Beads outbox worker`);
+    if (
+      !outboxCommand.includes("company-os-beads-outbox-worker.mjs") ||
+      !outboxCommand.includes("--watch")
+    ) {
+      throw new Error(
+        `refused to kill pid ${initialOutboxPid}: command is not the supervised Beads outbox worker`,
+      );
     }
     process.kill(initialOutboxPid, "SIGKILL");
-    const restartedOutbox = await waitFor("shell-supervised Beads outbox restart", async () => {
-      const pid = readPid(outboxPidFile);
-      if (!pid || pid === initialOutboxPid || !pidAlive(pid)) return null;
-      const health = await call("company_os_health");
-      const executor = health?.worker_supervision?.workers?.["beads-outbox-executor"]?.health;
-      return health?.worker_supervision?.healthy === true
-        && executor?.external_instance_id
-        && executor.external_instance_id !== stableExecutor.external_instance_id
-        && executor.restart_count > stableExecutor.restart_count
-        ? { pid, executor }
-        : null;
-    }, { timeoutMs: 120_000, intervalMs: 500 });
+    const restartedOutbox = await waitFor(
+      "shell-supervised Beads outbox restart",
+      async () => {
+        const pid = readPid(outboxPidFile);
+        if (!pid || pid === initialOutboxPid || !pidAlive(pid)) return null;
+        const health = await call("company_os_health");
+        const executor = health?.worker_supervision?.workers?.["beads-outbox-executor"]?.health;
+        return health?.worker_supervision?.healthy === true &&
+          executor?.external_instance_id &&
+          executor.external_instance_id !== stableExecutor.external_instance_id &&
+          executor.restart_count > stableExecutor.restart_count
+          ? { pid, executor }
+          : null;
+      },
+      { timeoutMs: 120_000, intervalMs: 500 },
+    );
     evidence.sidecar_restart = {
       sidecar: "beads-outbox-executor",
       pid_file: outboxPidFile,
@@ -737,7 +870,10 @@ async function run() {
       external_instance_id_after: restartedOutbox.executor.external_instance_id,
       restart_count_before: stableExecutor.restart_count,
       restart_count_after: restartedOutbox.executor.restart_count,
-      projection_pid_observed: required(readPid(projectionPidFile), `live Beads projection pid file ${projectionPidFile}`),
+      projection_pid_observed: required(
+        readPid(projectionPidFile),
+        `live Beads projection pid file ${projectionPidFile}`,
+      ),
     };
     await ensureCleanProofTenant();
     const workerToken = await ensureProofWorkerAuthority();
@@ -747,31 +883,61 @@ async function run() {
       "Isolated Company OS autonomy proof. Mandatory first action: run the shell command `sleep 90`. After it returns, report that the bounded proof wait completed successfully. Do not edit repository files.",
     );
     sync();
-    const crashTask = await waitFor("projected crash-proof task", () => taskForBead(crashBead.id), { timeoutMs: 240_000 });
+    const crashTask = await waitFor("projected crash-proof task", () => taskForBead(crashBead.id), {
+      timeoutMs: 240_000,
+    });
     const crashClaim = await prepareAndAwaitClaim(crashBead, crashTask, workerToken);
-    const initialRun = await waitFor("automatic native claim", async () => {
-      const runs = await runsForTask(crashTask.id);
-      return runs.find((candidate) => candidate.status === "running" && candidate.external_system === "hsm" && candidate.lease?.worker_lease_generation);
-    }, { timeoutMs: 180_000, intervalMs: 500 });
-    const initialRunDetail = (await call("company_os_get_agent_run", { company_id: companyId, run_id: initialRun.id })).run;
+    const initialRun = await waitFor(
+      "automatic native claim",
+      async () => {
+        const runs = await runsForTask(crashTask.id);
+        return runs.find(
+          (candidate) =>
+            candidate.status === "running" &&
+            candidate.external_system === "hsm" &&
+            candidate.lease?.worker_lease_generation,
+        );
+      },
+      { timeoutMs: 180_000, intervalMs: 500 },
+    );
+    const initialRunDetail = (
+      await call("company_os_get_agent_run", { company_id: companyId, run_id: initialRun.id })
+    ).run;
     const initialPid = required(readPid(pidFile), `live console pid file ${pidFile}`);
     const ps = command("ps", ["-p", String(initialPid), "-o", "command="], env);
-    if (!ps.includes("hsm_console")) throw new Error(`refused to kill pid ${initialPid}: command is not hsm_console`);
+    if (!ps.includes("hsm_console"))
+      throw new Error(`refused to kill pid ${initialPid}: command is not hsm_console`);
     process.kill(initialPid, "SIGKILL");
-    const restartedPid = await waitFor("shell-supervised hsm_console restart", async () => {
-      const pid = readPid(pidFile);
-      if (!pid || pid === initialPid || !pidAlive(pid)) return null;
-      try { await call("company_os_health"); return pid; } catch { return null; }
-    }, { timeoutMs: 120_000, intervalMs: 500 });
-    const recoveredRun = await waitFor("expired native lease reclaim", async () => {
-      const detail = await call("company_os_get_agent_run", { company_id: companyId, run_id: initialRun.id });
-      const run = detail.run;
-      const receipt = await recoveryReceiptForRun(crashTask.id, initialRun.id);
-      return receipt
-        && run?.lease?.worker_lease_generation !== initialRunDetail.lease.worker_lease_generation
-        ? { run, receipt }
-        : null;
-    }, { timeoutMs, intervalMs: 2_000 });
+    const restartedPid = await waitFor(
+      "shell-supervised hsm_console restart",
+      async () => {
+        const pid = readPid(pidFile);
+        if (!pid || pid === initialPid || !pidAlive(pid)) return null;
+        try {
+          await call("company_os_health");
+          return pid;
+        } catch {
+          return null;
+        }
+      },
+      { timeoutMs: 120_000, intervalMs: 500 },
+    );
+    const recoveredRun = await waitFor(
+      "expired native lease reclaim",
+      async () => {
+        const detail = await call("company_os_get_agent_run", {
+          company_id: companyId,
+          run_id: initialRun.id,
+        });
+        const run = detail.run;
+        const receipt = await recoveryReceiptForRun(crashTask.id, initialRun.id);
+        return receipt &&
+          run?.lease?.worker_lease_generation !== initialRunDetail.lease.worker_lease_generation
+          ? { run, receipt }
+          : null;
+      },
+      { timeoutMs, intervalMs: 2_000 },
+    );
     evidence.crash_and_resume = {
       task_id: crashTask.id,
       run_id: initialRun.id,
@@ -785,22 +951,46 @@ async function run() {
       console_pid_before: initialPid,
       console_pid_after: restartedPid,
       same_run: recoveredRun.run.id === initialRun.id,
-      same_session: recoveredRun.run.lease.native_session_id === initialRunDetail.lease.native_session_id,
+      same_session:
+        recoveredRun.run.lease.native_session_id === initialRunDetail.lease.native_session_id,
     };
     if (!evidence.crash_and_resume.same_run || !evidence.crash_and_resume.same_session) {
       throw new Error("crash recovery changed the run or native session identity");
     }
 
-    const completedTask = await waitFor("automatic task completion", async () => {
-      const task = await taskForBead(crashBead.id);
-      return ["done", "closed"].includes(task?.state) ? task : null;
-    }, { timeoutMs, intervalMs: 2_000 });
-    const appliedOutbox = await waitFor("automatic governed Beads close settlement", async () => {
-      const page = await call("company_os_list_beads_outbox", { company_id: companyId, status: "applied", limit: 100 });
-      return page.operations?.find((operation) => operation.bead_id === crashBead.id && operation.operation === "close") ?? null;
-    }, { timeoutMs, intervalMs: 2_000 });
-    const outboxDetail = await call("company_os_get_beads_outbox_operation", { company_id: companyId, operation_id: appliedOutbox.id });
-    const completionEvents = await call("company_os_list_task_events", { company_id: companyId, task_id: crashTask.id, limit: 2_000 });
+    const completedTask = await waitFor(
+      "automatic task completion",
+      async () => {
+        const task = await taskForBead(crashBead.id);
+        return ["done", "closed"].includes(task?.state) ? task : null;
+      },
+      { timeoutMs, intervalMs: 2_000 },
+    );
+    const appliedOutbox = await waitFor(
+      "automatic governed Beads close settlement",
+      async () => {
+        const page = await call("company_os_list_beads_outbox", {
+          company_id: companyId,
+          status: "applied",
+          limit: 100,
+        });
+        return (
+          page.operations?.find(
+            (operation) => operation.bead_id === crashBead.id && operation.operation === "close",
+          ) ?? null
+        );
+      },
+      { timeoutMs, intervalMs: 2_000 },
+    );
+    const outboxDetail = await call("company_os_get_beads_outbox_operation", {
+      company_id: companyId,
+      operation_id: appliedOutbox.id,
+    });
+    const completionEvents = await call("company_os_list_task_events", {
+      company_id: companyId,
+      task_id: crashTask.id,
+      limit: 2_000,
+    });
     evidence.automatic_claim_and_completion = {
       bead_id: crashBead.id,
       task_id: completedTask.id,
@@ -815,31 +1005,62 @@ async function run() {
       "Isolated failure/recovery proof. Run the shell command `false` as the required task action. A non-zero result means this task failed: do not mask it as success and do not edit repository files.",
     );
     sync();
-    const failureTask = await waitFor("projected failure-proof task", () => taskForBead(failureBead.id), { timeoutMs: 240_000 });
+    const failureTask = await waitFor(
+      "projected failure-proof task",
+      () => taskForBead(failureBead.id),
+      { timeoutMs: 240_000 },
+    );
     await prepareAndAwaitClaim(failureBead, failureTask, workerToken);
-    await waitFor("native failure run", async () => {
-      const runs = await runsForTask(failureTask.id);
-      return runs.find((candidate) => candidate.status === "error") ?? null;
-    }, { timeoutMs, intervalMs: 2_000 });
-    const proposal = await waitFor("automatic replanner proposal", async () => {
-      const tasks = await listTasks();
-      return tasks.find((task) => task.parent_task_id === failureTask.id && task.capability_refs?.some((ref) => ref.kind === "replanner" && ref.ref === "replan_proposal"));
-    }, { timeoutMs, intervalMs: 5_000 });
-    await apiRequest("POST", `/api/company/tasks/${proposal.id}/decision`, {
-      decision_mode: "auto",
-      actor: "five-loop-proof",
-      reason: "retry",
-    }, `five-loop-recovery-${suffix}`);
-    const recovery = await waitFor("automatic approved recovery execution", async () => {
-      const page = await call("company_os_list_recovery_executions", {
-        company_id: companyId,
-        proposal_task_id: proposal.id,
-        status: "applied",
-        limit: 20,
-      });
-      return page.executions?.[0] ?? page.recovery_executions?.[0] ?? null;
-    }, { timeoutMs: 300_000, intervalMs: 2_000 });
-    const recoveryEvents = await call("company_os_list_task_events", { company_id: companyId, task_id: proposal.id, limit: 2_000 });
+    await waitFor(
+      "native failure run",
+      async () => {
+        const runs = await runsForTask(failureTask.id);
+        return runs.find((candidate) => candidate.status === "error") ?? null;
+      },
+      { timeoutMs, intervalMs: 2_000 },
+    );
+    const proposal = await waitFor(
+      "automatic replanner proposal",
+      async () => {
+        const tasks = await listTasks();
+        return tasks.find(
+          (task) =>
+            task.parent_task_id === failureTask.id &&
+            task.capability_refs?.some(
+              (ref) => ref.kind === "replanner" && ref.ref === "replan_proposal",
+            ),
+        );
+      },
+      { timeoutMs, intervalMs: 5_000 },
+    );
+    await apiRequest(
+      "POST",
+      `/api/company/tasks/${proposal.id}/decision`,
+      {
+        decision_mode: "auto",
+        actor: "five-loop-proof",
+        reason: "retry",
+      },
+      `five-loop-recovery-${suffix}`,
+    );
+    const recovery = await waitFor(
+      "automatic approved recovery execution",
+      async () => {
+        const page = await call("company_os_list_recovery_executions", {
+          company_id: companyId,
+          proposal_task_id: proposal.id,
+          status: "applied",
+          limit: 20,
+        });
+        return page.executions?.[0] ?? page.recovery_executions?.[0] ?? null;
+      },
+      { timeoutMs: 300_000, intervalMs: 2_000 },
+    );
+    const recoveryEvents = await call("company_os_list_task_events", {
+      company_id: companyId,
+      task_id: proposal.id,
+      limit: 2_000,
+    });
     evidence.approved_recovery = {
       failed_task_id: failureTask.id,
       proposal_task_id: proposal.id,
@@ -848,27 +1069,44 @@ async function run() {
     };
 
     sync();
-    const projectionPages = await waitFor("complete zero-drift projection scan", async () => {
-      const pages = [];
-      let cursor;
-      do {
-        const page = await call("company_os_list_beads_projection_proofs", { company_id: companyId, limit: 100, ...(cursor ? { cursor } : {}) });
-        pages.push(page);
-        cursor = page.next_cursor || undefined;
-      } while (cursor);
-      const proofBeadsPresent = [crashBead.id, failureBead.id].every((id) => pages.some((page) => page.proofs?.some((proof) => proof.bead_id === id)));
-      const proofIds = new Set([crashBead.id, failureBead.id]);
-      const scopedOnly = pages.every((page) =>
-        page.total_links === proofIds.size
-        && page.proofs?.every((proof) => proofIds.has(proof.bead_id))
-      );
-      return proofBeadsPresent && scopedOnly && pages.every((page) => page.zero_drift === true)
-        ? pages
-        : null;
-    }, { timeoutMs: 300_000, intervalMs: 5_000 });
+    const projectionPages = await waitFor(
+      "complete zero-drift projection scan",
+      async () => {
+        const pages = [];
+        let cursor;
+        do {
+          const page = await call("company_os_list_beads_projection_proofs", {
+            company_id: companyId,
+            limit: 100,
+            ...(cursor ? { cursor } : {}),
+          });
+          pages.push(page);
+          cursor = page.next_cursor || undefined;
+        } while (cursor);
+        const proofBeadsPresent = [crashBead.id, failureBead.id].every((id) =>
+          pages.some((page) => page.proofs?.some((proof) => proof.bead_id === id)),
+        );
+        const proofIds = new Set([crashBead.id, failureBead.id]);
+        const scopedOnly = pages.every(
+          (page) =>
+            page.total_links === proofIds.size &&
+            page.proofs?.every((proof) => proofIds.has(proof.bead_id)),
+        );
+        return proofBeadsPresent && scopedOnly && pages.every((page) => page.zero_drift === true)
+          ? pages
+          : null;
+      },
+      { timeoutMs: 300_000, intervalMs: 5_000 },
+    );
     const finalProjection = projectionPages.at(-1);
-    if (!projectionPages.every((page) => page.zero_drift === true && page.complete === (page.next_cursor == null))) {
-      throw new Error("MCP projection scan did not prove stable zero drift on every snapshot-bound page");
+    if (
+      !projectionPages.every(
+        (page) => page.zero_drift === true && page.complete === (page.next_cursor == null),
+      )
+    ) {
+      throw new Error(
+        "MCP projection scan did not prove stable zero drift on every snapshot-bound page",
+      );
     }
     evidence.beads_synchronization = {
       snapshot_as_of: projectionPages[0].snapshot_as_of,
@@ -876,20 +1114,29 @@ async function run() {
       pages: projectionPages.length,
       integrity: projectionPages[0].integrity,
       zero_drift: finalProjection.zero_drift,
-      proof_beads_present: [crashBead.id, failureBead.id].every((id) => projectionPages.some((page) => page.proofs?.some((proof) => proof.bead_id === id))),
+      proof_beads_present: [crashBead.id, failureBead.id].every((id) =>
+        projectionPages.some((page) => page.proofs?.some((proof) => proof.bead_id === id)),
+      ),
       scope_label: scopeLabel,
       scoped_only: projectionPages.every((page) => page.total_links === 2),
     };
-    if (!evidence.beads_synchronization.proof_beads_present) throw new Error("proof Beads were missing from the complete MCP scan");
+    if (!evidence.beads_synchronization.proof_beads_present)
+      throw new Error("proof Beads were missing from the complete MCP scan");
 
     const soakStarted = Date.now();
     const samples = [];
     while (Date.now() - soakStarted < soakMs) {
       const health = await call("company_os_health");
-      if (health?.worker_supervision?.healthy !== true) throw new Error("worker supervision degraded during unattended soak");
+      if (health?.worker_supervision?.healthy !== true)
+        throw new Error("worker supervision degraded during unattended soak");
       const pid = readPid(pidFile);
-      if (!pid || !pidAlive(pid)) throw new Error("hsm_console was not live during unattended soak");
-      samples.push({ at: new Date().toISOString(), pid, worker_supervision: health.worker_supervision });
+      if (!pid || !pidAlive(pid))
+        throw new Error("hsm_console was not live during unattended soak");
+      samples.push({
+        at: new Date().toISOString(),
+        pid,
+        worker_supervision: health.worker_supervision,
+      });
       await delay(Math.min(5_000, Math.max(250, soakMs - (Date.now() - soakStarted))));
     }
     evidence.unattended_soak = { duration_ms: Date.now() - soakStarted, samples };
@@ -910,12 +1157,19 @@ async function run() {
       for (const entry of evidence.fixture_setup) {
         if (entry.kind !== "governed_bead_created") continue;
         try {
-          command(process.execPath, [
-            resolve(repoRoot, "scripts/br-governed.mjs"),
-            "close", entry.bead_id,
-            "--reason", `five-loop proof ${suffix} failed (${failure.message}); closing its fixture bead so it cannot strand in_progress`,
-            "--actor", "five-loop-proof",
-          ], env);
+          command(
+            process.execPath,
+            [
+              resolve(repoRoot, "scripts/br-governed.mjs"),
+              "close",
+              entry.bead_id,
+              "--reason",
+              `five-loop proof ${suffix} failed (${failure.message}); closing its fixture bead so it cannot strand in_progress`,
+              "--actor",
+              "five-loop-proof",
+            ],
+            env,
+          );
           entry.cleanup = "closed_after_failure";
         } catch (cleanupError) {
           entry.cleanup = `close_failed: ${safeFailureMessage(cleanupError)}`;
@@ -930,7 +1184,9 @@ async function run() {
     mkdirSync(artifactDir, { recursive: true, mode: 0o700 });
     const artifact = resolve(artifactDir, `${suffix}.json`);
     writeFileSync(artifact, `${JSON.stringify(evidence, null, 2)}\n`, { mode: 0o600 });
-    process.stdout.write(`${JSON.stringify({ artifact, passed: evidence.passed === true, proof_id: suffix })}\n`);
+    process.stdout.write(
+      `${JSON.stringify({ artifact, passed: evidence.passed === true, proof_id: suffix })}\n`,
+    );
   }
 }
 
@@ -942,7 +1198,9 @@ if (process.argv.includes("--help") || process.argv.includes("-h")) {
   process.exitCode = report.ready ? 0 : 1;
 } else {
   run().catch((error) => {
-    process.stderr.write(`company-os-five-loop-proof: ${error instanceof Error ? error.stack || error.message : String(error)}\n`);
+    process.stderr.write(
+      `company-os-five-loop-proof: ${error instanceof Error ? error.stack || error.message : String(error)}\n`,
+    );
     process.exitCode = 1;
   });
 }

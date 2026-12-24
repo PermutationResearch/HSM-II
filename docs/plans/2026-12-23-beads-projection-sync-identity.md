@@ -81,16 +81,18 @@ Request, at most 50 Beads per call:
 {
   "reconciliation_id": "uuid",
   "source_revision": "the existing epoch revision string",
-  "beads": [{
-    "bead_id": "hsm-ym6r",
-    "status": "open",
-    "ready": true,
-    "updated_at": "2026-10-07T05:07:15Z",
-    "title": "...",
-    "specification": "...",
-    "priority": 80,
-    "capability_refs": [{"kind": "ticket", "ref": "hsm-ym6r"}]
-  }]
+  "beads": [
+    {
+      "bead_id": "hsm-ym6r",
+      "status": "open",
+      "ready": true,
+      "updated_at": "2026-10-07T05:07:15Z",
+      "title": "...",
+      "specification": "...",
+      "priority": 80,
+      "capability_refs": [{ "kind": "ticket", "ref": "hsm-ym6r" }]
+    }
+  ]
 }
 ```
 
@@ -116,18 +118,18 @@ own publication route creates those tasks.
 
 These move from JavaScript into Rust, and the JavaScript copy is deleted.
 
-| Bead | Linked task | Result |
-|---|---|---|
-| closed or tombstone | open, blocked | cancelled |
-| in progress, one live linked task | blocked | open |
-| in progress, one live linked task | open, in progress | unchanged |
-| any other live Bead, ready | blocked | open |
-| any other live Bead, not ready | open | blocked |
-| any, if the task would have to change | running run or live checkout | deferred |
-| any | close pending | deferred |
-| any | waiting for a person, or `requires_human` | **held, never moved** |
-| closed or tombstone | done, closed, cancelled | unchanged |
-| live, and changed after the task ended | every linked task has ended | **new linked task** |
+| Bead                                   | Linked task                               | Result                |
+| -------------------------------------- | ----------------------------------------- | --------------------- |
+| closed or tombstone                    | open, blocked                             | cancelled             |
+| in progress, one live linked task      | blocked                                   | open                  |
+| in progress, one live linked task      | open, in progress                         | unchanged             |
+| any other live Bead, ready             | blocked                                   | open                  |
+| any other live Bead, not ready         | open                                      | blocked               |
+| any, if the task would have to change  | running run or live checkout              | deferred              |
+| any                                    | close pending                             | deferred              |
+| any                                    | waiting for a person, or `requires_human` | **held, never moved** |
+| closed or tombstone                    | done, closed, cancelled                   | unchanged             |
+| live, and changed after the task ended | every linked task has ended               | **new linked task**   |
 
 A task left in progress with no run and no live checkout follows the open and
 blocked rows.
@@ -149,13 +151,13 @@ or refused, so health never shows a false success.
 
 ### 4. What the sync stops doing
 
-| Today | After |
-|---|---|
-| Creates the company and saves its owner token | Exits with setup instructions if no company is bound |
-| Creates the `codex` agent | Owner creates it once; the route answers `projection_owner_missing` until then |
-| `POST /tasks`, `POST /beads/correlations`, `PATCH /tasks/:id/state` | The new route |
-| Sends `actor: "owner"` | Server records the enrolled worker |
-| Rewrites the binding file every run | Never writes it |
+| Today                                                               | After                                                                          |
+| ------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| Creates the company and saves its owner token                       | Exits with setup instructions if no company is bound                           |
+| Creates the `codex` agent                                           | Owner creates it once; the route answers `projection_owner_missing` until then |
+| `POST /tasks`, `POST /beads/correlations`, `PATCH /tasks/:id/state` | The new route                                                                  |
+| Sends `actor: "owner"`                                              | Server records the enrolled worker                                             |
+| Rewrites the binding file every run                                 | Never writes it                                                                |
 
 Bead evidence and reconciliation events keep their current routes. Only tasks
 that are in step get fresh evidence, so nothing is claimed on one that is not.

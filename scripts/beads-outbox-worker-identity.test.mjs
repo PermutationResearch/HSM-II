@@ -31,7 +31,14 @@ function fixture() {
 // A fake host that follows the enrollment contract: request -> pending ->
 // (approve) -> issued once; refresh rotates single-use; revoke refuses refresh.
 function fakeHost({ now }) {
-  const state = { approved: false, revoked: false, liveRefresh: null, issued: 0, calls: [], requests: 0 };
+  const state = {
+    approved: false,
+    revoked: false,
+    liveRefresh: null,
+    issued: 0,
+    calls: [],
+    requests: 0,
+  };
   const pair = (label) => {
     state.issued += 1;
     state.liveRefresh = `hsmp_refresh_${label}_${state.issued}`;
@@ -76,7 +83,12 @@ function fakeHost({ now }) {
 
 function clock(start = Date.parse("2026-10-07T12:00:00Z")) {
   let current = start;
-  return { now: () => current, advance: (ms) => { current += ms; } };
+  return {
+    now: () => current,
+    advance: (ms) => {
+      current += ms;
+    },
+  };
 }
 
 test("an unenrolled worker opens one request, prints the code to approve, and touches no queue route", async () => {
@@ -84,17 +96,37 @@ test("an unenrolled worker opens one request, prints the code to approve, and to
   const time = clock();
   const host = fakeHost(time);
   const lines = [];
-  const identity = createWorkerIdentity({ config, call: host.call, log: (line) => lines.push(line), now: time.now });
+  const identity = createWorkerIdentity({
+    config,
+    call: host.call,
+    log: (line) => lines.push(line),
+    now: time.now,
+  });
   try {
-    const first = await drainOnce(config, { identity, request: () => assert.fail("queue touched before enrollment") });
-    const second = await drainOnce(config, { identity, request: () => assert.fail("queue touched before enrollment") });
+    const first = await drainOnce(config, {
+      identity,
+      request: () => assert.fail("queue touched before enrollment"),
+    });
+    const second = await drainOnce(config, {
+      identity,
+      request: () => assert.fail("queue touched before enrollment"),
+    });
 
-    assert.deepEqual(first, [{ operation_id: null, outcome: "enrollment_pending", user_code: "ABCD-EFGH" }]);
+    assert.deepEqual(first, [
+      { operation_id: null, outcome: "enrollment_pending", user_code: "ABCD-EFGH" },
+    ]);
     assert.deepEqual(second, first, "a pending request is polled, not reopened");
     assert.equal(host.state.requests, 1);
-    assert.match(lines.join("\n"), /Approve code ABCD-EFGH in Company OS → http:\/\/console\.test\/workspace\/governance/);
+    assert.match(
+      lines.join("\n"),
+      /Approve code ABCD-EFGH in Company OS → http:\/\/console\.test\/workspace\/governance/,
+    );
     assert.equal(statSync(config.storePath).mode & 0o777, 0o600, "identity file is private");
-    assert.equal(statSync(resolve(config.storePath, "..")).mode & 0o777, 0o700, "identity directory is private");
+    assert.equal(
+      statSync(resolve(config.storePath, "..")).mode & 0o777,
+      0o700,
+      "identity directory is private",
+    );
   } finally {
     cleanup();
   }
@@ -120,7 +152,11 @@ test("after approval the worker redeems once and calls the queue with its own ac
     assert.equal(seen[0].token, "hsmp_access_enroll_1");
     const stored = readFileSync(config.storePath, "utf8");
     assert.match(stored, /hsmp_refresh_enroll_1/);
-    assert.doesNotMatch(stored, /hsmp_device_1/, "the one-time poll secret is dropped once redeemed");
+    assert.doesNotMatch(
+      stored,
+      /hsmp_device_1/,
+      "the one-time poll secret is dropped once redeemed",
+    );
   } finally {
     cleanup();
   }
@@ -141,7 +177,10 @@ test("an access token near expiry is renewed by single-use rotation without a pe
     assert.equal(await identity.accessToken(), "hsmp_access_rotated_2", "renews inside the margin");
     assert.equal(await identity.accessToken(), "hsmp_access_rotated_2", "a fresh token is reused");
     const refreshes = host.state.calls.filter((call) => call.path.endsWith("/refresh"));
-    assert.deepEqual(refreshes.map((call) => call.body.refresh_token), ["hsmp_refresh_enroll_1"]);
+    assert.deepEqual(
+      refreshes.map((call) => call.body.refresh_token),
+      ["hsmp_refresh_enroll_1"],
+    );
   } finally {
     cleanup();
   }
@@ -153,7 +192,12 @@ test("a revoked enrollment raises an alarm, drops the credentials, and opens a n
   const host = fakeHost(time);
   host.state.approved = true;
   const lines = [];
-  const identity = createWorkerIdentity({ config, call: host.call, log: (line) => lines.push(line), now: time.now });
+  const identity = createWorkerIdentity({
+    config,
+    call: host.call,
+    log: (line) => lines.push(line),
+    now: time.now,
+  });
   try {
     await identity.ensure();
     await identity.ensure();
@@ -167,10 +211,19 @@ test("a revoked enrollment raises an alarm, drops the credentials, and opens a n
     );
     assert.deepEqual(refused, [{ operation_id: null, outcome: "enrollment_required" }]);
     assert.match(lines.join("\n"), /ALARM enrollment revoked or expired \(enrollment_required\)/);
-    assert.doesNotMatch(readFileSync(config.storePath, "utf8"), /hsmp_refresh/, "revoked credentials are dropped");
+    assert.doesNotMatch(
+      readFileSync(config.storePath, "utf8"),
+      /hsmp_refresh/,
+      "revoked credentials are dropped",
+    );
 
-    const next = await drainOnce(config, { identity, request: () => assert.fail("queue touched while re-enrolling") });
-    assert.deepEqual(next, [{ operation_id: null, outcome: "enrollment_pending", user_code: "JKLM-NPQR" }]);
+    const next = await drainOnce(config, {
+      identity,
+      request: () => assert.fail("queue touched while re-enrolling"),
+    });
+    assert.deepEqual(next, [
+      { operation_id: null, outcome: "enrollment_pending", user_code: "JKLM-NPQR" },
+    ]);
   } finally {
     cleanup();
   }
@@ -188,12 +241,17 @@ test("a queue call refused with 401 renews the token once and retries", async ()
     tokens.push(token);
     const fresh = token === "hsmp_access_rotated_2";
     const body = url.endsWith("/heartbeat") ? { accepted: true } : { operations: [] };
-    return new Response(JSON.stringify(fresh ? body : { error: "expired principal token" }), { status: fresh ? 200 : 401 });
+    return new Response(JSON.stringify(fresh ? body : { error: "expired principal token" }), {
+      status: fresh ? 200 : 401,
+    });
   };
   try {
     await identity.ensure();
     await identity.ensure();
-    const results = await drainOnce({ ...config, apiBase: "http://company.test", bearerToken: "" }, { identity, fetchImpl, command: () => assert.fail("no operations") });
+    const results = await drainOnce(
+      { ...config, apiBase: "http://company.test", bearerToken: "" },
+      { identity, fetchImpl, command: () => assert.fail("no operations") },
+    );
 
     assert.deepEqual(results, []);
     assert.deepEqual(tokens.slice(0, 2), ["hsmp_access_enroll_1", "hsmp_access_rotated_2"]);
@@ -209,14 +267,17 @@ test("two workers refused together share one renewal instead of revoking each ot
   const time = clock();
   const host = fakeHost(time);
   host.state.approved = true;
-  const open = () => createWorkerIdentity({ config, call: host.call, log: () => {}, now: time.now });
+  const open = () =>
+    createWorkerIdentity({ config, call: host.call, log: () => {}, now: time.now });
   const outbox = open();
   const projection = open();
   let live = "hsmp_access_rotated_2";
   // Hold the first refusal until both workers have sent the same stale token.
   let arrived = 0;
   let release;
-  const bothArrived = new Promise((done) => { release = done; });
+  const bothArrived = new Promise((done) => {
+    release = done;
+  });
   const send = async (token) => {
     if (token === "hsmp_access_enroll_1") {
       arrived += 1;
@@ -246,7 +307,10 @@ test("two workers refused together share one renewal instead of revoking each ot
 test("a break-glass principal token bypasses enrollment entirely", async () => {
   const { config, cleanup } = fixture();
   const host = fakeHost(clock());
-  const identity = createWorkerIdentity({ config: { ...config, principalToken: "hsmp_break_glass" }, call: host.call });
+  const identity = createWorkerIdentity({
+    config: { ...config, principalToken: "hsmp_break_glass" },
+    call: host.call,
+  });
   try {
     assert.deepEqual(await identity.ensure(), { state: "enrolled" });
     assert.equal(await identity.accessToken(), "hsmp_break_glass");

@@ -1,0 +1,92 @@
+namespace flywheel
+
+/// What `.beads/policy.yaml` asks for.
+pub struct Policy {
+    pub prefix: Option<str> = .None
+    /// The only statuses allowed; empty allows any.
+    pub statuses: Vec<str> = []
+    pub gates: Vec<GateRule> = []
+}
+
+/// Going `from` -> `to` needs `gate` to pass, for issues with `label` (all when empty).
+pub struct GateRule {
+    pub from: str
+    pub to: str
+    pub label: str
+    pub gate: str
+}
+
+/// Reads the part of YAML our policy uses. Refuses anything else, since a rule
+/// that is skipped would let work through.
+pub fn parse_policy(text: str) -> Policy fails { Refused } {
+    let policy = Policy {}
+    let from: str = ""
+    let to: str = ""
+    let label: str = ""
+    let number: u64 = 0
+    let strict = false
+    let statuses: Vec<str> = []
+    for raw in std.text.lines(text) {
+        number += 1
+        let line = std.text.trim(raw)
+        if line.is_empty() || line.starts_with("#") { continue }
+        let bad = Refused { code: "POLICY_UNREADABLE", why: "policy.yaml line $number is not understood: $line", exit: 4 }
+        if line.starts_with("- {") && line.ends_with("}") {
+            // `- {label: x, gate: y}`, both on one line.
+            let named = ""
+            let asked = ""
+            for part in std.text.split(line[3..line.len() - 1].clone(), ",") {
+                let half = std.text.split_once(part, ":") ?? fail bad
+                match std.text.trim(half.before) { "label" => named = std.text.trim(half.after), "gate" => asked = std.text.trim(half.after), _ => fail bad }
+            }
+            if asked.is_empty() || from.is_empty() || !label.is_empty() { fail bad }
+            policy.gates.push(GateRule { from: from.clone(), to: to.clone(), label: named, gate: asked })
+            continue
+        }
+        let pair = std.text.split_once(line, ":") ?? fail bad
+        let key = std.text.trim(pair.before)
+        let value = std.text.trim(pair.after)
+        match key {
+            "workflow" | "gates" | "require_if" => if !value.is_empty() { fail bad },
+            "allow_bypass" => if value != "false" { fail bad },
+            "strict" => strict = value == "true",
+            "statuses" => {
+                if !value.starts_with("[") || !value.ends_with("]") { fail bad }
+                for name in std.text.split(value[1..value.len() - 1].clone(), ",") { statuses.push(std.text.trim(name)) }
+            },
+            "- label" => {
+                if !label.is_empty() || value.is_empty() { fail bad }
+                label = value
+            },
+            "gate" => {
+                if from.is_empty() { fail bad }
+                policy.gates.push(GateRule { from: from.clone(), to: to.clone(), label, gate: value })
+                label = ""
+            },
+            "- gate" => {
+                if from.is_empty() { fail bad }
+                policy.gates.push(GateRule { from: from.clone(), to: to.clone(), label: "", gate: value })
+            },
+            _ => {
+                let ends = std.text.split_once(std.text.trim_matches(key, "\""), " -> ") ?? fail bad
+                if !value.is_empty() { fail bad }
+                from = ends.before.clone()
+                to = ends.after.clone()
+            },
+        }
+    }
+    if !label.is_empty() { fail Refused { code: "POLICY_UNREADABLE", why: "policy.yaml: label $label names no gate", exit: 4 } }
+    if strict { policy.statuses = statuses }
+    policy
+}
+
+/// `issue_prefix` in config.yaml, where most lines are comments.
+pub fn configured_prefix(text: str) -> Option<str> {
+    for line in std.text.lines(text) {
+        if line.starts_with("issue_prefix:") {
+            let value = std.text.trim(std.text.trim_matches(std.text.trim(line["issue_prefix:".len()..line.len()].clone()), "\""))
+            if !value.is_empty() { return .Some(value) }
+        }
+    }
+    .None
+}

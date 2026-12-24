@@ -8,6 +8,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use company_os_run_capability::SignedGrant;
 use serde::de::DeserializeOwned;
 use std::fmt;
+#[cfg(feature = "host")]
 use std::io::Read;
 use std::net::{SocketAddr, TcpStream};
 use std::time::Duration;
@@ -26,6 +27,7 @@ pub enum SandboxEndpoint {
     /// A provider edge in front of the sandbox port, for example E2B's
     /// per-port host. `headers` carry provider routing or traffic tokens and
     /// are sent with every request; they never enter the sandbox.
+    #[cfg(feature = "host")]
     Url {
         base_url: String,
         headers: Vec<(String, String)>,
@@ -37,6 +39,7 @@ impl fmt::Debug for SandboxEndpoint {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Socket(address) => formatter.debug_tuple("Socket").field(address).finish(),
+            #[cfg(feature = "host")]
             Self::Url {
                 base_url, headers, ..
             } => {
@@ -130,7 +133,7 @@ impl SandboxClient {
         body: &[u8],
         timeout: Duration,
     ) -> Result<http::Response> {
-        let mut headers = vec![
+        let headers = vec![
             ("authorization", self.bearer.as_str()),
             ("content-type", "application/json"),
         ];
@@ -145,11 +148,13 @@ impl SandboxClient {
                 http::read_response(&stream, MAX_RESPONSE_BYTES)
                     .map_err(|error| anyhow!("sandbox {method} {path}: {error:#}"))
             }
+            #[cfg(feature = "host")]
             SandboxEndpoint::Url {
                 base_url,
                 headers: edge_headers,
                 client,
             } => {
+                let mut headers = headers;
                 headers.extend(
                     edge_headers
                         .iter()
@@ -173,6 +178,7 @@ impl SandboxClient {
 
 /// One request through a reqwest client, with the body capped at `max_body`
 /// bytes so a misbehaving edge cannot exhaust host memory.
+#[cfg(feature = "host")]
 pub(crate) fn send(
     client: &reqwest::blocking::Client,
     method: &str,

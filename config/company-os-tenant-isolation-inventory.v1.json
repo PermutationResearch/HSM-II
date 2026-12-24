@@ -1,6 +1,6 @@
 {
   "schema": "hsm.company_os.tenant_isolation_inventory.v1",
-  "generated_at": "2026-12-21T08:23:12.048Z",
+  "generated_at": "2026-12-23T18:16:20.827Z",
   "release_authority": "none",
   "evidence_class": "schema_inventory",
   "scope": "Every public-schema table with a company_id column or a row-level-security policy, as enforced by PostgreSQL at the recorded migration head. Handler, cache, log, prompt, artifact, and derived-store paths are outside this inventory.",
@@ -12,9 +12,9 @@
     "derived_scope": "No company_id column; the policy scopes rows through a join to a company-scoped parent."
   },
   "source": {
-    "database": "integration_fresh",
+    "database": "tenant_probe",
     "server_version": "16.14 (Homebrew)",
-    "migration_head": "20261221080000",
+    "migration_head": "20261223010000",
     "tenant_context_function": "public.app_current_company_id",
     "tenant_context_function_sha256": "36347a8dd6ff75eeaf1e3130cbe73ce191c3909c8f39892cad562ef7facad779"
   },
@@ -117,13 +117,13 @@
     }
   ],
   "summary": {
-    "enforced": 271,
-    "structural_only": 256,
+    "enforced": 278,
+    "structural_only": 254,
     "rls_without_policy": 0,
     "policy_without_rls": 0,
     "derived_scope": 3,
-    "scoped_tables": 530,
-    "forced": 132,
+    "scoped_tables": 535,
+    "forced": 137,
     "enforced_without_tenant_predicate": [],
     "lane_roles_with_bypass": [],
     "bypass_roles": ["hsm_admin"]
@@ -1088,6 +1088,58 @@
       }
     },
     {
+      "table": "company_analytics_query_certification_revocations",
+      "coverage": "enforced",
+      "company_id_column": "not_null",
+      "rls_enabled": true,
+      "rls_forced": true,
+      "owner": "hsm_company_migration_owner",
+      "policies": [
+        {
+          "name": "company_analytics_certification_revocation_tenant",
+          "command": "*",
+          "permissive": true,
+          "roles": [],
+          "using": "(company_id = app_current_company_id())",
+          "with_check": "(company_id = app_current_company_id())",
+          "tenant_bound": true
+        }
+      ],
+      "grants": {
+        "hsm_company_executor": "",
+        "hsm_company_migration_owner": "DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE",
+        "hsm_company_readonly": "SELECT",
+        "hsm_company_reconciler": "",
+        "hsm_company_runtime": "INSERT,SELECT"
+      }
+    },
+    {
+      "table": "company_analytics_query_certifications",
+      "coverage": "enforced",
+      "company_id_column": "not_null",
+      "rls_enabled": true,
+      "rls_forced": true,
+      "owner": "hsm_company_migration_owner",
+      "policies": [
+        {
+          "name": "company_analytics_certification_tenant",
+          "command": "*",
+          "permissive": true,
+          "roles": [],
+          "using": "(company_id = app_current_company_id())",
+          "with_check": "(company_id = app_current_company_id())",
+          "tenant_bound": true
+        }
+      ],
+      "grants": {
+        "hsm_company_executor": "",
+        "hsm_company_migration_owner": "DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE",
+        "hsm_company_readonly": "SELECT",
+        "hsm_company_reconciler": "",
+        "hsm_company_runtime": "INSERT,SELECT"
+      }
+    },
+    {
       "table": "company_analytics_query_definitions",
       "coverage": "enforced",
       "company_id_column": "not_null",
@@ -1652,6 +1704,32 @@
       }
     },
     {
+      "table": "company_business_retained_documents",
+      "coverage": "enforced",
+      "company_id_column": "not_null",
+      "rls_enabled": true,
+      "rls_forced": true,
+      "owner": "hsm_company_migration_owner",
+      "policies": [
+        {
+          "name": "company_business_retained_documents_tenant_isolation",
+          "command": "*",
+          "permissive": true,
+          "roles": [],
+          "using": "(company_id = app_current_company_id())",
+          "with_check": "(company_id = app_current_company_id())",
+          "tenant_bound": true
+        }
+      ],
+      "grants": {
+        "hsm_company_executor": "",
+        "hsm_company_migration_owner": "DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE",
+        "hsm_company_readonly": "",
+        "hsm_company_reconciler": "",
+        "hsm_company_runtime": "INSERT,SELECT"
+      }
+    },
+    {
       "table": "company_business_source_snapshots",
       "coverage": "enforced",
       "company_id_column": "not_null",
@@ -1679,12 +1757,31 @@
     },
     {
       "table": "company_business_sources",
-      "coverage": "structural_only",
+      "coverage": "enforced",
       "company_id_column": "not_null",
-      "rls_enabled": false,
+      "rls_enabled": true,
       "rls_forced": false,
       "owner": "hsm_company_migration_owner",
-      "policies": [],
+      "policies": [
+        {
+          "name": "company_business_sources_readonly_tenant",
+          "command": "r",
+          "permissive": false,
+          "roles": ["hsm_company_readonly"],
+          "using": "(company_id = app_current_company_id())",
+          "with_check": null,
+          "tenant_bound": true
+        },
+        {
+          "name": "company_business_sources_unchanged_access",
+          "command": "*",
+          "permissive": true,
+          "roles": [],
+          "using": "true",
+          "with_check": "true",
+          "tenant_bound": false
+        }
+      ],
       "grants": {
         "hsm_company_executor": "",
         "hsm_company_migration_owner": "DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE",
@@ -2303,6 +2400,15 @@
       "rls_forced": true,
       "owner": "hsm_company_migration_owner",
       "policies": [
+        {
+          "name": "company_customer_source_records_readonly_tenant",
+          "command": "r",
+          "permissive": false,
+          "roles": ["hsm_company_readonly"],
+          "using": "(company_id = app_current_company_id())",
+          "with_check": null,
+          "tenant_bound": true
+        },
         {
           "name": "company_isolation",
           "command": "*",
@@ -5593,12 +5699,31 @@
     },
     {
       "table": "company_orders",
-      "coverage": "structural_only",
+      "coverage": "enforced",
       "company_id_column": "not_null",
-      "rls_enabled": false,
+      "rls_enabled": true,
       "rls_forced": false,
       "owner": "hsm_company_migration_owner",
-      "policies": [],
+      "policies": [
+        {
+          "name": "company_orders_readonly_tenant",
+          "command": "r",
+          "permissive": false,
+          "roles": ["hsm_company_readonly"],
+          "using": "(company_id = app_current_company_id())",
+          "with_check": null,
+          "tenant_bound": true
+        },
+        {
+          "name": "company_orders_unchanged_access",
+          "command": "*",
+          "permissive": true,
+          "roles": [],
+          "using": "true",
+          "with_check": "true",
+          "tenant_bound": false
+        }
+      ],
       "grants": {
         "hsm_company_executor": "",
         "hsm_company_migration_owner": "DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE",
@@ -9045,6 +9170,58 @@
         "hsm_company_readonly": "",
         "hsm_company_reconciler": "",
         "hsm_company_runtime": "DELETE,INSERT,SELECT,UPDATE"
+      }
+    },
+    {
+      "table": "company_web_search_cache",
+      "coverage": "enforced",
+      "company_id_column": "not_null",
+      "rls_enabled": true,
+      "rls_forced": true,
+      "owner": "hsm_company_migration_owner",
+      "policies": [
+        {
+          "name": "company_web_search_cache_tenant_isolation",
+          "command": "*",
+          "permissive": true,
+          "roles": [],
+          "using": "(company_id = app_current_company_id())",
+          "with_check": "(company_id = app_current_company_id())",
+          "tenant_bound": true
+        }
+      ],
+      "grants": {
+        "hsm_company_executor": "",
+        "hsm_company_migration_owner": "DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE",
+        "hsm_company_readonly": "SELECT",
+        "hsm_company_reconciler": "",
+        "hsm_company_runtime": "INSERT,SELECT,UPDATE"
+      }
+    },
+    {
+      "table": "company_web_search_evidence",
+      "coverage": "enforced",
+      "company_id_column": "not_null",
+      "rls_enabled": true,
+      "rls_forced": true,
+      "owner": "hsm_company_migration_owner",
+      "policies": [
+        {
+          "name": "company_web_search_evidence_tenant_isolation",
+          "command": "*",
+          "permissive": true,
+          "roles": [],
+          "using": "(company_id = app_current_company_id())",
+          "with_check": "(company_id = app_current_company_id())",
+          "tenant_bound": true
+        }
+      ],
+      "grants": {
+        "hsm_company_executor": "",
+        "hsm_company_migration_owner": "DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE",
+        "hsm_company_readonly": "SELECT",
+        "hsm_company_reconciler": "",
+        "hsm_company_runtime": "INSERT,SELECT"
       }
     },
     {

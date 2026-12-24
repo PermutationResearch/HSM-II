@@ -1,0 +1,50 @@
+# desk
+
+The Company OS cockpit as a desktop app, written in Blood. It replaces the
+cockpit panels of `integrations/tern-companyos`; [`tools/term`](../term/README.md) shows
+the same panel inside a terminal of our own.
+
+    desk                 open the window
+    desk read            print the same thing in a terminal
+    desk read --json     for a program
+
+| Page    | What it shows                                                 | Where it comes from            |
+| ------- | ------------------------------------------------------------- | ------------------------------ |
+| Today   | what needs you, running agents, what is next                  | `scripts/company-os-today.mjs` |
+| Work    | issues in progress, ready and blocked                         | `flywheel`, or `br`            |
+| Company | approvals, tasks waiting on an admin, runs, setup             | the operator CLI               |
+| Code    | size, most edited files, edits by area                        | `scripts/company-os-map.mjs`   |
+| Actions | the commands Tern's palette had                               | `scripts/company-os`           |
+| Agent   | code search, the index, and a form that gives an agent a task | `code-index`, `code-agent`     |
+
+Keys: arrows or `j`/`k` choose, Enter opens, `1`–`6` change page, `R` or F5
+reads again, `W` opens the Console signed in. A first click chooses a row and a
+second opens it. It reads again every five minutes. On the Agent page letters and
+digits go to its text fields; arrows, Enter and F5 still work.
+
+Opening an issue starts a governed chat about it in a new Tern tab (Terminal if
+Tern is missing). A task for an agent opens one too: it works on a private copy,
+may spend $2 at most, and ends with a diff to review. The app never approves,
+claims or changes anything itself.
+
+## How it works
+
+`desk read --save` collects everything into `~/.local/state/desk/board.json`,
+one page at a time. The window starts that in the background and draws the
+file, so a slow or broken source never freezes it. Reads through the operator
+CLI run one after another, because its saved login is good for a single use.
+
+`HSM_COMPANY_OS_REPO`, `HSM_COMPANY_OS_NODE`, `HSM_COMPANY_OS_BR`,
+`HSM_COMPANY_CONSOLE_PORT` and `HSM_TERN_BIN` mean the same as in the Tern
+plugin. `CODE_INDEX_BIN` and `CODE_AGENT_BIN` name those two programs.
+
+## Not carried over
+
+The status segment in Tern's bar, the parts that talk to Carly, the plugin's
+self-repair, and the Console log shortcut.
+
+## Tests
+
+    blood test
+    blood build -o desk && node --test cli.test.mjs
+    ./desk --headless-render picture.png --frames 40

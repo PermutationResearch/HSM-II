@@ -70,7 +70,8 @@ pub struct SandboxSpec {
     /// before it issues the run grant, so it passes the egress ceiling it
     /// will sign here; this must never exceed the grant's `egress_domains`.
     /// Loopback entries name the sandbox itself and are ignored.
-    /// [`LocalProcessProvider`] has no network policy and ignores this.
+    /// [`LocalProcessProvider`] has no network policy and ignores this, and a
+    /// [`crate::VibemonProvider`] guest has no network card, so it reaches none.
     pub egress_allow: Vec<String>,
 }
 

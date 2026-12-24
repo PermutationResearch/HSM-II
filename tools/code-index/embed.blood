@@ -1,0 +1,126 @@
+namespace codeindex
+
+/// Qwen3 embeddings stay usable when cut to a prefix.
+priv const DIMENSIONS: u64 = 512
+priv const MODEL: str = "qwen3-embedding:0.6b"
+priv const PORT: u16 = 11434
+priv const REPLY_WAIT_NS: u64 = 180_000_000_000
+
+pub service Embedder {
+    /// Identifies vectors that may be compared with one another.
+    fn space() -> str
+    fn embed(texts: [str]) -> Vec<Vec<f64>> fails { Failed }
+    /// Wording the model expects around a search query.
+    fn query_text(query: str) -> str
+}
+
+/// Ollama on loopback. There is no option for a remote host: source text must
+/// not leave the machine.
+pub layer Embedder.Ollama: Embedder needs { std.sys.Net, std.sys.Poll } {
+    fn space() -> str { "ollama:$MODEL:$DIMENSIONS:i8" }
+
+    fn query_text(query: str) -> str {
+        "Instruct: Given a search query about a codebase, retrieve the code that answers it\nQuery:$query"
+    }
+
+    fn embed(texts: [str]) -> Vec<Vec<f64>> fails { Failed } {
+        let body: str = "{\"model\":${std.json.encode(MODEL)},\"keep_alive\":\"10m\",\"input\":["
+        for i in 0..texts.len() {
+            if i > 0 { body.push(",") }
+            body.push(std.json.encode(texts[i]))
+        }
+        body.push("]}")
+        let reply = post_local("/api/embed", body)?
+        read_embeddings(reply, texts.len())?
+    }
+}
+
+/// Sends one request to Ollama and returns the body of a 200 reply.
+priv fn post_local(path: str, body: str) -> str needs { std.sys.Net, std.sys.Poll } fails { Failed } {
+    let fd = try {
+        std.sys.Net.connect(std.sys.SocketAddr.localhost(PORT), .Some(std.os.Timespec { sec: 2, nsec: 0 }))?
+    } catch {
+        std.sys.IoError { .. } => fail Failed { why: "Ollama is not reachable on 127.0.0.1:$PORT" },
+    }
+    defer std.sys.Net.close_quiet(move fd)
+    let reply = std.bytes.Bytes.new()
+    try {
+        // HTTP/1.0 keeps the reply unchunked and closes the connection.
+        std.sys.Net.send(fd, "POST $path HTTP/1.0\r\nHost: 127.0.0.1:$PORT\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\n\r\n")?
+        std.sys.Net.send(fd, body)?
+        let poller = std.sys.Poll.open()?
+        defer std.sys.Poll.close(mut poller)?
+        std.sys.Poll.register_fd(mut poller, fd.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+        let events: Vec<std.sys.PollEvent> = []
+        let more = true
+        while more {
+            if std.sys.Poll.wait(mut poller, mut events, .Some(REPLY_WAIT_NS))? == 0 {
+                fail Failed { why: "Ollama did not answer in time" }
+            }
+            more = std.sys.Net.recv(fd, mut reply)? > 0
+        }
+    } catch {
+        std.sys.IoError { kind, .. } => fail Failed { why: "Ollama: ${kind.message()}" },
+        e => fail e,
+    }
+    let text = std.text.from_utf8_lossy(reply)
+    let split = text.find("\r\n\r\n") ?? fail Failed { why: "malformed reply from Ollama" }
+    let answer = text[split + 4..text.len()].clone()
+    let status = text[0..text.find("\r\n") ?? 0].clone()
+    if !status.contains(" 200 ") { fail Failed { why: "Ollama replied $status: $answer" } }
+    answer
+}
+
+pub fn read_embeddings(reply: str, wanted: u64) -> Vec<Vec<f64>> fails { Failed } {
+    let malformed = "Ollama replied without embeddings"
+    let value = std.json.Value.parse(reply) ?? fail Failed { why: malformed.clone() }
+    let .Some(rows) = value.get_view("embeddings") else { fail Failed { why: malformed.clone() } }
+    if rows.len() != wanted { fail Failed { why: "Ollama returned ${rows.len()} vectors for $wanted texts" } }
+    let out: Vec<Vec<f64>> = []
+    for i in 0..rows.len() {
+        let .Some(row) = rows.at_view(i) else { break }
+        let vector: Vec<f64> = Vec.with_capacity(row.len())
+        for j in 0..row.len() {
+            let .Some(cell) = row.at_view(j) else { break }
+            let .Some(x) = cell.as_f64() else { fail Failed { why: malformed.clone() } }
+            vector.push(x)
+        }
+        out.push(move vector)
+    }
+    out
+}
+
+/// Cuts to the stored width and packs into signed bytes. Components of a wide
+/// unit vector are small, so they are scaled by the largest to use the range.
+pub fn pack(vector: [f64]) -> Vec<u8> fails { Failed } {
+    let width = std.num.min(vector.len(), DIMENSIONS)
+    let peak: f64 = 0.0
+    for x in vector[0..width] {
+        if x.abs() > peak { peak = x.abs() }
+    }
+    if !(peak > 0.0 && peak < 1.0e300) { fail Failed { why: "embedding has no direction" } }
+    let out: Vec<u8> = Vec.with_capacity(width)
+    for x in vector[0..width] {
+        let scaled = x / peak * 127.0
+        let rounded = if scaled < 0.0 { (scaled - 0.5).to_i32() } else { (scaled + 0.5).to_i32() }
+        out.push(rounded.to_u8())
+    }
+    out
+}
+
+/// Cosine similarity of two packed vectors of the same width.
+@overflow(wrap)
+pub fn cosine(a: [u8], b: [u8]) -> f32 {
+    if a.len() != b.len() || a.len() == 0 { return -2.0 }
+    let dot: i32 = 0
+    let aa: i32 = 0
+    let bb: i32 = 0
+    for i in 0..a.len() {
+        let x = a[i].to_i8().to_i32()
+        let y = b[i].to_i8().to_i32()
+        dot += x * y
+        aa += x * x
+        bb += y * y
+    }
+    dot.to_f32() / (aa.to_f32().sqrt() * bb.to_f32().sqrt())
+}

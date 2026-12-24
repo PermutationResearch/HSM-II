@@ -52,7 +52,9 @@ function writeStore(path, value) {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   chmodSync(dirname(path), 0o700);
   const temporary = `${path}.tmp-${process.pid}-${randomUUID()}`;
-  writeFileSync(temporary, `${JSON.stringify({ ...value, schema: STORE_SCHEMA })}\n`, { mode: 0o600 });
+  writeFileSync(temporary, `${JSON.stringify({ ...value, schema: STORE_SCHEMA })}\n`, {
+    mode: 0o600,
+  });
   renameSync(temporary, path);
   chmodSync(path, 0o600);
 }
@@ -78,7 +80,8 @@ async function withLock(path, body, sleep) {
         rmSync(lock, { recursive: true, force: true });
         continue;
       }
-      if (attempt > 150) throw new Error(`timed out waiting for the outbox worker identity lock ${lock}`);
+      if (attempt > 150)
+        throw new Error(`timed out waiting for the outbox worker identity lock ${lock}`);
       await sleep(100);
     }
   }
@@ -113,7 +116,13 @@ function credentialsFrom(body) {
  *   executor-lane POST that never sends a principal token and returns the status instead of throwing
  * @param {(line: string) => void} [options.log]
  */
-export function createWorkerIdentity({ config, call, log = (line) => process.stderr.write(`${line}\n`), now = Date.now, sleep = (ms) => new Promise((done) => setTimeout(done, ms)) }) {
+export function createWorkerIdentity({
+  config,
+  call,
+  log = (line) => process.stderr.write(`${line}\n`),
+  now = Date.now,
+  sleep = (ms) => new Promise((done) => setTimeout(done, ms)),
+}) {
   const base = `/api/company/companies/${encodeURIComponent(config.companyId)}/beads/outbox/enrollment`;
   const path = config.storePath;
 
@@ -122,7 +131,9 @@ export function createWorkerIdentity({ config, call, log = (line) => process.std
       host_label: (config.hostLabel || hostname() || "outbox-worker").slice(0, 128),
     });
     if (response.status !== 201) {
-      throw new Error(`outbox worker enrollment request returned HTTP ${response.status}: ${response.body?.error ?? ""}`);
+      throw new Error(
+        `outbox worker enrollment request returned HTTP ${response.status}: ${response.body?.error ?? ""}`,
+      );
     }
     const pending = {
       enrollment_id: response.body.enrollment_id,
@@ -132,8 +143,8 @@ export function createWorkerIdentity({ config, call, log = (line) => process.std
     };
     writeStore(path, { pending });
     log(
-      `company-os-beads-outbox-worker: enrollment required. Approve code ${pending.user_code} in Company OS `
-      + `→ ${config.consoleUrl}${response.body.approve_path ?? "/workspace/governance"} (expires ${pending.expires_at}).`,
+      `company-os-beads-outbox-worker: enrollment required. Approve code ${pending.user_code} in Company OS ` +
+        `→ ${config.consoleUrl}${response.body.approve_path ?? "/workspace/governance"} (expires ${pending.expires_at}).`,
     );
     return { state: "enrollment_pending", user_code: pending.user_code };
   }
@@ -145,13 +156,16 @@ export function createWorkerIdentity({ config, call, log = (line) => process.std
       log(`company-os-beads-outbox-worker: enrolled as ${response.body.principal}.`);
       return { state: "enrolled" };
     }
-    if (response.status === 202) return { state: "enrollment_pending", user_code: pending.user_code };
+    if (response.status === 202)
+      return { state: "enrollment_pending", user_code: pending.user_code };
     // Expired, superseded, or already redeemed elsewhere: start over.
     return openRequest();
   }
 
   async function renew(store) {
-    const response = await call(config, `${base}/refresh`, { refresh_token: store.credentials.refresh_token });
+    const response = await call(config, `${base}/refresh`, {
+      refresh_token: store.credentials.refresh_token,
+    });
     if (response.status === 200) {
       writeStore(path, { credentials: credentialsFrom(response.body) });
       return response.body.access_token;
@@ -159,12 +173,14 @@ export function createWorkerIdentity({ config, call, log = (line) => process.std
     if (response.status === 401 || response.status === 403) {
       writeStore(path, {});
       log(
-        "company-os-beads-outbox-worker: ALARM enrollment revoked or expired "
-        + `(${response.body?.code ?? `HTTP ${response.status}`}); requesting a new enrollment.`,
+        "company-os-beads-outbox-worker: ALARM enrollment revoked or expired " +
+          `(${response.body?.code ?? `HTTP ${response.status}`}); requesting a new enrollment.`,
       );
       return null;
     }
-    throw new Error(`outbox worker refresh returned HTTP ${response.status}: ${response.body?.error ?? ""}`);
+    throw new Error(
+      `outbox worker refresh returned HTTP ${response.status}: ${response.body?.error ?? ""}`,
+    );
   }
 
   // A live access token, renewed under the lock when it is about to lapse or
@@ -173,13 +189,18 @@ export function createWorkerIdentity({ config, call, log = (line) => process.std
   // process whose rejected token was already replaced must use the newer one.
   async function accessToken({ rejected = null } = {}) {
     if (config.principalToken) return config.principalToken;
-    return withLock(path, async () => {
-      const store = readStore(path);
-      if (!store.credentials) return null;
-      const { access_token: stored, access_expires_at: expiresAt } = store.credentials;
-      if (stored !== rejected && expiresInMs(expiresAt, now) > ACCESS_RENEW_MARGIN_MS) return stored;
-      return renew(store);
-    }, sleep);
+    return withLock(
+      path,
+      async () => {
+        const store = readStore(path);
+        if (!store.credentials) return null;
+        const { access_token: stored, access_expires_at: expiresAt } = store.credentials;
+        if (stored !== rejected && expiresInMs(expiresAt, now) > ACCESS_RENEW_MARGIN_MS)
+          return stored;
+        return renew(store);
+      },
+      sleep,
+    );
   }
 
   return {
@@ -187,7 +208,7 @@ export function createWorkerIdentity({ config, call, log = (line) => process.std
 
     /** Runs `send(token)`, renewing the token once when the host answers 401. */
     async withAccess(send) {
-      for (let rejected = null; ; ) {
+      for (let rejected = null; ;) {
         const token = await accessToken({ rejected });
         if (!token) throw new EnrollmentRequired("outbox worker enrollment required");
         try {
@@ -202,14 +223,19 @@ export function createWorkerIdentity({ config, call, log = (line) => process.std
     /** Resolves the worker's standing: `enrolled`, or `enrollment_pending` with the code to approve. */
     async ensure() {
       if (config.principalToken) return { state: "enrolled" };
-      return withLock(path, async () => {
-        const store = readStore(path);
-        if (store.credentials && expiresInMs(store.credentials.refresh_expires_at, now) > 0) {
-          return { state: "enrolled" };
-        }
-        if (store.pending && expiresInMs(store.pending.expires_at, now) > 0) return redeem(store.pending);
-        return openRequest();
-      }, sleep);
+      return withLock(
+        path,
+        async () => {
+          const store = readStore(path);
+          if (store.credentials && expiresInMs(store.credentials.refresh_expires_at, now) > 0) {
+            return { state: "enrolled" };
+          }
+          if (store.pending && expiresInMs(store.pending.expires_at, now) > 0)
+            return redeem(store.pending);
+          return openRequest();
+        },
+        sleep,
+      );
     },
   };
 }

@@ -6,6 +6,11 @@
 //!     --verifying-key base64:<32 bytes> --max-lifetime-secs <n> [--listen 127.0.0.1:0]
 //! ```
 //!
+//! Inside a microVM it is the init process: `--guest true` serves the virtio
+//! console port instead of TCP, and `--command-uid <n>` keeps commands from
+//! running as root. `--workspace-tag <tag>` mounts the host's shared checkout as
+//! the workspace.
+//!
 //! Prints `company-os-remote-execd listening <addr>` on stdout once bound.
 //! Exits on `POST /v1/shutdown` or when the lifetime elapses, whichever is
 //! first; the lifetime is the sandbox-side backstop for a host that dies
@@ -29,7 +34,7 @@ fn main() {
 fn run() -> anyhow::Result<()> {
     use anyhow::{anyhow, bail, Context};
     use company_os_remote_exec::protocol::LISTENING_BANNER;
-    use company_os_remote_exec::server::{serve, ServerConfig};
+    use company_os_remote_exec::server::{serve, Server, ServerConfig};
     use company_os_run_capability::decode_base64_key_material;
     use std::io::Write;
     use std::net::TcpListener;
@@ -41,6 +46,9 @@ fn run() -> anyhow::Result<()> {
     let mut company_id = None;
     let mut verifying_key = None;
     let mut lifetime = None;
+    let mut command_uid = None;
+    let mut guest = false;
+    let mut workspace_tag: Option<String> = None;
     let mut listen = "127.0.0.1:0".to_owned();
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
@@ -65,6 +73,9 @@ fn run() -> anyhow::Result<()> {
                 ))
             }
             "--listen" => listen = value,
+            "--command-uid" => command_uid = Some(value.parse().context("--command-uid")?),
+            "--workspace-tag" => workspace_tag = Some(value),
+            "--guest" => guest = value.parse().context("--guest")?,
             other => bail!("unknown flag {other}"),
         }
     }
@@ -73,21 +84,48 @@ fn run() -> anyhow::Result<()> {
         run_id: run_id.ok_or_else(|| anyhow!("--run-id is required"))?,
         company_id: company_id.ok_or_else(|| anyhow!("--company-id is required"))?,
         verifying_key: verifying_key.ok_or_else(|| anyhow!("--verifying-key is required"))?,
+        command_uid,
     };
     let lifetime = lifetime.ok_or_else(|| anyhow!("--max-lifetime-secs is required"))?;
     if lifetime.is_zero() {
         bail!("--max-lifetime-secs must be positive");
     }
 
-    let listener = TcpListener::bind(&listen).with_context(|| format!("bind {listen}"))?;
     std::thread::spawn(move || {
         std::thread::sleep(lifetime);
         eprintln!("company-os-remote-execd: lifetime elapsed; exiting");
         std::process::exit(0);
     });
+    if guest {
+        return serve_guest(config, workspace_tag.as_deref());
+    }
+    let server = Server::load(config)?;
+    let listener = TcpListener::bind(&listen).with_context(|| format!("bind {listen}"))?;
     let mut stdout = std::io::stdout().lock();
     writeln!(stdout, "{LISTENING_BANNER}{}", listener.local_addr()?)?;
     stdout.flush()?;
     drop(stdout);
-    serve(listener, config)
+    serve(listener, server)
+}
+
+#[cfg(target_os = "linux")]
+fn serve_guest(
+    config: company_os_remote_exec::server::ServerConfig,
+    workspace_tag: Option<&str>,
+) -> anyhow::Result<()> {
+    use company_os_remote_exec::{guest, server::Server};
+
+    guest::mount_kernel_filesystems()?;
+    if let Some(tag) = workspace_tag {
+        guest::mount_shared(tag, &config.root.join("workspace"))?;
+    }
+    guest::serve(&Server::load(config)?)
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn serve_guest(
+    _config: company_os_remote_exec::server::ServerConfig,
+    _workspace_tag: Option<&str>,
+) -> anyhow::Result<()> {
+    anyhow::bail!("--guest runs only as the init process of a Linux microVM")
 }

@@ -1,0 +1,175 @@
+namespace agent
+
+pub const DIM: str = "\u{1b}[2m"
+pub const RED: str = "\u{1b}[31m"
+pub const GREEN: str = "\u{1b}[32m"
+pub const BLUE: str = "\u{1b}[34m"
+pub const OFF: str = "\u{1b}[0m"
+
+/// What the person sees of a chat. In a pipe it is the bare text.
+pub struct View {
+    /// A terminal, held in raw mode, where a line break needs a return.
+    pub screen: bool
+    priv paint: Paint = Paint {}
+    /// Part of an answer is on the screen.
+    priv spoke: bool = false
+    /// The last row is the one that says what is going on.
+    priv status: bool = false
+    priv began: i64 = 0
+    priv drawn: i64 = 0
+    priv thought: str = ""
+    /// The last thing that was said in this answer.
+    pub last: str = ""
+}
+
+pub fn View.say(v: View, text: str) needs { std.sys.Stdio } fails { Failed } {
+    let out = if v.screen { std.text.replace(text, "\n", "\r\n") } else { bare(text) }
+    try { std.sys.Stdio.write_out(out)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write to the terminal: ${kind.message()}" } }
+}
+
+/// Without the colours.
+pub fn bare(text: str) -> str {
+    let out: str = ""
+    let from: u64 = 0
+    let k: u64 = 0
+    while k < text.len() {
+        if text.byte(k) != 27 { k += 1; continue }
+        out.push(text[from..k])
+        while k < text.len() && text.byte(k) != 109 { k += 1 }
+        k = std.num.min(k + 1, text.len())
+        from = k
+    }
+    out.push(text[from..text.len()])
+    out
+}
+
+pub fn columns() -> u64 needs { std.sys.Tty } {
+    let tty: std.os.Fd = std.os.from_raw(1i32)
+    defer { let _ = std.os.into_raw(move tty) }
+    let size = try std.sys.Tty.winsize(tty)
+    match size { .Ok(s) if s.cols > 0 => s.cols.to_u64(), _ => 80 }
+}
+
+/// Starts on a new answer.
+pub fn View.begin(mut v: View) needs { std.sys.Clock, std.sys.Tty } {
+    // Beyond this, lines are hard to read.
+    v.paint = Paint { cols: if v.screen { std.num.min(columns(), 100) } else { 1_000_000 } }
+    v.began = std.sys.Clock.wall().ns
+    v.thought = ""
+    v.last = ""
+}
+
+priv const FRAMES: [str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+
+/// Shows that something is going on. Call it often.
+pub fn View.tick(mut v: View) needs { std.sys.Clock, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    if !v.screen || v.spoke { return }
+    let now = std.sys.Clock.wall().ns
+    if now - v.drawn < 80_000_000 { return }
+    v.drawn = now
+    let frame = FRAMES[((now / 80_000_000) % 10).to_u64()]
+    let head = "$frame ${(now - v.began) / 1_000_000_000}s · Ctrl-C stops"
+    let room = columns()
+    let used = std.text.str_width(head) + 5
+    let more = if v.thought.is_empty() || used >= room { "" } else { " · ${last_columns(one_line(v.thought, 1_000), room - used)}" }
+    v.status = true
+    v.say("\r\u{1b}[2K$DIM$head$more$OFF")?
+}
+
+/// The end of a text, as far as it fits.
+pub fn last_columns(text: str, room: u64) -> str {
+    let from = text.len()
+    let wide: u64 = 0
+    while from > 0 {
+        let k = from - 1
+        while !std.text.is_char_boundary(text, k) { k -= 1 }
+        wide += std.text.str_width(text[k..from])
+        if wide > room { break }
+        from = k
+    }
+    text[from..text.len()].clone()
+}
+
+priv fn View.wipe(mut v: View) needs { std.sys.Stdio } fails { Failed } {
+    if v.status { v.status = false; v.say("\r\u{1b}[2K")? }
+}
+
+pub fn View.think(mut v: View, text: str) {
+    v.thought.push(plain(text))
+    if v.thought.len() > 2_000 { v.thought = last_columns(v.thought, 500) }
+}
+
+pub fn View.speak(mut v: View, text: str) needs { std.sys.Stdio } fails { Failed } {
+    if !v.spoke && std.text.trim(text).is_empty() { return }
+    v.wipe()?
+    if !v.spoke { v.say("\n")?; v.paint = Paint { cols: v.paint.cols }; v.last = "" }
+    v.spoke = true
+    v.last.push(text)
+    v.say(v.paint.feed(text))?
+}
+
+/// Ends the part of the answer that is on the screen.
+pub fn View.rest(mut v: View) needs { std.sys.Stdio } fails { Failed } {
+    v.wipe()?
+    if v.spoke { v.spoke = false; v.say("${v.paint.end()}\n")? }
+    v.thought = ""
+}
+
+/// The part of a call a person wants to see.
+@derive(std.Json)
+priv struct Seen { command: str = "", path: str = "", query: str = "", pattern: str = "", summary: str = "", old: str = "", new: str = "", content: str = "" }
+
+pub fn View.call(mut v: View, name: str, input: str) needs { std.sys.Stdio } fails { Failed } {
+    v.rest()?
+    let e = std.json.decode<Seen>(input) ?? Seen {}
+    v.say("$BLUE●$OFF ${plain(name)} $DIM${plain(clip("${e.command}${e.path}${e.query}${e.pattern}${e.summary}", 600))}$OFF\n")?
+    for l in first_lines(e.old, 12) { v.say("$RED  - ${plain(l)}$OFF\n")? }
+    for l in first_lines(e.new, 12) { v.say("$GREEN  + ${plain(l)}$OFF\n")? }
+    if name == "write" { for l in first_lines(e.content, 6) { v.say("$GREEN  + ${plain(l)}$OFF\n")? } }
+}
+
+@derive(std.Json)
+priv struct Hit { path: str = "", start_line: u64 = 0, end_line: u64 = 0 }
+@derive(std.Json)
+priv struct Found { hits: Vec<Hit> = [] }
+
+/// Long enough for the person to have looked away.
+pub fn View.long(v: View) -> bool needs { std.sys.Clock } { std.sys.Clock.wall().ns - v.began > 10_000_000_000 }
+
+/// How long this answer took so far.
+pub fn View.took(v: View) -> str needs { std.sys.Clock } {
+    let s = (std.sys.Clock.wall().ns - v.began) / 1_000_000_000
+    if s < 60 { "${s}s" } else { "${s / 60}m ${s % 60}s" }
+}
+
+pub fn View.result(mut v: View, name: str, text: str) needs { std.sys.Stdio } fails { Failed } {
+    v.wipe()?
+    let bad = text.starts_with("Failed: ")
+    // The change itself was shown, and what was read is for the model.
+    if !bad && (name == "read" || name == "edit" || name == "write") { return }
+    let found = if name == "code_search" && !bad { std.json.decode<Found>(text) ?? Found {} } else { Found {} }
+    for k in 0..std.num.min(found.hits.len(), 5) {
+        let h = found.hits[k].clone()
+        v.say("$DIM  ${plain(h.path)}:${h.start_line}-${h.end_line}$OFF\n")?
+    }
+    if !found.hits.is_empty() { return }
+    for l in first_lines(text, 8) { v.say("${if bad { RED } else { DIM }}  ${plain(clip(l, 300))}$OFF\n")? }
+}
+
+priv fn first_lines(text: str, most: u64) -> Vec<str> {
+    if text.is_empty() { return [] }
+    let all = std.text.lines(text)
+    let out: Vec<str> = []
+    for k in 0..std.num.min(all.len(), most) { out.push(all[k].clone()) }
+    if all.len() > most { out.push("... ${all.len() - most} more lines") }
+    out
+}
+
+/// The end of an earlier chat, to pick up the thread.
+pub fn View.recall(mut v: View, x: Exchange) needs { std.sys.Stdio, std.sys.Clock, std.sys.Tty } fails { Failed } {
+    v.say("${DIM}› ${plain(clip(x.asked, 400))}$OFF\n")?
+    if x.said.is_empty() { return }
+    v.begin()
+    v.speak(x.said)?
+    v.rest()?
+}
