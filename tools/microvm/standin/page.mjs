@@ -1,0 +1,93 @@
+// Drives the page in a real browser, against the stand-in server.
+import assert from "node:assert/strict";
+import { chromium } from "playwright";
+
+const url = process.env.E2B_API_URL;
+const browser = await chromium.launch();
+const page = await browser.newPage();
+const errors = [];
+page.on("pageerror", (e) => errors.push(e.message));
+page.on("dialog", (d) => d.accept(d.type() === "prompt" ? "/tmp/renamed.txt" : undefined));
+let failed = 0;
+
+async function step(name, run) {
+  try {
+    await run();
+    console.log(`ok   ${name}`);
+  } catch (e) {
+    failed++;
+    console.log(`FAIL ${name}: ${String(e.message).replaceAll("\n", " ").slice(0, 300)}`);
+  }
+}
+
+const row = () => page.locator("#list tr").first();
+const seen = (selector, text) =>
+  page.locator(selector, { hasText: text }).first().waitFor({ timeout: 15_000 });
+
+await step("sign in and start a sandbox", async () => {
+  await page.goto(url);
+  await page.fill("#key", process.env.E2B_API_KEY);
+  await page.click("#key-form button");
+  await page.selectOption("#template", "base");
+  await page.click("#new-form button");
+  await row().waitFor();
+});
+await step("filter by state", async () => {
+  await page.selectOption("#state", "paused");
+  await page.click("#filter-form button");
+  await page.locator("#none").waitFor();
+  await page.selectOption("#state", "");
+  await page.click("#filter-form button");
+  await row().waitFor();
+});
+await step("open it and set its end", async () => {
+  await row().locator("button").first().click();
+  await page.fill("#timeout", "90");
+  await page.click("#timeout-form button");
+  await page.waitForTimeout(1000);
+  assert.equal(await page.textContent("#trouble"), "");
+});
+await step("add, look at, rename and delete a file", async () => {
+  await page.fill("#folder", "/tmp");
+  await page.click("#files-form button");
+  await page.setInputFiles("#upload", {
+    name: "from-page.txt",
+    mimeType: "text/plain",
+    buffer: Buffer.from("hello from the page\n"),
+  });
+  await page.getByRole("button", { name: "from-page.txt" }).click();
+  await seen("#preview", "hello from the page");
+  const item = (name) => page.locator("#files li", { hasText: name });
+  await item("from-page.txt").getByRole("button", { name: "Rename" }).click();
+  await item("renamed.txt").waitFor();
+  await item("renamed.txt").getByRole("button", { name: "Delete" }).click();
+  await item("renamed.txt").waitFor({ state: "detached" });
+});
+await step("a terminal", async () => {
+  await page.click("#open");
+  await page.waitForTimeout(1500);
+  await page.locator("#screen").pressSequentially("echo $((6*7))");
+  await page.keyboard.press("Enter");
+  await seen("#screen", "42");
+});
+await step("pause and resume", async () => {
+  await row().getByRole("button", { name: "Pause" }).click();
+  await row().getByRole("button", { name: "Resume" }).click();
+  await row().getByRole("button", { name: "Pause" }).waitFor({ timeout: 15_000 });
+  assert.equal(await page.textContent("#trouble"), "");
+});
+await step("the operator drains and stops everything", async () => {
+  await page.fill("#admin-key", process.env.ADMIN_KEY);
+  await page.click("#admin-form button");
+  await seen("#node", "ready");
+  await page.click("#drain");
+  await seen("#node", "draining");
+  await page.click("#drain");
+  await seen("#node", "ready");
+  await page.click("#kill-all");
+  await page.locator("#none").waitFor();
+});
+assert.deepEqual(errors, []);
+await browser.close();
+console.log(`${failed} failed`);
+process.exit(failed ? 1 : 0);

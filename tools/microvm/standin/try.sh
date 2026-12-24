@@ -17,6 +17,11 @@ sudo env MICROVM_HOME=$MICROVM_HOME MV_GUEST=$MV_GUEST MICROVM_KERNEL=$MICROVM_K
 for i in $(seq 50); do curl -s -o /dev/null http://127.0.0.1:4999/health && break; sleep 0.2; done
 mkdir -p /tmp/sdk && cp standin/*.mjs /tmp/sdk/ && cd /tmp/sdk
 npm i e2b@2.68.0 >/dev/null 2>&1
+# The page is driven in a browser.
+if [ "$1" = page.mjs ]; then
+  npm i playwright@1 >/dev/null 2>&1
+  npx playwright install --with-deps chromium >/dev/null 2>&1
+fi
 export E2B_API_URL=http://127.0.0.1:4999 E2B_SANDBOX_URL=http://127.0.0.1:4999 E2B_VOLUME_API_URL=http://127.0.0.1:4999
 E2B_API_KEY=$(sudo env MICROVM_HOME=$MICROVM_HOME "$top/microvm" key)
 export E2B_API_KEY

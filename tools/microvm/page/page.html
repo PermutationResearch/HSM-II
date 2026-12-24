@@ -16,9 +16,24 @@
     <p id="trouble" role="alert"></p>
     <main id="app" hidden>
       <form id="new-form">
-        <label>Template <select id="template"></select></label>
+        <label
+          >Template
+          <select id="template"></select
+        ></label>
         <label>Minutes <input id="minutes" type="number" min="1" value="10" /></label>
         <button>Start a sandbox</button>
+      </form>
+      <form id="filter-form">
+        <label
+          >State
+          <select id="state">
+            <option value="">all</option>
+            <option>running</option>
+            <option>paused</option>
+          </select></label
+        >
+        <label>Metadata <input id="metadata" placeholder="name=value" /></label>
+        <button>Show</button>
       </form>
       <table>
         <thead>
@@ -37,6 +52,11 @@
       <section id="one" hidden>
         <h2 id="one-name"></h2>
         <p id="one-use"></p>
+        <p id="one-tags"></p>
+        <form id="timeout-form">
+          <label>End it in <input id="timeout" type="number" min="1" value="30" /> minutes</label>
+          <button>Set</button>
+        </form>
         <h3>Terminal</h3>
         <p>
           <label>Program <input id="program" value="/bin/sh" /></label>
@@ -47,9 +67,26 @@
         <form id="files-form">
           <label>Folder <input id="folder" value="/" /></label> <button>List</button>
         </form>
+        <p>
+          <label>Add a file here <input id="upload" type="file" multiple /></label>
+        </p>
         <ul id="files"></ul>
+        <pre id="preview" hidden></pre>
         <h3>Log</h3>
         <pre id="logs"></pre>
+      </section>
+      <section>
+        <h2>Operator</h2>
+        <form id="admin-form">
+          <label>Operator's key <input id="admin-key" type="password" autocomplete="off" /></label>
+          <button>Use it</button>
+          <span>Print it with <code>microvm key --admin</code>.</span>
+        </form>
+        <div id="operator" hidden>
+          <p id="node"></p>
+          <button id="drain" type="button"></button>
+          <button id="kill-all" type="button">Stop every sandbox</button>
+        </div>
       </section>
     </main>
     <script src="/page.js"></script>

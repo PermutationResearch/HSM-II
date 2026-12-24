@@ -3,6 +3,7 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
 let key = sessionStorage.getItem("key") || "";
+let admin = sessionStorage.getItem("admin") || "";
 let chosen = null;
 let terminal = null;
 
@@ -40,14 +41,29 @@ const make = (tag, text, then) => {
 // Sandboxes with a press that is not answered yet.
 const busy = new Set();
 
+// What the list shows, as the API's own filters.
+let filter = "";
+
 async function refresh() {
-  const all = await ask("GET", "/sandboxes");
+  const all = await ask("GET", `/v2/sandboxes${filter}`);
   $("app").hidden = false;
   $("key-form").hidden = true;
   $("none").hidden = all.length > 0;
   $("list").replaceChildren(...all.map(row));
   if (chosen && !all.some((s) => s.sandboxID === chosen.sandboxID)) choose(null);
   if (chosen) await showLogs();
+  if (admin) await showNode();
+}
+
+const asOperator = (method, path, body) => ask(method, path, body, { "X-Admin-Token": admin });
+
+async function showNode() {
+  const [node] = await asOperator("GET", "/nodes");
+  $("operator").hidden = false;
+  $("admin-form").hidden = true;
+  $("node").textContent = `This Mac is ${node.status}, with ${node.sandboxCount} running.`;
+  $("drain").textContent = node.status === "draining" ? "Start new sandboxes again" : "Drain";
+  $("drain").dataset.to = node.status === "draining" ? "ready" : "draining";
 }
 
 function row(s) {
@@ -99,7 +115,11 @@ function choose(s) {
   $("one").hidden = !s;
   $("screen").textContent = "";
   $("files").replaceChildren();
+  $("preview").hidden = true;
   if (!s) return;
+  $("one-tags").textContent = Object.entries(s.metadata || {})
+    .map(([n, v]) => `${n}=${v}`)
+    .join("  ");
   $("one-name").textContent = s.sandboxID;
   $("one-use").textContent = "";
   if (s.state !== "running") return;
@@ -242,37 +262,80 @@ $("screen").addEventListener("paste", (e) => {
   type(e.clipboardData.getData("text"));
 });
 
+const connect = (name, message) =>
+  ask("POST", `/filesystem.Filesystem/${name}`, message, {
+    ...envdHeaders(),
+    "Content-Type": "application/json",
+  });
+
+const fileAddress = (path) => `/files?path=${encodeURIComponent(path)}`;
+
+async function fetchFile(path) {
+  const r = await fetch(fileAddress(path), { headers: envdHeaders() });
+  if (!r.ok) throw new Error(`${path} cannot be read`);
+  return r.blob();
+}
+
+// A look at a file shows its beginning as text.
+const MOST_SHOWN = 100_000;
+
+async function preview(f) {
+  const blob = await fetchFile(f.path);
+  const text = await blob.slice(0, MOST_SHOWN).text();
+  $("preview").textContent = text.includes("\0") ? "This is not a text file." : text;
+  $("preview").hidden = false;
+}
+
+async function download(f) {
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(await fetchFile(f.path));
+  link.download = f.name;
+  link.click();
+  URL.revokeObjectURL(link.href);
+}
+
+async function upload(files) {
+  for (const file of files) {
+    const form = new FormData();
+    form.append("file", file, file.name);
+    const path = `${$("folder").value.replace(/\/$/, "")}/${file.name}`;
+    const r = await fetch(fileAddress(path), {
+      method: "POST",
+      headers: envdHeaders(),
+      body: form,
+    });
+    if (!r.ok) throw new Error(`${file.name} was not added`);
+  }
+  await listFiles();
+}
+
 async function listFiles() {
-  const headers = { ...envdHeaders(), "Content-Type": "application/json" };
-  const { entries } = await ask(
-    "POST",
-    "/filesystem.Filesystem/ListDir",
-    { path: $("folder").value },
-    headers,
-  );
+  const { entries } = await connect("ListDir", { path: $("folder").value });
+  $("preview").hidden = true;
   $("files").replaceChildren(
     ...entries.map((f) => {
       const item = make("li", "");
       const folder = f.type === "FILE_TYPE_DIRECTORY";
+      const act = (text, run) => make("button", text, () => doing(run));
       item.append(
-        make("button", f.name + (folder ? "/" : ""), () =>
-          doing(async () => {
-            if (folder) {
-              $("folder").value = f.path;
-              return listFiles();
-            }
-            const r = await fetch(`/files?path=${encodeURIComponent(f.path)}`, {
-              headers: envdHeaders(),
-            });
-            if (!r.ok) throw new Error(`${f.path} cannot be read`);
-            const link = document.createElement("a");
-            link.href = URL.createObjectURL(await r.blob());
-            link.download = f.name;
-            link.click();
-            URL.revokeObjectURL(link.href);
-          }),
-        ),
-        ` ${f.size} bytes`,
+        act(f.name + (folder ? "/" : ""), () => {
+          if (!folder) return preview(f);
+          $("folder").value = f.path;
+          return listFiles();
+        }),
+        ` ${f.size} bytes `,
+        ...(folder ? [] : [act("Download", () => download(f))]),
+        act("Rename", async () => {
+          const to = prompt("New path", f.path);
+          if (!to || to === f.path) return;
+          await connect("Move", { source: f.path, destination: to });
+          await listFiles();
+        }),
+        act("Delete", async () => {
+          if (!confirm(`Delete ${f.path}?`)) return;
+          await connect("Remove", { path: f.path });
+          await listFiles();
+        }),
       );
       return item;
     }),
@@ -313,6 +376,42 @@ $("files-form").addEventListener("submit", (e) => {
   doing(listFiles);
 });
 $("open").addEventListener("click", () => doing(openTerminal));
+$("upload").addEventListener("change", (e) =>
+  doing(async () => {
+    await upload([...e.target.files]);
+    e.target.value = "";
+  }),
+);
+$("filter-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const query = new URLSearchParams();
+  if ($("state").value) query.set("state", $("state").value);
+  if ($("metadata").value) query.set("metadata", $("metadata").value);
+  filter = `?${query}`;
+  doing(async () => {});
+});
+$("timeout-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  doing(() =>
+    ask("POST", `/sandboxes/${chosen.sandboxID}/timeout`, {
+      timeout: Number($("timeout").value) * 60,
+    }),
+  );
+});
+$("admin-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  admin = $("admin-key").value.trim();
+  sessionStorage.setItem("admin", admin);
+  $("admin-key").value = "";
+  doing(async () => {});
+});
+$("drain").addEventListener("click", () =>
+  doing(() => asOperator("POST", "/nodes/local", { status: $("drain").dataset.to })),
+);
+$("kill-all").addEventListener("click", () => {
+  if (confirm("Stop every sandbox?"))
+    doing(() => asOperator("POST", "/admin/teams/local/sandboxes/kill"));
+});
 
 if (key) begin();
 setInterval(() => {

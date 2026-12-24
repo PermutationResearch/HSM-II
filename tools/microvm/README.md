@@ -138,9 +138,11 @@ needs the key, in `X-API-KEY`: it is made at the first start, kept in
 `MICROVM_HOME/key` for you alone, and printed only by `microvm key`. A web page
 elsewhere gets no answer: the Host and Origin of a request are checked.
 
-Open `http://127.0.0.1:3999/` and type the key: the page lists the sandboxes,
-starts, pauses, resumes and stops them, and shows each one's use, log, files
-and a plain terminal.
+Open `http://127.0.0.1:3999/` and type the key: the page lists the sandboxes
+(all, by state or by metadata), starts, pauses, resumes and stops them, sets
+when one ends, and shows each one's use, log, a plain terminal and its files,
+which can be looked at, added, renamed and deleted. With the operator's key it
+also drains this Mac and stops every sandbox.
 
 A sandbox is a machine, so `microvm list` shows it too. Its template is an image
 or a snapshot of that name. A sandbox from an image sees no folder of the Mac and
