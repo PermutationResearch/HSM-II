@@ -5,14 +5,19 @@ system's Python and openssl. One mode for each use:
                               certificates of this sandbox's own CA
   to DIR MICROVM NAME PORT    speaks TLS to a port inside the sandbox
   front DIR CERT KEY IP PORT TO
-                              takes TLS from outside for the server on TO
+                              takes TLS from outside for the server on TO, which
+                              speaks HTTP/1.1; HTTP/2 is translated here
 
 The first two answer on a socket in the machine's folder, which only the owner
 can open, and end when the machine does.
 """
 
+import ctypes
+import ctypes.util
 import hashlib
+import http.client
 import os
+import queue
 import socket
 import ssl
 import struct
@@ -240,6 +245,406 @@ def pipe(a, b):
             pass
 
 
+# HTTP/2 (RFC 9113). Each stream is one HTTP/1.1 request to the server. The
+# compression of headers (HPACK) is the system's own libnghttp2.
+
+DATA, HEADERS, RESET, SETTINGS, PING, GOAWAY, WINDOW, CONTINUATION = 0, 1, 3, 4, 6, 7, 8, 9
+END_STREAM, ACK, END_HEADERS, PADDED, PRIORITY = 1, 1, 4, 8, 32
+PREFACE = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
+FRAME = 16384
+WINDOW_SIZE = 65535
+MOST_STREAMS = 100
+# What belongs to one HTTP/1.1 connection and has no place in HTTP/2.
+HOP = {"connection", "keep-alive", "proxy-connection", "transfer-encoding", "upgrade", "te", "host"}
+
+
+class Field(ctypes.Structure):
+    _fields_ = [
+        ("name", ctypes.POINTER(ctypes.c_uint8)),
+        ("value", ctypes.POINTER(ctypes.c_uint8)),
+        ("namelen", ctypes.c_size_t),
+        ("valuelen", ctypes.c_size_t),
+        ("flags", ctypes.c_uint8),
+    ]
+
+
+def hpack():
+    """libnghttp2's decoder, or None where the system has none."""
+    for name in (ctypes.util.find_library("nghttp2"), "/usr/lib/libnghttp2.dylib", "libnghttp2.so.14"):
+        try:
+            lib = ctypes.CDLL(name) if name else None
+        except OSError:
+            continue
+        if lib:
+            lib.nghttp2_hd_inflate_hd2.restype = ctypes.c_ssize_t
+            lib.nghttp2_hd_inflate_hd2.argtypes = [
+                ctypes.c_void_p, ctypes.POINTER(Field), ctypes.POINTER(ctypes.c_int),
+                ctypes.c_char_p, ctypes.c_size_t, ctypes.c_int,
+            ]
+            for f in (lib.nghttp2_hd_inflate_end_headers, lib.nghttp2_hd_inflate_del):
+                f.argtypes = [ctypes.c_void_p]
+            return lib
+    return None
+
+
+class Headers:
+    """One connection's table of headers seen."""
+
+    def __init__(self, lib):
+        self.lib = lib
+        self.state = ctypes.c_void_p()
+        if lib.nghttp2_hd_inflate_new(ctypes.byref(self.state)):
+            raise OSError("no decoder")
+
+    def read(self, block):
+        out, size = [], 0
+        field, flags = Field(), ctypes.c_int()
+        while True:
+            flags.value = 0
+            used = self.lib.nghttp2_hd_inflate_hd2(self.state, field, ctypes.byref(flags), block, len(block), 1)
+            if used < 0:
+                raise ValueError("headers that cannot be read")
+            block = block[used:]
+            if flags.value & 2:
+                name = ctypes.string_at(field.name, field.namelen).decode("latin-1")
+                value = ctypes.string_at(field.value, field.valuelen).decode("latin-1")
+                size += len(name) + len(value)
+                if size > MOST_HEAD:
+                    raise ValueError("headers too large")
+                out.append((name, value))
+            if flags.value & 1 or (not flags.value & 2 and not block):
+                self.lib.nghttp2_hd_inflate_end_headers(self.state)
+                return out
+
+    def __del__(self):
+        self.lib.nghttp2_hd_inflate_del(self.state)
+
+
+def text_of(data):
+    """A string of a header block: its length on a 7-bit prefix, not compressed."""
+    n, head = len(data), bytearray()
+    if n < 127:
+        head.append(n)
+    else:
+        head.append(127)
+        n -= 127
+        while n >= 128:
+            head.append(n % 128 + 128)
+            n //= 128
+        head.append(n)
+    return bytes(head) + data
+
+
+def block_of(fields):
+    return b"".join(b"\0" + text_of(n.encode("latin-1")) + text_of(v.encode("latin-1")) for n, v in fields)
+
+
+class Stream:
+    def __init__(self, window):
+        self.body = queue.Queue()
+        self.window = window
+        self.gone = False
+        self.over = False
+        self.inside = None
+
+
+class Two:
+    """One HTTP/2 connection. This thread reads the frames; each stream has a
+    thread of its own. TLS goes through memory, so that one lock is enough."""
+
+    def __init__(self, sock, context, to, lib):
+        self.sock, self.to = sock, to
+        self.incoming, self.outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
+        self.tls = context.wrap_bio(self.incoming, self.outgoing, server_side=True)
+        self.lock, self.writing = threading.Lock(), threading.Lock()
+        self.room = threading.Condition()
+        self.window, self.first_window, self.frame = WINDOW_SIZE, WINDOW_SIZE, FRAME
+        self.streams, self.last, self.held = {}, 0, b""
+        self.headers = Headers(lib)
+
+    def flush(self):
+        with self.writing:
+            data = self.outgoing.read()
+            if data:
+                self.sock.sendall(data)
+
+    def send(self, kind, flags, stream, payload=b""):
+        with self.lock:
+            self.tls.write(struct.pack(">I", len(payload))[1:] + bytes([kind, flags]) + struct.pack(">I", stream) + payload)
+        self.flush()
+
+    def more(self):
+        """What has come, decrypted, onto `held`."""
+        while True:
+            got = []
+            with self.lock:
+                try:
+                    while True:
+                        data = self.tls.read(65536)
+                        if not data:
+                            raise EOFError
+                        got.append(data)
+                except ssl.SSLWantReadError:
+                    pass
+                except ssl.SSLZeroReturnError:
+                    raise EOFError
+            self.flush()
+            if got:
+                self.held += b"".join(got)
+                return
+            raw = self.sock.recv(65536)
+            if not raw:
+                raise EOFError
+            with self.lock:
+                self.incoming.write(raw)
+
+    def take(self, n):
+        while len(self.held) < n:
+            self.more()
+        out, self.held = self.held[:n], self.held[n:]
+        return out
+
+    def next(self):
+        head = self.take(9)
+        length = int.from_bytes(head[:3], "big")
+        if length > FRAME:
+            raise ValueError("a frame too large")
+        return head[3], head[4], int.from_bytes(head[5:], "big") & 0x7FFFFFFF, self.take(length)
+
+    def handshake(self):
+        while True:
+            with self.lock:
+                try:
+                    self.tls.do_handshake()
+                    done = True
+                except ssl.SSLWantReadError:
+                    done = False
+            self.flush()
+            if done:
+                return
+            raw = self.sock.recv(65536)
+            if not raw:
+                raise EOFError
+            self.incoming.write(raw)
+
+    def run(self):
+        if self.take(len(PREFACE)) != PREFACE:
+            raise ValueError("not HTTP/2")
+        self.send(SETTINGS, 0, 0, struct.pack(">HI", 3, MOST_STREAMS))
+        while True:
+            kind, flags, stream, payload = self.next()
+            if kind == SETTINGS and not flags & ACK:
+                for at in range(0, len(payload) - 5, 6):
+                    which, value = struct.unpack(">HI", payload[at : at + 6])
+                    with self.room:
+                        if which == 4:
+                            for s in self.streams.values():
+                                s.window += value - self.first_window
+                            self.first_window = value
+                        elif which == 5:
+                            self.frame = max(FRAME, min(value, 1 << 20))
+                        self.room.notify_all()
+                self.send(SETTINGS, ACK, 0)
+            elif kind == PING and not flags & ACK:
+                self.send(PING, ACK, 0, payload)
+            elif kind == WINDOW and len(payload) == 4:
+                grown = int.from_bytes(payload, "big") & 0x7FFFFFFF
+                with self.room:
+                    if not stream:
+                        self.window += grown
+                    elif stream in self.streams:
+                        self.streams[stream].window += grown
+                    self.room.notify_all()
+            elif kind == RESET:
+                self.drop(stream)
+            elif kind == HEADERS:
+                if flags & PADDED:
+                    payload = payload[1 : len(payload) - payload[0]]
+                if flags & PRIORITY:
+                    payload = payload[5:]
+                block, ends = payload, flags & END_HEADERS
+                while not ends:
+                    k, f, at, payload = self.next()
+                    if k != CONTINUATION or at != stream or len(block) > MOST_HEAD:
+                        raise ValueError("headers broke off")
+                    block, ends = block + payload, f & END_HEADERS
+                self.start(stream, self.headers.read(block), bool(flags & END_STREAM))
+            elif kind == DATA:
+                counted = len(payload)
+                if flags & PADDED:
+                    payload = payload[1 : len(payload) - payload[0]]
+                s = self.streams.get(stream)
+                if s and not s.over:
+                    s.body.put((payload, counted, bool(flags & END_STREAM)))
+                    s.over = bool(flags & END_STREAM)
+                elif counted:
+                    self.send(WINDOW, 0, 0, struct.pack(">I", counted))
+            elif kind == GOAWAY:
+                return
+
+    def drop(self, stream):
+        with self.room:
+            s = self.streams.pop(stream, None)
+            self.room.notify_all()
+        if s:
+            s.gone = True
+            s.body.put((b"", 0, True))
+            if s.inside and s.inside.sock:
+                try:
+                    s.inside.sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+
+    def start(self, stream, fields, ended):
+        # Trailers of a stream that runs are its end and nothing more.
+        if stream in self.streams:
+            self.streams[stream].over = True
+            self.streams[stream].body.put((b"", 0, True))
+            return
+        if not stream % 2 or stream <= self.last:
+            raise ValueError("a stream out of order")
+        self.last = stream
+        if len(self.streams) >= MOST_STREAMS:
+            return self.send(RESET, 0, stream, struct.pack(">I", 7))
+        s = Stream(self.first_window)
+        s.over = ended
+        with self.room:
+            self.streams[stream] = s
+        threading.Thread(target=self.answer, args=(stream, s, fields, ended), daemon=True).start()
+
+    def answer(self, stream, s, fields, ended):
+        try:
+            self.pass_on(stream, s, fields, ended)
+        except (OSError, ValueError, http.client.HTTPException):
+            if not s.gone:
+                try:
+                    self.send(RESET, 0, stream, struct.pack(">I", 2))
+                except (OSError, ssl.SSLError):
+                    pass
+        finally:
+            if s.inside:
+                s.inside.close()
+            with self.room:
+                self.streams.pop(stream, None)
+
+    def pass_on(self, stream, s, fields, ended):
+        pseudo = {n: v for n, v in fields if n.startswith(":")}
+        plain = [(n, v) for n, v in fields if not n.startswith(":")]
+        for n, v in plain:
+            # Nothing here may become a line of its own in the request that follows.
+            if not n or n != n.lower() or any(c in n for c in " :\r\n\0") or any(c in v for c in "\r\n\0"):
+                raise ValueError("a header that cannot be passed on")
+        method, path = pseudo.get(":method", ""), pseudo.get(":path", "")
+        host = pseudo.get(":authority") or dict(plain).get("host", "")
+        if not method.isalpha() or not path.startswith("/") or any(c <= " " for c in path + host):
+            raise ValueError("not a request")
+        length = dict(plain).get("content-length")
+        s.inside = http.client.HTTPConnection("127.0.0.1", self.to, timeout=600)
+        s.inside.putrequest(method, path, skip_host=True, skip_accept_encoding=True)
+        s.inside.putheader("host", host)
+        # Cookies come apart in HTTP/2 and go together again here.
+        cookie = "; ".join(v for n, v in plain if n == "cookie")
+        for n, v in plain:
+            if n not in HOP and n != "cookie":
+                s.inside.putheader(n, v)
+        if cookie:
+            s.inside.putheader("cookie", cookie)
+        chunked = not ended and length is None
+        if chunked:
+            s.inside.putheader("transfer-encoding", "chunked")
+        s.inside.endheaders()
+        left = None if length is None else int(length)
+        sending = True
+        while not ended and not s.gone:
+            data, counted, ended = s.body.get()
+            if left is not None:
+                left -= len(data)
+                if left < 0 or (ended and left and not s.gone):
+                    raise ValueError("not the length it said")
+            if sending:
+                try:
+                    if chunked:
+                        if data:
+                            s.inside.send(b"%x\r\n%s\r\n" % (len(data), data))
+                        if ended:
+                            s.inside.send(b"0\r\n\r\n")
+                    elif data:
+                        s.inside.send(data)
+                except OSError:
+                    # The server has answered already and reads no more.
+                    sending = False
+            if counted:
+                self.send(WINDOW, 0, 0, struct.pack(">I", counted))
+                if not ended:
+                    self.send(WINDOW, 0, stream, struct.pack(">I", counted))
+        if s.gone:
+            return
+        answer = s.inside.getresponse()
+        head = [(":status", str(answer.status))]
+        head += [(n.lower(), v) for n, v in answer.getheaders() if n.lower() not in HOP - {"host"}]
+        block = block_of(head)
+        parts = [block[i : i + FRAME] for i in range(0, len(block), FRAME)]
+        for i, part in enumerate(parts):
+            last = END_HEADERS if i == len(parts) - 1 else 0
+            self.send(HEADERS if not i else CONTINUATION, last, stream, part)
+        while True:
+            data = answer.read1(65536)
+            if not data:
+                break
+            while data:
+                with self.room:
+                    while not s.gone and min(self.window, s.window) <= 0:
+                        if not self.room.wait(600):
+                            raise OSError("the other side takes nothing")
+                    if s.gone:
+                        return
+                    n = min(len(data), self.window, s.window, self.frame)
+                    self.window -= n
+                    s.window -= n
+                self.send(DATA, 0, stream, data[:n])
+                data = data[n:]
+        # An answer that broke off must not look like a whole one.
+        if answer.length:
+            raise OSError("the answer broke off")
+        self.send(DATA, END_STREAM, stream)
+
+    def close(self):
+        for stream in list(self.streams):
+            self.drop(stream)
+
+
+def one(two, to):
+    """HTTP/1.1 after the handshake: the bytes go to the server and back."""
+    inside = socket.create_connection(("127.0.0.1", to))
+
+    def back():
+        try:
+            while True:
+                data = inside.recv(65536)
+                if not data:
+                    break
+                with two.lock:
+                    two.tls.write(data)
+                two.flush()
+            two.sock.shutdown(socket.SHUT_RDWR)
+        except (OSError, ssl.SSLError):
+            pass
+
+    threading.Thread(target=back, daemon=True).start()
+    try:
+        while True:
+            if not two.held:
+                two.more()
+            data, two.held = two.held, b""
+            inside.sendall(data)
+    finally:
+        try:
+            inside.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        inside.close()
+
+
 def serve(door, work, alive):
     """Gives every connection a thread, for as long as `alive` says so."""
     door.settimeout(1)
@@ -268,11 +673,28 @@ def main():
         cert, secret, ip, port, to = sys.argv[3:8]
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(cert, secret)
-        context.set_alpn_protocols(["http/1.1"])
+        lib = hpack()
+        if not lib:
+            print("microvm tls: no libnghttp2, so no HTTP/2", file=sys.stderr)
+        context.set_alpn_protocols(["h2", "http/1.1"] if lib else ["http/1.1"])
         door = socket.create_server((ip, int(port)))
         server = os.getppid()
 
         def through(conn):
+            two = Two(conn, context, int(to), lib) if lib else None
+            if two:
+                # The protocol is chosen in the handshake, which is done in memory.
+                try:
+                    two.handshake()
+                    if two.tls.selected_alpn_protocol() == "h2":
+                        two.run()
+                    else:
+                        one(two, int(to))
+                except EOFError:
+                    pass
+                finally:
+                    two.close()
+                return
             with context.wrap_socket(conn, server_side=True) as outside:
                 inside = socket.create_connection(("127.0.0.1", int(to)))
                 threading.Thread(target=pipe, args=(inside, outside), daemon=True).start()

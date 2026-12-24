@@ -343,7 +343,10 @@ for `COPY`, are thrown away after 7 days (`MICROVM_STEP_DAYS`), and all at once 
 key in place of the one the server makes. Also:
 
 - `--tls-listen ADDRESS:PORT` with `--tls-cert` and `--tls-key` takes TLS there
-  too, HTTP/1.1 only, through `template/tls.py`. A certificate for `DOMAIN` and
+  too, HTTP/2 or HTTP/1.1, through `template/tls.py`, which turns each stream
+  of HTTP/2 into a request of its own to the server; the headers' compression is
+  the system's `libnghttp2`, and without it only HTTP/1.1 is offered. A
+  certificate for `DOMAIN` and
   `*.DOMAIN` serves the API and the sandboxes' own names, `PORT-ID.DOMAIN`;
 - `--max-builds` and `--boot-concurrency` limit what runs at once;
 - `--log info` writes a line for each request, as JSON with `--log-json`;
@@ -386,7 +389,7 @@ code-interpreter package talks to: contexts, what a cell prints and returns,
 charts and errors. It runs Python only. The interpreter has been tried with the
 package (2.9.1) on the stand-in; building the template needs a Mac and has not
 been tried. Not served: access
-tokens, clusters and HTTP/2.
+tokens and clusters.
 
 `standin/` is for tests only: it runs the guest's first program as a plain
 process on Linux, so that the server can be tried where there is no Mac.

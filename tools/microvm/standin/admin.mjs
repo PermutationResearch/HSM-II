@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { execFile, execSync } from "node:child_process";
 import { createHash, createHmac, generateKeyPairSync, randomBytes, verify } from "node:crypto";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { createServer, request } from "node:http";
 import { promisify } from "node:util";
@@ -491,8 +491,43 @@ await step("TLS with a wildcard certificate in front of the server", async () =>
     curl("api.vm.test", "/sandboxes", `${keyed} -H 'Origin: https://evil.test'`),
     / 403$/,
   );
+  // HTTP/2 when it is asked for, and HTTP/1.1 as before.
+  const at = "--cacert /tmp/front.pem --resolve api.vm.test:5443:127.0.0.1";
+  const bare = (more) =>
+    execSync(
+      `curl -sS -m 10 ${more} ${at} ${keyed} -o /dev/null -w '%{http_version}' https://api.vm.test:5443/sandboxes`,
+      { encoding: "utf8" },
+    );
+  assert.equal(bare("--http2"), "2");
+  assert.equal(bare("--http1.1"), "1.1");
+  // Streams that run at once on one connection.
+  const urls = "-o /dev/null https://api.vm.test:5443/sandboxes ".repeat(8);
+  const many = execSync(
+    `curl -sS -m 20 --http2 --parallel ${at} ${keyed} -w '%{http_version} %{http_code} %{num_connects}\\n' ${urls}`,
+    { encoding: "utf8" },
+  );
+  assert.equal(many.match(/^2 200 /gm)?.length, 8, many);
+  assert.equal(many.match(/^2 200 1$/gm)?.length, 1, many);
+  // A body and an answer far beyond the first window of either side.
+  const sent = randomBytes(3_000_000);
+  writeFileSync("/tmp/h2-up", sent);
+  const files = `49983-${inside}.vm.test`;
+  assert.match(
+    curl(files, "/files?path=/tmp/h2", `${keyed} --http2 -F file=@/tmp/h2-up -o /dev/null`),
+    / 200$/,
+  );
+  curl(files, "/files?path=/tmp/h2", `${keyed} --http2 -o /tmp/h2-down`);
+  assert.ok(readFileSync("/tmp/h2-down").equals(sent));
+  const posted = curl(
+    "api.vm.test",
+    "/sandboxes",
+    `${keyed} --http2 -H 'Content-Type: application/json' -d '{"templateID":"base","timeout":30}'`,
+  );
+  assert.match(posted, /sandboxID.* 201$/);
+  await api("DELETE", `/sandboxes/${JSON.parse(posted.slice(0, -4)).sandboxID}`, user);
   const said = execSync("sudo cat /tmp/serve.log", { encoding: "utf8" });
   assert.match(said, /GET \/sandboxes 200 \d+ms/);
+  assert.doesNotMatch(said, /Traceback|no libnghttp2/);
 });
 await step("one build and one start at a time, and lines of JSON", async () => {
   await restart(
