@@ -13,6 +13,11 @@ priv const PREWALK_Q: str = "You sort one programming task by where its costly t
 priv const PARALLEL_Q: str = "Which parts of this request can be done at the same time, by workers who do not see each other's work? Answer with only JSON: {\"parts\":[\"...\"]}. One part or none if it is best done in one go."
 
 priv fn Mind.verdict(m: Mind, rules: str, task: str, seconds: u64) -> Option<Weighed> needs { Machine } {
+    match m.judge_said(rules, task, seconds) { .Some(said) => last_json<Weighed>(said), .None => .None }
+}
+
+/// What the judge model says, or nothing where there is none or it fails.
+priv fn Mind.judge_said(m: Mind, rules: str, task: str, seconds: u64) -> Option<str> needs { Machine } {
     let .Ok(models) = try own_part("models") else { return .None }
     if dig(models, ["judge"]) is .Null { return .None }
     let how = m.how.clone()
@@ -22,7 +27,21 @@ priv fn Mind.verdict(m: Mind, rules: str, task: str, seconds: u64) -> Option<Wei
     // It fails open: a judge that cannot answer changes nothing.
     let .Ok(answer) = try judge.post(ask, "", seconds) else { return .None }
     judge.pay(answer.usage)
-    last_json<Weighed>(answer.said)
+    .Some(answer.said.clone())
+}
+
+@derive(std.Json)
+priv struct JudgedEffort { effort: str = "" }
+
+priv const EFFORT_Q: str = "Say how hard a coding agent has to think about the task. Answer with JSON only: {\"effort\":\"low\"}, where the word is low (a lookup or a small plain change), medium (ordinary work), high (a change across parts, or a cause to find), xhigh (hard design or a deep fault) or max (exceptional)."
+
+/// `chat.think` `auto`: the effort the judge finds the task worth, never above
+/// `providers.autoThinkingMaxEffort`. Nothing where it cannot say.
+pub fn Mind.judged_effort(m: Mind, task: str) -> str needs { Machine } {
+    let said = m.judge_said(EFFORT_Q, task, 4) ?? return ""
+    let effort = match last_json<JudgedEffort>(said) { .Some(v) => v.effort.clone(), .None => "" }
+    if !one_of(["low", "medium", "high", "xhigh", "max"], effort) { return "" }
+    if effort == "max" && knob_word("", "providers", "autoThinkingMaxEffort", "xhigh") != "max" { "xhigh" } else { effort }
 }
 
 priv fn reachable_word(word: str, url: str) -> bool needs { Machine } {

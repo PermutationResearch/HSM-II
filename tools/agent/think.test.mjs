@@ -1893,3 +1893,26 @@ test("task.worker_threads is taken and changes nothing", async (t) => {
   assert.equal(r.code, 0, r.err);
   assert.match(r.out, /worker_threads changes nothing/);
 });
+
+test("chat.think auto: the judge says how hard, capped by autoThinkingMaxEffort", async (t) => {
+  for (const [cap, sent] of [
+    [undefined, "xhigh"],
+    ["max", "max"],
+  ]) {
+    const l = await set(
+      t,
+      {
+        models: { judge: "weigher" },
+        chat: { think: "auto" },
+        providers: { autoThinkingMaxEffort: cap },
+      },
+      [{ say: '{"effort":"max"}' }, { say: "ok" }],
+    );
+    await l.pipe("a hard one\n", "--approve", "never");
+    assert.deepEqual(
+      l.asked.map((a) => a.body.model),
+      ["weigher", "m"],
+    );
+    assert.equal(l.asked[1].body.reasoning_effort, sent);
+  }
+});
