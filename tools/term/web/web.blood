@@ -1,0 +1,20 @@
+/// One web page per window, drawn by WebKit over the window's own drawing.
+namespace web
+
+pub extern service Web {
+    /// Puts the page of window `host` there, or hides it, and makes it when it
+    /// is first shown, in the window that has the keyboard. `wake` is the event
+    /// that window is sent when the person wants the page gone.
+    priv fn place(host: u64, wake: u64, x: f64, y: f64, w: f64, h: f64, shown: u32, dark: u32) = "hsm_web_place"
+    priv fn left(host: u64) -> u32 = "hsm_web_left"
+}
+
+/// Where the page is, from the window's top left corner.
+pub struct Spot { pub x: f32, pub y: f32, pub w: f32, pub h: f32 }
+
+pub fn show(host: u64, wake: u64, s: Spot, shown: bool, dark: bool) needs { Web } {
+    Web.place(host, wake, s.x.to_f64(), s.y.to_f64(), s.w.to_f64(), s.h.to_f64(), if shown { 1u32 } else { 0u32 }, if dark { 1u32 } else { 0u32 })
+}
+
+/// Whether the person has closed the page since this was last asked.
+pub fn closed(host: u64) -> bool needs { Web } { Web.left(host) != 0u32 }

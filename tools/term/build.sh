@@ -26,14 +26,14 @@ fi
 
 # The sources are made anew each time; what Blood has compiled before stays.
 mkdir -p "$work"
-rm -rf "$work/term" "$work/desk" "$work/keep"
-mkdir "$work/term" "$work/desk" "$work/keep"
+for p in term desk keep look web; do rm -rf "${work:?}/$p"; mkdir "$work/$p"; done
 git -C "$source_repo" archive "$commit" apps/bterm LICENSE | tar -x -C "$work/term"
 mv "$work/term/apps/bterm"/* "$work/term/"
 rm -r "$work/term/apps"
 (cd "$work/term" && patch -s -p1 < "$here/desk.patch")
 cp "$here"/*_tests.blood "$work/term/"
-for p in desk keep; do
+cp "$here"/web/web.{blood,m} "$here/web/package.blood" "$work/web/"
+for p in desk keep look; do
   cp "$here/../$p"/*.blood "$work/$p/"
   # In a workspace the version is said once, here.
   grep -v '^ *toolchain:' "$here/../$p/package.blood" > "$work/$p/package.blood"
@@ -42,18 +42,21 @@ cp "$here/workspace.blood" "$work/workspace.blood"
 
 cd "$work"
 "$blood" pkg lock
-if [ "$run_tests" = yes ]; then "$blood" test bterm; "$blood" test keep; fi
+if [ "$run_tests" = yes ]; then "$blood" test bterm; "$blood" test keep; "$blood" test look; fi
 # A failed build leaves the program of the last one, so that one goes first.
-rm -f "$work/bterm" "$work/keep/keep"
+rm -f "$work/bterm" "$work/keep/keep" "$work/look/look"
 "$blood" build bterm.main -o "$work/bterm"
 "$blood" build keep.main -o "$work/keep/keep"
+"$blood" build look.main -o "$work/look/look"
 
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$work/bterm" "$app/Contents/MacOS/bterm"
 cp "$work/keep/keep" "$app/Contents/MacOS/keep"
+cp "$work/look/look" "$app/Contents/MacOS/look"
 cp "$here/Info.plist" "$app/Contents/Info.plist"
 cp "$work/term/LICENSE" "$app/Contents/Resources/LICENSE"
 codesign --force --sign - --identifier dev.hsm.keep "$app/Contents/MacOS/keep"
+codesign --force --sign - --identifier dev.hsm.look "$app/Contents/MacOS/look"
 codesign --force --sign - --identifier dev.hsm.blood-terminal "$app"
 echo "Built $app"
 

@@ -1,7 +1,7 @@
 # look
 
 Files and Git changes in a terminal pane. Blood Terminal opens it beside a shell
-with ⌘⇧E (files) and ⌘⇧G (changes); it works in any other terminal too.
+with ⌘⇧F (files) and ⌘⇧G (changes); it works in any other terminal too.
 
     look [FOLDER]           what is in a folder
     look FILE               read a file

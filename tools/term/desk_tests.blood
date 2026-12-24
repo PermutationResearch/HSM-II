@@ -61,3 +61,21 @@ test "a panel nobody looks at stops reading, once it has read and what it reads 
     m.is_focused = true
     assert !bt_desk_rests(m, false)
 }
+
+test "the browser takes half the window, in place of the panel, and leaves the panes their size" {
+    let m = dt_model(true)
+    let beside_panel = bt_ws_bounds(m)
+    m.desk_open = false
+    m.web_open = true
+    let panes = bt_ws_bounds(m)
+    let at = bt_web_spot(m)
+    assert panes.w < beside_panel.w && at.x > panes.x + panes.w
+    assert at.x + at.w <= m.win_w && at.y == panes.y && at.h == panes.h
+    // A click there is not for the panel.
+    assert !bt_over_desk(m, at.x + 5.0, at.y + 5.0)
+}
+
+test "files and changes open with a login shell, whatever the app's folder is called" {
+    assert bt_look_line("/A b/look", true) == "exec /bin/zsh -l -c 'exec \"$$0\" \"$$@\"' '/A b/look' changes"
+    assert bt_look_line("/look", false).ends_with(" '/look'")
+}

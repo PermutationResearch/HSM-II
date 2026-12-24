@@ -18,6 +18,14 @@ It takes `bterm` from a clone of github.com/anomalyco/blood in
   chosen with one click and opened with a second. A command it starts gets a tab
   of its own, which stays open afterwards. Esc gives the keyboard back to the
   terminal.
+- A browser takes the panel's place with ⌘⇧B or the globe at the top right, for
+  the page you are building or its docs. A bare port such as `3000` opens that
+  port of this Mac. ⌘L goes to the address, ⌘[ and ⌘] back and forward, ⌘R loads
+  again, ⌘W closes it, and Esc gives the keyboard back to the terminal. It opens
+  web pages only, downloads nothing, gives no page the camera or microphone, and
+  sends nothing you type to a search engine ([`web`](web/web.m)).
+- ⌘⇧F opens the files of the terminal's folder in a pane beside it, and ⌘⇧G its
+  Git changes, to read, stage and commit: [`look`](../look/README.md).
 - The look: panes are rounded with space around them, the one with the keyboard
   has a blue edge, and tabs are as wide as their names.
 - A tab shows how its programs are doing, when they say so in the
@@ -42,10 +50,11 @@ It takes `bterm` from a clone of github.com/anomalyco/blood in
 
 ## What Tern has and this does not
 
-Browser, file and Git panes, tabs down the side, control from a phone, and
-plugins. Scripts control its programs with [`keep`](../keep/README.md), but not
-its windows, tabs and splits. A split comes back as separate tabs after a restart of the
-app, where Tern keeps the layout.
+Tabs down the side, control from a phone, and plugins. The browser belongs to
+the window, one each, and not to a tab or split. Scripts control the terminal's
+programs with [`keep`](../keep/README.md), but not its windows, tabs and splits.
+A split comes back as separate tabs after a restart of the app, where Tern keeps
+the layout.
 
 ## Changing it
 
