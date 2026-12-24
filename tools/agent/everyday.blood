@@ -276,7 +276,14 @@ pub fn Talk.dictate(mut t: Talk, v: View) needs { Machine, std.sys.Stdio } fails
 /// mount: builds and tests read nearly every file, which a mount is slower at.
 pub fn own_copy(dir: str, name: str, rev: str, with: [str]) -> str needs { Machine } fails { Failed } {
     let words: Vec<str> = ["--json", "new", dir.clone(), "--name", name.clone()]
-    if wt_backend() is .Some(x) { words.push(x.clone()) }
+    // `worktree.base`: the copy goes there, as files of its own: what mounts
+    // serves one folder only.
+    let base = wt_base(dir)
+    if base.is_empty() {
+        if wt_backend() is .Some(x) { words.push(x.clone()) }
+    } else {
+        words = ["--mount", base, "--json", "new", dir.clone(), "--name", name.clone(), "--copy"]
+    }
     if !rev.is_empty() { words.push("--rev"); words.push(rev.clone()) }
     for w in with { words.push("--with"); words.push(w.clone()) }
     let made = std.json.decode<NewReply>(checkout(words)?) ?? fail Failed { why: "checkout gave an answer that is not understood" }

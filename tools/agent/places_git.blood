@@ -35,6 +35,13 @@ pub fn wt_backend() -> Option<str> needs { std.sys.Fs, std.sys.Env } {
     if one_of(["overlayfs", "projfs"], knob_word("", "isolation", "backend", "auto")) { .None } else { .Some("--copy") }
 }
 
+/// `worktree.base` as a full path, or nothing if none is set.
+pub fn wt_base(root: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    let base = knob_word(root, "worktree", "base", "")
+    if base.starts_with("~/") { base = std.path.join(std.sys.Env.var("HOME") ?? "", base[2..base.len()].clone()) }
+    if base.starts_with("/") { base } else { "" }
+}
+
 priv fn wt_list() -> str needs { Machine } { desk_of("made-${std.sys.Process.pid()}") }
 
 /// Notes a worktree made in this run, for `worktree.onExit`.
