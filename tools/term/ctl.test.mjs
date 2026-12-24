@@ -373,6 +373,21 @@ test("new tabs start in the home folder when the settings say so", { skip }, asy
   assert.doesNotMatch(m.screen(m.pane(tab).kept), /at .*work/);
 });
 
+test("a pane is found in a window or in a session that is not shown", { skip }, async (t) => {
+  const m = machine(t);
+  mkdirSync(path.join(m.root, "needle"));
+  await m.start();
+  await run(m, m.ok("new-tab", "--dir", path.join(m.root, "needle")), "echo here", "here");
+  m.ok("session", "new", "other");
+  await until(() => m.ctl("find", "needle").status === 0, "the pane in the session left");
+  const line = m.ok("find", "--running", "NEEDLE", "main");
+  assert.match(line, /^- {2}main {2}.*needle.*\[running\]$/);
+  assert.equal(m.ctl("find", "haystack").status, 1);
+  m.ok("find", "--go", "needle", "main");
+  await until(() => m.ok("session", "list").includes("main *"), "the session it is in");
+  assert.match(m.panes().find((p) => p.focused).cwd, /needle$/);
+});
+
 test("dropped paths land at the prompt, each as one word", { skip }, async (t) => {
   const m = machine(t);
   await m.start();

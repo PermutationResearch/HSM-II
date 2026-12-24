@@ -1,0 +1,67 @@
+/// Finding a pane wherever it is: in an open window or in a session not shown.
+namespace bterm
+
+priv struct BtFound {
+    /// 0 in a session that is not shown.
+    window: u64 = 0,
+    pane: u64 = 0,
+    session: str = "",
+    kept: str = "",
+    tab: str = "",
+    cwd: str = "",
+    title: str = "",
+    running: bool = false,
+}
+
+priv fn bt_found_panes(app: BtApp) -> Vec<BtFound> needs { std.sys.Fs, std.sys.Process } {
+    let out: Vec<BtFound> = Vec.new<BtFound>()
+    for r in bt_listed(app) {
+        out.push(BtFound { window: r.window, pane: r.pane, session: r.session.clone(), kept: r.kept.clone(), tab: r.tab_name.clone(), cwd: r.cwd.clone(), title: r.title.clone(), running: r.running })
+    }
+    let names: Vec<str> = bt_stored_sessions(app.extra.dir)
+    if names.is_empty() { return out }
+    let alive: Vec<BtKept> = bt_all_kept(app)
+    for name in names {
+        let saved: BtSavedWindow = bt_read_session(app.extra.dir, name) ?? BtSavedWindow {}
+        for t in 0u64..saved.tabs.len() {
+            let tab: str = if saved.tabs[t].name.is_empty() { "tab ${t + 1u64}" } else { saved.tabs[t].name.clone() }
+            for n in saved.tabs[t].nodes {
+                // A node that splits nothing is a pane.
+                if !n.dir.is_empty() { continue }
+                let running: bool = false
+                for k in alive { if k.name == n.kept { running = true } }
+                out.push(BtFound { session: name.clone(), kept: n.kept.clone(), tab: tab.clone(), cwd: n.cwd.clone(), running })
+            }
+        }
+    }
+    out
+}
+
+/// Whether every word is in the pane's session, tab, folder or title.
+priv fn bt_found_matches(f: BtFound, words: [str], running_only: bool) -> bool {
+    if running_only && !f.running { return false }
+    let about: str = std.text.lower("${f.session} ${f.tab} ${f.cwd} ${f.title}")
+    for w in words { if !about.contains(std.text.lower(w)) { return false } }
+    true
+}
+
+priv fn bt_found_line(f: BtFound) -> str {
+    let at: str = if f.window == 0u64 { "-" } else { "${f.window}.${f.pane}" }
+    "$at  ${f.session}  ${f.tab}  ${f.cwd}  ${f.title}${if f.running { "  [running]" } else { "  [ended]" }}"
+}
+
+/// Shows the pane found, changing session if it is in one not shown.
+priv fn bt_go_found(mut app: BtApp, win_id: u64, f: BtFound, mux: view BtMux, now_ns: u64) -> Result<(), str> needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    if f.window == 0u64 { bt_switch_session(mut app, win_id, f.session, mux, now_ns)? }
+    for i in 0u64..app.wins.len() {
+        for j in 0u64..app.wins[i].model.panes.len() {
+            let pane: PaneId = app.wins[i].model.panes[j].id
+            let same: bool = if f.window != 0u64 { app.wins[i].model.win_id == f.window && ly_pane_raw(pane) == f.pane } else { !f.kept.is_empty() && app.wins[i].model.panes[j].kept == f.kept }
+            if same {
+                bt_go_to(mut app, i, pane, mux, now_ns)
+                return .Ok(())
+            }
+        }
+    }
+    .Err("that pane is gone")
+}

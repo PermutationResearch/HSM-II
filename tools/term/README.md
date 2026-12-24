@@ -56,6 +56,9 @@ It takes `bterm` from a clone of github.com/anomalyco/blood in
   pastes the selection, opens all the pane holds in your editor, and sizes a pane
   to a third, a half or two thirds. `bterm ctl` reads the same with `text`,
   `view`, `command` and `output`, and `whoami` names the pane a shell is in.
+- The command list also goes to any pane of another window or session: type part
+  of its folder, title, tab or session, or `running`. `bterm ctl find` does the
+  same.
 - `new_tabs_in_home = true` in the settings file starts new tabs and splits in
   your home folder.
 - Scripts and agents tell the running app what to do with `bterm ctl`: list,

@@ -17,6 +17,7 @@ priv const BT_CTL_HELP: str = "Tells the running Blood Terminal what to do.
   bterm ctl new-tab [--dir FOLDER] [-- PROGRAM ARGS]
   bterm ctl split right|down [PANE] [-- PROGRAM ARGS]
   bterm ctl focus PANE
+  bterm ctl find [--running] [--go] WORDS...      a pane in any window or session
   bterm ctl select-tab N | rename-tab NAME [N] | move-tab FROM TO
   bterm ctl close-pane [PANE] | close-tab [N] | reopen
   bterm ctl move-pane left|right|up|down [PANE]  swap with the neighbour
@@ -287,6 +288,20 @@ priv fn bt_ctl_run(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64) -
             let c: BtCommand = bt_command_in_view(app.wins[at].model.panes[pi].state.term) ?? return bt_refuse("the shell has marked no command there")
             let out: str = if verb == "command" { bt_command_text(mut app.wins[at].model.panes[pi].state.term, c) } else { bt_output_text(mut app.wins[at].model.panes[pi].state.term, c) }
             bt_done("$out\n")
+        },
+        "find" => {
+            let running: bool = bt_flag(mut words, "--running")
+            let go: bool = bt_flag(mut words, "--go")
+            let out: str = ""
+            for f in bt_found_panes(app) {
+                if !bt_found_matches(f, words.view_of(), running) { continue }
+                out.push("${bt_found_line(f)}\n")
+                if go {
+                    return match bt_go_found(mut app, win_id, f.clone(), mux, now_ns) { .Ok(_) => bt_done(out), .Err(why) => bt_refuse(why.clone()) }
+                }
+            }
+            if out.is_empty() { return bt_refuse("no pane matches") }
+            bt_done(out)
         },
         "whoami" => {
             for i in 0u64..app.wins.len() {
