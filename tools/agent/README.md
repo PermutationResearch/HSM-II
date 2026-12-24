@@ -181,10 +181,21 @@ With `context` the model marks a point before a long search, and goes back to it
 only what it found, or forgets the whole talk but its own summary. This needs a
 server; Claude, codex and omp keep their talk themselves.
 
-`code_shape` finds and rewrites code by its shape: `log($A, $$$REST)` fits a call
-however it is laid out. `make_speech` reads a text into an audio file. With
-`--web` there are also `github` and `gitlab`, which only look, and
-`make_picture`, from the server in `pictures.url` and `pictures.model`.
+`ast_grep` finds code by its shape and `ast_edit` rewrites it: `log($A, $$$REST)`
+fits a call of `log` whatever its spaces and line breaks. `ast_edit` only shows
+what would change until `resolve` applies it; `reject` drops it. With `ast-grep`
+installed it matches by syntax tree, as omp does; without it, piece by piece.
+
+`eval` takes `py` or `js`; a cell calls the other tools as `tool.NAME(args)`,
+under the same leave as the model has, and `%load`, `%pip install`, `%bun add`
+and `%environment` work as in omp. A kernel sees your variables only when
+`eval.envPassthrough` names them, and never one that names a key.
+
+`find` (with a judge) works in stages: file names, then sketches of passages,
+then the passages in full. In a form of `ask`, `-- words` after an answer keeps a
+note with it, and `?2 -- words` notes option 2 without choosing it. A terminal of
+kitty or iTerm draws the form's pictures from files and `data:` addresses; one
+elsewhere is not fetched.
 
 Keys of well-known services, private keys, and the values of your variables that
 are named as secrets are taken out of what a tool answers. That is a net, not a
@@ -1122,8 +1133,8 @@ sorts and labels issues, and reviews pull requests.
 
 All three are off unless you ask for them.
 
-`--helpers 4`, for a run or a chat, gives the model a tool `crew` with which up
-to four other models work for it at once. Some only look; others change files,
+`--helpers 4`, for a run or a chat, gives the model the tools `task` and `crew`
+with which up to four other models work for it at once. Some only look; others change files,
 each in a checkout of its own, which is merged into the folder when its answer is
 taken. A change that no longer fits is not merged, and its checkout stays. A
 quarter of `--budget` is kept for them, and they have no helpers of their own.

@@ -37,6 +37,8 @@ pub service Person {
     fn attend();
     /// What the person typed and sent while we worked, taken away.
     fn sent() -> Option<str>;
+    /// Whether something was sent, which `sent` would take.
+    fn waiting() -> bool;
 }
 
 pub layer Person.Nobody: Person {
@@ -45,6 +47,7 @@ pub layer Person.Nobody: Person {
     fn at(folder: str) {}
     fn attend() {}
     fn sent() -> Option<str> { .None }
+    fn waiting() -> bool { false }
 }
 
 /// For the program that serves the tools: it writes the question into the
@@ -67,6 +70,7 @@ pub layer Person.Letter(desk: str): Person needs { std.sys.Fs, std.sys.Clock, Po
     fn at(folder: str) {}
     fn attend() {}
     fn sent() -> Option<str> { .None }
+    fn waiting() -> bool { false }
 }
 
 /// The questions in a chat's folder that nobody has answered yet.
@@ -102,6 +106,11 @@ pub layer Person.Here(folder: view std.sync.Shared<std.sync.Mutex<str>>, typed: 
         let line: Option<str> = .None
         std.sync.Shared.with_mutex(typed) { mut t => { line = first_sent(mut t) } }
         line
+    }
+    fn waiting() -> bool {
+        let keys: Vec<u8> = []
+        std.sync.Shared.with_mutex(typed) { mut t => { keys = t.clone() } }
+        first_sent(mut keys) is .Some(_)
     }
 }
 
@@ -141,7 +150,9 @@ priv fn put_question(q: Ask, typed: view std.sync.Shared<std.sync.Mutex<Vec<u8>>
     if q.kind == "custom" { return give_keys(q) }
     // A terminal has no window for a whole form; its fields are asked instead.
     if q.kind == "form" { return .None }
-    let show: str = "\r\x1b[2K\x1b[33m?\x1b[0m ${std.text.replace(plain(q.text), "\n", "\r\n  ")}\r\n"
+    // Pictures that come with the question stand above it.
+    let show: str = std.text.join(["\r\x1b[2K${inked(l)}\r\n" for l in q.lines], "")
+    show.push("\r\x1b[2K\x1b[33m?\x1b[0m ${std.text.replace(plain(q.text), "\n", "\r\n  ")}\r\n")
     for k in 0..q.choices.len() { show.push("  ${k + 1}  ${plain(q.choices[k])}\r\n") }
     show.push(if q.kind == "allow" { "\x1b[2m  y yes · a always this · n no, or say why not\x1b[0m\r\n" } else if q.choices.is_empty() { "" } else { "\x1b[2m  a number, or your own words\x1b[0m\r\n" })
     if (try std.sys.Stdio.write_out("$show\x07\x1b[?2004h")) is .Err(_) { return .None }
@@ -395,7 +406,7 @@ priv fn commands_in(line: str) -> Vec<str> {
 }
 
 /// The tools that change nothing here and send nothing out.
-priv const HARMLESS: [str; 13] = ["read", "find", "code_search", "code_grep", "glob", "todo", "ask", "skill", "papercut", "context_notes", "wait", "job", "lsp"]
+priv const HARMLESS: [str; 16] = ["read", "find", "code_search", "code_grep", "glob", "todo", "ask", "skill", "papercut", "context_notes", "wait", "job", "lsp", "ast_grep", "reject", "ast_edit"]
 
 /// Fails unless the action may go ahead, after asking where that is wanted.
 pub fn Shop.permit(s: Shop, name: str, input: str) needs { Machine } fails { Failed } {

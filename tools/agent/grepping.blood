@@ -7,7 +7,7 @@ namespace agent
 priv const PAGE: u64 = 20
 
 @derive(std.Json)
-priv struct Grep { pattern: str, regex: bool = false, path: str = "", case: bool = true, i: bool = false, skip: u64 = 0 }
+priv struct Grep { pattern: str, regex: bool = false, path: str = "", case: bool = true, i: bool = false, skip: u64 = 0, gitignore: bool = true }
 
 priv struct FileHits { path: str, lines: Vec<u64>, texts: Vec<str> }
 
@@ -35,14 +35,31 @@ pub fn Shop.grep(s: Shop, input: str) -> str needs { Machine } fails { Failed } 
     if places.is_empty() { places.push("") }
     let found: Vec<FileHits> = []
     let at_most = false
-    for path in places {
-        let words: Vec<str> = ["grep", "--limit", "2000"]
-        if a.regex || any_case { words.push("--regex") }
-        if !path.is_empty() { words.push("--path"); words.push(path.clone()) }
-        words.push("--")
-        let wanted = if a.regex { a.pattern.clone() } else { exactly(a.pattern) }
-        words.push(if any_case { "(?i)$wanted" } else if a.regex { wanted } else { a.pattern.clone() })
-        let out = s.index(words)?
+    for one in places {
+        // `file:50-100` searches those lines of the one file.
+        let p = Selected { path: one.clone(), ranges: [] }
+        if !one.is_empty() && s.run(["/bin/test", "-e", one.clone()], 10)?.code != 0 { p = picked(one) }
+        let path = p.path.clone()
+        let out: str = ""
+        if a.gitignore {
+            let words: Vec<str> = ["grep", "--limit", "2000"]
+            if a.regex || any_case { words.push("--regex") }
+            if !path.is_empty() { words.push("--path"); words.push(path.clone()) }
+            words.push("--")
+            let wanted = if a.regex { a.pattern.clone() } else { exactly(a.pattern) }
+            words.push(if any_case { "(?i)$wanted" } else if a.regex { wanted } else { a.pattern.clone() })
+            out = s.index(words)?
+        } else {
+            // The index holds no ignored files, so the system's grep reads them.
+            let words: Vec<str> = ["/usr/bin/grep", "-rnIH", "--exclude-dir=.git", if a.regex { "-E" } else { "-F" }]
+            if any_case { words.push("-i") }
+            words.push("-e")
+            words.push(a.pattern.clone())
+            words.push(if path.is_empty() { "." } else { path.clone() })
+            let ran = s.run(words, 60)?
+            if ran.code > 1 { fail Failed { why: clip(std.text.trim(ran.text), 500) } }
+            out = std.text.join([if l.starts_with("./") { l[2..l.len()].clone() } else { l.clone() } for l in std.text.lines(ran.text)], "\n")
+        }
         let n: u64 = 0
         for line in std.text.lines(out) {
             let first = std.text.find(line, ":") ?? continue
@@ -50,6 +67,9 @@ pub fn Shop.grep(s: Shop, input: str) -> str needs { Machine } fails { Failed } 
             let at = second ?? continue
             let row = std.num.parse_u64(line[first + 1..at]) ?? continue
             let file = line[0..first].clone()
+            let wanted = p.ranges.is_empty()
+            for r in p.ranges { if row >= r.0 && (row <= r.1 || r.1 == 0) { wanted = true } }
+            if !wanted { continue }
             n += 1
             if found.is_empty() || found[found.len() - 1].path != file { found.push(FileHits { path: file, lines: [], texts: [] }) }
             let k = found.len() - 1
