@@ -18,8 +18,10 @@ for n in 1 2 3; do echo 1 >/tmp/cpus/cpu$n/online; done
 export MV_CPUS=/tmp/cpus
 # A test that puts a program here gets it as the init of its machines.
 export MV_INIT=/tmp/fake-init
+# Where the sizes that balloons are asked for go.
+export MV_BALLOON=/tmp/balloon
 # As root, as the guest changes to the user it is asked for.
-sudo env MICROVM_HOME=$MICROVM_HOME MV_GUEST=$MV_GUEST MICROVM_KERNEL=$MICROVM_KERNEL MV_CPUS=$MV_CPUS MV_INIT=$MV_INIT "$top/microvm" serve --port 4999 >/tmp/serve.log 2>&1 &
+sudo env MICROVM_HOME=$MICROVM_HOME MV_GUEST=$MV_GUEST MICROVM_KERNEL=$MICROVM_KERNEL MV_CPUS=$MV_CPUS MV_INIT=$MV_INIT MV_BALLOON=$MV_BALLOON "$top/microvm" serve --port 4999 >/tmp/serve.log 2>&1 &
 for i in $(seq 50); do curl -s -o /dev/null http://127.0.0.1:4999/health && break; sleep 0.2; done
 mkdir -p /tmp/sdk && cp standin/*.mjs /tmp/sdk/ && cd /tmp/sdk
 npm i e2b@2.68.0 >/dev/null 2>&1

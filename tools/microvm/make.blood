@@ -66,6 +66,7 @@ priv struct Wish {
     bucket: Vec<str> = []
     /// No folder of the Mac at /work.
     bare: bool = false
+    mem_target: u64 = 0u64
 }
 
 priv fn kind_of(w: Wish, me: str) -> Kind needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
@@ -81,6 +82,7 @@ priv fn kind_of(w: Wish, me: str) -> Kind needs { Stay, std.sys.Tty } fails { Re
         if volume_mount(share) is .Some(m) { remote.push(m) } else { more.push(share) }
     }
     for b in w.bucket { remote.push(bucket_mount(b)?) }
+    if w.mem_target > 0u64 && (w.mem_target < 64u64 || w.mem_target >= w.memory) { fail Refused { why: "--mem-target is at least 64 and less than --memory" } }
     if more.len() > 15 { fail Refused { why: "a machine can have 16 folders" } }
     let .Some(snapshot) = w.from else {
         if w.own_disk && w.disk is .None { fail Refused { why: "--own-disk needs --disk" } }
@@ -95,6 +97,7 @@ priv fn kind_of(w: Wish, me: str) -> Kind needs { Stay, std.sys.Tty } fails { Re
             mac: if w.net { new_mac()? } else { "" },
             cpus: w.cpus,
             memory: w.memory,
+            mem_target: w.mem_target,
             kernel: guest_kernel()?,
         }
         if w.image is .Some(i) {
@@ -106,6 +109,7 @@ priv fn kind_of(w: Wish, me: str) -> Kind needs { Stay, std.sys.Tty } fails { Re
     let k = copy_of(snapshot)?
     if w.disk is .Some(_) || w.image is .Some(_) || w.own_disk { fail Refused { why: "a copy has the disk of its snapshot" } }
     if !more.is_empty() || !remote.is_empty() { fail Refused { why: "a copy has the folders and volumes of its snapshot; only /work can be another" } }
+    if w.mem_target > 0u64 { fail Refused { why: "a copy gives back memory as its snapshot did" } }
     if w.net && k.mac.is_empty() { fail Refused { why: "the snapshot was made without --net" } }
     for i in 0..k.remote.len() {
         if k.remote[i].mode == "overlay" { fail Refused { why: "a machine with an overlay bucket cannot be copied: what it wrote there is kept by it alone" } }

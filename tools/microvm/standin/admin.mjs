@@ -1357,6 +1357,36 @@ await step("an image with an init system has it as its first process", async () 
     execSync("sudo rm -f /tmp/fake-init /tmp/fake-init.up /tmp/fake-init.pid");
   }
 });
+await step("an idle machine gives back memory, and has it again for work", async () => {
+  const run = (words) =>
+    execSync(
+      `sudo env MICROVM_HOME=${process.env.MICROVM_HOME} MV_GUEST=${process.env.MV_GUEST} MICROVM_KERNEL=/bin/true MV_BALLOON=/tmp/balloon ${process.env.MICROVM_BIN} ${words}`,
+      { encoding: "utf8" },
+    );
+  const sizes = () =>
+    execSync("cat /tmp/balloon 2>/dev/null || true", { encoding: "utf8" })
+      .split("\n")
+      .filter(Boolean)
+      .map(Number);
+  execSync("sudo rm -f /tmp/balloon");
+  // More than the test machine uses, which is what the stand-in's guest reports.
+  run("start saver --memory 65536 --mem-target 100 --dir /tmp");
+  try {
+    for (let i = 0; i < 40 && sizes().length < 2; i++) await pause(500);
+    const [whole, shrunk] = sizes();
+    assert.equal(whole, 65536);
+    assert.ok(shrunk >= 128 && shrunk < 65536, `${sizes()}`);
+    run("exec saver -- true");
+    assert.equal(sizes().at(-1), 65536);
+    assert.throws(
+      () => run("start other --memory 512 --mem-target 512 --dir /tmp 2>&1"),
+      (e) => /less than --memory/.test(e.stdout),
+    );
+  } finally {
+    run("stop saver");
+    execSync("sudo rm -f /tmp/balloon");
+  }
+});
 await step("a snapshot of the disk alone is an image", async () => {
   const from = await Sandbox.create("base", { timeoutMs: 60_000 });
   const path = `/sandboxes/${from.sandboxId}`;

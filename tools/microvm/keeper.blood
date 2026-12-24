@@ -89,7 +89,7 @@ priv fn hold_in(dir: str, name: str) needs { Stay } fails { Refused, std.sys.IoE
     let log = zeros(4096)
     let log_n: u64 = 0
     let line: i32 = -1i32
-    let went = Machine.start(std.bytes.of_str(k.kernel), std.bytes.of_str(initrd), share_list(k), std.bytes.of_str(disk), k.own_disk, std.bytes.of_str(k.mac), k.cpus, k.memory, std.bytes.of_str(state), mut mark, mut mark_n, mut log, mut log_n, mut line)
+    let went = Machine.start(std.bytes.of_str(k.kernel), std.bytes.of_str(initrd), share_list(k), std.bytes.of_str(disk), k.own_disk, std.bytes.of_str(k.mac), k.cpus, k.memory, std.bytes.of_str(state), mut mark, mut mark_n, mut log, mut log_n, mut line, k.mem_target > 0u64)
     if went != 0i32 { fail Refused { why: "the machine did not ${if state.is_empty() { "start" } else { "go on" }}. ${std.text.from_utf8_lossy(log[0..log_n])}" } }
     let same: Vec<u8> = []
     same.push_bytes(mark[0..mark_n])
@@ -208,6 +208,11 @@ priv fn attend(h: Held, door: std.os.Fd, control: std.os.Fd, mut from_guest: Inb
     let sample_at = 0i64
     let sample: Vec<u8> = []
     let reason = ""
+    // What the machine may have now, in MiB, when its memory is given back; and
+    // what it last said it uses. One that went on may have been saved smaller.
+    let held = h.kind.memory
+    let used = 0u64
+    if h.kind.mem_target > 0u64 { Machine.balloon(held) }
     let last_use = std.sys.Clock.wall().ns
     let since = last_use
     while Machine.alive() {
@@ -225,7 +230,12 @@ priv fn attend(h: Held, door: std.os.Fd, control: std.os.Fd, mut from_guest: Inb
         while next_frame(mut from_guest) is .Some(f) {
             if f.channel == SAMPLER {
                 if f.kind == OUT { sample.push_bytes(f.body.view_of()) }
-                if f.kind == EXIT { record_metrics(h.dir, std.text.from_utf8_lossy(sample.view_of())) }
+                if f.kind == EXIT {
+                    let said = std.text.from_utf8_lossy(sample.view_of())
+                    let made = try std.json.decode<Metrics>(said)
+                    if made is .Ok(m) { used = m.memUsed / 1_048_576u64 }
+                    record_metrics(h.dir, said)
+                }
                 continue
             }
             if who_has(peers.view_of(), f.channel) is .Some(i) {
@@ -325,6 +335,13 @@ priv fn attend(h: Held, door: std.os.Fd, control: std.os.Fd, mut from_guest: Inb
         for p in peers { if !p.quiet { busy = true } }
         if busy { last_use = std.sys.Clock.wall().ns }
         let idle = (std.sys.Clock.wall().ns - last_use) / 1_000_000_000
+        // Some seconds without anything to do, and the guest says what it uses:
+        // the rest goes back to the Mac, until there is something to do again.
+        if h.kind.mem_target > 0u64 {
+            let want = if busy || idle < SAMPLE_EVERY || used == 0u64 { h.kind.memory } else { std.num.min(h.kind.memory, std.num.max(h.kind.mem_target, used + 128u64)) }
+            // Small changes are not worth the guest's work.
+            if want != held && (want == h.kind.memory || want + 32u64 < held || want > held + 32u64) { held = want; Machine.balloon(held) }
+        }
         // The one command has been run, or whoever wanted that never came.
         if h.kind.once && peers.is_empty() && (served || idle >= 10) { ending = .Some(.Over) }
         if ending is .None && h.kind.idle > 0 && idle >= h.kind.idle.to_i64() {

@@ -30,6 +30,9 @@ pub struct Kind {
     pub mac: str = ""
     pub cpus: u32 = 2
     pub memory: u64 = 512
+    /// While it has nothing to do, its memory shrinks to what it uses and no
+    /// less than this, in MiB; 0 for never.
+    pub mem_target: u64 = 0
     pub kernel: str = ""
     /// The framework's name for this machine, in hex.
     pub mark: str = ""

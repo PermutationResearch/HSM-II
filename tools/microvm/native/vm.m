@@ -110,7 +110,7 @@ static NSArray *folders(const uint8_t *shares, size_t n) {
 int mv_start(const uint8_t *kernel, size_t kernel_n, const uint8_t *initrd, size_t initrd_n, const uint8_t *shares, size_t shares_n,
              const uint8_t *disk, size_t disk_n, bool own_disk, const uint8_t *mac, size_t mac_n, uint32_t cpus, uint64_t memory_mib,
              const uint8_t *state, size_t state_n, uint8_t *mark, size_t mark_cap, uint64_t *mark_n,
-             uint8_t *log, size_t log_cap, uint64_t *log_n, int32_t *line) {
+             uint8_t *log, size_t log_cap, uint64_t *log_n, int32_t *line, bool balloon) {
   @autoreleasepool {
     NSError *e = nil;
     int ends[2];
@@ -129,6 +129,8 @@ int mv_start(const uint8_t *kernel, size_t kernel_n, const uint8_t *initrd, size
     c.memorySize = memory_mib << 20;
     c.entropyDevices = @[ [[VZVirtioEntropyDeviceConfiguration alloc] init] ];
     c.serialPorts = @[ port(nil, [NSFileHandle fileHandleForWritingAtPath:@"/dev/null"]), port(guest_end, guest_end) ];
+    // Only when asked for, as a saved machine goes on with the same devices.
+    if (balloon) c.memoryBalloonDevices = @[ [[VZVirtioTraditionalMemoryBalloonDeviceConfiguration alloc] init] ];
     c.directorySharingDevices = folders(shares, shares_n);
     if (disk_n) {
       VZDiskImageStorageDeviceAttachment *image = [[VZDiskImageStorageDeviceAttachment alloc] initWithURL:file(disk, disk_n)
@@ -175,6 +177,17 @@ int mv_start(const uint8_t *kernel, size_t kernel_n, const uint8_t *initrd, size
     if (e) return refuse(e, log, log_cap, log_n);
     *line = ends[0];
     return DONE;
+  }
+}
+
+// How much of its memory the machine may have now; the guest gives up the rest.
+void mv_balloon(uint64_t mib) {
+  @autoreleasepool {
+    dispatch_sync(queue, ^{
+      for (VZMemoryBalloonDevice *d in vm.memoryBalloonDevices)
+        if ([d isKindOfClass:[VZVirtioTraditionalMemoryBalloonDevice class]])
+          ((VZVirtioTraditionalMemoryBalloonDevice *)d).targetVirtualMachineMemorySize = mib << 20;
+    });
   }
 }
 

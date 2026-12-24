@@ -54,7 +54,7 @@ static pid_t guest;
 int mv_start(const uint8_t *kernel, size_t kernel_n, const uint8_t *initrd, size_t initrd_n, const uint8_t *shares, size_t shares_n,
              const uint8_t *disk, size_t disk_n, bool own_disk, const uint8_t *mac, size_t mac_n, uint32_t cpus, uint64_t memory_mib,
              const uint8_t *state, size_t state_n, uint8_t *mark, size_t mark_cap, uint64_t *mark_n,
-             uint8_t *log, size_t log_cap, uint64_t *log_n, int32_t *line) {
+             uint8_t *log, size_t log_cap, uint64_t *log_n, int32_t *line, bool balloon) {
   // So that a test can see starts wait for one another.
   const char *slow = getenv("MV_START_MS");
   if (slow) usleep(atoi(slow) * 1000);
@@ -103,6 +103,13 @@ int mv_save(const uint8_t *path, size_t path_n, uint8_t *log, size_t log_cap, ui
   close(fd);
   if (!ok) *log_n = snprintf((char *)log, log_cap, "cannot write the state");
   return !ok;
+}
+
+// Each size asked for, on a line of the file a test names.
+void mv_balloon(uint64_t mib) {
+  const char *to = getenv("MV_BALLOON");
+  int fd = to ? open(to, O_WRONLY | O_CREAT | O_APPEND, 0666) : -1;
+  if (fd >= 0) { dprintf(fd, "%llu\n", (unsigned long long)mib); close(fd); }
 }
 
 bool mv_go_on(void) { return true; }

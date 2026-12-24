@@ -3,11 +3,12 @@ namespace microvm
 priv extern service Machine {
     fn guest(mut out: [u8]) -> u64 = "mv_guest"
     fn user() -> u32 = "getuid"
-    fn start(kernel: [u8], initrd: [u8], shares: [u8], disk: [u8], own_disk: bool, mac: [u8], cpus: u32, memory_mib: u64, state: [u8], mut mark: [u8], mut mark_n: u64, mut log: [u8], mut log_n: u64, mut line: i32) -> i32 = "mv_start"
+    fn start(kernel: [u8], initrd: [u8], shares: [u8], disk: [u8], own_disk: bool, mac: [u8], cpus: u32, memory_mib: u64, state: [u8], mut mark: [u8], mut mark_n: u64, mut log: [u8], mut log_n: u64, mut line: i32, balloon: bool) -> i32 = "mv_start"
     fn save(path: [u8], mut log: [u8], mut log_n: u64) -> i32 = "mv_save"
     fn go_on() -> bool = "mv_go_on"
     fn alive() -> bool = "mv_alive"
     fn end() = "mv_end"
+    fn balloon(mib: u64) = "mv_balloon"
     fn clone(from: [u8], to: [u8]) -> bool = "mv_clone"
     fn wait(fds: [i32], wants: [u8], mut came: [u8], ms: i32) -> i32 = "mv_wait"
 }
@@ -119,6 +120,8 @@ priv enum Command {
         volume: Vec<str>,
         @cli.Command(help: "A bucket, as s3://BUCKET/PREFIX:/PLACE[:ro|:overlay|:rw]; may be given again")
         bucket: Vec<str>,
+        @cli.Command(help: "While it has nothing to do, give back memory down to what it uses, but keep this much in MiB; 0 for never", long: "mem-target", default: "0")
+        mem_target: u64,
     },
     /// Run a command in a machine that stays; a paused one goes on first.
     Exec {
@@ -422,9 +425,9 @@ priv fn run(command: Command) -> u8 needs { Serving, std.sys.Dns } fails { Refus
             begin(name, k, me)?
             return exec(name, o, input, if terminal { 0u32 } else { seconds }, me)?
         },
-        .Start { name, dir, rw, share, disk, image, own_disk, net, cpus, memory, from, idle, minutes, seconds, at_end, tag, count, volume, bucket } => {
+        .Start { name, dir, rw, share, disk, image, own_disk, net, cpus, memory, from, idle, minutes, seconds, at_end, tag, count, volume, bucket, mem_target } => {
             let life = life_of(minutes, seconds, at_end, tag, volume, from ?? image ?? "")?
-            start_some(name, count, Wish { dir: dir.clone(), rw, share: share.clone(), disk: disk.clone(), image: image.clone(), own_disk, net, cpus, memory, from: from.clone(), volume: volume.clone(), bucket: bucket.clone() }, life, idle, me)?
+            start_some(name, count, Wish { dir: dir.clone(), rw, share: share.clone(), disk: disk.clone(), image: image.clone(), own_disk, net, cpus, memory, from: from.clone(), volume: volume.clone(), bucket: bucket.clone(), mem_target }, life, idle, me)?
         },
         .Exec { name, env, folder, user, root, input, terminal, detach, seconds, words } => {
             let o = order_of(words, env, folder, if root { "root" } else { user ?? "" }, terminal)?
