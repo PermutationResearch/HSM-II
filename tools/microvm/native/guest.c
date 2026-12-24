@@ -17,6 +17,9 @@ extern void *memcpy(void *, const void *, size_t), *memset(void *, int, size_t);
 extern size_t strlen(const char *);
 extern int strcmp(const char *, const char *), strncmp(const char *, const char *, size_t), closedir(void *);
 extern int rmdir(const char *), link(const char *, const char *), mknod(const char *, unsigned, unsigned long), lchown(const char *, unsigned, unsigned), utimensat(int, const char *, const long *, int);
+extern int statfs(const char *, void *), usleep(unsigned), rename(const char *, const char *), *__errno_location(void);
+extern int inotify_init1(int), inotify_add_watch(int, const char *, unsigned);
+extern char *getenv(const char *);
 extern char **environ;
 
 enum { RDONLY = 0, WRONLY = 1, RDWR = 2, CREATE = 0100, EXCL = 0200, NOCTTY = 0400, NONBLOCK = 04000, CLOEXEC = 02000000 };
@@ -560,6 +563,356 @@ static int join_port(int port) {
   return 0;
 }
 
+// A small printf: the whole one needs more of a compiler than we have here.
+// It knows %s, %c, %u, %lu and %04x, and returns the length it wanted.
+static int snprintf(char *to, size_t cap, const char *f, ...) {
+  __builtin_va_list list;
+  __builtin_va_start(list, f);
+  size_t n = 0;
+#define PUT(c) do { if (n + 1 < cap) to[n] = (c); n++; } while (0)
+  for (; *f; f++) {
+    if (*f != '%') { PUT(*f); continue; }
+    f++;
+    if (*f == 's') { for (const char *s = __builtin_va_arg(list, const char *); *s; s++) PUT(*s); continue; }
+    if (*f == 'c') { PUT((char)__builtin_va_arg(list, int)); continue; }
+    int hex = 0, wide = 0, width = 0;
+    while (*f >= '0' && *f <= '9') width = width * 10 + (*f++ - '0');
+    if (*f == 'l') { wide = 1; f++; }
+    hex = *f == 'x';
+    unsigned long v = wide ? __builtin_va_arg(list, unsigned long) : __builtin_va_arg(list, unsigned);
+    char digits[24];
+    int k = 0;
+    do { digits[k++] = "0123456789abcdef"[v % (hex ? 16 : 10)]; v /= hex ? 16 : 10; } while (v);
+    while (k < width) digits[k++] = '0';
+    while (k) PUT(digits[--k]);
+  }
+#undef PUT
+  if (cap) to[n < cap ? n : cap - 1] = 0;
+  __builtin_va_end(list);
+  return n;
+}
+
+// Files and their listing, for the server ------------------------------------------
+// What goes wrong is told by the exit code, as the system numbers it.
+
+static int failed(const char *what, const char *path) {
+  int e = *__errno_location();
+  complain(what, path);
+  return e > 0 && e < 120 ? e : 1;
+}
+
+// A path as given, or below the home folder.
+static int full_path(const char *p, char *to, size_t cap) {
+  const char *home = getenv("HOME");
+  if (p[0] == '~' && (p[1] == '/' || !p[1])) p += p[1] ? 2 : 1;
+  int n = p[0] == '/' ? snprintf(to, cap, "%s", p) : snprintf(to, cap, "%s/%s", home ? home : "/tmp", p);
+  if (n < 0 || (size_t)n >= cap) return 0;
+  while (n > 1 && to[n - 1] == '/') to[--n] = 0;
+  return 1;
+}
+
+// Text as it stands in JSON, without the quotes.
+static void escaped(const char *s) {
+  char buf[512];
+  int n = 0;
+  for (; *s; s++) {
+    unsigned char c = *s;
+    if (n > 500) { whole(1, buf, n); n = 0; }
+    if (c == '"' || c == '\\') { buf[n++] = '\\'; buf[n++] = c; }
+    else if (c < 32) n += snprintf(buf + n, 8, "\\%c%04x", 'u', c);
+    else buf[n++] = c;
+  }
+  whole(1, buf, n);
+}
+
+static void field(const char *name, const char *value) {
+  say(1, ",\""); say(1, name); say(1, "\":\""); escaped(value); say(1, "\"");
+}
+
+// The name of a user or group by its number.
+static void name_of(const char *file, unsigned id, char *out, size_t cap) {
+  static char text[1 << 16];
+  int f = open(file, RDONLY | CLOEXEC);
+  long have = 0, got;
+  while (f >= 0 && (got = read(f, text + have, sizeof text - 1 - have)) > 0) have += got;
+  close(f);
+  text[have] = 0;
+  snprintf(out, cap, "%u", id);
+  for (char *l = text; *l; ) {
+    char *e = l, *part[3] = {l, 0, 0};
+    int parts = 1;
+    for (; *e && *e != '\n'; e++) if (*e == ':' && parts < 3) part[parts++] = e + 1;
+    if (parts == 3 && (unsigned)atoi(part[2]) == id) {
+      size_t n = part[1] - l - 1;
+      if (n < cap) { memcpy(out, l, n); out[n] = 0; }
+      return;
+    }
+    l = *e ? e + 1 : e;
+  }
+}
+
+// One line of JSON about a file.
+static int entry(const char *path) {
+  byte s[256], behind[256];
+  static char to[4096];
+  if (lstat(path, s)) return -1;
+  unsigned mode, uid, gid;
+  unsigned long size, when;
+  memcpy(&mode, s + 16, 4);
+  int is_link = (mode & 0170000) == 0120000;
+  long n = 0;
+  if (is_link) {
+    n = readlink(path, to, sizeof to - 1);
+    if (!stat(path, behind)) memcpy(s, behind, sizeof s);
+    memcpy(&mode, s + 16, 4);
+  }
+  to[n < 0 ? 0 : n] = 0;
+  memcpy(&uid, s + 24, 4);
+  memcpy(&gid, s + 28, 4);
+  memcpy(&size, s + 48, 8);
+  memcpy(&when, s + 88, 8);
+  unsigned kind = mode & 0170000;
+  const char *name = path + strlen(path);
+  while (name > path && name[-1] != '/') name--;
+  say(1, "{\"name\":\""); escaped(name); say(1, "\"");
+  field("type", kind == 0040000 ? "FILE_TYPE_DIRECTORY" : kind == 0100000 ? "FILE_TYPE_FILE" : "FILE_TYPE_SYMLINK");
+  field("path", path);
+  char number[32], letters[11] = "----------", owner[64], group[64];
+  letters[0] = is_link ? 'L' : kind == 0040000 ? 'd' : '-';
+  for (int i = 0; i < 9; i++) if (mode & (0400 >> i)) letters[i + 1] = "rwx"[i % 3];
+  name_of("/etc/passwd", uid, owner, sizeof owner);
+  name_of("/etc/group", gid, group, sizeof group);
+  snprintf(number, sizeof number, "%lu", size);
+  field("size", number);
+  field("permissions", letters);
+  field("owner", owner);
+  field("group", group);
+  if (is_link) field("symlinkTarget", to);
+  char rest[96];
+  int k = snprintf(rest, sizeof rest, ",\"mode\":%u,\"mtime\":%lu,\"isSymlink\":%s}\n", mode & 07777, when, is_link ? "true" : "false");
+  whole(1, rest, k);
+  return 0;
+}
+
+static int list_dir(char *path, size_t at, int depth) {
+  void *d = opendir(path);
+  if (!d) return failed("list", path);
+  for (char *e; (e = readdir(d)); ) {
+    char *name = e + 19;
+    if (!strcmp(name, ".") || !strcmp(name, "..")) continue;
+    size_t n = strlen(name);
+    if (at + n + 2 >= 4096) continue;
+    path[at] = '/';
+    memcpy(path + at + 1, name, n + 1);
+    byte s[256];
+    unsigned mode = 0;
+    if (!entry(path) && depth > 1 && !lstat(path, s)) {
+      memcpy(&mode, s + 16, 4);
+      if ((mode & 0170000) == 0040000) list_dir(path, at + 1 + n, depth - 1);
+    }
+    path[at] = 0;
+  }
+  closedir(d);
+  return 0;
+}
+
+static void parents(char *path) {
+  size_t n = strlen(path);
+  while (n && path[n - 1] != '/') n--;
+  if (n > 1) { path[n - 1] = 0; folders_to(path); path[n - 1] = '/'; }
+}
+
+static int pour(int from, int to) {
+  static char piece[65536];
+  long n;
+  while ((n = read(from, piece, sizeof piece)) > 0) if (!whole(to, piece, n)) return 0;
+  return n == 0;
+}
+
+static int plain_file(const char *path) {
+  byte s[256];
+  unsigned mode;
+  if (stat(path, s)) return -1;
+  memcpy(&mode, s + 16, 4);
+  return (mode & 0170000) == 0100000;
+}
+
+static int files(const char *what, char **w) {
+  static char a[4096], b[4096];
+  if (!w[0] || !full_path(w[0], a, sizeof a)) return 22;
+  if (!strcmp(what, "stat")) return entry(a) ? failed("find", a) : 0;
+  if (!strcmp(what, "list")) {
+    int depth = w[1] ? atoi(w[1]) : 1;
+    if (is_folder(a) == 0) { if (plain_file(a) < 0) return failed("find", a); return 20; }
+    return list_dir(a, strlen(a), depth < 1 ? 1 : depth);
+  }
+  if (!strcmp(what, "mkdir")) {
+    if (is_folder(a)) return 17;
+    parents(a);
+    if (mkdir(a, 0755)) return failed("make", a);
+    return entry(a);
+  }
+  if (!strcmp(what, "move")) {
+    if (!w[1] || !full_path(w[1], b, sizeof b)) return 22;
+    parents(b);
+    if (rename(a, b)) return failed("move", a);
+    return entry(b);
+  }
+  if (!strcmp(what, "remove")) {
+    byte s[256];
+    if (lstat(a, s)) return failed("find", a);
+    if (strlen(a) < 2) return 22;
+    tear_down(a, strlen(a));
+    return lstat(a, s) ? 0 : failed("remove", a);
+  }
+  if (!strcmp(what, "cat")) {
+    int kind = plain_file(a);
+    if (kind < 0) return failed("find", a);
+    if (!kind) return 21;
+    int f = open(a, RDONLY | CLOEXEC);
+    if (f < 0) return failed("read", a);
+    return !pour(f, 1);
+  }
+  if (!strcmp(what, "put")) {
+    if (is_folder(a)) return 21;
+    parents(a);
+    int f = open(a, WRONLY | CREATE | CLOEXEC | 01000 /* empty it */, 0644);
+    if (f < 0) return failed("write", a);
+    if (!pour(0, f)) return failed("write", a);
+    close(f);
+    return entry(a);
+  }
+  if (!strcmp(what, "compose")) { // w: the result, then its pieces, which go
+    parents(a);
+    int f = open(a, WRONLY | CREATE | CLOEXEC | 01000, 0644);
+    if (f < 0) return failed("write", a);
+    for (int i = 1; w[i]; i++) {
+      if (!full_path(w[i], b, sizeof b)) return 22;
+      int from = open(b, RDONLY | CLOEXEC);
+      if (from < 0) return failed("read", b);
+      if (!pour(from, f)) return failed("write", a);
+      close(from);
+    }
+    close(f);
+    for (int i = 1; w[i]; i++) if (full_path(w[i], b, sizeof b)) unlink(b);
+    return entry(a);
+  }
+  return 127;
+}
+
+// Watching a folder ---------------------------------------------------------------
+
+static char watched_at[512][512]; // the folder of each watch, below the top one
+
+static void add_watch(int in, const char *top, const char *below, int recursive) {
+  static char path[4096];
+  if (strlen(below) >= 500) return;
+  snprintf(path, sizeof path, "%s%s%s", top, *below ? "/" : "", below);
+  // made, removed, changed, moved away, moved here, attributes
+  int w = inotify_add_watch(in, path, 0x100 | 0x200 | 0x2 | 0x40 | 0x80 | 0x4);
+  if (w < 1 || w >= 512) return;
+  memcpy(watched_at[w], below, strlen(below) + 1);
+  if (!recursive) return;
+  void *d = opendir(path);
+  if (!d) return;
+  for (char *e; (e = readdir(d)); ) {
+    if (!strcmp(e + 19, ".") || !strcmp(e + 19, "..") || e[18] != 4) continue;
+    char next[512];
+    if (snprintf(next, sizeof next, "%s%s%s", below, *below ? "/" : "", e + 19) < 500) add_watch(in, top, next, 1);
+  }
+  closedir(d);
+}
+
+// A line of JSON for each change, until it is stopped.
+static int watch(char **w) {
+  static char top[4096], buffer[8192], name[1024];
+  if (!w[0] || !full_path(w[0], top, sizeof top)) return 22;
+  int recursive = w[1] && w[1][0] == '1';
+  if (!is_folder(top)) return plain_file(top) < 0 ? failed("find", top) : 20;
+  int in = inotify_init1(CLOEXEC);
+  add_watch(in, top, "", recursive);
+  say(1, "{}\n"); // it watches from now on
+  for (;;) {
+    long n = read(in, buffer, sizeof buffer);
+    if (n <= 0) return 1;
+    for (long at = 0; at + 16 <= n; ) {
+      int wd;
+      unsigned mask, len;
+      memcpy(&wd, buffer + at, 4);
+      memcpy(&mask, buffer + at + 4, 4);
+      memcpy(&len, buffer + at + 12, 4);
+      const char *file = len ? buffer + at + 16 : "";
+      at += 16 + len;
+      if (wd < 1 || wd >= 512 || !len) continue;
+      snprintf(name, sizeof name, "%s%s%s", watched_at[wd], *watched_at[wd] ? "/" : "", file);
+      const char *kind = mask & 0x100 ? "EVENT_TYPE_CREATE" : mask & 0x200 ? "EVENT_TYPE_REMOVE" : mask & 0x2 ? "EVENT_TYPE_WRITE" :
+        mask & 0x40 ? "EVENT_TYPE_RENAME" : mask & 0x80 ? "EVENT_TYPE_CREATE" : "EVENT_TYPE_CHMOD";
+      say(1, "{\"name\":\""); escaped(name); say(1, "\""); field("type", kind); say(1, "}\n");
+      if (recursive && (mask & 0x40000000) && (mask & (0x100 | 0x80))) add_watch(in, top, name, 1);
+    }
+  }
+}
+
+// How busy the machine is -------------------------------------------------------
+
+static long read_file(const char *path, char *text, size_t cap) {
+  int f = open(path, RDONLY | CLOEXEC);
+  long have = 0, got;
+  while (f >= 0 && (got = read(f, text + have, cap - 1 - have)) > 0) have += got;
+  close(f);
+  text[have] = 0;
+  return have;
+}
+
+// The ticks of all processors together: all, and those in which they did nothing.
+static void ticks(unsigned long *all, unsigned long *idle) {
+  static char text[8192];
+  read_file("/proc/stat", text, sizeof text);
+  *all = *idle = 0;
+  const char *p = text + 3;
+  for (int i = 0; i < 8 && *p && *p != '\n'; i++) {
+    while (*p == ' ') p++;
+    unsigned long v = 0;
+    while (*p >= '0' && *p <= '9') v = v * 10 + (*p++ - '0');
+    *all += v;
+    if (i == 3 || i == 4) *idle += v;
+  }
+}
+
+static unsigned long meminfo(const char *text, const char *key) {
+  size_t n = strlen(key);
+  for (const char *l = text; *l; l++) {
+    if (!strncmp(l, key, n)) {
+      unsigned long v = 0;
+      for (l += n; *l == ' '; l++) {}
+      while (*l >= '0' && *l <= '9') v = v * 10 + (*l++ - '0');
+      return v * 1024;
+    }
+    while (*l && *l != '\n') l++;
+    if (!*l) break;
+  }
+  return 0;
+}
+
+static int metrics(void) {
+  static char text[8192];
+  unsigned long all, idle, then_all, then_idle, cpus = 0;
+  ticks(&all, &idle);
+  usleep(200000);
+  ticks(&then_all, &then_idle);
+  read_file("/proc/stat", text, sizeof text);
+  for (const char *l = text; *l; l++) if (!strncmp(l, "cpu", 3) && l[3] >= '0' && l[3] <= '9' && (l == text || l[-1] == '\n')) cpus++;
+  unsigned long span = then_all - all, busy = span - (then_idle - idle);
+  read_file("/proc/meminfo", text, sizeof text);
+  unsigned long total = meminfo(text, "MemTotal:"), free_now = meminfo(text, "MemAvailable:"), cache = meminfo(text, "Cached:");
+  unsigned long disk[15] = {0};
+  if (statfs("/", disk) || !disk[2]) statfs("/tmp", disk);
+  char out[512];
+  int n = snprintf(out, sizeof out, "{\"cpuCount\":%lu,\"cpuUsedPct\":%lu.%lu,\"memTotal\":%lu,\"memUsed\":%lu,\"memCache\":%lu,\"diskTotal\":%lu,\"diskUsed\":%lu}\n",
+    cpus, span ? busy * 100 / span : 0, span ? busy * 1000 / span % 10 : 0, total, total - free_now, cache, disk[2] * disk[1], (disk[2] - disk[3]) * disk[1]);
+  return !whole(1, out, n);
+}
+
 static int ourselves(char **w) {
   static char path[4400];
   if (!strcmp(w[0], "\1give") && w[1]) { size_t n = strlen(w[1]); if (n > 4000) return 1; memcpy(path, w[1], n + 1); while (n > 1 && path[n - 1] == '/') path[--n] = 0; return give(path, n, n); }
@@ -568,6 +921,9 @@ static int ourselves(char **w) {
   if (!strcmp(w[0], "\1folder") && w[1]) { folders_to(w[1]); return !is_folder(w[1]); }
   if (!strcmp(w[0], "\1sync")) { sync(); return 0; }
   if (!strcmp(w[0], "\1join") && w[1]) return join_port(atoi(w[1]));
+  if (!strncmp(w[0], "\1file-", 6)) return files(w[0] + 6, w + 1);
+  if (!strcmp(w[0], "\1watch")) return watch(w + 1);
+  if (!strcmp(w[0], "\1metrics")) return metrics();
   return 127;
 }
 

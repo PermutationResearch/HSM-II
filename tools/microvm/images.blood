@@ -200,7 +200,7 @@ pub fn pull(text: str, name: str, size: u64, me: str) needs { Stay, std.sys.Tty 
     let disk = std.path.join(whole, "disk")
     blank_disk(disk, size)?
     let machine = "run-${std.sys.Clock.wall().ns}"
-    begin(machine, Kind { disk: disk.clone(), own_disk: true, kernel: guest_kernel()?, memory: 1024 }, me)?
+    begin(machine, Kind { disk: disk.clone(), own_disk: true, kernel: guest_kernel()?, memory: 1024, quiet: true }, me)?
     defer { let _ = try std.sys.Fs.remove(std.path.join(work, "layer")); quietly_stop(machine) }
     let n: u64 = 0
     for l in m.layers {

@@ -147,11 +147,14 @@ pub struct Order {
     pub user: str = ""
     pub terminal: bool = false
     pub detached: bool = false
+    /// Does not count as use of the machine, so that it may still pause itself.
+    pub quiet: bool = false
     pub rows: u16 = 24u16
     pub cols: u16 = 80u16
 }
 
 priv const DETACHED: u8 = 4u8
+priv const QUIET: u8 = 32u8
 
 priv fn two(n: u16) -> [u8; 2] { [(n & 255u16).to_u8(), (n >> 8u16).to_u8()] }
 
@@ -165,7 +168,7 @@ priv fn number(b: [u8]) -> u64 {
 
 pub fn order_bytes(o: Order) -> Vec<u8> {
     let out: Vec<u8> = []
-    out.push((if o.terminal { 2u8 } else { 0u8 }) | (if o.detached { DETACHED } else { 0u8 }))
+    out.push((if o.terminal { 2u8 } else { 0u8 }) | (if o.detached { DETACHED } else { 0u8 }) | (if o.quiet { QUIET } else { 0u8 }))
     out.push_bytes(two(o.rows)[0..2])
     out.push_bytes(two(o.cols)[0..2])
     let all: Vec<str> = [o.user.clone(), o.folder.clone()]

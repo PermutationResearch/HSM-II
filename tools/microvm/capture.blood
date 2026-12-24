@@ -1,0 +1,49 @@
+/// Commands of our own in a machine, and what they say.
+namespace microvm
+
+/// What a command said, for our own use.
+pub struct Said { pub code: u8, pub out: Vec<u8>, pub err: Vec<u8> }
+
+/// Runs a command and keeps what it says, 16 MiB of it at most.
+pub fn capture(name: str, move o: Order, me: str) -> Said needs { Stay } fails { Refused, std.sys.IoError } {
+    let c = command_in(name, move o, me)?
+    defer { leave(c.line) }
+    let _ = send(c.line, IN, [])
+    let said = Said { code: 125u8, out: [], err: [] }
+    let end = std.sys.Clock.wall().ns + 60_000_000_000
+    while true {
+        while next_piece(mut c)? is .Some(f) {
+            if said.out.len() + said.err.len() > 16_777_216 { fail Refused { why: "the machine said too much" } }
+            if f.kind == ERR { said.err.push_bytes(f.body.view_of()) } else { said.out.push_bytes(f.body.view_of()) }
+        }
+        if c.over { break }
+        if std.sys.Clock.wall().ns > end { fail Refused { why: "the machine did not answer within a minute" } }
+        if wait([c.line], [TO_READ], 1000i32)[0] != 0u8 && !hear(c.line, mut c.box) && c.box.at >= c.box.held.len() { fail Refused { why: "the machine has ended" } }
+    }
+    said.code = c.code
+    said
+}
+
+@derive(std.Json)
+pub struct Metrics {
+    pub cpuCount: u64 = 0u64
+    pub cpuUsedPct: f64 = 0.0f64
+    pub memTotal: u64 = 0u64
+    pub memUsed: u64 = 0u64
+    pub memCache: u64 = 0u64
+    pub diskTotal: u64 = 0u64
+    pub diskUsed: u64 = 0u64
+    pub timestamp: str = ""
+    pub timestampUnix: i64 = 0i64
+}
+
+/// What a running machine uses. A paused one is not woken for it, and asking
+/// does not count as use.
+pub fn metrics_of(name: str, me: str) -> Metrics needs { Stay } fails { Refused, std.sys.IoError } {
+    if doing(name) is .None { fail Refused { why: "$name does not run" } }
+    let said = capture(name, Order { words: ["\x01metrics"], folder: "/", user: "root", quiet: true }, me)?
+    let m = std.json.decode<Metrics>(std.text.from_utf8_lossy(said.out.view_of())) ?? fail Refused { why: "$name gave no numbers" }
+    m.timestamp = time_text()
+    m.timestampUnix = now_s()
+    m
+}

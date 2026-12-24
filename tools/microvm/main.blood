@@ -54,6 +54,8 @@ priv enum Command {
         input: bool,
         @cli.Command(help: "Give it this terminal, as for a shell")
         terminal: bool,
+        @cli.Command(help: "A named volume, as NAME:/PLACE or NAME:/PLACE:ro; may be given again")
+        volume: Vec<str>,
         @cli.Command(help: "Stop it after this many seconds, 0 for never", default: "300")
         seconds: u32,
         @cli.Command(positional: true)
@@ -85,6 +87,18 @@ priv enum Command {
         from: Option<str>,
         @cli.Command(help: "Pause it after so many seconds without a command, 0 for never", default: "0")
         idle: u32,
+        @cli.Command(help: "How long it may live, in minutes, 0 for as long as it likes", default: "0")
+        minutes: u64,
+        @cli.Command(help: "The same in seconds; both are added", default: "0")
+        seconds: u64,
+        @cli.Command(help: "What happens when that time is over: kill or pause", long: "at-end", default: "kill")
+        at_end: str,
+        @cli.Command(help: "A tag, as KEY=VALUE; may be given again")
+        tag: Vec<str>,
+        @cli.Command(help: "So many alike, called NAME-1 and so on", default: "1")
+        count: u32,
+        @cli.Command(help: "A named volume, as NAME:/PLACE or NAME:/PLACE:ro; may be given again")
+        volume: Vec<str>,
     },
     /// Run a command in a machine that stays; a paused one goes on first.
     Exec {
@@ -196,113 +210,58 @@ priv enum Command {
     /// Throw a snapshot away.
     Forget { @cli.Command(positional: true) snapshot: str },
     /// Machines and snapshots.
-    List { json: bool },
+    List {
+        json: bool,
+        @cli.Command(help: "Only those with this tag, as KEY=VALUE; may be given again")
+        tag: Vec<str>,
+        @cli.Command(help: "Only those that are running, paused, lost or snapshot")
+        state: Option<str>,
+    },
+    /// Give a machine that runs a new end, counted from now; 0 takes it away.
+    Timeout {
+        @cli.Command(positional: true)
+        name: str,
+        @cli.Command(default: "0")
+        minutes: u64,
+        @cli.Command(default: "0")
+        seconds: u64,
+        @cli.Command(help: "kill or pause; by default what it was", long: "at-end")
+        at_end: Option<str>,
+    },
+    /// Copies of a running machine, as it is now.
+    Fork {
+        @cli.Command(positional: true)
+        name: str,
+        @cli.Command(help: "What to call them, by default NAME-copy", long: "as")
+        own: Option<str>,
+        @cli.Command(default: "1")
+        count: u32,
+        @cli.Command(help: "Let them change the folder")
+        rw: bool,
+        @cli.Command(help: "A tag, as KEY=VALUE; may be given again")
+        tag: Vec<str>,
+    },
+    /// The processors, memory and disk that a running machine uses.
+    Metrics { @cli.Command(positional: true) name: str, json: bool },
+    /// What has happened to machines, or to one.
+    Events { @cli.Command(positional: true) name: Option<str>, json: bool },
+    /// Named volumes: create, list or remove.
+    Volume { @cli.Command(positional: true) action: str, @cli.Command(positional: true) name: Option<str> },
+    /// Addresses that are told of events: add URL, list or remove ID.
+    Webhook {
+        @cli.Command(positional: true)
+        action: str,
+        @cli.Command(positional: true)
+        what: Option<str>,
+        @cli.Command(help: "Only this kind of event, such as sandbox.lifecycle.killed; may be given again")
+        event: Vec<str>,
+        @cli.Command(help: "What it signs with; by default a new one, which is printed")
+        secret: Option<str>,
+    },
+    @cli.Command(hidden: true)
+    Deliver { @cli.Command(positional: true) event: str, @cli.Command(positional: true) hook: str },
     @cli.Command(hidden: true)
     Hold { @cli.Command(positional: true) name: str },
-}
-
-priv fn full(path: str) -> str needs { std.sys.Fs } fails { Refused } {
-    try { std.sys.Fs.resolve(path)? } catch { std.sys.IoError { kind, .. } => fail Refused { why: "$path: ${kind.message()}" } }
-}
-
-/// A folder that holds the home folder holds every key and password file.
-pub fn too_wide(folder: str, home: str) -> bool {
-    folder == "/" || home == folder || home.starts_with("$folder/")
-}
-
-priv fn zeros(n: u64) -> Vec<u8> { Vec.filled(n, 0u8) }
-
-/// The folder a machine is to see.
-priv fn shared(dir: str) -> str needs { std.sys.Fs, std.sys.Env } fails { Refused } {
-    let folder = full(dir)?
-    if too_wide(folder, full(std.sys.Env.var("HOME") ?? "/")?) { fail Refused { why: "$folder holds your home folder; name a project folder with --dir" } }
-    folder
-}
-
-priv fn guest_kernel() -> str needs { std.sys.Fs, std.sys.Env } fails { Refused } {
-    let kernel = std.sys.Env.var("MICROVM_KERNEL") ?? std.path.join(std.sys.Env.var("HOME") ?? "", ".local/share/microvm/kernel")
-    if !(std.sys.Fs.exists(kernel) ?? false) { fail Refused { why: "no guest kernel at $kernel" } }
-    full(kernel)?
-}
-
-/// The guest program and how the machine is made.
-priv fn guest_archive(k: Kind) -> Vec<u8> needs { Machine } {
-    let guest = zeros(4 << 20)
-    let size = Machine.guest(mut guest)
-    let list: Vec<u8> = []
-    let all: Vec<str> = ["${Machine.user()}", if k.own_disk { "own" } else if k.disk.is_empty() { "" } else { "disk" }, if k.mac.is_empty() { "" } else { "net" }]
-    for s in k.shares { all.push(s.at.clone()) }
-    for w in all { add(mut list, std.bytes.of_str(w)); list.push(0) }
-    let archive = Archive {}
-    archive.file("init", 448, guest[0..size])
-    archive.file("setup", 384, list)
-    archive.finish()
-}
-
-/// FOLDER:PLACE or FOLDER:PLACE:rw
-pub fn share_of(text: str) -> Option<Share> {
-    let rw = text.ends_with(":rw")
-    let rest = if rw { text[0..text.len() - 3].clone() } else { text.clone() }
-    let at = std.text.rfind(rest, ":") ?? return .None
-    let place = rest[at + 1..rest.len()].clone()
-    if at == 0 || !place.starts_with("/") || !plain_name(place) { return .None }
-    .Some(Share { folder: rest[0..at].clone(), at: place, rw })
-}
-
-/// What a machine is to be made of.
-priv struct Wish { dir: Option<str>, rw: bool, share: Vec<str>, disk: Option<str>, image: Option<str>, own_disk: bool, net: bool, cpus: u32, memory: u64, from: Option<str> }
-
-priv fn kind_of(w: Wish, me: str) -> Kind needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
-    let more: Vec<Share> = []
-    for t in w.share {
-        let s = share_of(t) ?? fail Refused { why: "write --share as FOLDER:/PLACE, or FOLDER:/PLACE:rw; not $t" }
-        s.folder = shared(s.folder)?
-        more.push(s)
-    }
-    if more.len() > 15 { fail Refused { why: "a machine can have 16 folders" } }
-    let .Some(snapshot) = w.from else {
-        if w.own_disk && w.disk is .None { fail Refused { why: "--own-disk needs --disk" } }
-        let shares: Vec<Share> = [Share { folder: shared(w.dir ?? ".")?, rw: w.rw }]
-        for s in more { shares.push(s.clone()) }
-        let k = Kind {
-            shares,
-            disk: match w.disk { .Some(d) => full(d)?, .None => "" },
-            own_disk: w.own_disk,
-            mac: if w.net { new_mac()? } else { "" },
-            cpus: w.cpus,
-            memory: w.memory,
-            kernel: guest_kernel()?,
-        }
-        if w.image is .Some(i) {
-            if w.disk is .Some(_) { fail Refused { why: "an image is a disk; leave out --disk" } }
-            from_image(image_named(i, 8, me)?, mut k)?
-        }
-        return k
-    }
-    let k = copy_of(snapshot)?
-    if w.disk is .Some(_) || w.image is .Some(_) || w.own_disk { fail Refused { why: "a copy has the disk of its snapshot" } }
-    if !more.is_empty() { fail Refused { why: "a copy has the folders of its snapshot; only /work can be another" } }
-    if w.net && k.mac.is_empty() { fail Refused { why: "the snapshot was made without --net" } }
-    // Leave to write is not copied: whoever makes the copy has to give it.
-    for i in 0..k.shares.len() { k.shares[i].rw = k.shares[i].rw && w.rw }
-    if w.dir is .Some(d) { k.shares[0].folder = shared(d)? }
-    k.shares[0].rw = w.rw
-    k
-}
-
-/// NAME:/PATH, or nothing for a path of the Mac.
-pub fn in_machine(text: str) -> Option<(str, str)> {
-    let at = std.text.find(text, ":") ?? return .None
-    if !good_name(text[0..at]) || !text[at + 1..text.len()].starts_with("/") { return .None }
-    .Some((text[0..at].clone(), text[at + 1..text.len()].clone()))
-}
-
-priv fn order_of(words: Vec<str>, env: Vec<str>, folder: Option<str>, user: str, terminal: bool) -> Order needs { std.sys.Env } fails { Refused } {
-    let all: Vec<str> = []
-    for e in env { if (std.text.find(e, "=") ?? 0u64) == 0u64 { fail Refused { why: "write --env as NAME=VALUE; not $e" } }; all.push(e.clone()) }
-    if terminal { all.push("TERM=${std.sys.Env.var("TERM") ?? "xterm-256color"}") }
-    let place = match folder { .Some(f) => f.clone(), .None => "" }
-    Order { words: words.clone(), folder: place, env: all, user: user.clone(), terminal }
 }
 
 /// Without words, what the image is made to run.
@@ -317,6 +276,7 @@ priv fn made_ready(image: str, name: str, start: str, ready: str, me: str) needs
     let empty = std.path.join(home(), "empty")
     if !there(empty) { std.sys.Fs.create_dir_mode(empty, 448)? }
     let k = Kind { shares: [Share { folder: empty }], kernel: guest_kernel()?, memory: 1024, mac: new_mac()? }
+    k.quiet = true
     from_image(image, mut k)?
     if there(named(snapshots(), name)?) { forget(name)? }
     let place = if k.place.is_empty() { "/" } else { k.place.clone() }
@@ -339,19 +299,18 @@ priv fn made_ready(image: str, name: str, start: str, ready: str, me: str) needs
 priv fn run(command: Command) -> u8 needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
     let me = std.os.self_path() ?? "microvm"
     match command {
-        .Run { dir, rw, share, disk, image, own_disk, net, cpus, memory, from, env, folder, user, root, input, terminal, seconds, words } => {
+        .Run { dir, rw, share, disk, image, own_disk, net, cpus, memory, from, env, folder, user, root, input, terminal, volume, seconds, words } => {
             let o = order_of(words, env, folder, if root { "root" } else { user ?? "" }, terminal)?
-            let k = kind_of(Wish { dir: dir.clone(), rw, share: share.clone(), disk: disk.clone(), image: image.clone(), own_disk, net, cpus, memory, from: from.clone() }, me)?
+            let k = kind_of(Wish { dir: dir.clone(), rw, share: share.clone(), disk: disk.clone(), image: image.clone(), own_disk, net, cpus, memory, from: from.clone(), volume: volume.clone() }, me)?
             k.once = true
             say_what(mut o, k)?
             let name = "run-${std.sys.Clock.wall().ns}"
             begin(name, k, me)?
             return exec(name, o, input, if terminal { 0u32 } else { seconds }, me)?
         },
-        .Start { name, dir, rw, share, disk, image, own_disk, net, cpus, memory, from, idle } => {
-            let k = kind_of(Wish { dir: dir.clone(), rw, share: share.clone(), disk: disk.clone(), image: image.clone(), own_disk, net, cpus, memory, from: from.clone() }, me)?
-            k.idle = idle
-            begin(name, k, me)?
+        .Start { name, dir, rw, share, disk, image, own_disk, net, cpus, memory, from, idle, minutes, seconds, at_end, tag, count, volume } => {
+            let life = life_of(minutes, seconds, at_end, tag, volume, from ?? image ?? "")?
+            start_some(name, count, Wish { dir: dir.clone(), rw, share: share.clone(), disk: disk.clone(), image: image.clone(), own_disk, net, cpus, memory, from: from.clone(), volume: volume.clone() }, life, idle, me)?
         },
         .Exec { name, env, folder, user, root, input, terminal, detach, seconds, words } => {
             let o = order_of(words, env, folder, if root { "root" } else { user ?? "" }, terminal)?
@@ -389,8 +348,43 @@ priv fn run(command: Command) -> u8 needs { Stay, std.sys.Tty } fails { Refused,
         .Stop { name } => stop(name)?,
         .Forget { snapshot: gone } => forget(gone)?,
         .Hold { name } => hold(name)?,
-        .List { json } => {
-            let all = listed()
+        .Timeout { name, minutes, seconds, at_end } => set_lifetime(name, minutes * 60u64 + seconds, at_end ?? "")?,
+        .Fork { name, own, count, rw, tag } => fork_of(name, own ?? "$name-copy", count, rw, life_of(0u64, 0u64, "kill", tag, [], name)?, me)?,
+        .Metrics { name, json } => {
+            let m = metrics_of(name, me)?
+            std.sys.Stdio.write_out(if json { "${std.json.encode(m)}\n" } else { "processors ${m.cpuCount}, ${m.cpuUsedPct}% busy\nmemory ${m.memUsed / 1_048_576u64} of ${m.memTotal / 1_048_576u64} MiB\ndisk ${m.diskUsed / 1_048_576u64} of ${m.diskTotal / 1_048_576u64} MiB\n" })?
+        },
+        .Events { name, json } => {
+            let all = events_of(name ?? "")
+            if json { std.sys.Stdio.write_out("${std.json.encode(all)}\n")? } else {
+                for e in all { std.sys.Stdio.write_out("${e.timestamp}  ${e.sandboxId}  ${e.r#type}${if e.reason.is_empty() { "" } else { "  (${e.reason})" }}\n")? }
+            }
+        },
+        .Volume { action, name } => match (action, name) {
+            ("create", .Some(n)) => create_volume(n)?,
+            ("remove", .Some(n)) => remove_volume(n)?,
+            ("list", .None) => for v in list_of_volumes() { std.sys.Stdio.write_out("$v\n")? },
+            _ => fail Refused { why: "write: volume create NAME, volume list, or volume remove NAME" },
+        },
+        .Webhook { action, what, event, secret } => match (action, what) {
+            ("add", .Some(url)) => {
+                let h = Hook { url: url.clone(), events: event.clone(), signatureSecret: match secret { .Some(x) => x.clone(), .None => "" } }
+                let made = add_hook(mut h)?
+                std.sys.Stdio.write_out("${made.id}\n")?
+                if secret is .None { std.sys.Stdio.write_out("secret ${made.signatureSecret}\n")? }
+            },
+            ("remove", .Some(id)) => remove_hook(id)?,
+            ("list", .None) => for h in hooks() { std.sys.Stdio.write_out("${h.id}  ${h.url}  ${std.text.join(h.events, ",")}\n")? },
+            _ => fail Refused { why: "write: webhook add URL, webhook list, or webhook remove ID" },
+        },
+        .Deliver { event, hook } => deliver(event, hook)?,
+        .List { json, tag, state } => {
+            let all: Vec<Listed> = []
+            for l in listed() {
+                if !tagged(l.tags, tag) { continue }
+                if state is .Some(want) && want != l.state { continue }
+                all.push(l.clone())
+            }
             if json { std.sys.Stdio.write_out("${std.json.encode(all)}\n")? } else {
                 for l in all { std.sys.Stdio.write_out("${l.name}  ${l.state}  ${l.folder}${if l.from.is_empty() { "" } else { "  from ${l.from}" }}\n")? }
             }

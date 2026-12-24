@@ -100,6 +100,32 @@ used it and no command ran.
 On an M-series Mac with an external disk, an empty machine of 512 MiB took
 0.4 s to start, 0.3 s to copy and 0.4 s to pause; its snapshot was 21 MB.
 
+## Limits, events and volumes
+
+    microvm start job --minutes 30                 thrown away after half an hour
+    microvm start job --seconds 90 --at-end pause  or written to disk then
+    microvm timeout job --minutes 5                a new end, from now; nothing takes it away
+    microvm start w --count 3 --tag team=red       w-1, w-2, w-3: all or none
+    microvm list --tag team=red --state running
+    microvm fork job --count 4 [--as NAME] [--rw]  copies of a running machine
+    microvm metrics job [--json]                   processors, memory and disk now
+    microvm events [job] [--json]                  what happened, also to machines that are gone
+    microvm webhook add https://... [--event sandbox.lifecycle.killed] [--secret S]
+    microvm webhook list, microvm webhook remove ID
+    microvm volume create data, volume list, volume remove data
+    microvm start job --volume data:/data          or data:/data:ro
+
+A lifetime counts while the machine runs; one that goes on after it was paused
+at its end gets as long again. A copy is made through a snapshot that is thrown
+away, so the machine stands still for a moment.
+
+A webhook gets each event as JSON, three times at most until it answers 2xx.
+`e2b-signature` is the SHA-256 of the secret followed by the body, in base64
+without `=`, as E2B signs them.
+
+A volume is a folder under `MICROVM_HOME`. It has no size of its own: it can
+fill the disk it is on.
+
 ## Setup
 
 Needs an Apple Silicon Mac, Rust's `aarch64-unknown-linux-musl` target (only
