@@ -133,7 +133,7 @@ priv fn live_begin(set: Settings, name: str, desk: str, root: str, owner: i32, o
     let peer = if offer is .Null { offer.clone() } else { std.json.Value.parse(changed(offer, "answer", .Some(std.json.encode(answer)))) ?? offer.clone() }
     let ws = start_dial(c.place.url, road, heads, desk)?
     let sock = ws.sock
-    defer start_hang_up(sock)
+    defer shut(sock)
     live_on(ws, set, name, desk, root, owner, peer)?
 }
 

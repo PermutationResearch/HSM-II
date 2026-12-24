@@ -1,6 +1,6 @@
 // OpenAI's Responses over a WebSocket, against a stand-in server.
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -17,7 +17,7 @@ const frame = (text) => {
 };
 
 /** The messages of a client, one at a time. */
-function hear(socket, got) {
+function hear(socket, got, stays) {
   let have = Buffer.alloc(0);
   socket.on("data", (more) => {
     have = Buffer.concat([have, more]);
@@ -30,7 +30,7 @@ function hear(socket, got) {
       const mask = have.subarray(at, at + 4);
       const body = have.subarray(at + 4, at + 4 + n).map((b, i) => b ^ mask[i % 4]);
       if ((have[0] & 15) === 1) got(JSON.parse(Buffer.from(body).toString()));
-      else if ((have[0] & 15) === 8) socket.end();
+      else if ((have[0] & 15) === 8 && !stays) socket.end();
       have = have.subarray(at + 4 + n);
     }
   });
@@ -50,8 +50,20 @@ const answer = (say, id, send) => {
   });
 };
 
+/** A certificate for `localhost` that only this test trusts. */
+function certificate(root) {
+  const [key, cert] = [join(root, "key.pem"), join(root, "cert.pem")];
+  const words = [
+    ...["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2"],
+    ...["-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost"],
+    ...["-keyout", key, "-out", cert],
+  ];
+  execFileSync("openssl", words, { stdio: "ignore" });
+  return [key, cert];
+}
+
 /** A Responses server: `socketed` answers what comes over a WebSocket. */
-async function stand(t, socketed, tls) {
+async function stand(t, socketed, tls, stays) {
   const seen = { http: [], sockets: [] };
   const handle = async (req, res) => {
     seen.http.push(JSON.parse((await req.setEncoding("utf8").toArray()).join("")));
@@ -71,10 +83,14 @@ async function stand(t, socketed, tls) {
     const asked = [];
     seen.sockets.push({ path: req.url, auth: req.headers.authorization, asked });
     const send = (e) => socket.write(frame(JSON.stringify(e)));
-    hear(socket, (message) => {
-      asked.push(message);
-      socketed(message, send);
-    });
+    hear(
+      socket,
+      (message) => {
+        asked.push(message);
+        socketed(message, send);
+      },
+      stays,
+    );
   });
   await new Promise((done) => server.listen(0, "127.0.0.1", done));
   t.after(() => {
@@ -90,9 +106,10 @@ async function chat(t, seen, providers, env = {}) {
   mkdirSync(l.env.AGENT_CONFIG, { recursive: true });
   const config = { providers: { far: { url: seen.url, api: "responses" }, ...providers } };
   writeFileSync(join(l.env.AGENT_CONFIG, "config.json"), JSON.stringify(config));
-  const run = () =>
+  const run = (spawned) =>
     new Promise((done) => {
       const child = spawn(BIN, ["chat", l.src, "--model", "far/m"], { env: { ...l.env, ...env } });
+      spawned?.(child);
       let out = "";
       for (const x of [child.stdout, child.stderr])
         x.setEncoding("utf8").on("data", (d) => (out += d));
@@ -128,16 +145,7 @@ test("a server that takes no socket is asked over HTTP", async (t) => {
 
 test("an https server is reached through openssl, which checks who it is", async (t) => {
   const l = await lab(t, []);
-  const [key, cert] = [join(l.root, "key.pem"), join(l.root, "cert.pem")];
-  execFileSync(
-    "openssl",
-    [
-      ...["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2"],
-      ...["-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost"],
-      ...["-keyout", key, "-out", cert],
-    ],
-    { stdio: "ignore" },
-  );
+  const [key, cert] = certificate(l.root);
   const tls = { key: readFileSync(key), cert: readFileSync(cert) };
   for (const trusted of [true, false]) {
     const seen = await stand(t, (m, send) => answer("Over a secure socket.", "r1", send), tls);
@@ -171,12 +179,82 @@ test("openaiLiveSteering puts what is typed into the answer that comes", async (
   l = made.l;
   l.state_folder = () => join(l.root, "state", l.state()[0]);
   const out = await made.run();
-  assert.match(out, /First half\. [\s\S]*STEER-ME[\s\S]*Second half\./, out);
+  assert.match(out, /First half\.[\s\S]*STEER-ME[\s\S]*Second half\./, out);
   const [first, steer] = seen.sockets[0].asked;
   assert.equal(first.type, "response.create");
   assert.equal(steer.type, "response.steer");
   assert.equal(steer.previous_response_id, "r1");
   assert.equal(steer.input[0].content[0].text, "STEER-ME");
-  const talk = l.talk();
+  const talk = JSON.stringify(l.talk());
   assert.ok(talk.indexOf("STEER-ME") < talk.indexOf("Second half."), talk);
+});
+
+test("openssl ends with our program, though the server never closes", async (t) => {
+  const l = await lab(t, []);
+  const [key, cert] = certificate(l.root);
+  const running = (seen) => {
+    const port = new URL(seen.url).port;
+    return spawnSync("pgrep", ["-f", `s_client .*-connect localhost:${port}`]).status === 0;
+  };
+  for (const killed of [false, true]) {
+    let ran = false;
+    let child;
+    const socketed = (m, send) => {
+      ran = running(seen);
+      if (killed) child.kill("SIGKILL");
+      else answer("Done.", "r1", send);
+    };
+    const tls = { key: readFileSync(key), cert: readFileSync(cert) };
+    const seen = await stand(t, socketed, tls, true);
+    const env = { SSL_CERT_FILE: cert, CURL_CA_BUNDLE: cert };
+    const made = await chat(t, seen, { openaiResponsesWebsockets: true }, env);
+    const done = made.run((c) => (child = c));
+    await done;
+    assert.ok(ran, "openssl was not seen while it asked");
+    for (let k = 0; k < 100 && running(seen); k++) await new Promise((r) => setTimeout(r, 50));
+    assert.ok(!running(seen), killed ? "left after a kill" : "left after the end");
+  }
+});
+
+test("on the same socket only what is new is sent, after the last answer's id", async (t) => {
+  let lost = false;
+  const seen = await stand(t, (m, send) => {
+    const n = seen.sockets[0].asked.length;
+    if (lost && m.previous_response_id)
+      return send({ type: "error", error: { code: "previous_response_not_found" } });
+    if (n === 1) {
+      send({
+        type: "response.output_item.done",
+        item: {
+          type: "function_call",
+          call_id: "c1",
+          name: "bash",
+          arguments: '{"command":"echo hi"}',
+        },
+      });
+      return send({ type: "response.completed", response: { id: "r1", usage: {} } });
+    }
+    answer("Done.", `r${n}`, send);
+  });
+  for (const gone of [false, true]) {
+    lost = gone;
+    seen.sockets.length = 0;
+    const { run } = await chat(t, seen, { openaiResponsesWebsockets: true });
+    const out = await run();
+    assert.match(out, /Done\./, out);
+    assert.equal(seen.sockets.length, 1);
+    const [first, next, again] = seen.sockets[0].asked;
+    assert.equal(first.previous_response_id, undefined);
+    assert.equal(next.previous_response_id, "r1");
+    assert.deepEqual(
+      next.input.map((x) => x.type),
+      ["function_call_output"],
+    );
+    assert.equal(next.instructions, first.instructions);
+    if (!gone) assert.equal(again, undefined);
+    else {
+      assert.equal(again.previous_response_id, undefined);
+      assert.ok(again.input.length > 2, JSON.stringify(again.input));
+    }
+  }
 });

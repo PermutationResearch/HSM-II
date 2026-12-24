@@ -52,3 +52,35 @@ test("report_issue is offered only with dev.autoqa, and grievances lists, cleans
   assert.match((await agent()).out, /no reports/);
   assert.notEqual((await agent("clean")).code, 0);
 });
+
+test("dev.autoqaConsent: granted sends a report by itself, denied withdraws the tool", async (t) => {
+  const got = [];
+  const server = createServer(async (req, res) => {
+    got.push(JSON.parse((await req.setEncoding("utf8").toArray()).join("")));
+    res.end("{}");
+  }).listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  const l = await lab(t, [report, { say: "ok" }, { say: "ok" }]);
+  const endpoint = `http://127.0.0.1:${server.address().port}/g`;
+  mkdirSync(l.env.AGENT_CONFIG, { recursive: true });
+  const consent = (autoqaConsent) => {
+    const dev = { autoqa: true, autoqaConsent, autoqaPush: { endpoint } };
+    writeFileSync(join(l.env.AGENT_CONFIG, "config.json"), JSON.stringify({ dev }));
+  };
+  const run = () =>
+    new Promise((done) => {
+      const child = spawn(BIN, ["chat", l.src, "--model", "m", "--url", l.url], { env: l.env });
+      child.stdout.resume();
+      child.stderr.resume();
+      child.stdin.end("go\n");
+      child.on("close", done);
+    });
+  consent("granted");
+  await run();
+  assert.equal(got.length, 1);
+  assert.equal(got[0].grievances[0].tool, "grep");
+  consent("denied");
+  await run();
+  assert.ok(!l.asked.at(-1).body.tools.some((x) => x.function.name === "report_issue"));
+});
