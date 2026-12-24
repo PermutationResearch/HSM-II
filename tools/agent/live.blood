@@ -320,7 +320,7 @@ pub fn Mind.stream(m: Mind, messages: [str], tools: str, walk: bool, mut v: View
         if dig(r, ["payload"]) is .Object { .. } { body = dig(r, ["payload"]).encode() }
     }
     let keys = c.place.keys()?
-    let k = start_key(m.desk, keys.len())
+    let k = start_key(c.place, m.desk, keys.len())
     let spent: u64 = 0
     let _ = start_on_account(m.desk, c.place, keys.len(), k)
     let tries: u64 = 0

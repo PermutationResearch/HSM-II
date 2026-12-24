@@ -134,10 +134,11 @@ pub fn start_find(query: str, path: str, keywords: Vec<str>, json: bool, model: 
     0
 }
 
-/// The key a chat begins with: chats are spread over the keys of a provider,
-/// and one chat stays on its own.
-pub fn start_key(chat: str, keys: u64) -> u64 {
-    if keys < 2 { return 0 }
+/// The key a chat begins with: chats are spread over the stored accounts of a
+/// provider, and one chat stays on its own. Other lists of keys, such as a
+/// broker's, keep their order.
+pub fn start_key(p: Provider, chat: str, keys: u64) -> u64 {
+    if keys < 2 || p.accounts.is_empty() { return 0 }
     let sum = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(chat)))
     let n: u64 = 0
     for i in 0..8 { let b = sum.byte(i).to_u64(); n = n * 16 + if b >= 97 { b - 87 } else { b - 48 } }
@@ -156,7 +157,7 @@ pub fn start_spread(model: str, url: str, count: u64, json: bool, me: str) -> u8
     let labels: Vec<str> = [start_account(c.place, keys.len(), k) for k in 0..keys.len()]
     let counts: Vec<u64> = [0 for _ in keys]
     let n = std.num.clamp(count, 1, 10_000)
-    for i in 0..n { counts[start_key("chat-$i", keys.len())] += 1 }
+    for i in 0..n { counts[start_key(c.place, "chat-$i", keys.len())] += 1 }
     if json {
         let rows: Vec<str> = ["{\"account\":${std.json.encode(labels[k])},\"sessions\":${counts[k]}}" for k in 0..keys.len()]
         std.sys.Stdio.write_out("{\"provider\":${std.json.encode(c.place.name)},\"sessions\":$n,\"accounts\":[${std.text.join(rows, ",")}]}\n")?
