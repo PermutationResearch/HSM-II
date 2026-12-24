@@ -601,3 +601,49 @@ test("a question rings the terminal and may go unanswered after ask.timeout", as
   ]);
   assert.ok(!quiet.out.includes("\u001b]9;"), "it does not ring");
 });
+
+test("jobs have a most, python a program and a kernel way, ssh one connection", async (t) => {
+  const job = (name) => ["bash", { command: "sleep 30", background: true, name }];
+  const a = await run(t, [job("one"), job("two")], { async: { maxJobs: 1 } });
+  assert.match(a.said[0], /started as one/);
+  assert.match(a.said[1], /async\.maxJobs/);
+
+  const cell = (code) => ["eval", { language: "python", code }];
+  const b = await run(
+    t,
+    [cell("x = 1\nimport os\nprint(os.environ.get('WHO'))"), cell("print(x)")],
+    { python: { interpreter: "./mine", kernelMode: "per-call" } },
+    (l) =>
+      writeFileSync(join(l.src, "mine"), '#!/bin/sh\nWHO=mine exec python3 "$@"\n', {
+        mode: 0o755,
+      }),
+  );
+  assert.equal(b.said[0], "mine");
+  assert.match(b.said[1], /NameError/);
+
+  for (const multiplexing of [true, false]) {
+    const c = await run(
+      t,
+      [["ssh", { host: "box", command: "true" }]],
+      { ssh: { hosts: ["box"], multiplexing } },
+      (l) => {
+        writeFileSync(join(l.root, "ssh"), '#!/bin/sh\necho "$@"\n', { mode: 0o755 });
+        l.env.SSH_BIN = join(l.root, "ssh");
+      },
+    );
+    assert.equal(/ControlMaster=auto/.test(c.said[0]), multiplexing, c.said[0]);
+  }
+});
+
+test("git.enabled false leaves the branch out of the status line", async (t) => {
+  for (const enabled of [true, false]) {
+    const l = await lab(t, [{ say: "ok" }]);
+    config(l, { git: { enabled } });
+    const r = await l.type([
+      ["› ", "hi\r"],
+      ["7 out", "\u0004"],
+    ]);
+    assert.equal(r.code, 0, r.err + r.out);
+    assert.equal(r.out.includes("· main"), enabled, r.out);
+  }
+});

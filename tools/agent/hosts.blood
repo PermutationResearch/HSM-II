@@ -22,15 +22,29 @@ pub fn Shop.ssh(s: Shop, input: str) -> str needs { Machine } fails { Failed } {
     if s.looking { fail Failed { why: "this is plan mode: nothing may be changed, and nobody can tell what a command does there" } }
     if !ssh_hosts().contains(a.host) { fail Failed { why: "the person has not named ${a.host}; they can, with `agent ssh add HOST`" } }
     if destroys_work(a.command) { fail Failed { why: DESTROYS_WHY.clone() } }
-    let ran = on_host(a.host, a.command, std.num.clamp(a.timeout_seconds, 1, 600))?
+    let ran = on_host(a.host, a.command, std.num.clamp(a.timeout_seconds, 1, 600), s.shared_line())?
     let text = "${s.shown(ran.text, 30_000)?}${if ran.note.is_empty() { "" } else { "\n${clip(ran.note, 4_000)}" }}${if ran.code == 0 { "" } else { "\n[exit ${ran.code}]" }}"
     if ran.code != 0 { fail Failed { why: text } }
     if text.is_empty() { "[no output]" } else { text }
 }
 
 /// It may never ask for a password: nobody would see the question.
-priv fn on_host(host: str, command: str, seconds: u64) -> Ran needs { Machine } fails { Failed } {
+/// `ssh.multiplexing`: one connection per host is kept for a minute and used
+/// again. The socket is in a folder only we can enter; a short path, as a
+/// socket's must be.
+priv fn Shop.shared_line(s: Shop) -> Vec<str> needs { Machine } {
+    if !knob_on(s.root, "ssh", "multiplexing", true) { return [] }
+    // Our settings folder, which others cannot write in.
+    let dir = std.path.join(settings_folder(), "cm")
+    if dir.len() > 60 { return [] }
+    let _ = try std.sys.Fs.create_dir_mode(dir, 448)
+    if !(std.sys.Fs.exists(dir) ?? false) { return [] }
+    ["-o", "ControlMaster=auto", "-o", "ControlPath=$dir/%C", "-o", "ControlPersist=60"]
+}
+
+priv fn on_host(host: str, command: str, seconds: u64, shared: [str]) -> Ran needs { Machine } fails { Failed } {
     let cmd = std.sys.command(std.sys.Env.var("SSH_BIN") ?? "/usr/bin/ssh")
+    for a in shared { std.sys.arg(mut cmd, a.clone()) }
     for a in ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "--", host.clone(), command.clone()] { std.sys.arg(mut cmd, a) }
     try { hear_all(cmd, seconds)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "ssh $host: ${kind.message()}" } }
 }
@@ -59,7 +73,7 @@ pub fn manage_hosts(what: str, name: str) -> u8 needs { Machine, std.sys.Stdio }
         },
         "test" => {
             if !all.contains(name) { fail Failed { why: "there is no host $name" } }
-            let ran = on_host(name, "uname -a", 20)?
+            let ran = on_host(name, "uname -a", 20, [])?
             if ran.code != 0 { fail Failed { why: "$name: ${std.text.trim(ran.note)}" } }
             std.sys.Stdio.write_out("${plain(ran.text)}")?
         },
