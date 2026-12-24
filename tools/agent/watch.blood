@@ -128,6 +128,10 @@ pub fn watcher(url: str, folder: str, theirs: bool = false) -> Watcher needs { M
     Watcher { c, folder: folder.clone(), prefs, theirs }
 }
 
+pub fn Watcher.close_tab(mut w: Watcher, target: str) needs { Machine } fails { Failed } {
+    let _ = w.c.ask("Target.closeTarget", "{\"targetId\":${std.json.encode(target)}}", 5)?
+}
+
 /// Sends a session every setting that lasts with it.
 priv fn Watcher.apply(mut w: Watcher, k: u64) needs { Machine } fails { Failed } {
     let s = w.tabs[k].session.clone()

@@ -64,6 +64,13 @@ priv fn keep_watch(url: str, folder: str, owner: i32) -> u8 needs { Machine, std
         if went is .Err(_) { break }
         std.sys.Clock.sleep(std.time.millis(5))
     }
+    // Tabs we made in their Chrome through the relay end with the chat.
+    if owner > 0 && !Posix.alive(owner) {
+        for target in std.text.lines(file_text(std.path.join(folder, "made")) ?? "") {
+            let _ = try w.close_tab(target)
+        }
+        let _ = try std.sys.Fs.remove(std.path.join(folder, "made"))
+    }
     for name in ["ports", "stop", "cmd.json", "dialog.json", "webmcp.json"] { let _ = try std.sys.Fs.remove(std.path.join(folder, name)) }
     0
 }

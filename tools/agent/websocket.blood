@@ -5,6 +5,8 @@ pub struct Ws {
     pub sock: i32
     priv got: std.bytes.Bytes = std.bytes.Bytes.new()
     priv part: Vec<u8> = []
+    /// We are the server: what we send is not masked.
+    pub serving: bool = false
 }
 
 priv const MOST_MESSAGE: u64 = 67_108_864
@@ -76,10 +78,13 @@ priv fn Ws.frame(mut w: Ws, kind: u8, body: [u8]) needs { Machine } fails { Fail
     let out = std.bytes.Bytes.new()
     out.push_byte(128 + kind)
     let n = body.len()
-    if n < 126 { out.push_byte(128 + n.to_u8()) } else if n < 65_536 { out.push_byte(254); out.push_u16_be(n.to_u16()) } else { out.push_byte(255); out.push_u64_be(n) }
-    let mask = four_bytes()
-    out.push_bytes(mask)
-    for k in 0..n { out.push_byte(body[k] ^ mask[k % 4]) }
+    let marked: u8 = if w.serving { 0 } else { 128 }
+    if n < 126 { out.push_byte(marked + n.to_u8()) } else if n < 65_536 { out.push_byte(marked + 126); out.push_u16_be(n.to_u16()) } else { out.push_byte(marked + 127); out.push_u64_be(n) }
+    if w.serving { out.push_bytes(body) } else {
+        let mask = four_bytes()
+        out.push_bytes(mask)
+        for k in 0..n { out.push_byte(body[k] ^ mask[k % 4]) }
+    }
     w.send_bytes(out.view_of())?
 }
 
@@ -92,6 +97,7 @@ pub fn Ws.read(mut w: Ws, until: i64) -> str needs { Machine } fails { Failed } 
         let head = w.got.view_range(0, 2)
         let done = head[0] >= 128
         let kind = head[0] % 16
+        let masked = head[1] >= 128
         let short = (head[1] % 128).to_u64()
         let extra: u64 = if short == 126 { 2 } else if short == 127 { 8 } else { 0 }
         while w.got.len() < 2 + extra { w.more(until)? }
@@ -101,13 +107,18 @@ pub fn Ws.read(mut w: Ws, until: i64) -> str needs { Machine } fails { Failed } 
             for b in w.got.view_range(2, 2 + extra) { n = n * 256 + b.to_u64() }
         }
         if n > MOST_MESSAGE || w.part.len() + n > MOST_MESSAGE { fail Failed { why: "the browser sent more than 64 MB at once" } }
-        while w.got.len() < 2 + extra + n { w.more(until)? }
-        let body = w.got.view_range(2 + extra, 2 + extra + n)
+        // What a client sends is masked.
+        let key: u64 = if masked { 4 } else { 0 }
+        while w.got.len() < 2 + extra + key + n { w.more(until)? }
+        let raw = w.got.view_range(2 + extra + key, 2 + extra + key + n)
+        let mask = w.got.view_range(2 + extra, 2 + extra + key)
+        let body: Vec<u8> = []
+        for k in 0..n { body.push(if key == 4 { raw[k] ^ mask[k % 4] } else { raw[k] }) }
         if kind == 8 { fail Failed { why: "the browser closed the connection" } }
-        if kind == 9 { let ping = [b for b in body]; w.got.consume(2 + extra + n); w.frame(10, ping)?; continue }
-        if kind == 10 { w.got.consume(2 + extra + n); continue }
+        w.got.consume(2 + extra + key + n)
+        if kind == 9 { w.frame(10, body)?; continue }
+        if kind == 10 { continue }
         for b in body { w.part.push(b) }
-        w.got.consume(2 + extra + n)
         if done {
             let text = std.text.from_utf8_lossy(w.part)
             w.part = []
