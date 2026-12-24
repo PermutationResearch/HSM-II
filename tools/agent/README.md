@@ -1639,6 +1639,17 @@ rights. Of omp's start flags, `-p`, `--goal`, `--allow-home`, `--plugin-dir`,
 `--provider-session-id` and `--from-claude` are taken too; a chat started in your
 home folder goes to an empty one unless `--allow-home` is given.
 
+`agent secrets add NAME` keeps a value (`--stdin` for a pipe) that the model
+sees only as `$$NAME$$`: say `@s:NAME` in a chat, and a tool gets the value
+itself. Text a tool returns is hidden again. Unlike omp, pasted text is not
+looked through for things that resemble a secret; `list`, `rm` and `rename`
+manage them, and `secrets.enabled: "off"` turns the placeholders off.
+
+`agent cleanse` runs the checkers it finds in `package.json`, `Cargo.toml`,
+`go.mod` and Python projects, inside the usual limits and with no network, and
+has a chat mend what fails (`-t` also tests, `-a` without asking which, `-n`
+helpers, `-m` the model, or say what to fix).
+
 ## compress, ttsr, find, render, clip and dry-balance
 
     agent compress FILE... [-i | -o OUT] [-r ROUNDS] [-m MODEL]

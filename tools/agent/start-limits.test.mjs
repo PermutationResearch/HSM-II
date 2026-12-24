@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { join } from "node:path";
 import { test } from "node:test";
 import { BIN, PTY, lab } from "./chat-bench.mjs";
@@ -72,4 +73,34 @@ test("--motion, --spinner-interval and --max-fps reach the working line", async 
   for (let k = 0; k < 200 && !out.includes("tui.motion is"); k++)
     await new Promise((r) => setTimeout(r, 50));
   assert.match(out, /tui\.motion is full, reduced or none/);
+});
+
+test("startup.modelScopeNotice names the models that /model next goes round", async (t) => {
+  const l = await lab(t, []);
+  settings(l, { startup: { modelScopeNotice: true }, chat: { cycle: ["fast", "deep"] } });
+  const r = await l.type([["/help", "/quit\r"]]);
+  assert.match(r.out, /\/model next goes round: fast, deep/);
+});
+
+test("exa.searchDelayMs keeps two searches of one chat apart", async (t) => {
+  const times = [];
+  const exa = createServer((req, res) => {
+    req.resume().on("end", () => {
+      times.push(Date.now());
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ results: [{ title: "T", url: "https://t.example/", text: "x" }] }));
+    });
+  });
+  await new Promise((done) => exa.listen(0, "127.0.0.1", done));
+  t.after(() => exa.close());
+  const call = ["web_search", { query: "a" }];
+  const l = await lab(t, [{ calls: [call] }, { calls: [call] }, { say: "ok" }]);
+  settings(l, {
+    exa: { searchDelayMs: 1500 },
+    web: { provider: ["exa"], urls: { exa: `http://127.0.0.1:${exa.address().port}/search` } },
+  });
+  l.env.EXA_API_KEY = "e".repeat(12);
+  const out = await agent(l, "a\n", "--model", "m", "--url", l.url, "--web", "--approve=never");
+  assert.equal(times.length, 2, out);
+  assert.ok(times[1] - times[0] >= 1400, `${times[1] - times[0]} ms`);
 });

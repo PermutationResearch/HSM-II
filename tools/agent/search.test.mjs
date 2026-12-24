@@ -71,6 +71,7 @@ async function stand(t) {
       const call = got.at(-1).body.input === "no search" ? [] : [{ type: "web_search_call" }];
       return res.end(JSON.stringify({ output: [...call, { type: "message", content }] }));
     }
+    if (at.startsWith("/moonshot")) return res.end(JSON.stringify({ search_results: [HIT] }));
     if (at.endsWith(":generateContent")) {
       const groundingChunks = [{ web: { uri: HIT.url, title: HIT.title } }];
       const content = { parts: [{ text: "Gemini says" }] };
@@ -125,6 +126,7 @@ async function lab(t) {
   const urls = Object.fromEntries(NAMES.map((n) => [n, `${s.url}/${n}`]));
   Object.assign(urls, {
     deepseek: `${s.url}/deepseek`,
+    moonshot: `${s.url}/moonshot`,
     openai: `${s.url}/openai`,
     gemini: `${s.url}/gemini`,
     "exa-mcp": `${s.url}/mcp/exa`,
@@ -341,11 +343,17 @@ test("--compact gives names and addresses only", async (t) => {
   assert.doesNotMatch(r.out, /About it/);
 });
 
-test("DeepSeek, OpenAI and Google are asked at their own APIs, a chat's key only when named", async (t) => {
+test("DeepSeek, Moonshot, OpenAI and Google are asked at their own APIs, a chat's key only when named", async (t) => {
   const l = await lab(t);
-  const keys = { DEEPSEEK_API_KEY: "d", OPENAI_API_KEY: "o", GEMINI_API_KEY: "g" };
+  const keys = {
+    DEEPSEEK_API_KEY: "d",
+    OPENAI_API_KEY: "o",
+    GEMINI_API_KEY: "g",
+    MOONSHOT_API_KEY: "m",
+  };
   const want = {
     deepseek: ["/deepseek/tools/search", "authorization", "Bearer d"],
+    moonshot: ["/moonshot/tools/search", "authorization", "Bearer m"],
     openai: ["/openai/responses", "authorization", "Bearer o"],
     gemini: ["/gemini/models/gemini-2.5-flash:generateContent", "x-goog-api-key", "g"],
   };
@@ -359,7 +367,7 @@ test("DeepSeek, OpenAI and Google are asked at their own APIs, a chat's key only
   }
   l.got.length = 0;
   const unnamed = await l.search([], keys);
-  assert.ok(!l.got.some((x) => /^\/(deepseek|openai|gemini)\//.test(x.path)), unnamed.out);
+  assert.ok(!l.got.some((x) => /^\/(deepseek|moonshot|openai|gemini)\//.test(x.path)), unnamed.out);
 });
 
 test("OpenAI: cached pages only when asked for, and no answer without a search", async (t) => {
