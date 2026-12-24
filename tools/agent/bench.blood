@@ -14,12 +14,17 @@ pub struct BenchWords {
     /// The most tokens of an answer; 0 for what fits the workload.
     most: u64 = 0
     tier: str = ""
+    /// Which key, from 1; 0 for the usual one.
+    account: u64 = 0
     // Speed.
     profile: str = "chat"
     prompt: str = ""
     times: u64 = 0
     detailed: bool = false
     cache: bool = false
+    /// How many cold and warm pairs, and how many of them at once.
+    pairs: u64 = 0
+    together: u64 = 0
     bytes: u64 = 32_768
     prefix: str = ""
     // Follow.
@@ -73,6 +78,7 @@ priv fn BenchWords.shoot(w: BenchWords, model: str, work: str, messages: [str], 
         .Err(e) => .Err(e.clone()),
         .Ok(c) => {
             a.mind.extra = w.fields(c, most)
+            a.mind.account = w.account
             let v = View { screen: false }.hushed()
             try a.mind.stream(messages, "", false, mut v)
         },
@@ -81,7 +87,11 @@ priv fn BenchWords.shoot(w: BenchWords, model: str, work: str, messages: [str], 
     a.end()
     let _ = try std.sys.Fs.remove_tree(a.mind.desk)
     match got {
-        .Err(e) => { s.why = one_line(e.why, 300); (s, Answer {}) },
+        .Err(e) => {
+            s.why = one_line(e.why, 300)
+            if w.account > 0 && used_up(e.why) { s.why.push(" (--account ${w.account} holds to that key; no other was tried)") }
+            (s, Answer {})
+        },
         .Ok(x) => {
             s.ok = true
             s.first = if x.first > from { (x.first - from).to_f64() / 1_000_000_000.0 } else { 0.0 }
@@ -199,7 +209,7 @@ priv fn BenchWords.speed(w: BenchWords) -> u8 needs { Benching, std.os.Libc } fa
     if !one_of(["chat", "prefill", "generation", "mix"], w.profile) { fail Failed { why: "--profile is chat, prefill, generation or mix" } }
     // Each group is one line of the table: a workload, how often, and how many at once.
     let groups: Vec<(str, u64, u64)> = []
-    if w.cache { groups.push(("cache", w.often(1), w.par)) } else if w.detailed {
+    if w.cache { groups.push(("cache", if w.pairs > 0 { w.pairs } else { w.often(1) }, if w.together > 0 { w.together } else { w.par })) } else if w.detailed {
         groups.push(("chat", w.often(4), 1))
         groups.push(("chat", std.num.max(w.often(4), w.par), w.par))
         groups.push(("prefill", w.often(4), 1))

@@ -201,7 +201,7 @@ pub fn start_alias(args: [str]) -> Option<Vec<str>> {
         "share" => return .Some(start_share_words(rest)),
         "play" => ["sessions", "play"],
         // The same numbers under omp's names.
-        "bench" => return .Some(start_renamed(args, [("--runs", "--times"), ("--prefill-bytes", "--bytes"), ("--cache-prefix-file", "--prefix")])),
+        "bench" => return .Some(start_renamed(args, [("--runs", "--times"), ("--prefill-bytes", "--bytes"), ("--cache-prefix-file", "--prefix"), ("--cache-prefix-bytes", "--bytes")])),
         _ => return .None,
     }
     // omp takes the latest session when none is named.

@@ -76,7 +76,7 @@ pub fn Line.vim_key(mut l: Line, name: str) {
             (std.num.min(l.at, far), std.num.max(l.at, far))
         }
         l.torn = l.text[from..to].clone()
-        if begun == "y" { return }
+        if begun == "y" { if l.yanks_out { l.copy_out(l.torn) }; return }
         l.remember()
         l.cut(from, to)
         l.normal = begun != "c"

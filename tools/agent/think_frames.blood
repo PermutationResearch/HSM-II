@@ -195,13 +195,13 @@ priv fn frame_png(width: u64, height: u64, raw: [u8]) -> Vec<u8> {
     out
 }
 
-priv fn hex_digit(c: u8) -> u64 { if c >= 65 { c.to_u64() - 55 } else { c.to_u64() - 48 } }
+priv fn frame_nibble(c: u8) -> u64 { if c >= 65 { c.to_u64() - 55 } else { c.to_u64() - 48 } }
 
 /// The pictures of some text, as parts of a message.
 priv fn pictures_drawn(pieces: [InkPiece], shape: CellGrid) -> Vec<str> {
     let font: Vec<u8> = []
     let hex = std.bytes.of_str(FONT)
-    for k in 0..hex.len() / 2 { font.push((hex_digit(hex[k * 2]) * 16 + hex_digit(hex[k * 2 + 1])).to_u8()) }
+    for k in 0..hex.len() / 2 { font.push((frame_nibble(hex[k * 2]) * 16 + frame_nibble(hex[k * 2 + 1])).to_u8()) }
     let letters: Vec<u8> = []
     let inks: Vec<u8> = []
     let turn: u8 = 0

@@ -75,7 +75,8 @@ pub fn Shop.changed_file(s: Shop, path: str, before: str, after: str, mut far: O
     let was = if keep { s.faults(path) } else { "" }
     s.put(path, after)?
     s.formatted(path, mut far)
-    let now = "${s.faults(path)}${s.lsp_after(path, false, mut far)}"
+    let mended = s.repair_parse(path, before, mut far)
+    let now = "$mended${s.faults(path)}${s.lsp_after(path, false, mut far)}"
     if keep && was.is_empty() && !now.is_empty() {
         let at = std.path.join(s.desk(), "blackbox.jsonl")
         append(at, "${std.json.encode(Broken { path: path.clone(), before: before.clone(), after: after.clone() })}\n")?
@@ -154,5 +155,9 @@ priv fn Shop.patch_edit(s: Shop, path: str, edits: [std.json.Value]) -> str need
 
 /// Tidies a changed file where the run or `lsp.formatOnWrite` asks for it.
 pub fn Shop.formatted(s: Shop, path: str, mut far: Outside) needs { Machine } {
-    if s.tidy || knob_on(s.root, "lsp", "formatOnWrite", false) { let _ = try s.tidied(path, mut far) }
+    if !(s.tidy || knob_on(s.root, "lsp", "formatOnWrite", false)) { return }
+    let had = try s.text_of(path)
+    let _ = try s.tidied(path, mut far)
+    // The formatter's change is part of this one.
+    if had is .Ok(before) && (try s.text_of(path)) is .Ok(after) { s.commit_wrote(path, before, after, false) }
 }

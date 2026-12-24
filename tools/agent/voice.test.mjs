@@ -176,7 +176,8 @@ async function server(t, on) {
     if (req.url.includes("/realtime/calls")) {
       res.writeHead(201, { Location: "/v1/realtime/calls/rtc_1" });
       res.end("v=0 answer\r\n");
-    } else if (req.url.endsWith("/transcriptions")) res.end(JSON.stringify({ text: "from the server" }));
+    } else if (req.url.endsWith("/transcriptions"))
+      res.end(JSON.stringify({ text: "from the server" }));
     else res.end("RIFFsound");
   });
   http.on("upgrade", (req, sock) => {
@@ -422,11 +423,25 @@ test("agent voice fetches a model for whisper-cli and tells what is here", async
 test("an extension starts a live voice on a connection of its own", async (t) => {
   const far = await server(t, (m, s) => {
     if (m.type === "session.update") {
-      s.send({ type: "conversation.item.input_audio_transcription.completed", transcript: "How many files?" });
-      s.send({ type: "response.output_item.done", item: { type: "function_call", name: "work", call_id: "c1", arguments: '{"request":"count the files"}' } });
+      s.send({
+        type: "conversation.item.input_audio_transcription.completed",
+        transcript: "How many files?",
+      });
+      s.send({
+        type: "response.output_item.done",
+        item: {
+          type: "function_call",
+          name: "work",
+          call_id: "c1",
+          arguments: '{"request":"count the files"}',
+        },
+      });
     }
     if (m.type === "conversation.item.create")
-      s.send({ type: "response.output_audio_transcript.done", transcript: `It said ${m.item.output}` });
+      s.send({
+        type: "response.output_audio_transcript.done",
+        transcript: `It said ${m.item.output}`,
+      });
   });
   const l = await sound(t, { live: "far/talker" }, [{ say: "there are 3 files" }]);
   provider(l, far.url);
@@ -476,4 +491,88 @@ export default (pi) => {
   assert.equal(seen().match(/"end"/g).length, 1);
   assert.match(seen(), /\{"end":null\}/);
   await until(() => far.closed, "the control socket closes");
+});
+
+test("speech.mode says which of a turn's messages are read aloud", async (t) => {
+  for (const [mode, heardFirst] of [
+    ["assistant", true],
+    ["yield", false],
+  ]) {
+    const l = await sound(t, { say: 'cat "$TEXT_FILE" >> "$OUT"', aloud: true }, [
+      { say: "Looking first.", calls: [["bash", { command: "true" }]] },
+      { say: "All done." },
+    ]);
+    const file = join(l.root, "config", "config.json");
+    const set = JSON.parse(readFileSync(file, "utf8"));
+    writeFileSync(file, JSON.stringify({ ...set, speech: { mode } }));
+    const s = await typing(t, l, ...chat(l));
+    await s.see(/›/);
+    s.type("go\r");
+    const heard = () => (existsSync(l.played) ? readFileSync(l.played, "utf8") : "");
+    await until(() => heard().includes("All done."), "the answer aloud");
+    assert.equal(heard().includes("Looking first."), heardFirst, mode);
+  }
+});
+
+test("agent say speaks as tts.localVoice and tts.localSpeed say, the speed kept within bounds", async (t) => {
+  const l = await sound(t, { say: 'echo "$VOICE $SPEED" > "$OUT"' });
+  const file = join(l.root, "config", "config.json");
+  const set = JSON.parse(readFileSync(file, "utf8"));
+  writeFileSync(file, JSON.stringify({ ...set, tts: { localVoice: "nora", localSpeed: 3 } }));
+  const r = await run(l, ["say", "hi"]);
+  assert.equal(r.code, 0, r.err);
+  assert.equal(readFileSync(l.played, "utf8"), "nora 1.30\n");
+});
+
+test("stt.language and stt.submitTrigger work under omp's names", async (t) => {
+  const far = await server(t);
+  const l = await sound(t, { transcribe: "", listener: "far/scribe", hold: true });
+  provider(l, far.url);
+  const file = join(l.root, "config", "config.json");
+  const set = JSON.parse(readFileSync(file, "utf8"));
+  writeFileSync(
+    file,
+    JSON.stringify({ ...set, stt: { language: "fr", submitTrigger: "release" } }),
+  );
+  const s = await typing(t, l, ...chat(l));
+  await s.see(/›/);
+  for (let k = 0; k < 90; k += 1) {
+    s.type(" ");
+    await wait(35);
+  }
+  await until(() => l.asked.length > 0, "sent at release");
+  assert.match(far.forms[0][2], /name="language"\r\n\r\nfr/);
+});
+
+test("live.idleStopMinutes ends a quiet call", async (t) => {
+  const far = await server(t);
+  const l = await sound(t, { live: "far/talker", headphones: true }, []);
+  provider(l, far.url);
+  const file = join(l.root, "config", "config.json");
+  const set = JSON.parse(readFileSync(file, "utf8"));
+  writeFileSync(file, JSON.stringify({ ...set, live: { idleStopMinutes: 0.02 } }));
+  l.env.PARTS = "s0.2";
+  const s = await typing(t, l, ...chat(l));
+  await s.see(/›/);
+  s.type("/live\r");
+  await until(() => far.closed, "the quiet call ends");
+});
+
+test("live.endpoint and live.apiKey take the call to a server of one's own", async (t) => {
+  const far = await server(t);
+  const l = await sound(t, { headphones: true }, []);
+  const file = join(l.root, "config", "config.json");
+  const set = JSON.parse(readFileSync(file, "utf8"));
+  writeFileSync(
+    file,
+    JSON.stringify({ ...set, live: { endpoint: far.url, apiKey: "LIVE_KEY", model: "talker" } }),
+  );
+  l.env.LIVE_KEY = "sk-own";
+  const s = await typing(t, l, ...chat(l));
+  await s.see(/›/);
+  s.type("/live\r");
+  await until(() => far.heads.length > 0, "a call");
+  assert.match(far.heads[0][0], /\/realtime\?model=/);
+  assert.equal(far.heads[0][1].authorization, "Bearer sk-own");
+  s.type("\u000c");
 });

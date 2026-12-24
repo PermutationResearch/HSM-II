@@ -1,0 +1,83 @@
+namespace agent
+
+// What the `mcp.*` settings add to the tools of other programs: a window for
+// starting them, a stop when unused, news of their resources, servers for a
+// chat driven by an editor, and many tools presented as one.
+
+/// How long a server has at the start of a turn, in milliseconds; 0 for as long
+/// as the usual limit.
+pub fn start_mcp_window(s: Shop) -> u64 needs { Machine } {
+    knob_number(s.root, "mcp", "startupTimeoutMs", 0.0).to_u64()
+}
+
+/// A server that our own tools replace: Codex's `node_repl`, while `eval` runs
+/// JavaScript.
+pub fn start_mcp_replaced(root: str, command: str) -> bool needs { Machine } {
+    let file = std.path.file_name(command) ?? ""
+    (file == "node_repl" || file == "node_repl.exe") && knob_on(root, "mcp", "builtinTransforms", true) && knob_on(root, "eval", "js", true)
+}
+
+/// Writes down, for each chat of a shared server, a resource it said has changed.
+pub fn start_mcp_heard(folder: str, line: str) needs { Machine } {
+    if !line.contains("notifications/resources/updated") { return }
+    let v = std.json.Value.parse(line) ?? return
+    let uri = text_at(dig(v, ["params"]), "uri")
+    if text_at(v, "method") != "notifications/resources/updated" || uri.is_empty() || uri.contains("\n") { return }
+    for e in std.sys.Fs.list(folder) ?? [] {
+        if !e.name.starts_with("chat-") { continue }
+        let path = std.path.join(folder, e.name)
+        let had = std.sys.Fs.read_text(path) ?? ""
+        if !"\n$had".contains("\n$uri\n") && had.len() < 8_000 { let _ = try std.sys.Fs.write_atomic(path, "$had$uri\n") }
+    }
+}
+
+/// What changed since the last turn, as a message for the model.
+pub fn start_mcp_news(desk: str) -> Option<str> needs { Machine } {
+    if !knob_on(".", "mcp", "notifications", false) { return .None }
+    let servers = std.json.Value.parse(file_text(std.path.join(desk, "mcp.json")) ?? "") ?? return .None
+    let said: Vec<str> = []
+    for name in names_in(dig(servers, ["mcpServers"])) {
+        let args = parts_of(dig(servers, ["mcpServers", name.clone(), "args"]))
+        if args.len() != 2 || args[0].as_str() != .Some("mcp-share") { continue }
+        let path = std.path.join(std.path.join(commons(), args[1].as_str() ?? ""), "chat-${Posix.pid()}")
+        let had = std.text.trim(std.sys.Fs.read_text(path) ?? "")
+        if had.is_empty() { continue }
+        let _ = try std.sys.Fs.write_atomic(path, "")
+        for uri in std.text.lines(had) { said.push("$name: $uri") }
+    }
+    if said.is_empty() { return .None }
+    .Some("{\"role\":\"user\",\"content\":${std.json.encode("[MCP resources that changed; read them again if they matter]\n${std.text.join(said, "\n")}")}}")
+}
+
+/// The protocol's list of names and values, as an object's fields.
+priv fn start_pairs(list: std.json.Value) -> str {
+    std.text.join(["${std.json.encode(text_at(x, "name"))}:${std.json.encode(text_at(x, "value"))}" for x in parts_of(list)], ",")
+}
+
+/// The servers of a session an editor drives: those it names, and of those on
+/// this computer only the ones in `mcp.acpServers`.
+pub fn start_acp_servers(given: std.json.Value, root: str, set: Settings) -> str needs { Machine } fails { Failed } {
+    let out: Vec<str> = []
+    let seen: Vec<str> = []
+    for x in parts_of(given) {
+        let name = text_at(x, "name")
+        if name.is_empty() || seen.contains(name) { continue }
+        seen.push(name.clone())
+        let url = text_at(x, "url")
+        let body = if !url.is_empty() {
+            "{\"url\":${std.json.encode(url)},\"headers\":{${start_pairs(dig(x, ["headers"]))}}}"
+        } else {
+            "{\"command\":${std.json.encode(text_at(x, "command"))},\"args\":${dig(x, ["args"]).encode()},\"env\":{${start_pairs(dig(x, ["env"]))}}}"
+        }
+        out.push("${std.json.encode(name)}:$body")
+    }
+    let named = set.names_of("mcp", "acpServers")
+    if !named.is_empty() {
+        let here = std.json.Value.parse(with_project(root, usual_servers(root)?, false)?) ?? std.json.Value.Null
+        for name in named {
+            let v = dig(here, ["mcpServers", name.clone()])
+            if !(v is .Null) && !seen.contains(name) { out.push("${std.json.encode(name)}:${v.encode()}") }
+        }
+    }
+    "{\"mcpServers\":{${std.text.join(out, ",")}}}"
+}

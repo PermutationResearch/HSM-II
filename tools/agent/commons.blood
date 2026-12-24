@@ -4,7 +4,7 @@ namespace agent
 // the server with the first who comes, passes on what each of them asks, and
 // ends it when the last of their chats is gone.
 
-priv fn commons() -> str needs { std.sys.Env } { std.path.join(rooms_folder(), "mcp") }
+pub fn commons() -> str needs { std.sys.Env } { std.path.join(rooms_folder(), "mcp") }
 
 /// The servers of a chat, with those that are programs behind a keeper. What
 /// they are started with is kept where no tool reads.
@@ -15,6 +15,7 @@ pub fn in_common(all: str, root: str, me: str, owner: i32) -> str needs { Machin
     let out: Vec<str> = []
     for name in names_in(dig(v, ["mcpServers"])) {
         let s = dig(v, ["mcpServers", name.clone()])
+        if start_mcp_replaced(root, text_at(s, "command")) { continue }
         if text_at(s, "command").is_empty() || (dig(s, ["disabled"]).as_bool() ?? false) || !(dig(s, ["shared"]).as_bool() ?? true) {
             out.push("${std.json.encode(name)}:${s.encode()}")
             continue
@@ -27,7 +28,9 @@ pub fn in_common(all: str, root: str, me: str, owner: i32) -> str needs { Machin
         try {
             std.sys.Fs.make_dir_all(commons())?
             if !(std.sys.Fs.exists(folder) ?? false) { std.sys.Fs.create_dir_mode(folder, 448)? }
-            std.sys.Fs.write_atomic(std.path.join(folder, "spec.json"), spec)?
+            // Not part of the key: changing it does not make another server.
+            let idle = (set.value("mcp", "idleStopMinutes") ?? std.json.Value.Null).as_f64() ?? 0.0
+            std.sys.Fs.write_atomic(std.path.join(folder, "spec.json"), changed(std.json.Value.parse(spec) ?? std.json.Value.Null, "idle", .Some("$idle")))?
             std.sys.Fs.write_atomic(std.path.join(folder, "chat-$owner"), "")?
         } catch { std.sys.IoError { kind, path } => fail Failed { why: "cannot write $path: ${kind.message()}" } }
         out.push("${std.json.encode(name)}:{\"command\":${std.json.encode(me)},\"args\":[\"mcp-share\",\"$key\"]}")
@@ -171,7 +174,7 @@ priv fn keep_server(folder: str) -> u8 needs { Serving } fails { Failed, std.sys
         .Ok(child) => {
             let c = Common { word: std.enc.hex_str(std.sys.Random.bytes(16) ?? []) }
             let raw = loose(move door)
-            let went = try { std.sys.Fs.write_atomic(std.path.join(folder, "at"), "$port ${c.word} ${Posix.pid()}")?; c.run_for(folder, raw, mut child)? } catch { std.sys.IoError { kind, .. } => kind.message() }
+            let went = try { std.sys.Fs.write_atomic(std.path.join(folder, "at"), "$port ${c.word} ${Posix.pid()}")?; c.run_for(folder, raw, mut child, dig(spec, ["idle"]).as_f64() ?? 0.0)? } catch { std.sys.IoError { kind, .. } => kind.message() }
             for g in c.guests { shut(g.sock) }
             shut(raw)
             // It may put its things in order first.
@@ -186,10 +189,11 @@ priv fn keep_server(folder: str) -> u8 needs { Serving } fails { Failed, std.sys
 }
 
 /// Passes on until nobody is left (then it says nothing), or the server ends.
-priv fn Common.run_for(mut c: Common, folder: str, door: i32, mut child: std.sys.IoChild) -> str needs { Serving } fails { std.sys.IoError } {
+priv fn Common.run_for(mut c: Common, folder: str, door: i32, mut child: std.sys.IoChild, idle: f64) -> str needs { Serving } fails { std.sys.IoError } {
     let got = std.bytes.Bytes.new()
     let err = std.bytes.Bytes.new()
     let look = std.sys.Clock.wall().ns + 5_000_000_000
+    let used = std.sys.Clock.wall().ns
     while true {
         let moved = false
         let fd = std.os.from_raw(door)
@@ -205,7 +209,7 @@ priv fn Common.run_for(mut c: Common, folder: str, door: i32, mut child: std.sys
         if n is .Ok(x) {
             if x == 0 { return "it has ended" }
             let end = whole_lines(got)
-            for line in std.text.lines(std.text.from_utf8_lossy(got.view_range(0, end))) { c.hears_server(line) }
+            for line in std.text.lines(std.text.from_utf8_lossy(got.view_range(0, end))) { start_mcp_heard(folder, line); c.hears_server(line) }
             got.consume(end)
         }
         let _ = try child.read_stderr_within(mut err, 0)
@@ -232,6 +236,8 @@ priv fn Common.run_for(mut c: Common, folder: str, door: i32, mut child: std.sys
             let done = try child.try_wait()
             if done is .Ok(.Some(_)) { return "it has ended" }
             if c.guests.is_empty() && !wanted_still(folder) { return "" }
+            // Stopped when unused; its settings stay, so the next who asks starts it.
+            if !c.guests.is_empty() { used = now } else if idle > 0.0 && (now - used).to_f64() > idle * 60_000_000_000.0 { return "idle" }
         }
     }
     ""

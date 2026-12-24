@@ -643,7 +643,9 @@ test("jobs have a most, python a program and a kernel way, ssh one connection", 
         l.env.SSH_BIN = join(l.root, "ssh");
       },
     );
-    assert.equal(/ControlMaster=auto/.test(c.said[0]), multiplexing, c.said[0]);
+    // A socket's path must be short, so a long settings folder has no sharing.
+    const short = join(c.l.root, "config/cm").length <= 60;
+    assert.equal(/ControlMaster=auto/.test(c.said[0]), multiplexing && short, c.said[0]);
   }
 });
 
@@ -1049,4 +1051,64 @@ test("an edit of a line that read only summed up is refused until it is read", a
   assert.ok(said[0].includes(`#${tag}]`), said[0]);
   assert.match(said[1], /^Failed: line 10 of box\.js was not shown to you/);
   assert.match(readFileSync(join(l.src, "box.js"), "utf8"), /changed\(\);/);
+});
+
+test("read.toolResultPreview and read.renderMarkdown show what was read", async (t) => {
+  const reads = [
+    {
+      calls: [
+        ["read", { path: "greet.txt" }],
+        ["read", { path: "n.md" }],
+      ],
+    },
+    { say: "ok" },
+  ];
+  const run = async (read) => {
+    const l = await lab(t, reads);
+    writeFileSync(join(l.src, "n.md"), "# Title\n\nSome **bold** words.\n");
+    mkdirSync(join(l.root, "config"), { recursive: true });
+    writeFileSync(join(l.root, "config", "config.json"), JSON.stringify({ read }));
+    return (await l.pipe("go\n")).out;
+  };
+  const plain = await run({});
+  assert.ok(!plain.includes("hello") && !plain.includes("Title"));
+  const previews = await run({ toolResultPreview: true });
+  assert.match(previews, /1\thello|  1.*hello/);
+  assert.ok(previews.includes("**bold**"));
+  const marked = await run({ renderMarkdown: true });
+  assert.ok(!marked.includes("hello"));
+  assert.ok(marked.includes("Some bold words.") && !marked.includes("**bold**"), marked);
+});
+
+test("async.printWake: a piped run waits for a job and wakes the model", async (t) => {
+  const steps = [
+    { calls: [["bash", { command: "sleep 1; echo built", background: true }]] },
+    { say: "started" },
+    { say: "it is built" },
+  ];
+  const off = await lab(t, steps);
+  await off.pipe("go\n");
+  assert.equal(off.asked.length, 2);
+  const on = await lab(t, steps);
+  config(on, { async: { printWake: true } });
+  await on.pipe("go\n");
+  assert.equal(on.asked.length, 3);
+  assert.match(on.asked[2].body.messages.at(-1).content, /\[the job \S+ ended with 0\]/);
+});
+
+test("launch.persist and launch.ownerNotifications", async (t) => {
+  const steps = [
+    { calls: [["bash", { command: "sleep 2", background: true, name: "svc" }]] },
+    { calls: [["bash", { command: "sleep 3" }]] },
+    { say: "ok" },
+    { say: "ok" },
+  ];
+  for (const launch of [{}, { persist: true }, { persist: true, ownerNotifications: false }]) {
+    const l = await lab(t, steps);
+    config(l, { launch });
+    await l.pipe("go\nagain\n");
+    const told = /the job svc ended/.test(l.asked[3].body.messages.at(-1).content);
+    // Under the chat it ends with it and is told; persisted it may be told too.
+    assert.equal(told, launch.ownerNotifications !== false, JSON.stringify(launch));
+  }
 });

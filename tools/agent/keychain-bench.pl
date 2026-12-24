@@ -19,8 +19,28 @@ sub keep {
     rename "$file.$$", $file;
 }
 
+# As `security` writes an attribute: in hex, with an escaped copy, once it has
+# other than ASCII.
+sub blob {
+    my ($v) = @_;
+    return qq("$v") unless $v =~ /[^\x20-\x7e]/;
+    (my $escaped = $v) =~ s/([^\x20-\x7e])/sprintf('\\%03o', ord $1)/ge;
+    return sprintf('0x%s  "%s"', uc unpack('H*', $v), $escaped);
+}
+
 sub run {
     my ($verb, @words) = @_;
+    if (open my $seen, '>>', "$folder/bench-keychain.log") { print $seen "$verb\n" }
+    if ($verb eq 'dump-keychain') {
+        for my $name (sort keys %kept) {
+            my ($service, $account) = split m{/}, $name, 2;
+            # A locked keychain: the listing stops, with an error.
+            if (-e "$folder/bench-keychain-locked") { print STDERR "locked\n"; return 1 }
+            print qq(keychain: "bench"\nattributes:\n    "acct"<blob>=), blob($account),
+              qq(\n    "svce"<blob>=), blob($service), "\n";
+        }
+        return 0;
+    }
     my %given = ('-s' => '', '-a' => '');
     while (defined(my $w = shift @words)) { $given{$w} = shift @words if $w =~ /^-[saX]$/ }
     my $name = "$given{-s}/$given{-a}";

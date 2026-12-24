@@ -65,6 +65,20 @@ async function stand(t) {
     if (at.endsWith("/v2/scrape"))
       return res.end(JSON.stringify({ data: { markdown: "# Scraped" } }));
     if (at.startsWith("/reader/")) return res.end("read by jina");
+    if (at.endsWith("/responses") && at.startsWith("/openai")) {
+      const annotations = [{ type: "url_citation", url: HIT.url, title: HIT.title }];
+      const content = [{ type: "output_text", text: "OpenAI says", annotations }];
+      const call = got.at(-1).body.input === "no search" ? [] : [{ type: "web_search_call" }];
+      return res.end(JSON.stringify({ output: [...call, { type: "message", content }] }));
+    }
+    if (at.startsWith("/moonshot")) return res.end(JSON.stringify({ search_results: [HIT] }));
+    if (at.endsWith(":generateContent")) {
+      const groundingChunks = [{ web: { uri: HIT.url, title: HIT.title } }];
+      const content = { parts: [{ text: "Gemini says" }] };
+      return res.end(
+        JSON.stringify({ candidates: [{ content, groundingMetadata: { groundingChunks } }] }),
+      );
+    }
     if (at.endsWith("/messages"))
       return res.end(
         JSON.stringify({
@@ -111,6 +125,10 @@ async function lab(t) {
   mkdirSync(join(root, "config"));
   const urls = Object.fromEntries(NAMES.map((n) => [n, `${s.url}/${n}`]));
   Object.assign(urls, {
+    deepseek: `${s.url}/deepseek`,
+    moonshot: `${s.url}/moonshot`,
+    openai: `${s.url}/openai`,
+    gemini: `${s.url}/gemini`,
     "exa-mcp": `${s.url}/mcp/exa`,
     "parallel-mcp": `${s.url}/mcp/parallel`,
     "jina-reader": `${s.url}/reader`,
@@ -323,4 +341,42 @@ test("--compact gives names and addresses only", async (t) => {
   const r = await l.search(["--provider", "exa", "--compact"], { EXA_API_KEY: "k" });
   assert.match(r.out, /1\. A title\n {3}https:\/\/ex\.org\/a\n/);
   assert.doesNotMatch(r.out, /About it/);
+});
+
+test("DeepSeek, Moonshot, OpenAI and Google are asked at their own APIs, a chat's key only when named", async (t) => {
+  const l = await lab(t);
+  const keys = {
+    DEEPSEEK_API_KEY: "d",
+    OPENAI_API_KEY: "o",
+    GEMINI_API_KEY: "g",
+    MOONSHOT_API_KEY: "m",
+  };
+  const want = {
+    deepseek: ["/deepseek/tools/search", "authorization", "Bearer d"],
+    moonshot: ["/moonshot/tools/search", "authorization", "Bearer m"],
+    openai: ["/openai/responses", "authorization", "Bearer o"],
+    gemini: ["/gemini/models/gemini-2.5-flash:generateContent", "x-goog-api-key", "g"],
+  };
+  for (const [name, [path, head, value]] of Object.entries(want)) {
+    l.got.length = 0;
+    const r = await l.search(["--provider", name], keys);
+    assert.equal(r.code, 0, `${name}: ${r.err}`);
+    assert.match(r.out, /1\. A title\n {3}https:\/\/ex\.org\/a\n/, name);
+    assert.equal(l.got[0].path, path, name);
+    assert.equal(l.got[0].head[head], value, name);
+  }
+  l.got.length = 0;
+  const unnamed = await l.search([], keys);
+  assert.ok(!l.got.some((x) => /^\/(deepseek|moonshot|openai|gemini)\//.test(x.path)), unnamed.out);
+});
+
+test("OpenAI: cached pages only when asked for, and no answer without a search", async (t) => {
+  const l = await lab(t);
+  const env = { OPENAI_API_KEY: "o" };
+  await l.search(["--provider", "openai"], env);
+  assert.deepEqual(l.got[0].body.tools, [{ type: "web_search" }]);
+  l.settings({ providers: { openaiExternalWebAccess: false } });
+  l.got.length = 0;
+  await l.search(["--provider", "openai"], env);
+  assert.equal(l.got[0].body.tools[0].external_web_access, false);
 });

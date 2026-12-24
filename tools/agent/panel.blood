@@ -103,7 +103,7 @@ pub fn Talk.paged(t: Talk, text: str, v: View) needs { Machine, std.sys.Stdio } 
 pub fn Talk.scroll(t: Talk, v: View) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
     let out: str = ""
     for x in exchanges(t.name) {
-        let p = Paint { cols: std.num.min(columns(), 100) }
+        let p = Paint { look: md_look(t.set), cols: std.num.min(columns(), 100) }
         out.push("$BLUE› ${plain(x.asked)}$OFF\n\n${p.feed(x.said)}${p.end()}\n")
     }
     t.paged(out, v)?
@@ -127,10 +127,10 @@ pub fn Talk.foot(t: Talk) -> str needs { Machine, std.sys.Tty } {
     std.text.join(widgets, "\n")
 }
 
-priv fn Talk.own_foot(t: Talk) -> str needs { Machine, std.sys.Tty } {
-    if t.set.value("chat", "status") is .Some(v) && v.as_bool() is .Some(on) && !on { return "" }
+/// ` · branch +changes` of the folder's repository; nothing without one.
+priv fn Talk.branch_and_changes(t: Talk) -> str needs { Machine } {
     let git = std.sys.command("git")
-    for a in ["-C", t.kept.root.clone(), "status", "--porcelain", "--branch"] { std.sys.arg(mut git, a) }
+    for a in ["-C", git_home(t.kept.root), "status", "--porcelain", "--branch"] { std.sys.arg(mut git, a) }
     git.stdout = .Capture
     git.stderr = .Null
     git.timeout_ns = 2_000_000_000
@@ -141,11 +141,22 @@ priv fn Talk.own_foot(t: Talk) -> str needs { Machine, std.sys.Tty } {
         where = " · ${std.text.split(std.text.split(std.text.replace(rows[0][3..rows[0].len()].clone(), "No commits yet on ", ""), "...")[0].clone(), " ")[0]}${if rows.len() > 1 { " +${rows.len() - 1}" } else { "" }}"
      }
     }
+    where
+}
+
+/// The same without what stands before it.
+pub fn Talk.branch_line(t: Talk) -> str needs { Machine } {
+    let where = t.branch_and_changes()
+    if where.is_empty() { "" } else { std.text.trim(where[3..where.len()]) }
+}
+
+priv fn Talk.own_foot(t: Talk) -> str needs { Machine, std.sys.Tty } {
+    if t.set.value("chat", "status") is .Some(v) && v.as_bool() is .Some(on) && !on { return "" }
+    let where = t.branch_and_changes()
     // The chosen line leaves what running jobs say at its end.
     let rate: str = if t.set.yes("composer", "tokenRate") && t.tokens().3 > 0 { " · ${t.tokens().3} tok/s" } else { "" }
     if status_chosen(t.set) {
-        let branch: str = if where.is_empty() { "" } else { std.text.trim(where[3..where.len()]) }
-        return "${t.status_line(branch, std.num.max(columns(), 20) - 9)}$rate${t.running()}"
+        return "${t.status_line(t.branch_line(), std.num.max(columns(), 20) - 9)}$rate${t.running()}"
     }
     let full = if t.mind.room > 0 && t.mind.used() > 0 { " · ${t.mind.used() * 100 / t.mind.room}% of memory" } else { "" }
     let cost = t.paid()
@@ -161,7 +172,7 @@ pub fn own_keys(s: Settings) -> Vec<(str, str)> fails { Failed } {
     out
 }
 
-pub const USUAL: [(str, str); 7] = [("ctrl-l", "/live"), ("ctrl-o", "/open"), ("alt-m", "/model pick"), ("alt-a", "/hub"), ("alt-/", "/scroll"), ("alt-s", "/settings"), ("alt-g", "/git")]
+pub const USUAL: [(str, str); 7] = [("ctrl-l", "/live"), ("ctrl-o", "/open"), ("alt-m", "/model pick"), ("alt-a", "/hub"), ("alt-/", "/scroll"), ("alt-s", "/settings"), ("alt-g", "/local")]
 
 /// `/hotkeys`.
 pub fn Talk.hotkeys(t: Talk, v: View) needs { std.sys.Stdio, std.sys.Fs } fails { Failed } {

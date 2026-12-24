@@ -65,7 +65,7 @@ pub fn Places.link_serve(p: Places, name: str, socket: str) needs { Disk, std.sy
                 while p.wanted(name, socket)? is .Some(_) {
                     if child.try_wait()? is .Some(_) { break }
                     if std.sys.Poll.wait(mut poll, mut ready, .Some(500_000_000))? == 0 { continue }
-                    let client = std.sys.Unix.accept(door)?
+                    let .Some(client) = accepted(try std.sys.Unix.accept(door)) else { continue }
                     wait = 1
                     let asked: Option<()> = try p.answer_git(name, client)
                     if asked is .None { std.sys.Stdio.eprintln("a question from $host was lost") }

@@ -61,9 +61,8 @@ pub fn Shop.ghidra(s: Shop) -> str needs { Machine } fails { Failed } {
     if !at.is_empty() { return std.path.join(at, "support/analyzeHeadless") }
     let found = std.text.trim(s.run(["/bin/bash", "-c", "command -v analyzeHeadless || true"], 10)?.text)
     if !found.is_empty() { return found.clone() }
-    let managed = s.managed_ghidra()?
-    if !managed.is_empty() { return managed }
-    if set.value("ghidra", "download") is .Some(v) && (v.as_bool() ?? false) { s.fetch_ghidra()? } else { "" }
+    // Fetching gives what is there already, and finishes what was left undone.
+    if set.value("ghidra", "download") is .Some(v) && (v.as_bool() ?? false) { s.fetch_ghidra()? } else { s.managed_ghidra()? }
 }
 
 /// What the name of a saved database says it belongs to: `ida`, `binja` or nothing.
@@ -206,7 +205,7 @@ priv fn Shop.ghidra_in(s: Shop, dir: str, ghidra: str, file: str, target: str) -
     try { std.sys.Fs.write_atomic(std.path.join(dir, "OneFunction.java"), ONE_FUNCTION)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $dir: ${kind.message()}" } }
     let box = Shop { root: s.root.clone(), scratch: dir.clone(), network: .None, log: s.log.clone(), looking: true }
     // Ghidra keeps files under the home and temporary folders, which are closed here.
-    box.run(["/bin/bash", "-c", "[ -z \"$$5\" ] || export JAVA_HOME=\"$$5\" PATH=\"$$5/bin:$$PATH\"; export _JAVA_OPTIONS=\"-Duser.home=$$2 -Djava.io.tmpdir=$$2\" HOME=\"$$2\" XDG_CACHE_HOME=\"$$2\" XDG_CONFIG_HOME=\"$$2\"; \"$$1\" \"$$2\" p -import \"$$3\" -scriptPath \"$$2\" -postScript OneFunction.java \"$$4\" \"$$2/out.c\" -deleteProject >\"$$2/log\" 2>&1; cat \"$$2/out.c\" 2>/dev/null || { tail -c 1500 \"$$2/log\"; exit 1; }", "ghidra", ghidra.clone(), dir.clone(), file.clone(), target.clone(), s.managed_jdk()?], 900)?
+    box.run(["/bin/bash", "-c", "[ -z \"$$5\" ] || export JAVA_HOME=\"$$5\" PATH=\"$$5/bin:$$PATH\"; export _JAVA_OPTIONS=\"-Duser.home=$$2 -Djava.io.tmpdir=$$2\" HOME=\"$$2\" XDG_CACHE_HOME=\"$$2\" XDG_CONFIG_HOME=\"$$2\"; \"$$1\" \"$$2\" p -import \"$$3\" -scriptPath \"$$2\" -postScript OneFunction.java \"$$4\" \"$$2/out.c\" -deleteProject >\"$$2/log\" 2>&1; cat \"$$2/out.c\" 2>/dev/null || { tail -c 1500 \"$$2/log\"; exit 1; }", "ghidra", ghidra.clone(), dir.clone(), file.clone(), target.clone(), s.java_home()?], 900)?
 }
 
 priv fn Shop.ghidra_c(s: Shop, ghidra: str, a: Look, file: str) -> str needs { Machine } fails { Failed } {

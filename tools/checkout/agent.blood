@@ -213,19 +213,15 @@ priv fn Agent.meet(mut a: Agent, name: str) -> std.os.Fd needs { Disk, std.os.Li
 priv fn Agent.outward(mut a: Agent, door: i32, mut poll: std.sys.Poller) needs { Disk, std.sys.Poll, std.sys.Stdio } {
     let name = match a.doors.get_view(door) { .Some(n) => n.to_owned(), .None => return }
     let f = std.os.from_raw(door)
-    let accepted = try std.sys.Net.accept(f)
+    let came = try std.sys.Net.accept(f)
     let _ = std.os.into_raw(move f)
-    match accepted {
-        .Ok(client) => {
-            let got: Option<()> = try {
-                let inner = adopt(move client, mut poll, mut a.sides)?
-                let outer = adopt(a.reach(name)?, mut poll, mut a.sides)?
-                join_sides(inner, outer, std.bytes.Bytes.new(), mut poll, mut a.sides)?
-            }
-            if got is .None { std.sys.Stdio.eprintln("could not reach $name") }
-        },
-        .Err(_) => std.sys.Stdio.eprintln("a connection was lost"),
+    let .Some(client) = accepted(move came) else { return }
+    let got: Option<()> = try {
+        let inner = adopt(move client, mut poll, mut a.sides)?
+        let outer = adopt(a.reach(name)?, mut poll, mut a.sides)?
+        join_sides(inner, outer, std.bytes.Bytes.new(), mut poll, mut a.sides)?
     }
+    if got is .None { std.sys.Stdio.eprintln("could not reach $name") }
 }
 
 /// Something came from the relay on a waiting connection.
@@ -322,8 +318,8 @@ pub fn Places.mesh_run(p: Places) needs { Disk, std.sys.Poll, std.sys.Stdio } fa
         for i in 0..ready.len() {
             let token = ready[i].token.raw
             if token == door {
+                let .Some(client) = accepted(try std.sys.Unix.accept(control)) else { continue }
                 let got = try {
-                    let client = std.sys.Unix.accept(control)?
                     defer std.sys.Net.close_quiet(move client)
                     let line = std.bytes.Bytes.new()
                     let _ = std.sys.Net.recv_upto(client, mut line, 4096)?

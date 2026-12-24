@@ -217,3 +217,33 @@ test("the keys of a list move as keybindings.yml says", async (t) => {
   assert.equal(r.code, 0, r.err + r.out);
   assert.match(r.out, /› second chat\x1b\[0m\r\n\r\n  ok/);
 });
+
+test("history search, a new chat and a pasted picture, from chords of one's own", async (t) => {
+  const l = await lab(t, [{ say: "one" }, { say: "two" }]);
+  config(
+    l,
+    "keybindings.yml",
+    "app.history.search: Alt+r\napp.session.new: Alt+n\napp.clipboard.pasteImage: Alt+v\n",
+  );
+  // `xclip` gives a picture: the bytes are of no matter here.
+  const env = tool(l, "xclip", "printf PNG");
+  const r = await l.type(
+    [
+      [PROMPT, "remember me\r"],
+      ["tokens", ESC + "r"],
+      ["remember me", ESC, 0.6],
+      ["", ESC + "v", 0.6],
+      ["@/home", "\x15", 0.6],
+      ["", ESC + "n", 0.4],
+      ["", "fresh\r", 0.8],
+      ["two", "\x04", 0.8],
+    ],
+    env,
+  );
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.doesNotMatch(
+    JSON.stringify(l.asked[1].body.messages.slice(1)),
+    /remember me/,
+    "forgotten",
+  );
+});

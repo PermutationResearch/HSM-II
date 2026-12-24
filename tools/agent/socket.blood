@@ -31,6 +31,20 @@ pub fn loose(move fd: std.os.Fd) -> i32 needs { std.sys.Net } {
     std.os.into_raw(move fd)
 }
 
+/// Whether the other end of a blocking socket has closed it: looks without
+/// waiting. Used where nothing more is expected from it.
+pub fn hung_up(sock: i32) -> bool needs { std.sys.Net } {
+    let fd = std.os.from_raw(sock)
+    let _ = try std.sys.Net.set_nonblocking(fd, true)
+    let _ = std.os.into_raw(move fd)
+    let unread = std.bytes.Bytes.new()
+    let ended = came(sock, mut unread) is .End
+    let again = std.os.from_raw(sock)
+    let _ = try std.sys.Net.set_nonblocking(again, false)
+    let _ = std.os.into_raw(move again)
+    ended
+}
+
 pub fn shut(sock: i32) needs { std.sys.Net } { std.sys.Net.close_quiet(std.os.from_raw(sock)) }
 
 /// A connection to an address given as numbers.

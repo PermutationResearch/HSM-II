@@ -53,8 +53,7 @@ priv fn magic_applied(draft: str, said: str) -> (str, str) {
 }
 
 /// Has the second model change one file, with three tries.
-priv fn Shop.magic_draft(s: Shop, path: str, before: str, wanted: str) -> str needs { Machine } fails { Failed } {
-    let named = knob_word(s.root, "edit", "magic.model", "")
+pub fn Shop.magic_draft(s: Shop, named: str, path: str, before: str, wanted: str) -> str needs { Machine } fails { Failed } {
     let model = if named.is_empty() { s.helpers.model.clone() } else { named }
     let a = aside("edit", s.root, .Local, model, s.helpers.url, s.helpers.me)?
     let asked = "Make these changes to the file $path, and nothing else.\n\n$wanted\nAnswer with JSON only: {\"edits\": [{\"old_string\": \"...\", \"new_string\": \"...\"}]}. Each old_string is copied from the file exactly, with its indentation, and is there once.\n\nThe file:\n\n$before"
@@ -79,7 +78,7 @@ priv fn Shop.magic_draft(s: Shop, path: str, before: str, wanted: str) -> str ne
 }
 
 /// The part that changed, as lines taken out and put in.
-priv fn magic_diff(before: str, after: str) -> str {
+pub fn magic_diff(before: str, after: str) -> str {
     let a = std.text.lines(before)
     let b = std.text.lines(after)
     let head: u64 = 0
@@ -100,7 +99,7 @@ pub fn Shop.magic_edit(s: Shop, input: str, mut far: Outside) -> str needs { Mac
         let went = try {
             let before = s.editable(path)?
             // The person may have changed it while the other model wrote.
-            let after = s.magic_draft(path, before, wanted)?
+            let after = s.magic_draft(knob_word(s.root, "edit", "magic.model", ""), path, before, wanted)?
             if after == before { fail Failed { why: "nothing would change" } }
             if s.editable(path)? != before { fail Failed { why: "the file changed meanwhile; read it and ask again" } }
             let faults = s.changed_file(path, before, after, mut far)?

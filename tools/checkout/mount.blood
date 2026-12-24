@@ -71,7 +71,6 @@ pub fn Places.status(p: Places) -> Option<Status> needs { Disk } {
 /// The folders where something is mounted now.
 priv fn mounted() -> Vec<str> needs { Disk } fails { Refused } {
     let out: Vec<str> = []
-    // A Linux without `/sbin/mount` has its FUSE mounts only.
     if kind_of("/sbin/mount") is .Some(_) {
         let cmd = std.sys.command("/sbin/mount")
         cmd.stdout = .Capture
@@ -85,6 +84,9 @@ priv fn mounted() -> Vec<str> needs { Disk } fails { Refused } {
                 out.push(std.text.split(halves[1], " (")[0].clone())
             }
         } else { fail Refused { why: "cannot list the mounts" } }
+    } else {
+        // A Linux without `/sbin/mount` says it in `/proc`.
+        for kind in ["nfs", "cifs"] { for dir in in_table(kind)? { out.push(dir.clone()) } }
     }
     for dir in fused()? { if !out.contains(dir) { out.push(dir.clone()) } }
     out
@@ -130,7 +132,8 @@ priv fn Places.remount(p: Places) needs { Disk } fails { Refused, std.sys.IoErro
     // serves is left as it is, with what is open in it.
     let serving: Vec<str> = match p.status() { .Some(s) => s.exports.clone(), .None => [] }
     for m in p.kept_mounts()? {
-        if m.proto != "fuse" && serving.contains(m.what) && is_mounted(m.dir)? { continue }
+        // An SMB mount has a server of its own, which outlives ours.
+        if (m.proto == "smb" || (m.proto != "fuse" && serving.contains(m.what))) && is_mounted(m.dir)? { continue }
         let there: Option<()> = try { let _ = p.export(m.what)? }
         let done: Option<()> = try {
             // The server that answered this mount is gone.
@@ -170,7 +173,8 @@ pub fn Places.client_command(p: Places, what: str) -> str needs { Disk } fails {
     let from = "$host:/$what/${p.ticket(what)?} FOLDER"
     let read_only = what.starts_with("snap:")
     let ro = if read_only { ",ro" } else { "" }
-    "macOS:  mount_nfs -o ${mount_options(at.port(), read_only, 1)} $from\nLinux:  mount -t nfs -o vers=3,tcp,port=${parts[1]},mountport=${parts[1]},nolock,soft$ro $from"
+    let port = at.port()
+    "macOS:  mount_nfs -o ${mount_options(port, read_only, 1)} $from\nLinux:  mount -t nfs -o vers=3,tcp,port=$port,mountport=$port,nolock,soft$ro $from\nNFSv4:  mount -t nfs4 -o vers=4.0,port=$port,soft$ro $from"
 }
 
 /// Mounts a checkout or `snap:ID` at `dir`, which must be empty.
@@ -184,7 +188,7 @@ pub fn Places.mount(p: Places, what: str, dir: str, proto: str = "") -> str need
 }
 
 priv fn Places.attach(p: Places, what: str, dir: str, proto: str) -> str needs { Disk } fails { Refused, std.sys.IoError } {
-    if !proto.is_empty() && proto != "nfs" && proto != "fuse" { fail Refused { why: "--proto is nfs or fuse, not $proto" } }
+    if !proto.is_empty() && !is_proto(proto) { fail Refused { why: "--proto is nfs, fuse or smb, not $proto" } }
     let how: str = if proto.is_empty() { p.chosen_proto()? } else { proto.clone() }
     // NFS where the system can mount it for us, else FUSE where there is one.
     let by_fuse = how == "fuse" || (how.is_empty() && kind_of("/sbin/mount_nfs") is .None && kind_of("/dev/fuse") is .Some(_))
@@ -198,6 +202,8 @@ priv fn Places.attach(p: Places, what: str, dir: str, proto: str) -> str needs {
     if !std.sys.Fs.list(at)?.is_empty() { fail Refused { why: "$at is not empty", exit: 1 } }
     if by_fuse {
         p.mount_fused(what, at)?
+    } else if how == "smb" {
+        p.mount_smb(what, at)?
     } else {
         // A snapshot never changes, and a lazy checkout in its own place is
         // written through this mount. A plain folder is written beside it.
@@ -220,32 +226,129 @@ priv fn Places.mount_fused(p: Places, what: str, at: str) needs { Disk } fails {
 
 priv fn Places.mount_nfs(p: Places, what: str, at: str, snapshot: bool, kept: u32) needs { Disk } fails { Refused, std.sys.IoError } {
     let port = p.start()?.port
-    let ticket = p.ticket(what)?
-    let options = mount_options(port, snapshot, kept)
-    let cmd = std.sys.command("/sbin/mount_nfs")
-    for a in ["-o", options, "127.0.0.1:/$what/$ticket", at.clone()] { std.sys.arg(mut cmd, a) }
+    let from = "127.0.0.1:/$what/${p.ticket(what)?}"
+    // Linux has `mount` for this, which only root may run.
+    let mac = kind_of("/sbin/mount_nfs") is .Some(_)
+    let cmd = std.sys.command(if mac { "/sbin/mount_nfs" } else { "mount" })
+    let words: Vec<str> = if mac { ["-o", mount_options(port, snapshot, kept), from, at.clone()] }
+    else { ["-t", "nfs", "-o", "vers=3,tcp,port=$port,mountport=$port,nolock,soft,actimeo=$kept${if snapshot { ",ro" } else { "" }}", from, at.clone()] }
+    for a in words { std.sys.arg(mut cmd, a.clone()) }
     cmd.stderr = .Capture
     let done = try std.sys.Process.run_status(cmd)
     let trouble: str = ""
     if done is .Ok(out) {
         if !(out.status is .Code(code) && code == 0) { trouble = std.text.trim(out.stderr) }
-    } else { trouble = "cannot run mount_nfs" }
-    if !trouble.is_empty() { fail Refused { why: "macOS did not mount it: $trouble", exit: 1 } }
+    } else { trouble = "cannot run mount" }
+    if !trouble.is_empty() { fail Refused { why: "it was not mounted by NFS: $trouble", exit: 1 } }
 }
+
+/// Where each SMB mount has its server's say: it serves while the file is there.
+priv fn Places.smb_dir(p: Places) -> str { std.path.join(p.serve_dir(), "smb-mounts") }
+
+/// Mounts by SMB, with a server of its own for this mount: `mount_smbfs` on a
+/// Mac, and on Linux `mount -t cifs`, which only root may run.
+priv fn Places.mount_smb(p: Places, what: str, at: str) needs { Disk } fails { Refused, std.sys.IoError } {
+    folder(p.smb_dir())?
+    let said = std.path.join(p.smb_dir(), random_name()?)
+    write(said, "")?
+    let cmd = std.sys.command(program()?)
+    for a in ["--state", p.state.clone(), "--mount", p.work.clone(), "smb", what.clone(), "--wanted", said.clone()] { std.sys.arg(mut cmd, a) }
+    let log = std.path.join(p.smb_dir(), "log")
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .File { path: said.clone(), append: true }, stderr: .File { path: log.clone(), append: true }, own_group: true, reset_sigpipe: true, detached: true })?
+    match child.detach() {
+        .Ok(_) => {},
+        .Err(back) => {
+            let std.sys.IoDetachError { child, error } = back
+            child.abort()
+            fail error
+        },
+    }
+    let words: Map<str, str> = Map.new()
+    for _ in 0..200 {
+        for line in std.text.lines(read(said)?) {
+            let pair = std.text.split(line, " ")
+            if pair.len() == 2 { words.insert(pair[0].clone(), pair[1].clone()) }
+        }
+        if words.contains("password") { break }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    let share = words.lookup("share") ?? ""
+    let port = words.lookup("port") ?? ""
+    let password = words.lookup("password") ?? ""
+    let trouble: str = ""
+    if password.is_empty() {
+        trouble = "the SMB server did not start; see $log"
+    } else {
+        let mac = run_for(["/bin/sh", "-c", "command -v mount_smbfs"]) is .Some(_)
+        let mounting = std.sys.command(if mac { "mount_smbfs" } else { "mount" })
+        let args: Vec<str> = if mac { ["-N", "//checkout:$password@127.0.0.1:$port/$share", at.clone()] }
+        else { ["-t", "cifs", "//127.0.0.1/$share", at.clone(), "-o", "vers=3.1.1,port=$port,username=checkout,password=$password,uid=${Mac.getuid()},gid=${Mac.getgid()}"] }
+        for a in args { std.sys.arg(mut mounting, a.clone()) }
+        mounting.stderr = .Capture
+        let done = try std.sys.Process.run_status(mounting)
+        if done is .Ok(out) {
+            if !(out.status is .Code(code) && code == 0) { trouble = "it was not mounted by SMB: ${std.text.trim(out.stderr)}" }
+        } else { trouble = "it was not mounted by SMB: cannot run mount" }
+    }
+    if !trouble.is_empty() {
+        std.sys.Fs.remove(said)?
+        fail Refused { why: trouble, exit: 1 }
+    }
+    write(std.path.join(p.smb_dir(), "at-${folder_id(at)}"), said)?
+}
+
+priv fn folder_id(at: str) -> str { hex(std.crypto.sha256(std.bytes.of_str(at))[0..8]) }
+
+/// Ends the server of the SMB mount that was at `at`.
+priv fn Places.end_smb(p: Places, at: str) needs { Disk } fails { Refused, std.sys.IoError } {
+    let note = std.path.join(p.smb_dir(), "at-${folder_id(at)}")
+    if kind_of(note) is .None { return }
+    let said = read(note)?
+    if kind_of(said) is .Some(_) { std.sys.Fs.remove(said)? }
+    std.sys.Fs.remove(note)?
+}
+
+priv fn is_proto(proto: str) -> bool { proto == "nfs" || proto == "fuse" || proto == "smb" }
 
 /// Unmounts a folder we mounted, for good.
 pub fn Places.unmount(p: Places, dir: str) needs { Disk } fails { Refused, std.sys.IoError } {
     let at = if is_mounted(dir)? { dir.clone() } else { std.sys.Fs.resolve(dir)? }
     if is_mounted(at)? { p.detach(at)? }
     else if [m.dir.clone() for m in p.kept_mounts()? if m.dir == at].is_empty() { fail Refused { why: "nothing of ours is mounted at $at", exit: 1 } }
+    p.end_smb(at)?
     p.forget_mount(at)?
 }
 
-priv fn Places.detach(p: Places, at: str) needs { Disk } fails { Refused, std.sys.IoError } {
+/// Where it is noted that a mount in use stopped a `stop` or `restart`. The
+/// server takes the note away when it starts.
+pub fn Places.refused(p: Places) -> str { std.path.join(p.serve_dir(), "refused") }
+
+/// Unmounts these before the server ends. As ovnfs does, one in use stops us
+/// the first time it is asked, and is forced the second.
+priv fn Places.let_go(p: Places, dirs: Vec<str>) needs { Disk } fails { Refused, std.sys.IoError } {
+    let forced = kind_of(p.refused()) is .Some(_)
+    let gone: Vec<str> = []
+    for dir in dirs {
+        if forced { p.detach(dir)?; continue }
+        let done: Option<()> = try p.detach(dir, false)
+        if done is .None {
+            // Those already taken off go back.
+            for m in p.kept_mounts()? { if gone.contains(m.dir) { let _ = p.attach(m.what, m.dir, m.proto)? } }
+            write(p.refused(), "")?
+            fail Refused { why: "$dir is in use: close what is open there, or give the same command again to force it", exit: 1 }
+        }
+        gone.push(dir.clone())
+    }
+}
+
+priv fn Places.detach(p: Places, at: str, force_too: bool = true) needs { Disk } fails { Refused, std.sys.IoError } {
     let trouble: str = ""
     let by_fuse = fused()?.contains(at)
     for force in [false, true] {
-        let cmd = std.sys.command(if by_fuse { "fusermount3" } else { "/sbin/umount" })
+        if force && !force_too { break }
+        // A Linux keeps `umount` elsewhere.
+        let plain = if kind_of("/sbin/umount") is .Some(_) { "/sbin/umount" } else { "umount" }
+        let cmd = std.sys.command(if by_fuse { "fusermount3" } else { plain })
         if by_fuse { std.sys.arg(mut cmd, if force { "-uz" } else { "-u" }) } else if force { std.sys.arg(mut cmd, "-f") }
         std.sys.arg(mut cmd, at.clone())
         cmd.stderr = .Capture
@@ -253,15 +356,16 @@ priv fn Places.detach(p: Places, at: str) needs { Disk } fails { Refused, std.sy
         if done is .Ok(out) { trouble = std.text.trim(out.stderr) }
         if !is_mounted(at)? { trouble = ""; break }
     }
-    if !trouble.is_empty() { fail Refused { why: "cannot unmount $at: $trouble", exit: 1 } }
+    if is_mounted(at)? { fail Refused { why: "cannot unmount $at: ${if trouble.is_empty() { "umount did not run" } else { trouble }}", exit: 1 } }
+    p.end_smb(at)?
 }
 
 /// Unmounts all that is served, then ends the server. The next one mounts it
 /// again.
 pub fn Places.stop(p: Places) -> bool needs { Disk } fails { Refused, std.sys.IoError } {
     // First, so that the watcher does not start it while it is being stopped.
+    p.let_go([m.dir.clone() for m in p.mounts()?])?
     p.note_stop()?
-    for m in p.mounts()? { p.detach(m.dir)? }
     p.unshare_all()?
     p.control("stop").is_some()
 }
@@ -269,9 +373,9 @@ pub fn Places.stop(p: Places) -> bool needs { Disk } fails { Refused, std.sys.Io
 /// Ends the server for another to take its place. NFS mounts stay; a FUSE
 /// mount ends with its server, and is mounted again by the next one.
 priv fn Places.step_aside(p: Places) needs { Disk } fails { Refused, std.sys.IoError } {
-    p.note_stop()?
     let by_fuse = fused()?
-    for m in p.mounts()? { if by_fuse.contains(m.dir) { p.detach(m.dir)? } }
+    p.let_go([m.dir.clone() for m in p.mounts()? if by_fuse.contains(m.dir)])?
+    p.note_stop()?
     p.unshare_all()?
     if p.control("leave") is .None { return }
     // Its socket answers until it has let go of the port.
@@ -283,7 +387,7 @@ priv fn Places.step_aside(p: Places) needs { Disk } fails { Refused, std.sys.IoE
 
 /// `serve --proto`: kept, for the mounts that do not say how.
 pub fn Places.default_proto(p: Places, proto: str) needs { Disk } fails { Refused, std.sys.IoError } {
-    if proto != "nfs" && proto != "fuse" { fail Refused { why: "--proto is nfs or fuse, not $proto; `checkout smb` serves SMB" } }
+    if !is_proto(proto) { fail Refused { why: "--proto is nfs, fuse or smb, not $proto" } }
     if kind_of(p.serve_dir()) is .None { std.sys.Fs.create_dir_mode(p.serve_dir(), 448)? }
     write(std.path.join(p.serve_dir(), "proto"), proto)?
 }

@@ -28,6 +28,8 @@ pub struct Full {
     pub up: u64 = 0
     pub cards: bool = false
     pub thoughts: bool = false
+    /// The latest `/btw` answer stands as one line.
+    pub folded: bool = false
     pub searching: bool = false
     pub sought: str = ""
     /// The row the search stands on.
@@ -63,7 +65,7 @@ pub struct Full {
 
 /// The actions of the window, with the chords they have without a word from
 /// the person.
-pub const FULL_KEYS: [(str, str); 21] = [
+pub const FULL_KEYS: [(str, str); 22] = [
     ("app.transcript.pageUp", "pageup"), ("app.transcript.pageDown", "pagedown"),
     ("app.transcript.top", "ctrl+home"), ("app.transcript.bottom", "ctrl+end"),
     ("app.transcript.lineUp", "ctrl+up ctrl+shift+up"), ("app.transcript.lineDown", "ctrl+down ctrl+shift+down"),
@@ -74,7 +76,7 @@ pub const FULL_KEYS: [(str, str); 21] = [
     ("app.transcript.selectDown", ""), ("app.transcript.selectLineStart", ""),
     ("app.transcript.selectLineEnd", ""), ("app.transcript.clearSelection", ""),
     ("app.transcript.copySelection", "alt+c"), ("app.links.hint", "alt+o"),
-    ("app.tools.expand", "ctrl+o"),
+    ("app.tools.expand", "ctrl+o"), ("app.btw.fold", "alt+s"),
 ]
 
 /// Those keys as they are without a `keybindings.yml`; Ctrl-T folds thoughts.
@@ -119,7 +121,7 @@ pub fn Full.note_down(f: Full, text: str) needs { std.sys.Fs } {
 /// The written talk as rows no wider than `cols`.
 pub fn Full.laid(f: Full, cols: u64) -> Vec<str> needs { std.sys.Fs } {
     let all = file_text(f.log) ?? ""
-    let shown = shown_of(all, f.cards, f.thoughts)
+    let shown = shown_of(all, f.cards, f.thoughts, f.folded)
     let out: Vec<str> = []
     for raw in std.text.split(shown, "\n") {
         wrapped(std.text.trim_matches(raw, "\r"), std.num.max(cols, 8), mut out)
@@ -128,15 +130,18 @@ pub fn Full.laid(f: Full, cols: u64) -> Vec<str> needs { std.sys.Fs } {
     out
 }
 
-priv fn shown_of(all: str, cards: bool, thoughts: bool) -> str {
+priv fn shown_of(all: str, cards: bool, thoughts: bool, folded: bool) -> str {
     let out: str = ""
     let keep = true
     let from: u64 = 0
+    // Folding is of the latest `/btw` alone.
+    let last = all.len()
+    for k in 0..all.len() { if all.byte(k) == 25 { last = k } }
     for k in 0..all.len() {
         let b = all.byte(k)
-        if b < 28 || b > 31 { continue }
+        if b != 25 && b != 26 && (b < 28 || b > 31) { continue }
         if keep { out.push(all[from..k]) }
-        keep = if b == 30 { !cards } else if b == 31 { cards } else if b == 28 { thoughts } else { true }
+        keep = if b == 30 { !cards } else if b == 31 { cards } else if b == 28 { thoughts } else if b == 25 { folded && k == last } else if b == 26 { !(folded && k > last) } else { true }
         from = k + 1
     }
     if keep { out.push(all[from..all.len()]) }
@@ -437,7 +442,7 @@ priv fn Full.pointed(mut f: Full, button: u64, x: u64, y: u64, released: bool) -
 
 /// Takes the keys that move the window from what was typed, and gives back the
 /// rest, which is for the prompt. `note` gets what there is to say.
-pub fn Full.take(mut f: Full, typed: [u8], mut note: str) -> Vec<u8> needs { std.sys.Clock } {
+pub fn Full.take(mut f: Full, typed: [u8], mut note: str) -> Vec<u8> needs { std.sys.Clock, std.sys.Fs } {
     let text = std.text.from_utf8_lossy(typed)
     let rest: str = ""
     let k: u64 = 0
@@ -497,6 +502,8 @@ pub fn Full.take(mut f: Full, typed: [u8], mut note: str) -> Vec<u8> needs { std
             "app.links.hint" => { f.hinting = true; note = "a letter opens its link; the same key lists all, Esc leaves" },
             "app.tools.expand" => f.cards = !f.cards,
             "app.thinking.toggle" => f.thoughts = !f.thoughts,
+            // With no side answer the key is the prompt's.
+            "app.btw.fold" => if (file_text(f.log) ?? "").contains(BTW_FOLDED) { f.folded = !f.folded } else { rest.push(key) },
             // With nothing marked the key is the prompt's.
             "app.transcript.copySelection" => if f.marked { note = f.yank() } else { rest.push(key) },
             _ => rest.push(key),

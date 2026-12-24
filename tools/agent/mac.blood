@@ -140,7 +140,7 @@ static int select_text(AXUIElementRef e, const char *text, const char *before, c
   if (!strcmp(caret, "start")) range.length = 0;
   if (!strcmp(caret, "end")) range = CFRangeMake(range.location + range.length, 0);
   AXValueRef value = AXValueCreate(kAXValueCFRangeType, &range);
-  if (AXUIElementSetAttributeValue(e, kAXSelectedTextRangeAttribute, value) != kAXErrorSuccess) { fprintf(stderr, "its text cannot be selected\n"); return 1; }
+  if (AXUIElementSetAttributeValue(e, kAXSelectedTextRangeAttribute, value) != kAXErrorSuccess) { fprintf(stderr, "AxUnsupported: its text cannot be selected\n"); return 1; }
   puts("done"); return 0;
 }
 /* Puts text or HTML from the input on the clipboard. */
@@ -178,15 +178,15 @@ int main(int argc, char **argv) {
   /* Without this leave a picture of the screen holds the desktop's background and nothing else. */
   if (!strcmp(what, "may_record")) {
     if (CGPreflightScreenCaptureAccess()) return 0;
-    fprintf(stderr, "macOS has not allowed this terminal under Privacy & Security > Screen Recording\n"); return 1;
+    fprintf(stderr, "PermissionDenied: macOS has not allowed this terminal under Privacy & Security > Screen Recording\n"); return 1;
   }
   if (!strcmp(what, "box") && argc >= 3) { windows(atoi(argv[2]), 1); return 0; }
   if (!strcmp(what, "displays")) { CGDirectDisplayID ids[16]; uint32_t n = 0; CGGetActiveDisplayList(16, ids, &n); for (uint32_t i = 0; i < n; i++) { CGRect r = CGDisplayBounds(ids[i]); printf("%u: %dx%d at %d,%d\n", i + 1, (int)r.size.width, (int)r.size.height, (int)r.origin.x, (int)r.origin.y); } return 0; }
   /* The clipboard needs no leave; everything after it does, and says so. */
   if (!strcmp(what, "paste") && argc >= 3) return put(!strcmp(argv[2], "html"));
-  if (!AXIsProcessTrusted()) { fprintf(stderr, "macOS has not allowed this terminal under Privacy & Security > Accessibility\n"); return 1; }
+  if (!AXIsProcessTrusted()) { fprintf(stderr, "PermissionDenied: macOS has not allowed this terminal under Privacy & Security > Accessibility\n"); return 1; }
   if (!strcmp(what, "raise") && argc >= 3) {
-    pid_t pid = windows(atoi(argv[2]), 0); if (!pid) { fprintf(stderr, "there is no window %s\n", argv[2]); return 1; }
+    pid_t pid = windows(atoi(argv[2]), 0); if (!pid) { fprintf(stderr, "WindowNotFound: there is no window %s\n", argv[2]); return 1; }
     if (AXUIElementSetAttributeValue(AXUIElementCreateApplication(pid), kAXFrontmostAttribute, kCFBooleanTrue) != kAXErrorSuccess) { fprintf(stderr, "that program cannot be brought forward\n"); return 1; }
     return 0;
   }
@@ -194,21 +194,21 @@ int main(int argc, char **argv) {
   if (!strcmp(what, "hold_key") && argc >= 5) {
     int c = code(argv[2]); if (c < 0) { fprintf(stderr, "there is no key %s\n", argv[2]); return 1; }
     holding_key = c; watch_signals();
-    key(c, 1, flags(argv[3])); sleep((unsigned)atoi(argv[4])); key(c, 0, flags(argv[3])); return 0;
+    key(c, 1, flags(argv[3])); usleep((useconds_t)(atof(argv[4]) * 1e6)); key(c, 0, flags(argv[3])); return 0;
   }
   if (!strcmp(what, "hold_button") && argc >= 6) {
     holding_button = atoi(argv[4]) - 1;
     holding_at = CGPointMake(atof(argv[2]), atof(argv[3]));
     watch_signals();
     mouse(kCGEventMouseMoved, holding_at, kCGMouseButtonLeft, 0, 0);
-    button(1); sleep((unsigned)atoi(argv[5])); button(0); return 0;
+    button(1); usleep((useconds_t)(atof(argv[5]) * 1e6)); button(0); return 0;
   }
   if ((!strcmp(what, "type_to") || !strcmp(what, "key_to")) && argc >= 3) {
-    only = windows(atoi(argv[2]), 0); if (!only) { fprintf(stderr, "there is no window %s\n", argv[2]); return 1; }
+    only = windows(atoi(argv[2]), 0); if (!only) { fprintf(stderr, "WindowNotFound: there is no window %s\n", argv[2]); return 1; }
     what = !strcmp(what, "type_to") ? "type" : "key"; argv++; argc--;
   }
   if (!strcmp(what, "click_to") && argc >= 5) {
-    only = windows(atoi(argv[2]), 0); if (!only) { fprintf(stderr, "there is no window %s\n", argv[2]); return 1; }
+    only = windows(atoi(argv[2]), 0); if (!only) { fprintf(stderr, "WindowNotFound: there is no window %s\n", argv[2]); return 1; }
     CGPoint at = CGPointMake(atof(argv[3]), atof(argv[4]));
     mouse(kCGEventLeftMouseDown, at, kCGMouseButtonLeft, 1, 0); mouse(kCGEventLeftMouseUp, at, kCGMouseButtonLeft, 1, 0); return 0;
   }
@@ -284,7 +284,7 @@ int main(int argc, char **argv) {
         if (AXUIElementPerformAction(e, name) != kAXErrorSuccess) { fprintf(stderr, "the program refused\n"); return 1; }
         puts("done"); return 0;
       }
-      if (!strcmp(argv[3], "perform")) { fprintf(stderr, "it offers no action %s; see act: actions\n", argv[4]); return 1; }
+      if (!strcmp(argv[3], "perform")) { fprintf(stderr, "AxUnsupported: it offers no action %s; see act: actions\n", argv[4]); return 1; }
       if (!names || !CFArrayGetCount(names)) puts("it offers no actions");
       return 0;
     }
@@ -419,7 +419,7 @@ int main(int argc, char **argv) {
       __block NSError *err = nil;
       [SCShareableContent getShareableContentWithCompletionHandler:^(SCShareableContent *c, NSError *e) { content = c; err = e; dispatch_semaphore_signal(done); }];
       if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC)) || !content.displays.count)
-        fail(err ? err.localizedDescription : @"macOS has not allowed this terminal under Privacy & Security > Screen Recording");
+        fail(err ? err.localizedDescription : @"PermissionDenied: macOS has not allowed this terminal under Privacy & Security > Screen Recording");
       SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:content.displays.firstObject excludingWindows:@[]];
       SCStreamConfiguration *config = [[SCStreamConfiguration alloc] init];
       config.capturesAudio = YES;

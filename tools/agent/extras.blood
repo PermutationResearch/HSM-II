@@ -14,12 +14,14 @@ pub fn Shop.more_offers(s: Shop) -> str needs { std.sys.Fs, std.sys.Env } {
     if (settings(s.root, "") ?? return out).yes("chat", "manage_skills") || !s.tool_learn_offer().is_empty() { out.push(SKILL_TOOL) }
     if s.answering { out.push(ASK_TOOL) }
     if s.web { out.push("${s.tool_web_offer()}$TOOL_GITHUB$TOOL_GITLAB$PICTURE_TOOL") }
+    out.push(start_issue_offer(s.root))
     out
 }
 
 /// The tools beyond the first ones; none if there is no such tool.
 pub fn Shop.more(s: Shop, name: str, input: str) -> Option<str> needs { Machine } fails { Failed } {
     .Some(match name {
+        "report_issue" => s.start_report(input)?,
         "glob" => s.glob(input)?,
         "apply_patch" => s.apply_patch(input)?,
         "conflicts" => s.conflicts(input)?,

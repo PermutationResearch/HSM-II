@@ -37,7 +37,7 @@ pub layer Halt.Told(folder: str, owner: i32): Halt needs { std.sys.Fs, Posix } {
 
 /// Ctrl-C asks. The keyboard must be in raw mode, where it is a key like the
 /// others; those are kept in `typed` for the next prompt.
-pub layer Halt.Key(wanted: view std.sync.Shared<std.sync.Atomic<bool>>, typed: view std.sync.Shared<std.sync.Mutex<Vec<u8>>>, folder: view std.sync.Shared<std.sync.Mutex<str>>): Halt needs { std.os.Libc, std.sys.Fs } {
+pub layer Halt.Key(wanted: view std.sync.Shared<std.sync.Atomic<bool>>, typed: view std.sync.Shared<std.sync.Mutex<Vec<u8>>>, folder: view std.sync.Shared<std.sync.Mutex<str>>, escapes: bool, sure: bool, armed: view std.sync.Shared<std.sync.Atomic<bool>>): Halt needs { std.os.Libc, std.sys.Fs, std.sys.Stdio } {
     fn asked() -> bool {
         // A guest of a shared chat may ask, too.
         if stopped_from_afar(folder) { std.sync.Shared.with(wanted) { w => std.sync.Atomic.store(w, true, .Release) } }
@@ -45,12 +45,25 @@ pub layer Halt.Key(wanted: view std.sync.Shared<std.sync.Atomic<bool>>, typed: v
         let read = try std.sys.read_fd_within(0, "the terminal", mut got, 0, true)
         if read is .Ok(n) && n > 0 {
             let stop = false
-            std.sync.Shared.with_mutex(typed) { mut t => { for b in got.view_of() { if b == 3 { stop = true } else { t.push(b) } } } }
+            // Escape by itself, not the first byte of an arrow key.
+            if escapes && n == 1 && got.view_of()[0] == 27 {
+                stop = !sure || std.sync.Shared.with(armed) { a => std.sync.Atomic.load(a, .Acquire) }
+                if !stop {
+                    std.sync.Shared.with(armed) { a => std.sync.Atomic.store(a, true, .Release) }
+                    let _ = try std.sys.Stdio.write_out("\r\n\u{1b}[2mEsc again stops the turn\u{1b}[0m\r\n")
+                }
+            } else {
+                std.sync.Shared.with_mutex(typed) { mut t => { for b in got.view_of() { if b == 3 { stop = true } else { t.push(b) } } } }
+            }
             if stop { std.sync.Shared.with(wanted) { w => std.sync.Atomic.store(w, true, .Release) } }
         }
         std.sync.Shared.with(wanted) { w => std.sync.Atomic.load(w, .Acquire) }
     }
-    fn rearm() { let _ = stopped_from_afar(folder); std.sync.Shared.with(wanted) { w => std.sync.Atomic.store(w, false, .Release) } }
+    fn rearm() {
+        let _ = stopped_from_afar(folder)
+        std.sync.Shared.with(wanted) { w => std.sync.Atomic.store(w, false, .Release) }
+        std.sync.Shared.with(armed) { a => std.sync.Atomic.store(a, false, .Release) }
+    }
 }
 
 priv fn stopped_from_afar(folder: view std.sync.Shared<std.sync.Mutex<str>>) -> bool needs { std.sys.Fs } {
@@ -58,6 +71,9 @@ priv fn stopped_from_afar(folder: view std.sync.Shared<std.sync.Mutex<str>>) -> 
     std.sync.Shared.with_mutex(folder) { mut f => { at = f.clone() } }
     !at.is_empty() && (try std.sys.Fs.remove(std.path.join(at, "halt"))) is .Ok(_)
 }
+
+/// Escape stops a turn, unless Vim needs the key to leave insert mode.
+pub fn escape_stops(set: Settings) -> bool { !set.yes("chat", "vim") }
 
 pub extern service Posix {
     fn parent() -> i32 = "getppid";

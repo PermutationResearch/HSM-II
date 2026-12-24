@@ -145,12 +145,15 @@ pub fn Talk.label(t: Talk, rest: str) needs { Machine } fails { Failed } {
 }
 
 priv const TREE_SHOWS: [str; 4] = ["all", "you", "labels", "branches"]
+/// The keys of the tree beside those of every list: labels, the filters of
+/// `app.tree.*` and Alt-Up and Alt-Down.
+priv const TREE_KEYS: str = "+L\u{f}\u{1b}[111;6u\u{1b}d\u{1b}t\u{1b}u\u{1b}l\u{1b}a\u{1b}b\u{1b}[1;3A\u{1b}[1;3B@prevBranch@nextBranch"
 
 /// `/tree [all|you|labels|branches]`: every place of this chat and of those it
 /// shares a beginning with; `/tree N [sum [ABOUT]]` goes to one.
 pub fn Talk.tree(mut t: Talk, rest: str, mut v: View) -> Way needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed } {
     let words = [ w.clone() for w in std.text.split(rest, " ") if !w.is_empty() ]
-    let only = if !words.is_empty() && one_of(TREE_SHOWS, words[0]) { words[0].clone() } else { "all" }
+    let only: str = if !words.is_empty() && one_of(TREE_SHOWS, words[0]) { words[0].clone() } else { "all" }
     let sum: Option<str> = .None
     let to: Option<Leaf> = .None
     let number: Option<u64> = if words.is_empty() { .None } else { try std.num.parse_u64(words[0]) }
@@ -160,27 +163,64 @@ pub fn Talk.tree(mut t: Talk, rest: str, mut v: View) -> Way needs { Machine, st
         to = .Some(all[n - 1].clone())
         if words.len() > 1 && words[1] == "sum" { sum = .Some(std.text.join([ w.clone() for w in words[2..words.len()] ], " ")) }
     } else {
-        let at: u64 = 0
+        // `treeFilterMode`, in omp's names; a chat that never branched shows all.
+        // It is the selector's: a listing keeps every place, for `/tree NUMBER`.
+        if words.is_empty() && v.screen {
+            let usual = t.set.word("", "", "treeFilterMode", "branches")
+            only = match usual { "user-only" => "you", "labeled-only" => "labels", "branches" => "branches", _ => "all" }
+            let edges = false
+            for l in leaves_of(t.name) { if l.edge && !l.here { edges = true } }
+            if only == "branches" && !edges { only = "all" }
+        }
+        // The place chosen, kept while the filter changes.
+        let picked: u64 = 0
         let first = true
         while true {
             let all = leaves_of(t.name)
+            if all.is_empty() { fail Failed { why: "nothing to show" } }
             let some: Vec<u64> = []
             for k in 0..all.len() {
                 let l: view Leaf = all[k]
                 if match only { "you" => l.yours, "labels" => !l.label.is_empty(), "branches" => l.edge, _ => true } { some.push(k) }
             }
-            if some.is_empty() { fail Failed { why: "nothing to show" } }
             if !v.screen {
+                if some.is_empty() { fail Failed { why: "nothing to show" } }
                 for k in some { v.say("  ${k + 1}  ${plain(leaf_line(all[k]))}\n")? }
                 v.say("${DIM}/tree NUMBER goes to one, /label NUMBER TEXT names it$OFF\n")?
                 return Way {}
             }
-            if first { for k in 0..some.len() { if all[some[k]].here { at = k } }; first = false }
+            if first { for k in 0..all.len() { if all[k].here { picked = k } }; first = false }
+            let at: u64 = 0
+            for k in 0..some.len() { if some[k] <= picked { at = k } }
             let rows: Vec<str> = []
             for k in some { rows.push(leaf_line(all[k])) }
-            let got = choose_one("Go to · L labels ·", rows, "+L", at) ?? return Way {}
-            at = got.at
-            let l = all[some[got.at]].clone()
+            if some.is_empty() { rows.push("nothing under this filter") }
+            let got = choose_one("Go to · L labels · showing $only ·", rows, TREE_KEYS, at) ?? return Way {}
+            if !some.is_empty() { picked = some[got.at] }
+            match got.key {
+                "\u{1b}[1;3A" | "\u{1b}[1;3B" => {
+                    let up = got.key.ends_with("A")
+                    if !some.is_empty() { picked = some[if up { if got.at > 0 { got.at - 1 } else { some.len() - 1 } } else { (got.at + 1) % some.len() }] }
+                    continue
+                },
+                "@prevBranch" | "@nextBranch" => {
+                    let up = got.key == "@prevBranch"
+                    for step in 1..all.len() {
+                        let k = if up { (picked + all.len() - step) % all.len() } else { (picked + step) % all.len() }
+                        if all[k].edge { picked = k; break }
+                    }
+                    continue
+                },
+                "\u{f}" => { only = match only { "branches" => "all", "all" => "you", "you" => "labels", _ => "branches" }; continue },
+                "\u{1b}[111;6u" => { only = match only { "branches" => "labels", "labels" => "you", "you" => "all", _ => "branches" }; continue },
+                "\u{1b}d" | "\u{1b}t" | "\u{1b}a" => { only = "all"; continue },
+                "\u{1b}u" => { only = "you"; continue },
+                "\u{1b}l" => { only = "labels"; continue },
+                "\u{1b}b" => { only = if only == "branches" { "all" } else { "branches" }; continue },
+                _ => {},
+            }
+            if some.is_empty() { continue }
+            let l = all[picked].clone()
             if got.key == "L" {
                 put_label(l, Person.ask(Ask { kind: "ask", text: "A label for it; none takes it away" }) ?? continue)?
                 continue
