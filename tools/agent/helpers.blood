@@ -1,6 +1,6 @@
 namespace agent
 
-/// Who may help, if anyone: other models that only look, several at a time.
+/// Who may help, if anyone: other models, several at a time (crew.blood).
 pub struct Helpers {
     /// How many at once; 0 offers no help.
     pub most: u64 = 0
@@ -12,8 +12,6 @@ pub struct Helpers {
     /// This program, which a helper is another run of.
     pub me: str = ""
 }
-
-priv const HELPER_MINUTES: u64 = 10
 
 pub fn engine_word(e: Engine) -> str { match e { .Claude => "claude", .Codex => "codex", .Omp => "omp", .Local => "local" } }
 
@@ -41,9 +39,8 @@ pub fn Aside.end(a: Aside) needs { Machine } { let _ = try std.sys.Fs.remove_tre
 priv struct Told { answer: str = "", cost: f64 = 0.0, trouble: str = "" }
 
 /// Answers one question about a folder.
-pub fn ask(question: str, dir: str, engine: Engine, model: str, url: str, limits: Limits, json: bool, helping: bool, me: str, schema: str = "") -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+pub fn ask(question: str, dir: str, engine: Engine, model: str, url: str, limits: Limits, json: bool, me: str, schema: str = "") -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
     let a = aside("ask", dir, engine, model, url, me)?
-    a.mind.helping = helping
     a.mind.rules = "You answer one question about the project in ${a.shop.root}, for another programmer who will act on your answer without looking again. Find code with code_search and code_grep, read what matters, and run short scripts where that settles it. You can change nothing there; $$TMPDIR is yours. Answer briefly: the facts, each with its file and line. Say plainly what you did not find or are not sure of."
     if !schema.is_empty() {
         let shape = std.json.Value.parse(file_text(schema) ?? schema) ?? { a.end(); fail Failed { why: "--schema is a JSON Schema, or a file with one" } }
@@ -81,83 +78,3 @@ pub fn Shop.helped(s: Shop) -> f64 needs { Machine } {
 
 /// The money that is kept for them, and that nobody else may spend.
 pub fn Shop.reserved(s: Shop) -> f64 needs { Machine } { if s.helpers.most == 0 { 0.0 } else { std.num.max(s.helpers.share - s.helped(), 0.0) } }
-
-@derive(std.Json)
-priv struct Questions { questions: Vec<str> }
-
-pub fn Shop.help_offer(s: Shop) -> str {
-    if s.helpers.most == 0 { return "" }
-    ",{\"name\":\"ask_helpers\",\"description\":\"Ask up to ${s.helpers.most} questions about the project at once. Each goes to another model that works at the same time as the others, can read and search but change nothing, and knows only what the question says. Use it when several separate parts of a large project must be understood; look up single things yourself.\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"questions\"],\"properties\":{\"questions\":{\"type\":\"array\",\"minItems\":1,\"maxItems\":${s.helpers.most},\"items\":{\"type\":\"string\",\"description\":\"All that the helper needs to know, and what to find out\"}}}}}"
-}
-
-pub fn Shop.ask_helpers(s: Shop, input: str) -> str needs { Machine } fails { Failed } {
-    let q = given<Questions>("ask_helpers", input)?
-    let n = q.questions.len()
-    if n == 0 || n > s.helpers.most { fail Failed { why: "ask 1 to ${s.helpers.most} questions at once" } }
-    let left = s.reserved()
-    if left < 0.001 { fail Failed { why: "the money for helpers is spent; go on alone" } }
-    let h = s.helpers
-    let cmds: Vec<std.sys.Command> = []
-    for question in q.questions {
-        let cmd = std.sys.command(h.me)
-        for a in ["ask", "--helping", "--json", "--dir", s.root.clone(), "--engine", engine_word(h.engine), "--model=${h.model}", "--url=${h.url}", "--budget", std.text.fmt_f64_fixed(left / n.to_f64(), 4), "--minutes", "$HELPER_MINUTES", "--", question.clone()] { std.sys.arg(mut cmd, a) }
-        std.sys.in_dir(mut cmd, s.root)
-        cmds.push(cmd)
-    }
-    let out: str = ""
-    let good = false
-    let k: u64 = 0
-    for ran in gather(cmds, HELPER_MINUTES * 60 + 30) {
-        let read = try std.json.decode<Told>(std.text.trim(ran.text))
-        let t = match read { .Ok(t) => t, .Err(_) => Told { trouble: if ran.note.is_empty() { "no answer" } else { ran.note.clone() } } }
-        append(s.bill(), "${std.json.encode(t)}\n")?
-        good = good || !t.answer.is_empty()
-        let end = if t.trouble.is_empty() { "" } else { "\n[stopped early: ${clip(t.trouble, 400)}]" }
-        out.push("## ${q.questions[k]}\n\n${clip(t.answer, SHOWN / n)}$end\n\n")
-        k += 1
-    }
-    if !good { fail Failed { why: "no helper gave an answer:\n\n$out" } }
-    out
-}
-
-/// Runs programs side by side until all have ended. `note` is what a failed
-/// one said last.
-priv fn gather(cmds: [std.sys.Command], seconds: u64) -> Vec<Ran> needs { Machine } {
-    let us = Posix.parent()
-    let until = std.sys.Clock.wall().ns + seconds.to_i64() * 1_000_000_000
-    let rans: Vec<Ran> = [Ran { code: 124, text: "" } for _ in cmds]
-    let running: Vec<std.sys.IoChild> = []
-    let whose: Vec<u64> = []
-    let outs: Vec<std.bytes.Bytes> = []
-    let errs: Vec<std.bytes.Bytes> = []
-    let ended: Vec<bool> = []
-    for i in 0..cmds.len() {
-        try {
-            running.push(std.sys.spawn_io(cmds[i], std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true })?)
-            whose.push(i); outs.push(std.bytes.Bytes.new()); errs.push(std.bytes.Bytes.new()); ended.push(false)
-        } catch { std.sys.IoError { kind, .. } => { rans[i].note = "cannot run it: ${kind.message()}" } }
-    }
-    let going = running.len()
-    let why: str = ""
-    while going > 0 {
-        if Halt.asked() { why = "stopped by the person"; break }
-        if Posix.parent() != us { why = "the caller went away"; break }
-        if std.sys.Clock.wall().ns > until { why = "out of time"; break }
-        for k in 0..running.len() {
-            if ended[k] { continue }
-            let done = try running[k].try_wait()
-            // What it said last may come after it ended.
-            while (try running[k].read_stdout_within(mut outs[k], 20_000_000)) is .Ok(n) && n > 0 {}
-            while (try running[k].read_stderr_within(mut errs[k], 1_000_000)) is .Ok(n) && n > 0 {}
-            if done is .Ok(.Some(_)) { ended[k] = true; going -= 1 }
-        }
-    }
-    let k: u64 = 0
-    for child in move running {
-        child.abort()
-        rans[whose[k]].text = std.text.from_utf8_lossy(outs[k].view_of())
-        rans[whose[k]].note = if ended[k] { std.text.trim(std.text.from_utf8_lossy(errs[k].view_of())) } else { why.clone() }
-        k += 1
-    }
-    rans
-}

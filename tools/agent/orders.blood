@@ -1,6 +1,6 @@
 namespace agent
 
-priv const ORDERS: [(str, str); 47] = [
+priv const ORDERS: [(str, str); 50] = [
     ("/model", "what this server offers; with a name, use that model"),
     ("/think", "how much to think, such as low or high"),
     ("/plan", "look and plan, with the files locked; /go ends it"),
@@ -26,6 +26,9 @@ priv const ORDERS: [(str, str); 47] = [
     ("/diff", "what has changed in the folder"),
     ("/todo", "the model's list of steps"),
     ("/jobs", "commands that go on by themselves; /jobs stop NAME"),
+    ("/crew", "the helpers; /crew NAME shows one, /crew NAME TEXT tells it something, /crew stop|apply|drop|diff NAME"),
+    ("/vibe", "only direct: the model gives all work to helpers; again to end it"),
+    ("/pause", "make every agent of yours on this computer wait; again to go on"),
     ("/approve", "ask before: never, changes or always"),
     ("/forget", "forget what you allowed for good"),
     ("/web", "let the model search and read the web, on or off"),
@@ -131,7 +134,7 @@ pub fn Talk.command(mut t: Talk, word: str, rest: str, mut v: View) -> Then need
         },
         "/model" => {
             if rest.is_empty() && t.kept.engine is .Local {
-                for n in offered(t.kept.url, t.key)? { v.say("${if n == t.kept.model { "●" } else { " " }} ${plain(n)}\n")? }
+                for n in choose(t.kept.model, t.kept.url)?.place.offered(20)? { v.say("${if n == t.kept.model { "●" } else { " " }} ${plain(n)}\n")? }
                 return .Stay
             }
             if !rest.is_empty() { let name = t.model_named(rest)?; t.kept.model = name.clone(); t.mind.model = name; t.settle()? }
@@ -184,7 +187,7 @@ pub fn Talk.command(mut t: Talk, word: str, rest: str, mut v: View) -> Then need
             if rest.is_empty() { fail Failed { why: "it is /btw QUESTION" } }
             Halt.rearm()
             v.begin()
-            if t.kept.engine is .Local { v.speak(t.mind.aside_answer(t.messages, "A question beside the work, answer it from what you know, briefly: $rest", t.key, mut v)?)? } else { let quiet = v.hushed(); v.speak(t.side_turn("A question beside the work, answer it briefly: $rest", mut quiet)?)? }
+            if t.kept.engine is .Local { v.speak(t.mind.aside_answer(t.messages, "A question beside the work, answer it from what you know, briefly: $rest", mut v)?)? } else { let quiet = v.hushed(); v.speak(t.side_turn("A question beside the work, answer it briefly: $rest", mut quiet)?)? }
             v.rest()?
         },
         "/retry" => {
@@ -200,6 +203,34 @@ pub fn Talk.command(mut t: Talk, word: str, rest: str, mut v: View) -> Then need
             let all = t.shop.jobs()
             if all.is_empty() { v.say("${DIM}none$OFF\n")? }
             for j in all { v.say("${plain(j)}\n")? }
+        },
+        "/crew" => {
+            let at = std.text.find(rest, " ") ?? rest.len()
+            let first = rest[0..at].clone()
+            let more = std.text.trim(rest[at..rest.len()])
+            let all = t.shop.crew_names()
+            if rest.is_empty() {
+                if all.is_empty() { v.say("${DIM}nobody${if t.shop.helpers.most == 0 { "; start with --helpers 3 to let the model call some in" } else { "" }}$OFF\n")? }
+                for x in all { v.say("${plain(t.shop.hand_line(x))}\n")? }
+            } else if one_of(["stop", "apply", "drop", "diff"], first) {
+                v.say("${plain(t.shop.crew("{\"action\":\"$first\",\"name\":${std.json.encode(more)}}")?)}\n")?
+            } else {
+                if !all.contains(first) { fail Failed { why: "there is no helper $first" } }
+                if more.is_empty() { v.say("${plain(t.shop.hand_view(first)?)}\n")? } else { t.shop.crew_send(first, more)?; v.say("${DIM}sent$OFF\n")? }
+            }
+        },
+        "/vibe" => {
+            if t.directing() { t.shop.tools = t.set.word("", "chat", "tools", ""); v.say("${DIM}the model works itself again$OFF\n")?; return .Stay }
+            if t.shop.helpers.most == 0 { t.shop.helpers.most = 3 }
+            t.shop.tools = HANDS_OFF.clone()
+            v.say("${DIM}the model only directs; up to ${t.shop.helpers.most} helpers do the work. /vibe ends it$OFF\n")?
+            if !rest.is_empty() { t.turn(rest, mut v)? }
+        },
+        "/pause" => {
+            let on = std.sys.Fs.exists(pause_file()) ?? false
+            let did = if on { try std.sys.Fs.remove(pause_file()) } else { try std.sys.Fs.write_atomic(pause_file(), "") }
+            if did is .Err(e) { fail Failed { why: "cannot do that: ${e.kind.message()}" } }
+            v.say("$DIM${if on { "all agents go on" } else { "all agents wait before their next step; /pause lets them go on" }}$OFF\n")?
         },
         "/approve" => {
             let l = t.shop.leaves()
@@ -310,10 +341,16 @@ pub fn Talk.weigh(t: Talk, v: View) needs { Machine, std.sys.Stdio } fails { Fai
     v.say("$DIM${if used == 0 { "nothing counted yet" } else { "$used tokens in the last request" }}; summed up beyond ${t.mind.room}$OFF\n")?
 }
 
+priv fn Talk.models_here(t: Talk) -> Vec<str> needs { Machine } fails { Failed } { choose(t.kept.model, t.kept.url)?.place.offered(20)? }
+
 /// A model's name from a part of it, if only one fits.
 pub fn Talk.model_named(t: Talk, word: str) -> str needs { Machine } fails { Failed } {
     if !(t.kept.engine is .Local) { return word.clone() }
-    let all: Option<Vec<str>> = try offered(t.kept.url, t.key)
+    // A name of ours, or a place and a model.
+    if own_part("models")?.get_view(word) is .Some(_) { return word.clone() }
+    let there = choose(word, t.kept.url)?
+    if there.place.url != std.text.trim_matches(t.kept.url, "/") { let _ = there.place.keys()?; return word.clone() }
+    let all: Option<Vec<str>> = try t.models_here()
     let .Some(names) = all else { return word.clone() }
     if names.contains(word) { return word.clone() }
     let some = [n.clone() for n in names if std.text.lower(n).contains(std.text.lower(word))]

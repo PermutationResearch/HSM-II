@@ -1,0 +1,479 @@
+namespace agent
+
+/// Other models that work for a chat or run, several at a time. Each has a
+/// folder in `crew/` of the chat's own: `hand.json` says who it is, `state.json`
+/// how far it is, `mail-N` what it is to do next, `log.jsonl` what it did.
+/// Those that write do so in a checkout, which is merged when they are done.
+@derive(std.Json)
+priv struct Hand {
+    name: str
+    kind: str = ""
+    what: str
+    write: bool = false
+    /// Not merged by itself.
+    hold: bool = false
+    engine: Engine = .Claude
+    model: str = ""
+    url: str = ""
+    tools: str = ""
+    rules: str = ""
+    root: str
+    network: Network = .None
+    web: bool = false
+    owner: i32 = 0
+    share: f64 = 0.0
+    minutes: u64 = 30
+}
+
+/// How far it is. Only the helper writes this.
+@derive(std.Json)
+priv struct Standing { state: str = "new", pid: i32 = 0, answer: str = "", trouble: str = "", talk: str = "", cost: f64 = 0.0 }
+
+/// A kind of helper, from a file `agents/NAME.md`.
+pub struct Kind { pub name: str, pub about: str, pub model: str = "", pub tools: str = "", pub write: bool = false, pub own: bool = true, priv text: str }
+
+priv const KINDS: [(str, str, bool, str); 4] = [
+    ("scout", "Finds things out in the project, and reports with file and line", false, "Look widely first, then read what matters. Report facts, each with its file and line, and what you did not find."),
+    ("builder", "Makes one change of the project, with a test, in a copy of its own", true, "Make the one change you were given, run the check that shows it works, and end with what you changed and what is left undone."),
+    ("reviewer", "Looks for mistakes in a change, or in a part of the project", false, "Look for what is really wrong: cases that fail, callers that break, promises not kept. Try each with a short script before you report it. List only what you showed to be true, the worst first, with file, line and the case that fails."),
+    ("planner", "Works out how to make a larger change, step by step", false, "Read how it works now, then write a plan another programmer can follow: the steps in order, the files of each, how to check each, and what could go wrong. Name what you are not sure of."),
+]
+
+pub fn Knows.kinds(k: Knows) -> Vec<Kind> needs { std.sys.Fs, std.sys.Env } {
+    let out: Vec<Kind> = []
+    for h in HOLDERS { kinds_in(std.path.join(k.root, "$h/agents"), k.root, false, mut out) }
+    let own: Vec<str> = [std.path.join(k.ours, "agents")]
+    for p in packs() { own.push(std.path.join(p, "agents")) }
+    for h in HOLDERS { own.push(std.path.join(k.home, "$h/agents")) }
+    for o in own { kinds_in(o, o, true, mut out) }
+    for x in KINDS { if !has_kind(out, x.0) { out.push(Kind { name: x.0.clone(), about: x.1.clone(), write: x.2, text: x.3.clone() }) } }
+    out
+}
+
+priv fn has_kind(all: [Kind], name: str) -> bool {
+    for k in all { if k.name == name { return true } }
+    false
+}
+
+/// The names others use for tools, and ours.
+priv const SAME_TOOLS: [(str, str); 10] = [("grep", "code_grep"), ("search", "code_grep"), ("find", "glob"), ("ls", "read"), ("webfetch", "web_search"), ("websearch", "web_search"), ("multiedit", "edit"), ("notebookedit", "edit"), ("python", "eval"), ("ast_grep", "code_shape")]
+
+priv fn kinds_in(folder: str, within: str, own: bool, mut out: Vec<Kind>) needs { std.sys.Fs } {
+    for e in std.sys.Fs.list(folder) ?? [] {
+        if !e.name.ends_with(".md") { continue }
+        let .Some(got) = read_within(std.path.join(folder, e.name), within) else { continue }
+        let text = got.1
+        let name = std.text.lower(e.name[0..e.name.len() - 3])
+        if !plain_name(name) || has_kind(out, name) { continue }
+        let tools: Vec<str> = []
+        for w in std.text.split(std.text.replace(std.text.replace(head_value(text, "tools"), "[", ""), "]", ""), ",") {
+            let t = std.text.lower(std.text.trim(w))
+            for s in SAME_TOOLS { if t == s.0 { t = s.1.clone() } }
+            if !t.is_empty() && t != "*" && !tools.contains(t) { tools.push(t) }
+        }
+        // To read is always needed, or it cannot look at what it is told of.
+        if !tools.is_empty() { for t in ["read", "code_search"] { if !tools.contains(t) { tools.push(t.clone()) } } }
+        let write = head_value(text, "write") == "true" || tools.contains("edit") || tools.contains("write") || tools.contains("apply_patch")
+        out.push(Kind { name, about: one_line(head_value(text, "description"), 160), model: head_value(text, "model"), tools: std.text.join(tools, ","), write, own, text: std.text.trim(body_of(text)) })
+    }
+}
+
+pub fn manage_kinds(what: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    match what {
+        "list" => for k in knows_of(std.sys.Fs.resolve(".")?).kinds() { std.sys.Stdio.write_out("${plain(k.name)}${if k.write { " (writes)" } else { "" }}  ${plain(k.about)}\n")? },
+        "unpack" => {
+            let folder = std.path.join(settings_folder(), "agents")
+            std.sys.Fs.make_dir_all(folder)?
+            for x in KINDS {
+                let path = std.path.join(folder, "${x.0}.md")
+                if std.sys.Fs.exists(path)? { std.sys.Stdio.write_out("kept  $path\n")?; continue }
+                std.sys.Fs.write_atomic(path, "---\nname: ${x.0}\ndescription: ${x.1}\nwrite: ${x.2}\n---\n\n${x.3}\n")?
+                std.sys.Stdio.write_out("wrote $path\n")?
+            }
+        },
+        _ => fail Failed { why: "it is `kinds list` or `kinds unpack`" },
+    }
+    0
+}
+
+priv fn plain_name(name: str) -> bool {
+    for i in 0..name.len() { let b = name.byte(i); if !(b >= 48 && b <= 57 || b >= 97 && b <= 122 || b == 45 || b == 95) { return false } }
+    !name.is_empty()
+}
+
+@derive(std.Json)
+priv struct Task { what: str, name: str = "", kind: str = "", model: str = "", write: Option<bool> = .None, hold: bool = false }
+@derive(std.Json)
+priv struct CrewCall { action: str = "start", tasks: Vec<Task> = [], name: str = "", text: str = "", background: bool = false, seconds: u64 = 1_800 }
+
+/// Whether a call of the crew changes nothing here.
+priv fn only_looks(input: str) -> bool {
+    let c = std.json.decode<CrewCall>(input) ?? return false
+    if c.action == "apply" { return false }
+    // Whether a kind writes is known only to its file.
+    for t in c.tasks { if !(t.write is .Some(false)) { return false } }
+    c.action != "wait"
+}
+
+pub fn Shop.crew_offer(s: Shop) -> str needs { std.sys.Fs, std.sys.Env } {
+    if s.helpers.most == 0 { return "" }
+    let kinds: Vec<str> = []
+    for k in knows_of(s.root).kinds() { kinds.push("${k.name}${if k.write { " (writes)" } else { "" }}: ${k.about}") }
+    let models = names_in(try { own_part("models")? } catch { Failed { .. } => .Null })
+    let which = if models.is_empty() { "" } else { ",\"model\":{\"type\":\"string\",\"enum\":${std.json.encode(models)},\"description\":\"Only if the person or the task calls for one\"}" }
+    let about = "Other models that work for you, up to ${s.helpers.most} at once. Each knows only what `what` says. `start` gives out tasks and waits for the answers, or with `background` lets you go on; then `wait` gets them. Those that write work in a copy of the project, which is merged when you get the answer; with `hold` it is not, and you look at it with `diff`, then `apply` or `drop` it. `send` tells one something more, while it works or afterwards: it remembers. Use them when several separate parts must be understood or changed; do small things yourself. Never give two of them the same file to change.\\n\\nKinds:\\n${std.text.join(kinds, "\\n")}"
+    ",{\"name\":\"crew\",\"description\":${std.json.encode(std.text.replace(about, "\\n", "\n"))},\"inputSchema\":{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"start\",\"wait\",\"list\",\"send\",\"stop\",\"diff\",\"apply\",\"drop\"]},\"tasks\":{\"type\":\"array\",\"maxItems\":${s.helpers.most},\"items\":{\"type\":\"object\",\"required\":[\"what\"],\"properties\":{\"what\":{\"type\":\"string\",\"description\":\"All it needs to know, and what is wanted\"},\"kind\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"write\":{\"type\":\"boolean\",\"description\":\"It may change files\"},\"hold\":{\"type\":\"boolean\"}$which}}},\"name\":{\"type\":\"string\",\"description\":\"Which one; none means all\"},\"text\":{\"type\":\"string\",\"description\":\"For send\"},\"background\":{\"type\":\"boolean\"},\"seconds\":{\"type\":\"integer\",\"description\":\"For wait\"}}}}"
+}
+
+priv fn Shop.crew_folder(s: Shop) -> str { std.path.join(s.desk(), "crew") }
+
+/// The next thing a helper is to do or to know, taken away.
+pub fn next_post(folder: str) -> Option<str> needs { std.sys.Fs } {
+    let first: str = ""
+    for e in std.sys.Fs.list(folder) ?? [] { if e.name.starts_with("mail-") && (first.is_empty() || e.name < first) { first = e.name.clone() } }
+    if first.is_empty() { return .None }
+    let at = std.path.join(folder, first)
+    let text = std.sys.Fs.read_text(at) ?? ""
+    let _ = try std.sys.Fs.remove(at)
+    .Some(text)
+}
+
+priv fn has_post(folder: str) -> bool needs { std.sys.Fs } {
+    for e in std.sys.Fs.list(folder) ?? [] { if e.name.starts_with("mail-") { return true } }
+    false
+}
+
+priv fn standing(folder: str) -> Standing needs { std.sys.Fs } { std.json.decode<Standing>(std.sys.Fs.read_text(std.path.join(folder, "state.json")) ?? "{}") ?? Standing {} }
+
+priv fn hand_in(folder: str) -> Hand needs { std.sys.Fs } fails { Failed } {
+    std.json.decode<Hand>(std.sys.Fs.read_text(std.path.join(folder, "hand.json")) ?? fail Failed { why: "there is no helper ${std.path.file_name(folder) ?? ""}" }) ?? fail Failed { why: "the record of ${std.path.file_name(folder) ?? ""} is not understood" }
+}
+
+/// Whether it works, or is about to.
+priv fn at_work(folder: str) -> bool needs { Machine } {
+    let s = standing(folder)
+    let sent = std.num.parse_i64(std.sys.Fs.read_text(std.path.join(folder, "sent")) ?? "0") ?? 0
+    Posix.alive(s.pid) && (s.state == "working" || has_post(folder)) || has_post(folder) && Posix.alive(sent.to_i32())
+}
+
+pub fn Shop.crew_names(s: Shop) -> Vec<str> needs { Machine } {
+    let out: Vec<str> = []
+    for e in std.sys.Fs.list(s.crew_folder()) ?? [] { if e.kind is .Dir { out.push(e.name.clone()) } }
+    out.sort()
+    out
+}
+
+pub fn Shop.crew_busy(s: Shop) -> u64 needs { Machine } {
+    let n: u64 = 0
+    for x in s.crew_names() { if at_work(std.path.join(s.crew_folder(), x)) { n += 1 } }
+    n
+}
+
+/// Gives a helper something to do. Whoever is started second finds nothing
+/// left to do, and ends.
+priv fn Shop.post_to(s: Shop, name: str, text: str) needs { Machine } fails { Failed } {
+    let folder = std.path.join(s.crew_folder(), name)
+    try {
+        for x in ["told", "merged"] { if std.sys.Fs.exists(std.path.join(folder, x))? { std.sys.Fs.remove(std.path.join(folder, x))? } }
+        std.sys.Fs.write_atomic(std.path.join(folder, "mail-${std.sys.Clock.wall().ns}"), text)?
+        let cmd = std.sys.command(s.helpers.me)
+        for w in ["hand", folder.clone()] { std.sys.arg(mut cmd, w) }
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true, detached: true })?
+        match child.detach() {
+            .Ok(pid) => std.sys.Fs.write_atomic(std.path.join(folder, "sent"), "$pid")?,
+            .Err(std.sys.IoDetachError { child: still, .. }) => { std.sys.IoChild.abort(move still); fail Failed { why: "cannot let the helper go on by itself" } },
+        }
+    } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot start a helper: ${kind.message()}" }, Failed { why } => fail Failed { why } }
+}
+
+/// Which engine and model a word such as `fast` or `codex:o9` means.
+priv fn Shop.mind_named(s: Shop, word: str) -> (Engine, str) fails { Failed } {
+    let h = s.helpers
+    if word.is_empty() { return (h.engine, h.model.clone()) }
+    let first = std.text.split(word, ":")[0].clone()
+    if one_of(["claude", "codex", "omp"], first) { return second_of(word)? }
+    if h.engine is .Claude && !word.contains("/") && one_of(["opus", "sonnet", "haiku", "fable"], word) { return (.Claude, word.clone()) }
+    (.Local, word.clone())
+}
+
+priv fn Shop.hire(s: Shop, t: Task, share: f64) -> str needs { Machine } fails { Failed } {
+    if std.text.trim(t.what).is_empty() { fail Failed { why: "say what is to be done" } }
+    let kinds = knows_of(s.root).kinds()
+    let kind = if t.kind.is_empty() { Kind { name: "", about: "", text: "" } } else {
+        let at = std.Vec.find_index(kinds) { k => k.name == t.kind } ?? fail Failed { why: "there is no kind ${t.kind}; there are ${std.text.join([k.name.clone() for k in kinds], ", ")}" }
+        kinds[at].clone()
+    }
+    let write = t.write ?? kind.write
+    if write && s.looking { fail Failed { why: "this is plan mode: nothing may be changed" } }
+    let name = t.name.clone()
+    let base = if t.kind.is_empty() { "helper" } else { t.kind.clone() }
+    let n: u64 = 1
+    while name.is_empty() || t.name.is_empty() && (std.sys.Fs.exists(std.path.join(s.crew_folder(), name)) ?? false) { name = "$base-$n"; n += 1 }
+    if !plain_name(name) { fail Failed { why: "a name has only small letters, digits, - and _" } }
+    let folder = std.path.join(s.crew_folder(), name)
+    if std.sys.Fs.exists(folder) ?? true { fail Failed { why: "there is a $name already; `send` gives it more to do" } }
+
+    // The person's word on a kind counts most; a project's file may not choose.
+    let mine = own_part("crew")?
+    let models = names_in(own_part("models")?)
+    if !t.model.is_empty() && !models.contains(t.model) { fail Failed { why: "there is no model ${t.model} to choose" } }
+    let word = ""
+    for w in [if t.kind.is_empty() { "" } else { text_at(mine, t.kind) }, t.model.clone(), if kind.own { kind.model.clone() } else { "" }, text_at(mine, "default")] { if word.is_empty() && w != "inherit" { word = w.clone() } }
+    let (engine, model) = s.mind_named(word)?
+
+    let root = s.root.clone()
+    if write {
+        let made = std.json.decode<NewReply>(checkout(["--json", "new", s.root.clone(), "--name", s.copy_of(name)])?) ?? fail Failed { why: "checkout gave an answer that is not understood" }
+        root = made.checkout.path.clone()
+    }
+    let more = if kind.text.is_empty() { "" } else { "\n\n${kind.text}" }
+    let rules = if write { "${working_rules(root)}$more\n\nOthers may be at work on other parts at the same time, each in a copy of their own; what you change is merged with theirs. End with one or two sentences on what you changed and what is left undone." } else {
+        "You answer one question about the project in $root, for another programmer who will act on your answer without looking again. Find code with code_search and code_grep, read what matters, and run short scripts where that settles it. You can change nothing there; $$TMPDIR is yours. Answer briefly: the facts, each with its file and line. Say plainly what you did not find or are not sure of.$more"
+    }
+    let h = Hand { name: name.clone(), kind: t.kind.clone(), what: t.what.clone(), write, hold: t.hold, engine, model, url: s.helpers.url.clone(), tools: kind.tools.clone(), rules, root, network: s.network, web: s.web, owner: s.owner, share }
+    try {
+        std.sys.Fs.make_dir_all(s.crew_folder())?
+        std.sys.Fs.create_dir_mode(folder, 448)?
+        std.sys.Fs.write_atomic(std.path.join(folder, "hand.json"), std.json.encode(h))?
+    } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write in $folder: ${kind.message()}" } }
+    s.post_to(name, t.what)?
+    name
+}
+
+/// The checkout of a helper. Its name must not be that of another chat's.
+priv fn Shop.copy_of(s: Shop, name: str) -> str { "${std.path.file_name(s.desk()) ?? "agent"}-$name" }
+
+pub fn Shop.crew(s: Shop, input: str) -> str needs { Machine } fails { Failed } {
+    let c = given<CrewCall>("crew", input)?
+    if c.action == "start" {
+        let n = c.tasks.len()
+        let free = s.helpers.most - std.num.min(s.crew_busy(), s.helpers.most)
+        if n == 0 { fail Failed { why: "give at least one task" } }
+        if n > free { fail Failed { why: "only $free more can work now, of ${s.helpers.most}" } }
+        let left = s.reserved()
+        if left < 0.001 { fail Failed { why: "the money for helpers is spent; go on alone" } }
+        let names: Vec<str> = []
+        for t in c.tasks {
+            let got = try s.hire(t, left / n.to_f64())
+            match got { .Ok(x) => names.push(x), .Err(e) => { for x in names { s.dismiss(x) }; fail e } }
+        }
+        if c.background { return "at work: ${std.text.join(names, ", ")}. `wait` gets their answers" }
+        return s.crew_wait(names, c.seconds)?
+    }
+    let all = s.crew_names()
+    if !c.name.is_empty() && !all.contains(c.name) { fail Failed { why: "there is no helper ${c.name}" } }
+    if c.name.is_empty() && !one_of(["wait", "list", "stop"], c.action) { fail Failed { why: "say which one with `name`" } }
+    match c.action {
+        "list" => { let out = [s.hand_line(x) for x in all]; if out.is_empty() { "none" } else { std.text.join(out, "\n") } },
+        "wait" => {
+            let names: Vec<str> = []
+            for x in all { if x == c.name || c.name.is_empty() && !(std.sys.Fs.exists(std.path.join(s.crew_folder(), "$x/told")) ?? false) { names.push(x.clone()) } }
+            if names.is_empty() { fail Failed { why: "nobody has anything new to say" } }
+            s.crew_wait(names, c.seconds)?
+        },
+        "send" => { s.crew_send(c.name, c.text)?; "sent; `wait` gets the answer" },
+        "stop" => { for x in all { if c.name.is_empty() || x == c.name { s.dismiss(x) } }; "stopped" },
+        "diff" => { let d = checkout(["diff", s.copy_of(c.name), "--patch"])?; if d.is_empty() { "it changed nothing" } else { s.shown(d, SHOWN)? } },
+        "apply" => s.merge_hand(c.name)?,
+        "drop" => {
+            s.dismiss(c.name)
+            if hand_in(std.path.join(s.crew_folder(), c.name))?.write { let _ = checkout(["rm", s.copy_of(c.name), "--force"])? }
+            let _ = try std.sys.Fs.remove_tree(std.path.join(s.crew_folder(), c.name))
+            "gone"
+        },
+        _ => fail Failed { why: "action is start, wait, list, send, stop, diff, apply or drop" },
+    }
+}
+
+pub fn Shop.crew_send(s: Shop, name: str, text: str) needs { Machine } fails { Failed } {
+    let folder = std.path.join(s.crew_folder(), name)
+    let h = hand_in(folder)?
+    if std.text.trim(text).is_empty() { fail Failed { why: "say something" } }
+    if !(std.sys.Fs.exists(h.root) ?? false) { fail Failed { why: "the copy $name worked in is gone; start another" } }
+    // It may be from an earlier sitting of this chat.
+    if h.owner != s.owner {
+        h.owner = s.owner
+        try { std.sys.Fs.write_atomic(std.path.join(folder, "hand.json"), std.json.encode(h))? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write in $folder: ${kind.message()}" } }
+    }
+    s.post_to(name, text)?
+}
+
+/// Stops a helper, and waits a little for its end.
+priv fn Shop.dismiss(s: Shop, name: str) needs { Machine } {
+    let folder = std.path.join(s.crew_folder(), name)
+    if !at_work(folder) { return }
+    let _ = try std.sys.Fs.write_atomic(std.path.join(folder, "stop"), "")
+    let until = std.sys.Clock.wall().ns + 10_000_000_000
+    while at_work(folder) && std.sys.Clock.wall().ns < until { std.sys.Clock.sleep(std.time.millis(20)) }
+}
+
+priv fn Shop.crew_wait(s: Shop, names: [str], seconds: u64) -> str needs { Machine } fails { Failed } {
+    let us = Posix.parent()
+    let until = std.sys.Clock.wall().ns + std.num.clamp(seconds, 1, 7_200).to_i64() * 1_000_000_000
+    let late = false
+    while true {
+        let busy = false
+        for x in names { if at_work(std.path.join(s.crew_folder(), x)) { busy = true } }
+        if !busy { break }
+        if Halt.asked() || Posix.parent() != us || !Posix.alive(s.owner) {
+            for x in names { s.dismiss(x) }
+            fail Failed { why: "stopped, and the helpers with it" }
+        }
+        if std.sys.Clock.wall().ns > until { late = true; break }
+        Person.attend()
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    let out: str = ""
+    let good = false
+    for x in names {
+        let folder = std.path.join(s.crew_folder(), x)
+        if late && at_work(folder) { out.push("## $x\n\n[still at work]\n\n"); good = true; continue }
+        let st = standing(folder)
+        let h = hand_in(folder)?
+        good = good || !st.answer.is_empty()
+        let end = if st.state == "working" { "\n[it ended without a word]" } else if st.trouble.is_empty() { "" } else { "\n[stopped early: ${clip(st.trouble, 400)}]" }
+        if h.write {
+            end.push("\n[${if h.hold { match (try s.hand_changes(x)) { .Ok(c) => if c.is_empty() { "it changed nothing" } else { "changed, not merged:\n$c" }, .Err(e) => e.why.clone() } } else { match (try s.merge_hand(x)) { .Ok(m) => m, .Err(e) => "not merged: ${e.why}" } }}]")
+        }
+        let _ = try std.sys.Fs.write_atomic(std.path.join(folder, "told"), "")
+        out.push("## $x\n\n${clip(st.answer, SHOWN / names.len())}$end\n\n")
+    }
+    if !good { fail Failed { why: "no helper gave an answer:\n\n$out" } }
+    out
+}
+
+priv fn Shop.hand_changes(s: Shop, name: str) -> str needs { Machine } fails { Failed } { std.text.trim(checkout(["diff", s.copy_of(name)])?) }
+
+/// Merges what a helper changed into the folder, all of it or nothing.
+pub fn Shop.merge_hand(s: Shop, name: str) -> str needs { Machine } fails { Failed } {
+    let folder = std.path.join(s.crew_folder(), name)
+    if !hand_in(folder)?.write { fail Failed { why: "$name only looks" } }
+    if s.looking { fail Failed { why: "this is plan mode: nothing may be changed" } }
+    if at_work(folder) { fail Failed { why: "$name is still at work" } }
+    let done = s.hand_changes(name)?
+    if done.is_empty() { return "it changed nothing" }
+    let _ = checkout(["apply", s.copy_of(name)])?
+    let _ = try std.sys.Fs.write_atomic(std.path.join(folder, "merged"), "")
+    "merged:\n$done"
+}
+
+/// One line on how a helper stands.
+pub fn Shop.hand_line(s: Shop, name: str) -> str needs { Machine } {
+    let folder = std.path.join(s.crew_folder(), name)
+    let h = hand_in(folder) ?? return "$name  ?"
+    let st = standing(folder)
+    let state = if at_work(folder) { "working" } else if st.state == "working" || st.state == "new" { "cut off" } else { st.state.clone() }
+    let has = std.sys.Fs.exists(std.path.join(folder, "merged")) ?? false
+    let last = ""
+    if state == "working" { for a in s.hand_steps(name, 1) { last = " · $a" } }
+    "$name  $state${if h.write { if has { ", merged" } else { ", writes" } } else { "" }}${if st.cost > 0.0 { ", $$${std.text.fmt_f64_fixed(st.cost, 3)}" } else { "" }}  ${one_line(h.what, 80)}$last"
+}
+
+/// The last things it did.
+priv fn Shop.hand_steps(s: Shop, name: str, most: u64) -> Vec<str> needs { Machine } {
+    let all = std.text.lines(std.sys.Fs.read_text(std.path.join(s.crew_folder(), "$name/log.jsonl")) ?? "")
+    let out: Vec<str> = []
+    for k in std.num.max(all.len(), most) - most..all.len() {
+        let v = std.json.Value.parse(all[k]) ?? continue
+        let i = dig(v, ["input"])
+        let on = ""
+        for key in ["command", "path", "query", "pattern"] { if on.is_empty() { on = text_at(i, key) } }
+        out.push("${text_at(v, "tool")} ${one_line(on, 100)}${if dig(v, ["failed"]).as_bool() ?? false { " (failed)" } else { "" }}")
+    }
+    out
+}
+
+/// All there is to see of one, for the person.
+pub fn Shop.hand_view(s: Shop, name: str) -> str needs { Machine } fails { Failed } {
+    let folder = std.path.join(s.crew_folder(), name)
+    let h = hand_in(folder)?
+    let st = standing(folder)
+    let out = "${s.hand_line(name)}\n${engine_word(h.engine)} ${h.model}\n\n${h.what}\n\n"
+    for x in s.hand_steps(name, 20) { out.push("● $x\n") }
+    if !st.answer.is_empty() { out.push("\n${st.answer}\n") }
+    if !st.trouble.is_empty() { out.push("\n[${st.trouble}]\n") }
+    out
+}
+
+/// Who has finished since the model last looked.
+pub fn Shop.crew_news(s: Shop) -> str needs { Machine } {
+    let names: Vec<str> = []
+    for x in s.crew_names() {
+        let folder = std.path.join(s.crew_folder(), x)
+        if !at_work(folder) && !(std.sys.Fs.exists(std.path.join(folder, "told")) ?? true) { names.push(x.clone()) }
+    }
+    if names.is_empty() { "" } else { "[Finished meanwhile: ${std.text.join(names, ", ")}. `crew` with `wait` gets what they say.]\n\n" }
+}
+
+/// At the end of a chat or run: stops them all, and deletes the copies that
+/// hold nothing new. Gives back the names of the others.
+pub fn Shop.end_crew(s: Shop) -> Vec<str> needs { Machine } {
+    let left: Vec<str> = []
+    for x in s.crew_names() {
+        s.dismiss(x)
+        let folder = std.path.join(s.crew_folder(), x)
+        let h = hand_in(folder) ?? continue
+        if !h.write || !(std.sys.Fs.exists(h.root) ?? false) { continue }
+        let nothing = std.sys.Fs.exists(std.path.join(folder, "merged")) ?? false
+        if !nothing { nothing = match (try s.hand_changes(x)) { .Ok(c) => c.is_empty(), .Err(_) => false } }
+        if !nothing { left.push(s.copy_of(x)); continue }
+        let _ = try checkout(["rm", s.copy_of(x), "--force"])
+    }
+    left
+}
+
+/// A helper at work, in a program of its own, until nothing is left to do.
+pub fn run_hand(folder: str, me: str) -> u8 needs { Machine } fails { Failed, std.sys.IoError } {
+    let lock = std.sys.Fs.open(std.path.join(folder, "lock"), .ReadWriteCreateNoFollow)?
+    defer std.sys.Fs.close_quiet(move lock)
+    std.sys.Fs.lock(lock, .Exclusive)?
+    let h = hand_in(folder)?
+    provide { Halt.Told(folder, h.owner) } { h.work_on(folder, me)? }
+    0
+}
+
+priv fn Hand.work_on(h: Hand, folder: str, me: str) needs { Machine } fails { Failed, std.sys.IoError } {
+    let scratch = std.path.join(folder, "tmp")
+    if !std.sys.Fs.exists(scratch)? { std.sys.Fs.create_dir_mode(scratch, 448)? }
+    let desk = std.sys.Fs.resolve(folder)?
+    let shop = Shop { root: std.sys.Fs.resolve(h.root)?, scratch: std.sys.Fs.resolve(scratch)?, network: h.network, log: std.path.join(desk, "log.jsonl"), looking: !h.write, web: h.web, tools: h.tools.clone(), owner: Posix.pid(), helpers: Helpers { me: me.clone() } }
+    let mind = Mind { engine: h.engine, model: h.model.clone(), url: h.url.clone(), rules: h.rules.clone(), desk: desk.clone(), me: me.clone() }
+    let st = standing(folder)
+    let spent: f64 = 0.0
+    st.pid = Posix.pid()
+    while next_post(folder) is .Some(text) {
+        st.state = "working"
+        std.sys.Fs.write_atomic(std.path.join(folder, "state.json"), std.json.encode(st))?
+        let went = try mind.turn(shop, text, st.talk, std.num.max(h.share - spent, 0.001), h.minutes * 60)
+        let told = Told {}
+        match went {
+            .Ok(t) => {
+                st.answer = t.said.clone()
+                st.trouble = t.trouble.clone()
+                if !t.talk.is_empty() { st.talk = t.talk.clone() }
+                told.cost = t.cost
+            },
+            .Err(e) => st.trouble = e.why.clone(),
+        }
+        spent += told.cost
+        st.cost += told.cost
+        st.state = if Halt.asked() { "stopped" } else if st.trouble.is_empty() { "done" } else { "failed" }
+        append(std.path.join(std.path.parent(std.path.parent(desk) ?? desk) ?? desk, "helpers.jsonl"), "${std.json.encode(told)}\n")?
+        if Halt.asked() { while next_post(folder) is .Some(_) {} }
+        std.sys.Fs.write_atomic(std.path.join(folder, "state.json"), std.json.encode(st))?
+        let _ = try std.sys.Fs.remove(std.path.join(folder, "stop"))
+    }
+    shop.end_jobs()
+    let _ = try shop.forget()
+}
+
+/// While this file is there, every agent of ours waits before its next step.
+pub fn pause_file() -> str needs { Machine } { std.path.join(std.path.parent(desk_of("x")) ?? ".", "paused") }
+
+pub fn wait_if_paused() needs { Machine } fails { Failed } {
+    while std.sys.Fs.exists(pause_file()) ?? false {
+        if Halt.asked() { fail Failed { why: "stopped while all agents were paused" } }
+        Person.attend()
+        std.sys.Clock.sleep(std.time.millis(200))
+    }
+}

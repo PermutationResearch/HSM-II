@@ -291,6 +291,7 @@ priv fn work(name: str, given: Saved, again: bool, limits: Limits, me: str) -> u
 
     let _ = try shop.forget()
     shop.end_jobs()
+    for x in shop.end_crew() { std.sys.Stdio.eprintln("not merged: $x, see `checkout diff $x`") }
     let _ = try std.sys.Fs.remove_tree(scratch)
     std.sys.Stdio.write_out(checkout(["diff", name.clone(), "--patch"])?)?
     std.sys.Stdio.eprintln("")
