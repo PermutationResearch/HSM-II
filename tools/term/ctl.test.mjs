@@ -11,6 +11,7 @@ import {
   mkdtempSync,
   readFileSync,
   statSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -106,6 +107,16 @@ async function run(m, id, line, expected) {
   m.ok("type", id, line, "--enter");
   await shows(m, id, expected);
 }
+
+/** Every bash, zsh and fish here, as macOS and Linux install them. */
+const SHELLS = [
+  "/bin/bash",
+  "/opt/homebrew/bin/bash",
+  process.env.BT_BASH32,
+  existsSync("/usr/bin/zsh") ? "/usr/bin/zsh" : "/bin/zsh",
+  "/usr/bin/fish",
+  "/opt/homebrew/bin/fish",
+].filter((p) => p && existsSync(p));
 
 test("panes and tabs are opened, named, moved and closed from a shell", { skip }, async (t) => {
   const m = machine(t);
@@ -963,8 +974,7 @@ test("a line that starts with ? asks the agent", { skip }, async (t) => {
   const m = machine(t);
   agent(m);
   await m.start();
-  for (const shell of ["/bin/bash", "/usr/bin/zsh", "/usr/bin/fish"]) {
-    if (!existsSync(shell)) continue;
+  for (const shell of SHELLS) {
     m.ok("set", "shell", shell);
     const tab = m.ok("new-tab");
     await sleep(1500);
@@ -1096,8 +1106,7 @@ test("a pane is hibernated and woken", { skip }, async (t) => {
 test("the cursor is a bar at a prompt and not while a command runs", { skip }, async (t) => {
   const m = machine(t);
   await m.start();
-  for (const shell of ["/bin/bash", "/usr/bin/zsh", "/usr/bin/fish"]) {
-    if (!existsSync(shell)) continue;
+  for (const shell of SHELLS) {
     m.ok("set", "shell", shell);
     const tab = m.ok("new-tab");
     await until(() => m.ok("cursor").startsWith("bar"), `a bar at the ${shell} prompt`);
@@ -1200,8 +1209,7 @@ test("a command the agent proposes waits on the line until Enter", { skip }, asy
   chmodSync(bin, 0o755);
   m.env.CODE_AGENT_BIN = bin;
   await m.start();
-  for (const shell of ["/bin/bash", "/usr/bin/zsh", "/usr/bin/fish"]) {
-    if (!existsSync(shell)) continue;
+  for (const shell of SHELLS) {
     m.ok("set", "shell", shell);
     const tab = m.ok("new-tab");
     await sleep(1500);
@@ -1253,6 +1261,11 @@ test("pictures, PDFs, videos and sound are shown in a pane", { skip }, async (t)
     );
   made("clip.mp4", "-i", "color=red:size=64x48:duration=1", "-pix_fmt", "yuv420p");
   made("tone.wav", "-i", "sine=duration=1");
+  // A stand-in player, so that nothing is heard.
+  writeFileSync(at("player"), `#!/bin/sh\necho "$1" > '${at("played")}'\n`);
+  chmodSync(at("player"), 0o755);
+  m.env.LOOK_PLAYER = at("player");
+  m.env.LOOK_OPENER = at("player");
   await m.start();
   for (const file of ["dot.png", "page.pdf", "clip.mp4"]) {
     const tab = m.ok("new-tab");
@@ -1269,8 +1282,11 @@ test("pictures, PDFs, videos and sound are shown in a pane", { skip }, async (t)
   const tab = m.ok("new-tab");
   await sleep(800);
   m.ok("type", tab, `'${path.join(path.dirname(BTERM), "look")}' '${at("tone.wav")}'`, "--enter");
-  await shows(m, tab, "codec_name=pcm_s16le");
+  // ffprobe says the codec; macOS's afinfo, where there is none, says it its way.
   await shows(m, tab, "space plays");
+  m.ok("type", tab, " ");
+  await until(() => existsSync(at("played")), "the player");
+  assert.equal(readFileSync(at("played"), "utf8").trim(), at("tone.wav"));
 });
 
 /** A stand-in agent that speaks the Agent Client Protocol, known as `claude`. */
@@ -1307,8 +1323,7 @@ test("an agent's name opens its native chat, and a chat link reopens it", { skip
   acpAgent(m);
   writeFileSync(path.join(m.root, ".config/look/native-chat"), "");
   await m.start();
-  for (const shell of ["/bin/bash", "/usr/bin/zsh", "/usr/bin/fish"]) {
-    if (!existsSync(shell)) continue;
+  for (const shell of SHELLS) {
     m.ok("set", "shell", shell);
     const tab = m.ok("new-tab");
     await sleep(1500);
@@ -1480,12 +1495,36 @@ test(
       assert.equal(spawnSync("git", words, { cwd: dir }).status, 0);
     const repo = path.join(m.root, "from-git.git");
     assert.equal(spawnSync("git", ["clone", "-q", "--bare", dir, repo]).status, 0);
-    assert.match(atTerminal(m, "install", `file://${repo}`, "from-git").stdout, /from-git is installed/);
+    assert.match(
+      atTerminal(m, "install", `file://${repo}`, "from-git").stdout,
+      /from-git is installed/,
+    );
     assert.match(m.ok("plugin", "commands"), /from-git\.hello  Say Hello/);
     assert.equal(m.ok("plugin", "remove", "from-git"), "");
     assert.match(m.ctl("plugin", "run", "tools-plugin.hello").stderr, /plugin\.json/);
   },
 );
+
+test("every bash marks commands, their output and how they ended", { skip }, async (t) => {
+  const m = machine(t);
+  const dir = plugin(m);
+  await m.start();
+  assert.match(atTerminal(m, "link", dir, "tools-plugin").stdout, /is installed/);
+  const hooked = path.join(m.root, "hooked");
+  for (const shell of SHELLS.filter((s) => s.endsWith("bash"))) {
+    rmSync(hooked, { force: true });
+    m.ok("set", "shell", shell);
+    const tab = m.ok("new-tab");
+    await sleep(1500);
+    m.ok("type", tab, "printf 'a%s\\n' 1 2", "--enter");
+    await until(() => m.ok("output", tab) === "a1\na2", `${shell}'s output`);
+    m.ok("type", tab, "sh -c 'exit 7'", "--enter");
+    await until(
+      () => existsSync(hooked) && /^7 sh -c 'exit 7'$/m.test(readFileSync(hooked, "utf8")),
+      `${shell}'s exit code`,
+    );
+  }
+});
 
 test("a plugin hears of finished commands and reads what they printed", { skip }, async (t) => {
   const m = machine(t);
@@ -1509,4 +1548,109 @@ test("a plugin hears of finished commands and reads what they printed", { skip }
     existsSync(path.join(dir, "plugin.json")),
     "removing a linked plugin leaves its folder",
   );
+});
+
+/** The stand-in web view's notes of what it was told, one line each. */
+function webView(m) {
+  const log = path.join(m.root, "web.log");
+  const events = path.join(m.root, "web.events");
+  m.env.BTERM_WEB_LOG = log;
+  m.env.BTERM_WEB_EVENTS = events;
+  return {
+    told: () => (existsSync(log) ? readFileSync(log, "utf8") : ""),
+    // What the view would report, for the browser whose log line matches.
+    report(...words) {
+      const view = readFileSync(log, "utf8")
+        .split("\n")
+        .find((l) => l.includes("\tprofile\t"))
+        .split("\t")[0];
+      // Whole at once, so that the view never reads half of it.
+      writeFileSync(`${events}.new`, `${view}\t${words.join("\t")}\n`);
+      renameSync(`${events}.new`, events);
+    },
+  };
+}
+const onLinux = { skip: skip || process.platform !== "linux" };
+
+test("browser panes have tabs, profiles and permissions", onLinux, async (t) => {
+  const m = machine(t);
+  const view = webView(m);
+  await m.start();
+  const one = m.ok("browser", "open", "example.com", "--profile", "work");
+  assert.match(view.told(), /\tprofile\twork\n.*\ttab\t1\texample\.com\n/);
+  await until(
+    () => m.ok("browser", "ls").includes("http://example.com  Title of example.com"),
+    "the title",
+  );
+  const two = m.ok("browser", "open", "localhost:3000", "--down", "--profile", "session");
+  assert.notEqual(two, one);
+  assert.equal(m.panes().length, 3);
+  assert.match(view.told(), /\tprofile\tsession:main\n/);
+
+  m.ok("browser", "tab", one, "docs.example.com");
+  await until(
+    () => /  2\*  work  http:\/\/docs\.example\.com/.test(m.ok("browser", "ls")),
+    "a second tab",
+  );
+  assert.match(view.told(), /\tstrip\t1\t1\t[^\t]*example\.com\t2\t/);
+  m.ok("browser", "select", one, "1");
+  assert.match(m.ok("browser", "ls"), /  1\*  work/);
+  m.ok("browser", "close-tab", one, "1");
+  assert.doesNotMatch(m.ok("browser", "ls"), /  1  work|  1\*  work/);
+  assert.match(m.ctl("browser", "close-tab", one, "2").stderr, /only one/);
+
+  // What the view reports: a link for a new window, the plus, a download, a camera.
+  view.report("newtab", "http://from-a-link/");
+  await until(() => m.ok("browser", "ls").includes("from-a-link"), "the link's tab");
+  view.report("want", "new", "0");
+  await until(
+    () =>
+      m
+        .ok("browser", "ls")
+        .split("\n")
+        .filter((l) => l.startsWith(`1.${one.split(".")[1]} `)).length === 3,
+    "the empty tab",
+  );
+  view.report("download", "/tmp/x.zip", "done");
+  await until(() => m.ok("browser", "log").includes("download done /tmp/x.zip"), "the download");
+  view.report("permission", "https://a.b:443", "camera", "ask");
+  await until(
+    () => m.ok("browser", "log").includes("permission https://a.b:443 camera ask"),
+    "the camera",
+  );
+  m.ok("browser", "allow", "https://a.b:443", "camera");
+  m.ok("browser", "deny", "https://a.b:443", "camera");
+  assert.match(view.told(), /^0\tdeny\thttps:\/\/a\.b:443\tcamera$/m);
+  m.ok("browser", "downloads", "got");
+  assert.match(view.told(), new RegExp(`^0\\tdownloads\\t${m.root}/got$`, "m"));
+  m.ok("browser", "back", one);
+  m.ok("browser", "find", one, "two words");
+  await until(() => m.ok("browser", "found") === "yes", "what find said");
+  assert.match(view.told(), /\tback\n[\s\S]*\tfind\ttwo words\n/);
+  assert.match(m.ctl("browser", "goto", "1.1", "x.y").stderr, /is not a browser/);
+
+  // Its view goes with its pane.
+  m.ok("close-pane", two);
+  await until(() => view.told().includes("\tgone\n"), "the view to go");
+});
+
+test("a program reads, acts on, captures and picks in a page", onLinux, async (t) => {
+  const m = machine(t);
+  const view = webView(m);
+  await m.start();
+  const one = m.ok("browser", "open", "example.com");
+  assert.match(m.ok("browser", "snapshot", one), /^ran: .*dataset\.btRef/);
+  assert.match(m.ok("browser", "act", one, "click", "3"), /data-bt-ref="3"[\s\S]*e\.click\(\)/);
+  assert.match(m.ok("browser", "act", one, "type", "4", 'say "hi"'), /e\.value="say \\"hi\\""/);
+  assert.match(m.ctl("browser", "act", one, "hover", "1").stderr, /click REF/);
+  assert.match(m.ok("browser", "eval", one, "1+1"), /^ran: 1\+1/);
+  assert.match(m.ok("browser", "pick", one), /__btPicked/);
+  assert.match(m.ok("browser", "picked", one), /__btPicked/);
+  m.ok("browser", "capture", one, "shot.png");
+  assert.equal(readFileSync(path.join(m.root, "shot.png"), "utf8"), "stand-in picture");
+  mkdirSync(path.join(m.root, "ext"));
+  assert.match(m.ctl("browser", "extension", "ext").stderr, /no manifest\.json/);
+  writeFileSync(path.join(m.root, "ext/manifest.json"), "{}");
+  assert.equal(m.ok("browser", "extension", "ext"), "loaded");
+  assert.match(view.told(), /\text\t\d+\t/);
 });

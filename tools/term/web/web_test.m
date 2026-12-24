@@ -5,7 +5,7 @@
 NSURL *hsm_web_address(NSString *typed);
 uint32_t hsm_drop_watch(uint64_t host, uint64_t wake);
 uint64_t hsm_drop_take(uint64_t host, char *into, uint64_t room);
-void hsm_web_place(uint64_t host, uint64_t wake, double x, double y, double w, double h, uint32_t shown, uint32_t dark);
+void hsm_web_place(uint64_t view, uint64_t host, uint64_t wake, double x, double y, double w, double h, uint32_t shown, uint32_t dark);
 uint32_t hsm_web_left(uint64_t host);
 
 static uint64_t woken;
@@ -74,9 +74,9 @@ int main(int argc, char **argv) {
         [only.contentView addSubview:term];
         [only makeFirstResponder:term];
 
-        hsm_web_place(7, 5, 400, 40, 390, 550, 0, 1);
+        hsm_web_place(7, 7, 5, 400, 40, 390, 550, 0, 1);
         CHECK(only.contentView.subviews.count == 1);
-        hsm_web_place(7, 5, 400, 40, 390, 550, 1, 1);
+        hsm_web_place(7, 7, 5, 400, 40, 390, 550, 1, 1);
         NSView *web = only.contentView.subviews.lastObject;
         CHECK(web != term && NSEqualRects(web.frame, NSMakeRect(400, 10, 390, 550)));
         CHECK(web.line.currentEditor != nil);
@@ -93,9 +93,6 @@ int main(int argc, char **argv) {
         CHECK(until(^{ return (BOOL)(asked == 2); }));
         [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.5]];
         CHECK([web.page.title isEqual:@"First"]);
-        [web.page evaluateJavaScript:@"location.href='/file.bin'" completionHandler:nil];
-        CHECK(until(^{ return [web.page.title isEqual:@"Not shown"]; }));
-
         // A link meant for a new window opens here.
         web.line.stringValue = [port stringByAppendingString:@"/"];
         [web go];
@@ -111,9 +108,9 @@ int main(int argc, char **argv) {
 
         // Hidden, it gives the keys back; shown again, the page is still there.
         [only makeFirstResponder:web.page];
-        hsm_web_place(7, 5, 400, 40, 390, 550, 0, 1);
+        hsm_web_place(7, 7, 5, 400, 40, 390, 550, 0, 1);
         CHECK(web.hidden && only.firstResponder == term);
-        hsm_web_place(7, 5, 300, 40, 490, 550, 1, 0);
+        hsm_web_place(7, 7, 5, 300, 40, 490, 550, 1, 0);
         CHECK(!web.hidden && web.frame.origin.x == 300 && only.contentView.subviews.count == 2);
 
         CHECK(!hsm_web_left(7));

@@ -493,6 +493,7 @@ priv fn bt_ctl_run(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64) -
             bt_close_window_force(mut app, which, mux)
             bt_done("")
         },
+        "browser" => bt_web_ctl(mut app, win_id, mut words, asked.cwd, mux, now_ns),
         "plugin" => {
             let second: str = if words.len() > 1u64 { words[1u64].clone() } else { "" }
             if first == "run" {
@@ -906,7 +907,31 @@ priv fn bt_ctl_client(words: [str]) -> u8 needs { std.sys.Env, std.sys.Stdio, st
     }
     // `keep` names each program it holds, which is how a shell knows its pane.
     if asked.words.len() == 1u64 && asked.words[0u64] == "whoami" { asked.words.push(std.sys.Env.var("KEEP_NAME") ?? "") }
+    if asked.words.len() >= 2u64 && asked.words[0u64] == "browser" { return bt_ctl_browser(asked) }
     bt_ctl_send(asked, wait)
+}
+
+/// `bterm ctl browser …`: an answer that a page owes is waited for.
+priv fn bt_ctl_browser(asked: BtAsk) -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.os.Libc } {
+    let path: str = std.path.join(bt_state_dir(), "control.sock")
+    let got = try keep.ask_door(path, std.json.encode(asked))
+    let (done, text) = match got {
+        .Ok(pair) => pair,
+        .Err(keep.Failed { why }) => { std.sys.Stdio.eprintln("bterm: $why"); return 1u8 },
+    }
+    if !done { std.sys.Stdio.eprintln("bterm: ${std.text.trim_end(text)}"); return 1u8 }
+    if !text.starts_with("?") { let _ = try std.sys.Stdio.write_out(text); return 0u8 }
+    let request: str = std.text.trim_end(text)[1u64..std.text.trim_end(text).len()].clone()
+    for _ in 0u64..300u64 {
+        std.sys.Clock.sleep(std.time.millis(100))
+        let again = try keep.ask_door(path, std.json.encode(BtAsk { words: ["browser", "result", request.clone()] }))
+        let .Ok(pair) = again else { return 1u8 }
+        let (ok, said) = pair
+        if !ok { std.sys.Stdio.eprintln("bterm: ${std.text.trim_end(said)}"); return 1u8 }
+        if said.starts_with("=") { let _ = try std.sys.Stdio.write_out(said[1u64..said.len()].clone()); return 0u8 }
+    }
+    std.sys.Stdio.eprintln("bterm: the page did not answer")
+    1u8
 }
 
 /// Hands one request to the running terminal and says what came back.

@@ -33,6 +33,7 @@ priv fn bt_do_list() -> Vec<BtDo> {
         BtDo { name: "assistant", title: "Assistant", group: "Agents" },
         BtDo { name: "agent_inspector", title: "Agent Inspector", group: "Agents" },
         BtDo { name: "plugins", title: "Plugin Commands", group: "Plugins" },
+        BtDo { name: "browser_block", title: "New Browser Pane", group: "Panes" },
         BtDo { name: "session_note", title: "Session Note", group: "Files" },
         BtDo { name: "pane_note", title: "Pane Note", group: "Files" },
         BtDo { name: "task_manager", title: "Task Manager", group: "Panes" },
@@ -144,6 +145,8 @@ priv fn bt_do(mut app: BtApp, win_id: u64, n: u64, mux: view BtMux, now_ns: u64)
         "assistant" => bt_look_open(mut app, win_id, ["chat", "code", "--assistant"], mux, now_ns),
         "agent_inspector" => bt_look_open(mut app, win_id, ["cards", "inspector"], mux, now_ns),
         "plugins" => bt_look_open(mut app, win_id, ["cards", "plugins"], mux, now_ns),
+        // Opened on the next turn of the loop, where the views can be reached.
+        "browser_block" => app.extra.web.wanted = win_id,
         "new_note" => bt_look_open(mut app, win_id, ["note", "new"], mux, now_ns),
         "session_note" => bt_note_of(mut app, win_id, "session", mux, now_ns),
         "pane_note" => bt_note_of(mut app, win_id, "block", mux, now_ns),

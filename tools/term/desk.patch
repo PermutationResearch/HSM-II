@@ -1054,7 +1054,7 @@ index 6708c04..6e7eeba 100644
      assert other_entries[0u64].shortcut == "Ctrl+Shift+T"
  
 diff --git a/main.blood b/main.blood
-index edeeab9..a3f56c3 100644
+index edeeab9..b9f25bd 100644
 --- a/main.blood
 +++ b/main.blood
 @@ -1261,7 +1261,7 @@ priv fn dm_run_single(parsed: DmArgs) -> u8
@@ -1706,7 +1706,7 @@ index edeeab9..a3f56c3 100644
 +        let host: u64 = app.wins[i].sh.host_handle()
 +        if web.closed(host) && app.wins[i].model.web_open { bt_toggle_web(mut app, app.wins[i].model.win_id, mux, now_ns) }
 +        let shown: bool = app.wins[i].model.web_open && (app.wins[i].model.overlay is BtOverlay.None)
-+        web.show(host, dm_EV_PTY_WAKE.to_u64(), bt_web_spot(app.wins[i].model), shown, app.wins[i].model.is_dark)
++        web.show(host, host, dm_EV_PTY_WAKE.to_u64(), bt_web_spot(app.wins[i].model), shown, app.wins[i].model.is_dark)
 +        // Only the window with the keyboard can be found, so each is watched when it first has it.
 +        if app.wins[i].model.is_focused && host != 0u64 { let _ = web.watch_drops(host, BT_EV_DROP.to_u64()) }
 +        i += 1u64
@@ -2202,7 +2202,7 @@ index edeeab9..a3f56c3 100644
      let now0: u64 = std.sys.Clock.now()
      app.last_cfg_poll_ns = now0
      if app.is_demo {
-@@ -5859,17 +6368,40 @@ priv fn bt_run_app_inner(
+@@ -5859,17 +6368,41 @@ priv fn bt_run_app_inner(
      }
      let init_cmd: str = app.initial_cmd.clone()
      let init_cwd: str = app.initial_cwd.clone()
@@ -2234,6 +2234,7 @@ index edeeab9..a3f56c3 100644
 +        bt_ctl_listen(mut app)
 +        bt_ctl_serve(mut app, mux, now_ns)
 +        bt_plugin_tick(mut app, mux, now_ns)
++        bt_web_tick(mut app, mux, now_ns)
 +        if app.quitting || app.wins.len() == 0u64 { break }
 +        if now_ns >= app.extra.next_ns {
 +            app.extra.next_ns = now_ns.saturating_add(500_000_000u64)
@@ -2243,7 +2244,7 @@ index edeeab9..a3f56c3 100644
          let mux_events: Vec<BtMuxEvent> = match mux {
              .Active { shared, waker } => bt_mux_drain_events(shared, waker),
              .None => Vec.new<BtMuxEvent>(),
-@@ -5880,6 +6412,7 @@ priv fn bt_run_app_inner(
+@@ -5880,6 +6413,7 @@ priv fn bt_run_app_inner(
          if mux_events.len() > 0u64 {
              bt_apply_mux_events(mut app, move mux_events, mux, now_ns)
          }
@@ -2251,7 +2252,7 @@ index edeeab9..a3f56c3 100644
          bt_reconcile_hotkey_and_liveness(mut app, mux, now_ns)
          if app.quitting || app.wins.len() == 0u64 {
              break
-@@ -5887,6 +6420,8 @@ priv fn bt_run_app_inner(
+@@ -5887,6 +6421,8 @@ priv fn bt_run_app_inner(
          let wait_ms: u64 = bt_compute_wait_ms(app, std.sys.Clock.now())
          let polled: Vec<(u64, Vec<(ui.engine.HostEvent, str)>)> = Vec.new<(u64, Vec<(ui.engine.HostEvent, str)>)>()
          bt_poll_all_windows(mut app, wait_ms, mut polled)
@@ -2260,7 +2261,7 @@ index edeeab9..a3f56c3 100644
          let ev_now_ns: u64 = std.sys.Clock.now()
          for pair in move polled {
              let (wid, evs) = move pair
-@@ -5927,6 +6462,8 @@ priv fn bt_run_app_inner(
+@@ -5927,6 +6463,8 @@ priv fn bt_run_app_inner(
              break
          }
          bt_tick_windows(mut app, mux, post_ns)
@@ -2269,7 +2270,7 @@ index edeeab9..a3f56c3 100644
          if !app.cfg_store.path.is_empty() && dm_elapsed_ns(app.last_cfg_poll_ns, post_ns) >= bt_CONFIG_POLL_NS {
              app.last_cfg_poll_ns = post_ns
              let target_id: u64 = if app.focused_win_id != 0u64 { app.focused_win_id } else { app.wins[0u64].model.win_id }
-@@ -5949,6 +6486,14 @@ priv fn bt_run_app_inner(
+@@ -5949,6 +6487,14 @@ priv fn bt_run_app_inner(
          }
          bt_reconcile_hotkey_and_liveness(mut app, mux, post_ns)
      }
@@ -2284,7 +2285,7 @@ index edeeab9..a3f56c3 100644
      bt_close_all(mut app, mux)
      0u8
  }
-@@ -5974,11 +6519,20 @@ priv fn bt_consume_app(move app: BtApp) needs { ui.WindowHost, pty.PtySys, std.o
+@@ -5974,11 +6520,20 @@ priv fn bt_consume_app(move app: BtApp) needs { ui.WindowHost, pty.PtySys, std.o
      }
  }
  
@@ -2307,7 +2308,7 @@ index edeeab9..a3f56c3 100644
      let platform: ui.terminal.HostPlatform = ui.terminal.HostPlatform.current()
      let home: str = match std.sys.Env.var_non_empty("HOME") {
          .Some(h) => h,
-@@ -6009,14 +6563,18 @@ priv fn bt_run_app(parsed: DmArgs) -> u8
+@@ -6009,14 +6564,18 @@ priv fn bt_run_app(parsed: DmArgs) -> u8
      } else {
          .None
      }
@@ -2328,7 +2329,7 @@ index edeeab9..a3f56c3 100644
      }
      let app: BtApp = BtApp {
          is_demo,
-@@ -6036,12 +6594,16 @@ priv fn bt_run_app(parsed: DmArgs) -> u8
+@@ -6036,12 +6595,16 @@ priv fn bt_run_app(parsed: DmArgs) -> u8
          wins: Vec.new<BtWin>(),
          hotkey_raw: "",
          inline_locals: Vec.new<BtInlineLocal>(),
@@ -2345,7 +2346,7 @@ index edeeab9..a3f56c3 100644
      if !is_demo && !is_headless && std.os.target_os() < 2u8 && std.tasks.Tasks.width() > 1u64 {
          let setup: Option<(std.sys.Poller, std.sys.Waker)> = try {
              let poller: std.sys.Poller = std.sys.Poll.open()?
-@@ -6094,7 +6656,7 @@ priv fn bt_run_app(parsed: DmArgs) -> u8
+@@ -6094,7 +6657,7 @@ priv fn bt_run_app(parsed: DmArgs) -> u8
  }
  
  priv fn dm_run(parsed: DmArgs) -> u8
@@ -2354,7 +2355,7 @@ index edeeab9..a3f56c3 100644
  {
      if parsed.error is .Some(msg) {
          dm_write_stderr(std.text.concat("bterm: ", std.text.concat(msg, "\n")))
-@@ -6116,6 +6678,12 @@ priv fn dm_run(parsed: DmArgs) -> u8
+@@ -6116,6 +6679,12 @@ priv fn dm_run(parsed: DmArgs) -> u8
  
  /// Executable entry point (`blood build --dev bterm.main -o /tmp/bterm`).
  pub fn main() -> u8 {
@@ -2367,7 +2368,7 @@ index edeeab9..a3f56c3 100644
      provide {
          std.sys.SystemEnv,
          std.sys.FsSys,
-@@ -6124,6 +6692,7 @@ pub fn main() -> u8 {
+@@ -6124,6 +6693,7 @@ pub fn main() -> u8 {
          std.sys.SystemProcess,
          std.sys.Clock.Live,
          std.sys.Net.Live,
@@ -2375,7 +2376,7 @@ index edeeab9..a3f56c3 100644
          std.sys.Poll.Live,
          std.sys.Random.Live,
          std.sys.TlsRoots.Live,
-@@ -6133,6 +6702,7 @@ pub fn main() -> u8 {
+@@ -6133,6 +6703,7 @@ pub fn main() -> u8 {
          ui.terminal.KittyTransferSys,
          ui.WindowHost,
          ui.desktop.DesktopSys,
