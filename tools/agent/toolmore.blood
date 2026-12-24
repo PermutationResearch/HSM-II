@@ -176,7 +176,7 @@ pub fn Shop.tool_wait(s: Shop) -> str needs { Machine } fails { Failed } {
                 return s.crew("{\"action\":\"wait\",\"name\":${std.json.encode(x)},\"seconds\":1}")?
             }
         }
-        if has_post(desk) { return "Wait interrupted by message." }
+        if has_post(desk) || Person.waiting() { return "Wait interrupted by message." }
         if Halt.asked() || std.sys.Clock.wall().ns >= until { break }
         std.sys.Clock.sleep(std.time.millis(50))
     }
