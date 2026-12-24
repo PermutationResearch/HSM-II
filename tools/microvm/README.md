@@ -187,8 +187,10 @@ Served, under `/`, `/v2` or `/v3` as E2B has them:
   of them, keys, builds, and this Mac as the one node, which `draining` stops
   from starting more
 - inside a sandbox (envd): `/files`, the filesystem service with watching, and
-  processes with input, signals and terminals, in Connect with JSON; `/envs`
-  and `/init` (which takes `envVars` only)
+  processes with input, signals and terminals, in Connect with JSON; `/envs`,
+  `/init` (which takes `envVars`, `defaultUser` and `defaultWorkdir`),
+  `/files/compose`, `/freeze` and `/unfreeze` (stop every program and let them
+  go on), and `/fsfreeze` and `/fsthaw` (hold back writes to the disk)
 - a port of a sandbox: `/sandboxes/ID/ports/PORT/`, the headers
   `E2b-Sandbox-Id` and `E2b-Sandbox-Port`, or the name
   `PORT-ID.localhost`. It wants the sandbox's `e2b-traffic-access-token` or a

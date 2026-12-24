@@ -811,6 +811,23 @@ static int plain_file(const char *path) {
   return (mode & 0170000) == 0100000;
 }
 
+// Stops, or lets go on, every program but this one and the first.
+static int all_programs(int on) {
+  kill(-1, on ? 19 /* stop */ : 18 /* go on */);
+  return 0;
+}
+
+// Holds back writes to the disk, or lets them go on.
+static int disk_writes(int held) {
+#ifdef STANDIN
+  return 0; // the test machine's own disk is left alone
+#else
+  int f = open("/", RDONLY | CLOEXEC);
+  if (f < 0 || ioctl(f, held ? 0xc0045877u /* FIFREEZE */ : 0xc0045878u /* FITHAW */, 0)) return failed(held ? "freeze" : "thaw", "/");
+  return 0;
+#endif
+}
+
 static int files(const char *what, char **w) {
   static char a[4096], b[4096];
   if (!w[0] || !full_path(w[0], a, sizeof a)) return 22;
@@ -996,6 +1013,8 @@ static int ourselves(char **w) {
   if (!strcmp(w[0], "\1sync")) { sync(); return 0; }
   if (!strcmp(w[0], "\1join") && w[1]) return join_port(atoi(w[1]));
   if (!strcmp(w[0], "\1egress")) return egress();
+  if (!strcmp(w[0], "\1freeze") && w[1]) return all_programs(atoi(w[1]));
+  if (!strcmp(w[0], "\1fsfreeze") && w[1]) return disk_writes(atoi(w[1]));
   if (!strncmp(w[0], "\1file-", 6)) return files(w[0] + 6, w + 1);
   if (!strcmp(w[0], "\1watch")) return watch(w + 1);
   if (!strcmp(w[0], "\1metrics")) return metrics();

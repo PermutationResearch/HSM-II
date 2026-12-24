@@ -54,15 +54,25 @@ priv fn envd_route(s: Server, mut c: Conn, r: Request, id: str, seg: Vec<str>) -
     let _ = named(machines(), id)?
     if first == "health" { return if doing(id) is .Some(_) { empty_reply(204u16) } else { fault_reply(503u16, "the sandbox is not running") } }
     let token = r.header("x-access-token")
-    let files = first == "files"
+    // A signed address is for one file, not for putting files together.
+    let files = first == "files" && seg.len() == 1
     let allowed = same(token, token_for(s, "envd:$id")) || has_key(s, r) || (files && signed(s, r, id, if r.method == "GET" { "read" } else { "write" }))
     if !allowed { fail Wrong { status: 401u16, why: "give the sandbox's access token in X-Access-Token" } }
     let _ = found(id)?
     let user = user_of(r)
-    if files { return files_route(s, mut c, r, id, user, seg)? }
+    if first == "files" { return files_route(s, mut c, r, id, user, seg)? }
     if first == "metrics" && r.method == "GET" { return envd_metrics(s, id)? }
     if first == "envs" && r.method == "GET" { return envs_reply(id) }
     if first == "init" && r.method == "POST" { return envd_init(mut c, id)? }
+    if r.method == "POST" && seg.len() == 1 {
+        match first {
+            "freeze" => return in_guest(id, ["\x01freeze", "1"], s.me)?,
+            "unfreeze" => return in_guest(id, ["\x01freeze", "0"], s.me)?,
+            "fsfreeze" => return in_guest(id, ["\x01fsfreeze", "1"], s.me)?,
+            "fsthaw" => return in_guest(id, ["\x01fsfreeze", "0"], s.me)?,
+            _ => {},
+        }
+    }
     if r.method != "POST" || seg.len() != 2 { fail missing("there is no such address") }
     match first {
         "process.Process" => process_call(s, mut c, r, id, user, seg[1])?,
@@ -79,16 +89,25 @@ priv fn envd_metrics(s: Server, id: str) -> Reply needs { Serving } fails { Refu
     json_reply(200u16, EnvdMetrics { cpu_count: m.cpuCount, cpu_used_pct: m.cpuUsedPct, mem_total: m.memTotal, mem_used: m.memUsed, disk_total: m.diskTotal, disk_used: m.diskUsed, ts: m.timestampUnix })
 }
 
-@derive(std.Json)
-priv struct Init { envVars: Option<std.Map<str, str>> = .None }
+priv fn in_guest(id: str, words: Vec<str>, me: str) -> Reply needs { Stay } fails { Wrong, Refused, std.sys.IoError } {
+    let said = capture(id, Order { words: words.clone(), user: "root" }, me)?
+    if said.code != 0u8 { fail guest_fault(said.code, std.text.from_utf8_lossy(said.err.view_of())) }
+    empty_reply(204u16)
+}
 
-/// Variables for the processes started from now on. The rest of what envd takes
-/// here (its token, mounts, a certificate) is this server's own business.
+@derive(std.Json)
+priv struct Init { envVars: Option<std.Map<str, str>> = .None, defaultUser: Option<str> = .None, defaultWorkdir: Option<str> = .None }
+
+/// Variables, user and folder for the processes started from now on. The rest of
+/// what envd takes here (its token, mounts, a certificate) is this server's own
+/// business.
 priv fn envd_init(mut c: Conn, id: str) -> Reply needs { Serving } fails { Wrong, std.sys.IoError } {
     let ask: Init = read_json(mut c)?
     let dir = std.path.join(machines(), id)
     let k = kind_in(dir) ?? fail missing("there is no sandbox $id")
     if ask.envVars is .Some(vars) { for n in vars.keys_view() { set_in(mut k.env, "$n=${vars.get_view(n) ?? ""}") } }
+    if ask.defaultUser is .Some(u) { k.user = u.clone() }
+    if ask.defaultWorkdir is .Some(w) { k.place = w.clone() }
     note(dir, k)?
     empty_reply(204u16)
 }

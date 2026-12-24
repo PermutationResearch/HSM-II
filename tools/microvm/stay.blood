@@ -142,17 +142,6 @@ priv fn begin_in(dir: str, name: str, k: Kind, me: str) needs { Stay } fails { R
     raise(dir, name, me)?
 }
 
-/// Starts this program anew and does not wait for it.
-pub fn let_run(me: str, words: Vec<str>) needs { Stay } fails { Refused, std.sys.IoError } {
-    let cmd = std.sys.command(me)
-    for w in words { std.sys.arg(mut cmd, w) }
-    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true, detached: true })?
-    match child.detach() {
-        .Ok(_) => {},
-        .Err(std.sys.IoDetachError { child: still, error }) => { std.sys.IoChild.abort(move still); fail Refused { why: "cannot start ${words[0]}: ${error.kind.message()}" } },
-    }
-}
-
 /// Starts the keeper of a machine and waits for it.
 priv fn raise(dir: str, name: str, me: str) needs { Stay } fails { Refused, std.sys.IoError } {
     let trouble = std.path.join(dir, "trouble")
@@ -177,7 +166,7 @@ priv fn raise(dir: str, name: str, me: str) needs { Stay } fails { Refused, std.
         .Ok(_) => {},
         .Err(std.sys.IoDetachError { child: still, error }) => { std.sys.IoChild.abort(move still); fail Refused { why: "cannot let the keeper go: ${error.kind.message()}" } },
     }
-    if there(std.path.join(dir, "egress.json")) { let_run(me, ["egress", name.clone()])? }
+    if there(std.path.join(dir, "egress.json")) { alone(me, ["egress", name.clone()])? }
 }
 
 /// Held while a machine is woken or thrown away, so that only one does that at a

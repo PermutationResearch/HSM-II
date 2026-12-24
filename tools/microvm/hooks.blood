@@ -100,15 +100,14 @@ priv fn send_to_hook(event: str, hook: str) needs { Stay } {
     let went: Option<()> = try alone(me, ["deliver", event.clone(), hook.clone()])
 }
 
-/// Starts a program that nothing waits for.
-priv fn alone(program: str, words: Vec<str>) needs { std.sys.Process } fails { Refused, std.sys.IoError } {
-    let cmd = std.sys.command(program)
+/// Starts a program that nothing waits for. A shell starts it and is waited
+/// for, so that it is not our child: a dead child would stay until we are gone.
+pub fn alone(program: str, words: Vec<str>) needs { std.sys.Process } fails { Refused, std.sys.IoError } {
+    let cmd = std.sys.command("/bin/sh")
+    for w in ["-c", "\"$$0\" \"$$@\" </dev/null >/dev/null 2>&1 &", program.clone()] { std.sys.arg(mut cmd, w) }
     for w in words { std.sys.arg(mut cmd, w) }
-    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true, detached: true })?
-    match child.detach() {
-        .Ok(_) => {},
-        .Err(std.sys.IoDetachError { child: still, error }) => { std.sys.IoChild.abort(move still); fail Refused { why: "cannot let a program go: ${error.kind.message()}" } },
-    }
+    let ran = std.sys.run_bytes(cmd, 4096)?
+    if !(ran.status is .Code { code } && code == 0u8) { fail Refused { why: "cannot start ${words[0]}" } }
 }
 
 /// As E2B signs them: SHA-256 of the secret and the body, in base64 without `=`.

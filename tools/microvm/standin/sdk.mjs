@@ -249,6 +249,60 @@ await step("the operator's key, this node, draining it, and /init", async () => 
   assert.equal((await api("POST", "/init", inside, { envVars: { LATER: "yes" } })).status, 204);
   assert.equal((await box.commands.run("echo $LATER")).stdout, "yes\n");
 });
+await step("put files together, freeze and thaw, and what is gone", async () => {
+  await box.files.write("/tmp/a", "one ");
+  await box.files.write("/tmp/b", "two");
+  const inside = {
+    "X-Access-Token": box.envdAccessToken,
+    "E2b-Sandbox-Id": box.sandboxId,
+    "E2b-Sandbox-Port": "49983",
+  };
+  const post = (path, headers, body) =>
+    fetch(process.env.E2B_API_URL + path, {
+      method: "POST",
+      headers,
+      body: body && JSON.stringify(body),
+    });
+  const made = await post("/files/compose", inside, {
+    source_paths: ["/tmp/a", "/tmp/b"],
+    destination: "/tmp/whole",
+  });
+  assert.equal(made.status, 200);
+  assert.equal(await box.files.read("/tmp/whole"), "one two");
+  assert.equal(await box.files.exists("/tmp/a"), false);
+  // A signed upload address does not put files together.
+  const signed = new URL(await box.uploadUrl("/tmp/x", { useSignatureExpiration: 60 }));
+  const refused = await post(
+    `/files/compose${signed.search}`,
+    { "E2b-Sandbox-Id": box.sandboxId, "E2b-Sandbox-Port": "49983" },
+    {
+      source_paths: ["/tmp/whole"],
+      destination: "/tmp/y",
+    },
+  );
+  assert.equal(refused.status, 401);
+
+  const ticking = await box.commands.run("while :; do echo >>/tmp/ticks; sleep 0.1; done", {
+    background: true,
+  });
+  const ticks = async () => Number((await box.commands.run("wc -l </tmp/ticks")).stdout);
+  await new Promise((done) => setTimeout(done, 1000));
+  assert.equal((await post("/freeze", inside)).status, 204);
+  // A command after this one still runs: only what ran at the freeze stands still.
+  const before = await ticks();
+  await new Promise((done) => setTimeout(done, 800));
+  assert.equal(await ticks(), before);
+  assert.equal((await post("/unfreeze", inside)).status, 204);
+  await new Promise((done) => setTimeout(done, 800));
+  assert.ok((await ticks()) > before);
+  await ticking.kill();
+  assert.equal((await post("/fsfreeze", inside)).status, 204);
+  assert.equal((await post("/fsthaw", inside)).status, 204);
+  assert.equal(
+    (await post("/access-tokens", { "X-API-KEY": process.env.E2B_API_KEY })).status,
+    410,
+  );
+});
 await step("volumes", async () => {
   const v = await Volume.create("vol1");
   await v.writeFile("/x", "vx");

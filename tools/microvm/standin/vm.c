@@ -12,6 +12,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mount.h>
+// Declared here, as the headers may be read before _GNU_SOURCE is set.
+extern int unshare(int);
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -60,6 +63,13 @@ int mv_start(const uint8_t *kernel, size_t kernel_n, const uint8_t *initrd, size
     setsid();
     dup2(ends[1], 3);
     closefrom(4);
+    // Its own set of processes, so that what the guest does to all of them
+    // stays inside.
+    if (unshare(0x20000000 /* CLONE_NEWPID */ | 0x00020000 /* CLONE_NEWNS */)) _exit(126);
+    pid_t first = fork();
+    if (first) _exit(waitpid(first, 0, 0) < 0);
+    mount(0, "/", 0, MS_REC | MS_PRIVATE, 0);
+    mount("proc", "/proc", "proc", 0, 0);
     execl(program, program, mac_n ? "net" : "", (char *)0);
     _exit(127);
   }
