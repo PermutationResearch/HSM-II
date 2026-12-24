@@ -75,7 +75,8 @@ pub fn Shop.changed_file(s: Shop, path: str, before: str, after: str, mut far: O
     let was = if keep { s.faults(path) } else { "" }
     s.put(path, after)?
     s.formatted(path, mut far)
-    let now = "${s.faults(path)}${s.lsp_after(path, false, mut far)}"
+    let mended = s.repair_parse(path, before, mut far)
+    let now = "$mended${s.faults(path)}${s.lsp_after(path, false, mut far)}"
     if keep && was.is_empty() && !now.is_empty() {
         let at = std.path.join(s.desk(), "blackbox.jsonl")
         append(at, "${std.json.encode(Broken { path: path.clone(), before: before.clone(), after: after.clone() })}\n")?

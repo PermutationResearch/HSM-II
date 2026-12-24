@@ -120,6 +120,7 @@ pub struct Ways {
     pub upkeep: Upkeep = Upkeep {}
     /// Seconds before a helper is first asked how far it is; 0 never.
     pub probe: u64 = 0
+    pub inband: Inbanded = Inbanded {}
 }
 
 priv fn flag(s: Settings, part: str, key: str, usual: bool) -> bool {
@@ -191,7 +192,7 @@ priv fn advising(s: Settings) -> Advising {
 }
 
 pub fn ways_of(s: Settings) -> Ways needs { std.sys.Env } {
-    Ways { retry: retrying(s), circles: circling(s), room: compacting(s), ask: asking(s), advise: advising(s), one_steer: s.word("", "chat", "steering_mode", "one-at-a-time") != "all", upkeep: upkeep_of(s), heed: heeding(s) }
+    Ways { retry: retrying(s), circles: circling(s), room: compacting(s), ask: asking(s), advise: advising(s), one_steer: s.word("", "chat", "steering_mode", "one-at-a-time") != "all", upkeep: upkeep_of(s), heed: heeding(s), inband: inbanded(s) }
 }
 
 /// The same from the files, for work that has no settings at hand.

@@ -277,7 +277,7 @@ priv fn chat_body(c: Choice, messages: [str], tools: str, live: bool) -> str {
 
 /// Puts the fields of `more` in place of, or beside, those of a request.
 /// Within an object, too, so that one field can be added.
-priv fn with_more(body: str, more: std.json.Value) -> str {
+pub fn with_more(body: str, more: std.json.Value) -> str {
     let out = body.clone()
     for k in names_in(more) {
         let v = std.json.Value.parse(out) ?? return body.clone()
@@ -290,6 +290,16 @@ priv fn with_more(body: str, more: std.json.Value) -> str {
 
 /// The request for these messages. `tools` as in `Shop.functions`.
 pub fn Mind.body_for(m: Mind, c: Choice, messages: [str], tools: str, live: bool) -> str {
+    // In a dialect the tools and their calls are text, and the request has none.
+    let dialect = inband_dialect(m.how.inband.format, c.model, c.bare)
+    if !dialect.is_empty() {
+        let written = inband_history(dialect, messages, tools)
+        return m.body_as(c, written, "", live)
+    }
+    m.body_as(c, messages, tools, live)
+}
+
+priv fn Mind.body_as(m: Mind, c: Choice, messages: [str], tools: str, live: bool) -> str {
     let body = match c.place.tongue {
         .Chat => chat_body(c, messages, tools, live),
         .Claude => claude_body(c, messages, tools, live),

@@ -161,6 +161,8 @@ pub struct Choice {
     dear: f64 = 1.0
     /// The client of the gateway who asked.
     who: str = ""
+    /// The server takes no tools of this model: they are written as text.
+    bare: bool = false
 }
 
 /// What `named` stands for: a name from `models` in the settings, or
@@ -173,6 +175,7 @@ pub fn choose(named: str, url: str) -> Choice needs { Machine } fails { Failed }
     let from = url.clone()
     let room: u64 = 0
     let ours = own_part("models")?
+    let bare = false
     for _ in 0..4 {
         let colon = word.len()
         while colon > 0 && word.byte(colon - 1) != 58 { colon -= 1 }
@@ -188,6 +191,7 @@ pub fn choose(named: str, url: str) -> Choice needs { Machine } fails { Failed }
         if more is .Null { more = dig(v, ["request"]) }
         if !text_at(v, "url").is_empty() { from = text_at(v, "url") }
         if room == 0 { room = dig(v, ["context"]).as_u64() ?? 0 }
+        if dig(v, ["supportsTools"]).as_bool() == .Some(false) { bare = true }
         if next == word { break }
         word = next
     }
@@ -200,6 +204,7 @@ pub fn choose(named: str, url: str) -> Choice needs { Machine } fails { Failed }
     }
     let c = match c { .Some(x) => x.clone(), .None => Choice { model: word.clone(), place: place_at(from)?, think, more, room } }
     if !model_enabled(scoped_list(own_part("enabledModels")?), c.place.name, c.model) { fail Failed { why: "${c.place.name}/${c.model} is not one of enabledModels" } }
+    c.bare = bare
     c.in_cloud().at_maker()
 }
 

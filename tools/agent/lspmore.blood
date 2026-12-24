@@ -112,3 +112,13 @@ priv fn Shop.wrong_in(s: Shop, path: str, mut o: Outside) -> Vec<str> needs { Ma
     if k == fresh { o.peers[k].settle(500, 10)? }
     s.troubles(mut o.peers[k], uri)?
 }
+
+/// `lsp.lazy` false: the servers for what the project is written in start
+/// before anything asks, not at the first look or change.
+pub fn Shop.warm_languages(s: Shop, mut o: Outside) needs { Machine } {
+    if knob_on(s.root, "lsp", "lazy", true) || !s.may_use("lsp") || !knob_on(s.root, "lsp", "enabled", true) { return }
+    for pair in [("Cargo.toml", "main.rs"), ("package.json", "main.ts"), ("tsconfig.json", "main.ts"), ("deno.json", "main.ts"), ("pyproject.toml", "main.py"), ("setup.py", "main.py"), ("go.mod", "main.go"), ("compile_commands.json", "main.c"), ("Package.swift", "main.swift"), ("Blood.toml", "main.blood")] {
+        // One that is not installed is simply not started.
+        if std.sys.Fs.exists(std.path.join(s.root, pair.0)) ?? false { let _ = try o.speaker(s, std.path.join(s.root, pair.1)) }
+    }
+}
