@@ -29,8 +29,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { BIN, lab, mountTable, hasSmb, smb, runningFor } from "./lab.mjs";
 
-// A Linux as it comes has no `mount_nfs`, and mounts by FUSE. What another
-// machine mounts from here is NFS, so it needs one.
+// A Linux as it comes has no `mount_nfs`, and mounts by FUSE.
 const hasNfs = existsSync("/sbin/mount_nfs");
 const needsNfs = { skip: !hasNfs };
 
@@ -351,33 +350,29 @@ test("a linked machine's checkouts are listed and opened without copying files",
   assert.equal(l.ok("link"), "");
 });
 
-test(
-  "attach --lazy mounts a checkout on the other machine until it is stopped",
-  needsNfs,
-  async (t) => {
-    const l = await linked(t);
-    l.ok("new", ".", "--name", "c", "--lazy");
-    const child = spawn(BIN, ["attach", "c", "--to", `box:${l.far("seen")}`, "--lazy"], {
-      cwd: l.src,
-      env: l.env,
-      stdio: ["pipe", "pipe", "pipe"],
-    });
-    l.cleanup.push(() => child.kill());
-    const ended = new Promise((done) => child.on("exit", done));
-    await new Promise((done, failed) => {
-      child.stdout.on("data", (d) => String(d).includes("mounted") && done());
-      let said = "";
-      child.stderr.on("data", (d) => (said += d));
-      child.on("exit", (code) => failed(new Error(`ended with ${code}: ${said}`)));
-    });
-    assert.equal(readFileSync(l.far("seen/d/b"), "utf8"), "two\n");
-    writeFileSync(l.far("seen/a"), "written there\n");
-    assert.equal(l.ok("diff", "c"), "M\ta");
-    child.stdin.end();
-    assert.equal(await ended, 0);
-    assert.ok(!mountTable().includes(l.far("seen")));
-  },
-);
+test("attach --lazy mounts a checkout on the other machine until it is stopped", async (t) => {
+  const l = await linked(t);
+  l.ok("new", ".", "--name", "c", "--lazy");
+  const child = spawn(BIN, ["attach", "c", "--to", `box:${l.far("seen")}`, "--lazy"], {
+    cwd: l.src,
+    env: l.env,
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  l.cleanup.push(() => child.kill());
+  const ended = new Promise((done) => child.on("exit", done));
+  await new Promise((done, failed) => {
+    child.stdout.on("data", (d) => String(d).includes("mounted") && done());
+    let said = "";
+    child.stderr.on("data", (d) => (said += d));
+    child.on("exit", (code) => failed(new Error(`ended with ${code}: ${said}`)));
+  });
+  assert.equal(readFileSync(l.far("seen/d/b"), "utf8"), "two\n");
+  writeFileSync(l.far("seen/a"), "written there\n");
+  assert.equal(l.ok("diff", "c"), "M\ta");
+  child.stdin.end();
+  assert.equal(await ended, 0);
+  assert.ok(!mountTable().includes(l.far("seen")));
+});
 
 test("ctl talks to the server, and its memory limit holds", (t) => {
   const l = mounts(t, { ...FILES, big: "x".repeat(300000) });
@@ -453,50 +448,47 @@ test("grep, glob and ls --idle leave a lazy checkout unmounted", (t) => {
   assert.ok(!mountTable().includes(l.work), "searching mounted it");
 });
 
-test(
-  "share shows a checkout to another machine, and the server refuses its writes",
-  needsNfs,
-  async (t) => {
-    const l = await linked(t);
-    l.ok("new", ".", "--name", "c");
-    const share = async (...extra) => {
-      const at = l.far(`seen${extra.join("")}`);
-      const child = spawn(BIN, ["share", "c", `box:${at}`, ...extra], {
-        cwd: l.src,
-        env: l.env,
-        stdio: ["pipe", "pipe", "pipe"],
-      });
-      l.cleanup.push(() => child.kill());
-      let said = "";
-      child.stderr.on("data", (d) => (said += d));
-      const ended = new Promise((done) => child.on("exit", done));
-      await new Promise((done, failed) => {
-        child.stdout.on("data", (d) => String(d).includes("mounted") && done());
-        child.on("exit", (code) => failed(new Error(`ended with ${code}: ${said}`)));
-      });
-      return { at, stop: () => (child.stdin.end(), ended) };
-    };
-    const ro = await share();
-    assert.equal(readFileSync(join(ro.at, "d/b"), "utf8"), "two\n");
-    assert.throws(() => writeFileSync(join(ro.at, "a"), "x"), /EROFS/);
-    assert.equal(await ro.stop(), 0);
-    const rw = await share("--rw");
-    writeFileSync(join(rw.at, "a"), "written there\n");
-    assert.equal(l.ok("diff", "c"), "M\ta");
-    assert.equal(await rw.stop(), 0);
+test("share shows a checkout to another machine, and the server refuses its writes", async (t) => {
+  const l = await linked(t);
+  l.ok("new", ".", "--name", "c");
+  const share = async (...extra) => {
+    const at = l.far(`seen${extra.join("")}`);
+    const child = spawn(BIN, ["share", "c", `box:${at}`, ...extra], {
+      cwd: l.src,
+      env: l.env,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    l.cleanup.push(() => child.kill());
+    let said = "";
+    child.stderr.on("data", (d) => (said += d));
+    const ended = new Promise((done) => child.on("exit", done));
+    await new Promise((done, failed) => {
+      child.stdout.on("data", (d) => String(d).includes("mounted") && done());
+      child.on("exit", (code) => failed(new Error(`ended with ${code}: ${said}`)));
+    });
+    return { at, stop: () => (child.stdin.end(), ended) };
+  };
+  const ro = await share();
+  assert.equal(readFileSync(join(ro.at, "d/b"), "utf8"), "two\n");
+  assert.throws(() => writeFileSync(join(ro.at, "a"), "x"), /EROFS/);
+  assert.equal(await ro.stop(), 0);
+  const rw = await share("--rw");
+  writeFileSync(join(rw.at, "a"), "written there\n");
+  assert.equal(l.ok("diff", "c"), "M\ta");
+  assert.equal(await rw.stop(), 0);
 
-    // Not only the mount option: a client that asks to write is refused too.
-    const { port } = JSON.parse(l.ok("--json", "serve", "status"));
-    writeFileSync(join(l.root, "state", "serve", "tickets", "abc"), "ro:c");
-    mkdirSync(l.at);
-    const options = `vers=3,tcp,port=${port},mountport=${port},noresvport,locallocks,soft,retrycnt=0`;
-    execFileSync("/sbin/mount_nfs", ["-o", options, "127.0.0.1:/c/abc", l.at]);
-    assert.equal(l.read("a"), "written there\n");
-    assert.throws(() => writeFileSync(join(l.at, "a"), "x"), /EROFS|EACCES|Read-only file system/);
-    assert.throws(() => rmSync(join(l.at, "a")), /EROFS|EACCES|Read-only file system/);
-    assert.equal(readFileSync(join(l.work, "a"), "utf8"), "written there\n");
-  },
-);
+  // Not only the mount option: a client that asks to write is refused too.
+  if (!hasNfs) return;
+  const { port } = JSON.parse(l.ok("--json", "serve", "status"));
+  writeFileSync(join(l.root, "state", "serve", "tickets", "abc"), "ro:c");
+  mkdirSync(l.at);
+  const options = `vers=3,tcp,port=${port},mountport=${port},noresvport,locallocks,soft,retrycnt=0`;
+  execFileSync("/sbin/mount_nfs", ["-o", options, "127.0.0.1:/c/abc", l.at]);
+  assert.equal(l.read("a"), "written there\n");
+  assert.throws(() => writeFileSync(join(l.at, "a"), "x"), /EROFS|EACCES|Read-only file system/);
+  assert.throws(() => rmSync(join(l.at, "a")), /EROFS|EACCES|Read-only file system/);
+  assert.equal(readFileSync(join(l.work, "a"), "utf8"), "written there\n");
+});
 
 const BIG = {
   "node_modules/p/i.js": "1\n",
@@ -1312,3 +1304,27 @@ for (const how of ["is killed", "is restarted"]) {
     assert.equal(existsSync(join(l.env.CHECKOUTS_STATE, "serve/live")), false);
   });
 }
+
+test("a FUSE mount in use stops `stop` or `restart` the first time", { skip: !hasFuse }, (t) => {
+  const l = lab(t, { "d/a": "kept\n" });
+  l.ok("new", ".", "--name", "c", "--copy");
+  const at = join(l.root, "at");
+  l.ok("mount", "c", at, "--proto", "fuse");
+  const pid = () => JSON.parse(l.ok("--json", "serve", "status")).pid;
+  for (const how of ["restart", "stop"]) {
+    const was = pid();
+    const open = openSync(join(at, "d/a"), "r");
+    const refused = l.run("serve", how);
+    assert.equal(refused.status, 1, `${how}: ${refused.stderr}`);
+    assert.match(refused.stderr, /is in use/);
+    // What was open goes on being read, from the same server.
+    const got = Buffer.alloc(8);
+    assert.equal(got.toString("utf8", 0, readSync(open, got, 0, 8, 0)), "kept\n");
+    assert.equal(pid(), was);
+    // Asked again, it is forced, and what was open is lost.
+    l.ok("serve", how);
+    closeSync(open);
+    if (how === "restart") assert.equal(readFileSync(join(at, "d/a"), "utf8"), "kept\n");
+  }
+  assert.ok(!mountTable().includes(at));
+});

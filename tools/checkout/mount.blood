@@ -241,10 +241,34 @@ pub fn Places.unmount(p: Places, dir: str) needs { Disk } fails { Refused, std.s
     p.forget_mount(at)?
 }
 
-priv fn Places.detach(p: Places, at: str) needs { Disk } fails { Refused, std.sys.IoError } {
+/// Where it is noted that a mount in use stopped a `stop` or `restart`. The
+/// server takes the note away when it starts.
+pub fn Places.refused(p: Places) -> str { std.path.join(p.serve_dir(), "refused") }
+
+/// Unmounts these before the server ends, which ends a FUSE mount and what is
+/// open in it. As ovnfs does, one in use stops us the first time it is asked.
+priv fn Places.let_go(p: Places, dirs: Vec<str>) needs { Disk } fails { Refused, std.sys.IoError } {
+    let forced = kind_of(p.refused()) is .Some(_)
+    let by_fuse = fused()?
+    let gone: Vec<str> = []
+    for dir in dirs {
+        if forced || !by_fuse.contains(dir) { p.detach(dir)?; continue }
+        let done: Option<()> = try p.detach(dir, false)
+        if done is .None {
+            // Those already taken off go back.
+            for m in p.kept_mounts()? { if gone.contains(m.dir) { let _ = p.attach(m.what, m.dir, m.proto)? } }
+            write(p.refused(), "")?
+            fail Refused { why: "$dir is in use: close what is open there, or give the same command again to force it", exit: 1 }
+        }
+        gone.push(dir.clone())
+    }
+}
+
+priv fn Places.detach(p: Places, at: str, force_too: bool = true) needs { Disk } fails { Refused, std.sys.IoError } {
     let trouble: str = ""
     let by_fuse = fused()?.contains(at)
     for force in [false, true] {
+        if force && !force_too { break }
         let cmd = std.sys.command(if by_fuse { "fusermount3" } else { "/sbin/umount" })
         if by_fuse { std.sys.arg(mut cmd, if force { "-uz" } else { "-u" }) } else if force { std.sys.arg(mut cmd, "-f") }
         std.sys.arg(mut cmd, at.clone())
@@ -260,8 +284,8 @@ priv fn Places.detach(p: Places, at: str) needs { Disk } fails { Refused, std.sy
 /// again.
 pub fn Places.stop(p: Places) -> bool needs { Disk } fails { Refused, std.sys.IoError } {
     // First, so that the watcher does not start it while it is being stopped.
+    p.let_go([m.dir.clone() for m in p.mounts()?])?
     p.note_stop()?
-    for m in p.mounts()? { p.detach(m.dir)? }
     p.unshare_all()?
     p.control("stop").is_some()
 }
@@ -269,9 +293,9 @@ pub fn Places.stop(p: Places) -> bool needs { Disk } fails { Refused, std.sys.Io
 /// Ends the server for another to take its place. NFS mounts stay; a FUSE
 /// mount ends with its server, and is mounted again by the next one.
 priv fn Places.step_aside(p: Places) needs { Disk } fails { Refused, std.sys.IoError } {
-    p.note_stop()?
     let by_fuse = fused()?
-    for m in p.mounts()? { if by_fuse.contains(m.dir) { p.detach(m.dir)? } }
+    p.let_go([m.dir.clone() for m in p.mounts()? if by_fuse.contains(m.dir)])?
+    p.note_stop()?
     p.unshare_all()?
     if p.control("leave") is .None { return }
     // Its socket answers until it has let go of the port.

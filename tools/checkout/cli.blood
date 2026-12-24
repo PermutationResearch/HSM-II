@@ -80,6 +80,19 @@ pub enum Command {
         @cli.Command(positional: true)
         socket: str,
     },
+    /// What `attach --lazy` runs on a Linux machine with no `mount_nfs`.
+    @cli.Command(hidden: true)
+    FuseRelay {
+        read_only: bool,
+        @cli.Command(positional: true)
+        server: str,
+        @cli.Command(positional: true)
+        checkout: str,
+        @cli.Command(positional: true)
+        ticket: str,
+        @cli.Command(positional: true)
+        dir: str,
+    },
     /// What Git runs on the machine a checkout was sent to.
     @cli.Command(hidden: true)
     LinkPipe {
@@ -281,7 +294,7 @@ pub enum Command {
         to: str,
         @cli.Command(help: "The name of the checkout this opens for a folder")
         name: Option<str>,
-        /// Mount it there through ssh instead of copying it; needs a Mac there.
+        /// Mount it there through ssh instead of copying it.
         lazy: bool,
         @cli.Command(help: "Where `checkout` is there, if not on its PATH", value_name: "PATH")
         remote_bin: Option<str>,

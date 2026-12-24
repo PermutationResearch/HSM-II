@@ -127,6 +127,11 @@ priv const EINVAL: i32 = 22
 priv const EROFS: i32 = 30
 priv const ENOSYS: i32 = 38
 
+/// A Mac that answers a Linux mount counts these four differently.
+priv fn linux_errno(code: i32) -> i32 {
+    match code { 62 => 40, 63 => 36, 66 => 39, 69 => 122, _ => code }
+}
+
 priv fn errno_of(kind: std.sys.IoKind) -> i32 {
     match kind { .NotFound => ENOENT, .Denied => EACCES, .Exists => EEXIST, .Other(code) => code, _ => EIO }
 }
@@ -140,6 +145,13 @@ pub struct Fused {
     /// misses nothing that stayed.
     pub listings: Map<u64, Vec<str>>
     pub next: u64 = 0
+    /// Another machine's mount: `dev` is then a connection that carries what
+    /// its kernel asks, and `inbox` what has come of the next request.
+    pub remote: bool = false
+    pub inbox: std.bytes.Bytes
+    /// Whose the files are shown to be, where they are mounted.
+    pub uid: u32
+    pub gid: u32
 }
 
 /// `fuse_attr`.
@@ -158,8 +170,8 @@ priv fn Fused.attr(mut f: Fused, path: str, n: Node, mut out: std.bytes.Bytes) n
     let kind: u32 = if n.kind == DIR { 0o040000 } else if n.kind == LINK { 0o120000 } else { 0o100000 }
     add32(mut out, kind + n.mode)
     add32(mut out, if n.kind == DIR { 2 } else { 1 })
-    add32(mut out, Mac.getuid())
-    add32(mut out, Mac.getgid())
+    add32(mut out, f.uid)
+    add32(mut out, f.gid)
     add32(mut out, 0)
     add32(mut out, 4096)
     add32(mut out, 0)
@@ -406,16 +418,19 @@ priv fn Fused.answer(mut f: Fused, mut cache: Cache, request: [u8]) -> Option<st
     let reply = std.bytes.Bytes.new()
     let n = if code == 0 { 16 + out.len() } else { 16 }
     add32(mut reply, n.to_u32())
-    add32(mut reply, (4294967296i64 - code.to_i64()).to_u64().to_u32() * if code == 0 { 0u32 } else { 1u32 })
+    add32(mut reply, (4294967296i64 - linux_errno(code).to_i64()).to_u64().to_u32() * if code == 0 { 0u32 } else { 1u32 })
     add64(mut reply, unique)
     if code == 0 { reply.push_bytes(out.view_of()) }
     .Some(reply)
 }
 
+/// The most one request or reply takes.
+priv const MOST_MESSAGE: u64 = 1052672
+
 /// Answers the request that is waiting; false once it has been unmounted.
-pub fn Fused.serve_one(mut f: Fused, mut cache: Cache, mut buffer: Vec<u8>) -> bool needs { Disk, std.sys.Stdio } {
+pub fn Fused.serve_one(mut f: Fused, mut cache: Cache, mut buffer: Vec<u8>) -> bool needs { Disk, std.sys.Stdio, std.sys.Net } {
     let dev = std.os.from_raw(f.dev)
-    let alive = f.serve_on(dev, mut cache, mut buffer)
+    let alive = if f.remote { f.serve_far(dev, mut cache) } else { f.serve_on(dev, mut cache, mut buffer) }
     let _ = std.os.into_raw(move dev)
     alive
 }
@@ -441,4 +456,103 @@ priv fn Fused.serve_on(mut f: Fused, dev: std.os.Fd, mut cache: Cache, mut buffe
         if sent is .Err(_) {}
     }
     true
+}
+
+/// A connection gives requests in pieces, or several at once.
+priv fn Fused.serve_far(mut f: Fused, from: std.os.Fd, mut cache: Cache) -> bool needs { Disk, std.sys.Stdio, std.sys.Net } {
+    let got = try std.sys.Net.recv_upto(from, mut f.inbox, MOST_MESSAGE)
+    if !(got is .Ok(n) && n > 0) { return false }
+    while f.inbox.len() >= 4 {
+        let n = word32(f.inbox.view_of(), 0).to_u64()
+        if n < 40 || n > MOST_MESSAGE { return false }
+        if f.inbox.len() < n { break }
+        let request = f.inbox.view_of()[0..n].to_vec()
+        f.inbox.consume(n)
+        if f.answer(mut cache, request.view_of()) is .Some(reply) {
+            let sent = try std.sys.Net.send(from, reply.view_of())
+            if sent is .Err(_) { return false }
+        }
+    }
+    true
+}
+
+/// The next line from a connection, without reading past it.
+priv fn answer_line(from: std.os.Fd) -> str needs { std.sys.Net } fails { std.sys.IoError } {
+    let line = std.bytes.Bytes.new()
+    while line.len() < 200 && std.sys.Net.recv_upto(from, mut line, 1)? > 0 {
+        if line.view_of()[line.len() - 1] == '\n' { break }
+    }
+    std.text.trim(line.to_str() catch { std.Malformed { .. } => "" })
+}
+
+/// `fuse-relay`: what `attach --lazy` and `share` run on a Linux machine with
+/// no `mount_nfs`. It mounts by FUSE and passes what the kernel asks to the
+/// server at `at`, until its input ends or the folder is unmounted.
+pub fn fuse_relay(at: str, what: str, ticket: str, dir: str, read_only: bool) needs { Disk, std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    let server = std.sys.Net.connect(address(at)?, .None)?
+    defer std.sys.Net.close_quiet(move server)
+    std.sys.Net.send(server, "FUSE $what $ticket ${Mac.getuid()} ${Mac.getgid()}\n")?
+    if answer_line(server)? != "ok" { fail Refused { why: "the server did not take the ticket", exit: 1 } }
+    let dev = mount_fuse(dir, what, read_only)?
+    defer std.sys.Fs.close_quiet(move dev)
+    say("mounted")?
+    // Sending never waits, so that the server can always send to us.
+    std.sys.Net.set_nonblocking(server, true) catch { _ => fail Refused { why: "cannot set the connection up" } }
+    let out = std.bytes.Bytes.new()
+    let inbox = std.bytes.Bytes.new()
+    let poll = std.sys.Poll.open()?
+    defer { let _ = try std.sys.Poll.close(mut poll) }
+    std.sys.Poll.register_fd(mut poll, dev.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+    std.sys.Poll.register_fd(mut poll, server.borrow(), std.sys.Token { raw: 2 }, std.sys.Interest.of(.Readable))?
+    std.sys.Poll.register(mut poll, 0, std.sys.Token { raw: 0 }, std.sys.Interest.of(.Readable))?
+    let buffer: Vec<u8> = [0u8 for _ in 0..1052672]
+    let ready: Vec<std.sys.PollEvent> = Vec.with_capacity(std.sys.POLL_BATCH)
+    let line = std.bytes.Bytes.new()
+    let waiting = false
+    while true {
+        let _ = std.sys.Poll.wait(mut poll, mut ready, .None)?
+        for i in 0..ready.len() {
+            let token = ready[i].token.raw
+            if token == 0 {
+                let input = std.os.from_raw(0)
+                let got = try std.os.read(input, mut buffer)
+                let _ = std.os.into_raw(move input)
+                if !(got is .Ok(n) && n > 0) { return }
+            } else if token == 1 {
+                let got = try std.os.read(dev, mut buffer)
+                match got {
+                    .Ok(n) => out.push_bytes(buffer[0..n]),
+                    .Err(e) => if e.code != std.os.EINTR && e.code != ENOENT && e.code != std.os.EAGAIN { return },
+                }
+            } else if ready[i].readable {
+                let got = try std.sys.Net.recv_upto(server, mut inbox, MOST_MESSAGE)
+                match got {
+                    .Ok(n) => if n == 0 { return },
+                    .Err(e) => if !(e.kind is .WouldBlock) { return },
+                }
+                while inbox.len() >= 16 {
+                    let n = word32(inbox.view_of(), 0).to_u64()
+                    if n < 16 || n > MOST_MESSAGE { return }
+                    if inbox.len() < n { break }
+                    // A request the kernel gave up on no longer takes its answer.
+                    let sent = try std.sys.Fs.write_all(dev, inbox.view_of()[0..n])
+                    if sent is .Err(_) {}
+                    inbox.consume(n)
+                }
+            }
+        }
+        while !out.is_empty() {
+            let sent = try std.sys.Net.send_from(server, out, 0)
+            match sent {
+                .Ok(n) => { if n == 0 { break }; out.consume(n) },
+                .Err(e) => { if !(e.kind is .WouldBlock) { return }; break },
+            }
+        }
+        if waiting != !out.is_empty() {
+            waiting = !out.is_empty()
+            let want = std.sys.Interest.of(.Readable)
+            if waiting { want = want.with(.Writable) }
+            std.sys.Poll.modify_fd(mut poll, server.borrow(), std.sys.Token { raw: 2 }, want)?
+        }
+    }
 }
