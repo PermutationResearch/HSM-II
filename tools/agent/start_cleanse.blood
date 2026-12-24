@@ -1,0 +1,77 @@
+namespace agent
+
+// `agent cleanse`: runs the checkers the project has and has a chat fix what
+// they report. Checkers run inside our limits, with no network.
+
+/// What `agent cleanse` was asked for.
+pub struct StartCleanse { pub request: str, pub helpers: u64, pub model: str, pub tests: bool, pub all: bool, pub me: str }
+
+/// The commands that check this project, and with `tests` those that test it.
+priv fn start_checkers(tests: bool) -> Vec<str> needs { Machine } {
+    let out: Vec<str> = []
+    if (try std.json.Value.parse(file_text("package.json") ?? "")) is .Ok(v) {
+        let runner = if std.sys.Fs.exists("bun.lock") ?? false { "bun" } else { "npm" }
+        for name in ["typecheck", "lint", "check"] {
+            if dig(v, ["scripts", name.clone()]).as_str() is .Some(_) { out.push("$runner run $name") }
+        }
+        if tests && dig(v, ["scripts", "test"]).as_str() is .Some(_) { out.push("$runner run test") }
+    }
+    if std.sys.Fs.exists("Cargo.toml") ?? false {
+        out.push("cargo check --all-targets")
+        if tests { out.push("cargo test") }
+    }
+    if std.sys.Fs.exists("go.mod") ?? false {
+        out.push("go vet ./...")
+        if tests { out.push("go test ./...") }
+    }
+    if (std.sys.Fs.exists("pyproject.toml") ?? false) || (std.sys.Fs.exists("ruff.toml") ?? false) {
+        if std.sys.which("ruff", .AllowScripts) is .Some(_) { out.push("ruff check .") }
+        if tests && std.sys.which("pytest", .AllowScripts) is .Some(_) { out.push("pytest -q") }
+    }
+    out
+}
+
+/// Those that fail, each with what it said.
+priv fn start_failing(me: str, checkers: [str]) -> Vec<(str, str)> needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let out: Vec<(str, str)> = []
+    for check in checkers {
+        let cmd = std.sys.command(me)
+        for w in ["shell", ".", "--run", check.clone()] { std.sys.arg(mut cmd, w) }
+        let ran = talk(cmd, "")?
+        std.sys.Stdio.eprintln("${if ran.code == 0 { "passes" } else { "fails " }}  $check")
+        if ran.code != 0 { out.push((check.clone(), clip(std.text.trim("${ran.text}\n${ran.note}"), 12_000))) }
+    }
+    out
+}
+
+pub fn start_cleanse(c: StartCleanse) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let found = start_checkers(c.tests)
+    if found.is_empty() && c.request.is_empty() { fail Failed { why: "no checker was found here; say what to run: agent cleanse \"REQUEST\"" } }
+    // At a terminal the person picks, unless all were asked for.
+    if !c.all && !found.is_empty() && std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1) {
+        for k in 0..found.len() { std.sys.Stdio.write_out("${k + 1}. ${found[k]}\n")? }
+        std.sys.Stdio.write_out("Which to run (numbers, or enter for all)? ")?
+        let typed = std.bytes.Bytes.new()
+        let _ = std.sys.Stdio.read_in(mut typed)?
+        let picked: Vec<str> = []
+        for w in std.text.split(std.text.trim(std.text.from_utf8_lossy(typed.view_of())), " ") {
+            let n = std.num.parse_u64(std.text.trim(w)) ?? continue
+            if n >= 1 && n <= found.len() { picked.push(found[n - 1].clone()) }
+        }
+        if !picked.is_empty() { found = picked }
+    }
+    let failing = start_failing(c.me, found)?
+    if failing.is_empty() && c.request.is_empty() { return 0 }
+    let said = "Fix what these checks report, without switching a check off or weakening it."
+    if !c.request.is_empty() { said.push(" What was asked for: ${c.request}. Find the command that shows it, if none below does.") }
+    if c.helpers > 0 { said.push(" Give files that do not depend on each other to different helpers.") }
+    for f in failing { said.push("\n\n`${f.0}` says:\n${f.1}") }
+    let cmd = std.sys.command(c.me)
+    for w in ["chat", "--fleeting", "--approve=never", "--helpers=${c.helpers}", "--say=$said"] { std.sys.arg(mut cmd, w) }
+    if !c.model.is_empty() { std.sys.arg(mut cmd, "--model=${c.model}") }
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true })?
+    let code: u8 = match child.wait()? { .Code { code } => code, _ => 1 }
+    if code != 0 { return code }
+    let were: Vec<str> = [f.0.clone() for f in failing]
+    if start_failing(c.me, were)?.is_empty() { 0 } else { 1 }
+}

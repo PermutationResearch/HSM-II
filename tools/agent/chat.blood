@@ -281,6 +281,8 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
     }
     if !t.fleeting && start_news_of_us(t.set, t.mind.me) is .Some(news) { v.say("$DIM${plain(news)}$OFF\n")? }
     if v.screen && !t.fleeting { let news = packs_news(t.kept.root, start_pack_news(t.set), t.mind.me); if !news.is_empty() { v.say("$DIM$news$OFF\n")? } }
+    let round = t.set.list("chat", "cycle")
+    if v.screen && t.set.yes("startup", "modelScopeNotice") && !t.set.on_or("startup", "quiet", false) && !round.is_empty() { v.say("${DIM}/model next goes round: ${plain(std.text.join(round, ", "))}$OFF\n")? }
     let had = exchanges(t.name)
     let past: Vec<str> = []
     if v.screen { past = asked_before(t.kept.root) }
@@ -540,6 +542,8 @@ pub fn Talk.turn(mut t: Talk, text: str, mut v: View) needs { Machine, std.sys.S
     t.ext_show(v)?
     let listed = std.json.encode(t.shop.steps())
     if t.kept.engine is .Local && t.mind.before_task(t.set, prompt, mut v)? is .Some(note) { prompt.push("\n\n$note") }
+    // A saved secret leaves as its placeholder, however it got into the words.
+    prompt = start_veiled(t.kept.root, prompt)
     let went: Result<str, Failed> = if t.kept.engine is .Local { try t.mind.converse(t.shop, prompt, mut t.messages, mut v) } else { try t.elsewhere(prompt, mut v) }
     t.mind = mind
     t.messages[0] = system

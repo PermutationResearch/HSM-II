@@ -116,6 +116,9 @@ test("servers a project names start only after a yes, and are asked about again 
   // Known now, also where nobody is there.
   await l.pipe("d\n");
   assert.equal(tools(3).length, 2);
+  put(l.root, { "config/config.json": '{"mcp":{"enableProjectConfig":false}}' });
+  await l.pipe("e\n");
+  assert.deepEqual(tools(4), []);
 });
 
 test("another machine is reached with ssh, only one that was named", async (t) => {
