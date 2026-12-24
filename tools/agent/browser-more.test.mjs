@@ -240,6 +240,14 @@ test("hover, drag, scroll, console, trace, recording, vitals and React", async (
   await ok({ action: "evaluate", script: "setTimeout(() => { nope() }, 0)" });
   assert.match(await ok({ action: "console" }), /log: hello from \//);
   assert.doesNotMatch(await ok({ action: "console", level: "warning", limit: 1 }), /hello/);
+  const next = Number((await ok({ action: "console" })).match(/\(next: (\d+)\)/)[1]);
+  assert.doesNotMatch(await ok({ action: "console", since: next }), /hello/);
+  const narrow = await ok({ action: "observe", selector: "#list" });
+  assert.doesNotMatch(narrow, /button "Send"/);
+  assert.doesNotMatch(
+    await ok({ action: "observe", viewport_only: true, full: true, compact: true }),
+    /"" *$/m,
+  );
   assert.equal(
     await ok({ action: "run", script: "return args.word", args: { word: "seen" } }),
     "seen",
@@ -299,7 +307,14 @@ test("frames of this site and of another, sockets and requests through the proxy
     ["#other", "localhost"],
   ]) {
     assert.match(await ok({ action: "observe", frame }), /button "Press"/);
-    await ok({ action: "click", frame, selector: "role/button[name=Press]" });
+    await ok({ action: "click", frame, selector: "role/button[name=pres]" });
+    const half = await b({
+      action: "click",
+      frame,
+      selector: "role/button[name=Pres exact]",
+      timeout_seconds: 1,
+    });
+    assert.equal(half.bad, true, half.text);
     assert.equal(await ok({ action: "text", frame, selector: "#where" }), `pressed ${host}`);
   }
   assert.match((await b({ action: "text", frame: "#gone" })).text, /no frame/);
@@ -502,7 +517,10 @@ test("pictures are labelled and compared, and there is a profile and a video", a
   await ok({ action: "screenshot", path: "before.png" });
   assert.match(await ok({ action: "diff_screenshot", path: "before.png" }), /^0 of \d+/);
   await ok({ action: "screenshot", if_changed: true, path: "c.png" });
-  assert.equal(await ok({ action: "screenshot", if_changed: true, path: "c.png" }), "unchanged");
+  assert.match(
+    await ok({ action: "screenshot", if_changed: true, path: "c.png" }),
+    /^\{"changed":false,"revision":\d+,"pixelChangeRatio":0\}$/,
+  );
   await ok({ action: "evaluate", script: "spot.style.background = 'blue'" });
   assert.match(
     await ok({ action: "diff_screenshot", path: "before.png", output: "diff.png" }),

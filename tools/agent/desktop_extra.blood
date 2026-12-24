@@ -126,7 +126,7 @@ priv fn Shop.desk_script(s: Shop, a: Move) -> str needs { Machine } fails { Fail
     let cmd = box.confined(words, false)
     let child = try { std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .MergeStdout, own_group: true, reset_sigpipe: true })? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot start $runtime: ${kind.message()}" } }
     let out = std.bytes.Bytes.new()
-    let seconds = std.num.clamp(if a.seconds <= 1 { 120 } else { a.seconds }, 1, 600)
+    let seconds = std.num.clamp(if a.seconds <= 1.0 { 120 } else { a.seconds.to_u64() }, 1, 600)
     // The script is stopped however its turns end.
     let ran = try s.desk_turns(mut child, mut out, inside.clone(), seconds, a.read_only)
     child.abort()
@@ -269,7 +269,7 @@ priv fn Shop.paste_in(s: Shop, a: Move) -> str needs { Machine } fails { Failed 
 /// Pictures of the screen over a while: numbered files in a folder, or a video.
 priv fn Shop.frames_over(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
     if a.path.is_empty() { fail Failed { why: "frames needs a path: a folder for pictures, or a .mp4 or .webm file" } }
-    let seconds = std.num.clamp(a.seconds, 1, 60)
+    let seconds = std.num.clamp(a.seconds.to_u64(), 1, 60)
     if a.path.ends_with(".mp4") || a.path.ends_with(".webm") || a.path.ends_with(".mov") {
         if !std.os.linux() { return s.mac_video(seconds, a.path)? }
         if wayland() { fail Failed { why: "a video works on an X display only" } }
@@ -317,7 +317,7 @@ priv fn Shop.take_in(s: Shop, file: str, to: str) -> str needs { Machine } fails
 /// What the computer plays, as a WAV file. It asks each time.
 priv fn Shop.record_audio(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
     if !a.path.ends_with(".wav") { fail Failed { why: "record_audio needs a path that ends in .wav" } }
-    let seconds = std.num.clamp(a.seconds, 1, 300)
+    let seconds = std.num.clamp(a.seconds.to_u64(), 1, 300)
     let said = Person.ask(Ask { kind: "allow", text: "Let the model record everything this computer plays for $seconds second(s)?" }) ?? fail Failed { why: "only the person can allow that, and nobody is there" }
     if !one_of(["y", "yes", "a", "always"], std.text.lower(std.text.trim(said))) { fail Failed { why: "The person did not allow this" } }
     let file = std.path.join(s.scratch, ".sound-${std.sys.Clock.wall().ns}.wav")

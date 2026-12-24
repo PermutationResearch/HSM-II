@@ -399,7 +399,7 @@ priv fn Shop.zoom(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
 /// Keys, or the mouse button, kept down for a while and always let go.
 priv fn Shop.hold_down(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
     if wayland() { fail Failed { why: "hold works on an X display or a Mac, not on Wayland" } }
-    let pause = std.num.clamp(a.seconds, 1, 60)
+    let pause = std.num.clamp(a.seconds, 0.0, 100.0)
     let button = match a.button { "left" => "1", "middle" => "2", "right" => "3", _ => fail Failed { why: "button is left, middle or right" } }
     if !std.os.linux() {
         let words: Vec<str> = if a.keys.is_empty() {
@@ -474,14 +474,21 @@ priv fn Shop.apps(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
     "started ${exact[0][1]}"
 }
 
+/// Whether what a line of the tree says the element holds has this in it.
+priv fn holds(line: str, part: str) -> bool {
+    let at = std.text.find(line, " value=") ?? return false
+    line[at + 7..line.len()].contains(part)
+}
+
 /// The elements of the tree that mention a text.
 priv fn Shop.find_element(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
-    if a.text.is_empty() && a.role.is_empty() { fail Failed { why: "find needs text or role" } }
+    if a.text.is_empty() && a.role.is_empty() && a.value.is_empty() { fail Failed { why: "find needs text, role or value" } }
+    let held = std.text.lower(a.value)
     let part = std.text.lower(a.text)
     let kind = "] ${std.text.lower(a.role)} "
     let all = s.accessible(Move { action: "tree", name: a.name.clone() })?
-    let found = [std.text.trim(l) for l in std.text.lines(all) if std.text.lower(l).contains(part) && (a.role.is_empty() || std.text.lower(l).contains(kind))]
-    if found.is_empty() { return "nothing mentions ${if a.text.is_empty() { a.role } else { a.text }}" }
+    let found = [std.text.trim(l) for l in std.text.lines(all) if std.text.lower(l).contains(part) && (a.role.is_empty() || std.text.lower(l).contains(kind)) && (held.is_empty() || holds(std.text.lower(l), held))]
+    if found.is_empty() { return "nothing mentions ${if !a.text.is_empty() { a.text } else if !a.role.is_empty() { a.role } else { a.value }}" }
     let most = if a.limit == 0 { found.len() } else { std.num.min(a.limit, found.len()) }
     std.text.join([found[k].clone() for k in 0..most], "\n")
 }

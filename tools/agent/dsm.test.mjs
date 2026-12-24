@@ -187,7 +187,7 @@ test("a database holds names, comments, types and functions; the program stays a
     code: "rename('main', 'entry')\nprint(callers('password_ok'))\nprint(len(read_bytes('gate', 8)))\nlen(strings('sesame'))",
   });
   assert.match(await asked, /python3/);
-  assert.equal(out, "['gate']\n8\n1\n");
+  assert.deepEqual(JSON.parse(out), { output: "['gate']\n8\n", value: "1" });
   assert.match(await d({ action: "functions", path: "prog" }), /entry/);
   s.answer("y");
   const wrote = await s.call("dsm", {
@@ -283,11 +283,14 @@ test("exec keeps its variables between calls until the database is closed", asyn
   writeFileSync(join(s.root, "desk/leaves.json"), '{"ask":["python3*"]}');
   assert.equal((await run("seen = callers('secret_check')\nimport os\nos.getpid()")).bad, false);
   const first = (await run("os.getpid()")).text;
-  assert.equal((await run("seen")).text, "['gate']\n");
+  assert.deepEqual(JSON.parse((await run("print('at'); seen")).text), {
+    output: "at\n",
+    value: "['gate']",
+  });
   assert.equal((await run("os.getpid()")).text, first);
   const late = await run("kept = 1\nimport time\ntime.sleep(30)", { timeout: 1 });
   assert.match(late.text, /ran out of time/);
-  assert.equal((await run("kept")).text, "1\n");
+  assert.equal(JSON.parse((await run("kept")).text).value, "1");
   assert.match((await run("1 / 0")).text, /ZeroDivisionError/);
   await d({ action: "close", id });
   await d({ action: "open", path: "prog" });
@@ -519,14 +522,14 @@ print(ask.decompileFunction(found['gate'], 60, ghidra.getMonitor()).getDecompile
   },
 );
 
-// About 700 MB from GitHub and Adoptium, so only when asked for: GHIDRA_FETCH=1.
+// About 500 MB from GitHub, so only when asked for: GHIDRA_FETCH=1. A JDK is
+// fetched from Adoptium as well unless JAVA_HOME names one.
 test(
-  "Ghidra and Java fetched from their real releases decompile",
+  "Ghidra fetched from its real release decompiles and answers exec",
   { skip: !process.env.GHIDRA_FETCH, timeout: 500_000 },
   async (t) => {
     const s = server(t, ["--network", "all", "--answering"], {
       settings: { ghidra: { download: true }, disassembler: { backend: "binutils" } },
-      env: { JAVA_HOME: undefined },
     });
     built(s);
     const d = async (args, ...answers) => {
@@ -576,7 +579,7 @@ test("maxOpen keeps only that many workers, and idleCloseSec ends an idle one", 
   await one.open("prog");
   await one.open("other");
   await one.run("prog", "kept = 1");
-  assert.equal(await one.run("prog", "kept"), "1\n");
+  assert.equal(JSON.parse(await one.run("prog", "kept")).value, "1");
   await one.run("other", "kept = 2");
   assert.match(await one.run("prog", "kept"), /NameError/);
 

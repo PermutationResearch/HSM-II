@@ -93,7 +93,7 @@ priv fn compared(mut c: Cdp, before: str, after: str, level: u64) -> std.json.Va
 
 /// The picture with numbers on what can be acted on; the numbers are `id`s.
 pub fn Shop.annotated(s: Shop, mut c: Cdp, a: Act) -> str needs { Machine } fails { Failed } {
-    let tree = tree_of_page(mut c, false)?
+    let tree = tree_of_page(mut c, false, "", false, false)?
     let shown: u64 = 0
     for line in std.text.lines(tree) {
         if !line.starts_with("[") || shown >= 300 { continue }
@@ -117,13 +117,16 @@ pub fn Shop.annotated(s: Shop, mut c: Cdp, a: Act) -> str needs { Machine } fail
 pub fn Shop.changed_picture(s: Shop, mut c: Cdp, a: Act) -> Option<str> needs { Machine } fails { Failed } {
     let kept = std.path.join(s.browser_folder(), "last-${std.path.file_name(a.name) ?? "main"}.png64")
     let now = png(mut c, a.full)?
+    let counted = "$kept.revision"
+    let revision = (std.num.parse_u64(file_text(counted) ?? "0") ?? 0) + 1
+    let _ = try std.sys.Fs.write_atomic(counted, "$revision")
     let before = file_text(kept) ?? ""
     try { std.sys.Fs.write_atomic(kept, now)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write: ${kind.message()}" } }
     if before.is_empty() { return .None }
-    if before == now { return .Some("unchanged") }
+    if before == now { return .Some("{\"changed\":false,\"revision\":$revision,\"pixelChangeRatio\":0}") }
     let v = compared(mut c, before, now, 0)?
     let ratio = (dig(v, ["changed"]).as_f64() ?? 0.0) / std.num.max(dig(v, ["pixels"]).as_f64() ?? 1.0, 1.0)
-    if ratio <= a.threshold { .Some("unchanged (${std.text.fmt_f64_fixed(ratio, 4)} of the pixels differ)") } else { .None }
+    if ratio <= a.threshold { .Some("{\"changed\":false,\"revision\":$revision,\"pixelChangeRatio\":${std.text.fmt_f64_fixed(ratio, 4)}}") } else { .None }
 }
 
 /// The page as lines of roles and names, each element with a ref.
@@ -149,7 +152,7 @@ priv fn aria(mut c: Cdp, a: Act) -> str needs { Machine } fails { Failed } {
         let role = text_at(dig(n, ["role"]), "value")
         let name = text_at(dig(n, ["name"]), "value")
         let acts = one_of(TO_ACT_ON, role)
-        let shown = !(dig(n, ["ignored"]).as_bool() ?? false) && !one_of(["InlineTextBox", "none", "generic", "RootWebArea"], role) && (!a.interactive || acts)
+        let shown = !(dig(n, ["ignored"]).as_bool() ?? false) && !one_of(["InlineTextBox", "none", "generic", "RootWebArea"], role) && (!a.interactive || acts) && (!a.compact || acts || !name.is_empty())
         if shown && (a.depth == 0 || depth < a.depth) {
             let line: str = ""
             for _ in 0..std.num.min(depth, 20) { line.push("  ") }

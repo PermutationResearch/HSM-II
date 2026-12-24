@@ -543,6 +543,12 @@ test("the tree is narrowed and walked, and keys are held with the mouse", async 
     shallow,
   );
   assert.match(await c({ action: "hold", x: 40, y: 40, keys: "shift", seconds: 1 }), /held for 1/);
+  assert.match(
+    await c({ action: "hold", x: 40, y: 40, keys: "shift", seconds: 0.2 }),
+    /held for 0\.2/,
+  );
+  assert.match(await c({ action: "find", value: "one two" }), /text /);
+  assert.match(await c({ action: "find", value: "no such words" }), /nothing mentions/);
   assert.match(await c({ action: "windows", seconds: 2 }), /^\d+ /);
   assert.equal(await c({ action: "windows", app: "no-such-program" }), "");
   assert.match(await c({ action: "scroll", x: 40, y: 40, dy: 250, pixels: true }), /./);
