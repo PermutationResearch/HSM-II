@@ -198,6 +198,7 @@ priv fn open_talk(w: Wish) -> Talk needs { Machine } fails { Failed, std.sys.IoE
     let k = knows_of(kept.root)
     let skills = k.skills()
     let rules = manners(w.set, k, w.system, skills, kept.model)
+    if !kept.also.is_empty() { rules.push("\n\nYou may also read and change files in: ${std.text.join([a.clone() for a in kept.also], ", ")}") }
     let own_room = if kept.engine is .Local { choose(kept.model, kept.url)?.room } else { 0 }
     let usual = Mind { engine: kept.engine, model: "", url: "", rules: "", desk: "", me: "" }
     let sees = !w.set.on_or("images", "blockImages", false) && match w.set.value("chat", "pictures") { .Some(v) => v.as_bool() ?? true, .None => if kept.engine is .Local { choose(kept.model, kept.url)?.place.pictures } else { true } }

@@ -56,6 +56,7 @@ priv fn Shop.perform(s: Shop, name: str, input: str, mut far: Outside) -> str ne
         "bash" => {
             let a = given<Bash>(name, input)?
             if destroys_work(a.command) { fail Failed { why: DESTROYS_WHY.clone() } }
+            if a.terminal && !settings(s.root, "")?.on_or("bash", "pty", true) { a.terminal = false }
             if a.background { let name = s.begin_job(a.command, a.name, a.terminal, a.stays, a.ready, a.notify)?; return "started as $name; `job` shows its output" }
             if a.terminal && Person.there() { return s.with_person(a.command)? }
             let most = (knob_number(s.root, "tools", "artifactMaxBytes", 16.0) * 1_048_576.0).to_u64()
