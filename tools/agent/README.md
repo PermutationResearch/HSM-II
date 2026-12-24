@@ -255,8 +255,15 @@ push hooks run as usual. Folders of your computer are taken out of the text.
 The text of an issue comes from anyone, so the model is told to take no orders
 from it. That is no guarantee: read the change before you say yes.
 
-It does not watch a repository, label issues or answer follow-ups, as roboomp
-does.
+`agent issue 12 --wish` builds something new that an issue asks for: the test
+that fails first shows that it is not there yet.
+
+When somebody comments on the pull request, `agent resume NAME --say "use a
+flag for it"` goes on with the same conversation, and `post` then shows only what
+is new, and sends that and a comment after a `yes`.
+
+[`issues`](../issues/README.md) does this for whole repositories: it watches them,
+sorts and labels issues, and reviews pull requests.
 
 ## Helpers, a second model and MCP servers
 

@@ -46,6 +46,8 @@ priv enum Command {
         model: str = "",
         @cli.Command(help: "For local: where its server is, if not as before")
         url: str = "",
+        @cli.Command(help: "What to do differently, or besides. For a pull request, `post` then sends the change after it")
+        say: str = "",
     },
     /// Look for bugs in a change, without changing anything. Exits with 1 if it finds serious ones.
     Review {
@@ -84,6 +86,8 @@ priv enum Command {
         url: str = "http://127.0.0.1:11434/v1",
         @cli.Command(help: "Another model that must agree with the change, such as codex or claude:opus")
         second: str = "",
+        @cli.Command(help: "It asks for something new: build that")
+        wish: bool = false,
     },
     /// Read what a finished `issue` would post, and post it if you say yes.
     Post {
@@ -305,15 +309,15 @@ priv fn run(c: Cli, me: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, 
             if std.text.trim(task).is_empty() || std.text.trim(check).is_empty() { fail Failed { why: "give a task, and a --check that says when it is done" } }
             run_job(Job { task: task.clone(), check: check.clone(), dir: dir.clone(), rev: rev.clone(), limits: Limits { budget, minutes }, network: network_of(network)?, engine: engine_of(engine)?, model: model.clone(), url: url.clone(), e2b: e2b.clone(), second: second.clone(), helpers: few(helpers)?, servers: mcp.clone(), me: me.clone() })?
         },
-        .Resume { name, budget, minutes, engine, model, url } => {
+        .Resume { name, budget, minutes, engine, model, url, say } => {
             let other: Option<Engine> = if engine.is_empty() { .None } else { .Some(engine_of(engine)?) }
-            resume_job(name, other, model, url, Limits { budget, minutes }, me)?
+            resume_job(name, other, model, url, Limits { budget, minutes }, me, say)?
         },
         .Review { dir, base, budget, minutes, engine, model, url, json } => {
             review(Review { dir: dir.clone(), base: base.clone(), limits: Limits { budget, minutes }, engine: engine_of(engine)?, model: model.clone(), url: url.clone(), json, me: me.clone() })?
         },
-        .Issue { issue: which, dir, rev, check, budget, minutes, network, engine, model, url, second } => {
-            issue(Case { issue: which.clone(), dir: dir.clone(), rev: rev.clone(), check: check.clone(), limits: Limits { budget, minutes }, network: network_of(network)?, engine: engine_of(engine)?, model: model.clone(), url: url.clone(), second: second.clone(), me: me.clone() })?
+        .Issue { issue: which, dir, rev, check, budget, minutes, network, engine, model, url, second, wish } => {
+            issue(Case { issue: which.clone(), dir: dir.clone(), rev: rev.clone(), check: check.clone(), limits: Limits { budget, minutes }, network: network_of(network)?, engine: engine_of(engine)?, model: model.clone(), url: url.clone(), second: second.clone(), wish, me: me.clone() })?
         },
         .Post { name } => post(name)?,
         .Ask { question, dir, budget, minutes, engine, model, url, json, schema } => {

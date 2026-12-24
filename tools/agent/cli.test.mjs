@@ -636,9 +636,27 @@ test("Tern is told how a run goes, and nothing else is", (t) => {
   );
   const states = (env) => {
     // `script` gives the program a terminal.
-    const command = [BIN, "run", "--dir", l.src, "--check", "grep -q goodbye greet.txt", "Change the greeting"];
+    const command = [
+      BIN,
+      "run",
+      "--dir",
+      l.src,
+      "--check",
+      "grep -q goodbye greet.txt",
+      "Change the greeting",
+    ];
     const quoted = command.map((word) => `'${word}'`).join(" ");
-    const ran = spawnSync("/usr/bin/script", process.platform === "darwin" ? ["-q", "/dev/null", ...command] : ["-qec", quoted, "/dev/null"], { env: { ...l.env, CLAUDE_BIN: claude, ...env }, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    const ran = spawnSync(
+      "/usr/bin/script",
+      process.platform === "darwin"
+        ? ["-q", "/dev/null", ...command]
+        : ["-qec", quoted, "/dev/null"],
+      {
+        env: { ...l.env, CLAUDE_BIN: claude, ...env },
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
     assert.equal(ran.status, 0, ran.stdout);
     return [...ran.stdout.matchAll(/\x1b\]7501;state=(\w+):title=([^:]+):msg=([^:]+)\x1b\\/g)].map(
       (m) => [m[1], ...m.slice(2).map((x) => Buffer.from(x, "base64").toString())],
@@ -703,7 +721,12 @@ test("a check that passed all along does not vouch for a run that changed nothin
   assert.equal(nothing.asked.length, 2, "it is sent back once");
   assert.match(nothing.err, /agent stopped: it changed nothing/);
   assert.doesNotMatch(nothing.err, /checkout apply|check passed/);
-  const late = await play(t, l, ["It works already.", ["write", { path: "greet.txt", content: "goodbye\n" }], "Now it is."], "true");
+  const late = await play(
+    t,
+    l,
+    ["It works already.", ["write", { path: "greet.txt", content: "goodbye\n" }], "Now it is."],
+    "true",
+  );
   assert.equal(late.code, 0, late.err);
   assert.match(late.asked[1].body.messages.at(-1).content, /changed nothing/);
 });
@@ -1282,6 +1305,40 @@ test("an issue is shown by a test, mended, and posted only after a typed yes", a
   assert.equal(f.git("branch", "--show-current"), "main");
   assert.equal(readFileSync(join(l.src, "add.sh"), "utf8"), "echo $(($1 - $2))\n");
   assert.match(f.post(name, "yes").stdout, /posted already: https/);
+});
+
+test("what is said on a pull request is done, and only that is sent after it", async (t) => {
+  const l = lab(t);
+  const f = forge(l);
+  const r = await f.issue(t, mended, "--wish");
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.asked[0].body.messages.at(-1).content, /something new, and it is wanted/);
+  const name = f.name(r);
+  assert.equal(f.post(name, "yes").status, 0);
+  assert.equal(f.calls().at(-1).a[9], "Build #7: add.sh subtracts");
+  const more = [["write", { path: "HELP", content: "adds two numbers\n" }], "I added a help text."];
+  const again = await play(t, l, more, "", null, {
+    words: ["resume", name, "--say", "please add a help text"],
+  });
+  assert.equal(again.code, 0, again.err);
+  assert.match(
+    again.asked[0].body.messages.at(-1).content,
+    /said since:\n\nplease add a help text[^]*passes now/,
+  );
+  const before = f.calls().length;
+  assert.equal(f.post(name, "no").status, 1);
+  assert.equal(f.calls().length, before);
+  const yes = f.post(name, "yes");
+  assert.equal(yes.status, 0, yes.stdout);
+  assert.match(yes.stdout, /\+adds two numbers/);
+  assert.ok(!yes.stdout.includes("+echo"), "what was posted before is not shown again");
+  const last = f.calls().at(-1);
+  assert.deepEqual(last.a.slice(0, 3), ["pr", "comment", "https://github.com/o/r/pr/8"]);
+  assert.equal(last.body, "I added a help text.\n");
+  const there = (...a) => execFileSync("git", ["-C", f.remote, ...a], { encoding: "utf8" }).trim();
+  assert.equal(there("rev-list", "--count", "main..agent/issue-7"), "2");
+  assert.equal(there("show", "agent/issue-7:HELP"), "adds two numbers");
+  assert.match(f.post(name, "yes").stdout, /posted already/);
 });
 
 test("a problem that cannot be shown ends in an answer, not in a change", async (t) => {
