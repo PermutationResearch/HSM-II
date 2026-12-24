@@ -43,6 +43,9 @@ pub struct View {
     pub feed: str = ""
     /// Where a fullscreen chat keeps what was said.
     pub log: str = ""
+    /// `tui.hyperlinks` and `tui.showLinkUrl`.
+    pub links: bool = false
+    pub urls: bool = true
 }
 
 /// Writes down one thing that happened, for others who look on.
@@ -99,7 +102,7 @@ pub fn screen_rows() -> u64 needs { std.sys.Tty } {
 /// Starts on a new answer.
 pub fn View.begin(mut v: View) needs { std.sys.Clock, std.sys.Tty } {
     // Beyond this, lines are hard to read.
-    v.paint = Paint { cols: if v.screen { std.num.min(columns(), 100) } else { 1_000_000 } }
+    v.paint = Paint { cols: if v.screen { std.num.min(columns(), 100) } else { 1_000_000 }, links: v.screen && v.links, urls: v.urls }
     v.began = std.sys.Clock.wall().ns
     v.thought = ""
     v.last = ""
@@ -166,7 +169,7 @@ pub fn View.speak(mut v: View, text: str) needs { std.sys.Stdio, std.sys.Fs } fa
     if !(v.wire is .None) { if !v.spoke { v.last = "" }; v.spoke = true; v.last.push(text); v.event("text", text, "")?; return }
     if !v.spoke && std.text.trim(text).is_empty() { return }
     v.wipe()?
-    if !v.spoke { v.say("\n")?; v.paint = Paint { cols: v.paint.cols }; v.last = "" }
+    if !v.spoke { v.say("\n")?; v.paint = Paint { cols: v.paint.cols, links: v.paint.links, urls: v.paint.urls }; v.last = "" }
     v.spoke = true
     v.last.push(text)
     v.say(v.paint.feed(text))?

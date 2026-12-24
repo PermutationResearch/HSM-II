@@ -557,6 +557,9 @@ the wheel move the talk, Alt-PgUp and Alt-PgDn go from one of your requests to
 the next, Alt-/ searches, a drag copies (OSC 52; `tui.copyOnSelect`, else
 Alt-C), Ctrl-O shows what the tools answered in full and Ctrl-T the thoughts.
 The talk moves while the prompt waits, not while an answer arrives. Leaving
+Links in answers can be clicked (`tui.hyperlinks`), a named one still showing its
+address unless `tui.showLinkUrl` is off; in fullscreen Alt-O puts a letter on
+each link and a click opens it, and `/links` lists them. Leaving
 writes the talk to the normal screen unless `tui.exitTranscript` is off. However
 a chat dies, the terminal is given back as it was.
 

@@ -193,9 +193,15 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
         }
         if bytes.len() > 0 { line.note = "" }
         let left: Vec<u8> = []
+        line.full.chosen = ""
         if line.full.on { left = line.full.take(bytes.view_of(), mut line.note) } else { for i in 0..bytes.len() { left.push(bytes.view_of()[i]) } }
         let to_line = !spoken.key(left, mut line, help.holds, desk, me)
         asked = if !to_line { .Nothing } else if Addons.noted("composer") == "on" { hooked_take(desk, mut line, left) } else { line.take(left) }
+        if !line.full.chosen.is_empty() {
+            line.order = "/links ${line.full.chosen}"
+            std.sys.Stdio.write_out(line.full.follow(cols, high))?
+            return .Order { text: line.order.clone() }
+        }
         if spoken.look(mut line, desk) && goes_off(help.submit, mut line) { asked = .Send }
         if !(asked is .Complete) { offers = []; turn = 0 }
     }

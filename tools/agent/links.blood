@@ -1,9 +1,9 @@
 namespace agent
 
-// Links whose scheme a module claimed: `[label](scheme:…)` in a reply. Picking
-// one hands it to that module.
-
+/// Whether modules may claim schemes, as in `[label](scheme:…)`.
 pub fn links_on(set: Settings) -> bool { set.yes("extensionRenderers", "assistantText") }
+
+// The links of the replies: those of the web, and those an extension claims.
 
 priv fn claimed_in(text: str, schemes: [str], mut out: Vec<(str, str, str)>) {
     let parts = std.text.split(text, "](")
@@ -12,7 +12,7 @@ priv fn claimed_in(text: str, schemes: [str], mut out: Vec<(str, str, str)>) {
         let url = parts[i][0..to].clone()
         let colon: u64 = match (try std.text.find(url, ":")) { .Ok(c) => c, .Err(_) => continue }
         let scheme = std.text.lower(url[0..colon])
-        let claimed = false
+        let claimed = scheme == "http" || scheme == "https"
         for s in schemes { if s == scheme { claimed = true } }
         if !claimed { continue }
         let before = parts[i - 1].clone()
@@ -21,25 +21,45 @@ priv fn claimed_in(text: str, schemes: [str], mut out: Vec<(str, str, str)>) {
     }
 }
 
-/// `/links`: the claimed links of the replies, the newest first.
-pub fn Talk.links(mut t: Talk, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
-    if !links_on(t.set) { fail Failed { why: "links of extensions are off; set extensionRenderers.assistantText" } }
+/// Follows one link: to the extension that claims it, else to the browser.
+priv fn Talk.follow_link(mut t: Talk, url: str, schemes: [str], mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    let scheme: str = std.text.lower(std.text.split(url, ":")[0])
+    for s in schemes {
+        if s != scheme { continue }
+        t.ext_note(v.screen, false)
+        let _ = ext_emit(t.mind.desk, "link_activate", "{\"url\":${std.json.encode(url)},\"scheme\":${std.json.encode(scheme)}}")?
+        t.ext_show(v)?
+        return
+    }
+    open_address(url)?
+    v.say("${DIM}opened ${plain(url)}$OFF\n")?
+}
+
+/// `/links`: follows the address given, else offers those of the replies.
+pub fn Talk.links(mut t: Talk, given: str, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
     let schemes: Vec<str> = []
-    for s in ext_named(t.mind.desk, "linkSchemes") { if s.as_str() is .Some(x) { schemes.push(x.clone()) } }
+    if links_on(t.set) { for s in ext_named(t.mind.desk, "linkSchemes") { if s.as_str() is .Some(x) { schemes.push(x.clone()) } } }
+    if !given.is_empty() && given != "all" { t.follow_link(given, schemes, mut v)?; return }
     let found: Vec<(str, str, str)> = []
     let all = exchanges(t.name)
     let k = all.len()
-    while k > 0 && found.len() < 9 { k -= 1; claimed_in(all[k].said, schemes, mut found) }
-    if found.is_empty() { v.say("${DIM}no link of an extension$OFF\n")?; return }
+    while k > 0 && found.len() < 9 {
+        k -= 1
+        claimed_in(all[k].said, schemes, mut found)
+        for l in links_in(std.text.replace(all[k].said, "\n", " ")) {
+            let named = false
+            for f in found { if f.1 == l.2 { named = true } }
+            if !named { found.push((l.2.clone(), l.2.clone(), "https")) }
+        }
+    }
+    if found.is_empty() { v.say("${DIM}no link in the replies$OFF\n")?; return }
     // The address is shown: a label alone may say anything.
     let choices: Vec<str> = []
-    for f in found { if choices.len() < 9 { choices.push(one_line("${f.0}  ${f.1}", 150)) } }
+    for f in found { if choices.len() < 9 { choices.push(one_line(if f.0 == f.1 { f.1.clone() } else { "${f.0}  ${f.1}" }, 150)) } }
     let said = Person.ask(Ask { kind: "ask", text: "Open which link?", choices: choices.clone() }) ?? return
     for i in 0..choices.len() {
         if choices[i] != said { continue }
-        t.ext_note(v.screen, false)
-        let _ = ext_emit(t.mind.desk, "link_activate", "{\"url\":${std.json.encode(found[i].1)},\"scheme\":${std.json.encode(found[i].2)}}")?
-        t.ext_show(v)?
+        t.follow_link(found[i].1, schemes, mut v)?
         return
     }
 }

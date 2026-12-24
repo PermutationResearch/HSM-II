@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { BIN, lab, PTY } from "./chat-bench.mjs";
@@ -98,4 +98,54 @@ test("killed, a chat still gives the terminal back", async (t) => {
   await closed;
   const left = after(out, ESC + "[?1049h");
   assert.match(left, /\x1b\[\?2004l\x1b\[\?1049l\x1b\[\?25h/, out);
+});
+
+const opener = (l) => {
+  const bin = join(l.root, "bin");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, "xdg-open"), `#!/bin/sh\necho "$1" >> ${join(l.root, "opened")}\n`, {
+    mode: 0o755,
+  });
+  return { PATH: `${bin}:${process.env.PATH}` };
+};
+const opened = (l) =>
+  existsSync(join(l.root, "opened")) ? readFileSync(join(l.root, "opened"), "utf8") : "";
+
+test("links are clickable, tagged by Alt-O, opened by a letter or a click", async (t) => {
+  const l = await lab(t, [
+    { say: "see [the docs](https://docs.example/a) and https://bare.example/b today" },
+  ]);
+  settings(l, {});
+  const env = opener(l);
+  const r = await l.type(
+    [
+      [PROMPT, "go\r"],
+      ["tokens", ESC + "o"],
+      ["[b]", "b"],
+      ["opened https://bare.example/b", ESC + "o"],
+      ["[a]", "a"],
+      ["opened https://docs.example/a", mouse(0, 10, 5) + mouse(0, 10, 5, "m")],
+      ["opened https://docs.example/a", "\x04"],
+    ],
+    env,
+  );
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.match(r.out, /\x1b\]8;;https:\/\/docs\.example\/a\x1b\\ *the/);
+  assert.match(r.out, /\(https:\/\/docs\.example\/a\)/);
+  assert.equal(
+    opened(l),
+    "https://bare.example/b\nhttps://docs.example/a\nhttps://docs.example/a\n",
+  );
+});
+
+test("showLinkUrl off hides an address only where the label leads there", async (t) => {
+  const l = await lab(t, [{ say: "see [the docs](https://docs.example/a)" }]);
+  settings(l, { screen: "inline", showLinkUrl: false, hyperlinks: "always" });
+  const r = await l.type([
+    [PROMPT, "go\r"],
+    ["tokens", "\x04"],
+  ]);
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.doesNotMatch(r.out, /\(https:/);
+  assert.match(r.out, /\x1b\]8;;https:\/\/docs\.example\/a\x1b\\/);
 });

@@ -236,6 +236,8 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
         Addons.note("alt", "on")
         let _ = try std.sys.Stdio.write_out("${full.enter()}\u{1b}[H\u{1b}[2J")
     }
+    v.links = hyperlinks_on(t.set)?
+    v.urls = if t.set.value("tui", "showLinkUrl") is .Some(u) { u.as_bool() ?? true } else { true }
     if t.set.value("chat", "hide_thinking") is .Some(h) && !(h.as_bool() ?? true) { v.thoughts = true }
     let reach = match t.kept.network { .None => "no network", .Local => "this computer only", .All => "full network" }
     v.say("$DIM${if t.kept.model.is_empty() { "the engine's own model" } else { plain(t.kept.model) }} in ${t.kept.root} · $reach${if t.shop.looking { " · plan mode" } else { "" }} · /help$OFF\n")?

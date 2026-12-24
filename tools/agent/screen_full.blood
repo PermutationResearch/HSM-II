@@ -45,6 +45,11 @@ pub struct Full {
     pub high: u64 = 0
     /// Something for the terminal that is not part of a frame.
     pub send: str = ""
+    /// Links on the screen have letters to choose them by.
+    pub hinting: bool = false
+    pub hints: Vec<str> = []
+    /// The address the person chose, or `all` for the list of them.
+    pub chosen: str = ""
 }
 
 /// A switch of `tui` that is on unless turned off.
@@ -107,7 +112,7 @@ priv fn shown_of(all: str, cards: bool, thoughts: bool) -> str {
 }
 
 /// Where the escape sequence that starts at `k` ends.
-priv fn escape_end(text: str, k: u64) -> u64 {
+pub fn escape_end(text: str, k: u64) -> u64 {
     if k + 1 >= text.len() { return text.len() }
     let kind = text.byte(k + 1)
     let j = k + 2
@@ -126,7 +131,7 @@ priv fn escape_end(text: str, k: u64) -> u64 {
     j
 }
 
-priv fn char_end(text: str, k: u64) -> u64 {
+pub fn char_end(text: str, k: u64) -> u64 {
     let j = k + 1
     while j < text.len() && !std.text.is_char_boundary(text, j) { j += 1 }
     j
@@ -210,6 +215,22 @@ priv fn Full.painted(f: Full, r: u64) -> str {
     row
 }
 
+/// A row with a letter before each of its links.
+priv fn Full.tagged(mut f: Full, r: u64) -> str {
+    let found = links_in(f.rows[r])
+    if found.is_empty() { return f.rows[r].clone() }
+    let text = bare(f.rows[r])
+    let out: str = ""
+    let done: u64 = 0
+    for l in found {
+        if f.hints.len() >= 26 || l.0 < done { continue }
+        f.hints.push(l.2.clone())
+        out.push("${row_cut(text, done, l.0)}$HIGH_ON[${std.text.from_utf8_lossy([96 + f.hints.len().to_u8()])}]$HIGH_OFF")
+        done = l.0
+    }
+    "$out${row_cut(text, done, 100_000)}"
+}
+
 /// The whole screen: the window on the talk, then the prompt's rows, with the
 /// cursor at `row` and `col` of those.
 pub fn Full.frame(mut f: Full, cols: u64, high: u64, prompt: [str], row: u64, col: u64) -> str needs { std.sys.Fs } {
@@ -221,8 +242,9 @@ pub fn Full.frame(mut f: Full, cols: u64, high: u64, prompt: [str], row: u64, co
     let out: str = "\u{1b}[?25l\u{1b}[H"
     let thumb = if most_up == 0 { 0 } else { std.num.max(f.high * f.high / f.rows.len(), 1) }
     let thumb_at = if most_up == 0 { 0 } else { f.top * (f.high - thumb) / most_up }
+    f.hints = []
     for k in 0..f.high {
-        if f.top + k < f.rows.len() { out.push(f.painted(f.top + k)) }
+        if f.top + k < f.rows.len() { out.push(if f.hinting { f.tagged(f.top + k) } else { f.painted(f.top + k) }) }
         out.push("\u{1b}[0m\u{1b}[K")
         if f.bar && most_up > 0 { out.push("\u{1b}[${cols}G\u{1b}[2m${if k >= thumb_at && k < thumb_at + thumb { "┃" } else { "│" }}\u{1b}[22m") }
         out.push("\r\n")
@@ -305,6 +327,9 @@ priv fn Full.pointed(mut f: Full, button: u64, x: u64, y: u64, released: bool) -
     if released {
         f.marking = false
         if f.marked && f.copies { return f.yank() }
+        if !f.marked && f.to_row < f.rows.len() {
+            for l in links_in(f.rows[f.to_row]) { if l.0 <= col && col < l.1 { f.chosen = l.2.clone() } }
+        }
     }
     ""
 }
@@ -335,6 +360,13 @@ pub fn Full.take(mut f: Full, typed: [u8], mut note: str) -> Vec<u8> {
             else if key.byte(0) >= 32 { f.sought.push(key); note = f.seek(f.rows.len()) }
             continue
         }
+        if f.hinting {
+            f.hinting = false
+            note = ""
+            if key == "\u{1b}o" || key == "\u{1b}[5~" { f.chosen = "all" }
+            else if key.len() == 1 && key.byte(0) >= 97 && (key.byte(0) - 97).to_u64() < f.hints.len() { f.chosen = f.hints[(key.byte(0) - 97).to_u64()].clone() }
+            continue
+        }
         let page = if f.high > 1 { f.high - 1 } else { 1 }
         match key {
             "\u{1b}[5~" => f.go(page, true),
@@ -346,6 +378,7 @@ pub fn Full.take(mut f: Full, typed: [u8], mut note: str) -> Vec<u8> {
             "\u{1b}[5;3~" => f.asked(true),
             "\u{1b}[6;3~" => f.asked(false),
             "\u{1b}/" => { f.searching = true; f.marked = false; f.sought = ""; f.found = f.rows.len(); note = "search: " },
+            "\u{1b}o" => { f.hinting = true; note = "a letter opens its link; Alt-O again lists all, Esc leaves" },
             "\u{f}" => f.cards = !f.cards,
             "\u{14}" => f.thoughts = !f.thoughts,
             // Alt-C copies what is marked.
