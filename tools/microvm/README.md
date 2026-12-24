@@ -376,12 +376,19 @@ E2B's JavaScript package (`e2b` 2.68.0), Python package (`e2b` 2.68.1) and
 command line (`@e2b/cli` 2.26.2) have been tried against the server on Linux,
 with a stand-in for the machines (`standin/`, see below), not yet on a Mac.
 
-Builds need the image in `FROM` and can use `RUN` only if it has a shell. Three
+An image with systemd or OpenRC (`/sbin/openrc`) has it as the first process of
+its machines, as its services and tools such as `systemctl` expect; the guest
+program sets up the network and the folders first and goes on beside it, and
+takes commands once the init does, waiting at most 10 seconds. Other images have
+the guest program as their first process.
+
+Builds need the image in `FROM` and can use `RUN` only if it has a shell. Four
 templates are known:
 
     microvm template base                  Debian with bash, curl, git
     microvm template code-interpreter-v1   Python with IPython, numpy, pandas
     microvm template desktop               a screen with a window manager, by noVNC
+    microvm template ubuntu-systemd        Ubuntu 24.04 that boots systemd
 
 Both fetch from Docker Hub and the package servers. The second also has
 `template/interpreter.py` running in it on port 49999, which E2B's

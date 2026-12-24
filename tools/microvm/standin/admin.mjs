@@ -456,7 +456,7 @@ const restart = async (env, words = "") => {
   execSync("sudo pkill -f '[m]icrovm serve'; sudo pkill -f '[t]ls.py front'; true");
   await pause(500);
   execSync(
-    `sudo env MICROVM_HOME=${process.env.MICROVM_HOME} MV_GUEST=${process.env.MV_GUEST} MICROVM_KERNEL=/bin/true ${env} ${process.env.MICROVM_BIN} serve --port ${new URL(url).port} ${words} >>/tmp/serve.log 2>&1 &`,
+    `sudo env MICROVM_HOME=${process.env.MICROVM_HOME} MV_GUEST=${process.env.MV_GUEST} MICROVM_KERNEL=/bin/true MV_CPUS=/tmp/cpus MV_INIT=/tmp/fake-init ${env} ${process.env.MICROVM_BIN} serve --port ${new URL(url).port} ${words} >>/tmp/serve.log 2>&1 &`,
   );
   for (let i = 0; i < 50; i++) {
     if (await fetch(`${url}/health`).catch(() => null)) return;
@@ -1331,6 +1331,32 @@ await step(
   },
   90_000,
 );
+await step("an image with an init system has it as its first process", async () => {
+  // Stands for systemd: it notes who it is, says it is up, and reaps.
+  const script =
+    "#!/bin/sh\necho $$ >/tmp/fake-init.pid\ntouch /tmp/fake-init.up\nwhile :; do sleep 0.2; done\n";
+  writeFileSync("/tmp/fake-init", script, { mode: 0o755 });
+  try {
+    const box = await Sandbox.create("base", { timeoutMs: 60_000 });
+    const run = async (words) => (await box.commands.run(words)).stdout;
+    assert.match(await run("tr '\\0' ' ' </proc/1/cmdline"), /\/tmp\/fake-init $/);
+    assert.equal(await run("cat /tmp/fake-init.pid"), "1\n");
+    // The guest program serves beside it, and freezing leaves the init running.
+    assert.equal(await run("echo $((6 * 7))"), "42\n");
+    const inside = { ...to(box, 49983), "X-Access-Token": box.envdAccessToken };
+    await box.commands.run("sleep 30", { background: true });
+    const stopped = () => run("ps -o stat= -C sleep | grep -c '^T' || true");
+    assert.equal((await api("POST", "/freeze", inside)).status, 204);
+    assert.notEqual(await stopped(), "0\n");
+    assert.match(await run("ps -o stat= -p 1"), /^[SR]/);
+    assert.equal((await api("POST", "/unfreeze", inside)).status, 204);
+    assert.equal(await stopped(), "0\n");
+    assert.equal(await run("echo back"), "back\n");
+    await box.kill();
+  } finally {
+    execSync("sudo rm -f /tmp/fake-init /tmp/fake-init.up /tmp/fake-init.pid");
+  }
+});
 await step("a snapshot of the disk alone is an image", async () => {
   const from = await Sandbox.create("base", { timeoutMs: 60_000 });
   const path = `/sandboxes/${from.sandboxId}`;
@@ -1373,7 +1399,7 @@ await step("the server starts anew and finds its sandboxes", async () => {
   execSync("sudo pkill -f '[m]icrovm serve'");
   await pause(500);
   execSync(
-    `sudo env MICROVM_HOME=${process.env.MICROVM_HOME} MV_GUEST=${process.env.MV_GUEST} MICROVM_KERNEL=/bin/true MICROVM_PORT=${new URL(url).port} MICROVM_DOMAIN=vm.test MICROVM_ADMIN_TOKEN=given-for-this-test-only ${process.env.MICROVM_BIN} serve >>/tmp/serve.log 2>&1 &`,
+    `sudo env MICROVM_HOME=${process.env.MICROVM_HOME} MV_GUEST=${process.env.MV_GUEST} MICROVM_KERNEL=/bin/true MV_CPUS=/tmp/cpus MV_INIT=/tmp/fake-init MICROVM_PORT=${new URL(url).port} MICROVM_DOMAIN=vm.test MICROVM_ADMIN_TOKEN=given-for-this-test-only ${process.env.MICROVM_BIN} serve >>/tmp/serve.log 2>&1 &`,
   );
   for (let i = 0; i < 50; i++) {
     if (await fetch(`${url}/health`).catch(() => null)) break;

@@ -221,7 +221,7 @@ priv enum Command {
         @cli.Command(help: "Save it once this succeeds")
         ready: Option<str>,
     },
-    /// Build one of the known templates: base or code-interpreter-v1.
+    /// Build one of the known templates: base, code-interpreter-v1, desktop or ubuntu-systemd.
     Template {
         @cli.Command(positional: true)
         name: str,

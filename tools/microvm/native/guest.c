@@ -7,7 +7,7 @@ extern int mkdir(const char *, unsigned), mount(const char *, const char *, cons
 extern int open(const char *, int, ...), close(int), dup2(int, int), chroot(const char *), chdir(const char *), pipe2(int *, int), unlink(const char *);
 extern int symlink(const char *, const char *), chmod(const char *, unsigned), lstat(const char *, void *), stat(const char *, void *), fchown(int, unsigned, unsigned);
 extern long read(int, void *, size_t), write(int, const void *, size_t), readlink(const char *, char *, size_t);
-extern int fork(void), setsid(void), setgroups(size_t, const unsigned *), setgid(unsigned), setuid(unsigned), execvp(const char *, char *const[]);
+extern int fork(void), getpid(void), setsid(void), setgroups(size_t, const unsigned *), setgid(unsigned), setuid(unsigned), execvp(const char *, char *const[]);
 extern int waitpid(int, int *, int), kill(int, int), reboot(int), poll(void *, unsigned long, int), ioctl(int, int, ...), clock_settime(int, const long *);
 extern int tcgetattr(int, void *), tcsetattr(int, int, const void *), atoi(const char *);
 extern int listen(int, int), accept(int, void *, void *);
@@ -958,9 +958,21 @@ static int plain_file(const char *path) {
   return (mode & 0170000) == 0100000;
 }
 
+// This program, when an init is the first one in its place; else 0.
+static int beside;
+
 // Stops, or lets go on, every program but this one and the first.
 static int all_programs(int on) {
-  kill(-1, on ? 19 /* stop */ : 18 /* go on */);
+  int what = on ? 19 /* stop */ : 18 /* go on */;
+  // The kernel spares the first program and the one that asks.
+  if (!beside) return kill(-1, what), 0;
+  void *d = opendir("/proc");
+  if (!d) return failed("list", "/proc");
+  for (char *e; (e = readdir(d)); ) {
+    int who = atoi(e + 19);
+    if (who > 1 && who != beside && who != getpid()) kill(who, what);
+  }
+  closedir(d);
   return 0;
 }
 
@@ -1655,6 +1667,25 @@ _Noreturn static void serve(void) {
   }
 }
 
+// An image with systemd or OpenRC has it as its first process, which its services
+// and their tools expect, and this program goes on as a process beside it. Told
+// by what the image holds; `ready` is there once the init takes orders.
+static void hand_to_init(const char *init, const char *ready) {
+  if (!init) return;
+  if (fork() > 0) {
+    close(line);
+    char *words[2] = {(char *)init, 0};
+    execvp(init, words);
+    // It cannot be run. The first process must not end, so it only reaps.
+    for (;;) waitpid(-1, 0, 0);
+  }
+  setsid();
+  beside = getpid();
+  put("/proc/self/oom_score_adj", "-1000", 5);
+  byte s[256];
+  for (int i = 0; i < 200 && stat(ready, s); i++) poll(0, 0, 50);
+}
+
 #ifdef STANDIN
 // Run by standin/vm.c on Linux, as a plain process: nothing is mounted, and the
 // line to the host is handed to us.
@@ -1664,6 +1695,10 @@ int main(int argc, char **argv) {
   has_net = argc > 1 && !strcmp(argv[1], "net");
   test_disk = getenv("MV_FREEZE");
   test_cpus = getenv("MV_CPUS");
+  // A test puts a program here to stand for the init of an image.
+  const char *init = getenv("MV_INIT");
+  byte s[256];
+  if (init && !stat(init, s)) hand_to_init(init, "/tmp/fake-init.up");
   serve();
 }
 #else
@@ -1710,6 +1745,10 @@ int main(void) {
   need(mount_shares(), "cannot mount the folders");
   bring_up("lo");
   if (has_net) need(join_network(), "the network gives no address");
+  byte s[256];
+  if (!stat("/usr/lib/systemd/systemd", s)) hand_to_init("/usr/lib/systemd/systemd", "/run/systemd/private");
+  else if (!stat("/lib/systemd/systemd", s)) hand_to_init("/lib/systemd/systemd", "/run/systemd/private");
+  else if (!stat("/sbin/openrc", s)) hand_to_init("/sbin/init", "/run/openrc/softlevel");
   serve();
 }
 #endif
