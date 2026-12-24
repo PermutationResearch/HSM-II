@@ -39,6 +39,8 @@ pub struct Record {
     pub snaps: Vec<Snap> = []
     /// As they were when it was opened.
     pub rules: Vec<Rule> = []
+    /// The machines it was sent to.
+    pub remotes: Vec<Remote> = []
 }
 
 pub struct Places { pub work: str, pub state: str }

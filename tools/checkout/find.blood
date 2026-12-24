@@ -2,7 +2,7 @@ namespace checkout
 
 /// The files of a folder as Git sees it: tracked ones and new ones that are not
 /// ignored. A folder without Git has all of its files.
-priv fn files_of(dir: str, store: str) -> Vec<str> needs { Disk } fails { Refused } {
+pub fn files_of(dir: str, store: str) -> Vec<str> needs { Disk } fails { Refused } {
     let args = ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--deduplicate"]
     if !store.is_empty() { return items(Repo { store: store.clone(), tree: dir.clone() }.git(args)?) }
     if ask(dir, ["rev-parse", "--git-dir"])? is .Some(_) { return items(ask(dir, args)? ?? "") }

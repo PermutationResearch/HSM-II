@@ -1,0 +1,277 @@
+namespace checkout
+
+/// A machine a checkout was sent to, the folder there, and the tree both sides
+/// last had.
+@derive(std.Json)
+pub struct Remote {
+    pub host: str
+    pub path: str
+    pub tree: str
+}
+
+/// One word of a command for the shell on the other side.
+priv fn quote(word: str) -> str { "'${word.replace("'", "'\\''")}'" }
+
+priv fn check_host(host: str) fails { Refused } {
+    if host.is_empty() || host.starts_with("-") || host.contains(" ") { fail Refused { why: "not a machine name: $host" } }
+}
+
+/// Runs a shell line here, with `words` as `$1` onwards.
+priv fn pipe(line: str, words: Vec<str>) -> (i32, str) needs { Disk } fails { Refused } {
+    let cmd = std.sys.command("/bin/sh")
+    for a in ["-c", "set -o pipefail; export COPYFILE_DISABLE=1; $line", "sh"] { std.sys.arg(mut cmd, a) }
+    for w in words { std.sys.arg(mut cmd, w) }
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    try {
+        let done = std.sys.Process.run_status(cmd)?
+        let code: i32 = match done.status { .Code { code } => code.to_i32(), .Signal { number } => 128 + number.to_i32(), .Unknown => 255 }
+        (code, done.stderr.clone())
+    } catch { std.sys.IoError { kind, .. } => fail Refused { why: "cannot run ssh: ${kind.message()}" } }
+}
+
+/// Runs `script` in a shell on `host`. `input` is what it reads, `output` where
+/// what it prints goes.
+priv fn there(host: str, script: str, input: str = "/dev/null", output: str = "/dev/null") needs { Disk } fails { Refused } {
+    let done = pipe("ssh -- \"$$1\" \"$$2\" <\"$$3\" >\"$$4\"", [host.clone(), "sh -c ${quote(script)}", input.clone(), output.clone()])?
+    if done.0 != 0 { fail Refused { why: "on $host: ${std.text.trim(done.1)}", exit: 1 } }
+}
+
+/// The files of a tree that another machine may have.
+priv fn Places.sendable(p: Places, r: Record, tree: str) -> Vec<str> needs { Disk } fails { Refused } {
+    let out: Vec<str> = []
+    for path in items(p.repo(r).git(["ls-tree", "-r", "-z", "--name-only", tree.clone()])?) {
+        if class_of(r.rules, path, false) != "hidden" { out.push(path.clone()) }
+    }
+    out
+}
+
+/// Copies these files of the checkout to the other side, then runs `after`, a
+/// script that unpacks them.
+priv fn Places.upload(p: Places, r: Record, host: str, paths: Vec<str>, script: str) needs { Disk } fails { Refused } {
+    let list = std.path.join(p.state, "${r.name}/sending")
+    let text: str = ""
+    for path in paths { text.push("./"); text.push(path); text.push_byte(0) }
+    write(list, text)?
+    let done = pipe("tar -C \"$$1\" -cf - -n --null -T \"$$2\" | ssh -- \"$$3\" \"$$4\"", [r.path.clone(), list, host.clone(), "sh -c ${quote(script)}"])?
+    if done.0 != 0 { fail Refused { why: "nothing was sent to $host: ${std.text.trim(done.1)}", exit: 1 } }
+}
+
+/// Makes a new folder there and puts the files of the checkout in it.
+priv fn Places.put(p: Places, r: Record, host: str, path: str) -> Remote needs { Disk } fails { Refused } {
+    let tree = p.repo(r).snapshot()?
+    let q = quote(path)
+    let script = "set -e; d=$q; mkdir -p \"$$(dirname \"$$d\")\"; if [ -e \"$$d\" ] && [ -n \"$$(ls -A \"$$d\")\" ]; then echo \"$$d is there already and not empty\" >&2; exit 3; fi; mkdir -p \"$$d\"; tar -xf - -C \"$$d\""
+    p.upload(r, host, p.sendable(r, tree)?, script)?
+    Remote { host: host.clone(), path: path.clone(), tree }
+}
+
+/// Sends a checkout to `HOST[:PATH]`, opening one first if a folder was given.
+pub fn Places.send(p: Places, within: str, to: str, name: Option<str>, json: bool) needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    let parts = std.text.split(to, ":")
+    let host = parts[0].clone()
+    check_host(host)?
+    let r = if is_name(within) && kind_of(std.path.join(p.state, "$within/record.json")) is .Some(_) {
+        p.find(within)?
+    } else {
+        p.open(Wish { dir: within.clone(), name: name.clone(), rev: "", with: [] })?.record
+    }
+    let lock = hold(std.path.join(p.state, "${r.name}/lock"))?
+    defer std.sys.Fs.close_quiet(move lock)
+    let path = if parts.len() > 1 { to[host.len() + 1..to.len()].clone() } else { "agent-checkouts/${r.name}" }
+    // Relative paths are under the home folder there.
+    if path.starts_with("~/") { path = path[2..path.len()].clone() }
+    if path.is_empty() || path.starts_with("-") || path.starts_with("~") { fail Refused { why: "not a folder to send to: $path" } }
+    if !([x.host.clone() for x in r.remotes if x.host == host && x.path == path]).is_empty() { fail Refused { why: "${r.name} is at $host:$path already; `checkout push ${r.name}` updates it" } }
+    let record = r.clone()
+    record.remotes.push(p.put(r, host, path)?)
+    p.save(record)?
+    say(if json { "{\"checkout\":${std.json.encode(record.name)},\"host\":${std.json.encode(host)},\"path\":${std.json.encode(path)}}" } else { "${record.name}  ->  $host:$path" })?
+}
+
+/// What is in the folder there now, as a tree in our store. Only files Git
+/// would not ignore are fetched.
+priv fn Places.fetch(p: Places, r: Record, remote: Remote) -> str needs { Disk } fails { Refused, std.sys.IoError } {
+    let own = std.path.join(p.state, "${r.name}")
+    let dir = std.path.join(own, "pulled")
+    if kind_of(dir) is .Some(_) { std.sys.Fs.remove_tree(dir)? }
+    folder(dir)?
+    let here = Repo { store: p.store(r.name), tree: dir.clone(), index: std.path.join(own, "pull.index") }
+    here.git(["read-tree", remote.tree.clone()])?
+    let q = quote(remote.path)
+    let listing = std.path.join(own, "pull.list")
+    there(remote.host, "cd $q && find . -name .git -prune -o \\( -type f -o -type l \\) -print0", "/dev/null", listing)?
+    let all: str = ""
+    for name in items(read(listing)?) {
+        if name.starts_with("./") { all.push(name[2..name.len()]); all.push_byte(0) }
+    }
+    write(listing, all)?
+    // Ignore rules are read from the checkout; what is tracked is never ignored.
+    // Not through `Repo`: this command refuses to have pathspecs made literal.
+    let ask_ignored: Vec<str> = ["--git-dir=${here.store}", "--work-tree=${r.path}", "-C", r.path.clone(), "check-ignore", "-z", "--stdin"]
+    let asked = call(ask_ignored, here.index, listing, false)?
+    // 1 says that none of them is ignored.
+    if asked.0 > 1 { fail Refused { why: "git check-ignore: ${std.text.trim(asked.2)}" } }
+    let ignored: Map<str, bool> = Map.new()
+    for path in items(asked.1) { ignored.insert(path.clone(), true) }
+    let wanted: str = ""
+    for path in items(all) {
+        if !ignored.contains(path) && !is_secret(path) { wanted.push("./"); wanted.push(path); wanted.push_byte(0) }
+    }
+    write(listing, wanted)?
+    let packed = std.path.join(own, "pulled.tar")
+    if !wanted.is_empty() {
+        there(remote.host, "cd $q && COPYFILE_DISABLE=1 tar -cf - -n --null -T -", listing, packed)?
+        let done = pipe("tar -xf \"$$1\" -C \"$$2\"", [packed.clone(), dir.clone()])?
+        if done.0 != 0 { fail Refused { why: "cannot unpack what ${remote.host} sent: ${std.text.trim(done.1)}" } }
+        std.sys.Fs.remove(packed)?
+    }
+    here.git(["add", "-A"])?
+    let tree = std.text.trim(here.git(["write-tree"])?)
+    std.sys.Fs.remove_tree(dir)?
+    tree
+}
+
+/// The changes from one tree to another that count.
+priv fn Places.moved(p: Places, r: Record, from: str, to: str) -> Vec<Change> needs { Disk } fails { Refused } {
+    // Empty folders are not fetched, so a repository inside is not compared.
+    [c.clone() for c in p.repo(r).changes(from, to)? if class_of(r.rules, c.path, false) == "source" && c.before != "160000" && c.after != "160000"]
+}
+
+/// Which of the machines a checkout was sent to is meant.
+priv fn which(r: Record, host: Option<str>) -> u64 fails { Refused } {
+    let found: Vec<u64> = []
+    for k in 0..r.remotes.len() {
+        if match host { .Some(h) => r.remotes[k].host == h, .None => true } { found.push(k) }
+    }
+    if found.is_empty() { fail Refused { why: "${r.name} was not sent there; `checkout send ${r.name} HOST` sends it", exit: 1 } }
+    if found.len() > 1 { fail Refused { why: "${r.name} was sent to several places; say --from HOST", exit: 1 } }
+    found[0]
+}
+
+/// Merges what changed on the other machine into the checkout.
+pub fn Places.pull(p: Places, name: str, from: Option<str>, dry: bool, force: bool, json: bool) -> u8 needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    let r = p.find(name)?
+    let lock = hold(std.path.join(p.state, "$name/lock"))?
+    defer std.sys.Fs.close_quiet(move lock)
+    let k = which(r, from)?
+    let remote = r.remotes[k].clone()
+    let theirs = p.fetch(r, remote)?
+    let repo = p.repo(r)
+    let changed = p.moved(r, remote.tree, theirs)?
+    let now = repo.snapshot()?
+    let written: Vec<Change> = []
+    let marked: Vec<str> = []
+    let record = r.clone()
+    if !changed.is_empty() {
+        let wanted = repo.with(remote.tree, [(c.path.clone(), c.after.clone(), c.blob.clone()) for c in changed])?
+        let merged = repo.merge(remote.tree, now, wanted)?
+        if !merged.1.is_empty() {
+            let mixed = repo.changes(remote.tree, merged.0)?
+            let stuck: Vec<str> = []
+            for path in merged.1 {
+                if marked.contains(path) || stuck.contains(path) { continue }
+                let text = repo.text_at(mixed, path)?
+                if text is .Some(t) && has_markers(t) && !t.contains("\u{FFFD}") { marked.push(path.clone()) } else { stuck.push(path.clone()) }
+            }
+            if !stuck.is_empty() {
+                if !force { fail Refused { why: "both sides changed ${std.text.join(stuck, ", ")}, which cannot be merged; --force takes the one on ${remote.host}", exit: 1 } }
+                // Theirs wins: our side of these is put back to the common one first.
+                let back = repo.changes(now, remote.tree)?
+                let mine = repo.with(now, [(c.path.clone(), c.after.clone(), c.blob.clone()) for c in back if stuck.contains(c.path)])?
+                merged = repo.merge(remote.tree, mine, wanted)?
+            }
+        }
+        written = repo.changes(now, merged.0)?
+        if !dry {
+            repo.become(written, merged.0)?
+            let mixed = repo.changes(remote.tree, merged.0)?
+            for path in marked {
+                let text = repo.text_at(mixed, path)? ?? continue
+                write_through(std.path.join(record.path, path), relabel(text, "checkout", remote.host))?
+                if !record.unresolved.contains(path) { record.unresolved.push(path.clone()) }
+            }
+        }
+    }
+    if !dry {
+        record.remotes = [if i == k { Remote { host: remote.host.clone(), path: remote.path.clone(), tree: theirs.clone() } } else { record.remotes[i].clone() } for i in 0..record.remotes.len()]
+        p.save(record)?
+    }
+    if json {
+        say("{\"pulled\":${std.json.encode(named(written))},\"marked\":${std.json.encode(marked)},\"dry_run\":$dry}")?
+    } else if written.is_empty() {
+        std.sys.Stdio.eprintln("nothing to pull")
+    } else {
+        say(lines_of(written))?
+        for path in marked { std.sys.Stdio.eprintln("both sides changed $path; the conflict is marked in ${record.path}") }
+    }
+    if marked.is_empty() { 0 } else { 1 }
+}
+
+/// Brings the other machines up to what the checkout holds now. One that has
+/// changes of its own is left alone, to be pulled first.
+pub fn Places.push(p: Places, name: Option<str>, to: Option<str>, json: bool) needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    let names: Vec<str> = match name {
+        .Some(n) => [n.clone()],
+        .None => [h.record.name.clone() for h in p.records()? if h.open && !h.record.remotes.is_empty()],
+    }
+    let done: Vec<str> = []
+    for n in names {
+        let r = p.find(n)?
+        let lock = hold(std.path.join(p.state, "$n/lock"))?
+        defer std.sys.Fs.close_quiet(move lock)
+        let now = p.repo(r).snapshot()?
+        let record = r.clone()
+        let remotes: Vec<Remote> = []
+        for remote in r.remotes {
+            if to is .Some(h) && remote.host != h { remotes.push(remote.clone()); continue }
+            if !p.moved(r, remote.tree, p.fetch(r, remote)?)?.is_empty() {
+                fail Refused { why: "${remote.host}:${remote.path} has changes of its own; `checkout pull $n --from ${remote.host}` first", exit: 1 }
+            }
+            let changed = p.repo(r).changes(remote.tree, now)?
+            let gone = [quote("./${c.path}") for c in changed if c.kind == "D"]
+            let removal = if gone.is_empty() { "" } else { "rm -f -- ${std.text.join(gone, " ")}; " }
+            let fresh: Map<str, bool> = Map.new()
+            for c in changed { if c.kind != "D" { fresh.insert(c.path.clone(), true) } }
+            let paths = [path.clone() for path in p.sendable(r, now)? if fresh.contains(path)]
+            p.upload(r, remote.host, paths, "set -e; cd ${quote(remote.path)}; ${removal}tar -xf -")?
+            remotes.push(Remote { host: remote.host.clone(), path: remote.path.clone(), tree: now.clone() })
+            done.push("$n  ->  ${remote.host}:${remote.path}")
+        }
+        record.remotes = remotes
+        p.save(record)?
+    }
+    if done.is_empty() { fail Refused { why: "nothing was sent there, so there is nothing to push", exit: 1 } }
+    if json { say("{\"pushed\":${std.json.encode(done)}}")? } else { for line in done { say(line.clone())? } }
+}
+
+/// `run --on`: the command runs on another machine, in a copy of the checkout
+/// that is deleted afterwards. `--keep` leaves both, so it can be pulled.
+pub fn Places.run_on(p: Places, r: Record, host: str, words: Vec<str>, keep: bool, watch: view std.sys.SignalWatcher) -> u8 needs { Disk, std.sys.Signals, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    let path = "agent-checkouts/${r.name}-${std.sys.Clock.wall().ns}"
+    let sent: Option<Remote> = .None
+    let code: i32 = 2
+    let failed: str = ""
+    let status: u8 = 2
+    try {
+        check_host(host)?
+        sent = .Some(p.put(r, host, path)?)
+        let command = std.text.join([quote(w) for w in words], " ")
+        let ssh: Vec<str> = ["ssh"]
+        // With a terminal, closing the connection ends the command there too.
+        if std.sys.Stdio.is_tty(0) { ssh.push("-t") }
+        for a in ["--", host.clone(), "sh -c ${quote("cd ${quote(path)} && exec $command")}"] { ssh.push(a.clone()) }
+        code = attend(ssh, r.path, watch)?
+    } catch { Refused { why, exit } => { failed = why.clone(); status = exit } }
+    if keep && sent is .Some(remote) {
+        let record = r.clone()
+        record.remotes.push(remote.clone())
+        p.save(record)?
+        std.sys.Stdio.eprintln("kept: $host:$path, and ${r.name} here; `checkout pull ${r.name}` brings the changes")
+    } else {
+        if sent is .Some(_) { there(host, "rm -rf -- ${quote(path)}")? }
+        p.retire(p.find(r.name)?)?
+    }
+    if !failed.is_empty() { fail Refused { why: failed, exit: status } }
+    if code >= 0 && code < 256 { code.to_u8() } else { 255 }
+}

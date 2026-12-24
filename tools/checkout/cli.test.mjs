@@ -778,3 +778,169 @@ test("glob lists paths by pattern, type, age and number", (t) => {
   l.edit("new.js", "n");
   assert.deepEqual(list("*.js", "c", "--type", "file"), ["new.js", "src/a.js", "src/deep/b.js"]);
 });
+
+/**
+ * A lab with an `ssh` on the PATH that runs the command here, in a home folder
+ * per machine name, and notes what it was asked.
+ */
+function remoteLab(t, files) {
+  const l = lab(t, files);
+  mkdirSync(join(l.root, "bin"));
+  writeFileSync(
+    join(l.root, "bin/ssh"),
+    `#!/bin/sh
+[ "$1" = -t ] && shift
+[ "$1" = -- ] && shift
+host=$1
+shift
+echo "$host $*" >>"${l.root}/ssh.log"
+[ "$host" = down ] && { echo "ssh: cannot reach $host" >&2; exit 255; }
+mkdir -p "${l.root}/hosts/$host" && cd "${l.root}/hosts/$host" && HOME=$PWD exec sh -c "$*"
+`,
+    { mode: 0o755 },
+  );
+  l.env.PATH = `${join(l.root, "bin")}:${l.env.PATH}`;
+  l.far = (host, path) => join(l.root, "hosts", host, path);
+  return l;
+}
+
+test("plan says what would be sent, rebuilt and left, and warns", (t) => {
+  const l = lab(t, {
+    ".gitignore": "node_modules/\nout/\n",
+    a: "1234\n",
+    "config/api-token.json": "t\n",
+  });
+  l.put("node_modules/m", "m");
+  l.put("out/o", "o");
+  l.put(".env", "K=1");
+  const plan = JSON.parse(l.ok("--json", "plan", "--rule", "hidden a"));
+  assert.deepEqual(plan.rebuild, ["node_modules"]);
+  assert.deepEqual(plan.leave.sort(), [".env", "a", "out"]);
+  assert.deepEqual(plan.warnings, ["config/api-token.json"]);
+  assert.equal(plan.files, 2);
+  l.ok("new", ".", "--name", "c");
+  assert.match(l.ok("plan", "c"), /^send     3 files, \d+ bytes\n/);
+});
+
+test("send copies a checkout to another machine, and pull merges its changes back", (t) => {
+  const l = remoteLab(t, {
+    ".gitignore": "node_modules/\nout/\n",
+    a: "1\n2\n3\n4\n5\n6\n7\n8\n",
+    "d/it's here": "q\n",
+    gone: "x\n",
+  });
+  l.put("node_modules/m", "m");
+  l.put(".env", "K=1");
+  assert.equal(l.ok("send", "far", "--name", "c"), "c  ->  far:agent-checkouts/c");
+  const far = (p) => l.far("far", join("agent-checkouts/c", p));
+  assert.equal(readFileSync(far("d/it's here"), "utf8"), "q\n");
+  assert.ok(![".env", "node_modules", ".git"].some((p) => existsSync(far(p))));
+  assert.equal(l.ok("pull", "c"), "");
+
+  writeFileSync(far("a"), "one\n2\n3\n4\n5\n6\n7\n8\n");
+  writeFileSync(far("new"), "n\n");
+  rmSync(far("gone"));
+  mkdirSync(far("out"));
+  writeFileSync(far("out/built"), "b\n");
+  writeFileSync(far(".env"), "THEIRS=1\n");
+  l.edit("a", "1\n2\n3\n4\n5\n6\n7\neight\n");
+  assert.match(l.ok("pull", "c", "--dry-run"), /new/);
+  assert.ok(!existsSync(join(l.work, "new")));
+  assert.deepEqual(l.ok("pull", "c").split("\n").sort(), ["A\tnew", "D\tgone", "M\ta"]);
+  assert.equal(readFileSync(join(l.work, "a"), "utf8"), "one\n2\n3\n4\n5\n6\n7\neight\n");
+  assert.ok(!existsSync(join(l.work, "gone")) && !existsSync(join(l.work, "out")));
+  assert.ok(!existsSync(join(l.work, ".env")));
+  assert.equal(l.has("a"), "1\n2\n3\n4\n5\n6\n7\n8\n", "the folder waits for apply");
+  l.ok("apply", "c");
+  assert.equal(l.has("new"), "n\n");
+
+  // Both sides change one line.
+  writeFileSync(far("new"), "theirs\n");
+  l.edit("new", "mine\n");
+  assert.equal(l.run("pull", "c").status, 1);
+  assert.equal(
+    readFileSync(join(l.work, "new"), "utf8"),
+    "<<<<<<< checkout\nmine\n=======\ntheirs\n>>>>>>> far\n",
+  );
+  assert.match(l.run("apply", "c").stderr, /conflict markers/);
+});
+
+test("pull needs --force for what cannot be merged", (t) => {
+  const l = remoteLab(t, { bin: Buffer.from([0, 1]) });
+  l.ok("send", "far", "--name", "c");
+  writeFileSync(l.far("far", "agent-checkouts/c/bin"), Buffer.from([0, 2]));
+  l.edit("bin", Buffer.from([0, 3]));
+  assert.match(l.run("pull", "c").stderr, /cannot be merged/);
+  assert.deepEqual(readFileSync(join(l.work, "bin")), Buffer.from([0, 3]));
+  l.ok("pull", "c", "--force");
+  assert.deepEqual(readFileSync(join(l.work, "bin")), Buffer.from([0, 2]));
+});
+
+test("push brings the other machine up to date, unless it has its own changes", (t) => {
+  const l = remoteLab(t, { a: "1\n", "d/gone": "x\n" });
+  l.ok("new", ".", "--name", "c");
+  l.ok("attach", "c", "--to", "far");
+  l.ok("send", "c", "other:work/here");
+  assert.equal(l.run("send", "c", "far").status, 2);
+  l.edit("a", "2\n");
+  l.edit("new", "n\n");
+  rmSync(join(l.work, "d/gone"));
+  l.ok("push", "c");
+  for (const [host, path] of [
+    ["far", "agent-checkouts/c"],
+    ["other", "work/here"],
+  ]) {
+    assert.equal(readFileSync(l.far(host, `${path}/a`), "utf8"), "2\n");
+    assert.equal(readFileSync(l.far(host, `${path}/new`), "utf8"), "n\n");
+    assert.ok(!existsSync(l.far(host, `${path}/d/gone`)));
+  }
+  writeFileSync(l.far("far", "agent-checkouts/c/a"), "3\n");
+  l.edit("a", "4\n");
+  assert.match(l.run("push", "c", "--to", "far").stderr, /has changes of its own/);
+  assert.equal(readFileSync(l.far("far", "agent-checkouts/c/a"), "utf8"), "3\n");
+  l.ok("push", "--to", "other");
+  assert.equal(readFileSync(l.far("other", "work/here/a"), "utf8"), "4\n");
+  assert.match(l.run("pull", "c").stderr, /several places/);
+});
+
+test("send does not write over a folder, or take a machine name for an option", (t) => {
+  const l = remoteLab(t, { a: "1\n" });
+  l.put("unused", "u\n");
+  mkdirSync(l.far("far", "busy"), { recursive: true });
+  writeFileSync(l.far("far", "busy/keep"), "k");
+  l.ok("new", ".", "--name", "c");
+  assert.match(l.run("send", "c", "far:busy").stderr, /not empty/);
+  assert.deepEqual(readdirSync(l.far("far", "busy")), ["keep"]);
+  assert.equal(l.run("attach", "c", "--to=-oProxyCommand=x").status, 2);
+  assert.match(l.run("send", "c", "down").stderr, /cannot reach down/);
+  assert.match(l.run("pull", "c").stderr, /not sent/);
+});
+
+test("run --on runs the command on another machine and leaves nothing there", (t) => {
+  const l = remoteLab(t, { a: "1\n" });
+  const r = spawnSync(
+    BIN,
+    [
+      "run",
+      "--on",
+      "far",
+      "--",
+      "sh",
+      "-c",
+      'cat; cat a; echo "$1"; echo x >a; exit 7',
+      "sh",
+      "a 'b'",
+    ],
+    { cwd: l.src, env: l.env, input: "typed\n", encoding: "utf8" },
+  );
+  assert.deepEqual([r.status, r.stdout], [7, "typed\n1\na 'b'\n"], r.stderr);
+  assert.deepEqual(readdirSync(l.far("far", "agent-checkouts")), []);
+  assert.equal(l.ok("ls"), "");
+  assert.equal(l.has("a"), "1\n");
+  assert.equal(l.run("run", "--on", "down", "--", "true").status, 1);
+  assert.equal(l.ok("ls"), "");
+
+  l.ok("run", "--on", "far", "--name", "k", "--keep", "--", "sh", "-c", "echo 2 >a");
+  l.ok("pull", "k");
+  assert.equal(readFileSync(join(l.root, "work/k/a"), "utf8"), "2\n");
+});

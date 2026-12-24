@@ -100,6 +100,33 @@ ends the command first, and gives 130. The command is **not** confined: it can
 write elsewhere on the disk as you can. Use `code-agent` for programs you do not
 trust.
 
+## Other machines
+
+    checkout plan .                       what would be sent, rebuilt and left behind
+    checkout send fix-dates me@box        copy it to ~/agent-checkouts/fix-dates there
+    checkout send . me@box:work/dates     open one for this folder and send it there
+    checkout pull fix-dates --dry-run     what was changed there
+    checkout pull fix-dates               merge that into the checkout
+    checkout push fix-dates               copy what was changed here to there
+    checkout run --on me@box -- make      run in a copy there, deleted afterwards
+
+The other machine needs only `ssh` access, a POSIX shell and `tar`. **The copy
+is a full one**: every file is there when `send` ends, so it works without this
+Mac, and nothing is fetched later on first read as `ovnfs attach` does.
+
+- Secrets, hidden paths, ignored files, package folders and Git history are not
+  sent. `plan` lists them, and warns about sent files that look like credentials.
+  `attach . --to me@box` is another way to write `send`.
+- `pull` is a three-way merge into the checkout, from what both sides last had.
+  Conflicts are marked there (`--force` takes the other machine's file where
+  lines cannot be merged), and `apply` waits for them. `--from HOST` picks one of
+  several machines.
+- `push` leaves alone a machine that has changes of its own; `pull` them first.
+- `run --on` gives the command our input and output and its exit code. `--keep`
+  leaves the copy, linked for `pull`. Without a terminal, being stopped closes
+  the connection but may leave the command running there.
+- `rm` does not touch what was sent.
+
 ## Landing commits
 
 `apply --branch NAME` puts the commits made in the checkout on a branch of the
@@ -117,7 +144,7 @@ are.
 
 ## Not carried over from ovnfs
 
-Checkouts on other machines, sharing with a microVM, and Windows. A repository
+A mesh of machines, serving a checkout to others, and Windows. A repository
 inside the folder is left out and named when you open the checkout.
 
 `rm` deletes the files for good, so it asks for `--force` if changes were neither

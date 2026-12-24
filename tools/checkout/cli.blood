@@ -1,0 +1,201 @@
+namespace checkout
+
+@derive(cli.Command)
+@cli.Command(name: "checkout", version: "0.1.0")
+pub struct Cli {
+    @cli.Command(help: "Answer in JSON")
+    pub json: bool
+    pub command: Command
+}
+
+@derive(cli.Command)
+pub enum Command {
+    /// Open a private copy of a folder.
+    New {
+        @cli.Command(positional: true, default: ".")
+        dir: str,
+        name: Option<str>,
+        @cli.Command(help: "Start from this Git revision, not the files as they are")
+        rev: str = "",
+        @cli.Command(help: "Bring this ignored file or folder too", value_name: "PATH")
+        with: Vec<str>,
+        @cli.Command(help: "Start from this snapshot; its checkout may be gone", value_name: "SNAPSHOT")
+        from: Option<u64>,
+        @cli.Command(help: "Copy SRC to PATH in the checkout", value_name: "SRC:PATH")
+        take: Vec<str>,
+        @cli.Command(help: "`hidden`, `local` or `cache`, then a pattern", value_name: "LINE")
+        rule: Vec<str>,
+    },
+    /// Show which class a path gets, and which rule decided.
+    Explain {
+        @cli.Command(positional: true, value_name: "[DIR|CHECKOUT] PATH")
+        words: Vec<str>,
+        @cli.Command(help: "Try this rule too", value_name: "LINE")
+        rule: Vec<str>,
+    },
+    /// Show what was changed in a checkout.
+    Diff {
+        @cli.Command(positional: true)
+        name: str,
+        @cli.Command(short: "p", help: "The changed lines, not only the files")
+        patch: bool,
+        binary: bool,
+        @cli.Command(help: "Count from this snapshot, not from the start", value_name: "SNAPSHOT")
+        since: Option<u64>,
+    },
+    /// Save the files as they are now as a Git tree, and print its store and id.
+    Tree {
+        @cli.Command(positional: true)
+        name: str,
+    },
+    /// Merge the changes into the folder the checkout came from.
+    Apply {
+        @cli.Command(positional: true)
+        name: str,
+        @cli.Command(help: "Say what would be written, and write nothing")
+        dry_run: bool,
+        @cli.Command(help: "Where both sides changed a file that cannot be merged, use the checkout's")
+        force: bool,
+        @cli.Command(help: "Put the commits made in the checkout on this branch instead, and leave the files alone")
+        branch: Option<str>,
+    },
+    /// Remember the files as they are now, to fork from or compare with.
+    Snap {
+        @cli.Command(positional: true)
+        name: str,
+        @cli.Command(short: "m", help: "What this moment is", default: "")
+        label: str,
+    },
+    /// Open a second checkout that starts where this one is.
+    Fork {
+        @cli.Command(positional: true)
+        from: str,
+        name: Option<str>,
+        @cli.Command(help: "Start from this snapshot, not from the files as they are", value_name: "SNAPSHOT")
+        at: Option<u64>,
+    },
+    /// Run a command in a checkout that is deleted afterwards.
+    Run {
+        dir: str = ".",
+        @cli.Command(help: "Start from this Git revision, not the files as they are")
+        rev: str = "",
+        @cli.Command(help: "Bring this ignored file or folder too", value_name: "PATH")
+        with: Vec<str>,
+        name: Option<str>,
+        @cli.Command(help: "Copy SRC to PATH in the checkout", value_name: "SRC:PATH")
+        take: Vec<str>,
+        @cli.Command(help: "`hidden`, `local` or `cache`, then a pattern", value_name: "LINE")
+        rule: Vec<str>,
+        @cli.Command(help: "Do not delete the checkout")
+        keep: bool,
+        @cli.Command(help: "Run it on another machine, over ssh", value_name: "HOST")
+        on: Option<str>,
+        @cli.Command(positional: true, trailing_var_arg: true, value_name: "COMMAND")
+        words: Vec<str>,
+    },
+    /// List the checkouts, of one folder or of all, or the snapshots of one checkout.
+    Ls {
+        @cli.Command(positional: true)
+        dir: Option<str>,
+        @cli.Command(help: "Only those not worked in for this long, such as 2h or 7d", value_name: "DUR")
+        idle: Option<str>,
+        @cli.Command(help: "Only those without changes")
+        no_diff: bool,
+    },
+    /// Delete the checkouts that match all that is given. Snapshots stay.
+    Prune {
+        @cli.Command(positional: true)
+        dir: Option<str>,
+        @cli.Command(help: "Not worked in for this long, such as 2h or 7d", value_name: "DUR")
+        idle: Option<str>,
+        @cli.Command(help: "Without changes")
+        no_diff: bool,
+        @cli.Command(help: "Say what would be deleted, and delete nothing")
+        dry_run: bool,
+        @cli.Command(help: "Even those with changes that were not applied")
+        force: bool,
+    },
+    /// Search the files of a folder or checkout, except ignored ones.
+    Grep {
+        @cli.Command(positional: true)
+        pattern: str,
+        @cli.Command(positional: true, default: ".", value_name: "DIR|CHECKOUT")
+        within: str,
+        @cli.Command(help: "Only files whose path matches")
+        glob: Option<str>,
+        @cli.Command(short: "F", help: "The pattern is plain text")
+        fixed_strings: bool,
+        @cli.Command(short: "i", help: "Upper and lower case are the same")
+        ignore_case: bool,
+        @cli.Command(short: "C", help: "Lines around each match", value_name: "N")
+        context: Option<u64>,
+        @cli.Command(help: "Matching lines per file at most", value_name: "N")
+        max_count: Option<u64>,
+    },
+    /// List the paths of a folder or checkout that match a pattern.
+    Glob {
+        @cli.Command(positional: true)
+        pattern: str,
+        @cli.Command(positional: true, default: ".", value_name: "DIR|CHECKOUT")
+        within: str,
+        @cli.Command(long: "type", help: "file, dir or symlink", value_name: "TYPE")
+        kind: Option<str>,
+        @cli.Command(help: "This many at most", value_name: "N")
+        limit: Option<u64>,
+        @cli.Command(help: "Newest first")
+        mtime: bool,
+    },
+    /// Release a snapshot.
+    Drop {
+        @cli.Command(positional: true)
+        snapshot: u64,
+    },
+    /// Delete a checkout. Its snapshots stay.
+    Rm {
+        @cli.Command(positional: true)
+        name: str,
+        @cli.Command(help: "Even if it has changes that were not applied")
+        force: bool,
+    },
+    /// Show what sending a folder or checkout elsewhere would take and leave.
+    Plan {
+        @cli.Command(positional: true, default: ".", value_name: "DIR|CHECKOUT")
+        within: str,
+        @cli.Command(help: "`hidden`, `local` or `cache`, then a pattern", value_name: "LINE")
+        rule: Vec<str>,
+    },
+    /// Copy a checkout to another machine over ssh.
+    Send {
+        @cli.Command(positional: true, value_name: "[DIR|CHECKOUT] HOST[:PATH]")
+        words: Vec<str>,
+        @cli.Command(help: "The name of the checkout this opens for a folder")
+        name: Option<str>,
+    },
+    /// The same as `send`, with the machine given as an option.
+    Attach {
+        @cli.Command(positional: true, default: ".", value_name: "DIR|CHECKOUT")
+        within: str,
+        @cli.Command(value_name: "HOST")
+        to: str,
+        @cli.Command(help: "The name of the checkout this opens for a folder")
+        name: Option<str>,
+    },
+    /// Merge what was changed on another machine into the checkout here.
+    Pull {
+        @cli.Command(positional: true)
+        name: str,
+        @cli.Command(help: "Which machine, if it was sent to several", value_name: "HOST")
+        from: Option<str>,
+        @cli.Command(help: "Say what would change, and change nothing")
+        dry_run: bool,
+        @cli.Command(help: "Where a file cannot be merged, use the other machine's")
+        force: bool,
+    },
+    /// Copy what was changed here to the machines a checkout was sent to.
+    Push {
+        @cli.Command(positional: true)
+        name: Option<str>,
+        @cli.Command(help: "Only this machine", value_name: "HOST")
+        to: Option<str>,
+    },
+}

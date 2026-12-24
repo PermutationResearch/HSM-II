@@ -51,6 +51,8 @@ pub fn Places.fork(p: Places, r: Record, given: Option<str>, id: Option<u64>) ->
     record.name = name.clone()
     record.path = std.path.join(p.work, name)
     record.created = std.time.format_rfc3339(std.sys.Clock.wall())
+    // What was sent elsewhere stays linked to the first only.
+    record.remotes = []
     if kind_of(own) is .Some(_) || kind_of(record.path) is .Some(_) { fail Refused { why: "there is a checkout $name already", exit: 1 } }
     // Under a name no command accepts, until its record no longer names the first checkout.
     let half = std.path.join(p.state, ".fork-$name")
