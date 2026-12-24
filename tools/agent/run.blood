@@ -21,6 +21,7 @@ pub struct Job {
     /// Folders to take along that Git ignores, and what to run before all else.
     pub with: Vec<str> = []
     pub prepare: str = ""
+    pub tidy: str = ""
     /// This program's own path.
     pub me: str
 }
@@ -68,9 +69,21 @@ You are done when this command succeeds:
 It is run as soon as you stop, and you are shown its output if it fails.$far So there is no need to run it yourself. But it may not cover the task: before you stop, try your change with a short script on the case in the task and on the cases next to it (empty, repeated, at the limits, in another order), and compare each result with what the documentation or the task promises. End with one or two sentences on what you changed and anything left undone.")
 }
 
+/// Runs what brings the files into the project's form. Failing is like failing
+/// the check.
+pub fn Shop.in_form(s: Shop, command: str, seconds: u64) -> Ran needs { Machine } fails { Failed } {
+    let ran = s.run(["/bin/bash", "-c", command.clone()], seconds)?
+    append(s.log, "{\"at\":\"${std.time.format_rfc3339(std.sys.Clock.wall())}\",\"tidy\":${std.json.encode(command)},\"exit\":${ran.code},\"output\":${std.json.encode(clip(ran.text, 4_000))}}\n")?
+    ran
+}
+
 /// Runs the check, on the record. It gets a minute even when time is up.
 priv fn Shop.check(s: Shop, name: str, j: Saved, until: i64) -> Ran needs { Machine } fails { Failed } {
     let seconds = std.num.max((until - std.sys.Clock.wall().ns) / 1_000_000_000, 60).to_u64()
+    if !j.tidy.is_empty() {
+        let tidied = s.in_form(j.tidy, seconds)?
+        if tidied.code != 0 { return Ran { text: "This runs before the check and failed: ${j.tidy}\n${tidied.text}", ..tidied.clone() } }
+    }
     let ran = if j.e2b.is_empty() { s.run(["/bin/bash", "-c", j.check.clone()], seconds)? } else { s.run_far(name, j.e2b, j.check, seconds)? }
     append(s.log, "{\"at\":\"${std.time.format_rfc3339(std.sys.Clock.wall())}\",\"check\":${std.json.encode(j.check)},\"exit\":${ran.code},\"output\":${std.json.encode(clip(ran.text, 4_000))}}\n")?
     ran
@@ -90,6 +103,8 @@ pub struct Saved {
     pub second: str = ""
     pub helpers: u64 = 0
     pub think: str = ""
+    /// What runs before each check and may change files, such as a formatter.
+    pub tidy: str = ""
     /// The conversation so far, or empty.
     pub talk: str = ""
 }
@@ -136,9 +151,12 @@ pub fn servers_in(desk: str) -> str needs { Machine } {
 pub struct Place { pub name: str, pub desk: str, pub root: str }
 
 /// A new checkout of `dir`, and a folder of our own beside it.
-pub fn open_run(kind: str, dir: str, rev: str, with: [str]) -> Place needs { Machine } fails { Failed, std.sys.IoError } {
+pub fn open_run(kind: str, dir: str, rev: str, with: [str]) -> Place needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
     let name = fresh_name(kind)
-    let root = own_copy(dir, name, rev, with)?
+    let top = host(["git", "rev-parse", "--show-toplevel"], dir) ?? std.sys.Fs.resolve(dir)?
+    let there: Vec<str> = []
+    for w in with { if std.sys.Fs.exists(std.path.join(top, w)) ?? false { there.push(w.clone()) } else { std.sys.Stdio.eprintln("note: ${plain(w)} is not there, so it is not taken along") } }
+    let root = own_copy(dir, name, rev, there)?
     let desk = desk_of(name)
     std.sys.Fs.make_dir_all(std.path.parent(desk) ?? desk)?
     std.sys.Fs.create_dir_mode(desk, 448)?
@@ -173,7 +191,7 @@ pub fn run_job(j: Job) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, st
     let servers = if j.servers.is_empty() { "" } else { read_servers(j.servers)? }
     let at = open_run("agent", j.dir, j.rev, j.with)?
     if !servers.is_empty() { std.sys.Fs.write_atomic(std.path.join(at.desk, "mcp.json"), servers)? }
-    let saved = Saved { task: j.task.clone(), check: j.check.clone(), root: at.root.clone(), network: j.network, engine: j.engine, model: j.model.clone(), url: j.url.clone(), e2b: j.e2b.clone(), second: j.second.clone(), helpers: j.helpers, think: think_word(j.think)? }
+    let saved = Saved { task: j.task.clone(), check: j.check.clone(), root: at.root.clone(), network: j.network, engine: j.engine, model: j.model.clone(), url: j.url.clone(), e2b: j.e2b.clone(), second: j.second.clone(), helpers: j.helpers, think: think_word(j.think)?, tidy: j.tidy.clone() }
     if !j.prepare.is_empty() {
         std.sys.Stdio.eprintln("checkout: ${at.root}")
         prepare(at.name, at.root, j.network, j.prepare, j.limits.minutes)?

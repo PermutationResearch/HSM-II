@@ -18,6 +18,7 @@ pub struct Case {
     pub think: str = ""
     pub with: Vec<str> = []
     pub prepare: str = ""
+    pub tidy: str = ""
     /// For the pull request, or empty for ours.
     pub branch: str = ""
     /// A file with the headings its text must have, or empty.
@@ -36,6 +37,7 @@ priv struct Stage {
     wish: bool
     check: str
     prepare: str
+    tidy: str = ""
     branch: str
     heads: Vec<str>
     network: Network
@@ -201,7 +203,7 @@ pub fn issue(c: Case) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std
     std.sys.Stdio.eprintln("issue:    ${plain(i.title)}\ncheckout: ${at.root}")
     let p = Stage {
         draft: Draft { repo: home.nameWithOwner.clone(), number: i.number, source: source.clone(), root: at.root.clone(), into, body: "" },
-        title: i.title.clone(), told: i.told(), wish: c.wish, check: c.check.clone(), prepare: c.prepare.clone(), branch, heads,
+        title: i.title.clone(), told: i.told(), wish: c.wish, check: c.check.clone(), prepare: c.prepare.clone(), tidy: c.tidy.clone(), branch, heads,
         network: c.network, engine: c.engine, model: c.model.clone(), url: c.url.clone(), second: c.second.clone(), think,
     }
     p.keep(at.name)?
@@ -286,6 +288,8 @@ priv fn Stage.go(given: Stage, name: str, again: bool, budget: f64, until: i64, 
         }
         p.command = f.command.clone()
         p.tests = touched(name, "")?
+        // What it does to the test now is not a change to the test later.
+        if !p.tidy.is_empty() { let _ = shop.in_form(p.tidy, std.num.max((until - std.sys.Clock.wall().ns) / 1_000_000_000, 60).to_u64())? }
         p.mark = std.text.trim(checkout(["snap", name.clone(), "-m", "the test that shows the problem"])?)
         p.keep(name)?
     }
@@ -321,7 +325,7 @@ priv fn Stage.mending(p: Stage) -> Saved {
     let there = if p.tests.is_empty() { "" } else { "A test that fails because of it is there already: ${std.text.join(p.tests, ", ")}. Do not change that. " }
     let form = if p.heads.is_empty() { "" } else { " Give them these headings, each on a line of its own: ${std.text.join(p.heads, ", ")}." }
     let task = if p.wish { "Build what is asked for here, and no more than that.\n\n${p.told}\n\n${there}Your last sentences go into the pull request: say what you built and what you decided yourself.$form" } else { "Mend the fault in this report.\n\n${p.told}\n\n${there}Your last sentences go into the pull request: say what caused the fault and how you mended it.$form" }
-    Saved { task, check, root: p.draft.root.clone(), network: p.network, engine: p.engine, model: p.model.clone(), url: p.url.clone(), second: p.second.clone(), think: p.think.clone(), talk: p.talk.clone() }
+    Saved { task, check, root: p.draft.root.clone(), network: p.network, engine: p.engine, model: p.model.clone(), url: p.url.clone(), second: p.second.clone(), think: p.think.clone(), tidy: p.tidy.clone(), talk: p.talk.clone() }
 }
 
 /// What it said last, with all the headings a pull request needs here. It is

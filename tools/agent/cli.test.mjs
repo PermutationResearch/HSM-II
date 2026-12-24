@@ -1411,6 +1411,26 @@ test("an issue run: branch, headings, folders taken along, and what runs first",
   assert.deepEqual([fails.code, dirty.code, fails.asked.length], [2, 2, 0]);
 });
 
+test("a formatter runs before each check, and its work is part of the change", async (t) => {
+  const l = lab(t);
+  const f = forge(l);
+  // Fails on a tab, and puts a mark at the end of every script without one.
+  const tidy = `if grep -l "$(printf '\\t')" *.sh; then exit 4; fi; for x in *.sh; do grep -q '# tidy' $x || echo '# tidy' >> $x; done`;
+  const steps = [
+    ...mended.slice(0, 2),
+    ["edit", { path: "add.sh", old: "-", new: "\t+" }],
+    "Done.",
+    ["edit", { path: "add.sh", old: "\t+", new: "+" }],
+    "It adds.",
+  ];
+  const r = await f.issue(t, steps, "--tidy", tidy, "--with", "target");
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.err, /note: target is not there/);
+  const told = r.asked.map((q) => q.body.messages.at(-1).content).join("\n");
+  assert.match(told, /runs before the check and failed[^]*add\.sh/);
+  assert.match(r.out, /\+# tidy/);
+});
+
 test("an issue run that was cut off goes on where it was", async (t) => {
   const l = lab(t);
   const f = forge(l);

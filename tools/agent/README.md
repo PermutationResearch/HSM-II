@@ -312,9 +312,11 @@ from it. That is no guarantee: read the change before you say yes.
 `agent issue --resume NAME` goes on with a run that was cut off, before or after
 the fault was shown.
 
-For runs and issues, `--with target` takes a folder along that Git ignores,
+For runs and issues, `--with target` takes a folder along that Git ignores, if it is there,
 `--prepare "npm ci"` runs in the new checkout before all else, and `--think high`
 says how much to think.
+`--tidy "npx prettier --write ."` runs before each check, and what it changes is
+part of the change.
 
 `agent issue 12 --wish` builds something new that an issue asks for: the test
 that fails first shows that it is not there yet.
