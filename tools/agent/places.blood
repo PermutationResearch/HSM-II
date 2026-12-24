@@ -308,15 +308,17 @@ pub fn Provider.offered_with(p: Provider, key: str, seconds: u64) -> Vec<str> ne
 }
 
 /// `agent models`: what each server offers that we have a key for, or that runs here.
-pub fn list_models(only: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+pub fn list_models(of: str, only: str, json: bool) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
     let ours = own_part("models")?
+    let found: Vec<str> = []
     for n in names_in(ours) {
         let c = choose(n, "")?
-        if only.is_empty() || n.contains(only) { std.sys.Stdio.write_out("$n = ${c.place.name}/${c.model}${if c.think.is_empty() { "" } else { ":${c.think}" }}\n")? }
+        if of.is_empty() && !json && (only.is_empty() || n.contains(only)) { std.sys.Stdio.write_out("$n = ${c.place.name}/${c.model}${if c.think.is_empty() { "" } else { ":${c.think}" }}\n")? }
     }
     let any = false
     let enabled = scoped_list(own_part("enabledModels")?)
     for p in places()? {
+        if !of.is_empty() && p.name != of { continue }
         let here = on_this_mac(p.url)
         // `ollama/q` asks only that one.
         if place(only, "/", 0) is .Some(k) && only[0..k] != p.name { continue }
@@ -325,12 +327,16 @@ pub fn list_models(only: str) -> u8 needs { Machine, std.sys.Stdio } fails { Fai
         match got {
             .Ok(all) => for x in all {
                 let full = "${p.name}/$x"
-                if model_enabled(enabled, p.name, x) && (only.is_empty() || std.text.lower(full).contains(std.text.lower(only))) { any = true; std.sys.Stdio.write_out("${plain(full)}\n")? }
+                if model_enabled(enabled, p.name, x) && (only.is_empty() || std.text.lower(full).contains(std.text.lower(only))) {
+                    any = true
+                    if json { found.push("{\"provider\":${std.json.encode(p.name)},\"id\":${std.json.encode(x)}}") } else { std.sys.Stdio.write_out("${plain(full)}\n")? }
+                }
             },
             // Nothing runs there, which is usual.
             .Err(e) => if !here { std.sys.Stdio.eprintln("${p.name}: ${plain(one_line(e.why, 200))}") },
         }
     }
+    if json { std.sys.Stdio.write_out("[${std.text.join(found, ",")}]\n")? }
     if !any { std.sys.Stdio.eprintln("no server answered with such a model. `agent key add NAME` stores a key") }
     if any { 0 } else { 1 }
 }

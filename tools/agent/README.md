@@ -1227,4 +1227,6 @@ Python, `dbus-daemon` and `xrandr`; `desktop-extra.test.mjs` also `ffmpeg` and
 `-C`, `-l`, `-f`, `-c`, `--no-gitignore`). `agent worktree list|clear` shows and
 removes the private copies we keep (`clear` leaves those with changes unless
 `--all`), and `worktree add PATH [COMMIT]` adds a Git worktree. `agent mv FROM
-TO` moves a folder together with the chats that belong to it.
+TO` moves a folder together with the chats that belong to it. `models
+[ls|find|refresh|PROVIDER] [PATTERN] [--json]` and `session
+pack|unpack|import-claude` take omp's words.

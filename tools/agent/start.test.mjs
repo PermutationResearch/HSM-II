@@ -93,6 +93,23 @@ test("worktree adds through Git, and lists and clears our copies", (t) => {
   );
 });
 
+test("session takes omp's words for our sessions", (t) => {
+  const l = lab(t);
+  const out = l.run(["session", "pack", "chat-none"]);
+  assert.equal(out.status, 2);
+  assert.match(out.stderr, /chat-none/);
+});
+
+test("models takes omp's actions and answers in JSON", (t) => {
+  const l = lab(t);
+  mkdirSync(join(l.root, "config"));
+  writeFileSync(join(l.root, "config/config.json"), '{"models":{"quick":"ollama/q1"}}');
+  assert.match(l.run(["models", "quick"]).stdout, /^quick = ollama\/q1\n/);
+  assert.equal(l.run(["models", "find"]).status, 2);
+  assert.match(l.run(["models", "nowhere", "x"]).stderr, /no provider nowhere/);
+  assert.equal(l.run(["models", "ollama", "--json"]).stdout, "[]\n");
+});
+
 test("mv moves a folder and the chats that belong to it", (t) => {
   const l = lab(t);
   const desk = join(l.root, "state", "chat-1");

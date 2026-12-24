@@ -492,8 +492,11 @@ priv enum Command {
     },
     /// The models of every provider there is a key for, or that runs on this Mac.
     Models {
+        @cli.Command(positional: true, help: "ls, find, refresh, a provider, or part of a name")
+        first: str = "",
         @cli.Command(positional: true, help: "Only names with this in them")
-        only: str = "",
+        pattern: str = "",
+        json: bool = false,
     },
     /// Keys in the login keychain: list, add, remove.
     Key {
@@ -918,7 +921,7 @@ priv fn run(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.S
         .McpShare { key, keep } => share_server(key, keep, me)?,
         .BrowserKeep { chrome, folder, owner, near, far, args } => keep_browser(chrome, folder, Reachable { near, far }, owner.to_i32(), args)?,
         .BrowserRelay { what, dir, port } => match what { "install" => { relay_install(dir, port)?; 0 }, "serve" => relay_serve(dir)?, _ => fail Failed { why: "browser-relay install or serve" } },
-        .Models { only } => list_models(only)?,
+        .Models { first, pattern, json } => start_models(first, pattern, json)?,
         .Key { what, name, account } => manage_keys(what, name, account)?,
         .Gateway { what, bind, clients, no_auth, trust_proxy_headers, regenerate, json } => gateway(what, bind, clients, no_auth, trust_proxy_headers, regenerate, json, me)?,
         .Broker { what, name, account, bind, trust_proxy_headers, regenerate, via, dry_run, from_local, include_oauth, include_env, include_disabled, provider, json } => broker(BrokerWords { what: what.clone(), name: name.clone(), account: account.clone(), bind: bind.clone(), trust: trust_proxy_headers, again: regenerate, json, via: via.clone(), dry: dry_run, from_local, signs: include_oauth, env: include_env, provider: provider.clone(), off_too: include_disabled, me: me.clone() })?,
