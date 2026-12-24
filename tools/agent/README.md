@@ -678,6 +678,9 @@ is kept. Known secrets are taken out first, but not every secret can be known.
 - `bank.scope` is `project`, `all` or `both`; `bank.embed` is a model such as
   `ollama/nomic-embed-text`. `bank.ties`, `bank.voices`, `bank.judge` and `bank.cache`
   turn on more ways to search.
+- `hindsight.bank_prefix`, `retain_context` and `retain_mission` shape the bank and
+  what is told it; `auto_seed` makes missing mental models as a chat opens,
+  `model_chars` bounds what they add, and `debug` writes each request down.
 - `hindsight.scope` is the same; with `both` each memory has the project's tag. What
   cannot be sent waits on the disk for a week. `HINDSIGHT_API_URL` and the other
   variables of Hindsight go before the settings.
