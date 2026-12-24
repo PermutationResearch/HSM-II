@@ -313,7 +313,7 @@ pub fn Choice.road(c: Choice, live: bool) -> str {
         .Replies => "/responses",
         .Gemini => if live { "/models/${c.model}:streamGenerateContent?alt=sse" } else { "/models/${c.model}:generateContent" },
     }
-    "${c.place.url}$whose$end"
+    "${c.place.url}$whose$end${c.place.query}"
 }
 
 /// A part of an answer of Claude that is still growing.

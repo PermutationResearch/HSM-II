@@ -201,11 +201,36 @@ A schedule is started by launchd on a Mac and by cron on Linux.
 
 ### Providers, models and keys
 
-`--model anthropic/claude-opus-5-6` names the provider too. Known are anthropic,
-openai, google, deepseek, openrouter, groq, mistral, xai, together, fireworks,
-cerebras, moonshot, and on this Mac ollama, lmstudio, llamacpp, vllm and jan.
+`--model anthropic/claude-opus-5-6` names the provider too. About ninety are
+known by name, each with its address and key variable (the table is in
+[`makers.blood`](makers.blood)): anthropic, openai, google, azure, openrouter,
+groq, mistral, xai, deepseek, kilo, zai, minimax, vercel-ai-gateway,
+cloudflare-ai-gateway, stepfun, scaleway, verda, sarvam, opencode-zen, otari and
+so on, and on this Mac ollama, lmstudio (or lm-studio), llamacpp (or llama.cpp),
+vllm and jan. The addresses of the smaller ones come from public catalogues and
+their documents and were tried against stand-ins only. For helmcode,
+arkanecloud, yolo-auto and wafer-serverless we know no address: give it in
+`HELMCODE_BASE_URL` and the like.
+
+- Azure: `AZURE_OPENAI_RESOURCE_NAME` or `AZURE_OPENAI_BASE_URL`,
+  `AZURE_OPENAI_API_VERSION`, `AZURE_OPENAI_DEPLOYMENT_NAME_MAP`.
+- Anthropic Foundry: `CLAUDE_CODE_USE_FOUNDRY=1`, `FOUNDRY_BASE_URL`,
+  `ANTHROPIC_FOUNDRY_API_KEY`, `ANTHROPIC_CUSTOM_HEADERS`, and a client
+  certificate in `CLAUDE_CODE_CLIENT_CERT` and `CLAUDE_CODE_CLIENT_KEY`.
+  `NODE_EXTRA_CA_CERTS` adds an authority for every provider.
+- `ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL`, `OLLAMA_HOST`, `LITELLM_BASE_URL` and
+  the other `…_BASE_URL` variables put another address in place of ours.
+- `disabledProviders` and `enabledModels` in the settings take providers and
+  models out of use. An entry may hold only under some folders:
+  `{"path": "~/work", "providers": ["openai"]}`.
+
+GitHub Copilot, Cursor, Kiro, Devin, GitLab Duo and Muse Code have no public API
+with a key, only their vendor's own sign-in, so they are not here. For a plan of
+Claude or Codex use `--engine claude` or `--engine codex`.
+
 Anthropic, OpenAI (Responses) and Gemini are spoken to in their own way; the
-others as OpenAI's older chat interface. A chat may move from one to another.
+others mostly as OpenAI's older chat interface. A chat may move from one to
+another.
 
 Two clouds serve Claude under their own sign-in:
 
