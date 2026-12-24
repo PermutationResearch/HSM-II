@@ -835,3 +835,27 @@ test("read sums up a long code file and leaves ranges as they are", async (t) =>
   );
   assert.match(off.said[0], /step\(29\)/);
 });
+
+test("magic mode has a second model write what the first one asks for", async (t) => {
+  const write = (edits) => ({ say: JSON.stringify({ edits }) });
+  const l = await lab(t, [
+    { calls: [["edit", { input: "# a.js\nSet retries to 3.\n# b.js\nRename it.\n" }]] },
+    write([{ old_string: "retries = 9", new_string: "retries = 3" }]),
+    write([{ old_string: "retries = 1", new_string: "retries = 3" }]),
+    write([{ old_string: "nowhere", new_string: "x" }]),
+    write([{ old_string: "nowhere", new_string: "x" }]),
+    write([{ old_string: "nowhere", new_string: "x" }]),
+    { say: "done" },
+  ]);
+  config(l, { edit: { mode: "magic", magic: { model: "writer" } } });
+  put(l, "a.js", "let retries = 1;\nrun();\n");
+  put(l, "b.js", "keep();\n");
+  await l.pipe("go\n");
+  assert.equal(file(l, "a.js"), "let retries = 3;\nrun();\n");
+  assert.equal(file(l, "b.js"), "keep();\n");
+  assert.equal(l.asked[1].body.model, "writer");
+  assert.match(JSON.stringify(l.asked[2].body.messages), /not in the file/);
+  const said = answers(l)[0];
+  assert.match(said, /\[a\.js\] changed\n@@ line 1\n-let retries = 1;\n\+let retries = 3;/);
+  assert.match(said, /\[b\.js\] not applied: `nowhere` is not in the file/);
+});

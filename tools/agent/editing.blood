@@ -12,7 +12,7 @@ priv const PATCH_EDIT: str = r#"{"name":"edit","description":"Change one file by
 
 priv const LINE_EDIT: str = r#"{"name":"edit","description":"Change files by line numbers. `input` is one section for each file, headed `[PATH#TAG]` as `read` showed it. Operations, with the numbers of that reading: `PUT 4.=6:` replaces lines 4 to 6 with the rows below; `PUT <4:` and `PUT >4:` insert before and after line 4; `PUT >$:` appends; `CUT 4.=6` deletes. Rows below a `:` start with `+` and are the final text. `PUT 4*:` replaces the block that begins on line 4, and `CUT 4*` deletes it. `CUT 4.=6 @name` keeps the lines, and `PUT >9 @name` puts them there. `REM` deletes the file, `MV PATH` moves it. Change only lines that `read` showed you.","inputSchema":{"type":"object","required":["input"],"properties":{"input":{"type":"string"}}}}"#
 
-priv const EDIT_MODES: [str; 6] = ["sloppy", "replace", "patch", "hashline", "apply_patch", "none"]
+priv const EDIT_MODES: [str; 7] = ["sloppy", "replace", "patch", "hashline", "apply_patch", "magic", "none"]
 
 /// The mode in force: the one set for this model, `PI_EDIT_VARIANT`, then `edit.mode`.
 pub fn Shop.edit_mode(s: Shop) -> str needs { std.sys.Fs, std.sys.Env } {
@@ -26,7 +26,7 @@ pub fn Shop.edit_mode(s: Shop) -> str needs { std.sys.Fs, std.sys.Env } {
             if k.len() > longest && model.contains(std.text.lower(k)) { longest = k.len(); best = text_at(v, k) }
         }
     }
-    if one_of(EDIT_MODES, best) && best != "none" { return best }
+    if one_of(EDIT_MODES, best) && best != "none" && best != "magic" { return best }
     if one_of(EDIT_MODES, pinned) { return pinned }
     let set = knob_word(s.root, "edit", "mode", "sloppy")
     if one_of(EDIT_MODES, set) { set } else { "sloppy" }
@@ -34,7 +34,7 @@ pub fn Shop.edit_mode(s: Shop) -> str needs { std.sys.Fs, std.sys.Env } {
 
 /// The `edit` tool as the model is offered it, or none.
 pub fn edit_offer(mode: str) -> str {
-    match mode { "replace" => REPLACE_EDIT.clone(), "patch" => PATCH_EDIT.clone(), "hashline" => LINE_EDIT.clone(), "apply_patch" | "none" => "{\"name\":\"edit\"}", _ => SLOPPY_EDIT.clone() }
+    match mode { "replace" => REPLACE_EDIT.clone(), "patch" => PATCH_EDIT.clone(), "hashline" => LINE_EDIT.clone(), "apply_patch" | "none" => "{\"name\":\"edit\"}", "magic" => MAGIC_EDIT.clone(), _ => SLOPPY_EDIT.clone() }
 }
 
 /// Fails for a file a program wrote, which would write it again.
@@ -94,6 +94,7 @@ pub fn Shop.edit_call(s: Shop, input: str, mut far: Outside) -> str needs { Mach
     let v = std.json.Value.parse(input) ?? fail Failed { why: "edit was called with arguments that are not JSON" }
     if !(dig(v, ["input"]) is .Null) {
         let text = text_at(v, "input")
+        if mode == "magic" { return s.magic_edit(text, mut far)? }
         if mode == "hashline" && !text.contains("@@:open ") { return s.line_edit(text, mut far)? }
         if std.text.trim_start(text).starts_with("*** ") { return s.apply_patch("{\"patch\":${std.json.encode(text)}}")? }
         return s.sloppy_edit(text, mut far)?
