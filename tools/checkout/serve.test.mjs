@@ -27,7 +27,12 @@ import {
 import { connect, createServer } from "node:net";
 import { join } from "node:path";
 import test from "node:test";
-import { BIN, lab, mountTable, hasSmb, smb } from "./lab.mjs";
+import { BIN, lab, mountTable, hasSmb, smb, runningFor } from "./lab.mjs";
+
+// A Linux as it comes has no `mount_nfs`, and mounts by FUSE. What another
+// machine mounts from here is NFS, so it needs one.
+const hasNfs = existsSync("/sbin/mount_nfs");
+const needsNfs = { skip: !hasNfs };
 
 const FILES = { a: "hello\n", "d/b": "two\n" };
 
@@ -65,7 +70,8 @@ test("a mounted checkout takes reads, writes, renames, links and attributes", (t
   const l = mounts(t);
   l.ok("new", ".", "--name", "c", "--copy");
   l.ok("mount", "c", l.at);
-  assert.match(mountTable(), new RegExp(`127\\.0\\.0\\.1:/c/\\S+ on ${l.at} \\(nfs`));
+  const source = hasNfs ? "127\\.0\\.0\\.1:/c/\\S+ on" : "on";
+  assert.match(mountTable(), new RegExp(`${source} ${l.at} \\(${hasNfs ? "nfs" : "fuse"}`));
   const at = (p) => join(l.at, p);
   const under = (p) => readFileSync(join(l.work, p), "utf8");
   assert.deepEqual(readdirSync(l.at).sort(), [".git", "a", "d"]);
@@ -160,7 +166,7 @@ test("a lazy checkout shows the source as it was, without copying it", (t) => {
   l.put("big/data", "1");
   l.put(".env", "KEY=1");
   l.ok("new", ".", "--name", "c", "--lazy");
-  assert.match(mountTable(), new RegExp(` on ${l.work} \\(nfs`));
+  assert.match(mountTable(), new RegExp(` on ${l.work} \\(${hasNfs ? "nfs" : "fuse"}`));
   // The private folder holds no file of the source that nothing has changed.
   const upper = join(l.root, "state", "c", "upper");
   assert.ok(!existsSync(join(upper, "a")) && !existsSync(join(upper, "d/b")));
@@ -345,29 +351,33 @@ test("a linked machine's checkouts are listed and opened without copying files",
   assert.equal(l.ok("link"), "");
 });
 
-test("attach --lazy mounts a checkout on the other machine until it is stopped", async (t) => {
-  const l = await linked(t);
-  l.ok("new", ".", "--name", "c", "--lazy");
-  const child = spawn(BIN, ["attach", "c", "--to", `box:${l.far("seen")}`, "--lazy"], {
-    cwd: l.src,
-    env: l.env,
-    stdio: ["pipe", "pipe", "pipe"],
-  });
-  l.cleanup.push(() => child.kill());
-  const ended = new Promise((done) => child.on("exit", done));
-  await new Promise((done, failed) => {
-    child.stdout.on("data", (d) => String(d).includes("mounted") && done());
-    let said = "";
-    child.stderr.on("data", (d) => (said += d));
-    child.on("exit", (code) => failed(new Error(`ended with ${code}: ${said}`)));
-  });
-  assert.equal(readFileSync(l.far("seen/d/b"), "utf8"), "two\n");
-  writeFileSync(l.far("seen/a"), "written there\n");
-  assert.equal(l.ok("diff", "c"), "M\ta");
-  child.stdin.end();
-  assert.equal(await ended, 0);
-  assert.ok(!mountTable().includes(l.far("seen")));
-});
+test(
+  "attach --lazy mounts a checkout on the other machine until it is stopped",
+  needsNfs,
+  async (t) => {
+    const l = await linked(t);
+    l.ok("new", ".", "--name", "c", "--lazy");
+    const child = spawn(BIN, ["attach", "c", "--to", `box:${l.far("seen")}`, "--lazy"], {
+      cwd: l.src,
+      env: l.env,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    l.cleanup.push(() => child.kill());
+    const ended = new Promise((done) => child.on("exit", done));
+    await new Promise((done, failed) => {
+      child.stdout.on("data", (d) => String(d).includes("mounted") && done());
+      let said = "";
+      child.stderr.on("data", (d) => (said += d));
+      child.on("exit", (code) => failed(new Error(`ended with ${code}: ${said}`)));
+    });
+    assert.equal(readFileSync(l.far("seen/d/b"), "utf8"), "two\n");
+    writeFileSync(l.far("seen/a"), "written there\n");
+    assert.equal(l.ok("diff", "c"), "M\ta");
+    child.stdin.end();
+    assert.equal(await ended, 0);
+    assert.ok(!mountTable().includes(l.far("seen")));
+  },
+);
 
 test("ctl talks to the server, and its memory limit holds", (t) => {
   const l = mounts(t, { ...FILES, big: "x".repeat(300000) });
@@ -401,9 +411,9 @@ test("run --lazy runs a command in a mounted checkout and removes it", (t) => {
     "--",
     "sh",
     "-c",
-    '/sbin/mount | grep " on $PWD " && cat d/b && echo x > new',
+    '{ /sbin/mount 2>/dev/null || cat /proc/self/mounts; } | grep " $PWD " && cat d/b && echo x > new',
   );
-  assert.match(out, /\(nfs.*\ntwo$/s);
+  assert.match(out, hasNfs ? /nfs.*\ntwo$/s : /fuse.*\ntwo$/s);
   assert.ok(!mountTable().includes(l.root));
   assert.deepEqual(
     readdirSync(join(l.root, "work")).filter((n) => !n.startsWith(".")),
@@ -443,46 +453,50 @@ test("grep, glob and ls --idle leave a lazy checkout unmounted", (t) => {
   assert.ok(!mountTable().includes(l.work), "searching mounted it");
 });
 
-test("share shows a checkout to another machine, and the server refuses its writes", async (t) => {
-  const l = await linked(t);
-  l.ok("new", ".", "--name", "c");
-  const share = async (...extra) => {
-    const at = l.far(`seen${extra.join("")}`);
-    const child = spawn(BIN, ["share", "c", `box:${at}`, ...extra], {
-      cwd: l.src,
-      env: l.env,
-      stdio: ["pipe", "pipe", "pipe"],
-    });
-    l.cleanup.push(() => child.kill());
-    let said = "";
-    child.stderr.on("data", (d) => (said += d));
-    const ended = new Promise((done) => child.on("exit", done));
-    await new Promise((done, failed) => {
-      child.stdout.on("data", (d) => String(d).includes("mounted") && done());
-      child.on("exit", (code) => failed(new Error(`ended with ${code}: ${said}`)));
-    });
-    return { at, stop: () => (child.stdin.end(), ended) };
-  };
-  const ro = await share();
-  assert.equal(readFileSync(join(ro.at, "d/b"), "utf8"), "two\n");
-  assert.throws(() => writeFileSync(join(ro.at, "a"), "x"), /EROFS/);
-  assert.equal(await ro.stop(), 0);
-  const rw = await share("--rw");
-  writeFileSync(join(rw.at, "a"), "written there\n");
-  assert.equal(l.ok("diff", "c"), "M\ta");
-  assert.equal(await rw.stop(), 0);
+test(
+  "share shows a checkout to another machine, and the server refuses its writes",
+  needsNfs,
+  async (t) => {
+    const l = await linked(t);
+    l.ok("new", ".", "--name", "c");
+    const share = async (...extra) => {
+      const at = l.far(`seen${extra.join("")}`);
+      const child = spawn(BIN, ["share", "c", `box:${at}`, ...extra], {
+        cwd: l.src,
+        env: l.env,
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+      l.cleanup.push(() => child.kill());
+      let said = "";
+      child.stderr.on("data", (d) => (said += d));
+      const ended = new Promise((done) => child.on("exit", done));
+      await new Promise((done, failed) => {
+        child.stdout.on("data", (d) => String(d).includes("mounted") && done());
+        child.on("exit", (code) => failed(new Error(`ended with ${code}: ${said}`)));
+      });
+      return { at, stop: () => (child.stdin.end(), ended) };
+    };
+    const ro = await share();
+    assert.equal(readFileSync(join(ro.at, "d/b"), "utf8"), "two\n");
+    assert.throws(() => writeFileSync(join(ro.at, "a"), "x"), /EROFS/);
+    assert.equal(await ro.stop(), 0);
+    const rw = await share("--rw");
+    writeFileSync(join(rw.at, "a"), "written there\n");
+    assert.equal(l.ok("diff", "c"), "M\ta");
+    assert.equal(await rw.stop(), 0);
 
-  // Not only the mount option: a client that asks to write is refused too.
-  const { port } = JSON.parse(l.ok("--json", "serve", "status"));
-  writeFileSync(join(l.root, "state", "serve", "tickets", "abc"), "ro:c");
-  mkdirSync(l.at);
-  const options = `vers=3,tcp,port=${port},mountport=${port},noresvport,locallocks,soft,retrycnt=0`;
-  execFileSync("/sbin/mount_nfs", ["-o", options, "127.0.0.1:/c/abc", l.at]);
-  assert.equal(l.read("a"), "written there\n");
-  assert.throws(() => writeFileSync(join(l.at, "a"), "x"), /EROFS|EACCES|Read-only file system/);
-  assert.throws(() => rmSync(join(l.at, "a")), /EROFS|EACCES|Read-only file system/);
-  assert.equal(readFileSync(join(l.work, "a"), "utf8"), "written there\n");
-});
+    // Not only the mount option: a client that asks to write is refused too.
+    const { port } = JSON.parse(l.ok("--json", "serve", "status"));
+    writeFileSync(join(l.root, "state", "serve", "tickets", "abc"), "ro:c");
+    mkdirSync(l.at);
+    const options = `vers=3,tcp,port=${port},mountport=${port},noresvport,locallocks,soft,retrycnt=0`;
+    execFileSync("/sbin/mount_nfs", ["-o", options, "127.0.0.1:/c/abc", l.at]);
+    assert.equal(l.read("a"), "written there\n");
+    assert.throws(() => writeFileSync(join(l.at, "a"), "x"), /EROFS|EACCES|Read-only file system/);
+    assert.throws(() => rmSync(join(l.at, "a")), /EROFS|EACCES|Read-only file system/);
+    assert.equal(readFileSync(join(l.work, "a"), "utf8"), "written there\n");
+  },
+);
 
 const BIG = {
   "node_modules/p/i.js": "1\n",
@@ -747,7 +761,7 @@ function holding(t, proto) {
   return { l, disk, kill, at: (p) => join(l.at, p) };
 }
 
-test("held writes: fsync and close put them on disk, so a kill keeps them", (t) => {
+test("held writes: fsync and close put them on disk, so a kill keeps them", needsNfs, (t) => {
   const { l, disk, kill, at } = holding(t, "nfs");
   const fd = openSync(at("synced"), "w");
   writeSync(fd, "synced\n");
@@ -808,11 +822,10 @@ test(
   },
 );
 
-const nfsOnly = { skip: !existsSync("/sbin/mount_nfs") };
 // macOS makes and moves these files itself, and answers from a cache of names
 // when a program writes one: they are written by hand only elsewhere.
 const onMac = process.platform === "darwin";
-const byHand = { skip: nfsOnly.skip || onMac };
+const byHand = { skip: needsNfs.skip || onMac };
 
 /** A lab whose source tracks a `._` file of its own, with checkout `c`. */
 function sided(t) {
@@ -884,7 +897,7 @@ test("the ._ files of macOS work by name and are not files of the checkout", byH
   assert.ok(!existsSync(at("._d")));
 });
 
-test("git packs, repacks and checks in a mount with ._ files beside its packs", nfsOnly, (t) => {
+test("git packs, repacks and checks in a mount with ._ files beside its packs", needsNfs, (t) => {
   const l = sided(t);
   const git = (...a) => {
     const r = spawnSync("git", ["-C", l.work, "-c", "user.name=x", "-c", "user.email=x@x", ...a], {
@@ -976,7 +989,7 @@ test("extended attributes stay with a file that is moved or copied", { skip: !on
   assert.doesNotMatch(forked.stdout, /user\./);
 });
 
-test("what a mounted checkout borrows is seen 5 seconds after it changes", nfsOnly, async (t) => {
+test("what a mounted checkout borrows is seen 5 seconds after it changes", needsNfs, async (t) => {
   const l = mounts(t, { ...FILES, ...BIG });
   l.ok("new", ".", "--name", "c");
   const theirs = join(l.work, "node_modules/p/i.js");
@@ -987,7 +1000,7 @@ test("what a mounted checkout borrows is seen 5 seconds after it changes", nfsOn
   assert.equal(readFileSync(theirs, "utf8"), "changed\n");
 });
 
-test("`open: copy` in the settings or a project's rules makes `new` copy", nfsOnly, (t) => {
+test("`open: copy` in the settings or a project's rules makes `new` copy", needsNfs, (t) => {
   const l = mounts(t);
   l.env.XDG_CONFIG_HOME = join(l.root, "config");
   mkdirSync(join(l.env.XDG_CONFIG_HOME, "checkouts"), { recursive: true });
@@ -1010,7 +1023,7 @@ test("`open: copy` in the settings or a project's rules makes `new` copy", nfsOn
   assert.match(l.run("new", ".", "--name", "bad").stderr, /open is `mount` or `copy`/);
 });
 
-test("a mounted checkout of many files says that a copy reads faster", nfsOnly, (t) => {
+test("a mounted checkout of many files says that a copy reads faster", needsNfs, (t) => {
   const many = Object.fromEntries(Array.from({ length: 5001 }, (_, i) => [`m/${i}`, ""]));
   const l = mounts(t, many);
   assert.match(l.run("new", ".", "--name", "c").stderr, /5001 tracked files: `--copy`/);
@@ -1205,14 +1218,11 @@ for (const tool of ["launchctl", "systemctl"]) {
   });
 }
 
-/** The programs running for a state folder, by what they were started with. */
-const runningFor = (state) =>
-  spawnSync("pgrep", ["-f", "--", `--state ${state} `], { encoding: "utf8" }).stdout.trim();
+const later = () => new Promise((done) => setTimeout(done, 100));
 
 const gone = async (what, state) => {
-  for (let i = 0; i < 300 && runningFor(state); i++)
-    await new Promise((done) => setTimeout(done, 100));
-  assert.equal(runningFor(state), "", what);
+  for (let i = 0; i < 300 && runningFor(state).length; i++) await later();
+  assert.deepEqual(runningFor(state), [], what);
 };
 
 test("the server and a share end by themselves when their state folder goes", async (t) => {
@@ -1221,9 +1231,16 @@ test("the server and a share end by themselves when their state folder goes", as
   l.ok("serve", "start");
   l.ok("share", "c");
   const state = l.env.CHECKOUTS_STATE;
-  assert.equal(runningFor(state).split("\n").length, 2);
+  const server = JSON.parse(l.ok("--json", "serve", "status")).pid;
+  // Both are seen, or their being gone later would show nothing.
+  const seen = () =>
+    [" serve run", " share-serve "].every((p) => runningFor(state).some((l) => l.includes(p)));
+  for (let i = 0; i < 100 && !seen(); i++) await later();
+  assert.ok(seen(), `the server and the share:\n${runningFor(state).join("\n")}`);
   rmSync(state, { recursive: true, force: true });
   await gone("still running without a state folder", state);
+  // Asked of the system too, not only of the list of programs.
+  assert.throws(() => process.kill(server, 0), { code: "ESRCH" });
   assert.ok(!existsSync(state), "made anew");
 });
 
@@ -1265,7 +1282,8 @@ for (const tool of ["launchctl", "systemctl"]) {
 }
 
 for (const how of ["is killed", "is restarted"]) {
-  test(`a file open in a mount stays open when the server ${how}`, (t) => {
+  // A FUSE mount ends with its server, so only an NFS one keeps open files.
+  test(`a file open in a mount stays open when the server ${how}`, needsNfs, (t) => {
     const l = lab(t, { "d/a": "first\nsecond\n" });
     const path = l.ok("new", ".", "--name", "c").split("\n")[1].trim();
     const reading = openSync(join(path, "d/a"), "r");

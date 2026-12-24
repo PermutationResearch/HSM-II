@@ -39,3 +39,43 @@ test("send puts the program on a machine that lacks it, and says so where it can
   assert.ok(!existsSync(l.far("old", ".local/bin/checkout")));
   assert.equal(readFileSync(l.far("old", "agent-checkouts/c/a"), "utf8"), "1\n");
 });
+
+test("send, pull and push try again when the connection closes before they did anything", (t) => {
+  const l = remoteLab(t, { a: "1\n" });
+  l.ok("new", ".", "--name", "c", "--copy");
+  const there = (path) => readFileSync(l.far("far", join("there", path)), "utf8");
+  l.drop("before", "before");
+  l.ok("send", "c", "far:there", "--copy");
+  assert.equal(there("a"), "1\n");
+
+  writeFileSync(join(l.work, "a"), "2\n");
+  l.drop("before", "before");
+  l.ok("push", "c");
+  assert.equal(there("a"), "2\n");
+
+  writeFileSync(l.far("far", "there/b"), "theirs\n");
+  l.drop("before", "after");
+  l.ok("pull", "c");
+  assert.equal(readFileSync(join(l.work, "b"), "utf8"), "theirs\n");
+
+  // What may run twice is run again even if it had started.
+  writeFileSync(join(l.work, "a"), "3\n");
+  l.drop("after", "-", "after");
+  l.ok("push", "c");
+  assert.equal(there("a"), "3\n");
+
+  // Files that arrived are not sent twice: the folder is no longer empty.
+  const from = l.asked();
+  l.drop("-", "after");
+  const sent = l.run("send", "c", "far:again", "--copy");
+  assert.equal(sent.status, 1);
+  assert.match(sent.stderr, /nothing was sent|closed by remote host/);
+  assert.doesNotMatch(sent.stderr, /checkout-there|there already/);
+  assert.equal(l.asked(), from + 2);
+
+  // One that stays unreachable is given up on, with what `ssh` said.
+  l.drop("before", "before", "before", "before", "before", "before");
+  const given = l.run("push", "c");
+  assert.equal(given.status, 1);
+  assert.match(given.stderr, /on far: Connection to far closed by remote host\./);
+});

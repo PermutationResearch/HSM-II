@@ -7,7 +7,7 @@ import { lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync 
 import { connect } from "node:net";
 import { join } from "node:path";
 import { test } from "node:test";
-import { BIN, mountTable, remoteLab } from "./lab.mjs";
+import { BIN, mountTable, remoteLab, runningFor } from "./lab.mjs";
 
 const until = async (what, check) => {
   for (let n = 0; n < 100; n++) {
@@ -152,11 +152,12 @@ test("the link that send keeps ends when its state folder goes", async (t) => {
   l.ok("new", ".", "--name", "c", "--copy");
   l.ok("send", "c", "far");
   const state = l.env.CHECKOUTS_STATE;
-  const running = () =>
-    spawnSync("pgrep", ["-f", "--", `--state ${state} `], { encoding: "utf8" }).stdout.trim();
-  for (let i = 0; i < 100 && !running(); i++) await new Promise((done) => setTimeout(done, 100));
-  assert.ok(running(), "no link was kept");
+  const running = () => runningFor(state);
+  const linked = () => running().some((line) => line.includes(" link-serve "));
+  for (let i = 0; i < 100 && !linked(); i++) await new Promise((done) => setTimeout(done, 100));
+  assert.ok(linked(), "no link was kept");
   rmSync(state, { recursive: true, force: true });
-  for (let i = 0; i < 300 && running(); i++) await new Promise((done) => setTimeout(done, 100));
-  assert.equal(running(), "");
+  for (let i = 0; i < 300 && running().length; i++)
+    await new Promise((done) => setTimeout(done, 100));
+  assert.deepEqual(running(), []);
 });

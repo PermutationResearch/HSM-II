@@ -22,6 +22,12 @@ export const mountTable = () =>
     ? execFileSync("/sbin/mount", { encoding: "utf8" })
     : readFileSync("/proc/self/mounts", "utf8").replace(/^(\S+) (\S+) /gm, "$1 on $2 (");
 
+/** The programs running for a state folder, each as `PID what it was started with`. */
+export const runningFor = (state) =>
+  execFileSync("ps", ["-axww", "-o", "pid=,command="], { encoding: "utf8" })
+    .split("\n")
+    .filter((line) => line.includes(`--state ${state} `));
+
 /** Stops the server of a lab and takes away what is still mounted in it. */
 function unmountAll(root, env) {
   spawnSync(BIN, ["serve", "stop"], { env });
@@ -121,10 +127,24 @@ shift
 echo "$host $*" >>"${l.root}/ssh.log"
 [ "$host" = down ] && { echo "ssh: cannot reach $host" >&2; exit 255; }
 unset CHECKOUTS_DIR CHECKOUTS_STATE
-mkdir -p "${l.root}/hosts/$host" && cd "${l.root}/hosts/$host" && HOME=$PWD exec sh -c "$*"
+mkdir -p "${l.root}/hosts/$host" && cd "${l.root}/hosts/$host" || exit 1
+# Each line of \`drop\` says what becomes of one connection: it closes \`before\`
+# the command starts, or \`after\` it ran, or (\`-\`) holds.
+if [ -s "${l.root}/drop" ]; then
+  when=$(head -n 1 "${l.root}/drop")
+  sed 1d "${l.root}/drop" >"${l.root}/drop.left" && mv "${l.root}/drop.left" "${l.root}/drop"
+fi
+closed() { echo "Connection to $host closed by remote host." >&2; exit 255; }
+[ "$when" = before ] && closed
+[ "$when" = after ] && { HOME=$PWD sh -c "$*"; closed; }
+HOME=$PWD exec sh -c "$*"
 `,
     { mode: 0o755 },
   );
+  /** How the next connections go: see the stand-in above. */
+  l.drop = (...how) => writeFileSync(join(l.root, "drop"), how.map((h) => `${h}\n`).join(""));
+  /** How many connections were made. */
+  l.asked = () => readFileSync(join(l.root, "ssh.log"), "utf8").split("\n").length - 1;
   // The other machines have this build, not another `checkout` there may be.
   l.env.PATH = `${join(l.root, "bin")}:${dirname(BIN)}:${l.env.PATH}`;
   l.far = (host, path) => join(l.root, "hosts", host, path);

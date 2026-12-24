@@ -174,6 +174,9 @@ files come over the link as before (`upstream.log` there says why). With
   leaves the copy, linked for `pull`. Without a terminal, being stopped closes
   the connection but may leave the command running there.
 - `rm` does not delete what was sent.
+- A machine can be listed a moment before it can be reached. `send`, `push` and
+  `pull` try a connection that closes on them again for some seconds, where that
+  does no harm: the command there never started, or may be run twice.
 
 ## Server and mounts
 
@@ -217,7 +220,9 @@ with the real ones.
 `--json` works on `start` and `status`.
 
 Where there is no `mount_nfs`, as on most Linux systems, mounts are made by FUSE
-instead, lazy checkouts included, and `--proto` chooses.
+instead, lazy checkouts included, and `--proto` chooses. `attach --lazy` and
+`share HOST` still need `mount_nfs` on the other machine, so it has to be a Mac;
+`send` works with either.
 
 With `--proto fuse`, on Linux, the same server speaks the kernel's protocol on
 `/dev/fuse` and `fusermount3` mounts it as you. `ctl`, `unmount` and
@@ -577,4 +582,4 @@ more), three runs each: `new` 5.2 to 6.1 s, `rm` 0.2 to 0.3 s; `ovnfs new` took
     blood build -o checkout && node --test cli.test.mjs serve.test.mjs mesh.test.mjs update.test.mjs verbs.test.mjs fuse.test.mjs remotefs.test.mjs send.test.mjs linked.test.mjs smb.test.mjs
 
 `serve.test.mjs` mounts for real and starts an `sshd` of its own on 127.0.0.1.
-Last run on Linux only, with `mount_nfs` there standing for the one of macOS.
+Where there is no `mount_nfs`, mounts are by FUSE and what needs NFS is skipped.

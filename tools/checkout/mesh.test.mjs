@@ -160,6 +160,7 @@ test("send, pull, push and attach go to a member by its name", async (t) => {
   await settle(() => members(ann).every((m) => m.online), "bob did not come back");
 
   // `attach --lazy` mounts it there through the same way.
+  if (!existsSync("/sbin/mount_nfs")) return t.diagnostic("attach --lazy needs mount_nfs there");
   const seen = join(l.root, "bob/seen");
   const child = spawn(BIN, ["attach", "c", "--to", `bob:${seen}`, "--lazy"], {
     env: { ...l.env, ...ann.env },
