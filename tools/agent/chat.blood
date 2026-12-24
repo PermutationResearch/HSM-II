@@ -19,6 +19,8 @@ pub struct Wish {
     pub tools: str = ""
     /// Ask this at once.
     pub first: str = ""
+    /// It was cut off, and goes on with what it did.
+    pub restore: bool = false
     /// Keep nothing of the chat.
     pub fleeting: bool = false
     /// Another model that looks at every change, as ENGINE or ENGINE:MODEL.
@@ -78,7 +80,7 @@ priv fn chats(w: Wish, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, screen: 
         let t = open_talk(next)?
         let to = t.go_on(typed, View { screen }, mut input)?
         if to.nowhere() { break }
-        next = Wish { resume: to.name.clone(), model: "", think: "", first: to.first.clone(), dir: if to.dir.is_empty() { next.dir.clone() } else { to.dir.clone() }, ..w.clone() }
+        next = Wish { restore: false, resume: to.name.clone(), model: "", think: "", first: to.first.clone(), dir: if to.dir.is_empty() { next.dir.clone() } else { to.dir.clone() }, ..w.clone() }
     }
     0
 }
@@ -160,6 +162,8 @@ priv fn open_talk(w: Wish) -> Talk needs { Machine } fails { Failed, std.sys.IoE
     l.ask = w.set.stricter("ask")
     l.allow = w.set.list("chat", "allow")
     t.shop.keep_leaves(l)?
+    t.shop.keep_file("open", "${Posix.pid()}")?
+    if w.restore { t.restore()? }
     Person.at(std.path.parent(t.shop.log) ?? "")
     t.keep()?
     t
@@ -186,8 +190,9 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
     let next_at: i64 = 0
     while true {
         let text: str = ""
+        if t.first.is_empty() && next_post(t.mind.desk) is .Some(from) { t.first = from }
         if !t.first.is_empty() { text = t.first.clone(); t.first = ""; v.say("› ${plain(text)}\n")? } else if t.rounds > 0 && t.every == 0 && !t.broke { t.rounds -= 1; text = t.again_ask.clone(); v.say("› ${plain(text)}$DIM · ${t.rounds} more$OFF\n")? } else {
-            let got = if v.screen { type_line(mut line, typed, t.kept.root, commands, if t.every > 0 { next_at } else { 0 })? } else { match next_line(mut input)? { .Some(l) => Typed.Text { text: l.clone() }, .None => Typed.End } }
+            let got = if v.screen { type_line(mut line, typed, t.kept.root, t.mind.desk, commands, if t.every > 0 { next_at } else { 0 })? } else { match next_line(mut input)? { .Some(l) => Typed.Text { text: l.clone() }, .None => Typed.End } }
             match got {
                 .Text { text: said } => text = said.clone(),
                 .End => break,
@@ -212,6 +217,7 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
         if t.every > 0 && next_at == 0 { next_at = std.sys.Clock.wall().ns + t.every.to_i64() * 1_000_000_000 }
     }
     tell("clear", "", false)
+    let _ = try std.sys.Fs.remove(std.path.join(t.mind.desk, "open"))
     t.shop.end_jobs()
     for x in t.shop.end_crew() { v.say("${DIM}not merged: $x; see `checkout diff $x`$OFF\n")? }
     let _ = try std.sys.Fs.remove_tree(t.shop.scratch)
@@ -294,6 +300,7 @@ pub fn Talk.turn(mut t: Talk, text: str, mut v: View) needs { Machine, std.sys.S
     let brief = if t.kept.brief.is_empty() { "" } else { "${summed(t.kept.brief)}\n\n" }
     let prompt = "$brief${k.reminder()}${t.shop.crew_news()}${if t.directing() { DIRECTING } else { "" }}${if t.shop.looking { PLANNING } else { "" }}$text${t.attached(text, v)?}${if std.text.lower(text).contains("orchestrate") && t.shop.may_use("crew") && t.shop.helpers.most > 0 { ORCHESTRATE } else { "" }}"
     tell("working", text, false)
+    t.shop.keep_file("asking", text)?
     let at = t.messages.len()
     let era = t.mind.era()
     let mind = t.mind.clone()
@@ -315,6 +322,8 @@ pub fn Talk.turn(mut t: Talk, text: str, mut v: View) needs { Machine, std.sys.S
         .Err(e) => { v.rest()?; v.trouble = e.why.clone(); v.say("$RED${plain(e.why)}$OFF\n")?; tell("error", text, v.long()) },
     }
     append(std.path.join(t.mind.desk, "turns.jsonl"), "${std.json.encode(Exchange { asked: text.clone(), said: v.last.clone(), at, era })}\n")?
+    let _ = try std.sys.Fs.remove(std.path.join(t.mind.desk, "asking"))
+    t.name_it(mut v)
 }
 
 pub fn Talk.running(t: Talk) -> str needs { Machine } {
