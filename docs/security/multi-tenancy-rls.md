@@ -8,7 +8,7 @@ Until that inventory and exact-candidate proof exist, TM-03 in the
 [Company OS system threat and abuse model](company-os-threat-model.md) is the
 release posture: shared multi-tenant serving remains closed.
 
-## Current inventory (2026-12-21, migration head `20261221080000`)
+## Current inventory (2026-12-23, migration head `20261223010000`)
 
 The statements below come from a generated inventory, not from this plan.
 `scripts/company-os-tenant-isolation-inventory.mjs` reads the live catalog
@@ -24,15 +24,14 @@ silently go stale the way the 2026-05 table below did.
 
 | Coverage class       | Tables | Meaning today                                                                            |
 | -------------------- | -----: | ---------------------------------------------------------------------------------------- |
-| `enforced`           |    271 | RLS enabled with a policy, including 132 with `FORCE`                                    |
-| `structural_only`    |    256 | `company_id` exists, PostgreSQL enforces nothing                                         |
+| `enforced`           |    278 | RLS enabled with a policy, including 137 with `FORCE`                                    |
+| `structural_only`    |    254 | `company_id` exists, PostgreSQL enforces nothing                                         |
 | `derived_scope`      |      3 | no `company_id`; scoped through a join to a company-scoped parent (bead outbox children) |
 | `rls_without_policy` |      0 | would be an accidental deny-all                                                          |
 | `policy_without_rls` |      0 | would be an inert policy                                                                 |
 
-The inventory covers 530 scoped tables. The fresh PostgreSQL 16 database
-and the database upgraded from the previous migration produced the same
-table, policy and grant records. Both were disposable test databases.
+The inventory covers 535 scoped tables, read from a freshly migrated,
+disposable PostgreSQL 16 database.
 `company_erasure_outbox` (migration 20261013010000) is `structural_only` by
 design, like `company_deletion_receipts`, because its rows must outlive the
 deleted company's cascade and are drained when no tenant context exists. This inventory is historical evidence from the recorded migration
@@ -54,34 +53,46 @@ What `enforced` means now, and how it differs from the plan below:
   `hsm_review_ledger_owner` and `hsm_vcs_ledger_owner` as owners. The runtime, executor, reconciler, and read-only lanes are not
   owners, and none of the five lanes has `BYPASSRLS` or superuser. The only
   bypass role in the inventory is `hsm_admin`.
-- **One declared cross-tenant read.** `spend_events` carries a permissive
+- **Three declared cross-tenant policies.** `spend_events` carries a permissive
   `spend_events_global_read` policy (`USING (true)`) so analytics and
   reconciliation can read across companies; table grants decide which lanes
   may `SELECT`, and inserts stay tenant-bound
   (`migrations/20260911020000__spend_events_tenant_write_rls.sql`). The
-  contract test pins this as the only policy without a tenant predicate;
-  adding another means extending that allowlist in review.
+  contract test pins every policy without a tenant predicate; adding another
+  means extending that allowlist in review. The other two are
+  `company_orders` and `company_business_sources`
+  (`migrations/20261209010000__analytics_source_tenant_rls.sql`): the read-only
+  lane is bound to its company by a restrictive policy, but the runtime lane is
+  not, because some handlers set no tenant context. They count as `enforced`
+  above, yet for the runtime lane only the handler's `WHERE` clause isolates
+  them. `company_customer_source_records` had the same open policy, which
+  cancelled the isolation added three days later;
+  `migrations/20261223010000__restore_customer_source_isolation.sql` drops it.
 - **The historical exceptions list is wrong now.** `agent_bindings` has a
   `NOT NULL company_id` and is `structural_only`, not operator-scoped.
 
-The gap this inventory makes explicit: the 256 `structural_only` tables
+The gap this inventory makes explicit: the 254 `structural_only` tables
 (the 2026-05 baseline plus the tables added since) are isolated only by each
-handler's `WHERE` clause. 212 of them accept `INSERT`, `UPDATE`, or `DELETE`
+handler's `WHERE` clause. 210 of them accept `INSERT`, `UPDATE`, or `DELETE`
 from at least one runtime lane, and 8 have a nullable `company_id`
 (`company_command_execution_claims`, `company_command_execution_receipts`, `company_extension_kill_switches`, `company_mcp_connectors`, `company_passport_sessions`, `company_reputation_events`, `host_cli_auth_exchanges`, `human_access_events`). That, plus everything the inventory does not see, is
 what TM-03 calls unproven.
 
 ### Adversarial database-layer probes
 
-The latest isolated-schema probe at migration head `20260924020000` is recorded
-in [`2026-09-24T20-02-41Z-database-layer-probe.json`](../company-os/evidence/tenant-isolation/2026-09-24T20-02-41Z-database-layer-probe.json).
-It covered all 453 scoped tables in a freshly migrated database seeded with
-one synthetic company, membership, and preference event. All four serving
-lanes passed: zero absent-context or forged-context leaks and zero signed
-count mismatches. The runtime lane read seven enforced tables with signed
-context, so the positive check was not vacuous. Because the database held
-only synthetic probe rows, this result does not measure the breadth of
-structural-only exposure in a populated installation.
+The latest isolated-schema probe at migration head `20261223010000` is recorded
+in [`2026-12-23T18-16-21Z-database-layer-probe.json`](../company-os/evidence/tenant-isolation/2026-12-23T18-16-21Z-database-layer-probe.json).
+It covered all 535 scoped tables in a freshly migrated database that
+`scripts/company-os-tenant-isolation-probe-seed.sql` had filled with one row
+for each of two companies in every table that carries `company_id`. All four
+serving lanes passed: zero absent-context or forged-context leaks and zero
+signed count mismatches. With signed context the runtime lane read its own rows
+on 261 enforced tables and the read-only lane on 270. Seed before probing: on an
+empty database every lane passes without having read a row.
+
+With no context the runtime lane could still read 246 `structural_only` tables
+and the declared open ones. The rows are synthetic, so this measures the
+schema, not any installation's data.
 
 The 2026-09-15 probe used `scripts/company-os-tenant-isolation-probe.mjs` to read every scoped table as
 each of the four serving lanes under three contexts, inside rolled-back
@@ -109,7 +120,7 @@ HTTP handlers, so it does not close TM-03 for the structural-only tables.
 What this inventory does **not** establish, and what a shared-hosted release
 still needs from the exact candidate:
 
-- handler predicates on the 256 `structural_only` tables, and the adversarial
+- handler predicates on the 254 `structural_only` tables, and the adversarial
   forged-tenant, absent-context, wrong-role tests against every enforced table
   through the HTTP layer rather than through `psql`;
 - read paths that open a transaction without installing signed context: on an
