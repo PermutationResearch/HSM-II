@@ -36,8 +36,10 @@ async function credentialsCheck(
   try {
     const status = await auth.status();
     if (status.authenticated === true) {
-      const principal = typeof status.principal === "string" ? status.principal : "unknown principal";
-      const store = typeof status.credential_store === "string" ? status.credential_store : "unknown store";
+      const principal =
+        typeof status.principal === "string" ? status.principal : "unknown principal";
+      const store =
+        typeof status.credential_store === "string" ? status.credential_store : "unknown store";
       return { id: "credentials", ok: true, reason: `authenticated as ${principal} via ${store}` };
     }
   } catch (error) {
@@ -45,10 +47,18 @@ async function credentialsCheck(
   }
   const source = credentialSource();
   if (source === "environment") {
-    return { id: "credentials", ok: true, reason: "server credentials provided by the environment" };
+    return {
+      id: "credentials",
+      ok: true,
+      reason: "server credentials provided by the environment",
+    };
   }
   if (source === "auth_files") {
-    return { id: "credentials", ok: true, reason: "server credentials provided by Company OS auth files" };
+    return {
+      id: "credentials",
+      ok: true,
+      reason: "server credentials provided by Company OS auth files",
+    };
   }
   if (keychainFailure !== undefined) {
     return { id: "credentials", ok: false, reason: `credential check failed: ${keychainFailure}` };
@@ -56,11 +66,17 @@ async function credentialsCheck(
   return { id: "credentials", ok: false, reason: "not logged in; run `company-os login`" };
 }
 
-function bindingCheck(readBinding: () => { companyId: string; principalToken: string } | null): CliDoctorCheck {
+function bindingCheck(
+  readBinding: () => { companyId: string; principalToken: string } | null,
+): CliDoctorCheck {
   try {
     const binding = readBinding();
     if (binding) {
-      return { id: "active_company_binding", ok: true, reason: `active company ${binding.companyId}` };
+      return {
+        id: "active_company_binding",
+        ok: true,
+        reason: `active company ${binding.companyId}`,
+      };
     }
     return {
       id: "active_company_binding",
@@ -68,7 +84,11 @@ function bindingCheck(readBinding: () => { companyId: string; principalToken: st
       reason: "no active company selection; run `company-os company use <id-or-slug>`",
     };
   } catch (error) {
-    return { id: "active_company_binding", ok: false, reason: `binding check failed: ${failureMessage(error)}` };
+    return {
+      id: "active_company_binding",
+      ok: false,
+      reason: `binding check failed: ${failureMessage(error)}`,
+    };
   }
 }
 
@@ -91,19 +111,31 @@ export async function runCliDoctor(
   }
 
   if (!tools) {
-    checks.push({ id: "server_health", ok: false, reason: `no authenticated client: ${resolutionFailure}` });
+    checks.push({
+      id: "server_health",
+      ok: false,
+      reason: `no authenticated client: ${resolutionFailure}`,
+    });
   } else {
     try {
       await tools.company_os_health();
       checks.push({ id: "server_health", ok: true, reason: "canonical health route responded" });
     } catch (error) {
-      checks.push({ id: "server_health", ok: false, reason: `health route failed: ${failureMessage(error)}` });
+      checks.push({
+        id: "server_health",
+        ok: false,
+        reason: `health route failed: ${failureMessage(error)}`,
+      });
     }
   }
 
   let server: unknown = null;
   if (!tools) {
-    checks.push({ id: "authoritative_doctor", ok: false, reason: `no authenticated client: ${resolutionFailure}` });
+    checks.push({
+      id: "authoritative_doctor",
+      ok: false,
+      reason: `no authenticated client: ${resolutionFailure}`,
+    });
   } else {
     try {
       server = await tools.company_os_operator_utility({
@@ -111,16 +143,21 @@ export async function runCliDoctor(
         utility: "doctor",
         limit: command.limit,
       });
-      const payload = objectValue(server);
-      const serverChecks = Array.isArray(payload?.checks) ? payload.checks : [];
-      const failing = serverChecks.filter((check) => objectValue(check)?.ok !== true).length;
+      // Operator utilities answer in an envelope: the checks are in its payload.
+      const payload = objectValue(objectValue(server)?.payload);
+      const serverChecks = Array.isArray(payload?.checks) ? payload.checks.map(objectValue) : [];
+      const failing = serverChecks.filter((check) => check?.ok !== true);
       if (serverChecks.length === 0) {
-        checks.push({ id: "authoritative_doctor", ok: false, reason: "authoritative doctor returned no checks" });
-      } else if (failing > 0) {
         checks.push({
           id: "authoritative_doctor",
           ok: false,
-          reason: `${failing} authoritative check(s) failing; see the server payload`,
+          reason: "authoritative doctor returned no checks",
+        });
+      } else if (failing.length > 0) {
+        checks.push({
+          id: "authoritative_doctor",
+          ok: false,
+          reason: `${failing.length} authoritative check(s) failing: ${failing.map((check) => `${String(check?.id)}: ${String(check?.reason)}`).join("; ")}`,
         });
       } else {
         checks.push({
