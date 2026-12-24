@@ -8,7 +8,7 @@ namespace checkout
 /// As in package.blood and `@cli.Command`.
 pub const VERSION: str = "0.1.0"
 
-priv fn run_for(words: Vec<str>) -> Option<str> needs { Disk } {
+pub fn run_for(words: Vec<str>) -> Option<str> needs { Disk } {
     let cmd = std.sys.command(words[0])
     for i in 1..words.len() { std.sys.arg(mut cmd, words[i]) }
     cmd.stdout = .Capture
@@ -21,7 +21,7 @@ priv fn run_for(words: Vec<str>) -> Option<str> needs { Disk } {
 }
 
 /// The file this program was started from, wherever `PATH` found it.
-priv fn own_file() -> str needs { Disk } fails { Refused, std.sys.IoError } {
+pub fn own_file() -> str needs { Disk } fails { Refused, std.sys.IoError } {
     let given = program()?
     if given.contains("/") { return std.sys.Fs.resolve(given)? }
     for dir in std.text.split(std.sys.Env.var("PATH") ?? "", ":") {

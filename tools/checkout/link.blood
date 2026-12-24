@@ -33,7 +33,7 @@ priv fn Places.link_of(p: Places, host: str) -> Option<Link> needs { Disk } fail
 }
 
 /// What a command prints on the other machine.
-priv fn Places.answer(p: Places, host: str, script: str) -> str needs { Disk } fails { Refused, std.sys.IoError } {
+pub fn Places.answer(p: Places, host: str, script: str) -> str needs { Disk } fails { Refused, std.sys.IoError } {
     let file = std.path.join(p.state, "answer")
     p.there(host, script, "/dev/null", file)?
     let text = read(file)?

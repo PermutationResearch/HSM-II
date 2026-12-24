@@ -116,6 +116,12 @@ trust.
     checkout push fix-dates               copy what was changed here to there
     checkout run --on me@box -- make      run in a copy there, deleted afterwards
 
+A machine with no `checkout` (neither on its `PATH` nor in `~/.local/bin`) is
+given this one, at `~/.local/bin/checkout`, when it has the same system and
+processor as yours; else you are told to build it there. What `send` leaves is a
+folder of copied files, which `pull` and `push` work on. It is **not** a linked
+checkout as `ovnfs send` leaves; `share c HOST` mounts yours there instead.
+
 The other machine needs only `ssh` access, a POSIX shell and `tar`. **The copy
 is a full one**: every file is there when `send` ends, so it works without this
 Mac. `attach --lazy` (below) reads over the connection instead.
@@ -392,7 +398,7 @@ more), three runs each: `new` 5.2 to 6.1 s, `rm` 0.2 to 0.3 s; `ovnfs new` took
 
 ## Tests
 
-    blood build -o checkout && node --test cli.test.mjs serve.test.mjs mesh.test.mjs update.test.mjs verbs.test.mjs fuse.test.mjs remotefs.test.mjs
+    blood build -o checkout && node --test cli.test.mjs serve.test.mjs mesh.test.mjs update.test.mjs verbs.test.mjs fuse.test.mjs remotefs.test.mjs send.test.mjs
 
 `serve.test.mjs` mounts for real and starts an `sshd` of its own on 127.0.0.1.
 Last run on Linux only, with `mount_nfs` there standing for the one of macOS.

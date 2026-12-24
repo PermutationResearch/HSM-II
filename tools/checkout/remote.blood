@@ -66,6 +66,21 @@ priv fn Places.put(p: Places, r: Record, host: str, path: str) -> Remote needs {
     Remote { host: host.clone(), path: path.clone(), tree }
 }
 
+/// Puts this program on a machine that has no `checkout`, if it is one this
+/// program runs on; else says what to do there. The files go all the same.
+priv fn Places.install(p: Places, host: str) needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    let found = std.text.trim(p.answer(host, "if command -v checkout >/dev/null 2>&1 || [ -x \"$$HOME/.local/bin/checkout\" ]; then echo has; else uname -sm; fi")?)
+    if found == "has" { return }
+    let here = run_for(["uname", "-sm"]) ?? fail Refused { why: "uname does not run here" }
+    if found != here {
+        std.sys.Stdio.eprintln("$host has no checkout and is $found, not $here as here: build tools/checkout there and put `checkout` on its PATH")
+        return
+    }
+    let to = "\"$$HOME/.local/bin/checkout\""
+    p.there(host, "set -e; mkdir -p \"$$HOME/.local/bin\"; cat >$to.new; chmod 755 $to.new; mv $to.new $to", own_file()?)?
+    std.sys.Stdio.eprintln("put checkout on $host, at ~/.local/bin/checkout")
+}
+
 /// Sends a checkout to `HOST[:PATH]`, opening one first if a folder was given.
 pub fn Places.send(p: Places, within: str, to: str, name: Option<str>, json: bool) needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
     let parts = std.text.split(to, ":")
@@ -83,6 +98,7 @@ pub fn Places.send(p: Places, within: str, to: str, name: Option<str>, json: boo
     if path.starts_with("~/") { path = path[2..path.len()].clone() }
     if path.is_empty() || path.starts_with("-") || path.starts_with("~") { fail Refused { why: "not a folder to send to: $path" } }
     if !([x.host.clone() for x in r.remotes if x.host == host && x.path == path]).is_empty() { fail Refused { why: "${r.name} is at $host:$path already; `checkout push ${r.name}` updates it" } }
+    p.install(host)?
     let record = r.clone()
     record.remotes.push(p.put(r, host, path)?)
     p.save(record)?

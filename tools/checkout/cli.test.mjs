@@ -17,7 +17,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
-import { BIN, lab } from "./lab.mjs";
+import { BIN, lab, remoteLab } from "./lab.mjs";
 
 test("a checkout has the files as they are, packages, and no secrets", (t) => {
   const l = lab(t, {
@@ -721,31 +721,6 @@ test("glob lists paths by pattern, type, age and number", (t) => {
   l.edit("new.js", "n");
   assert.deepEqual(list("*.js", "c", "--type", "file"), ["new.js", "src/a.js", "src/deep/b.js"]);
 });
-
-/**
- * A lab with an `ssh` on the PATH that runs the command here, in a home folder
- * per machine name, and notes what it was asked.
- */
-function remoteLab(t, files) {
-  const l = lab(t, files);
-  mkdirSync(join(l.root, "bin"));
-  writeFileSync(
-    join(l.root, "bin/ssh"),
-    `#!/bin/sh
-[ "$1" = -t ] && shift
-[ "$1" = -- ] && shift
-host=$1
-shift
-echo "$host $*" >>"${l.root}/ssh.log"
-[ "$host" = down ] && { echo "ssh: cannot reach $host" >&2; exit 255; }
-mkdir -p "${l.root}/hosts/$host" && cd "${l.root}/hosts/$host" && HOME=$PWD exec sh -c "$*"
-`,
-    { mode: 0o755 },
-  );
-  l.env.PATH = `${join(l.root, "bin")}:${l.env.PATH}`;
-  l.far = (host, path) => join(l.root, "hosts", host, path);
-  return l;
-}
 
 test("plan says what would be sent, rebuilt and left, and warns", (t) => {
   const l = lab(t, {

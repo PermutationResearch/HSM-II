@@ -92,3 +92,28 @@ export function lab(t, files = {}, git = true) {
   }
   return l;
 }
+
+/**
+ * A lab with an `ssh` on the PATH that runs the command here, in a home folder
+ * per machine name, and notes what it was asked.
+ */
+export function remoteLab(t, files) {
+  const l = lab(t, files);
+  mkdirSync(join(l.root, "bin"));
+  writeFileSync(
+    join(l.root, "bin/ssh"),
+    `#!/bin/sh
+[ "$1" = -t ] && shift
+[ "$1" = -- ] && shift
+host=$1
+shift
+echo "$host $*" >>"${l.root}/ssh.log"
+[ "$host" = down ] && { echo "ssh: cannot reach $host" >&2; exit 255; }
+mkdir -p "${l.root}/hosts/$host" && cd "${l.root}/hosts/$host" && HOME=$PWD exec sh -c "$*"
+`,
+    { mode: 0o755 },
+  );
+  l.env.PATH = `${join(l.root, "bin")}:${l.env.PATH}`;
+  l.far = (host, path) => join(l.root, "hosts", host, path);
+  return l;
+}
