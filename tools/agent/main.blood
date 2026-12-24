@@ -742,6 +742,45 @@ priv enum Command {
         @cli.Command(short: "j")
         json: bool = false,
     },
+    /// The kinds of helper (`list`), and their files written out to change (`unpack`).
+    Agents {
+        @cli.Command(positional: true, help: "unpack")
+        what: str = "",
+        @cli.Command(short: "f", help: "Replace files that are there")
+        force: bool = false,
+        json: bool = false,
+        dir: str = "",
+        user: bool = false,
+        project: bool = false,
+    },
+    /// Run the system's bash, sh or zsh with these arguments.
+    Shim {
+        @cli.Command(positional: true)
+        program: str,
+        @cli.Command(positional: true)
+        args: Vec<str>,
+    },
+    /// Tidy what chats leave behind; only says what it would do without --apply. No chat is deleted.
+    Gc {
+        apply: bool = false,
+        json: bool = false,
+        @cli.Command(help: "The state folder to tidy")
+        agent_dir: str = "",
+        blobs: bool = false,
+        @cli.Command(help: "Move cold chats to archive/; naming one brings it back")
+        archive: bool = false,
+        wal: bool = false,
+        stale: bool = false,
+        compress: bool = false,
+        strip: bool = false,
+        cold_archive_after_days: f64 = -1.0,
+        retain_newest_global: f64 = -1.0,
+        retain_newest_per_cwd: f64 = -1.0,
+        stale_retain_newest: f64 = -1.0,
+        stale_retain_days: f64 = -1.0,
+        compress_after_days: f64 = -1.0,
+        strip_after_days: f64 = -1.0,
+    },
     /// Move a folder, and the chats that belong to it.
     Mv {
         @cli.Command(positional: true)
@@ -911,7 +950,12 @@ priv fn run(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.S
         .Debug { name } => debug_report(name)?,
         .Try { tool, input, dir, change } => try_tool(tool, input, dir, change)?,
         .Shell { dir, network, looking, run: command } => shell_here(dir, network_of(network)?, command, looking)?,
-        .Kinds { what } => manage_kinds(what)?,
+        .Kinds { what } => manage_kinds(what, "", false, false)?,
+        .Agents { what, force, json, dir, user, project } => {
+            if user && project { fail Failed { why: "--user or --project, not both" } }
+            manage_kinds(if what.is_empty() { "list" } else { what.clone() }, if !dir.is_empty() { dir.clone() } else if project { std.path.join(std.sys.Fs.resolve(".")?, ".agent/agents") } else { "" }, force, json)?
+        },
+        .Shim { program, args } => start_shim(program, args)?,
         .Predict { text, dir } => predict(std.sys.Fs.resolve(dir)?, text)?,
         .TinyModels { what, model, json } => tiny_models(what, model, json)?,
         .Say { text, file, voice, speed, out } => say_aloud(text, file, voice, speed, out)?,
@@ -948,6 +992,7 @@ priv fn run(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.S
         .Read { path } => start_read(path)?,
         .Grep { pattern, path, glob, limit, context, files, count: counted, no_gitignore } => start_grep(StartGrep { pattern: pattern.clone(), path: path.clone(), glob: glob.clone(), limit, context, files, count: counted, ignored: no_gitignore })?,
         .Worktree { what, path, commit, cwd, branch, force_branch, detach, quiet, all, dry_run, json } => start_worktree(StartTree { what: what.clone(), path: path.clone(), commit: commit.clone(), dir: cwd.clone(), branch: branch.clone(), force_branch: force_branch.clone(), detach, quiet, all, dry: dry_run, json })?,
+        .Gc { apply, json, agent_dir, blobs, archive, wal, stale, compress, strip, cold_archive_after_days, retain_newest_global, retain_newest_per_cwd, stale_retain_newest, stale_retain_days, compress_after_days, strip_after_days } => start_gc(StartGc { apply, json, state: agent_dir.clone(), blobs, archive, wal, stale, compress, strip, cold_days: cold_archive_after_days, global: retain_newest_global, per_folder: retain_newest_per_cwd, stale_newest: stale_retain_newest, stale_days: stale_retain_days, compress_days: compress_after_days, strip_days: strip_after_days })?,
         .Mv { source, destination, virtual } => start_move(source, destination, virtual)?,
         .Ps { action, name, value, all, json, plain, dir, follow, head, lines, grep, timeout, signal } => services(PsWords { action: action.clone(), name: name.clone(), value: value.clone(), all, json, plain, dir: dir.clone(), follow, head, lines, grep: grep.clone(), timeout, signal: signal.clone(), me: me.clone() })?,
         .Job { command, root, scratch, log, network, owner, name, looking, terminal, notify, also } => {
@@ -1006,7 +1051,7 @@ priv fn read_args(args: Vec<str>) -> (Cli, Vec<str>) needs { std.sys.Fs } fails 
 
 priv fn stoppable(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, std.sys.Signals, std.os.Libc, std.sys.Random, std.sys.Net } fails { Failed, std.sys.IoError } {
     if c.command is .Sessions { what, .. } && one_of(["share", "record", "play"], what) { return run(c, me, natives)? }
-    if c.command is .Chat { .. } | .Tools { .. } | .Post { .. } | .Config { .. } | .Key { .. } | .Mcp { .. } | .Pack { .. } | .Job { .. } | .Hand { .. } | .BrowserKeep { .. } | .BrowserRelay { .. } | .McpShare { .. } | .MemoryWork { .. } | .Say { .. } | .Login { .. } | .Logout { .. } | .Voice { .. } | .Predict { .. } | .TinyModels { .. } | .Shell { .. } | .Gateway { .. } | .Broker { .. } | .Relay { .. } | .Stats { .. } | .Bench { .. } | .IfBench { .. } | .WmBench { .. } | .SizeBench { .. } | .Room { .. } { return run(c, me, natives)? }
+    if c.command is .Chat { .. } | .Tools { .. } | .Post { .. } | .Config { .. } | .Key { .. } | .Mcp { .. } | .Pack { .. } | .Job { .. } | .Hand { .. } | .BrowserKeep { .. } | .BrowserRelay { .. } | .McpShare { .. } | .MemoryWork { .. } | .Say { .. } | .Login { .. } | .Logout { .. } | .Voice { .. } | .Predict { .. } | .TinyModels { .. } | .Shell { .. } | .Gateway { .. } | .Broker { .. } | .Relay { .. } | .Stats { .. } | .Bench { .. } | .IfBench { .. } | .WmBench { .. } | .SizeBench { .. } | .Room { .. } | .Shim { .. } { return run(c, me, natives)? }
     let watch = std.sys.Signals.open([.Int, .Term, .Hup])?
     defer { let _ = try std.sys.Signals.close(move watch) }
     let wanted = std.sync.Shared.new_atomic(false)

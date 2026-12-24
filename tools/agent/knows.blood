@@ -86,10 +86,11 @@ pub fn Knows.guides(k: Knows) -> str needs { std.sys.Fs, std.sys.Env } {
 
 /// The rules of a pack: one that always holds is given whole; the others are
 /// named, with what they are about, to be read when they fit.
-priv fn pack_guides(pack: str, mut out: str) needs { std.sys.Fs } {
+priv fn pack_guides(pack: str, mut out: str) needs { std.sys.Fs, std.sys.Env } {
     let listed: str = ""
     for f in pack_rules(pack) {
         let text = std.sys.Fs.read_text(f) ?? continue
+        if !rule_for_agent(text) { continue }
         // One with a `condition` is said when it is broken, and not before.
         if !head_value(text, "condition").is_empty() { continue }
         if head_value(text, "alwaysApply") == "true" { out.push("\n\nA rule of a pack, from $f:\n\n${clip(std.text.trim(body_of(text)), LONGEST_GUIDE)}"); continue }
@@ -169,6 +170,16 @@ pub struct Skill {
     pub own: bool = false
 }
 
+/// A rule with `agents: a, b` is only for those, by the name `--agent-name`
+/// gives this one.
+priv fn rule_for_agent(text: str) -> bool needs { std.sys.Env } {
+    let listed = std.text.trim_matches(head_value(text, "agents"), "[]")
+    if listed.is_empty() { return true }
+    let me = std.sys.Env.var("AGENT_NAME") ?? "main"
+    for one in std.text.split(listed, ",") { if std.text.trim_matches(std.text.trim(one), "\"'") == me { return true } }
+    false
+}
+
 /// One value from the head of a file.
 /// The rules of packs that have a `condition`, as patterns and what to say.
 pub fn pack_watches(root: str) -> Vec<Watch> needs { std.sys.Fs, std.sys.Env } {
@@ -178,7 +189,7 @@ pub fn pack_watches(root: str) -> Vec<Watch> needs { std.sys.Fs, std.sys.Env } {
             let text = std.sys.Fs.read_text(f) ?? continue
             let when = std.text.trim_matches(head_value(text, "condition"), "'")
             // Between double quotes a backslash is written twice.
-            if when.is_empty() { continue }
+            if when.is_empty() || !rule_for_agent(text) { continue }
             out.push(Watch { when: std.text.replace(when, "\\\\", "\\"), say: "A rule of a pack, from $f: ${clip(std.text.trim(body_of(text)), LONGEST_GUIDE)}" })
         }
     }
