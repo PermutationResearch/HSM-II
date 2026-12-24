@@ -34,6 +34,11 @@ priv fn bt_do_list() -> Vec<BtDo> {
         BtDo { name: "pip_corner", title: "Move Floating Pane to Next Corner", group: "Panes" },
         BtDo { name: "pip_hide", title: "Hide or Show Floating Pane", group: "Panes" },
         BtDo { name: "settings_pages", title: "All Settings", group: "Panes" },
+        BtDo { name: "hibernate_pane", title: "Hibernate Pane", group: "Panes" },
+        BtDo { name: "wake_pane", title: "Wake Pane", group: "Panes" },
+        BtDo { name: "tidy_tab_title", title: "Tidy Tab Title", group: "Panes" },
+        BtDo { name: "new_block_chooser", title: "New Block…", group: "Panes" },
+        BtDo { name: "start_at_login", title: "Start at Login: On or Off", group: "Panes" },
         BtDo { name: "waiting_cards", title: "Waiting Cards", group: "Agents" },
         BtDo { name: "mission_control", title: "Mission Control", group: "Panes" },
         BtDo { name: "parked_cards", title: "Parked Panes", group: "Panes" },
@@ -104,6 +109,13 @@ priv fn bt_do(mut app: BtApp, win_id: u64, n: u64, mux: view BtMux, now_ns: u64)
         "pip_corner" => if bt_pip_turn(mut app, false) is .Err(why) { bt_set_toast(mut app, win_id, why.clone(), now_ns) },
         "pip_hide" => if bt_pip_turn(mut app, true) is .Err(why) { bt_set_toast(mut app, win_id, why.clone(), now_ns) },
         "settings_pages" => bt_look_open(mut app, win_id, ["settings"], mux, now_ns),
+        "hibernate_pane" | "wake_pane" => match bt_hibernate(app, win_id, name == "wake_pane") { .Ok(said) => bt_set_toast(mut app, win_id, "The pane is ${said.trim()}", now_ns), .Err(why) => bt_set_toast(mut app, win_id, why.clone(), now_ns) },
+        "tidy_tab_title" => bt_tidy_title(mut app, win_id),
+        "new_block_chooser" => bt_look_open(mut app, win_id, ["choose"], mux, now_ns),
+        "start_at_login" => {
+            let on: bool = match bt_login_item(app, "status") { .Ok(s) => s == "on\n", .Err(_) => false }
+            match bt_login_item(app, if on { "off" } else { "on" }) { .Ok(said) => bt_set_toast(mut app, win_id, "Start at login is ${said.trim()}", now_ns), .Err(why) => bt_set_toast(mut app, win_id, why.clone(), now_ns) }
+        },
         "waiting_cards" => bt_look_open(mut app, win_id, ["cards", "waiting"], mux, now_ns),
         "mission_control" => bt_look_open(mut app, win_id, ["cards", "all"], mux, now_ns),
         "parked_cards" => bt_look_open(mut app, win_id, ["cards", "parked"], mux, now_ns),

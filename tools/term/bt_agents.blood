@@ -18,6 +18,11 @@ priv const BT_NOTICES: u64 = 200u64
 priv const BT_ASK_LINE: str = r##"
 __bt_ask() { "${CODE_AGENT_BIN:-code-agent}" ask "$*"; }
 if [[ -n "$ZSH_VERSION" ]]; then alias '?'='noglob __bt_ask'; else alias '?'=__bt_ask; fi
+# A bar while the line is typed; the chosen cursor while the command runs.
+__bt_bar() { printf '\033[6 q'; }
+__bt_own() { printf '\033[0 q'; }
+if [[ -n "$ZSH_VERSION" ]]; then precmd_functions+=(__bt_bar); preexec_functions+=(__bt_own)
+else PROMPT_COMMAND="${PROMPT_COMMAND:+$PROMPT_COMMAND;}__bt_bar"; PS0="${PS0-}"'\033[0 q'; PS0="${PS0//\\033/$'\033'}"; fi
 "##
 
 /// A login shell starts it, so that it is found as the person's shell finds it.

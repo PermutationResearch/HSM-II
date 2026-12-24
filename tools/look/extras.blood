@@ -286,3 +286,21 @@ pub fn remember_commit(mut s: State, was: str, now: str) {
     s.done.push(.Run { go: ["reset", "--soft", was.clone()], back: ["reset", "--soft", now.clone()] })
     s.undone = []
 }
+
+/// The kinds of block a person can open: the words `bterm ctl` takes for each.
+pub fn choices() -> Vec<Row> {
+    [Row { text: "Shell", place: .Choice("do new_block") },
+     Row { text: "Files", place: .Choice("look .") },
+     Row { text: "Changes", place: .Choice("look changes") },
+     Row { text: "Find a file", place: .Choice("look find") },
+     Row { text: "Processes", place: .Choice("look processes") },
+     Row { text: "Agent chat", place: .Choice("do agent_chat") },
+     Row { text: "Agent jobs", place: .Choice("do agent_jobs") }]
+}
+
+pub fn choose(words: str) -> str needs { Disk } fails { Failed } {
+    let bterm = std.sys.Env.var("HSM_BTERM") ?? fail Failed { why: "This works inside Blood Terminal" }
+    let args: Vec<str> = ["ctl"]
+    for w in std.text.split(words, " ") { args.push(w.clone()) }
+    said_by("/", bterm, args.view_of(), 0)?
+}

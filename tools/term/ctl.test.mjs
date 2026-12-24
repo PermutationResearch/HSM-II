@@ -10,6 +10,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  statSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -1046,4 +1047,80 @@ test("every setting has a page, and one chosen there applies", { skip }, async (
   await shows(m, page, "New value of scroll_speed");
   m.ok("type", page, "7", "--enter");
   await until(() => /^scroll_speed = 7$/m.test(m.ok("settings")), "the setting");
+});
+
+test("a pane is hibernated and woken", { skip }, async (t) => {
+  const m = machine(t);
+  await m.start();
+  const file = path.join(m.root, "ticks");
+  writeFileSync(file, "");
+  await shows(m, "1.1", "$");
+  m.ok("type", "1.1", `while true; do echo . >> '${file}'; sleep 0.1; done`, "--enter");
+  await until(() => statSync(file).size > 4, "ticks");
+  assert.equal(m.ok("hibernate", "1.1"), "asleep");
+  await sleep(300);
+  const still = statSync(file).size;
+  await sleep(600);
+  assert.equal(statSync(file).size, still);
+  assert.equal(m.ok("wake", "1.1"), "awake");
+  await until(() => statSync(file).size > still, "ticks again");
+});
+
+test("the cursor is a bar at a prompt and not while a command runs", { skip }, async (t) => {
+  const m = machine(t);
+  await m.start();
+  for (const shell of ["/bin/bash", "/usr/bin/zsh"]) {
+    if (!existsSync(shell)) continue;
+    m.ok("set", "shell", shell);
+    const tab = m.ok("new-tab");
+    await until(() => m.ok("cursor").startsWith("bar"), `a bar at the ${shell} prompt`);
+    m.ok("type", tab, "sleep 3", "--enter");
+    await until(() => m.ok("cursor").startsWith("block"), `a block while ${shell} runs`);
+  }
+});
+
+test("widgets are lines under the side list", { skip }, async (t) => {
+  const m = machine(t);
+  agent(m);
+  mkdirSync(path.join(m.root, ".git"));
+  writeFileSync(path.join(m.root, ".git/HEAD"), "ref: refs/heads/plum\n");
+  await m.start();
+  m.ok("set", "tabs", "side");
+  m.ok("set", "widgets", "branch clock usage");
+  await run(m, "1.1", `cd '${m.root}'; printf '\\033]7;file://%s\\007' "$PWD"`, "$");
+  await until(() => m.ok("side").includes("⎇ plum"), `the branch in ${m.ok("side")}`);
+  await until(() => m.ok("side").includes("agent usage"), "the usage");
+  assert.match(m.ok("side"), /\d\d:\d\d/);
+});
+
+test("the agent suggests a tab name, and the app can start at login", { skip }, async (t) => {
+  const m = machine(t);
+  const bin = path.join(m.root, "namer");
+  writeFileSync(bin, "#!/bin/sh\necho Tidy Name\n");
+  chmodSync(bin, 0o755);
+  m.env.CODE_AGENT_BIN = bin;
+  await m.start();
+  m.ok("do", "tidy_tab_title");
+  await until(() => m.panes()[0].tab_name === "Tidy Name", "the name");
+
+  const plist = path.join(m.root, "Library/LaunchAgents/dev.hsm.bterm.plist");
+  assert.equal(m.ok("login-item"), "off");
+  assert.equal(m.ok("login-item", "on"), "on");
+  assert.match(readFileSync(plist, "utf8"), /<key>RunAtLoad<\/key><true\/>/);
+  assert.equal(m.ok("login-item", "off"), "off");
+  assert.ok(!existsSync(plist));
+});
+
+test("a new block is chosen from a list", { skip }, async (t) => {
+  const m = machine(t);
+  await m.start();
+  m.ok("do", "new_block_chooser");
+  const chooser = await focused(m);
+  await shows(m, chooser, "Processes");
+  m.ok("type", chooser, "/Agent jobs", "--enter");
+  m.ok("type", chooser, "", "--enter");
+  await until(
+    () => m.panes().length === 2 && !m.panes().some((p) => `${p.window}.${p.pane}` === chooser),
+    "the chosen block in its place",
+  );
 });

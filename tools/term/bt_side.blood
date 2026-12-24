@@ -62,6 +62,7 @@ priv fn bt_side_rows(m: BtWinModel) -> Vec<BtSideRow> {
             out.push(BtSideRow { session: s.session.clone(), tab: .Some(i), title: bt_numbered(m.cfg, mut number, bt_saved_tab_name(s.tabs[i], i, m.home)) })
         }
     }
+    for line in m.side_widgets { out.push(BtSideRow { session: m.session.clone(), title: line.clone() }) }
     out
 }
 

@@ -132,6 +132,12 @@ It takes `bterm` from a clone of github.com/anomalyco/blood in
 - "Picture in Picture" floats the pane in a small window above the others
   ("Dock Floating Pane" brings it back; corners and hide have their own entries).
   `bterm ctl pip [PANE]`, `dock`, `pip-corner`, `pip-hide`.
+- "Hibernate Pane" and "Wake Pane" stop and continue the pane's programs.
+- With shell integration the cursor is a bar at a zsh or bash prompt.
+- `widgets = "dir branch clock load usage"` puts those lines under the side list.
+- "Tidy Tab Title" takes a name from the agent. "New Block…" lists the kinds of
+  block; bind `new_block_chooser` to a tab or split key to be asked every time.
+- "Start at Login: On or Off" (`bterm ctl login-item`) writes a LaunchAgent.
 - "All Settings" lists every setting in pages; Enter changes one.
 - `bterm ctl closed` lists what was closed; `reopen N` brings that one back.
 - Notes sent with OSC 9 or OSC 777 come as notifications when the pane is out of

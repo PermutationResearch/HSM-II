@@ -526,6 +526,14 @@ priv fn bt_ctl_run(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64) -
             if verb == "pip" { bt_pip(mut app, here, mux, now_ns)? } else { bt_dock(mut app, mux, now_ns)? }
             bt_done("")
         },
+        "hibernate" | "wake" => {
+            if !first.is_empty() {
+                let (at, pane) = bt_pane_numbered(app.wins.view_of(), first) ?? return bt_refuse("there is no pane $first")
+                bt_go_to(mut app, at, pane, mux, now_ns)
+            }
+            bt_hibernate(app, bt_ctl_window(app) ?? win_id, verb == "wake")
+        },
+        "login-item" => bt_login_item(app, if first.is_empty() { "status" } else { first }),
         "pip-corner" | "pip-hide" => bt_pip_turn(mut app, verb == "pip-hide"),
         // Every setting with its value, as the config file writes them.
         "settings" => bt_done(cfg_render_toml(app.cfg)),

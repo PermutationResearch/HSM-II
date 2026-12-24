@@ -41,6 +41,11 @@ priv struct BtExtra {
     notices: Vec<BtNotice> = [],
     /// Text for a chat that has not drawn anything yet, by its kept program.
     held_for: str = "",
+    /// When the widgets that run a program are next looked up, and what they said.
+    widgets_ns: u64 = 0,
+    usage_ns: u64 = 0,
+    clock: str = "",
+    load: str = "",
     /// The window of the floating pane (0 none), the one it came from, its corner.
     pip: u64 = 0,
     pip_home: u64 = 0,
