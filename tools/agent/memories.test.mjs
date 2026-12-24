@@ -426,6 +426,47 @@ test("a Hindsight server is asked and told, with the project's tag", async (t) =
   assert.match(back.out, /x: Doors/);
 });
 
+test("the names of a Hindsight bank, what it is told of itself, and what is written down", async (t) => {
+  const h = await far(t, ({ method, path }) =>
+    path.endsWith("/mental-models") && method === "GET"
+      ? { items: [{ id: "x", name: "Doors", content: "door ".repeat(400) }] }
+      : {},
+  );
+  const l = await mind(
+    t,
+    {
+      memory: { kind: "hindsight" },
+      hindsight: {
+        server: h.url,
+        every: 1,
+        bank_prefix: "team",
+        retain_context: "workshop",
+        retain_mission: "keep colours",
+        auto_seed: true,
+        model_chars: 600,
+        debug: true,
+      },
+    },
+    calling([]),
+  );
+  const r = await l.pipe("which door?\n");
+  assert.equal(r.code, 0, r.err);
+  const system = l.chats()[0].body.messages[0].content;
+  assert.match(system, /## Doors/);
+  assert.ok(system.length - system.indexOf("## Doors") < 900, "the models are cut short");
+  const kept = () => h.asked.find((x) => x.method === "POST" && x.path.endsWith("/memories"));
+  await until(kept, "the server to be told");
+  assert.equal(kept().path, "/v1/default/banks/team-agent/memories");
+  assert.equal(kept().body.items[0].context, "workshop");
+  assert.equal(h.asked.find((x) => x.method === "PUT").body.retain_mission, "keep colours");
+  await until(
+    () => h.asked.some((x) => x.method === "POST" && x.path.endsWith("/mental-models")),
+    "the models to be made",
+  );
+  const log = readFileSync(join(l.root, "state", "shared", "memory", "hindsight.log"), "utf8");
+  assert.match(log, /POST \/memories/);
+});
+
 /** Makes a chat look as old as so many hours. */
 const age = (l, name, hours) => {
   const when = Date.now() / 1000 - hours * 3600;

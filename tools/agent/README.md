@@ -152,20 +152,23 @@ forbidden, never what is allowed.
 
 Parts of `config.json`, with what is done when they are unset.
 
-| Part                            | What it sets                                                                                                                                   |
-| ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| `retry`                         | 10 tries with backoff and `Retry-After`; `fallback_chains` from a model or `provider/*` to stand-ins; `wait_for_usage_reset`                   |
-| `loop_guard`, `tool_loop_guard` | An answer that repeats itself is stopped; the same call 5 times is pointed out                                                                 |
-| `compaction`                    | Thresholds, per model too; `method_order` of `shake`, `soft`, `handoff` and `remote` (`remote_endpoint`); superseded reads are dropped         |
-| `sampling`, `tier`              | `temperature`, `top_p`, `top_k`, `min_p`, penalties, `text_verbosity`, `openrouter_variant`, service tiers                                     |
-| `advisor`                       | With `enabled` and a `model` (or `advisor` of `models`), a second model reads each turn and can send the agent on                              |
-| `prewalk`                       | With `enabled`, plan with the chat's model and hand to `into` (or `smol` of `models`) at the first change; `/prewalk`                          |
-| `task`                          | `max_concurrency`, `disabled_agents`, `agent_model_overrides`, `soft_request_budget` (by kind too), `max_runtime_ms`                           |
-| `keywords`                      | `ultrathink`, `chillax`, `orchestrate`, `workflowz` and `jevify` as words of their own                                                         |
-| `chat`                          | `personality`, `model_in_prompt`, `workspace_tree`, `skillful`, `thinking_budgets`, `omit_thinking`; thoughts are shown unless `hide_thinking` |
-| `todo`, `plan`, `goal`, `ttsr`  | `enabled: false` turns each off; `plan.default_on_startup` begins in plan mode                                                                 |
+| Part                            | What it sets                                                                                                                                          |
+| ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `retry`                         | 10 tries with backoff and `Retry-After`; `fallback_chains` from a model or `provider/*` to stand-ins; `wait_for_usage_reset`                          |
+| `loop_guard`, `tool_loop_guard` | An answer that repeats itself is stopped; the same call 5 times is pointed out                                                                        |
+| `compaction`                    | Thresholds, per model too; `method_order` of `shake`, `soft`, `handoff`, `remote` (`remote_endpoint`) and `snapcompact`; superseded reads are dropped |
+| `sampling`, `tier`              | `temperature`, `top_p`, `top_k`, `min_p`, penalties, `text_verbosity`, `openrouter_variant`, service tiers                                            |
+| `advisor`                       | With `enabled` and a `model` (or `advisor` of `models`), a second model reads each turn and can send the agent on                                     |
+| `prewalk`                       | With `enabled`, plan with the chat's model and hand to `into` (or `smol` of `models`) at the first change; `/prewalk`                                 |
+| `task`                          | `max_concurrency`, `disabled_agents`, `agent_model_overrides`, `soft_request_budget` (by kind too), `max_runtime_ms`                                  |
+| `keywords`                      | `ultrathink`, `chillax`, `orchestrate`, `workflowz` and `jevify` as words of their own                                                                |
+| `chat`                          | `personality`, `model_in_prompt`, `workspace_tree`, `skillful`, `thinking_budgets`, `omit_thinking`; thoughts are shown unless `hide_thinking`        |
+| `todo`, `plan`, `goal`, `ttsr`  | `enabled: false` turns each off; `plan.default_on_startup` begins in plan mode                                                                        |
 
 ### Where the defaults differ from omp's
+
+Summing up does not draw pictures (`snapcompact`) unless `method_order` names it
+or `defaults.set` is `omp`.
 
 Ours are kept where omp's would spend money or remove a limit unasked, and where
 they keep work apart or remembered, as our tools did before.
@@ -233,6 +236,7 @@ can use them.
 | `async_enabled`                   | The maker's summary is asked for at 80% of the threshold, and may go unused; a paid request (off)                                                               |
 | `auto_continue`                   | After an answer that outgrew the room, sums up and tells the model to go on; paid requests (off)                                                                |
 | `experimental_context_management` | No summary: a new window keeps the notes, the latest request and the last steps; `new_context` asks for one, and `history://current/full` has all that was said |
+| `method_order: snapcompact`       | No model is asked: the older talk is drawn onto pictures (ASCII only). `/compact snapcompact`; `snapcompact.shape`, `tool_results`, `system_prompt`             |
 
 What the model or the maker takes to sum up counts in the chat's cost and
 against `--budget`. `retry.first_event_seconds` also bounds the maker's summary,
@@ -704,6 +708,9 @@ is kept. Known secrets are taken out first, but not every secret can be known.
 - `bank.scope` is `project`, `all` or `both`; `bank.embed` is a model such as
   `ollama/nomic-embed-text`. `bank.ties`, `bank.voices`, `bank.judge` and `bank.cache`
   turn on more ways to search.
+- `hindsight.bank_prefix`, `retain_context` and `retain_mission` shape the bank and
+  what is told it; `auto_seed` makes missing mental models as a chat opens,
+  `model_chars` bounds what they add, and `debug` writes each request down.
 - `hindsight.scope` is the same; with `both` each memory has the project's tag. What
   cannot be sent waits on the disk for a week. `HINDSIGHT_API_URL` and the other
   variables of Hindsight go before the settings.
