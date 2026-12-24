@@ -11,6 +11,9 @@ pub struct Tasking {
     pub seconds: u64 = 1_800
     /// Requests after which a helper is told to finish; 0 never tells.
     pub soft: u64 = 200
+    pub notice: bool = true
+    /// Budgets of requests by kind of helper.
+    pub budgets: std.json.Value = .Null
     pub off: Vec<str> = []
     pub models: std.json.Value = .Null
 }
@@ -22,7 +25,7 @@ pub fn tasking(root: str) -> Tasking needs { std.sys.Fs, std.sys.Env } {
     Tasking {
         most: s.number(-1.0, "task", "max_concurrency", t.most.to_f64()).to_u64(), depth: s.number(-1.0, "task", "max_recursion_depth", t.depth.to_f64()).to_u64(),
         seconds: if ms > 0.0 { std.num.max(ms / 1000.0, 1.0).to_u64() } else { t.seconds },
-        soft: s.number(-1.0, "task", "soft_request_budget", t.soft.to_f64()).to_u64(), off: s.list("task", "disabled_agents"), models: s.value("task", "agent_model_overrides") ?? std.json.Value.Null,
+        soft: s.number(-1.0, "task", "soft_request_budget", t.soft.to_f64()).to_u64(), off: s.list("task", "disabled_agents"), notice: s.value("task", "soft_request_budget_notice") is .None || s.yes("task", "soft_request_budget_notice"), budgets: s.value("task", "agent_soft_request_budget") ?? std.json.Value.Null, models: s.value("task", "agent_model_overrides") ?? std.json.Value.Null,
     }
 }
 

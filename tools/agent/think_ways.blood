@@ -14,6 +14,8 @@ pub struct Retrying {
     /// any, usage-limit or except-usage-limit.
     pub when: str = "any"
     pub walk_on_limit: bool = false
+    /// A usage limit whose end the server names is waited out.
+    pub wait_reset: bool = false
     /// cooldown-expiry or never.
     pub back: str = "cooldown-expiry"
     /// From a model, `provider/*` or `default` to the models that stand in.
@@ -48,10 +50,15 @@ pub struct Compacting {
     pub supersede: bool = true
     /// The methods of an automatic pass, in order: shake, soft, handoff.
     pub methods: Vec<str> = []
+    /// The methods while a chat waits.
+    pub idle_methods: Vec<str> = []
     pub idle: bool = true
     pub idle_tokens: u64 = 200_000
     pub idle_seconds: u64 = 300
     pub promote: bool = false
+    pub save_handoff: bool = false
+    /// A server that writes the summary instead of the model.
+    pub endpoint: str = ""
 }
 
 /// What goes with each request beside the talk.
@@ -85,6 +92,8 @@ pub struct Ways {
     pub one_steer: bool = true
     /// For a helper: the requests after which it is to finish.
     pub soft: u64 = 0
+    /// Its budget ends without a word beforehand.
+    pub unannounced: bool = false
 }
 
 priv fn flag(s: Settings, part: str, key: str, usual: bool) -> bool {
@@ -102,7 +111,7 @@ priv fn retrying(s: Settings) -> Retrying {
     let r = Retrying {}
     Retrying {
         on: flag(s, "retry", "enabled", r.on), most: count_of(s, "retry", "max_retries", r.most), base_ms: count_of(s, "retry", "base_delay_ms", r.base_ms), most_ms: count_of(s, "retry", "max_delay_ms", r.most_ms),
-        models: flag(s, "retry", "model_fallback", r.models), when: s.word("", "retry", "fallback_on", r.when), walk_on_limit: flag(s, "retry", "rate_limit_walks_chain", r.walk_on_limit),
+        models: flag(s, "retry", "model_fallback", r.models), when: s.word("", "retry", "fallback_on", r.when), walk_on_limit: flag(s, "retry", "rate_limit_walks_chain", r.walk_on_limit), wait_reset: flag(s, "retry", "wait_for_usage_reset", false),
         back: s.word("", "retry", "fallback_revert", r.back), chains: object(s, "retry", "fallback_chains"),
         first_seconds: count_of(s, "retry", "first_event_seconds", 0), idle_seconds: count_of(s, "retry", "idle_seconds", 0),
     }
@@ -126,9 +135,10 @@ priv fn compacting(s: Settings) -> Compacting {
         models: if flag(s, "compaction", "model_thresholds_enabled", true) { object(s, "compaction", "model_thresholds") } else { std.json.Value.Null },
         keep: count_of(s, "compaction", "keep_recent_tokens", c.keep), most_summary: count_of(s, "compaction", "summary_max_tokens", c.most_summary), mid_turn: flag(s, "compaction", "mid_turn", c.mid_turn),
         drop_useless: flag(s, "compaction", "drop_useless", c.drop_useless), supersede: flag(s, "compaction", "supersede_reads", c.supersede),
+        idle_methods: match s.value("compaction", "idle_method_order") { .Some(_) => s.list("compaction", "idle_method_order"), .None => ["spotlight", "shake"] },
         methods: match s.value("compaction", "method_order") { .Some(_) => s.list("compaction", "method_order"), .None => ["soft"] },
         idle: flag(s, "compaction", "idle_enabled", c.idle), idle_tokens: count_of(s, "compaction", "idle_threshold_tokens", c.idle_tokens),
-        idle_seconds: std.num.max(count_of(s, "compaction", "idle_timeout_seconds", c.idle_seconds), 1), promote: flag(s, "compaction", "context_promotion", c.promote),
+        idle_seconds: std.num.max(count_of(s, "compaction", "idle_timeout_seconds", c.idle_seconds), 1), promote: flag(s, "compaction", "context_promotion", c.promote), save_handoff: flag(s, "compaction", "handoff_save_to_disk", c.save_handoff), endpoint: s.word("", "compaction", "remote_endpoint", ""),
     }
 }
 

@@ -446,7 +446,9 @@ priv fn Hand.work_on(h: Hand, folder: str, me: str) needs { Machine } fails { Fa
     let desk = std.sys.Fs.resolve(folder)?
     let shop = Shop { root: std.sys.Fs.resolve(h.root)?, scratch: std.sys.Fs.resolve(scratch)?, network: h.network, log: std.path.join(desk, "log.jsonl"), looking: !h.write, web: h.web, tools: h.tools.clone(), owner: Posix.pid(), helpers: Helpers { me: me.clone() } }
     let how = ways_at(h.root)
-    how.soft = tasking(h.root).soft
+    let limits = tasking(h.root)
+    how.soft = match dig(limits.budgets, [if h.kind.is_empty() { "task" } else { h.kind.clone() }]).as_f64() { .Some(n) => n.to_u64(), .None => limits.soft }
+    how.unannounced = !limits.notice
     let mind = Mind { engine: h.engine, model: h.model.clone(), url: h.url.clone(), rules: h.rules.clone(), desk: desk.clone(), me: me.clone(), how }
     // What the chat loaded guards the helper, too.
     ext_join(desk, std.path.parent(std.path.parent(desk) ?? desk) ?? desk, h.root, "task")?
