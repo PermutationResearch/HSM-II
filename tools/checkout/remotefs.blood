@@ -283,8 +283,67 @@ priv fn SharedOne.drain(mut s: SharedOne, fd: std.os.Fd, mut inbox: std.bytes.By
     true
 }
 
-/// Serves a checkout until this program is stopped.
-pub fn Places.share_socket(p: Places, what: str, writable: bool) needs { Disk, std.sys.Poll, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+/// Where one who shares says how, `ro` or `rw`: the server ends when it no
+/// longer says what that one started with.
+priv fn Places.share_file(p: Places, what: str) -> str { std.path.join(std.path.join(p.state, "shares"), "$what.want") }
+
+priv fn Places.share_wanted(p: Places, what: str, writable: bool) -> bool needs { Disk } {
+    if kind_of(std.path.join(p.state, "$what/record.json")) is .None { return false }
+    let said: Option<str> = try std.sys.Fs.read_text(p.share_file(what))
+    match said { .Some(text) => text == mode_name(writable), .None => false }
+}
+
+priv fn mode_name(writable: bool) -> str { if writable { "rw" } else { "ro" } }
+
+/// Ends every share, as their server does.
+pub fn Places.unshare_all(p: Places) needs { Disk } fails { std.sys.IoError } {
+    let dir = std.path.join(p.state, "shares")
+    if kind_of(dir) is .None { return }
+    for f in std.sys.Fs.list(dir)? { if f.name.ends_with(".want") { std.sys.Fs.remove(std.path.join(dir, f.name))? } }
+}
+
+/// `share CHECKOUT`: starts serving it in the background, if that is not being
+/// done so already, and prints the socket.
+pub fn Places.share(p: Places, what: str, writable: bool) needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    let _ = p.record(what)?
+    let dir = std.path.join(p.state, "shares")
+    folder(dir)?
+    let sock = std.path.join(dir, "$what.sock")
+    if sock.len() > 103 { fail Refused { why: "the path is too long for a socket: $sock" } }
+    let held = std.path.join(dir, "$what.lock")
+    if !(p.share_wanted(what, writable) && !free(held)) {
+        // One that serves it the other way ends when it reads this.
+        write(p.share_file(what), mode_name(writable))?
+        for _ in 0..100 {
+            if free(held) { break }
+            std.sys.Clock.sleep(std.time.millis(50))
+        }
+        let log = std.path.join(dir, "$what.log")
+        let cmd = std.sys.command(program()?)
+        for a in ["--state", p.state.clone(), "--mount", p.work.clone(), "share-serve", what.clone(), mode_name(writable)] { std.sys.arg(mut cmd, a) }
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .File { path: log.clone(), append: true }, own_group: true, reset_sigpipe: true, detached: true })?
+        match child.detach() {
+            .Ok(_) => {},
+            .Err(back) => {
+                let std.sys.IoDetachError { child, error } = back
+                child.abort()
+                fail error
+            },
+        }
+        let up = false
+        for _ in 0..200 {
+            std.sys.Clock.sleep(std.time.millis(50))
+            up = listening(sock)
+            if up { break }
+        }
+        if !up { fail Refused { why: "the share did not start; see $log", exit: 1 } }
+    }
+    say(sock)?
+    std.sys.Stdio.eprintln("$what is served over remote-fs${if writable { "" } else { ", read-only" }} until it is removed or `serve stop`")
+}
+
+/// Serves a checkout for as long as that is wanted.
+pub fn Places.share_serve(p: Places, what: str, writable: bool) needs { Disk, std.sys.Poll, std.sys.Stdio } fails { Refused, std.sys.IoError } {
     let _ = p.record(what)?
     let dir = std.path.join(p.state, "shares")
     folder(dir)?
@@ -298,16 +357,14 @@ pub fn Places.share_socket(p: Places, what: str, writable: bool) needs { Disk, s
     set_mode(sock, 384) catch { std.os.Errno { .. } => fail Refused { why: "cannot keep others out of $sock" } }
     let served = SharedOne { x: p.export(what)?, cache: Cache { blobs: Map.new(), bytes: 0, limit: p.memory, dir: std.path.join(dir, "$what.cache"), held: Unwritten.none(0) }, writable }
     folder(served.cache.dir)?
-    say(sock.clone())?
-    std.sys.Stdio.eprintln("serving $what over remote-fs${if writable { "" } else { ", read-only" }} until stopped")
     let me = std.os.current_euid()
     let poll = std.sys.Poll.open()?
     defer { let _ = try std.sys.Poll.close(mut poll) }
     std.sys.Poll.register_fd(mut poll, listener.borrow(), std.sys.Token { raw: LISTENER }, std.sys.Interest.of(.Readable))?
     let conns: Map<i32, std.bytes.Bytes> = Map.new()
     let ready: Vec<std.sys.PollEvent> = Vec.with_capacity(std.sys.POLL_BATCH)
-    while true {
-        let _ = std.sys.Poll.wait(mut poll, mut ready, .None)?
+    while p.share_wanted(what, writable) {
+        let _ = std.sys.Poll.wait(mut poll, mut ready, .Some(500_000_000))?
         for i in 0..ready.len() {
             let token = ready[i].token.raw
             if token == LISTENER {
@@ -335,4 +392,21 @@ pub fn Places.share_socket(p: Places, what: str, writable: bool) needs { Disk, s
             }
         }
     }
+    // One who now wants it the other way makes its own socket.
+    let gone = try std.sys.Fs.remove(sock)
+    if gone is .Err(_) {}
+}
+
+/// Whether nobody holds the lock at `path`.
+pub fn free(path: str) -> bool needs { Disk } {
+    let fd = try { std.sys.Fs.open(path, .ReadWriteCreateNoFollow)? } catch { std.sys.IoError { .. } => return true }
+    let taken = try std.sys.Fs.lock(fd, .ExclusiveNonBlocking)
+    std.sys.Fs.close_quiet(move fd)
+    taken is .Ok(_)
+}
+
+priv fn listening(sock: str) -> bool needs { Disk } {
+    let client = try { std.sys.Unix.connect(sock)? } catch { std.sys.IoError { .. } => return false }
+    std.sys.Fs.close_quiet(move client)
+    true
 }

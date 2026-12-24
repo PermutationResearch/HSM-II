@@ -316,3 +316,10 @@ test("the model says how recent, how long and how free, and hears what an engine
   assert.match(l.got.at(-1).path, /brave\/web\/search\?count=8&q=x&freshness=pw$/);
   assert.match(yes, /\[brave has no use for max_tokens, temperature\]$/);
 });
+
+test("--compact gives names and addresses only", async (t) => {
+  const l = await lab(t);
+  const r = await l.search(["--provider", "exa", "--compact"], { EXA_API_KEY: "k" });
+  assert.match(r.out, /1\. A title\n {3}https:\/\/ex\.org\/a\n/);
+  assert.doesNotMatch(r.out, /About it/);
+});

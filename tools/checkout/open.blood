@@ -68,7 +68,7 @@ pub fn Places.open_either(p: Places, w: Wish, copy: bool) -> Opened needs { Disk
     let tracked = w.from.is_some() || (kind_of(w.dir) is .Some(_) && ask(w.dir, ["rev-parse", "--git-dir"])?.is_some())
     let lazy = w.lazy
     let asked = w.clone()
-    asked.lazy = lazy || (!copy && tracked)
+    asked.lazy = lazy || (tracked && !copy && !prefers_copy(w.dir)?)
     try { p.open(asked)? } catch {
         Refused { why, exit } => {
             if exit != CANNOT_MOUNT { fail Refused { why, exit } }
@@ -93,6 +93,8 @@ pub fn Places.save(p: Places, r: Record) needs { Disk } fails { Refused } {
 pub fn Places.find(p: Places, name: str) -> Record needs { Disk } fails { Refused } {
     let r = p.record(name)?
     if r.lazy { p.attach_lazy(r)? }
+    // A link that cannot start now is tried again by the next command.
+    let linked: Option<()> = try p.keep_links(r)
     r
 }
 

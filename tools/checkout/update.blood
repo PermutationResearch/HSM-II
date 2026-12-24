@@ -38,7 +38,7 @@ priv fn fetch(from: str, to: str) needs { Disk } fails { Refused } {
     }
 }
 
-priv fn hex(bytes: [u8]) -> str {
+pub fn hex(bytes: [u8]) -> str {
     let out = std.bytes.Bytes.new()
     for b in bytes { out.push_hex(b.to_u64(), 2, .Lower) }
     out.to_str() catch { std.Malformed { .. } => "" }

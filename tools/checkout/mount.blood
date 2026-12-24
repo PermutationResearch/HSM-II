@@ -17,6 +17,13 @@ pub fn Places.start(p: Places) -> Status needs { Disk } fails { Refused, std.sys
 /// The same, keeping at most `limit` bytes of what was read.
 pub fn Places.start_with(p: Places, limit: u64) -> Status needs { Disk } fails { Refused, std.sys.IoError } {
     if p.status() is .Some(s) { return s.clone() }
+    let s = p.launch(limit)?
+    // A server that has just started puts back what was mounted before.
+    p.remount()?
+    s
+}
+
+priv fn Places.launch(p: Places, limit: u64) -> Status needs { Disk } fails { Refused, std.sys.IoError } {
     let dir = p.serve_dir()
     if kind_of(dir) is .None { std.sys.Fs.create_dir_mode(dir, 448)? }
     let log = std.path.join(dir, "log")
@@ -72,28 +79,57 @@ pub fn is_mounted(dir: str) -> bool needs { Disk } fails { Refused } {
     false
 }
 
-/// What we mounted and where, kept to unmount it again.
+/// What is to be mounted and where, until `unmount` or `rm` says otherwise.
 @derive(std.Json)
-pub struct Mounted { pub dir: str, pub what: str }
+pub struct Mounted { pub dir: str, pub what: str, pub proto: str }
 
-pub fn Places.mounts(p: Places) -> Vec<Mounted> needs { Disk } fails { Refused } {
+/// All of it, mounted now or not.
+priv fn Places.kept_mounts(p: Places) -> Vec<Mounted> needs { Disk } fails { Refused } {
     let file = std.path.join(p.serve_dir(), "mounts")
     if kind_of(file) is .None { return [] }
-    let now = mounted()?
     let out: Vec<Mounted> = []
     for line in std.text.lines(read(file)?) {
         let one = try std.json.decode<Mounted>(line)
-        if one is .Ok(m) && now.contains(m.dir) { out.push(m.clone()) }
+        if one is .Ok(m) { out.push(m.clone()) }
     }
     out
+}
+
+/// What is mounted now.
+pub fn Places.mounts(p: Places) -> Vec<Mounted> needs { Disk } fails { Refused } {
+    let now = mounted()?
+    [m.clone() for m in p.kept_mounts()? if now.contains(m.dir)]
+}
+
+pub fn Places.forget_mount(p: Places, dir: str) needs { Disk } fails { Refused } {
+    let kept = p.kept_mounts()?
+    if [m.dir.clone() for m in kept if m.dir == dir].is_empty() { return }
+    p.keep_mounts([m.clone() for m in kept if m.dir != dir])?
+}
+
+/// Mounts again what a stopped or lost server, or a restart of the machine,
+/// left unmounted. What cannot be mounted now stays for the next time.
+priv fn Places.remount(p: Places) needs { Disk } fails { Refused, std.sys.IoError } {
+    for m in p.kept_mounts()? {
+        let there: Option<()> = try { let _ = p.export(m.what)? }
+        let done: Option<()> = try {
+            // The server that answered this mount is gone.
+            if is_mounted(m.dir)? { p.detach(m.dir)? }
+            if there is .Some(_) { let _ = p.attach(m.what, m.dir, m.proto)? }
+        }
+        if there is .None { p.forget_mount(m.dir)? }
+    }
 }
 
 priv fn Places.keep_mounts(p: Places, list: Vec<Mounted>) needs { Disk } fails { Refused } {
     write(std.path.join(p.serve_dir(), "mounts"), std.text.join(["${std.json.encode(m)}\n" for m in list], ""))?
 }
 
-pub fn mount_options(port: u16, read_only: bool) -> str {
-    "vers=3,tcp,port=$port,mountport=$port,noresvport,locallocks,soft,intr,timeo=100,retrans=5,retrycnt=0,nobrowse,actimeo=1,nonegnamecache,rsize=524288,wsize=524288${if read_only { ",rdonly" } else { "" }}"
+///
+/// `kept` is how many seconds the client may go by what it was last told of a
+/// file: longer where only what it sends here changes them.
+pub fn mount_options(port: u16, read_only: bool, kept: u32) -> str {
+    "vers=3,tcp,port=$port,mountport=$port,noresvport,locallocks,soft,intr,timeo=100,retrans=5,retrycnt=0,nobrowse,actimeo=$kept,nonegnamecache,rsize=524288,wsize=524288${if read_only { ",rdonly" } else { "" }}"
 }
 
 /// Leaves what lets one mount of `what` through.
@@ -105,6 +141,15 @@ pub fn Places.ticket(p: Places, what: str) -> str needs { Disk } fails { Refused
 
 /// Mounts a checkout or `snap:ID` at `dir`, which must be empty.
 pub fn Places.mount(p: Places, what: str, dir: str, proto: str = "") -> str needs { Disk } fails { Refused, std.sys.IoError } {
+    // Asked for anew: what was kept for this folder is not to come back first.
+    if kind_of(dir) is .Some(_) {
+        let at = std.sys.Fs.resolve(dir)?
+        if !is_mounted(at)? { p.forget_mount(at)? }
+    }
+    p.attach(what, dir, proto)?
+}
+
+priv fn Places.attach(p: Places, what: str, dir: str, proto: str) -> str needs { Disk } fails { Refused, std.sys.IoError } {
     if !proto.is_empty() && proto != "nfs" && proto != "fuse" { fail Refused { why: "--proto is nfs or fuse, not $proto" } }
     // NFS where the system can mount it for us, else FUSE where there is one.
     let by_fuse = proto == "fuse" || (proto.is_empty() && kind_of("/sbin/mount_nfs") is .None && kind_of("/dev/fuse") is .Some(_))
@@ -112,16 +157,20 @@ pub fn Places.mount(p: Places, what: str, dir: str, proto: str = "") -> str need
     // Says now what is wrong with it, not the server.
     let _ = p.export(what)?
     folder(dir)?
+    let _ = p.start()?
     let at = std.sys.Fs.resolve(dir)?
     if is_mounted(at)? { fail Refused { why: "something is mounted at $at already", exit: 1 } }
     if !std.sys.Fs.list(at)?.is_empty() { fail Refused { why: "$at is not empty", exit: 1 } }
     if by_fuse {
         p.mount_fused(what, at)?
     } else {
-        p.mount_nfs(what, at, snapshot)?
+        // A snapshot never changes, and a lazy checkout in its own place is
+        // written through this mount. A plain folder is written beside it.
+        let own = !snapshot && p.record(what)?.lazy && p.record(what)?.path == at
+        p.mount_nfs(what, at, snapshot, if own || snapshot { 5 } else { 1 })?
     }
-    let list = p.mounts()?
-    if [m.dir.clone() for m in list if m.dir == at].is_empty() { list.push(Mounted { dir: at.clone(), what: what.clone() }) }
+    let list = [m.clone() for m in p.kept_mounts()? if m.dir != at]
+    list.push(Mounted { dir: at.clone(), what: what.clone(), proto: proto.clone() })
     p.keep_mounts(list)?
     at
 }
@@ -134,10 +183,10 @@ priv fn Places.mount_fused(p: Places, what: str, at: str) needs { Disk } fails {
     if reply != "ok" { fail Refused { why: "it was not mounted: $reply", exit: 1 } }
 }
 
-priv fn Places.mount_nfs(p: Places, what: str, at: str, snapshot: bool) needs { Disk } fails { Refused, std.sys.IoError } {
+priv fn Places.mount_nfs(p: Places, what: str, at: str, snapshot: bool, kept: u32) needs { Disk } fails { Refused, std.sys.IoError } {
     let port = p.start()?.port
     let ticket = p.ticket(what)?
-    let options = mount_options(port, snapshot)
+    let options = mount_options(port, snapshot, kept)
     let cmd = std.sys.command("/sbin/mount_nfs")
     for a in ["-o", options, "127.0.0.1:/$what/$ticket", at.clone()] { std.sys.arg(mut cmd, a) }
     cmd.stderr = .Capture
@@ -149,10 +198,15 @@ priv fn Places.mount_nfs(p: Places, what: str, at: str, snapshot: bool) needs { 
     if !trouble.is_empty() { fail Refused { why: "macOS did not mount it: $trouble", exit: 1 } }
 }
 
-/// Unmounts a folder we mounted.
+/// Unmounts a folder we mounted, for good.
 pub fn Places.unmount(p: Places, dir: str) needs { Disk } fails { Refused, std.sys.IoError } {
     let at = if is_mounted(dir)? { dir.clone() } else { std.sys.Fs.resolve(dir)? }
-    if !is_mounted(at)? { fail Refused { why: "nothing of ours is mounted at $at", exit: 1 } }
+    if is_mounted(at)? { p.detach(at)? }
+    else if [m.dir.clone() for m in p.kept_mounts()? if m.dir == at].is_empty() { fail Refused { why: "nothing of ours is mounted at $at", exit: 1 } }
+    p.forget_mount(at)?
+}
+
+priv fn Places.detach(p: Places, at: str) needs { Disk } fails { Refused, std.sys.IoError } {
     let trouble: str = ""
     let by_fuse = fused()?.contains(at)
     for force in [false, true] {
@@ -165,12 +219,13 @@ pub fn Places.unmount(p: Places, dir: str) needs { Disk } fails { Refused, std.s
         if !is_mounted(at)? { trouble = ""; break }
     }
     if !trouble.is_empty() { fail Refused { why: "cannot unmount $at: $trouble", exit: 1 } }
-    p.keep_mounts([m.clone() for m in p.mounts()? if m.dir != at])?
 }
 
-/// Unmounts all that is served, then ends the server.
+/// Unmounts all that is served, then ends the server. The next one mounts it
+/// again.
 pub fn Places.stop(p: Places) -> bool needs { Disk } fails { Refused, std.sys.IoError } {
-    for m in p.mounts()? { p.unmount(m.dir)? }
+    for m in p.mounts()? { p.detach(m.dir)? }
+    p.unshare_all()?
     p.control("stop").is_some()
 }
 

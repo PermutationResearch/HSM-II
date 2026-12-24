@@ -10,11 +10,11 @@ import { BIN, lab, PTY } from "./chat-bench.mjs";
 const PROMPT = "› ";
 const ESC = String.fromCharCode(27);
 const rows = Array.from({ length: 60 }, (_, i) => `row${String(i + 1).padStart(2, "0")}`);
-const settings = (l, tui) => {
+const settings = (l, tui, more = {}) => {
   mkdirSync(join(l.root, "config"), { recursive: true });
   writeFileSync(
     join(l.root, "config", "config.json"),
-    JSON.stringify({ tui: { screen: "fullscreen", ...tui } }),
+    JSON.stringify({ tui: { screen: "fullscreen", ...tui }, ...more }),
   );
 };
 const mouse = (button, x, y, end = "M") => `${ESC}[<${button};${x};${y}${end}`;
@@ -53,7 +53,7 @@ test("a drag copies, Alt-/ searches, and Ctrl-O and Ctrl-T open what is folded",
     { think: "quiet-musing", calls: [["read", { path: "z.txt" }]] },
     { say: "the zebra answered" },
   ]);
-  settings(l, {});
+  settings(l, {}, { chat: { hide_thinking: true } });
   writeFileSync(join(l.src, "z.txt"), "stripes-inside\n");
   const r = await l.type([
     [PROMPT, "go\r"],
@@ -62,6 +62,7 @@ test("a drag copies, Alt-/ searches, and Ctrl-O and Ctrl-T open what is folded",
     [ESC + "[7mzeb", ESC],
     [PROMPT, "\x0f"],
     ["stripes-inside", "\x14"],
+    [PROMPT, "\x14"],
     ["quiet-musing", "\x04"],
   ]);
   assert.equal(r.code, 0, r.err + r.out);

@@ -44,6 +44,8 @@ pub struct Provider {
     wants: str = ""
     /// It speaks to each family of models its own way.
     sorts: bool = false
+    /// Whether it sums up talks itself; the makers' own servers do.
+    compaction: Option<bool> = .None
 }
 
 priv const THOUGHTS: [str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
@@ -107,6 +109,7 @@ pub fn places() -> Vec<Provider> needs { Machine } fails { Failed } {
         base.plain = dig(v, ["plain"]).as_bool() ?? base.plain
         base.pictures = dig(v, ["pictures"]).as_bool() ?? base.pictures
         base.usage_as = text_at(v, "usage")
+        base.compaction = dig(v, ["remote_compaction"]).as_bool()
         for x in parts_of(dig(v, ["price"])) { base.price.push(x.as_f64() ?? 0.0) }
         out.push(base)
     }
@@ -275,7 +278,7 @@ pub fn Provider.signs(p: Provider, key: str) -> str {
     if !p.keyed.is_empty() { if !key.is_empty() { heads.push("${p.keyed}$key") } } else if p.cloud is .Google { heads.push("Authorization: Bearer $key") } else if !key.is_empty() && !(p.cloud is .Amazon) { heads.push(match p.tongue { .Claude => "x-api-key: $key", .Gemini => "x-goog-api-key: $key", _ => "Authorization: Bearer $key" }) }
     if p.tongue is .Claude && !(p.cloud is .Google) {
         heads.push("anthropic-version: 2026-10-21")
-        if !p.plain { heads.push("anthropic-beta: thinking-binding-controls-2026-08-01,server-side-fallback-2026-07-01") }
+        if !p.plain { heads.push("anthropic-beta: thinking-binding-controls-2026-08-01,server-side-fallback-2026-07-01${if p.compacts() { ",compact-2026-09-04" } else { "" }}") }
     }
     let out: str = if p.cloud is .Amazon && !key.is_empty() { aws_lines(key) } else { "" }
     out.push(p.tls)

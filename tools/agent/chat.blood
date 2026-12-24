@@ -203,6 +203,7 @@ priv fn open_talk(w: Wish) -> Talk needs { Machine } fails { Failed, std.sys.IoE
     let k = knows_of(kept.root)
     let skills = k.skills()
     let rules = manners(w.set, k, w.system, skills, kept.model)
+    if !kept.also.is_empty() { rules.push("\n\nYou may also read and change files in: ${std.text.join([a.clone() for a in kept.also], ", ")}") }
     let own_room = if kept.engine is .Local { choose(kept.model, kept.url)?.room } else { 0 }
     let usual = Mind { engine: kept.engine, model: "", url: "", rules: "", desk: "", me: "" }
     let sees = !w.set.on_or("images", "blockImages", false) && match w.set.value("chat", "pictures") { .Some(v) => v.as_bool() ?? true, .None => if kept.engine is .Local { choose(kept.model, kept.url)?.place.pictures } else { true } }
@@ -250,7 +251,7 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
     let t = given.clone()
     let v = view_here.clone()
     // Thoughts are shown unless `chat.hide_thinking` is set.
-    v.thoughts = !t.set.yes("chat", "hide_thinking")
+    v.thoughts = !t.set.yes("chat", "hide_thinking") && Addons.noted("hide_thinking") != "on"
     let full = if v.screen { full_of(t.set, t.mind.desk)? } else { Full {} }
     if full.on {
         let _ = try std.sys.Fs.remove(full.log)
@@ -285,6 +286,7 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
     line.keys = own_keys(t.set)?
     line.ways = input_ways(t.set)?
     line.full = full.clone()
+    line.full.thoughts = v.thoughts
     terminal_told(t.set)
     line.vim = t.set.yes("chat", "vim")
     for c in ext_named(t.mind.desk, "shortcuts") {

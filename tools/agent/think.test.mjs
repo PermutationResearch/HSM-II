@@ -3,7 +3,7 @@
 // question.
 //   blood build -o agent && node --test think.test.mjs
 import assert from "node:assert/strict";
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { dirname, join } from "node:path";
@@ -565,6 +565,13 @@ async function signing(t, api, config, steps) {
   const parted = (body) => {
     const thoughts = [];
     const messages = [];
+    for (const m of body.contents ?? []) {
+      const parts = m.parts.map(({ thoughtSignature, ...p }) => {
+        if (thoughtSignature) thoughts.push([thoughtSignature, messages.length]);
+        return p;
+      });
+      messages.push({ ...m, parts });
+    }
     for (const m of (api === "anthropic" ? body.messages : body.input) ?? []) {
       if (thought(m)) {
         thoughts.push([signature(m), messages.length]);
@@ -578,7 +585,8 @@ async function signing(t, api, config, steps) {
       for (const p of m.content) if (thought(p)) thoughts.push([signature(p), messages.length]);
       messages.push({ ...m, content: m.content.filter((p) => !thought(p)) });
     }
-    return { head: same([body.system ?? body.instructions, body.tools]), messages, thoughts };
+    const system = body.system ?? body.instructions ?? body.systemInstruction;
+    return { head: same([system, body.tools]), messages, thoughts };
   };
   const server = createServer(async (req, res) => {
     const text = (await req.setEncoding("utf8").toArray()).join("");
@@ -601,7 +609,7 @@ async function signing(t, api, config, steps) {
     const step = steps[asked.length - 1] ?? { say: "ok" };
     if (step.status) return res.writeHead(step.status).end("rate limit");
     const out = speak[api](step, asked.length, body.stream || req.url.includes("stream"));
-    for (const m of out.matchAll(/"(?:signature|encrypted_content)":"([^"]+)"/gu))
+    for (const m of out.matchAll(/"(?:signature|encrypted_content|thoughtSignature)":"([^"]+)"/gu))
       made.set(m[1], {
         head: now.head,
         messages: same(now.messages),
@@ -899,4 +907,196 @@ test("a helper's budget can be set by kind, and ends without notice if told so",
   await l.pipe("a\n", "--helpers", "1");
   assert.ok(!JSON.stringify(l.asked.map((a) => a.body)).includes("budget of 1"));
   assert.match(content(l.asked.at(-1).body), /soft_request_budget/);
+});
+
+test("gemini: the instructions of the beginning stay while its calls are signed", async (t) => {
+  const l = await signing(t, "gemini", {}, [{ calls: [read("greet.txt")] }, { say: "A" }]);
+  put(l.root, { "src/AGENTS.md": "OLD-RULE" });
+  await l.run("a\n");
+  put(l.root, { "src/AGENTS.md": "NEW-RULE" });
+  await l.run("b\n", "--resume", "last");
+  assert.deepEqual(l.bad, []);
+  assert.equal(l.held(), 1);
+  assert.match(JSON.stringify(l.asked.at(-1).contents), /instructions have changed[^]*NEW-RULE/);
+});
+
+const rewriting = `let n = 0;
+export default (pi) => {
+  pi.on("context", (e) => {
+    n += 1;
+    const messages = [...e.messages];
+    if (n === 3) messages[1] = { ...messages[1], content: [{ type: "text", text: "REWRITTEN" }] };
+    return { messages };
+  });
+};`;
+const retelling = `let n = 0;
+export default (pi) => {
+  pi.on("before_agent_start", (e) => ({ systemPrompt: e.systemPrompt + " TURN-" + (n += 1) }));
+};`;
+const SERVER = `require("readline").createInterface({input:process.stdin}).on("line",l=>{const q=JSON.parse(l);if(q.id===undefined)return;const r=q.method==="tools/list"?{tools:[{name:"hi",inputSchema:{type:"object"}}]}:{protocolVersion:"2025-06-18",capabilities:{},serverInfo:{name:"s",version:"1"}};console.log(JSON.stringify({jsonrpc:"2.0",id:q.id,result:r}))})`;
+
+for (const api of ["anthropic", "responses"]) {
+  const said = (n) => Array.from({ length: n }, (_, k) => step(k + 1, { say: `S${k}` }));
+
+  test(`${api}: a module that rewrites what is sent, or the instructions, costs no refusal`, async (t) => {
+    const l = await signing(t, api, {}, said(5));
+    put(l.root, { "rewrite.mjs": rewriting });
+    await l.run("a\nb\nc\nd\ne\n", "-e", join(l.root, "rewrite.mjs"));
+    assert.deepEqual(l.bad, []);
+    assert.match(JSON.stringify(l.asked[2]), /REWRITTEN/);
+    assert.ok(l.held() > 0, "thoughts made after the rewriting stand");
+
+    const told = await signing(t, api, {}, said(3));
+    put(told.root, { "retell.mjs": retelling });
+    await told.run("a\nb\nc\n", "-e", join(told.root, "retell.mjs"));
+    assert.deepEqual(told.bad, []);
+    assert.equal(told.held(), 2);
+    assert.match(JSON.stringify(told.asked.at(-1)), /TURN-3/);
+  });
+
+  test(`${api}: a server of tools that goes away leaves the thoughts standing`, async (t) => {
+    const l = await signing(t, api, {}, [step(1, { say: "A" }), step(2, { say: "B" })]);
+    const list = join(l.env.AGENT_CONFIG, "mcp.json");
+    put(l.env.AGENT_CONFIG, {
+      "mcp.json": JSON.stringify({
+        mcpServers: { near: { command: process.execPath, args: ["-e", SERVER] } },
+      }),
+    });
+    await l.run("a\n");
+    assert.match(JSON.stringify(l.asked[0].tools), /near__hi/);
+    writeFileSync(list, '{"mcpServers":{}}');
+    await l.run("b\n", "--resume", "last");
+    assert.deepEqual(l.bad, []);
+    assert.equal(l.held(), 1);
+  });
+
+  test(`${api}: plan mode and a handoff to a cheaper model leave the thoughts standing`, async (t) => {
+    const l = await signing(t, api, { prewalk: { enabled: true, into: "it/cheap" } }, [
+      step(1, { say: "PLANNED" }),
+      step(2, {
+        calls: [
+          ["todo", { items: [{ text: "write x", state: "doing" }] }],
+          ["write", { path: "new.txt", content: "x" }],
+        ],
+      }),
+      step(3, { say: "B" }),
+      step(4, { say: "C" }),
+    ]);
+    const ran = await l.run("/plan look\n/go\nmore\n", "--approve", "never");
+    assert.deepEqual(l.bad, []);
+    assert.ok(l.held() > 0);
+    assert.equal(l.asked.at(-1).model, "cheap", ran.out);
+  });
+}
+
+/** A maker's server that sums up: Claude by a block, OpenAI by its own address. */
+async function summing(t, api, steps) {
+  const asked = [];
+  const server = createServer(async (req, res) => {
+    const text = (await req.setEncoding("utf8").toArray()).join("");
+    const body = text ? JSON.parse(text) : null;
+    if (req.method === "GET") return res.end('{"data":[]}');
+    asked.push({ url: req.url, beta: req.headers["anthropic-beta"] ?? "", body });
+    if (req.url.endsWith("/responses/compact"))
+      return res.end(
+        JSON.stringify({ output: [{ type: "compaction", encrypted_content: "SEALED-OPENAI" }] }),
+      );
+    if (body.compaction)
+      return res.end(
+        JSON.stringify({
+          content: [{ type: "compaction", content: "SEALED-CLAUDE", signature: "sig" }],
+          stop_reason: "compaction",
+        }),
+      );
+    res.end(speak[api](steps[asked.length - 1] ?? { say: "ok" }, asked.length, body.stream));
+  }).listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const url = `http://127.0.0.1:${server.address().port}/v1`;
+  const provider = { url, api, key_env: "AGENT_API_KEY", remote_compaction: true };
+  const config = {
+    providers: { it: provider },
+    compaction: { threshold_tokens: 20, keep_recent_tokens: 1 },
+  };
+  const l = await set(t, config, []);
+  const model = api === "anthropic" ? "it/claude-opus-5-6" : "it/gpt-6.2";
+  return { ...l, asked, run: (input) => l.pipe(input, "--model", model) };
+}
+
+test("Claude and OpenAI sum up a talk themselves, and what they sealed is sent back", async (t) => {
+  for (const [api, seal] of [
+    ["anthropic", "SEALED-CLAUDE"],
+    ["responses", "SEALED-OPENAI"],
+  ]) {
+    const l = await summing(t, api, [{ say: "ONE" }, { say: "unused" }, { say: "TWO" }]);
+    const r = await l.run("a\nb\n");
+    assert.equal(r.code, 0, r.err);
+    assert.equal(l.asked.length, 3, r.out);
+    if (api === "anthropic") {
+      assert.deepEqual(l.asked[1].body.compaction, { type: "summarize" });
+      assert.match(l.asked[2].beta, /compact-2026-09-04/);
+      const [block] = l.asked[2].body.messages[0].content;
+      assert.deepEqual(block, { type: "compaction", content: seal, signature: "sig" });
+    } else {
+      assert.match(l.asked[1].url, /responses\/compact$/);
+      assert.equal(l.asked[2].body.input[0].encrypted_content, seal);
+    }
+    assert.doesNotMatch(JSON.stringify(l.asked[2].body), /"ONE"/);
+  }
+});
+
+test("a watch rule speaks once, again after a gap, or only after the answer, as told", async (t) => {
+  const rules = { "src/.agent/config.json": '{"watch":[{"when":"FORBIDDEN","say":"STOP-IT"}]}' };
+  const bad = { say: "a FORBIDDEN word" };
+  const asked = async (ttsr) => {
+    const l = await set(t, { ttsr }, [bad, { say: "fine" }, bad, { say: "fine" }]);
+    put(l.root, rules);
+    await l.pipe("a\nb\n");
+    return l.asked.map((a) => content(a.body));
+  };
+  const once = await asked({});
+  assert.equal(once.length, 3);
+  assert.match(once[1], /\[stopped\][^]*STOP-IT/);
+  assert.doesNotMatch(once[1], /a FORBIDDEN word/);
+  assert.match((await asked({ context_mode: "keep" }))[1], /a FORBIDDEN word[^]*STOP-IT/);
+  assert.equal((await asked({ repeat_mode: "after-gap", repeat_gap: 1 })).length, 4);
+  assert.match(
+    (await asked({ interrupt_mode: "never" }))[1],
+    /a FORBIDDEN word[^]*was broken: STOP-IT/,
+  );
+  assert.equal((await asked({ disabled_rules: ["FORBIDDEN"] })).length, 2);
+});
+
+test("task settings shape how work is given out", async (t) => {
+  const give = (more) => ["crew", { action: "start", tasks: [{ what: "look", ...more }] }];
+  const config = {
+    task: { batch: false, enable_effort: true, max_effort: "medium", eager: "always" },
+  };
+  const l = await set(t, config, [{ calls: [give({ effort: "hi" })] }, { say: "FOUND" }]);
+  await l.pipe("a\n", "--helpers", "3");
+  const crew = l.asked[0].body.tools.find((x) => x.function.name === "crew").function;
+  assert.equal(crew.parameters.properties.tasks.maxItems, 1);
+  assert.match(crew.description, /every task of any size/);
+  assert.equal(l.asked[1].body.reasoning_effort, "medium");
+  const held = await set(t, { task: { isolation_apply: false } }, [
+    { calls: [give({ write: true })] },
+    { calls: [["write", { path: "made.txt", content: "x" }]] },
+    { say: "WROTE" },
+  ]);
+  await held.pipe("a\n", "--helpers", "1", "--approve", "never");
+  assert.ok(!existsSync(join(held.src, "made.txt")));
+});
+
+test("omp's costlier choices are taken with one setting", async (t) => {
+  for (const [config, high] of [
+    [{}, false],
+    [{ defaults: { set: "omp" } }, true],
+  ]) {
+    const l = await set(t, config, []);
+    await l.pipe("a\n");
+    assert.equal(l.asked[0].body.reasoning_effort === "high", high);
+  }
 });

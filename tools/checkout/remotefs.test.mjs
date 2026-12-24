@@ -3,12 +3,11 @@
 // uses them has not been tried.
 
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import { existsSync, readFileSync, symlinkSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
 import { test } from "node:test";
-import { BIN, lab } from "./lab.mjs";
+import { lab } from "./lab.mjs";
 
 /** One connection: `call` sends a request and gives back its reply. */
 function client(t, path) {
@@ -52,12 +51,8 @@ async function shared(t, flags) {
   l.git("add", "-A");
   l.git("commit", "-qm", "a link");
   l.ok("new", ".", "--name", "c", "--copy");
-  const child = spawn(BIN, ["share", "c", ...flags], { cwd: l.src, env: l.env });
-  t.after(() => child.kill());
-  const path = await new Promise((done, failed) => {
-    child.stdout.on("data", (text) => done(String(text).trim()));
-    child.on("exit", (code) => failed(new Error(`share ended with ${code}`)));
-  });
+  const path = l.ok("share", "c", ...flags);
+  l.cleanup.push(() => l.run("serve", "stop"));
   return { l, path, call: client(t, path) };
 }
 
@@ -100,4 +95,24 @@ test("share: without --rw nothing changes, and links do not lead out", async (t)
     });
   }
   assert.equal(readFileSync(join(l.work, "a"), "utf8"), "hello\n");
+});
+
+test("share runs in the background, is one for each way, and ends with the checkout", async (t) => {
+  const { l, path, call } = await shared(t, []);
+  assert.equal(l.ok("share", "c"), path);
+  assert.equal((await call({ op: "stat", path: "a" })).size, 6);
+  // Asked to let it write, the socket is made anew.
+  assert.equal(l.ok("share", "c", "--rw"), path);
+  const writing = client(t, path);
+  const made = await writing({ op: "create", path: "new", mode: 0o644, uid: 0, gid: 0 });
+  assert.equal(made.kind, "file");
+  const gone = async () => {
+    for (let n = 0; n < 60 && existsSync(path); n++) await new Promise((r) => setTimeout(r, 100));
+    return !existsSync(path);
+  };
+  l.ok("serve", "stop");
+  assert.ok(await gone(), "serve stop left the share");
+  assert.equal(l.ok("share", "c"), path);
+  l.ok("rm", "--force", "c");
+  assert.ok(await gone(), "the share outlived its checkout");
 });

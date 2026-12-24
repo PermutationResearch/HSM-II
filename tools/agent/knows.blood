@@ -86,10 +86,11 @@ pub fn Knows.guides(k: Knows) -> str needs { std.sys.Fs, std.sys.Env } {
 
 /// The rules of a pack: one that always holds is given whole; the others are
 /// named, with what they are about, to be read when they fit.
-priv fn pack_guides(pack: str, mut out: str) needs { std.sys.Fs } {
+priv fn pack_guides(pack: str, mut out: str) needs { std.sys.Fs, std.sys.Env } {
     let listed: str = ""
     for f in pack_rules(pack) {
         let text = std.sys.Fs.read_text(f) ?? continue
+        if !rule_for_agent(text) { continue }
         // One with a `condition` is said when it is broken, and not before.
         if !head_value(text, "condition").is_empty() { continue }
         if head_value(text, "alwaysApply") == "true" { out.push("\n\nA rule of a pack, from $f:\n\n${clip(std.text.trim(body_of(text)), LONGEST_GUIDE)}"); continue }
@@ -169,7 +170,25 @@ pub struct Skill {
     pub own: bool = false
 }
 
+/// A rule with `agents: a, b` is only for those, by the name `--agent-name`
+/// gives this one.
+priv fn rule_for_agent(text: str) -> bool needs { std.sys.Env } {
+    let listed = std.text.trim_matches(head_value(text, "agents"), "[]")
+    if listed.is_empty() { return true }
+    let me = std.sys.Env.var("AGENT_NAME") ?? "main"
+    for one in std.text.split(listed, ",") { if std.text.trim_matches(std.text.trim(one), "\"'") == me { return true } }
+    false
+}
+
 /// One value from the head of a file.
+/// One rule of a file that has a `condition`, whoever it is for.
+pub fn rule_file(path: str) -> Option<Watch> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) ?? return .None
+    let when = std.text.trim_matches(head_value(text, "condition"), "'")
+    if when.is_empty() { return .None }
+    .Some(Watch { when: std.text.replace(when, "\\\\", "\\"), say: "A rule of $path: ${clip(std.text.trim(body_of(text)), LONGEST_GUIDE)}" })
+}
+
 /// The rules of packs that have a `condition`, as patterns and what to say.
 pub fn pack_watches(root: str) -> Vec<Watch> needs { std.sys.Fs, std.sys.Env } {
     let out: Vec<Watch> = []
@@ -178,7 +197,7 @@ pub fn pack_watches(root: str) -> Vec<Watch> needs { std.sys.Fs, std.sys.Env } {
             let text = std.sys.Fs.read_text(f) ?? continue
             let when = std.text.trim_matches(head_value(text, "condition"), "'")
             // Between double quotes a backslash is written twice.
-            if when.is_empty() { continue }
+            if when.is_empty() || !rule_for_agent(text) { continue }
             out.push(Watch { when: std.text.replace(when, "\\\\", "\\"), say: "A rule of a pack, from $f: ${clip(std.text.trim(body_of(text)), LONGEST_GUIDE)}" })
         }
     }
@@ -336,6 +355,8 @@ pub fn Saying.with(s: Saying, given: str) -> str {
 /// talk to, or what runs without asking: anyone can write a project.
 pub struct Settings { priv own: std.json.Value, priv profile: std.json.Value, priv project: std.json.Value, priv over: std.json.Value = .Null, priv run: std.json.Value = .Null }
 
+priv const OMP_DEFAULTS: str = "{\"chat\":{\"think\":\"high\"},\"todo\":{\"reminders\":true},\"sampling\":{\"text_verbosity\":\"low\"}}"
+
 priv const PROJECT_MAY: [str; 6] = ["think", "context", "todo", "titles", "check", "tidy"]
 
 priv fn settings_file(path: str) -> std.json.Value needs { std.sys.Fs } fails { Failed } {
@@ -402,7 +423,12 @@ priv fn Settings.stored(s: Settings, part: str, key: str) -> Option<std.json.Val
     if setting_in(s.run, part, key) is .Some(v) { return .Some(v.clone()) }
     if setting_in(s.profile, part, key) is .Some(v) { return .Some(v.clone()) }
     if one_of(PROJECT_MAY, key) && setting_in(s.project, part, key) is .Some(v) { return .Some(v.clone()) }
-    setting_in(s.own, part, key)
+    if setting_in(s.own, part, key) is .Some(v) { return .Some(v.clone()) }
+    // `"defaults": {"set": "omp"}` takes omp's choices where ours spend less.
+    let chosen = setting_in(s.own, "defaults", "set")?
+    if chosen.as_str() != .Some("omp") { return .None }
+    let preset = std.json.Value.parse(OMP_DEFAULTS) ?? std.json.Value.Null
+    match setting_in(preset, part, key) { .Some(v) => .Some(v.clone()), .None => .None }
 }
 
 /// What this run's flags say of it, and nothing else.

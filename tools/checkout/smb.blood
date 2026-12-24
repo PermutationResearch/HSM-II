@@ -27,6 +27,7 @@ priv const NOT_EMPTY: u32 = 0xc0000101
 priv const NOT_A_FOLDER: u32 = 0xc0000103
 priv const CLOSED: u32 = 0xc0000128
 priv const NO_SESSION: u32 = 0xc0000203
+priv const DELETE_PENDING: u32 = 0xc0000056
 priv const IO_ERROR: u32 = 0xc00000e9
 
 /// One open file or folder.
@@ -62,9 +63,8 @@ struct Smb {
     pub share: str
     pub locks: Vec<Range>
     pub waiting: Vec<Waiting>
-    /// What each watched folder held when its watcher was last told, so that
-    /// nothing that happens between two requests is missed.
-    pub seen: Map<str, Map<str, str>>
+    /// The watched folders, by handle.
+    pub watches: Map<str, Watch>
     /// When the watched folders were last looked at.
     pub looked: i64
     /// Answers to send to those who waited.
@@ -336,6 +336,7 @@ priv fn Smb.set(mut s: Smb, mut h: Handle, body: [u8], message: [u8]) -> u32 nee
             // The read-only attribute is the owner's write bit.
             let mode: Option<u32> = if attrs == 0 || n.kind != FILE { .None } else if attrs & 1 != 0 { .Some(n.mode & 4294967149u32) } else { .Some(n.mode | 128) }
             if atime is .Some(_) || mtime is .Some(_) || mode is .Some(_) { apply_sattr(s.x, h.path, Sattr { mode, size: .None, atime, mtime }, mut s.cache)? }
+            s.changed(h.path, (if attrs != 0 { 0x4u32 } else { 0 }) | (if mtime is .Some(_) { 0x10u32 } else { 0 }) | (if atime is .Some(_) { 0x20u32 } else { 0 }))
         },
         10 => {
             if len < 20 { return BAD_PARAMETER }
@@ -351,6 +352,12 @@ priv fn Smb.set(mut s: Smb, mut h: Handle, body: [u8], message: [u8]) -> u32 nee
                 if above.kind != DIR { return NO_SUCH_PATH }
             }
             s.x.rename(h.path, to, mut s.cache)?
+            if s.node(to) is .Some(moved) {
+                // Within one folder a new name; else gone from here, new there.
+                let here = parent_of(h.path) == dir
+                note(mut s.watches, s.x, if here { 4 } else { 2 }, h.path, name_kind(moved), .None)
+                note(mut s.watches, s.x, if here { 5 } else { 1 }, to, name_kind(moved), .Some(state_of(moved)))
+            }
             h.path = to
         },
         13 => {
@@ -363,6 +370,7 @@ priv fn Smb.set(mut s: Smb, mut h: Handle, body: [u8], message: [u8]) -> u32 nee
         20 => {
             if len < 8 { return BAD_PARAMETER }
             apply_sattr(s.x, h.path, Sattr { mode: .None, size: .Some(word64(data, 0)), atime: .None, mtime: .None }, mut s.cache)?
+            s.changed(h.path, 0x8)
         },
         _ => return NOT_SUPPORTED,
     }
@@ -399,6 +407,7 @@ priv fn Smb.create(mut s: Smb, mut c: Client, body: [u8], message: [u8], mut out
             if (disposition == 0 || disposition == 4 || disposition == 5) && n.kind == FILE {
                 apply_sattr(s.x, path, Sattr { mode: .None, size: .Some(0), atime: .None, mtime: .None }, mut s.cache)?
                 action = 3
+                s.changed(path, 0x1c)
             }
         },
         .None => {
@@ -407,6 +416,7 @@ priv fn Smb.create(mut s: Smb, mut c: Client, body: [u8], message: [u8], mut out
             let kind = if options & 1 != 0 { DIR } else { FILE }
             let _ = make(mut s.x, dir, name, kind, if kind == DIR { 493 } else { 420 }, "", true)?
             action = 2
+            if s.node(path) is .Some(made) { note(mut s.watches, s.x, 1, path, name_kind(made), .Some(state_of(made))) }
         },
     }
     let n = s.node(path) ?? return (NO_SUCH_NAME, 0)
@@ -466,6 +476,7 @@ priv fn Smb.write(mut s: Smb, h: Handle, body: [u8], message: [u8], mut out: std
     let n = s.node(h.path) ?? return NO_SUCH_NAME
     if n.kind != FILE { return BAD_PARAMETER }
     write_file(n, at, message[from..from + len], .None)?
+    s.changed(h.path, 0x18)
     add16(mut out, 17)
     add16(mut out, 0)
     out.push_u32_le(len.to_u32())
@@ -478,8 +489,28 @@ priv fn Smb.close(mut s: Smb, h: Handle) -> Option<Node> needs { Disk } fails { 
     let n = s.node(h.path)
     if h.delete && !h.path.is_empty() && !s.x.closed() && n is .Some(found) {
         s.x.erase(h.path, found.kind == DIR)?
+        note(mut s.watches, s.x, 2, h.path, name_kind(found), .None)
     }
     n
+}
+
+/// The kind of change that adding, removing or renaming this is.
+priv fn name_kind(n: Node) -> u32 { if n.kind == DIR { 2 } else { 1 } }
+
+priv fn Smb.changed(mut s: Smb, path: str, kinds: u32) needs { Disk } {
+    if s.node(path) is .Some(n) { note(mut s.watches, s.x, 3, path, kinds, .Some(state_of(n))) }
+}
+
+/// Closes all that a client has open; false if something marked to go stayed.
+priv fn Smb.close_all(mut s: Smb, mut c: Client) -> bool needs { Disk } {
+    let all = true
+    for id in c.opens.keys_view().to_vec() {
+        let h = c.opens.shift_remove(id) ?? continue
+        s.forget("${c.fd}:$id")
+        let closed: Option<()> = try { let _ = s.close(h)? }
+        if closed is .None { all = false }
+    }
+    all
 }
 
 /// `NEGOTIATE`'s answer: SMB 2.1 or 3.1.1, or "ask again in SMB 2" to a client
@@ -592,8 +623,10 @@ priv fn Smb.request(mut s: Smb, mut c: Client, message: [u8], mut chain: Chain, 
     // Every body here is at least this long.
     if body.len() < 4 { return BAD_PARAMETER }
     match command {
-        // LOGOFF, TREE_DISCONNECT, ECHO, FLUSH
-        2 | 4 | 7 | 13 => { add16(mut out, 4); add16(mut out, 0) },
+        // LOGOFF and TREE_DISCONNECT close what was open.
+        2 | 4 => { if !s.close_all(mut c) { return IO_ERROR }; add16(mut out, 4); add16(mut out, 0) },
+        // ECHO, FLUSH
+        7 | 13 => { add16(mut out, 4); add16(mut out, 0) },
         // TREE_CONNECT
         3 => {
             if body.len() < 8 { return BAD_PARAMETER }
@@ -730,16 +763,24 @@ priv fn Smb.lock(mut s: Smb, c: Client, body: [u8], message: [u8], chain: Chain,
         let at = 24 + 24 * i
         let kind = word32(body, at + 16)
         // Shared or exclusive, either at once or not; or unlock, alone.
-        if !(kind == 1 || kind == 2 || kind == 17 || kind == 18 || kind == 4) || (kind == 4) != (flags == 4) { return BAD_PARAMETER }
-        if word64(body, at + 8) > 18446744073709551615 - word64(body, at) { return BAD_PARAMETER }
-        wanted.push(Range { owner: owner.clone(), path: path.clone(), from: word64(body, at), len: word64(body, at + 8), exclusive: kind & 2 != 0 })
+        if !(kind == 1 || kind == 2 || kind == 17 || kind == 18 || kind == 4) || (kind == 4) != (flags == 4) {
+            // What an unlock named before this is given up all the same.
+            if flags == 4 && !drop_locks(mut s.locks, wanted) { return NOT_LOCKED }
+            return BAD_PARAMETER
+        }
+        // Of several locks, none may wait.
+        if flags != 4 && count > 1 && kind & 16 == 0 { return BAD_PARAMETER }
+        let from = word64(body, at)
+        let len = word64(body, at + 8)
+        if len > 0 && len - 1 > 18446744073709551615 - from { return 0xc00001a1 }
+        wanted.push(Range { owner: owner.clone(), path: path.clone(), from, len, exclusive: kind & 2 != 0 })
     }
     if flags == 4 {
         if !drop_locks(mut s.locks, wanted) { return NOT_LOCKED }
     } else if !take_locks(mut s.locks, wanted) {
         // One that would rather wait does, if it asked for a single range.
-        if flags & 16 != 0 || count > 1 { return NOT_GRANTED }
-        s.waiting.push(Waiting { client: c.fd, id: word64(message, 24), owner, asked: message[0..64].to_vec(), path, wanted, tree: false, most: 0, before: Map.new() })
+        if flags & 16 != 0 { return NOT_GRANTED }
+        s.waiting.push(Waiting { client: c.fd, id: word64(message, 24), owner, asked: message[0..64].to_vec(), path, wanted, most: 0 })
         return PENDING
     }
     add16(mut out, 4)
@@ -752,11 +793,14 @@ priv fn Smb.watch(mut s: Smb, c: Client, body: [u8], message: [u8], chain: Chain
     if body.len() < 32 { return BAD_PARAMETER }
     let id = named_handle(body, 8, chain)
     let path = match c.opens.get_view(id) { .Some(h) => h.path.clone(), .None => return CLOSED }
-    if !(s.node(path) is .Some(n) && n.kind == DIR) { return BAD_PARAMETER }
-    let tree = word16(body, 2) & 1 != 0
+    if !(s.node(path) is .Some(n) && n.kind == DIR) || word32(body, 4).to_u64() > CHUNK { return BAD_PARAMETER }
     let owner = "${c.fd}:$id"
-    let before = s.seen.shift_remove(owner) ?? picture(s.x, path, tree)
-    s.waiting.push(Waiting { client: c.fd, id: word64(message, 24), owner, asked: message[0..64].to_vec(), path, wanted: [], tree, most: word32(body, 4).to_u64(), before })
+    if !s.watches.contains(owner) {
+        // The first request says what is watched for as long as the handle is.
+        let tree = word16(body, 2) & 1 != 0
+        s.watches.insert(owner.clone(), Watch { path: path.clone(), tree, filter: word32(body, 24), most: word32(body, 4).to_u64(), before: picture(s.x, path, tree), found: [] })
+    }
+    s.waiting.push(Waiting { client: c.fd, id: word64(message, 24), owner, asked: message[0..64].to_vec(), path, wanted: [], most: word32(body, 4).to_u64() })
     PENDING
 }
 
@@ -764,8 +808,8 @@ priv fn finished(w: Waiting, status: u32, body: Vec<u8>) -> Done { Done { client
 
 /// Looks again at all that waits.
 priv fn Smb.look(mut s: Smb) needs { Disk } {
-    // Folders at most twice a second, so that what is done at one go is told at
-    // one go; locks whenever something happened.
+    // Folders are read at most twice a second; locks are tried whenever
+    // something happened.
     let folders = now_ns() - s.looked >= 500_000_000
     if folders { s.looked = now_ns() }
     let left: Vec<Waiting> = []
@@ -777,15 +821,27 @@ priv fn Smb.look(mut s: Smb) needs { Disk } {
             } else { left.push(w.clone()) }
             continue
         }
-        if !folders { left.push(w.clone()); continue }
-        let now = picture(s.x, w.path, w.tree)
-        let found = changes_between(w.before, now)
-        if found.is_empty() { left.push(w.clone()); continue }
-        s.seen.insert(w.owner.clone(), move now)
-        match notify_body(found, w.most) {
-            .Some(body) => s.done.push(finished(w, OK, body.clone())),
-            .None => s.done.push(finished(w, LIST_AGAIN, [])),
+        if s.node(w.path) is .None { s.done.push(finished(w, DELETE_PENDING, [])); continue }
+        let watch = s.watches.shift_remove(w.owner) ?? continue
+        // What was done beside us is found by looking.
+        if folders {
+            let now = picture(s.x, watch.path, watch.tree)
+            for change in changes_between(watch.before, now) {
+                let kinds: u32 = if change.0 == 3 { 0x1c } else { 0x3 }
+                if watch.filter & kinds != 0 { watch.found.push(change.clone()) }
+            }
+            watch.before = move now
         }
+        // Told at the first change; what follows waits for the next request.
+        if watch.found.is_empty() { left.push(w.clone()) }
+        else {
+            match notify_body(watch.found, std.num.min(w.most, watch.most)) {
+                .Some(body) => s.done.push(finished(w, OK, body.clone())),
+                .None => s.done.push(finished(w, LIST_AGAIN, [])),
+            }
+            watch.found = []
+        }
+        s.watches.insert(w.owner.clone(), move watch)
     }
     s.waiting = left
 }
@@ -793,10 +849,10 @@ priv fn Smb.look(mut s: Smb) needs { Disk } {
 /// What a closed handle held or waited for goes.
 priv fn Smb.forget(mut s: Smb, owner: str) {
     s.locks = [l.clone() for l in s.locks if l.owner != owner]
-    let _ = s.seen.shift_remove(owner)
+    let _ = s.watches.shift_remove(owner)
     let left: Vec<Waiting> = []
     for w in s.waiting {
-        if w.owner == owner { s.done.push(finished(w, if w.wanted.is_empty() { CLEANUP } else { CANCELLED }, [])) } else { left.push(w.clone()) }
+        if w.owner == owner { s.done.push(finished(w, if w.wanted.is_empty() { CLEANUP } else { NOT_LOCKED }, [])) } else { left.push(w.clone()) }
     }
     s.waiting = left
 }
@@ -959,7 +1015,7 @@ pub fn Places.smb(p: Places, what: str, listen: str) needs { Disk, std.sys.Poll,
     let cache_dir = std.path.join(dir, "smb-${Mac.getpid()}")
     folder(cache_dir)?
     defer { let _ = try std.sys.Fs.remove_tree(cache_dir) }
-    let s = Smb { x, cache: Cache { blobs: Map.new(), bytes: 0, limit: p.memory, dir: cache_dir.clone(), held: Unwritten.none(0) }, password: random_name()?, share: what.replace(":", "-"), locks: [], waiting: [], seen: Map.new(), looked: now_ns(), done: [] }
+    let s = Smb { x, cache: Cache { blobs: Map.new(), bytes: 0, limit: p.memory, dir: cache_dir.clone(), held: Unwritten.none(0) }, password: random_name()?, share: what.replace(":", "-"), locks: [], waiting: [], watches: Map.new(), looked: now_ns(), done: [] }
     let tcp = std.sys.Net.listen(address(listen)?, std.sys.ListenOptions {})?
     defer std.sys.Net.close_quiet(move tcp)
     let port = std.sys.Net.local_port(tcp)?
@@ -970,8 +1026,8 @@ pub fn Places.smb(p: Places, what: str, listen: str) needs { Disk, std.sys.Poll,
     let clients: Map<i32, Client> = Map.new()
     let ready: Vec<std.sys.PollEvent> = Vec.with_capacity(std.sys.POLL_BATCH)
     while true {
-        // While something waits, look again twice a second.
-        let _ = std.sys.Poll.wait(mut poll, mut ready, if s.waiting.is_empty() { .None } else { .Some(500_000_000) })?
+        // While something waits, look again soon.
+        let _ = std.sys.Poll.wait(mut poll, mut ready, if s.waiting.is_empty() { .None } else { .Some(100_000_000) })?
         for i in 0..ready.len() {
             let token = ready[i].token.raw
             if token == SMB_DOOR {
@@ -996,12 +1052,7 @@ pub fn Places.smb(p: Places, what: str, listen: str) needs { Disk, std.sys.Poll,
                 if gone is .Err(_) {}
                 std.sys.Net.close_quiet(move f)
                 // What it marked to remove goes, though it never closed it.
-                for id in c.opens.keys_view().to_vec() {
-                    let h = c.opens.shift_remove(id) ?? continue
-                    s.forget("$fd:$id")
-                    let closed: Option<()> = try { let _ = s.close(h)? }
-                    if closed is .None { std.sys.Stdio.eprintln("a file marked to remove stayed") }
-                }
+                if !s.close_all(mut c) { std.sys.Stdio.eprintln("a file marked to remove stayed") }
             }
         }
         s.look()

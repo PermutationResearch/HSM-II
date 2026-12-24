@@ -353,12 +353,17 @@ priv fn Shop.jina_page(s: Shop, a: WebAsk, url: str) -> str needs { Machine } fa
 }
 
 /// `agent search`: tries the search as the model would have it.
-pub fn search_cli(query: str, limit: u64, provider: str, dir: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+pub fn search_cli(query: str, limit: u64, provider: str, dir: str, compact: bool) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
     let folder = std.path.join(settings_folder(), ".search-${std.sys.Clock.wall().ns}")
     std.sys.Fs.make_dir_all(settings_folder())?
     std.sys.Fs.create_dir_mode(folder, 448)?
     defer { let _ = try std.sys.Fs.remove_tree(folder) }
     let s = Shop { root: std.sys.Fs.resolve(dir)?, scratch: std.sys.Fs.resolve(folder)?, network: .None, log: std.path.join(folder, "log"), looking: true, web: true }
-    std.sys.Stdio.write_out("${plain(s.search_with(query, limit, provider)?)}\n")?
+    let found = s.search_with(query, limit, provider)?
+    for line in std.text.lines(found) {
+        // What a page says of itself is the indented line without an address.
+        if compact && line.starts_with("   ") && !line.starts_with("   http") { continue }
+        std.sys.Stdio.write_out("${plain(line)}\n")?
+    }
     0
 }

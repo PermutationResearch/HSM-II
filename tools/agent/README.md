@@ -145,6 +145,22 @@ Parts of `config.json`, with what is done when they are unset.
 | `chat`                          | `personality`, `model_in_prompt`, `workspace_tree`, `skillful`, `thinking_budgets`, `omit_thinking`; thoughts are shown unless `hide_thinking` |
 | `todo`, `plan`, `goal`, `ttsr`  | `enabled: false` turns each off; `plan.default_on_startup` begins in plan mode                                                                 |
 
+### Where the defaults differ from omp's
+
+Ours are kept where omp's would spend money or remove a limit unasked, and where
+memory is concerned (not yet changed). `{"defaults": {"set": "omp"}}` in
+`config.json` takes the first three of omp's.
+
+| Setting                | omp        | Here             |
+| ---------------------- | ---------- | ---------------- |
+| Thinking level         | `high`     | the server's own |
+| Todo reminders         | on         | off              |
+| Text verbosity         | `low`      | the server's own |
+| A helper's time limit  | none       | 30 minutes       |
+| Helpers' own checkouts | off        | on for writers   |
+| Memory                 | off        | plain memory on  |
+| Cache warming          | while idle | off              |
+
 ### Tools
 
 Besides files and commands: a shell that remembers its folder and variables;
@@ -650,7 +666,10 @@ The screen and its keys follow omp's settings of the same names: `statusLine`
 `terminal.programStatus`, `input.confirmExit`, `input.confirmClear`,
 `input.bareExitOnEmptySession` (on), `input.bareSlashCommands`,
 `input.continueShortcuts`, `doubleEscapeAction` (ours is off unless set),
-`autocompleteMaxVisible`, `extensions` and `disabledExtensions`. A
+`autocompleteMaxVisible`, `extensions` and `disabledExtensions`, and omp's names
+for spelling, emoji, speech, dictation and live voice beside ours. The chat takes
+`--motion`, `--spinner-interval`, `--max-fps`, `--hide-thinking`,
+`--no-extensions`, `--hook` and `--trusted-extension` (only those files load). A
 `keybindings.yml` in our settings folder moves the keys of editing and of our
 commands; it names those it cannot bind.
 
@@ -1345,3 +1364,40 @@ TO` moves a folder together with the chats that belong to it. `models
 [ls|find|refresh|PROVIDER] [PATTERN] [--json]` and `session
 pack|unpack|import-claude` take omp's words, as do `acp`, `anonymize`, `share`
 and `play`, and `bench --runs --prefill-bytes --cache-prefix-file`.
+
+`agent gc` says what it would tidy and `--apply` does it: cold chats go to
+`archive/` (naming one brings it back), leftovers of commands and marks of dead
+chats go, and with `--strip` or `--compress` (Mac only) old talks lose what only
+their server could use or are compressed in place. It deletes no chat, unlike
+`sessions clean`. Ages and counts: `gc.*` in the settings, or omp's flags.
+
+`agent commit` has the model commit what changed (`--push`, `--dry-run`,
+`--no-changelog`, `-c`, `-m`); it asks nothing on the way. `agent agents unpack`
+writes the helper kinds out to change (`--user`, `--project`, `--dir`, `-f`,
+`--json`). `agent bash`, `sh` and `zsh` run this computer's shells with your own
+rights. Of omp's start flags, `-p`, `--goal`, `--allow-home`, `--plugin-dir`,
+`--agent-name` (rules may name `agents:`), `--prewalk`, `--no-pty`,
+`--provider-session-id` and `--from-claude` are taken too; a chat started in your
+home folder goes to an empty one unless `--allow-home` is given.
+
+## compress, ttsr, find, render, clip and dry-balance
+
+    agent compress FILE... [-i | -o OUT] [-r ROUNDS] [-m MODEL]
+    agent ttsr list|test SNIPPET|scan FOLDER [-r RULE] [--json] [-v]
+    agent find QUERY [FOLDER] [-k WORD] [--json]
+    agent render [CHAT]
+    agent clip [FILE] [-t TITLE] [-d TEXT] [--server URL]
+    agent dry-balance [MODEL] [--count N] [--json]
+
+`compress` asks a model to rewrite a file densely and then what the draft lost;
+a draft that still lacks something replaces nothing. `render` is `sessions show`
+and has no timing of tool calls.
+
+`clip` takes the newest `sessions record`. With no server set it only says where
+the file is. A server is `--server`, else `stream.serverUrl`, else
+`stream.relay`; you see the whole recording and type `yes` before it is sent.
+`agent relay` keeps recordings at `/clips/...`: **unsealed**, readable by anyone
+with the address, and only until the relay ends. Nothing goes to omp's service.
+
+Chats are spread over a provider's stored accounts: each chat begins on one and
+passes to the next when it is used up. `dry-balance` shows that spread.
