@@ -65,6 +65,11 @@ priv fn envd_route(s: Server, mut c: Conn, r: Request, id: str, seg: Vec<str>) -
     let allowed = same(token, access_of(s, id)) || has_key(s, r) || (files && signed(s, r, id, if r.method == "GET" { "read" } else { "write" }))
     if !allowed { fail Wrong { status: 401u16, why: "give the sandbox's access token in X-Access-Token" } }
     let _ = found(id)?
+    // What reaches a paused sandbox wakes it, where it asked for that.
+    if (first == "files" || first == "process.Process" || first == "filesystem.Filesystem") && doing(id) is .None {
+        if !life_in(std.path.join(machines(), id)).auto_resume { fail Wrong { status: 503u16, why: "the sandbox is paused" } }
+        rouse(id, s.me)?
+    }
     let user = user_of(r)
     if first == "files" { return files_route(s, mut c, r, id, user, seg)? }
     if first == "metrics" && r.method == "GET" { return envd_metrics(s, id)? }

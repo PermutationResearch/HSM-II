@@ -145,10 +145,6 @@ priv fn process_call(s: Server, mut c: Conn, r: Request, id: str, user: str, met
 }
 
 priv fn process_method(s: Server, mut c: Conn, r: Request, id: str, user: str, method: str) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
-    if doing(id) is .None {
-        if !life_in(std.path.join(machines(), id)).auto_resume { fail Wrong { status: 503u16, why: "the sandbox is paused" } }
-        go_on(id, s.me)?
-    }
     match method {
         "Start" => {
             let ask: Begin = stream_request(mut c)?

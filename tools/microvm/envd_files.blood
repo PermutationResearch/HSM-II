@@ -130,10 +130,6 @@ priv fn filesystem_method(s: Server, mut c: Conn, r: Request, id: str, user: str
 
 /// `/files`: a file's content, up or down.
 priv fn files_route(s: Server, mut c: Conn, r: Request, id: str, user: str, seg: Vec<str>) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
-    if doing(id) is .None {
-        if !life_in(std.path.join(machines(), id)).auto_resume { fail Wrong { status: 503u16, why: "the sandbox is paused" } }
-        go_on(id, s.me)?
-    }
     if seg.len() == 2 && seg[1] == "compose" && r.method == "POST" { return compose(mut c, id, user, s.me)? }
     if seg.len() != 1 { fail missing("there is no such address") }
     if r.method == "GET" { return download(mut c, id, user, needed(r.param("path"))?, std.text.contains(r.header("accept-encoding"), "gzip"), s.me)? }

@@ -192,7 +192,10 @@ await step("a second team has its own things, and only those", async () => {
   await other.files.write("/tmp/team", "x");
   const signed = await other.downloadUrl("/tmp/team", { useSignatureExpiration: 60 });
   assert.equal(await (await fetch(signed)).text(), "x");
-  await assert.rejects(Sandbox.create("base", theirs), /at once/);
+  await assert.rejects(
+    Sandbox.create("base", theirs),
+    /maximum number of concurrent E2B sandboxes \(1\)/,
+  );
   const ids = async (headers) =>
     (await api("GET", "/sandboxes", headers)).json.map((s) => s.sandboxID);
   assert.deepEqual(await ids(team), [other.sandboxId]);
@@ -299,7 +302,10 @@ await step("teams and people, from the command line", async () => {
   const small = await api("POST", "/sandboxes", key, { templateID: "base", timeout: 60 });
   assert.equal(small.status, 201, small.text);
   const longer = `/sandboxes/${small.json.sandboxID}/timeout`;
-  assert.equal((await api("POST", longer, key, { timeout: 3601 })).status, 400);
+  // A timeout past the longest lifetime is cut to it, as E2B does.
+  assert.equal((await api("POST", longer, key, { timeout: 3601 })).status, 204);
+  const cut = await api("GET", `/sandboxes/${small.json.sandboxID}`, key);
+  assert.ok(Date.parse(cut.json.endAt) - Date.parse(cut.json.startedAt) <= 3_600_000, cut.text);
   assert.equal((await api("POST", longer, key, { timeout: 120 })).status, 204);
   await api("DELETE", `/sandboxes/${small.json.sandboxID}`, key);
   cli("team", "limit", id, "builds=1", "hours=0");
@@ -774,6 +780,142 @@ await step("lists and single things", async () => {
   const cluster = await api("GET", "/admin/cluster", admin);
   assert.equal(cluster.json.members[0].nodeID, "local", cluster.text);
 });
+
+await step(
+  "a sandbox's times, states and names are E2B's",
+  async () => {
+    const no = async (status, message, method, path, body, headers = user) => {
+      const r = await api(method, path, headers, body);
+      const said = [r.status, r.json?.message];
+      assert.deepEqual(said, [status, message], `${method} ${path}: ${r.text}`);
+    };
+    const base = { templateID: "base" };
+    const post = async (path, body, status = 201) => {
+      const r = await api("POST", path, user, body);
+      assert.equal(r.status, status, `${path}: ${r.text}`);
+      return r.json;
+    };
+    const detail = async (id) => (await api("GET", `/sandboxes/${id}`)).json;
+    const left = async (id) => (Date.parse((await detail(id)).endAt) - Date.now()) / 1000;
+    const within = (n, low, high) => assert.ok(n > low && n <= high, `${n}`);
+    // The first form of the API gives 15 s, the second 300 s.
+    const short = (await post("/sandboxes", base)).sandboxID;
+    within(await left(short), 5, 16);
+    const id = (await post("/v2/sandboxes", { ...base, metadata: { "a=b": "c" } })).sandboxID;
+    within(await left(id), 280, 301);
+    assert.deepEqual((await detail(id)).metadata, { "a=b": "c" });
+    const long = "Timeout cannot be greater than 24 hours";
+    await no(400, long, "POST", "/sandboxes", { ...base, timeout: 86401 });
+    await no(400, "Timeout must be greater than 0", "POST", "/sandboxes", { ...base, timeout: -1 });
+    const iam = "Sandbox workload identity (iam) is not supported by this deployment";
+    await no(400, iam, "POST", "/sandboxes", { ...base, iam: { tokens: { a: {} } } });
+    const only = "autoPauseMemory can only be set when autoPause is enabled";
+    await no(400, only, "POST", "/sandboxes", { ...base, autoPauseMemory: false });
+    const both = "autoPauseMemory=false cannot be combined with autoResume";
+    const flags = { autoPause: true, autoPauseMemory: false, autoResume: { enabled: true } };
+    await no(400, both, "POST", "/sandboxes", { ...base, ...flags });
+    // Names: E2B's older clients add the client's; others are no name at all.
+    assert.equal((await detail(`${id}-local`)).sandboxID, id);
+    await no(400, "Invalid sandbox ID", "GET", "/sandboxes/no.name");
+    // A lifetime may be set shorter or longer; refreshing only makes it longer.
+    const at = `/sandboxes/${id}`;
+    await post(`${at}/timeout`, { timeout: 100 }, 204);
+    within(await left(id), 90, 101);
+    await post(`${at}/refreshes`, { duration: 10 }, 204);
+    within(await left(id), 85, 101);
+    await post(`${at}/refreshes`, { duration: 200 }, 204);
+    within(await left(id), 190, 201);
+    const range = "Duration must be between 0 and 3600 seconds";
+    await no(400, range, "POST", `${at}/refreshes`, { duration: 3601 });
+    await no(400, range, "POST", `${at}/refreshes`, { duration: -1 });
+    await no(400, "timeout is required", "POST", `${at}/connect`, {});
+    await post(`${at}/connect`, { timeout: 0 }, 200);
+    within(await left(id), 180, 201);
+    await post(`/v2/sandboxes/${id}/connect`, {}, 200);
+    within(await left(id), 280, 301);
+    await no(409, `Sandbox ${id} is already running`, "POST", `${at}/resume`, {});
+    await no(400, "count must be between 1 and 100", "POST", `${at}/fork`, { count: 101 });
+    const fewer = "count must be lower than the team's concurrent sandbox limit (100)";
+    await no(400, fewer, "POST", `${at}/fork`, { count: 100 });
+    // What a paused one refuses.
+    await post(`${at}/pause`, {}, 204);
+    const paused = `Error pausing sandbox - sandbox '${id}' is already paused`;
+    await no(409, paused, "POST", `${at}/pause`, {});
+    const asleep = `Sandbox "${id}" is in paused state`;
+    await no(409, asleep, "POST", `${at}/refreshes`, {});
+    await no(409, asleep, "POST", `${at}/snapshots`, {});
+    const gone = `Sandbox "${id}" doesn't exist or you don't have access to it`;
+    await no(404, gone, "POST", `${at}/timeout`, { timeout: 5 });
+    // The first list has those that run; the second says how many do.
+    const running = (await api("GET", "/sandboxes")).json.map((s) => s.sandboxID);
+    assert.ok(!running.includes(id), `${running}`);
+    const listed = await api("GET", "/v2/sandboxes?state=running&state=paused");
+    assert.ok(
+      listed.json.some((s) => s.sandboxID === id),
+      listed.text,
+    );
+    const total = listed.json.filter((s) => s.state === "running").length;
+    assert.equal(listed.headers.get("x-total-running"), String(total));
+    const soon = new Date(Date.now() + 60_000).toISOString();
+    assert.deepEqual((await api("GET", `/v2/sandboxes?startedAfter=${soon}`)).json, []);
+    assert.deepEqual((await api("GET", "/v2/sandboxes?template=none-such")).json, []);
+    await post(`${at}/resume`, {});
+    within(await left(id), 5, 16);
+    // A key that was claimed: at once again, another request, and one that was lost.
+    const keyed = (body) =>
+      api("POST", "/sandboxes", { ...user, "Idempotency-Key": "race1" }, body);
+    const mine = [];
+    for (const r of await Promise.all([keyed(base), keyed(base)])) {
+      if (r.status === 201) mine.push(r.json.sandboxID);
+      if (r.status !== 201) assert.equal(r.json.error_code, "idempotency_in_progress", r.text);
+    }
+    const other = await keyed({ ...base, timeout: 77 });
+    assert.equal(other.json.error_code, "idempotency_request_mismatch", other.text);
+    const name = createHash("sha256").update("race1").digest("hex");
+    const file = `${process.env.MICROVM_HOME}/idem-${name}`;
+    const lose = `sed -i 's/ .*/ -/' ${file} && touch -d '11 minutes ago' ${file}`;
+    execFileSync("sudo", ["sh", "-c", lose]);
+    const lost = await keyed(base);
+    assert.deepEqual([lost.status, lost.json.error_code], [422, "idempotency_outcome_unknown"]);
+    for (const one of [short, id, ...mine]) await api("DELETE", `/sandboxes/${one}`);
+  },
+  90_000,
+);
+
+await step(
+  "without its memory a pause keeps the disk, and traffic gives 300 s again",
+  async () => {
+    const made = await api("POST", "/sandboxes", user, {
+      templateID: "base",
+      timeout: 4,
+      autoPause: true,
+      autoPauseMemory: false,
+    });
+    assert.equal(made.status, 201, made.text);
+    const id = made.json.sandboxID;
+    const kept = await Sandbox.connect(id, { timeoutMs: 4_000 });
+    await kept.files.write("kept", "still here");
+    const detail = async (one) => (await api("GET", `/sandboxes/${one}`)).json;
+    for (let i = 0; (await detail(id)).state !== "paused"; i++) {
+      assert.ok(i < 100, "it was not paused");
+      await pause(200);
+    }
+    assert.equal((await detail(id)).lifecycle.onTimeout, "pause");
+    const back = await Sandbox.connect(id);
+    assert.equal(await back.files.read("kept"), "still here");
+    await back.kill();
+    const woken = await Sandbox.create("base", {
+      timeoutMs: 20_000,
+      lifecycle: { onTimeout: "pause", autoResume: true },
+    });
+    await api("POST", `/sandboxes/${woken.sandboxId}/pause`, user, {});
+    await woken.files.list("/");
+    const left = (Date.parse((await detail(woken.sandboxId)).endAt) - Date.now()) / 1000;
+    assert.ok(left > 280 && left <= 301, `${left}`);
+    await woken.kill();
+  },
+  60_000,
+);
 
 await step("what E2B refuses, is refused in its words", async () => {
   const no = async (status, message, method, path, headers = user, body) => {
@@ -1745,15 +1887,24 @@ await step("a sandbox paused to the store is gone here, and taken up from it", a
   store.close();
 });
 await step(
-  "a hundred copies of a running sandbox are made at once, and no more",
+  "copies of a running sandbox are made at once, up to what the team may run",
   async () => {
     const box = await Sandbox.create("base", { timeoutMs: 300_000 });
-    const fork = (count) => api("POST", `/sandboxes/${box.sandboxId}/fork`, user, { count });
+    const fork = (count) =>
+      api("POST", `/sandboxes/${box.sandboxId}/fork`, user, { count, timeout: 300 });
+    // 100 run at once at most, and the one that is copied is one of them.
     assert.equal((await fork(101)).status, 400);
-    const made = await fork(100);
+    assert.equal((await fork(100)).status, 400);
+    // Those for which there is room are made; each of the others says why not.
+    const running = (await api("GET", "/sandboxes")).json.length;
+    const made = await fork(99);
     assert.equal(made.status, 201, made.text.slice(0, 300));
-    const ids = made.json.map((x) => x.sandbox?.sandboxID);
-    assert.equal(new Set(ids.filter(Boolean)).size, 100, made.text.slice(0, 300));
+    assert.equal(made.json.length, 99);
+    const ids = made.json.map((x) => x.sandbox?.sandboxID).filter(Boolean);
+    assert.equal(new Set(ids).size, 100 - running, made.text.slice(0, 300));
+    for (const one of made.json.filter((x) => !x.sandbox)) {
+      assert.equal(one.error.error_code, "sandbox_concurrency_limit");
+    }
     for (const id of [...ids, box.sandboxId]) {
       assert.equal((await api("DELETE", `/sandboxes/${id}`)).status, 204);
     }

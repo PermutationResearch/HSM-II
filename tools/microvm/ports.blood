@@ -59,7 +59,10 @@ priv fn proxy(s: Server, mut c: Conn, r: Request, id: str, port: u16, path: str,
     if !life.public_traffic && !same(token, token_for(s, "traffic:$id")) && !has_key(s, r) {
         fail Wrong { status: 403u16, why: "give the sandbox's token in e2b-traffic-access-token" }
     }
-    if doing(id) is .None && !life.auto_resume { fail Wrong { status: 502u16, why: "the sandbox is paused" } }
+    if doing(id) is .None {
+        if !life.auto_resume { fail Wrong { status: 502u16, why: "the sandbox is paused" } }
+        rouse(id, s.me)?
+    }
     let upgrade = !r.header("upgrade").is_empty()
     let cmd = if life.https_ports.contains(port.to_u64()) { tls_join(id, port, s.me)? } else {
         command_in(id, Order { words: ["\x01join", "$port"], folder: "/", user: "root" }, s.me)?

@@ -24,6 +24,10 @@ pub struct Life {
     pub memory: u64 = 0u64
     /// For the server: traffic or a command wakes a paused machine.
     pub auto_resume: bool = false
+    /// The lifetime that the server was first asked for, which traffic that
+    /// wakes the machine gives it again, and when it last went on after a pause.
+    pub asked: u64 = 0u64
+    pub woke: i64 = 0i64
     /// Its ports may be reached without a key.
     pub public_traffic: bool = false
     /// The Host header that its ports are to see.

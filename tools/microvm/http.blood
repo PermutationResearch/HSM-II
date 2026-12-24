@@ -34,6 +34,16 @@ pub fn Request.header(r: Request, name: str) -> str {
     ""
 }
 
+/// Every value that the query gives a name.
+pub fn Request.params(r: Request, name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in std.text.split(r.query, "&") {
+        let kv = std.text.split_once(p, "=") ?? std.text.Pair { before: p.clone(), after: "" }
+        if unescaped(kv.before) == name { out.push(unescaped(kv.after)) }
+    }
+    out
+}
+
 /// A value of the query, without its escapes.
 pub fn Request.param(r: Request, name: str) -> str {
     for p in std.text.split(r.query, "&") {

@@ -16,7 +16,8 @@ priv extern service Door {
 pub bundle Serving = { Stay, std.sys.Tty, Door }
 
 /// A request that is not done, and the status that says so.
-pub struct Wrong { pub status: u16, pub why: str }
+/// A refusal: the HTTP status, the words, and E2B's name for it where it has one.
+pub struct Wrong { pub status: u16, pub why: str, pub code: str = "" }
 
 /// What a handler answers; status 0 when it has answered itself.
 pub struct Reply { pub status: u16 = 200u16, pub body: str = "", pub kind: str = "application/json", pub headers: Vec<str> = [] }
@@ -140,20 +141,22 @@ priv fn enter_team_of(id: str) needs { Serving } fails { Wrong } {
 }
 
 @derive(std.Json)
-priv struct Trouble { code: u16, message: str }
+priv struct Trouble { code: u16, message: str, @std.Json(omit_empty: true) error_code: str = "" }
 
 /// Runs a handler and turns what fails into an answer in E2B's form.
 priv fn answer_one(s: Server, mut c: Conn, r: Request) needs { Serving } {
     let status = 500u16
     let why = ""
+    let code = ""
     let said: Option<Reply> = .None
     let came = std.sys.Clock.wall().ns
     defer { if s.log { log_request(s, r.method, r.path, if said is .Some(x) { x.status } else { status }, (std.sys.Clock.wall().ns - came) / 1_000_000) } }
     try { said = .Some(route(s, mut c, r)?) } catch {
-        Wrong { status: n, why: w } => { status = n; why = w.clone() },
+        Wrong { status: n, why: w, code: c2 } => { status = n; why = w.clone(); code = c2.clone() },
         Refused { why: w } => { status = status_of(w); why = w.clone() },
         std.sys.IoError { kind, path } => why = "$path: ${kind.message()}",
     }
+    if code.is_empty() && status == 500u16 { code = "internal_server_error" }
     if said is .Some(reply) {
         if reply.status == 0u16 { return }
         let body = std.bytes.of_str(reply.body)
@@ -162,7 +165,7 @@ priv fn answer_one(s: Server, mut c: Conn, r: Request) needs { Serving } {
         return
     }
     if c.answered { c.open = false; return }
-    let text = std.json.encode(Trouble { code: status, message: why })
+    let text = std.json.encode(Trouble { code: status, message: why, error_code: code })
     let _ = begin_answer(mut c, status, "application/json", .Some(std.bytes.of_str(text).len()), [])
     let _ = raw_send(mut c, std.bytes.of_str(text))
 }
@@ -209,6 +212,8 @@ priv fn route(s: Server, mut c: Conn, r: Request) -> Reply needs { Serving } fai
     if r.method == "GET" && seg.len() == 1 && seg[0] == "health" { return empty_reply(204u16) }
     if !seg.is_empty() && (seg[0] == "v2" || seg[0] == "v3") { let _ = try seg.remove(0u64) }
     if seg.is_empty() { fail missing("there is no such address") }
+    // E2B's older clients write a sandbox's name as ID-CLIENT.
+    if seg.len() >= 2 && seg[0] == "sandboxes" && seg[1].ends_with("-local") { seg[1] = seg[1][0..seg[1].len() - 6u64].clone() }
     if !s.secret.is_empty() { if cluster_route(s, mut c, r, seg, "")? is .Some(done) { return done } }
     // The address of an upload holds its own token.
     if seg.len() == 3 && seg[0] == "uploads" && r.method == "PUT" {

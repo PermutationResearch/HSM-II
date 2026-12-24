@@ -419,7 +419,7 @@ priv fn cluster_list(s: Server, r: Request) -> Reply needs { Serving } fails { W
         let made = try std.json.decode<Vec<Detail>>(o.text)
         match made { .Ok(theirs) => for d in theirs { all.push(d.clone()) }, .Err(_) => others.missing.push(o.id.clone()) }
     }
-    named_missing(sandbox_page(s, r, mut all, 100u64, 100u64)?, others.missing)
+    named_missing(sandbox_list(s, r, mut all)?, others.missing)
 }
 
 /// A query for another server: it sends all, and the parts are made here.

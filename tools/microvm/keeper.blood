@@ -156,6 +156,11 @@ priv fn hold_in(dir: str, name: str) needs { Stay } fails { Refused, std.sys.IoE
     // It has gone on from there, so that is no longer where it stands.
     if paused { std.sys.Fs.remove(own)? }
     if from_disk { std.sys.Fs.remove(cold)? }
+    if paused || from_disk {
+        let back = life_in(dir)
+        back.woke = now_s()
+        note_life(dir, back)?
+    }
     // A lifetime counts from when the machine runs, not from when it was asked
     // for. One that goes on after its time was over gets as long again.
     let life = life_in(dir)
@@ -413,7 +418,13 @@ priv fn attend(h: Held, door: std.os.Fd, control: std.os.Fd, mut from_guest: Inb
                 ending = .Some(.Over)
                 reason = "owner lease"
             } else if life.ends > 0i64 && now >= life.ends {
-                if life.at_end == "pause" {
+                if life.at_end == "pause-disk" {
+                    // Without its memory: another program asks for that, as this
+                    // one has to go on answering while the disk is written out.
+                    let went: Option<()> = try alone(std.os.self_path() ?? "microvm", ["pause", h.name.clone(), "--disk-only"])
+                    life.ends = now + 60i64
+                    let _ = try { note_life(h.dir, life)?; true } catch { std.sys.IoError { .. } => false }
+                } else if life.at_end == "pause" {
                     // Those who wait lose their line; their commands stay as they are.
                     for p in peers { if p.channel != 0u8 && !p.leaving { doing.jobs.push(Job { id: p.channel, what: "", kept: MOST_LOG }) } }
                     if saved(h, doing, "") is .None { ending = .Some(.Paused); reason = "timeout" } else { life.ends = now + 60i64; let _ = try { note_life(h.dir, life)?; true } catch { std.sys.IoError { .. } => false } }

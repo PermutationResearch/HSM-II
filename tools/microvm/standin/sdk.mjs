@@ -109,7 +109,7 @@ await step("requests that meet a sandbox while it wakes", async () => {
     fetch(`${process.env.E2B_API_URL}/sandboxes/${other.sandboxId}${path}`, {
       method,
       headers: { "X-API-KEY": process.env.E2B_API_KEY },
-      body: method === "POST" ? "{}" : undefined,
+      body: method === "POST" ? JSON.stringify({ timeout: 60 }) : undefined,
     }).then(async (r) => [r.status, await r.text()]);
   await other.pause();
   // Two at once: one wakes it, the other finds it awake.
