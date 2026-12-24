@@ -315,6 +315,7 @@
       "src/company_os/agent_substrate_state.rs",
       "src/company_os/fleet_telemetry.rs",
       "src/company_os/otel_projection.rs",
+      "src/company_os/otel_projection/**",
       "src/company_os/runtime_console/rust_space.rs",
       "crates/nkeys-compat/src/**"
     ]
@@ -449,6 +450,7 @@
   },
   "flywheel": {
     "owns": [
+      "crates/company-os-run-diagnostics/**",
       "src/company_os/flywheel_*.rs",
       "src/company_os/flywheel_*/**",
       "src/company_os/company_resilience.rs",
