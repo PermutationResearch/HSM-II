@@ -130,37 +130,48 @@ async function showActivity() {
   });
 }
 
-// What the open sandbox used, each time the page looked while it was open.
-let used = [];
-
+// What the open sandbox used, as the server has kept it, in at most 60 points:
+// each the average of its share of the time asked for.
 async function showUse() {
   if (!chosen) return;
   const id = chosen.sandboxID;
-  const [m] = await ask("GET", `/sandboxes/${id}/metrics`);
-  if (!m || chosen?.sandboxID !== id) return;
+  const range = Number($("range").value);
+  const start = Math.floor(Date.now() / 1000) - range;
+  const all = await ask("GET", `/sandboxes/${id}/metrics?start=${start}`);
+  if (!all.length || chosen?.sandboxID !== id) return;
   const mib = (n) => Math.round(n / 1048576);
+  const m = all[all.length - 1];
   $("one-use").textContent =
     `CPU ${m.cpuUsedPct.toFixed(0)} %, memory ${mib(m.memUsed)} of ${mib(m.memTotal)} MB, ` +
     `disk ${mib(m.diskUsed)} of ${mib(m.diskTotal)} MB`;
-  used.push({
-    label: new Date().toLocaleTimeString(),
-    cpu: Math.round(m.cpuUsedPct),
-    memory: mib(m.memUsed),
-    disk: mib(m.diskUsed),
-  });
-  used = used.slice(-60);
-  const series = (name) => used.map((u) => ({ label: u.label, value: u[name] }));
-  chart($("cpu-chart"), "CPU", series("cpu"), { kind: "line", top: 100, unit: "%" });
-  chart($("memory-chart"), "Memory", series("memory"), {
-    kind: "line",
-    top: mib(m.memTotal),
-    unit: "MB",
-  });
-  chart($("disk-chart"), "Disk", series("disk"), {
-    kind: "line",
-    top: mib(m.diskTotal),
-    unit: "MB",
-  });
+  const each = Math.ceil(all.length / 60);
+  const groups = [];
+  for (let end = all.length; end > 0; end -= each) {
+    groups.unshift(all.slice(Math.max(end - each, 0), end));
+  }
+  const series = (of) =>
+    groups.map((g) => ({
+      label: new Date(g[g.length - 1].timestampUnix * 1000).toLocaleTimeString(),
+      value: Math.round(g.reduce((sum, u) => sum + of(u), 0) / g.length),
+    }));
+  chart(
+    $("cpu-chart"),
+    "CPU",
+    series((u) => u.cpuUsedPct),
+    { kind: "line", top: 100, unit: "%" },
+  );
+  chart(
+    $("memory-chart"),
+    "Memory",
+    series((u) => mib(u.memUsed)),
+    { kind: "line", top: mib(m.memTotal), unit: "MB" },
+  );
+  chart(
+    $("disk-chart"),
+    "Disk",
+    series((u) => mib(u.diskUsed)),
+    { kind: "line", top: mib(m.diskTotal), unit: "MB" },
+  );
 }
 
 async function refresh() {
@@ -171,9 +182,7 @@ async function refresh() {
   $("list").replaceChildren(...all.map(row));
   if (chosen && !all.some((s) => s.sandboxID === chosen.sandboxID)) choose(null);
   if (chosen) await showLogs();
-  if (chosen && all.some((s) => s.sandboxID === chosen.sandboxID && s.state === "running")) {
-    await showUse();
-  }
+  if (chosen) await showUse();
   await showActivity();
   if (admin) await showNode();
 }
@@ -273,9 +282,8 @@ function choose(s) {
     .join("  ");
   $("one-name").textContent = s.sandboxID;
   $("one-use").textContent = "";
-  used = [];
   for (const id of ["cpu-chart", "memory-chart", "disk-chart"]) $(id).replaceChildren();
-  if (s.state === "running") showUse().catch((e) => ($("trouble").textContent = e.message));
+  showUse().catch((e) => ($("trouble").textContent = e.message));
 }
 
 async function showLogs() {
@@ -543,6 +551,7 @@ $("timeout-form").addEventListener("submit", (e) => {
     }),
   );
 });
+$("range").addEventListener("change", () => doing(async () => {}));
 $("admin-form").addEventListener("submit", (e) => {
   e.preventDefault();
   admin = $("admin-key").value.trim();

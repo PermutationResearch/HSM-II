@@ -28,6 +28,11 @@ priv struct Held { name: str, dir: str, kind: Kind, line: i32 }
 /// What a command may print to its log.
 priv const MOST_LOG: u64 = 67_108_864u64
 
+/// The keeper's own channel, above those of commands, on which it asks the guest
+/// what it uses; and how often.
+priv const SAMPLER: u8 = 64u8
+priv const SAMPLE_EVERY: i64 = 5i64
+
 priv enum End { Paused, Over }
 
 pub fn hold(name: str) needs { Stay } fails { Refused } {
@@ -201,6 +206,9 @@ priv fn attend(h: Held, door: std.os.Fd, control: std.os.Fd, mut from_guest: Inb
     let served = false
     // The second in which its lifetime was last looked at, and why it ends.
     let checked = 0i64
+    // When the guest is next asked what it uses, and what it has said so far.
+    let sample_at = 0i64
+    let sample: Vec<u8> = []
     let reason = ""
     let last_use = std.sys.Clock.wall().ns
     let since = last_use
@@ -217,6 +225,11 @@ priv fn attend(h: Held, door: std.os.Fd, control: std.os.Fd, mut from_guest: Inb
         let over = false
         if (came[1] & TO_READ) != 0u8 && !hear(h.line, mut from_guest) { break }
         while next_frame(mut from_guest) is .Some(f) {
+            if f.channel == SAMPLER {
+                if f.kind == OUT { sample.push_bytes(f.body.view_of()) }
+                if f.kind == EXIT { record_metrics(h.dir, std.text.from_utf8_lossy(sample.view_of())) }
+                continue
+            }
             if who_has(peers.view_of(), f.channel) is .Some(i) {
                 say_to(mut peers[i], f.kind, f.body.view_of())
                 if f.kind == EXIT { peers[i].leaving = !peers[i].control; peers[i].channel = 0u8; if h.kind.once { over = true } }
@@ -323,6 +336,13 @@ priv fn attend(h: Held, door: std.os.Fd, control: std.os.Fd, mut from_guest: Inb
         let now = now_s()
         if ending is .None && now != checked {
             checked = now
+            // A guest that still answers the last time passes this one over.
+            if !h.kind.once && !h.kind.quiet && now >= sample_at {
+                sample_at = now + SAMPLE_EVERY
+                sample = []
+                let ask = Order { words: ["\x01metrics"], folder: "/", user: "root", quiet: true }
+                to_guest.bytes.push_bytes(frame(RUN, SAMPLER, order_bytes(ask).view_of()).view_of())
+            }
             let life = life_in(h.dir)
             if life.lease > 0i64 && now >= life.lease {
                 ending = .Some(.Over)

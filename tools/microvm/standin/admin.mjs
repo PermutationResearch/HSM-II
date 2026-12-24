@@ -1113,6 +1113,28 @@ await step("a snapshot of the disk alone is an image", async () => {
   await next.kill();
   await from.kill();
 });
+await step(
+  "metrics are kept while nobody looks, and after a pause",
+  async () => {
+    const from = await Sandbox.create("base", { timeoutMs: 120_000 });
+    await pause(12_000);
+    const path = `/sandboxes/${from.sandboxId}/metrics`;
+    // Nobody has asked until now; the last line is what it uses at this moment.
+    const kept = (await api("GET", path)).json;
+    assert.ok(kept.length >= 3, JSON.stringify(kept));
+    const [first, second] = kept;
+    assert.ok(second.timestampUnix - first.timestampUnix >= 4, JSON.stringify(kept));
+    assert.ok(first.memTotal > 0 && first.memUsed > 0);
+    const only = await api("GET", `${path}?end=${first.timestampUnix}`);
+    assert.deepEqual(only.json, [first]);
+    await from.pause();
+    assert.ok((await api("GET", path)).json.length >= kept.length - 1);
+    assert.equal((await from.getInfo()).state, "paused");
+    assert.match(cli("metrics", from.sandboxId, "--history"), /% busy, memory /);
+    await from.kill();
+  },
+  60_000,
+);
 await step("the server starts anew and finds its sandboxes", async () => {
   await box.files.write("/tmp/kept", "still here");
   execSync("sudo pkill -f '[m]icrovm serve'");

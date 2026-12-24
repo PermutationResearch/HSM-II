@@ -343,7 +343,13 @@ priv enum Command {
         tag: Vec<str>,
     },
     /// The processors, memory and disk that a running machine uses.
-    Metrics { @cli.Command(positional: true) name: str, json: bool },
+    Metrics {
+        @cli.Command(positional: true)
+        name: str,
+        json: bool,
+        @cli.Command(help: "What was used before, one line for every five seconds")
+        history: bool,
+    },
     /// What has happened to machines, or to one.
     Events { @cli.Command(positional: true) name: Option<str>, json: bool },
     /// Named volumes: create, list or remove.
@@ -471,7 +477,12 @@ priv fn run(command: Command) -> u8 needs { Serving, std.sys.Dns } fails { Refus
         .Lease { name, seconds } => set_lease(name, seconds)?,
         .Timeout { name, minutes, seconds, at_end } => set_lifetime(name, minutes * 60u64 + seconds, at_end ?? "")?,
         .Fork { name, own, count, rw, tag } => fork_of(name, own ?? "$name-copy", count, rw, life_of(0u64, 0u64, "kill", tag, [], name)?, me)?,
-        .Metrics { name, json } => {
+        .Metrics { name, json, history } => if history {
+            let all = metrics_history(name, 0i64, now_s())?
+            if json { std.sys.Stdio.write_out("${std.json.encode(all)}\n")? } else {
+                for m in all { std.sys.Stdio.write_out("${m.timestamp}  ${m.cpuUsedPct}% busy, memory ${m.memUsed / 1_048_576u64} MiB, disk ${m.diskUsed / 1_048_576u64} MiB\n")? }
+            }
+        } else {
             let m = metrics_of(name, me)?
             std.sys.Stdio.write_out(if json { "${std.json.encode(m)}\n" } else { "processors ${m.cpuCount}, ${m.cpuUsedPct}% busy\nmemory ${m.memUsed / 1_048_576u64} of ${m.memTotal / 1_048_576u64} MiB\ndisk ${m.diskUsed / 1_048_576u64} of ${m.diskTotal / 1_048_576u64} MiB\n" })?
         },

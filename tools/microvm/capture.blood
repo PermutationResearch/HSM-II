@@ -47,3 +47,39 @@ pub fn metrics_of(name: str, me: str) -> Metrics needs { Stay } fails { Refused,
     m.timestampUnix = now_s()
     m
 }
+
+/// How much history a machine keeps: at one line every five seconds, more than a
+/// day of it. When that is full the older half goes.
+priv const MOST_HISTORY: u64 = 4_194_304u64
+
+priv fn history_of(dir: str) -> str { std.path.join(dir, "metrics.jsonl") }
+
+/// Keeps what the guest said it uses, with the time.
+priv fn record_metrics(dir: str, said: str) needs { std.sys.Fs, std.sys.Clock, std.os.Libc } {
+    let made = try std.json.decode<Metrics>(said)
+    let .Ok(m) = made else { return }
+    let one = m.clone()
+    one.timestamp = time_text()
+    one.timestampUnix = now_s()
+    let path = history_of(dir)
+    let size: Option<std.sys.Stat> = try std.sys.Fs.stat(path)
+    if size is .Some(s) && s.len > MOST_HISTORY {
+        let all = lines_in(path)
+        let newer = ""
+        for i in all.len() / 2u64..all.len() { newer = "$newer${all[i]}\n" }
+        let _ = try std.sys.Fs.write_atomic(path, std.bytes.of_str(newer))
+    }
+    if !there(path) { make_file(path) }
+    append_line(path, std.json.encode(one))
+}
+
+/// What a machine used from `from` to `until`, in seconds since 1970, oldest
+/// first. A paused one has what it had while it ran.
+pub fn metrics_history(name: str, from: i64, until: i64) -> Vec<Metrics> needs { Stay } fails { Refused } {
+    let out: Vec<Metrics> = []
+    for l in lines_in(history_of(named(machines(), name)?)) {
+        let made = try std.json.decode<Metrics>(l)
+        if made is .Ok(m) && m.timestampUnix >= from && m.timestampUnix <= until { out.push(m.clone()) }
+    }
+    out
+}

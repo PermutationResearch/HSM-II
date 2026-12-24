@@ -158,6 +158,7 @@ On an M-series Mac with an external disk, an empty machine of 512 MiB took
     microvm list --tag team=red --state running
     microvm fork job --count 4 [--as NAME] [--rw]  copies of a running machine
     microvm metrics job [--json]                   processors, memory and disk now
+    microvm metrics job --history                  and what they were, every 5 s
     microvm events [job] [--json]                  what happened, also to machines that are gone
     microvm webhook add https://... [--event sandbox.lifecycle.killed] [--secret S]
     microvm webhook list, microvm webhook remove ID
@@ -198,8 +199,10 @@ Open `http://127.0.0.1:3999/` and type the key: the page lists the sandboxes
 (all, by state or by metadata), starts, pauses, resumes and stops them, sets
 when one ends, and shows each one's use, log, a plain terminal and its files,
 which can be looked at, added, renamed and deleted. It draws what was started in
-the last 24 hours, and the open sandbox's CPU, memory and disk for as long as the
-page has watched it: the server keeps no history of those. With the operator's key it
+the last 24 hours, and the open sandbox's CPU, memory and disk over the last 5
+minutes, hour or day. Each machine's keeper writes those down every 5 seconds,
+at most 4 MiB of them, more than a day; `GET /sandboxes/ID/metrics?start=&end=`
+gives them, also of a paused sandbox. They go when the machine does. With the operator's key it
 also drains this Mac, and lists the teams, stops their sandboxes and deletes
 them.
 
