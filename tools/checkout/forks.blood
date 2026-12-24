@@ -31,13 +31,13 @@ pub fn Places.commits(p: Places, r: Record) -> str needs { Disk } fails { Refuse
     std.text.trim(ours.git(["rev-parse", "refs/work"])?)
 }
 
-pub fn Places.snap(p: Places, r: Record, label: str) -> Snap needs { Disk } fails { Refused } {
+pub fn Places.snap(p: Places, r: Record, label: str) -> Snap needs { Disk } fails { Refused, std.sys.IoError } {
     let record = r.clone()
     let commit = p.commits(record)?
-    let last = if record.snaps.is_empty() { 0 } else { record.snaps[record.snaps.len() - 1].id }
-    let made = Snap { id: last + 1, label: label.clone(), tree: p.repo(record).snapshot()?, commit, created: std.time.format_rfc3339(std.sys.Clock.wall()) }
+    let made = Snap { id: p.next_snap()?, label: label.clone(), tree: p.repo(record).snapshot()?, commit, created: std.time.format_rfc3339(std.sys.Clock.wall()) }
     record.snaps.push(made.clone())
     p.save(record)?
+    p.note("snap", record.name, "${made.id}")?
     made
 }
 
@@ -52,6 +52,8 @@ pub fn Places.fork(p: Places, r: Record, given: Option<str>, id: Option<u64>) ->
     record.name = name.clone()
     record.path = std.path.join(p.work, name)
     record.created = std.time.format_rfc3339(std.sys.Clock.wall())
+    // What was sent elsewhere stays linked to the first only.
+    record.remotes = []
     if kind_of(own) is .Some(_) || kind_of(record.path) is .Some(_) { fail Refused { why: "there is a checkout $name already", exit: 1 } }
     // Under a name no command accepts, until its record no longer names the first checkout.
     let half = std.path.join(p.state, ".fork-$name")
@@ -76,6 +78,7 @@ pub fn Places.fork(p: Places, r: Record, given: Option<str>, id: Option<u64>) ->
             fail Refused { why, exit }
         },
     }
+    p.note("fork", name, r.name)?
     record
 }
 
@@ -109,6 +112,7 @@ pub fn Places.land(p: Places, r: Record, branch: str, dry: bool) -> Landed needs
     // Every commit is looked at: one that takes a secret out again still holds it.
     for path in items(ours.git(["log", "--no-color", "--no-show-signature", "--format=", "--name-only", "--no-renames", "-m", "-z", range])?) {
         if is_secret(path) { fail Refused { why: "a commit in ${record.name} changes $path, which may be a secret; nothing was landed", exit: 1 } }
+        if class_of(record.rules, path, false) == "hidden" { fail Refused { why: "a commit in ${record.name} changes $path, which is hidden from it; nothing was landed", exit: 1 } }
     }
     let args: Vec<str> = ["-C", record.source.clone(), "fetch", "-q", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--no-auto-maintenance"]
     if dry { args.push("--dry-run") }
@@ -121,6 +125,7 @@ pub fn Places.land(p: Places, r: Record, branch: str, dry: bool) -> Landed needs
     if !dry {
         record.landed = commit.clone()
         p.save(record)?
+        p.note("apply", record.name, "branch $branch")?
     }
     Landed { commit, commits, loose }
 }

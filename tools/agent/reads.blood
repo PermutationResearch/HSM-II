@@ -25,7 +25,7 @@ pub fn Shop.read_any(s: Shop, path: str) -> str needs { Machine } fails { Failed
     let kind = ending(file)
     if one_of(PICTURES, kind) { return s.picture(file)? }
     if kind == "pdf" { return s.paper(file)? }
-    if one_of(PAPERS, kind) && kind != "html" && kind != "htm" { return s.told(["/usr/bin/textutil", "-convert", "txt", "-stdout", file])? }
+    if one_of(PAPERS, kind) && kind != "html" && kind != "htm" { return s.document(file, kind)? }
     if kind == "pptx" { return s.told(["/bin/bash", "-c", "for f in $$(unzip -Z1 \"$$1\" | grep -E '^ppt/slides/slide[0-9]+\\.xml$$' | sort -t e -k 4 -V); do echo \"## $$f\"; unzip -p \"$$1\" \"$$f\" | sed -e 's/<\\/a:p>/\\\n/g' -e 's/<[^>]*>//g'; done", "slides", file])? }
     if kind == "xlsx" { return s.sheets(file, part)? }
     if one_of(ARCHIVES, kind) {
@@ -47,24 +47,14 @@ pub fn Shop.told(s: Shop, words: [str]) -> str needs { Machine } fails { Failed 
     ran.text
 }
 
-/// Runs a program of the system on a file that was copied out for it. The rules
-/// of the tools do not suit these, so they get their own: they reach nobody,
-/// and write only temporary files.
-pub fn Shop.converter(s: Shop, words: [str], seconds: u64 = 60) -> Ran needs { Machine } fails { Failed } {
-    let cmd = std.sys.command("/usr/bin/sandbox-exec")
-    for a in ["-D", "SCRATCH=${s.scratch}", "-p", "(version 1)(allow default)(deny file-write*)(allow file-write* (literal \"/dev/null\") (subpath (param \"SCRATCH\")) (subpath \"/private/var/folders\"))(deny network*)"] { std.sys.arg(mut cmd, a) }
-    for w in words { std.sys.arg(mut cmd, w) }
-    try { watch(cmd, seconds)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot run ${words[0]}: ${kind.message()}" } }
-}
-
 /// Made small enough for a model, and in a form all of them know.
 priv fn Shop.picture(s: Shop, path: str) -> str needs { Machine } fails { Failed } {
     let base = std.path.join(s.scratch, ".picture-${std.sys.Clock.wall().ns}")
     let _ = s.told(["/bin/cp", "--", path.clone(), base.clone()])?
-    let ran = s.converter(["/usr/bin/sips", "-s", "format", "jpeg", "-s", "formatOptions", "85", "-Z", "1568", base.clone(), "--out", "$base.jpg"])?
+    let ran = s.converter(to_jpeg(base, "$base.jpg"))?
     let coded = if ran.code == 0 { s.told(["/usr/bin/base64", "-i", "$base.jpg"]) ?? "" } else { "" }
     for f in [base.clone(), "$base.jpg"] { let _ = try std.sys.Fs.remove(f) }
-    if coded.is_empty() { fail Failed { why: "$path is not a picture that can be read" } }
+    if coded.is_empty() { fail Failed { why: "$path is not a picture that can be read${what_failed(ran)}" } }
     "${PICTURE}image/jpeg ${std.text.replace(coded, "\n", "")}"
 }
 
@@ -76,14 +66,15 @@ pub fn picture_in(text: str) -> Option<(str, str)> {
     .Some((rest[0..at].clone(), rest[at + 1..rest.len()].clone()))
 }
 
-/// The text of a PDF, by the system's own reader.
+priv fn what_failed(ran: Ran) -> str { if ran.code == 0 || std.text.trim(ran.text).is_empty() { "" } else { ": ${clip(std.text.trim(ran.text), 300)}" } }
+
+/// The text of a PDF.
 priv fn Shop.paper(s: Shop, path: str) -> str needs { Machine } fails { Failed } {
     let copy = std.path.join(s.scratch, ".paper-${std.sys.Clock.wall().ns}.pdf")
     let _ = s.told(["/bin/cp", "--", path.clone(), copy.clone()])?
-    let script: str = "ObjC.import('PDFKit');function run(a){const d=$$.PDFDocument.alloc.initWithURL($$.NSURL.fileURLWithPath(a[0]));if(!d||!d.pageCount)return '';let o='';for(let k=0;k<d.pageCount;k++)o+='[page '+(k+1)+']\\n'+(ObjC.unwrap(d.pageAtIndex(k).string)||'')+'\\n';return o}"
-    let ran = s.converter(["/usr/bin/osascript", "-l", "JavaScript", "-e", script, copy.clone()])?
+    let ran = s.converter(pdf_text(copy))?
     let _ = try std.sys.Fs.remove(copy)
-    if ran.code != 0 || std.text.trim(ran.text).is_empty() { fail Failed { why: "$path has no text; it may be a scan, or not a PDF" } }
+    if ran.code != 0 || std.text.trim(ran.text).is_empty() { fail Failed { why: "$path has no text; it may be a scan, or not a PDF${what_failed(ran)}" } }
     ran.text
 }
 
@@ -121,6 +112,10 @@ priv fn without_tags(text: str) -> str {
     let from: u64 = 0
     while place(text, "<", from) is .Some(at) {
         out.push(text[from..at])
+        // What a page runs, and how it looks, is not text.
+        for own in ["script", "style"] {
+            if text[at..text.len()].starts_with("<$own>") || text[at..text.len()].starts_with("<$own ") { at = place(text, "</$own", at) ?? (text.len() - 1) }
+        }
         from = (std.text.find_from(text, ">", at) ?? (text.len() - 1)) + 1
     }
     if from < text.len() { out.push(text[from..text.len()]) }

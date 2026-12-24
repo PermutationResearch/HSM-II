@@ -5,11 +5,15 @@ priv const DIMENSIONS: u64 = 512
 priv const MODEL: str = "qwen3-embedding:0.6b"
 priv const PORT: u16 = 11434
 priv const REPLY_WAIT_NS: u64 = 180_000_000_000
+/// How long a search that can do without waits for a model that is already
+/// loaded. An answer takes far less, unless an index is being filled.
+priv const HURRIED_WAIT_NS: u64 = 2_000_000_000
 
 pub service Embedder {
     /// Identifies vectors that may be compared with one another.
     fn space() -> str
-    fn embed(texts: [str]) -> Vec<Vec<f64>> fails { Failed }
+    /// With `hurried`, fails rather than wait in line behind other work.
+    fn embed(texts: [str], hurried: bool) -> Vec<Vec<f64>> fails { Failed }
     /// Wording the model expects around a search query.
     fn query_text(query: str) -> str
 }
@@ -23,20 +27,23 @@ pub layer Embedder.Ollama: Embedder needs { std.sys.Net, std.sys.Poll } {
         "Instruct: Given a search query about a codebase, retrieve the code that answers it\nQuery:$query"
     }
 
-    fn embed(texts: [str]) -> Vec<Vec<f64>> fails { Failed } {
+    fn embed(texts: [str], hurried: bool) -> Vec<Vec<f64>> fails { Failed } {
         let body: str = "{\"model\":${std.json.encode(MODEL)},\"keep_alive\":\"10m\",\"input\":["
         for i in 0..texts.len() {
             if i > 0 { body.push(",") }
             body.push(std.json.encode(texts[i]))
         }
         body.push("]}")
-        let reply = post_local("/api/embed", body)?
+        // Ollama stops loading a model when the caller leaves, so only one that
+        // is loaded may be left.
+        let wait = if hurried && ask_local("GET /api/ps", "", HURRIED_WAIT_NS)?.contains(MODEL) { HURRIED_WAIT_NS } else { REPLY_WAIT_NS }
+        let reply = ask_local("POST /api/embed", body, wait)?
         read_embeddings(reply, texts.len())?
     }
 }
 
 /// Sends one request to Ollama and returns the body of a 200 reply.
-priv fn post_local(path: str, body: str) -> str needs { std.sys.Net, std.sys.Poll } fails { Failed } {
+priv fn ask_local(what: str, body: str, wait: u64) -> str needs { std.sys.Net, std.sys.Poll } fails { Failed } {
     let fd = try {
         std.sys.Net.connect(std.sys.SocketAddr.localhost(PORT), .Some(std.os.Timespec { sec: 2, nsec: 0 }))?
     } catch {
@@ -46,7 +53,7 @@ priv fn post_local(path: str, body: str) -> str needs { std.sys.Net, std.sys.Pol
     let reply = std.bytes.Bytes.new()
     try {
         // HTTP/1.0 keeps the reply unchunked and closes the connection.
-        std.sys.Net.send(fd, "POST $path HTTP/1.0\r\nHost: 127.0.0.1:$PORT\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\n\r\n")?
+        std.sys.Net.send(fd, "$what HTTP/1.0\r\nHost: 127.0.0.1:$PORT\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\n\r\n")?
         std.sys.Net.send(fd, body)?
         let poller = std.sys.Poll.open()?
         defer std.sys.Poll.close(mut poller)?
@@ -54,8 +61,8 @@ priv fn post_local(path: str, body: str) -> str needs { std.sys.Net, std.sys.Pol
         let events: Vec<std.sys.PollEvent> = []
         let more = true
         while more {
-            if std.sys.Poll.wait(mut poller, mut events, .Some(REPLY_WAIT_NS))? == 0 {
-                fail Failed { why: "Ollama did not answer in time" }
+            if std.sys.Poll.wait(mut poller, mut events, .Some(wait))? == 0 {
+                fail Failed { why: "Ollama is busy and did not answer in ${wait / 1_000_000_000} seconds" }
             }
             more = std.sys.Net.recv(fd, mut reply)? > 0
         }

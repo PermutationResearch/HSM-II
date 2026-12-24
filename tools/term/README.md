@@ -18,16 +18,43 @@ It takes `bterm` from a clone of github.com/anomalyco/blood in
   chosen with one click and opened with a second. A command it starts gets a tab
   of its own, which stays open afterwards. Esc gives the keyboard back to the
   terminal.
+- A browser takes the panel's place with ⌘⇧B or the globe at the top right, for
+  the page you are building or its docs. A bare port such as `3000` opens that
+  port of this Mac. ⌘L goes to the address, ⌘[ and ⌘] back and forward, ⌘R loads
+  again, ⌘W closes it, and Esc gives the keyboard back to the terminal. It opens
+  web pages only, downloads nothing, gives no page the camera or microphone, and
+  sends nothing you type to a search engine ([`web`](web/web.m)).
+- ⌘⇧F opens the files of the terminal's folder in a pane beside it, and ⌘⇧G its
+  Git changes, to read, stage and commit: [`look`](../look/README.md).
 - The look: panes are rounded with space around them, the one with the keyboard
   has a blue edge, and tabs are as wide as their names.
+- A tab shows how its programs are doing, when they say so in the
+  [Program Status Protocol](https://www.superlogical.com/rex/docs/build/program-status)
+  (OSC 7501), as omp and `code-agent` do: blue works, amber needs you, green is
+  done, red stopped. Out of sight, the last three also come as a Mac
+  notification. The reader is `status.blood` in [`tools/keep`](../keep/README.md).
+- Programs outlive the window: [`keep`](../keep/README.md) runs them. Closing a
+  pane or tab ends its program; closing the window or quitting does not, and the
+  next start shows each one in a tab. ⌘⇧T brings back those of a window closed
+  while others stayed open. Splits come back as tabs, and the quick terminal
+  still ends its program.
+- The command list (⌘⇧P, or the magnifying glass) starts with the other tabs,
+  those that need you first, with what their program said. ⌘⇧A goes straight to
+  the next one that waits, stopped or is done.
+- "Rename Tab" and "Type in All Panes" are in that list. With the second, every
+  pane of the tab has the blue edge and gets what you type.
 - Helpers such as VoiceOver can press the buttons, which `bterm` ignored.
 - Started from the Finder, it opens in the home folder.
+- The panel reads Company OS every five minutes only while its window has the
+  keyboard. A window opened in the background does not pretend to have it.
 
 ## What Tern has and this does not
 
-Programs end with the window; there is no background service that keeps them.
-Tabs do not show what an agent is doing or that it waits for you. There are no
-browser, file or git panes, no side tabs, and no phone access.
+Tabs down the side, control from a phone, and plugins. The browser belongs to
+the window, one each, and not to a tab or split. Scripts control the terminal's
+programs with [`keep`](../keep/README.md), but not its windows, tabs and splits.
+A split comes back as separate tabs after a restart of the app, where Tern keeps
+the layout.
 
 ## Changing it
 

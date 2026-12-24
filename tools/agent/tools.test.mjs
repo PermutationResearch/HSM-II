@@ -74,7 +74,10 @@ test("a shell remembers its folder, variables and functions", async (t) => {
   const r = await s.call("bash", { command: "f $A; pwd" });
   assert.equal(r.text, `F1\n${s.src}/in\n`);
   assert.match((await s.call("bash", { command: "exit 3" })).text, /\[exit 3\]/);
-  assert.match((await s.call("bash", { command: "tty", terminal: true })).text, /\/dev\/tty/);
+  assert.match(
+    (await s.call("bash", { command: "tty", terminal: true })).text,
+    /\/dev\/(tty|console)/,
+  );
 });
 
 test("a job goes on, takes text, is waited for, and ends with its owner", async (t) => {
@@ -128,6 +131,25 @@ test("cells of Python and JavaScript remember, and show errors", async (t) => {
   );
 });
 
+/** A PDF with one page that shows `drawing`, made a little wrong, as many are. */
+function pdf(drawing) {
+  const parts = [
+    "<</Type/Catalog/Pages 2 0 R>>",
+    "<</Type/Pages/Kids[3 0 R]/Count 1>>",
+    "<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 200]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>",
+    `<</Length ${drawing.length}>>stream\n${drawing}\nendstream`,
+    "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>",
+  ];
+  let out = "%PDF-1.4\n";
+  const at = parts.map((p, k) => {
+    const from = out.length;
+    out += `${k + 1} 0 obj${p}endobj\n`;
+    return from;
+  });
+  const table = at.map((n) => `${String(n).padStart(10, "0")} 00000 n \n`).join("");
+  return `${out}xref\n0 6\n0000000000 65535 f \n${table}trailer<</Size 6/Root 1 0 R>>\nstartxref\n${out.length}\n%%EOF\n`;
+}
+
 test("pictures, folders, archives, databases and documents can be read", async (t) => {
   const s = shop(t);
   const sh = (c) => execFileSync("/bin/bash", ["-c", c], { cwd: s.src });
@@ -135,9 +157,21 @@ test("pictures, folders, archives, databases and documents can be read", async (
   sh(
     'zip -q a.zip a.txt; tar czf a.tgz a.txt; sqlite3 d.db \'create table t(a,b); insert into t values(1,"x"),(2,"y")\'',
   );
-  sh(
-    "printf 'WORDS here' > w.txt; textutil -convert docx w.txt; cupsfilter w.txt > w.pdf 2>/dev/null || true",
-  );
+  if (process.platform === "darwin") {
+    sh(
+      "printf 'WORDS here' > w.txt; textutil -convert docx w.txt; cupsfilter w.txt > w.pdf 2>/dev/null || true",
+    );
+  } else {
+    mkdirSync(join(s.src, "word"));
+    s.put(
+      "word/document.xml",
+      "<w:document><w:p><w:r><w:t>WORDS here</w:t></w:r></w:p><w:p><w:t>a &lt; b</w:t></w:p></w:document>",
+    );
+    sh(
+      "zip -q w.docx word/document.xml; printf 'WORDS here' > w.txt; magick -size 300x100 xc:white scan.pdf",
+    );
+    s.put("w.pdf", pdf("BT /F1 12 Tf 20 100 Td (WORDS here) Tj ET"));
+  }
   // One red dot.
   writeFileSync(
     join(s.src, "p.png"),
@@ -149,7 +183,7 @@ test("pictures, folders, archives, databases and documents can be read", async (
   const p = await s.call("read", { path: "p.png" });
   assert.equal(p.part.type, "image");
   assert.equal(p.part.mimeType, "image/jpeg");
-  assert.match((await s.call("read", { path: "." })).text, /a\.txt\t7B/);
+  assert.match((await s.call("read", { path: "." })).text, /a\.txt\t7B?\n/);
   assert.match((await s.call("read", { path: "a.zip" })).text, /a\.txt/);
   assert.equal((await s.call("read", { path: "a.zip:a.txt" })).text, "1\tinside\n");
   assert.equal((await s.call("read", { path: "a.tgz:a.txt" })).text, "1\tinside\n");
@@ -159,6 +193,13 @@ test("pictures, folders, archives, databases and documents can be read", async (
   assert.match((await s.call("read", { path: "d.db:select sum(a) s from t" })).text, /3/);
   assert.ok((await s.call("read", { path: "d.db:with x as (select 1) delete from t" })).bad);
   assert.match((await s.call("read", { path: "w.docx" })).text, /WORDS here/);
+  if (process.platform === "linux") {
+    assert.match((await s.call("read", { path: "w.docx" })).text, /WORDS here\n2\ta < b/);
+    assert.match((await s.call("read", { path: "w.pdf" })).text, /^1\t\[page 1\]\n2\tWORDS here/);
+    assert.match((await s.call("read", { path: "scan.pdf" })).text, /has no text/);
+    s.put("not.png", "not a picture");
+    assert.match((await s.call("read", { path: "not.png" })).text, /is not a picture/);
+  }
   if (readFileSync(join(s.src, "w.pdf")).length)
     assert.match((await s.call("read", { path: "w.pdf" })).text, /WORDS here/);
 });

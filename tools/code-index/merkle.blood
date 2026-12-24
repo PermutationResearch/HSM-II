@@ -83,10 +83,14 @@ priv fn is_plain(path: str) -> bool {
     true
 }
 
+/// A file this new may be written again without its times showing it: Linux
+/// moves them in steps of 4 ms, and exFAT in steps of 2 s.
+priv const UNSETTLED_NS: i64 = 2_000_000_000
+
 /// Walks `root`, reusing hashes from `previous` for files whose stat is
 /// unchanged. Gitignore rules apply even outside a git repository. As in Git, a
 /// checkout inside this one is not part of it: it is often a copy of the same code.
-pub fn Tree.scan(root: str, previous: Tree) -> Tree needs { std.sys.Fs, std.sys.Env, std.tasks.Tasks } fails { Failed } {
+pub fn Tree.scan(root: str, previous: Tree) -> Tree needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks } fails { Failed } {
     let options = walk.Options.new([root.clone()])
     options.hidden = true
     options.gitignore = .Always
@@ -110,12 +114,16 @@ pub fn Tree.scan(root: str, previous: Tree) -> Tree needs { std.sys.Fs, std.sys.
     paths.sort_by { a, b => std.text.cmp(a, b) }
     // Stat before reading: an edit during the read then looks changed on
     // the next scan instead of being missed.
+    let settled = std.sys.Clock.wall().ns - UNSETTLED_NS
     let stats = std.tasks.par_map_dynamic(paths.view_of(), 128, { path: str => stat_of(std.path.join(root, path)) })
     let files: Vec<File> = []
     for at in 0..paths.len() {
         let .Some(stat) = stats[at] else { continue }
         let path = paths[at].clone()
-        if previous.find(path) is .Some(i) && previous.files[i].stat == stat {
+        // Kept without its time, so that the next scan reads it once more.
+        let trusted = stat.ctime_ns < settled
+        if !trusted { stat.ctime_ns = 0 }
+        if trusted && previous.find(path) is .Some(i) && previous.files[i].stat == stat {
             files.push(previous.files[i].clone())
         } else if read_text(std.path.join(root, path))? is .Some(text) {
             files.push(File { path, hash: sha256_hex(text), stat })

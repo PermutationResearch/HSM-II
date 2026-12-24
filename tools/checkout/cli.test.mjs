@@ -14,6 +14,7 @@ import {
   realpathSync,
   rmSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
@@ -392,9 +393,60 @@ test("snapshots can be listed, compared with and forked from", (t) => {
 
   assert.equal(l.run("fork", "c", "--name", "then").status, 1);
   assert.equal(l.run("fork", "c", "--at", "9").status, 1);
-  assert.match(l.run("rm", "then").stderr, /snapshot/);
   l.ok("rm", "then", "--force");
   assert.equal(at("c", "a"), "3\n");
+});
+
+test("removing a checkout keeps its snapshots, and one can be opened again", (t) => {
+  const l = lab(t, { a: "1\n", b: "b\n", ".env": "KEY=1\n", ".gitignore": "node_modules/\n" });
+  l.put("node_modules/m", "m");
+  l.ok("new", ".", "--name", "c");
+  l.edit("a", "2\n");
+  inside(l.work, "commit", "-qm", "two", "a");
+  l.edit("new", "n\n");
+  assert.equal(l.ok("snap", "c", "-m", "keep me"), "1");
+  // What a snapshot holds is not lost, so this needs no --force.
+  const gone = l.run("rm", "c");
+  assert.equal(gone.status, 0, gone.stderr);
+  assert.match(gone.stderr, /kept: snapshot\(s\) 1;/);
+  assert.equal(l.ok("ls"), "");
+  assert.match(l.ok("ls", "c"), /^1  \S+  keep me$/);
+  l.git("gc", "-q", "--prune=now");
+
+  l.ok("new", "--from", "1", "--name", "c");
+  const read = (p) => readFileSync(join(l.work, p), "utf8");
+  assert.deepEqual(
+    [read("a"), read("b"), read("new"), read("node_modules/m")],
+    ["2\n", "b\n", "n\n", "m"],
+  );
+  assert.ok(!existsSync(join(l.work, ".env")));
+  assert.equal(inside(l.work, "log", "-1", "--format=%s"), "two");
+  assert.deepEqual(l.ok("diff", "c").split("\n"), ["M\ta", "A\tnew"]);
+  l.ok("apply", "c");
+  assert.deepEqual([l.has("a"), l.has("new")], ["2\n", "n\n"]);
+  assert.equal(l.ok("snap", "c"), "2", "a number is not given twice");
+  assert.equal(l.run("new", "--from", "1", "--rev", "HEAD").status, 2);
+  assert.equal(l.run("new", "--from", "7").status, 1);
+});
+
+test("a dropped snapshot is gone, from the forks and the removed checkouts too", (t) => {
+  const l = lab(t, { a: "1\n" });
+  l.ok("new", ".", "--name", "c");
+  l.ok("snap", "c", "-m", "one");
+  l.ok("snap", "c", "-m", "two");
+  l.ok("fork", "c", "--name", "d");
+  l.ok("rm", "c");
+  l.ok("drop", "1");
+  assert.match(l.ok("ls", "d"), /^2  /);
+  assert.match(l.ok("ls", "c"), /^2  /);
+  assert.equal(l.run("new", "--from", "1").status, 1);
+  assert.equal(l.run("drop", "1").status, 1);
+  l.ok("rm", "d");
+  l.ok("drop", "2");
+  assert.deepEqual(
+    readdirSync(join(l.root, "state")).filter((n) => n.startsWith(".kept")),
+    [],
+  );
 });
 
 test("a fork that cannot be made leaves nothing behind", (t) => {
@@ -544,3 +596,420 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"])
     await settled(() => readdirSync(join(l.root, "work")).length === 0);
     assert.equal(l.ok("ls"), "");
   });
+
+test("rules hide paths, keep changes local, and share caches with the folder", (t) => {
+  const l = lab(t, {
+    ".gitignore": "target/\nmine/\nnode_modules/\n",
+    ".checkout-rules": "# ours\nhidden secret\nlocal /notes\ncache target\nlocal mine\n",
+    "a/secret": "s\n",
+    "notes/n": "1\n",
+    src: "1\n",
+    "docs/big.bin": "b\n",
+  });
+  l.put("target/built", "old\n");
+  l.put("mine/m", "1\n");
+  l.put("mine/server.pem", "KEY");
+  l.ok("new", ".", "--name", "c", "--rule", "hidden *.bin");
+  const here = (p) => existsSync(join(l.work, p));
+  assert.deepEqual(["a/secret", "docs/big.bin", "mine/server.pem", "mine/m"].map(here), [
+    false,
+    false,
+    false,
+    true,
+  ]);
+  assert.equal(readlinkSync(join(l.work, "target")), join(l.src, "target"));
+  l.edit("target/built", "new\n");
+  assert.equal(l.has("target/built"), "new\n", "a cache is the folder's own");
+  l.edit("mine/m", "2\n");
+  l.edit("notes/n", "2\n");
+  l.edit("src", "2\n");
+  l.edit("a/secret", "made up\n");
+  assert.equal(inside(l.work, "status", "--short", "target"), "");
+  assert.equal(l.ok("apply", "c"), "M\tsrc");
+  assert.deepEqual([l.has("notes/n"), l.has("mine/m"), l.has("a/secret")], ["1\n", "1\n", "s\n"]);
+  l.ok("rm", "c", "--force");
+  assert.equal(l.has("target/built"), "new\n", "removing a checkout leaves the cache");
+  assert.match(l.run("new", ".", "--rule", "cache src").stderr, /Git tracks|does not ignore/);
+  assert.match(l.run("new", ".", "--rule", "gone x").stderr, /not a rule/);
+});
+
+test("explain names the class of a path and what decided it", (t) => {
+  const l = lab(t, {
+    ".gitignore": "out/\n",
+    ".o2/ovnfs.yml": "rules: |\n  # ovnfs rules\n  local /keep\n",
+  });
+  const say = (...a) => l.ok("explain", ...a).split("\t");
+  assert.deepEqual(say("keep/x").slice(0, 2), ["local", "keep/x"]);
+  assert.match(say("keep/x")[2], /`local \/keep` \(\.o2\/ovnfs\.yml\)/);
+  assert.equal(say("sub/keep")[0], "source");
+  assert.equal(say(".env")[0], "hidden");
+  assert.equal(say(".env", "--rule", "local .env")[0], "hidden");
+  assert.equal(say("node_modules/x")[0], "cache");
+  assert.equal(say("out/x")[0], "ignored");
+  assert.equal(say("src/a.log", "--rule", "hidden **/*.log")[0], "hidden");
+  l.ok("new", ".", "--name", "c", "--rule", "cache out");
+  assert.equal(say("c", "out/x")[0], "cache");
+  assert.equal(say("c", "out/x", "--rule", "hidden out")[0], "hidden");
+});
+
+test("files from elsewhere can be taken into a checkout, and stay there", (t) => {
+  const l = lab(t, { a: "1\n", ".env": "K=1\n" });
+  writeFileSync(join(l.root, "outside"), "o\n");
+  l.ok("new", ".", "--name", "c", "--take", `${join(l.root, "outside")}:in/taken`);
+  assert.equal(readFileSync(join(l.work, "in/taken"), "utf8"), "o\n");
+  l.edit("in/taken", "changed\n");
+  assert.equal(l.ok("diff", "c"), "");
+  assert.equal(l.run("new", ".", "--take", ".env:x").status, 2);
+  assert.equal(l.run("new", ".", "--take", `${join(l.root, "outside")}:../x`).status, 2);
+  const r = l.ok(
+    "run",
+    "--name",
+    "r",
+    "--take",
+    `${join(l.root, "outside")}:t`,
+    "--rule",
+    "hidden a",
+    "--",
+    "sh",
+    "-c",
+    "cat t; ls; pwd",
+  );
+  assert.match(r, /^o\nt\n.*\/work\/r$/);
+});
+
+/** Makes a checkout look as if nobody had worked in it for two days. */
+function age(l, name) {
+  const then = new Date(Date.now() - 2 * 86400_000);
+  const dir = join(l.root, "work", name);
+  for (const p of [...readdirSync(dir, { recursive: true }), "."])
+    utimesSync(join(dir, p), then, then);
+  const record = join(l.root, "state", name, "record.json");
+  writeFileSync(
+    record,
+    readFileSync(record, "utf8").replace(/"created":"[^"]*"/, `"created":"${then.toISOString()}"`),
+  );
+}
+
+test("ls picks checkouts by idle time and changes", (t) => {
+  const l = lab(t, { "d/a": "a\n" });
+  for (const name of ["old", "changed", "fresh"]) l.ok("new", ".", "--name", name);
+  writeFileSync(join(l.root, "work/changed/d/a"), "b\n");
+  age(l, "old");
+  age(l, "changed");
+  const names = (...a) => JSON.parse(l.ok("--json", "ls", ...a)).checkouts.map((c) => c.name);
+  assert.deepEqual(names("--idle", "1d").sort(), ["changed", "old"]);
+  assert.deepEqual(names("--idle", "1d", "--no-diff"), ["old"]);
+  assert.deepEqual(names("--idle", "3d"), []);
+  assert.deepEqual(names("--no-diff").sort(), ["fresh", "old"]);
+  rmSync(join(l.root, "work/old/d/a"));
+  assert.deepEqual(names("--idle", "1d"), ["changed"], "a removed file is work too");
+  assert.equal(l.run("ls", "--idle", "soon").status, 2);
+});
+
+test("prune removes what matches, says so first, and keeps unapplied work", (t) => {
+  const l = lab(t, { a: "a\n" });
+  for (const name of ["old", "changed", "fresh", "saved"]) l.ok("new", ".", "--name", name);
+  writeFileSync(join(l.root, "work/changed/a"), "b\n");
+  writeFileSync(join(l.root, "work/saved/a"), "c\n");
+  l.ok("snap", "saved");
+  for (const name of ["old", "changed", "saved"]) age(l, name);
+  const work = () =>
+    readdirSync(join(l.root, "work"))
+      .filter((n) => !n.startsWith("."))
+      .sort();
+  assert.equal(l.run("prune").status, 2, "it must be told which");
+  const dry = l.run("prune", "--idle", "1d", "--dry-run");
+  assert.deepEqual(dry.stdout.trim().split("\n").sort(), [
+    "would remove old",
+    "would remove saved",
+  ]);
+  assert.match(dry.stderr, /kept changed: 1 changed file/);
+  assert.equal(work().length, 4);
+  l.ok("prune", ".", "--idle", "1d");
+  assert.deepEqual(work(), ["changed", "fresh"]);
+  assert.match(l.ok("ls", "saved"), /^1 /);
+  l.ok("prune", "--idle", "1d", "--force");
+  assert.deepEqual(work(), ["fresh"]);
+  l.ok("prune", "--no-diff");
+  assert.deepEqual(work(), []);
+});
+
+test("grep searches a folder or checkout, without ignored files or secrets", (t) => {
+  const l = lab(t, {
+    "src/a.js": "one\nNeedle here\nthree\nneedle again\n",
+    "b.txt": "needle\n",
+    ".gitignore": "out/\n",
+    ".env": "needle=1\n",
+  });
+  l.put("out/c", "needle\n");
+  const found = (...a) =>
+    l
+      .ok("grep", ...a)
+      .split("\n")
+      .sort();
+  assert.deepEqual(found("needle"), ["b.txt:1:needle", "src/a.js:4:needle again"]);
+  assert.equal(found("needle", "-i", "--glob", "*.js").length, 2);
+  assert.deepEqual(found("needle", "-i", "--glob", "*.js", "--max-count", "1"), [
+    "src/a.js:2:Needle here",
+  ]);
+  assert.match(l.ok("grep", "Need", "-C", "1"), /src\/a\.js-1-one\n.*:2:Needle here\n.*-3-three/);
+  assert.equal(l.run("grep", "n.edle", "-F").status, 1);
+  l.ok("new", ".", "--name", "c");
+  l.edit("new.txt", "needle new\n");
+  const hits = JSON.parse(l.ok("--json", "grep", "needle new", "c")).matches;
+  assert.deepEqual(hits, [{ path: "new.txt", line: 1, text: "needle new" }]);
+});
+
+test("glob lists paths by pattern, type, age and number", (t) => {
+  const l = lab(t, { "src/a.js": "a", "src/deep/b.js": "b", "c.md": "c", ".gitignore": "out/\n" });
+  l.put("out/d.js", "d");
+  l.put(".env", "K=1");
+  symlinkSync("c.md", join(l.src, "link.md"));
+  const old = new Date(Date.now() - 86400_000);
+  utimesSync(join(l.src, "src/deep/b.js"), old, old);
+  const list = (...a) => l.ok("glob", ...a).split("\n");
+  assert.deepEqual(list("*.js"), ["src/a.js", "src/deep/b.js"]);
+  assert.deepEqual(list("src/*.js"), ["src/a.js"]);
+  assert.deepEqual(list("*.js", ".", "--mtime", "--limit", "1"), ["src/a.js"]);
+  assert.deepEqual(list("*", "src", "--type", "dir"), ["deep"]);
+  assert.deepEqual(list("*.md", ".", "--type", "symlink"), ["link.md"]);
+  assert.equal(l.ok("glob", ".env"), "");
+  l.ok("new", ".", "--name", "c");
+  l.edit("new.js", "n");
+  assert.deepEqual(list("*.js", "c", "--type", "file"), ["new.js", "src/a.js", "src/deep/b.js"]);
+});
+
+/**
+ * A lab with an `ssh` on the PATH that runs the command here, in a home folder
+ * per machine name, and notes what it was asked.
+ */
+function remoteLab(t, files) {
+  const l = lab(t, files);
+  mkdirSync(join(l.root, "bin"));
+  writeFileSync(
+    join(l.root, "bin/ssh"),
+    `#!/bin/sh
+[ "$1" = -t ] && shift
+[ "$1" = -- ] && shift
+host=$1
+shift
+echo "$host $*" >>"${l.root}/ssh.log"
+[ "$host" = down ] && { echo "ssh: cannot reach $host" >&2; exit 255; }
+mkdir -p "${l.root}/hosts/$host" && cd "${l.root}/hosts/$host" && HOME=$PWD exec sh -c "$*"
+`,
+    { mode: 0o755 },
+  );
+  l.env.PATH = `${join(l.root, "bin")}:${l.env.PATH}`;
+  l.far = (host, path) => join(l.root, "hosts", host, path);
+  return l;
+}
+
+test("plan says what would be sent, rebuilt and left, and warns", (t) => {
+  const l = lab(t, {
+    ".gitignore": "node_modules/\nout/\n",
+    a: "1234\n",
+    "config/api-token.json": "t\n",
+  });
+  l.put("node_modules/m", "m");
+  l.put("out/o", "o");
+  l.put(".env", "K=1");
+  const plan = JSON.parse(l.ok("--json", "plan", "--rule", "hidden a"));
+  assert.deepEqual(plan.rebuild, ["node_modules"]);
+  assert.deepEqual(plan.leave.sort(), [".env", "a", "out"]);
+  assert.deepEqual(plan.warnings, ["config/api-token.json"]);
+  assert.equal(plan.files, 2);
+  l.ok("new", ".", "--name", "c");
+  assert.match(l.ok("plan", "c"), /^send     3 files, \d+ bytes\n/);
+});
+
+test("send copies a checkout to another machine, and pull merges its changes back", (t) => {
+  const l = remoteLab(t, {
+    ".gitignore": "node_modules/\nout/\n",
+    a: "1\n2\n3\n4\n5\n6\n7\n8\n",
+    "d/it's here": "q\n",
+    gone: "x\n",
+  });
+  l.put("node_modules/m", "m");
+  l.put(".env", "K=1");
+  assert.equal(l.ok("send", "far", "--name", "c"), "c  ->  far:agent-checkouts/c");
+  const far = (p) => l.far("far", join("agent-checkouts/c", p));
+  assert.equal(readFileSync(far("d/it's here"), "utf8"), "q\n");
+  assert.ok(![".env", "node_modules", ".git"].some((p) => existsSync(far(p))));
+  assert.equal(l.ok("pull", "c"), "");
+
+  writeFileSync(far("a"), "one\n2\n3\n4\n5\n6\n7\n8\n");
+  writeFileSync(far("new"), "n\n");
+  rmSync(far("gone"));
+  mkdirSync(far("out"));
+  writeFileSync(far("out/built"), "b\n");
+  writeFileSync(far(".env"), "THEIRS=1\n");
+  l.edit("a", "1\n2\n3\n4\n5\n6\n7\neight\n");
+  assert.match(l.ok("pull", "c", "--dry-run"), /new/);
+  assert.ok(!existsSync(join(l.work, "new")));
+  assert.deepEqual(l.ok("pull", "c").split("\n").sort(), ["A\tnew", "D\tgone", "M\ta"]);
+  assert.equal(readFileSync(join(l.work, "a"), "utf8"), "one\n2\n3\n4\n5\n6\n7\neight\n");
+  assert.ok(!existsSync(join(l.work, "gone")) && !existsSync(join(l.work, "out")));
+  assert.ok(!existsSync(join(l.work, ".env")));
+  assert.equal(l.has("a"), "1\n2\n3\n4\n5\n6\n7\n8\n", "the folder waits for apply");
+  l.ok("apply", "c");
+  assert.equal(l.has("new"), "n\n");
+
+  // Both sides change one line.
+  writeFileSync(far("new"), "theirs\n");
+  l.edit("new", "mine\n");
+  assert.equal(l.run("pull", "c").status, 1);
+  assert.equal(
+    readFileSync(join(l.work, "new"), "utf8"),
+    "<<<<<<< checkout\nmine\n=======\ntheirs\n>>>>>>> far\n",
+  );
+  assert.match(l.run("apply", "c").stderr, /conflict markers/);
+});
+
+test("pull needs --force for what cannot be merged", (t) => {
+  const l = remoteLab(t, { bin: Buffer.from([0, 1]) });
+  l.ok("send", "far", "--name", "c");
+  writeFileSync(l.far("far", "agent-checkouts/c/bin"), Buffer.from([0, 2]));
+  l.edit("bin", Buffer.from([0, 3]));
+  assert.match(l.run("pull", "c").stderr, /cannot be merged/);
+  assert.deepEqual(readFileSync(join(l.work, "bin")), Buffer.from([0, 3]));
+  l.ok("pull", "c", "--force");
+  assert.deepEqual(readFileSync(join(l.work, "bin")), Buffer.from([0, 2]));
+});
+
+test("push brings the other machine up to date, unless it has its own changes", (t) => {
+  const l = remoteLab(t, { a: "1\n", "d/gone": "x\n" });
+  l.ok("new", ".", "--name", "c");
+  l.ok("attach", "c", "--to", "far");
+  l.ok("send", "c", "other:work/here");
+  assert.equal(l.run("send", "c", "far").status, 2);
+  l.edit("a", "2\n");
+  l.edit("new", "n\n");
+  rmSync(join(l.work, "d/gone"));
+  l.ok("push", "c");
+  for (const [host, path] of [
+    ["far", "agent-checkouts/c"],
+    ["other", "work/here"],
+  ]) {
+    assert.equal(readFileSync(l.far(host, `${path}/a`), "utf8"), "2\n");
+    assert.equal(readFileSync(l.far(host, `${path}/new`), "utf8"), "n\n");
+    assert.ok(!existsSync(l.far(host, `${path}/d/gone`)));
+  }
+  writeFileSync(l.far("far", "agent-checkouts/c/a"), "3\n");
+  l.edit("a", "4\n");
+  assert.match(l.run("push", "c", "--to", "far").stderr, /has changes of its own/);
+  assert.equal(readFileSync(l.far("far", "agent-checkouts/c/a"), "utf8"), "3\n");
+  l.ok("push", "--to", "other");
+  assert.equal(readFileSync(l.far("other", "work/here/a"), "utf8"), "4\n");
+  assert.match(l.run("pull", "c").stderr, /several places/);
+});
+
+test("send does not write over a folder, or take a machine name for an option", (t) => {
+  const l = remoteLab(t, { a: "1\n" });
+  l.put("unused", "u\n");
+  mkdirSync(l.far("far", "busy"), { recursive: true });
+  writeFileSync(l.far("far", "busy/keep"), "k");
+  l.ok("new", ".", "--name", "c");
+  assert.match(l.run("send", "c", "far:busy").stderr, /not empty/);
+  assert.deepEqual(readdirSync(l.far("far", "busy")), ["keep"]);
+  assert.equal(l.run("attach", "c", "--to=-oProxyCommand=x").status, 2);
+  assert.match(l.run("send", "c", "down").stderr, /cannot reach down/);
+  assert.match(l.run("pull", "c").stderr, /not sent/);
+});
+
+test("run --on runs the command on another machine and leaves nothing there", (t) => {
+  const l = remoteLab(t, { a: "1\n" });
+  const r = spawnSync(
+    BIN,
+    [
+      "run",
+      "--on",
+      "far",
+      "--",
+      "sh",
+      "-c",
+      'cat; cat a; echo "$1"; echo x >a; exit 7',
+      "sh",
+      "a 'b'",
+    ],
+    { cwd: l.src, env: l.env, input: "typed\n", encoding: "utf8" },
+  );
+  assert.deepEqual([r.status, r.stdout], [7, "typed\n1\na 'b'\n"], r.stderr);
+  assert.deepEqual(readdirSync(l.far("far", "agent-checkouts")), []);
+  assert.equal(l.ok("ls"), "");
+  assert.equal(l.has("a"), "1\n");
+  assert.equal(l.run("run", "--on", "down", "--", "true").status, 1);
+  assert.equal(l.ok("ls"), "");
+
+  l.ok("run", "--on", "far", "--name", "k", "--keep", "--", "sh", "-c", "echo 2 >a");
+  l.ok("pull", "k");
+  assert.equal(readFileSync(join(l.root, "work/k/a"), "utf8"), "2\n");
+});
+
+test("subscribe prints what happens, one JSON line each, until interrupted", async (t) => {
+  const l = lab(t, { a: "1\n" });
+  l.ok("new", ".", "--name", "before");
+  const child = spawn(BIN, ["subscribe"], { cwd: l.src, env: l.env });
+  t.after(() => child.kill("SIGKILL"));
+  let out = "";
+  child.stdout.on("data", (d) => (out += d));
+  const lines = () => out.split("\n").filter(Boolean).map(JSON.parse);
+  // Ready once it sees something.
+  await settled(() => {
+    if (!out) l.ok("snap", "before");
+    return out !== "";
+  });
+  l.ok("new", ".", "--name", "c");
+  l.edit("a", "2\n");
+  l.ok("apply", "c");
+  l.ok("rm", "c", "--force");
+  await settled(() => lines().some((e) => e.event === "rm"));
+  assert.deepEqual(
+    lines()
+      .filter((e) => e.checkout === "c")
+      .map((e) => e.event),
+    ["new", "apply", "rm"],
+  );
+  assert.ok(!lines().some((e) => e.event === "new" && e.checkout === "before"));
+  assert.match(lines()[0].at, /^\d{4}-/);
+  child.kill("SIGINT");
+  assert.equal(await new Promise((r) => child.on("exit", r)), 0);
+});
+
+test("the folders come from an option, the environment, or the settings file", (t) => {
+  const l = lab(t, { a: "1\n" });
+  const config = join(l.root, "config");
+  mkdirSync(join(config, "checkouts"), { recursive: true });
+  writeFileSync(
+    join(config, "checkouts/settings"),
+    `# ours\nmount: ${join(l.root, "set-work")}\nstate: ${join(l.root, "set-state")}\n`,
+  );
+  l.env.XDG_CONFIG_HOME = config;
+  const made = (...a) => JSON.parse(l.ok("--json", ...a, "new", ".", "--name", "c")).checkout.path;
+  assert.equal(made(), join(l.root, "work/c"), "the environment is first");
+  delete l.env.CHECKOUTS_DIR;
+  delete l.env.CHECKOUTS_STATE;
+  assert.equal(made(), join(l.root, "set-work/c"));
+  assert.ok(existsSync(join(l.root, "set-state/c/record.json")));
+  const flags = ["--mount", join(l.root, "w2"), "--state", join(l.root, "s2")];
+  assert.equal(made(...flags), join(l.root, "w2/c"));
+  writeFileSync(join(config, "checkouts/settings"), "mout: /x\n");
+  assert.match(l.run("ls").stderr, /not a setting/);
+});
+
+test("version says what this is", (t) => {
+  const l = lab(t, { a: "a\n" });
+  assert.match(l.ok("version"), /^checkout 0\.1\.0, built with blood /);
+  assert.equal(JSON.parse(l.ok("--json", "version")).version, "0.1.0");
+});
+
+test("an edit in the folder does not follow a file to the name the checkout gave it", (t) => {
+  const text = Array.from({ length: 20 }, (_, i) => `line ${i}\n`).join("");
+  const l = lab(t, { old: text });
+  l.ok("new", ".", "--name", "c");
+  rmSync(join(l.work, "old"));
+  l.edit("new", text);
+  l.put("old", text.replace("line 3", "edited"));
+  const before = l.state();
+  assert.notEqual(l.run("apply", "c").status, 0);
+  assert.deepEqual(l.state(), before);
+});

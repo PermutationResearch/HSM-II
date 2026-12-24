@@ -27,7 +27,7 @@ index=$(git rev-parse --git-path index)
 export GIT_INDEX_FILE="$TMPDIR/index"
 export GIT_ALTERNATE_OBJECT_DIRECTORIES="$(cd "$(git rev-parse --git-path objects)" && pwd)" GIT_OBJECT_DIRECTORY="$TMPDIR/objects"
 mkdir -p "$GIT_OBJECT_DIRECTORY"
-git ls-files -z --others --exclude-standard | xargs -0 git add --intent-to-add --
+git ls-files -z --others --exclude-standard | xargs -0 -r git add --intent-to-add --
 git diff --no-ext-diff --no-textconv "$base" --"#
 
 priv fn review_rules(root: str) -> str needs { Machine } {

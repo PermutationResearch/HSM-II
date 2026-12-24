@@ -15,6 +15,9 @@ what we use `ovnfs` for.
     checkout diff fix-dates --since 1             what changed after snapshot 1
     checkout fork fix-dates --at 1 --name other   a second checkout from there
     checkout run -- npm test                      run in a copy, deleted afterwards
+    checkout new --from 2                         open snapshot 2 again, even after rm
+    checkout drop 2                               release snapshot 2
+    checkout explain target/x                     which class a path gets, and why
     checkout apply fix-dates --branch dates       put its commits on a branch
 
     blood build -o checkout
@@ -24,6 +27,7 @@ what we use `ovnfs` for.
 - **Copies share storage.** Files are cloned with macOS `clonefile`, so a copy
   uses new space only for what is changed in it. There is no background service
   and no network mount. The folder and the checkouts must be on one APFS disk.
+  On Linux the files are copied, so a checkout takes as much space as the folder.
 - **You get the files as they are**, with edits not yet committed, and package
   folders such as `node_modules`. Other ignored files stay behind unless you ask
   for them: `--with target`.
@@ -35,15 +39,61 @@ what we use `ovnfs` for.
 - **`apply` is a three-way merge** against the folder as it is at that moment.
   If anything conflicts, nothing is written to the folder. The conflict markers
   go in the checkout, to be resolved there before `apply` runs again.
+- `apply` needs Git 2.50 or newer. Older versions follow renames in this merge
+  and cannot be told not to.
 - `apply` never carries package folders, ignored files, or `.beads`.
 
 ## Snapshots and forks
 
 A snapshot holds the files that count as changes, and the commit the checkout
-stood on. A fork copies the whole checkout, with its snapshots. With `--at` those
-files and that commit are put back, while package folders and ignored files come
-along as they are now. Snapshots go when their checkout is deleted, so `rm` asks
-for `--force`.
+stood on. Its number is never given twice. A fork copies the whole checkout, with
+its snapshots. With `--at` those files and that commit are put back, while
+package folders and ignored files come along as they are now.
+
+`rm` keeps the snapshots, and `ls NAME` still lists them. `new --from 2` opens
+one in a new checkout, and counts changes from where the first one did, so
+`apply` carries them. `drop 2` releases it, in every fork that has it.
+
+## Path rules
+
+    checkout new . --rule "hidden docs/private" --rule "cache target"
+
+- `hidden`: left out of the checkout, like a secret.
+- `local`: copied, ignored or not, and changes to it stay in the checkout.
+- `cache`: an ignored file or folder that is a link to the folder's own, so
+  **writes in the checkout change your files**. Both sides see each other at once.
+
+Rules come from `.checkout-rules` in the folder, one a line, or else from the
+`rules:` block of `.o2/ovnfs.yml`, then from `--rule`; the last one that matches
+wins. Patterns are those of `.gitignore`, without `!`. They are fixed when the
+checkout opens. No rule brings a secret in. A rule inside an ignored folder
+must name the path without `*`.
+
+`explain [DIR|CHECKOUT] PATH` prints the class of a path and what decided it.
+`--take SRC:PATH` copies a file or folder from anywhere to PATH in the checkout,
+where it stays. `run` takes `--name`, `--rule` and `--take` too.
+
+## Finding and clearing checkouts
+
+    checkout ls --idle 7d --no-diff           not worked in for a week, and unchanged
+    checkout prune . --idle 7d --dry-run      say which of this folder's would go
+
+`ls` and `prune` take a folder, `--idle 90s|30m|2h|7d` and `--no-diff`, and all
+that are given must hold. Idle time goes by the newest file or folder in the
+checkout; ignored files do not count. `prune` needs at least one of the three,
+keeps checkouts with changes that are neither applied nor in a snapshot (unless
+`--force`), and leaves snapshots, as `rm` does.
+
+## Searching
+
+    checkout grep 'TODO|FIXME' fix-dates --glob '*.rs' -i -C 2 --max-count 5
+    checkout glob '*.test.mjs' . --type file --limit 20 --mtime
+
+`grep` is `git grep -E` (`-F` for plain text) over a folder or a checkout,
+without ignored files; in a folder, secrets and `.env` examples are skipped too.
+It exits 1 if nothing matched. `glob` lists the matching files, links and
+folders, by name, or newest first with `--mtime`; `--type` is `file`, `dir` or
+`symlink`. Both take `--json`.
 
 ## Throwaway runs
 
@@ -52,6 +102,48 @@ checkout is deleted whatever happens, unless you say `--keep`. Ctrl-C or `kill`
 ends the command first, and gives 130. The command is **not** confined: it can
 write elsewhere on the disk as you can. Use `code-agent` for programs you do not
 trust.
+
+## Other machines
+
+    checkout plan .                       what would be sent, rebuilt and left behind
+    checkout send fix-dates me@box        copy it to ~/agent-checkouts/fix-dates there
+    checkout send . me@box:work/dates     open one for this folder and send it there
+    checkout pull fix-dates --dry-run     what was changed there
+    checkout pull fix-dates               merge that into the checkout
+    checkout push fix-dates               copy what was changed here to there
+    checkout run --on me@box -- make      run in a copy there, deleted afterwards
+
+The other machine needs only `ssh` access, a POSIX shell and `tar`. **The copy
+is a full one**: every file is there when `send` ends, so it works without this
+Mac, and nothing is fetched later on first read as `ovnfs attach` does.
+
+- Secrets, hidden paths, ignored files, package folders and Git history are not
+  sent. `plan` lists them, and warns about sent files that look like credentials.
+  `attach . --to me@box` is another way to write `send`.
+- `pull` is a three-way merge into the checkout, from what both sides last had.
+  Conflicts are marked there (`--force` takes the other machine's file where
+  lines cannot be merged), and `apply` waits for them. `--from HOST` picks one of
+  several machines.
+- `push` leaves alone a machine that has changes of its own; `pull` them first.
+- `run --on` gives the command our input and output and its exit code. `--keep`
+  leaves the copy, linked for `pull`. Without a terminal, being stopped closes
+  the connection but may leave the command running there.
+- `rm` does not touch what was sent.
+
+## Events, settings and version
+
+    checkout subscribe                                  what happens, one JSON line each
+    checkout --mount /Volumes/x/co --state ~/co ls      other places, before the command
+    checkout version --json
+
+`subscribe` prints each event from the moment it starts until Ctrl-C: `new`,
+`fork`, `snap`, `drop`, `apply`, `rm`, `send`, `pull` and `push`. There is no
+daemon: the commands append to `events.jsonl` beside the records, and it follows
+that file. Checkouts go to `~/agent-checkouts` and records to
+`~/.local/state/checkouts`. `--mount` and `--state` change that, then
+`CHECKOUTS_DIR` and `CHECKOUTS_STATE`, then `mount:` and `state:` lines in
+`~/.config/checkouts/settings`, in that order. `version` prints the version and
+the Blood it was built with.
 
 ## Landing commits
 
@@ -70,11 +162,19 @@ are.
 
 ## Not carried over from ovnfs
 
-Checkouts on other machines, sharing with a microVM, snapshots that outlive their
-checkout, and Windows. A repository inside the folder is left out and named when you open the
-checkout.
+- Reading files only when first used: `new` and `send` copy everything.
+- A mesh of machines, its relay and `link`: `send` needs only `ssh`.
+- `share` and serving over NFS, SMB, FUSE or WinFsp: nothing here runs as a
+  server. A VM can be given the checkout's folder (`tools/microvm`).
+- `status`, `start`, `stop`, `restart`, `serve`, `ctl` and the daemon's memory
+  settings: there is no daemon.
+- `update`: there are no releases to fetch. Build it again.
+- Linux and Windows: copies are macOS `clonefile`.
 
-`rm` deletes for good, so it asks for `--force` if changes were not applied.
+A repository inside the folder is left out and named when you open the checkout.
+
+`rm` deletes the files for good, so it asks for `--force` if changes were neither
+applied nor in a snapshot.
 
 ## Speed
 

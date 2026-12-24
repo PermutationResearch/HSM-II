@@ -4,7 +4,15 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -293,6 +301,32 @@ test("signing in to an MCP server, and a token that runs out", async (t) => {
   assert.match(after.out, /locked__add/);
   assert.equal(far.seen.tokens[1].grant_type, "refresh_token");
   assert.equal(far.seen.calls.at(-1).headers.authorization, "Bearer t2");
+});
+
+test("on Linux a sign-in is kept in a file only its owner reads", async (t) => {
+  if (process.platform !== "linux") return t.skip("macOS has a keychain");
+  const far = await site(t, { locked: true });
+  const l = await lab(t, []);
+  const browser = join(l.root, "browser");
+  writeFileSync(browser, '#!/bin/sh\ncurl -sL "$1" >/dev/null 2>&1 &\n');
+  chmodSync(browser, 0o755);
+  Object.assign(l.env, { BROWSER: browser, HOME: join(l.root, "home") });
+  agent(l, "mcp", "add", "locked", far.url);
+  const run = async (...words) => {
+    const child = spawn(BIN, words, { env: l.env, cwd: l.src });
+    let out = "";
+    for (const s of [child.stdout, child.stderr]) s.on("data", (x) => (out += x));
+    const [code] = await once(child, "close");
+    return { code, out };
+  };
+  const signed = await run("mcp", "login", "locked");
+  assert.equal(signed.code, 0, signed.out);
+  const vault = join(l.root, "home/.local/share/agent/secrets");
+  assert.equal(statSync(vault).mode & 0o777, 0o700);
+  const [name, ...more] = readdirSync(vault);
+  assert.deepEqual(more, []);
+  assert.equal(statSync(join(vault, name)).mode & 0o777, 0o600);
+  assert.match((await run("mcp", "test", "locked")).out, /locked__add/);
 });
 
 /** Talks with the agent a JSON line at a time. */

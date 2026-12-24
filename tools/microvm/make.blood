@@ -1,0 +1,166 @@
+/// What a new machine is made of, from what was asked for.
+namespace microvm
+
+priv fn full(path: str) -> str needs { std.sys.Fs } fails { Refused } {
+    try { std.sys.Fs.resolve(path)? } catch { std.sys.IoError { kind, .. } => fail Refused { why: "$path: ${kind.message()}" } }
+}
+
+/// A folder that holds the home folder holds every key and password file.
+pub fn too_wide(folder: str, home: str) -> bool {
+    folder == "/" || home == folder || home.starts_with("$folder/")
+}
+
+priv fn zeros(n: u64) -> Vec<u8> { Vec.filled(n, 0u8) }
+
+/// The folder a machine is to see.
+priv fn shared(dir: str) -> str needs { std.sys.Fs, std.sys.Env } fails { Refused } {
+    let folder = full(dir)?
+    if too_wide(folder, full(std.sys.Env.var("HOME") ?? "/")?) { fail Refused { why: "$folder holds your home folder; name a project folder with --dir" } }
+    folder
+}
+
+priv fn guest_kernel() -> str needs { std.sys.Fs, std.sys.Env } fails { Refused } {
+    let kernel = std.sys.Env.var("MICROVM_KERNEL") ?? std.path.join(std.sys.Env.var("HOME") ?? "", ".local/share/microvm/kernel")
+    if !(std.sys.Fs.exists(kernel) ?? false) { fail Refused { why: "no guest kernel at $kernel" } }
+    full(kernel)?
+}
+
+/// The guest program and how the machine is made.
+priv fn guest_archive(k: Kind) -> Vec<u8> needs { Machine } {
+    let guest = zeros(4 << 20)
+    let size = Machine.guest(mut guest)
+    let list: Vec<u8> = []
+    let all: Vec<str> = ["${Machine.user()}", if k.own_disk { "own" } else if k.disk.is_empty() { "" } else { "disk" }, if k.mac.is_empty() { "" } else { "net" }]
+    for s in k.shares { all.push(s.at.clone()) }
+    for w in all { add(mut list, std.bytes.of_str(w)); list.push(0) }
+    let archive = Archive {}
+    archive.file("init", 448, guest[0..size])
+    archive.file("setup", 384, list)
+    archive.finish()
+}
+
+/// FOLDER:PLACE or FOLDER:PLACE:rw
+pub fn share_of(text: str) -> Option<Share> {
+    let rw = text.ends_with(":rw")
+    let rest = if rw { text[0..text.len() - 3].clone() } else { text.clone() }
+    let at = std.text.rfind(rest, ":") ?? return .None
+    let place = rest[at + 1..rest.len()].clone()
+    if at == 0 || !place.starts_with("/") || !plain_name(place) { return .None }
+    .Some(Share { folder: rest[0..at].clone(), at: place, rw })
+}
+
+/// What a machine is to be made of.
+priv struct Wish {
+    dir: Option<str> = .None
+    rw: bool = false
+    share: Vec<str> = []
+    disk: Option<str> = .None
+    image: Option<str> = .None
+    own_disk: bool = false
+    net: bool = false
+    cpus: u32 = 2u32
+    memory: u64 = 512u64
+    from: Option<str> = .None
+    volume: Vec<str> = []
+    /// No folder of the Mac at /work.
+    bare: bool = false
+}
+
+priv fn kind_of(w: Wish, me: str) -> Kind needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
+    let more: Vec<Share> = []
+    for t in w.share {
+        let s = share_of(t) ?? fail Refused { why: "write --share as FOLDER:/PLACE, or FOLDER:/PLACE:rw; not $t" }
+        s.folder = shared(s.folder)?
+        more.push(s)
+    }
+    for v in w.volume { more.push(volume_share(v)?) }
+    if more.len() > 15 { fail Refused { why: "a machine can have 16 folders" } }
+    let .Some(snapshot) = w.from else {
+        if w.own_disk && w.disk is .None { fail Refused { why: "--own-disk needs --disk" } }
+        let shares: Vec<Share> = []
+        if !w.bare { shares.push(Share { folder: shared(w.dir ?? ".")?, rw: w.rw }) }
+        for s in more { shares.push(s.clone()) }
+        let k = Kind {
+            shares,
+            disk: match w.disk { .Some(d) => full(d)?, .None => "" },
+            own_disk: w.own_disk,
+            mac: if w.net { new_mac()? } else { "" },
+            cpus: w.cpus,
+            memory: w.memory,
+            kernel: guest_kernel()?,
+        }
+        if w.image is .Some(i) {
+            if w.disk is .Some(_) { fail Refused { why: "an image is a disk; leave out --disk" } }
+            from_image(image_named(i, 8, me)?, mut k)?
+        }
+        return k
+    }
+    let k = copy_of(snapshot)?
+    if w.disk is .Some(_) || w.image is .Some(_) || w.own_disk { fail Refused { why: "a copy has the disk of its snapshot" } }
+    if !more.is_empty() { fail Refused { why: "a copy has the folders and volumes of its snapshot; only /work can be another" } }
+    if w.net && k.mac.is_empty() { fail Refused { why: "the snapshot was made without --net" } }
+    // Leave to write is not copied: whoever makes the copy has to give it.
+    // A volume is there to be written to.
+    for i in 0..k.shares.len() { k.shares[i].rw = k.shares[i].rw && (w.rw || !k.shares[i].volume.is_empty()) }
+    if !k.shares.is_empty() && k.shares[0].volume.is_empty() && k.shares[0].at == "/work" {
+        if w.dir is .Some(d) { k.shares[0].folder = shared(d)? }
+        k.shares[0].rw = w.rw
+    }
+    k
+}
+
+/// NAME:/PATH, or nothing for a path of the Mac.
+pub fn in_machine(text: str) -> Option<(str, str)> {
+    let at = std.text.find(text, ":") ?? return .None
+    if !good_name(text[0..at]) || !text[at + 1..text.len()].starts_with("/") { return .None }
+    .Some((text[0..at].clone(), text[at + 1..text.len()].clone()))
+}
+
+priv fn order_of(words: Vec<str>, env: Vec<str>, folder: Option<str>, user: str, terminal: bool) -> Order needs { std.sys.Env } fails { Refused } {
+    let all: Vec<str> = []
+    for e in env { if (std.text.find(e, "=") ?? 0u64) == 0u64 { fail Refused { why: "write --env as NAME=VALUE; not $e" } }; all.push(e.clone()) }
+    if terminal { all.push("TERM=${std.sys.Env.var("TERM") ?? "xterm-256color"}") }
+    let place = match folder { .Some(f) => f.clone(), .None => "" }
+    Order { words: words.clone(), folder: place, env: all, user: user.clone(), terminal }
+}
+
+/// The lifetime, tags and volumes that were asked for.
+priv fn life_of(minutes: u64, seconds: u64, at_end: str, tags: Vec<str>, volume: Vec<str>, template: str) -> Life fails { Refused } {
+    if at_end != "kill" && at_end != "pause" { fail Refused { why: "--at-end is kill or pause" } }
+    for t in tags { if tag_of(t) is .None { fail Refused { why: "write --tag as KEY=VALUE; not $t" } } }
+    let long = seconds + minutes * 60u64
+    if minutes > 525_600u64 || long > 31_536_000u64 { fail Refused { why: "a lifetime is at most a year" } }
+    Life { seconds: long, at_end: at_end.clone(), tags: tags.clone(), mounts: volume.clone(), template: template.clone() }
+}
+
+/// Starts `count` machines that are alike: NAME, or NAME-1 and so on.
+priv fn start_some(name: str, count: u32, wish: Wish, life: Life, idle: u32, me: str) needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
+    if count < 1u32 || count > 64u32 { fail Refused { why: "--count is 1 to 64" } }
+    for i in 0..count {
+        let one = if count == 1u32 { name.clone() } else { "$name-${i + 1u32}" }
+        let why = ""
+        try { start_one(one, wish, life.clone(), idle, me)? } catch {
+            Refused { why: said } => why = said.clone(),
+            std.sys.IoError { kind, path } => why = "$path: ${kind.message()}",
+        }
+        // All or none: what was started goes again.
+        if !why.is_empty() {
+            for j in 0..i { quietly_stop("$name-${j + 1u32}") }
+            fail Refused { why }
+        }
+    }
+}
+
+priv fn start_one(name: str, wish: Wish, move life: Life, idle: u32, me: str) needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
+    let k = kind_of(wish, me)?
+    k.idle = idle
+    begin_with(name, k, life, me)?
+}
+
+/// Copies of a running machine as it is now, by way of a snapshot that goes again.
+priv fn fork_of(name: str, prefix: str, count: u32, rw: bool, life: Life, me: str) needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
+    let between = "fork-${std.sys.Clock.wall().ns}"
+    snapshot(name, between, me)?
+    defer { let _ = try { forget(between)?; true } catch { Refused { .. } => false, std.sys.IoError { .. } => false } }
+    start_some(prefix, count, Wish { from: .Some(between.clone()), rw }, life, 0u32, me)?
+}

@@ -1,11 +1,11 @@
 namespace codeindex
 
-priv fn scan(root: str, previous: Tree = Tree { files: [] }) -> Tree needs { std.sys.Fs, std.sys.Env, std.tasks.Tasks } fails { Failed } {
+priv fn scan(root: str, previous: Tree = Tree { files: [] }) -> Tree needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks } fails { Failed } {
     Tree.scan(root, previous)?
 }
 
 test "a scan reports exactly the files that changed" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let dir = std.test.TempDir.with_prefix("ci")?
         defer dir.close()?
         let root = checkout(dir, "one", [("a.rs", "a"), ("src/b.rs", "b"), ("src/deep/c.rs", "c")])?
@@ -26,7 +26,7 @@ test "a scan reports exactly the files that changed" {
 }
 
 test "same content gives the same root hash anywhere" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let dir = std.test.TempDir.with_prefix("ci")?
         defer dir.close()?
         let one = checkout(dir, "one", [("a.rs", "a"), ("src/b.rs", "b"), ("src.rs", "c")])?
@@ -39,7 +39,7 @@ test "same content gives the same root hash anywhere" {
 }
 
 test "a scan never reads ignored, secret, binary, linked or nested-checkout files" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let dir = std.test.TempDir.with_prefix("ci")?
         defer dir.close()?
         let root = checkout(dir, "one", [
@@ -62,5 +62,19 @@ test "a scan never reads ignored, secret, binary, linked or nested-checkout file
         let found: Vec<str> = []
         for file in scan(root)?.files { found.push(file.path.clone()) }
         assert std.text.join(found, " ") == ".env.example .gitignore copies/older.rs keep.rs"
+    }
+}
+
+test "a file changed a moment ago is read again even when its size and times look the same" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let dir = std.test.TempDir.with_prefix("ci")?
+        defer dir.close()?
+        let root = checkout(dir, "one", [("a.rs", "one")])?
+        let before = scan(root)?
+        put(root, "a.rs", "two")?
+        // As if both writes fell within one step of the file times.
+        let now = std.sys.Fs.stat(std.path.join(root, "a.rs"))?
+        before.files[0].stat = Stat { size: now.len.to_i64(), mtime_ns: now.modified.ns, ctime_ns: now.changed.ns, inode: now.inode.to_i64() }
+        assert Tree.scan(root, before)?.files[0].hash == sha256_hex("two")
     }
 }

@@ -150,8 +150,9 @@ if pid==0: os.execv(sys.argv[2],sys.argv[2:])
 fcntl.ioctl(fd,termios.TIOCSWINSZ,struct.pack("HHHH",24,60,0,0))
 seen=b"";since=0;end=time.time()+25
 while time.time()<end:
-    if keys and keys[0][0].encode() in seen[since:]:
-        since=len(seen);time.sleep(.15);os.write(fd,keys.pop(0)[1].encode())
+    at=seen.find(keys[0][0].encode(),since) if keys else -1
+    if at>=0:
+        since=at+len(keys[0][0].encode());time.sleep(.15);os.write(fd,keys.pop(0)[1].encode())
     if select.select([fd],[],[],.05)[0]:
         try: d=os.read(fd,65536)
         except OSError: d=b""

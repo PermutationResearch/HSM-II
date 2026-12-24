@@ -155,7 +155,7 @@ pub fn run_job(j: Job) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, st
 
 /// Goes on with a run that stopped, with fresh limits and, if named, another
 /// engine or model.
-pub fn resume_job(name: str, engine: Option<Engine>, model: str, url: str, limits: Limits, me: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+pub fn resume_job(name: str, engine: Option<Engine>, model: str, url: str, limits: Limits, me: str, say: str = "") -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
     if name.contains("/") { fail Failed { why: "give the name of a run, not a path" } }
     let text = std.sys.Fs.read_text(std.path.join(desk_of(name), "run.json")) ?? fail Failed { why: "there is no run $name to go on with" }
     let saved = std.json.decode<Saved>(text) ?? fail Failed { why: "the record of $name is not understood" }
@@ -168,7 +168,9 @@ pub fn resume_job(name: str, engine: Option<Engine>, model: str, url: str, limit
     }
     if !model.is_empty() { saved.model = model.clone() }
     if !url.is_empty() { saved.url = url.clone() }
-    work(name, saved, true, limits, me)?
+    let code = work(name, saved, true, limits, me, std.text.trim(say))?
+    if code == 0 && !std.text.trim(say).is_empty() { more_to_post(name)? }
+    code
 }
 
 priv fn keep(desk: str, saved: Saved) needs { Machine } fails { std.sys.IoError } {
@@ -201,7 +203,7 @@ priv fn status_line(state: str, said: str) -> str {
 
 /// Works until the check passes, or the money, the time or the progress runs
 /// out. Leaves a diff to review.
-priv fn work(name: str, given: Saved, again: bool, limits: Limits, me: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+priv fn work(name: str, given: Saved, again: bool, limits: Limits, me: str, say: str = "") -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
     let j = given.clone()
     let until = std.sys.Clock.wall().ns + limits.minutes.to_i64() * 60_000_000_000
     let desk = desk_of(name)
@@ -224,9 +226,12 @@ priv fn work(name: str, given: Saved, again: bool, limits: Limits, me: str) -> u
     tell("working", j.task)
     // The model starts from what is wrong now, not from having to find it out.
     let first = shop.check(name, j, until)?
-    let passed = again && first.code == 0
+    let passed = again && first.code == 0 && say.is_empty()
     let before = if again { "\n\nAn earlier attempt at this was stopped. What it changed is still in the files; see it with `git diff`." } else { "" }
-    let prompt = if first.code == 0 {
+    let prompt = if !say.is_empty() {
+        // An engine that lost the conversation knows nothing of the task.
+        "${if j.talk.is_empty() { "${j.task}$before\n\n" } else { "" }}About what you did, this was said since:\n\n$say\n\nDo what it asks. The check ${if first.code == 0 { "passes now, and must" } else { "fails now, and must" }} pass when you are done."
+    } else if first.code == 0 {
         if !again { std.sys.Stdio.eprintln("note: the check passes already, so it cannot show that the task is done") }
         "${j.task}\n\nThe check passes already, so it does not show the problem. Reproduce the problem with a short script before you change anything. The check must still pass when you are done."
     } else {
@@ -237,6 +242,8 @@ priv fn work(name: str, given: Saved, again: bool, limits: Limits, me: str) -> u
     let why: str = ""
     let round: u64 = 0
     let settled = passed
+    // A check that passed from the start says nothing about a run that changed nothing.
+    let idle = false
     // What the second model holds against it, and which change it saw.
     let doubts: str = ""
     let judged: str = ""
@@ -257,6 +264,16 @@ priv fn work(name: str, given: Saved, again: bool, limits: Limits, me: str) -> u
         // Its own word is not evidence.
         let ran = shop.check(name, j, until)?
         passed = ran.code == 0
+        if passed && !again && first.code == 0 && checkout(["diff", name.clone(), "--patch"])?.is_empty() {
+            passed = false
+            let twice = idle
+            idle = true
+            if !turn.trouble.is_empty() { why = turn.trouble.clone(); break }
+            if twice { why = "it changed nothing"; break }
+            prompt = "You have changed nothing, and the check passed before you began, so the task is not done. Use the tools to reproduce the problem, then change the files."
+            continue
+        }
+        idle = false
         if passed {
             why = turn.trouble.clone()
             if j.second.is_empty() { break }
@@ -301,6 +318,8 @@ priv fn work(name: str, given: Saved, again: bool, limits: Limits, me: str) -> u
     std.sys.Stdio.eprintln("log:     ${shop.log}")
     if passed {
         std.sys.Stdio.eprintln("check passed: ${j.check}\napply:   checkout apply $name")
+    } else if idle {
+        std.sys.Stdio.eprintln("nothing was changed, so the check shows nothing: ${j.check}\nresume:  code-agent resume $name")
     } else {
         std.sys.Stdio.eprintln("check FAILED: ${j.check}\nresume:  code-agent resume $name")
     }

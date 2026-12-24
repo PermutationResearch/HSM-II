@@ -1,0 +1,442 @@
+/// Builds an image from a recipe in the format of a Dockerfile. Every step that
+/// changes the disk is kept, so that the next build can go on from there.
+namespace microvm
+
+pub struct Line { pub word: str, pub rest: str, pub body: str = "", pub at: u64 }
+
+/// The instructions of a recipe. `<<END` after RUN takes in the lines up to END.
+pub fn lines_of(text: str) -> Vec<Line> fails { Refused } {
+    let all = std.text.split(text, "\n")
+    let out: Vec<Line> = []
+    let i: u64 = 0
+    while i < all.len() {
+        let at = i + 1
+        let l = std.text.trim(all[i])
+        i += 1
+        if l.is_empty() || l.starts_with("#") { continue }
+        while l.ends_with("\\") && i < all.len() {
+            let more = std.text.trim(all[i])
+            i += 1
+            if more.starts_with("#") { continue }
+            l = "${std.text.trim_end(l[0..l.len() - 1].clone())} $more"
+        }
+        let p = std.text.split_whitespace(l)
+        let word = std.text.upper(p[0])
+        let rest = std.text.trim(l[p[0].len()..l.len()].clone())
+        let body = ""
+        if (try std.text.split_once(rest, "<<")) is .Ok(h) && (word == "RUN" || word == "COPY") {
+            let end = std.text.trim_matches(std.text.trim_matches(std.text.trim_matches(std.text.trim(h.after), "-"), "\""), "'")
+            if word != "RUN" || !std.text.trim(h.before).is_empty() || end.is_empty() || std.text.contains(end, " ") { fail Refused { why: "line $at: only RUN <<END is known of these" } }
+            let taken: Vec<str> = []
+            while i < all.len() && std.text.trim(all[i]) != end { taken.push(all[i].clone()); i += 1 }
+            if i == all.len() { fail Refused { why: "line $at: $end is missing" } }
+            i += 1
+            body = std.text.join(taken, "\n")
+        }
+        out.push(Line { word, rest, body, at })
+    }
+    out
+}
+
+/// The value of NAME in entries NAME=VALUE, the last one that is there.
+pub fn value_in(all: Vec<str>, name: str) -> Option<str> {
+    let found: Option<str> = .None
+    for e in all { if e.starts_with("$name=") { found = .Some(e[name.len() + 1..e.len()].clone()) } }
+    found
+}
+
+/// Words as a recipe means them: quotes, backslashes, $NAME, ${NAME}, ${NAME:-else}, ${NAME:+then}.
+pub fn words_in(text: str, vars: Vec<str>) -> Vec<str> {
+    let b = std.bytes.of_str(text)
+    let out: Vec<str> = []
+    let word: Vec<u8> = []
+    let any = false
+    let quote: u8 = 0
+    let i: u64 = 0
+    while i < b.len() {
+        let c = b[i]
+        i += 1
+        if quote == 0u8 && std.text.is_ascii_space(c) {
+            if any || !word.is_empty() { out.push(std.text.from_utf8_lossy(word.view_of())); word = []; any = false }
+        } else if c == quote && quote != 0u8 { quote = 0u8 } else if quote == 0u8 && (c == 34u8 || c == 39u8) { quote = c; any = true } else if c == 92u8 && quote != 39u8 && i < b.len() {
+            if quote == 34u8 && b[i] != 34u8 && b[i] != 92u8 && b[i] != 36u8 { word.push(c) }
+            word.push(b[i])
+            i += 1
+        } else if c == 36u8 && quote != 39u8 && i < b.len() && (b[i] == 123u8 || b[i] == 95u8 || std.text.is_ascii_alpha(b[i])) {
+            let braces = b[i] == 123u8
+            if braces { i += 1 }
+            let from = i
+            while i < b.len() && (b[i] == 95u8 || std.text.is_ascii_alnum(b[i])) { i += 1 }
+            let value = value_in(vars, std.text.from_utf8_lossy(b[from..i])) ?? ""
+            if braces {
+                let rest = i
+                let depth: u64 = 1
+                while i < b.len() { if b[i] == 123u8 { depth += 1 }; if b[i] == 125u8 { depth -= 1; if depth == 0 { break } }; i += 1 }
+                let how = std.text.from_utf8_lossy(b[rest..i])
+                if i < b.len() { i += 1 }
+                if (how.starts_with(":-") && value.is_empty()) || (how.starts_with(":+") && !value.is_empty()) { value = std.text.join(words_in("\"${how[2..how.len()]}\"", vars), " ") } else if how.starts_with(":+") { value = "" }
+            }
+            word.push_bytes(std.bytes.of_str(value))
+        } else { word.push(c) }
+    }
+    if any || !word.is_empty() { out.push(std.text.from_utf8_lossy(word.view_of())) }
+    out
+}
+
+/// Whether a path fits a pattern: `*` and `?` within one part, `**` over any number.
+pub fn fits(pattern: str, path: str) -> bool { fits_from(std.text.split(pattern, "/"), 0, std.text.split(path, "/"), 0) }
+
+priv fn fits_from(p: Vec<str>, i: u64, s: Vec<str>, k: u64) -> bool {
+    if i == p.len() { return k == s.len() }
+    if p[i] == "**" {
+        for n in k..s.len() + 1 { if fits_from(p, i + 1, s, n) { return true } }
+        return false
+    }
+    k < s.len() && part_fits(std.bytes.of_str(p[i]), std.bytes.of_str(s[k])) && fits_from(p, i + 1, s, k + 1)
+}
+
+priv fn part_fits(p: [u8], s: [u8]) -> bool {
+    if p.len() == 0 { return s.len() == 0 }
+    if p[0] == 42u8 {
+        for n in 0..s.len() + 1 { if part_fits(p[1..p.len()], s[n..s.len()]) { return true } }
+        return false
+    }
+    s.len() > 0 && (p[0] == 63u8 || p[0] == s[0]) && part_fits(p[1..p.len()], s[1..s.len()])
+}
+
+/// What of a folder is not to be copied, as `.dockerignore` says it.
+pub struct Without { pub top: str = "", pub patterns: Vec<str> = [] }
+
+pub fn left_out(w: Without, path: str) -> bool {
+    if w.patterns.is_empty() || path.len() <= w.top.len() + 1 { return false }
+    let rel = path[w.top.len() + 1..path.len()].clone()
+    let out = false
+    for raw in w.patterns {
+        let back = raw.starts_with("!")
+        let p = std.text.trim_matches(if back { raw[1..raw.len()].clone() } else { raw.clone() }, "/")
+        // A folder that is left out takes all in it along.
+        let parts = std.text.split(rel, "/")
+        for n in 1..parts.len() + 1 {
+            let some: Vec<str> = []
+            for i in 0..n { some.push(parts[i].clone()) }
+            if fits(p, std.text.join(some, "/")) { out = !back; break }
+        }
+    }
+    out
+}
+
+priv fn hash_tree(mut h: std.crypto.Sha256, path: str, name: str, w: Without) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let s = std.sys.Fs.stat(path)?
+    h.update(std.bytes.of_str("$name\0${s.mode & 4095u16}\0${s.len}\0"))
+    match s.kind {
+        .Dir => {
+            let all = std.sys.Fs.list(path)?
+            all.sort_by { a, b => std.Ord.cmp(a.name, b.name) }
+            for e in all {
+                let p = std.path.join(path, e.name)
+                if left_out(w, p) && !(has_exceptions(w) && std.sys.Fs.stat(p)?.kind is .Dir) { continue }
+                hash_tree(mut h, p, "$name/${e.name}", w)?
+            }
+        },
+        .Symlink => h.update(std.bytes.of_str(std.sys.Fs.read_link(path)?)),
+        .File => hash_into(mut h, path)?,
+        .Other => {},
+    }
+}
+
+priv fn has_exceptions(w: Without) -> bool { for p in w.patterns { if p.starts_with("!") { return true } }; false }
+
+/// One part of a recipe, from its FROM on.
+priv struct Stage {
+    name: str
+    image: Image
+    /// The kept disk of the last step, and the machine that goes on from it once
+    /// a step has to run.
+    disk: str
+    machine: str = ""
+    shell: Vec<str> = ["/bin/sh", "-c"]
+    args: Vec<str> = []
+}
+
+pub struct Build { pub context: str, pub file: str, pub args: Vec<str>, pub target: str, pub size: u64, pub fresh: bool, pub me: str }
+
+pub fn build(b: Build, name: str) needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
+    let to = named(images(), name)?
+    let text = std.sys.Fs.read_text(b.file) ?? fail Refused { why: "cannot read ${b.file}" }
+    let lines = lines_of(text)?
+    let without = Without { top: std.sys.Fs.resolve(b.context)? }
+    let ignore: Option<str> = try std.sys.Fs.read_text(std.path.join(without.top, ".dockerignore"))
+    if ignore is .Some(t) { for l in std.text.split(t, "\n") { let p = std.text.trim(l); if !p.is_empty() && !p.starts_with("#") { without.patterns.push(p) } } }
+    let stages: Vec<Stage> = []
+    // Whatever happens, the machines go.
+    defer { stop_all(stages) }
+    let work = work_folder()?
+    defer { let _ = try std.sys.Fs.remove_tree(work) }
+    let first: Vec<str> = []
+    for l in lines {
+        if stages.is_empty() && l.word == "ARG" { first.push(arg_of(l.rest, b.args, first)); continue }
+        if stages.is_empty() && l.word != "FROM" { fail Refused { why: "line ${l.at}: a recipe starts with FROM" } }
+        if l.word == "FROM" {
+            if !b.target.is_empty() && !stages.is_empty() && stages[stages.len() - 1].name == b.target { break }
+            stages.push(stage_from(l, words_in(l.rest, first), stages, b)?)
+            continue
+        }
+        step(b, work, l, first, without, mut stages)?
+    }
+    if stages.is_empty() { fail Refused { why: "${b.file} is empty" } }
+    let last = stages.len() - 1
+    if !b.target.is_empty() && stages[last].name != b.target { fail Refused { why: "there is no stage ${b.target}" } }
+    let whole = std.path.join(work, "image")
+    std.sys.Fs.create_dir_mode(whole, 448)?
+    if !Machine.clone(std.bytes.of_str(stages[last].disk), std.bytes.of_str(std.path.join(whole, "disk"))) { fail Refused { why: "cannot copy the finished disk" } }
+    let i = stages[last].image.clone()
+    i.of = b.file.clone()
+    std.sys.Fs.write_atomic(std.path.join(whole, "about.json"), std.bytes.of_str(std.json.encode(i)))?
+    place(whole, to)?
+}
+
+priv fn stop_all(stages: Vec<Stage>) needs { Stay } { for s in stages { if !s.machine.is_empty() { quietly_stop(s.machine) } } }
+
+/// NAME=VALUE of an ARG, where a value from the command line comes first.
+priv fn arg_of(rest: str, given: Vec<str>, vars: Vec<str>) -> str {
+    let w = words_in(rest, vars)
+    let one = if w.is_empty() { "" } else { w[0].clone() }
+    let p = std.text.split_once(one, "=") ?? std.text.Pair { before: one.clone(), after: value_in(vars, one) ?? "" }
+    "${p.before}=${value_in(given, p.before) ?? p.after}"
+}
+
+priv fn stage_from(l: Line, words: Vec<str>, stages: Vec<Stage>, b: Build) -> Stage needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
+    let w: Vec<str> = []
+    for x in words { if x.starts_with("--platform=") { if !std.text.contains(x, "arm64") { fail Refused { why: "line ${l.at}: only linux/arm64 runs here" } } } else { w.push(x.clone()) } }
+    if w.is_empty() || !(w.len() == 1 || (w.len() == 3 && std.text.lower(w[1]) == "as")) { fail Refused { why: "line ${l.at}: write FROM IMAGE or FROM IMAGE AS NAME" } }
+    let name = if w.len() == 3 { std.text.lower(w[2]) } else { "" }
+    if stage_of(stages, w[0]) is .Some(n) { return Stage { name, image: stages[n].image.clone(), disk: stages[n].disk.clone() } }
+    if w[0] == "scratch" {
+        let dir = std.path.join(steps(), hash_of("blank ${b.size}"))
+        if !there(dir) { std.sys.Fs.create_dir_mode(dir, 448)?; blank_disk(std.path.join(dir, "disk"), b.size)? }
+        return Stage { name, image: Image { key: hash_of("blank ${b.size}") }, disk: std.path.join(dir, "disk") }
+    }
+    let dir = std.path.join(images(), image_named(w[0], b.size, b.me)?)
+    Stage { name, image: image_in(dir) ?? fail Refused { why: "the image ${w[0]} is damaged" }, disk: std.path.join(dir, "disk") }
+}
+
+priv fn stage_of(stages: Vec<Stage>, name: str) -> Option<u64> {
+    for i in 0..stages.len() { if (!stages[i].name.is_empty() && stages[i].name == std.text.lower(name)) || "$i" == name { return .Some(i) } }
+    .None
+}
+
+/// The machine of a stage, started when it is first needed.
+priv fn machine_for(mut s: Stage, me: str) -> str needs { Stay } fails { Refused, std.sys.IoError } {
+    if s.machine.is_empty() {
+        let name = "build-${std.sys.Clock.wall().ns}"
+        begin(name, Kind { disk: s.disk.clone(), own_disk: true, kernel: guest_kernel()?, memory: 4096, cpus: 4, mac: new_mac()?, quiet: true }, me)?
+        s.machine = name
+    }
+    s.machine.clone()
+}
+
+priv fn set_in(mut all: Vec<str>, entry: str) {
+    let name = (std.text.split_once(entry, "=") ?? std.text.Pair { before: entry.clone(), after: "" }).before
+    let kept: Vec<str> = []
+    for e in all { if !e.starts_with("$name=") { kept.push(e.clone()) } }
+    kept.push(entry.clone())
+    all = kept
+}
+
+/// ["a", "b"] or words for the shell.
+priv fn listed_words(rest: str, shell: Vec<str>) -> Vec<str> {
+    if rest.starts_with("[") {
+        let made = try std.json.decode<Vec<str>>(rest)
+        if made is .Ok(w) { return w.clone() }
+    }
+    let out = shell.clone()
+    out.push(rest.clone())
+    out
+}
+
+/// The --name=value words at the start of an instruction, and the rest of it.
+priv fn flags_of(rest: str) -> (Vec<str>, str) {
+    let flags: Vec<str> = []
+    let left = rest.clone()
+    while left.starts_with("--") {
+        let p = std.text.split_once(left, " ") ?? std.text.Pair { before: left.clone(), after: "" }
+        flags.push(p.before.clone())
+        left = std.text.trim(p.after)
+    }
+    (flags, left)
+}
+
+priv fn inside(folder: str, path: str) -> str { if path.starts_with("/") { path.clone() } else { std.path.join(if folder.is_empty() { "/" } else { folder }, path) } }
+
+priv fn step(b: Build, work: str, l: Line, first: Vec<str>, without: Without, mut stages: Vec<Stage>) needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
+    let n = stages.len() - 1
+    let vars = stages[n].args.clone()
+    for e in stages[n].image.env { vars.push(e.clone()) }
+    let folder = stages[n].image.folder.clone()
+    match l.word {
+        "ENV" => {
+            let w = words_in(l.rest, vars)
+            if w.is_empty() { fail Refused { why: "line ${l.at}: ENV is empty" } }
+            if !std.text.contains(w[0], "=") { let p = std.text.split_once(l.rest, " ") ?? fail Refused { why: "line ${l.at}: write ENV NAME=VALUE" }; w = ["${p.before}=${std.text.join(words_in(p.after, vars), " ")}"] }
+            for e in w { set_in(mut stages[n].image.env, e) }
+        },
+        "ARG" => {
+            let known = vars.clone()
+            for f in first { known.push(f.clone()) }
+            set_in(mut stages[n].args, arg_of(l.rest, b.args, known))
+        },
+        "USER" => stages[n].image.user = std.text.join(words_in(l.rest, vars), ""),
+        "SHELL" => stages[n].shell = std.json.decode<Vec<str>>(l.rest) ?? fail Refused { why: "line ${l.at}: write SHELL [\"…\"]" },
+        "CMD" => stages[n].image.command = listed_words(l.rest, stages[n].shell),
+        "ENTRYPOINT" => { stages[n].image.entry = listed_words(l.rest, stages[n].shell); stages[n].image.command = [] },
+        "LABEL" | "EXPOSE" | "VOLUME" | "STOPSIGNAL" | "HEALTHCHECK" | "MAINTAINER" => {},
+        "WORKDIR" => {
+            let at = inside(folder, std.text.join(words_in(l.rest, vars), " "))
+            stages[n].image.folder = at.clone()
+            let what = "folder $at"
+            if !to_do(b, l, what, mut stages[n]) { return }
+            let m = machine_for(mut stages[n], b.me)?
+            let code = exec(m, Order { words: ["\x01folder", at.clone()], user: "root", folder: "/" }, false, 60u32, b.me)?
+            done(b, l, what, code, mut stages[n])?
+        },
+        "RUN" => {
+            let (flags, rest) = flags_of(l.rest)
+            for f in flags { if !f.starts_with("--mount=type=cache") { fail Refused { why: "line ${l.at}: $f is not known here" } } }
+            let words = if l.body.is_empty() { listed_words(rest, stages[n].shell) } else { let w = stages[n].shell.clone(); w.push(l.body.clone()); w }
+            let env = vars.clone()
+            let user = if stages[n].image.user.is_empty() { "root" } else { stages[n].image.user.clone() }
+            let key = "run $user $folder ${std.json.encode(env)} ${std.json.encode(words)}"
+            if !to_do(b, l, key, mut stages[n]) { return }
+            let m = machine_for(mut stages[n], b.me)?
+            let code = exec(m, Order { words: words.clone(), user: user.clone(), folder: if folder.is_empty() { "/" } else { folder.clone() }, env: env.clone() }, false, 0u32, b.me)?
+            done(b, l, key, code, mut stages[n])?
+        },
+        "COPY" | "ADD" => copy_step(b, work, l, without, vars, mut stages)?,
+        _ => fail Refused { why: "line ${l.at}: ${l.word} is not known here" },
+    }
+}
+
+priv fn key_of(what: str, s: Stage) -> str { hash_of("${s.image.key}\n$what") }
+
+/// Whether a step still has to be done, because it was not done before to the same disk.
+priv fn to_do(b: Build, l: Line, what: str, mut s: Stage) -> bool needs { Stay } {
+    let key = key_of(what, s)
+    let dir = std.path.join(steps(), key)
+    let old = there(dir) && !b.fresh && s.machine.is_empty()
+    std.sys.Stdio.eprintln("[${l.at}] ${l.word} ${l.rest}${if old { " (kept)" } else { "" }}")
+    if old { s.image.key = key; s.disk = std.path.join(dir, "disk") }
+    !old
+}
+
+/// Keeps the disk as the step left it.
+priv fn done(b: Build, l: Line, what: str, code: u8, mut s: Stage) needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
+    if code != 0u8 { fail Refused { why: "line ${l.at} failed with $code: ${l.word} ${l.rest}" } }
+    let key = key_of(what, s)
+    let dir = std.path.join(steps(), key)
+    let new = "$dir.new"
+    if there(new) { std.sys.Fs.remove_tree(new)? }
+    std.sys.Fs.create_dir_mode(new, 448)?
+    keep_disk(s.machine, std.path.join(new, "disk"), b.me)?
+    place(new, dir)?
+    s.image.key = key
+    s.disk = std.path.join(dir, "disk")
+}
+
+priv fn copy_step(b: Build, work: str, l: Line, without: Without, vars: Vec<str>, mut stages: Vec<Stage>) needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
+    let (flags, rest) = flags_of(l.rest)
+    let from = ""
+    let owner = ""
+    for f in flags {
+        if f.starts_with("--from=") { from = std.text.join(words_in(f[7..f.len()].clone(), vars), "") } else if f.starts_with("--chown=") { owner = std.text.join(words_in(f[8..f.len()].clone(), vars), "") } else if f != "--link" { fail Refused { why: "line ${l.at}: $f is not known here" } }
+    }
+    let w = if rest.starts_with("[") { std.json.decode<Vec<str>>(rest) ?? [] } else { words_in(rest, vars) }
+    if w.len() < 2 { fail Refused { why: "line ${l.at}: write ${l.word} FROM TO" } }
+    let to = inside(stages[stages.len() - 1].image.folder, w[w.len() - 1])
+    if w.len() > 2 && !to.ends_with("/") { fail Refused { why: "line ${l.at}: several files need a folder that ends in /" } }
+    for i in 0..w.len() - 1 {
+        if !from.is_empty() { copy_across(b, l, from, w[i], to, owner, mut stages)?; continue }
+        let n = stages.len() - 1
+        if l.word == "ADD" && (w[i].starts_with("https://") || w[i].starts_with("git@") || w[i].starts_with("http://")) { fail Refused { why: "line ${l.at}: fetch it with RUN instead" } }
+        let found: Vec<str> = []
+        find(without.top, "", std.text.trim_matches(if w[i].starts_with("./") { w[i][2..w[i].len()].clone() } else { w[i].clone() }, "/"), without, mut found)?
+        if found.is_empty() { fail Refused { why: "line ${l.at}: there is no ${w[i]} in ${b.context}" } }
+        for path in found {
+            // The folder of the recipe is all that a recipe can read.
+            let real = std.sys.Fs.resolve(path)?
+            if real != without.top && !real.starts_with("${without.top}/") { fail Refused { why: "line ${l.at}: ${w[i]} leads out of ${b.context}" } }
+            let h = std.crypto.Sha256.new()
+            hash_tree(mut h, real, "", without)?
+            let unpacking = l.word == "ADD" && (real.ends_with(".tar") || real.ends_with(".tar.gz") || real.ends_with(".tgz"))
+            let leaf = std.path.file_name(path) ?? "file"
+            let what = "copy $unpacking $to $owner $leaf ${hex_end(h)}"
+            if !to_do(b, l, what, mut stages[n]) { continue }
+            let m = machine_for(mut stages[n], b.me)?
+            let code = if unpacking {
+                let c = std.path.join(work, "archive")
+                if !Machine.clone(std.bytes.of_str(real), std.bytes.of_str(c)) { let _ = std.sys.Fs.copy_file_with(real, c, std.sys.CopyOptions {})? }
+                if exec(m, Order { words: ["\x01folder", to.clone()], user: "root", folder: "/" }, false, 60u32, b.me)? != 0u8 { fail Refused { why: "cannot make $to" } }
+                unpack_into(m, c, std.path.join(work, "layer"), to, b.me)?
+                0u8
+            } else {
+                let c = command_in(m, Order { words: ["\x01take", to.clone(), leaf.clone(), if owner.is_empty() { "root" } else { owner.clone() }, "contents"], user: "root", folder: "/" }, b.me)?
+                defer { leave(c.line) }
+                pack(mut c, real, "", without)?
+                let _ = send(c.line, IN, [])
+                while !c.over { ahead_of(mut c, 0)? }
+                c.code
+            }
+            done(b, l, what, code, mut stages[n])?
+        }
+    }
+}
+
+/// The paths in a folder that fit a pattern.
+priv fn find(top: str, rel: str, pattern: str, w: Without, mut out: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if pattern.is_empty() || pattern == "." { out.push(top.clone()); return }
+    for part in std.text.split(pattern, "/") { if part == ".." { return } }
+    let here = std.path.join(top, rel)
+    if !std.text.contains(pattern, "*") && !std.text.contains(pattern, "?") {
+        let p = std.path.join(top, pattern)
+        if (std.sys.Fs.exists(p) ?? false) && !left_out(w, p) { out.push(p) }
+        return
+    }
+    let all = std.sys.Fs.list(here)?
+    all.sort_by { a, b => std.Ord.cmp(a.name, b.name) }
+    for e in all {
+        let one = if rel.is_empty() { e.name.clone() } else { "$rel/${e.name}" }
+        let p = std.path.join(top, one)
+        if fits(pattern, one) { if !left_out(w, p) { out.push(p) } } else if std.sys.Fs.stat(p)?.kind is .Dir { find(top, one, pattern, w, mut out)? }
+    }
+}
+
+/// COPY --from: the records go from one machine straight into the other.
+priv fn copy_across(b: Build, l: Line, from: str, path: str, to: str, owner: str, mut stages: Vec<Stage>) needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
+    if std.text.contains(path, "*") { fail Refused { why: "line ${l.at}: name files of another stage without *" } }
+    let n = stages.len() - 1
+    let source = match stage_of(stages, from) {
+        .Some(i) => { if i == n { fail Refused { why: "line ${l.at}: a stage cannot copy from itself" } }; Stage { name: "", image: stages[i].image.clone(), disk: stages[i].disk.clone() } },
+        .None => stage_from(l, [from.clone()], [], b)?,
+    }
+    let whole = inside("/", path)
+    let leaf = std.path.file_name(std.text.trim_matches(whole, "/")) ?? "file"
+    let what = "across ${source.image.key} $whole $to $owner"
+    if !to_do(b, l, what, mut stages[n]) { return }
+    let m = machine_for(mut stages[n], b.me)?
+    let other = Stage { name: "", image: source.image.clone(), disk: source.disk.clone() }
+    let a = machine_for(mut other, b.me)?
+    defer { quietly_stop(a) }
+    let give = command_in(a, Order { words: ["\x01give", whole.clone()], user: "root", folder: "/" }, b.me)?
+    defer { leave(give.line) }
+    let take = command_in(m, Order { words: ["\x01take", to.clone(), leaf.clone(), if owner.is_empty() { "root" } else { owner.clone() }, "contents"], user: "root", folder: "/" }, b.me)?
+    defer { leave(take.line) }
+    let _ = send(give.line, IN, [])
+    while !give.over && !take.over {
+        while next_piece(mut give)? is .Some(f) {
+            if f.kind == ERR { let _ = to_screen(ERR, f.body.view_of()) } else { ahead_of(mut take, 131_072)?; let _ = give_input(mut take, f.body.view_of()) }
+        }
+        if !give.over && wait([give.line], [TO_READ], 1000i32)[0] != 0u8 && !hear(give.line, mut give.box) && give.box.at >= give.box.held.len() { fail Refused { why: "a machine has ended" } }
+    }
+    let _ = send(take.line, IN, [])
+    while !take.over { ahead_of(mut take, 0)? }
+    done(b, l, what, if give.code != 0u8 { give.code } else { take.code }, mut stages[n])?
+}

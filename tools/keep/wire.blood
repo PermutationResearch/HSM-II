@@ -1,0 +1,151 @@
+/// What the keeper and those who talk to it say over the socket: one letter, a
+/// length, and that many bytes.
+namespace keep
+
+pub struct Failed { pub why: str }
+
+/// What a visitor needs, such as the terminal that asks what is kept.
+pub bundle Visit = { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Unix, std.os.Libc }
+pub bundle Keep = { std.os.KqueueSys, std.os.EpollSys, std.sys.ProcSys, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Unix, std.os.Libc }
+
+// To the keeper.
+priv const ATTACH: u8 = 97u8 // a: four bytes, rows and columns
+priv const SIZE: u8 = 115u8 // s: the same
+priv const INPUT: u8 = 105u8 // i
+priv const ASK: u8 = 113u8 // q: answered with ABOUT
+priv const FINISH: u8 = 107u8 // k: end the program
+priv const START: u8 = 98u8 // b: as ATTACH, to start the program with no window
+priv const SHOW: u8 = 118u8 // v: one byte, 1 for the lines above too; answered with SCREEN
+priv const TYPE: u8 = 119u8 // w: bytes as if typed, by someone who shows nothing
+priv const PRESS: u8 = 112u8 // p: the name of a key, the same
+priv const WATCH: u8 = 101u8 // e: stay to hear ENDED
+// From the keeper.
+priv const OUTPUT: u8 = 111u8 // o
+priv const ENDED: u8 = 120u8 // x: one byte, the exit code
+priv const TAKEN: u8 = 116u8 // t: another window shows the program now
+priv const ABOUT: u8 = 98u8 // b: JSON
+priv const SCREEN: u8 = 99u8 // c: text
+priv const HEARD: u8 = 104u8 // h: it was done
+
+priv const MOST_FRAME: u64 = 16_777_216u64
+
+pub struct Frame { kind: u8, body: Vec<u8> }
+
+/// Connections are plain numbers here, as they come and go in one long loop.
+/// Each is opened by `meet` or `call` and closed by `leave`.
+priv fn send(to: i32, kind: u8, body: [u8]) -> bool needs { std.sys.Net } {
+    let n: u64 = body.len()
+    let whole: Vec<u8> = Vec.with_capacity<u8>(n + 5u64)
+    whole.push_bytes([kind, (n & 255u64).to_u8(), ((n >> 8u64) & 255u64).to_u8(), ((n >> 16u64) & 255u64).to_u8(), ((n >> 24u64) & 255u64).to_u8()])
+    whole.push_bytes(body)
+    let fd: std.os.Fd = std.os.from_raw(to)
+    let went = try std.sys.Net.send(fd, whole.view_of())
+    let _ = std.os.into_raw(move fd)
+    went is .Ok(_)
+}
+
+/// What has come. Empty when the other side has left.
+priv fn hear(from: i32) -> std.bytes.Bytes needs { std.sys.Net } {
+    let into = std.bytes.Bytes.new()
+    let fd: std.os.Fd = std.os.from_raw(from)
+    let went = try std.sys.Net.recv_upto(fd, mut into, 262_144u64)
+    let _ = std.os.into_raw(move fd)
+    if went is .Err(_) { std.bytes.Bytes.new() } else { into }
+}
+
+priv fn leave(who: i32) needs { std.sys.Net } {
+    if who >= 0i32 { let _ = try std.sys.Net.close(std.os.from_raw(who)) }
+}
+
+priv fn call(path: str) -> Result<i32, std.sys.IoError> needs { std.sys.Unix } {
+    let there = try std.sys.Unix.connect(path)
+    match move there { .Ok(fd) => .Ok(std.os.into_raw(move fd)), .Err(e) => .Err(e) }
+}
+
+priv fn meet(door: std.os.Fd) -> i32 needs { std.sys.Unix } {
+    let came = try std.sys.Unix.accept(door)
+    match move came { .Ok(fd) => std.os.into_raw(move fd), .Err(_) => -1i32 }
+}
+
+/// Bytes that have come, cut into frames.
+priv struct Inbox { held: Vec<u8> = [], bad: bool = false }
+
+priv fn next_frame(mut b: Inbox) -> Option<Frame> {
+    if b.bad || b.held.len() < 5u64 { return .None }
+    let n: u64 = b.held[1].to_u64() + (b.held[2].to_u64() << 8u64) + (b.held[3].to_u64() << 16u64) + (b.held[4].to_u64() << 24u64)
+    if n > MOST_FRAME { b.bad = true; return .None }
+    if b.held.len() < 5u64 + n { return .None }
+    let body: Vec<u8> = []
+    body.push_bytes(b.held[5..5u64 + n])
+    let kind: u8 = b.held[0]
+    let rest: Vec<u8> = []
+    rest.push_bytes(b.held[5u64 + n..b.held.len()])
+    b.held = rest
+    .Some(Frame { kind, body })
+}
+
+/// Waits for one of `fds`; `wants` says which should also be watched for room
+/// to write. Answers with what came for each.
+priv fn wait(fds: [i32], wants: [bool], ms: i32) -> Vec<i16> needs { std.os.Libc } {
+    let batch = std.os.poll_batch(fds[0], std.os.POLLIN)
+    for i in 0..fds.len() {
+        batch.items[i] = std.os.PollFd { fd: fds[i], events: if wants[i] { std.os.POLLIN | std.os.POLLOUT } else { std.os.POLLIN }, revents: 0i16 }
+    }
+    let went = try std.os.Libc.poll(mut batch, std.ffi.CNfds.from_u64(fds.len()), ms)
+    let out: Vec<i16> = []
+    for i in 0..fds.len() { out.push(if went is .Ok(_) { batch.items[i].revents } else { 0i16 }) }
+    out
+}
+
+/// A descriptor that becomes readable when signal `number` comes. The system
+/// tells it even of signals that are ignored unless asked for, as these two are.
+priv const CHILD_ENDED: u64 = if std.os.linux() { 17u64 } else { 20u64 }
+priv const WINDOW_CHANGED: u64 = 28u64
+
+priv fn bell(number: u64) -> i32 needs { std.os.KqueueSys, std.os.EpollSys, std.sys.ProcSys } fails { Failed } {
+    try {
+        if std.os.linux() {
+            // Blocked for us only: a program that we start gets no blocked signals.
+            let only = std.sys.SigSet { words: [0u64; 16] }
+            let before = std.sys.SigSet { words: [0u64; 16] }
+            only.words[0] = 1u64 << (number - 1u64)
+            if std.sys.ProcSys.sigmask(std.sys.SIG_BLOCK, mut only, mut before) != 0i32 { fail Failed { why: "cannot watch for signals" } }
+            return std.os.EpollSys.signalfd(-1i32, only, std.os.SFD_NONBLOCK_CLOEXEC)?
+        }
+        let kq: i32 = std.os.KqueueSys.kqueue()?
+        let change = std.os.Kevent64 { ident: number, filter: std.os.EVFILT_SIGNAL, flags: std.os.EV_ADD | std.os.EV_CLEAR, udata: 0u64 }
+        let got = change
+        let _ = std.os.KqueueSys.kevent64_one(kq, change, 1i32, mut got, 0i32, 0u32, .None)?
+        kq
+    } catch { std.os.Errno { code } => fail Failed { why: "cannot watch for signals ($code)" }, Failed { why } => fail Failed { why } }
+}
+
+/// Stops the bell; says whether it rang.
+priv fn hush(kq: i32) -> bool needs { std.os.KqueueSys, std.os.EpollSys } {
+    if std.os.linux() {
+        let news = std.os.SignalfdSiginfo { words: [0u32; 32] }
+        let read = try std.os.EpollSys.signalfd_read(kq, mut news, 128u64)
+        return read is .Ok(n) && n > 0i64
+    }
+    let got = std.os.Kevent64 { ident: 0u64, filter: 0i16, flags: 0u16, udata: 0u64 }
+    let still = got
+    let now = std.os.Timespec { sec: 0i64, nsec: 0i64 }
+    let went = try std.os.KqueueSys.kevent64_one(kq, still, 0i32, mut got, 1i32, 0u32, .Some(now))
+    went is .Ok(n) && n > 0i32
+}
+
+// Places ----------------------------------------------------------------------
+
+/// Only its owner may enter this folder, so only they reach the programs.
+pub fn home() -> str needs { std.sys.Env } {
+    let state = std.sys.Env.var("XDG_STATE_HOME") ?? std.path.join(std.sys.Env.var("HOME") ?? "", ".local/state")
+    std.sys.Env.var("HSM_KEEP_DIR") ?? std.path.join(state, "keep")
+}
+
+priv fn socket_of(name: str) -> str needs { std.sys.Env } fails { Failed } {
+    if name.is_empty() || name.len() > 40u64 { fail Failed { why: "a name has 1 to 40 characters" } }
+    for b in std.bytes.of_str(name) {
+        if !((b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8) || b == 45u8) { fail Failed { why: "a name has only a to z, 0 to 9 and -" } }
+    }
+    std.path.join(home(), "$name.sock")
+}

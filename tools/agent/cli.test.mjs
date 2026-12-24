@@ -636,19 +636,21 @@ test("Tern is told how a run goes, and nothing else is", (t) => {
   );
   const states = (env) => {
     // `script` gives the program a terminal.
+    const command = [
+      BIN,
+      "run",
+      "--dir",
+      l.src,
+      "--check",
+      "grep -q goodbye greet.txt",
+      "Change the greeting",
+    ];
+    const quoted = command.map((word) => `'${word}'`).join(" ");
     const ran = spawnSync(
       "/usr/bin/script",
-      [
-        "-q",
-        "/dev/null",
-        BIN,
-        "run",
-        "--dir",
-        l.src,
-        "--check",
-        "grep -q goodbye greet.txt",
-        "Change the greeting",
-      ],
+      process.platform === "darwin"
+        ? ["-q", "/dev/null", ...command]
+        : ["-qec", quoted, "/dev/null"],
       {
         env: { ...l.env, CLAUDE_BIN: claude, ...env },
         encoding: "utf8",
@@ -710,6 +712,23 @@ test("a run that gets nowhere stops, and fails", async (t) => {
   assert.equal(r.asked.length, 2);
   assert.match(r.err, /changed nothing in its last round/);
   assert.doesNotMatch(r.err, /checkout apply/);
+});
+
+test("a check that passed all along does not vouch for a run that changed nothing", async (t) => {
+  const l = lab(t);
+  const nothing = await play(t, l, ["It works already."], "true");
+  assert.equal(nothing.code, 1, nothing.err);
+  assert.equal(nothing.asked.length, 2, "it is sent back once");
+  assert.match(nothing.err, /agent stopped: it changed nothing/);
+  assert.doesNotMatch(nothing.err, /checkout apply|check passed/);
+  const late = await play(
+    t,
+    l,
+    ["It works already.", ["write", { path: "greet.txt", content: "goodbye\n" }], "Now it is."],
+    "true",
+  );
+  assert.equal(late.code, 0, late.err);
+  assert.match(late.asked[1].body.messages.at(-1).content, /changed nothing/);
 });
 
 test("a model server that fails ends the run with the reason", (t) => {
@@ -876,6 +895,7 @@ test("a helper that fails is said to have failed, and nobody is offered help una
       if (role(body) === "helper") return 401;
       if (body.messages.length < 3) return ["crew", { tasks: [{ what: "a" }, { what: "b" }] }];
       heard ||= lastOf(body);
+      if (body.messages.length < 5) return ["write", { path: "greet.txt", content: "goodbye\n" }];
       return "Done.";
     },
     "true",
@@ -1005,6 +1025,7 @@ test("the tools of an MCP server are offered beside ours, and it keeps its state
       ["my__bad_name", {}],
       ["my__quit", {}],
       ["my__count", { by: 1 }],
+      ["write", { path: "greet.txt", content: "goodbye\n" }],
       "Done.",
     ],
     "true",
@@ -1284,6 +1305,40 @@ test("an issue is shown by a test, mended, and posted only after a typed yes", a
   assert.equal(f.git("branch", "--show-current"), "main");
   assert.equal(readFileSync(join(l.src, "add.sh"), "utf8"), "echo $(($1 - $2))\n");
   assert.match(f.post(name, "yes").stdout, /posted already: https/);
+});
+
+test("what is said on a pull request is done, and only that is sent after it", async (t) => {
+  const l = lab(t);
+  const f = forge(l);
+  const r = await f.issue(t, mended, "--wish");
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.asked[0].body.messages.at(-1).content, /something new, and it is wanted/);
+  const name = f.name(r);
+  assert.equal(f.post(name, "yes").status, 0);
+  assert.equal(f.calls().at(-1).a[9], "Build #7: add.sh subtracts");
+  const more = [["write", { path: "HELP", content: "adds two numbers\n" }], "I added a help text."];
+  const again = await play(t, l, more, "", null, {
+    words: ["resume", name, "--say", "please add a help text"],
+  });
+  assert.equal(again.code, 0, again.err);
+  assert.match(
+    again.asked[0].body.messages.at(-1).content,
+    /said since:\n\nplease add a help text[^]*passes now/,
+  );
+  const before = f.calls().length;
+  assert.equal(f.post(name, "no").status, 1);
+  assert.equal(f.calls().length, before);
+  const yes = f.post(name, "yes");
+  assert.equal(yes.status, 0, yes.stdout);
+  assert.match(yes.stdout, /\+adds two numbers/);
+  assert.ok(!yes.stdout.includes("+echo"), "what was posted before is not shown again");
+  const last = f.calls().at(-1);
+  assert.deepEqual(last.a.slice(0, 3), ["pr", "comment", "https://github.com/o/r/pr/8"]);
+  assert.equal(last.body, "I added a help text.\n");
+  const there = (...a) => execFileSync("git", ["-C", f.remote, ...a], { encoding: "utf8" }).trim();
+  assert.equal(there("rev-list", "--count", "main..agent/issue-7"), "2");
+  assert.equal(there("show", "agent/issue-7:HELP"), "adds two numbers");
+  assert.match(f.post(name, "yes").stdout, /posted already/);
 });
 
 test("a problem that cannot be shown ends in an answer, not in a change", async (t) => {

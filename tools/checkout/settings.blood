@@ -1,0 +1,41 @@
+namespace checkout
+
+pub struct Places { pub work: str, pub state: str }
+
+/// Where checkouts and our records are kept. An option wins over the
+/// environment (`CHECKOUTS_DIR`, `CHECKOUTS_STATE`), which wins over the
+/// settings file.
+pub fn places(mount: Option<str>, records: Option<str>) -> Places needs { Disk } fails { Refused } {
+    let home = std.sys.Env.var("HOME") ?? fail Refused { why: "HOME is not set" }
+    let state = std.sys.Env.var("XDG_STATE_HOME") ?? std.path.join(home, ".local/state")
+    let set = settings(home)?
+    let p = Places {
+        work: match mount { .Some(d) => d.clone(), .None => std.sys.Env.var("CHECKOUTS_DIR") ?? set.0 ?? std.path.join(home, "agent-checkouts") },
+        state: match records { .Some(d) => d.clone(), .None => std.sys.Env.var("CHECKOUTS_STATE") ?? set.1 ?? std.path.join(state, "checkouts") },
+    }
+    folder(p.work)?
+    folder(p.state)?
+    try { Places { work: std.sys.Fs.resolve(p.work)?, state: std.sys.Fs.resolve(p.state)? } } catch {
+        std.sys.IoError { kind, .. } => fail Refused { why: "cannot use ${p.work}: ${kind.message()}" },
+    }
+}
+
+/// `mount:` and `state:` from `~/.config/checkouts/settings`, where one is set.
+priv fn settings(home: str) -> (Option<str>, Option<str>) needs { Disk } fails { Refused } {
+    let base = std.sys.Env.var("XDG_CONFIG_HOME") ?? std.path.join(home, ".config")
+    let file = std.path.join(base, "checkouts/settings")
+    let mount: Option<str> = .None
+    let state: Option<str> = .None
+    if kind_of(file) is .None { return (mount, state) }
+    for line in std.text.lines(read(file)?) {
+        let text = std.text.trim(line)
+        if text.is_empty() || text.starts_with("#") { continue }
+        let key = std.text.split(text, ":")[0].clone()
+        if key.len() == text.len() || (key != "mount" && key != "state") { fail Refused { why: "$file: not a setting: $text" } }
+        let value = std.text.trim(text[key.len() + 1..text.len()])
+        if value.starts_with("~/") { value = std.path.join(home, value[2..value.len()].clone()) }
+        if !value.starts_with("/") { fail Refused { why: "$file: $key needs a full path" } }
+        if key == "mount" { mount = .Some(value) } else { state = .Some(value) }
+    }
+    (mount, state)
+}

@@ -416,17 +416,14 @@ pub fn Talk.heir(t: Talk, brief: str, dir: str) -> str needs { Machine } fails {
 }
 
 priv fn to_clipboard(text: str) needs { Machine } fails { Failed } {
-    let ran = try { talk(std.sys.command(std.sys.Env.var("PBCOPY_BIN") ?? "/usr/bin/pbcopy"), text)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot copy: ${kind.message()}" } }
+    let ran = try { talk(copier(), text)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot copy: ${kind.message()}" } }
     if ran.code != 0 { fail Failed { why: "cannot copy: ${ran.note}" } }
 }
 
 /// Puts the picture on the clipboard in a file, and gives back where it is.
 pub fn Talk.pasted(t: Talk) -> str needs { Machine } fails { Failed } {
     let path = std.path.join(t.shop.scratch, "pasted-${std.sys.Clock.wall().ns}.png")
-    let cmd = std.sys.command("/usr/bin/osascript")
-    let script: str = "ObjC.import('AppKit');function run(a){const p=$$.NSPasteboard.generalPasteboard;const i=$$.NSImage.alloc.initWithPasteboard(p);if(i.isNil())return 'none';const r=$$.NSBitmapImageRep.imageRepWithData(i.TIFFRepresentation);r.representationUsingTypeProperties($$.NSBitmapImageFileTypePNG,$$()).writeToFileAtomically(a[0],true);return 'ok'}"
-    for a in ["-l", "JavaScript", "-e", script, path.clone()] { std.sys.arg(mut cmd, a) }
-    let ran = try { talk(cmd, "")? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot read the clipboard: ${kind.message()}" } }
+    let ran = try { talk(paster(path), "")? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot read the clipboard: ${kind.message()}" } }
     if std.text.trim(ran.text) != "ok" || !(std.sys.Fs.exists(path) ?? false) { fail Failed { why: "there is no picture on the clipboard" } }
     path
 }

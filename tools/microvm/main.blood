@@ -2,112 +2,402 @@ namespace microvm
 
 priv extern service Machine {
     fn guest(mut out: [u8]) -> u64 = "mv_guest"
-    fn run(kernel: [u8], initrd: [u8], folder: [u8], disk: [u8], writable: bool, cpus: u32, memory_mib: u64, seconds: u32, mut out: [u8], mut log: [u8], mut sizes: [u64]) -> i32 = "mv_run"
     fn user() -> u32 = "getuid"
+    fn start(kernel: [u8], initrd: [u8], shares: [u8], disk: [u8], own_disk: bool, mac: [u8], cpus: u32, memory_mib: u64, state: [u8], mut mark: [u8], mut mark_n: u64, mut log: [u8], mut log_n: u64, mut line: i32) -> i32 = "mv_start"
+    fn save(path: [u8], mut log: [u8], mut log_n: u64) -> i32 = "mv_save"
+    fn go_on() -> bool = "mv_go_on"
+    fn alive() -> bool = "mv_alive"
+    fn end() = "mv_end"
+    fn clone(from: [u8], to: [u8]) -> bool = "mv_clone"
+    fn wait(fds: [i32], wants: [u8], mut came: [u8], ms: i32) -> i32 = "mv_wait"
 }
 
 pub struct Refused { pub why: str }
 
 @derive(cli.Command)
-@cli.Command(name: "microvm", version: "0.1.0")
+@cli.Command(name: "microvm", version: "0.2.0")
 priv struct Cli { priv command: Command }
 
 @derive(cli.Command)
 priv enum Command {
-    /// Run a command in a new machine that sees one folder and no network.
+    /// Run a command in a new machine, which is thrown away afterwards.
     Run {
-        @cli.Command(help: "The folder it sees, as /work", default: ".")
-        dir: str,
+        @cli.Command(help: "The folder it sees, as /work; by default this one, or that of the snapshot")
+        dir: Option<str>,
         @cli.Command(help: "Let it change that folder")
         rw: bool,
-        @cli.Command(help: "An ext4 image with a Linux system; what the command writes to it is thrown away")
+        @cli.Command(help: "Another folder, as FOLDER:PLACE or FOLDER:PLACE:rw; may be given again")
+        share: Vec<str>,
+        @cli.Command(help: "An ext4 image with a Linux system; what is written to it is kept in memory")
         disk: Option<str>,
+        @cli.Command(help: "An image: its name here, or in a registry, such as node:22")
+        image: Option<str>,
+        @cli.Command(help: "Give the machine a copy of the disk of its own, which keeps what is written")
+        own_disk: bool,
+        @cli.Command(help: "Let it use the network")
+        net: bool,
         @cli.Command(default: "2")
         cpus: u32,
         @cli.Command(help: "In MiB", default: "512")
         memory: u64,
-        @cli.Command(help: "Stop it after this long", default: "300")
+        @cli.Command(help: "Copy this snapshot: its disk, processors, memory and programs")
+        from: Option<str>,
+        @cli.Command(help: "Set a variable, as NAME=VALUE; may be given again")
+        env: Vec<str>,
+        @cli.Command(help: "Where to run it; by default where its image says, or in /work")
+        folder: Option<str>,
+        @cli.Command(help: "Run it as this user of the machine, by name or number")
+        user: Option<str>,
+        @cli.Command(help: "The same as --user root")
+        root: bool,
+        @cli.Command(help: "Pass on our input")
+        input: bool,
+        @cli.Command(help: "Give it this terminal, as for a shell")
+        terminal: bool,
+        @cli.Command(help: "A named volume, as NAME:/PLACE or NAME:/PLACE:ro; may be given again")
+        volume: Vec<str>,
+        @cli.Command(help: "Stop it after this many seconds, 0 for never", default: "300")
         seconds: u32,
         @cli.Command(positional: true)
         words: Vec<str>,
     },
+    /// Start a machine that stays until it is stopped.
+    Start {
+        @cli.Command(positional: true)
+        name: str,
+        @cli.Command(help: "The folder it sees, as /work; by default this one, or that of the snapshot")
+        dir: Option<str>,
+        @cli.Command(help: "Let it change that folder")
+        rw: bool,
+        @cli.Command(help: "Another folder, as FOLDER:PLACE or FOLDER:PLACE:rw; may be given again")
+        share: Vec<str>,
+        @cli.Command(help: "An ext4 image with a Linux system; what is written to it is kept in memory")
+        disk: Option<str>,
+        @cli.Command(help: "An image: its name here, or in a registry, such as node:22")
+        image: Option<str>,
+        @cli.Command(help: "Give the machine a copy of the disk of its own, which keeps what is written")
+        own_disk: bool,
+        @cli.Command(help: "Let it use the network")
+        net: bool,
+        @cli.Command(default: "2")
+        cpus: u32,
+        @cli.Command(help: "In MiB", default: "512")
+        memory: u64,
+        @cli.Command(help: "Copy this snapshot: its disk, processors, memory and programs")
+        from: Option<str>,
+        @cli.Command(help: "Pause it after so many seconds without a command, 0 for never", default: "0")
+        idle: u32,
+        @cli.Command(help: "How long it may live, in minutes, 0 for as long as it likes", default: "0")
+        minutes: u64,
+        @cli.Command(help: "The same in seconds; both are added", default: "0")
+        seconds: u64,
+        @cli.Command(help: "What happens when that time is over: kill or pause", long: "at-end", default: "kill")
+        at_end: str,
+        @cli.Command(help: "A tag, as KEY=VALUE; may be given again")
+        tag: Vec<str>,
+        @cli.Command(help: "So many alike, called NAME-1 and so on", default: "1")
+        count: u32,
+        @cli.Command(help: "A named volume, as NAME:/PLACE or NAME:/PLACE:ro; may be given again")
+        volume: Vec<str>,
+    },
+    /// Run a command in a machine that stays; a paused one goes on first.
+    Exec {
+        @cli.Command(positional: true)
+        name: str,
+        @cli.Command(help: "Set a variable, as NAME=VALUE; may be given again")
+        env: Vec<str>,
+        @cli.Command(help: "Where to run it; by default where its image says, or in /work")
+        folder: Option<str>,
+        @cli.Command(help: "Run it as this user of the machine, by name or number")
+        user: Option<str>,
+        @cli.Command(help: "The same as --user root")
+        root: bool,
+        @cli.Command(help: "Pass on our input")
+        input: bool,
+        @cli.Command(help: "Give it this terminal, as for a shell")
+        terminal: bool,
+        @cli.Command(help: "Do not wait for it; prints its number")
+        detach: bool,
+        @cli.Command(help: "Stop it after this many seconds, 0 for never; by default 300, or never with a terminal")
+        seconds: Option<u32>,
+        @cli.Command(positional: true)
+        words: Vec<str>,
+    },
+    /// The commands of a machine that nobody waits for.
+    Ps { @cli.Command(positional: true) name: str, json: bool },
+    /// What such a command has printed.
+    Logs {
+        @cli.Command(positional: true)
+        name: str,
+        @cli.Command(positional: true)
+        id: u8,
+        @cli.Command(help: "Until it ends, and then with its exit code")
+        follow: bool,
+    },
+    /// Stop such a command.
+    Kill {
+        @cli.Command(positional: true)
+        name: str,
+        @cli.Command(positional: true)
+        id: u8,
+        @cli.Command(help: "The number of the signal", default: "15")
+        signal: u8,
+    },
+    /// Copy a file or folder into a machine or out of it: one side is NAME:/PATH.
+    Cp {
+        @cli.Command(positional: true)
+        from: str,
+        @cli.Command(positional: true)
+        to: str,
+        @cli.Command(help: "As root in the machine")
+        root: bool,
+    },
+    /// Make a port of a machine one of this Mac, until stopped with Ctrl-C.
+    Forward {
+        @cli.Command(positional: true)
+        name: str,
+        @cli.Command(positional: true)
+        port: u16,
+        @cli.Command(help: "The port on this Mac, by default the same; 0 for any free one", long: "as")
+        own: Option<u16>,
+    },
+    /// Fetch an image from a registry.
+    Pull {
+        @cli.Command(positional: true)
+        image: str,
+        @cli.Command(help: "What to call it here", long: "as")
+        name: Option<str>,
+        @cli.Command(help: "The most its disk can hold, in GiB", default: "8")
+        size: u64,
+    },
+    /// Build an image from a Dockerfile.
+    Build {
+        @cli.Command(positional: true)
+        dir: str,
+        @cli.Command(help: "What to call it", long: "as")
+        name: str,
+        @cli.Command(help: "The recipe, by default DIR/Dockerfile")
+        file: Option<str>,
+        @cli.Command(help: "A value for an ARG, as NAME=VALUE; may be given again")
+        arg: Vec<str>,
+        @cli.Command(help: "Stop after this stage")
+        target: Option<str>,
+        @cli.Command(help: "The most the disk can hold, in GiB", default: "8")
+        size: u64,
+        @cli.Command(help: "Do every step again")
+        fresh: bool,
+        @cli.Command(help: "Then start this in a machine from it, and save that as a snapshot of the same name")
+        start: Option<str>,
+        @cli.Command(help: "Save it once this succeeds")
+        ready: Option<str>,
+    },
+    /// The images here.
+    Images {
+        json: bool,
+        @cli.Command(help: "Throw this one away")
+        remove: Option<str>,
+        @cli.Command(help: "Throw away the kept steps of builds")
+        prune: bool,
+    },
+    /// Write a machine to disk and free its memory.
+    Pause { @cli.Command(positional: true) name: str },
+    /// Let a paused machine go on.
+    Resume { @cli.Command(positional: true) name: str },
+    /// Save a machine as it is now, to make others from. It runs on.
+    Snapshot { @cli.Command(positional: true) name: str, @cli.Command(positional: true) snapshot: str },
+    /// Throw a machine away.
+    Stop { @cli.Command(positional: true) name: str },
+    /// Throw a snapshot away.
+    Forget { @cli.Command(positional: true) snapshot: str },
+    /// Machines and snapshots.
+    List {
+        json: bool,
+        @cli.Command(help: "Only those with this tag, as KEY=VALUE; may be given again")
+        tag: Vec<str>,
+        @cli.Command(help: "Only those that are running, paused, lost or snapshot")
+        state: Option<str>,
+    },
+    /// Give a machine that runs a new end, counted from now; 0 takes it away.
+    Timeout {
+        @cli.Command(positional: true)
+        name: str,
+        @cli.Command(default: "0")
+        minutes: u64,
+        @cli.Command(default: "0")
+        seconds: u64,
+        @cli.Command(help: "kill or pause; by default what it was", long: "at-end")
+        at_end: Option<str>,
+    },
+    /// Copies of a running machine, as it is now.
+    Fork {
+        @cli.Command(positional: true)
+        name: str,
+        @cli.Command(help: "What to call them, by default NAME-copy", long: "as")
+        own: Option<str>,
+        @cli.Command(default: "1")
+        count: u32,
+        @cli.Command(help: "Let them change the folder")
+        rw: bool,
+        @cli.Command(help: "A tag, as KEY=VALUE; may be given again")
+        tag: Vec<str>,
+    },
+    /// The processors, memory and disk that a running machine uses.
+    Metrics { @cli.Command(positional: true) name: str, json: bool },
+    /// What has happened to machines, or to one.
+    Events { @cli.Command(positional: true) name: Option<str>, json: bool },
+    /// Named volumes: create, list or remove.
+    Volume { @cli.Command(positional: true) action: str, @cli.Command(positional: true) name: Option<str> },
+    /// Addresses that are told of events: add URL, list or remove ID.
+    Webhook {
+        @cli.Command(positional: true)
+        action: str,
+        @cli.Command(positional: true)
+        what: Option<str>,
+        @cli.Command(help: "Only this kind of event, such as sandbox.lifecycle.killed; may be given again")
+        event: Vec<str>,
+        @cli.Command(help: "What it signs with; by default a new one, which is printed")
+        secret: Option<str>,
+    },
+    @cli.Command(hidden: true)
+    Deliver { @cli.Command(positional: true) event: str, @cli.Command(positional: true) hook: str },
+    @cli.Command(hidden: true)
+    Hold { @cli.Command(positional: true) name: str },
 }
 
-/// What a command may print before it is stopped.
-priv const MOST_OUTPUT: u64 = 8 << 20
-
-priv fn full(path: str) -> str needs { std.sys.Fs } fails { Refused } {
-    try { std.sys.Fs.resolve(path)? } catch { std.sys.IoError { kind, .. } => fail Refused { why: "$path: ${kind.message()}" } }
+/// Without words, what the image is made to run.
+priv fn say_what(mut o: Order, k: Kind) fails { Refused } {
+    if o.words.is_empty() { o.words = k.command.clone() }
+    if o.words.is_empty() { fail Refused { why: "say what to run, after --" } }
 }
 
-/// A folder that holds the home folder holds every key and password file.
-pub fn too_wide(folder: str, home: str) -> bool {
-    folder == "/" || home == folder || home.starts_with("$folder/")
-}
-
-/// The guest ends its output with a NUL byte, "exit" and a number. The last
-/// one counts: by then every other program in the guest is gone.
-pub fn ending(out: [u8]) -> Option<(u64, u8)> {
-    let at = out.len()
-    while at > 0 {
-        at -= 1
-        if out[at] != 0 { continue }
-        let read = try std.text.from_utf8_slice(out[at + 1..out.len()])
-        let .Ok(line) = read else { return .None }
-        if !line.starts_with("exit ") || !line.ends_with("\n") { return .None }
-        let code = std.num.parse_u64(line[5..line.len() - 1]) ?? return .None
-        return if code < 256 { .Some((at, code.to_u8())) } else { .None }
+/// Starts what a machine is for, waits until it is ready, and saves it like that.
+priv fn made_ready(image: str, name: str, start: str, ready: str, me: str) needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
+    // A copy can have another folder in the place of this one, but not one more.
+    let empty = std.path.join(home(), "empty")
+    if !there(empty) { std.sys.Fs.create_dir_mode(empty, 448)? }
+    let k = Kind { shares: [Share { folder: empty }], kernel: guest_kernel()?, memory: 1024, mac: new_mac()? }
+    k.quiet = true
+    from_image(image, mut k)?
+    if there(named(snapshots(), name)?) { forget(name)? }
+    let place = if k.place.is_empty() { "/" } else { k.place.clone() }
+    let machine = "build-${std.sys.Clock.wall().ns}"
+    begin(machine, k, me)?
+    defer { quietly_stop(machine) }
+    let o = Order { words: ["/bin/sh", "-c", start.clone()], folder: place.clone() }
+    o.detached = true
+    let _ = exec(machine, o, false, 0u32, me)?
+    for _i in 0..600 {
+        if exec(machine, Order { words: ["/bin/sh", "-c", ready.clone()], folder: place.clone() }, false, 60u32, me)? == 0u8 { snapshot(machine, name, me)?; return }
+        for j in jobs_of(machine)? {
+            if j.over { let _ = logs(machine, j.id, false)?; fail Refused { why: "$start ended with ${j.code} before it was ready; its image is there" } }
+        }
+        std.sys.Clock.sleep(std.time.millis(500))
     }
-    .None
+    fail Refused { why: "it was not ready after five minutes; its image is there" }
 }
 
-priv fn zeros(n: u64) -> Vec<u8> { Vec.filled(n, 0u8) }
-
-priv fn run(command: Command) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, Machine } fails { Refused, std.sys.IoError } {
-    let .Run { dir, rw, disk, cpus, memory, seconds, words } = command
-    if words.is_empty() { fail Refused { why: "say what to run: microvm run -- COMMAND" } }
-    let home = full(std.sys.Env.var("HOME") ?? "/")?
-    let folder = full(dir)?
-    if too_wide(folder, home) { fail Refused { why: "$folder holds your home folder; name a project folder with --dir" } }
-    let kernel = std.sys.Env.var("MICROVM_KERNEL") ?? std.path.join(home, ".local/share/microvm/kernel")
-    if !(std.sys.Fs.exists(kernel) ?? false) { fail Refused { why: "no guest kernel at $kernel" } }
-    let image = match disk { .Some(d) => full(d)?, .None => "" }
-
-    let guest = zeros(4 << 20)
-    let size = Machine.guest(mut guest)
-    let list: Vec<u8> = []
-    for w in ["${Machine.user()}", if image.is_empty() { "" } else { "disk" }] { add(mut list, std.bytes.of_str(w)); list.push(0) }
-    for w in words { add(mut list, std.bytes.of_str(w)); list.push(0) }
-    let archive = Archive {}
-    archive.file("init", 448, guest[0..size])
-    archive.file("words", 384, list)
-
-    let temp = std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "microvm-${std.sys.Clock.wall().ns}")
-    std.sys.Fs.create_dir_mode(temp, 448)?
-    defer { let _ = try std.sys.Fs.remove_tree(temp) }
-    let initrd = std.path.join(temp, "initrd")
-    std.sys.Fs.write_atomic(initrd, archive.finish())?
-
-    let out = zeros(MOST_OUTPUT)
-    let log = zeros(64 << 10)
-    let sizes: [u64; 2] = [0, 0]
-    let went = Machine.run(std.bytes.of_str(kernel), std.bytes.of_str(initrd), std.bytes.of_str(folder), std.bytes.of_str(image), rw, cpus, memory, seconds, mut out, mut log, mut sizes)
-    let said = out[0..sizes[0]]
-    let end = ending(said)
-    std.sys.Stdio.write_out(match end { .Some(e) => said[0..e.0], .None => said })?
-    // A command can print a false ending, so it counts only if the machine itself stopped.
-    if went == 0 && end is .Some(e) { return e.1 }
-    let kernel_said = std.text.trim(std.text.from_utf8_lossy(log[0..sizes[1]]))
-    if went == 2 { std.sys.Stdio.eprintln("microvm: stopped after $seconds seconds"); return 124 }
-    if went == 3 { std.sys.Stdio.eprintln("microvm: stopped, it printed more than ${MOST_OUTPUT >> 20} MiB"); return 125 }
-    fail Refused { why: "the machine did not work. $kernel_said" }
+priv fn run(command: Command) -> u8 needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
+    let me = std.os.self_path() ?? "microvm"
+    match command {
+        .Run { dir, rw, share, disk, image, own_disk, net, cpus, memory, from, env, folder, user, root, input, terminal, volume, seconds, words } => {
+            let o = order_of(words, env, folder, if root { "root" } else { user ?? "" }, terminal)?
+            let k = kind_of(Wish { dir: dir.clone(), rw, share: share.clone(), disk: disk.clone(), image: image.clone(), own_disk, net, cpus, memory, from: from.clone(), volume: volume.clone() }, me)?
+            k.once = true
+            say_what(mut o, k)?
+            let name = "run-${std.sys.Clock.wall().ns}"
+            begin(name, k, me)?
+            return exec(name, o, input, if terminal { 0u32 } else { seconds }, me)?
+        },
+        .Start { name, dir, rw, share, disk, image, own_disk, net, cpus, memory, from, idle, minutes, seconds, at_end, tag, count, volume } => {
+            let life = life_of(minutes, seconds, at_end, tag, volume, from ?? image ?? "")?
+            start_some(name, count, Wish { dir: dir.clone(), rw, share: share.clone(), disk: disk.clone(), image: image.clone(), own_disk, net, cpus, memory, from: from.clone(), volume: volume.clone() }, life, idle, me)?
+        },
+        .Exec { name, env, folder, user, root, input, terminal, detach, seconds, words } => {
+            let o = order_of(words, env, folder, if root { "root" } else { user ?? "" }, terminal)?
+            if detach && (terminal || input) { fail Refused { why: "a command that nobody waits for has no input" } }
+            say_what(mut o, kind_in(named(machines(), name)?) ?? Kind {})?
+            o.detached = detach
+            return exec(name, o, input, seconds ?? if terminal { 0u32 } else { 300u32 }, me)?
+        },
+        .Ps { name, json } => {
+            let all = jobs_of(name)?
+            if json { std.sys.Stdio.write_out("${std.json.encode(all)}\n")? } else {
+                for j in all { std.sys.Stdio.write_out("${j.id}  ${if j.over { "ended with ${j.code}" } else { "runs" }}  ${j.what}\n")? }
+            }
+        },
+        .Logs { name, id, follow } => return logs(name, id, follow)?,
+        .Kill { name, id, signal } => stop_job(name, id, signal)?,
+        .Cp { from, to, root } => match (in_machine(from), in_machine(to)) {
+            (.Some(a), .None) => return copy_out(a.0, a.1, to, if root { "root" } else { "" }, me)?,
+            (.None, .Some(b)) => return copy_in(b.0, from, b.1, if root { "root" } else { "" }, me)?,
+            _ => fail Refused { why: "one side is NAME:/PATH, the other a path of this Mac" },
+        },
+        .Forward { name, port, own } => forward(name, port, own ?? port, me)?,
+        .Pull { image, name, size } => pull(image, name ?? name_from(image), size, me)?,
+        .Build { dir, name, file, arg, target, size, fresh, start, ready } => {
+            if (start is .Some(_)) != (ready is .Some(_)) { fail Refused { why: "--start and --ready go together" } }
+            build(Build { context: dir.clone(), file: match file { .Some(f) => f.clone(), .None => std.path.join(dir, "Dockerfile") }, args: arg.clone(), target: std.text.lower(target ?? ""), size, fresh, me: me.clone() }, name)?
+            if start is .Some(s) { made_ready(name, name, s, ready ?? "", me)? }
+        },
+        .Images { json, remove, prune } => {
+            if remove is .Some(gone) { remove_image(gone)? } else if prune { if there(steps()) { std.sys.Fs.remove_tree(steps())? } } else { list_images(json)? }
+        },
+        .Pause { name } => pause(name)?,
+        .Resume { name } => go_on(name, me)?,
+        .Snapshot { name, snapshot: as_name } => snapshot(name, as_name, me)?,
+        .Stop { name } => stop(name)?,
+        .Forget { snapshot: gone } => forget(gone)?,
+        .Hold { name } => hold(name)?,
+        .Timeout { name, minutes, seconds, at_end } => set_lifetime(name, minutes * 60u64 + seconds, at_end ?? "")?,
+        .Fork { name, own, count, rw, tag } => fork_of(name, own ?? "$name-copy", count, rw, life_of(0u64, 0u64, "kill", tag, [], name)?, me)?,
+        .Metrics { name, json } => {
+            let m = metrics_of(name, me)?
+            std.sys.Stdio.write_out(if json { "${std.json.encode(m)}\n" } else { "processors ${m.cpuCount}, ${m.cpuUsedPct}% busy\nmemory ${m.memUsed / 1_048_576u64} of ${m.memTotal / 1_048_576u64} MiB\ndisk ${m.diskUsed / 1_048_576u64} of ${m.diskTotal / 1_048_576u64} MiB\n" })?
+        },
+        .Events { name, json } => {
+            let all = events_of(name ?? "")
+            if json { std.sys.Stdio.write_out("${std.json.encode(all)}\n")? } else {
+                for e in all { std.sys.Stdio.write_out("${e.timestamp}  ${e.sandboxId}  ${e.r#type}${if e.reason.is_empty() { "" } else { "  (${e.reason})" }}\n")? }
+            }
+        },
+        .Volume { action, name } => match (action, name) {
+            ("create", .Some(n)) => create_volume(n)?,
+            ("remove", .Some(n)) => remove_volume(n)?,
+            ("list", .None) => for v in list_of_volumes() { std.sys.Stdio.write_out("$v\n")? },
+            _ => fail Refused { why: "write: volume create NAME, volume list, or volume remove NAME" },
+        },
+        .Webhook { action, what, event, secret } => match (action, what) {
+            ("add", .Some(url)) => {
+                let h = Hook { url: url.clone(), events: event.clone(), signatureSecret: match secret { .Some(x) => x.clone(), .None => "" } }
+                let made = add_hook(mut h)?
+                std.sys.Stdio.write_out("${made.id}\n")?
+                if secret is .None { std.sys.Stdio.write_out("secret ${made.signatureSecret}\n")? }
+            },
+            ("remove", .Some(id)) => remove_hook(id)?,
+            ("list", .None) => for h in hooks() { std.sys.Stdio.write_out("${h.id}  ${h.url}  ${std.text.join(h.events, ",")}\n")? },
+            _ => fail Refused { why: "write: webhook add URL, webhook list, or webhook remove ID" },
+        },
+        .Deliver { event, hook } => deliver(event, hook)?,
+        .List { json, tag, state } => {
+            let all: Vec<Listed> = []
+            for l in listed() {
+                if !tagged(l.tags, tag) { continue }
+                if state is .Some(want) && want != l.state { continue }
+                all.push(l.clone())
+            }
+            if json { std.sys.Stdio.write_out("${std.json.encode(all)}\n")? } else {
+                for l in all { std.sys.Stdio.write_out("${l.name}  ${l.state}  ${l.folder}${if l.from.is_empty() { "" } else { "  from ${l.from}" }}\n")? }
+            }
+        },
+    }
+    0u8
 }
 
 pub fn main() -> u8 needs { std.sys.Host } {
-    provide { Machine } {
+    provide { std.os.Libc, Machine } {
         try { run(cli.parse<Cli>(std.os.args())?.command)? } catch {
             Refused { why } => { std.sys.Stdio.eprintln("microvm: $why"); 125 },
-            std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("microvm: ${kind.message()}"); 125 },
+            std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("microvm: $path: ${kind.message()}"); 125 },
             u => cli.report(u),
         }
     }

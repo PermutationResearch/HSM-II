@@ -21,6 +21,8 @@ Cursor also has a program named `agent`, so ours is installed as `code-agent`.
 1. Opens a checkout of the folder.
 2. Runs the check once, so that the model starts from what fails now. If it
    passes already, says so: such a check cannot show that the task is done.
+   A run that then changes nothing is sent back once, and fails if it still
+   changes nothing.
 3. Gives a model the task and seven tools: `bash`, `read`, `edit`, `write`,
    `code_search`, `code_grep` and `papercut`.
 4. When the model stops, runs the check. If it fails, the model gets the output
@@ -268,8 +270,15 @@ push hooks run as usual. Folders of your computer are taken out of the text.
 The text of an issue comes from anyone, so the model is told to take no orders
 from it. That is no guarantee: read the change before you say yes.
 
-It does not watch a repository, label issues or answer follow-ups, as roboomp
-does.
+`agent issue 12 --wish` builds something new that an issue asks for: the test
+that fails first shows that it is not there yet.
+
+When somebody comments on the pull request, `agent resume NAME --say "use a
+flag for it"` goes on with the same conversation, and `post` then shows only what
+is new, and sends that and a comment after a `yes`.
+
+[`issues`](../issues/README.md) does this for whole repositories: it watches them,
+sorts and labels issues, and reviews pull requests.
 
 ## Helpers, a second model and MCP servers
 
@@ -313,7 +322,7 @@ the one that does the work.
 Servers for every chat go in with `agent mcp add docs -- docs-server --port 1`, or
 `agent mcp add docs https://example.com/mcp 'X-Key: ${DOCS_KEY}'` for one at an
 address. `agent mcp login docs` signs in with the browser and keeps the token in
-the login keychain; `test`, `on`, `off`, `remove` and `list` do what they say.
+the login keychain (on Linux, in a file); `test`, `on`, `off`, `remove` and `list` do what they say.
 
 These servers run with your rights and environment, outside the limits below, so
 name only those you trust. Every call is still on the record and passes the
@@ -374,8 +383,8 @@ without blaming the model, and `code-agent resume` goes on with it.
 
 ## What it may do
 
-Every command, read and write runs under macOS `sandbox-exec`, so a link or `..`
-does not lead out:
+Every command, read and write runs under macOS `sandbox-exec`, or `bwrap`
+(Bubblewrap) on Linux, so a link or `..` does not lead out:
 
 - Writes only in the checkout and a temporary folder of its own.
 - No changes to the folder's Git hooks and Git settings, which would run later
@@ -389,6 +398,23 @@ does not lead out:
   running is stopped when it ends. Jobs end with the chat.
 
 It can still read your other files, and what it reads goes to the model.
+
+Linux differs in three ways:
+
+- `/usr/bin/bwrap` must be installed, and the system must allow it to make user
+  namespaces.
+- Your home folder, `/tmp`, `/var/tmp` and `/run` are hidden, apart from the
+  checkout, the temporary folder and the folders on `PATH`. A `.env` file
+  anywhere else can still be read.
+- `--network local` reaches only servers that the same command started.
+
+Linux has no program of its own for some things, so these must be installed for
+what they do: ImageMagick (pictures), `poppler-utils` (PDF), LibreOffice (`.doc`
+and `.rtf`; `.docx` and `.odt` need only `unzip`), `espeak-ng` with `ffmpeg`
+(speech), and `wl-clipboard` or `xclip` (the clipboard). Without one, the answer
+names it. There is no keychain on every Linux either: tokens and keys are files
+in `~/.local/share/agent/secrets`, not encrypted, which only you can read and the
+tools cannot see.
 
 Git commands that throw away uncommitted work are refused. If
 `HSM_COMPANY_OS_NATIVE_GUARD_HOOK` is set, as in a governed run, that hook must

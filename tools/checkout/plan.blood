@@ -1,0 +1,58 @@
+namespace checkout
+
+/// Parts of a name that often mean a credential.
+priv const SUSPECT: [str; 8] = ["secret", "token", "credential", "password", "passwd", ".key", ".pfx", ".keystore"]
+
+@derive(std.Json)
+priv struct Plan {
+    files: u64
+    bytes: u64
+    /// Package folders, to be installed again there.
+    rebuild: Vec<str>
+    /// Ignored, hidden and secret paths, which stay here.
+    leave: Vec<str>
+    /// Would be sent, and look like credentials.
+    warnings: Vec<str>
+}
+
+/// What `send` would take from a folder or checkout, without sending.
+pub fn Places.plan(p: Places, within: str, given: Vec<str>, json: bool) needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    let dir: str = ""
+    let store: str = ""
+    let rules: Vec<Rule> = []
+    if is_name(within) && kind_of(std.path.join(p.state, "$within/record.json")) is .Some(_) {
+        let r = p.find(within)?
+        dir = r.path.clone()
+        store = p.store(within)
+        rules = r.rules.clone()
+        for rule in rules_of("/dev/null", given)? { rules.push(rule.clone()) }
+    } else {
+        dir = std.sys.Fs.resolve(within)?
+        rules = rules_of(dir, given)?
+    }
+    let plan = Plan { files: 0, bytes: 0, rebuild: [], leave: [], warnings: [] }
+    for path in files_of(dir, store)? {
+        let s = try std.sys.Fs.lstat(std.path.join(dir, path))
+        if s is .Ok(st) {
+            if class_of(rules, path, st.kind is .Dir) == "hidden" { plan.leave.push(path.clone()); continue }
+            plan.files += 1
+            plan.bytes += st.len
+            let name = std.text.ascii_lower_str(std.path.file_name(path) ?? "")
+            for part in SUSPECT { if name.contains(part) { plan.warnings.push(path.clone()); break } }
+        }
+    }
+    let ignored: Vec<str> = []
+    let args = ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"]
+    if !store.is_empty() { ignored = items(Repo { store, tree: dir.clone() }.git(args)?) }
+    else if ask(dir, ["rev-parse", "--git-dir"])? is .Some(_) { ignored = items(ask(dir, args)? ?? "") }
+    for found in ignored {
+        let path = std.text.trim_matches(found, "/")
+        if found.ends_with("/") && is_cache(path) { plan.rebuild.push(path.clone()) } else { plan.leave.push(path.clone()) }
+    }
+    if json { say(std.json.encode(plan))? } else {
+        say("send     ${plan.files} files, ${plan.bytes} bytes")?
+        for path in plan.rebuild { say("rebuild  $path")? }
+        for path in plan.leave { say("leave    $path")? }
+        for path in plan.warnings { say("warning  $path looks like a credential and would be sent")? }
+    }
+}

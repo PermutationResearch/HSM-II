@@ -41,7 +41,11 @@ done <<<"$pins"
 core=$work/tree-sitter
 # $0 and $1 belong to the inner shell.
 # shellcheck disable=SC2016
-compile='exec clang -mmacosx-version-min=15.0 -std=c11 -O2 -fvisibility=hidden -w -c -D_DARWIN_C_SOURCE \
+case $(uname) in
+  Darwin) flags='-mmacosx-version-min=15.0 -D_DARWIN_C_SOURCE' ;;
+  *) flags='-fPIC -D_GNU_SOURCE' ;;
+esac
+compile="exec clang $flags"' -std=c11 -O2 -fvisibility=hidden -w -c \
   -I "$0/include" -I "$0/src" -I "$(dirname "$1")" "$1" -o "$2"'
 {
   echo "$core/src/lib.c" "$work/core.o"

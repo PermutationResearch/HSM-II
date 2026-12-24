@@ -152,10 +152,11 @@ pub fn sessions(what: str, name: str, words: [str], days: u64, yes: bool, me: st
         "share" => share(wanted(name)?)?,
         "record" | "play" => {
             if name.is_empty() { fail Failed { why: "it is `sessions $what FILE`" } }
-            let cmd = std.sys.command("/usr/bin/script")
-            let given: Vec<str> = if what == "play" { ["-p", name.clone()] } else { ["-q", "-r", name.clone(), me.clone(), "chat"] }
-            for w in given { std.sys.arg(mut cmd, w) }
-            if what == "record" { for w in words { std.sys.arg(mut cmd, w) } }
+            let run: Vec<str> = [me.clone(), "chat"]
+            for w in words { run.push(w.clone()) }
+            let all = if what == "play" { player(name) } else { recorder(name, run) }
+            let cmd = std.sys.command(all[0])
+            for k in 1..all.len() { std.sys.arg(mut cmd, all[k]) }
             let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true })?
             return match child.wait()? { .Code { code } => code, _ => 1 }
         },

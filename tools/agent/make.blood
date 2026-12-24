@@ -59,10 +59,8 @@ pub fn Shop.make_speech(s: Shop, input: str) -> str needs { Machine } fails { Fa
     if s.looking { fail Failed { why: "this is plan mode: nothing may be changed" } }
     let base = std.path.join(s.scratch, ".speech-${std.sys.Clock.wall().ns}")
     try { std.sys.Fs.write_atomic("$base.txt", a.text)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write: ${kind.message()}" } }
-    let words: Vec<str> = ["/usr/bin/say", "-f", "$base.txt", "-o", "$base.m4a"]
-    if !a.voice.is_empty() { words.push("-v"); words.push(a.voice.clone()) }
-    let ran = s.converter(words, 300)?
-    if ran.code != 0 { fail Failed { why: "say: ${clip(std.text.trim(ran.text), 400)}" } }
+    let ran = s.converter(speaker("$base.txt", "$base.m4a", a.voice), 300)?
+    if ran.code != 0 { fail Failed { why: "cannot read it aloud: ${clip(std.text.trim(ran.text), 400)}" } }
     let put = s.run(["/bin/bash", "-c", "mkdir -p -- \"$$(dirname -- \"$$2\")\" && cat < \"$$1\" > \"$$2\"", "put", "$base.m4a", a.path.clone()], 60)?
     for f in ["$base.txt", "$base.m4a"] { let _ = try std.sys.Fs.remove(f) }
     if put.code != 0 { fail Failed { why: std.text.trim(put.text) } }
