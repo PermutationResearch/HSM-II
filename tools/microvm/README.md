@@ -249,6 +249,13 @@ bare name if `microvm team set-system ID` made the team a system team
 of the same name. Deleting a team stops its sandboxes and removes all
 it had.
 
+A team names places the server connects to from the Mac: a build's registry and
+where that registry sends it, a token address, a webhook, an egress proxy. The
+Mac, its network and the cloud's metadata addresses are shut to it, whatever
+name stands for them. `MICROVM_TEAM_REACH=HOST:PORT,...` opens the places you
+name, for a registry on your own network; `MICROVM_MIRROR` is open already. The
+operator's own builds, webhooks and proxies are not held.
+
 ### Signing in
 
     MICROVM_PASSWORD=... microvm user create EMAIL [TEAM]

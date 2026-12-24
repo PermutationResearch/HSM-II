@@ -92,12 +92,48 @@ priv struct Token { token: str = "", access_token: str = "" }
 
 priv struct Registry { at: Ref, work: str, login: str = "", leave: str = "", asked: bool = false }
 
-/// Fetches into a file and says the status. The leave to read goes in on the
-/// input, as other programs can see a command's words.
+/// Fetches into a file and says the status. A registry may send us on: each
+/// place is looked at before it is asked, and leave to read stays with the one
+/// it was for.
 priv fn fetch(url: str, header: str, accept: str, to: str, about: str) -> u64 needs { Stay } fails { Refused } {
+    let at = url.clone()
+    let leave = header.clone()
+    for _ in 0..10u64 {
+        let code = fetch_one(at, leave, accept, to, about)?
+        if !(code == 301u64 || code == 302u64 || code == 303u64 || code == 307u64 || code == 308u64) { return code }
+        let next = sent_to(about)
+        let scheme = if at.starts_with("https://") { "https" } else { "http" }
+        let after = std.text.split_once(at, "://") ?? fail Refused { why: "$at is not an address" }
+        let origin = "$scheme://${(std.text.split_once(after.after, "/") ?? std.text.Pair { before: after.after.clone(), after: "" }).before}"
+        if next.starts_with("//") { next = "$scheme:$next" } else if next.starts_with("/") { next = "$origin$next" }
+        if !(next.starts_with("https://") || (scheme == "http" && next.starts_with("http://"))) { fail Refused { why: "$at sends on to an address that is not $scheme" } }
+        if !next.starts_with("$origin/") { leave = "" }
+        at = next
+    }
+    fail Refused { why: "$url sends on too many times" }
+}
+
+/// Where the last answer says to go instead.
+priv fn sent_to(about: str) -> str needs { std.sys.Fs } {
+    let read: Option<Vec<u8>> = try std.sys.Fs.read(about)
+    let .Some(head) = read else { return "" }
+    let out = ""
+    for l in std.text.split(std.text.from_utf8_lossy(head.view_of()), "\n") { if std.text.lower(l).starts_with("location:") { out = std.text.trim(l[9..l.len()].clone()) } }
+    out
+}
+
+/// One request. The leave to read goes in on the input, as other programs can
+/// see a command's words.
+priv fn fetch_one(url: str, header: str, accept: str, to: str, about: str) -> u64 needs { Stay } fails { Refused } {
+    // It is written into curl's settings, where a quote or a new line would let
+    // whoever chose it give curl more to do.
+    for b in std.bytes.of_str(header) { if b < 32u8 || b == 34u8 || b == 92u8 { fail Refused { why: "the registry's token is not one" } } }
+    let held = outward(url)?
     let cmd = std.sys.command("/usr/bin/curl")
     let local = url.starts_with("http://")
-    for a in ["-sSL", "--retry", "3", "--proto", if local { "=http" } else { "=https" }, "--proto-redir", if local { "=http" } else { "=https" }, "-K", "-", "-D", about.clone(), "-o", to.clone(), "-w", "%{http_code}", "-H", "Accept: $accept", url.clone()] { std.sys.arg(mut cmd, a) }
+    for a in ["-sSg", "--retry", "3", "--proto", if local { "=http" } else { "=https" }, "-K", "-", "-D", about.clone(), "-o", to.clone(), "-w", "%{http_code}", "-H", "Accept: $accept"] { std.sys.arg(mut cmd, a) }
+    for a in held { std.sys.arg(mut cmd, a) }
+    std.sys.arg(mut cmd, url.clone())
     let ran: Option<std.sys.Output> = try with_input(cmd, if header.is_empty() { "" } else { "header = \"Authorization: $header\"\n" })
     let .Some(o) = ran else { fail Refused { why: "cannot run curl" } }
     if !(o.status is .Code { code } && code == 0u8) { fail Refused { why: "cannot fetch $url: ${std.text.trim(o.stderr)}" } }

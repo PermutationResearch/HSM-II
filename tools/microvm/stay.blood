@@ -2,7 +2,7 @@
 /// while it runs, a keeper: this program with `hold`, which owns the machine.
 namespace microvm
 
-pub bundle Stay = { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Unix, std.sys.Random, std.sys.Stdio, std.os.Libc, Machine }
+pub bundle Stay = { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Unix, std.sys.Random, std.sys.Stdio, std.sys.Dns, std.os.Libc, Machine }
 
 /// A folder of the Mac that the machine sees.
 @derive(std.Json)

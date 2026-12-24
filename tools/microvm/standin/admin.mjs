@@ -799,6 +799,122 @@ await step("private registries: a password, Amazon, Google, and a mirror", async
   registry.closeAllConnections();
   await restart("");
 });
+await step(
+  "a team may not send the server to the Mac or its network",
+  async () => {
+    // Stands for a service on the Mac, which nobody outside may reach.
+    const touched = [];
+    const inside = createServer((q, a) => {
+      touched.push(q.url);
+      a.writeHead(200).end("{}");
+    });
+    await new Promise((done_) => inside.listen(0, "127.0.0.1", done_));
+    const hidden = `127.0.0.1:${inside.address().port}`;
+    // A registry that the operator names, which tries to send the server on.
+    const config = Buffer.from("{}");
+    const sha = "sha256:" + createHash("sha256").update(config).digest("hex");
+    let then = "";
+    const registry = createServer((q, a) => {
+      if (then === "redirect") {
+        return a.writeHead(307, { Location: `http://${hidden}${q.url}` }).end();
+      }
+      if (then === "realm" || then === "token") {
+        if (q.url.startsWith("/token")) {
+          return a.end(JSON.stringify({ token: 'x"\nurl = "http://' + hidden + "/injected" }));
+        }
+        if (!q.headers.authorization) {
+          const realm = then === "realm" ? `http://${hidden}/realm` : `http://${at}/token`;
+          return a.writeHead(401, { "WWW-Authenticate": `Bearer realm="${realm}"` }).end();
+        }
+      }
+      if (q.url.endsWith("/manifests/1")) {
+        return a.end(JSON.stringify({ config: { digest: sha, size: 2 }, layers: [] }));
+      }
+      a.end(config);
+    });
+    await new Promise((done_) => registry.listen(0, "127.0.0.1", done_));
+    const at = `127.0.0.1:${registry.address().port}`;
+    const key = cli("team", "key", cli("team", "create", "reachers"), "ci");
+    const team = { "X-API-KEY": key };
+    let n = 0;
+    const pulls = async (fromImage, fromImageRegistry) => {
+      const name = `reach-${n++}`;
+      const made = await api("POST", "/v3/templates", team, { name });
+      const path = `/templates/${name}/builds/${made.json.buildID}`;
+      const body = { fromImage, fromImageRegistry, steps: [] };
+      assert.equal((await api("POST", `/v2${path}`, team, body)).status, 202);
+      for (;;) {
+        const { json } = await api("GET", `${path}/status`, team);
+        if (json.status === "ready" || json.status === "error") return json.reason?.message ?? "";
+        await pause(200);
+      }
+    };
+    const shut = /not on the internet/;
+    const port = inside.address().port;
+    for (const host of [
+      hidden,
+      `localhost:${port}`,
+      `0x7f.1:${port}`,
+      "169.254.169.254",
+      "10.0.0.1",
+    ]) {
+      assert.match(await pulls(`${host}/team/tool:1`), shut, host);
+    }
+    const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const account = {
+      client_email: "builder@project.test",
+      private_key: privateKey.export({ type: "pkcs8", format: "pem" }),
+      token_uri: `http://${hidden}/google`,
+    };
+    const google = { type: "gcp", serviceAccountJson: JSON.stringify(account) };
+    assert.match(await pulls("team/tool:1", google), shut);
+
+    await restart(`MICROVM_TEAM_REACH=${at}`);
+    const image = `${at}/team/tool:1`;
+    // The named registry is read, up to the disk that the box cannot make.
+    assert.match(await pulls(image), /mke2fs/);
+    then = "redirect";
+    assert.match(await pulls(image), shut);
+    then = "realm";
+    assert.match(await pulls(image), shut);
+    then = "token";
+    assert.match(await pulls(image), /token is not one/);
+
+    // Webhooks and egress proxies are held the same way.
+    const hook = await api("POST", "/events/webhooks", team, {
+      name: "in",
+      url: `http://${hidden}/hook`,
+      signatureSecret: "made-up-for-this-test",
+      events: ["sandbox.lifecycle.killed"],
+    });
+    assert.equal(hook.status, 201, hook.text);
+    const theirs = { apiKey: key, timeoutMs: 60_000 };
+    const proxied = await Sandbox.create("base", {
+      ...theirs,
+      network: { egressProxy: { address: hidden } },
+    });
+    const said = await proxied.commands.run(
+      "curl -s -m 10 --noproxy '' http://93.184.216.34/ || true",
+    );
+    assert.match(said.stdout, /egress proxy is on the internet/);
+    await proxied.kill();
+    const delivered = () => api("GET", `/events/webhooks/${hook.json.id}/deliveries`, team);
+    let sent = [];
+    for (let i = 0; i < 50 && !sent.length; i++) {
+      await pause(200);
+      sent = (await delivered()).json.data;
+    }
+    assert.equal(sent[0]?.status, "failed", JSON.stringify(sent));
+    assert.deepEqual(touched, []);
+    await api("DELETE", `/events/webhooks/${hook.json.id}`, team);
+    for (const s_ of [inside, registry]) {
+      s_.close();
+      s_.closeAllConnections();
+    }
+    await restart("");
+  },
+  90_000,
+);
 await step("the server starts anew and finds its sandboxes", async () => {
   await box.files.write("/tmp/kept", "still here");
   execSync("sudo pkill -f '[m]icrovm serve'");

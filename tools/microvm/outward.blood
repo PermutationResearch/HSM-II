@@ -1,0 +1,45 @@
+/// Where a team may send the server. A team names registries, token addresses,
+/// webhooks and proxies, and the server connects to them from the Mac: they may
+/// not stand for the Mac itself or for its network. The operator is not held.
+namespace microvm
+
+/// What the operator lets teams reach all the same:
+/// MICROVM_TEAM_REACH=HOST:PORT,... and the mirror for Docker Hub.
+pub fn named_for_teams(authority: str) -> bool needs { std.sys.Env } {
+    let want = std.text.lower(authority)
+    let all = std.text.split(std.sys.Env.var("MICROVM_TEAM_REACH") ?? "", ",")
+    all.push(std.sys.Env.var("MICROVM_MIRROR") ?? "")
+    for e in all { let n = std.text.lower(std.text.trim(e)); if !n.is_empty() && (n == want || "$n:443" == want || "$n:80" == want) { return true } }
+    false
+}
+
+/// HOST[:PORT] of an address.
+priv fn authority_of(url: str) -> str {
+    let p = std.text.split_once(url, "://") ?? return ""
+    let out = p.after.clone()
+    for end in ["/", "?", "#"] { if (try std.text.split_once(out, end)) is .Ok(cut) { out = cut.before.clone() } }
+    out
+}
+
+/// The words that hold curl to the address that was looked at here, so that a
+/// name cannot stand for one thing now and another when curl asks. None for the
+/// operator, or for a place the operator named.
+pub fn outward(url: str) -> Vec<str> needs { std.sys.Env, std.sys.Dns } fails { Refused } {
+    if current_team().is_empty() { return [] }
+    let who = authority_of(url)
+    if who.is_empty() || std.text.contains(who, "@") || std.text.contains(who, "\\") { fail Refused { why: "$url is not an address a team may use" } }
+    if named_for_teams(if std.text.contains(who, ":") { who.clone() } else { "$who:${if url.starts_with("https:") { "443" } else { "80" }}" }) { return [] }
+    let host = who.clone()
+    if (try std.text.rfind(who, ":")) is .Ok(colon) { host = who[0..colon].clone() }
+    let to: Option<u32> = .None
+    let found = try std.sys.Dns.resolve(host)
+    if found is .Ok(all) {
+        for a in all {
+            let .Some(ip) = v4_of(a) else { continue }
+            if private(ip) { fail Refused { why: "$host is not on the internet, so a team may not use it" } }
+            if to is .None { to = .Some(ip) }
+        }
+    }
+    let .Some(ip) = to else { fail Refused { why: "$host has no IPv4 address" } }
+    ["--noproxy", "*", "--connect-to", "::${std.sys.Ipv4Addr.text(std.sys.Ipv4Addr.from_bits(ip))}:"]
+}

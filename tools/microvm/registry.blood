@@ -45,7 +45,7 @@ priv fn post(url: str, secret: str, words: Vec<str>, work: str) -> str needs { S
     if !(url.starts_with("https://") || local) { fail Refused { why: "$url is not an https address" } }
     let into = std.path.join(work, "answer")
     let cmd = std.sys.command("/usr/bin/curl")
-    for a in ["-sS", "--proto", if local { "=http" } else { "=https" }, "-K", "-", "-o", into.clone(), "-w", "%{http_code}"] { std.sys.arg(mut cmd, a) }
+    for a in ["-sSg", "--proto", if local { "=http" } else { "=https" }, "-K", "-", "-o", into.clone(), "-w", "%{http_code}"] { std.sys.arg(mut cmd, a) }
     for a in words { std.sys.arg(mut cmd, a) }
     std.sys.arg(mut cmd, url.clone())
     let ran: Option<std.sys.Output> = try with_input(cmd, secret)
@@ -67,6 +67,7 @@ priv fn hmac(key: [u8], text: str) -> [u8; 32] {
 priv fn ecr_login(a: RegistryAuth, work: str) -> str needs { Stay } fails { Refused, std.sys.IoError } {
     let zone = a.awsRegion.clone()
     for b in std.bytes.of_str(zone) { if !(std.text.is_ascii_alnum(b) || b == 45u8) { fail Refused { why: "awsRegion is not a region" } } }
+    for b in std.bytes.of_str(a.awsAccessKeyId) { if !std.text.is_ascii_alnum(b) { fail Refused { why: "awsAccessKeyId is not a key's id" } } }
     if zone.is_empty() || a.awsAccessKeyId.is_empty() || a.awsSecretAccessKey.is_empty() { fail Refused { why: "an aws login has awsAccessKeyId, awsSecretAccessKey and awsRegion" } }
     let url = std.sys.Env.var("MICROVM_ECR_URL") ?? "https://api.ecr.$zone.amazonaws.com/"
     let after = std.text.split_once(url, "://") ?? fail Refused { why: "MICROVM_ECR_URL is not an address" }
@@ -116,7 +117,7 @@ priv fn google_token(json: str, work: str) -> str needs { Stay } fails { Refused
     let made = std.sys.Fs.read(signature)?
     std.sys.Fs.remove(signature)?
     let secret = "data = \"grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion=$text.${std.enc.base64_str(made.view_of(), .UrlNoPad)}\"\n"
-    let said = post(a.token_uri, secret, [], work)?
+    let said = post(a.token_uri, secret, outward(a.token_uri)?, work)?
     let t = std.json.decode<Token>(said) ?? Token {}
     if t.access_token.is_empty() { fail Refused { why: "Google sent no token" } }
     t.access_token

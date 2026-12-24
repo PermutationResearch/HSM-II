@@ -112,13 +112,15 @@ priv fn through(fd: i32, u: Upstream, ip: u32, port: u16) -> bool needs { std.sy
 }
 
 /// A connection the rules allow, or why not.
-priv fn dial(p: Policy, host: str, port: u16) -> (i32, str) needs { std.sys.Net, std.sys.Dns, Machine } {
+priv fn dial(p: Policy, host: str, port: u16) -> (i32, str) needs { std.sys.Net, std.sys.Dns, std.sys.Env, Machine } {
     let .Some(ip) = address_of(host) else { return (-1i32, "502 the name $host has no address") }
     if !may_go(p, host, ip) { return (-1i32, "403 the network rules do not allow $host") }
     if p.egressProxy is .Some(u) {
-        // The proxy itself may be anywhere its owner put it.
+        // The proxy itself may be anywhere the operator put it; a team's may not
+        // be the Mac or in its network.
         let at = std.text.split_once(u.address, ":") ?? std.text.Pair { before: u.address.clone(), after: "1080" }
         let .Some(via) = address_of(at.before) else { return (-1i32, "502 the egress proxy has no address") }
+        if !current_team().is_empty() && private(via) && !named_for_teams(u.address) { return (-1i32, "403 a team's egress proxy is on the internet") }
         let .Some(fd) = connect_to(via, (std.num.parse_u64(at.after) ?? 1080u64).to_u16()) else { return (-1i32, "502 the egress proxy does not answer") }
         if !through(fd, u.clone(), ip, port) { close_raw(fd); return (-1i32, "502 the egress proxy refused") }
         return (fd, "")

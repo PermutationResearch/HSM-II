@@ -134,11 +134,15 @@ pub fn deliver(event: str, hook: str) needs { Stay } fails { Refused, std.sys.Io
             d.attempts = n
             let cmd = std.sys.command("/usr/bin/curl")
             for a in [
-                "-sS", "--max-time", "10", "--proto", "=http,https", "-o", "/dev/null", "-w", "%{http_code}",
+                "-sSg", "--max-time", "10", "--proto", "=http,https", "-o", "/dev/null", "-w", "%{http_code}",
                 "-H", "Content-Type: application/json", "-H", "e2b-webhook-id: ${h.id}", "-H", "e2b-delivery-id: ${d.id}",
                 "-H", "e2b-signature-version: v1", "-H", "e2b-signature: ${signature(h.signatureSecret, body)}",
                 "--data-binary", "@-", "--url", h.url.clone(),
             ] { std.sys.arg(mut cmd, a) }
+            // Looked at each time: a name may stand for something else by now.
+            let held: Option<Vec<str>> = try outward(h.url)
+            let .Some(held) = held else { break }
+            for a in held { std.sys.arg(mut cmd, a) }
             let ran = with_input(cmd, body)?
             d.responseStatus = std.num.parse_u64(std.text.trim(ran.stdout)) ?? 0u64
             if d.responseStatus >= 200u64 && d.responseStatus < 300u64 { d.status = "success"; break }
