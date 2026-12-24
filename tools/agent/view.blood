@@ -28,6 +28,13 @@ pub struct View {
     pub pace: i64 = 80_000_000
     /// Part of a thought is on the screen.
     priv musing: bool = false
+    /// Shows what was read (`read.toolResultPreview`).
+    pub read_shown: bool = false
+    /// Shows a Markdown file that was read as it is meant to look
+    /// (`read.renderMarkdown`).
+    pub read_marked: bool = false
+    /// The read that is going on is of a Markdown file.
+    priv marking: bool = false
     /// It goes to a program and not to a person.
     pub wire: Wire = .None
     pub session: str = ""
@@ -206,6 +213,25 @@ pub fn View.rest(mut v: View) needs { std.sys.Stdio, std.sys.Fs } fails { Failed
     v.thought = ""
 }
 
+/// The start of what was read, on the screen; Ctrl-O shows all of it.
+priv fn View.read_show(mut v: View, text: str) needs { std.sys.Stdio, std.sys.Fs } fails { Failed } {
+    v.note_down(SHUT)
+    let rows: Vec<str> = []
+    for line in first_lines(text, if v.marking { 40 } else { 8 }) {
+        let cut = try std.text.split_once(line, "\t")
+        // Without its number, a line of Markdown is Markdown again.
+        rows.push(if v.marking { match cut { .Ok(both) => both.after.clone(), .Err(_) => line.clone() } } else { clip(line, 300) })
+    }
+    if v.marking {
+        let paint = Paint { cols: v.paint.cols, links: v.paint.links, urls: v.paint.urls, claimed: v.paint.claimed.clone() }
+        let shown: str = paint.feed("${plain(std.text.join(rows, "\n"))}\n")
+        v.say("$shown${paint.end()}\n")?
+    } else {
+        for r in rows { v.say("$DIM  ${plain(r)}$OFF\n")? }
+    }
+    v.note_down(MARK_END)
+}
+
 /// The part of a call a person wants to see.
 @derive(std.Json)
 priv struct Seen { command: str = "", path: str = "", query: str = "", pattern: str = "", summary: str = "", old: str = "", new: str = "", content: str = "" }
@@ -223,6 +249,9 @@ pub fn View.call(mut v: View, name: str, input: str) needs { std.sys.Stdio, std.
     v.card = "$BLUE● ${plain(name)}$OFF\n${plain(input)}\n\n"
     if v.activity == "hidden" { return }
     let e = std.json.decode<Seen>(input) ?? Seen {}
+    let parts = std.text.split(e.path, ":")
+    let file: str = std.text.lower(parts[0])
+    v.marking = name == "read" && v.read_marked && (file.ends_with(".md") || file.ends_with(".markdown"))
     v.say("$BLUE●$OFF ${plain(name)} $DIM${plain(clip("${e.command}${e.path}${e.query}${e.pattern}${e.summary}", 600))}$OFF\n")?
     if v.activity == "concise" { return }
     for l in first_lines(e.old, 12) { v.say("$RED  - ${plain(l)}$OFF\n")? }
@@ -252,6 +281,7 @@ pub fn View.result(mut v: View, name: str, text: str) needs { std.sys.Stdio, std
     v.cards.push("${v.card}${plain(text)}\n")
     let bad = text.starts_with("Failed: ")
     v.note_down("$OPEN$DIM${plain(clip(text, 40_000))}$OFF\n$MARK_END")
+    if v.activity == "detailed" && name == "read" && !bad && (v.read_shown || v.marking) { v.read_show(text)?; return }
     // The change itself was shown, and what was read is for the model.
     if v.activity != "detailed" || !bad && (name == "read" || name == "edit" || name == "write") { return }
     let found = if name == "code_search" && !bad { std.json.decode<Found>(text) ?? Found {} } else { Found {} }

@@ -339,6 +339,12 @@ The tools have the settings of omp, under its names, such as
   `lsp.lazy false` starts the project's language servers at once. Outside a
   repository, the one repository below is where Git work happens
   (`git.childRepoDiscovery`).
+- `read.toolResultPreview` shows the start of what was read, and
+  `read.renderMarkdown` a Markdown file as it is meant to look.
+- `launch.persist` lets a named job outlive the chat; with
+  `launch.ownerNotifications` false such a job's end is not told to the model.
+  With `async.printWake`, a piped run waits for its jobs and gives the model one
+  more turn.
 - `tools.format` writes the tools and their calls as text, in one of omp's
   dialects (`hermes`, `qwen3`, `glm`, `kimi`, `xml`, `anthropic`, `deepseek`,
   `harmony`, `gemini`, `gemma`, `minimax`); a model with `supportsTools: false` in
