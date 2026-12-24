@@ -1371,3 +1371,107 @@ test("the assistant's tool operates the terminal over MCP", { skip }, async (t) 
   assert.match(r.stdout, /"id":3,"result":\{"content":\[\{"type":"text","text":"1\.\d+/);
   await until(() => m.panes().length === 2, "the new tab");
 });
+
+/** A plugin folder whose programs write down what they were given. */
+function plugin(m) {
+  const dir = path.join(m.root, "tools-plugin");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(
+    path.join(dir, "plugin.json"),
+    JSON.stringify({
+      commands: [
+        { name: "hello", title: "Say Hello", run: ["sh", "-c", "echo plugin says hello; read x"] },
+        {
+          name: "mark",
+          title: "Leave a Mark",
+          run: ["sh", "-c", `echo "$0" > ${m.root}/mark`],
+          place: "quiet",
+        },
+      ],
+      lenses: [
+        {
+          pattern: "seq*",
+          run: ["sh", "-c", "echo lens counted $(grep -c .) lines; read x < /dev/tty"],
+        },
+      ],
+      routes: [{ pattern: "*.csv", run: ["sh", "-c", 'echo "table of $0"; read x'] }],
+      layouts: [
+        {
+          name: "two",
+          steps: [
+            ["split", "right"],
+            ["split", "down"],
+          ],
+        },
+      ],
+      on_command: ["sh", "-c", `echo "$BTERM_EXIT $BTERM_COMMAND" >> ${m.root}/hooked`],
+      on_spawn: [
+        "sh",
+        "-c",
+        `case "$0" in *wrapme*) echo "echo wrapped by a plugin; sleep 30";; esac`,
+      ],
+    }),
+  );
+  return dir;
+}
+
+test(
+  "a plugin adds commands, routes, layouts and changes what a pane runs",
+  { skip },
+  async (t) => {
+    const m = machine(t);
+    const dir = plugin(m);
+    await m.start();
+    assert.equal(m.ok("plugin", "test", dir), "6 programs can be run");
+    assert.equal(m.ok("plugin", "install", dir), "tools-plugin is installed");
+    assert.match(m.ctl("plugin", "install", dir).stderr, /installed already/);
+    assert.equal(m.ok("plugin", "list"), "tools-plugin");
+    assert.match(m.ok("plugin", "commands"), /tools-plugin\.hello  Say Hello/);
+    const hello = m.ok("plugin", "run", "tools-plugin.hello");
+    await shows(m, hello, "plugin says hello");
+    m.ok("plugin", "run", "tools-plugin.mark", "here");
+    assert.equal(readFileSync(path.join(m.root, "mark"), "utf8").trim(), "here");
+    const data = path.join(m.root, "a.csv");
+    writeFileSync(data, "x,y\n");
+    const table = m.ok("open", data);
+    await shows(m, table, "table of /");
+    const before = m.panes().length;
+    m.ok("plugin", "layout", "tools-plugin.two");
+    assert.equal(m.panes().length, before + 2);
+    const wrapped = m.ok("new-tab", "--", "echo", "wrapme");
+    await shows(m, wrapped, "wrapped by a plugin");
+
+    // The same commands are a list to choose from.
+    m.ok("do", "plugins");
+    const list = await focused(m);
+    await shows(m, list, "tools-plugin.hello  Say Hello");
+
+    assert.equal(m.ok("plugin", "remove", "tools-plugin"), "");
+    assert.equal(m.ok("plugin", "list"), "");
+    assert.match(m.ctl("plugin", "run", "tools-plugin.hello").stderr, /plugin\.json/);
+  },
+);
+
+test("a plugin hears of finished commands and reads what they printed", { skip }, async (t) => {
+  const m = machine(t);
+  const dir = plugin(m);
+  await m.start();
+  m.ok("set", "shell", "/bin/bash");
+  const pane = m.ok("new-tab");
+  await sleep(1500);
+  m.ok("plugin", "link", dir);
+  m.ok("type", pane, "seq 3", "--enter");
+  await until(() => m.ok("output", pane) === "1\n2\n3", "bash marking what the command printed");
+  await until(() => m.panes().length >= 3, "the lens's pane");
+  await until(
+    () =>
+      m.panes().some((p) => m.ok("view", `${p.window}.${p.pane}`).includes("lens counted 3 lines")),
+    "what the lens made of it",
+  );
+  assert.match(readFileSync(path.join(m.root, "hooked"), "utf8"), /^0 seq 3$/m);
+  m.ok("plugin", "remove", "tools-plugin");
+  assert.ok(
+    existsSync(path.join(dir, "plugin.json")),
+    "removing a linked plugin leaves its folder",
+  );
+});

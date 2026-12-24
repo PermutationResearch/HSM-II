@@ -157,3 +157,37 @@ the window, one each, and not to a tab or split.
 Edit the sources in the build folder, then remake the patch there with
 `git diff --no-index --no-prefix` against the same files as `git archive` gives
 them for that commit.
+
+## Plugins
+
+A plugin is a folder with `plugin.json` in `~/.config/bterm/plugins`. Its
+programs may be in any language.
+
+```json
+{
+  "commands": [{ "name": "deploy", "title": "Deploy", "run": ["./deploy.sh"], "place": "split" }],
+  "lenses": [{ "pattern": "git log*", "run": ["./graph.py"] }],
+  "routes": [{ "pattern": "*.csv", "run": ["./table.sh"] }],
+  "layouts": [
+    {
+      "name": "dev",
+      "steps": [
+        ["split", "right"],
+        ["type", "npm run dev", "--enter"]
+      ]
+    }
+  ],
+  "on_command": ["./record.sh"],
+  "on_spawn": ["./wrap.sh"]
+}
+```
+
+`commands` open a `split`, a `tab` or run `quiet`; they are listed under Plugin
+Commands in the palette. A lens gets a command's output on its input, in a pane
+of its own. A route opens the files it claims. `on_command` gets
+`BTERM_COMMAND`, `BTERM_EXIT` and `BTERM_PANE`; `on_spawn` gets what a new pane
+would run and may print something else. Manage them with
+`bterm ctl plugin install|link|remove|list|test` and run them with
+`bterm ctl plugin run NAME.COMMAND` or `plugin layout NAME.LAYOUT`. Plugins run
+with your rights, without budgets, and cannot add keys or change the window's
+own parts.

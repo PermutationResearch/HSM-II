@@ -29,6 +29,15 @@ pub fn cards(kind: str) -> Vec<Row> needs { Disk } fails { Failed } {
         return out
     }
     if kind == "inspector" { return inspected() }
+    if kind == "plugins" {
+        for line in std.text.split(bterm_says(["plugin", "commands"])?, "\n") {
+            if line.is_empty() { continue }
+            let name: str = line[0u64..std.text.find(line, "  ") ?? line.len()].clone()
+            out.push(Row { text: plain(line), place: .Card { kind: kind.clone(), pane: name } })
+        }
+        if out.is_empty() { out.push(Row { text: "No plugin adds a command", tone: .Quiet }) }
+        return out
+    }
     if kind == "parked" {
         for line in std.text.split(bterm_says(["parked"])?, "\n") {
             if line.is_empty() { continue }
@@ -83,7 +92,8 @@ pub fn open_card(mut s: State, kind: str, pane: str) needs { Disk } {
         ask(mut s, "Answer $pane", "answer", pane)
         return
     }
-    let went = try bterm_says([if kind == "parked" { "unpark" } else { "focus" }, pane.clone()])
+    let how: Vec<str> = if kind == "plugins" { ["plugin", "run", pane.clone()] } else { [if kind == "parked" { "unpark" } else { "focus" }, pane.clone()] }
+    let went = try bterm_says(how.view_of())
     if went is .Err(e) { s.said = e.why.clone() }
 }
 

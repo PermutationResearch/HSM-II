@@ -35,10 +35,16 @@ __bt_ask() {
 }
 if [[ -n "$ZSH_VERSION" ]]; then alias '?'='noglob __bt_ask'; else alias '?'=__bt_ask; fi
 # A bar while the line is typed; the chosen cursor while the command runs.
-__bt_bar() { printf '\033[6 q'; }
+__bt_bar() { local s=$?; printf '\033[6 q'; return $s; }
 __bt_own() { printf '\033[0 q'; }
 if [[ -n "$ZSH_VERSION" ]]; then precmd_functions+=(__bt_bar); preexec_functions+=(__bt_own)
-else PROMPT_COMMAND="${PROMPT_COMMAND:+$PROMPT_COMMAND;}__bt_bar"; PS0="${PS0-}"'\033[0 q'; PS0="${PS0//\\033/$'\033'}"; fi
+else
+  # Before the hook that arms the next command's mark: run after it, this would
+  # itself be taken for the person's command, and no command would be marked.
+  if [[ "$(declare -p PROMPT_COMMAND 2>/dev/null)" == "declare -a"* ]]; then
+    PROMPT_COMMAND=("${PROMPT_COMMAND[@]:0:${#PROMPT_COMMAND[@]}-1}" __bt_bar "${PROMPT_COMMAND[${#PROMPT_COMMAND[@]}-1]}")
+  else PROMPT_COMMAND="${PROMPT_COMMAND/__blood_term_arm/__bt_bar$'\n'__blood_term_arm}"; fi
+  PS0="${PS0-}"'\033[0 q'; PS0="${PS0//\\033/$'\033'}"; fi
 "##
 
 /// The same two things for fish, which reads its own language.

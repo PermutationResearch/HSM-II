@@ -493,6 +493,23 @@ priv fn bt_ctl_run(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64) -
             bt_close_window_force(mut app, which, mux)
             bt_done("")
         },
+        "plugin" => {
+            let second: str = if words.len() > 1u64 { words[1u64].clone() } else { "" }
+            if first == "run" {
+                let more: Vec<str> = []
+                for i in 2u64..words.len() { more.push(words[i].clone()) }
+                return bt_plugin_run(mut app, win_id, second, more.view_of(), mux, now_ns)
+            }
+            if first == "layout" {
+                // Each step is a command of this door, so a layout can do what a person can.
+                for step in bt_plugin_steps(second)? {
+                    if !step.is_empty() && step[0u64] == "plugin" { return bt_refuse("a layout cannot run plugin commands") }
+                    let _ = bt_ctl_run(mut app, BtAsk { cwd: asked.cwd.clone(), words: step.clone() }, mux, now_ns)?
+                }
+                return bt_done("")
+            }
+            bt_plugin_manage(first, second, asked.cwd)
+        },
         "open" => {
             let down: bool = bt_flag(mut words, "--down")
             let in_tab: bool = bt_flag(mut words, "--tab")
@@ -503,6 +520,7 @@ priv fn bt_ctl_run(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64) -
             }
             let (path, line) = bt_file_spot(words[0u64])
             let full: str = if path.starts_with("/") { path } else { std.path.join(asked.cwd, path) }
+            if bt_plugin_route(mut app, win_id, full, mux, now_ns) { return bt_done(bt_focused_text(app, win_id)) }
             let folder: str = std.path.parent(full) ?? ""
             let edit: str = bt_edit_line(full, line)
             if in_tab { bt_open_tab(mut app, win_id, folder, edit, mux, now_ns) }
