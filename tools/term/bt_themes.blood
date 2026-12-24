@@ -1,0 +1,135 @@
+/// Colour schemes of one's own: files in the `themes` folder beside the settings,
+/// as Ghostty writes a theme or as Alacritty does.
+namespace bterm
+
+/// `#rrggbb`, `0xrrggbb` or `rrggbb`, quoted or not.
+priv fn bt_theme_color(raw: str) -> Option<ui.terminal.Srgb> {
+    let t: str = raw.trim()
+    if t.len() >= 2u64 && (t.byte(0u64) == '"' || t.byte(0u64) == '\'') {
+        let end: u64 = std.text.find_byte_in(t, 1u64, t.len(), t.byte(0u64))
+        return bt_theme_color(t[1u64..end])
+    }
+    if t.starts_with("0x") { return bt_parse_hex_color(t[2u64..t.len()]) }
+    bt_parse_hex_color(t)
+}
+
+priv const BT_ANSI_NAMES: [str; 8] = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"]
+
+/// The last colour a file gave `want`.
+priv fn bt_said(names: [str], colors: [ui.terminal.Srgb], want: str) -> Option<ui.terminal.Srgb> {
+    let i: u64 = names.len()
+    while i > 0u64 {
+        i -= 1u64
+        if names[i] == want { return .Some(colors[i]) }
+    }
+    .None
+}
+
+/// The theme a file describes. It has to say its background and text; what it
+/// leaves out comes from the built-in dark or light theme, after its background.
+priv fn bt_parse_theme(source: str) -> Option<ui.terminal.Theme> {
+    let names: Vec<str> = Vec.new<str>()
+    let colors: Vec<ui.terminal.Srgb> = Vec.new<ui.terminal.Srgb>()
+    let section: str = ""
+    for raw in std.text.lines(source) {
+        let line: str = raw.trim().clone()
+        if line.starts_with("#") { continue }
+        if line.starts_with("[") {
+            let end: u64 = std.text.find_byte_in(line, 0u64, line.len(), ']')
+            section = line[1u64..end].trim().clone()
+            continue
+        }
+        let eq: u64 = std.text.find_byte_in(line, 0u64, line.len(), '=')
+        if eq >= line.len() { continue }
+        let key: str = line[0u64..eq].trim().clone()
+        let value: str = line[eq + 1u64..line.len()].trim().clone()
+        let name: str = key.clone()
+        if section == "colors.primary" { name = if key == "background" { "background" } else if key == "foreground" { "foreground" } else { "" } }
+        else if section == "colors.cursor" { name = if key == "cursor" { "cursor-color" } else if key == "text" { "cursor-text" } else { "" } }
+        else if section == "colors.selection" { name = if key == "background" { "selection-background" } else { "" } }
+        else if section == "colors.normal" || section == "colors.bright" {
+            name = ""
+            for i in 0u64..8u64 { if key == BT_ANSI_NAMES[i] { name = "ansi ${if section == "colors.bright" { i + 8u64 } else { i }}" } }
+        } else if key == "palette" {
+            // Ghostty: `palette = 4=#81a2be`.
+            let mid: u64 = std.text.find_byte_in(value, 0u64, value.len(), '=')
+            if mid >= value.len() { continue }
+            name = "ansi ${value[0u64..mid].trim()}"
+            value = value[mid + 1u64..value.len()].clone()
+        } else if !section.is_empty() { continue }
+        if name.is_empty() { continue }
+        if bt_theme_color(value) is .Some(c) { names.push(name); colors.push(c) }
+    }
+    let bg: ui.terminal.Srgb = bt_said(names.view_of(), colors.view_of(), "background") ?? return .None
+    let fg: ui.terminal.Srgb = bt_said(names.view_of(), colors.view_of(), "foreground") ?? return .None
+    let out: ui.terminal.Theme = ui.terminal.Theme.for_kind(if bt_srgb_is_dark(bg) { ui.terminal.ThemeKind.Dark } else { ui.terminal.ThemeKind.Light })
+    out.bg = bg
+    out.fg = fg
+    out.cursor = bt_said(names.view_of(), colors.view_of(), "cursor-color") ?? fg
+    out.cursor_text = bt_said(names.view_of(), colors.view_of(), "cursor-text") ?? bg
+    if bt_said(names.view_of(), colors.view_of(), "selection-background") is .Some(c) { out.selection_bg = c; out.selection_alpha = 0.5 }
+    for i in 0u64..16u64 { if bt_said(names.view_of(), colors.view_of(), "ansi $i") is .Some(c) { out.ansi[i] = c } }
+    .Some(out)
+}
+
+/// A theme's name is the name of its file.
+priv fn bt_theme_name_ok(name: str) -> bool {
+    !name.is_empty() && !name.starts_with(".") && !name.contains("/") && !name.contains("\"") && !name.contains(",") && !name.contains(":")
+}
+
+priv fn bt_themes_dir(config_path: str) -> str {
+    std.path.join(std.path.parent(config_path) ?? ".", "themes")
+}
+
+/// Reads the file of the theme that the settings name, when it is none of ours.
+priv fn bt_load_theme(mut cfg: BtConfig, config_path: str) needs { std.sys.Fs } {
+    cfg.theme_colors = ""
+    if config_path.is_empty() || bt_theme_index(cfg.theme) is .Some(_) || !bt_theme_name_ok(cfg.theme.trim()) { return }
+    cfg.theme_colors = std.sys.Fs.read_text(std.path.join(bt_themes_dir(config_path), cfg.theme.trim())) ?? ""
+}
+
+priv fn bt_custom_themes(config_path: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = Vec.new<str>()
+    if config_path.is_empty() { return out }
+    for e in std.sys.Fs.list(bt_themes_dir(config_path)) ?? [] { if !e.name.starts_with(".") { out.push(e.name.clone()) } }
+    out.sort_by { a, b => std.Ord.cmp(a, b) }
+    out
+}
+
+/// Where to fetch a scheme from, given what a person pastes: a theme page of
+/// terminalcolors.com, a file page on GitHub, or the file itself.
+priv fn bt_theme_url(source: str) -> str {
+    let page: str = "https://terminalcolors.com/themes/"
+    if source.starts_with(page) {
+        let slug: str = ""
+        for part in std.text.split(source[page.len()..source.len()].clone(), "/") {
+            if part.is_empty() { continue }
+            if !slug.is_empty() { slug.push("-") }
+            slug.push(part)
+        }
+        return "https://terminalcolors.com/downloads/ghostty/$slug"
+    }
+    if source.starts_with("https://github.com/") {
+        let parts: Vec<str> = std.text.split(source["https://github.com/".len()..source.len()].clone(), "/")
+        if parts.len() > 4u64 && parts[2u64] == "blob" {
+            let out: str = "https://raw.githubusercontent.com/${parts[0u64]}/${parts[1u64]}"
+            for i in 3u64..parts.len() { out.push("/"); out.push(parts[i]) }
+            return out
+        }
+    }
+    source.clone()
+}
+
+/// The name a scheme is saved under when none is given.
+priv fn bt_theme_name_of(source: str) -> str {
+    let parts: Vec<str> = std.text.split(source, "/")
+    let kept: Vec<str> = Vec.new<str>()
+    for p in parts { if !p.is_empty() { kept.push(p.clone()) } }
+    if kept.is_empty() { return "" }
+    let last: str = kept[kept.len() - 1u64].clone()
+    let name: str = if source.starts_with("https://terminalcolors.com/themes/") && kept.len() >= 2u64 { "${kept[kept.len() - 2u64]}-$last" } else { last }
+    for end in [".toml", ".conf", ".txt", ".ghostty"] {
+        if name.ends_with(end) { return name[0u64..name.len() - end.len()].clone() }
+    }
+    name
+}

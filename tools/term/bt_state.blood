@@ -9,6 +9,12 @@ namespace bterm
 priv struct BtExtra {
     /// Run with `--headless`: the windows have no surface.
     hostless: bool = false,
+    /// The presses of a sequence so far, and whether the next text is part of one.
+    pending: Vec<BtChord> = [],
+    swallow: bool = false,
+    /// The action a shortcut is being recorded for, and its presses.
+    recording: str = "",
+    recorded: Vec<str> = [],
     /// Where the layout is written. Empty: nowhere, as in the demo.
     dir: str = "",
     closed: Vec<BtClosed> = [],

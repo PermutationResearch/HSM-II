@@ -1,0 +1,57 @@
+namespace bterm
+
+priv fn bt_press(mods: u32, code: i32) -> ui.engine.HostEvent {
+    ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods, a: code, b: 0i32, t_ns: 0u64 }
+}
+
+test "a recorded press is written the way the settings read it" {
+    let mac = ui.terminal.HostPlatform.MacOs
+    for word in ["cmd+t", "ctrl+shift+left", "alt+f4", "ctrl+b", "cmd+space", "shift+pageup"] {
+        let chord = km_parse_chord(word, mac) ?? BtChord { key: 0i32, ctrl: false, alt: false, shift: false, super_key: false }
+        assert km_parse_chord(bt_chord_word(chord), mac) == .Some(chord)
+    }
+    assert bt_chord_word(bt_chord_of(bt_press(1u32 | 2u32, 116i32), mac) ?? BtChord { key: 0i32, ctrl: false, alt: false, shift: false, super_key: false }) == "shift+cmd+t"
+}
+
+test "presses in a row are one shortcut, and `>` alone is still a key" {
+    assert bt_sequence_parts("ctrl+b>c") == ["ctrl+b", "c"]
+    assert bt_sequence_parts("cmd+>") == ["cmd+>"]
+    assert bt_sequence_parts(">") == [">"]
+    let mac = ui.terminal.HostPlatform.MacOs
+    let km = bt_keymap_for(mac, BtConfig { key_preset: "tmux" })
+    let prefix = km_parse_chord("ctrl+b", mac) ?? BtChord { key: 0i32, ctrl: false, alt: false, shift: false, super_key: false }
+    let c = km_parse_chord("c", mac) ?? prefix
+    let none: Vec<BtChord> = Vec.new<BtChord>()
+    assert bt_sequence_step(km.sequences.view_of(), none.view_of(), prefix) is .More
+    assert bt_sequence_step(km.sequences.view_of(), [prefix], c) is .Done(_)
+    assert bt_sequence_step(km.sequences.view_of(), none.view_of(), c) is .Nothing
+}
+
+test "another terminal's keys stand in for ours, and the file's own win" {
+    let mac = ui.terminal.HostPlatform.MacOs
+    let kitty = bt_keymap_for(mac, BtConfig { key_preset: "kitty" })
+    // ctrl+shift+t: kitty's new tab.
+    assert km_match_event(kitty, bt_press(2u32 | 8u32, 116i32), mac) == .Some(BtAction.NewTab)
+    let own = bt_keymap_for(mac, BtConfig { key_preset: "kitty", keys: [BtKeybind { chord: "ctrl+shift+t", action: "new_window" }] })
+    assert km_match_event(own, bt_press(2u32 | 8u32, 116i32), mac) == .Some(BtAction.NewWindow)
+}
+
+test "a theme file is read as Ghostty writes it and as Alacritty does" {
+    let ghostty = bt_parse_theme("background = 1d2021\nforeground = #ebdbb2\ncursor-color = #fe8019\npalette = 1=#cc241d\npalette = 9=#fb4934\n")
+    let alacritty = bt_parse_theme("[colors.primary]\nbackground = '#1d2021'\nforeground = '0xebdbb2'\n[colors.cursor]\ncursor = \"#fe8019\"\n[colors.normal]\nred = '#cc241d'\n[colors.bright]\nred = '#fb4934'\n")
+    for got in [ghostty, alacritty] {
+        let t = got ?? ui.terminal.Theme.light()
+        assert t.bg == bt_hex(0x1d2021u32) && t.fg == bt_hex(0xebdbb2u32) && t.cursor == bt_hex(0xfe8019u32)
+        assert t.ansi[1u64] == bt_hex(0xcc241du32) && t.ansi[9u64] == bt_hex(0xfb4934u32)
+        // What the file leaves out is the dark theme's.
+        assert t.ansi[2u64] == ui.terminal.Theme.dark().ansi[2u64]
+    }
+    assert bt_parse_theme("foreground = #ffffff\n") is .None
+}
+
+test "a pasted theme page or file page becomes the address of the file" {
+    assert bt_theme_url("https://terminalcolors.com/themes/tomorrow/night-eighties/") == "https://terminalcolors.com/downloads/ghostty/tomorrow-night-eighties"
+    assert bt_theme_name_of("https://terminalcolors.com/themes/tomorrow/night-eighties/") == "tomorrow-night-eighties"
+    assert bt_theme_url("https://github.com/o/r/blob/main/a/b.toml") == "https://raw.githubusercontent.com/o/r/main/a/b.toml"
+    assert bt_theme_name_of("/x/y/gruvbox.toml") == "gruvbox"
+}

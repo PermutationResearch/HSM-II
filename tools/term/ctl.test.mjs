@@ -410,3 +410,48 @@ test("dropped paths land at the prompt, each as one word", { skip }, async (t) =
   m.ok("type", "1.1", "", "--enter");
   await shows(m, "1.1", "[/tmp/a b][/tmp/it's]");
 });
+
+test("settings, shortcuts of one and several presses, and recording one", { skip }, async (t) => {
+  const m = machine(t);
+  await m.start();
+  const config = path.join(m.root, "config/bterm/config.toml");
+  const written = () => readFileSync(config, "utf8");
+  m.ok("set", "new_tabs_in_home", "true");
+  assert.match(written(), /new_tabs_in_home = true/);
+  const before = m.panes().length;
+  m.ok("bind", "ctrl+b>c", "new_tab");
+  m.ok("press", "ctrl+b>c");
+  await until(() => m.panes().length === before + 1, "the tab of ctrl+b>c");
+  assert.match(written(), /"ctrl\+b>c" = "new_tab"/);
+  m.ok("unbind", "ctrl+b>c");
+  m.ok("press", "ctrl+b>c");
+  assert.equal(m.panes().length, before + 1);
+  m.ok("record", "new_tab");
+  m.ok("press", "ctrl+a>n");
+  assert.match(m.ok("toast"), /ctrl\+a>n/);
+  m.ok("press", "enter");
+  assert.match(written(), /"ctrl\+a>n" = "new_tab"/);
+  m.ok("press", "ctrl+a>n");
+  await until(() => m.panes().length === before + 2, "the tab of the recorded keys");
+  assert.equal(m.ctl("bind", "cmd+y", "no_such_action").status, 1);
+  m.ok("set", "key_preset", "tmux");
+  m.ok("press", "ctrl+b>shift+5");
+  await until(() => m.panes().length === before + 3, "tmux's split");
+});
+
+test("a theme of one's own is imported from a file and chosen", { skip }, async (t) => {
+  const m = machine(t);
+  await m.start();
+  const source = path.join(m.root, "campfire.conf");
+  writeFileSync(source, "background = #1d2021\nforeground = #ebdbb2\npalette = 1=#cc241d\n");
+  assert.equal(m.ok("theme", "import", source), "campfire");
+  assert.match(m.ok("theme", "colors"), /background 29 32 33/);
+  assert.match(m.ok("theme", "list"), /^campfire \*$/m);
+  m.ok("theme", "set", "Blood Dark");
+  assert.doesNotMatch(m.ok("theme", "colors"), /background 29 32 33/);
+  m.ok("theme", "set", "campfire");
+  assert.match(m.ok("theme", "colors"), /background 29 32 33/);
+  assert.equal(m.ctl("theme", "set", "nothing").status, 1);
+  writeFileSync(source, "hello\n");
+  assert.equal(m.ctl("theme", "import", source).status, 1);
+});

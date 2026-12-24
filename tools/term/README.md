@@ -59,6 +59,16 @@ It takes `bterm` from a clone of github.com/anomalyco/blood in
 - The command list also goes to any pane of another window or session: type part
   of its folder, title, tab or session, or `running`. `bterm ctl find` does the
   same.
+- A shortcut may be several presses in a row, written `ctrl+b>c`. The palette's
+  "Record a Shortcut" takes an action's name, then the presses, then Enter.
+  `bterm ctl bind KEYS ACTION` and `unbind KEYS` do the same.
+- `key_preset = "tmux"`, `"kitty"` or `"cmux"` lays that terminal's usual keys
+  over ours. Your own `[keys]` win.
+- A theme of your own is a Ghostty or Alacritty colour file in the `themes`
+  folder beside the settings. `bterm ctl theme import SOURCE` takes a file, a
+  web address, a GitHub file page or a terminalcolors.com theme page.
+  `theme list` and `theme set NAME` choose.
+- `bterm ctl set KEY VALUE` changes a setting and it applies at once.
 - `new_tabs_in_home = true` in the settings file starts new tabs and splits in
   your home folder.
 - Scripts and agents tell the running app what to do with `bterm ctl`: list,

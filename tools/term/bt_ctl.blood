@@ -30,6 +30,13 @@ priv const BT_CTL_HELP: str = "Tells the running Blood Terminal what to do.
   bterm ctl drop [--pane PANE] PATH...           put paths at the prompt
   bterm ctl session list | new NAME | switch NAME | rename NAME | close NAME | lock | unlock
   bterm ctl do ACTION                            an action of the keys, such as toggle_split_zoom
+  bterm ctl set KEY VALUE                        change a setting, as in the settings file
+  bterm ctl bind KEYS ACTION | unbind KEYS       a shortcut; KEYS may be several, as ctrl+b>c
+  bterm ctl press KEYS                           as if pressed in the window
+  bterm ctl record ACTION                        the next presses, then Enter, are its shortcut
+  bterm ctl toast                                what the window says at the moment
+  bterm ctl theme list | set NAME | colors       the colours
+  bterm ctl theme import FILE|URL [--name NAME]  a Ghostty or Alacritty scheme
   bterm ctl quit
 
 PANE and W are numbers that `ls` shows; a tab N counts from 1.
@@ -249,7 +256,7 @@ priv fn bt_focused_text(app: BtApp, win_id: u64) -> str {
 }
 
 /// One command of `bterm ctl`.
-priv fn bt_ctl_run(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64) -> Result<str, str> needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+priv fn bt_ctl_run(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64) -> Result<str, str> needs { web.Web, ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
     let (words, program) = bt_split_words(asked.words.view_of())
     if words.is_empty() { return bt_refuse(BT_CTL_HELP) }
     let verb: str = words.try_remove(0u64) ?? ""
@@ -440,6 +447,38 @@ priv fn bt_ctl_run(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64) -
             if !bt_drop_into(mut app, at, pane, words.view_of(), mux, now_ns) { return bt_refuse("its program has ended") }
             bt_done("")
         },
+        "set" => {
+            if words.len() != 2u64 { return bt_refuse("set KEY VALUE") }
+            let text: bool = !(words[1u64] == "true" || words[1u64] == "false" || (try std.num.parse_f64(words[1u64])) is .Ok(_))
+            match bt_set(mut app, win_id, words[0u64], words[1u64], text, mux, now_ns) { .Ok(_) => bt_done(""), .Err(why) => bt_refuse(why.clone()) }
+        },
+        "bind" | "unbind" => {
+            if words.len() != (if verb == "bind" { 2u64 } else { 1u64 }) { return bt_refuse("bind KEYS ACTION | unbind KEYS") }
+            match bt_bind(mut app, win_id, words[0u64], if verb == "bind" { words[1u64].clone() } else { "unbind" }, mux, now_ns) { .Ok(_) => bt_done(""), .Err(why) => bt_refuse(why.clone()) }
+        },
+        "press" => {
+            for part in bt_sequence_parts(first) {
+                let chord: BtChord = km_parse_chord(part, app.platform) ?? return bt_refuse("$part is not a key")
+                let shift: u32 = if chord.shift { 2u32 } else { 0u32 }
+                let alt: u32 = if chord.alt { 4u32 } else { 0u32 }
+                // Which bit Ctrl and Cmd are depends on the platform.
+                let mac: bool = app.platform is ui.terminal.HostPlatform.MacOs
+                let ctrl: u32 = if chord.ctrl { if mac { 8u32 } else { 1u32 } } else { 0u32 }
+                let cmd_key: u32 = if chord.super_key { if mac { 1u32 } else { 8u32 } } else { 0u32 }
+                let ev: ui.engine.HostEvent = ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: shift | alt | ctrl | cmd_key, a: chord.key, b: 0i32, t_ns: now_ns }
+                let _ = bt_handle_host_event(mut app, win_id, ev, "", mux, now_ns)
+            }
+            bt_done("")
+        },
+        "record" => {
+            let texts: Vec<str> = Vec.new<str>()
+            if km_parse_action(first, mut texts) is .None { return bt_refuse("$first is not an action") }
+            app.extra.recording = first.clone()
+            app.extra.recorded.clear()
+            bt_done("")
+        },
+        "toast" => bt_done("${app.wins[wi].model.toast}\n"),
+        "theme" => bt_ctl_theme(mut app, win_id, words.view_of(), mux, now_ns),
         "session" => bt_ctl_session(mut app, win_id, words.view_of(), mux, now_ns),
         "do" => {
             let texts: Vec<str> = Vec.new<str>()
@@ -487,6 +526,44 @@ priv fn bt_ctl_session(mut app: BtApp, win_id: u64, words: [str], mux: view BtMu
     match went { .Ok(_) => bt_done(""), .Err(why) => bt_refuse(why.clone()) }
 }
 
+priv fn bt_ctl_theme(mut app: BtApp, win_id: u64, words: [str], mux: view BtMux, now_ns: u64) -> Result<str, str> needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let verb: str = if words.is_empty() { "list" } else { words[0u64].clone() }
+    let name: str = if words.len() > 1u64 { words[1u64].clone() } else { "" }
+    match verb {
+        "list" => {
+            let all: Vec<str> = Vec.new<str>()
+            for t in BT_THEME_NAMES { all.push(t.clone()) }
+            for t in bt_custom_themes(app.cfg_store.path) { all.push(t.clone()) }
+            let out: str = ""
+            for t in all { out.push("$t${if t == app.cfg.theme { " *" } else { "" }}\n") }
+            bt_done(out)
+        },
+        "set" => {
+            if bt_theme_index(name) is .None && !bt_has_name(bt_custom_themes(app.cfg_store.path).view_of(), name) { return bt_refuse("there is no theme $name") }
+            match bt_set(mut app, win_id, "theme", name, true, mux, now_ns) { .Ok(_) => bt_done(""), .Err(why) => bt_refuse(why.clone()) }
+        },
+        // What the client read, to be saved and shown.
+        "add" => {
+            if words.len() != 3u64 { return bt_refuse("theme import FILE|URL [--name NAME]") }
+            if bt_parse_theme(words[2u64]) is .None { return bt_refuse("that is not a Ghostty or Alacritty colour scheme") }
+            if !bt_theme_name_ok(name) { return bt_refuse("$name cannot name a theme") }
+            let saved: str = if bt_theme_index(name) is .Some(_) { "$name-imported" } else { name }
+            let dir: str = bt_themes_dir(app.cfg_store.path)
+            let _ = try std.sys.Fs.make_dir_all(dir)
+            bt_write_file(std.path.join(dir, saved), words[2u64])
+            match bt_set(mut app, win_id, "theme", saved, true, mux, now_ns) { .Ok(_) => bt_done("$saved\n"), .Err(why) => bt_refuse(why.clone()) }
+        },
+        "colors" => {
+            let wi: u64 = bt_find_win_idx(app.wins.view_of(), win_id) ?? return bt_refuse("there is no window")
+            let pi: u64 = bt_active_index(app, wi) ?? return bt_refuse("there is no pane")
+            let bg: ui.terminal.Srgb = app.wins[wi].model.panes[pi].state.theme.bg
+            let fg: ui.terminal.Srgb = app.wins[wi].model.panes[pi].state.theme.fg
+            bt_done("background ${bg.r} ${bg.g} ${bg.b}\nforeground ${fg.r} ${fg.g} ${fg.b}\n")
+        },
+        _ => bt_refuse("theme list | set NAME | colors | import FILE|URL [--name NAME]"),
+    }
+}
+
 /// Opens the door `bterm ctl` asks through, once there is a window to be woken.
 priv fn bt_ctl_listen(mut app: BtApp) needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Unix, std.os.Libc, std.Log } {
     if app.extra.dir.is_empty() || app.wins.is_empty() { return }
@@ -504,7 +581,7 @@ priv fn bt_ctl_listen(mut app: BtApp) needs { ui.WindowHost, std.sys.Fs, std.sys
 }
 
 /// Answers whoever waits at the door.
-priv fn bt_ctl_serve(mut app: BtApp, mux: view BtMux, now_ns: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+priv fn bt_ctl_serve(mut app: BtApp, mux: view BtMux, now_ns: u64) needs { web.Web, ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
     if app.extra.door < 0i32 { return }
     while keep.visitor(app.extra.door) is .Some(who) {
         let read = try std.json.decode<BtAsk>(std.text.from_utf8_lossy(who.body.view_of()))
@@ -528,12 +605,32 @@ priv fn bt_ctl_client(words: [str]) -> u8 needs { std.sys.Env, std.sys.Stdio, st
     let asked: BtAsk = BtAsk { cwd: std.sys.Env.var("PWD") ?? "" }
     let wait: bool = false
     let past: bool = false
+    // A scheme to import is read here, where the person's files and network are.
+    if words.len() >= 3u64 && words[0u64] == "theme" && words[1u64] == "import" {
+        let source: str = words[2u64].clone()
+        let name: str = if words.len() == 5u64 && words[3u64] == "--name" { words[4u64].clone() } else { bt_theme_name_of(source) }
+        let text: str = if source.contains("://") {
+            let cmd: std.sys.Command = std.sys.command("curl")
+            cmd.args = ["-fsSL", "--max-time", "20", bt_theme_url(source)]
+            let got: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+            if got is .Some(out) { out.stdout.clone() } else { std.sys.Stdio.eprintln("bterm: cannot fetch $source"); return 1u8 }
+        } else {
+            std.sys.Fs.read_text(source) ?? { std.sys.Stdio.eprintln("bterm: cannot read $source"); return 1u8 }
+        }
+        asked.words = ["theme", "add", name, text]
+        return bt_ctl_send(asked, false)
+    }
     for w in words {
         if w == "--" { past = true }
         if !past && w == "--wait" && words[0u64] == "open" { wait = true } else { asked.words.push(w.clone()) }
     }
     // `keep` names each program it holds, which is how a shell knows its pane.
     if asked.words.len() == 1u64 && asked.words[0u64] == "whoami" { asked.words.push(std.sys.Env.var("KEEP_NAME") ?? "") }
+    bt_ctl_send(asked, wait)
+}
+
+/// Hands one request to the running terminal and says what came back.
+priv fn bt_ctl_send(asked: BtAsk, wait: bool) -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.os.Libc } {
     let path: str = std.path.join(bt_state_dir(), "control.sock")
     let got = try keep.ask_door(path, std.json.encode(asked))
     let (done, text) = match got {

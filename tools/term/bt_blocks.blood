@@ -167,3 +167,17 @@ priv fn bt_exec_pane_action(mut app: BtApp, win_id: u64, action: BtAction, mux: 
         _ => {},
     }
 }
+
+/// Gives the keyboard to the next pane of the tab (`step` 1) or the one before (0).
+priv fn bt_focus_step(mut app: BtApp, win_id: u64, step: u64, mux: view BtMux, now_ns: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.Log } {
+    let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return }
+    if app.wins[wi].model.ws.active >= app.wins[wi].model.ws.tabs.len() { return }
+    let panes: Vec<PaneId> = ly_tab_panes(app.wins[wi].model.ws.tabs[app.wins[wi].model.ws.active])
+    let here: PaneId = ly_active_pane(app.wins[wi].model.ws) ?? return
+    for i in 0u64..panes.len() {
+        if panes[i] != here { continue }
+        let n: u64 = panes.len()
+        bt_go_to(mut app, wi, panes[if step == 1u64 { (i + 1u64) % n } else { (i + n - 1u64) % n }], mux, now_ns)
+        return
+    }
+}
