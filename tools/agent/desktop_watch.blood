@@ -144,7 +144,7 @@ int main(int argc, char **argv) {
   pid_t owner = atoi(argv[2]);
   CGEventMask mask = CGEventMaskBit(kCGEventKeyDown) | CGEventMaskBit(kCGEventLeftMouseDown) | CGEventMaskBit(kCGEventRightMouseDown) | CGEventMaskBit(kCGEventOtherMouseDown) | CGEventMaskBit(kCGEventScrollWheel);
   CFMachPortRef tap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionListenOnly, mask, heard, NULL);
-  if (!tap) { fprintf(stderr, "macOS has not allowed this terminal under Privacy & Security > Input Monitoring\n"); return 1; }
+  if (!tap) { fprintf(stderr, "PermissionDenied: macOS has not allowed this terminal under Privacy & Security > Input Monitoring\n"); return 1; }
   CFRunLoopSourceRef source = CFMachPortCreateRunLoopSource(NULL, tap, 0);
   CFRunLoopAddSource(CFRunLoopGetCurrent(), source, kCFRunLoopCommonModes);
   CGEventTapEnable(tap, true);
@@ -251,7 +251,7 @@ priv fn cannot_listen() -> str needs { Machine } {
     } else {
         "macOS has not given the Input Monitoring permission to ${mac_terminal()}: turn it on in System Settings > Privacy & Security > Input Monitoring, then quit ${mac_terminal()} and open it again"
     }
-    "no input is sent, because your own mouse and keyboard cannot be listened to. $need. To send input without this protection (Escape and your own keys will not stop it): agent config computer.unwatched_input true"
+    "PermissionDenied: no input is sent, because your own mouse and keyboard cannot be listened to. $need. To send input without this protection (Escape and your own keys will not stop it): agent config computer.unwatched_input true"
 }
 
 /// Sends real input once the person has left things alone, and stops sending

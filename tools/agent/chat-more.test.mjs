@@ -419,7 +419,9 @@ test("in a terminal the tree is searched, labelled and followed", async (t) => {
   const r = await l.type(
     [
       ["› ", "/tree\r"],
-      ["Go to", "L"],
+      // It opens on the branches, as omp's does; Alt-A shows every place.
+      ["showing branches", "\u001ba"],
+      ["showing all", "L"],
       ["none takes it away", "mine\r"],
       ["[mine]", "three"],
       ["three", "\r"],
@@ -431,6 +433,10 @@ test("in a terminal the tree is searched, labelled and followed", async (t) => {
     l.last(),
   );
   assert.equal(r.code, 0, r.err + r.out);
+  // Both branches can be seen before any filter is changed: where each ends.
+  const opened = r.out.slice(r.out.indexOf("showing branches"), r.out.indexOf("showing all"));
+  assert.match(opened, /agent: B2/);
+  assert.match(opened, /agent: A3/);
   assert.deepEqual(contents(l.asked.at(-1)), ["one", "A1", "two", "A2", "three!"]);
 });
 

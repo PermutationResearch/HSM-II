@@ -144,3 +144,17 @@ test("the likely next question stands in the empty line, if that is on", async (
   await s.see(/› run the tests/);
   assert.match(l.asked[1].body.messages[0].content, /what the person may well ask next/);
 });
+
+test("spelling.autocorrect and emojiAutocomplete work under omp's names", async (t) => {
+  const l = await lab(t, []);
+  set(l, {}, { spelling: { autocorrect: true }, emojiAutocomplete: false });
+  const s = await typing(t, l, ...chat(l));
+  await s.see(/›/);
+  s.type("see teh ");
+  await s.see(/see the /);
+  s.type("\u0015:rock");
+  await new Promise((r) => {
+    setTimeout(r, 300);
+  });
+  assert.ok(!s.all().includes("🚀"), "no emoji offered");
+});

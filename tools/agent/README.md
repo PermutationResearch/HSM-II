@@ -594,10 +594,14 @@ talk. A chat on another computer uses them with a provider of this kind:
 }
 ```
 
-Over a plain `http://` address (a tunnel such as WireGuard), its requests after
-the first upload only what changed, through `/v1/tunnel`;
-`providers.delta_tunnel` set to `false` turns that off. The tunnel's frames are
-our own, so it works between our chat and our gateway only.
+Its requests after the first upload only what changed, through `/v1/tunnel`
+(over `https://` this needs OpenSSL's `openssl`); `providers.delta_tunnel` set to
+`false` turns that off. The tunnel's frames are our own, so it works between our
+chat and our gateway only.
+
+Stopping an answer, or a chat that is killed, ends the request at the model's
+server, so no more is generated. A server that has not begun to write when its
+chat is killed outright, without the tunnel, is noticed at its next piece.
 
 `--clients` names more tokens, each for some models and accounts. Only the
 SHA-256 of a token is in the file, which is read again for each request:
@@ -1220,7 +1224,10 @@ An IDA `.i64` or `.idb` opens under the `ida` backend, a `.bndb` under `binja`.
 Edits left alone for ten seconds are saved when the database is next used. With
 `ghidra.download` true and no Ghidra here, you are asked, then Ghidra and a JDK
 are fetched from their own releases, checked against the checksums those give,
-and kept in the state folder (stand-in servers only so far).
+and kept in the state folder. With `JAVA_HOME` set, that JDK is used and only
+Ghidra is fetched; Ghidra 12.2 wants JDK 25. `exec` then needs `python3-venv`
+(Debian, Ubuntu). Ghidra from its real release has been run on Linux; the JDK
+only from stand-in servers, as Adoptium's service was offline on 2026-12-24.
 
 Not there, compared with omp: IDA,
 Binary Ninja and Ghidra analyse again for each view; with binutils and Ghidra
@@ -1267,7 +1274,7 @@ finds faults is not measured.
 move, drag, type, keys, scroll, wait, list and focus windows, and the clipboard.
 It also reads the text on the screen with where it is (`ocr`), lists what
 programs tell screen readers and presses, focuses or fills those elements
-(`tree`, `act`), works with one window or display (`window`, `displays`), and
+(`tree`, `act`, which also clicks and types at an element), works with one window or display (`window`, `displays`), and
 clicks and types into a window that is behind (`background`), shows a part at
 full size (`zoom`), holds keys or a button down (`hold`), finds elements by
 their words (`find`), and lists and starts programs (`apps`, `launch`). A click

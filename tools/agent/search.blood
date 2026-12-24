@@ -6,23 +6,23 @@ namespace agent
 // settings; a project cannot choose where our questions go.
 
 /// Those we ask with a key or an address of the person's, best first.
-priv const ENGINES: [str; 19] = ["searxng", "brave", "tavily", "exa", "perplexity", "tinyfish", "sofya", "firecrawl", "keenable", "jina", "kagi", "parallel", "anthropic", "ollama", "zai", "synthetic", "mojeek", "hackernews", "duckduckgo"]
+priv const ENGINES: [str; 22] = ["searxng", "brave", "tavily", "exa", "perplexity", "tinyfish", "sofya", "firecrawl", "keenable", "jina", "kagi", "parallel", "anthropic", "ollama", "zai", "synthetic", "mojeek", "deepseek", "openai", "gemini", "hackernews", "duckduckgo"]
 /// Those that answer without one.
 priv const KEYLESS: [str; 6] = ["duckduckgo", "exa", "parallel", "firecrawl", "keenable", "hackernews"]
 
-priv struct WebReply { said: str = "", hits: Vec<WebHit> = [] }
+pub struct WebReply { said: str = "", hits: Vec<WebHit> = [] }
 
 /// What one search was asked, and how.
-priv struct WebAsk { query: str, n: u64, seconds: u64, set: Settings, tune: WebTune = WebTune {} }
+pub struct WebAsk { query: str, n: u64, seconds: u64, set: Settings, tune: WebTune = WebTune {} }
 
-priv fn env_key(names: [str]) -> str needs { std.sys.Env } {
+pub fn env_key(names: [str]) -> str needs { std.sys.Env } {
     for n in names { if std.sys.Env.var(n) is .Some(v) && !v.is_empty() { return v } }
     ""
 }
 
-priv fn head(name: str, value: str) -> str fails { Failed } { "header = \"$name: ${key_only(value)?}\"\n" }
+pub fn head(name: str, value: str) -> str fails { Failed } { "header = \"$name: ${key_only(value)?}\"\n" }
 
-priv const AS_JSON: str = "header = \"Content-Type: application/json\"\n"
+pub const AS_JSON: str = "header = \"Content-Type: application/json\"\n"
 
 /// The key or address that `engine` would be asked with; empty if there is none.
 priv fn WebAsk.has(a: WebAsk, engine: str) -> str needs { std.sys.Env } {
@@ -44,6 +44,10 @@ priv fn WebAsk.has(a: WebAsk, engine: str) -> str needs { std.sys.Env } {
         "zai" => env_key(["ZAI_API_KEY"]),
         "synthetic" => env_key(["SYNTHETIC_API_KEY"]),
         "mojeek" => env_key(["MOJEEK_API_KEY"]),
+        // As with Anthropic: a chat's key is used for searching only when the engine is named.
+        "deepseek" => env_key(["DEEPSEEK_SEARCH_API_KEY"]),
+        "openai" => env_key(["OPENAI_SEARCH_API_KEY"]),
+        "gemini" => env_key(["GEMINI_SEARCH_API_KEY"]),
         _ => "",
     }
 }
@@ -78,7 +82,7 @@ priv fn WebAsk.chain(a: WebAsk, keyless: bool) -> Vec<str> needs { std.sys.Env }
 }
 
 /// Where a service is: ours, unless the person put another address in its place.
-priv fn WebAsk.at(a: WebAsk, engine: str, usual: str) -> (str, bool) {
+pub fn WebAsk.at(a: WebAsk, engine: str, usual: str) -> (str, bool) {
     if a.set.value("web", "urls") is .Some(v) {
         let given = text_at(v, engine)
         if !given.is_empty() { return (std.text.trim_matches(given, "/").clone(), true) }
@@ -182,6 +186,7 @@ priv fn Shop.ask_engine(s: Shop, a: WebAsk, engine: str, keyless: bool) -> WebRe
     let f = WebReply {}
     let key = a.has(engine)
     if engine == "anthropic" && key.is_empty() { key = env_key(["ANTHROPIC_API_KEY"]) }
+    if key.is_empty() { key = start_search_key(engine) }
     if key.is_empty() && !(keyless && one_of(KEYLESS, engine)) { fail Failed { why: if engine == "searxng" { "set searxng.endpoint to its address" } else if one_of(KEYLESS, engine) { "it has no key, and web.keyless is off" } else { "it has no key" } } }
     let q = std.json.encode(a.query)
     let n = a.n
@@ -244,6 +249,9 @@ priv fn Shop.ask_engine(s: Shop, a: WebAsk, engine: str, keyless: bool) -> WebRe
             }
         },
         "anthropic" => s.claude_search(a, key, mut f)?,
+        "deepseek" => s.start_deepseek_search(a, key, mut f)?,
+        "openai" => s.start_openai_search(a, key, mut f)?,
+        "gemini" => s.start_gemini_search(a, key, mut f)?,
         "ollama" => {
             let (base, near) = a.at(engine, "https://ollama.com/api")
             hits_from((s.fetch("$base/web_search", "$AS_JSON$bearer", "{\"query\":$q,\"max_results\":${std.num.min(n, 10)}}", near, a.seconds)?).1, ["results"], mut f.hits)

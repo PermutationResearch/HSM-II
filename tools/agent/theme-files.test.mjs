@@ -40,3 +40,22 @@ test("without 24 bits the nearest of the 256 colours is used", async (t) => {
   const out = await said(t, { COLORTERM: "", COLORFGBG: "15;0" });
   assert.ok(out.includes(ESC + "[38;5;111mcode"), out);
 });
+
+test("theme.light is used where the terminal says its background is light", async (t) => {
+  const l = await lab(t, [{ say: "see `code` here" }]);
+  mkdirSync(join(l.root, "config", "themes"), { recursive: true });
+  writeFileSync(join(l.root, "config", "themes", "mine.json"), JSON.stringify(THEME));
+  writeFileSync(
+    join(l.root, "config", "config.json"),
+    JSON.stringify({ theme: { light: "mine" } }),
+  );
+  const r = await l.type(
+    [
+      [PROMPT, "go\r"],
+      ["tokens", "\x04", 0.8],
+    ],
+    { COLORTERM: "truecolor", COLORFGBG: "0;15" },
+  );
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.ok(r.out.includes(ESC + "[38;2;122;162;247mcode"), r.out);
+});

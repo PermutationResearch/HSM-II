@@ -62,6 +62,9 @@ pub struct View {
     pub pieces: u64 = 0
     pub first_piece: i64 = 0
     pub cache_marked: bool = false
+    /// Every message of the turn, for `speech.mode`; its thoughts too.
+    pub all_said: str = ""
+    pub reads_thoughts: bool = false
     /// Seconds without a word before the working line says who is waited for.
     pub status_delay: i64 = 60
     /// The full screen as the person has it, during a turn.
@@ -132,6 +135,7 @@ pub fn View.begin(mut v: View) needs { std.sys.Clock, std.sys.Tty } {
     v.last = ""
     v.pieces = 0
     v.first_piece = 0
+    v.all_said = ""
 }
 
 priv const FRAMES: [str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
@@ -190,6 +194,7 @@ priv fn View.wipe(mut v: View) needs { std.sys.Stdio, std.sys.Fs } fails { Faile
 
 pub fn View.think(mut v: View, text: str) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } fails { Failed } {
     if !text.is_empty() { v.counted_piece() }
+    if v.reads_thoughts { v.all_said.push(text) }
     if !text.is_empty() { v.tells(Fed { kind: "thought", text: text.clone() }) }
     if !(v.wire is .None) { if !v.hush { v.event("thought", text, "")? }; return }
     if v.thoughts && !v.hush && !v.spoke && !text.is_empty() {
@@ -215,6 +220,7 @@ pub fn View.speak(mut v: View, text: str) needs { std.sys.Stdio, std.sys.Fs, std
     if !v.spoke { v.say("\n")?; v.paint = Paint { cols: v.paint.cols, links: v.paint.links, urls: v.paint.urls, claimed: v.paint.claimed.clone() }; v.last = "" }
     v.spoke = true
     v.last.push(text)
+    v.all_said.push(text)
     v.say(v.paint.feed(text))?
 }
 
@@ -222,6 +228,8 @@ pub fn View.speak(mut v: View, text: str) needs { std.sys.Stdio, std.sys.Fs, std
 pub fn View.rest(mut v: View) needs { std.sys.Stdio, std.sys.Fs } fails { Failed } {
     if !(v.wire is .None) { v.spoke = false; return }
     v.wipe()?
+    // Messages of a turn are read as separate lines.
+    if v.spoke { v.all_said.push("\n") }
     if v.spoke { v.spoke = false; v.say("${v.paint.end()}\n")? }
     // A hidden thought ends its line before what follows.
     if !v.thought.is_empty() { v.note_down("$MUSE\n$MARK_END") }
