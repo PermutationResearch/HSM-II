@@ -297,7 +297,7 @@ priv fn Mind.local_with(m: Mind, s: Shop, prompt: str, talk: str, budget: f64, s
         if cost > budget { trouble = "the budget is spent"; break }
         if over_budget(m.how.soft, round) { trouble = "it used half as many requests again as task.soft_request_budget allows"; break }
         if budget_note(m.how.soft, round) is .Some(note) { messages.push("{\"role\":\"user\",\"content\":${std.json.encode(note)}}") }
-        shorten(mut messages)
+        let _ = shorten(mut messages)
         let answer = m.post(messages, tools, left.to_u64())?
         cost += cost_of(choice, answer.usage) ?? 0.0
         let content = answer.said.clone()
@@ -348,23 +348,27 @@ pub fn tool_message(id: str, text: str, sees: bool, mut pictures: Vec<str>) -> s
     "{\"role\":\"tool\",\"tool_call_id\":${std.json.encode(id)},\"content\":${std.json.encode(shown)}}"
 }
 
-priv fn shorten(mut messages: Vec<str>) {
+priv fn shorten(mut messages: Vec<str>) -> bool {
     let total: u64 = 0
     for m in messages { total += m.len() }
     let k: u64 = 0
+    let first = messages.len()
     while total > MOST_TALK && k + 10 < messages.len() {
         let end = std.text.find(messages[k], "\",\"content\":") ?? messages[k].len()
         if messages[k].starts_with("{\"role\":\"tool\"") && end < messages[k].len() {
             let short = "${messages[k][0..end]}\",\"content\":\"[dropped to save room; ask again if you need it]\"}"
             total = total - messages[k].len() + short.len()
-            messages[k] = short
+            if messages[k] != short { messages[k] = short; first = std.num.min(first, k) }
         } else if messages[k].starts_with("{\"role\":\"user\",\"content\":[{\"type\":\"image_url\"") {
             let short: str = "{\"role\":\"user\",\"content\":\"[a picture, dropped to save room]\"}"
             total = total - messages[k].len() + short.len()
             messages[k] = short
+            first = std.num.min(first, k)
         }
         k += 1
     }
+    unsign(mut messages, first)
+    first < messages.len()
 }
 
 /// Asks with curl, which has a tested TLS and tries again when the server is

@@ -1,0 +1,77 @@
+namespace agent
+
+// Claude and OpenAI sign their thoughts over all that was before them: the
+// system prompt, the tools and every earlier message. So a talk only grows.
+// The system prompt and tools it began with are sent again and again, what
+// changes in them is said at the end, and where an earlier message must change
+// after all, the thoughts after it are taken out.
+
+@derive(std.Json)
+priv struct Ground { system: str = "", told: str = "", tools: str = "" }
+
+priv const THOUGHTS_OF_OTHERS: [str; 3] = ["thinking", "redacted_thinking", "reasoning"]
+
+pub fn signed(messages: [str]) -> bool {
+    for x in messages { if x.contains(",\"native\":") && (x.contains("\"signature\"") || x.contains("\"redacted_thinking\"") || x.contains("\"encrypted_content\"")) { return true } }
+    false
+}
+
+/// Takes the signed thoughts, not the text or the calls, out of the messages
+/// from `from` on.
+pub fn unsign(mut messages: Vec<str>, from: u64) {
+    for k in from..messages.len() {
+        if !messages[k].contains(",\"native\":") { continue }
+        let v = std.json.Value.parse(messages[k]) ?? continue
+        let native = dig(v, ["native"])
+        let kept: Vec<str> = []
+        let reasoning = false
+        let taken = false
+        for p in parts_of(dig(native, ["parts"])) {
+            let kind = text_at(p, "type")
+            if one_of(THOUGHTS_OF_OTHERS, kind) { taken = true; if kind == "reasoning" { reasoning = true } } else { kept.push(p.encode()) }
+        }
+        if !taken { continue }
+        // OpenAI wants a call that names itself to come with its reasoning.
+        if reasoning { kept = [changed(std.json.Value.parse(x) ?? std.json.Value.Null, "id", .None) for x in kept] }
+        messages[k] = changed(v, "native", .Some(changed(native, "parts", .Some("[${std.text.join(kept, ",")}]"))))
+    }
+}
+
+priv fn Mind.ground(m: Mind) -> Ground needs { std.sys.Fs } { std.json.decode<Ground>(std.sys.Fs.read_text(std.path.join(m.desk, "ground")) ?? "{}") ?? Ground {} }
+
+priv fn Mind.keep_ground(m: Mind, g: Ground) needs { std.sys.Fs } { let _ = try std.sys.Fs.write_atomic(std.path.join(m.desk, "ground"), std.json.encode(g)) }
+
+priv fn text_of_message(message: str) -> str { text_at(std.json.Value.parse(message) ?? std.json.Value.Null, "content") }
+
+/// Before a question: the message that says how the instructions changed, if
+/// they did and the ones of the beginning must stay.
+pub fn Mind.changed_orders(m: Mind, messages: [str]) -> Option<str> needs { std.sys.Fs } {
+    let g = m.ground()
+    if !signed(messages) || g.told.is_empty() || g.told == messages[0] { return .None }
+    g.told = messages[0].clone()
+    m.keep_ground(g)
+    .Some("{\"role\":\"user\",\"content\":${std.json.encode("[Your instructions have changed since this talk began. From here on they are these:]\n\n${text_of_message(messages[0])}")}}")
+}
+
+priv fn tool_names(tools: str) -> Vec<str> { [text_at(dig(t, ["function"]), "name") for t in parts_of(std.json.Value.parse("[$tools]") ?? std.json.Value.Null)] }
+
+/// What goes out for this request: the messages, after the system prompt the
+/// talk began with, and the tools it began with. A tool that is new cannot be
+/// added without giving up the thoughts so far.
+pub fn Mind.as_begun(m: Mind, mut messages: Vec<str>, tools: str) -> (Vec<str>, str) needs { std.sys.Fs } {
+    let g = m.ground()
+    let held = signed(messages) && !g.system.is_empty()
+    if held {
+        let had = tool_names(g.tools)
+        let new = false
+        for n in tool_names(tools) { if !had.contains(n) { new = true } }
+        if new { unsign(mut messages, 1); held = false }
+    }
+    if !held {
+        g = Ground { system: messages[0].clone(), told: messages[0].clone(), tools: tools.clone() }
+        m.keep_ground(g)
+    }
+    let out: Vec<str> = [x.clone() for x in messages]
+    out[0] = g.system.clone()
+    (out, g.tools.clone())
+}

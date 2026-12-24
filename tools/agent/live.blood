@@ -51,6 +51,11 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
     me.others = me.chain_of(m.others)?
     let pruned_from: u64 = 0
     if me.how.room.on && me.used() > me.room { me.make_room(s, mut messages, mut v)? }
+    if shorten(mut messages) { me.save_talk(messages)? }
+    if me.changed_orders(messages) is .Some(note) {
+        append(kept, "$note\n")?
+        messages.push(note)
+    }
     let asked = "{\"role\":\"user\",\"content\":${std.json.encode(prompt)}}"
     messages.push(asked.clone())
     // Written with the first answer, so that what is kept can always be sent.
@@ -67,17 +72,18 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
     for _ in 0..MOST_CALLS {
         // Not between a question and its first answer: that is kept as one.
         if unsaved.is_empty() { me.within()? }
-        shorten(mut messages)
+        if shorten(mut messages) && unsaved.is_empty() { me.save_talk(messages)? }
         v.tick()?
         if Addons.on() { tools = "${s.functions(far)}${context_offer(s)}" }
         let _ = ext_emit(m.desk, "turn_start", "{}")?
+        let (going, offered) = me.as_begun(mut messages, tools)
         let got = if ext_hears(m.desk, "context") {
-            let all: Vec<str> = [std.json.encode(x) for x in messages]
+            let all: Vec<str> = [std.json.encode(x) for x in going]
             let r = ext_emit(m.desk, "context", "{\"messages\":[${std.text.join(all, ",")}]}")?
             let sent: Vec<str> = []
             for x in parts_of(dig(r, ["messages"])) { sent.push(x.as_str() ?? "") }
-            try me.stream(if sent.is_empty() { messages } else { sent }, tools, me.others.len() > 0, mut v)
-        } else { try me.stream(messages, tools, me.others.len() > 0, mut v) }
+            try me.stream(if sent.is_empty() { going } else { sent }, offered, me.others.len() > 0, mut v)
+        } else { try me.stream(going, offered, me.others.len() > 0, mut v) }
         if got is .Err(e) && !retried && too_long(e.why) {
             retried = true
             if !unsaved.is_empty() { append(kept, unsaved)?; unsaved = "" }

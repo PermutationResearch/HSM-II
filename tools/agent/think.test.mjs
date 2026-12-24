@@ -9,6 +9,7 @@ import { once } from "node:events";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { lab, typing } from "./chat-bench.mjs";
+import { speak } from "./speakers.mjs";
 
 const put = (root, files) => {
   for (const [name, text] of Object.entries(files)) {
@@ -541,3 +542,135 @@ test("an OpenRouter route is named beside the model", async (t) => {
   await l.pipe("a\n", "--model", "openrouter/x/y");
   assert.equal(asked[0].model, "x/y:nitro");
 });
+
+/**
+ * A server that keeps what was before each thought it signs, as the real ones
+ * do, and notes every thought that comes back after something else.
+ */
+async function signing(t, api, config, steps) {
+  const made = new Map();
+  const bad = [];
+  const asked = [];
+  const same = (x) => JSON.stringify(x, (key, v) => (key === "cache_control" ? undefined : v));
+  const thought = (p) => ["thinking", "redacted_thinking", "reasoning"].includes(p.type);
+  const signature = (p) => p.signature ?? p.encrypted_content;
+  /** The system prompt, tools and messages without thoughts; the thoughts and where they were. */
+  const parted = (body) => {
+    const thoughts = [];
+    const messages = [];
+    for (const m of api === "anthropic" ? body.messages : body.input) {
+      if (thought(m)) {
+        thoughts.push([signature(m), messages.length]);
+        continue;
+      }
+      if (api !== "anthropic") {
+        const { id, ...rest } = m;
+        messages.push(rest);
+        continue;
+      }
+      for (const p of m.content) if (thought(p)) thoughts.push([signature(p), messages.length]);
+      messages.push({ ...m, content: m.content.filter((p) => !thought(p)) });
+    }
+    return { head: same([body.system ?? body.instructions, body.tools]), messages, thoughts };
+  };
+  const server = createServer(async (req, res) => {
+    const text = (await req.setEncoding("utf8").toArray()).join("");
+    if (req.method === "GET" || /count/u.test(req.url)) return res.end('{"data":[]}');
+    const body = JSON.parse(text);
+    asked.push(body);
+    const now = parted(body);
+    // A request without tools is aside from the talk: it keeps nothing.
+    if (body.tools) {
+      let last = null;
+      for (const [sig, at] of now.thoughts) {
+        const was = made.get(sig);
+        if (was.head !== now.head) bad.push([asked.length, sig, "system or tools"]);
+        else if (was.messages !== same(now.messages.slice(0, at)))
+          bad.push([asked.length, sig, "an earlier message"]);
+        else if (last && was.after !== last) bad.push([asked.length, sig, "one left out before"]);
+        last = sig;
+      }
+    }
+    const step = steps[asked.length - 1] ?? { say: "ok" };
+    const out = speak[api](step, asked.length, body.stream);
+    for (const m of out.matchAll(/"(?:signature|encrypted_content)":"([^"]+)"/gu))
+      made.set(m[1], {
+        head: now.head,
+        messages: same(now.messages),
+        after: now.thoughts.at(-1)?.[0],
+      });
+    res.end(out);
+  }).listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const url = `http://127.0.0.1:${server.address().port}/v1`;
+  const l = await set(
+    t,
+    { providers: { it: { url, api, key_env: "AGENT_API_KEY" } }, ...config },
+    [],
+  );
+  const model = api === "anthropic" ? "it/claude-opus-5-6" : "it/gpt-6.2";
+  return {
+    ...l,
+    asked,
+    bad,
+    held: () => parted(asked.at(-1)).thoughts.length,
+    run: (input, ...more) => l.pipe(input, "--model", model, ...more),
+  };
+}
+
+const step = (k, more) => ({ think: `thought ${k}`, ...more });
+const big = "a line of the file\n".repeat(200);
+
+for (const api of ["anthropic", "responses"]) {
+  test(`${api}: changed instructions and words leave the thoughts standing`, async (t) => {
+    const l = await signing(t, api, {}, [
+      step(1, { calls: [read("greet.txt")] }),
+      step(2, { say: "A" }),
+      step(3, { say: "B" }),
+      step(4, { say: "C" }),
+      step(5, { say: "D" }),
+    ]);
+    put(l.root, { "src/AGENTS.md": "OLD-RULE" });
+    await l.run("a\n/plan look\nultrathink orchestrate\n", "--helpers", "2");
+    put(l.root, { "src/AGENTS.md": "NEW-RULE" });
+    const r = await l.run("e\n", "--resume", "last", "--helpers", "2");
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(l.bad, []);
+    assert.equal(l.held(), 4, "the earlier thoughts are still sent");
+    assert.match(JSON.stringify(l.asked.at(-1)), /instructions have changed[^]*NEW-RULE/);
+  });
+
+  test(`${api}: what makes room takes the thoughts after it, not the words`, async (t) => {
+    for (const compaction of [
+      { threshold_tokens: 20, method_order: ["shake"], keep_recent_tokens: 1 },
+      { threshold_tokens: 20, method_order: ["soft"], keep_recent_tokens: 300 },
+    ]) {
+      const l = await signing(t, api, { compaction }, [
+        step(1, { calls: [read("big.txt")] }),
+        step(2, { calls: [read("greet.txt")] }),
+        step(3, { say: "KEPT-WORDS" }),
+        step(4, { say: "SUMMARY" }),
+        step(5, { say: "B" }),
+        step(6, { say: "C" }),
+      ]);
+      put(l.root, { "src/big.txt": big });
+      const r = await l.run("a\nb\nc\n");
+      assert.equal(r.code, 0, r.err);
+      assert.deepEqual(l.bad, [], JSON.stringify(compaction));
+    }
+  });
+
+  test(`${api}: a new tool gives up the thoughts so far and keeps the talk`, async (t) => {
+    const l = await signing(t, api, {}, [step(1, { say: "A" }), step(2, { say: "B" })]);
+    await l.run("a\n");
+    await l.run("b\n", "--resume", "last", "--helpers", "2");
+    assert.deepEqual(l.bad, []);
+    assert.equal(l.held(), 0);
+    assert.match(JSON.stringify(l.asked.at(-1).tools), /"crew"/);
+    assert.match(JSON.stringify(l.asked.at(-1)), /"A"/);
+  });
+}

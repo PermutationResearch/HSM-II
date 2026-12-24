@@ -43,7 +43,7 @@ pub fn Mind.sum_up(m: Mind, how: str, keep: u64, mut messages: Vec<str>, mut v: 
     while cut < messages.len() && role_of(messages[cut]) == "tool" { cut += 1 }
     if cut < 3 { return false }
     let head: Vec<str> = [x.clone() for x in messages[0..cut]]
-    shorten(mut head)
+    let _ = shorten(mut head)
     v.say("${DIM}summing up the beginning$OFF\n")?
     let before = ext_emit(m.desk, "session_before_compact", "{\"customInstructions\":${std.json.encode(how)}}")?
     if (dig(before, ["cancel"]).as_bool() ?? false) { v.say("${DIM}an extension stopped the summing up$OFF\n")?; Addons.note("kept", "yes"); return false }
@@ -61,6 +61,8 @@ pub fn Mind.sum_up(m: Mind, how: str, keep: u64, mut messages: Vec<str>, mut v: 
     let text = if text_at(before, "summary").is_empty() { writer.aside_answer(head, question, mut v)? } else { text_at(before, "summary") }
     let new: Vec<str> = [messages[0].clone(), "{\"role\":\"user\",\"content\":${std.json.encode(summed(text))}}"]
     for x in messages[cut..messages.len()] { new.push(x.clone()) }
+    // Their thoughts were made with the old beginning before them.
+    unsign(mut new, 1)
     m.write_talk(new)?
     messages = new
     let _ = ext_emit(m.desk, "session_compact", "{\"compactionEntry\":{\"summary\":${std.json.encode(text)}}}")?
