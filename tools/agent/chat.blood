@@ -70,7 +70,7 @@ pub fn chat_here(w: Wish) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, std
 priv fn told(w: Wish, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, wanted: std.sync.Shared<std.sync.Atomic<bool>>) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed } {
     let folder: std.sync.Shared<std.sync.Mutex<str>> = std.sync.Shared.new_mutex("")
     defer std.sync.Shared.release_mutex(move folder)
-    try { provide { Halt.Key(wanted, typed), Person.Here(folder, typed) } { chats(w, typed, true)? } } catch {
+    try { provide { Halt.Key(wanted, typed, folder), Person.Here(folder, typed) } { chats(w, typed, true)? } } catch {
         std.sys.IoError { kind, path } => fail Failed { why: "$path: ${kind.message()}" },
         Failed { why } => fail Failed { why },
     }
@@ -188,6 +188,12 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
     let v = view_here.clone()
     let reach = match t.kept.network { .None => "no network", .Local => "this computer only", .All => "full network" }
     v.say("$DIM${if t.kept.model.is_empty() { "the engine's own model" } else { plain(t.kept.model) }} in ${t.kept.root} · $reach${if t.shop.looking { " · plan mode" } else { "" }} · /help$OFF\n")?
+    if streamed(t.kept.root) || !t.set.word("", "collab", "auto", "off").is_empty() && t.set.word("", "collab", "auto", "off") != "off" {
+        v.feed = std.path.join(t.mind.desk, "feed.jsonl")
+        let _ = try std.sys.Fs.write_atomic(v.feed, "")
+        let word = t.set.word("", "collab", "auto", "off")
+        if word != "off" { if (try t.share_live(word == "view", "", false)) is .Err(e) { v.say("$DIM${plain(e.why)}$OFF\n")? } }
+    }
     let had = exchanges(t.name)
     let past: Vec<str> = []
     if v.screen { past = asked_before(t.kept.root) }
@@ -242,6 +248,7 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
         if (try t.learn(mut v)) is .Err(e) { v.say("${DIM}nothing kept: ${plain(e.why)}$OFF\n")? }
     }
     tell("clear", "", false)
+    let _ = t.end_live()
     let _ = try std.sys.Fs.remove(std.path.join(t.mind.desk, "open"))
     t.shop.end_jobs()
     for x in t.shop.end_crew() { v.say("${DIM}not merged: $x; see `checkout diff $x`$OFF\n")? }
@@ -335,6 +342,7 @@ pub fn Talk.turn(mut t: Talk, text: str, mut v: View) needs { Machine, std.sys.S
     let brief = "${if t.kept.brief.is_empty() { "" } else { "${summed(t.kept.brief)}\n\n" }}${if t.kept.other_way.is_empty() { "" } else { "[We also went another way from here, and left it. What came of it:]\n\n${t.kept.other_way}\n\n" }}"
     let prompt = "$brief${k.reminder()}${t.shop.crew_news()}${t.shop.job_news()}${if t.directing() { DIRECTING } else { "" }}${if t.shop.looking { PLANNING } else { "" }}$text${t.attached(text, v)?}${if std.text.lower(text).contains("orchestrate") && t.shop.may_use("crew") && t.shop.helpers.most > 0 { ORCHESTRATE } else { "" }}"
     tell("working", text, false)
+    v.tells(Fed { kind: "ask", text: text.clone(), who: guest_of(t.mind.desk, text) })
     t.shop.keep_file("asking", text)?
     if v.screen {
         // For commands that get the screen.
@@ -359,9 +367,10 @@ pub fn Talk.turn(mut t: Talk, text: str, mut v: View) needs { Machine, std.sys.S
         .Ok(note) => {
             if !brief.is_empty() { t.kept.brief = ""; t.kept.other_way = ""; t.settle()? }
             v.say("$DIM${v.took()}${if note.is_empty() { "" } else { " · $note" }}${if t.shop.looking { " · plan mode" } else { "" }}${t.running()}$OFF\n")?
+            v.tells(Fed { kind: "done", text: t.foot() })
             tell("done", text, v.long())
         },
-        .Err(e) => { v.rest()?; v.trouble = e.why.clone(); v.say("$RED${plain(e.why)}$OFF\n")?; tell("error", text, v.long()) },
+        .Err(e) => { v.rest()?; v.trouble = e.why.clone(); v.say("$RED${plain(e.why)}$OFF\n")?; v.tells(Fed { kind: "error", text: e.why.clone() }); tell("error", text, v.long()) },
     }
     append(std.path.join(t.mind.desk, "turns.jsonl"), "${std.json.encode(Exchange { asked: text.clone(), said: v.last.clone(), at, era })}\n")?
     let _ = try std.sys.Fs.remove(std.path.join(t.mind.desk, "asking"))

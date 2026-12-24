@@ -72,13 +72,17 @@ pub fn letters(at: str) -> Vec<(str, Ask)> needs { std.sys.Fs } {
 /// The person at this terminal, whose keys `typed` keeps.
 pub layer Person.Here(folder: view std.sync.Shared<std.sync.Mutex<str>>, typed: view std.sync.Shared<std.sync.Mutex<Vec<u8>>>): Person needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc } {
     fn there() -> bool { true }
-    fn ask(q: Ask) -> Option<str> { put_question(q, typed) }
+    fn ask(q: Ask) -> Option<str> {
+        let at = ""
+        std.sync.Shared.with_mutex(folder) { mut f => { at = f.clone() } }
+        put_question(q, typed, at)
+    }
     fn at(given: str) { std.sync.Shared.with_mutex(folder) { mut f => { f = given.clone() } } }
     fn attend() {
         let at = ""
         std.sync.Shared.with_mutex(folder) { mut f => { at = f.clone() } }
         // No answer is an answer too: whoever asked waits for it.
-        for x in letters(at) { let _ = try std.sys.Fs.write_atomic("${x.0}.answer", put_question(x.1, typed) ?? "") }
+        for x in letters(at) { let _ = try std.sys.Fs.write_atomic("${x.0}.answer", put_question(x.1, typed, at) ?? "") }
     }
     fn sent() -> Option<str> {
         let line: Option<str> = .None
@@ -115,13 +119,21 @@ priv fn first_sent(mut keys: Vec<u8>) -> Option<str> {
 }
 
 /// Shows a question and waits. The first keys of the answer are what the
-/// person types from now on: what was typed before was not meant for it.
-priv fn put_question(q: Ask, typed: view std.sync.Shared<std.sync.Mutex<Vec<u8>>>) -> Option<str> needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc } {
+/// person types from now on: what was typed before was not meant for it. If the
+/// chat is shared, a guest may answer first.
+priv fn put_question(q: Ask, typed: view std.sync.Shared<std.sync.Mutex<Vec<u8>>>, at: str) -> Option<str> needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc } {
     if !q.job.is_empty() { lend_keys(q.job, q.text); return .Some("done") }
     let show: str = "\r\x1b[2K\x1b[33m?\x1b[0m ${std.text.replace(plain(q.text), "\n", "\r\n  ")}\r\n"
     for k in 0..q.choices.len() { show.push("  ${k + 1}  ${plain(q.choices[k])}\r\n") }
     show.push(if q.kind == "allow" { "\x1b[2m  y yes · a always this · n no, or say why not\x1b[0m\r\n" } else if q.choices.is_empty() { "" } else { "\x1b[2m  a number, or your own words\x1b[0m\r\n" })
     if (try std.sys.Stdio.write_out("$show\x07\x1b[?2004h")) is .Err(_) { return .None }
+    let open = std.path.join(at, "asked.json")
+    let far = std.path.join(at, "asked.answer")
+    let shared = !at.is_empty() && (std.sys.Fs.exists(std.path.join(at, "feed.jsonl")) ?? false)
+    if shared {
+        let _ = try std.sys.Fs.remove(far)
+        let _ = try std.sys.Fs.write_atomic(open, std.json.encode(Fed { kind: "question", text: q.text.clone(), tool: q.kind.clone(), id: "${std.sys.Clock.wall().ns}", choices: q.choices.clone() }))
+    }
     let line = Line.with([])
     let said: Option<str> = .None
     let up: u64 = 0
@@ -136,7 +148,7 @@ priv fn put_question(q: Ask, typed: view std.sync.Shared<std.sync.Mutex<Vec<u8>>
         let got = try std.sys.read_fd_within(0, "the terminal", mut bytes, 200_000_000, true)
         match got {
             .Ok(n) => if n == 0 { break },
-            .Err(e) => if e.kind is .TimedOut { line.settle(); continue } else { break },
+            .Err(e) => if e.kind is .TimedOut { line.settle(); if shared && file_text(far) is .Some(text) { said = .Some(chosen(q, std.text.trim(text))); break }; continue } else { break },
         }
         // One key is enough for leave.
         let one = std.text.from_utf8_lossy(bytes.view_of())
@@ -148,6 +160,7 @@ priv fn put_question(q: Ask, typed: view std.sync.Shared<std.sync.Mutex<Vec<u8>>
             _ => {},
         }
     }
+    if shared { let _ = try std.sys.Fs.remove(open); let _ = try std.sys.Fs.remove(far) }
     let _ = try std.sys.Stdio.write_out("${if said is .Some(s) && s.len() == 1 { s.clone() } else { "" }}\r\n\x1b[?2004l")
     said
 }

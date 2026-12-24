@@ -115,9 +115,11 @@ priv fn sql_value(v: std.json.Value) -> str {
 /// Places the person wants closed to the tools: `"chat": {"closed": [...]}`.
 /// A project can close more. If the settings cannot be read, all is closed.
 pub fn Shop.closed(s: Shop) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
-    let out: Vec<str> = []
+    // There from the start, so that no job sees it made.
+    let _ = try std.sys.Fs.make_dir_all(rooms_folder())
+    let out: Vec<str> = [std.sys.Fs.resolve(rooms_folder()) ?? rooms_folder()]
     let set = try settings(s.root, "")
-    let .Ok(have) = set else { return [s.root.clone()] }
+    let .Ok(have) = set else { return [s.root.clone(), out[0].clone()] }
     for p in have.stricter("closed") {
         let at = if p.starts_with("~/") { std.path.join(std.sys.Env.var("HOME") ?? "/", p[2..p.len()].clone()) } else if p.starts_with("/") { p.clone() } else { std.path.join(s.root, p) }
         out.push(std.sys.Fs.resolve(at) ?? if at.ends_with("/") { at[0..at.len() - 1].clone() } else { at })

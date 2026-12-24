@@ -1,6 +1,6 @@
 namespace agent
 
-priv const ORDERS: [(str, str); 73] = [
+priv const ORDERS: [(str, str); 76] = [
     ("/model", "what this server offers; with a name, use that model"),
     ("/think", "how much to think, such as low or high"),
     ("/plan", "look and plan, with the files locked; /go ends it"),
@@ -72,6 +72,9 @@ priv const ORDERS: [(str, str); 73] = [
     ("/dictate", "speak instead of typing, with a program of yours"),
     ("/trust", "ask again whether to start the MCP servers this project names"),
     ("/restart", "read all settings and instructions again"),
+    ("/collab", "share this chat live: view for a link that only looks, stop, status, list, or a relay"),
+    ("/join", "take part in a chat that somebody shares: /join LINK"),
+    ("/leave", "stop sharing this chat"),
     ("/help", "this"),
     ("/quit", "leave (also Ctrl-D)"),
 ]
@@ -86,6 +89,14 @@ pub fn Talk.command(mut t: Talk, word: str, rest: str, mut v: View) -> Then need
     match word {
         "/quit" | "/exit" => return .Leave,
         "/help" => t.help(v)?,
+        "/collab" => t.collab(rest, mut v)?,
+        "/leave" => t.collab("stop", mut v)?,
+        "/join" => {
+            if !v.screen { fail Failed { why: "use: agent join LINK" } }
+            for s in shared_now() { if s.desk == t.mind.desk { fail Failed { why: "this chat is shared itself; /leave first" } } }
+            let _ = link_of(rest, t.set.word("", "collab", "relay", ""))?
+            hand_over("${quoted(t.mind.me)} join", rest)?
+        },
         "/chats" => t.list(rest, v)?,
         "/tree" => { let way = t.tree(rest, mut v)?; if !way.nowhere() { return .Go { way } } },
         "/label" => t.label(rest)?,
@@ -146,6 +157,13 @@ pub fn Talk.command(mut t: Talk, word: str, rest: str, mut v: View) -> Then need
             let _ = try std.sys.Fs.remove(std.path.join(t.mind.desk, "talk.jsonl"))
             let _ = try std.sys.Fs.remove(std.path.join(t.mind.desk, "todo.json"))
             t.settle()?
+            t.shop.keep_file("forgotten", "${exchanges(t.name).len()}")?
+            // Who has the old link does not see the new talk.
+            if t.end_live() {
+                v.feed = ""
+                let word = t.set.word("", "collab", "auto", "off")
+                if word != "off" { v.feed = std.path.join(t.mind.desk, "feed.jsonl"); let _ = t.share_live(word == "view", "", false)? }
+            }
             v.say("${DIM}forgotten$OFF\n")?
         },
         "/compact" => t.compact(rest, mut v)?,

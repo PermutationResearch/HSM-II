@@ -247,6 +247,43 @@ newest additions, for a proxy that refuses them. With Anthropic itself, a reques
 that Claude declines goes to the model Anthropic picks instead; `"request":
 {"fallbacks": null}` turns that off.
 
+#### Sharing a chat while it goes on
+
+`/collab` shares the chat you are in. It shows two links and a code for a phone:
+one link to work along, one that only looks. A guest opens it in a browser, or
+with `agent join LINK`; `/join LINK` does that from inside a chat.
+
+    /collab [view] [RELAY]           share; `view` gives only the link that looks
+    /collab status|stop|list         who is there; end it; what else is shared
+    agent collab list [--json]       every shared chat of this computer, without links
+    agent collab link ID [--view]    the link of one
+    agent relay [--bind ADDRESS]     a meeting place for chats of several computers
+    agent stream [--title TEXT]      show every chat started in this folder, to look at
+
+Guests see all that was said and what comes: answers, thoughts, tools and the
+helpers. Who has the whole link may ask, stop the agent, answer its questions,
+give leave for a command, and steer or stop helpers. Commands (`/...`, `!...`)
+stay with you. The whole link is as good as your keyboard: give it only to
+people you would let sit there.
+
+Everything is sealed with AES-256-GCM before it leaves. The key is behind the
+`#` of the link, which nobody sends, so the relay cannot read what it passes on;
+it sees when something is sent, and how much. It keeps a room until the relay
+ends. Without a relay of your own (`collab.relay`), the chat starts one that only
+this computer reaches; `collab.bind` and `collab.address` open it to others. A
+browser opens a shared chat only over https, or from this computer. We run no
+public relay.
+
+`collab.auto` (`view` or `control`) shares every chat from its start, and
+`collab.name` is what others call you. A new link comes with `/new` and with
+every other chat.
+
+`agent stream` is for an audience: they see what your terminal shows, and talk
+with each other and with you, but cannot write into a chat. Keys, values from
+`.env` files, and lines that give a value to something named like a secret are
+hidden, as is what fits a pattern in `stream.hide`. A secret it has never seen
+the like of is shown.
+
 #### The gateway
 
 `agent gateway` lets other programs use your models without ever seeing a key.

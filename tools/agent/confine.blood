@@ -37,8 +37,10 @@ pub layer Halt.Told(folder: str, owner: i32): Halt needs { std.sys.Fs, Posix } {
 
 /// Ctrl-C asks. The keyboard must be in raw mode, where it is a key like the
 /// others; those are kept in `typed` for the next prompt.
-pub layer Halt.Key(wanted: view std.sync.Shared<std.sync.Atomic<bool>>, typed: view std.sync.Shared<std.sync.Mutex<Vec<u8>>>): Halt needs { std.os.Libc } {
+pub layer Halt.Key(wanted: view std.sync.Shared<std.sync.Atomic<bool>>, typed: view std.sync.Shared<std.sync.Mutex<Vec<u8>>>, folder: view std.sync.Shared<std.sync.Mutex<str>>): Halt needs { std.os.Libc, std.sys.Fs } {
     fn asked() -> bool {
+        // A guest of a shared chat may ask, too.
+        if stopped_from_afar(folder) { std.sync.Shared.with(wanted) { w => std.sync.Atomic.store(w, true, .Release) } }
         let got = std.bytes.Bytes.new()
         let read = try std.sys.read_fd_within(0, "the terminal", mut got, 0, true)
         if read is .Ok(n) && n > 0 {
@@ -48,7 +50,13 @@ pub layer Halt.Key(wanted: view std.sync.Shared<std.sync.Atomic<bool>>, typed: v
         }
         std.sync.Shared.with(wanted) { w => std.sync.Atomic.load(w, .Acquire) }
     }
-    fn rearm() { std.sync.Shared.with(wanted) { w => std.sync.Atomic.store(w, false, .Release) } }
+    fn rearm() { let _ = stopped_from_afar(folder); std.sync.Shared.with(wanted) { w => std.sync.Atomic.store(w, false, .Release) } }
+}
+
+priv fn stopped_from_afar(folder: view std.sync.Shared<std.sync.Mutex<str>>) -> bool needs { std.sys.Fs } {
+    let at = ""
+    std.sync.Shared.with_mutex(folder) { mut f => { at = f.clone() } }
+    !at.is_empty() && (try std.sys.Fs.remove(std.path.join(at, "halt"))) is .Ok(_)
 }
 
 pub extern service Posix {
@@ -131,6 +139,7 @@ priv fn rules(network: Network, looking: bool, also: u64, closed: u64) -> str {
   (subpath (string-append (param "HOME") "/.claude"))
   (subpath (string-append (param "HOME") "/.codex"))
   (subpath (string-append (param "HOME") "/.omp"))
+  (subpath (string-append (param "HOME") "/.local/share/agent/secrets"))
   (subpath (string-append (param "HOME") "/Library/Keychains"))
   (literal (string-append (param "HOME") "/.claude.json"))
   (literal (string-append (param "HOME") "/.netrc"))

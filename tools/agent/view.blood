@@ -37,6 +37,18 @@ pub struct View {
     /// What the tools answered in full, the newest last.
     pub cards: Vec<str> = []
     priv card: str = ""
+    /// Where what happens is written down for those who share the chat.
+    pub feed: str = ""
+}
+
+/// Writes down one thing that happened, for others who look on.
+pub fn View.tells(v: View, f: Fed) needs { std.sys.Fs } {
+    if v.feed.is_empty() || v.hush { return }
+    let _ = try {
+        let fd = std.sys.Fs.open(v.feed, .Append)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, "${std.json.encode(f)}\n")?
+    } catch { std.sys.IoError { .. } => {} }
 }
 
 pub fn View.hushed(v: View) -> View { View { hush: true, ..v.clone() } }
@@ -115,7 +127,8 @@ priv fn View.wipe(mut v: View) needs { std.sys.Stdio } fails { Failed } {
     if v.musing { v.musing = false; v.say("$OFF\n")? }
 }
 
-pub fn View.think(mut v: View, text: str) needs { std.sys.Stdio } fails { Failed } {
+pub fn View.think(mut v: View, text: str) needs { std.sys.Stdio, std.sys.Fs } fails { Failed } {
+    if !text.is_empty() { v.tells(Fed { kind: "thought", text: text.clone() }) }
     if !(v.wire is .None) { if !v.hush { v.event("thought", text, "")? }; return }
     if v.thoughts && !v.hush && !v.spoke && !text.is_empty() {
         if !v.musing { v.wipe()?; v.musing = true; v.say("\n$DIM")? }
@@ -126,7 +139,8 @@ pub fn View.think(mut v: View, text: str) needs { std.sys.Stdio } fails { Failed
     if v.thought.len() > 2_000 { v.thought = last_columns(v.thought, 500) }
 }
 
-pub fn View.speak(mut v: View, text: str) needs { std.sys.Stdio } fails { Failed } {
+pub fn View.speak(mut v: View, text: str) needs { std.sys.Stdio, std.sys.Fs } fails { Failed } {
+    if !text.is_empty() { v.tells(Fed { kind: "text", text: text.clone() }) }
     if v.hush { v.last.push(text); return }
     if !(v.wire is .None) { if !v.spoke { v.last = "" }; v.spoke = true; v.last.push(text); v.event("text", text, "")?; return }
     if !v.spoke && std.text.trim(text).is_empty() { return }
@@ -149,7 +163,8 @@ pub fn View.rest(mut v: View) needs { std.sys.Stdio } fails { Failed } {
 @derive(std.Json)
 priv struct Seen { command: str = "", path: str = "", query: str = "", pattern: str = "", summary: str = "", old: str = "", new: str = "", content: str = "" }
 
-pub fn View.call(mut v: View, name: str, input: str) needs { std.sys.Stdio } fails { Failed } {
+pub fn View.call(mut v: View, name: str, input: str) needs { std.sys.Stdio, std.sys.Fs } fails { Failed } {
+    v.tells(Fed { kind: "tool", text: input.clone(), tool: name.clone() })
     v.rest()?
     if !(v.wire is .None) {
         v.calls += 1
@@ -180,7 +195,8 @@ pub fn View.took(v: View) -> str needs { std.sys.Clock } {
     if s < 60 { "${s}s" } else { "${s / 60}m ${s % 60}s" }
 }
 
-pub fn View.result(mut v: View, name: str, text: str) needs { std.sys.Stdio } fails { Failed } {
+pub fn View.result(mut v: View, name: str, text: str) needs { std.sys.Stdio, std.sys.Fs } fails { Failed } {
+    v.tells(Fed { kind: "result", text: clip(text, 40_000), tool: name.clone() })
     if !(v.wire is .None) { v.event("result", text, ",\"tool\":${std.json.encode(name)}")?; return }
     v.wipe()?
     if v.cards.len() >= 50 { let _ = try v.cards.remove(0) }
@@ -207,7 +223,7 @@ priv fn first_lines(text: str, most: u64) -> Vec<str> {
 }
 
 /// The end of an earlier chat, to pick up the thread.
-pub fn View.recall(mut v: View, x: Exchange) needs { std.sys.Stdio, std.sys.Clock, std.sys.Tty } fails { Failed } {
+pub fn View.recall(mut v: View, x: Exchange) needs { std.sys.Stdio, std.sys.Clock, std.sys.Tty, std.sys.Fs } fails { Failed } {
     v.say("${DIM}› ${plain(clip(x.asked, 400))}$OFF\n")?
     if x.said.is_empty() { return }
     v.begin()

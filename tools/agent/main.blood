@@ -336,6 +336,51 @@ priv enum Command {
         regenerate: bool = false,
         json: bool = false,
     },
+    /// Take part in a chat somebody shares, by its link.
+    Join {
+        @cli.Command(positional: true)
+        link: str,
+        @cli.Command(help: "What the others call you")
+        name: str = "",
+    },
+    /// The chats this computer shares: list, or link ID for the link of one.
+    Collab {
+        @cli.Command(positional: true)
+        what: str = "list",
+        @cli.Command(positional: true)
+        id: str = "",
+        @cli.Command(help: "The link that only looks")
+        view: bool = false,
+        json: bool = false,
+    },
+    /// Show the chats you start in this folder to anybody with the link, who can only look and talk.
+    Stream {
+        title: str = "",
+        @cli.Command(help: "The relay; one of your own if left out")
+        server: str = "",
+        @cli.Command(help: "Where a relay of your own listens; 127.0.0.1:0 if left out")
+        bind: str = "",
+        dir: str = ".",
+    },
+    /// Where shared chats and their guests meet. It cannot read what it passes on.
+    Relay {
+        @cli.Command(help: "Where it listens")
+        bind: str = "127.0.0.1:7466",
+        trust_proxy_headers: bool = false,
+        @cli.Command(help: "It ends with this program")
+        owner: i64 = 0,
+    },
+    /// The program behind a shared chat; `/collab` starts it.
+    Room {
+        desk: str,
+        root: str,
+        id: str,
+        title: str = "",
+        relay: str = "",
+        web: str = "",
+        bind: str = "",
+        look: bool = false,
+    },
     /// Keeps keys and sign-ins for other computers: serve, token, login, logout, list, import, migrate, status.
     Broker {
         @cli.Command(positional: true)
@@ -544,6 +589,16 @@ priv fn run(c: Cli, me: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, 
         .Key { what, name, account } => manage_keys(what, name, account)?,
         .Gateway { what, bind, clients, no_auth, trust_proxy_headers, regenerate, json } => gateway(what, bind, clients, no_auth, trust_proxy_headers, regenerate, json, me)?,
         .Broker { what, name, account, bind, trust_proxy_headers, regenerate, via, dry_run, from_local, include_oauth, include_env, include_disabled, provider, json } => broker(BrokerWords { what: what.clone(), name: name.clone(), account: account.clone(), bind: bind.clone(), trust: trust_proxy_headers, again: regenerate, json, via: via.clone(), dry: dry_run, from_local, signs: include_oauth, env: include_env, provider: provider.clone(), off_too: include_disabled, me: me.clone() })?,
+        .Join { link, name } => join_cli(link, name)?,
+        .Collab { what, id, view: look, json } => collab_cli(what, id, look, json)?,
+        .Relay { bind, trust_proxy_headers, owner } => relay(bind, trust_proxy_headers, owner.to_i32())?,
+        .Room { desk, root, id, title, relay: at, web, bind, look } => hold_room(RoomWords { desk: desk.clone(), root: root.clone(), id: id.clone(), title: title.clone(), relay: at.clone(), web: web.clone(), bind: bind.clone(), look, stream: false, me: me.clone() })?,
+        .Stream { title, server, bind, dir } => {
+            let root = std.sys.Fs.resolve(dir)?
+            if streamed(root) { fail Failed { why: "$root is streamed already" } }
+            let set = settings(root, "")?
+            hold_room(RoomWords { desk: "", root: root.clone(), id: "stream-${Posix.pid()}", title: clip(if title.is_empty() { std.path.file_name(root) ?? "" } else { title.clone() }, 120), relay: relay_url(if server.is_empty() { set.word("", "stream", "relay", "") } else { server.clone() }), web: set.word("", "collab", "address", ""), bind: if bind.is_empty() { set.word("", "collab", "bind", "") } else { bind.clone() }, look: true, stream: true, me: me.clone(), hide: set.list("stream", "hide") })?
+        },
         .Usage { provider, json } => usage_left(provider, json)?,
         .Stats { days, json } => stats(days, json)?,
         .Bench { models, prompt, times, url } => bench(models, url, prompt, std.num.clamp(times, 1, 100), me)?,
@@ -566,7 +621,7 @@ priv fn run(c: Cli, me: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, 
 /// posting waits for a person, whose Ctrl-C must end it.
 priv fn stoppable(c: Cli, me: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, std.sys.Signals, std.os.Libc, std.sys.Random, std.sys.Net } fails { Failed, std.sys.IoError } {
     if c.command is .Sessions { what, .. } && one_of(["share", "record", "play"], what) { return run(c, me)? }
-    if c.command is .Chat { .. } | .Tools { .. } | .Post { .. } | .Config { .. } | .Key { .. } | .Mcp { .. } | .Pack { .. } | .Job { .. } | .Hand { .. } | .Shell { .. } | .Gateway { .. } | .Broker { .. } { return run(c, me)? }
+    if c.command is .Chat { .. } | .Tools { .. } | .Post { .. } | .Config { .. } | .Key { .. } | .Mcp { .. } | .Pack { .. } | .Job { .. } | .Hand { .. } | .Shell { .. } | .Gateway { .. } | .Broker { .. } | .Relay { .. } | .Room { .. } { return run(c, me)? }
     let watch = std.sys.Signals.open([.Int, .Term, .Hup])?
     defer { let _ = try std.sys.Signals.close(move watch) }
     let wanted = std.sync.Shared.new_atomic(false)

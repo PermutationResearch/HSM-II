@@ -132,11 +132,13 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
         let answered = more.len()
         while next_post(m.desk) is .Some(line) {
             v.rest()?
+            v.tells(Fed { kind: "ask", text: line.clone(), who: guest_of(m.desk, line) })
             v.say("› ${plain(line)}\n")?
             more.push("{\"role\":\"user\",\"content\":${std.json.encode(line)}}")
         }
         while Person.sent() is .Some(line) {
             v.rest()?
+            v.tells(Fed { kind: "ask", text: line.clone() })
             v.say("› ${plain(line)}\n")?
             more.push("{\"role\":\"user\",\"content\":${std.json.encode(line)}}")
         }
@@ -283,7 +285,7 @@ priv fn Mind.hear_answer(m: Mind, mut child: std.sys.IoChild, mut a: Answer, mut
 }
 
 /// Adds one piece of an answer and shows it.
-priv fn Answer.add(mut a: Answer, piece: str, mut v: View) needs { std.sys.Stdio } fails { Failed } {
+priv fn Answer.add(mut a: Answer, piece: str, mut v: View) needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
     for x in a.take(piece) { if x.0 { a.said.push(x.1); v.speak(x.1)? } else { a.thought.push(x.1); v.think(x.1)? } }
 }
 
