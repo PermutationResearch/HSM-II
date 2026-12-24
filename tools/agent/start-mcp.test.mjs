@@ -1,0 +1,199 @@
+// The `mcp.*` settings: a window for starting, a stop when unused, news of
+// resources, an editor's servers, and many tools as one.
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import { BIN, lab } from "./chat-bench.mjs";
+
+const SERVER = `import { createInterface } from "node:readline";
+import { appendFileSync } from "node:fs";
+const say = (x) => console.log(JSON.stringify({ jsonrpc: "2.0", ...x }));
+const note = (x) => appendFileSync(process.env.NOTES, x + "\\n");
+note("start " + (process.env.WHO ?? ""));
+for await (const line of createInterface({ input: process.stdin })) {
+  const { id, method, params } = JSON.parse(line);
+  note(method + (params?.name ? " " + params.name + " " + JSON.stringify(params.arguments) : "") + (params?.uri ? " " + params.uri : ""));
+  if (id === undefined) continue;
+  const answer = (result) => say({ id, result });
+  if (method === "initialize")
+    setTimeout(() => answer({ protocolVersion: "2025-06-18", capabilities: { resources: { subscribe: true } } }), Number(process.env.DELAY ?? 0));
+  else if (method === "tools/list") answer({ tools: ["add", "say"].map((name) => ({ name, description: "Does " + name })) });
+  else if (method === "resources/list") answer({ resources: [{ uri: "note://one", name: "one" }] });
+  else if (method === "tools/call") {
+    answer({ content: [{ type: "text", text: "did " + params.name }] });
+    if (params.name === "add") say({ method: "notifications/resources/updated", params: { uri: "note://one" } });
+  } else answer({});
+}
+`;
+
+/** A chat's lab with these MCP servers on disk, by name, and these settings. */
+async function shop(t, steps, mcp = {}, servers = { my: {} }) {
+  const l = await lab(t, steps);
+  const notes = join(l.root, "notes");
+  writeFileSync(notes, "");
+  writeFileSync(join(l.root, "server.mjs"), SERVER);
+  writeFileSync(
+    join(l.root, "node_repl"),
+    `#!/bin/sh\nexec ${process.execPath} ${l.root}/server.mjs\n`,
+    { mode: 0o755 },
+  );
+  mkdirSync(l.env.AGENT_CONFIG, { recursive: true });
+  const entry = ([name, { env, ...more }]) => [
+    name,
+    {
+      command: process.execPath,
+      args: [join(l.root, "server.mjs")],
+      env: { NOTES: notes, WHO: name, ...env },
+      ...more,
+    },
+  ];
+  writeFileSync(
+    join(l.env.AGENT_CONFIG, "mcp.json"),
+    JSON.stringify({ mcpServers: Object.fromEntries(Object.entries(servers).map(entry)) }),
+  );
+  writeFileSync(join(l.env.AGENT_CONFIG, "config.json"), JSON.stringify({ mcp }));
+  const seen = () => readFileSync(notes, "utf8").trim().split("\n");
+  const count = (what) => seen().filter((x) => x.startsWith(what)).length;
+  const open = () => {
+    const child = spawn(BIN, ["chat", l.src, "--model", "m", "--url", l.url], { env: l.env });
+    let out = "";
+    for (const s of [child.stdout, child.stderr])
+      s.setEncoding("utf8").on("data", (x) => (out += x));
+    t.after(() => child.kill());
+    return {
+      say: (x) => child.stdin.write(`${x}\n`),
+      heard: async (what) => {
+        for (let k = 0; k < 400 && !what.test(out); k++)
+          await new Promise((r) => setTimeout(r, 25));
+        assert.match(out, what);
+      },
+      end: async () => {
+        child.stdin.end();
+        if (child.exitCode === null) await once(child, "exit");
+      },
+    };
+  };
+  const tools = (k) => l.asked[k].body.tools.map((x) => x.function.name);
+  return { ...l, seen, count, open, tools, notes };
+}
+
+const call = (name, args = {}) => ({ calls: [[name, args]] });
+
+test("a server past mcp.startupTimeoutMs is left out, and there the next time", async (t) => {
+  const l = await shop(
+    t,
+    [{ say: "ALPHA" }, { say: "BRAVO" }],
+    { startupTimeoutMs: 300 },
+    { slow: { env: { DELAY: "1500" } } },
+  );
+  const chat = l.open();
+  chat.say("first");
+  await chat.heard(/ALPHA/);
+  assert.ok(!l.tools(0).includes("slow__add"));
+  await new Promise((r) => setTimeout(r, 2500));
+  chat.say("second");
+  await chat.heard(/BRAVO/);
+  assert.ok(l.tools(1).includes("slow__add"), l.tools(1).join());
+  await chat.end();
+});
+
+test("mcp.idleStopMinutes stops a shared server, and the next turn starts it", async (t) => {
+  const l = await shop(t, [{ say: "ALPHA" }, { say: "BRAVO" }], { idleStopMinutes: 0.02 });
+  const chat = l.open();
+  chat.say("first");
+  await chat.heard(/ALPHA/);
+  await new Promise((r) => setTimeout(r, 7500));
+  chat.say("second");
+  await chat.heard(/BRAVO/);
+  assert.equal(l.count("start"), 2);
+  await chat.end();
+});
+
+test("a server our tools replace is skipped, unless mcp.builtinTransforms is off", async (t) => {
+  for (const [mcp, there] of [
+    [{}, false],
+    [{ builtinTransforms: false }, true],
+  ]) {
+    const l = await shop(t, [{ say: "ok" }], mcp);
+    writeFileSync(
+      join(l.env.AGENT_CONFIG, "mcp.json"),
+      JSON.stringify({
+        mcpServers: { repl: { command: join(l.root, "node_repl"), env: { NOTES: l.notes } } },
+      }),
+    );
+    await l.pipe("go\n");
+    assert.equal(l.tools(0).includes("repl__add"), there);
+  }
+});
+
+test("past mcp.namespaceThreshold a server's tools are one, and run as themselves", async (t) => {
+  const l = await shop(
+    t,
+    [call("my__tools", { tool: "say", arguments: { x: 7 } }), { say: "ok" }],
+    { namespaceThreshold: 1 },
+  );
+  await l.pipe("go\n");
+  assert.ok(l.tools(0).includes("my__tools"));
+  assert.ok(!l.tools(0).includes("my__say"));
+  assert.ok(l.seen().includes('tools/call say {"x":7}'), l.seen().join("\n"));
+});
+
+test("mcp.notifications tells the model which resources changed", async (t) => {
+  const l = await shop(t, [call("my__add"), { say: "ALPHA" }, { say: "BRAVO" }], {
+    notifications: true,
+  });
+  const chat = l.open();
+  chat.say("first");
+  await chat.heard(/ALPHA/);
+  chat.say("second");
+  await chat.heard(/BRAVO/);
+  assert.ok(l.seen().includes("resources/subscribe note://one"));
+  assert.match(
+    JSON.stringify(l.asked[2].body.messages),
+    /resources that changed[^"]*my: note:\/\/one/,
+  );
+  await chat.end();
+});
+
+test("an editor's session takes its servers, and from disk only mcp.acpServers", async (t) => {
+  for (const [named, disk] of [
+    [[], false],
+    [["my"], true],
+  ]) {
+    const l = await shop(t, [{ say: "ok" }], { acpServers: named });
+    const child = spawn(BIN, ["chat", l.src, "--model", "m", "--url", l.url, "--acp"], {
+      env: l.env,
+    });
+    t.after(() => child.kill());
+    let out = "";
+    child.stdout.setEncoding("utf8").on("data", (x) => (out += x));
+    const send = (id, method, params) =>
+      child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+    const answered = async (id) => {
+      for (let k = 0; k < 600; k++) {
+        const line = out.split("\n").find((x) => x.includes(`"id":${id},`));
+        if (line) return JSON.parse(line);
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      assert.fail(out);
+    };
+    send(1, "initialize", { protocolVersion: 1, clientCapabilities: {} });
+    await answered(1);
+    const theirs = {
+      name: "ed",
+      command: process.execPath,
+      args: [join(l.root, "server.mjs")],
+      env: [{ name: "NOTES", value: l.notes }],
+    };
+    send(2, "session/new", { cwd: l.src, mcpServers: [theirs] });
+    const session = (await answered(2)).result.sessionId;
+    send(3, "session/prompt", { sessionId: session, prompt: [{ type: "text", text: "go" }] });
+    await answered(3);
+    assert.ok(l.tools(0).includes("ed__add"), l.tools(0).join());
+    assert.equal(l.tools(0).includes("my__add"), disk);
+    child.stdin.end();
+  }
+});

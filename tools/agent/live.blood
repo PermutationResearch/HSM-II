@@ -56,6 +56,10 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
         append(kept, "$note\n")?
         messages.push(note)
     }
+    if start_mcp_news(m.desk) is .Some(note) {
+        append(kept, "$note\n")?
+        messages.push(note)
+    }
     me.watch = me.ripe_rules(m.watch)
     let late_note: str = ""
     let asked = "{\"role\":\"user\",\"content\":${std.json.encode(prompt)}}"

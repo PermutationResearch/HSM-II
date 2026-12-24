@@ -1408,3 +1408,15 @@ of `images.evictionStep` percent.
 reverse tunnel to `sshTarget`:`sshRemotePort`). Anyone with such an address can
 see the picture. Where no backend works, or the provider cannot fetch it, the
 picture goes in the request. `agent images status|doctor|probe|purge`.
+
+## More on MCP servers
+
+`mcp.startupTimeoutMs` is how long a server has at the start of a turn; one that
+is not ready is left out until the next (unset: we wait up to a minute).
+`mcp.idleStopMinutes` stops a shared server nobody uses (unset: never).
+`mcp.namespaceThreshold` presents a server with more tools than that as one,
+`NAME__tools`; its calls are checked and recorded as the tool they name (unset:
+off). `mcp.builtinTransforms` (on) leaves out Codex's `node_repl` while `eval`
+runs JavaScript. `mcp.notifications` subscribes to a server's resources and says
+at the next turn which changed. A session an editor drives over ACP takes the
+editor's servers, and of those on this computer only `mcp.acpServers`.
