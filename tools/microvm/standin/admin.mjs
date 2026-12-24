@@ -940,12 +940,30 @@ const objectStore = async () => {
     const hash = createHash("sha256").update(request).digest("hex");
     return hmac(key, `AWS4-HMAC-SHA256\n${date}\n${scope}\n${hash}`).toString("hex") === sum;
   };
+  // Uploads in parts that are not done yet.
+  const uploads = new Map();
   const server = createServer((q, a) => {
     const body = [];
     q.on("data", (d) => body.push(d));
     q.on("end", () => {
       seen.push(`${q.method} ${q.url}`);
       if (q.url === "/latest/api/token") return a.end("imds-session");
+      if (q.url === "/container-keys") {
+        if (q.headers.authorization !== "pod-token") return a.writeHead(401).end();
+        return a.end(JSON.stringify(keys));
+      }
+      // STS: keys for a role, against the token of a pod's account.
+      if (q.method === "POST" && q.url === "/") {
+        const form = new URLSearchParams(Buffer.concat(body).toString());
+        const right =
+          form.get("Action") === "AssumeRoleWithWebIdentity" &&
+          form.get("RoleArn") === "arn:aws:iam::1:role/fleet" &&
+          form.get("WebIdentityToken") === "account.token+1";
+        if (!right) return a.writeHead(403).end();
+        return a.end(
+          `<Credentials><AccessKeyId>${keys.AccessKeyId}</AccessKeyId><SecretAccessKey>${keys.SecretAccessKey}</SecretAccessKey><SessionToken>${keys.Token}</SessionToken></Credentials>`,
+        );
+      }
       if (q.url.startsWith("/latest/meta-data/")) {
         if (q.headers["x-aws-ec2-metadata-token"] !== "imds-session") return a.writeHead(401).end();
         return a.end(q.url.endsWith("/") ? "the-role" : JSON.stringify(keys));
@@ -966,6 +984,31 @@ const objectStore = async () => {
         const one = ([k, v]) =>
           `<Contents><Key>${k.replaceAll("&", "&amp;")}</Key><ETag>&quot;${createHash("md5").update(v).digest("hex")}&quot;</ETag><Size>${v.length}</Size></Contents>`;
         return a.end(`<ListBucketResult>${all.map(one).join("")}</ListBucketResult>`);
+      }
+      const upload = url.searchParams.get("uploadId");
+      if (q.method === "POST" && url.searchParams.has("uploads")) {
+        uploads.set(`u${uploads.size}`, []);
+        return a.end(`<Result><UploadId>u${uploads.size - 1}</UploadId></Result>`);
+      }
+      if (q.method === "PUT" && upload) {
+        const part = Buffer.concat(body);
+        uploads.get(upload)[url.searchParams.get("partNumber") - 1] = part;
+        a.setHeader("ETag", `"${createHash("md5").update(part).digest("hex")}"`);
+        return a.end();
+      }
+      if (q.method === "POST" && upload) {
+        const parts = uploads.get(upload);
+        const named = [
+          ...Buffer.concat(body)
+            .toString()
+            .matchAll(/<ETag>"(\w+)"<\/ETag>/g),
+        ];
+        const right = parts.every(
+          (p, i) => named[i]?.[1] === createHash("md5").update(p).digest("hex"),
+        );
+        if (!right || named.length !== parts.length) return a.end("<Error/>");
+        held.set(name, Buffer.concat(parts));
+        return a.end("<CompleteMultipartUploadResult/>");
       }
       if (q.method === "PUT") held.set(name, Buffer.concat(body));
       else if (q.method === "DELETE") held.delete(name);
@@ -997,7 +1040,7 @@ const objectStore = async () => {
     server.close();
     server.closeAllConnections();
   };
-  return { held, seen, at, env: words.join(" "), run, close };
+  return { held, seen, at, env: words.join(" "), run, close, settings: env };
 };
 await step(
   "templates published to an object store, and brought back",
@@ -1034,6 +1077,59 @@ await step(
     assert.ok(store.held.has("g/templates/shared-one.tar.gz"));
     store.close();
     await restart("");
+  },
+  90_000,
+);
+await step(
+  "keys of a container or of a role, and an object sent in parts",
+  async () => {
+    const store = await objectStore();
+    const home = process.env.MICROVM_HOME;
+    writeFileSync("/tmp/account-token", "account.token+1\n");
+    writeFileSync("/tmp/pod-token", "pod-token\n");
+    const ways = {
+      role: {
+        AWS_WEB_IDENTITY_TOKEN_FILE: "/tmp/account-token",
+        AWS_ROLE_ARN: "arn:aws:iam::1:role/fleet",
+        AWS_ENDPOINT_URL_STS: store.at,
+      },
+      container: {
+        AWS_CONTAINER_CREDENTIALS_FULL_URI: `${store.at}/container-keys`,
+        AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE: "/tmp/pod-token",
+      },
+    };
+    const publish = async (way) => {
+      const all = { ...store.settings, ...way, MICROVM_HOME: home, MICROVM_S3_PART_BYTES: "64" };
+      // No metadata of a machine here, so that only the other way can give keys.
+      all.AWS_EC2_METADATA_SERVICE_ENDPOINT = "http://127.0.0.1:1";
+      const words = Object.entries(all).map(([n, v]) => `${n}=${v}`);
+      await promisify(execFile)("sudo", [
+        "env",
+        ...words,
+        process.env.MICROVM_BIN,
+        "publish",
+        "shared-one",
+      ]);
+    };
+    for (const [name, way] of Object.entries(ways)) {
+      store.held.clear();
+      store.seen.length = 0;
+      await publish(way);
+      const sent = store.held.get("fleet/templates/shared-one.tar.gz");
+      assert.ok(sent?.length > 64, name);
+      const parts = store.seen.filter((s) => s.includes("partNumber="));
+      assert.equal(parts.length, Math.ceil(sent.length / 64), name);
+    }
+    // What came together from its parts is the image.
+    await store.run("images", "--remove", "shared-one");
+    await store.run("fetch", "shared-one");
+    assert.match(await store.run("images"), /shared-one/);
+    // Keys are not asked of another machine without TLS.
+    await assert.rejects(
+      publish({ AWS_CONTAINER_CREDENTIALS_FULL_URI: "http://192.0.2.1/keys" }),
+      /without TLS/,
+    );
+    store.close();
   },
   90_000,
 );

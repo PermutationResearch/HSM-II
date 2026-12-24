@@ -69,11 +69,14 @@ A folder that contains your home folder is refused.
 to S3, or with `gs://` to Google's storage; `fetch` brings it back, and a server
 with `MICROVM_STORE` set fetches it when a sandbox first asks for that name. The
 keys are `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`,
-or else what the cloud gives the machine microvm runs on (EC2's metadata
-service, or Google's). `AWS_REGION` and `MICROVM_S3_ENDPOINT` name another
-region or another S3. An image is sent in one request, so it may be 5 GiB packed.
-Only the operator's images are published. Tried against a stand-in for S3, not
-against Amazon or Google.
+or else what the cloud gives what microvm runs on: a role for its account
+(`AWS_WEB_IDENTITY_TOKEN_FILE` and `AWS_ROLE_ARN`, as on EKS), a container's
+keys (`AWS_CONTAINER_CREDENTIALS_RELATIVE_URI` or `_FULL_URI`, as on ECS and
+EKS), EC2's metadata service, or Google's. `AWS_REGION` and
+`MICROVM_S3_ENDPOINT` name another region or another S3. What is over 512 MiB
+is sent in parts of that size (`MICROVM_S3_PART_BYTES`). Only the operator's
+images are published. Tried against a stand-in for S3, not against Amazon or
+Google.
 
 ### Volumes and buckets in an object store
 

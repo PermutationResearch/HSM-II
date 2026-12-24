@@ -1,6 +1,7 @@
 /// A bucket of an object store: Amazon S3 or one that speaks as it does, or
 /// Google's. The keys are the environment's, or else the ones the cloud gives
-/// the machine it runs on. They stay on the Mac.
+/// what it runs on: a container (ECS, or EKS with a role for its account) or a
+/// machine. They stay on the Mac.
 namespace microvm
 
 /// s3://BUCKET/PREFIX or gs://BUCKET/PREFIX.
@@ -44,11 +45,17 @@ priv fn secret_lines(headers: Vec<str>) -> str fails { Refused } {
     out
 }
 
-/// One request; says the status. `from` is sent, and what comes is put in `into`.
-priv fn asked(method: str, url: str, headers: Vec<str>, from: str, into: str) -> u64 needs { Stay } fails { Refused, std.sys.IoError } {
+/// One request; says the status. `from` is sent, and what comes is put in `into`,
+/// with the headers of the answer in `heads` if that is named.
+priv fn asked(method: str, url: str, headers: Vec<str>, from: str, into: str, heads: str) -> u64 needs { Stay } fails { Refused, std.sys.IoError } {
     let cmd = std.sys.command("/usr/bin/curl")
     for a in ["-sSg", "--path-as-is", "--retry", "3", "--proto", "=http,https", "-K", "-", "-o", into.clone(), "-w", "%{http_code}"] { std.sys.arg(mut cmd, a) }
-    if !from.is_empty() { std.sys.arg(mut cmd, "--upload-file"); std.sys.arg(mut cmd, from.clone()) }
+    if !heads.is_empty() { std.sys.arg(mut cmd, "-D"); std.sys.arg(mut cmd, heads.clone()) }
+    // A form or a list of parts is posted as it is; `--upload-file` would add the
+    // file's name to an address that ends in `/`.
+    if method == "POST" {
+        if from.is_empty() { std.sys.arg(mut cmd, "-H"); std.sys.arg(mut cmd, "Content-Length: 0") } else { std.sys.arg(mut cmd, "--data-binary"); std.sys.arg(mut cmd, "@$from") }
+    } else if !from.is_empty() { std.sys.arg(mut cmd, "--upload-file"); std.sys.arg(mut cmd, from.clone()) }
     std.sys.arg(mut cmd, "-X")
     std.sys.arg(mut cmd, method.clone())
     std.sys.arg(mut cmd, url.clone())
@@ -59,7 +66,7 @@ priv fn asked(method: str, url: str, headers: Vec<str>, from: str, into: str) ->
 
 priv fn metadata_said(method: str, url: str, headers: Vec<str>, work: str) -> str needs { Stay } fails { Refused, std.sys.IoError } {
     let into = std.path.join(work, "said")
-    let code = asked(method, url, headers, "", into)?
+    let code = asked(method, url, headers, "", into, "")?
     let said: Option<str> = try std.sys.Fs.read_text(into)
     let _ = try std.sys.Fs.remove(into)
     if code != 200u64 { fail Refused { why: "$url gives no keys (status $code)" } }
@@ -77,6 +84,10 @@ priv fn store_keys(st: Store, work: str) -> Keys needs { Stay } fails { Refused,
         if g.access_token.is_empty() { fail Refused { why: "Google's metadata gives no token" } }
         return Keys { bearer: g.access_token.clone() }
     }
+    let token_file = std.sys.Env.var("AWS_WEB_IDENTITY_TOKEN_FILE") ?? ""
+    let role = std.sys.Env.var("AWS_ROLE_ARN") ?? ""
+    if !token_file.is_empty() && !role.is_empty() { return role_keys(token_file, role, work)? }
+    if container_address() is .Some(url) { return container_keys(url, work)? }
     let at = std.sys.Env.var("AWS_EC2_METADATA_SERVICE_ENDPOINT") ?? "http://169.254.169.254"
     let session = std.text.trim(metadata_said("PUT", "$at/latest/api/token", ["X-aws-ec2-metadata-token-ttl-seconds: 300"], work)?)
     let header: Vec<str> = ["X-aws-ec2-metadata-token: $session"]
@@ -84,6 +95,55 @@ priv fn store_keys(st: Store, work: str) -> Keys needs { Stay } fails { Refused,
     let name = std.text.trim(metadata_said("GET", under, header, work)?)
     let r = std.json.decode<Role>(metadata_said("GET", "$under$name", header, work)?) ?? Role {}
     if r.AccessKeyId.is_empty() { fail Refused { why: "there are no keys: set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY" } }
+    Keys { id: r.AccessKeyId.clone(), secret: r.SecretAccessKey.clone(), session: r.Token.clone() }
+}
+
+/// Keys for a role, against the token that names this program's account: EKS
+/// gives such a token to a pod whose account has a role.
+priv fn role_keys(token_file: str, role: str, work: str) -> Keys needs { Stay } fails { Refused, std.sys.IoError } {
+    let token = std.text.trim(std.sys.Fs.read_text(token_file) ?? "")
+    let session = std.sys.Env.var("AWS_ROLE_SESSION_NAME") ?? "microvm"
+    // The token is a secret, so it goes in the body and not in the address.
+    let form = std.path.join(work, "form")
+    note_private(form, "Action=AssumeRoleWithWebIdentity&Version=2011-06-15&RoleArn=${uri_part(role, false)}&RoleSessionName=${uri_part(session, false)}&WebIdentityToken=${uri_part(token, false)}")?
+    let at = std.sys.Env.var("AWS_ENDPOINT_URL_STS") ?? "https://sts.${aws_region()}.amazonaws.com"
+    let into = std.path.join(work, "said")
+    let code = asked("POST", "$at/", ["Content-Type: application/x-www-form-urlencoded"], form, into, "")?
+    let said = std.sys.Fs.read_text(into) ?? ""
+    let _ = try std.sys.Fs.remove(into)
+    let _ = try std.sys.Fs.remove(form)
+    let id = between(said, "<AccessKeyId>", "</AccessKeyId>")
+    if code != 200u64 || id.is_empty() { fail Refused { why: "$role cannot be taken on (status $code)" } }
+    Keys { id, secret: plain(between(said, "<SecretAccessKey>", "</SecretAccessKey>")), session: plain(between(said, "<SessionToken>", "</SessionToken>")) }
+}
+
+/// Where a container asks for its keys, if it is in one that has such a place.
+priv fn container_address() -> Option<str> needs { std.sys.Env } {
+    let under = std.sys.Env.var("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI") ?? ""
+    if !under.is_empty() { return .Some("http://169.254.170.2$under") }
+    let full = std.sys.Env.var("AWS_CONTAINER_CREDENTIALS_FULL_URI") ?? ""
+    if full.is_empty() { .None } else { .Some(full) }
+}
+
+/// Plain HTTP is only for this machine and the addresses of ECS and EKS, as
+/// Amazon's own programs have it: the request carries a token.
+priv fn near(url: str) -> bool {
+    if url.starts_with("https://") { return true }
+    for host in ["127.0.0.1", "localhost", "[::1]", "169.254.170.2", "169.254.170.23", "[fd00:ec2::23]"] {
+        let base = "http://$host"
+        if url == base || url.starts_with("$base/") || url.starts_with("$base:") { return true }
+    }
+    false
+}
+
+priv fn container_keys(url: str, work: str) -> Keys needs { Stay } fails { Refused, std.sys.IoError } {
+    if !near(url) { fail Refused { why: "$url is not an address that keys are asked from without TLS" } }
+    let token_file = std.sys.Env.var("AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE") ?? ""
+    let token = if token_file.is_empty() { std.sys.Env.var("AWS_CONTAINER_AUTHORIZATION_TOKEN") ?? "" } else { std.text.trim(std.sys.Fs.read_text(token_file) ?? "") }
+    let headers: Vec<str> = []
+    if !token.is_empty() { headers.push("Authorization: $token") }
+    let r = std.json.decode<Role>(metadata_said("GET", url, headers, work)?) ?? Role {}
+    if r.AccessKeyId.is_empty() { fail Refused { why: "$url gives no keys" } }
     Keys { id: r.AccessKeyId.clone(), secret: r.SecretAccessKey.clone(), session: r.Token.clone() }
 }
 
@@ -137,7 +197,7 @@ priv fn request_of(st: Store, method: str, key: str, query: str, from: str, into
     let host = (std.text.split_once(after.after, "/") ?? std.text.Pair { before: after.after.clone(), after: "" }).before.clone()
     let path = if key.is_empty() { "/${st.bucket}" } else { "/${st.bucket}/${uri_part(key, true)}" }
     let headers = signed_headers(store_keys(st, work)?, method, host, path, query)
-    asked(method, if query.is_empty() { "${st.at}$path" } else { "${st.at}$path?$query" }, headers, from, into)?
+    asked(method, if query.is_empty() { "${st.at}$path" } else { "${st.at}$path?$query" }, headers, from, into, if method == "PUT" && !query.is_empty() { "$into.heads" } else { "" })?
 }
 
 priv fn between(text: str, open: str, close: str) -> str {
@@ -183,7 +243,83 @@ pub fn fetch_object(st: Store, key: str, into: str, work: str) -> bool needs { S
     false
 }
 
+/// The most that goes in one request, and so the size of a part: an object over
+/// it is sent in parts, of which S3 takes 10 000.
+priv fn part_bytes() -> u64 needs { std.sys.Env } {
+    let given = std.num.parse_u64(std.sys.Env.var("MICROVM_S3_PART_BYTES") ?? "") ?? 0u64
+    if given > 0u64 { given } else { 536_870_912u64 }
+}
+
+/// Copies `len` bytes of a file, from `at`, into a file of their own.
+priv fn cut(from: std.os.Fd, at: u64, len: u64, into: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    let _ = try std.sys.Fs.remove(into)
+    make_file(into)
+    let to = std.sys.Fs.open(into, .ReadWriteCreate)?
+    let done = 0u64
+    let whole = true
+    while done < len && whole {
+        let piece = std.bytes.Bytes.new()
+        let read = try std.sys.Fs.read_at(from, at + done, std.num.min(len - done, 1_048_576u64), mut piece)
+        if read is .Err(_) || piece.len() == 0u64 { whole = false; break }
+        let went = try std.sys.Fs.write_at(to, done, piece.view_of())
+        whole = went is .Ok(n) && n == piece.len()
+        done += piece.len()
+    }
+    std.sys.Fs.close(move to)?
+    if !whole { fail Refused { why: "a part of the file could not be copied to $into" } }
+}
+
+/// The value of a header in what `curl -D` wrote.
+priv fn answered_header(heads: str, name: str) -> str {
+    for line in std.text.split(heads, "\n") {
+        let p = std.text.split_once(line, ":") ?? continue
+        if std.text.lower(p.before) == name { return std.text.trim(p.after) }
+    }
+    ""
+}
+
+/// An object in parts (a multipart upload), each sent by itself. One that does
+/// not get to its end is called off, so that the store drops its parts.
+priv fn put_in_parts(st: Store, key: str, from: str, size: u64, part: u64, work: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    let said = std.path.join(work, "put")
+    let code = request_of(st, "POST", key, "uploads=", "", said, work)?
+    let id = plain(between(std.sys.Fs.read_text(said) ?? "", "<UploadId>", "</UploadId>"))
+    if code != 200u64 || id.is_empty() { fail Refused { why: "$key cannot be put in ${st.bucket} (status $code)" } }
+    let done = false
+    defer { if !done { let _ = try { request_of(st, "DELETE", key, "uploadId=${uri_part(id, false)}", "", said, work)?; true } catch { Refused { .. } => false, std.sys.IoError { .. } => false } } }
+    let whole = std.sys.Fs.open(from, .Read)?
+    let piece = std.path.join(work, "part")
+    let tags = ""
+    let why = ""
+    let n = 0u64
+    while n * part < size && why.is_empty() {
+        let went = try {
+            cut(whole, n * part, std.num.min(part, size - n * part), piece)?
+            request_of(st, "PUT", key, "partNumber=${n + 1u64}&uploadId=${uri_part(id, false)}", piece, said, work)?
+        } catch {
+            Refused { why: w } => { why = w.clone(); 0u64 },
+            std.sys.IoError { kind, .. } => { why = kind.message(); 0u64 },
+        }
+        let tag = answered_header(std.sys.Fs.read_text("$said.heads") ?? "", "etag")
+        if why.is_empty() && (went != 200u64 || tag.is_empty()) { why = "status $went" }
+        n += 1u64
+        tags = "$tags<Part><PartNumber>$n</PartNumber><ETag>$tag</ETag></Part>"
+    }
+    std.sys.Fs.close(move whole)?
+    if !why.is_empty() { fail Refused { why: "part $n of $key cannot be put in ${st.bucket}: $why" } }
+    std.sys.Fs.write_atomic(piece, std.bytes.of_str("<CompleteMultipartUpload>$tags</CompleteMultipartUpload>"))?
+    let code = request_of(st, "POST", key, "uploadId=${uri_part(id, false)}", piece, said, work)?
+    // S3 may answer 200 and then say that it failed.
+    let answer = std.sys.Fs.read_text(said) ?? ""
+    for f in [said.clone(), "$said.heads", piece.clone()] { let _ = try std.sys.Fs.remove(f) }
+    if code != 200u64 || std.text.contains(answer, "<Error>") { fail Refused { why: "$key cannot be put together in ${st.bucket} (status $code)" } }
+    done = true
+}
+
 pub fn put_object(st: Store, key: str, from: str, work: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    let size = std.sys.Fs.stat(from)?.len
+    let part = part_bytes()
+    if size > part { put_in_parts(st, "${st.prefix}$key", from, size, part, work)?; return }
     let said = std.path.join(work, "put")
     let code = request_of(st, "PUT", "${st.prefix}$key", "", from, said, work)?
     let _ = try std.sys.Fs.remove(said)
