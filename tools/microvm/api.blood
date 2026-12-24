@@ -196,7 +196,7 @@ priv fn detail_of(s: Server, l: Listed) -> Detail needs { Stay } {
     let ends = if life.ends > 0i64 { life.ends } else { now_s() + 31_536_000i64 }
     Detail {
         templateID: life.template.clone(), sandboxID: l.name.clone(), startedAt: rfc(life.started), endAt: rfc(ends),
-        state: if l.state == "running" { "running" } else { "paused" }, cpuCount: k.cpus, memoryMB: k.memory,
+        state: if l.state == "running" { "running" } else { "paused" }, cpuCount: if life.cpus > 0u32 { life.cpus } else { k.cpus }, memoryMB: k.memory,
         diskSizeMB: match disk { .Some(d) => d.len / 1_048_576u64, .None => 0u64 }, metadata: tags_map(life.tags),
         volumeMounts: mounts_of(life.mounts), envdAccessToken: access_of(s, l.name), domain: domain_of(s),
         network: told_rules(dir), allowInternetAccess: match told_rules(dir) { .Some(p) => p.internet, .None => !k.mac.is_empty() }, lifecycle: Lifecycle { autoResume: life.auto_resume, onTimeout: life.at_end.clone() },

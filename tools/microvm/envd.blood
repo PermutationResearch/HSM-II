@@ -69,7 +69,7 @@ priv fn envd_route(s: Server, mut c: Conn, r: Request, id: str, seg: Vec<str>) -
     if first == "files" { return files_route(s, mut c, r, id, user, seg)? }
     if first == "metrics" && r.method == "GET" { return envd_metrics(s, id)? }
     if first == "envs" && r.method == "GET" { return envs_reply(id) }
-    if first == "init" && r.method == "POST" { return envd_init(s, mut c, id)? }
+    if first == "init" && r.method == "POST" { return envd_init(s, mut c, id, has_key(s, r))? }
     if r.method == "POST" && seg.len() == 1 {
         match first {
             "freeze" => return in_guest(id, ["\x01freeze", "1"], s.me)?,
@@ -101,6 +101,10 @@ priv fn in_guest(id: str, words: Vec<str>, me: str) -> Reply needs { Stay } fail
     empty_reply(204u16)
 }
 
+/// A volume to have at `path`; E2B's envd names it `nfsTarget`.
+@derive(std.Json)
+priv struct InitMount { path: str = "", name: str = "", nfsTarget: str = "" }
+
 @derive(std.Json)
 priv struct Init {
     envVars: Option<std.Map<str, str>> = .None
@@ -112,7 +116,8 @@ priv struct Init {
     hyperloopIp: Option<str> = .None
     sandboxID: Option<str> = .None
     templateID: Option<str> = .None
-    volumeMounts: Option<Vec<std.json.Value>> = .None
+    volumeMounts: Option<Vec<InitMount>> = .None
+    cpuCount: Option<u64> = .None
     thaw: Option<str> = .None
 }
 
@@ -128,13 +133,37 @@ priv fn run_inside(id: str, script: str, words: Vec<str>, me: str) needs { Stay 
     let _ = in_guest(id, all, me)?
 }
 
+/// The mounts that /init asks for and the sandbox does not have yet. A sandbox
+/// that runs can take only those of an object store: the Mac shares a folder
+/// only when it makes a machine.
+priv fn new_mounts(k: Kind, asked: Vec<InitMount>) -> Vec<RemoteMount> needs { Stay } fails { Wrong, Refused, std.sys.IoError } {
+    let out: Vec<RemoteMount> = []
+    for a in asked {
+        let name = if a.name.is_empty() { a.nfsTarget.clone() } else { a.name.clone() }
+        let _ = volume_dir(name)?
+        if !a.path.starts_with("/") || !plain_name(a.path) { fail wrong("the path of a volume is one such as /mnt/data") }
+        let there_already = false
+        for m in k.remote { if m.at == a.path { if m.volume != name { fail Wrong { status: 409u16, why: "${a.path} has the volume ${m.volume}" } }; there_already = true } }
+        for sh in k.shares { if sh.at == a.path { if sh.volume != name { fail Wrong { status: 409u16, why: "${a.path} is shared with the Mac already" } }; there_already = true } }
+        if there_already { continue }
+        let store = volume_store(name)
+        if store.is_empty() { fail wrong("only a volume in an object store (MICROVM_VOLUME_STORE) can be mounted in a sandbox that runs") }
+        out.push(RemoteMount { store, at: a.path.clone(), mode: "writeback", volume: name })
+    }
+    out
+}
+
 /// What envd is told at a start: variables, user, folder, token, time of day,
-/// certificates and names. Folders are shared only when the sandbox is made.
-priv fn envd_init(s: Server, mut c: Conn, id: str) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+/// certificates, names, processors and volumes. Volumes are the team's, so they
+/// want its key and not only the sandbox's own token.
+priv fn envd_init(s: Server, mut c: Conn, id: str, keyed: bool) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
     let ask: Init = read_json(mut c)?
-    if ask.volumeMounts is .Some(m) && !m.is_empty() { fail wrong("volumes are mounted when the sandbox is made, not by /init") }
+    let mounts = ask.volumeMounts ?? []
+    if !mounts.is_empty() && !keyed { fail Wrong { status: 401u16, why: "give the team's key in X-API-KEY to mount a volume" } }
     let dir = std.path.join(machines(), id)
     let k = kind_in(dir) ?? fail missing("there is no sandbox $id")
+    // Looked at before anything is done, so that a refused call changes nothing.
+    let wanted = new_mounts(k, mounts)?
     if ask.timestamp is .Some(t) {
         let parsed = try std.time.parse_rfc3339(t)
         let .Ok(at) = parsed else { fail wrong("timestamp is an RFC 3339 time") }
@@ -152,10 +181,37 @@ priv fn envd_init(s: Server, mut c: Conn, id: str) -> Reply needs { Serving } fa
     }
     if ask.sandboxID is .Some(v) && !v.is_empty() { run_inside(id, NOTE_ID, [v.clone(), ".E2B_SANDBOX_ID"], s.me)? }
     if ask.templateID is .Some(v) && !v.is_empty() { run_inside(id, NOTE_ID, [v.clone(), ".E2B_TEMPLATE_ID"], s.me)? }
+    if ask.cpuCount is .Some(n) {
+        let _ = in_guest(id, ["\x01cpus", "$n"], s.me)?
+        let life = life_in(dir)
+        life.cpus = n.to_u32()
+        note_life(dir, life)?
+    }
     if ask.envVars is .Some(vars) { for n in vars.keys_view() { set_in(mut k.env, "$n=${vars.get_view(n) ?? ""}") } }
     if ask.defaultUser is .Some(u) && !u.is_empty() { k.user = u.clone() }
     if ask.defaultWorkdir is .Some(w) && !w.is_empty() { k.place = w.clone() }
+    let first = k.remote.len()
+    for m in wanted { k.remote.push(m.clone()) }
     note(dir, k)?
+    for i in first..k.remote.len() {
+        let why = ""
+        try { mount_up(dir, id, i, s.me)? } catch {
+            Refused { why: said } => why = said.clone(),
+            std.sys.IoError { kind, path } => why = "$path: ${kind.message()}",
+        }
+        if why.is_empty() { continue }
+        // Those that are not there are not kept.
+        let kept: Vec<RemoteMount> = []
+        for j in 0..i { kept.push(k.remote[j].clone()) }
+        k.remote = kept
+        note(dir, k)?
+        fail Wrong { status: 502u16, why }
+    }
+    if !wanted.is_empty() {
+        let life = life_in(dir)
+        for m in wanted { life.mounts.push("${m.volume}:${m.at}") }
+        note_life(dir, life)?
+    }
     if ask.accessToken is .Some(t) && !t.is_empty() { note_private(std.path.join(dir, "access"), t)? }
     empty_reply(204u16)
 }

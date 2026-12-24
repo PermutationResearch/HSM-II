@@ -293,8 +293,11 @@ Served, under `/`, `/v2` or `/v3` as E2B has them:
 - inside a sandbox (envd): `/files`, the filesystem service with watching, and
   processes with input, signals and terminals, in Connect with JSON; `/envs`,
   `/init` (variables, user, folder, access token, time of day, a certificate for
-  the trust store, the address of `events.e2b.local` and the two ids; volumes are
-  mounted only when a sandbox is made), `/files/compose`, `/freeze` and
+  the trust store, the address of `events.e2b.local`, the two ids; `cpuCount`,
+  which leaves that many of the machine's processors at work, and `volumeMounts`
+  (`[{"path", "name"}]`) for volumes in an object store, with the team's key;
+  folders of the Mac are shared only when a sandbox is made),
+  `/files/compose`, `/freeze` and
   `/unfreeze` (stop every program and let them go on), and `/fsfreeze` and
   `/fsthaw` (hold back writes to the disk)
 - a port of a sandbox: `/sandboxes/ID/ports/PORT/`, the headers

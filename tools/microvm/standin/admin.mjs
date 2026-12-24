@@ -71,10 +71,22 @@ await step("the operator's key, this node, draining it, and /init", async () => 
   const old = { timestamp: "2001-01-01T00:00:00Z", envVars: { LATER: "no" } };
   assert.equal((await api("POST", "/init", renewed, old)).status, 204);
   assert.equal((await again.commands.run("echo $LATER")).stdout, "yes\n");
-  assert.equal(
-    (await api("POST", "/init", renewed, { volumeMounts: [{ path: "/x" }] })).status,
-    400,
-  );
+  // A folder of the Mac cannot come to a sandbox that runs.
+  await api("POST", "/volumes", user, { name: "here-only" });
+  const local = { volumeMounts: [{ path: "/x", name: "here-only" }] };
+  assert.equal((await api("POST", "/init", renewed, local)).status, 401);
+  const keyed = { ...renewed, ...user };
+  assert.match((await api("POST", "/init", keyed, local)).json.message, /object store/);
+  await api("DELETE", "/volumes/here-only", user);
+  // Processors are taken out and put back.
+  const cpus = () => execSync("cat /tmp/cpus/cpu*/online", { encoding: "utf8" });
+  assert.equal((await api("POST", "/init", renewed, { cpuCount: 2 })).status, 204);
+  assert.equal(cpus(), "1\n0\n0\n");
+  assert.equal((await api("GET", `/sandboxes/${box.sandboxId}`, user)).json.cpuCount, 2);
+  assert.equal((await api("POST", "/init", renewed, { cpuCount: 5 })).status, 400);
+  assert.equal(cpus(), "1\n0\n0\n");
+  assert.equal((await api("POST", "/init", renewed, { cpuCount: 4 })).status, 204);
+  assert.equal(cpus(), "1\n1\n1\n");
   assert.equal((await api("POST", "/init", renewed, { hyperloopIp: "a b" })).status, 400);
   // Back to the token it had, for what follows.
   const back = { accessToken: box.envdAccessToken };
@@ -1225,6 +1237,21 @@ await step(
     assert.equal(text("vols/local/cloud-data/e/f"), undefined);
     await assert.rejects(holder.commands.run("ln -s /etc/hostname /data/link"));
     await assert.rejects(Volume.destroy(volume.volumeId), /has the volume/);
+    // /init mounts a volume in a sandbox that runs already.
+    const late = await Sandbox.create("base", { timeoutMs: 60_000 });
+    const inside = { ...to(late, 49983), "X-Access-Token": late.envdAccessToken, ...user };
+    const wanted = { volumeMounts: [{ path: "/later", name: volume.volumeId }] };
+    assert.equal((await api("POST", "/init", inside, wanted)).status, 204);
+    assert.equal((await late.commands.run("cat /later/guest.txt")).stdout, "from-the-guest+more");
+    const told = (await api("GET", `/sandboxes/${late.sandboxId}`, user)).json.volumeMounts;
+    assert.deepEqual(told, [{ name: volume.volumeId, path: "/later" }]);
+    // The same again changes nothing; another volume there is refused.
+    assert.equal((await api("POST", "/init", inside, wanted)).status, 204);
+    await api("POST", "/volumes", user, { name: "other" });
+    const clash = { volumeMounts: [{ path: "/later", name: "other" }] };
+    assert.equal((await api("POST", "/init", inside, clash)).status, 409);
+    await api("DELETE", "/volumes/other", user);
+    await late.kill();
     // After a pause it is mounted again.
     await holder.pause();
     const back = await Sandbox.connect(holder.sandboxId);

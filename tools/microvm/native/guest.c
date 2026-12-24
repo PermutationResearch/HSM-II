@@ -966,7 +966,38 @@ static int all_programs(int on) {
 
 #ifdef STANDIN
 static const char *test_disk; // read before a command's variables take over
+static const char *test_cpus; // a folder that stands for the processors
 #endif
+
+// Leaves `want` processors at work, from the first: the others are taken out
+// (CPU hotplug), and put back when more are wanted again.
+static int processors(int want) {
+#ifdef STANDIN
+  // The test machine's own processors are left alone unless a test names some.
+  const char *top = test_cpus;
+  if (!top) return 0;
+#else
+  const char *top = "/sys/devices/system/cpu";
+  mount("sysfs", "/sys", "sysfs", MS_REMOUNT | MS_NOSUID | MS_NODEV, 0);
+#endif
+  char path[256];
+  byte s[256];
+  int have = 1, bad = 0; // the first cannot be taken out and has no switch
+  for (; have < 1024; have++) {
+    snprintf(path, sizeof path, "%s/cpu%u/online", top, have);
+    if (stat(path, s)) break;
+  }
+  if (want < 1 || want > have) bad = 22;
+  for (int i = 1; !bad && i < have; i++) {
+    snprintf(path, sizeof path, "%s/cpu%u/online", top, i);
+    if (put(path, i < want ? "1" : "0", 1) != 1) bad = 5;
+  }
+#ifndef STANDIN
+  mount("sysfs", "/sys", "sysfs", MS_REMOUNT | MS_RDONLY | MS_NOSUID | MS_NODEV, 0);
+#endif
+  if (bad == 22) say(2, "microvm: the machine does not have that many processors\n");
+  return bad;
+}
 
 // Holds back writes to the disk, or lets them go on.
 static int disk_writes(int held) {
@@ -1398,6 +1429,7 @@ static int ourselves(char **w) {
   if (!strcmp(w[0], "\1mount") && w[1] && w[2] && w[3]) return mounted_bucket(w[1], atoi(w[2]), atoi(w[3]));
   if (!strcmp(w[0], "\1freeze") && w[1]) return all_programs(atoi(w[1]));
   if (!strcmp(w[0], "\1fsfreeze") && w[1]) return disk_writes(atoi(w[1]));
+  if (!strcmp(w[0], "\1cpus") && w[1]) return processors(atoi(w[1]));
   if (!strncmp(w[0], "\1file-", 6)) return files(w[0] + 6, w + 1);
   if (!strcmp(w[0], "\1watch")) return watch(w + 1);
   if (!strcmp(w[0], "\1metrics")) return metrics();
@@ -1631,6 +1663,7 @@ int main(int argc, char **argv) {
   user = 1000;
   has_net = argc > 1 && !strcmp(argv[1], "net");
   test_disk = getenv("MV_FREEZE");
+  test_cpus = getenv("MV_CPUS");
   serve();
 }
 #else
