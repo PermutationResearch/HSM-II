@@ -795,3 +795,41 @@ test("a form nobody fills in submits what it holds after ask.timeout", async (t)
     v: "2",
   });
 });
+
+test("read sums up a long code file and leaves ranges as they are", async (t) => {
+  const body = Array.from({ length: 30 }, (_, k) => `    step(${k});`).join("\n");
+  const note = Array.from({ length: 8 }, (_, k) => `// line ${k} of the note`).join("\n");
+  const code = `${note}\nclass Box {\n  open() {\n${body}\n  }\n  shut() {\n${body}\n  }\n  tiny() {\n    return 1;\n  }\n}\nfunction far() {\n${body}\n}\n`;
+  const limits = { read: { summarize: { unfoldUntil: 0 } } };
+  const prepare = (l) => {
+    put(l, "box.js", code);
+    put(l, "box.txt", code);
+  };
+  const { said } = await run(
+    t,
+    [
+      ["read", { path: "box.js" }],
+      ["read", { path: "box.js:12-13" }],
+      ["read", { path: "box.txt" }],
+    ],
+    limits,
+    prepare,
+  );
+  assert.match(
+    said[0],
+    /class Box \{\n\d+\t {2}open\(\) \{\n…\n\d+\t {2}\}\n\d+\t {2}shut\(\) \{\n…/,
+  );
+  assert.match(said[0], /return 1;/);
+  assert.match(said[0], /function far\(\) \{\n…\n/);
+  assert.doesNotMatch(said[0], /line 3 of the note|step\(/);
+  assert.match(said[0], /\[…\d+ln elided; re-read needed ranges, e\.g\. box\.js:2-8,/);
+  assert.match(said[1], /step\(/);
+  assert.match(said[2], /line 3 of the note/);
+  const off = await run(
+    t,
+    [["read", { path: "box.js" }]],
+    { read: { summarize: { enabled: false } } },
+    prepare,
+  );
+  assert.match(off.said[0], /step\(29\)/);
+});

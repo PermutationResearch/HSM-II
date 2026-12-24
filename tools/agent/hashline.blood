@@ -69,7 +69,7 @@ priv fn indent_of(line: str) -> u64 { line.len() - std.text.trim_start(line).len
 
 /// The last line of the block that begins on line `n`, by its indentation and
 /// closing brackets.
-priv fn block_end(lines: [str], n: u64) -> u64 fails { Failed } {
+pub fn block_end(lines: [str], n: u64) -> u64 fails { Failed } {
     let first = std.text.trim(lines[n - 1])
     if first.is_empty() || first.starts_with("}") || first.starts_with(")") || first.starts_with("]") { fail Failed { why: "line $n does not begin a block; give a range" } }
     let depth = indent_of(lines[n - 1])
