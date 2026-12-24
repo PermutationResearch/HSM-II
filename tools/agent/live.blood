@@ -283,15 +283,21 @@ priv fn Mind.hear_answer(m: Mind, mut child: std.sys.IoChild, mut a: Answer, mut
 
 /// Adds one piece of an answer and shows it.
 priv fn Answer.add(mut a: Answer, piece: str, mut v: View) needs { std.sys.Stdio } fails { Failed } {
+    for x in a.take(piece) { if x.0 { a.said.push(x.1); v.speak(x.1)? } else { a.thought.push(x.1); v.think(x.1)? } }
+}
+
+/// Adds the calls and counts of a piece; gives back what was said, or thought.
+pub fn Answer.take(mut a: Answer, piece: str) -> Vec<(bool, str)> {
+    let show: Vec<(bool, str)> = []
     let read = try std.json.decode<Chunk>(piece)
-    let .Ok(c) = read else { return }
+    let .Ok(c) = read else { return show }
     if c.usage is .Some(u) {
         a.usage = u
         if u.prompt_cache_hit_tokens == 0 && piece.contains("cached_tokens") { a.usage.prompt_cache_hit_tokens = number_at(dig(std.json.Value.parse(piece) ?? std.json.Value.Null, ["usage", "prompt_tokens_details"]), "cached_tokens") }
     }
     for choice in c.choices {
-        if choice.delta.reasoning_content is .Some(t) { a.thought.push(t); v.think(t)? }
-        if choice.delta.content is .Some(t) && !t.is_empty() { a.said.push(t); v.speak(t)? }
+        if choice.delta.reasoning_content is .Some(t) { show.push((false, t.clone())) }
+        if choice.delta.content is .Some(t) && !t.is_empty() { show.push((true, t.clone())) }
         for d in choice.delta.tool_calls ?? [] {
             if d.index > 63 { continue }
             while a.calls.len() <= d.index { a.calls.push(ToolCall { id: "call-${a.calls.len()}", function: Called { name: "", arguments: "" } }) }
@@ -302,6 +308,7 @@ priv fn Answer.add(mut a: Answer, piece: str, mut v: View) needs { std.sys.Stdio
             }
         }
     }
+    show
 }
 
 @derive(std.Json)

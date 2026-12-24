@@ -1,0 +1,76 @@
+namespace agent
+
+/// Models that a cloud serves under its own addresses and sign-in.
+@derive(Copy, Eq)
+pub enum Cloud { Nobody, Amazon, Google }
+
+priv fn first_set(names: [str]) -> str needs { std.sys.Env } {
+    for n in names { if std.sys.Env.var(n) is .Some(v) && !v.is_empty() { return v } }
+    ""
+}
+
+/// Whether a word can be a region or a project, and nothing that leads elsewhere.
+priv fn plain_part(word: str) -> bool {
+    if word.is_empty() || word.len() > 100 { return false }
+    for i in 0..word.len() { let b = word.byte(i); if !(b >= 48 && b <= 57 || b >= 97 && b <= 122 || b == 45) { return false } }
+    true
+}
+
+/// The clouds, as this shell is set up for them. One that is not has no address.
+priv fn cloud_places() -> Vec<Provider> needs { std.sys.Env } {
+    let zone = first_set(["AWS_REGION", "AWS_DEFAULT_REGION"])
+    let project = first_set(["ANTHROPIC_VERTEX_PROJECT_ID", "GOOGLE_CLOUD_PROJECT"])
+    let part = first_set(["CLOUD_ML_REGION", "GOOGLE_CLOUD_LOCATION"])
+    if part.is_empty() { part = "global" }
+    let host: str = match part { "global" => "aiplatform.googleapis.com", "us" | "eu" => "aiplatform.$part.rep.googleapis.com", _ => "$part-aiplatform.googleapis.com" }
+    [
+        Provider { name: "bedrock", tongue: .Claude, cloud: .Amazon, plain: true, env: "AWS_BEARER_TOKEN_BEDROCK",
+            url: if plain_part(zone) { "https://bedrock-mantle.$zone.api.aws/anthropic/v1" } else { "" } },
+        Provider { name: "vertex", tongue: .Claude, cloud: .Google, plain: true, command: "gcloud auth print-access-token",
+            url: if plain_part(project) && plain_part(part) { "https://$host/v1/projects/$project/locations/$part/publishers" } else { "" } },
+    ]
+}
+
+/// What to set where a cloud has no address.
+pub fn Provider.unset(p: Provider) -> str {
+    match p.cloud {
+        .Amazon => "set AWS_REGION, such as us-east-1, to use bedrock",
+        .Google => "set GOOGLE_CLOUD_PROJECT to use vertex, and GOOGLE_CLOUD_LOCATION if not global",
+        .Nobody => "the provider ${p.name} has no url",
+    }
+}
+
+@derive(std.Json)
+priv struct AwsKeys { AccessKeyId: str = "", SecretAccessKey: str = "", SessionToken: str = "" }
+
+/// Amazon's keys for signing, as ID:SECRET:TOKEN:REGION, from the environment or its
+/// own program, or empty.
+pub fn aws_keys() -> str needs { Machine } {
+    let id = first_set(["AWS_ACCESS_KEY_ID"])
+    let secret = first_set(["AWS_SECRET_ACCESS_KEY"])
+    let zone = first_set(["AWS_REGION", "AWS_DEFAULT_REGION"])
+    if !id.is_empty() && !secret.is_empty() { return "$id:$secret:${first_set(["AWS_SESSION_TOKEN"])}:$zone" }
+    if std.sys.which("aws", .BinaryOnly) is .None { return "" }
+    let cmd = std.sys.command("aws")
+    for a in ["configure", "export-credentials", "--format", "process"] { std.sys.arg(mut cmd, a) }
+    let got: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    let text = match got { .Some(o) => o.stdout.clone(), .None => "" }
+    let k = std.json.decode<AwsKeys>(text) ?? AwsKeys {}
+    if k.AccessKeyId.is_empty() { "" } else { "${k.AccessKeyId}:${k.SecretAccessKey}:${k.SessionToken}:$zone" }
+}
+
+/// The lines for curl with which Amazon knows us: a token, or keys to sign with.
+pub fn aws_lines(key: str) -> str {
+    let parts = [p.clone() for p in std.text.split(key, ":")]
+    if parts.len() != 4 { return "header = \"x-api-key: $key\"\n" }
+    let out = "aws-sigv4 = \"aws:amz:${parts[3]}:bedrock-mantle\"\nuser = \"${parts[0]}:${parts[1]}\"\n"
+    if !parts[2].is_empty() { out.push("header = \"x-amz-security-token: ${parts[2]}\"\n") }
+    out
+}
+
+/// What a cloud calls the model, and how that one is spoken to.
+pub fn Choice.in_cloud(move c: Choice) -> Choice {
+    if c.place.cloud is .Amazon && c.model.starts_with("claude") { c.model = "anthropic.${c.model}" }
+    if c.place.cloud is .Google && c.model.starts_with("gemini") { c.place.tongue = .Gemini }
+    c
+}

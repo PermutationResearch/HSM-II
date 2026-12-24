@@ -190,6 +190,16 @@ cerebras, moonshot, and on this Mac ollama, lmstudio, llamacpp, vllm and jan.
 Anthropic, OpenAI (Responses) and Gemini are spoken to in their own way; the
 others as OpenAI's older chat interface. A chat may move from one to another.
 
+Two clouds serve Claude under their own sign-in:
+
+    bedrock/claude-opus-5-5     Amazon Bedrock, in `$AWS_REGION`: signed with the keys of
+                                the shell or of `aws`, or with `$AWS_BEARER_TOKEN_BEDROCK`
+    vertex/claude-opus-5-6      Google Cloud, in `$GOOGLE_CLOUD_PROJECT` and
+                                `$GOOGLE_CLOUD_LOCATION` (global): signed in with `gcloud`.
+                                `vertex/gemini-...` works too
+
+They were tried against stand-ins that check the signature, not the real clouds.
+
     agent models [PART]              what can be used now, local servers included
     agent key add anthropic [NAME]   store a key in the login keychain; NAME adds one more,
                                      used when the first is used up
@@ -218,6 +228,40 @@ such as a temperature or `service_tier`. `"plain": true` leaves out Anthropic's
 newest additions, for a proxy that refuses them. With Anthropic itself, a request
 that Claude declines goes to the model Anthropic picks instead; `"request":
 {"fallbacks": null}` turns that off.
+
+#### The gateway
+
+`agent gateway` lets other programs use your models without ever seeing a key.
+It listens on `http://127.0.0.1:4000` and speaks as OpenAI and Anthropic do:
+
+    agent gateway serve [--bind 127.0.0.1:4000] [--clients FILE] [--no-auth]
+    agent gateway stdio              the same for one program, in lines of JSON
+    agent gateway token [--regenerate]
+    agent gateway status             whether it runs
+    agent gateway check              whether each key still works
+
+A program sends the token as `Authorization: Bearer TOKEN` (or `x-api-key`) to
+`/v1/chat/completions`, `/v1/messages` or `/v1/responses`. Each of the three
+reaches any model: `anthropic/claude-opus-5-6`, a name of `models` in the
+settings (`@fast`), or several with commas between, tried in turn. If the
+model's server speaks as the program does, the request goes through as it is.
+Else it is translated: text, pictures, tools and thinking go across, but
+whatever runs on one server only (its web search, say) is refused with 400.
+`/v1/embeddings`, `/v1/images/generations`, `/v1/images/edits`,
+`/v1/audio/speech`, `/v1/audio/transcriptions`, `/v1/rerank` and `/v1/videos` go
+to the server of their model. `/v1/models`, `/v1/usage` and
+`/v1/credentials/check` tell what there is.
+
+`--clients` names more tokens, each for some models and accounts. Only the
+SHA-256 of a token is in the file, which is read again for each request:
+
+```json
+{ "ci": { "tokenSha256": "…", "models": ["openai/*"], "accounts": { "openai": ["team"] } } }
+```
+
+`--no-auth` lets every program on this computer in, but no web page. The way
+there is not encrypted: put a tunnel or a proxy with TLS before it if `--bind`
+opens it to a network.
 
 ### Memory
 

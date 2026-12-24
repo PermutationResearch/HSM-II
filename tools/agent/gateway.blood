@@ -1,0 +1,581 @@
+namespace agent
+
+// `agent gateway`: other programs use the models we have keys for, and never
+// see a key. A request to a server that speaks as they do goes through as it
+// is; others are translated.
+
+/// Someone who may use some models, and some accounts of theirs.
+priv struct Client { name: str = "", models: Option<Vec<str>> = .None, accounts: std.json.Value = .Null, whole: bool = true }
+
+/// How the gateway was started.
+pub struct Gate { token: str, open: bool = false, clients: str = "", me: str }
+
+/// The clients of a file, or what is wrong with it.
+priv fn clients_in(path: str) -> Vec<(str, Client)> needs { std.sys.Fs } fails { Failed } {
+    let v = std.json.Value.parse(std.sys.Fs.read_text(path) ?? fail Failed { why: "cannot read $path" }) ?? fail Failed { why: "$path is not JSON" }
+    if !v.is_object() { fail Failed { why: "$path does not name clients" } }
+    let out: Vec<(str, Client)> = []
+    for n in names_in(v) {
+        let one = dig(v, [n.clone()])
+        for k in names_in(one) { if !one_of(["tokenSha256", "models", "accounts"], k) { fail Failed { why: "$path: $n has the unknown field $k" } } }
+        let sum = std.text.lower(text_at(one, "tokenSha256"))
+        if sum.len() != 64 { fail Failed { why: "$path: $n needs tokenSha256, 64 digits" } }
+        for x in out { if x.0 == sum { fail Failed { why: "$path: $n and ${x.1.name} have the same token" } } }
+        let models = dig(one, ["models"])
+        let accounts = dig(one, ["accounts"])
+        if !(accounts is .Null) && !accounts.is_object() { fail Failed { why: "$path: accounts of $n are {\"PROVIDER\": [NAMES]}" } }
+        out.push((sum, Client { name: n.clone(), models: if models is .Null { .None } else { .Some(words_in(models)) }, accounts, whole: false }))
+    }
+    out
+}
+
+/// Who is asking.
+priv fn Gate.who(g: Gate, c: Caller) -> Client needs { Machine } fails { Wrong } {
+    if c.line is .None { return Client {} }
+    if g.open {
+        // Any page in a browser could ask, under any name for this address.
+        let host = c.header("host")
+        let bare = host[0..std.text.find(host, ":") ?? host.len()].clone()
+        if !c.header("origin").is_empty() || !one_of(["localhost", "127.0.0.1"], bare) { fail Wrong { status: 403, why: "without tokens only programs on this computer may ask" } }
+        return Client {}
+    }
+    let shown = c.bearer()
+    if shown.is_empty() { fail Wrong { status: 401, why: "send `Authorization: Bearer TOKEN`; `agent gateway token` prints it" } }
+    if same_secret(shown, g.token) { return Client {} }
+    if !g.clients.is_empty() {
+        let sum = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(shown)))
+        // Read each time, so that a token taken out no longer works.
+        for x in clients_in(g.clients) ?? [] { if std.crypto.ct_eq(std.bytes.of_str(x.0), std.bytes.of_str(sum)) { return x.1.clone() } }
+    }
+    fail Wrong { status: 401, why: "this token is not known here" }
+}
+
+priv fn Client.may(k: Client, c: Choice) -> bool {
+    if !k.whole && k.accounts.is_object() && dig(k.accounts, [c.place.name.clone()]) is .Null { return false }
+    match k.models {
+        .None => true,
+        .Some(all) => { for m in all { if m == "${c.place.name}/${c.model}" || m == "${c.place.name}/*" { return true } }; false },
+    }
+}
+
+/// The keys a client's request may use.
+priv fn Client.keys(k: Client, p: Provider) -> Vec<str> needs { Machine } fails { Wrong } {
+    if k.whole || !k.accounts.is_object() {
+        let all = try p.keys()
+        match all { .Ok(x) => return x, .Err(e) => fail Wrong { status: 401, why: "no key for ${p.name}: ${one_line(e.why, 200)}" } }
+    }
+    let out: Vec<str> = []
+    for a in words_in(dig(k.accounts, [p.name.clone()])) { let key = secret_get("agent-chat", "${host_of(p.url)}#$a"); if !key.is_empty() { out.push(key) } }
+    if out.is_empty() { fail Wrong { status: 401, why: "none of the accounts for ${p.name} has a key" } }
+    out
+}
+
+/// The models a word stands for, best first: a comma between several, `@` before
+/// a name from the settings. A name alone is looked for where it is made.
+priv fn Client.choices(k: Client, word: str) -> Vec<Choice> needs { Machine } fails { Wrong } {
+    let out: Vec<Choice> = []
+    let known = places() ?? []
+    for w in std.text.split(word, ",") {
+        let name = std.text.trim(w)
+        if name.starts_with("@") { name = name[1..name.len()].clone() }
+        for p in [("claude", "anthropic"), ("gpt-", "openai"), ("gemini", "google")] {
+            if name.starts_with(p.0) && !name.contains("/") && !(names_in(own_part("models") ?? std.json.Value.Null).contains(name)) { name = "${p.1}/$name" }
+        }
+        let c = choose(name, "") ?? continue
+        let real = false
+        for p in known { if p.name == c.place.name && !p.url.is_empty() { real = true } }
+        if real && !c.model.is_empty() && k.may(c) { out.push(c) }
+    }
+    if out.is_empty() { fail Wrong { status: 404, why: "Unknown model `${plain(clip(word, 200))}`; `GET /v1/models` lists them" } }
+    out
+}
+
+/// A line to a model's server.
+priv struct Far { child: std.sys.IoChild, got: std.bytes.Bytes, status: u64 = 0, names: Vec<str> = [], values: Vec<str> = [] }
+
+priv fn Far.header(f: Far, name: str) -> str {
+    for i in 0..f.names.len() { if f.names[i] == name { return f.values[i].clone() } }
+    ""
+}
+
+/// Asks, and reads the head of the answer. `heads` are lines for curl, which
+/// hold the key.
+priv fn reach(url: str, method: str, file: str, heads: str) -> Far needs { Machine } fails { Wrong } {
+    let cmd = std.sys.command("/usr/bin/curl")
+    for a in ["-sS", "-N", "-i", "--connect-timeout", "20", "--max-time", "1800", "-K", "-", "-X", method.clone()] { std.sys.arg(mut cmd, a) }
+    if !file.is_empty() { for a in ["--data-binary", "@$file"] { std.sys.arg(mut cmd, a) } }
+    for a in ["--", url.clone()] { std.sys.arg(mut cmd, a) }
+    let child = start(cmd, .Pipe) ?? fail Wrong { status: 502, why: "cannot run curl" }
+    let _ = try child.write_all(std.bytes.of_str("$heads\nheader = \"Expect:\"\n"))
+    child.close_stdin()
+    let f = Far { child, got: std.bytes.Bytes.new() }
+    while true {
+        let l = f.line()
+        let .Some(line) = l else { break }
+        if line.starts_with("HTTP/") {
+            let w = std.text.split(line, " ")
+            f.status = if w.len() > 1 { std.num.parse_u64(w[1]) ?? 0 } else { 0 }
+            f.names = []
+            f.values = []
+            continue
+        }
+        if line.is_empty() { if f.status >= 200 { return f }; if f.status == 0 { break }; continue }
+        let k = std.text.find(line, ":") ?? line.len()
+        // Before a head there is only what curl itself says.
+        if f.status == 0 { let why = line.clone(); f.end(); fail Wrong { status: 502, why } }
+        f.names.push(std.text.lower(line[0..k]))
+        f.values.push(if k < line.len() { std.text.trim(line[k + 1..line.len()]) } else { "" })
+    }
+    f.end()
+    fail Wrong { status: 502, why: "the server did not answer" }
+}
+
+/// The next bytes of the answer; false at its end.
+priv fn Far.more(mut f: Far) -> bool needs { std.sys.Process, std.sys.Clock, Halt } {
+    while !Halt.asked() {
+        let n = try f.child.read_stdout_within(mut f.got, 1_000_000_000)
+        match n { .Ok(k) => return k > 0, .Err(e) => if !(e.kind is .TimedOut) { return false } }
+    }
+    false
+}
+
+priv fn Far.line(mut f: Far) -> Option<str> needs { std.sys.Process, std.sys.Clock, Halt } {
+    let seen: u64 = 0
+    while true {
+        for k in seen..f.got.len() {
+            if f.got.view_of()[k] != 10 { continue }
+            let l = std.text.from_utf8_lossy(f.got.view_of()[0..k])
+            f.got.consume(k + 1)
+            return .Some(std.text.trim(l))
+        }
+        seen = f.got.len()
+        if !f.more() {
+            if f.got.len() == 0 { return .None }
+            let l = std.text.from_utf8_lossy(f.got.view_of())
+            f.got.clear()
+            return .Some(std.text.trim(l))
+        }
+    }
+    .None
+}
+
+priv fn Far.end(move f: Far) needs { std.sys.Process } { let Far { child, .. } = move f; child.abort() }
+
+priv fn Far.rest(mut f: Far) -> str needs { std.sys.Process, std.sys.Clock, Halt } {
+    while f.got.len() < MOST_BODY && f.more() {}
+    std.text.from_utf8_lossy(f.got.view_of())
+}
+
+/// What a server says is wrong.
+priv fn why_in(text: str) -> str {
+    let v = std.json.Value.parse(text) ?? std.json.Value.Null
+    let v = v.at(0) ?? v
+    for w in [text_at(dig(v, ["error"]), "message"), text_at(v, "message"), text_at(v, "error")] { if !w.is_empty() { return w.clone() } }
+    clip(std.text.trim(text), 600)
+}
+
+/// Whether someone else may do what this one could not.
+priv fn worth_another(status: u64) -> bool { status == 401 || status == 402 || status == 403 || status == 408 || status == 429 || status >= 500 }
+
+/// A word of theirs that may stand in a header.
+priv fn safe_head(text: str) -> str { if text.contains("\"") || text.contains("\\") || text.contains("\n") || text.contains("\r") { "" } else { text.clone() } }
+
+/// The lines for curl. For a request that goes through as it is, the version and
+/// the additions to it are theirs.
+priv fn Caller.heads(c: Caller, k: Client, p: Provider, key: str, as_is: bool) -> str {
+    let kind = safe_head(c.header("content-type"))
+    let out = "header = \"Content-Type: ${if as_is && kind.starts_with("multipart/") { kind.clone() } else { "application/json" }}\"\n"
+    for l in std.text.split(p.signs(key), "\n") {
+        if l.is_empty() || as_is && l.starts_with("header = \"anthropic-") { continue }
+        out.push("$l\n")
+    }
+    if as_is && p.tongue is .Claude && !(p.cloud is .Google) {
+        let v = safe_head(c.header("anthropic-version"))
+        out.push("header = \"anthropic-version: ${if v.is_empty() { "2026-10-21" } else { v }}\"\n")
+        let b = safe_head(c.header("anthropic-beta"))
+        if k.whole && !b.is_empty() { out.push("header = \"anthropic-beta: $b\"\n") }
+    }
+    out
+}
+
+/// Gives a server's answer on as it is, and hears in it what was used.
+priv fn Caller.pass(mut c: Caller, move f: Far, pick: Choice, from: i64, count: bool) needs { Machine, std.sys.Net } {
+    let kind = f.header("content-type")
+    let live = kind.starts_with("text/event-stream")
+    let heads: Vec<str> = []
+    for i in 0..f.names.len() { if one_of(["retry-after", "request-id", "x-request-id"], f.names[i]) || f.names[i].contains("ratelimit") { heads.push("${f.names[i]}: ${f.values[i]}") } }
+    if !live && count {
+        let text = f.rest()
+        if f.status < 300 && (try whole_answer(pick.place.tongue, pick.model, text)) is .Ok(a) {
+            note_usage(pick, a.usage, std.sys.Clock.wall().ns - from)
+            if cost_of(pick, a.usage) is .Some(x) { heads.push("x-litellm-response-cost: ${std.text.fmt_f64_fixed(x, 6)}") }
+        }
+        heads.push("Content-Length: ${f.got.len()}")
+        c.begin(f.status, kind, heads)
+        c.send(f.got.view_of())
+        f.end()
+        return
+    }
+    c.begin(f.status, if kind.is_empty() { "application/octet-stream" } else { kind.clone() }, heads)
+    let a = Answer {}
+    let e = Ear { tongue: pick.place.tongue }
+    let line = std.bytes.Bytes.new()
+    while !c.gone {
+        if f.got.len() > 0 {
+            c.send(f.got.view_of())
+            if live && count {
+                line.push_bytes(f.got.view_of())
+                let done: u64 = 0
+                for i in 0..line.len() {
+                    if line.view_of()[i] != 10 { continue }
+                    let l = std.text.trim(std.text.from_utf8_lossy(line.view_of()[done..i]))
+                    done = i + 1
+                    if l.starts_with("data:") { let _ = a.take_in(mut e, std.text.trim(l[5..l.len()])) }
+                }
+                line.consume(done)
+            }
+            f.got.clear()
+        }
+        if !f.more() { break }
+    }
+    if a.usage.prompt_tokens + a.usage.completion_tokens > 0 { note_usage(pick, a.usage, std.sys.Clock.wall().ns - from) }
+    f.end()
+}
+
+/// One event of any server.
+priv fn Answer.take_in(mut a: Answer, mut e: Ear, piece: str) -> Vec<(bool, str)> { if piece == "[DONE]" { a.whole = true; [] } else if e.tongue is .Chat { a.take(piece) } else { e.hear(mut a, piece) } }
+
+/// Tells the answer of a server that speaks otherwise.
+priv fn Caller.translate(mut c: Caller, move f: Far, pick: Choice, t: Tongue, live: bool, id: str, from: i64) needs { Machine, std.sys.Net } {
+    let v = Voice { tongue: t, model: "${pick.place.name}/${pick.model}", id: id.clone() }
+    if f.status >= 300 { let text = f.rest(); c.answer(f.status, trouble_as(t, f.status, why_in(text))); f.end(); return }
+    if !live {
+        let text = f.rest()
+        f.end()
+        let read = try whole_answer(pick.place.tongue, pick.model, text)
+        match read {
+            .Ok(a) => { note_usage(pick, a.usage, std.sys.Clock.wall().ns - from); c.answer(200, v.whole(a)) },
+            .Err(x) => { v.end = early(x.why); c.answer(if v.end.is_empty() { 502 } else { 200 }, if v.end.is_empty() { trouble_as(t, 502, x.why) } else { v.whole(Answer {}) }) },
+        }
+        return
+    }
+    let a = Answer {}
+    let e = Ear { tongue: pick.place.tongue }
+    c.begin(200, "text/event-stream", [])
+    c.send(std.bytes.of_str(v.start()))
+    let said: str = ""
+    while !a.whole && !c.gone {
+        let l = f.line() ?? break
+        if !l.starts_with("data:") { continue }
+        for x in a.take_in(mut e, std.text.trim(l[5..l.len()])) { if x.0 { said.push(x.1) }; c.send(std.bytes.of_str(v.piece(x.0, x.1))) }
+    }
+    f.end()
+    e.finish(mut a, pick.model)
+    if a.usage.prompt_tokens + a.usage.completion_tokens > 0 { note_usage(pick, a.usage, std.sys.Clock.wall().ns - from) }
+    if pick.place.tongue is .Chat { a.said = said }
+    v.end = early(e.trouble)
+    if v.end.is_empty() && (!e.trouble.is_empty() || !a.whole) {
+        c.send(std.bytes.of_str("${v.shut()}event: error\ndata: ${trouble_as(t, 502, if e.trouble.is_empty() { "the answer broke off" } else { e.trouble.clone() })}\n\n"))
+        return
+    }
+    c.send(std.bytes.of_str(v.finish(a)))
+}
+
+/// A chat, in any of the three forms.
+priv fn Gate.talk(g: Gate, mut c: Caller, k: Client, t: Tongue) needs { Serving } fails { Wrong } {
+    let v = std.json.Value.parse(std.text.from_utf8_lossy(c.body.view_of())) ?? fail Wrong { status: 400, why: "the body is not JSON" }
+    let picks = k.choices(text_at(v, "model"))?
+    let a = aside("gateway", "/", .Local, "", "", g.me) ?? fail Wrong { status: 500, why: "cannot write in our own folder" }
+    let went = try g.talk_with(mut c, k, t, v, picks, a.mind)
+    a.end()
+    let _ = try std.sys.Fs.remove_tree(a.mind.desk)
+    went?
+}
+
+priv fn Gate.talk_with(g: Gate, mut c: Caller, k: Client, t: Tongue, v: std.json.Value, picks: [Choice], m: Mind) needs { Serving } fails { Wrong } {
+    let live = dig(v, ["stream"]).as_bool() ?? false
+    let last = Wrong { status: 502, why: "no server answered" }
+    for i in 0..picks.len() {
+        let pick = picks[i].clone()
+        pick.who = k.name.clone()
+        let as_is = pick.place.tongue == t
+        let body: str = ""
+        if as_is {
+            // Who asks, and who pays, is not for a client to say.
+            let own = v.encode()
+            if !k.whole { for x in ["metadata", "service_tier", "user", "safety_identifier"] { own = changed(std.json.Value.parse(own) ?? std.json.Value.Null, x, .None) } }
+            body = for_cloud(pick, with_more(changed(std.json.Value.parse(own) ?? std.json.Value.Null, "model", .Some(std.json.encode(pick.model))), pick.more))
+        } else {
+            let q = asked_in(t, v)?
+            if !q.think.is_empty() { pick.think = q.think.clone() }
+            body = with_more(m.body_for(pick, q.messages, std.text.join(q.tools, ","), live), q.more_for(pick))
+        }
+        let file = std.path.join(m.desk, "request.json")
+        if (try std.sys.Fs.write_atomic(file, body)) is .Err(_) { fail Wrong { status: 500, why: "cannot write in our own folder" } }
+        let keys = k.keys(pick.place)?
+        for j in 0..keys.len() {
+            let from = std.sys.Clock.wall().ns
+            let final = i + 1 == picks.len() && j + 1 == keys.len()
+            let got = try reach(pick.road(live), "POST", file, c.heads(k, pick.place, keys[j], as_is))
+            match move got {
+                .Err(w) => { last = w; if final { fail last }; continue },
+                .Ok(f) => {
+                    if !final && worth_another(f.status) { f.end(); continue }
+                    if as_is { c.pass(move f, pick, from, true) } else { c.translate(move f, pick, t, live, "gw_${std.sys.Clock.wall().ns}", from) }
+                    return
+                },
+            }
+        }
+    }
+    fail last
+}
+
+/// The model a form names, and where that word stands.
+priv fn model_in_form(body: [u8]) -> Option<(u64, u64)> {
+    let mark = std.bytes.of_str("name=\"model\"")
+    for i in 0..body.len() {
+        if i + mark.len() > body.len() { return .None }
+        let same = true
+        for j in 0..mark.len() { if body[i + j] != mark[j] { same = false; break } }
+        if !same { continue }
+        let from = i
+        while from + 4 <= body.len() && !(body[from] == 13 && body[from + 1] == 10 && body[from + 2] == 13 && body[from + 3] == 10) { from += 1 }
+        from += 4
+        let end = from
+        while end < body.len() && body[end] != 13 { end += 1 }
+        return if from < end { .Some((from, end)) } else { .None }
+    }
+    .None
+}
+
+/// Pictures, speech, vectors and films: the same at every server that has them.
+priv fn Gate.through(g: Gate, mut c: Caller, k: Client, road: str) needs { Serving } fails { Wrong } {
+    let form = c.header("content-type").starts_with("multipart/")
+    let word: str = ""
+    let at: (u64, u64) = (0, 0)
+    if form {
+        at = model_in_form(c.body.view_of()) ?? fail Wrong { status: 400, why: "the form names no model" }
+        word = std.text.from_utf8_lossy(c.body.view_of()[at.0..at.1])
+    }
+    let v = if form { std.json.Value.Null } else { std.json.Value.parse(std.text.from_utf8_lossy(c.body.view_of())) ?? fail Wrong { status: 400, why: "the body is not JSON" } }
+    if !form { word = text_at(v, "model") }
+    let pick = k.choices(word)?[0].clone()
+    pick.who = k.name.clone()
+    if !(pick.place.tongue is .Chat | .Replies) { fail Wrong { status: 400, why: "${pick.place.name} has nothing at $road" } }
+    let new = std.bytes.Bytes.new()
+    if form {
+        new.push_bytes(c.body.view_of()[0..at.0])
+        new.push_bytes(std.bytes.of_str(pick.model))
+        new.push_bytes(c.body.view_of()[at.1..c.body.len()])
+    } else { new.push_bytes(std.bytes.of_str(with_more(changed(v, "model", .Some(std.json.encode(pick.model))), pick.more))) }
+    let a = aside("gateway", "/", .Local, "", "", g.me) ?? fail Wrong { status: 500, why: "cannot write in our own folder" }
+    let file = std.path.join(a.mind.desk, "request")
+    let wrote = try std.sys.Fs.write_atomic(file, new.view_of())
+    let keys = try k.keys(pick.place)
+    let got: std.Result<Far, Wrong> = if wrote is .Err(_) { .Err(Wrong { status: 500, why: "cannot write in our own folder" }) } else {
+        match keys { .Err(w) => .Err(w.clone()), .Ok(all) => try reach("${pick.place.url}$road", "POST", file, c.heads(k, pick.place, all[0], true)) }
+    }
+    a.end()
+    let _ = try std.sys.Fs.remove_tree(a.mind.desk)
+    let f = move got?
+    if road != "/videos" { c.pass(move f, pick, 0, false); return }
+    // Whoever asks for the film later need not say whose it is.
+    let status = f.status
+    let text = f.rest()
+    f.end()
+    c.answer(status, film_named(pick.place.name, text))
+}
+
+priv fn film_named(place: str, text: str) -> str {
+    let v = std.json.Value.parse(text) ?? return text.clone()
+    let id = text_at(v, "id")
+    if id.is_empty() { return text.clone() }
+    let ours = "film_${std.enc.hex_str(std.bytes.of_str("$place $id"))}"
+    let out = changed(v, "id", .Some(std.json.encode(ours)))
+    if !text_at(v, "polling_url").is_empty() { out = changed(std.json.Value.parse(out) ?? std.json.Value.Null, "polling_url", .Some("\"/v1/videos/$ours\"")) }
+    if !(dig(v, ["unsigned_urls"]) is .Null) { out = changed(std.json.Value.parse(out) ?? std.json.Value.Null, "unsigned_urls", .Some("[\"/v1/videos/$ours/content\"]")) }
+    out
+}
+
+/// A film asked for before: how far it is, or the film itself.
+priv fn Gate.film(g: Gate, mut c: Caller, k: Client) needs { Serving } fails { Wrong } {
+    let none = Wrong { status: 404, why: "there is no such film" }
+    let rest = c.path["/v1/videos/".len()..c.path.len()].clone()
+    let whole = rest.ends_with("/content")
+    if whole { rest = rest[0..rest.len() - 8].clone() }
+    if !rest.starts_with("film_") { fail none }
+    let raw = std.enc.hex_decode_vec(rest[5..rest.len()]) ?? fail none
+    let said = std.text.from_utf8_lossy(raw.view_of())
+    let gap = std.text.find(said, " ") ?? fail none
+    let id = said[gap + 1..said.len()].clone()
+    for i in 0..id.len() { let b = id.byte(i); if b <= 32 || b == 47 || b == 63 || b == 35 || b == 34 || b == 92 { fail none } }
+    for p in places() ?? [] {
+        if p.name != said[0..gap] { continue }
+        let f = reach("${p.url}/videos/$id${if whole { "/content" } else { "" }}", "GET", "", c.heads(k, p, k.keys(p)?[0], false))?
+        if whole { c.pass(move f, Choice { model: "", place: p.clone() }, 0, false); return }
+        let status = f.status
+        let text = f.rest()
+        f.end()
+        c.answer(status, film_named(p.name, text))
+        return
+    }
+    fail none
+}
+
+/// What can be asked for. Asking everyone takes a while, so it is kept for a
+/// quarter of an hour.
+priv fn all_models() -> Vec<str> needs { Machine } {
+    let file = std.path.join(std.path.parent(desk_of("x")) ?? ".", "gateway-models.json")
+    let now = std.sys.Clock.wall().ns
+    let set = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(std.sys.Fs.read_text(std.path.join(settings_folder(), "config.json")) ?? "")))
+    let had = std.json.Value.parse(std.sys.Fs.read_text(file) ?? "") ?? std.json.Value.Null
+    if text_at(had, "set") == set && (dig(had, ["at"]).as_i64() ?? 0) > now / 1_000_000_000 - 900 { return words_in(dig(had, ["models"])) }
+    let out: Vec<str> = [n.clone() for n in names_in(own_part("models") ?? std.json.Value.Null)]
+    for p in places() ?? [] {
+        if p.url.is_empty() || (try p.keys()) is .Err(_) { continue }
+        for x in p.offered(if on_this_mac(p.url) { 2 } else { 20 }) ?? [] { out.push("${p.name}/$x") }
+    }
+    let _ = try std.sys.Fs.write_atomic(file, "{\"at\":${now / 1_000_000_000},\"set\":\"$set\",\"models\":${std.json.encode(out)}}")
+    out
+}
+
+/// Whether each key still opens its server.
+pub fn keys_checked() -> Vec<str> needs { Machine } {
+    let out: Vec<str> = []
+    for p in places() ?? [] {
+        if p.url.is_empty() || !(p.cloud is .Nobody) { continue }
+        let keys = p.keys() ?? continue
+        for i in 0..keys.len() {
+            let got = try p.offered_with(keys[i], if on_this_mac(p.url) { 2 } else { 20 })
+            if got is .Err(_) && on_this_mac(p.url) && keys[i].is_empty() { continue }
+            out.push("{\"provider\":${std.json.encode(p.name)},\"key\":${i + 1},\"ok\":${got is .Ok(_)}${match got { .Err(e) => ",\"error\":${std.json.encode(one_line(e.why, 200))}", .Ok(_) => "" }}}")
+        }
+    }
+    out
+}
+
+priv fn Gate.route(g: Gate, mut c: Caller) needs { Serving } fails { Wrong } {
+    if c.path == "/healthz" { c.answer(200, "{\"ok\":true,\"version\":\"0.1.0\"}"); return }
+    if c.method == "OPTIONS" { c.begin(204, "text/plain", ["Access-Control-Allow-Methods: GET, POST", "Access-Control-Allow-Headers: *, Authorization"]); return }
+    let k = g.who(c)?
+    if c.line is .Some(_) && k.whole && !g.open && c.query.contains(g.token) { fail Wrong { status: 400, why: "a token does not belong in an address" } }
+    if c.method == "GET" {
+        match c.path {
+            "/v1/models" => {
+                let rows: Vec<str> = []
+                for m in all_models() { if k.whole || (try k.choices(m)) is .Ok(_) { rows.push("{\"id\":${std.json.encode(m)},\"object\":\"model\"}") } }
+                c.answer(200, "{\"object\":\"list\",\"data\":[${std.text.join(rows, ",")}]}")
+            },
+            "/v1/usage" | "/v1/credentials/check" => {
+                if !k.whole { fail Wrong { status: 403, why: "this is not for client tokens" } }
+                c.answer(200, if c.path == "/v1/usage" { "{\"usage\":${stats_json(30)}}" } else { "{\"credentials\":[${std.text.join(keys_checked(), ",")}]}" })
+            },
+            _ => if c.path.starts_with("/v1/videos/") { g.film(mut c, k)? } else { fail Wrong { status: 404, why: "there is nothing at ${plain(c.path)}" } },
+        }
+        return
+    }
+    if c.method != "POST" { fail Wrong { status: 405, why: "only GET and POST" } }
+    match c.path {
+        "/v1/chat/completions" => g.talk(mut c, k, .Chat)?,
+        "/v1/messages" => g.talk(mut c, k, .Claude)?,
+        "/v1/responses" => g.talk(mut c, k, .Replies)?,
+        "/v1/images" => g.through(mut c, k, "/images/generations")?,
+        "/v1/embeddings" | "/v1/images/generations" | "/v1/images/edits" | "/v1/audio/speech" | "/v1/audio/transcriptions" | "/v1/rerank" | "/v1/videos" => g.through(mut c, k, c.path[3..c.path.len()])?,
+        _ => fail Wrong { status: 404, why: "there is nothing at ${plain(c.path)}" },
+    }
+}
+
+/// One caller, from the request to the answer.
+pub fn Gate.serve(g: Gate, mut c: Caller) needs { Serving } {
+    let read: std.Result<(), Wrong> = if c.line is .Some(_) { try c.read() } else { .Ok(()) }
+    let went: std.Result<(), Wrong> = match read { .Ok(_) => try g.route(mut c), .Err(w) => .Err(w.clone()) }
+    if went is .Err(w) { if c.status == 0 { c.answer(w.status, trouble_as(if c.path == "/v1/messages" { .Claude } else { .Chat }, w.status, w.why)) } }
+}
+
+/// `agent gateway stdio`: the same for one program that started us, in lines of
+/// JSON. Each request has a process of its own, so a slow one holds up nobody.
+priv fn Gate.lines(g: Gate) needs { Serving } fails { Failed, std.sys.IoError } {
+    let a = aside("gateway", "/", .Local, "", "", g.me)?
+    let lock = std.path.join(a.mind.desk, "speaking")
+    std.sys.Stdio.write_out("{\"ready\":true,\"version\":\"0.1.0\"}\n")?
+    let input = std.bytes.Bytes.new()
+    let open = true
+    while open {
+        open = std.sys.Stdio.read_in(mut input)? > 0
+        if !open && input.len() > 0 { input.push_bytes([10u8]) }
+        while true {
+            let end: Option<u64> = .None
+            for i in 0..input.len() { if input.view_of()[i] == 10 { end = .Some(i); break } }
+            let .Some(k) = end else { break }
+            let line = std.text.trim(std.text.from_utf8_lossy(input.view_of()[0..k]))
+            input.consume(k + 1)
+            if line.is_empty() { continue }
+            if Posix.copy() == 0 { let _ = try g.one_line_of(line, lock); std.sys.Process.exit(0) }
+            while Posix.ended(-1, 0, 1, 0) > 0 {}
+        }
+    }
+    while Posix.ended(-1, 0, 0, 0) > 0 {}
+    a.end()
+    let _ = try std.sys.Fs.remove_tree(a.mind.desk)
+}
+
+priv fn Gate.one_line_of(g: Gate, line: str, lock: str) needs { Serving } fails { std.sys.IoError } {
+    let v = std.json.Value.parse(line) ?? std.json.Value.Null
+    let id = dig(v, ["id"])
+    let body = dig(v, ["body"])
+    let path = text_at(v, "path")
+    let method = text_at(v, "method")
+    let c = Caller { path: path.clone(), method: if !method.is_empty() { method } else if body is .Null { "GET" } else { "POST" } }
+    for n in names_in(dig(v, ["headers"])) { c.names.push(std.text.lower(n)); c.values.push(text_at(dig(v, ["headers"]), n)) }
+    if !(body is .Null) { c.body.push_bytes(std.bytes.of_str(body.encode())) }
+    if path.is_empty() || path == "/healthz" { c.answer(400, trouble_as(.Chat, 400, "a line is {\"id\", \"path\", \"body\"}")) } else { g.serve(mut c) }
+    let text = std.text.from_utf8_lossy(c.kept.view_of())
+    let said = if c.kind.starts_with("application/json") && (try std.json.Value.parse(text)) is .Ok(x) { x.encode() } else if c.kind.starts_with("text/") { std.json.encode(text) } else { std.json.encode(std.enc.base64_str(c.kept.view_of(), .Standard)) }
+    let how = if c.kind.starts_with("application/json") || c.kind.starts_with("text/") { "" } else { ",\"encoding\":\"base64\"" }
+    // Two that speak at once would mix their words.
+    while (try std.sys.Fs.create_dir_mode(lock, 448)) is .Err(_) { std.sys.Clock.sleep(std.time.millis(2)) }
+    let went = try std.sys.Stdio.write_out("{\"id\":${id.encode()},\"status\":${c.status}$how,\"body\":$said}\n")
+    c.end()
+    let _ = try std.sys.Fs.remove_tree(lock)
+    went?
+}
+
+/// `agent gateway`.
+pub fn gateway(what: str, bind: str, clients: str, no_auth: bool, again: bool, json: bool, me: str) -> u8 needs { Serving } fails { Failed, std.sys.IoError } {
+    match what {
+        "serve" => {
+            if no_auth && !clients.is_empty() { fail Failed { why: "--clients has no meaning with --no-auth" } }
+            if no_auth && !bind.starts_with("127.") { fail Failed { why: "--no-auth is only for 127.0.0.1" } }
+            let g = Gate { token: own_token("gateway", false)?, open: no_auth, clients: if clients.is_empty() { "" } else { std.sys.Fs.resolve(clients)? }, me: me.clone() }
+            if !clients.is_empty() {
+                let ours = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(g.token)))
+                for x in clients_in(g.clients)? { if x.0 == ours { fail Failed { why: "${x.1.name} has the gateway's own token" } } }
+            }
+            stand("gateway", bind, .Gate(g))?
+        },
+        "stdio" => Gate { token: "", me: me.clone() }.lines()?,
+        "token" => { let t = own_token("gateway", again)?; std.sys.Stdio.write_out(if json { "{\"token\":\"$t\"}\n" } else { "$t\n" })? },
+        "status" => {
+            let cmd = std.sys.command("/usr/bin/curl")
+            for a in ["-sS", "--max-time", "5", "http://$bind/healthz"] { std.sys.arg(mut cmd, a) }
+            let ran = listen(cmd, 10)?
+            let up = ran.status is .Code { code: 0 }
+            std.sys.Stdio.write_out(if json { "{\"running\":$up,\"at\":${std.json.encode(bind)}}\n" } else if up { "running at http://$bind\n" } else { "nothing answers at http://$bind\n" })?
+            return if up { 0 } else { 1 }
+        },
+        "check" => {
+            let all = keys_checked()
+            if json { std.sys.Stdio.write_out("[${std.text.join(all, ",")}]\n")? }
+            let bad = false
+            for x in all {
+                let v = std.json.Value.parse(x) ?? std.json.Value.Null
+                let fine = dig(v, ["ok"]).as_bool() ?? false
+                if !fine { bad = true }
+                if !json { std.sys.Stdio.write_out("${text_at(v, "provider")} key ${number_at(v, "key")}: ${if fine { "works" } else { plain(text_at(v, "error")) }}\n")? }
+            }
+            return if bad { 1 } else { 0 }
+        },
+        _ => fail Failed { why: "it is agent gateway serve, stdio, token, status or check" },
+    }
+    0
+}
