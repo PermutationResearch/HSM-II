@@ -207,12 +207,13 @@ test("a long talk is summed up, and the whole of it stays on disk", async (t) =>
 });
 
 test("it sums up by itself when the memory is full, or the server says so", async (t) => {
-  const l = await lab(t, [{ say: "x".repeat(70000) }, { say: "SUM" }, { say: "TWO" }]);
+  const long = (n) => Array.from({ length: n }, (_, k) => `line ${k} of the answer`).join("\n");
+  const l = await lab(t, [{ say: long(3500) }, { say: "SUM" }, { say: "TWO" }]);
   put(l.root, { "config/config.json": '{"context":100}' });
   await l.pipe("a\nb\nc\n");
   assert.match(l.asked[1].body.messages.at(-1).content, /what is needed to go on|^b$/);
   const m = await lab(t, [
-    { say: "y".repeat(70000) },
+    { say: long(3500) },
     { say: "z" },
     { status: 400, body: '{"error":{"code":"context_length_exceeded"}}' },
     { say: "SUM" },

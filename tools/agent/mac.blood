@@ -7,6 +7,7 @@ priv const HANDS_C: str = r#"#include <ApplicationServices/ApplicationServices.h
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <unistd.h>
 static pid_t only = 0;
 static void post(CGEventRef e) { if (only) CGEventPostToPid(only, e); else CGEventPost(kCGHIDEventTap, e); CFRelease(e); usleep(8000); }
@@ -53,12 +54,14 @@ static pid_t windows(int want, int print) {
 }
 static CFTypeRef attr(AXUIElementRef e, CFStringRef k) { CFTypeRef v = NULL; return AXUIElementCopyAttributeValue(e, k, &v) == kAXErrorSuccess ? v : NULL; }
 static int left = 3000;
+/* The picture the model sees is smaller than the screen. */
+static double scale = 1;
 static void walk(AXUIElementRef e, const char *path, int depth) {
   if (left-- <= 0 || depth > 25) return;
   printf("%*s[%s] ", depth * 2, "", path); say(attr(e, kAXRoleAttribute)); printf(" '"); say(attr(e, kAXTitleAttribute)); say(attr(e, kAXDescriptionAttribute)); printf("'");
   CFTypeRef v = attr(e, kAXValueAttribute); if (v && CFGetTypeID(v) == CFStringGetTypeID()) { printf(" value='"); say(v); printf("'"); }
   CFTypeRef p = attr(e, kAXPositionAttribute), s = attr(e, kAXSizeAttribute); CGPoint at; CGSize size;
-  if (p && s && AXValueGetValue(p, kAXValueCGPointType, &at) && AXValueGetValue(s, kAXValueCGSizeType, &size)) printf(" at %d,%d", (int)(at.x + size.width / 2), (int)(at.y + size.height / 2));
+  if (p && s && AXValueGetValue(p, kAXValueCGPointType, &at) && AXValueGetValue(s, kAXValueCGSizeType, &size)) printf(" at %d,%d", (int)((at.x + size.width / 2) * scale), (int)((at.y + size.height / 2) * scale));
   printf("\n");
   CFArrayRef kids = attr(e, kAXChildrenAttribute);
   for (CFIndex i = 0; kids && i < CFArrayGetCount(kids); i++) { char next[256]; snprintf(next, sizeof next, "%s.%ld", path, (long)i); walk((AXUIElementRef)CFArrayGetValueAtIndex(kids, i), next, depth + 1); }
@@ -72,6 +75,71 @@ static AXUIElementRef found(const char *id) {
     e = kids && k < CFArrayGetCount(kids) ? (AXUIElementRef)CFArrayGetValueAtIndex(kids, k) : NULL;
   }
   return e;
+}
+static int has(CFTypeRef s, CFStringRef k) { return s && CFEqual(s, k); }
+/* Prints the element as `tree` does, with the id that `act` takes. */
+static int shown(AXUIElementRef e) {
+  pid_t pid = 0; long at[64]; int n = 0;
+  if (AXUIElementGetPid(e, &pid) != kAXErrorSuccess) return 1;
+  AXUIElementRef cur = e;
+  while (n < 64 && !has(attr(cur, kAXRoleAttribute), kAXApplicationRole)) {
+    AXUIElementRef up = (AXUIElementRef)attr(cur, kAXParentAttribute); if (!up) break;
+    CFArrayRef kids = attr(up, kAXChildrenAttribute); long k = -1;
+    for (CFIndex i = 0; kids && i < CFArrayGetCount(kids); i++) if (CFEqual(CFArrayGetValueAtIndex(kids, i), cur)) { k = (long)i; break; }
+    if (k < 0) break;
+    at[n++] = k; cur = up;
+  }
+  printf("[%d", (int)pid); while (n > 0) printf(".%ld", at[--n]); printf("] "); say(attr(e, kAXRoleAttribute)); printf(" '"); say(attr(e, kAXTitleAttribute)); say(attr(e, kAXDescriptionAttribute)); printf("'\n");
+  return 0;
+}
+static int listed = 0, matches = 0;
+static AXUIElementRef match = NULL;
+/* Lists the menu commands as `File > Save`, or finds the one called `want`. */
+static void menus(AXUIElementRef e, const char *trail, int depth, const char *want) {
+  if (depth > 20) return;
+  CFArrayRef kids = attr(e, kAXChildrenAttribute);
+  for (CFIndex i = 0; kids && i < CFArrayGetCount(kids); i++) {
+    AXUIElementRef c = (AXUIElementRef)CFArrayGetValueAtIndex(kids, i);
+    CFTypeRef role = attr(c, kAXRoleAttribute), title = attr(c, kAXTitleAttribute);
+    char name[256] = "", full[1024];
+    if (title && CFGetTypeID(title) == CFStringGetTypeID()) CFStringGetCString(title, name, sizeof name, kCFStringEncodingUTF8);
+    if (!*name || !(has(role, kAXMenuBarItemRole) || has(role, kAXMenuItemRole))) { menus(c, trail, depth + 1, want); continue; }
+    snprintf(full, sizeof full, "%s%s%s", trail, *trail ? " > " : "", name);
+    CFTypeRef on = attr(c, kAXEnabledAttribute), mark = attr(c, kAXMenuItemMarkCharAttribute);
+    if (!*want) {
+      if (listed++ < 300) printf("%s%s%s\n", full, on && !CFBooleanGetValue(on) ? " (disabled)" : "", mark && CFGetTypeID(mark) == CFStringGetTypeID() && CFStringGetLength(mark) ? " (checked)" : "");
+    } else if (!strcasecmp(full, want)) { matches++; match = c; }
+    menus(c, full, depth + 1, want);
+  }
+}
+static CFStringRef text_of(const char *s) { return CFStringCreateWithCString(NULL, s, kCFStringEncodingUTF8); }
+/* Selects the one place where `text` stands between `before` and `after`. */
+static int select_text(AXUIElementRef e, const char *text, const char *before, const char *after) {
+  CFTypeRef v = attr(e, kAXValueAttribute);
+  if (!v || CFGetTypeID(v) != CFStringGetTypeID()) { fprintf(stderr, "it has no text\n"); return 1; }
+  CFStringRef t = text_of(text), b = text_of(before), a = text_of(after);
+  if (!t || !b || !a || !CFStringGetLength(t)) { fprintf(stderr, "that text is not there\n"); return 1; }
+  CFMutableStringRef whole = CFStringCreateMutableCopy(NULL, 0, b); CFStringAppend(whole, t); CFStringAppend(whole, a);
+  CFRange first = CFStringFind(v, whole, 0), again;
+  if (first.location == kCFNotFound) { fprintf(stderr, "that text is not there\n"); return 1; }
+  CFRange rest = CFRangeMake(first.location + 1, CFStringGetLength(v) - first.location - 1);
+  if (CFStringFindWithOptions(v, whole, rest, 0, &again)) { fprintf(stderr, "that text is there more than once; give prefix or suffix\n"); return 1; }
+  CFRange range = CFRangeMake(first.location + CFStringGetLength(b), CFStringGetLength(t));
+  AXValueRef value = AXValueCreate(kAXValueCFRangeType, &range);
+  if (AXUIElementSetAttributeValue(e, kAXSelectedTextRangeAttribute, value) != kAXErrorSuccess) { fprintf(stderr, "its text cannot be selected\n"); return 1; }
+  puts("done"); return 0;
+}
+/* Puts text or HTML from the input on the clipboard. */
+static int put(int html) {
+  static char body[1 << 20]; size_t n = fread(body, 1, sizeof body, stdin);
+  PasteboardRef board;
+  if (PasteboardCreate(kPasteboardClipboard, &board) != noErr || PasteboardClear(board) != noErr) { fprintf(stderr, "the clipboard cannot be written\n"); return 1; }
+  PasteboardSynchronize(board);
+  CFDataRef data = CFDataCreate(NULL, (const UInt8 *)body, (CFIndex)n);
+  OSStatus bad = PasteboardPutItemFlavor(board, (PasteboardItemID)1, html ? CFSTR("public.html") : CFSTR("public.utf8-plain-text"), data, kPasteboardFlavorNoFlags);
+  CFRelease(data); CFRelease(board);
+  if (bad != noErr) { fprintf(stderr, "the clipboard cannot be written (%d)\n", (int)bad); return 1; }
+  return 0;
 }
 static void key(int c, int down, CGEventFlags f) { CGEventRef e = CGEventCreateKeyboardEvent(NULL, (CGKeyCode)c, down); CGEventSetFlags(e, f); post(e); }
 int main(int argc, char **argv) {
@@ -105,8 +173,47 @@ int main(int argc, char **argv) {
     }
     return 0;
   }
+  if (!strcmp(what, "paste") && argc >= 3) return put(!strcmp(argv[2], "html"));
+  if (!strcmp(what, "menu") && argc >= 4) {
+    named = argv[2];
+    pid_t pid = windows(0, 0); if (!pid) { fprintf(stderr, "no program of that name has a window\n"); return 1; }
+    CFTypeRef bar = attr(AXUIElementCreateApplication(pid), kAXMenuBarAttribute);
+    if (bar) menus((AXUIElementRef)bar, "", 0, argv[3]);
+    if (!*argv[3]) { if (!listed) { fprintf(stderr, "no program of that name has a menu\n"); return 1; } return 0; }
+    if (matches != 1) { fprintf(stderr, "there is no one menu command %s; list them with `menu`\n", argv[3]); return 1; }
+    CFTypeRef on = attr(match, kAXEnabledAttribute); if (on && !CFBooleanGetValue(on)) { fprintf(stderr, "that command is disabled\n"); return 1; }
+    if (AXUIElementPerformAction(match, kAXPressAction) != kAXErrorSuccess) { fprintf(stderr, "that command cannot be run\n"); return 1; }
+    printf("ran %s\n", argv[3]); return 0;
+  }
+  if (!strcmp(what, "element_at") && argc >= 4) {
+    AXUIElementRef e = NULL;
+    if (AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), (float)atof(argv[2]), (float)atof(argv[3]), &e) != kAXErrorSuccess || !e) { puts("nothing is there"); return 0; }
+    return shown(e);
+  }
+  if (!strcmp(what, "focused")) {
+    CFTypeRef e = attr(AXUIElementCreateSystemWide(), kAXFocusedUIElementAttribute);
+    if (!e) { pid_t pid = windows(0, 0); if (pid) e = attr(AXUIElementCreateApplication(pid), kAXFocusedUIElementAttribute); }
+    if (!e) { puts("nothing has the keyboard"); return 0; }
+    return shown((AXUIElementRef)e);
+  }
+  if (!strcmp(what, "path") && argc >= 8) {
+    int b = atoi(argv[2]) - 1; CGEventFlags f = flags(argv[3]);
+    CGMouseButton mb = b == 0 ? kCGMouseButtonLeft : b == 2 ? kCGMouseButtonRight : kCGMouseButtonCenter;
+    CGEventType down = b == 0 ? kCGEventLeftMouseDown : b == 2 ? kCGEventRightMouseDown : kCGEventOtherMouseDown;
+    CGEventType moved = b == 0 ? kCGEventLeftMouseDragged : b == 2 ? kCGEventRightMouseDragged : kCGEventOtherMouseDragged;
+    CGEventType up = b == 0 ? kCGEventLeftMouseUp : b == 2 ? kCGEventRightMouseUp : kCGEventOtherMouseUp;
+    CGPoint from = CGPointMake(atof(argv[4]), atof(argv[5]));
+    mouse(kCGEventMouseMoved, from, mb, 0, f); mouse(down, from, mb, 1, f);
+    for (int k = 6; k + 1 < argc; k += 2) {
+      CGPoint to = CGPointMake(atof(argv[k]), atof(argv[k + 1]));
+      for (int i = 1; i <= 8; i++) { mouse(moved, CGPointMake(from.x + (to.x - from.x) * i / 8, from.y + (to.y - from.y) * i / 8), mb, 1, f); usleep(12000); }
+      from = to;
+    }
+    mouse(up, from, mb, 1, f); return 0;
+  }
   if (!strcmp(what, "tree")) {
     if (argc >= 3) named = argv[2];
+    if (argc >= 4) scale = atof(argv[3]);
     pid_t pid = windows(0, 0); if (!pid) { fprintf(stderr, "no program of that name has a window\n"); return 1; }
     char id[32]; snprintf(id, sizeof id, "%d", pid);
     walk(AXUIElementCreateApplication(pid), id, 0); return 0;
@@ -114,6 +221,21 @@ int main(int argc, char **argv) {
   if (!strcmp(what, "act") && argc >= 5) {
     AXUIElementRef e = found(argv[2]); if (!e) { fprintf(stderr, "there is no element %s\n", argv[2]); return 1; }
     AXError bad;
+    if (!strcmp(argv[3], "select_text") && argc >= 7) return select_text(e, argv[4], argv[5], argv[6]);
+    if (!strcmp(argv[3], "actions") || !strcmp(argv[3], "perform")) {
+      CFArrayRef names = NULL; AXUIElementCopyActionNames(e, &names);
+      CFStringRef want = text_of(argv[4]);
+      for (CFIndex i = 0; names && i < CFArrayGetCount(names); i++) {
+        CFStringRef name = CFArrayGetValueAtIndex(names, i);
+        if (!strcmp(argv[3], "actions")) { say(name); printf("\n"); continue; }
+        if (!want || !CFEqual(name, want)) continue;
+        if (AXUIElementPerformAction(e, name) != kAXErrorSuccess) { fprintf(stderr, "the program refused\n"); return 1; }
+        puts("done"); return 0;
+      }
+      if (!strcmp(argv[3], "perform")) { fprintf(stderr, "it offers no action %s; see act: actions\n", argv[4]); return 1; }
+      if (!names || !CFArrayGetCount(names)) puts("it offers no actions");
+      return 0;
+    }
     if (!strcmp(argv[3], "press")) bad = AXUIElementPerformAction(e, kAXPressAction);
     else if (!strcmp(argv[3], "focus")) bad = AXUIElementSetAttributeValue(e, kAXFocusedAttribute, kCFBooleanTrue);
     else bad = AXUIElementSetAttributeValue(e, kAXValueAttribute, CFStringCreateWithCString(NULL, argv[4], kCFStringEncodingUTF8));
@@ -164,6 +286,80 @@ pub fn mac_built(name: str, suffix: str, source_text: str, flags: [str]) -> str 
 }
 
 pub fn mac_hands() -> str needs { Machine } fails { Failed } { mac_built("hands", "c", HANDS_C, ["-framework", "ApplicationServices"])? }
+
+/// What the Mac plays, by ScreenCaptureKit (macOS 13 or later), as a WAV file.
+priv const SOUND_M: str = r#"#import <Foundation/Foundation.h>
+#import <AVFoundation/AVFoundation.h>
+#import <CoreMedia/CoreMedia.h>
+#import <ScreenCaptureKit/ScreenCaptureKit.h>
+static void fail(NSString *why) { fprintf(stderr, "%s\n", why.UTF8String); exit(1); }
+@interface Sound : NSObject <SCStreamOutput>
+@property (strong) AVAudioFile *file;
+@property (strong) NSURL *url;
+@end
+@implementation Sound
+- (void)stream:(SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)sample ofType:(SCStreamOutputType)type {
+  if (type != SCStreamOutputTypeAudio || !CMSampleBufferDataIsReady(sample)) return;
+  const AudioStreamBasicDescription *said = CMAudioFormatDescriptionGetStreamBasicDescription(CMSampleBufferGetFormatDescription(sample));
+  if (!said) return;
+  AVAudioFormat *format = [[AVAudioFormat alloc] initWithStreamDescription:said];
+  AVAudioFrameCount frames = (AVAudioFrameCount)CMSampleBufferGetNumSamples(sample);
+  AVAudioPCMBuffer *buffer = [[AVAudioPCMBuffer alloc] initWithPCMFormat:format frameCapacity:frames];
+  buffer.frameLength = frames;
+  if (CMSampleBufferCopyPCMDataIntoAudioBufferList(sample, 0, (int32_t)frames, buffer.mutableAudioBufferList) != noErr) return;
+  NSError *err = nil;
+  if (!self.file) {
+    NSDictionary *wav = @{AVFormatIDKey: @(kAudioFormatLinearPCM), AVSampleRateKey: @(format.sampleRate), AVNumberOfChannelsKey: @(format.channelCount), AVLinearPCMBitDepthKey: @16, AVLinearPCMIsFloatKey: @NO};
+    self.file = [[AVAudioFile alloc] initForWriting:self.url settings:wav commonFormat:format.commonFormat interleaved:format.isInterleaved error:&err];
+    if (!self.file) fail(err.localizedDescription);
+  }
+  if (![self.file writeFromBuffer:buffer error:&err]) fail(err.localizedDescription);
+}
+@end
+int main(int argc, char **argv) {
+  if (argc < 3) return 2;
+  int seconds = atoi(argv[1]);
+  if (@available(macOS 13.0, *)) {
+    @autoreleasepool {
+      dispatch_semaphore_t done = dispatch_semaphore_create(0);
+      __block SCShareableContent *content = nil;
+      __block NSError *err = nil;
+      [SCShareableContent getShareableContentWithCompletionHandler:^(SCShareableContent *c, NSError *e) { content = c; err = e; dispatch_semaphore_signal(done); }];
+      if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC)) || !content.displays.count)
+        fail(err ? err.localizedDescription : @"macOS has not allowed this terminal under Privacy & Security > Screen Recording");
+      SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:content.displays.firstObject excludingWindows:@[]];
+      SCStreamConfiguration *config = [[SCStreamConfiguration alloc] init];
+      config.capturesAudio = YES;
+      config.sampleRate = 48000;
+      config.channelCount = 2;
+      // Only the sound is wanted, so the picture is as small as it may be.
+      config.width = 2;
+      config.height = 2;
+      config.minimumFrameInterval = CMTimeMake(1, 1);
+      Sound *sound = [[Sound alloc] init];
+      sound.url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:argv[2]]];
+      SCStream *stream = [[SCStream alloc] initWithFilter:filter configuration:config delegate:nil];
+      dispatch_queue_t queue = dispatch_queue_create("sound", DISPATCH_QUEUE_SERIAL);
+      NSError *bad = nil;
+      if (![stream addStreamOutput:sound type:SCStreamOutputTypeAudio sampleHandlerQueue:queue error:&bad]) fail(bad.localizedDescription);
+      if (![stream addStreamOutput:sound type:SCStreamOutputTypeScreen sampleHandlerQueue:queue error:&bad]) fail(bad.localizedDescription);
+      [stream startCaptureWithCompletionHandler:^(NSError *e) { if (e) fail(e.localizedDescription); dispatch_semaphore_signal(done); }];
+      if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC))) fail(@"the capture did not start");
+      [NSThread sleepForTimeInterval:seconds];
+      [stream stopCaptureWithCompletionHandler:^(NSError *e) { dispatch_semaphore_signal(done); }];
+      dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC));
+      // Letting the file go writes its header.
+      dispatch_sync(queue, ^{ sound.file = nil; });
+    }
+    return 0;
+  }
+  fail(@"recording sound needs macOS 13 or later");
+}
+"#
+
+pub fn mac_sound() -> str needs { Machine } fails { Failed } {
+    mac_built("sound", "m", SOUND_M, ["-fobjc-arc", "-framework", "Foundation", "-framework", "AVFoundation", "-framework", "CoreMedia", "-framework", "ScreenCaptureKit"])?
+}
 
 /// `cmd+shift+t` as the helper takes it: the key, then what is held.
 pub fn mac_keys(combo: str) -> (str, str) {

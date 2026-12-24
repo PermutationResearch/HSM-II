@@ -5,6 +5,8 @@ namespace agent
 /// Writes down where the chat stands, for the `ctx` of the modules.
 pub fn Talk.ext_note(t: Talk, screen: bool, idle: bool) needs { Machine, std.sys.Tty } {
     if ext_registry(t.mind.desk).is_null() && !Addons.on() { return }
+    Addons.note("chat", t.name)
+    Addons.note("me", t.mind.me)
     let all: Vec<str> = []
     let far = Outside.none()
     let offered = t.shop.offers(far)
@@ -16,7 +18,7 @@ pub fn Talk.ext_note(t: Talk, screen: bool, idle: bool) needs { Machine, std.sys
     for c in ORDERS { commands.push("{\"name\":${std.json.encode(c.0[1..c.0.len()])},\"description\":${std.json.encode(c.1)},\"source\":\"builtin\"}") }
     for s in t.skills { commands.push("{\"name\":${std.json.encode(s.name)},\"description\":${std.json.encode(s.about)},\"source\":\"skill\"}") }
     let provider = if t.kept.engine is .Local { match (try choose(t.mind.model, t.mind.url)) { .Ok(c) => c.place.name.clone(), .Err(_) => "" } } else { "" }
-    let state = "{\"cwd\":${std.json.encode(t.kept.root)},\"screen\":$screen,\"hasUI\":${Person.there()},\"idle\":$idle,\"columns\":${if screen { columns() } else { 80 }},\"rows\":${if screen { screen_rows() } else { 24 }},\"planning\":${t.shop.looking},\"model\":${std.json.encode(t.kept.model)},\"provider\":${std.json.encode(provider)},\"thinking\":${std.json.encode(t.kept.think)},\"sessionId\":${std.json.encode(t.name)},\"sessionName\":${std.json.encode(t.kept.title)},\"contextWindow\":${t.mind.room},\"contextTokens\":${t.mind.used()},\"systemPrompt\":${std.json.encode(t.mind.rules)},\"allTools\":[${std.text.join(all, ",")}],\"commands\":[${std.text.join(commands, ",")}]}"
+    let state = "{\"cwd\":${std.json.encode(t.kept.root)},\"screen\":$screen,\"hasUI\":${Person.there()},\"idle\":$idle,\"columns\":${if screen { columns() } else { 80 }},\"rows\":${if screen { screen_rows() } else { 24 }},\"planning\":${t.shop.looking},\"linksOn\":${links_on(t.set)},\"model\":${std.json.encode(t.kept.model)},\"provider\":${std.json.encode(provider)},\"thinking\":${std.json.encode(t.kept.think)},\"sessionId\":${std.json.encode(t.name)},\"sessionName\":${std.json.encode(t.kept.title)},\"contextWindow\":${t.mind.room},\"contextTokens\":${t.mind.used()},\"systemPrompt\":${std.json.encode(t.mind.rules)},\"allTools\":[${std.text.join(all, ",")}],\"commands\":[${std.text.join(commands, ",")}]}"
     let _ = try std.sys.Fs.write_atomic(std.path.join(t.mind.desk, "ext-state.json"), state)
 }
 

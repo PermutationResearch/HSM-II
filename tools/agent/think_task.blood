@@ -1,0 +1,38 @@
+namespace agent
+
+// The helpers, as `task.*` of the settings has them.
+
+pub struct Tasking {
+    /// Helpers at once, beside `--helpers`.
+    pub most: u64 = 32
+    /// 0 offers no helpers; they cannot call their own.
+    pub depth: u64 = 1
+    /// Seconds a helper may work at one thing.
+    pub seconds: u64 = 1_800
+    /// Requests after which a helper is told to finish; 0 never tells.
+    pub soft: u64 = 200
+    pub off: Vec<str> = []
+    pub models: std.json.Value = .Null
+}
+
+pub fn tasking(root: str) -> Tasking needs { std.sys.Fs, std.sys.Env } {
+    let t = Tasking {}
+    let .Ok(s) = try settings(root, "") else { return t }
+    let ms = s.number(-1.0, "task", "max_runtime_ms", 0.0)
+    Tasking {
+        most: s.number(-1.0, "task", "max_concurrency", t.most.to_f64()).to_u64(), depth: s.number(-1.0, "task", "max_recursion_depth", t.depth.to_f64()).to_u64(),
+        seconds: if ms > 0.0 { std.num.max(ms / 1000.0, 1.0).to_u64() } else { t.seconds },
+        soft: s.number(-1.0, "task", "soft_request_budget", t.soft.to_f64()).to_u64(), off: s.list("task", "disabled_agents"), models: s.value("task", "agent_model_overrides") ?? std.json.Value.Null,
+    }
+}
+
+/// How many helpers a chat may have, given what `--helpers` allows.
+pub fn Tasking.helpers(t: Tasking, asked: u64) -> u64 { if t.depth == 0 { 0 } else { std.num.min(asked, t.most) } }
+
+/// What a helper is told at request `round`; after half as many again it is
+/// stopped.
+pub fn budget_note(soft: u64, round: u64) -> Option<str> {
+    if soft > 0 && round == soft { .Some("[You have used your budget of $soft requests. Wrap up now: finish what is in hand and report what you did and what is left.]") } else { .None }
+}
+
+pub fn over_budget(soft: u64, round: u64) -> bool { soft > 0 && round >= soft + soft / 2 + 1 }

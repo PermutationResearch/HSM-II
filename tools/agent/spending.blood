@@ -18,7 +18,7 @@ priv const PRICES: [(str, f64, f64, f64); 12] = [
 
 /// What it cost in dollars, or none if nobody told us the price. Writing to the
 /// cache costs a little more than this says.
-priv fn cost_of(c: Choice, u: Usage) -> Option<f64> {
+pub fn cost_of(c: Choice, u: Usage) -> Option<f64> {
     let p: Vec<f64> = c.place.price.clone()
     if p.len() < 2 && c.place.name == "anthropic" { for x in PRICES { if p.len() < 2 && c.model.starts_with(x.0) { p = [x.1, x.2, x.3] } } }
     if p.len() < 2 { return .None }

@@ -54,7 +54,7 @@ pub fn Shop.dsm_backend(s: Shop) -> str needs { Machine } fails { Failed } {
 }
 
 /// Where Ghidra's headless program is, or nothing.
-priv fn Shop.ghidra(s: Shop) -> str needs { Machine } fails { Failed } {
+pub fn Shop.ghidra(s: Shop) -> str needs { Machine } fails { Failed } {
     let set = settings(s.root, "")?
     if set.word("", "disassembler", "backend", "auto") == "none" { return "" }
     let at = set.word("", "ghidra", "installDir", std.sys.Env.var("GHIDRA_INSTALL_DIR") ?? "")
@@ -167,45 +167,25 @@ match($$0, /(call|callq|bl|blr|jmp|b)[ \\t].*<[^>]+>/) {
     if listing.is_empty() { "no calls to or from $target were seen (calls through pointers do not show)" } else { listing }
 }
 
-/// rizin and radare2 take much the same commands. No rc file is read.
-priv fn Shop.rizin(s: Shop, a: Look, file: str, program: str, notes: DsmNotes) -> str needs { Machine } fails { Failed } {
-    let command: str = match a.action {
-        "headers" => "iI;iS", "functions" => "aaa;afl", "symbols" => "is", "imports" => "ii", "exports" => "iE", "strings" => "izz",
-        "disasm" => "aaa;pdf @ ${plain_target(a.target)?}",
-        "decompile" => "aaa;pdg @ ${plain_target(a.target)?}",
-        "xrefs" => { let t = plain_target(a.target)?; "aaa;axt @ $t;axff @ $t" },
-        "hexdump" => "px ${std.num.clamp(a.size, 1, 4096)} @ ${plain_target(a.target)?}",
-        _ => fail Failed { why: "there is no action ${a.action}" },
-    }
-    // Our names, comments and functions are told to it before it answers.
-    // A comment goes in Base64, so none of it is read as a command.
-    let told: str = ""
-    for at in notes.made { if hex_address(at) { told.push("af @ $at;") } }
-    for m in notes.renames { if hex_address(m.at) { told.push("afn ${plain_target(m.to)?} @ ${m.at};") } }
-    for m in notes.comments { if hex_address(m.at) { told.push("CCu base64:${std.enc.base64_str(std.bytes.of_str(m.to), .Standard)} @ ${m.at};") } }
-    if !told.is_empty() { command = if command.starts_with("aaa;") { "aaa;$told${command[4..command.len()]}" } else { "$told$command" } }
-    let said = s.tool_says([program.clone(), "-q", "-N", "-e", "scr.color=0", "-c", command.clone(), "--", file.clone()])?
-    // Without the Ghidra plugin, the plainer decompiler is all there is.
-    if a.action == "decompile" && (std.text.trim(said).is_empty() || said.contains("Unknown command") || said.contains("You need to install")) {
-        return s.tool_says([program.clone(), "-q", "-N", "-e", "scr.color=0", "-c", "aaa;pdc @ ${plain_target(a.target)?}", "--", file.clone()])?
-    }
-    said
+/// One headless run of Ghidra, which can write only `dir`.
+priv fn Shop.ghidra_in(s: Shop, dir: str, ghidra: str, file: str, target: str) -> Ran needs { Machine } fails { Failed } {
+    try { std.sys.Fs.write_atomic(std.path.join(dir, "OneFunction.java"), ONE_FUNCTION)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $dir: ${kind.message()}" } }
+    let box = Shop { root: s.root.clone(), scratch: dir.clone(), network: .None, log: s.log.clone(), looking: true }
+    // Ghidra keeps files under the home and temporary folders, which are closed here.
+    box.run(["/bin/bash", "-c", "export _JAVA_OPTIONS=\"-Duser.home=$$2 -Djava.io.tmpdir=$$2\" HOME=\"$$2\" XDG_CACHE_HOME=\"$$2\" XDG_CONFIG_HOME=\"$$2\"; \"$$1\" \"$$2\" p -import \"$$3\" -scriptPath \"$$2\" -postScript OneFunction.java \"$$4\" \"$$2/out.c\" -deleteProject >\"$$2/log\" 2>&1; cat \"$$2/out.c\" 2>/dev/null || { tail -c 1500 \"$$2/log\"; exit 1; }", "ghidra", ghidra.clone(), dir.clone(), file.clone(), target.clone()], 900)?
 }
 
 priv fn Shop.ghidra_c(s: Shop, ghidra: str, a: Look, file: str) -> str needs { Machine } fails { Failed } {
     let target = plain_target(a.target)?
-    let dir = std.path.join(s.scratch, ".ghidra-${std.sys.Clock.wall().ns}")
-    try { std.sys.Fs.make_dir_all(dir)?; std.sys.Fs.write_atomic(std.path.join(dir, "OneFunction.java"), ONE_FUNCTION)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $dir: ${kind.message()}" } }
-    // Ghidra keeps files under the home folder, which is closed here.
-    let ran = s.run(["/bin/bash", "-c", "_JAVA_OPTIONS=-Duser.home=\"$$2\" HOME=\"$$2\" \"$$1\" \"$$2\" p -import \"$$3\" -scriptPath \"$$2\" -postScript OneFunction.java \"$$4\" \"$$2/out.c\" -deleteProject >\"$$2/log\" 2>&1; cat \"$$2/out.c\" 2>/dev/null || { tail -c 1500 \"$$2/log\"; exit 1; }", "ghidra", ghidra.clone(), dir.clone(), file.clone(), target], 900)?
-    let _ = s.run(["/bin/rm", "-rf", "--", dir.clone()], 60)?
+    // Ghidra takes no project under a folder that starts with a dot, as our
+    // state does, so it works in a new folder of its own under /tmp.
+    let made = std.text.trim(desk_run(["/usr/bin/env", "mktemp", "-d", "/tmp/agent-ghidra.XXXXXX"])?)
+    let dir = std.sys.Fs.resolve(made) ?? made.clone()
+    let ran = try s.ghidra_in(dir.clone(), ghidra, file, target)
+    let _ = try std.sys.Fs.remove_tree(dir)
+    let ran = match ran { .Ok(r) => r, .Err(e) => fail Failed { why: e.why.clone() } }
     if ran.code != 0 { fail Failed { why: "Ghidra gave no code for ${a.target}: ${clip(std.text.trim(ran.text), 1_500)}" } }
     ran.text
-}
-
-priv fn hex_address(at: str) -> bool {
-    let n: Option<u64> = try std.num.parse_u64_radix(if at.starts_with("0x") { at[2..at.len()] } else { "" }, 16)
-    n is .Some(_)
 }
 
 pub fn Shop.look(s: Shop, a: Look, notes: DsmNotes = DsmNotes {}) -> str needs { Machine } fails { Failed } {
@@ -227,11 +207,10 @@ pub fn Shop.look(s: Shop, a: Look, notes: DsmNotes = DsmNotes {}) -> str needs {
         if !ghidra.is_empty() { return s.ghidra_c(ghidra, a, file)? }
     }
     if (backend == "ida" || backend == "binja") && vendor_view(a.action) { return kept(s.vendor(backend, a, file, notes)?, a.filter)? }
-    let said = match backend {
-        "rizin" => s.rizin(a, file, "rizin", notes)?,
-        "radare2" => s.rizin(a, file, "r2", notes)?,
-        _ => s.binutils(a, file)?,
-    }
+    let said = if backend == "rizin" || backend == "radare2" {
+        let target = if one_of(["disasm", "decompile", "xrefs", "hexdump"], a.action) { plain_target(a.target)? } else { "" }
+        s.session_view(a, target, notes)?
+    } else { s.binutils(a, file)? }
     kept(said, a.filter)?
 }
 
@@ -374,7 +353,7 @@ pub fn Shop.read_program(s: Shop, path: str, view: str) -> str needs { Machine }
     // `:10-40` on the end is `read`'s own, and never reaches here.
     let magic = std.text.trim(s.run(["/usr/bin/od", "-A", "n", "-N", "2", "-t", "x1", "--", path.clone()], 10)?.text)
     if view.is_empty() {
-        let head = if magic == "4d 5a" { s.pe(path)? } else { s.look(Look { action: "headers", path: path.clone() })? }
+        let head = if magic == "4d 5a" { s.pe(path)? } else { s.look(Look { action: "headers", path: path.clone() }, s.notes_on(path))? }
         return s.shown("$head\nViews: $path:overview, $path:FUNCTION, $path:FUNCTION:asm, $path:imports, $path:exports, $path:strings, $path:xrefs:FUNCTION", 30_000)?
     }
     let a = Look { action: view.clone(), path: path.clone() }

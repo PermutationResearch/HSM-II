@@ -1,0 +1,59 @@
+namespace agent
+
+// Keeping the model's cache of the talk warm while the person thinks: the last
+// request again, asking for next to nothing. It costs money, so it is only done
+// when the settings say `cache.warm`.
+
+/// When the cache is to be refreshed next, or 0 if never.
+pub fn warm_due(desk: str, set: Settings) -> i64 needs { std.sys.Fs } {
+    if !set.yes("cache", "warm") { return 0 }
+    let kept = std.json.Value.parse(file_text(std.path.join(desk, "warm.json")) ?? "") ?? return 0
+    if (dig(kept, ["n"]).as_u64() ?? 0).to_f64() >= set.number(-1.0, "cache", "warmMost", 3.0) { return 0 }
+    (dig(kept, ["at"]).as_i64() ?? 0) + (set.number(-1.0, "cache", "warmEvery", 240.0) * 1_000_000_000.0).to_i64()
+}
+
+/// Keeps what was asked last, to be asked again.
+pub fn warm_keep(desk: str, body: str, tokens: u64) needs { std.sys.Fs, std.sys.Clock } {
+    let _ = try std.sys.Fs.write_atomic(std.path.join(desk, "warm.json"), "{\"at\":${std.sys.Clock.wall().ns},\"n\":0,\"spent\":0.0,\"tokens\":$tokens,\"body\":${std.json.encode(body)}}")
+}
+
+/// Refreshes the cache once, unless it does not pay or a module says no.
+pub fn Talk.warm(mut t: Talk) needs { Machine } fails { Failed } {
+    let at = std.path.join(t.mind.desk, "warm.json")
+    let kept = std.json.Value.parse(file_text(at) ?? "") ?? return
+    let c = t.mind.choice()?
+    let body = text_at(kept, "body")
+    let tokens = dig(kept, ["tokens"]).as_u64() ?? 0
+    let n = dig(kept, ["n"]).as_u64() ?? 0
+    let spent = dig(kept, ["spent"]).as_f64() ?? 0.0
+    let asked = std.json.Value.parse(body) ?? std.json.Value.Null
+    // Gemini has no way to ask for one token of the same request.
+    let able = !c.place.stream && !(c.place.tongue is .Gemini) && asked is .Object { .. }
+    let warm_cost = cost_of(c, Usage { prompt_tokens: tokens, prompt_cache_hit_tokens: tokens }) ?? 0.0
+    let miss_cost = cost_of(c, Usage { prompt_tokens: tokens }) ?? 0.0
+    let action: str = if !able || (miss_cost > 0.0 && spent + warm_cost >= miss_cost) { "stop" } else { "warm" }
+    let said = ext_emit(t.mind.desk, "cache_warming_decision", "{${if able { "\"method\":\"replay\"," } else { "" }}\"warmCost\":$warm_cost,\"missCost\":$miss_cost,\"spentCost\":$spent,\"action\":\"$action\"}")?
+    let other = text_at(said, "action")
+    // We cannot compact from here, and cannot warm what cannot be replayed.
+    if other == "stop" || (other == "warm" && able) { action = other.clone() }
+    if action != "warm" {
+        let _ = try std.sys.Fs.remove(at)
+        return
+    }
+    let less = if body.contains("\"max_output_tokens\"") { changed(asked, "max_output_tokens", .Some("16")) } else if body.contains("\"max_completion_tokens\"") { changed(asked, "max_completion_tokens", .Some("1")) } else { changed(asked, "max_tokens", .Some("1")) }
+    let quiet = std.json.Value.parse(less) ?? std.json.Value.Null
+    let once = changed(std.json.Value.parse(changed(quiet, "stream", .Some("false"))) ?? std.json.Value.Null, "stream_options", .None)
+    let keys = c.place.keys()?
+    let data = std.path.join(t.mind.desk, "warm-request.json")
+    try { std.sys.Fs.write_atomic(data, once)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $data: ${kind.message()}" } }
+    defer { let _ = try std.sys.Fs.remove(data) }
+    let cmd = std.sys.command("/usr/bin/curl")
+    for a in ["-sS", "--fail-with-body", "--connect-timeout", "20", "--max-time", "120", "-K", "-", "--data-binary", "@$data", c.road(false)] { std.sys.arg(mut cmd, a) }
+    let ran = try { talk(cmd, "header = \"Content-Type: application/json\"\n${c.place.signs(keys[0])}")? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot warm the cache: ${kind.message()}" } }
+    if ran.code != 0 {
+        let _ = try std.sys.Fs.remove(at)
+        fail Failed { why: "the cache was not warmed: ${one_line("${ran.note} ${ran.text}", 200)}" }
+    }
+    t.spent += warm_cost
+    let _ = try std.sys.Fs.write_atomic(at, "{\"at\":${std.sys.Clock.wall().ns},\"n\":${n + 1},\"spent\":${spent + warm_cost},\"tokens\":$tokens,\"body\":${std.json.encode(body)}}")
+}

@@ -4,9 +4,9 @@ priv const CLEANSE: str = "Find every fault the project's own checks report: typ
 priv const COMPRESS: str = "Shorten the instructions in this file, which other models read, as far as you can without losing a rule, a limit, a name, a command or a number in them. Take out what is said twice, what anyone knows, and praise. Keep its structure and its links. Then compare old and new line by line, and list anything whose meaning changed. The file: "
 
 /// The person looks a text over in their editor. None if they left it as it was.
-priv fn Talk.looked_over(t: Talk, text: str, head: str) -> Option<str> needs { Machine, std.sys.Tty, std.os.Libc } fails { Failed } {
+priv fn Talk.looked_over(t: Talk, text: str, head: str, asked: str) -> Option<str> needs { Machine, std.sys.Tty, std.os.Libc } fails { Failed } {
     let mark = "$head\n\n"
-    let got = t.edited("$mark$text")?
+    let got = t.edited_until("$mark$text", asked)?
     let body = if got.starts_with(head) { std.text.trim(got[head.len()..got.len()]) } else { got }
     if body == std.text.trim(text) { .None } else { .Some(body) }
 }
@@ -31,9 +31,16 @@ pub fn Talk.review_plan(mut t: Talk, mut v: View) needs { Machine, std.sys.Stdio
     let by: str = "extension"
     if choice.is_empty() || choice == "save" {
         by = "local"
-        match t.looked_over(plan, "# Change the plan, or write remarks into it. Leave it as it is to have it carried out.")? {
+        match t.looked_over(plan, "# Change the plan, or write remarks into it. Leave it as it is to have it carried out.", if ext_hears(t.mind.desk, "plan_review_requested") { "plan $id" } else { "" })? {
             .None => choice = "execute",
             .Some(new) => { choice = "refine"; remarks = new },
+        }
+        // A module that answered while the editor was open was first.
+        let meanwhile = std.json.Value.parse(Addons.noted("plan $id")) ?? std.json.Value.Null
+        if !text_at(meanwhile, "choice").is_empty() && text_at(meanwhile, "choice") != "save" {
+            choice = text_at(meanwhile, "choice")
+            remarks = text_at(meanwhile, "feedback")
+            by = "extension"
         }
     }
     let _ = ext_emit(t.mind.desk, "plan_review_resolved", "{\"reviewId\":\"$id\",\"choice\":\"$choice\",\"by\":\"$by\"}")?
@@ -48,7 +55,7 @@ pub fn Talk.review_plan(mut t: Talk, mut v: View) needs { Machine, std.sys.Stdio
 pub fn Talk.annotate(mut t: Talk, what: str, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed } {
     let text = if what.is_empty() || what == "diff" { t.shop.run(["/bin/bash", "-c", "git --no-pager diff HEAD"], 60)?.text } else if what == "last" { let all = exchanges(t.name); if all.is_empty() { "" } else { all[all.len() - 1].said.clone() } } else { t.shop.text_of(what)? }
     if std.text.trim(text).is_empty() { fail Failed { why: "there is nothing to write on" } }
-    let got = t.looked_over(text, "# Write each remark on a line of its own that starts with >> below the line it is about.")? ?? { v.say("${DIM}no remarks$OFF\n")?; return }
+    let got = t.looked_over(text, "# Write each remark on a line of its own that starts with >> below the line it is about.", "")? ?? { v.say("${DIM}no remarks$OFF\n")?; return }
     let out: Vec<str> = []
     let last: Vec<str> = []
     for l in std.text.lines(got) {

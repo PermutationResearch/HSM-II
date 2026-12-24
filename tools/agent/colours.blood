@@ -2,12 +2,18 @@ namespace agent
 
 /// The colours of the person, in place of ours: what we write, and what goes
 /// to the terminal instead.
-pub fn theme_of(s: Settings) -> Vec<(str, str)> {
-    let given = s.value("chat", "theme") ?? return []
+pub fn theme_of(s: Settings) -> Vec<(str, str)> needs { std.sys.Env } {
+    // `theme.dark` or `theme.light`, by what the terminal says of its background.
+    let behind = std.sys.Env.var("COLORFGBG") ?? ""
+    let light = behind.ends_with(";15") || behind.ends_with(";7")
+    let given = s.value("theme", if light { "light" } else { "dark" }) ?? s.value("chat", "theme") ?? std.json.Value.Null
+    // Blue and orange without a theme of one's own.
+    let named: str = given.as_str() ?? ""
+    if given is .Null && s.yes("chat", "colorBlindMode") { named = "colour-blind" }
     let names: [str; 5] = ["dim", "red", "green", "blue", "code"]
     let ours: [str; 5] = ["2", "31", "32", "34", "36"]
-    let theirs: [str; 5] = match given.as_str() ?? "" {
-        // Blue and orange can be told apart by nearly everyone.
+    let theirs: [str; 5] = match named {
+            // Blue and orange can be told apart by nearly everyone.
         "colour-blind" => ["2", "38;5;208", "38;5;33", "34", "36"],
         "light" => ["38;5;242", "38;5;160", "38;5;28", "38;5;25", "38;5;30"],
         "mono" => ["2", "1", "1", "1", "4"],

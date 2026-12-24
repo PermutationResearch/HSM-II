@@ -73,6 +73,7 @@ pub fn Knows.guides(k: Knows) -> str needs { std.sys.Fs, std.sys.Env } {
         i -= 1
         for name in ["AGENTS.md", "CLAUDE.md", ".agent/AGENTS.md"] { guide(std.path.join(above[i], name), top, "The project's own rules", 0, mut seen, mut out) }
     }
+    for p in packs(k.root) { pack_guides(p, mut out) }
     for extra in run_words(k.root, "contextFiles", "extra") {
         let path = if extra.starts_with("~/") { let rest = extra[2..extra.len()].clone(); std.path.join(k.home, rest) } else if extra.starts_with("/") { extra.clone() } else { std.path.join(k.root, extra) }
         guide(path, std.path.parent(path) ?? k.root, "Rules the person added", 0, mut seen, mut out)
@@ -81,6 +82,23 @@ pub fn Knows.guides(k: Knows) -> str needs { std.sys.Fs, std.sys.Env } {
     if !deeper.is_empty() { out.push("\n\nThese folders have rules of their own. Read the file before you change anything beside or below it:\n") }
     for d in deeper { out.push("\n- ${d[k.root.len() + 1..d.len()]}") }
     out
+}
+
+/// The rules of a pack: one that always holds is given whole; the others are
+/// named, with what they are about, to be read when they fit.
+priv fn pack_guides(pack: str, mut out: str) needs { std.sys.Fs } {
+    let listed: str = ""
+    for f in pack_rules(pack) {
+        let text = std.sys.Fs.read_text(f) ?? continue
+        // One with a `condition` is said when it is broken, and not before.
+        if !head_value(text, "condition").is_empty() { continue }
+        if head_value(text, "alwaysApply") == "true" { out.push("\n\nA rule of a pack, from $f:\n\n${clip(std.text.trim(body_of(text)), LONGEST_GUIDE)}"); continue }
+        let about = one_line(head_value(text, "description"), 200)
+        if about.is_empty() { continue }
+        let kinds = one_line(std.text.trim_matches(head_value(text, "globs"), "'"), 100)
+        listed.push("\n- $f${if kinds.is_empty() { "" } else { " ($kinds)" }}: $about")
+    }
+    if !listed.is_empty() { out.push("\n\nRules of a pack; read the file before work it is about:$listed") }
 }
 
 /// The top folder of the project: where its `.git` is.
@@ -152,6 +170,21 @@ pub struct Skill {
 }
 
 /// One value from the head of a file.
+/// The rules of packs that have a `condition`, as patterns and what to say.
+pub fn pack_watches(root: str) -> Vec<Watch> needs { std.sys.Fs, std.sys.Env } {
+    let out: Vec<Watch> = []
+    for pack in packs(root) {
+        for f in pack_rules(pack) {
+            let text = std.sys.Fs.read_text(f) ?? continue
+            let when = std.text.trim_matches(head_value(text, "condition"), "'")
+            // Between double quotes a backslash is written twice.
+            if when.is_empty() { continue }
+            out.push(Watch { when: std.text.replace(when, "\\\\", "\\"), say: "A rule of a pack, from $f: ${clip(std.text.trim(body_of(text)), LONGEST_GUIDE)}" })
+        }
+    }
+    out
+}
+
 priv fn head_value(text: str, key: str) -> str {
     let lines = std.text.lines(text)
     if lines.is_empty() || std.text.trim(lines[0]) != "---" { return "" }
@@ -255,13 +288,22 @@ pub fn Knows.sayings(k: Knows) -> Vec<Saying> needs { std.sys.Fs, std.sys.Env } 
         folders.push(std.path.join(k.root, "$h/commands"))
     }
     folders.push(std.path.join(k.ours, "commands"))
-    for p in packs(k.root) { folders.push(std.path.join(p, "commands")) }
+    for p in packs(k.root) { folders.push(std.path.join(p, "commands")); for f in pack_sayings(p) { folders.push(f.clone()) } }
     for h in HOLDERS { folders.push(std.path.join(k.home, "$h/commands")) }
     for f in folders { sayings_in(f, "", mut out) }
     out
 }
 
 priv fn sayings_in(folder: str, before: str, mut out: Vec<Saying>) needs { std.sys.Fs } {
+    // The manifest of a pack may name one file.
+    if folder.ends_with(".md") {
+        let file = std.path.file_name(folder) ?? ""
+        let name = file[0..file.len() - 3].clone()
+        for s in out { if s.name == name { return } }
+        let text = std.sys.Fs.read_text(folder) ?? return
+        out.push(Saying { name, about: one_line(head_value(text, "description"), 100), text: body_of(text) })
+        return
+    }
     for e in std.sys.Fs.list(folder) ?? [] {
         if e.kind is .Dir && before.is_empty() { sayings_in(std.path.join(folder, e.name), "${e.name}:", mut out); continue }
         if !e.name.ends_with(".md") { continue }

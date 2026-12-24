@@ -48,7 +48,7 @@ pub struct Provider {
 
 priv const THOUGHTS: [str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
 
-priv fn on_this_mac(url: str) -> bool {
+pub fn on_this_mac(url: str) -> bool {
     // `http://localhost:x@elsewhere` leads elsewhere.
     if url.contains("@") { return false }
     for x in ["http://127.0.0.1", "http://localhost", "http://[::1]", "https://127.0.0.1", "https://localhost"] {

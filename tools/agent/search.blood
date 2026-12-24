@@ -69,7 +69,8 @@ priv fn WebAsk.chain(a: WebAsk, keyless: bool) -> Vec<str> needs { std.sys.Env }
         for w in chosen { out.push(w.clone()) }
     } else {
         for e in ENGINES { if e != "duckduckgo" && !a.has(e).is_empty() { out.push(e.clone()) } }
-        if keyless { for e in KEYLESS { if !out.contains(e) { out.push(e.clone()) } } }
+        // Keenable is asked without a key only when it is named.
+        if keyless { for e in KEYLESS { if e != "keenable" && !out.contains(e) { out.push(e.clone()) } } }
     }
     [e.clone() for e in out if !off.contains(e)]
 }

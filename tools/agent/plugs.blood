@@ -91,6 +91,7 @@ pub fn watches(root: str) -> Vec<Watch> needs { std.sys.Fs, std.sys.Env } {
     let all = plugged("watch", root)
     all.push(dig(std.json.Value.parse(file_text(std.path.join(root, ".agent/config.json")) ?? "{}") ?? std.json.Value.Null, ["watch"]))
     for group in all { for w in parts_of(group) { out.push(std.json.decode<Watch>(w.encode()) ?? continue) } }
+    for w in pack_watches(root) { out.push(Watch { when: w.when.clone(), say: w.say.clone() }) }
     out
 }
 

@@ -175,6 +175,32 @@ priv fn ext_keyed(desk: str, name: str, key: str, value: str) needs { std.sys.Fs
     put_desk(desk, name, changed(had, key, if value.is_empty() { .None } else { .Some(value.clone()) }))
 }
 
+/// The terminal is a module's now: we neither read nor write until it gives it
+/// back.
+pub fn lend_terminal(group: u64) needs { Addons, std.sys.Clock, Posix } {
+    // The host runs in a group of its own, which may use the terminal only as
+    // the one in front. Taking it back from behind would stop us, unless we do
+    // not heed SIGTTOU.
+    let ignored = Posix.on_signal(22, 1)
+    let _ = Posix.foreground(0, group.to_i32())
+    defer { let _ = Posix.foreground(0, Posix.group()); let _ = Posix.on_signal(22, ignored) }
+    if !Addons.send("{\"type\":\"suspended\"}") { return }
+    let kept: Vec<str> = []
+    while Addons.on() {
+        let line = Addons.next(50_000_000) ?? continue
+        let m = std.json.Value.parse(line) ?? std.json.Value.Null
+        if text_at(m, "do") == "resume" { break }
+        kept.push(line.clone())
+    }
+    for line in kept { Addons.put_back(line) }
+}
+
+/// What the modules make of a key, of what is sent, or of a text being typed.
+/// None if they cannot say.
+pub fn ext_compose(desk: str, what: str, key: str, text: str, at: u64) -> Option<std.json.Value> needs { Machine } {
+    try { ext_ask(desk, "\"type\":\"composer\",\"what\":\"$what\",\"key\":${std.json.encode(key)},\"text\":${std.json.encode(text)},\"at\":$at", 10_000)? } catch { Failed { why } => .None }
+}
+
 /// What the host says that is not the answer we wait for.
 priv fn ext_heard(desk: str, m: std.json.Value) needs { Machine } fails { Failed } {
     if !(dig(m, ["registry"]) is .Null) { put_desk(desk, "ext.json", dig(m, ["registry"]).encode()); Addons.note("providers", dig(m, ["registry", "providers"]).encode()); Addons.note("registry", dig(m, ["registry"]).encode()); return }
@@ -210,6 +236,11 @@ priv fn ext_heard(desk: str, m: std.json.Value) needs { Machine } fails { Failed
         "active" => put_desk(desk, "ext-active.json", text_at(m, "names")),
         "approval" => Addons.note("approval ${text_at(m, "id")}", text_at(m, "answer")),
         "plan" => Addons.note("plan ${text_at(m, "id")}", m.encode()),
+        "composer" => Addons.note("composer", if dig(m, ["on"]).as_bool() ?? false { "on" } else { "" }),
+        "editor_set" => append(std.path.join(desk, "editor-set.jsonl"), "${m.encode()}\n")?,
+        "suspend" => lend_terminal(dig(m, ["group"]).as_u64() ?? 0),
+        "live_start" => live_start(desk, Addons.noted("chat"), Addons.noted("me"), m),
+        "live_stop" => live_stop(desk, m),
         "later" => if text_at(m, "what") == "abort" { Addons.note("abort", "yes") } else { append(std.path.join(desk, "ext-later"), "${m.encode()}\n")? },
         "say_user" => {
             if (dig(m, ["steer"]).as_bool() ?? true) { append(std.path.join(desk, "mail-${std.sys.Clock.wall().ns}"), text_at(m, "content"))? } else { ext_add(desk, "next", text_at(m, "content"))? }
@@ -393,22 +424,25 @@ pub fn ext_todo(desk: str, root: str, steps: Steps) needs { Machine } fails { Fa
 }
 
 /// The folders of a project where extensions are.
-priv const PROJECT_FOLDERS: [str; 2] = [".agent/extensions", ".omp/extensions"]
+priv const PROJECT_FOLDERS: [str; 8] = [".agent/extensions", ".omp/extensions", ".agent/tools", ".omp/tools", ".agent/hooks/pre", ".omp/hooks/pre", ".agent/hooks/post", ".omp/hooks/post"]
 
 priv fn own_path(path: str, base: str) -> str needs { std.sys.Env } {
     if path.starts_with("~/") { return std.path.join(std.sys.Env.var("HOME") ?? "/", path[2..path.len()].clone()) }
     if path.starts_with("/") { path.clone() } else { std.path.join(base, path) }
 }
 
-/// The modules a pack names in its `package.json`, as omp's packages do.
-pub fn pack_extensions(pack: str) -> Vec<str> needs { std.sys.Fs } {
-    let v = std.json.Value.parse(file_text(std.path.join(pack, "package.json")) ?? "{}") ?? std.json.Value.Null
-    let list = if dig(v, ["omp", "extensions"]) is .Null { dig(v, ["pi", "extensions"]) } else { dig(v, ["omp", "extensions"]) }
+/// Folders of modules that stand for something: `tools` are custom tools,
+/// `hooks/pre` and `hooks/post` handlers.
+priv const MODULE_KINDS: [str; 3] = ["tools", "hooks/pre", "hooks/post"]
+
+priv fn ours_and_project(root: str) -> Vec<str> needs { std.sys.Env } { [std.path.join(settings_folder(), k) for k in MODULE_KINDS] }
+
+/// The modules of such folders, as the host is told of them.
+priv fn modules_of(folders: [str]) -> Vec<str> needs { std.sys.Fs } {
     let out: Vec<str> = []
-    let top = std.sys.Fs.resolve(pack) ?? return out
-    for e in parts_of(list) {
-        let at = std.sys.Fs.resolve(std.path.join(pack, e.as_str() ?? continue)) ?? continue
-        if at.starts_with("$top/") { out.push(at) }
+    for f in folders {
+        let before = if f.ends_with("/tools") { "tool:" } else { "" }
+        for m in modules_in(f) { out.push("$before$m") }
     }
     out
 }
@@ -453,14 +487,32 @@ priv fn project_extensions(root: str, again: bool) -> Vec<str> needs { Machine }
 
 /// Every module to load: `-e`, the settings, the person's folder, their packs,
 /// and the project's if they trust it.
+/// The names of `disabledExtensions`, for the host to leave out.
+priv fn names_off(root: str) -> str needs { std.sys.Fs, std.sys.Env } fails { Failed } {
+    let out: Vec<str> = []
+    for e in settings(root, "")?.list("chat", "disabledExtensions") { out.push(std.json.encode(std.text.replace(e, "extension-module:", ""))) }
+    "[${std.text.join(out, ",")}]"
+}
+
 priv fn ext_sources(root: str, given: [str], again: bool) -> Vec<str> needs { Machine } fails { Failed } {
     let out: Vec<str> = []
+    // `--no-extensions` leaves only what was named.
+    if Addons.noted("no_extensions") == "on" {
+        let at = std.sys.Fs.resolve(".") ?? root.clone()
+        for e in given { out.push(own_path(e, at)) }
+        return out
+    }
     let ours = std.path.join(settings_folder(), "extensions")
     if std.sys.Fs.exists(ours) ?? false { out.push(ours) }
-    for p in project_extensions(root, again)? { out.push(p.clone()) }
-    for p in packs(root) { for e in pack_extensions(p) { out.push(e.clone()) } }
+    for p in project_extensions(root, again)? {
+        // Extensions are folders for the host to read; the others are kinds.
+        if p.ends_with("/extensions") { out.push(p.clone()) } else { for m in modules_of([p.clone()]) { out.push(m.clone()) } }
+    }
+    for m in modules_of(ours_and_project(root)) { out.push(m.clone()) }
+    for p in packs(root) { for e in pack_in_use(p) { out.push(e.clone()) } }
     let here = std.sys.Fs.resolve(".") ?? root.clone()
     for e in given { out.push(own_path(e, here)) }
+    for e in settings(root, "")?.list("chat", "extensions") { out.push(own_path(e, here)) }
     for v in plugged("extensions", root) { for e in parts_of(v) { if e.as_str() is .Some(path) { out.push(own_path(path, root)) } } }
     out
 }
@@ -534,17 +586,26 @@ priv fn ext_start(desk: str, root: str, list: Vec<str>, set: Vec<str>, screen: b
     // Before they load, so that `ctx` answers from the start.
     if desk_file(desk, "ext-state.json").is_empty() { put_desk(desk, "ext-state.json", "{\"cwd\":${std.json.encode(root)},\"screen\":$screen,\"hasUI\":${Person.there()},\"idle\":true}") }
     let who = if agent.is_empty() { "" } else { ",\"agent\":{\"kind\":\"sub\",\"id\":${std.json.encode(agent)},\"name\":${std.json.encode(agent)},\"depth\":1}" }
-    let got = ext_ask(desk, "\"type\":\"load\",\"desk\":${std.json.encode(desk)},\"sources\":[${std.text.join(list, ",")}],\"flags\":{${std.text.join(set, ",")}}$who", budget_ms() + 15_000)?
+    let got = ext_ask(desk, "\"type\":\"load\",\"desk\":${std.json.encode(desk)},\"sources\":[${std.text.join(list, ",")}],\"flags\":{${std.text.join(set, ",")}}$who,${pack_told(packs(root))},\"off\":${names_off(root)?},\"theme\":${theme_named(root)}", budget_ms() + 15_000)?
     let reg = match got { .Some(v) => v.encode(), .None => fail Failed { why: "the extensions did not load" } }
     put_desk(desk, "ext.json", reg)
     Addons.note("providers", dig(std.json.Value.parse(reg) ?? std.json.Value.Null, ["providers"]).encode())
     reg
 }
 
+/// The theme of the settings, when it is one by name.
+priv fn theme_named(root: str) -> str needs { Machine } {
+    let name = try { (settings(root, "")?.value("chat", "theme") ?? std.json.Value.Null).as_str() ?? "" } catch { Failed { why } => "" }
+    std.json.encode(name)
+}
+
 /// What the modules hold now, to see whether it changed.
 priv fn sources_mark(sources: [str]) -> str needs { std.sys.Fs } {
     let all: Vec<str> = []
-    for s in sources { all.push("$s ${match file_text(s) { .Some(t) => std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(t))), .None => folder_mark("", [s.clone()]) }}") }
+    for s in sources {
+        let at = if s.starts_with("tool:") { s[5..s.len()].clone() } else if s.starts_with("command:") { s[8..s.len()].clone() } else { s.clone() }
+        all.push("$s ${match file_text(at) { .Some(t) => std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(t))), .None => folder_mark("", [at.clone()]) }}")
+    }
     std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(std.text.join(all, "\n"))))
 }
 
@@ -596,6 +657,25 @@ pub fn ext_join(desk: str, from: str, root: str, agent: str) needs { Machine } f
 pub fn ext_paths(given: [str]) -> Vec<str> needs { Machine } {
     let here = std.sys.Fs.resolve(".") ?? "."
     [own_path(e, here) for e in given]
+}
+
+/// Loads modules on their own, to see whether they do; what went wrong, or
+/// nothing.
+pub fn ext_check(sources: Vec<str>, root: str) -> str needs { Machine } fails { Failed, std.sys.IoError } {
+    if sources.is_empty() { return "" }
+    let desk = std.path.join(std.path.parent(root) ?? ".", ".try-${Posix.pid()}")
+    std.sys.Fs.make_dir_all(desk)?
+    defer { let _ = try std.sys.Fs.remove_tree(desk) }
+    let host: std.sync.Shared<std.sync.Mutex<Hosted>> = std.sync.Shared.new_mutex(Hosted {})
+    defer std.sync.Shared.release_mutex_with(move host) { move h => ext_drop(move h) }
+    let list: Vec<str> = [std.json.encode(s) for s in sources]
+    provide { Addons.Held(host) } {
+        ext_start(desk, root, list, [], false, "")?
+        let bad: Vec<str> = [x.as_str() ?? "" for x in ext_named(desk, "failed")]
+        let why = std.text.join(ext_said(desk), "; ")
+        Addons.stop()
+        if bad.is_empty() { "" } else if why.is_empty() { std.text.join(bad, ", ") } else { why }
+    }
 }
 
 /// What a run would go without: modules that did not load, or that nobody has

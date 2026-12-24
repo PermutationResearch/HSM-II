@@ -22,7 +22,7 @@ echo "no language server for this is installed: $w" >&2; exit 3"#
 
 /// The server a file belongs to, and what it calls the language.
 priv fn Shop.language(s: Shop, path: str) -> (str, str) needs { std.sys.Fs, std.sys.Env } fails { Failed } {
-    if s.set_server("lsp", path) is .Some(x) { return (x.0, x.2) }
+    if s.set_server("lsp", path)? is .Some(x) { return (x.0, x.2) }
     let end = std.text.lower(path[(std.text.rfind(path, ".") ?? path.len())..path.len()])
     match end {
         ".ts" | ".mts" | ".cts" => ("ts", "typescript"),
@@ -169,7 +169,7 @@ priv fn Shop.present(s: Shop, mut p: Peer, path: str, kind: str) -> str needs { 
 priv fn Outside.speaker(mut o: Outside, s: Shop, path: str) -> u64 needs { Machine } fails { Failed } {
     let (which, _) = s.language(path)?
     for k in 0..o.peers.len() { if o.peers[k].name == "the $which server" { return k } }
-    let set = s.set_server("lsp", path)
+    let set = s.set_server("lsp", path)?
     let p = match set { .Some(x) => s.peer("the $which server", "exec \"$$@\"", x.1)?, .None => s.peer("the $which server", LANGUAGES, [which, path.clone()])? }
     let begin = match set { .Some(x) => { let i = dig(x.3, ["initOptions"]); if i is .Null { i = dig(x.3, ["initializationOptions"]) }; if i is .Null { "{}" } else { i.encode() } }, .None => "{\"enable\":true,\"lint\":false}" }
     let root = file_uri(s.root)

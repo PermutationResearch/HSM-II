@@ -148,7 +148,7 @@ priv fn Line9.ask(mut l: Line9, id: u64, method: str, params: str, show: bool, l
     .None
 }
 
-priv fn result_of(name: str, answer: std.json.Value) -> std.json.Value fails { Failed } {
+priv fn outer_result(name: str, answer: std.json.Value) -> std.json.Value fails { Failed } {
     let wrong = dig(answer, ["error"])
     if wrong.is_null() { return dig(answer, ["result"]) }
     let why = text_at(wrong, "message")
@@ -160,7 +160,7 @@ priv fn result_of(name: str, answer: std.json.Value) -> std.json.Value fails { F
 priv fn Line9.turn9(mut l: Line9, root: str, prompt: str, history: str, looking: bool, mut turn: Turn, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
     let said: str = ""
     let first = l.ask(1, "initialize", "{\"protocolVersion\":1,\"clientCapabilities\":{\"fs\":{\"readTextFile\":false,\"writeTextFile\":false},\"terminal\":false}}", false, looking, mut said, mut v)? ?? return
-    let can = result_of(l.name, first)?
+    let can = outer_result(l.name, first)?
     let session: str = ""
     let at = "\"cwd\":${std.json.encode(root)},\"mcpServers\":[]"
     if !turn.talk.is_empty() && (dig(can, ["agentCapabilities", "loadSession"]).as_bool() ?? false) {
@@ -171,7 +171,7 @@ priv fn Line9.turn9(mut l: Line9, root: str, prompt: str, history: str, looking:
     let ask = prompt.clone()
     if session.is_empty() {
         let new = l.ask(3, "session/new", "{$at}", false, looking, mut said, mut v)? ?? return
-        session = text_at(result_of(l.name, new)?, "sessionId")
+        session = text_at(outer_result(l.name, new)?, "sessionId")
         if session.is_empty() { fail Failed { why: "${l.name} did not name its talk" } }
         ask = "$history$prompt"
     }
@@ -189,7 +189,7 @@ priv fn Line9.turn9(mut l: Line9, root: str, prompt: str, history: str, looking:
         }
         return
     }
-    let why = text_at(result_of(l.name, answer)?, "stopReason")
+    let why = text_at(outer_result(l.name, answer)?, "stopReason")
     turn.trouble = if why == "end_turn" { "" } else { "${l.name} stopped: $why" }
 }
 

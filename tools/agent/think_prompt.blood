@@ -1,0 +1,166 @@
+namespace agent
+
+// What goes with each request beside the talk (sampling, tier, thinking), what
+// the model is told about itself and the folder, and the words in a question
+// that change how it is taken (magicKeywords.*).
+
+priv fn set_at(body: str, key: str, value: str) -> str { changed(std.json.Value.parse(body) ?? std.json.Value.Null, key, .Some(value.clone())) }
+
+priv fn number_word(n: f64) -> str { if n == n.to_u64().to_f64() { "${n.to_u64()}" } else { "$n" } }
+
+/// Puts the settings for sampling, service tier and thinking into a request.
+pub fn Sampled.into_body(a: Sampled, c: Choice, body: str) -> str {
+    let out = body.clone()
+    let fields: Vec<(str, f64)> = match c.place.tongue {
+        .Chat => [("temperature", a.temperature), ("top_p", a.top_p), ("top_k", a.top_k), ("min_p", a.min_p), ("presence_penalty", a.presence), ("repetition_penalty", a.repetition)],
+        .Claude => [("temperature", a.temperature), ("top_p", a.top_p), ("top_k", a.top_k)],
+        .Replies => [("temperature", a.temperature), ("top_p", a.top_p)],
+        .Gemini => [],
+    }
+    for f in fields { if f.1 >= 0.0 { out = set_at(out, f.0, number_word(f.1)) } }
+    let openai = c.place.name == "openai" || c.place.name == "openrouter" && c.model.starts_with("openai/")
+    if c.place.name == "openrouter" && !a.route.is_empty() && a.route != "default" && !c.model.contains(":") { out = set_at(out, "model", std.json.encode("${c.model}:${a.route}")) }
+    if openai && a.tier_openai != "none" && (c.place.tongue is .Chat || c.place.tongue is .Replies) { out = set_at(out, "service_tier", std.json.encode(a.tier_openai)) }
+    if c.place.tongue is .Replies {
+        let verbosity = if !a.verbosity.is_empty() { a.verbosity } else if c.place.name == "openai" { "low" } else { "" }
+        if !verbosity.is_empty() { out = set_at(out, "text", "{\"verbosity\":${std.json.encode(verbosity)}}") }
+    }
+    if c.place.tongue is .Claude && c.place.cloud is .Nobody && a.tier_anthropic == "priority" { out = set_at(out, "speed", "\"fast\"") }
+    if c.place.tongue is .Gemini {
+        let v = std.json.Value.parse(out) ?? return out
+        let made = dig(v, ["generationConfig"])
+        let config = if made is .Null { "{}" } else { made.encode() }
+        let touched = false
+        for f in [("temperature", a.temperature), ("topP", a.top_p), ("topK", a.top_k), ("presencePenalty", a.presence)] { if f.1 >= 0.0 { config = set_at(config, f.0, number_word(f.1)); touched = true } }
+        if touched { out = changed(v, "generationConfig", .Some(config)) }
+        if a.tier_google != "none" { out = set_at(out, "serviceTier", std.json.encode(a.tier_google)) }
+    }
+    // Models that take a number of tokens for thinking instead of a word.
+    let budget = dig(a.budgets, [c.think.clone()]).as_u64() ?? match c.think { "minimal" => 1_024, "low" => 2_048, "medium" => 8_192, "high" => 16_384, "xhigh" | "max" => 32_768, _ => 0 }
+    if budget > 0 && c.place.tongue is .Claude && old_claude(c.model) { out = set_at(out, "thinking", "{\"type\":\"enabled\",\"budget_tokens\":$budget}") }
+    if budget > 0 && c.place.tongue is .Gemini && c.model.contains("gemini-2") {
+        let v = std.json.Value.parse(out) ?? return out
+        let config = dig(v, ["generationConfig"])
+        if !(config is .Null) { out = changed(v, "generationConfig", .Some(set_at(config.encode(), "thinkingConfig", "{\"includeThoughts\":true,\"thinkingBudget\":$budget}"))) }
+    }
+    if a.omit {
+        let v = std.json.Value.parse(out) ?? return out
+        if c.place.tongue is .Claude && !(dig(v, ["thinking"]) is .Null) { out = set_at(out, "thinking", set_at(dig(v, ["thinking"]).encode(), "display", "\"omitted\"")) }
+        if c.place.tongue is .Replies && !(dig(v, ["reasoning"]) is .Null) { out = changed(v, "reasoning", .Some(changed(dig(v, ["reasoning"]), "summary", .None))) }
+        if c.place.tongue is .Gemini && !(dig(v, ["generationConfig", "thinkingConfig"]) is .Null) { out = changed(v, "generationConfig", .Some(set_at(dig(v, ["generationConfig"]).encode(), "thinkingConfig", set_at(dig(v, ["generationConfig", "thinkingConfig"]).encode(), "includeThoughts", "false")))) }
+    }
+    out
+}
+
+/// The words of a prompt, without what is quoted as code or markup.
+priv fn words_only(text: str) -> str {
+    let out: str = ""
+    let fence = false
+    for line in std.text.lines(text) {
+        let l = std.text.trim(line)
+        if l.starts_with("```") || l.starts_with("~~~") { fence = !fence; continue }
+        if fence { continue }
+        let code = false
+        let markup = false
+        let from: u64 = 0
+        for k in 0..line.len() {
+            let b = line.byte(k)
+            if b == 96 { if !code && !markup { out.push(line[from..k]) }; code = !code; from = k + 1 }
+            if b == 60 && !code && !markup { out.push(line[from..k]); markup = true }
+            if b == 62 && markup { markup = false; from = k + 1 }
+        }
+        if !code && !markup && from <= line.len() { out.push(line[from..line.len()]) }
+        out.push("\n")
+    }
+    out
+}
+
+/// Whether `word` stands alone in the prose: not part of a longer word, a
+/// path, a file name or a call.
+pub fn said_alone(text: str, word: str) -> bool {
+    let all = words_only(text)
+    let from: u64 = 0
+    while place(all, word, from) is .Some(at) {
+        from = at + 1
+        let end = at + word.len()
+        let before = if at == 0 { 32u8 } else { all.byte(at - 1) }
+        let after = if end >= all.len() { 32u8 } else { all.byte(end) }
+        let next = if end + 1 >= all.len() { 32u8 } else { all.byte(end + 1) }
+        // Spaces, quotes and sentence punctuation may touch it.
+        let ok_before = before == 32 || before == 10 || before == 9 || before == 34 || before == 39 || before == 40
+        let stop = after == 46 || after == 58
+        let ok_after = after == 32 || after == 10 || after == 9 || after == 34 || after == 39 || after == 41 || after == 44 || after == 59 || after == 33 || after == 63 || stop && (next == 32 || next == 10)
+        if ok_before && ok_after { return true }
+    }
+    false
+}
+
+priv const NOTICES: [(str, str, str); 5] = [
+    ("ultrathink", "ultrathink", "[The person asks you to think hard: go through the problem step by step, check your assumptions and the ways it can fail, before you answer or change anything.]"),
+    ("chillax", "chillax", "[The person asks you to keep it light: think briefly and answer briefly.]"),
+    ("orchestrate", "orchestrate", "[Split this up. Work out the separate parts first, give each to a helper of the `crew` with all it needs to know, several at once where they do not touch the same files, and check what comes back yourself before you say it is done. Go on until all of it is done.]"),
+    ("workflowz", "workflow", "[Run this as a set workflow: write it as cells of `eval`, hand the parts to helpers of the `crew`, collect what each found, and have others try to disprove it before you report.]"),
+    ("jevify", "jevify", "[Judge in bulk: fix the question, the rubric, the pre-filter and what is worth a closer look before you load any data; judge every item in one pass with `eval`; then read only what was flagged.]"),
+]
+
+/// What the words of a question ask for: how much to think, and what to add to
+/// the question.
+pub fn keywords(s: Settings, text: str, helpers: bool, tongue: Tongue) -> (str, str) {
+    let think: str = ""
+    let notes: str = ""
+    if memory_yes(s, "keywords", "enabled") {
+        for n in NOTICES {
+            if !memory_yes(s, "keywords", n.1) || !said_alone(text, n.0) { continue }
+            if (n.0 == "orchestrate" || n.0 == "workflowz") && !helpers { continue }
+            if n.0 == "ultrathink" { think = if tongue is .Claude { "max" } else { "high" } }
+            if n.0 == "chillax" { think = "low" }
+            notes.push("\n\n${n.2}")
+        }
+    }
+    (think, notes)
+}
+
+priv const FRIENDLY: str = "Be warm and encouraging. Say what you are doing in plain words, and point out what the person did well where it helps."
+priv const PRAGMATIC: str = "Be direct and practical. No preamble, no praise: the result, then what matters about it."
+priv const CALM: str = "Be clear and calm. Say what is so, what is not certain and what you did not check."
+
+/// What the system prompt says of the model, the folder and the tone.
+pub fn told_of(s: Settings, root: str, model: str) -> str needs { Machine } {
+    let out: str = ""
+    if memory_yes(s, "chat", "model_in_prompt") && !model.is_empty() { out.push("\n\nThe model you are is $model.") }
+    let kind = s.word("", "chat", "personality", "default")
+    if kind != "none" {
+        let own = std.sys.Fs.read_text(std.path.join(settings_folder(), "PERSONALITY.md")) ?? ""
+        let text = if !std.text.trim(own).is_empty() { std.text.trim(own) } else { match kind { "friendly" => FRIENDLY.clone(), "pragmatic" => PRAGMATIC.clone(), _ => CALM.clone() } }
+        out.push("\n\nHow to speak: $text")
+    }
+    if s.yes("chat", "workspace_tree") {
+        let names = tree_of(root)
+        if !names.is_empty() { out.push("\n\nThe files of the folder:\n$names") }
+    }
+    out
+}
+
+/// The folder and the folders in it, without what tools make.
+priv fn tree_of(root: str) -> str needs { std.sys.Fs } {
+    let lines: Vec<str> = []
+    tree_into(root, "", 0, mut lines)
+    std.text.join(lines, "\n")
+}
+
+priv fn tree_into(folder: str, inset: str, deep: u64, mut lines: Vec<str>) needs { std.sys.Fs } {
+    let names: Vec<(str, bool)> = []
+    for e in std.sys.Fs.list(folder) ?? [] {
+        if e.hidden || one_of(["node_modules", "target", "dist", "build", "vendor"], e.name) { continue }
+        names.push((e.name.clone(), e.kind is .Dir))
+    }
+    let order: Vec<str> = [n.0.clone() for n in names]
+    order.sort()
+    for name in order {
+        if lines.len() >= 200 { if lines.len() == 200 { lines.push("...") }; return }
+        let dir = false
+        for n in names { if n.0 == name { dir = n.1 } }
+        lines.push("$inset$name${if dir { "/" } else { "" }}")
+        if dir && deep < 2 { tree_into(std.path.join(folder, name), "$inset  ", deep + 1, mut lines) }
+    }
+}

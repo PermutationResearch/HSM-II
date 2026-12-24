@@ -27,7 +27,7 @@ pub fn Mind.aside_answer(m: Mind, messages: [str], question: str, mut v: View) -
     let all: Vec<str> = [x.clone() for x in messages]
     all.push("{\"role\":\"user\",\"content\":${std.json.encode(question)}}")
     let quiet = v.hushed()
-    let a = m.stream(all, "", mut quiet)?
+    let a = m.stream(all, "", false, mut quiet)?
     if a.halted { fail Failed { why: "stopped" } }
     if !a.whole || std.text.trim(a.said).is_empty() { fail Failed { why: "the answer broke off" } }
     a.said.clone()
@@ -56,7 +56,9 @@ pub fn Mind.sum_up(m: Mind, how: str, keep: u64, mut messages: Vec<str>, mut v: 
         if !text_at(r, "prompt").is_empty() { question = text_at(r, "prompt") }
         for c in parts_of(dig(r, ["context"])) { question.push("\n\n${c.as_str() ?? ""}") }
     }
-    let text = if text_at(before, "summary").is_empty() { m.aside_answer(head, question, mut v)? } else { text_at(before, "summary") }
+    let writer = m.clone()
+    if m.how.room.most_summary > 0 { writer.ask_with("max_tokens", .Some("${m.how.room.most_summary}")) }
+    let text = if text_at(before, "summary").is_empty() { writer.aside_answer(head, question, mut v)? } else { text_at(before, "summary") }
     let new: Vec<str> = [messages[0].clone(), "{\"role\":\"user\",\"content\":${std.json.encode(summed(text))}}"]
     for x in messages[cut..messages.len()] { new.push(x.clone()) }
     m.write_talk(new)?

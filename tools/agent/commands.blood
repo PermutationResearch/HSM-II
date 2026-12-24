@@ -39,7 +39,12 @@ pub fn render_system(dir: str, tool: Vec<str>, tool_prompts: bool) -> u8 needs {
         return 0
     }
     let k = knows_of(root)
-    let text = manners(k.clone(), "", k.skills())
+    let set = settings(root, "")?
+    // The model a chat started here would have.
+    let model = set.word("", "chat", "model", "")
+    if model.is_empty() { model = set.role("default") }
+    if model.is_empty() && set.word("", "chat", "engine", "local") == "local" { model = "deepseek-flash" }
+    let text = manners(set, k.clone(), "", k.skills(), model)
     std.sys.Stdio.write_out("$text\n")?
     0
 }

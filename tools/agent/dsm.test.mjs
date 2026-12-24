@@ -1,5 +1,5 @@
-// Binary analysis: a small C program, looked into with binutils, and stand-ins
-// for rizin and Ghidra that record what they are asked.
+// Binary analysis: a small C program, looked into with binutils, stand-ins for
+// rizin and Ghidra that record what they are asked, and radare2 where it is.
 //   blood build -o agent && node --test dsm.test.mjs
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -77,17 +77,39 @@ function standIn(dir, name, body) {
   chmodSync(join(dir, name), 0o755);
 }
 
+/** rizin or radare2 as `-q0` has them: each answer ends in a zero byte. Each one is
+ *  everything it was told so far, so a test sees that it stayed. */
+function piped(dir, name) {
+  standIn(
+    dir,
+    name,
+    `exec python3 -I -c '
+import sys
+words, told = " ".join("[%s]" % w for w in sys.argv[1:]), []
+def say(t): sys.stdout.write(t + "\\0"); sys.stdout.flush()
+say("")
+for line in sys.stdin:
+    line = line.rstrip()
+    if line.startswith("?v "): say("0x1000" if line in ("?v gate", "?v sym.gate") else "0x0"); continue
+    told.append(line)
+    if line == "aflj": say("[{\\"name\\": \\"sym.gate\\", \\"addr\\": 4096}]")
+    else: say("'"${name}"': %s\\n%s\\n" % (words, " | ".join(told)))
+' "$@"`,
+  );
+}
+
 test("rizin and Ghidra are asked when they are there, with plain words only", async (t) => {
   // Stand-ins in the project, which confined commands can read.
   const PATH = `${process.env.PATH}`;
   const here = server(t, [], { env: { PATH: `./bin:${PATH}` } });
   built(here);
-  standIn(join(here.src, "bin"), "rizin", 'printf "rizin:"; printf " [%s]" "$@"; echo');
+  piped(join(here.src, "bin"), "rizin");
   const r = await here.call("dsm", { action: "disasm", path: "prog", target: "gate" });
   assert.equal(r.bad, false, r.text);
-  assert.match(r.text, /^rizin: \[-q\] \[-N\] .*\[aaa;pdf @ gate\] \[--\] \[prog\]/);
+  assert.match(r.text, /^rizin: \[-q0\] \[-N\] .*\[[^\]]*\/prog\]\naaa \| pdf @ gate$/m);
+  // The same one answers the next view, and has not analysed again.
   const x = await here.call("dsm", { action: "xrefs", path: "prog", target: "gate" });
-  assert.match(x.text, /aaa;axt @ gate;axff @ gate/);
+  assert.match(x.text, /aaa \| pdf @ gate \| axt @ gate$[^]*axt @ gate \| axff @ gate$/m);
   const no = await here.call("dsm", { action: "disasm", path: "prog", target: "gate;!id" });
   assert.match(no.text, /not a plain name/);
 
@@ -311,19 +333,29 @@ test("each part of a universal program is looked at and has its own database", a
 test("rizin and Binary Ninja are told our names and comments", async (t) => {
   const s = server(t, [], { env: { PATH: `./bin:${process.env.PATH}` } });
   built(s);
-  standIn(
-    join(s.src, "bin"),
-    "rizin",
-    'case "$*" in *";afl"*|*aaa\\;afl*) echo "0x1000  gate";; *) printf "rizin:"; printf " [%s]" "$@"; echo;; esac',
-  );
+  piped(join(s.src, "bin"), "rizin");
   const d = async (args) => (await s.call("dsm", { path: "prog", ...args })).text;
   await d({ action: "open" });
   await d({ action: "rename", target: "gate", name: "door" });
   await d({ action: "comment", target: "0x1004", text: "a; !id" });
+  await d({ action: "set_type", target: "gate", decl: "int gate(const char *given)" });
   const asm = await d({ action: "disasm", target: "door" });
   const b64 = Buffer.from("a; !id").toString("base64");
-  assert.match(asm, new RegExp(`aaa;afn door @ 0x1000;CCu base64:${b64} @ 0x1004;pdf @ 0x1000`));
+  // Each is told once, as it is noted. A declaration names the function too, so
+  // the new name is told again after it. (`gate` reads as `door` here: the
+  // answer is renamed like any other view.)
+  assert.ok(asm.includes(`afn door @ 0x1000 | aflj | CCu base64:${b64} @ 0x1004`), asm);
+  assert.ok(
+    asm.includes("afs int door(const char *given) @ 0x1000 | afn door @ 0x1000 | pdf @ 0x1000"),
+    asm,
+  );
   assert.doesNotMatch(asm, /!id/);
+  // A declaration that could be read as a command is kept, and not passed on.
+  await d({ action: "set_type", target: "gate", decl: "int door(void); !id" });
+  assert.doesNotMatch(await d({ action: "disasm", target: "door" }), /afs int door/);
+  // What is taken back cannot be untold, so it starts again.
+  await d({ action: "comment", target: "0x1004", text: "" });
+  assert.doesNotMatch(await d({ action: "disasm", target: "door" }), /CCu/);
 
   const binja = server(t, [], {
     settings: { disassembler: { backend: "binja" }, binja: { python: "./fake/python" } },
@@ -354,4 +386,113 @@ def load(path):
   await b({ action: "comment", target: "0x20", text: "the way in" });
   assert.equal((await b({ action: "disasm", target: "door" })).trim(), "20: ret ; the way in");
   assert.match(await b({ action: "functions" }), /0x20 {2}door/);
+});
+
+const R2 = (() => {
+  try {
+    return execFileSync("r2", ["-v"]).toString().split("\n")[0];
+  } catch {
+    return "";
+  }
+})();
+
+test("radare2 itself: views, notes, and one session that stays", { skip: !R2 }, async (t) => {
+  const s = server(t, ["--answering"], { settings: { disassembler: { backend: "radare2" } } });
+  built(s);
+  const before = readFileSync(join(s.src, "prog"));
+  const d = async (args) => {
+    const r = await s.call("dsm", { path: "prog", ...args });
+    assert.equal(r.bad, false, `${JSON.stringify(args)}: ${r.text}`);
+    return r.text;
+  };
+  assert.match(await d({ action: "headers" }), /elf[^]*\.text/i);
+  const functions = await d({ action: "functions" });
+  assert.match(functions, /0x[0-9a-f]+ {2}secret_check/);
+  assert.match(await d({ action: "symbols" }), /gate/);
+  assert.match(await d({ action: "imports" }), /strcmp/);
+  assert.match(await d({ action: "exports" }), /secret_check/);
+  assert.match(await d({ action: "strings", filter: "sesame" }), /open sesame/);
+  assert.match(await d({ action: "disasm", target: "gate" }), /call.*secret_check/);
+  assert.match(await d({ action: "decompile", target: "gate" }), /secret_check/);
+  assert.match(await d({ action: "xrefs", target: "secret_check" }), /gate/);
+  assert.match(await d({ action: "hexdump", target: "gate", size: 16 }), /0x[0-9a-f]+ /);
+  const none = await s.call("dsm", { action: "disasm", path: "prog", target: "nothing_here" });
+  assert.equal(none.bad, true, none.text);
+  assert.match(none.text, /no function/);
+
+  const id = (await d({ action: "open" })).match(/database (\S+)/)[1];
+  await d({ action: "rename", target: "secret_check", name: "password_ok" });
+  const at = (await d({ action: "functions" })).match(/(0x[0-9a-f]+) {2}gate/)[1];
+  await d({ action: "comment", target: at, text: "the way in; !id" });
+  await d({ action: "set_type", target: "gate", decl: "int gate(const char *given)" });
+  const gate = await d({ action: "disasm", target: "gate" });
+  assert.match(gate, /password_ok/);
+  assert.match(gate, /the way in; !id/);
+  assert.doesNotMatch(gate, /uid=/);
+  assert.match(gate, /const char \*given/);
+  // A declaration under the old name does not take the new one back.
+  await d({ action: "rename", target: "gate", name: "door" });
+  assert.match(await d({ action: "functions" }), /0x[0-9a-f]+ {2}door/);
+  await d({ action: "rename", target: "door", name: "gate" });
+  assert.match(await d({ action: "disasm", target: "password_ok" }), /strcmp/);
+  assert.match(await d({ action: "xrefs", target: "password_ok" }), /gate/);
+
+  writeFileSync(join(s.root, "desk/leaves.json"), '{"ask":["python3*"]}');
+  const run = async (code) => {
+    const call = s.call("dsm", { action: "exec", id, code });
+    await s.answer("y");
+    const r = await call;
+    assert.equal(r.bad, false, r.text);
+    return r.text;
+  };
+  assert.match(await run("len(r2.cmdj('aflj')) > 2"), /True/);
+  // A flag set by a script is still there: the views and scripts share it.
+  await run("r2.cmd('f kept_here @ 0x40')");
+  assert.match(await run("r2.cmd('?v kept_here')"), /0x40/);
+  await d({ action: "disasm", target: "gate" });
+  assert.match(await run("r2.cmd('?v kept_here')"), /0x40/);
+  assert.deepEqual(readFileSync(join(s.src, "prog")), before);
+  await d({ action: "close", id, save: false });
+});
+
+// GHIDRA_TEST is an installed Ghidra, PYGHIDRA_PYTHON a Python with pyghidra.
+const { GHIDRA_TEST, PYGHIDRA_PYTHON } = process.env;
+
+test("Ghidra itself: decompiling, and its own objects in exec", { skip: !GHIDRA_TEST }, async (t) => {
+  const s = server(t, ["--answering"], {
+    settings: {
+      disassembler: { backend: "binutils" },
+      ghidra: { installDir: GHIDRA_TEST, python: PYGHIDRA_PYTHON },
+    },
+  });
+  built(s);
+  const before = readFileSync(join(s.src, "prog"));
+  const d = async (args) => {
+    const r = await s.call("dsm", { path: "prog", ...args });
+    assert.equal(r.bad, false, `${JSON.stringify(args)}: ${r.text}`);
+    return r.text;
+  };
+  const id = (await d({ action: "open" })).match(/database (\S+)/)[1];
+  writeFileSync(join(s.root, "desk/leaves.json"), '{"ask":["python3*"]}');
+  const run = async (code) => {
+    const call = s.call("dsm", { action: "exec", id, code, timeout: 240 });
+    await s.answer("y");
+    const r = await call;
+    assert.equal(r.bad, false, r.text);
+    return r.text;
+  };
+  const names = await run(
+    "found = {f.getName(): f for f in currentProgram.getFunctionManager().getFunctions(True)}\nsorted(found)",
+  );
+  assert.match(names, /'gate'[^]*'secret_check'/);
+  // The same program stays open: what was found is still good.
+  assert.match(await run("str(ghidra.getFunctionAt(found['gate'].getEntryPoint()))"), /'gate'/);
+  const c = await run(`from ghidra.app.decompiler import DecompInterface
+ask = DecompInterface(); ask.openProgram(ghidra.getCurrentProgram())
+print(ask.decompileFunction(found['gate'], 60, ghidra.getMonitor()).getDecompiledFunction().getC())`);
+  assert.match(c, /secret_check\(/);
+  // Decompiling runs Ghidra's headless program, once for each view.
+  assert.match(await d({ action: "decompile", target: "gate" }), /secret_check\(/);
+  assert.deepEqual(readFileSync(join(s.src, "prog")), before);
+  await d({ action: "close", id, save: false });
 });

@@ -128,6 +128,23 @@ forbidden, never what is allowed.
 | `chat.closed`                                               | Folders and files no tool may see, such as `["private"]`              |
 | `chat.edit`                                                 | `lines`: edit by line numbers, for models that copy text badly        |
 
+### Talking to the model and going on
+
+Parts of `config.json`, with what is done when they are unset.
+
+| Part                            | What it sets                                                                                                            |
+| ------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `retry`                         | 10 tries with backoff and `Retry-After`; `fallback_chains` from a model or `provider/*` to stand-ins                    |
+| `loop_guard`, `tool_loop_guard` | An answer that repeats itself is stopped; the same call 5 times is pointed out                                          |
+| `compaction`                    | Thresholds, per model too; `method_order` of `shake` and `soft`; superseded reads are dropped; a waiting chat is summed |
+| `sampling`, `tier`              | `temperature`, `top_p`, `top_k`, `min_p`, penalties, `text_verbosity`, `openrouter_variant`, service tiers              |
+| `advisor`                       | With `enabled` and a `model` (or `advisor` of `models`), a second model reads each turn and can send the agent on       |
+| `prewalk`                       | With `enabled`, plan with the chat's model and hand to `into` (or `smol` of `models`) at the first change; `/prewalk`   |
+| `task`                          | `max_concurrency`, `disabled_agents`, `agent_model_overrides`, `soft_request_budget`, `max_runtime_ms`                  |
+| `keywords`                      | `ultrathink`, `chillax`, `orchestrate`, `workflowz` and `jevify` as words of their own                                  |
+| `chat`                          | `personality`, `model_in_prompt`, `workspace_tree`, `skillful`, `thinking_budgets`, `omit_thinking`, `hide_thinking`    |
+| `todo`, `plan`, `goal`, `ttsr`  | `enabled: false` turns each off; `plan.default_on_startup` begins in plan mode                                          |
+
 ### Tools
 
 Besides files and commands: a shell that remembers its folder and variables;
@@ -477,6 +494,30 @@ is written down on this computer by `whisper-cli`, and read by `say` or
 | `record`, `play`, `play_file`         | Commands of your own for sound: 16-bit samples of one channel at `$RATE`, or a WAV in `$FILE`                                                  |
 | `transcribe`, `say`                   | Commands of your own: print what `$FILE` says in `$LANGUAGE`; read `$TEXT_FILE` into `$OUT` with `$VOICE` and `$SPEED`                         |
 
+An extension can carry the sound of `/live` itself, for a browser on a phone:
+`ctx.startLive({sdpOffer, voice, instructions, onPhase, onTranscript, onEnd})`
+gives `{sdpAnswer, stop}`. We signal the call at the voice's server
+(`/realtime/calls`), hold its control socket, and hand work to the chat. There is
+one live session at a time, and no audio levels or `speaking` phase. Whoever holds
+the offer steers the chat by voice.
+
+A view of a module can lie over the talk (`{overlay: true}`), take pastes
+(`onPaste`), lend the terminal to an editor (`ui.suspend`), provide values to
+its parts (`createContext`), and show a picture where the terminal can (kitty,
+Ghostty, WezTerm: PNG; iTerm: any). `ctx.ui.composer` hooks into the line you
+type in: keys, colours, what is sent, and the Vim mode. Your `chat.theme` of
+`light`, or a light `COLORFGBG`, gives views the light colours. There are no
+composer shapes.
+
+Settings that cost extra requests are off until set: `todo.reminders` (with
+`todo.remindersMax`, 3) brings up a list whose steps are not done, and
+`cache.warm` (`cache.warmEvery` 240 seconds, `cache.warmMost` 3) asks the last
+request again, for one token, while you think; a module may answer
+`cache_warming_decision`. With `extensionRenderers.assistantText`, a module's
+`registerLinkScheme` links are picked with `/links` or Alt+O from a list (no
+tags on the screen, no clicks). A module may answer the plan review while your
+editor is open, which then closes.
+
 ### Hooks, tools of your own, and packs
 
 In `~/.config/agent/config.json`, never in a project:
@@ -532,6 +573,28 @@ you are asked each time. On a Mac, compiled programs need developer mode.
 `"watch": [{"when": "\\bvar\\b", "say": "use let"}]`, also in a project, stops an
 answer that fits the pattern and tells the model why. This needs a server given
 with `--url`; Claude, codex and omp do not stop.
+
+A rule of a pack with a `condition` in its head is such a rule too: it is left out
+of the instructions and said when an answer breaks it.
+
+The screen and its keys follow omp's settings of the same names: `statusLine`
+(presets, `leftSegments`, `rightSegments`, `separator`), `theme.dark` and
+`theme.light` (our themes: `default`, `light`, `colour-blind`, `mono`),
+`colorBlindMode`, `tui.titlePrefix`, `tui.titleState`, `tui.motion`,
+`tui.spinnerInterval`, `tui.maxFps`, `terminal.showProgress`,
+`terminal.programStatus`, `input.confirmExit`, `input.confirmClear`,
+`input.bareExitOnEmptySession` (on), `input.bareSlashCommands`,
+`input.continueShortcuts`, `doubleEscapeAction` (ours is off unless set),
+`autocompleteMaxVisible`, `extensions` and `disabledExtensions`. A
+`keybindings.yml` in our settings folder moves the keys of editing and of our
+commands; it names those it cannot bind.
+
+Language servers and debuggers are set in `lsp.*` and `dap.*`, as JSON or YAML,
+hidden or not. The weakest place first: your home folder, packs, our settings
+folder (its files, then `lsp` or `debug` of `config.json`), `.agent/` and `.omp/`
+of the project, the project's own folder. A nearer place replaces single fields
+of a server. The YAML read is maps, lists, `[..]`, `{..}` and quoted or plain
+words; anchors, tags and block text are refused.
 
 ### Extensions
 
@@ -740,6 +803,9 @@ reaches everything. Only `http`, `https`, `data:` and `about:blank` are opened.
 | `browser.headless` | `false` shows the window                             |
 | `browser.args`     | More words for the program                           |
 | `browser.attach`   | Such as `http://127.0.0.1:9222`, see below           |
+| `browser.relay`    | `true` lets it reach your own Chrome, see below      |
+| `browser.apps`     | Paths of programs, such as Electron apps, to start   |
+| `browser.appArgs`  | More words for those                                 |
 
 A browser you started yourself with `--remote-debugging-port` can be driven
 (`app: "attached"`) once `browser.attach` names it, you say yes in that chat, and
@@ -754,11 +820,25 @@ the program that runs beside the browser. In a browser you started yourself they
 touch only the tabs the chat holds, and downloads and traces, which cover the
 whole browser, are not available. Frames of this site and of others are reached with `frame`.
 
-Not there, compared with omp: a browser extension to reach your browser;
-recordings are video only where `ffmpeg` is, else motion JPEG; the React actions are tested with React 18's own
-builds only where `$REACT_DIR` holds them. Tested on Linux with Chromium only, headless and headed. On a
-Mac, commands are kept off the browser's two ports by the sandbox; that rule is
-not tested.
+`open` also takes a screen size, scripts that run first, the only hosts to
+reach, `insecure` for bad certificates and `persist` to stay after the chat,
+each for that tab alone. `react_tree`, `react_inspect`, `react_suspense` and
+`react_renders` read a React page, and `webmcp_*` the tools a page offers.
+
+Your own Chrome, without a debugging port: `agent browser-relay install` writes
+an extension with a new token and says how to load it; set `browser.relay`. The
+model then uses `app: "relay"`, you say yes in that chat, and the network is
+`all`. The extension talks to a server on this computer that the tool starts.
+
+A program in `browser.apps` is started with a debugging port and driven the same
+way (`app` its path, or the port's address). It runs outside the limits, so only
+you can list it, the network must be `all`, and you are asked.
+
+Not there, compared with omp: recordings are video only where `ffmpeg` is, else
+motion JPEG; the React actions are tested with React 18's own builds only where
+`$REACT_DIR` holds them. Tested on Linux with Chromium only, headless and headed;
+the relay with our extension in that Chromium. On a Mac, commands are kept off
+the browser's two ports by the sandbox; that rule is not tested.
 
 ## Binary analysis
 
@@ -771,7 +851,12 @@ headers, and `read` of `program:overview`, `:imports`, `:exports`, `:strings`,
 
 Our own notes on a program are a database in the state folder: `open`, `list`,
 `get`, `save` and `close`; `rename`, `comment`, `set_type` and `make_function`;
-and `exec`, a Python script with helpers over the program. `exec` is asked about
+and `exec`, a Python script with helpers over the program; with radare2, rizin
+or Binary Ninja also their own objects, `r2`, `rz` (`cmd`, `cmdj`) or `bv`; and
+where Ghidra is installed, `ghidra` (its flat API) and `currentProgram`, through
+pyghidra (`ghidra.python`, a Python that imports it), analysed at first use.
+Ghidra's objects do not see our notes.
+`exec` is asked about
 as a shell command is, and runs where it can read but not write the project. The
 program itself is never changed.
 
@@ -783,15 +868,18 @@ else `$GHIDRA_INSTALL_DIR`, else `analyzeHeadless` on the path), IDA
 
 `exec` runs in a Python that stays with the database, so what a script sets is
 there for the next one, until `close` or `disassembler.idleCloseSec` (900) idle
-seconds. A universal Mac program has a database for each part: `path:@arm64`.
+seconds. radare2 and rizin are started once in it and serve the views too, so
+they analyse a program once. A universal Mac program has a database for each part: `path:@arm64`.
 rizin, radare2, IDA and Binary Ninja are told our names, comments and made
 functions before they answer; IDA and Binary Ninja the types too.
 
-Not there, compared with omp: the backends' own database objects in `exec`;
-views analyse again each time; with binutils and Ghidra notes are applied to the
-text of a view. Tested on Linux with binutils; the parts of a universal program
-with a Mac header around Linux programs. rizin, Ghidra, IDA and Binary Ninja are
-tested with stand-ins only, radare2 not at all, and nothing here on a Mac.
+Not there, compared with omp: IDA's database objects in `exec`; IDA,
+Binary Ninja and Ghidra analyse again for each view; with binutils and Ghidra
+notes are applied to the text of a view. Tested on Linux with binutils and
+radare2 6.2.6; the parts of a universal program with a Mac header around Linux
+programs; Ghidra's objects in `exec` with Ghidra 12.2 (`GHIDRA_TEST` and
+`PYGHIDRA_PYTHON` run that test). rizin, Ghidra's decompiling, IDA and Binary
+Ninja are tested with stand-ins only, and nothing here on a Mac.
 
 ## Security scan
 
@@ -835,6 +923,14 @@ full size (`zoom`), holds keys or a button down (`hold`), finds elements by
 their words (`find`), and lists and starts programs (`apps`, `launch`). A click
 behind presses the element at that place, so only a plain left click works.
 
+It can also run a script over these actions (`run`: JavaScript with bun
+or node, or Python; asked about as a shell command, and confined), use a program's menus (`menu`), say what is at
+a point or has the keyboard (`element_at`, `focused`), select text in an element,
+drag along a path with keys held, paste text or HTML, keep pictures or a video of
+a while (`frames`), and record what the computer plays (`record_audio`, asked
+each time). `agent config computer.agent_cursor true` shows a ring where it
+points on X11.
+
 These are your real programs, outside every limit below, so it is off. Turn it on
 yourself with `/computer on` or `agent config computer.enabled true`; a project
 cannot. Then each chat asks you before the first look, `/computer off` closes it
@@ -844,7 +940,8 @@ sees the screen.
 
 On Linux it needs X11 with `xdotool`, ImageMagick (`import`), and for the parts
 above `tesseract`, `python3-gi` with AT-SPI, `xrandr`, `notify-send` and
-`xclip`, `xwininfo` and `gtk-launch`. On Wayland it uses `grim`, `ydotool`, `wtype` and `wl-clipboard`; there
+`xclip`, `xwininfo` and `gtk-launch`; a video needs `ffmpeg`, and sound
+`parec`. On Wayland it uses `grim`, `ydotool`, `wtype` and `wl-clipboard`; there
 are no displays there, and windows and `tree` come from AT-SPI. On a Mac it uses `screencapture`, `sips`,
 `osascript` and two small programs it compiles at first use (`xcode-select
 --install`), and macOS must allow your terminal under Privacy & Security >
@@ -852,8 +949,9 @@ Accessibility and Screen Recording.
 
 Tested on Linux with Xvfb and a GTK program; Wayland with stand-ins only. The Mac
 side, accessibility and Vision included, is written but has not been compiled or
-run on a Mac. Not there, compared with omp: Windows, scripts over the desktop,
-menu commands, on-screen annotations, frame and sound capture.
+run on a Mac. There a video is .mp4 or .mov, sound needs macOS 13, and `hold`
+and the ring are not there. Not there, compared with omp: Windows, and drawing on
+the screen beyond the ring.
 
 ## Review
 
@@ -1116,4 +1214,5 @@ instructions.
 A stand-in model plays the steps, so the tests cost nothing. `browser.test.mjs`
 wants `chromium`, and `desktop.test.mjs` also `Xvfb`, `xdotool`, `xclip` and
 ImageMagick. `desktop-more.test.mjs` adds `tesseract`, GTK 3 and AT-SPI for
-Python, `dbus-daemon` and `xrandr`.
+Python, `dbus-daemon` and `xrandr`; `desktop-extra.test.mjs` also `ffmpeg` and
+`pulseaudio`. A test of `dsm.test.mjs` uses radare2 where it is installed.
