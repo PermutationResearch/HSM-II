@@ -41,7 +41,7 @@ pub fn Mind.converse(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>, mut 
 
 pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>, mut v: View, mut far: Outside) -> str needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
     let kept = std.path.join(m.desk, "talk.jsonl")
-    if m.used() > m.room { let _ = m.sum_up("", KEPT, mut messages, mut v)? }
+    if m.used() > m.room { let _ = m.sum_up_alone(mut messages, mut v)? }
     let asked = "{\"role\":\"user\",\"content\":${std.json.encode(prompt)}}"
     messages.push(asked.clone())
     // Written with the first answer, so that what is kept can always be sent.
@@ -68,11 +68,13 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
         if got is .Err(e) && !retried && too_long(e.why) {
             retried = true
             if !unsaved.is_empty() { append(kept, unsaved)?; unsaved = "" }
-            if me.sum_up("", KEPT, mut messages, mut v)? { turning.mark = 0; continue }
+            if me.sum_up_alone(mut messages, mut v)? { turning.mark = 0; continue }
         }
         if got is .Err(e) && !Halt.asked() && me.others.len() > 0 {
             v.say("$DIM${plain(me.model)} cannot answer (${plain(clip(e.why, 200))}); trying ${plain(me.others[0])}$OFF\n")?
+            let from = me.model.clone()
             me.model = me.others.remove(0) ?? me.model
+            ext_tell(m.desk, "retry_fallback_applied", "{\"from\":${std.json.encode(from)},\"to\":${std.json.encode(me.model)},\"role\":\"default\",\"reason\":${std.json.encode(clip(e.why, 200))}}")?
             continue
         }
         let a = match got {
@@ -83,6 +85,7 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
                 fail e
             },
         }
+        if me.model != m.model { ext_tell(m.desk, "retry_fallback_succeeded", "{\"model\":${std.json.encode(me.model)},\"role\":\"default\"}")? }
         m.note_used(a.usage.prompt_tokens + a.usage.completion_tokens)
         me.pay(a.usage)
         total = Usage { prompt_tokens: total.prompt_tokens + a.usage.prompt_tokens, completion_tokens: total.completion_tokens + a.usage.completion_tokens, prompt_cache_hit_tokens: total.prompt_cache_hit_tokens + a.usage.prompt_cache_hit_tokens }
@@ -92,6 +95,7 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
         if a.broke > 0 {
             // Each is said once a turn, or it could go round for ever.
             let w = me.watch[a.broke - 1].clone()
+            ext_tell(m.desk, "ttsr_triggered", "{\"rules\":[{\"when\":${std.json.encode(w.when)},\"say\":${std.json.encode(w.say)}}]}")?
             let left: Vec<Watch> = []
             for x in me.watch { if x.when != w.when { left.push(x.clone()) } }
             me.watch = left
@@ -165,7 +169,7 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
         for x in more { messages.push(x.clone()) }
         turning.turn(m, asked, more[answered..more.len()], mut messages)?
         if Halt.asked() || !Addons.noted("abort").is_empty() { fail Failed { why: "stopped" } }
-        if m.used() > m.room && me.sum_up("", KEPT, mut messages, mut v)? { turning.mark = 0 }
+        if m.used() > m.room && me.sum_up_alone(mut messages, mut v)? { turning.mark = 0 }
     }
     fail Failed { why: "it made $MOST_CALLS requests without finishing; say `go on` to let it" }
 }
@@ -224,24 +228,64 @@ priv fn used_up(why: str) -> bool {
     false
 }
 
+/// What the server answered with, for the modules that want to know.
+priv fn Mind.tell_response(m: Mind) needs { Machine } fails { Failed } {
+    let at = std.path.join(m.desk, "response.headers")
+    let text = file_text(at) ?? return
+    let _ = try std.sys.Fs.remove(at)
+    let status: str = "0"
+    let headers: Vec<str> = []
+    for line in std.text.lines(text) {
+        if line.starts_with("HTTP/") { status = std.text.split(std.text.trim(line), " ")[1].clone(); headers = [] }
+        else if (try std.text.find(line, ":")) is .Ok(k) { headers.push("${std.json.encode(std.text.lower(line[0..k]))}:${std.json.encode(std.text.trim(line[k + 1..line.len()]))}") }
+    }
+    ext_tell(m.desk, "after_provider_response", "{\"status\":${std.num.parse_u64(status) ?? 0},\"headers\":{${std.text.join(headers, ",")}}}")?
+}
+
+/// Sums up because there is no more room, not because the person said so.
+priv fn Mind.sum_up_alone(m: Mind, mut messages: Vec<str>, mut v: View) -> bool needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    ext_tell(m.desk, "auto_compaction_start", "{\"reason\":\"threshold\"}")?
+    let done = m.sum_up("", KEPT, mut messages, mut v)?
+    ext_tell(m.desk, "auto_compaction_end", "{\"aborted\":${!done}}")?
+    done
+}
+
 /// Asks and shows the answer while it arrives.
 pub fn Mind.stream(m: Mind, messages: [str], tools: str, mut v: View) -> Answer needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
     let c = m.choice()?
     if c.place.stream { return ext_stream(m.desk, c.place.name, c.model, messages, tools, mut v)? }
-    let body = m.body_for(c, messages, tools, true)
+    let body: str = m.body_for(c, messages, tools, true)
+    if ext_hears(m.desk, "before_provider_request") {
+        let r = ext_emit(m.desk, "before_provider_request", "{\"payload\":$body}")?
+        if dig(r, ["payload"]) is .Object { .. } { body = dig(r, ["payload"]).encode() }
+    }
     let keys = c.place.keys()?
     let k: u64 = 0
     let tries: u64 = 0
     while true {
         let from = std.sys.Clock.wall().ns
         let got = try m.stream_once(c, body, keys[k], mut v)
+        m.tell_response()?
         match got {
-            .Ok(a) => { note_usage(c, a.usage, std.sys.Clock.wall().ns - from); return a },
+            .Ok(a) => {
+                if tries > 0 { ext_tell(m.desk, "auto_retry_end", "{\"success\":true,\"attempt\":$tries}")? }
+                note_usage(c, a.usage, std.sys.Clock.wall().ns - from)
+                return a
+            },
             .Err(e) => {
                 if Halt.asked() { fail e }
-                if used_up(e.why) { tell_used_up(keys[k], e.why) }
+                if used_up(e.why) {
+                    tell_used_up(keys[k], e.why)
+                    ext_tell(m.desk, "credential_disabled", "{\"provider\":${std.json.encode(c.place.name)},\"disabledCause\":${std.json.encode(clip(e.why, 300))}}")?
+                }
                 if k + 1 < keys.len() && used_up(e.why) { k += 1; v.say("${DIM}that key is used up; going on with the next$OFF\n")?; continue }
-                if tries < TRIES && busy(e.why) { tries += 1; std.sys.Clock.sleep(std.time.millis(500 << tries.to_i64())); continue }
+                if tries < TRIES && busy(e.why) {
+                    tries += 1
+                    ext_tell(m.desk, "auto_retry_start", "{\"attempt\":$tries,\"maxAttempts\":$TRIES,\"delayMs\":${500 << tries.to_i64()},\"errorMessage\":${std.json.encode(clip(e.why, 300))}}")?
+                    std.sys.Clock.sleep(std.time.millis(500 << tries.to_i64()))
+                    continue
+                }
+                if tries > 0 { ext_tell(m.desk, "auto_retry_end", "{\"success\":false,\"attempt\":$tries,\"finalError\":${std.json.encode(clip(e.why, 300))}}")? }
                 fail e
             },
         }
@@ -254,6 +298,7 @@ priv fn Mind.stream_once(m: Mind, c: Choice, body: str, key: str, mut v: View) -
     try { std.sys.Fs.write_atomic(data, body)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $data: ${kind.message()}" } }
     let cmd = std.sys.command("/usr/bin/curl")
     for a in ["-sS", "-N", "--fail-with-body", "--connect-timeout", "20", "--max-time", "1800", "--retry", "4", "-K", "-", "--data-binary", "@$data", c.road(true)] { std.sys.arg(mut cmd, a) }
+    if ext_hears(m.desk, "after_provider_response") { std.sys.arg(mut cmd, "-D"); std.sys.arg(mut cmd, std.path.join(m.desk, "response.headers")) }
     let child = start(cmd, .Pipe)?
     // The key goes in here, where no list of running programs shows it.
     let _ = try child.write_all(std.bytes.of_str("header = \"Content-Type: application/json\"\n${c.place.signs(key)}"))
@@ -279,6 +324,8 @@ priv fn Mind.stream_once(m: Mind, c: Choice, body: str, key: str, mut v: View) -
 priv fn Mind.hear_answer(m: Mind, mut child: std.sys.IoChild, mut a: Answer, mut e: Ear, mut v: View) -> str needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
     let got = std.bytes.Bytes.new()
     let other: str = ""
+    let heard = ext_hears(m.desk, "message_update") || ext_hears(m.desk, "message_start")
+    let told: u64 = 0
     while !a.whole {
         let line = std.text.trim(next_of(mut child, mut got, mut v)? ?? break)
         if !line.starts_with("data:") {
@@ -291,6 +338,13 @@ priv fn Mind.hear_answer(m: Mind, mut child: std.sys.IoChild, mut a: Answer, mut
                 if x.1.is_empty() { continue }
                 if x.0 { a.said.push(x.1); v.speak(x.1)? } else { a.thought.push(x.1); v.think(x.1)? }
             }
+        }
+        if heard && a.said.len() > told {
+            let delta: str = a.said[told..a.said.len()].clone()
+            let message = "{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(a.said)}}]}"
+            if told == 0 { ext_tell(m.desk, "message_start", "{\"message\":$message}")? }
+            ext_tell(m.desk, "message_update", "{\"message\":$message,\"assistantMessageEvent\":{\"type\":\"text_delta\",\"delta\":${std.json.encode(delta)}}}")?
+            told = a.said.len()
         }
         // Looking once a line is enough, and at the end.
         if !m.watch.is_empty() && (a.whole || piece.contains("\\n")) {

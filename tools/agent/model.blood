@@ -352,8 +352,8 @@ priv fn shorten(mut messages: Vec<str>) {
 /// busy, and waits for the whole answer. The key goes in a file only we can
 /// read, not on the command line.
 pub fn Mind.post(m: Mind, messages: [str], tools: str, seconds: u64) -> Answer needs { Machine } fails { Failed } {
-    if m.choice()?.place.stream { fail Failed { why: "a model whose transport is an extension's answers only in the chat itself" } }
     let c = m.choice()?
+    if c.place.stream { return ext_post(m.desk, c.place.name, c.model, messages, tools, seconds)? }
     let body = m.body_for(c, messages, tools, false)
     let keys = c.place.keys()?
     let k: u64 = 0

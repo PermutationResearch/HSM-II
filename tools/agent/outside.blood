@@ -187,6 +187,7 @@ priv fn Link.request(mut l: Link, method: str, params: str, seconds: u64) -> str
             // Some print other things too.
             let .Ok(v) = read else { continue }
             if v.get_view("method") is .Some(asked) {
+                if v.get_view("id") is .None { ext_tell(Addons.noted("desk"), "mcp_notification", "{\"server\":${std.json.encode(l.name)},\"method\":${asked.encode()},\"params\":${(v.get("params") ?? std.json.Value.Null).encode()}}")? }
                 // It may ask us things as well; all we offer is a sign of life.
                 if v.get_view("id") is .Some(theirs) {
                     let reply = if asked.as_str() == .Some("ping") { "\"result\":{}" } else { "\"error\":{\"code\":-32601,\"message\":\"method not found\"}" }

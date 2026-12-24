@@ -196,13 +196,100 @@ class AssistantMessageEventStream {
   }
 }
 
+// Components give lines of text and get keys. These are the few parts of pi-tui
+// that can be had that way.
+const KEYS = {
+  escape: ["\x1b"],
+  esc: ["\x1b"],
+  enter: ["\r", "\n"],
+  return: ["\r", "\n"],
+  tab: ["\t"],
+  space: [" "],
+  backspace: ["\x7f", "\b"],
+  delete: ["\x1b[3~"],
+  up: ["\x1b[A", "\x1bOA"],
+  down: ["\x1b[B", "\x1bOB"],
+  right: ["\x1b[C", "\x1bOC"],
+  left: ["\x1b[D", "\x1bOD"],
+  home: ["\x1b[H", "\x1bOH"],
+  end: ["\x1b[F", "\x1bOF"],
+  pageUp: ["\x1b[5~"],
+  pageDown: ["\x1b[6~"],
+};
+const matchesKey = (data, key) => {
+  const name = String(key);
+  const ctrl = /^ctrl\+([a-z])$/i.exec(name);
+  if (ctrl) return data === String.fromCharCode(ctrl[1].toLowerCase().charCodeAt(0) - 96);
+  if (/^alt\+.$/i.test(name)) return data === `\x1b${name.slice(4)}`;
+  return KEYS[name] ? KEYS[name].includes(data) : data === name;
+};
+const Key = new Proxy(
+  { ctrl: (k) => `ctrl+${k}`, alt: (k) => `alt+${k}`, shift: (k) => `shift+${k}` },
+  { get: (made, name) => made[name] ?? String(name) },
+);
+const plain = (line) => String(line).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
+const visibleWidth = (line) => [...plain(line)].length;
+const truncateToWidth = (line, width, more = "…") =>
+  visibleWidth(line) <= width ? line : [...plain(line)].slice(0, Math.max(width - more.length, 0)).join("") + more;
+class Text {
+  constructor(text = "") {
+    this.text = String(text);
+  }
+  setText(text) {
+    this.text = String(text);
+  }
+  render(width) {
+    return this.text.split("\n").map((l) => truncateToWidth(l, width));
+  }
+  invalidate() {}
+}
+class Spacer {
+  constructor(lines = 1) {
+    this.lines = lines;
+  }
+  render() {
+    return Array(this.lines).fill("");
+  }
+  invalidate() {}
+}
+class Container {
+  children = [];
+  addChild(child) {
+    this.children.push(child);
+  }
+  removeChild(child) {
+    this.children = this.children.filter((c) => c !== child);
+  }
+  clear() {
+    this.children = [];
+  }
+  render(width) {
+    return this.children.flatMap((c) => c.render(width));
+  }
+  invalidate() {}
+}
+
 // What a module may import from the host.
-const HOST = { z, Type, StringEnum, AssistantMessageEventStream };
+const HOST = {
+  z,
+  Type,
+  StringEnum,
+  AssistantMessageEventStream,
+  Text,
+  Spacer,
+  Container,
+  Key,
+  matchesKey,
+  visibleWidth,
+  truncateToWidth,
+};
 const NAMES = [
   "@oh-my-pi/pi-coding-agent",
   "@oh-my-pi/pi-ai",
   "@mariozechner/pi-coding-agent",
   "@mariozechner/pi-ai",
+  "@oh-my-pi/pi-tui",
+  "@mariozechner/pi-tui",
   "@sinclair/typebox",
   "typebox",
 ];
@@ -264,6 +351,7 @@ const registry = () => ({
   })),
   commands: [...commands].map(([name, c]) => ({ name, about: c.description ?? "" })),
   shortcuts: [...shortcuts.keys()],
+  flags: [...flags.keys()],
   handlers: [...handlers.keys()],
   todo: [...backends.keys()],
   providers: [...providers].map(([name, c]) => ({
@@ -314,6 +402,62 @@ const text = (content) =>
     ? content
     : (content ?? []).map((c) => (c.type === "text" ? c.text : `[${c.type}]`)).join("\n");
 
+const screen = (refresh) => ({
+  requestRender: () => refresh(),
+  terminal: { columns: 80, rows: 24 },
+});
+const drawn = (component) => component.render(80).slice(0, 40).map(String);
+const frames = new Map();
+
+/** `ctx.ui.custom`: draw its lines, hand it each key, until it calls `done`. */
+const custom = async (factory) => {
+  if (!state().screen || !state().hasUI) return undefined;
+  const id = ++asked;
+  let over = false,
+    result,
+    component;
+  const refresh = () => {
+    if (component && asks.has(id)) send({ frame: id, lines: drawn(component), over });
+  };
+  const done = (value) => {
+    over = true;
+    result = value;
+    refresh();
+  };
+  dialogs++;
+  try {
+    component = await factory(screen(refresh), plainTheme, { matches: matchesKey }, done);
+    while (!over) {
+      const key = await new Promise((got) => {
+        asks.set(id, got);
+        send({ ask: id, kind: "custom", lines: drawn(component) });
+      });
+      asks.delete(id);
+      if (key === undefined) break;
+      if (key) component.handleInput?.(key);
+    }
+  } finally {
+    asks.delete(id);
+    dialogs--;
+    component?.dispose?.();
+  }
+  return result;
+};
+
+const widgets = new Map();
+const widget = (key, content) => {
+  widgets.get(key)?.dispose?.();
+  widgets.delete(key);
+  let lines = content;
+  if (typeof content === "function") {
+    const show = () => act("widget", { key, lines: drawn(widgets.get(key)).slice(0, 10) });
+    widgets.set(key, content(screen(() => widgets.has(key) && show()), plainTheme));
+    return show();
+  }
+  if (content !== undefined && !Array.isArray(content)) notThere("such a widget")();
+  act("widget", { key, lines: (lines ?? []).slice(0, 10).map(String) });
+};
+
 const ui = {
   notify: (message, type = "info") => act("notify", { message: String(message), type }),
   confirm: async (title, message, options) =>
@@ -330,13 +474,12 @@ const ui = {
   editor: async (title, prefill) =>
     (await ask("editor", { title, prefill: prefill ?? "" })) || undefined,
   setStatus: (key, value) => act("status", { key, value: value ?? "" }),
-  setWidget: (key, lines) => {
-    if (lines !== undefined && !Array.isArray(lines)) notThere("a widget made of components")();
-    act("widget", { key, lines: (lines ?? []).slice(0, 10).map(String) });
-  },
+  setWidget: widget,
+  setFooter: (factory) => widget("footer", factory),
+  setHeader: (factory) => widget("header", factory),
   setTitle: (title) => act("title", { title: String(title) }),
   setWorkingMessage: () => {},
-  custom: notThere("ctx.ui.custom"),
+  custom,
   theme: plainTheme,
 };
 
@@ -355,7 +498,7 @@ const later = (start, who) => (fn, ms, ...args) => {
   return timer;
 };
 
-const custom = [];
+const saved = [];
 const branch = () => {
   const entries = [];
   const add = (type, more) => entries.push({ type, id: `e${entries.length + 1}`, ...more });
@@ -363,7 +506,7 @@ const branch = () => {
     add("message", { message: { role: "user", content: [{ type: "text", text: turn.asked }] } });
     add("message", { message: { role: "assistant", content: [{ type: "text", text: turn.said }] } });
   }
-  for (const entry of custom) add("custom", entry);
+  for (const entry of saved) add("custom", entry);
   return entries.map((e, i) => ({ ...e, parentId: entries[i - 1]?.id ?? null }));
 };
 const sessionManager = {
@@ -409,7 +552,7 @@ const context = (who, signal) => ({
   modelRegistry: { getAll: modelList, getAvailable: modelList, find: (p, id) => findModel(`${p}/${id}`) },
   sessionManager,
   signal,
-  agent: { kind: "main", id: "main", name: "main", depth: 0 },
+  agent: hello.agent ?? { kind: "main", id: "main", name: "main", depth: 0 },
   getContextUsage: () => {
     const s = state();
     return {
@@ -425,11 +568,25 @@ const context = (who, signal) => ({
   waitForIdle: async () => {},
   abort: () => act("later", { what: "abort" }),
   shutdown: () => act("later", { what: "shutdown" }),
-  reload: async () => act("later", { what: "command", text: "/restart" }),
-  newSession: async () => act("later", { what: "command", text: "/new" }),
-  switchSession: notThere("ctx.switchSession"),
-  branch: notThere("ctx.branch"),
-  navigateTree: notThere("ctx.navigateTree"),
+  reload: async () => act("later", { what: "typed", text: "/restart" }),
+  newSession: async () => act("later", { what: "typed", text: "/new" }),
+  switchSession: async (path) => {
+    const parts = String(path).split("/").filter(Boolean);
+    const name = parts.at(-1)?.endsWith(".jsonl") ? parts.at(-2) : parts.at(-1);
+    act("later", { what: "typed", text: `/resume ${name}` });
+    return { cancelled: false };
+  },
+  // Entries come in pairs, a question and its answer.
+  branch: async (entryId) => {
+    const question = Math.ceil(Number(String(entryId).slice(1)) / 2);
+    act("later", { what: "typed", text: `/back ${question}` });
+    return { cancelled: false };
+  },
+  navigateTree: async (entryId) => {
+    const question = Math.ceil(Number(String(entryId).slice(1)) / 2);
+    act("later", { what: "typed", text: `/tree ${question}` });
+    return { cancelled: false };
+  },
   compact: async (given) => {
     const how = typeof given === "string" ? given : (given?.customInstructions ?? "");
     act("later", { what: "command", text: `/compact ${how}`.trim() });
@@ -566,7 +723,7 @@ const api = (who) => {
     },
     appendEntry: (customType, data) => {
       running("appendEntry");
-      custom.push({ customType, data });
+      saved.push({ customType, data });
       act("entry", { entry: JSON.stringify({ customType, data }) });
     },
     exec,
@@ -653,7 +810,19 @@ const load = async () => {
       }
     }
   }
-  custom.push(...linesOf("ext-entries.jsonl"));
+  for (const [name, config] of providers) {
+    if (!config.fetchDynamicModels) continue;
+    send({ alive: name });
+    try {
+      const key = (config.apiKey && process.env[config.apiKey]) || config.apiKey;
+      const rows = await within(config.fetchDynamicModels(key), 15000);
+      const known = new Set((rows ?? []).map((m) => m.id));
+      if (rows) config.models = [...rows, ...(config.models ?? []).filter((m) => !known.has(m.id))];
+    } catch (error) {
+      report(name, "fetching its models", error);
+    }
+  }
+  saved.push(...linesOf("ext-entries.jsonl"));
   loading = false;
   told = true;
   return { ...registry(), loaded };
@@ -753,6 +922,13 @@ const dispatch = async (name, event, ctxSignal) => {
         result.block = true;
         result.reason = r.reason ?? "An extension says this is not finished";
       } else if (r.continue) result.more = true;
+    } else if (name === "before_provider_request") {
+      result.payload = event.payload = r;
+    } else if (name === "session.compacting") {
+      if (r.context) result.context = [...(result.context ?? []), ...[r.context].flat()];
+      if (r.prompt) result.prompt = r.prompt;
+    } else if (name === "user_bash") {
+      if (r.result) return { result: r.result };
     } else if (name === "before_subagent_spawn") {
       if (r.block) return { block: true, reason: r.reason ?? "Blocked by an extension" };
       if (r.model) result.model = [r.model].flat()[0];

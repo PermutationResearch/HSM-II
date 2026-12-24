@@ -52,7 +52,8 @@ pub fn Talk.ext_settle(mut t: Talk, mut v: View) needs { Machine, std.sys.Stdio,
             "name" => { t.kept.title = one_line(text, 80); t.settle()? },
             "shutdown" => t.first = "/quit",
             // These leave the chat, so they go in as if typed.
-            "command" => if text == "/restart" || text == "/new" { t.first = text } else {
+            "typed" => t.first = text,
+            "command" => {
                 let at = std.text.find(text, " ") ?? text.len()
                 let did = try t.command(text[0..at].clone(), std.text.trim(text[at..text.len()]), mut v)
                 if did is .Err(e) { v.say("$RED${plain(e.why)}$OFF\n")? }
@@ -68,6 +69,22 @@ pub fn Talk.ext_stays(t: Talk, v: View) -> bool needs { Machine, std.sys.Stdio }
     let no = ext_forbids(t.mind.desk, "session_before_shutdown", "{}")?
     t.ext_show(v)?
     no
+}
+
+/// The modes a chat can be in, as omp's `sessionModes` names them.
+pub fn Talk.ext_modes(t: Talk) -> str {
+    "{\"plan\":\"${if t.shop.looking { "active" } else { "inactive" }}\",\"vibe\":\"${if t.directing() { "active" } else { "inactive" }}\",\"goal\":\"${if t.goal.is_empty() { "inactive" } else { "active" }}\",\"loop\":\"${if t.rounds > 0 { "active" } else { "inactive" }}\"}"
+}
+
+/// Tells of a mode or goal that a command changed.
+pub fn Talk.ext_moved(t: Talk, was: str) needs { Machine } fails { Failed } {
+    let now = t.ext_modes()
+    if now != was { ext_tell(t.mind.desk, "mode_changed", "{\"previous\":$was,\"state\":$now}")? }
+}
+
+/// Tells that the goal was set, reached or dropped.
+pub fn Talk.ext_goal(t: Talk) needs { Machine } fails { Failed } {
+    ext_tell(t.mind.desk, "goal_updated", "{\"goal\":${if t.goal.is_empty() { "null" } else { std.json.encode(t.goal) }}}")?
 }
 
 /// Asks the modules whether the chat may be left, or branched, as `word` would,

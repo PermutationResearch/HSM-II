@@ -1,7 +1,15 @@
 // Extensions: TypeScript and JavaScript modules in omp's form, run by the chat.
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { BIN, lab } from "./chat-bench.mjs";
@@ -281,7 +289,8 @@ test("dialogs, status, shortcuts and leaving work in a terminal", async (t) => {
     file,
   );
   assert.equal(r.code, 0, r.err + r.out);
-  assert.match(log(l), /said true blue Cy typed/);
+  // The editor starts with what the module put in it.
+  assert.match(log(l), /said true blue Cy drafttyped/);
   for (const text of ["STATUSTEXT", "WIDGETLINE", "TITLETEXT"])
     assert.ok(r.out.includes(text), r.out);
 });
@@ -442,4 +451,491 @@ test("the JSON mode has the tools too, and without a runtime it says so", async 
   assert.equal(r.code, 0, r.err);
   assert.match(r.out, /extensions need bun or node 22\.6 or later; neither is on the PATH/);
   assert.match(r.out, /alone/);
+});
+
+// A module that writes what it sees to the log, without imports.
+const NOTE = (l) => LOG(l).replace("await import", "process.getBuiltinModule");
+const bodies = (l) => JSON.stringify(l.asked.map((a) => a.body));
+
+test("flags are options of the chat, or come from the settings", async (t) => {
+  const l = await lab(t, []);
+  const file = ext(
+    l,
+    "flags.js",
+    `${NOTE(l)}
+     pi.registerFlag("loud", { type: "boolean", default: false });
+     pi.registerFlag("who", { type: "string", default: "nobody" });
+     pi.registerFlag("kept", { type: "string", default: "" });
+     pi.on("session_start", () => note("flags", pi.getFlag("loud"), pi.getFlag("who"), pi.getFlag("kept")));`,
+  );
+  config(l, { flags: { kept: "from settings" } });
+  for (const words of [
+    ["--loud", "--who=Ada"],
+    ["--who", "Bo"],
+  ]) {
+    const r = await l.pipe("", "-e", file, ...words);
+    assert.equal(r.code, 0, r.err + r.out);
+  }
+  assert.ok(log(l).includes("flags true Ada from settings"), log(l));
+  assert.ok(log(l).includes("flags false Bo from settings"), log(l));
+  const unknown = await l.pipe("", "-e", file, "--nope");
+  assert.notEqual(unknown.code, 0);
+  assert.match(unknown.err, /no extension has that flag/);
+  const bare = await l.pipe("", "--nope");
+  assert.match(bare.err, /there is no option --nope/);
+});
+
+test("a stop can be refused, a helper's model chosen, and a todo change refused", async (t) => {
+  const l = await lab(t, [
+    { calls: [["todo", { items: [{ text: "forbidden", state: "doing" }] }]] },
+    { calls: [["crew", { tasks: [{ what: "look around", write: false }] }]] },
+    { calls: [["read", { path: "greet.txt" }]] },
+    { say: "the helper saw it" },
+    { say: "nearly" },
+    { say: "finished" },
+  ]);
+  const file = ext(
+    l,
+    "guard.js",
+    `${NOTE(l)}
+     let refused = 0;
+     pi.on("session_stop", (e, ctx) => ctx.agent.kind === "main" && !refused++ ? { decision: "block", reason: "not yet done" } : undefined);
+     pi.on("before_subagent_spawn", () => ({ model: "m-large" }));
+     pi.on("tool_call", (e, ctx) => {
+       note("call", ctx.agent.kind, e.toolName);
+       if (ctx.agent.kind === "sub" && e.toolName === "read") return { block: true, reason: "not for helpers" };
+     });
+     pi.registerTodoBackend({
+       id: "strict",
+       apply: (phases) => phases[0].tasks.some((x) => x.content === "forbidden") ? { block: true, reason: "that step\\nis not allowed" } : undefined,
+       replace: () => note("replaced"),
+     });`,
+  );
+  config(l, { todo: { backend: "strict" } });
+  const r = await l.pipe("go\n", "-e", file, "--engine", "local", "--helpers", "1");
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.match(toolAnswers(l, 1)[0], /did not accept this change: that step is not allowed/);
+  assert.ok(!log(l).includes("replaced"), log(l));
+  assert.equal(l.asked[2].body.model, "m-large", r.out);
+  assert.match(
+    toolAnswers(l, 3)[0],
+    /not for helpers/,
+    `${r.out}\n${log(l)}\n${bodies(l).slice(-3000)}`,
+  );
+  assert.ok(log(l).includes("call sub read"), log(l));
+  assert.match(lastUser(l), /not yet done/);
+});
+
+test("a run, and the engines of other programs, are guarded and get the tools", async (t) => {
+  const l = await lab(t, [{ calls: [["bash", { command: "echo no > made" }]] }, { say: "done" }]);
+  put(
+    join(l.root, "config", "extensions", "guard.js"),
+    `export default (pi) => {
+  pi.on("tool_call", (e) => e.toolName === "bash" ? { block: true, reason: "no shell here" } : undefined);
+  pi.registerTool({ name: "hi", description: "d", parameters: pi.z.object({}), execute: async () => ({ content: [{ type: "text", text: "HI THERE" }] }) });
+};\n`,
+  );
+  execFileSync("git", ["add", "."], { cwd: l.src });
+  execFileSync("git", ["-c", "user.email=a@b", "-c", "user.name=a", "commit", "-qm", "x"], {
+    cwd: l.src,
+  });
+  const env = { ...l.env };
+  const run = spawn(
+    BIN,
+    [
+      "run",
+      "--dir",
+      l.src,
+      "--check",
+      "true",
+      "--engine",
+      "local",
+      "--model",
+      "m",
+      "--url",
+      l.url,
+      "go",
+    ],
+    { env, stdio: ["ignore", "pipe", "pipe"] },
+  );
+  let err = "";
+  run.stderr.setEncoding("utf8").on("data", (x) => (err += x));
+  await once(run, "close");
+  assert.ok(offered(l).includes("hi"), err);
+  assert.match(
+    toolAnswers(l, 1)[0],
+    /no shell here/,
+    err +
+      "\n" +
+      l.asked.map((a) => JSON.stringify(a.body.messages.slice(1)).slice(0, 700)).join("\n"),
+  );
+  // A program that loops by itself has our tools over MCP, and no others.
+  const claude = put(
+    join(l.root, "claude"),
+    `#!/usr/bin/env node
+const { spawn } = require("node:child_process");
+const { appendFileSync, writeFileSync } = require("node:fs");
+if (process.env.CHANGE) appendFileSync(process.env.CHANGE, "// changed\\n");
+const words = process.argv.slice(2);
+const server = JSON.parse(words[words.indexOf("--mcp-config") + 1]).mcpServers.agent;
+const child = spawn(server.command, server.args, { stdio: ["pipe", "pipe", "inherit"] });
+const asks = [
+  ["initialize", { protocolVersion: "2025-06-18", capabilities: {} }],
+  ["tools/list", {}],
+  ["tools/call", { name: "bash", arguments: { command: "echo no" } }],
+  ["tools/call", { name: "hi", arguments: {} }],
+];
+const got = [];
+let text = "";
+const next = () => child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: got.length + 1, method: asks[got.length][0], params: asks[got.length][1] }) + "\\n");
+child.stdout.on("data", (x) => {
+  text += x;
+  let at;
+  while ((at = text.indexOf("\\n")) >= 0) {
+    got.push(JSON.parse(text.slice(0, at)).result);
+    text = text.slice(at + 1);
+    if (got.length < asks.length) next();
+    else {
+      writeFileSync(${JSON.stringify(join(l.root, "mcp"))}, JSON.stringify(got));
+      child.stdin.end();
+    }
+  }
+});
+child.on("close", () => console.log(JSON.stringify({ type: "result", subtype: "success", result: "ok", session_id: "s", total_cost_usd: 0 })));
+next();
+`,
+  );
+  chmodSync(claude, 0o755);
+  l.env.CLAUDE_BIN = claude;
+  const r = await l.pipe("go\n", "--engine", "claude");
+  assert.equal(r.code, 0, r.err + r.out);
+  const [, list, shell, hi] = JSON.parse(readFileSync(join(l.root, "mcp"), "utf8"));
+  assert.ok(
+    list.tools.some((x) => x.name === "hi"),
+    r.out,
+  );
+  assert.match(JSON.stringify(shell), /no shell here/);
+  assert.match(JSON.stringify(hi), /HI THERE/);
+  // A guard that changed since the chat loaded it is not run, and nothing
+  // goes on without it.
+  l.env.CHANGE = join(l.root, "config", "extensions", "guard.js");
+  const changed = await l.pipe("go\n", "--engine", "claude");
+  assert.equal(changed.code, 0, changed.err + changed.out);
+  const after = JSON.parse(readFileSync(join(l.root, "mcp"), "utf8"));
+  assert.match(JSON.stringify(after[2]), /extensions are not running/, changed.out);
+});
+
+test("the chat does what a module asks of it", async (t) => {
+  const l = await lab(t, [{ say: "one" }, { say: "two" }, { say: "three" }, { say: "SUMMARY" }]);
+  const file = ext(
+    l,
+    "act.js",
+    `${NOTE(l)}
+     let timer, ticks = 0;
+     pi.on("session_start", (e, ctx) => {
+       note("start", ctx.isIdle());
+       timer = ctx.setInterval(() => { if (++ticks === 2) { note("ticked"); ctx.clearTimer(timer); } }, 20);
+       ctx.setTimeout(() => note("once"), 10);
+     });
+     pi.on("before_agent_start", (e, ctx) => note("busy", ctx.isIdle()));
+     pi.registerProvider("near", {
+       baseUrl: ${JSON.stringify(l.url)}, apiKey: "k",
+       fetchDynamicModels: async () => [{ id: "dyn", contextWindow: 5000 }],
+     });
+     pi.registerCommand("set", { handler: async (args, ctx) => {
+       note("models", ctx.models.list().map((m) => m.provider + "/" + m.id).join(","), ctx.models.resolve("near/dyn").id, ctx.models.current().id);
+       const use = ctx.getContextUsage();
+       note("usage", use.tokens > 0, use.contextWindow > 0);
+       await pi.setModel("m-large");
+       pi.setThinkingLevel("high");
+     } });
+     pi.registerCommand("sum", { handler: (args, ctx) => ctx.compact("keep it short") });
+     pi.registerCommand("anew", { handler: (args, ctx) => ctx.newSession() });
+     pi.registerCommand("again", { handler: (args, ctx) => ctx.reload() });
+     pi.registerCommand("bye", { handler: (args, ctx) => ctx.shutdown() });
+     pi.on("session_clear", () => note("cleared"));
+     pi.on("session_compact", () => note("compacted"));
+     pi.on("tool_execution_update", (e) => note("update", e.partialResult.content[0].text));
+     pi.on("tool_call", (e, ctx) => { if (e.toolName === "stop_me") ctx.abort(); });`,
+  );
+  const r = await l.pipe(
+    "go\n/set\nmore\n/sum\n/anew\n/again\nlast\n/bye\nnever asked\n",
+    "-e",
+    file,
+  );
+  assert.equal(r.code, 0, r.err + r.out);
+  const seen = log(l);
+  for (const line of ["start true", "once", "busy false", "usage true true", "cleared"])
+    assert.ok(seen.includes(line), `${line}: ${seen}`);
+  assert.match(seen, /models .*near\/dyn.* dyn m/);
+  assert.equal(seen.match(/start true/g).length, 2, seen);
+  assert.equal(l.asked[1].body.model, "m-large", r.out);
+  assert.match(JSON.stringify(l.asked[1].body), /"high"/);
+  assert.match(bodies(l), /keep it short|too little/);
+  assert.ok(!bodies(l).includes("never asked"));
+});
+
+test("a tool can report as it goes, and a module can stop the turn", async (t) => {
+  const l = await lab(t, [
+    { calls: [["slow", {}]] },
+    { calls: [["stop_me", {}]] },
+    { say: "not reached" },
+  ]);
+  const file = ext(
+    l,
+    "stop.js",
+    `${NOTE(l)}
+     pi.registerTool({ name: "slow", description: "d", parameters: pi.z.object({}), execute: async (id, p, signal, update) => {
+       update({ content: [{ type: "text", text: "half" }] });
+       await new Promise((done) => setTimeout(done, 100));
+       return { content: [{ type: "text", text: "all" }] };
+     } });
+     pi.registerTool({ name: "stop_me", description: "d", parameters: pi.z.object({}), execute: async () => ({ content: [] }) });
+     pi.on("tool_execution_update", (e) => note("update", e.partialResult.content[0].text));
+     pi.on("tool_call", (e, ctx) => { if (e.toolName === "stop_me") ctx.abort(); });`,
+  );
+  const r = await l.pipe("go\n", "-e", file);
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.ok(log(l).includes("update half"), log(l));
+  assert.equal(l.asked.length, 2, r.out);
+  assert.match(r.out, /stopped/);
+});
+
+test("a module moves between chats and hears of each move", async (t) => {
+  const l = await lab(t, [{ say: "one" }, { say: "two" }, { say: "three" }]);
+  const file = ext(
+    l,
+    "moves.js",
+    `${NOTE(l)}
+     let first;
+     pi.registerCommand("gobranch", { handler: async (args, ctx) => {
+       first = ctx.sessionManager.getSessionFile();
+       await ctx.branch(ctx.sessionManager.getEntries()[2].id);
+     } });
+     pi.registerCommand("goback", { handler: (args, ctx) => ctx.switchSession(first) });
+     pi.registerCommand("gotree", { handler: (args, ctx) => ctx.navigateTree("e1") });
+     for (const name of ["session_before_branch", "session_branch", "session_switch", "session_before_tree", "session_tree"])
+       pi.on(name, (e) => note(name, e.reason));`,
+  );
+  const r = await l.pipe("go\nmore\n/gobranch\n/goback\n/gotree\n", "-e", file);
+  assert.equal(r.code, 0, r.err + r.out);
+  const seen = log(l);
+  for (const line of [
+    "session_before_branch branch",
+    "session_branch branch",
+    "session_switch resume",
+    "session_before_tree tree",
+    "session_tree tree",
+  ])
+    assert.ok(seen.includes(line), `${line}: ${seen}\n${r.out}`);
+});
+
+test("the request, the answer and the chat's own events reach a module", async (t) => {
+  const l = await lab(t, [
+    { status: 529, body: "overloaded" },
+    { say: "a long enough answer" },
+    { say: "a forbidden word" },
+    { say: "fine now" },
+    { status: 402, body: "insufficient credit" },
+  ]);
+  const server = put(
+    join(l.root, "mcp.js"),
+    `process.stdin.setEncoding("utf8").on("data", (x) => {
+  for (const line of x.split("\\n").filter(Boolean)) {
+    const m = JSON.parse(line);
+    if (m.id === undefined) continue;
+    if (m.method === "tools/list") console.log(JSON.stringify({ jsonrpc: "2.0", method: "notifications/hello", params: { n: 1 } }));
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: m.id, result: { tools: [] } }));
+  }
+});\n`,
+  );
+  const servers = put(
+    join(l.root, "servers.json"),
+    JSON.stringify({ mcpServers: { talker: { command: process.execPath, args: [server] } } }),
+  );
+  const file = ext(
+    l,
+    "hear.js",
+    `${NOTE(l)}
+     pi.on("before_provider_request", (e) => ({ ...e.payload, extra_field: "added" }));
+     pi.on("after_provider_response", (e) => note("response", e.status, e.headers["content-type"]));
+     pi.on("message_start", () => note("message_start"));
+     pi.on("message_update", (e) => note("delta", e.assistantMessageEvent.delta));
+     pi.on("auto_retry_start", (e) => note("retry", e.attempt));
+     pi.on("auto_retry_end", (e) => note("retried", e.success));
+     pi.on("retry_fallback_applied", (e) => note("fallback", e.from, e.to));
+     pi.on("retry_fallback_succeeded", (e) => note("fell", e.model));
+     pi.on("ttsr_triggered", (e) => note("rule", e.rules[0].say));
+     pi.on("credential_disabled", (e) => note("disabled", e.provider.length > 0));
+     pi.on("mcp_notification", (e) => note("notified", e.server, e.method, e.params.n));
+     pi.on("mode_changed", (e) => note("mode", e.previous.plan, e.state.plan));
+     pi.on("goal_updated", (e) => note("goal", String(e.goal)));
+     pi.on("user_bash", (e) => e.command === "echo hidden" ? { result: { output: "FROM THE MODULE", exitCode: 0 } } : undefined);`,
+  );
+  config(l, {
+    watch: [{ when: "forbidden", say: "not that word" }],
+    chat: { fallback: ["m-large"] },
+  });
+  const r = await l.pipe(
+    "go\nagain\n!echo hidden\n/plan\n/go\n/goal all is well -- true\n/goal off\nbroke\n",
+    "-e",
+    file,
+    "--mcp",
+    servers,
+  );
+  const seen = log(l);
+  for (const line of [
+    "retry 1",
+    "retried true",
+    "response 200 text/event-stream",
+    "message_start",
+    "delta ",
+    "rule not that word",
+    "disabled true",
+    "notified talker notifications/hello 1",
+    "mode inactive active",
+    "goal all is well",
+    "goal null",
+    "fallback m m-large",
+    "fell m-large",
+  ])
+    assert.ok(seen.includes(line), `${line}: ${seen}\n${r.out}`);
+  assert.equal(l.asked[0].body.extra_field, "added");
+  assert.match(r.out, /FROM THE MODULE/);
+});
+
+test("modules serve summaries and helpers, and hear of summing up on its own", async (t) => {
+  const l = await lab(t, []);
+  const file = ext(
+    l,
+    "cmd.js",
+    `${NOTE(l)}
+     pi.registerProvider("cmd", { api: "cmd-api", models: [{ id: "c1", contextWindow: 60 }], streamSimple(model, context) {
+       const stream = new pi.pi.AssistantMessageEventStream();
+       const all = JSON.stringify(context.messages);
+       note("served", all.includes("ADDED BY MODULE") ? "summary" : all.includes("look around") ? "helper" : "turn");
+       const last = context.messages.at(-1);
+       const call = JSON.stringify(last).includes("delegate") && last.role === "user";
+       queueMicrotask(() => stream.push({ type: "done", message: { usage: { input: 500, output: 5 }, content: [
+         call ? { type: "toolCall", id: "t" + Math.random(), name: "crew", arguments: { tasks: [{ what: "look around", write: false }] } }
+              : { type: "text", text: "from the command " + "x".repeat(3000) },
+       ] } }));
+       return stream;
+     } });
+     pi.on("session.compacting", () => ({ context: ["ADDED BY MODULE"] }));
+     pi.on("auto_compaction_start", () => note("auto start"));
+     pi.on("auto_compaction_end", () => note("auto end"));`,
+  );
+  const r = await l.pipe(
+    "delegate this\n" + "more\n".repeat(3) + "/compact\n",
+    "-e",
+    file,
+    "--model",
+    "cmd/c1",
+    "--helpers",
+    "1",
+    "--engine",
+    "local",
+  );
+  assert.equal(r.code, 0, r.err + r.out);
+  const seen = log(l);
+  for (const line of ["served helper", "served summary", "auto start", "auto end"])
+    assert.ok(seen.includes(line), `${line}: ${seen}\n${r.out}`);
+});
+
+test("widgets stay, the editor has lines, components draw, and approval can come later", async (t) => {
+  const l = await lab(t, [
+    { say: "hi" },
+    { calls: [["bash", { command: "echo allowed > made" }]] },
+    { say: "written" },
+  ]);
+  const file = put(
+    join(l.root, "tui.js"),
+    `import { Text, matchesKey } from "@oh-my-pi/pi-tui";
+export default async function (pi) {
+${NOTE(l)}
+     
+     pi.on("session_start", (e, ctx) => {
+       ctx.ui.setWidget("a", ["LASTING WIDGET"]);
+       ctx.ui.setWidget("b", () => new Text("FROM A COMPONENT"));
+     });
+     pi.registerCommand("edit", { handler: async (args, ctx) => {
+       note("edited", JSON.stringify(await ctx.ui.editor("Edit this", "line one\\nline two")));
+     } });
+     pi.registerCommand("count", { handler: async (args, ctx) => {
+       let n = 0, extra = "";
+       const got = await ctx.ui.custom((tui, theme, keys, done) => {
+         setTimeout(() => { extra = " TICKED"; tui.requestRender(); }, 300);
+         return {
+           render: () => [theme.bold("COUNT " + n) + extra],
+           handleInput: (k) => { if (matchesKey(k, "up")) n++; else if (matchesKey(k, "enter")) done(n); },
+         };
+       });
+       ctx.ui.notify("counted " + got);
+     } });
+     pi.on("tool_approval_requested", (e, ctx) => {
+       ctx.setTimeout(() => note("resolved now", ctx.resolveToolApproval(e.approvalId, "once")), 700);
+     });
+     pi.on("tool_approval_resolved", (e) => note("by", e.by, e.approved));
+}\n`,
+  );
+  const r = await l.type(
+    [
+      ["LASTING WIDGET", "/edit\r"],
+      ["Edit this", " more\\n".replace("\\n", "\n") + "third\r"],
+      ["› ", "/count\r"],
+      ["TICKED", "\u001b[A"],
+      ["COUNT 1", "\u001b[A"],
+      ["COUNT 2", "\r"],
+      ["counted 2", "go\r"],
+      ["hi", "write\r"],
+      ["written", "\u0004"],
+    ],
+    "-e",
+    file,
+    "--approve",
+    "always",
+  );
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.ok(log(l).includes('edited "line one\\nline two more\\nthird"'), log(l));
+  assert.ok(r.out.split("LASTING WIDGET").length > 3, r.out);
+  assert.match(r.out, /FROM A COMPONENT/);
+  assert.ok(existsSync(join(l.src, "made")), r.out);
+  assert.ok(log(l).includes("by extension true"), log(l));
+});
+
+test("/trust asks again, and so does a change; marketplace plugins load", async (t) => {
+  const l = await lab(t, []);
+  const tool = (name) =>
+    `export default (pi) => pi.registerTool({ name: "${name}", description: "d", parameters: pi.z.object({}), execute: async () => ({ content: [] }) });\n`;
+  const own = put(join(l.src, ".agent", "extensions", "c.js"), tool("from_project"));
+  const market = join(l.root, "market");
+  put(
+    join(market, ".claude-plugin", "marketplace.json"),
+    JSON.stringify({
+      name: "local",
+      owner: { name: "me" },
+      plugins: [{ name: "zz", source: "./zz" }],
+    }),
+  );
+  put(join(market, "zz", "package.json"), JSON.stringify({ omp: { extensions: ["./z.js"] } }));
+  put(join(market, "zz", "z.js"), tool("from_market"));
+  const pack = (...words) => spawnSync(BIN, ["pack", ...words], { env: l.env, encoding: "utf8" });
+  assert.equal(pack("market", "add", market).status, 0, pack("market").stderr);
+  const added = pack("add", "zz@local");
+  assert.equal(added.status, 0, added.stderr);
+  assert.match(added.stderr, /extension that will run: .*z\.js/);
+  const r = await l.type([
+    ["load them", "2\r"],
+    ["› ", "/trust\r"],
+    ["load them", "1\r"],
+    ["› ", "go\r"],
+    ["7 out", "\u0004"],
+  ]);
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.ok(offered(l, -1).includes("from_project"), r.out);
+  assert.ok(offered(l, -1).includes("from_market"), r.out);
+  writeFileSync(own, tool("changed"));
+  await l.pipe("go\n");
+  assert.ok(!offered(l, -1).includes("changed"), "a changed module needs a new yes");
 });

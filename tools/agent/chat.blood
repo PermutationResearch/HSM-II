@@ -35,6 +35,8 @@ pub struct Wish {
     /// Extensions named with `-e`, and their flags.
     pub extensions: Vec<str> = []
     pub flags: Vec<str> = []
+    /// Those given as options of their own, which some module must have.
+    pub natives: Vec<str> = []
 }
 
 priv const DEEPSEEK: str = "https://api.deepseek.com"
@@ -148,14 +150,20 @@ priv fn open_talk(w: Wish) -> Talk needs { Machine } fails { Failed, std.sys.IoE
     // A first chat with a model that cannot be used writes nothing. An extension
     // may be what serves it, so with one we look again after loading.
     if !again && kept.engine is .Local && (try model_ready(kept.model, kept.url)) is .Err(e) && !ext_any(root, w.extensions)? { fail e }
+    if w.natives.len() > 0 && !ext_any(root, w.extensions)? { fail Failed { why: "there is no option --${w.natives[0]}" } }
     let desk = desk_of(name)
     if !again {
         std.sys.Fs.make_dir_all(std.path.parent(desk) ?? desk)?
         std.sys.Fs.create_dir_mode(desk, 448)?
     }
     // Before the model is looked for, since an extension may serve it.
-    let loaded: Result<str, Failed> = try ext_load(desk, root, w.extensions, w.flags, Person.there(), kept.engine is .Local)
+    let loaded: Result<str, Failed> = try ext_load(desk, root, w.extensions, w.flags, Person.there())
     let unloaded = match loaded { .Ok(_) => "", .Err(e) => e.why.clone() }
+    for n in w.natives {
+        let has = false
+        for x in ext_named(desk, "flags") { if x.as_str() is .Some(f) && f == n { has = true } }
+        if !has && unloaded.is_empty() { if !again { let _ = try std.sys.Fs.remove_tree(desk) }; fail Failed { why: "there is no option --$n, and no extension has that flag" } }
+    }
     // Nothing else was written yet, and this is what fails the first time.
     if kept.engine is .Local {
         let found = try model_ready(kept.model, kept.url)
@@ -326,6 +334,15 @@ pub fn Talk.settle(t: Talk) needs { Machine } fails { Failed } {
 /// Runs a command for the person alone: the model does not get to see it.
 pub fn Talk.by_hand(t: Talk, command: str, v: View) needs { Machine, std.sys.Stdio } fails { Failed } {
     Halt.rearm()
+    if ext_hears(t.mind.desk, "user_bash") {
+        let r = ext_emit(t.mind.desk, "user_bash", "{\"command\":${std.json.encode(command)},\"excludeFromContext\":true,\"cwd\":${std.json.encode(t.kept.root)}}")?
+        t.ext_show(v)?
+        if !(dig(r, ["result"]) is .Null) {
+            v.say(plain(clip(text_at(dig(r, ["result"]), "output"), 20_000)))?
+            v.say("\n")?
+            return
+        }
+    }
     let ran = try t.shop.run(["/bin/bash", "-c", command.clone()], 600)
     match ran {
         .Ok(r) => {
@@ -464,13 +481,13 @@ pub fn Talk.follow(mut t: Talk, mut v: View) needs { Machine, std.sys.Stdio, std
     let round: u64 = 0
     while !t.goal.is_empty() && !t.broke {
         round += 1
-        if round > 50 { v.say("${DIM}50 rounds and no end; /goal starts again$OFF\n")?; t.goal = ""; return }
+        if round > 50 { v.say("${DIM}50 rounds and no end; /goal starts again$OFF\n")?; t.goal = ""; t.ext_goal()?; return }
         let claimed = v.last.contains("GOAL REACHED")
         let why: str = "You have not said GOAL REACHED. Go on, or say what stops you."
         if claimed {
-            if t.proof.is_empty() { t.goal = ""; v.say("${GREEN}✓$OFF goal reached\n")?; return }
+            if t.proof.is_empty() { t.goal = ""; t.ext_goal()?; v.say("${GREEN}✓$OFF goal reached\n")?; return }
             let ran = t.shop.run(["/bin/bash", "-c", t.proof.clone()], LONGEST)?
-            if ran.code == 0 { t.goal = ""; v.say("${GREEN}✓$OFF goal reached: ${plain(t.proof)}\n")?; return }
+            if ran.code == 0 { t.goal = ""; t.ext_goal()?; v.say("${GREEN}✓$OFF goal reached: ${plain(t.proof)}\n")?; return }
             why = "The goal is not reached: `${t.proof}` ends with [exit ${ran.code}]\n${t.shop.shown(ran.text, 8_000)?}"
         }
         t.turn(why, mut v)?

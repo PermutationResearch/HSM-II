@@ -89,6 +89,13 @@ pub enum Then { Stay, Leave, Go { way: Way } }
 
 pub fn Talk.command(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed } {
     if !t.ext_lets(word, rest, v)? { return .Stay }
+    let modes = t.ext_modes()
+    let then = t.order(word, rest, mut v)?
+    t.ext_moved(modes)?
+    then
+}
+
+priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed } {
     match word {
         "/quit" | "/exit" => return .Leave,
         "/help" => t.help(v)?,
@@ -162,6 +169,7 @@ pub fn Talk.command(mut t: Talk, word: str, rest: str, mut v: View) -> Then need
             t.settle()?
             t.shop.keep_file("forgotten", "${exchanges(t.name).len()}")?
             let _ = ext_emit(t.mind.desk, "session_switch", "{\"reason\":\"new\"}")?
+            let _ = ext_emit(t.mind.desk, "session_clear", "{}")?
             // Who has the old link does not see the new talk.
             if t.end_live() {
                 v.feed = ""
@@ -224,10 +232,11 @@ pub fn Talk.command(mut t: Talk, word: str, rest: str, mut v: View) -> Then need
             t.follow(mut v)?
         },
         "/goal" => {
-            if rest.is_empty() || rest == "off" { v.say("$DIM${if t.goal.is_empty() { "no goal" } else { "goal dropped: ${plain(t.goal)}" }}$OFF\n")?; t.goal = ""; return .Stay }
+            if rest.is_empty() || rest == "off" { v.say("$DIM${if t.goal.is_empty() { "no goal" } else { "goal dropped: ${plain(t.goal)}" }}$OFF\n")?; t.goal = ""; t.ext_goal()?; return .Stay }
             let at = std.text.find(rest, " -- ") ?? rest.len()
             t.goal = std.text.trim(rest[0..at])
             t.proof = if at < rest.len() { std.text.trim(rest[at + 4..rest.len()]) } else { "" }
+            t.ext_goal()?
             t.turn("Work until this is reached, without asking: ${t.goal}\n\nWhen it is, and you have checked it, end with the words GOAL REACHED.${if t.proof.is_empty() { "" } else { " Then this must succeed: ${t.proof}" }}", mut v)?
             t.follow(mut v)?
         },

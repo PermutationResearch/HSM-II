@@ -102,7 +102,10 @@ pub fn asked_before(root: str) -> Vec<str> needs { Machine } {
 pub fn Talk.foot(t: Talk) -> str needs { Machine } {
     let out = t.own_foot()
     for x in ext_statuses(t.mind.desk) { out.push("${if out.is_empty() { "" } else { " · " }}$x") }
-    out
+    let widgets = ext_widgets(t.mind.desk)
+    if widgets.is_empty() { return out }
+    widgets.push(out)
+    std.text.join(widgets, "\n")
 }
 
 priv fn Talk.own_foot(t: Talk) -> str needs { Machine } {
