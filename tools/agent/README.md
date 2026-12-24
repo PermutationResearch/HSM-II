@@ -72,7 +72,7 @@ the cost.
 | `/goal WHAT -- COMMAND` | Keeps working until the command succeeds                                                                                    |
 | `/back 2`, `/tree`      | Goes on from before question 2 in a copy; goes to any point, in any branch                                                  |
 | `/compact`, `/handoff`  | Sums up what was said; a new chat that starts from a summary                                                                |
-| `/shell`, `/dictate`    | A shell with the limits the model has; speech, by the program in `chat.dictate`, put into the line                          |
+| `/shell`, `/dictate`    | A shell with the limits the model has; speech, put into the line; `chat.dictate` names a program that does all of it        |
 | `/worktree NAME`        | Goes on in a checkout of its own, as `agent chat --worktree NAME` does from the start                                       |
 | `/fast`, `/slow`        | Sooner for more money, later for less, where the server has that; `/sampling temperature=0.2`                               |
 | `/help`                 | All of them                                                                                                                 |
@@ -403,6 +403,38 @@ program beside the line, so no key waits for it.
 
 `agent predict` shows what each way would go on with while you type, and
 `agent tiny-models` lists and downloads small models through Ollama.
+
+### Speech
+
+- `/dictate` writes what you say into the line, piece by piece at each pause.
+  Enter or `/dictate` ends it, Ctrl-C throws it away. With `voice.hold` you can
+  also hold the space bar and let go; a tap is still a space.
+- `/live`, or Ctrl-L, is a talk by voice. What needs the project is given to the
+  chat, which does it in front of you and asks as always. Speak and it stops
+  talking.
+- `/say` reads the last answer aloud, `/say on` every one, without its code.
+  `agent say TEXT` does it from a shell (`--file`, `--voice`, `--speed`, `--out`).
+- `agent voice` tells what is there for all this, and `agent voice get base`
+  fetches a model for whisper.cpp.
+
+Recording and playing need `ffmpeg` or `sox` (or `arecord` and `aplay`). Speech
+is written down on this computer by `whisper-cli`, and read by `say` or
+`espeak-ng`. `/live` sends sound to a server and costs money.
+
+| Setting (`voice.`)                    | What it does                                                                                                                                   |
+| ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `listener`                            | `whisper/NAME`, or a server's model such as `openai/gpt-4o-mini-transcribe`                                                                    |
+| `speaker`                             | A server's model that reads aloud, such as `openai/gpt-4o-mini-tts`                                                                            |
+| `voice`, `speed`, `language`          | Whose voice, how fast (1 is usual), and the language spoken, `auto` if not set                                                                 |
+| `hold`                                | On: holding the space bar dictates. Off if not set                                                                                             |
+| `submit`                              | When a dictation is sent: `never` (default), `release`, `release-complete` if it ends as a sentence, `say-submit` if its last word is "submit" |
+| `aloud`                               | On: every answer is read aloud                                                                                                                 |
+| `live`, `live_voice`, `live_listener` | The model of `/live`, `openai/gpt-realtime` if not set, its voice, and what writes down your words                                             |
+| `live_minutes`, `live_rules`          | It ends after 10 minutes without a word, 0 for never; more it should know                                                                      |
+| `headphones`                          | On: you can speak over the voice. Without them it does not listen while it talks, as it would hear itself                                      |
+| `input`                               | Which microphone, as `ffmpeg` or `arecord` names it                                                                                            |
+| `record`, `play`, `play_file`         | Commands of your own for sound: 16-bit samples of one channel at `$RATE`, or a WAV in `$FILE`                                                  |
+| `transcribe`, `say`                   | Commands of your own: print what `$FILE` says in `$LANGUAGE`; read `$TEXT_FILE` into `$OUT` with `$VOICE` and `$SPEED`                         |
 
 ### Hooks, tools of your own, and packs
 

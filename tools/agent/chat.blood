@@ -106,6 +106,8 @@ pub fn Way.nowhere(w: Way) -> bool { w.name.is_empty() && w.first.is_empty() && 
 
 /// A chat that is going on.
 pub struct Talk {
+    /// Whether answers are read aloud, when the person said so in this chat.
+    said_on: Option<bool> = .None
     name: str
     kept: Kept
     shop: Shop
@@ -293,6 +295,8 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
     if to.nowhere() { t.ext_over(v)? }
     tell("clear", "", false)
     let _ = t.end_live()
+    hush(t.mind.desk)
+    for f in ["voice", "listening"] { let _ = try std.sys.Fs.remove(std.path.join(t.mind.desk, f)) }
     let _ = try std.sys.Fs.remove(std.path.join(t.mind.desk, "open"))
     t.shop.end_jobs()
     for x in t.shop.end_crew() { v.say("${DIM}not merged: $x; see `checkout diff $x`$OFF\n")? }
@@ -388,6 +392,7 @@ pub fn Talk.directing(t: Talk) -> bool { t.shop.tools == HANDS_OFF }
 
 /// Asks the model, and shows and keeps what comes of it.
 pub fn Talk.turn(mut t: Talk, text: str, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    hush(t.mind.desk)
     Halt.rearm()
     v.begin()
     t.mind.within()?
@@ -445,7 +450,7 @@ pub fn Talk.turn(mut t: Talk, text: str, mut v: View) needs { Machine, std.sys.S
         .Err(e) => { v.rest()?; v.trouble = e.why.clone(); v.say("$RED${plain(e.why)}$OFF\n")?; v.tells(Fed { kind: "error", text: e.why.clone() }); tell("error", text, v.long()) },
     }
     append(std.path.join(t.mind.desk, "turns.jsonl"), "${std.json.encode(Exchange { asked: text.clone(), said: v.last.clone(), at, era })}\n")?
-    if !t.broke { t.memory_hears(text); if v.screen && t.set.yes("chat", "predict") && !t.fleeting { memory_begin(t.mind.me, ["predict", t.name.clone()]) } }
+    if !t.broke { if v.screen { t.read_out(v.last) }; t.memory_hears(text); if v.screen && t.set.yes("chat", "predict") && !t.fleeting { memory_begin(t.mind.me, ["predict", t.name.clone()]) } }
     let _ = try std.sys.Fs.remove(std.path.join(t.mind.desk, "asking"))
     t.name_it(mut v)
     t.warn_of_cost(v)?
@@ -515,5 +520,5 @@ pub fn Talk.elsewhere(mut t: Talk, prompt: str, mut v: View) -> str needs { Mach
 /// Help with writing is there unless it was turned off; correcting is not.
 priv fn Talk.writing(t: Talk) -> Help {
     let spells = memory_yes(t.set, "chat", "spelling")
-    Help { on: spells || t.set.word("", "chat", "words", "auto") != "off", corrects: spells && t.set.yes("chat", "autocorrect"), emoji: memory_yes(t.set, "chat", "emoji") }
+    Help { on: spells || t.set.word("", "chat", "words", "auto") != "off", corrects: spells && t.set.yes("chat", "autocorrect"), emoji: memory_yes(t.set, "chat", "emoji"), holds: t.set.yes("voice", "hold"), submit: t.set.word("", "voice", "submit", "never") }
 }

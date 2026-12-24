@@ -237,11 +237,16 @@ pub fn Talk.shell(t: Talk, command: str, v: View) needs { Machine, std.sys.Stdio
     hand_over(shell_line(words), t.kept.root)?
 }
 
-/// `/dictate`: the person's own program listens, and what it prints is put into
-/// the line, to be read before it is sent.
+/// `/dictate`: listens until it is given again, and puts what was said into the
+/// line, to be read before it is sent. With `chat.dictate` a program of the
+/// person's own does all of it, and prints what it heard.
 pub fn Talk.dictate(mut t: Talk, v: View) needs { Machine, std.sys.Stdio } fails { Failed } {
     let run = t.set.word("", "chat", "dictate", "")
-    if run.is_empty() { fail Failed { why: "name a program that listens and prints what it heard: agent config chat.dictate COMMAND" } }
+    if run.is_empty() {
+        if !v.screen { fail Failed { why: "speech is written into the line of a terminal; there is none here" } }
+        let _ = dictate_switch(t.mind.desk, t.name, t.mind.me)?
+        return
+    }
     v.say("${DIM}listening$OFF\n")?
     let cmd = std.sys.command("/bin/bash")
     for a in ["-c", run] { std.sys.arg(mut cmd, a) }

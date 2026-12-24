@@ -102,14 +102,16 @@ priv fn Relay.stream(r: Relay, folder: str, name: str, mut c: Caller) needs { Se
 }
 
 /// A file from a place on, at most 4 MB of it.
-pub fn part_of(path: str, at: u64) -> str needs { std.sys.Fs } {
+pub fn part_of(path: str, at: u64) -> str needs { std.sys.Fs } { std.text.from_utf8_lossy(grown(path, at).view_of()) }
+
+pub fn grown(path: str, at: u64) -> std.bytes.Bytes needs { std.sys.Fs } {
     let out = std.bytes.Bytes.new()
     let _ = try {
         let fd = std.sys.Fs.open(path, .Read)?
         defer std.sys.Fs.close_quiet(move fd)
         if std.sys.Fs.size(fd)? > at { let _ = std.sys.Fs.read_at(fd, at, 4_194_304, mut out)? }
     } catch { std.sys.IoError { .. } => {} }
-    std.text.from_utf8_lossy(out.view_of())
+    out
 }
 
 /// `agent relay`: for chats of several computers. Without `owner` it stays

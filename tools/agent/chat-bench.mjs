@@ -9,6 +9,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { homedir } from "node:os";
@@ -168,3 +169,50 @@ else:
     os.kill(pid,9);sys.stderr.write("timed out waiting for "+repr(keys[:1]))
 sys.stdout.buffer.write(seen);sys.stdout.flush();sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid,0)[1])&255)
 `;
+
+const TYPED = `import fcntl,os,pty,select,struct,sys,termios
+pid,fd=pty.fork()
+if pid==0: os.execv(sys.argv[1],sys.argv[1:])
+fcntl.ioctl(fd,termios.TIOCSWINSZ,struct.pack("HHHH",40,100,0,0))
+while True:
+    r,_,_=select.select([fd,0],[],[])
+    if 0 in r:
+        d=os.read(0,65536)
+        if d: os.write(fd,d)
+        else: break
+    if fd in r:
+        try: d=os.read(fd,65536)
+        except OSError: break
+        if not d: break
+        os.write(1,d)
+`;
+
+/** A chat in a terminal. `see` waits until the screen's text has something. */
+export async function typing(t, l, ...args) {
+  const child = spawn("python3", ["-c", TYPED, BIN, ...args], {
+    cwd: l.src,
+    env: { ...l.env, TERM: "xterm" },
+  });
+  t.after(() => child.kill());
+  let out = "";
+  child.stdout.setEncoding("utf8").on("data", (d) => (out += d));
+  let from = 0;
+  const s = {
+    type(text) {
+      from = out.length;
+      child.stdin.write(text);
+    },
+    async see(what, why = String(what)) {
+      for (let k = 0; k < 400; k += 1) {
+        const m = what.exec(out.slice(from));
+        if (m) return m;
+        await new Promise((r) => {
+          setTimeout(r, 25);
+        });
+      }
+      return assert.fail(`never saw ${why} in ${JSON.stringify(out.slice(from).slice(-1500))}`);
+    },
+    all: () => out.slice(from),
+  };
+  return s;
+}

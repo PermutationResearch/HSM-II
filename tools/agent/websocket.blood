@@ -25,9 +25,15 @@ pub fn ws_open(url: str) -> Ws needs { Machine } fails { Failed } {
     let name = std.text.trim_matches(std.text.trim_matches(host[0..colon].clone(), "["), "]")
     let ip = if name == "localhost" { "127.0.0.1" } else { name }
     let sock = dialled(ip, (port % 65_536).to_u16()) ?? fail Failed { why: "nothing listens at $host" }
+    ws_on(sock, host, rest[slash..rest.len()].clone(), "", url)?
+}
+
+/// Asks for a WebSocket on a connection that is open. `heads` are lines of our
+/// own, each with its end.
+pub fn ws_on(sock: i32, host: str, path: str, heads: str, url: str) -> Ws needs { Machine } fails { Failed } {
     let ws = Ws { sock }
     let key = std.enc.base64_str(std.crypto.sha1(std.bytes.of_str("${std.sys.Clock.wall().ns}/${Posix.pid()}"))[0..16], .Standard)
-    ws.send_bytes(std.bytes.of_str("GET ${rest[slash..rest.len()]} HTTP/1.1\r\nHost: $host\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: $key\r\nSec-WebSocket-Version: 13\r\n\r\n"))?
+    ws.send_bytes(std.bytes.of_str("GET $path HTTP/1.1\r\nHost: $host\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: $key\r\nSec-WebSocket-Version: 13\r\n$heads\r\n"))?
     let until = std.sys.Clock.wall().ns + 10_000_000_000
     let end: u64 = 0
     while true {
@@ -115,4 +121,18 @@ pub fn Ws.read(mut w: Ws, until: i64) -> str needs { Machine } fails { Failed } 
         }
     }
     ""
+}
+
+/// Whether a whole message, or a part of one, is here already.
+pub fn Ws.ready(mut w: Ws) -> bool needs { Machine } fails { Failed } {
+    while true {
+        match came(w.sock, mut w.got) { .Some => {}, .End => fail Failed { why: "the other side closed the connection" }, .Nothing => break }
+    }
+    if w.got.len() < 2 { return false }
+    let short = (w.got.view_range(1, 2)[0] % 128).to_u64()
+    let extra: u64 = if short == 126 { 2 } else if short == 127 { 8 } else { 0 }
+    if w.got.len() < 2 + extra { return false }
+    let n = short
+    if extra > 0 { n = 0; for b in w.got.view_range(2, 2 + extra) { n = n * 256 + b.to_u64() } }
+    w.got.len() >= 2 + extra + n
 }

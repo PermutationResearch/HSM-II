@@ -1,6 +1,6 @@
 namespace agent
 
-priv const ORDERS: [(str, str); 78] = [
+priv const ORDERS: [(str, str); 80] = [
     ("/model", "what this server offers; with a name, use that model"),
     ("/think", "how much to think, such as low or high"),
     ("/plan", "look and plan, with the files locked; /go ends it"),
@@ -70,7 +70,9 @@ priv const ORDERS: [(str, str); 78] = [
     ("/normal", "neither"),
     ("/sampling", "how the model picks words: /sampling temperature=0.2, or off"),
     ("/room", "how many tokens the talk may grow to before it is summed up"),
-    ("/dictate", "speak instead of typing, with a program of yours"),
+    ("/dictate", "speak instead of typing; again to stop"),
+    ("/live", "talk with it by voice; again to stop (also Ctrl-L)"),
+    ("/say", "reads the last answer aloud, or TEXT; /say on or off for every answer"),
     ("/trust", "ask again whether to start the MCP servers this project names"),
     ("/pack", "choose a plugin to add; or list, find, add, remove, on, off, upgrade, market"),
     ("/restart", "read all settings and instructions again"),
@@ -381,6 +383,8 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
         "/sampling" => t.sampling(rest, v)?,
         "/room" | "/extended-context" => t.widen(rest, v)?,
         "/dictate" => t.dictate(v)?,
+        "/live" => t.speak_live(v)?,
+        "/say" => t.say_order(rest, v)?,
         "/trust" => {
             t.offer_servers(true)?
             t.shop.servers = servers_in(t.mind.desk)

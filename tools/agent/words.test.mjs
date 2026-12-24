@@ -6,24 +6,7 @@ import { createServer } from "node:http";
 import { once } from "node:events";
 import { join } from "node:path";
 import { test } from "node:test";
-import { BIN, lab } from "./chat-bench.mjs";
-
-const PTY = `import fcntl,os,pty,select,struct,sys,termios
-pid,fd=pty.fork()
-if pid==0: os.execv(sys.argv[1],sys.argv[1:])
-fcntl.ioctl(fd,termios.TIOCSWINSZ,struct.pack("HHHH",40,100,0,0))
-while True:
-    r,_,_=select.select([fd,0],[],[])
-    if 0 in r:
-        d=os.read(0,65536)
-        if d: os.write(fd,d)
-        else: break
-    if fd in r:
-        try: d=os.read(fd,65536)
-        except OSError: break
-        if not d: break
-        os.write(1,d)
-`;
+import { BIN, lab, typing as in_terminal } from "./chat-bench.mjs";
 
 /** A speller that speaks as ispell does, and knows two mistakes. */
 const SPELLER = `#!/usr/bin/env python3
@@ -35,38 +18,13 @@ for l in sys.stdin:
     print((f"& {w} 2 1: {bad[w]}" if w in bad else "*")+"\\n",flush=True)
 `;
 
-/** A chat in a terminal. `see` waits until the screen's text has something. */
-async function typing(t, l, ...args) {
-  const speller = join(l.root, "speller");
-  writeFileSync(speller, SPELLER);
-  chmodSync(speller, 0o755);
-  const child = spawn("python3", ["-c", PTY, BIN, ...args], {
-    cwd: l.src,
-    env: { ...l.env, AGENT_SPELLER: speller, TERM: "xterm" },
-  });
-  t.after(() => child.kill());
-  let out = "";
-  child.stdout.setEncoding("utf8").on("data", (d) => (out += d));
-  let from = 0;
-  const s = {
-    type(text) {
-      from = out.length;
-      child.stdin.write(text);
-    },
-    async see(what, why = String(what)) {
-      for (let k = 0; k < 400; k += 1) {
-        const m = what.exec(out.slice(from));
-        if (m) return m;
-        await new Promise((r) => {
-          setTimeout(r, 25);
-        });
-      }
-      return assert.fail(`never saw ${why} in ${JSON.stringify(out.slice(from).slice(-1500))}`);
-    },
-    all: () => out.slice(from),
-  };
-  return s;
-}
+/** A chat in a terminal, with that speller. */
+const typing = (t, l, ...args) => {
+  l.env.AGENT_SPELLER = join(l.root, "speller");
+  writeFileSync(l.env.AGENT_SPELLER, SPELLER);
+  chmodSync(l.env.AGENT_SPELLER, 0o755);
+  return in_terminal(t, l, ...args);
+};
 const set = (l, chat, more = {}) => {
   mkdirSync(join(l.root, "config"), { recursive: true });
   writeFileSync(join(l.root, "config", "config.json"), JSON.stringify({ chat, ...more }));

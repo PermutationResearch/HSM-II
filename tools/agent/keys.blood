@@ -23,7 +23,7 @@ priv fn next_line(mut input: std.bytes.Bytes) -> Option<str> needs { std.sys.Std
 priv enum Typed { Text { text: str }, End, Due, Picture, Editor, Find, Order { text: str } }
 
 /// Which help with writing the person wants.
-pub struct Help { pub on: bool, pub corrects: bool, pub emoji: bool }
+pub struct Help { pub on: bool, pub corrects: bool, pub emoji: bool, pub holds: bool, pub submit: str }
 
 /// Lets the person type, starting with what came in during the last answer.
 priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, root: str, desk: str, commands: [str], due: i64, status: str, me: str, help: Help) -> Typed needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { std.sys.IoError } {
@@ -48,11 +48,14 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
     let nexts: Vec<str> = []
     line.next_ask = ""
     line.wrong = []
+    let spoken = Speaking {}
+    spoken.enter(line, desk)
     defer { let _ = try std.sys.Fs.remove(std.path.join(desk, "typing")) }
     while true {
         let size = try std.sys.Tty.winsize(tty)
         let (cols, high): (u64, u64) = match size { .Ok(s) if s.cols > 0 && s.rows > 0 => (s.cols.to_u64(), s.rows.to_u64()), _ => (80, 24) }
-        let foot = "$status${if file_text(std.path.join(desk, "viewers")) is .Some(n) { " · ● LIVE $n" } else { "" }}"
+        let voiced = voice_line(desk)
+        let foot = "${if spoken.note.is_empty() { "" } else { "${spoken.note}\n" }}${if voiced.is_empty() { "" } else { "$voiced\n" }}$status${if file_text(std.path.join(desk, "viewers")) is .Some(n) { " · ● LIVE $n" } else { "" }}"
         if asked is .Send || asked is .Quit { line.at = line.text.len() }
         let r = line.rows(cols)
         // Only what fits; the part with the cursor when not all of it does.
@@ -135,7 +138,7 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
             if !running { running = true; words_begin(me, std.path.file_name(desk) ?? "", root) }
         }
         let bytes = std.bytes.Bytes.new()
-        let got = try std.sys.read_fd_within(0, "the terminal", mut bytes, if waits { 25_000_000 } else { 200_000_000 }, true)
+        let got = try std.sys.read_fd_within(0, "the terminal", mut bytes, if waits || spoken.on { 25_000_000 } else { 200_000_000 }, true)
         if waits && (try std.json.decode<Helped>(file_text(std.path.join(desk, "typed")) ?? "")) is .Ok(h) && h.n == n {
             waits = false
             line.offer = h.ghost.clone()
@@ -146,9 +149,11 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
         if line.text.is_empty() && nexts.is_empty() && file_text(std.path.join(desk, "next")) is .Some(x) { nexts = std.json.decode<Vec<str>>(x) ?? []; if !nexts.is_empty() { line.next_ask = nexts[0].clone() } }
         match got {
             .Ok(n) => if n == 0 { return .End },
-            .Err(e) => if e.kind is .TimedOut { line.settle(); if line.text.is_empty() && something_new(desk) is .Some(text) { std.sys.Stdio.write_out("\r\x1b[J› ${std.text.replace(plain(text), "\n", "\r\n")}\r\n")?; return .Text { text } }; if due > 0 && line.text.is_empty() && std.sys.Clock.wall().ns >= due { std.sys.Stdio.write_out("\r\x1b[J")?; return .Due }; Person.attend() } else { fail e },
+            .Err(e) => if e.kind is .TimedOut { line.settle(); if !spoken.on && line.text.is_empty() && something_new(desk) is .Some(text) { std.sys.Stdio.write_out("\r\x1b[J› ${std.text.replace(plain(text), "\n", "\r\n")}\r\n")?; return .Text { text } }; if due > 0 && line.text.is_empty() && std.sys.Clock.wall().ns >= due { std.sys.Stdio.write_out("\r\x1b[J")?; return .Due }; Person.attend() } else { fail e },
         }
-        asked = line.take(bytes.view_of())
+        let to_line = !spoken.key(bytes.view_of(), mut line, help.holds, desk, me)
+        asked = if to_line { line.take(bytes.view_of()) } else { .Nothing }
+        if spoken.look(mut line, desk) && goes_off(help.submit, mut line) { asked = .Send }
         if !(asked is .Complete) { offers = []; turn = 0 }
     }
     .End

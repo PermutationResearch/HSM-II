@@ -1,0 +1,273 @@
+namespace agent
+
+// `/live`: a talk by voice, beside a chat. A model of a server that speaks as
+// OpenAI's Realtime does hears the person and answers in sound. What needs the
+// project it gives to the chat, which does it as if it had been typed.
+
+pub const LIVE_USUAL: str = "openai/gpt-realtime"
+priv const SPEAKING_RATE: u64 = 24_000
+
+priv const SPOKEN: str = "You are the voice of a coding agent. The person talks to you while working on a project. Speak briefly and naturally, in the person's language; never read out code, paths or long lists. You cannot see the project yourself: for anything that needs it, and for every change, call `work` with a full, self-contained request, say in a few words that you are on it, and go on talking. When the answer comes, tell the person what matters in it. Only one piece of work runs at a time. The person sees the work, and is asked there for any permission it needs."
+
+/// Begins or ends a talk by voice.
+pub fn Talk.speak_live(mut t: Talk, v: View) needs { Machine, std.sys.Stdio } fails { Failed } {
+    let flag = std.path.join(t.mind.desk, "voice")
+    if file_text(flag) is .Some(who) {
+        let _ = try std.sys.Fs.remove(flag)
+        if Posix.alive((std.num.parse_i64(who) ?? 0).to_i32()) { v.say("${DIM}the voice is off$OFF\n")?; return }
+    }
+    let _ = try std.sys.Fs.remove(std.path.join(t.mind.desk, "voice.said"))
+    try { std.sys.Fs.write_atomic(flag, "${Posix.pid()}")? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $flag: ${kind.message()}" } }
+    memory_begin(t.mind.me, ["live", t.name.clone(), "${Posix.pid()}"])
+    v.say("${DIM}the voice is starting; /live ends it$OFF\n")?
+}
+
+/// The line under what is typed, while there is a voice.
+pub fn voice_line(desk: str) -> str needs { std.sys.Fs } {
+    let on = file_text(std.path.join(desk, "voice")) is .Some(_)
+    match file_text(std.path.join(desk, "voice.said")) {
+        .Some(x) => "${if on { "● VOICE" } else { "○ voice" }} · ${std.text.trim(plain(x))}",
+        .None => if on { "● VOICE · starting" } else { "" },
+    }
+}
+
+pub fn live_keep(name: str, root: str, owner: i32) -> u8 needs { Machine } fails { Failed, std.sys.IoError } {
+    let desk = desk_of(name)
+    let set = settings(root, "")?
+    let went = try live_begin(set, name, desk, root, owner)
+    std.sys.Fs.write_atomic(std.path.join(desk, "voice.said"), match went { .Ok(why) => why.clone(), .Err(e) => e.why.clone() })?
+    let _ = try std.sys.Fs.remove(std.path.join(desk, "voice"))
+    0
+}
+
+/// Connects. A server elsewhere is reached through `openssl`, which checks who
+/// it is; it joins us on a port only for it, with a word only it was told.
+priv fn live_begin(set: Settings, name: str, desk: str, root: str, owner: i32) -> str needs { Machine } fails { Failed } {
+    let c = choose(set.word("", "voice", "live", LIVE_USUAL), "")?
+    if !(c.place.cloud is .Nobody) || !(c.place.tongue is .Chat) { fail Failed { why: "${c.place.name} has no /realtime as OpenAI's" } }
+    let key = c.place.keys()?[0].clone()
+    let heads = if key.is_empty() { "" } else { "Authorization: Bearer ${sound_key(key)?}\r\n" }
+    let far = c.place.url.starts_with("https://")
+    let rest = c.place.url[(place(c.place.url, "://", 0) ?? 0) + 3..c.place.url.len()].clone()
+    let slash = place(rest, "/", 0) ?? rest.len()
+    let host = rest[0..slash].clone()
+    let path = "${std.text.trim_matches(rest[slash..rest.len()].clone(), "/")}"
+    let road = "/${if path.is_empty() { "" } else { "$path/" }}realtime?model=${c.model}"
+    let colon = std.text.rfind(host, ":") ?? host.len()
+    let machine = host[0..colon].clone()
+    let port = if colon < host.len() { host[colon + 1..host.len()].clone() } else if far { "443" } else { "80" }
+    if !far {
+        let sock = dialled(if machine == "localhost" { "127.0.0.1" } else { machine }, ((std.num.parse_u64(port) ?? 0) % 65_536).to_u16()) ?? fail Failed { why: "nothing listens at $host" }
+        defer shut(sock)
+        return live_on(ws_on(sock, host, road, heads, c.place.url)?, set, name, desk, root, owner)?
+    }
+    let program = std.sys.which("openssl", .AllowScripts) ?? fail Failed { why: "a voice at $host needs openssl" }
+    // The one of macOS cannot check the name of a server.
+    let which = try { hear_all(std.sys.argv_command([program.clone(), "version"]), 5)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot run openssl: ${kind.message()}" } }
+    if !which.text.starts_with("OpenSSL ") { fail Failed { why: "a voice at $host needs OpenSSL itself, not ${one_line(which.text, 40)}: brew install openssl" } }
+    let word = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str("${std.sys.Clock.wall().ns}/${Posix.pid()}/$key")))
+    let door = try { std.sys.Net.listen(std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions {})? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot listen: ${kind.message()}" } }
+    let here = std.sys.Net.local_port(door) ?? 0u16
+    let raw = loose(move door)
+    let cmd = with_env("exec 3<>/dev/tcp/127.0.0.1/$$NEAR; printf '%s\\n' \"$$WORD\" >&3; exec \"$$PROGRAM\" s_client -quiet -nocommands -verify_return_error -verify_hostname \"$$FAR\" -servername \"$$FAR\" -connect \"$$FAR:$$PORT\" <&3 >&3", [("NEAR", "$here"), ("WORD", word.clone()), ("PROGRAM", program), ("FAR", machine), ("PORT", port)])
+    let made = try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .File { path: std.path.join(desk, "voice.err") }, own_group: true, reset_sigpipe: true })
+    match move made {
+        .Err(e) => { shut(raw); fail Failed { why: "cannot run openssl: ${e.kind.message()}" } },
+        .Ok(child) => {
+            let went = try live_through(raw, word, host, road, heads, c.place.url, set, name, desk, root, owner)
+            shut(raw)
+            child.abort()
+            let note = std.text.trim(file_text(std.path.join(desk, "voice.err")) ?? "")
+            let _ = try std.sys.Fs.remove(std.path.join(desk, "voice.err"))
+            match went { .Ok(x) => x, .Err(e) => fail Failed { why: if note.contains("verify error") { "$host is not who it says: ${one_line(note, 200)}" } else { e.why } } }
+        },
+    }
+}
+
+/// Waits for `openssl` to come, and knows it by its word.
+priv fn live_through(door: i32, word: str, host: str, road: str, heads: str, url: str, set: Settings, name: str, desk: str, root: str, owner: i32) -> str needs { Machine } fails { Failed } {
+    let until = std.sys.Clock.wall().ns + 10_000_000_000
+    while std.sys.Clock.wall().ns < until {
+        let fd = std.os.from_raw(door)
+        let new = try std.sys.Net.accept_nonblocking(fd)
+        let _ = std.os.into_raw(move fd)
+        match move new {
+            .Err(_) => std.sys.Clock.sleep(std.time.millis(5)),
+            .Ok(l) => {
+                let sock = loose(move l)
+                defer shut(sock)
+                let got = std.bytes.Bytes.new()
+                while got.len() < word.len() + 1 && std.sys.Clock.wall().ns < until { match came(sock, mut got) { .Some => {}, .End => break, .Nothing => std.sys.Clock.sleep(std.time.millis(2)) } }
+                if std.text.from_utf8_lossy(got.view_of()) != "$word\n" { continue }
+                return live_on(ws_on(sock, host, road, heads, url)?, set, name, desk, root, owner)?
+            },
+        }
+    }
+    fail Failed { why: "cannot reach $host" }
+}
+
+/// What a voice remembers of the moment.
+priv struct OutLoud {
+    set: Settings
+    name: str
+    desk: str
+    /// What was asked of the chat, by which call, and how many answers it had.
+    asked: str = ""
+    call: str = ""
+    before: u64 = 0
+    /// Sound not yet given to the player, and when what it has will be over.
+    sound: std.bytes.Bytes = std.bytes.Bytes.new()
+    until: i64 = 0
+    /// The answer that is being heard, and since when.
+    item: str = ""
+    since: i64 = 0
+    words: str = ""
+    cut: bool = false
+    /// When somebody last said something.
+    last: i64 = 0
+}
+
+priv fn OutLoud.note(o: OutLoud, text: str) needs { Machine } {
+    let _ = try std.sys.Fs.write_atomic(std.path.join(o.desk, "voice.said"), one_line(text, 300))
+    let _ = try append(std.path.join(o.desk, "voice.jsonl"), "${std.json.encode(text)}\n")
+}
+
+priv fn live_on(move ws: Ws, set: Settings, name: str, desk: str, root: str, owner: i32) -> str needs { Machine } fails { Failed } {
+    let ear = try std.sys.spawn_io(recorder_at(set, SPEAKING_RATE)?, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true })
+    match move ear {
+        .Err(e) => fail Failed { why: "cannot record: ${e.kind.message()}" },
+        .Ok(mic) => {
+            let o = OutLoud { set: set.clone(), name: name.clone(), desk: desk.clone(), last: std.sys.Clock.wall().ns }
+            let went = try o.live_run(mut ws, mut mic, root, owner)
+            mic.abort()
+            went?
+        },
+    }
+}
+
+priv fn OutLoud.live_run(mut o: OutLoud, mut ws: Ws, mut mic: std.sys.IoChild, root: str, owner: i32) -> str needs { Machine } fails { Failed } {
+    let voice = o.set.word("", "voice", "live_voice", "marin")
+    let hears = o.set.word("", "voice", "live_listener", "gpt-4o-mini-transcribe")
+    let form = "\"format\":{\"type\":\"audio/pcm\",\"rate\":$SPEAKING_RATE}"
+    ws.send("{\"type\":\"session.update\",\"session\":{\"type\":\"realtime\",\"instructions\":${std.json.encode("$SPOKEN\n\nThe project is ${std.path.file_name(root) ?? root}. ${o.set.word("", "voice", "live_rules", "")}")},\"output_modalities\":[\"audio\"],\"audio\":{\"input\":{$form,\"transcription\":{\"model\":${std.json.encode(hears)}},\"turn_detection\":{\"type\":\"server_vad\"}},\"output\":{$form,\"voice\":${std.json.encode(voice)}}},\"tools\":[{\"type\":\"function\",\"name\":\"work\",\"description\":\"Have the coding agent look something up, run something or change something in the project\",\"parameters\":{\"type\":\"object\",\"required\":[\"request\"],\"properties\":{\"request\":{\"type\":\"string\",\"description\":\"All it needs to know, and what is wanted\"}}}}],\"tool_choice\":\"auto\"}}")?
+    o.note("listening")
+    let idle = (o.set.number(-1.0, "voice", "live_minutes", 10.0) * 60.0).to_i64() * 1_000_000_000
+    // Without headphones the microphone would hear the voice itself.
+    let open = o.set.yes("voice", "headphones")
+    while true {
+        let played = try o.play_round(mut ws, mut mic, owner, idle, open)
+        match played { .Ok(why) => if !why.is_empty() { return why }, .Err(e) => fail e }
+    }
+    ""
+}
+
+/// One player at work, until the person speaks over it: then what it still has
+/// is dropped by ending it, and the next round begins another.
+priv fn OutLoud.play_round(mut o: OutLoud, mut ws: Ws, mut mic: std.sys.IoChild, owner: i32, idle: i64, open: bool) -> str needs { Machine } fails { Failed } {
+    let made = try std.sys.spawn_io(player_at(o.set, SPEAKING_RATE)?, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true })
+    match move made {
+        .Err(e) => fail Failed { why: "cannot play sound: ${e.kind.message()}" },
+        .Ok(player) => {
+            let went = try o.live_loop(mut ws, mut mic, mut player, owner, idle, open)
+            player.abort()
+            went?
+        },
+    }
+}
+
+priv fn OutLoud.live_loop(mut o: OutLoud, mut ws: Ws, mut mic: std.sys.IoChild, mut player: std.sys.IoChild, owner: i32, idle: i64, open: bool) -> str needs { Machine } fails { Failed } {
+    let heard = std.bytes.Bytes.new()
+    o.cut = false
+    while !o.cut {
+        let now = std.sys.Clock.wall().ns
+        if !file_there(std.path.join(o.desk, "voice")) { return "over" }
+        if !Posix.alive(owner) { return "over" }
+        if idle > 0 && now - o.last > idle && o.call.is_empty() { return "over: nobody spoke for a while" }
+        let n = try mic.read_stdout_within(mut heard, 10_000_000)
+        if n is .Ok(0) {
+            let why = std.bytes.Bytes.new()
+            let _ = try mic.read_stderr_within(mut why, 100_000_000)
+            fail Failed { why: "the recording ended: ${one_line(std.text.from_utf8_lossy(why.view_of()), 300)}" }
+        }
+        // 60 ms at a time.
+        if heard.len() >= 2_880 {
+            let some = heard.len() / 2 * 2
+            if open || now > o.until { ws.send("{\"type\":\"input_audio_buffer.append\",\"audio\":\"${std.enc.base64_str(heard.view_range(0, some), .Standard)}\"}")? }
+            heard.consume(some)
+        }
+        while !o.cut && ws.ready()? { let m = ws.read(now + 10_000_000_000)?; o.live_event(mut ws, m)? }
+        if o.sound.len() > 0 {
+            let n = try player.write_some(o.sound.view_of())
+            match n { .Ok(x) => if x > 0 { o.sound.consume(x) }, .Err(e) => fail Failed { why: "the player ended: ${e.kind.message()}" } }
+        }
+        o.live_done(mut ws)?
+    }
+    ""
+}
+
+/// Gives the voice the answer to what it had asked of the chat.
+priv fn OutLoud.live_done(mut o: OutLoud, mut ws: Ws) needs { Machine } fails { Failed } {
+    if o.call.is_empty() { return }
+    let all = exchanges(o.name)
+    for k in o.before..all.len() {
+        if std.text.trim(all[k].asked) != std.text.trim(o.asked) { continue }
+        let said = if all[k].said.is_empty() { "It ended without an answer; the person can see why." } else { clip(hidden(all[k].said), 12_000) }
+        o.live_answer(mut ws, o.call.clone(), said)?
+        o.call = ""
+        o.last = std.sys.Clock.wall().ns
+        return
+    }
+}
+
+priv fn OutLoud.live_answer(o: OutLoud, mut ws: Ws, call: str, text: str) needs { Machine } fails { Failed } {
+    ws.send("{\"type\":\"conversation.item.create\",\"item\":{\"type\":\"function_call_output\",\"call_id\":${std.json.encode(call)},\"output\":${std.json.encode(text)}}}")?
+    ws.send("{\"type\":\"response.create\"}")?
+}
+
+priv fn OutLoud.live_event(mut o: OutLoud, mut ws: Ws, text: str) needs { Machine } fails { Failed } {
+    let e = std.json.Value.parse(text) ?? return
+    let now = std.sys.Clock.wall().ns
+    match text_at(e, "type") {
+        "response.output_audio.delta" | "response.audio.delta" => {
+            let bytes = std.enc.base64_decode_vec(std.bytes.of_str(text_at(e, "delta")), .Standard) ?? return
+            if text_at(e, "item_id") != o.item { o.item = text_at(e, "item_id"); o.since = std.num.max(now, o.until) }
+            o.sound.push_bytes(bytes)
+            // And a little for the room to become quiet.
+            o.until = std.num.max(o.until, now + 200_000_000) + (bytes.len() * 1_000_000_000 / (SPEAKING_RATE * 2)).to_i64()
+        },
+        "response.output_audio_transcript.done" | "response.audio_transcript.done" => { o.last = now; o.note("voice: ${text_at(e, "transcript")}") },
+        "conversation.item.input_audio_transcription.completed" => { o.last = now; o.note("you: ${text_at(e, "transcript")}") },
+        "input_audio_buffer.speech_started" => {
+            o.last = now
+            if now >= o.until || o.item.is_empty() { return }
+            // The server should know how much of it was heard.
+            let ms = if now > o.since { (now - o.since) / 1_000_000 } else { 0 }
+            ws.send("{\"type\":\"conversation.item.truncate\",\"item_id\":${std.json.encode(o.item)},\"content_index\":0,\"audio_end_ms\":$ms}")?
+            o.sound.clear()
+            o.until = 0
+            o.item = ""
+            o.cut = true
+        },
+        "response.output_item.done" => {
+            let item = dig(e, ["item"])
+            if text_at(item, "type") != "function_call" { return }
+            let call = text_at(item, "call_id")
+            let want = text_at(std.json.Value.parse(text_at(item, "arguments")) ?? std.json.Value.Null, "request")
+            if text_at(item, "name") != "work" || std.text.trim(want).is_empty() { o.live_answer(mut ws, call, "There is only `work`, with a request.")?; return }
+            if !o.call.is_empty() { o.live_answer(mut ws, call, "The work before this is not done yet; ask again when its answer is here.")?; return }
+            o.before = exchanges(o.name).len()
+            // A request cannot be a command of the chat.
+            o.asked = if want.starts_with("/") || want.starts_with("!") { "Do this: $want" } else { want }
+            o.call = call
+            o.note("asks for: ${o.asked}")
+            try { std.sys.Fs.write_atomic(std.path.join(o.desk, "mail-$now"), o.asked)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot reach the chat: ${kind.message()}" } }
+        },
+        "error" => {
+            let why = text_at(dig(e, ["error"]), "message")
+            // Cutting off what was over already is no trouble.
+            if text_at(dig(e, ["error"]), "type") == "invalid_request_error" && std.text.lower(why).contains("audio") { return }
+            fail Failed { why: "the voice: ${one_line(why, 300)}" }
+        },
+        _ => {},
+    }
+}
