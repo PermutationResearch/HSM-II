@@ -88,8 +88,8 @@
   "frozen_legacy_wrappers": [
     {
       "path": "scripts/company-os",
-      "sha256": "767e9af47d59033b96e51f05ceb86453cebe3e69c4a32c3d46b7f990b5baf05e",
-      "reason": "Launcher compatibility branches still await operation-level migration. Source review on 2026-12-14 of 8c734b283..0688ae32f confirmed that the operator CLI now owns verb dispatch and version flags. The launcher retains stack aliases, run dumps, static pack and registry help, and the recursion guard."
+      "sha256": "8d85affefee68d23e199ff3423b0d46388aa6ba57c99f56d848b32e1dba69105",
+      "reason": "Launcher compatibility branches still await operation-level migration. Source review on 2026-12-14 of 8c734b283..0688ae32f confirmed that the operator CLI now owns verb dispatch and version flags. The launcher retains stack aliases, run dumps, static pack and registry help, and the recursion guard. Owner review on 2026-12-23 approved one added stack verb, open, which only passes --open to company-os-agentchat.sh."
     },
     {
       "path": "scripts/company-os-meta-harness-ideal.sh",

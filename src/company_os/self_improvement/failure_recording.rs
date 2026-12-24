@@ -122,7 +122,7 @@ pub(crate) async fn record_published_feedback_failure_tx(
         return Ok(None);
     }
     let Some((failure_class, confidence, evidence)) =
-        classify_failure(input.status, input.summary, input.meta)
+        company_os_run_diagnostics::classify_blocker(input.summary, input.meta)
     else {
         return Ok(None);
     };

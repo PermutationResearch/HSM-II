@@ -22,7 +22,8 @@ function provider({ brokenUpload = false, passed = true } = {}) {
   const active = new Set();
   const created = [];
   return {
-    active, created,
+    active,
+    created,
     async create(template, opts) {
       assert.equal(template, "base");
       assert.equal(opts.allowInternetAccess, false);
@@ -34,18 +35,26 @@ function provider({ brokenUpload = false, passed = true } = {}) {
       active.add(sandboxId);
       return {
         sandboxId,
-        files: { async write(path, image) {
-          assert.match(path, /^\/home\/user\//);
-          assert.equal(image[0], 0x7f);
-          if (brokenUpload) throw new Error("sensitive diagnostic");
-        } },
-        commands: { async run(command, { timeoutMs }) {
-          assert.ok(timeoutMs > 0 && timeoutMs < opts.timeoutMs);
-          const [, n, variant, repeat] = command.match(/--case (\d+) --variant (baseline|candidate) --repeat (\d+)$/);
-          const result = { passed, n: Number(n), variant, repeat: Number(repeat) };
-          return { stdout: JSON.stringify(result), exitCode: 0 };
-        } },
-        async kill() { return active.delete(sandboxId); },
+        files: {
+          async write(path, image) {
+            assert.match(path, /^\/home\/user\//);
+            assert.equal(image[0], 0x7f);
+            if (brokenUpload) throw new Error("sensitive diagnostic");
+          },
+        },
+        commands: {
+          async run(command, { timeoutMs }) {
+            assert.ok(timeoutMs > 0 && timeoutMs < opts.timeoutMs);
+            const [, n, variant, repeat] = command.match(
+              /--case (\d+) --variant (baseline|candidate) --repeat (\d+)$/,
+            );
+            const result = { passed, n: Number(n), variant, repeat: Number(repeat) };
+            return { stdout: JSON.stringify(result), exitCode: 0 };
+          },
+        },
+        async kill() {
+          return active.delete(sandboxId);
+        },
       };
     },
   };
@@ -54,12 +63,19 @@ function provider({ brokenUpload = false, passed = true } = {}) {
 test("a real local fixture sees all 100 distinct assignments and no host credentials", (t) => {
   const { output, binary } = fixture(t);
   const executable = binary + ".sh";
-  writeFileSync(executable, `#!/bin/sh
+  writeFileSync(
+    executable,
+    `#!/bin/sh
 [ -z "$E2B_API_KEY" ] || exit 1
 printf '{"passed":%s,"assignment":"%s-%s-%s"}\\n' "$([ "$4" = candidate ] && echo true || echo false)" "$2" "$4" "$6"
-`, { mode: 0o700 });
-  execFileSync(process.execPath, ["scripts/company-os-e2b.mjs", "local", "--binary", executable, "--output", output],
-    { env: { E2B_API_KEY: "test-placeholder" } });
+`,
+    { mode: 0o700 },
+  );
+  execFileSync(
+    process.execPath,
+    ["scripts/company-os-e2b.mjs", "local", "--binary", executable, "--output", output],
+    { env: { E2B_API_KEY: "test-placeholder" } },
+  );
   const rows = readFileSync(join(output, "local.jsonl"), "utf8").trim().split("\n").map(JSON.parse);
   assert.equal(rows.length, 100);
   assert.equal(new Set(rows.map(({ result }) => result.assignment)).size, 100);
@@ -81,10 +97,18 @@ test("a successful smoke authorizes only the same binary, with 100 fresh sandbox
   await runPilot({ ...paths, mode: "batch" }, remote);
   assert.equal(remote.created.length, 101);
   assert.equal(remote.active.size, 0);
-  const rows = readFileSync(join(paths.output, "batch.jsonl"), "utf8").trim().split("\n").map(JSON.parse);
+  const rows = readFileSync(join(paths.output, "batch.jsonl"), "utf8")
+    .trim()
+    .split("\n")
+    .map(JSON.parse);
   assert.equal(new Set(rows.map((r) => r.sandbox_id)).size, 100);
   for (const row of rows) {
-    assert.deepEqual(row.result, { passed: true, n: row.case, variant: row.variant, repeat: row.repeat });
+    assert.deepEqual(row.result, {
+      passed: true,
+      n: row.case,
+      variant: row.variant,
+      repeat: row.repeat,
+    });
   }
   await assert.rejects(runPilot({ ...paths, mode: "batch" }, remote), { code: "EEXIST" });
   assert.equal(remote.created.length, 101);

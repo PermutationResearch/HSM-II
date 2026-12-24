@@ -1271,6 +1271,42 @@ mod tests {
     }
 
     #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+    async fn bridge_declares_cleanup_evidence_only_for_a_completed_listing(pool: sqlx::PgPool) {
+        let (capability, gateway, root) = admitted_bridge(&pool, "allow").await;
+        std::fs::write(root.path().join("listed.txt"), "content").unwrap();
+        let call = |tool: &'static str, arguments: Value| {
+            super::reenter_bridge_tool(
+                Some(&pool),
+                gateway.company_id,
+                gateway.task_id.unwrap(),
+                capability.token(),
+                tool,
+                arguments,
+            )
+        };
+        let listed = call("list_directory", json!({"path": "."})).await;
+        assert_eq!(bridge_payload(&listed)["ok"], true, "{listed}");
+        assert_eq!(
+            listed["result"]["executionEvidence"],
+            json!(super::ExecutorExecutionEvidence::finished(
+                super::ToolOutcome::Succeeded,
+                super::CleanupStatus::NotRequired,
+            )),
+            "{listed}"
+        );
+
+        let missing = call("list_directory", json!({"path": "absent"})).await;
+        assert_eq!(bridge_payload(&missing)["ok"], false, "{missing}");
+        assert!(missing["result"].get("executionEvidence").is_none());
+
+        let read = call("read", json!({"path": "listed.txt"})).await;
+        assert!(
+            read["result"].get("executionEvidence").is_none(),
+            "cleanup must not be inferred for other tools: {read}"
+        );
+    }
+
+    #[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
     async fn bridge_write_restores_sealed_policy_before_publication(pool: sqlx::PgPool) {
         let (capability, gateway, root) = admitted_bridge(&pool, "deny").await;
         assert!(

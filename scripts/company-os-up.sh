@@ -1180,7 +1180,8 @@ prepare_hsm_console_binary() {
     extra_features=(--features s3-object-storage)
   fi
   if [[ "${HSM_OTEL_LEDGER_PROJECTION:-0}" == "1" || "${HSM_SENTRY_AGENT_TRACING:-0}" == "1" ]]; then
-    # Both independent ledger exporters require this feature.
+    # Both independent ledger exporters are compiled behind this feature. Without
+    # it either flag only logs a warning and no spans are exported.
     extra_features+=(--features otlp-telemetry)
   fi
 

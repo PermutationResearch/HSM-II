@@ -9,7 +9,8 @@ import { pathToFileURL } from "node:url";
 const execute = promisify(execFile);
 const commandMs = 15_000;
 const smoke = { case: 1, variant: "candidate", repeat: 1 };
-const usage = "node scripts/company-os-e2b.mjs check | (local|smoke|batch) --binary PATH --output DIR";
+const usage =
+  "node scripts/company-os-e2b.mjs check | (local|smoke|batch) --binary PATH --output DIR";
 
 function* matrix() {
   for (let n = 1; n <= 10; n++) {
@@ -66,9 +67,15 @@ function requireSmoke(output, digest) {
   } catch {
     throw new Error("Missing or invalid smoke.jsonl. Run smoke first.");
   }
-  if (row?.mode !== "smoke" || !row.sandbox_id || row.binary_sha256 !== digest
-    || row.result?.passed !== true || row.case !== smoke.case
-    || row.variant !== smoke.variant || row.repeat !== smoke.repeat) {
+  if (
+    row?.mode !== "smoke" ||
+    !row.sandbox_id ||
+    row.binary_sha256 !== digest ||
+    row.result?.passed !== true ||
+    row.case !== smoke.case ||
+    row.variant !== smoke.variant ||
+    row.repeat !== smoke.repeat
+  ) {
     throw new Error("Batch requires a passing E2B smoke for this binary.");
   }
 }
@@ -78,8 +85,11 @@ export async function runPilot({ mode, binary, output }, Sandbox) {
   const image = readFileSync(binary);
   const binary_sha256 = createHash("sha256").update(image).digest("hex");
   if (mode !== "local") {
-    if (image.length < 64 || !image.subarray(0, 6).equals(Buffer.from("\x7fELF\x02\x01"))
-      || image.readUInt16LE(18) !== 62) {
+    if (
+      image.length < 64 ||
+      !image.subarray(0, 6).equals(Buffer.from("\x7fELF\x02\x01")) ||
+      image.readUInt16LE(18) !== 62
+    ) {
       throw new Error("E2B requires an x86_64 Linux ELF binary.");
     }
     if (mode === "batch") requireSmoke(output, binary_sha256);
@@ -92,18 +102,27 @@ export async function runPilot({ mode, binary, output }, Sandbox) {
   let failures = 0;
   try {
     for (const run of mode === "smoke" ? [smoke] : matrix()) {
-      const args = ["--case", String(run.case), "--variant", run.variant, "--repeat", String(run.repeat)];
+      const args = [
+        "--case",
+        String(run.case),
+        "--variant",
+        run.variant,
+        "--repeat",
+        String(run.repeat),
+      ];
       const start = performance.now();
-      const { stdout, sandbox_id } = mode === "local"
-        ? await execute(resolve(binary), args, { env: {}, timeout: commandMs })
-        : await runSandbox(Sandbox, image, args);
+      const { stdout, sandbox_id } =
+        mode === "local"
+          ? await execute(resolve(binary), args, { env: {}, timeout: commandMs })
+          : await runSandbox(Sandbox, image, args);
       let result;
       try {
         result = JSON.parse(stdout);
       } catch {
         throw new Error("Expected one JSON object from the pilot.");
       }
-      if (typeof result?.passed !== "boolean") throw new Error("Missing pilot result.passed boolean.");
+      if (typeof result?.passed !== "boolean")
+        throw new Error("Missing pilot result.passed boolean.");
       const elapsed_ms = Math.round(performance.now() - start);
       const row = { ...run, mode, binary_sha256, elapsed_ms, sandbox_id, result };
       writeSync(fd, JSON.stringify(row) + "\n");
@@ -125,14 +144,18 @@ async function main() {
   });
   if (values.help) return console.log(usage);
   const [mode] = positionals;
-  if (positionals.length !== 1 || !["check", "local", "smoke", "batch"].includes(mode)) throw new Error(usage);
+  if (positionals.length !== 1 || !["check", "local", "smoke", "batch"].includes(mode))
+    throw new Error(usage);
   if (mode !== "check" && (!values.binary || !values.output)) throw new Error(usage);
   let Sandbox;
   if (mode !== "local") {
     if (!process.env.E2B_API_KEY?.trim()) throw new Error("Set E2B_API_KEY on the host.");
-    if (process.env.E2B_DEBUG?.toLowerCase() === "true") throw new Error("Disable E2B_DEBUG for a hosted run.");
+    if (process.env.E2B_DEBUG?.toLowerCase() === "true")
+      throw new Error("Disable E2B_DEBUG for a hosted run.");
     const { connect } = await import("./company-os-e2b/sdk.mjs");
-    Sandbox = await connect().catch((err) => { throw remoteFailure("access check", err); });
+    Sandbox = await connect().catch((err) => {
+      throw remoteFailure("access check", err);
+    });
     if (mode === "check") return console.log("E2B sandbox list succeeded. No sandbox created.");
   }
   console.log(JSON.stringify(await runPilot({ ...values, mode }, Sandbox)));

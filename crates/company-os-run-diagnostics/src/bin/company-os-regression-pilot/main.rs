@@ -82,7 +82,7 @@ fn evaluate(case: usize, variant: &str, repeat: usize) -> Value {
         _ => unreachable!(),
     };
     if !code.is_empty() {
-        meta["failure"] = json!({"code":code,"message":detail});
+        meta["failure"] = json!({"code":code,"detail":detail});
     }
     let classifier = match variant {
         "baseline" => baseline::classify_failure,

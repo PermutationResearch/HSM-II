@@ -1,6 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
@@ -56,7 +64,14 @@ function policy(backoff, startedAt, now, stableWindow = 30) {
   const functionSource = source.slice(start, end + 2);
   const result = spawnSync(
     "bash",
-    ["-c", `${functionSource}\nsupervisor_restart_policy "$1" "$2" "$3"`, "probe", String(backoff), String(startedAt), String(now)],
+    [
+      "-c",
+      `${functionSource}\nsupervisor_restart_policy "$1" "$2" "$3"`,
+      "probe",
+      String(backoff),
+      String(startedAt),
+      String(now),
+    ],
     {
       cwd: repoRoot,
       encoding: "utf8",
@@ -93,21 +108,13 @@ test("default startup initializes the worker backend before provider-specific br
 });
 
 test("an explicit chat-provider preset replaces stale provider-order fallback", () => {
-  const presetStart = source.indexOf(
-    'if [[ -n "${HSM_COMPANY_OS_CHAT_PROVIDER_PRESET:-}" ]]',
-  );
-  const openRouterStack = source.indexOf(
-    'if [[ "${HSM_OPENROUTER_STACK:-0}" == "1"',
-    presetStart,
-  );
+  const presetStart = source.indexOf('if [[ -n "${HSM_COMPANY_OS_CHAT_PROVIDER_PRESET:-}" ]]');
+  const openRouterStack = source.indexOf('if [[ "${HSM_OPENROUTER_STACK:-0}" == "1"', presetStart);
   assert.notEqual(presetStart, -1);
   assert.notEqual(openRouterStack, -1);
   const presetContract = source.slice(presetStart, openRouterStack);
   assert.match(presetContract, /export HSM_AGENT_CHAT_PROVIDER=/);
-  assert.match(
-    presetContract,
-    /export HSM_LLM_PROVIDER_ORDER="\$HSM_AGENT_CHAT_PROVIDER"/,
-  );
+  assert.match(presetContract, /export HSM_LLM_PROVIDER_ORDER="\$HSM_AGENT_CHAT_PROVIDER"/);
   assert.match(
     source.slice(openRouterStack, source.indexOf("\n", openRouterStack)),
     /HSM_COMPANY_OS_CHAT_PROVIDER_PRESET/,
@@ -115,23 +122,15 @@ test("an explicit chat-provider preset replaces stale provider-order fallback", 
 });
 
 test("the selected provider branch pins the complete worker provider order", () => {
-  const providerStart = source.indexOf(
-    'if [[ "${HSM_AGENT_CHAT_PROVIDER}" == "ollama" ]]',
-  );
-  const providerEnd = source.indexOf(
-    "\n  fi\nfi\n",
-    providerStart,
-  );
+  const providerStart = source.indexOf('if [[ "${HSM_AGENT_CHAT_PROVIDER}" == "ollama" ]]');
+  const providerEnd = source.indexOf("\n  fi\nfi\n", providerStart);
   assert.notEqual(providerStart, -1);
   assert.notEqual(providerEnd, -1);
   const providerContract = source.slice(providerStart, providerEnd);
   assert.match(providerContract, /export HSM_LLM_PROVIDER_ORDER=ollama/);
   assert.match(providerContract, /export HSM_LLM_PROVIDER_ORDER=vllm/);
   assert.match(providerContract, /export HSM_LLM_PROVIDER_ORDER=openrouter/);
-  assert.doesNotMatch(
-    providerContract,
-    /HSM_LLM_PROVIDER_ORDER="\$\{HSM_LLM_PROVIDER_ORDER:-/,
-  );
+  assert.doesNotMatch(providerContract, /HSM_LLM_PROVIDER_ORDER="\$\{HSM_LLM_PROVIDER_ORDER:-/);
 });
 
 test("console, UI, projection, and Beads outbox supervision use measured child start times", () => {
@@ -163,7 +162,10 @@ test("console, UI, projection, and Beads outbox supervision use measured child s
   assert.match(source, /HSM_BEADS_OUTBOX_PID_FILE/);
   assert.match(source, /beads-outbox-worker\.pid/);
   assert.match(source, /HSM_COMPANY_OS_SKIP_NEXT/);
-  assert.match(source, /supervising Company OS API and sidecars without starting the Company Console UI/);
+  assert.match(
+    source,
+    /supervising Company OS API and sidecars without starting the Company Console UI/,
+  );
 });
 
 test("projection child exit is detected and restarted by the parent supervisor", async () => {
@@ -173,10 +175,7 @@ test("projection child exit is detected and restarted by the parent supervisor",
   const launchLog = resolve(fixture, "launch.log");
   mkdirSync(binDir, { recursive: true });
   writeFileSync(bindingFile, "HSM_COMPANY_ID=test\n", { mode: 0o600 });
-  writeExecutable(
-    resolve(binDir, "node"),
-    'printf "launch\\n" >> "$HSM_TEST_NODE_LOG"\nexit 7\n',
-  );
+  writeExecutable(resolve(binDir, "node"), 'printf "launch\\n" >> "$HSM_TEST_NODE_LOG"\nexit 7\n');
 
   const supervisor = spawn(
     "bash",
@@ -201,8 +200,8 @@ test("projection child exit is detected and restarted by the parent supervisor",
 
   const deadline = Date.now() + 2_000;
   while (
-    Date.now() < deadline
-    && (!existsSync(launchLog) || readFileSync(launchLog, "utf8").trim().split("\n").length < 2)
+    Date.now() < deadline &&
+    (!existsSync(launchLog) || readFileSync(launchLog, "utf8").trim().split("\n").length < 2)
   ) {
     await new Promise((resolveWait) => setTimeout(resolveWait, 10));
   }
@@ -250,8 +249,8 @@ test("Beads outbox child exit is detected and restarted by the parent supervisor
 
   const deadline = Date.now() + 2_000;
   while (
-    Date.now() < deadline
-    && (!existsSync(launchLog) || readFileSync(launchLog, "utf8").trim().split("\n").length < 2)
+    Date.now() < deadline &&
+    (!existsSync(launchLog) || readFileSync(launchLog, "utf8").trim().split("\n").length < 2)
   ) {
     await new Promise((resolveWait) => setTimeout(resolveWait, 10));
   }
@@ -278,14 +277,14 @@ test("a transient start failure does not silently retire a sidecar from supervis
   // console and then waits for the outbox sidecar to rotate its PID.
   writeExecutable(
     resolve(binDir, "node"),
-    'if [[ "$*" == *"--config-check"* ]]; then\n'
-      + '  count="$(cat "$HSM_TEST_CONFIG_COUNT" 2>/dev/null || printf 0)"\n'
-      + "  count=$((count + 1))\n"
-      + '  printf "%s\\n" "$count" > "$HSM_TEST_CONFIG_COUNT"\n'
-      + "  if (( count == 2 )); then exit 1; fi\n"
-      + "  exit 0\n"
-      + "fi\n"
-      + 'printf "launch\\n" >> "$HSM_TEST_NODE_LOG"\nexit 7\n',
+    'if [[ "$*" == *"--config-check"* ]]; then\n' +
+      '  count="$(cat "$HSM_TEST_CONFIG_COUNT" 2>/dev/null || printf 0)"\n' +
+      "  count=$((count + 1))\n" +
+      '  printf "%s\\n" "$count" > "$HSM_TEST_CONFIG_COUNT"\n' +
+      "  if (( count == 2 )); then exit 1; fi\n" +
+      "  exit 0\n" +
+      "fi\n" +
+      'printf "launch\\n" >> "$HSM_TEST_NODE_LOG"\nexit 7\n',
   );
 
   const supervisor = spawn(
@@ -312,8 +311,8 @@ test("a transient start failure does not silently retire a sidecar from supervis
 
   const deadline = Date.now() + 5_000;
   while (
-    Date.now() < deadline
-    && (!existsSync(launchLog) || readFileSync(launchLog, "utf8").trim().split("\n").length < 2)
+    Date.now() < deadline &&
+    (!existsSync(launchLog) || readFileSync(launchLog, "utf8").trim().split("\n").length < 2)
   ) {
     await new Promise((resolveWait) => setTimeout(resolveWait, 10));
   }
@@ -333,10 +332,7 @@ test("a sidecar turned off by configuration is never launched by the supervisor"
   const launchLog = resolve(fixture, "outbox-launch.log");
   mkdirSync(binDir, { recursive: true });
   writeFileSync(bindingFile, "HSM_COMPANY_ID=test\n", { mode: 0o600 });
-  writeExecutable(
-    resolve(binDir, "node"),
-    'printf "launch\\n" >> "$HSM_TEST_NODE_LOG"\nexit 7\n',
-  );
+  writeExecutable(resolve(binDir, "node"), 'printf "launch\\n" >> "$HSM_TEST_NODE_LOG"\nexit 7\n');
 
   // The inverse of the transient-failure guarantee. Widening supervision from
   // "currently running" to "configuration wants it" must not widen it as far as
@@ -387,10 +383,17 @@ for (const [service, start, pidVariable, pidFileVariable] of [
     const blockedPidFile = resolve(fixture, "pid-is-a-directory");
     for (const dir of [binDir, targetDir, blockedPidFile]) mkdirSync(dir, { recursive: true });
     writeFileSync(resolve(fixture, "binding.env"), "HSM_COMPANY_ID=test\n");
-    writeExecutable(resolve(binDir, "node"), 'if [[ "$*" == *"--config-check"* ]]; then exit 0; fi\nexec sleep 30\n');
+    writeExecutable(
+      resolve(binDir, "node"),
+      'if [[ "$*" == *"--config-check"* ]]; then exit 0; fi\nexec sleep 30\n',
+    );
     writeExecutable(resolve(targetDir, "hsm_console"), "exec sleep 30\n");
     try {
-      const result = spawnSync("bash", ["-c", `
+      const result = spawnSync(
+        "bash",
+        [
+          "-c",
+          `
 set -euo pipefail
 ${consoleLaunchFunctions()}
 ${projectionSupervisionFunctions()}
@@ -411,26 +414,29 @@ ${start}
 kill -0 "$HSM_PID"
 kill -0 "$${pidVariable}"
 printf 'API and worker remain alive; launcher continued\\n'
-`], {
-        cwd: repoRoot,
-        encoding: "utf8",
-        timeout: 5_000,
-        env: {
-          ...process.env,
-          PATH: `${binDir}:${process.env.PATH}`,
-          ROOT: repoRoot,
-          CONSOLE_ORIGIN: "http://127.0.0.1:0",
-          HSM_CONSOLE_PORT: "0",
-          HSM_COMPANY_OS_SKIP_BUILD: "1",
-          HSM_COMPANY_OS_RELEASE: "0",
-          CARGO_TARGET_DIR: resolve(fixture, "target"),
-          HSM_BR_BV_BINDING_FILE: resolve(fixture, "binding.env"),
-          HSM_COMPANY_OS_AUTH_HOME: fixture,
-          HSM_BEADS_PROJECTION_SYNC: "1",
-          HSM_BEADS_OUTBOX_WORKER: "1",
-          [pidFileVariable]: blockedPidFile,
+`,
+        ],
+        {
+          cwd: repoRoot,
+          encoding: "utf8",
+          timeout: 5_000,
+          env: {
+            ...process.env,
+            PATH: `${binDir}:${process.env.PATH}`,
+            ROOT: repoRoot,
+            CONSOLE_ORIGIN: "http://127.0.0.1:0",
+            HSM_CONSOLE_PORT: "0",
+            HSM_COMPANY_OS_SKIP_BUILD: "1",
+            HSM_COMPANY_OS_RELEASE: "0",
+            CARGO_TARGET_DIR: resolve(fixture, "target"),
+            HSM_BR_BV_BINDING_FILE: resolve(fixture, "binding.env"),
+            HSM_COMPANY_OS_AUTH_HOME: fixture,
+            HSM_BEADS_PROJECTION_SYNC: "1",
+            HSM_BEADS_OUTBOX_WORKER: "1",
+            [pidFileVariable]: blockedPidFile,
+          },
         },
-      });
+      );
       assert.equal(result.status, 0, result.stderr || result.stdout);
       assert.match(result.stdout, /API and worker remain alive; launcher continued/);
       assert.match(result.stderr, /warning:.*PID/);
@@ -569,7 +575,10 @@ prepare_hsm_console_binary`,
     },
   );
   assert.equal(result.status, 0, result.stderr || result.stdout);
-  assert.match(readFileSync(cargoLog, "utf8"), /build --bin hsm_console --features s3-object-storage/);
+  assert.match(
+    readFileSync(cargoLog, "utf8"),
+    /build --bin hsm_console --features s3-object-storage/,
+  );
 });
 
 for (const flag of ["HSM_OTEL_LEDGER_PROJECTION", "HSM_SENTRY_AGENT_TRACING"]) {
@@ -607,7 +616,10 @@ for (const flag of ["HSM_OTEL_LEDGER_PROJECTION", "HSM_SENTRY_AGENT_TRACING"]) {
       },
     );
     assert.equal(result.status, 0, result.stderr || result.stdout);
-    assert.match(readFileSync(cargoLog, "utf8"), /build --bin hsm_console --features otlp-telemetry/);
+    assert.match(
+      readFileSync(cargoLog, "utf8"),
+      /build --bin hsm_console --features otlp-telemetry/,
+    );
   });
 }
 
@@ -658,7 +670,10 @@ test("one launcher atomically owns the entire supervisor tree", async () => {
   };
   const holder = spawn(
     "bash",
-    ["-c", `${functions}\nROOT="$PWD"\nCOMPANY_OS_LAUNCHER_LOCK_DIR=""\nacquire_company_os_launcher_lock\nprintf 'ready\\n'\nIFS= read -r _\nrelease_company_os_launcher_lock`],
+    [
+      "-c",
+      `${functions}\nROOT="$PWD"\nCOMPANY_OS_LAUNCHER_LOCK_DIR=""\nacquire_company_os_launcher_lock\nprintf 'ready\\n'\nIFS= read -r _\nrelease_company_os_launcher_lock`,
+    ],
     { cwd: repoRoot, env, stdio: ["pipe", "pipe", "pipe"] },
   );
   const [ready] = await once(holder.stdout, "data");
@@ -666,7 +681,10 @@ test("one launcher atomically owns the entire supervisor tree", async () => {
 
   const contender = spawnSync(
     "bash",
-    ["-c", `${functions}\nROOT="$PWD"\nCOMPANY_OS_LAUNCHER_LOCK_DIR=""\nacquire_company_os_launcher_lock`],
+    [
+      "-c",
+      `${functions}\nROOT="$PWD"\nCOMPANY_OS_LAUNCHER_LOCK_DIR=""\nacquire_company_os_launcher_lock`,
+    ],
     { cwd: repoRoot, env, encoding: "utf8" },
   );
   assert.notEqual(contender.status, 0);
@@ -678,7 +696,10 @@ test("one launcher atomically owns the entire supervisor tree", async () => {
 
   const successor = spawnSync(
     "bash",
-    ["-c", `${functions}\nROOT="$PWD"\nCOMPANY_OS_LAUNCHER_LOCK_DIR=""\nacquire_company_os_launcher_lock\nrelease_company_os_launcher_lock`],
+    [
+      "-c",
+      `${functions}\nROOT="$PWD"\nCOMPANY_OS_LAUNCHER_LOCK_DIR=""\nacquire_company_os_launcher_lock\nrelease_company_os_launcher_lock`,
+    ],
     { cwd: repoRoot, env, encoding: "utf8" },
   );
   assert.equal(successor.status, 0, successor.stderr || successor.stdout);
@@ -710,8 +731,16 @@ test("launcher reclaims a stale lock when its dead owner PID is reused by itself
 });
 
 test("world repair sidecar remains off until explicitly opted in", () => {
-  const environment = { ...process.env }; delete environment.HSM_WORLD_REPAIR_WORKER;
-  const result = spawnSync('bash', ['-c', `${projectionSupervisionFunctions()}\nROOT=/does-not-exist\nstart_world_repair_worker\nprintf '%s %s' "$WORLD_REPAIR_DESIRED" "$WORLD_REPAIR_ENABLED"`], { encoding: 'utf8', env: environment });
+  const environment = { ...process.env };
+  delete environment.HSM_WORLD_REPAIR_WORKER;
+  const result = spawnSync(
+    "bash",
+    [
+      "-c",
+      `${projectionSupervisionFunctions()}\nROOT=/does-not-exist\nstart_world_repair_worker\nprintf '%s %s' "$WORLD_REPAIR_DESIRED" "$WORLD_REPAIR_ENABLED"`,
+    ],
+    { encoding: "utf8", env: environment },
+  );
   assert.equal(result.status, 0, result.stderr);
-  assert.equal(result.stdout, '0 0');
+  assert.equal(result.stdout, "0 0");
 });

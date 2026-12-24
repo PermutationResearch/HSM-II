@@ -13,7 +13,12 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const PLUGIN_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "integrations", "tern-companyos");
+const PLUGIN_DIR = join(
+  dirname(fileURLToPath(import.meta.url)),
+  "..",
+  "integrations",
+  "tern-companyos",
+);
 const DAY_SECONDS = 86400;
 
 export function defaultUsageDir(env = process.env) {
@@ -55,7 +60,8 @@ export function parseEvents(text) {
     if (!line.trim()) continue;
     try {
       const value = JSON.parse(line);
-      if (typeof value.e === "string" && Number.isFinite(value.t)) events.push({ t: value.t, e: value.e });
+      if (typeof value.e === "string" && Number.isFinite(value.t))
+        events.push({ t: value.t, e: value.e });
     } catch {
       // A torn last line from an interrupted write.
     }
@@ -73,7 +79,9 @@ export function summarize(events, known, { now, days }) {
     entry.last = Math.max(entry.last, t);
     counts.set(e, entry);
   }
-  const used = [...counts.values()].sort((a, b) => b.count - a.count || b.last - a.last || a.event.localeCompare(b.event));
+  const used = [...counts.values()].sort(
+    (a, b) => b.count - a.count || b.last - a.last || a.event.localeCompare(b.event),
+  );
   const unused = known.filter((event) => !counts.has(event));
   const total = used.reduce((sum, entry) => sum + entry.count, 0);
   return { days, since, total, used, unused };
@@ -101,7 +109,9 @@ export function render(summary, now) {
   } else {
     const width = Math.max(...summary.used.map((entry) => entry.event.length));
     for (const entry of summary.used) {
-      lines.push(`  ${String(entry.count).padStart(4)}  ${entry.event.padEnd(width)}  ${ago(now - entry.last)}`);
+      lines.push(
+        `  ${String(entry.count).padStart(4)}  ${entry.event.padEnd(width)}  ${ago(now - entry.last)}`,
+      );
     }
   }
   if (summary.unused.length > 0) {
@@ -121,7 +131,9 @@ function main(argv) {
     else if (arg === "--dir") dir = argv[++index];
     else if (arg === "--json") json = true;
     else {
-      console.error(`unknown argument: ${arg}\nusage: company-os-tern-usage.mjs [--days N] [--dir PATH] [--json]`);
+      console.error(
+        `unknown argument: ${arg}\nusage: company-os-tern-usage.mjs [--days N] [--dir PATH] [--json]`,
+      );
       return 2;
     }
   }

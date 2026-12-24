@@ -13,6 +13,7 @@
 
 use anyhow::Context as _;
 use chrono::{Duration, Utc};
+use company_os_core::database::{connect_read_only_tool, connect_runtime_tool};
 use hyper_stigmergy::company_os::otel_projection::{self, export::LedgerSpanExporter};
 
 fn arg_value(args: &[String], flag: &str) -> Option<String> {
@@ -57,19 +58,20 @@ async fn main() -> anyhow::Result<()> {
         .unwrap_or(86_400);
     let dry_run = args.iter().any(|a| a == "--dry-run");
 
-    let url = std::env::var("HSM_COMPANY_OS_READ_ONLY_DATABASE_URL")
-        .or_else(|_| std::env::var("HSM_COMPANY_OS_DATABASE_URL"))
-        .or_else(|_| std::env::var("DATABASE_URL"))
-        .map_err(|_| {
-            anyhow::anyhow!(
-                "set HSM_COMPANY_OS_READ_ONLY_DATABASE_URL (preferred), HSM_COMPANY_OS_DATABASE_URL, or DATABASE_URL"
-            )
-        })?;
-    let pool = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(2)
-        .connect(&url)
-        .await
-        .context("connect to Company OS database")?;
+    // Each login may take only its own role, so the role follows the URL used.
+    let pool = if let Ok(url) = std::env::var("HSM_COMPANY_OS_READ_ONLY_DATABASE_URL") {
+        connect_read_only_tool(&url, 2).await
+    } else {
+        let url = std::env::var("HSM_COMPANY_OS_DATABASE_URL")
+            .or_else(|_| std::env::var("DATABASE_URL"))
+            .map_err(|_| {
+                anyhow::anyhow!(
+                    "set HSM_COMPANY_OS_READ_ONLY_DATABASE_URL (preferred), HSM_COMPANY_OS_DATABASE_URL, or DATABASE_URL"
+                )
+            })?;
+        connect_runtime_tool(&url, 2).await
+    }
+    .context("connect to Company OS database")?;
 
     let since = Utc::now() - Duration::seconds(lookback_secs);
     let exporter = if dry_run {

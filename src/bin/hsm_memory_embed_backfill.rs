@@ -17,12 +17,12 @@
 //! allowed to take the `hsm_company_runtime` role.
 
 use anyhow::Context as _;
+use company_os_core::database::connect_runtime_tool;
 use hyper_stigmergy::company_os::company_memory_hybrid::{
     cached_embed_text, current_embedding_space, store_entry_embedding_if_current,
     EntryEmbeddingSource,
 };
 use hyper_stigmergy::company_os::memory_retrieval::{text_for_embedding_l0_l1, RetrievalSurface};
-use sqlx::postgres::PgPoolOptions;
 use uuid::Uuid;
 
 fn arg_value(args: &[String], flag: &str) -> Option<String> {
@@ -90,20 +90,7 @@ async fn main() -> anyhow::Result<()> {
     let url = std::env::var("HSM_COMPANY_OS_DATABASE_URL")
         .or_else(|_| std::env::var("DATABASE_URL"))
         .map_err(|_| anyhow::anyhow!("set HSM_COMPANY_OS_DATABASE_URL or DATABASE_URL"))?;
-    let pool = PgPoolOptions::new()
-        .max_connections(4)
-        // The login role is NOINHERIT: it holds no privileges until it takes
-        // the runtime role.
-        .after_connect(|connection, _| {
-            Box::pin(async move {
-                sqlx::query("SET ROLE hsm_company_runtime")
-                    .execute(connection)
-                    .await?;
-                Ok(())
-            })
-        })
-        .connect(&url)
-        .await?;
+    let pool = connect_runtime_tool(&url, 4).await?;
 
     // Read candidates from company_memory_entries (the retention-filtered
     // view), not company_memory_entries_stored (the unfiltered base table):

@@ -14,11 +14,11 @@ disagree, the help is right.
 
 ## One command, three names
 
-| Name | What it is |
-|------|------------|
+| Name         | What it is                                        |
+| ------------ | ------------------------------------------------- |
 | `company-os` | The canonical name. Help, hints, and docs use it. |
-| `cos` | A short alias of the same program. |
-| `companyos` | The older spelling, kept as an alias. |
+| `cos`        | A short alias of the same program.                |
+| `companyos`  | The older spelling, kept as an alias.             |
 
 In a source checkout, `./company-os` runs `scripts/company-os`, the launcher.
 The launcher owns the local-stack verbs and hands every other verb to the
@@ -33,10 +33,10 @@ named by `COMPANY_OS_LAUNCHER`.
 
 Two words keep their launcher meaning in a checkout for compatibility:
 
-| You type | In a checkout | Canonical spelling |
-|----------|---------------|--------------------|
-| `company-os status` | Workspace readiness: prints the workspace URL (Tern and `action` parse it). | `company-os stack status` |
-| `company-os run RUN_ID` | Database dump of one run. | `company-os run dump RUN_ID` |
+| You type                | In a checkout                                                               | Canonical spelling           |
+| ----------------------- | --------------------------------------------------------------------------- | ---------------------------- |
+| `company-os status`     | Workspace readiness: prints the workspace URL (Tern and `action` parse it). | `company-os stack status`    |
+| `company-os run RUN_ID` | Database dump of one run.                                                   | `company-os run dump RUN_ID` |
 
 For CLI sign-in state use `company-os auth status` or `company-os whoami`. With
 the installed binary, bare `status` is an alias of `auth status`.
@@ -79,30 +79,30 @@ company-os logout
 The CLI removes these before the command parses its own flags, so they behave
 the same everywhere. A `--` ends them; anything after it belongs to the command.
 
-| Flag | Environment | Meaning |
-|------|-------------|---------|
-| `--json` | `COS_FORMAT=json` | Print the canonical JSON payload. This is the default whenever stdout is not a terminal. |
-| `--format json\|table\|ids` | `COS_FORMAT` | Choose the output format. `table` is the default on a terminal. |
-| `--table` | | Alias of `--format table`. A payload that is not a list still prints as JSON. |
-| `--quiet` | | Alias of `--format ids`: primary ids only, one per line. |
-| `--fields a,b.c` | | Project list rows, or the payload, onto these fields (dotted paths reach into objects). A bare `--fields` lists the field names available. A list projection prints an array of rows and drops the paging envelope. |
-| `--all` | | Follow offset pagination to the last page. Applies to `task list`, `run list`, and `approval list`. Pages are fetched with `--limit 200` unless you pass a limit. The merged payload reports `page.pages`, `page.rows`, and `page.truncated` (true if the 100-page bound cut it short). |
-| `--company ID` | `COS_COMPANY` | Act on this company (alias `--company-id`). Defaults to the company bound to your session. |
-| `--no-input` | `COS_NO_INPUT=1` | Never prompt; fail with the missing flag instead. Prompting is already off unless both stdin and stderr are terminals. |
-| `--no-color` | `NO_COLOR` | Disable color. Also off when `TERM=dumb` or stdout is not a terminal. |
-| `--help`, `-h` | | Help for the command. With `--json`, the command's machine-readable schema. |
-| `--version`, `-V` | | Print the CLI version. |
-| `--map[=tree\|paths\|json]` | | Print every visible command in one call (first argument only). Offline. |
+| Flag                        | Environment       | Meaning                                                                                                                                                                                                                                                                                 |
+| --------------------------- | ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--json`                    | `COS_FORMAT=json` | Print the canonical JSON payload. This is the default whenever stdout is not a terminal.                                                                                                                                                                                                |
+| `--format json\|table\|ids` | `COS_FORMAT`      | Choose the output format. `table` is the default on a terminal.                                                                                                                                                                                                                         |
+| `--table`                   |                   | Alias of `--format table`. A payload that is not a list still prints as JSON.                                                                                                                                                                                                           |
+| `--quiet`                   |                   | Alias of `--format ids`: primary ids only, one per line.                                                                                                                                                                                                                                |
+| `--fields a,b.c`            |                   | Project list rows, or the payload, onto these fields (dotted paths reach into objects). A bare `--fields` lists the field names available. A list projection prints an array of rows and drops the paging envelope.                                                                     |
+| `--all`                     |                   | Follow offset pagination to the last page. Applies to `task list`, `run list`, and `approval list`. Pages are fetched with `--limit 200` unless you pass a limit. The merged payload reports `page.pages`, `page.rows`, and `page.truncated` (true if the 100-page bound cut it short). |
+| `--company ID`              | `COS_COMPANY`     | Act on this company (alias `--company-id`). Defaults to the company bound to your session.                                                                                                                                                                                              |
+| `--no-input`                | `COS_NO_INPUT=1`  | Never prompt; fail with the missing flag instead. Prompting is already off unless both stdin and stderr are terminals.                                                                                                                                                                  |
+| `--no-color`                | `NO_COLOR`        | Disable color. Also off when `TERM=dumb` or stdout is not a terminal.                                                                                                                                                                                                                   |
+| `--help`, `-h`              |                   | Help for the command. With `--json`, the command's machine-readable schema.                                                                                                                                                                                                             |
+| `--version`, `-V`           |                   | Print the CLI version.                                                                                                                                                                                                                                                                  |
+| `--map[=tree\|paths\|json]` |                   | Print every visible command in one call (first argument only). Offline.                                                                                                                                                                                                                 |
 
 The `mcp` and `action` sub-CLIs keep their own flag handling (see their help).
 
 ### Safety flags on mutations
 
-| Flag | Meaning |
-|------|---------|
-| `--dry-run` | Runs the real handler, including reads, then prints the planned request instead of sending it. No `--confirm` is needed. |
-| `--confirm` | Required on mutating commands in strict mode (the default). |
-| `--idempotency-key KEY` | Sent as the `Idempotency-Key` header so a retry of the same request is safe. |
+| Flag                    | Meaning                                                                                                                  |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `--dry-run`             | Runs the real handler, including reads, then prints the planned request instead of sending it. No `--confirm` is needed. |
+| `--confirm`             | Required on mutating commands in strict mode (the default).                                                              |
+| `--idempotency-key KEY` | Sent as the `Idempotency-Key` header so a retry of the same request is safe.                                             |
 
 On a terminal, a mutation without `--confirm` does not fail. The CLI prints the
 dry-run plan to stderr and asks `Send this request to Company OS? [y/N]`.
@@ -133,25 +133,32 @@ A recorded approval is a separate object. See [Approvals](#approvals).
 Each failure kind has one exit code. A caller can branch on `$?` without
 parsing stderr. `company-os schema` publishes the same table.
 
-| Code | Kind | Retryable | Meaning |
-|------|------|-----------|---------|
-| 0 | | | Success. |
-| 1 | `error` | no | Unexpected failure, including a host defect (HTTP 500); read the message. |
-| 2 | `usage` | no | Bad command, flag, or argument. Also HTTP 400/422 input refusals. |
-| 3 | `auth_required` | no | Not signed in, or the session expired or was revoked (HTTP 401). |
-| 4 | `confirmation_required` | no | A mutation ran without `--confirm` in strict mode, or you declined the prompt. |
-| 5 | `approval_pending` | no | The host accepted a write but parked it for a human approval. The payload still prints. |
-| 6 | `not_found` | no | The company, task, run, approval, or receipt does not exist (HTTP 404). |
-| 7 | `conflict` | no | Idempotency-key reuse or stale state (HTTP 409/412). |
-| 8 | `policy_denied` | no | Principal, Gate, spend, or policy refusal (HTTP 403). |
-| 9 | `unavailable` | yes | Host unreachable, timed out, rate limited (429), or 502/503/504. Safe to retry. A plain 500 is a host defect and exits 1 (`error`). |
-| 10 | `check_failed` | no | `doctor` found a failing check, or `verify task|run|receipt` found drift or a failed verification. |
+| Code | Kind                    | Retryable | Meaning                                                                                                                             |
+| ---- | ----------------------- | --------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| 0    |                         |           | Success.                                                                                                                            |
+| 1    | `error`                 | no        | Unexpected failure, including a host defect (HTTP 500); read the message.                                                           |
+| 2    | `usage`                 | no        | Bad command, flag, or argument. Also HTTP 400/422 input refusals.                                                                   |
+| 3    | `auth_required`         | no        | Not signed in, or the session expired or was revoked (HTTP 401).                                                                    |
+| 4    | `confirmation_required` | no        | A mutation ran without `--confirm` in strict mode, or you declined the prompt.                                                      |
+| 5    | `approval_pending`      | no        | The host accepted a write but parked it for a human approval. The payload still prints.                                             |
+| 6    | `not_found`             | no        | The company, task, run, approval, or receipt does not exist (HTTP 404).                                                             |
+| 7    | `conflict`              | no        | Idempotency-key reuse or stale state (HTTP 409/412).                                                                                |
+| 8    | `policy_denied`         | no        | Principal, Gate, spend, or policy refusal (HTTP 403).                                                                               |
+| 9    | `unavailable`           | yes       | Host unreachable, timed out, rate limited (429), or 502/503/504. Safe to retry. A plain 500 is a host defect and exits 1 (`error`). |
+| 10   | `check_failed`          | no        | `doctor` found a failing check, or `verify task                                                                                     | run | receipt` found drift or a failed verification. |
 
 Off a terminal, an error is one JSON line on stderr, so the last stderr line is
 always the error:
 
 ```json
-{"error":"approval_required","message":"Approval confirmation required before …","kind":"confirmation_required","exit_code":4,"retryable":false,"hint":"company-os task create --title Draft --confirm"}
+{
+  "error": "approval_required",
+  "message": "Approval confirmation required before …",
+  "kind": "confirmation_required",
+  "exit_code": 4,
+  "retryable": false,
+  "hint": "company-os task create --title Draft --confirm"
+}
 ```
 
 - `error` keeps its historical values (`approval_required`,
@@ -172,11 +179,11 @@ codes and their `company-os failed: … / log: …` stderr contract.
 
 ## Start here
 
-| Command | Purpose |
-|---------|---------|
-| `company-os today [--limit N]` | What needs you now, most urgent first: pending approvals, failed runs, tasks waiting on an admin, then running agents. Each row carries the command that acts on it. A table on a terminal, `company_os.today.v1` JSON elsewhere. Read-only. |
-| `company-os doctor [--company ID] [--limit N]` | Client preflight (credentials, active company binding, server health) plus the host's authoritative checks. Exit 10 if any check fails. |
-| `company-os doctor --execution-path codex [--offline]` | The static host check for the native Codex execution path. Needs no running stack (launcher). |
+| Command                                                | Purpose                                                                                                                                                                                                                                      |
+| ------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `company-os today [--limit N]`                         | What needs you now, most urgent first: pending approvals, failed runs, tasks waiting on an admin, then running agents. Each row carries the command that acts on it. A table on a terminal, `company_os.today.v1` JSON elsewhere. Read-only. |
+| `company-os doctor [--company ID] [--limit N]`         | Client preflight (credentials, active company binding, server health) plus the host's authoritative checks. Exit 10 if any check fails.                                                                                                      |
+| `company-os doctor --execution-path codex [--offline]` | The static host check for the native Codex execution path. Needs no running stack (launcher).                                                                                                                                                |
 
 `scripts/company-os-today.mjs` builds on it for the Tern plugin's Today block
 and status count: it puts the stack and login blockers first and adds this
@@ -186,19 +193,19 @@ checkout's Beads backlog (`company_os.tern_today.v1`).
 
 These run the launcher (see [One command, three names](#one-command-three-names)).
 
-| Command | Purpose |
-|---------|---------|
-| `company-os` or `company-os up` (`stack up`) | Start or reuse the local workspace and open it. Prints one workspace URL. |
-| `company-os up --no-open` | Start or reuse without opening a browser. |
-| `company-os up --force-restart` | Stop checkout-owned listeners first, then start. |
-| `company-os up --smoke` | Start or reuse, then run the live chat smoke check. |
-| `company-os stack status` (`status` in a checkout) | Print the workspace URL if API, runtime, and Workspace are healthy. |
-| `company-os down` (`stop`, `stack down`) | Stop local services started from this checkout. |
-| `company-os desktop` | Start or reuse Company OS through the Zeron desktop app. |
+| Command                                                                          | Purpose                                                                                             |
+| -------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `company-os` or `company-os up` (`stack up`)                                     | Start or reuse the local workspace and open it. Prints one workspace URL.                           |
+| `company-os up --no-open`                                                        | Start or reuse without opening a browser.                                                           |
+| `company-os up --force-restart`                                                  | Stop checkout-owned listeners first, then start.                                                    |
+| `company-os up --smoke`                                                          | Start or reuse, then run the live chat smoke check.                                                 |
+| `company-os stack status` (`status` in a checkout)                               | Print the workspace URL if API, runtime, and Workspace are healthy.                                 |
+| `company-os down` (`stop`, `stack down`)                                         | Stop local services started from this checkout.                                                     |
+| `company-os desktop`                                                             | Start or reuse Company OS through the Zeron desktop app.                                            |
 | `company-os chat [--company ID] [--model MODEL] [--prompt TEXT \| --start TEXT]` | In a checkout: the host-governed OMP terminal UI. Installed: a plain terminal chat (`--thread-id`). |
-| `company-os tui [--model MODEL] [--company ID]` | Open the Zeron terminal projection. |
-| `company-os run dump RUN_ID [--company ID] [--database-url URL]` | Print everything recorded about one run as JSON. Read-only; RUN_ID must be a UUID. |
-| `company-os map [--summary]` | Measure source lines, tests, and recent edits as JSON. |
+| `company-os tui [--model MODEL] [--company ID]`                                  | Open the Zeron terminal projection.                                                                 |
+| `company-os run dump RUN_ID [--company ID] [--database-url URL]`                 | Print everything recorded about one run as JSON. Read-only; RUN_ID must be a UUID.                  |
+| `company-os map [--summary]`                                                     | Measure source lines, tests, and recent edits as JSON.                                              |
 
 The launcher refuses to stop processes it does not own that happen to use the
 same ports. Ports are set with `HSM_COMPANY_CONSOLE_PORT` and `HSM_CONSOLE_PORT`.
@@ -222,22 +229,22 @@ Installer options: `--dir PATH` (default `~/.hsm-ii`), `--image REF`,
 
 ### Other launcher verbs
 
-| Command | Purpose |
-|---------|---------|
-| `company-os pack validate\|preview\|test\|export PATH [options]` | Offline pack tooling. Example: `pack preview packs/example --task prepare_report`. |
-| `company-os registry [args]` | Command-registry policy and validation (runs the `company-os-command-registry` binary through cargo). |
+| Command                                                                                                                      | Purpose                                                                                                      |
+| ---------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `company-os pack validate\|preview\|test\|export PATH [options]`                                                             | Offline pack tooling. Example: `pack preview packs/example --task prepare_report`.                           |
+| `company-os registry [args]`                                                                                                 | Command-registry policy and validation (runs the `company-os-command-registry` binary through cargo).        |
 | `company-os external-runner claim\|progress\|complete\|reconcile --company-id UUID [--run-id UUID --runner-id ID] [options]` | Drive an external runner lane. Needs `HSM_COMPANY_PRINCIPAL_TOKEN` and a bearer token or a 0600 bearer file. |
 
 ## Companies and profiles
 
-| Command | Purpose |
-|---------|---------|
-| `company-os company list` | List the companies you can reach. |
-| `company-os company use ID_OR_SLUG` | Bind the CLI session to another company. Runs a new authorization, so it may open the browser. |
-| `company-os company profile show` | Show the active document brand profile. |
-| `company-os company profile set --file PROFILE.json [--confirm \| --dry-run]` | Store a governed profile override. |
-| `company-os company invoice-format show` | Show the invoice format section. |
-| `company-os company invoice-format set --file FILE.json [--confirm \| --dry-run]` | Store an invoice format. The file may be a full profile or only the format. |
+| Command                                                                           | Purpose                                                                                        |
+| --------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `company-os company list`                                                         | List the companies you can reach.                                                              |
+| `company-os company use ID_OR_SLUG`                                               | Bind the CLI session to another company. Runs a new authorization, so it may open the browser. |
+| `company-os company profile show`                                                 | Show the active document brand profile.                                                        |
+| `company-os company profile set --file PROFILE.json [--confirm \| --dry-run]`     | Store a governed profile override.                                                             |
+| `company-os company invoice-format show`                                          | Show the invoice format section.                                                               |
+| `company-os company invoice-format set --file FILE.json [--confirm \| --dry-run]` | Store an invoice format. The file may be a full profile or only the format.                    |
 
 The file must be a JSON regular file of at most 128 KiB. A full profile has the
 schema `company_os.document_brand_profile.v1` with `brand` and `invoice_format`
@@ -249,15 +256,15 @@ company-os company profile set --file PROFILE.json --dry-run
 
 ## Tasks
 
-| Command | Purpose |
-|---------|---------|
-| `company-os task list [--state S] [--agent REF] [--limit N] [--offset N]` (`tasks`) | List tasks. `--limit` is 1 to 200; `--all` reads every page. |
-| `company-os task show TASK_ID` | Show one task. |
-| `company-os task create --title TEXT [--specification TEXT] [--owner REF] [--priority N] [--idempotency-key KEY] --confirm` | Create a task. `--priority` is 0 to 100. |
-| `company-os task assign TASK_ID --agent REF --confirm` | Assign a task to an agent. |
-| `company-os task events TASK_ID [--after-seq N] [--limit N]` | Page through a task's events. |
+| Command                                                                                                                                                                         | Purpose                                                                                          |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `company-os task list [--state S] [--agent REF] [--limit N] [--offset N]` (`tasks`)                                                                                             | List tasks. `--limit` is 1 to 200; `--all` reads every page.                                     |
+| `company-os task show TASK_ID`                                                                                                                                                  | Show one task.                                                                                   |
+| `company-os task create --title TEXT [--specification TEXT] [--owner REF] [--priority N] [--idempotency-key KEY] --confirm`                                                     | Create a task. `--priority` is 0 to 100.                                                         |
+| `company-os task assign TASK_ID --agent REF --confirm`                                                                                                                          | Assign a task to an agent.                                                                       |
+| `company-os task events TASK_ID [--after-seq N] [--limit N]`                                                                                                                    | Page through a task's events.                                                                    |
 | `company-os task run TASK_ID --idempotency-key KEY [--prompt TEXT] [--skill SLUG] [--risk LEVEL] [--backend NAME] [--worker-lane NAME] [--resume-if-stale] [--watch] --confirm` | Start a run for a task. `--watch` prints the start response, then follows the run until it ends. |
-| `company-os task cancel TASK_ID [--reason TEXT] --confirm` | Set the task state to cancelled. |
+| `company-os task cancel TASK_ID [--reason TEXT] --confirm`                                                                                                                      | Set the task state to cancelled.                                                                 |
 
 ```bash
 company-os task create --title "Investigate deployment" --confirm
@@ -270,14 +277,14 @@ company-os task run TASK_ID --prompt "Collect evidence" \
 Every run command lives under `run`. The older top-level spellings remain as
 aliases and behave identically.
 
-| Command | Alias | Purpose |
-|---------|-------|---------|
-| `company-os run list [--task-id ID] [--status S] [--limit N] [--offset N]` | `ps`, `runs` | List agent runs. `--all` reads every page. |
-| `company-os run show RUN_ID` | `inspect`, `what`, `why` | The run story: canonical status and recorded steps. |
-| `company-os run events RUN_ID [--after-seq N] [--through-seq N] [--limit N] [--follow] [--poll-ms N]` | `events` | Page through execution events, or stream them. |
-| `company-os run timeline RUN_ID` | `timeline` | The run's workflow frames. |
-| `company-os run diff RUN_ID FROM_FRAME_ID TO_FRAME_ID` | `diff` | Compare two frames. |
-| `company-os run preview RUN_ID FRAME_ID --operation rewind\|fork\|replay` | `preview` | Preview a frame operation before proposing it. |
+| Command                                                                                               | Alias                    | Purpose                                             |
+| ----------------------------------------------------------------------------------------------------- | ------------------------ | --------------------------------------------------- |
+| `company-os run list [--task-id ID] [--status S] [--limit N] [--offset N]`                            | `ps`, `runs`             | List agent runs. `--all` reads every page.          |
+| `company-os run show RUN_ID`                                                                          | `inspect`, `what`, `why` | The run story: canonical status and recorded steps. |
+| `company-os run events RUN_ID [--after-seq N] [--through-seq N] [--limit N] [--follow] [--poll-ms N]` | `events`                 | Page through execution events, or stream them.      |
+| `company-os run timeline RUN_ID`                                                                      | `timeline`               | The run's workflow frames.                          |
+| `company-os run diff RUN_ID FROM_FRAME_ID TO_FRAME_ID`                                                | `diff`                   | Compare two frames.                                 |
+| `company-os run preview RUN_ID FRAME_ID --operation rewind\|fork\|replay`                             | `preview`                | Preview a frame operation before proposing it.      |
 
 `run events` details:
 
@@ -292,10 +299,10 @@ aliases and behave identically.
 
 Governed controls (all need `--confirm` unless noted):
 
-| Command | Alias | Purpose |
-|---------|-------|---------|
-| `company-os run pause RUN_ID [--reason TEXT] [--for 30m\|2h\|3d] [--idempotency-key KEY] --confirm` | | Ask the host to pause a run. `--for` sets a hold of up to 7 days. See the note below. |
-| `company-os run resume RUN_ID [--reason TEXT] [--idempotency-key KEY] --confirm` | | Release a run's operator hold (`POST …/agent-runs/RUN_ID/wait-resume`); the wait poller re-admits the run. |
+| Command                                                                                             | Alias | Purpose                                                                                                    |
+| --------------------------------------------------------------------------------------------------- | ----- | ---------------------------------------------------------------------------------------------------------- |
+| `company-os run pause RUN_ID [--reason TEXT] [--for 30m\|2h\|3d] [--idempotency-key KEY] --confirm` |       | Ask the host to pause a run. `--for` sets a hold of up to 7 days. See the note below.                      |
+| `company-os run resume RUN_ID [--reason TEXT] [--idempotency-key KEY] --confirm`                    |       | Release a run's operator hold (`POST …/agent-runs/RUN_ID/wait-resume`); the wait poller re-admits the run. |
 
 `run pause` is not usable on a running worker yet. The host refuses it with
 409 `pause_pending_worker_yield` (exit 7) until the cooperative yield lands,
@@ -321,13 +328,13 @@ company-os run fork RUN_ID FRAME_ID --source-checkpoint-id CKPT \
 
 ## Approvals
 
-| Command | Purpose |
-|---------|---------|
-| `company-os approval list [--status S] [--limit N] [--offset N]` (`approvals`) | List the approval inbox. Rows from before the current envelope format are labelled `legacy_unverifiable`. `--all` reads every page. |
-| `company-os approval show APPROVAL_ID` | Show one approval. |
-| `company-os approval approve APPROVAL_ID [--reason TEXT] --confirm` | Record approved. |
-| `company-os approval reject APPROVAL_ID [--reason TEXT] --confirm` | Record rejected. |
-| `company-os approval decide APPROVAL_ID --decision approved\|rejected [--reason TEXT] --confirm` | The same, with the decision as a flag. |
+| Command                                                                                          | Purpose                                                                                                                             |
+| ------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `company-os approval list [--status S] [--limit N] [--offset N]` (`approvals`)                   | List the approval inbox. Rows from before the current envelope format are labelled `legacy_unverifiable`. `--all` reads every page. |
+| `company-os approval show APPROVAL_ID`                                                           | Show one approval.                                                                                                                  |
+| `company-os approval approve APPROVAL_ID [--reason TEXT] --confirm`                              | Record approved.                                                                                                                    |
+| `company-os approval reject APPROVAL_ID [--reason TEXT] --confirm`                               | Record rejected.                                                                                                                    |
+| `company-os approval decide APPROVAL_ID --decision approved\|rejected [--reason TEXT] --confirm` | The same, with the decision as a flag.                                                                                              |
 
 A decision refreshes the host's inbox first and binds your choice to the stored
 presentation, subject, and request digests. It never accepts an approval shape
@@ -336,13 +343,13 @@ refuses model-driven principals. Review with `approval show` before you decide.
 
 ## Receipts and verification
 
-| Command | Purpose |
-|---------|---------|
-| `company-os receipt list` (`receipts`) | List receipts. |
-| `company-os receipt show RECEIPT_ID` | Show one receipt. |
-| `company-os receipt verify RECEIPT_ID` | Check a receipt against its source. Exit 10 when a supported verification fails. |
-| `company-os verify task TASK_ID` | Replay a task's lifecycle history and compare it with the live projection. Exit 10 on drift. |
-| `company-os verify run RUN_ID` | The same check for a run. |
+| Command                                | Purpose                                                                                      |
+| -------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `company-os receipt list` (`receipts`) | List receipts.                                                                               |
+| `company-os receipt show RECEIPT_ID`   | Show one receipt.                                                                            |
+| `company-os receipt verify RECEIPT_ID` | Check a receipt against its source. Exit 10 when a supported verification fails.             |
+| `company-os verify task TASK_ID`       | Replay a task's lifecycle history and compare it with the live projection. Exit 10 on drift. |
+| `company-os verify run RUN_ID`         | The same check for a run.                                                                    |
 
 Receipt ids carry a family prefix: `terminal:`, `run_event:`, `governance:`, or
 `spend:`. Use the id exactly as `receipt list` prints it, for example
@@ -358,32 +365,32 @@ Receipt ids carry a family prefix: `terminal:`, `run_event:`, `governance:`, or
 
 ## Memory and context
 
-| Command | Purpose |
-|---------|---------|
-| `company-os memory search [QUERY] [--scope SCOPE] [--latest-only] [--artifact-type TYPE]` | Search company memory. |
-| `company-os context --run-id RUN_ID` | Show the host's context utility output for a run. |
+| Command                                                                                   | Purpose                                           |
+| ----------------------------------------------------------------------------------------- | ------------------------------------------------- |
+| `company-os memory search [QUERY] [--scope SCOPE] [--latest-only] [--artifact-type TYPE]` | Search company memory.                            |
+| `company-os context --run-id RUN_ID`                                                      | Show the host's context utility output for a run. |
 
 ## Usage and cost
 
-| Command | Purpose |
-|---------|---------|
-| `company-os usage [--limit N]` | Usage report from the host. |
-| `company-os cost [--limit N]` | Cost report from the host. |
-| `company-os stats [--limit N]` | Operator statistics from the host. |
-| `company-os operator-status [--limit N]` | The host's operator status utility. |
-| `company-os utilities` | List the operator utilities the host offers. |
-| `company-os vocabulary` | List the host's operator verb vocabulary and dispositions. |
+| Command                                  | Purpose                                                    |
+| ---------------------------------------- | ---------------------------------------------------------- |
+| `company-os usage [--limit N]`           | Usage report from the host.                                |
+| `company-os cost [--limit N]`            | Cost report from the host.                                 |
+| `company-os stats [--limit N]`           | Operator statistics from the host.                         |
+| `company-os operator-status [--limit N]` | The host's operator status utility.                        |
+| `company-os utilities`                   | List the operator utilities the host offers.               |
+| `company-os vocabulary`                  | List the host's operator verb vocabulary and dispositions. |
 
 `--limit` is 1 to 200.
 
 ## Agents
 
-| Command | Purpose |
-|---------|---------|
+| Command                                                                                                                                                       | Purpose                                                                                                                                    |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
 | `company-os agent setup --client claude-code\|claude-desktop\|codex\|cursor\|gemini\|windsurf [--yes \| --dry-run \| --status] [--api-base URL] [--no-skill]` | Connect one coding agent: register the Company OS MCP server in its config and, for agents with a skills directory, install the CLI skill. |
-| `company-os agent skill` | Print the CLI skill (`SKILL.md`) for any agent that reads skills or rules files. |
-| `company-os setup [--agents detected\|all\|LIST] [--yes \| --dry-run]` | Register the MCP server with every detected agent (guided on a terminal). |
-| `company-os connect CLIENT [options]` | Configure one MCP client, starting the local companion unless `--no-start`. |
+| `company-os agent skill`                                                                                                                                      | Print the CLI skill (`SKILL.md`) for any agent that reads skills or rules files.                                                           |
+| `company-os setup [--agents detected\|all\|LIST] [--yes \| --dry-run]`                                                                                        | Register the MCP server with every detected agent (guided on a terminal).                                                                  |
+| `company-os connect CLIENT [options]`                                                                                                                         | Configure one MCP client, starting the local companion unless `--no-start`.                                                                |
 
 `agent setup` writes two things:
 
@@ -404,11 +411,11 @@ the change, and never to decide an approval on their own.
 
 ## Machine interface
 
-| Command | Purpose |
-|---------|---------|
-| `company-os schema [COMMAND…]` | The command tree as versioned JSON (`company_os.cli.schema.v1`): every command's path, aliases, arguments, flags with types and ranges, effect, mutation contract, output kind, paging, handler, and examples, plus the global flags and exit codes. Works offline, without signing in. |
-| `company-os COMMAND --help --json` | The same, for one command. |
-| `company-os --map[=tree\|paths\|json]` | Every visible command with its summary, as an indented tree, one path per line, or JSON with effects and aliases. |
+| Command                                | Purpose                                                                                                                                                                                                                                                                                 |
+| -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `company-os schema [COMMAND…]`         | The command tree as versioned JSON (`company_os.cli.schema.v1`): every command's path, aliases, arguments, flags with types and ranges, effect, mutation contract, output kind, paging, handler, and examples, plus the global flags and exit codes. Works offline, without signing in. |
+| `company-os COMMAND --help --json`     | The same, for one command.                                                                                                                                                                                                                                                              |
+| `company-os --map[=tree\|paths\|json]` | Every visible command with its summary, as an indented tree, one path per line, or JSON with effects and aliases.                                                                                                                                                                       |
 
 When a coding agent runs the CLI (it sets `CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`,
 `CODEX_SANDBOX`, `CURSOR_AGENT`, `GEMINI_CLI`, `CLINE_ACTIVE`, `OPENCODE`, or
@@ -460,15 +467,15 @@ is down.
 The `mcp` command checks the MCP side of a signed-in session and manages host
 connectors. For client setup see [Connect agents](./CONNECT_AGENTS.md).
 
-| Command | Purpose |
-|---------|---------|
-| `company-os mcp [status]` | Verify the company, host, CLI grant, MCP tools, and connectors. |
-| `company-os mcp doctor [--client omp]` | Show each read-only connection check. Exits nonzero on a failed check. |
-| `company-os mcp tools [--search QUERY]` | List the tools this session actually exposes. |
-| `company-os mcp connect CLIENT` | Configure a client. Same as `company-os connect CLIENT`. |
-| `company-os mcp connectors list\|show ID\|resources ID\|prompts ID` | Read host-owned connector state. |
-| `company-os mcp connectors enable\|disable ID --confirm [--idempotency-key KEY]` | Request a governed connector change; prints the host's receipt or refusal. |
-| `company-os mcp serve --stdio` | Serve this session's read-only tools over MCP stdio. Stdout carries protocol data only. |
+| Command                                                                          | Purpose                                                                                 |
+| -------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| `company-os mcp [status]`                                                        | Verify the company, host, CLI grant, MCP tools, and connectors.                         |
+| `company-os mcp doctor [--client omp]`                                           | Show each read-only connection check. Exits nonzero on a failed check.                  |
+| `company-os mcp tools [--search QUERY]`                                          | List the tools this session actually exposes.                                           |
+| `company-os mcp connect CLIENT`                                                  | Configure a client. Same as `company-os connect CLIENT`.                                |
+| `company-os mcp connectors list\|show ID\|resources ID\|prompts ID`              | Read host-owned connector state.                                                        |
+| `company-os mcp connectors enable\|disable ID --confirm [--idempotency-key KEY]` | Request a governed connector change; prints the host's receipt or refusal.              |
+| `company-os mcp serve --stdio`                                                   | Serve this session's read-only tools over MCP stdio. Stdout carries protocol data only. |
 
 Flags: `--company-id UUID` on every subcommand except `serve` and `connect`; `--json` on the rest; `--table` and
 `--quiet` on `tools` and `connectors list` (`--quiet` prints tool names or

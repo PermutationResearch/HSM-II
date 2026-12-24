@@ -1,8 +1,8 @@
 /* Company OS cockpit and Today. Tern leaves `el` buttons with the user
    agent's look, which reads as plain text on the dark surface; give the
    refresh control a chip shape that matches Tern's badges. */
-[data-surface='plugin.companyos.readiness'] button,
-[data-surface='plugin.companyos.today'] button {
+[data-surface="plugin.companyos.readiness"] button,
+[data-surface="plugin.companyos.today"] button {
   height: 22px;
   padding: 0 10px;
   border: 0;
@@ -14,7 +14,7 @@
   cursor: pointer;
 }
 
-[data-surface='plugin.companyos.readiness'] button:hover,
-[data-surface='plugin.companyos.today'] button:hover {
+[data-surface="plugin.companyos.readiness"] button:hover,
+[data-surface="plugin.companyos.today"] button:hover {
   box-shadow: inset 0 0 0 1px var(--accent);
 }
