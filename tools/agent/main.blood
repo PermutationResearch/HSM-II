@@ -741,6 +741,49 @@ priv enum Command {
         @cli.Command(short: "j")
         json: bool = false,
     },
+    /// Rewrite text files densely, saying what a draft would lose.
+    Compress {
+        @cli.Command(positional: true)
+        files: Vec<str>,
+        @cli.Command(short: "o", help: "Write here instead of printing (one file)")
+        out: str = "",
+        @cli.Command(short: "i", long: "in-place", help: "Replace each file with its approved text")
+        in_place: bool = false,
+        @cli.Command(short: "r", help: "Drafts per file before giving up")
+        rounds: u64 = 3,
+        @cli.Command(short: "n", help: "Files at once; they are done one after another")
+        agents: u64 = 1,
+        @cli.Command(short: "m")
+        model: str = "",
+        url: str = "http://127.0.0.1:11434/v1",
+    },
+    /// The rules watched for while the model writes: list, test SNIPPET, scan FOLDER.
+    Ttsr {
+        @cli.Command(positional: true)
+        what: str = "list",
+        @cli.Command(positional: true, help: "Text to test, or the folder to scan")
+        snippet: str = "",
+        @cli.Command(help: "For test: a file with the text, or - for stdin")
+        file: str = "",
+        @cli.Command(short: "r", help: "Only the rule of this file")
+        rule: str = "",
+        json: bool = false,
+        @cli.Command(short: "v", help: "Say each rule, hit or not")
+        verbose: bool = false,
+        max_bytes: u64 = 1048576,
+    },
+    /// Find code that does what you describe, judged by a model (also `find`).
+    Seek {
+        @cli.Command(positional: true)
+        query: str,
+        @cli.Command(positional: true)
+        path: str = "",
+        @cli.Command(short: "k")
+        keyword: Vec<str> = [],
+        json: bool = false,
+        model: str = "",
+        url: str = "http://127.0.0.1:11434/v1",
+    },
     /// The kinds of helper (`list`), and their files written out to change (`unpack`).
     Agents {
         @cli.Command(positional: true, help: "unpack")
@@ -955,6 +998,9 @@ priv fn run(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.S
             manage_kinds(if what.is_empty() { "list" } else { what.clone() }, if !dir.is_empty() { dir.clone() } else if project { std.path.join(std.sys.Fs.resolve(".")?, ".agent/agents") } else { "" }, force, json)?
         },
         .Shim { program, args } => start_shim(program, args)?,
+        .Compress { files, out, in_place, rounds, agents: _, model, url } => start_compress_files(StartPress { files: [f.clone() for f in files], out: out.clone(), in_place, rounds, model: model.clone(), url: url.clone(), me: me.clone() })?,
+        .Ttsr { what, snippet, file, rule, json, verbose, max_bytes } => start_ttsr(StartRules { what: what.clone(), snippet: snippet.clone(), file: file.clone(), rule: rule.clone(), json, verbose, max_bytes })?,
+        .Seek { query, path, keyword, json, model, url } => start_find(query, path, [k.clone() for k in keyword], json, model, url, me)?,
         .Predict { text, dir } => predict(std.sys.Fs.resolve(dir)?, text)?,
         .TinyModels { what, model, json } => tiny_models(what, model, json)?,
         .Say { text, file, voice, speed, out } => say_aloud(text, file, voice, speed, out)?,

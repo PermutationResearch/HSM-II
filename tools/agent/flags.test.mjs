@@ -1,6 +1,6 @@
 // omp's flags for `chat` and `ask`: what each changes in what the model is sent.
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { once } from "node:events";
 import {
   existsSync,
@@ -26,6 +26,10 @@ async function lab(t) {
     got.push({ head: req.headers, body: JSON.parse(text) });
     res.setHeader("content-type", "text/event-stream");
     const delta = thinks.calls.shift();
+    if (delta && !got.at(-1).body.stream) {
+      res.setHeader("content-type", "application/json");
+      return res.end(JSON.stringify({ choices: [{ message: delta, finish_reason: "stop" }] }));
+    }
     if (delta)
       return res.end(
         `data: ${JSON.stringify({ choices: [{ delta, finish_reason: "tool_calls" }] })}\n\ndata: [DONE]\n\n`,
@@ -385,4 +389,30 @@ test("commit asks the model to commit, with the context, and a dry run changes n
   assert.match(l.sent(), /Commit nothing/);
   assert.ok(!existsSync(join(l.work, "made.txt")));
   assert.equal((await l.run(["commit", "--legacy"])).code, 2);
+});
+
+test("compress writes only a draft that lost nothing", async (t) => {
+  const l = await lab(t);
+  const file = join(l.work, "long.md");
+  writeFileSync(file, "please, if you would be so kind, keep PORT 8080\n");
+  const say = (content) => ({ content });
+  l.thinks.calls.push(say("PORT 8080"), say("NOTHING"));
+  const ran = await l.run(["compress", "long.md", "--model", "stand/m", "-i"]);
+  assert.equal(ran.code, 0, ran.err);
+  assert.equal(readFileSync(file, "utf8"), "PORT 8080\n");
+  l.thinks.calls.push(say("PORT"), say("the number 8080"));
+  const lost = await l.run(["compress", "long.md", "--model", "stand/m", "-i", "-r", "1"]);
+  assert.equal(lost.code, 1);
+  assert.match(lost.err, /not approved[^]*8080/);
+  assert.equal(readFileSync(file, "utf8"), "PORT 8080\n");
+});
+
+test("find judges passages with the model", async (t) => {
+  const l = await lab(t);
+  execFileSync("git", ["init", "-q"], { cwd: l.work });
+  writeFileSync(join(l.work, "retry.js"), "function retryRequest() {}\n");
+  l.thinks.calls.push({ content: '{"1":0.9}' });
+  const r = await l.run(["find", "retryRequest", "--model", "stand/m", "-q"]);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /1 hit[^]*retry\.js/);
 });

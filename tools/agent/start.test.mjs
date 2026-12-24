@@ -230,3 +230,23 @@ test("bash, sh and zsh run with their own arguments and exit codes", (t) => {
   assert.equal(out.status, 3);
   assert.equal(l.run(["sh", "-c", "echo hi"]).stdout, "hi\n");
 });
+
+test("ttsr lists, tests and scans the watched rules", (t) => {
+  const l = lab(t);
+  execFileSync("git", ["init", "-q"], { cwd: l.src });
+  const rule = join(l.root, "r.md");
+  writeFileSync(rule, "---\ncondition: unwrap\\(\\)\n---\nDo not unwrap.\n");
+  writeFileSync(join(l.src, "a.rs"), "let x = 1;\nlet y = z.unwrap();\n");
+  assert.match(l.run(["ttsr", "list", "-r", rule]).stdout, /unwrap.*Do not unwrap/);
+  const hit = JSON.parse(l.run(["ttsr", "test", "a.unwrap()", "-r", rule, "--json"]).stdout);
+  assert.equal(hit.triggered.length, 1);
+  assert.equal(l.run(["ttsr", "test", "fine", "-r", rule]).stdout, "");
+  assert.match(l.run(["ttsr", "test", "--file", "a.rs", "-r", rule]).stdout, /^hit/);
+  assert.equal(l.run(["ttsr", "scan", "-r", rule]).stdout, "a.rs:2: unwrap\\(\\)\n");
+});
+
+test("render prints a session's transcript", (t) => {
+  const l = lab(t);
+  assert.match(l.run(["render", "chat-none"]).stderr, /chat-none/);
+  assert.equal(l.run(["render", "--plain"]).status, 2);
+});

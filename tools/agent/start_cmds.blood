@@ -193,6 +193,9 @@ pub fn start_alias(args: [str]) -> Option<Vec<str>> {
         "session" => return .Some(start_session_words(args)),
         "bash" | "sh" | "zsh" => ["shim", args[0].clone(), "--"],
         "commit" => return .Some(start_commit_words(rest)),
+        // We ask no Spotlight, print no progress, and judge with our own model.
+        "find" => return .Some(start_find_words(rest)),
+        "render" => return .Some(start_render_words(rest)),
         "acp" => ["chat", "--acp"],
         "anonymize" => ["sessions", "anonymize"],
         "share" => ["sessions", "share"],
@@ -262,5 +265,20 @@ priv fn start_commit_words(args: [str]) -> Vec<str> {
     let out: Vec<str> = ["chat", "--fleeting", "--approve=${if dry { "always" } else { "never" }}", "--say=$said"]
     if push && !dry { out.push("--network=all") }
     if !model.is_empty() { out.push("--model=$model") }
+    out
+}
+
+/// We ask no Spotlight, print no progress, and judge with our own model.
+priv fn start_find_words(rest: [str]) -> Vec<str> {
+    let out: Vec<str> = ["seek"]
+    for r in rest { if r != "-q" && r != "--quiet" && r != "--no-spotlight" && r != "--offline" { out.push(r.clone()) } }
+    out
+}
+
+/// A session's transcript, the latest if none is named.
+priv fn start_render_words(rest: [str]) -> Vec<str> {
+    let out: Vec<str> = ["sessions", "show"]
+    if rest.is_empty() || rest[0].starts_with("-") { out.push("last") }
+    for r in rest { if r != "--plain" { out.push(r.clone()) } }
     out
 }
