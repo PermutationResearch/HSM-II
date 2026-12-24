@@ -15,6 +15,8 @@ priv fn in_group(v: std.json.Value, group: str, key: str) -> Option<std.json.Val
 }
 
 pub fn Settings.part(s: Settings, group: str, key: str) -> Option<std.json.Value> {
+    // A flag or `--config` of this run comes before every file.
+    if s.for_run(group, key) is .Some(v) { return .Some(v.clone()) }
     if in_group(s.profile, group, key) is .Some(v) { return .Some(v.clone()) }
     if one_of(OPEN_GROUPS, group) && in_group(s.project, group, key) is .Some(v) { return .Some(v.clone()) }
     in_group(s.own, group, key)

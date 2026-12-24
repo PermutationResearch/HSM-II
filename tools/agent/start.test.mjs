@@ -1,6 +1,6 @@
 // omp's small commands: config, read, grep, worktree and mv.
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -31,7 +31,7 @@ function lab(t) {
   };
   const run = (args, more = {}) =>
     spawnSync(BIN, args, { cwd: src, encoding: "utf8", env: { ...env, ...more } });
-  return { root, src, run };
+  return { root, src, run, env };
 }
 
 test("config takes omp's actions", (t) => {
@@ -230,4 +230,129 @@ test("bash, sh and zsh run with their own arguments and exit codes", (t) => {
   assert.equal(out.stdout, "name --flag\n", out.stderr);
   assert.equal(out.status, 3);
   assert.equal(l.run(["sh", "-c", "echo hi"]).stdout, "hi\n");
+});
+
+test("ttsr lists, tests and scans the watched rules", (t) => {
+  const l = lab(t);
+  execFileSync("git", ["init", "-q"], { cwd: l.src });
+  const rule = join(l.root, "r.md");
+  writeFileSync(rule, "---\ncondition: unwrap\\(\\)\n---\nDo not unwrap.\n");
+  writeFileSync(join(l.src, "a.rs"), "let x = 1;\nlet y = z.unwrap();\n");
+  assert.match(l.run(["ttsr", "list", "-r", rule]).stdout, /unwrap.*Do not unwrap/);
+  const hit = JSON.parse(l.run(["ttsr", "test", "a.unwrap()", "-r", rule, "--json"]).stdout);
+  assert.equal(hit.triggered.length, 1);
+  assert.equal(l.run(["ttsr", "test", "fine", "-r", rule]).stdout, "");
+  assert.match(l.run(["ttsr", "test", "--file", "a.rs", "-r", rule]).stdout, /^hit/);
+  assert.equal(l.run(["ttsr", "scan", "-r", rule]).stdout, "a.rs:2: unwrap\\(\\)\n");
+});
+
+test("render prints a session's transcript", (t) => {
+  const l = lab(t);
+  assert.match(l.run(["render", "chat-none"]).stderr, /chat-none/);
+  assert.equal(l.run(["render", "--plain"]).status, 2);
+});
+
+test("update --check says how far behind the source is", (t) => {
+  const l = lab(t);
+  const git = (cwd, ...a) =>
+    execFileSync("git", ["-c", "user.name=a", "-c", "user.email=a@b", ...a], {
+      cwd,
+      stdio: "pipe",
+    });
+  const from = join(l.root, "from");
+  mkdirSync(from);
+  git(from, "init", "-q");
+  writeFileSync(join(from, "package.blood"), "x");
+  git(from, "add", "package.blood");
+  git(from, "commit", "-qm", "one");
+  git(l.root, "clone", "-q", from, "clone");
+  const at = join(l.root, "clone");
+  assert.equal(l.run(["update", at, "--check"]).stdout, "up to date\n");
+  git(from, "commit", "-qm", "two", "--allow-empty");
+  assert.match(l.run(["update", at, "-c"]).stdout, /^1 new commits/);
+});
+
+test("omp's short and other names for shell, stats and share", (t) => {
+  const l = lab(t);
+  mkdirSync(join(l.src, "in"));
+  assert.match(l.run(["shell", "-C", "in", "--run", "pwd"]).stdout, /\/in\r?\n$/);
+  assert.equal(l.run(["stats", "--summary"]).status, 0);
+  assert.match(l.run(["share", "chat-none", "--gist"]).stderr, /chat-none|terminal/);
+});
+
+test("clip keeps the file here unless a server is set and someone says yes", async (t) => {
+  const l = lab(t);
+  const file = join(l.root, "rec");
+  writeFileSync(file, "hello from the recording\n");
+  assert.match(l.run(["clip", file]).stdout, /rec\nit was not uploaded/);
+  const no = l.run(["clip", file, "--server", "https://clips.example"]);
+  assert.match(no.stderr, /needs a person/);
+  assert.match(l.run(["clip"]).stderr, /nothing is recorded/);
+});
+
+test("clip uploads to our relay after yes", async (t) => {
+  const l = lab(t);
+  const port = 20000 + Math.floor(Math.random() * 20000);
+  const relay = spawn(BIN, ["relay", "--bind", `127.0.0.1:${port}`], {
+    env: l.env,
+    stdio: "ignore",
+  });
+  t.after(() => relay.kill());
+  const url = `http://127.0.0.1:${port}`;
+  for (let i = 0; i < 100 && !(await fetch(`${url}/healthz`).catch(() => null)); i++)
+    await new Promise((r) => setTimeout(r, 50));
+  const file = join(l.root, "rec");
+  writeFileSync(file, "hello from the recording\n");
+  const out = execFileSync(
+    "script",
+    ["-qec", `${BIN} clip ${file} --server ${url} -t Demo`, "/dev/null"],
+    {
+      env: l.env,
+      input: "yes\n",
+      encoding: "utf8",
+    },
+  );
+  const at = out.match(/http:\/\/127\.0\.0\.1:\d+\/clips\/[0-9a-f]{32}/)[0];
+  assert.equal(await (await fetch(at)).text(), "Demo\nhello from the recording\n");
+});
+
+test("dry-balance shows how chats spread over a provider's keys", (t) => {
+  const l = lab(t);
+  const env = { AGENT_API_KEY: "sk-one" };
+  const r = l.run(["dry-balance", "stand/m", "--json", "--count", "10"], env);
+  assert.equal(r.status, 0, r.stderr);
+  assert.doesNotMatch(r.stdout, /sk-one/);
+  const got = JSON.parse(r.stdout);
+  assert.equal(
+    got.accounts.reduce((n, a) => n + a.sessions, 0),
+    10,
+  );
+});
+
+test("dry-balance spreads chats over the stored accounts", (t) => {
+  const l = lab(t);
+  mkdirSync(join(l.root, "config"), { recursive: true });
+  writeFileSync(
+    join(l.root, "config/config.json"),
+    JSON.stringify({ providers: { loc: { url: "http://127.0.0.1:9/v1", accounts: ["a", "b"] } } }),
+  );
+  const env = { HOME: l.root };
+  for (const name of ["a", "b"]) {
+    const added = spawnSync(BIN, ["key", "add", "loc", name], {
+      cwd: l.src,
+      env: { ...l.env, ...env },
+      input: `sk-${name}\n`,
+      encoding: "utf8",
+    });
+    assert.equal(added.status, 0, added.stderr);
+  }
+  const got = JSON.parse(l.run(["dry-balance", "loc/m", "--json"], env).stdout);
+  assert.deepEqual(
+    got.accounts.map((a) => a.account),
+    ["a", "b"],
+  );
+  assert.ok(
+    got.accounts.every((a) => a.sessions > 20),
+    JSON.stringify(got),
+  );
 });

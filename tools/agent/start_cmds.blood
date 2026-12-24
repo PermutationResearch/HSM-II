@@ -193,9 +193,13 @@ pub fn start_alias(args: [str]) -> Option<Vec<str>> {
         "session" => return .Some(start_session_words(args)),
         "bash" | "sh" | "zsh" => ["shim", args[0].clone(), "--"],
         "commit" => return .Some(start_commit_words(rest)),
+        // We ask no Spotlight, print no progress, and judge with our own model.
+        "find" => return .Some(start_find_words(rest)),
+        "render" => return .Some(start_render_words(rest)),
         "acp" => ["chat", "--acp"],
         "anonymize" => ["sessions", "anonymize"],
-        "share" => ["sessions", "share"],
+        // Ours always goes to a secret gist, which is what `--gist` asks.
+        "share" => return .Some(start_share_words(rest)),
         "play" => ["sessions", "play"],
         // The same numbers under omp's names.
         "bench" => return .Some(start_renamed(args, [("--runs", "--times"), ("--prefill-bytes", "--bytes"), ("--cache-prefix-file", "--prefix")])),
@@ -262,5 +266,45 @@ priv fn start_commit_words(args: [str]) -> Vec<str> {
     let out: Vec<str> = ["chat", "--fleeting", "--approve=${if dry { "always" } else { "never" }}", "--say=$said"]
     if push && !dry { out.push("--network=all") }
     if !model.is_empty() { out.push("--model=$model") }
+    out
+}
+
+/// We ask no Spotlight, print no progress, and judge with our own model.
+priv fn start_find_words(rest: [str]) -> Vec<str> {
+    let out: Vec<str> = ["seek"]
+    for r in rest { if r != "-q" && r != "--quiet" && r != "--no-spotlight" && r != "--offline" { out.push(r.clone()) } }
+    out
+}
+
+/// A session's transcript, the latest if none is named.
+priv fn start_render_words(rest: [str]) -> Vec<str> {
+    let out: Vec<str> = ["sessions", "show"]
+    if rest.is_empty() || rest[0].starts_with("-") { out.push("last") }
+    for r in rest { if r != "--plain" { out.push(r.clone()) } }
+    out
+}
+
+/// `agent update --check`: how many commits the source is behind, and nothing
+/// is changed but what Git has fetched.
+pub fn start_behind(source: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let _ = start_git(source, ["fetch", "--quiet"])?
+    let n = std.text.trim(start_git(source, ["rev-list", "--count", "HEAD..@{u}"])?)
+    std.sys.Stdio.write_out(if n == "0" { "up to date\n" } else { "$n new commits; `agent update` builds them\n" })?
+    0
+}
+
+priv fn start_git(source: str, words: [str]) -> str needs { Machine } fails { Failed, std.sys.IoError } {
+    let cmd = std.sys.command("git")
+    std.sys.arg(mut cmd, "-C")
+    std.sys.arg(mut cmd, source)
+    for w in words { std.sys.arg(mut cmd, w) }
+    let ran = talk(cmd, "")?
+    if ran.code != 0 { fail Failed { why: "git: ${clip(std.text.trim(ran.note), 1_000)}" } }
+    ran.text.clone()
+}
+
+priv fn start_share_words(rest: [str]) -> Vec<str> {
+    let out: Vec<str> = ["sessions", "share"]
+    for r in rest { if r != "--gist" { out.push(r.clone()) } }
     out
 }

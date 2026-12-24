@@ -181,6 +181,14 @@ priv fn rule_for_agent(text: str) -> bool needs { std.sys.Env } {
 }
 
 /// One value from the head of a file.
+/// One rule of a file that has a `condition`, whoever it is for.
+pub fn rule_file(path: str) -> Option<Watch> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) ?? return .None
+    let when = std.text.trim_matches(head_value(text, "condition"), "'")
+    if when.is_empty() { return .None }
+    .Some(Watch { when: std.text.replace(when, "\\\\", "\\"), say: "A rule of $path: ${clip(std.text.trim(body_of(text)), LONGEST_GUIDE)}" })
+}
+
 /// The rules of packs that have a `condition`, as patterns and what to say.
 pub fn pack_watches(root: str) -> Vec<Watch> needs { std.sys.Fs, std.sys.Env } {
     let out: Vec<Watch> = []

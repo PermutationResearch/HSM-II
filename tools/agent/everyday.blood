@@ -145,9 +145,10 @@ pub fn setup() -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.Io
 }
 
 /// `agent update`: the newest source, built, in place of this program.
-pub fn update(from: str, me: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+pub fn update(from: str, check: bool, me: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
     let source = if from.is_empty() { std.path.parent(std.sys.Fs.resolve(me)?) ?? "." } else { std.sys.Fs.resolve(from)? }
     if !(std.sys.Fs.exists(std.path.join(source, "package.blood"))?) { fail Failed { why: "$source does not hold the source; give the folder with it: agent update FOLDER" } }
+    if check { return start_behind(source)? }
     let own = std.sys.command("git")
     for a in ["-C", source.clone(), "pull", "--ff-only", "--quiet"] { std.sys.arg(mut own, a) }
     let pulled = talk(own, "")?
