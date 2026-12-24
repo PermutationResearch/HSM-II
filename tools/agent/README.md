@@ -453,55 +453,63 @@ with `--url`; Claude, codex and omp do not stop.
 omp's extension modules run here: TypeScript or JavaScript files with
 `export default function (pi) { ... }`. They need `bun`, or Node 22.6 or later.
 
-    agent chat . -e ./mine.ts --flag loud --flag who=Ada
+    agent chat . -e ./mine.ts --loud --who=Ada
 
 They are loaded from `-e`/`--extension`, the setting `"extensions": [FILE OR
-FOLDER]`, `~/.config/agent/extensions/`, and `omp.extensions` (or
-`pi.extensions`) in the `package.json` of an added pack. Those in a project's
-`.agent/extensions` or `.omp/extensions` load only after you say yes at a
-terminal; you are asked again when they change, and `/trust` asks again.
-**Extensions run with your rights**, like hooks, not with the limits of the
-tools. `/restart` loads them anew.
+FOLDER]`, `~/.config/agent/extensions/`, added marketplace plugins, and
+`omp.extensions` (or `pi.extensions`) in the `package.json` of an added pack.
+Those in a project's `.agent/extensions` or `.omp/extensions` load only after you
+say yes at a terminal; you are asked again when they change, and `/trust` asks
+again. **Extensions run with your rights**, like hooks, not with the limits of
+the tools. `/restart` loads them anew.
 
 One program per chat holds them. A handler has 30 seconds, not counting dialogs.
 A module that throws is reported; a `tool_call` handler that throws blocks the
 call. A module that never lets go ends the program, not the chat, and then tool
 calls it guarded are refused until `/restart`.
 
+**Guards hold everywhere tools are called**: in the chat, in the helpers of the
+`crew`, in `agent run`, and for `--engine claude`, `codex` and `omp`, which also
+get the extensions' tools. Helpers, those engines and a resumed run start a
+program of their own with what was loaded; `ctx.agent.kind` is `"sub"` in a
+helper. If a module changed since it was loaded, or the program cannot start,
+the calls it guarded are refused. `agent run` takes modules from the settings,
+the folder and packs, not from `-e`.
+
 They can use:
 
 - `registerTool` (with `pi.zod` or typebox schemas), `registerCommand`,
   `registerShortcut` (a key the chat itself uses, such as Ctrl-O, keeps its
-  meaning), `registerFlag` and `getFlag`. A flag is given as
+  meaning), `registerFlag` and `getFlag`. A flag is given as `--NAME[=VALUE]`,
   `--flag NAME[=VALUE]` or in the setting `"flags": {NAME: VALUE}`.
-- The events `session_start`, `session_shutdown`, `session_before_shutdown`,
-  `input`, `before_agent_start`, `context`, `agent_start`, `agent_end`,
-  `session_stop`, `turn_start`, `turn_end`, `assistant_message`, `message_end`,
-  `tool_call`, `tool_result`, `tool_execution_start`, `tool_execution_update`,
-  `tool_execution_end`, `tool_approval_requested`, `tool_approval_resolved`,
-  `session_before_compact`, `session_compact`, `session_before_switch`,
-  `session_switch`, `session_before_branch`, `session_branch`,
-  `session_before_tree`, `session_tree`, `before_subagent_spawn`.
-- `ctx.ui`: `notify`, `confirm`, `select`, `input`, `editor` (one line),
-  `setStatus`, `setWidget` (lines of text, shown once), `setTitle`.
+- omp's events of the session, the turn, messages, tools, approval, the model
+  request and its answer, summing up, retries, fallbacks, watch rules, modes,
+  the goal, MCP notifications and `!` commands.
+- `ctx.ui`: `notify`, `confirm`, `select`, `input`, `editor` (lines, with a
+  prefill), `setStatus`, `setTitle`, `setWidget`, `setHeader` and `setFooter`
+  (which stay above the status line), and `custom` with a component that renders
+  lines and takes keys.
 - `sendMessage`, `sendUserMessage`, `appendEntry`, `exec`, the active and all
   tools, `getCommands`, the session name, `setModel`, `setThinkingLevel`, and of
   `ctx`: `cwd`, `sessionManager` (to read), `model`, `models`,
   `getContextUsage`, `compact`, `isIdle`, `abort`, `shutdown`, `newSession`,
-  `reload`, timers and `resolveToolApproval` (inside its handler).
-- `registerProvider` with `baseUrl`, `apiKey` and `models`, or `streamSimple`
-  for a transport of its own; `registerTodoBackend` (chosen by
-  `"todo": {"backend": ID}`); `registerMessageRenderer` that returns text.
+  `switchSession`, `branch`, `navigateTree`, `reload`, timers and
+  `resolveToolApproval`, also later than the handler.
+- `registerProvider` with `baseUrl`, `apiKey` and `models` or
+  `fetchDynamicModels`, or `streamSimple` for a transport of its own;
+  `registerTodoBackend` (chosen by `"todo": {"backend": ID}`);
+  `registerMessageRenderer` that returns text.
+- `@oh-my-pi/pi-coding-agent`, `@oh-my-pi/pi-ai`, `@sinclair/typebox` and, of
+  `@oh-my-pi/pi-tui`, `Text`, `Spacer`, `Container`, `Key`, `matchesKey`,
+  `visibleWidth` and `truncateToWidth` can be imported.
 
 Without a terminal, `ctx.hasUI` is false and dialogs answer nothing.
 
-Not here: omp's own screen parts (JSX, components, `ctx.ui.custom`, live voice),
-`switchSession`, `branch` and `navigateTree`, models fetched by the provider
-itself (`fetchDynamicModels`), and events not listed above. With `--engine`
-other than the local one, the other program runs its own tools, so the tools of
-extensions are not offered there. A model served by `streamSimple` answers in the
-chat only, not for summaries or helpers. Helpers of the `crew` and `agent run` do not
-load extensions, so a `tool_call` guard does not hold for what they do.
+Not here: JSX, the rest of pi-tui (its other components, themes, overlays) and
+live voice. There is no cache warming, agent view, link scheme or todo reminder,
+so their events never come, nor do those of plan review or `user_python`. The
+events of the model request, its answer and the stream come from the chat's own
+requests, not from helpers or runs.
 
 ### For programs and editors
 

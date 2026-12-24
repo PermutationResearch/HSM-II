@@ -92,6 +92,8 @@ priv fn Shop.check(s: Shop, name: str, j: Saved, until: i64) -> Ran needs { Mach
 /// What it takes to go on with a run later.
 @derive(std.Json)
 pub struct Saved {
+    /// Where the run was started from, whose extensions it loads.
+    pub origin: str = ""
     pub task: str
     pub check: str
     pub root: str
@@ -191,7 +193,8 @@ pub fn run_job(j: Job) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, st
     let servers = if j.servers.is_empty() { "" } else { read_servers(j.servers)? }
     let at = open_run("agent", j.dir, j.rev, j.with)?
     if !servers.is_empty() { std.sys.Fs.write_atomic(std.path.join(at.desk, "mcp.json"), servers)? }
-    let saved = Saved { task: j.task.clone(), check: j.check.clone(), root: at.root.clone(), network: j.network, engine: j.engine, model: j.model.clone(), url: j.url.clone(), e2b: j.e2b.clone(), second: j.second.clone(), helpers: j.helpers, think: think_word(j.think)?, tidy: j.tidy.clone() }
+    let origin = std.sys.Fs.resolve(if j.dir.is_empty() { "." } else { j.dir })?
+    let saved = Saved { origin, task: j.task.clone(), check: j.check.clone(), root: at.root.clone(), network: j.network, engine: j.engine, model: j.model.clone(), url: j.url.clone(), e2b: j.e2b.clone(), second: j.second.clone(), helpers: j.helpers, think: think_word(j.think)?, tidy: j.tidy.clone() }
     if !j.prepare.is_empty() {
         std.sys.Stdio.eprintln("checkout: ${at.root}")
         prepare(at.name, at.root, j.network, j.prepare, j.limits.minutes)?
@@ -251,6 +254,12 @@ priv fn status_line(state: str, said: str) -> str {
 /// Works until the check passes, or the money, the time or the progress runs
 /// out. Leaves a diff to review.
 priv fn work(name: str, given: Saved, again: bool, limits: Limits, me: str, say: str = "") -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let host: std.sync.Shared<std.sync.Mutex<Hosted>> = std.sync.Shared.new_mutex(Hosted {})
+    defer std.sync.Shared.release_mutex_with(move host) { move h => ext_drop(move h) }
+    provide { Addons.Held(host) } { worked(name, given, again, limits, me, say)? }
+}
+
+priv fn worked(name: str, given: Saved, again: bool, limits: Limits, me: str, say: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
     let j = given.clone()
     let until = std.sys.Clock.wall().ns + limits.minutes.to_i64() * 60_000_000_000
     let desk = desk_of(name)
@@ -269,6 +278,13 @@ priv fn work(name: str, given: Saved, again: bool, limits: Limits, me: str, say:
     }
     let mind = Mind { engine: j.engine, model: j.model.clone(), url: j.url.clone(), rules: rules_for(j.root, j.check, j.e2b), desk: desk.clone(), me: me.clone(), think: j.think.clone() }
     keep(desk, j)?
+    // Its modules guard what this run does, as they would a chat.
+    if again { ext_join(desk, desk, j.root, "")? } else {
+        let _ = ext_load(desk, j.root, [], [], false, j.origin)?
+        if Addons.on() { let _ = ext_emit(desk, "session_start", "{}")? }
+    }
+    defer { let _ = try ext_leave(desk) }
+    for line in ext_said(desk) { std.sys.Stdio.eprintln(plain(line)) }
 
     tell("working", j.task)
     // The model starts from what is wrong now, not from having to find it out.

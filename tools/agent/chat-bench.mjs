@@ -34,6 +34,12 @@ export async function lab(t, steps) {
     if (step.status) return res.writeHead(step.status).end(step.body ?? "no");
     if (!body.stream) {
       const message = { role: "assistant", content: step.say ?? "" };
+      if (step.calls)
+        message.tool_calls = step.calls.map(([name, args], index) => ({
+          id: `c${index}`,
+          type: "function",
+          function: { name, arguments: JSON.stringify(args) },
+        }));
       return res.end(JSON.stringify({ choices: [{ message, finish_reason: "stop" }] }));
     }
     res.writeHead(200, { "content-type": "text/event-stream" });

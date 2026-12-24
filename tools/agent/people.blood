@@ -9,6 +9,13 @@ pub struct Ask {
     pub choices: Vec<str> = []
     /// Instead of a question: the job that gets the keyboard until it ends.
     pub job: str = ""
+    /// For `editor`, what the line starts with.
+    pub prefill: str = ""
+    /// The approval a module may answer in the person's place.
+    pub approval: str = ""
+    /// For `custom`, what a module drew, and which drawing of it.
+    pub lines: Vec<str> = []
+    pub frame: u64 = 0
 }
 
 /// Whoever is there to answer. In a chat that is the person at the terminal,
@@ -70,7 +77,7 @@ pub fn letters(at: str) -> Vec<(str, Ask)> needs { std.sys.Fs } {
 }
 
 /// The person at this terminal, whose keys `typed` keeps.
-pub layer Person.Here(folder: view std.sync.Shared<std.sync.Mutex<str>>, typed: view std.sync.Shared<std.sync.Mutex<Vec<u8>>>): Person needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc } {
+pub layer Person.Here(folder: view std.sync.Shared<std.sync.Mutex<str>>, typed: view std.sync.Shared<std.sync.Mutex<Vec<u8>>>): Person needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, Addons } {
     fn there() -> bool { true }
     fn ask(q: Ask) -> Option<str> {
         let at = ""
@@ -121,8 +128,9 @@ priv fn first_sent(mut keys: Vec<u8>) -> Option<str> {
 /// Shows a question and waits. The first keys of the answer are what the
 /// person types from now on: what was typed before was not meant for it. If the
 /// chat is shared, a guest may answer first.
-priv fn put_question(q: Ask, typed: view std.sync.Shared<std.sync.Mutex<Vec<u8>>>, at: str) -> Option<str> needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc } {
+priv fn put_question(q: Ask, typed: view std.sync.Shared<std.sync.Mutex<Vec<u8>>>, at: str) -> Option<str> needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, Addons } {
     if !q.job.is_empty() { lend_keys(q.job, q.text); return .Some("done") }
+    if q.kind == "custom" { return give_keys(q) }
     let show: str = "\r\x1b[2K\x1b[33m?\x1b[0m ${std.text.replace(plain(q.text), "\n", "\r\n  ")}\r\n"
     for k in 0..q.choices.len() { show.push("  ${k + 1}  ${plain(q.choices[k])}\r\n") }
     show.push(if q.kind == "allow" { "\x1b[2m  y yes · a always this · n no, or say why not\x1b[0m\r\n" } else if q.choices.is_empty() { "" } else { "\x1b[2m  a number, or your own words\x1b[0m\r\n" })
@@ -135,6 +143,7 @@ priv fn put_question(q: Ask, typed: view std.sync.Shared<std.sync.Mutex<Vec<u8>>
         let _ = try std.sys.Fs.write_atomic(open, std.json.encode(Fed { kind: "question", text: q.text.clone(), tool: q.kind.clone(), id: "${std.sys.Clock.wall().ns}", choices: q.choices.clone() }))
     }
     let line = Line.with([])
+    if q.kind == "editor" { line.text = q.prefill.clone(); line.at = line.text.len() }
     let said: Option<str> = .None
     let up: u64 = 0
     while true {
@@ -148,13 +157,24 @@ priv fn put_question(q: Ask, typed: view std.sync.Shared<std.sync.Mutex<Vec<u8>>
         let got = try std.sys.read_fd_within(0, "the terminal", mut bytes, 200_000_000, true)
         match got {
             .Ok(n) => if n == 0 { break },
-            .Err(e) => if e.kind is .TimedOut { line.settle(); if shared && file_text(far) is .Some(text) { said = .Some(chosen(q, std.text.trim(text))); break }; continue } else { break },
+            .Err(e) => if e.kind is .TimedOut {
+                line.settle()
+                if shared && file_text(far) is .Some(text) { said = .Some(chosen(q, std.text.trim(text))); break }
+                // A module answers in the person's place.
+                if !q.approval.is_empty() && ext_poll(q.approval, 0) is .Some(m) {
+                    Addons.note("approval ${q.approval}", text_at(m, "answer"))
+                    Addons.note("by", "extension")
+                    said = .Some(match text_at(m, "answer") { "once" => "y", "session" => "a", _ => "n" })
+                    break
+                }
+                continue
+            } else { break },
         }
         // One key is enough for leave.
         let one = std.text.from_utf8_lossy(bytes.view_of())
         if q.kind == "allow" && line.text.is_empty() && (one == "y" || one == "a") { said = .Some(one); break }
         match line.take(bytes.view_of()) {
-            .Send => { said = .Some(chosen(q, std.text.trim(line.text))); break },
+            .Send => { said = .Some(if q.kind == "editor" { line.text.clone() } else { chosen(q, std.text.trim(line.text)) }); break },
             // Ctrl-C and Ctrl-D: no, and the work stops at the next look.
             .Quit | .Drop => { std.sync.Shared.with_mutex(typed) { mut t => { t.push(3) } }; break },
             _ => {},
@@ -167,6 +187,41 @@ priv fn put_question(q: Ask, typed: view std.sync.Shared<std.sync.Mutex<Vec<u8>>
 
 /// Connects the keyboard and the screen to a job with a terminal of its own.
 /// Ctrl-] stops it; every other key is for the job.
+/// Draws the lines of a module and gives back the next keys typed, or none for
+/// Ctrl-C. A module may draw anew while we wait, or be done.
+priv fn give_keys(q: Ask) -> Option<str> needs { std.sys.Stdio, std.os.Libc, Addons } {
+    let lines: Vec<str> = [plain(l) for l in q.lines]
+    let got: Option<str> = .None
+    while true {
+        if (try std.sys.Stdio.write_out("\r\x1b[J${std.text.join(lines, "\r\n")}\r\n")) is .Err(_) { break }
+        let drawn = std.num.max(lines.len(), 1)
+        let bytes = std.bytes.Bytes.new()
+        let fresh = false
+        while !fresh {
+            match (try std.sys.read_fd_within(0, "the terminal", mut bytes, 100_000_000, true)) {
+                .Ok(n) => {
+                    let keys = std.text.from_utf8_lossy(bytes.view_of())
+                    got = if n == 0 || keys == "\u{3}" { .None } else { .Some(keys) }
+                    break
+                },
+                .Err(e) => {
+                    if !(e.kind is .TimedOut) { break }
+                    if ext_poll("", q.frame) is .Some(m) {
+                        lines = []
+                        for l in parts_of(dig(m, ["lines"])) { lines.push(plain(l.as_str() ?? "")) }
+                        fresh = true
+                        // Done without a key: an empty one lets the module end.
+                        if (dig(m, ["over"]).as_bool() ?? false) { got = .Some(""); fresh = false; break }
+                    }
+                },
+            }
+        }
+        let _ = try std.sys.Stdio.write_out("\x1b[${drawn}A\r\x1b[J")
+        if !fresh { break }
+    }
+    got
+}
+
 priv fn lend_keys(base: str, command: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc } {
     let _ = try std.sys.Stdio.write_out("\r\x1b[2K\x1b[2m› ${std.text.replace(plain(command), "\n", "\r\n  ")}\r\n  your keys go to it · Ctrl-] stops it\x1b[0m\x07\r\n")
     let shown: u64 = 0
@@ -287,7 +342,7 @@ pub fn Shop.permit(s: Shop, name: str, input: str) needs { Machine } fails { Fai
     }
     let shown = if name == "bash" { "Run: $line" } else if name == "ssh" { "Run on ${text_at(v, "host")}: $line" } else { "$name ${clip(if text_at(v, "path").is_empty() { input } else { text_at(v, "path") }, 600)}" }
     let given: Option<str> = if Person.there() { ext_approval(s.desk(), name, input, shown)? } else { .None }
-    let said = match given { .Some(a) => a.clone(), .None => Person.ask(Ask { kind: "allow", text: shown }) ?? fail Failed { why: "Not done: this needs the person's leave, and there is nobody to give it" } }
+    let said = match given { .Some(a) => a.clone(), .None => Person.ask(Ask { kind: "allow", text: shown, approval: Addons.noted("asking") }) ?? fail Failed { why: "Not done: this needs the person's leave, and there is nobody to give it" } }
     let word = std.text.lower(std.text.trim(said))
     if given is .None && Person.there() { ext_approved(s.desk(), name, input, word == "y" || word == "yes" || word == "a" || word == "always")? }
     if word == "y" || word == "yes" { return }

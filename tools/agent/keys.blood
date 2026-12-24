@@ -76,7 +76,11 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
             }
             if help.emoji && offers.is_empty() && word.len() > 2 && word.starts_with(":") { for e in EMOJI { if e.starts_with(word) && extra.len() < 6 { extra.push("  $DIM$e$OFF") } } }
             for k in 0..offers.len() { extra.push(if k + 1 == turn { "› ${plain(first_columns(offers[k], cols - 3))}" } else { "  $DIM${plain(first_columns(offers[k], cols - 3))}$OFF" }) }
-            if !foot.is_empty() || line.normal { extra.push("$DIM${if line.normal { "NORMAL  " } else { "" }}${plain(first_columns(foot, cols - 9))}$OFF") }
+            if !foot.is_empty() || line.normal {
+                // Above the status, the widgets of extensions, one a line.
+                let rows = std.text.split(foot, "\n")
+                for k in 0..rows.len() { extra.push("$DIM${if line.normal && k + 1 == rows.len() { "NORMAL  " } else { "" }}${plain(first_columns(rows[k], cols - 9))}$OFF") }
+            }
             if last - first + extra.len() > most { extra = [] }
         }
         for x in extra { out.push("\r\n$x") }

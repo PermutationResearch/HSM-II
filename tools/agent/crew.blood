@@ -102,7 +102,7 @@ priv fn plain_name(name: str) -> bool {
 }
 
 @derive(std.Json)
-priv struct Task { what: str, name: str = "", kind: str = "", model: str = "", write: Option<bool> = .None, hold: bool = false }
+priv struct Task { what: str, name: str = "", kind: str = "", model: str = "", write: Option<bool> = .None, hold: bool = false, forced: str = "" }
 @derive(std.Json)
 priv struct CrewCall { action: str = "start", tasks: Vec<Task> = [], name: str = "", text: str = "", background: bool = false, seconds: u64 = 1_800 }
 
@@ -218,7 +218,7 @@ priv fn Shop.hire(s: Shop, t: Task, share: f64) -> str needs { Machine } fails {
     let models = names_in(own_part("models")?)
     if !t.model.is_empty() && !models.contains(t.model) { fail Failed { why: "there is no model ${t.model} to choose" } }
     let word = ""
-    for w in [if t.kind.is_empty() { "" } else { text_at(mine, t.kind) }, t.model.clone(), if kind.own { kind.model.clone() } else { "" }, text_at(mine, "default")] { if word.is_empty() && w != "inherit" { word = w.clone() } }
+    for w in [t.forced.clone(), if t.kind.is_empty() { "" } else { text_at(mine, t.kind) }, t.model.clone(), if kind.own { kind.model.clone() } else { "" }, text_at(mine, "default")] { if word.is_empty() && w != "inherit" { word = w.clone() } }
     let (engine, model) = s.mind_named(word)?
 
     let root = s.root.clone()
@@ -256,7 +256,7 @@ pub fn Shop.crew(s: Shop, input: str) -> str needs { Machine } fails { Failed } 
         for t in c.tasks {
             let r = ext_emit(s.desk(), "before_subagent_spawn", "{\"agent\":${std.json.encode(if t.kind.is_empty() { "task" } else { t.kind })},\"invocationKind\":\"task\",\"task\":${std.json.encode(t.what)}}")?
             let told: Option<str> = if (dig(r, ["block"]).as_bool() ?? false) { .Some(text_at(r, "reason")) } else { .None }
-            let chosen = if text_at(r, "model").is_empty() { t.clone() } else { Task { model: text_at(r, "model"), ..t.clone() } }
+            let chosen = Task { forced: text_at(r, "model"), ..t.clone() }
             let got: Result<str, Failed> = match told { .Some(why) => .Err(Failed { why: why.clone() }), .None => try s.hire(chosen, left / n.to_f64()) }
             match got { .Ok(x) => names.push(x), .Err(e) => { for x in names { s.dismiss(x) }; fail e } }
         }
@@ -431,7 +431,9 @@ pub fn run_hand(folder: str, me: str) -> u8 needs { Machine } fails { Failed, st
     defer std.sys.Fs.close_quiet(move lock)
     std.sys.Fs.lock(lock, .Exclusive)?
     let h = hand_in(folder)?
-    provide { Halt.Told(folder, h.owner) } { h.work_on(folder, me)? }
+    let host: std.sync.Shared<std.sync.Mutex<Hosted>> = std.sync.Shared.new_mutex(Hosted {})
+    defer std.sync.Shared.release_mutex_with(move host) { move h => ext_drop(move h) }
+    provide { Addons.Held(host), Halt.Told(folder, h.owner) } { h.work_on(folder, me)? }
     0
 }
 
@@ -441,6 +443,9 @@ priv fn Hand.work_on(h: Hand, folder: str, me: str) needs { Machine } fails { Fa
     let desk = std.sys.Fs.resolve(folder)?
     let shop = Shop { root: std.sys.Fs.resolve(h.root)?, scratch: std.sys.Fs.resolve(scratch)?, network: h.network, log: std.path.join(desk, "log.jsonl"), looking: !h.write, web: h.web, tools: h.tools.clone(), owner: Posix.pid(), helpers: Helpers { me: me.clone() } }
     let mind = Mind { engine: h.engine, model: h.model.clone(), url: h.url.clone(), rules: h.rules.clone(), desk: desk.clone(), me: me.clone() }
+    // What the chat loaded guards the helper, too.
+    ext_join(desk, std.path.parent(std.path.parent(desk) ?? desk) ?? desk, h.root, "task")?
+    defer { let _ = try ext_leave(desk) }
     let st = standing(folder)
     let spent: f64 = 0.0
     st.pid = Posix.pid()
