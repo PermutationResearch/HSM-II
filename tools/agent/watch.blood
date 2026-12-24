@@ -10,6 +10,13 @@ pub struct Route {
     pub content_type: str = "text/plain"
 }
 
+/// Stands where React's developer tools would, and counts what each commit
+/// rendered. A subtree React did not clone was not rendered again.
+priv const REACT_HOOK: str = r#"(()=>{if(window.__REACT_DEVTOOLS_GLOBAL_HOOK__)return;const seen=window.__agentRenders={commits:0,counts:{}};
+const named=f=>{const t=f.type;return typeof t==='function'?t.displayName||t.name||'Anonymous':t&&t.displayName};
+const walk=f=>{for(;f;f=f.sibling){const was=f.alternate;const n=named(f);if(n&&(!was||(f.flags&1)))seen.counts[n]=(seen.counts[n]||0)+1;if(!was||f.child!==was.child)walk(f.child)}};
+const renderers=new Map();window.__REACT_DEVTOOLS_GLOBAL_HOOK__={supportsFiber:true,renderers,isDisabled:false,checkDCE(){},inject(r){renderers.set(renderers.size+1,r);return renderers.size},onScheduleFiberRoot(){},onCommitFiberRoot(_,root){seen.commits++;walk(root.current)},onCommitFiberUnmount(){},onPostCommitFiberRoot(){}}})()"#
+
 /// What a chat has set for its browser, kept for tabs to come.
 @derive(std.Json)
 pub struct Prefs {
@@ -43,6 +50,8 @@ pub struct TabPrefs {
     pub init: Vec<str> = []
     pub only: Vec<str> = []
     pub insecure: bool = false
+    /// Watch React's commits in it.
+    pub react: bool = false
     /// The tab and its browser stay when the chat ends.
     pub persist: bool = false
     /// The browser context made for its limits.
@@ -126,6 +135,7 @@ priv fn Watcher.apply(mut w: Watcher, k: u64) needs { Machine } fails { Failed }
     let own = p.of_tab(w.tabs[k].home)
     if own.width > 0 { p.width = own.width; p.height = own.height; p.scale = own.scale; p.mobile = own.mobile }
     for script in own.init { p.init.push(script.clone()) }
+    if own.react { p.init.push(REACT_HOOK.clone()) }
     let _ = w.c.tell(s, "Security.setIgnoreCertificateErrors", "{\"ignore\":${own.insecure}}")?
     if p.width > 0 { let _ = w.c.tell(s, "Emulation.setDeviceMetricsOverride", "{\"width\":${p.width},\"height\":${p.height},\"deviceScaleFactor\":${p.scale},\"mobile\":${p.mobile}}")? } else { let _ = w.c.tell(s, "Emulation.clearDeviceMetricsOverride")? }
     let _ = w.c.tell(s, "Emulation.setTouchEmulationEnabled", "{\"enabled\":${p.mobile}}")?
@@ -286,20 +296,26 @@ priv fn Watcher.event(mut w: Watcher, v: std.json.Value) needs { Machine } fails
         } catch { std.sys.IoError { .. } => {} },
         "WebMCP.toolsAdded" => {
             let at = for_target(w.tabs, session)
+            for t in parts_of(dig(p, ["tools"])) { w.note("webmcp-events.jsonl", std.json.encode("added ${text_at(t, "name")}"))? }
             for t in parts_of(dig(p, ["tools"])) { w.offered.push("{\"name\":${std.json.encode(text_at(t, "name"))},\"tab\":${std.json.encode(at)},\"tool\":${t.encode()}}") }
             w.list_offered()?
         },
         "WebMCP.toolsRemoved" => {
             let at = for_target(w.tabs, session)
             for t in parts_of(dig(p, ["tools"])) {
+                w.note("webmcp-events.jsonl", std.json.encode("removed ${text_at(t, "name")}"))?
                 let mark = "{\"name\":${std.json.encode(text_at(t, "name"))},\"tab\":${std.json.encode(at)},"
                 w.offered = [o.clone() for o in w.offered if !o.starts_with(mark)]
             }
             w.list_offered()?
         },
-        "WebMCP.toolResponded" => try {
+        "WebMCP.toolInvoked" => w.note("webmcp-events.jsonl", std.json.encode("invoked ${text_at(p, "toolName")} ${clip(text_at(p, "input"), 1_000)} (${text_at(p, "invocationId")})"))?,
+        "WebMCP.toolResponded" => {
+            w.note("webmcp-events.jsonl", std.json.encode("answered ${text_at(p, "invocationId")}: ${text_at(p, "status")} ${clip(dig(p, ["output"]).encode(), 1_000)}${text_at(p, "errorText")}"))?
+            try {
             std.sys.Fs.write_atomic(std.path.join(w.folder, "webmcp-${std.path.file_name(text_at(p, "invocationId")) ?? "x"}.json"), p.encode())?
-        } catch { std.sys.IoError { .. } => {} },
+            } catch { std.sys.IoError { .. } => {} }
+        },
         "Page.screencastFrame" => {
             let _ = w.c.tell(session, "Page.screencastFrameAck", "{\"sessionId\":${dig(p, ["sessionId"]).encode()}}")?
             let data = std.enc.base64_decode_vec(std.bytes.of_str(text_at(p, "data")), .Standard) ?? return

@@ -96,7 +96,7 @@ priv fn Shop.hand_over(s: Shop, from: str, to: str) -> str needs { Machine } fai
 }
 
 pub fn lasting_action(action: str) -> bool {
-    one_of(["emulate", "init_script", "route", "unroute", "routes", "requests", "request", "clear_requests", "har", "allowed_domains", "dialogs", "downloads", "wait_download", "errors", "console", "trace_start", "trace_stop", "record_start", "record_stop", "webmcp_list", "webmcp_invoke", "profile_start", "profile_stop"], action)
+    one_of(["emulate", "init_script", "route", "unroute", "routes", "requests", "request", "clear_requests", "har", "allowed_domains", "dialogs", "downloads", "wait_download", "errors", "console", "trace_start", "trace_stop", "record_start", "record_stop", "webmcp_list", "webmcp_invoke", "webmcp_events", "react_enable", "react_renders", "profile_start", "profile_stop"], action)
 }
 
 /// The actions that keep something from one call to the next.
@@ -242,6 +242,26 @@ pub fn Shop.lasting(s: Shop, a: Act, target: str) -> str needs { Machine } fails
             let out: str = ""
             for t in s.offered(target) { let tool = dig(t, ["tool"]); out.push("${text_at(t, "name")}: ${clip(text_at(tool, "description"), 500)}  input ${clip(dig(tool, ["inputSchema"]).encode(), 1_000)}\n") }
             if out.is_empty() { "this page offers no tools (it needs a Chrome with WebMCP: browser.args --enable-features=WebMCP)" } else { out }
+        },
+        "webmcp_events" => {
+            let _ = s.order(target, "Runtime.evaluate", "{\"expression\":\"1\"}")?
+            let out: str = ""
+            for line in s.logged("webmcp-events.jsonl") { out.push("${std.json.decode<str>(line) ?? continue}\n") }
+            if a.reset { let _ = try std.sys.Fs.remove(std.path.join(folder, "webmcp-events.jsonl")) }
+            if out.is_empty() { "nothing has happened with the page's tools" } else { s.shown(out, 20_000)? }
+        },
+        "react_enable" => {
+            let t = p.of_tab(target)
+            t.target = target.clone()
+            t.react = true
+            s.keep_tab(t)?
+            let _ = s.order(target, "Page.reload")?
+            "watching React in this tab; the page was loaded again"
+        },
+        "react_renders" => {
+            let script = "(()=>{const s=window.__agentRenders;if(!s)return 'call react_enable first';const all=Object.entries(s.counts).sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0]));const out=s.commits+' commit(s)\\n'+all.map(([n,c])=>n+': '+c).join('\\n');if(${a.reset}){s.commits=0;s.counts={}}return out})()"
+            let r = s.order(target, "Runtime.evaluate", "{\"expression\":${std.json.encode(script)},\"returnByValue\":true}")?
+            s.shown(text_at(dig(r, ["result"]), "value"), 20_000)?
         },
         "webmcp_invoke" => {
             let found: Option<std.json.Value> = .None
