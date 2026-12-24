@@ -1,0 +1,137 @@
+namespace agent
+
+// The `read` tool: a path may end in a selector (`:5-20`, `:-30`, `:raw`),
+// reads are `read.defaultLimit` lines unless they say otherwise, and in the
+// hashline edit mode a file is headed `[PATH#TAG]`.
+
+priv const MOST_READ: u64 = 51_200
+priv const MOST_LINES: u64 = 3_000
+
+@derive(std.Json)
+priv struct ReadCall { path: str, from: u64 = 0, lines: u64 = 0 }
+
+/// The parts of a path's selector: which lines, and whether as they are.
+pub struct Selected { pub path: str, pub ranges: Vec<(u64, u64)>, pub tail: u64 = 0, pub raw: bool = false, pub conflicts: bool = false }
+
+/// `N`, `N-`, `N..`, `A-B`, `A..B` or `A+C` as first and last line; 0 for no end.
+priv fn range_word(word: str) -> Option<(u64, u64)> {
+    let w = if word.starts_with("L") { word[1..word.len()].clone() } else { word.clone() }
+    let text = std.text.replace(std.text.replace(w, "..", "-"), "-L", "-")
+    let plus = std.text.split(text, "+")
+    if plus.len() == 2 {
+        let a = std.num.parse_u64(plus[0]) ?? return .None
+        let c = std.num.parse_u64(plus[1]) ?? return .None
+        if a == 0 || c == 0 { return .None }
+        return .Some((a, a + c - 1))
+    }
+    let parts = std.text.split(text, "-")
+    if parts.len() > 2 || plus.len() > 1 { return .None }
+    let a = std.num.parse_u64(parts[0]) ?? return .None
+    let b: u64 = if parts.len() == 1 || parts[1].is_empty() { 0 } else { std.num.parse_u64(parts[1]) ?? return .None }
+    if a == 0 || b != 0 && b < a { return .None }
+    .Some((a, b))
+}
+
+/// Takes the selectors off the end of a path. What is not one stays.
+pub fn picked(path: str) -> Selected {
+    let p = Selected { path: path.clone(), ranges: [] }
+    while true {
+        let found: Option<u64> = try std.text.rfind(p.path, ":")
+        let at = found ?? break
+        if at == 0 { break }
+        let word = p.path[at + 1..p.path.len()].clone()
+        let head = p.path[0..at].clone()
+        // In an address without a path the number is the port.
+        let scheme: Option<u64> = try std.text.find(head, "://")
+        if scheme is .Some(k) && !head[k + 3..head.len()].contains("/") { break }
+        if word == "raw" { p.raw = true; p.path = head; continue }
+        if word == "conflicts" { p.conflicts = true; p.path = head; continue }
+        // A database takes numbers for itself: a row of a table.
+        if head.contains(".db:") || head.contains(".sqlite:") || head.contains(".sqlite3:") { break }
+        let ranges: Vec<(u64, u64)> = []
+        let tail: u64 = 0
+        let sound = true
+        for one in std.text.split(word, ",") {
+            let w = std.text.trim_matches(one, ":")
+            if w == "raw" { p.raw = true; continue }
+            if w.starts_with("-") {
+                let n = std.num.parse_u64(w[1..w.len()]) ?? 0
+                if n == 0 { sound = false } else { tail = n }
+            } else if range_word(w) is .Some(r) { ranges.push(r) } else { sound = false }
+        }
+        if !sound || ranges.is_empty() && tail == 0 { break }
+        p.ranges = ranges
+        p.tail = tail
+        p.path = head
+    }
+    p
+}
+
+/// A line cut at `tools.outputMaxColumns` bytes; 0 leaves it whole.
+pub fn narrow(line: str, most: u64) -> str {
+    if most == 0 || line.len() <= most { return line.clone() }
+    let end = most
+    while !std.text.is_char_boundary(line, end) { end -= 1 }
+    "${line[0..end]}…"
+}
+
+/// The ranges in order, merged_ranges where they touch.
+priv fn merged_ranges(given_ranges: [(u64, u64)]) -> Vec<(u64, u64)> {
+    let all: Vec<(u64, u64)> = [r for r in given_ranges]
+    std.Vec.sort_by(mut all) { x, y => x.0.cmp(y.0) }
+    let out: Vec<(u64, u64)> = []
+    for r in all {
+        if !out.is_empty() && r.0 <= out[out.len() - 1].1 + 1 {
+            let k = out.len() - 1
+            out[k] = (out[k].0, std.num.max(out[k].1, r.1))
+        } else { out.push(r) }
+    }
+    out
+}
+
+pub fn Shop.read_call(s: Shop, input: str) -> str needs { Machine } fails { Failed } {
+    let a = given<ReadCall>("read", input)?
+    let p = Selected { path: a.path.clone(), ranges: [] }
+    // A file of that very name is read as it is.
+    if s.run(["/bin/test", "-e", a.path.clone()], 10)?.code != 0 { p = picked(a.path) }
+    if p.conflicts { return s.conflicts("{\"path\":${std.json.encode(p.path)}}")? }
+    let whole = s.read_any(p.path)?
+    if whole.starts_with(PICTURE) || s.is_folder(p.path)? { return whole }
+    let lines = std.text.lines(whole)
+    if lines.is_empty() { return "[the file is empty]" }
+    let n = lines.len()
+    let usual = std.num.clamp(knob_number(s.root, "read", "defaultLimit", 300.0).to_u64(), 1, MOST_LINES)
+    let wanted: Vec<(u64, u64)> = []
+    if a.from > 0 || a.lines > 0 {
+        let first = std.num.max(a.from, 1)
+        wanted.push((first, first + (if a.lines > 0 { a.lines } else { usual }) - 1))
+    }
+    for r in p.ranges { wanted.push((r.0, if r.1 == 0 { r.0 + usual - 1 } else { r.1 })) }
+    if p.tail > 0 { wanted.push((if n > p.tail { n - p.tail + 1 } else { 1 }, n)) }
+    if wanted.is_empty() { wanted.push((1, usual)) }
+    wanted = merged_ranges(wanted)
+    if wanted[0].0 > n { fail Failed { why: "${p.path} has only $n lines" } }
+    // One range of a path's selector comes with a little around it.
+    if !p.raw && wanted.len() == 1 && p.ranges.len() == 1 && p.tail == 0 && p.ranges[0].1 > 0 {
+        wanted[0] = (if wanted[0].0 > 1 { wanted[0].0 - 1 } else { 1 }, wanted[0].1 + 3)
+    }
+    let mode = s.edit_mode()
+    let hashed = !p.raw && mode == "hashline" && !p.path.contains(":")
+    let numbers = !p.raw && (hashed || by_lines(s.root) || knob_on(s.root, "read", "lineNumbers", true))
+    let marks = by_lines(s.root)
+    let cut = if p.raw { 0 } else { knob_number(s.root, "tools", "outputMaxColumns", 768.0).to_u64() }
+    let out: str = if hashed { "[${p.path}#${file_tag(whole)}]\n" } else { "" }
+    let done: u64 = 0
+    for r in wanted {
+        let k = r.0
+        while k <= n && k <= r.1 && out.len() < MOST_READ {
+            let mark = if !numbers { "" } else if hashed { "$k:" } else if marks { "$k:${line_mark(lines[k - 1])}\t" } else { "$k\t" }
+            out.push("$mark${narrow(lines[k - 1], cut)}\n")
+            done = k
+            k += 1
+        }
+        if !p.path.contains(":") && k > r.0 { s.saw(p.path, whole, r.0, k - 1) }
+    }
+    if done < n && !(p.raw && p.ranges.len() > 0) { out.push("[${n - done} more lines, from ${done + 1}]\n") }
+    out
+}

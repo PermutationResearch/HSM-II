@@ -311,7 +311,7 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
             }
         },
         "/vibe" => {
-            if t.directing() { t.shop.tools = t.set.word("", "chat", "tools", ""); v.say("${DIM}the model works itself again$OFF\n")?; return .Stay }
+            if t.directing() { t.shop.tools = tools_left(t.set, ""); v.say("${DIM}the model works itself again$OFF\n")?; return .Stay }
             if t.shop.helpers.most == 0 { t.shop.helpers.most = 3 }
             t.shop.tools = HANDS_OFF.clone()
             v.say("${DIM}the model only directs; up to ${t.shop.helpers.most} helpers do the work. /vibe ends it$OFF\n")?

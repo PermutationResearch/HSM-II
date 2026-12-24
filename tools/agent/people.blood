@@ -19,6 +19,10 @@ pub struct Ask {
     /// Drawn on the alternate screen, and which reports of the mouse it wants.
     pub alt: bool = false
     pub mouse: str = ""
+    /// Do not notify the terminal that it waits (`ask.notify`, `pty.notify`).
+    pub quiet: bool = false
+    /// Seconds after which a question goes unanswered (`ask.timeout`); 0 waits.
+    pub wait: u64 = 0
 }
 
 /// Whoever is there to answer. In a chat that is the person at the terminal,
@@ -132,6 +136,7 @@ priv fn first_sent(mut keys: Vec<u8>) -> Option<str> {
 /// person types from now on: what was typed before was not meant for it. If the
 /// chat is shared, a guest may answer first.
 priv fn put_question(q: Ask, typed: view std.sync.Shared<std.sync.Mutex<Vec<u8>>>, at: str) -> Option<str> needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, Posix, Addons } {
+    if !q.quiet && (!q.job.is_empty() || q.kind == "ask") { let _ = try std.sys.Stdio.write_out("\x1b]9;code agent is waiting for you\x07") }
     if !q.job.is_empty() { lend_keys(q.job, q.text); return .Some("done") }
     if q.kind == "custom" { return give_keys(q) }
     let show: str = "\r\x1b[2K\x1b[33m?\x1b[0m ${std.text.replace(plain(q.text), "\n", "\r\n  ")}\r\n"
@@ -149,6 +154,8 @@ priv fn put_question(q: Ask, typed: view std.sync.Shared<std.sync.Mutex<Vec<u8>>
     if q.kind == "editor" { line.text = q.prefill.clone(); line.at = line.text.len() }
     let said: Option<str> = .None
     let up: u64 = 0
+    // Any key starts the wait again.
+    let until = std.sys.Clock.wall().ns + q.wait.to_i64() * 1_000_000_000
     while true {
         let r = line.rows(80)
         let back: str = if up > 0 { "\x1b[${up}A" } else { "" }
@@ -162,6 +169,7 @@ priv fn put_question(q: Ask, typed: view std.sync.Shared<std.sync.Mutex<Vec<u8>>
             .Ok(n) => if n == 0 { break },
             .Err(e) => if e.kind is .TimedOut {
                 line.settle()
+                if q.wait > 0 && std.sys.Clock.wall().ns > until { said = .Some(""); break }
                 if shared && file_text(far) is .Some(text) { said = .Some(chosen(q, std.text.trim(text))); break }
                 // A module answers in the person's place.
                 if !q.approval.is_empty() && ext_poll(q.approval, 0) is .Some(m) {
@@ -173,6 +181,7 @@ priv fn put_question(q: Ask, typed: view std.sync.Shared<std.sync.Mutex<Vec<u8>>
                 continue
             } else { break },
         }
+        until = std.sys.Clock.wall().ns + q.wait.to_i64() * 1_000_000_000
         // One key is enough for leave.
         let one = std.text.from_utf8_lossy(bytes.view_of())
         if q.kind == "allow" && line.text.is_empty() && (one == "y" || one == "a") { said = .Some(one); break }
@@ -384,7 +393,7 @@ priv fn commands_in(line: str) -> Vec<str> {
 }
 
 /// The tools that change nothing here and send nothing out.
-priv const HARMLESS: [str; 11] = ["read", "code_search", "code_grep", "glob", "todo", "ask", "skill", "papercut", "notes", "job", "lsp"]
+priv const HARMLESS: [str; 12] = ["read", "find", "code_search", "code_grep", "glob", "todo", "ask", "skill", "papercut", "notes", "job", "lsp"]
 
 /// Fails unless the action may go ahead, after asking where that is wanted.
 pub fn Shop.permit(s: Shop, name: str, input: str) needs { Machine } fails { Failed } {
@@ -393,27 +402,33 @@ pub fn Shop.permit(s: Shop, name: str, input: str) needs { Machine } fails { Fai
     let line = if name == "bash" || name == "ssh" { text_at(v, "command") } else { "" }
     let parts = commands_in(line)
     for p in l.deny { for c in parts { if fits(p, c) { fail Failed { why: "Blocked: the settings do not allow `$c`" } } } }
-    let must = false
+    let rule = s.ruled(name, input)?
+    let must = rule.starts_with("prompt")
     for p in l.ask { for c in parts { if fits(p, c) { must = true } } }
     if !must {
-        if l.mode is .Never || l.mode is .Changes && (one_of(HARMLESS, name) || name == "crew" && only_looks(input)) { return }
+        if rule == "allow" { return }
+        let mode = s.asking(l.mode)
+        if mode is .Never || mode is .Changes && (one_of(HARMLESS, name) || name == "crew" && only_looks(input)) { return }
         if !parts.is_empty() {
             let free = true
             for c in parts { if !fits_any(l.allow, c) && !fits_any(l.given, c) { free = false } }
             if free { return }
         } else if l.allow.contains(name) || l.given.contains(name) { return }
     }
-    let shown = if name == "bash" { "Run: $line" } else if name == "ssh" { "Run on ${text_at(v, "host")}: $line" } else { "$name ${clip(if text_at(v, "path").is_empty() { input } else { text_at(v, "path") }, 600)}" }
+    let shown: str = if name == "bash" { "Run: $line" } else if name == "ssh" { "Run on ${text_at(v, "host")}: $line" } else { "$name ${clip(if text_at(v, "path").is_empty() { input } else { text_at(v, "path") }, 600)}" }
+    if rule.starts_with("prompt:") { shown.push(" (${rule[7..rule.len()]})") }
     let given: Option<str> = if Person.there() { ext_approval(s.desk(), name, input, shown)? } else { .None }
     let said = match given { .Some(a) => a.clone(), .None => Person.ask(Ask { kind: "allow", text: shown, approval: Addons.noted("asking") }) ?? fail Failed { why: "Not done: this needs the person's leave, and there is nobody to give it" } }
     let word = std.text.lower(std.text.trim(said))
     if given is .None && Person.there() { ext_approved(s.desk(), name, input, word == "y" || word == "yes" || word == "a" || word == "always")? }
     if word == "y" || word == "yes" { return }
-    if word == "a" || word == "always" {
+    // A restricted folder is asked about every time.
+    if (word == "a" || word == "always") && !rule.starts_with("prompt:") {
         if parts.is_empty() { l.given.push(name.clone()) } else { for c in parts { if !l.given.contains(c) { l.given.push(c.clone()) } } }
         s.keep_leaves(l)?
         return
     }
+    if word == "a" || word == "always" { return }
     fail Failed { why: "The person did not allow this${if word.is_empty() || word == "n" || word == "no" { "" } else { ". They said: $said" }}" }
 }
 
@@ -430,6 +445,8 @@ priv struct Question { question: str, choices: Vec<str> = [] }
 pub fn Shop.ask_person(s: Shop, input: str) -> str needs { Machine } fails { Failed } {
     let q = given<Question>("ask", input)?
     if q.choices.len() > 9 { fail Failed { why: "at most 9 choices" } }
-    let said = Person.ask(Ask { kind: "ask", text: q.question.clone(), choices: q.choices.clone() }) ?? fail Failed { why: "nobody is there to answer; decide yourself, and say what you assumed" }
+    let quiet = knob_word(s.root, "ask", "notify", "on") == "off"
+    let wait = if s.looking { 0 } else { knob_number(s.root, "ask", "timeout", 0.0).to_u64() }
+    let said = Person.ask(Ask { kind: "ask", text: q.question.clone(), choices: q.choices.clone(), quiet, wait }) ?? fail Failed { why: "nobody is there to answer; decide yourself, and say what you assumed" }
     if said.is_empty() { "[the person gave no answer]" } else { said }
 }

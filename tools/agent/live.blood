@@ -170,7 +170,7 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
                 let sound = try std.json.Value.parse(c.function.arguments)
                 text = "Failed: the arguments are not JSON"
                 if sound is .Ok(_) {
-                    let went = if c.function.name == "context" && s.may_use("context") { try turning.hear(c.function.arguments) } else { try s.act(c.id, c.function.name, c.function.arguments, mut far) }
+                    let went = if c.function.name == "context" && s.may_use("context") && !s.switched_off().contains("context") { try turning.hear(c.function.arguments) } else { try s.act(c.id, c.function.name, c.function.arguments, mut far) }
                     text = match went { .Ok(t) => t.clone(), .Err(e) => "Failed: ${e.why}" }
                 }
                 v.result(c.function.name, text)?

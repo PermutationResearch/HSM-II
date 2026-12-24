@@ -250,9 +250,11 @@ priv fn under(path: str, folders: [str]) -> bool {
 
 /// Runs a program confined to the shop, in it, for at most `seconds`. It gets
 /// none of our environment, which may hold keys.
-pub fn Shop.run(s: Shop, words: [str], seconds: u64, terminal: bool = false) -> Ran needs { Machine } fails { Failed } {
+/// With `keep`, more output than that keeps its beginning and its end, where
+/// else it stops the program.
+pub fn Shop.run(s: Shop, words: [str], seconds: u64, terminal: bool = false, keep: u64 = 0) -> Ran needs { Machine } fails { Failed } {
     let cmd = s.confined(words, terminal)
-    try { watch(cmd, seconds)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot run ${words[0]}: ${kind.message()}" } }
+    try { watch(cmd, seconds, keep)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot run ${words[0]}: ${kind.message()}" } }
 }
 
 /// The program with its limits around it, and around those a terminal if it
@@ -306,20 +308,40 @@ priv fn in_terminal(words: Vec<str>) -> Vec<str> {
     out
 }
 
-priv fn watch(cmd: std.sys.Command, seconds: u64) -> Ran needs { Machine } fails { std.sys.IoError } {
+/// The first part of a long output and its latest, in at most `keep` bytes.
+priv const MOST_PRINTED: u64 = 67_108_864
+
+priv fn thinned(all: std.bytes.Bytes, keep: u64) -> std.bytes.Bytes {
+    let head = std.num.min(keep / 4, 3_145_728)
+    let out = std.bytes.Bytes.new()
+    for b in all.view_of()[0..head] { out.push_byte(b) }
+    for b in std.bytes.of_str("\n[... the middle of the output was not kept ...]\n") { out.push_byte(b) }
+    for b in all.view_of()[all.len() - keep / 2..all.len()] { out.push_byte(b) }
+    out
+}
+
+priv fn watch(cmd: std.sys.Command, seconds: u64, keep: u64) -> Ran needs { Machine } fails { std.sys.IoError } {
     let us = Posix.parent()
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .MergeStdout, own_group: true, reset_sigpipe: true })?
     let out = std.bytes.Bytes.new()
     let until = std.sys.Clock.wall().ns + seconds.to_i64() * 1_000_000_000
     let note: str = ""
     let ended: Option<std.sys.Exit> = .None
+    let dropped: u64 = 0
     while true {
         let got = try child.read_stdout_within(mut out, 200_000_000)
         let quiet = match got {
             .Ok(n) => n == 0,
             .Err(e) => if e.kind is .TimedOut { true } else { child.abort(); fail e },
         }
-        if out.len() > MOST_OUTPUT { note = "stopped: it printed more than 8 MB"; break }
+        if keep > 0 && out.len() > keep {
+            let had = out.len()
+            out = thinned(out, keep)
+            dropped += had - out.len()
+        }
+        // A command that only floods is ended, whatever is kept of it.
+        if keep > 0 && dropped + out.len() > MOST_PRINTED { note = "stopped: it printed more than 64 MB"; break }
+        if keep == 0 && out.len() > MOST_OUTPUT { note = "stopped: it printed more than 8 MB"; break }
         if std.sys.Clock.wall().ns > until { note = "stopped after $seconds seconds"; break }
         if Halt.asked() { note = "stopped by the person"; break }
         // Whoever asked is gone, so nobody will read the answer.
