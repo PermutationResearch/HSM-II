@@ -28,6 +28,9 @@ use super::{
 use crate::console::ConsoleState;
 
 mod enrollment;
+mod projection;
+
+pub(crate) use enrollment::worker_is_enrolled_tx;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Operation {
@@ -99,6 +102,14 @@ pub struct ExecutionObservation {
 
 fn valid_key(value: &str) -> bool {
     !value.is_empty() && value.len() <= 256 && value.bytes().all(|b| b.is_ascii_graphic())
+}
+/// The shape `company_runtime_link_bead_to_task` accepts.
+fn valid_bead_id(value: &str) -> bool {
+    value.len() <= 128
+        && value.starts_with(|first: char| first.is_ascii_alphanumeric())
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"_.:-".contains(&byte))
 }
 fn valid_identity(value: &str, max: usize) -> bool {
     !value.is_empty()
@@ -816,6 +827,56 @@ pub(crate) async fn authenticate_executor_tx(
     require_company_agent_principal_tx(tx, company_id, headers).await
 }
 
+/// Whether `principal` may operate the outbox: a human-run owner/admin agent,
+/// or the enrolled worker. The worker counts only on the executor lane: its
+/// token alone, without the host executor credential, is worth nothing.
+async fn holds_outbox_authority_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    principal: &str,
+    executor_lane: bool,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        r#"SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active'
+             AND ((lower(role) IN ('owner','admin') AND adapter_type IS NULL)
+                  OR ($3 AND role='worker' AND adapter_type=$4)))"#,
+    )
+    .bind(company_id)
+    .bind(principal)
+    .bind(executor_lane)
+    .bind(enrollment::WORKER_ADAPTER)
+    .fetch_one(&mut **tx)
+    .await
+}
+
+/// The only guarded mutations the enrolled worker may send without a
+/// delegation. Each handler authenticates the executor again in its own
+/// transaction. Everything else stays refused, so a stolen worker token is
+/// still useless for ordinary company work.
+const WORKER_ROUTES: [&str; 3] = [
+    "beads/projection/apply",
+    "flywheel/bead-evidence",
+    "flywheel/projection-reconciliation-events",
+];
+
+/// Central-guard exemption from the delegation requirement, for the enrolled
+/// worker on the executor lane and exactly [`WORKER_ROUTES`].
+pub(crate) async fn worker_needs_no_delegation_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    principal: &str,
+    headers: &HeaderMap,
+    path: &str,
+) -> Result<bool, sqlx::Error> {
+    let listed = path
+        .strip_prefix(&format!("/api/company/companies/{company_id}/"))
+        .is_some_and(|route| WORKER_ROUTES.contains(&route));
+    if !listed || !trusted_executor_for_company(headers, company_id) {
+        return Ok(false);
+    }
+    enrollment::is_active_worker_tx(tx, company_id, principal).await
+}
+
 async fn authenticate_executor(
     st: &ConsoleState,
     company_id: Uuid,
@@ -1078,21 +1139,10 @@ async fn require_operator(
             "authenticated owner/admin principal required",
         ));
     }
-    // The enrolled outbox worker reads its own queue, but only on the executor
-    // lane: its token alone, without the host executor credential, reads nothing.
     let executor_lane = trusted_executor_for_company(headers, company_id);
-    let authorized: bool = sqlx::query_scalar(
-        r#"SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active'
-             AND ((lower(role) IN ('owner','admin') AND adapter_type IS NULL)
-                  OR ($3 AND role='worker' AND adapter_type=$4)))"#,
-    )
-    .bind(company_id)
-    .bind(&principal)
-    .bind(executor_lane)
-    .bind(enrollment::WORKER_ADAPTER)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+    let authorized = holds_outbox_authority_tx(&mut tx, company_id, &principal, executor_lane)
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
     if !authorized {
         let refusal = (
             StatusCode::FORBIDDEN,
@@ -1246,6 +1296,7 @@ async fn get_operation_detail(
 pub fn router() -> Router<ConsoleState> {
     Router::new()
         .merge(enrollment::router())
+        .merge(projection::router())
         .route(
             "/api/company/companies/:company_id/beads/outbox",
             get(get_operations),

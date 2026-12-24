@@ -329,6 +329,10 @@ async function run() {
     HSM_PRINCIPAL_TOKEN: principalToken,
     HSM_BEADS_OUTBOX_EXECUTOR_TOKEN: executorToken,
     HSM_BEADS_OUTBOX_EXECUTOR_COMPANY_ID: companyId,
+    // No person approves an enrollment in this isolated tenant, so its owner
+    // token stands in for the worker's identity.
+    HSM_BEADS_OUTBOX_EXECUTOR_PRINCIPAL_TOKEN: principalToken,
+    HSM_CONSOLE_URL: apiBase,
     HSM_COMPANY_API_BASE: apiBase,
     HSM_COMPANY_API_BEARER_TOKEN: bearerToken,
     HSM_COMPANY_MCP_APPROVAL_MODE: "strict",

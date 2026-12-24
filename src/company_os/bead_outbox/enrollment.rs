@@ -27,6 +27,48 @@ use crate::console::ConsoleState;
 
 /// `company_agents.adapter_type` of an enrolled outbox worker.
 pub(super) const WORKER_ADAPTER: &str = "beads-outbox-worker";
+
+/// Whether `principal` is this company's active enrolled worker.
+pub(super) async fn is_active_worker_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    principal: &str,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        r#"SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2
+             AND status='active' AND role='worker' AND adapter_type=$3)"#,
+    )
+    .bind(company_id)
+    .bind(principal)
+    .bind(WORKER_ADAPTER)
+    .fetch_one(&mut **tx)
+    .await
+}
+
+/// Whether some worker could still sign in: it is active and holds a token,
+/// access or refresh, that has not lapsed. False means a person must approve a
+/// new enrollment before any Beads sync can run.
+pub(crate) async fn worker_is_enrolled_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        r#"SELECT EXISTS(
+               SELECT 1 FROM company_agents agent
+               JOIN company_principal_tokens token
+                 ON token.company_id=agent.company_id AND token.principal_id=agent.id
+                AND token.principal_kind='company_agent'
+              WHERE agent.company_id=$1 AND agent.status='active'
+                AND agent.role='worker' AND agent.adapter_type=$2
+                AND token.status='active'
+                AND (token.expires_at IS NULL OR token.expires_at > now()))"#,
+    )
+    .bind(company_id)
+    .bind(WORKER_ADAPTER)
+    .fetch_one(&mut **tx)
+    .await
+}
+
 const ENROLLMENT_TTL_MINUTES: i32 = 15;
 const ACCESS_MINUTES: i32 = 60;
 const REFRESH_DAYS: i32 = 90;

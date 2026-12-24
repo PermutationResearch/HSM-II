@@ -3,22 +3,20 @@
 import { execFileSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import {
-  chmodSync,
   closeSync,
   constants,
-  existsSync,
   fstatSync,
-  fsyncSync,
   lstatSync,
   openSync,
   readFileSync,
-  renameSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { dirname, isAbsolute, resolve } from 'node:path'
-import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
+
+import { apiRequest, executorCall, resolveWorkerConfig } from './company-os-beads-outbox-worker.mjs'
+import { createWorkerIdentity } from './lib/beads-outbox-worker-identity.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 // Isolated proof runtimes may bind a tenant workspace outside this checkout.
@@ -26,9 +24,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 // Company OS workspace explicit and tenant-scoped.
 const workspaceRoot = resolve(process.env.HSM_COMPANY_OS_WORKSPACE_ROOT || root)
 const bindingPath = resolve(process.env.HSM_BR_BV_BINDING_FILE || resolve(root, '.env.br-bv.local'))
-const base = (process.env.HSM_CONSOLE_URL || 'http://127.0.0.1:3847').replace(/\/$/, '')
 const brBase = ['--no-auto-flush', '--no-auto-import']
-let activeReconciliationId = null
 
 function runJson(command, args) {
   return JSON.parse(execFileSync(command, args, {
@@ -172,218 +168,108 @@ export async function readStableBeadsEpoch({
   throw new Error(`canonical Beads epoch changed during ${maxAttempts} observation attempts`)
 }
 
-function bindingSnapshot(path, allowMissing = false) {
+// The binding is read, never written. It names the company and holds the host
+// executor credential, so it must be a private file that nobody else can swap.
+export function inspectBinding(path) {
   let fd
   try {
     fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW)
   } catch (error) {
-    if (allowMissing && error.code === 'ENOENT') return null
-    throw new Error('binding is unavailable or unsafe')
+    if (error.code === 'ENOENT') return { ownerToken: false }
+    throw new Error(`binding ${path} is unavailable or unsafe`)
   }
   try {
     const metadata = fstatSync(fd)
     if (!metadata.isFile() || metadata.size > 64 * 1024 || metadata.mode & 0o077
-      || (process.getuid && metadata.uid !== process.getuid())) throw new Error('binding must be a private owned regular file')
-    const raw = readFileSync(fd, 'utf8'), values = {}
-    for (const line of raw.split(/\r?\n/)) {
-      const match = line.match(/^([A-Z0-9_]+)=([A-Za-z0-9._-]*)(?:[ \t]+#.*)?$/)
-      if (!match && /^(HSM_COMPANY_ID|HSM_PRINCIPAL_TOKEN|HSM_BEADS_OUTBOX_EXECUTOR_TOKEN)=/.test(line)) {
-        throw new Error('binding authority fields require unquoted safe values')
-      }
-      if (!match) continue
-      if (Object.hasOwn(values, match[1]) && ['HSM_COMPANY_ID', 'HSM_PRINCIPAL_TOKEN', 'HSM_BEADS_OUTBOX_EXECUTOR_TOKEN'].includes(match[1])) {
-        throw new Error('binding contains an ambiguous authority field')
-      }
-      values[match[1]] = match[2]
+      || (process.getuid && metadata.uid !== process.getuid())) {
+      throw new Error(`binding ${path} must be a private regular file owned by this user (chmod 600)`)
     }
-    return { raw, values, ino: metadata.ino, dev: metadata.dev, mode: metadata.mode & 0o777 }
-  } finally { closeSync(fd) }
+    const text = readFileSync(fd, 'utf8')
+    for (const name of ['HSM_COMPANY_ID', 'HSM_BEADS_OUTBOX_EXECUTOR_TOKEN']) {
+      const lines = text.split(/\r?\n/).filter((line) => line.trim().startsWith(`${name}=`))
+      if (lines.length > 1 || lines.some((line) => !/^[A-Z_]+=[A-Za-z0-9._-]*[ \t]*$/.test(line))) {
+        throw new Error(`binding ${path} needs one unquoted ${name} without a trailing comment`)
+      }
+    }
+    return { ownerToken: /^HSM_PRINCIPAL_TOKEN=./m.test(text) }
+  } finally {
+    closeSync(fd)
+  }
 }
 
-function readBinding() {
-  return bindingSnapshot(bindingPath, true)?.values ?? {}
-}
-
-export async function checkOrRefreshBinding({
-  mode = 'check', selectedBindingPath = bindingPath, expectedWorkspace = workspaceRoot,
-  selectedCompanyId = '', selectedPrincipalToken = '', selectedTransportBearer = transportBearer,
-  apiBase = base, fetchImpl = fetch,
-} = {}) {
-  if (!['check', 'refresh'].includes(mode)) throw new Error('binding mode must be check or refresh')
-  const result = { schema: 'hsm.company_os.beads_binding_check.v1', status: 'failed',
-    transport: 'unverified', principal: 'unverified', workspace: 'unverified', refreshed: false,
-    claim_boundary: 'Transport, principal identity and workspace only; executor heartbeat/claim/close admission is unverified.' }
-  const fail = (check, code, httpStatus) => ({ ...result, check, code, ...(httpStatus ? { http_status: httpStatus } : {}) })
-  let release, staging
+export function resolveSyncConfig(env = process.env) {
+  if (inspectBinding(bindingPath).ownerToken) {
+    process.stderr.write(`HSM_PRINCIPAL_TOKEN in ${bindingPath} is no longer used by the Beads projection; remove it.\n`)
+  }
   try {
-    if (mode === 'refresh') {
-      try { release = acquireSyncProcessLock(projectionSyncLockPath(selectedBindingPath)) }
-      catch { return fail('binding', 'binding_locked') }
-    }
-    let snapshot
-    try { snapshot = bindingSnapshot(selectedBindingPath) }
-    catch { return fail('binding', 'unsafe_or_unavailable_binding') }
-    const id = selectedCompanyId || snapshot.values.HSM_COMPANY_ID
-    const token = selectedPrincipalToken || snapshot.values.HSM_PRINCIPAL_TOKEN
-    if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id ?? '') || id !== snapshot.values.HSM_COMPANY_ID) {
-      return fail('binding', 'company_selection_mismatch')
-    }
-    if (!token || !/^[A-Za-z0-9._-]+$/.test(token)) return fail('principal', 'principal_credential_required')
-    if (!selectedTransportBearer || /\s/.test(selectedTransportBearer)) return fail('transport', 'transport_credential_required')
-    const transportHeaders = { accept: 'application/json', authorization: `Bearer ${selectedTransportBearer}` }
-    const headers = { ...transportHeaders,
-      'x-hsm-principal-token': token, 'x-hsm-principal-company-id': id }
-    const get = async (path, check, selectedHeaders = headers) => {
-      try {
-        const response = await fetchImpl(`${apiBase.replace(/\/$/, '')}${path}`, {
-          method: 'GET', headers: selectedHeaders, redirect: 'error', signal: AbortSignal.timeout(15_000),
-        })
-        if (!response.ok) return { failure: fail(check, 'credential_or_api_rejected', response.status) }
-        return { value: await response.json() }
-      } catch { return { failure: fail(check, 'request_unavailable') } }
-    }
-    const health = await get('/api/company/health', 'transport', transportHeaders)
-    if (health.failure) return health.failure
-    result.transport = 'verified'
-    const session = await get(`/api/company/companies/${id}/work-packages/principal-session`, 'principal')
-    if (session.failure) return session.failure
-    if (session.value?.ok !== true || session.value.company_id !== id || typeof session.value.principal !== 'string' || !session.value.principal.trim()) {
-      return fail('principal', 'principal_session_mismatch')
-    }
-    result.principal = 'verified'
-    const envelope = await get(`/api/company/companies/${id}`, 'workspace')
-    if (envelope.failure) return envelope.failure
-    const company = envelope.value?.company ?? envelope.value
-    if (company?.id !== id || typeof company.hsmii_home !== 'string' || !isAbsolute(company.hsmii_home)
-      || resolve(company.hsmii_home) !== resolve(expectedWorkspace)) return fail('workspace', 'company_workspace_mismatch')
-    result.workspace = 'verified'
-    if (mode === 'refresh') {
-      const updated = /^HSM_PRINCIPAL_TOKEN=/m.test(snapshot.raw)
-        ? snapshot.raw.replace(/^(HSM_PRINCIPAL_TOKEN=)[A-Za-z0-9._-]*/m, (_match, prefix) => `${prefix}${token}`)
-        : `${snapshot.raw}${snapshot.raw.endsWith('\n') ? '' : '\n'}HSM_PRINCIPAL_TOKEN=${token}\n`
-      staging = `${selectedBindingPath}.${randomUUID()}.tmp`
-      const fd = openSync(staging, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, snapshot.mode)
-      try { writeFileSync(fd, updated); fsyncSync(fd) } finally { closeSync(fd) }
-      chmodSync(staging, snapshot.mode)
-      let current
-      try { current = bindingSnapshot(selectedBindingPath) } catch { return fail('binding', 'binding_changed') }
-      if (current.raw !== snapshot.raw || current.ino !== snapshot.ino || current.dev !== snapshot.dev || current.mode !== snapshot.mode) {
-        return fail('binding', 'binding_changed')
-      }
-      renameSync(staging, selectedBindingPath)
-      staging = null
-      result.refreshed = true
-    }
-    return { ...result, status: 'verified' }
-  } catch { return fail('binding', 'local_refresh_failed') }
-  finally {
-    if (staging) { try { unlinkSync(staging) } catch { /* Preserve the binding on cleanup failure. */ } }
-    release?.()
+    return resolveWorkerConfig({ ...env, HSM_BR_BV_BINDING_FILE: bindingPath }, root)
+  } catch (error) {
+    throw new Error(`${error.message}. Set HSM_COMPANY_ID and HSM_BEADS_OUTBOX_EXECUTOR_TOKEN in ${bindingPath}; `
+      + 'see docs/company-os/GOVERNED_BEADS_OPERATIONS.md')
   }
 }
 
-let binding = readBinding()
-let companyId = process.env.HSM_COMPANY_ID || binding.HSM_COMPANY_ID || ''
-let principalToken = process.env.HSM_PRINCIPAL_TOKEN || binding.HSM_PRINCIPAL_TOKEN || ''
-const executorToken = process.env.HSM_BEADS_OUTBOX_EXECUTOR_TOKEN || binding.HSM_BEADS_OUTBOX_EXECUTOR_TOKEN || ''
-const authHome = process.env.HSM_COMPANY_OS_AUTH_HOME || process.env.HSMII_HOME || resolve(homedir(), '.hsmii')
-const bearerPath = process.env.HSM_COMPANY_API_BEARER_FILE
-  || resolve(authHome, 'company-os-api.bearer')
-const transportBearer = (
-  process.env.HSM_COMPANY_API_BEARER_TOKEN
-  || process.env.HSM_COMPANY_API_TOKEN
-  || (existsSync(bearerPath) ? readFileSync(bearerPath, 'utf8') : '')
-).trim()
-
-function safeBindingValue(name, value, required = true) {
-  if ((!value && required) || (value && !/^[A-Za-z0-9._-]+$/.test(value))) {
-    throw new Error(`${name} is not safe to persist in the local binding`)
-  }
-  return value
-}
-
-function writeBinding() {
-  const lines = [
-    '# Local canonical binding for scripts/open-br-bv-tldraw.sh (gitignored).',
-    `HSM_COMPANY_ID=${safeBindingValue('HSM_COMPANY_ID', companyId)}`,
-    `HSM_PRINCIPAL_TOKEN=${safeBindingValue('HSM_PRINCIPAL_TOKEN', principalToken, false)}`,
-    `HSM_BEADS_OUTBOX_EXECUTOR_TOKEN=${safeBindingValue('HSM_BEADS_OUTBOX_EXECUTOR_TOKEN', executorToken)}`,
-    'HSM_FLYWHEEL_AGENT_REF=codex',
-    '',
-  ]
-  writeFileSync(bindingPath, lines.join('\n'), { encoding: 'utf8', mode: 0o600 })
-  chmodSync(bindingPath, 0o600)
-}
-
-async function request(path, { method = 'GET', body, evidence = false } = {}) {
-  const headers = { accept: 'application/json' }
-  if (body !== undefined) headers['content-type'] = 'application/json'
-  if (principalToken) headers['x-hsm-principal-token'] = principalToken
-  // Principal-token authentication is company-bound.  Mutating projection
-  // routes require the explicit company binding alongside the bearer so a
-  // stale token cannot be replayed against another tenant.  The read-only
-  // paths remain valid without this header when no company has been selected.
-  if (companyId) headers['x-hsm-principal-company-id'] = companyId
-  if (transportBearer) headers.authorization = `Bearer ${transportBearer}`
-  if (evidence) headers['x-hsm-beads-outbox-executor'] = executorToken
-  const response = await fetch(`${base}${path}`, {
-    method,
-    headers,
-    redirect: 'error',
-    body: body === undefined ? undefined : JSON.stringify(body),
-    signal: AbortSignal.timeout(15_000),
+/** Requests signed by the outbox worker's enrolled identity, which this sync shares. */
+export function createSyncClient(config, { identity, fetchImpl = fetch } = {}) {
+  const worker = identity ?? createWorkerIdentity({
+    config,
+    call: (cfg, path, body) => executorCall(cfg, path, body, fetchImpl),
   })
-  const text = await response.text()
-  let value = null
-  try { value = text ? JSON.parse(text) : null } catch { value = { error: text } }
-  if (!response.ok) {
-    throw new Error(`${method} ${path} returned HTTP ${response.status}`)
+  const prefix = `/api/company/companies/${config.companyId}`
+  return {
+    async requireEnrolled() {
+      const standing = await worker.ensure()
+      if (standing.state === 'enrolled') return
+      const code = standing.user_code ? `; approve code ${standing.user_code}` : ''
+      const error = new Error(`the Beads worker is not enrolled${code} in ${config.consoleUrl}/workspace/governance`)
+      error.name = 'EnrollmentRequired'
+      throw error
+    },
+    request: (suffix, options = {}) => worker.withAccess((principalToken) => (
+      apiRequest(config, `${prefix}${suffix}`, { fetchImpl, ...options, principalToken })
+    )),
   }
-  return value
 }
 
-async function requestAllPages(path, key, { limit = 200, query = {} } = {}) {
+/** Read-only: does this binding reach the right company and workspace, as the enrolled worker? */
+export async function checkBinding({ config, client = createSyncClient(config), expectedWorkspace = workspaceRoot }) {
+  const result = {
+    schema: 'hsm.company_os.beads_binding_check.v2',
+    status: 'failed',
+    principal: 'unverified',
+    workspace: 'unverified',
+    claim_boundary: 'Worker identity and workspace only; no Bead, task or queue entry is touched.',
+  }
+  const fail = (check, error) => ({
+    ...result, check, code: error.name === 'EnrollmentRequired' ? 'enrollment_required' : 'request_failed',
+    ...(error.status ? { http_status: error.status } : {}),
+  })
+  let session, envelope
+  try {
+    session = await client.request('/work-packages/principal-session')
+  } catch (error) { return fail('principal', error) }
+  if (session?.ok !== true || session.company_id !== config.companyId || !session.principal) {
+    return { ...result, check: 'principal', code: 'principal_session_mismatch' }
+  }
+  result.principal = 'verified'
+  try {
+    envelope = await client.request('')
+  } catch (error) { return fail('workspace', error) }
+  const company = envelope?.company ?? envelope
+  if (company?.id !== config.companyId || typeof company.hsmii_home !== 'string' || !isAbsolute(company.hsmii_home)
+    || resolve(company.hsmii_home) !== resolve(expectedWorkspace)) {
+    return { ...result, check: 'workspace', code: 'company_workspace_mismatch' }
+  }
+  return { ...result, workspace: 'verified', status: 'verified' }
+}
+
+async function requestAllPages(request, path, key, limit) {
   const collected = []
   for (let offset = 0; ; offset += limit) {
-    const params = new URLSearchParams()
-    for (const [name, value] of Object.entries({ ...query, limit, offset })) {
-      if (value !== undefined && value !== null && value !== '') params.set(name, String(value))
-    }
-    const envelope = await request(`${path}?${params.toString()}`)
+    const envelope = await request(`${path}?limit=${limit}&offset=${offset}`)
     const page = rows(envelope?.[key] ?? envelope)
     collected.push(...page)
     if (page.length < limit) return collected
-  }
-}
-
-async function recordProjectionEvent(eventType, { sourceRevision = null, summary = {}, errorClass = null } = {}) {
-  if (!companyId || !activeReconciliationId) return
-  await request(`/api/company/companies/${companyId}/flywheel/projection-reconciliation-events`, {
-    method: 'POST',
-    evidence: true,
-    body: {
-      reconciliation_id: activeReconciliationId,
-      event_type: eventType,
-      source_revision: sourceRevision,
-      summary,
-      error_class: errorClass,
-    },
-  })
-}
-
-async function recordActiveProjectionFailure(error) {
-  if (!activeReconciliationId) return
-  const errorClass = String(error?.name || 'Error').replace(/[^A-Za-z0-9_.:-]/g, '_').slice(0, 128)
-  try {
-    const projectionSummary = error?.projectionSummary
-    const summary = projectionSummary && typeof projectionSummary === 'object' && !Array.isArray(projectionSummary)
-      ? { ...projectionSummary, retryable: true }
-      : { retryable: true }
-    await recordProjectionEvent('failed', { errorClass, summary })
-  } catch (recordError) {
-    process.stderr.write(`Could not persist Beads projection failure health: ${recordError.message}\n`)
-  } finally {
-    activeReconciliationId = null
   }
 }
 
@@ -405,15 +291,12 @@ export function worldRepairReference(issue, companyId) {
   return { companyId: match[1], episodeId: match[2] }
 }
 
+// World repair Beads never pass through here: their publication route creates
+// their tasks with its own narrow capabilities.
 export function projectionCapabilityRefs(issue) {
   const labels = Array.isArray(issue?.labels) ? issue.labels : []
   return [
-    ...(issue?.external_ref?.startsWith('companyos-world-repair:') ? [
-      { kind: 'tool', ref: 'company_world_inspect' },
-      { kind: 'tool', ref: 'company_world_history' },
-      { kind: 'tool', ref: 'company_world_propose' },
-      { kind: 'tool', ref: 'company_world_repair' },
-    ] : [{ kind: 'skill', ref: requiredSkill(issue) }]),
+    { kind: 'skill', ref: requiredSkill(issue) },
     { kind: 'ticket', ref: issue.id },
     ...(labels.includes('company-os-auto') ? [{ kind: 'mode', ref: 'unattended' }] : []),
     ...labels.slice(0, 12).map((label) => ({ kind: 'label', ref: label })),
@@ -459,128 +342,87 @@ export function canonicalGateSummary(gates) {
   }
 }
 
-function taskState(issue, readyIds, currentState, linkedTaskCount) {
-  // These rows are advisory selector projections, not execution receipts.
-  // Retire a projection when its authoritative Bead closes; only the governed
-  // run -> completion -> external-close saga may mark a Company OS task done.
-  if (issue?.status === 'closed' || issue?.status === 'tombstone') {
-    return ['done', 'closed'].includes(currentState) ? currentState : 'cancelled'
+const PROJECTION = 'canonical_br_bv_opener'
+const WORLD_REPAIR = 'world_repair'
+const APPLY_BATCH = 50
+const ENDED_STATES = new Set(['done', 'closed', 'cancelled'])
+const OUT_OF_STEP = new Set(['deferred', 'held', 'refused'])
+
+/** What this sync reports about one Bead. The server alone decides what it means for a task. */
+export function beadFacts(issue, readyIds) {
+  return {
+    bead_id: issue.id,
+    status: issue.status,
+    ready: readyIds.has(issue.id),
+    updated_at: issue.updated_at,
+    title: `${issue.id}: ${issue.title}`,
+    specification: [
+      `Canonical Bead: ${issue.id}`,
+      issue.description || '',
+      issue.acceptance_criteria ? `Acceptance: ${issue.acceptance_criteria}` : '',
+      'This Company OS row is a selector projection; br remains engineering task authority.',
+    ].filter(Boolean).join('\n\n'),
+    priority: 100 - Math.max(0, Number(issue.priority ?? 4)) * 10,
+    capability_refs: projectionCapabilityRefs(issue),
   }
-  // A single linked projection remains runnable after the governed claim
-  // moves its Bead from ready/open to in_progress. Execution admission still
-  // requires the exact applied outbox claim; this only prevents the projection
-  // watcher from racing that handoff by rewriting the task to blocked.
-  if (issue?.status === 'in_progress' && linkedTaskCount === 1) {
-    return ['in_progress', 'close_pending'].includes(currentState) ? currentState : 'open'
-  }
-  return readyIds.has(issue.id) ? 'open' : 'blocked'
 }
 
-export function planFullSnapshotProjection({
-  snapshot,
-  readyIds,
-  correlations,
-  tasks,
-  runs,
-  sourceRevision,
-}) {
-  if (!snapshot) throw new Error('canonical full Beads snapshot is unavailable; refusing projection')
-  if (snapshot.scope !== 'all') throw new Error('canonical Beads snapshot must declare scope=all')
-  if (snapshot.complete !== true) throw new Error('canonical Beads snapshot must be explicitly complete')
-  if (!Array.isArray(snapshot.issues)) throw new Error('canonical full Beads snapshot has no issue rows')
-  if (!(readyIds instanceof Set)) throw new Error('readyIds must be a Set')
-  if (!Array.isArray(correlations) || !Array.isArray(tasks) || !Array.isArray(runs)) {
-    throw new Error('projection inputs must be complete arrays')
-  }
-  if (!sourceRevision || typeof sourceRevision !== 'string') {
-    throw new Error('exact source revision is required for projection planning')
-  }
-
-  const issueById = new Map(snapshot.issues.map((issue) => [issue.id, issue]))
-  const taskById = new Map(tasks.map((task) => [task.id, task]))
-  const linkedTaskCountByBead = new Map()
-  for (const correlation of correlations) {
-    if (correlation.phase !== 'linked' || correlation.provenance !== 'canonical_br_bv_opener') continue
-    linkedTaskCountByBead.set(
-      correlation.bead_id,
-      (linkedTaskCountByBead.get(correlation.bead_id) ?? 0) + 1,
-    )
-  }
-  const activeRunByTask = new Map(
-    runs
-      .filter((run) => (
-        run.status === 'running'
-        && (run.external_system === 'hsm' || run.external_system === 'hsm_auto')
-      ))
-      .map((run) => [run.task_id, run]),
-  )
-  const updates = []
-  const deferred = []
-  const observations = []
-
-  for (const correlation of correlations) {
-    if (correlation.phase !== 'linked' || correlation.provenance !== 'canonical_br_bv_opener') continue
-    const beadId = correlation.bead_id
-    const task = taskById.get(correlation.task_id)
-    if (!task) continue
-    const issue = issueById.get(beadId)
-    if (!issue) {
-      throw new Error(`canonical full Beads snapshot is missing linked issue ${beadId}`)
-    }
-    const desired = taskState(issue, readyIds, task.state, linkedTaskCountByBead.get(beadId) ?? 0)
-    const revision = `${sourceRevision};bead:${issue?.updated_at ?? 'absent'}`
-    observations.push({
-      beadId,
-      taskId: task.id,
-      canonicalStatus: issue.status,
-      observedExecutionState: task.state,
-      desiredExecutionState: desired,
-      sourceRevision: revision,
-    })
-    if (task.state === 'close_pending') {
-      deferred.push({ beadId, taskId: task.id, reason: 'close_pending' })
-      continue
-    }
-    const activeRun = activeRunByTask.get(task.id)
-    if (activeRun) {
-      deferred.push({
-        beadId,
-        taskId: task.id,
-        reason: 'active_authoritative_run',
-        runId: activeRun.id,
-        externalSystem: activeRun.external_system,
-      })
-      continue
-    }
-
-    if (task.state === desired) continue
-    updates.push({
-      beadId,
-      taskId: task.id,
-      fromState: task.state,
-      toState: desired,
-      sourceRevision: revision,
-      reason: `canonical full-snapshot projection at ${revision}`,
-    })
-  }
-
-  return { updates, deferred, observations }
+/** A linked Bead missing from the ledger read means the read is incomplete, not that the Bead ended. */
+export function requireLinkedBeads(issues, links) {
+  const known = new Set(issues.map((issue) => issue.id))
+  const missing = links.find((link) => link.provenance === PROJECTION && !known.has(link.bead_id))
+  if (missing) throw new Error(`canonical full Beads snapshot is missing linked issue ${missing.bead_id}`)
 }
 
-export function requireZeroDeferredProjectionDrift(projectionPlan) {
-  const deferred = Array.isArray(projectionPlan?.deferred) ? projectionPlan.deferred : []
-  if (deferred.length === 0) return
-  const deferredReasons = {}
-  for (const entry of deferred) {
-    const reason = String(entry?.reason || 'unknown')
-    deferredReasons[reason] = (deferredReasons[reason] ?? 0) + 1
+export async function applyProjection({ request, issues, readyIds, reconciliationId, sourceRevision }) {
+  const outcomes = []
+  for (let start = 0; start < issues.length; start += APPLY_BATCH) {
+    const beads = issues.slice(start, start + APPLY_BATCH).map((issue) => beadFacts(issue, readyIds))
+    const applied = await request('/beads/projection/apply', {
+      method: 'POST',
+      body: { reconciliation_id: reconciliationId, source_revision: sourceRevision, beads },
+    })
+    const answered = new Set((applied?.outcomes ?? []).map((outcome) => outcome.bead_id))
+    const silent = beads.find((bead) => !answered.has(bead.bead_id))
+    if (silent) throw new Error(`Company OS returned no projection outcome for ${silent.bead_id}`)
+    outcomes.push(...applied.outcomes)
   }
-  const error = new Error(`Beads projection has ${deferred.length} deferred drift item(s)`)
+  return outcomes
+}
+
+/**
+ * Which tasks get fresh Bead evidence. A task that is out of step gets none, so
+ * nothing is claimed on it. An ended task gets some only while its Bead has no
+ * live one, so the live task's evidence is always the latest.
+ */
+export function evidenceTasks(outcomes, links) {
+  const byBead = new Map()
+  for (const { bead_id: bead, task_id: task, state, outcome } of outcomes) {
+    if (!task || OUT_OF_STEP.has(outcome)) continue
+    byBead.set(bead, [...(byBead.get(bead) ?? []), { task, live: !ENDED_STATES.has(state) }])
+  }
+  const selected = [...byBead].flatMap(([bead, tasks]) => {
+    const live = tasks.filter((entry) => entry.live)
+    return (live.length > 0 ? live : tasks).map(({ task }) => ({ beadId: bead, taskId: task }))
+  })
+  const repairs = links
+    .filter((link) => link.provenance === WORLD_REPAIR)
+    .map((link) => ({ beadId: link.bead_id, taskId: link.task_id }))
+  return [...selected, ...repairs]
+}
+
+/** Health may only show success when every task follows its Bead. */
+export function requireProjectionInStep(outcomes) {
+  const drift = outcomes.filter((entry) => OUT_OF_STEP.has(entry.outcome))
+  if (drift.length === 0) return
+  const reasons = {}
+  for (const { outcome, reason } of drift) {
+    const key = `${outcome}:${reason ?? 'unknown'}`
+    reasons[key] = (reasons[key] ?? 0) + 1
+  }
+  const error = new Error(`Beads projection left ${drift.length} item(s) out of step: ${JSON.stringify(reasons)}`)
   error.name = 'ProjectionDriftError'
-  error.projectionSummary = {
-    unresolvedProjectionDrift: deferred.length,
-    deferredReasons,
-  }
+  error.projectionSummary = { unresolvedProjectionDrift: drift.length, reasons }
   throw error
 }
 
@@ -660,242 +502,133 @@ export function projectionSyncLockPath(selectedBindingPath) {
   return `${resolve(selectedBindingPath)}.sync.lock`
 }
 
-async function syncOnce() {
-  if (!executorToken) throw new Error('HSM_BEADS_OUTBOX_EXECUTOR_TOKEN is required')
-  await request('/api/company/health')
-
-  if (!companyId) {
-    const companies = (await request('/api/company/companies')).companies ?? []
-    const existing = companies.find((company) => company.slug === 'hsm-ii-control-plane')
-    if (existing) {
-      throw new Error('hsm-ii-control-plane already exists but no explicit local binding is available')
-    }
-    const created = await request('/api/company/companies', {
-      method: 'POST',
-      body: {
-        slug: 'hsm-ii-control-plane',
-        display_name: 'HSM-II Control Plane',
-        hsmii_home: workspaceRoot,
-      },
-    })
-    companyId = created.company.id
-    principalToken = created.bootstrap?.governance?.principal_token ?? ''
-    if (!principalToken) throw new Error('company bootstrap returned no owner principal token')
-    writeBinding()
-  }
-
-  activeReconciliationId = randomUUID()
-  await recordProjectionEvent('started', {
-    summary: { trigger: process.argv.includes('--watch') ? 'periodic' : 'startup' },
-  })
-
-  const companyEnvelope = await request(`/api/company/companies/${encodeURIComponent(companyId)}`)
-  const company = companyEnvelope.company ?? companyEnvelope
-  if (company.hsmii_home && resolve(company.hsmii_home) !== workspaceRoot) {
-    throw new Error(`bound company workspace is ${company.hsmii_home}, expected ${workspaceRoot}`)
-  }
-
-  const agents = (await request(`/api/company/companies/${companyId}/agents?limit=500`)).agents ?? []
-  if (!agents.some((agent) => agent.name.toLowerCase() === 'codex' && agent.status === 'active')) {
-    await request(`/api/company/companies/${companyId}/agents`, {
-      method: 'POST',
-      body: {
-        name: 'codex',
-        role: 'worker',
-        title: 'HSM-II engineering agent',
-        adapter_type: 'hsm_native_worker',
-        capabilities: 'hsm-ii-engineering,rust,frontend-design,technical-writing,security-engineering,beads-operations',
-        adapter_config: { paperclip: { skills: ['systematic-debugging', 'codebase-inspection'] } },
-        briefing: 'Works from the canonical br/bv engineering ledger; Flywheel recommendations remain advisory.',
-      },
-    })
-  }
-
-  const beadEpoch = await readStableBeadsEpoch({
+async function readLedger() {
+  return readStableBeadsEpoch({
     projectionScopeLabel: process.env.HSM_BR_BV_PROJECTION_SCOPE_LABEL || null,
     readFullSnapshot: () => runJson('br', [...brBase, 'list', '--all', '--json']),
     readReadyIssues: () => runJson('br', [...brBase, 'ready', '--json']),
     readPriorities: () => runJson('bv', ['--robot-priority', '--format', 'json']).recommendations ?? [],
     readGates: (issue) => canonicalBeadsGateRows(runJson('br', [...brBase, 'gate', 'list', issue.id, '--robot'])),
   })
-  const fullSnapshot = beadEpoch.snapshot
-  const allIssues = fullSnapshot.issues
-  const readyIssues = beadEpoch.readyIssues
-  const readyIds = new Set(readyIssues.map((issue) => issue.id))
-  const priorities = beadEpoch.priorities
-  const priorityById = new Map(priorities.map((entry) => [entry.issue_id, entry]))
-  const correlations = await requestAllPages(
-    `/api/company/companies/${companyId}/beads/correlations`,
-    'correlations',
-    { limit: 500 },
-  )
-  const linkedByBead = new Map()
-  for (const entry of correlations) {
-    if (entry.phase !== 'linked' || !['canonical_br_bv_opener', 'world_repair'].includes(entry.provenance)) continue
-    const existing = linkedByBead.get(entry.bead_id) ?? []
-    existing.push(entry)
-    linkedByBead.set(entry.bead_id, existing)
-  }
-  const tasks = await requestAllPages(`/api/company/companies/${companyId}/tasks`, 'tasks', { limit: 500 })
-  const taskById = new Map(tasks.map((task) => [task.id, task]))
-  let createdTasks = 0
-  let stateUpdates = 0
-  let evidenceSnapshots = 0
+}
 
-  for (const issue of allIssues) {
-    // The publication observation owns atomic repair task creation/linking.
-    // Never mint a generic engineering task while that handoff is pending.
-    if (worldRepairReference(issue, companyId)) continue
-    if ((linkedByBead.get(issue.id) ?? []).length > 0) continue
-    const created = await request(`/api/company/companies/${companyId}/tasks`, {
+export async function syncOnce({
+  config, client = createSyncClient(config), trigger = 'startup',
+  readEpoch = readLedger, expectedWorkspace = workspaceRoot,
+}) {
+  await client.requireEnrolled()
+  const reconciliationId = randomUUID()
+  const record = (eventType, { sourceRevision = null, summary = {}, errorClass = null } = {}) => (
+    client.request('/flywheel/projection-reconciliation-events', {
       method: 'POST',
       body: {
-        title: `${issue.id}: ${issue.title}`,
-        specification: [
-          `Canonical Bead: ${issue.id}`,
-          issue.description || '',
-          issue.acceptance_criteria ? `Acceptance: ${issue.acceptance_criteria}` : '',
-          'This Company OS row is a selector projection; br remains engineering task authority.',
-        ].filter(Boolean).join('\n\n'),
-        owner_persona: 'codex',
-        priority: 100 - Math.max(0, Number(issue.priority ?? 4)) * 10,
-        capability_refs: projectionCapabilityRefs(issue),
-        source: 'beads',
-        source_ref: issue.id,
-        dedupe_keys: [`bead:${issue.id}`],
-        actor: 'owner',
+        reconciliation_id: reconciliationId,
+        event_type: eventType,
+        source_revision: sourceRevision,
+        summary,
+        error_class: errorClass,
       },
     })
-    const task = created.task ?? created
-    const linked = await request(`/api/company/companies/${companyId}/beads/correlations`, {
-      method: 'POST',
-      body: { bead_id: issue.id, task_id: task.id, provenance: 'canonical_br_bv_opener', actor: 'owner' },
-    })
-    linkedByBead.set(issue.id, [linked.correlation])
-    taskById.set(task.id, task)
-    createdTasks += 1
+  )
+  await record('started', { summary: { trigger } })
+  try {
+    const { sourceRevision, summary } = await project({ config, client, readEpoch, reconciliationId, expectedWorkspace })
+    await record('succeeded', { sourceRevision, summary })
+    return summary
+  } catch (error) {
+    const errorClass = String(error?.name || 'Error').replace(/[^A-Za-z0-9_.:-]/g, '_').slice(0, 128)
+    await record('failed', { errorClass, summary: { ...error?.projectionSummary, retryable: true } })
+      .catch((failure) => process.stderr.write(`Could not persist Beads projection failure health: ${failure.message}\n`))
+    throw error
+  }
+}
+
+async function project({ config, client, readEpoch, reconciliationId, expectedWorkspace }) {
+  const { request } = client
+  const { companyId } = config
+  const envelope = await request('')
+  const company = envelope.company ?? envelope
+  if (company.hsmii_home && resolve(company.hsmii_home) !== resolve(expectedWorkspace)) {
+    throw new Error(`bound company workspace is ${company.hsmii_home}, expected ${expectedWorkspace}`)
   }
 
-  // Projection tasks are advisory input by default. Only Beads carrying the
-  // explicit `company-os-auto` label receive mode=unattended and can enter the
-  // canonical leased worker; every other projection remains non-executable.
-  // A task-bound canonical hsm run (and any historical hsm_auto run) may only
-  // be terminalized by its private finalizer/reconciler. Observe and defer
-  // these tasks while that authoritative lane owns the task state.
-  const linkedCorrelations = [...linkedByBead.values()].flat()
-  const linkedTaskIds = new Set(linkedCorrelations.map((entry) => entry.task_id))
-  const companyRuns = await requestAllPages(
-    `/api/company/companies/${companyId}/agent-runs`,
-    'runs',
-    { limit: 200, query: { status: 'running' } },
-  )
-  const runningMirrorRuns = companyRuns.filter((run) => (
-    run.status === 'running'
-      && (run.external_system === 'hsm' || run.external_system === 'hsm_auto')
-      && linkedTaskIds.has(run.task_id)
-  ))
-  const runningMirrorRunEvidence = runningMirrorRuns.map((run) => ({
-    runId: run.id,
-    taskId: run.task_id,
-    status: run.status,
-    externalSystem: run.external_system,
-    disposition: 'deferred_to_authoritative_run_finalizer',
-  }))
-  const gitRevision = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim()
-  const sourceRevision = beadsEpochSourceRevision(beadEpoch.snapshotDigest, beadEpoch.epochDigest)
-  const projectionPlan = planFullSnapshotProjection({
-    snapshot: fullSnapshot,
-    readyIds,
-    correlations: linkedCorrelations,
-    tasks: [...taskById.values()],
-    runs: companyRuns,
+  const epoch = await readEpoch()
+  const { issues } = epoch.snapshot
+  const sourceRevision = beadsEpochSourceRevision(epoch.snapshotDigest, epoch.epochDigest)
+  const links = (await requestAllPages(request, '/beads/correlations', 'correlations', 500))
+    .filter((link) => link.phase === 'linked')
+  requireLinkedBeads(issues, links)
+
+  const outcomes = await applyProjection({
+    request,
+    // The publication route owns creating and linking world repair tasks.
+    issues: issues.filter((issue) => !worldRepairReference(issue, companyId)),
+    readyIds: new Set(epoch.readyIssues.map((issue) => issue.id)),
+    reconciliationId,
     sourceRevision,
   })
-  requireZeroDeferredProjectionDrift(projectionPlan)
-  const mirrorStateUpdatesDeferred = projectionPlan.deferred
-    .filter((entry) => entry.reason === 'active_authoritative_run').length
 
-  for (const update of projectionPlan.updates) {
-    await request(`/api/company/tasks/${update.taskId}/state`, {
-      method: 'PATCH',
-      body: {
-        state: update.toState,
-        expected_state: update.fromState,
-        actor: 'owner',
-        reason: update.reason,
-        source_revision: update.sourceRevision,
-      },
-    })
-    stateUpdates += 1
-  }
-
+  const issueById = new Map(issues.map((issue) => [issue.id, issue]))
+  const priorityById = new Map(epoch.priorities.map((entry) => [entry.issue_id, entry]))
   const capturedAt = new Date()
   const expiresAt = new Date(capturedAt.getTime() + 15 * 60 * 1000)
-  for (const issue of allIssues) {
-    const issueCorrelations = linkedByBead.get(issue.id) ?? []
-    if (issueCorrelations.length === 0) continue
-    const gates = beadEpoch.gatesByIssue[issue.id] ?? []
-    const graph = priorityById.get(issue.id) ?? null
-    for (const correlation of issueCorrelations) {
-      await request(`/api/company/companies/${companyId}/flywheel/bead-evidence`, {
-        method: 'POST',
-        evidence: true,
-        body: {
-          bead_id: issue.id,
-          task_id: correlation.task_id,
-          canonical_status: issue.status,
-          captured_at: capturedAt.toISOString(),
-          expires_at: expiresAt.toISOString(),
-          gate_summary: canonicalGateSummary(gates),
-          capacity_summary: {
-            source: 'bv_priority',
-            impact_score: graph?.impact_score ?? graph?.score ?? null,
-            confidence: graph?.confidence ?? null,
-            what_if: graph?.what_if ?? null,
-          },
-          // The API binds evidence to the exact complete snapshot + epoch.
-          // `issue.updated_at` is already inside the snapshot digest and the
-          // bead identity is a separate canonical field; suffixes would make
-          // this no longer a verifiable epoch revision.
-          source_revision: sourceRevision,
+  let evidenceSnapshots = 0
+  for (const { beadId, taskId } of evidenceTasks(outcomes, links)) {
+    const issue = issueById.get(beadId)
+    if (!issue) continue
+    const graph = priorityById.get(beadId) ?? null
+    await request('/flywheel/bead-evidence', {
+      method: 'POST',
+      body: {
+        bead_id: beadId,
+        task_id: taskId,
+        canonical_status: issue.status,
+        captured_at: capturedAt.toISOString(),
+        expires_at: expiresAt.toISOString(),
+        gate_summary: canonicalGateSummary(epoch.gatesByIssue[beadId] ?? []),
+        capacity_summary: {
+          source: 'bv_priority',
+          impact_score: graph?.impact_score ?? graph?.score ?? null,
+          confidence: graph?.confidence ?? null,
+          what_if: graph?.what_if ?? null,
         },
-      })
-      evidenceSnapshots += 1
-    }
+        // The API binds evidence to the exact complete snapshot + epoch.
+        // `issue.updated_at` is already inside the snapshot digest and the
+        // bead identity is a separate canonical field; suffixes would make
+        // this no longer a verifiable epoch revision.
+        source_revision: sourceRevision,
+      },
+    })
+    evidenceSnapshots += 1
   }
+  // Everything in step is recorded before the rest fails the run.
+  requireProjectionInStep(outcomes)
 
-  writeBinding()
-  const summary = {
-    companyId,
-    agentRef: 'codex',
-    readyBeads: readyIssues.length,
-    canonicalBeads: allIssues.length,
-    linkedProjections: linkedCorrelations.length,
-    createdTasks,
-    stateUpdates,
-    evidenceSnapshots,
-    runningMirrorRunsObserved: runningMirrorRuns.length,
-    mirrorStateUpdatesDeferred,
-    unresolvedProjectionDrift: projectionPlan.deferred.length,
-    runningMirrorRunEvidence,
-    canonicalSnapshotDigest: beadEpoch.snapshotDigest,
-    canonicalEpochDigest: beadEpoch.epochDigest,
-    canonicalEpochAttempts: beadEpoch.attempts,
-    codeRevision: `git:${gitRevision}`,
+  const count = (kind) => outcomes.filter((entry) => entry.outcome === kind).length
+  return {
+    sourceRevision,
+    summary: {
+      companyId,
+      readyBeads: epoch.readyIssues.length,
+      canonicalBeads: issues.length,
+      createdTasks: count('created'),
+      stateUpdates: count('moved'),
+      evidenceSnapshots,
+      unresolvedProjectionDrift: 0,
+      canonicalSnapshotDigest: epoch.snapshotDigest,
+      canonicalEpochDigest: epoch.epochDigest,
+      canonicalEpochAttempts: epoch.attempts,
+      codeRevision: `git:${execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim()}`,
+    },
   }
-  await recordProjectionEvent('succeeded', { sourceRevision, summary })
-  activeReconciliationId = null
-  process.stdout.write(`${JSON.stringify(summary)}\n`)
-  return summary
 }
 
 function parseCliOptions(argv) {
-  const options = { watch: false, intervalMs: null, iterations: null, bindingMode: null }
+  const options = { watch: false, intervalMs: null, iterations: null, checkBinding: false }
   for (let index = 0; index < argv.length; index += 1) {
     const argument = argv[index]
-    if (argument === '--check-binding' || argument === '--refresh-binding') {
-      if (options.bindingMode) throw new Error('choose only one binding maintenance mode')
-      options.bindingMode = argument === '--check-binding' ? 'check' : 'refresh'
+    if (argument === '--check-binding') {
+      options.checkBinding = true
     } else if (argument === '--watch') {
       options.watch = true
     } else if (argument === '--interval-ms') {
@@ -910,8 +643,8 @@ function parseCliOptions(argv) {
       throw new Error(`unknown argument: ${argument}`)
     }
   }
-  if (options.bindingMode && (options.watch || options.intervalMs !== null || options.iterations !== null)) {
-    throw new Error('binding maintenance cannot run with synchronization or watch options')
+  if (options.checkBinding && (options.watch || options.intervalMs !== null || options.iterations !== null)) {
+    throw new Error('--check-binding cannot run with synchronization or watch options')
   }
   if (options.watch && options.intervalMs === null) {
     throw new Error('--watch requires --interval-ms')
@@ -925,34 +658,34 @@ function parseCliOptions(argv) {
 const invokedPath = process.argv[1] ? resolve(process.argv[1]) : ''
 if (invokedPath === fileURLToPath(import.meta.url)) {
   const options = parseCliOptions(process.argv.slice(2))
-  if (options.bindingMode) {
-    const result = await checkOrRefreshBinding({ mode: options.bindingMode,
-      selectedCompanyId: companyId, selectedPrincipalToken: principalToken })
+  const config = resolveSyncConfig()
+  const client = createSyncClient(config)
+  if (options.checkBinding) {
+    const result = await checkBinding({ config, client })
     process.stdout.write(`${JSON.stringify(result)}\n`)
     process.exit(result.status === 'verified' ? 0 : 1)
   }
   const lockPath = projectionSyncLockPath(bindingPath)
   const releaseLock = acquireSyncProcessLock(lockPath)
   try {
-    const supervisedSyncOnce = async () => {
-      try {
-        return await syncOnce()
-      } catch (error) {
-        await recordActiveProjectionFailure(error)
-        throw error
-      }
+    const runOnce = async () => {
+      const summary = await syncOnce({ config, client, trigger: options.watch ? 'periodic' : 'startup' })
+      process.stdout.write(`${JSON.stringify(summary)}\n`)
     }
     if (options.watch) {
       await runBoundedPeriodic({
         iterations: options.iterations ?? Number.MAX_SAFE_INTEGER,
         intervalMs: options.intervalMs,
-        runOnce: supervisedSyncOnce,
+        runOnce,
         continueOnError: true,
         onError: (error) => process.stderr.write(`Beads projection sync failed closed; retrying: ${error.message}\n`),
       })
     } else {
-      await supervisedSyncOnce()
+      await runOnce()
     }
+  } catch (error) {
+    process.stderr.write(`Beads projection sync failed closed: ${error.message}\n`)
+    process.exitCode = 1
   } finally {
     releaseLock()
   }

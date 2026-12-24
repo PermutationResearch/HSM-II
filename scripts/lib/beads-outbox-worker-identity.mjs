@@ -26,6 +26,11 @@ import {
 import { hostname } from "node:os";
 import { dirname } from "node:path";
 
+/** The worker has no usable credential until an owner or admin approves a new request. */
+export class EnrollmentRequired extends Error {
+  name = "EnrollmentRequired";
+}
+
 const STORE_SCHEMA = "hsm.beads_outbox_worker_identity.v1";
 // Renew while at least this much access lifetime remains, so a request never
 // leaves with a token about to lapse.
@@ -162,7 +167,38 @@ export function createWorkerIdentity({ config, call, log = (line) => process.std
     throw new Error(`outbox worker refresh returned HTTP ${response.status}: ${response.body?.error ?? ""}`);
   }
 
+  // A live access token, renewed under the lock when it is about to lapse or
+  // when the store still holds the `rejected` one; null when re-enrollment is
+  // needed. A refresh revokes every live access token of the worker, so a
+  // process whose rejected token was already replaced must use the newer one.
+  async function accessToken({ rejected = null } = {}) {
+    if (config.principalToken) return config.principalToken;
+    return withLock(path, async () => {
+      const store = readStore(path);
+      if (!store.credentials) return null;
+      const { access_token: stored, access_expires_at: expiresAt } = store.credentials;
+      if (stored !== rejected && expiresInMs(expiresAt, now) > ACCESS_RENEW_MARGIN_MS) return stored;
+      return renew(store);
+    }, sleep);
+  }
+
   return {
+    accessToken,
+
+    /** Runs `send(token)`, renewing the token once when the host answers 401. */
+    async withAccess(send) {
+      for (let rejected = null; ; ) {
+        const token = await accessToken({ rejected });
+        if (!token) throw new EnrollmentRequired("outbox worker enrollment required");
+        try {
+          return await send(token);
+        } catch (error) {
+          if (error?.status !== 401 || rejected || config.principalToken) throw error;
+          rejected = token;
+        }
+      }
+    },
+
     /** Resolves the worker's standing: `enrolled`, or `enrollment_pending` with the code to approve. */
     async ensure() {
       if (config.principalToken) return { state: "enrolled" };
@@ -173,19 +209,6 @@ export function createWorkerIdentity({ config, call, log = (line) => process.std
         }
         if (store.pending && expiresInMs(store.pending.expires_at, now) > 0) return redeem(store.pending);
         return openRequest();
-      }, sleep);
-    },
-
-    /** A live access token, renewed under the lock when it is about to lapse; null when re-enrollment is needed. */
-    async accessToken({ force = false } = {}) {
-      if (config.principalToken) return config.principalToken;
-      return withLock(path, async () => {
-        const store = readStore(path);
-        if (!store.credentials) return null;
-        if (!force && expiresInMs(store.credentials.access_expires_at, now) > ACCESS_RENEW_MARGIN_MS) {
-          return store.credentials.access_token;
-        }
-        return renew(store);
       }, sleep);
     },
   };

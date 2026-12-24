@@ -8,7 +8,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { issueFromShow, revisionFingerprint } from "./lib/bead-fingerprint.mjs";
-import { createWorkerIdentity } from "./lib/beads-outbox-worker-identity.mjs";
+import { createWorkerIdentity, EnrollmentRequired } from "./lib/beads-outbox-worker-identity.mjs";
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(SCRIPT_DIR, "..");
@@ -148,11 +148,13 @@ function canonicalRead(config, operation, command) {
 }
 
 async function send(config, path, { method = "GET", body, fetchImpl = fetch, principalToken = null } = {}) {
-  const prefix = `/api/company/companies/${encodeURIComponent(config.companyId)}/`;
-  if (!path.startsWith(prefix)) throw new Error("refused cross-company Beads executor request");
+  const company = `/api/company/companies/${encodeURIComponent(config.companyId)}`;
+  if (path !== company && !path.startsWith(`${company}/`)) throw new Error("refused cross-company Beads executor request");
   const headers = {
     accept: "application/json",
     "x-hsm-beads-outbox-executor": config.executorToken,
+    // Binds the token to this company, so it cannot be replayed against another.
+    "x-hsm-principal-company-id": config.companyId,
   };
   if (principalToken) headers["x-hsm-principal-token"] = principalToken;
   if (config.bearerToken) headers.authorization = `Bearer ${config.bearerToken}`;
@@ -185,22 +187,10 @@ export function executorCall(config, path, body, fetchImpl = fetch) {
   return send(config, path, { method: "POST", body, fetchImpl });
 }
 
-class EnrollmentRequired extends Error {}
-
-// Every queue call carries the worker's current access token. A 401 renews the
-// token once and retries; a refused renewal means the enrollment is gone.
+// Every queue call carries the worker's current access token.
 function authorizedRequest(identity, fetchImpl) {
-  return async (config, path, options = {}) => {
-    for (let attempt = 0; ; attempt += 1) {
-      const principalToken = await identity.accessToken({ force: attempt > 0 });
-      if (!principalToken) throw new EnrollmentRequired("outbox worker enrollment required");
-      try {
-        return await apiRequest(config, path, { fetchImpl, ...options, principalToken });
-      } catch (error) {
-        if (error?.status !== 401 || attempt > 0 || config.principalToken) throw error;
-      }
-    }
-  };
+  return (config, path, options = {}) =>
+    identity.withAccess((principalToken) => apiRequest(config, path, { fetchImpl, ...options, principalToken }));
 }
 
 function operationPath(config, operation, suffix) {

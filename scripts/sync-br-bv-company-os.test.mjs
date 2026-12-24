@@ -3,28 +3,26 @@ import test from 'node:test'
 
 import {
   acquireSyncProcessLock,
+  applyProjection,
+  beadFacts,
   beadsEpochSourceRevision,
   canonicalGateSummary,
   canonicalBeadsGateRows,
   canonicalBeadsSnapshotDigest,
-  planFullSnapshotProjection,
+  createSyncClient,
+  evidenceTasks,
   projectionCapabilityRefs,
   projectionSyncLockPath,
   readStableBeadsEpoch,
-  requireZeroDeferredProjectionDrift,
+  requireLinkedBeads,
+  requireProjectionInStep,
   runBoundedPeriodic,
+  syncOnce,
   worldRepairReference,
 } from './sync-br-bv-company-os.mjs'
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { resolve } from 'node:path'
-
-const correlation = {
-  bead_id: 'bead-1',
-  task_id: 'task-1',
-  phase: 'linked',
-  provenance: 'canonical_br_bv_opener',
-}
 
 test('only explicitly labelled Beads opt into unattended Company OS execution', () => {
   const ordinary = projectionCapabilityRefs({ id: 'hsm-ordinary', labels: ['backend'] })
@@ -58,16 +56,6 @@ test('projection script anchors runtime paths to its repository, not the caller 
   assert.match(source, /resolve\(dirname\(fileURLToPath\(import\.meta\.url\)\), '\.\.'\)/)
   assert.doesNotMatch(source, /const root = process\.cwd\(\)/)
   assert.match(source, /process\.env\.HSM_BR_BV_BINDING_FILE/)
-  assert.match(source, /source_revision: sourceRevision,/)
-  assert.doesNotMatch(source, /source_revision: `\$\{sourceRevision\};bead:/)
-})
-
-test('projection requests reuse the private local API bearer', () => {
-  const source = readFileSync(resolve(import.meta.dirname, 'sync-br-bv-company-os.mjs'), 'utf8')
-  assert.match(source, /process\.env\.HSM_COMPANY_API_BEARER_FILE/)
-  assert.match(source, /resolve\(authHome, 'company-os-api\.bearer'\)/)
-  assert.match(source, /process\.env\.HSM_COMPANY_API_BEARER_TOKEN/)
-  assert.match(source, /headers\.authorization = `Bearer \$\{transportBearer\}`/)
 })
 
 test('projection lock follows the selected binding without changing the canonical default', () => {
@@ -78,130 +66,166 @@ test('projection lock follows the selected binding without changing the canonica
   assert.notEqual(projectionSyncLockPath(canonical), projectionSyncLockPath(isolated))
 })
 
-function input(overrides = {}) {
-  return {
-    snapshot: {
-      scope: 'all',
-      complete: true,
-      issues: [{ id: 'bead-1', status: 'closed', updated_at: '2026-07-30T12:00:00Z' }],
+const companyId = '11111111-1111-4111-8111-111111111111'
+const digest = (letter) => letter.repeat(64)
+const bead = (id, status = 'open', extra = {}) => ({
+  id, status, title: `Title ${id}`, updated_at: '2026-07-30T12:00:00Z', priority: 1, labels: [], ...extra,
+})
+
+// A Company OS that records every call and answers the projection route from `outcomes`.
+function fakeCompany({ issues, ready = [], outcomes, links = [], enrolled = true, workspace = '/ws' }) {
+  const calls = []
+  const client = {
+    async requireEnrolled() {
+      if (!enrolled) throw Object.assign(new Error('approve code ABCD-EFGH'), { name: 'EnrollmentRequired' })
     },
-    readyIds: new Set(),
-    correlations: [correlation],
-    tasks: [{ id: 'task-1', state: 'open' }],
-    runs: [],
-    sourceRevision: 'git:0123456789abcdef0123456789abcdef01234567',
-    ...overrides,
+    async request(path, { method = 'GET', body } = {}) {
+      calls.push({ method, path, body })
+      if (path === '') return { company: { id: companyId, hsmii_home: workspace } }
+      if (path.startsWith('/beads/correlations')) return { correlations: links }
+      if (path === '/beads/projection/apply') return { outcomes: body.beads.flatMap((entry) => outcomes[entry.bead_id]) }
+      return {}
+    },
   }
+  const readEpoch = async () => ({
+    snapshot: { scope: 'all', complete: true, issues },
+    readyIssues: issues.filter((issue) => ready.includes(issue.id)),
+    priorities: [], gatesByIssue: {}, snapshotDigest: digest('a'), epochDigest: digest('b'), attempts: 1,
+  })
+  const run = () => syncOnce({ config: { companyId }, client, readEpoch, expectedWorkspace: '/ws' })
+  const events = () => calls.filter(({ path }) => path.endsWith('reconciliation-events')).map(({ body }) => body)
+  const evidence = () => calls.filter(({ path }) => path.endsWith('bead-evidence')).map(({ body }) => body)
+  return { calls, run, events, evidence }
 }
+const outcome = (id, kind, task, state, reason) => ({ bead_id: id, outcome: kind, task_id: task, state, reason })
 
-test('full snapshot planning maps closed Beads to cancelled with exact source revision', () => {
-  const plan = planFullSnapshotProjection(input())
-
-  assert.deepEqual(plan.updates, [{
-    beadId: 'bead-1',
-    taskId: 'task-1',
-    fromState: 'open',
-    toState: 'cancelled',
-    sourceRevision: 'git:0123456789abcdef0123456789abcdef01234567;bead:2026-07-30T12:00:00Z',
-    reason: 'canonical full-snapshot projection at git:0123456789abcdef0123456789abcdef01234567;bead:2026-07-30T12:00:00Z',
-  }])
+test('the sync reports facts about a Bead and never a task state or an owner', () => {
+  const facts = beadFacts(bead('hsm-a', 'open', { description: 'Do it', acceptance_criteria: 'Done' }), new Set(['hsm-a']))
+  assert.deepEqual(Object.keys(facts).sort(), [
+    'bead_id', 'capability_refs', 'priority', 'ready', 'specification', 'status', 'title', 'updated_at',
+  ])
+  assert.equal(facts.ready, true)
+  assert.equal(facts.priority, 90)
+  assert.match(facts.specification, /^Canonical Bead: hsm-a\n\nDo it\n\nAcceptance: Done\n\n/)
 })
 
-test('canonical closed Bead preserves a task completed by the governed close saga', () => {
-  const plan = planFullSnapshotProjection(input({
-    tasks: [{ id: 'task-1', state: 'done' }],
-  }))
-  assert.deepEqual(plan.updates, [])
-  assert.equal(plan.observations[0].desiredExecutionState, 'done')
-  assert.equal(plan.observations[0].canonicalStatus, 'closed')
-})
-
-test('projection fails closed when the snapshot is unavailable or not explicitly complete', () => {
-  assert.throws(
-    () => planFullSnapshotProjection(input({ snapshot: null })),
-    /full Beads snapshot is unavailable/,
-  )
-  assert.throws(
-    () => planFullSnapshotProjection(input({
-      snapshot: { scope: 'ready', complete: true, issues: [] },
-    })),
-    /scope=all/,
-  )
-  assert.throws(
-    () => planFullSnapshotProjection(input({
-      snapshot: { scope: 'all', complete: false, issues: [] },
-    })),
-    /explicitly complete/,
-  )
-  assert.throws(
-    () => planFullSnapshotProjection(input({
-      snapshot: { scope: 'all', complete: true, issues: [] },
-    })),
-    /missing linked issue bead-1/,
-  )
-})
-
-test('tombstoned canonical Beads retire advisory projections', () => {
-  const plan = planFullSnapshotProjection(input({
-    snapshot: {
-      scope: 'all',
-      complete: true,
-      issues: [{ id: 'bead-1', status: 'tombstone', updated_at: '2026-07-30T12:00:00Z' }],
+test('a sync writes only through the projection, evidence and health routes', async () => {
+  const company = fakeCompany({
+    issues: [bead('hsm-a'), bead('hsm-b', 'closed'), bead('repair-1', 'open', {
+      external_ref: `companyos-world-repair:${companyId}:22222222-2222-4222-8222-222222222222`,
+    })],
+    ready: ['hsm-a'],
+    links: [{ bead_id: 'repair-1', task_id: 'task-r', phase: 'linked', provenance: 'world_repair' }],
+    outcomes: {
+      'hsm-a': [outcome('hsm-a', 'created', 'task-a', 'open')],
+      'hsm-b': [outcome('hsm-b', 'unchanged', undefined, undefined, 'bead_is_over')],
     },
-  }))
-  assert.equal(plan.updates[0]?.toState, 'cancelled')
+  })
+  const summary = await company.run()
+
+  assert.equal(summary.createdTasks, 1)
+  assert.deepEqual([...new Set(company.calls.filter(({ method }) => method === 'POST').map(({ path }) => path))].sort(), [
+    '/beads/projection/apply', '/flywheel/bead-evidence', '/flywheel/projection-reconciliation-events',
+  ])
+  const applied = company.calls.find(({ path }) => path === '/beads/projection/apply').body.beads
+  assert.deepEqual(applied.map((entry) => entry.bead_id), ['hsm-a', 'hsm-b'], 'repair Beads have their own route')
+  assert.deepEqual(company.evidence().map((entry) => entry.task_id).sort(), ['task-a', 'task-r'])
+  const revision = beadsEpochSourceRevision(digest('a'), digest('b'))
+  assert.ok(company.evidence().every((entry) => entry.source_revision === revision))
+  assert.deepEqual(company.events().map((entry) => entry.event_type), ['started', 'succeeded'])
+  assert.equal(company.events()[1].source_revision, revision)
 })
 
-test('projection defers canonical hsm and legacy hsm_auto runs plus close_pending settlement', () => {
-  for (const externalSystem of ['hsm', 'hsm_auto']) {
-    const active = planFullSnapshotProjection(input({
-      runs: [{
-        id: `run-${externalSystem}`,
-        task_id: 'task-1',
-        status: 'running',
-        external_system: externalSystem,
-      }],
-    }))
-    assert.equal(active.updates.length, 0)
-    assert.deepEqual(active.deferred, [{
-      beadId: 'bead-1',
-      taskId: 'task-1',
-      reason: 'active_authoritative_run',
-      runId: `run-${externalSystem}`,
-      externalSystem,
-    }])
+test('one Bead out of step fails the run after the others are recorded', async () => {
+  const company = fakeCompany({
+    issues: [bead('hsm-a'), bead('hsm-b', 'closed'), bead('hsm-c', 'closed')],
+    ready: ['hsm-a'],
+    outcomes: {
+      'hsm-a': [outcome('hsm-a', 'unchanged', 'task-a', 'open')],
+      'hsm-b': [outcome('hsm-b', 'deferred', 'task-b', 'in_progress', 'active_run')],
+      'hsm-c': [outcome('hsm-c', 'held', 'task-c', 'waiting_admin', 'waiting_for_person')],
+    },
+  })
+  await assert.rejects(company.run(), { name: 'ProjectionDriftError' })
+  assert.deepEqual(company.evidence().map((entry) => entry.task_id), ['task-a'])
+  const [, failed] = company.events()
+  assert.equal(failed.event_type, 'failed')
+  assert.equal(failed.error_class, 'ProjectionDriftError')
+  assert.deepEqual(failed.summary, {
+    unresolvedProjectionDrift: 2,
+    reasons: { 'deferred:active_run': 1, 'held:waiting_for_person': 1 },
+    retryable: true,
+  })
+  assert.doesNotThrow(() => requireProjectionInStep([outcome('hsm-a', 'moved', 'task-a', 'open')]))
+})
+
+test('an unapproved worker stops the sync before it reads or writes anything', async () => {
+  const company = fakeCompany({ issues: [bead('hsm-a')], outcomes: {}, enrolled: false })
+  await assert.rejects(company.run(), { name: 'EnrollmentRequired', message: /ABCD-EFGH/ })
+  assert.deepEqual(company.calls, [])
+
+  const config = { companyId, consoleUrl: 'http://console.test' }
+  const identity = { ensure: async () => ({ state: 'enrollment_pending', user_code: 'ABCD-EFGH' }) }
+  await assert.rejects(createSyncClient(config, { identity }).requireEnrolled(), {
+    name: 'EnrollmentRequired',
+    message: /approve code ABCD-EFGH in http:\/\/console\.test\/workspace\/governance/,
+  })
+})
+
+test('every request carries the worker token, the host credential and the company binding', async () => {
+  const seen = []
+  const client = createSyncClient(
+    { companyId, apiBase: 'http://company.test', executorToken: 'executor', bearerToken: 'transport' },
+    {
+      identity: { withAccess: (send) => send('hsmp_access') },
+      fetchImpl: async (url, init) => { seen.push({ url, init }); return Response.json({}) },
+    },
+  )
+  await client.request('')
+  await client.request('/beads/projection/apply', { method: 'POST', body: {} })
+  assert.deepEqual(seen.map(({ url }) => url), [
+    `http://company.test/api/company/companies/${companyId}`,
+    `http://company.test/api/company/companies/${companyId}/beads/projection/apply`,
+  ])
+  for (const { init } of seen) {
+    assert.equal(init.redirect, 'error')
+    assert.equal(init.headers.authorization, 'Bearer transport')
+    assert.equal(init.headers['x-hsm-principal-token'], 'hsmp_access')
+    assert.equal(init.headers['x-hsm-beads-outbox-executor'], 'executor')
+    assert.equal(init.headers['x-hsm-principal-company-id'], companyId)
   }
-
-  const settling = planFullSnapshotProjection(input({
-    tasks: [{ id: 'task-1', state: 'close_pending' }],
-  }))
-  assert.equal(settling.updates.length, 0)
-  assert.deepEqual(settling.deferred, [{
-    beadId: 'bead-1',
-    taskId: 'task-1',
-    reason: 'close_pending',
-  }])
 })
 
-test('deferred projection drift fails reconciliation instead of permitting success health', () => {
-  assert.throws(
-    () => requireZeroDeferredProjectionDrift({
-      deferred: [
-        { reason: 'active_authoritative_run' },
-        { reason: 'close_pending' },
-        { reason: 'active_authoritative_run' },
-      ],
-    }),
-    (error) => {
-      assert.equal(error.name, 'ProjectionDriftError')
-      assert.deepEqual(error.projectionSummary, {
-        unresolvedProjectionDrift: 3,
-        deferredReasons: { active_authoritative_run: 2, close_pending: 1 },
-      })
-      return true
+test('an incomplete ledger read or a silent server fails instead of ending work', async () => {
+  const link = { bead_id: 'hsm-gone', task_id: 'task-1', phase: 'linked', provenance: 'canonical_br_bv_opener' }
+  assert.throws(() => requireLinkedBeads([bead('hsm-a')], [link]), /missing linked issue hsm-gone/)
+  assert.doesNotThrow(() => requireLinkedBeads([bead('hsm-gone')], [link]))
+  await assert.rejects(applyProjection({
+    request: async () => ({ outcomes: [] }), issues: [bead('hsm-a')], readyIds: new Set(),
+  }), /no projection outcome for hsm-a/)
+})
+
+test('Beads are applied at most fifty at a time', async () => {
+  const sizes = []
+  const issues = Array.from({ length: 120 }, (_, n) => bead(`hsm-${n}`))
+  const outcomes = await applyProjection({
+    issues, readyIds: new Set(),
+    request: async (_path, { body }) => {
+      sizes.push(body.beads.length)
+      return { outcomes: body.beads.map((entry) => outcome(entry.bead_id, 'unchanged')) }
     },
-  )
-  assert.doesNotThrow(() => requireZeroDeferredProjectionDrift({ deferred: [] }))
+  })
+  assert.deepEqual(sizes, [50, 50, 20])
+  assert.equal(outcomes.length, 120)
+})
+
+test('evidence follows the live task of a reopened Bead, and an ended task only when there is no live one', () => {
+  const tasks = evidenceTasks([
+    outcome('hsm-a', 'unchanged', 'old', 'cancelled'),
+    outcome('hsm-a', 'moved', 'new', 'open'),
+    outcome('hsm-b', 'unchanged', 'ended', 'done'),
+  ], [])
+  assert.deepEqual(tasks, [{ beadId: 'hsm-a', taskId: 'new' }, { beadId: 'hsm-b', taskId: 'ended' }])
 })
 
 test('canonical snapshot digest is order and object-key stable but content-sensitive', () => {
@@ -331,65 +355,6 @@ test('stable Beads epoch removes non-semantic bv float jitter but preserves mate
   )
 })
 
-test('projection is an idempotent no-op when task state already matches', () => {
-  const plan = planFullSnapshotProjection(input({
-    tasks: [{ id: 'task-1', state: 'cancelled' }],
-  }))
-
-  assert.deepEqual(plan.updates, [])
-  assert.deepEqual(plan.deferred, [])
-})
-
-test('a governed in-progress Bead keeps its single execution projection runnable', () => {
-  const snapshot = {
-    scope: 'all',
-    complete: true,
-    issues: [{ id: 'bead-1', status: 'in_progress', updated_at: '2026-07-30T12:00:00Z' }],
-  }
-  const reopen = planFullSnapshotProjection(input({
-    snapshot,
-    tasks: [{ id: 'task-1', state: 'blocked' }],
-  }))
-  assert.deepEqual(reopen.updates.map((entry) => [entry.fromState, entry.toState]), [
-    ['blocked', 'open'],
-  ])
-
-  const running = planFullSnapshotProjection(input({
-    snapshot,
-    tasks: [{ id: 'task-1', state: 'in_progress' }],
-  }))
-  assert.deepEqual(running.updates, [])
-  assert.equal(running.observations[0].desiredExecutionState, 'in_progress')
-})
-
-test('projection preserves every linked task for one Bead and its exact canonical status', () => {
-  const plan = planFullSnapshotProjection(input({
-    snapshot: {
-      scope: 'all',
-      complete: true,
-      issues: [{ id: 'bead-1', status: 'in_progress', updated_at: '2026-07-30T12:00:00Z' }],
-    },
-    correlations: [
-      correlation,
-      { ...correlation, task_id: 'task-2' },
-    ],
-    tasks: [
-      { id: 'task-1', state: 'open' },
-      { id: 'task-2', state: 'cancelled' },
-    ],
-  }))
-
-  assert.equal(plan.observations.length, 2)
-  assert.deepEqual(
-    plan.observations.map((entry) => [entry.taskId, entry.canonicalStatus]),
-    [['task-1', 'in_progress'], ['task-2', 'in_progress']],
-  )
-  assert.deepEqual(
-    plan.updates.map((entry) => [entry.taskId, entry.toState]),
-    [['task-1', 'blocked'], ['task-2', 'blocked']],
-  )
-})
-
 test('bounded periodic execution never overlaps ticks in one process', async () => {
   let active = 0
   let peak = 0
@@ -482,15 +447,12 @@ test('cross-process lock refuses live owners and recovers stale owners', () => {
   assert.equal(existsSync(lockPath), false)
 })
 
- test('world repair references stay tenant-bound and advertise narrow world capabilities', () => {
+ test('world repair references stay tenant-bound', () => {
   const company = '11111111-1111-4111-8111-111111111111'
   const episode = '22222222-2222-4222-8222-222222222222'
   const issue = { id: 'repair-1', external_ref: `companyos-world-repair:${company}:${episode}`, labels: ['world-repair'] }
   assert.deepEqual(worldRepairReference(issue, company), { companyId: company, episodeId: episode })
   assert.throws(() => worldRepairReference(issue, episode), /cross-company/)
-  const refs = projectionCapabilityRefs(issue)
-  assert.ok(refs.some((r) => r.ref === 'company_world_repair'))
-  assert.ok(!refs.some((r) => r.ref === 'hsm-ii-engineering' || r.ref === 'unattended'))
 })
 
 test('current br closure requirements remain visible without blocking repair claim', () => {

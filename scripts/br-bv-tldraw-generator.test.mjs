@@ -412,16 +412,13 @@ test("canonical opener binds and synchronizes real Company OS Flywheel evidence 
   assert.match(opener, /\.env\.br-bv\.local/);
   assert.match(opener, /company-os-up\.sh/);
   assert.match(opener, /sync-br-bv-company-os\.mjs/);
-  assert.match(sync, /hsm-ii-control-plane/);
+  assert.match(sync, /beads\/projection\/apply/);
   assert.match(sync, /beads\/correlations/);
   assert.match(sync, /flywheel\/bead-evidence/);
-  assert.match(sync, /capabilities: 'hsm-ii-engineering,rust,frontend-design/);
   assert.match(sync, /HSM_BEADS_OUTBOX_EXECUTOR_TOKEN/);
   assert.match(opener, /export HSM_FRONTIER_MAX_DISPATCH=0/);
-  assert.match(sync, /external_system === 'hsm_auto'/);
-  assert.match(sync, /disposition: 'deferred_to_authoritative_run_finalizer'/);
-  assert.match(sync, /mirrorStateUpdatesDeferred/);
-  assert.doesNotMatch(sync, /status: 'cancelled'/);
+  // The server owns task states; the sync may name no route that sets one.
+  assert.doesNotMatch(sync, /\/tasks\b/);
   assert.doesNotMatch(sync, /agent-runs\/\$\{run\.id\}/);
   assert.match(
     readFileSync("scripts/generate-br-bv-decision-envelope.mjs", "utf8"),

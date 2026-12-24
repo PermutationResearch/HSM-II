@@ -202,6 +202,47 @@ test("a queue call refused with 401 renews the token once and retries", async ()
   }
 });
 
+// A refresh revokes every live access token of the worker, so when two
+// processes are refused together only the first may rotate.
+test("two workers refused together share one renewal instead of revoking each other", async () => {
+  const { config, cleanup } = fixture();
+  const time = clock();
+  const host = fakeHost(time);
+  host.state.approved = true;
+  const open = () => createWorkerIdentity({ config, call: host.call, log: () => {}, now: time.now });
+  const outbox = open();
+  const projection = open();
+  let live = "hsmp_access_rotated_2";
+  // Hold the first refusal until both workers have sent the same stale token.
+  let arrived = 0;
+  let release;
+  const bothArrived = new Promise((done) => { release = done; });
+  const send = async (token) => {
+    if (token === "hsmp_access_enroll_1") {
+      arrived += 1;
+      if (arrived === 2) release();
+      await bothArrived;
+    }
+    if (token !== live) throw Object.assign(new Error("expired principal token"), { status: 401 });
+    return token;
+  };
+  try {
+    await outbox.ensure();
+    await outbox.ensure();
+    const used = await Promise.all([outbox.withAccess(send), projection.withAccess(send)]);
+
+    assert.deepEqual(used, [live, live]);
+    assert.equal(host.state.calls.filter(({ path }) => path === `${base}/refresh`).length, 1);
+
+    // A token the store still holds is renewed once, then the refusal is reported.
+    live = "never-accepted";
+    await assert.rejects(outbox.withAccess(send), { status: 401 });
+    assert.equal(host.state.calls.filter(({ path }) => path === `${base}/refresh`).length, 2);
+  } finally {
+    cleanup();
+  }
+});
+
 test("a break-glass principal token bypasses enrollment entirely", async () => {
   const { config, cleanup } = fixture();
   const host = fakeHost(clock());

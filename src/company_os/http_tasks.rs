@@ -2784,6 +2784,53 @@ pub(crate) async fn create_task_tx(
     governance: &Value,
     body: CreateTaskBody,
 ) -> Result<CanonicalTaskCreation, ApiError> {
+    insert_task_tx(
+        tx,
+        company_id,
+        actor,
+        governance,
+        body,
+        Assignment::ChosenByActor,
+    )
+    .await
+}
+
+/// Create a task whose owner this host fixed itself. The caller must have
+/// authenticated the actor for that exact operation and must not let the actor
+/// influence `owner_persona`; nothing here checks who may be assigned.
+pub(crate) async fn create_task_for_host_owner_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    actor: &str,
+    governance: &Value,
+    body: CreateTaskBody,
+) -> Result<CanonicalTaskCreation, ApiError> {
+    insert_task_tx(
+        tx,
+        company_id,
+        actor,
+        governance,
+        body,
+        Assignment::FixedByHost,
+    )
+    .await
+}
+
+/// Who picked the assignee, and so whether the actor must be allowed to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Assignment {
+    ChosenByActor,
+    FixedByHost,
+}
+
+async fn insert_task_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    actor: &str,
+    governance: &Value,
+    body: CreateTaskBody,
+    assignment: Assignment,
+) -> Result<CanonicalTaskCreation, ApiError> {
     let title = redact_text(body.title.trim());
     if title.is_empty() {
         return Err((
@@ -2835,37 +2882,39 @@ pub(crate) async fn create_task_tx(
         project_uuid = Some(pid);
     }
 
-    if body
-        .owner_persona
-        .as_deref()
-        .is_some_and(|owner| !owner.trim().is_empty())
-        || body
-            .checked_out_by
+    if assignment == Assignment::ChosenByActor {
+        if body
+            .owner_persona
             .as_deref()
-            .is_some_and(|assignee| !assignee.trim().is_empty())
-    {
-        assignment_mutation_guard_tx(tx, company_id, actor, governance).await?;
+            .is_some_and(|owner| !owner.trim().is_empty())
+            || body
+                .checked_out_by
+                .as_deref()
+                .is_some_and(|assignee| !assignee.trim().is_empty())
+        {
+            assignment_mutation_guard_tx(tx, company_id, actor, governance).await?;
+        }
+        // "a task assignment, not an identity assertion" is exactly why this check belongs
+        // here: being allowed to create a task says nothing about who may be put on it.
+        // `checked_out_by` lands the work on its holder just as `owner_persona` does, so
+        // both are bounded by the same subtree.
+        enforce_assignment_within_subtree_tx(
+            tx,
+            company_id,
+            actor,
+            body.owner_persona.as_deref(),
+            "owner_persona",
+        )
+        .await?;
+        enforce_assignment_within_subtree_tx(
+            tx,
+            company_id,
+            actor,
+            body.checked_out_by.as_deref(),
+            "checked_out_by",
+        )
+        .await?;
     }
-    // "a task assignment, not an identity assertion" is exactly why this check belongs
-    // here: being allowed to create a task says nothing about who may be put on it.
-    // `checked_out_by` lands the work on its holder just as `owner_persona` does, so
-    // both are bounded by the same subtree.
-    enforce_assignment_within_subtree_tx(
-        tx,
-        company_id,
-        actor,
-        body.owner_persona.as_deref(),
-        "owner_persona",
-    )
-    .await?;
-    enforce_assignment_within_subtree_tx(
-        tx,
-        company_id,
-        actor,
-        body.checked_out_by.as_deref(),
-        "checked_out_by",
-    )
-    .await?;
     if let Some(execution_task_id) = body.execution_task_id {
         let spawned_by_rule_id: Option<Option<Uuid>> = sqlx::query_scalar(
             "SELECT spawned_by_rule_id FROM tasks WHERE id=$1 AND company_id=$2 FOR SHARE",

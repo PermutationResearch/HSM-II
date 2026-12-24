@@ -46,8 +46,8 @@ Company OS already has the right primitive, but these sessions never use it.
   - It classifies tool effects (`classify()`) and already talks to Company OS.
   - It receives `session_id` on stdin.
 - The checkout is already bound to a company for Beads projection through
-  `.env.br-bv.local`, which holds `HSM_COMPANY_ID` and `HSM_PRINCIPAL_TOKEN`
-  (see `scripts/sync-br-bv-company-os.mjs`).
+  `.env.br-bv.local`, which holds `HSM_COMPANY_ID`. When this was written it
+  also held an owner's `HSM_PRINCIPAL_TOKEN`; see the status note below.
 
 ## Proposal
 
@@ -175,6 +175,10 @@ The operator accepted the recommendations:
      renew or release only its own sessions' leases.
    - Follow-up: move to the CLI device-session grant
      (`claudedocs/cli-authorization-ux-2026-09-30.md`).
+   - **Status 2026-12-23: off by default.** The Beads projection no longer
+     needs an owner token (hsm-ym6r), so new bindings do not hold one and the
+     hook makes no calls. The Beads worker's identity must not be used here: it
+     has no workspace-file scope. Leases return with that follow-up.
 
 ## As implemented (phase 1)
 
