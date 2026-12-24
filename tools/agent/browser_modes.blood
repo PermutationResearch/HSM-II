@@ -28,7 +28,6 @@ pub fn Shop.choose_browser(s: Shop, mut a: Act, held: bool) -> str needs { Machi
     let set = settings(s.root, "")?
     let only = (std.sys.Env.var("AGENT_BROWSER_RELAY") ?? "") == "only"
     if only && !a.app.is_empty() && a.app != "relay" { fail Failed { why: "only your own Chrome through the relay is open here (AGENT_BROWSER_RELAY=only)" } }
-    if a.app == "tern" { fail Failed { why: "Blood Terminal's browser pane cannot be driven yet: `bterm ctl` can show or hide it (`do toggle_browser`) and has no word to give it an address, read it or take its picture" } }
     let named = a.app.clone()
     if one_of(["auto", "own", "chromium"], named) { a.app = "" }
     if held || a.action != "open" || !one_of(["", "auto"], named) { return "" }
@@ -43,7 +42,8 @@ pub fn Shop.choose_browser(s: Shop, mut a: Act, held: bool) -> str needs { Machi
         if whole { a.app = cdp; return "" }
         notes = "browser.cdpUrl needs the network `all`, so this is our own browser"
     }
-    if switched(set, "cmux", "AGENT_BROWSER_CMUX", false) && whole && !cmux_socket().is_empty() { a.app = "cmux" }
+    if switched(set, "tern", "AGENT_BROWSER_TERN", true) && whole && !bterm_program().is_empty() { a.app = "tern" }
+    else if switched(set, "cmux", "AGENT_BROWSER_CMUX", false) && whole && !cmux_socket().is_empty() { a.app = "cmux" }
     else if switched(set, "webkit", "AGENT_BROWSER_WEBKIT", false) && !s.webkit_driver()?.is_empty() { a.app = "webkit" }
     notes
 }
@@ -143,18 +143,18 @@ priv fn cmux_socket() -> str needs { std.sys.Fs, std.sys.Env } {
 }
 
 @derive(std.Json)
-priv struct Surface { name: str, id: str }
+pub struct Surface { pub name: str, pub id: str }
 
-priv fn Shop.surfaces(s: Shop) -> Vec<Surface> needs { std.sys.Fs } {
-    std.json.decode<Vec<Surface>>(file_text(std.path.join(s.browser_folder(), "cmux.json")) ?? "[]") ?? []
+pub fn Shop.surfaces(s: Shop, file: str) -> Vec<Surface> needs { std.sys.Fs } {
+    std.json.decode<Vec<Surface>>(file_text(std.path.join(s.browser_folder(), file)) ?? "[]") ?? []
 }
 
-priv fn Shop.keep_surfaces(s: Shop, all: Vec<Surface>) needs { Machine } fails { Failed } {
-    try { std.sys.Fs.make_dir_all(s.browser_folder())?; std.sys.Fs.write_atomic(std.path.join(s.browser_folder(), "cmux.json"), std.json.encode(all))? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write: ${kind.message()}" } }
+pub fn Shop.keep_surfaces(s: Shop, file: str, all: Vec<Surface>) needs { Machine } fails { Failed } {
+    try { std.sys.Fs.make_dir_all(s.browser_folder())?; std.sys.Fs.write_atomic(std.path.join(s.browser_folder(), file), std.json.encode(all))? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write: ${kind.message()}" } }
 }
 
 /// Whether this name is a tab of cmux.
-pub fn Shop.in_cmux(s: Shop, name: str) -> bool needs { std.sys.Fs } { for x in s.surfaces() { if x.name == name { return true } }; false }
+pub fn Shop.in_cmux(s: Shop, name: str) -> bool needs { std.sys.Fs } { for x in s.surfaces("cmux.json") { if x.name == name { return true } }; false }
 
 /// One action in cmux's browser, through its command line.
 pub fn Shop.cmux_browser(s: Shop, a: Act) -> str needs { Machine } fails { Failed } {
@@ -162,7 +162,7 @@ pub fn Shop.cmux_browser(s: Shop, a: Act) -> str needs { Machine } fails { Faile
     if cmux_socket().is_empty() { fail Failed { why: "there is no cmux here: its socket is not there" } }
     s.person_allows("cmux's browser")?
     let program = std.sys.Env.var("AGENT_CMUX") ?? "cmux"
-    let all = s.surfaces()
+    let all = s.surfaces("cmux.json")
     let at = std.Vec.find_index(all) { x => x.name == a.name }
     if at is .None {
         if a.action != "open" { fail Failed { why: "there is no tab ${a.name}; `open` it first" } }
@@ -171,7 +171,7 @@ pub fn Shop.cmux_browser(s: Shop, a: Act) -> str needs { Machine } fails { Faile
         for word in std.text.split_whitespace(said) { if word.contains("surface:") { id = word[std.text.find(word, "surface:") ?? 0..word.len()].clone(); break } }
         if id.is_empty() { fail Failed { why: "cmux named no surface: ${clip(said, 300)}" } }
         all.push(Surface { name: a.name.clone(), id: id.clone() })
-        s.keep_surfaces(all)?
+        s.keep_surfaces("cmux.json", all)?
         return "tab ${a.name}: $id in cmux"
     }
     let i = match at { .Some(i) => i, .None => 0 }
@@ -182,7 +182,7 @@ pub fn Shop.cmux_browser(s: Shop, a: Act) -> str needs { Machine } fails { Faile
         "close" => {
             let _ = desk_run([program, "browser", "tab", "close", id])?
             let _ = try all.remove(i)
-            s.keep_surfaces(all)?
+            s.keep_surfaces("cmux.json", all)?
             return "closed ${a.name}"
         },
         "open" => { if a.url.is_empty() { return "tab ${a.name}: $id in cmux" }; words.push("navigate"); words.push(a.url.clone()) },

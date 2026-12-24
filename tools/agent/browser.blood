@@ -385,10 +385,12 @@ pub fn Shop.browser(s: Shop, input: str) -> str needs { Machine } fails { Failed
         return "closed"
     }
     let at = std.Vec.find_index(h.tabs) { t => t.name == a.name }
-    let note = s.choose_browser(mut a, at is .Some(_) || s.in_webkit(a.name) || s.in_cmux(a.name))?
-    let elsewhere = a.app == "webkit" || a.app == "cmux" || a.app.is_empty() && (s.in_webkit(a.name) || s.in_cmux(a.name))
+    let note = s.choose_browser(mut a, at is .Some(_) || s.in_webkit(a.name) || s.in_cmux(a.name) || s.in_tern(a.name))?
+    let tern = a.app == "tern" || a.app.is_empty() && s.in_tern(a.name)
+    let elsewhere = tern || a.app == "webkit" || a.app == "cmux" || a.app.is_empty() && (s.in_webkit(a.name) || s.in_cmux(a.name))
     if elsewhere {
         if a.action == "open" && !a.url.is_empty() { s.may_visit(a.url)? }
+        if tern { return s.tern_browser(a)? }
         return if a.app == "cmux" || a.app.is_empty() && s.in_cmux(a.name) { s.cmux_browser(a)? } else { s.webkit_browser(a)? }
     }
     // A port of this computer, or a program to start.

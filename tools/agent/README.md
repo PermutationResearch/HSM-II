@@ -894,6 +894,7 @@ reaches everything. Only `http`, `https`, `data:` and `about:blank` are opened.
 | `browser.relayBrowser`    | `auto`, `chrome`, `chromium`, `edge` or `brave`, for `browser-relay`               |
 | `browser.webkit`          | `true`: new tabs are in a WebKit, see below                                        |
 | `browser.webkitPath`      | Its WebDriver, or the folder that holds it                                         |
+| `browser.tern`            | `false`: inside Blood Terminal, do not use its browser panes                       |
 | `browser.cmux`            | `true`: inside cmux, new tabs are its browser                                      |
 | `browser.freezeOnTurnEnd` | `true`: our hidden tabs stop running between turns                                 |
 | `browser.idleCloseSec`    | 1800: a tab unused that long is closed; 0 never                                    |
@@ -903,11 +904,18 @@ reaches everything. Only `http`, `https`, `data:` and `about:blank` are opened.
 | `browser.app_arguments`   | `true`: the model may add switches of its own to them                              |
 
 An `open` that names no `app` takes the first of these that the settings ask for:
-the relay, `cdpUrl`, cmux, WebKit, our own Chrome. The relay, `cdpUrl` and cmux
-need the network `all`, since our rule does not hold them; without it the tab is
+the relay, `cdpUrl`, Blood Terminal, cmux, WebKit, our own Chrome. All but the
+last two need the network `all`, since our rule does not hold them; without it the tab is
 ours and the answer says so. `AGENT_BROWSER_RELAY` (0, 1, `only`),
 `AGENT_BROWSER_CMUX`, `AGENT_BROWSER_WEBKIT` and `AGENT_BROWSER_WEBKIT_PATH`
 override the settings. `persist` tabs are neither closed nor frozen.
+
+Inside Blood Terminal (`app: "tern"`, and by itself unless `browser.tern` is
+`false` or `AGENT_BROWSER_TERN=0`) a tab is a browser pane, driven through `bterm
+ctl`. It opens, goes back and forward, clicks, fills, types, selects, reads,
+waits, scripts, lists the page and takes PNG pictures; key presses, hover,
+requests, routes, emulation, PDF, recording and downloads are not there, and it
+says so.
 
 WebKit is driven through WebDriver (`WPEWebDriver` or `WebKitWebDriver` on Linux,
 `safaridriver` on a Mac), and goes out through the same proxy as Chrome; Safari
@@ -961,9 +969,8 @@ motion JPEG; the React actions are tested with React 18's own builds only where
 `$REACT_DIR` holds them. Tested on Linux with Chromium only, headless and headed;
 the relay with our extension in that Chromium; WebKit with `webkit2gtk-driver`;
 cmux with a stand-in only. On a Mac, commands are kept off the browser's two
-ports by the sandbox; that rule is not tested. `app: "tern"` is refused: Blood
-Terminal's browser pane has no `bterm ctl` word to give it an address, read it
-or take its picture.
+ports by the sandbox; that rule is not tested. Blood
+Terminal's panes with a stand-in `bterm` only.
 
 ## Binary analysis
 

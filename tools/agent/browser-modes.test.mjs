@@ -266,7 +266,50 @@ test("cmux's browser is driven through its command line", async (t) => {
     ],
   );
   const tern = await call({ action: "open", app: "tern" });
-  assert.match(tern.text, /cannot be driven yet: `bterm ctl`/);
+  assert.match(tern.text, /no Blood Terminal here/);
+});
+
+test("inside Blood Terminal a tab is its browser pane, driven through bterm ctl", async (t) => {
+  const dir = folder(t);
+  const log = join(dir, "log");
+  const bterm = join(dir, "bterm");
+  writeFileSync(
+    bterm,
+    `#!/bin/sh
+echo "$*" >> ${log}
+case "$2 $3" in
+  "whoami ") echo 1.1;;
+  "browser open") echo 1.3;;
+  "browser ls") echo "1.3  1*  default  http://127.0.0.1:1/  Shop";;
+  "browser eval") case "$5" in *readyState*|*includes*) echo true;; *) echo done;; esac;;
+  "browser snapshot") echo "Shop http://127.0.0.1:1/";;
+  "browser capture") echo png > "$5";;
+esac
+`,
+  );
+  chmodSync(bterm, 0o755);
+  const env = { TERM_PROGRAM: "BloodTerminal", AGENT_BTERM: bterm };
+  const { s, ok, call } = browser(t, {}, { more: ["--network", "all", "--answering"], env });
+  const asked = s.answer("y");
+  assert.match(await ok({ action: "open", url: "http://127.0.0.1:1/" }), /browser pane 1\.3/);
+  assert.match(await asked, /Blood Terminal's browser/);
+  assert.equal((await ok({ action: "title" })).trim(), "Shop");
+  await ok({ action: "fill", selector: "#q", text: "tea" });
+  await ok({ action: "click", selector: "aria-ref=e3" });
+  await ok({ action: "wait", text: "done", timeout_seconds: 3 });
+  assert.match(await ok({ action: "observe" }), /^Shop /);
+  await ok({ action: "screenshot", path: "t.png" });
+  assert.match((await call({ action: "pdf", path: "a.pdf" })).text, /Blood Terminal cannot pdf/);
+  await ok({ action: "close" });
+  const said = readFileSync(log, "utf8").trim().split("\n");
+  assert.deepEqual(said.slice(0, 3), [
+    "ctl whoami",
+    "ctl browser open http://127.0.0.1:1/",
+    "ctl focus 1.1",
+  ]);
+  assert.ok(said.some((l) => l.includes('querySelector("#q")') && l.includes('e.value="tea"')));
+  assert.ok(said.some((l) => l.includes('data-bt-ref=\\"3\\"') && l.includes("e.click()")));
+  assert.equal(said.at(-1), "ctl close-pane 1.3");
 });
 
 test("the relay's browser is the named one, and a missing one is said so", async (t) => {
