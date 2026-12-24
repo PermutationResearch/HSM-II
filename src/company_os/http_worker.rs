@@ -17,12 +17,14 @@ use sqlx::PgPool;
 use std::future::Future;
 
 mod external_dispatch;
+mod lease_heartbeat;
 mod prompt_program;
 pub(crate) mod run_authority;
 mod subagent_admission;
 mod telemetry_snapshot;
 mod worker_skill_prompt;
 
+use lease_heartbeat::{NativeWorkerLeaseHeartbeat, NATIVE_WORKER_SETTLING};
 use worker_skill_prompt::{
     build_worker_skill_instruction_block, company_worker_exec_identity_markdown_with_risk,
     ensure_worker_skill_eligible, validate_worker_skill_required_tools_contract,
@@ -2623,147 +2625,6 @@ fn native_worker_private_tool_cycle_scope(
         native_session_id,
     )
     .map(|scope| scope.with_lease_generation(identity.dispatch_generation))
-}
-
-tokio::task_local! {
-    /// The run this worker task executes, and whether it has begun to settle it.
-    static NATIVE_WORKER_SETTLING: (Uuid, std::sync::Arc<std::sync::atomic::AtomicBool>);
-}
-
-/// A lost lease is a hard authority boundary: the worker may still finish a
-/// local computation, but its receipts and terminal state are fenced out.  The
-/// task owns this monitor, so dropping it aborts the background heartbeat on
-/// every early-return path.
-struct NativeWorkerLeaseHeartbeat {
-    lost: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    /// Set by `settle_native_worker_run`. A settled run has no lease to renew,
-    /// so from then on a failed renewal says nothing about the worker.
-    settling: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    #[cfg(test)]
-    lost_tx: tokio::sync::watch::Sender<bool>,
-    lost_rx: tokio::sync::watch::Receiver<bool>,
-    /// Set once the heartbeat has observed `agent_runs.cancel_requested_at`.
-    /// The heartbeat keeps renewing after this so the cancelled settlement
-    /// still holds a valid lease.
-    cancel_requested_rx: tokio::sync::watch::Receiver<bool>,
-    handle: Option<tokio::task::JoinHandle<()>>,
-}
-
-impl NativeWorkerLeaseHeartbeat {
-    fn spawn(
-        pool: PgPool,
-        task_id: Uuid,
-        company_id: Uuid,
-        identity: NativeWorkerDispatchIdentity,
-    ) -> Self {
-        let lost = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let lost_bg = lost.clone();
-        let (lost_tx, lost_rx) = tokio::sync::watch::channel(false);
-        let lost_tx_bg = lost_tx.clone();
-        let (cancel_requested_tx, cancel_requested_rx) = tokio::sync::watch::channel(false);
-        let handle = tokio::spawn(async move {
-            let mut interval = tokio::time::interval(NATIVE_WORKER_LEASE_HEARTBEAT_INTERVAL);
-            interval.tick().await;
-            loop {
-                match renew_native_worker_lease(&pool, task_id, company_id, identity).await {
-                    Ok(cancel_requested) => {
-                        if cancel_requested && !*cancel_requested_tx.borrow() {
-                            tracing::warn!(
-                                target: "hsm_worker_receipts",
-                                %task_id,
-                                %company_id,
-                                run_id = %identity.run_id,
-                                dispatch_generation = %identity.dispatch_generation,
-                                "native worker lease heartbeat observed a durable cancel request"
-                            );
-                            let _ = cancel_requested_tx.send(true);
-                        }
-                    }
-                    Err(error) => {
-                        lost_bg.store(true, std::sync::atomic::Ordering::Release);
-                        let _ = lost_tx_bg.send(true);
-                        tracing::warn!(
-                            target: "hsm_worker_receipts",
-                            %task_id,
-                            %company_id,
-                            run_id = %identity.run_id,
-                            dispatch_generation = %identity.dispatch_generation,
-                            %error,
-                            "native worker lease heartbeat lost authority"
-                        );
-                        return;
-                    }
-                }
-                interval.tick().await;
-            }
-        });
-        Self {
-            lost,
-            settling: Default::default(),
-            #[cfg(test)]
-            lost_tx,
-            lost_rx,
-            cancel_requested_rx,
-            handle: Some(handle),
-        }
-    }
-
-    /// Resolves once the heartbeat has seen a durable cancel request. Never
-    /// resolves if the heartbeat dies first; lease loss is the other branch.
-    async fn cancel_requested(&self) {
-        let mut rx = self.cancel_requested_rx.clone();
-        while !*rx.borrow_and_update() {
-            if rx.changed().await.is_err() {
-                std::future::pending::<()>().await;
-            }
-        }
-    }
-
-    fn lost_flag(&self) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
-        self.lost.clone()
-    }
-
-    /// Resolves once the lease is lost, unless the worker is already settling
-    /// its run. Dropping it there would skip the cleanup after the terminal
-    /// receipt; settlement checks the lease itself and stops the worker.
-    async fn cancelled(&self) {
-        let mut lost_rx = self.lost_rx.clone();
-        while !*lost_rx.borrow_and_update() {
-            if lost_rx.changed().await.is_err() {
-                break;
-            }
-        }
-        if self.settling.load(std::sync::atomic::Ordering::Acquire) {
-            std::future::pending::<()>().await;
-        }
-    }
-
-    #[cfg(test)]
-    fn signal_loss_for_test(&self) {
-        self.lost.store(true, std::sync::atomic::Ordering::Release);
-        let _ = self.lost_tx.send(true);
-    }
-
-    async fn shutdown(&mut self) {
-        if let Some(handle) = self.handle.take() {
-            handle.abort();
-            match handle.await {
-                Ok(()) => {}
-                Err(error) if error.is_cancelled() => {}
-                Err(error) => {
-                    tracing::warn!(%error, "native worker lease heartbeat join failed");
-                }
-            }
-        }
-    }
-}
-
-impl Drop for NativeWorkerLeaseHeartbeat {
-    fn drop(&mut self) {
-        if let Some(handle) = self.handle.take() {
-            handle.abort();
-        }
-    }
 }
 
 /// Subagent terminal settlement once the worker future has returned. Shared by
