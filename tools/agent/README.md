@@ -598,7 +598,10 @@ headers, and `read` of `program:overview`, `:imports`, `:exports`, `:strings`,
 Our own notes on a program are a database in the state folder: `open`, `list`,
 `get`, `save` and `close`; `rename`, `comment`, `set_type` and `make_function`;
 and `exec`, a Python script with helpers over the program; with radare2, rizin
-or Binary Ninja also their own objects, `r2`, `rz` (`cmd`, `cmdj`) or `bv`.
+or Binary Ninja also their own objects, `r2`, `rz` (`cmd`, `cmdj`) or `bv`; and
+where Ghidra is installed, `ghidra` (its flat API) and `currentProgram`, through
+pyghidra (`ghidra.python`, a Python that imports it), analysed at first use.
+Ghidra's objects do not see our notes.
 `exec` is asked about
 as a shell command is, and runs where it can read but not write the project. The
 program itself is never changed.
@@ -616,12 +619,13 @@ they analyse a program once. A universal Mac program has a database for each par
 rizin, radare2, IDA and Binary Ninja are told our names, comments and made
 functions before they answer; IDA and Binary Ninja the types too.
 
-Not there, compared with omp: database objects of IDA and Ghidra in `exec`; IDA,
+Not there, compared with omp: IDA's database objects in `exec`; IDA,
 Binary Ninja and Ghidra analyse again for each view; with binutils and Ghidra
 notes are applied to the text of a view. Tested on Linux with binutils and
 radare2 6.2.6; the parts of a universal program with a Mac header around Linux
-programs. rizin, Ghidra, IDA and Binary Ninja are tested with stand-ins only, and
-nothing here on a Mac.
+programs; Ghidra's objects in `exec` with Ghidra 12.2 (`GHIDRA_TEST` and
+`PYGHIDRA_PYTHON` run that test). rizin, Ghidra's decompiling, IDA and Binary
+Ninja are tested with stand-ins only, and nothing here on a Mac.
 
 ## Security scan
 

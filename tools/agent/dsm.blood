@@ -54,7 +54,7 @@ pub fn Shop.dsm_backend(s: Shop) -> str needs { Machine } fails { Failed } {
 }
 
 /// Where Ghidra's headless program is, or nothing.
-priv fn Shop.ghidra(s: Shop) -> str needs { Machine } fails { Failed } {
+pub fn Shop.ghidra(s: Shop) -> str needs { Machine } fails { Failed } {
     let set = settings(s.root, "")?
     if set.word("", "disassembler", "backend", "auto") == "none" { return "" }
     let at = set.word("", "ghidra", "installDir", std.sys.Env.var("GHIDRA_INSTALL_DIR") ?? "")
@@ -167,13 +167,23 @@ match($$0, /(call|callq|bl|blr|jmp|b)[ \\t].*<[^>]+>/) {
     if listing.is_empty() { "no calls to or from $target were seen (calls through pointers do not show)" } else { listing }
 }
 
+/// One headless run of Ghidra, which can write only `dir`.
+priv fn Shop.ghidra_in(s: Shop, dir: str, ghidra: str, file: str, target: str) -> Ran needs { Machine } fails { Failed } {
+    try { std.sys.Fs.write_atomic(std.path.join(dir, "OneFunction.java"), ONE_FUNCTION)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $dir: ${kind.message()}" } }
+    let box = Shop { root: s.root.clone(), scratch: dir.clone(), network: .None, log: s.log.clone(), looking: true }
+    // Ghidra keeps files under the home and temporary folders, which are closed here.
+    box.run(["/bin/bash", "-c", "export _JAVA_OPTIONS=\"-Duser.home=$$2 -Djava.io.tmpdir=$$2\" HOME=\"$$2\" XDG_CACHE_HOME=\"$$2\" XDG_CONFIG_HOME=\"$$2\"; \"$$1\" \"$$2\" p -import \"$$3\" -scriptPath \"$$2\" -postScript OneFunction.java \"$$4\" \"$$2/out.c\" -deleteProject >\"$$2/log\" 2>&1; cat \"$$2/out.c\" 2>/dev/null || { tail -c 1500 \"$$2/log\"; exit 1; }", "ghidra", ghidra.clone(), dir.clone(), file.clone(), target.clone()], 900)?
+}
+
 priv fn Shop.ghidra_c(s: Shop, ghidra: str, a: Look, file: str) -> str needs { Machine } fails { Failed } {
     let target = plain_target(a.target)?
-    let dir = std.path.join(s.scratch, ".ghidra-${std.sys.Clock.wall().ns}")
-    try { std.sys.Fs.make_dir_all(dir)?; std.sys.Fs.write_atomic(std.path.join(dir, "OneFunction.java"), ONE_FUNCTION)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $dir: ${kind.message()}" } }
-    // Ghidra keeps files under the home folder, which is closed here.
-    let ran = s.run(["/bin/bash", "-c", "_JAVA_OPTIONS=-Duser.home=\"$$2\" HOME=\"$$2\" \"$$1\" \"$$2\" p -import \"$$3\" -scriptPath \"$$2\" -postScript OneFunction.java \"$$4\" \"$$2/out.c\" -deleteProject >\"$$2/log\" 2>&1; cat \"$$2/out.c\" 2>/dev/null || { tail -c 1500 \"$$2/log\"; exit 1; }", "ghidra", ghidra.clone(), dir.clone(), file.clone(), target], 900)?
-    let _ = s.run(["/bin/rm", "-rf", "--", dir.clone()], 60)?
+    // Ghidra takes no project under a folder that starts with a dot, as our
+    // state does, so it works in a new folder of its own under /tmp.
+    let made = std.text.trim(desk_run(["/usr/bin/env", "mktemp", "-d", "/tmp/agent-ghidra.XXXXXX"])?)
+    let dir = std.sys.Fs.resolve(made) ?? made.clone()
+    let ran = try s.ghidra_in(dir.clone(), ghidra, file, target)
+    let _ = try std.sys.Fs.remove_tree(dir)
+    let ran = match ran { .Ok(r) => r, .Err(e) => fail Failed { why: e.why.clone() } }
     if ran.code != 0 { fail Failed { why: "Ghidra gave no code for ${a.target}: ${clip(std.text.trim(ran.text), 1_500)}" } }
     ran.text
 }

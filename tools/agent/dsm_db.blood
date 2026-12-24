@@ -325,6 +325,37 @@ class _Ninja:
             import binaryninja
             _Ninja._bv = binaryninja.load(PATH)
         return getattr(_Ninja._bv, name)
+# Ghidra's own objects, where it is installed: pyghidra runs it headless in this
+# process, and analyses the program at first use.
+GHIDRA = sys.argv[5]
+class _Ghidra:
+    _flat = None
+    def __init__(self, program): self._program = program
+    def __getattr__(self, name):
+        if _Ghidra._flat is None:
+            # Java and Ghidra keep their files under the home folder.
+            os.environ.update(HOME=FOLDER, XDG_CONFIG_HOME=FOLDER, XDG_CACHE_HOME=FOLDER, XDG_DATA_HOME=FOLDER)
+            # Java takes the home folder from the account, not from HOME. It says
+            # that it saw this, which is no part of a script's output.
+            os.environ["_JAVA_OPTIONS"] = "-Duser.home=%s -Djava.io.tmpdir=%s" % (FOLDER, FOLDER)
+            import pathlib, pyghidra
+            if not pyghidra.started():
+                said = os.dup(2)
+                with open(os.devnull, "w") as nothing: os.dup2(nothing.fileno(), 2)
+                try: pyghidra.HeadlessPyGhidraLauncher(install_dir=pathlib.Path(GHIDRA)).start()
+                finally:
+                    os.dup2(said, 2)
+                    os.close(said)
+            # Ghidra takes no project under a folder that starts with a dot,
+            # as our state does, so the program is loaded without one.
+            from java.lang import Object
+            from ghidra.program.flatapi import FlatProgramAPI
+            loaded = pyghidra.program_loader().source(PATH).load()
+            program = loaded.getPrimaryDomainObject(Object())
+            pyghidra.analyze(program)
+            _Ghidra._flat = FlatProgramAPI(program)
+        return getattr(_Ghidra._flat.getCurrentProgram() if self._program else _Ghidra._flat, name)
+if GHIDRA: ghidra, currentProgram = _Ghidra(False), _Ghidra(True)
 if BACKEND == "radare2": r2 = _Own()
 if BACKEND == "rizin": rz = _Own()
 if BACKEND == "binja": bv = _Ninja()
@@ -407,6 +438,9 @@ def _serve(idle):
         last = time.time()
     _drop()
 _serve(int(sys.argv[3]))
+# A Java machine that was started would hold the process.
+sys.stdout.flush()
+os._exit(0)
 "#
 
 /// What the worker is asked: a script (`exec`), or a `view`.
@@ -436,19 +470,23 @@ priv fn Shop.start_worker(s: Shop, id: str, program: str) -> str needs { Machine
     let set = settings(s.root, "")?
     let idle = set.number(-1.0, "disassembler", "idleCloseSec", 900.0).to_u64()
     let backend = s.dsm_backend()?
+    let headless = s.ghidra()?
+    let ghidra = if headless.is_empty() { "" } else { std.path.parent(std.path.parent(headless) ?? "") ?? "" }
+    let own = if ghidra.is_empty() { "" } else { set.word("", "ghidra", "python", "") }
     // Binary Ninja's own Python may keep its module where `-I` hides it.
-    let python: Vec<str> = if backend == "binja" { [set.word("", "binja", "python", "python3")] } else { ["python3", "-I"] }
-    if beating(folder) && !(std.sys.Fs.exists(std.path.join(folder, "stop")) ?? false) && (file_text(std.path.join(folder, "backend")) ?? "") == backend { return folder }
+    let python: Vec<str> = if backend == "binja" { [set.word("", "binja", "python", "python3")] } else { [if own.is_empty() { "python3" } else { own.clone() }, "-I"] }
+    let kind = "$backend $ghidra $own"
+    if beating(folder) && !(std.sys.Fs.exists(std.path.join(folder, "stop")) ?? false) && (file_text(std.path.join(folder, "backend")) ?? "") == kind { return folder }
     try {
         std.sys.Fs.make_dir_all(folder)?
         for name in ["stop", "alive"] { let _ = try std.sys.Fs.remove(std.path.join(folder, name)) }
         std.sys.Fs.write_atomic(std.path.join(folder, "helpers.py"), HELPERS)?
-        std.sys.Fs.write_atomic(std.path.join(folder, "backend"), backend)?
+        std.sys.Fs.write_atomic(std.path.join(folder, "backend"), kind)?
         let inside = std.sys.Fs.resolve(folder)?
         let box = Shop { root: s.root.clone(), scratch: inside.clone(), network: .None, log: std.path.join(inside, "log.jsonl"), looking: true }
         let words: Vec<str> = ["/usr/bin/env"]
         for w in python { words.push(w.clone()) }
-        for w in [std.path.join(inside, "helpers.py"), program.clone(), inside.clone(), "$idle", backend.clone()] { words.push(w.clone()) }
+        for w in [std.path.join(inside, "helpers.py"), program.clone(), inside.clone(), "$idle", backend.clone(), if ghidra.is_empty() { "" } else { ghidra.clone() }] { words.push(w.clone()) }
         let cmd = box.confined(words, false)
         let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true })?
         match child.detach() {
@@ -458,7 +496,7 @@ priv fn Shop.start_worker(s: Shop, id: str, program: str) -> str needs { Machine
     } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot start the worker: ${kind.message()}" }, Failed { why } => fail Failed { why } }
     let until = std.sys.Clock.wall().ns + 15_000_000_000
     while !beating(folder) {
-        if std.sys.Clock.wall().ns > until || Halt.asked() { fail Failed { why: "the worker did not start; is python3 installed?" } }
+        if std.sys.Clock.wall().ns > until || Halt.asked() { fail Failed { why: "the worker did not start; is ${python[0]} installed?" } }
         std.sys.Clock.sleep(std.time.millis(20))
     }
     folder

@@ -454,3 +454,45 @@ test("radare2 itself: views, notes, and one session that stays", { skip: !R2 }, 
   assert.deepEqual(readFileSync(join(s.src, "prog")), before);
   await d({ action: "close", id, save: false });
 });
+
+// GHIDRA_TEST is an installed Ghidra, PYGHIDRA_PYTHON a Python with pyghidra.
+const { GHIDRA_TEST, PYGHIDRA_PYTHON } = process.env;
+
+test("Ghidra itself: decompiling, and its own objects in exec", { skip: !GHIDRA_TEST }, async (t) => {
+  const s = server(t, ["--answering"], {
+    settings: {
+      disassembler: { backend: "binutils" },
+      ghidra: { installDir: GHIDRA_TEST, python: PYGHIDRA_PYTHON },
+    },
+  });
+  built(s);
+  const before = readFileSync(join(s.src, "prog"));
+  const d = async (args) => {
+    const r = await s.call("dsm", { path: "prog", ...args });
+    assert.equal(r.bad, false, `${JSON.stringify(args)}: ${r.text}`);
+    return r.text;
+  };
+  const id = (await d({ action: "open" })).match(/database (\S+)/)[1];
+  writeFileSync(join(s.root, "desk/leaves.json"), '{"ask":["python3*"]}');
+  const run = async (code) => {
+    const call = s.call("dsm", { action: "exec", id, code, timeout: 240 });
+    await s.answer("y");
+    const r = await call;
+    assert.equal(r.bad, false, r.text);
+    return r.text;
+  };
+  const names = await run(
+    "found = {f.getName(): f for f in currentProgram.getFunctionManager().getFunctions(True)}\nsorted(found)",
+  );
+  assert.match(names, /'gate'[^]*'secret_check'/);
+  // The same program stays open: what was found is still good.
+  assert.match(await run("str(ghidra.getFunctionAt(found['gate'].getEntryPoint()))"), /'gate'/);
+  const c = await run(`from ghidra.app.decompiler import DecompInterface
+ask = DecompInterface(); ask.openProgram(ghidra.getCurrentProgram())
+print(ask.decompileFunction(found['gate'], 60, ghidra.getMonitor()).getDecompiledFunction().getC())`);
+  assert.match(c, /secret_check\(/);
+  // Decompiling runs Ghidra's headless program, once for each view.
+  assert.match(await d({ action: "decompile", target: "gate" }), /secret_check\(/);
+  assert.deepEqual(readFileSync(join(s.src, "prog")), before);
+  await d({ action: "close", id, save: false });
+});
