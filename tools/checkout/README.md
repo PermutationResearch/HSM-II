@@ -118,13 +118,27 @@ trust.
 
 A machine with no `checkout` (neither on its `PATH` nor in `~/.local/bin`) is
 given this one, at `~/.local/bin/checkout`, when it has the same system and
-processor as yours; else you are told to build it there. What `send` leaves is a
-folder of copied files, which `pull` and `push` work on. It is **not** a linked
-checkout as `ovnfs send` leaves; `share c HOST` mounts yours there instead.
+processor as yours; else you are told to build it there.
 
-The other machine needs only `ssh` access, a POSIX shell and `tar`. **The copy
-is a full one**: every file is there when `send` ends, so it works without this
-Mac. `attach --lazy` (below) reads over the connection instead.
+### What `send` leaves there
+
+A checkout of that machine's own, mounted, with the path you gave as a link to
+it. It has no file yet: **each is fetched from this Mac when first used**, then
+kept there. What it writes stays there, for `pull`. It also needs `git` there.
+
+- The link back is a socket there, carried to one here by `ssh -R` from a
+  background process here. No login from there to here is needed.
+- Over it, `git` there can ask for what is in the tree that was sent and nothing
+  else: no other repository or path, no history, no hidden file.
+- While the link is down (this Mac asleep or off), files already read work and
+  the others fail to read. The next command naming the checkout starts the link
+  again. `rm` here ends it, and leaves their checkout with what it had read.
+- `--copy` copies every file instead, so that it works without this Mac; `send`
+  does the same by itself, and says why, where no checkout can be mounted there
+  or there is no program for that machine. `push` sends your changes; it does
+  not fetch the unread files as `ovnfs push` does.
+
+The other machine needs `ssh` access, a POSIX shell and `tar`.
 
 - Secrets, hidden paths, ignored files, package folders and Git history are not
   sent. `plan` lists them, and warns about sent files that look like credentials.
@@ -137,7 +151,7 @@ Mac. `attach --lazy` (below) reads over the connection instead.
 - `run --on` gives the command our input and output and its exit code. `--keep`
   leaves the copy, linked for `pull`. Without a terminal, being stopped closes
   the connection but may leave the command running there.
-- `rm` does not touch what was sent.
+- `rm` does not delete what was sent.
 
 ## Server and mounts
 
@@ -425,7 +439,7 @@ more), three runs each: `new` 5.2 to 6.1 s, `rm` 0.2 to 0.3 s; `ovnfs new` took
 
 ## Tests
 
-    blood build -o checkout && node --test cli.test.mjs serve.test.mjs mesh.test.mjs update.test.mjs verbs.test.mjs fuse.test.mjs remotefs.test.mjs send.test.mjs smb.test.mjs
+    blood build -o checkout && node --test cli.test.mjs serve.test.mjs mesh.test.mjs update.test.mjs verbs.test.mjs fuse.test.mjs remotefs.test.mjs send.test.mjs linked.test.mjs smb.test.mjs
 
 `serve.test.mjs` mounts for real and starts an `sshd` of its own on 127.0.0.1.
 Last run on Linux only, with `mount_nfs` there standing for the one of macOS.

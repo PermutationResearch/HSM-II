@@ -93,6 +93,8 @@ pub fn Places.save(p: Places, r: Record) needs { Disk } fails { Refused } {
 pub fn Places.find(p: Places, name: str) -> Record needs { Disk } fails { Refused } {
     let r = p.record(name)?
     if r.lazy { p.attach_lazy(r)? }
+    // A link that cannot start now is tried again by the next command.
+    let linked: Option<()> = try p.keep_links(r)
     r
 }
 

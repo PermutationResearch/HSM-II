@@ -53,6 +53,36 @@ pub enum Command {
         @cli.Command(help: "Count from this snapshot, not from the start", value_name: "SNAPSHOT")
         since: Option<u64>,
     },
+    /// What `send` runs here to keep a link to a machine.
+    @cli.Command(hidden: true)
+    LinkServe {
+        @cli.Command(positional: true)
+        name: str,
+        @cli.Command(positional: true)
+        socket: str,
+    },
+    /// What Git runs on the machine a checkout was sent to.
+    @cli.Command(hidden: true)
+    LinkPipe {
+        @cli.Command(positional: true)
+        socket: str,
+        @cli.Command(positional: true)
+        name: str,
+    },
+    /// What `send` runs on the other machine.
+    @cli.Command(hidden: true)
+    Receive {
+        @cli.Command(positional: true)
+        name: str,
+        @cli.Command(positional: true)
+        source: str,
+        @cli.Command(positional: true)
+        socket: str,
+        @cli.Command(positional: true)
+        tree: str,
+        @cli.Command(positional: true)
+        listing: str,
+    },
     /// Save the files as they are now as a Git tree, and print its store and id.
     Tree {
         @cli.Command(positional: true)
@@ -193,6 +223,8 @@ pub enum Command {
         words: Vec<str>,
         @cli.Command(help: "The name of the checkout this opens for a folder")
         name: Option<str>,
+        @cli.Command(help: "Copy the files there, with no link back to here")
+        copy: bool,
     },
     /// The same as `send`, with the machine given as an option.
     Attach {
