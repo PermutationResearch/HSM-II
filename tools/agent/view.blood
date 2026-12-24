@@ -41,6 +41,11 @@ pub struct View {
     priv card: str = ""
     /// Where what happens is written down for those who share the chat.
     pub feed: str = ""
+    /// Where a fullscreen chat keeps what was said.
+    pub log: str = ""
+    /// `tui.hyperlinks` and `tui.showLinkUrl`.
+    pub links: bool = false
+    pub urls: bool = true
 }
 
 /// Writes down one thing that happened, for others who look on.
@@ -55,9 +60,12 @@ pub fn View.tells(v: View, f: Fed) needs { std.sys.Fs } {
 
 pub fn View.hushed(v: View) -> View { View { hush: true, ..v.clone() } }
 
-pub fn View.say(v: View, text: str) needs { std.sys.Stdio } fails { Failed } {
+pub fn View.say(v: View, text: str) needs { std.sys.Stdio, std.sys.Fs } fails { Failed } {
     if !(v.wire is .None) { let note = std.text.trim(bare(text)); if !note.is_empty() { v.event("note", note, "")? }; return }
-    let out = if v.screen { std.text.replace(if v.theme.is_empty() { text.clone() } else { in_theme(text, v.theme) }, "\n", "\r\n") } else { bare(text) }
+    let themed: str = if v.theme.is_empty() { text.clone() } else { in_theme(text, v.theme) }
+    // The working line is written over, and is no part of the talk.
+    if !text.starts_with("\r") { v.note_down(themed) }
+    let out = if v.screen { std.text.replace(themed, "\n", "\r\n") } else { bare(text) }
     try { std.sys.Stdio.write_out(out)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write to the terminal: ${kind.message()}" } }
 }
 
@@ -94,7 +102,7 @@ pub fn screen_rows() -> u64 needs { std.sys.Tty } {
 /// Starts on a new answer.
 pub fn View.begin(mut v: View) needs { std.sys.Clock, std.sys.Tty } {
     // Beyond this, lines are hard to read.
-    v.paint = Paint { cols: if v.screen { std.num.min(columns(), 100) } else { 1_000_000 } }
+    v.paint = Paint { cols: if v.screen { std.num.min(columns(), 100) } else { 1_000_000 }, links: v.screen && v.links, urls: v.urls }
     v.began = std.sys.Clock.wall().ns
     v.thought = ""
     v.last = ""
@@ -103,7 +111,7 @@ pub fn View.begin(mut v: View) needs { std.sys.Clock, std.sys.Tty } {
 priv const FRAMES: [str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
 
 /// Shows that something is going on. Call it often.
-pub fn View.tick(mut v: View) needs { std.sys.Clock, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+pub fn View.tick(mut v: View) needs { std.sys.Clock, std.sys.Stdio, std.sys.Tty, std.sys.Fs } fails { Failed } {
     if !v.screen || v.spoke || v.musing { return }
     let now = std.sys.Clock.wall().ns
     if now - v.drawn < if v.pace > 0 { v.pace } else { 1_000_000_000 } { return }
@@ -131,7 +139,13 @@ pub fn last_columns(text: str, room: u64) -> str {
     text[from..text.len()].clone()
 }
 
-priv fn View.wipe(mut v: View) needs { std.sys.Stdio } fails { Failed } {
+/// Writes to the talk of a fullscreen chat alone.
+pub fn View.note_down(v: View, text: str) needs { std.sys.Fs } {
+    if v.log.is_empty() { return }
+    Full { on: true, log: v.log.clone() }.note_down(text)
+}
+
+priv fn View.wipe(mut v: View) needs { std.sys.Stdio, std.sys.Fs } fails { Failed } {
     if v.status { v.status = false; v.say("\r\u{1b}[2K")? }
     if v.musing { v.musing = false; v.say("$OFF\n")? }
 }
@@ -144,6 +158,7 @@ pub fn View.think(mut v: View, text: str) needs { std.sys.Stdio, std.sys.Fs } fa
         v.say(plain(text))?
         return
     }
+    if !v.hush && !v.spoke && !text.is_empty() { v.note_down("$MUSE${if v.thought.is_empty() { "\n" } else { "" }}$DIM${plain(text)}$OFF$MARK_END") }
     v.thought.push(plain(text))
     if v.thought.len() > 2_000 { v.thought = last_columns(v.thought, 500) }
 }
@@ -154,17 +169,19 @@ pub fn View.speak(mut v: View, text: str) needs { std.sys.Stdio, std.sys.Fs } fa
     if !(v.wire is .None) { if !v.spoke { v.last = "" }; v.spoke = true; v.last.push(text); v.event("text", text, "")?; return }
     if !v.spoke && std.text.trim(text).is_empty() { return }
     v.wipe()?
-    if !v.spoke { v.say("\n")?; v.paint = Paint { cols: v.paint.cols }; v.last = "" }
+    if !v.spoke { v.say("\n")?; v.paint = Paint { cols: v.paint.cols, links: v.paint.links, urls: v.paint.urls }; v.last = "" }
     v.spoke = true
     v.last.push(text)
     v.say(v.paint.feed(text))?
 }
 
 /// Ends the part of the answer that is on the screen.
-pub fn View.rest(mut v: View) needs { std.sys.Stdio } fails { Failed } {
+pub fn View.rest(mut v: View) needs { std.sys.Stdio, std.sys.Fs } fails { Failed } {
     if !(v.wire is .None) { v.spoke = false; return }
     v.wipe()?
     if v.spoke { v.spoke = false; v.say("${v.paint.end()}\n")? }
+    // A hidden thought ends its line before what follows.
+    if !v.thought.is_empty() { v.note_down("$MUSE\n$MARK_END") }
     v.thought = ""
 }
 
@@ -211,6 +228,7 @@ pub fn View.result(mut v: View, name: str, text: str) needs { std.sys.Stdio, std
     if v.cards.len() >= 50 { let _ = try v.cards.remove(0) }
     v.cards.push("${v.card}${plain(text)}\n")
     let bad = text.starts_with("Failed: ")
+    v.note_down("$OPEN$DIM${plain(clip(text, 40_000))}$OFF\n$MARK_END")
     // The change itself was shown, and what was read is for the model.
     if !bad && (name == "read" || name == "edit" || name == "write") { return }
     let found = if name == "code_search" && !bad { std.json.decode<Found>(text) ?? Found {} } else { Found {} }
@@ -219,7 +237,9 @@ pub fn View.result(mut v: View, name: str, text: str) needs { std.sys.Stdio, std
         v.say("$DIM  ${plain(h.path)}:${h.start_line}-${h.end_line}$OFF\n")?
     }
     if !found.hits.is_empty() { return }
+    v.note_down(SHUT)
     for l in first_lines(text, 8) { v.say("${if bad { RED } else { DIM }}  ${plain(clip(l, 300))}$OFF\n")? }
+    v.note_down(MARK_END)
 }
 
 priv fn first_lines(text: str, most: u64) -> Vec<str> {

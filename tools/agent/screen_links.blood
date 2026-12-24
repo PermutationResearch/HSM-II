@@ -1,0 +1,88 @@
+namespace agent
+
+// Links in answers: `[label](address)` and bare addresses, made clickable for a
+// terminal with OSC 8, tagged for the keyboard in a fullscreen chat, and opened.
+
+/// Opens a link for the terminal to follow; empty closes it.
+pub fn osc_link(url: str) -> str { "\u{1b}]8;;$url\u{1b}\\" }
+
+/// Whether an answer's links are wrapped: `tui.hyperlinks` is auto, off or always.
+pub fn hyperlinks_on(s: Settings) -> bool needs { std.sys.Env } fails { Failed } {
+    match s.word("", "tui", "hyperlinks", "auto") {
+        "off" => false,
+        "always" => true,
+        // tmux keeps links to itself unless told otherwise.
+        "auto" => std.sys.Env.var("TMUX") is .None && (std.sys.Env.var("TERM") ?? "") != "dumb" && (std.sys.Env.var("TERM") ?? "") != "linux",
+        _ => fail Failed { why: "tui.hyperlinks is auto, off or always" },
+    }
+}
+
+/// A link that starts at `from`: its label, its address, and where it ends.
+/// `.None` while it may still be arriving; an empty address if it is none.
+pub fn link_at(text: str, from: u64) -> Option<(str, str, u64)> {
+    let k = from + 1
+    while k < text.len() && text.byte(k) != 93 && text.byte(k) != 10 && text.byte(k) != 91 && k - from < 200 { k += 1 }
+    if k >= text.len() { return .None }
+    if text.byte(k) != 93 { return .Some(("", "", from)) }
+    if k + 1 >= text.len() { return .None }
+    if text.byte(k + 1) != 40 { return .Some(("", "", from)) }
+    let j = k + 2
+    while j < text.len() && text.byte(j) != 41 && text.byte(j) != 32 && text.byte(j) != 10 && j - k < 600 { j += 1 }
+    if j >= text.len() { return .None }
+    if text.byte(j) != 41 || j == k + 2 || !text[k + 2..j].contains(":") { return .Some(("", "", from)) }
+    .Some((text[from + 1..k].clone(), text[k + 2..j].clone(), j + 1))
+}
+
+/// The links of a row on the screen: the columns each covers, and its address.
+pub fn links_in(row: str) -> Vec<(u64, u64, str)> {
+    let out: Vec<(u64, u64, str)> = []
+    let at: u64 = 0
+    let k: u64 = 0
+    let url: str = ""
+    let from: u64 = 0
+    while k < row.len() {
+        if row.byte(k) == 27 {
+            let j = escape_end(row, k)
+            let seq = row[k..j].clone()
+            if seq.starts_with("\u{1b}]8;;") {
+                if !url.is_empty() && at > from { out.push((from, at, url.clone())) }
+                url = seq[5..if seq.ends_with("\u{7}") { seq.len() - 1 } else { seq.len() - 2 }].clone()
+                from = at
+            }
+            k = j
+            continue
+        }
+        let j = char_end(row, k)
+        at += std.text.str_width(row[k..j])
+        k = j
+    }
+    if !url.is_empty() && at > from { out.push((from, at, url.clone())) }
+    // Without OSC 8, the addresses one can read.
+    let text = bare(row)
+    for start in ["http://", "https://"] {
+        let k: u64 = 0
+        while place(text, start, k) is .Some(i) {
+            let j = i
+            while j < text.len() && text.byte(j) != 32 && text.byte(j) != 41 { j += 1 }
+            let found = text[i..j].clone()
+            let col = std.text.str_width(text[0..i])
+            let covered = false
+            for l in out { if l.2 == found || l.0 <= col && col < l.1 { covered = true } }
+            if !covered { out.push((col, col + std.text.str_width(found), found)) }
+            k = j
+        }
+    }
+    out
+}
+
+/// Hands an address of the web to what opens it here.
+pub fn open_address(url: str) needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Failed } {
+    if !url.starts_with("https://") && !url.starts_with("http://") { fail Failed { why: "only addresses of the web are opened" } }
+    let opener = std.sys.which("xdg-open", .BinaryOnly) ?? std.sys.which("open", .BinaryOnly) ?? fail Failed { why: "there is nothing here that opens an address: $url" }
+    let cmd = std.sys.command(opener)
+    std.sys.arg(mut cmd, url)
+    cmd.stdout = .Null
+    cmd.stderr = .Null
+    cmd.timeout_ns = 10_000_000_000
+    if (try std.sys.Process.run_status(cmd)) is .Err(_) { fail Failed { why: "could not open $url" } }
+}

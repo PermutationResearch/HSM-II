@@ -1,0 +1,34 @@
+namespace agent
+
+// A program that dies must give the terminal back as it was. A small shell
+// waits on a pipe from us: told that we are done, it leaves; if the pipe just
+// closes, we are gone, and it puts the terminal right.
+
+priv const GUARD: str = "trap '' TTOU INT TERM HUP; read -r done; [ \"$$done\" = done ] && exit 0; printf '\\033[?1002l\\033[?1000l\\033[?1006l\\033[?2004l\\033[?1049l\\033[?25h\\033[0m' > /dev/tty; stty \"$$1\" < /dev/tty"
+
+/// The guard of a chat, with the terminal's state as it is now; none if it
+/// cannot be told.
+pub fn guard_terminal() -> Vec<std.sys.IoChild> needs { std.sys.Process } {
+    let ask = std.sys.command("/bin/sh")
+    std.sys.arg(mut ask, "-c")
+    std.sys.arg(mut ask, "stty -g < /dev/tty")
+    ask.stdout = .Capture
+    ask.timeout_ns = 2_000_000_000
+    let state: str = match (try std.sys.Process.run_status(ask)) { .Ok(r) => std.text.trim(r.stdout), .Err(_) => "" }
+    let out: Vec<std.sys.IoChild> = []
+    if state.is_empty() { return out }
+    let cmd = std.sys.command("/bin/sh")
+    for a in ["-c", GUARD, "guard", state] { std.sys.arg(mut cmd, a.clone()) }
+    // Its own group, so that keys that stop us do not stop it.
+    if (try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Inherit, stderr: .Inherit, own_group: true, reset_sigpipe: true })) is .Ok(child) { out.push(child) }
+    out
+}
+
+/// Tells the guard that the terminal was given back in the usual way.
+pub fn guard_done(move guard: Vec<std.sys.IoChild>) needs { std.sys.Process } {
+    guard.drain_with(|move c| {
+        let child = move c
+        let _ = try child.write_all(std.bytes.of_str("done\n"))
+        let _ = try (move child).wait()
+    })
+}

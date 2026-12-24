@@ -6,6 +6,9 @@ namespace agent
 pub struct Paint {
     /// The width of the terminal.
     pub cols: u64 = 80
+    /// Links are made clickable, and whether a named one still shows its address.
+    pub links: bool = false
+    pub urls: bool = true
     priv rest: str = ""
     priv at: u64 = 0
     /// Where the rows after the first of a paragraph or list item begin.
@@ -45,6 +48,23 @@ pub fn Paint.feed(mut p: Paint, text: str) -> str {
             }
             p.lay_out(mut out)
         }
+        // A link is taken whole: its words are the label's, and then its address.
+        if !p.fence && !p.code && from < p.rest.len() && p.rest.byte(from) == 91 {
+            let found = link_at(p.rest, from)
+            if found is .None { break }
+            if found is .Some(l) && !l.1.is_empty() {
+                let ends = l.2 < p.rest.len() && p.rest.byte(l.2) == 10
+                p.named_link(l.0, l.1, mut out)
+                from = l.2
+                if from < p.rest.len() && (p.rest.byte(from) == 32 || ends) {
+                    from += 1
+                    if ends { p.close(mut out) } else { p.spaces += 1 }
+                } else {
+                    p.glued = true
+                }
+                continue
+            }
+        }
         let end = from
         // In a code block a line is taken whole, elsewhere a word.
         while end < p.rest.len() && p.rest.byte(end) != 10 && (p.fence || p.rest.byte(end) != 32) { end += 1 }
@@ -76,6 +96,20 @@ pub fn Paint.end(mut p: Paint) -> str {
     if !p.fresh || p.fence || p.hidden { p.close(mut out) }
     p.fence = false
     out
+}
+
+/// `[label](address)`: the label, which leads there, and the address unless
+/// the person turned it off where the label can be clicked.
+priv fn Paint.named_link(mut p: Paint, label: str, url: str, mut out: str) {
+    if p.links { out.push(osc_link(url)) }
+    let first = true
+    for w in std.text.split(label, " ") {
+        if !first { p.spaces += 1 }
+        p.word(w.clone(), mut out)
+        first = false
+    }
+    if p.links { out.push(osc_link("")) }
+    if p.urls || !p.links { p.spaces += 1; p.word("($url)", mut out) }
 }
 
 priv fn Paint.close(mut p: Paint, mut out: str) {
@@ -157,7 +191,12 @@ priv fn Paint.word(mut p: Paint, word: str, mut out: str) {
         gap = 0
     }
     out.push(std.text.repeat(" ", gap))
-    out.push(shown)
+    if p.links && !p.code && (word.starts_with("http://") || word.starts_with("https://")) {
+        let url: str = std.text.trim_matches(std.text.trim_matches(word, "."), ",")
+        out.push("${osc_link(url)}$shown${osc_link("")}")
+    } else {
+        out.push(shown)
+    }
     p.at += gap + wide
 }
 
