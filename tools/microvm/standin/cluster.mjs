@@ -710,6 +710,91 @@ await step("what one server holds is reached through every one", async () => {
   );
 });
 
+// A server's upkeep looks at one team's folders at a time, and must not take
+// another team's sandboxes for ones that have gone.
+await step("a team's sandboxes stay through the servers' upkeep", async () => {
+  await until("all are there", async () => (await members(n1)).every((m) => m.status === "ready"));
+  const team = cli(n1, "team", "create", "kept");
+  const own = { "X-API-KEY": cli(n1, "team", "key", team, "mine") };
+  const made = [];
+  for (const one of [n1, n2, n3, n1, n2, n3]) {
+    made.push(
+      await until("a sandbox", async () => {
+        const r = await call(one, "POST", "/sandboxes", own, { templateID: "base", timeout: 900 });
+        return r.status === 201 && r.json.sandboxID;
+      }),
+    );
+  }
+  // A node has no keys: the members that have them say for which team they ask,
+  // under their proof, which a caller cannot make.
+  const posing = await fetch(`http://127.0.0.1:${n4.http}/sandboxes`, {
+    headers: { "x-microvm-team": `=${team}`, "x-microvm-peer": "1.abc" },
+  });
+  assert(posing.status === 401, `a made-up proof: ${posing.status}`);
+  // One of them on the node, which knows the team by its folder alone.
+  const moved = await call(n2, "POST", `/admin/sandboxes/${made[0]}/migrate`, admin, {
+    nodeID: "n4",
+  });
+  assert(moved.status === 204, `migrate to the node: ${moved.status} ${moved.text}`);
+  const onNode = await until("it is on the node", () =>
+    readdirSync(`${n4.home}/t/${team}/machines`).includes(made[0]),
+  );
+  assert(onNode, "not on the node");
+  // Upkeep comes round every two seconds.
+  for (let i = 0; i < 16; i++) {
+    const seen = (await call(n2, "GET", "/sandboxes", own)).json.map((x) => x.sandboxID);
+    const lost = made.filter((id) => !seen.includes(id));
+    assert(lost.length === 0, `after ${i / 2} s, gone: ${lost}`);
+    const one = await call(n3, "GET", `/sandboxes/${made[0]}`, own);
+    assert(one.status === 200, `the one on the node: ${one.status} ${one.text}`);
+    await new Promise((done_) => setTimeout(done_, 500));
+  }
+  // A member that cannot be asked is named: the answer is never short unsaid.
+  const all = async (path, headers = admin, method = "GET") => {
+    const r = await fetch(`http://127.0.0.1:${n2.http}${path}`, { method, headers });
+    return { missing: r.headers.get("x-microvm-missing"), body: await r.json() };
+  };
+  const asks = () =>
+    Promise.all([
+      all("/sandboxes", own),
+      all("/v2/sandboxes", own),
+      all(`/sandboxes/metrics?sandbox_ids=${made.join(",")}`, own),
+      all("/admin/sandboxes"),
+      all("/admin/sandboxes/running-counts"),
+    ]);
+  const first = (await asks()).map((x) => x.missing);
+  assert(
+    first.every((x) => x === null),
+    `all are there, and these are named: ${first} of ${JSON.stringify((await members(n2)).map((m) => [m.nodeID, m.status, m.role]))}`,
+  );
+  const metrics = (await asks())[2].body.sandboxes;
+  assert(
+    made.every((id) => metrics[id]),
+    `metrics of ${Object.keys(metrics)} only`,
+  );
+  kill(n3);
+  try {
+    await until("every answer names it", async () =>
+      (await asks()).every((x) => x.missing === "n3"),
+    );
+    const killed = await all(`/admin/teams/${team}/sandboxes/kill`, admin, "POST");
+    assert(killed.missing === "n3" && String(killed.body.missing) === "n3", JSON.stringify(killed));
+  } finally {
+    start(n3);
+  }
+  await until("all are there", async () => (await members(n1)).every((m) => m.status === "ready"));
+  cli(n1, "team", "delete", team);
+  await until("none left", () =>
+    [...nodes.values()].every((x) => {
+      try {
+        return readdirSync(`${x.home}/t/${team}/machines`).length === 0;
+      } catch {
+        return true;
+      }
+    }),
+  );
+});
+
 await step("the operator sees and moves the sandboxes of every server", async () => {
   await until("all are there", async () => (await members(n1)).every((m) => m.status === "ready"));
   const team = cli(n1, "team", "create", "watched");

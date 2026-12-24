@@ -512,6 +512,13 @@ microvm serve --cluster-listen 10.0.0.4:7100 --cluster-secret-file secret --role
 - Members' messages are signed with the secret, and requests between servers
   carry a proof made from it, but nothing is encrypted: use a private network or
   a tunnel.
+- An answer about all servers is never short without saying so: a member that
+  cannot be asked, or does not answer 200, is named in an `x-microvm-missing`
+  header, and in `missing` where the answer is an object. No command of
+  `microvm` asks other servers, so only the API says it.
+- A node has no list of teams and no keys. A member that checked a caller's key
+  says for which team it asks, under its proof; a node asked directly with a
+  key answers 401.
 
 ## Setup
 

@@ -55,13 +55,21 @@ priv fn teams_in(text: str) -> Vec<Team> {
 pub fn team_ids() -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
     let all: Vec<str> = [""]
     for t in teams() { all.push(t.id.clone()) }
+    if is_node() {
+        for e in std.sys.Fs.list(std.path.join(main_home(), "t")) ?? [] { if good_name(e.name) && !all.contains(e.name) { all.push(e.name.clone()) } }
+    }
     all
 }
 
 pub fn team_of(id: str) -> Team needs { std.sys.Fs, std.sys.Env } {
     for t in teams() { if t.id == id { return t.clone() } }
+    if is_node() && !id.is_empty() { return Team { id: id.clone(), name: id.clone() } }
     Team { id: "local", name: "local" }
 }
+
+/// Whether this server is a node of a cluster: it keeps no log, so it has no
+/// list of teams and no keys, and knows a team by its folder alone.
+pub fn is_node() -> bool needs { std.sys.Fs, std.sys.Env } { there(std.path.join(main_home(), "node-only")) }
 
 priv fn note_teams(held: Shared, all: Vec<Team>) needs { Stay } fails { Refused, std.sys.IoError } {
     put_shared(held, std.json.encode(all))?

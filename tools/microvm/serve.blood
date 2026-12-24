@@ -92,6 +92,12 @@ priv fn scheme(s: Server, host: str) -> str {
 
 /// The team whose key the request has, if it has a key at all.
 priv fn team_of_request(s: Server, r: Request) -> Option<str> needs { Stay } {
+    // A member that checked the key says for which team it asks, under its proof.
+    let said = r.header("x-microvm-team")
+    if said.starts_with("=") && !s.secret.is_empty() {
+        let proven = try from_peer(s, r)
+        if proven is .Ok(true) { return .Some(said[1..said.len()].clone()) }
+    }
     let given = r.header("x-api-key")
     let bearer = r.header("authorization")
     if given.is_empty() && bearer.starts_with("Bearer ") { given = bearer[7..bearer.len()].clone() }

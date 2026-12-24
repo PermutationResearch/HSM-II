@@ -463,9 +463,9 @@ priv fn snapshot_route(r: Request) -> Reply needs { Stay } fails { Wrong } {
 }
 
 @derive(std.Json)
-priv struct Many { sandboxes: std.Map<str, Metrics> }
+pub struct Many { sandboxes: std.Map<str, Metrics> }
 
-priv fn many_metrics(s: Server, r: Request) -> Reply needs { Serving } fails { Refused, std.sys.IoError } {
+pub fn many_metrics(s: Server, r: Request) -> Reply needs { Serving } fails { Refused, std.sys.IoError } {
     let all: std.Map<str, Metrics> = std.Map.new()
     for id in std.text.split(r.param("sandbox_ids"), ",") {
         if good_name(id) && doing(id) is .Some(_) { all.insert(id.clone(), metrics_of(id, s.me)?) }

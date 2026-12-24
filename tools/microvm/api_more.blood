@@ -139,6 +139,8 @@ priv fn team_shown(id: str) -> TeamShown needs { Stay } {
 priv fn team_id(text: str) -> str needs { Stay } fails { Wrong } {
     if text == "local" { return "" }
     for t in teams() { if t.id == text { return text.clone() } }
+    // A node has no list: the member that asks has checked that there is one.
+    if is_node() && good_name(text) { return text.clone() }
     fail missing("there is no team $text")
 }
 
