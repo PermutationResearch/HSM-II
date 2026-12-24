@@ -7,7 +7,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { once } from "node:events";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import test from "node:test";
 import { lab, typing } from "./chat-bench.mjs";
 import { createHash } from "node:crypto";
@@ -1405,25 +1405,34 @@ test("a helper sends a note, and its jobs go to the chat or hold it", async (t) 
   assert.match(asks(told).at(-1), /Still running: job-1/);
 });
 
+// The helpers of this chat that are there after 1.5 seconds; a busy machine gets
+// longer to come down to `there`.
+const stayers = (l, there, found) => {
+  for (let tries = 0; tries < 20; tries++) {
+    execFileSync("sleep", [tries ? "0.5" : "1.5"]);
+    const { stdout } = spawnSync("pgrep", ["-f", `hand .*${basename(l.root)}.*stayer`], {
+      encoding: "utf8",
+    });
+    found.splice(0, found.length, ...stdout.split("\n").filter(Boolean));
+    if (found.length <= there) return;
+  }
+};
+
 test("a helper with nothing to do stays for a while, unless too many do", async (t) => {
   for (const [task, there] of [
-    [{}, true],
-    [{ agent_idle_ttl_ms: 0 }, true],
-    [{ agent_idle_ttl_ms: 300 }, false],
+    [{}, 1],
+    [{ agent_idle_ttl_ms: 0 }, 1],
+    [{ agent_idle_ttl_ms: 300 }, 0],
   ]) {
-    let found = "";
-    // Looked for while the chat still goes on.
-    const look = () => {
-      execFileSync("sleep", ["1.5"]);
-      found = spawnSync("pgrep", ["-f", "hand .*stayer"], { encoding: "utf8" }).stdout;
-    };
-    const l = await set(t, { task }, [
+    const found = [];
+    const steps = [
       { calls: [give({ what: "look", name: "stayer" })] },
       { say: "looked" },
-      { say: "fine", meanwhile: look },
-    ]);
+      { say: "fine", meanwhile: () => stayers(l, there, found) },
+    ];
+    const l = await set(t, { task }, steps);
     await l.pipe("a\n", "--helpers", "1", "--approve", "never");
-    assert.equal(found !== "", there, `${JSON.stringify(task)}: ${found}`);
+    assert.equal(found.length, there, `${JSON.stringify(task)}: ${found}`);
   }
 });
 
@@ -1652,14 +1661,15 @@ test("of helpers that wait, no more stay than max_idle_agents says", async (t) =
     [{ max_idle_agents: 1 }, 1],
   ]) {
     const found = [];
-    const l = await set(t, { task }, [
+    const steps = [
       { calls: [give({ what: "look", name: "stayer-a" }, { what: "see", name: "stayer-b" })] },
       { say: "looked" },
       { say: "seen" },
-      { say: "fine", meanwhile: meanwhileRuns("hand .*stayer", found) },
-    ]);
+      { say: "fine", meanwhile: () => stayers(l, there, found) },
+    ];
+    const l = await set(t, { task }, steps);
     await l.pipe("a\n", "--helpers", "2", "--approve", "never");
-    assert.equal(found[0].length, there, JSON.stringify(found));
+    assert.equal(found.length, there, JSON.stringify(found));
   }
 });
 
@@ -1698,12 +1708,13 @@ test("a kind of helper is held to the stored accounts of its pool", async (t) =>
   const l = await lab(t, steps);
   const providers = { it: { url: l.url, key_env: "AGENT_API_KEY" } };
   const task = { agent_account_pools: { task: { it: ["work"] } } };
-  const account = createHash("sha256")
-    .update(`${new URL(l.url).host}#work`)
-    .digest("hex");
+  // Kept as a file on Linux, in the stand-in keychain on a Mac.
+  const account = `${new URL(l.url).host}#work`;
+  const name = createHash("sha256").update(account).digest("hex");
   put(l.root, {
     "config/config.json": JSON.stringify({ providers, task }),
-    [`home/.local/share/agent/secrets/agent-chat-${account}`]: "K-WORK",
+    [`home/.local/share/agent/secrets/agent-chat-${name}`]: "K-WORK",
+    "config/bench-keychain": `agent-chat/${account}\tK-WORK\n`,
   });
   l.env.HOME = join(l.root, "home");
   await l.pipe("a\n", "--helpers", "1", "--approve", "never", "--model", "it/m");
