@@ -1,0 +1,584 @@
+namespace agent
+
+// What the desktop does only after a narrower yes: annotations drawn over one
+// window, a lease on the real mouse and keyboard, a gesture made of steps that
+// the person reads first, and one picture of a viewer's window.
+
+/// One mark of a drawing, in the window's own units from its top left corner.
+@derive(std.Json)
+pub struct DrawMark {
+    pub id: u64 = 0
+    pub kind: str = ""
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub width: f64 = 0.0
+    pub height: f64 = 0.0
+    pub points: Vec<Vec<f64>> = []
+    pub center: Vec<f64> = []
+    pub radius: f64 = 0.0
+    pub start: f64 = 0.0
+    pub sweep: f64 = 360.0
+    pub at: Vec<f64> = []
+    pub text: str = ""
+    pub size: f64 = 16.0
+    pub color: Vec<u64> = []
+    pub strokeWidth: f64 = 3.0
+    pub selected: bool = false
+}
+
+/// One step of a gesture.
+@derive(std.Json)
+pub struct GestureStep {
+    pub op: str = ""
+    pub x: i64 = 0
+    pub y: i64 = 0
+    pub button: str = "left"
+    pub key: str = ""
+    pub pages: i64 = 0
+}
+
+@derive(std.Json)
+priv struct Scene { id: u64, marks: Vec<DrawMark> = [], preview: Vec<DrawMark> = [] }
+
+@derive(std.Json)
+priv struct Board { width: u64 = 0, height: u64 = 0, last: u64 = 0, scenes: Vec<Scene> = [], copied: Vec<DrawMark> = [] }
+
+/// What the drawing program is given.
+@derive(std.Json)
+priv struct Sheet { width: u64, height: u64, x: u64, y: u64, marks: Vec<DrawMark> }
+
+const MOST_MARKS: u64 = 16_384
+const MOST_POINTS: u64 = 2_048
+priv const DRAW_KINDS: str = "box fill rect line polyline freehand marker angle circle arc text label platter"
+
+/// Draws a sheet with cairo: to a PNG file, or as a window over another that
+/// takes no clicks, redrawn when the sheet changes.
+priv const DRAW: str = r#"import json, math, os, sys, time, cairo
+def paint(cr, sheet):
+    for m in sheet["marks"]:
+        r, g, b, a = [v / 255 for v in (m["color"] or [255, 0, 0, 255])]
+        kind, wide = m["kind"], m["strokeWidth"]
+        cr.new_path()
+        cr.set_line_width(wide)
+        cr.set_line_cap(cairo.LINE_CAP_ROUND)
+        cr.set_line_join(cairo.LINE_JOIN_ROUND)
+        cr.set_source_rgba(r, g, b, a)
+        if kind in ("box", "rect", "fill"):
+            cr.rectangle(m["x"], m["y"], m["width"], m["height"])
+            cr.fill() if kind == "fill" or wide == 0 else cr.stroke()
+        elif kind in ("line", "polyline", "freehand", "marker", "angle"):
+            if kind == "marker":
+                cr.set_source_rgba(r, g, b, a * 0.4)
+                cr.set_line_width(wide * 5)
+            for i, (px, py) in enumerate(m["points"]):
+                cr.line_to(px, py) if i else cr.move_to(px, py)
+            cr.stroke()
+        elif kind in ("circle", "arc"):
+            sweep = m["sweep"] if kind == "arc" else 360
+            cr.arc(m["center"][0], m["center"][1], m["radius"], math.radians(m["start"]), math.radians(m["start"] + sweep))
+            cr.fill() if kind == "circle" and wide == 0 else cr.stroke()
+        else:
+            cr.select_font_face("sans-serif")
+            cr.set_font_size(m["size"])
+            (x, y), box = m["at"], cr.text_extents(m["text"])
+            if kind != "text":
+                pad = m["size"] * (0.5 if kind == "platter" else 0.2)
+                cr.rectangle(x - pad, y - pad, box.x_advance + 2 * pad, m["size"] * 1.2 + 2 * pad)
+                cr.set_source_rgba(0, 0, 0, 0.75)
+                cr.fill()
+                cr.set_source_rgba(r, g, b, a)
+            cr.move_to(x, y + m["size"])
+            cr.show_text(m["text"])
+def surface_of(path):
+    sheet = json.load(open(path))
+    surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, sheet["width"], sheet["height"])
+    paint(cairo.Context(surface), sheet)
+    return sheet, surface
+if sys.argv[1] == "render":
+    surface_of(sys.argv[2])[1].write_to_png(sys.argv[3])
+    sys.exit()
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gdk, GLib, Gtk
+path, stop, until = sys.argv[2], sys.argv[3], time.time() + float(sys.argv[4])
+sheet, surface = surface_of(path)
+window = Gtk.Window(type=Gtk.WindowType.POPUP)
+window.set_title("agent-canvas")
+window.set_app_paintable(True)
+visual = window.get_screen().get_rgba_visual()
+if visual: window.set_visual(visual)
+window.move(sheet["x"], sheet["y"])
+window.set_default_size(sheet["width"], sheet["height"])
+def drawn(_, cr):
+    cr.set_operator(cairo.OPERATOR_SOURCE)
+    cr.set_source_surface(surface)
+    cr.paint()
+    return True
+window.connect("draw", drawn)
+def shaped():
+    # Without a compositor the window's outline is what is drawn and no more.
+    window.shape_combine_region(Gdk.cairo_region_create_from_surface(surface))
+    window.input_shape_combine_region(cairo.Region())
+    window.queue_draw()
+window.realize()
+shaped()
+window.show_all()
+seen = os.stat(path).st_mtime_ns
+def tick():
+    global surface, seen
+    if time.time() > until or os.path.exists(stop) or not os.path.exists(path): Gtk.main_quit()
+    elif os.stat(path).st_mtime_ns != seen:
+        seen = os.stat(path).st_mtime_ns
+        surface = surface_of(path)[1]
+        shaped()
+    return True
+GLib.timeout_add(50, tick)
+Gtk.main()
+window.destroy()
+Gdk.Display.get_default().sync()
+# The sheet goes with the window: that is how it is known to be gone.
+if os.path.exists(path): os.remove(path)
+"#
+
+/// The same on a Mac, with AppKit; the window is left out of pictures.
+priv const DRAW_M: str = r#"#import <Cocoa/Cocoa.h>
+static NSDictionary *sheet_at(NSString *path) {
+  NSData *d = [NSData dataWithContentsOfFile:path];
+  return d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:NULL] : nil;
+}
+static double num(NSDictionary *m, NSString *k) { return [m[k] doubleValue]; }
+static void paint(NSDictionary *sheet) {
+  for (NSDictionary *m in sheet[@"marks"]) {
+    NSArray *c = [m[@"color"] count] == 4 ? m[@"color"] : @[@255, @0, @0, @255];
+    NSColor *color = [NSColor colorWithSRGBRed:[c[0] doubleValue] / 255 green:[c[1] doubleValue] / 255 blue:[c[2] doubleValue] / 255 alpha:[c[3] doubleValue] / 255];
+    NSString *kind = m[@"kind"];
+    double wide = num(m, @"strokeWidth");
+    NSBezierPath *p = [NSBezierPath bezierPath];
+    BOOL fill = NO;
+    if ([@[@"box", @"rect", @"fill"] containsObject:kind]) {
+      [p appendBezierPathWithRect:NSMakeRect(num(m, @"x"), num(m, @"y"), num(m, @"width"), num(m, @"height"))];
+      fill = [kind isEqualToString:@"fill"] || wide == 0;
+    } else if ([@[@"line", @"polyline", @"freehand", @"marker", @"angle"] containsObject:kind]) {
+      BOOL first = YES;
+      for (NSArray *at in m[@"points"]) {
+        NSPoint q = NSMakePoint([at[0] doubleValue], [at[1] doubleValue]);
+        first ? [p moveToPoint:q] : [p lineToPoint:q];
+        first = NO;
+      }
+      if ([kind isEqualToString:@"marker"]) { color = [color colorWithAlphaComponent:color.alphaComponent * 0.4]; wide *= 5; }
+    } else if ([kind isEqualToString:@"circle"] || [kind isEqualToString:@"arc"]) {
+      double sweep = [kind isEqualToString:@"arc"] ? num(m, @"sweep") : 360;
+      NSPoint o = NSMakePoint([m[@"center"][0] doubleValue], [m[@"center"][1] doubleValue]);
+      [p appendBezierPathWithArcWithCenter:o radius:num(m, @"radius") startAngle:num(m, @"start") endAngle:num(m, @"start") + sweep];
+      fill = [kind isEqualToString:@"circle"] && wide == 0;
+    } else {
+      double size = num(m, @"size");
+      NSPoint at = NSMakePoint([m[@"at"][0] doubleValue], [m[@"at"][1] doubleValue]);
+      NSDictionary *look = @{NSFontAttributeName: [NSFont systemFontOfSize:size], NSForegroundColorAttributeName: color};
+      if (![kind isEqualToString:@"text"]) {
+        double pad = size * ([kind isEqualToString:@"platter"] ? 0.5 : 0.2);
+        NSSize s = [m[@"text"] sizeWithAttributes:look];
+        [[NSColor colorWithWhite:0 alpha:0.75] setFill];
+        NSRectFillUsingOperation(NSMakeRect(at.x - pad, at.y - pad, s.width + 2 * pad, s.height + 2 * pad), NSCompositingOperationSourceOver);
+      }
+      [m[@"text"] drawAtPoint:at withAttributes:look];
+      continue;
+    }
+    p.lineWidth = wide;
+    p.lineCapStyle = NSLineCapStyleRound;
+    p.lineJoinStyle = NSLineJoinStyleRound;
+    if (fill) { [color setFill]; [p fill]; } else { [color setStroke]; [p stroke]; }
+  }
+}
+@interface Board : NSView
+@property NSDictionary *sheet;
+@end
+@implementation Board
+- (BOOL)isFlipped { return YES; }
+- (void)drawRect:(NSRect)r { paint(self.sheet); }
+@end
+int main(int argc, char **argv) {
+  if (argc < 4) return 2;
+  @autoreleasepool {
+    NSString *path = @(argv[2]);
+    NSDictionary *sheet = sheet_at(path);
+    if (!sheet) { fprintf(stderr, "there is no drawing\n"); return 1; }
+    [NSApplication sharedApplication];
+    [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
+    NSRect box = NSMakeRect(0, 0, num(sheet, @"width"), num(sheet, @"height"));
+    Board *board = [[Board alloc] initWithFrame:box];
+    board.sheet = sheet;
+    if (!strcmp(argv[1], "render")) {
+      NSBitmapImageRep *rep = [board bitmapImageRepForCachingDisplayInRect:box];
+      [board cacheDisplayInRect:box toBitmapImageRep:rep];
+      return [[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:@(argv[3]) atomically:YES] ? 0 : 1;
+    }
+    if (argc < 5) return 2;
+    CGFloat high = NSScreen.screens.firstObject.frame.size.height;
+    NSWindow *w = [[NSWindow alloc] initWithContentRect:NSMakeRect(num(sheet, @"x"), high - num(sheet, @"y") - box.size.height, box.size.width, box.size.height) styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
+    w.opaque = NO;
+    w.backgroundColor = NSColor.clearColor;
+    w.ignoresMouseEvents = YES;
+    w.level = NSFloatingWindowLevel;
+    w.sharingType = NSWindowSharingNone;
+    w.contentView = board;
+    [w orderFrontRegardless];
+    NSString *stop = @(argv[3]);
+    NSDate *until = [NSDate dateWithTimeIntervalSinceNow:atof(argv[4])];
+    NSData *was = [NSData dataWithContentsOfFile:path];
+    while (until.timeIntervalSinceNow > 0 && ![NSFileManager.defaultManager fileExistsAtPath:stop]) {
+      @autoreleasepool {
+        NSData *now = [NSData dataWithContentsOfFile:path];
+        if (!now) break;
+        if (![now isEqualToData:was]) {
+          was = now;
+          board.sheet = sheet_at(path) ?: board.sheet;
+          board.needsDisplay = YES;
+        }
+        NSEvent *e = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:[NSDate dateWithTimeIntervalSinceNow:0.05] inMode:NSDefaultRunLoopMode dequeue:YES];
+        if (e) [NSApp sendEvent:e];
+      }
+    }
+    /* The sheet goes with the window: that is how it is known to be gone. */
+    [w orderOut:nil];
+    [NSFileManager.defaultManager removeItemAtPath:path error:NULL];
+  }
+  return 0;
+}
+"#
+
+priv fn drawer(mode: str) -> Vec<str> needs { Machine } fails { Failed } {
+    if std.os.linux() { ["/usr/bin/python3", "-I", "-c", DRAW.clone(), mode.clone()] } else { [mac_built("canvas", "m", DRAW_M, ["-fobjc-arc", "-framework", "Cocoa"])?, mode.clone()] }
+}
+
+priv fn Shop.scoped_file(s: Shop, name: str) -> str { std.path.join(s.desk(), name) }
+
+priv fn put_text(path: str, text: str) needs { Machine } fails { Failed } {
+    try { std.sys.Fs.write_atomic(path, text)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write: ${kind.message()}" } }
+}
+
+/// Whether a drawing is shown over a window now: the program that shows it
+/// removes its sheet at its end, and one that was killed is not alive.
+priv fn Shop.presenting(s: Shop) -> bool needs { Machine } {
+    (std.sys.Fs.exists(s.scoped_file("canvas.json")) ?? false) && Posix.alive((std.num.parse_u64(file_text(s.scoped_file("canvas.pid")) ?? "") ?? 0).to_i32())
+}
+
+priv fn Shop.dismiss_canvas(s: Shop) needs { Machine } fails { Failed } {
+    if !s.presenting() { return }
+    put_text(s.scoped_file("canvas.stop"), "")?
+    let until = std.sys.Clock.wall().ns + 3_000_000_000
+    while s.presenting() && std.sys.Clock.wall().ns < until && !Halt.asked() { std.sys.Clock.sleep(std.time.millis(20)) }
+}
+
+/// The window's drawings, and where the window is now.
+priv fn Shop.board_of(s: Shop, window: str) -> (Board, str, u64, u64) needs { Machine } fails { Failed } {
+    let (x, y, w, h) = window_box(window_id(window)?)?
+    let file = s.scoped_file("canvas-${window_id(window)?}.json")
+    let board = std.json.decode<Board>(file_text(file) ?? "") ?? Board {}
+    if board.width == 0 { fail Failed { why: "take canvas_basis of the window first" } }
+    if board.width != w || board.height != h { fail Failed { why: "the window's size changed; take canvas_basis again" } }
+    (board, file, x, y)
+}
+
+priv fn checked(m: DrawMark) -> DrawMark fails { Failed } {
+    if !one_of(std.text.split(DRAW_KINDS, " "), m.kind) { fail Failed { why: "a mark's kind is one of $DRAW_KINDS" } }
+    let paired = m.points.len() > 0 && m.points.len() <= MOST_POINTS
+    for p in m.points { if p.len() != 2 { paired = false } }
+    if one_of(["line", "polyline", "freehand", "marker", "angle"], m.kind) && !paired { fail Failed { why: "a ${m.kind} needs points, 1 to $MOST_POINTS of [x, y]" } }
+    if one_of(["circle", "arc"], m.kind) && (m.center.len() != 2 || m.radius <= 0.0) { fail Failed { why: "a ${m.kind} needs center [x, y] and radius" } }
+    if one_of(["text", "label", "platter"], m.kind) && (m.at.len() != 2 || m.text.is_empty()) { fail Failed { why: "a ${m.kind} needs at [x, y] and text" } }
+    if !m.color.is_empty() && m.color.len() != 4 { fail Failed { why: "color is [r, g, b, a]" } }
+    m.clone()
+}
+
+/// The box a mark covers, for `pick` and `eraseAt`.
+priv fn covers(m: DrawMark, x: f64, y: f64) -> bool {
+    let xs: Vec<f64> = []
+    let ys: Vec<f64> = []
+    for p in m.points { if p.len() == 2 { xs.push(p[0]); ys.push(p[1]) } }
+    if m.center.len() == 2 { for d in [0.0 - m.radius, m.radius] { xs.push(m.center[0] + d); ys.push(m.center[1] + d) } }
+    if m.at.len() == 2 { xs.push(m.at[0]); ys.push(m.at[1]); xs.push(m.at[0] + m.size * 0.6 * m.text.len().to_f64()); ys.push(m.at[1] + m.size * 1.2) }
+    if xs.is_empty() { xs.push(m.x); ys.push(m.y); xs.push(m.x + m.width); ys.push(m.y + m.height) }
+    let slack = std.num.max(m.strokeWidth, 4.0)
+    let (left, right, top, bottom) = (xs[0], xs[0], ys[0], ys[0])
+    for v in xs { if v < left { left = v }; if v > right { right = v } }
+    for v in ys { if v < top { top = v }; if v > bottom { bottom = v } }
+    x >= left - slack && x <= right + slack && y >= top - slack && y <= bottom + slack
+}
+
+priv fn shifted(given: DrawMark, dx: f64, dy: f64) -> DrawMark {
+    let m = given.clone()
+    m.x += dx
+    m.y += dy
+    m.points = [if p.len() == 2 { [p[0] + dx, p[1] + dy] } else { p.clone() } for p in m.points]
+    if m.center.len() == 2 { m.center = [m.center[0] + dx, m.center[1] + dy] }
+    if m.at.len() == 2 { m.at = [m.at[0] + dx, m.at[1] + dy] }
+    m
+}
+
+priv fn Board.fresh(mut b: Board, mut m: DrawMark) -> u64 {
+    b.last += 1
+    m.id = b.last
+    b.last
+}
+
+/// One change to a window's drawings.
+priv fn edited(mut b: Board, a: Move) -> str fails { Failed } {
+    if a.op == "create" {
+        b.last += 1
+        b.scenes.push(Scene { id: b.last })
+        return "canvas ${b.last}"
+    }
+    let k = b.scenes.len()
+    for i in 0..b.scenes.len() { if b.scenes[i].id == a.canvas { k = i } }
+    if k == b.scenes.len() { fail Failed { why: "there is no canvas ${a.canvas}; op create makes one" } }
+    let scene = b.scenes[k].clone()
+    let said: str = "done"
+    let chosen: Vec<u64> = [m.id for m in scene.marks if m.selected]
+    let all = chosen.is_empty()
+    match a.op {
+        "add" | "preview" => {
+            let m = checked(a.mark)?
+            let id = b.fresh(mut m)
+            if a.op == "add" { scene.marks.push(m.clone()) } else { scene.preview = [m.clone()] }
+            said = "mark $id"
+        },
+        "addMany" => {
+            let ids: Vec<str> = []
+            for given in a.marks {
+                let m = checked(given)?
+                ids.push("${b.fresh(mut m)}")
+                scene.marks.push(m.clone())
+            }
+            said = "marks ${std.text.join(ids, " ")}"
+        },
+        "commit" => { for m in scene.preview { scene.marks.push(m.clone()) }; scene.preview = [] },
+        "cancel" => scene.preview = [],
+        "clear" => { scene.marks = []; scene.preview = [] },
+        "drop" => {
+            let _ = try b.scenes.remove(k)
+            return "dropped canvas ${a.canvas}"
+        },
+        "copy" | "cut" => {
+            b.copied = [m.clone() for m in scene.marks if all || m.selected]
+            if a.op == "cut" { scene.marks = [m.clone() for m in scene.marks if !(all || m.selected)] }
+            said = "${b.copied.len()} mark(s) held"
+        },
+        "select" => { for m in mut scene.marks { m.selected = a.ids.contains(m.id) } },
+        "erase" => scene.marks = [m.clone() for m in scene.marks if !a.ids.contains(m.id)],
+        "pick" | "eraseAt" => {
+            if a.at.len() != 2 { fail Failed { why: "${a.op} needs at [x, y]" } }
+            let hit: u64 = 0
+            for m in scene.marks { if covers(m, a.at[0], a.at[1]) { hit = m.id } }
+            if a.op == "eraseAt" { scene.marks = [m.clone() for m in scene.marks if m.id != hit] }
+            said = if hit == 0 { "no mark is there" } else { "mark $hit" }
+        },
+        "move" => { scene.marks = [if all || m.selected { shifted(m, a.dx.to_f64(), a.dy.to_f64()) } else { m.clone() } for m in scene.marks] },
+        "paste" => {
+            let ids: Vec<str> = []
+            for held in b.copied.clone() {
+                let m = shifted(held, a.dx.to_f64(), a.dy.to_f64())
+                ids.push("${b.fresh(mut m)}")
+                m.selected = false
+                scene.marks.push(m.clone())
+            }
+            said = "marks ${std.text.join(ids, " ")}"
+        },
+        _ => fail Failed { why: "op is create, add, addMany, preview, commit, cancel, clear, drop, copy, cut, select, erase, pick, eraseAt, move or paste" },
+    }
+    if scene.marks.len() > MOST_MARKS { fail Failed { why: "a canvas holds at most $MOST_MARKS marks" } }
+    b.scenes[k] = scene.clone()
+    said
+}
+
+priv fn Board.sheet(b: Board, canvas: u64, x: u64, y: u64) -> Sheet fails { Failed } {
+    for scene in b.scenes {
+        if scene.id != canvas { continue }
+        let marks = scene.marks.clone()
+        for m in scene.preview { marks.push(m.clone()) }
+        return Sheet { width: b.width, height: b.height, x, y, marks }
+    }
+    fail Failed { why: "there is no canvas $canvas" }
+}
+
+priv fn Shop.canvas_action(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
+    if a.action == "dismiss_canvas" { s.dismiss_canvas()?; return "no drawing is shown" }
+    if a.window.is_empty() { fail Failed { why: "${a.action} needs window, a number from `windows`" } }
+    if a.action == "canvas_basis" {
+        let (_, _, w, h) = window_box(window_id(a.window)?)?
+        let file = s.scoped_file("canvas-${window_id(a.window)?}.json")
+        let board = std.json.decode<Board>(file_text(file) ?? "") ?? Board {}
+        board.width = w
+        board.height = h
+        put_text(file, std.json.encode(board))?
+        return "width $w height $h; marks are placed from the window's top left corner"
+    }
+    let (board, file, x, y) = s.board_of(a.window)?
+    let shown = s.scoped_file("canvas.json")
+    let live = s.presenting() && file_text(s.scoped_file("canvas.shown")) == .Some("$file ${a.canvas}")
+    match a.action {
+        "canvas" => {
+            let said = edited(mut board, a)?
+            put_text(file, std.json.encode(board))?
+            if live { if a.op == "drop" { s.dismiss_canvas()? } else { put_text(shown, std.json.encode(board.sheet(a.canvas, x, y)?))? } }
+            said
+        },
+        "canvases" => {
+            let out: str = ""
+            for scene in board.scenes {
+                let on = s.presenting() && file_text(s.scoped_file("canvas.shown")) == .Some("$file ${scene.id}")
+                out.push("canvas ${scene.id}: ${scene.marks.len()} mark(s)${if scene.preview.is_empty() { "" } else { ", a preview" }}${if on { ", presented" } else { "" }}\n")
+            }
+            if out.is_empty() { "no canvas" } else { out }
+        },
+        "render_canvas" => {
+            let sheet = s.scoped_file("render.json")
+            let png = s.scoped_file("render.png")
+            put_text(sheet, std.json.encode(board.sheet(a.canvas, x, y)?))?
+            let words = drawer("render")?
+            words.push(sheet.clone())
+            words.push(png.clone())
+            let _ = desk_run(words)?
+            let data = try std.sys.Fs.read(png)
+            let .Ok(bytes) = data else { fail Failed { why: "nothing was drawn" } }
+            if !a.path.is_empty() {
+                s.put_coded(std.enc.base64_str(bytes, .Standard), a.path)?
+                return "wrote ${a.path}; only the marks, over nothing"
+            }
+            "${PICTURE}image/png ${std.enc.base64_str(bytes, .Standard)}"
+        },
+        _ => {
+            s.dismiss_canvas()?
+            let seconds = if a.seconds <= 1 { 60 } else { std.num.min(a.seconds, 600) }
+            put_text(shown, std.json.encode(board.sheet(a.canvas, x, y)?))?
+            put_text(s.scoped_file("canvas.shown"), "$file ${a.canvas}")?
+            let _ = try std.sys.Fs.remove(s.scoped_file("canvas.stop"))
+            let words = drawer("present")?
+            for w in [shown.clone(), s.scoped_file("canvas.stop"), "$seconds"] { words.push(w.clone()) }
+            let cmd = std.sys.command(words[0])
+            for w in words[1..words.len()] { std.sys.arg(mut cmd, w) }
+            let child = try { std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true })? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot show it: ${kind.message()}" } }
+            let pid = child.pid()
+            match child.detach() {
+                .Ok(_) => {},
+                .Err(std.sys.IoDetachError { child: still, .. }) => { std.sys.IoChild.abort(move still) },
+            }
+            put_text(s.scoped_file("canvas.pid"), "$pid")?
+            std.sys.Clock.sleep(std.time.millis(300))
+            if !s.presenting() { fail Failed { why: "the drawing could not be shown (on Linux it needs python3-gi, python3-gi-cairo and GTK 3)" } }
+            "shown over the window for $seconds s; it takes no clicks"
+        },
+    }
+}
+
+/// The lease on the real mouse and keyboard: asked for once, given back by hand.
+priv fn Shop.lease(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
+    let file = s.scoped_file("lease")
+    match a.op {
+        "acquire" => {
+            if settings(s.root, "")?.word("", "computer", "takeover", "fallback") == "refuse" { fail Failed { why: "BackgroundUnavailable: computer.takeover is refuse" } }
+            if a.text.is_empty() { fail Failed { why: "say what the control is for, in text" } }
+            asked("take control of your real mouse and keyboard, to ${a.text}")?
+            put_text(file, "active")?
+            "active"
+        },
+        "release" => { let _ = try std.sys.Fs.remove(file); "inactive" },
+        "state" | "" => if file_text(file) is .Some(_) { "active" } else { "inactive" },
+        _ => fail Failed { why: "op is acquire, release or state" },
+    }
+}
+
+/// A question of its own each time: a yes here is for this one thing.
+priv fn asked(what: str) needs { Machine } fails { Failed } {
+    let said = Person.ask(Ask { kind: "allow", text: "Let the model $what?" }) ?? fail Failed { why: "only the person can allow that, and nobody is there" }
+    if !one_of(["y", "yes", "a", "always"], std.text.lower(std.text.trim(said))) { fail Failed { why: "The person did not allow this" } }
+}
+
+/// The steps as words for the person, checked before any of them is made.
+priv fn told_steps(steps: Vec<GestureStep>) -> str fails { Failed } {
+    if steps.is_empty() || !one_of(["start", "startDrag"], steps[0].op) { fail Failed { why: "a gesture's first step is start or startDrag" } }
+    if steps.len() > 64 { fail Failed { why: "a gesture has at most 64 steps" } }
+    let out: Vec<str> = []
+    for k in 0..steps.len() {
+        let step = steps[k].clone()
+        let said = match step.op {
+            "start" | "startDrag" => { if k > 0 { fail Failed { why: "${step.op} is the first step alone" } }; "${step.op} at ${step.x},${step.y}" },
+            "advance" => "go to ${step.x},${step.y}",
+            "moveRelative" => "move by ${step.x},${step.y}",
+            "holdKey" | "releaseKey" => { if step.key.is_empty() || step.key.starts_with("-") { fail Failed { why: "${step.op} needs key" } }; "${step.op} ${step.key}" },
+            "holdButton" | "releaseButton" => "${step.op} ${step.button}",
+            "scrollPage" => "scroll ${step.pages} page(s)",
+            _ => fail Failed { why: "a step is start, startDrag, advance, moveRelative, holdKey, releaseKey, holdButton, releaseButton or scrollPage" },
+        }
+        out.push(said)
+    }
+    std.text.join(out, ", ")
+}
+
+/// The gesture on an X display, as one command of xdotool, so it cannot be left
+/// half made; whatever is still held at the end is let go.
+priv fn x_gesture(steps: Vec<GestureStep>, left: u64, top: u64) -> Vec<str> fails { Failed } {
+    let words: Vec<str> = ["xdotool"]
+    let keys: Vec<str> = []
+    let buttons: Vec<str> = []
+    for step in steps {
+        let button: str = match step.button { "left" => "1", "middle" => "2", "right" => "3", _ => fail Failed { why: "button is left, middle or right" } }
+        let more: Vec<str> = match step.op {
+            "start" => ["mousemove", "--sync", "${left.to_i64() + step.x}", "${top.to_i64() + step.y}"],
+            "startDrag" => { buttons.push(button.clone()); ["mousemove", "--sync", "${left.to_i64() + step.x}", "${top.to_i64() + step.y}", "mousedown", button.clone()] },
+            "advance" => ["mousemove", "--sync", "${left.to_i64() + step.x}", "${top.to_i64() + step.y}"],
+            "moveRelative" => ["mousemove_relative", "--sync", "--", "${step.x}", "${step.y}"],
+            "holdKey" => { keys.push(x_keys(step.key)); ["keydown", x_keys(step.key)] },
+            "releaseKey" => ["keyup", x_keys(step.key)],
+            "holdButton" => { buttons.push(button.clone()); ["mousedown", button.clone()] },
+            "releaseButton" => ["mouseup", button.clone()],
+            _ => ["key", "--repeat", "${std.num.clamp(if step.pages < 0 { 0 - step.pages } else { step.pages }, 1, 20)}", if step.pages < 0 { "Page_Up" } else { "Page_Down" }],
+        }
+        for w in more { words.push(w.clone()) }
+        words.push("sleep")
+        words.push("0.05")
+    }
+    for b in buttons { words.push("mouseup"); words.push(b.clone()) }
+    for k in keys { words.push("keyup"); words.push(k.clone()) }
+    words
+}
+
+priv fn Shop.gesture(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
+    if !std.os.linux() { fail Failed { why: "gesture is made on an X display; on a Mac use drag with points and keys" } }
+    if file_text(s.scoped_file("lease")) is .None { fail Failed { why: "a gesture takes the real mouse: `control` with op acquire first" } }
+    if a.window.is_empty() { fail Failed { why: "gesture needs window" } }
+    let said = told_steps(a.steps)?
+    s.dismiss_canvas()?
+    asked("make this gesture in window ${a.window}: $said")?
+    let (x, y, _, _) = window_box(window_id(a.window)?)?
+    raise_window(a.window)?
+    let _ = desk_run(x_gesture(a.steps, x, y)?)?
+    "made: $said"
+}
+
+/// One picture of a viewer's window, after a yes for that window alone.
+priv fn Shop.viewer_shot(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
+    if a.window.is_empty() || a.text.is_empty() { fail Failed { why: "viewer_screenshot needs window and text, what it is for" } }
+    let id = window_id(a.window)?
+    let (_, _, w, h) = window_box(id)?
+    s.dismiss_canvas()?
+    asked("take a picture of viewer window $id, to ${a.text}")?
+    s.capture(a)?
+}
+
+/// The actions of this file, or nothing for another.
+pub fn Shop.scoped_desktop(s: Shop, a: Move) -> Option<str> needs { Machine } fails { Failed } {
+    match a.action {
+        "canvas_basis" | "canvas" | "canvases" | "render_canvas" | "present_canvas" | "dismiss_canvas" => .Some(s.canvas_action(a)?),
+        "control" => .Some(s.lease(a)?),
+        "gesture" => .Some(s.gesture(a)?),
+        "viewer_screenshot" => .Some(s.viewer_shot(a)?),
+        "bring_to_current_space" => .Some(bring_here(a.window)?),
+        "screenshot" | "zoom" | "frames" | "ocr" => {
+            // An X display gives no way to leave the drawing out of a picture.
+            if std.os.linux() && s.presenting() { fail Failed { why: "InputBusy: a drawing is shown over a window; dismiss_canvas first" } }
+            .None
+        },
+        _ => .None,
+    }
+}

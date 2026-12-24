@@ -607,7 +607,7 @@ def load(path): return V()
   standIn(
     join(ida.src, "fake"),
     "python",
-    'PYTHONPATH="$(cd "$(dirname "$0")" && pwd)/lib" exec python3 "$@"',
+    '[ "$1" = -I ] && shift; PYTHONPATH="$(cd "$(dirname "$0")" && pwd)/lib" exec python3 "$@"',
   );
   const lib = join(ida.src, "fake/lib");
   mkdirSync(lib);
@@ -622,4 +622,22 @@ def load(path): return V()
   writeFileSync(join(lib, "ida_funcs.py"), "");
   const i = await ida.call("dsm", { action: "functions", path: "prog" });
   assert.equal(i.text.trim(), "0x40  from_library", i.text);
+
+  // In `exec` its objects are there, opened on a copy, and a handle reaches the
+  // database until it is closed.
+  writeFileSync(
+    join(lib, "ida_domain.py"),
+    "class Database:\n    @staticmethod\n    def open(): return 'the database'\n",
+  );
+  const id = (await ida.call("dsm", { action: "open", path: "prog" })).text.match(
+    /database (\S+)/,
+  )[1];
+  const code = "(list(idautils.Functions()), idc.get_func_name(64), db)";
+  const e = await ida.call("dsm", { action: "exec", id, code });
+  assert.match(e.text, /\[64\], 'from_library', 'the database'/, e.text);
+  const handle = (await ida.call("dsm", { action: "handle", id })).text.trim();
+  assert.match(handle, /^dsm:/);
+  assert.match((await ida.call("dsm", { action: "get", id: handle })).text, new RegExp(id));
+  await ida.call("dsm", { action: "close", id });
+  assert.match((await ida.call("dsm", { action: "get", id: handle })).text, /expired/);
 });

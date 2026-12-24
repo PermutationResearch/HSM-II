@@ -29,6 +29,7 @@ pub fn Shop.tab_options(s: Shop, a: Act, target: str, only: Vec<str>, fresh: boo
         q.dialogs = if a.dialogs == "wait" { "" } else { a.dialogs.clone() }
         s.keep_prefs(q)?
     }
+    if !a.downloads.is_empty() { t.downloads = s.download_folder(a.downloads)? }
     if a.persist { t.persist = true }
     s.keep_tab(t)?
 }
@@ -59,7 +60,7 @@ pub fn Shop.own_context(s: Shop, only: Vec<str>) -> str needs { Machine } fails 
     let made = s.order("", "Target.createBrowserContext", "{\"proxyServer\":\"127.0.0.1:$port\",\"proxyBypassList\":\"<-loopback>\"}")?
     let context = text_at(made, "browserContextId")
     let saving = std.path.join(s.browser_folder(), "downloads")
-    let _ = s.order("", "Browser.setDownloadBehavior", "{\"behavior\":\"allow\",\"downloadPath\":${std.json.encode(saving)},\"eventsEnabled\":true,\"browserContextId\":${std.json.encode(context)}}")?
+    let _ = s.order("", "Browser.setDownloadBehavior", "{\"behavior\":\"allowAndName\",\"downloadPath\":${std.json.encode(saving)},\"eventsEnabled\":true,\"browserContextId\":${std.json.encode(context)}}")?
     context
 }
 
