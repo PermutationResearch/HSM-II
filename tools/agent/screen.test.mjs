@@ -1,6 +1,6 @@
 // How the screen and its keys follow the settings.
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { lab } from "./chat-bench.mjs";
@@ -84,7 +84,13 @@ test("keybindings.yml moves editing keys and commands, and says what it cannot",
 
 test("statusLine presets, own segments, separators and ascii symbols", async (t) => {
   const l = await lab(t, []);
-  settings(l, { statusLine: { leftSegments: ["model", "path", "nothing"], rightSegments: ["pi"], separator: "slash" } });
+  settings(l, {
+    statusLine: {
+      leftSegments: ["model", "path", "nothing"],
+      rightSegments: ["pi"],
+      separator: "slash",
+    },
+  });
   const own = await l.type([["\u203a ", "\x04"]]);
   assert.match(own.out, /m \/ src {10,}/, own.err + own.out);
   assert.match(own.out, /there is no segment nothing/);
@@ -96,16 +102,25 @@ test("statusLine presets, own segments, separators and ascii symbols", async (t)
 test("theme.dark and colorBlindMode colour what is said", async (t) => {
   const l = await lab(t, []);
   settings(l, { theme: { dark: "light" } });
-  const light = await l.type([["\u203a ", "/nonsense\r"], ["/help", "\x04"]]);
+  const light = await l.type([
+    ["\u203a ", "/nonsense\r"],
+    ["/help", "\x04"],
+  ]);
   assert.match(light.out, /\x1b\[38;5;/, light.out);
   settings(l, { colorBlindMode: true });
-  const blind = await l.type([["\u203a ", "/nonsense\r"], ["/help", "\x04"]]);
+  const blind = await l.type([
+    ["\u203a ", "/nonsense\r"],
+    ["/help", "\x04"],
+  ]);
   assert.match(blind.out, /\x1b\[38;5;/, blind.out);
 });
 
 test("the title, progress and spinner follow the settings", async (t) => {
   const l = await lab(t, [{ say: "answer" }]);
-  settings(l, { tui: { titlePrefix: "P ", motion: "none" }, terminal: { showProgress: true, programStatus: false } });
+  settings(l, {
+    tui: { titlePrefix: "P ", motion: "none" },
+    terminal: { showProgress: true, programStatus: false },
+  });
   const r = await l.type([
     ["› ", "hi" + String.fromCharCode(13)],
     ["answer", String.fromCharCode(4)],
@@ -119,12 +134,56 @@ test("the title, progress and spinner follow the settings", async (t) => {
 test("disabledExtensions, the extensions setting and --no-extensions", async (t) => {
   const l = await lab(t, []);
   mkdirSync(join(l.root, "config", "extensions"), { recursive: true });
-  const module = (name) => `import { writeFileSync } from "node:fs";\nexport default () => writeFileSync(${JSON.stringify(join(l.root, "loaded-"))} + "${name}", "");`;
+  const module = (name) =>
+    `import { writeFileSync } from "node:fs";\nexport default () => writeFileSync(${JSON.stringify(join(l.root, "loaded-"))} + "${name}", "");`;
   writeFileSync(join(l.root, "config", "extensions", "one.ts"), module("one"));
   writeFileSync(join(l.root, "config", "extensions", "two.ts"), module("two"));
   writeFileSync(join(l.root, "config", "more.ts"), module("more"));
-  settings(l, { extensions: [join(l.root, "config", "more.ts")], disabledExtensions: ["extension-module:two"] });
+  settings(l, {
+    extensions: [join(l.root, "config", "more.ts")],
+    disabledExtensions: ["extension-module:two"],
+  });
   const r = await l.type([["› ", String.fromCharCode(4)]]);
   const loaded = (name) => existsSync(join(l.root, `loaded-${name}`));
-  assert.deepEqual([loaded("one"), loaded("more"), loaded("two")], [true, true, false], r.err + r.out);
+  assert.deepEqual(
+    [loaded("one"), loaded("more"), loaded("two")],
+    [true, true, false],
+    r.err + r.out,
+  );
+  for (const name of ["one", "more"]) rmSync(join(l.root, `loaded-${name}`));
+  const bare = await l.type(
+    [["› ", String.fromCharCode(4)]],
+    "--no-extensions",
+    "-e",
+    join(l.root, "config", "extensions", "one.ts"),
+  );
+  assert.deepEqual(
+    [loaded("one"), loaded("more"), loaded("two")],
+    [true, false, false],
+    bare.err + bare.out,
+  );
+});
+
+test("a rule of a pack with a condition stops the answer that breaks it", async (t) => {
+  const l = await lab(t, [{ say: "var x = 1" }, { say: "let x = 1" }]);
+  const rules = join(l.root, "config", "packs", "demo", "rules");
+  mkdirSync(rules, { recursive: true });
+  writeFileSync(
+    join(rules, "novar.md"),
+    "---" +
+      String.fromCharCode(10) +
+      "condition: 'var '" +
+      String.fromCharCode(10) +
+      "---" +
+      String.fromCharCode(10) +
+      "Use let, never var." +
+      String.fromCharCode(10),
+  );
+  const r = await l.type([
+    ["› ", "write it" + String.fromCharCode(13)],
+    ["let x", String.fromCharCode(4)],
+  ]);
+  assert.equal(l.asked.length, 2, r.err + r.out);
+  assert.match(JSON.stringify(l.asked[1].body.messages), /Use let, never var/);
+  assert.doesNotMatch(JSON.stringify(l.asked[0].body.messages), /Use let, never var/);
 });

@@ -37,6 +37,8 @@ pub struct Wish {
     pub flags: Vec<str> = []
     /// Those given as options of their own, which some module must have.
     pub natives: Vec<str> = []
+    /// What the command line said of the screen and of loading, for `Addons`.
+    pub notes: Vec<(str, str)> = []
 }
 
 priv const DEEPSEEK: str = "https://api.deepseek.com"
@@ -91,6 +93,7 @@ priv fn told(w: Wish, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, wanted: s
 priv fn chats(w: Wish, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, screen: bool) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed, std.sys.IoError } {
     let input = std.bytes.Bytes.new()
     let next = w.clone()
+    for n in w.notes { Addons.note(n.0, n.1) }
     while true {
         let t = open_talk(next)?
         let to = t.go_on(typed, View { screen, theme: theme_of(t.set), pace: spinner_pace(t.set)? }, mut input)?

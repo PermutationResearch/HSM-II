@@ -372,6 +372,16 @@ const onTheTerminal = async (run) => {
   for (const name of INHERITING)
     childProcess[name] = (...args) => own[name](...args.map((a) => (a && typeof a === "object" && !Array.isArray(a) ? given(a) : a)));
   nodeModule.syncBuiltinESMExports?.();
+  // Bun has its own way to start a program.
+  const bun = globalThis.Bun;
+  const ours = bun && { spawn: bun.spawn, spawnSync: bun.spawnSync };
+  for (const name of Object.keys(ours ?? {}))
+    bun[name] = (first, second) => {
+      const options = Array.isArray(first) ? { ...second, cmd: first } : { ...first };
+      for (const stream of ["stdin", "stdout", "stderr"]) if (options[stream] === "inherit") options[stream] = tty;
+      if (options.stdio) options.stdio = options.stdio.map((x) => (x === "inherit" ? tty : x));
+      return ours[name].call(bun, options);
+    };
   // Ctrl-C is for the program now, not for us.
   const heed = () => {};
   process.on("SIGINT", heed);
@@ -380,6 +390,7 @@ const onTheTerminal = async (run) => {
   } finally {
     process.off("SIGINT", heed);
     Object.assign(childProcess, own);
+    if (ours) Object.assign(bun, ours);
     nodeModule.syncBuiltinESMExports?.();
     try {
       if (before) stty(before);
