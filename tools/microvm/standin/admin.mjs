@@ -231,6 +231,22 @@ await step("teams and people, from the command line", async () => {
   assert.equal((await api("PATCH", "/templates/betas", key, { public: true })).status, 200);
   assert.equal((await api("GET", "/templates/betas", other)).status, 200);
 });
+await step("a sandbox keeps itself alive, and only itself", async () => {
+  const own = `http://self.microvm.internal/sandboxes/${box.sandboxId}`;
+  const curl = async (path, more = "") => {
+    const r = await box.commands.run(
+      `curl -s -m 10 -o /dev/null -w '%{http_code}' -H 'X-Access-Token: ${box.envdAccessToken}' ${more} ${path}`,
+    );
+    return r.stdout;
+  };
+  const before = (await box.getInfo()).endAt;
+  const json = "-X POST -H 'Content-Type: application/json' -d '{\"duration\":900}'";
+  assert.equal(await curl(`${own}/refreshes`, json), "204");
+  assert.ok((await box.getInfo()).endAt > before);
+  assert.equal(await curl(own), "200");
+  assert.equal(await curl("http://self.microvm.internal/sandboxes"), "403");
+  assert.equal(await curl(`${own}/pause`, "-X POST"), "403");
+});
 await step("lists and single things", async () => {
   const most = await api("GET", "/teams/local/metrics/max?metric=concurrent_sandboxes");
   assert.ok(most.json.value >= 1, most.text);
@@ -244,6 +260,8 @@ await step("lists and single things", async () => {
     events.text,
   );
   assert.equal((await api("GET", "/nodes/local", admin)).json.nodeID, "local");
+  const cluster = await api("GET", "/admin/cluster", admin);
+  assert.equal(cluster.json.members[0].nodeID, "local", cluster.text);
 });
 
 // Starts a build through the server of a recipe on the image that is there.
@@ -264,14 +282,15 @@ const ends = async (at) => {
 
 await step("two builds at once, their log, and cancelling", async () => {
   const [a, b] = await Promise.all([
-    build("one", [{ type: "ENV", args: ["A", "1"] }]),
+    build("one", [{ type: "RUN", args: ["echo made-here"] }]),
     build("two", [{ type: "ENV", args: ["B", "2"] }]),
   ]);
   for (const at of [a, b]) {
     const end = await ends(at);
     assert.equal(end.status, "ready", JSON.stringify(end));
   }
-  assert.equal((await api("GET", `${a}/logs`)).status, 200);
+  const log = await api("GET", `${a}/logs`);
+  assert.match(JSON.stringify(log.json.logs), /RUN .*echo made-here/);
   const slow = await build("slow", [{ type: "RUN", args: ["sleep 30"] }]);
   await pause(1500);
   const cancelled = await api("POST", "/admin/teams/local/builds/cancel", admin);

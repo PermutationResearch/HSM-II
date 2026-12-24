@@ -274,6 +274,8 @@ pub fn serve(listen: str, port: u16, me: str) needs { Serving } fails { Refused,
     let sock = std.os.into_raw(move door)
     Door.keep(sock)
     let s = Server { me: me.clone(), key, port: real, listen: listen.clone() }
+    // Where the egress proxies send what a sandbox asks about itself.
+    note_private(std.path.join(main_home(), "port"), "$real")?
     if listen != "127.0.0.1" { std.sys.Stdio.eprintln("microvm: warning: others on your network can reach this server, without encryption") }
     std.sys.Stdio.write_out("http://$listen:$real\nthe key is in ${std.path.join(main_home(), "key")}; `microvm key` prints it\n")?
     let at_once = 0u32

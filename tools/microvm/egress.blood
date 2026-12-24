@@ -177,6 +177,7 @@ priv fn begin_way(dir: str, asked: [u8]) -> Began needs { Out } {
     }
     let .Ok(rest) = try std.text.strip_prefix(first[1], "http://") else { return Began { back: refusal("400 ask with http:// or CONNECT") } }
     let t = target_of(rest, 80u16)
+    if t.host == SELF { return itself(dir, first[0], t.path, lines, body) }
     let name = rule_name(p, t.host)
     if !name.is_empty() {
         let length = std.num.parse_u64(header_in(lines, "content-length")) ?? 0u64
@@ -186,16 +187,39 @@ priv fn begin_way(dir: str, asked: [u8]) -> Began needs { Out } {
     }
     let (fd, why) = dial(p, t.host, t.port)
     if fd < 0i32 { return Began { back: refusal(why) } }
+    sent_on(fd, first[0], t.path, lines, body)
+}
+
+/// Passes a request on, one for each connection, so that each is looked at.
+priv fn sent_on(fd: i32, method: str, path: str, lines: Vec<str>, body: [u8]) -> Began {
     let step = Began { on: fd }
-    let head = "${first[0]} ${t.path} HTTP/1.1\r\n"
+    let head = "$method $path HTTP/1.1\r\n"
     for i in 1..lines.len() {
         let lower = std.text.lower(lines[i])
         if !lower.starts_with("proxy-") && !lower.starts_with("connection:") { head = "$head${lines[i]}\r\n" }
     }
-    // One request for each connection, so that each is looked at.
     step.ahead.push_bytes(std.bytes.of_str("${head}Connection: close\r\n\r\n"))
     step.ahead.push_bytes(body)
     step
+}
+
+/// The name by which a program in a sandbox reaches the server, for its own
+/// sandbox only: to look at it and to keep it alive. The server still asks for
+/// the sandbox's token.
+priv const SELF: str = "self.microvm.internal"
+
+priv fn itself(dir: str, method: str, path: str, lines: Vec<str>, body: [u8]) -> Began needs { Out } {
+    let own = "/sandboxes/${std.path.file_name(dir) ?? ""}"
+    let asked = (std.text.split_once(path, "?") ?? std.text.Pair { before: path.clone(), after: "" }).before.clone()
+    let allowed = (method == "GET" && asked == own) || (method == "POST" && (asked == "$own/timeout" || asked == "$own/refreshes"))
+    if !allowed { return Began { back: refusal("403 a sandbox may only look at itself and keep itself alive") } }
+    let read: Option<str> = try std.sys.Fs.read_text(std.path.join(main_home(), "port"))
+    let port = std.num.parse_u64(read ?? "") ?? return Began { back: refusal("502 no server runs") }
+    // 127.0.0.1
+    let .Some(fd) = connect_to(2_130_706_433u32, port.to_u16()) else { return Began { back: refusal("502 the server does not answer") } }
+    let own_host: Vec<str> = [lines[0].clone(), "Host: 127.0.0.1:$port"]
+    for i in 1..lines.len() { if !std.text.lower(lines[i]).starts_with("host:") { own_host.push(lines[i].clone()) } }
+    sent_on(fd, method.clone(), path.clone(), own_host, body)
 }
 
 /// A request to a name with header rules. It goes out over HTTPS, so that what
