@@ -21,6 +21,16 @@ function activeIssues() {
   return (allEnvelope.issues ?? allEnvelope).filter((issue) => issue.status !== "closed");
 }
 
+// Two tests read the same payload, which takes seconds to make.
+let offline;
+function offlinePayload() {
+  offline ??= run("node", ["scripts/generate-br-bv-tldraw-payload.mjs"], {
+    HSM_CONSOLE_URL: "",
+    HSM_COMPANY_ID: "",
+  });
+  return offline;
+}
+
 function payloadModel(payload) {
   const match = payload.match(/const model = (.*)\nconst previousModel/);
   assert.ok(match, "payload must embed its control-map model");
@@ -173,10 +183,7 @@ test("BR/BV projection requests linked-Bead admission scope", () => {
 
 test("tldraw payload creates five lenses, a Signifier dossier, and guarded refresh", () => {
   const active = activeIssues();
-  const payload = run("node", ["scripts/generate-br-bv-tldraw-payload.mjs"], {
-    HSM_CONSOLE_URL: "",
-    HSM_COMPANY_ID: "",
-  });
+  const payload = offlinePayload();
 
   const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
   assert.doesNotThrow(
@@ -336,10 +343,7 @@ test("Console claim handoff requires an explicit authenticated receipt-backed ac
 });
 
 test("dependency connectors are confined to Critical Path and cannot cross cards or each other", () => {
-  const payload = run("node", ["scripts/generate-br-bv-tldraw-payload.mjs"], {
-    HSM_CONSOLE_URL: "",
-    HSM_COMPANY_ID: "",
-  });
+  const payload = offlinePayload();
   const model = payloadModel(payload);
   const now = model.boards.find((board) => board.id === "now");
   const critical = model.boards.find((board) => board.id === "critical");

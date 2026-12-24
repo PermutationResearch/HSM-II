@@ -42,7 +42,9 @@ jobs:
           // Give each scripts runner a distinct job clock and a disjoint file set.
           const suites = inventory.suites.filter(s => s.profile === 'full').flatMap(suite => {
             if (suite.id !== 'node:scripts') return [suite];
-            const count = Math.min(4, suite.inputs.length);
+            // Six shards keep each runner inside the 60 s PR running budget
+            // (four took ~66 s each on 2026-12-21).
+            const count = Math.min(6, suite.inputs.length);
             if (!count) throw new Error('Scripts suite selected zero files');
             return Array.from({ length: count }, (_, i) => ({
               ...suite, shard: `${i + 1}/${count}`, suffix: ` [${i + 1}/${count}]`,
