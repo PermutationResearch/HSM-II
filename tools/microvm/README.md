@@ -234,6 +234,9 @@ it had.
     MICROVM_PASSWORD=... microvm user create EMAIL [TEAM]
     microvm user add EMAIL TEAM, default EMAIL TEAM, list, delete EMAIL
 
+Deleting a template also removes its builds. Kept steps of builds are thrown away
+after 7 days (`MICROVM_STEP_DAYS`), and all at once by `microvm images --prune`.
+
 `microvm serve` takes `--listen`, `--port` and `--domain`, or `MICROVM_LISTEN`,
 `MICROVM_PORT` and `MICROVM_DOMAIN`; `MICROVM_ADMIN_TOKEN` gives the operator's
 key in place of the one the server makes. Also:

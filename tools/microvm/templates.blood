@@ -147,6 +147,23 @@ pub fn remove_template(name: str) needs { Stay } fails { Refused, std.sys.IoErro
     if there(named(snapshots(), name)?) { forget(name)? }
     let info = std.path.join(templates(), "$name.json")
     if there(info) { std.sys.Fs.remove(info)? }
+    // Its builds go with it: their recipes, logs and the files sent for them.
+    for e in std.sys.Fs.list(builds()) ?? [] {
+        let made: Option<Built> = try built(e.name)
+        if made is .Some(b) && b.templateID == name { std.sys.Fs.remove_tree(std.path.join(builds(), e.name))? }
+    }
+}
+
+/// Throws away the kept steps of builds that are older than MICROVM_STEP_DAYS,
+/// which is 7. A step that is gone is done again.
+priv fn trim_steps() needs { Stay } fails { std.sys.IoError } {
+    let days = std.num.parse_u64(std.sys.Env.var("MICROVM_STEP_DAYS") ?? "") ?? 7u64
+    let oldest = std.sys.Clock.wall().ns - days.to_i64() * 86_400_000_000_000i64
+    for e in std.sys.Fs.list(steps()) ?? [] {
+        let dir = std.path.join(steps(), e.name)
+        let found: Option<std.sys.Stat> = try std.sys.Fs.stat(dir)
+        if found is .Some(s) && s.modified.ns <= oldest { std.sys.Fs.remove_tree(dir)? }
+    }
 }
 
 // Builds through the server ------------------------------------------------------
@@ -191,6 +208,8 @@ pub fn build_job(id: str, me: str) needs { Stay, std.sys.Tty } fails { Refused, 
     if !why.is_empty() { std.sys.Stdio.eprintln("microvm: $why") }
     b.reason = why
     b.finishedAt = time_text()
+    // Before the build is told to be over, so that what it left is in order.
+    trim_steps()?
     note_build(b)?
 }
 

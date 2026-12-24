@@ -517,6 +517,26 @@ await step("two builds at once, their log, and cancelling", async () => {
   assert.equal(cancelled.json.cancelledCount, 1, cancelled.text);
   assert.equal((await ends(slow)).status, "error");
 });
+await step("a deleted template leaves nothing, and old steps go", async () => {
+  const left = (what) =>
+    execSync(`sudo sh -c 'ls ${process.env.MICROVM_HOME}/${what} 2>/dev/null | wc -l'`, {
+      encoding: "utf8",
+    }).trim();
+  const build_ = async () => {
+    const at = await build("swept", [{ type: "RUN", args: ["echo swept"] }]);
+    assert.equal((await ends(at)).status, "ready");
+  };
+  const before = Number(left("builds"));
+  await build_();
+  assert.equal(Number(left("builds")), before + 1);
+  assert.ok(Number(left("steps")) > 0);
+  assert.equal((await api("DELETE", "/templates/swept")).status, 204);
+  assert.equal(Number(left("builds")), before);
+  await restart("MICROVM_STEP_DAYS=0");
+  await build_();
+  assert.equal(left("steps"), "0");
+  await restart("");
+});
 await step("the server starts anew and finds its sandboxes", async () => {
   await box.files.write("/tmp/kept", "still here");
   execSync("sudo pkill -f '[m]icrovm serve'");
