@@ -95,3 +95,17 @@ test("tui.vimYankToClipboard copies what Vim yanks", async (t) => {
   assert.equal(r.code, 0, r.err + r.out);
   assert.ok(r.out.includes(ESC + "]52;c;" + Buffer.from("word").toString("base64")));
 });
+
+test("display.toolActivity hidden shows no card of a call", async (t) => {
+  const l = await lab(t, [
+    { calls: [["bash", { command: "echo marker$((1+1))" }]] },
+    { say: "done" },
+  ]);
+  config(l, { display: { toolActivity: "hidden" } });
+  const r = await l.type([
+    [PROMPT, "go\r"],
+    ["tokens", "\x04", 0.8],
+  ]);
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.doesNotMatch(r.out, /● bash/);
+});

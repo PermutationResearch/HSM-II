@@ -176,6 +176,7 @@ pub fn Talk.tree(mut t: Talk, rest: str, mut v: View) -> Way needs { Machine, st
         let first = true
         while true {
             let all = leaves_of(t.name)
+            if all.is_empty() { fail Failed { why: "nothing to show" } }
             let some: Vec<u64> = []
             for k in 0..all.len() {
                 let l: view Leaf = all[k]
