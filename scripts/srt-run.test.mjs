@@ -1,7 +1,7 @@
 // Runs the real sandbox. Install it first: npm ci --ignore-scripts --prefix tools/srt
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -54,6 +54,30 @@ test("secrets in the environment and in credential files are hidden", () => {
     assert.doesNotMatch(result.stdout, /dummy-secret/);
   } finally {
     rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("env files in any folder of the checkout are hidden and protected, examples are not", () => {
+  const folder = mkdtempSync(join(root, "srt-run-env-"));
+  const secrets = [".env", ".env.local", ".env.production", ".envrc"];
+  try {
+    mkdirSync(join(folder, "deep"));
+    for (const name of secrets) writeFileSync(join(folder, "deep", name), "dummy-secret");
+    writeFileSync(join(folder, "deep/.env.example"), "example-text");
+    for (const name of secrets) {
+      const file = join(folder, "deep", name);
+      assert.doesNotMatch(run(["cat", file]).stdout, /dummy-secret/, `${name} is readable`);
+      run(["bash", "-c", 'echo changed > "$1"', "_", file]);
+      assert.equal(readFileSync(file, "utf8"), "dummy-secret", `${name} is writable`);
+    }
+    assert.equal(run(["cat", join(folder, "deep/.env.example")]).stdout, "example-text");
+    // Moving the folder out of the checkout must not uncover them.
+    const moved = `/tmp/claude/srt-run-env-${process.pid}`;
+    const move = 'mv "$1" "$2"; cat "$2/.env"; rm -rf "$2"';
+    const result = run(["bash", "-c", move, "_", join(folder, "deep"), moved]);
+    assert.doesNotMatch(result.stdout, /dummy-secret/, "a moved folder is readable");
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
   }
 });
 

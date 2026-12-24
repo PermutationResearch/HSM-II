@@ -9,6 +9,7 @@ anything your account can.
 npm ci --ignore-scripts --prefix tools/srt        # once per checkout
 bash scripts/srt-run.sh bash scripts/cargo-reliable.sh check --lib
 bash scripts/srt-run.sh npm --prefix services/board-receipts ci
+bash scripts/srt-run.sh bun install --no-env-file --frozen-lockfile --cwd web/company-console
 ```
 
 If `srt` is missing, the command does not run.
@@ -16,7 +17,7 @@ If `srt` is missing, the command does not run.
 |             | Inside the sandbox                                                              |
 | ----------- | ------------------------------------------------------------------------------- |
 | Write       | this checkout, the Cargo target folder, the Cargo and npm caches, `/tmp/claude` |
-| Read        | everything except listed credential files and this checkout's `.env`            |
+| Read        | everything except listed credential files and the checkout's `.env*` files      |
 | Network     | crates.io and the npm registry only                                             |
 | Environment | variables named like a key, token, secret or password are removed               |
 
@@ -26,6 +27,9 @@ The policy is `scripts/srt-build-policy.mjs`. The options are in the header of
 ## Limits
 
 - Reading uses a deny list, so a secret stored in an unlisted place stays readable.
+- `.env`, `.env.*` and `.envrc` are hidden and write-protected in every folder of
+  the checkout; `.env.example` stays readable. Bun stops when it cannot read one,
+  so pass `--no-env-file`. Builds that need those values do not fit.
 - The registries are reachable, so this limits leaks but does not rule them out.
 - A build can change files in the checkout that you later run outside the sandbox.
 - Programs inside cannot listen on or connect to local ports, so tests that need
