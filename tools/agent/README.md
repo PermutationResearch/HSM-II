@@ -190,6 +190,16 @@ cerebras, moonshot, and on this Mac ollama, lmstudio, llamacpp, vllm and jan.
 Anthropic, OpenAI (Responses) and Gemini are spoken to in their own way; the
 others as OpenAI's older chat interface. A chat may move from one to another.
 
+Two clouds serve Claude under their own sign-in:
+
+    bedrock/claude-opus-5-5     Amazon Bedrock, in `$AWS_REGION`: signed with the keys of
+                                the shell or of `aws`, or with `$AWS_BEARER_TOKEN_BEDROCK`
+    vertex/claude-opus-5-6      Google Cloud, in `$GOOGLE_CLOUD_PROJECT` and
+                                `$GOOGLE_CLOUD_LOCATION` (global): signed in with `gcloud`.
+                                `vertex/gemini-...` works too
+
+They were tried against stand-ins that check the signature, not the real clouds.
+
     agent models [PART]              what can be used now, local servers included
     agent key add anthropic [NAME]   store a key in the login keychain; NAME adds one more,
                                      used when the first is used up

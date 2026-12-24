@@ -295,18 +295,22 @@ pub fn Mind.body_for(m: Mind, c: Choice, messages: [str], tools: str, live: bool
         .Gemini => gemini_body(c, messages, tools),
     }
     if !m.extra.is_empty() { body = with_more(body, std.json.Value.parse("{${m.extra}}") ?? std.json.Value.Null) }
-    with_more(body, c.more)
+    let out = with_more(body, c.more)
+    // Google names the model in the address, and wants the version in here.
+    if c.place.cloud is .Google && c.place.tongue is .Claude { with_more(out, std.json.Value.parse("{\"model\":null,\"anthropic_version\":\"2026-10-21\"}") ?? std.json.Value.Null) } else { out }
 }
 
 /// Where such a request goes.
 pub fn Choice.road(c: Choice, live: bool) -> str {
+    if c.place.cloud is .Google && c.place.tongue is .Claude { return "${c.place.url}/anthropic/models/${c.model}:${if live { "streamRawPredict" } else { "rawPredict" }}" }
+    let whose: str = if c.place.cloud is .Google { "/google" } else { "" }
     let end: str = match c.place.tongue {
         .Chat => "/chat/completions",
         .Claude => "/messages",
         .Replies => "/responses",
         .Gemini => if live { "/models/${c.model}:streamGenerateContent?alt=sse" } else { "/models/${c.model}:generateContent" },
     }
-    "${c.place.url}$end"
+    "${c.place.url}$whose$end"
 }
 
 /// A part of an answer of Claude that is still growing.

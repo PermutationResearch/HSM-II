@@ -135,12 +135,12 @@ pub fn count(text: str, model: str, url: str, me: str) -> u8 needs { Machine, st
     let c = choose(model, url)?
     let line = "{\"role\":\"user\",\"content\":${std.json.encode(text)}}"
     let said = "\"messages\":[$line]"
-    let (road, body) = match c.place.tongue {
+    let (road, body) = if !(c.place.cloud is .Nobody) { ("", "") } else { match c.place.tongue {
         .Claude => ("/messages/count_tokens", "{\"model\":${std.json.encode(c.model)},$said}"),
         .Gemini => ("/models/${c.model}:countTokens", "{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":${std.json.encode(text)}}]}]}"),
         // Asked with the text and without it, it tells the difference.
         _ => ("", ""),
-    }
+    } }
     if road.is_empty() {
         let a = aside("count", ".", .Local, model, url, me)?
         let whole = try a.mind.post([line], "", 600)

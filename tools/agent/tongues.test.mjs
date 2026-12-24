@@ -2,6 +2,7 @@
 // Gemini, and that refuse what the real ones refuse.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { createHash, createHmac } from "node:crypto";
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { once } from "node:events";
@@ -176,7 +177,7 @@ async function place(t, api, steps, provider = {}) {
     const body = JSON.parse(text);
     if (/count/u.test(req.url))
       return res.end(JSON.stringify({ input_tokens: 12, totalTokens: 12 }));
-    asked.push({ body, url: req.url, headers: req.headers });
+    asked.push({ body, text, url: req.url, headers: req.headers });
     const no = wrong[api](body);
     if (no) return res.writeHead(400).end(JSON.stringify({ error: { message: no } }));
     const step = steps[asked.length - 1] ?? { say: "ok" };
@@ -431,3 +432,85 @@ test("the keychain is asked for a key, and never the command line", async (t) =>
   assert.equal(r.code, 2);
   assert.match(r.err, /no provider nobody/);
 });
+
+const sha = (x) => createHash("sha256").update(x).digest("hex");
+const hmac = (k, x) => createHmac("sha256", k).update(x).digest();
+
+/** Works out the signature Amazon would, from what arrived. */
+function signature(q, secret) {
+  const [, id, day, region, service, names, given] =
+    /^AWS4-HMAC-SHA256 Credential=([^/]+)\/(\d+)\/([^/]+)\/([^/]+)\/aws4_request, ?SignedHeaders=([^,]+), ?Signature=(\w+)$/u.exec(
+      q.headers.authorization,
+    );
+  const lines = names.split(";").map((n) => `${n}:${q.headers[n].trim()}\n`);
+  const whole = ["POST", q.url, "", lines.join(""), names, sha(q.text)].join("\n");
+  const scope = `${day}/${region}/${service}/aws4_request`;
+  const sign = ["AWS4-HMAC-SHA256", q.headers["x-amz-date"], scope, sha(whole)].join("\n");
+  const key = [region, service, "aws4_request"].reduce(hmac, hmac(`AWS4${secret}`, day));
+  return { id, region, service, names, given, right: hmac(key, sign).toString("hex") };
+}
+
+test("bedrock: requests are signed, or carry the token", async (t) => {
+  const l = await place(t, "anthropic", [
+    { think: "look", say: "I look.", calls: [read] },
+    { say: "It says hello." },
+    { say: "With a token." },
+  ]);
+  const { url } = JSON.parse(readFileSync(join(l.env.AGENT_CONFIG, "config.json"))).providers.it;
+  l.put({ providers: { bedrock: { url } } });
+  Object.assign(l.env, {
+    AWS_REGION: "eu-west-1",
+    AWS_ACCESS_KEY_ID: "AKIDTEST",
+    AWS_SECRET_ACCESS_KEY: "se/cr+et",
+    AWS_SESSION_TOKEN: "session==",
+  });
+  const r = await l.chat("read greet.txt\n", "--model", "bedrock/claude-opus-5-5");
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /It says hello\./);
+  for (const q of l.asked) {
+    const s = signature(q, "se/cr+et");
+    assert.deepEqual([s.id, s.region, s.service], ["AKIDTEST", "eu-west-1", "bedrock-mantle"]);
+    assert.equal(s.given, s.right);
+    assert.match(s.names, /x-amz-security-token/);
+    assert.equal(q.body.model, "anthropic.claude-opus-5-5");
+    assert.equal(q.body.fallbacks, undefined);
+    assert.equal(q.headers["anthropic-beta"], undefined);
+    assert.equal(q.headers["x-api-key"], undefined);
+  }
+  l.env.AWS_BEARER_TOKEN_BEDROCK = "ABSKtoken";
+  const b = await l.chat("again\n", "--model", "bedrock/claude-opus-5-5");
+  assert.match(b.out, /With a token\./, b.err);
+  assert.equal(l.asked[2].headers["x-api-key"], "ABSKtoken");
+  assert.equal(l.asked[2].headers.authorization, undefined);
+});
+
+test("bedrock and vertex say what is not set", async (t) => {
+  const l = await place(t, "anthropic", []);
+  for (const k of ["AWS_REGION", "AWS_DEFAULT_REGION", "GOOGLE_CLOUD_PROJECT"]) delete l.env[k];
+  const a = await l.chat("hi\n", "--model", "bedrock/claude-opus-5-5");
+  assert.match(a.out + a.err, /set AWS_REGION/);
+  const b = await l.chat("hi\n", "--model", "vertex/claude-opus-5-6");
+  assert.match(b.out + b.err, /set GOOGLE_CLOUD_PROJECT/);
+  assert.equal(l.asked.length, 0);
+});
+
+for (const [model, api, road] of [
+  ["claude-opus-5-6", "anthropic", "/anthropic/models/claude-opus-5-6:streamRawPredict"],
+  ["gemini-3-pro", "gemini", "/google/models/gemini-3-pro:streamGenerateContent?alt=sse"],
+])
+  test(`vertex: ${model} has its own address and gcloud's token`, async (t) => {
+    const l = await place(t, api, [{ say: "I look.", calls: [read] }, { say: "It says hello." }]);
+    const { url } = JSON.parse(readFileSync(join(l.env.AGENT_CONFIG, "config.json"))).providers.it;
+    l.put({ providers: { vertex: { url, key_command: "echo ya29.token" } } });
+    const r = await l.chat("read greet.txt\n", "--model", `vertex/${model}`);
+    assert.equal(r.code, 0, r.err);
+    assert.match(r.out, /It says hello\./);
+    assert.equal(l.asked.length, 2);
+    for (const q of l.asked) {
+      assert.equal(q.url, `/v1${road}`);
+      assert.equal(q.headers.authorization, "Bearer ya29.token");
+      assert.equal(q.body.model, undefined);
+      if (api === "anthropic") assert.equal(q.body.anthropic_version, "2026-10-21");
+      assert.equal(q.headers["anthropic-version"], undefined);
+    }
+  });
