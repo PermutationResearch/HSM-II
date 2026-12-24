@@ -1179,7 +1179,8 @@ test("helpers and runs tell of the request, the answer and a retry", async (t) =
   commit(l);
   const chat = await l.pipe("go\n", "--engine", "local", "--helpers", "1");
   assert.equal(chat.code, 0, chat.err + chat.out);
-  for (const line of ["response sub 529", "retry sub 1", "retried sub true", "delta sub helped"])
+  // The helper's answer comes in pieces, as the person's own does.
+  for (const line of ["response sub 529", "retry sub 1", "retried sub true", "delta sub hel"])
     assert.ok(log(l).includes(line), `${line}: ${log(l)}\n${chat.out}`);
   assert.equal(l.asked[2].body.extra_field, "added");
   const run = await agent(l, runIn(l));
