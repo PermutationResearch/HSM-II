@@ -993,15 +993,31 @@ test("missing labels are made only after a yes", (t) => {
 });
 
 test("with the real code-agent, a bug is shown, mended and pushed", async (t) => {
-  const l = lab(t, { engine: "local", model: "m", check: "" });
+  const l = lab(t, {
+    engine: "local",
+    model: "m",
+    check: "",
+    prepare: "echo x > $TMPDIR/ready",
+    template: ["## Cause"],
+    with: ["target"],
+    gates: [
+      { name: "runs", run: "sh add.sh 1 1" },
+      // Touches the new test too, which must not count as bending it.
+      {
+        name: "format",
+        run: "for f in *.sh; do grep -q '# neat' $f || echo '# neat' >>$f; done",
+        changes: true,
+      },
+    ],
+  });
   l.env.AGENT_BIN = REAL_AGENT;
   l.world({ issues: { 7: issue(7, "add.sh subtracts", "add.sh 2 3 gives -1") } });
   const steps = [
-    JSON.stringify(sorted("bug")),
+    JSON.stringify(sorted("bug", { branch: "add it" })),
     ["write", { path: "add.test.sh", content: 'test "$(sh add.sh 2 3 | tail -1)" = 5\n' }],
     JSON.stringify({ reproduced: true, command: "sh add.test.sh" }),
     ["write", { path: "add.sh", content: "echo $(($1 + $2))\n" }],
-    "It subtracted; now it adds.",
+    "## Cause\n\nIt subtracted; now it adds.",
   ];
   let n = 0;
   const server = createServer(async (req, res) => {
@@ -1035,10 +1051,10 @@ test("with the real code-agent, a bug is shown, mended and pushed", async (t) =>
   const r = l.post(d.id, "yes,yes");
   assert.equal(r.status, 0, r.stdout);
   assert.match(r.stdout, /\+echo \$\(\(\$1 \+ \$2\)\)/);
-  const there = execFileSync("git", ["-C", l.remote, "show", "agent/issue-7:add.sh"], {
+  const there = execFileSync("git", ["-C", l.remote, "show", "agent/issue-7-add-it:add.sh"], {
     encoding: "utf8",
   });
-  assert.equal(there, "echo $(($1 + $2))\n");
+  assert.equal(there, "echo $(($1 + $2))\n# neat\n");
   const thread = JSON.parse(
     readFileSync(
       join(l.root, "home/threads", readdirSync(join(l.root, "home/threads"))[0]),
