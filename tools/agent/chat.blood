@@ -564,6 +564,7 @@ pub fn Talk.turn(mut t: Talk, text: str, mut v: View) needs { Machine, std.sys.S
     if t.kept.engine is .Local && t.mind.before_task(t.set, prompt, mut v)? is .Some(note) { prompt.push("\n\n$note") }
     // A saved secret leaves as its placeholder, however it got into the words.
     prompt = start_veiled(t.kept.root, prompt)
+    if v.screen && at == 1 { prompt.push(picture_invitations(t.set)) }
     let went: Result<str, Failed> = if t.kept.engine is .Local { try t.mind.converse(t.shop, prompt, mut t.messages, mut v) } else { try t.elsewhere(prompt, mut v) }
     t.mind = mind
     t.messages[0] = system
@@ -578,6 +579,8 @@ pub fn Talk.turn(mut t: Talk, text: str, mut v: View) needs { Machine, std.sys.S
     match went {
         .Ok(note) => {
             if !brief.is_empty() { t.kept.brief = ""; t.kept.other_way = ""; t.settle()? }
+            v.rest()?
+            v.show_embeds(t.set, t.kept.root)?
             let under: str = "${usage_line(t.set, v.took(), note)}${if t.shop.looking { " · plan mode" } else { "" }}${t.running()}"
             if !under.is_empty() { v.say("$DIM$under$OFF\n")? }
             v.tells(Fed { kind: "done", text: t.foot() })

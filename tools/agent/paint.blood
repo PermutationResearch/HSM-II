@@ -11,6 +11,8 @@ pub struct MdLook {
     pub frame: Option<bool> = .None
     /// Mermaid blocks drawn in characters.
     pub art: bool = false
+    /// Bars under a table of numbers.
+    pub graph: bool = false
     /// First headings twice the size (Kitty's OSC 66).
     pub big: bool = false
 }
@@ -332,6 +334,7 @@ priv fn Paint.lay_out(mut p: Paint, mut out: str) {
             let head: str = if p.look.colorful { "\u{1b}[1m\u{1b}[36m$shown\u{1b}[39m\u{1b}[22m\n" } else { "\u{1b}[1m$shown\u{1b}[22m\n" }
             out.push(if r == 0 { head } else { "$shown\n" })
         }
+        if p.look.graph { for bar in table_bars(rows, p.cols) { out.push("  $bar\n") } }
     }
     p.table = []
 }
@@ -351,5 +354,43 @@ pub fn md_look(s: Settings) -> MdLook needs { Machine } {
     let kitty = !(std.sys.Env.var("KITTY_WINDOW_ID") is .None) || (std.sys.Env.var("TERM") ?? "") == "xterm-kitty"
     let frame: Option<bool> = match s.value("tui", "codeFrame") { .Some(v) => v.as_bool(), .None => .None }
     let art: bool = match s.value("tui", "renderMermaid") { .Some(v) => v.as_bool() ?? true, .None => true }
-    MdLook { colorful: s.yes("tui", "colorfulMarkdown"), frame, art, big: kitty && s.yes("tui", "textSizing") }
+    let graph: bool = !graphics_kind().is_empty() && s.word("", "tui", "autoGraph", "auto") != "off"
+    MdLook { colorful: s.yes("tui", "colorfulMarkdown"), frame, art, graph, big: kitty && s.yes("tui", "textSizing") }
+}
+
+/// A number as a table writes it: `1,200`, `$3.5`, `40%`.
+priv fn cell_number(cell: str) -> Option<f64> {
+    let t = std.text.replace(std.text.replace(std.text.replace(std.text.replace(std.text.trim(cell), ",", ""), "$$", ""), "%", ""), " ", "")
+    let n = std.num.parse_f64(t) ?? return .None
+    .Some(n)
+}
+
+/// A bar for each row, of the first column that holds only numbers, none below
+/// nothing; no bars for a table of another kind.
+priv fn table_bars(rows: [Vec<str>], cols: u64) -> Vec<str> {
+    if rows.len() < 3 { return [] }
+    let chosen: u64 = 0
+    for k in 1..rows[0].len() {
+        let all = true
+        for r in 1..rows.len() {
+            if k >= rows[r].len() || (cell_number(rows[r][k]) ?? -1.0) < 0.0 { all = false }
+        }
+        if all { chosen = k; break }
+    }
+    if chosen == 0 { return [] }
+    let most: f64 = 0.0
+    let wide: u64 = 0
+    for r in 1..rows.len() {
+        most = std.num.max(most, cell_number(rows[r][chosen]) ?? 0.0)
+        wide = std.num.max(wide, std.text.str_width(rows[r][0]))
+    }
+    if most <= 0.0 || wide + 24 > cols { return [] }
+    let room = std.num.min(cols - wide - 16, 40).to_f64()
+    let out: Vec<str> = [""]
+    for r in 1..rows.len() {
+        let length = ((cell_number(rows[r][chosen]) ?? 0.0) * room / most).to_u64()
+        let pad = std.text.repeat(" ", wide - std.text.str_width(rows[r][0]))
+        out.push("${rows[r][0]}$pad \u{1b}[34m${std.text.repeat("▇", length)}\u{1b}[39m ${rows[r][chosen]}")
+    }
+    out
 }

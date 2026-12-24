@@ -72,11 +72,11 @@ pub fn kitty_picture(data: str, keys: str) -> str {
 priv fn as_png(desk: str, mime: str, data: str) -> str needs { Machine } {
     if data.starts_with("iVBOR") { return data.clone() }
     let bytes = std.enc.base64_decode_vec(std.bytes.of_str(data), .Standard) ?? return ""
-    let from = std.path.join(desk, "picture.${mime[6..mime.len()]}")
+    let from = std.path.join(desk, "picture.${std.text.replace(mime[6..mime.len()].clone(), "+xml", "")}")
     let to = std.path.join(desk, "picture.png")
     if (try std.sys.Fs.write(from, bytes)) is .Err(_) { return "" }
     let cmd = std.sys.command("sh")
-    for a in ["-c", "if command -v sips >/dev/null; then sips -s format png \"$$1\" --out \"$$2\" >/dev/null; else magick \"$$1[0]\" \"$$2\"; fi && base64 < \"$$2\"", "png", from.clone(), to.clone()] { std.sys.arg(mut cmd, a) }
+    for a in ["-c", "case \"$$1\" in *.svg) command -v rsvg-convert >/dev/null && { rsvg-convert -o \"$$2\" \"$$1\" && base64 < \"$$2\"; exit; };; esac; if command -v sips >/dev/null; then sips -s format png \"$$1\" --out \"$$2\" >/dev/null; else magick \"$$1[0]\" \"$$2\"; fi && base64 < \"$$2\"", "png", from.clone(), to.clone()] { std.sys.arg(mut cmd, a) }
     cmd.stdout = .Capture
     cmd.stderr = .Null
     cmd.timeout_ns = 20_000_000_000
@@ -102,7 +102,7 @@ pub fn View.show_picture(mut v: View, mime: str, data: str) needs { Machine, std
     v.say("$DIM  [a picture]$OFF\n")?
     let kind = graphics_kind()
     if !v.screen || !v.gallery.on || v.gallery.most == 0 || kind.is_empty() { return }
-    let png: str = if kind == "kitty" { as_png(v.gallery.desk, mime, data) } else { data.clone() }
+    let png: str = if kind == "kitty" || mime == "image/svg+xml" { as_png(v.gallery.desk, mime, data) } else { data.clone() }
     v.drawn_pictures += 1
     let marks = picture_marks(kind, png, std.num.min(v.gallery.cols, v.paint.cols), v.gallery.rows, v.drawn_pictures) ?? return
     if kind == "kitty" && v.drawn_pictures > v.gallery.most { v.say("\u{1b}_Ga=d,d=I,q=2,i=${v.drawn_pictures - v.gallery.most}\u{1b}\\")? }
