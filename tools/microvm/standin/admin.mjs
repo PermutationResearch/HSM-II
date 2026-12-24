@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { execSync } from "node:child_process";
 import { createHash, createHmac } from "node:crypto";
 import { writeFileSync } from "node:fs";
+import { writeFile } from "node:fs/promises";
 import { request } from "node:http";
 import { Sandbox, Secret } from "e2b";
 import { admin, api, cli, done, pause, step, to, url, user } from "./steps.mjs";
@@ -566,6 +567,31 @@ await step("the control socket, and an owner's lease", async () => {
   const [quit] = control(two.sandboxId, ask(10, "quit"));
   assert.equal(quit.ok, true);
   assert.equal((await api("GET", `/sandboxes/${two.sandboxId}`, user)).status, 404);
+});
+await step("writes to the disk held back, and let go", async () => {
+  // The box has no tool to make a disk of the test's own, so it is the box's own
+  // that is held back, for a moment in which nothing here needs to write to it.
+  await restart("MV_FREEZE=/");
+  const one = await Sandbox.create("base", { timeoutMs: 60_000 });
+  const inside = {
+    "X-Access-Token": one.envdAccessToken,
+    "E2b-Sandbox-Id": one.sandboxId,
+    "E2b-Sandbox-Port": "49983",
+  };
+  let written = false;
+  let late;
+  assert.equal((await api("POST", "/fsfreeze", inside)).status, 204);
+  try {
+    late = writeFile("/var/tmp/late", "x").then(() => (written = true));
+    await pause(1500);
+    assert.equal(written, false);
+  } finally {
+    assert.equal((await api("POST", "/fsthaw", inside)).status, 204);
+  }
+  await late;
+  assert.equal(written, true);
+  await one.kill();
+  await restart("");
 });
 await step("lists and single things", async () => {
   const most = await api("GET", "/teams/local/metrics/max?metric=concurrent_sandboxes");

@@ -817,15 +817,22 @@ static int all_programs(int on) {
   return 0;
 }
 
+#ifdef STANDIN
+static const char *test_disk; // read before a command's variables take over
+#endif
+
 // Holds back writes to the disk, or lets them go on.
 static int disk_writes(int held) {
 #ifdef STANDIN
-  return 0; // the test machine's own disk is left alone
+  // The test machine's own disk is left alone unless a test names it.
+  const char *disk = test_disk;
+  if (!disk) return 0;
 #else
-  int f = open("/", RDONLY | CLOEXEC);
-  if (f < 0 || ioctl(f, held ? 0xc0045877u /* FIFREEZE */ : 0xc0045878u /* FITHAW */, 0)) return failed(held ? "freeze" : "thaw", "/");
-  return 0;
+  const char *disk = "/";
 #endif
+  int f = open(disk, RDONLY | CLOEXEC);
+  if (f < 0 || ioctl(f, held ? 0xc0045877u /* FIFREEZE */ : 0xc0045878u /* FITHAW */, 0)) return failed(held ? "freeze" : "thaw", disk);
+  return 0;
 }
 
 static int files(const char *what, char **w) {
@@ -1227,6 +1234,7 @@ int main(int argc, char **argv) {
   line = 3;
   user = 1000;
   has_net = argc > 1 && !strcmp(argv[1], "net");
+  test_disk = getenv("MV_FREEZE");
   serve();
 }
 #else
