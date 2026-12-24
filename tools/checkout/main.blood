@@ -94,6 +94,7 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
         .LinkServe { name, socket } => p.link_serve(name, socket)?,
         .LinkPipe { .. } => {},
         .ShareServe { checkout, mode } => p.share_serve(checkout, mode == "rw")?,
+        .Fill { name } => p.fetch_rest(name)?,
         .Receive { name, source, socket, tree, listing } => p.receive(name, source, socket, tree, listing)?,
         .Tree { name } => {
             let r = p.find(name)?
@@ -195,12 +196,12 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
             }
         },
         .Plan { within, rule, on } => p.plan(within, rule, on, c.json)?,
-        .Send { words, name, copy } => {
+        .Send { words, name, copy, remote_bin } => {
             if words.is_empty() || words.len() > 2 { fail Refused { why: "checkout send [DIR|CHECKOUT] HOST[:PATH]" } }
             let within = if words.len() == 2 { words[0].clone() } else { "." }
-            p.send(within, words[words.len() - 1], name, copy, c.json)?
+            p.send(within, words[words.len() - 1], name, copy, remote_bin, c.json)?
         },
-        .Attach { within, to, name, lazy } => if lazy { p.attach_there(within, to, name, false)? } else { p.send(within, to, name, false, c.json)? },
+        .Attach { within, to, name, lazy, remote_bin } => if lazy { p.attach_there(within, to, name, false)? } else { p.send(within, to, name, false, remote_bin, c.json)? },
         .Pull { name, from, dry_run, force } => { return p.pull(name, from, dry_run, force, c.json)? },
         .Push { name, to } => p.push(name, to, c.json)?,
         .Prune { dir, idle, no_diff, dry_run, force } => p.prune(filter_of(dir, idle, no_diff)?, dry_run, force, c.json)?,

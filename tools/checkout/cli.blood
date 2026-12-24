@@ -77,6 +77,12 @@ pub enum Command {
         @cli.Command(positional: true)
         mode: str,
     },
+    /// What `push` runs on a machine that a checkout reads from here.
+    @cli.Command(hidden: true)
+    Fill {
+        @cli.Command(positional: true)
+        name: str,
+    },
     /// What `send` runs on the other machine.
     @cli.Command(hidden: true)
     Receive {
@@ -233,6 +239,8 @@ pub enum Command {
         name: Option<str>,
         @cli.Command(help: "Copy the files there, with no link back to here")
         copy: bool,
+        @cli.Command(help: "Where `checkout` is there, if not on its PATH", value_name: "PATH")
+        remote_bin: Option<str>,
     },
     /// The same as `send`, with the machine given as an option.
     Attach {
@@ -244,6 +252,8 @@ pub enum Command {
         name: Option<str>,
         /// Mount it there through ssh instead of copying it; needs a Mac there.
         lazy: bool,
+        @cli.Command(help: "Where `checkout` is there, if not on its PATH", value_name: "PATH")
+        remote_bin: Option<str>,
     },
     /// Merge what was changed on another machine into the checkout here.
     Pull {

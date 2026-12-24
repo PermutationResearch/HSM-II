@@ -138,10 +138,12 @@ kept there. What it writes stays there, for `pull`. It also needs `git` there.
   again. `rm` here ends it, and leaves their checkout with what it had read.
 - `--copy` copies every file instead, so that it works without this Mac; `send`
   does the same by itself, and says why, where no checkout can be mounted there
-  or there is no program for that machine. `push` sends your changes; it does
-  not fetch the unread files as `ovnfs push` does.
+  or there is no program for that machine.
+- `push` has their checkout fetch all it has not read, as `ovnfs push` does, so
+  that it works without this Mac from then on; then it sends your changes.
 
-The other machine needs `ssh` access, a POSIX shell and `tar`.
+`--remote-bin PATH` on `send` and `attach` says where `checkout` is there, and
+nothing is installed. The other machine needs `ssh` access, a POSIX shell and `tar`.
 
 `plan` also says, as `ovnfs plan` does, which of the files the upstream of your
 branch has as they are (`origin`) and which only this machine has (`here`); each
@@ -176,6 +178,11 @@ every file from here, and the lock is not the number ovnfs would give.
 port it is given, and `mount` starts it when it is not running. Mounting uses
 macOS's own `mount_nfs` as you, without `sudo`, into an empty folder of yours.
 `serve stop` unmounts everything first, and `serve restart` starts it anew.
+**What was mounted stays mounted across restarts**: a server that starts mounts
+again what `mount` and `new` had mounted, also after it was killed or the machine
+was restarted, until `unmount` or `rm` says otherwise. A file that was open in
+such a mount is lost with the old server. Nothing starts the server by itself,
+as `ovnfs` does after a crash of its daemon on macOS.
 `--json` works on `start` and `status`.
 
 Where there is no `mount_nfs`, as on most Linux systems, mounts are made by FUSE
@@ -271,13 +278,14 @@ run, then answers SMB 3.1.1, or SMB 2.1 to a client that does not offer it:
   Samba does.
 - Byte-range locks are kept among those connected, and a client that would wait
   for one waits. Programs on this machine read and write without asking.
-- A watched folder is compared twice a second, so changes made at one go are told
-  together, and one made and undone between two looks is not told.
+- A watcher is told what SMB clients change as they do it: added, removed,
+  modified, renamed. What is done beside the server is found by comparing the
+  folder, twice a second while someone waits, so a file made and removed between
+  two looks is not told.
 - Links in the checkout are not shown: following one here could lead out of it.
-- Tested on Linux with `smbclient` and `smbtorture`, not with the kernel's
-  `cifs`, macOS or Windows. Some of `smbtorture`'s lock and notice tests fail:
-  zero-length ranges, cancelling and unlocking in unusual orders, and the count
-  of records for many changes at once.
+- Tested on Linux with `smbclient` and `smbtorture`'s `smb2.lock` and
+  `smb2.notify` tests named in `smb.test.mjs`, not with the kernel's `cifs`,
+  macOS or Windows.
 
 ## Mounted checkouts
 
@@ -292,8 +300,9 @@ run, then answers SMB 3.1.1, or SMB 2.1 to a client that does not offer it:
   **the folder's own until the checkout writes them**: an install run in the
   folder afterwards shows in the checkout. A copy keeps them as they were. Writes
   in a checkout never reach the folder either way. `--take` always copies.
-- `serve stop` and a restart of the Mac unmount it; the next command that names
-  it mounts it again. Until then its folder is empty.
+- `serve stop` and a restart of the Mac unmount it. It is mounted again when the
+  server next starts: by `serve start`, or by the next command that needs it.
+  Until then its folder is empty.
 - `git status` run inside it reads every file once, since Git cannot tell that
   they are unchanged.
 - Reading through NFS is slower than reading a copy.
@@ -410,12 +419,13 @@ are.
 
 ## Not carried over from ovnfs
 
-- A hosted relay: you run `checkout mesh relay` yourself, and direct connections
-  between members that could reach each other are not tried.
-- `share` does not offer the `remote-fs` socket of ovnfs's own virtual machines.
+- A hosted relay: you run `checkout mesh relay` yourself. Two members connect
+  directly only where one was given an address the other reaches (`--direct`).
+- `share --kernel`, for ovnfs's own guest kernel driver.
 - WinFsp: it is Windows only, and `checkout` does not run there.
 - No releases are published: `update` takes them from where you put them.
-- Linux and Windows: copies are macOS `clonefile`.
+- On Linux it builds only with Blood's Linux branch, `feat/blood-port-linux`, and
+  a copy copies the data, where macOS shares it.
 
 A repository inside the folder is left out and named when you open the checkout.
 

@@ -12,11 +12,13 @@ pub struct Remote {
     pub linked: str = ""
     pub sent: str = ""
     pub socket: str = ""
+    /// Where `checkout` is there; empty to look for it.
+    pub program: str = ""
 }
 
 /// The same place, holding another tree.
 pub fn Remote.at(r: Remote, tree: str) -> Remote {
-    Remote { host: r.host.clone(), path: r.path.clone(), tree: tree.clone(), linked: r.linked.clone(), sent: r.sent.clone(), socket: r.socket.clone() }
+    Remote { host: r.host.clone(), path: r.path.clone(), tree: tree.clone(), linked: r.linked.clone(), sent: r.sent.clone(), socket: r.socket.clone(), program: r.program.clone() }
 }
 
 /// One word of a command for the shell on the other side.
@@ -81,6 +83,8 @@ priv const PROGRAM: str = "$$(command -v checkout || echo \"$$HOME/.local/bin/ch
 
 /// Puts this program on a machine that has no `checkout`, if it is one this
 /// program runs on; else says what to do there. True if it has one now.
+priv fn run_there(program: str) -> str { if program.is_empty() { PROGRAM.clone() } else { quote(program) } }
+
 priv fn Places.install(p: Places, host: str) -> bool needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
     let found = std.text.trim(p.answer(host, "if command -v checkout >/dev/null 2>&1 || [ -x \"$$HOME/.local/bin/checkout\" ]; then echo has; else uname -sm; fi")?)
     if found == "has" { return true }
@@ -96,7 +100,7 @@ priv fn Places.install(p: Places, host: str) -> bool needs { Disk, std.sys.Stdio
 }
 
 /// Sends a checkout to `HOST[:PATH]`, opening one first if a folder was given.
-pub fn Places.send(p: Places, within: str, to: str, name: Option<str>, copy: bool, json: bool) needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+pub fn Places.send(p: Places, within: str, to: str, name: Option<str>, copy: bool, program: Option<str>, json: bool) needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
     let parts = std.text.split(to, ":")
     let host = parts[0].clone()
     check_host(host)?
@@ -112,7 +116,7 @@ pub fn Places.send(p: Places, within: str, to: str, name: Option<str>, copy: boo
     if path.starts_with("~/") { path = path[2..path.len()].clone() }
     if path.is_empty() || path.starts_with("-") || path.starts_with("~") { fail Refused { why: "not a folder to send to: $path" } }
     if !([x.host.clone() for x in r.remotes if x.host == host && x.path == path]).is_empty() { fail Refused { why: "${r.name} is at $host:$path already; `checkout push ${r.name}` updates it" } }
-    let linked = p.install(host)? && !copy && p.send_linked(r, host, path)?
+    let linked = (program.is_some() || p.install(host)?) && !copy && p.send_linked(r, host, path, program ?? "")?
     let record = p.record(r.name)?
     if !linked {
         record.remotes.push(p.put(r, host, path)?)
@@ -125,7 +129,7 @@ pub fn Places.send(p: Places, within: str, to: str, name: Option<str>, copy: boo
 /// Makes a checkout there that reads each file from here when it is first
 /// used, with a folder link to it at `path`. False if that cannot be done
 /// there, and the files have to be copied.
-priv fn Places.send_linked(p: Places, r: Record, host: str, path: str) -> bool needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+priv fn Places.send_linked(p: Places, r: Record, host: str, path: str, program: str) -> bool needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
     let d = quote(path)
     let free = "set -e; d=$d; if [ ! -L \"$$d\" ] && [ -e \"$$d\" ] && { [ ! -d \"$$d\" ] || [ -n \"$$(ls -A \"$$d\")\" ]; }; then echo \"$$d is there already and not empty\" >&2; exit 3; fi; printf %s \"$$HOME\""
     let home = std.text.trim(p.answer(host, free)?)
@@ -137,7 +141,7 @@ priv fn Places.send_linked(p: Places, r: Record, host: str, path: str) -> bool n
     // Git fetches commits, so the tree gets one.
     let commit = std.text.trim(repo.git(["-c", "user.name=checkout", "-c", "user.email=checkout@localhost", "commit-tree", shown.clone(), "-m", "sent"])?)
     repo.git(["update-ref", SENT, commit.clone()])?
-    let remote = Remote { host: host.clone(), path: path.clone(), tree: tree.clone(), sent: tree.clone(), socket: "$home/.checkout-link/${r.name}-${std.sys.Clock.wall().ns}.sock" }
+    let remote = Remote { host: host.clone(), path: path.clone(), tree: tree.clone(), sent: tree.clone(), socket: "$home/.checkout-link/${r.name}-${std.sys.Clock.wall().ns}.sock", program: program.clone() }
     // Saved before the link starts, which stops when it is not wanted.
     let record = r.clone()
     record.remotes.push(remote.clone())
@@ -147,11 +151,11 @@ priv fn Places.send_linked(p: Places, r: Record, host: str, path: str) -> bool n
         let listing = std.path.join(p.state, "${r.name}/sent.list")
         write(listing, repo.git(["ls-tree", "-r", "-t", "-l", "-z", "--full-tree", shown.clone()])?)?
         let q = quote(remote.socket)
-        let script = "set -e; n=0; until [ -S $q ]; do n=$$((n+1)); [ $$n -lt 100 ] || { echo 'the link back did not come up' >&2; exit 1; }; sleep 0.1; done; t=$$(mktemp); trap 'rm -f \"$$t\"' EXIT; cat >\"$$t\"; c=$PROGRAM; made=$$(\"$$c\" receive ${quote(r.name)} ${quote(source_name()?)} $q $shown \"$$t\"); d=$d; mkdir -p \"$$(dirname \"$$d\")\"; if [ -L \"$$d\" ]; then rm \"$$d\"; fi; printf '%s\\n' \"$$made\" | { read -r name; read -r at; [ \"$$d\" -ef \"$$at\" ] || { [ ! -d \"$$d\" ] || rmdir \"$$d\"; ln -s \"$$at\" \"$$d\"; }; echo \"$$name\"; }"
+        let script = "set -e; n=0; until [ -S $q ]; do n=$$((n+1)); [ $$n -lt 100 ] || { echo 'the link back did not come up' >&2; exit 1; }; sleep 0.1; done; t=$$(mktemp); trap 'rm -f \"$$t\"' EXIT; cat >\"$$t\"; c=${run_there(program)}; made=$$(\"$$c\" receive ${quote(r.name)} ${quote(source_name()?)} $q $shown \"$$t\"); d=$d; mkdir -p \"$$(dirname \"$$d\")\"; if [ -L \"$$d\" ]; then rm \"$$d\"; fi; printf '%s\\n' \"$$made\" | { read -r name; read -r at; [ \"$$d\" -ef \"$$at\" ] || { [ ! -d \"$$d\" ] || rmdir \"$$d\"; ln -s \"$$at\" \"$$d\"; }; echo \"$$name\"; }"
         let out = std.path.join(p.state, "${r.name}/sent.name")
         p.there(host, script, listing, out)?
         let made = std.text.trim(read(out)?)
-        record.remotes = [if x.socket == remote.socket { Remote { host: x.host.clone(), path: x.path.clone(), tree: x.tree.clone(), linked: made.clone(), sent: x.sent.clone(), socket: x.socket.clone() } } else { x.clone() } for x in record.remotes]
+        record.remotes = [if x.socket == remote.socket { Remote { host: x.host.clone(), path: x.path.clone(), tree: x.tree.clone(), linked: made.clone(), sent: x.sent.clone(), socket: x.socket.clone(), program: x.program.clone() } } else { x.clone() } for x in record.remotes]
         p.save(record)?
     } catch {
         Refused { why, .. } => {
@@ -195,7 +199,7 @@ priv fn Places.fetch(p: Places, r: Record, remote: Remote) -> str needs { Disk }
     } else {
         // It says what changed, so that what nobody read there stays unread.
         here.git(["read-tree", remote.sent.clone()])?
-        let found = try std.json.decode<TheirWork>(p.answer(remote.host, "c=$PROGRAM; \"$$c\" --json diff ${quote(remote.linked)}")?)
+        let found = try std.json.decode<TheirWork>(p.answer(remote.host, "c=${run_there(remote.program)}; \"$$c\" --json diff ${quote(remote.linked)}")?)
         let work = match found { .Ok(w) => w.clone(), .Err(_) => fail Refused { why: "${remote.host} did not answer as `checkout` does" } }
         let gone: Vec<str> = [c.path.clone() for c in work.changes if c.status == "D"]
         if !gone.is_empty() { here.feed(["rm", "--cached", "-r", "-f", "-q", "--ignore-unmatch", "--pathspec-from-file=-", "--pathspec-file-nul"], gone)? }
@@ -322,6 +326,11 @@ pub fn Places.push(p: Places, name: Option<str>, to: Option<str>, json: bool) ne
         let remotes: Vec<Remote> = []
         for remote in r.remotes {
             if to is .Some(h) && remote.host != h { remotes.push(remote.clone()); continue }
+            // One that reads from here gets the rest first, to do without us.
+            if !remote.linked.is_empty() {
+                let q = quote(remote.socket)
+                p.there(remote.host, "n=0; until [ -S $q ] || [ $$n -ge 100 ]; do n=$$((n+1)); sleep 0.1; done; c=${run_there(remote.program)}; \"$$c\" fill ${quote(remote.linked)}")?
+            }
             if !p.moved(r, remote.tree, p.fetch(r, remote)?)?.is_empty() {
                 fail Refused { why: "${remote.host}:${remote.path} has changes of its own; `checkout pull $n --from ${remote.host}` first", exit: 1 }
             }
