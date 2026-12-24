@@ -35,6 +35,14 @@ priv fn proxy_vars(mut env: Vec<str>) {
     for n in ["NO_PROXY", "no_proxy"] { set_in(mut env, "$n=localhost,127.0.0.1,::1") }
 }
 
+/// Takes a machine's network device away and puts it behind the proxy, for
+/// machines that run what a caller of the server gave.
+priv fn guard(mut k: Kind) {
+    k.mac = ""
+    k.egress = std.json.encode(Policy {})
+    proxy_vars(mut k.env)
+}
+
 /// The rules as they are told: without the proxy's password and the headers.
 priv fn told_rules(dir: str) -> Option<Policy> needs { std.sys.Fs } {
     if !(std.sys.Fs.exists(std.path.join(dir, "egress.json")) ?? false) { return .None }
@@ -51,7 +59,7 @@ priv fn change_rules(id: str, n: Network, me: str) needs { Serving } fails { Wro
     let dir = named(machines(), id)?
     let k = kind_in(dir) ?? fail missing("there is no sandbox $id")
     if !k.mac.is_empty() {
-        fail Wrong { status: 409u16, why: "$id has a network of its own, which rules cannot reach; make the sandbox with `network` rules, or allow_internet_access false, to change them later" }
+        fail Wrong { status: 409u16, why: "$id has a network of its own, which rules cannot reach; it was started from the command line with --net" }
     }
     // Nothing named means everything open, as E2B reads it.
     let internet = n.allow_internet_access ?? true
@@ -233,8 +241,9 @@ priv fn create(s: Server, mut c: Conn, r: Request) -> Reply needs { Serving } fa
     let public = false
     let mask = ""
     let internet = ask.allow_internet_access ?? true
-    // Rules, or no internet at all: the machine gets no network device, and what
-    // leaves it goes through the proxy, which keeps them.
+    // No sandbox gets a network device: what leaves it goes through the proxy,
+    // which keeps the Mac and its network shut and follows the rules. Root in
+    // the sandbox cannot get round that, as there is nothing else to use.
     let rules: Option<Policy> = if internet { .None } else { .Some(Policy { internet }) }
     if ask.network is .Some(n) {
         if n.allowPublicTraffic is .Some(p) { public = p }
@@ -244,14 +253,17 @@ priv fn create(s: Server, mut c: Conn, r: Request) -> Reply needs { Serving } fa
     let volume: Vec<str> = []
     if ask.volumeMounts is .Some(all) { for m in all { volume.push("${m.name}:${m.path}") } }
     let (snapshot, image) = template_of(ask.templateID)?
-    let wish = Wish { from: snapshot.clone(), image: image.clone(), net: rules is .None && image is .Some(_), volume: volume.clone(), bare: true }
+    let wish = Wish { from: snapshot.clone(), image: image.clone(), net: false, volume: volume.clone(), bare: true }
     if image is .Some(_) && template_info(image ?? "").cpuCount > 0u32 { let t = template_info(image ?? ""); wish.cpus = t.cpuCount; wish.memory = t.memoryMB }
     let k = kind_of(wish, s.me)?
-    if rules is .Some(p) {
-        if !k.mac.is_empty() { fail wrong("this template was saved with a network, which cannot be taken away") }
-        k.egress = std.json.encode(p)
-        proxy_vars(mut k.env)
+    if !k.mac.is_empty() { fail wrong("this template was saved with a network, which cannot be taken away") }
+    // A snapshot's own rules hold where the request gives none.
+    let own = match snapshot { .Some(n) => there(std.path.join(std.path.join(snapshots(), n), "egress.json")), .None => false }
+    match rules {
+        .Some(p) => k.egress = std.json.encode(p),
+        .None => if !own { k.egress = std.json.encode(Policy {}) },
     }
+    proxy_vars(mut k.env)
     if ask.envVars is .Some(vars) { for n in vars.keys_view() { set_in(mut k.env, "$n=${vars.get_view(n) ?? ""}") } }
     let tags: Vec<str> = []
     if ask.metadata is .Some(m) {

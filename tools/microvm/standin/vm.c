@@ -13,6 +13,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mount.h>
+#include <net/if.h>
+#include <netinet/in.h>
+#include <sys/ioctl.h>
 // Declared here, as the headers may be read before _GNU_SOURCE is set.
 extern int unshare(int);
 #include <sys/socket.h>
@@ -65,7 +68,15 @@ int mv_start(const uint8_t *kernel, size_t kernel_n, const uint8_t *initrd, size
     closefrom(4);
     // Its own set of processes, so that what the guest does to all of them
     // stays inside.
-    if (unshare(0x20000000 /* CLONE_NEWPID */ | 0x00020000 /* CLONE_NEWNS */)) _exit(126);
+    // And a machine without a network device has only the loopback one.
+    if (unshare(0x20000000 /* CLONE_NEWPID */ | 0x00020000 /* CLONE_NEWNS */ | (mac_n ? 0 : 0x40000000 /* CLONE_NEWNET */))) _exit(126);
+    if (!mac_n) {
+      struct ifreq lo = {.ifr_name = "lo"};
+      int s = socket(AF_INET, SOCK_DGRAM, 0);
+      lo.ifr_flags = IFF_UP | IFF_RUNNING;
+      if (s < 0 || ioctl(s, SIOCSIFFLAGS, &lo)) _exit(126);
+      close(s);
+    }
     pid_t first = fork();
     if (first) _exit(waitpid(first, 0, 0) < 0);
     mount(0, "/", 0, MS_REC | MS_PRIVATE, 0);

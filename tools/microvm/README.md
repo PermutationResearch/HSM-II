@@ -147,16 +147,14 @@ them.
 
 A sandbox is a machine, so `microvm list` shows it too. Its template is an image
 or a snapshot of that name. A sandbox from an image sees no folder of the Mac and
-has the whole network unless it is made with rules or `allow_internet_access`
-false.
+has the internet through the proxy described below.
 
 ### Network rules and secrets
 
-A sandbox made with `network` rules (`allowOut`, `denyOut`, `egressProxy`,
-`rules`) or with `allow_internet_access` false gets no network device. Programs
-in it reach the outside only through the proxy at `127.0.0.1:3128`, which the
-usual `HTTP_PROXY` variables name, and a process on the Mac decides about each
-connection:
+No sandbox has a network device, whether it is made with rules or not.
+Programs in it reach the outside only through the proxy at `127.0.0.1:3128`,
+which the usual `HTTP_PROXY` variables name, and a process on the Mac decides
+about each connection:
 
 - the Mac, its network and other private addresses are always shut;
 - `allowOut` (addresses, blocks, names, `*.name`) goes before `denyOut`
@@ -164,10 +162,15 @@ connection:
 - `egressProxy` sends everything on through a SOCKS5 proxy;
 - a change (`PUT /sandboxes/ID/network`) holds from the next connection on.
 
-A program that ignores the proxy variables has no network at all, and only TCP
-with HTTP or CONNECT gets through: no UDP, no ping. A sandbox made without rules
-has a network device of its own, which rules cannot reach, so it cannot be given
-some later.
+What this enforces: root in a sandbox cannot get round it, as there is no other
+way out; a sandbox reaches neither the Mac nor its local network, and builds and
+their start commands run through the server are held the same way. What it does
+not do: a program that ignores the proxy variables (and `sudo`, which drops them
+unless told to keep them) has no network at all; only TCP by HTTP or CONNECT
+gets through, so no UDP, ping or name lookups inside; addresses are IPv4; and an
+address of the Mac that is not a private one, if it has such, counts as the
+internet. Machines started from the command line with `--net` have a network of
+their own, which no rule reaches.
 
 Header `rules` add headers to requests for a domain. The program asks with
 `http://`, and the proxy sends the request on over HTTPS, so what is added never

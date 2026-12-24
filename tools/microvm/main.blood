@@ -318,13 +318,14 @@ priv fn say_what(mut o: Order, k: Kind) fails { Refused } {
 }
 
 /// Starts what a machine is for, waits until it is ready, and saves it like that.
-priv fn made_ready(image: str, name: str, start: str, ready: str, me: str) needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
+priv fn made_ready(image: str, name: str, start: str, ready: str, me: str, guarded: bool) needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
     // A copy can have another folder in the place of this one, but not one more.
     let empty = std.path.join(home(), "empty")
     if !there(empty) { std.sys.Fs.create_dir_mode(empty, 448)? }
     let k = Kind { shares: [Share { folder: empty }], kernel: guest_kernel()?, memory: 1024, mac: new_mac()? }
     k.quiet = true
     from_image(image, mut k)?
+    if guarded { guard(mut k) }
     if there(named(snapshots(), name)?) { forget(name)? }
     let place = if k.place.is_empty() { "/" } else { k.place.clone() }
     let machine = "build-${std.sys.Clock.wall().ns}"
@@ -384,7 +385,7 @@ priv fn run(command: Command) -> u8 needs { Serving, std.sys.Dns } fails { Refus
         .Build { dir, name, file, arg, target, size, fresh, start, ready } => {
             if (start is .Some(_)) != (ready is .Some(_)) { fail Refused { why: "--start and --ready go together" } }
             build(Build { context: dir.clone(), file: match file { .Some(f) => f.clone(), .None => std.path.join(dir, "Dockerfile") }, args: arg.clone(), target: std.text.lower(target ?? ""), size, fresh, me: me.clone() }, name)?
-            if start is .Some(s) { made_ready(name, name, s, ready ?? "", me)? }
+            if start is .Some(s) { made_ready(name, name, s, ready ?? "", me, false)? }
         },
         .Template { name, from, print } => {
             if print { std.sys.Stdio.write_out(builtin_recipe(name))? } else { build_builtin(name, match from { .Some(f) => f.clone(), .None => "" }, me)? }

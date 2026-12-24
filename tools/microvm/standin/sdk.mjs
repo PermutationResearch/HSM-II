@@ -15,9 +15,9 @@ async function step(name, work) {
   } catch (e) {
     failed++;
     console.log(
-      `FAIL ${name}: ${String(e?.message ?? e)
-        .split("\n")[0]
-        .slice(0, 200)}`,
+      `FAIL ${name}: ${String(e?.stack ?? e)
+        .replaceAll("\n", " | ")
+        .slice(0, 900)}`,
     );
   } finally {
     clearTimeout(timer);
@@ -187,7 +187,24 @@ await step("network rules, a change of them, and a secret added on the way out",
   } finally {
     await ruled.kill();
   }
-  await assert.rejects(box.updateNetwork({}), /network of its own/);
+  // One made without rules has the internet, not this computer's networks, and
+  // takes rules later.
+  assert.equal(await status(box, "https://example.com"), "200 200");
+  for (const inside of [
+    "http://127.0.0.1:4999/health",
+    "http://192.168.0.1/",
+    "http://169.254.169.254/",
+  ]) {
+    const got = await box.commands.run(
+      `curl -s -m 10 --noproxy '' -o /dev/null -w '%{http_code}' ${inside}`,
+    );
+    assert.equal(got.stdout, "403", inside);
+  }
+  // Past the proxy there is nothing: the sandbox has no network device.
+  assert.equal(await status(box, "--noproxy '*' https://1.1.1.1"), "000 000");
+  await box.updateNetwork({ denyOut: ["0.0.0.0/0"] });
+  assert.equal(await status(box, "https://example.com"), "000 403");
+  await box.updateNetwork({});
   assert.ok(await Secret.destroy("api-token"));
 });
 await step("an egress proxy that speaks SOCKS5", async () => {
