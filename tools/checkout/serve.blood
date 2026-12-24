@@ -1,6 +1,6 @@
 namespace checkout
 
-// The server: NFS on 127.0.0.1 for the mounts, the FUSE mounts where there are
+// The server: NFS versions 3 and 4.0 on 127.0.0.1 for the mounts, the FUSE mounts where there are
 // some, and a Unix socket beside the records for the commands that control it. One thread; a request is answered
 // before the next is read.
 
@@ -10,7 +10,8 @@ priv const CONTROL: u64 = 1000000002
 priv const OUTSIDE: u64 = 1000000003
 priv const LAST: u32 = 2147483648
 
-struct Conn { inbox: std.bytes.Bytes, record: std.bytes.Bytes }
+/// `client` is the NFSv4 client id the connection last showed.
+struct Conn { inbox: std.bytes.Bytes, record: std.bytes.Bytes, client: u64 }
 
 pub fn Places.serve_dir(p: Places) -> str { std.path.join(p.state, "serve") }
 
@@ -36,7 +37,7 @@ pub fn random_name() -> str needs { std.sys.Random } fails { Refused } {
 }
 
 /// Answers one request read from a connection.
-priv fn Share.answer(mut s: Share, p: Places, record: std.bytes.Bytes) -> std.bytes.Bytes needs { Disk, std.sys.Stdio } {
+priv fn Share.answer(mut s: Share, p: Places, record: std.bytes.Bytes, mut client: u64, conn: u64) -> std.bytes.Bytes needs { Disk, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random } {
     let a = Xdr { data: record.view_of().to_vec(), at: 0 }
     let out = std.bytes.Bytes.new()
     // The length goes here when it is known.
@@ -60,6 +61,23 @@ priv fn Share.answer(mut s: Share, p: Places, record: std.bytes.Bytes) -> std.by
         let mark = out.len()
         put_u32(mut out, 0)
         if kind != 0 || (program != 100003 && program != 100005) { std.bytes.store_u32_be_slice(mut out.slice_mut(mark, mark + 4), 0, 1) }
+        else if program == 100003 && version == 4 {
+            if proc > 1 { std.bytes.store_u32_be_slice(mut out.slice_mut(mark, mark + 4), 0, 3) }
+            else if proc == 1 {
+                try { s.compound(p, mut a, mut out, mut client, conn)? } catch {
+                    Garbled {} => {
+                        out.truncate(mark)
+                        put_u32(mut out, 4)
+                    },
+                }
+            }
+        }
+        else if program == 100003 && version != 3 {
+            // PROG_MISMATCH, with the versions there are.
+            std.bytes.store_u32_be_slice(mut out.slice_mut(mark, mark + 4), 0, 2)
+            put_u32(mut out, 3)
+            put_u32(mut out, 4)
+        }
         else if version != 3 || (program == 100005 && proc > 5) || (program == 100003 && proc > 21) { std.bytes.store_u32_be_slice(mut out.slice_mut(mark, mark + 4), 0, 3) }
         else if program == 100003 {
             try { s.nfs(proc, mut a, mut out)? } catch {
@@ -68,6 +86,7 @@ priv fn Share.answer(mut s: Share, p: Places, record: std.bytes.Bytes) -> std.by
                     put_u32(mut out, 4)
                 },
             }
+            if proc == 2 || (proc >= 7 && proc <= 15) { s.look() }
         } else if proc == 1 {
             s.mount_request(p, a.text()?, mut out)
         } else if proc == 2 || proc == 5 {
@@ -175,7 +194,7 @@ priv fn Share.command(mut s: Share, mut devices: Map<i32, Fused>, line: str, por
 }
 
 /// Uses up the ticket named `ticket` if it is for `what`, and gives the export.
-priv fn Places.redeem(p: Places, tickets: str, what: str, ticket: str) -> Option<Export> needs { Disk } fails { Refused, std.sys.IoError, std.Malformed } {
+pub fn Places.redeem(p: Places, tickets: str, what: str, ticket: str) -> Option<Export> needs { Disk } fails { Refused, std.sys.IoError, std.Malformed } {
     if !is_name(ticket) { return .None }
     let file = std.path.join(tickets, ticket)
     let said = std.sys.Fs.read_text(file)?
@@ -278,6 +297,7 @@ pub fn Places.serve(p: Places, limit: u64) needs { Disk, std.sys.Poll, std.sys.S
         exports: Map.new(), next: 0, nonce: if taken_up { match before { .Some(b) => b.nonce, .None => 0 } } else { random_u64()? }, verifier: random_u64()?, live: live.clone(), uid: Mac.getuid(), gid: Mac.getgid(),
         cache: Cache { blobs: Map.new(), bytes: 0, limit, dir: std.path.join(dir, "cache"), held: Unwritten.none(p.write_memory) },
         tickets: std.path.join(dir, "tickets"), state: p.state.clone(),
+        v4: V4.new((random_u64()? % 4294967296).to_u32(), now_ns()),
     }
     if taken_up {
         p.take_up(mut share)?
@@ -311,33 +331,36 @@ pub fn Places.serve(p: Places, limit: u64) needs { Disk, std.sys.Poll, std.sys.S
             break
         }
         if share.cache.held.bytes > 0 && now_ns() - share.cache.held.since >= HELD_FOR { share.cache.held.flush_all() }
+        if ready.is_empty() { share.look() }
         for i in 0..ready.len() {
             let token = ready[i].token.raw
             if token == OUTSIDE {
                 let door = std.os.from_raw(outside)
+                let came = try std.sys.Net.accept(door)
+                let _ = std.os.into_raw(move door)
+                let .Some(client) = accepted(move came) else { continue }
                 let got = try {
-                    let client = std.sys.Net.accept(door)?
                     let from: Option<u32> = try std.os.peer_addr(client)
                     if from is .Some(ip) && may.contains(ip) {
                         let fd = std.os.into_raw(move client)
                         std.sys.Poll.register(mut poll, fd, std.sys.Token { raw: fd.to_i64().to_u64() }, std.sys.Interest.of(.Readable))?
-                        conns.insert(fd, Conn { inbox: std.bytes.Bytes.new(), record: std.bytes.Bytes.new() })
+                        conns.insert(fd, Conn { inbox: std.bytes.Bytes.new(), record: std.bytes.Bytes.new(), client: 0 })
                     } else {
                         std.sys.Net.close_quiet(move client)
                         std.sys.Stdio.eprintln("turned away an address not on the list: ${if from is .Some(ip) { std.sys.Ipv4Addr.from_bits(ip).text() } else { "unknown" }}")
                     }
                 }
-                let _ = std.os.into_raw(move door)
                 if got is .Err(_) { std.sys.Stdio.eprintln("a connection was lost") }
                 continue
             }
             if token == LISTEN || token == CONTROL {
+                let came = try { if token == LISTEN { std.sys.Net.accept(tcp)? } else { std.sys.Unix.accept(unix)? } }
+                let .Some(client) = accepted(move came) else { continue }
                 let got = try {
-                    let client = if token == LISTEN { std.sys.Net.accept(tcp)? } else { std.sys.Unix.accept(unix)? }
                     if token == LISTEN {
                         let fd = std.os.into_raw(move client)
                         std.sys.Poll.register(mut poll, fd, std.sys.Token { raw: fd.to_i64().to_u64() }, std.sys.Interest.of(.Readable))?
-                        conns.insert(fd, Conn { inbox: std.bytes.Bytes.new(), record: std.bytes.Bytes.new() })
+                        conns.insert(fd, Conn { inbox: std.bytes.Bytes.new(), record: std.bytes.Bytes.new(), client: 0 })
                     } else {
                         defer std.sys.Net.close_quiet(move client)
                         let line = std.bytes.Bytes.new()
@@ -346,6 +369,7 @@ pub fn Places.serve(p: Places, limit: u64) needs { Disk, std.sys.Poll, std.sys.S
                         let done = if text.starts_with("fuse\t") { (mount_here(p, std.text.trim(text), mut poll, mut devices), true) } else { share.command(mut devices, text, port, listening, p.allow) }
                         std.sys.Net.send(client, done.0)?
                         running = done.1
+                        share.look()
                     }
                 }
                 if got is .Err(_) { std.sys.Stdio.eprintln("a connection was lost") }
@@ -355,6 +379,7 @@ pub fn Places.serve(p: Places, limit: u64) needs { Disk, std.sys.Poll, std.sys.S
             if devices.shift_remove(fd) is .Some(f) {
                 if f.serve_one(mut share.cache, mut buffer) {
                     devices.insert(fd, move f)
+                    share.look()
                 } else {
                     let gone = try std.sys.Poll.deregister(mut poll, fd)
                     if gone is .Err(_) {}
@@ -380,7 +405,7 @@ pub fn Places.serve(p: Places, limit: u64) needs { Disk, std.sys.Poll, std.sys.S
                         c.record.push_bytes(c.inbox.view_of()[4..4 + n])
                         c.inbox.consume(4 + n)
                         if marker >= LAST {
-                            std.sys.Net.send(f, share.answer(p, c.record).view_of())?
+                            std.sys.Net.send(f, share.answer(p, c.record, mut c.client, fd.to_i64().to_u64()).view_of())?
                             c.record.clear()
                         }
                     }

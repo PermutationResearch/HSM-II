@@ -7,7 +7,7 @@ import { existsSync, readFileSync, symlinkSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
 import { test } from "node:test";
-import { lab } from "./lab.mjs";
+import { lab, slam } from "./lab.mjs";
 
 /** One connection: `call` sends a request and gives back its reply. */
 function client(t, path) {
@@ -95,6 +95,13 @@ test("share: without --rw nothing changes, and links do not lead out", async (t)
     });
   }
   assert.equal(readFileSync(join(l.work, "a"), "utf8"), "hello\n");
+});
+
+test("a client that leaves at once does not end a share", async (t) => {
+  const { path, call } = await shared(t, []);
+  await slam({ path });
+  assert.equal((await call({ op: "stat", path: "a" })).size, 6);
+  assert.equal((await client(t, path)({ op: "stat", path: "a" })).size, 6);
 });
 
 test("share runs in the background, is one for each way, and ends with the checkout", async (t) => {
