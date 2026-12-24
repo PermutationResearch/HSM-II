@@ -20,6 +20,7 @@
 #   HSM_SKILL_EXTERNAL_DIRS       — optional extra SKILL.md trees; this script prepends <repo>/skills when absent
 #   HSM_AGENT_CHAT_PROVIDER       — default `openrouter`; supported local lanes include `ollama` and `vllm`
 #   HSM_EXECUTION_BACKEND         — `native` (default), `codex`, or `claude`; `codex` selects the local subscription lane
+#   HSM_OPENCODE_FREE=1           — also enable explicit DeepSeek Flash Free worker requests via OpenCode
 #   HSM_EXECUTE_WORKER_BACKEND    — default `hsm_native_worker` (HSM-II native ReAct worker)
 #   HSM_OPENROUTER_FREE_MODEL       — when using OpenRouter, default for `DEFAULT_LLM_MODEL` /
 #                                   `HSM_AGENT_CHAT_MODEL` / uniform `HSM_MODEL_ROUTING_JSON` if those are unset
@@ -33,6 +34,8 @@
 #   HSM_COMPANY_OS_SKIP_BUILD=1    — launch an existing hsm_console binary without invoking Cargo
 #   HSM_OTEL_LEDGER_PROJECTION=1   — build with `otlp-telemetry` and project finished runs to OpenSearch
 #                                    (docs/company-os/OPENSEARCH_AGENT_TRACES.md)
+#   HSM_SENTRY_AGENT_TRACING=1     — export new finishes for HSM_SENTRY_COMPANY_ID to HSM_SENTRY_DSN
+#                                    (docs/company-os/SENTRY_AGENT_TRACES.md)
 #   HSM_CONSOLE_STARTUP_RETRIES   — retry initial hsm_console startup (default 5)
 #   HSM_CONSOLE_STARTUP_RETRY_DELAY_SECS — first retry delay, doubled up to 30s (default 2)
 #   HSM_COMPANY_API_BEARER_FILE    — private stable local API bearer material (default: <HSMII_HOME>/company-os-api.bearer)
@@ -594,6 +597,11 @@ else
     fi
     unset _free_model
   fi
+fi
+
+if [[ "${HSM_OPENCODE_FREE:-0}" == "1" ]]; then
+  # shellcheck source=scripts/company-os-opencode-env.sh
+  source "$ROOT/scripts/company-os-opencode-env.sh"
 fi
 
 ensure_executor_source_admin_token() {
@@ -1171,9 +1179,8 @@ prepare_hsm_console_binary() {
     # the configured store needs it, including the no-default-features lane.
     extra_features=(--features s3-object-storage)
   fi
-  if [[ "${HSM_OTEL_LEDGER_PROJECTION:-0}" == "1" ]]; then
-    # The ledger span projector is compiled behind this feature. Without it the
-    # flag only logs a warning and no spans reach OpenSearch.
+  if [[ "${HSM_OTEL_LEDGER_PROJECTION:-0}" == "1" || "${HSM_SENTRY_AGENT_TRACING:-0}" == "1" ]]; then
+    # Both independent ledger exporters require this feature.
     extra_features+=(--features otlp-telemetry)
   fi
 

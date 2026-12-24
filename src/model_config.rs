@@ -38,6 +38,9 @@ pub mod defaults {
     pub const LOCAL_EMBEDDING: &str = "qwen3-embedding:0.6b";
 }
 
+/// The only OpenCode route admitted without a company provider credential.
+pub const OPENCODE_FREE_MODEL: &str = "opencode/deepseek-v4.1-flash-free";
+
 /// Resolve the preferred model name from environment without I/O.
 ///
 /// `HSM_AGENT_CHAT_MODEL` is the provider-neutral override. `OLLAMA_MODEL`

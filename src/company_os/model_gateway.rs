@@ -1105,6 +1105,12 @@ async fn resolve_model_price_tx(
     if is_local_provider(provider) {
         return Ok(Some(ModelPrice::LOCAL));
     }
+    if provider == "opencode" && model == crate::model_config::OPENCODE_FREE_MODEL {
+        return Ok(Some(ModelPrice {
+            source: PriceSource::OpenCodeFree,
+            ..ModelPrice::LOCAL
+        }));
+    }
     let row: Option<(f64, f64)> = sqlx::query_as(
         r#"SELECT input_cost_per_mtok::float8, output_cost_per_mtok::float8
            FROM model_pricing WHERE model_id = $1"#,

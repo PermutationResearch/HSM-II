@@ -1,6 +1,6 @@
 import type { WorkerFrame } from '../types.js';
 
-function count(value: unknown, field: string): number {
+export function count(value: unknown, field: string): number {
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
     throw new Error(`invalid provider usage ${field}`);
   }

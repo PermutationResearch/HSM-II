@@ -33,6 +33,7 @@ fn provider_label(p: &crate::llm::LlmProvider) -> &'static str {
         crate::llm::LlmProvider::Gemini => "gemini_openai_compat",
         crate::llm::LlmProvider::Anthropic => "anthropic",
         crate::llm::LlmProvider::Ollama => "ollama",
+        crate::llm::LlmProvider::OpenCode => "opencode",
     }
 }
 

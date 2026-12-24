@@ -24,7 +24,7 @@ import {
 import { claudeCodeAdapter, mcpToolName } from './providers/claude-code.js';
 import { codexAdapter, configPath as codexConfigPath } from './providers/codex.js';
 import { geminiAdapter, settingsPath } from './providers/gemini.js';
-import { opencodeAdapter, configPath as opencodeConfigPath } from './providers/opencode.js';
+import { opencodeAdapter, configPath as opencodeConfigPath, verifyFreeSession } from './providers/opencode.js';
 import type {
   FrameIdentity,
   HostModelBinding,
@@ -585,15 +585,85 @@ test('opencode writes a private MCP config and denies native mutators', async ()
   });
   await opencodeAdapter.prepare(launch);
   const config = JSON.parse(await readFile(opencodeConfigPath(launch.home), 'utf8'));
-  assert.deepEqual(config.mcp.executor.command, [
+  assert.deepEqual(config.mcp.servers.executor.command, [
     '/usr/bin/tsx',
     '/opt/hsm/services/executor/src/mcp-server.ts',
   ]);
-  assert.equal(config.mcp.executor.environment.HSM_EXECUTOR_RUN_TOKEN, 't');
-  assert.deepEqual(config.permission, { edit: 'deny', write: 'deny', bash: 'deny' });
-  assert.deepEqual(opencodeAdapter.buildArgv(launch), [
-    'run', 'do the thing', '--format', 'json', '--model', 'test/model',
+  assert.equal(config.mcp.servers.executor.environment.HSM_EXECUTOR_RUN_TOKEN, 't');
+  assert.equal(config.mcp.servers.executor.codemode, false);
+  assert.deepEqual(config.permissions, [
+    { action: '*', resource: '*', effect: 'deny' },
+    { action: 'executor_execute', resource: '*', effect: 'allow' },
   ]);
+  assert.deepEqual(opencodeAdapter.buildArgv(launch), [
+    'run', '--standalone', '--title', 'HSM worker', '--format', 'json', '--model', 'test/model', '--', 'do the thing',
+  ]);
+});
+
+test('OpenCode v2 free runs pin the model and restrict the provider to OpenCode', async () => {
+  const model = 'opencode/deepseek-v4.1-flash-free';
+  const launch = await launchFixture({
+    hostModelBinding: {
+      schema: 'hsm.company_os.host_model_binding.v1',
+      provider: 'opencode', model, effective_model: model,
+      source: 'company_adopted_fallback', fallback_policy: 'company_adopted',
+      fallback_reason: 'adopted model',
+      attestation: { authority: 'company_os', reference: 'company_active_model:' + model },
+    },
+    disallowedNativeTools: ['edit', 'bash'],
+  });
+  validateHostModelBinding(launch.hostModelBinding!, 'opencode');
+  await opencodeAdapter.prepare(launch);
+  const config = JSON.parse(await readFile(opencodeConfigPath(launch.home), 'utf8'));
+  assert.deepEqual(config.policies.filter((rule: {action: string}) => rule.action === 'provider.use'), [
+    { action: 'provider.use', resource: '*', effect: 'deny' },
+    { action: 'provider.use', resource: 'opencode', effect: 'allow' },
+  ]);
+  assert.equal(config.model, model);
+  assert.equal(config.update, 'disable');
+  assert.ok(opencodeAdapter.buildArgv(launch).includes('--standalone'));
+});
+
+test('OpenCode quota errors cannot settle as success even on a zero exit', () => {
+  assert.throws(() => opencodeAdapter.translate(JSON.stringify({
+    type: 'error', error: { type: 'provider.free-limit', status: 429, retryAfterMs: 3710000 },
+  })), /quota exhausted.*3710 seconds/i);
+});
+
+test('OpenCode verifies each assistant charge even with a zero-cost session header', async () => {
+  const launch = await launchFixture();
+  const root = launch.configDir;
+  const binary = join(root, 'fixture-opencode');
+  const model = { providerID: 'opencode', id: 'deepseek-v4.1-flash-free' };
+  const info = { id: 'ses_test', outcome: 'succeeded', model, cost: 0 };
+  const message = { type: 'assistant', finish: 'stop', model };
+  const receipt = (cost: number) => JSON.stringify({ info, messages: [
+    { ...message, cost }, { type: 'idle', outcome: 'succeeded' },
+  ] });
+  try {
+    await writeFile(binary, `#!/bin/sh
+test "$*" = "session export ses_test --standalone" || exit 1
+printf '%s\\n' "$RECEIPT"
+`, { mode: 0o700 });
+    const verify = (cost: number) =>
+      verifyFreeSession({ ...launch, binary, home: root }, { RECEIPT: receipt(cost) }, info.id);
+    assert.deepEqual(await verify(0), { type: 'model_observed', model: 'opencode/deepseek-v4.1-flash-free' });
+    await assert.rejects(verify(1), /cost mismatch/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('OpenCode step usage includes cached input and reasoning tokens', () => {
+  assert.deepEqual(opencodeAdapter.translate(JSON.stringify({
+    type: 'step_finish', part: {
+      type: 'step-finish', id: 'prt_1', reason: 'stop', cost: 0,
+      tokens: { input: 4459, output: 4, reasoning: 50, cache: { read: 1792, write: 0 } },
+    },
+  })), [{
+    type: 'usage', usage_id: 'prt_1', input_tokens: 6251, cached_input_tokens: 1792,
+    output_tokens: 54, cost_usd: 0, source: 'provider_reported',
+  }]);
 });
 
 test('opencode refuses an ungoverned launch and translates JSON events', async () => {

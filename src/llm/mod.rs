@@ -11,6 +11,8 @@ pub mod engine;
 pub mod eval_cache;
 pub mod judge;
 pub mod model;
+mod opencode;
+pub(crate) use opencode::OpenCodeFreeLimit;
 pub mod policy;
 mod provider_guardrails;
 pub mod streaming;

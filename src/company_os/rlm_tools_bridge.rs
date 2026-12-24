@@ -11,6 +11,7 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
+use hsm_agent_tools::{CleanupStatus, ExecutorExecutionEvidence, ToolOutcome};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -732,14 +733,23 @@ async fn dispatch_bridge_tool(
         "duration_ms": result.duration_ms,
     });
 
-    Ok(json!({
+    let mut response = json!({
         "jsonrpc": "2.0",
         "id": "rlm-call",
         "result": {
             "content": [{ "type": "text", "text": payload.to_string() }],
             "isError": !result.output.success,
         }
-    }))
+    });
+    // A completed directory listing drops its iterator before returning. Declare
+    // that fact at the producer, without inferring cleanup for other tools.
+    if name == "list_directory" && result.output.success {
+        response["result"]["executionEvidence"] = json!(ExecutorExecutionEvidence::finished(
+            ToolOutcome::Succeeded,
+            CleanupStatus::NotRequired,
+        ));
+    }
+    Ok(response)
 }
 
 async fn record_bridge_refusal(

@@ -35,7 +35,7 @@ import { diagnostic, FrameWriter, readBoundedLines } from './frames.js';
 import { claudeCodeAdapter } from './providers/claude-code.js';
 import { codexAdapter } from './providers/codex.js';
 import { geminiAdapter } from './providers/gemini.js';
-import { opencodeAdapter } from './providers/opencode.js';
+import { FREE_MODEL, opencodeAdapter, requireFreeModel, verifyFreeSession } from './providers/opencode.js';
 import type {
   EditFormatSelection,
   HostModelBinding,
@@ -354,7 +354,7 @@ async function main(): Promise<number> {
     binary: provider.binary,
     prompt: modelFacingPrompt,
     ...(manifest.host_model_binding ? { hostModelBinding: manifest.host_model_binding } : {}),
-    // The host sets HOME to a disposable directory inside the clone. Providers
+    // The host sets HOME to a disposable scratch directory. Providers
     // whose config lives in the home directory write there, so their settings
     // are per-run and discarded with the clone.
     home: process.env['HOME'] ?? provider.clone_root,
@@ -366,7 +366,14 @@ async function main(): Promise<number> {
   };
 
   let argv: string[];
+  const freeOpenCode = adapter === opencodeAdapter && manifest.host_model_binding.effective_model === FREE_MODEL;
+  const env = vendorCliEnvironment(process.env);
   try {
+    if (freeOpenCode) {
+      delete env.OPENROUTER_API_KEY;
+      delete env.OPENCODE_API_KEY;
+      await requireFreeModel(launch, env);
+    }
     await adapter.prepare(launch);
     argv = adapter.buildArgv(launch);
   } catch (error) {
@@ -378,13 +385,19 @@ async function main(): Promise<number> {
   }
 
   const child = spawn(provider.binary, argv, {
-    cwd: provider.clone_root,
-    env: vendorCliEnvironment(process.env),
+    // v2 discovers project configuration from cwd. Keep its CLI and MCP
+    // settings in the host-owned home, with workspace access via execute.
+    cwd: adapter === opencodeAdapter ? launch.home : provider.clone_root,
+    env,
     // stdin stays open only for CLIs that read turns from it; that is the same
     // capability that makes a provider steerable.
     stdio: [adapter.promptOnStdin ? 'pipe' : 'ignore', 'pipe', 'pipe'],
   });
-  child.stderr?.on('data', (chunk: Buffer) => diagnostic(`vendor-cli: ${chunk.toString('utf8')}`));
+  let streamFailure: string | null = null;
+  // v2 reports refusals as structured stdout events. Discard the free
+  // worker's raw provider diagnostics instead of copying them to the ledger.
+  if (freeOpenCode) child.stderr?.resume();
+  else child.stderr?.on('data', (chunk: Buffer) => diagnostic(`vendor-cli: ${chunk.toString('utf8')}`));
 
   // The prompt is the first user turn for streaming-input CLIs.
   if (adapter.promptOnStdin && child.stdin) {
@@ -417,11 +430,16 @@ async function main(): Promise<number> {
   })();
 
   // ── 3. Translate the stream ──────────────────────────────────────────────
-  let streamFailure: string | null = null;
+  let session: unknown;
   const streamPump = (async () => {
     if (!child.stdout) return;
     for await (const line of readBoundedLines(child.stdout)) {
-      for (const frame of adapter.translate(line)) writer.emit(frame);
+      for (const frame of adapter.translate(line)) {
+        if (freeOpenCode && frame.type === 'text_delta' && frame.text.trim()) {
+          session = JSON.parse(line).sessionID;
+        }
+        writer.emit(frame);
+      }
     }
   })().catch((error: unknown) => {
     streamFailure = `vendor stream evidence failed: ${String(error)}`;
@@ -437,6 +455,13 @@ async function main(): Promise<number> {
     child.once('close', (code) => resolveExit(code ?? -1));
   });
   await streamPump;
+  if (freeOpenCode && !streamFailure && exitCode === 0) {
+    try {
+      writer.emit(await verifyFreeSession(launch, env, session));
+    } catch {
+      streamFailure = 'OpenCode free session verification failed';
+    }
+  }
 
   // ── 4. Exactly one terminal ──────────────────────────────────────────────
   const outcome: TerminalOutcome = exitCode === 0 && streamFailure === null ? 'succeeded' : 'failed';

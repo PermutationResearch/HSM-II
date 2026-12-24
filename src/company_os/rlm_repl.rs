@@ -503,6 +503,7 @@ async fn rlm_terminal_replay_matches_tx(
 }
 
 struct RlmTurnExecutor {
+    gateway: super::model_gateway::ActiveLlmGateway,
     client: LlmClient,
     host_model_binding: HostModelBinding,
     pool: PgPool,
@@ -527,7 +528,9 @@ impl TurnExecutor for RlmTurnExecutor {
         events: &EventSink,
         cancellation: TurnCancellation,
     ) -> Result<String, AgentError> {
-        let outcome = execute_rlm_step_loop(
+        // RuntimeSession spawns its driver. Tokio task locals must be bound
+        // inside that driver for provider admission and per-run spend.
+        let steps = execute_rlm_step_loop(
             &self.client,
             &self.host_model_binding,
             &self.pool,
@@ -544,6 +547,10 @@ impl TurnExecutor for RlmTurnExecutor {
             cancellation,
             Arc::clone(&self.completed_tool_calls),
             Arc::clone(&self.external_effect_in_flight),
+        );
+        let outcome = super::model_gateway::with_company_llm_scope(
+            self.gateway.clone(),
+            super::model_gateway::with_host_model_binding(self.host_model_binding.clone(), steps),
         )
         .await;
         let final_message = outcome
@@ -800,8 +807,10 @@ pub async fn run_execute_worker_rlm(
         }
     };
     if let Err(error) = register_company_os_executor_source(
+        pool,
         &execution_id,
         company_id,
+        company_agent_id,
         task_id,
         bridge_capability.token(),
     )
@@ -839,8 +848,9 @@ pub async fn run_execute_worker_rlm(
         Err(error) => return rlm_runtime_failure_outcome(error, 0, false),
     };
     let executor = RlmTurnExecutor {
+        gateway,
         client,
-        host_model_binding: binding.clone(),
+        host_model_binding: binding,
         pool: pool.clone(),
         task_id,
         company_id,
@@ -856,21 +866,15 @@ pub async fn run_execute_worker_rlm(
         suppress_assistant_message,
     };
     let session_id = format!("rlm-repl:{run_id}:{dispatch_generation}");
-    let outcome = super::model_gateway::with_company_llm_scope(
-        gateway,
-        super::model_gateway::with_host_model_binding(
-            binding,
-            run_rlm_runtime_with_cancel(
-                executor,
-                session_id,
-                prompt_for_actor,
-                outcome,
-                completed_tool_calls,
-                external_effect_in_flight,
-                |_| Ok(()),
-                std::future::pending(),
-            ),
-        ),
+    let outcome = run_rlm_runtime_with_cancel(
+        executor,
+        session_id,
+        prompt_for_actor,
+        outcome,
+        completed_tool_calls,
+        external_effect_in_flight,
+        |_| Ok(()),
+        std::future::pending(),
     )
     .await;
 
@@ -973,9 +977,19 @@ async fn execute_rlm_step_loop(
                     error = %e,
                     "RLM LLM turn failed"
                 );
-                run_status = "error".to_string();
                 log_append.push_str("rlm_llm_request_failed\n");
-                break;
+                // A provider refusal precedes tool execution. Keep the cause
+                // visible in agent_runs without forwarding raw provider errors.
+                let reason = e
+                    .downcast_ref::<crate::llm::OpenCodeFreeLimit>()
+                    .map(ToString::to_string)
+                    .unwrap_or_else(|| "RLM model request failed".to_string());
+                return RlmWorkerRun {
+                    run_status: "error".to_string(),
+                    tool_calls,
+                    log_append,
+                    agent_reply: Some(reason),
+                };
             }
         };
         if let Err(error) = host_model_binding.validate_observed_model(&llm_out.model) {
@@ -1026,7 +1040,8 @@ async fn execute_rlm_step_loop(
             log_append.push_str("rlm_spend_persistence_failed\n");
             break;
         }
-        let cost_usd = super::spend::estimate_cost_usd(llm_out.usage.completion_tokens);
+        let cost_usd = super::spend::bound_output_price(&llm_out.model)
+            .map(|price| llm_out.usage.completion_tokens as f64 / 1000.0 * price);
         let runtime_event = RuntimeEventV2 {
             schema: RUNTIME_EVENT_SCHEMA_V2.into(),
             event_id: Uuid::new_v4(),
@@ -1066,7 +1081,7 @@ async fn execute_rlm_step_loop(
                 "latency_ms": llm_out.latency_ms,
             }),
         };
-        if let Err(error) = super::run_execution_events::append_runtime_event(
+        if let Err(error) = super::run_execution_events::append_next_runtime_event(
             pool,
             run_id,
             company_id,
@@ -1551,8 +1566,10 @@ fn executor_result_requires_reconciliation(result: &ExecutorRunResult) -> bool {
 }
 
 async fn register_company_os_executor_source(
+    pool: &PgPool,
     execution_id: &str,
     company_id: Uuid,
+    company_agent_id: Uuid,
     task_id: Uuid,
     bridge_capability: &str,
 ) -> anyhow::Result<()> {
@@ -1565,6 +1582,35 @@ async fn register_company_os_executor_source(
         headers.insert(
             "Authorization".to_string(),
             Value::String(format!("Bearer {token}")),
+        );
+    }
+    // The transport bearer and the bridge capability cannot authenticate a
+    // company mutation. Use only the assigned worker's own active credential,
+    // stored outside the workspace. Never forward the dispatcher's token.
+    if let Some(dir) = std::env::var_os("HSM_RLM_PRINCIPAL_DIR").filter(|v| !v.is_empty()) {
+        let file = std::path::PathBuf::from(dir)
+            .join(company_id.to_string())
+            .join(format!("{company_agent_id}.token"));
+        anyhow::ensure!(file.is_absolute(), "HSM_RLM_PRINCIPAL_DIR must be absolute");
+        let token = tokio::fs::read_to_string(file).await?;
+        let token = token.trim();
+        let valid: bool = sqlx::query_scalar(
+            r#"SELECT EXISTS (
+                SELECT 1 FROM company_find_active_principal_token($1) p
+                JOIN company_agents a ON a.company_id=p.company_id AND a.id=p.principal_id
+                WHERE p.company_id=$2 AND p.principal_id=$3 AND p.principal_kind='company_agent'
+                  AND lower(a.role) NOT IN ('owner','admin')
+            )"#,
+        )
+        .bind(super::work_package_governance::hash_principal_token(token))
+        .bind(company_id)
+        .bind(company_agent_id)
+        .fetch_one(pool)
+        .await?;
+        anyhow::ensure!(valid, "RLM worker principal is invalid for this assignment");
+        headers.insert(
+            super::work_package_governance::PRINCIPAL_TOKEN_HEADER.to_string(),
+            Value::String(token.to_owned()),
         );
     }
     headers.insert(

@@ -313,7 +313,8 @@ pub fn adapter_catalog() -> Vec<AdapterManifest> {
             &["coding", "mcp_executor", "streaming", "cancellation"],
             vec![
                 permission("process:vendor_cli", true),
-                permission("credential:openrouter", true),
+                // The anonymous OpenCode model never receives a vault key.
+                permission("credential:openrouter", false),
                 permission("company_os:mcp", true),
                 permission("network:provider_api", true),
             ],

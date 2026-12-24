@@ -1,6 +1,6 @@
 # Vendor coding-CLI lane
 
-Runs a vendor coding agent (Claude Code, Codex, Gemini) as a governed Company OS
+Runs a vendor coding agent (Claude Code, Codex, Gemini, OpenCode) as a governed Company OS
 child session, sharing the whole governed spine with the hardened
 `coding_worker` lane and differing only in containment.
 
@@ -21,15 +21,15 @@ A vendor CLI cannot run there at all: it must reach its provider API, and it mus
 launch itself and its own subprocesses. So it gets a separate tier
 (`Containment::VendorCli`) rather than the hardened tier being loosened.
 
-|                     | `coding_worker`       | `vendor_cli`                                   |
-| ------------------- | --------------------- | ---------------------------------------------- |
-| Network             | denied                | **allowed (coarse)**                           |
-| `process-exec`      | one literal path      | shim + vendor binary + MCP runner              |
-| Filesystem writes   | `/dev/null` only      | `/dev/null` + a scratch tree outside the clone |
-| Workspace clone     | n/a                   | **read-only to the CLI**                       |
-| Parent workspace    | read-only             | read-only                                      |
-| Tool execution      | governed re-entry     | executor MCP (out of process)                  |
-| Provider credential | none (run token only) | one, from the company vault                    |
+| | `coding_worker` | `vendor_cli` |
+|---|---|---|
+| Network | denied | **allowed (coarse)** |
+| `process-exec` | one literal path | shim + vendor binary + MCP runner |
+| Filesystem writes | `/dev/null` only | `/dev/null` + a scratch tree outside the clone |
+| Workspace clone | n/a | **read-only to the CLI** |
+| Parent workspace | read-only | read-only |
+| Tool execution | governed re-entry | executor MCP (out of process) |
+| Provider credential | none (run token only) | vault key, staged subscription or anonymous OpenCode Free |
 
 The clone being read-only is what makes this tier work without trusting the
 vendor CLI: it can study the code but cannot modify it, so every mutation has to
@@ -88,14 +88,15 @@ things verified against the real CLI: it accepts a custom MCP server as its tool
 source, **and** it can refuse its own native file mutators.
 
 The enablement requirement is **one thing**: the CLI must accept our MCP server
-as a tool source, so governed tools are reachable. It is deliberately _not_
+as a tool source, so governed tools are reachable. It is deliberately *not*
 "the CLI can disable its native mutators" — see below.
 
-| Provider      | MCP source                      | Native-mutator deny | Steerable |
-| ------------- | ------------------------------- | ------------------- | --------- |
-| `claude_code` | `--mcp-config`                  | `--disallowedTools` | yes       |
-| `gemini`      | `mcpServers` in `settings.json` | `excludeTools`      | no        |
-| `codex`       | `mcp_servers` in `config.toml`  | none exists         | no        |
+| Provider | MCP source | Native-mutator deny | Steerable |
+|---|---|---|---|
+| `claude_code` | `--mcp-config` | `--disallowedTools` | yes |
+| `gemini` | `mcpServers` in `settings.json` | `excludeTools` | no |
+| `codex` | `mcp_servers` in `config.toml` | none exists | no |
+| `opencode` (v2) | `mcp.servers` in `opencode.json` | `permissions` and `policies` | no |
 
 Every registered provider is enabled; an unverifiable one is not added in the
 first place, so there is no disabled-but-present state to reason about.
@@ -145,6 +146,103 @@ read-only, the only writable tree is a scratch directory outside the clone, and
 reads outside the workspace are denied.
 
 ## Configuration
+
+### DeepSeek Flash Free through OpenCode
+
+Use the [OpenCode v2 CLI](https://opencode.ai/docs/cli/) with the exact model
+`opencode/deepseek-v4.1-flash-free`. OpenCode controls the release behind
+this alias and the available quota. The CLI sends prompts to OpenCode.
+The [free offer](https://opencode.ai/docs/console/models/) can change. The
+launcher prefers `opencode-v2` on PATH, then `opencode`. Set
+`HSM_VENDOR_CLI_OPENCODE_BIN` to an absolute executable path to override it.
+Check that the executable itself reports v2. The npm launcher may depend on
+a Node installation outside the worker's restricted PATH.
+
+For a standalone HSM request from the repository root, run
+
+```bash
+export HSM_VENDOR_CLI_OPENCODE_BIN="${HSM_VENDOR_CLI_OPENCODE_BIN:-$(command -v opencode-v2 || command -v opencode)}"
+"$HSM_VENDOR_CLI_OPENCODE_BIN" --version
+printf '%s\n' 'What is 137 times 29?' | \
+  HSM_LLM_PROVIDER_ORDER=opencode \
+  bash scripts/cargo-reliable.sh run --example opencode_free
+```
+
+For Company OS, build the shim and enable the extra worker option at startup.
+
+```bash
+npm --prefix services/vendor-cli-shim ci
+npm --prefix services/vendor-cli-shim run build
+HSM_OPENCODE_FREE=1 bash scripts/company-os-up.sh
+```
+
+The flag starts the executor and adds the CLI to the provider order. It leaves
+the chat default, adopted model and default worker unchanged. The launcher
+stops if no provider order is set at that point, since `opencode` alone would
+replace the default chain. The `claude` execution backend does not set one on its own, so export
+`HSM_LLM_PROVIDER_ORDER` yourself there. Company workers
+require the exact free model in the approved run binding. For unattended
+work, adopt it through the usual company model parity process first.
+Existing executor, budget and credential-boundary rules still apply.
+
+* Use `backend: "rlm_repl"` for HSM's own agent loop. The shared
+  `LlmClient` sends one JSON conversation on stdin per request, denies CLI
+  tools, and verifies the exported session's model and zero cost before
+  returning text. Streaming callers receive a buffered answer. The request
+  deadline uses `HSM_LLM_HTTP_TIMEOUT_SECS`.
+* Use `backend: "vendor_cli:opencode"` for OpenCode's coding loop with the
+  governed executor MCP server. Its v2 configuration grants only
+  `executor_execute`. The CLI runs from its disposable home so it does
+  not load project configuration from the workspace.
+
+To sign in for host-managed inference, create a dedicated OpenCode profile
+outside the workspace. Run the following once as the console operator and
+approve the browser login. The same command renews a disconnected account.
+
+```bash
+(
+  umask 077
+  profile="$HOME/.hsmii/opencode-v2"
+  mkdir -p "$profile" && cd "$profile" || exit 1
+  env -i HOME="$profile" PATH=/usr/bin:/bin \
+    "$HSM_VENDOR_CLI_OPENCODE_BIN" auth login opencode --standalone
+)
+```
+
+With `HSM_OPENCODE_FREE=1`, the launcher detects that directory. For a
+standalone client or a custom profile, set `HSM_OPENCODE_DATA_HOME` to the
+absolute path of the profile's `.local/share` directory. The host CLI checks
+for an OpenCode account before submitting the prompt. OpenCode retains login
+state and session history in that data directory. Configuration, working
+directory and temporary files remain isolated per turn. The sandboxed vendor
+coding loop has no access to the host login. Free limits can still apply
+after sign-in.
+
+For RLM tool calls, set `HSM_RLM_PRINCIPAL_DIR` on the console to a private
+absolute directory outside all agent workspaces. Place the assigned worker's
+short-lived company principal token at
+`<directory>/<company-uuid>/<company-agent-uuid>.token` with mode `0600`.
+Issue it through the company's principal-token flow and grant the worker
+the tools scope if the company requires delegation. The console checks the
+active company and agent identity and rejects owner and admin credentials.
+Only the trusted executor's execution-scoped Company OS source receives the
+credential. OpenCode runs with an isolated environment. The transport bearer
+and bridge token alone leave the tool callback unauthenticated.
+
+Check Console and API authentication without invoking a model with
+`bash scripts/agent-chat-endpoint-check.sh --auth-only`. This checks the
+operator and company sessions. Worker callbacks use the separate credential
+above. A Company OS worker also needs its normal credential encryption key
+and browser lease provider even for a directory listing.
+
+Both paths use `--standalone` for the catalog, run and session export.
+The free route pins the model, supplies a fixed title, and requires a successful
+session with the matching model and zero cost. A `provider.free-limit` error
+stops the run. If OpenCode supplies `retryAfterMs`, the worker reports the
+delay in seconds, rounded up. A retry is a new dispatch. There is no paid
+fallback. OpenRouter-backed OpenCode workers still require the vault key.
+
+### Codex subscription
 
 The supported local Codex subscription path is:
 
@@ -196,22 +294,24 @@ ties between equally relevant rules of the same scope. The signal applies to
 the exact memory ID, version, and content. A reopened source task drops its
 signal until a new outcome is verified against its current terminal receipt.
 
-| Variable                         | Purpose                                                                                                             |
-| -------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `HSM_VENDOR_CLI_SHIM_CMD`        | Absolute Node.js executable used to launch the shim program.                                                        |
-| `HSM_VENDOR_CLI_EXEC_ALLOWLIST`  | Colon-separated; must contain the shim.                                                                             |
-| `HSM_VENDOR_CLI_ARGS`            | Exactly one absolute shim program path on the supported Codex path.                                                 |
-| `HSM_VENDOR_CLI_ENV`             | Extra env names to pass through (credential-shaped names still refused).                                            |
-| `HSM_VENDOR_CLI_TTL_MS`          | Run-authority TTL, clamped to the safe band.                                                                        |
-| `HSM_VENDOR_CLI_VERSION`         | Version dimension for kill switches.                                                                                |
-| `HSM_VENDOR_CLI_CLAUDE_CODE_BIN` | Claude Code binary. No `PATH` search.                                                                               |
-| `HSM_VENDOR_CLI_GEMINI_BIN`      | Gemini binary. No `PATH` search.                                                                                    |
-| `HSM_VENDOR_CLI_CODEX_BIN`       | Native Codex binary. The launcher resolves npm's JavaScript entry wrapper to this executable before sandboxing.     |
-| `HSM_VENDOR_CLI_CODEX_AUTH_FILE` | Explicit private Codex subscription `auth.json`; copied into disposable run state.                                  |
-| `HSM_EXECUTOR_MCP_COMMAND`       | Runner for the executor MCP server (pinned `tsx`/`node`).                                                           |
-| `HSM_EXECUTOR_MCP_SCRIPT`        | Executor MCP entry point. Its nearest package root is made readable for module resolution.                          |
-| `HSM_EXECUTOR_URL`               | Executor HTTP service.                                                                                              |
-| `HSM_EXECUTOR_CONTROL_TOKEN`     | Host-only bearer used to register and revoke a short-lived run capability; it is not injected into the vendor lane. |
+
+| Variable | Purpose |
+|---|---|
+| `HSM_VENDOR_CLI_SHIM_CMD` | Absolute Node.js executable used to launch the shim program. |
+| `HSM_VENDOR_CLI_EXEC_ALLOWLIST` | Colon-separated; must contain the shim. |
+| `HSM_VENDOR_CLI_ARGS` | Exactly one absolute shim program path on the supported Codex path. |
+| `HSM_VENDOR_CLI_ENV` | Extra env names to pass through (credential-shaped names still refused). |
+| `HSM_VENDOR_CLI_TTL_MS` | Run-authority TTL, clamped to the safe band. |
+| `HSM_VENDOR_CLI_VERSION` | Version dimension for kill switches. |
+| `HSM_VENDOR_CLI_CLAUDE_CODE_BIN` | Claude Code binary. No `PATH` search. |
+| `HSM_VENDOR_CLI_GEMINI_BIN` | Gemini binary. No `PATH` search. |
+| `HSM_VENDOR_CLI_OPENCODE_BIN` | Absolute OpenCode executable. The opt-in launcher resolves it from `PATH` unless already set. |
+| `HSM_VENDOR_CLI_CODEX_BIN` | Native Codex binary. The launcher resolves npm's JavaScript entry wrapper to this executable before sandboxing. |
+| `HSM_VENDOR_CLI_CODEX_AUTH_FILE` | Explicit private Codex subscription `auth.json`; copied into disposable run state. |
+| `HSM_EXECUTOR_MCP_COMMAND` | Runner for the executor MCP server (pinned `tsx`/`node`). |
+| `HSM_EXECUTOR_MCP_SCRIPT` | Executor MCP entry point. Its nearest package root is made readable for module resolution. |
+| `HSM_EXECUTOR_URL` | Executor HTTP service. |
+| `HSM_EXECUTOR_CONTROL_TOKEN` | Host-only bearer used to register and revoke a short-lived run capability; it is not injected into the vendor lane. |
 
 The host registers a capability bound to the run, company, and canonical clone
 root before launch. The vendor MCP config receives only that run capability.
@@ -227,7 +327,7 @@ configuring one tier must never make the other runnable by accident.
 
 ### Credentials
 
-The provider API key comes from the governed `company_credentials` vault,
+For routes that require a provider API key, it comes from the governed `company_credentials` vault,
 company-scoped and decrypted through the same path `model_gateway.rs` uses for
 BYO OpenRouter keys. It is injected under exactly one known env name per provider
 (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`).
@@ -290,13 +390,13 @@ The call succeeds only if a live run actually accepted the text. Each failure is
 distinct, because "your guidance was ignored" and "that run finished" call for
 different operator responses:
 
-| Response | Meaning                                                                  |
-| -------- | ------------------------------------------------------------------------ |
-| `404`    | No such run for this company.                                            |
-| `409`    | The run is not `running`, or its session is shutting down.               |
-| `501`    | The run is live, but **this provider's CLI cannot take a mid-run turn**. |
-| `429`    | The run has not drained its steer queue (bounded at 16).                 |
-| `400`    | Empty, or over 16 KiB.                                                   |
+| Response | Meaning |
+|---|---|
+| `404` | No such run for this company. |
+| `409` | The run is not `running`, or its session is shutting down. |
+| `501` | The run is live, but **this provider's CLI cannot take a mid-run turn**. |
+| `429` | The run has not drained its steer queue (bounded at 16). |
+| `400` | Empty, or over 16 KiB. |
 
 The `501` case is the one worth understanding. `claude_code` is launched with
 `--input-format stream-json`, which keeps stdin open for further user turns.
