@@ -361,3 +361,22 @@ test("task starts helpers under omp's fields, with what all should know", async 
   assert.match(rules("\n\none"), /what you change is merged/);
   assert.match(rules("\n\ntwo"), /You can change nothing there/);
 });
+
+test("task takes steps, one prompt after another", async (t) => {
+  const given = [];
+  const l = await crew(t, (who, body) => {
+    if (who === "main") {
+      const n = rounds(body);
+      if (n === 0)
+        return [
+          ["task", { context: "We count.", tasks: [{ steps: ["first part", "then this"] }] }],
+        ];
+      return n === 1 ? [["wait", {}]] : "Done.";
+    }
+    given.push(body.messages.at(-1).content);
+    return "ok";
+  });
+  await l.chat("go\n");
+  assert.equal(given[0], "We count.\n\nfirst part");
+  assert.equal(given[1], "then this");
+});
