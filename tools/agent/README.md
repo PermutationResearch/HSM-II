@@ -175,6 +175,10 @@ sums up, and takes rules and advice as a chat does. `task` of `config.json`:
 | `max_recursion_depth`                                                                                     | Generations of helpers; 1                                                                 |
 | `isolation_enabled`, `isolation_merge`, `isolation_commits`                                               | Writers in checkouts (on); `patch` or `branch`                                            |
 | `pending_jobs`                                                                                            | `handoff`: jobs a helper leaves running go to the chat; `block`: it waits for them        |
+| `enable_lsp`                                                                                              | `false` takes the language server from helpers                                            |
+| `cross_instance`                                                                                          | `message` also writes to another chat, `chat:NAME` (off)                                  |
+| `completion_probe`                                                                                        | Now and then a helper is asked how far it is, and `/crew` shows it; paid requests (off)   |
+| `prompt_cache_fanout`                                                                                     | Of a batch, the first helper gets its first word before the others start                  |
 | `peer_messaging`                                                                                          | Helpers have `message`, to the chat or to each other                                      |
 | `agent_idle_ttl_ms`, `max_idle_agents`                                                                    | How long a finished helper stays in memory (7 minutes), and how many (16)                 |
 | `auto_parallel`, `agent_prewalk_auto`                                                                     | The model `judge` of `models` says which parts can go at once, or which work to hand over |

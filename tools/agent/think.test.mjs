@@ -10,6 +10,7 @@ import { once } from "node:events";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { lab, typing } from "./chat-bench.mjs";
+import { createHash } from "node:crypto";
 import { speak } from "./speakers.mjs";
 
 const put = (root, files) => {
@@ -1497,4 +1498,123 @@ test("sharpshooter is the decision files, by its own settings", async (t) => {
     await new Promise((r) => setTimeout(r, 100));
   const looked = l.asked.find((a) => /You read one message/u.test(a.body.messages[0].content));
   assert.equal(looked.body.model, "m-small");
+});
+
+/** What runs while the stand-in server holds an answer back. */
+const meanwhileRuns = (pattern, found) => () => {
+  execFileSync("sleep", ["1.5"]);
+  found.push(
+    spawnSync("pgrep", ["-f", pattern], { encoding: "utf8" }).stdout.split("\n").filter(Boolean),
+  );
+};
+
+test("of helpers that wait, no more stay than max_idle_agents says", async (t) => {
+  for (const [task, there] of [
+    [{}, 2],
+    [{ max_idle_agents: 1 }, 1],
+  ]) {
+    const found = [];
+    const l = await set(t, { task }, [
+      { calls: [give({ what: "look", name: "stayer-a" }, { what: "see", name: "stayer-b" })] },
+      { say: "looked" },
+      { say: "seen" },
+      { say: "fine", meanwhile: meanwhileRuns("hand .*stayer", found) },
+    ]);
+    await l.pipe("a\n", "--helpers", "2", "--approve", "never");
+    assert.equal(found[0].length, there, JSON.stringify(found));
+  }
+});
+
+test("with prompt_cache_fanout the second helper waits for the first's first word", async (t) => {
+  for (const [prompt_cache_fanout, started] of [
+    [true, 0],
+    [false, 1],
+  ]) {
+    const found = [];
+    const config = { task: { prompt_cache_fanout } };
+    const l = await set(t, config, [
+      { calls: [give({ what: "look", name: "first-one" }, { what: "see", name: "later-one" })] },
+      { say: "looked", meanwhile: meanwhileRuns("hand .*later-one", found) },
+    ]);
+    await l.pipe("a\n", "--helpers", "2", "--approve", "never", "--model", "gpt-5.6");
+    assert.equal(found[0].length, started, JSON.stringify(found));
+  }
+});
+
+test("a helper has the language server unless enable_lsp says no", async (t) => {
+  for (const [task, has] of [
+    [{}, true],
+    [{ enable_lsp: false }, false],
+  ]) {
+    const l = await set(t, { task }, [{ calls: [give({ what: "look" })] }]);
+    await l.pipe("a\n", "--helpers", "1", "--approve", "never");
+    assert.equal(
+      hired(l)[0].tools.some((x) => x.function.name === "lsp"),
+      has,
+    );
+  }
+});
+
+test("a kind of helper is held to the stored accounts of its pool", async (t) => {
+  const steps = [{ calls: [give({ what: "look" })] }];
+  const l = await lab(t, steps);
+  const providers = { it: { url: l.url, key_env: "AGENT_API_KEY" } };
+  const task = { agent_account_pools: { task: { it: ["work"] } } };
+  const account = createHash("sha256")
+    .update(`${new URL(l.url).host}#work`)
+    .digest("hex");
+  put(l.root, {
+    "config/config.json": JSON.stringify({ providers, task }),
+    [`home/.local/share/agent/secrets/agent-chat-${account}`]: "K-WORK",
+  });
+  l.env.HOME = join(l.root, "home");
+  await l.pipe("a\n", "--helpers", "1", "--approve", "never", "--model", "it/m");
+  assert.equal(l.asked[0].auth, "Bearer k-1");
+  assert.equal(l.asked[1].auth, "Bearer K-WORK");
+});
+
+test("a helper is asked beside its work how far it is", async (t) => {
+  const task = { completion_probe: true, completion_probe_seconds: 1 };
+  const l = await set(t, { task }, [
+    { calls: [give({ what: "look", name: "prober" })] },
+    { calls: [["bash", { command: "sleep 2" }]] },
+    { say: "40%" },
+    { say: "looked" },
+  ]);
+  await l.pipe("a\n", "--helpers", "1", "--approve", "never");
+  assert.match(asks(l.asked[2].body).at(-1), /how far along is it/);
+  assert.doesNotMatch(content(l.asked[3].body), /how far along/);
+  const file = join(l.root, "state", l.state()[0], "crew", "prober", "estimate");
+  assert.equal(readFileSync(file, "utf8"), "40");
+});
+
+test("with cross_instance a chat writes a note to another chat", async (t) => {
+  const steps = [{ say: "first" }];
+  const l = await set(t, { task: { cross_instance: true } }, steps);
+  await l.pipe("a\n");
+  const other = l.state()[0];
+  const note = ["message", { to: `chat:${other}`, text: "HELLO-OVER" }];
+  steps.push({ calls: [note] }, { say: "sent it" });
+  await l.pipe("b\n", "--approve", "never");
+  const folder = join(l.root, "state", other);
+  const mail = readdirSync(folder).filter((n) => n.startsWith("mail-"));
+  assert.match(readFileSync(join(folder, mail[0]), "utf8"), /note from the chat [^]*HELLO-OVER/);
+  const plain = await set(t, {}, []);
+  await plain.pipe("a\n");
+  assert.ok(!plain.asked[0].body.tools.some((x) => x.function.name === "message"));
+});
+
+test("a judge slower than escalate_timeout_ms moves nothing", async (t) => {
+  for (const [wait, moved] of [
+    ["0", true],
+    ["2", false],
+  ]) {
+    const prewalk = { auto: "escalate", from: "big", auto_target: "cheap" };
+    const models = { judge: "weigher", big: "m-large", cheap: "m-small" };
+    const l = await set(t, { models, prewalk: { ...prewalk, escalate_timeout_ms: 1000 } }, [
+      { ...sure, meanwhile: () => execFileSync("sleep", [wait]) },
+    ]);
+    await l.pipe("big job\n", "--approve", "never");
+    assert.equal(l.asked[1].body.model, moved ? "m-large" : "m");
+  }
 });

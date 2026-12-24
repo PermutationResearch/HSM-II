@@ -75,6 +75,7 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
     let moved = false
     let gate = Prewalk {}
     let listed = Nudging {}
+    let probe = Probe { first: me.how.probe }
     for round in 0..MOST_CALLS {
         // A helper is told to finish, and after half as many again is stopped.
         if over_budget(me.how.soft, round) { fail Failed { why: "it used half as many requests again as task.soft_request_budget allows" } }
@@ -83,6 +84,7 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
         if unsaved.is_empty() { me.within()? }
         if shorten(mut messages) && unsaved.is_empty() { me.save_talk(messages)? }
         v.tick()?
+        me.probe(mut probe, messages)
         if Addons.on() { tools = "${s.functions(far)}${context_offer(s)}" }
         let _ = ext_emit(m.desk, "turn_start", "{}")?
         let (going, offered) = me.as_begun(mut messages, tools)

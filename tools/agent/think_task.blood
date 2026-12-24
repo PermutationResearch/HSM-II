@@ -33,7 +33,7 @@ pub struct Tasking {
     pub merge: str = "patch"
     /// generic or ai: who words the commit of a branch.
     pub commits: str = "generic"
-    pub lsp: bool = false
+    pub lsp: bool = true
     pub off: Vec<str> = []
     pub models: std.json.Value = .Null
 }
@@ -45,7 +45,7 @@ pub fn tasking(root: str) -> Tasking needs { std.sys.Fs, std.sys.Env } {
     let .Ok(s) = try settings(root, "") else { return t }
     let ms = s.number(-1.0, "task", "max_runtime_ms", 0.0)
     Tasking {
-        capped: said(s, "cap_effort_at_parent", true), steps: said(s, "steps", false), structured: said(s, "structured", false), isolated: said(s, "isolation_enabled", true), merge: s.word("", "task", "isolation_merge", t.merge), commits: s.word("", "task", "isolation_commits", t.commits), lsp: said(s, "enable_lsp", false),
+        capped: said(s, "cap_effort_at_parent", true), steps: said(s, "steps", false), structured: said(s, "structured", false), isolated: said(s, "isolation_enabled", true), merge: s.word("", "task", "isolation_merge", t.merge), commits: s.word("", "task", "isolation_commits", t.commits), lsp: said(s, "enable_lsp", true),
         most: s.number(-1.0, "task", "max_concurrency", t.most.to_f64()).to_u64(), depth: s.number(-1.0, "task", "max_recursion_depth", t.depth.to_f64()).to_u64(),
         seconds: if ms > 0.0 { std.num.max(ms / 1000.0, 1.0).to_u64() } else { t.seconds },
         soft: s.number(-1.0, "task", "soft_request_budget", t.soft.to_f64()).to_u64(), off: s.list("task", "disabled_agents"), notice: said(s, "soft_request_budget_notice", true),
