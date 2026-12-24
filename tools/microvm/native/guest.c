@@ -1720,6 +1720,46 @@ static void hand_to_init(const char *init, const char *ready) {
   for (int i = 0; i < 200 && stat(ready, s); i++) poll(0, 0, 50);
 }
 
+// What the machine is made of, each part ending in a zero byte: the user;
+// "disk", "own" or ""; "net" or ""; then the places of the folders. Gives the
+// second.
+static char *read_setup(char *at, char *stop) {
+  user = atoi(next(&at, stop));
+  char *disk = next(&at, stop);
+  has_net = !strcmp(next(&at, stop), "net");
+  while (at < stop && share_count < 17) {
+    struct share *s = &shares[share_count];
+    memcpy(s->tag, "share0", 7);
+    if (share_count < 10) s->tag[5] = '0' + share_count; else { s->tag[5] = '1'; s->tag[6] = '0' + share_count - 10; s->tag[7] = 0; }
+    s->path = next(&at, stop);
+    share_count++;
+  }
+  return disk;
+}
+
+static int join_network(void);
+
+// In a system that a firmware started, this program is one of its services: the
+// disk is mounted and the init runs. It says that it listens, is told how the
+// machine is made, and goes on as beside an init.
+_Noreturn static void service(void) {
+  static char setup[1 << 17];
+  byte head[6];
+  // What a firmware put on this line comes before; the host passes over it.
+  whole(line, "==microvm-service==", 19);
+  if (!fill(line, (char *)head, 6) || head[0] != 'm') end();
+  unsigned n = head[2] | head[3] << 8 | head[4] << 16 | (unsigned)head[5] << 24;
+  if (n >= sizeof setup || !fill(line, setup, n)) end();
+  read_setup(setup, setup + n);
+#ifndef STANDIN
+  const char *trouble = mount_shares() ? "cannot mount the folders" : has_net && join_network() ? "the network gives no address" : 0;
+  if (trouble) { tell('f', 0, trouble, strlen(trouble)); end(); }
+  beside = getpid();
+  put("/proc/self/oom_score_adj", "-1000", 5);
+#endif
+  serve();
+}
+
 #ifdef STANDIN
 // Run by standin/vm.c on Linux, as a plain process: nothing is mounted, and the
 // line to the host is handed to us.
@@ -1734,6 +1774,7 @@ int main(int argc, char **argv) {
   const char *init = getenv("MV_INIT");
   byte s[256];
   if (init && !stat(init, s)) hand_to_init(init, "/tmp/fake-init.up");
+  if (argc > 1 && !strcmp(argv[1], "service")) service();
   serve();
 }
 #else
@@ -1775,8 +1816,16 @@ static void compressed_swap(void) {
   close(log);
 }
 
-int main(void) {
+int main(int argc, char **argv) {
   static char setup[1 << 17];
+  if (argc > 1 && !strcmp(argv[1], "service")) {
+    // The port appears when its driver does.
+    for (int i = 0; i < 600 && (line = open("/dev/hvc1", RDWR | NOCTTY | CLOEXEC)) < 0; i++) poll(0, 0, 100);
+    if (line < 0) return 1;
+    char tty[256];
+    tcgetattr(line, tty); cfmakeraw(tty); tcsetattr(line, 0, tty);
+    service();
+  }
   system_folders("/");
   compressed_swap();
   for (int i = 0; i < 3; i++) open("/dev/null", RDWR);
@@ -1789,17 +1838,7 @@ int main(void) {
   long n = 0, got;
   while ((got = read(in, setup + n, sizeof setup - 1 - n)) > 0) n += got;
   close(in);
-  char *at = setup, *stop = setup + n;
-  user = atoi(next(&at, stop));
-  char *disk = next(&at, stop);
-  has_net = !strcmp(next(&at, stop), "net");
-  while (at < stop && share_count < 17) {
-    struct share *s = &shares[share_count];
-    memcpy(s->tag, "share0", 7);
-    if (share_count < 10) s->tag[5] = '0' + share_count; else { s->tag[5] = '1'; s->tag[6] = '0' + share_count - 10; s->tag[7] = 0; }
-    s->path = next(&at, stop);
-    share_count++;
-  }
+  char *disk = read_setup(setup, setup + n);
 
   if (disk[0]) {
     mkdir("/lower", 0755); mkdir("/over", 0755); mkdir("/root", 0755);

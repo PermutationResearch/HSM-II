@@ -25,14 +25,23 @@ priv fn guest_kernel() -> str needs { std.sys.Fs, std.sys.Env } fails { Refused 
     full(kernel)?
 }
 
+/// How the machine is made, as the guest program is told: the user; "disk",
+/// "own" or ""; "net" or ""; then the places of the folders.
+priv fn guest_setup(k: Kind) -> Vec<u8> needs { Machine } {
+    let list: Vec<u8> = []
+    // A system that a firmware starts has mounted its disk itself.
+    let disk = if k.uefi { "" } else if k.own_disk { "own" } else if k.disk.is_empty() { "" } else { "disk" }
+    let all: Vec<str> = ["${Machine.user()}", disk, if k.mac.is_empty() { "" } else { "net" }]
+    for s in k.shares { all.push(s.at.clone()) }
+    for w in all { add(mut list, std.bytes.of_str(w)); list.push(0) }
+    list
+}
+
 /// The guest program and how the machine is made.
 priv fn guest_archive(k: Kind) -> Vec<u8> needs { Machine } {
     let guest = zeros(4 << 20)
     let size = Machine.guest(mut guest)
-    let list: Vec<u8> = []
-    let all: Vec<str> = ["${Machine.user()}", if k.own_disk { "own" } else if k.disk.is_empty() { "" } else { "disk" }, if k.mac.is_empty() { "" } else { "net" }]
-    for s in k.shares { all.push(s.at.clone()) }
-    for w in all { add(mut list, std.bytes.of_str(w)); list.push(0) }
+    let list = guest_setup(k)
     let archive = Archive {}
     archive.file("init", 448, guest[0..size])
     archive.file("setup", 384, list)
@@ -67,6 +76,7 @@ priv struct Wish {
     /// No folder of the Mac at /work.
     bare: bool = false
     mem_target: u64 = 0u64
+    uefi: bool = false
 }
 
 priv fn kind_of(w: Wish, me: str) -> Kind needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
@@ -99,15 +109,21 @@ priv fn kind_of(w: Wish, me: str) -> Kind needs { Stay, std.sys.Tty } fails { Re
             cpus: w.cpus,
             memory: w.memory,
             mem_target: w.mem_target,
-            kernel: guest_kernel()?,
+            kernel: if w.uefi { "" } else { guest_kernel()? },
+            uefi: w.uefi,
         }
         if w.image is .Some(i) {
             if w.disk is .Some(_) { fail Refused { why: "an image is a disk; leave out --disk" } }
             from_image(image_named(i, 8, me, "")?, mut k)?
         }
+        if k.uefi {
+            if k.disk.is_empty() { fail Refused { why: "--boot-mode uefi starts the system of a disk: give --image or --disk" } }
+            if !k.own_disk { fail Refused { why: "--boot-mode uefi needs a disk of its own: --own-disk" } }
+        }
         return k
     }
     let k = copy_of(snapshot)?
+    if w.uefi && !k.uefi { fail Refused { why: "the snapshot was not made with --boot-mode uefi" } }
     if w.disk is .Some(_) || w.image is .Some(_) || w.own_disk { fail Refused { why: "a copy has the disk of its snapshot" } }
     if !more.is_empty() || !remote.is_empty() { fail Refused { why: "a copy has the folders and volumes of its snapshot; only /work can be another" } }
     if w.mem_target > 0u64 { fail Refused { why: "a copy gives back memory as its snapshot did" } }

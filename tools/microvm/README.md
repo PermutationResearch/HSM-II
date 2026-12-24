@@ -60,6 +60,26 @@ as a snapshot of the same name once the second command succeeds.
 
 A folder that contains your home folder is refused.
 
+### A system that a firmware starts
+
+    microvm template debian-uefi           or alpine-uefi
+    microvm build . --as own --boot-mode uefi
+    microvm start one --image debian-uefi --own-disk --net
+
+Such an image starts as a PC does: the framework's EFI firmware finds a boot
+loader (systemd-boot) on an EFI system partition, which starts the image's own
+kernel and init, and no kernel of ours. The guest program runs there as a service
+of systemd or OpenRC, and commands, files and shared folders work as in other
+machines. The image must hold a kernel with its initial archive, systemd-boot's
+loader, `dosfstools` and `mtools`; `template/uefi.sh` does the rest inside a
+machine, once, when the image is built. `--boot-mode uefi` on `start` asks for
+such a system and refuses another; with `--disk` it starts a disk made this way.
+
+Saving such a machine's memory keeps the firmware's settings apart from it, and
+a recipe cannot go on from such an image. `kernel/try-uefi.sh` boots both
+templates in QEMU with AAVMF and runs commands in them; the framework's own
+firmware was not tried.
+
 ### Templates in an object store
 
     MICROVM_STORE=s3://bucket/fleet microvm publish app
@@ -392,12 +412,13 @@ templates are known:
     microvm template desktop               a screen with a window manager, by noVNC
     microvm template ubuntu-systemd        Ubuntu 24.04 that boots systemd
     microvm template mcp-gateway           Docker and an MCP gateway on port 50005
+    microvm template debian-uefi           Debian 13, started by a firmware (also alpine-uefi)
 
-The last is what E2B's `Sandbox.create(mcp={...})` uses; the SDK starts the
+`mcp-gateway` is what E2B's `Sandbox.create(mcp={...})` uses; the SDK starts the
 gateway with `mcp-gateway --config`. It needs a kernel of `kernel/build.sh`,
 which has what Docker asks for, and 2 CPUs and 2 GiB, which the template is
 given. The gateway is vibemon's (`template/mcp-gateway`, MIT).
-`kernel/try-template.sh` builds either of the last two for arm64 with Docker on a
+`kernel/try-template.sh` builds `ubuntu-systemd` or `mcp-gateway` for arm64 with Docker on a
 Linux machine and boots it in QEMU.
 
 All fetch from Docker Hub and the package servers. The second also has

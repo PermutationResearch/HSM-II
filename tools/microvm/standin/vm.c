@@ -20,6 +20,8 @@
 // Declared here, as the headers may be read before _GNU_SOURCE is set.
 extern int unshare(int);
 #include <sys/socket.h>
+#include <sys/un.h>
+#include <poll.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -52,6 +54,29 @@ bool mv_clone(const uint8_t *from, size_t from_n, const uint8_t *to, size_t to_n
 
 static pid_t guest;
 
+// A machine that a firmware starts: with MV_QEMU, a program that boots the disk
+// in QEMU and connects the guest's line to a socket, so that a test goes through
+// the real system; without, the guest program as its service would be.
+static int in_qemu(const char *program, const char *disk) {
+  struct sockaddr_un at = {.sun_family = AF_UNIX};
+  snprintf(at.sun_path, sizeof at.sun_path, "/tmp/mvq.%d", (int)getpid());
+  unlink(at.sun_path);
+  int door = socket(AF_UNIX, SOCK_STREAM, 0);
+  if (door < 0 || bind(door, (struct sockaddr *)&at, sizeof at) || listen(door, 1)) return -1;
+  guest = fork();
+  if (!guest) {
+    setsid();
+    execl(program, program, disk, at.sun_path, (char *)0);
+    _exit(127);
+  }
+  struct pollfd w = {door, POLLIN, 0};
+  int line = poll(&w, 1, 30000) == 1 ? accept(door, 0, 0) : -1;
+  close(door);
+  unlink(at.sun_path);
+  if (line >= 0) fcntl(line, F_SETFD, FD_CLOEXEC);
+  return line;
+}
+
 int mv_start(const uint8_t *kernel, size_t kernel_n, const uint8_t *initrd, size_t initrd_n, const uint8_t *shares, size_t shares_n,
              const uint8_t *disk, size_t disk_n, bool own_disk, const uint8_t *mac, size_t mac_n, uint32_t cpus, uint64_t memory_mib,
              const uint8_t *state, size_t state_n, uint8_t *mark, size_t mark_cap, uint64_t *mark_n,
@@ -59,6 +84,16 @@ int mv_start(const uint8_t *kernel, size_t kernel_n, const uint8_t *initrd, size
   // So that a test can see starts wait for one another.
   const char *slow = getenv("MV_START_MS");
   if (slow) usleep(atoi(slow) * 1000);
+  const char *qemu = getenv("MV_QEMU");
+  if (!kernel_n && qemu) {
+    char path[PATH_MAX];
+    if (!text_of(path, disk, disk_n) || (*line = in_qemu(qemu, path)) < 0) {
+      *log_n = snprintf((char *)log, log_cap, "QEMU did not start");
+      return 1;
+    }
+    if (mark_cap >= 1) *mark = 1, *mark_n = 1;
+    return 0;
+  }
   const char *program = getenv("MV_GUEST");
   int ends[2];
   if (!program || socketpair(AF_UNIX, SOCK_STREAM, 0, ends)) {
@@ -85,7 +120,7 @@ int mv_start(const uint8_t *kernel, size_t kernel_n, const uint8_t *initrd, size
     if (first) _exit(waitpid(first, 0, 0) < 0);
     mount(0, "/", 0, MS_REC | MS_PRIVATE, 0);
     mount("proc", "/proc", "proc", 0, 0);
-    execl(program, program, mac_n ? "net" : "", (char *)0);
+    execl(program, program, !kernel_n ? "service" : mac_n ? "net" : "", (char *)0);
     _exit(127);
   }
   // A machine takes seconds to go on: long enough for a second request to come.

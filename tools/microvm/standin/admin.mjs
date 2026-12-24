@@ -1441,6 +1441,21 @@ await step("a snapshot of the disk alone is an image", async () => {
   await next.kill();
   await from.kill();
 });
+await step("an image for a firmware is told how it is made by its service", async () => {
+  // standin/vm.c runs the guest program as its service would; kernel/try-uefi.sh
+  // boots a real one.
+  const dir = `${process.env.MICROVM_HOME}/images/firmware`;
+  execSync(`sudo mkdir -p ${dir} && sudo truncate -s 8M ${dir}/disk`);
+  execSync(`echo '{"uefi":true,"user":"user"}' | sudo tee ${dir}/about.json >/dev/null`);
+  const box = await Sandbox.create("firmware", { timeoutMs: 60_000 });
+  assert.equal((await box.commands.run("echo through")).stdout, "through\n");
+  await box.files.write("/tmp/fw", "kept");
+  assert.equal(await box.files.read("/tmp/fw"), "kept");
+  await box.kill();
+  const ask = ["start", "no-fw", "--image", "disk-only", "--boot-mode", "uefi"];
+  await assert.rejects(async () => cli(...ask), /not built with --boot-mode uefi/);
+  await assert.rejects(async () => cli("start", "no-fw", "--boot-mode", "bios"), /linux or uefi/);
+});
 await step(
   "metrics are kept while nobody looks, and after a pause",
   async () => {

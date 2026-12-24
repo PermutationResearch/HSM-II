@@ -146,11 +146,24 @@ int mv_start(const uint8_t *kernel, size_t kernel_n, const uint8_t *initrd, size
     NSFileHandle *guest_end = [[NSFileHandle alloc] initWithFileDescriptor:ends[1] closeOnDealloc:YES];
 
     VZVirtualMachineConfiguration *c = [[VZVirtualMachineConfiguration alloc] init];
-    VZLinuxBootLoader *boot = [[VZLinuxBootLoader alloc] initWithKernelURL:file(kernel, kernel_n)];
-    boot.initialRamdiskURL = file(initrd, initrd_n);
-    // The guest makes a compressed swap beside the balloon, if its kernel can.
-    boot.commandLine = balloon ? @"console=hvc0 quiet panic=-1 rdinit=/init microvm.zram=1" : @"console=hvc0 quiet panic=-1 rdinit=/init";
-    c.bootLoader = boot;
+    if (kernel_n) {
+      VZLinuxBootLoader *boot = [[VZLinuxBootLoader alloc] initWithKernelURL:file(kernel, kernel_n)];
+      boot.initialRamdiskURL = file(initrd, initrd_n);
+      // The guest makes a compressed swap beside the balloon, if its kernel can.
+      boot.commandLine = balloon ? @"console=hvc0 quiet panic=-1 rdinit=/init microvm.zram=1" : @"console=hvc0 quiet panic=-1 rdinit=/init";
+      c.bootLoader = boot;
+    } else {
+      // The firmware starts the disk's own system; `initrd` is where it keeps its
+      // settings.
+      NSURL *at = file(initrd, initrd_n);
+      VZEFIVariableStore *store = [[NSFileManager defaultManager] fileExistsAtPath:at.path]
+                                      ? [[VZEFIVariableStore alloc] initWithURL:at]
+                                      : [[VZEFIVariableStore alloc] initCreatingVariableStoreAtURL:at options:0 error:&e];
+      if (!store) return refuse(e, log, log_cap, log_n);
+      VZEFIBootLoader *boot = [[VZEFIBootLoader alloc] init];
+      boot.variableStore = store;
+      c.bootLoader = boot;
+    }
     c.CPUCount = cpus;
     c.memorySize = memory_mib << 20;
     c.entropyDevices = @[ [[VZVirtioEntropyDeviceConfiguration alloc] init] ];

@@ -46,6 +46,8 @@ pub fn builtin_recipe(name: str) -> str {
         "desktop" => "FROM debian:bookworm-slim\nRUN apt-get update && apt-get install -y --no-install-recommends bash ca-certificates curl procps xvfb x11vnc x11-utils fluxbox xterm novnc websockify && rm -rf /var/lib/apt/lists/*\nRUN mkdir -p /opt/microvm && printf '%s\\n' 'export DISPLAY=:0' 'Xvfb :0 -screen 0 1280x800x24 -nolisten tcp &' 'until xdpyinfo >/dev/null 2>&1; do sleep 0.2; done' 'fluxbox >/dev/null 2>&1 &' 'x11vnc -display :0 -forever -shared -nopw -localhost -rfbport 5900 -quiet &' 'exec websockify --web /usr/share/novnc 6080 localhost:5900' >/opt/microvm/desktop.sh\nRUN useradd --create-home --shell /bin/bash user\nUSER user\nWORKDIR /home/user\nENV DISPLAY=:0\n",
         "ubuntu-systemd" => "FROM ubuntu:24.04\nRUN apt-get update && apt-get install -y --no-install-recommends systemd systemd-sysv dbus bash ca-certificates curl procps sudo && rm -rf /var/lib/apt/lists/*\nRUN useradd --create-home --shell /bin/bash user\nUSER user\nWORKDIR /home/user\n",
         "mcp-gateway" => "FROM debian:bookworm-slim\nCOPY mcp-gateway.b64 /tmp/mcp-gateway.b64\nRUN base64 -d /tmp/mcp-gateway.b64 | tar -xz -C /tmp && sh /tmp/mcp-gateway/install.sh && rm -r /tmp/mcp-gateway /tmp/mcp-gateway.b64\nUSER user\nWORKDIR /home/user\n",
+        "debian-uefi" => "FROM debian:trixie-slim\nRUN apt-get update && apt-get install -y --no-install-recommends linux-image-cloud-arm64 initramfs-tools systemd-sysv udev dbus systemd-boot-efi dosfstools mtools bash ca-certificates curl procps sudo && rm -rf /var/lib/apt/lists/*\nRUN useradd --create-home --shell /bin/bash user\nUSER user\nWORKDIR /home/user\n",
+        "alpine-uefi" => "FROM alpine:3.22\nRUN apk add --no-cache linux-virt openrc systemd-boot dosfstools mtools bash\nRUN adduser -D -s /bin/bash user\nUSER user\nWORKDIR /home/user\n",
         _ => "",
     }
 }
@@ -53,7 +55,7 @@ pub fn builtin_recipe(name: str) -> str {
 /// Builds one of the recipes above; `from` takes the place of its first image.
 pub fn build_builtin(name: str, from: str, me: str) needs { Stay, Door, std.sys.Tty } fails { Refused, std.sys.IoError } {
     let recipe = builtin_recipe(name)
-    if recipe.is_empty() { fail Refused { why: "the templates known here are base, code-interpreter-v1, desktop, ubuntu-systemd and mcp-gateway" } }
+    if recipe.is_empty() { fail Refused { why: "the templates known here are base, code-interpreter-v1, desktop, ubuntu-systemd, mcp-gateway, debian-uefi and alpine-uefi" } }
     let work = work_folder()?
     defer { let _ = try std.sys.Fs.remove_tree(work) }
     let text = recipe

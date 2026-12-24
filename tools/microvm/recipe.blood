@@ -217,7 +217,9 @@ priv fn stage_from(l: Line, words: Vec<str>, stages: Vec<Stage>, b: Build) -> St
         return Stage { name, image: Image { key: hash_of("blank ${b.size}") }, disk: std.path.join(dir, "disk") }
     }
     let dir = std.path.join(images(), image_named(w[0], b.size, b.me, b.login)?)
-    Stage { name, image: image_in(dir) ?? fail Refused { why: "the image ${w[0]} is damaged" }, disk: std.path.join(dir, "disk") }
+    let image = image_in(dir) ?? fail Refused { why: "the image ${w[0]} is damaged" }
+    if image.uefi { fail Refused { why: "${w[0]} starts from a firmware, and a recipe cannot go on from it" } }
+    Stage { name, image, disk: std.path.join(dir, "disk") }
 }
 
 priv fn stage_of(stages: Vec<Stage>, name: str) -> Option<u64> {

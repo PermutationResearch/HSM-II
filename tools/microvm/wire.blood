@@ -13,6 +13,7 @@ priv const SIZE: u8 = 122u8 // z: rows and columns
 priv const KILL: u8 = 107u8 // k: a signal; without one the command is killed
 priv const HOLD: u8 = 104u8 // h: to the guest: no more output for now
 priv const GO: u8 = 103u8 // g: to the guest: go on
+priv const SETUP: u8 = 109u8 // m: to the service of a system that a firmware started: how the machine is made
 priv const WAKE: u8 = 119u8 // w: to the guest: 32 random bytes, the time, the network address
 priv const READY: u8 = 121u8 // y
 priv const REFUSAL: u8 = 102u8 // f: why
@@ -128,6 +129,29 @@ priv fn wait(fds: [i32], wants: [u8], ms: i32) -> Vec<u8> needs { Machine } {
     let came: Vec<u8> = Vec.filled(fds.len(), 0u8)
     let _ = Machine.wait(fds, wants, mut came, ms)
     came
+}
+
+/// What the service of a system that a firmware started says first. A firmware
+/// writes its own screen to every console, this line too, before the system has
+/// it.
+priv const HELLO: str = "==microvm-service=="
+
+/// Passes over what comes on a line up to HELLO; false if it does not come.
+priv fn past_hello(from: i32, mut b: Inbox, ms: i64) -> bool needs { std.sys.Net, std.sys.Clock, Machine } {
+    let end = std.sys.Clock.wall().ns + ms * 1_000_000
+    let mark = std.bytes.of_str(HELLO)
+    while true {
+        while b.held.len() - b.at >= mark.len() {
+            let i = 0u64
+            while i < mark.len() && b.held[b.at + i] == mark[i] { i += 1u64 }
+            b.at += if i == mark.len() { mark.len() } else { 1u64 }
+            if i == mark.len() { return true }
+        }
+        let left = (end - std.sys.Clock.wall().ns) / 1_000_000
+        if left <= 0 { return false }
+        if wait([from], [TO_READ], std.num.min(left, 1000).to_i32())[0] != 0u8 && !hear(from, mut b) { return false }
+    }
+    false
 }
 
 /// The next frame, if it comes within `ms`.

@@ -8,12 +8,12 @@ here=$(cd "$(dirname "$0")" && pwd)
 out=$here/native/guest.inc
 # The web page and the code interpreter, as arrays of bytes in the program.
 page=$here/native/page.inc
-for part in "$here"/page/page.* "$here"/template/*.py "$here"/template/mcp-gateway "$here"/template/mcp-gateway/* "$here"/template/mcp-gateway/mcp_gateway/*.py "$0"; do
+for part in "$here"/page/page.* "$here"/template/*.py "$here"/template/*.sh "$here"/template/mcp-gateway "$here"/template/mcp-gateway/* "$here"/template/mcp-gateway/mcp_gateway/*.py "$0"; do
   if [[ ! $page -nt $part ]]; then
     # The sources of the template mcp-gateway, packed, as text.
     packed=$(mktemp -d)
     tar -czf - --exclude=__pycache__ -C "$here/template" mcp-gateway | base64 >"$packed/mcp_gateway_b64"
-    { (cd "$packed" && xxd -i mcp_gateway_b64) && (cd "$here/page" && xxd -i page.html && xxd -i page.js && xxd -i page.css) && (cd "$here/template" && xxd -i interpreter.py && xxd -i tls.py); } >"$page.new"
+    { (cd "$packed" && xxd -i mcp_gateway_b64) && (cd "$here/page" && xxd -i page.html && xxd -i page.js && xxd -i page.css) && (cd "$here/template" && xxd -i interpreter.py && xxd -i tls.py && xxd -i uefi.sh); } >"$page.new"
     rm -r "$packed"
     mv "$page.new" "$page"
     break

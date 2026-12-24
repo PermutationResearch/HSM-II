@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.blood/bin:$PATH"
 # The test machines have no xxd.
-for f in page/page.html page/page.js page/page.css template/interpreter.py template/tls.py; do
+for f in page/page.html page/page.js page/page.css template/interpreter.py template/tls.py template/uefi.sh; do
   n=${f#*/}
   n=${n/./_}
   echo "unsigned char ${n}[] = {$(od -An -v -tu1 "$f" | tr -s ' \n' ',' | sed 's/^,//;s/,$//')};"

@@ -39,6 +39,8 @@ pub struct Kind {
     /// less than this, in MiB; 0 for never.
     pub mem_target: u64 = 0
     pub kernel: str = ""
+    /// A firmware starts the disk's own system; `kernel` is not used.
+    pub uefi: bool = false
     /// The framework's name for this machine, in hex.
     pub mark: str = ""
     /// The snapshot it was made from.
@@ -177,7 +179,9 @@ priv fn raise(dir: str, name: str, me: str) needs { Stay } fails { Refused, std.
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true, detached: true })?
     let up = false
     let gone = false
-    let end = std.sys.Clock.wall().ns + 60_000_000_000
+    // A system that a firmware starts takes longer than our own kernel.
+    let slow = match kind_in(dir) { .Some(k) => k.uefi, .None => false }
+    let end = std.sys.Clock.wall().ns + if slow { 360_000_000_000 } else { 60_000_000_000 }
     while !up && !gone && std.sys.Clock.wall().ns < end {
         if call(std.path.join(dir, "line")) is .Some(line) { leave(line); up = true; continue }
         let over = try child.wait_within(10_000_000u64)
@@ -186,7 +190,7 @@ priv fn raise(dir: str, name: str, me: str) needs { Stay } fails { Refused, std.
     if !up {
         std.sys.IoChild.abort(move child)
         let said: Option<str> = try std.sys.Fs.read_text(trouble)
-        fail Refused { why: said ?? if gone { "the machine's keeper stopped while starting it" } else { "the machine did not start within a minute" } }
+        fail Refused { why: said ?? if gone { "the machine's keeper stopped while starting it" } else { "the machine did not start within ${if slow { "six minutes" } else { "a minute" }}" } }
     }
     match child.detach() {
         .Ok(_) => {},

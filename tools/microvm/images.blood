@@ -14,6 +14,8 @@ pub struct Image {
     pub user: str = ""
     pub entry: Vec<str> = []
     pub command: Vec<str> = []
+    /// It has a partition table and starts from a firmware.
+    pub uefi: bool = false
 }
 
 priv fn images() -> str needs { std.sys.Env } { std.path.join(main_home(), "images") }
@@ -350,6 +352,8 @@ priv fn from_image(name: str, mut k: Kind) needs { Stay } fails { Refused } {
     let i = image_in(dir) ?? fail Refused { why: "there is no image $name" }
     k.disk = std.path.join(dir, "disk")
     k.own_disk = true
+    if k.uefi && !i.uefi { fail Refused { why: "$name was not built with --boot-mode uefi" } }
+    k.uefi = i.uefi
     k.env = i.env.clone()
     k.user = i.user.clone()
     if i.folder != "/" { k.place = i.folder.clone() }

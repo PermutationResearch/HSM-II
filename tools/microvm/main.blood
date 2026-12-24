@@ -124,6 +124,8 @@ priv enum Command {
         bucket: Vec<str>,
         @cli.Command(help: "While it has nothing to do, give back memory down to what it uses, but keep this much in MiB; 0 for never", long: "mem-target", default: "0")
         mem_target: u64,
+        @cli.Command(help: "linux: the guest kernel; uefi: a firmware starts the system of the disk", long: "boot-mode", default: "linux")
+        boot_mode: str,
     },
     /// Run a command in a machine that stays; a paused one goes on first.
     Exec {
@@ -225,8 +227,10 @@ priv enum Command {
         start: Option<str>,
         @cli.Command(help: "Save it once this succeeds")
         ready: Option<str>,
+        @cli.Command(help: "linux, or uefi: make the image one that a firmware starts", long: "boot-mode", default: "linux")
+        boot_mode: str,
     },
-    /// Build one of the known templates: base, code-interpreter-v1, desktop, ubuntu-systemd or mcp-gateway.
+    /// Build one of the known templates: base, code-interpreter-v1, desktop, ubuntu-systemd, mcp-gateway, debian-uefi or alpine-uefi.
     Template {
         @cli.Command(positional: true)
         name: str,
@@ -234,6 +238,16 @@ priv enum Command {
         from: Option<str>,
         @cli.Command(help: "Only print its recipe")
         print: bool,
+    },
+    /// Make a disk that a firmware starts, from a root filesystem and an EFI
+    /// system partition (template/uefi.sh makes the latter).
+    UefiDisk {
+        @cli.Command(positional: true)
+        root: str,
+        @cli.Command(positional: true)
+        esp: str,
+        @cli.Command(positional: true)
+        out: str,
     },
     /// The images here.
     Images {
@@ -451,9 +465,9 @@ priv fn run(command: Command) -> u8 needs { Serving, std.sys.Dns } fails { Refus
             begin(name, k, me)?
             return exec(name, o, input, if terminal { 0u32 } else { seconds }, me)?
         },
-        .Start { name, dir, rw, share, disk, image, own_disk, net, cpus, memory, from, idle, minutes, seconds, at_end, tag, count, volume, bucket, mem_target } => {
+        .Start { name, dir, rw, share, disk, image, own_disk, net, cpus, memory, from, idle, minutes, seconds, at_end, tag, count, volume, bucket, mem_target, boot_mode } => {
             let life = life_of(minutes, seconds, at_end, tag, volume, from ?? image ?? "")?
-            start_some(name, count, Wish { dir: dir.clone(), rw, share: share.clone(), disk: disk.clone(), image: image.clone(), own_disk, net, cpus, memory, from: from.clone(), volume: volume.clone(), bucket: bucket.clone(), mem_target }, life, idle, me)?
+            start_some(name, count, Wish { dir: dir.clone(), rw, share: share.clone(), disk: disk.clone(), image: image.clone(), own_disk, net, cpus, memory, from: from.clone(), volume: volume.clone(), bucket: bucket.clone(), mem_target, uefi: uefi_mode(boot_mode)? }, life, idle, me)?
         },
         .Exec { name, env, folder, user, root, input, terminal, detach, seconds, words } => {
             let o = order_of(words, env, folder, if root { "root" } else { user ?? "" }, terminal)?
@@ -479,14 +493,19 @@ priv fn run(command: Command) -> u8 needs { Serving, std.sys.Dns } fails { Refus
         .Publish { name } => publish(name)?,
         .Fetch { name } => if !fetch_published(name)? { fail Refused { why: "the store has no template $name" } },
         .Pull { image, name, size } => pull(image, name ?? name_from(image), size, me, "")?,
-        .Build { dir, name, file, arg, target, size, fresh, start, ready } => {
+        .Build { dir, name, file, arg, target, size, fresh, start, ready, boot_mode } => {
             if (start is .Some(_)) != (ready is .Some(_)) { fail Refused { why: "--start and --ready go together" } }
+            let firmware = uefi_mode(boot_mode)?
+            if firmware && start is .Some(_) { fail Refused { why: "--start saves a machine's memory, which is not done for --boot-mode uefi here" } }
             build(Build { context: dir.clone(), file: match file { .Some(f) => f.clone(), .None => std.path.join(dir, "Dockerfile") }, args: arg.clone(), target: std.text.lower(target ?? ""), size, fresh, me: me.clone() }, name)?
+            if firmware { make_bootable(named(images(), name)?, me)? }
             if start is .Some(s) { made_ready(name, name, s, ready ?? "", me, false)? }
         },
+        .UefiDisk { root, esp, out } => uefi_disk(root, esp, out)?,
         .Template { name, from, print } => {
             if print { std.sys.Stdio.write_out(builtin_recipe(name))? } else {
                 build_builtin(name, match from { .Some(f) => f.clone(), .None => "" }, me)?
+                if name.ends_with("-uefi") { make_bootable(named(images(), name)?, me)? }
                 // The interpreter is running in every sandbox made from it.
                 if name == "code-interpreter-v1" { made_ready(name, name, "python3 /opt/microvm/interpreter.py", "curl -sf http://127.0.0.1:49999/health", me, true)? }
                 // The desktop is up in every sandbox made from it, on port 6080.
@@ -630,4 +649,10 @@ priv fn user_command(what: str, words: Vec<str>) needs { Stay } fails { Refused,
         "delete" => remove_user(email)?,
         _ => fail Refused { why: "say create, add, default, list or delete" },
     }
+}
+
+priv fn uefi_mode(text: str) -> bool fails { Refused } {
+    if text == "uefi" { return true }
+    if text != "linux" { fail Refused { why: "--boot-mode is linux or uefi" } }
+    false
 }
