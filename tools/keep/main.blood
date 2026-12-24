@@ -53,7 +53,7 @@ priv fn run(all: [str], me: str) -> u8 needs { Keep, pty.PtySys, std.sys.Stdio, 
 
 pub fn main() -> u8 needs { std.sys.Host } {
     let me = provide { std.os.Libc } { std.os.self_path() ?? "keep" }
-    provide { std.os.Libc, std.os.KqueueSys, pty.PtySys } { try { run(std.os.args(), me)? } catch {
+    provide { std.os.Libc, std.os.KqueueSys, std.os.EpollSys, std.sys.ProcSys, pty.PtySys } { try { run(std.os.args(), me)? } catch {
         Failed { why } => { std.sys.Stdio.eprintln("keep: $why"); 1u8 },
         std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("keep: $path: ${kind.message()}"); 1u8 },
     } }

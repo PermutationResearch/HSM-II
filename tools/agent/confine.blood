@@ -146,6 +146,75 @@ priv fn rules(network: Network, looking: bool, also: u64) -> str {
     "$fixed$own$reach"
 }
 
+/// The same limits on Linux, for bubblewrap. It cannot refuse a file by its
+/// name, so the places people keep private things in are hidden whole, and
+/// only what the work needs is shown again. `.Local` reaches only servers that
+/// the command itself started.
+priv fn Shop.walls(s: Shop, home: str, terminal: bool) -> Vec<str> needs { Machine } {
+    let out: Vec<str> = ["--die-with-parent", "--unshare-all", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/run"]
+    // Without this a command could type into the terminal we run in. One with a
+    // terminal of its own has only that one to type into, and needs it.
+    if !terminal { out.push("--new-session") }
+    if s.network is .All { for a in ["--share-net", "--ro-bind-try", "/run/systemd/resolve", "/run/systemd/resolve"] { out.push(a.clone()) } }
+    let hidden: Vec<str> = ["/tmp", "/var/tmp"]
+    let own = std.sys.Fs.resolve(home) ?? ""
+    if !own.is_empty() && own != "/" { hidden.push(own) }
+    for h in hidden { out.push("--tmpfs"); out.push(h.clone()) }
+    let shown: Vec<str> = []
+    for p in std.text.split(std.sys.Env.var("PATH") ?? "", ":") {
+        if p.starts_with("/") && under(p, hidden) { shown.push(p.clone()) }
+    }
+    // A checkout borrows the objects of its source. Only a folder of Git
+    // objects is shown: an agent may have written this line itself.
+    let lines = std.sys.Fs.read_text(std.path.join(s.root, ".git/objects/info/alternates")) ?? ""
+    for line in std.text.split(lines, "\n") {
+        let real = std.sys.Fs.resolve(line) ?? continue
+        if real.ends_with("/.git/objects") { shown.push(real) }
+    }
+    for p in shown { for a in ["--ro-bind-try", p.clone(), p.clone()] { out.push(a.clone()) } }
+    for a in [if s.looking { "--ro-bind" } else { "--bind" }, s.root.clone(), s.root.clone(), "--bind", s.scratch.clone(), s.scratch.clone()] { out.push(a.clone()) }
+    let changing: Vec<str> = []
+    if !s.looking {
+        for a in s.also { out.push("--bind"); out.push(a.clone()); out.push(a.clone()) }
+        changing.push(s.root.clone())
+        for a in s.also { changing.push(a.clone()) }
+    }
+    for folder in changing {
+        // Git runs what these say, later and without these limits. `.git` is
+        // mounted on itself so that it cannot be swapped for another.
+        let git = std.path.join(folder, ".git")
+        for a in ["--bind-try", git.clone(), git.clone()] { out.push(a.clone()) }
+        for name in ["hooks", "config", "objects/info"] {
+            let p = std.path.join(git, name)
+            for a in ["--ro-bind-try", p.clone(), p] { out.push(a.clone()) }
+        }
+    }
+    // A device mounted like this cannot be opened, moved or removed.
+    let places = changing.clone()
+    if s.looking { places.push(s.root.clone()) }
+    for p in secrets_in(places) { for a in ["--ro-bind-try", "/dev/null", p.clone()] { out.push(a.clone()) } }
+    for h in hidden { out.push("--remount-ro"); out.push(h.clone()) }
+    out.push("--")
+    out
+}
+
+/// The `.env` files in these folders, but not the examples of one. Nothing is
+/// left out, or a command could move one to where we do not look.
+priv fn secrets_in(folders: [str]) -> Vec<str> needs { Machine } {
+    let cmd = std.sys.command("/usr/bin/find")
+    for f in folders { std.sys.arg(mut cmd, f) }
+    for a in ["-type", "f", "(", "-name", ".env", "-o", "-name", ".env.*", ")", "!", "-name", "*.example", "!", "-name", "*.sample", "!", "-name", "*.template", "-print0"] { std.sys.arg(mut cmd, a) }
+    let got: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    let out: Vec<str> = []
+    if got is .Some(o) { for p in std.text.split(o.stdout, "\0") { if !p.is_empty() { out.push(p.clone()) } } }
+    out
+}
+
+priv fn under(path: str, folders: [str]) -> bool {
+    for f in folders { if path == f || path.starts_with("$f/") { return true } }
+    false
+}
+
 /// Runs a program confined to the shop, in it, for at most `seconds`. It gets
 /// none of our environment, which may hold keys.
 pub fn Shop.run(s: Shop, words: [str], seconds: u64, terminal: bool = false) -> Ran needs { Machine } fails { Failed } {
@@ -155,13 +224,20 @@ pub fn Shop.run(s: Shop, words: [str], seconds: u64, terminal: bool = false) -> 
 
 /// The program with its limits around it, and around those a terminal if it
 /// wants one: inside, it could open the terminals of others.
-pub fn Shop.confined(s: Shop, words: [str], terminal: bool) -> std.sys.Command needs { std.sys.Env } {
+pub fn Shop.confined(s: Shop, words: [str], terminal: bool) -> std.sys.Command needs { Machine } {
     let home = std.sys.Env.var("HOME") ?? ""
-    let cmd = std.sys.command(if terminal { "/usr/bin/script" } else { "/usr/bin/sandbox-exec" })
-    if terminal { for a in ["-q", "/dev/null", "/usr/bin/sandbox-exec"] { std.sys.arg(mut cmd, a) } }
-    for a in ["-p", rules(s.network, s.looking, s.also.len()), "-D", "ROOT=${s.root}", "-D", "SCRATCH=${s.scratch}", "-D", "HOME=$home"] { std.sys.arg(mut cmd, a) }
-    for k in 0..s.also.len() { std.sys.arg(mut cmd, "-D"); std.sys.arg(mut cmd, "ALSO$k=${s.also[k]}") }
-    for w in words { std.sys.arg(mut cmd, w) }
+    let all: Vec<str> = []
+    if std.os.linux() {
+        all.push("/usr/bin/bwrap")
+        for a in s.walls(home, terminal) { all.push(a.clone()) }
+    } else {
+        for a in ["/usr/bin/sandbox-exec", "-p", rules(s.network, s.looking, s.also.len()), "-D", "ROOT=${s.root}", "-D", "SCRATCH=${s.scratch}", "-D", "HOME=$home"] { all.push(a.clone()) }
+        for k in 0..s.also.len() { all.push("-D"); all.push("ALSO$k=${s.also[k]}") }
+    }
+    for w in words { all.push(w.clone()) }
+    if terminal { all = in_terminal(all) }
+    let cmd = std.sys.command(all[0])
+    for k in 1..all.len() { std.sys.arg(mut cmd, all[k]) }
     std.sys.in_dir(mut cmd, s.root)
     let env: Vec<str> = ["TMPDIR=${s.scratch}", "HOME=$home", "SHELL=/bin/bash", "TERM=dumb", "GIT_TERMINAL_PROMPT=0", "GIT_PAGER=cat", "PAGER=cat", "NO_COLOR=1"]
     for name in ["PATH", "USER", "LOGNAME", "LANG", "LC_ALL"] {
@@ -169,6 +245,19 @@ pub fn Shop.confined(s: Shop, words: [str], terminal: bool) -> std.sys.Command n
     }
     cmd.env = .Some(env)
     cmd
+}
+
+/// `script` gives a program a terminal. On Linux it wants one line for a shell.
+priv fn in_terminal(words: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = ["/usr/bin/script"]
+    if std.os.linux() {
+        let line = std.text.join([ "'${std.text.replace(w, "'", "'\\''")}'" for w in words ], " ")
+        for a in ["-qefc", line, "/dev/null"] { out.push(a.clone()) }
+    } else {
+        for a in ["-q", "/dev/null"] { out.push(a.clone()) }
+        for w in words { out.push(w.clone()) }
+    }
+    out
 }
 
 priv fn watch(cmd: std.sys.Command, seconds: u64) -> Ran needs { Machine } fails { std.sys.IoError } {

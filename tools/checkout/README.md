@@ -27,6 +27,7 @@ what we use `ovnfs` for.
 - **Copies share storage.** Files are cloned with macOS `clonefile`, so a copy
   uses new space only for what is changed in it. There is no background service
   and no network mount. The folder and the checkouts must be on one APFS disk.
+  On Linux the files are copied, so a checkout takes as much space as the folder.
 - **You get the files as they are**, with edits not yet committed, and package
   folders such as `node_modules`. Other ignored files stay behind unless you ask
   for them: `--with target`.
@@ -38,6 +39,8 @@ what we use `ovnfs` for.
 - **`apply` is a three-way merge** against the folder as it is at that moment.
   If anything conflicts, nothing is written to the folder. The conflict markers
   go in the checkout, to be resolved there before `apply` runs again.
+- `apply` needs Git 2.50 or newer. Older versions follow renames in this merge
+  and cannot be told not to.
 - `apply` never carries package folders, ignored files, or `.beads`.
 
 ## Snapshots and forks

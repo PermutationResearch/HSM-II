@@ -237,6 +237,8 @@ priv fn work(name: str, given: Saved, again: bool, limits: Limits, me: str) -> u
     let why: str = ""
     let round: u64 = 0
     let settled = passed
+    // A check that passed from the start says nothing about a run that changed nothing.
+    let idle = false
     // What the second model holds against it, and which change it saw.
     let doubts: str = ""
     let judged: str = ""
@@ -257,6 +259,16 @@ priv fn work(name: str, given: Saved, again: bool, limits: Limits, me: str) -> u
         // Its own word is not evidence.
         let ran = shop.check(name, j, until)?
         passed = ran.code == 0
+        if passed && !again && first.code == 0 && checkout(["diff", name.clone(), "--patch"])?.is_empty() {
+            passed = false
+            let twice = idle
+            idle = true
+            if !turn.trouble.is_empty() { why = turn.trouble.clone(); break }
+            if twice { why = "it changed nothing"; break }
+            prompt = "You have changed nothing, and the check passed before you began, so the task is not done. Use the tools to reproduce the problem, then change the files."
+            continue
+        }
+        idle = false
         if passed {
             why = turn.trouble.clone()
             if j.second.is_empty() { break }
@@ -300,6 +312,8 @@ priv fn work(name: str, given: Saved, again: bool, limits: Limits, me: str) -> u
     std.sys.Stdio.eprintln("log:     ${shop.log}")
     if passed {
         std.sys.Stdio.eprintln("check passed: ${j.check}\napply:   checkout apply $name")
+    } else if idle {
+        std.sys.Stdio.eprintln("nothing was changed, so the check shows nothing: ${j.check}\nresume:  code-agent resume $name")
     } else {
         std.sys.Stdio.eprintln("check FAILED: ${j.check}\nresume:  code-agent resume $name")
     }

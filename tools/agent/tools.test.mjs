@@ -74,7 +74,7 @@ test("a shell remembers its folder, variables and functions", async (t) => {
   const r = await s.call("bash", { command: "f $A; pwd" });
   assert.equal(r.text, `F1\n${s.src}/in\n`);
   assert.match((await s.call("bash", { command: "exit 3" })).text, /\[exit 3\]/);
-  assert.match((await s.call("bash", { command: "tty", terminal: true })).text, /\/dev\/tty/);
+  assert.match((await s.call("bash", { command: "tty", terminal: true })).text, /\/dev\/(tty|console)/);
 });
 
 test("a job goes on, takes text, is waited for, and ends with its owner", async (t) => {

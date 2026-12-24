@@ -311,7 +311,7 @@ test("the list of steps is shown; notes and the rest of the desk are out of the 
   const r = await l.pipe("a\n/todo\n");
   assert.match(r.out, /✓ dig\n {2}▸ plant/);
   assert.equal(last(l, 3), "- remember me\n");
-  assert.match(last(l, 4), /not permitted/);
+  assert.match(last(l, 4), /not permitted|Read-only/);
 });
 
 test("a fleeting chat leaves nothing, an export can be a page, /context shows shares", async (t) => {

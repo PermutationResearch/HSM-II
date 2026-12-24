@@ -17,7 +17,7 @@ Keyword and exact search work immediately. Search by meaning needs vectors from 
 
 While vectors are being computed, a search waits for the pieces before it and takes about 0.8 seconds in all. If a loaded model has not answered after 2 seconds, a default search ranks by words only and says so. `--mode vector` waits for its answer.
 
-It builds on macOS, where it uses the SQLite that comes with the system.
+It builds on macOS, where it uses the SQLite that comes with the system, and on Linux, where it needs `clang` and SQLite's development files (`libsqlite3-dev` on Debian).
 
 ## Use from an agent
 
