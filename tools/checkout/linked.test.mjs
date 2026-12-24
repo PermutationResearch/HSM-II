@@ -3,11 +3,19 @@
 
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
 import { test } from "node:test";
-import { BIN, mountTable, remoteLab, runningFor } from "./lab.mjs";
+import { BIN, mountTable, remoteLab, runningFor, slam } from "./lab.mjs";
 
 const until = async (what, check) => {
   for (let n = 0; n < 100; n++) {
@@ -156,6 +164,13 @@ test("the link that send keeps ends when its state folder goes", async (t) => {
   const linked = () => running().some((line) => line.includes(" link-serve "));
   for (let i = 0; i < 100 && !linked(); i++) await new Promise((done) => setTimeout(done, 100));
   assert.ok(linked(), "no link was kept");
+  // Its door, which the other machine's Git is carried to, takes clients that leave.
+  const door = join(state, "c", "far.sock");
+  for (let i = 0; i < 100 && !existsSync(door); i++)
+    await new Promise((done) => setTimeout(done, 100));
+  await slam({ path: door });
+  await new Promise((done) => setTimeout(done, 1000));
+  assert.ok(linked(), "the link ended");
   rmSync(state, { recursive: true, force: true });
   for (let i = 0; i < 300 && running().length; i++)
     await new Promise((done) => setTimeout(done, 100));

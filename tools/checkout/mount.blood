@@ -173,7 +173,8 @@ pub fn Places.client_command(p: Places, what: str) -> str needs { Disk } fails {
     let from = "$host:/$what/${p.ticket(what)?} FOLDER"
     let read_only = what.starts_with("snap:")
     let ro = if read_only { ",ro" } else { "" }
-    "macOS:  mount_nfs -o ${mount_options(at.port(), read_only, 1)} $from\nLinux:  mount -t nfs -o vers=3,tcp,port=${parts[1]},mountport=${parts[1]},nolock,soft$ro $from"
+    let port = at.port()
+    "macOS:  mount_nfs -o ${mount_options(port, read_only, 1)} $from\nLinux:  mount -t nfs -o vers=3,tcp,port=$port,mountport=$port,nolock,soft$ro $from\nNFSv4:  mount -t nfs4 -o vers=4.0,port=$port,soft$ro $from"
 }
 
 /// Mounts a checkout or `snap:ID` at `dir`, which must be empty.
@@ -322,14 +323,13 @@ pub fn Places.unmount(p: Places, dir: str) needs { Disk } fails { Refused, std.s
 /// server takes the note away when it starts.
 pub fn Places.refused(p: Places) -> str { std.path.join(p.serve_dir(), "refused") }
 
-/// Unmounts these before the server ends, which ends a FUSE mount and what is
-/// open in it. As ovnfs does, one in use stops us the first time it is asked.
+/// Unmounts these before the server ends. As ovnfs does, one in use stops us
+/// the first time it is asked, and is forced the second.
 priv fn Places.let_go(p: Places, dirs: Vec<str>) needs { Disk } fails { Refused, std.sys.IoError } {
     let forced = kind_of(p.refused()) is .Some(_)
-    let by_fuse = fused()?
     let gone: Vec<str> = []
     for dir in dirs {
-        if forced || !by_fuse.contains(dir) { p.detach(dir)?; continue }
+        if forced { p.detach(dir)?; continue }
         let done: Option<()> = try p.detach(dir, false)
         if done is .None {
             // Those already taken off go back.
@@ -356,7 +356,7 @@ priv fn Places.detach(p: Places, at: str, force_too: bool = true) needs { Disk }
         if done is .Ok(out) { trouble = std.text.trim(out.stderr) }
         if !is_mounted(at)? { trouble = ""; break }
     }
-    if !trouble.is_empty() { fail Refused { why: "cannot unmount $at: $trouble", exit: 1 } }
+    if is_mounted(at)? { fail Refused { why: "cannot unmount $at: ${if trouble.is_empty() { "umount did not run" } else { trouble }}", exit: 1 } }
     p.end_smb(at)?
 }
 

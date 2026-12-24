@@ -336,7 +336,9 @@ pub fn Places.share(p: Places, what: str, writable: bool) needs { Disk, std.sys.
             up = listening(sock)
             if up { break }
         }
-        if !up { fail Refused { why: "the share did not start; see $log", exit: 1 } }
+        // It listens before it serves: see that it is still there a moment later.
+        if up { std.sys.Clock.sleep(std.time.millis(300)) }
+        if !up || free(held) { fail Refused { why: "the share did not start; see $log", exit: 1 } }
     }
     say(sock)?
     std.sys.Stdio.eprintln("$what is served over remote-fs${if writable { "" } else { ", read-only" }} until it is removed or `serve stop`")
@@ -368,13 +370,14 @@ pub fn Places.share_serve(p: Places, what: str, writable: bool) needs { Disk, st
         for i in 0..ready.len() {
             let token = ready[i].token.raw
             if token == LISTENER {
-                let client = std.sys.Unix.accept(listener)?
+                let .Some(client) = accepted(try std.sys.Unix.accept(listener)) else { continue }
                 // Only whoever runs this may connect.
                 let peer = try std.sys.Unix.peer(client)
                 let known = match peer { .Ok(p) => me == .Some(p.uid()), .Err(_) => false }
                 if !known { std.sys.Net.close_quiet(move client); continue }
                 let fd = std.os.into_raw(move client)
-                std.sys.Poll.register(mut poll, fd, std.sys.Token { raw: fd.to_i64().to_u64() }, std.sys.Interest.of(.Readable))?
+                let added = try std.sys.Poll.register(mut poll, fd, std.sys.Token { raw: fd.to_i64().to_u64() }, std.sys.Interest.of(.Readable))
+                if added is .Err(_) { std.sys.Net.close_quiet(std.os.from_raw(fd)); continue }
                 conns.insert(fd, std.bytes.Bytes.new())
                 continue
             }

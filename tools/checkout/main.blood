@@ -70,6 +70,10 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
         // It died: what is mounted would answer nothing until it is back.
         if !(c.command is .Stop) { p.revive()? }
     }
+    // And once it is done, so that it sees what was changed: NFSv4 clients
+    // hold delegations of files.
+    let asks = !(c.command is .Serve { .. }) && !(c.command is .Ctl { .. })
+    defer { if asks { let _ = p.control("flush") } }
     match c.command {
         .Version | .Help { .. } => {},
         .Update { check } => p.update(check)?,
@@ -89,8 +93,9 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
         .Stop => { return p.serve_command("stop", p.memory, c.json)? },
         .Restart => { return p.serve_command("restart", p.memory, c.json)? },
         .Ctl { op, arg } => {
-            // The four requests of this server take a word; all else is JSON.
-            let plain = (op == "status" || op == "limit" || op == "drop" || op == "stop") && !(arg is .Some(a) && a.starts_with("{"))
+            // Three requests of this server take a word; all else is JSON. `stop` is
+            // one of those: as in ovnfs it unmounts, and refuses a mount in use.
+            let plain = (op == "status" || op == "limit" || op == "drop") && !(arg is .Some(a) && a.starts_with("{"))
             if op == "run" { return p.admin_run(arg ?? "{}")? }
             if op == "subscribe" && (arg ?? "{}") == "{}" { p.subscribe()? }
             else if plain { say(p.ctl(op, arg)?)? } else {

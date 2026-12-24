@@ -188,12 +188,14 @@ files come over the link as before (`upstream.log` there says why). With
     checkout mount c ~/mnt --proto fuse       on Linux: by FUSE, not NFS
     checkout unmount ~/mnt
 
-`serve` is an NFSv3 server written in Blood. It listens on 127.0.0.1 only, on a
+`serve` is an NFSv3 and NFSv4.0 server written in Blood. It listens on 127.0.0.1 only, on a
 port it is given, and `mount` starts it when it is not running. Mounting uses
 macOS's own `mount_nfs` as you, without `sudo`, into an empty folder of yours.
-`serve stop` unmounts everything. A FUSE mount ends with its server, so where one
-is in use, `stop` and `restart` refuse the first time and force when asked again,
-as ovnfs does. `serve restart` replaces the server under the
+`serve stop` unmounts everything. Where a mount is in use it refuses the first
+time and forces when asked again, as ovnfs does; `ctl stop` does the same. On
+Linux an NFS mount in use stays until what is open is closed, since `umount -f`
+does no more there; ovnfs does the same. A FUSE mount ends with its server, so
+`restart` asks twice for one too. `serve restart` replaces the server under the
 mounts, and they stay. **So does a server that was killed**: the next one takes
 its port and answers the same file handles, so an NFS mount stays where it is
 and a file open in it stays open; what reads or writes meanwhile waits. If the
@@ -304,6 +306,20 @@ mount still needs a ticket, which works once. `serve restart` without
 **NFS has no passwords and encrypts nothing.** Whoever is at a listed address,
 or can pass for it on the network, can read what is served, and change it.
 Use it only on a network you trust; `serve` warns when you do.
+
+## NFSv4.0
+
+The same port also answers NFSv4.0, for clients that ask for it; `mount` and
+`new` use NFSv3, as ovnfs's do. `checkout ticket NAME` prints the command:
+
+    mount -t nfs4 -o vers=4.0,port=PORT,soft 127.0.0.1:/NAME/TICKET DIR
+
+It keeps open files and byte-range locks, and may hand a client a file to cache
+(a read delegation), which it asks back when the file is changed by NFSv3, FUSE
+or a `checkout` command. Locks and opens are lost when the server restarts; the
+client then opens its files again. It refuses, as ovnfs does, share
+reservations, named attributes and minor versions other than 0. Unlike ovnfs it
+also refuses hard links, FIFOs and sockets, and one mount shows one checkout.
 
 ## Holding small writes
 
@@ -535,8 +551,6 @@ are.
   work for your own machines.
 - `share --kernel`, for ovnfs's own guest kernel driver.
 - WinFsp: it is Windows only, and `checkout` does not run there.
-- NFSv4.0: ovnfs answers it too, for clients other than its own mounts, which
-  are NFSv3 as ours are.
 - No releases are published: `update` takes them from where you put them.
 - On Linux it builds only with Blood's Linux branch, `feat/blood-port-linux`, and
   a copy copies the data, where macOS shares it.

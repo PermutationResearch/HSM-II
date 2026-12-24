@@ -23,6 +23,21 @@ pub fn close_socket(fd: i32) needs { std.sys.Net } {
     std.sys.Net.close_quiet(move f)
 }
 
+/// The client a door gave. One that has gone again is passed over, never a
+/// reason to end: macOS says so by failing `accept` itself. The wait keeps a
+/// door that fails for good, with no file numbers left, from being tried
+/// without pause.
+pub fn accepted(move got: Result<std.os.Fd, std.sys.IoError>) -> Option<std.os.Fd> needs { Disk, std.sys.Stdio } {
+    match move got {
+        .Ok(client) => .Some(move client),
+        .Err(e) => {
+            std.sys.Stdio.eprintln("a connection was lost: ${e.kind.message()}")
+            std.sys.Clock.sleep(std.time.millis(50))
+            .None
+        },
+    }
+}
+
 /// Makes a socket ours to poll, and gives its number.
 pub fn adopt(move f: std.os.Fd, mut poll: std.sys.Poller, mut sides: Map<i32, Side>) -> i32 needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     let fd = std.os.into_raw(move f)

@@ -92,8 +92,9 @@ pub fn relay(listen: str) needs { Disk, std.sys.Poll, std.sys.Stdio, std.os.Libc
         for i in 0..ready.len() {
             let token = ready[i].token.raw
             if token == DOOR {
+                let .Some(client) = accepted(try std.sys.Net.accept(tcp)) else { continue }
                 let got = try {
-                    let fd = adopt(std.sys.Net.accept(tcp)?, mut poll, mut sides)?
+                    let fd = adopt(move client, mut poll, mut sides)?
                     hall.lines.insert(fd, std.bytes.Bytes.new())
                 }
                 if got is .Err(_) { std.sys.Stdio.eprintln("a connection was lost") }

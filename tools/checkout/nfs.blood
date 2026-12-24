@@ -19,6 +19,8 @@ pub struct Share {
     /// Where one-time mount tickets are left.
     pub tickets: str
     pub state: str
+    /// What NFSv4 keeps about its clients.
+    pub v4: V4
 }
 
 priv const STALE: u32 = 70
@@ -26,11 +28,11 @@ priv const NOTSUPP: u32 = 10004
 priv const ROFS: u32 = 30
 
 /// NFS numbers errors as the BSDs do, and so does macOS.
-priv fn status_of(code: i32) -> u32 {
+pub fn status_of(code: i32) -> u32 {
     if code == std.os.ENOTEMPTY { 66 } else if code > 0 && code <= 30 { code.to_i64().to_u64().to_u32() } else { 5 }
 }
 
-priv fn io_status(kind: std.sys.IoKind) -> u32 {
+pub fn io_status(kind: std.sys.IoKind) -> u32 {
     match kind {
         .NotFound => 2,
         .Denied => 13,
@@ -167,6 +169,24 @@ pub fn make(mut x: Export, dir: str, name: str, kind: u32, mode: u32, target: st
     path
 }
 
+/// Up to `want` bytes of a file from `at`.
+pub fn Share.read_bytes(mut s: Share, x: Export, path: str, n: Node, at: u64, want: u64) -> std.bytes.Bytes needs { Disk } fails { Refused, std.sys.IoError } {
+    let data = std.bytes.Bytes.new()
+    if n.disk.is_empty() {
+        // A linked one asks the other machine for each, so only what is wanted.
+        if !x.linked { s.cache.ahead(x, path)? }
+        let all = s.cache.content(x.store, n.oid)?
+        if at < all.len() { data.push_bytes(all.view_of()[at..std.num.min(all.len(), at + want)]) }
+    } else if want > 0 && at < n.size {
+        let fd = std.sys.Fs.open(n.disk, .ReadNonBlockNoFollow)?
+        defer std.sys.Fs.close_quiet(move fd)
+        while data.len() < want {
+            if std.sys.Fs.read_at(fd, at + data.len(), want - data.len(), mut data)? == 0 { break }
+        }
+    }
+    data
+}
+
 /// Answers one NFS call. `a` holds the arguments, `out` gets the result.
 pub fn Share.nfs(mut s: Share, proc: u32, mut a: Xdr, mut out: std.bytes.Bytes) needs { Disk, std.sys.Stdio } fails { Garbled } {
     if proc == 0 { return }
@@ -262,19 +282,7 @@ priv fn Share.run_call(mut s: Share, mut x: Export, e: u32, proc: u32, path: str
             let want = std.num.min(a.u32()?.to_u64(), 1048576)
             let n = x.find(path) ?? return STALE
             if n.kind != FILE { return 22 }
-            let data = std.bytes.Bytes.new()
-            if n.disk.is_empty() {
-                // A linked one asks the other machine for each, so only what is wanted.
-                if !x.linked { s.cache.ahead(x, path)? }
-                let all = s.cache.content(x.store, n.oid)?
-                if at < all.len() { data.push_bytes(all.view_of()[at..std.num.min(all.len(), at + want)]) }
-            } else if want > 0 && at < n.size {
-                let fd = std.sys.Fs.open(n.disk, .ReadNonBlockNoFollow)?
-                defer std.sys.Fs.close_quiet(move fd)
-                while data.len() < want {
-                    if std.sys.Fs.read_at(fd, at + data.len(), want - data.len(), mut data)? == 0 { break }
-                }
-            }
+            let data = s.read_bytes(x, path, n, at, want)?
             put_u32(mut out, 0)
             put_post(mut out, s, mut x, e, path)
             put_u32(mut out, data.len().to_u32())
