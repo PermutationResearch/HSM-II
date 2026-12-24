@@ -838,6 +838,19 @@ priv enum Command {
         @cli.Command(short: "m")
         model: str = "",
     },
+    /// Reports of tools that misbehaved: list, clean, push.
+    Grievances {
+        @cli.Command(positional: true)
+        what: str = "list",
+        @cli.Command(short: "n", help: "How many, the newest first")
+        limit: u64 = 20,
+        @cli.Command(short: "t", help: "Only those about this tool")
+        tool: str = "",
+        @cli.Command(short: "j", help: "As JSON")
+        json: bool = false,
+        id: u64 = 0,
+        all: bool = false,
+    },
     /// The pictures published for models: status, doctor, probe, purge.
     Images {
         @cli.Command(positional: true)
@@ -1070,6 +1083,7 @@ priv fn run(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.S
             manage_kinds(if what.is_empty() { "list" } else { what.clone() }, if !dir.is_empty() { dir.clone() } else if project { std.path.join(std.sys.Fs.resolve(".")?, ".agent/agents") } else { "" }, force, json)?
         },
         .Shim { program, args } => start_shim(program, args)?,
+        .Grievances { what, limit, tool, json, id, all } => start_grievances(what, limit, tool, json, id, all)?,
         .Images { what, json, apply, all, dir, timeout, bind, ttl } => start_images_command(StartImages { what: what.clone(), json, apply, all, dir: dir.clone(), timeout, bind: bind.clone(), ttl: std.num.parse_f64(ttl) ?? 24.0, me: me.clone() })?,
         .Commit { push, dry_run, no_changelog, context, model } => start_commit(StartCommit { push, dry: dry_run, log: !no_changelog, context: context.clone(), model: model.clone(), me: me.clone() })?,
         .Clip { file, title, description, server, token } => start_clip(file, title, description, server, token)?,
@@ -1172,7 +1186,7 @@ priv fn read_args(args: Vec<str>) -> (Cli, Vec<str>) needs { std.sys.Fs } fails 
 
 priv fn stoppable(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, std.sys.Signals, std.os.Libc, std.sys.Random, std.sys.Net } fails { Failed, std.sys.IoError } {
     if c.command is .Sessions { what, .. } && one_of(["share", "record", "play"], what) { return run(c, me, natives)? }
-    if c.command is .Chat { .. } | .Tools { .. } | .Post { .. } | .Config { .. } | .Key { .. } | .Mcp { .. } | .Pack { .. } | .Job { .. } | .Hand { .. } | .BrowserKeep { .. } | .BrowserRelay { .. } | .McpShare { .. } | .MemoryWork { .. } | .Say { .. } | .Login { .. } | .Logout { .. } | .Voice { .. } | .Predict { .. } | .TinyModels { .. } | .Shell { .. } | .Gateway { .. } | .Broker { .. } | .Relay { .. } | .Stats { .. } | .Bench { .. } | .IfBench { .. } | .WmBench { .. } | .SizeBench { .. } | .Room { .. } | .Shim { .. } | .Images { .. } { return run(c, me, natives)? }
+    if c.command is .Chat { .. } | .Tools { .. } | .Post { .. } | .Config { .. } | .Key { .. } | .Mcp { .. } | .Pack { .. } | .Job { .. } | .Hand { .. } | .BrowserKeep { .. } | .BrowserRelay { .. } | .McpShare { .. } | .MemoryWork { .. } | .Say { .. } | .Login { .. } | .Logout { .. } | .Voice { .. } | .Predict { .. } | .TinyModels { .. } | .Shell { .. } | .Gateway { .. } | .Broker { .. } | .Relay { .. } | .Stats { .. } | .Bench { .. } | .IfBench { .. } | .WmBench { .. } | .SizeBench { .. } | .Room { .. } | .Shim { .. } | .Images { .. } | .Grievances { .. } { return run(c, me, natives)? }
     let watch = std.sys.Signals.open([.Int, .Term, .Hup])?
     defer { let _ = try std.sys.Signals.close(move watch) }
     let wanted = std.sync.Shared.new_atomic(false)
