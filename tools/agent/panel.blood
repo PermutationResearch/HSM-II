@@ -103,7 +103,7 @@ pub fn Talk.paged(t: Talk, text: str, v: View) needs { Machine, std.sys.Stdio } 
 pub fn Talk.scroll(t: Talk, v: View) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
     let out: str = ""
     for x in exchanges(t.name) {
-        let p = Paint { cols: std.num.min(columns(), 100) }
+        let p = Paint { look: md_look(t.set), cols: std.num.min(columns(), 100) }
         out.push("$BLUE› ${plain(x.asked)}$OFF\n\n${p.feed(x.said)}${p.end()}\n")
     }
     t.paged(out, v)?

@@ -270,6 +270,7 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
         let _ = try std.sys.Stdio.write_out("${full.enter()}\u{1b}[H\u{1b}[2J")
     }
     v.links = hyperlinks_on(t.set)?
+    v.look = md_look(t.set)
     v.urls = if t.set.value("tui", "showLinkUrl") is .Some(u) { u.as_bool() ?? true } else { true }
     v.rate_shown = t.set.yes("composer", "tokenRate")
     v.cache_marked = t.set.yes("display", "cacheMissMarker")
