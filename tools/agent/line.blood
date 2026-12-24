@@ -27,6 +27,13 @@ pub struct Line {
     priv begun: str = ""
     priv torn: str = ""
     priv undo: Vec<(str, u64)> = []
+    /// What may come next, and for which text that was thought.
+    pub offer: str = ""
+    pub offer_for: str = ""
+    /// What may be asked next, for the empty line.
+    pub next_ask: str = ""
+    /// Misspelt words, each followed by what it may have been.
+    pub wrong: Vec<Vec<str>> = []
 }
 
 priv const ESC: u8 = 27
@@ -199,6 +206,20 @@ pub fn Line.press(mut l: Line, name: str) -> Asked {
     .Nothing
 }
 
+/// Where the misspelt words stand, as words by themselves and not in a path.
+priv fn Line.wrong_places(l: Line) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    for w in l.wrong {
+        let k: u64 = 0
+        while place(l.text, w[0], k) is .Some(at) {
+            let end = at + w[0].len()
+            if (at == 0 || " \n\t(\"'[".contains(l.text[at - 1..at])) && (end == l.text.len() || l.kind(end) == 0 || l.kind(end) == 2 && (end + 1 == l.text.len() || l.kind(end + 1) == 0)) { out.push((at, end)) }
+            k = end
+        }
+    }
+    out
+}
+
 /// The rows to show, and where the cursor is in them.
 pub struct Rows { pub rows: Vec<str>, pub row: u64, pub col: u64 }
 
@@ -206,12 +227,17 @@ pub struct Rows { pub rows: Vec<str>, pub row: u64, pub col: u64 }
 /// mark in front.
 pub fn Line.rows(l: Line, cols: u64) -> Rows {
     let room = std.num.max(cols, 8) - 3
+    let bad = l.wrong_places()
+    let marked_now = false
     let out = Rows { rows: [], row: 0, col: 0 }
     let row: str = ""
     let wide: u64 = 0
     let k: u64 = 0
     while true {
         if k == l.at { out.row = out.rows.len(); out.col = wide + 2 }
+        let in_bad = false
+        for b in bad { if k >= b.0 && k < b.1 { in_bad = true } }
+        if in_bad != marked_now { row.push(if in_bad { "\u{1b}[4;31m" } else { "\u{1b}[24;39m" }); marked_now = in_bad }
         if k >= l.text.len() { break }
         let to = l.after(k)
         let c = l.text[k..to]

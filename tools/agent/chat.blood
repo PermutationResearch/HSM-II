@@ -245,7 +245,7 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
         let text: str = ""
         if t.first.is_empty() && next_post(t.mind.desk) is .Some(from) { t.first = from }
         if !t.first.is_empty() { text = t.first.clone(); t.first = ""; v.say("› ${plain(text)}\n")? } else if t.rounds > 0 && t.every == 0 && !t.broke { t.rounds -= 1; text = t.again_ask.clone(); v.say("› ${plain(text)}$DIM · ${t.rounds} more$OFF\n")? } else {
-            let got = if v.screen { type_line(mut line, typed, t.kept.root, t.mind.desk, commands, if t.every > 0 { next_at } else { 0 }, foot)? } else { match next_line(mut input)? { .Some(l) => Typed.Text { text: l.clone() }, .None => Typed.End } }
+            let got = if v.screen { type_line(mut line, typed, t.kept.root, t.mind.desk, commands, if t.every > 0 { next_at } else { 0 }, foot, t.mind.me, t.writing())? } else { match next_line(mut input)? { .Some(l) => Typed.Text { text: l.clone() }, .None => Typed.End } }
             match got {
                 .Text { text: said } => text = said.clone(),
                 .End => if v.screen && t.ext_stays(v)? { continue } else { break },
@@ -377,6 +377,7 @@ pub fn Talk.turn(mut t: Talk, text: str, mut v: View) needs { Machine, std.sys.S
     let k = knows_of(t.kept.root)
     let brief = "${if t.kept.brief.is_empty() { "" } else { "${summed(t.kept.brief)}\n\n" }}${if t.kept.other_way.is_empty() { "" } else { "[We also went another way from here, and left it. What came of it:]\n\n${t.kept.other_way}\n\n" }}"
     Addons.note("abort", "")
+    let _ = try std.sys.Fs.remove(std.path.join(t.mind.desk, "next"))
     let prompt: str = "$brief${t.recalled(text, mut v)?}${k.reminder()}${t.shop.crew_news()}${t.shop.job_news()}${if t.directing() { DIRECTING } else { "" }}${if t.shop.looking { PLANNING } else { "" }}$text${t.attached(text, v)?}${if std.text.lower(text).contains("orchestrate") && t.shop.may_use("crew") && t.shop.helpers.most > 0 { ORCHESTRATE } else { "" }}"
     tell("working", text, false)
     v.tells(Fed { kind: "ask", text: text.clone(), who: guest_of(t.mind.desk, text) })
@@ -427,7 +428,7 @@ pub fn Talk.turn(mut t: Talk, text: str, mut v: View) needs { Machine, std.sys.S
         .Err(e) => { v.rest()?; v.trouble = e.why.clone(); v.say("$RED${plain(e.why)}$OFF\n")?; v.tells(Fed { kind: "error", text: e.why.clone() }); tell("error", text, v.long()) },
     }
     append(std.path.join(t.mind.desk, "turns.jsonl"), "${std.json.encode(Exchange { asked: text.clone(), said: v.last.clone(), at, era })}\n")?
-    if !t.broke { t.memory_hears(text) }
+    if !t.broke { t.memory_hears(text); if v.screen && t.set.yes("chat", "predict") && !t.fleeting { memory_begin(t.mind.me, ["predict", t.name.clone()]) } }
     let _ = try std.sys.Fs.remove(std.path.join(t.mind.desk, "asking"))
     t.name_it(mut v)
     t.warn_of_cost(v)?
@@ -492,4 +493,10 @@ pub fn Talk.elsewhere(mut t: Talk, prompt: str, mut v: View) -> str needs { Mach
     if !turn.talk.is_empty() && turn.talk != t.kept.talk { t.kept.talk = turn.talk.clone(); t.kept.branch = false; t.settle()? }
     if !turn.trouble.is_empty() { fail Failed { why: turn.trouble } }
     if turn.cost > 0.0 && turn.cost < 0.001 { "under $$0.001" } else if turn.cost > 0.0 { "$$${std.text.fmt_f64_fixed(turn.cost, 3)}" } else { "" }
+}
+
+/// Help with writing is there unless it was turned off; correcting is not.
+priv fn Talk.writing(t: Talk) -> Help {
+    let spells = memory_yes(t.set, "chat", "spelling")
+    Help { on: spells || t.set.word("", "chat", "words", "auto") != "off", corrects: spells && t.set.yes("chat", "autocorrect"), emoji: memory_yes(t.set, "chat", "emoji") }
 }

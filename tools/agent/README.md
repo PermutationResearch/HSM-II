@@ -385,6 +385,25 @@ is kept. Known secrets are taken out first, but not every secret can be known.
   kinds; `/memory models` lists Hindsight's mental models.
 - `memory://ID` and `memory://root/MEMORY.md` can be read like files.
 
+### Help with writing
+
+In a terminal the next word stands dim behind the cursor; Right or End takes it.
+Misspelt words are underlined, and Tab after one offers others; code, paths and
+names are left alone. `:rocket` and Tab puts an emoji. All of this happens in a
+program beside the line, so no key waits for it.
+
+| Setting (`chat.`) | What it does                                                                                                         |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `words`           | `auto` (default), `own` for what you wrote before, `mac` for macOS's words, `model` for a small model, `off`         |
+| `words_model`     | The small model, `ollama/smollm2:135m` if not set                                                                    |
+| `spelling`        | On; macOS's own speller, or `aspell` or `hunspell` on Linux                                                          |
+| `autocorrect`     | Off; puts the likeliest word in place of a small mistake                                                             |
+| `predict`         | Off, as it costs a small request for each answer; shows what you may ask next in the empty line, Tab goes through it |
+| `emoji`           | On                                                                                                                   |
+
+`agent predict` shows what each way would go on with while you type, and
+`agent tiny-models` lists and downloads small models through Ollama.
+
 ### Hooks, tools of your own, and packs
 
 In `~/.config/agent/config.json`, never in a project:

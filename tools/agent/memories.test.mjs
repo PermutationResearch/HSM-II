@@ -15,7 +15,7 @@ import { createServer } from "node:http";
 import { once } from "node:events";
 import { join } from "node:path";
 import { test } from "node:test";
-import { lab } from "./chat-bench.mjs";
+import { BIN, lab } from "./chat-bench.mjs";
 
 /** A chat whose model answers `route(system, question, body)`; "ok" if that says nothing. */
 async function mind(t, config, route = () => undefined) {
@@ -186,8 +186,11 @@ test("a new chat begins with what fits, and one that goes on is not told again",
   l.set({ memory: { kind: "bank" } });
   const other = join(l.root, "other");
   mkdirSync(other);
-  const r = await l.pipe("/memory find tabs\n/quit\n", "--dir", other);
-  assert.ok(!r.out.includes("never spaces"));
+  const out = execFileSync(BIN, ["chat", other, "--url", l.url, "--model", "m"], {
+    env: l.env,
+    input: "/memory find tabs\n",
+  }).toString();
+  assert.match(out, /No relevant memories found/);
 });
 
 test("both scopes write to the project and find in the shared bank too", async (t) => {

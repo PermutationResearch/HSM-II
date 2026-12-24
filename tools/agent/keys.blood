@@ -22,8 +22,11 @@ priv fn next_line(mut input: std.bytes.Bytes) -> Option<str> needs { std.sys.Std
 /// What came of typing.
 priv enum Typed { Text { text: str }, End, Due, Picture, Editor, Find, Order { text: str } }
 
+/// Which help with writing the person wants.
+pub struct Help { pub on: bool, pub corrects: bool, pub emoji: bool }
+
 /// Lets the person type, starting with what came in during the last answer.
-priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, root: str, desk: str, commands: [str], due: i64, status: str) -> Typed needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { std.sys.IoError } {
+priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, root: str, desk: str, commands: [str], due: i64, status: str, me: str, help: Help) -> Typed needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { std.sys.IoError } {
     let tty: std.os.Fd = std.os.from_raw(1i32)
     defer { let _ = std.os.into_raw(move tty) }
     std.sys.Stdio.write_out("\u{1b}[?2004h")?
@@ -37,6 +40,15 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
     let offers: Vec<str> = []
     let turn: u64 = 0
     let files: Option<Vec<str>> = .None
+    // What the helper was last told, and whether it has answered.
+    let told: str = ""
+    let n: u64 = 0
+    let waits = false
+    let running = false
+    let nexts: Vec<str> = []
+    line.next_ask = ""
+    line.wrong = []
+    defer { let _ = try std.sys.Fs.remove(std.path.join(desk, "typing")) }
     while true {
         let size = try std.sys.Tty.winsize(tty)
         let (cols, high): (u64, u64) = match size { .Ok(s) if s.cols > 0 && s.rows > 0 => (s.cols.to_u64(), s.rows.to_u64()), _ => (80, 24) }
@@ -62,6 +74,7 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
                 let near = like(if word.starts_with("@") { files ?? [] } else { [c.clone() for c in commands] }, if word.starts_with("@") { word[1..word.len()].clone() } else { word.clone() })
                 for n in near { extra.push("  $DIM${plain(first_columns(n, cols - 3))}$OFF") }
             }
+            if help.emoji && offers.is_empty() && word.len() > 2 && word.starts_with(":") { for e in EMOJI { if e.starts_with(word) && extra.len() < 6 { extra.push("  $DIM$e$OFF") } } }
             for k in 0..offers.len() { extra.push(if k + 1 == turn { "› ${plain(first_columns(offers[k], cols - 3))}" } else { "  $DIM${plain(first_columns(offers[k], cols - 3))}$OFF" }) }
             if !foot.is_empty() || line.normal { extra.push("$DIM${if line.normal { "NORMAL  " } else { "" }}${plain(first_columns(foot, cols - 9))}$OFF") }
             if last - first + extra.len() > most { extra = [] }
@@ -78,8 +91,19 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
             .Drop => { line.text = ""; line.at = 0; asked = .Nothing; continue },
             .Complete => {
                 asked = .Nothing
+                if line.text.is_empty() || nexts.contains(line.text) {
+                    if nexts.is_empty() { continue }
+                    let at: u64 = 0
+                    for k in 0..nexts.len() { if nexts[k] == line.text { at = (k + 1) % nexts.len() } }
+                    line.text = nexts[at].clone()
+                    line.at = line.text.len()
+                    continue
+                }
                 if offers.is_empty() {
                     let word = line.word_before()
+                    for w in line.wrong { if w[0] == word { offers = ["$g " for g in w[1..w.len()]] } }
+                    if help.emoji && word.len() > 2 && word.starts_with(":") { for e in EMOJI { if e.starts_with(word) && offers.len() < 6 && place(e, " ", 0) is .Some(k) { offers.push("${e[k + 1..e.len()]} ") } } }
+                    if !offers.is_empty() { line.swap_word(offers[0]); turn = 1; continue }
                     let sure = completion(root, word, commands)
                     line.put(sure)
                     if !sure.is_empty() || word.len() < 2 { continue }
@@ -99,8 +123,23 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
             // Untouched, it is not drawn again, which would end a selection.
             .Nothing => if out != drawn { std.sys.Stdio.write_out(out)?; drawn = out.clone() },
         }
+        if help.on && line.text != told && !line.normal && !line.text.starts_with("/") && !line.text.starts_with("!") {
+            told = line.text.clone()
+            n += 1
+            waits = true
+            if (try std.sys.Fs.write_atomic(std.path.join(desk, "typing"), std.json.encode(Typing { n, text: told.clone(), at: line.at }))) is .Err(_) { waits = false }
+            if !running { running = true; words_begin(me, std.path.file_name(desk) ?? "", root) }
+        }
         let bytes = std.bytes.Bytes.new()
-        let got = try std.sys.read_fd_within(0, "the terminal", mut bytes, 200_000_000, true)
+        let got = try std.sys.read_fd_within(0, "the terminal", mut bytes, if waits { 25_000_000 } else { 200_000_000 }, true)
+        if waits && (try std.json.decode<Helped>(file_text(std.path.join(desk, "typed")) ?? "")) is .Ok(h) && h.n == n {
+            waits = false
+            line.offer = h.ghost.clone()
+            line.offer_for = told.clone()
+            line.wrong = h.wrong.clone()
+            if help.corrects && line.text == told { line.correct() }
+        }
+        if line.text.is_empty() && nexts.is_empty() && file_text(std.path.join(desk, "next")) is .Some(x) { nexts = std.json.decode<Vec<str>>(x) ?? []; if !nexts.is_empty() { line.next_ask = nexts[0].clone() } }
         match got {
             .Ok(n) => if n == 0 { return .End },
             .Err(e) => if e.kind is .TimedOut { line.settle(); if line.text.is_empty() && something_new(desk) is .Some(text) { std.sys.Stdio.write_out("\r\x1b[J› ${std.text.replace(plain(text), "\n", "\r\n")}\r\n")?; return .Text { text } }; if due > 0 && line.text.is_empty() && std.sys.Clock.wall().ns >= due { std.sys.Stdio.write_out("\r\x1b[J")?; return .Due }; Person.attend() } else { fail e },

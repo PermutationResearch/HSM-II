@@ -279,6 +279,8 @@ pub fn memory_work(what: str, name: str, more: str, me: str) -> u8 needs { Machi
     let k = kept_of(name)?
     let kind = memory_kind(k.root)
     // One chat of a digest is read while others are.
+    if what == "words" { return words_keep(name, k.root, (std.num.parse_i64(more) ?? 0).to_i32())? }
+    if what == "predict" { if (try next_asks(name, k.root, worker_for(k, me))) is .Err(e) { memory_trouble(k.root, "predict: ${e.why}") }; return 0 }
     if what == "read" { digest_read(k.root, more, worker_for(k, me))?; return 0 }
     // The question is noted first, so that nothing is lost while others work.
     if what == "decided" { decisions_note(name, std.num.parse_u64(more) ?? 0, k.root, worker_for(k, me)) }
