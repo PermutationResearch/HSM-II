@@ -1,6 +1,6 @@
-// Shared by company-os-mutation-auth-{inventory,gate,human,issuers}.test.mjs. Every case runs the whole inventory, so
-// one file with all of them took longer than a pull request's test time limit. Separate files run
-// side by side, and each has its own copy of the tree.
+// Shared by company-os-mutation-auth-inventory.test.mjs and mutation-auth-{gate,human,issuers}.test.mjs.
+// Every case runs the whole inventory, so one file with all of them took longer than a pull
+// request's test time limit. Separate files run side by side, each with its own copy of the tree.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {

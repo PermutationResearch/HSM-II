@@ -5,7 +5,7 @@ import {
   assertGateRejects,
   checkSharedCopyIsClean,
   withFixture,
-} from "./lib/company-os-mutation-auth-fixture.mjs";
+} from "./lib/mutation-auth-fixture.mjs";
 
 test("gate fails closed when tenant authority is allowed to reach a global route", () => {
   withFixture(({ fixture, patch }) => {

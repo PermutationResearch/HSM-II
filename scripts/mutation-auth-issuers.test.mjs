@@ -7,7 +7,7 @@ import {
   checkSharedCopyIsClean,
   runInventory,
   withFixture,
-} from "./lib/company-os-mutation-auth-fixture.mjs";
+} from "./lib/mutation-auth-fixture.mjs";
 
 for (const [routine, migration] of [
   ["company_human_cli_session_issue", "migrations/20261002010000__cli_refresh_token_purpose.sql"],

@@ -7,7 +7,7 @@ import {
   checkSharedCopyIsClean,
   runInventory,
   withFixture,
-} from "./lib/company-os-mutation-auth-fixture.mjs";
+} from "./lib/mutation-auth-fixture.mjs";
 
 test("nested navigator admission still requires the actual scoped lock and revalidation", () => {
   withFixture(({ fixture, patch }) => {

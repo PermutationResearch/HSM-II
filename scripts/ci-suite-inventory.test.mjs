@@ -492,7 +492,7 @@ test("script fixtures with native prerequisites run once in dedicated full suite
     "scripts/handbook-approval-race.test.mjs": pass,
     "scripts/handbook-publication-admission-race.test.mjs": pass,
     "scripts/handbook-proposals-postgres.test.mjs": pass,
-    "scripts/company-os-db-artifact-safety.test.mjs": pass,
+    "scripts/db-artifact-safety.test.mjs": pass,
     "scripts/company-os-desktop-task-binding.test.mjs": pass,
     "scripts/company-os-local-auth.test.mjs": pass,
   });
@@ -508,9 +508,9 @@ test("script fixtures with native prerequisites run once in dedicated full suite
       "scripts/handbook-publication-admission-race.test.mjs",
     ],
     "node:scripts:desktop-binding": [
-      "scripts/company-os-db-artifact-safety.test.mjs",
       "scripts/company-os-desktop-task-binding.test.mjs",
       "scripts/company-os-local-auth.test.mjs",
+      "scripts/db-artifact-safety.test.mjs",
     ],
   });
 });

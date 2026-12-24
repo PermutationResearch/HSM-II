@@ -7,7 +7,7 @@ import {
   root,
   runInventory,
   withFixture,
-} from "./lib/company-os-mutation-auth-fixture.mjs";
+} from "./lib/mutation-auth-fixture.mjs";
 
 test("mutation authorization inventory proves the executable runtime boundary", () => {
   const result = runInventory();
