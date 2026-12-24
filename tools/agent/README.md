@@ -449,8 +449,10 @@ answer only when it is finished.
 
 With `--web` or a network, the model has a tool `browser`: a real Chrome or
 Chromium with a profile of its own in the chat's folder, never yours. It opens
-tabs, reads the accessibility tree, clicks, types, waits, takes pictures and PDF
-files, runs scripts, and reads the console and cookies. It starts headless, and
+tabs, reads the accessibility tree or the page as Markdown, clicks, types, waits,
+takes pictures (with numbers on what can be pressed, or compared with an earlier
+one) and PDF files, uses the clipboard, records, profiles, runs scripts with
+`tab`, `page` and `browser`, and reads the console and cookies. It starts headless, and
 ends with the chat.
 
 The browser's only way out is a proxy of ours, so the network rule holds for
@@ -475,12 +477,13 @@ A confirm or prompt stays open until the model answers it. `run` runs a script
 that drives the tab with the same actions. Settings that last from call to call
 (screen and device emulation, user agent, init scripts, routes, allowed hosts,
 the request log and HAR, console, downloads, traces and recordings) are held by
-the program that runs beside the browser; in a browser you started yourself they
-are not available. Frames of this site and of others are reached with `frame`.
+the program that runs beside the browser. In a browser you started yourself they
+touch only the tabs the chat holds, and downloads and traces, which cover the
+whole browser, are not available. Frames of this site and of others are reached with `frame`.
 
 Not there, compared with omp: a browser extension to reach your browser;
-recordings are motion JPEG, not video; `react_tree` is tested with a stand-in,
-not with React. Tested on Linux with Chromium only, headless and headed. On a
+recordings are video only where `ffmpeg` is, else motion JPEG; the React actions are tested with React 18's own
+builds only where `$REACT_DIR` holds them. Tested on Linux with Chromium only, headless and headed. On a
 Mac, commands are kept off the browser's two ports by the sandbox; that rule is
 not tested.
 
@@ -505,12 +508,17 @@ binutils, none). Decompiling needs rizin, radare2, Ghidra (`ghidra.installDir`,
 else `$GHIDRA_INSTALL_DIR`, else `analyzeHeadless` on the path), IDA
 (`ida.installDir`) or Binary Ninja (`binja.python`, a Python that imports it).
 
-Not there, compared with omp: a worker that stays running between calls, so
-each view analyses again and `exec` keeps no variables; the backends' own
-database objects in `exec`; notes are applied to the text of a view, not fed to
-the disassembler; universal Mach-O has no database per part. Tested on Linux
-with binutils. rizin, Ghidra, IDA and Binary Ninja are tested with stand-ins
-only, radare2 not at all, and nothing here on a Mac.
+`exec` runs in a Python that stays with the database, so what a script sets is
+there for the next one, until `close` or `disassembler.idleCloseSec` (900) idle
+seconds. A universal Mac program has a database for each part: `path:@arm64`.
+rizin, radare2, IDA and Binary Ninja are told our names, comments and made
+functions before they answer; IDA and Binary Ninja the types too.
+
+Not there, compared with omp: the backends' own database objects in `exec`;
+views analyse again each time; with binutils and Ghidra notes are applied to the
+text of a view. Tested on Linux with binutils; the parts of a universal program
+with a Mac header around Linux programs. rizin, Ghidra, IDA and Binary Ninja are
+tested with stand-ins only, radare2 not at all, and nothing here on a Mac.
 
 ## Security scan
 
@@ -549,7 +557,10 @@ move, drag, type, keys, scroll, wait, list and focus windows, and the clipboard.
 It also reads the text on the screen with where it is (`ocr`), lists what
 programs tell screen readers and presses, focuses or fills those elements
 (`tree`, `act`), works with one window or display (`window`, `displays`), and
-types into a window that is behind (`background`).
+clicks and types into a window that is behind (`background`), shows a part at
+full size (`zoom`), holds keys or a button down (`hold`), finds elements by
+their words (`find`), and lists and starts programs (`apps`, `launch`). A click
+behind presses the element at that place, so only a plain left click works.
 
 These are your real programs, outside every limit below, so it is off. Turn it on
 yourself with `/computer on` or `agent config computer.enabled true`; a project
@@ -560,16 +571,16 @@ sees the screen.
 
 On Linux it needs X11 with `xdotool`, ImageMagick (`import`), and for the parts
 above `tesseract`, `python3-gi` with AT-SPI, `xrandr`, `notify-send` and
-`xclip`. On Wayland it uses `grim`, `ydotool`, `wtype` and `wl-clipboard`; there
-are no windows or displays there. On a Mac it uses `screencapture`, `sips`,
+`xclip`, `xwininfo` and `gtk-launch`. On Wayland it uses `grim`, `ydotool`, `wtype` and `wl-clipboard`; there
+are no displays there, and windows and `tree` come from AT-SPI. On a Mac it uses `screencapture`, `sips`,
 `osascript` and two small programs it compiles at first use (`xcode-select
 --install`), and macOS must allow your terminal under Privacy & Security >
 Accessibility and Screen Recording.
 
 Tested on Linux with Xvfb and a GTK program; Wayland with stand-ins only. The Mac
 side, accessibility and Vision included, is written but has not been compiled or
-run on a Mac. Not there, compared with omp: Windows, and a click in a window that
-is behind (use `act`).
+run on a Mac. Not there, compared with omp: Windows, scripts over the desktop,
+menu commands, on-screen annotations, frame and sound capture.
 
 ## Review
 

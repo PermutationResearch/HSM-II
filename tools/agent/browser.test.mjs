@@ -179,6 +179,34 @@ test("the person's own browser is driven only when their settings and they say s
   assert.equal(r.bad, false, r.text);
   assert.match(await answered, /your own browser/);
   assert.match((await on.call("browser", { action: "text", selector: "h1" })).text, /Order/);
+  // Settings and records last there too, for the tabs this chat holds only.
+  const there = async (args) => {
+    const r2 = await on.call("browser", args);
+    assert.equal(r2.bad, false, `${JSON.stringify(args)}: ${r2.text}`);
+    return r2.text;
+  };
+  const other = await (
+    await fetch(`http://127.0.0.1:${port}/json/new?${at}`, { method: "PUT" })
+  ).json();
+  await there({ action: "init_script", script: "window.early = 'first'" });
+  await there({ action: "emulate", width: 640, height: 480 });
+  await there({ action: "reload" });
+  assert.equal(await there({ action: "evaluate", script: "early + innerWidth" }), "first640");
+  await there({ action: "route", pattern: "*/made", body: "made up" });
+  assert.equal(
+    await there({ action: "evaluate", script: "fetch('/made').then(r => r.text())" }),
+    "made up",
+  );
+  assert.match(await there({ action: "requests", pattern: "/made" }), /GET 200/);
+  assert.match((await on.call("browser", { action: "trace_start" })).text, /whole browser/);
+  const socket = new WebSocket(other.webSocketDebuggerUrl);
+  await once(socket, "open");
+  socket.send(
+    JSON.stringify({ id: 1, method: "Runtime.evaluate", params: { expression: "typeof early" } }),
+  );
+  const [untouched] = await once(socket, "message");
+  assert.equal(JSON.parse(untouched.data).result.result.value, "undefined");
+  socket.close();
   await on.call("browser", { action: "close" });
   // A tab we only took over stays.
   const tabs = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();

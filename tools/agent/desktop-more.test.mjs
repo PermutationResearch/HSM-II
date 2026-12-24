@@ -161,3 +161,101 @@ test("/computer on lets the chat start without being asked", async (t) => {
   assert.match(JSON.stringify(l.asked[1].body.messages), /waited/);
   assert.doesNotMatch(r.out, /Let the model see your screen/);
 });
+
+async function computer(t, d, more = {}) {
+  const s = server(t, ["--answering"], { settings: ON, env: { ...d.env, ...more } });
+  s.answer("y");
+  const c = async (args) => {
+    const r = await s.call("computer", args);
+    assert.equal(r.bad, false, `${JSON.stringify(args)}: ${r.text}`);
+    return r.text;
+  };
+  let tree = "";
+  for (let k = 0; k < 20 && !tree.includes("Send order"); k++) tree = await c({ action: "tree" });
+  return { s, c, tree };
+}
+
+/** The size of a JPEG the tool gave. */
+async function sized(s, args) {
+  const r = await s.call("computer", args);
+  assert.equal(r.part.type, "image", r.text);
+  const jpeg = Buffer.from(r.part.data, "base64");
+  const frame = jpeg.indexOf(Buffer.from([0xff, 0xc0]));
+  return [jpeg.readUInt16BE(frame + 7), jpeg.readUInt16BE(frame + 5)];
+}
+
+test("a click reaches a window that is behind; a display's picture is clicked and read", async (t) => {
+  const d = await desktop(t);
+  const { s, c, tree } = await computer(t, d);
+  const field = tree.match(/\[([\d.]+)\] text /)[1];
+  await c({ action: "act", element: field, act: "set_text", text: "from behind" });
+  const id = (await c({ action: "windows", name: "orders" })).match(/(\d+) {2}Orders/)[1];
+  const [, x, y] = (await c({ action: "ocr", window: id })).match(/(\d+),(\d+) {2}.*Send order/);
+  const cover = spawn(
+    "xterm",
+    ["-title", "Cover", "-geometry", "160x50+0+0", "-e", "sleep", "60"],
+    {
+      env: { ...process.env, ...d.env },
+      stdio: "ignore",
+    },
+  );
+  t.after(() => cover.kill());
+  for (let k = 0; k < 50 && !(await c({ action: "windows" })).includes("Cover"); k++)
+    await new Promise((r) => setTimeout(r, 100));
+  assert.doesNotMatch(await c({ action: "ocr" }), /Send order/);
+  const said = await c({ action: "click", window: id, x: +x, y: +y, background: true });
+  assert.match(said, /pressed (?:push )?button 'Send order'/);
+  await d.saw(/sent from behind/);
+  assert.match(await c({ action: "windows" }), /Cover/);
+  cover.kill();
+  await new Promise((r) => setTimeout(r, 500));
+
+  // Two displays, side by side; a place in the picture of one is a place on it.
+  const xrandr = (...w) => spawnSync("xrandr", w, { env: { ...process.env, ...d.env } });
+  xrandr("--setmonitor", "west", "700/185x700/185+0+0", "screen");
+  xrandr("--setmonitor", "east", "300/79x700/185+700+0", "none");
+  assert.match(await c({ action: "displays" }), /east/);
+  assert.deepEqual(await sized(s, { action: "screenshot", display: "west" }), [700, 700]);
+  assert.deepEqual(await sized(s, { action: "screenshot", display: "east" }), [300, 700]);
+  await c({ action: "move", display: "east", x: 10, y: 20 });
+  const at = spawnSync("xdotool", ["getmouselocation"], { env: { ...process.env, ...d.env } });
+  assert.match(at.stdout.toString(), /x:710 y:20 /);
+  const [, u, v] = (await c({ action: "ocr", display: "west" })).match(
+    /(\d+),(\d+) {2}.*Send order/,
+  );
+  await c({ action: "act", element: field, act: "set_text", text: "by display" });
+  await c({ action: "click", display: "west", x: +u, y: +v });
+  await d.saw(/sent by display/);
+
+  assert.deepEqual(await sized(s, { action: "zoom", x: 0, y: 0, to_x: 200, to_y: 80 }), [250, 100]);
+  assert.match(await c({ action: "find", text: "send order" }), /button 'Send order'/);
+  await c({ action: "act", element: field, act: "focus" });
+  await c({ action: "act", element: field, act: "set_text", text: "" });
+  const before = Date.now();
+  await c({ action: "hold", keys: "shift", seconds: 1 });
+  assert.ok(Date.now() - before >= 1000);
+  await c({ action: "hold", x: 5, y: 5, seconds: 1 });
+
+  const apps = join(s.root, "share/applications");
+  mkdirSync(apps, { recursive: true });
+  writeFileSync(
+    join(apps, "note-taker.desktop"),
+    `[Desktop Entry]\nType=Application\nName=Note Taker\nExec=touch ${s.root}/started\n`,
+  );
+  const other = await computer(t, d, { XDG_DATA_HOME: join(s.root, "share") });
+  assert.match(await other.c({ action: "apps", name: "note" }), /note-taker {2}Note Taker/);
+  await other.c({ action: "launch", name: "Note Taker" });
+  for (let k = 0; k < 50 && !existsSync(join(s.root, "started")); k++)
+    await new Promise((r) => setTimeout(r, 100));
+  assert.ok(existsSync(join(s.root, "started")));
+});
+
+test("on Wayland the tree and the windows come from what programs tell screen readers", async (t) => {
+  const d = await desktop(t);
+  const { c, tree } = await computer(t, d, { DISPLAY: "", WAYLAND_DISPLAY: "wayland-1" });
+  assert.match(tree, /frame 'Orders'/);
+  assert.match(await c({ action: "windows" }), /^\d+\.\d+ {2}.*Orders$/m);
+  const button = tree.match(/\[([\d.]+)\] (?:push )?button 'Send order'/)[1];
+  await c({ action: "act", element: button, act: "press" });
+  await d.saw(/sent/);
+});

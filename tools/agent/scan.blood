@@ -72,6 +72,8 @@ pub struct SecScan {
     /// Groups of files to review, and how many are done.
     pub groups: u64 = 0
     pub done: u64 = 0
+    /// What it is at now.
+    pub now: str = ""
 }
 
 /// Changes when what the reviewers are told changes.
@@ -343,6 +345,8 @@ priv fn review_all(folder: str, mut scan: SecScan, shop: Shop, me: str) needs { 
         if left <= 0 || money <= 0.0 { scan.coverage.deferred.push("out of time or money before: ${std.text.replace(std.text.trim(groups[k]), "\n", ", ")}"); continue }
         let what = if change.is_empty() { "Review these files; follow their callers where it matters:\n\n${groups[k]}" } else { "Review this change for vulnerabilities it brings in or leaves open. The files it touches:\n\n${groups[k]}\nThe change:\n\n${clip(change, 100_000)}" }
         scan.done = k
+        let files_in = std.text.lines(groups[k])
+        scan.now = "reviewing group ${k + 1} of $n: ${files_in[0]}${if files_in.len() > 1 { " and ${files_in.len() - 1} more" } else { "" }}; ${found.len()} finding(s) so far, $$${std.text.fmt_f64_fixed(scan.cost, 3)} spent"
         save(folder, scan)?
         let (report, cost, trouble) = consult<Report>(p, tree, reviewer_rules(tree, knowledge), what, money, left.to_u64(), me)?
         scan.cost += cost
@@ -357,6 +361,7 @@ priv fn review_all(folder: str, mut scan: SecScan, shop: Shop, me: str) needs { 
     if answered == 0 { fail Failed { why: if scan.coverage.deferred.is_empty() { "no reviewer gave a result" } else { scan.coverage.deferred[scan.coverage.deferred.len() - 1].clone() } } }
     scan.phase = "publishing"
     ground(mut scan, found, files, tree)
+    scan.now = "checking ${scan.findings.len()} finding(s) a second time, $$${std.text.fmt_f64_fixed(scan.cost, 3)} spent"
     save(folder, scan)?
     if !scan.findings.is_empty() {
         let left = (until - std.sys.Clock.wall().ns) / 1_000_000_000
@@ -379,6 +384,7 @@ priv fn review_all(folder: str, mut scan: SecScan, shop: Shop, me: str) needs { 
         } else { scan.coverage.deferred.push("out of time or money before the second check") }
     }
     scan.coverage.complete = scan.coverage.deferred.is_empty()
+    scan.now = ""
     scan.phase = if answered == n { "completed" } else { "partial" }
 }
 

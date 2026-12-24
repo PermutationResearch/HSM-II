@@ -228,3 +228,130 @@ def load(path): return V()
   const x = await binja.call("dsm", { action: "xrefs", path: "prog", target: "gate" });
   assert.equal(x.text.trim(), "called by main at 0x14");
 });
+
+test("exec keeps its variables between calls until the database is closed", async (t) => {
+  const s = server(t, ["--answering"], { settings: { disassembler: { backend: "binutils" } } });
+  built(s);
+  const d = async (args) => {
+    const r = await s.call("dsm", args);
+    assert.equal(r.bad, false, `${JSON.stringify(args)}: ${r.text}`);
+    return r.text;
+  };
+  const id = (await d({ action: "open", path: "prog" })).match(/database (\S+)/)[1];
+  const run = async (code, more = {}) => {
+    const call = s.call("dsm", { action: "exec", id, code, ...more });
+    await s.answer("y");
+    return call;
+  };
+  writeFileSync(join(s.root, "desk/leaves.json"), '{"ask":["python3*"]}');
+  assert.equal((await run("seen = callers('secret_check')\nimport os\nos.getpid()")).bad, false);
+  const first = (await run("os.getpid()")).text;
+  assert.equal((await run("seen")).text, "['gate']\n");
+  assert.equal((await run("os.getpid()")).text, first);
+  const late = await run("kept = 1\nimport time\ntime.sleep(30)", { timeout: 1 });
+  assert.match(late.text, /ran out of time/);
+  assert.equal((await run("kept")).text, "1\n");
+  assert.match((await run("1 / 0")).text, /ZeroDivisionError/);
+  await d({ action: "close", id });
+  await d({ action: "open", path: "prog" });
+  await new Promise((r) => setTimeout(r, 500));
+  assert.match((await run("seen")).text, /NameError/);
+});
+
+/** A universal program: a Mac fat header, then the parts as they are. */
+function universal(to, parts) {
+  const head = Buffer.alloc(4096);
+  head.writeUInt32BE(0xcafebabe, 0);
+  head.writeUInt32BE(parts.length, 4);
+  let at = head.length;
+  const bodies = parts.map(([cpu, file], k) => {
+    const body = readFileSync(file);
+    const padded = Buffer.alloc(Math.ceil(body.length / 4096) * 4096);
+    body.copy(padded);
+    [cpu, 0, at, body.length, 12].forEach((n, i) => head.writeUInt32BE(n, 8 + 20 * k + 4 * i));
+    at += padded.length;
+    return padded;
+  });
+  writeFileSync(to, Buffer.concat([head, ...bodies]));
+}
+
+test("each part of a universal program is looked at and has its own database", async (t) => {
+  // The parts are Linux programs: the header and the cutting are what is tried.
+  const s = server(t, [], { settings: { disassembler: { backend: "binutils" } } });
+  built(s);
+  writeFileSync(
+    join(s.src, "q.c"),
+    "int only_arm(void) { return 7; }\nint main(void) { return only_arm(); }\n",
+  );
+  execFileSync("cc", ["-O0", "-o", "other", "q.c"], { cwd: s.src });
+  universal(join(s.src, "fat"), [
+    [0x01000007, join(s.src, "prog")],
+    [0x0100000c, join(s.src, "other")],
+  ]);
+  const d = async (args) => {
+    const r = await s.call("dsm", args);
+    assert.equal(r.bad, false, `${JSON.stringify(args)}: ${r.text}`);
+    return r.text;
+  };
+  assert.match(await d({ action: "functions", path: "fat:@x86_64" }), /secret_check/);
+  assert.match(await d({ action: "functions", path: "fat", arch: "arm64" }), /only_arm/);
+  assert.match(
+    (await s.call("dsm", { action: "functions", path: "fat:@ppc" })).text,
+    /no ppc slice; available: x86_64, arm64/,
+  );
+  const x86 = (await d({ action: "open", path: "fat:@x86_64" })).match(/database (\S+)/)[1];
+  const arm = (await d({ action: "open", path: "fat:@arm64" })).match(/database (\S+)/)[1];
+  assert.match(x86, /\.x86_64$/);
+  assert.match(arm, /\.arm64$/);
+  await d({ action: "rename", id: arm, target: "only_arm", name: "seven" });
+  assert.match(await d({ action: "functions", path: "fat:@arm64" }), /seven/);
+  assert.doesNotMatch(await d({ action: "functions", path: "fat:@x86_64" }), /seven/);
+});
+
+test("rizin and Binary Ninja are told our names and comments", async (t) => {
+  const s = server(t, [], { env: { PATH: `./bin:${process.env.PATH}` } });
+  built(s);
+  standIn(
+    join(s.src, "bin"),
+    "rizin",
+    'case "$*" in *";afl"*|*aaa\\;afl*) echo "0x1000  gate";; *) printf "rizin:"; printf " [%s]" "$@"; echo;; esac',
+  );
+  const d = async (args) => (await s.call("dsm", { path: "prog", ...args })).text;
+  await d({ action: "open" });
+  await d({ action: "rename", target: "gate", name: "door" });
+  await d({ action: "comment", target: "0x1004", text: "a; !id" });
+  const asm = await d({ action: "disasm", target: "door" });
+  const b64 = Buffer.from("a; !id").toString("base64");
+  assert.match(asm, new RegExp(`aaa;afn door @ 0x1000;CCu base64:${b64} @ 0x1004;pdf @ 0x1000`));
+  assert.doesNotMatch(asm, /!id/);
+
+  const binja = server(t, [], {
+    settings: { disassembler: { backend: "binja" }, binja: { python: "./fake/python" } },
+  });
+  built(binja);
+  standIn(join(binja.src, "fake"), "python", 'PYTHONPATH=fake exec python3 "$@"');
+  writeFileSync(
+    join(binja.src, "fake/binaryninja.py"),
+    `class F:
+    def __init__(self, start, name): self.start, self.name = start, name
+class V:
+    functions = [F(0x20, "gate")]
+    said = {}
+    def get_functions_containing(self, a): return [f for f in self.functions if f.start == a]
+    def get_functions_by_name(self, n): return [f for f in self.functions if f.name == n]
+    def set_comment_at(self, a, t): self.said[a] = t
+    @property
+    def instructions(self): return []
+def load(path):
+    v = V()
+    F.instructions = property(lambda f: [(["ret ; " + v.said.get(f.start, "")], f.start)])
+    return v
+`,
+  );
+  const b = async (args) => (await binja.call("dsm", { path: "prog", ...args })).text;
+  await b({ action: "open" });
+  await b({ action: "rename", target: "gate", name: "door" });
+  await b({ action: "comment", target: "0x20", text: "the way in" });
+  assert.equal((await b({ action: "disasm", target: "door" })).trim(), "20: ret ; the way in");
+  assert.match(await b({ action: "functions" }), /0x20 {2}door/);
+});
