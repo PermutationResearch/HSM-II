@@ -347,6 +347,8 @@ pub fn Mind.sum_up_alone(m: Mind, mut messages: Vec<str>, mut v: View) -> bool n
 /// another model may mend is given back at once.
 pub fn Mind.stream(m: Mind, messages: [str], tools: str, walk: bool, mut v: View) -> Answer needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
     let c = m.choice()?
+    let held = start_enter(c.place.name)?
+    defer start_leave(held)
     if c.place.stream { return ext_stream(m.desk, c.place.name, c.model, messages, tools, mut v)? }
     let (sent, linked) = m.outgoing(c, messages)
     let body: str = m.body_for(c, sent, tools, true)
@@ -431,7 +433,7 @@ priv fn Mind.stream_once(m: Mind, c: Choice, body: str, key: str, mut v: View) -
     if a.broke == 0 && a.circled == 0 { e.finish(mut a, c.model) }
     a.why = e.trouble.clone()
     if Halt.asked() { a.halted = true }
-    if !a.halted && !e.trouble.is_empty() && (a.whole || a.said.is_empty()) { fail Failed { why: "the model server: ${clip(e.trouble, 600)}" } }
+    if !a.halted && !e.trouble.is_empty() && (a.whole || a.said.is_empty()) { fail Failed { why: "the model server: ${clip(start_refused(body, e.trouble, a.said), 600)}" } }
     if !a.halted && !a.whole && a.said.is_empty() && a.calls.is_empty() { fail Failed { why: "the model server: ${clip(if other.is_empty() { "no answer" } else { std.text.trim(other) }, 600)}" } }
     // A call that did not fully arrive must not run.
     if !a.whole { a.calls = [] }

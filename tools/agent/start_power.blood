@@ -1,0 +1,94 @@
+namespace agent
+
+// `power.sleepPrevention`, `providers.maxInFlightRequests`,
+// `providers.anthropic.dumpRefusals` and `marketplace.autoUpdate`.
+
+/// Keeps the computer from sleeping while a turn runs, as far as
+/// `power.sleepPrevention` says: `idle`, `display` too, or `system` too. Gives
+/// the number of the program that does it, or 0.
+pub fn start_awake(set: Settings) -> i32 needs { Machine } {
+    let level = set.word("", "power", "sleepPrevention", "idle")
+    if level == "off" { return 0 }
+    let me = "${Posix.pid()}"
+    let apple = on_path("caffeinate")
+    let cmd = std.sys.command(if apple.is_empty() { on_path("systemd-inhibit") } else { apple.clone() })
+    let words: Vec<str> = if !apple.is_empty() {
+        let out: Vec<str> = ["-i"]
+        if level == "display" || level == "system" { out.push("-d") }
+        if level == "system" { out.push("-s") }
+        out.push("-w")
+        out.push(me.clone())
+        out
+    } else {
+        if on_path("systemd-inhibit").is_empty() { return 0 }
+        ["--what=${if level == "idle" { "idle" } else { "idle:sleep" }}", "--who=agent", "--why=a turn is running", "tail", "--pid=$me", "-f", "/dev/null"]
+    }
+    for w in words { std.sys.arg(mut cmd, w) }
+    let made = try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true })
+    match move made {
+        .Err(_) => 0,
+        .Ok(child) => {
+            let pid = child.pid()
+            match child.detach() { .Ok(_) => pid.to_i32(), .Err(std.sys.IoDetachError { child: still, .. }) => { std.sys.IoChild.abort(move still); 0 } }
+        },
+    }
+}
+
+/// Lets the computer sleep again.
+pub fn start_asleep(holder: i32) needs { Machine } {
+    if holder > 0 { let _ = Posix.kill(0 - holder, 15) }
+}
+
+/// Takes one of the places `providers.maxInFlightRequests` gives a provider,
+/// shared by every process of this computer, and waits for one. Gives the
+/// place to leave, or nothing where there is no limit.
+pub fn start_enter(provider: str) -> str needs { Machine } fails { Failed } {
+    let set = (try settings(".", ""))
+    let .Ok(s) = set else { return "" }
+    let most = dig(s.part("providers", "maxInFlightRequests") ?? std.json.Value.Null, [provider.clone()]).as_u64() ?? 0
+    if most == 0 || !room_name(provider) { return "" }
+    let folder = std.path.join(std.path.parent(desk_of("x")) ?? ".", "inflight")
+    try { std.sys.Fs.make_dir_all(folder)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write in $folder: ${kind.message()}" } }
+    while true {
+        for k in 0..most {
+            let place = std.path.join(folder, "$provider-$k")
+            let holder = std.num.parse_i64(std.sys.Fs.read_text(std.path.join(place, "pid")) ?? "") ?? 0
+            if holder > 0 && !Posix.alive(holder.to_i32()) { let _ = try std.sys.Fs.remove_tree(place) }
+            if (try std.sys.Fs.create_dir_mode(place, 448)) is .Ok(_) {
+                let _ = try std.sys.Fs.write_atomic(std.path.join(place, "pid"), "${Posix.pid()}")
+                return place
+            }
+        }
+        if Halt.asked() { fail Failed { why: "stopped by the person" } }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    ""
+}
+
+pub fn start_leave(place: str) needs { std.sys.Fs } {
+    if !place.is_empty() { let _ = try std.sys.Fs.remove_tree(place) }
+}
+
+/// Where `providers.anthropic.dumpRefusals` is on, keeps a request that was
+/// declined and what had come before that, for seven days; the failure then
+/// names the file.
+pub fn start_refused(body: str, why: str, said: str) -> str needs { Machine } {
+    if !why.starts_with("the model declined") || !knob_on(".", "providers", "anthropic.dumpRefusals", false) { return why.clone() }
+    let folder = std.path.join(std.path.parent(desk_of("x")) ?? ".", "refusals")
+    let week = std.sys.Clock.wall().ns - 7 * 86_400_000_000_000
+    for e in std.sys.Fs.list(folder) ?? [] {
+        let old = std.path.join(folder, e.name)
+        if (try std.sys.Fs.stat(old)) is .Ok(x) && x.modified.ns < week { let _ = try std.sys.Fs.remove(old) }
+    }
+    let file = std.path.join(folder, "${std.sys.Clock.wall().ns}-${Posix.pid()}.json")
+    let kept = try {
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.Fs.write_atomic(file, "{\"request\":$body,\"reply\":${std.json.encode(said)},\"why\":${std.json.encode(why)}}")?
+    }
+    match kept { .Ok(_) => "$why (the request is kept in $file)", .Err(_) => why.clone() }
+}
+
+/// `marketplace.autoUpdate`, omp's name for `packs.update`.
+pub fn start_pack_news(set: Settings) -> str {
+    set.word(set.word("", "marketplace", "autoUpdate", "notify"), "packs", "update", "notify")
+}

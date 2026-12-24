@@ -379,6 +379,8 @@ priv fn shorten(mut messages: Vec<str>) -> bool {
 /// read, not on the command line.
 pub fn Mind.post(m: Mind, messages: [str], tools: str, seconds: u64) -> Answer needs { Machine } fails { Failed } {
     let c = m.choice()?
+    let held = start_enter(c.place.name)?
+    defer start_leave(held)
     if c.place.stream { return ext_post(m.desk, c.place.name, c.model, messages, tools, seconds)? }
     let (sent, linked) = m.outgoing(c, messages)
     let body: str = m.body_for(c, sent, tools, false)

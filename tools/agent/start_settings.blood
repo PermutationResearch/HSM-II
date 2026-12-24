@@ -42,3 +42,16 @@ priv fn start_has_omp_key(v: std.json.Value) -> bool {
 pub fn start_warms(set: Settings) -> bool {
     set.yes("cache", "warm") || set.word("", "providers", "cacheWarming", "off") == "idle"
 }
+
+/// The skills the model is told of: not those of `skills.manualSkills`, nor
+/// those that say `hide: true`. A person can still call them by name.
+pub fn start_listed(skills: [Skill], root: str) -> Vec<Skill> needs { std.sys.Fs, std.sys.Env } {
+    let hidden = (settings(root, "") ?? return [s.clone() for s in skills]).names_of("skills", "manualSkills")
+    let out: Vec<Skill> = []
+    for s in skills {
+        let shown = head_value(std.sys.Fs.read_text(s.file) ?? "", "hide") != "true"
+        for p in hidden { if glob_fits(p, s.name) { shown = false } }
+        if shown { out.push(s.clone()) }
+    }
+    out
+}
