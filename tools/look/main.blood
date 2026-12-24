@@ -10,6 +10,7 @@ Usage:
   look processes          what runs on this machine, the busiest first
   look board FILE         a Markdown task list as cards
   look db FILE            an SQLite database
+  look preview FILE       a picture, PDF, video or sound (`look FILE` does this too)
   look highlight FILE     its text with colors
   look edit FILE[:LINE]   edit a file: many cursors, undo, folding, comments, colors,
                           a language server, formatted Markdown, [[links]]
@@ -332,6 +333,12 @@ priv fn run(mut s: State, mut here: Here, tty: std.os.Fd, before: std.sys.TtyMod
                         let path = match r.place { .File(p) => p.clone(), _ => "" }
                         let went = try give_path(path)
                         match went { .Ok(_) => return, .Err(e) => s.said = e.why.clone() }
+                    } else if r.place is .File(p) && !media_kind(p).is_empty() {
+                        // Its own screen, in a program of its own, then back here.
+                        let own = provide { std.os.Libc } { std.os.self_path() ?? "look" }
+                        let _ = lend(own, ["preview", p.clone()], std.path.parent(p) ?? "/", tty, before)?
+                        std.sys.Stdio.write_out(OPEN)?
+                        shown = ""
                     } else if r.place is .Branch(full) {
                         let was = current_branch(here.root)
                         let went = try switch_to(here.root, full)
@@ -464,6 +471,9 @@ priv fn at_line(asked: str) -> (str, u64) {
 
 priv fn start(all: [str]) -> u8 needs { All } fails { Failed, std.sys.IoError } {
     if all.len() > 0 && (all[0] == "--help" || all[0] == "-h") { std.sys.Stdio.write_out(HELP)?; return 0u8 }
+    // A picture, PDF, video or sound is shown, not read.
+    if all.len() == 1 && !media_kind(all[0]).is_empty() && !is_folder(all[0]) { return preview(all[0])? }
+    if all.len() == 2 && all[0] == "preview" { return preview(all[1])? }
     if all.len() == 2 && all[0] == "highlight" { std.sys.Stdio.write_out(highlighted(all[1])?)?; return 0u8 }
     if all.len() > 0 && all[0] == "edit" {
         if all.len() != 2 { std.sys.Stdio.write_out(HELP)?; return 2u8 }

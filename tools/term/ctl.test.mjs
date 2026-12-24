@@ -1225,3 +1225,45 @@ test("notes belong to the session and to the pane", { skip }, async (t) => {
     "the session's note",
   );
 });
+
+test("pictures, PDFs, videos and sound are shown in a pane", { skip }, async (t) => {
+  const m = machine(t);
+  const at = (f) => path.join(m.root, f);
+  writeFileSync(
+    at("dot.png"),
+    Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhWpD7QAAAABJRU5ErkJggg==",
+      "base64",
+    ),
+  );
+  writeFileSync(
+    at("page.pdf"),
+    "%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Count 1/Kids[3 0 R]>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n",
+  );
+  const made = (file, ...args) =>
+    assert.equal(
+      spawnSync("ffmpeg", ["-loglevel", "error", "-f", "lavfi", ...args, at(file)]).status,
+      0,
+      file,
+    );
+  made("clip.mp4", "-i", "color=red:size=64x48:duration=1", "-pix_fmt", "yuv420p");
+  made("tone.wav", "-i", "sine=duration=1");
+  await m.start();
+  for (const file of ["dot.png", "page.pdf", "clip.mp4"]) {
+    const tab = m.ok("new-tab");
+    await sleep(800);
+    m.ok("type", tab, `'${path.join(path.dirname(BTERM), "look")}' '${at(file)}'`, "--enter");
+    await shows(m, tab, "q back");
+    await until(
+      () => m.ok("images", tab) === "1 1",
+      `a picture of ${file} (${m.ok("images", tab)})`,
+    );
+    m.ok("type", tab, "q");
+    await until(() => m.ok("images", tab).endsWith(" 0"), `${file} to be put away`);
+  }
+  const tab = m.ok("new-tab");
+  await sleep(800);
+  m.ok("type", tab, `'${path.join(path.dirname(BTERM), "look")}' '${at("tone.wav")}'`, "--enter");
+  await shows(m, tab, "codec_name=pcm_s16le");
+  await shows(m, tab, "space plays");
+});

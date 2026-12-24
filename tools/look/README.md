@@ -109,3 +109,12 @@ typescript-language-server, clangd or bls is tried. Diagnostics are not shown.
 
 `look note new`, `look note session NAME` and `look note block ID` open Markdown
 notes in `~/.local/share/look/notes`.
+
+## Pictures, PDFs, video and sound
+
+`look FILE` (or Enter on it) shows a picture, a PDF page or a video's first frame
+with the kitty graphics protocol; ←→ turn PDF pages, `o` opens the file in its
+usual program, and space plays sound or video there. PNG is shown as it is. For
+the rest the system's tools make the picture: `sips` and `qlmanage` on macOS,
+ImageMagick, `pdftoppm` and `ffmpeg` elsewhere. Turning pages needs `pdftoppm`.
+Video is not played inside the pane.
