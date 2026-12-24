@@ -96,7 +96,7 @@ pub fn Places.matching(p: Places, f: Filter) -> Vec<Record> needs { Disk } fails
 pub fn Places.unsaved(p: Places, r: Record) -> u64 needs { Disk } fails { Refused } {
     let left = if r.landed.is_empty() { p.work_done(r)?.1.len() } else { p.loose(r, r.landed)?.len() }
     if left == 0 { return 0 }
-    let now = p.repo(r).snapshot()?
+    let now = p.snapshot(r)?
     for s in r.snaps { if s.tree == now { return 0 } }
     left
 }
@@ -106,7 +106,7 @@ priv fn Places.prune_one(p: Places, r: Record, dry: bool, force: bool) needs { D
     defer std.sys.Fs.close_quiet(move lock)
     let left = p.unsaved(r)?
     if !force && left > 0 { fail Refused { why: "$left changed file(s) that were not applied" } }
-    if !dry { p.retire(p.find(r.name)?)? }
+    if !dry { p.retire(p.record(r.name)?)? }
 }
 
 @derive(std.Json)

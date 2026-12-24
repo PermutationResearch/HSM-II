@@ -7,7 +7,7 @@ priv fn is_local(r: Record, path: str) -> bool { class_of(r.rules, path, false) 
 /// What was changed in the checkout, and how many changes stay there.
 pub fn Places.work_done(p: Places, r: Record) -> (str, Vec<Change>, u64) needs { Disk } fails { Refused } {
     let repo = p.repo(r)
-    let now = repo.snapshot()?
+    let now = p.snapshot(r)?
     let out: Vec<Change> = []
     let local: u64 = 0
     for c in repo.changes(r.base, now)? { if is_local(r, c.path) { local += 1 } else { out.push(c.clone()) } }
@@ -17,7 +17,7 @@ pub fn Places.work_done(p: Places, r: Record) -> (str, Vec<Change>, u64) needs {
 /// Prints the changed lines.
 pub fn Places.patch(p: Places, r: Record, binary: bool) needs { Disk } fails { Refused } {
     let repo = p.repo(r)
-    let now = repo.snapshot()?
+    let now = p.snapshot(r)?
     let args: Vec<str> = ["diff-tree", "-r", "-p", "--no-renames", "--no-color", "--no-ext-diff", "--no-textconv"]
     if binary { args.push("--binary") }
     args.push(r.base.clone())

@@ -29,6 +29,8 @@ pub enum Command {
         take: Vec<str>,
         @cli.Command(help: "`hidden`, `local` or `cache`, then a pattern", value_name: "LINE")
         rule: Vec<str>,
+        /// Mount it instead of copying the files; each is read when first used.
+        lazy: bool,
     },
     /// Show which class a path gets, and which rule decided.
     Explain {

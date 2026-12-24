@@ -114,7 +114,7 @@ pub fn Places.mount(p: Places, what: str, dir: str) -> str needs { Disk } fails 
 
 /// Unmounts a folder we mounted.
 pub fn Places.unmount(p: Places, dir: str) needs { Disk } fails { Refused, std.sys.IoError } {
-    let at = std.sys.Fs.resolve(dir)?
+    let at = if is_mounted(dir)? { dir.clone() } else { std.sys.Fs.resolve(dir)? }
     if !is_mounted(at)? { fail Refused { why: "nothing of ours is mounted at $at", exit: 1 } }
     let trouble: str = ""
     for force in [false, true] {

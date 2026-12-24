@@ -59,7 +59,7 @@ priv fn Places.upload(p: Places, r: Record, host: str, paths: Vec<str>, script: 
 
 /// Makes a new folder there and puts the files of the checkout in it.
 priv fn Places.put(p: Places, r: Record, host: str, path: str) -> Remote needs { Disk } fails { Refused } {
-    let tree = p.repo(r).snapshot()?
+    let tree = p.snapshot(r)?
     let q = quote(path)
     let script = "set -e; d=$q; mkdir -p \"$$(dirname \"$$d\")\"; if [ -e \"$$d\" ] && [ -n \"$$(ls -A \"$$d\")\" ]; then echo \"$$d is there already and not empty\" >&2; exit 3; fi; mkdir -p \"$$d\"; tar -xf - -C \"$$d\""
     p.upload(r, host, p.sendable(r, tree)?, script)?
@@ -160,7 +160,7 @@ pub fn Places.pull(p: Places, name: str, from: Option<str>, dry: bool, force: bo
     let theirs = p.fetch(r, remote)?
     let repo = p.repo(r)
     let changed = p.moved(r, remote.tree, theirs)?
-    let now = repo.snapshot()?
+    let now = p.snapshot(r)?
     let written: Vec<Change> = []
     let marked: Vec<str> = []
     let record = r.clone()
@@ -222,7 +222,7 @@ pub fn Places.push(p: Places, name: Option<str>, to: Option<str>, json: bool) ne
         let r = p.find(n)?
         let lock = hold(std.path.join(p.state, "$n/lock"))?
         defer std.sys.Fs.close_quiet(move lock)
-        let now = p.repo(r).snapshot()?
+        let now = p.snapshot(r)?
         let record = r.clone()
         let remotes: Vec<Remote> = []
         for remote in r.remotes {

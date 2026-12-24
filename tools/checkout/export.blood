@@ -10,8 +10,14 @@ pub fn Places.export(p: Places, what: str) -> Export needs { Disk } fails { Refu
         x.add_tree(found.1.tree, found.1.created)?
         return x
     }
-    let r = p.find(what)?
-    Export.empty(what, r.path, p.store(what))
+    let r = p.record(what)?
+    let x = Export.empty(what, p.own_folder(r), p.store(what))
+    if r.lazy {
+        x.add_tree(r.below, r.created)?
+        x.gone_file = p.gone_file(what)
+        for path in gone_paths(x.gone_file)? { x.gone.insert(path.clone(), true) }
+    }
+    x
 }
 
 /// Puts the files of a Git tree below the export.

@@ -155,3 +155,76 @@ test("the server mounts nothing without the ticket of the mount command", (t) =>
   }
   assert.ok(!mountTable().includes(l.at));
 });
+
+test("a lazy checkout shows the source as it was, without copying it", (t) => {
+  const l = mounts(t, { ...FILES, ".gitignore": "node_modules/\nbig/\n", gone: "x\n" });
+  l.put("a", "hello\nnot committed\n");
+  l.put("new", "n\n");
+  l.put("node_modules/m/i.js", "m");
+  l.put("big/data", "1");
+  l.put(".env", "KEY=1");
+  l.ok("new", ".", "--name", "c", "--lazy");
+  assert.match(mountTable(), new RegExp(` on ${l.work} \\(nfs`));
+  // The private folder holds no file of the source that nothing has changed.
+  const upper = join(l.root, "state", "c", "upper");
+  assert.ok(!existsSync(join(upper, "a")) && !existsSync(join(upper, "d/b")));
+  // Later changes of the source do not show.
+  l.put("d/b", "changed later\n");
+  const at = (p) => join(l.work, p);
+  assert.equal(readFileSync(at("a"), "utf8"), "hello\nnot committed\n");
+  assert.equal(readFileSync(at("d/b"), "utf8"), "two\n");
+  assert.equal(readFileSync(at("new"), "utf8"), "n\n");
+  assert.equal(readFileSync(at("node_modules/m/i.js"), "utf8"), "m");
+  assert.deepEqual(
+    [".env", "big"].map((p) => existsSync(at(p))),
+    [false, false],
+  );
+  assert.equal(l.ok("diff", "c"), "");
+  assert.equal(
+    execFileSync("git", ["status", "--porcelain", "--", "d", "gone"], {
+      cwd: l.work,
+      encoding: "utf8",
+    }),
+    "",
+  );
+});
+
+test("diff, snapshot, apply, fork and rm work on a lazy checkout", (t) => {
+  const l = mounts(t, { ...FILES, gone: "x\n", "old/f": "f\n" });
+  l.ok("new", ".", "--name", "c", "--lazy");
+  const at = (p) => join(l.work, p);
+  writeFileSync(at("a"), "one\n");
+  rmSync(at("gone"));
+  renameSync(at("old"), at("moved"));
+  writeFileSync(at("added"), "add\n");
+  assert.equal(l.ok("diff", "c"), "M\ta\nA\tadded\nD\tgone\nA\tmoved/f\nD\told/f");
+  const id = l.ok("snap", "c").match(/\d+/)[0];
+
+  // Unmounted by hand or by stopping the server: the next command mounts it.
+  l.ok("serve", "stop");
+  assert.ok(!mountTable().includes(l.work));
+  assert.equal(l.ok("diff", "c").split("\n").length, 5);
+  assert.equal(readFileSync(at("a"), "utf8"), "one\n");
+  assert.ok(!existsSync(at("gone")) && !existsSync(at("old")));
+
+  l.ok("fork", "c", "--name", "f", "--at", id);
+  const fork = join(l.root, "work", "f");
+  assert.equal(readFileSync(join(fork, "added"), "utf8"), "add\n");
+  writeFileSync(join(fork, "added"), "fork\n");
+  assert.equal(readFileSync(at("added"), "utf8"), "add\n");
+  l.ok("rm", "f", "--force");
+  assert.ok(!existsSync(fork));
+
+  l.ok("apply", "c");
+  assert.equal(l.has("a"), "one\n");
+  assert.equal(l.has("added"), "add\n");
+  assert.equal(l.has("moved/f"), "f\n");
+  assert.ok(!existsSync(join(l.src, "gone")) && !existsSync(join(l.src, "old/f")));
+
+  l.ok("rm", "c", "--force");
+  assert.ok(!existsSync(l.work));
+  assert.ok(!mountTable().includes(l.root));
+  // Its snapshot outlives it.
+  l.ok("new", "--from", id, "--name", "g", "--lazy");
+  assert.equal(readFileSync(join(l.root, "work", "g", "added"), "utf8"), "add\n");
+});

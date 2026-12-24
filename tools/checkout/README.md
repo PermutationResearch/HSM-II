@@ -148,6 +148,24 @@ macOS's own `mount_nfs` as you, without `sudo`, into an empty folder of yours.
 - The mount is `soft`: if the server dies, reads fail instead of hanging.
 - The state folder's path must be short: the control socket in it has 103 bytes.
 
+## Lazy checkouts
+
+    checkout new . --name big --lazy
+
+`new --lazy` gives a mounted checkout without copying the source's files. It
+takes a Git tree of the folder as it is, which reads only what changed since
+Git last looked, and the server reads each file from Git when it is first used.
+What is written goes to a private folder in the state folder. `diff`, `apply`,
+`snap`, `fork` and `rm` work on it; `diff` reads only what was written.
+
+- Package folders and ignored files you ask for are cloned into the private
+  folder when it opens, as a plain `new` does.
+- `serve stop` and a restart of the Mac unmount it; the next command that names
+  it mounts it again. Until then its folder is empty.
+- `git status` run inside it reads every file once, since Git cannot tell that
+  they are unchanged.
+- Reading through NFS is slower than reading a copy.
+
 ## Events, settings and version
 
     checkout subscribe                                  what happens, one JSON line each
@@ -180,7 +198,7 @@ are.
 
 ## Not carried over from ovnfs
 
-- Reading files only when first used: `new` and `send` copy everything.
+- Reading a sent copy only when first used: `send` copies everything.
 - A mesh of machines, its relay and `link`: `send` needs only `ssh`.
 - `share`, and serving over SMB (NFS does what a Mac needs). A VM can be given
   the checkout's folder (`tools/microvm`).

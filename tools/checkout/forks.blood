@@ -20,7 +20,7 @@ pub fn Record.at(r: Record, id: u64) -> Snap fails { Refused } {
 /// cannot change them any more, and gives the one it stands on.
 pub fn Places.commits(p: Places, r: Record) -> str needs { Disk } fails { Refused } {
     if r.start.is_empty() { return "" }
-    let theirs = std.path.join(r.path, ".git")
+    let theirs = std.path.join(p.own_folder(r), ".git")
     // A file or link here could name some other repository.
     if !(kind_of(theirs) is .Some(k) && k is .Dir) { fail Refused { why: "$theirs is not the folder this program made", exit: 1 } }
     let ours = p.repo(r)
@@ -34,7 +34,7 @@ pub fn Places.commits(p: Places, r: Record) -> str needs { Disk } fails { Refuse
 pub fn Places.snap(p: Places, r: Record, label: str) -> Snap needs { Disk } fails { Refused, std.sys.IoError } {
     let record = r.clone()
     let commit = p.commits(record)?
-    let made = Snap { id: p.next_snap()?, label: label.clone(), tree: p.repo(record).snapshot()?, commit, created: std.time.format_rfc3339(std.sys.Clock.wall()) }
+    let made = Snap { id: p.next_snap()?, label: label.clone(), tree: p.snapshot(record)?, commit, created: std.time.format_rfc3339(std.sys.Clock.wall()) }
     record.snaps.push(made.clone())
     p.save(record)?
     p.note("snap", record.name, "${made.id}")?
@@ -60,19 +60,33 @@ pub fn Places.fork(p: Places, r: Record, given: Option<str>, id: Option<u64>) ->
     clone(std.path.join(p.state, r.name), half)?
     try {
         write(std.path.join(half, "record.json"), std.json.encode(record))?
-        clone(r.path, record.path)?
+        // The private folder of a lazy one is in the state that was just
+        // cloned; it has only to be mounted, once that has its name.
+        if record.lazy {
+            try { std.sys.Fs.rename(half, own)? } catch { std.sys.IoError { kind, .. } => fail Refused { why: "cannot make $own: ${kind.message()}" } }
+            p.attach_lazy(record)?
+        } else {
+            clone(r.path, record.path)?
+        }
+        let made = if record.lazy { own.clone() } else { half.clone() }
         if from is .Some(s) {
-            let repo = Repo { store: std.path.join(half, "git"), tree: record.path.clone() }
-            repo.become(repo.changes(repo.snapshot()?, s.tree)?, s.tree)?
+            let repo = Repo { store: std.path.join(made, "git"), tree: record.path.clone() }
+            let now = if record.lazy { p.snapshot(record)? } else { repo.snapshot()? }
+            repo.become(repo.changes(now, s.tree)?, s.tree)?
             if !s.commit.is_empty() {
                 let theirs = std.path.join(record.path, ".git")
                 Repo { store: repo.store.clone(), tree: repo.tree.clone(), index: std.path.join(theirs, "index") }.git(["read-tree", s.commit.clone()])?
                 write(std.path.join(theirs, "HEAD"), "${s.commit}\n")?
             }
         }
-        try { std.sys.Fs.rename(half, own)? } catch { std.sys.IoError { kind, .. } => fail Refused { why: "cannot make $own: ${kind.message()}" } }
+        if !record.lazy { try { std.sys.Fs.rename(half, own)? } catch { std.sys.IoError { kind, .. } => fail Refused { why: "cannot make $own: ${kind.message()}" } } }
     } catch {
         Refused { why, exit } => {
+            if record.lazy {
+                // Only once it is unmounted: what is removed through a mount is gone.
+                let gone: Option<()> = try p.detach_lazy(record)
+                if gone is .Some(_) { let _ = try std.sys.Fs.remove_tree(own) }
+            }
             let _ = try std.sys.Fs.remove_tree(half)
             let _ = try std.sys.Fs.remove_tree(record.path)
             fail Refused { why, exit }

@@ -1,0 +1,57 @@
+namespace checkout
+
+// A lazy checkout: a mount showing a Git tree of the source as it was, with a
+// private folder over it that takes everything written. No file of the source
+// is copied until it is changed.
+
+/// The private folder of a lazy checkout.
+pub fn Places.upper(p: Places, name: str) -> str { std.path.join(std.path.join(p.state, name), "upper") }
+
+/// The folder a checkout's own files are really in.
+pub fn Places.own_folder(p: Places, r: Record) -> str { if r.lazy { p.upper(r.name) } else { r.path.clone() } }
+
+/// What was removed from below, as the server noted it.
+pub fn Places.gone_file(p: Places, name: str) -> str { std.path.join(std.path.join(p.state, name), "gone") }
+
+pub fn gone_paths(file: str) -> Vec<str> needs { Disk } fails { Refused } {
+    if kind_of(file) is .None { return [] }
+    items(read(file)?)
+}
+
+/// Puts the checkout as it is now in the store, and gives the id of its tree.
+/// A lazy one is worked out from the private folder and what was removed, so
+/// that nothing else has to be read.
+pub fn Places.snapshot(p: Places, r: Record) -> str needs { Disk } fails { Refused } {
+    if !r.lazy { return p.repo(r).snapshot()? }
+    let store = p.store(r.name)
+    let repo = Repo { store: store.clone(), tree: p.upper(r.name), index: std.path.join(store, "lazy.index") }
+    repo.git(["read-tree", r.below.clone()])?
+    let gone = gone_paths(p.gone_file(r.name))?
+    if !gone.is_empty() { repo.feed(["rm", "--cached", "-r", "-f", "-q", "--ignore-unmatch", "--pathspec-from-file=-", "--pathspec-file-nul"], gone)? }
+    // What is not in the private folder is still as it was.
+    repo.git(["add", "--ignore-removal", "."])?
+    std.text.trim(repo.git(["write-tree"])?)
+}
+
+/// Mounts a lazy checkout where it belongs, if it is not there and served now.
+pub fn Places.attach_lazy(p: Places, r: Record) needs { Disk } fails { Refused } {
+    try {
+        // The mount table first: a mount whose server is gone answers nothing.
+        if is_mounted(r.path)? {
+            if p.status() is .Some(s) && s.exports.contains(r.name) { return }
+            // Its server is gone, and a new one cannot take the old mount over.
+            p.unmount(r.path)?
+        }
+        folder(r.path)?
+        let _ = p.mount(r.name, r.path)?
+    } catch {
+        std.sys.IoError { kind, .. } => fail Refused { why: "cannot mount ${r.name}: ${kind.message()}" },
+        e => fail e,
+    }
+}
+
+/// Unmounts a lazy checkout and makes the server forget it.
+pub fn Places.detach_lazy(p: Places, r: Record) needs { Disk } fails { Refused, std.sys.IoError } {
+    if is_mounted(r.path)? { p.unmount(r.path)? }
+    let _ = p.control("drop ${r.name}")
+}
