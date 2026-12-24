@@ -352,11 +352,17 @@ With `agent config security.enabled true` the model has the same as a tool,
 `security_scan` (preflight, start, status, cancel, validate), and reads results
 at `security://scans`. A started scan goes on by itself and ends with the chat.
 
-Not there, compared with omp: Codex Security cloud scans, choosing among stored
-sign-ins, and pinning the program and settings in the plan. Large files (over
-400 kB) are left out and listed, and only so many files are reviewed; the rest
-are listed as deferred. It is tested with a stand-in model only, so how well a
-real model finds faults is not measured.
+The plan pins the commit, each file's content, executable bit or link target,
+the knowledge files, the settings and the version of the reviewers' rules; a
+change to any of them makes it stale. Big files are reviewed in parts.
+`status` says how many groups are done, and each answer of the tool ends with a
+line of JSON. `--account NAME` (`account`) holds a run to one stored key of the
+model's server.
+
+Not there, compared with omp: Codex Security cloud scans, which are that
+vendor's service, and signing in by OAuth account (Claude and Codex use their
+own sign-in). It is tested with a stand-in model only, so how well a real model
+finds faults is not measured.
 
 ## Desktop
 

@@ -100,6 +100,8 @@ priv enum Command {
         model: str = "",
         @cli.Command(help: "For local: an OpenAI-style server. $$AGENT_API_KEY is its key")
         url: str = "http://127.0.0.1:11434/v1",
+        @cli.Command(help: "A stored account of the model's server")
+        account: str = "",
         @cli.Command(help: "For our own use: go on with a started scan")
         run: str = "",
         owner: i64 = 0,
@@ -456,9 +458,9 @@ priv fn run(c: Cli, me: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, 
         .Review { dir, base, budget, minutes, engine, model, url, json, think } => {
             review(Review { dir: dir.clone(), base: base.clone(), limits: Limits { budget, minutes }, engine: engine_of(engine)?, model: model.clone(), url: url.clone(), json, think: think_word(think)?, me: me.clone() })?
         },
-        .Scan { dir, base, head, working, include, exclude, knowledge, out, archive, json, budget, minutes, engine, model, url, run: started, owner } => {
+        .Scan { dir, base, head, working, include, exclude, knowledge, out, archive, json, budget, minutes, engine, model, url, account, run: started, owner } => {
             let kind = if !base.is_empty() { "ref_diff" } else if working { "working_tree" } else if !include.is_empty() { "scoped_path" } else { "repository" }
-            let plan = ScanPlan { root: dir.clone(), target_kind: kind.clone(), include_paths: include.clone(), exclude_paths: exclude.clone(), base_revision: base.clone(), head_revision: head.clone(), knowledge_base_paths: knowledge.clone(), output_root: out.clone(), engine: engine_of(engine)?, model: model.clone(), url: url.clone(), budget, minutes }
+            let plan = ScanPlan { root: dir.clone(), target_kind: kind.clone(), include_paths: include.clone(), exclude_paths: exclude.clone(), base_revision: base.clone(), head_revision: head.clone(), knowledge_base_paths: knowledge.clone(), output_root: out.clone(), engine: engine_of(engine)?, model: model.clone(), url: url.clone(), budget, minutes, account: account.clone() }
             if started.is_empty() { scan_command(plan, started, json, archive, me)? } else { provide { Halt.Told(started.clone(), if owner > 0 { owner.to_i32() } else { Posix.pid() }) } { scan_command(plan, started, json, archive, me)? } }
         },
         .Issue { issue: which, dir, rev, check, budget, minutes, network, engine, model, url, second, wish, think, with, prepare, branch, template, resume } => {

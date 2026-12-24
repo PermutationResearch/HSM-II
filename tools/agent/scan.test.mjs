@@ -2,7 +2,16 @@
 //   blood build -o agent && node --test scan.test.mjs
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { join } from "node:path";
@@ -194,4 +203,112 @@ test("a running scan can be cancelled", async (t) => {
     status = await scanned({ action: "status", operation_id: id });
   }
   assert.match(status, /cancelled/);
+});
+
+test("the plan pins the commit, modes, links and settings", async (t) => {
+  const l = await repo(t, []);
+  const s = server(t, ["--engine", "local", "--model", "m", "--url", l.url], {
+    settings: { security: { enabled: true } },
+  });
+  const git = (...w) => execFileSync("git", w, { cwd: s.src, stdio: "pipe" });
+  writeFileSync(join(s.src, "app.py"), APP);
+  symlinkSync("app.py", join(s.src, "link"));
+  git("add", "-A");
+  git("commit", "-qm", "first");
+  const scanned = async (args) => (await s.call("security_scan", args)).text;
+  const stale = async (change, args = {}) => {
+    const planned = await scanned({ action: "preflight", ...args });
+    assert.match(planned, /"fingerprint":"[\w-]+"/);
+    change();
+    assert.match(
+      await scanned({ action: "start", plan_id: planned.match(/secplan_\d+/)[0] }),
+      /stale/,
+    );
+  };
+  await stale(() => chmodSync(join(s.src, "app.py"), 0o755));
+  await stale(() => {
+    rmSync(join(s.src, "link"));
+    symlinkSync("elsewhere", join(s.src, "link"));
+  });
+  await stale(() => git("commit", "-q", "--allow-empty", "-m", "again"));
+  await stale(() =>
+    writeFileSync(
+      join(s.root, "config/config.json"),
+      '{"security":{"enabled":true},"x":1,"scan":1,"closed":["secret"]}',
+    ),
+  );
+  assert.match(await scanned({ action: "preflight", account: "b" }), /fingerprint/);
+});
+
+test("a scoped path, the working tree and an emptied output folder, through the tool", async (t) => {
+  const none = { say: '{"findings": []}' };
+  const l = await repo(t, [none, none, none]);
+  const s = server(t, ["--engine", "local", "--model", "m", "--url", l.url], {
+    settings: { security: { enabled: true } },
+    env: { AGENT_API_KEY: "k-1" },
+  });
+  const git = (...w) => execFileSync("git", w, { cwd: s.src, stdio: "pipe" });
+  writeFileSync(join(s.src, "app.py"), APP);
+  writeFileSync(join(s.src, "other.py"), "y = 1\n");
+  git("add", "-A");
+  git("commit", "-qm", "first");
+  const scanned = async (args) => (await s.call("security_scan", args)).text;
+  const run = async (args) => {
+    const plan = (await scanned({ action: "preflight", ...args })).match(/secplan_\d+/)[0];
+    const id = (await scanned({ action: "start", plan_id: plan })).match(/secscan_[\w-]+/)[0];
+    let status = "";
+    for (let k = 0; k < 200 && !status.includes(": completed"); k++) {
+      await new Promise((r) => setTimeout(r, 100));
+      status = await scanned({ action: "status", operation_id: id });
+    }
+    assert.match(status, /"progress":\{"done":1,"of":1\}/);
+    return JSON.stringify(l.asked.at(-1).body.messages);
+  };
+  const scoped = await run({ target_kind: "scoped_path", include_paths: ["other.py"] });
+  assert.match(scoped, /other\.py/);
+  assert.doesNotMatch(scoped, /app\.py/);
+  writeFileSync(join(s.src, "app.py"), `${APP}print("edited")\n`);
+  const tree = await run({ target_kind: "working_tree" });
+  assert.match(tree, /\+print\(\\?"edited/);
+  assert.doesNotMatch(tree, /other\.py/);
+  const out = join(s.root, "out");
+  mkdirSync(out);
+  writeFileSync(join(out, "old.txt"), "old");
+  assert.match(await scanned({ action: "preflight", output_root: out }), /there already/);
+  await run({ output_root: out, archive_existing: true });
+  assert.ok(existsSync(join(out, "report.md")) && !existsSync(join(out, "old.txt")));
+  assert.equal(readdirSync(s.root).filter((n) => n.startsWith("out.archive-")).length, 1);
+});
+
+test("big files are cut and many groups all reviewed", async (t) => {
+  const steps = Array.from({ length: 12 }, () => ({ say: '{"findings": []}' }));
+  const l = await repo(t, steps);
+  writeFileSync(join(l.src, "big.py"), "x = 1  # padding padding padding\n".repeat(40_000));
+  l.git("add", "-A");
+  l.git("commit", "-qm", "big");
+  const r = await scan(l, "--json", "--budget", "50");
+  assert.equal(r.code, 0, r.err + r.out);
+  const done = JSON.parse(r.out);
+  assert.ok(done.groups >= 4 && done.done === done.groups, r.out);
+  assert.ok(done.coverage.complete);
+  const asked = l.asked.map((a) => JSON.stringify(a.body.messages)).join();
+  assert.match(asked, /big\.py \(lines 1 to \d+ of it only\)/);
+  assert.match(asked, /to 40001 of it only/);
+});
+
+test("a stored account's key is the one used", async (t) => {
+  const l = await repo(t, [{ say: '{"findings": []}' }]);
+  const keychain = join(l.root, "keychain");
+  writeFileSync(
+    keychain,
+    `#!/bin/sh\ncase "$5" in *'#work') echo key-of-work ;; *) exit 44 ;; esac\n`,
+  );
+  chmodSync(keychain, 0o755);
+  const env = { ...l.env, AGENT_KEYCHAIN: keychain };
+  const r = await scan({ ...l, env }, "--account", "work");
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.equal(l.asked[0].auth, "Bearer key-of-work");
+  const none = await scan({ ...l, env }, "--account", "home");
+  assert.equal(none.code, 2, none.out);
+  assert.match(none.out + none.err, /no stored key/);
 });

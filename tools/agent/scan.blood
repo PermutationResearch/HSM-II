@@ -1,6 +1,6 @@
 namespace agent
 
-pub const SCAN_TOOL: str = r#",{"name":"security_scan","description":"Look for security vulnerabilities with read-only helpers. `preflight` pins what is to be scanned and gives a plan_id (target_kind repository, scoped_path with include_paths, working_tree, or ref_diff with base_revision and head_revision); `start` runs it in the background and gives an operation_id; `status` says how far it is; `cancel` stops it; `validate` records your own verdict on a finding. Read results with `read` of security://scans, security://scans/ID, .../findings, .../report, .../sarif or .../coverage.","inputSchema":{"type":"object","required":["action"],"properties":{"action":{"type":"string","enum":["preflight","start","status","cancel","validate"]},"target_kind":{"type":"string","enum":["repository","scoped_path","ref_diff","working_tree"]},"include_paths":{"type":"array","items":{"type":"string"}},"exclude_paths":{"type":"array","items":{"type":"string"}},"base_revision":{"type":"string"},"head_revision":{"type":"string"},"knowledge_base_paths":{"type":"array","items":{"type":"string"}},"output_root":{"type":"string","description":"A new folder outside the project for the results"},"archive_existing":{"type":"boolean","description":"Move what output_root holds out of the way"},"plan_id":{"type":"string"},"operation_id":{"type":"string"},"scan_id":{"type":"string"},"finding_id":{"type":"string"},"validation_status":{"type":"string","enum":["unvalidated","validated","rejected","partial","error"]},"validation_summary":{"type":"string"},"validation_evidence":{"type":"array","items":{"type":"object","properties":{"label":{"type":"string"},"explanation":{"type":"string"}}}}}}}}"#
+pub const SCAN_TOOL: str = r#",{"name":"security_scan","description":"Look for security vulnerabilities with read-only helpers. `preflight` pins what is to be scanned and gives a plan_id (target_kind repository, scoped_path with include_paths, working_tree, or ref_diff with base_revision and head_revision); `start` runs it in the background and gives an operation_id; `status` says how far it is; `cancel` stops it; `validate` records your own verdict on a finding. Read results with `read` of security://scans, security://scans/ID, .../findings, .../report, .../sarif or .../coverage.","inputSchema":{"type":"object","required":["action"],"properties":{"action":{"type":"string","enum":["preflight","start","status","cancel","validate"]},"target_kind":{"type":"string","enum":["repository","scoped_path","ref_diff","working_tree"]},"include_paths":{"type":"array","items":{"type":"string"}},"exclude_paths":{"type":"array","items":{"type":"string"}},"base_revision":{"type":"string"},"head_revision":{"type":"string"},"knowledge_base_paths":{"type":"array","items":{"type":"string"}},"output_root":{"type":"string","description":"A new folder outside the project for the results"},"account":{"type":"string","description":"A stored account of the model's server (`agent key add PROVIDER ACCOUNT`)"},"archive_existing":{"type":"boolean","description":"Move what output_root holds out of the way"},"plan_id":{"type":"string"},"operation_id":{"type":"string"},"scan_id":{"type":"string"},"finding_id":{"type":"string"},"validation_status":{"type":"string","enum":["unvalidated","validated","rejected","partial","error"]},"validation_summary":{"type":"string"},"validation_evidence":{"type":"array","items":{"type":"object","properties":{"label":{"type":"string"},"explanation":{"type":"string"}}}}}}}}"#
 
 /// What is to be scanned, pinned.
 @derive(std.Json)
@@ -19,6 +19,9 @@ pub struct ScanPlan {
     pub url: str = ""
     pub budget: f64 = 2.0
     pub minutes: u64 = 30
+    /// A stored key of the model's server, by the account's name.
+    pub account: str = ""
+    pub head: str = ""
     pub fingerprint: str = ""
 }
 
@@ -66,7 +69,13 @@ pub struct SecScan {
     pub coverage: Coverage = Coverage {}
     pub cost: f64 = 0.0
     pub error: str = ""
+    /// Groups of files to review, and how many are done.
+    pub groups: u64 = 0
+    pub done: u64 = 0
 }
+
+/// Changes when what the reviewers are told changes.
+priv const PROMPTS: str = "2"
 
 /// What a reviewer ends with.
 @derive(std.Json)
@@ -95,14 +104,22 @@ case "$1" in
 esac | while IFS= read -r -d '' f; do
   case "$f" in *$'\n'*) continue ;; esac
   if [ "$1" = ref_diff ]; then
-    h=$(git rev-parse --verify --quiet "$3:$f") || continue
-    printf '%s %s %s\n' "$(git cat-file -s "$h")" "$h" "$f"
-  elif [ -f "$f" ] && [ ! -L "$f" ]; then
-    printf '%s %s %s\n' "$(wc -c < "$f" | tr -d ' ')" "$(git hash-object --no-filters -- "$f")" "$f"
+    e=$(git ls-tree "$3" -- "$f"); [ -n "$e" ] || continue
+    m=${e%% *}; h=$(git rev-parse "$3:$f")
+    case "$m" in
+      120000) printf 'link %s %s\n' "$h" "$f" ;;
+      160000) ;;
+      *) printf '%s,%s %s %s\n' "$(git cat-file -s "$h")" "$(git cat-file blob "$h" | wc -l | tr -d ' ')" "$h$m" "$f" ;;
+    esac
+  elif [ -L "$f" ]; then
+    printf 'link %s %s\n' "$(readlink -- "$f" | git hash-object --stdin)" "$f"
+  elif [ -f "$f" ]; then
+    x=644; [ -x "$f" ] && x=755
+    printf '%s,%s %s %s\n' "$(wc -c < "$f" | tr -d ' ')" "$(wc -l < "$f" | tr -d ' ')" "$(git hash-object --no-filters -- "$f")$x" "$f"
   fi
 done"#
 
-priv struct Source { path: str, size: u64 }
+priv struct Source { path: str, size: u64, lines: u64 }
 
 priv fn within(path: str, folder: str) -> bool {
     let f = if !folder.starts_with("/") { std.text.trim_matches(folder, "/") } else if folder.len() > 1 && folder.ends_with("/") { folder[0..folder.len() - 1].clone() } else { folder.clone() }
@@ -116,7 +133,10 @@ priv fn covered(shop: Shop, p: ScanPlan) -> (Vec<Source>, Vec<str>, str) needs {
     let shut = shop.closed()
     let kept: Vec<Source> = []
     let out: Vec<str> = []
-    let marks: str = "${p.target_kind} ${p.base_revision} ${p.head_revision}\n"
+    let set = settings(p.root, "")?
+    let marks: str = "${p.target_kind} ${p.base_revision} ${p.head_revision} ${p.head}\n"
+    marks.push("$PROMPTS ${reviewer_rules("", "")}${checker_rules("")}\n")
+    marks.push("${set.yes("security", "enabled")} ${engine_word(p.engine)} ${p.model} ${p.url} ${p.account} ${p.budget} ${p.minutes} ${std.text.join(shut, ",")}\n")
     for line in std.text.lines(listed.text) {
         let a = std.text.find(line, " ") ?? continue
         let b = std.text.find_from(line, " ", a + 1) ?? continue
@@ -132,9 +152,12 @@ priv fn covered(shop: Shop, p: ScanPlan) -> (Vec<Source>, Vec<str>, str) needs {
         let full = std.path.join(p.root, path)
         for x in shut { if within(full, x) { left = true } }
         if left { out.push("$path (closed)"); continue }
-        let size = std.num.parse_u64(line[0..a]) ?? 0
         marks.push("$line\n")
-        if size > 400_000 { out.push("$path (too large)") } else { kept.push(Source { path, size }) }
+        // A link is pinned by where it points, and not followed.
+        if line[0..a] == "link" { out.push("$path (a link)"); continue }
+        let counts = std.text.split(line[0..a].clone(), ",")
+        let size = std.num.parse_u64(counts[0]) ?? 0
+        kept.push(Source { path, size, lines: std.num.parse_u64(counts[counts.len() - 1]) ?? 0 })
     }
     for k in p.knowledge_base_paths { marks.push("$k ${std.enc.base64_str(std.crypto.sha1(std.bytes.of_str(file_text(std.path.join(p.root, k)) ?? "")), .Standard)}\n") }
     let hash = std.crypto.sha1(std.bytes.of_str(marks))
@@ -179,6 +202,11 @@ priv fn pin(shop: Shop, given: ScanPlan) -> ScanPlan needs { Machine } fails { F
             if which == 0 { p.base_revision = std.text.trim(got.text) } else { p.head_revision = std.text.trim(got.text) }
         }
     } else { p.base_revision = ""; p.head_revision = "" }
+    let head = shop.run(["/usr/bin/git", "rev-parse", "--verify", "--quiet", "HEAD"], 60)?
+    p.head = if head.code == 0 { std.text.trim(head.text) } else { "unborn" }
+    if !p.account.is_empty() {
+        if !(p.engine is .Local) { fail Failed { why: "account chooses a stored key of a server; this engine signs in by itself" } }
+    }
     p.fingerprint = covered(shop, p)?.2
     p
 }
@@ -240,23 +268,28 @@ priv fn consult<T: std.Json>(p: ScanPlan, dir: str, rules: str, question: str, b
     (found, spent, trouble)
 }
 
-/// Groups that one reviewer can read.
+priv const GROUP_BYTES: u64 = 400_000
+
+/// Groups that one reviewer can read. A file too big for one is cut into
+/// ranges of lines.
 priv fn grouped(files: [Source]) -> Vec<str> {
     let out: Vec<str> = []
     let list: str = ""
     let size: u64 = 0
     let n: u64 = 0
     for f in files {
-        if n > 0 && (n >= 60 || size + f.size > 400_000) { out.push(list.clone()); list = ""; size = 0; n = 0 }
-        list.push("${f.path}\n")
-        size += f.size
-        n += 1
+        let parts = if f.size > GROUP_BYTES && f.lines > 1 { std.num.min(f.size / (GROUP_BYTES * 3 / 4) + 1, f.lines) } else { 1 }
+        let each = f.size / parts
+        for k in 0..parts {
+            if n > 0 && (n >= 60 || size + each > GROUP_BYTES) { out.push(list.clone()); list = ""; size = 0; n = 0 }
+            list.push(if parts == 1 { "${f.path}\n" } else { "${f.path} (lines ${f.lines * k / parts + 1} to ${if k + 1 == parts { f.lines + 1 } else { f.lines * (k + 1) / parts }} of it only)\n" })
+            size += each
+            n += 1
+        }
     }
     if n > 0 { out.push(list) }
     out
 }
-
-priv const MOST_GROUPS: u64 = 40
 
 /// Runs a scan to its end and writes the results.
 pub fn run_scan(folder: str, me: str) -> SecScan needs { Machine } fails { Failed } {
@@ -295,8 +328,8 @@ priv fn review_all(folder: str, mut scan: SecScan, shop: Shop, me: str) needs { 
     let knowledge: str = ""
     for k in p.knowledge_base_paths { knowledge.push("\n\nWhat the owner says of this project ($k):\n\n${clip(shop.text_of(k)?, 40_000)}") }
     let groups = grouped(files)
-    for k in std.num.min(groups.len(), MOST_GROUPS)..groups.len() { scan.coverage.deferred.push("files not reviewed: ${std.text.replace(std.text.trim(groups[k]), "\n", ", ")}") }
-    let n = std.num.min(groups.len(), MOST_GROUPS)
+    let n = groups.len()
+    scan.groups = n
     let until = std.sys.Clock.wall().ns + p.minutes.to_i64() * 60_000_000_000
     scan.phase = "reviewing"
     save(folder, scan)?
@@ -309,6 +342,8 @@ priv fn review_all(folder: str, mut scan: SecScan, shop: Shop, me: str) needs { 
         let money = (p.budget * 0.75 - scan.cost) / (n - k).to_f64()
         if left <= 0 || money <= 0.0 { scan.coverage.deferred.push("out of time or money before: ${std.text.replace(std.text.trim(groups[k]), "\n", ", ")}"); continue }
         let what = if change.is_empty() { "Review these files; follow their callers where it matters:\n\n${groups[k]}" } else { "Review this change for vulnerabilities it brings in or leaves open. The files it touches:\n\n${groups[k]}\nThe change:\n\n${clip(change, 100_000)}" }
+        scan.done = k
+        save(folder, scan)?
         let (report, cost, trouble) = consult<Report>(p, tree, reviewer_rules(tree, knowledge), what, money, left.to_u64(), me)?
         scan.cost += cost
         let .Some(r) = report else { scan.coverage.deferred.push("a reviewer failed: ${clip(trouble, 300)}"); continue }
@@ -318,6 +353,7 @@ priv fn review_all(folder: str, mut scan: SecScan, shop: Shop, me: str) needs { 
         for x in r.deferred { scan.coverage.deferred.push(x.clone()) }
         for x in r.questions { scan.coverage.questions.push(x.clone()) }
     }
+    scan.done = n
     if answered == 0 { fail Failed { why: if scan.coverage.deferred.is_empty() { "no reviewer gave a result" } else { scan.coverage.deferred[scan.coverage.deferred.len() - 1].clone() } } }
     scan.phase = "publishing"
     ground(mut scan, found, files, tree)
