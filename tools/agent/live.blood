@@ -242,6 +242,7 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
         }
         while !(me.how.one_steer && more.len() > answered) {
             let line = Person.sent() ?? break
+            v.seen = 0
             v.rest()?
             v.tells(Fed { kind: "ask", text: line.clone() })
             v.say("› ${plain(line)}\n")?
@@ -296,6 +297,7 @@ priv fn next_by(mut child: std.sys.IoChild, mut got: std.bytes.Bytes, mut v: Vie
         if by > 0 && got.len() == 0 && std.sys.Clock.wall().ns > by { fail Failed { why: "the model server: timed out waiting for the first event" } }
         Person.attend()
         v.tick()?
+        v.scrolls()?
         let n = try child.read_stdout_within(mut got, 80_000_000)
         match n {
             .Ok(k) => if k == 0 {

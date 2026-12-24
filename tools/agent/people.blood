@@ -37,6 +37,10 @@ pub service Person {
     fn attend();
     /// What the person typed and sent while we worked, taken away.
     fn sent() -> Option<str>;
+    /// Takes the typed keys from `from` on, and `unread` puts keys back and
+    /// says how many there are then.
+    fn unseen(from: u64) -> Vec<u8>;
+    fn unread(keys: Vec<u8>) -> u64;
 }
 
 pub layer Person.Nobody: Person {
@@ -45,6 +49,8 @@ pub layer Person.Nobody: Person {
     fn at(folder: str) {}
     fn attend() {}
     fn sent() -> Option<str> { .None }
+    fn unseen(from: u64) -> Vec<u8> { [] }
+    fn unread(keys: Vec<u8>) -> u64 { 0 }
 }
 
 /// For the program that serves the tools: it writes the question into the
@@ -67,6 +73,8 @@ pub layer Person.Letter(desk: str): Person needs { std.sys.Fs, std.sys.Clock, Po
     fn at(folder: str) {}
     fn attend() {}
     fn sent() -> Option<str> { .None }
+    fn unseen(from: u64) -> Vec<u8> { [] }
+    fn unread(keys: Vec<u8>) -> u64 { 0 }
 }
 
 /// The questions in a chat's folder that nobody has answered yet.
@@ -102,6 +110,21 @@ pub layer Person.Here(folder: view std.sync.Shared<std.sync.Mutex<str>>, typed: 
         let line: Option<str> = .None
         std.sync.Shared.with_mutex(typed) { mut t => { line = first_sent(mut t) } }
         line
+    }
+    fn unseen(from: u64) -> Vec<u8> {
+        let got: Vec<u8> = []
+        std.sync.Shared.with_mutex(typed) { mut t => {
+            let at = std.num.min(from, t.len())
+            let kept: Vec<u8> = [t[k] for k in 0..at]
+            for k in at..t.len() { got.push(t[k]) }
+            t = kept
+        } }
+        got
+    }
+    fn unread(keys: Vec<u8>) -> u64 {
+        let n: u64 = 0
+        std.sync.Shared.with_mutex(typed) { mut t => { for b in keys { t.push(b) }; n = t.len() } }
+        n
     }
 }
 
@@ -246,13 +269,15 @@ priv fn inked(line: str) -> str {
     out
 }
 
-priv fn give_keys(q: Ask) -> Option<str> needs { std.sys.Stdio, std.sys.Clock, std.os.Libc, Posix, Addons } {
+priv fn give_keys(q: Ask) -> Option<str> needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.os.Libc, Posix, Addons } {
     let lines: Vec<str> = [inked(l) for l in q.lines]
     let mouse = match q.mouse { "click" => "\x1b[?1000h\x1b[?1006h", "drag" => "\x1b[?1002h\x1b[?1006h", "any" => "\x1b[?1003h\x1b[?1006h", _ => "" }
-    let open = "${if q.alt { "\x1b[?1049h\x1b[H" } else { "" }}$mouse\x1b[?2004h"
-    let shut = "\x1b[?2004l${if mouse.is_empty() { "" } else { "\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l" }}${if q.alt { "\x1b[?1049l" } else { "" }}"
+    // A fullscreen chat is on the other screen already, and stays there.
+    let full = !Addons.noted("alt").is_empty()
+    let open = "${if !q.alt { "" } else if full { "\x1b[H\x1b[2J" } else { "\x1b[?1049h\x1b[H" }}$mouse\x1b[?2004h"
+    let shut = "\x1b[?2004l${if mouse.is_empty() { "" } else { "\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l" }}${if q.alt && !full { "\x1b[?1049l" } else { "" }}"
     let _ = try std.sys.Stdio.write_out(open)
-    defer { let _ = try std.sys.Stdio.write_out(shut) }
+    defer { let _ = try std.sys.Stdio.write_out("$shut${if q.alt || !mouse.is_empty() { back_to_full() } else { "" }}") }
     let got: Option<str> = .None
     while true {
         if (try std.sys.Stdio.write_out("\r\x1b[J${std.text.join(lines, "\r\n")}\r\n")) is .Err(_) { break }
@@ -296,7 +321,7 @@ priv fn give_keys(q: Ask) -> Option<str> needs { std.sys.Stdio, std.sys.Clock, s
     got
 }
 
-priv fn lend_keys(base: str, command: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc } {
+priv fn lend_keys(base: str, command: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, Addons } {
     let _ = try std.sys.Stdio.write_out("\r\x1b[2K\x1b[2m› ${std.text.replace(plain(command), "\n", "\r\n  ")}\r\n  your keys go to it · Ctrl-] stops it\x1b[0m\x07\r\n")
     let shown: u64 = 0
     let sent: u64 = 0
@@ -321,7 +346,8 @@ priv fn lend_keys(base: str, command: str) needs { std.sys.Fs, std.sys.Clock, st
         sent += 1
     }
     // It may have left the screen as it liked.
-    let _ = try std.sys.Stdio.write_out("\x1b[?1049l\x1b[?25h\x1b[?1000l\x1b[?1006l\x1b[0m\r\n")
+    let back = back_to_full()
+    let _ = try std.sys.Stdio.write_out("${if back.is_empty() { "\x1b[?1049l" } else { "" }}\x1b[?25h\x1b[?1000l\x1b[?1006l\x1b[0m\r\n$back")
 }
 
 /// A number stands for the choice with it.

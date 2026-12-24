@@ -115,6 +115,18 @@ pub fn Line.bind(mut l: Line) -> Vec<str> needs { std.sys.Fs, std.sys.Env } fail
             for b in bytes { kept.push((b.clone(), a.1.clone())); taken.push(b.clone()) }
             l.keys = kept
         }
+        for a in FULL_KEYS {
+            if a.0 != action { continue }
+            known = true
+            let kept: Vec<(str, str)> = [(k.0.clone(), k.1.clone()) for k in l.full.keys if k.1 != a.0]
+            for b in bytes { kept.push((b.clone(), a.0.clone())) }
+            l.full.keys = kept
+        }
+        if action == "app.thinking.toggle" {
+            let kept: Vec<(str, str)> = [(k.0.clone(), k.1.clone()) for k in l.full.keys if k.1 != action]
+            for b in bytes { kept.push((b.clone(), action.clone())) }
+            l.full.keys = kept
+        }
         if !known { left.push("$action: there is no such action here") }
     }
     for q in quiet {

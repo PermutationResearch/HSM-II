@@ -46,6 +46,11 @@ pub struct View {
     /// `tui.hyperlinks` and `tui.showLinkUrl`.
     pub links: bool = false
     pub urls: bool = true
+    /// The full screen as the person has it, during a turn.
+    pub full: Full = Full {}
+    /// How many of the typed keys were looked at for it, and when it was drawn.
+    pub seen: u64 = 0
+    pub shown: i64 = 0
 }
 
 /// Writes down one thing that happened, for others who look on.
@@ -65,6 +70,7 @@ pub fn View.say(v: View, text: str) needs { std.sys.Stdio, std.sys.Fs } fails { 
     let themed: str = if v.theme.is_empty() { text.clone() } else { in_theme(text, v.theme) }
     // The working line is written over, and is no part of the talk.
     if !text.starts_with("\r") { v.note_down(themed) }
+    if v.full.holds() { return }
     let out = if v.screen { std.text.replace(themed, "\n", "\r\n") } else { bare(text) }
     try { std.sys.Stdio.write_out(out)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write to the terminal: ${kind.message()}" } }
 }
