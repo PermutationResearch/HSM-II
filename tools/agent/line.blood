@@ -2,7 +2,7 @@ namespace agent
 
 /// What a key press asks for beyond changing the text.
 @derive(Copy, Eq)
-pub enum Asked { Nothing, Send, Quit, Drop, Complete }
+pub enum Asked { Nothing, Send, Quit, Drop, Complete, Picture, Editor }
 
 /// The text being typed. It knows nothing of the terminal: bytes go in, and
 /// rows to show come out.
@@ -155,6 +155,9 @@ priv fn Line.press(mut l: Line, name: str) -> Asked {
         "\u{10}" | "\u{1b}[A" | "\u{1b}OA" => if l.shown > 0 { l.look(l.shown - 1) },
         "\u{e}" | "\u{1b}[B" | "\u{1b}OB" => if l.shown < l.past.len() { l.look(l.shown + 1) },
         "\t" => return .Complete,
+        // Ctrl-V and Ctrl-G. The terminal pastes text itself, but not pictures.
+        "\x16" => return .Picture,
+        "\x07" => return .Editor,
         _ => if name.byte(0) >= 32 { l.insert(name) },
     }
     .Nothing

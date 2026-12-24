@@ -41,8 +41,11 @@ pub fn checkout(words: [str]) -> str needs { Machine } fails { Failed } {
 
 /// What holds for every run in a checkout.
 pub fn working_rules(root: str, last: str = "") -> str needs { Machine } {
-    let project = std.sys.Fs.read_text(std.path.join(root, "AGENTS.md")) ?? ""
-    let extra = if project.is_empty() { "" } else { "\n\nThe project's own rules, from AGENTS.md:\n\n${clip(project, 40_000)}" }
+    let k = knows_of(root)
+    let extra = k.guides()
+    let skills = k.skills()
+    if !skills.is_empty() { extra.push("\n\nInstructions for some kinds of work; read the file, or for a bare name use the `skill` tool, when one fits:\n") }
+    for x in skills { extra.push("\n- ${x.path}: ${x.about}") }
     "You are a coding agent. Finish the task you are given without asking questions; nobody is there to answer.
 
 You work in a private copy of the project, $root. Commands start there; give paths relative to it. Use only the tools offered. Commands cannot write outside the copy or $$TMPDIR, and may have no network. If something is refused, do not look for a way around it; do the rest and say what was refused.
@@ -205,7 +208,7 @@ priv fn work(name: str, given: Saved, again: bool, limits: Limits, me: str) -> u
     let scratch = std.path.join(desk, "tmp")
     std.sys.Stdio.eprintln("checkout: ${j.root}")
     if !(std.sys.Fs.exists(scratch) ?? false) { std.sys.Fs.create_dir_mode(scratch, 448)? }
-    let shop = Shop { root: j.root.clone(), scratch: std.sys.Fs.resolve(scratch)?, network: j.network, log: std.path.join(std.sys.Fs.resolve(desk)?, "log.jsonl"), servers: servers_in(desk), helpers: Helpers { most: j.helpers, engine: j.engine, model: j.model.clone(), url: j.url.clone(), share: limits.budget / 4.0, me: me.clone() } }
+    let shop = Shop { root: j.root.clone(), scratch: std.sys.Fs.resolve(scratch)?, network: j.network, log: std.path.join(std.sys.Fs.resolve(desk)?, "log.jsonl"), servers: servers_in(desk), owner: Posix.pid(), helpers: Helpers { most: j.helpers, engine: j.engine, model: j.model.clone(), url: j.url.clone(), share: limits.budget / 4.0, me: me.clone() } }
     // What helpers cost before a resume is not part of these limits.
     let billed = shop.helped()
     shop.helpers.share += billed
@@ -287,6 +290,7 @@ priv fn work(name: str, given: Saved, again: bool, limits: Limits, me: str) -> u
     }
 
     let _ = try shop.forget()
+    shop.end_jobs()
     let _ = try std.sys.Fs.remove_tree(scratch)
     std.sys.Stdio.write_out(checkout(["diff", name.clone(), "--patch"])?)?
     std.sys.Stdio.eprintln("")

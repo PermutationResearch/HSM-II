@@ -18,6 +18,16 @@ pub struct Mind {
     pub think: str = ""
     /// It works for another run, and ends with it.
     pub helping: bool = false
+    /// Sum up the talk beyond this many tokens.
+    pub room: u64 = 100_000
+    /// Models of the same server to try when the first cannot answer.
+    pub others: Vec<str> = []
+    /// Go on with this model after the first change of a turn.
+    pub editor: str = ""
+    /// More fields for the request, as JSON without the outer brackets.
+    pub extra: str = ""
+    /// The model takes pictures.
+    pub sees: bool = true
 }
 
 /// One turn: from a prompt until the model stops by itself.
@@ -56,6 +66,13 @@ pub fn claude_program() -> Option<str> needs { Machine } {
 priv fn Shop.server_words(s: Shop) -> Vec<str> {
     let words: Vec<str> = ["tools", "--root", s.root.clone(), "--scratch", s.scratch.clone(), "--log", s.log.clone(), "--network", match s.network { .None => "none", .Local => "local", .All => "all" }]
     if s.looking { words.push("--looking") }
+    if s.answering { words.push("--answering") }
+    if s.web { words.push("--web") }
+    if s.tidy { words.push("--tidy") }
+    if !s.tools.is_empty() { words.push("--tools=${s.tools}") }
+    words.push("--owner")
+    words.push("${s.owner}")
+    for a in s.also { words.push("--also"); words.push(a.clone()) }
     if !s.servers.is_empty() { words.push("--mcp"); words.push(s.servers.clone()) }
     let h = s.helpers
     if h.most > 0 { for a in ["--helpers", "${h.most}", "--engine", engine_word(h.engine), "--model=${h.model}", "--url=${h.url}", "--share", std.text.fmt_f64_fixed(h.share, 4)] { words.push(a.clone()) } }
@@ -80,6 +97,7 @@ priv fn hear(cmd: std.sys.Command, seconds: u64, group: bool) -> std.sys.Output 
     while true {
         let said = try child.read_stdout_within(mut out, 100_000_000)
         let _ = try child.read_stderr_within(mut err, 1_000_000)
+        Person.attend()
         if Halt.asked() { child.abort(); fail Failed { why: "stopped" } }
         if std.sys.Clock.wall().ns > until { child.abort(); fail Failed { why: "out of time" } }
         // A helper is of no use to anyone once its run is gone.
@@ -233,9 +251,6 @@ priv struct Message { content: Option<str> = .None, tool_calls: Option<Vec<ToolC
 priv struct Choice { message: Message = Message {} }
 @derive(std.Json)
 priv struct Completion { choices: Vec<Choice> = [] }
-@derive(std.Json)
-priv struct Offered { name: str, description: str, inputSchema: std.json.Value }
-
 priv const MOST_CALLS: u64 = 200
 /// About 100,000 tokens. Beyond it the oldest tool answers are dropped.
 priv const MOST_TALK: u64 = 400_000
@@ -282,6 +297,7 @@ priv fn Mind.local_with(m: Mind, s: Shop, prompt: str, talk: str, seconds: u64, 
         }
         let named: Vec<str> = []
         let answers: Vec<str> = []
+        let pictures: Vec<str> = []
         let n: u64 = 0
         for c in calls {
             // Some servers give no id.
@@ -294,13 +310,25 @@ priv fn Mind.local_with(m: Mind, s: Shop, prompt: str, talk: str, seconds: u64, 
                 let went = try s.act(id, c.function.name, c.function.arguments, mut far)
                 text = match went { .Ok(t) => t.clone(), .Err(e) => "Failed: ${e.why}" }
             }
-            answers.push("{\"role\":\"tool\",\"tool_call_id\":${std.json.encode(id)},\"content\":${std.json.encode(text)}}")
+            answers.push(tool_message(id, text, m.sees, mut pictures))
         }
         messages.push("{\"role\":\"assistant\",\"content\":${std.json.encode(content)},\"tool_calls\":[${std.text.join(named, ",")}]}")
         for a in answers { messages.push(a.clone()) }
+        for p in pictures { messages.push(p.clone()) }
     }
     try { std.sys.Fs.write_atomic(kept, std.text.join(messages, "\n"))? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $kept: ${kind.message()}" } }
     Turn { said, talk: kept, cost: 0.0, trouble }
+}
+
+/// The answer of a tool. A picture cannot be in one, so it follows as if the
+/// person had shown it.
+pub fn tool_message(id: str, text: str, sees: bool, mut pictures: Vec<str>) -> str {
+    let shown = text.clone()
+    if picture_in(text) is .Some(p) {
+        shown = if sees { "[the picture follows]" } else { "[a picture, which this model cannot see]" }
+        if sees { pictures.push("{\"role\":\"user\",\"content\":[{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:${p.0};base64,${p.1}\"}}]}") }
+    }
+    "{\"role\":\"tool\",\"tool_call_id\":${std.json.encode(id)},\"content\":${std.json.encode(shown)}}"
 }
 
 priv fn shorten(mut messages: Vec<str>) {
@@ -311,6 +339,10 @@ priv fn shorten(mut messages: Vec<str>) {
         let end = std.text.find(messages[k], "\",\"content\":") ?? messages[k].len()
         if messages[k].starts_with("{\"role\":\"tool\"") && end < messages[k].len() {
             let short = "${messages[k][0..end]}\",\"content\":\"[dropped to save room; ask again if you need it]\"}"
+            total = total - messages[k].len() + short.len()
+            messages[k] = short
+        } else if messages[k].starts_with("{\"role\":\"user\",\"content\":[{\"type\":\"image_url\"") {
+            let short: str = "{\"role\":\"user\",\"content\":\"[a picture, dropped to save room]\"}"
             total = total - messages[k].len() + short.len()
             messages[k] = short
         }

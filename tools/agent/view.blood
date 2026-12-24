@@ -20,7 +20,15 @@ pub struct View {
     priv thought: str = ""
     /// The last thing that was said in this answer.
     pub last: str = ""
+    /// Shows only that it works, not what is said.
+    priv hush: bool = false
+    /// Shows what the model thinks.
+    pub thoughts: bool = false
+    /// Part of a thought is on the screen.
+    priv musing: bool = false
 }
+
+pub fn View.hushed(v: View) -> View { View { hush: true, ..v.clone() } }
 
 pub fn View.say(v: View, text: str) needs { std.sys.Stdio } fails { Failed } {
     let out = if v.screen { std.text.replace(text, "\n", "\r\n") } else { bare(text) }
@@ -63,7 +71,7 @@ priv const FRAMES: [str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦",
 
 /// Shows that something is going on. Call it often.
 pub fn View.tick(mut v: View) needs { std.sys.Clock, std.sys.Stdio, std.sys.Tty } fails { Failed } {
-    if !v.screen || v.spoke { return }
+    if !v.screen || v.spoke || v.musing { return }
     let now = std.sys.Clock.wall().ns
     if now - v.drawn < 80_000_000 { return }
     v.drawn = now
@@ -92,14 +100,21 @@ pub fn last_columns(text: str, room: u64) -> str {
 
 priv fn View.wipe(mut v: View) needs { std.sys.Stdio } fails { Failed } {
     if v.status { v.status = false; v.say("\r\u{1b}[2K")? }
+    if v.musing { v.musing = false; v.say("$OFF\n")? }
 }
 
-pub fn View.think(mut v: View, text: str) {
+pub fn View.think(mut v: View, text: str) needs { std.sys.Stdio } fails { Failed } {
+    if v.thoughts && !v.hush && !v.spoke && !text.is_empty() {
+        if !v.musing { v.wipe()?; v.musing = true; v.say("\n$DIM")? }
+        v.say(plain(text))?
+        return
+    }
     v.thought.push(plain(text))
     if v.thought.len() > 2_000 { v.thought = last_columns(v.thought, 500) }
 }
 
 pub fn View.speak(mut v: View, text: str) needs { std.sys.Stdio } fails { Failed } {
+    if v.hush { v.last.push(text); return }
     if !v.spoke && std.text.trim(text).is_empty() { return }
     v.wipe()?
     if !v.spoke { v.say("\n")?; v.paint = Paint { cols: v.paint.cols }; v.last = "" }

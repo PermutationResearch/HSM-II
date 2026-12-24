@@ -1,0 +1,262 @@
+namespace agent
+
+/// Something only the person can say.
+@derive(std.Json)
+pub struct Ask {
+    /// `allow` for leave to do something, `ask` for a question of the model.
+    pub kind: str
+    pub text: str
+    pub choices: Vec<str> = []
+}
+
+/// Whoever is there to answer. In a chat that is the person at the terminal,
+/// also for the tools that run in a program of their own.
+pub service Person {
+    fn there() -> bool;
+    /// The answer, or none if nobody can give one.
+    fn ask(q: Ask) -> Option<str>;
+    /// Which chat this is: where other programs of it leave their questions.
+    fn at(folder: str);
+    /// Answers what other programs of this chat have asked. Call it often.
+    fn attend();
+    /// What the person typed and sent while we worked, taken away.
+    fn sent() -> Option<str>;
+}
+
+pub layer Person.Nobody: Person {
+    fn there() -> bool { false }
+    fn ask(q: Ask) -> Option<str> { .None }
+    fn at(folder: str) {}
+    fn attend() {}
+    fn sent() -> Option<str> { .None }
+}
+
+/// For the program that serves the tools: it writes the question into the
+/// chat's own folder, where the agent cannot write, and waits for the answer.
+pub layer Person.Letter(desk: str): Person needs { std.sys.Fs, std.sys.Clock, Posix, Halt } {
+    fn there() -> bool { true }
+    fn ask(q: Ask) -> Option<str> {
+        let name = std.path.join(desk, "ask-${Posix.pid()}-${std.sys.Clock.wall().ns}")
+        if (try std.sys.Fs.write_atomic("$name.json", std.json.encode(q))) is .Err(_) { return .None }
+        let us = Posix.parent()
+        let said: Option<str> = .None
+        while !Halt.asked() && Posix.parent() == us {
+            if file_text("$name.answer") is .Some(text) { said = .Some(text.clone()); break }
+            std.sys.Clock.sleep(std.time.millis(50))
+        }
+        let _ = try std.sys.Fs.remove("$name.json")
+        let _ = try std.sys.Fs.remove("$name.answer")
+        said
+    }
+    fn at(folder: str) {}
+    fn attend() {}
+    fn sent() -> Option<str> { .None }
+}
+
+/// The person at this terminal, whose keys `typed` keeps.
+pub layer Person.Here(folder: view std.sync.Shared<std.sync.Mutex<str>>, typed: view std.sync.Shared<std.sync.Mutex<Vec<u8>>>): Person needs { std.sys.Fs, std.sys.Stdio, std.os.Libc } {
+    fn there() -> bool { true }
+    fn ask(q: Ask) -> Option<str> { put_question(q, typed) }
+    fn at(given: str) { std.sync.Shared.with_mutex(folder) { mut f => { f = given.clone() } } }
+    fn attend() {
+        let at = ""
+        std.sync.Shared.with_mutex(folder) { mut f => { at = f.clone() } }
+        if at.is_empty() { return }
+        for e in std.sys.Fs.list(at) ?? [] {
+            if !e.name.starts_with("ask-") || !e.name.ends_with(".json") { continue }
+            let base = std.path.join(at, e.name[0..e.name.len() - 5].clone())
+            if std.sys.Fs.exists("$base.answer") ?? true { continue }
+            let q = std.json.decode<Ask>(std.sys.Fs.read_text("$base.json") ?? continue) ?? continue
+            // No answer is an answer too: whoever asked waits for it.
+            let _ = try std.sys.Fs.write_atomic("$base.answer", put_question(q, typed) ?? "")
+        }
+    }
+    fn sent() -> Option<str> {
+        let line: Option<str> = .None
+        std.sync.Shared.with_mutex(typed) { mut t => { line = first_sent(mut t) } }
+        line
+    }
+}
+
+/// Takes the first whole line out of the keys, if it is only text: with other
+/// keys in it, it has to go through the prompt.
+priv fn first_sent(mut keys: Vec<u8>) -> Option<str> {
+    let n: u64 = 0
+    while n < keys.len() && keys[n] != 13 { if keys[n] < 32 && keys[n] != 10 { return .None }; n += 1 }
+    if n == keys.len() { return .None }
+    let line: str = ""
+    let part: Vec<u8> = []
+    for b in keys[0..n] {
+        if b != 127 { part.push(b); continue }
+        let _: Option<u8> = try part.pop()
+    }
+    line = std.text.from_utf8_lossy(part)
+    let rest: Vec<u8> = []
+    for b in keys[n + 1..keys.len()] { rest.push(b) }
+    keys = rest
+    // Commands are for us, not for the model.
+    if std.text.trim(line).starts_with("/") || std.text.trim(line).starts_with("!") {
+        let back: Vec<u8> = part.clone()
+        back.push(13)
+        for b in keys { back.push(b) }
+        keys = back
+        return .None
+    }
+    if std.text.trim(line).is_empty() { .None } else { .Some(line) }
+}
+
+/// Shows a question and waits. The first keys of the answer are what the
+/// person types from now on: what was typed before was not meant for it.
+priv fn put_question(q: Ask, typed: view std.sync.Shared<std.sync.Mutex<Vec<u8>>>) -> Option<str> needs { std.sys.Stdio, std.os.Libc } {
+    let show: str = "\r\x1b[2K\x1b[33m?\x1b[0m ${std.text.replace(plain(q.text), "\n", "\r\n  ")}\r\n"
+    for k in 0..q.choices.len() { show.push("  ${k + 1}  ${plain(q.choices[k])}\r\n") }
+    show.push(if q.kind == "allow" { "\x1b[2m  y yes · a always this · n no, or say why not\x1b[0m\r\n" } else if q.choices.is_empty() { "" } else { "\x1b[2m  a number, or your own words\x1b[0m\r\n" })
+    if (try std.sys.Stdio.write_out("$show\x07\x1b[?2004h")) is .Err(_) { return .None }
+    let line = Line.with([])
+    let said: Option<str> = .None
+    let up: u64 = 0
+    while true {
+        let r = line.rows(80)
+        let back: str = if up > 0 { "\x1b[${up}A" } else { "" }
+        let below = r.rows.len() - 1 - r.row
+        let down: str = if below > 0 { "\x1b[${below}A" } else { "" }
+        let _ = try std.sys.Stdio.write_out("\r$back\x1b[J${std.text.join(r.rows, "\r\n")}$down\r\x1b[${std.num.max(r.col, 1)}C")
+        up = r.row
+        let bytes = std.bytes.Bytes.new()
+        let got = try std.sys.read_fd_within(0, "the terminal", mut bytes, 200_000_000, true)
+        match got {
+            .Ok(n) => if n == 0 { break },
+            .Err(e) => if e.kind is .TimedOut { line.settle(); continue } else { break },
+        }
+        // One key is enough for leave.
+        let one = std.text.from_utf8_lossy(bytes.view_of())
+        if q.kind == "allow" && line.text.is_empty() && (one == "y" || one == "a") { said = .Some(one); break }
+        match line.take(bytes.view_of()) {
+            .Send => { said = .Some(chosen(q, std.text.trim(line.text))); break },
+            // Ctrl-C and Ctrl-D: no, and the work stops at the next look.
+            .Quit | .Drop => { std.sync.Shared.with_mutex(typed) { mut t => { t.push(3) } }; break },
+            _ => {},
+        }
+    }
+    let _ = try std.sys.Stdio.write_out("${if said is .Some(s) && s.len() == 1 { s.clone() } else { "" }}\r\n\x1b[?2004l")
+    said
+}
+
+/// A number stands for the choice with it.
+priv fn chosen(q: Ask, said: str) -> str {
+    let n = std.num.parse_u64(said) ?? 0
+    if n >= 1 && n <= q.choices.len() { q.choices[n - 1].clone() } else { said.clone() }
+}
+
+/// When to ask before something is done.
+@derive(Copy, Eq, std.Json)
+pub enum Asking {
+    /// Never: the limits of the tools are enough.
+    Never,
+    /// Before anything that changes files, runs a command or leaves this folder.
+    Changes,
+    /// Before everything.
+    Always,
+}
+
+pub fn asking_of(word: str) -> Asking fails { Failed } {
+    match word { "" | "never" | "yolo" => .Never, "changes" | "write" => .Changes, "always" | "always-ask" => .Always, _ => fail Failed { why: "--approve is never, changes or always" } }
+}
+
+pub fn asking_word(a: Asking) -> str { match a { .Never => "never", .Changes => "changes", .Always => "always" } }
+
+/// What the person has said once and for all, beside the chat.
+@derive(std.Json)
+pub struct Leaves {
+    pub mode: Asking = .Never
+    /// Commands, with `*` for anything: refused, asked about, and free.
+    pub deny: Vec<str> = []
+    pub ask: Vec<str> = []
+    pub allow: Vec<str> = []
+    /// Remembered from earlier answers.
+    pub given: Vec<str> = []
+}
+
+pub fn Shop.leaves(s: Shop) -> Leaves needs { std.sys.Fs } {
+    let read: Option<Leaves> = .None
+    if file_text(s.leaves_file()) is .Some(text) { read = try std.json.decode<Leaves>(text) }
+    read ?? Leaves {}
+}
+
+pub fn Shop.keep_leaves(s: Shop, l: Leaves) needs { std.sys.Fs } fails { Failed } {
+    try { std.sys.Fs.write_atomic(s.leaves_file(), std.json.encode(l))? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write ${s.leaves_file()}: ${kind.message()}" } }
+}
+
+pub fn Shop.leaves_file(s: Shop) -> str { std.path.join(std.path.parent(s.log) ?? ".", "leaves.json") }
+
+/// Whether a text fits a pattern in which `*` stands for anything.
+pub fn fits(pattern: str, text: str) -> bool {
+    let parts = std.text.split(pattern, "*")
+    if parts.len() == 1 { return pattern == text }
+    if !text.starts_with(parts[0]) { return false }
+    let at = parts[0].len()
+    for k in 1..parts.len() - 1 {
+        let next = std.text.find_from(text, parts[k], at) ?? return false
+        at = next + parts[k].len()
+    }
+    let last = parts[parts.len() - 1].clone()
+    text.len() >= at + last.len() && text.ends_with(last)
+}
+
+/// The commands in a line, each on its own: a rule for one must see them all.
+priv fn commands_in(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let text = line.clone()
+    for cut in ["&&", "||", ";", "|", "\n", "&", "$$(", "`", "(", ")"] { text = std.text.replace(text, cut, "\x01") }
+    for part in std.text.split(text, "\x01") { if !std.text.trim(part).is_empty() { out.push(std.text.trim(part)) } }
+    out
+}
+
+/// The tools that change nothing here and send nothing out.
+priv const HARMLESS: [str; 12] = ["read", "code_search", "code_grep", "glob", "todo", "ask", "skill", "papercut", "notes", "job", "ask_helpers", "lsp"]
+
+/// Fails unless the action may go ahead, after asking where that is wanted.
+pub fn Shop.permit(s: Shop, name: str, input: str) needs { Machine } fails { Failed } {
+    let l = s.leaves()
+    let v = std.json.Value.parse(input) ?? std.json.Value.Null
+    let line = if name == "bash" { text_at(v, "command") } else { "" }
+    let parts = commands_in(line)
+    for p in l.deny { for c in parts { if fits(p, c) { fail Failed { why: "Blocked: the settings do not allow `$c`" } } } }
+    let must = false
+    for p in l.ask { for c in parts { if fits(p, c) { must = true } } }
+    if !must {
+        if l.mode is .Never || l.mode is .Changes && one_of(HARMLESS, name) { return }
+        if !parts.is_empty() {
+            let free = true
+            for c in parts { if !fits_any(l.allow, c) && !fits_any(l.given, c) { free = false } }
+            if free { return }
+        } else if l.allow.contains(name) || l.given.contains(name) { return }
+    }
+    let shown = if name == "bash" { "Run: $line" } else { "$name ${clip(if text_at(v, "path").is_empty() { input } else { text_at(v, "path") }, 600)}" }
+    let said = Person.ask(Ask { kind: "allow", text: shown }) ?? fail Failed { why: "Not done: this needs the person's leave, and there is nobody to give it" }
+    let word = std.text.lower(std.text.trim(said))
+    if word == "y" || word == "yes" { return }
+    if word == "a" || word == "always" {
+        if parts.is_empty() { l.given.push(name.clone()) } else { for c in parts { if !l.given.contains(c) { l.given.push(c.clone()) } } }
+        s.keep_leaves(l)?
+        return
+    }
+    fail Failed { why: "The person did not allow this${if word.is_empty() || word == "n" || word == "no" { "" } else { ". They said: $said" }}" }
+}
+
+priv fn fits_any(patterns: [str], text: str) -> bool {
+    // What is remembered is one exact command, stars and all.
+    for p in patterns { if p == text || fits(p, text) { return true } }
+    false
+}
+
+@derive(std.Json)
+priv struct Question { question: str, choices: Vec<str> = [] }
+
+/// The model's own question to the person.
+pub fn Shop.ask_person(s: Shop, input: str) -> str needs { Machine } fails { Failed } {
+    let q = given<Question>("ask", input)?
+    if q.choices.len() > 9 { fail Failed { why: "at most 9 choices" } }
+    let said = Person.ask(Ask { kind: "ask", text: q.question.clone(), choices: q.choices.clone() }) ?? fail Failed { why: "nobody is there to answer; decide yourself, and say what you assumed" }
+    if said.is_empty() { "[the person gave no answer]" } else { said }
+}

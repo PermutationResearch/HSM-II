@@ -1,0 +1,176 @@
+namespace agent
+
+priv const SUM_UP: str = "Write down what is needed to go on with this work, for someone who sees nothing of the talk but your words. Under these heads, leaving out empty ones: what the person wants, in their words, with every limit they set; what was done, with files and names; what is half done, and the exact next step; decisions and why; what failed and why; commands that matter. Facts only, no praise. Do not call tools."
+
+/// How a summed-up beginning is put to the model.
+priv fn summed(text: str) -> str { "[The beginning of our talk was summed up to save room:]\n\n$text\n\n[End of the summary. Go on from there.]" }
+
+priv fn role_of(message: str) -> str {
+    for r in ["system", "user", "assistant", "tool"] { if message.starts_with("{\"role\":\"$r\"") { return r.clone() } }
+    ""
+}
+
+/// How many tokens the last request took.
+pub fn Mind.used(m: Mind) -> u64 needs { std.sys.Fs } { std.num.parse_u64(std.text.trim(std.sys.Fs.read_text(std.path.join(m.desk, "used")) ?? "0")) ?? 0 }
+
+pub fn Mind.note_used(m: Mind, n: u64) needs { std.sys.Fs } { let _ = try std.sys.Fs.write_atomic(std.path.join(m.desk, "used"), "$n") }
+
+/// Which writing of the talk this is: it counts up when the beginning is summed up.
+pub fn Mind.era(m: Mind) -> u64 needs { std.sys.Fs } {
+    let n: u64 = 0
+    while std.sys.Fs.exists(std.path.join(m.desk, "talk-$n.jsonl")) ?? false { n += 1 }
+    n
+}
+
+/// One answer without tools, not shown and not kept.
+pub fn Mind.aside_answer(m: Mind, messages: [str], question: str, key: str, mut v: View) -> str needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    let all: Vec<str> = [x.clone() for x in messages]
+    all.push("{\"role\":\"user\",\"content\":${std.json.encode(question)}}")
+    let quiet = v.hushed()
+    let a = m.stream(m.body(all, "", false), key, mut quiet)?
+    if a.halted { fail Failed { why: "stopped" } }
+    if !a.whole || std.text.trim(a.said).is_empty() { fail Failed { why: "the answer broke off" } }
+    a.said.clone()
+}
+
+/// Sums up all but the last part of the talk, in memory and in the file.
+/// Gives back false if there is too little to sum up.
+pub fn Mind.sum_up(m: Mind, key: str, how: str, keep: u64, mut messages: Vec<str>, mut v: View) -> bool needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    let cut = messages.len()
+    let size: u64 = 0
+    while cut > 1 && size + messages[cut - 1].len() <= keep { cut -= 1; size += messages[cut].len() }
+    // An answer of a tool cannot stand without its call.
+    while cut < messages.len() && role_of(messages[cut]) == "tool" { cut += 1 }
+    if cut < 3 { return false }
+    let head: Vec<str> = [x.clone() for x in messages[0..cut]]
+    shorten(mut head)
+    v.say("${DIM}summing up the beginning$OFF\n")?
+    let text = m.aside_answer(head, "$SUM_UP${if how.is_empty() { "" } else { "\n\nAbove all: $how" }}", key, mut v)?
+    let new: Vec<str> = ["{\"role\":\"user\",\"content\":${std.json.encode(summed(text))}}"]
+    for x in messages[cut..messages.len()] { new.push(x.clone()) }
+    let path = std.path.join(m.desk, "talk.jsonl")
+    try {
+        // The whole talk stays beside it.
+        std.sys.Fs.write_atomic(std.path.join(m.desk, "talk-${m.era()}.jsonl"), std.sys.Fs.read_text(path) ?? "")?
+        std.sys.Fs.write_atomic(path, "${std.text.join(new, "\n")}\n")?
+    } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $path: ${kind.message()}" } }
+    m.note_used(0)
+    let system = messages[0].clone()
+    messages = [system]
+    for x in new { messages.push(x.clone()) }
+    true
+}
+
+/// Whether a server refused because the talk is too long for the model.
+pub fn too_long(why: str) -> bool {
+    let w = std.text.lower(why)
+    w.contains("context_length") || w.contains("prompt is too long") || w.contains("context") && (w.contains("exceed") || w.contains("maximum") || w.contains("too long"))
+}
+
+/// `/compact`: for an engine that keeps the talk itself, it writes the summary
+/// and we start a new talk from it.
+pub fn Talk.compact(mut t: Talk, how: str, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    Halt.rearm()
+    v.begin()
+    if t.kept.engine is .Local {
+        if !t.mind.sum_up(t.key, how, 0, mut t.messages, mut v)? { fail Failed { why: "there is too little to sum up" } }
+    } else {
+        let text = t.brief(how, mut v)?
+        t.kept.talk = ""
+        t.kept.branch = false
+        t.kept.brief = text
+        t.settle()?
+    }
+    v.say("${DIM}summed up$OFF\n")?
+}
+
+/// What someone must know to go on with this talk.
+pub fn Talk.brief(mut t: Talk, how: str, mut v: View) -> str needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    if exchanges(t.name).is_empty() { fail Failed { why: "nothing was said yet" } }
+    let ask = "$SUM_UP${if how.is_empty() { "" } else { "\n\nAbove all: $how" }}"
+    if t.kept.engine is .Local { return t.mind.aside_answer(t.messages, ask, t.key, mut v)? }
+    let quiet = v.hushed()
+    t.side_turn(ask, mut quiet)?
+}
+
+/// A question to an engine that keeps the talk, without a trace in it.
+pub fn Talk.side_turn(mut t: Talk, ask: str, mut v: View) -> str needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    let left = t.money_left()?
+    let shop = Shop { looking: true, ..t.shop.clone() }
+    let turn = if t.kept.engine is .Claude { t.mind.claude_live(shop, ask, t.kept.talk, !t.kept.talk.is_empty(), left, mut v)? } else { t.mind.turn(shop, "${t.so_far()}$ask", "", left, 900)? }
+    t.spent += turn.cost
+    if !turn.trouble.is_empty() { fail Failed { why: turn.trouble } }
+    turn.said
+}
+
+/// The talk as text, for a model that was not there.
+pub fn Talk.so_far(t: Talk) -> str needs { Machine } {
+    let all = exchanges(t.name)
+    if all.is_empty() { return "" }
+    "[What was said so far:]\n\n${clip(as_markdown(t.name, all), 60_000)}\n\n[End.]\n\n"
+}
+
+/// A copy of this chat that ends before question `n`, counted from 1.
+pub fn Talk.back_to(t: Talk, n: u64) -> str needs { Machine } fails { Failed, std.sys.IoError } {
+    let all = exchanges(t.name)
+    if n < 1 || n > all.len() { fail Failed { why: "say which question to go back to, 1 to ${all.len()}" } }
+    let other = new_name()
+    while std.sys.Fs.exists(desk_of(other))? { other = "$other-2" }
+    std.sys.Fs.create_dir_mode(desk_of(other), 448)?
+    let kept = t.kept.clone()
+    kept.talk = ""
+    kept.branch = false
+    kept.parent = t.name.clone()
+    kept.title = ""
+    let turns: str = ""
+    for k in 0..n - 1 { turns.push("${std.json.encode(all[k])}\n") }
+    // The exact messages, if they are still as they were then.
+    let x: view Exchange = all[n - 1]
+    if t.kept.engine is .Local && x.at > 0 && x.era == t.mind.era() && x.at <= t.messages.len() {
+        let lines: str = ""
+        for k in 1..x.at { lines.push("${t.messages[k]}\n") }
+        std.sys.Fs.write_atomic(std.path.join(desk_of(other), "talk.jsonl"), lines)?
+    } else if n > 1 {
+        kept.brief = "[What was said before:]\n\n${clip(as_markdown(t.name, all[0..n - 1]), 60_000)}"
+    }
+    std.sys.Fs.write_atomic(std.path.join(desk_of(other), "turns.jsonl"), turns)?
+    std.sys.Fs.write_atomic(std.path.join(desk_of(other), "chat.json"), std.json.encode(kept))?
+    other
+}
+
+/// The chats of this folder as a tree of who came from whom.
+priv fn tree_of(root: str, here: str) -> str needs { Machine } {
+    let all = earlier(root)
+    let out: str = ""
+    let done: Vec<str> = []
+    // Oldest first, and each under the one it was copied from.
+    let k = all.len()
+    while k > 0 {
+        k -= 1
+        let mother = (kept_of(all[k]) ?? continue).parent
+        if mother.is_empty() || !all.contains(mother) { branch_of(all, all[k], 0, here, mut done, mut out) }
+    }
+    out
+}
+
+priv fn branch_of(all: [str], name: str, deep: u64, here: str, mut done: Vec<str>, mut out: str) needs { Machine } {
+    if done.contains(name) || deep > 20 { return }
+    done.push(name.clone())
+    let n: u64 = 0
+    for k in 0..all.len() { if all[k] == name { n = k + 1 } }
+    out.push("${if name == here { "●" } else { " " }} ${std.text.repeat("  ", deep)}$n  ${plain(title_of(name))}  $DIM${exchanges(name).len()} questions$OFF\n")
+    let k = all.len()
+    while k > 0 {
+        k -= 1
+        let x = kept_of(all[k]) ?? continue
+        if x.parent == name { branch_of(all, all[k], deep + 1, here, mut done, mut out) }
+    }
+}
+
+/// What a chat is called: its title, or how it began.
+pub fn title_of(name: str) -> str needs { Machine } {
+    let kept = try kept_of(name)
+    if kept is .Ok(k) && !k.title.is_empty() { return k.title.clone() }
+    let all = exchanges(name)
+    if all.is_empty() { name.clone() } else { one_line(all[0].asked, 60) }
+}

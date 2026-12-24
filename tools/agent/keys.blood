@@ -19,8 +19,11 @@ priv fn next_line(mut input: std.bytes.Bytes) -> Option<str> needs { std.sys.Std
     .None
 }
 
+/// What came of typing.
+priv enum Typed { Text { text: str }, End, Due, Picture, Editor }
+
 /// Lets the person type, starting with what came in during the last answer.
-priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, root: str, commands: [str]) -> Option<str> needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { std.sys.IoError } {
+priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, root: str, commands: [str], due: i64) -> Typed needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty, std.sys.Clock, Person, std.os.Libc } fails { std.sys.IoError } {
     let tty: std.os.Fd = std.os.from_raw(1i32)
     defer { let _ = std.os.into_raw(move tty) }
     std.sys.Stdio.write_out("\u{1b}[?2004h")?
@@ -49,22 +52,24 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
         if r.col > 0 { out.push("\u{1b}[${r.col}C") }
         up = r.row - first
         match asked {
-            .Send => { std.sys.Stdio.write_out("$out\r\n")?; let text = line.text.clone(); line.next(); return .Some(text) },
-            .Quit => { std.sys.Stdio.write_out("$out\r\n")?; return .None },
+            .Send => { std.sys.Stdio.write_out("$out\r\n")?; let text = line.text.clone(); line.next(); return .Text { text } },
+            .Quit => { std.sys.Stdio.write_out("$out\r\n")?; return .End },
             .Drop => { line.text = ""; line.at = 0; asked = .Nothing; continue },
             .Complete => { line.put(completion(root, line.word_before(), commands)); asked = .Nothing; continue },
+            .Picture => { std.sys.Stdio.write_out("$out\r\n")?; return .Picture },
+            .Editor => { std.sys.Stdio.write_out("$out\r\n")?; return .Editor },
             // Untouched, it is not drawn again, which would end a selection.
             .Nothing => if out != drawn { std.sys.Stdio.write_out(out)?; drawn = out.clone() },
         }
         let bytes = std.bytes.Bytes.new()
         let got = try std.sys.read_fd_within(0, "the terminal", mut bytes, 200_000_000, true)
         match got {
-            .Ok(n) => if n == 0 { return .None },
-            .Err(e) => if e.kind is .TimedOut { line.settle() } else { fail e },
+            .Ok(n) => if n == 0 { return .End },
+            .Err(e) => if e.kind is .TimedOut { line.settle(); if due > 0 && line.text.is_empty() && std.sys.Clock.wall().ns >= due { std.sys.Stdio.write_out("\r\x1b[J")?; return .Due }; Person.attend() } else { fail e },
         }
         asked = line.take(bytes.view_of())
     }
-    .None
+    .End
 }
 
 /// What can be added to the start of a path or command without guessing.

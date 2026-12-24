@@ -1,0 +1,188 @@
+namespace agent
+
+pub const DEBUG_TOOL: str = r#",{"name":"debug","description":"Run a program under a debugger, to see values where a guess from reading is not enough. `start` runs `program` (a Python file, or a compiled program built with debug information) until it stops at one of `stops` or ends. Then `next`, `step` (into), `out`, `go` (on), `pause`; `vars` and `stack` show where it is, `value` works out `text` there, `stops` sets new ones, `end` ends it.","inputSchema":{"type":"object","required":["action"],"properties":{"action":{"type":"string","enum":["start","next","step","out","go","pause","vars","stack","value","stops","end"]},"program":{"type":"string"},"args":{"type":"array","items":{"type":"string"}},"stops":{"type":"array","items":{"type":"object","required":["path","line"],"properties":{"path":{"type":"string"},"line":{"type":"integer"},"when":{"type":"string","description":"Only if this is true"}}}},"text":{"type":"string"},"frame":{"type":"integer","description":"0 is the innermost"},"seconds":{"type":"integer","description":"How long to wait for a stop; default 60"}}}}"#
+
+@derive(std.Json)
+priv struct Stop { path: str, line: u64, when: str = "" }
+@derive(std.Json)
+priv struct DebugCall { action: str, program: str = "", args: Vec<str> = [], stops: Vec<Stop> = [], text: str = "", frame: u64 = 0, seconds: i64 = 60 }
+
+priv const DEBUGGERS: str = r#"has() { command -v "$1" >/dev/null 2>&1; }
+case $1 in
+python) for p in .venv/bin/python python3; do has $p && $p -c 'import debugpy' 2>/dev/null && exec $p -m debugpy.adapter; done; w="debugpy (pip install debugpy)" ;;
+native) # Without this a password window would open, and nobody may be there.
+  [ -x /usr/sbin/DevToolsSecurity ] && /usr/sbin/DevToolsSecurity -status 2>&1 | grep -q disabled && { echo "this Mac does not let programs be debugged. Its owner can allow that with: sudo DevToolsSecurity -enable" >&2; exit 3; }
+  for p in lldb-dap lldb-vscode; do has $p && exec $p; done; p=$(xcrun -f lldb-dap 2>/dev/null) && exec "$p"; has gdb && exec gdb --quiet --interpreter=dap; w="lldb-dap" ;;
+esac
+echo "no debugger for this is installed: $w" >&2; exit 3"#
+
+priv fn Outside.debugged(o: Outside) -> Option<u64> {
+    for k in 0..o.peers.len() { if o.peers[k].name == "the debugger" { return .Some(k) } }
+    .None
+}
+
+priv fn Outside.dismiss(mut o: Outside, k: u64) needs { Machine } {
+    let gone = try o.peers.remove(k)
+    match move gone { .Ok(p) => p.end(), .Err(_) => {} }
+}
+
+/// Tells a debugger where to stop, file by file: each list replaces the last.
+priv fn Shop.set_stops(s: Shop, mut p: Peer, stops: [Stop]) -> str needs { Machine } fails { Failed } {
+    let out: str = ""
+    let done: Vec<str> = []
+    for first in stops {
+        if done.contains(first.path) { continue }
+        done.push(first.path.clone())
+        let lines: Vec<str> = []
+        for x in stops { if x.path == first.path { lines.push("{\"line\":${x.line}${if x.when.is_empty() { "" } else { ",\"condition\":${std.json.encode(x.when)}" }}}") } }
+        let path = if first.path.starts_with("/") { first.path.clone() } else { std.path.join(s.root, first.path) }
+        let n = p.order("setBreakpoints", "{\"source\":{\"path\":${std.json.encode(path)}},\"breakpoints\":[${std.text.join(lines, ",")}]}")?
+        for b in parts_of(dig(p.reply(n)?, ["breakpoints"])) {
+            if dig(b, ["verified"]).as_bool() != .Some(true) && !text_at(b, "message").is_empty() { out.push("a stop in ${first.path} is not set yet: ${text_at(b, "message")}\n") }
+        }
+    }
+    out
+}
+
+/// Waits until the program stops or ends, and says where, and what it printed.
+priv fn Shop.until_stop(s: Shop, mut p: Peer, seconds: i64) -> (str, bool) needs { Machine } fails { Failed } {
+    let until = std.sys.Clock.wall().ns + std.num.clamp(seconds, 1, 600) * 1_000_000_000
+    let printed: str = ""
+    let code: Option<i64> = .None
+    while true {
+        while !p.events.is_empty() {
+            let e = p.events[0].clone()
+            let _ = try p.events.remove(0)
+            let body = dig(e, ["body"])
+            match text_at(e, "event") {
+                "output" => if !one_of(["telemetry", "console"], text_at(body, "category")) { printed.push(text_at(body, "output")) },
+                "exited" => code = dig(body, ["exitCode"]).as_i64(),
+                "terminated" => return ("${clip(printed, SHOWN)}\n[the program ended${match code { .Some(c) => " with $c", .None => "" }}]", true),
+                "stopped" => {
+                    let thread = dig(body, ["threadId"]).as_u64() ?? 1
+                    p.thread = thread
+                    let why = text_at(body, "text")
+                    return ("${clip(printed, SHOWN)}\n[stopped: ${text_at(body, "reason")}${if why.is_empty() { "" } else { ", $why" }}]\n${s.frames(mut p, 5)?}", false)
+                },
+                _ => {},
+            }
+        }
+        let left = until - std.sys.Clock.wall().ns
+        let next = p.next(std.num.max(left, 0))?
+        match next {
+            .Some(m) => if text_at(m, "type") == "event" { p.events.push(m.clone()) },
+            .None => return ("${clip(printed, SHOWN)}\n[still running after $seconds seconds; `pause` it, or `go` to wait on]", false),
+        }
+    }
+    ("", true)
+}
+
+priv fn Shop.frames(s: Shop, mut p: Peer, most: u64) -> str needs { Machine } fails { Failed } {
+    let n = p.order("stackTrace", "{\"threadId\":${p.thread},\"startFrame\":0,\"levels\":$most}")?
+    let out: str = ""
+    let k: u64 = 0
+    p.frames.clear()
+    for f in parts_of(dig(p.reply(n)?, ["stackFrames"])) {
+        p.frames.push(dig(f, ["id"]).as_u64() ?? 0)
+        let path = s.inside(text_at(dig(f, ["source"]), "path"))
+        let line = dig(f, ["line"]).as_u64() ?? 0
+        let near = k == 0 && !path.is_empty() && !path.starts_with("/")
+        let all = if near { std.text.lines(s.text_of(path) ?? "") } else { [] }
+        let code = if line > 0 && line <= all.len() { "  ${std.text.trim(all[line - 1])}" } else { "" }
+        out.push("$k ${text_at(f, "name")} $path:$line$code\n")
+        k += 1
+    }
+    out
+}
+
+pub fn Shop.debug(s: Shop, input: str, mut o: Outside) -> str needs { Machine } fails { Failed } {
+    let a = given<DebugCall>("debug", input)?
+    let had = o.debugged()
+    if a.action == "start" || a.action == "end" {
+        if had is .Some(k) { o.dismiss(k) }
+        if a.action == "end" { return "ended" }
+        return s.begin_debug(a, mut o)?
+    }
+    let k = had ?? fail Failed { why: "nothing is being debugged; use start" }
+    if one_of(["next", "step", "out", "go", "pause"], a.action) {
+        let command = match a.action { "next" => "next", "step" => "stepIn", "out" => "stepOut", "go" => "continue", _ => "pause" }
+        if o.peers[k].thread > 0 || a.action != "go" {
+            let n = o.peers[k].order(command, "{\"threadId\":${std.num.max(o.peers[k].thread, 1)}}")?
+            let _ = o.peers[k].reply(n)?
+        }
+        if a.action != "pause" { o.peers[k].thread = 0 }
+        let (text, over) = s.until_stop(mut o.peers[k], a.seconds)?
+        if over { o.dismiss(k) }
+        return std.text.trim(text)
+    }
+    if a.action == "stops" { let said = s.set_stops(mut o.peers[k], a.stops)?; return if said.is_empty() { "set" } else { said } }
+    if o.peers[k].thread == 0 { fail Failed { why: "the program is running; `pause` it first" } }
+    let all = s.frames(mut o.peers[k], 30)?
+    if a.action == "stack" { return all }
+    if a.frame >= o.peers[k].frames.len() { fail Failed { why: "there is no frame ${a.frame}" } }
+    let frame = o.peers[k].frames[a.frame]
+    if a.action == "value" {
+        let n = o.peers[k].order("evaluate", "{\"expression\":${std.json.encode(a.text)},\"frameId\":$frame,\"context\":\"watch\"}")?
+        let v = o.peers[k].reply(n)?
+        return "${text_at(v, "result")}${deeper(mut o.peers[k], v, 2)?}"
+    }
+    let n = o.peers[k].order("scopes", "{\"frameId\":$frame}")?
+    let out: str = ""
+    for scope in parts_of(dig(o.peers[k].reply(n)?, ["scopes"])) {
+        if dig(scope, ["expensive"]).as_bool() == .Some(true) || std.text.lower(text_at(scope, "name")).contains("regist") { continue }
+        out.push("${text_at(scope, "name")}:${deeper(mut o.peers[k], scope, 2)?}\n")
+    }
+    clip(out, SHOWN)
+}
+
+/// What is inside a value, some levels down.
+priv fn deeper(mut p: Peer, v: std.json.Value, levels: u64) -> str needs { Machine } fails { Failed } {
+    let at = dig(v, ["variablesReference"]).as_u64() ?? 0
+    if at == 0 || levels == 0 { return "" }
+    let n = p.order("variables", "{\"variablesReference\":$at,\"count\":100}")?
+    let out: str = ""
+    let k: u64 = 0
+    for x in parts_of(dig(p.reply(n)?, ["variables"])) {
+        k += 1
+        if k > 100 { out.push("\n  ..."); break }
+        // What Python adds to everything is of no use here.
+        if text_at(x, "name").ends_with("variables") && text_at(x, "value").is_empty() { continue }
+        let more = deeper(mut p, x, levels - 1)?
+        out.push("\n  ${text_at(x, "name")} = ${clip(text_at(x, "value"), 300)}${std.text.replace(more, "\n", "\n  ")}")
+    }
+    out
+}
+
+priv fn Shop.begin_debug(s: Shop, a: DebugCall, mut o: Outside) -> str needs { Machine } fails { Failed } {
+    if a.program.is_empty() { fail Failed { why: "say which `program`" } }
+    let kind = if a.program.ends_with(".py") { "python" } else { "native" }
+    let p = s.peer("the debugger", DEBUGGERS, [kind.clone()])?
+    let went = try s.launch(mut p, a, kind)
+    match went {
+        .Ok(r) => { let text = std.text.trim(r.0); if r.1 { p.end() } else { o.peers.push(move p) }; text },
+        .Err(e) => { let why = e.why.clone(); p.end(); fail Failed { why } },
+    }
+}
+
+priv fn Shop.launch(s: Shop, mut p: Peer, a: DebugCall, kind: str) -> (str, bool) needs { Machine } fails { Failed } {
+    let hello = p.order("initialize", "{\"adapterID\":\"$kind\",\"clientID\":\"agent\",\"linesStartAt1\":true,\"columnsStartAt1\":true,\"pathFormat\":\"path\"}")?
+    let _ = p.reply(hello)?
+    let program = if a.program.starts_with("/") { a.program.clone() } else { std.path.join(s.root, a.program) }
+    let with = "{\"program\":${std.json.encode(program)},\"args\":${std.json.encode(a.args)},\"cwd\":${std.json.encode(s.root)},\"stopOnEntry\":${a.stops.is_empty()},\"console\":\"internalConsole\",\"justMyCode\":true}"
+    let launched = p.order("launch", with)?
+    // Some answer this only once they know where to stop.
+    let ready = false
+    let until = std.sys.Clock.wall().ns + 30_000_000_000
+    while !ready {
+        let m = p.next(until - std.sys.Clock.wall().ns)? ?? fail Failed { why: "the debugger did not get ready in 30 seconds" }
+        if text_at(m, "event") == "initialized" { ready = true } else if text_at(m, "type") == "event" { p.events.push(m) } else if dig(m, ["request_seq"]).as_u64() == .Some(launched) && dig(m, ["success"]).as_bool() == .Some(false) {
+            let more = text_at(dig(m, ["body", "error"]), "format")
+            fail Failed { why: "the debugger cannot start ${a.program}: ${if more.is_empty() { text_at(m, "message") } else { more }}" }
+        }
+    }
+    let said = s.set_stops(mut p, a.stops)?
+    let n = p.order("configurationDone", "{}")?
+    let _ = p.reply(n)?
+    let (text, over) = s.until_stop(mut p, a.seconds)?
+    ("$said$text", over)
+}

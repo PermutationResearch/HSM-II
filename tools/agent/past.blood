@@ -17,11 +17,27 @@ pub struct Kept {
     pub branch: bool = false
     /// Plan mode.
     pub looking: bool = false
+    /// What to tell the model first, once: the summary of a talk it cannot see.
+    pub brief: str = ""
+    pub title: str = ""
+    /// The chat this one was copied from.
+    pub parent: str = ""
+    /// Other folders that may be changed.
+    pub also: Vec<str> = []
+    pub web: bool = false
+    /// Pinned chats come first in the list, and are not cleaned up.
+    pub pinned: bool = false
 }
 
 /// What was asked and the last thing that was said to it.
 @derive(std.Json)
-pub struct Exchange { pub asked: str, pub said: str }
+pub struct Exchange {
+    pub asked: str
+    pub said: str
+    /// How many messages there were before it, in which writing of the talk.
+    pub at: u64 = 0
+    pub era: u64 = 0
+}
 
 pub fn kept_of(name: str) -> Kept needs { Machine } fails { Failed } {
     if name.contains("/") || !name.starts_with("chat-") { fail Failed { why: "give the name of a chat, such as chat-20261223-101500-321, or `last`" } }
@@ -85,6 +101,8 @@ pub fn fork(name: str) -> str needs { Machine } fails { Failed, std.sys.IoError 
         if !had.is_empty() { std.sys.Fs.write_atomic(std.path.join(desk_of(other), f), had)? }
     }
     kept.branch = !kept.talk.is_empty()
+    kept.parent = name.clone()
+    kept.title = ""
     std.sys.Fs.write_atomic(std.path.join(desk_of(other), "chat.json"), std.json.encode(kept))?
     other
 }
@@ -92,39 +110,5 @@ pub fn fork(name: str) -> str needs { Machine } fails { Failed, std.sys.IoError 
 pub fn as_markdown(name: str, all: [Exchange]) -> str {
     let out = "# $name\n"
     for x in all { out.push("\n## You\n\n${std.text.trim(x.asked)}\n\n## Agent\n\n${if x.said.is_empty() { "(no answer)" } else { std.text.trim(x.said) }}\n") }
-    out
-}
-
-/// Instructions the project keeps for a kind of work.
-pub struct Skill { pub name: str, pub about: str, pub path: str }
-
-/// One value from the head of a skill file.
-priv fn head_value(text: str, key: str) -> str {
-    let lines = std.text.lines(text)
-    if lines.is_empty() || std.text.trim(lines[0]) != "---" { return "" }
-    for k in 1..lines.len() {
-        let l = lines[k].clone()
-        if std.text.trim(l) == "---" { break }
-        if !l.starts_with("$key:") { continue }
-        let value = std.text.trim(l[key.len() + 1..l.len()])
-        if value != ">" && value != "|" && value != ">-" && value != "|-" { return std.text.trim_matches(value, "\"") }
-        let more: str = ""
-        for i in k + 1..lines.len() { if !lines[i].starts_with(" ") { break }; more.push("${std.text.trim(lines[i])} ") }
-        return std.text.trim(more)
-    }
-    ""
-}
-
-pub fn skills_of(root: str) -> Vec<Skill> needs { std.sys.Fs } {
-    let out: Vec<Skill> = []
-    for folder in [".claude/skills", ".agents/skills", "skills"] {
-        for e in std.sys.Fs.list(std.path.join(root, folder)) ?? [] {
-            let path = "$folder/${e.name}/SKILL.md"
-            let text = std.sys.Fs.read_text(std.path.join(root, path)) ?? continue
-            let known = false
-            for s in out { if s.name == e.name { known = true } }
-            if !known { out.push(Skill { name: e.name.clone(), about: one_line(head_value(text, "description"), 160), path }) }
-        }
-    }
     out
 }

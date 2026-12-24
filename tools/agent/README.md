@@ -46,31 +46,76 @@ the same, with a notification only after more than 10 seconds.
 
 `agent chat [DIR]` changes the files in DIR directly, so commit first what you
 do not want touched. It has the same tools and the same limits as a run; see
-[What it may do](#what-it-may-do). The project's `AGENTS.md` is part of what the
-model is told.
+[What it may do](#what-it-may-do).
 
 The answer appears as it is written, with its lists, code and headings laid out,
 each command and change as it happens, and at the end the time and the tokens or
 the cost.
 
-|                                |                                                                                                                                  |
-| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------- |
-| Ctrl-C                         | Stops the model or its command; the chat goes on. Without an answer going it drops the text, and on an empty line it leaves      |
-| Ctrl-J, Alt-Enter              | A new line. A paste keeps its lines too                                                                                          |
-| Up, Down                       | What you sent before                                                                                                             |
-| `!git diff`                    | Runs a command yourself, with the same limits. The model does not see it                                                         |
-| Tab                            | Completes paths and commands                                                                                                     |
-| `@src/main.c`                  | Gives the model that file or folder with the question                                                                            |
-| `/plan`, `/go`                 | Look and plan with the files locked, then carry it out                                                                           |
-| `/chats`, `/resume 2`, `/fork` | The list of earlier chats, going to one, and going on in a copy                                                                  |
-| `/model`, `/think high`        | Another model from the server's list, more or less thinking                                                                      |
-| `/export talk.md`              | Writes the chat to a file                                                                                                        |
-| `/release v2`                  | Works by the project's skill `release`, from `.claude/skills`, `.agents/skills` or `skills`. The model also picks them by itself |
-| `/new`, `/help`, `/quit`       |                                                                                                                                  |
+|                         |                                                                                                                             |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| Ctrl-C                  | Stops the model or its command; the chat goes on. Without an answer going it drops the text, and on an empty line it leaves |
+| Ctrl-J, Alt-Enter       | A new line. A paste keeps its lines too                                                                                     |
+| Up, Down                | What you sent before                                                                                                        |
+| Enter during an answer  | Steers it: the model reads this at its next step. Claude, codex and omp get it as the next question                         |
+| `!git diff`             | Runs a command yourself, with the same limits. The model does not see it                                                    |
+| Tab                     | Completes paths and commands                                                                                                |
+| `@src/main.c`           | Gives the model that file or folder with the question                                                                       |
+| Ctrl-V, Ctrl-G          | The picture on the clipboard; the question in your editor                                                                   |
+| `/plan`, `/go`          | Look and plan with the files locked, then carry it out                                                                      |
+| `/goal WHAT -- COMMAND` | Keeps working until the command succeeds                                                                                    |
+| `/back 2`, `/tree`      | Goes on from before question 2 in a copy; shows which chat came from which                                                  |
+| `/compact`, `/handoff`  | Sums up what was said; a new chat that starts from a summary                                                                |
+| `/help`                 | All of them                                                                                                                 |
 
-What you type during an answer waits for the next prompt. `--resume last` goes on
-with the newest chat in this folder, `--resume NAME` with another one. Lines from
-a pipe are taken as prompts, one each.
+When the model's memory is nearly full, the older part of the talk is summed up
+by itself. The file of the chat keeps all of it. `--resume last` goes on with the
+newest chat in this folder, `--resume NAME` with another one. Lines from a pipe
+are taken as prompts, one each.
+
+### What it knows
+
+- `AGENTS.md` and `CLAUDE.md` of the project, with the files they name as
+  `@docs/rules.md`, and your own in `~/.config/agent` and `~/.claude`. Those of
+  folders further down are named, to be read when it works there.
+- `RULES.md` in `.agent` is repeated with each question.
+- Skills in `skills`, `.claude/skills`, `.agents/skills`, and in the same places
+  of your home folder. `/NAME` works by one of them.
+- Your own commands: `.agent/commands/greet.md` or `.claude/commands/greet.md`
+  is `/greet`, with `$1` and `$ARGUMENTS` filled in.
+- `SYSTEM.md` in `~/.config/agent` replaces our instructions, and
+  `APPEND_SYSTEM.md` adds to them.
+
+### Settings
+
+`agent config` prints them, `agent config chat.think high` changes one. They are
+in `~/.config/agent/config.json`; `--profile deep` puts `profiles/deep.json` over
+them. A project's own `.agent/config.json` may only set how it works and what is
+forbidden, never what is allowed.
+
+|                                                             |                                                                       |
+| ----------------------------------------------------------- | --------------------------------------------------------------------- |
+| `chat.engine`, `model`, `url`, `think`, `budget`, `network` | As the options of `agent chat`                                        |
+| `chat.approve`                                              | Ask you before `changes`, `always`, or `never` (the usual)            |
+| `allow`, `ask`, `deny`                                      | Commands, such as `["git push *"]`                                    |
+| `chat.fallback`                                             | Models to try when one cannot answer                                  |
+| `chat.edit_model`, `chat.planner`, `chat.advisor`           | The model after the first edit, for plans, for a look at every change |
+| `chat.context`                                              | The size of the model's memory, in tokens                             |
+| `chat.request`                                              | JSON to add to each request, such as `{"temperature":0.2}`            |
+| `chat.tools`                                                | Only these tools, or all but some: `-bash,-write`                     |
+| `chat.tidy`                                                 | Format each file after a change to it                                 |
+
+### Tools
+
+Besides files and commands: a shell that remembers its folder and variables;
+jobs that go on by themselves (`/jobs`); cells of Python and JavaScript that
+remember; pictures, PDF and Office files, archives and SQLite in `read`; patches
+over several files; merge conflicts; a language server that finds, renames and
+reports (`lsp`); a debugger (`debug`, for Python with debugpy and for compiled
+programs with lldb, once your Mac allows it); a list of steps and notes. With
+`--web` also `web_search` and pages; without `--network`, never an address on
+this computer or your network. Search uses the first of `$SEARXNG_URL`,
+`$BRAVE_API_KEY`, `$TAVILY_API_KEY` and `$EXA_API_KEY` there is, else DuckDuckGo.
 
 It thinks with DeepSeek unless you say `--engine claude`, `codex` or `omp`. For
 DeepSeek or another server given with `--url`, store the key once, where only
@@ -217,8 +262,8 @@ does not lead out:
 - No reading of SSH, cloud, GitHub or agent logins, keychains, or `.env` files.
 - None of your environment variables except `PATH`, `HOME`, the user name and
   the language.
-- No starting apps or background jobs, and no signals to other programs. What a
-  command leaves running is stopped when it ends.
+- No starting apps, and no signals to other programs. What a command leaves
+  running is stopped when it ends. Jobs end with the chat.
 
 It can still read your other files, and what it reads goes to the model.
 
@@ -237,13 +282,9 @@ agent cannot change.
 - Allowing single websites. The network is off, local or on.
 - The model-step receipts that `company-os-run-evidence.ts` sends to Company OS.
   Actions are recorded through the hook; model turns are only in the log.
-- From omp: its `eval` sessions that stay open (`bash` runs Python), images,
-  subagents that write (start several runs instead), a language server that
-  stays open, MCP servers at a URL, asking before each action (`/plan` and the
-  sandbox instead) and themes.
 
 ## Tests
 
-    blood build -o agent && node --test cli.test.mjs chat.test.mjs
+    blood build -o agent && node --test
 
 A stand-in model plays the steps, so the tests cost nothing.

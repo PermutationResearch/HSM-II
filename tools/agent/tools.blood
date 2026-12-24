@@ -3,10 +3,10 @@ namespace agent
 priv const SHOWN: u64 = 30_000
 priv const LONGEST: u64 = 600
 
-pub const TOOLS: str = r#"[{"name":"bash","description":"Run a shell command in the checkout. Writes work only in the checkout and $TMPDIR. Nothing keeps running after the command ends.","inputSchema":{"type":"object","required":["command"],"properties":{"command":{"type":"string"},"timeout_seconds":{"type":"integer","minimum":1,"maximum":600,"description":"Default 120"}}}},{"name":"read","description":"Read a text file, with line numbers.","inputSchema":{"type":"object","required":["path"],"properties":{"path":{"type":"string"},"from":{"type":"integer","minimum":1,"description":"First line (default 1)"},"lines":{"type":"integer","minimum":1,"description":"Default 800"}}}},{"name":"edit","description":"Replace text in a file. `old` must match the file exactly and occur once, unless `all` is true. Give enough lines around it to make it unique.","inputSchema":{"type":"object","required":["path","old","new"],"properties":{"path":{"type":"string"},"old":{"type":"string"},"new":{"type":"string"},"all":{"type":"boolean"}}}},{"name":"write","description":"Create a file, or replace all of it.","inputSchema":{"type":"object","required":["path","content"],"properties":{"path":{"type":"string"},"content":{"type":"string"}}}},{"name":"code_search","description":"Find code by meaning or keywords, when you do not know the exact name. Always up to date.","inputSchema":{"type":"object","required":["query"],"properties":{"query":{"type":"string","description":"What the code does, or words it contains"},"limit":{"type":"integer","minimum":1,"maximum":50}}}},{"name":"code_grep","description":"Find every line with exact text, or matching a regular expression.","inputSchema":{"type":"object","required":["pattern"],"properties":{"pattern":{"type":"string"},"regex":{"type":"boolean"},"path":{"type":"string","description":"Only this file or folder"}}}},{"name":"papercut","description":"Note a dead end, a broken tool or a flaky command, for people to fix later. Never include secrets.","inputSchema":{"type":"object","required":["summary"],"properties":{"summary":{"type":"string"},"context":{"type":"string"},"category":{"type":"string","enum":["dead-end","broken-tool","flaky-command","friction","other"]}}}}]"#
+pub const TOOLS: str = r#"[{"name":"bash","description":"Run a shell command in the checkout. Writes work only in the checkout and $TMPDIR. The folder you `cd` to, variables and functions are still there for the next command. Nothing keeps running after it ends, unless `background` is set: then it goes on, and `job` watches it.","inputSchema":{"type":"object","required":["command"],"properties":{"command":{"type":"string"},"timeout_seconds":{"type":"integer","minimum":1,"maximum":600,"description":"Default 120"},"background":{"type":"boolean"},"name":{"type":"string","description":"For a job"},"terminal":{"type":"boolean","description":"Run it as in a terminal"}}}},{"name":"read","description":"Read a text file, with line numbers. Also a folder; a picture; a PDF, Word, Excel or PowerPoint file; an archive (`a.zip:inner`); a database (`a.db`, `a.db:table`, `a.db:SELECT ...`); and skill://NAME. Where the web is open: https://..., issue://N, pr://N and pr://N/diff.","inputSchema":{"type":"object","required":["path"],"properties":{"path":{"type":"string"},"from":{"type":"integer","minimum":1,"description":"First line (default 1)"},"lines":{"type":"integer","minimum":1,"description":"Default 800"}}}},{"name":"edit","description":"Replace text in a file. `old` must match the file exactly and occur once, unless `all` is true. Give enough lines around it to make it unique.","inputSchema":{"type":"object","required":["path","old","new"],"properties":{"path":{"type":"string"},"old":{"type":"string"},"new":{"type":"string"},"all":{"type":"boolean"}}}},{"name":"write","description":"Create a file, or replace all of it.","inputSchema":{"type":"object","required":["path","content"],"properties":{"path":{"type":"string"},"content":{"type":"string"}}}},{"name":"code_search","description":"Find code by meaning or keywords, when you do not know the exact name. Always up to date.","inputSchema":{"type":"object","required":["query"],"properties":{"query":{"type":"string","description":"What the code does, or words it contains"},"limit":{"type":"integer","minimum":1,"maximum":50}}}},{"name":"code_grep","description":"Find every line with exact text, or matching a regular expression.","inputSchema":{"type":"object","required":["pattern"],"properties":{"pattern":{"type":"string"},"regex":{"type":"boolean"},"path":{"type":"string","description":"Only this file or folder"}}}},{"name":"papercut","description":"Note a dead end, a broken tool or a flaky command, for people to fix later. Never include secrets.","inputSchema":{"type":"object","required":["summary"],"properties":{"summary":{"type":"string"},"context":{"type":"string"},"category":{"type":"string","enum":["dead-end","broken-tool","flaky-command","friction","other"]}}}}]"#
 
 @derive(std.Json)
-priv struct Bash { command: str, timeout_seconds: u64 = 120 }
+priv struct Bash { command: str, timeout_seconds: u64 = 120, background: bool = false, name: str = "", terminal: bool = false }
 @derive(std.Json)
 priv struct Read { path: str, from: u64 = 1, lines: u64 = 800 }
 @derive(std.Json)
@@ -27,14 +27,16 @@ priv fn given<T: std.Json>(name: str, input: str) -> T fails { Failed } {
 /// Does one action, with leave and on the record.
 pub fn Shop.act(s: Shop, id: str, name: str, input: str, mut far: Outside) -> str needs { Machine } fails { Failed } {
     let started = std.sys.Clock.wall()
+    if !s.may_use(name) { fail Failed { why: "there is no tool $name" } }
+    s.permit(name, input)?
     let leave = s.ask(id, name, input)?
     let went = try s.perform(name, input, mut far)
     let text = match went { .Ok(t) => t.clone(), .Err(e) => e.why.clone() }
     let bad = went is .Err(_)
     let took = (std.sys.Clock.wall().ns - started.ns) / 1_000_000
-    let line = "{\"at\":\"${std.time.format_rfc3339(started)}\",\"tool\":${std.json.encode(name)},\"input\":$input,\"failed\":$bad,\"ms\":$took,\"output\":${std.json.encode(clip(text, 2_000))}}\n"
+    let line = "{\"at\":\"${std.time.format_rfc3339(started)}\",\"tool\":${std.json.encode(name)},\"input\":$input,\"failed\":$bad,\"ms\":$took,\"output\":${std.json.encode(if text.starts_with(PICTURE) { "[a picture]" } else { clip(text, 2_000) })}}\n"
     append(s.log, line)?
-    s.settle(leave, text, bad)?
+    s.settle(leave, if text.starts_with(PICTURE) { "[a picture]" } else { text.clone() }, bad)?
     if bad { fail Failed { why: text } }
     text
 }
@@ -44,7 +46,8 @@ priv fn Shop.perform(s: Shop, name: str, input: str, mut far: Outside) -> str ne
         "bash" => {
             let a = given<Bash>(name, input)?
             if destroys_work(a.command) { fail Failed { why: DESTROYS_WHY.clone() } }
-            let ran = s.run(["/bin/bash", "-c", a.command], std.num.clamp(a.timeout_seconds, 1, LONGEST))?
+            if a.background { let name = s.begin_job(a.command, a.name, a.terminal)?; return "started as $name; `job` shows its output" }
+            let ran = s.run(shell_words(a.command), std.num.clamp(a.timeout_seconds, 1, LONGEST), a.terminal)?
             let end = if !ran.note.is_empty() { "\n[${ran.note}]" } else if ran.code != 0 { "\n[exit ${ran.code}]" } else { "" }
             let text = "${s.shown(ran.text, SHOWN)?}$end"
             if ran.code != 0 { fail Failed { why: text } }
@@ -52,7 +55,9 @@ priv fn Shop.perform(s: Shop, name: str, input: str, mut far: Outside) -> str ne
         },
         "read" => {
             let a = given<Read>(name, input)?
-            let lines = std.text.lines(s.text_of(a.path)?)
+            let whole = s.read_any(a.path)?
+            if whole.starts_with(PICTURE) || s.is_folder(a.path)? { return whole }
+            let lines = std.text.lines(whole)
             let first = std.num.max(a.from, 1)
             if lines.is_empty() { return "[the file is empty]" }
             if first > lines.len() { fail Failed { why: "${a.path} has only ${lines.len()} lines" } }
@@ -71,15 +76,15 @@ priv fn Shop.perform(s: Shop, name: str, input: str, mut far: Outside) -> str ne
             if a.old == a.new { fail Failed { why: "`old` and `new` are the same" } }
             let before = s.text_of(a.path)?
             if before.contains("\u{FFFD}") { fail Failed { why: "${a.path} is not UTF-8 text; change it with a command" } }
-            let found = std.text.count(before, a.old)
-            if found == 0 { fail Failed { why: near(before, a.old) } }
-            if found > 1 && !a.all { fail Failed { why: "`old` occurs $found times in ${a.path}; add lines around it, or set `all`" } }
-            s.put(a.path, std.text.replace(before, a.old, a.new))?
+            let (after, found) = swapped(before, a.old, a.new, a.all, a.path)?
+            s.put(a.path, after)?
+            s.tidy_up(a.path, mut far)
             "changed ${a.path} in $found place${if found == 1 { "" } else { "s" }}${s.faults(a.path)}"
         },
         "write" => {
             let a = given<Write>(name, input)?
             s.put(a.path, a.content)?
+            s.tidy_up(a.path, mut far)
             "wrote ${a.path}${s.faults(a.path)}"
         },
         "code_search" => {
@@ -100,14 +105,19 @@ priv fn Shop.perform(s: Shop, name: str, input: str, mut far: Outside) -> str ne
             let a = given<Papercut>(name, input)?
             note_papercut(s.root, a)?
         },
+        "lsp" => s.lsp(input, mut far)?,
+        "debug" => s.debug(input, mut far)?,
         "ask_helpers" if s.helpers.most > 0 => s.ask_helpers(input)?,
-        _ => s.shown(far.call(name, input)? ?? fail Failed { why: "there is no tool $name" }, SHOWN)?,
+        _ => {
+            if s.more(name, input)? is .Some(text) { return text.clone() }
+            s.shown(far.call(name, input)? ?? fail Failed { why: "there is no tool $name" }, SHOWN)?
+        },
     }
 }
 
 /// Reading and writing also happen inside the sandbox, so that neither a link
 /// nor `..` leads anywhere a command could not go.
-priv fn Shop.text_of(s: Shop, path: str) -> str needs { Machine } fails { Failed } {
+pub fn Shop.text_of(s: Shop, path: str) -> str needs { Machine } fails { Failed } {
     let ran = s.run(["/bin/cat", "--", path.clone()], 30)?
     if ran.code != 0 { fail Failed { why: std.text.trim(ran.text) } }
     ran.text
@@ -147,6 +157,17 @@ priv fn near(text: str, old: str) -> str {
     }
     "`old` is not in the file"
 }
+
+pub fn one_of(all: [str], word: str) -> bool {
+    for x in all { if x == word { return true } }
+    false
+}
+
+/// A file's text, or none if it cannot be read as such.
+pub fn file_text(path: str) -> Option<str> needs { std.sys.Fs } { try { .Some(std.sys.Fs.read_text(path)?) } catch { _ => .None } }
+
+/// Where `what` stands in a text, from a place on.
+pub fn place(text: str, what: str, from: u64) -> Option<u64> { try std.text.find_from(text, what, from) }
 
 /// The start and the end of a long text.
 pub fn clip(text: str, most: u64) -> str {

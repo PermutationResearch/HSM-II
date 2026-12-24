@@ -11,7 +11,7 @@ priv struct Link { name: str, child: std.sys.IoChild, got: std.bytes.Bytes, sent
 priv struct Reach { name: str, link: u64, real: str, about: str, schema: str }
 
 /// Tools of other programs (Model Context Protocol), for as long as one turn.
-pub struct Outside { priv links: Vec<Link>, priv reach: Vec<Reach> }
+pub struct Outside { priv links: Vec<Link>, priv reach: Vec<Reach>, pub peers: Vec<Peer> }
 
 @derive(std.Json)
 priv struct OutsideTool { name: str, description: str = "", inputSchema: std.json.Value = .Null }
@@ -22,7 +22,7 @@ priv struct OutsidePart { type: str = "", text: str = "" }
 @derive(std.Json)
 priv struct OutsideAnswer { content: Vec<OutsidePart> = [], isError: bool = false, structuredContent: std.json.Value = .Null }
 
-pub fn Outside.none() -> Outside { Outside { links: [], reach: [] } }
+pub fn Outside.none() -> Outside { Outside { links: [], reach: [], peers: [] } }
 
 /// Starts the servers in the file of the shop. While only looking there are
 /// none: nobody knows what theirs change.
@@ -35,7 +35,8 @@ pub fn Shop.outside(s: Shop) -> Outside needs { Machine } fails { Failed } {
 }
 
 pub fn Outside.close(move o: Outside) needs { Machine } {
-    let Outside { links, .. } = move o
+    let Outside { links, peers, .. } = move o
+    for p in move peers { p.end() }
     for l in move links { let Link { child, .. } = move l; child.abort() }
 }
 
@@ -101,19 +102,22 @@ pub fn Outside.summary(o: Outside) -> str {
     std.text.join(out, ", ")
 }
 
-/// All tools there are, as JSON.
+/// All tools it may use, as JSON.
 pub fn Shop.offers(s: Shop, o: Outside) -> str {
-    let all = "${TOOLS[0..TOOLS.len() - 1]}${s.help_offer()}"
+    let all = "${TOOLS[0..TOOLS.len() - 1]}${s.more_offers()}${s.help_offer()}"
     for r in o.reach { all.push(",{\"name\":${std.json.encode(r.name)},\"description\":${std.json.encode(r.about)},\"inputSchema\":${r.schema}}") }
     all.push("]")
-    all
+    if s.tools.is_empty() { return all }
+    let out: Vec<str> = []
+    for t in parts_of(std.json.Value.parse(all) ?? std.json.Value.Null) { if s.may_use(text_at(t, "name")) { out.push(t.encode()) } }
+    "[${std.text.join(out, ",")}]"
 }
 
 /// The same for an OpenAI-style server.
 pub fn Shop.functions(s: Shop, o: Outside) -> str {
     let tools: Vec<str> = []
-    for t in std.json.decode<Vec<Offered>>(s.offers(o)) ?? [] {
-        tools.push("{\"type\":\"function\",\"function\":{\"name\":${std.json.encode(t.name)},\"description\":${std.json.encode(t.description)},\"parameters\":${t.inputSchema.encode()}}}")
+    for t in parts_of(std.json.Value.parse(s.offers(o)) ?? std.json.Value.Null) {
+        tools.push("{\"type\":\"function\",\"function\":{\"name\":${std.json.encode(text_at(t, "name"))},\"description\":${std.json.encode(text_at(t, "description"))},\"parameters\":${dig(t, ["inputSchema"]).encode()}}}")
     }
     std.text.join(tools, ",")
 }

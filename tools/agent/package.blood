@@ -5,5 +5,5 @@ Package {
     toolchain: "0.0.19"
     entry: "agent.main"
     deps: [Dep { name: "regex", source: .Blood }]
-    ffi: Ffi { symbols: ["getppid", "getpid"] }
+    ffi: Ffi { symbols: ["getppid", "getpid", "kill"] }
 }

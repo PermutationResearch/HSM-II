@@ -17,9 +17,9 @@ pub struct Case {
 }
 
 @derive(std.Json)
-priv struct Person { login: str = "" }
+priv struct Writer { login: str = "" }
 @derive(std.Json)
-priv struct Comment { author: Option<Person> = .None, body: str = "" }
+priv struct Comment { author: Option<Writer> = .None, body: str = "" }
 @derive(std.Json)
 priv struct Issue { number: u64, title: str, body: str = "", url: str, state: str = "", comments: Vec<Comment> = [] }
 @derive(std.Json)

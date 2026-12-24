@@ -31,6 +31,7 @@ function lab(t) {
   writeFileSync(join(root, "src/greet.txt"), "hello\n");
   const env = {
     ...process.env,
+    AGENT_CONFIG: join(root, "config"),
     AGENT_STATE: join(root, "state"),
     CHECKOUT_BIN: CHECKOUT,
     CHECKOUTS_DIR: join(root, "work"),
