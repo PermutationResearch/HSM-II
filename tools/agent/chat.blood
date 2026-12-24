@@ -275,6 +275,8 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
     v.cache_marked = t.set.yes("display", "cacheMissMarker")
     v.reads_thoughts = t.set.word("", "speech", "mode", "assistant") == "all"
     v.status_delay = t.set.number(-1.0, "display", "requestStatusDelaySeconds", 60.0).to_i64()
+    v.read_shown = knob_on(t.kept.root, "read", "toolResultPreview", false)
+    v.read_marked = knob_on(t.kept.root, "read", "renderMarkdown", false)
     v.activity = t.set.word("", "display", "toolActivity", "detailed")
     if links_on(t.set) { v.claimed = [x.as_str() ?? "" for x in ext_named(t.mind.desk, "linkSchemes")] }
     let reach = match t.kept.network { .None => "no network", .Local => "this computer only", .All => "full network" }
@@ -336,7 +338,7 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
             let got = if v.screen { type_line(mut line, typed, t.kept.root, t.mind.desk, commands, due, foot, t.mind.me, t.writing())? } else { match next_line(mut input)? { .Some(l) => Typed.Text { text: l.clone() }, .None => Typed.End } }
             match got {
                 .Text { text: said } => text = said.clone(),
-                .End => if v.screen && t.ext_stays(v)? { continue } else { break },
+                .End => if v.screen && t.ext_stays(v)? { continue } else if !v.screen && t.shop.job_owed() { text = "A background job has ended or has something to report." } else { break },
                 .Due => {
                     let now = std.sys.Clock.wall().ns
                     if scheduled > 0 && now >= scheduled {
