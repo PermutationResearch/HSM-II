@@ -2,7 +2,7 @@
 /// start from an image that one of them built.
 namespace microvm
 
-priv fn the_store() -> Store needs { std.sys.Env } fails { Refused } {
+pub fn the_store() -> Store needs { std.sys.Env } fails { Refused } {
     let at = std.sys.Env.var("MICROVM_STORE") ?? ""
     if at.is_empty() { fail Refused { why: "set MICROVM_STORE=s3://BUCKET/PREFIX or gs://BUCKET/PREFIX" } }
     store_of(at)?
@@ -77,6 +77,7 @@ pub fn pause_to_store(name: str, me: str) needs { Stay, std.sys.Tty } fails { Re
     let dir = named(machines(), name)?
     let k = kind_in(dir) ?? fail Refused { why: "there is no machine $name" }
     if !k.shares.is_empty() || !k.granted.is_empty() { fail Refused { why: "$name has a folder or a volume of this host, which stays here" } }
+    whole_disk(dir, name)?
     // One that is paused to its disk already is taken as it is.
     if !there(std.path.join(dir, "cold")) { pause_disk(name, me)? }
     let work = work_folder()?
@@ -85,7 +86,15 @@ pub fn pause_to_store(name: str, me: str) needs { Stay, std.sys.Tty } fails { Re
     defer { let _ = try std.sys.Fs.close(move held) }
     // Where its paths point, which the host that takes it up puts in its own place.
     std.sys.Fs.write_atomic(std.path.join(dir, "home"), std.bytes.of_str(main_home()))?
-    let words: Vec<str> = ["-czf", std.path.join(work, "paused.tar.gz"), "-C", dir.clone(), "about.json", "disk", "cold", "home"]
+    // The disk goes as an object of its own, so that it can be read in ranges.
+    let parts = std.path.join(work, "disk")
+    let disk = pack_disk(std.path.join(dir, "disk"), parts, "paused/$name.disk")?
+    put_object(st, disk.key, parts, work)?
+    std.sys.Fs.remove(parts)?
+    std.sys.Fs.write_atomic(std.path.join(dir, "lazy.json"), std.bytes.of_str(std.json.encode(disk)))?
+    // Only the copy that goes to the store is partly there; one that stays is whole.
+    defer { if there(dir) { let _ = try std.sys.Fs.remove(std.path.join(dir, "lazy.json")) } }
+    let words: Vec<str> = ["-czf", std.path.join(work, "paused.tar.gz"), "-C", dir.clone(), "about.json", "lazy.json", "cold", "home"]
     for f in ["jobs.json", "egress.json", "life.json"] { if there(std.path.join(dir, f)) { words.push(f.clone()) } }
     unpacked(words)?
     put_object(st, "paused/$name.tar.gz", std.path.join(work, "paused.tar.gz"), work)?
@@ -94,8 +103,9 @@ pub fn pause_to_store(name: str, me: str) needs { Stay, std.sys.Tty } fails { Re
     drop_route(name)
 }
 
-/// Takes up a machine that `pause_to_store` put away.
-pub fn resume_from_store(name: str, me: str) needs { Stay } fails { Refused, std.sys.IoError } {
+/// Takes up a machine that `pause_to_store` put away. A lazy one starts at once
+/// and its disk comes as it is read.
+pub fn resume_from_store(name: str, lazy: bool, me: str) needs { Stay } fails { Refused, std.sys.IoError } {
     let st = the_store()?
     let to = named(machines(), name)?
     if there(to) { fail Refused { why: "$name is here already" } }
@@ -114,7 +124,13 @@ pub fn resume_from_store(name: str, me: str) needs { Stay } fails { Refused, std
     std.sys.Fs.remove(std.path.join(part, "home"))?
     if !there(machines()) { std.sys.Fs.make_dir_all(home())?; std.sys.Fs.create_dir_mode(machines(), 448)? }
     std.sys.Fs.rename(part, to)?
+    if !lazy { fetch_disk(to)? }
     go_on(name, me)?
     // One machine, in one place.
     delete_object(st, "paused/$name.tar.gz", work)?
+}
+
+/// Refuses what needs all of the disk here while some of it is in the store.
+pub fn whole_disk(dir: str, name: str) needs { std.sys.Fs } fails { Refused } {
+    if disk_is_lazy(dir) { fail Refused { why: "some of $name's disk is still in the store; try again when it is all here" } }
 }

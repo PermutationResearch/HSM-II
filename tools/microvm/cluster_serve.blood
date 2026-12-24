@@ -816,6 +816,7 @@ priv fn fetch_upload(s: Server, hash: str) needs { Serving } fails { Wrong, Refu
 priv fn held_here(dir: str) -> str needs { Stay } {
     let k = kind_in(dir) ?? return "it has no record"
     if !k.own_disk { return "it has no disk of its own" }
+    if disk_is_lazy(dir) { return "some of its disk is still in the object store" }
     if !k.shares.is_empty() || !k.granted.is_empty() { return "a folder of this host is shared with it" }
     if !life_in(dir).mounts.is_empty() { return "it has a volume of this host" }
     ""

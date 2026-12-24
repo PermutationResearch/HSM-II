@@ -160,60 +160,83 @@ priv fn teams_reply() -> Reply needs { Stay } {
     json_reply(200u16, all)
 }
 
-/// The team's sandboxes over time, from its events: what ran at each change, and
-/// how many were started a second in the minute before.
-priv fn team_history(from: i64, until: i64) -> Vec<TeamNow> needs { Stay } {
-    let out: Vec<TeamNow> = []
+// The team's sandboxes over time, as vibemon works them out from its events.
+
+priv const WINDOW_S: i64 = 3600
+priv const MOST_POINTS: i64 = 300
+priv const LEAST_STEP_S: i64 = 5
+
+/// For each step from `start` to `end`: the most that ran at once within it, and
+/// how many started a second.
+priv fn team_series(start: i64, end: i64, step: i64) -> Vec<TeamNow> needs { Stay } {
+    let changes: Vec<(i64, bool)> = []
     let on: std.Map<str, bool> = std.Map.new()
     let running = 0u64
-    let starts: Vec<i64> = []
     for e in events_of("") {
-        let parsed = try std.time.parse_rfc3339(e.timestamp)
-        let .Ok(t) = parsed else { continue }
-        let at = t.ns / 1_000_000_000
-        let was = on.get_cloned(e.sandboxId) ?? false
         let is_on = match e.r#type {
             "sandbox.lifecycle.created" | "sandbox.lifecycle.resumed" => true,
             "sandbox.lifecycle.paused" | "sandbox.lifecycle.killed" => false,
-            _ => was,
+            _ => continue,
         }
-        if is_on == was { continue }
+        if (on.get_cloned(e.sandboxId) ?? false) == is_on { continue }
         on.insert(e.sandboxId.clone(), is_on)
-        if is_on { running += 1u64 } else { running = std.num.max(running, 1u64) - 1u64 }
-        if e.r#type == "sandbox.lifecycle.created" { starts.push(at) }
-        if at < from || at > until { continue }
-        let recent = 0u64
-        for s in starts { if s > at - 60 { recent += 1u64 } }
-        out.push(TeamNow { timestamp: e.timestamp.clone(), timestampUnix: at.clone(), concurrentSandboxes: running, sandboxStartRate: recent.to_f64() / 60.0f64 })
+        let parsed = try std.time.parse_rfc3339(e.timestamp)
+        let .Ok(t) = parsed else { continue }
+        let at = t.ns / 1_000_000_000
+        // What happened before the window only counts into where it begins.
+        if at < start { if is_on { running += 1u64 } else { running = std.num.max(running, 1u64) - 1u64 } } else { changes.push((at, is_on)) }
     }
-    let now = now_s()
-    if now >= from && now <= until {
-        let recent = 0u64
-        for s in starts { if s > now - 60 { recent += 1u64 } }
-        // What runs here, or in a cluster what the events of all servers say.
-        out.push(TeamNow { timestamp: time_text(), timestampUnix: now, concurrentSandboxes: std.num.max(running_count(), if clustered() { running } else { 0u64 }), sandboxStartRate: recent.to_f64() / 60.0f64 })
+    let out: Vec<TeamNow> = []
+    let i = 0u64
+    let from = start
+    while from <= end {
+        let peak = running
+        let starts = 0u64
+        while i < changes.len() && changes[i].0 < from + step {
+            if changes[i].1 {
+                running += 1u64
+                starts += 1u64
+                peak = std.num.max(peak, running)
+            } else { running = std.num.max(running, 1u64) - 1u64 }
+            i += 1u64
+        }
+        out.push(TeamNow { timestamp: rfc(from), timestampUnix: from, concurrentSandboxes: peak, sandboxStartRate: starts.to_f64() / step.to_f64() })
+        from += step
     }
     out
+}
+
+priv fn seconds_param(r: Request, name: str, fallback: i64) -> i64 fails { Wrong } {
+    let text = r.param(name)
+    if text.is_empty() { return fallback }
+    let read = std.num.parse_u64(text) ?? fail wrong("start and end must be non-negative unix timestamps")
+    read.to_i64()
 }
 
 priv fn team_route(r: Request, seg: Vec<str>) -> Reply needs { Serving } fails { Wrong } {
     let own = if current_team().is_empty() { "local" } else { current_team() }
     if r.method != "GET" { fail missing("there is no such address") }
     if seg.len() == 1 { return teams_reply() }
-    if seg.len() < 3 || seg[1] != own || seg[2] != "metrics" { fail missing("there is no such team") }
-    let from = std.num.parse_u64(r.param("start")) ?? 0u64
-    let until = std.num.parse_u64(r.param("end")) ?? 4_000_000_000u64
-    let all = team_history(from.to_i64(), until.to_i64())
-    if seg.len() == 3 { return json_reply(200u16, all) }
+    let rest = seg.len() == 3 || seg.len() == 4 && seg[3] == "max"
+    if !rest || seg[2] != "metrics" { fail missing("there is no such address") }
+    if seg[1] != own { fail Wrong { status: 403u16, why: "You don't have access to the metrics of team '${seg[1]}'" } }
     let rate = r.param("metric") == "sandbox_start_rate"
-    let most = Most { timestamp: time_text(), timestampUnix: now_s(), value: 0.0f64 }
+    if seg.len() == 4 && !rate && r.param("metric") != "concurrent_sandboxes" { fail wrong("metric must be one of: concurrent_sandboxes, sandbox_start_rate") }
+    let now = now_s()
+    let end = std.num.min(seconds_param(r, "end", now)?, now)
+    let start = seconds_param(r, "start", std.num.max(end - WINDOW_S, 0))?
+    if start > end { fail wrong("start must not be after end") }
+    let all = team_series(start, end, std.num.max((end - start + MOST_POINTS - 1) / MOST_POINTS, LEAST_STEP_S))
+    if seg.len() == 3 { return json_reply(200u16, all) }
+    let most = Most { timestamp: rfc(now), timestampUnix: now, value: 0.0f64 }
+    let first = true
     for p in all {
         let v = if rate { p.sandboxStartRate } else { p.concurrentSandboxes.to_f64() }
-        if v > most.value { most = Most { timestamp: p.timestamp.clone(), timestampUnix: p.timestampUnix, value: v } }
+        if first || v > most.value { most = Most { timestamp: p.timestamp.clone(), timestampUnix: p.timestampUnix, value: v } }
+        first = false
     }
     json_reply(200u16, most)
 }
-
 @derive(std.Json)
 priv struct KeyAsk { name: str = "" }
 

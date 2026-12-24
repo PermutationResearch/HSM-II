@@ -13,5 +13,11 @@ blood build microvm.main --emit ir --target aarch64-apple-darwin --all-errors -o
 standin/build.sh >/dev/null 2>&1 # also writes native/page.inc
 blood test 2>&1 | tail -4
 standin/try.sh sdk.mjs admin.mjs sdk.py cli.mjs interpreter.mjs
+# The page counts what there is, so it has a server that has seen nothing.
+sudo rm -rf /tmp/mv
+standin/try.sh page.mjs desktop.mjs
+# What of the Mac's suites needs no machine; the others are skipped here.
+MICROVM_BIN=$PWD/microvm MV_GUEST=$PWD/standin/guest MICROVM_KERNEL=/bin/true \
+  node --test --test-name-pattern='only a caller|the page is|known templates' serve.test.mjs 2>&1 | tail -9
 # Several servers as one cluster.
 standin/cluster.sh

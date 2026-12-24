@@ -148,6 +148,13 @@ the object store (`MICROVM_STORE`), and `microvm resume build --from-store`
 takes it up on this or another host. Its disk goes along, its memory does not,
 so its processes end; one with a shared folder or a volume of the host stays.
 
+With `--lazy` it starts at once and its disk comes as it is read: the store keeps
+the disk's parts that are not zero, and `microvm` serves it to the machine as a
+network block device, fetching parts of 4 MiB in ranges, the rest in the
+background. What the machine writes stays here. Until all of it has come it
+cannot be saved, copied, moved or put away again, and needs the store to start.
+The framework's side needs **macOS 14 or later**; an older Mac is told so.
+
 `microvm snapshot build base-2 --disk-only`, or the API's snapshot with
 `memory: false`, keeps a machine's own disk as an image: machines start afresh
 from it, and unlike a saved machine it can be published.

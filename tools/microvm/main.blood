@@ -281,6 +281,8 @@ priv enum Command {
         name: str,
         @cli.Command(help: "Take it from the object store, where --to-store put it", long: "from-store")
         from_store: bool,
+        @cli.Command(help: "With --from-store: start at once, and bring the disk as it is read (macOS 14)")
+        lazy: bool,
     },
     /// Save a machine as it is now, to make others from. It runs on.
     Snapshot {
@@ -440,6 +442,9 @@ priv enum Command {
     /// Internal: prints one of the files that are built into the program.
     @cli.Command(hidden: true)
     BuiltIn { @cli.Command(positional: true) which: i32 },
+    /// Internal: serves a disk that is partly in the object store.
+    @cli.Command(hidden: true)
+    DiskServer { @cli.Command(positional: true) dir: str },
     /// Internal: keeps one machine while it runs.
     @cli.Command(hidden: true)
     Hold { @cli.Command(positional: true) name: str },
@@ -545,6 +550,7 @@ priv fn run(command: Command) -> u8 needs { Serving, std.sys.Dns } fails { Refus
             }
         },
         .BuildJob { id } => build_job(id, me)?,
+        .DiskServer { dir } => serve_disk(dir)?,
         .BuiltIn { which } => std.sys.Stdio.write_out(built_in(which))?,
         .Egress { name } => egress(name, me)?,
         .Member { dir } => member(dir)?,
@@ -554,7 +560,7 @@ priv fn run(command: Command) -> u8 needs { Serving, std.sys.Dns } fails { Refus
             if remove is .Some(gone) { remove_image(gone)? } else if prune { if there(steps()) { std.sys.Fs.remove_tree(steps())? } } else { list_images(json)? }
         },
         .Pause { name, disk_only, to_store } => if to_store { pause_to_store(name, me)? } else if disk_only { pause_disk(name, me)? } else { pause(name)? },
-        .Resume { name, from_store } => if from_store { resume_from_store(name, me)? } else { go_on(name, me)? },
+        .Resume { name, from_store, lazy } => if from_store { resume_from_store(name, lazy, me)? } else if lazy { fail Refused { why: "--lazy goes with --from-store" } } else { go_on(name, me)? },
         .Snapshot { name, snapshot: as_name, disk_only } => if disk_only { snapshot_disk(name, as_name, me)? } else { snapshot(name, as_name, me)? },
         .Stop { name } => stop(name)?,
         .Forget { snapshot: gone } => forget(gone)?,

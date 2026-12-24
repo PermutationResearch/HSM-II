@@ -1,0 +1,349 @@
+/// A disk that is still partly in the object store. It is kept there as its
+/// parts that are not zero, one after the other; here it is a sparse file that
+/// fills as it is asked for, served to the machine as a network block device by
+/// `microvm disk-server DIR`. What the machine writes stays here.
+namespace microvm
+
+priv const DISK_PART: u64 = 4_194_304u64
+
+/// What the store has of a disk. `at[i]` is 0 for a part that is all zero, else
+/// one more than where the part begins in the object.
+@derive(std.Json)
+pub struct Lazy { key: str = "", size: u64 = 0u64, at: Vec<u64> = [] }
+
+priv struct Remote { dir: str, disk: Lazy, data: i32, marks: i32, have: Vec<u8>, missing: u64, store: Store, work: str }
+
+/// Whether some of the disk in this folder is not here yet.
+pub fn disk_is_lazy(dir: str) -> bool needs { std.sys.Fs } { there(std.path.join(dir, "lazy.json")) }
+
+/// What the machine is given for such a disk.
+priv fn disk_url(dir: str) -> str { "nbd+unix:///?socket=${std.path.join(dir, "nbd")}" }
+
+priv fn part_length(d: Lazy, i: u64) -> u64 { std.num.min(DISK_PART, d.size - i * DISK_PART) }
+
+/// Files are plain numbers here, as lines are: they stay open as long as the
+/// program that serves them.
+priv fn opened_file(path: str) -> i32 needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.os.into_raw(std.sys.Fs.open(path, .ReadWriteCreate)?)
+}
+
+priv fn shut_file(raw: i32) needs { std.sys.Fs } { let _ = try std.sys.Fs.close(std.os.from_raw(raw)) }
+
+priv fn cut_to(raw: i32, size: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd: std.os.Fd = std.os.from_raw(raw)
+    let cut = try std.sys.Fs.truncate(fd, size)
+    let _ = std.os.into_raw(move fd)
+    if cut is .Err(e) { fail e.clone() }
+}
+
+/// On the disk itself (`.Stable`), or before what is written next (`.Ordered`).
+priv fn sync_file(raw: i32, how: std.os.SyncMode) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd: std.os.Fd = std.os.from_raw(raw)
+    let went = try std.sys.Fs.sync(fd, how)
+    let _ = std.os.into_raw(move fd)
+    if went is .Err(e) { fail e.clone() }
+}
+
+priv fn read_whole(raw: i32, at: u64, len: u64) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let into = std.bytes.Bytes.new()
+    let fd: std.os.Fd = std.os.from_raw(raw)
+    let failed: Option<std.sys.IoError> = .None
+    while into.len() < len {
+        let got = try std.sys.Fs.read_at(fd, at + into.len(), len - into.len(), mut into)
+        match got { .Ok(n) => if n == 0u64 { break }, .Err(e) => { failed = .Some(e.clone()); break } }
+    }
+    let _ = std.os.into_raw(move fd)
+    if failed is .Some(e) { fail e.clone() }
+    let out: Vec<u8> = []
+    out.push_bytes(into.view_of())
+    out
+}
+
+priv fn write_whole(raw: i32, at: u64, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd: std.os.Fd = std.os.from_raw(raw)
+    let failed: Option<std.sys.IoError> = .None
+    let done = 0u64
+    while done < bytes.len() {
+        let went = try std.sys.Fs.write_at(fd, at + done, bytes[done..bytes.len()])
+        match went { .Ok(n) => done += n, .Err(e) => { failed = .Some(e.clone()); break } }
+    }
+    let _ = std.os.into_raw(move fd)
+    if failed is .Some(e) { fail e.clone() }
+}
+
+/// Writes the parts of `disk` that are not zero into `into`, and says where each
+/// is.
+pub fn pack_disk(disk: str, into: str, key: str) -> Lazy needs { std.sys.Fs } fails { std.sys.IoError } {
+    let found = std.sys.Fs.stat(disk)?
+    let d = Lazy { key: key.clone(), size: found.len }
+    let from = opened_file(disk)?
+    defer { shut_file(from) }
+    let to = opened_file(into)?
+    defer { shut_file(to) }
+    let at = 0u64
+    let i = 0u64
+    while i * DISK_PART < d.size {
+        let part = read_whole(from, i * DISK_PART, part_length(d, i))?
+        let zero = true
+        for b in part { if b != 0u8 { zero = false; break } }
+        if zero { d.at.push(0u64) } else {
+            write_whole(to, at, part.view_of())?
+            d.at.push(at + 1u64)
+            at += part.len()
+        }
+        i += 1u64
+    }
+    d
+}
+
+/// The disk in `dir`: makes it, sparse and of its full size, when it is not
+/// there, and reads what of it is here.
+priv fn open_remote(dir: str) -> Remote needs { Stay } fails { Refused, std.sys.IoError } {
+    let text = std.sys.Fs.read_text(std.path.join(dir, "lazy.json")) ?? ""
+    let made = try std.json.decode<Lazy>(text)
+    let .Ok(d) = made else { fail Refused { why: "lazy.json is damaged" } }
+    let st = the_store()?
+    let data = opened_file(std.path.join(dir, "disk"))?
+    let marks = opened_file(std.path.join(dir, "lazy.have"))?
+    let have = read_whole(marks, 0u64, d.at.len())?
+    if have.len() == 0u64 { cut_to(data, d.size)? }
+    while have.len() < d.at.len() { have.push(0u8) }
+    let missing = 0u64
+    // A part of zeros is in the sparse file already.
+    for i in 0..d.at.len() {
+        if d.at[i] == 0u64 { have[i] = 1u8 }
+        if have[i] == 0u8 { missing += 1u64 }
+    }
+    write_whole(marks, 0u64, have.view_of())?
+    let work = work_folder()?
+    Remote { dir: dir.clone(), disk: d.clone(), data, marks, have, missing, store: st, work }
+}
+
+/// Notes that part `i` is here, after its bytes are safely on this disk.
+priv fn mark(mut r: Remote, i: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    sync_file(r.data, .Ordered)?
+    r.have[i] = 1u8
+    write_whole(r.marks, i, [1u8])?
+    r.missing -= 1u64
+}
+
+priv fn fetch_part(mut r: Remote, i: u64) needs { Stay } fails { Refused, std.sys.IoError } {
+    if r.have[i] != 0u8 { return }
+    let n = part_length(r.disk, i)
+    let got = read_range(r.store, r.disk.key, r.disk.at[i] - 1u64, n, r.work)?
+    if got.len() != n { fail Refused { why: "${r.disk.key} is shorter than its disk" } }
+    write_whole(r.data, i * DISK_PART, got.view_of())?
+    mark(mut r, i)?
+}
+
+/// Once all is here the disk is an ordinary one, and the store's copy goes.
+priv fn settle(r: Remote) needs { Stay } fails { Refused, std.sys.IoError } {
+    std.sys.Fs.remove(std.path.join(r.dir, "lazy.json"))?
+    let _ = try std.sys.Fs.remove(std.path.join(r.dir, "lazy.have"))
+    delete_object(r.store, r.disk.key, r.work)?
+    log_line(r.dir, "info", "all of the disk is here")
+}
+
+/// Fetches all that is missing, for a machine that is to start with its whole
+/// disk.
+pub fn fetch_disk(dir: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    let r = open_remote(dir)?
+    defer { let _ = try std.sys.Fs.remove_tree(r.work) }
+    for i in 0..r.disk.at.len() { fetch_part(mut r, i)? }
+    settle(r)?
+}
+
+/// Deletes the store's copy of a disk whose machine is thrown away.
+pub fn abandon_disk(dir: str) needs { Stay } {
+    let text = std.sys.Fs.read_text(std.path.join(dir, "lazy.json")) ?? ""
+    let made = try std.json.decode<Lazy>(text)
+    let .Ok(d) = made else { return }
+    try {
+        let work = work_folder()?
+        defer { let _ = try std.sys.Fs.remove_tree(work) }
+        delete_object(the_store()?, d.key, work)?
+    } catch {
+        Refused { why } => log_line(main_home(), "error", why),
+        std.sys.IoError { kind, path } => log_line(main_home(), "error", "$path: ${kind.message()}"),
+    }
+}
+
+// The network block device protocol ------------------------------------------
+
+priv fn big(n: u64, bytes: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..bytes { out.push(((n >> (8u64 * (bytes - 1u64 - i))) & 255u64).to_u8()) }
+    out
+}
+
+priv fn number_in(bytes: [u8]) -> u64 {
+    let n = 0u64
+    for b in bytes { n = (n << 8u64) | b.to_u64() }
+    n
+}
+
+/// Exactly `n` bytes from the client; none when it has gone.
+priv fn take_all(conn: std.os.Fd, n: u64) -> Option<Vec<u8>> needs { std.sys.Net } {
+    let into = std.bytes.Bytes.new()
+    while into.len() < n {
+        let got = try std.sys.Net.recv_upto(conn, mut into, n - into.len())
+        if !(got is .Ok(more) && more > 0u64) { return .None }
+    }
+    let out: Vec<u8> = []
+    out.push_bytes(into.view_of())
+    .Some(out)
+}
+
+priv fn give(conn: std.os.Fd, parts: Vec<Vec<u8>>) -> bool needs { std.sys.Net } {
+    let whole: Vec<u8> = []
+    for p in parts { whole.push_bytes(p.view_of()) }
+    let went = try std.sys.Net.send(conn, whole.view_of())
+    went is .Ok(_)
+}
+
+priv const OPT_REPLY: u64 = 0x3e889045565a9u64
+/// HAS_FLAGS, SEND_FLUSH, SEND_FUA.
+priv const EXPORT_FLAGS: u64 = 13u64
+
+priv fn option_reply(conn: std.os.Fd, option: u64, kind: u64, data: Vec<u8>) -> bool needs { std.sys.Net } {
+    give(conn, [big(OPT_REPLY, 8u64), big(option, 4u64), big(kind, 4u64), big(data.len(), 4u64), data.clone()])
+}
+
+/// The fixed newstyle handshake; true when the client goes on to the disk.
+priv fn greet(conn: std.os.Fd, size: u64) -> bool needs { std.sys.Net } {
+    // "NBDMAGIC", "IHAVEOPT", FIXED_NEWSTYLE and NO_ZEROES.
+    if !give(conn, [std.bytes.of_str("NBDMAGICIHAVEOPT"), big(3u64, 2u64)]) { return false }
+    let .Some(flags) = take_all(conn, 4u64) else { return false }
+    let zeroes = (number_in(flags.view_of()) & 2u64) == 0u64
+    while true {
+        let .Some(head) = take_all(conn, 16u64) else { return false }
+        let option = number_in(head[8u64..12u64])
+        let length = number_in(head[12u64..16u64])
+        if length > 4096u64 { return false }
+        let .Some(_) = take_all(conn, length) else { return false }
+        // NBD_OPT_EXPORT_NAME, ABORT, INFO, GO.
+        if option == 1u64 {
+            let pad: Vec<u8> = Vec.filled(if zeroes { 124u64 } else { 0u64 }, 0u8)
+            return give(conn, [big(size, 8u64), big(EXPORT_FLAGS, 2u64), pad])
+        }
+        if option == 2u64 { let _ = option_reply(conn, option, 1u64, []); return false }
+        if option == 6u64 || option == 7u64 {
+            let info: Vec<u8> = big(0u64, 2u64)
+            info.push_bytes(big(size, 8u64).view_of())
+            info.push_bytes(big(EXPORT_FLAGS, 2u64).view_of())
+            if !option_reply(conn, option, 3u64, info) || !option_reply(conn, option, 1u64, []) { return false }
+            if option == 7u64 { return true }
+            continue
+        }
+        // NBD_REP_ERR_UNSUP.
+        if !option_reply(conn, option, 0x80000001u64, []) { return false }
+    }
+    false
+}
+
+/// One request of the client, answered; false ends the talk.
+priv fn answer_disk(mut r: Remote, conn: std.os.Fd) -> bool needs { Stay } {
+    let .Some(head) = take_all(conn, 28u64) else { return false }
+    if number_in(head[0u64..4u64]) != 0x25609513u64 { return false }
+    let flags = number_in(head[4u64..6u64])
+    let what = number_in(head[6u64..8u64])
+    let cookie: Vec<u8> = []
+    cookie.push_bytes(head[8u64..16u64])
+    let at = number_in(head[16u64..24u64])
+    let len = number_in(head[24u64..28u64])
+    // NBD_CMD_DISC.
+    if what == 2u64 || len > 33_554_432u64 { return false }
+    let data: Vec<u8> = []
+    if what == 1u64 {
+        let .Some(sent) = take_all(conn, len) else { return false }
+        data = sent.clone()
+    }
+    let out: Vec<u8> = []
+    let error = 0u64
+    try { error = do_disk(mut r, what, flags, at, len, data.view_of(), mut out)? } catch {
+        Refused { why } => { log_line(r.dir, "error", why); error = 5u64 },
+        std.sys.IoError { kind, path } => { log_line(r.dir, "error", "$path: ${kind.message()}"); error = 5u64 },
+    }
+    let body: Vec<u8> = []
+    if error == 0u64 { body.push_bytes(out.view_of()) }
+    give(conn, [big(0x67446698u64, 4u64), big(error, 4u64), cookie, body])
+}
+
+/// Read, write or flush; the answer's error number.
+priv fn do_disk(mut r: Remote, what: u64, flags: u64, at: u64, len: u64, data: [u8], mut out: Vec<u8>) -> u64 needs { Stay } fails { Refused, std.sys.IoError } {
+    if what == 3u64 {
+        sync_file(r.data, .Stable)?
+        sync_file(r.marks, .Stable)?
+        return 0u64
+    }
+    if what > 1u64 || at > r.disk.size || len > r.disk.size - at { return 22u64 }
+    let first = at / DISK_PART
+    let end = (at + len + DISK_PART - 1u64) / DISK_PART
+    if what == 0u64 {
+        for i in first..end { fetch_part(mut r, i)? }
+        let got = read_whole(r.data, at, len)?
+        out.push_bytes(got.view_of())
+        return 0u64
+    }
+    // A part that is only partly written over is fetched first.
+    for i in first..end { if at > i * DISK_PART || at + len < i * DISK_PART + part_length(r.disk, i) { fetch_part(mut r, i)? } }
+    write_whole(r.data, at, data)?
+    for i in first..end { if r.have[i] == 0u8 { mark(mut r, i)? } }
+    // NBD_CMD_FLAG_FUA.
+    if (flags & 1u64) != 0u64 { sync_file(r.data, .Stable)? }
+    0u64
+}
+
+/// Fetches one missing part when nothing is asked for, and settles the disk
+/// once none is missing. MICROVM_LAZY_FILL=0 fetches only what is read.
+priv fn when_idle(mut r: Remote, mut settled: bool) needs { Stay } {
+    if settled { return }
+    if r.missing > 0u64 && (std.sys.Env.var("MICROVM_LAZY_FILL") ?? "") == "0" { return }
+    try { fill_one(mut r, mut settled)? } catch {
+        Refused { why } => { log_line(r.dir, "error", why); std.sys.Clock.sleep(std.time.millis(1000)) },
+        std.sys.IoError { kind, path } => { log_line(r.dir, "error", "$path: ${kind.message()}"); std.sys.Clock.sleep(std.time.millis(1000)) },
+    }
+}
+
+priv fn fill_one(mut r: Remote, mut settled: bool) needs { Stay } fails { Refused, std.sys.IoError } {
+    if r.missing == 0u64 { settle(r)?; settled = true; return }
+    for i in 0..r.have.len() { if r.have[i] == 0u8 { fetch_part(mut r, i)?; return } }
+}
+
+/// `microvm disk-server DIR`: serves the disk of the machine in DIR on the socket
+/// DIR/nbd, one client at a time, until the program that started it ends.
+pub fn serve_disk(dir: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    let parent = Machine.parent()
+    // One server writes a disk at a time.
+    let held = std.sys.Fs.open(std.path.join(dir, "nbd.lock"), .ReadWriteCreate)?
+    defer { let _ = try std.sys.Fs.close(move held) }
+    while true {
+        let locked = try std.sys.Fs.lock(held, .Exclusive)
+        if locked is .Ok(_) { break }
+        if Machine.parent() != parent { return }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    let r = open_remote(dir)?
+    defer { let _ = try std.sys.Fs.remove_tree(r.work) }
+    let at = std.path.join(dir, "nbd")
+    let _ = try std.sys.Fs.remove(at)
+    let door = std.sys.Unix.listen(at, 4i32)?
+    let listener = std.os.into_raw(move door)
+    let settled = false
+    while Machine.parent() == parent && there(dir) {
+        if wait([listener], [TO_READ], if r.missing > 0u64 { 20i32 } else { 500i32 })[0] == 0u8 { when_idle(mut r, mut settled); continue }
+        let front: std.os.Fd = std.os.from_raw(listener)
+        let came = try std.sys.Unix.accept(front)
+        let _ = std.os.into_raw(move front)
+        let .Ok(conn) = move came else { continue }
+        let raw = std.os.into_raw(move conn)
+        let talking: std.os.Fd = std.os.from_raw(raw)
+        if greet(talking, r.disk.size) {
+            while Machine.parent() == parent && there(dir) {
+                if wait([raw], [TO_READ], if r.missing > 0u64 { 20i32 } else { 500i32 })[0] == 0u8 { when_idle(mut r, mut settled); continue }
+                if !answer_disk(mut r, talking) { break }
+            }
+        }
+        let _ = try std.sys.Net.close(move talking)
+    }
+}

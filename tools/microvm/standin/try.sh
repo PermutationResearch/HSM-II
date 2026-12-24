@@ -36,10 +36,16 @@ case "$*" in *.py*)
   ;;
 esac
 # The page is driven in a browser.
-if [ "$1" = page.mjs ]; then
+case "$*" in *page.mjs*)
   npm i playwright@1 >/dev/null 2>&1
   npx playwright install --with-deps chromium >/dev/null 2>&1
-fi
+  ;;
+esac
+# QEMU's tools are a real client of the network block device protocol.
+case "$*" in *admin.mjs*)
+  command -v qemu-io >/dev/null || { sudo apt-get update -qq && sudo apt-get install -qqy qemu-utils >/dev/null; }
+  ;;
+esac
 case "$*" in *cli.mjs*) command -v e2b >/dev/null || sudo npm i -g @e2b/cli@2.26.2 >/dev/null 2>&1 ;; esac
 case "$*" in *interpreter.mjs*)
   cp "$top/template/interpreter.py" /tmp/sdk/
@@ -65,12 +71,15 @@ export TEAM_ID TEAM_KEY
 USER_PASSWORD=$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')
 sudo env MICROVM_HOME=$MICROVM_HOME MICROVM_PASSWORD="$USER_PASSWORD" "$top/microvm" user create a@example.test "$TEAM_ID"
 export USER_PASSWORD
+# Every file runs, and a failure in any makes this end with one.
+failed=0
 for file in "$@"; do
   case $file in
-  *.py) timeout 200 /tmp/py/bin/python "$file" || echo "exit $?" ;;
-  *) timeout 200 node "$file" || echo "exit $?" ;;
+  *.py) timeout 500 /tmp/py/bin/python "$file" || { echo "exit $?"; failed=1; } ;;
+  *) timeout 500 node "$file" || { echo "exit $?"; failed=1; } ;;
   esac
 done
 echo '--- server log'; tail -20 /tmp/serve.log
 sudo pkill -9 -x microvm || true
 sudo pkill -9 -f standin/guest || true
+exit "$failed"

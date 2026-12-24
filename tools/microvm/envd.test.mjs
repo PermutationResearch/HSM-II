@@ -190,7 +190,7 @@ test("files are written, read, listed, moved, removed and watched", { skip }, as
   await rpc(200, "filesystem.Filesystem/MakeDir", { path: "/tmp/w" });
   await rpc(409, "filesystem.Filesystem/MakeDir", { path: "/tmp/w" });
   const watch = await stream("filesystem.Filesystem/WatchDir", { path: "/tmp/w" });
-  assert.deepEqual(await watch.next(), { start: {} });
+  assert.deepEqual(await watch.next(), { flag: 0, start: {} });
   const { watcherId } = await rpc(200, "filesystem.Filesystem/CreateWatcher", { path: "/tmp/w" });
 
   const put = await s.want(200, "POST", file("/tmp/w/one"), "first\n", {

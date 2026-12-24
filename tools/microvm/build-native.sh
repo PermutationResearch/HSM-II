@@ -6,6 +6,8 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 out=$here/native/guest.inc
+# On Linux the tests run over the stand-in, and want only their probe.
+if [[ $# -eq 2 && $(uname) == Linux ]]; then exec cc -static -O2 -w "$1" -o "$2"; fi
 # The web page and the code interpreter, as arrays of bytes in the program.
 page=$here/native/page.inc
 for part in "$here"/page/page.* "$here"/template/*.py "$here"/template/*.sh "$here"/template/mcp-gateway "$here"/template/mcp-gateway/* "$here"/template/mcp-gateway/mcp_gateway/*.py "$0"; do

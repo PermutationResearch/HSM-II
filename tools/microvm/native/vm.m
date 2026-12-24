@@ -178,15 +178,26 @@ int mv_start(const uint8_t *kernel, size_t kernel_n, const uint8_t *initrd, size
     }
     c.directorySharingDevices = devices;
     if (disk_n) {
-      VZDiskImageStorageDeviceAttachment *image = [[VZDiskImageStorageDeviceAttachment alloc] initWithURL:file(disk, disk_n)
-                                                                                      readOnly:!own_disk
-                                                                                   cachingMode:VZDiskImageCachingModeAutomatic
-                                                                           // Emptying the cache of the drive itself each time makes a
-                                                                           // machine many times slower, and only a power cut needs it.
-                                                                           synchronizationMode:VZDiskImageSynchronizationModeFsync
-                                                                                         error:&e];
-      if (!image) return refuse(e, log, log_cap, log_n);
-      c.storageDevices = @[ [[VZVirtioBlockDeviceConfiguration alloc] initWithAttachment:image] ];
+      VZStorageDeviceAttachment *held = nil;
+      // A disk that is partly in the object store is served over the network
+      // block device protocol, by a program beside this one.
+      if (disk_n > 9 && !memcmp(disk, "nbd+unix:", 9)) {
+        if (@available(macOS 14.0, *)) {
+          held = [[VZNetworkBlockDeviceStorageDeviceAttachment alloc] initWithURL:[NSURL URLWithString:text(disk, disk_n)] error:&e];
+        } else {
+          return refuse([NSError errorWithDomain:@"microvm" code:1 userInfo:@{NSLocalizedDescriptionKey : @"A lazy disk needs macOS 14 or later; resume without --lazy."}], log, log_cap, log_n);
+        }
+      } else {
+        held = [[VZDiskImageStorageDeviceAttachment alloc] initWithURL:file(disk, disk_n)
+                                                              readOnly:!own_disk
+                                                           cachingMode:VZDiskImageCachingModeAutomatic
+                                                   // Emptying the cache of the drive itself each time makes a
+                                                   // machine many times slower, and only a power cut needs it.
+                                                   synchronizationMode:VZDiskImageSynchronizationModeFsync
+                                                                 error:&e];
+      }
+      if (!held) return refuse(e, log, log_cap, log_n);
+      c.storageDevices = @[ [[VZVirtioBlockDeviceConfiguration alloc] initWithAttachment:held] ];
     }
     if (mac_n) {
       VZVirtioNetworkDeviceConfiguration *net = [[VZVirtioNetworkDeviceConfiguration alloc] init];

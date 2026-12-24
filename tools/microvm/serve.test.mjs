@@ -143,8 +143,9 @@ test("a sandbox is made, seen, paused, woken, copied, saved and ended", { skip }
   assert.equal(events[0].type, "sandbox.lifecycle.created");
   assert.ok(events.some((e) => e.type === "sandbox.lifecycle.paused"));
   const [team] = await s.want(200, "GET", "/teams");
-  const [load] = await s.want(200, "GET", `/teams/${team.teamID}/metrics`);
-  assert.equal(load.concurrentSandboxes, 2);
+  // A series over the last hour, oldest first: the woken one and the copy.
+  const load = await s.want(200, "GET", `/teams/${team.teamID}/metrics`);
+  assert.equal(load.at(-1).concurrentSandboxes, 2);
 
   // Without its memory: what is on the disk stays, what ran does not.
   await s.want(204, "POST", `/sandboxes/${id}/pause`, { memory: false });
@@ -339,36 +340,47 @@ test("the page is the program's own, and may load nothing from elsewhere", async
   assert.doesNotMatch(page.text, /(src|href)="https?:/);
   const script = (await get("/page.js")).text;
   new Function(script);
-  assert.doesNotMatch(script, /https?:\/\/|innerHTML|eval\(/);
+  // The name of SVG's namespace is the one address in it; nothing is fetched.
+  const rest = script.replaceAll("http://www.w3.org/2000/svg", "");
+  assert.doesNotMatch(rest, /https?:\/\/|innerHTML|eval\(/);
   assert.match((await get("/page.css")).text, /#screen/);
   assert.doesNotMatch(page.text + script, new RegExp(s.key));
 });
 
 test(
-  "no sandbox has a network device, and rules can be given to any of them",
+  "what a sandbox may reach is what its rules say, and all without rules",
   { skip },
   async (t) => {
     const b = box(t);
     image(b, "tiny");
     const s = await server(b);
     await s.want(202, "POST", "/v3/templates", { name: "tiny", cpuCount: 1, memoryMB: 192 });
-    const ruled = await s.want(201, "POST", "/sandboxes", {
-      templateID: "tiny",
-      network: { allowOut: ["1.1.1.1"], denyOut: ["0.0.0.0/0"] },
-    });
-    assert.equal(b.vm("exec", ruled.sandboxID, "--", "/probe", "reach").code, 1);
-    await s.want(204, "PUT", `/sandboxes/${ruled.sandboxID}/network`, {});
-    await s.want(204, "DELETE", `/sandboxes/${ruled.sandboxID}`);
-    const made = await s.want(201, "POST", "/sandboxes", {
-      templateID: "tiny",
-      timeout: 60,
-      allow_internet_access: false,
-    });
-    assert.equal(
-      (await s.want(200, "GET", `/sandboxes/${made.sandboxID}`)).allowInternetAccess,
-      false,
-    );
-    assert.equal(b.vm("exec", made.sandboxID, "--", "/probe", "reach").code, 1);
+    // Whether a page comes from 1.1.1.1.
+    const talks = (id) => b.vm("exec", id, "--", "/probe", "talk").code === 0;
+    const make = async (more) =>
+      (await s.want(201, "POST", "/sandboxes", { templateID: "tiny", timeout: 60, ...more }))
+        .sandboxID;
+    const end = (id) => s.want(204, "DELETE", `/sandboxes/${id}`);
+    const all = ["0.0.0.0/0"];
+
+    const ruled = await make({ network: { allowOut: ["1.1.1.1"], denyOut: all } });
+    assert.equal(talks(ruled), true, "the one allowed address");
+    await s.want(204, "PUT", `/sandboxes/${ruled}/network`, { denyOut: all });
+    assert.equal(talks(ruled), false, "denied while it runs");
+    await end(ruled);
+    for (const [why, more] of [
+      ["another address alone is allowed", { network: { allowOut: ["8.8.8.8"], denyOut: all } }],
+      ["all is denied", { network: { denyOut: all } }],
+      ["no internet", { allow_internet_access: false }],
+    ]) {
+      const id = await make(more);
+      assert.equal(talks(id), false, why);
+      await end(id);
+    }
+    const shut = await make({ allow_internet_access: false });
+    assert.equal((await s.want(200, "GET", `/sandboxes/${shut}`)).allowInternetAccess, false);
+    await end(shut);
+    assert.equal(talks(await make({})), true, "one without rules");
   },
 );
 
@@ -376,5 +388,8 @@ test("the known templates have recipes", (t) => {
   const b = box(t);
   assert.match(b.ok("template", "base", "--print"), /^FROM debian:/);
   assert.match(b.ok("template", "code-interpreter-v1", "--print"), /pip install .*ipython/);
-  assert.match(b.vm("template", "other").err, /base and code-interpreter-v1/);
+  assert.match(
+    b.vm("template", "other").err,
+    /known here are base, code-interpreter-v1, .*alpine-uefi/,
+  );
 });

@@ -278,6 +278,8 @@ pub fn stop(name: str) needs { Stay } fails { Refused, std.sys.IoError } {
     let held = machine_lock(dir)?
     defer { let _ = try std.sys.Fs.close(move held) }
     let k = kind_in(dir) ?? Kind {}
+    // Before the keeper takes the folder, which says where the store's copy is.
+    abandon_disk(dir)
     if call(std.path.join(dir, "line")) is .Some(line) { request(line, DROP, [])? } else if there(dir) {
         if !k.quiet && !k.once { emit("sandbox.lifecycle.killed", name, life_in(dir).template, "stopped") }
     }

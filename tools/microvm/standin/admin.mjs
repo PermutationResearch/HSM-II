@@ -1530,10 +1530,170 @@ await step("a sandbox paused to the store is gone here, and taken up from it", a
   assert.ok(points.length >= 2 && points.at(-1).concurrentSandboxes >= 1, JSON.stringify(points));
   const rate = await api("GET", "/teams/local/metrics/max?metric=sandbox_start_rate");
   assert.ok(rate.json.value > 0, rate.text);
-  assert.deepEqual((await api("GET", "/teams/local/metrics?start=1&end=2")).json, []);
+  // A window is cut into steps of at least 5 s; an empty one holds one point.
+  const old = (await api("GET", "/teams/local/metrics?start=1&end=2")).json;
+  assert.deepEqual([old.length, old[0].timestampUnix, old[0].concurrentSandboxes], [1, 1, 0]);
+  const long = (await api("GET", "/teams/local/metrics")).json;
+  assert.equal(long[1].timestampUnix - long[0].timestampUnix, 12);
+  assert.equal((await api("GET", "/teams/local/metrics?start=5&end=2")).status, 400);
+  assert.equal((await api("GET", "/teams/local/metrics/max?metric=bogus")).status, 400);
+  assert.equal((await api("GET", "/teams/another/metrics")).status, 403);
   await back.kill();
   store.close();
 });
+await step(
+  "a hundred copies of a running sandbox are made at once, and no more",
+  async () => {
+    const box = await Sandbox.create("base", { timeoutMs: 300_000 });
+    const fork = (count) => api("POST", `/sandboxes/${box.sandboxId}/fork`, user, { count });
+    assert.equal((await fork(101)).status, 400);
+    const made = await fork(100);
+    assert.equal(made.status, 201, made.text.slice(0, 300));
+    const ids = made.json.map((x) => x.sandbox?.sandboxID);
+    assert.equal(new Set(ids.filter(Boolean)).size, 100, made.text.slice(0, 300));
+    for (const id of [...ids, box.sandboxId]) {
+      assert.equal((await api("DELETE", `/sandboxes/${id}`)).status, 204);
+    }
+  },
+  240_000,
+);
+await step("a terminal that is gone back to has its size, also when it changes", async () => {
+  const box = await Sandbox.create("base", { timeoutMs: 60_000 });
+  const home = `MICROVM_HOME=${process.env.MICROVM_HOME}`;
+  const words = ["env", home, process.env.MICROVM_BIN];
+  const program = "stty size; read a; stty size; echo got $a";
+  const started = execFileSync(
+    "sudo",
+    [...words, "exec", box.sandboxId, "--detach", "--terminal", "--", "sh", "-c", program],
+    { encoding: "utf8" },
+  );
+  // A real terminal of our own: its size is set and changed under the client.
+  const script = `
+import fcntl, os, pty, select, struct, sys, termios, time
+def attach(rows, cols, until, then):
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.execvp("sudo", ["sudo"] + sys.argv[1:])
+    size = lambda r, c: fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", r, c, 0, 0))
+    size(rows, cols)
+    seen = b""
+    def read(wanted):
+        nonlocal seen
+        end = time.time() + 15
+        while wanted not in seen:
+            assert time.time() < end, seen
+            if select.select([fd], [], [], 0.1)[0]:
+                try:
+                    seen += os.read(fd, 4096)
+                except OSError:
+                    break
+        assert wanted in seen, seen
+    read(until)
+    then(size, fd)
+    end = time.time() + 15
+    while time.time() < end:
+        done, status = os.waitpid(pid, os.WNOHANG)
+        if select.select([fd], [], [], 0.1)[0]:
+            try:
+                seen += os.read(fd, 4096)
+                continue
+            except OSError:
+                pass
+        if done:
+            return os.waitstatus_to_exitcode(status), seen
+    raise SystemExit("it did not end: " + repr(seen))
+def widen_and_leave(size, fd):
+    time.sleep(0.5)
+    size(40, 120)
+    time.sleep(0.7)
+    os.write(fd, b"\\x1d")
+def answer(size, fd):
+    time.sleep(0.7)
+    os.write(fd, b"x\\r")
+assert attach(30, 100, b"24 80", widen_and_leave)[0] == 0
+code, seen = attach(50, 132, b"24 80", answer)
+assert code == 0 and b"50 132" in seen and b"got x" in seen, (code, seen)
+print("ok")
+`;
+  const args = [...words, "attach", box.sandboxId, started.trim()];
+  assert.equal(execFileSync("python3", ["-c", script, ...args], { encoding: "utf8" }), "ok\n");
+  await box.kill();
+});
+await step(
+  "a disk in the store is served as it is read, and writes stay here",
+  async () => {
+    const store = await objectStore();
+    const home = process.env.MICROVM_HOME;
+    const more = [`MV_GUEST=${process.env.MV_GUEST}`, "MICROVM_KERNEL=/bin/true"];
+    const sh = async (line) => (await promisify(execFile)("sudo", ["sh", "-c", line])).stdout;
+    const run = (...args) =>
+      sh([`env MICROVM_HOME=${home}`, store.env, ...more, ...args].join(" "));
+    const program = process.env.MICROVM_BIN;
+    const box = await Sandbox.create("firmware", { timeoutMs: 120_000 });
+    const id = box.sandboxId;
+    const dir = `${home}/machines/${id}`;
+    const object = `fleet/paused/${id}.disk`;
+    // 20 MiB, five parts of 4 MiB, of which the second and fourth are zero.
+    await sh(`truncate -s 20M ${dir}/disk`);
+    for (const [letter, block] of [
+      ["A", 0],
+      ["B", 2304],
+      ["C", 4352],
+    ]) {
+      await sh(
+        `head -c 4096 /dev/zero | tr '\\0' ${letter} | dd of=${dir}/disk bs=4096 seek=${block} conv=notrunc status=none`,
+      );
+    }
+    const contents = (path) => execFileSync("sudo", ["cat", path], { maxBuffer: 64 * 1024 * 1024 });
+    const expected = contents(`${dir}/disk`);
+    await run(program, "pause", id, "--to-store");
+    assert.equal(store.held.get(object).length, 3 * 4 * 1024 * 1024);
+    await run("MICROVM_LAZY_FILL=0", program, "resume", id, "--from-store", "--lazy");
+    const nbd = `'nbd+unix:///?socket=${dir}/nbd'`;
+    const io = async (...commands) => {
+      const said = await sh(
+        `qemu-io -f raw ${commands.map((c) => `-c '${c}'`).join(" ")} ${nbd} 2>&1`,
+      );
+      assert.doesNotMatch(said, /failed|rror/, said);
+    };
+    const here = async () => [...Buffer.from(await sh(`base64 ${dir}/lazy.have`), "base64")];
+    assert.deepEqual(await here(), [0, 1, 0, 1, 0]);
+    await io("read -P 0x42 9M 4k");
+    assert.deepEqual(await here(), [0, 1, 1, 1, 0]);
+    assert.ok(store.seen.includes(`RANGE ${object} 4194304-8388607`), "read in ranges");
+    const kept = Buffer.from(store.held.get(object));
+    // A part that is written over in part is fetched first.
+    await io("write -P 0x5a 1000 100", "flush");
+    await io("read -P 0x41 0 1000", "read -P 0x5a 1000 100", "read -P 0x41 1100 2996");
+    assert.deepEqual(await here(), [1, 1, 1, 1, 0]);
+    assert.ok(kept.equals(store.held.get(object)), "a write went to the store");
+    await assert.rejects(run(program, "snapshot", id, "part"), /still in the store/);
+    await assert.rejects(run(program, "pause", id, "--to-store"), /still in the store/);
+    expected.fill(0x5a, 1000, 1100);
+    await sh(`qemu-img convert -f raw -O raw ${nbd} ${dir}/../../read-back`);
+    assert.ok(contents(`${home}/read-back`).equals(expected), "not the disk that was put away");
+    const gone = async () => {
+      for (let i = 0; i < 100 && (await sh(`ls ${dir}`)).includes("lazy."); i++) await pause(100);
+      assert.doesNotMatch(await sh(`ls ${dir}`), /lazy\./);
+      for (let i = 0; i < 100 && store.held.has(object); i++) await pause(100);
+      assert.ok(!store.held.has(object), "the store's copy stays");
+    };
+    await gone();
+    // Left alone, it brings the whole disk by itself.
+    await run(program, "pause", id, "--to-store");
+    await run(program, "resume", id, "--from-store", "--lazy");
+    await gone();
+    assert.ok(contents(`${dir}/disk`).equals(expected));
+    // Thrown away before it is all here: the store's copy goes too.
+    await run(program, "pause", id, "--to-store");
+    await run("MICROVM_LAZY_FILL=0", program, "resume", id, "--from-store", "--lazy");
+    assert.ok(store.held.has(object));
+    await run(program, "stop", id);
+    assert.ok(!store.held.has(object), "the store's copy stays");
+    store.close();
+  },
+  90_000,
+);
 await step(
   "metrics are kept while nobody looks, and after a pause",
   async () => {

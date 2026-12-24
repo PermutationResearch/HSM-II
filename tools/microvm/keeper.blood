@@ -76,6 +76,23 @@ priv fn share_list(k: Kind) -> Vec<u8> {
     out
 }
 
+priv fn served_disk(dir: str) -> str needs { Stay } fails { Refused, std.sys.IoError } {
+    let at = std.path.join(dir, "nbd")
+    let _ = try std.sys.Fs.remove(at)
+    let cmd = std.sys.command(std.os.self_path() ?? "microvm")
+    for w in ["disk-server", dir.clone()] { std.sys.arg(mut cmd, w) }
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true, detached: true })?
+    match child.detach() {
+        .Ok(_) => {},
+        .Err(std.sys.IoDetachError { child: still, error }) => { std.sys.IoChild.abort(move still); fail Refused { why: "cannot let the disk's server go: ${error.kind.message()}" } },
+    }
+    for _i in 0..600 {
+        if there(at) { return disk_url(dir) }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    fail Refused { why: "the disk's server did not start; is MICROVM_STORE set?" }
+}
+
 priv fn hold_in(dir: str, name: str) needs { Stay } fails { Refused, std.sys.IoError } {
     let k = kind_in(dir) ?? fail Refused { why: "there is no machine $name" }
     let own = std.path.join(dir, "state")
@@ -84,7 +101,9 @@ priv fn hold_in(dir: str, name: str) needs { Stay } fails { Refused, std.sys.IoE
     let from_disk = there(cold)
     let paused = there(own)
     let state = if paused { own.clone() } else if !from_disk && !k.from.is_empty() { std.path.join(std.path.join(snapshots(), k.from), "state") } else { "" }
-    let disk = if k.own_disk { std.path.join(dir, "disk") } else { k.disk.clone() }
+    // A disk that is partly in the object store is served by a program beside
+    // this one, which ends with it.
+    let disk = if disk_is_lazy(dir) { served_disk(dir)? } else if k.own_disk { std.path.join(dir, "disk") } else { k.disk.clone() }
     if !k.own_disk {
         if !state.is_empty() && disk_now(k.disk)? != k.disk_was { fail Refused { why: "${k.disk} has changed since the machine was saved" } }
         k.disk_was = disk_now(k.disk)?
@@ -506,6 +525,7 @@ priv fn keep_state(h: Held, d: Doing, snapshot: str) needs { Stay } fails { Refu
     let pausing = snapshot.is_empty()
     let to = if pausing { h.dir.clone() } else { named(snapshots(), snapshot)? }
     if !pausing && there(to) { fail Refused { why: "there is a snapshot $snapshot already" } }
+    if !pausing { whole_disk(h.dir, h.name)? }
     let work = if pausing { h.dir.clone() } else { "$to.new" }
     if !pausing {
         if there(work) { std.sys.Fs.remove_tree(work)? }

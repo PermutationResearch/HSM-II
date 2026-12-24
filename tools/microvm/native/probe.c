@@ -3,7 +3,7 @@ typedef unsigned long size_t;
 extern int open(const char *, int, ...), puts(const char *), getuid(void), strcmp(const char *, const char *), fork(void), setsid(void), kill(int, int);
 extern int mount(const char *, const char *, const char *, unsigned long, const void *), reboot(int);
 extern long read(int, void *, size_t), write(int, const void *, size_t);
-extern unsigned sleep(unsigned);
+extern unsigned sleep(unsigned), alarm(unsigned);
 extern int usleep(unsigned), close(int);
 extern long time(long *);
 extern int isatty(int), ioctl(int, int, ...), socket(int, int, int), bind(int, const void *, unsigned), listen(int, int), accept(int, void *, void *), connect(int, const void *, unsigned);
@@ -124,6 +124,16 @@ int main(int argc, char **argv) {
   if (!strcmp(what, "reach")) { // 1.1.1.1, a public server
     unsigned char at[16] = {2, 0, 443 >> 8, 443 & 255, 1, 1, 1, 1};
     return connect(socket(2, 1, 0), at, 16) ? 1 : 0;
+  }
+  // 1.1.1.1 asked for a page: a connection alone proves nothing, as the
+  // machine's own end takes it before the rules are asked.
+  if (!strcmp(what, "talk")) {
+    unsigned char at[16] = {2, 0, 0, 80, 1, 1, 1, 1};
+    static const char ask[] = "GET / HTTP/1.0\r\nHost: one.one.one.one\r\n\r\n";
+    int s = socket(2, 1, 0);
+    alarm(15);
+    if (connect(s, at, 16) || write(s, ask, sizeof ask - 1) < 0) return 1;
+    return read(s, buffer, sizeof buffer) > 0 ? 0 : 1;
   }
   if (!strcmp(what, "root")) return !(mount("none", "/tmp", "tmpfs", 0, 0) < 0 && kill(1, 9) < 0 && reboot(0x01234567) < 0);
   return 2;

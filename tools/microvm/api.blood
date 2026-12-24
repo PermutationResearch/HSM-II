@@ -157,7 +157,7 @@ priv struct Snapshot { snapshotID: str, names: Vec<str> }
 
 priv fn domain_of(s: Server) -> str { s.domain.clone() }
 
-priv fn rfc(seconds: i64) -> str { std.time.format_rfc3339(std.time.Timestamp { ns: seconds * 1_000_000_000 }) }
+pub fn rfc(seconds: i64) -> str { std.time.format_rfc3339(std.time.Timestamp { ns: seconds * 1_000_000_000 }) }
 
 priv fn new_id(prefix: str) -> str needs { std.sys.Random, std.sys.Clock } { "$prefix-${random_hex(8)}" }
 
