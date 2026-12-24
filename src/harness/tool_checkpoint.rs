@@ -23,6 +23,7 @@ pub async fn append_tool_checkpoint(dir: impl AsRef<Path>, row: &Value) -> std::
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))?;
     f.write_all(line.as_bytes()).await?;
     f.write_all(b"\n").await?;
+    f.flush().await?;
     Ok(())
 }
 

@@ -503,6 +503,7 @@ async fn rlm_terminal_replay_matches_tx(
 }
 
 struct RlmTurnExecutor {
+    gateway: super::model_gateway::ActiveLlmGateway,
     client: LlmClient,
     host_model_binding: HostModelBinding,
     pool: PgPool,
@@ -527,7 +528,9 @@ impl TurnExecutor for RlmTurnExecutor {
         events: &EventSink,
         cancellation: TurnCancellation,
     ) -> Result<String, AgentError> {
-        let outcome = execute_rlm_step_loop(
+        // RuntimeSession spawns its driver. Tokio task locals must be bound
+        // inside that driver for provider admission and per-run spend.
+        let steps = execute_rlm_step_loop(
             &self.client,
             &self.host_model_binding,
             &self.pool,
@@ -544,6 +547,10 @@ impl TurnExecutor for RlmTurnExecutor {
             cancellation,
             Arc::clone(&self.completed_tool_calls),
             Arc::clone(&self.external_effect_in_flight),
+        );
+        let outcome = super::model_gateway::with_company_llm_scope(
+            self.gateway.clone(),
+            super::model_gateway::with_host_model_binding(self.host_model_binding.clone(), steps),
         )
         .await;
         let final_message = outcome
@@ -839,8 +846,9 @@ pub async fn run_execute_worker_rlm(
         Err(error) => return rlm_runtime_failure_outcome(error, 0, false),
     };
     let executor = RlmTurnExecutor {
+        gateway,
         client,
-        host_model_binding: binding.clone(),
+        host_model_binding: binding,
         pool: pool.clone(),
         task_id,
         company_id,
@@ -856,21 +864,15 @@ pub async fn run_execute_worker_rlm(
         suppress_assistant_message,
     };
     let session_id = format!("rlm-repl:{run_id}:{dispatch_generation}");
-    let outcome = super::model_gateway::with_company_llm_scope(
-        gateway,
-        super::model_gateway::with_host_model_binding(
-            binding,
-            run_rlm_runtime_with_cancel(
-                executor,
-                session_id,
-                prompt_for_actor,
-                outcome,
-                completed_tool_calls,
-                external_effect_in_flight,
-                |_| Ok(()),
-                std::future::pending(),
-            ),
-        ),
+    let outcome = run_rlm_runtime_with_cancel(
+        executor,
+        session_id,
+        prompt_for_actor,
+        outcome,
+        completed_tool_calls,
+        external_effect_in_flight,
+        |_| Ok(()),
+        std::future::pending(),
     )
     .await;
 
@@ -1066,7 +1068,7 @@ async fn execute_rlm_step_loop(
                 "latency_ms": llm_out.latency_ms,
             }),
         };
-        if let Err(error) = super::run_execution_events::append_runtime_event(
+        if let Err(error) = super::run_execution_events::append_next_runtime_event(
             pool,
             run_id,
             company_id,
@@ -1978,6 +1980,105 @@ mod answer_extraction_tests {
             ]
         );
         assert_eq!(kinds.iter().filter(|kind| kind.is_terminal()).count(), 1);
+    }
+
+    /// `RuntimeSession` runs the executor on its own task, which inherits no
+    /// task locals. Without the run's scope there, the model client skips
+    /// admission and calls whatever provider it was configured with.
+    #[tokio::test]
+    async fn rlm_model_calls_keep_the_admitted_scope_inside_the_runtime_driver() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind unadmitted provider");
+        let url = format!(
+            "http://{}",
+            listener.local_addr().expect("provider address")
+        );
+        let contacts = Arc::new(AtomicUsize::new(0));
+        let contacts_for_server = Arc::clone(&contacts);
+        let server = tokio::spawn(async move {
+            while let Ok((socket, _)) = listener.accept().await {
+                contacts_for_server.fetch_add(1, Ordering::SeqCst);
+                drop(socket);
+            }
+        });
+
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://127.0.0.1:1/unused")
+            .expect("lazy pool");
+        let (company_id, task_id, run_id) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let contract = super::super::effective_guardrails::resolve_admission_contract(
+            super::super::effective_guardrails::AdmissionGuardrailEvidence {
+                runtime_composition_digest: "sha256:rlm-scope-test",
+                configured_providers: vec!["openrouter".into()],
+                active_runtime_policy: None,
+                task_id: Some(task_id),
+                task_policy: None,
+                requested_provider: None,
+            },
+        )
+        .expect("admission contract");
+        let gateway = super::super::model_gateway::ActiveLlmGateway::for_tool_test(
+            &pool, company_id, task_id, run_id, contract,
+        );
+        let recorded = Arc::new(Mutex::new(None));
+        let completed_tool_calls = Arc::new(AtomicI32::new(0));
+        let external_effect_in_flight = Arc::new(AtomicBool::new(false));
+        let executor = RlmTurnExecutor {
+            gateway,
+            // Its only provider is not the one the run was admitted to.
+            client: LlmClient::openai_compatible_for_test(url),
+            host_model_binding: HostModelBinding::company_adopted_fallback("candidate")
+                .expect("adopted model binding"),
+            pool,
+            task_id,
+            company_id,
+            run_id,
+            dispatch_generation: Uuid::new_v4(),
+            actor: "rlm-scope-test".to_string(),
+            execution_id: "rlm-scope-test".to_string(),
+            workspace_root: None,
+            max_steps: 1,
+            outcome: Arc::clone(&recorded),
+            completed_tool_calls: Arc::clone(&completed_tool_calls),
+            external_effect_in_flight: Arc::clone(&external_effect_in_flight),
+            suppress_assistant_message: true,
+        };
+        let kinds = Arc::new(Mutex::new(Vec::new()));
+        let kinds_for_observer = Arc::clone(&kinds);
+        let outcome = run_rlm_runtime_with_cancel(
+            executor,
+            "rlm-scope-test".to_string(),
+            "prompt",
+            recorded,
+            completed_tool_calls,
+            external_effect_in_flight,
+            move |event| {
+                kinds_for_observer
+                    .lock()
+                    .expect("record runtime kind")
+                    .push(event.kind);
+                Ok(())
+            },
+            std::future::pending(),
+        )
+        .await;
+        server.abort();
+        drop(server.await);
+
+        assert!(
+            kinds
+                .lock()
+                .expect("load runtime kinds")
+                .contains(&AgentEventKind::ModelCallStarted),
+            "the worker must reach its model call"
+        );
+        assert_eq!(
+            contacts.load(Ordering::SeqCst),
+            0,
+            "the worker called a provider its run was not admitted to"
+        );
+        assert_eq!(outcome.run_status, "error");
     }
 
     #[tokio::test]
