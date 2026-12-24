@@ -56,10 +56,17 @@ priv fn watch_stream(mut c: Conn, r: Request, id: str, user: str, ask: FileAsk, 
     let _ = send(cmd.line, IN, [])
     let held: Vec<u8> = []
     let errors: Vec<u8> = []
-    let ping = std.num.max(std.num.parse_u64(r.header("keepalive-ping-interval")) ?? 50u64, 1u64).to_i64() * 1_000_000_000
-    let last = std.sys.Clock.wall().ns
+    let ping = ping_every(r)
+    let limit = time_limit(r)?
+    let began = std.sys.Clock.wall().ns
+    let last = began
     let started = false
     while c.open {
+        if limit > 0u64 && (std.sys.Clock.wall().ns - began) / 1_000_000 >= limit.to_i64() {
+            if !started { fail Wrong { status: 408u16, why: "the operation timed out" } }
+            end_stream(mut c, 408u16, "the operation timed out")
+            return
+        }
         while next_piece(mut cmd)? is .Some(f) { if f.kind == ERR { errors.push_bytes(f.body.view_of()) } else { held.push_bytes(f.body.view_of()) } }
         for line in whole_lines(mut held) {
             if !started {

@@ -40,6 +40,21 @@ await step("filter by state", async () => {
   await page.click("#filter-form button");
   await row().waitFor();
 });
+await step("a list that is short says which servers are silent", async () => {
+  // The header a cluster puts on an answer that lacks a server's part.
+  await page.route("**/v2/sandboxes*", async (route) => {
+    const real = await route.fetch();
+    await route.fulfill({
+      response: real,
+      headers: { ...real.headers(), "x-microvm-missing": "n2,n3" },
+    });
+  });
+  await page.click("#filter-form button");
+  await seen("#missing", "these servers did not answer: n2, n3.");
+  await page.unroute("**/v2/sandboxes*");
+  await page.click("#filter-form button");
+  await page.locator("#missing").waitFor({ state: "hidden" });
+});
 await step("open it and set its end", async () => {
   await row().locator("button").first().click();
   await page.fill("#timeout", "90");

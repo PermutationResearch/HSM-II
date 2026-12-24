@@ -42,17 +42,26 @@ pub fn access_of(s: Server, id: str) -> str needs { std.sys.Fs, std.sys.Env } {
 }
 
 /// A file address may carry a signature in the place of the token.
-priv fn signed(s: Server, r: Request, id: str, operation: str) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Env } {
+priv const NOT_A_NUMBER: u64 = 9_223_372_036_854_775_807u64
+
+/// Why the signature of an address does not open the file, or "" when it does.
+fn unsigned_why(s: Server, r: Request, id: str, operation: str) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Env } {
     let given = r.param("signature")
-    if given.is_empty() { return false }
+    if given.is_empty() { return "missing signature query parameter" }
     let until = r.param("signature_expiration")
-    if !until.is_empty() && (std.num.parse_u64(until) ?? 0u64).to_i64() < now_s() { return false }
+    let ends: i64 = 0
+    if !until.is_empty() {
+        let n = std.num.parse_u64(until) ?? NOT_A_NUMBER
+        if n == NOT_A_NUMBER { return "invalid signature expiration" }
+        ends = n.to_i64()
+    }
     let text = "${r.param("path")}:$operation:${r.param("username")}:${access_of(s, id)}"
     if !until.is_empty() { text = "$text:$until" }
     let h = std.crypto.sha256(std.bytes.of_str(text))
     let bytes: Vec<u8> = []
     bytes.push_bytes(h)
-    same(given, "v1_${std.enc.base64_str(bytes.view_of(), .StandardNoPad)}")
+    if !same(given, "v1_${std.enc.base64_str(bytes.view_of(), .StandardNoPad)}") { return "invalid signature" }
+    if !until.is_empty() && ends < now_s() { "signature is already expired" } else { "" }
 }
 
 priv fn envd_route(s: Server, mut c: Conn, r: Request, id: str, seg: Vec<str>) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
@@ -62,8 +71,12 @@ priv fn envd_route(s: Server, mut c: Conn, r: Request, id: str, seg: Vec<str>) -
     let token = r.header("x-access-token")
     // A signed address is for one file, not for putting files together.
     let files = first == "files" && seg.len() == 1
-    let allowed = same(token, access_of(s, id)) || has_key(s, r) || (files && signed(s, r, id, if r.method == "GET" { "read" } else { "write" }))
-    if !allowed { fail Wrong { status: 401u16, why: "give the sandbox's access token in X-Access-Token" } }
+    if !same(token, access_of(s, id)) && !has_key(s, r) {
+        let why = if !files { "unauthorized access, please provide a valid access token or method signing if supported" }
+            else if !token.is_empty() { "access token present in header but does not match" }
+            else { unsigned_why(s, r, id, if r.method == "GET" { "read" } else { "write" }) }
+        if !why.is_empty() { fail Wrong { status: 401u16, why: why.clone() } }
+    }
     let _ = found(id)?
     // What reaches a paused sandbox wakes it, where it asked for that.
     if (first == "files" || first == "process.Process" || first == "filesystem.Filesystem") && doing(id) is .None {

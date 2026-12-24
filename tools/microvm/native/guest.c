@@ -26,6 +26,7 @@ extern int fsetxattr(int, const char *, const void *, size_t, int), lremovexattr
 extern int getpagesize(void), swapon(const char *, int);
 extern long sysconf(int);
 extern char *strstr(const char *, const char *);
+extern int access(const char *, int);
 extern char *getenv(const char *);
 extern char **environ;
 
@@ -367,6 +368,9 @@ static int is_folder(const char *path) {
 
 // Users --------------------------------------------------------------------------
 
+// The shell of the user last looked up with its home folder.
+static char login_shell[200];
+
 // A user by name or number, with ":group" if wanted, as the system on the disk
 // knows them. Fills in the home folder where it is known.
 static int look_up(const char *file, const char *name, size_t n, unsigned *id, unsigned *other, char *home) {
@@ -389,6 +393,7 @@ static int look_up(const char *file, const char *name, size_t n, unsigned *id, u
     if (parts > 2 && (number ? (unsigned)atoi(part[2]) == *id : strlen(l) == n && !strncmp(l, name, n))) {
       *id = atoi(part[2]);
       if (parts > 5) { *other = atoi(part[3]); if (home && strlen(part[5]) < 200) memcpy(home, part[5], strlen(part[5]) + 1); }
+      if (home && parts > 6 && part[6][0] && strlen(part[6]) < sizeof login_shell) memcpy(login_shell, part[6], strlen(part[6]) + 1);
       return 1;
     }
     l = more ? e + 1 : e;
@@ -1556,8 +1561,35 @@ static int mounted_bucket(const char *place, int read_only, unsigned owner) {
   }
 }
 
+// Whether `name` can be started here: 0 yes, 1 there is no such program, 2 it
+// may not be run. The search is execvp's.
+static int can_run(const char *name) {
+  if (strstr(name, "/")) {
+    if (!access(name, 1)) return is_folder(name) ? 2 : 0;
+    return *__errno_location() == 2 ? 1 : 2;
+  }
+  const char *at = getenv("PATH");
+  int denied = 0;
+  static char path[4400];
+  size_t k = strlen(name);
+  while (at && *at) {
+    size_t n = 0;
+    while (at[n] && at[n] != ':') n++;
+    if (n + k + 2 < sizeof path) {
+      memcpy(path, at, n);
+      path[n] = '/';
+      memcpy(path + n + 1, name, k + 1);
+      if (!access(path, 1) && !is_folder(path)) return 0;
+      denied |= *__errno_location() == 13;
+    }
+    at += n + (at[n] == ':');
+  }
+  return denied ? 2 : 1;
+}
+
 static int ourselves(char **w) {
   static char path[4400];
+  if (!strcmp(w[0], "\1can-run") && w[1]) return can_run(w[1]);
   if (!strcmp(w[0], "\1give") && w[1]) { size_t n = strlen(w[1]); if (n > 4000) return 1; memcpy(path, w[1], n + 1); while (n > 1 && path[n - 1] == '/') path[--n] = 0; return give(path, n, n); }
   if (!strcmp(w[0], "\1take") && w[1] && w[1][0] && w[2] && w[3]) return take(w[1], w[2], w[3], w[4] != 0);
   if (!strcmp(w[0], "\1unpack") && w[1]) return unpack(w[1]);
@@ -1617,14 +1649,25 @@ static void start(int id, char *body, unsigned n) {
   static char *env[1024], *command[4096];
   int envs = 0, argc = 0;
   for (char *e; *(e = next(&at, end)) && envs < 1000; ) env[envs++] = e;
-  static char *usual[] = {"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/tmp", "LANG=C.UTF-8", 0};
+  // Who the command is, as envd tells it.
+  static char as_user[80], logname[80], shell[220], number[16], theirs[208];
+  char name[64];
+  unsigned u, g;
+  name_of("/etc/passwd", uid, name, sizeof name);
+  snprintf(number, sizeof number, "%u", uid);
+  memcpy(login_shell, "/bin/sh", 8);
+  look_up("/etc/passwd", number, strlen(number), &u, &g, theirs);
+  snprintf(as_user, sizeof as_user, "USER=%s", name);
+  snprintf(logname, sizeof logname, "LOGNAME=%s", name);
+  snprintf(shell, sizeof shell, "SHELL=%s", login_shell);
+  char *usual[] = {"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", home, "LANG=C.UTF-8", as_user, logname, shell, 0};
   int given = envs;
   for (char **u = usual; *u; u++) {
     size_t k = 0;
     int have = 0;
     while ((*u)[k] != '=') k++;
     for (int i = 0; i < given; i++) have |= !strncmp(env[i], *u, k + 1);
-    if (!have) env[envs++] = u == usual + 1 ? home : *u;
+    if (!have) env[envs++] = *u;
   }
   env[envs] = 0;
   while (at < end && argc < 4095) command[argc++] = next(&at, end);

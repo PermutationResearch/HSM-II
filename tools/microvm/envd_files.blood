@@ -60,6 +60,15 @@ priv fn guest_fault(code: u8, said: str) -> Wrong {
     Wrong { status, why: if why.is_empty() { "system error $code" } else { why } }
 }
 
+/// envd refuses a user that the system on the disk does not know.
+pub fn known_user(id: str, user: str, me: str) needs { Stay } fails { Wrong, Refused, std.sys.IoError } {
+    if user.is_empty() || user == "root" { return }
+    let said = capture(id, Order { words: ["\x01file-stat", "/"], user: user.clone() }, me)?
+    if said.code != 0u8 && std.text.contains(std.text.from_utf8_lossy(said.err.view_of()), "find the user") {
+        fail Wrong { status: 401u16, why: "invalid username: '$user'" }
+    }
+}
+
 /// Runs one of the guest's file commands and gives the entries it printed.
 priv fn file_command(id: str, user: str, words: Vec<str>, me: str) -> Vec<FileEntry> needs { Stay } fails { Wrong, Refused, std.sys.IoError } {
     let said = capture(id, Order { words: words.clone(), user: user.clone() }, me)?
@@ -105,6 +114,7 @@ priv fn filesystem_call(s: Server, mut c: Conn, r: Request, id: str, user: str, 
 }
 
 priv fn filesystem_method(s: Server, mut c: Conn, r: Request, id: str, user: str, method: str) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    known_user(id, user, s.me)?
     if method == "WatchDir" {
         let ask: FileAsk = stream_request(mut c)?
         watch_stream(mut c, r, id, user, ask, s.me)?
@@ -135,6 +145,7 @@ priv fn filesystem_method(s: Server, mut c: Conn, r: Request, id: str, user: str
 
 /// `/files`: a file's content, up or down.
 priv fn files_route(s: Server, mut c: Conn, r: Request, id: str, user: str, seg: Vec<str>) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    known_user(id, user, s.me)?
     if seg.len() == 2 && seg[1] == "compose" && r.method == "POST" { return compose(mut c, id, user, s.me)? }
     if seg.len() != 1 { fail missing("there is no such address") }
     if r.method == "GET" { return download(mut c, r, id, user, s.me)? }

@@ -244,7 +244,7 @@ priv fn route(s: Server, mut c: Conn, r: Request) -> Reply needs { Serving } fai
         for team in team_ids() {
             enter(team)
             for l in listed() {
-                if l.state != "snapshot" && signed(s, r, l.name, if r.method == "GET" { "read" } else { "write" }) { return envd_route(s, mut c, r, l.name, seg)? }
+                if l.state != "snapshot" && unsigned_why(s, r, l.name, if r.method == "GET" { "read" } else { "write" }).is_empty() { return envd_route(s, mut c, r, l.name, seg)? }
             }
         }
         fail Wrong { status: 401u16, why: "the signature fits no sandbox, or its time is over" }
@@ -264,6 +264,12 @@ priv fn route(s: Server, mut c: Conn, r: Request) -> Reply needs { Serving } fai
         if !same(r.header("x-admin-token"), admin_key()?) { fail Wrong { status: 401u16, why: "give the admin key in X-Admin-Token; `microvm key --admin` prints it" } }
         return if top == "admin" { admin_route(s, mut c, r, seg)? } else { node_route(mut c, r, seg)? }
     }
+    // Upstream's operations on pools of machines: there are none here, and only
+    // the operator is told so.
+    if top == "clusters" && seg.len() >= 3 && seg[2] == "rigs" {
+        if !same(r.header("x-admin-token"), admin_key()?) { fail Wrong { status: 401u16, why: "give the admin key in X-Admin-Token; `microvm key --admin` prints it" } }
+        fail Wrong { status: 501u16, why: "Not implemented by this deployment" }
+    }
     need_key(s, r)?
     match top {
         "sandboxes" => sandbox_route(s, mut c, r, seg)?,
@@ -275,7 +281,6 @@ priv fn route(s: Server, mut c: Conn, r: Request) -> Reply needs { Serving } fai
         "api-keys" => key_route(mut c, r, seg)?,
         "access-tokens" => fault_reply(410u16, "access tokens are gone; use a key from /api-keys"),
         "secrets" => secret_route(mut c, r, seg)?,
-        "clusters" => fault_reply(501u16, "there are no rigs on this server"),
         _ => fail missing("there is no such address"),
     }
 }

@@ -33,7 +33,8 @@ pre {
 #screen {
   min-height: 12rem;
 }
-#trouble {
+#trouble,
+#missing {
   color: #c33;
 }
 /* One series a chart, so one hue and no legend. */

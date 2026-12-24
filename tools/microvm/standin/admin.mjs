@@ -217,7 +217,17 @@ await step("a second team has its own things, and only those", async () => {
   const all = (await api("GET", "/admin/sandboxes", admin)).json.map((s) => s.sandboxID);
   assert.ok(all.includes(other.sandboxId) && all.includes(box.sandboxId));
   assert.equal((await api("GET", "/admin/cluster", admin)).json.members.length, 1);
-  assert.equal((await api("GET", "/clusters/x/rigs", user)).status, 501);
+  assert.equal((await api("GET", "/clusters/x/rigs", user)).status, 401);
+  for (const [method, path] of [
+    ["GET", "rigs"],
+    ["PUT", "rigs/r/capacity"],
+    ["GET", "rigs/r/instances"],
+    ["GET", "rigs/r/errors"],
+    ["DELETE", "rigs/instances/i"],
+  ]) {
+    const r = await api(method, `/clusters/x/${path}`, admin);
+    assert.deepEqual([r.status, r.json.message], [501, "Not implemented by this deployment"], path);
+  }
   assert.equal((await api("DELETE", `/admin/teams/${process.env.TEAM_ID}`, admin)).status, 204);
   assert.equal((await api("GET", "/sandboxes", team)).status, 401);
   assert.equal(await box.isRunning(), true);

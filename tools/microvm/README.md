@@ -517,11 +517,13 @@ microvm serve --cluster-listen 10.0.0.4:7100 --cluster-secret-file secret --role
   a tunnel.
 - An answer about all servers is never short without saying so: a member that
   cannot be asked, or does not answer 200, is named in an `x-microvm-missing`
-  header, and in `missing` where the answer is an object. No command of
-  `microvm` asks other servers, so only the API says it.
+  header, and in `missing` where the answer is an object. The page says it above
+  the list, and `microvm list --everywhere` (the sandboxes of every server, as
+  the server on this computer tells them, at `MICROVM_API_URL`) on its error
+  output.
 - A node has no list of teams and no keys. A member that checked a caller's key
   says for which team it asks, under its proof; a node asked directly with a
-  key answers 401.
+  key passes the request to a member that has them.
 
 ## Setup
 

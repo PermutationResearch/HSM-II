@@ -149,6 +149,80 @@ await step("files and processes answer as envd does", async () => {
     box.commands.run("true", { cwd: "/no/such" }),
     /cwd '\/no\/such' does not exist/,
   );
+  // A streamed call says what went wrong in its last message.
+  const stream = async (method, body, headers = {}) => {
+    const message = Buffer.from(JSON.stringify(body));
+    const head = Buffer.alloc(5);
+    head.writeUInt32BE(message.length, 1);
+    const r = await fetch(`${base}/process.Process/${method}`, {
+      method: "POST",
+      headers: { ...lead, "Content-Type": "application/connect+json", ...headers },
+      body: Buffer.concat([head, message]),
+    });
+    let left = Buffer.from(await r.arrayBuffer());
+    const all = [];
+    while (left.length >= 5) {
+      const n = left.readUInt32BE(1);
+      all.push(JSON.parse(left.subarray(5, 5 + n)));
+      left = left.subarray(5 + n);
+    }
+    return all;
+  };
+  const ended = async (...call) => (await stream(...call)).at(-1).error;
+  assert.deepEqual(await ended("Start", { process: { cmd: "no-such-program" } }), {
+    code: "not_found",
+    message: "error starting process 'no-such-program': No such file or directory (os error 2)",
+  });
+  assert.deepEqual(await ended("Start", { process: { cmd: "/etc/hostname" } }), {
+    code: "permission_denied",
+    message: "error starting process '/etc/hostname': Permission denied (os error 13)",
+  });
+  // Time runs out: what was started is stopped, what was only joined goes on.
+  const late = { code: "deadline_exceeded", message: "the operation timed out" };
+  const nap = { process: { cmd: "sleep", args: ["31"] } };
+  assert.deepEqual(await ended("Start", nap, { "Connect-Timeout-Ms": "500" }), late);
+  const running = async () => (await box.commands.list()).filter((p) => p.args.at(-1) === "31");
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal((await running()).length, 0);
+  const stays = await box.commands.run("sleep 30", { background: true });
+  const joined = { process: { pid: stays.pid } };
+  assert.deepEqual(await ended("Connect", joined, { "Connect-Timeout-Ms": "500" }), late);
+  assert.ok((await box.commands.list()).some((p) => p.pid === stays.pid));
+  await stays.kill();
+  // A terminal has no input of its own to close.
+  const term = await box.pty.create({ cols: 80, rows: 24, onData: () => {} });
+  await process_(
+    "CloseStdin",
+    { process: { pid: term.pid } },
+    "unknown",
+    "cannot close stdin for a pty process; send Ctrl+D (0x04) instead",
+  );
+  await term.kill();
+  // Who a command is, and one whom the disk does not know.
+  const who = await box.commands.run('echo "$USER $LOGNAME $SHELL"', { user: "root" });
+  assert.match(who.stdout, /^root root \/\S+\n$/);
+  const nobody = `Basic ${Buffer.from("nosuchone:").toString("base64")}`;
+  assert.deepEqual(
+    await ended("Start", { process: { cmd: "/bin/sh" } }, { Authorization: nobody }),
+    { code: "unauthenticated", message: "invalid username: 'nosuchone'" },
+  );
+  await said(await file("/tmp/x", { Authorization: nobody }), 401, "invalid username: 'nosuchone'");
+  // Why an address does not open a file.
+  const bare = { "E2b-Sandbox-Id": box.sandboxId, "E2b-Sandbox-Port": "49983" };
+  const opened = (query, headers = {}) =>
+    fetch(`${base}/files?path=%2Ftmp%2Fx&${query}`, { headers: { ...bare, ...headers } });
+  await said(await opened(""), 401, "missing signature query parameter");
+  await said(await opened("signature=v1_no"), 401, "invalid signature");
+  await said(
+    await opened("signature=v1_no&signature_expiration=soon"),
+    401,
+    "invalid signature expiration",
+  );
+  await said(
+    await opened("", { "X-Access-Token": "no" }),
+    401,
+    "access token present in header but does not match",
+  );
 });
 await step("run a command", async () => {
   const r = await box.commands.run("echo $A-$((1+1)); echo no >&2");

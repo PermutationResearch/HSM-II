@@ -168,14 +168,63 @@ priv fn begin_in(dir: str, name: str, k: Kind, me: str) needs { Stay } fails { R
     mounted = true
 }
 
+/// What the process that runs a machine may not do, where the Mac can hold it to
+/// that: it reads what the guest sends, so it writes only where a machine is
+/// kept and reads none of the keys of the person. The last rule that matches
+/// wins. The machine itself runs in a process of Apple's, which Apple confines.
+priv const JAIL: str = r#"(version 1)
+(allow default)
+(deny file-write*)
+(allow file-write* (subpath (param "KEPT")) (subpath "/private/tmp") (subpath "/private/var/folders") (subpath "/dev"))
+(deny file-read*
+  (subpath (string-append (param "HOME") "/.ssh"))
+  (subpath (string-append (param "HOME") "/.aws"))
+  (subpath (string-append (param "HOME") "/.gnupg"))
+  (subpath (string-append (param "HOME") "/.docker"))
+  (subpath (string-append (param "HOME") "/.config/gh"))
+  (subpath (string-append (param "HOME") "/Library/Keychains"))
+  (literal (string-append (param "HOME") "/.netrc"))
+  (literal (string-append (param "HOME") "/.git-credentials")))
+"#
+
+/// The command that keeps a machine: under `sandbox-exec` with `JAIL` on a Mac.
+priv fn keeper_command(dir: str, name: str, me: str) -> std.sys.Command needs { Stay } fails { Refused, std.sys.IoError } {
+    if !there("/usr/bin/sandbox-exec") {
+        let cmd = std.sys.command(me)
+        for w in ["hold", name.clone()] { std.sys.arg(mut cmd, w) }
+        return cmd
+    }
+    // What the machine may write to besides: its shared folders, and a disk of
+    // the person's own.
+    let also: Vec<str> = []
+    if kind_in(dir) is .Some(k) {
+        for s in k.shares { if s.rw { also.push(full(s.folder)?) } }
+        if !k.own_disk && !k.disk.is_empty() && there(k.disk) { also.push(full(k.disk)?) }
+    }
+    let rules = JAIL.clone()
+    let params: Vec<str> = ["-D", "KEPT=${full(home())?}", "-D", "HOME=${full(std.sys.Env.var("HOME") ?? "/")?}"]
+    let i: u64 = 0
+    for path in also {
+        rules = "$rules(allow file-write* (subpath (param \"W$i\")))\n"
+        params.push("-D")
+        params.push("W$i=$path")
+        i += 1u64
+    }
+    let cmd = std.sys.command("/usr/bin/sandbox-exec")
+    std.sys.arg(mut cmd, "-p")
+    std.sys.arg(mut cmd, rules.clone())
+    for w in params { std.sys.arg(mut cmd, w) }
+    for w in [me.clone(), "hold", name.clone()] { std.sys.arg(mut cmd, w) }
+    cmd
+}
+
 /// Starts the keeper of a machine and waits for it.
 priv fn raise(dir: str, name: str, me: str) needs { Stay } fails { Refused, std.sys.IoError } {
     let slot = boot_slot()?
     defer { if move slot is .Some(held) { let _ = try std.sys.Fs.close(move held) } }
     let trouble = std.path.join(dir, "trouble")
     let _ = try std.sys.Fs.remove(trouble)
-    let cmd = std.sys.command(me)
-    for w in ["hold", name.clone()] { std.sys.arg(mut cmd, w) }
+    let cmd = keeper_command(dir, name, me)?
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true, detached: true })?
     let up = false
     let gone = false

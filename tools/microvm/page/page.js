@@ -12,6 +12,9 @@ async function ask(method, path, body, headers = {}) {
 }
 
 /** Every part of a list, however many the server gives at a time. */
+// An answer about all servers names those that did not give theirs.
+const silent = new Set();
+
 async function askAll(path) {
   const all = [];
   let next = "";
@@ -20,6 +23,7 @@ async function askAll(path) {
       ? `${path.includes("?") ? "&" : "?"}nextToken=${encodeURIComponent(next)}`
       : "";
     const part = await answer("GET", path + more);
+    for (const id of part.missing) silent.add(id);
     all.push(...part.json);
     next = part.next;
   } while (next);
@@ -36,7 +40,8 @@ async function answer(method, path, body, headers = {}) {
   const json =
     text && r.headers.get("content-type") === "application/json" ? JSON.parse(text) : text;
   if (!r.ok) throw new Error(json.message || `${r.status}`);
-  return { json, next: r.headers.get("x-next-token") };
+  const missing = r.headers.get("x-microvm-missing")?.split(",") ?? [];
+  return { json, next: r.headers.get("x-next-token"), missing };
 }
 
 /** Runs what a button asks for, and says what went wrong. */
@@ -202,7 +207,11 @@ async function showUse() {
 }
 
 async function refresh() {
+  silent.clear();
   const all = await askAll(`/v2/sandboxes${filter}`);
+  $("missing").hidden = silent.size === 0;
+  $("missing").textContent =
+    `This list is short: these servers did not answer: ${[...silent].join(", ")}.`;
   $("app").hidden = false;
   $("key-form").hidden = true;
   $("none").hidden = all.length > 0;

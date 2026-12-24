@@ -369,6 +369,8 @@ priv enum Command {
         tag: Vec<str>,
         @cli.Command(help: "Only those that are running, paused, lost or snapshot")
         state: Option<str>,
+        @cli.Command(help: "The sandboxes of every server of the cluster, as the server on this computer tells them")
+        everywhere: bool,
     },
     /// End a machine unless this is run for it again within so many seconds.
     Lease {
@@ -626,7 +628,12 @@ priv fn run(command: Command) -> u8 needs { Serving, std.sys.Dns } fails { Refus
         .User { what, words } => user_command(what, words)?,
         .Kernel { from, sha256 } => fetch_kernel(from ?? "", sha256 ?? "")?,
         .Key { admin } => std.sys.Stdio.write_out("${if admin { admin_key()? } else { server_key()? }}\n")?,
-        .List { json, tag, state } => {
+        .List { json, tag, state, everywhere } => {
+            if everywhere {
+                if !tag.is_empty() { fail Refused { why: "--tag is for this computer's own machines" } }
+                list_everywhere(json, state.clone())?
+                return 0u8
+            }
             let all: Vec<Listed> = []
             for l in listed() {
                 if !tagged(l.tags, tag) { continue }

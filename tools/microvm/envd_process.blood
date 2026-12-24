@@ -88,6 +88,22 @@ priv fn about_of(j: Job) -> About {
     }
 }
 
+/// `Connect-Timeout-Ms`: 0 for none.
+pub fn time_limit(r: Request) -> u64 fails { Wrong } {
+    let raw = std.text.trim(r.header("connect-timeout-ms"))
+    if raw.is_empty() { return 0u64 }
+    // At most ten digits, as the protocol has it.
+    let n = std.num.parse_u64(raw) ?? 10_000_000_000u64
+    if n >= 10_000_000_000u64 { fail wrong("invalid Connect-Timeout-Ms: \"$raw\"") }
+    n
+}
+
+/// How often a silent stream says it is still there, in nanoseconds.
+pub fn ping_every(r: Request) -> i64 {
+    let asked = std.num.parse_u64(r.header("keepalive-ping-interval")) ?? 90u64
+    std.num.min(if asked == 0u64 { 90u64 } else { asked }, 86_400u64).to_i64() * 1_000_000_000
+}
+
 /// The running process that a selector names.
 priv fn selected(id: str, which: Selector) -> Job needs { Stay } fails { Wrong } {
     let d = doing(id) ?? fail Wrong { status: 503u16, why: "the sandbox is not running" }
@@ -152,14 +168,17 @@ priv fn process_method(s: Server, mut c: Conn, r: Request, id: str, user: str, m
     match method {
         "Start" => {
             let ask: Begin = stream_request(mut c)?
+            known_user(id, user, s.me)?
+            let limit = time_limit(r)?
             let job = start_process(id, user, ask, s.me)?
-            follow_process(mut c, r, id, job, 0u64, s.me)?
+            follow_process(mut c, r, id, job, 0u64, limit, true, s.me)?
             return done_reply()
         },
         "Connect" => {
             let ask: Ask = stream_request(mut c)?
             let job = selected(id, ask.process)?
-            follow_process(mut c, r, id, job, job.kept, s.me)?
+            // Leaving off listening does not stop what was only joined.
+            follow_process(mut c, r, id, job, job.kept, time_limit(r)?, false, s.me)?
             return done_reply()
         },
         "StreamInput" => { stream_input(mut c, id, s.me)?; return done_reply() },
@@ -193,6 +212,7 @@ priv fn process_method(s: Server, mut c: Conn, r: Request, id: str, user: str, m
             if !why.is_empty() { fail wrong(why) }
         },
         "CloseStdin" => {
+            if about_of(job).pty { fail Wrong { status: 520u16, why: "cannot close stdin for a pty process; send Ctrl+D (0x04) instead" } }
             let why = tell(id, SHUT, [job.id], s.me)?
             if !why.is_empty() { fail wrong(why) }
         },
@@ -221,6 +241,14 @@ priv fn start_process(id: str, user: str, ask: Begin, me: str) -> Job needs { St
     for a in ask.process.args { words.push(a.clone()) }
     let env: Vec<str> = []
     for n in ask.process.envs.keys_view() { env.push("$n=${ask.process.envs.get_view(n) ?? ""}") }
+    // envd says at once that a program cannot be started. The two shells that
+    // E2B's clients use are in every image, and are not asked about.
+    let program = ask.process.cmd.clone()
+    if program != "/bin/bash" && program != "/bin/sh" {
+        let said = capture(id, Order { words: ["\x01can-run", program.clone()], folder: cwd.clone(), env: env.clone(), user: user.clone() }, me)?
+        if said.code == 1u8 { fail missing("error starting process '$program': No such file or directory (os error 2)") }
+        if said.code == 2u8 { fail Wrong { status: 403u16, why: "error starting process '$program': Permission denied (os error 13)" } }
+    }
     let size = match ask.pty { .Some(p) => p.size.clone(), .None => Size {} }
     let terminal = ask.pty is .Some(_)
     let tag = match ask.tag { .Some(t) => t.clone(), .None => "" }
@@ -254,15 +282,14 @@ priv fn pass_on(mut c: Conn, path: str, at: u64, terminal: bool) -> u64 needs { 
 }
 
 /// Streams a process's output until it ends or the caller leaves.
-priv fn follow_process(mut c: Conn, r: Request, id: str, job: Job, from: u64, me: str) needs { Serving } fails { Refused, std.sys.IoError } {
+priv fn follow_process(mut c: Conn, r: Request, id: str, job: Job, from: u64, limit: u64, kills: bool, me: str) needs { Serving } fails { Refused, std.sys.IoError } {
     let dir = named(machines(), id)?
     let about = about_of(job)
     let path = log_of(dir, job.id)
     if !start_stream(mut c) { return }
     let _ = stream_message(mut c, Told { event: ProcessEvent { start: .Some(Started { pid: job.id.to_u32() }) } })
-    let limit = std.num.parse_u64(r.header("connect-timeout-ms")) ?? 0u64
     let began = std.sys.Clock.wall().ns
-    let ping = std.num.max(std.num.parse_u64(r.header("keepalive-ping-interval")) ?? 50u64, 1u64).to_i64() * 1_000_000_000
+    let ping = ping_every(r)
     let last = began
     let at = from
     while c.open {
@@ -283,8 +310,8 @@ priv fn follow_process(mut c: Conn, r: Request, id: str, job: Job, from: u64, me
         if hung_up(mut c) { c.open = false; return }
         let time = std.sys.Clock.wall().ns
         if limit > 0u64 && (time - began) / 1_000_000 >= limit.to_i64() {
-            let _ = tell(id, STOP_JOB, [job.id, 9u8], me)?
-            end_stream(mut c, 408u16, "the process did not end within its time")
+            if kills { let _ = tell(id, STOP_JOB, [job.id, 9u8], me)? }
+            end_stream(mut c, 408u16, "the operation timed out")
             return
         }
         if time - last >= ping { last = time; let _ = stream_message(mut c, StillThere { event: Waiting { keepalive: Alive {} } }) }

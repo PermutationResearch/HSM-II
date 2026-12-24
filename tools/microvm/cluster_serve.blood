@@ -233,14 +233,19 @@ priv fn passed_on(r: Request) -> Vec<str> {
 }
 
 /// Passes the whole connection on: what the caller goes on to send goes to the
-/// member, and what it answers comes back.
-priv fn relay(s: Server, mut c: Conn, r: Request, m: Member) -> Reply needs { Serving } fails { Wrong } {
+/// member, and what it answers comes back. `vouched` says to the member, under
+/// this one's proof, for which team it asks; without it the member checks the
+/// caller's key itself.
+priv fn relay(s: Server, mut c: Conn, r: Request, m: Member, vouched: bool) -> Reply needs { Serving } fails { Wrong } {
     let up = reach_member(m) ?? fail Wrong { status: 503u16, why: "the node ${m.id} cannot be reached" }
     defer { leave(up) }
     let whole = if r.query.is_empty() { r.path.clone() } else { "${r.path}?${r.query}" }
     let team = if team_of_request(s, r) is .Some(t) { "=$t" } else { "" }
-    let head = "${r.method} $whole HTTP/1.1\r\nx-microvm-peer: ${peer_header(s, r.method, r.path, m.id, team)}\r\n"
-    if !team.is_empty() { head = "${head}x-microvm-team: $team\r\n" }
+    let head = "${r.method} $whole HTTP/1.1\r\n"
+    if vouched {
+        head = "${head}x-microvm-peer: ${peer_header(s, r.method, r.path, m.id, team)}\r\n"
+        if !team.is_empty() { head = "${head}x-microvm-team: $team\r\n" }
+    }
     let upgrade = !r.header("upgrade").is_empty()
     for i in 0..r.names.len() {
         let n = r.names[i].clone()
@@ -514,10 +519,18 @@ priv fn bound_to(ask: NewSandbox, image: str) -> Option<str> needs { Stay } fail
 pub fn cluster_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>, envd: str) -> Option<Reply> needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
     if !envd.is_empty() {
         if from_peer(s, r)? { return .None }
-        if elsewhere(s, envd)? is .Some(m) { return .Some(relay(s, mut c, r, m)?) }
+        if elsewhere(s, envd)? is .Some(m) { return .Some(relay(s, mut c, r, m, true)?) }
         return .None
     }
     if seg.is_empty() { return .None }
+    // A node keeps no keys: who brings one is passed to a member that does.
+    let keyed = !r.header("x-api-key").is_empty() || r.header("authorization").starts_with("Bearer ")
+    if keyed && seg[0] != "node" && is_node() && !from_peer(s, r)? {
+        for m in cluster_now()?.members {
+            if m.id != s.node_id && m.role != "node" && m.state == "alive" { return .Some(relay(s, mut c, r, m, false)?) }
+        }
+        fail Wrong { status: 503u16, why: "no server that knows the keys is heard from" }
+    }
     if seg.len() >= 2 && seg[0] == "node" && seg[1] == "v1" {
         if !from_peer(s, r)? { fail Wrong { status: 401u16, why: "this is for members of the cluster" } }
         return .Some(node_api(s, mut c, r, seg)?)
@@ -534,7 +547,7 @@ pub fn cluster_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>, envd: st
     if !peer && seg.len() >= 2 && (seg[0] == "volumes" || seg[0] == "volumecontent" || seg[0] == "templates") {
         let holder = holder_of(s, r, seg)?
         enter("")
-        if holder is .Some(m) { return .Some(relay(s, mut c, r, m)?) }
+        if holder is .Some(m) { return .Some(relay(s, mut c, r, m, true)?) }
     }
     if seg[0] != "sandboxes" { return .None }
     if seg.len() == 1 && r.method == "POST" { need_key(s, r)?; return .Some(cluster_create(s, mut c, r, peer)?) }
@@ -542,7 +555,7 @@ pub fn cluster_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>, envd: st
     if seg.len() == 1 && r.method == "GET" { need_key(s, r)?; return .Some(cluster_list(s, r)?) }
     if seg.len() == 2 && seg[1] == "metrics" && r.method == "GET" { need_key(s, r)?; return .Some(cluster_metrics(s, r)?) }
     if seg.len() >= 2 && seg[1] != "metrics" {
-        if elsewhere(s, seg[1])? is .Some(m) { return .Some(relay(s, mut c, r, m)?) }
+        if elsewhere(s, seg[1])? is .Some(m) { return .Some(relay(s, mut c, r, m, true)?) }
     }
     .None
 }
@@ -641,7 +654,7 @@ priv fn cluster_admin(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Opti
         return .Some(named_missing(json_reply(200u16, mine), others.missing))
     }
     if get && what == "sandboxes" && seg.len() == 3u64 {
-        if elsewhere(s, seg[2])? is .Some(m) { return .Some(relay(s, mut c, r, m)?) }
+        if elsewhere(s, seg[2])? is .Some(m) { return .Some(relay(s, mut c, r, m, true)?) }
     }
     if r.method == "POST" && what == "teams" && seg.len() == 5u64 && seg[3] == "sandboxes" && seg[4] == "kill" {
         let team = team_id(seg[2])?
@@ -1142,3 +1155,52 @@ pub fn cluster_upkeep(s: Server) needs { Serving } {
     }
 }
 
+
+@derive(std.Json)
+priv struct Seen { sandboxID: str, state: str, templateID: str, clientID: str = "local" }
+
+/// `list --everywhere`: the server on this computer is asked, as the operator,
+/// for the sandboxes of every server, and those that did not answer are named.
+pub fn list_everywhere(json: bool, state: Option<str>) needs { Stay, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    let at = std.sys.Env.var("MICROVM_API_URL") ?? "http://127.0.0.1:${std.sys.Env.var("MICROVM_PORT") ?? "3999"}"
+    let all: Vec<Seen> = []
+    let missing: Vec<str> = []
+    let next = ""
+    while true {
+        let cmd = std.sys.command("/usr/bin/curl")
+        for a in ["-sS", "-i", "-K", "-", "$at/admin/sandboxes?limit=1000${if next.is_empty() { "" } else { "&nextToken=$next" }}"] { std.sys.arg(mut cmd, a) }
+        // The key goes in by the input, where other programs cannot read it.
+        let ran: Option<std.sys.Output> = try with_input(cmd, "header = \"X-Admin-Token: ${admin_key()?}\"\n")
+        let .Some(o) = ran else { fail Refused { why: "cannot run curl" } }
+        if !(o.status is .Code { code } && code == 0u8) { fail Refused { why: "cannot ask the server at $at: ${std.text.trim(o.stderr)}" } }
+        let parts = std.text.split_once(o.stdout, "\r\n\r\n") ?? fail Refused { why: "the server at $at gave no answer" }
+        let head = std.text.lower(parts.before)
+        if !head.starts_with("http/1.1 200") { fail Refused { why: "the server at $at answers: ${std.text.trim(parts.after)}" } }
+        next = ""
+        for line in std.text.split(head.clone(), "\r\n") {
+            if line.starts_with("x-microvm-missing: ") {
+                let value = "${line[19..line.len()]}"
+                for id in std.text.split(value.clone(), ",") { if !missing.contains(id) { missing.push(id.clone()) } }
+            }
+        }
+        // The token's letters are told apart by their size, so it is read as sent.
+        for line in std.text.split(parts.before.clone(), "\r\n") {
+            if std.text.lower(line).starts_with("x-next-token: ") { next = "${line[14..line.len()]}" }
+        }
+        let made = try std.json.decode<Vec<Seen>>(parts.after)
+        match made {
+            .Ok(part) => for s in part { all.push(s.clone()) },
+            .Err(_) => fail Refused { why: "the server at $at gave an answer that is not a list" },
+        }
+        if next.is_empty() { break }
+    }
+    if state is .Some(want) {
+        let kept: Vec<Seen> = []
+        for s in all { if s.state == want { kept.push(s.clone()) } }
+        all = kept
+    }
+    if json { std.sys.Stdio.write_out("${std.json.encode(all)}\n")? } else {
+        for s in all { std.sys.Stdio.write_out("${s.sandboxID}  ${s.state}  ${s.templateID}  team ${s.clientID}\n")? }
+    }
+    if !missing.is_empty() { std.sys.Stdio.eprintln("this list is short: these servers did not answer: ${std.text.join(missing, ", ")}") }
+}

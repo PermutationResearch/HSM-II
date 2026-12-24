@@ -1,6 +1,6 @@
 // Several `microvm serve` processes as one cluster, on this host: each has a
 // folder, an HTTP port and a member port of its own. Run by cluster.sh.
-import { execFile, execFileSync, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import {
   existsSync,
@@ -68,7 +68,7 @@ function start(one) {
       "--bootstrap-expect=3",
       ...one.more,
     ],
-    { env: { ...process.env, MICROVM_HOME: one.home }, stdio: ["ignore", log, log] },
+    { env: { ...process.env, MICROVM_HOME: one.home, ...one.env }, stdio: ["ignore", log, log] },
   );
 }
 
@@ -823,6 +823,36 @@ await step("the operator sees and moves the sandboxes of every server", async ()
     return made;
   });
   const asked = async (method, path, body) => await call(n2, method, path, admin, body);
+  // A node keeps no keys: who brings one is passed to a member that does.
+  const through = await call(n4, "GET", "/sandboxes", own);
+  assert(
+    through.status === 200 && ids.every((id) => through.json.some((x) => x.sandboxID === id)),
+    `asked at the node: ${through.status} ${through.text}`,
+  );
+  const wrong = await call(n4, "GET", "/sandboxes", { "X-API-KEY": "e2b_0000" });
+  assert(wrong.status === 401, `a wrong key at the node: ${wrong.status}`);
+  // `list --everywhere` asks the server on this computer for all of them.
+  const everywhere = () =>
+    spawnSync(bin, ["list", "--everywhere"], {
+      env: {
+        ...process.env,
+        MICROVM_HOME: n2.home,
+        MICROVM_API_URL: `http://127.0.0.1:${n2.http}`,
+      },
+      encoding: "utf8",
+    });
+  const listed = everywhere();
+  assert(
+    listed.status === 0 && ids.every((id) => listed.stdout.includes(id)) && listed.stderr === "",
+    `list --everywhere: ${listed.status} ${listed.stdout} ${listed.stderr}`,
+  );
+  // A sandbox of a server that is not of the cluster: it is named.
+  await resp(n2, [["SET", "sbx/nowhere", "ghost"]]);
+  const unknown = await call(n2, "GET", "/admin/sandboxes", admin);
+  const short = everywhere();
+  await resp(n2, [["DEL", "sbx/nowhere"]]);
+  assert(unknown.status === 200, `${unknown.status} ${unknown.text}`);
+  assert(/did not answer: ghost/.test(short.stderr), `unknown owner: ${short.stderr}`);
   const all = (await asked("GET", "/admin/sandboxes")).json.map((x) => x.sandboxID);
   assert(
     ids.every((id) => all.includes(id)),
@@ -865,6 +895,25 @@ await step("the operator sees and moves the sandboxes of every server", async ()
   await until(
     "none left",
     async () => (await call(n3, "GET", "/sandboxes", own)).json.length === 0,
+  );
+  // So is a member that answers, but not with what was asked for.
+  kill(n3);
+  n3.env = { MICROVM_ADMIN_TOKEN: "admin_of-another-mind" };
+  start(n3);
+  try {
+    await until("the member that refuses is named", async () => {
+      const ready = (await members(n2)).every((m) => m.status === "ready");
+      return ready && /did not answer: n3/.test(everywhere().stderr);
+    });
+  } finally {
+    kill(n3);
+    delete n3.env;
+    start(n3);
+  }
+  await until(
+    "all are there again",
+    async () =>
+      (await members(n1)).every((m) => m.status === "ready") && everywhere().stderr === "",
   );
 });
 

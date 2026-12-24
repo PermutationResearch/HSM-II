@@ -27,13 +27,13 @@ priv struct Ending { @std.Json(omit_empty: true) error: Option<Fault> = .None }
 priv fn code_name(status: u16) -> str {
     match status {
         400u16 => "invalid_argument", 401u16 => "unauthenticated", 403u16 => "permission_denied", 404u16 => "not_found",
-        408u16 => "deadline_exceeded", 409u16 => "already_exists", 501u16 => "unimplemented", 503u16 => "unavailable",
+        408u16 => "deadline_exceeded", 409u16 => "already_exists", 501u16 => "unimplemented", 503u16 => "unavailable", 520u16 => "unknown",
         _ => "internal",
     }
 }
 
 priv fn fault_reply(status: u16, why: str) -> Reply {
-    json_reply(if status == 408u16 { 504u16 } else { status }, Fault { code: code_name(status), message: why.clone() })
+    json_reply(if status == 408u16 { 504u16 } else if status == 520u16 { 500u16 } else { status }, Fault { code: code_name(status), message: why.clone() })
 }
 
 priv fn start_stream(mut c: Conn) -> bool needs { std.sys.Net } { begin_answer(mut c, 200u16, "application/connect+json", .None, []) }

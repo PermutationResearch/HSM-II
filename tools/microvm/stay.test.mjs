@@ -349,6 +349,19 @@ test("a machine has a network only with --net, and each copy one of its own", (t
     assert.equal(b.vm("exec", m, "--", "/work/probe", "reach").code, 0, m);
 });
 
+test("the process that runs a machine is held by the Mac's sandbox", (t) => {
+  const b = box(t);
+  b.ok("start", "jailed", "--dir", b.folder("w"));
+  const [pid] = execFileSync("/usr/bin/pgrep", ["-f", "hold jailed$"]).toString().split("\n");
+  const held = "import ctypes,sys;print(ctypes.CDLL(None).sandbox_check(int(sys.argv[1]),None,0))";
+  assert.equal(execFileSync("/usr/bin/python3", ["-c", held, pid]).toString().trim(), "1");
+  // It still does all that keeping a machine takes.
+  b.probe("jailed", "write", "/work/new");
+  b.ok("snapshot", "jailed", "kept");
+  b.ok("pause", "jailed");
+  assert.equal(b.probe("jailed", "read", "/work/note"), "w\n");
+});
+
 test("more folders, each at its place and with its own leave to write", (t) => {
   const b = box(t);
   const [w, x, y] = ["w", "x", "y"].map(b.folder);
