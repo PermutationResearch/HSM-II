@@ -46,7 +46,7 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
     messages.push(asked.clone())
     // Written with the first answer, so that what is kept can always be sent.
     let unsaved = "$asked\n"
-    let tools = "${s.functions(far)}${context_offer(s)}"
+    let tools: str = "${s.functions(far)}${context_offer(s)}"
     let turning = Turning {}
     let total = Usage {}
     let me = m.clone()
@@ -56,7 +56,15 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
         if unsaved.is_empty() { me.within()? }
         shorten(mut messages)
         v.tick()?
-        let got = try me.stream(messages, tools, mut v)
+        if Addons.on() { tools = "${s.functions(far)}${context_offer(s)}" }
+        let _ = ext_emit(m.desk, "turn_start", "{}")?
+        let got = if ext_hears(m.desk, "context") {
+            let all: Vec<str> = [std.json.encode(x) for x in messages]
+            let r = ext_emit(m.desk, "context", "{\"messages\":[${std.text.join(all, ",")}]}")?
+            let sent: Vec<str> = []
+            for x in parts_of(dig(r, ["messages"])) { sent.push(x.as_str() ?? "") }
+            try me.stream(if sent.is_empty() { messages } else { sent }, tools, mut v)
+        } else { try me.stream(messages, tools, mut v) }
         if got is .Err(e) && !retried && too_long(e.why) {
             retried = true
             if !unsaved.is_empty() { append(kept, unsaved)?; unsaved = "" }
@@ -95,7 +103,13 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
             for x in std.text.lines(pair) { messages.push(x.clone()) }
             continue
         }
+        if !a.halted && !a.said.is_empty() && ext_hears(m.desk, "assistant_message") {
+            let r = ext_emit(m.desk, "assistant_message", "{\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(a.said)}}]}}")?
+            if dig(r, ["content"]).as_str() is .Some(new) { a.said = new.clone() }
+        }
+        if ext_hears(m.desk, "message_end") { let _ = ext_emit(m.desk, "message_end", "{\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(a.said)}}]}}")? }
         if a.halted || a.calls.is_empty() {
+            let _ = ext_emit(m.desk, "turn_end", "{}")?
             let said = if a.said.is_empty() { "[stopped]" } else { a.said.clone() }
             let last = "{\"role\":\"assistant\",\"content\":${std.json.encode(said)}$thought${a.native}}"
             append(kept, "$unsaved$last\n")?
@@ -127,6 +141,10 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
         let more: Vec<str> = ["{\"role\":\"assistant\",\"content\":${std.json.encode(a.said)}$thought,\"tool_calls\":[${std.text.join(named, ",")}]${a.native}}"]
         for x in answers { more.push(x.clone()) }
         for x in pictures { more.push(x.clone()) }
+        let added = ext_added(m.desk, "context")
+        if !added.is_empty() { more.push("{\"role\":\"user\",\"content\":${std.json.encode("[Context from an extension:]\n$added")}}") }
+        let _ = ext_emit(m.desk, "turn_end", "{}")?
+        for line in ext_said(m.desk) { v.rest()?; v.say("$DIM${plain(line)}$OFF\n")? }
         // What the person sent meanwhile steers it now, not after the end;
         // also from another terminal.
         let answered = more.len()
@@ -146,7 +164,7 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
         unsaved = ""
         for x in more { messages.push(x.clone()) }
         turning.turn(m, asked, more[answered..more.len()], mut messages)?
-        if Halt.asked() { fail Failed { why: "stopped" } }
+        if Halt.asked() || !Addons.noted("abort").is_empty() { fail Failed { why: "stopped" } }
         if m.used() > m.room && me.sum_up("", KEPT, mut messages, mut v)? { turning.mark = 0 }
     }
     fail Failed { why: "it made $MOST_CALLS requests without finishing; say `go on` to let it" }
@@ -209,6 +227,7 @@ priv fn used_up(why: str) -> bool {
 /// Asks and shows the answer while it arrives.
 pub fn Mind.stream(m: Mind, messages: [str], tools: str, mut v: View) -> Answer needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
     let c = m.choice()?
+    if c.place.stream { return ext_stream(m.desk, c.place.name, c.model, messages, tools, mut v)? }
     let body = m.body_for(c, messages, tools, true)
     let keys = c.place.keys()?
     let k: u64 = 0

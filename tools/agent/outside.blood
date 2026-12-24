@@ -119,10 +119,24 @@ pub fn Outside.names(o: Outside) -> Vec<str> { [r.name.clone() for r in o.reach]
 pub fn Shop.offers(s: Shop, o: Outside) -> str needs { std.sys.Fs, std.sys.Env } {
     let all = "${TOOLS[0..TOOLS.len() - 1]}${s.more_offers()}${s.crew_offer()}"
     for r in o.reach { all.push(",{\"name\":${std.json.encode(r.name)},\"description\":${std.json.encode(r.about)},\"inputSchema\":${r.schema}}") }
+    let desk = s.desk()
+    all.push(ext_offers(desk))
     all.push("]")
-    if s.tools.is_empty() { return all }
+    let ours = std.sys.Fs.exists(std.path.join(desk, "ext.json")) ?? false
+    if s.tools.is_empty() && !ours { return all }
+    let list = parts_of(std.json.Value.parse(all) ?? std.json.Value.Null)
     let out: Vec<str> = []
-    for t in parts_of(std.json.Value.parse(all) ?? std.json.Value.Null) { if s.may_use(text_at(t, "name")) { out.push(t.encode()) } }
+    let seen: Vec<str> = []
+    // From the end, so that a tool of an extension takes the place of ours.
+    let k = list.len()
+    while k > 0 {
+        k -= 1
+        let name = text_at(list[k], "name")
+        if seen.contains(name) || !s.may_use(name) || ours && !ext_active(desk, name) { continue }
+        seen.push(name)
+        out.push(list[k].encode())
+    }
+    out.reverse()
     "[${std.text.join(out, ",")}]"
 }
 

@@ -301,6 +301,8 @@ pub fn Shop.end_jobs(s: Shop) needs { Machine } {
 
 /// For a chat that waits: what others wrote to it, or what its jobs report.
 pub fn something_new(desk: str) -> Option<str> needs { Machine } {
+    // What a timer of an extension sent in the meantime.
+    let _ = try ext_drain(desk)
     if next_post(desk) is .Some(text) { return .Some(text) }
     let news = std.text.trim(news_in(desk))
     if news.is_empty() { .None } else { .Some(news) }

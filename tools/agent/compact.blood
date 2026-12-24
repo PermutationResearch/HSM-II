@@ -45,11 +45,14 @@ pub fn Mind.sum_up(m: Mind, how: str, keep: u64, mut messages: Vec<str>, mut v: 
     let head: Vec<str> = [x.clone() for x in messages[0..cut]]
     shorten(mut head)
     v.say("${DIM}summing up the beginning$OFF\n")?
-    let text = m.aside_answer(head, "$SUM_UP${if how.is_empty() { "" } else { "\n\nAbove all: $how" }}", mut v)?
+    let before = ext_emit(m.desk, "session_before_compact", "{\"customInstructions\":${std.json.encode(how)}}")?
+    if (dig(before, ["cancel"]).as_bool() ?? false) { v.say("${DIM}an extension stopped the summing up$OFF\n")?; Addons.note("kept", "yes"); return false }
+    let text = if text_at(before, "summary").is_empty() { m.aside_answer(head, "$SUM_UP${if how.is_empty() { "" } else { "\n\nAbove all: $how" }}", mut v)? } else { text_at(before, "summary") }
     let new: Vec<str> = [messages[0].clone(), "{\"role\":\"user\",\"content\":${std.json.encode(summed(text))}}"]
     for x in messages[cut..messages.len()] { new.push(x.clone()) }
     m.write_talk(new)?
     messages = new
+    let _ = ext_emit(m.desk, "session_compact", "{\"compactionEntry\":{\"summary\":${std.json.encode(text)}}}")?
     true
 }
 
@@ -65,7 +68,8 @@ pub fn Talk.compact(mut t: Talk, how: str, mut v: View) needs { Machine, std.sys
     Halt.rearm()
     v.begin()
     if t.kept.engine is .Local {
-        if !t.mind.sum_up(how, 0, mut t.messages, mut v)? { fail Failed { why: "there is too little to sum up" } }
+        Addons.note("kept", "")
+        if !t.mind.sum_up(how, 0, mut t.messages, mut v)? { if !Addons.noted("kept").is_empty() { return }; fail Failed { why: "there is too little to sum up" } }
     } else {
         let text = t.brief(how, mut v)?
         t.kept.talk = ""

@@ -52,6 +52,7 @@ pub struct Steps { pub items: Vec<Step> = [] }
 pub fn Shop.todo(s: Shop, input: str) -> str needs { Machine } fails { Failed } {
     let t = given<Steps>("todo", input)?
     for x in t.items { if !one_of(["open", "doing", "done", "dropped"], x.state) { fail Failed { why: "state is open, doing, done or dropped" } } }
+    ext_todo(s.desk(), s.root, t)?
     s.keep_file("todo.json", std.json.encode(t))?
     "noted"
 }

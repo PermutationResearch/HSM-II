@@ -28,6 +28,10 @@ pub struct Provider {
     price: Vec<f64> = []
     /// Whose words it uses to say what is left: `openrouter` or `deepseek`.
     usage_as: str = ""
+    /// The key an extension gave with it.
+    given: str = ""
+    /// An extension speaks to it itself.
+    stream: bool = false
 }
 
 priv const PLACES: [(str, str, Tongue, str); 17] = [
@@ -111,6 +115,15 @@ pub fn places() -> Vec<Provider> needs { Machine } fails { Failed } {
         for x in parts_of(dig(v, ["price"])) { base.price.push(x.as_f64() ?? 0.0) }
         out.push(base)
     }
+    // Then those of the chat's extensions, unless the person has one so named.
+    for v in parts_of(std.json.Value.parse(Addons.noted("providers")) ?? std.json.Value.Null) {
+        let name = text_at(v, "name")
+        let had = false
+        for x in out { if x.name == name { had = true } }
+        if had { continue }
+        let tongue: Tongue = match text_at(v, "api") { "anthropic-messages" => .Claude, "openai-responses" => .Replies, "google-generative-ai" => .Gemini, _ => .Chat }
+        out.push(Provider { name, url: std.text.trim_matches(text_at(v, "url"), "/").clone(), tongue, given: text_at(v, "key"), stream: dig(v, ["stream"]).as_bool() ?? false })
+    }
     for p in PLACES {
         let had = false
         for x in out { if x.name == p.0 { had = true } }
@@ -173,9 +186,18 @@ pub fn choose(named: str, url: str) -> Choice needs { Machine } fails { Failed }
         word = next
     }
     if place(word, "/", 0) is .Some(k) {
-        for p in places()? { if p.name == word[0..k] { let c = Choice { model: word[k + 1..word.len()].clone(), place: p.clone(), think, more, room }; return c.in_cloud() } }
+        for p in places()? { if p.name == word[0..k] { let c = Choice { model: word[k + 1..word.len()].clone(), place: p.clone(), think, more, room: if room > 0 { room } else { ext_room(p.name, word[k + 1..word.len()]) } }; return c.in_cloud() } }
     }
     Choice { model: word, place: place_at(from)?, think, more, room }
+}
+
+/// The context window an extension gave for a model of its provider.
+priv fn ext_room(provider: str, model: str) -> u64 needs { Machine } {
+    for v in parts_of(std.json.Value.parse(Addons.noted("providers")) ?? std.json.Value.Null) {
+        if text_at(v, "name") != provider { continue }
+        for x in parts_of(dig(v, ["models"])) { if text_at(x, "id") == model { return number_at(x, "context") } }
+    }
+    0
 }
 
 pub fn Mind.choice(m: Mind) -> Choice needs { Machine } fails { Failed } {
@@ -199,6 +221,8 @@ pub fn Provider.keys(p: Provider) -> Vec<str> needs { Machine } fails { Failed }
     if !ours && !p.url.starts_with("https://") { fail Failed { why: "${p.url} is not https, so a key and your code would travel in the open" } }
     let host = host_of(p.url)
     let out: Vec<str> = []
+    if p.stream { out.push(""); return out }
+    if !p.given.is_empty() { out.push(sound_key(p.given)?); return out }
     // A run may be held to one of the stored accounts.
     let wanted = std.sys.Env.var("AGENT_ACCOUNT") ?? ""
     if !wanted.is_empty() {

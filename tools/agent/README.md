@@ -387,8 +387,9 @@ Once a day a chat gets the lists anew and says what has a later version;
 `"packs": {"update": "auto"}` puts it in place, `"off"` never asks.
 
 Of a plugin we use skills, commands, helpers (`agents`), MCP servers, language
-servers and debuggers (in JSON, not YAML). Claude Code's `hooks.json` and omp's
-extension modules are not run; `add` says so. Packages of npm cannot be added.
+servers and debuggers (in JSON, not YAML). Claude Code's `hooks.json` is not run;
+`add` says so. Extension modules that a `package.json` names are run; `add` lists
+them. Packages of npm cannot be added.
 
 `"lsp": {"zig": {"command": "zls", "fileTypes": [".zig"]}}` in your settings adds a
 language server or takes the place of ours; `"debug"` does the same for debuggers,
@@ -397,6 +398,61 @@ with `launchDefaults`.
 `"watch": [{"when": "\\bvar\\b", "say": "use let"}]`, also in a project, stops an
 answer that fits the pattern and tells the model why. This needs a server given
 with `--url`; Claude, codex and omp do not stop.
+
+### Extensions
+
+omp's extension modules run here: TypeScript or JavaScript files with
+`export default function (pi) { ... }`. They need `bun`, or Node 22.6 or later.
+
+    agent chat . -e ./mine.ts --flag loud --flag who=Ada
+
+They are loaded from `-e`/`--extension`, the setting `"extensions": [FILE OR
+FOLDER]`, `~/.config/agent/extensions/`, and `omp.extensions` (or
+`pi.extensions`) in the `package.json` of an added pack. Those in a project's
+`.agent/extensions` or `.omp/extensions` load only after you say yes at a
+terminal; you are asked again when they change, and `/trust` asks again.
+**Extensions run with your rights**, like hooks, not with the limits of the
+tools. `/restart` loads them anew.
+
+One program per chat holds them. A handler has 30 seconds, not counting dialogs.
+A module that throws is reported; a `tool_call` handler that throws blocks the
+call. A module that never lets go ends the program, not the chat, and then tool
+calls it guarded are refused until `/restart`.
+
+They can use:
+
+- `registerTool` (with `pi.zod` or typebox schemas), `registerCommand`,
+  `registerShortcut` (a key the chat itself uses, such as Ctrl-O, keeps its
+  meaning), `registerFlag` and `getFlag`. A flag is given as
+  `--flag NAME[=VALUE]` or in the setting `"flags": {NAME: VALUE}`.
+- The events `session_start`, `session_shutdown`, `session_before_shutdown`,
+  `input`, `before_agent_start`, `context`, `agent_start`, `agent_end`,
+  `session_stop`, `turn_start`, `turn_end`, `assistant_message`, `message_end`,
+  `tool_call`, `tool_result`, `tool_execution_start`, `tool_execution_update`,
+  `tool_execution_end`, `tool_approval_requested`, `tool_approval_resolved`,
+  `session_before_compact`, `session_compact`, `session_before_switch`,
+  `session_switch`, `session_before_branch`, `session_branch`,
+  `session_before_tree`, `session_tree`, `before_subagent_spawn`.
+- `ctx.ui`: `notify`, `confirm`, `select`, `input`, `editor` (one line),
+  `setStatus`, `setWidget` (lines of text, shown once), `setTitle`.
+- `sendMessage`, `sendUserMessage`, `appendEntry`, `exec`, the active and all
+  tools, `getCommands`, the session name, `setModel`, `setThinkingLevel`, and of
+  `ctx`: `cwd`, `sessionManager` (to read), `model`, `models`,
+  `getContextUsage`, `compact`, `isIdle`, `abort`, `shutdown`, `newSession`,
+  `reload`, timers and `resolveToolApproval` (inside its handler).
+- `registerProvider` with `baseUrl`, `apiKey` and `models`, or `streamSimple`
+  for a transport of its own; `registerTodoBackend` (chosen by
+  `"todo": {"backend": ID}`); `registerMessageRenderer` that returns text.
+
+Without a terminal, `ctx.hasUI` is false and dialogs answer nothing.
+
+Not here: omp's own screen parts (JSX, components, `ctx.ui.custom`, live voice),
+`switchSession`, `branch` and `navigateTree`, models fetched by the provider
+itself (`fetchDynamicModels`), and events not listed above. With `--engine`
+other than the local one, the other program runs its own tools, so the tools of
+extensions are not offered there. A model served by `streamSimple` answers in the
+chat only, not for summaries or helpers. Helpers of the `crew` and `agent run` do not
+load extensions, so a `tool_call` guard does not hold for what they do.
 
 ### For programs and editors
 

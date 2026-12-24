@@ -307,6 +307,7 @@ priv fn numbers_of(version: str) -> Option<(Vec<u64>, str)> {
 
 /// Says what of a pack will run with the person's rights, and what is not used.
 priv fn tell_pack(at: str) needs { std.sys.Fs, std.sys.Stdio } {
+    for e in pack_extensions(at) { std.sys.Stdio.eprintln("extension that will run: ${plain(e)}") }
     let v = std.json.Value.parse(file_text(std.path.join(at, "pack.json")) ?? "{}") ?? std.json.Value.Null
     for name in names_in(dig(v, ["tools"])) { std.sys.Stdio.eprintln("tool $name runs: ${text_at(dig(v, ["tools", name.clone()]), "run")}") }
     for w in names_in(dig(v, ["hooks"])) { for h in parts_of(dig(v, ["hooks", w.clone()])) { std.sys.Stdio.eprintln("hook $w runs: ${text_at(h, "run")}") } }

@@ -100,6 +100,12 @@ pub fn asked_before(root: str) -> Vec<str> needs { Machine } {
 
 /// The line below the text: what one wants to know before asking.
 pub fn Talk.foot(t: Talk) -> str needs { Machine } {
+    let out = t.own_foot()
+    for x in ext_statuses(t.mind.desk) { out.push("${if out.is_empty() { "" } else { " · " }}$x") }
+    out
+}
+
+priv fn Talk.own_foot(t: Talk) -> str needs { Machine } {
     if t.set.value("chat", "status") is .Some(v) && v.as_bool() is .Some(on) && !on { return "" }
     let git = std.sys.command("git")
     for a in ["-C", t.kept.root.clone(), "status", "--porcelain", "--branch"] { std.sys.arg(mut git, a) }

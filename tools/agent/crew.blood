@@ -254,7 +254,10 @@ pub fn Shop.crew(s: Shop, input: str) -> str needs { Machine } fails { Failed } 
         if left < 0.001 { fail Failed { why: "the money for helpers is spent; go on alone" } }
         let names: Vec<str> = []
         for t in c.tasks {
-            let got = try s.hire(t, left / n.to_f64())
+            let r = ext_emit(s.desk(), "before_subagent_spawn", "{\"agent\":${std.json.encode(if t.kind.is_empty() { "task" } else { t.kind })},\"invocationKind\":\"task\",\"task\":${std.json.encode(t.what)}}")?
+            let told: Option<str> = if (dig(r, ["block"]).as_bool() ?? false) { .Some(text_at(r, "reason")) } else { .None }
+            let chosen = if text_at(r, "model").is_empty() { t.clone() } else { Task { model: text_at(r, "model"), ..t.clone() } }
+            let got: Result<str, Failed> = match told { .Some(why) => .Err(Failed { why: why.clone() }), .None => try s.hire(chosen, left / n.to_f64()) }
             match got { .Ok(x) => names.push(x), .Err(e) => { for x in names { s.dismiss(x) }; fail e } }
         }
         if c.background { return "at work: ${std.text.join(names, ", ")}. `wait` gets their answers" }

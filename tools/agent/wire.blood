@@ -128,7 +128,9 @@ pub fn chat_far(w: Wish, kind: Wire) -> u8 needs { Machine, std.sys.Stdio, std.s
     defer std.sync.Shared.release_atomic(move wanted)
     let folder: std.sync.Shared<std.sync.Mutex<str>> = std.sync.Shared.new_mutex("")
     defer std.sync.Shared.release_mutex(move folder)
-    provide { Halt.Wire(wanted, mail) } { provide { Person.Wire(kind, folder, mail) } { if kind is .Acp { editor(w, mail)? } else { lines(w, mail)? } } }
+    let host: std.sync.Shared<std.sync.Mutex<Hosted>> = std.sync.Shared.new_mutex(Hosted {})
+    defer std.sync.Shared.release_mutex_with(move host) { move h => ext_drop(move h) }
+    provide { Addons.Held(host), Halt.Wire(wanted, mail) } { provide { Person.Wire(kind, folder, mail) } { if kind is .Acp { editor(w, mail)? } else { lines(w, mail)? } } }
 }
 
 /// The next message; none when the other program is gone.
