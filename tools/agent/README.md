@@ -124,6 +124,10 @@ program (AGPL-3.0) that `install.sh` does not install. It gets a page that was
 already fetched, and no network. Known faults: code inside tables comes out
 untidy, merged cells can shift a column, and links within a page are left out.
 
+With `context` the model marks a point before a long search, and goes back to it with
+only what it found, or forgets the whole talk but its own summary. This needs a
+server; Claude, codex and omp keep their talk themselves.
+
 `code_shape` finds and rewrites code by its shape: `log($A, $$$REST)` fits a call
 however it is laid out. `make_speech` reads a text into an audio file. With
 `--web` there are also `github` and `gitlab`, which only look, and
@@ -386,6 +390,40 @@ Long output is cut short for the model, with all of it in a file it can read.
 
 Every action is written to `~/.local/state/agent/NAME/log.jsonl`, which the
 agent cannot change.
+
+## Saved chats
+
+`agent sessions` lists the chats of all folders; a chat is named by its name,
+`last`, or words of its title.
+
+    agent sessions list WORD             also looks in what was said
+    agent sessions show|export CHAT      as text; export writes a page or .md
+    agent sessions import claude|codex   the newest session, or `ID` or a file
+    agent sessions pack CHAT FILE        and `unpack FILE FOLDER` elsewhere
+    agent sessions anonymize CHAT FILE   packed, without the names and keys we know of
+    agent sessions share CHAT            a GitHub gist, after you have read it and typed yes
+    agent sessions watch|say CHAT        follow an open chat from another terminal, or steer it
+    agent sessions record|play FILE      a whole chat in the terminal, with its timing
+    agent sessions move|delete|clean     delete and clean do it only with --yes
+
+An unpacked chat keeps none of the rights it had: no network, no other folders,
+and no server that is not already one of yours. `agent chat --restore` goes on
+with the chat of this folder that was cut off in the middle of an answer.
+`{"chat": {"titles": true}}` has the model name each chat, or `"titles": "fast"`
+a cheaper one.
+
+## Rounds
+
+`/plan-go TASK` plans and goes ahead at once. `/plan-review` opens the plan in
+your editor: unchanged, it is carried out; with remarks, it is planned again.
+`/annotate` does that for the change in your files, a FILE, or the `last` answer:
+put a line that starts with `>>` below what it is about.
+
+`/research 10 less COMMAND -- GOAL` has a helper try one idea at a time in a copy
+of its own. COMMAND prints a number, and only what makes it less (or `more`) is
+merged. Every try is kept in `research.md`, and told to the next one. `/cleanse`
+mends what the project's checks report, and `/compress FILE` shortens a file of
+instructions.
 
 ## Not carried over
 

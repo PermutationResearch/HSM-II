@@ -295,3 +295,28 @@ test("paused agents wait for the word to go on", async (t) => {
   await going;
   assert.ok(existsSync(l.file("x")));
 });
+
+test("research keeps only what measures better", async (t) => {
+  const ideas = [
+    { size: "8", say: "shorter word" },
+    { size: "12", say: "longer word" },
+    { size: "x", say: "nonsense" },
+    { size: "5", say: "shortest word" },
+  ];
+  const told = [];
+  const l = await crew(t, (who, body) => {
+    if (who === "main") return "ok";
+    if (rounds(body)) return `Did it.\n${ideas[told.length - 1].say}`;
+    told.push(who);
+    return [["write", { path: "size.txt", content: ideas[told.length - 1].size }]];
+  });
+  writeFileSync(l.file("size.txt"), "10");
+  const r = await l.chat("/research 4 less cat size.txt -- make it small\n");
+  assert.match(
+    r.out,
+    /start: 10[^]*1\/4 kept, 8[^]*not better, 12[^]*broken[^]*4\/4 kept, 5[^]*from 10 to 5/,
+  );
+  assert.equal(readFileSync(l.file("size.txt"), "utf8"), "5");
+  assert.match(told[3], /- kept, 8: shorter word\n- not better, 12: longer word\n- broken/);
+  assert.deepEqual(l.copies(), []);
+});

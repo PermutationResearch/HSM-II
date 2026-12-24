@@ -1,10 +1,17 @@
 namespace agent
 
-priv const ORDERS: [(str, str); 50] = [
+priv const ORDERS: [(str, str); 57] = [
     ("/model", "what this server offers; with a name, use that model"),
     ("/think", "how much to think, such as low or high"),
     ("/plan", "look and plan, with the files locked; /go ends it"),
     ("/go", "carry out the plan"),
+    ("/plan-go", "plan, then carry it out at once: /plan-go TASK"),
+    ("/plan-review", "write remarks into the plan in your editor; unchanged, it is carried out"),
+    ("/annotate", "write remarks on what has changed in your editor; or on FILE, or on `last`, the answer"),
+    ("/research", "try ideas in copies, measure, keep what is better: /research 10 less COMMAND -- GOAL"),
+    ("/cleanse", "mend all that the project's checks report"),
+    ("/compress", "shorten a file of instructions without losing a rule"),
+    ("/rename", "the same as /title"),
     ("/goal", "keep working until this is reached; after ` -- `, a command that proves it"),
     ("/loop", "ask the same N times: /loop 5 QUESTION"),
     ("/every", "ask again every N minutes while the chat is open; /every off"),
@@ -80,7 +87,7 @@ pub fn Talk.command(mut t: Talk, word: str, rest: str, mut v: View) -> Then need
             let name = try { t.back_to(std.num.parse_u64(rest) ?? 0)? } catch { Failed { why } => fail Failed { why }, std.sys.IoError { kind, path } => fail Failed { why: "$path: ${kind.message()}" } }
             return .Go { way: Way { name } }
         },
-        "/title" => { if rest.is_empty() { v.say("${plain(title_of(t.name))}\n")? } else { t.kept.title = one_line(rest, 80); t.settle()?; tell("clear", "", false) } },
+        "/title" | "/rename" => { if rest.is_empty() { v.say("${plain(title_of(t.name))}\n")? } else { t.kept.title = one_line(rest, 80); t.settle()?; tell("clear", "", false) } },
         "/pin" => { t.kept.pinned = !t.kept.pinned; t.settle()?; v.say("$DIM${if t.kept.pinned { "pinned" } else { "no longer pinned" }}$OFF\n")? },
         "/delete" => {
             let name = meant(t.kept.root, rest)?
@@ -150,6 +157,20 @@ pub fn Talk.command(mut t: Talk, word: str, rest: str, mut v: View) -> Then need
             v.say("${DIM}plan mode: the files are locked until /go$OFF\n")?
             if !rest.is_empty() { t.turn(rest, mut v)? }
         },
+        "/plan-go" => {
+            if rest.is_empty() { fail Failed { why: "it is /plan-go TASK" } }
+            t.lock(true)?
+            t.turn(rest, mut v)?
+            if t.broke { return .Stay }
+            t.lock(false)?
+            t.turn("Go ahead with the plan.", mut v)?
+            t.follow(mut v)?
+        },
+        "/plan-review" => t.review_plan(mut v)?,
+        "/annotate" => t.annotate(rest, mut v)?,
+        "/research" => t.research(rest, mut v)?,
+        "/cleanse" => { t.turn("$CLEANSE${if rest.is_empty() { "" } else { "\n\n$rest" }}", mut v)?; t.follow(mut v)? },
+        "/compress" => { if rest.is_empty() { fail Failed { why: "it is /compress FILE" } }; t.turn("$COMPRESS$rest", mut v)? },
         "/go" => {
             if !t.shop.looking { fail Failed { why: "there is no plan; /plan starts one" } }
             t.lock(false)?
@@ -390,7 +411,9 @@ pub fn Talk.pasted(t: Talk) -> str needs { Machine } fails { Failed } {
 /// Lets the person write in their own editor, which gets the terminal back.
 pub fn Talk.edited(t: Talk, text: str) -> str needs { Machine, std.sys.Tty, std.os.Libc } fails { Failed } {
     let path = std.path.join(t.shop.scratch, "question.md")
-    let editor = std.sys.Env.var("VISUAL") ?? std.sys.Env.var("EDITOR") ?? "vi"
+    let editor = std.sys.Env.var("VISUAL") ?? ""
+    if editor.is_empty() { editor = std.sys.Env.var("EDITOR") ?? "" }
+    if editor.is_empty() { editor = "vi" }
     let cmd = std.sys.command("/bin/sh")
     for a in ["-c", "exec < /dev/tty > /dev/tty; old=$$(stty -g); stty sane; $editor \"$$1\"; stty \"$$old\"", "edit", path.clone()] { std.sys.arg(mut cmd, a) }
     try {

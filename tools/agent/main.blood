@@ -115,6 +115,8 @@ priv enum Command {
         say: str = "",
         @cli.Command(help: "Go on with an earlier chat: its name, or `last` for the newest in this folder")
         resume: str = "",
+        @cli.Command(help: "Go on with the chat of this folder that was cut off in the middle")
+        restore: bool = false,
         @cli.Command(help: "Go on in a copy of an earlier chat")
         fork: str = "",
         @cli.Command(help: "What commands may reach: none, local (this computer) or all")
@@ -171,6 +173,19 @@ priv enum Command {
         what: str = "list",
         @cli.Command(positional: true, help: "For add: a folder, or the address of a Git repository")
         from: str = "",
+    },
+    /// Your chats: list, show, watch, say, export, pack, unpack, anonymize, share, import, move, delete, clean, record, play.
+    Sessions {
+        @cli.Command(positional: true)
+        what: str = "list",
+        @cli.Command(positional: true, help: "A chat: its name, `last`, or words of its title. For import: claude or codex")
+        name: str = "",
+        @cli.Command(help: "For clean: older than this")
+        days: u64 = 90,
+        @cli.Command(help: "Really delete")
+        yes: bool = false,
+        @cli.Command(positional: true, trailing_var_arg: true, help: "A file, a folder, or what to say")
+        words: Vec<str>,
     },
     /// The kinds of helper a chat may call in; `unpack` writes ours to change them.
     Kinds {
@@ -304,12 +319,12 @@ priv fn run(c: Cli, me: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, 
         .Ask { question, dir, budget, minutes, engine, model, url, json, schema } => {
             ask(question, dir, engine_of(engine)?, model, url, Limits { budget, minutes }, json, me, schema)?
         },
-        .Chat { dir, say, resume, fork: from, network, engine, model, think, url, budget, helpers, mcp, approve, add, web, tools, advisor, planner, system, profile, fleeting, json, acp } => {
+        .Chat { dir, say, resume, restore, fork: from, network, engine, model, think, url, budget, helpers, mcp, approve, add, web, tools, advisor, planner, system, profile, fleeting, json, acp } => {
             let set = settings(std.sys.Fs.resolve(dir)?, profile)?
             let instead = if !system.is_empty() && (std.sys.Fs.exists(system) ?? false) { std.sys.Fs.read_text(system) ?? "" } else { system.clone() }
             let open = web || (match set.value("chat", "web") { .Some(x) => x.as_bool() ?? false, .None => false })
             let w = Wish {
-                dir: dir.clone(), resume: if from.is_empty() { resume.clone() } else { fork(meant(std.sys.Fs.resolve(dir)?, from)?)? }, network: network_of(set.word(network, "chat", "network", "none"))?, engine: engine_of(set.word(engine, "chat", "engine", "local"))?,
+                dir: dir.clone(), restore, resume: if restore { cut_off(std.sys.Fs.resolve(dir)?)? } else if from.is_empty() { resume.clone() } else { fork(meant(std.sys.Fs.resolve(dir)?, from)?)? }, network: network_of(set.word(network, "chat", "network", "none"))?, engine: engine_of(set.word(engine, "chat", "engine", "local"))?,
                 model: set.word(model, "chat", "model", ""), think: set.word(think, "chat", "think", ""), url: set.word(url, "chat", "url", ""), budget: set.number(budget, "chat", "budget", 5.0), helpers: few(set.number(helpers, "chat", "helpers", 0.0).to_u64())?,
                 servers: set.word(mcp, "chat", "mcp", ""), me: me.clone(), approve: approve.clone(), also: add.clone(), web: open, tools: tools.clone(), first: say.clone(), fleeting, advisor: set.word(advisor, "chat", "advisor", ""), planner: set.word(planner, "chat", "planner", ""), system: instead, set,
             }
@@ -317,6 +332,7 @@ priv fn run(c: Cli, me: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, 
         },
         .Mcp { what, name, words } => manage_servers(what, name, words)?,
         .Pack { what, from } => pack(what, from)?,
+        .Sessions { what, name, days, yes, words } => sessions(what, name, words, days, yes, me)?,
         .Kinds { what } => manage_kinds(what)?,
         .Hand { folder } => run_hand(folder, me)?,
         .Models { only } => list_models(only)?,
@@ -340,6 +356,7 @@ priv fn run(c: Cli, me: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, 
 /// A chat has its own way to stop, the tools end with whoever they serve, and
 /// posting waits for a person, whose Ctrl-C must end it.
 priv fn stoppable(c: Cli, me: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, std.sys.Signals, std.os.Libc, std.sys.Random, std.sys.Net } fails { Failed, std.sys.IoError } {
+    if c.command is .Sessions { what, .. } && one_of(["share", "record", "play"], what) { return run(c, me)? }
     if c.command is .Chat { .. } | .Tools { .. } | .Post { .. } | .Config { .. } | .Key { .. } | .Mcp { .. } | .Pack { .. } | .Job { .. } | .Hand { .. } { return run(c, me)? }
     let watch = std.sys.Signals.open([.Int, .Term, .Hup])?
     defer { let _ = try std.sys.Signals.close(move watch) }
