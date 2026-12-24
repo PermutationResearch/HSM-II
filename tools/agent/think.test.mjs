@@ -34,6 +34,8 @@ test("a failing server is asked again, as often and as long as retry says", asyn
   ]);
   const r = await l.pipe("a\n");
   assert.match(r.out, /trying again \(2 of 10\)[^]*HERE/);
+  // The first wait is about `baseDelayMs`, not the half second it is by itself.
+  assert.match(r.out, /\(1 of 10\) in [0-9] ms/);
   assert.equal(l.asked.length, 3);
   const none = await set(t, { retry: { enabled: false } }, [{ status: 500 }]);
   await none.pipe("a\n");

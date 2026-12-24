@@ -463,6 +463,11 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   assert.ok(l.tools().includes("one__go") && l.tools().includes("two__go"), l.tools().join());
   await l.chat(["--mcp", file, "--only-mcp", "two"]);
   assert.ok(!l.tools().includes("one__go") && l.tools().includes("two__go"), l.tools().join());
+  const at2 = join(l.root, "config/config.json");
+  const conf = JSON.parse(readFileSync(at2, "utf8"));
+  writeFileSync(at2, JSON.stringify({ ...conf, mcp: { allowedServers: ["one"] } }));
+  await l.chat(["--mcp", file]);
+  assert.ok(l.tools().includes("one__go") && !l.tools().includes("two__go"), l.tools().join());
 });
 
 test("--plan names the planner, and --models what /model next goes round", async (t) => {
