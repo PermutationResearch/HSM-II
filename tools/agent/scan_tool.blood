@@ -80,7 +80,7 @@ pub fn Shop.security_scan(s: Shop, input: str) -> str needs { Machine } fails { 
         },
         "status" => {
             let scan = scan_at(s.scan_folder(a.operation_id)?)?
-            "Security scan ${scan.id}: ${scan.phase}; ${scan.findings.len()} finding(s).${if scan.error.is_empty() { "" } else { " ${scan.error}" }}${if scan.groups > 0 && scan.phase == "reviewing" { " ${scan.done} of ${scan.groups} groups reviewed." } else { "" }}\n{\"action\":\"status\",\"operation\":${operation(scan)}}"
+            "Security scan ${scan.id}: ${scan.phase}; ${scan.findings.len()} finding(s).${if scan.error.is_empty() { "" } else { " ${scan.error}" }}${if scan.groups > 0 && scan.phase == "reviewing" { " ${scan.done} of ${scan.groups} groups reviewed." } else { "" }}${if scan.now.is_empty() || scan.error != "" { "" } else { " Now ${scan.now}." }}\n{\"action\":\"status\",\"operation\":${operation(scan)}}"
         },
         "cancel" => {
             let folder = s.scan_folder(a.operation_id)?
@@ -112,7 +112,7 @@ pub fn Shop.security_scan(s: Shop, input: str) -> str needs { Machine } fails { 
 
 /// A scan's state, for whatever reads the answer as data.
 priv fn operation(scan: SecScan) -> str {
-    "{\"operationId\":${std.json.encode(scan.id)},\"scanId\":${std.json.encode(scan.id)},\"planId\":${std.json.encode(scan.plan.id)},\"phase\":${std.json.encode(scan.phase)},\"startedAt\":${std.json.encode(scan.started)},\"findingCount\":${scan.findings.len()},\"progress\":{\"done\":${scan.done},\"of\":${scan.groups}}${if scan.error.is_empty() { "" } else { ",\"error\":${std.json.encode(scan.error)}" }}}"
+    "{\"operationId\":${std.json.encode(scan.id)},\"scanId\":${std.json.encode(scan.id)},\"planId\":${std.json.encode(scan.plan.id)},\"phase\":${std.json.encode(scan.phase)},\"startedAt\":${std.json.encode(scan.started)},\"findingCount\":${scan.findings.len()},\"progress\":{\"done\":${scan.done},\"of\":${scan.groups}${if scan.now.is_empty() { "" } else { ",\"now\":${std.json.encode(scan.now)}" }}}${if scan.error.is_empty() { "" } else { ",\"error\":${std.json.encode(scan.error)}" }}}"
 }
 
 /// `security://scans/...`: only reading.

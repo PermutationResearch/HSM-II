@@ -196,6 +196,10 @@ test("a running scan can be cancelled", async (t) => {
   const plan = (await scanned({ action: "preflight" })).match(/secplan_\d+/)[0];
   const id = (await scanned({ action: "start", plan_id: plan })).match(/secscan_[\w-]+/)[0];
   for (let k = 0; k < 100 && !asked; k++) await new Promise((r) => setTimeout(r, 100));
+  assert.match(
+    await scanned({ action: "status", operation_id: id }),
+    /Now reviewing group 1 of 1: app\.py; 0 finding\(s\) so far, \$0\.000 spent\.[^]*"now":"reviewing group 1/,
+  );
   assert.match(await scanned({ action: "cancel", operation_id: id }), /Cancellation requested/);
   let status = "";
   for (let k = 0; k < 100 && !status.includes("cancelled"); k++) {
