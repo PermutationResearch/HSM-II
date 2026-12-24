@@ -229,7 +229,7 @@ priv fn Shop.hire(s: Shop, t: Task, share: f64) -> str needs { Machine } fails {
 
     let root = s.root.clone()
     if write {
-        let made = std.json.decode<NewReply>(checkout(["--json", "new", s.root.clone(), "--name", s.copy_of(name)])?) ?? fail Failed { why: "checkout gave an answer that is not understood" }
+        let made = std.json.decode<NewReply>(checkout(["--json", "new", s.root.clone(), "--copy", "--name", s.copy_of(name)])?) ?? fail Failed { why: "checkout gave an answer that is not understood" }
         root = made.checkout.path.clone()
     }
     let more = if kind.text.is_empty() { "" } else { "\n\n${kind.text}" }
