@@ -57,7 +57,13 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
         let size = try std.sys.Tty.winsize(tty)
         let (cols, high): (u64, u64) = match size { .Ok(s) if s.cols > 0 && s.rows > 0 => (s.cols.to_u64(), s.rows.to_u64()), _ => (80, 24) }
         let voiced = voice_line(desk)
-        let foot = "${if spoken.note.is_empty() { "" } else { "${spoken.note}\n" }}${if voiced.is_empty() { "" } else { "$voiced\n" }}$status${if file_text(std.path.join(desk, "viewers")) is .Some(n) { " · ● LIVE $n" } else { "" }}"
+        let foot = "${if line.note.is_empty() { "" } else { "${line.note}\n" }}${if spoken.note.is_empty() { "" } else { "${spoken.note}\n" }}${if voiced.is_empty() { "" } else { "$voiced\n" }}$status${if file_text(std.path.join(desk, "viewers")) is .Some(n) { " · ● LIVE $n" } else { "" }}"
+        while line.escapes > 0 {
+            line.escapes -= 1
+            if !line.escaped(std.sys.Clock.wall().ns) { continue }
+            std.sys.Stdio.write_out("\r\x1b[J")?
+            return .Order { text: if line.ways.escapes == "tree" { "/tree" } else { "/back" } }
+        }
         let hooks = Addons.noted("composer") == "on"
         if file_text(std.path.join(desk, "editor-set.jsonl")) is .Some(all) {
             let _ = try std.sys.Fs.remove(std.path.join(desk, "editor-set.jsonl"))
@@ -96,7 +102,7 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
             let word = line.word_before()
             if offers.is_empty() && word.len() > 1 && (word.starts_with("@") || (word.starts_with("/") && line.word_before().len() == line.at)) {
                 if word.starts_with("@") && files is .None { files = .Some(names_here(root)) }
-                let near = like(if word.starts_with("@") { files ?? [] } else { [c.clone() for c in commands] }, if word.starts_with("@") { word[1..word.len()].clone() } else { word.clone() })
+                let near = like_most(line.ways.shown, if word.starts_with("@") { files ?? [] } else { [c.clone() for c in commands] }, if word.starts_with("@") { word[1..word.len()].clone() } else { word.clone() })
                 for n in near { extra.push("  $DIM${plain(first_columns(n, cols - 3))}$OFF") }
             }
             if help.emoji && offers.is_empty() && word.len() > 2 && word.starts_with(":") { for e in EMOJI { if e.starts_with(word) && extra.len() < 6 { extra.push("  $DIM$e$OFF") } } }
@@ -116,8 +122,8 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
         up = r.row - first
         match asked {
             .Send => { std.sys.Stdio.write_out("$out\r\n")?; let text = line.text.clone(); line.next(); return .Text { text } },
-            .Quit => { std.sys.Stdio.write_out("$out\r\n")?; return .End },
-            .Drop => { line.text = ""; line.at = 0; asked = .Nothing; continue },
+            .Quit => { if line.may_quit(std.sys.Clock.wall().ns) { std.sys.Stdio.write_out("$out\r\n")?; return .End }; asked = .Nothing; continue },
+            .Drop => { if line.may_clear(std.sys.Clock.wall().ns) { line.clear() }; asked = .Nothing; continue },
             .Complete => {
                 asked = .Nothing
                 if line.text.is_empty() || nexts.contains(line.text) {
@@ -138,7 +144,7 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
                     if !sure.is_empty() || word.len() < 2 { continue }
                     let at = word.starts_with("@")
                     if at && files is .None { files = .Some(names_here(root)) }
-                    offers = if at { ["@$n " for n in like(files ?? [], word[1..word.len()].clone())] } else { like([c.clone() for c in commands], word) }
+                    offers = if at { ["@$n " for n in like_most(line.ways.shown, files ?? [], word[1..word.len()].clone())] } else { like_most(line.ways.shown, [c.clone() for c in commands], word) }
                     if offers.is_empty() { continue }
                 }
                 line.swap_word(offers[turn % offers.len()])
@@ -173,6 +179,7 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
             .Ok(n) => if n == 0 { return .End },
             .Err(e) => if e.kind is .TimedOut { line.settle(); if Addons.on() { let _ = try ext_drain(desk) }; if !spoken.on && line.text.is_empty() && something_new(desk) is .Some(text) { std.sys.Stdio.write_out("\r\x1b[J› ${std.text.replace(plain(text), "\n", "\r\n")}\r\n")?; return .Text { text } }; if due > 0 && line.text.is_empty() && std.sys.Clock.wall().ns >= due { std.sys.Stdio.write_out("\r\x1b[J")?; return .Due }; Person.attend() } else { fail e },
         }
+        if bytes.len() > 0 { line.note = "" }
         let to_line = !spoken.key(bytes.view_of(), mut line, help.holds, desk, me)
         asked = if !to_line { .Nothing } else if Addons.noted("composer") == "on" { hooked_take(desk, mut line, bytes.view_of()) } else { line.take(bytes.view_of()) }
         if spoken.look(mut line, desk) && goes_off(help.submit, mut line) { asked = .Send }
@@ -223,7 +230,9 @@ priv fn names_here(root: str) -> Vec<str> needs { Machine } {
 }
 
 /// The six that fit best: all letters of `word` are in them, in this order.
-pub fn like(names: Vec<str>, word: str) -> Vec<str> {
+pub fn like(names: Vec<str>, word: str) -> Vec<str> { like_most(6, names, word) }
+
+pub fn like_most(most: u64, names: Vec<str>, word: str) -> Vec<str> {
     let low = std.text.lower(word)
     let best: Vec<(u64, str)> = []
     for n in names {
@@ -238,7 +247,7 @@ pub fn like(names: Vec<str>, word: str) -> Vec<str> {
     }
     best.sort_by_key({ b => b.0 })
     let out: Vec<str> = []
-    for b in best { if out.len() < 6 { out.push(b.1.clone()) } }
+    for b in best { if out.len() < most { out.push(b.1.clone()) } }
     out
 }
 

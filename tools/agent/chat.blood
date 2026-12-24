@@ -240,11 +240,13 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
     for x in knows_of(t.kept.root).sayings() { commands.push("/${x.name} ") }
     let line = Line.with(past)
     line.keys = own_keys(t.set)?
+    line.ways = ways_of(t.set)?
     line.vim = t.set.yes("chat", "vim")
     for c in ext_named(t.mind.desk, "shortcuts") {
         let chord = c.as_str() ?? continue
         line.keys.push((key_bytes(chord) ?? continue, "/shortcut $chord"))
     }
+    for said in line.bind()? { v.say("${DIM}keybindings: ${plain(said)}$OFF\n")? }
     t.ext_begin(mut v)?
     if links_on(t.set) && !ext_named(t.mind.desk, "linkSchemes").is_empty() && key_bytes("alt-o") is .Some(k) { line.keys.push((k, "/links")) }
     let foot = if v.screen { t.foot() } else { "" }
@@ -275,6 +277,11 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
         }
         let words = std.text.trim(text)
         if words.is_empty() { continue }
+        if v.screen && line.bare_words(words, !exchanges(t.name).is_empty(), commands) is .Some(meant) {
+            if meant.is_empty() { continue }
+            text = meant.clone()
+            words = std.text.trim(text)
+        }
         text = t.ext_input(text, v)? ?? continue
         words = std.text.trim(text)
         if words.is_empty() { continue }
