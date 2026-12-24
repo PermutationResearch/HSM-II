@@ -3,6 +3,7 @@
 // program run as a plain process. It keeps nothing apart and saves no memory:
 // use it only on a machine that is thrown away afterwards.
 #define _GNU_SOURCE
+#include <dirent.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <poll.h>
@@ -110,6 +111,24 @@ void mv_balloon(uint64_t mib) {
   const char *to = getenv("MV_BALLOON");
   int fd = to ? open(to, O_WRONLY | O_CREAT | O_APPEND, 0666) : -1;
   if (fd >= 0) { dprintf(fd, "%llu\n", (unsigned long long)mib); close(fd); }
+}
+
+// The shared folder of the given volumes is one of links: the guest program sees
+// this machine's files, and takes a volume from there.
+void mv_volumes(const uint8_t *list, size_t n) {
+  char dir[64], link[PATH_MAX];
+  snprintf(dir, sizeof dir, "/tmp/mvv.%d", (int)getpid());
+  const char *at = getenv("MV_VOLUMES");
+  if (!at) { mkdir(dir, 0755); setenv("MV_VOLUMES", dir, 1); at = dir; }
+  DIR *d = opendir(at);
+  for (struct dirent *e; d && (e = readdir(d)); )
+    if (e->d_name[0] != '.' && snprintf(link, sizeof link, "%s/%s", at, e->d_name) > 0) unlink(link);
+  if (d) closedir(d);
+  for (size_t i = 0; i < n; ) {
+    const char *name = (const char *)list + i + 1, *folder = name + strlen(name) + 1;
+    if (snprintf(link, sizeof link, "%s/%s", at, name) > 0 && symlink(folder, link)) perror("volume");
+    i += strlen(name) + strlen(folder) + 3;
+  }
 }
 
 bool mv_go_on(void) { return true; }

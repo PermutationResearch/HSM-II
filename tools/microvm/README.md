@@ -295,8 +295,10 @@ Served, under `/`, `/v2` or `/v3` as E2B has them:
   `/init` (variables, user, folder, access token, time of day, a certificate for
   the trust store, the address of `events.e2b.local`, the two ids; `cpuCount`,
   which leaves that many of the machine's processors at work, and `volumeMounts`
-  (`[{"path", "name"}]`) for volumes in an object store, with the team's key;
-  folders of the Mac are shared only when a sandbox is made),
+  (`[{"path", "name"}]`), with the team's key. A volume of the Mac comes to a
+  running sandbox through one shared folder that holds only the volumes given to
+  that sandbox; one made before this has none, and takes volumes of an object
+  store only),
   `/files/compose`, `/freeze` and
   `/unfreeze` (stop every program and let them go on), and `/fsfreeze` and
   `/fsthaw` (hold back writes to the disk)

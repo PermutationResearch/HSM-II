@@ -92,6 +92,7 @@ priv fn kind_of(w: Wish, me: str) -> Kind needs { Stay, std.sys.Tty } fails { Re
         let k = Kind {
             shares,
             remote,
+            volume_slot: true,
             disk: match w.disk { .Some(d) => full(d)?, .None => "" },
             own_disk: w.own_disk,
             mac: if w.net { new_mac()? } else { "" },

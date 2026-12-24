@@ -422,3 +422,18 @@ pub fn mounts_up(dir: str, name: str, me: str) needs { Stay } fails { Refused, s
     let k = kind_in(dir) ?? return
     for i in 0..k.remote.len() { mount_up(dir, name, i, me)? }
 }
+
+/// Gives a running machine the volumes it was granted: first its one shared
+/// folder gets them, then each is put at its place.
+pub fn volumes_up(name: str, me: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    let dir = std.path.join(machines(), name)
+    let k = kind_in(dir) ?? return
+    if k.granted.is_empty() { return }
+    let line = call(std.path.join(dir, "line")) ?? fail Refused { why: "$name is not running" }
+    request(line, GRANT, [])?
+    for g in k.granted {
+        let o = Order { words: ["\x01volume", g.at.clone(), g.volume.clone(), if g.rw { "0" } else { "1" }], folder: "/", user: "root", quiet: true }
+        let said = capture(name, move o, me)?
+        if said.code != 0u8 { fail Refused { why: "${g.volume} could not be put at ${g.at}: ${std.text.trim(std.text.from_utf8_lossy(said.err.view_of()))}" } }
+    }
+}

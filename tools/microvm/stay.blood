@@ -21,6 +21,11 @@ pub struct Kind {
     pub shares: Vec<Share> = []
     /// Buckets and volumes of an object store that are folders in it.
     pub remote: Vec<RemoteMount> = []
+    /// Volumes of this host given to it while it runs. Only these are in the one
+    /// shared folder that such a machine has for them.
+    pub granted: Vec<Share> = []
+    /// It was made with that shared folder.
+    pub volume_slot: bool = false
     pub disk: str = ""
     /// The disk is the machine's own copy, and keeps what is written to it.
     pub own_disk: bool = false
@@ -157,6 +162,7 @@ priv fn begin_in(dir: str, name: str, k: Kind, me: str) needs { Stay } fails { R
     // A machine without what it was to have goes again.
     defer { if !mounted { if call(std.path.join(dir, "line")) is .Some(line) { let _ = try { request(line, DROP, [])?; true } catch { Refused { .. } => false } } } }
     mounts_up(dir, name, me)?
+    volumes_up(name, me)?
     mounted = true
 }
 
@@ -211,7 +217,7 @@ priv fn reach(name: str, me: str) -> i32 needs { Stay } fails { Refused, std.sys
     if !there(std.path.join(dir, "state")) && !there(std.path.join(dir, "cold")) { fail Refused { why: "$name has ended without being paused, such as by a restart of the Mac; throw it away with: microvm stop $name" } }
     raise(dir, name, me)?
     // One that cannot be mounted again does not keep the machine from going on.
-    try { mounts_up(dir, name, me)? } catch {
+    try { mounts_up(dir, name, me)?; volumes_up(name, me)? } catch {
         Refused { why } => log_line(dir, "error", why),
         std.sys.IoError { kind, path } => log_line(dir, "error", "$path: ${kind.message()}"),
     }

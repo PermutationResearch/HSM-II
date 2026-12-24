@@ -25,6 +25,7 @@ priv const ABOUT: u8 = 97u8 // a: what the asker wants kept with the command of 
 priv const FEED: u8 = 110u8 // n: a channel, and input for its command
 priv const SHUT: u8 = 117u8 // u: a channel; no more input comes
 priv const RESIZE: u8 = 118u8 // v: a channel, rows and columns
+priv const GRANT: u8 = 98u8 // b: give the machine the volumes it now has
 
 priv const MOST_FRAME: u64 = 1_000_000u64
 /// How much input may be under way to a command.

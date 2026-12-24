@@ -71,13 +71,43 @@ await step("the operator's key, this node, draining it, and /init", async () => 
   const old = { timestamp: "2001-01-01T00:00:00Z", envVars: { LATER: "no" } };
   assert.equal((await api("POST", "/init", renewed, old)).status, 204);
   assert.equal((await again.commands.run("echo $LATER")).stdout, "yes\n");
-  // A folder of the Mac cannot come to a sandbox that runs.
-  await api("POST", "/volumes", user, { name: "here-only" });
-  const local = { volumeMounts: [{ path: "/x", name: "here-only" }] };
-  assert.equal((await api("POST", "/init", renewed, local)).status, 401);
-  const keyed = { ...renewed, ...user };
-  assert.match((await api("POST", "/init", keyed, local)).json.message, /object store/);
-  await api("DELETE", "/volumes/here-only", user);
+  // A volume of this host comes to a sandbox that runs: only the one asked for
+  // is in the folder that the machine shares.
+  for (const name of ["given", "withheld"]) await api("POST", "/volumes", user, { name });
+  const local = { volumeMounts: [{ path: "/mnt/given", name: "given" }] };
+  const held = await Sandbox.create("base");
+  const its = {
+    "X-Access-Token": held.envdAccessToken,
+    "E2b-Sandbox-Id": held.sandboxId,
+    "E2b-Sandbox-Port": "49983",
+  };
+  assert.equal((await api("POST", "/init", its, local)).status, 401);
+  const keyed = { ...its, ...user };
+  assert.equal((await api("POST", "/init", keyed, local)).status, 204);
+  assert.equal(
+    (await held.commands.run("echo in >/mnt/given/a; cat /mnt/given/a", { user: "root" })).stdout,
+    "in\n",
+  );
+  const home = process.env.MICROVM_HOME;
+  assert.equal(execSync(`sudo cat ${home}/volumes/given/a`, { encoding: "utf8" }), "in\n");
+  // What is in any machine's shared folder, a paused one's left-overs included.
+  const shared = () =>
+    execSync("ls -1 /tmp/mvv.*/ | grep -v -e mvv -e '^$' | sort -u", { encoding: "utf8" });
+  assert.equal(shared(), "given\n");
+  assert.equal((await api("POST", "/init", keyed, local)).status, 204);
+  const other = { volumeMounts: [{ path: "/mnt/given", name: "withheld" }] };
+  assert.equal((await api("POST", "/init", keyed, other)).status, 409);
+  assert.notEqual((await api("DELETE", "/volumes/given", user)).status, 204);
+  // The machine that goes on after a pause has it again.
+  await held.pause();
+  const woken = await Sandbox.connect(held.sandboxId);
+  assert.equal((await woken.commands.run("cat /mnt/given/a", { user: "root" })).stdout, "in\n");
+  const second = { volumeMounts: [{ path: "/mnt/second", name: "withheld" }] };
+  assert.equal((await api("POST", "/init", keyed, second)).status, 204);
+  assert.equal(shared(), "given\nwithheld\n");
+  await woken.kill();
+  for (const name of ["given", "withheld"])
+    assert.equal((await api("DELETE", `/volumes/${name}`, user)).status, 204);
   // Processors are taken out and put back.
   const cpus = () => execSync("cat /tmp/cpus/cpu*/online", { encoding: "utf8" });
   assert.equal((await api("POST", "/init", renewed, { cpuCount: 2 })).status, 204);

@@ -104,6 +104,31 @@ static NSArray *folders(const uint8_t *shares, size_t n) {
   return all;
 }
 
+// The one folder for the volumes given to a running machine; nil for a machine
+// made without it. It holds only the volumes named: for each "r" or "w", its
+// name, a zero byte, its folder and a zero byte.
+static VZMultipleDirectoryShare *granted;
+
+static void on_queue_set_volumes(VZVirtualMachine *m, VZDirectoryShare *share) {
+  for (VZDirectorySharingDevice *d in m.directorySharingDevices)
+    if ([d isKindOfClass:[VZVirtioFileSystemDevice class]] && [((VZVirtioFileSystemDevice *)d).tag isEqualToString:@"volumes"])
+      ((VZVirtioFileSystemDevice *)d).share = share;
+}
+
+void mv_volumes(const uint8_t *list, size_t n) {
+  @autoreleasepool {
+    NSMutableDictionary *all = [NSMutableDictionary new];
+    for (size_t at = 0; at < n; ) {
+      const char *p = (const char *)list + at + 1;
+      size_t name = strnlen(p, n - at - 1), folder = strnlen(p + name + 1, n - at - name - 2);
+      all[text((const uint8_t *)p, name)] = [[VZSharedDirectory alloc] initWithURL:file((const uint8_t *)p + name + 1, folder) readOnly:list[at] != 'w'];
+      at += name + folder + 3;
+    }
+    granted = [[VZMultipleDirectoryShare alloc] initWithDirectories:all];
+    if (vm) dispatch_sync(queue, ^{ on_queue_set_volumes(vm, granted); });
+  }
+}
+
 // Starts a machine, from `state` if there is one. `mark` tells saved machines
 // apart: it is filled for a new one and must be the same for a saved one.
 // `line` receives our end of its line to the guest.
@@ -132,7 +157,13 @@ int mv_start(const uint8_t *kernel, size_t kernel_n, const uint8_t *initrd, size
     c.serialPorts = @[ port(nil, [NSFileHandle fileHandleForWritingAtPath:@"/dev/null"]), port(guest_end, guest_end) ];
     // Only when asked for, as a saved machine goes on with the same devices.
     if (balloon) c.memoryBalloonDevices = @[ [[VZVirtioTraditionalMemoryBalloonDeviceConfiguration alloc] init] ];
-    c.directorySharingDevices = folders(shares, shares_n);
+    NSArray *devices = folders(shares, shares_n);
+    if (granted) {
+      VZVirtioFileSystemDeviceConfiguration *slot = [[VZVirtioFileSystemDeviceConfiguration alloc] initWithTag:@"volumes"];
+      slot.share = granted;
+      devices = [devices arrayByAddingObject:slot];
+    }
+    c.directorySharingDevices = devices;
     if (disk_n) {
       VZDiskImageStorageDeviceAttachment *image = [[VZDiskImageStorageDeviceAttachment alloc] initWithURL:file(disk, disk_n)
                                                                                       readOnly:!own_disk

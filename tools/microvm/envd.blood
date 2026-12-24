@@ -133,11 +133,13 @@ priv fn run_inside(id: str, script: str, words: Vec<str>, me: str) needs { Stay 
     let _ = in_guest(id, all, me)?
 }
 
-/// The mounts that /init asks for and the sandbox does not have yet. A sandbox
-/// that runs can take only those of an object store: the Mac shares a folder
-/// only when it makes a machine.
-priv fn new_mounts(k: Kind, asked: Vec<InitMount>) -> Vec<RemoteMount> needs { Stay } fails { Wrong, Refused, std.sys.IoError } {
+/// What /init asks for and the sandbox does not have yet: volumes of an object
+/// store, and volumes of this host.
+priv struct NewMounts { remote: Vec<RemoteMount>, local: Vec<Share> }
+
+priv fn new_mounts(k: Kind, asked: Vec<InitMount>) -> NewMounts needs { Stay } fails { Wrong, Refused, std.sys.IoError } {
     let out: Vec<RemoteMount> = []
+    let local: Vec<Share> = []
     for a in asked {
         let name = if a.name.is_empty() { a.nfsTarget.clone() } else { a.name.clone() }
         let _ = volume_dir(name)?
@@ -145,12 +147,14 @@ priv fn new_mounts(k: Kind, asked: Vec<InitMount>) -> Vec<RemoteMount> needs { S
         let there_already = false
         for m in k.remote { if m.at == a.path { if m.volume != name { fail Wrong { status: 409u16, why: "${a.path} has the volume ${m.volume}" } }; there_already = true } }
         for sh in k.shares { if sh.at == a.path { if sh.volume != name { fail Wrong { status: 409u16, why: "${a.path} is shared with the Mac already" } }; there_already = true } }
+        for g in k.granted { if g.at == a.path { if g.volume != name { fail Wrong { status: 409u16, why: "${a.path} has the volume ${g.volume}" } }; there_already = true } }
         if there_already { continue }
         let store = volume_store(name)
-        if store.is_empty() { fail wrong("only a volume in an object store (MICROVM_VOLUME_STORE) can be mounted in a sandbox that runs") }
-        out.push(RemoteMount { store, at: a.path.clone(), mode: "writeback", volume: name })
+        if !store.is_empty() { out.push(RemoteMount { store, at: a.path.clone(), mode: "writeback", volume: name }); continue }
+        if !k.volume_slot { fail wrong("this sandbox was made before a volume of this host could be given to one that runs") }
+        local.push(Share { folder: full(volume_dir(name)?)?, at: a.path.clone(), rw: true, volume: name })
     }
-    out
+    NewMounts { remote: out, local }
 }
 
 /// What envd is told at a start: variables, user, folder, token, time of day,
@@ -191,7 +195,7 @@ priv fn envd_init(s: Server, mut c: Conn, id: str, keyed: bool) -> Reply needs {
     if ask.defaultUser is .Some(u) && !u.is_empty() { k.user = u.clone() }
     if ask.defaultWorkdir is .Some(w) && !w.is_empty() { k.place = w.clone() }
     let first = k.remote.len()
-    for m in wanted { k.remote.push(m.clone()) }
+    for m in wanted.remote { k.remote.push(m.clone()) }
     note(dir, k)?
     for i in first..k.remote.len() {
         let why = ""
@@ -207,9 +211,26 @@ priv fn envd_init(s: Server, mut c: Conn, id: str, keyed: bool) -> Reply needs {
         note(dir, k)?
         fail Wrong { status: 502u16, why }
     }
-    if !wanted.is_empty() {
+    if !wanted.local.is_empty() {
+        let had: Vec<Share> = []
+        for g in k.granted { had.push(g.clone()) }
+        for g in wanted.local { k.granted.push(g.clone()) }
+        note(dir, k)?
+        let why = ""
+        try { volumes_up(id, s.me)? } catch {
+            Refused { why: said } => why = said.clone(),
+            std.sys.IoError { kind, path } => why = "$path: ${kind.message()}",
+        }
+        if !why.is_empty() {
+            k.granted = had
+            note(dir, k)?
+            fail Wrong { status: 502u16, why }
+        }
+    }
+    if !wanted.remote.is_empty() || !wanted.local.is_empty() {
         let life = life_in(dir)
-        for m in wanted { life.mounts.push("${m.volume}:${m.at}") }
+        for m in wanted.remote { life.mounts.push("${m.volume}:${m.at}") }
+        for m in wanted.local { life.mounts.push("${m.volume}:${m.at}") }
         note_life(dir, life)?
     }
     if ask.accessToken is .Some(t) && !t.is_empty() { note_private(std.path.join(dir, "access"), t)? }

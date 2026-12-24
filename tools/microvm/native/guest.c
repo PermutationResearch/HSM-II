@@ -27,7 +27,7 @@ extern char *getenv(const char *);
 extern char **environ;
 
 enum { RDONLY = 0, WRONLY = 1, RDWR = 2, CREATE = 0100, EXCL = 0200, NOCTTY = 0400, NONBLOCK = 04000, CLOEXEC = 02000000 };
-enum { MS_RDONLY = 1, MS_NOSUID = 2, MS_NODEV = 4, MS_REMOUNT = 32, PHYS_PAGES = 85, KILL = 9, POWER_OFF = 0x4321fedc, IN = 1, OUT = 4 };
+enum { MS_RDONLY = 1, MS_NOSUID = 2, MS_NODEV = 4, MS_REMOUNT = 32, MS_BIND = 4096, PHYS_PAGES = 85, KILL = 9, POWER_OFF = 0x4321fedc, IN = 1, OUT = 4 };
 
 // Where struct stat keeps what we read of it.
 #ifdef __x86_64__
@@ -39,6 +39,9 @@ enum { STAT_MODE = 16, STAT_UID = 24, STAT_GID = 28 };
 static char words[1 << 20];
 static const char *root = "/";
 static int line, has_net;
+#ifdef STANDIN
+static const char *test_volumes; // the stand-in for the shared folder of given volumes
+#endif
 
 static void say(int out, const char *text) { write(out, text, strlen(text)); }
 
@@ -131,9 +134,36 @@ static int folders_again(void) {
   }
   chdir("/");
   for (int i = share_count; i-- > 0; ) umount2(shares[i].path, 2);
+  umount2("/run/microvm/volumes", 2);
   for (int i = 0; i < n; i++) put("/sys/bus/virtio/drivers/virtiofs/bind", gone[i], strlen(gone[i]));
   mount("sysfs", "/sys", "sysfs", MS_REMOUNT | MS_RDONLY | MS_NOSUID | MS_NODEV, 0);
   return mount_shares();
+}
+
+// A volume given while the machine runs. They all come in one shared folder,
+// which holds only those given; each is then put where it is wanted.
+static int failed(const char *what, const char *path);
+static int snprintf(char *to, size_t cap, const char *f, ...);
+
+static int given_volume(const char *place, const char *name, int read_only) {
+  char from[4096];
+#ifdef STANDIN
+  const char *top = test_volumes;
+  if (!top) return 1;
+#else
+  // The first word of a struct stat is the device the file is on.
+  unsigned long here[32], above[32];
+  const char *top = "/run/microvm/volumes";
+  folders_to(top);
+  if (stat(top, here) || stat("/run/microvm", above)) return failed("look at", top);
+  if (here[0] == above[0] && mount("volumes", top, "virtiofs", MS_NOSUID | MS_NODEV, 0)) return failed("mount", top);
+#endif
+  if (snprintf(from, sizeof from, "%s/%s", top, name) >= (int)sizeof from) return 1;
+  umount2(place, 2); // one from before the machine was saved
+  folders_to(place);
+  if (mount(from, place, 0, MS_BIND, 0)) return failed("mount", place);
+  if (read_only && mount(0, place, 0, MS_REMOUNT | MS_BIND | MS_RDONLY | MS_NOSUID | MS_NODEV, 0)) return failed("mount", place);
+  return 0;
 }
 
 // The network --------------------------------------------------------------------
@@ -1441,6 +1471,7 @@ static int ourselves(char **w) {
   if (!strcmp(w[0], "\1sync")) { sync(); return 0; }
   if (!strcmp(w[0], "\1join") && w[1]) return join_port(atoi(w[1]));
   if (!strcmp(w[0], "\1egress")) return egress();
+  if (!strcmp(w[0], "\1volume") && w[1] && w[2] && w[3]) return given_volume(w[1], w[2], atoi(w[3]));
   if (!strcmp(w[0], "\1mount") && w[1] && w[2] && w[3]) return mounted_bucket(w[1], atoi(w[2]), atoi(w[3]));
   if (!strcmp(w[0], "\1freeze") && w[1]) return all_programs(atoi(w[1]));
   if (!strcmp(w[0], "\1fsfreeze") && w[1]) return disk_writes(atoi(w[1]));
@@ -1698,6 +1729,7 @@ int main(int argc, char **argv) {
   has_net = argc > 1 && !strcmp(argv[1], "net");
   test_disk = getenv("MV_FREEZE");
   test_cpus = getenv("MV_CPUS");
+  test_volumes = getenv("MV_VOLUMES");
   // A test puts a program here to stand for the init of an image.
   const char *init = getenv("MV_INIT");
   byte s[256];

@@ -48,6 +48,7 @@ pub fn remove_volume(name: str) needs { Stay } fails { Refused, std.sys.IoError 
         if l.state == "snapshot" { continue }
         let k = kind_in(std.path.join(machines(), l.name)) ?? continue
         for s in k.shares { if s.volume == name { fail Refused { why: "${l.name} has the volume $name" } } }
+        for s in k.granted { if s.volume == name { fail Refused { why: "${l.name} has the volume $name" } } }
         for m in k.remote { if m.volume == name { fail Refused { why: "${l.name} has the volume $name" } } }
     }
     // In an object store, the volume is what is under its prefix.
