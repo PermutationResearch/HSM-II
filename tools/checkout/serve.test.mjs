@@ -1210,6 +1210,46 @@ for (const tool of ["launchctl", "systemctl"]) {
   });
 }
 
+// A user's own systemd, where there is one to talk to: `systemctl --user`.
+const hasSystemd = spawnSync("systemctl", ["--user", "show-environment"]).status === 0;
+
+test(
+  "serve install has a real systemd keep the server, and it goes with its state",
+  { skip: !hasSystemd },
+  async (t) => {
+    const l = mounts(t);
+    const systemctl = (...a) =>
+      spawnSync("systemctl", ["--user", ...a], { encoding: "utf8" }).stdout.trim();
+    l.ok("new", ".", "--name", "c", "--copy");
+    l.ok("mount", "c", l.at);
+    const file = l.ok("serve", "install").split(", by ")[1];
+    l.cleanup.push(() => l.run("serve", "uninstall"));
+    const unit = file.split("/").pop();
+    const keeper = () => Number(systemctl("show", "-p", "MainPID", "--value", unit));
+    await until("systemd did not start the watcher", keeper);
+
+    const first = running(l).pid;
+    process.kill(first, "SIGKILL");
+    await until("the watcher did not restart the server", () => {
+      const now = running(l);
+      return now && now.pid !== first && now.exports.includes("c");
+    });
+    assert.equal(l.read("a"), "hello\n");
+
+    // The watcher itself is started again by systemd, and leaves the server be.
+    const was = keeper();
+    const server = running(l).pid;
+    process.kill(was, "SIGKILL");
+    await until("systemd did not restart the watcher", () => keeper() && keeper() !== was);
+    assert.equal(running(l).pid, server);
+
+    l.ok("serve", "stop");
+    rmSync(l.env.CHECKOUTS_STATE, { recursive: true, force: true });
+    await until("the unit is still there", () => !existsSync(file));
+    await until("the watcher is still running", () => systemctl("is-active", unit) !== "active");
+  },
+);
+
 const later = () => new Promise((done) => setTimeout(done, 100));
 
 const gone = async (what, state) => {

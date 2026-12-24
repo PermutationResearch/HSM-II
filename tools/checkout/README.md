@@ -217,8 +217,8 @@ systemd user unit on Linux, that keeps `checkout serve keep` running; that
 starts the server whenever it finds it gone. `serve stop` still stops it, until
 the next command that starts it. Reading a mount in the seconds before the
 server is back can wait until the old mount gives up. Run `install` again after
-moving the program. Tried with stand-ins for `launchctl` and `systemctl`, not
-with the real ones.
+moving the program. Tried with a real `systemd --user` on Linux; on a Mac only
+with a stand-in for `launchctl`.
 `--json` works on `start` and `status`.
 
 Where there is no `mount_nfs`, as on most Linux systems, mounts are made by FUSE
