@@ -184,3 +184,64 @@ test("a tab opened to persist keeps the browser after its chat", async (t) => {
   assert.ok(tabs.some((x) => x.title === "Open 127.0.0.1"));
   writeFileSync(join(s.root, "desk/browser/stop"), "");
 });
+
+test("scripts make pages, size them, and wait for navigations and responses", async (t) => {
+  const web = createServer((req, res) => {
+    if (req.url === "/data") {
+      res.setHeader("content-type", "application/json");
+      return setTimeout(() => res.end('{"n":42}'), 300);
+    }
+    res.setHeader("content-type", "text/html");
+    res.end(`<title>${req.url}</title><a id="next" href="/next">next</a>
+<button onclick="fetch('/data', {method:'POST', body:'hi'})">get</button>
+<button id="push" onclick="history.pushState({}, '', '/pushed')">push</button>`);
+  });
+  web.listen(0);
+  await once(web, "listening");
+  t.after(() => {
+    web.closeAllConnections();
+    web.close();
+  });
+  const at = `http://127.0.0.1:${web.address().port}`;
+  const { ok, call } = await browser(t);
+  await ok({ action: "open", url: `${at}/`, allowed_domains: ["127.0.0.1"] });
+  const run = async (script) => JSON.parse(await ok({ action: "run", script }));
+  assert.deepEqual(
+    await run(`const [r] = await Promise.all([page.waitForResponse('/data'), page.click('button')]);
+      return [r.status(), r.ok(), r.request().method(), r.request().postData(), await r.json(), r.headers()['content-type']]`),
+    [200, true, "POST", "hi", { n: 42 }, "application/json"],
+  );
+  assert.deepEqual(
+    await run(`await Promise.all([page.waitForNavigation(), page.click('#next')]);
+      const first = await page.title();
+      await Promise.all([page.waitForNavigation(), page.click('#push')]);
+      return [first, await page.url()]`),
+    ["/next", `${at}/pushed`],
+  );
+  assert.deepEqual(
+    await run(`await page.setViewport({ width: 333, height: 444, deviceScaleFactor: 2 });
+      const other = await browser.newPage();
+      await other.goto('${at}/other');
+      await other.setViewport({ width: 222, height: 222 });
+      const held = await other.evaluate("fetch('http://localhost:${web.address().port}/x').then(() => 'reached', () => 'stopped')");
+      const made = [await other.title(), await other.evaluate(() => innerWidth), await page.evaluate(() => innerWidth), held, (await browser.pages()).length];
+      await other.close();
+      return [...made, (await browser.pages()).length]`),
+    ["/other", 222, 333, "stopped", 2, 1],
+  );
+  // The size stays with the tab after the script.
+  assert.equal(
+    await ok({ action: "evaluate", script: "innerWidth + ' ' + devicePixelRatio" }),
+    "333 2",
+  );
+  assert.equal(await run("return (await browser.pages()).length"), 1);
+  assert.match(
+    (
+      await call({
+        action: "run",
+        script: "await page.waitForResponse('/never', { timeout: 500 })",
+      })
+    ).text,
+    /no such response/,
+  );
+});

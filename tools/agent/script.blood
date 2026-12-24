@@ -3,19 +3,24 @@ namespace agent
 /// The page the script runs in. Each `tab.name(args)` comes to us as a call of
 /// `__tab`, and we settle its promise.
 priv const BEFORE: str = r#"(async()=>{const waiting=new Map();let n=0;globalThis.__done=(k,ok,v)=>{const[yes,no]=waiting.get(k);waiting.delete(k);ok?yes(v):no(new Error(v))};
-const call=(name,args={})=>new Promise((yes,no)=>{waiting.set(++n,[yes,no]);__tab(JSON.stringify({n,name,args}))});
+const send=(on,name,args={})=>new Promise((yes,no)=>{waiting.set(++n,[yes,no]);__tab(JSON.stringify({n,name,args,on}))});
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
-const tab=new Proxy({wait:sleep},{get:(own,name)=>name in own?own[name]:name==='then'?undefined:(args={})=>call(String(name),args)});
 const assert=(x,why)=>{if(!x)throw new Error(why||'assert failed')};
 const wait=async(what,o={})=>{if(typeof what!=='function')return sleep(what);const until=Date.now()+(o.timeout??10000);for(;;){const v=await what();if(v)return v;if(Date.now()>until)throw new Error('waited in vain');await sleep(o.interval??50)}};
 const source=(f,args)=>typeof f==='function'?`(${f})(${args.map(a=>JSON.stringify(a)??'undefined').join(',')})`:String(f);
+const at=(x,y,o={})=>({x,y,button:o.button??'left',count:o.clickCount??o.count??1});
+const fits=(want,r)=>typeof want==='function'?want(r):want instanceof RegExp?want.test(r.url()):r.url()===want||r.url().includes(want);
+const pages=[];
+const make=on=>{
+const call=(name,args)=>send(on,name,args);
+const tab=new Proxy({wait:sleep},{get:(own,name)=>name in own?own[name]:name==='then'?undefined:(args={})=>call(String(name),args)});
 const json=async(script)=>{const s=await call('evaluate',{script:`(async()=>JSON.stringify([await(${script})]))()`});return JSON.parse(s)[0]??undefined};
 const found=async(selector)=>JSON.parse(await call('query',{selector})).map(ref=>handle('aria-ref='+ref));
-const on=(selector,f,args)=>json(`((e)=>{if(!e)throw new Error('nothing fits');return(${f})(e,...${JSON.stringify(args)})})(${selector.startsWith('aria-ref=')?'globalThis.__el':'document.querySelector('+JSON.stringify(selector)+')'})`);
 const handle=selector=>({selector,click:(o={})=>call('click',{...o,selector}),type:text=>call('type',{selector,text}),fill:text=>call('fill',{selector,text}),press:key=>call('press',{selector,key}),hover:()=>call('hover',{selector}),focus:()=>call('focus',{selector}),select:(...values)=>call('select',{selector,values}),textContent:()=>call('text',{selector}),innerHTML:()=>call('html',{selector}),boundingBox:async()=>JSON.parse(await call('box',{selector})),getAttribute:key=>call('attr',{selector,key}),uploadFile:(...files)=>call('upload',{selector,files})});
-const at=(x,y,o={})=>({x,y,button:o.button??'left',count:o.clickCount??o.count??1});
+const response=r=>({url:()=>r.url,status:()=>r.status,ok:()=>r.status>=200&&r.status<300,headers:()=>Object.fromEntries(Object.entries(JSON.parse(r.response_headers||'{}')).map(([k,v])=>[k.toLowerCase(),v])),request:()=>({url:()=>r.url,method:()=>r.method,postData:()=>r.post||undefined,resourceType:()=>r.kind.toLowerCase()}),text:()=>call('__body',{request_id:r.id}),json:async()=>JSON.parse(await call('__body',{request_id:r.id}))});
+const heard=async from=>JSON.parse(await call('__responses',{count:from}));
 let mouse={x:0,y:0};
-const page={
+const page={tab,
 goto:(url,o={})=>call('open',{url,wait_until:o.waitUntil?.startsWith?.('networkidle')?'networkidle':o.waitUntil}),
 url:()=>call('url'),title:()=>call('title'),content:()=>json('document.documentElement.outerHTML'),
 reload:()=>call('reload'),goBack:()=>call('back'),goForward:()=>call('forward'),
@@ -28,13 +33,20 @@ type:(selector,text)=>call('type',{selector,text}),focus:selector=>call('focus',
 select:(selector,...values)=>call('select',{selector,values}),
 waitForSelector:async(selector,o={})=>{await call('wait',{selector,state:o.hidden?'hidden':o.visible?'visible':'attached',timeout_seconds:o.timeout?Math.ceil(o.timeout/1000):undefined});return o.hidden?null:handle(selector)},
 waitForFunction:(f,o={},...args)=>wait(()=>json(source(f,args)),{timeout:o.timeout??30000}),
+// Both note where the page stands when they are called, so start them before
+// the step that leads to it, as with puppeteer.
+waitForNavigation:async(o={})=>{const here=()=>json('[performance.timeOrigin,location.href,document.readyState]');const was=await here();await wait(async()=>{try{const[t,u,r]=await here();return(t!==was[0]||u!==was[1])&&(o.waitUntil==='domcontentloaded'?r!=='loading':r==='complete')}catch{return false}},{timeout:o.timeout??30000});return null},
+waitForResponse:async(want,o={})=>{let from=(await heard(0)).seen;const until=Date.now()+(o.timeout??30000);for(;;){const got=await heard(from);for(const r of got.all){const one=response(r);if(await fits(want,one))return one}from=got.seen;if(Date.now()>until)throw new Error('no such response came in time');await sleep(50)}},
 screenshot:(o={})=>call('screenshot',{path:o.path??'screenshot.png',full:o.fullPage}),
 pdf:(o={})=>call('pdf',{path:o.path??'page.pdf'}),
-setViewport:v=>{throw new Error('use the emulate action before the script')},
+setViewport:v=>call('__viewport',{width:v.width,height:v.height,scale:v.deviceScaleFactor??1,mobile:!!v.isMobile}),
+close:async()=>{await call('__close_page');pages.splice(pages.indexOf(page),1)},
 keyboard:{type:text=>call('type',{text}),press:key=>call('press',{key}),down:key=>call('key_down',{key}),up:key=>call('key_up',{key})},
 mouse:{move:(x,y)=>{mouse={x,y};return call('mouse_move',{x,y})},click:(x,y,o)=>call('click_at',at(x,y,o)),down:o=>call('mouse_down',at(mouse.x,mouse.y,o)),up:o=>call('mouse_up',at(mouse.x,mouse.y,o)),wheel:(o={})=>call('wheel',{x:mouse.x,y:mouse.y,dx:Math.round(o.deltaX??0),dy:Math.round(o.deltaY??0)})},
 };
-const browser={pages:async()=>[page],version:()=>json('navigator.userAgent'),newPage:()=>{throw new Error('open another tab with the open action and its own name')}};
+return page};
+const page=make('');pages.push(page);const tab=page.tab;
+const browser={pages:async()=>[...pages],version:()=>page.evaluate('navigator.userAgent'),newPage:async()=>{const made=make(await send('','__new_page'));pages.push(made);return made}};
 const out=await(async()=>{"#
 
 /// Runs the model's script, which drives the tab through us. It runs in a blank
@@ -42,14 +54,19 @@ const out=await(async()=>{"#
 pub fn Shop.run_script(s: Shop, mut c: Cdp, a: Act, seconds: u64) -> str needs { Machine } fails { Failed } {
     if a.script.is_empty() { fail Failed { why: "run needs a script" } }
     let driven = c.tab.clone()
+    // A tab's main frame has the tab's own id.
+    let target = text_at(dig(c.ask("Page.getFrameTree")?, ["frameTree", "frame"]), "id")
     let own = text_at(c.ask("Target.createTarget", "{\"url\":\"about:blank\",\"background\":true}")?, "targetId")
-    let went = try s.drive(mut c, a, driven, own, std.num.max(seconds, 60))
+    let pages: Vec<(str, str)> = []
+    let went = try s.drive(mut c, a, driven, target, mut pages, own, std.num.max(seconds, 60))
+    // Pages the script made end with it.
+    for (made, _) in pages { let _ = c.ask("Target.closeTarget", "{\"targetId\":${std.json.encode(made)}}")? }
     c.tab = driven.clone()
     let _ = c.ask("Target.closeTarget", "{\"targetId\":${std.json.encode(own)}}")?
     went?
 }
 
-priv fn Shop.drive(s: Shop, mut c: Cdp, a: Act, driven: str, own: str, seconds: u64) -> str needs { Machine } fails { Failed } {
+priv fn Shop.drive(s: Shop, mut c: Cdp, a: Act, driven: str, target: str, mut pages: Vec<(str, str)>, own: str, seconds: u64) -> str needs { Machine } fails { Failed } {
     c.attach(own)?
     let script = c.tab.clone()
     let _ = c.ask("Runtime.enable")?
@@ -65,8 +82,12 @@ priv fn Shop.drive(s: Shop, mut c: Cdp, a: Act, driven: str, own: str, seconds: 
         }
         let call = c.calls.remove(0) ?? break
         let asked = std.json.Value.parse(text_at(dig(call, ["params"]), "payload")) ?? std.json.Value.Null
+        // Which page it is about: ours, or one the script made.
+        let on = text_at(asked, "on")
+        let of = if on.is_empty() { target.clone() } else { on.clone() }
         c.tab = driven.clone()
-        let did = try s.one_step(mut c, text_at(asked, "name"), dig(asked, ["args"]))
+        for (made, session) in pages { if made == on { c.tab = session.clone() } }
+        let did = try s.page_step(mut c, of, mut pages, text_at(asked, "name"), dig(asked, ["args"]))
         c.tab = script.clone()
         let (ok, said) = match did { .Ok(v) => (true, v.clone()), .Err(e) => (false, e.why.clone()) }
         let _ = c.tell(script, "Runtime.evaluate", "{\"expression\":${std.json.encode("__done(${dig(asked, ["n"]).encode()},$ok,${std.json.encode(said)})")}}")?
@@ -78,6 +99,60 @@ priv fn Shop.drive(s: Shop, mut c: Cdp, a: Act, driven: str, own: str, seconds: 
     let result = dig(answer, ["result"])
     thrown(result)?
     s.shown(dig(result, ["result", "value"]).as_str() ?? "", 30_000)?
+}
+
+/// What a script asks that is about pages themselves; the rest is an action.
+priv fn Shop.page_step(s: Shop, mut c: Cdp, target: str, mut pages: Vec<(str, str)>, name: str, args: std.json.Value) -> str needs { Machine } fails { Failed } {
+    let id = std.json.encode(target)
+    match name {
+        "__new_page" => {
+            // In the same context, so what holds the tab holds the new one.
+            let context = text_at(dig(c.ask("Target.getTargetInfo", "{\"targetId\":$id}")?, ["targetInfo"]), "browserContextId")
+            let ours = false
+            for x in parts_of(dig(c.ask("Target.getBrowserContexts")?, ["browserContextIds"])) { if x.as_str() == .Some(context.clone()) { ours = true } }
+            let within = if ours { ",\"browserContextId\":${std.json.encode(context)}" } else { "" }
+            let made = text_at(c.ask("Target.createTarget", "{\"url\":\"about:blank\",\"background\":true$within}")?, "targetId")
+            let p = prefs_of(s.browser_folder())
+            let t = p.of_tab(target)
+            if t.target == target { t.target = made.clone(); t.context = ""; t.persist = false; s.keep_tab(t)? } else { let _ = s.order(made, "Runtime.evaluate", "{\"expression\":\"1\"}")? }
+            let at = c.tab.clone()
+            c.attach(made)?
+            pages.push((made.clone(), c.tab.clone()))
+            c.tab = at
+            made
+        },
+        "__close_page" => {
+            let _ = c.ask("Target.closeTarget", "{\"targetId\":$id}")?
+            pages = [p.clone() for p in pages if p.0 != target]
+            ""
+        },
+        "__viewport" => {
+            let t = prefs_of(s.browser_folder()).of_tab(target)
+            t.target = target.clone()
+            t.width = dig(args, ["width"]).as_u64() ?? 0
+            t.height = dig(args, ["height"]).as_u64() ?? 0
+            t.scale = dig(args, ["scale"]).as_f64() ?? 1.0
+            t.mobile = dig(args, ["mobile"]).as_bool() ?? false
+            if t.width == 0 || t.height == 0 { fail Failed { why: "setViewport needs width and height" } }
+            s.keep_tab(t)?
+            ""
+        },
+        "__responses" => {
+            let lines = std.text.lines(file_text(std.path.join(s.browser_folder(), "requests.jsonl")) ?? "")
+            let all: Vec<str> = []
+            let from = dig(args, ["count"]).as_u64() ?? 0
+            for k in from..lines.len() {
+                let r = std.json.decode<Fetched>(lines[k]) ?? continue
+                if r.tab == target && r.status > 0 { all.push(lines[k].clone()) }
+            }
+            "{\"seen\":${lines.len()},\"all\":[${std.text.join(all, ",")}]}"
+        },
+        "__body" => {
+            let v = s.order(target, "Network.getResponseBody", "{\"requestId\":${std.json.encode(text_at(args, "request_id"))}}")?
+            if dig(v, ["base64Encoded"]).as_bool() ?? false { std.text.from_utf8_lossy(std.enc.base64_decode_vec(std.bytes.of_str(text_at(v, "body")), .Standard) ?? []) } else { text_at(v, "body") }
+        },
+        _ => s.one_step(mut c, name, args)?,
+    }
 }
 
 /// One `tab.name(args)` of a script: the action of that name.
