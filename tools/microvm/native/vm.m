@@ -4,6 +4,8 @@
 #import <Virtualization/Virtualization.h>
 #include <poll.h>
 #include <sys/clonefile.h>
+#include <arpa/inet.h>
+#include <ifaddrs.h>
 #include <vmnet/vmnet.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -36,20 +38,42 @@ bool mv_clone(const uint8_t *from, size_t from_n, const uint8_t *to, size_t to_n
   return !clonefile(a, b, 0);
 }
 
+// Is an address of this Mac in this range of 256?
+static BOOL ours(uint32_t range) {
+  struct ifaddrs *all, *i;
+  if (getifaddrs(&all)) return NO;
+  BOOL found = NO;
+  for (i = all; i; i = i->ifa_next)
+    if (i->ifa_addr && i->ifa_addr->sa_family == AF_INET) found |= (ntohl(((struct sockaddr_in *)i->ifa_addr)->sin_addr.s_addr) & 0xffffff00) == range;
+  freeifaddrs(all);
+  return found;
+}
+
 // A network for this machine alone, behind the Mac's address. Copies of a machine
 // have the same hardware address, so they could not share one; and machines do
 // not see each other. Before macOS 26 there is only the shared one.
+// We choose the range, one of 10.213.x: each one that macOS chooses stays in its
+// list for good, and after some 190 no program gets a network any more.
 static VZNetworkDeviceAttachment *own_network(void) {
   if (@available(macOS 26.0, *)) {
-    vmnet_return_t status = VMNET_SUCCESS;
-    vmnet_network_configuration_ref how = vmnet_network_configuration_create(VMNET_SHARED_MODE, &status);
-    if (!how) return nil;
-    vmnet_network_ref network = vmnet_network_create(how, &status);
-    CFRelease(how);
-    if (!network) return nil;
-    VZNetworkDeviceAttachment *made = [[VZVmnetNetworkDeviceAttachment alloc] initWithNetwork:network];
-    CFRelease(network);
-    return made;
+    uint32_t first = arc4random_uniform(256);
+    for (uint32_t k = 0; k < 256; k++) {
+      uint32_t range = 0x0ad50000 | ((first + k) & 255) << 8;
+      if (ours(range)) continue;
+      // It is called the subnet address, but macOS takes it as the gateway: .1.
+      struct in_addr at = {htonl(range | 1)}, mask = {htonl(0xffffff00)};
+      vmnet_return_t status = VMNET_SUCCESS;
+      vmnet_network_configuration_ref how = vmnet_network_configuration_create(VMNET_SHARED_MODE, &status);
+      if (!how) return nil;
+      vmnet_network_ref network = NULL;
+      if (vmnet_network_configuration_set_ipv4_subnet(how, &at, &mask) == VMNET_SUCCESS) network = vmnet_network_create(how, &status);
+      CFRelease(how);
+      if (!network) continue; // Another machine has this range.
+      VZNetworkDeviceAttachment *made = [[VZVmnetNetworkDeviceAttachment alloc] initWithNetwork:network];
+      CFRelease(network);
+      return made;
+    }
+    return nil;
   }
   return [[VZNATNetworkDeviceAttachment alloc] init];
 }
