@@ -42,14 +42,31 @@ for p in bterm keep look; do
 done
 
 # keep hears of ended programs and resized windows through macOS's kqueue. Here a
-# program's end is still heard when its terminal closes.
+# resized window is heard through signalfd instead, and a program's end when its
+# terminal closes. Only the window that shows asks for resizes, and it starts no
+# programs afterwards, so the signal it holds back is inherited by none.
 python3 - <<'PY'
 import re
 p = "keep/wire.blood"
 s = open(p).read()
-for name, body in (("bell", "-1i32"), ("hush", "false")):
-    s = re.sub(rf"(priv fn {name}\(.*\{{\n)(?:    .*\n|\n)*?\}}\n", rf"\g<1>    {body}\n}}\n", s)
+bell = """    if number != 28u64 { return -1i32 }
+    let held = std.sys.SigSet { words: [0u64; 16] }
+    held.words[0u64] = 134217728u64
+    let was = std.sys.SigSet { words: [0u64; 16] }
+    let _ = std.sys.ProcSys.sigmask(0i32, mut held, mut was)
+    let got = try std.os.EpollSys.signalfd(-1i32, held, 2048i32 | 524288i32)
+    match got { .Ok(fd) => fd, .Err(_) => -1i32 }"""
+hush = """    let told = std.os.SignalfdSiginfo { words: [0u32; 32] }
+    let got = try std.os.EpollSys.signalfd_read(kq, mut told, 128u64)
+    got is .Ok(n) && n > 0i64"""
+for name, body, asks in (("bell", bell, "std.sys.ProcSys, std.os.EpollSys"), ("hush", hush, "std.os.EpollSys")):
+    s = re.sub(rf"(priv fn {name}\(.*needs \{{ )std\.os\.KqueueSys( \}}.*\{{\n)(?:    .*\n|\n)*?\}}\n", lambda m: m[1] + asks + m[2] + body + "\n}\n", s)
 open(p, "w").write(s)
+# Whoever provides the one provides the others.
+for p, line in (("keep/wire.blood", "pub bundle Keep = {"), ("keep/main.blood", "provide { std.os.Libc,")):
+    s = open(p).read()
+    s = s.replace(line, line + " std.sys.ProcSys, std.os.EpollSys,", 1)
+    open(p, "w").write(s)
 PY
 
 if [ -n "${1:-}" ]; then eval "$1"; exit; fi
