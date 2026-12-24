@@ -171,6 +171,16 @@ priv fn source_of(name: str) -> str needs { std.sys.Env, std.sys.Fs } {
     read ?? ""
 }
 
+/// A mount's place is absolute, clean and not `/`.
+priv fn mount_path(path: str) fails { Wrong } {
+    let clean = path.starts_with("/") && path.len() > 1 && !path.ends_with("/")
+    if clean {
+        let rest = path[1..path.len()].clone()
+        for part in std.text.split(rest, "/") { if part.is_empty() || part == "." || part == ".." { clean = false } }
+    }
+    if !clean { fail wrong("volume mount path \"$path\" must be absolute and clean") }
+}
+
 priv fn domain_of(s: Server) -> str { s.domain.clone() }
 
 pub fn rfc(seconds: i64) -> str { std.time.format_rfc3339(std.time.Timestamp { ns: seconds * 1_000_000_000 }) }
@@ -478,12 +488,26 @@ priv fn create(s: Server, mut c: Conn, r: Request) -> Reply needs { Serving } fa
         if policy_of(n, internet)? is .Some(p) { rules = .Some(p.clone()) }
     }
     let volume: Vec<str> = []
-    if ask.volumeMounts is .Some(all) { for m in all { volume.push("${m.name}:${m.path}") } }
+    let places: Vec<str> = []
+    if ask.volumeMounts is .Some(all) {
+        for m in all {
+            mount_path(m.path)?
+            if places.contains(m.path) { fail wrong("duplicate volume mount path ${m.path}") }
+            places.push(m.path.clone())
+            volume.push("${m.name}:${m.path}")
+        }
+    }
     let bucket: Vec<str> = []
     if ask.vmonS3Mounts is .Some(all) {
+        if all.len() > 8u64 { fail wrong("at most 8 vmonS3Mounts are supported") }
         for m in all {
+            mount_path(m.path)?
+            for other in places {
+                if m.path == other || m.path.starts_with("$other/") || other.starts_with("${m.path}/") { fail wrong("vmonS3Mounts path ${m.path} overlaps mount path $other") }
+            }
+            places.push(m.path.clone())
             let mode = match m.mode { "ro" => "ro", "overlay" => "overlay", "writeback" => "rw", _ => fail wrong("a bucket mount's mode is ro, overlay or writeback") }
-            if m.bucket.is_empty() || !m.path.starts_with("/") { fail wrong("a bucket mount has a bucket and an absolute path") }
+            if m.bucket.is_empty() { fail wrong("a bucket mount has a bucket") }
             bucket.push("s3://${m.bucket}/${m.prefix}:${m.path}:$mode")
         }
     }

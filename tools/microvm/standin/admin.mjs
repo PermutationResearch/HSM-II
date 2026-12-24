@@ -1977,6 +1977,27 @@ await step("an idle machine gives back memory, and has it again for work", async
     execSync("sudo rm -f /tmp/balloon");
   }
 });
+await step("the places of mounts are checked as vibemon checks them", async () => {
+  const refused = async (more, message) => {
+    const got = await api("POST", "/sandboxes", user, { templateID: "base", ...more });
+    assert.equal(got.status, 400, got.text);
+    assert.equal(got.json.message, message);
+  };
+  const at = (...paths) => ({ volumeMounts: paths.map((path) => ({ name: "v", path })) });
+  for (const path of ["data", "/", "/a/", "/a//b", "/a/../b"]) {
+    await refused(at(path), `volume mount path "${path}" must be absolute and clean`);
+  }
+  await refused(at("/a", "/a"), "duplicate volume mount path /a");
+  const bucket = (path) => ({ bucket: "b", prefix: "", path, mode: "ro" });
+  await refused(
+    { ...at("/a"), vmonS3Mounts: [bucket("/a/b")] },
+    "vmonS3Mounts path /a/b overlaps mount path /a",
+  );
+  await refused(
+    { vmonS3Mounts: Array.from({ length: 9 }, (_, i) => bucket(`/b${i}`)) },
+    "at most 8 vmonS3Mounts are supported",
+  );
+});
 await step("a snapshot of the disk alone is an image", async () => {
   const from = await Sandbox.create("base", { timeoutMs: 60_000 });
   const path = `/sandboxes/${from.sandboxId}`;
