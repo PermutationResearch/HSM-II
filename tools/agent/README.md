@@ -175,6 +175,10 @@ sums up, and takes rules and advice as a chat does. `task` of `config.json`:
 | `max_recursion_depth`                                                                                     | Generations of helpers; 1                                                                 |
 | `isolation_enabled`, `isolation_merge`, `isolation_commits`                                               | Writers in checkouts (on); `patch` or `branch`                                            |
 | `pending_jobs`                                                                                            | `handoff`: jobs a helper leaves running go to the chat; `block`: it waits for them        |
+| `enable_lsp`                                                                                              | `false` takes the language server from helpers                                            |
+| `cross_instance`                                                                                          | `message` also writes to another chat, `chat:NAME` (off)                                  |
+| `completion_probe`                                                                                        | Now and then a helper is asked how far it is, and `/crew` shows it; paid requests (off)   |
+| `prompt_cache_fanout`                                                                                     | Of a batch, the first helper gets its first word before the others start                  |
 | `peer_messaging`                                                                                          | Helpers have `message`, to the chat or to each other                                      |
 | `agent_idle_ttl_ms`, `max_idle_agents`                                                                    | How long a finished helper stays in memory (7 minutes), and how many (16)                 |
 | `auto_parallel`, `agent_prewalk_auto`                                                                     | The model `judge` of `models` says which parts can go at once, or which work to hand over |
@@ -183,6 +187,33 @@ sums up, and takes rules and advice as a chat does. `task` of `config.json`:
 
 A helper gets no MCP server unless `agent_mcp` names it, and only one that writes
 can use them.
+
+### Habits (`todo`, `autolearn`, `sharpshooter`)
+
+| Key                                   | What it does                                                                                                               |
+| ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `todo.enabled`                        | `false` takes the `todo` tool away                                                                                         |
+| `todo.eager`                          | `preferred` or `always`: the first question also asks for a list of steps                                                  |
+| `todo.reminders`, `todo.remindersMax` | A list left open is brought up again, 3 times at most                                                                      |
+| `todo.mid_run_nudges`                 | With reminders: a list left behind by 10 changes is mentioned. `capped` (3 times), `backoff`, `off`                        |
+| `todo.backend`                        | An extension that keeps the steps                                                                                          |
+| `autolearn.enabled`                   | `learn` and `manage_skill` are offered, and the model is told to use them                                                  |
+| `autolearn.auto_continue`             | After an answer that took `min_tool_calls` (5), a turn of at most `max_turns` (10) writes lessons down. It costs requests  |
+| `memory.kind: sharpshooter`           | Another name of `decisions`, set by `sharpshooter.interval_minutes`, `min_prompt_length`, `injection_token_limit`, `model` |
+
+### Summing up (`compaction`)
+
+| Key                           | What it does                                                                                                                 |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `method_order`                | A method that fails or is refused leaves the talk whole, and the next one tries. `/context` names what made the last summary |
+| `remote_streaming_v2_enabled` | OpenAI is first asked in the stream, keeping what was asked up to `v2_retained_message_budget` (on)                          |
+| `handoff_timeout_seconds`     | How long `handoff` may take (0: no limit)                                                                                    |
+| `async_enabled`               | The maker's summary is asked for at 80% of the threshold, and may go unused; a paid request (off)                            |
+| `auto_continue`               | After an answer that outgrew the room, sums up and tells the model to go on; paid requests (off)                             |
+
+What the model or the maker takes to sum up counts in the chat's cost and
+against `--budget`. `retry.first_event_seconds` also bounds the maker's summary,
+600 seconds without it.
 
 ### Tools
 

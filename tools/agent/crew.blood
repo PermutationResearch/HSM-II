@@ -473,7 +473,11 @@ pub fn Shop.hand_line(s: Shop, name: str) -> str needs { Machine } {
     let state = if at_work(folder) { "working" } else if st.state == "working" || st.state == "new" { "cut off" } else { st.state.clone() }
     let has = std.sys.Fs.exists(std.path.join(folder, "merged")) ?? false
     let last = ""
-    if state == "working" { for a in s.hand_steps(name, 1) { last = " · $a" } }
+    if state == "working" {
+        for a in s.hand_steps(name, 1) { last = " · $a" }
+        let estimate: Option<str> = try std.sys.Fs.read_text(std.path.join(folder, "estimate"))
+        if estimate is .Some(n) { last = " · ~$n%$last" }
+    }
     "$name  $state${if h.write { if has { ", merged" } else { ", writes" } } else { "" }}${if run_setting(s.root, "task", "show_resolved_model_badge") is .Some(v) && (v.as_bool() ?? false) && !h.model.is_empty() { "  [${h.model}]" } else { "" }}${if st.cost > 0.0 { ", $$${std.text.fmt_f64_fixed(st.cost, 3)}" } else { "" }}  ${one_line(h.what, 80)}$last"
 }
 
@@ -551,12 +555,13 @@ priv fn Hand.work_on(h: Hand, folder: str, me: str) needs { Machine, std.sys.Std
     // Jobs of one that works in the folder itself can go to the chat.
     let moves = (!h.write || h.direct) && set.word("", "task", "pending_jobs", "handoff") != "block"
     let below = Helpers { most: if h.deeper > 0 { limits.helpers(4) } else { 0 }, engine: h.engine, model: h.model.clone(), url: h.url.clone(), share: h.share / 2.0, me: me.clone(), think: h.effort.clone(), deeper: std.num.max(h.deeper, 1) - 1 }
-    let shop = Shop { root: std.sys.Fs.resolve(h.root)?, scratch: std.sys.Fs.resolve(scratch)?, network: h.network, log: std.path.join(desk, "log.jsonl"), looking: !h.write, web: h.web, tidy: limits.lsp && set.yes("chat", "tidy"), tools: h.tools.clone(), owner: if moves { h.owner } else { Posix.pid() }, servers: servers_for(desk, h.servers, by_kind(h.root, "agent_mcp", h.kind))?, helpers: below }
+    let shop = Shop { root: std.sys.Fs.resolve(h.root)?, scratch: std.sys.Fs.resolve(scratch)?, network: h.network, log: std.path.join(desk, "log.jsonl"), looking: !h.write, web: h.web, tidy: limits.lsp && set.yes("chat", "tidy"), tools: if limits.lsp { h.tools.clone() } else if h.tools.is_empty() { "-lsp" } else { "${h.tools},-lsp" }, owner: if moves { h.owner } else { Posix.pid() }, servers: servers_for(desk, h.servers, by_kind(h.root, "agent_mcp", h.kind))?, helpers: below }
     let how = ways_of(set)
     how.ceiling = h.ceiling.clone()
     how.apply_kind(set, h.root, h.kind)
     how.soft = match dig(limits.budgets, [if h.kind.is_empty() { "task" } else { h.kind.clone() }]).as_f64() { .Some(n) => n.to_u64(), .None => limits.soft }
     how.unannounced = !limits.notice
+    if set.value("task", "completion_probe") is .Some(v) && (v.as_bool() ?? false) { how.probe = set.number(-1.0, "task", "completion_probe_seconds", 120.0).to_u64() }
     let mind = Mind { engine: h.engine, model: h.model.clone(), url: h.url.clone(), rules: h.rules.clone(), desk: desk.clone(), me: me.clone(), how, think: h.effort.clone() }
     // What the chat loaded guards the helper, too.
     mind.room = mind.how.room.limit(mind.model, mind.choice()?.room, mind.room)
