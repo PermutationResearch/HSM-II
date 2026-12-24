@@ -84,6 +84,20 @@ pub fn Shop.headless(s: Shop, headed: Option<bool>) -> bool needs { std.sys.Fs, 
     match settings(s.root, "")?.value("browser", "headless") { .Some(v) => v.as_bool() ?? true, .None => true }
 }
 
+/// `/browser`: whether our Chrome shows its window, or the person's word on
+/// it. A browser that runs is ended, so the next call starts it the new way.
+pub fn Shop.browser_order(s: Shop, word: str) -> str needs { Machine, std.sys.Stdio } fails { Failed } {
+    match word {
+        "visible" | "headless" => {
+            try { let _ = configure("browser.headless", "${word == "headless"}", false)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write the settings: ${kind.message()}" }, Failed { why } => fail Failed { why } }
+            s.quit_browser()?
+        },
+        "" | "status" => {},
+        _ => fail Failed { why: "it is /browser visible, headless or status" },
+    }
+    "the browser's window is ${if s.headless(.None)? { "hidden" } else { "shown" }}"
+}
+
 /// Whether the browser that was started shows no window.
 pub fn Shop.runs_hidden(s: Shop) -> bool needs { std.sys.Fs } { !(file_text(std.path.join(s.browser_folder(), "rule")) ?? "").ends_with("false") }
 

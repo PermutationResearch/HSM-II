@@ -158,7 +158,7 @@ priv fn devtools(text: str) -> Option<str> {
     .Some("ws://127.0.0.1:${lines[1]}${lines[2]}")
 }
 
-priv fn Shop.quit_browser(s: Shop) needs { Machine } fails { Failed } {
+pub fn Shop.quit_browser(s: Shop) needs { Machine } fails { Failed } {
     let folder = s.browser_folder()
     try { std.sys.Fs.write_atomic(std.path.join(folder, "stop"), "")? } catch { std.sys.IoError { .. } => return }
     let until = std.sys.Clock.wall().ns + 5_000_000_000

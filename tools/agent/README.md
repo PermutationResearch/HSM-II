@@ -668,25 +668,25 @@ redirects, frames, scripts and sockets too: `--web` reaches the web and never
 this computer or its network; `--network local` reaches only those; `all`
 reaches everything. Only `http`, `https`, `data:` and `about:blank` are opened.
 
-| Setting                   |                                                                           |
-| ------------------------- | ------------------------------------------------------------------------- |
-| `browser.enabled`         | `false` takes the tool away                                               |
-| `browser.path`            | The program, if not found (`$CHROME_BIN` or `$PUPPETEER_EXECUTABLE_PATH`) |
-| `browser.headless`        | `false` shows the window; `open` with `headed` says otherwise             |
-| `browser.args`            | More words for the program                                                |
-| `browser.attach`          | Such as `http://127.0.0.1:9222`, see below                                |
-| `browser.cdpUrl`          | A debugging address an `open` that names no browser goes to               |
-| `browser.relay`           | `true` lets it reach your own Chrome, and new tabs go there               |
-| `browser.relayUrl`        | A relay elsewhere, instead of the one found on this computer              |
-| `browser.relayBrowser`    | `auto`, `chrome`, `chromium`, `edge` or `brave`, for `browser-relay`      |
-| `browser.webkit`          | `true`: new tabs are in a WebKit, see below                               |
-| `browser.webkitPath`      | Its WebDriver, or the folder that holds it                                |
-| `browser.cmux`            | `true`: inside cmux, new tabs are its browser                             |
-| `browser.freezeOnTurnEnd` | `true`: our hidden tabs stop running between turns                        |
-| `browser.idleCloseSec`    | 1800: a tab unused that long is closed; 0 never                           |
-| `browser.screenshotDir`   | Where every picture of a page is also kept                                |
-| `browser.apps`            | Paths of programs, such as Electron apps, to start                        |
-| `browser.appArgs`         | More words for those                                                      |
+| Setting                   |                                                                                    |
+| ------------------------- | ---------------------------------------------------------------------------------- |
+| `browser.enabled`         | `false` takes the tool away                                                        |
+| `browser.path`            | The program, if not found (`$CHROME_BIN` or `$PUPPETEER_EXECUTABLE_PATH`)          |
+| `browser.headless`        | `false` shows the window (`/browser visible`); `open` with `headed` says otherwise |
+| `browser.args`            | More words for the program                                                         |
+| `browser.attach`          | Such as `http://127.0.0.1:9222`, see below                                         |
+| `browser.cdpUrl`          | A debugging address an `open` that names no browser goes to                        |
+| `browser.relay`           | `true` lets it reach your own Chrome, and new tabs go there                        |
+| `browser.relayUrl`        | A relay elsewhere, instead of the one found on this computer                       |
+| `browser.relayBrowser`    | `auto`, `chrome`, `chromium`, `edge` or `brave`, for `browser-relay`               |
+| `browser.webkit`          | `true`: new tabs are in a WebKit, see below                                        |
+| `browser.webkitPath`      | Its WebDriver, or the folder that holds it                                         |
+| `browser.cmux`            | `true`: inside cmux, new tabs are its browser                                      |
+| `browser.freezeOnTurnEnd` | `true`: our hidden tabs stop running between turns                                 |
+| `browser.idleCloseSec`    | 1800: a tab unused that long is closed; 0 never                                    |
+| `browser.screenshotDir`   | Where every picture of a page is also kept                                         |
+| `browser.apps`            | Paths of programs, such as Electron apps, to start                                 |
+| `browser.appArgs`         | More words for those                                                               |
 
 An `open` that names no `app` takes the first of these that the settings ask for:
 the relay, `cdpUrl`, cmux, WebKit, our own Chrome. The relay, `cdpUrl` and cmux

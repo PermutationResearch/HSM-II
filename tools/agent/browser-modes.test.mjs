@@ -338,3 +338,11 @@ test("browser-relay chill starts the named browser without its warning", async (
   for (let k = 0; k < 100 && !existsSync(log); k++) await wait(50);
   assert.match(readFileSync(log, "utf8"), /--silent-debugger-extension-api --restore-last-session/);
 });
+
+test("/browser shows and hides the window", async (t) => {
+  const l = await lab(t, []);
+  const said = await l.pipe("/browser\n/browser visible\n/browser headless\n/browser off\n");
+  assert.match(said.out, /window is hidden[\s\S]*window is shown[\s\S]*window is hidden/);
+  assert.match(said.out + said.err, /visible, headless or status/);
+  assert.match(readFileSync(join(l.root, "config/config.json"), "utf8"), /"headless": ?true/);
+});
