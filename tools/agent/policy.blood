@@ -1,0 +1,296 @@
+namespace agent
+
+// omp's rules for what a call may do: `bashInterceptor` (use the tool, not the
+// command), `bash.patterns`, `bash.gitGuard`, `tools.approval`,
+// `tools.approvalMode`, `tools.restrictedFolders` and `toolInterceptor`.
+
+/// A program's or setting's pattern; none if it is not one.
+priv fn hits(pattern: str, text: str) -> bool { match matcher_of(pattern) { .Some(m) => regex.is_match(m, text), .None => false } }
+
+/// Spaces and line breaks in a row count as one space.
+priv fn one_spaced(text: str) -> str {
+    let words: Vec<str> = []
+    for w in std.text.split(std.text.replace(std.text.replace(text, "\n", " "), "\t", " "), " ") { if !w.is_empty() { words.push(w.clone()) } }
+    std.text.join(words, " ")
+}
+
+/// The commands of a line that stand between `&&`, `||`, `;`, `|`, `&` and line
+/// breaks outside quotes. With `piped`, one that reads another's output is
+/// left out.
+pub fn flat_commands(line: str, piped: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    let quote: u8 = 0
+    let into = false
+    let k: u64 = 0
+    while k <= line.len() {
+        let b: u8 = if k < line.len() { line.byte(k) } else { 10 }
+        if k < line.len() && b == 92 && quote != 39 { k += 2; continue }
+        if quote != 0 { if b == quote { quote = 0 }; if k < line.len() { k += 1; continue } }
+        if b == 34 || b == 39 { quote = b; k += 1; continue }
+        // `>&` and `&>` redirect; they do not end a command.
+        let redirect = b == 38 && (k > 0 && (line.byte(k - 1) == 62 || line.byte(k - 1) == 60) || k + 1 < line.len() && line.byte(k + 1) == 62)
+        if (b == 10 || b == 59 || b == 124 || b == 38) && !redirect {
+            let part = std.text.trim(line[from..std.num.min(k, line.len())])
+            let empty = part.is_empty()
+            if !empty && !(into && !piped) { out.push(part) }
+            let double = k + 1 < line.len() && line.byte(k + 1) == b && b != 10
+            if !empty || b == 124 { into = b == 124 && !double }
+            k += if double { 2 } else { 1 }
+            from = k
+            continue
+        }
+        k += 1
+    }
+    out
+}
+
+/// A command without its leading `NAME=value` words.
+priv fn without_assignments(command: str, only: [str], any: bool) -> str {
+    let rest = std.text.trim(command)
+    while true {
+        let at: Option<u64> = try std.text.find(rest, " ")
+        let k = at ?? break
+        let word = rest[0..k].clone()
+        let eq: Option<u64> = try std.text.find(word, "=")
+        let e = eq ?? break
+        if e == 0 || !(any || one_of(only, word[0..e])) || word.contains("$$(") || word.contains("`") { break }
+        rest = std.text.trim(rest[k + 1..rest.len()])
+    }
+    rest
+}
+
+priv struct Detour { pattern: str, tool: str, message: str }
+
+/// omp's usual routes, in patterns without look-arounds.
+priv fn usual_routes() -> Vec<Detour> {
+    [
+        Detour { pattern: r"^\s*((head|tail|less|more)\s+|cat\s+[^<>]*$)", tool: "read", message: "Use the `read` tool instead of cat/head/tail. It provides better context and handles binary files." },
+        Detour { pattern: r"^\s*(grep|rg|ripgrep|ag|ack)\s+", tool: "grep", message: "Use the `code_grep` tool instead of grep/rg. It respects .gitignore and provides structured output." },
+        Detour { pattern: r"^\s*(find|fd|locate)\s+.*(-name|-iname|-type|--type|-glob)", tool: "glob", message: "Use the `glob` tool instead of find/fd. It respects .gitignore and is faster for glob patterns." },
+        Detour { pattern: r"^\s*sed\s+(-i|--in-place)", tool: "edit", message: "Use the `edit` tool instead of sed -i. It provides diff preview and fuzzy matching." },
+        Detour { pattern: r"^\s*perl\s+(-[A-Za-z0-9]*\s+)*-[A-Za-z0-9]*i", tool: "edit", message: "Use the `edit` tool instead of perl -i. It provides diff preview and fuzzy matching." },
+        Detour { pattern: r"^\s*awk\s+.*-i\s+inplace", tool: "edit", message: "Use the `edit` tool instead of awk -i inplace. It provides diff preview and fuzzy matching." },
+        Detour { pattern: r#"^\s*(echo\s|printf\s|cat\s*(<<|>))([^|>]|"[^"]*"|'[^']*')*(^|[^0-9&|>])>{1,2}\s*[^&>\s/]"#, tool: "write", message: "Use the `write` tool instead of echo/cat redirection. It handles encoding and provides confirmation." },
+        Detour { pattern: r"^\s*((bun|npm|pnpm|yarn)\s+(run\s+)?(dev|start)(\s|$)|(vite|next\s+dev|nuxt\s+dev|nodemon|lldb|gdb|tail\s+-f)(\s|$))", tool: "bash", message: "Use `bash` with `background` and `name` for services and watchers; `job` shows their output." },
+        Detour { pattern: r"^\s*((bun|npm|pnpm|yarn)\s+(run\s+)?\S+|cargo\s+watch|watchexec|pytest|vitest|jest|tsc)(.|\n)*(--watch|-w)(\s|$)", tool: "bash", message: "Use `bash` with `background` and `name` for watch mode so its output and lifecycle stay managed." },
+    ]
+}
+
+/// The entries of a list that hold here: one with `path`, `paths`, `pathPrefix`
+/// or `pathPrefixes` counts only in or under those, and may hold a list.
+priv fn here(all: [std.json.Value], root: str, list: str, mut out: Vec<std.json.Value>) needs { std.sys.Env } {
+    for e in all {
+        let paths: Vec<str> = []
+        for key in ["path", "paths", "pathPrefix", "pathPrefixes"] {
+            let v = dig(e, [key.clone()])
+            if v.as_str() is .Some(t) { paths.push(t.clone()) }
+            for x in parts_of(v) { if x.as_str() is .Some(t) { paths.push(t.clone()) } }
+        }
+        if paths.is_empty() {
+            let named = names_in(e)
+            if !(named.contains("path") || named.contains("paths") || named.contains("pathPrefix") || named.contains("pathPrefixes")) { out.push(e.clone()) }
+            continue
+        }
+        let inside = false
+        for p in paths { let at = full_path(p, root); if root == at || root.starts_with("$at/") { inside = true } }
+        if !inside { continue }
+        if !(dig(e, ["match"]) is .Null) || !(dig(e, ["pattern"]) is .Null) || !(dig(e, ["question"]) is .Null) { out.push(e.clone()) }
+        for key in [list.clone(), "values", "items"] { here(parts_of(dig(e, [key.clone()])), root, list, mut out) }
+    }
+}
+
+/// `~/x`, `/x` or a path from the project, without `.` and `..`.
+pub fn full_path(path: str, root: str) -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? "/"
+    let joined = if path == "~" { home } else if path.starts_with("~/") { "$home/${path[2..path.len()]}" } else if path.starts_with("/") { path.clone() } else { "$root/$path" }
+    let parts: Vec<str> = []
+    for p in std.text.split(joined, "/") {
+        if p.is_empty() || p == "." { continue }
+        if p == ".." { if !parts.is_empty() { parts.truncate(parts.len() - 1) }; continue }
+        parts.push(p.clone())
+    }
+    "/${std.text.join(parts, "/")}"
+}
+
+/// A list of rules: those the project adds come first, where `keep` lets one.
+priv fn Shop.rules_of(s: Shop, group: str, key: str) -> (Vec<std.json.Value>, Vec<std.json.Value>) needs { std.sys.Fs, std.sys.Env } {
+    let own: Vec<std.json.Value> = []
+    let theirs: Vec<std.json.Value> = []
+    let set = settings(s.root, "") ?? return (own, theirs)
+    here(set.project_list(group, key), s.root, key, mut theirs)
+    if set.part(group, key) is .Some(v) { here(parts_of(v), s.root, key, mut own) }
+    (theirs, own)
+}
+
+/// Which tool a route names, as this program calls it.
+priv fn Shop.has_tool(s: Shop, name: str) -> bool needs { std.sys.Fs, std.sys.Env } {
+    let ours = if name == "grep" { "code_grep" } else { name.clone() }
+    s.may_use(ours) && !s.switched_off().contains(ours)
+}
+
+/// `bashInterceptor`: refuses a command that has a tool of its own.
+priv fn Shop.intercepted(s: Shop, line: str) needs { std.sys.Fs, std.sys.Env } fails { Failed } {
+    if !knob_on(s.root, "bashInterceptor", "enabled", false) { return }
+    let (theirs, own) = s.rules_of("bashInterceptor", "patterns")
+    let routes: Vec<Detour> = []
+    for r in theirs { routes.push(Detour { pattern: text_at(r, "pattern"), tool: text_at(r, "tool"), message: text_at(r, "message") }) }
+    for r in own { routes.push(Detour { pattern: text_at(r, "pattern"), tool: text_at(r, "tool"), message: text_at(r, "message") }) }
+    if knob(s.root, "bashInterceptor", "patterns") is .None { for r in usual_routes() { routes.push(Detour { pattern: r.pattern.clone(), tool: r.tool.clone(), message: r.message.clone() }) } }
+    let tries: Vec<str> = [line.clone()]
+    for c in flat_commands(line, false) { tries.push(c.clone()); tries.push(without_assignments(c, [], true)) }
+    for r in routes {
+        if !s.has_tool(r.tool) { continue }
+        for t in tries { if hits(r.pattern, t) { fail Failed { why: "Blocked: ${r.message}\n\nOriginal command: $line" } } }
+    }
+}
+
+priv fn glob_fits_line(pattern: str, command: str) -> bool { fits(one_spaced(pattern), one_spaced(command)) }
+
+/// The first rule that fits one command, and what it says.
+priv fn judged(rules: [std.json.Value], command: str, envs: [str]) -> str {
+    for r in rules {
+        let way = text_at(r, "approval")
+        let names: Vec<str> = [e.clone() for e in envs]
+        for x in parts_of(dig(r, ["env"])) { names.push(x.as_str() ?? "") }
+        // A restriction holds whatever stands before the command.
+        let forms: Vec<str> = if way == "allow" { [without_assignments(command, names, false)] } else { [command.clone(), without_assignments(command, [], true)] }
+        for f in forms { if glob_fits_line(text_at(r, "match"), f) { return way } }
+    }
+    ""
+}
+
+/// `bash.patterns` on a command line: `deny`, `prompt`, `allow` or nothing.
+priv fn Shop.bash_rules(s: Shop, line: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    let (theirs, own) = s.rules_of("bash", "patterns")
+    // A project may only forbid and ask more, never allow.
+    let rules: Vec<std.json.Value> = [r.clone() for r in theirs if text_at(r, "approval") != "allow"]
+    for r in own { rules.push(r.clone()) }
+    if rules.is_empty() { return "" }
+    let envs: Vec<str> = []
+    if knob(s.root, "bash", "allowedEnvVars") is .Some(v) { for x in parts_of(v) { envs.push(x.as_str() ?? "") } }
+    let parts = flat_commands(line, true)
+    if judged(rules, line, envs) == "deny" { return "deny" }
+    let ask = judged(rules, line, envs) == "prompt"
+    for c in parts {
+        let way = judged(rules, c, envs)
+        if way == "deny" { return "deny" }
+        if way == "prompt" { ask = true }
+    }
+    if ask { return "prompt" }
+    let plain = !line.contains("$$") && !line.contains("`") && !line.contains("(") && !line.contains(">") && !line.contains("<")
+    if parts.len() == 1 && std.text.trim(line) == parts[0] && plain { return if judged(rules, line, envs) == "allow" { "allow" } else { "" } }
+    // Several commands: only a chain of `&&`, and only where that is wanted.
+    let rest = std.text.replace(line, "&&", "")
+    if !plain || !knob_on(s.root, "bash", "allowCompoundCommands", false) || rest.contains("&") || rest.contains("|") || rest.contains(";") || rest.contains("\n") { return "" }
+    for c in parts { if judged(rules, c, envs) != "allow" { return "" } }
+    "allow"
+}
+
+priv const MOVES: str = r"^git(\s+-[cC]\s+\S+|\s+--\S+)*\s+(stash($|\s+[^lsc]|\s+(clear|store))|reset($|.*\s(--hard|--merge|--keep|--soft|HEAD[~^]|[0-9a-f]{7,40}))|switch(\s|$)|checkout(\s|$)|commit\s.*--amend|clean(\s|$))"
+priv const STARTS: str = r"^git(\s+-[cC]\s+\S+|\s+--\S+)*\s+(rebase|merge|pull|cherry-pick|revert)(\s|$)"
+
+/// `bash.gitGuard`: in a repository's main checkout, which several agents may
+/// share, nothing may move or discard work.
+priv fn Shop.git_guard(s: Shop, line: str) needs { std.sys.Fs, std.sys.Env } fails { Failed } {
+    if !knob_on(s.root, "bash", "gitGuard", false) { return }
+    // In a linked worktree `.git` is a file.
+    let at = std.path.join(s.root, ".git/HEAD")
+    if !(std.sys.Fs.exists(at) ?? false) { return }
+    for c in flat_commands(line, true) {
+        let command = one_spaced(without_assignments(c, [], true))
+        let dry = command.contains(" --dry-run") || command.contains(" -n") && command.contains("clean")
+        let moves = hits(MOVES, command) && !dry
+        let starts = hits(STARTS, command) && !command.contains(" --continue") && !command.contains(" --abort") && !command.contains(" --skip") && !command.contains(" --quit")
+        if moves || starts { fail Failed { why: "Blocked by bash.gitGuard: `$command` would move or discard work in the shared main checkout. Work in a worktree of your own (`git worktree add`), or ask the person" } }
+    }
+}
+
+/// The paths a call names.
+priv fn paths_in(name: str, v: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    for key in ["path", "to", "rename", "pattern"] {
+        let t = text_at(v, key)
+        if !t.is_empty() && (key != "pattern" || name == "glob") { out.push(t) }
+    }
+    let patch = if name == "apply_patch" { text_at(v, "patch") } else { text_at(v, "input") }
+    for l in std.text.lines(patch) {
+        for head in ["*** Update File: ", "*** Add File: ", "*** Delete File: ", "*** Move to: ", "@@:open ", "MV "] { if l.starts_with(head) { out.push(std.text.trim(l[head.len()..l.len()])) } }
+        if l.starts_with("[") && l.ends_with("]") { out.push(l[1..std.text.find(l, "#") ?? (l.len() - 1)].clone()) }
+    }
+    if name == "bash" { for w in std.text.split(one_spaced(text_at(v, "command")), " ") { let t = std.text.trim_matches(w, "\"'"); if t.contains("/") || t.starts_with("~") { out.push(t) } } }
+    out
+}
+
+/// `tools.restrictedFolders`: whether the call touches one of them.
+priv fn Shop.restricted(s: Shop, name: str, v: std.json.Value) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    let set = settings(s.root, "") ?? return .None
+    let all: Vec<str> = []
+    for x in set.project_list("tools", "restrictedFolders") { all.push(x.as_str() ?? "") }
+    if set.part("tools", "restrictedFolders") is .Some(list) { for x in parts_of(list) { all.push(x.as_str() ?? "") } }
+    if all.is_empty() { return .None }
+    let used = paths_in(name, v)
+    if name == "bash" || name == "glob" || name == "code_grep" { used.push(".") }
+    for folder in all {
+        if folder.is_empty() { continue }
+        let top = full_path(folder, s.root)
+        for p in used { let at = full_path(p, s.root); if at == top || at.starts_with("$top/") { return .Some(folder.clone()) } }
+    }
+    .None
+}
+
+priv fn name_fits(wanted: std.json.Value, name: str) -> bool {
+    if wanted is .Null { return true }
+    let all: Vec<str> = [x.as_str() ?? "" for x in parts_of(wanted)]
+    if wanted.as_str() is .Some(t) { all.push(t.clone()) }
+    for w in all { if fits(w, name) || w == "grep" && name == "code_grep" { return true } }
+    false
+}
+
+/// `toolInterceptor.rules` with a `pattern`. A rule with a `question` needs a
+/// model to judge it and lets the call through, as omp does without one.
+priv fn Shop.tool_rules(s: Shop, name: str, v: std.json.Value, input: str, way: str) needs { std.sys.Fs, std.sys.Env } fails { Failed } {
+    if !knob_on(s.root, "toolInterceptor", "enabled", false) { return }
+    let (theirs, own) = s.rules_of("toolInterceptor", "rules")
+    let rules = theirs
+    for r in own { rules.push(r.clone()) }
+    let text = if name == "bash" { text_at(v, "command") } else if name == "eval" { text_at(v, "code") } else { input.clone() }
+    for r in rules {
+        let message = text_at(r, "message")
+        if message.is_empty() || !(dig(r, ["question"]) is .Null) || !name_fits(dig(r, ["tools"]), name) { continue }
+        if text_at(r, "whenPolicy") == "prompt" && way == "allow" { continue }
+        let other = text_at(r, "suggestedTool")
+        if !other.is_empty() && !s.has_tool(other) { continue }
+        let flags = text_at(r, "flags")
+        let pattern = text_at(r, "pattern")
+        if !pattern.is_empty() && hits(if flags.contains("i") { "(?i)$pattern" } else { pattern }, text) { fail Failed { why: "$message${if other.is_empty() { "" } else { " (use `$other`)" }}" } }
+    }
+}
+
+/// Fails for a call the settings forbid. Else `prompt` when the person must be
+/// asked, `allow` when a rule lets it go unasked, or nothing.
+pub fn Shop.ruled(s: Shop, name: str, input: str) -> str needs { Machine } fails { Failed } {
+    let v = std.json.Value.parse(input) ?? std.json.Value.Null
+    let line = if name == "bash" { text_at(v, "command") } else { "" }
+    if !line.is_empty() {
+        s.intercepted(line)?
+        s.git_guard(line)?
+    }
+    let way = if line.is_empty() { "" } else { s.bash_rules(line) }
+    if way == "deny" { fail Failed { why: "Blocked: bash.patterns does not allow `${clip(line, 300)}`" } }
+    let set = settings(s.root, "")?
+    let tool = if name == "code_grep" { "grep" } else { name.clone() }
+    let own = match set.part("tools", "approval") { .Some(m) => text_at(m, tool), .None => "" }
+    if own == "deny" { fail Failed { why: "Blocked: tools.approval does not allow $tool" } }
+    s.tool_rules(name, v, input, way)?
+    if s.restricted(name, v) is .Some(folder) { return "prompt:$folder is in tools.restrictedFolders" }
+    if way == "prompt" || own == "prompt" { return "prompt" }
+    if way == "allow" || own == "allow" { return "allow" }
+    ""
+}
+
+/// `tools.approvalMode`, where it asks more than the mode of this run.
+pub fn Shop.asking(s: Shop, given: Asking) -> Asking needs { std.sys.Fs, std.sys.Env } {
+    let set: Asking = match knob_word(s.root, "tools", "approvalMode", "yolo") { "write" => .Changes, "always-ask" | "always-ask-cached" => .Always, _ => .Never }
+    if given is .Always || set is .Always { .Always } else if given is .Changes || set is .Changes { .Changes } else { .Never }
+}

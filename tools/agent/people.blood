@@ -358,27 +358,33 @@ pub fn Shop.permit(s: Shop, name: str, input: str) needs { Machine } fails { Fai
     let line = if name == "bash" || name == "ssh" { text_at(v, "command") } else { "" }
     let parts = commands_in(line)
     for p in l.deny { for c in parts { if fits(p, c) { fail Failed { why: "Blocked: the settings do not allow `$c`" } } } }
-    let must = false
+    let rule = s.ruled(name, input)?
+    let must = rule.starts_with("prompt")
     for p in l.ask { for c in parts { if fits(p, c) { must = true } } }
     if !must {
-        if l.mode is .Never || l.mode is .Changes && (one_of(HARMLESS, name) || name == "crew" && only_looks(input)) { return }
+        if rule == "allow" { return }
+        let mode = s.asking(l.mode)
+        if mode is .Never || mode is .Changes && (one_of(HARMLESS, name) || name == "crew" && only_looks(input)) { return }
         if !parts.is_empty() {
             let free = true
             for c in parts { if !fits_any(l.allow, c) && !fits_any(l.given, c) { free = false } }
             if free { return }
         } else if l.allow.contains(name) || l.given.contains(name) { return }
     }
-    let shown = if name == "bash" { "Run: $line" } else if name == "ssh" { "Run on ${text_at(v, "host")}: $line" } else { "$name ${clip(if text_at(v, "path").is_empty() { input } else { text_at(v, "path") }, 600)}" }
+    let shown: str = if name == "bash" { "Run: $line" } else if name == "ssh" { "Run on ${text_at(v, "host")}: $line" } else { "$name ${clip(if text_at(v, "path").is_empty() { input } else { text_at(v, "path") }, 600)}" }
+    if rule.starts_with("prompt:") { shown.push(" (${rule[7..rule.len()]})") }
     let given: Option<str> = if Person.there() { ext_approval(s.desk(), name, input, shown)? } else { .None }
     let said = match given { .Some(a) => a.clone(), .None => Person.ask(Ask { kind: "allow", text: shown, approval: Addons.noted("asking") }) ?? fail Failed { why: "Not done: this needs the person's leave, and there is nobody to give it" } }
     let word = std.text.lower(std.text.trim(said))
     if given is .None && Person.there() { ext_approved(s.desk(), name, input, word == "y" || word == "yes" || word == "a" || word == "always")? }
     if word == "y" || word == "yes" { return }
-    if word == "a" || word == "always" {
+    // A restricted folder is asked about every time.
+    if (word == "a" || word == "always") && !rule.starts_with("prompt:") {
         if parts.is_empty() { l.given.push(name.clone()) } else { for c in parts { if !l.given.contains(c) { l.given.push(c.clone()) } } }
         s.keep_leaves(l)?
         return
     }
+    if word == "a" || word == "always" { return }
     fail Failed { why: "The person did not allow this${if word.is_empty() || word == "n" || word == "no" { "" } else { ". They said: $said" }}" }
 }
 

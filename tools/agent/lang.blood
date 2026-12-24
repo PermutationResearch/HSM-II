@@ -1,17 +1,19 @@
 namespace agent
 
-pub const LANG_TOOL: str = r#",{"name":"lsp","description":"Ask the language server of a file about code, by meaning and not by text: where a name is defined, implemented or used, its type and documentation (hover), the names in a file (symbols) or in the project (find), what is wrong (diagnostics). It can also rename a name everywhere, tidy a file (format), and list quick fixes and do one (actions with `pick`). Say where with `path` and `symbol`, and `line` if the name occurs more than once.","inputSchema":{"type":"object","required":["action","path"],"properties":{"action":{"type":"string","enum":["definition","implementation","type","references","hover","symbols","find","diagnostics","rename","format","actions"]},"path":{"type":"string"},"symbol":{"type":"string"},"line":{"type":"integer"},"to":{"type":"string","description":"The new name"},"pick":{"type":"integer"}}}}"#
+pub const LANG_TOOL: str = r#",{"name":"lsp","description":"Ask the language server of a file about code, by meaning and not by text: where a name is defined, implemented or used, its type and documentation (hover), the names in a file (symbols) or in the project (find), what is wrong (diagnostics). It can also rename a name everywhere, tidy a file (format), list quick fixes and do one (code_actions with `pick`), move a file and its imports (rename_file), check the whole project (diagnostics with path `*`), and see or restart servers (status, reload, capabilities, request). Say where with `path` and `symbol`, and `line` if the name occurs more than once.","inputSchema":{"type":"object","required":["action"],"properties":{"action":{"type":"string","enum":["definition","implementation","type_definition","references","hover","symbols","find","diagnostics","rename","rename_file","format","code_actions","status","reload","capabilities","request"]},"path":{"type":"string"},"symbol":{"type":"string"},"line":{"type":"integer"},"to":{"type":"string","description":"The new name, or for rename_file the new path"},"pick":{"type":"integer"},"timeout":{"type":"number","description":"Seconds, 5 to 300"},"method":{"type":"string"},"params":{"type":"string","description":"JSON"}}}}"#
 
 @derive(std.Json)
-priv struct LangCall { action: str, path: str, symbol: str = "", line: u64 = 0, to: str = "", pick: u64 = 0 }
+priv struct LangCall { action: str, path: str = "", symbol: str = "", line: u64 = 0, to: str = "", pick: u64 = 0, timeout: f64 = 0.0 }
 
 /// Starts what is installed for a kind of file; that of the project first.
 priv const LANGUAGES: str = r#"has() { command -v "$1" >/dev/null 2>&1; }
 own() { d=$PWD/$(dirname -- "$2"); while :; do [ -x "$d/node_modules/.bin/$1" ] && { shift 2; exec "$d/node_modules/.bin/$n" "$@"; }; [ "$d" = "$PWD" ] || [ "$d" = / ] && return; d=$(dirname -- "$d"); done; }
 export DENO_DIR="$TMPDIR/deno"
+venv=.venv/bin
+[ "$3" = path ] && { own() { :; }; venv=/nonexistent; }
 case $1 in
 ts) for n in typescript-language-server vtsls; do own $n "$2" --stdio; has $n && exec $n --stdio; done; has deno && exec deno lsp; w="typescript-language-server or deno" ;;
-py) for n in pyright-langserver basedpyright-langserver; do own $n "$2" --stdio; [ -x ".venv/bin/$n" ] && exec ".venv/bin/$n" --stdio; has $n && exec $n --stdio; done; [ -x .venv/bin/pylsp ] && exec .venv/bin/pylsp; has pylsp && exec pylsp; has ruff && exec ruff server; w="pyright, pylsp or ruff" ;;
+py) for n in pyright-langserver basedpyright-langserver; do own $n "$2" --stdio; [ -x "$venv/$n" ] && exec "$venv/$n" --stdio; has $n && exec $n --stdio; done; [ -x $venv/pylsp ] && exec $venv/pylsp; has pylsp && exec pylsp; has ruff && exec ruff server; w="pyright, pylsp or ruff" ;;
 rs) has rust-analyzer && exec rust-analyzer; w=rust-analyzer ;;
 go) has gopls && exec gopls; w=gopls ;;
 c) has clangd && exec clangd --log=error; w=clangd ;;
@@ -21,7 +23,7 @@ esac
 echo "no language server for this is installed: $w" >&2; exit 3"#
 
 /// The server a file belongs to, and what it calls the language.
-priv fn Shop.language(s: Shop, path: str) -> (str, str) needs { std.sys.Fs, std.sys.Env } fails { Failed } {
+pub fn Shop.language(s: Shop, path: str) -> (str, str) needs { std.sys.Fs, std.sys.Env } fails { Failed } {
     if s.set_server("lsp", path) is .Some(x) { return (x.0, x.2) }
     let end = std.text.lower(path[(std.text.rfind(path, ".") ?? path.len())..path.len()])
     match end {
@@ -150,7 +152,7 @@ priv fn mended(text: str, edits: [std.json.Value]) -> str {
 pub fn Shop.inside(s: Shop, path: str) -> str { if path.starts_with("${s.root}/") { path[s.root.len() + 1..path.len()].clone() } else { path.clone() } }
 
 /// Shows a server a file as it is now.
-priv fn Shop.present(s: Shop, mut p: Peer, path: str, kind: str) -> str needs { Machine } fails { Failed } {
+pub fn Shop.present(s: Shop, mut p: Peer, path: str, kind: str) -> str needs { Machine } fails { Failed } {
     let text = s.text_of(path)?
     let uri = file_uri(if path.starts_with("/") { path.clone() } else { std.path.join(s.root, path) })
     match p.open.get_cloned(uri) {
@@ -166,15 +168,15 @@ priv fn Shop.present(s: Shop, mut p: Peer, path: str, kind: str) -> str needs { 
 }
 
 /// The place of the server for a file, started if it is not there yet.
-priv fn Outside.speaker(mut o: Outside, s: Shop, path: str) -> u64 needs { Machine } fails { Failed } {
+pub fn Outside.speaker(mut o: Outside, s: Shop, path: str) -> u64 needs { Machine } fails { Failed } {
     let (which, _) = s.language(path)?
     for k in 0..o.peers.len() { if o.peers[k].name == "the $which server" { return k } }
     let set = s.set_server("lsp", path)
-    let p = match set { .Some(x) => s.peer("the $which server", "exec \"$$@\"", x.1)?, .None => s.peer("the $which server", LANGUAGES, [which, path.clone()])? }
+    let p = match set { .Some(x) => s.peer("the $which server", "exec \"$$@\"", x.1)?, .None => s.peer("the $which server", LANGUAGES, [which, path.clone(), if knob_on(s.root, "lsp", "localBinaries", true) { "local" } else { "path" }])? }
     let begin = match set { .Some(x) => { let i = dig(x.3, ["initOptions"]); if i is .Null { i = dig(x.3, ["initializationOptions"]) }; if i is .Null { "{}" } else { i.encode() } }, .None => "{\"enable\":true,\"lint\":false}" }
     let root = file_uri(s.root)
     let went = try p.ask("initialize", "{\"processId\":null,\"rootUri\":${std.json.encode(root)},\"workspaceFolders\":[{\"uri\":${std.json.encode(root)},\"name\":\"project\"}],\"initializationOptions\":$begin,\"capabilities\":{\"window\":{\"workDoneProgress\":true},\"workspace\":{\"applyEdit\":true,\"configuration\":true,\"workspaceEdit\":{\"documentChanges\":true}},\"textDocument\":{\"publishDiagnostics\":{},\"hover\":{\"contentFormat\":[\"markdown\",\"plaintext\"]},\"documentSymbol\":{\"hierarchicalDocumentSymbolSupport\":true},\"rename\":{},\"codeAction\":{\"codeActionLiteralSupport\":{\"codeActionKind\":{\"valueSet\":[]}},\"resolveSupport\":{\"properties\":[\"edit\"]},\"dataSupport\":true}}}}")
-    if went is .Ok(_) { let _ = try p.tell("initialized", "{}") }
+    if went is .Ok(v) { p.can = dig(v, ["capabilities"]).encode(); let _ = try p.tell("initialized", "{}") }
     if set is .Some(x) && !(dig(x.3, ["settings"]) is .Null) { let _ = try p.tell("workspace/didChangeConfiguration", "{\"settings\":${dig(x.3, ["settings"]).encode()}}") }
     if went is .Err(e) { let why = e.why.clone(); p.end(); fail Failed { why } }
     o.peers.push(move p)
@@ -200,7 +202,7 @@ priv fn Shop.places(s: Shop, all: [std.json.Value]) -> str needs { Machine } {
 }
 
 /// Does what a server wants changed, in all files it names.
-priv fn Shop.carry_out(s: Shop, edit: std.json.Value) -> Vec<str> needs { Machine } fails { Failed } {
+pub fn Shop.carry_out(s: Shop, edit: std.json.Value) -> Vec<str> needs { Machine } fails { Failed } {
     let new: Vec<(str, str)> = []
     match edit.get_view("changes") {
         .Some(c) => { for uri in names_in(c) { let path = s.inside(uri_file(uri)); new.push((path.clone(), mended(s.text_of(path)?, parts_of(dig(c, [uri.clone()]))))) } },
@@ -234,7 +236,7 @@ priv fn spoken(v: std.json.Value) -> str {
     text_at(v, "value")
 }
 
-priv fn Shop.troubles(s: Shop, mut p: Peer, uri: str) -> Vec<str> needs { Machine } fails { Failed } {
+pub fn Shop.troubles(s: Shop, mut p: Peer, uri: str) -> Vec<str> needs { Machine } fails { Failed } {
     // Some tell by themselves, some only when asked.
     let asked = try p.ask("textDocument/diagnostic", "{\"textDocument\":{\"uri\":${std.json.encode(uri)}}}", 30)
     let all = match asked { .Ok(v) => parts_of(dig(v, ["items"])), .Err(_) => [] }
@@ -253,7 +255,9 @@ priv fn Shop.troubles(s: Shop, mut p: Peer, uri: str) -> Vec<str> needs { Machin
 }
 
 pub fn Shop.lsp(s: Shop, input: str, mut o: Outside) -> str needs { Machine } fails { Failed } {
+    if s.lsp_more(input, mut o)? is .Some(said) { return said.clone() }
     let a = given<LangCall>("lsp", input)?
+    let wait = s.lsp_wait(a.timeout)
     let (_, kind) = s.language(a.path)?
     let fresh = o.peers.len()
     let k = o.speaker(s, a.path)?
@@ -263,9 +267,9 @@ pub fn Shop.lsp(s: Shop, input: str, mut o: Outside) -> str needs { Machine } fa
     let doc = "\"textDocument\":{\"uri\":${std.json.encode(uri)}}"
     let text = o.peers[k].open.get_cloned(uri) ?? ""
     match a.action {
-        "symbols" => { let out: str = ""; outline(parts_of(o.peers[k].ask("textDocument/documentSymbol", "{$doc}")?), 0, mut out); return if out.is_empty() { "no names in ${a.path}" } else { out } },
+        "symbols" => { let out: str = ""; outline(parts_of(o.peers[k].ask("textDocument/documentSymbol", "{$doc}", wait)?), 0, mut out); return if out.is_empty() { "no names in ${a.path}" } else { out } },
         "find" => {
-            let found = parts_of(o.peers[k].ask("workspace/symbol", "{\"query\":${std.json.encode(a.symbol)}}")?)
+            let found = parts_of(o.peers[k].ask("workspace/symbol", "{\"query\":${std.json.encode(a.symbol)}}", wait)?)
             let at: Vec<std.json.Value> = []
             for x in found { at.push(dig(x, ["location"])) }
             return if at.is_empty() { "nothing found" } else { s.places(at) }
@@ -277,22 +281,22 @@ pub fn Shop.lsp(s: Shop, input: str, mut o: Outside) -> str needs { Machine } fa
     let here = position(text, a.symbol, a.line, a.path)?
     let at = "$doc,\"position\":$here"
     match a.action {
-        "hover" => { let t = spoken(dig(o.peers[k].ask("textDocument/hover", "{$at}")?, ["contents"])); if std.text.trim(t).is_empty() { "nothing is known about it" } else { clip(t, 8_000) } },
-        "definition" | "implementation" | "type" | "references" => {
-            let method = match a.action { "type" => "typeDefinition", w => w.clone() }
+        "hover" => { let t = spoken(dig(o.peers[k].ask("textDocument/hover", "{$at}", wait)?, ["contents"])); if std.text.trim(t).is_empty() { "nothing is known about it" } else { clip(t, 8_000) } },
+        "definition" | "implementation" | "type" | "type_definition" | "references" => {
+            let method = match a.action { "type" | "type_definition" => "typeDefinition", w => w.clone() }
             let more = if a.action == "references" { ",\"context\":{\"includeDeclaration\":true}" } else { "" }
-            let said = o.peers[k].ask("textDocument/$method", "{$at$more}")?
+            let said = o.peers[k].ask("textDocument/$method", "{$at$more}", wait)?
             let all = parts_of(said)
             if said is .Object { .. } { all.push(said) }
             if all.is_empty() { "none found" } else { s.places(all) }
         },
         "rename" => {
             if a.to.is_empty() { fail Failed { why: "say the new name in `to`" } }
-            let files = s.carry_out(o.peers[k].ask("textDocument/rename", "{$at,\"newName\":${std.json.encode(a.to)}}")?)?
+            let files = s.carry_out(o.peers[k].ask("textDocument/rename", "{$at,\"newName\":${std.json.encode(a.to)}}", wait)?)?
             if files.is_empty() { fail Failed { why: "it cannot be renamed" } }
             "renamed in ${std.text.join(files, ", ")}"
         },
-        "actions" => {
+        "actions" | "code_actions" => {
             let _ = s.troubles(mut o.peers[k], uri)?
             let near: Vec<str> = []
             let row = dig(std.json.Value.parse(here) ?? std.json.Value.Null, ["line"]).as_u64() ?? 0
@@ -318,10 +322,6 @@ pub fn Shop.lsp(s: Shop, input: str, mut o: Outside) -> str needs { Machine } fa
         _ => fail Failed { why: "there is no action ${a.action}" },
     }
 }
-
-/// The same after a change, if that is wanted. A file nobody can format, or one
-/// that is broken just now, stays as it is.
-pub fn Shop.tidy_up(s: Shop, path: str, mut o: Outside) needs { Machine } { if s.tidy { let _ = try s.tidied(path, mut o) } }
 
 /// Formats a file as its language server would. Says whether that changed it.
 pub fn Shop.tidied(s: Shop, path: str, mut o: Outside) -> bool needs { Machine } fails { Failed } {

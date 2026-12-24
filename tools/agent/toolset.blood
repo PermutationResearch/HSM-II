@@ -1,0 +1,41 @@
+namespace agent
+
+// Which tools are offered: each has omp's `NAME.enabled`, and `edit.mode`
+// picks between `edit` and `apply_patch`.
+
+priv const SWITCHES: [(str, str); 12] = [("bash", "bash"), ("bash", "job"), ("glob", "glob"), ("grep", "code_grep"), ("debug", "debug"), ("lsp", "lsp"), ("ask", "ask"), ("github", "github"), ("gitlab", "gitlab"), ("security", "security_scan"), ("checkpoint", "context"), ("read", "read")]
+
+/// An `eval` language that is left on: `eval.py`, `eval.js`, or `PI_PY=0`.
+pub fn Shop.speaks(s: Shop, short: str) -> bool needs { std.sys.Fs, std.sys.Env } {
+    let env = std.sys.Env.var(if short == "py" { "PI_PY" } else { "PI_JS" }) ?? ""
+    if !env.is_empty() { return env != "0" }
+    knob_on(s.root, "eval", short, true)
+}
+
+/// Tools the settings switch off.
+pub fn Shop.switched_off(s: Shop) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    let out: Vec<str> = []
+    for pair in SWITCHES { if !knob_on(s.root, pair.0, "enabled", true) { out.push(pair.1.clone()) } }
+    if !knob_on(s.root, "astGrep", "enabled", true) && !knob_on(s.root, "astEdit", "enabled", true) { out.push("code_shape") }
+    if !s.speaks("py") && !s.speaks("js") { out.push("eval") }
+    out
+}
+
+/// What is not offered: the switched off tools, and the one of `edit` and
+/// `apply_patch` that the edit mode does not use.
+pub fn Shop.unoffered(s: Shop) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    let out = s.switched_off()
+    let mode = s.edit_mode()
+    if mode != "apply_patch" { out.push("apply_patch") }
+    if mode == "apply_patch" || mode == "none" { out.push("edit") }
+    out
+}
+
+/// Fails for a use of a tool that a setting forbids.
+pub fn Shop.tool_allows(s: Shop, name: str, input: str) needs { std.sys.Fs, std.sys.Env } fails { Failed } {
+    if s.switched_off().contains(name) { fail Failed { why: "there is no tool $name: it is switched off in the settings" } }
+    let v = std.json.Value.parse(input) ?? std.json.Value.Null
+    if name == "bash" && (dig(v, ["background"]).as_bool() ?? false) && !knob_on(s.root, "launch", "enabled", true) { fail Failed { why: "named and background jobs are off (launch.enabled is false); run it in the foreground" } }
+    if name == "code_shape" && (dig(v, ["change"]).as_bool() ?? false) && !knob_on(s.root, "astEdit", "enabled", true) { fail Failed { why: "rewriting by shape is off (astEdit.enabled is false)" } }
+    if name == "eval" && !s.speaks(if text_at(v, "language") == "python" { "py" } else { "js" }) { fail Failed { why: "${text_at(v, "language")} cells are switched off in the settings" } }
+}

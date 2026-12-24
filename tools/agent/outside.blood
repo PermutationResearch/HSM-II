@@ -117,13 +117,13 @@ pub fn Outside.names(o: Outside) -> Vec<str> { [r.name.clone() for r in o.reach]
 
 /// All tools it may use, as JSON.
 pub fn Shop.offers(s: Shop, o: Outside) -> str needs { std.sys.Fs, std.sys.Env } {
-    let all = "${TOOLS[0..TOOLS.len() - 1]}${s.more_offers()}${s.crew_offer()}"
+    let all = std.text.replace("${TOOLS[0..TOOLS.len() - 1]}${s.more_offers()}${s.crew_offer()}", "{\"name\":\"edit\"}", edit_offer(s.edit_mode()))
     for r in o.reach { all.push(",{\"name\":${std.json.encode(r.name)},\"description\":${std.json.encode(r.about)},\"inputSchema\":${r.schema}}") }
     let desk = s.desk()
     all.push(ext_offers(desk))
     all.push("]")
     let ours = std.sys.Fs.exists(std.path.join(desk, "ext.json")) ?? false
-    if s.tools.is_empty() && !ours { return all }
+    let off = s.unoffered()
     let list = parts_of(std.json.Value.parse(all) ?? std.json.Value.Null)
     let out: Vec<str> = []
     let seen: Vec<str> = []
@@ -132,7 +132,7 @@ pub fn Shop.offers(s: Shop, o: Outside) -> str needs { std.sys.Fs, std.sys.Env }
     while k > 0 {
         k -= 1
         let name = text_at(list[k], "name")
-        if seen.contains(name) || !s.may_use(name) || ours && !ext_active(desk, name) { continue }
+        if seen.contains(name) || off.contains(name) || !s.may_use(name) || ours && !ext_active(desk, name) { continue }
         seen.push(name)
         out.push(list[k].encode())
     }

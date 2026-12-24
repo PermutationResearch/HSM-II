@@ -1,7 +1,7 @@
 namespace agent
 
 /// The tools beyond the first ones, as JSON after a comma.
-priv const MORE_TOOLS: str = r#",{"name":"glob","description":"Find files by name, without those Git ignores. `*.ts` fits in any folder; `src/**/*.rs`, `?` and `{a,b}` work too.","inputSchema":{"type":"object","required":["pattern"],"properties":{"pattern":{"type":"string"},"kind":{"type":"string","enum":["file","folder"]},"newest":{"type":"boolean","description":"Changed last first"},"limit":{"type":"integer"}}}},{"name":"apply_patch","description":"Change several files at once with a patch: `*** Begin Patch`, then `*** Update File: PATH` (and `*** Move to: PATH`), `*** Add File: PATH` or `*** Delete File: PATH`, then hunks after `@@` with lines starting with a space, - or +, and `*** End Patch`. All of it is done, or nothing.","inputSchema":{"type":"object","required":["patch"],"properties":{"patch":{"type":"string"}}}},{"name":"conflicts","description":"Merge conflicts left by Git. Without `take`, lists them with numbers. With it, settles number `at` (or all, without `at`) with `ours`, `theirs`, `both`, or with `text`.","inputSchema":{"type":"object","required":["path"],"properties":{"path":{"type":"string"},"at":{"type":"integer"},"take":{"type":"string","enum":["ours","theirs","both","text"]},"text":{"type":"string"}}}},{"name":"job","description":"Commands started with bash and `background`, also those that other chats left running in this project: list them, see output (from a position on), send text or a signal, wait for the end, stop, kill or restart one, or change how long it stays (`mode`).","inputSchema":{"type":"object","required":["action"],"properties":{"action":{"type":"string","enum":["list","output","send","signal","wait","stop","kill","restart","mode"]},"name":{"type":"string"},"text":{"type":"string"},"seconds":{"type":"integer"},"from":{"type":"integer"},"signal":{"type":"string"},"mode":{"type":"string","enum":["session","detached","persist"]}}}},{"name":"eval","description":"Run a cell of Python or JavaScript in a process that stays: variables and imports are still there in the next cell. The value of the last line is shown.","inputSchema":{"type":"object","required":["language","code"],"properties":{"language":{"type":"string","enum":["python","javascript"]},"code":{"type":"string"},"timeout_seconds":{"type":"integer"},"restart":{"type":"boolean"}}}},{"name":"todo","description":"Your list of steps, which the person sees. Give the whole list each time, for work of three steps or more, with one step in progress.","inputSchema":{"type":"object","required":["items"],"properties":{"items":{"type":"array","items":{"type":"object","required":["text","state"],"properties":{"text":{"type":"string"},"state":{"type":"string","enum":["open","doing","done","dropped"]}}}}}}},{"name":"notes","description":"What you must not forget in a long talk: it stays when the beginning is summed up. Without `add`, shows them.","inputSchema":{"type":"object","properties":{"add":{"type":"string"},"clear":{"type":"boolean"}}}},{"name":"skill","description":"Read the instructions of a skill by its name, or another file in its folder.","inputSchema":{"type":"object","required":["name"],"properties":{"name":{"type":"string"},"file":{"type":"string"}}}}"#
+priv const MORE_TOOLS: str = r#",{"name":"glob","description":"Find files by name, without those Git ignores, the last changed first, at most 200. `*.ts` fits in any folder; `src/**/*.rs`, `?` and `{a,b}` work too; a folder stands for its files; several patterns with `;` between them.","inputSchema":{"type":"object","required":["pattern"],"properties":{"pattern":{"type":"string"},"kind":{"type":"string","enum":["file","folder"]},"newest":{"type":"boolean","description":"Changed last first; false to sort by name"},"limit":{"type":"integer"},"gitignore":{"type":"boolean","description":"false also lists files Git ignores"},"hidden":{"type":"boolean"}}}},{"name":"apply_patch","description":"Change several files at once with a patch: `*** Begin Patch`, then `*** Update File: PATH` (and `*** Move to: PATH`), `*** Add File: PATH` or `*** Delete File: PATH`, then hunks after `@@` with lines starting with a space, - or +, and `*** End Patch`. All of it is done, or nothing.","inputSchema":{"type":"object","required":["patch"],"properties":{"patch":{"type":"string"}}}},{"name":"conflicts","description":"Merge conflicts left by Git. Without `take`, lists them with numbers. With it, settles number `at` (or all, without `at`) with `ours`, `theirs`, `both`, or with `text`.","inputSchema":{"type":"object","required":["path"],"properties":{"path":{"type":"string"},"at":{"type":"integer"},"take":{"type":"string","enum":["ours","theirs","both","text"]},"text":{"type":"string"}}}},{"name":"job","description":"Commands started with bash and `background`, also those that other chats left running in this project: list them, see output (from a position on), send text or a signal, wait for the end, stop, kill or restart one, or change how long it stays (`mode`).","inputSchema":{"type":"object","required":["action"],"properties":{"action":{"type":"string","enum":["list","output","send","signal","wait","stop","kill","restart","mode"]},"name":{"type":"string"},"text":{"type":"string"},"seconds":{"type":"integer"},"from":{"type":"integer"},"signal":{"type":"string"},"mode":{"type":"string","enum":["session","detached","persist"]}}}},{"name":"eval","description":"Run a cell of Python or JavaScript in a process that stays: variables and imports are still there in the next cell. The value of the last line is shown.","inputSchema":{"type":"object","required":["language","code"],"properties":{"language":{"type":"string","enum":["python","javascript"]},"code":{"type":"string"},"timeout_seconds":{"type":"integer"},"restart":{"type":"boolean"}}}},{"name":"todo","description":"Your list of steps, which the person sees. Give the whole list each time, for work of three steps or more, with one step in progress.","inputSchema":{"type":"object","required":["items"],"properties":{"items":{"type":"array","items":{"type":"object","required":["text","state"],"properties":{"text":{"type":"string"},"state":{"type":"string","enum":["open","doing","done","dropped"]}}}}}}},{"name":"notes","description":"What you must not forget in a long talk: it stays when the beginning is summed up. Without `add`, shows them.","inputSchema":{"type":"object","properties":{"add":{"type":"string"},"clear":{"type":"boolean"}}}},{"name":"skill","description":"Read the instructions of a skill by its name, or another file in its folder.","inputSchema":{"type":"object","required":["name"],"properties":{"name":{"type":"string"},"file":{"type":"string"}}}}"#
 
 priv const ASK_TOOL: str = r#",{"name":"ask","description":"Ask the person one question, when only they can decide and the answer changes what you do. Offer choices where you can. They wait for you, so ask early and seldom.","inputSchema":{"type":"object","required":["question"],"properties":{"question":{"type":"string"},"choices":{"type":"array","items":{"type":"string"},"maxItems":9}}}}"#
 
@@ -129,15 +129,6 @@ pub fn deepened(text: str, more: str) -> str {
     std.text.join(out, "\n")
 }
 
-/// `old` for `new` in `text`: at its exact place, or at the only loose one.
-pub fn swapped(text: str, old: str, new: str, all: bool, path: str) -> (str, u64) fails { Failed } {
-    let found = std.text.count(text, old)
-    if found > 1 && !all { fail Failed { why: "`old` occurs $found times in $path; add lines around it, or set `all`" } }
-    if found > 0 { return (std.text.replace(text, old, new), found) }
-    let (from, to, more) = loose_place(text, old) ?? fail Failed { why: near(text, old) }
-    ("${text[0..from]}${deepened(new, more)}${text[to..text.len()]}", 1)
-}
-
 @derive(std.Json)
 priv struct Patch { patch: str }
 
@@ -154,7 +145,7 @@ pub fn Shop.apply_patch(s: Shop, input: str) -> str needs { Machine } fails { Fa
     while k < lines.len() && !lines[k].starts_with("*** End Patch") {
         let l = lines[k].clone()
         k += 1
-        if l.starts_with("*** Delete File: ") { let path = std.text.trim(l[17..l.len()]); let _ = s.text_of(path)?; changes.push(Change { path, text: .None }); continue }
+        if l.starts_with("*** Delete File: ") { let path = std.text.trim(l[17..l.len()]); let _ = s.editable(path)?; changes.push(Change { path, text: .None }); continue }
         if l.starts_with("*** Add File: ") {
             let path = std.text.trim(l[14..l.len()])
             if s.run(["/bin/test", "-e", path.clone()], 10)?.code == 0 { fail Failed { why: "$path is there already; use *** Update File" } }
@@ -165,7 +156,7 @@ pub fn Shop.apply_patch(s: Shop, input: str) -> str needs { Machine } fails { Fa
         }
         if !l.starts_with("*** Update File: ") { if std.text.trim(l).is_empty() { continue }; fail Failed { why: "this line of the patch is not understood: ${clip(l, 200)}" } }
         let path = std.text.trim(l[17..l.len()])
-        let text = s.text_of(path)?
+        let text = s.editable(path)?
         let to = path.clone()
         if k < lines.len() && lines[k].starts_with("*** Move to: ") { to = std.text.trim(lines[k][13..lines[k].len()]); k += 1 }
         while k < lines.len() && !lines[k].starts_with("*** ") {
@@ -179,7 +170,7 @@ pub fn Shop.apply_patch(s: Shop, input: str) -> str needs { Machine } fails { Fa
                 if h.is_empty() || h.starts_with(" ") { old.push(rest.clone()); new.push(rest) } else if h.starts_with("-") { old.push(rest) } else if h.starts_with("+") { new.push(rest) } else { fail Failed { why: "a line of a hunk starts with a space, - or +, not: ${clip(h, 200)}" } }
             }
             if old.is_empty() { text.push("${std.text.join(new, "\n")}\n"); continue }
-            text = swapped(text, std.text.join(old, "\n"), std.text.join(new, "\n"), false, path)?.0
+            text = s.replaced(text, std.text.join(old, "\n"), std.text.join(new, "\n"), false, path)?.0
         }
         if to != path { changes.push(Change { path, text: .None }) }
         changes.push(Change { path: to, text: .Some(text) })

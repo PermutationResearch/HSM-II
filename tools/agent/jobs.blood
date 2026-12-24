@@ -9,6 +9,26 @@ eval "$1""#
 
 pub fn shell_words(command: str) -> Vec<str> { ["/bin/bash", "-c", SHELL.clone(), "bash", command.clone()] }
 
+/// Loads what an allowed `.envrc` of the project sets, with a limit on how long
+/// that may take. It runs inside the limits of the command.
+priv const DIRENV: str = r#"if [ -f .envrc ] && command -v direnv >/dev/null 2>&1; then
+  direnv export bash > "$TMPDIR/.direnv" 2>/dev/null & p=$!
+  (sleep LIMIT; kill $p) >/dev/null 2>&1 & w=$!
+  wait $p 2>/dev/null && . "$TMPDIR/.direnv"
+  kill $w 2>/dev/null
+fi
+"#
+
+/// The words for a command of the model: with `bash.direnv`, in the project's
+/// environment.
+pub fn Shop.shell_call(s: Shop, command: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    let words = shell_words(command)
+    if knob_word(s.root, "bash", "direnv", "auto") == "off" || !(std.sys.Fs.exists(std.path.join(s.root, ".envrc")) ?? false) { return words }
+    let limit = std.num.clamp(knob_number(s.root, "bash", "direnvLoadTimeoutMs", 30_000.0).to_u64() / 1_000, 1, 600)
+    words[2] = "${std.text.replace(DIRENV, "LIMIT", "$limit")}${words[2]}"
+    words
+}
+
 /// The chat's or run's own folder, which the agent can read but not write.
 pub fn Shop.desk(s: Shop) -> str { std.path.parent(s.log) ?? "." }
 

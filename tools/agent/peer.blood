@@ -10,6 +10,8 @@ pub struct Peer {
     priv sent: u64 = 0
     /// Files it has been shown, as they were then.
     pub open: std.Map<str, str>
+    /// What a language server said it can do.
+    pub can: str = ""
     /// Counts the changes it was told of; they start with version 1.
     pub turns: u64 = 1
     /// What it found wrong, by file.
