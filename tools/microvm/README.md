@@ -27,6 +27,30 @@ internet and also what the Mac can reach at home or at work: there are no rules
 for where it may go. Before macOS 26 all machines share one network, and copies
 of one snapshot cannot use it at the same time.
 
+## Images
+
+    microvm run --image node:22 -- npm test
+    microvm build . --as app [--arg A=1] [--target STAGE] [--file Dockerfile]
+    microvm start one --image app
+    microvm images [--json] [--remove NAME] [--prune]
+
+An image comes from a registry, Docker Hub's by default, or from a Dockerfile.
+Its hashes are checked, and it is unpacked inside a machine, so nothing of it
+touches the Mac. Without words to run, the machine runs what the image says; its
+variables, folder and user hold too. A registry that needs a login is used with
+what `docker login` wrote in `~/.docker/config.json`, but not with a keychain.
+
+A build starts one machine for each stage and keeps the disk after every step, so
+the next build goes on from the first step that changed. `--prune` throws these
+away. Known are FROM (also stages), RUN (also `<<END`), COPY and ADD of files,
+patterns and archives, `--from`, `--chown`, ENV, ARG, WORKDIR, USER, SHELL, CMD,
+ENTRYPOINT and `.dockerignore`. LABEL, EXPOSE, VOLUME, STOPSIGNAL and HEALTHCHECK
+have no effect. Secrets, `--chmod`, ONBUILD and ADD of an address are refused. A
+`--mount=type=cache` is read over, so what it holds ends up in the image.
+
+With `--start COMMAND --ready COMMAND` the finished image is started, and saved
+as a snapshot of the same name once the second command succeeds.
+
 A folder that contains your home folder is refused.
 
 ## Machines that stay
@@ -92,7 +116,8 @@ without it macOS refuses to start a machine.
 
 Each machine has a keeper, `microvm hold`, which owns it and answers on a socket
 in its folder (`keeper.blood`). `use.blood` is the other end of that socket:
-commands, files and ports. `wire.blood` is how they talk. `native/vm.m` starts,
+commands, files and ports. `images.blood` and `recipe.blood` make the disks.
+`wire.blood` is how they talk. `native/vm.m` starts,
 saves and restores the machine through Apple's Virtualization framework.
 `native/guest.c` is the first program in the guest: it mounts, asks for a network
 address, runs commands and carries their input and output. Both are C because the
@@ -103,13 +128,13 @@ you name, not even through a link.
 
 ## Not carried over
 
-vibemon's server and E2B API, templates built from recipes, rules for where a
-machine may connect, and the Rust provider's grant protocol in
+vibemon's server and E2B API, rules for where a machine may connect, and the Rust provider's grant protocol in
 `crates/company-os-remote-exec`, which still uses `vmon`. `tools/parity` lists
 every feature.
 
 ## Tests
 
-    ./build.sh && MICROVM_KERNEL=... node --test cli.test.mjs stay.test.mjs
+    ./build.sh && MICROVM_KERNEL=... node --test *.test.mjs
 
-They start real machines. The disk test needs `mke2fs`.
+They start real machines. Those with disks need `mke2fs`, as images do:
+`brew install e2fsprogs`. `blood test` checks how recipes are read.

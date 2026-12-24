@@ -1,0 +1,314 @@
+/// Systems to start machines from: pulled from a registry as a container image,
+/// or built with a recipe (`recipe.blood`). Each is an ext4 disk and how its
+/// commands are to run.
+namespace microvm
+
+@derive(std.Json)
+pub struct Image {
+    /// Where it came from.
+    pub of: str = ""
+    /// The same key, the same contents.
+    pub key: str = ""
+    pub env: Vec<str> = []
+    pub folder: str = ""
+    pub user: str = ""
+    pub entry: Vec<str> = []
+    pub command: Vec<str> = []
+}
+
+priv fn images() -> str needs { std.sys.Env } { std.path.join(home(), "images") }
+priv fn steps() -> str needs { std.sys.Env } { std.path.join(home(), "steps") }
+
+priv fn image_in(dir: str) -> Option<Image> needs { std.sys.Fs } {
+    let read: Option<str> = try std.sys.Fs.read_text(std.path.join(dir, "about.json"))
+    let .Some(text) = read else { return .None }
+    let made = try std.json.decode<Image>(text)
+    match made { .Ok(i) => .Some(i.clone()), .Err(_) => .None }
+}
+
+// Registries --------------------------------------------------------------------
+
+pub struct Ref { pub host: str, pub path: str, pub tag: str }
+
+/// NAME[:TAG], USER/NAME, HOST/PATH:TAG or with @sha256:…; without a host it is
+/// Docker Hub's.
+pub fn ref_of(text: str) -> Option<Ref> {
+    for b in std.bytes.of_str(text) { if !std.text.is_ascii_alnum(b) && !std.text.contains("./:-_@", std.text.from_utf8_lossy([b])) { return .None } }
+    let host = "registry-1.docker.io"
+    let rest = text.clone()
+    if (try std.text.split_once(text, "/")) is .Ok(p) {
+        if std.text.contains(p.before, ".") || std.text.contains(p.before, ":") || p.before == "localhost" { host = if p.before == "docker.io" { host } else { p.before.clone() }; rest = p.after.clone() }
+    }
+    let tag = "latest"
+    if (try std.text.split_once(rest, "@")) is .Ok(p) { tag = p.after.clone(); rest = p.before.clone() }
+    if (try std.text.rfind(rest, ":")) is .Ok(at) { if tag == "latest" { tag = rest[at + 1..rest.len()].clone() }; rest = rest[0..at].clone() }
+    if rest.is_empty() || tag.is_empty() || std.text.contains(rest, "..") { return .None }
+    if host == "registry-1.docker.io" && !std.text.contains(rest, "/") { rest = "library/$rest" }
+    .Some(Ref { host, path: rest, tag })
+}
+
+/// The name an image gets by itself: `node:22` becomes `node-22`.
+pub fn name_from(text: str) -> str {
+    let out: Vec<u8> = []
+    for b in std.bytes.of_str(std.text.lower(text)) { out.push(if std.text.is_ascii_alnum(b) { b } else { 45u8 }) }
+    let whole = std.text.from_utf8_lossy(out.view_of())
+    if whole.len() <= 40 { whole } else { "${whole[0..31]}-${hash_of(text)[0..8]}" }
+}
+
+priv fn hash_of(text: str) -> str {
+    let h = std.crypto.Sha256.new()
+    h.update(std.bytes.of_str(text))
+    hex_end(h)
+}
+
+priv fn hex_end(h: std.crypto.Sha256) -> str {
+    let out: Vec<u8> = zeros(32)
+    h.finish_into(mut out)
+    std.text.to_hex(out)
+}
+
+priv fn hash_into(mut h: std.crypto.Sha256, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let at: u64 = 0
+    while true {
+        let b = piece_of(path, at, 1_048_576)?
+        if b.len() == 0 { return }
+        h.update(b.view_of())
+        at += b.len()
+    }
+}
+
+@derive(std.Json)
+priv struct Item { mediaType: str = "", digest: str = "", size: u64 = 0, platform: Platform = Platform {} }
+@derive(std.Json)
+priv struct Platform { architecture: str = "", os: str = "" }
+@derive(std.Json)
+priv struct Manifest { manifests: Vec<Item> = [], config: Item = Item {}, layers: Vec<Item> = [] }
+@derive(std.Json)
+priv struct Settings { config: Setting = Setting {} }
+@derive(std.Json)
+priv struct Setting { Env: Option<Vec<str>> = .None, WorkingDir: str = "", User: str = "", Entrypoint: Option<Vec<str>> = .None, Cmd: Option<Vec<str>> = .None }
+@derive(std.Json)
+priv struct Token { token: str = "", access_token: str = "" }
+
+priv struct Registry { at: Ref, work: str, leave: str = "", asked: bool = false }
+
+/// Fetches into a file and says the status. The leave to read goes in on the
+/// input, as other programs can see a command's words.
+priv fn fetch(url: str, header: str, accept: str, to: str, about: str) -> u64 needs { Stay } fails { Refused } {
+    let cmd = std.sys.command("/usr/bin/curl")
+    let local = url.starts_with("http://")
+    for a in ["-sSL", "--retry", "3", "--proto", if local { "=http" } else { "=https" }, "--proto-redir", if local { "=http" } else { "=https" }, "-K", "-", "-D", about.clone(), "-o", to.clone(), "-w", "%{http_code}", "-H", "Accept: $accept", url.clone()] { std.sys.arg(mut cmd, a) }
+    let ran: Option<std.sys.Output> = try with_input(cmd, if header.is_empty() { "" } else { "header = \"Authorization: $header\"\n" })
+    let .Some(o) = ran else { fail Refused { why: "cannot run curl" } }
+    if !(o.status is .Code { code } && code == 0u8) { fail Refused { why: "cannot fetch $url: ${std.text.trim(o.stderr)}" } }
+    std.num.parse_u64(std.text.trim(o.stdout)) ?? 0
+}
+
+priv fn with_input(cmd: std.sys.Command, input: str) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+    let _ = try child.write_all(std.bytes.of_str(input))
+    child.close_stdin()
+    child.close()?
+}
+
+/// What `docker login` keeps in its settings for a registry, if it is there in plain.
+priv fn login_for(host: str) -> str needs { Stay } {
+    let read: Option<str> = try std.sys.Fs.read_text(std.path.join(std.sys.Env.var("HOME") ?? "", ".docker/config.json"))
+    let .Some(text) = read else { return "" }
+    let all = std.json.Value.parse(text) ?? std.json.Value.Null
+    let name = if host == "registry-1.docker.io" { "https://index.docker.io/v1/" } else { host }
+    let one = (all.get("auths") ?? std.json.Value.Null).get(name) ?? std.json.Value.Null
+    (one.get("auth") ?? std.json.Value.Null).as_str() ?? ""
+}
+
+/// key="value" in the header with which a registry asks for a token.
+priv fn part_of(header: str, key: str) -> str {
+    let p = std.text.split_once(header, "$key=\"") ?? return ""
+    (std.text.split_once(p.after, "\"") ?? return "").before
+}
+
+priv fn get(mut r: Registry, what: str, accept: str, to: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    let scheme = if r.at.host.starts_with("localhost") || r.at.host.starts_with("127.0.0.1") { "http" } else { "https" }
+    let url = "$scheme://${r.at.host}/v2/${r.at.path}/$what"
+    let about = std.path.join(r.work, "headers")
+    let code = fetch(url, r.leave, accept, to, about)?
+    if code == 401 && !r.asked {
+        r.asked = true
+        let ask = ""
+        for l in std.text.split(std.text.from_utf8_lossy(std.sys.Fs.read(about)?.view_of()), "\n") { if std.text.lower(l).starts_with("www-authenticate:") { ask = l.clone() } }
+        let login = login_for(r.at.host)
+        let realm = part_of(ask, "realm")
+        if std.text.contains(std.text.lower(ask), "bearer") && (realm.starts_with("https://") || scheme == "http") && !std.text.contains(realm, " ") {
+            let into = std.path.join(r.work, "token")
+            let went = fetch("$realm?service=${part_of(ask, "service")}&scope=repository:${r.at.path}:pull", if login.is_empty() { "" } else { "Basic $login" }, "application/json", into, about)?
+            if went != 200 { fail Refused { why: "${r.at.host} gives no leave to read ${r.at.path} (status $went)" } }
+            let t = std.json.decode<Token>(std.sys.Fs.read_text(into) ?? "") ?? Token {}
+            std.sys.Fs.remove(into)?
+            r.leave = "Bearer ${if t.token.is_empty() { t.access_token } else { t.token }}"
+        } else if !login.is_empty() { r.leave = "Basic $login" }
+        return get(mut r, what, accept, to)?
+    }
+    if code != 200 { fail Refused { why: if code == 404 || code == 401 { "${r.at.host} has no ${r.at.path} ($what) that can be read" } else { "${r.at.host} answers with status $code" } } }
+}
+
+/// Fetches something named by its hash, and checks that.
+priv fn get_exactly(mut r: Registry, what: str, digest: str, accept: str, to: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    get(mut r, "$what/$digest", accept, to)?
+    let h = std.crypto.Sha256.new()
+    hash_into(mut h, to)?
+    if "sha256:${hex_end(h)}" != digest { fail Refused { why: "what ${r.at.host} sent for $digest is something else" } }
+}
+
+priv const MANIFESTS: str = "application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json"
+
+/// Makes sure that an image is here, and says its name.
+pub fn image_named(text: str, size: u64, me: str) -> str needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
+    if good_name(text) && there(std.path.join(images(), text)) { return text.clone() }
+    let name = name_from(text)
+    if image_in(std.path.join(images(), name)) is .Some(i) { if i.of == text { return name } }
+    pull(text, name, size, me)?
+    name
+}
+
+pub fn pull(text: str, name: str, size: u64, me: str) needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
+    let at = ref_of(text) ?? fail Refused { why: "$text is not the name of an image" }
+    let to = named(images(), name)?
+    if image_in(to) is .Some(i) && i.of != text { fail Refused { why: "there is an image $name already, from ${i.of}" } }
+    let work = work_folder()?
+    defer { let _ = try std.sys.Fs.remove_tree(work) }
+    let r = Registry { at: at.clone(), work: work.clone() }
+    let file = std.path.join(work, "manifest")
+    if at.tag.starts_with("sha256:") { get_exactly(mut r, "manifests", at.tag, MANIFESTS, file)? } else { get(mut r, "manifests/${at.tag}", MANIFESTS, file)? }
+    let m = std.json.decode<Manifest>(std.sys.Fs.read_text(file) ?? "") ?? fail Refused { why: "${at.host} sent no list of layers" }
+    if !m.manifests.is_empty() {
+        let pick = ""
+        for x in m.manifests { if x.platform.os == "linux" && x.platform.architecture == "arm64" && pick.is_empty() { pick = x.digest.clone() } }
+        if pick.is_empty() { fail Refused { why: "$text has no version for 64-bit ARM Linux" } }
+        get_exactly(mut r, "manifests", pick, MANIFESTS, file)?
+        m = std.json.decode<Manifest>(std.sys.Fs.read_text(file) ?? "") ?? fail Refused { why: "${at.host} sent no list of layers" }
+    }
+    if m.config.digest.is_empty() { fail Refused { why: "$text is not an image" } }
+    let about = std.path.join(work, "config")
+    get_exactly(mut r, "blobs", m.config.digest, "*/*", about)?
+    let s = std.json.decode<Settings>(std.sys.Fs.read_text(about) ?? "") ?? fail Refused { why: "the settings of $text cannot be read" }
+    let image = Image {
+        of: text.clone(), key: hash_of("$size ${m.config.digest}"), env: s.config.Env ?? [], folder: s.config.WorkingDir.clone(),
+        user: s.config.User.clone(), entry: s.config.Entrypoint ?? [], command: s.config.Cmd ?? [],
+    }
+    let whole = std.path.join(work, "image")
+    std.sys.Fs.create_dir_mode(whole, 448)?
+    let disk = std.path.join(whole, "disk")
+    blank_disk(disk, size)?
+    let machine = "run-${std.sys.Clock.wall().ns}"
+    begin(machine, Kind { disk: disk.clone(), own_disk: true, kernel: guest_kernel()?, memory: 1024 }, me)?
+    defer { let _ = try std.sys.Fs.remove(std.path.join(work, "layer")); quietly_stop(machine) }
+    let n: u64 = 0
+    for l in m.layers {
+        n += 1
+        std.sys.Stdio.eprintln("$text: layer $n of ${m.layers.len()}, ${l.size / 1_048_576} MiB")
+        let packed = std.path.join(work, "packed")
+        get_exactly(mut r, "blobs", l.digest, "*/*", packed)?
+        unpack_into(machine, packed, std.path.join(work, "layer"), "/", me)?
+    }
+    keep_disk(machine, disk, me)?
+    std.sys.Fs.write_atomic(std.path.join(whole, "about.json"), std.bytes.of_str(std.json.encode(image)))?
+    place(whole, to)?
+}
+
+priv fn quietly_stop(machine: str) needs { Stay } { let _ = try { stop(machine)?; true } catch { Refused { .. } => false, std.sys.IoError { .. } => false } }
+
+/// Puts a finished folder where it belongs, instead of one that is there.
+priv fn place(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if there(to) { std.sys.Fs.remove_tree(to)? }
+    std.sys.Fs.rename(from, to)?
+}
+
+/// A new folder to work in, which the caller removes.
+priv fn work_folder() -> str needs { Stay } fails { std.sys.IoError } {
+    for d in [images(), steps(), machines(), snapshots()] { if !there(d) { std.sys.Fs.make_dir_all(home())?; std.sys.Fs.create_dir_mode(d, 448)? } }
+    let work = std.path.join(home(), "work-${std.sys.Clock.wall().ns}")
+    std.sys.Fs.create_dir_mode(work, 448)?
+    work
+}
+
+priv fn blank_disk(path: str, gib: u64) needs { Stay } fails { Refused, std.sys.IoError } {
+    let tool = ""
+    for t in ["/opt/homebrew/opt/e2fsprogs/sbin/mke2fs", "/usr/local/opt/e2fsprogs/sbin/mke2fs"] { if tool.is_empty() && there(t) { tool = t.clone() } }
+    if tool.is_empty() { fail Refused { why: "making a disk needs mke2fs: brew install e2fsprogs" } }
+    let fd = std.sys.Fs.open(path, .ReadWriteCreate)?
+    let sized = try std.sys.Fs.truncate(fd, gib << 30)
+    std.sys.Fs.close(move fd)?
+    sized?
+    let cmd = std.sys.command(tool)
+    for a in ["-q", "-F", "-t", "ext4", "-m", "0", "-E", "root_owner=0:0,lazy_itable_init=1,lazy_journal_init=1", path.clone()] { std.sys.arg(mut cmd, a) }
+    let ran = with_input(cmd, "")?
+    if !(ran.status is .Code { code } && code == 0u8) { fail Refused { why: "mke2fs: ${std.text.trim(ran.stderr)}" } }
+}
+
+/// Unpacks an archive, packed with gzip or zstd or not at all, in a machine.
+priv fn unpack_into(machine: str, packed: str, plain: str, to: str, me: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    let head = piece_of(packed, 0, 4)?.view_of()
+    let from = packed.clone()
+    if head.len() == 4 && ((head[0] == 31u8 && head[1] == 139u8) || (head[0] == 40u8 && head[1] == 181u8)) {
+        let tool = "/usr/bin/gzip"
+        if head[0] == 40u8 { tool = if there("/opt/homebrew/bin/zstd") { "/opt/homebrew/bin/zstd" } else { fail Refused { why: "this image is packed with zstd: brew install zstd" } } }
+        let cmd = std.sys.command("/bin/sh")
+        for a in ["-c", "exec \"$$0\" -dc <\"$$1\" >\"$$2\"", tool, packed.clone(), plain.clone()] { std.sys.arg(mut cmd, a) }
+        let ran = with_input(cmd, "")?
+        if !(ran.status is .Code { code } && code == 0u8) { fail Refused { why: "cannot unpack: ${std.text.trim(ran.stderr)}" } }
+        std.sys.Fs.remove(packed)?
+        from = plain.clone()
+    }
+    let c = command_in(machine, Order { words: ["\x01unpack", to.clone()], user: "root", folder: "/" }, me)?
+    defer { leave(c.line) }
+    let at: u64 = 0
+    while !c.over {
+        let b = piece_of(from, at, 65_536)?
+        if b.len() == 0 { break }
+        at += b.len()
+        ahead_of(mut c, 131_072)?
+        let _ = give_input(mut c, b.view_of())
+    }
+    let _ = send(c.line, IN, [])
+    while !c.over { ahead_of(mut c, 0)? }
+    std.sys.Fs.remove(from)?
+    if c.code != 0u8 { fail Refused { why: "an archive could not be unpacked" } }
+}
+
+/// Copies a machine's disk as it is now to `to`.
+priv fn keep_disk(machine: str, to: str, me: str) needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
+    if exec(machine, Order { words: ["\x01sync"], user: "root", folder: "/" }, false, 60u32, me)? != 0u8 { fail Refused { why: "the machine's disk could not be written" } }
+    if there(to) { std.sys.Fs.remove(to)? }
+    if !Machine.clone(std.bytes.of_str(std.path.join(std.path.join(machines(), machine), "disk")), std.bytes.of_str(to)) { fail Refused { why: "cannot copy the machine's disk to $to" } }
+}
+
+/// How a machine from an image is to run.
+priv fn from_image(name: str, mut k: Kind) needs { Stay } fails { Refused } {
+    let dir = named(images(), name)?
+    let i = image_in(dir) ?? fail Refused { why: "there is no image $name" }
+    k.disk = std.path.join(dir, "disk")
+    k.own_disk = true
+    k.env = i.env.clone()
+    k.user = i.user.clone()
+    if i.folder != "/" { k.place = i.folder.clone() }
+    let all = i.entry.clone()
+    for w in i.command { all.push(w.clone()) }
+    k.command = all
+}
+
+pub fn list_images(json: bool) needs { Stay } fails { std.sys.IoError } {
+    let all = std.sys.Fs.list(images()) ?? []
+    all.sort_by { a, b => std.Ord.cmp(a.name, b.name) }
+    let out: Vec<Image> = []
+    for e in all {
+        let .Some(i) = image_in(std.path.join(images(), e.name)) else { continue }
+        if json { i.key = e.name.clone(); out.push(move i) } else { std.sys.Stdio.write_out("${e.name}  ${i.of}\n")? }
+    }
+    if json { std.sys.Stdio.write_out("${std.json.encode(out)}\n")? }
+}
+
+pub fn remove_image(name: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    let dir = named(images(), name)?
+    if !there(dir) { fail Refused { why: "there is no image $name" } }
+    std.sys.Fs.remove_tree(dir)?
+}

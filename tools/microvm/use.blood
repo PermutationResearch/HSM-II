@@ -4,8 +4,19 @@ namespace microvm
 /// Someone's command in a machine.
 priv struct Running { line: i32, box: Inbox, ahead: u64 = 0, over: bool = false, code: u8 = 125 }
 
-priv fn command_in(name: str, o: Order, me: str) -> Running needs { Stay } fails { Refused, std.sys.IoError } {
+/// Fills in what the order leaves to the machine.
+priv fn as_set(name: str, mut o: Order) needs { Stay } {
+    let k = kind_in(std.path.join(machines(), name)) ?? Kind {}
+    if o.user.is_empty() { o.user = k.user.clone() }
+    if o.folder.is_empty() { o.folder = if k.place.is_empty() { "/work" } else { k.place.clone() } }
+    let env = k.env.clone()
+    for e in o.env { set_in(mut env, e) }
+    o.env = env
+}
+
+priv fn command_in(name: str, move o: Order, me: str) -> Running needs { Stay } fails { Refused, std.sys.IoError } {
     let line = reach(name, me)?
+    as_set(name, mut o)
     let _ = send(line, RUN, order_bytes(o).view_of())
     Running { line, box: Inbox {} }
 }
@@ -47,6 +58,7 @@ priv fn give_input(mut c: Running, bytes: [u8]) -> bool needs { Stay } {
 pub fn exec(name: str, move o: Order, input: bool, seconds: u32, me: str) -> u8 needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
     if o.detached {
         let line = reach(name, me)?
+        as_set(name, mut o)
         let _ = send(line, RUN, order_bytes(o).view_of())
         let id = answer_to(line)?
         std.sys.Stdio.write_out("$id\n")?
@@ -60,12 +72,13 @@ pub fn exec(name: str, move o: Order, input: bool, seconds: u32, me: str) -> u8 
         o.rows = size.rows
         o.cols = size.cols
     }
-    let c = command_in(name, o, me)?
+    let size: Option<(u16, u16)> = if o.terminal { .Some((o.rows, o.cols)) } else { .None }
+    let c = command_in(name, move o, me)?
     defer { leave(c.line) }
-    if !o.terminal { return follow(mut c, input, seconds, .None)? }
+    if size is .None { return follow(mut c, input, seconds, .None)? }
     let before = std.sys.Tty.raw_mode(screen)?
     defer { let _ = try std.sys.Tty.restore(screen, before) }
-    follow(mut c, true, seconds, .Some((o.rows, o.cols)))?
+    follow(mut c, true, seconds, size)?
 }
 
 priv fn follow(mut c: Running, input: bool, seconds: u32, size: Option<(u16, u16)>) -> u8 needs { Stay, std.sys.Tty } fails { Refused } {
@@ -171,11 +184,11 @@ pub fn stop_job(name: str, id: u8, sign: u8) needs { Stay } fails { Refused } {
 // Files -------------------------------------------------------------------------
 
 /// Copies a file or folder of the Mac into a machine.
-pub fn copy_in(name: str, from: str, to: str, as_root: bool, me: str) -> u8 needs { Stay } fails { Refused, std.sys.IoError } {
+pub fn copy_in(name: str, from: str, to: str, user: str, me: str) -> u8 needs { Stay } fails { Refused, std.sys.IoError } {
     if !there(from) { fail Refused { why: "there is no $from" } }
-    let c = command_in(name, Order { words: ["\x01take", to.clone(), std.path.file_name(std.sys.Fs.resolve(from)?) ?? "file"], as_root }, me)?
+    let c = command_in(name, Order { words: ["\x01take", to.clone(), std.path.file_name(std.sys.Fs.resolve(from)?) ?? "file", ""], user: user.clone(), folder: "/" }, me)?
     defer { leave(c.line) }
-    pack(mut c, from, "")?
+    pack(mut c, from, "", Without {})?
     let _ = send(c.line, IN, [])
     while !c.over { ahead_of(mut c, 0)? }
     c.code
@@ -211,7 +224,7 @@ priv fn piece_of(path: str, at: u64, most: u64) -> std.bytes.Bytes needs { std.s
     into
 }
 
-priv fn pack(mut c: Running, path: str, name: str) needs { Stay } fails { Refused, std.sys.IoError } {
+priv fn pack(mut c: Running, path: str, name: str, w: Without) needs { Stay } fails { Refused, std.sys.IoError } {
     let s = std.sys.Fs.stat(path)?
     if c.over { return }
     ahead_of(mut c, 131_072)?
@@ -220,7 +233,11 @@ priv fn pack(mut c: Running, path: str, name: str) needs { Stay } fails { Refuse
             let _ = give_input(mut c, record(100u8, s.mode, 0, name).view_of())
             let all = std.sys.Fs.list(path)?
             all.sort_by { a, b => std.Ord.cmp(a.name, b.name) }
-            for e in all { pack(mut c, std.path.join(path, e.name), "$name/${e.name}")? }
+            for e in all {
+                let p = std.path.join(path, e.name)
+                if left_out(w, p) && !(has_exceptions(w) && std.sys.Fs.stat(p)?.kind is .Dir) { continue }
+                pack(mut c, p, "$name/${e.name}", w)?
+            }
         },
         .Symlink => {
             let to = std.sys.Fs.read_link(path)?
@@ -245,10 +262,10 @@ priv fn pack(mut c: Running, path: str, name: str) needs { Stay } fails { Refuse
 
 /// Copies a file or folder out of a machine. The guest is not trusted: nothing
 /// it sends can land outside `to`.
-pub fn copy_out(name: str, from: str, to: str, as_root: bool, me: str) -> u8 needs { Stay } fails { Refused, std.sys.IoError } {
+pub fn copy_out(name: str, from: str, to: str, user: str, me: str) -> u8 needs { Stay } fails { Refused, std.sys.IoError } {
     let real: Option<std.sys.Stat> = if there(to) { try std.sys.Fs.stat(std.sys.Fs.resolve(to)?) } else { .None }
     let top = if real is .Some(s) && s.kind is .Dir { std.path.join(to, std.path.file_name(from) ?? "root") } else { to.clone() }
-    let c = command_in(name, Order { words: ["\x01give", from.clone()], as_root }, me)?
+    let c = command_in(name, Order { words: ["\x01give", from.clone()], user: user.clone(), folder: "/" }, me)?
     defer { leave(c.line) }
     let _ = send(c.line, IN, [])
     let got = Unpack { top }

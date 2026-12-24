@@ -13,6 +13,9 @@ extern void *opendir(const char *), *readdir(void *);
 int main(int argc, char **argv) {
   char buffer[4096] = {0};
   const char *what = argc > 1 ? argv[1] : "", *path = argc > 2 ? argv[2] : "";
+  if (!strcmp(what, "-c")) what = path; // in the place of a shell
+  if (!strcmp(what, "ready")) return open("/tmp/ready", 0) < 0;
+  if (!strcmp(what, "become-ready")) { sleep(1); write(open("/tmp/ready", 0101, 0644), "from the guest\n", 15); sleep(1000); }
   if (!strcmp(what, "user")) return getuid() == 0;
   if (!strcmp(what, "seven")) return 7;
   if (!strcmp(what, "words")) { for (int i = 2; i < argc; i++) puts(argv[i]); return 0; }

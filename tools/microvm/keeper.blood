@@ -280,7 +280,7 @@ priv fn words_of(body: [u8]) -> str {
     let all = std.text.split(std.text.from_utf8_lossy(body[5..body.len()]), "\0")
     let out: Vec<str> = []
     let past = false
-    for i in 1..all.len() {
+    for i in 2..all.len() {
         if past { if !all[i].is_empty() { out.push(all[i].clone()) } } else if all[i].is_empty() { past = true }
     }
     std.text.join(out, " ")

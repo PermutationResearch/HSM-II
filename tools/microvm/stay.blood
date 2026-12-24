@@ -27,6 +27,11 @@ pub struct Kind {
     pub mark: str = ""
     /// The snapshot it was made from.
     pub from: str = ""
+    /// How commands run in it unless told otherwise; an image says so.
+    pub env: Vec<str> = []
+    pub user: str = ""
+    pub place: str = ""
+    pub command: Vec<str> = []
     /// Thrown away after one command.
     pub once: bool = false
     /// Paused by itself after so many seconds without a command; 0 for never.
@@ -228,4 +233,3 @@ pub fn copy_of(snapshot: str) -> Kind needs { Stay } fails { Refused, std.sys.Io
     k.from = snapshot.clone()
     k
 }
-

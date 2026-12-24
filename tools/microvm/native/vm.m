@@ -131,7 +131,13 @@ int mv_start(const uint8_t *kernel, size_t kernel_n, const uint8_t *initrd, size
     c.serialPorts = @[ port(nil, [NSFileHandle fileHandleForWritingAtPath:@"/dev/null"]), port(guest_end, guest_end) ];
     c.directorySharingDevices = folders(shares, shares_n);
     if (disk_n) {
-      VZDiskImageStorageDeviceAttachment *image = [[VZDiskImageStorageDeviceAttachment alloc] initWithURL:file(disk, disk_n) readOnly:!own_disk error:&e];
+      VZDiskImageStorageDeviceAttachment *image = [[VZDiskImageStorageDeviceAttachment alloc] initWithURL:file(disk, disk_n)
+                                                                                      readOnly:!own_disk
+                                                                                   cachingMode:VZDiskImageCachingModeAutomatic
+                                                                           // Emptying the cache of the drive itself each time makes a
+                                                                           // machine many times slower, and only a power cut needs it.
+                                                                           synchronizationMode:VZDiskImageSynchronizationModeFsync
+                                                                                         error:&e];
       if (!image) return refuse(e, log, log_cap, log_n);
       c.storageDevices = @[ [[VZVirtioBlockDeviceConfiguration alloc] initWithAttachment:image] ];
     }

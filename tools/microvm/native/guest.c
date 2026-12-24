@@ -16,6 +16,7 @@ extern void cfmakeraw(void *), sync(void), _exit(int), *malloc(size_t), free(voi
 extern void *memcpy(void *, const void *, size_t), *memset(void *, int, size_t);
 extern size_t strlen(const char *);
 extern int strcmp(const char *, const char *), strncmp(const char *, const char *, size_t), closedir(void *);
+extern int rmdir(const char *), link(const char *, const char *), mknod(const char *, unsigned, unsigned long), lchown(const char *, unsigned, unsigned), utimensat(int, const char *, const long *, int);
 extern char **environ;
 
 enum { RDONLY = 0, WRONLY = 1, RDWR = 2, CREATE = 0100, EXCL = 0200, NOCTTY = 0400, NONBLOCK = 04000, CLOEXEC = 02000000 };
@@ -308,27 +309,229 @@ static int is_folder(const char *path) {
   return (mode & 0170000) == 0040000;
 }
 
-static int take(const char *to, const char *name) {
+// Users --------------------------------------------------------------------------
+
+// A user by name or number, with ":group" if wanted, as the system on the disk
+// knows them. Fills in the home folder where it is known.
+static int look_up(const char *file, const char *name, size_t n, unsigned *id, unsigned *other, char *home) {
+  static char text[1 << 17];
+  int f = open(file, RDONLY | CLOEXEC);
+  long have = 0, got;
+  while (f >= 0 && (got = read(f, text + have, sizeof text - 1 - have)) > 0) have += got;
+  close(f);
+  text[have] = 0;
+  int number = 1;
+  for (size_t i = 0; i < n; i++) number &= name[i] >= '0' && name[i] <= '9';
+  if (number) *id = *other = atoi(name);
+  for (char *l = text; *l; ) {
+    char *part[7] = {l};
+    int parts = 1;
+    char *e = l;
+    for (; *e && *e != '\n'; e++) if (*e == ':' && parts < 7) { *e = 0; part[parts++] = e + 1; }
+    int more = *e;
+    *e = 0;
+    if (parts > 2 && (number ? (unsigned)atoi(part[2]) == *id : strlen(l) == n && !strncmp(l, name, n))) {
+      *id = atoi(part[2]);
+      if (parts > 5) { *other = atoi(part[3]); if (home && strlen(part[5]) < 200) memcpy(home, part[5], strlen(part[5]) + 1); }
+      return 1;
+    }
+    l = more ? e + 1 : e;
+  }
+  return number;
+}
+
+static int who_is(const char *name, unsigned *uid, unsigned *gid, char *home) {
+  size_t n = 0;
+  while (name[n] && name[n] != ':') n++;
+  if (!strcmp(name, "root")) { *uid = *gid = 0; if (home) memcpy(home, "/root", 6); return 1; }
+  unsigned none;
+  if (!n || !look_up("/etc/passwd", name, n, uid, gid, home)) return 0;
+  return !name[n] || look_up("/etc/group", name + n + 1, strlen(name + n + 1), gid, &none, 0);
+}
+
+// Layers of an image ---------------------------------------------------------------
+
+static void tear_down(char *path, size_t n) { // a file, or a folder with all in it
+  if (!unlink(path) || n > 4000) return;
+  void *d = opendir(path);
+  if (!d) return;
+  for (char *e; (e = readdir(d)); ) {
+    size_t k = strlen(e + 19);
+    if (!strcmp(e + 19, ".") || !strcmp(e + 19, "..") || n + k + 2 > 4096) continue;
+    path[n] = '/';
+    memcpy(path + n + 1, e + 19, k + 1);
+    tear_down(path, n + 1 + k);
+    path[n] = 0;
+  }
+  closedir(d);
+  rmdir(path);
+}
+
+static unsigned long number_of(const byte *b, int n) {
+  unsigned long v = 0;
+  if (b[0] & 128) { for (int i = 1; i < n; i++) v = v << 8 | b[i]; return v; }
+  for (int i = 0; i < n && b[i]; i++) if (b[i] >= '0' && b[i] <= '7') v = v << 3 | (b[i] - '0');
+  return v;
+}
+
+static int skip(unsigned long n) {
+  static char piece[65536];
+  while (n) { size_t k = n < sizeof piece ? n : sizeof piece; if (!fill(0, piece, k)) return 0; n -= k; }
+  return 1;
+}
+
+// Unpacks a tar archive from the input into a folder. A name that starts with
+// ".wh." removes the rest of it, as layers of images do. Links on the disk are
+// followed: all of this is the machine's own.
+static int unpack(const char *to) {
+  static char path[4200], linked[4200], name[4200], link_name[4200], pax[1 << 16], piece[65536];
+  byte head[512];
+  int long_name = 0, long_link = 0, bad = 0, blank = 0;
+  unsigned long big = 0;
+  int has_big = 0;
+  size_t top = strlen(to);
+  if (top > 100) return 1;
+  if (top == 1) top = 0;
+  memcpy(path, to, top); memcpy(linked, to, top);
+  while (fill(0, (char *)head, 512)) {
+    if (!head[0]) { if (++blank == 2) return skip(1 << 30), bad; continue; }
+    blank = 0;
+    unsigned long size = has_big ? big : number_of(head + 124, 12), rest = (512 - size % 512) % 512;
+    char kind = head[156];
+    if (kind == 'L' || kind == 'K') {
+      if (size > 4096) return 1;
+      char *into = kind == 'L' ? name : link_name;
+      if (!fill(0, into, size) || !skip(rest)) return 1;
+      into[size] = 0;
+      if (kind == 'L') long_name = 1; else long_link = 1;
+      continue;
+    }
+    if (kind == 'x') {
+      if (size >= sizeof pax || !fill(0, pax, size) || !skip(rest)) return 1;
+      for (size_t at = 0; at < size; ) {
+        size_t n = atoi(pax + at), k = at;
+        if (!n || at + n > size) break;
+        while (pax[k] != ' ') k++;
+        k++;
+        char *is = pax + k;
+        size_t end = at + n - 1;
+        pax[end] = 0;
+        if (!strncmp(is, "path=", 5) && end - k < 4100) { memcpy(name, is + 5, end - k - 4); long_name = 1; }
+        if (!strncmp(is, "linkpath=", 9) && end - k < 4100) { memcpy(link_name, is + 9, end - k - 8); long_link = 1; }
+        if (!strncmp(is, "size=", 5)) { big = 0; for (char *c = is + 5; *c; c++) big = big * 10 + (*c - '0'); has_big = 1; }
+        at += n;
+      }
+      continue;
+    }
+    if (kind == 'g') { if (!skip(size + rest)) return 1; continue; }
+    if (!long_name) {
+      size_t n = 0;
+      if (!strncmp((char *)head + 257, "ustar", 5) && head[345]) { while (n < 155 && head[345 + n]) { name[n] = head[345 + n]; n++; } name[n++] = '/'; }
+      for (int i = 0; i < 100 && head[i]; i++) name[n++] = head[i];
+      name[n] = 0;
+    }
+    if (!long_link) { int i = 0; for (; i < 100 && head[157 + i]; i++) link_name[i] = head[157 + i]; link_name[i] = 0; }
+    long_name = long_link = has_big = 0;
+    char *is = name;
+    while (*is == '/' || (is[0] == '.' && is[1] == '/')) is++;
+    if (is[0] == '.' && !is[1]) is++;
+    size_t n = strlen(is);
+    while (n && is[n - 1] == '/') is[--n] = 0;
+    path[top] = '/';
+    memcpy(path + top + 1, is, n + 1);
+    size_t whole_n = n ? top + 1 + n : top ? top : 1, last = whole_n;
+    path[whole_n] = 0;
+    while (last && path[last - 1] != '/') last--;
+    unsigned uid = number_of(head + 108, 8), gid = number_of(head + 116, 8), mode = number_of(head + 100, 8) & 07777;
+    if (kind == '1' || kind == '2') size = rest = 0;
+    if (!strncmp(path + last, ".wh.", 4)) {
+      if (!strcmp(path + last, ".wh..wh..opq")) {
+        path[last - 1] = 0;
+        void *d = opendir(last > 1 ? path : "/");
+        for (char *e; d && (e = readdir(d)); ) {
+          size_t k = strlen(e + 19);
+          if (!strcmp(e + 19, ".") || !strcmp(e + 19, "..")) continue;
+          path[last - 1] = '/';
+          memcpy(path + last, e + 19, k + 1);
+          tear_down(path, last + k);
+        }
+        if (d) closedir(d);
+      } else {
+        for (size_t i = last; i <= whole_n - 4; i++) path[i] = path[i + 4];
+        tear_down(path, whole_n - 4);
+      }
+      if (!skip(size + rest)) return 1;
+      continue;
+    }
+    if (last > 1) { path[last - 1] = 0; if (!is_folder(path)) folders_to(path); path[last - 1] = '/'; }
+    int f = -1, failed = 0;
+    if (kind == '5') failed = !is_folder(path) && (tear_down(path, whole_n), mkdir(path, 0700));
+    else if (whole_n > top + 1) {
+      tear_down(path, whole_n);
+      if (kind == '2') failed = symlink(link_name, path);
+      else if (kind == '1') {
+        char *l = link_name;
+        while (*l == '/' || (l[0] == '.' && l[1] == '/')) l++;
+        linked[top] = '/';
+        memcpy(linked + top + 1, l, strlen(l) + 1);
+        failed = link(linked, path);
+      } else if (kind == '3' || kind == '4' || kind == '6') {
+        unsigned long a = number_of(head + 329, 8), b = number_of(head + 337, 8);
+        failed = mknod(path, mode | (kind == '3' ? 0020000 : kind == '4' ? 0060000 : 0010000), (b & 255) | a << 8 | (b & ~255ul) << 12);
+      } else failed = (f = open(path, WRONLY | CREATE | EXCL | CLOEXEC, 0600)) < 0;
+    }
+    if (failed) { complain("make", path); bad = 1; }
+    while (size) {
+      size_t part = size < sizeof piece ? size : sizeof piece;
+      if (!fill(0, piece, part)) return 1;
+      if (f >= 0 && !whole(f, piece, part)) { complain("write", path); close(f); return 1; }
+      size -= part;
+    }
+    close(f);
+    if (!skip(rest)) return 1;
+    if (kind == '1' || failed) continue;
+    lchown(path, uid, gid);
+    if (kind != '2') chmod(path, mode); // after the owner, which clears setuid
+    long when[4] = {0, 0, number_of(head + 136, 12), 0};
+    when[0] = when[2];
+    utimensat(-100, path, when, 0x100);
+  }
+  return bad;
+}
+
+// Files from the host: into TO/NAME if TO is a folder or ends in a slash, else to
+// exactly TO. With `contents` that is so for files only, and what is in a folder
+// goes to TO. `owner` is for all of them, or empty for whoever runs this.
+static int take(const char *to, const char *name, const char *owner, int contents) {
+  unsigned uid = 0, gid = 0;
+  if (owner[0] && !who_is(owner, &uid, &gid, 0)) { complain("find the user", owner); return 1; }
   static char path[8192], piece[65536];
   size_t top = strlen(to);
   if (top > 4000 || strlen(name) > 255) return 1;
   memcpy(path, to, top + 1);
-  if (is_folder(to)) { path[top++] = '/'; memcpy(path + top, name, strlen(name) + 1); top += strlen(name); }
-  int bad = 0;
+  int bad = 0, placed = 0, into = is_folder(to) || to[top - 1] == '/';
+  while (top && path[top - 1] == '/') path[--top] = 0;
   for (byte head[15]; fill(0, (char *)head, 15); ) {
     unsigned long size = 0;
     for (int i = 7; i >= 0; i--) size = size << 8 | head[5 + i];
     unsigned mode = head[1] | head[2] << 8, n = head[13] | head[14] << 8;
+    if (!placed++) {
+      if (into && !(contents && head[0] == 'd')) { path[top++] = '/'; memcpy(path + top, name, strlen(name) + 1); top += strlen(name); }
+      size_t up = top;
+      while (up && path[up - 1] != '/') up--;
+      if (up > 1) { path[up - 1] = 0; folders_to(path); path[up - 1] = '/'; }
+    }
     if (n > 4000 || !fill(0, path + top, n)) return 1;
     path[top + n] = 0;
+    if (!path[0]) { path[0] = '/'; path[1] = 0; }
     int f = -1;
-    if (head[0] == 'd') { if (mkdir(path, mode | 0700) && !is_folder(path)) { complain("make", path); bad = 1; } continue; }
+    if (head[0] == 'd') { if (mkdir(path, mode | 0700) && !is_folder(path)) { complain("make", path); bad = 1; } else if (owner[0]) lchown(path, uid, gid); continue; }
     unlink(path);
     if (head[0] == 'f' && (f = open(path, WRONLY | CREATE | EXCL | CLOEXEC, mode)) < 0) { complain("write", path); bad = 1; }
     if (head[0] == 'l' && size < sizeof piece) {
       if (!fill(0, piece, size)) return 1;
       piece[size] = 0;
-      if (symlink(piece, path)) { complain("write", path); bad = 1; }
+      if (symlink(piece, path)) { complain("write", path); bad = 1; } else if (owner[0]) lchown(path, uid, gid);
       continue;
     }
     while (size) {
@@ -337,7 +540,7 @@ static int take(const char *to, const char *name) {
       if (f >= 0 && !whole(f, piece, part)) { complain("write", path); close(f); f = -1; bad = 1; }
       size -= part;
     }
-    if (f >= 0) { chmod(path, mode); close(f); }
+    if (f >= 0) { if (owner[0]) lchown(path, uid, gid); chmod(path, mode); close(f); }
   }
   return bad;
 }
@@ -360,14 +563,17 @@ static int join_port(int port) {
 static int ourselves(char **w) {
   static char path[4400];
   if (!strcmp(w[0], "\1give") && w[1]) { size_t n = strlen(w[1]); if (n > 4000) return 1; memcpy(path, w[1], n + 1); while (n > 1 && path[n - 1] == '/') path[--n] = 0; return give(path, n, n); }
-  if (!strcmp(w[0], "\1take") && w[1] && w[2]) return take(w[1], w[2]);
+  if (!strcmp(w[0], "\1take") && w[1] && w[1][0] && w[2] && w[3]) return take(w[1], w[2], w[3], w[4] != 0);
+  if (!strcmp(w[0], "\1unpack") && w[1]) return unpack(w[1]);
+  if (!strcmp(w[0], "\1folder") && w[1]) { folders_to(w[1]); return !is_folder(w[1]); }
+  if (!strcmp(w[0], "\1sync")) { sync(); return 0; }
   if (!strcmp(w[0], "\1join") && w[1]) return join_port(atoi(w[1]));
   return 127;
 }
 
 // Commands -----------------------------------------------------------------------
 
-enum { CHANNELS = 64, ROOM = 1 << 18, AS_ROOT = 1, TERMINAL = 2 };
+enum { CHANNELS = 64, ROOM = 1 << 18, TERMINAL = 2 };
 
 struct channel {
   int used, child, in, out, err, over, code, held, last; // `last`: no more input comes
@@ -391,13 +597,17 @@ static char *next(char **at, char *end) {
   return s;
 }
 
-// Body: flags, rows and columns, then words that each end in a zero byte: the
-// folder, the environment, an empty word, the command.
+// Body: flags, rows and columns, then words that each end in a zero byte: who
+// runs it (empty for the user of the Mac), the folder, the environment, an empty word, the command.
 static void start(int id, char *body, unsigned n) {
   struct channel *c = &all[id];
   if (id >= CHANNELS || c->used || n < 6) return;
   int flags = body[0], in[2] = {-1, -1}, out[2] = {-1, -1}, err[2] = {-1, -1}, tty = -1;
-  char *end = body + n, *at = body + 5, *folder = next(&at, end);
+  char *end = body + n, *at = body + 5, *who = next(&at, end), *folder = next(&at, end);
+  static char home[208];
+  unsigned uid = user, gid = user;
+  memcpy(home, "HOME=/tmp", 10);
+  int known = !who[0] || who_is(who, &uid, &gid, home + 5);
   static char *env[1024], *command[4096];
   int envs = 0, argc = 0;
   for (char *e; *(e = next(&at, end)) && envs < 1000; ) env[envs++] = e;
@@ -408,7 +618,7 @@ static void start(int id, char *body, unsigned n) {
     int have = 0;
     while ((*u)[k] != '=') k++;
     for (int i = 0; i < given; i++) have |= !strncmp(env[i], *u, k + 1);
-    if (!have) env[envs++] = u == usual + 1 && flags & AS_ROOT ? "HOME=/root" : *u;
+    if (!have) env[envs++] = u == usual + 1 ? home : *u;
   }
   env[envs] = 0;
   while (at < end && argc < 4095) command[argc++] = next(&at, end);
@@ -420,7 +630,7 @@ static void start(int id, char *body, unsigned n) {
     ioctl(in[1], 0x40045431, &zero);
     tty = ioctl(in[1], 0x5441, RDWR | NOCTTY | CLOEXEC);
     if (tty < 0) { tell('e', id, "microvm: no terminal\n", 21); tell('x', id, "\x7d", 1); close(in[1]); return; }
-    if (!(flags & AS_ROOT)) fchown(tty, user, 5);
+    fchown(tty, uid, 5);
     size_to(in[1], (byte *)body + 1);
     out[0] = in[1];
   } else { pipe2(in, CLOEXEC); pipe2(out, CLOEXEC); pipe2(err, CLOEXEC); }
@@ -431,7 +641,8 @@ static void start(int id, char *body, unsigned n) {
     dup2(tty < 0 ? in[0] : tty, 0); dup2(tty < 0 ? out[1] : tty, 1); dup2(tty < 0 ? err[1] : tty, 2);
     if (tty >= 0) ioctl(0, 0x540e, 0);
     if (setgroups(0, 0)) _exit(125);
-    if (!(flags & AS_ROOT) && (setgid(user) || setuid(user))) _exit(125);
+    if (!known) { complain("find the user", who); _exit(125); }
+    if (setgid(gid) || setuid(uid)) _exit(125);
     if (chdir(folder)) { complain("enter", folder); _exit(125); }
     environ = env;
     if (command[0][0] == 1) {

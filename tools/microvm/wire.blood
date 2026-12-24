@@ -140,9 +140,11 @@ priv fn answer(from: i32, mut b: Inbox, ms: i64) -> Option<Frame> needs { std.sy
 /// What to run, and how.
 pub struct Order {
     pub words: Vec<str>
-    pub folder: str = "/work"
+    /// Empty for the one the machine is set to, which is by default /work.
+    pub folder: str = ""
     pub env: Vec<str> = []
-    pub as_root: bool = false
+    /// Empty for the one the machine is set to, which is by default ours.
+    pub user: str = ""
     pub terminal: bool = false
     pub detached: bool = false
     pub rows: u16 = 24u16
@@ -163,10 +165,10 @@ priv fn number(b: [u8]) -> u64 {
 
 pub fn order_bytes(o: Order) -> Vec<u8> {
     let out: Vec<u8> = []
-    out.push((if o.as_root { 1u8 } else { 0u8 }) | (if o.terminal { 2u8 } else { 0u8 }) | (if o.detached { DETACHED } else { 0u8 }))
+    out.push((if o.terminal { 2u8 } else { 0u8 }) | (if o.detached { DETACHED } else { 0u8 }))
     out.push_bytes(two(o.rows)[0..2])
     out.push_bytes(two(o.cols)[0..2])
-    let all: Vec<str> = [o.folder.clone()]
+    let all: Vec<str> = [o.user.clone(), o.folder.clone()]
     for e in o.env { all.push(e.clone()) }
     all.push("")
     for w in o.words { all.push(w.clone()) }
