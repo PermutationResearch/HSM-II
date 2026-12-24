@@ -416,3 +416,102 @@ test("find judges passages with the model", async (t) => {
   assert.equal(r.code, 0, r.err);
   assert.match(r.out, /1 hit[^]*retry\.js/);
 });
+
+test("--hook and --trusted-extension load an extension", async (t) => {
+  const l = await lab(t);
+  const file = join(l.work, "hi.js");
+  writeFileSync(
+    file,
+    `export default (pi) => pi.registerTool({ name: "hi_there", description: "Says hi",
+      parameters: { type: "object", properties: {} }, execute: async () => ({ content: [] }) });\n`,
+  );
+  await l.chat([]);
+  assert.ok(!l.tools().includes("hi_there"));
+  for (const flag of ["--hook", "--trusted-extension"]) {
+    await l.chat([flag, file]);
+    assert.ok(l.tools().includes("hi_there"), flag);
+  }
+});
+
+test("--only-mcp offers only the servers named", async (t) => {
+  const l = await lab(t);
+  const at = join(l.root, "server.mjs");
+  writeFileSync(
+    at,
+    `import { createInterface } from "node:readline";
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const { id, method } = JSON.parse(line);
+  if (id === undefined) return;
+  const result = method === "tools/list" ? { tools: [{ name: "go", inputSchema: { type: "object" } }] }
+    : { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "s", version: "1" } };
+  console.log(JSON.stringify({ jsonrpc: "2.0", id, result }));
+});
+`,
+  );
+  const server = { command: process.execPath, args: [at] };
+  const file = join(l.root, "mcp.json");
+  writeFileSync(file, JSON.stringify({ mcpServers: { one: server, two: server } }));
+  await l.chat(["--mcp", file]);
+  assert.ok(l.tools().includes("one__go") && l.tools().includes("two__go"), l.tools().join());
+  await l.chat(["--mcp", file, "--only-mcp", "two"]);
+  assert.ok(!l.tools().includes("one__go") && l.tools().includes("two__go"), l.tools().join());
+});
+
+test("--plan names the planner, and --models what /model next goes round", async (t) => {
+  const l = await lab(t);
+  await l.run([
+    "chat",
+    "--model",
+    "stand/m",
+    "--plan",
+    "stand/planner",
+    "--say",
+    "/plan look around",
+  ]);
+  assert.equal(l.got.at(-1).body.model, "planner");
+  const r = await l.run([
+    "chat",
+    "--model",
+    "stand/m",
+    "--models",
+    "stand/a,stand/b",
+    "--say",
+    "/model next",
+  ]);
+  assert.match(r.out + r.err, /stand\/a/);
+});
+
+test("--prewalk and --prewalk-into hand the work to another model at the first change", async (t) => {
+  const l = await lab(t);
+  const write = { name: "write", arguments: JSON.stringify({ path: "x.txt", content: "x" }) };
+  // The handoff waits for a list of steps, then the first change.
+  const todo = { name: "todo", arguments: JSON.stringify({ op: "init", items: ["write x"] }) };
+  for (const [id, call] of [todo, write].entries())
+    l.thinks.calls.push({
+      tool_calls: [{ index: 0, id: `${id}`, type: "function", function: call }],
+    });
+  await l.chat(["--prewalk", "--prewalk-into", "stand/cheap", "--auto-approve"]);
+  assert.equal(l.got.at(-1).body.model, "cheap", JSON.stringify(l.got.map((x) => x.body.model)));
+});
+
+test("--no-prewalk keeps the model, even where prewalk is set", async (t) => {
+  const l = await lab(t);
+  writeFileSync(
+    join(l.root, "config/config.json"),
+    JSON.stringify({
+      providers: {
+        stand: JSON.parse(readFileSync(join(l.root, "config/config.json"), "utf8")).providers.stand,
+      },
+      prewalk: { enabled: true, into: "stand/cheap" },
+    }),
+  );
+  const write = { name: "write", arguments: JSON.stringify({ path: "x.txt", content: "x" }) };
+  // The handoff waits for a list of steps, then the first change.
+  const todo = { name: "todo", arguments: JSON.stringify({ op: "init", items: ["write x"] }) };
+  for (const [id, call] of [todo, write].entries())
+    l.thinks.calls.push({
+      tool_calls: [{ index: 0, id: `${id}`, type: "function", function: call }],
+    });
+  await l.chat(["--no-prewalk", "--auto-approve"]);
+  assert.equal(l.got.at(-1).body.model, "m");
+});
