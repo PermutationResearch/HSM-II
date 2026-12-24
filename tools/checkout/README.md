@@ -211,6 +211,35 @@ machine can reach the server's port.
 refuses changes unless `--rw`. A virtual machine needs neither: give it the
 checkout's folder (`tools/microvm`).
 
+## Mesh
+
+    checkout mesh relay --listen 0.0.0.0:4400           on a machine all can reach
+    checkout mesh setup --relay 203.0.113.7:4400        on the first; prints a token
+    checkout mesh join TOKEN --name laptop              on each other one
+    checkout mesh ls                                    the members, and who is there
+    checkout mesh rm laptop
+    checkout mesh leave
+
+Members then go by their names: `attach --to`, `send`, `pull`, `push`,
+`run --on`, `share` and `new NAME:CHECKOUT` take them, before any `ssh` host of
+the same name. Two members need not reach each other, only the relay.
+
+- Each member runs an `sshd` of its own, as you, on 127.0.0.1, and takes the
+  other members' keys alone. Connections to it come through the relay. So what
+  passes is `ssh` from end to end, and the relay cannot read it. No system
+  setting is changed, and no key in `~/.ssh` is used.
+- **A member can run anything as you on every other member**, as anyone you give
+  `ssh` access can. Add only your own machines.
+- A token works once, to join. It holds a key, so pass it on as you would one.
+- The machine that ran `setup` keeps the list: it has to be there when another
+  joins or is removed. `mesh setup` there prints the next token. A member that
+  was away learns of changes within a minute of being back.
+- A member is there while its end runs: any command that uses the mesh starts
+  it, as does `mesh up`; `mesh down` stops it. It does not start by itself after a
+  restart of the machine.
+- The relay is given as a number, `ADDRESS:PORT`: names are not looked up. It
+  keeps nothing on disk.
+
 ## Events, settings and version
 
     checkout subscribe                                  what happens, one JSON line each
@@ -243,7 +272,8 @@ are.
 
 ## Not carried over from ovnfs
 
-- A mesh of machines and its relay: `link` and `send` need only `ssh`.
+- A hosted relay: you run `checkout mesh relay` yourself, and direct connections
+  between members that could reach each other are not tried.
 - Serving over SMB: NFS does what a Mac needs. `share` does not offer the
   `remote-fs` socket of ovnfs's own virtual machines.
 - FUSE and WinFsp: a Mac has neither, so these stay open.
@@ -278,7 +308,7 @@ more), three runs each: `new` 5.2 to 6.1 s, `rm` 0.2 to 0.3 s; `ovnfs new` took
 
 ## Tests
 
-    blood build -o checkout && node --test cli.test.mjs serve.test.mjs
+    blood build -o checkout && node --test cli.test.mjs serve.test.mjs mesh.test.mjs
 
 `serve.test.mjs` mounts for real and starts an `sshd` of its own on 127.0.0.1.
 Last run on Linux only, with `mount_nfs` there standing for the one of macOS.

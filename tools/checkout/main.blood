@@ -43,6 +43,7 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
             let _ = p.record(checkout)?
             p.attach_there(checkout, to, .None, !rw)?
         },
+        .Mesh { action, arg, relay, name, listen } => p.mesh_command(action, arg, relay, name, listen, c.json)?,
         .Link { host, remote_bin } => p.link(host, remote_bin)?,
         .Unlink { host } => p.unlink(host)?,
         .New { dir, name, rev, with, from, take, rule, lazy, copy } => {
@@ -204,4 +205,42 @@ pub fn main() -> u8 needs { std.sys.Host } {
         std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("checkout: ${kind.message()}"); 1 },
         u => cli.report(u),
     } }
+}
+
+priv fn needed(arg: Option<str>, what: str) -> str fails { Refused } {
+    match arg { .Some(a) => a.clone(), .None => fail Refused { why: "checkout mesh $what" } }
+}
+
+/// `checkout mesh ACTION`. The last five are what members run on each other.
+priv fn Places.mesh_command(p: Places, action: str, arg: Option<str>, at: Option<str>, name: Option<str>, listen: str, json: bool) needs { Disk, std.sys.Stdio, std.sys.Poll } fails { Refused, std.sys.IoError } {
+    let called = match name { .Some(n) => n.clone(), .None => host_name()? }
+    match action {
+        "up" => { let _ = p.joined()?; p.mesh_up()? },
+        "relay" => relay(listen)?,
+        "setup" => p.setup(match at { .Some(a) => a.clone(), .None => match p.me()? { .Some(m) => m.relay.clone(), .None => fail Refused { why: "checkout mesh setup --relay ADDRESS:PORT" } } }, called)?,
+        "join" => p.join_mesh(needed(arg, "join TOKEN")?, called)?,
+        "ls" => p.list_mesh(json)?,
+        "rm" => p.remove_member(needed(arg, "rm MEMBER")?)?,
+        "leave" => p.leave()?,
+        "run" => p.mesh_run()?,
+        "down" => p.mesh_down(),
+        "admit" => p.admit(needed(arg, "admit TICKET")?)?,
+        "members" => say(read(p.mesh_file("members"))?)?,
+        "forget" => p.expel(needed(arg, "forget MEMBER")?, false)?,
+        "sync" => p.sync()?,
+        "accept" => {
+            let got = try std.sys.Stdio.read_all_bytes(1048576)?.to_str()
+            p.accept(match got { .Ok(t) => t.clone(), .Err(_) => fail Refused { why: "not a list of members" } })?
+        },
+        _ => fail Refused { why: "checkout mesh setup|join|ls|rm|leave|up|down|relay" },
+    }
+}
+
+/// The short name of this machine, to join a mesh under.
+priv fn host_name() -> str needs { Disk } fails { Refused, std.sys.IoError } {
+    if std.sys.Env.var("HOSTNAME") is .Some(set) { return set.clone() }
+    let cmd = std.sys.command("hostname")
+    cmd.stdout = .Capture
+    let done = std.sys.Process.run_status(cmd)?
+    std.text.split(std.text.trim(done.stdout), ".")[0].clone()
 }

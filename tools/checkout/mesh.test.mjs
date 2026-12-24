@@ -1,0 +1,246 @@
+// The mesh: machines that meet at a relay. Each "machine" is a state folder
+// and a checkouts folder of its own, with its own agent and `sshd`. Build first:
+//   blood build -o checkout && node --test mesh.test.mjs
+import assert from "node:assert/strict";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
+import { userInfo } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { BIN, lab, mountTable } from "./lab.mjs";
+
+const freePort = () =>
+  new Promise((done) => {
+    const s = createServer().listen(0, "127.0.0.1", () => {
+      const { port } = s.address();
+      s.close(() => done(port));
+    });
+  });
+
+/** Starts a relay and gives its address once it listens. */
+async function relay(l, listen) {
+  const child = spawn(BIN, ["mesh", "relay", "--listen", listen], {
+    env: l.env,
+    stdio: ["ignore", "ignore", "pipe"],
+  });
+  l.cleanup.push(() => child.kill());
+  let said = "";
+  await new Promise((done, failed) => {
+    child.stderr.on("data", (d) => (said += d).includes("relaying") && done());
+    child.on("exit", (code) => failed(new Error(`relay ended with ${code}: ${said}`)));
+  });
+  return child;
+}
+
+/** A machine of its own; `wrap` is what runs a command on it. */
+function machine(l, name, wrap = []) {
+  const dir = join(l.root, name);
+  const env = {
+    CHECKOUTS_DIR: join(dir, "work"),
+    CHECKOUTS_STATE: join(dir, "state"),
+    HOSTNAME: name,
+  };
+  const run = (args, cwd = l.src) => {
+    const vars = Object.entries(env).map(([k, v]) => `${k}=${v}`);
+    const [cmd, ...rest] = [...wrap, "env", ...vars, BIN, ...args];
+    return spawnSync(cmd, rest, { cwd, encoding: "utf8", env: l.env, timeout: 30_000 });
+  };
+  const m = {
+    name,
+    env,
+    work: (p) => join(dir, "work", p),
+    run,
+    ok: (...a) => {
+      const r = run(a);
+      assert.equal(r.status, 0, `${name}: ${a.join(" ")}: ${r.stderr}`);
+      return r.stdout.trimEnd();
+    },
+  };
+  mkdirSync(dir, { recursive: true });
+  l.cleanup.push(() => {
+    run(["serve", "stop"]);
+    run(["mesh", "down"]);
+  });
+  return m;
+}
+
+const settle = async (done, what) => {
+  for (let i = 0; i < 100 && !done(); i++) await new Promise((r) => setTimeout(r, 100));
+  assert.ok(done(), what);
+};
+
+const members = (m) => JSON.parse(m.ok("--json", "mesh", "ls")).members;
+
+test("machines join through a relay, see each other, and a token works once", async (t) => {
+  const l = lab(t, { a: "hello\n" });
+  const at = `127.0.0.1:${await freePort()}`;
+  await relay(l, at);
+  const [ann, bob, eve] = ["ann", "bob", "eve"].map((n) => machine(l, n));
+  assert.equal(bob.run(["mesh", "ls"]).status, 1);
+  const token = ann.ok("mesh", "setup", "--relay", at);
+  assert.equal(bob.ok("mesh", "join", token), "joined as bob");
+  const again = eve.run(["mesh", "join", token]);
+  assert.equal(again.status, 1, again.stderr);
+  assert.ok(!existsSync(join(l.root, "eve/state/mesh")), "a refused join leaves nothing");
+
+  // One refused at the door does not shut it for others.
+  eve.ok("mesh", "join", ann.ok("mesh", "setup"));
+  await settle(() => members(bob).length === 3, "bob never heard of eve");
+  assert.deepEqual(
+    members(bob).map((m) => [m.name, m.online, m.this, m.founder]),
+    [
+      ["ann", true, false, true],
+      ["bob", true, true, false],
+      ["eve", true, false, false],
+    ],
+  );
+  // Members reach each other, not only the one that keeps the list.
+  eve.ok("new", ".", "--name", "mine", "--copy");
+  assert.match(bob.ok("new", "eve:mine"), /mine-1|mine/);
+
+  // Only the one that keeps the list changes it; others ask.
+  bob.ok("mesh", "rm", "eve");
+  assert.deepEqual(
+    members(ann).map((m) => m.name),
+    ["ann", "bob"],
+  );
+  await settle(
+    () => !existsSync(join(l.root, "eve/state/mesh")),
+    `eve was not told: ${existsSync(join(l.root, "eve/state/mesh")) && readFileSync(join(l.root, "eve/state/mesh/log"), "utf8").slice(-900)}`,
+  );
+  assert.equal(eve.run(["mesh", "ls"]).status, 1);
+  assert.equal(ann.run(["mesh", "leave"]).status, 1, "others are still in it");
+  bob.ok("mesh", "leave");
+  assert.deepEqual(
+    members(ann).map((m) => m.name),
+    ["ann"],
+  );
+  ann.ok("mesh", "leave");
+  assert.ok(!existsSync(join(l.root, "ann/state/mesh")));
+});
+
+test("send, pull, push and attach go to a member by its name", async (t) => {
+  const l = lab(t, { a: "one\n" });
+  const at = `127.0.0.1:${await freePort()}`;
+  const first = await relay(l, at);
+  const [ann, bob] = ["ann", "bob"].map((n) => machine(l, n));
+  bob.ok("mesh", "join", ann.ok("mesh", "setup", "--relay", at));
+
+  ann.ok("new", ".", "--name", "c");
+  const there = join(l.root, "bob/sent");
+  ann.ok("send", "c", `bob:${there}`);
+  assert.equal(readFileSync(join(there, "a"), "utf8"), "one\n");
+  writeFileSync(join(there, "new"), "from bob\n");
+  ann.ok("pull", "c");
+  assert.equal(readFileSync(join(ann.work("c"), "new"), "utf8"), "from bob\n");
+  writeFileSync(join(ann.work("c"), "a"), "two\n");
+  ann.ok("push", "c");
+  assert.equal(readFileSync(join(there, "a"), "utf8"), "two\n");
+  // A large file comes through whole.
+  const big = Buffer.alloc(5_000_000, "0123456789abcdef");
+  writeFileSync(join(ann.work("c"), "big"), big);
+  ann.ok("push", "c");
+  assert.ok(readFileSync(join(there, "big")).equals(big));
+
+  // A relay that stopped and started again is found again.
+  const stopped = new Promise((done) => first.on("exit", done));
+  first.kill();
+  await stopped;
+  await relay(l, at);
+  await settle(() => members(ann).every((m) => m.online), "not back at the relay");
+  ann.ok("push", "c");
+
+  // `down` leaves this machine out of reach, and `up` brings it back.
+  bob.ok("mesh", "down");
+  assert.equal(ann.run(["push", "c"]).status === 0, false);
+  bob.ok("mesh", "up");
+  await settle(() => members(ann).every((m) => m.online), "bob did not come back");
+
+  // `attach --lazy` mounts it there through the same way.
+  const seen = join(l.root, "bob/seen");
+  const child = spawn(BIN, ["attach", "c", "--to", `bob:${seen}`, "--lazy"], {
+    env: { ...l.env, ...ann.env },
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  l.cleanup.push(() => child.kill());
+  let said = "";
+  child.stderr.on("data", (d) => (said += d));
+  const ended = new Promise((done) => child.on("exit", done));
+  await new Promise((done, failed) => {
+    child.stdout.on("data", (d) => String(d).includes("mounted") && done());
+    child.on("exit", (code) => failed(new Error(`ended with ${code}: ${said}`)));
+  });
+  assert.equal(readFileSync(join(seen, "a"), "utf8"), "two\n");
+  writeFileSync(join(seen, "a"), "three\n");
+  assert.equal(readFileSync(join(ann.work("c"), "a"), "utf8"), "three\n");
+  child.stdin.end();
+  assert.equal(await ended, 0, said);
+  assert.ok(!mountTable().includes(seen));
+});
+
+const canSplit =
+  process.platform === "linux" && spawnSync("sudo", ["-n", "ip", "netns", "list"]).status === 0;
+
+test(
+  "two machines that cannot reach each other meet at the relay",
+  { skip: !canSplit },
+  async (t) => {
+    const l = lab(t, { a: "far\n" });
+    const root = (...a) => execFileSync("sudo", ["-n", ...a], { encoding: "utf8" });
+    // Each in a network of its own that can reach the relay's address only:
+    // nothing is forwarded between them.
+    root("sysctl", "-qw", "net.ipv4.ip_forward=0");
+    root("ip", "addr", "add", "10.201.0.1/32", "dev", "lo");
+    l.cleanup.push(() => root("ip", "addr", "del", "10.201.0.1/32", "dev", "lo"));
+    const nets = ["ann", "bob"].map((name, i) => {
+      const ns = `ck-${name}`;
+      root("ip", "netns", "add", ns);
+      l.cleanup.push(() => root("ip", "netns", "del", ns));
+      root("ip", "link", "add", `v${name}`, "type", "veth", "peer", "name", "eth0", "netns", ns);
+      root("ip", "addr", "add", `10.200.${i}.1/24`, "dev", `v${name}`);
+      root("ip", "link", "set", `v${name}`, "up");
+      root("ip", "-n", ns, "addr", "add", `10.200.${i}.2/24`, "dev", "eth0");
+      root("ip", "-n", ns, "link", "set", "eth0", "up");
+      root("ip", "-n", ns, "link", "set", "lo", "up");
+      root("ip", "-n", ns, "route", "add", "default", "via", `10.200.${i}.1`);
+      return ns;
+    });
+    const reach = spawnSync("sudo", [
+      "-n",
+      "ip",
+      "netns",
+      "exec",
+      nets[0],
+      "ping",
+      "-c1",
+      "-W1",
+      "10.200.1.2",
+    ]);
+    assert.notEqual(reach.status, 0, "the two can reach each other");
+    const at = "10.201.0.1:4400";
+    await relay(l, at);
+    const [ann, bob] = ["ann", "bob"].map((name, i) =>
+      machine(l, name, [
+        "sudo",
+        "-n",
+        "ip",
+        "netns",
+        "exec",
+        nets[i],
+        "sudo",
+        "-n",
+        "-u",
+        userInfo().username,
+      ]),
+    );
+    bob.ok("mesh", "join", ann.ok("mesh", "setup", "--relay", at));
+    ann.ok("new", ".", "--name", "c", "--copy");
+    const there = join(l.root, "bob/sent");
+    ann.ok("send", "c", `bob:${there}`);
+    assert.equal(readFileSync(join(there, "a"), "utf8"), "far\n");
+    writeFileSync(join(there, "a"), "changed there\n");
+    ann.ok("pull", "c");
+    assert.equal(readFileSync(join(ann.work("c"), "a"), "utf8"), "changed there\n");
+  },
+);

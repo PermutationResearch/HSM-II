@@ -4,7 +4,7 @@ namespace checkout
 // own `mount_nfs`, as the user, into a folder of theirs.
 
 /// How we were run: a path, or a name that the same PATH finds again.
-priv fn program() -> str needs { Disk } fails { Refused } {
+pub fn program() -> str needs { Disk } fails { Refused } {
     let given = std.os.argv0_bytes() ?? fail Refused { why: "cannot tell how this program was run" }
     given.to_str() catch { std.Malformed { .. } => fail Refused { why: "the path of this program is not UTF-8" } }
 }

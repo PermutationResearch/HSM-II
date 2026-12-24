@@ -26,9 +26,15 @@ pub fn Places.attach_there(p: Places, within: str, to: str, name: Option<str>, r
     let watch = std.sys.Signals.open([.Int, .Term, .Hup])?
     defer { let _ = try std.sys.Signals.close(move watch) }
     std.sys.Stdio.eprintln("${r.name} at $host:$path, until stopped")
-    let code = attend(["ssh", "-o", "ExitOnForwardFailure=yes", "-R", "$there_port:127.0.0.1:$port", "--", host.clone(), "sh -c ${quote(script)}"], p.state, watch)?
+    let ssh: Vec<str> = ["ssh"]
+    let config = p.through(host)?
+    if !config.is_empty() { ssh.push("-F"); ssh.push(config.clone()) }
+    for a in ["-o", "ExitOnForwardFailure=yes", "-R", "$there_port:127.0.0.1:$port", "--"] { ssh.push(a.clone()) }
+    ssh.push(host.clone())
+    ssh.push("sh -c ${quote(script)}")
+    let code = attend(ssh, p.state, watch)?
     // A connection that was cut leaves the shell there to do this; make sure.
-    let left = try there(host, "/sbin/umount $d 2>/dev/null; true")
-    if left is .Err(_) { std.sys.Stdio.eprintln("could not check that $host:$path is unmounted") }
+    let left: Option<()> = try p.there(host, "/sbin/umount $d 2>/dev/null; true")
+    if left is .None { std.sys.Stdio.eprintln("could not check that $host:$path is unmounted") }
     if code != 0 && code != 130 { fail Refused { why: "could not mount on $host", exit: 1 } }
 }

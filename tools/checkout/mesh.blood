@@ -1,0 +1,319 @@
+namespace checkout
+
+// A mesh: machines that may reach each other's checkouts wherever they are.
+// Each runs an `sshd` of its own, as its user, that lets the others in by
+// their keys, and meets them at a relay (`relay.blood`). So what passes is ssh
+// from end to end, and the relay reads none of it. The machine that set the
+// mesh up keeps the list of members.
+
+@derive(std.Json)
+pub struct Me { pub name: str, pub relay: str, pub id: str, pub founder: str }
+
+pub struct Member { pub name: str, pub user: str, pub host_key: str, pub key: str }
+
+pub fn Places.mesh_dir(p: Places) -> str { std.path.join(p.state, "mesh") }
+pub fn Places.mesh_file(p: Places, name: str) -> str { std.path.join(p.mesh_dir(), name) }
+
+pub fn Places.me(p: Places) -> Option<Me> needs { Disk } fails { Refused } {
+    let file = p.mesh_file("me")
+    if kind_of(file) is .None { return .None }
+    let found = try std.json.decode<Me>(read(file)?)
+    match found { .Ok(m) => .Some(m.clone()), .Err(_) => fail Refused { why: "$file is damaged" } }
+}
+
+pub fn Places.joined(p: Places) -> Me needs { Disk } fails { Refused } {
+    p.me()? ?? fail Refused { why: "this machine is in no mesh; `checkout mesh setup` or `mesh join TOKEN`", exit: 1 }
+}
+
+/// An ssh public key without its comment, and nothing that could add to the
+/// file it goes in.
+priv fn is_key(key: str) -> bool {
+    let words = std.text.split(key, " ")
+    if words.len() != 2 || words[0] != "ssh-ed25519" { return false }
+    for b in std.bytes.of_str(words[1]) {
+        if !(b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '+' || b == '/' || b == '=') { return false }
+    }
+    !words[1].is_empty()
+}
+
+priv fn member_of(line: str) -> Member fails { Refused } {
+    let f = std.text.split(line, "\t")
+    if f.len() != 4 || !is_name(f[0]) || !is_name(f[1]) || !is_key(f[2]) || !is_key(f[3]) { fail Refused { why: "not a member of a mesh: $line" } }
+    Member { name: f[0].clone(), user: f[1].clone(), host_key: f[2].clone(), key: f[3].clone() }
+}
+
+priv fn row(m: Member) -> str { "${m.name}\t${m.user}\t${m.host_key}\t${m.key}\n" }
+
+pub fn members_of(text: str) -> Vec<Member> fails { Refused } {
+    let out: Vec<Member> = []
+    for line in std.text.lines(text) { if !line.is_empty() { out.push(member_of(line)?) } }
+    out
+}
+
+pub fn Places.members(p: Places) -> Vec<Member> needs { Disk } fails { Refused } {
+    let file = p.mesh_file("members")
+    if kind_of(file) is .None { return [] }
+    members_of(read(file)?)?
+}
+
+/// Writes the list, and who may come in by it.
+pub fn Places.save_members(p: Places, list: Vec<Member>) needs { Disk } fails { Refused, std.sys.IoError } {
+    write(p.mesh_file("members"), std.text.join([row(m) for m in list], ""))?
+    p.admit_keys()?
+}
+
+/// The keys `sshd` takes: the members', and one for each token not used yet,
+/// which can do nothing but join.
+pub fn Places.admit_keys(p: Places) needs { Disk } fails { Refused, std.sys.IoError } {
+    let text: str = ""
+    for m in p.members()? { text.push("${m.key}\n") }
+    for e in std.sys.Fs.list(p.mesh_file("tickets"))? {
+        let key = std.text.trim(read(std.path.join(p.mesh_file("tickets"), e.name))?)
+        text.push("command=\"${quote(program_path()?)} --state ${quote(p.state)} --mount ${quote(p.work)} mesh admit ${e.name}\",restrict $key\n")
+    }
+    write(p.mesh_file("authorized"), text)?
+    write(p.mesh_file("known"), std.text.join(["${m.name} ${m.host_key}\n" for m in p.members()?], ""))?
+}
+
+/// The `ssh` settings that reach `host`, if it is in our mesh; empty if not.
+/// Starts what the mesh needs and waits for it to know the member.
+pub fn Places.through(p: Places, host: str) -> str needs { Disk } fails { Refused, std.sys.IoError } {
+    let me = match p.me()? { .Some(m) => m.clone(), .None => return "" }
+    if host == me.name || [m.name.clone() for m in p.members()? if m.name == host].is_empty() { return "" }
+    p.mesh_up()?
+    let config = p.mesh_file("ssh_config")
+    for _ in 0..200 {
+        if kind_of(config) is .Some(_) && read(config)?.contains("Host $host\n") { return config }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    fail Refused { why: "the mesh did not open a way to $host; see ${p.mesh_file("log")}", exit: 1 }
+}
+
+priv fn Places.keygen(p: Places, name: str) -> str needs { Disk } fails { Refused, std.sys.IoError } {
+    let file = p.mesh_file(name)
+    let cmd = std.sys.command("ssh-keygen")
+    for a in ["-q", "-t", "ed25519", "-N", "", "-C", "", "-f", file.clone()] { std.sys.arg(mut cmd, a) }
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    let done = std.sys.Process.run_status(cmd)?
+    if !(done.status is .Code(code) && code == 0) { fail Refused { why: "cannot make a key: ${std.text.trim(done.stderr)}" } }
+    std.text.trim(read("$file.pub")?)
+}
+
+priv fn whoami() -> str needs { Disk } fails { Refused, std.sys.IoError } {
+    let cmd = std.sys.command("id")
+    std.sys.arg(mut cmd, "-un")
+    cmd.stdout = .Capture
+    let done = std.sys.Process.run_status(cmd)?
+    std.text.trim(done.stdout)
+}
+
+priv fn Places.new_mesh_dir(p: Places) needs { Disk } fails { Refused, std.sys.IoError } {
+    std.sys.Fs.create_dir_mode(p.mesh_dir(), 448)?
+    folder(p.mesh_file("tickets"))?
+}
+
+/// `checkout mesh setup`: starts a mesh here, the first time, and prints a
+/// token that lets one machine join.
+pub fn Places.setup(p: Places, relay_at: str, name: str) needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    if p.me()? is .None {
+        let _ = address(relay_at)?
+        if !is_name(name) { fail Refused { why: "give this machine a name with --name" } }
+        p.new_mesh_dir()?
+        let key = p.keygen("key")?
+        let host_key = p.keygen("host")?
+        write(p.mesh_file("me"), std.json.encode(Me { name: name.clone(), relay: relay_at.clone(), id: random_name()?, founder: name.clone() }))?
+        p.save_members([Member { name: name.clone(), user: whoami()?, host_key, key }])?
+    }
+    let me = p.joined()?
+    if me.founder != me.name { fail Refused { why: "tokens come from ${me.founder}, which set the mesh up", exit: 1 } }
+    let ticket = random_name()?
+    let public = p.keygen(ticket)?
+    let secret = read(p.mesh_file(ticket))?
+    std.sys.Fs.remove(p.mesh_file(ticket))?
+    std.sys.Fs.remove(p.mesh_file("$ticket.pub"))?
+    write(std.path.join(p.mesh_file("tickets"), ticket), public)?
+    p.admit_keys()?
+    p.mesh_up()?
+    let mine = [m.clone() for m in p.members()? if m.name == me.name][0].clone()
+    say(std.enc.base64_str(std.bytes.of_str("${me.relay}\n${me.id}\n${row(mine)}$secret"), .UrlNoPad))?
+}
+
+/// `checkout mesh join TOKEN`.
+pub fn Places.join_mesh(p: Places, token: str, name: str) needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    if p.me()? is .Some(m) { fail Refused { why: "this machine is in a mesh already, as ${m.name}", exit: 1 } }
+    if !is_name(name) { fail Refused { why: "give this machine a name with --name" } }
+    let text: Option<str> = try { std.text.from_utf8_slice(std.enc.base64_decode_vec(std.bytes.of_str(token), .UrlNoPad)?.view_of())? }
+    let lines = match text { .Some(t) => std.text.split(t, "\n"), .None => fail Refused { why: "that is not a token" } }
+    if lines.len() < 5 { fail Refused { why: "that is not a token" } }
+    let _ = address(lines[0])?
+    let founder = member_of(lines[2])?
+    if founder.name == name { fail Refused { why: "$name is taken; give another with --name", exit: 1 } }
+    p.new_mesh_dir()?
+    try {
+        let key = p.keygen("key")?
+        let host_key = p.keygen("host")?
+        write(p.mesh_file("me"), std.json.encode(Me { name: name.clone(), relay: lines[0].clone(), id: lines[1].clone(), founder: founder.name.clone() }))?
+        let ticket = p.mesh_file("ticket")
+        // In a folder only we can enter; `ssh` wants the file itself closed too.
+        write(ticket, std.text.join([lines[i].clone() for i in 3..lines.len()], "\n"))?
+        try { set_mode(ticket, 384)? } catch { std.os.Errno { code } => fail Refused { why: "cannot protect $ticket: ${std.os.Errno { code }.message()}" } }
+        let mine = Member { name: name.clone(), user: whoami()?, host_key, key }
+        p.save_members([founder.clone(), mine.clone()])?
+        let config = p.through(founder.name)?
+        write(p.mesh_file("request"), row(mine))?
+        let got = p.mesh_file("answer")
+        let done = pipe("ssh -F \"$$1\" -i \"$$2\" -- \"$$3\" join <\"$$4\" >\"$$5\"", [config, ticket.clone(), founder.name.clone(), p.mesh_file("request"), got.clone()])?
+        if done.0 != 0 { fail Refused { why: "${founder.name} did not let us in: ${std.text.trim(done.1)}", exit: 1 } }
+        p.save_members(members_of(read(got)?)?)?
+        std.sys.Fs.remove(ticket)?
+        say("joined as $name")?
+    } catch {
+        Refused { why, exit } => { p.leave_here()?; fail Refused { why, exit } },
+        e => { p.leave_here()?; fail e },
+    }
+}
+
+priv fn Places.mesh_lock(p: Places) -> std.os.Fd needs { Disk } fails { Refused, std.sys.IoError } { hold(p.mesh_file("lock"))? }
+
+/// Run by `sshd` for one who holds a token: adds them and uses the token up.
+pub fn Places.admit(p: Places, ticket: str) needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    let lock = p.mesh_lock()?
+    defer std.sys.Fs.close_quiet(move lock)
+    let file = std.path.join(p.mesh_file("tickets"), ticket)
+    if !is_name(ticket) || kind_of(file) is .None { fail Refused { why: "that token was used already", exit: 1 } }
+    let asked = try std.sys.Stdio.read_all_bytes(4096)?.to_str()
+    let line = match asked { .Ok(t) => std.text.trim(t), .Err(_) => fail Refused { why: "not a request to join" } }
+    let new = member_of(line)?
+    let list = p.members()?
+    if !([m.name.clone() for m in list if m.name == new.name]).is_empty() { fail Refused { why: "${new.name} is taken; give another with --name", exit: 1 } }
+    std.sys.Fs.remove(file)?
+    list.push(new.clone())
+    p.save_members(list)?
+    p.tell(new.name)?
+    say(read(p.mesh_file("members"))?)?
+}
+
+/// Gives every other member the list as it is now. One that is away gets it
+/// when it next asks.
+priv fn Places.tell(p: Places, but: str) needs { Disk } fails { Refused, std.sys.IoError } {
+    let me = p.joined()?
+    for m in p.members()? {
+        if m.name == me.name || m.name == but { continue }
+        p.hand(m.name)?
+    }
+}
+
+priv fn Places.hand(p: Places, to: str) needs { Disk } fails { Refused, std.sys.IoError } {
+    let config = p.through(to)?
+    if config.is_empty() { return }
+    let _ = pipe("ssh -F \"$$1\" -o ConnectTimeout=5 -- \"$$2\" checkout mesh accept <\"$$3\"", [config, to.clone(), p.mesh_file("members")])?
+}
+
+/// Takes the list the founder sends. One that no longer has us means we were
+/// removed.
+pub fn Places.accept(p: Places, text: str) needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    let me = p.joined()?
+    let list = members_of(text)?
+    if [m.name.clone() for m in list if m.name == me.name].is_empty() { p.leave_here()?; return }
+    let lock = p.mesh_lock()?
+    defer std.sys.Fs.close_quiet(move lock)
+    p.save_members(list)?
+}
+
+/// What the founder prints for the others.
+priv fn Places.ask_founder(p: Places, command: str) -> str needs { Disk } fails { Refused, std.sys.IoError } {
+    let me = p.joined()?
+    let config = p.through(me.founder)?
+    let got = p.mesh_file("answer")
+    let done = pipe("ssh -F \"$$1\" -o ConnectTimeout=10 -- \"$$2\" \"checkout mesh $$3\" >\"$$4\"", [config, me.founder.clone(), command.clone(), got.clone()])?
+    if done.0 != 0 { fail Refused { why: "${me.founder} could not be asked (${done.0}): ${std.text.trim(done.1)} ${read(got)?}", exit: 1 } }
+    read(got)?
+}
+
+/// Brings the list up to date from the founder.
+pub fn Places.sync(p: Places) needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    let me = p.joined()?
+    if me.name != me.founder { p.accept(p.ask_founder("members")?)? }
+}
+
+/// The founder's side of `rm` and `leave`; `tell_it` lets the removed one know.
+pub fn Places.expel(p: Places, name: str, tell_it: bool) needs { Disk } fails { Refused, std.sys.IoError } {
+    let me = p.joined()?
+    if me.name != me.founder { fail Refused { why: "only ${me.founder} keeps the list", exit: 1 } }
+    if name == me.name { fail Refused { why: "$name keeps the list; `mesh leave` ends the mesh", exit: 1 } }
+    let lock = p.mesh_lock()?
+    defer std.sys.Fs.close_quiet(move lock)
+    let list = p.members()?
+    let left = [m.clone() for m in list if m.name != name]
+    if left.len() == list.len() { fail Refused { why: "$name is not in the mesh", exit: 1 } }
+    // While the way to it is still open: the new list closes it.
+    let config = if tell_it { p.through(name)? } else { "" }
+    if !config.is_empty() {
+        let without = p.mesh_file("without")
+        write(without, std.text.join([row(m) for m in left], ""))?
+        let _ = pipe("ssh -F \"$$1\" -o ConnectTimeout=5 -- \"$$2\" checkout mesh accept <\"$$3\"", [config, name.clone(), without])?
+    }
+    p.save_members(left)?
+    p.tell(name)?
+}
+
+/// `checkout mesh rm MEMBER`.
+pub fn Places.remove_member(p: Places, name: str) needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    let me = p.joined()?
+    if !is_name(name) { fail Refused { why: "not a member's name: $name" } }
+    if me.name == me.founder { p.expel(name, true)? } else {
+        let _ = p.ask_founder("rm $name")?
+        p.sync()?
+    }
+    say("removed $name")?
+}
+
+priv fn Places.leave_here(p: Places) needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    p.mesh_down()
+    if kind_of(p.mesh_dir()) is .Some(_) { std.sys.Fs.remove_tree(p.mesh_dir())? }
+}
+
+/// `checkout mesh leave`.
+pub fn Places.leave(p: Places) needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    let me = p.joined()?
+    if me.name != me.founder {
+        let _ = p.ask_founder("forget ${me.name}")?
+    } else if p.members()?.len() > 1 {
+        fail Refused { why: "remove the others first: without ${me.name} nobody keeps the list", exit: 1 }
+    }
+    p.leave_here()?
+    say("left the mesh")?
+}
+
+/// Who waits at the relay now.
+priv fn Places.present(p: Places, me: Me) -> Vec<str> needs { Disk } fails { Refused } {
+    let got: Option<str> = try {
+        let fd = std.sys.Net.connect(address(me.relay)?, .None)?
+        defer std.sys.Net.close_quiet(move fd)
+        std.sys.Net.send(fd, "who ${me.id}\n")?
+        let all = std.bytes.Bytes.new()
+        while std.sys.Net.recv_upto(fd, mut all, 65536)? > 0 {}
+        all.to_str()?
+    }
+    match got {
+        .Some(text) => [n.clone() for n in std.text.split(std.text.trim(text), " ") if !n.is_empty()],
+        .None => fail Refused { why: "cannot reach the relay at ${me.relay}", exit: 1 },
+    }
+}
+
+@derive(std.Json)
+priv struct Present { name: str, online: bool, this: bool, founder: bool }
+
+/// `checkout mesh ls`.
+pub fn Places.list_mesh(p: Places, json: bool) needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    let me = p.joined()?
+    p.mesh_up()?
+    // The founder may be away; what was last heard still holds.
+    try { p.sync()? } catch { Refused { why, .. } => std.sys.Stdio.eprintln("$why"), e => fail e }
+    let here = p.present(me)?
+    let found = [Present { name: m.name.clone(), online: here.contains(m.name), this: m.name == me.name, founder: m.name == me.founder } for m in p.members()?]
+    if json { say("{\"members\":${std.json.encode(found)}}")? } else {
+        for m in found { say("${m.name}  ${if m.online { "online" } else { "away" }}${if m.this { "  this machine" } else { "" }}${if m.founder { "  keeps the list" } else { "" }}")? }
+    }
+}

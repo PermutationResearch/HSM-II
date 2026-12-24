@@ -17,7 +17,7 @@ pub fn check_host(host: str) fails { Refused } {
 }
 
 /// Runs a shell line here, with `words` as `$1` onwards.
-priv fn pipe(line: str, words: Vec<str>) -> (i32, str) needs { Disk } fails { Refused } {
+pub fn pipe(line: str, words: Vec<str>) -> (i32, str) needs { Disk } fails { Refused } {
     let cmd = std.sys.command("/bin/sh")
     for a in ["-c", "set -o pipefail; export COPYFILE_DISABLE=1; $line", "sh"] { std.sys.arg(mut cmd, a) }
     for w in words { std.sys.arg(mut cmd, w) }
@@ -32,8 +32,8 @@ priv fn pipe(line: str, words: Vec<str>) -> (i32, str) needs { Disk } fails { Re
 
 /// Runs `script` in a shell on `host`. `input` is what it reads, `output` where
 /// what it prints goes.
-pub fn there(host: str, script: str, input: str = "/dev/null", output: str = "/dev/null") needs { Disk } fails { Refused } {
-    let done = pipe("ssh -- \"$$1\" \"$$2\" <\"$$3\" >\"$$4\"", [host.clone(), "sh -c ${quote(script)}", input.clone(), output.clone()])?
+pub fn Places.there(p: Places, host: str, script: str, input: str = "/dev/null", output: str = "/dev/null") needs { Disk } fails { Refused, std.sys.IoError } {
+    let done = pipe("ssh $${5:+-F \"$$5\"} -- \"$$1\" \"$$2\" <\"$$3\" >\"$$4\"", [host.clone(), "sh -c ${quote(script)}", input.clone(), output.clone(), p.through(host)?])?
     if done.0 != 0 { fail Refused { why: "on $host: ${std.text.trim(done.1)}", exit: 1 } }
 }
 
@@ -48,17 +48,17 @@ priv fn Places.sendable(p: Places, r: Record, tree: str) -> Vec<str> needs { Dis
 
 /// Copies these files of the checkout to the other side, then runs `after`, a
 /// script that unpacks them.
-priv fn Places.upload(p: Places, r: Record, host: str, paths: Vec<str>, script: str) needs { Disk } fails { Refused } {
+priv fn Places.upload(p: Places, r: Record, host: str, paths: Vec<str>, script: str) needs { Disk } fails { Refused, std.sys.IoError } {
     let list = std.path.join(p.state, "${r.name}/sending")
     let text: str = ""
     for path in paths { text.push("./"); text.push(path); text.push_byte(0) }
     write(list, text)?
-    let done = pipe("tar -C \"$$1\" -cf - -n --null -T \"$$2\" | ssh -- \"$$3\" \"$$4\"", [r.path.clone(), list, host.clone(), "sh -c ${quote(script)}"])?
+    let done = pipe("tar -C \"$$1\" -cf - -n --null -T \"$$2\" | ssh $${5:+-F \"$$5\"} -- \"$$3\" \"$$4\"", [r.path.clone(), list, host.clone(), "sh -c ${quote(script)}", p.through(host)?])?
     if done.0 != 0 { fail Refused { why: "nothing was sent to $host: ${std.text.trim(done.1)}", exit: 1 } }
 }
 
 /// Makes a new folder there and puts the files of the checkout in it.
-priv fn Places.put(p: Places, r: Record, host: str, path: str) -> Remote needs { Disk } fails { Refused } {
+priv fn Places.put(p: Places, r: Record, host: str, path: str) -> Remote needs { Disk } fails { Refused, std.sys.IoError } {
     let tree = p.snapshot(r)?
     let q = quote(path)
     let script = "set -e; d=$q; mkdir -p \"$$(dirname \"$$d\")\"; if [ -e \"$$d\" ] && [ -n \"$$(ls -A \"$$d\")\" ]; then echo \"$$d is there already and not empty\" >&2; exit 3; fi; mkdir -p \"$$d\"; tar -xf - -C \"$$d\""
@@ -101,7 +101,7 @@ priv fn Places.fetch(p: Places, r: Record, remote: Remote) -> str needs { Disk }
     here.git(["read-tree", remote.tree.clone()])?
     let q = quote(remote.path)
     let listing = std.path.join(own, "pull.list")
-    there(remote.host, "cd $q && find . -name .git -prune -o \\( -type f -o -type l \\) -print0", "/dev/null", listing)?
+    p.there(remote.host, "cd $q && find . -name .git -prune -o \\( -type f -o -type l \\) -print0", "/dev/null", listing)?
     let all: str = ""
     for name in items(read(listing)?) {
         if name.starts_with("./") { all.push(name[2..name.len()]); all.push_byte(0) }
@@ -122,7 +122,7 @@ priv fn Places.fetch(p: Places, r: Record, remote: Remote) -> str needs { Disk }
     write(listing, wanted)?
     let packed = std.path.join(own, "pulled.tar")
     if !wanted.is_empty() {
-        there(remote.host, "cd $q && COPYFILE_DISABLE=1 tar -cf - -n --null -T -", listing, packed)?
+        p.there(remote.host, "cd $q && COPYFILE_DISABLE=1 tar -cf - -n --null -T -", listing, packed)?
         let done = pipe("tar -xf \"$$1\" -C \"$$2\"", [packed.clone(), dir.clone()])?
         if done.0 != 0 { fail Refused { why: "cannot unpack what ${remote.host} sent: ${std.text.trim(done.1)}" } }
         std.sys.Fs.remove(packed)?
@@ -261,18 +261,23 @@ pub fn Places.run_on(p: Places, r: Record, host: str, words: Vec<str>, keep: boo
         sent = .Some(p.put(r, host, path)?)
         let command = std.text.join([quote(w) for w in words], " ")
         let ssh: Vec<str> = ["ssh"]
+        let config = p.through(host)?
+        if !config.is_empty() { ssh.push("-F"); ssh.push(config.clone()) }
         // With a terminal, closing the connection ends the command there too.
         if std.sys.Stdio.is_tty(0) { ssh.push("-t") }
         for a in ["--", host.clone(), "sh -c ${quote("cd ${quote(path)} && exec $command")}"] { ssh.push(a.clone()) }
         code = attend(ssh, r.path, watch)?
-    } catch { Refused { why, exit } => { failed = why.clone(); status = exit } }
+    } catch {
+        Refused { why, exit } => { failed = why.clone(); status = exit },
+        std.sys.IoError { kind, .. } => { failed = kind.message(); status = 1 },
+    }
     if keep && sent is .Some(remote) {
         let record = r.clone()
         record.remotes.push(remote.clone())
         p.save(record)?
         std.sys.Stdio.eprintln("kept: $host:$path, and ${r.name} here; `checkout pull ${r.name}` brings the changes")
     } else {
-        if sent is .Some(_) { there(host, "rm -rf -- ${quote(path)}")? }
+        if sent is .Some(_) { p.there(host, "rm -rf -- ${quote(path)}")? }
         p.retire(p.find(r.name)?)?
     }
     if !failed.is_empty() { fail Refused { why: failed, exit: status } }

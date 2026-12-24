@@ -225,6 +225,20 @@ pub enum Command {
         @cli.Command(help: "Let it write too")
         rw: bool,
     },
+    /// Machines that reach each other's checkouts through a relay:
+    /// setup, join TOKEN, ls, rm MEMBER, leave, up, down, relay.
+    Mesh {
+        @cli.Command(positional: true)
+        action: str,
+        @cli.Command(positional: true, value_name: "TOKEN|MEMBER")
+        arg: Option<str>,
+        @cli.Command(help: "For setup: the relay, ADDRESS:PORT", value_name: "ADDRESS:PORT")
+        relay: Option<str>,
+        @cli.Command(help: "What this machine is called in the mesh")
+        name: Option<str>,
+        @cli.Command(help: "For relay: where to listen", value_name: "ADDRESS:PORT", default: "0.0.0.0:4400")
+        listen: str,
+    },
     /// Link a machine, or list the linked ones and their checkouts.
     Link {
         @cli.Command(positional: true)
