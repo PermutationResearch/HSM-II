@@ -549,6 +549,9 @@ reaches everything. Only `http`, `https`, `data:` and `about:blank` are opened.
 | `browser.headless` | `false` shows the window                             |
 | `browser.args`     | More words for the program                           |
 | `browser.attach`   | Such as `http://127.0.0.1:9222`, see below           |
+| `browser.relay`    | `true` lets it reach your own Chrome, see below      |
+| `browser.apps`     | Paths of programs, such as Electron apps, to start   |
+| `browser.appArgs`  | More words for those                                 |
 
 A browser you started yourself with `--remote-debugging-port` can be driven
 (`app: "attached"`) once `browser.attach` names it, you say yes in that chat, and
@@ -563,11 +566,25 @@ the program that runs beside the browser. In a browser you started yourself they
 touch only the tabs the chat holds, and downloads and traces, which cover the
 whole browser, are not available. Frames of this site and of others are reached with `frame`.
 
-Not there, compared with omp: a browser extension to reach your browser;
-recordings are video only where `ffmpeg` is, else motion JPEG; the React actions are tested with React 18's own
-builds only where `$REACT_DIR` holds them. Tested on Linux with Chromium only, headless and headed. On a
-Mac, commands are kept off the browser's two ports by the sandbox; that rule is
-not tested.
+`open` also takes a screen size, scripts that run first, the only hosts to
+reach, `insecure` for bad certificates and `persist` to stay after the chat,
+each for that tab alone. `react_tree`, `react_inspect`, `react_suspense` and
+`react_renders` read a React page, and `webmcp_*` the tools a page offers.
+
+Your own Chrome, without a debugging port: `agent browser-relay install` writes
+an extension with a new token and says how to load it; set `browser.relay`. The
+model then uses `app: "relay"`, you say yes in that chat, and the network is
+`all`. The extension talks to a server on this computer that the tool starts.
+
+A program in `browser.apps` is started with a debugging port and driven the same
+way (`app` its path, or the port's address). It runs outside the limits, so only
+you can list it, the network must be `all`, and you are asked.
+
+Not there, compared with omp: recordings are video only where `ffmpeg` is, else
+motion JPEG; the React actions are tested with React 18's own builds only where
+`$REACT_DIR` holds them. Tested on Linux with Chromium only, headless and headed;
+the relay with our extension in that Chromium. On a Mac, commands are kept off
+the browser's two ports by the sandbox; that rule is not tested.
 
 ## Binary analysis
 
@@ -580,7 +597,9 @@ headers, and `read` of `program:overview`, `:imports`, `:exports`, `:strings`,
 
 Our own notes on a program are a database in the state folder: `open`, `list`,
 `get`, `save` and `close`; `rename`, `comment`, `set_type` and `make_function`;
-and `exec`, a Python script with helpers over the program. `exec` is asked about
+and `exec`, a Python script with helpers over the program; with radare2, rizin
+or Binary Ninja also their own objects, `r2`, `rz` (`cmd`, `cmdj`) or `bv`.
+`exec` is asked about
 as a shell command is, and runs where it can read but not write the project. The
 program itself is never changed.
 
@@ -592,15 +611,17 @@ else `$GHIDRA_INSTALL_DIR`, else `analyzeHeadless` on the path), IDA
 
 `exec` runs in a Python that stays with the database, so what a script sets is
 there for the next one, until `close` or `disassembler.idleCloseSec` (900) idle
-seconds. A universal Mac program has a database for each part: `path:@arm64`.
+seconds. radare2 and rizin are started once in it and serve the views too, so
+they analyse a program once. A universal Mac program has a database for each part: `path:@arm64`.
 rizin, radare2, IDA and Binary Ninja are told our names, comments and made
 functions before they answer; IDA and Binary Ninja the types too.
 
-Not there, compared with omp: the backends' own database objects in `exec`;
-views analyse again each time; with binutils and Ghidra notes are applied to the
-text of a view. Tested on Linux with binutils; the parts of a universal program
-with a Mac header around Linux programs. rizin, Ghidra, IDA and Binary Ninja are
-tested with stand-ins only, radare2 not at all, and nothing here on a Mac.
+Not there, compared with omp: database objects of IDA and Ghidra in `exec`; IDA,
+Binary Ninja and Ghidra analyse again for each view; with binutils and Ghidra
+notes are applied to the text of a view. Tested on Linux with binutils and
+radare2 6.2.6; the parts of a universal program with a Mac header around Linux
+programs. rizin, Ghidra, IDA and Binary Ninja are tested with stand-ins only, and
+nothing here on a Mac.
 
 ## Security scan
 
@@ -644,6 +665,14 @@ full size (`zoom`), holds keys or a button down (`hold`), finds elements by
 their words (`find`), and lists and starts programs (`apps`, `launch`). A click
 behind presses the element at that place, so only a plain left click works.
 
+On Linux it can also run a Python script over these actions (`run`, asked about
+as a shell command, and confined), use a program's menus (`menu`), say what is at
+a point or has the keyboard (`element_at`, `focused`), select text in an element,
+drag along a path with keys held, paste text or HTML, keep pictures or a video of
+a while (`frames`), and record what the computer plays (`record_audio`, asked
+each time). `agent config computer.agent_cursor true` shows a ring where it
+points on X11.
+
 These are your real programs, outside every limit below, so it is off. Turn it on
 yourself with `/computer on` or `agent config computer.enabled true`; a project
 cannot. Then each chat asks you before the first look, `/computer off` closes it
@@ -653,7 +682,8 @@ sees the screen.
 
 On Linux it needs X11 with `xdotool`, ImageMagick (`import`), and for the parts
 above `tesseract`, `python3-gi` with AT-SPI, `xrandr`, `notify-send` and
-`xclip`, `xwininfo` and `gtk-launch`. On Wayland it uses `grim`, `ydotool`, `wtype` and `wl-clipboard`; there
+`xclip`, `xwininfo` and `gtk-launch`; a video needs `ffmpeg`, and sound
+`parec`. On Wayland it uses `grim`, `ydotool`, `wtype` and `wl-clipboard`; there
 are no displays there, and windows and `tree` come from AT-SPI. On a Mac it uses `screencapture`, `sips`,
 `osascript` and two small programs it compiles at first use (`xcode-select
 --install`), and macOS must allow your terminal under Privacy & Security >
@@ -661,8 +691,8 @@ Accessibility and Screen Recording.
 
 Tested on Linux with Xvfb and a GTK program; Wayland with stand-ins only. The Mac
 side, accessibility and Vision included, is written but has not been compiled or
-run on a Mac. Not there, compared with omp: Windows, scripts over the desktop,
-menu commands, on-screen annotations, frame and sound capture.
+run on a Mac. Not there, compared with omp: Windows, and drawing on the screen
+beyond the ring.
 
 ## Review
 
@@ -922,4 +952,5 @@ instructions.
 A stand-in model plays the steps, so the tests cost nothing. `browser.test.mjs`
 wants `chromium`, and `desktop.test.mjs` also `Xvfb`, `xdotool`, `xclip` and
 ImageMagick. `desktop-more.test.mjs` adds `tesseract`, GTK 3 and AT-SPI for
-Python, `dbus-daemon` and `xrandr`.
+Python, `dbus-daemon` and `xrandr`; `desktop-extra.test.mjs` also `ffmpeg` and
+`pulseaudio`. A test of `dsm.test.mjs` uses radare2 where it is installed.
