@@ -241,7 +241,7 @@ priv enum Command {
         flag: Vec<str> = [],
         @cli.Command(help: "The same as -e")
         hook: Vec<str> = [],
-        @cli.Command(help: "An extension by its full path")
+        @cli.Command(help: "Load these extension files and no others, each by its full path")
         trusted_extension: Vec<str> = [],
         @cli.Command(help: "Load only the extensions named with -e")
         no_extensions: bool = false,
@@ -251,6 +251,8 @@ priv enum Command {
         spinner_interval: str = "",
         @cli.Command(help: "The most frames a second, 1 to 120")
         max_fps: str = "",
+        @cli.Command(help: "Do not show what the model thinks, whatever the settings say")
+        hide_thinking: bool = false,
     },
     /// The MCP servers for every chat: list, add, remove, on, off, test, login.
     Mcp {
@@ -763,9 +765,12 @@ priv fn run(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.S
         .Ask { question, dir, budget, minutes, engine, model, url, json, schema, think } => {
             ask(question, dir, engine_of(engine)?, model, url, Limits { budget, minutes }, json, me, schema, think)?
         },
-        .Chat { dir, say, resume, restore, fork: from, network, engine, model, think, url, budget, warn, minutes, worktree, helpers, mcp, approve, add, web, tools, advisor, planner, system, profile, fleeting, json, acp, extension, flag, hook, trusted_extension, no_extensions, motion, spinner_interval, max_fps } => {
-            for p in trusted_extension { if !p.starts_with("/") { fail Failed { why: "--trusted-extension takes a full path" } } }
-            let notes: Vec<(str, str)> = [("no_extensions", if no_extensions { "on" } else { "" }), ("motion", motion.clone()), ("spinner_ms", spinner_interval.clone()), ("max_fps", max_fps.clone())]
+        .Chat { dir, say, resume, restore, fork: from, network, engine, model, think, url, budget, warn, minutes, worktree, helpers, mcp, approve, add, web, tools, advisor, planner, system, profile, fleeting, json, acp, extension, flag, hook, trusted_extension, no_extensions, motion, spinner_interval, max_fps, hide_thinking } => {
+            // An exact list: what it names, and nothing that is found by itself.
+            let exact = !trusted_extension.is_empty()
+            if exact && (!extension.is_empty() || !hook.is_empty()) { fail Failed { why: "--trusted-extension cannot go with -e or --hook" } }
+            for p in trusted_extension { if !p.starts_with("/") || !(std.sys.Fs.exists(p) ?? false) || (try std.sys.Fs.list(p)) is .Ok(_) { fail Failed { why: "--trusted-extension takes the full path of a file: $p" } } }
+            let notes: Vec<(str, str)> = [("no_extensions", if no_extensions || exact { "on" } else { "" }), ("hide_thinking", if hide_thinking { "on" } else { "" }), ("motion", motion.clone()), ("spinner_ms", spinner_interval.clone()), ("max_fps", max_fps.clone())]
             let loaded: Vec<str> = [e.clone() for e in extension]
             for p in hook { loaded.push(p.clone()) }
             for p in trusted_extension { loaded.push(p.clone()) }
