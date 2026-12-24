@@ -935,7 +935,7 @@ ensure_srt_runtime() {
   local srt_bin="${HSM_SRT_BIN:-srt}"
   if ! command -v "$srt_bin" &>/dev/null; then
     echo "error: host tool sandbox is on (HSM_SRT / HSM_TOOL_SANDBOX) but '$srt_bin' is not on PATH." >&2
-    echo "  Install with: npm install -g @anthropic-ai/sandbox-runtime" >&2
+    echo "  Install with: npm ci --ignore-scripts --prefix ${ROOT}/tools/srt, then set HSM_SRT_BIN to its node_modules/.bin/srt" >&2
     echo "  Or disable: HSM_SRT=0 and HSM_TOOL_SANDBOX=docker (or any value other than srt)." >&2
     exit 1
   fi

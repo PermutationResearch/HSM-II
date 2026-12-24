@@ -13,7 +13,10 @@ Included:
   renderers target OMP 19.2's rows API. The former `btw.ts` side channel is
   retired: omp's built-in `/btw` covers it.
 - `sandbox/index.ts`, pinned from `earendil-works/pi` commit
-  `d3ab2af969d64997338253c9151190aa1bc33580`.
+  `d3ab2af969d64997338253c9151190aa1bc33580`. It uses sandbox-runtime 0.0.84,
+  the same version as `tools/srt`. After a version change, run
+  `bun install --frozen-lockfile` here, then `bun run test:sandbox`, which
+  includes a run against the real sandbox.
 - `papercut.ts` plus `bin/papercut`, which append operational friction to
   `${PI_CODING_AGENT_DIR:-~/.omp/agent}/papercuts.md`. Set `HSM_PAPERCUT_FILE`
   to select an explicit writable log for both surfaces. The CLI also accepts
