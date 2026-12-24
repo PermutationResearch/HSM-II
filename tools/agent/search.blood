@@ -6,9 +6,9 @@ namespace agent
 // settings; a project cannot choose where our questions go.
 
 /// Those we ask with a key or an address of the person's, best first.
-priv const ENGINES: [str; 14] = ["searxng", "brave", "tavily", "exa", "perplexity", "tinyfish", "sofya", "firecrawl", "keenable", "jina", "kagi", "parallel", "anthropic", "duckduckgo"]
+priv const ENGINES: [str; 19] = ["searxng", "brave", "tavily", "exa", "perplexity", "tinyfish", "sofya", "firecrawl", "keenable", "jina", "kagi", "parallel", "anthropic", "ollama", "zai", "synthetic", "mojeek", "hackernews", "duckduckgo"]
 /// Those that answer without one.
-priv const KEYLESS: [str; 5] = ["duckduckgo", "exa", "parallel", "firecrawl", "keenable"]
+priv const KEYLESS: [str; 6] = ["duckduckgo", "exa", "parallel", "firecrawl", "keenable", "hackernews"]
 
 priv struct WebReply { said: str = "", hits: Vec<WebHit> = [] }
 
@@ -43,6 +43,10 @@ priv fn WebAsk.has(a: WebAsk, engine: str) -> str needs { std.sys.Env } {
         "kagi" => env_key(["KAGI_API_KEY"]),
         "parallel" => env_key(["PARALLEL_API_KEY"]),
         "anthropic" => env_key(["ANTHROPIC_SEARCH_API_KEY"]),
+        "ollama" => env_key(["OLLAMA_API_KEY"]),
+        "zai" => env_key(["ZAI_API_KEY"]),
+        "synthetic" => env_key(["SYNTHETIC_API_KEY"]),
+        "mojeek" => env_key(["MOJEEK_API_KEY"]),
         _ => "",
     }
 }
@@ -69,8 +73,9 @@ priv fn WebAsk.chain(a: WebAsk, keyless: bool) -> Vec<str> needs { std.sys.Env }
         for w in chosen { out.push(w.clone()) }
     } else {
         for e in ENGINES { if e != "duckduckgo" && !a.has(e).is_empty() { out.push(e.clone()) } }
-        // Keenable is asked without a key only when it is named.
-        if keyless { for e in KEYLESS { if e != "keenable" && !out.contains(e) { out.push(e.clone()) } } }
+        // Keenable without a key, and Hacker News, which knows only its own
+        // posts, are asked only when named.
+        if keyless { for e in KEYLESS { if e != "keenable" && e != "hackernews" && !out.contains(e) { out.push(e.clone()) } } }
     }
     [e.clone() for e in out if !off.contains(e)]
 }
@@ -89,9 +94,10 @@ priv fn hits_from(text: str, way: [str], mut out: Vec<WebHit>) {
     for w in way { v = v.get(w) ?? std.json.Value.Null }
     for h in parts_of(v) {
         let url = text_at(h, "url")
+        if url.is_empty() { url = text_at(h, "link") }
         if url.is_empty() { continue }
         let about: str = ""
-        for key in ["snippet", "description", "content", "summary", "page_age"] { if about.is_empty() { about = text_at(h, key) } }
+        for key in ["snippet", "description", "content", "summary", "desc", "text", "page_age"] { if about.is_empty() { about = text_at(h, key) } }
         if about.is_empty() { for x in parts_of(dig(h, ["excerpts"])) { about = x.as_str() ?? ""; break } }
         out.push(WebHit { title: without_tags(text_at(h, "title")), url, about: without_tags(about) })
     }
@@ -241,6 +247,33 @@ priv fn Shop.ask_engine(s: Shop, a: WebAsk, engine: str, keyless: bool) -> WebRe
             }
         },
         "anthropic" => s.claude_search(a, key, mut f)?,
+        "ollama" => {
+            let (base, near) = a.at(engine, "https://ollama.com/api")
+            hits_from((s.fetch("$base/web_search", "$AS_JSON$bearer", "{\"query\":$q,\"max_results\":${std.num.min(n, 10)}}", near, a.seconds)?).1, ["results"], mut f.hits)
+        },
+        "zai" => {
+            let (base, near) = a.at(engine, "https://api.z.ai/api/paas/v4")
+            hits_from((s.fetch("$base/web_search", "$AS_JSON$bearer", "{\"search_engine\":\"search-prime\",\"search_query\":$q,\"count\":$n}", near, a.seconds)?).1, ["search_result"], mut f.hits)
+        },
+        "synthetic" => {
+            let (base, near) = a.at(engine, "https://api.synthetic.new/v2")
+            hits_from((s.fetch("$base/search", "$AS_JSON$bearer", "{\"query\":$q}", near, a.seconds)?).1, ["results"], mut f.hits)
+        },
+        "mojeek" => {
+            // Its key goes in the address, as it asks.
+            let (base, near) = a.at(engine, "https://api.mojeek.com")
+            hits_from((s.fetch("$base/search?fmt=json&t=$n&q=${web_quoted(a.query)}&api_key=${web_quoted(key)}", "", "", near, a.seconds)?).1, ["response", "results"], mut f.hits)
+        },
+        "hackernews" => {
+            let (base, near) = a.at(engine, "https://hn.algolia.com/api/v1")
+            let (_, text) = s.fetch("$base/search?tags=story&hitsPerPage=$n&query=${web_quoted(a.query)}", "", "", near, a.seconds)?
+            for h in parts_of(dig(std.json.Value.parse(text) ?? std.json.Value.Null, ["hits"])) {
+                // A post without a link of its own is its own page.
+                let url = text_at(h, "url")
+                if url.is_empty() { url = "https://news.ycombinator.com/item?id=${text_at(h, "objectID")}" }
+                f.hits.push(WebHit { title: without_tags(text_at(h, "title")), url, about: without_tags(text_at(h, "story_text")) })
+            }
+        },
         _ => {
             let at = std.sys.Env.var("AGENT_SEARCH_URL") ?? "https://html.duckduckgo.com/html/"
             let (_, text) = s.fetch("$at?q=${web_quoted(a.query)}", "", "", at.starts_with("http://127.0.0.1"), a.seconds)?

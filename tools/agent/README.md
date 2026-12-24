@@ -156,7 +156,8 @@ reports (`lsp`); a debugger (`debug`, below); a list of steps and notes. With
 this computer or your network.
 
 Search asks `searxng`, `brave`, `tavily`, `exa`, `perplexity`, `tinyfish`,
-`sofya`, `firecrawl`, `keenable`, `jina`, `kagi`, `parallel` and `anthropic`,
+`sofya`, `firecrawl`, `keenable`, `jina`, `kagi`, `parallel`, `anthropic`,
+`ollama`, `zai`, `synthetic`, `mojeek`, `hackernews` (only when named),
 those you have a key for (`NAME_API_KEY`, `ANTHROPIC_SEARCH_API_KEY`) or an
 address for (`searxng.endpoint`), in that order. After them come DuckDuckGo and
 the keyless services of Exa, Parallel, Firecrawl and Keenable, unless
@@ -760,7 +761,8 @@ answer only when it is finished.
 the Agent Client Protocol: `copilot` (`copilot --acp --stdio`), `cursor`
 (`agent acp`), `kiro` (`kiro-cli acp`), `devin` (`devin acp`), `gitlab-duo`
 (`duo acp`), `muse` (`muse acp`), or `acp:COMMAND` for any other. Each command
-is one its maker documents; none was tried with a real account.
+is one its maker documents, except Cursor's, seen only in a search; none was
+tried with a real account. Which folders are each program's own is our guess.
 
 The program has its own loop, tools and model. It runs in our cage: it may write
 in the chat's folder and in its own settings folder, and cannot read `~/.ssh`,
@@ -804,8 +806,10 @@ they change.
 `agent token PROVIDER` prints the key that would be sent (`--list` only says how
 many, by their ends). `agent render-system` prints what a new chat here sends
 first, with `--no-project`, `--no-skills`, `--no-rules`, `--tool NAME` or
-`--tool-prompts`. `agent auth export` and `auth import FILE` carry the stored
-keys to another computer; what they write holds the keys as they are. In a chat,
+`--tool-prompts`. `agent auth export FILE` and `auth import FILE` carry the
+stored keys to another computer. The file holds the keys as they are and only
+you can read it; `auth export -` hands them to another program, and the screen
+shows them only with `--show`. In a chat,
 `/name`, `/reload`, `/sitrep [what]` and `/ultrafast`; a command file of your own
 with `side: true` is asked beside the talk.
 
@@ -1244,3 +1248,17 @@ wants `chromium`, and `desktop.test.mjs` also `Xvfb`, `xdotool`, `xclip` and
 ImageMagick. `desktop-more.test.mjs` adds `tesseract`, GTK 3 and AT-SPI for
 Python, `dbus-daemon` and `xrandr`; `desktop-extra.test.mjs` also `ffmpeg` and
 `pulseaudio`. A test of `dsm.test.mjs` uses radare2 where it is installed.
+
+## Small commands
+
+`agent config` takes omp's `list`, `get KEY`, `set KEY VALUE`, `reset KEY` and
+`path` (`--json`; `list --scope global|project`), besides `config KEY [VALUE]`.
+`agent read PATH[:LINES]` shows a file or an address as the model would see it.
+`agent grep PATTERN [PATH]` searches with Git, in a repository or not (`-g`,
+`-C`, `-l`, `-f`, `-c`, `--no-gitignore`). `agent worktree list|clear` shows and
+removes the private copies we keep (`clear` leaves those with changes unless
+`--all`), and `worktree add PATH [COMMIT]` adds a Git worktree. `agent mv FROM
+TO` moves a folder together with the chats that belong to it. `models
+[ls|find|refresh|PROVIDER] [PATTERN] [--json]` and `session
+pack|unpack|import-claude` take omp's words, as do `acp`, `anonymize`, `share`
+and `play`, and `bench --runs --prefill-bytes --cache-prefix-file`.

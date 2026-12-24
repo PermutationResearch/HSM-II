@@ -1,0 +1,153 @@
+// omp's small commands: config, read, grep, worktree and mv.
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
+import { test } from "node:test";
+
+const BIN = process.env.AGENT_BIN ?? resolve(import.meta.dirname, "agent");
+
+function lab(t) {
+  const root = realpathSync(mkdtempSync(join(homedir(), ".agent-start-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const src = join(root, "src");
+  mkdirSync(src);
+  const env = {
+    ...process.env,
+    AGENT_CONFIG: join(root, "config"),
+    AGENT_STATE: join(root, "state"),
+  };
+  const run = (args, more = {}) =>
+    spawnSync(BIN, args, { cwd: src, encoding: "utf8", env: { ...env, ...more } });
+  return { root, src, run };
+}
+
+test("config takes omp's actions", (t) => {
+  const l = lab(t);
+  assert.equal(l.run(["config", "set", "chat.model", "m1"]).status, 0);
+  assert.equal(l.run(["config", "get", "chat.model"]).stdout, "m1\n");
+  assert.deepEqual(JSON.parse(l.run(["config", "get", "chat.model", "--json"]).stdout), {
+    key: "chat.model",
+    value: "m1",
+  });
+  assert.equal(l.run(["config", "list"]).stdout, "chat.model = m1\n");
+  assert.equal(l.run(["config", "path"]).stdout, `${join(l.root, "config", "config.json")}\n`);
+  mkdirSync(join(l.src, ".agent"));
+  writeFileSync(join(l.src, ".agent/config.json"), '{"think":"high"}');
+  assert.equal(l.run(["config", "list", "--scope", "project"]).stdout, "think = high\n");
+  assert.equal(l.run(["config", "reset", "chat.model"]).status, 0);
+  assert.equal(l.run(["config", "get", "chat.model"]).status, 2);
+  assert.equal(l.run(["config", "set", "chat.model"]).status, 2);
+});
+
+test("read shows a file as the model would, with lines", (t) => {
+  const l = lab(t);
+  writeFileSync(join(l.src, "a.txt"), "one\ntwo\nthree\n");
+  const out = l.run(["read", "a.txt:2-2"]);
+  assert.equal(out.status, 0, out.stderr);
+  assert.match(out.stdout, /two/);
+  assert.doesNotMatch(out.stdout, /one|three/);
+});
+
+test("grep searches a folder, a file and ignored files when asked", (t) => {
+  const l = lab(t);
+  execFileSync("git", ["init", "-q"], { cwd: l.src });
+  writeFileSync(join(l.src, ".gitignore"), "hid.txt\n");
+  writeFileSync(join(l.src, "a.js"), "x\nneedle 1\nneedle 2\n");
+  writeFileSync(join(l.src, "b.txt"), "needle 3\n");
+  writeFileSync(join(l.src, "hid.txt"), "needle 4\n");
+  assert.equal(l.run(["grep", "needle"]).stdout.split("\n").length, 4);
+  assert.equal(l.run(["grep", "needle", ".", "-g", "*.js", "-f"]).stdout, "a.js\n");
+  assert.equal(l.run(["grep", "needle", "a.js", "-c"]).stdout, "a.js:2\n");
+  assert.equal(l.run(["grep", "needle", "-l", "1"]).stdout, "a.js:2:needle 1\n");
+  assert.match(l.run(["grep", "needle", "--no-gitignore"]).stdout, /hid\.txt:1:needle 4/);
+  assert.equal(
+    l.run(["grep", "needle 2", "a.js", "-C", "1"]).stdout,
+    "a.js-2-needle 1\na.js:3:needle 2\n",
+  );
+  assert.equal(l.run(["grep", "nothing"]).status, 1);
+});
+
+test("worktree adds through Git, and lists and clears our copies", (t) => {
+  const l = lab(t);
+  const git = (...a) => execFileSync("git", a, { cwd: l.src, stdio: "pipe" });
+  git("init", "-q");
+  git("-c", "user.name=a", "-c", "user.email=a@b", "commit", "-q", "--allow-empty", "-m", "x");
+  const added = l.run(["worktree", "add", join(l.root, "w"), "-b", "side", "-q"]);
+  assert.equal(added.status, 0, added.stderr);
+  assert.ok(existsSync(join(l.root, "w", ".git")));
+  const stand = join(l.root, "checkout.sh");
+  writeFileSync(stand, `#!/bin/sh\necho "$@" >> ${join(l.root, "asked")}\n`);
+  chmodSync(stand, 0o755);
+  for (const a of [["list"], ["clear", "-n"], ["clear", "--all", "-j"]])
+    assert.equal(l.run(["worktree", ...a], { CHECKOUT_BIN: stand }).status, 0);
+  assert.equal(
+    readFileSync(join(l.root, "asked"), "utf8"),
+    "ls\nprune --dry-run\n--json prune --force\n",
+  );
+});
+
+test("session takes omp's words for our sessions", (t) => {
+  const l = lab(t);
+  for (const a of [["share", "chat-none"], ["anonymize"], ["play", "x.cast"]])
+    assert.doesNotMatch(l.run(a).stderr, /unexpected|unrecognized|Usage/, a[0]);
+  const hello = { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: 1 } };
+  const acp = spawnSync(BIN, ["acp"], {
+    cwd: l.src,
+    encoding: "utf8",
+    input: `${JSON.stringify(hello)}\n`,
+    env: {
+      ...process.env,
+      AGENT_CONFIG: join(l.root, "config"),
+      AGENT_STATE: join(l.root, "state"),
+    },
+    timeout: 20_000,
+  });
+  assert.match(acp.stdout, /"protocolVersion":1/, acp.stderr);
+  const out = l.run(["session", "pack", "chat-none"]);
+  assert.equal(out.status, 2);
+  assert.match(out.stderr, /chat-none/);
+});
+
+test("models takes omp's actions and answers in JSON", (t) => {
+  const l = lab(t);
+  mkdirSync(join(l.root, "config"));
+  writeFileSync(join(l.root, "config/config.json"), '{"models":{"quick":"ollama/q1"}}');
+  assert.match(l.run(["models", "quick"]).stdout, /^quick = ollama\/q1\n/);
+  assert.equal(l.run(["models", "find"]).status, 2);
+  assert.match(l.run(["models", "nowhere", "x"]).stderr, /no provider nowhere/);
+  assert.equal(l.run(["models", "ollama", "--json"]).stdout, "[]\n");
+});
+
+test("mv moves a folder and the chats that belong to it", (t) => {
+  const l = lab(t);
+  const desk = join(l.root, "state", "chat-1");
+  const old = join(l.root, "old");
+  mkdirSync(join(old, "in"), { recursive: true });
+  mkdirSync(desk, { recursive: true });
+  const kept = { root: join(old, "in"), network: "None", engine: "Local", model: "m", url: "" };
+  writeFileSync(join(desk, "chat.json"), JSON.stringify(kept));
+  const out = l.run(["mv", old, join(l.root, "new")]);
+  assert.equal(out.status, 0, out.stderr);
+  assert.match(out.stdout, /^1 chats belong/);
+  assert.ok(existsSync(join(l.root, "new", "in")));
+  assert.equal(
+    JSON.parse(readFileSync(join(desk, "chat.json"), "utf8")).root,
+    join(l.root, "new", "in"),
+  );
+  assert.equal(l.run(["mv", join(l.root, "new"), l.src]).status, 2);
+  renameSync(join(l.root, "new"), join(l.root, "third"));
+  const after = l.run(["mv", join(l.root, "new"), join(l.root, "third"), "--virtual"]);
+  assert.match(after.stdout, /^1 chats belong/, after.stderr);
+});

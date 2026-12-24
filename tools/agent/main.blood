@@ -177,12 +177,14 @@ priv enum Command {
         @cli.Command(help: "Every tool offered, with what it takes")
         tool_prompts: bool = false,
     },
-    /// Carry the stored keys to another computer: export, or import FILE.
+    /// Carry the stored keys to another computer: export FILE, or import FILE.
     Auth {
         @cli.Command(positional: true)
         what: str,
         @cli.Command(positional: true)
         file: str = "",
+        @cli.Command(help: "For export: put the keys on the screen")
+        show: bool = false,
     },
     /// Search the web as the model would.
     Search {
@@ -490,8 +492,11 @@ priv enum Command {
     },
     /// The models of every provider there is a key for, or that runs on this Mac.
     Models {
+        @cli.Command(positional: true, help: "ls, find, refresh, a provider, or part of a name")
+        first: str = "",
         @cli.Command(positional: true, help: "Only names with this in them")
-        only: str = "",
+        pattern: str = "",
+        json: bool = false,
     },
     /// Keys in the login keychain: list, add, remove.
     Key {
@@ -533,6 +538,7 @@ priv enum Command {
         id: str = "",
         @cli.Command(help: "The link that only looks")
         view: bool = false,
+        @cli.Command(short: "j")
         json: bool = false,
     },
     /// Show the chats you start in this folder to anybody with the link, who can only look and talk.
@@ -675,11 +681,74 @@ priv enum Command {
     },
     /// Show the settings, one of them (`chat.model`), or change it.
     Config {
-        @cli.Command(positional: true)
+        @cli.Command(positional: true, help: "list, get, set, reset, path, or a setting")
         key: str = "",
         @cli.Command(positional: true)
         value: str = "",
+        @cli.Command(positional: true)
+        more: str = "",
         unset: bool = false,
+        json: bool = false,
+        @cli.Command(help: "For list: global or project")
+        scope: str = "",
+    },
+    /// Show a file or an address as the model would read it: PATH[:LINES].
+    Read {
+        @cli.Command(positional: true)
+        path: str,
+    },
+    /// Search files for a pattern.
+    Grep {
+        @cli.Command(positional: true)
+        pattern: str,
+        @cli.Command(positional: true, help: "A folder or a file")
+        path: str = "",
+        @cli.Command(short: "g", help: "Only files whose path matches")
+        glob: str = "",
+        @cli.Command(short: "l", help: "This many matches at most")
+        limit: u64 = 0,
+        @cli.Command(short: "C", help: "Lines around each match")
+        context: u64 = 0,
+        @cli.Command(short: "f", help: "Only the names of files")
+        files: bool = false,
+        @cli.Command(short: "c", help: "How many matches in each file")
+        count: bool = false,
+        @cli.Command(help: "Files that Git ignores too")
+        no_gitignore: bool = false,
+    },
+    /// The private copies we keep (list, clear), and add a Git worktree.
+    Worktree {
+        @cli.Command(positional: true, help: "list, clear or add")
+        what: str = "list",
+        @cli.Command(positional: true)
+        path: str = "",
+        @cli.Command(positional: true)
+        commit: str = "",
+        @cli.Command(short: "C", help: "The repository, for add")
+        cwd: str = "",
+        @cli.Command(short: "b")
+        branch: str = "",
+        @cli.Command(short: "B")
+        force_branch: str = "",
+        @cli.Command(short: "d")
+        detach: bool = false,
+        @cli.Command(short: "q")
+        quiet: bool = false,
+        @cli.Command(help: "For clear: copies with changes too")
+        all: bool = false,
+        @cli.Command(short: "n", help: "For clear: only say what would go")
+        dry_run: bool = false,
+        @cli.Command(short: "j")
+        json: bool = false,
+    },
+    /// Move a folder, and the chats that belong to it.
+    Mv {
+        @cli.Command(positional: true)
+        source: str,
+        @cli.Command(positional: true)
+        destination: str,
+        @cli.Command(help: "The folder was moved already")
+        virtual: bool = false,
     },
     /// Watch over one command that goes on by itself. For our own use.
     Job {
@@ -797,7 +866,7 @@ priv fn run(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.S
         .Post { name } => post(name)?,
         .Token { provider, account, list } => token_cli(provider, account, list)?,
         .RenderSystem { dir, tool, tool_prompts } => render_system(dir, tool, tool_prompts)?,
-        .Auth { what, file } => auth_cli(what, file)?,
+        .Auth { what, file, show } => auth_cli(what, file, show)?,
         .Search { query, provider, limit, dir } => search_cli(query, limit, provider, dir)?,
         .Ask { question, dir, budget, minutes, engine, model, url, json, schema, think } => {
             ask(question, dir, engine_of(engine)?, model, url, Limits { budget, minutes }, json, me, schema, think)?
@@ -853,7 +922,7 @@ priv fn run(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.S
         .McpShare { key, keep } => share_server(key, keep, me)?,
         .BrowserKeep { chrome, folder, owner, near, far, args } => keep_browser(chrome, folder, Reachable { near, far }, owner.to_i32(), args)?,
         .BrowserRelay { what, dir, port } => match what { "install" => { relay_install(dir, port)?; 0 }, "serve" => relay_serve(dir)?, _ => fail Failed { why: "browser-relay install or serve" } },
-        .Models { only } => list_models(only)?,
+        .Models { first, pattern, json } => start_models(first, pattern, json)?,
         .Key { what, name, account } => manage_keys(what, name, account)?,
         .Gateway { what, bind, clients, no_auth, trust_proxy_headers, regenerate, json } => gateway(what, bind, clients, no_auth, trust_proxy_headers, regenerate, json, me)?,
         .Broker { what, name, account, bind, trust_proxy_headers, regenerate, via, dry_run, from_local, include_oauth, include_env, include_disabled, provider, json } => broker(BrokerWords { what: what.clone(), name: name.clone(), account: account.clone(), bind: bind.clone(), trust: trust_proxy_headers, again: regenerate, json, via: via.clone(), dry: dry_run, from_local, signs: include_oauth, env: include_env, provider: provider.clone(), off_too: include_disabled, me: me.clone() })?,
@@ -874,7 +943,11 @@ priv fn run(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.S
         .WmBench { models, start, max, refine, seed, max_tokens, par, json, url } => bench(BenchWords { what: "span", models: [ m.clone() for m in models ], url: url.clone(), me: me.clone(), json, par, most: max_tokens, start, end: max, refine: std.num.min(refine, 10), seed })?,
         .SizeBench { models, probes, par, json, url } => bench(BenchWords { what: "recall", models: [ m.clone() for m in models ], url: url.clone(), me: me.clone(), json, par: std.num.clamp(par, 1, 64), probes: std.num.clamp(probes, 6, 96) })?,
         .Count { file, model, url } => count(file_text(file) ?? fail Failed { why: "cannot read $file" }, model, url, me)?,
-        .Config { key, value, unset } => configure(key, value, unset)?,
+        .Config { key, value, more, unset, json, scope } => start_config(key, value, more, unset, json, scope)?,
+        .Read { path } => start_read(path)?,
+        .Grep { pattern, path, glob, limit, context, files, count: counted, no_gitignore } => start_grep(StartGrep { pattern: pattern.clone(), path: path.clone(), glob: glob.clone(), limit, context, files, count: counted, ignored: no_gitignore })?,
+        .Worktree { what, path, commit, cwd, branch, force_branch, detach, quiet, all, dry_run, json } => start_worktree(StartTree { what: what.clone(), path: path.clone(), commit: commit.clone(), dir: cwd.clone(), branch: branch.clone(), force_branch: force_branch.clone(), detach, quiet, all, dry: dry_run, json })?,
+        .Mv { source, destination, virtual } => start_move(source, destination, virtual)?,
         .Ps { action, name, value, all, json, plain, dir, follow, head, lines, grep, timeout, signal } => services(PsWords { action: action.clone(), name: name.clone(), value: value.clone(), all, json, plain, dir: dir.clone(), follow, head, lines, grep: grep.clone(), timeout, signal: signal.clone(), me: me.clone() })?,
         .Job { command, root, scratch, log, network, owner, name, looking, terminal, notify, also } => {
             let s = Shop { root: root.clone(), scratch: scratch.clone(), network: network_of(network)?, log: log.clone(), looking, also: also.clone(), owner: owner.to_i32() }
