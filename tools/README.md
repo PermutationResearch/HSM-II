@@ -12,6 +12,7 @@ Our local coding stack, written in [Blood](https://github.com/anomalyco/blood) 0
 | [term](term/README.md)             | a terminal with that cockpit in it                                    | Tern, in part                |
 | [keep](keep/README.md)             | keeps the terminal's programs running with no window (part of `term`) | Tern's kept sessions         |
 | [microvm](microvm/README.md)       | one command in a throwaway Linux machine                              | `vmon vmm`                   |
+| [issues](issues/README.md)         | watches GitHub repositories: sorts, mends, reviews; a person posts    | `roboomp`                    |
 | [e2b](e2b/README.md)               | commands in Linux sandboxes at E2B                                    | `scripts/e2b/sandbox.py run` |
 
     bash tools/install.sh               # build and install into ~/.local/bin
