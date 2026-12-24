@@ -624,7 +624,7 @@ test(
 
 test("serve --proto says how later mounts are made", { skip: !hasFuse }, (t) => {
   const l = mounts(t, FILES);
-  assert.match(l.run("serve", "start", "--proto", "smb").stderr, /nfs or fuse/);
+  assert.match(l.run("serve", "start", "--proto", "webdav").stderr, /nfs, fuse or smb/);
   l.ok("serve", "start", "--proto", "fuse");
   l.ok("new", ".", "--name", "c", "--copy");
   l.ok("mount", "c", l.at);
@@ -1368,3 +1368,68 @@ test("a FUSE mount in use stops `stop` or `restart` the first time", { skip: !ha
   }
   assert.ok(!mountTable().includes(at));
 });
+
+// Where there is no `mount_nfs`, Linux mounts NFS itself, for root only.
+const asRoot =
+  !hasNfs && process.platform === "linux" && spawnSync("sudo", ["-n", "true"]).status === 0;
+
+test("mount --proto nfs works on a Linux with no mount_nfs, for root", { skip: !asRoot }, (t) => {
+  const l = lab(t, { "d/a": "by nfs\n" });
+  const sudo = (...a) =>
+    spawnSync(
+      "sudo",
+      [
+        "env",
+        `CHECKOUTS_STATE=${l.env.CHECKOUTS_STATE}`,
+        `CHECKOUTS_DIR=${l.env.CHECKOUTS_DIR}`,
+        ...a,
+      ],
+      { cwd: l.src, encoding: "utf8" },
+    );
+  const at = join(l.root, "at");
+  // What root made is root's to take away.
+  l.cleanup.push(() => {
+    sudo(BIN, "serve", "stop");
+    sudo("rm", "-rf", l.env.CHECKOUTS_STATE, l.env.CHECKOUTS_DIR, at);
+  });
+  l.cleanup.reverse();
+  assert.equal(sudo(BIN, "new", ".", "--name", "c", "--copy").status, 0);
+  const done = sudo(BIN, "mount", "c", at, "--proto", "nfs");
+  assert.equal(done.status, 0, done.stderr);
+  assert.match(mountTable(), new RegExp(` on ${at} \\(nfs`));
+  assert.equal(sudo("cat", join(at, "d/a")).stdout, "by nfs\n");
+  assert.equal(sudo(BIN, "unmount", at).status, 0);
+  assert.ok(!mountTable().includes(at));
+});
+
+test(
+  "mount --proto smb serves the mount by SMB until it is unmounted",
+  { skip: !hasSmb },
+  async (t) => {
+    const l = lab(t, { a: "by smb\n" });
+    l.ok("new", ".", "--name", "c", "--copy");
+    // A stand-in for `mount_smbfs` that reads the share with what it was given.
+    const bin = join(l.root, "bin");
+    mkdirSync(bin);
+    const told = join(l.root, "told");
+    writeFileSync(
+      join(bin, "mount_smbfs"),
+      `#!/bin/sh
+echo "$2 $3" >"${told}"
+at=\${2#//}; who=\${at%%@*}; at=\${at#*@}; host=\${at%%:*}; rest=\${at#*:}
+exec smbclient "//$host/\${rest#*/}" -p "\${rest%%/*}" -U "\${who%%:*}%\${who#*:}" -c "get a ${join(l.root, "got")}"
+`,
+      { mode: 0o755 },
+    );
+    l.env.PATH = `${bin}:${l.env.PATH}`;
+    const at = join(l.root, "at");
+    l.ok("mount", "c", at, "--proto", "smb");
+    assert.equal(readFileSync(join(l.root, "got"), "utf8"), "by smb\n");
+    assert.match(readFileSync(told, "utf8"), /^\/\/checkout:\S+@127\.0\.0\.1:\d+\/c /);
+    const server = () => runningFor(l.env.CHECKOUTS_STATE).filter((p) => p.includes(" smb c "));
+    assert.equal(server().length, 1);
+    l.ok("unmount", at);
+    for (let i = 0; i < 100 && server().length; i++) await later();
+    assert.deepEqual(server(), []);
+  },
+);

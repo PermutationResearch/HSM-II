@@ -222,7 +222,13 @@ with a stand-in for `launchctl`.
 `--json` works on `start` and `status`.
 
 Where there is no `mount_nfs`, as on most Linux systems, mounts are made by FUSE
-instead, lazy checkouts included, and `--proto` chooses.
+instead, lazy checkouts included, and `--proto` chooses. `--proto nfs` there
+runs `mount -t nfs`, which only root may.
+
+`--proto smb` mounts through SMB (see below), with a server of its own for each
+mount that ends when it is unmounted: by `mount_smbfs` on a Mac, and by
+`mount -t cifs`, as root, on Linux. Neither has been tried with the real program:
+the test puts a stand-in for `mount_smbfs` that reads the share.
 
 With `--proto fuse`, on Linux, the same server speaks the kernel's protocol on
 `/dev/fuse` and `fusermount3` mounts it as you. `ctl`, `unmount` and
@@ -529,6 +535,8 @@ are.
   work for your own machines.
 - `share --kernel`, for ovnfs's own guest kernel driver.
 - WinFsp: it is Windows only, and `checkout` does not run there.
+- NFSv4.0: ovnfs answers it too, for clients other than its own mounts, which
+  are NFSv3 as ours are.
 - No releases are published: `update` takes them from where you put them.
 - On Linux it builds only with Blood's Linux branch, `feat/blood-port-linux`, and
   a copy copies the data, where macOS shares it.

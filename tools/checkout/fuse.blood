@@ -21,7 +21,10 @@ pub shareable extern service Passing {
 priv const KIND: str = "fuse.checkout"
 
 /// Where FUSE mounts of ours are, on a system that has them.
-pub fn fused() -> Vec<str> needs { Disk } fails { Refused } {
+pub fn fused() -> Vec<str> needs { Disk } fails { Refused } { in_table(KIND)? }
+
+/// Where Linux says mounts of this kind are.
+pub fn in_table(kind: str) -> Vec<str> needs { Disk } fails { Refused } {
     if kind_of("/proc/self/mounts") is .None { return [] }
     let out: Vec<str> = []
     let found: Option<str> = try { std.sys.Fs.read_text("/proc/self/mounts")? }
@@ -29,7 +32,7 @@ pub fn fused() -> Vec<str> needs { Disk } fails { Refused } {
         for line in std.text.lines(text) {
             let f = std.text.split(line, " ")
             // Spaces in a folder's name are written as `\040`.
-            if f.len() > 2 && f[2] == KIND { out.push(f[1].replace("\\040", " ")) }
+            if f.len() > 2 && f[2] == kind && (kind == KIND || f[0].starts_with("127.0.0.1:/") || f[0].starts_with("//127.0.0.1/")) { out.push(f[1].replace("\\040", " ")) }
         }
     }
     out

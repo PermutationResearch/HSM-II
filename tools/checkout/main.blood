@@ -30,6 +30,7 @@ priv fn runs_alone(command: Command) -> bool {
         .Serve { action, .. } => action == "run" || action == "keep",
         .Mesh { action, .. } => action == "run",
         .LinkServe { .. } | .ShareServe { .. } => true,
+        .Smb { wanted, .. } => wanted is .Some(_),
         _ => false,
     }
 }
@@ -99,7 +100,7 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
             }
         },
         .Mount { what, dir, proto } => say(p.mount(what, dir, proto)?)?,
-        .Smb { what, listen } => p.smb(what, listen)?,
+        .Smb { what, listen, wanted } => p.smb(what, listen, wanted)?,
         .Unmount { dir } => p.unmount(dir)?,
         .Ticket { what } => say(p.client_command(what)?)?,
         .Subscribe => p.subscribe()?,

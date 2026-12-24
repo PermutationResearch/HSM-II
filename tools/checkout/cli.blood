@@ -358,6 +358,8 @@ pub enum Command {
         what: str,
         @cli.Command(help: "where to listen", value_name: "ADDRESS:PORT", default: "127.0.0.1:0")
         listen: str,
+        @cli.Command(hidden: true)
+        wanted: Option<str>,
     },
     /// Link a machine, or list the linked ones and their checkouts.
     Link {
@@ -384,7 +386,7 @@ pub enum Command {
         listen: Option<str>,
         @cli.Command(help: "With --listen: a machine that may", value_name: "IP")
         allow: Vec<str>,
-        @cli.Command(help: "For start and restart: what later mounts use unless they say, nfs or fuse", value_name: "PROTO")
+        @cli.Command(help: "For start and restart: what later mounts use unless they say, nfs, fuse or smb", value_name: "PROTO")
         proto: Option<str>,
     },
     /// `serve status`.
@@ -409,7 +411,7 @@ pub enum Command {
         what: str,
         @cli.Command(positional: true)
         dir: str,
-        @cli.Command(help: "nfs, or fuse on Linux; nfs where `mount_nfs` is", value_name: "PROTO", default: "")
+        @cli.Command(help: "nfs, fuse on Linux, or smb; nfs where `mount_nfs` is", value_name: "PROTO", default: "")
         proto: str,
     },
     /// Print the command by which a machine listed with `serve --allow` mounts
