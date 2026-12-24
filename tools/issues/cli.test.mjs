@@ -722,7 +722,7 @@ test("closing an issue clears what waits, but keeps work that is nowhere else", 
   l.answers(sorted("bug"), "ok");
   l.ok("do", "o/r#7");
   l.ok("run");
-  execFileSync(CHECKOUT, ["new", l.src, "--name", "issue-7-20261224-101500-7", "--rev", "HEAD"], {
+  execFileSync(CHECKOUT, ["new", l.src, "--copy", "--name", "issue-7-20261224-101500-7", "--rev", "HEAD"], {
     env: l.env,
   });
   const work = join(l.root, "work/issue-7-20261224-101500-7/new.txt");

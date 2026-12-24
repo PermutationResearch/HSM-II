@@ -103,7 +103,7 @@ priv struct Desk { name: str, root: str }
 /// A checkout to look around in, thrown away afterwards.
 priv fn desk_at(r: Repo, e: Event, rev: str) -> Desk needs { Own } fails { Refused } {
     let name = e.desk()
-    let made = std.json.Value.parse(told([checkout(), "--json", "new", r.dir.clone(), "--name", name.clone(), "--rev", rev.clone()], "", 600)?) ?? fail Refused { why: "checkout gave an answer that is not understood" }
+    let made = std.json.Value.parse(told([checkout(), "--json", "new", r.dir.clone(), "--copy", "--name", name.clone(), "--rev", rev.clone()], "", 600)?) ?? fail Refused { why: "checkout gave an answer that is not understood" }
     let root = text_at(made, ["checkout", "path"])
     if root.is_empty() { fail Refused { why: "checkout did not say where it is" } }
     Desk { name, root }
