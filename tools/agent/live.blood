@@ -131,6 +131,7 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
         }
         m.note_used(a.usage.prompt_tokens + a.usage.completion_tokens)
         me.pay(a.usage)
+        v.mark_cache(m.desk, a.usage)?
         me.count_tokens(a.usage, a.first)
         total = Usage { prompt_tokens: total.prompt_tokens + a.usage.prompt_tokens, completion_tokens: total.completion_tokens + a.usage.completion_tokens, prompt_cache_hit_tokens: total.prompt_cache_hit_tokens + a.usage.prompt_cache_hit_tokens }
         // DeepSeek refuses a conversation with tools that lacks its thoughts;
@@ -537,7 +538,7 @@ priv fn Mind.hear_answer(m: Mind, dialect: str, look: Option<Shop>, mut child: s
 }
 
 /// Adds one piece of an answer and shows it.
-priv fn Answer.add(mut a: Answer, piece: str, mut v: View) needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
+priv fn Answer.add(mut a: Answer, piece: str, mut v: View) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Failed } {
     for x in a.take(piece) { if x.0 { a.said.push(x.1); v.speak(x.1)? } else { a.thought.push(x.1); v.think(x.1)? } }
 }
 

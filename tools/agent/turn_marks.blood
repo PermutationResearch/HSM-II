@@ -1,0 +1,35 @@
+namespace agent
+
+// What stands around a turn of the chat: the usage line under an answer
+// (`display.usage.*`) and the mark where the prompt cache was lost
+// (`display.cacheMissMarker`).
+
+/// The line under an answer. `display.usage.items` picks what it holds; `note`
+/// is "N tokens in (C cached), M out[, $cost]".
+pub fn usage_line(set: Settings, took: str, note: str) -> str {
+    let usage = set.value("display", "usage") ?? std.json.Value.Null
+    if (usage.get("enabled") ?? std.json.Value.Null).as_bool() == .Some(false) { return "" }
+    let items = usage.get("items") ?? std.json.Value.Null
+    if items is .Null { return if note.is_empty() { took.clone() } else { "$took · $note" } }
+    let parts: Vec<str> = []
+    let split = std.text.split(note, ", $$")
+    let cost: str = if split.len() == 2 { "$$${split[1]}" } else { "" }
+    let tokens: str = split[0].clone()
+    for item in parts_of(items) {
+        let named = item.as_str() ?? ""
+        let shown: str = if named == "turn.time" { took.clone() } else if named == "turn.tokens" { tokens.clone() } else if named == "turn.cost" { cost.clone() } else { "" }
+        if !shown.is_empty() { parts.push(shown) }
+    }
+    std.text.join(parts, " · ")
+}
+
+/// Says so when a request found nothing in the cache that an earlier one of this
+/// chat had filled.
+pub fn View.mark_cache(mut v: View, desk: str, u: Usage) needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
+    if !v.cache_marked || u.prompt_tokens == 0 { return }
+    let warm = std.path.join(desk, "cache-warm")
+    if u.prompt_cache_hit_tokens > 0 { let _ = try std.sys.Fs.write_atomic(warm, "") } else if (try std.sys.Fs.remove(warm)) is .Ok(_) {
+        v.rest()?
+        v.say("${DIM}── prompt cache missed ──$OFF\n")?
+    }
+}
