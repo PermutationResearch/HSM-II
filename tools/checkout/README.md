@@ -232,8 +232,10 @@ run, then answers SMB 3.1.1, or SMB 2.1 to a client that does not offer it:
 - A watched folder is compared twice a second, so changes made at one go are told
   together, and one made and undone between two looks is not told.
 - Links in the checkout are not shown: following one here could lead out of it.
-- Locks are granted and not kept. A folder is not watched for changes.
-- Tested with `smbclient` on Linux, not with the kernel's `cifs` nor with macOS.
+- Tested on Linux with `smbclient` and `smbtorture`, not with the kernel's
+  `cifs`, macOS or Windows. Some of `smbtorture`'s lock and notice tests fail:
+  zero-length ranges, cancelling and unlocking in unusual orders, and the count
+  of records for many changes at once.
 
 ## Mounted checkouts
 
