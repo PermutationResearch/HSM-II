@@ -69,6 +69,8 @@ pub struct Settings {
     pub stale_purge: Option<str> = .None
     /// `frozen` copies `local` paths into a mounted checkout as it opens.
     pub local: Option<str> = .None
+    /// How long the server stays with no checkout; 0 is for good.
+    pub idle_exit: Option<str> = .None
     /// `false` leaves the folder's repository without a remote per checkout.
     pub git_remotes: Option<str> = .None
     /// `true` has the folder's Git hooks run in its checkouts.
@@ -112,6 +114,7 @@ pub fn settings(home: str) -> Settings needs { Disk } fails { Refused } {
             set.local = .Some(value)
             continue
         }
+        if key == "idle_exit" { set.idle_exit = .Some(value); continue }
         if key == "stale_purge" { set.stale_purge = .Some(value); continue }
         if key == "memory" { set.memory = .Some(value); continue }
         if key == "write_memory" { set.write_memory = .Some(value); continue }

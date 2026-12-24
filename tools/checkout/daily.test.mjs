@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { BIN, lab } from "./lab.mjs";
+import { BIN, lab, mountTable } from "./lab.mjs";
 
 /** A lab whose settings files are its own. */
 function homed(t, files) {
@@ -352,4 +352,34 @@ test("ovnfs.yml rules: the first that matches wins, and predicates are understoo
   assert.ok(!at("notes.txt") && !at("c/CACHEDIR.TAG"));
   assert.equal(readFileSync(join(l.root, "work/p/out/x"), "utf8"), "built\n");
   assert.equal(l.run("explain", ".", "a", "--rule", "local (tracked").status, 2);
+});
+
+test("an idle server ends once it has no checkout", async (t) => {
+  const l = homed(t, { a: "1\n" });
+  const status = () => l.run("serve", "status").status;
+  l.ok("new", ".", "--name", "c", "--copy");
+  l.ok("serve", "start", "--idle-exit", "1s");
+  await new Promise((done) => setTimeout(done, 3000));
+  assert.equal(status(), 0, "it has a checkout");
+  l.ok("rm", "c", "--force");
+  await new Promise((done) => setTimeout(done, 4000));
+  assert.equal(status(), 1);
+});
+
+test("a server killed under an NFS mount is started again by its guardian", async (t) => {
+  const l = homed(t, { a: "1\n" });
+  l.ok("new", ".", "--name", "c");
+  if (!mountTable().includes(`${l.work} `) || !/nfs/i.test(mountTable()))
+    return t.skip("no NFS mount here");
+  const server = () => JSON.parse(l.run("--json", "serve", "status").stdout || "null");
+  const first = server().pid;
+  process.kill(first, "SIGKILL");
+  let again;
+  for (let i = 0; i < 100 && !again; i++) {
+    await new Promise((done) => setTimeout(done, 200));
+    const found = server();
+    if (found && found.pid !== first) again = found;
+  }
+  assert.ok(again, "no server came back");
+  assert.equal(readFileSync(join(l.work, "a"), "utf8"), "1\n");
 });

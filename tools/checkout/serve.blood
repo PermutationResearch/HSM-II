@@ -257,6 +257,14 @@ priv fn same_door(before: Option<Before>) -> Option<std.os.Fd> needs { Disk } {
     }
 }
 
+priv fn Places.has_checkouts(p: Places) -> bool needs { Disk } {
+    let found: Option<Vec<Held>> = try p.records()
+    // What cannot be read is taken to be there.
+    let all = found ?? return true
+    for h in all { if h.open { return true } }
+    false
+}
+
 /// Serves until told to stop.
 pub fn Places.serve(p: Places, limit: u64) needs { Disk, std.sys.Poll, std.sys.Stdio, std.os.Libc } fails { Refused, std.sys.IoError } {
     let dir = p.serve_dir()
@@ -321,14 +329,25 @@ pub fn Places.serve(p: Places, limit: u64) needs { Disk, std.sys.Poll, std.sys.S
     let buffer: Vec<u8> = [0u8 for _ in 0..1052672]
     let ready: Vec<std.sys.PollEvent> = Vec.with_capacity(std.sys.POLL_BATCH)
     let running = true
+    let idle = p.idle_limit()?
+    // Since when there has been no checkout; 0 while there is one.
+    let empty_since: i64 = 0
     while running {
         // While something is held, wake in time to write it out; else now and
         // then, to see that what we serve is still there.
-        let waited: u64 = if share.cache.held.bytes == 0 { LOOK_EVERY } else { std.num.max(share.cache.held.since + HELD_FOR - now_ns(), 1000000).to_u64() }
+        let waited: u64 = if share.cache.held.bytes == 0 { if idle > 0 { std.num.min(LOOK_EVERY, idle.to_u64()) } else { LOOK_EVERY } } else { std.num.max(share.cache.held.since + HELD_FOR - now_ns(), 1000000).to_u64() }
         let _ = std.sys.Poll.wait(mut poll, mut ready, .Some(waited))?
         if kind_of(p.state) is .None {
             std.sys.Stdio.eprintln("${p.state} is gone; ending")
             break
+        }
+        if idle > 0 {
+            if share.exports.len() > 0 || !devices.is_empty() || p.has_checkouts() { empty_since = 0 }
+            else if empty_since == 0 { empty_since = now_ns() }
+            else if now_ns() - empty_since >= idle {
+                std.sys.Stdio.eprintln("no checkout for a while; ending")
+                break
+            }
         }
         if share.cache.held.bytes > 0 && now_ns() - share.cache.held.since >= HELD_FOR { share.cache.held.flush_all() }
         if ready.is_empty() { share.look() }

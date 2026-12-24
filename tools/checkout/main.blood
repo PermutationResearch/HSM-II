@@ -54,7 +54,7 @@ priv fn Places.list_snaps(p: Places, snaps: Vec<Snap>, json: bool) needs { Disk,
 /// Whether this is one of the programs that others leave running.
 priv fn runs_alone(command: Command) -> bool {
     match command {
-        .Serve { action, .. } => action == "run" || action == "keep",
+        .Serve { action, .. } => action == "run" || action == "keep" || action == "guard",
         .Mesh { action, .. } => action == "run",
         .LinkServe { .. } | .ShareServe { .. } => true,
         .Smb { wanted, .. } => wanted is .Some(_),
@@ -119,7 +119,8 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
         },
         .Names { kind } => for n in p.names(kind)? { say(n)? },
         .Update { check } => p.update(check)?,
-        .Serve { action, memory, write_memory, listen, allow, proto } => {
+        .Serve { action, memory, write_memory, listen, allow, proto, idle_exit } => {
+            if idle_exit is .Some(after) { p.keep_idle_exit(after)? }
             if proto is .Some(chosen) { p.default_proto(chosen)? }
             if listen is .Some(at) {
                 if action != "start" && action != "restart" && action != "run" { fail Refused { why: "--listen goes with serve start or restart" } }

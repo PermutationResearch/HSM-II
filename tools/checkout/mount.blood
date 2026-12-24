@@ -146,6 +146,8 @@ priv fn Places.remount(p: Places) needs { Disk } fails { Refused, std.sys.IoErro
 
 priv fn Places.keep_mounts(p: Places, list: Vec<Mounted>) needs { Disk } fails { Refused } {
     write(std.path.join(p.serve_dir(), "mounts"), std.text.join(["${std.json.encode(m)}\n" for m in list], ""))?
+    // Without one the mounts still work; the next command starts a dead server.
+    for m in list { if m.proto != "fuse" && m.proto != "smb" { let _: Option<()> = try p.keep_guard(); break } }
 }
 
 ///
@@ -392,6 +394,22 @@ pub fn Places.default_proto(p: Places, proto: str) needs { Disk } fails { Refuse
     write(std.path.join(p.serve_dir(), "proto"), proto)?
 }
 
+/// Remembers `serve --idle-exit` for this server and those after it.
+pub fn Places.keep_idle_exit(p: Places, after: str) needs { Disk } fails { Refused, std.sys.IoError } {
+    if after != "0" { let _ = duration(after)? }
+    if kind_of(p.serve_dir()) is .None { std.sys.Fs.create_dir_mode(p.serve_dir(), 448)? }
+    write(std.path.join(p.serve_dir(), "idle_exit"), after)?
+}
+
+/// How long the server is to stay with no checkout, in nanoseconds; 0 is for
+/// good, as is one that the system keeps running or that other machines mount.
+pub fn Places.idle_limit(p: Places) -> i64 needs { Disk } fails { Refused, std.sys.IoError } {
+    if !p.listen.is_empty() || p.kept()? { return 0 }
+    let file = std.path.join(p.serve_dir(), "idle_exit")
+    let text = if kind_of(file) is .Some(_) { read(file)? } else { own_settings()?.idle_exit ?? "10m" }
+    if text == "0" { 0 } else { duration(text)? }
+}
+
 priv fn Places.chosen_proto(p: Places) -> str needs { Disk } fails { Refused } {
     let file = std.path.join(p.serve_dir(), "proto")
     if kind_of(file) is .None { "" } else { read(file)? }
@@ -401,6 +419,7 @@ priv fn Places.chosen_proto(p: Places) -> str needs { Disk } fails { Refused } {
 pub fn Places.serve_command(p: Places, action: str, limit: u64, json: bool) -> u8 needs { Disk, std.sys.Stdio, std.sys.Poll, std.os.Libc } fails { Refused, std.sys.IoError } {
     if action == "run" { p.serve(limit)?; return 0 }
     if action == "keep" { p.watch_over()?; return 0 }
+    if action == "guard" { p.guard()?; return 0 }
     if action == "install" {
         say("the server is now kept running, by ${p.install_keeper()?}")?
         return 0

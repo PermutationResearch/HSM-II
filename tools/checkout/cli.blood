@@ -468,6 +468,8 @@ pub enum Command {
         allow: Vec<str>,
         @cli.Command(help: "For start and restart: what later mounts use unless they say, nfs, fuse or smb", value_name: "PROTO")
         proto: Option<str>,
+        @cli.Command(help: "For start and restart: end after this long with no checkout, 10m unless said; 0 never", value_name: "TIME")
+        idle_exit: Option<str>,
     },
     /// `serve status`.
     Status,

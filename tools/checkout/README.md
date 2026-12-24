@@ -367,6 +367,13 @@ client then opens its files again. It refuses, as ovnfs does, share
 reservations, named attributes and minor versions other than 0. Unlike ovnfs it
 also refuses hard links, FIFOs and sockets, and one mount shows one checkout.
 
+A server with no checkout ends after ten minutes, unless `serve install` keeps
+it or `--listen` lets others in; `serve start --idle-exit TIME`, or `idle_exit`
+in the settings, sets the time, and `0` keeps it. Beside NFS mounts, which hang
+while their server is gone, a guardian runs as with `ovnfs`: it starts a server
+that died, once in five minutes at most, until the last mount goes or `serve
+stop`.
+
 ## Holding small writes
 
     checkout serve start --write-memory 64M     or CHECKOUTS_WRITE_MEMORY, or
