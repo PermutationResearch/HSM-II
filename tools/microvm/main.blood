@@ -231,7 +231,10 @@ priv enum Command {
         port: u16,
     },
     /// Print the key that the server wants.
-    Key,
+    Key {
+        /// The operator's key instead, for /admin and /nodes.
+        admin: bool,
+    },
     /// Machines and snapshots.
     List {
         json: bool,
@@ -411,7 +414,7 @@ priv fn run(command: Command) -> u8 needs { Serving, std.sys.Dns } fails { Refus
         },
         .Deliver { event, hook } => deliver(event, hook)?,
         .Serve { listen, port } => serve(listen, port, me)?,
-        .Key => std.sys.Stdio.write_out("${server_key()?}\n")?,
+        .Key { admin } => std.sys.Stdio.write_out("${if admin { admin_key()? } else { server_key()? }}\n")?,
         .List { json, tag, state } => {
             let all: Vec<Listed> = []
             for l in listed() {

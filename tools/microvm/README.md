@@ -179,9 +179,14 @@ Served, under `/`, `/v2` or `/v3` as E2B has them:
   `memory: false`, which keeps the disk only), resume, connect, fork, snapshots,
   metrics, logs
 - templates, builds and tags; snapshots; volumes and their files
-- events, webhooks, teams, api-keys, and the operator's view under `/admin`
+- events, webhooks, teams, api-keys, secrets
+- for the operator, under `/admin` and `/nodes`, with the key that
+  `microvm key --admin` prints, in `X-Admin-Token`: every sandbox, stopping all
+  of them, keys, builds, and this Mac as the one node, which `draining` stops
+  from starting more
 - inside a sandbox (envd): `/files`, the filesystem service with watching, and
-  processes with input, signals and terminals, in Connect with JSON
+  processes with input, signals and terminals, in Connect with JSON; `/envs`
+  and `/init` (which takes `envVars` only)
 - a port of a sandbox: `/sandboxes/ID/ports/PORT/`, the headers
   `E2b-Sandbox-Id` and `E2b-Sandbox-Port`, or the name
   `PORT-ID.localhost`. It wants the sandbox's `e2b-traffic-access-token` or a
@@ -208,7 +213,7 @@ templates are known:
     microvm template code-interpreter-v1   Python with IPython, numpy, pandas
 
 Both fetch from Docker Hub and the package servers. Not served: access
-tokens, nodes and clusters, filesystem freezing, TLS and HTTP/2.
+tokens, clusters, filesystem freezing, TLS and HTTP/2.
 
 `standin/` is for tests only: it runs the guest's first program as a plain
 process on Linux, so that the server can be tried where there is no Mac.

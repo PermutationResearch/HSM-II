@@ -20,6 +20,8 @@ npm i e2b@2.68.0 >/dev/null 2>&1
 export E2B_API_URL=http://127.0.0.1:4999 E2B_SANDBOX_URL=http://127.0.0.1:4999 E2B_VOLUME_API_URL=http://127.0.0.1:4999
 E2B_API_KEY=$(sudo env MICROVM_HOME=$MICROVM_HOME "$top/microvm" key)
 export E2B_API_KEY
+ADMIN_KEY=$(sudo env MICROVM_HOME=$MICROVM_HOME "$top/microvm" key --admin)
+export ADMIN_KEY
 timeout 200 node "$1" || echo "exit $?"
 echo '--- server log'; tail -20 /tmp/serve.log
 sudo pkill -9 -x microvm || true

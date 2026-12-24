@@ -1,5 +1,6 @@
 // The official e2b package against the server over the stand-in (try.sh).
 import assert from "node:assert/strict";
+import net from "node:net";
 import { Sandbox, Secret, Volume } from "e2b";
 
 let failed = 0;
@@ -188,6 +189,65 @@ await step("network rules, a change of them, and a secret added on the way out",
   }
   await assert.rejects(box.updateNetwork({}), /network of its own/);
   assert.ok(await Secret.destroy("api-token"));
+});
+await step("an egress proxy that speaks SOCKS5", async () => {
+  // A small one, which notes where it was asked to go.
+  const went = [];
+  const socks = net.createServer((from) => {
+    from.once("data", () => {
+      from.write(Uint8Array.of(5, 0));
+      from.once("data", (ask) => {
+        const host = ask.subarray(4, 8).join(".");
+        const port = ask.readUInt16BE(8);
+        went.push(port);
+        const to = net.connect(port, host, () => {
+          from.write(Uint8Array.of(5, 0, 0, 1, 0, 0, 0, 0, 0, 0));
+          from.pipe(to).pipe(from);
+        });
+        to.on("error", () => from.destroy());
+      });
+    });
+    from.on("error", () => {});
+  });
+  await new Promise((done) => socks.listen(1080, "127.0.0.1", done));
+  const via = await Sandbox.create("base", {
+    timeoutMs: 300_000,
+    network: { egressProxy: { address: "127.0.0.1:1080" } },
+  });
+  try {
+    assert.equal(await status(via, "https://example.com"), "200 200");
+    assert.deepEqual(went, [443]);
+    assert.equal((await via.getInfo()).network.egressProxy.address, "127.0.0.1:1080");
+  } finally {
+    await via.kill();
+    socks.close();
+  }
+});
+await step("the operator's key, this node, draining it, and /init", async () => {
+  const api = async (method, path, headers, body) => {
+    const r = await fetch(process.env.E2B_API_URL + path, {
+      method,
+      headers,
+      body: body && JSON.stringify(body),
+    });
+    return { status: r.status, json: await r.json().catch(() => null) };
+  };
+  const user = { "X-API-KEY": process.env.E2B_API_KEY };
+  const admin = { "X-Admin-Token": process.env.ADMIN_KEY };
+  assert.equal((await api("GET", "/admin/sandboxes", user)).status, 401);
+  assert.equal((await api("GET", "/nodes", user)).status, 401);
+  assert.equal((await api("GET", "/admin/sandboxes", admin)).status, 200);
+  assert.equal((await api("GET", "/nodes", admin)).json[0].status, "ready");
+  assert.equal((await api("POST", "/nodes/local", admin, { status: "draining" })).status, 204);
+  await assert.rejects(Sandbox.create("base"), /draining/);
+  assert.equal((await api("POST", "/nodes/local", admin, { status: "ready" })).status, 204);
+  const inside = {
+    "X-Access-Token": box.envdAccessToken,
+    "E2b-Sandbox-Id": box.sandboxId,
+    "E2b-Sandbox-Port": "49983",
+  };
+  assert.equal((await api("POST", "/init", inside, { envVars: { LATER: "yes" } })).status, 204);
+  assert.equal((await box.commands.run("echo $LATER")).stdout, "yes\n");
 });
 await step("volumes", async () => {
   const v = await Volume.create("vol1");

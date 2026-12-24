@@ -77,6 +77,7 @@ export async function server(b) {
   const base = out.split("\n")[0];
   assert.match(base, /^http:\/\/127\.0\.0\.1:\d+$/, err);
   const key = b.ok("key").trim();
+  const admin = { "X-Admin-Token": b.ok("key", "--admin").trim() };
   const ask = async (method, path, body, headers = {}) => {
     const raw = typeof body === "string" || body instanceof Uint8Array;
     const r = await fetch(base + path, {
@@ -97,5 +98,5 @@ export async function server(b) {
     assert.equal(r.status, status, `${method} ${path}: ${r.status} ${r.text}`);
     return r.json;
   };
-  return { base, key, port: Number(base.split(":")[2]), ask, want, log: () => err };
+  return { base, key, admin, port: Number(base.split(":")[2]), ask, want, log: () => err };
 }

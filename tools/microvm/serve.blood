@@ -29,13 +29,19 @@ priv fn missing(what: str) -> Wrong { Wrong { status: 404u16, why: what.clone() 
 priv fn wrong(why: str) -> Wrong { Wrong { status: 400u16, why: why.clone() } }
 
 /// The key of this server, made on first use and kept where only the owner reads it.
-pub fn server_key() -> str needs { Stay } fails { Refused, std.sys.IoError } {
-    let path = std.path.join(home(), "key")
+pub fn server_key() -> str needs { Stay } fails { Refused, std.sys.IoError } { kept_key("key", "e2b_")? }
+
+/// The operator's, for `/admin` and `/nodes`: apart from the keys that use
+/// sandboxes.
+pub fn admin_key() -> str needs { Stay } fails { Refused, std.sys.IoError } { kept_key("admin-key", "admin_")? }
+
+priv fn kept_key(file: str, mark: str) -> str needs { Stay } fails { Refused, std.sys.IoError } {
+    let path = std.path.join(home(), file)
     let read: Option<str> = try std.sys.Fs.read_text(path)
     if read is .Some(k) && !k.is_empty() { return std.text.trim(k) }
     if !there(home()) { std.sys.Fs.make_dir_all(home())? }
     let b = std.sys.Random.bytes(20) ?? fail Refused { why: "no random numbers" }
-    let key = "e2b_${std.text.to_hex(b)}"
+    let key = "$mark${std.text.to_hex(b)}"
     note_private(path, "$key\n")?
     key
 }
@@ -151,8 +157,12 @@ priv fn route(s: Server, mut c: Conn, r: Request) -> Reply needs { Serving } fai
         }
         fail Wrong { status: 401u16, why: "the signature fits no sandbox, or its time is over" }
     }
-    need_key(s, r)?
     let top = seg[0].clone()
+    if top == "admin" || top == "nodes" {
+        if !same(r.header("x-admin-token"), admin_key()?) { fail Wrong { status: 401u16, why: "give the admin key in X-Admin-Token; `microvm key --admin` prints it" } }
+        return if top == "admin" { admin_route(s, mut c, r, seg)? } else { node_route(mut c, r, seg)? }
+    }
+    need_key(s, r)?
     match top {
         "sandboxes" => sandbox_route(s, mut c, r, seg)?,
         "snapshots" => snapshot_route(r)?,
@@ -162,7 +172,6 @@ priv fn route(s: Server, mut c: Conn, r: Request) -> Reply needs { Serving } fai
         "teams" => team_route(r, seg)?,
         "api-keys" => key_route(mut c, r, seg)?,
         "secrets" => secret_route(mut c, r, seg)?,
-        "admin" => admin_route(s, mut c, r, seg)?,
         _ => fail missing("there is no such address"),
     }
 }

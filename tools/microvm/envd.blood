@@ -62,6 +62,7 @@ priv fn envd_route(s: Server, mut c: Conn, r: Request, id: str, seg: Vec<str>) -
     if files { return files_route(s, mut c, r, id, user, seg)? }
     if first == "metrics" && r.method == "GET" { return envd_metrics(s, id)? }
     if first == "envs" && r.method == "GET" { return envs_reply(id) }
+    if first == "init" && r.method == "POST" { return envd_init(mut c, id)? }
     if r.method != "POST" || seg.len() != 2 { fail missing("there is no such address") }
     match first {
         "process.Process" => process_call(s, mut c, r, id, user, seg[1])?,
@@ -76,6 +77,20 @@ priv struct EnvdMetrics { cpu_count: u64, cpu_used_pct: f64, mem_total: u64, mem
 priv fn envd_metrics(s: Server, id: str) -> Reply needs { Serving } fails { Refused, std.sys.IoError } {
     let m = metrics_of(id, s.me)?
     json_reply(200u16, EnvdMetrics { cpu_count: m.cpuCount, cpu_used_pct: m.cpuUsedPct, mem_total: m.memTotal, mem_used: m.memUsed, disk_total: m.diskTotal, disk_used: m.diskUsed, ts: m.timestampUnix })
+}
+
+@derive(std.Json)
+priv struct Init { envVars: Option<std.Map<str, str>> = .None }
+
+/// Variables for the processes started from now on. The rest of what envd takes
+/// here (its token, mounts, a certificate) is this server's own business.
+priv fn envd_init(mut c: Conn, id: str) -> Reply needs { Serving } fails { Wrong, std.sys.IoError } {
+    let ask: Init = read_json(mut c)?
+    let dir = std.path.join(machines(), id)
+    let k = kind_in(dir) ?? fail missing("there is no sandbox $id")
+    if ask.envVars is .Some(vars) { for n in vars.keys_view() { set_in(mut k.env, "$n=${vars.get_view(n) ?? ""}") } }
+    note(dir, k)?
+    empty_reply(204u16)
 }
 
 priv fn envs_reply(id: str) -> Reply needs { Stay } {

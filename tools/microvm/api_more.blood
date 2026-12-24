@@ -249,3 +249,31 @@ priv fn admin_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Reply 
     }
     fail missing("there is no such address")
 }
+
+/// This Mac, as the one node there is. A draining one starts no new sandbox.
+@derive(std.Json)
+priv struct Node { nodeID: str = "local", id: str = "local", clusterID: str = "local", status: str, sandboxCount: u64, version: str = "0.2.0" }
+
+@derive(std.Json)
+priv struct NodeAsk { status: str = "" }
+
+priv fn draining() -> str needs { std.sys.Env } { std.path.join(home(), "draining") }
+
+priv fn node() -> Node needs { Stay } {
+    Node { status: if there(draining()) { "draining" } else { "ready" }, sandboxCount: running_count() }
+}
+
+priv fn node_route(mut c: Conn, r: Request, seg: Vec<str>) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    if seg.len() == 1u64 && r.method == "GET" {
+        let all: Vec<Node> = [node()]
+        return json_reply(200u16, all)
+    }
+    if seg.len() != 2u64 || seg[1] != "local" { fail missing("there is no such node") }
+    if r.method == "GET" { return json_reply(200u16, node()) }
+    if r.method != "POST" { fail missing("there is no such address") }
+    let ask: NodeAsk = read_json(mut c)?
+    if ask.status == "draining" { std.sys.Fs.write_atomic(draining(), [])? } else if ask.status == "ready" {
+        if there(draining()) { std.sys.Fs.remove(draining())? }
+    } else { fail wrong("status is ready or draining") }
+    empty_reply(204u16)
+}

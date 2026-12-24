@@ -213,6 +213,7 @@ priv fn create(s: Server, mut c: Conn, r: Request) -> Reply needs { Serving } fa
     let ask: NewSandbox = read_json(mut c)?
     if ask.mcp is .Some(m) && !m.is_null() { fail wrong("this server has no MCP gateway") }
     if ask.templateID.is_empty() { fail wrong("templateID is needed") }
+    if there(draining()) { fail Wrong { status: 503u16, why: "this node is draining and starts no new sandbox" } }
     // A request that is sent again gets the sandbox that it made the first time.
     let once = r.header("idempotency-key")
     let kept = std.path.join(home(), "idem-${hex_of(std.crypto.sha256(std.bytes.of_str(once)))}")

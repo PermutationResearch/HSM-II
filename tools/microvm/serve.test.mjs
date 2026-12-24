@@ -153,7 +153,7 @@ test("a sandbox is made, seen, paused, woken, copied, saved and ended", { skip }
 
   await s.want(204, "DELETE", `/sandboxes/${id}`);
   await s.want(404, "GET", `/sandboxes/${id}`);
-  const counts = await s.want(200, "POST", "/admin/teams/local/sandboxes/kill");
+  const counts = await s.want(200, "POST", "/admin/teams/local/sandboxes/kill", undefined, s.admin);
   assert.equal(counts.killedCount, 1);
   await s.want(404, "GET", `/sandboxes/${copy.sandboxID}`);
 });
