@@ -23,6 +23,8 @@ pub struct Line {
     pub order: str = ""
     /// The keys of Vim. `normal` is its mode in which letters are commands.
     pub vim: bool = false
+    /// `tui.vimYankToClipboard`.
+    pub yanks_out: bool = false
     pub normal: bool = false
     priv begun: str = ""
     priv torn: str = ""

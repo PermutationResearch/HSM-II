@@ -54,6 +54,9 @@ pub struct View {
     pub rate_shown: bool = false
     pub pieces: u64 = 0
     pub first_piece: i64 = 0
+    pub cache_marked: bool = false
+    /// Seconds without a word before the working line says who is waited for.
+    pub status_delay: i64 = 60
     /// The full screen as the person has it, during a turn.
     pub full: Full = Full {}
     /// How many of the typed keys were looked at for it, and when it was drawn.
@@ -144,7 +147,8 @@ pub fn View.tick(mut v: View) needs { std.sys.Clock, std.sys.Stdio, std.sys.Tty,
     let secs = (now - v.began) / 1_000_000_000
     let spent = if v.first_piece > 0 { (now - v.first_piece) / 1_000_000 } else { 0 }
     let rate: str = if v.rate_shown && v.pieces > 1 && spent >= 200 { " · ${v.pieces * 1_000 / spent.to_u64()} tok/s" } else { "" }
-    let head = "$frame ${secs}s$rate · Ctrl-C stops"
+    let waiting: str = if v.pieces == 0 && secs >= v.status_delay { " · no answer from the provider yet" } else { "" }
+    let head = "$frame ${secs}s$rate$waiting · Ctrl-C stops"
     let room = columns()
     let used = std.text.str_width(head) + 5
     let more = if v.thought.is_empty() || used >= room { "" } else { " · ${last_columns(one_line(v.thought, 1_000), room - used)}" }
