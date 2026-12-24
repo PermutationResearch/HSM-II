@@ -9,7 +9,7 @@
 
 export const MEASURED: Record<string, { count: number; loc: number }> = {
   'admission': { count: 20, loc: 14428 },
-  'agent-core': { count: 41, loc: 22291 },
+  'agent-core': { count: 41, loc: 22278 },
   'agent-tools': { count: 11, loc: 5867 },
   'agent-transport': { count: 26, loc: 11584 },
   'api-layer': { count: 41, loc: 19538 },
@@ -29,7 +29,7 @@ export const MEASURED: Record<string, { count: number; loc: number }> = {
   'hashline': { count: 5, loc: 3056 },
   'http-surface': { count: 101, loc: 85962 },
   'identity': { count: 36, loc: 18386 },
-  'integrations': { count: 193, loc: 92187 },
+  'integrations': { count: 193, loc: 94120 },
   'memory': { count: 44, loc: 35439 },
   'planning': { count: 30, loc: 25301 },
   'policy': { count: 121, loc: 50894 },
