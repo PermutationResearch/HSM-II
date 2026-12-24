@@ -119,9 +119,30 @@ pub struct Ran { pub code: i32, pub text: str, pub note: str = "" }
 /// More output than this from one command stops it.
 priv const MOST_OUTPUT: u64 = 8_388_608
 
+/// Folders that whoever started us names in a variable, one a line. They are
+/// for caches: `AGENT_SHOP_ALSO` may be written, `AGENT_SHOP_SHOW` only read.
+priv fn named_folders(name: str) -> Vec<str> needs { std.sys.Env } {
+    [p.clone() for p in std.text.split(std.sys.Env.var(name) ?? "", "\n") if p.starts_with("/")]
+}
+
+/// Variables for the commands that whoever started us names in `AGENT_SHOP_ENV`,
+/// as JSON. `$$SCRATCH` in a value stands for the folder of temporary files.
+priv fn shop_variables(scratch: str) -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    let v = std.json.Value.parse(std.sys.Env.var("AGENT_SHOP_ENV") ?? "") ?? std.json.Value.Null
+    if v is .Object { keys, .. } {
+        for k in 0..keys.len() {
+            let value = (v.get(keys[k]) ?? std.json.Value.Null).as_str() ?? continue
+            out.push("${keys[k]}=${std.text.replace(value, "$$SCRATCH", scratch)}")
+        }
+    }
+    out
+}
+
 /// What a command may do. The last rule that matches wins.
-priv fn rules(network: Network, looking: bool, also: u64, closed: u64) -> str {
+priv fn rules(network: Network, looking: bool, also: u64, closed: u64, caches: u64) -> str {
     let own = if looking { "(deny file-write* (subpath (param \"ROOT\")))\n" } else { "" }
+    for k in 0..caches { own.push("(allow file-write* (subpath (param \"CACHE$k\")))\n") }
     if !looking { for k in 0..also { own.push("(allow file-write* (subpath (param \"ALSO$k\")))\n(deny file-write* (subpath (string-append (param \"ALSO$k\") \"/.git/hooks\")) (literal (string-append (param \"ALSO$k\") \"/.git/config\")))\n") } }
     for k in 0..closed { own.push("(deny file-read* file-write* (subpath (param \"CLOSED$k\")))\n") }
     let reach = match network {
@@ -196,7 +217,9 @@ priv fn Shop.walls(s: Shop, home: str, terminal: bool, shut: [str]) -> Vec<str> 
         let real = std.sys.Fs.resolve(line) ?? continue
         if real.ends_with("/.git/objects") { shown.push(real) }
     }
+    for p in named_folders("AGENT_SHOP_SHOW") { shown.push(p.clone()) }
     for p in shown { for a in ["--ro-bind-try", p.clone(), p.clone()] { out.push(a.clone()) } }
+    for p in named_folders("AGENT_SHOP_ALSO") { for a in ["--bind-try", p.clone(), p.clone()] { out.push(a.clone()) } }
     for a in [if s.looking { "--ro-bind" } else { "--bind" }, s.root.clone(), s.root.clone(), "--bind", s.scratch.clone(), s.scratch.clone()] { out.push(a.clone()) }
     let changing: Vec<str> = []
     if !s.looking {
@@ -267,9 +290,11 @@ pub fn Shop.confined(s: Shop, words: [str], terminal: bool) -> std.sys.Command n
         all.push("/usr/bin/bwrap")
         for a in s.walls(home, terminal, shut) { all.push(a.clone()) }
     } else {
-        for a in ["/usr/bin/sandbox-exec", "-p", "${rules(s.network, s.looking, s.also.len(), shut.len())}${s.browser_ports_shut()}", "-D", "ROOT=${s.root}", "-D", "SCRATCH=${s.scratch}", "-D", "HOME=$home"] { all.push(a.clone()) }
+        let caches = named_folders("AGENT_SHOP_ALSO")
+        for a in ["/usr/bin/sandbox-exec", "-p", "${rules(s.network, s.looking, s.also.len(), shut.len(), caches.len())}${s.browser_ports_shut()}", "-D", "ROOT=${s.root}", "-D", "SCRATCH=${s.scratch}", "-D", "HOME=$home"] { all.push(a.clone()) }
         for k in 0..s.also.len() { all.push("-D"); all.push("ALSO$k=${s.also[k]}") }
         for k in 0..shut.len() { all.push("-D"); all.push("CLOSED$k=${shut[k]}") }
+        for k in 0..caches.len() { all.push("-D"); all.push("CACHE$k=${caches[k]}") }
     }
     for w in words { all.push(w.clone()) }
     if terminal { all = in_terminal(all) }
@@ -280,6 +305,7 @@ pub fn Shop.confined(s: Shop, words: [str], terminal: bool) -> std.sys.Command n
     for name in ["PATH", "USER", "LOGNAME", "LANG", "LC_ALL"] {
         if std.sys.Env.var(name) is .Some(v) { env.push("$name=$v") }
     }
+    for v in shop_variables(s.scratch) { env.push(v.clone()) }
     cmd.env = .Some(env)
     cmd
 }

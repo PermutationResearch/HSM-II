@@ -1,0 +1,397 @@
+/// The login stays with a second program. `issues proxy` alone holds it, and
+/// does for a signed call only what is on its list, for the repositories of its
+/// own settings. The side that serves and the model's side then need no login.
+/// Their `gh` and `git` are stand-ins that send such calls here.
+namespace issues
+
+/// Where the proxy is, or nothing when we hold the login ourselves.
+pub fn proxy_url() -> str needs { Own } fails { Refused } {
+    let given = std.sys.Env.var("ISSUES_PROXY_URL") ?? ""
+    let url = if given.is_empty() { settings()?.proxy } else { given }
+    std.text.trim_matches(url, "/")
+}
+
+/// The key both sides sign with. Only ever in the environment: the commands of
+/// the model get a clean one.
+priv fn proxy_key() -> str needs { std.sys.Env } fails { Refused } {
+    let key = std.sys.Env.var("ISSUES_PROXY_KEY") ?? ""
+    if key.len() < 16 { fail Refused { why: "set ISSUES_PROXY_KEY to the same long random value for both sides, such as `openssl rand -hex 32` gives" } }
+    key
+}
+
+priv fn signature(key: str, path: str, at: str, body: [u8]) -> str {
+    let text = "POST\n$path\n$at\n${std.enc.hex_str(std.crypto.sha256(body))}"
+    std.enc.hex_str(std.crypto.hmac_sha256(std.bytes.of_str(key), std.bytes.of_str(text)))
+}
+
+/// One call: a program of GitHub's side, its words and the files they name.
+@derive(std.Json)
+pub struct Call {
+    /// gh, fetch, push or ls-remote.
+    pub op: str
+    pub repo: str
+    pub args: Vec<str> = []
+    /// What stands in the files that `--body-file` and `--input` name.
+    pub files: Vec<str> = []
+}
+
+@derive(std.Json)
+pub struct Answer { pub code: i32, pub text: str = "", pub note: str = "" }
+
+/// The stand-ins, made when the address is first needed.
+priv fn stand_ins() -> str needs { Own } fails { Refused } {
+    let folder = std.path.join(home(), "shim")
+    if std.sys.Fs.exists(std.path.join(folder, "git")) ?? false { return folder }
+    try { std.sys.Fs.make_dir_all(folder)? } catch { std.sys.IoError { kind, .. } => fail Refused { why: "cannot make $folder: ${kind.message()}" } }
+    let called = if std.sys.Env.arg0_bytes() is .Some(b) { std.text.from_utf8_lossy(b.view_of()) } else { "issues" }
+    let me = shell(if called.contains("/") { std.sys.Fs.resolve(called) ?? called.clone() } else { called.clone() })
+    for name in ["gh", "git"] {
+        let found = bare(["sh", "-c", "command -v $name"])?
+        let real = shell(if found.code == 0 { std.text.trim(found.text) } else { "/usr/bin/$name" })
+        let pick = if name == "gh" { "case $$1 in --version|version) exec $real \"$$@\";; esac\n" } else { "verb=; skip=\nfor a in \"$$@\"; do\n  if [ -n \"$$skip\" ]; then skip=; continue; fi\n  case $$a in -c|-C) skip=1;; -*) ;; *) verb=$$a; break;; esac\ndone\ncase $$verb in fetch|push|ls-remote) ;; *) exec $real \"$$@\";; esac\n" }
+        let text = "#!/bin/sh\n# What needs the login goes to `issues proxy`.\n[ -n \"$$ISSUES_PROXY_KEY\" ] || exec $real \"$$@\"\n${pick}exec $me forward $real $name \"$$@\"\n"
+        let path = std.path.join(folder, name)
+        put("$path.new", text)?
+        if bare(["chmod", "755", "$path.new"])?.code != 0 { fail Refused { why: "cannot make $path" } }
+        try { std.sys.Fs.rename("$path.new", path)? } catch { std.sys.IoError { kind, .. } => fail Refused { why: "cannot write $path: ${kind.message()}" } }
+    }
+    folder
+}
+
+/// `words` with the stand-ins before the real programs, if there is a proxy.
+pub fn proxied(words: [str]) -> Vec<str> needs { Own } fails { Refused } {
+    let url = proxy_url()?
+    if url.is_empty() { return [w.clone() for w in words] }
+    let out: Vec<str> = ["env", "PATH=${stand_ins()?}:${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}", "ISSUES_PROXY_URL=$url"]
+    for w in words { out.push(w.clone()) }
+    out
+}
+
+priv fn call(c: Call) -> Answer needs { Own, std.sys.Random } fails { Refused } {
+    let url = proxy_url()?
+    let body = std.json.encode(c)
+    let at = "${now()}"
+    let file = std.path.join(home(), "shim/.call-${std.enc.hex_str(std.sys.Random.bytes(8) ?? fail Refused { why: "no random numbers" })}")
+    put(file, body)?
+    let went = bare(["curl", "-sS", "--noproxy", "*", "--max-time", "900", "-X", "POST", "-H", "Content-Type: application/json", "-H", "X-Issues-Timestamp: $at", "-H", "X-Issues-Signature: ${signature(proxy_key()?, "/call", at, std.bytes.of_str(body))}", "--data-binary", "@$file", "$url/call"], "", 930)?
+    let _ = try std.sys.Fs.remove(file)
+    if went.code != 0 { fail Refused { why: "the proxy at $url does not answer: ${std.text.trim(went.note)}" } }
+    std.json.decode<Answer>(went.text) ?? fail Refused { why: "the proxy says: ${clip(std.text.trim(went.text), 300)}" }
+}
+
+/// `owner/name` of the address of a remote.
+priv fn named_by(address: str) -> str {
+    let a = std.text.trim_matches(std.text.trim(address), "/")
+    let bare_of = if a.ends_with(".git") { a[0..a.len() - 4].clone() } else { a.clone() }
+    let parts = std.text.split(std.text.replace(bare_of, ":", "/"), "/")
+    if parts.len() < 2 { "" } else { "${parts[parts.len() - 2]}/${parts[parts.len() - 1]}" }
+}
+
+/// The watched repository a call is about.
+priv fn about(args: [str], dir: str) -> str needs { Own } fails { Refused } {
+    let s = settings()?
+    for k in 0..args.len() {
+        if args[k] == "--repo" && k + 1 < args.len() { return args[k + 1].clone() }
+        if args[k].starts_with("repos/") || args[k].starts_with("https://github.com/") {
+            let rest = if args[k].starts_with("repos/") { args[k][6..args[k].len()].clone() } else { args[k][19..args[k].len()].clone() }
+            let parts = std.text.split(std.text.split(rest, "?")[0], "/")
+            if parts.len() >= 2 {
+                let named = "${parts[0]}/${parts[1]}"
+                // A fork of ours is reached for the repository it is a fork of.
+                for r in s.repos { if r.name[(std.text.find(r.name, "/") ?? 0)..r.name.len()] == named[(std.text.find(named, "/") ?? 0)..named.len()] { return r.name.clone() } }
+                return named
+            }
+        }
+    }
+    let remote = bare(["git", "config", "--get", "remote.origin.url"], dir)?
+    let named = named_by(remote.text)
+    for r in s.repos { if std.text.lower(r.name) == std.text.lower(named) { return r.name.clone() } }
+    // `gh auth status` and `gh api user` are about no repository.
+    if s.repos.is_empty() { "" } else { s.repos[0].name.clone() }
+}
+
+/// What the stand-ins run: `issues forward REAL gh|git WORDS...`.
+pub fn forward(given: [str]) -> u8 needs { Own, std.sys.Stdio, std.sys.Random } fails { Refused, std.sys.IoError } {
+    if given.len() < 2 { fail Refused { why: "this is what the stand-ins of `issues proxy` run" } }
+    let real = given[0].clone()
+    let args = [a.clone() for a in given[2..given.len()]]
+    let dir = std.sys.Fs.resolve(".")?
+    let answer = if given[1] == "gh" {
+        let files: Vec<str> = []
+        let words: Vec<str> = []
+        let k: u64 = 0
+        while k < args.len() {
+            words.push(args[k].clone())
+            if (args[k] == "--body-file" || args[k] == "--input") && k + 1 < args.len() {
+                files.push(std.sys.Fs.read_text(args[k + 1]) ?? fail Refused { why: "cannot read ${args[k + 1]}" })
+                words.push("")
+                k += 1
+            }
+            k += 1
+        }
+        call(Call { op: "gh", repo: about(args, dir)?, args: words, files })?
+    } else {
+        forward_git(real, args, dir)?
+    }
+    if !answer.text.is_empty() { std.sys.Stdio.write_out(answer.text)? }
+    if !answer.note.is_empty() { std.sys.Stdio.eprintln(std.text.trim_end(answer.note)) }
+    if answer.code < 0 || answer.code > 255 { 1 } else { answer.code.to_u8() }
+}
+
+/// Only what names `origin` needs the login. The rest is done here.
+priv fn forward_git(real: str, args: Vec<str>, start: str) -> Answer needs { Own, std.sys.Random } fails { Refused } {
+    let dir = start.clone()
+    let k: u64 = 0
+    while k < args.len() {
+        if args[k] == "-C" && k + 1 < args.len() { dir = std.path.join(dir, args[k + 1]); k += 2; continue }
+        if args[k] == "-c" { k += 2; continue }
+        if args[k].starts_with("-") { k += 1; continue }
+        break
+    }
+    let verb = if k < args.len() { args[k].clone() } else { "" }
+    let lease = ""
+    let rest: Vec<str> = []
+    for j in (k + 1)..args.len() {
+        if args[j].starts_with("--force-with-lease=") { lease = args[j][19..args[j].len()].clone() }
+        else if !args[j].starts_with("-") { rest.push(args[j].clone()) }
+    }
+    if rest.is_empty() || rest[0] != "origin" {
+        let all: Vec<str> = [real.clone()]
+        for a in args { all.push(a.clone()) }
+        let went = bare(all, start, 600)?
+        return Answer { code: went.code, text: went.text, note: went.note }
+    }
+    let refs = [r.clone() for r in rest[1..rest.len()]]
+    let repo = about([], dir)?
+    if verb == "ls-remote" { return call(Call { op: "ls-remote", repo, args: refs })? }
+    if verb == "push" {
+        if refs.len() != 1 { fail Refused { why: "the proxy pushes one branch or tag at a time" } }
+        return call(Call { op: "push", repo, args: [dir, refs[0].clone(), lease] })?
+    }
+    if refs.len() != 1 { fail Refused { why: "the proxy fetches one branch at a time" } }
+    let got = call(Call { op: "fetch", repo, args: refs })?
+    if got.code != 0 { return got }
+    // The proxy has it now, in a folder that we can read.
+    let lines = std.text.lines(got.text)
+    let full = if lines.len() > 1 { lines[1].clone() } else { "" }
+    let mirror = if lines.is_empty() { "" } else { lines[0].clone() }
+    let went = bare([real.clone(), "fetch", "-q", "--no-tags", mirror, full.clone()], dir, 600)?
+    if went.code == 0 && full.starts_with("refs/heads/") { let _ = bare([real.clone(), "update-ref", "refs/remotes/origin/${full[11..full.len()]}", "FETCH_HEAD"], dir)? }
+    Answer { code: went.code, note: went.note }
+}
+
+// The proxy itself.
+
+priv fn plain_ref(name: str) -> bool {
+    if name.is_empty() || name.starts_with("-") || name.starts_with("/") || name.contains("..") { return false }
+    for b in std.bytes.of_str(name) { if !(b >= 48 && b <= 57 || b >= 65 && b <= 90 || b >= 97 && b <= 122 || b == 45 || b == 46 || b == 47 || b == 95) { return false } }
+    true
+}
+
+priv fn full_ref(name: str) -> str {
+    if name.starts_with("refs/") { name.clone() } else if name.starts_with("pull/") { "refs/$name" } else { "refs/heads/$name" }
+}
+
+priv fn refused(what: str) -> Answer { Answer { code: 1, note: "issues proxy: refused: $what" } }
+
+/// Whether a `gh api` call is one we make.
+priv fn allowed_api(repo: str, args: [str]) -> bool {
+    if args.len() < 2 { return false }
+    let path = args[1].clone()
+    let method = ""
+    let input = false
+    let field = ""
+    let k: u64 = 2
+    while k < args.len() {
+        if k + 1 >= args.len() { return false }
+        if args[k] == "--method" { method = args[k + 1].clone() }
+        else if args[k] == "--input" { input = true }
+        else if args[k] == "-f" { field = args[k + 1].clone() }
+        else { return false }
+        k += 2
+    }
+    if path.contains("..") || path.contains("%") || path.contains("#") { return false }
+    let reading = method.is_empty() && !input && field.is_empty()
+    if path == "user" { return reading }
+    if !path.starts_with("repos/") { return false }
+    let tail_of = path[6..path.len()].clone()
+    let asked = std.text.split(tail_of, "?")[0].clone()
+    let parts = std.text.split(asked, "/")
+    if parts.len() < 2 { return false }
+    let named = std.text.lower("${parts[0]}/${parts[1]}")
+    let rest = [p.clone() for p in parts[2..parts.len()]]
+    let what = if rest.is_empty() { "" } else { rest[0].clone() }
+    // Pictures may go to a fork of the same name.
+    let fork = named[(std.text.find(named, "/") ?? 0)..named.len()] == std.text.lower(repo)[(std.text.find(repo, "/") ?? 0)..repo.len()]
+    if what == "git" && rest.len() >= 2 && fork {
+        if reading { return rest.len() >= 4 && rest[1] == "ref" && rest[2] == "heads" && rest[3].starts_with("issues-images") }
+        return method == "POST" && input && rest.len() == 2 && one_of(["blobs", "trees", "commits", "refs"], rest[1])
+    }
+    if reading { return named == std.text.lower(repo) || fork && rest.is_empty() }
+    if named != std.text.lower(repo) || method != "POST" { return false }
+    if rest.len() == 3 && what == "pulls" && rest[2] == "reviews" { return input }
+    if rest.len() == 1 && what == "hooks" { return input }
+    rest.len() > 0 && rest[rest.len() - 1] == "reactions" && field == "content=eyes" && !input
+}
+
+/// Whether a `gh` call is one we make, about this repository. Gives the words to
+/// run, which name the repository where `gh` would have read it from a folder.
+priv fn allowed_gh(repo: str, args: [str]) -> Option<Vec<str>> {
+    let out = [a.clone() for a in args]
+    if args.len() < 2 { return .None }
+    let two = "${args[0]} ${args[1]}"
+    if two == "auth status" { return if args.len() == 2 { .Some(out) } else { .None } }
+    if args[0] == "api" { return if allowed_api(repo, args) { .Some(out) } else { .None } }
+    let low = std.text.lower(repo)
+    let named = false
+    for k in 2..args.len() {
+        let a = args[k].clone()
+        if a == "--repo" { if k + 1 >= args.len() || std.text.lower(args[k + 1]) != low { return .None }; named = true }
+        // Other ways to name a repository, or a file of ours.
+        if a.starts_with("--repo=") || a.starts_with("-R") || a.starts_with("--body-file=") || a.starts_with("--input=") || a == "-F" { return .None }
+        if a.contains("://") && args[k - 1] != "--body" && args[k - 1] != "--title" && !std.text.lower(a).starts_with("https://github.com/$low/") { return .None }
+    }
+    if two == "repo view" {
+        let given = args.len() > 2 && !args[2].starts_with("-")
+        if given && std.text.lower(args[2]) != low { return .None }
+        if !given {
+            out = ["repo", "view", repo.clone()]
+            for a in args[2..args.len()] { out.push(a.clone()) }
+        }
+        return .Some(out)
+    }
+    if !one_of(["issue view", "issue comment", "issue edit", "issue close", "pr view", "pr create", "pr comment", "pr edit", "run view", "label list", "label create", "label edit"], two) { return .None }
+    // `gh issue view other/repo#1` would reach elsewhere.
+    if (args[0] == "issue" || args[0] == "pr" || args[0] == "run") && args.len() > 2 && !args[2].starts_with("-") && (std.num.parse_u64(args[2]) ?? 0) == 0 && !std.text.lower(args[2]).starts_with("https://github.com/$low/") { return .None }
+    if !named { out.push("--repo"); out.push(repo.clone()) }
+    .Some(out)
+}
+
+priv fn mirrors() -> str needs { Own } { std.sys.Env.var("ISSUES_MIRRORS") ?? std.path.join(home(), "mirrors") }
+
+/// Where the repository is at the forge. Never taken from a folder that the
+/// other side can write.
+priv fn address(repo: str) -> str needs { std.sys.Env } {
+    "${std.sys.Env.var("ISSUES_PROXY_FORGE") ?? "https://github.com"}/$repo.git"
+}
+
+/// A copy of our own, so that no settings or hooks of the shared clone are used
+/// while we hold the login.
+priv fn mirror(repo: str) -> str needs { Own } fails { Refused } {
+    let at = std.path.join(mirrors(), "${flat(repo)}.git")
+    if !(std.sys.Fs.exists(std.path.join(at, "HEAD")) ?? false) {
+        let made = bare(["git", "init", "-q", "--bare", at.clone()])?
+        if made.code != 0 { fail Refused { why: "cannot make $at: ${made.note}" } }
+    }
+    at
+}
+
+priv fn git_at(at: str, words: [str]) -> Ran needs { Own } fails { Refused } {
+    let all: Vec<str> = ["git", "-C", at.clone(), "-c", "core.hooksPath=/dev/null", "-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential"]
+    for w in words { all.push(w.clone()) }
+    bare(all, "", 600)?
+}
+
+priv fn answered(r: Ran) -> Answer { Answer { code: r.code, text: r.text.clone(), note: r.note.clone() } }
+
+priv fn done_for(r: Repo, c: Call) -> Answer needs { Own, std.sys.Random } fails { Refused } {
+    match c.op {
+        "gh" => {
+            let words = allowed_gh(r.name, c.args) ?? return refused("gh ${clip(plain(std.text.join(c.args, " ")), 200)}")
+            let made: Vec<str> = []
+            let used: u64 = 0
+            for k in 1..words.len() {
+                if words[k - 1] != "--body-file" && words[k - 1] != "--input" { continue }
+                if used >= c.files.len() { return refused("a file is missing") }
+                let file = std.path.join(home(), "logs/.call-${std.enc.hex_str(std.sys.Random.bytes(8) ?? fail Refused { why: "no random numbers" })}")
+                put(file, c.files[used])?
+                words[k] = file.clone()
+                made.push(file)
+                used += 1
+            }
+            let all: Vec<str> = ["gh"]
+            for w in words { all.push(w.clone()) }
+            let went = try bare(all, home(), 600)
+            for f in made { let _ = try std.sys.Fs.remove(f) }
+            match went { .Ok(v) => answered(v), .Err(e) => fail e }
+        },
+        "ls-remote" => {
+            if c.args.len() != 1 || !plain_ref(c.args[0]) { return refused("ls-remote of that") }
+            answered(git_at(mirror(r.name)?, ["ls-remote", address(r.name), c.args[0].clone()])?)
+        },
+        "fetch" => {
+            if c.args.len() != 1 || !plain_ref(c.args[0]) { return refused("fetch of that") }
+            let at = mirror(r.name)?
+            let full = full_ref(c.args[0])
+            let went = git_at(at, ["fetch", "-q", "--no-tags", address(r.name), "+$full:$full"])?
+            if went.code != 0 { return answered(went) }
+            Answer { code: 0, text: "$at\n$full\n" }
+        },
+        "push" => {
+            if c.args.len() != 3 { return refused("a push of that") }
+            let dir = std.sys.Fs.resolve(c.args[0]) ?? ""
+            // Only from the clone of this repository.
+            if dir.is_empty() || dir != (std.sys.Fs.resolve(r.dir) ?? "") { return refused("a push from ${plain(c.args[0])}") }
+            let ends = std.text.split_once(c.args[1], ":") ?? return refused("a push of that")
+            let from = ends.before.clone()
+            let to = ends.after.clone()
+            let lease = c.args[2].clone()
+            if !plain_ref(from) || !plain_ref(to) { return refused("a push of that") }
+            let branch = to.starts_with("refs/heads/agent/") && lease.is_empty()
+            let tag = !r.tag.is_empty() && to.starts_with("refs/tags/") && lease.starts_with("$to:") && plain_ref(lease[to.len() + 1..lease.len()]) && r.releases(to[10..to.len()])
+            if !branch && !tag { return refused("a push to ${plain(to)}; only agent/ branches, and release tags with a lease") }
+            let at = mirror(r.name)?
+            let got = git_at(at, ["fetch", "-q", "--no-tags", dir, from])?
+            if got.code != 0 { return answered(got) }
+            let words: Vec<str> = ["push", "-q", address(r.name), "FETCH_HEAD:$to"]
+            if tag { words.push("--force-with-lease=$lease") }
+            answered(git_at(at, words)?)
+        },
+        _ => refused("an unknown call"),
+    }
+}
+
+priv fn serve_call(key: str, mut req: http.Request) -> http.Response needs { Own, std.sys.Random, std.sys.Stdio } fails { Refused } {
+    let at = req.header("x-issues-timestamp") ?? ""
+    let given = req.header("x-issues-signature") ?? ""
+    let then = std.num.parse_i64(at) ?? 0
+    let wanted = signature(key, "/call", at, req.body_bytes())
+    if then - now() > 30 || now() - then > 30 || !std.crypto.ct_eq(std.bytes.of_str(wanted), std.bytes.of_str(given)) { return http.Response.json(401u16, refused("the signature is not right or is old")) }
+    let c = std.json.decode<Call>(std.text.from_utf8_lossy(req.body_bytes())) ?? return http.Response.json(400u16, refused("this is not a call"))
+    let found: Option<Repo> = settings()?.repo(c.repo)
+    let r = found ?? return http.Response.json(403u16, refused("${plain(c.repo)} is not in the settings of the proxy"))
+    let answer = done_for(r, c)?
+    std.sys.Stdio.eprintln("proxy: ${c.op} ${r.name} ${clip(plain(std.text.join(c.args, " ")), 120)} -> ${answer.code}")
+    http.Response.json(200u16, answer)
+}
+
+priv layer Keeper(key: str): http.Exchange needs { Own, std.sys.Random, std.sys.Stdio } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Post, "/call", 1u32)?
+        b.add(.Get, "/healthz", 2u32)?
+    }
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        let r = if req.route_id() == 2u32 { http.Response.text(200u16, "ok") } else {
+            try { serve_call(key, mut req)? } catch { Refused { why } => http.Response.json(200u16, refused(why)) }
+        }
+        http.Outcome.Reply(move r)
+    }
+}
+
+/// Runs the proxy. `open` lets other computers reach it, as two containers need.
+pub fn serve_proxy(port: u16, open: bool) -> u8 needs { std.sys.Host, Posix } fails { Refused, std.sys.IoError } {
+    let key = proxy_key()?
+    if !proxy_url()?.is_empty() { fail Refused { why: "this side is the proxy: leave `proxy` and ISSUES_PROXY_URL unset for it" } }
+    try { std.sys.Fs.make_dir_all(std.path.join(home(), "logs"))?; std.sys.Fs.make_dir_all(mirrors())? } catch { std.sys.IoError { kind, .. } => fail Refused { why: "cannot make our folders: ${kind.message()}" } }
+    let watch = std.sys.Signals.open([.Int, .Term])?
+    defer { let _ = try std.sys.Signals.close(move watch) }
+    let (server, handle) = http.BoundServer.bind(http.ServerConfig { addr: if open { 0 } else { http.LOOPBACK }, port, drain_ms: 2_000, config: http.Config { max_body: 25_000_000 } })?
+    defer handle.release()
+    let _ = try std.sys.Stdio.write_out("proxy: http://127.0.0.1:${server.port()}\n")
+    provide { Keeper(key), http.Ticker.None, http.SseHub.None, http.WorkerLane.None, http.PipeLane.None } {
+        try { server.run_on_signals(watch)?; 0 } catch {
+            std.sys.IoError { kind, .. } => fail Refused { why: "the proxy stopped: ${kind.message()}" },
+            _ => fail Refused { why: "two addresses of the proxy are the same" },
+        }
+    }
+}

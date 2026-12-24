@@ -72,7 +72,14 @@ pub fn Places.bring(p: Places, r: Record, from: Repo, w: Wish, mut made: Map<str
         let path = pair.1.clone()
         if kind_of(pair.0) is .None { fail Refused { why: "--take $given: there is no ${pair.0}" } }
         if is_secret(pair.0) { fail Refused { why: "--take cannot bring a secret: ${pair.0}" } }
-        if kind_of(std.path.join(r.path, path)) is .Some(_) { fail Refused { why: "--take $given: the checkout has $path already" } }
+        let to = std.path.join(r.path, path)
+        if kind_of(to) is .Some(had) {
+            // What `--with` brought along may be replaced: it is ignored by Git.
+            let brought = false
+            for w in w.with { if path.starts_with("${std.text.trim_matches(w, "/")}/") { brought = true } }
+            if had is .Dir || !brought { fail Refused { why: "--take $given: the checkout has $path already" } }
+            if (try std.sys.Fs.remove(to)) is .Err(_) { fail Refused { why: "--take $given: cannot replace $path" } }
+        }
         make_above(r.path, path, mut made)?
         clone(pair.0, std.path.join(r.path, path))?
         hide(r, path)?

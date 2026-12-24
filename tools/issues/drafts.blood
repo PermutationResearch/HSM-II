@@ -40,6 +40,9 @@ pub struct Draft {
     pub why: str = ""
     pub made: i64 = 0
     pub url: str = ""
+    /// The pictures the text links, and why one of them may not go.
+    pub album: Album = Album {}
+    pub bad_picture: str = ""
 }
 
 priv fn draft_file(id: str) -> str needs { std.sys.Env } { std.path.join(home(), "drafts/$id.json") }
@@ -104,6 +107,8 @@ pub fn Draft.shown(d: Draft) -> str {
     let out = "${d.repo} #${d.number}: ${plain(d.title)}\n\n"
     if !d.body.is_empty() { out.push("${if d.kind == "review" { "A review" } else { "A comment" }}, in your name:\n\n${plain(d.body)}\n\n") }
     for n in d.notes { out.push("On ${plain(n.file)}:${n.line}:\n\n${plain(n.body)}\n\n") }
+    out.push(d.album.shown())
+    if !d.bad_picture.is_empty() { out.push("This cannot be posted: ${plain(d.bad_picture)}\n") }
     if !d.labels.is_empty() { out.push("Labels to add: ${plain(std.text.join(d.labels, ", "))}\n") }
     if !d.remove.is_empty() { out.push("Labels to take away: ${plain(std.text.join(d.remove, ", "))}\n") }
     if d.kind == "eyes" { out.push("Puts eyes on it, so that the author knows it was seen.\n") }
@@ -134,11 +139,12 @@ priv struct Inline { path: str, line: u64, side: str, body: str }
 priv struct ReviewCall { commit_id: str, event: str, body: str, comments: Vec<Inline> }
 
 /// Shows a draft and posts it after a typed yes. No option leaves that out.
-pub fn post(id: str, s: Settings) -> u8 needs { Own, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+pub fn post(id: str, s: Settings, me: str) -> u8 needs { Own, std.sys.Stdio } fails { Refused, std.sys.IoError } {
     let d = draft_named(id)?
     if d.state != "ready" { fail Refused { why: "$id was ${d.state} already${if d.url.is_empty() { "" } else { ": ${d.url}" }}${if d.why.is_empty() { "" } else { ": ${d.why}" }}" } }
     need_person()?
     std.sys.Stdio.write_out(d.shown())?
+    if !d.bad_picture.is_empty() { fail Refused { why: "${d.bad_picture}; nothing was posted" } }
     if d.kind == "review" {
         let head = text_at(gh(["pr", "view", "${d.number}", "--repo", d.repo.clone(), "--json", "headRefOid"])?, ["headRefOid"])
         if head != d.rev { d.state = "dropped"; d.why = "the pull request has changed since"; d.keep()?; fail Refused { why: "the pull request has changed since it was read. Nothing was posted" } }
@@ -147,6 +153,9 @@ pub fn post(id: str, s: Settings) -> u8 needs { Own, std.sys.Stdio } fails { Ref
     let first = !d.body.is_empty() || !d.labels.is_empty() || !d.remove.is_empty() || !d.close.is_empty() || people || d.kind == "tag" || d.kind == "eyes"
     if first {
         if !said_yes("Post it?")? { std.sys.Stdio.eprintln("nothing was posted"); return 1 }
+        // The text links the pictures, so they are there before it is. A run's
+        // are sent when its own text is agreed to.
+        if d.run.is_empty() { d.album.upload(d.id)? }
         // Step by step, and each is kept: a second try does not say it twice.
         let where = "${d.number}"
         if d.kind == "review" {
@@ -184,13 +193,21 @@ pub fn post(id: str, s: Settings) -> u8 needs { Own, std.sys.Stdio } fails { Ref
     if !d.run.is_empty() {
         // It shows the whole change and asks for its own yes at this terminal.
         let words: Vec<str> = [agent(), "post", d.run.clone()]
+        let env: Vec<str> = []
+        // `code-agent` asks for the yes, so it starts the upload after it.
+        if !d.album.files.is_empty() { env.push("AGENT_AFTER_YES=${shell(me)} upload ${shell(d.id)}") }
         if !d.author.is_empty() {
             let p = std.text.split_once(d.author, " <") ?? fail Refused { why: "`author` must be written as Name <mail>" }
             // Git takes these before what your own settings say.
-            words = ["env", "GIT_CONFIG_COUNT=2", "GIT_CONFIG_KEY_0=user.name", "GIT_CONFIG_VALUE_0=${p.before}", "GIT_CONFIG_KEY_1=user.email", "GIT_CONFIG_VALUE_1=${std.text.trim_matches(p.after, "> ")}"]
-            for w in [agent(), "post", d.run.clone()] { words.push(w.clone()) }
+            for v in ["GIT_CONFIG_COUNT=2", "GIT_CONFIG_KEY_0=user.name", "GIT_CONFIG_VALUE_0=${p.before}", "GIT_CONFIG_KEY_1=user.email", "GIT_CONFIG_VALUE_1=${std.text.trim_matches(p.after, "> ")}"] { env.push(v.clone()) }
         }
-        let code = attend(words)?
+        if !env.is_empty() {
+            let all: Vec<str> = ["env"]
+            for v in env { all.push(v.clone()) }
+            for w in words { all.push(w.clone()) }
+            words = all
+        }
+        let code = attend(proxied(words))?
         if code != 0 { return code }
         let t = thread(d.repo, d.number)
         d.url = posted_of(d.run)

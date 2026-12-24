@@ -1106,6 +1106,17 @@ is new, and sends that and a comment after a `yes`.
 [`issues`](../issues/README.md) does this for whole repositories: it watches them,
 sorts and labels issues, and reviews pull requests.
 
+A program that starts `agent` may give a run more, in its environment:
+
+- `AGENT_SHOP_ENV`: variables of the model's commands, as JSON. `$SCRATCH` in a
+  value is their folder of temporary files.
+- `AGENT_SHOP_ALSO`, `AGENT_SHOP_SHOW`: folders, one a line, that they may also
+  write (caches), or must be able to read (on Linux, for what is in your home).
+- `AGENT_TAKE`: `SRC:PATH` lines that a new checkout is given with `--take`.
+- `AGENT_AGAIN`: a command that prepares a checkout again before it is gone on with.
+- `AGENT_AFTER_YES`: a command that `post` runs after your `yes` and before it
+  posts. If it fails, nothing is posted.
+
 ## Helpers, a second model and MCP servers
 
 All three are off unless you ask for them.
