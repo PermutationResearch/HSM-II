@@ -43,23 +43,6 @@ pub struct Record {
     pub remotes: Vec<Remote> = []
 }
 
-pub struct Places { pub work: str, pub state: str }
-
-/// `$CHECKOUTS_DIR` for the checkouts and `$CHECKOUTS_STATE` for our records.
-pub fn places() -> Places needs { Disk } fails { Refused } {
-    let home = std.sys.Env.var("HOME") ?? fail Refused { why: "HOME is not set" }
-    let state = std.sys.Env.var("XDG_STATE_HOME") ?? std.path.join(home, ".local/state")
-    let p = Places {
-        work: std.sys.Env.var("CHECKOUTS_DIR") ?? std.path.join(home, "agent-checkouts"),
-        state: std.sys.Env.var("CHECKOUTS_STATE") ?? std.path.join(state, "checkouts"),
-    }
-    folder(p.work)?
-    folder(p.state)?
-    try { Places { work: std.sys.Fs.resolve(p.work)?, state: std.sys.Fs.resolve(p.state)? } } catch {
-        std.sys.IoError { kind, .. } => fail Refused { why: "cannot use ${p.work}: ${kind.message()}" },
-    }
-}
-
 pub fn Places.store(p: Places, name: str) -> str { std.path.join(std.path.join(p.state, name), "git") }
 pub fn Places.repo(p: Places, r: Record) -> Repo { Repo { store: p.store(r.name), tree: r.path.clone() } }
 
@@ -279,6 +262,7 @@ priv fn Places.fill(p: Places, r: Record, w: Wish, tracked: bool, origin: Option
         record.start = o.held.record.start.clone()
     }
     p.save(record)?
+    p.note("new", record.name, record.source)?
     Opened { record, files, caches, left_out: left }
 }
 

@@ -127,6 +127,21 @@ Mac, and nothing is fetched later on first read as `ovnfs attach` does.
   the connection but may leave the command running there.
 - `rm` does not touch what was sent.
 
+## Events, settings and version
+
+    checkout subscribe                                  what happens, one JSON line each
+    checkout --mount /Volumes/x/co --state ~/co ls      other places, before the command
+    checkout version --json
+
+`subscribe` prints each event from the moment it starts until Ctrl-C: `new`,
+`fork`, `snap`, `drop`, `apply`, `rm`, `send`, `pull` and `push`. There is no
+daemon: the commands append to `events.jsonl` beside the records, and it follows
+that file. Checkouts go to `~/agent-checkouts` and records to
+`~/.local/state/checkouts`. `--mount` and `--state` change that, then
+`CHECKOUTS_DIR` and `CHECKOUTS_STATE`, then `mount:` and `state:` lines in
+`~/.config/checkouts/settings`, in that order. `version` prints the version and
+the Blood it was built with.
+
 ## Landing commits
 
 `apply --branch NAME` puts the commits made in the checkout on a branch of the
@@ -144,8 +159,16 @@ are.
 
 ## Not carried over from ovnfs
 
-A mesh of machines, serving a checkout to others, and Windows. A repository
-inside the folder is left out and named when you open the checkout.
+- Reading files only when first used: `new` and `send` copy everything.
+- A mesh of machines, its relay and `link`: `send` needs only `ssh`.
+- `share` and serving over NFS, SMB, FUSE or WinFsp: nothing here runs as a
+  server. A VM can be given the checkout's folder (`tools/microvm`).
+- `status`, `start`, `stop`, `restart`, `serve`, `ctl` and the daemon's memory
+  settings: there is no daemon.
+- `update`: there are no releases to fetch. Build it again.
+- Linux and Windows: copies are macOS `clonefile`.
+
+A repository inside the folder is left out and named when you open the checkout.
 
 `rm` deletes the files for good, so it asks for `--force` if changes were neither
 applied nor in a snapshot.

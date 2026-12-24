@@ -22,8 +22,16 @@ priv fn list_snaps(snaps: Vec<Snap>, json: bool) needs { std.sys.Stdio } fails {
 }
 
 priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals } fails { Refused, std.sys.IoError } {
-    let p = places()?
+    // Before `places`, which makes the folders.
+    if c.command is .Version {
+        // As in package.blood.
+        say(if c.json { "{\"version\":\"0.1.0\",\"toolchain\":\"blood 0.0.19\"}" } else { "checkout 0.1.0, built with blood 0.0.19" })?
+        return 0
+    }
+    let p = places(c.mount, c.state)?
     match c.command {
+        .Version => {},
+        .Subscribe => p.subscribe()?,
         .New { dir, name, rev, with, from, take, rule } => {
             let made = p.open(Wish { dir: dir.clone(), name: name.clone(), rev: rev.clone(), with: with.clone(), from, take: take.clone(), rules: rule.clone() })?
             let r = made.record

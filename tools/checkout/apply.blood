@@ -100,6 +100,7 @@ pub fn Places.apply(p: Places, r: Record, dry: bool, force: bool) -> Outcome nee
     record.base = theirs
     record.unresolved = []
     p.save(record)?
+    p.note("apply", record.name, record.source)?
     out
 }
 

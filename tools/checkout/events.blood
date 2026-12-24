@@ -1,0 +1,37 @@
+namespace checkout
+
+/// One thing that happened, as a line of JSON in `events.jsonl`.
+@derive(std.Json)
+priv struct Event { at: str, event: str, checkout: str, detail: str }
+
+/// Records what a command did, for whoever is following along.
+pub fn Places.note(p: Places, event: str, name: str, detail: str = "") needs { Disk } fails { Refused } {
+    let line = "${std.json.encode(Event { at: std.time.format_rfc3339(std.sys.Clock.wall()), event: event.clone(), checkout: name.clone(), detail: detail.clone() })}\n"
+    let file = std.path.join(p.state, "events.jsonl")
+    try {
+        let fd = std.sys.Fs.open(file, .ReadWriteCreateNoFollow)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.lock(fd, .Exclusive)?
+        let end = std.sys.Fs.size(fd)?
+        let _ = std.sys.Fs.write_at(fd, end, line)?
+    } catch { std.sys.IoError { kind, .. } => fail Refused { why: "cannot write $file: ${kind.message()}" } }
+}
+
+/// Prints each event from now on, until interrupted or no longer read.
+pub fn Places.subscribe(p: Places) needs { Disk, std.sys.Stdio, std.sys.Signals } fails { Refused, std.sys.IoError } {
+    let watch = std.sys.Signals.open([.Int, .Term, .Hup])?
+    defer { let _ = try std.sys.Signals.close(move watch) }
+    let fd = std.sys.Fs.open(std.path.join(p.state, "events.jsonl"), .ReadWriteCreateNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let at = std.sys.Fs.size(fd)?
+    while true {
+        std.sys.Fs.lock(fd, .Shared)?
+        let size = std.sys.Fs.size(fd)?
+        let fresh = std.bytes.Bytes.new()
+        // Whole lines only are there while no one is writing.
+        if size > at { at += std.sys.Fs.read_at(fd, at, size - at, mut fresh)? }
+        std.sys.Fs.lock(fd, .Unlock)?
+        if !fresh.is_empty() { std.sys.Stdio.write_out(fresh.view_of())? }
+        if std.sys.Signals.wait(watch, .Some(100_000_000))? is .Some(_) { break }
+    }
+}

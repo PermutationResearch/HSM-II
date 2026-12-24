@@ -37,6 +37,7 @@ pub fn Places.snap(p: Places, r: Record, label: str) -> Snap needs { Disk } fail
     let made = Snap { id: p.next_snap()?, label: label.clone(), tree: p.repo(record).snapshot()?, commit, created: std.time.format_rfc3339(std.sys.Clock.wall()) }
     record.snaps.push(made.clone())
     p.save(record)?
+    p.note("snap", record.name, "${made.id}")?
     made
 }
 
@@ -77,6 +78,7 @@ pub fn Places.fork(p: Places, r: Record, given: Option<str>, id: Option<u64>) ->
             fail Refused { why, exit }
         },
     }
+    p.note("fork", name, r.name)?
     record
 }
 
@@ -123,6 +125,7 @@ pub fn Places.land(p: Places, r: Record, branch: str, dry: bool) -> Landed needs
     if !dry {
         record.landed = commit.clone()
         p.save(record)?
+        p.note("apply", record.name, "branch $branch")?
     }
     Landed { commit, commits, loose }
 }

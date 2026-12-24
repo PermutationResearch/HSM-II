@@ -5,6 +5,10 @@ namespace checkout
 pub struct Cli {
     @cli.Command(help: "Answer in JSON")
     pub json: bool
+    @cli.Command(help: "Where checkouts are made, instead of ~/agent-checkouts", value_name: "DIR")
+    pub mount: Option<str>
+    @cli.Command(help: "Where records of them are kept", value_name: "DIR")
+    pub state: Option<str>
     pub command: Command
 }
 
@@ -198,4 +202,8 @@ pub enum Command {
         @cli.Command(help: "Only this machine", value_name: "HOST")
         to: Option<str>,
     },
+    /// Print what happens to checkouts, as JSON lines, until interrupted.
+    Subscribe,
+    /// Print the version and the Blood it was built with.
+    Version,
 }

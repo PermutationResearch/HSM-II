@@ -944,3 +944,60 @@ test("run --on runs the command on another machine and leaves nothing there", (t
   l.ok("pull", "k");
   assert.equal(readFileSync(join(l.root, "work/k/a"), "utf8"), "2\n");
 });
+
+test("subscribe prints what happens, one JSON line each, until interrupted", async (t) => {
+  const l = lab(t, { a: "1\n" });
+  l.ok("new", ".", "--name", "before");
+  const child = spawn(BIN, ["subscribe"], { cwd: l.src, env: l.env });
+  t.after(() => child.kill("SIGKILL"));
+  let out = "";
+  child.stdout.on("data", (d) => (out += d));
+  const lines = () => out.split("\n").filter(Boolean).map(JSON.parse);
+  // Ready once it sees something.
+  await settled(() => {
+    if (!out) l.ok("snap", "before");
+    return out !== "";
+  });
+  l.ok("new", ".", "--name", "c");
+  l.edit("a", "2\n");
+  l.ok("apply", "c");
+  l.ok("rm", "c", "--force");
+  await settled(() => lines().some((e) => e.event === "rm"));
+  assert.deepEqual(
+    lines()
+      .filter((e) => e.checkout === "c")
+      .map((e) => e.event),
+    ["new", "apply", "rm"],
+  );
+  assert.ok(!lines().some((e) => e.event === "new" && e.checkout === "before"));
+  assert.match(lines()[0].at, /^\d{4}-/);
+  child.kill("SIGINT");
+  assert.equal(await new Promise((r) => child.on("exit", r)), 0);
+});
+
+test("the folders come from an option, the environment, or the settings file", (t) => {
+  const l = lab(t, { a: "1\n" });
+  const config = join(l.root, "config");
+  mkdirSync(join(config, "checkouts"), { recursive: true });
+  writeFileSync(
+    join(config, "checkouts/settings"),
+    `# ours\nmount: ${join(l.root, "set-work")}\nstate: ${join(l.root, "set-state")}\n`,
+  );
+  l.env.XDG_CONFIG_HOME = config;
+  const made = (...a) => JSON.parse(l.ok("--json", ...a, "new", ".", "--name", "c")).checkout.path;
+  assert.equal(made(), join(l.root, "work/c"), "the environment is first");
+  delete l.env.CHECKOUTS_DIR;
+  delete l.env.CHECKOUTS_STATE;
+  assert.equal(made(), join(l.root, "set-work/c"));
+  assert.ok(existsSync(join(l.root, "set-state/c/record.json")));
+  const flags = ["--mount", join(l.root, "w2"), "--state", join(l.root, "s2")];
+  assert.equal(made(...flags), join(l.root, "w2/c"));
+  writeFileSync(join(config, "checkouts/settings"), "mout: /x\n");
+  assert.match(l.run("ls").stderr, /not a setting/);
+});
+
+test("version says what this is", (t) => {
+  const l = lab(t, { a: "a\n" });
+  assert.match(l.ok("version"), /^checkout 0\.1\.0, built with blood /);
+  assert.equal(JSON.parse(l.ok("--json", "version")).version, "0.1.0");
+});

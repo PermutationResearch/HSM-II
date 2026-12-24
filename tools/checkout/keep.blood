@@ -58,6 +58,7 @@ pub fn Places.retire(p: Places, r: Record) needs { Disk } fails { Refused, std.s
     if r.snaps.is_empty() {
         discard(p.work, r.path)?
         std.sys.Fs.remove_tree(own)?
+        p.note("rm", r.name)?
         return
     }
     // What the snapshots hold is borrowed from the source repository, which may
@@ -69,6 +70,7 @@ pub fn Places.retire(p: Places, r: Record) needs { Disk } fails { Refused, std.s
     if done.0 != 0 { fail Refused { why: "cannot keep the snapshots of ${r.name}: ${std.text.trim(done.2)}" } }
     discard(p.work, r.path)?
     std.sys.Fs.rename(own, std.path.join(p.state, "$KEPT${std.sys.Clock.wall().ns}"))?
+    p.note("rm", r.name)?
 }
 
 /// Releases a snapshot, wherever it is: a fork has the same ones.
@@ -86,4 +88,5 @@ pub fn Places.release(p: Places, id: u64) needs { Disk } fails { Refused, std.sy
         write(std.path.join(h.dir, "record.json"), std.json.encode(record))?
     }
     if !found { fail Refused { why: "there is no snapshot $id", exit: 1 } }
+    p.note("drop", "", "$id")?
 }

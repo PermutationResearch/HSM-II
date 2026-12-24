@@ -86,6 +86,7 @@ pub fn Places.send(p: Places, within: str, to: str, name: Option<str>, json: boo
     let record = r.clone()
     record.remotes.push(p.put(r, host, path)?)
     p.save(record)?
+    p.note("send", record.name, "$host:$path")?
     say(if json { "{\"checkout\":${std.json.encode(record.name)},\"host\":${std.json.encode(host)},\"path\":${std.json.encode(path)}}" } else { "${record.name}  ->  $host:$path" })?
 }
 
@@ -196,6 +197,7 @@ pub fn Places.pull(p: Places, name: str, from: Option<str>, dry: bool, force: bo
     if !dry {
         record.remotes = [if i == k { Remote { host: remote.host.clone(), path: remote.path.clone(), tree: theirs.clone() } } else { record.remotes[i].clone() } for i in 0..record.remotes.len()]
         p.save(record)?
+        p.note("pull", record.name, remote.host)?
     }
     if json {
         say("{\"pulled\":${std.json.encode(named(written))},\"marked\":${std.json.encode(marked)},\"dry_run\":$dry}")?
@@ -236,6 +238,7 @@ pub fn Places.push(p: Places, name: Option<str>, to: Option<str>, json: bool) ne
             let paths = [path.clone() for path in p.sendable(r, now)? if fresh.contains(path)]
             p.upload(r, remote.host, paths, "set -e; cd ${quote(remote.path)}; ${removal}tar -xf -")?
             remotes.push(Remote { host: remote.host.clone(), path: remote.path.clone(), tree: now.clone() })
+            p.note("push", n, "${remote.host}:${remote.path}")?
             done.push("$n  ->  ${remote.host}:${remote.path}")
         }
         record.remotes = remotes
