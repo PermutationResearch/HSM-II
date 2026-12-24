@@ -1,6 +1,7 @@
 // Runs the built app with no window on any screen and drives it with `bterm ctl`:
 //   tools/term/build.sh --test
 // or, after a build, BTERM="…/Blood Terminal.app/Contents/MacOS/bterm" node --test ctl.test.mjs
+import { createServer } from "node:http";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import {
@@ -984,4 +985,65 @@ test("a clicked path opens in the editor at its line and column", { skip }, asyn
   m.ok("pointer", String(x + 30), String(y + 14));
   m.ok("click", String(x + 30), String(y + 14), "--follow");
   await shows(m, await focused(m), "edit +call cursor(60,7)");
+});
+
+test(
+  "a pane floats in a window of its own, turns corners, hides and docks",
+  { skip },
+  async (t) => {
+    const m = machine(t);
+    await m.start();
+    const two = m.ok("split", "right");
+    await run(m, two, "echo float-$((6*7))", "float-42");
+    const windows = () => new Set(m.panes().map((p) => p.window)).size;
+    m.ok("pip", two);
+    await until(() => windows() === 2, "a window of its own");
+    assert.equal(m.ctl("pip").status, 1);
+    assert.equal(m.ok("pip-corner"), "bottom right");
+    assert.equal(m.ok("pip-hide"), "hidden");
+    assert.equal(m.ok("pip-hide"), "shown");
+    m.ok("dock");
+    await until(() => windows() === 1 && m.panes().length === 2, "the pane back");
+    assert.equal(m.ctl("dock").status, 1);
+  },
+);
+
+test("a colour scheme is imported from a web address", { skip }, async (t) => {
+  const m = machine(t);
+  await m.start();
+  const server = createServer((req, res) =>
+    res.end("background = #102030\nforeground = #ebdbb2\n"),
+  );
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  t.after(() => server.close());
+  const url = `http://127.0.0.1:${server.address().port}/dusk.conf`;
+  // Not `spawnSync`: the server answers from this process.
+  const imported = spawn(BTERM, ["ctl", "theme", "import", url], { env: m.env, cwd: m.root });
+  const status = await new Promise((done) => imported.on("close", done));
+  assert.equal(status, 0);
+  assert.match(m.ok("theme", "colors"), /background 16 32 48/);
+});
+
+test("the agent is found on the PATH of a login shell", { skip }, async (t) => {
+  const m = machine(t);
+  const bin = path.join(m.root, "from-profile");
+  mkdirSync(bin);
+  writeFileSync(path.join(bin, "code-agent"), "#!/bin/sh\necho found-by-profile\nsleep 60\n");
+  chmodSync(path.join(bin, "code-agent"), 0o755);
+  writeFileSync(path.join(m.root, ".zprofile"), `export PATH="${bin}:$PATH"\n`);
+  await m.start();
+  await shows(m, m.ok("agent"), "found-by-profile");
+});
+
+test("every setting has a page, and one chosen there applies", { skip }, async (t) => {
+  const m = machine(t);
+  await m.start();
+  m.ok("do", "settings_pages");
+  const page = await focused(m);
+  await shows(m, page, "Appearance");
+  m.ok("type", page, "/scroll_speed", "--enter");
+  m.ok("type", page, "", "--enter");
+  await shows(m, page, "New value of scroll_speed");
+  m.ok("type", page, "7", "--enter");
+  await until(() => /^scroll_speed = 7$/m.test(m.ok("settings")), "the setting");
 });

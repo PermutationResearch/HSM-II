@@ -21,7 +21,7 @@ pub enum Place {
     Processes, Proc(u64), Board(str), Db(str), Table { db: str, name: str }, Records(str),
     /// Panes as cards, and one of them.
     Cards(str), Card { kind: str, pane: str },
-    PrDiff(str), Settings, Setting(str),
+    PrDiff(str), Settings, Setting(str), Prefs, Pref(str),
 }
 
 @derive(Eq, Show)

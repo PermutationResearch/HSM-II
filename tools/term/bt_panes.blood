@@ -29,6 +29,11 @@ priv fn bt_do_list() -> Vec<BtDo> {
         BtDo { name: "move_to_session", title: "Move Pane to Session…", group: "Panes" },
         BtDo { name: "move_to_window", title: "Move Pane to Window…", group: "Panes" },
         BtDo { name: "insert_path", title: "Insert Path…", group: "Files" },
+        BtDo { name: "pip_pane", title: "Picture in Picture", group: "Panes" },
+        BtDo { name: "dock_pane", title: "Dock Floating Pane", group: "Panes" },
+        BtDo { name: "pip_corner", title: "Move Floating Pane to Next Corner", group: "Panes" },
+        BtDo { name: "pip_hide", title: "Hide or Show Floating Pane", group: "Panes" },
+        BtDo { name: "settings_pages", title: "All Settings", group: "Panes" },
         BtDo { name: "waiting_cards", title: "Waiting Cards", group: "Agents" },
         BtDo { name: "mission_control", title: "Mission Control", group: "Panes" },
         BtDo { name: "parked_cards", title: "Parked Panes", group: "Panes" },
@@ -94,6 +99,11 @@ priv fn bt_do(mut app: BtApp, win_id: u64, n: u64, mux: view BtMux, now_ns: u64)
         "move_to_session" => bt_prompt(mut app, win_id, BT_TO_SESSION, now_ns),
         "move_to_window" => bt_prompt(mut app, win_id, BT_TO_WINDOW, now_ns),
         "insert_path" => bt_look_open(mut app, win_id, ["pick"], mux, now_ns),
+        "pip_pane" => if bt_pip(mut app, win_id, mux, now_ns) is .Err(why) { bt_set_toast(mut app, win_id, why.clone(), now_ns) },
+        "dock_pane" => if bt_dock(mut app, mux, now_ns) is .Err(why) { bt_set_toast(mut app, win_id, why.clone(), now_ns) },
+        "pip_corner" => if bt_pip_turn(mut app, false) is .Err(why) { bt_set_toast(mut app, win_id, why.clone(), now_ns) },
+        "pip_hide" => if bt_pip_turn(mut app, true) is .Err(why) { bt_set_toast(mut app, win_id, why.clone(), now_ns) },
+        "settings_pages" => bt_look_open(mut app, win_id, ["settings"], mux, now_ns),
         "waiting_cards" => bt_look_open(mut app, win_id, ["cards", "waiting"], mux, now_ns),
         "mission_control" => bt_look_open(mut app, win_id, ["cards", "all"], mux, now_ns),
         "parked_cards" => bt_look_open(mut app, win_id, ["cards", "parked"], mux, now_ns),
@@ -325,4 +335,72 @@ priv fn bt_processes(app: BtApp, kept: str) -> Result<str, str> needs { std.sys.
         }
     }
     .Ok(said)
+}
+
+// Picture in picture --------------------------------------------------------------
+
+/// Puts a window at corner `corner` of its screen (0 top left, then clockwise),
+/// small and above the others.
+priv fn bt_float(mut win: BtWin, corner: u64) needs { ui.WindowHost } {
+    let shown: Option<ui.DisplayMetrics> = match win.sh.display_at_pointer() { .Some(d) => .Some(d), .None => win.sh.window_display() }
+    let w: f32 = 560.0
+    let h: f32 = 340.0
+    win.sh.set_logical_size(560u32, 340u32)
+    win.model.win_w = w
+    win.model.win_h = h
+    if shown is .Some(d) {
+        let vis: ui.Rect = d.visible_rect()
+        let left: bool = corner == 0u64 || corner == 3u64
+        // Some screens count down from the top, others up from the bottom.
+        let low: bool = (corner >= 2u64) == d.top_left_origin()
+        let x: f32 = if left { vis.x + 16.0 } else { vis.x + vis.w - w - 16.0 }
+        let y: f32 = if low { vis.y + vis.h - h - 16.0 } else { vis.y + 16.0 }
+        let _ = win.sh.set_panel_origin(x, y)
+    }
+    let _ = win.sh.set_window_level(ui.WindowLevel.Floating)
+}
+
+/// Floats the pane with the keyboard in a small window of its own.
+priv fn bt_pip(mut app: BtApp, win_id: u64, mux: view BtMux, now_ns: u64) -> Result<(), str> needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    if app.extra.pip != 0u64 && bt_find_win_idx(app.wins.view_of(), app.extra.pip) is .Some(_) { return .Err("a pane floats already; dock it first") }
+    let wi: u64 = bt_find_win_idx(app.wins.view_of(), win_id) ?? return .Err("there is no window")
+    let pane: PaneId = ly_active_pane(app.wins[wi].model.ws) ?? return .Err("there is no pane")
+    let tab: u64 = app.wins[wi].model.ws.active
+    if ly_tab_panes(app.wins[wi].model.ws.tabs[tab]).len() > 1u64 { bt_exec_action(mut app, win_id, .BreakPane, mux, now_ns) }
+    let again: u64 = bt_find_win_idx(app.wins.view_of(), win_id) ?? return .Err("there is no window")
+    if app.wins[again].model.ws.tabs.len() < 2u64 { return .Err("the only pane cannot leave its window") }
+    let active: u64 = app.wins[again].model.ws.active
+    bt_move_tab_to_window(mut app, win_id, active, .None, mux, now_ns)?
+    let new: u64 = app.focused_win_id
+    if new == win_id { return .Err("no window was opened") }
+    app.extra.pip = new
+    app.extra.pip_home = win_id
+    app.extra.pip_corner = 1u64
+    app.extra.pip_hidden = false
+    if bt_find_win_idx(app.wins.view_of(), new) is .Some(ni) { bt_float(mut app.wins[ni], 1u64) }
+    let _ = pane
+    .Ok(())
+}
+
+/// The floating pane goes back among the tabs it came from.
+priv fn bt_dock(mut app: BtApp, mux: view BtMux, now_ns: u64) -> Result<(), str> needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    if app.extra.pip == 0u64 || bt_find_win_idx(app.wins.view_of(), app.extra.pip) is .None { return .Err("no pane floats") }
+    if bt_find_win_idx(app.wins.view_of(), app.extra.pip_home) is .None { return .Err("the window it came from is closed") }
+    bt_move_tab_to_window(mut app, app.extra.pip, 0u64, .Some(app.extra.pip_home), mux, now_ns)?
+    app.extra.pip = 0u64
+    .Ok(())
+}
+
+/// The next corner for the floating pane, or out of sight and back.
+priv fn bt_pip_turn(mut app: BtApp, hide: bool) -> Result<str, str> needs { ui.WindowHost } {
+    let wi: u64 = bt_find_win_idx(app.wins.view_of(), app.extra.pip) ?? return .Err("no pane floats")
+    if hide {
+        app.extra.pip_hidden = !app.extra.pip_hidden
+        app.wins[wi].visible = !app.extra.pip_hidden
+        app.wins[wi].sh.set_visible(app.wins[wi].visible)
+        return .Ok(if app.extra.pip_hidden { "hidden\n" } else { "shown\n" })
+    }
+    app.extra.pip_corner = (app.extra.pip_corner + 1u64) % 4u64
+    bt_float(mut app.wins[wi], app.extra.pip_corner)
+    .Ok(match app.extra.pip_corner { 0 => "top left\n", 1 => "top right\n", 2 => "bottom right\n", _ => "bottom left\n" })
 }

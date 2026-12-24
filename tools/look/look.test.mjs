@@ -517,11 +517,12 @@ test("commits with the agent's message, opens the difftool and fetches on its ow
   execFileSync("git", ["clone", "-q", "--bare", dir, origin], { env });
   git(dir, "remote", "add", "origin", origin);
   git(dir, "fetch", "-q", "origin");
+  git(dir, "branch", "elsewhere");
   git(dir, "switch", "-qc", "topic");
   // Somebody else moves the default branch on the remote.
   const main = git(dir, "for-each-ref", "--format=%(refname:short)", "refs/heads")
     .split("\n")
-    .find((b) => b && b !== "topic");
+    .find((b) => b && b !== "topic" && b !== "elsewhere");
   const other = path.join(base, "assist-other");
   execFileSync("git", ["clone", "-q", origin, other], { env });
   writeFileSync(path.join(other, "theirs.txt"), "theirs\n");
@@ -554,8 +555,21 @@ test("commits with the agent's message, opens the difftool and fetches on its ow
   until(() => existsSync(path.join(base, "difftool")));
   assert.equal(readFileSync(path.join(base, "difftool"), "utf8"), "deeper\n");
   w.see("sub/b.txt");
+  const before = git(dir, "rev-parse", "HEAD");
   w.type("M");
   until(() => git(dir, "log", "-1", "--format=%s") === "Say what changed\n");
+  w.type("u");
+  until(() => git(dir, "rev-parse", "HEAD") === before);
+  assert.match(git(dir, "diff", "--cached", "--name-only"), /a\.txt/);
+  w.type("l");
+  w.press("left");
+  w.type("b");
+  w.see("topic");
+  w.type("/elsewhere");
+  w.press("enter", "enter");
+  until(() => git(dir, "branch", "--show-current") === "elsewhere\n");
+  w.type("u");
+  until(() => git(dir, "branch", "--show-current") === "topic\n");
   w.type("q");
 });
 

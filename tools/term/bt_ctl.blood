@@ -517,6 +517,18 @@ priv fn bt_ctl_run(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64) -
             if !bt_drop_into(mut app, at, pane, words.view_of(), mux, now_ns) { return bt_refuse("its program has ended") }
             bt_done("")
         },
+        "pip" | "dock" => {
+            if !first.is_empty() && verb == "pip" {
+                let (at, pane) = bt_pane_numbered(app.wins.view_of(), first) ?? return bt_refuse("there is no pane $first")
+                bt_go_to(mut app, at, pane, mux, now_ns)
+            }
+            let here: u64 = bt_ctl_window(app) ?? win_id
+            if verb == "pip" { bt_pip(mut app, here, mux, now_ns)? } else { bt_dock(mut app, mux, now_ns)? }
+            bt_done("")
+        },
+        "pip-corner" | "pip-hide" => bt_pip_turn(mut app, verb == "pip-hide"),
+        // Every setting with its value, as the config file writes them.
+        "settings" => bt_done(cfg_render_toml(app.cfg)),
         "set" => {
             if words.len() != 2u64 { return bt_refuse("set KEY VALUE") }
             let text: bool = !(words[1u64] == "true" || words[1u64] == "false" || (try std.num.parse_f64(words[1u64])) is .Ok(_))

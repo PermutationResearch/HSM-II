@@ -240,6 +240,10 @@ pub fn more_answered(mut s: State, here: Here, then: str, about: str, words: str
             let got = try staged_by(here.root, words)
             match got { .Ok(step) => change(mut s, here, step.clone()), .Err(e) => s.said = e.why.clone() }
         },
+        "pref" => {
+            let got = try set_pref(about, words)
+            match got { .Ok(said) => { reread(mut s, here); s.said = said.clone() }, .Err(e) => s.said = e.why.clone() }
+        },
         "setting" => {
             let args: Vec<str> = if words.is_empty() { ["config", "--unset", about.clone()] } else { ["config", about.clone(), words.clone()] }
             let got = try git(here.root, args.view_of())
@@ -258,4 +262,27 @@ pub fn with_rowids(db: str, name: str) -> Vec<Row> needs { Disk } fails { Failed
         // Views and tables made WITHOUT ROWID have none.
         .Err(_) => answer(db, "select * from ${quoted_name(name)} limit 500")?,
     }
+}
+
+pub fn current_branch(root: str) -> str needs { Disk } {
+    let got = try git(root, ["branch", "--show-current"])
+    match got { .Ok(t) => std.text.trim_end(t).clone(), .Err(_) => "" }
+}
+
+pub fn head_of(root: str) -> str needs { Disk } {
+    let got = try git(root, ["rev-parse", "-q", "--verify", "HEAD"])
+    match got { .Ok(t) => std.text.trim_end(t).clone(), .Err(_) => "" }
+}
+
+pub fn remember_switch(mut s: State, was: str, now: str) {
+    if was.is_empty() || now.is_empty() || was == now { return }
+    s.done.push(.Run { go: ["switch", was.clone()], back: ["switch", now.clone()] })
+    s.undone = []
+}
+
+/// Taking a commit back keeps what it held staged.
+pub fn remember_commit(mut s: State, was: str, now: str) {
+    if was.is_empty() || now.is_empty() || was == now { return }
+    s.done.push(.Run { go: ["reset", "--soft", was.clone()], back: ["reset", "--soft", now.clone()] })
+    s.undone = []
 }

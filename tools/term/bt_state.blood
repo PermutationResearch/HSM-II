@@ -41,6 +41,11 @@ priv struct BtExtra {
     notices: Vec<BtNotice> = [],
     /// Text for a chat that has not drawn anything yet, by its kept program.
     held_for: str = "",
+    /// The window of the floating pane (0 none), the one it came from, its corner.
+    pip: u64 = 0,
+    pip_home: u64 = 0,
+    pip_corner: u64 = 1,
+    pip_hidden: bool = false,
     /// A clicked file path that is still to be opened.
     link: Option<(str, u64, u64)> = .None,
     held: str = "",
