@@ -179,6 +179,7 @@ What is written goes to a private folder in the state folder. `diff`, `apply`,
 ## Linked machines
 
     checkout link me@box                      link it
+    checkout link me@box --remote-bin ~/bin/checkout
     checkout link                             what the linked machines have open
     checkout new me@box:fix-dates             open one here, lazily
     checkout push fix-dates-1                 put what was changed here into it
@@ -186,7 +187,7 @@ What is written goes to a private folder in the state folder. `diff`, `apply`,
     checkout unlink me@box
 
 A linked machine needs `checkout` and `git` on the `PATH` that `ssh` gives a
-command. Opening one of its checkouts fetches the list of files and Git's tree
+command, or `--remote-bin` to say where `checkout` is. Opening one of its checkouts fetches the list of files and Git's tree
 objects; each file is fetched the first time it is read, over a new `ssh`
 connection each, so reuse connections (`ControlMaster`) if there are many.
 `apply` does not work on it, having no folder here: `push` and `pull` do.
@@ -261,3 +262,6 @@ until a file is read.
 ## Tests
 
     blood build -o checkout && node --test cli.test.mjs serve.test.mjs
+
+`serve.test.mjs` mounts for real and starts an `sshd` of its own on 127.0.0.1.
+Last run on Linux only, with `mount_nfs` there standing for the one of macOS.

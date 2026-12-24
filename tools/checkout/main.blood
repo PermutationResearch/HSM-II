@@ -43,7 +43,7 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
             let _ = p.record(checkout)?
             p.attach_there(checkout, to, .None, !rw)?
         },
-        .Link { host } => p.link(host)?,
+        .Link { host, remote_bin } => p.link(host, remote_bin)?,
         .Unlink { host } => p.unlink(host)?,
         .New { dir, name, rev, with, from, take, rule, lazy } => {
             if p.linked(dir)? is .Some(found) {

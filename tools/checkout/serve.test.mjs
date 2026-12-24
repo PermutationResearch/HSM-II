@@ -312,9 +312,17 @@ test("a linked machine's checkouts are listed and opened without copying files",
   l.there("new", l.src, "--name", "far");
   writeFileSync(l.far("agent-checkouts/far/a"), "over there\n");
   assert.equal(l.run("link", "down").status, 1);
-  l.ok("link", "box");
+  // A `checkout` that is not the one on the PATH there, and leaves a mark.
+  const other = join(l.root, "bin/far one");
+  writeFileSync(other, `#!/bin/sh\necho "$*" >>"${l.root}/asked"\nexec "${BIN}" "$@"\n`, {
+    mode: 0o755,
+  });
+  assert.equal(l.run("link", "box", "--remote-bin", join(l.root, "missing")).status, 1);
+  l.ok("link", "box", "--remote-bin", other);
+  assert.match(readFileSync(join(l.root, "asked"), "utf8"), /--json ls/);
   assert.match(l.ok("link"), /box\n {2}box:far {2}changed/);
   l.ok("new", "box:far", "--name", "c");
+  assert.match(readFileSync(join(l.root, "asked"), "utf8"), /tree far/);
   const at = (p) => join(l.work, p);
   // No file was fetched yet: the store has trees, and no blob of `d/b`.
   const store = join(l.root, "state", "c", "git");

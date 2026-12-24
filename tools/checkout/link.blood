@@ -6,14 +6,28 @@ namespace checkout
 
 priv fn Places.links_file(p: Places) -> str { std.path.join(p.state, "links") }
 
-pub fn Places.links(p: Places) -> Vec<str> needs { Disk } fails { Refused } {
+/// A linked machine and where `checkout` is on it.
+pub struct Link { pub host: str, pub program: str }
+
+pub fn Places.links(p: Places) -> Vec<Link> needs { Disk } fails { Refused } {
     let file = p.links_file()
     if kind_of(file) is .None { return [] }
-    [line.clone() for line in std.text.lines(read(file)?) if !line.is_empty()]
+    let out: Vec<Link> = []
+    for line in std.text.lines(read(file)?) {
+        // `host`, a tab, the program.
+        let parts = std.text.split(line, "\t")
+        if parts.len() == 2 { out.push(Link { host: parts[0].clone(), program: parts[1].clone() }) }
+    }
+    out
 }
 
-priv fn Places.save_links(p: Places, hosts: Vec<str>) needs { Disk } fails { Refused } {
-    write(p.links_file(), std.text.join(["$h\n" for h in hosts], ""))?
+priv fn Places.save_links(p: Places, links: Vec<Link>) needs { Disk } fails { Refused } {
+    write(p.links_file(), std.text.join(["${l.host}\t${l.program}\n" for l in links], ""))?
+}
+
+priv fn Places.link_of(p: Places, host: str) -> Option<Link> needs { Disk } fails { Refused } {
+    for l in p.links()? { if l.host == host { return .Some(l.clone()) } }
+    .None
 }
 
 /// What a command prints on the other machine.
@@ -28,27 +42,29 @@ priv fn Places.answer(p: Places, host: str, script: str) -> str needs { Disk } f
 @derive(std.Json)
 priv struct Theirs { checkouts: Vec<Listed> }
 
-priv fn Places.there_now(p: Places, host: str) -> Vec<Listed> needs { Disk } fails { Refused, std.sys.IoError } {
-    let found = try std.json.decode<Theirs>(p.answer(host, "checkout --json ls")?)
+priv fn Places.there_now(p: Places, host: str, program: str) -> Vec<Listed> needs { Disk } fails { Refused, std.sys.IoError } {
+    let found = try std.json.decode<Theirs>(p.answer(host, "${quote(program)} --json ls")?)
     match found { .Ok(t) => t.checkouts.clone(), .Err(_) => fail Refused { why: "$host did not answer as `checkout` does" } }
 }
 
 /// `checkout link [HOST]`: links a machine, or lists those linked and what
 /// they have open.
-pub fn Places.link(p: Places, host: Option<str>) needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
-    let hosts = p.links()?
+pub fn Places.link(p: Places, host: Option<str>, program: str) needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    let links = p.links()?
     if host is .Some(h) {
         check_host(h)?
-        let _ = p.there_now(h)?
-        if !hosts.contains(h) { hosts.push(h.clone()); p.save_links(hosts)? }
+        let _ = p.there_now(h, program)?
+        let kept = [Link { host: l.host.clone(), program: l.program.clone() } for l in links if l.host != h]
+        kept.push(Link { host: h.clone(), program: program.clone() })
+        p.save_links(kept)?
         say("linked $h")?
         return
     }
-    for h in hosts {
-        say(h.clone())?
+    for l in links {
+        say(l.host.clone())?
         // One that is away must not hide the others.
         try {
-            for l in p.there_now(h)? { say("  $h:${l.name}  ${if l.dirty { "changed" } else { "unchanged" }}  ${l.source}")? }
+            for c in p.there_now(l.host, l.program)? { say("  ${l.host}:${c.name}  ${if c.dirty { "changed" } else { "unchanged" }}  ${c.source}")? }
         } catch {
             Refused { why, .. } => say("  cannot be reached: $why")?,
             e => fail e,
@@ -57,15 +73,14 @@ pub fn Places.link(p: Places, host: Option<str>) needs { Disk, std.sys.Stdio } f
 }
 
 pub fn Places.unlink(p: Places, host: str) needs { Disk } fails { Refused } {
-    let hosts = p.links()?
-    if !hosts.contains(host) { fail Refused { why: "$host is not linked", exit: 1 } }
-    p.save_links([h.clone() for h in hosts if h != host])?
+    if p.link_of(host)? is .None { fail Refused { why: "$host is not linked", exit: 1 } }
+    p.save_links([Link { host: l.host.clone(), program: l.program.clone() } for l in p.links()? if l.host != host])?
 }
 
 /// The linked machine and checkout that `HOST:NAME` means, if it means one.
 pub fn Places.linked(p: Places, given: str) -> Option<(str, str)> needs { Disk } fails { Refused } {
     let parts = std.text.split(given, ":")
-    if parts.len() != 2 || !is_name(parts[1]) || !p.links()?.contains(parts[0]) { return .None }
+    if parts.len() != 2 || !is_name(parts[1]) || p.link_of(parts[0])? is .None { return .None }
     .Some((parts[0].clone(), parts[1].clone()))
 }
 
@@ -78,10 +93,11 @@ pub fn Places.listing_file(p: Places, name: str) -> str { std.path.join(std.path
 
 /// Opens a lazy checkout of a checkout on a linked machine.
 pub fn Places.open_linked(p: Places, host: str, theirs: str, name: Option<str>) -> Record needs { Disk } fails { Refused, std.sys.IoError } {
-    let found = [l.clone() for l in p.there_now(host)? if l.name == theirs]
+    let program = (p.link_of(host)? ?? fail Refused { why: "$host is not linked", exit: 1 }).program.clone()
+    let found = [l.clone() for l in p.there_now(host, program)? if l.name == theirs]
     if found.is_empty() { fail Refused { why: "$host has no checkout $theirs", exit: 1 } }
     let there_path = found[0].path.clone()
-    let tree_line = std.text.trim(p.answer(host, "checkout tree $theirs")?)
+    let tree_line = std.text.trim(p.answer(host, "${quote(program)} tree $theirs")?)
     let cut = std.text.split(tree_line, " ")
     if cut.len() < 2 { fail Refused { why: "$host did not say where the tree of $theirs is" } }
     let tree = cut[cut.len() - 1].clone()

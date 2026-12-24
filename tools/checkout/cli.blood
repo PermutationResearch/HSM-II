@@ -225,6 +225,8 @@ pub enum Command {
     Link {
         @cli.Command(positional: true)
         host: Option<str>,
+        @cli.Command(help: "Where `checkout` is there, if not on its PATH", value_name: "PATH")
+        remote_bin: str = "checkout",
     },
     /// Forget a linked machine.
     Unlink {
