@@ -1165,7 +1165,12 @@ test("a kept program that asks for it is started again after a restart", { skip 
   // A restart ends the keeper and the program without a word to either.
   const pid = JSON.parse(keep("list", "--json").stdout).find((k) => k.name === "srv-again").pid;
   spawnSync("pkill", ["-9", "-f", "hold srv-again --"]);
-  process.kill(pid, "SIGKILL");
+  try {
+    process.kill(pid, "SIGKILL");
+  } catch (e) {
+    // The keeper's end may have closed its terminal and ended it already.
+    if (e.code !== "ESRCH") throw e;
+  }
   await until(() => !keep("list").stdout.includes("srv-again"), "the programs to be gone");
   assert.match(keep("resume").stdout, /started srv-again/);
   await until(() => count() === 2, "the second run");
