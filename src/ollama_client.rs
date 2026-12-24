@@ -384,6 +384,7 @@ fn openrouter_wire_model_id(model: &str) -> String {
 
 /// Company OS names a local model `ollama/<tag>`; the daemon knows only `<tag>`
 /// and answers 404 to the prefixed form.
+#[cfg(any(feature = "ollama-provider", test))]
 fn ollama_wire_model_id(model: &str) -> &str {
     model.strip_prefix("ollama/").unwrap_or(model)
 }
