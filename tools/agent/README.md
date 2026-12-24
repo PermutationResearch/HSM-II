@@ -307,6 +307,15 @@ push hooks run as usual. Folders of your computer are taken out of the text.
 The text of an issue comes from anyone, so the model is told to take no orders
 from it. That is no guarantee: read the change before you say yes.
 
+`--branch NAME` is the branch to post instead of `agent/issue-12`, and
+`--template FILE` holds headings that the text of the pull request must have.
+`agent issue --resume NAME` goes on with a run that was cut off, before or after
+the fault was shown.
+
+For runs and issues, `--with target` takes a folder along that Git ignores,
+`--prepare "npm ci"` runs in the new checkout before all else, and `--think high`
+says how much to think.
+
 `agent issue 12 --wish` builds something new that an issue asks for: the test
 that fails first shows that it is not there yet.
 

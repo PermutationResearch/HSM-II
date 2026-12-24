@@ -345,7 +345,7 @@ pub fn Talk.command(mut t: Talk, word: str, rest: str, mut v: View) -> Then need
         "/settings" => t.panel(mut v)?,
         "/hotkeys" => t.hotkeys(v)?,
         "/worktree" | "/wt" => {
-            let at = own_copy(t.kept.root, if rest.is_empty() { fresh_name("wt") } else { rest })?
+            let at = own_copy(t.kept.root, if rest.is_empty() { fresh_name("wt") } else { rest }, "", [])?
             v.say("${DIM}in ${plain(at)}; `checkout diff` and `checkout apply` bring it back$OFF\n")?
             return .Go { way: Way { dir: at } }
         },

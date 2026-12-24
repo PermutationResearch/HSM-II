@@ -34,6 +34,12 @@ priv enum Command {
         helpers: u64 = 0,
         @cli.Command(help: "A file with the MCP servers to offer. They run without our limits")
         mcp: str = "",
+        @cli.Command(help: "How much to think, in the engine's words, such as low or high")
+        think: str = "",
+        @cli.Command(help: "Take this folder along though Git ignores it, such as target. May be repeated")
+        with: Vec<str> = [],
+        @cli.Command(help: "Run this in the new checkout before all else, with the limits of the run")
+        prepare: str = "",
     },
     /// Go on with a run that stopped, in the same checkout.
     Resume {
@@ -48,6 +54,8 @@ priv enum Command {
         url: str = "",
         @cli.Command(help: "What to do differently, or besides. For a pull request, `post` then sends the change after it")
         say: str = "",
+        @cli.Command(help: "How much to think, in the engine's words, such as low or high")
+        think: str = "",
     },
     /// Look for bugs in a change, without changing anything. Exits with 1 if it finds serious ones.
     Review {
@@ -63,11 +71,13 @@ priv enum Command {
         @cli.Command(help: "For local: an OpenAI-style server. $$AGENT_API_KEY is its key")
         url: str = "http://127.0.0.1:11434/v1",
         json: bool = false,
+        @cli.Command(help: "How much to think, in the engine's words, such as low or high")
+        think: str = "",
     },
     /// Show the fault of a GitHub issue with a test, mend it, and prepare a pull request.
     Issue {
         @cli.Command(positional: true, help: "Its number, or its address")
-        issue: str,
+        issue: str = "",
         @cli.Command(help: "Your clone of the repository")
         dir: str = ".",
         @cli.Command(help: "Start from this Git revision, not from the newest default branch")
@@ -79,15 +89,27 @@ priv enum Command {
         minutes: u64 = 30,
         @cli.Command(help: "What commands may reach: none, local (this computer) or all")
         network: str = "none",
-        @cli.Command(help: "claude, codex, omp or local")
-        engine: str = "claude",
+        @cli.Command(help: "claude if none is given, or codex, omp or local")
+        engine: str = "",
         model: str = "",
         @cli.Command(help: "For local: an OpenAI-style server. $$AGENT_API_KEY is its key")
-        url: str = "http://127.0.0.1:11434/v1",
+        url: str = "",
         @cli.Command(help: "Another model that must agree with the change, such as codex or claude:opus")
         second: str = "",
         @cli.Command(help: "It asks for something new: build that")
         wish: bool = false,
+        @cli.Command(help: "How much to think, in the engine's words, such as low or high")
+        think: str = "",
+        @cli.Command(help: "Take this folder along though Git ignores it, such as target. May be repeated")
+        with: Vec<str> = [],
+        @cli.Command(help: "Run this in the new checkout before all else, with the limits of the run")
+        prepare: str = "",
+        @cli.Command(help: "The branch for the pull request; agent/issue-N if none is given")
+        branch: str = "",
+        @cli.Command(help: "A file of headings, one a line, that the text of the pull request must have")
+        template: str = "",
+        @cli.Command(help: "Go on with a run for an issue that was cut off, by its name")
+        resume: str = "",
     },
     /// Read what a finished `issue` would post, and post it if you say yes.
     Post {
@@ -109,6 +131,8 @@ priv enum Command {
         json: bool = false,
         @cli.Command(help: "Answer with JSON that fits this JSON Schema: the text, or a file")
         schema: str = "",
+        @cli.Command(help: "How much to think, in the engine's words, such as low or high")
+        think: str = "",
     },
     /// Talk with a model that works in a folder, with the same confined tools.
     /// What is not given here comes from `agent config`.
@@ -382,27 +406,28 @@ priv fn few(n: u64) -> u64 fails { Failed } {
 
 priv fn run(c: Cli, me: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc, std.sys.Random, std.sys.Net } fails { Failed, std.sys.IoError } {
     match c.command {
-        .Run { task, check, dir, rev, budget, minutes, network, engine, model, url, e2b, second, helpers, mcp } => {
+        .Run { task, check, dir, rev, budget, minutes, network, engine, model, url, e2b, second, helpers, mcp, think, with, prepare } => {
             if std.text.trim(task).is_empty() || std.text.trim(check).is_empty() { fail Failed { why: "give a task, and a --check that says when it is done" } }
-            run_job(Job { task: task.clone(), check: check.clone(), dir: dir.clone(), rev: rev.clone(), limits: Limits { budget, minutes }, network: network_of(network)?, engine: engine_of(engine)?, model: model.clone(), url: url.clone(), e2b: e2b.clone(), second: second.clone(), helpers: few(helpers)?, servers: mcp.clone(), me: me.clone() })?
+            run_job(Job { task: task.clone(), check: check.clone(), dir: dir.clone(), rev: rev.clone(), limits: Limits { budget, minutes }, network: network_of(network)?, engine: engine_of(engine)?, model: model.clone(), url: url.clone(), e2b: e2b.clone(), second: second.clone(), helpers: few(helpers)?, servers: mcp.clone(), think: think.clone(), with: with.clone(), prepare: prepare.clone(), me: me.clone() })?
         },
-        .Resume { name, budget, minutes, engine, model, url, say } => {
+        .Resume { name, budget, minutes, engine, model, url, say, think } => {
             let other: Option<Engine> = if engine.is_empty() { .None } else { .Some(engine_of(engine)?) }
-            resume_job(name, other, model, url, Limits { budget, minutes }, me, say)?
+            resume_job(name, other, model, url, Limits { budget, minutes }, me, say, think)?
         },
-        .Review { dir, base, budget, minutes, engine, model, url, json } => {
-            review(Review { dir: dir.clone(), base: base.clone(), limits: Limits { budget, minutes }, engine: engine_of(engine)?, model: model.clone(), url: url.clone(), json, me: me.clone() })?
+        .Review { dir, base, budget, minutes, engine, model, url, json, think } => {
+            review(Review { dir: dir.clone(), base: base.clone(), limits: Limits { budget, minutes }, engine: engine_of(engine)?, model: model.clone(), url: url.clone(), json, think: think_word(think)?, me: me.clone() })?
         },
-        .Issue { issue: which, dir, rev, check, budget, minutes, network, engine, model, url, second, wish } => {
-            issue(Case { issue: which.clone(), dir: dir.clone(), rev: rev.clone(), check: check.clone(), limits: Limits { budget, minutes }, network: network_of(network)?, engine: engine_of(engine)?, model: model.clone(), url: url.clone(), second: second.clone(), wish, me: me.clone() })?
+        .Issue { issue: which, dir, rev, check, budget, minutes, network, engine, model, url, second, wish, think, with, prepare, branch, template, resume } => {
+            if !resume.is_empty() { return issue_again(resume, Limits { budget, minutes }, if engine.is_empty() { .None } else { .Some(engine_of(engine)?) }, model, url, me)? }
+            issue(Case { issue: which.clone(), dir: dir.clone(), rev: rev.clone(), check: check.clone(), limits: Limits { budget, minutes }, network: network_of(network)?, engine: engine_of(if engine.is_empty() { "claude" } else { engine.clone() })?, model: model.clone(), url: if url.is_empty() { "http://127.0.0.1:11434/v1" } else { url.clone() }, second: second.clone(), wish, think: think.clone(), with: with.clone(), prepare: prepare.clone(), branch: branch.clone(), template: template.clone(), me: me.clone() })?
         },
         .Post { name } => post(name)?,
-        .Ask { question, dir, budget, minutes, engine, model, url, json, schema } => {
-            ask(question, dir, engine_of(engine)?, model, url, Limits { budget, minutes }, json, me, schema)?
+        .Ask { question, dir, budget, minutes, engine, model, url, json, schema, think } => {
+            ask(question, dir, engine_of(engine)?, model, url, Limits { budget, minutes }, json, me, schema, think)?
         },
         .Chat { dir, say, resume, restore, fork: from, network, engine, model, think, url, budget, warn, minutes, worktree, helpers, mcp, approve, add, web, tools, advisor, planner, system, profile, fleeting, json, acp } => {
             if !worktree.is_empty() && !(resume.is_empty() && from.is_empty() && !restore) { fail Failed { why: "--worktree starts a new chat" } }
-            let dir = if worktree.is_empty() { dir.clone() } else { own_copy(dir, worktree)? }
+            let dir = if worktree.is_empty() { dir.clone() } else { own_copy(dir, worktree, "", [])? }
             let set = settings(std.sys.Fs.resolve(dir)?, profile)?
             let instead = if !system.is_empty() && (std.sys.Fs.exists(system) ?? false) { std.sys.Fs.read_text(system) ?? "" } else { system.clone() }
             let open = web || (match set.value("chat", "web") { .Some(x) => x.as_bool() ?? false, .None => false })

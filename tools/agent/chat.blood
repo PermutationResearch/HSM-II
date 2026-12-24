@@ -125,7 +125,7 @@ pub struct Talk {
 
 priv fn open_talk(w: Wish) -> Talk needs { Machine } fails { Failed, std.sys.IoError } {
     let root = std.sys.Fs.resolve(w.dir)?
-    for c in 0..w.think.len() { if w.think.byte(c) < 97 || w.think.byte(c) > 122 { fail Failed { why: "--think is a word such as low or high" } } }
+    let _ = think_word(w.think)?
     let again = !w.resume.is_empty()
     let name = if again { meant(root, w.resume)? } else { new_name() }
     let kept = if again { kept_of(name)? } else { Kept { root, network: w.network, engine: w.engine, model: w.model.clone(), url: w.url.clone() } }
