@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 
 use clap::Parser;
-use sqlx::postgres::PgPoolOptions;
+use company_os_core::database::connect_runtime_tool;
 use tracing_subscriber::EnvFilter;
 use uuid::Uuid;
 
@@ -457,10 +457,7 @@ async fn main() -> anyhow::Result<()> {
                     "--hsm-compaction-company-id requires HSM_COMPANY_OS_DATABASE_URL or DATABASE_URL"
                 )
             })?;
-        let pool = PgPoolOptions::new()
-            .max_connections(2)
-            .connect(&database_url)
-            .await?;
+        let pool = connect_runtime_tool(&database_url, 2).await?;
         Some((pool, company_id))
     } else {
         None

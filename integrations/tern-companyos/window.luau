@@ -24,8 +24,8 @@ type Launch = {
 
 type StatusPhase = "checking" | "ready" | "error" | "stale"
 
--- host.luau polls `company-os status` every 60 s and publishes
--- `{phase, seq}` under this kv key. This half never spawns the check: it runs
+-- host.luau reads today's report every 60 s and publishes
+-- `{phase, seq, needs}` under this kv key. This half never spawns the check: it runs
 -- on Tern's UI thread, where a spawn from a timer exceeded the 50 ms hook
 -- budget under memory pressure and Tern disabled the hook until reload.
 local STATUS_KEY = "status"
@@ -38,16 +38,22 @@ local STATUS_EVENT_SYNC_MS = 2000
 local STATUS_STALE_MS = 180000
 
 -- The status formatter must stay pure and fast (Tern disables a chrome
--- formatter that exceeds its 4 ms budget), so it only reads `shown`.
+-- formatter that exceeds its 4 ms budget), so it only returns `segments`,
+-- which `sync_status` builds.
 local status_cache: {
 	shown: StatusPhase,
 	phase: StatusPhase,
+	-- How many rows need the user; counted on the segment while ready.
+	needs: number,
+	segments: { StatusSegment }?,
 	seq: number,
 	changed_at: number,
 	synced_at: number,
 } = {
 	shown = "checking",
 	phase = "checking",
+	needs = 0,
+	segments = nil,
 	seq = -1,
 	changed_at = tern.now(),
 	synced_at = -math.huge,
@@ -467,8 +473,11 @@ local function probe_health(call: ExportCall): any
 	end
 	local function probe(name: string, url: string)
 		local started = pcall(tern.fetch, url, { timeout_ms = HEALTH_TIMEOUT_MS }, function(result: FetchResult)
+			-- The request carries no credential, so a Console whose operator routes
+			-- fail closed answers 401 or 403: it is up (host.luau, probe_component).
+			local refused_unsigned = name == "console" and (result.status == 401 or result.status == 403)
 			results[name] = {
-				ok = result.error == nil and result.status >= 200 and result.status < 300,
+				ok = result.error == nil and ((result.status >= 200 and result.status < 300) or refused_unsigned),
 				url = url,
 				http_status = if result.error == nil then result.status else nil,
 				error = result.error,
@@ -501,6 +510,7 @@ local OPENABLE_ACTIONS: { [string]: string } = {
 	chat = "plugin.companyos.agentchat",
 	console = "plugin.companyos.workspace",
 	cockpit = "plugin.companyos.readiness-cockpit",
+	today = "plugin.companyos.today",
 	approvals = "plugin.companyos.approvals",
 	tasks = "plugin.companyos.tasks",
 	runs = "plugin.companyos.runs",
@@ -527,9 +537,42 @@ local CONFIRMED_TARGETS: { [string]: ConfirmedTarget } = {
 	connect_codex = { arguments = { "mcp", "connect", "codex" }, label = "Codex connection setup" },
 }
 
+-- Built once at load, and the counted segment only when the count changes,
+-- so the 4 ms formatter returns a ready table: a pure formatter still overran
+-- that budget once while the machine was under load.
+local STATUS_SEGMENTS: { [string]: { StatusSegment } } = {
+	ready = { { text = "Company OS", icon = "sparkle", command = "plugin.companyos.agentchat" } },
+	error = {
+		{ text = "Company OS not ready", icon = "sparkle", tone = "error", command = "plugin.companyos.readiness-cockpit" },
+	},
+	stale = {
+		{ text = "Company OS status stale", icon = "sparkle", tone = "muted", command = "plugin.companyos.readiness-cockpit" },
+	},
+	checking = {
+		{ text = "Company OS …", icon = "sparkle", tone = "muted", command = "plugin.companyos.readiness-cockpit" },
+	},
+}
+
+-- While ready, a count of what needs the user replaces the plain segment, and
+-- a click opens the Today block that lists it.
+local function status_segments(shown: StatusPhase, needs: number): { StatusSegment }
+	if shown ~= "ready" or needs <= 0 then
+		return STATUS_SEGMENTS[shown]
+	end
+	return {
+		{
+			text = "Company OS · " .. tostring(needs) .. (if needs == 1 then " needs you" else " need you"),
+			icon = "sparkle",
+			tone = "warn",
+			command = "plugin.companyos.today",
+		},
+	}
+end
+
 local function sync_status()
 	local now = tern.now()
 	status_cache.synced_at = now
+	local needs = status_cache.needs
 	local ok, published = pcall(tern.kv.get, STATUS_KEY)
 	if ok and type(published) == "table" and type(published.seq) == "number"
 		and (published.phase == "ready" or published.phase == "error")
@@ -537,10 +580,13 @@ local function sync_status()
 		status_cache.seq = published.seq
 		status_cache.phase = published.phase
 		status_cache.changed_at = now
+		needs = if type(published.needs) == "number" then published.needs else 0
 	end
 	local shown: StatusPhase = if now - status_cache.changed_at > STATUS_STALE_MS then "stale" else status_cache.phase
-	if shown ~= status_cache.shown then
+	if shown ~= status_cache.shown or needs ~= status_cache.needs or status_cache.segments == nil then
 		status_cache.shown = shown
+		status_cache.needs = needs
+		status_cache.segments = status_segments(shown, needs)
 		tern.chrome.refresh()
 	end
 end
@@ -565,23 +611,8 @@ local function ensure_status_sync()
 	tern.timer(0, sync_tick)
 end
 
--- Built once at load so the 4 ms formatter only indexes a table: a pure
--- formatter still overran that budget once while the machine was under load.
-local STATUS_SEGMENTS: { [string]: { StatusSegment } } = {
-	ready = { { text = "Company OS", icon = "sparkle", command = "plugin.companyos.agentchat" } },
-	error = {
-		{ text = "Company OS not ready", icon = "sparkle", tone = "error", command = "plugin.companyos.readiness-cockpit" },
-	},
-	stale = {
-		{ text = "Company OS status stale", icon = "sparkle", tone = "muted", command = "plugin.companyos.readiness-cockpit" },
-	},
-	checking = {
-		{ text = "Company OS …", icon = "sparkle", tone = "muted", command = "plugin.companyos.readiness-cockpit" },
-	},
-}
-
 tern.chrome.status(function(_pane: StatusPaneInfo): { StatusSegment }?
-	return STATUS_SEGMENTS[status_cache.shown]
+	return status_cache.segments or STATUS_SEGMENTS.checking
 end)
 
 tern.on("window_start", function(_cx: WindowCx)
@@ -783,19 +814,16 @@ local function register_commands()
 		end,
 	})
 
-	-- Prototype: tries out the cockpit's content in a tab before it is ported
-	-- to the block. scripts/company-os-today.mjs says what it reads.
+	-- today.luau draws the block and says what it reads.
 	palette_command({
 		id = "today",
-		title = "Company OS today (prototype): what needs me",
+		title = "Open Company OS today: what needs me",
 		icon = "activity",
 		group = "Company OS",
 		run = function(cx)
-			local repo = companyos_repo()
-			local command = if repo == nil
-				then 'printf "Company OS checkout not found. Set HSM_COMPANY_OS_REPO.\\n" >&2; exec "${SHELL:-/bin/zsh}" -l'
-				else shell_quote(node_path()) .. " " .. shell_quote(repo .. "/scripts/company-os-today.mjs") .. '; exec "${SHELL:-/bin/zsh}" -l'
-			open_command(cx, command, "Company OS today", repo)
+			if cx:new_block("companyos.today", nil, "tab") == nil then
+				cx:toast("error", "Company OS today could not open")
+			end
 		end,
 	})
 
@@ -1104,7 +1132,7 @@ local function register_carly()
 
 	carly_export("open", {
 		sig = "open(target: string, page: string?) -> {ok, opened, awaiting_user?}",
-		doc = "Opens a Company OS view for the user. target: chat, console, cockpit, approvals, tasks, runs, receipts, usage, doctor, guide, beads_ready or beads_blocked. With target console, page picks a Console page (approvals, runs, my-work, agents, costs, search, beads, credentials, quality, recovery, ...). Targets start, login, connect_omp, connect_claude and connect_codex change local state: they open a tab that shows the command and runs it only if the user types y there, so the reply says it is waiting on the user, not that it ran.",
+		doc = "Opens a Company OS view for the user. target: chat, console, cockpit, today (the ranked list of what needs the user), approvals, tasks, runs, receipts, usage, doctor, guide, beads_ready or beads_blocked. With target console, page picks a Console page (approvals, runs, my-work, agents, costs, search, beads, credentials, quality, recovery, ...). Targets start, login, connect_omp, connect_claude and connect_codex change local state: they open a tab that shows the command and runs it only if the user types y there, so the reply says it is waiting on the user, not that it ran.",
 	}, function(...)
 		local args, cx = split_export_args(...)
 		local target = args[1]

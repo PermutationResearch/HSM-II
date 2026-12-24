@@ -2,7 +2,7 @@ schema = 1
 id = "companyos"
 name = "Company OS"
 version = "0.1.0"
-description = "Company OS for Tern: governed AgentChat, approvals, tasks, runs, receipts, Beads, client connections, and a Company OS guide and read-only tools for Carly."
+description = "Company OS for Tern: governed AgentChat, a ranked list of what needs you today, approvals, tasks, runs, receipts, Beads, client connections, and a Company OS guide and read-only tools for Carly."
 window = "window.luau"
 host = "host.luau"
 styles = ["cockpit.css"]
@@ -10,3 +10,7 @@ styles = ["cockpit.css"]
 [[blocks]]
 id = "readiness"
 title = "Company OS cockpit"
+
+[[blocks]]
+id = "today"
+title = "Company OS today"

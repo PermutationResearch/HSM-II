@@ -37,6 +37,7 @@ pub async fn append_turn_journal(
         .open(&path)
         .await?;
     f.write_all(block.as_bytes()).await?;
+    f.flush().await?;
     Ok(())
 }
 
@@ -155,6 +156,7 @@ impl PersonalMemory {
             .await?;
 
         file.write_all(entry.as_bytes()).await?;
+        file.flush().await?;
 
         // TODO: Use LLM to extract facts and update MEMORY.md
         // For now, just log

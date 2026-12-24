@@ -6,11 +6,11 @@
 
 use std::sync::Arc;
 
+use company_os_core::database::connect_runtime_tool;
 use hyper_stigmergy::company_os::extension_transport::{
     run_stdio_transport_io, CompanyOsLifecycleHost,
 };
 use hyper_stigmergy::tools::{register_all_tools, ToolRegistry};
-use sqlx::postgres::PgPoolOptions;
 use uuid::Uuid;
 
 #[tokio::main]
@@ -20,10 +20,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let company_id = std::env::var("HSM_EXTENSION_COMPANY_ID")
         .map_err(|_| "HSM_EXTENSION_COMPANY_ID is required")?
         .parse::<Uuid>()?;
-    let pool = PgPoolOptions::new()
-        .max_connections(4)
-        .connect(&database_url)
-        .await?;
+    let pool = connect_runtime_tool(&database_url, 4).await?;
     sqlx::query_scalar::<_, Uuid>("SELECT id FROM companies WHERE id=$1")
         .bind(company_id)
         .fetch_optional(&pool)

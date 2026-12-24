@@ -354,12 +354,65 @@ async fn connect_role_url(
         validate_and_assume_capability(&mut bootstrap, capability_role, true).await?;
         bootstrap.close().await?;
     }
+    connect_as_capability(
+        url,
+        max_connections,
+        capability_role,
+        session_timeouts(capability_role),
+    )
+    .await
+}
+
+/// Connect a command-line tool with the runtime login.
+///
+/// The configured logins are NOINHERIT: they hold no privileges until they take
+/// their capability role, so a plain `PgPoolOptions::connect` is refused at its
+/// first query. Unlike [`connect_optional`], this needs only the one URL.
+pub async fn connect_runtime_tool(url: &str, max_connections: u32) -> anyhow::Result<PgPool> {
+    connect_tool(url, max_connections, "hsm_company_runtime").await
+}
+
+/// Connect a command-line tool with the read-only login.
+/// See [`connect_runtime_tool`].
+pub async fn connect_read_only_tool(url: &str, max_connections: u32) -> anyhow::Result<PgPool> {
+    connect_tool(url, max_connections, "hsm_company_readonly").await
+}
+
+async fn connect_tool(
+    url: &str,
+    max_connections: u32,
+    capability_role: &'static str,
+) -> anyhow::Result<PgPool> {
+    validate_url("the tool database URL", url)?;
+    // The pool retries a refused after_connect until it times out and hides the
+    // reason, so check the login once here and report it directly.
+    let mut probe = PgConnection::connect(url).await?;
+    validate_and_assume_capability(&mut probe, capability_role, false).await?;
+    probe.close().await?;
+    // Maintenance batches may legitimately outlast the server's statement
+    // limit; the idle-in-transaction bound still applies.
+    let (_, idle_in_transaction) = session_timeouts(capability_role);
+    connect_as_capability(
+        url,
+        max_connections,
+        capability_role,
+        ("0", idle_in_transaction),
+    )
+    .await
+}
+
+async fn connect_as_capability(
+    url: &str,
+    max_connections: u32,
+    capability_role: &'static str,
+    timeouts: (&'static str, &'static str),
+) -> anyhow::Result<PgPool> {
     let pool = PgPoolOptions::new()
         .max_connections(max_connections)
         .after_connect(move |connection, _| {
             Box::pin(async move {
                 validate_and_assume_capability(connection, capability_role, false).await?;
-                apply_session_timeouts(connection, capability_role).await
+                apply_session_timeouts(connection, timeouts).await
             })
         })
         .connect(url)
@@ -400,11 +453,10 @@ fn session_timeouts(capability_role: &str) -> (&'static str, &'static str) {
 
 async fn apply_session_timeouts(
     connection: &mut PgConnection,
-    capability_role: &str,
+    (statement_timeout, idle_in_transaction): (&'static str, &'static str),
 ) -> Result<(), sqlx::Error> {
-    let (statement_timeout, idle_in_transaction) = session_timeouts(capability_role);
-    // `SET` takes no bind parameters; both values come from the static table
-    // above, never from input.
+    // `SET` takes no bind parameters; both values are compile-time constants,
+    // never input.
     sqlx::query(&format!("SET statement_timeout = '{statement_timeout}'"))
         .execute(&mut *connection)
         .await?;
@@ -1049,3 +1101,6 @@ mod read_only_tenant_transaction_tests {
 
 #[cfg(test)]
 mod security_regression_tests;
+
+#[cfg(test)]
+mod tool_connection_tests;
