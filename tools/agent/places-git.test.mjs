@@ -210,3 +210,44 @@ test("commit.changelogMaxDiffChars: the changelog line is written from the chang
   assert.match(asked, /diff --git/);
   assert.ok(asked.length < 260, asked);
 });
+
+test("/commit takes only the lines this chat wrote, and adds its line to the changelog", async (t) => {
+  const l = await lab(t, [
+    {
+      calls: [
+        ["edit", { path: "lines.txt", old_string: "two", new_string: "TWO" }],
+        ["write", { path: "made.txt", content: "new\n" }],
+      ],
+    },
+    { say: "changed" },
+    { calls: [["bash", { command: "git commit -qm mine" }]] },
+    { say: "committed" },
+  ]);
+  const git = (...words) => execFileSync("git", ["-C", l.src, ...words], { encoding: "utf8" });
+  git("config", "user.email", "a@b");
+  git("config", "user.name", "a");
+  const before = "one\ntwo\nthree\nfour\nfive\nsix\n";
+  writeFileSync(join(l.src, "lines.txt"), before);
+  writeFileSync(join(l.src, "CHANGELOG.md"), "# Changes\n\n## [Unreleased]\n\n- old\n");
+  git("add", ".");
+  git("commit", "-qm", "base");
+  // Someone else's work, not committed: a line of the same file, and a file.
+  writeFileSync(join(l.src, "lines.txt"), before.replace("six", "SIX"));
+  writeFileSync(join(l.src, "theirs.txt"), "theirs\n");
+  const ran = await l.pipe("change\n/commit\n");
+  assert.equal(ran.code, 0, ran.err);
+  assert.equal(git("show", "HEAD:lines.txt"), before.replace("two", "TWO"));
+  assert.equal(git("show", "HEAD:made.txt"), "new\n");
+  assert.match(git("status", "--porcelain"), /^ M lines\.txt\n\?\? theirs\.txt\n$/);
+  assert.match(git("show", "HEAD:CHANGELOG.md"), /## \[Unreleased\]\n\n- mine\n- old/);
+});
+
+test("/commit says when this chat wrote nothing, and leaves what is staged alone", async (t) => {
+  const l = await lab(t, []);
+  writeFileSync(join(l.src, "greet.txt"), "changed by hand\n");
+  const ran = await l.pipe("/commit\n");
+  assert.match(ran.out, /nothing this chat wrote/);
+  execFileSync("git", ["-C", l.src, "add", "greet.txt"]);
+  assert.match((await l.pipe("/commit\n")).out, /staged already/);
+  assert.equal(l.asked.length, 0);
+});

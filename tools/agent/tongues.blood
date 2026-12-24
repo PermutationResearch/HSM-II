@@ -335,6 +335,9 @@ pub fn Choice.road(c: Choice, live: bool) -> str {
 /// A part of an answer of Claude that is still growing.
 priv struct Growing { start: std.json.Value, text: str = "", signature: str = "" }
 
+/// The calls of Claude that are still coming: name and arguments so far.
+pub fn Ear.building(e: Ear) -> Vec<(str, str)> { [(text_at(g.start, "name"), g.text.clone()) for g in e.growing if text_at(g.start, "type") == "tool_use"] }
+
 /// What was heard of an answer so far, in the server's own words.
 pub struct Ear {
     tongue: Tongue = .Chat

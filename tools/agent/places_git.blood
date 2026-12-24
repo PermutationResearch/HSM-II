@@ -92,3 +92,24 @@ pub fn wt_on_exit(dir: str) needs { Machine, std.sys.Stdio } fails { Failed, std
         match (try checkout(words)) { .Ok(_) => std.sys.Stdio.eprintln("removed $path"), .Err(e) => std.sys.Stdio.eprintln("kept $path: ${e.why}") }
     }
 }
+
+/// Copies what Git ignores, build output and `.env` alike, sharing the blocks
+/// where the file system can.
+priv const WT_CLONE: str = r#"cd "$1" && git ls-files -oiz --exclude-standard --directory | while IFS= read -r -d '' p; do
+  p=${p%/}
+  case $p in .agent|.agent/*) continue ;; esac
+  mkdir -p -- "$2/$(dirname -- "$p")"
+  case $(uname) in Darwin) cp -Rcp -- "$p" "$2/$p" ;; *) cp -a --reflink=auto -- "$p" "$2/$p" ;; esac || echo "$p was not copied"
+done"#
+
+/// `worktree.clone`: a new worktree starts with the ignored files of this one.
+/// Off unless set, since secrets are among them; omp has it on.
+pub fn wt_clone(root: str, folder: str) -> str needs { Machine } {
+    if !knob_on(root, "worktree", "clone", false) { return "" }
+    let cmd = std.sys.command("/bin/bash")
+    for w in ["-c", WT_CLONE.clone(), "clone", root.clone(), folder.clone()] { std.sys.arg(mut cmd, w) }
+    match (try talk(cmd, "")) {
+        .Ok(ran) => if ran.text.is_empty() { "\nIts ignored files were copied too." } else { "\n${clip(std.text.trim(ran.text), 500)}" },
+        .Err(_) => "\nIts ignored files could not be copied.",
+    }
+}

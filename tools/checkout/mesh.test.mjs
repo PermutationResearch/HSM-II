@@ -8,7 +8,7 @@ import { createServer } from "node:net";
 import { userInfo } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { BIN, lab, mountTable } from "./lab.mjs";
+import { BIN, lab, slam, mountTable } from "./lab.mjs";
 
 const freePort = () =>
   new Promise((done) => {
@@ -71,6 +71,19 @@ const settle = async (done, what) => {
 };
 
 const members = (m) => JSON.parse(m.ok("--json", "mesh", "ls")).members;
+
+test("a client that leaves at once ends neither the relay nor a member's agent", async (t) => {
+  const l = lab(t, { a: "hello\n" });
+  const port = await freePort();
+  const at = `127.0.0.1:${port}`;
+  const child = await relay(l, at);
+  const [ann, bob] = ["ann", "bob"].map((n) => machine(l, n));
+  const token = ann.ok("mesh", "setup", "--relay", at);
+  await slam({ port, host: "127.0.0.1" });
+  await slam({ path: join(ann.env.CHECKOUTS_STATE, "mesh", "sock") });
+  assert.equal(child.exitCode, null);
+  assert.equal(bob.ok("mesh", "join", token), "joined as bob");
+});
 
 test("machines join through a relay, see each other, and a token works once", async (t) => {
   const l = lab(t, { a: "hello\n" });

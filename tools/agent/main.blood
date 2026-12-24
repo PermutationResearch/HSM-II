@@ -534,6 +534,17 @@ priv enum Command {
         @cli.Command(positional: true, help: "A name for one more key, used when the first is used up")
         account: str = "",
     },
+    /// Saved secrets, which a model sees only as placeholders: list, add, set, rm, delete, rename.
+    Secrets {
+        @cli.Command(positional: true)
+        action: str = "list",
+        @cli.Command(positional: true, help: "Say @s:NAME in a chat to use one")
+        name: str = "",
+        @cli.Command(positional: true, help: "For rename")
+        newname: str = "",
+        @cli.Command(help: "Read the value from what is piped in")
+        stdin: bool = false,
+    },
     /// Lets other programs use our models without a key: serve, stdio, token, status, check.
     Gateway {
         @cli.Command(positional: true)
@@ -875,6 +886,19 @@ priv enum Command {
         @cli.Command(short: "m")
         model: str = "",
     },
+    /// Run the checkers of this project and have a model fix what they report.
+    Cleanse {
+        @cli.Command(positional: true, help: "What to find and fix, such as \"type errors\"")
+        request: str = "",
+        @cli.Command(short: "n", help: "Helpers at most, each with files of its own")
+        agents: u64 = 0,
+        @cli.Command(short: "m")
+        model: str = "",
+        @cli.Command(short: "t", help: "Also run the tests")
+        tests: bool = false,
+        @cli.Command(short: "a", help: "Run all that are found, without asking")
+        all: bool = false,
+    },
     /// Reports of tools that misbehaved: list, clean, push.
     Grievances {
         @cli.Command(positional: true)
@@ -1125,6 +1149,7 @@ priv fn run(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.S
         .Shim { program, args } => start_shim(program, args)?,
         .Grievances { what, limit, tool, json, id, all } => start_grievances(what, limit, tool, json, id, all)?,
         .Images { what, json, apply, all, dir, timeout, bind, ttl } => start_images_command(StartImages { what: what.clone(), json, apply, all, dir: dir.clone(), timeout, bind: bind.clone(), ttl: std.num.parse_f64(ttl) ?? 24.0, me: me.clone() })?,
+        .Cleanse { request, agents, model, tests, all } => start_cleanse(StartCleanse { request: request.clone(), helpers: agents, model: model.clone(), tests, all, me: me.clone() })?,
         .Commit { push, dry_run, no_changelog, context, model } => start_commit(StartCommit { push, dry: dry_run, log: !no_changelog, context: context.clone(), model: model.clone(), me: me.clone() })?,
         .Clip { file, title, description, server, token } => start_clip(file, title, description, server, token)?,
         .DryBalance { of, model, count, json, url } => start_spread(if model.is_empty() { of.clone() } else { model.clone() }, url, count, json, me)?,
@@ -1145,6 +1170,7 @@ priv fn run(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.S
         .Models { first, pattern, json } => start_models(first, pattern, json)?,
         .Key { what, name, account } => manage_keys(what, name, account)?,
         .Gateway { what, bind, clients, no_auth, trust_proxy_headers, regenerate, json, strict } => gateway(what, bind, clients, no_auth, trust_proxy_headers, regenerate, json, me, strict)?,
+        .Secrets { action, name, newname, stdin } => secrets_command(action, name, newname, stdin)?,
         .Broker { what, name, account, bind, trust_proxy_headers, regenerate, via, dry_run, from_local, include_oauth, include_env, include_disabled, provider, json } => broker(BrokerWords { what: what.clone(), name: name.clone(), account: account.clone(), bind: bind.clone(), trust: trust_proxy_headers, again: regenerate, json, via: via.clone(), dry: dry_run, from_local, signs: include_oauth, env: include_env, provider: provider.clone(), off_too: include_disabled, me: me.clone() })?,
         .Join { link, name } => join_cli(link, name)?,
         .Collab { what, id, view: look, json } => collab_cli(what, id, look, json)?,

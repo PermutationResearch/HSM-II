@@ -17,6 +17,7 @@ priv fn tool_web_uses(engine: str) -> Vec<str> {
     match engine {
         "perplexity" => ["recency", "max_tokens", "temperature"],
         "anthropic" => ["max_tokens", "temperature"],
+        "openai" => ["max_tokens"],
         "searxng" | "brave" | "tavily" | "duckduckgo" | "firecrawl" | "tinyfish" | "hackernews" => ["recency"],
         _ => [],
     }

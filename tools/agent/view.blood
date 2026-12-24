@@ -11,6 +11,7 @@ pub struct View {
     /// A terminal, held in raw mode, where a line break needs a return.
     pub screen: bool
     priv paint: Paint = Paint {}
+    pub look: MdLook = MdLook {}
     /// Part of an answer is on the screen.
     priv spoke: bool = false
     /// The last row is the one that says what is going on.
@@ -28,6 +29,13 @@ pub struct View {
     pub pace: i64 = 80_000_000
     /// Part of a thought is on the screen.
     priv musing: bool = false
+    /// Shows what was read (`read.toolResultPreview`).
+    pub read_shown: bool = false
+    /// Shows a Markdown file that was read as it is meant to look
+    /// (`read.renderMarkdown`).
+    pub read_marked: bool = false
+    /// The read that is going on is of a Markdown file.
+    priv marking: bool = false
     /// It goes to a program and not to a person.
     pub wire: Wire = .None
     pub session: str = ""
@@ -55,6 +63,9 @@ pub struct View {
     pub pieces: u64 = 0
     pub first_piece: i64 = 0
     pub cache_marked: bool = false
+    /// Every message of the turn, for `speech.mode`; its thoughts too.
+    pub all_said: str = ""
+    pub reads_thoughts: bool = false
     /// Seconds without a word before the working line says who is waited for.
     pub status_delay: i64 = 60
     /// The full screen as the person has it, during a turn.
@@ -119,12 +130,13 @@ pub fn screen_rows() -> u64 needs { std.sys.Tty } {
 /// Starts on a new answer.
 pub fn View.begin(mut v: View) needs { std.sys.Clock, std.sys.Tty } {
     // Beyond this, lines are hard to read.
-    v.paint = Paint { cols: if v.screen { std.num.min(columns(), 100) } else { 1_000_000 }, links: v.screen && v.links, urls: v.urls, claimed: v.claimed.clone() }
+    v.paint = Paint { look: v.look.clone(), cols: if v.screen { std.num.min(columns(), 100) } else { 1_000_000 }, links: v.screen && v.links, urls: v.urls, claimed: v.claimed.clone() }
     v.began = std.sys.Clock.wall().ns
     v.thought = ""
     v.last = ""
     v.pieces = 0
     v.first_piece = 0
+    v.all_said = ""
 }
 
 priv const FRAMES: [str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
@@ -183,6 +195,7 @@ priv fn View.wipe(mut v: View) needs { std.sys.Stdio, std.sys.Fs } fails { Faile
 
 pub fn View.think(mut v: View, text: str) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } fails { Failed } {
     if !text.is_empty() { v.counted_piece() }
+    if v.reads_thoughts { v.all_said.push(text) }
     if !text.is_empty() { v.tells(Fed { kind: "thought", text: text.clone() }) }
     if !(v.wire is .None) { if !v.hush { v.event("thought", text, "")? }; return }
     if v.thoughts && !v.hush && !v.spoke && !text.is_empty() {
@@ -205,9 +218,10 @@ pub fn View.speak(mut v: View, text: str) needs { std.sys.Stdio, std.sys.Fs, std
     if !(v.wire is .None) { if !v.spoke { v.last = "" }; v.spoke = true; v.last.push(text); v.event("text", text, "")?; return }
     if !v.spoke && std.text.trim(text).is_empty() { return }
     v.wipe()?
-    if !v.spoke { v.say("\n")?; v.paint = Paint { cols: v.paint.cols, links: v.paint.links, urls: v.paint.urls, claimed: v.paint.claimed.clone() }; v.last = "" }
+    if !v.spoke { v.say("\n")?; v.paint = Paint { look: v.look.clone(), cols: v.paint.cols, links: v.paint.links, urls: v.paint.urls, claimed: v.paint.claimed.clone() }; v.last = "" }
     v.spoke = true
     v.last.push(text)
+    v.all_said.push(text)
     v.say(v.paint.feed(text))?
 }
 
@@ -215,10 +229,31 @@ pub fn View.speak(mut v: View, text: str) needs { std.sys.Stdio, std.sys.Fs, std
 pub fn View.rest(mut v: View) needs { std.sys.Stdio, std.sys.Fs } fails { Failed } {
     if !(v.wire is .None) { v.spoke = false; return }
     v.wipe()?
+    // Messages of a turn are read as separate lines.
+    if v.spoke { v.all_said.push("\n") }
     if v.spoke { v.spoke = false; v.say("${v.paint.end()}\n")? }
     // A hidden thought ends its line before what follows.
     if !v.thought.is_empty() { v.note_down("$MUSE\n$MARK_END") }
     v.thought = ""
+}
+
+/// The start of what was read, on the screen; Ctrl-O shows all of it.
+priv fn View.read_show(mut v: View, text: str) needs { std.sys.Stdio, std.sys.Fs } fails { Failed } {
+    v.note_down(SHUT)
+    let rows: Vec<str> = []
+    for line in first_lines(text, if v.marking { 40 } else { 8 }) {
+        let cut = try std.text.split_once(line, "\t")
+        // Without its number, a line of Markdown is Markdown again.
+        rows.push(if v.marking { match cut { .Ok(both) => both.after.clone(), .Err(_) => line.clone() } } else { clip(line, 300) })
+    }
+    if v.marking {
+        let paint = Paint { cols: v.paint.cols, links: v.paint.links, urls: v.paint.urls, claimed: v.paint.claimed.clone() }
+        let shown: str = paint.feed("${plain(std.text.join(rows, "\n"))}\n")
+        v.say("$shown${paint.end()}\n")?
+    } else {
+        for r in rows { v.say("$DIM  ${plain(r)}$OFF\n")? }
+    }
+    v.note_down(MARK_END)
 }
 
 /// The part of a call a person wants to see.
@@ -238,6 +273,9 @@ pub fn View.call(mut v: View, name: str, input: str) needs { std.sys.Stdio, std.
     v.card = "$BLUE● ${plain(name)}$OFF\n${plain(input)}\n\n"
     if v.activity == "hidden" { return }
     let e = std.json.decode<Seen>(input) ?? Seen {}
+    let parts = std.text.split(e.path, ":")
+    let file: str = std.text.lower(parts[0])
+    v.marking = name == "read" && v.read_marked && (file.ends_with(".md") || file.ends_with(".markdown"))
     v.say("$BLUE●$OFF ${plain(name)} $DIM${plain(clip("${e.command}${e.path}${e.query}${e.pattern}${e.summary}", 600))}$OFF\n")?
     if v.activity == "concise" { return }
     for l in first_lines(e.old, 12) { v.say("$RED  - ${plain(l)}$OFF\n")? }
@@ -267,6 +305,7 @@ pub fn View.result(mut v: View, name: str, text: str) needs { std.sys.Stdio, std
     v.cards.push("${v.card}${plain(text)}\n")
     let bad = text.starts_with("Failed: ")
     v.note_down("$OPEN$DIM${plain(clip(text, 40_000))}$OFF\n$MARK_END")
+    if v.activity == "detailed" && name == "read" && !bad && (v.read_shown || v.marking) { v.read_show(text)?; return }
     // The change itself was shown, and what was read is for the model.
     if v.activity != "detailed" || !bad && (name == "read" || name == "edit" || name == "write") { return }
     let found = if name == "code_search" && !bad { std.json.decode<Found>(text) ?? Found {} } else { Found {} }

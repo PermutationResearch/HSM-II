@@ -666,7 +666,7 @@ priv fn Shop.tool_forge_fetch(s: Shop, mark: str, t: ForgeTheirs, force: bool) -
     let settings: [(str, str); 6] = [("remote", remote.clone()), ("merge", "refs/heads/${t.head}"), ("pushRemote", remote.clone()), ("omp${mark}HeadRef", t.head.clone()), ("omp${mark}Url", t.url.clone()), ("omp${mark}IsCrossRepository", "${t.cross}")]
     for pair in settings { let _ = s.tool_forge_say("git", ["config", "branch.$branch.${pair.0}", pair.1.clone()])? }
     let _ = s.tool_forge_say("git", ["config", "branch.$branch.omp${mark}MaintainerCanModify", "${t.can}"])?
-    "${mark} #${t.number} ${if reused { "was already checked out" } else { "checked out" }}\nWorktree: $folder\nBranch: $branch (${sha[0..std.num.min(sha.len(), 9)]})\nRemote: $remote, branch ${t.head}"
+    "${mark} #${t.number} ${if reused { "was already checked out" } else { "checked out" }}\nWorktree: $folder\nBranch: $branch (${sha[0..std.num.min(sha.len(), 9)]})\nRemote: $remote, branch ${t.head}${if reused { "" } else { wt_clone(s.root, folder) }}"
 }
 
 priv fn Shop.tool_forge_checkout(s: Shop, name: str, v: std.json.Value) -> str needs { Machine } fails { Failed } {

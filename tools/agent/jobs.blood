@@ -356,10 +356,34 @@ pub fn news_in(desk: str) -> str needs { Machine } {
         let over = !ended.is_empty() && !heard.ends_with("!")
         if new.is_empty() && !over { continue }
         if !new.is_empty() { out.push("[the job $name printed: ${std.text.trim(new)}]\n") }
-        if over { out.push("[the job $name ended with $ended]\n") }
+        // A service that outlives the chat says it ended only where its owner
+        // is to be told (`launch.ownerNotifications`).
+        if over && ((file_text("$base.mode") ?? "session") == "session" || knob_on("", "launch", "ownerNotifications", true)) { out.push("[the job $name ended with $ended]\n") }
         let _ = try std.sys.Fs.write_atomic("$base.heard", "${told.len()}${if ended.is_empty() { "" } else { "!" }}")
     }
     out
+}
+
+/// `async.printWake`: where nobody will type any more, waits for the chat's
+/// own jobs and says whether one has something to tell.
+pub fn Shop.job_owed(s: Shop) -> bool needs { Machine } {
+    if !knob_on("", "async", "printWake", false) { return false }
+    let folder = std.path.join(s.desk(), "jobs")
+    let bases: Vec<str> = []
+    for e in std.sys.Fs.list(folder) ?? [] {
+        if e.name.ends_with(".json") { bases.push(std.path.join(folder, e.name[0..e.name.len() - 5].clone())) }
+    }
+    // Services are not waited for. A job has its own deadline; this is the most.
+    let until = std.sys.Clock.wall().ns + 3_600_000_000_000
+    for base in bases {
+        while (file_text("$base.mode") ?? "session") == "session" && job_goes(base) && std.sys.Clock.wall().ns < until { std.sys.Clock.sleep(std.time.millis(200)) }
+    }
+    for base in bases {
+        let heard = file_text("$base.heard") ?? "0"
+        let told = (file_text("$base.told") ?? "").len()
+        if !job_goes(base) && (file_text("$base.exit") ?? "") != "" && !heard.ends_with("!") || told > (std.num.parse_u64(std.text.trim_matches(heard, "!")) ?? 0) { return true }
+    }
+    false
 }
 
 @derive(std.Json)

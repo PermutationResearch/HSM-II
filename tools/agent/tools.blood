@@ -6,7 +6,7 @@ pub const LONGEST: u64 = 600
 pub const TOOLS: str = r#"[{"name":"bash","description":"Run a shell command in the checkout. Writes work only in the checkout and $TMPDIR. The folder you `cd` to, variables and functions are still there for the next command. Nothing keeps running after it ends, unless `background` is set: then it goes on, and `job` watches it.","inputSchema":{"type":"object","required":["command"],"properties":{"command":{"type":"string"},"timeout_seconds":{"type":"integer","minimum":0,"maximum":3600,"description":"Default 300; 0 for no deadline"},"background":{"type":"boolean"},"name":{"type":"string","description":"For a job. One that runs under this name in this project is stopped first"},"stays":{"type":"string","enum":["session","detached","persist"],"description":"For a job. session (default): it ends with this chat; detached: it goes on until it ends; persist: it is also started again when it fails"},"ready":{"type":"object","description":"For a job: wait until a line of output fits `log` (a pattern), `port` answers, or both","properties":{"log":{"type":"string"},"port":{"type":"integer"},"host":{"type":"string"},"timeout":{"type":"number","description":"Seconds; default 30"}}},"notify":{"type":"string","description":"For a job: lines that fit this pattern are told to you"},"terminal":{"type":"boolean","description":"Run it as in a terminal. In a chat the person then sees it and types into it until it ends: for a command that asks for something only they know, or a program with a screen"}}}},{"name":"read","description":"Read a text file, with line numbers. Also a folder; a picture; a PDF, Word, Excel or PowerPoint file; an archive (`a.zip:inner`); a database (`a.db`, `a.db:table`, `a.db:SELECT ...`); and skill://NAME. Where the web is open: https://..., issue://N, pr://N and pr://N/diff. A path may end in a selector: `:50-100`, `:50+20`, `:50-` (from line 50), `:-30` (the last 30), `:5-16,200-210`, `:raw` (as it is, no numbers), `:conflicts`. Read what you need rather than a whole large file.","inputSchema":{"type":"object","required":["path"],"properties":{"path":{"type":"string"},"from":{"type":"integer","minimum":1,"description":"First line (default 1)"},"lines":{"type":"integer","minimum":1,"description":"Default 300"}}}},{"name":"edit"},{"name":"write","description":"Create a file, or replace all of it.","inputSchema":{"type":"object","required":["path","content"],"properties":{"path":{"type":"string"},"content":{"type":"string"}}}},{"name":"code_search","description":"Find code by meaning or keywords, when you do not know the exact name. Always up to date.","inputSchema":{"type":"object","required":["query"],"properties":{"query":{"type":"string","description":"What the code does, or words it contains"},"limit":{"type":"integer","minimum":1,"maximum":50}}}},{"name":"code_grep","description":"Find every line with exact text, or matching a regular expression. Pages of 20 files, at most 10 lines of each (50 of a single file).","inputSchema":{"type":"object","required":["pattern"],"properties":{"pattern":{"type":"string"},"regex":{"type":"boolean"},"path":{"type":"string","description":"Only this file or folder; several with `;` between them; `file:50-100` only those lines"},"gitignore":{"type":"boolean","description":"false also searches files Git ignores"},"i":{"type":"boolean","description":"Ignore case"},"skip":{"type":"integer","description":"Files to skip, for the next page"}}}},{"name":"papercut","description":"Note a dead end, a broken tool or a flaky command, for people to fix later. Never include secrets.","inputSchema":{"type":"object","required":["summary"],"properties":{"summary":{"type":"string"},"context":{"type":"string"},"category":{"type":"string","enum":["dead-end","broken-tool","flaky-command","friction","other"]}}}}]"#
 
 @derive(std.Json)
-priv struct Bash { command: str, timeout_seconds: f64 = -1.0, timeout: f64 = -1.0, background: bool = false, name: str = "", terminal: bool = false, stays: str = "session", ready: Ready = Ready {}, notify: str = "" }
+priv struct Bash { command: str, timeout_seconds: f64 = -1.0, timeout: f64 = -1.0, background: bool = false, name: str = "", terminal: bool = false, stays: str = "", ready: Ready = Ready {}, notify: str = "" }
 @derive(std.Json)
 priv struct Write { path: str, content: str }
 @derive(std.Json)
@@ -25,19 +25,20 @@ pub fn Shop.act(s: Shop, id: str, name: str, asked: str, mut far: Outside) -> st
     if far.unfolded(name, asked) is .Some(to) { return s.act(id, to.0, to.1, mut far)? }
     if name == "grep" { return s.act(id, "code_grep", if asked.contains("\"regex\"") { asked.clone() } else { "{\"regex\":true,${asked[1..asked.len()]}" }, mut far)? }
     if !s.may_use(name) || !ext_active(desk, name) { fail Failed { why: "there is no tool $name" } }
-    // The call runs with the secrets; what is kept of it has placeholders.
+    let named = if ext_has_tool(desk, name) { asked.clone() } else { tool_as_ours(name, asked)? }
+    // Only the tool itself gets the secrets: hooks, extensions, the person who
+    // is asked and the log see placeholders.
     let veil = veil_of(s.root)
-    let real = veil.call(name, asked)
-    s.tool_allows(name, real)?
-    let input = ext_before(desk, id, name, s.hooks("before", name, real, "")?)?
-    s.permit(name, input)?
+    if (try s.tool_allows(name, veil.call(name, named))) is .Err(e) { fail Failed { why: veil.hide(e.why) } }
+    let input = veil.hide(ext_before(desk, id, name, s.hooks("before", name, named, "")?)?)
+    let filled = veil.call(name, input)
+    if (try s.permit(name, filled)) is .Err(e) { fail Failed { why: veil.hide(e.why) } }
     wait_if_paused()?
-    let veiled = veil.hide(input)
-    let leave = s.ask(id, name, veiled)?
+    let leave = s.ask(id, name, input)?
     s.debug_idle(mut far)
     let theirs = ext_has_tool(desk, name)
     if theirs && s.looking { fail Failed { why: "this is plan mode: the tools of extensions are off" } }
-    let went = try { if theirs { ext_tool(desk, id, name, input)? } else { s.perform(name, input, mut far)? } }
+    let went = try { if theirs { ext_tool(desk, id, name, filled)? } else { s.perform(name, filled, mut far)? } }
     if name == "debug" { far.debug_used() }
     let said = match went { .Ok(t) => t.clone(), .Err(e) => e.why.clone() }
     let picture = said.starts_with(PICTURE)
@@ -50,10 +51,10 @@ pub fn Shop.act(s: Shop, id: str, name: str, asked: str, mut far: Outside) -> st
     }
     let brief = if picture { "[a picture]" } else { text.clone() }
     let took = (std.sys.Clock.wall().ns - started.ns) / 1_000_000
-    let line = "{\"at\":\"${std.time.format_rfc3339(started)}\",\"tool\":${std.json.encode(name)},\"input\":$veiled,\"failed\":$bad,\"ms\":$took,\"output\":${std.json.encode(clip(brief, 2_000))}}\n"
+    let line = "{\"at\":\"${std.time.format_rfc3339(started)}\",\"tool\":${std.json.encode(name)},\"input\":$input,\"failed\":$bad,\"ms\":$took,\"output\":${std.json.encode(clip(brief, 2_000))}}\n"
     append(s.log, line)?
     s.settle(leave, brief, bad)?
-    let _ = s.hooks("after", name, veiled, brief)?
+    let _ = s.hooks("after", name, input, brief)?
     if bad { fail Failed { why: text } }
     text
 }
@@ -64,7 +65,10 @@ priv fn Shop.perform(s: Shop, name: str, input: str, mut far: Outside) -> str ne
             let a = given<Bash>(name, input)?
             if destroys_work(a.command) { fail Failed { why: DESTROYS_WHY.clone() } }
             if a.terminal && !settings(s.root, "")?.on_or("bash", "pty", true) { a.terminal = false }
-            if a.background { let name = s.begin_job(a.command, a.name, a.terminal, a.stays, a.ready, a.notify)?; return "started as $name; `job` shows its output" }
+            if a.background {
+                // A named one is a service: `launch.persist` lets it outlive the chat.
+                let usual: str = if !a.name.is_empty() && knob_on("", "launch", "persist", false) { "detached" } else { "session" }
+                let name = s.begin_job(a.command, a.name, a.terminal, if a.stays.is_empty() { usual } else { a.stays.clone() }, a.ready, a.notify)?; return "started as $name; `job` shows its output" }
             if a.terminal && Person.there() { return s.with_person(a.command)? }
             let most = (knob_number(s.root, "tools", "artifactMaxBytes", 16.0) * 1_048_576.0).to_u64()
             let ran = s.run(s.shell_call(a.command), s.seconds(if a.timeout >= 0.0 { a.timeout } else { a.timeout_seconds }), a.terminal, std.num.max(most, 1_024))?
@@ -115,10 +119,13 @@ pub fn Shop.text_of(s: Shop, path: str) -> str needs { Machine } fails { Failed 
 
 pub fn Shop.put(s: Shop, path: str, text: str) needs { Machine } fails { Failed } {
     if s.looking { fail Failed { why: "this is plan mode: nothing may be changed" } }
+    // What was there, for `/commit`.
+    let had = try s.text_of(path)
     let from = std.path.join(s.scratch, ".incoming")
     try { std.sys.Fs.write_atomic(from, text)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write: ${kind.message()}" } }
     let ran = s.run(["/bin/bash", "-c", "mkdir -p -- \"$$(dirname -- \"$$2\")\" && cat < \"$$1\" > \"$$2\"", "put", from, path.clone()], 30)?
     if ran.code != 0 { fail Failed { why: std.text.trim(ran.text) } }
+    match had { .Ok(before) => s.commit_wrote(path, before, text, false), .Err(_) => s.commit_wrote(path, "", text, true) }
 }
 
 /// Our own index program. It only reads the checkout.

@@ -27,7 +27,7 @@ import {
 import { connect, createServer } from "node:net";
 import { join } from "node:path";
 import test from "node:test";
-import { BIN, lab, mountTable, hasSmb, smb, runningFor } from "./lab.mjs";
+import { BIN, lab, mountTable, hasSmb, smb, runningFor, slam } from "./lab.mjs";
 
 // A Linux as it comes has no `mount_nfs`, and mounts by FUSE.
 const hasNfs = existsSync("/sbin/mount_nfs");
@@ -42,6 +42,28 @@ export function mounts(t, files = FILES, git = true) {
   l.read = (p) => readFileSync(join(l.at, p), "utf8");
   return l;
 }
+
+test("a client that leaves at once ends no door of the server", async (t) => {
+  const l = mounts(t);
+  l.ok("new", ".", "--name", "c", "--copy");
+  l.ok("serve", "start", "--listen", "127.0.0.1:0", "--allow", "127.0.0.1");
+  const before = JSON.parse(l.ok("--json", "serve", "status"));
+  const near = { port: before.port, host: "127.0.0.1" };
+  const far = { port: Number(before.listen.split(":")[1]), host: "127.0.0.1" };
+  const sock = { path: join(l.env.CHECKOUTS_STATE, "serve", "sock") };
+  for (const door of [near, far, sock]) await slam(door);
+  assert.equal(JSON.parse(l.ok("--json", "serve", "status")).pid, before.pid);
+  for (const door of [near, far])
+    await new Promise((done, failed) => {
+      const socket = connect(door, () => {
+        // NULL of NFS version 3.
+        const call = [0x80000028, 7, 0, 2, 100003, 3, 0, 0, 0, 0, 0];
+        socket.write(Buffer.from(call.flatMap((n) => [n >>> 24, n >>> 16, n >>> 8, n])));
+      });
+      socket.once("data", () => (socket.destroy(), done()));
+      socket.once("error", failed);
+    });
+});
 
 test("serve starts on this machine only, reports, logs and stops", (t) => {
   const l = mounts(t);
@@ -789,6 +811,8 @@ test(
     open("read");
     assert.equal(readFileSync(at("read"), "utf8"), "read\n");
     open("stopped");
+    // The file is open, so the mount is in use: refused once, then forced.
+    l.run("ctl", "stop");
     l.ok("ctl", "stop");
     assert.equal(disk("stopped"), "stopped\n");
     l.ok("unmount", l.at);
@@ -1401,6 +1425,63 @@ test("mount --proto nfs works on a Linux with no mount_nfs, for root", { skip: !
   assert.equal(sudo(BIN, "unmount", at).status, 0);
   assert.ok(!mountTable().includes(at));
 });
+
+test(
+  "an NFS mount in use stops `serve stop` the first time and is forced the second",
+  { skip: !hasNfs && !asRoot },
+  (t) => {
+    const l = lab(t, { "d/a": "kept\n" });
+    // Where only root may mount, everything of this lab is root's.
+    const run = (...args) =>
+      asRoot
+        ? spawnSync(
+            "sudo",
+            [
+              "env",
+              `CHECKOUTS_STATE=${l.env.CHECKOUTS_STATE}`,
+              `CHECKOUTS_DIR=${l.env.CHECKOUTS_DIR}`,
+              BIN,
+              ...args,
+            ],
+            { cwd: l.src, encoding: "utf8" },
+          )
+        : l.run(...args);
+    const at = join(l.root, "at");
+    if (asRoot) {
+      l.cleanup.push(() => {
+        run("serve", "stop");
+        run("serve", "stop");
+        spawnSync("sudo", ["rm", "-rf", l.env.CHECKOUTS_STATE, l.env.CHECKOUTS_DIR, at]);
+      });
+    }
+    assert.equal(run("new", ".", "--name", "c", "--copy").status, 0);
+    const done = run("mount", "c", at, "--proto", "nfs");
+    assert.equal(done.status, 0, done.stderr);
+    const open = openSync(join(at, "d/a"), "r");
+    let held = true;
+    try {
+      const refused = run("serve", "stop");
+      assert.equal(refused.status, 1, refused.stderr);
+      assert.match(refused.stderr, /is in use/);
+      // Still mounted, by the same server.
+      assert.equal(readFileSync(join(at, "d/a"), "utf8"), "kept\n");
+      const forced = run("serve", "stop");
+      // A Linux `umount -f` leaves a mount in use, with ovnfs too: it goes
+      // once what was open is closed.
+      if (process.platform === "linux") {
+        assert.equal(forced.status, 1, forced.stderr);
+        assert.match(forced.stderr, /busy/);
+        closeSync(open);
+        held = false;
+        const after = run("serve", "stop");
+        assert.equal(after.status, 0, after.stderr);
+      } else assert.equal(forced.status, 0, forced.stderr);
+    } finally {
+      if (held) closeSync(open);
+    }
+    assert.ok(!mountTable().includes(at));
+  },
+);
 
 test(
   "mount --proto smb serves the mount by SMB until it is unmounted",

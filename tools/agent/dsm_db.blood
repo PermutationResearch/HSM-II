@@ -285,7 +285,23 @@ def xrefs_from(t):
     return [{"at": a, "function": _new(d)} for a, c, d in _calls() if _new(c) == n]
 def callers(t): return sorted({x["function"] for x in xrefs_to(t)})
 def callees(t): return sorted({x["function"] for x in xrefs_from(t)})
-pseudocode = asm
+def pseudocode(t):
+    """C from the decompiler of the product that is there; without one, the instructions."""
+    if BACKEND in ("radare2", "rizin"): return _view({"action": "decompile", "target": str(t), "size": 0})
+    if BACKEND == "ida":
+        _ida()
+        return str(ida_hexrays.decompile(resolve(t) if isinstance(t, int) else idc.get_name_ea_simple(t)))
+    if BACKEND == "binja": return "\n".join(str(l) for l in bv.get_functions_by_name(t)[0].hlil.instructions)
+    if not GHIDRA: return asm(t)
+    from_name = [str(t)] + [m["from"] for m in NOTES["renames"] if m["to"] == t]
+    manager = currentProgram.getFunctionManager()
+    found = [f for f in manager.getFunctions(True) if f.getName() in from_name]
+    if not found: raise KeyError("Ghidra has no function %s" % t)
+    from ghidra.app.decompiler import DecompInterface
+    decompiler = DecompInterface()
+    decompiler.openProgram(found[0].getProgram())
+    try: return str(decompiler.decompileFunction(found[0], 60, None).getDecompiledFunction().getC())
+    finally: decompiler.dispose()
 def _edit(action, t, value):
     open(EDITS, "a").write(json.dumps({"at": t if isinstance(t, str) else hex(t), "from": action, "to": value}) + "\n")
 def rename(t, name): _edit("rename", t, name)
@@ -447,7 +463,7 @@ def _run_code(code):
         last = ast.Expression(tree.body.pop().value)
         exec(compile(tree, "<exec>", "exec"), globals())
         value = eval(compile(last, "<exec>", "eval"), globals())
-        if value is not None: print(repr(value))
+        if value is not None: return repr(value)
     else:
         exec(compile(tree, "<exec>", "exec"), globals())
 def _late(*_): raise TimeoutError("the script ran out of time; what it had set is kept")
@@ -476,10 +492,11 @@ def _serve(idle):
         out = open(os.path.join(FOLDER, "out"), "w+")
         keep = os.dup(1), os.dup(2)
         os.dup2(out.fileno(), 1); os.dup2(out.fileno(), 2)
+        value = None
         try:
             signal.alarm(req["timeout"])
             if req["kind"] == "view": sys.stdout.write(_view(req))
-            else: _run_code(req["code"])
+            else: value = _run_code(req["code"])
         except BaseException as why:
             ok = False
             # An answer cut short would be read as the next one's.
@@ -491,7 +508,7 @@ def _serve(idle):
             sys.stdout.flush(); sys.stderr.flush()
             os.dup2(keep[0], 1); os.dup2(keep[1], 2)
         out.seek(0)
-        answer = {"ok": ok, "out": out.read(1000000)}
+        answer = {"ok": ok, "out": out.read(1000000), "value": (value or "")[:1000000]}
         with open(os.path.join(FOLDER, "part"), "w") as f: json.dump(answer, f)
         os.replace(os.path.join(FOLDER, "part"), os.path.join(FOLDER, "res-%d.json" % req["n"]))
         last = time.time()
@@ -507,7 +524,7 @@ os._exit(0)
 @derive(std.Json)
 priv struct ExecAsk { n: i64 = 0, kind: str = "exec", code: str = "", action: str = "", target: str = "", size: u64 = 0, timeout: u64 = 120, notes: DsmNotes = DsmNotes {} }
 @derive(std.Json)
-priv struct ExecAnswer { ok: bool = false, out: str = "" }
+priv struct ExecAnswer { ok: bool = false, out: str = "", value: str = "" }
 
 priv fn worker_folder(id: str) -> str needs { Machine } fails { Failed } { std.path.join(store(id)?, "worker") }
 
@@ -557,8 +574,8 @@ priv fn Shop.start_worker(s: Shop, id: str, program: str) -> str needs { Machine
     // Binary Ninja's own Python may keep its module where `-I` hides it.
     let ida = if backend == "ida" { s.from_root(set.word("", "ida", "python", "")) } else { "" }
     let managed = std.path.join(desk_of("ghidra"), "venv/bin/python")
-    if own.is_empty() && !ghidra.is_empty() && (std.sys.Fs.exists(managed) ?? false) { own = managed }
-    let jdk = if ghidra.is_empty() { "" } else { s.managed_jdk()? }
+    if own.is_empty() && !ghidra.is_empty() && (std.sys.Fs.exists(std.path.join(desk_of("ghidra"), "venv/ready")) ?? false) { own = managed }
+    let jdk = if ghidra.is_empty() { "" } else { s.java_home()? }
     let python: Vec<str> = if backend == "binja" { s.binja_python()? } else if !ida.is_empty() { [ida.clone(), "-I"] } else { [if own.is_empty() { "python3" } else { own.clone() }, "-I"] }
     let kind = "$backend $ghidra ${std.text.join(python, " ")}"
     if beating(folder) && !(std.sys.Fs.exists(std.path.join(folder, "stop")) ?? false) && (file_text(std.path.join(folder, "backend")) ?? "") == kind { return folder }
@@ -640,7 +657,10 @@ pub fn Shop.dsm_exec(s: Shop, a: Look) -> str needs { Machine } fails { Failed }
     let ask = ExecAsk { code: a.code.clone(), timeout: seconds, notes: n.clone() }
     let got = ask_worker(id, folder.clone(), mut ask)?
     let edits = file_text(std.path.join(folder, "edits.jsonl")) ?? ""
-    if !got.ok { fail Failed { why: clip(std.text.trim(got.out), 4_000) } }
+    if !got.ok {
+        let hint = if got.out.contains("No module named 'pyghidra'") { "\n`exec` needs pyghidra: set ghidra.python to a Python that has it, or, with ghidra.download, install python3-venv (Debian, Ubuntu) and try again" } else { "" }
+        fail Failed { why: "${clip(std.text.trim(got.out), 4_000)}$hint" }
+    }
     let notes = n.clone()
     let functions = s.look(Look { action: "functions", path: n.path.clone(), arch: n.arch.clone() }, n)?
     for line in std.text.lines(edits) {
@@ -648,5 +668,8 @@ pub fn Shop.dsm_exec(s: Shop, a: Look) -> str needs { Machine } fails { Failed }
         notes = edit(notes, m.from, m.at, m.to, functions)?
     }
     write_notes(store(id)?, "draft.json", notes)?
-    s.shown(got.out, 30_000)?
+    // What it printed, and the value of its last line; a script that failed is
+    // a failed call.
+    let value = if got.value.is_empty() { "null" } else { std.json.encode(got.value) }
+    s.shown("{\"output\":${std.json.encode(got.out)},\"value\":$value}", 30_000)?
 }

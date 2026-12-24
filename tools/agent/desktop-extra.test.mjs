@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { server } from "./hands-bench.mjs";
@@ -28,6 +28,8 @@ def pasted(e):
     if got: say("html " + got.get_data().decode())
 entry.connect("paste-clipboard", pasted)
 entry.connect("notify::selection-bound", lambda e, p: e.get_selection_bounds() and say("selected %d %d" % e.get_selection_bounds()))
+entry.connect("notify::cursor-position", lambda e, p: say("caret %d" % e.get_position()))
+entry.connect("changed", lambda e: say("text " + e.get_text()))
 area = Gtk.DrawingArea(); area.set_size_request(400, 100)
 area.add_events(Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.BUTTON_RELEASE_MASK | Gdk.EventMask.BUTTON_MOTION_MASK)
 moved = []
@@ -115,6 +117,11 @@ test("menus run, elements are found by place and focus, text is selected and act
   assert.match(await c({ action: "focused" }), new RegExp(`\\[${entry}\\] text`));
   await c({ action: "act", element: entry, act: "select_text", text: "one", prefix: "two " });
   await d.saw(/selected 8 11/);
+  await c({ action: "act", element: entry, act: "select_text", text: "two", select: "end" });
+  await d.saw(/caret 7\n/);
+  await c({ action: "paste", element: entry, text: " pasted" });
+  // GTK selects a field's text when it is given the keyboard, so this replaces it.
+  await d.saw(/text  pasted\n/);
   assert.match(await c({ action: "act", element: entry, act: "actions" }), /activate/);
   await c({ action: "act", element: entry, act: "perform", text: "activate" });
 });
@@ -184,10 +191,12 @@ await computer.click({ x: Number(x), y: Number(y) });
 console.log("at", (await computer.focused()).trim());
 const both = await Promise.all([computer.windows(), computer.focused()]);
 assert(both.length === 2);
+try { await wait(() => false, { timeout: 100, interval: 20, label: "the thing" }) } catch (e) { console.log(e.message) }
 return { windows: both[0].length > 0 };`);
   assert.equal(r.bad, false, r.text);
   assert.match(r.text, /^at \[[\d.]+\] text/m);
   assert.match(r.text, /\{"windows":true\}/);
+  assert.match(r.text, /waited in vain for the thing/);
   await d.saw(/menu Close/);
   const out = await run(`const fs = await import("node:fs");
 fs.writeFileSync(process.env.HOME + "/.from-script", "x");`);
@@ -428,6 +437,21 @@ test("the person's Escape stops the input, and a key of theirs makes ours wait",
   assert.ok(after.bad && /pressed Escape/.test(after.text), after.text);
 });
 
+test("where the person cannot be heard no input is sent, unless their settings accept that", async (t) => {
+  const d = await desktop(t);
+  // A folder where the listener writes its process number: it cannot start.
+  const deaf = (s) =>
+    mkdirSync(join(s.env.AGENT_STATE, "person", "pid", "taken"), { recursive: true });
+  const first = computer(t, d);
+  deaf(first.s);
+  const refused = await first.s.call("computer", { action: "move", x: 40, y: 40 });
+  assert.ok(refused.bad, refused.text);
+  assert.match(refused.text, /no input is sent.*libXi.*computer\.unwatched_input true/);
+  const second = computer(t, d, { unwatched_input: true });
+  deaf(second.s);
+  await second.c({ action: "move", x: 40, y: 40 });
+});
+
 test("a gesture stays held between steps, and a read-only run changes nothing", async (t) => {
   const d = await desktop(t);
   const env = { ...process.env, ...d.env };
@@ -500,6 +524,17 @@ test("what the desktop can do, the focused window and what changed are asked", a
   assert.equal(await c({ action: "close" }), "closed");
 });
 
+test("an element is clicked and typed at, and found by what it holds", async (t) => {
+  const d = await desktop(t);
+  const { c } = computer(t, d);
+  await tree(c);
+  assert.match(await c({ action: "find", value: "no such words" }), /nothing mentions/);
+  const field = (await c({ action: "find", value: "one two", limit: 1 })).match(/^\[([\d.]+)\]/)[1];
+  await c({ action: "act", element: field, act: "double_click" });
+  await c({ action: "act", element: field, act: "type", text: "typed" });
+  assert.match(await c({ action: "find", value: "typed" }), /text /);
+});
+
 test("the tree is narrowed and walked, and keys are held with the mouse", async (t) => {
   const d = await desktop(t);
   const { c } = computer(t, d);
@@ -519,6 +554,10 @@ test("the tree is narrowed and walked, and keys are held with the mouse", async 
     shallow,
   );
   assert.match(await c({ action: "hold", x: 40, y: 40, keys: "shift", seconds: 1 }), /held for 1/);
+  assert.match(
+    await c({ action: "hold", x: 40, y: 40, keys: "shift", seconds: 0.2 }),
+    /held for 0\.2/,
+  );
   assert.match(await c({ action: "windows", seconds: 2 }), /^\d+ /);
   assert.equal(await c({ action: "windows", app: "no-such-program" }), "");
   assert.match(await c({ action: "scroll", x: 40, y: 40, dy: 250, pixels: true }), /./);

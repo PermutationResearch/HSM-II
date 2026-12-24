@@ -117,7 +117,7 @@ else:
     elif do == "perform":
         i = a.get_action_iface()
         names = [Atspi.Action.get_action_name(i, k) for k in range(Atspi.Action.get_n_actions(i) if i else 0)]
-        if text not in names: sys.exit("it offers no action %r; it has %s" % (text, names))
+        if text not in names: sys.exit("AxUnsupported: it offers no action %r; it has %s" % (text, names))
         Atspi.Action.do_action(i, names.index(text))
     elif do == "select_text":
         words = a.get_text_iface()
@@ -134,7 +134,7 @@ else:
             print("done")
             sys.exit(0)
         done = Atspi.Text.set_selection(words, 0, start, start + len(text)) if Atspi.Text.get_n_selections(words) else Atspi.Text.add_selection(words, start, start + len(text))
-        if not done: sys.exit("its text cannot be selected")
+        if not done: sys.exit("AxUnsupported: its text cannot be selected")
     elif do == "set_text":
         i = a.get_editable_text_iface()
         if not i or not Atspi.EditableText.set_text_contents(i, text): sys.exit("its text cannot be set")
@@ -172,7 +172,7 @@ pub fn window_box(id: str) -> (u64, u64, u64, u64) needs { Machine } fails { Fai
     if !std.os.linux() {
         let said = desk_run([mac_hands()?, "box", number])?
         let w = std.text.split(std.text.trim(said), " ")
-        if w.len() < 4 { fail Failed { why: "there is no window $id" } }
+        if w.len() < 4 { fail Failed { why: "WindowNotFound: there is no window $id" } }
         return (std.num.parse_u64(w[0]) ?? 0, std.num.parse_u64(w[1]) ?? 0, std.num.parse_u64(w[2]) ?? 0, std.num.parse_u64(w[3]) ?? 0)
     }
     let found: std.Map<str, u64> = std.Map.new()
@@ -318,9 +318,10 @@ priv fn Shop.ocr(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
 
 /// `tree` and `act`: what programs say of themselves to screen readers.
 pub fn Shop.accessible(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
-    if a.action == "act" && (a.element.is_empty() || !one_of(["press", "focus", "set_text", "select_text", "actions", "perform", "parent", "children"], a.act)) { fail Failed { why: "act needs element (from tree) and act: press, focus, set_text, select_text, actions, perform, parent or children" } }
+    if a.action == "act" && (a.element.is_empty() || !one_of(["press", "focus", "set_text", "select_text", "actions", "perform", "parent", "children", "click", "double_click", "type"], a.act)) { fail Failed { why: "act needs element (from tree) and act: press, focus, click, double_click, type, set_text, select_text, actions, perform, parent or children" } }
     for c in std.text.chars(a.element) { if !(std.text.is_alphanumeric(c) || c == '.') { fail Failed { why: "element is an id from tree" } } }
     if a.action == "act" && one_of(["parent", "children"], a.act) { return s.kin(a)? }
+    if a.action == "act" && one_of(["click", "double_click", "type"], a.act) { return s.at_element(a)? }
     let scale = if wayland() { 1.0 } else { scale_to_shown(s)? }
     if std.os.linux() {
         return s.shown(to_depth(desk_run(["/usr/bin/env", "python3", "-I", "-c", ATSPI.clone(), a.action.clone(), if a.action == "tree" { a.name.clone() } else { a.element.clone() }, a.act.clone(), a.text.clone(), "$scale", a.prefix.clone(), a.suffix.clone(), a.select.clone()])?, a), 30_000)?
@@ -399,7 +400,7 @@ priv fn Shop.zoom(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
 /// Keys, or the mouse button, kept down for a while and always let go.
 priv fn Shop.hold_down(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
     if wayland() { fail Failed { why: "hold works on an X display or a Mac, not on Wayland" } }
-    let pause = std.num.clamp(a.seconds, 1, 60)
+    let pause = std.num.clamp(a.seconds, 0.0, 100.0)
     let button = match a.button { "left" => "1", "middle" => "2", "right" => "3", _ => fail Failed { why: "button is left, middle or right" } }
     if !std.os.linux() {
         let words: Vec<str> = if a.keys.is_empty() {
@@ -474,14 +475,21 @@ priv fn Shop.apps(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
     "started ${exact[0][1]}"
 }
 
+/// Whether what a line of the tree says the element holds has this in it.
+priv fn holds(line: str, part: str) -> bool {
+    let at = std.text.find(line, " value=") ?? return false
+    line[at + 7..line.len()].contains(part)
+}
+
 /// The elements of the tree that mention a text.
 priv fn Shop.find_element(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
-    if a.text.is_empty() && a.role.is_empty() { fail Failed { why: "find needs text or role" } }
+    if a.text.is_empty() && a.role.is_empty() && a.value.is_empty() { fail Failed { why: "find needs text, role or value" } }
+    let held = std.text.lower(a.value)
     let part = std.text.lower(a.text)
     let kind = "] ${std.text.lower(a.role)} "
     let all = s.accessible(Move { action: "tree", name: a.name.clone() })?
-    let found = [std.text.trim(l) for l in std.text.lines(all) if std.text.lower(l).contains(part) && (a.role.is_empty() || std.text.lower(l).contains(kind))]
-    if found.is_empty() { return "nothing mentions ${if a.text.is_empty() { a.role } else { a.text }}" }
+    let found = [std.text.trim(l) for l in std.text.lines(all) if std.text.lower(l).contains(part) && (a.role.is_empty() || std.text.lower(l).contains(kind)) && (held.is_empty() || holds(std.text.lower(l), held))]
+    if found.is_empty() { return "nothing mentions ${if !a.text.is_empty() { a.text } else if !a.role.is_empty() { a.role } else { a.value }}" }
     let most = if a.limit == 0 { found.len() } else { std.num.min(a.limit, found.len()) }
     std.text.join([found[k].clone() for k in 0..most], "\n")
 }

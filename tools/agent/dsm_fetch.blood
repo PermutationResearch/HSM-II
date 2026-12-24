@@ -15,7 +15,8 @@ pub fn Shop.managed_jdk(s: Shop) -> str needs { Machine } fails { Failed } {
 }
 
 priv fn got(url: str) -> std.json.Value needs { Machine } fails { Failed } {
-    let said = desk_run(["/usr/bin/curl", "-sSfL", "--max-time", "60", "--", url.clone()])?
+    let asked: Result<str, Failed> = try desk_run(["/usr/bin/curl", "-sSfL", "--max-time", "60", "--", url.clone()])
+    let said = match asked { .Ok(said) => said, .Err(e) => fail Failed { why: "$url could not be fetched: ${clip(e.why, 300)}" } }
     std.json.Value.parse(said) ?? fail Failed { why: "$url did not answer as expected" }
 }
 
@@ -26,10 +27,19 @@ priv fn unpacked(url: str, sha256: str, into: str) needs { Machine } fails { Fai
     let _ = desk_run(["/bin/bash", "-c", script, "fetch", url.clone(), into.clone(), sha256.clone()])?
 }
 
+/// The JDK for Ghidra: the person's `JAVA_HOME`, else the one we fetched. The
+/// limits start with a clean environment, so it is named to them.
+pub fn Shop.java_home(s: Shop) -> str needs { Machine } fails { Failed } {
+    match std.sys.Env.var_non_empty("JAVA_HOME") { .Some(given) => given, .None => s.managed_jdk()? }
+}
+
 /// Downloads what Ghidra needs and gives its headless program.
 pub fn Shop.fetch_ghidra(s: Shop) -> str needs { Machine } fails { Failed } {
     let have = s.managed_ghidra()?
-    if !have.is_empty() { return have }
+    if !have.is_empty() {
+        ready_python(have)?
+        return have
+    }
     if !(s.network is .All) { fail Failed { why: "ghidra.download fetches from the net, so it needs the network `all`" } }
     s.person_allows("the download of Ghidra and a Java kit, about 700 MB")?
     let folder = desk_of("ghidra")
@@ -38,7 +48,8 @@ pub fn Shop.fetch_ghidra(s: Shop) -> str needs { Machine } fails { Failed } {
     let os: str = if system[0] == "Darwin" { "mac" } else { "linux" }
     let arch: str = if system[system.len() - 1] == "x86_64" { "x64" } else { "aarch64" }
     if std.sys.Env.var("JAVA_HOME") is .None && s.managed_jdk()?.is_empty() {
-        let kits = got("${std.sys.Env.var("AGENT_JDK_RELEASES") ?? "https://api.adoptium.net/v3/assets/latest/25/hotspot"}?image_type=jdk&os=$os&architecture=$arch")?
+        let asked: Result<std.json.Value, Failed> = try got("${std.sys.Env.var("AGENT_JDK_RELEASES") ?? "https://api.adoptium.net/v3/assets/latest/25/hotspot"}?image_type=jdk&os=$os&architecture=$arch")
+        let kits = match asked { .Ok(kits) => kits, .Err(e) => fail Failed { why: "${e.why}. Install a JDK 21 or newer yourself and set JAVA_HOME to it; Ghidra is then fetched alone" } }
         let kit = kits.at(0) ?? fail Failed { why: "there is no Java kit for $os on $arch" }
         unpacked(text_at(dig(kit, ["binary", "package"]), "link"), text_at(dig(kit, ["binary", "package"]), "checksum"), folder)?
     }
@@ -52,7 +63,16 @@ pub fn Shop.fetch_ghidra(s: Shop) -> str needs { Machine } fails { Failed } {
     }
     let made = s.managed_ghidra()?
     if made.is_empty() { fail Failed { why: "the download held no Ghidra" } }
-    // pyghidra, for `exec`, from the wheels Ghidra ships.
-    let _ = try desk_run(["/bin/bash", "-c", "python3 -m venv \"$$1\" && \"$$1/bin/pip\" install -q --no-index -f \"$$2\" pyghidra", "venv", std.path.join(folder, "venv"), "${std.path.parent(std.path.parent(made) ?? "") ?? ""}/Ghidra/Features/PyGhidra/pypkg/dist"])
+    ready_python(made)?
     made
+}
+
+/// pyghidra, for `exec`, from the wheels Ghidra ships, in a Python of its own.
+/// Where that cannot be made yet, decompiling still works and `exec` says why;
+/// it is tried again the next time.
+priv fn ready_python(headless: str) needs { Machine } fails { Failed } {
+    let venv = std.path.join(desk_of("ghidra"), "venv")
+    if std.sys.Fs.exists(std.path.join(venv, "ready")) ?? false { return }
+    let wheels = "${std.path.parent(std.path.parent(headless) ?? "") ?? ""}/Ghidra/Features/PyGhidra/pypkg/dist"
+    let _ = try desk_run(["/bin/bash", "-c", "[ -d \"$$2\" ] && rm -rf \"$$1\" && python3 -m venv \"$$1\" && \"$$1/bin/pip\" install -q --no-index -f \"$$2\" pyghidra && : > \"$$1/ready\"", "venv", venv.clone(), wheels.clone()])
 }

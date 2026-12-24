@@ -1,0 +1,40 @@
+namespace agent
+
+// omp's names for arguments that ours calls otherwise. They are changed before
+// anything looks at a call, so approval and the folders closed to it see them.
+
+priv fn tool_renamed(args: str, v: std.json.Value, pairs: [(str, str)]) -> str {
+    let out = args.clone()
+    for pair in pairs {
+        let given = dig(v, [pair.0.clone()])
+        if given is .Null || !(dig(v, [pair.1.clone()]) is .Null) { continue }
+        out = with_more(out, std.json.Value.parse("{${std.json.encode(pair.1.clone())}:${given.encode()},${std.json.encode(pair.0.clone())}:null}") ?? std.json.Value.Null)
+    }
+    out
+}
+
+/// The arguments as we name them. Fails for what would otherwise be done other
+/// than asked.
+pub fn tool_as_ours(name: str, args: str) -> str fails { Failed } {
+    let v = std.json.Value.parse(args) ?? return args.clone()
+    if name == "bash" { return tool_renamed(args, v, [("pty", "terminal")]) }
+    if name == "code_grep" || name == "grep" {
+        let case = dig(v, ["case"])
+        if case is .Null { return args.clone() }
+        return with_more(args, std.json.Value.parse("{\"case\":null,\"i\":${!(case.as_bool() ?? true)}}") ?? std.json.Value.Null)
+    }
+    if name != "lsp" { return args.clone() }
+    let action = text_at(v, "action")
+    let apply = dig(v, ["apply"]).as_bool()
+    if (action == "rename" || action == "rename_file") && apply == .Some(false) {
+        fail Failed { why: "a rename is not previewed here: nothing was changed. Use references to see what it touches, then rename without `apply`" }
+    }
+    let query: str = match action { "request" => "method", "symbols" | "find" => "symbol", _ => "query" }
+    let out = tool_renamed(args, v, [("file", "path"), ("new_name", "to"), ("payload", "params"), ("query", query)])
+    // omp picks a fix by number or title in `query`, and does it with `apply`.
+    if action == "code_actions" && apply == .Some(true) && !(dig(v, ["query"]) is .Null) {
+        let n = std.num.parse_u64(text_at(v, "query")) ?? fail Failed { why: "give the fix's number in `query`, as the list shows it" }
+        out = with_more(out, std.json.Value.parse("{\"pick\":$n}") ?? std.json.Value.Null)
+    }
+    out
+}

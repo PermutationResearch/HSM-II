@@ -80,7 +80,7 @@ test("token prints the key in use, and its list only the ends", async (t) => {
   const r = await l.run(["token", "far"], { FAR_KEY: "made-up-1234" });
   assert.equal(r.out, "made-up-1234\n", r.err);
   const list = await l.run(["token", "far", "--list"], { FAR_KEY: "made-up-1234" });
-  assert.equal(list.out, "1  …1234\n");
+  assert.equal(list.out, "1  default  …1234\n");
   assert.equal((await l.run(["token", "far"])).code, 2);
 });
 

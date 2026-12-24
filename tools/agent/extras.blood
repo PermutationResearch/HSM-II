@@ -9,7 +9,7 @@ priv const ASK_TOOL: str = r#",{"name":"ask","description":"Ask the person, when
 pub fn Shop.more_offers(s: Shop) -> str needs { std.sys.Fs, std.sys.Env } {
     let out = "$MORE_TOOLS$LANG_TOOL$DEBUG_TOOL$TOOL_AST_GREP$TOOL_AST_EDIT${s.memory_offers()}$SPEAK_TOOL${own_offers(s.root)}${ssh_offer()}${s.hands_offers()}${s.lent_offers()}"
     if by_lines(s.root) { out.push(LINES_TOOL) }
-    out.push(s.tool_learn_offer())
+    out.push("${s.tool_learn_offer()}${s.window_offer()}")
     // `learn` of `autolearn` keeps skills too.
     if (settings(s.root, "") ?? return out).yes("chat", "manage_skills") || !s.tool_learn_offer().is_empty() { out.push(SKILL_TOOL) }
     if s.answering { out.push(ASK_TOOL) }
@@ -41,6 +41,7 @@ pub fn Shop.more(s: Shop, name: str, input: str) -> Option<str> needs { Machine 
         "ssh" => s.ssh(input)?,
         "manage_skill" => s.manage_skill(input)?,
         "context_notes" => s.tool_notebook(input)?,
+        "new_context" => s.new_context()?,
         "skill" => { let a = given<SkillCall>(name, input)?; knows_of(s.root).skill_text(a.name, a.file)? },
         "ask" if s.answering => s.ask_person(input)?,
         "web_search" if s.web => s.web_search(input)?,

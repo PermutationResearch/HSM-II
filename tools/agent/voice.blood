@@ -418,13 +418,15 @@ pub fn say_aloud(text: str, file: str, voice: str, speed: f64, out: str) -> u8 n
     let set = settings(std.sys.Fs.resolve(".")?, "")?
     let words = if file.is_empty() { text.clone() } else { std.sys.Fs.read_text(file) ?? fail Failed { why: "cannot read $file" } }
     if std.text.trim(words).is_empty() { fail Failed { why: "agent say TEXT, or --file FILE" } }
-    let pace = if speed > 0.0 { speed } else { set.number(-1.0, "voice", "speed", 1.0) }
+    // `agent say` speaks as `tts.localVoice` and `tts.localSpeed` say.
+    let usual = set.number(-1.0, "tts", "localSpeed", 0.0)
+    let pace = if speed > 0.0 { speed } else if usual > 0.0 { std.num.min(std.num.max(usual, 0.8), 1.3) } else { set.number(-1.0, "voice", "speed", 1.0) }
     if pace < 0.5 || pace > 2.0 { fail Failed { why: "--speed is from 0.5 to 2" } }
     let base = std.path.join(desk_of(""), ".say-${Posix.pid()}")
     std.sys.Fs.make_dir_all(desk_of(""))?
     std.sys.Fs.write_atomic("$base.txt", words)?
     defer { for f in ["$base.txt", "$base.wav"] { let _ = try std.sys.Fs.remove(f) } }
-    read_into(set, "$base.txt", if out.is_empty() { "$base.wav" } else { out.clone() }, voice, pace)?
+    read_into(set, "$base.txt", if out.is_empty() { "$base.wav" } else { out.clone() }, if voice.is_empty() { set.word("", "tts", "localVoice", "") } else { voice.clone() }, pace)?
     if !out.is_empty() { std.sys.Stdio.write_out("wrote $out\n")?; return 0 }
     let ran = hear_all(wave_player(set, "$base.wav")?, 3_600)?
     if ran.code != 0 { fail Failed { why: "cannot play it: ${clip(std.text.trim("${ran.note} ${ran.text}"), 300)}" } }
@@ -453,10 +455,12 @@ pub fn to_read_out(text: str) -> str {
     std.text.trim(std.text.join(out, "\n"))
 }
 
-/// Reads the last answer aloud beside the chat, if the person wants that.
-pub fn Talk.read_out(t: Talk, answer: str) needs { Machine } {
+/// Reads the answer aloud beside the chat, if the person wants that.
+pub fn Talk.read_out(t: Talk, v: View) needs { Machine } {
     if !(t.said_on ?? t.set.yes("voice", "aloud")) { return }
-    let words = to_read_out(answer)
+    // `speech.mode`: `yield` is the last message of the turn alone, `assistant`
+    // all of them, and `all` its thoughts as well.
+    let words = to_read_out(if t.set.word("", "speech", "mode", "assistant") == "yield" { v.last } else { v.all_said })
     if words.is_empty() { return }
     if (try std.sys.Fs.write_atomic(std.path.join(t.mind.desk, "aloud"), words)) is .Ok(_) { memory_begin(t.mind.me, ["aloud", t.name.clone(), "${Posix.pid()}"]) }
 }

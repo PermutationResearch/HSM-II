@@ -4,9 +4,10 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
+import { connect } from "node:net";
 import { join } from "node:path";
 import { test } from "node:test";
-import { BIN, hasSmb, lab } from "./lab.mjs";
+import { BIN, hasSmb, lab, slam } from "./lab.mjs";
 
 const hasTorture = spawnSync("smbtorture", ["--help"]).status === 0;
 
@@ -34,8 +35,32 @@ async function served(t) {
     "-U",
     `${said.user}%${said.password}`,
   ];
-  return { l, args };
+  return { l, args, child, port: Number(said.port) };
 }
+
+test("a client that leaves at once does not end smb", async (t) => {
+  const { child, port } = await served(t);
+  await slam({ port, host: "127.0.0.1" });
+  // SMB2 NEGOTIATE for 2.1, which is answered by whoever still serves.
+  const head = Buffer.alloc(64);
+  head.write("\xfeSMB", "latin1");
+  head.writeUInt16LE(64, 4);
+  const body = Buffer.alloc(38);
+  body.writeUInt16LE(36, 0);
+  body.writeUInt16LE(1, 2);
+  body.writeUInt16LE(0x210, 36);
+  const frame = Buffer.alloc(4);
+  frame.writeUInt32BE(head.length + body.length);
+  const reply = await new Promise((done, failed) => {
+    const socket = connect(port, "127.0.0.1", () =>
+      socket.write(Buffer.concat([frame, head, body])),
+    );
+    socket.once("data", (data) => (socket.destroy(), done(data)));
+    socket.once("error", failed);
+  });
+  assert.equal(reply.subarray(4, 8).toString("latin1"), "\xfeSMB");
+  assert.equal(child.exitCode, null);
+});
 
 test("smb speaks SMB 3.1.1, encrypted or signed", { skip: !hasSmb }, async (t) => {
   const { l, args } = await served(t);
