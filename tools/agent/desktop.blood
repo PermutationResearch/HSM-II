@@ -224,24 +224,7 @@ priv fn Shop.on_x(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
             if a.keys.is_empty() || a.keys.starts_with("-") { fail Failed { why: "key needs keys, such as ctrl+s" } }
             let _ = desk_run(["xdotool", "key", "--clearmodifiers", x_keys(a.keys)])?
         },
-        "windows" => {
-            // With seconds, until one fits.
-            let deadline = std.sys.Clock.wall().ns + std.num.clamp(a.seconds, 0, 60).to_i64() * 1_000_000_000
-            while true {
-                let all = desk_run(["/bin/bash", "-c", "for w in $$(xdotool search --onlyvisible --name . 2>/dev/null); do printf '%s  %s\\n' \"$$w\" \"$$(xdotool getwindowname \"$$w\")\"; done"])?
-                let found = [l.clone() for l in std.text.lines(all) if std.text.lower(l).contains(std.text.lower(a.name))]
-                if !a.app.is_empty() {
-                    let of_app: Vec<str> = []
-                    for l in found {
-                        let class = try desk_run(["xdotool", "getwindowclassname", std.text.split(l, " ")[0].clone()])
-                        if class is .Ok(c) && std.text.lower(c).contains(std.text.lower(a.app)) { of_app.push(l.clone()) }
-                    }
-                    found = of_app
-                }
-                if found.is_empty() && std.sys.Clock.wall().ns < deadline && !Halt.asked() { std.sys.Clock.sleep(std.time.millis(200)); continue }
-                return std.text.join(found, "\n")
-            }
-        },
+        "windows" => return s.listed_windows(a)?,
         "focus" => {
             let id = std.num.parse_u64(a.window) ?? fail Failed { why: "window is a number from `windows`" }
             // Without a window manager only the plain way works.

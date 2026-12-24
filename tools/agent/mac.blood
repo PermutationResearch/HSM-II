@@ -482,7 +482,7 @@ pub fn Shop.on_mac(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
         },
         "type" => { let _ = desk_run([mac_hands()?, "type"], a.text)? },
         "key" => { let (key, held) = mac_keys(a.keys); let _ = desk_run([mac_hands()?, "key", key, held])? },
-        "windows" => return desk_run([mac_hands()?, "windows"])?,
+        "windows" => return s.listed_windows(a)?,
         // The name is an argument, never part of the script.
         "focus" => { let _ = desk_run(["/usr/bin/osascript", "-e", "on run argv", "-e", "tell application (item 1 of argv) to activate", "-e", "end run", a.window.clone()])? },
         "clipboard_read" => return desk_run(["/usr/bin/pbpaste"])?,

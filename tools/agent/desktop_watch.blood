@@ -87,6 +87,7 @@ while True:
 /// The same on a Mac, where events of the person's own hands carry no process.
 priv const WATCH_C: str = r#"#include <ApplicationServices/ApplicationServices.h>
 #include <signal.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
