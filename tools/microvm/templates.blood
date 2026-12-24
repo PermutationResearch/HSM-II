@@ -42,19 +42,21 @@ priv fn builds() -> str needs { std.sys.Env } { std.path.join(home(), "builds") 
 pub fn builtin_recipe(name: str) -> str {
     match name {
         "base" => "FROM debian:bookworm-slim\nRUN apt-get update && apt-get install -y --no-install-recommends bash ca-certificates curl git procps sudo && rm -rf /var/lib/apt/lists/*\nRUN useradd --create-home --shell /bin/bash user\nUSER user\nWORKDIR /home/user\n",
-        "code-interpreter-v1" => "FROM python:3.12-slim-bookworm\nRUN apt-get update && apt-get install -y --no-install-recommends bash ca-certificates curl procps && rm -rf /var/lib/apt/lists/*\nRUN pip install --no-cache-dir ipython numpy pandas matplotlib requests\nRUN useradd --create-home --shell /bin/bash user\nUSER user\nWORKDIR /home/user\n",
+        "code-interpreter-v1" => "FROM python:3.12-slim-bookworm\nRUN apt-get update && apt-get install -y --no-install-recommends bash ca-certificates curl procps && rm -rf /var/lib/apt/lists/*\nRUN pip install --no-cache-dir ipython numpy pandas matplotlib requests\nCOPY interpreter.py /opt/microvm/interpreter.py\nRUN useradd --create-home --shell /bin/bash user\nUSER user\nWORKDIR /home/user\n",
         _ => "",
     }
 }
 
 /// Builds one of the recipes above; `from` takes the place of its first image.
-pub fn build_builtin(name: str, from: str, me: str) needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
+pub fn build_builtin(name: str, from: str, me: str) needs { Stay, Door, std.sys.Tty } fails { Refused, std.sys.IoError } {
     let recipe = builtin_recipe(name)
     if recipe.is_empty() { fail Refused { why: "the templates known here are base and code-interpreter-v1" } }
     let work = work_folder()?
     defer { let _ = try std.sys.Fs.remove_tree(work) }
     let text = recipe
     if !from.is_empty() { text = "FROM $from${recipe[std.text.find(recipe, "\n") ?? 0u64..recipe.len()]}" }
+    // What the code interpreter's recipe copies in.
+    std.sys.Fs.write_atomic(std.path.join(work, "interpreter.py"), std.bytes.of_str(built_in(3i32)))?
     let file = std.path.join(work, "Dockerfile")
     std.sys.Fs.write_atomic(file, std.bytes.of_str(text))?
     build(Build { context: work.clone(), file, args: [], target: "", size: 8u64, fresh: false, me: me.clone() }, name)?

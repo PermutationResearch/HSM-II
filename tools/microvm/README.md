@@ -254,7 +254,12 @@ templates are known:
     microvm template base                  Debian with bash, curl, git
     microvm template code-interpreter-v1   Python with IPython, numpy, pandas
 
-Both fetch from Docker Hub and the package servers. Not served: access
+Both fetch from Docker Hub and the package servers. The second also has
+`template/interpreter.py` running in it on port 49999, which E2B's
+code-interpreter package talks to: contexts, what a cell prints and returns,
+charts and errors. It runs Python only. The interpreter has been tried with the
+package (2.9.1) on the stand-in; building the template needs a Mac and has not
+been tried. Not served: access
 tokens, clusters, TLS and HTTP/2.
 
 `standin/` is for tests only: it runs the guest's first program as a plain

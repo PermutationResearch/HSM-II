@@ -390,7 +390,11 @@ priv fn run(command: Command) -> u8 needs { Serving, std.sys.Dns } fails { Refus
             if start is .Some(s) { made_ready(name, name, s, ready ?? "", me, false)? }
         },
         .Template { name, from, print } => {
-            if print { std.sys.Stdio.write_out(builtin_recipe(name))? } else { build_builtin(name, match from { .Some(f) => f.clone(), .None => "" }, me)? }
+            if print { std.sys.Stdio.write_out(builtin_recipe(name))? } else {
+                build_builtin(name, match from { .Some(f) => f.clone(), .None => "" }, me)?
+                // The interpreter is running in every sandbox made from it.
+                if name == "code-interpreter-v1" { made_ready(name, name, "python3 /opt/microvm/interpreter.py", "curl -sf http://127.0.0.1:49999/health", me, true)? }
+            }
         },
         .BuildJob { id } => build_job(id, me)?,
         .Egress { name } => egress(name, me)?,

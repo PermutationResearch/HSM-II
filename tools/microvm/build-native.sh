@@ -6,11 +6,11 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 out=$here/native/guest.inc
-# The web page, as arrays of bytes for the server to hand out.
+# The web page and the code interpreter, as arrays of bytes in the program.
 page=$here/native/page.inc
-for part in "$here"/page/page.* "$0"; do
+for part in "$here"/page/page.* "$here"/template/interpreter.py "$0"; do
   if [[ ! $page -nt $part ]]; then
-    (cd "$here/page" && xxd -i page.html && xxd -i page.js && xxd -i page.css) >"$page.new"
+    { (cd "$here/page" && xxd -i page.html && xxd -i page.js && xxd -i page.css) && (cd "$here/template" && xxd -i interpreter.py); } >"$page.new"
     mv "$page.new" "$page"
     break
   fi
