@@ -322,6 +322,11 @@ pub fn Places.push(p: Places, name: Option<str>, to: Option<str>, json: bool) ne
         let remotes: Vec<Remote> = []
         for remote in r.remotes {
             if to is .Some(h) && remote.host != h { remotes.push(remote.clone()); continue }
+            // One that reads from here gets the rest first, to do without us.
+            if !remote.linked.is_empty() {
+                let q = quote(remote.socket)
+                p.there(remote.host, "n=0; until [ -S $q ] || [ $$n -ge 100 ]; do n=$$((n+1)); sleep 0.1; done; c=$PROGRAM; \"$$c\" fill ${quote(remote.linked)}")?
+            }
             if !p.moved(r, remote.tree, p.fetch(r, remote)?)?.is_empty() {
                 fail Refused { why: "${remote.host}:${remote.path} has changes of its own; `checkout pull $n --from ${remote.host}` first", exit: 1 }
             }

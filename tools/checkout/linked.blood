@@ -226,6 +226,22 @@ pub fn link_pipe(socket: str, name: str) needs { Disk, std.sys.Stdio, std.sys.Po
     }
 }
 
+/// `fill`, run on the machine a checkout was sent to: fetches what has not been
+/// read there, so that it works without the sender.
+pub fn Places.fetch_rest(p: Places, name: str) needs { Disk } fails { Refused, std.sys.IoError } {
+    let r = p.find(name)?
+    let repo = Repo { store: p.store(name), tree: p.state.clone() }
+    let listed = repo.git(["rev-list", "--objects", "--missing=print", r.base.clone()])?
+    let missing: str = ""
+    for line in std.text.lines(listed) {
+        if line.starts_with("?") { missing.push(line[1..line.len()]); missing.push_byte('\n') }
+    }
+    if missing.is_empty() { return }
+    let file = std.path.join(repo.store, "input")
+    write(file, missing)?
+    let _ = repo.git(["-c", "fetch.negotiationAlgorithm=noop", "fetch", "-q", "--no-tags", "--no-write-fetch-head", "--filter=blob:none", "--stdin", "linked"], file)?
+}
+
 /// `receive`, run on the machine a checkout is sent to: opens one that reads
 /// from the sender, and prints its name and folder.
 pub fn Places.receive(p: Places, name: str, source: str, socket: str, tree: str, listing: str) needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {

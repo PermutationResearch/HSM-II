@@ -27,7 +27,13 @@ const exists = (path) => {
 };
 
 test("send leaves a checkout that reads from here, only what was sent, while it lasts", async (t) => {
-  const l = remoteLab(t, { a: "1\n", "d/x": "unread\n", old: "was here before\n", k: "private\n" });
+  const l = remoteLab(t, {
+    a: "1\n",
+    "d/x": "unread\n",
+    old: "was here before\n",
+    "d/y": "kept\n",
+    k: "private\n",
+  });
   const id = (rev) => l.git("rev-parse", rev);
   const before = [id("HEAD:old"), id("HEAD")];
   l.put("old", "new\n");
@@ -90,6 +96,12 @@ test("send leaves a checkout that reads from here, only what was sent, while it 
     assert.match(got.stderr, /does not give that/);
   }
 
+  // `push` has it fetch the rest, so that it needs this machine no longer.
+  assert.ok(!has(id("HEAD:d/y")), "a file nobody read was sent");
+  l.ok("push", "c");
+  assert.ok(has(id("HEAD:d/y")), "push did not send the unread file");
+
   l.ok("rm", "--force", "c");
   await until("closed the link", () => !exists(socket));
+  assert.equal(readFileSync(far("d/y"), "utf8"), "kept\n");
 });

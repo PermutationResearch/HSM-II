@@ -135,8 +135,9 @@ kept there. What it writes stays there, for `pull`. It also needs `git` there.
   again. `rm` here ends it, and leaves their checkout with what it had read.
 - `--copy` copies every file instead, so that it works without this Mac; `send`
   does the same by itself, and says why, where no checkout can be mounted there
-  or there is no program for that machine. `push` sends your changes; it does
-  not fetch the unread files as `ovnfs push` does.
+  or there is no program for that machine.
+- `push` has their checkout fetch all it has not read, as `ovnfs push` does, so
+  that it works without this Mac from then on; then it sends your changes.
 
 The other machine needs `ssh` access, a POSIX shell and `tar`.
 

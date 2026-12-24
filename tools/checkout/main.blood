@@ -94,6 +94,7 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
         .LinkServe { name, socket } => p.link_serve(name, socket)?,
         .LinkPipe { .. } => {},
         .ShareServe { checkout, mode } => p.share_serve(checkout, mode == "rw")?,
+        .Fill { name } => p.fetch_rest(name)?,
         .Receive { name, source, socket, tree, listing } => p.receive(name, source, socket, tree, listing)?,
         .Tree { name } => {
             let r = p.find(name)?
