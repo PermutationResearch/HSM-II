@@ -205,7 +205,11 @@ pub fn build_job(id: str, me: str) needs { Stay, std.sys.Tty } fails { Refused, 
     let why = ""
     try {
         let context = std.path.join(dir, "context")
-        build(Build { context, file: std.path.join(dir, "Dockerfile"), args: [], target: "", size: 8u64, fresh: b.fresh, me: me.clone(), guarded: true }, b.templateID)?
+        // A registry's login is kept no longer than it takes to read it.
+        let kept = std.path.join(dir, "registry.json")
+        let login: Option<str> = try std.sys.Fs.read_text(kept)
+        if login is .Some(_) { std.sys.Fs.remove(kept)? }
+        build(Build { context, file: std.path.join(dir, "Dockerfile"), args: [], target: "", size: 8u64, fresh: b.fresh, me: me.clone(), guarded: true, login: login ?? "" }, b.templateID)?
         if !b.start.is_empty() || !b.ready.is_empty() {
             made_ready(b.templateID, b.templateID, if b.start.is_empty() { "true" } else { b.start.clone() }, if b.ready.is_empty() { "true" } else { b.ready.clone() }, me, true)?
         }

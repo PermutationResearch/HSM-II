@@ -11,7 +11,7 @@ priv struct Announced { templateID: str, buildID: str, @std.Json(rename: "public
 priv struct Step { r#type: str = "", args: Vec<str> = [], filesHash: str = "" }
 
 @derive(std.Json)
-priv struct Start { fromImage: str = "", fromTemplate: str = "", steps: Vec<Step> = [], startCmd: str = "", readyCmd: str = "", force: bool = false }
+priv struct Start { fromImage: str = "", fromTemplate: str = "", steps: Vec<Step> = [], startCmd: str = "", readyCmd: str = "", force: bool = false, fromImageRegistry: Option<std.json.Value> = .None }
 
 @derive(std.Json)
 priv struct Entry { timestamp: str, message: str, level: str = "info" }
@@ -241,6 +241,7 @@ priv fn begin_build(s: Server, mut c: Conn, name: str, id: str) -> Reply needs {
     let context = std.path.join(dir, "context")
     if !there(context) { std.sys.Fs.create_dir_mode(context, 448)? }
     std.sys.Fs.write_atomic(std.path.join(dir, "Dockerfile"), std.bytes.of_str(recipe_of(ask, context)?))?
+    if ask.fromImageRegistry is .Some(auth) { note_private(std.path.join(dir, "registry.json"), std.json.encode(auth.clone()))? }
     b.start = ask.startCmd.clone()
     b.ready = ask.readyCmd.clone()
     b.fresh = ask.force

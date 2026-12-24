@@ -420,7 +420,7 @@ priv fn run(command: Command) -> u8 needs { Serving, std.sys.Dns } fails { Refus
             _ => fail Refused { why: "one side is NAME:/PATH, the other a path of this Mac" },
         },
         .Forward { name, port, own } => forward(name, port, own ?? port, me)?,
-        .Pull { image, name, size } => pull(image, name ?? name_from(image), size, me)?,
+        .Pull { image, name, size } => pull(image, name ?? name_from(image), size, me, "")?,
         .Build { dir, name, file, arg, target, size, fresh, start, ready } => {
             if (start is .Some(_)) != (ready is .Some(_)) { fail Refused { why: "--start and --ready go together" } }
             build(Build { context: dir.clone(), file: match file { .Some(f) => f.clone(), .None => std.path.join(dir, "Dockerfile") }, args: arg.clone(), target: std.text.lower(target ?? ""), size, fresh, me: me.clone() }, name)?

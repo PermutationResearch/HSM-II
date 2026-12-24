@@ -91,7 +91,7 @@ priv fn kind_of(w: Wish, me: str) -> Kind needs { Stay, std.sys.Tty } fails { Re
         }
         if w.image is .Some(i) {
             if w.disk is .Some(_) { fail Refused { why: "an image is a disk; leave out --disk" } }
-            from_image(image_named(i, 8, me)?, mut k)?
+            from_image(image_named(i, 8, me, "")?, mut k)?
         }
         return k
     }

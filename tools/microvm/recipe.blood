@@ -158,7 +158,7 @@ priv struct Stage {
     args: Vec<str> = []
 }
 
-pub struct Build { pub context: str, pub file: str, pub args: Vec<str>, pub target: str, pub size: u64, pub fresh: bool, pub me: str, pub guarded: bool = false }
+pub struct Build { pub context: str, pub file: str, pub args: Vec<str>, pub target: str, pub size: u64, pub fresh: bool, pub me: str, pub guarded: bool = false, pub login: str = "" }
 
 pub fn build(b: Build, name: str) needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
     let to = named(images(), name)?
@@ -216,7 +216,7 @@ priv fn stage_from(l: Line, words: Vec<str>, stages: Vec<Stage>, b: Build) -> St
         if !there(dir) { std.sys.Fs.create_dir_mode(dir, 448)?; blank_disk(std.path.join(dir, "disk"), b.size)? }
         return Stage { name, image: Image { key: hash_of("blank ${b.size}") }, disk: std.path.join(dir, "disk") }
     }
-    let dir = std.path.join(images(), image_named(w[0], b.size, b.me)?)
+    let dir = std.path.join(images(), image_named(w[0], b.size, b.me, b.login)?)
     Stage { name, image: image_in(dir) ?? fail Refused { why: "the image ${w[0]} is damaged" }, disk: std.path.join(dir, "disk") }
 }
 

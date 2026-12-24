@@ -39,6 +39,13 @@ Its hashes are checked, and it is unpacked inside a machine, so nothing of it
 touches the Mac. Without words to run, the machine runs what the image says; its
 variables, folder and user hold too. A registry that needs a login is used with
 what `docker login` wrote in `~/.docker/config.json`, but not with a keychain.
+This is the operator's login: a team's builds do not use it.
+
+A build asked of the server may bring its own, as E2B's `fromImageRegistry`: a
+name and password, AWS keys for ECR, or a Google service account's key. It is
+read once and not kept, and the image is fetched again for each such build and
+kept apart. `MICROVM_MIRROR=HOST` is asked first for Docker Hub's images that need
+no login. ECR and Google were only tried against stand-ins of what they answer.
 
 A build starts one machine for each stage and keeps the disk after every step, so
 the next build goes on from the first step that changed. `--prune` throws these

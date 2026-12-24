@@ -90,7 +90,7 @@ priv struct Setting { Env: Option<Vec<str>> = .None, WorkingDir: str = "", User:
 @derive(std.Json)
 priv struct Token { token: str = "", access_token: str = "" }
 
-priv struct Registry { at: Ref, work: str, leave: str = "", asked: bool = false }
+priv struct Registry { at: Ref, work: str, login: str = "", leave: str = "", asked: bool = false }
 
 /// Fetches into a file and says the status. The leave to read goes in on the
 /// input, as other programs can see a command's words.
@@ -111,8 +111,10 @@ priv fn with_input(cmd: std.sys.Command, input: str) -> std.sys.Output needs { s
     child.close()?
 }
 
-/// What `docker login` keeps in its settings for a registry, if it is there in plain.
+/// What `docker login` keeps in its settings for a registry, if it is there in
+/// plain. It is the operator's, so a team's builds do not use it.
 priv fn login_for(host: str) -> str needs { Stay } {
+    if home() != main_home() { return "" }
     let read: Option<str> = try std.sys.Fs.read_text(std.path.join(std.sys.Env.var("HOME") ?? "", ".docker/config.json"))
     let .Some(text) = read else { return "" }
     let all = std.json.Value.parse(text) ?? std.json.Value.Null
@@ -136,7 +138,7 @@ priv fn get(mut r: Registry, what: str, accept: str, to: str) needs { Stay } fai
         r.asked = true
         let ask = ""
         for l in std.text.split(std.text.from_utf8_lossy(std.sys.Fs.read(about)?.view_of()), "\n") { if std.text.lower(l).starts_with("www-authenticate:") { ask = l.clone() } }
-        let login = login_for(r.at.host)
+        let login = if r.login.is_empty() { login_for(r.at.host) } else { r.login.clone() }
         let realm = part_of(ask, "realm")
         if std.text.contains(std.text.lower(ask), "bearer") && (realm.starts_with("https://") || scheme == "http") && !std.text.contains(realm, " ") {
             let into = std.path.join(r.work, "token")
@@ -151,6 +153,10 @@ priv fn get(mut r: Registry, what: str, accept: str, to: str) needs { Stay } fai
     if code != 200 { fail Refused { why: if code == 404 || code == 401 { "${r.at.host} has no ${r.at.path} ($what) that can be read" } else { "${r.at.host} answers with status $code" } } }
 }
 
+priv fn manifest_of(mut r: Registry, tag: str, file: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    if tag.starts_with("sha256:") { get_exactly(mut r, "manifests", tag, MANIFESTS, file)? } else { get(mut r, "manifests/$tag", MANIFESTS, file)? }
+}
+
 /// Fetches something named by its hash, and checks that.
 priv fn get_exactly(mut r: Registry, what: str, digest: str, accept: str, to: str) needs { Stay } fails { Refused, std.sys.IoError } {
     get(mut r, "$what/$digest", accept, to)?
@@ -162,23 +168,43 @@ priv fn get_exactly(mut r: Registry, what: str, digest: str, accept: str, to: st
 priv const MANIFESTS: str = "application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json"
 
 /// Makes sure that an image is here, and says its name.
-pub fn image_named(text: str, size: u64, me: str) -> str needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
+pub fn image_named(text: str, size: u64, me: str, auth: str) -> str needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
+    // What a login fetches is asked for again each time, so that no one gets it
+    // without one, and is kept apart from what others name.
+    if !auth.is_empty() {
+        let name = "private-${hash_of("${home()}\n$text")[0..24]}"
+        pull(text, name, size, me, auth)?
+        return name
+    }
     if good_name(text) && there(std.path.join(images(), text)) { return text.clone() }
     let name = name_from(text)
     if image_in(std.path.join(images(), name)) is .Some(i) { if i.of == text { return name } }
-    pull(text, name, size, me)?
+    pull(text, name, size, me, "")?
     name
 }
 
-pub fn pull(text: str, name: str, size: u64, me: str) needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
+pub fn pull(text: str, name: str, size: u64, me: str, auth: str) needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
     let at = ref_of(text) ?? fail Refused { why: "$text is not the name of an image" }
     let to = named(images(), name)?
     if image_in(to) is .Some(i) && i.of != text { fail Refused { why: "there is an image $name already, from ${i.of}" } }
     let work = work_folder()?
     defer { let _ = try std.sys.Fs.remove_tree(work) }
-    let r = Registry { at: at.clone(), work: work.clone() }
+    let login = if auth.is_empty() { "" } else { login_of(auth, work)? }
+    let r = Registry { at: at.clone(), work: work.clone(), login }
     let file = std.path.join(work, "manifest")
-    if at.tag.starts_with("sha256:") { get_exactly(mut r, "manifests", at.tag, MANIFESTS, file)? } else { get(mut r, "manifests/${at.tag}", MANIFESTS, file)? }
+    // A mirror of Docker Hub is asked first, for what needs no login.
+    let mirror = std.sys.Env.var("MICROVM_MIRROR") ?? ""
+    let mirrored = false
+    if !mirror.is_empty() && at.host == "registry-1.docker.io" && auth.is_empty() && login_for(at.host).is_empty() {
+        r.at.host = mirror.clone()
+        let went = try { manifest_of(mut r, at.tag, file)?; true } catch {
+            Refused { why } => { std.sys.Stdio.eprintln("microvm: the mirror: $why"); false },
+            std.sys.IoError { .. } => false,
+        }
+        mirrored = went
+        if !went { r = Registry { at: at.clone(), work: work.clone() } }
+    }
+    if !mirrored { manifest_of(mut r, at.tag, file)? }
     let m = std.json.decode<Manifest>(std.sys.Fs.read_text(file) ?? "") ?? fail Refused { why: "${at.host} sent no list of layers" }
     if !m.manifests.is_empty() {
         let pick = ""

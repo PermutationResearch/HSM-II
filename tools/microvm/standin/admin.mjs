@@ -2,10 +2,10 @@
 // own housekeeping.
 import assert from "node:assert/strict";
 import { execSync } from "node:child_process";
-import { createHash, createHmac } from "node:crypto";
+import { createHash, createHmac, generateKeyPairSync, verify } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
-import { request } from "node:http";
+import { createServer, request } from "node:http";
 import { Sandbox, Secret } from "e2b";
 import { admin, api, cli, done, pause, step, to, url, user } from "./steps.mjs";
 
@@ -669,6 +669,113 @@ await step("a deleted template leaves nothing, and old steps go", async () => {
   await build_();
   assert.equal(left("steps"), "0");
   assert.equal(left("uploads"), "0");
+  await restart("");
+});
+await step("private registries: a password, Amazon, Google, and a mirror", async () => {
+  const seen = [];
+  const sha = (b) => "sha256:" + createHash("sha256").update(b).digest("hex");
+  const config = Buffer.from("{}");
+  const manifest = Buffer.from(
+    JSON.stringify({ config: { digest: sha(config), size: config.length }, layers: [] }),
+  );
+  const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  let login = "";
+  const registry = createServer((q, a) => {
+    let body = "";
+    q.on("data", (d) => (body += d));
+    q.on("end", () => {
+      seen.push({ url: q.url, headers: q.headers, body });
+      if (q.url === "/ecr") {
+        const token = Buffer.from("AWS:from-ecr").toString("base64");
+        return a.end(JSON.stringify({ authorizationData: [{ authorizationToken: token }] }));
+      }
+      if (q.url === "/google") return a.end(JSON.stringify({ access_token: "from-google" }));
+      if (login && q.headers.authorization !== "Basic " + Buffer.from(login).toString("base64")) {
+        return a.writeHead(401, { "WWW-Authenticate": 'Basic realm="r"' }).end();
+      }
+      if (q.url.endsWith("/manifests/1")) return a.end(manifest);
+      if (q.url.endsWith(sha(config))) return a.end(config);
+      a.writeHead(404).end();
+    });
+  });
+  await new Promise((done_) => registry.listen(0, "127.0.0.1", done_));
+  const at = `127.0.0.1:${registry.address().port}`;
+  await restart(`MICROVM_ECR_URL=http://${at}/ecr MICROVM_MIRROR=${at}`);
+  // The box has no tool to make disks, so a build ends there, after the registry
+  // has let it read.
+  const pulls = async (fromImage, fromImageRegistry) => {
+    seen.length = 0;
+    const made = await api("POST", "/v3/templates", user, { name: "private" });
+    const path = `/templates/private/builds/${made.json.buildID}`;
+    const begun = await api("POST", `/v2${path}`, user, {
+      fromImage,
+      fromImageRegistry,
+      steps: [],
+    });
+    assert.equal(begun.status, 202);
+    return (await ends(path)).reason.message;
+  };
+  login = "me:secret";
+  const image = `${at}/team/tool:1`;
+  assert.match(await pulls(image), /no team\/tool/);
+  const basic = { type: "registry", username: "me", password: "secret" };
+  assert.match(await pulls(image, basic), /mke2fs/);
+  assert.match(await pulls(image, { ...basic, password: "wrong" }), /no team\/tool/);
+  const left = execSync(
+    `sudo sh -c 'find ${process.env.MICROVM_HOME} -name registry.json | wc -l'`,
+    { encoding: "utf8" },
+  );
+  assert.equal(left.trim(), "0");
+
+  login = "AWS:from-ecr";
+  const keys = {
+    type: "aws",
+    awsAccessKeyId: "AKID",
+    awsSecretAccessKey: "not-a-real-key",
+    awsRegion: "eu-west-1",
+  };
+  assert.match(await pulls(image, keys), /mke2fs/);
+  const ecr = seen.find((r) => r.url === "/ecr");
+  const date = ecr.headers["x-amz-date"];
+  const hmac = (key, text) => createHmac("sha256", key).update(text).digest();
+  const hex = (text) => createHash("sha256").update(text).digest("hex");
+  const scope = `${date.slice(0, 8)}/eu-west-1/ecr/aws4_request`;
+  const signed = "content-type;host;x-amz-date;x-amz-target";
+  const request = `POST\n/ecr\n\ncontent-type:${ecr.headers["content-type"]}\nhost:${at}\nx-amz-date:${date}\nx-amz-target:${ecr.headers["x-amz-target"]}\n\n${signed}\n${hex(ecr.body)}`;
+  let key = "AWS4not-a-real-key";
+  for (const part of scope.split("/")) key = hmac(key, part);
+  const sum = hmac(key, `AWS4-HMAC-SHA256\n${date}\n${scope}\n${hex(request)}`).toString("hex");
+  assert.equal(
+    ecr.headers.authorization,
+    `AWS4-HMAC-SHA256 Credential=AKID/${scope}, SignedHeaders=${signed}, Signature=${sum}`,
+  );
+
+  login = "oauth2accesstoken:from-google";
+  const account = {
+    client_email: "builder@project.test",
+    private_key: privateKey.export({ type: "pkcs8", format: "pem" }),
+    token_uri: `http://${at}/google`,
+  };
+  const google = { type: "gcp", serviceAccountJson: JSON.stringify(account) };
+  assert.match(await pulls(image, google), /mke2fs/);
+  const asked = seen.find((r) => r.url === "/google");
+  const jwt = new URLSearchParams(asked.body).get("assertion").split(".");
+  assert.ok(
+    verify(
+      "sha256",
+      Buffer.from(`${jwt[0]}.${jwt[1]}`),
+      publicKey,
+      Buffer.from(jwt[2], "base64url"),
+    ),
+  );
+  assert.equal(JSON.parse(Buffer.from(jwt[1], "base64url")).iss, "builder@project.test");
+
+  // Docker Hub's images are asked of the mirror first.
+  login = "";
+  assert.match(await pulls("team/tool:1"), /mke2fs/);
+  assert.equal(seen[0].url, "/v2/team/tool/manifests/1");
+  registry.close();
+  registry.closeAllConnections();
   await restart("");
 });
 await step("the server starts anew and finds its sandboxes", async () => {
