@@ -602,6 +602,24 @@ test("matrix checkout avoids ad audio while retaining tracked tests and all hist
   assert.equal(result.status, 0, result.stderr);
 });
 
+test("the shared checkout list is enough to list every suite", (t) => {
+  // Every partial checkout includes this list, and setup reads the whole inventory from it.
+  const root = fixture(t);
+  const repository = new URL("../", import.meta.url).pathname;
+  const result = shell(
+    `
+    git clone -q --shared --no-checkout "$REPOSITORY" checkout
+    printf '%s' "$PATTERNS" | git -C checkout sparse-checkout set --no-cone --stdin
+    git -C checkout checkout -q --detach
+    test ! -e checkout/README.md
+    node "$REPOSITORY/scripts/ci-suite-inventory.mjs" list --root checkout > /dev/null
+    `,
+    root,
+    { REPOSITORY: repository, PATTERNS: suites.env.INVENTORY_CHECKOUT },
+  );
+  assert.equal(result.status, 0, result.stderr);
+});
+
 test("native checkout retains inventory inputs and executor code without unrelated binaries", (t) => {
   const checkout = suiteSteps.find((step) => step.uses?.startsWith("actions/checkout@")).with;
   const paths = template(checkout["sparse-checkout"], {
