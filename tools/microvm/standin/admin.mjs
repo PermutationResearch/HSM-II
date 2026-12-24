@@ -2,7 +2,8 @@
 // own housekeeping.
 import assert from "node:assert/strict";
 import { execSync } from "node:child_process";
-import { createHmac } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
+import { writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { Sandbox, Secret } from "e2b";
 import { admin, api, cli, done, pause, step, to, url, user } from "./steps.mjs";
@@ -291,6 +292,21 @@ await step("a volume's token, which holds for a day", async () => {
   assert.equal((await list(signed(now + 60))).status, 200);
   assert.equal((await list(signed(now - 60))).status, 401);
   assert.equal((await api("DELETE", "/volumes/tok")).status, 204);
+});
+await step("fetching the guest kernel, only with the right hash", async () => {
+  writeFileSync("/tmp/a-kernel", "not really a kernel");
+  const hash = createHash("sha256").update("not really a kernel").digest("hex");
+  const to = "/tmp/mv/fetched-kernel";
+  const fetched = (sum) =>
+    execSync(
+      `sudo env MICROVM_HOME=${process.env.MICROVM_HOME} MICROVM_KERNEL=${to} ${process.env.MICROVM_BIN} kernel --from file:///tmp/a-kernel --sha256 ${sum} 2>&1`,
+      { encoding: "utf8" },
+    );
+  assert.throws(() => fetched("0".repeat(64)), /is not used|Command failed/);
+  assert.throws(() => execSync(`sudo test -e ${to}`));
+  assert.match(fetched(hash), /fetched-kernel/);
+  assert.equal(execSync(`sudo cat ${to}`, { encoding: "utf8" }), "not really a kernel");
+  assert.match(fetched(hash), /there already/);
 });
 await step("lists and single things", async () => {
   const most = await api("GET", "/teams/local/metrics/max?metric=concurrent_sandboxes");

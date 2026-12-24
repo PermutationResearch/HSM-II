@@ -249,6 +249,13 @@ priv enum Command {
         @cli.Command(help: "The domain sandboxes are told; MICROVM_DOMAIN, else localhost:PORT")
         domain: Option<str>,
     },
+    /// Fetch the guest kernel and check it against its hash.
+    Kernel {
+        @cli.Command(help: "From this address in place of the pinned one")
+        from: Option<str>,
+        @cli.Command(help: "The SHA-256 the file must have, needed with --from")
+        sha256: Option<str>,
+    },
     /// Print the key that the server wants.
     Key {
         /// The operator's key instead, for /admin and /nodes.
@@ -445,6 +452,7 @@ priv fn run(command: Command) -> u8 needs { Serving, std.sys.Dns } fails { Refus
         },
         .Team { what, words } => team_command(what, words)?,
         .User { what, words } => user_command(what, words)?,
+        .Kernel { from, sha256 } => fetch_kernel(from ?? "", sha256 ?? "")?,
         .Key { admin } => std.sys.Stdio.write_out("${if admin { admin_key()? } else { server_key()? }}\n")?,
         .List { json, tag, state } => {
             let all: Vec<Listed> = []

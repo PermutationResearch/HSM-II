@@ -20,8 +20,8 @@ priv fn shared(dir: str) -> str needs { std.sys.Fs, std.sys.Env } fails { Refuse
 }
 
 priv fn guest_kernel() -> str needs { std.sys.Fs, std.sys.Env } fails { Refused } {
-    let kernel = std.sys.Env.var("MICROVM_KERNEL") ?? std.path.join(std.sys.Env.var("HOME") ?? "", ".local/share/microvm/kernel")
-    if !(std.sys.Fs.exists(kernel) ?? false) { fail Refused { why: "no guest kernel at $kernel" } }
+    let kernel = kernel_path()
+    if !(std.sys.Fs.exists(kernel) ?? false) { fail Refused { why: "no guest kernel at $kernel; `microvm kernel` fetches one" } }
     full(kernel)?
 }
 

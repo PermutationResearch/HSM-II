@@ -1,0 +1,42 @@
+/// Fetching the guest kernel: the one that vibemon pins, checked against its
+/// hash before it is put in place.
+namespace microvm
+
+priv const KERNEL_AT: str = "https://github.com/cloud-hypervisor/linux/releases/download/ch-release-v6.16.9-20260508/Image-arm64"
+priv const KERNEL_HASH: str = "69d1b1235381ec50f1b45cf771a7dff4a9013d452833ab34682d6283e2114010"
+
+/// Where the kernel is looked for.
+pub fn kernel_path() -> str needs { std.sys.Env } {
+    std.sys.Env.var("MICROVM_KERNEL") ?? std.path.join(std.sys.Env.var("HOME") ?? "", ".local/share/microvm/kernel")
+}
+
+/// Puts the kernel in place, unless the right one is there already.
+pub fn fetch_kernel(from: str, hash: str) needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
+    let url = if from.is_empty() { KERNEL_AT } else { from.clone() }
+    if !from.is_empty() && hash.is_empty() { fail Refused { why: "a kernel from elsewhere needs --sha256" } }
+    let want = if hash.is_empty() { KERNEL_HASH } else { std.text.lower(hash) }
+    let path = kernel_path()
+    let there_now: Option<Vec<u8>> = try std.sys.Fs.read(path)
+    if there_now is .Some(bytes) && std.text.to_hex(sha_of(bytes.view_of())) == want {
+        std.sys.Stdio.write_out("$path is there already\n")?
+        return
+    }
+    let folder = std.path.parent(path) ?? "."
+    if !there(folder) { std.sys.Fs.make_dir_all(folder)? }
+    let new = "$path.new"
+    defer { let _ = try std.sys.Fs.remove(new) }
+    let cmd = std.sys.command("/usr/bin/curl")
+    for w in ["-fsSL", "--proto", "=https,file", "--max-time", "900", "-o", new.clone(), url.clone()] { std.sys.arg(mut cmd, w) }
+    let ran = std.sys.run_bytes(cmd, 65_536u64)?
+    if !(ran.status is .Code { code } && code == 0u8) { fail Refused { why: "cannot fetch $url: ${std.text.trim(std.text.from_utf8_lossy(ran.stderr.view_of()))}" } }
+    let got = std.text.to_hex(sha_of(std.sys.Fs.read(new)?.view_of()))
+    if got != want { fail Refused { why: "$url has the hash $got and not $want, so it is not used" } }
+    std.sys.Fs.rename(new, path)?
+    std.sys.Stdio.write_out("$path\n")?
+}
+
+priv fn sha_of(bytes: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_bytes(std.crypto.sha256(bytes))
+    out
+}

@@ -270,9 +270,10 @@ there keeps no memory, and a command is not kept apart from the machine.
 ## Setup
 
 Needs an Apple Silicon Mac, Rust's `aarch64-unknown-linux-musl` target (only
-its musl library and linker) and a guest kernel. `vmon-kernel-aarch64` from a
-vibemon release works. Put it at `~/.local/share/microvm/kernel` or name it in
-`MICROVM_KERNEL`.
+its musl library and linker) and a guest kernel. After building, `microvm kernel`
+fetches the one that vibemon pins and checks its hash;
+`vmon-kernel-aarch64` from a vibemon release works too. It is kept at
+`~/.local/share/microvm/kernel`, or where `MICROVM_KERNEL` says.
 
     ./build.sh
 
@@ -298,11 +299,10 @@ you name, not even through a link.
 
 ## Not carried over
 
-Rules for where a machine may connect, and the Rust provider's grant protocol in
-`crates/company-os-remote-exec`, which still uses `vmon`. Copying a running
-machine's memory lazily, sharing equal memory, moving a machine's memory to
-another Mac, NVIDIA cards and vibemon's cluster have no counterpart on a Mac.
-`tools/parity` lists every feature.
+The Rust provider's grant protocol in `crates/company-os-remote-exec`, which
+still uses `vmon`. Copying a running machine's memory lazily, sharing equal
+memory, moving a machine's memory to another Mac, NVIDIA cards and vibemon's
+cluster have no counterpart on a Mac. `tools/parity` lists every feature.
 
 ## Tests
 
