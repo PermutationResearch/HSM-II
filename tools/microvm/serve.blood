@@ -21,7 +21,7 @@ pub struct Wrong { pub status: u16, pub why: str }
 /// What a handler answers; status 0 when it has answered itself.
 pub struct Reply { pub status: u16 = 200u16, pub body: str = "", pub kind: str = "application/json", pub headers: Vec<str> = [] }
 
-pub struct Server { pub me: str, pub key: str, pub port: u16, pub listen: str, pub domain: str }
+pub struct Server { pub me: str, pub key: str, pub port: u16, pub listen: str, pub domain: str, pub tls_port: u16, pub max_builds: u64, pub log: bool, pub log_json: bool }
 
 priv fn done_reply() -> Reply { Reply { status: 0u16 } }
 priv fn empty_reply(status: u16) -> Reply { Reply { status } }
@@ -82,7 +82,12 @@ priv fn known_caller(s: Server, r: Request) -> bool {
     let name = name_of_host(host)
     if !(name == "localhost" || name == "127.0.0.1" || name == "[::1]" || name.ends_with(".localhost") || name == s.listen || name == name_of_host(s.domain) || name.ends_with(".${name_of_host(s.domain)}")) { return false }
     let origin = std.text.lower(r.header("origin"))
-    origin.is_empty() || origin == "http://$host"
+    origin.is_empty() || origin == "${scheme(s, host)}://$host"
+}
+
+/// How a caller that asked for `host` came: by TLS when not by the plain port.
+priv fn scheme(s: Server, host: str) -> str {
+    if s.tls_port > 0u16 && !host.ends_with(":${s.port}") { "https" } else { "http" }
 }
 
 /// The team whose key the request has, if it has a key at all.
@@ -136,6 +141,8 @@ priv fn answer_one(s: Server, mut c: Conn, r: Request) needs { Serving } {
     let status = 500u16
     let why = ""
     let said: Option<Reply> = .None
+    let came = std.sys.Clock.wall().ns
+    defer { if s.log { log_request(s, r.method, r.path, if said is .Some(x) { x.status } else { status }, (std.sys.Clock.wall().ns - came) / 1_000_000) } }
     try { said = .Some(route(s, mut c, r)?) } catch {
         Wrong { status: n, why: w } => { status = n; why = w.clone() },
         Refused { why: w } => { status = status_of(w); why = w.clone() },
@@ -154,6 +161,18 @@ priv fn answer_one(s: Server, mut c: Conn, r: Request) needs { Serving } {
     let _ = raw_send(mut c, std.bytes.of_str(text))
 }
 
+@derive(std.Json)
+priv struct RequestLine { time: str, method: str, path: str, status: u16, ms: i64 }
+
+/// One line for a request. No query and no upload address: they hold tokens.
+priv fn log_request(s: Server, method: str, path: str, status: u16, ms: i64) needs { std.sys.Stdio, std.sys.Clock } {
+    let shown = if path.starts_with("/uploads/") { "/uploads/..." } else { path.clone() }
+    if s.log_json {
+        let now = std.time.format_rfc3339(std.time.Timestamp { ns: std.sys.Clock.wall().ns })
+        std.sys.Stdio.eprintln(std.json.encode(RequestLine { time: now, method: method.clone(), path: shown, status, ms }))
+    } else { std.sys.Stdio.eprintln("$method $shown $status ${ms}ms") }
+}
+
 priv fn status_of(why: str) -> u16 {
     if why.starts_with("there is no ") { 404u16 } else if std.text.contains(why, " already") || std.text.contains(why, "has the volume") { 409u16 } else { 400u16 }
 }
@@ -165,7 +184,7 @@ priv fn route(s: Server, mut c: Conn, r: Request) -> Reply needs { Serving } fai
     let parts = std.text.split(r.path[1..r.path.len()].clone(), "/")
     let seg: Vec<str> = []
     for p in parts { if !p.is_empty() { seg.push(p.clone()) } }
-    if envd_target(r) is .Some(target) {
+    if envd_target(r, name_of_host(s.domain)) is .Some(target) {
         let _ = named(machines(), target.0)?
         enter_team_of(target.0)?
         if !there(std.path.join(machines(), target.0)) {
@@ -270,7 +289,7 @@ priv fn talk(s: Server, sock: i32) needs { Serving } {
 
 priv const MOST_AT_ONCE: u32 = 128u32
 
-pub fn serve(listen: str, port: u16, domain: str, me: str) needs { Serving } fails { Refused, std.sys.IoError } {
+pub fn serve(listen: str, port: u16, told: ServeSettings, me: str) needs { Serving } fails { Refused, std.sys.IoError } {
     let ip = std.sys.Ipv4Addr.parse(listen) ?? fail Refused { why: "--listen is an IPv4 address, such as 127.0.0.1" }
     let key = server_key()?
     enter("")
@@ -278,7 +297,13 @@ pub fn serve(listen: str, port: u16, domain: str, me: str) needs { Serving } fai
     let real = std.sys.Net.local_port(door) ?? port
     let sock = std.os.into_raw(move door)
     Door.keep(sock)
-    let s = Server { me: me.clone(), key, port: real, listen: listen.clone(), domain: if domain.is_empty() { "localhost:$real" } else { std.text.lower(domain) } }
+    if !(told.log.is_empty() || told.log == "off" || told.log == "info") { fail Refused { why: "--log is off or info" } }
+    note_private(std.path.join(main_home(), "boot-concurrency"), "${told.boot_concurrency}")?
+    let tls_port = start_front(told.clone(), real)?
+    let s = Server {
+        me: me.clone(), key, port: real, listen: listen.clone(), tls_port, max_builds: told.max_builds, log: told.log == "info", log_json: told.log_json,
+        domain: if told.domain.is_empty() { "localhost:$real" } else { std.text.lower(told.domain) },
+    }
     // Where the egress proxies send what a sandbox asks about itself.
     note_private(std.path.join(main_home(), "port"), "$real")?
     if listen != "127.0.0.1" { std.sys.Stdio.eprintln("microvm: warning: others on your network can reach this server, without encryption") }

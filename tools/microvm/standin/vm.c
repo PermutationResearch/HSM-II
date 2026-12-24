@@ -55,6 +55,9 @@ int mv_start(const uint8_t *kernel, size_t kernel_n, const uint8_t *initrd, size
              const uint8_t *disk, size_t disk_n, bool own_disk, const uint8_t *mac, size_t mac_n, uint32_t cpus, uint64_t memory_mib,
              const uint8_t *state, size_t state_n, uint8_t *mark, size_t mark_cap, uint64_t *mark_n,
              uint8_t *log, size_t log_cap, uint64_t *log_n, int32_t *line) {
+  // So that a test can see starts wait for one another.
+  const char *slow = getenv("MV_START_MS");
+  if (slow) usleep(atoi(slow) * 1000);
   const char *program = getenv("MV_GUEST");
   int ends[2];
   if (!program || socketpair(AF_UNIX, SOCK_STREAM, 0, ends)) {

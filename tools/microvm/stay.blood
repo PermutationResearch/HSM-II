@@ -144,6 +144,8 @@ priv fn begin_in(dir: str, name: str, k: Kind, me: str) needs { Stay } fails { R
 
 /// Starts the keeper of a machine and waits for it.
 priv fn raise(dir: str, name: str, me: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    let slot = boot_slot()?
+    defer { if move slot is .Some(held) { let _ = try std.sys.Fs.close(move held) } }
     let trouble = std.path.join(dir, "trouble")
     let _ = try std.sys.Fs.remove(trouble)
     let cmd = std.sys.command(me)

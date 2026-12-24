@@ -395,6 +395,78 @@ await step("public templates, and a system team's bare names", async () => {
   cli("team", "unset-system", one);
   assert.equal(await start("shared"), 404);
 });
+// The server is started again with other settings.
+const restart = async (env, words = "") => {
+  execSync("sudo pkill -f '[m]icrovm serve'; sudo pkill -f '[t]ls.py front'; true");
+  await pause(500);
+  execSync(
+    `sudo env MICROVM_HOME=${process.env.MICROVM_HOME} MV_GUEST=${process.env.MV_GUEST} MICROVM_KERNEL=/bin/true ${env} ${process.env.MICROVM_BIN} serve --port ${new URL(url).port} ${words} >>/tmp/serve.log 2>&1 &`,
+  );
+  for (let i = 0; i < 50; i++) {
+    if (await fetch(`${url}/health`).catch(() => null)) return;
+    await pause(100);
+  }
+  throw new Error("the server did not start");
+};
+
+await step("TLS with a wildcard certificate in front of the server", async () => {
+  execSync(
+    "openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=vm.test -addext 'subjectAltName=DNS:vm.test,DNS:*.vm.test' -keyout /tmp/front.key -out /tmp/front.pem 2>/dev/null",
+  );
+  await restart(
+    "MICROVM_LOG=info",
+    "--domain vm.test --tls-listen 127.0.0.1:5443 --tls-cert /tmp/front.pem --tls-key /tmp/front.key",
+  );
+  await pause(500);
+  const curl = (host, path, more = "") =>
+    execSync(
+      `curl -sS -m 10 --cacert /tmp/front.pem --resolve ${host}:5443:127.0.0.1 ${more} -w ' %{http_code}' https://${host}:5443${path}`,
+      { encoding: "utf8" },
+    );
+  const keyed = `-H 'X-API-KEY: ${user["X-API-KEY"]}'`;
+  assert.match(curl("api.vm.test", "/sandboxes", keyed), /sandboxID.* 200$/);
+  const inside = `${box.sandboxId}`;
+  assert.match(curl(`49983-${inside}.vm.test`, "/health"), / 204$/);
+  assert.match(
+    curl("api.vm.test", "/sandboxes", `${keyed} -H 'Origin: https://api.vm.test:5443'`),
+    / 200$/,
+  );
+  assert.match(
+    curl("api.vm.test", "/sandboxes", `${keyed} -H 'Origin: https://evil.test'`),
+    / 403$/,
+  );
+  const said = execSync("sudo cat /tmp/serve.log", { encoding: "utf8" });
+  assert.match(said, /GET \/sandboxes 200 \d+ms/);
+});
+await step("one build and one start at a time, and lines of JSON", async () => {
+  await restart(
+    "MV_START_MS=900 MICROVM_MAX_BUILDS=1 MICROVM_LOG=info MICROVM_LOG_JSON=1",
+    "--boot-concurrency 1",
+  );
+  const before = Date.now();
+  const made = await Promise.all(
+    [1, 2, 3].map(() => api("POST", "/sandboxes", user, { templateID: "base", timeout: 30 })),
+  );
+  assert.deepEqual(
+    made.map((r) => r.status),
+    [201, 201, 201],
+  );
+  assert.ok(Date.now() - before >= 2700, `${Date.now() - before}`);
+  for (const r of made) await api("DELETE", `/sandboxes/${r.json.sandboxID}`);
+  const announce = async (name) => {
+    const { json } = await api("POST", "/v3/templates", user, { name });
+    return api("POST", `/v2/templates/${name}/builds/${json.buildID}`, user, {
+      fromImage: "base",
+      steps: [{ type: "RUN", args: ["sleep 20"] }],
+    });
+  };
+  assert.equal((await announce("first")).status, 202);
+  assert.equal((await announce("second")).status, 429);
+  await api("POST", "/admin/teams/local/builds/cancel", admin);
+  const said = execSync("sudo cat /tmp/serve.log", { encoding: "utf8" });
+  assert.match(said, /\{"time":"[^"]+","method":"POST","path":"\/sandboxes","status":201,/);
+  await restart("");
+});
 await step("lists and single things", async () => {
   const most = await api("GET", "/teams/local/metrics/max?metric=concurrent_sandboxes");
   assert.ok(most.json.value >= 1, most.text);

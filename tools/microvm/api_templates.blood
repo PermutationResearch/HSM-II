@@ -213,19 +213,29 @@ priv fn recipe_of(ask: Start, context: str) -> str needs { Stay } fails { Wrong,
     out
 }
 
+/// The builds of the team in use that are still going.
+priv fn building() -> u64 needs { Stay } {
+    let going = 0u64
+    for e in std.sys.Fs.list(std.path.join(home(), "builds")) ?? [] {
+        let other: Option<Built> = try built(e.name)
+        if other is .Some(o) && o.status == "building" { going += 1u64 }
+    }
+    going
+}
+
 priv fn begin_build(s: Server, mut c: Conn, name: str, id: str) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
     let ask: Start = read_json(mut c)?
     let b = built(id)?
     if b.templateID != name { fail missing("$name has no build $id") }
     if b.status != "waiting" { fail Wrong { status: 409u16, why: "the build $id has been started already" } }
     let most = team_of(current_team()).maxBuilds
-    if most > 0u64 {
+    if most > 0u64 && building() >= most { fail Wrong { status: 429u16, why: "this team may have $most builds at once" } }
+    if s.max_builds > 0u64 {
+        let here = current_team()
         let going = 0u64
-        for e in std.sys.Fs.list(std.path.join(home(), "builds")) ?? [] {
-            let other: Option<Built> = try built(e.name)
-            if other is .Some(o) && o.status == "building" { going += 1u64 }
-        }
-        if going >= most { fail Wrong { status: 429u16, why: "this team may have $most builds at once" } }
+        for team in team_ids() { enter(team); going += building() }
+        enter(here)
+        if going >= s.max_builds { fail Wrong { status: 429u16, why: "this server runs ${s.max_builds} builds at once" } }
     }
     let dir = std.path.join(std.path.join(home(), "builds"), id)
     let context = std.path.join(dir, "context")
@@ -299,7 +309,7 @@ priv fn template_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Rep
         let hash = seg[3].clone()
         if !good_hash(hash) { fail wrong("a hash has letters and digits") }
         if there(upload_path(hash)) { return json_reply(201u16, Upload { present: true }) }
-        return json_reply(201u16, Upload { present: false, url: "http://${r.header("host")}/uploads/${token_for(s, "upload:$hash")}/$hash" })
+        return json_reply(201u16, Upload { present: false, url: "${scheme(s, r.header("host"))}://${r.header("host")}/uploads/${token_for(s, "upload:$hash")}/$hash" })
     }
     if seg.len() >= 4 && seg[2] == "builds" {
         let id = seg[3].clone()

@@ -3,13 +3,13 @@
 namespace microvm
 
 /// Which sandbox and port a request is for, when its Host or headers say so.
-priv fn envd_target(r: Request) -> Option<(str, u16)> {
+priv fn envd_target(r: Request, domain: str) -> Option<(str, u16)> {
     let id = r.header("e2b-sandbox-id")
     let port = r.header("e2b-sandbox-port")
     if id.is_empty() {
         let name = name_of_host(std.text.lower(r.header("host")))
-        if !name.ends_with(".localhost") { return .None }
-        let label = name[0..name.len() - 10u64].clone()
+        let end = if name.ends_with(".$domain") { domain.len() + 1u64 } else if name.ends_with(".localhost") { 10u64 } else { return .None }
+        let label = name[0..name.len() - end].clone()
         let p = std.text.split_once(label, "-") ?? return .None
         port = p.before.clone()
         id = p.after.clone()

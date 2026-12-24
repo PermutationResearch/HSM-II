@@ -249,6 +249,20 @@ priv enum Command {
         port: Option<u16>,
         @cli.Command(help: "The domain sandboxes are told; MICROVM_DOMAIN, else localhost:PORT")
         domain: Option<str>,
+        @cli.Command(help: "Take TLS on this ADDRESS:PORT too; MICROVM_TLS_LISTEN")
+        tls_listen: Option<str>,
+        @cli.Command(help: "Its certificate, such as one for *.DOMAIN; MICROVM_TLS_CERT")
+        tls_cert: Option<str>,
+        @cli.Command(help: "The certificate's key; MICROVM_TLS_KEY")
+        tls_key: Option<str>,
+        @cli.Command(help: "The most builds at once; MICROVM_MAX_BUILDS, else no limit")
+        max_builds: Option<str>,
+        @cli.Command(help: "The most machines starting at once; MICROVM_BOOT_CONCURRENCY")
+        boot_concurrency: Option<str>,
+        @cli.Command(help: "info for a line for each request; MICROVM_LOG, else off")
+        log: Option<str>,
+        @cli.Command(help: "Write those lines as JSON; MICROVM_LOG_JSON")
+        log_json: bool,
     },
     /// For the TLS helper: passes on one request of a sandbox to a host with
     /// header rules.
@@ -454,11 +468,18 @@ priv fn run(command: Command) -> u8 needs { Serving, std.sys.Dns } fails { Refus
             _ => fail Refused { why: "write: webhook add URL, webhook list, or webhook remove ID" },
         },
         .Deliver { event, hook } => deliver(event, hook)?,
-        .Serve { listen, port, domain } => {
+        .Serve { listen, port, domain, tls_listen, tls_cert, tls_key, max_builds, boot_concurrency, log, log_json } => {
+            let told = ServeSettings {
+                domain: setting(domain, "MICROVM_DOMAIN"), tls_listen: setting(tls_listen, "MICROVM_TLS_LISTEN"),
+                tls_cert: setting(tls_cert, "MICROVM_TLS_CERT"), tls_key: setting(tls_key, "MICROVM_TLS_KEY"),
+                max_builds: count(setting(max_builds, "MICROVM_MAX_BUILDS"), "--max-builds")?,
+                boot_concurrency: count(setting(boot_concurrency, "MICROVM_BOOT_CONCURRENCY"), "--boot-concurrency")?,
+                log: setting(log, "MICROVM_LOG"), log_json: log_json || std.sys.Env.var("MICROVM_LOG_JSON") is .Some(_),
+            }
             let listen = listen ?? std.sys.Env.var("MICROVM_LISTEN") ?? "127.0.0.1"
             let given = std.sys.Env.var("MICROVM_PORT") ?? "3999"
             let port = port ?? (std.num.parse_u64(given) ?? fail Refused { why: "MICROVM_PORT is a number" }).to_u16()
-            serve(listen, port, domain ?? std.sys.Env.var("MICROVM_DOMAIN") ?? "", me)?
+            serve(listen, port, told, me)?
         },
         .Team { what, words } => team_command(what, words)?,
         .User { what, words } => user_command(what, words)?,

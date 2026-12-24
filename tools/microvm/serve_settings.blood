@@ -1,0 +1,73 @@
+/// What `microvm serve` can be told besides where to listen, and what follows
+/// from it: TLS in front, limits on builds and starts, and a line for each
+/// request.
+namespace microvm
+
+pub struct ServeSettings {
+    pub domain: str = ""
+    /// ADDRESS:PORT on which TLS is taken; empty for none.
+    pub tls_listen: str = ""
+    pub tls_cert: str = ""
+    pub tls_key: str = ""
+    /// The most builds at once, of all teams; 0 for no limit.
+    pub max_builds: u64 = 0u64
+    /// The most machines that may be starting at once; 0 for no limit.
+    pub boot_concurrency: u64 = 0u64
+    /// `off`, or `info` for a line for each request.
+    pub log: str = ""
+    pub log_json: bool = false
+}
+
+/// What was given, else what the environment says.
+pub fn setting(given: Option<str>, variable: str) -> str needs { std.sys.Env } {
+    match given {
+        .Some(g) => g.clone(),
+        .None => std.sys.Env.var(variable) ?? "",
+    }
+}
+
+pub fn count(text: str, what: str) -> u64 fails { Refused } {
+    if text.is_empty() { return 0u64 }
+    std.num.parse_u64(text) ?? fail Refused { why: "$what is a number" }
+}
+
+/// Starts the program that takes TLS and passes it on to the server, and gives
+/// its port. It ends when the server does.
+pub fn start_front(t: ServeSettings, plain: u16) -> u16 needs { Stay, Door } fails { Refused, std.sys.IoError } {
+    if t.tls_listen.is_empty() { return 0u16 }
+    if t.tls_cert.is_empty() || t.tls_key.is_empty() { fail Refused { why: "TLS needs --tls-cert and --tls-key" } }
+    let at = std.text.split_once(t.tls_listen, ":") ?? fail Refused { why: "--tls-listen is ADDRESS:PORT" }
+    let port = std.num.parse_u64(at.after) ?? fail Refused { why: "--tls-listen is ADDRESS:PORT" }
+    if port == 0u64 || port > 65_535u64 { fail Refused { why: "--tls-listen needs a port from 1 to 65535" } }
+    let script = std.path.join(main_home(), "tls.py")
+    std.sys.Fs.write_atomic(script, std.bytes.of_str(built_in(4i32)))?
+    let cmd = std.sys.command("/usr/bin/python3")
+    for w in [script.clone(), "front", main_home(), t.tls_cert.clone(), t.tls_key.clone(), at.before.clone(), "$port", "$plain"] { std.sys.arg(mut cmd, w) }
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Inherit, own_group: false, reset_sigpipe: true, detached: true })?
+    // A certificate that cannot be read ends it at once.
+    let early = try child.wait_within(700_000_000u64)
+    if early is .Ok(.Some(_)) { std.sys.IoChild.abort(move child); fail Refused { why: "TLS cannot be taken on ${t.tls_listen}" } }
+    match child.detach() {
+        .Ok(_) => {},
+        .Err(std.sys.IoDetachError { child: still, error }) => { std.sys.IoChild.abort(move still); fail Refused { why: "cannot let the TLS program go: ${error.kind.message()}" } },
+    }
+    port.to_u16()
+}
+
+/// One of the files that limit how many machines start at once, held while one
+/// does. Nothing when there is no limit.
+pub fn boot_slot() -> Option<std.os.Fd> needs { Stay } fails { std.sys.IoError } {
+    let read: Option<str> = try std.sys.Fs.read_text(std.path.join(main_home(), "boot-concurrency"))
+    let most = std.num.parse_u64(read ?? "") ?? 0u64
+    if most == 0u64 { return .None }
+    while true {
+        for i in 0..most {
+            let fd = std.sys.Fs.open(std.path.join(main_home(), "boot-slot-$i"), .ReadWriteCreate)?
+            let locked = try std.sys.Fs.lock(fd, .Exclusive)
+            if locked is .Ok(_) { return .Some(fd) }
+            std.sys.Fs.close(move fd)?
+        }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    .None
+}
