@@ -131,22 +131,11 @@ jobs:
           tar -xzf "$tools/jj.tar.gz" -C "$tools" ./jj
           "$tools/jj" --version
           echo "$tools" >> "$GITHUB_PATH"
-      - name: Provision SQLx roles once in the disposable PostgreSQL service
-        # Roles are cluster-wide. Advisory locks acquired in distinct test
-        # databases cannot serialize their creation across the cluster.
-        env:
-          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
-        run: |
-          set -euo pipefail
-          export LC_ALL=C
-          # Let the migrations provision all cluster roles in one disposable
-          # SQLx fixture. Each parallel test still migrates its own fresh DB.
-          docker exec "$POSTGRES_CONTAINER" createdb -U hsm _sqlx_test_ci_bootstrap
-          for migration in migrations/*.sql; do
-            printf 'BEGIN;\n'
-            cat "$migration"
-            printf '\nCOMMIT;\n'
-          done | docker exec -i "$POSTGRES_CONTAINER" psql -X -q -v ON_ERROR_STOP=1 -U hsm -d _sqlx_test_ci_bootstrap
+      - name: Migrate the disposable PostgreSQL service once
+        # Each test database is then a copy that already has every migration.
+        # This also creates the roles, which are cluster-wide: advisory locks
+        # taken in separate test databases cannot serialize their creation.
+        run: bash scripts/test-database-template.sh
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "24.22.1"

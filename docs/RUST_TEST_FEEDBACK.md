@@ -43,11 +43,11 @@ daemon can reuse its work.
 
 The supplied results match the isolated Hearth OptChat executable benchmark:
 
-| Scenario | ra-jit | Plain Cargo | Speedup |
-| --- | ---: | ---: | ---: |
-| Warm rebuild (unchanged) | ~0.02 s | ~1.41 s | ~70× |
-| Edited crate rebuild | ~0.08 s | ~0.64 s | ~8× |
-| One-time daemon warm-up (supplied estimate) | ~40 s | — | Paid once per session |
+| Scenario                                    |  ra-jit | Plain Cargo |               Speedup |
+| ------------------------------------------- | ------: | ----------: | --------------------: |
+| Warm rebuild (unchanged)                    | ~0.02 s |     ~1.41 s |                  ~70× |
+| Edited crate rebuild                        | ~0.08 s |     ~0.64 s |                   ~8× |
+| One-time daemon warm-up (supplied estimate) |   ~40 s |           — | Paid once per session |
 
 The win is the inner loop a developer repeats dozens of times a day. Reducing
 one iteration from 1.4 s to 0.02 s removes a noticeable pause, and it compounds.
@@ -181,6 +181,19 @@ exception, with separate default artifacts; increasing batch jobs or enabling
 incremental state for the root harness still requires resource measurements.
 No full-suite speedup is claimed until a complete timed run proves it.
 
+## Database tests
+
+Each `#[sqlx::test]` creates a database and replays every migration into it. On
+a throwaway PostgreSQL server, run this once before the tests:
+
+```bash
+DATABASE_URL=postgres://... bash scripts/test-database-template.sh
+```
+
+New test databases then start with the migrations applied. On an 8-core E2B
+machine on 2026-12-24 the full `--lib` run went from 1,527 s to 243 s with the
+same results. The script refuses a server on which any database holds tables.
+
 ## Local setup evidence (2026-10-09)
 
 The default rustup invocation tried to update state outside the sandbox, and
@@ -201,11 +214,11 @@ provenance rather than a repository-wide version requirement.
 
 Standalone measurements from the same session:
 
-| Module | Tests passed | Build + list + execution |
-| --- | --- | --- |
-| `worker_intent` | 8 | 1.290 s |
-| `model_config` | 2 | 0.315 s |
-| `world_guardrails` | 3 | 0.316 s |
+| Module             | Tests passed | Build + list + execution |
+| ------------------ | ------------ | ------------------------ |
+| `worker_intent`    | 8            | 1.290 s                  |
+| `model_config`     | 2            | 0.315 s                  |
+| `world_guardrails` | 3            | 0.316 s                  |
 
 These are focused runs, not equivalent to the reported 110-minute complete
 library run. They remove root compilation from the selected module checks.
