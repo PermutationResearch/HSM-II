@@ -1,0 +1,135 @@
+/// More of Git: reviewing a branch, marking files read, taking back commits and
+/// branches, fetching, and the pull requests, issues and runs that `gh` tells of.
+namespace look
+
+/// What HEAD has that `base` does not, and what is not committed yet.
+pub fn reviewing(root: str, base: str) -> Vec<Row> needs { Disk } fails { Failed } {
+    let from = std.text.trim_end(git(root, ["merge-base", base.clone(), "HEAD"])?).clone()
+    let out: Vec<Row> = []
+    let seen = reviewed(root)
+    for l in std.text.lines(git(root, ["diff", "--name-status", "--no-renames", from.clone()])?) {
+        let p = std.text.splitn(l, "\t", 2)
+        if p.len() != 2 { continue }
+        let read = marked_read(root, seen.view_of(), p[1])
+        out.push(Row { text: plain("${if read { "✓" } else { " " }} ${p[0]}  ${p[1]}"), tone: if read { .Quiet } else { .Plain }, place: .Range { base: from.clone(), path: p[1].clone() } })
+    }
+    if out.is_empty() { out.push(Row { text: "Nothing differs", tone: .Quiet }) }
+    out
+}
+
+pub fn since(root: str, base: str, path: str) -> Vec<Row> needs { Disk } fails { Failed } {
+    colored(git(root, ["diff", "--no-ext-diff", "--no-textconv", "--no-color", base.clone(), "--", path.clone()])?)
+}
+
+/// Where the files marked read are written down.
+priv fn read_list(root: str) -> str needs { Disk } {
+    let dir = std.text.trim_end(git(root, ["rev-parse", "--absolute-git-dir"]) ?? "")
+    std.path.join(dir, "look-reviewed")
+}
+
+priv fn reviewed(root: str) -> Vec<str> needs { Disk } { std.text.lines(std.sys.Fs.read_text(read_list(root)) ?? "") }
+
+/// A file is read until it changes, so what it holds is noted with its name.
+priv fn as_read(root: str, path: str) -> str needs { Disk } {
+    let holds = std.text.trim_end(git(root, ["hash-object", "--no-filters", "--", path.clone()]) ?? "gone")
+    "$holds $path"
+}
+
+priv fn marked_read(root: str, seen: [str], path: str) -> bool needs { Disk } {
+    let want = as_read(root, path)
+    for l in seen { if l == want { return true } }
+    false
+}
+
+/// Marks a file read, or takes the mark away.
+pub fn toggle_read(root: str, path: str) needs { Disk } fails { Failed } {
+    let want = as_read(root, path)
+    let out: str = ""
+    let had = false
+    for l in reviewed(root) {
+        if l == want { had = true; continue }
+        let p = std.text.splitn(l, " ", 2)
+        if p.len() == 2 && p[1] != path { out.push("$l\n") }
+    }
+    if !had { out.push("$want\n") }
+    try { std.sys.Fs.write(read_list(root), std.bytes.of_str(out))? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot note it: ${kind.message()}" } }
+}
+
+/// Takes the last commit away and keeps what it changed.
+pub fn uncommit(root: str) -> Step needs { Disk } fails { Failed } {
+    let head = std.text.trim_end(git(root, ["rev-parse", "HEAD"])?).clone()
+    let before = std.text.trim_end(git(root, ["rev-parse", "--verify", "HEAD~1"])?).clone()
+    .Run { go: ["reset", "--soft", before], back: ["reset", "--soft", head] }
+}
+
+pub fn delete_branch(root: str, full: str) -> Step needs { Disk } fails { Failed } {
+    if !full.starts_with("refs/heads/") { fail Failed { why: "Only a branch of this repository is deleted" } }
+    let name = full[11..full.len()].clone()
+    let at = std.text.trim_end(git(root, ["rev-parse", full.clone()])?).clone()
+    .Run { go: ["branch", "-D", name.clone()], back: ["branch", name.clone(), at] }
+}
+
+/// The branch that work starts from, as the remote names it.
+priv fn default_branch(root: str) -> Option<str> needs { Disk } {
+    let full = git(root, ["symbolic-ref", "refs/remotes/origin/HEAD"]) ?? ""
+    let name = std.text.trim_end(full)
+    if name.starts_with("refs/remotes/origin/") { return .Some(name[20..name.len()].clone()) }
+    for n in ["main", "master"] {
+        let got = try git(root, ["rev-parse", "--verify", "-q", "refs/remotes/origin/$n"])
+        if got is .Ok(_) { return .Some(n.clone()) }
+    }
+    .None
+}
+
+/// Fetches, and moves the default branch up where that loses nothing.
+pub fn keep_current(root: str) needs { Disk } {
+    let got = try git(root, ["fetch", "--quiet", "origin"])
+    if got is .Err(_) { return }
+    let name = default_branch(root) ?? return
+    let here = std.text.trim_end(git(root, ["branch", "--show-current"]) ?? "")
+    let _ = try git(root, if here == name { ["merge", "--ff-only", "--quiet", "origin/$name"] } else { ["fetch", "--quiet", "origin", "$name:$name"] })
+}
+
+// GitHub ----------------------------------------------------------------------
+
+@derive(std.Json)
+priv struct Listed { number: u64 = 0, databaseId: u64 = 0, title: str = "", displayTitle: str = "", state: str = "", status: str = "", conclusion: str = "" }
+
+/// The three lists, or one of them.
+pub fn hub(root: str, kind: str) -> Vec<Row> needs { Disk } fails { Failed } {
+    if kind.is_empty() {
+        return [
+            Row { text: "Pull requests", place: .Hub("pr") },
+            Row { text: "Issues", place: .Hub("issue") },
+            Row { text: "Actions runs", place: .Hub("run") },
+        ]
+    }
+    let fields = if kind == "run" { "databaseId,displayTitle,status,conclusion" } else { "number,title,state" }
+    let printed = said_by(root, "gh", [kind.clone(), "list", "--json", fields], 0)?
+    let got = try std.json.decode<Vec<Listed>>(printed)
+    let .Ok(all) = got else { fail Failed { why: "gh said something else than a list" } }
+    let out: Vec<Row> = []
+    for e in all {
+        let id = if kind == "run" { e.databaseId } else { e.number }
+        let how = if kind == "run" { if e.conclusion.is_empty() { e.status.clone() } else { e.conclusion.clone() } } else { e.state.clone() }
+        out.push(Row { text: plain("#$id  ${if kind == "run" { e.displayTitle.clone() } else { e.title.clone() }}  [$how]"), place: .Item { kind: kind.clone(), id: "$id" } })
+    }
+    if out.is_empty() { out.push(Row { text: "None", tone: .Quiet }) }
+    out
+}
+
+pub fn item(root: str, kind: str, id: str) -> Vec<Row> needs { Disk } fails { Failed } {
+    let out: Vec<Row> = []
+    for l in std.text.lines(said_by(root, "gh", [kind.clone(), "view", id.clone()], 0)?) { out.push(Row { text: plain(l) }) }
+    out
+}
+
+/// Asks the agent for a commit message about what is staged.
+pub fn message_for(root: str) -> str needs { Disk } fails { Failed } {
+    let staged = git(root, ["diff", "--cached", "--no-ext-diff", "--no-textconv", "--stat"])?
+    if std.text.trim(staged).is_empty() { fail Failed { why: "Nothing is staged" } }
+    let agent = std.sys.Env.var("CODE_AGENT_BIN") ?? "code-agent"
+    let said = std.text.trim(said_by(root, agent, ["ask", "Write the commit message for the staged changes. Answer with the message only."], 0)?).clone()
+    if said.is_empty() { fail Failed { why: "The agent gave no message" } }
+    said
+}

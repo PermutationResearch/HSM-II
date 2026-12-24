@@ -1,9 +1,10 @@
 // Drives the built program as a person would, in a terminal that `keep` holds.
 // Build both first: (cd ../keep && blood build -o keep) && blood build -o look && node --test
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -38,8 +39,18 @@ const git = (dir, ...args) => execFileSync("git", ["-C", dir, ...args], { env, e
 
 /** The viewer in a terminal of its own. */
 function open(name, ...args) {
+  return start(name, [LOOK, ...args]);
+}
+
+/** The viewer with these in its environment. */
+function openWith(name, extra, ...args) {
+  const set = Object.entries(extra).map(([k, v]) => `${k}=${v}`);
+  return start(name, ["env", ...set, LOOK, ...args]);
+}
+
+function start(name, words) {
   names.push(name);
-  const r = keep("start", name, "--size", "90x20", "--", LOOK, ...args);
+  const r = keep("start", name, "--size", "90x20", "--", ...words);
   assert.equal(r.status, 0, r.stderr);
   const see = (text) => {
     const w = keep("wait", name, "--text", text, "--timeout", "6");
@@ -294,3 +305,376 @@ test("says plainly what is wrong", () => {
   assert.equal(spawnSync(LOOK, [path.join(base, "absent")], { env }).status, 1);
   assert.equal(spawnSync(LOOK, ["a", "b"], { env }).status, 2);
 });
+
+/** Programs of the person's that `look` calls, stood in for by scripts that note their words. */
+function stubs(name, scripts) {
+  const bin = path.join(base, name);
+  mkdirSync(bin, { recursive: true });
+  for (const [program, body] of Object.entries(scripts)) {
+    writeFileSync(path.join(bin, program), `#!/bin/sh\n${body}\n`);
+    chmodSync(path.join(bin, program), 0o755);
+  }
+  return bin;
+}
+
+test("marks what Git says of files, and makes, renames and sorts them", () => {
+  const dir = repo("manage");
+  writeFileSync(path.join(dir, "a.txt"), "changed\n");
+  writeFileSync(path.join(dir, "big.txt"), "x".repeat(500));
+  const w = open("manage", dir);
+  w.see("a.txt  · edited");
+  w.see("big.txt  · new");
+  w.type("N");
+  w.type("made");
+  w.press("enter");
+  w.see("made/");
+  w.type("/a.txt");
+  w.press("enter");
+  w.type("r");
+  w.see("Rename or move to: a.txt");
+  w.press("backspace", "backspace", "backspace", "backspace", "backspace");
+  w.type("made");
+  w.press("enter");
+  w.see("sub/");
+  until(() => existsSync(path.join(dir, "made/a.txt")));
+  w.type("u");
+  w.see("Taken back");
+  assert.equal(readFileSync(path.join(dir, "a.txt"), "utf8"), "changed\n");
+  w.type("oo");
+  w.see("largest first");
+  assert.match(w.screen(), /big\.txt[\s\S]*a\.txt/);
+  w.type("q");
+});
+
+test("finds files by name and lines by pattern, and replaces in them", () => {
+  const dir = repo("find");
+  writeFileSync(path.join(dir, "sub/code.js"), "let apple = 1;\nuse(apple);\n");
+  writeFileSync(path.join(dir, "notes.md"), "an apple\n");
+  const w = open("find", "find", dir);
+  w.see("Open by name");
+  w.type("sbcd");
+  w.press("enter");
+  w.see("sub/code.js");
+  w.press("enter");
+  w.see("use(apple)");
+  w.press("left", "left");
+  w.type("F");
+  w.type("app[l]e -- *.js");
+  w.press("enter");
+  w.see("sub/code.js:2");
+  assert.doesNotMatch(w.screen(), /notes\.md:/);
+  w.type("R");
+  w.type("pear$x");
+  w.press("enter");
+  w.see("Replaced");
+  assert.equal(
+    readFileSync(path.join(dir, "sub/code.js"), "utf8"),
+    "let pear$x = 1;\nuse(pear$x);\n",
+  );
+  assert.equal(readFileSync(path.join(dir, "notes.md"), "utf8"), "an apple\n");
+  w.type("u");
+  w.see("Taken back");
+  assert.match(readFileSync(path.join(dir, "sub/code.js"), "utf8"), /apple/);
+  w.type("q");
+});
+
+test("changes line endings and turns old encodings into UTF-8", () => {
+  const dir = repo("encodings");
+  const file = path.join(dir, "a.txt");
+  writeFileSync(file, "one\ntwo\n");
+  const w = open("encodings", file);
+  w.see("two");
+  w.type("L");
+  w.see("Lines now end with CRLF");
+  assert.equal(readFileSync(file, "utf8"), "one\r\ntwo\r\n");
+  w.type("L");
+  w.see("Lines now end with LF");
+  writeFileSync(file, Buffer.from("caf\xe9\n", "latin1"));
+  w.type("E");
+  w.see("from Latin-1");
+  assert.equal(readFileSync(file, "utf8"), "café\n");
+  w.type("u");
+  w.see("Taken back");
+  assert.deepEqual(readFileSync(file), Buffer.from("caf\xe9\n", "latin1"));
+  w.type("q");
+});
+
+test("hands marked lines of a file or a change to the agent, with where they are", () => {
+  const dir = repo("hand");
+  const file = path.join(dir, "f.txt");
+  writeFileSync(file, "one\ntwo\nthree\n");
+  const bin = stubs("hand-bin", { bterm: `printf '%s' "$3" > "${path.join(base, "handed")}"` });
+  const w = openWith("hand", { HSM_BTERM: path.join(bin, "bterm") }, file);
+  w.see("three");
+  w.type(" ");
+  w.press("down");
+  w.type("  ");
+  w.type("a");
+  w.see("Note for the agent");
+  w.type("why?");
+  w.press("enter");
+  w.see("Sent to the agent");
+  assert.equal(
+    readFileSync(path.join(base, "handed"), "utf8"),
+    `${file}:2-3\n\`\`\`\ntwo\nthree\n\`\`\`\nwhy?\n`,
+  );
+  w.type("q");
+
+  git(dir, "add", "f.txt");
+  git(dir, "commit", "-qm", "f");
+  writeFileSync(file, "one\ntwo\n3\n");
+  const c = openWith("hand-diff", { HSM_BTERM: path.join(bin, "bterm") }, "changes", dir);
+  c.see("f.txt");
+  c.press("enter");
+  c.see("+3");
+  c.type("/+3");
+  c.press("enter");
+  c.type("a");
+  c.press("enter");
+  c.see("Sent to the agent");
+  assert.equal(readFileSync(path.join(base, "handed"), "utf8"), `${file}:3\n\`\`\`\n+3\n\`\`\`\n`);
+  c.type("q");
+});
+
+test("takes back a commit, a deleted branch and a stash, and undoes each", () => {
+  const dir = repo("takeback");
+  git(dir, "branch", "side");
+  writeFileSync(path.join(dir, "a.txt"), "second\n");
+  git(dir, "commit", "-qam", "Second words");
+  const head = git(dir, "rev-parse", "HEAD");
+  const w = open("takeback", "changes", dir);
+  w.see("Nothing has changed");
+  w.type("l");
+  w.see("Second words");
+  w.type("z");
+  w.see("Take the last commit back");
+  w.type("y");
+  until(() => git(dir, "rev-parse", "HEAD") !== head);
+  assert.equal(git(dir, "diff", "--cached", "--name-only"), "a.txt\n");
+  w.type("u");
+  w.see("Taken back");
+  assert.equal(git(dir, "rev-parse", "HEAD"), head);
+  w.press("left");
+  w.see("Nothing has changed");
+
+  writeFileSync(path.join(dir, "a.txt"), "dirty\n");
+  w.see("edited");
+  w.type("z");
+  w.see("Nothing has changed");
+  w.type("u");
+  w.see("Taken back");
+  assert.equal(readFileSync(path.join(dir, "a.txt"), "utf8"), "dirty\n");
+  git(dir, "checkout", "-q", "a.txt");
+
+  w.type("b");
+  w.see("side");
+  w.type("/side");
+  w.press("enter");
+  w.type("d");
+  w.see("Delete side?");
+  w.type("y");
+  until(() => !git(dir, "branch").includes("side"));
+  w.type("u");
+  w.see("Taken back");
+  assert.match(git(dir, "branch"), /side/);
+  w.type("q");
+});
+
+test("reviews what a branch has, and remembers the files that were read", () => {
+  const dir = repo("review");
+  const first = git(dir, "branch", "--show-current").trim();
+  git(dir, "switch", "-qc", "work");
+  writeFileSync(path.join(dir, "a.txt"), "reviewed\n");
+  writeFileSync(path.join(dir, "new.txt"), "new\n");
+  git(dir, "add", "-A");
+  git(dir, "commit", "-qm", "Work");
+  const w = open("review", "changes", dir);
+  w.see("Nothing has changed");
+  w.type("b");
+  w.see(first);
+  w.type(`/${first}`);
+  w.press("enter");
+  w.type("v");
+  w.see("M  a.txt");
+  w.see("A  new.txt");
+  w.type("v");
+  w.see("✓ M  a.txt");
+  w.press("up", "enter");
+  w.see("+reviewed");
+  w.press("left");
+  // A file that has changed since is to be read again.
+  writeFileSync(path.join(dir, "a.txt"), "again\n");
+  w.press("left");
+  w.see(first);
+  w.type("v");
+  w.see("  M  a.txt");
+  w.type("q");
+});
+
+test("commits with the agent's message, opens the difftool and fetches on its own", () => {
+  const dir = repo("assist");
+  const origin = path.join(base, "assist-origin");
+  execFileSync("git", ["clone", "-q", "--bare", dir, origin], { env });
+  git(dir, "remote", "add", "origin", origin);
+  git(dir, "fetch", "-q", "origin");
+  git(dir, "switch", "-qc", "topic");
+  // Somebody else moves the default branch on the remote.
+  const main = git(dir, "for-each-ref", "--format=%(refname:short)", "refs/heads")
+    .split("\n")
+    .find((b) => b && b !== "topic");
+  const other = path.join(base, "assist-other");
+  execFileSync("git", ["clone", "-q", origin, other], { env });
+  writeFileSync(path.join(other, "theirs.txt"), "theirs\n");
+  git(other, "add", "-A");
+  git(other, "-c", "user.name=O", "-c", "user.email=o@example.invalid", "commit", "-qm", "Theirs");
+  git(other, "push", "-q", "origin", "HEAD");
+
+  writeFileSync(path.join(dir, "a.txt"), "staged\n");
+  git(dir, "add", "a.txt");
+  writeFileSync(path.join(dir, "sub/b.txt"), "deeper\n");
+  const bin = stubs("assist-bin", { agent: 'echo "Say what changed"' });
+  git(dir, "config", "diff.tool", "noted");
+  git(dir, "config", "difftool.noted.cmd", `cp "$REMOTE" "${path.join(base, "difftool")}"`);
+  const w = openWith(
+    "assist",
+    {
+      CODE_AGENT_BIN: path.join(bin, "agent"),
+      EDITOR: "true",
+      GIT_EDITOR: "true",
+      LOOK_AUTO_FETCH: "1",
+    },
+    "changes",
+    dir,
+  );
+  w.see("sub/b.txt");
+  until(() => git(dir, "rev-parse", main) === git(origin, "rev-parse", main));
+  w.type("/sub/b.txt");
+  w.press("enter");
+  w.type("d");
+  until(() => existsSync(path.join(base, "difftool")));
+  assert.equal(readFileSync(path.join(base, "difftool"), "utf8"), "deeper\n");
+  w.see("sub/b.txt");
+  w.type("M");
+  until(() => git(dir, "log", "-1", "--format=%s") === "Say what changed\n");
+  w.type("q");
+});
+
+test("shows pull requests, issues and runs, and merges, comments and reruns", () => {
+  const dir = repo("hub");
+  const calls = path.join(base, "gh-calls");
+  const bin = stubs("hub-bin", {
+    gh: `echo "$*" >> "${calls}"
+case "$1 $2" in
+"pr list") echo '[{"number":7,"title":"Add pears","state":"OPEN"}]' ;;
+"run list") echo '[{"databaseId":99,"displayTitle":"CI","status":"completed","conclusion":"failure"}]' ;;
+"pr view") echo "body-of-seven" ;;
+"run view") echo "log-of-run" ;;
+esac`,
+  });
+  const w = openWith("hub", { PATH: `${bin}:${process.env.PATH}` }, "changes", dir);
+  w.see("Nothing has changed");
+  w.type("h");
+  w.see("Pull requests");
+  w.press("enter");
+  w.see("#7  Add pears  [OPEN]");
+  w.press("enter");
+  w.see("body-of-seven");
+  w.type("c");
+  w.type("looks good");
+  w.press("enter");
+  w.see("Commented");
+  w.type("m");
+  w.see("Merge this pull request?");
+  w.type("y");
+  w.see("Merged");
+  w.press("left", "left");
+  w.see("Actions runs");
+  w.type("/Actions");
+  w.press("enter", "enter");
+  w.see("#99  CI  [failure]");
+  w.press("enter");
+  w.see("log-of-run");
+  w.type("r");
+  w.type("y");
+  w.see("Started again");
+  const said = readFileSync(calls, "utf8");
+  for (const c of ["pr comment 7 --body looks good", "pr merge 7 --merge", "run rerun 99"])
+    assert.ok(said.includes(c), `${c} in\n${said}`);
+  w.type("q");
+});
+
+test("lists processes and ends one after a yes", () => {
+  const child = spawn("sleep", ["6543"]);
+  const w = open("procs", "processes");
+  w.see("Processes");
+  w.type("/sleep 6543");
+  w.press("enter");
+  w.type("x");
+  w.see(`End process ${child.pid}?`);
+  w.type("y");
+  w.see(`Ended ${child.pid}`);
+  w.type("q");
+  child.kill();
+});
+
+test("shows a task list as cards, ticks them and adds one", () => {
+  const file = path.join(base, "TODO.md");
+  writeFileSync(file, "## Now\n- [ ] paint\n- [x] plan\n## Later\n");
+  const w = open("board", "board", file);
+  w.see("☐ paint");
+  w.see("☑ plan");
+  w.press("down");
+  w.type(" ");
+  w.see("☑ paint");
+  w.type("a");
+  w.type("sand");
+  w.press("enter");
+  w.see("☐ sand");
+  assert.equal(
+    readFileSync(file, "utf8"),
+    "## Now\n- [x] paint\n- [ ] sand\n- [x] plan\n## Later\n",
+  );
+  w.type("u");
+  w.see("Taken back");
+  w.type("q");
+});
+
+test("browses a database and records, and asks them things", () => {
+  const db = path.join(base, "shop.db");
+  execFileSync("sqlite3", [
+    db,
+    "create table fruit(name, n); insert into fruit values('pear', 3);",
+  ]);
+  const w = open("db", "db", db);
+  w.see("fruit");
+  w.press("enter");
+  w.see("pear");
+  w.press("left");
+  w.type(":");
+  w.type("select n * 14 from fruit");
+  w.press("enter");
+  w.see("42");
+  w.type("q");
+
+  const file = path.join(base, "log.jsonl");
+  writeFileSync(file, '{"a":{"b":1}}\n{"a":{"b":2}}\n');
+  const r = open("records", file);
+  r.see('1  {"a":{"b":1}}');
+  r.press("down", "enter");
+  r.see('"b": 2');
+  r.press("left");
+  r.type(":");
+  r.type(".a.b + 40");
+  r.press("enter");
+  r.see("41");
+  r.see("42");
+  r.type("q");
+});
+
+function until(done) {
+  const end = Date.now() + 8000;
+  while (!done()) {
+    assert.ok(Date.now() < end, `did not happen: ${done}`);
+    spawnSync("sleep", ["0.05"]);
+  }
+}

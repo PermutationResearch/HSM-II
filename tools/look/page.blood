@@ -9,7 +9,17 @@ pub enum Part { Staged, Changed, New }
 
 /// Where a page or a row leads.
 @derive(Eq, Show)
-pub enum Place { Nowhere, Folder(str), File(str), Changes, Diff { path: str, part: Part }, Log, Commit(str), Branches, Branch(str) }
+pub enum Place {
+    Nowhere, Folder(str), File(str), Changes, Diff { path: str, part: Part }, Log, Commit(str), Branches, Branch(str),
+    /// A line of a file.
+    At { path: str, line: u64 },
+    /// Files whose names, or lines that, fit what was asked.
+    Names(str), Matches(str),
+    Review(str), Range { base: str, path: str },
+    /// The lists of GitHub and one thing of them.
+    Hub(str), Item { kind: str, id: str },
+    Processes, Proc(u64), Board(str), Db(str), Table { db: str, name: str }, Records(str),
+}
 
 @derive(Eq, Show)
 pub struct Row { pub text: str, pub tone: Tone = .Plain, pub place: Place = .Nowhere, pub marked: bool = false }
@@ -29,7 +39,11 @@ pub enum Key { Up, Down, PageUp, PageDown, Home, End, Enter, Back, Char(str), Ru
 
 /// What is typed at the bottom, and what for.
 @derive(Eq, Show, Copy)
-pub enum Asking { Nothing, Find, Discard, NewBranch }
+pub enum Asking {
+    Nothing, Find, Discard, NewBranch,
+    /// Words for `then`, or a yes to it.
+    Say, Sure,
+}
 
 pub struct State {
     /// The last one is shown.
@@ -39,6 +53,10 @@ pub struct State {
     pub said: str = ""
     pub asking: Asking = .Nothing
     pub words: str = ""
+    /// The question at the bottom, what its answer does, and to what.
+    pub label: str = ""
+    pub then: str = ""
+    pub about: str = ""
     /// What a yes would discard.
     pub pending: Vec<Step> = []
     /// How to take back the changes made here, the last one first out.
@@ -188,10 +206,10 @@ pub fn draw(s: State) -> str {
         let at = p.top + i
         if at >= p.rows.len() { line(mut out, s.width, i + 2, "", ""); continue }
         let r: view Row = p.rows[at]
-        let mark = if r.marked { "▌" } else if p.place is .Diff { .. } && !p.text { " " } else { "" }
+        let mark = if r.marked { "▌" } else if (p.place is .Diff { .. } || p.place is .File(_)) && !p.text { " " } else { "" }
         line(mut out, s.width, i + 2, "${color(r.tone)}${if !p.text && at == p.at { "\u{1b}[7m" } else { "" }}", "$mark${r.text}")
     }
-    let foot = if s.asking == .Find { "/${s.words}▏" } else if s.asking == .NewBranch { "New branch: ${s.words}▏" } else if !s.said.is_empty() { plain(s.said) } else { help(p) }
+    let foot = if s.asking == .Say { "${s.label}: ${s.words}▏" } else if s.asking == .Sure { "${s.label}?  y does it" } else if s.asking == .Find { "/${s.words}▏" } else if s.asking == .NewBranch { "New branch: ${s.words}▏" } else if !s.said.is_empty() { plain(s.said) } else { help(p) }
     line(mut out, s.width, s.height, if s.asking != .Nothing || !s.said.is_empty() { "\u{1b}[33m" } else { "\u{1b}[2m" }, foot)
     out.push("\u{1b}[?2026l")
     out
@@ -199,11 +217,22 @@ pub fn draw(s: State) -> str {
 
 priv fn help(p: Page) -> str {
     match p.place {
-        .Changes => "↩ show   s stage or unstage   x discard   u undo   c commit   b branches   l log   q quit",
-        .Diff { part, .. } if !p.text => if part == .Staged { "space mark   s unstage marked or hunk   u undo   ← back   e edit" } else { "space mark   s stage marked or hunk   x discard   u undo   ← back   e edit" },
-        .Branches => "↩ switch   a new branch   ← back   / find   q quit",
-        .Folder(_) => "↩ open   ← up   e edit   g changes   . hidden files   / find   q quit",
-        .File(_) | .Diff { .. } => "↑↓ scroll   ← back   e edit   / find   n next   q quit",
+        .Changes => "↩ show   s stage   x discard   u undo   c commit   M agent's message   z stash   d difftool   h GitHub",
+        .Diff { part, .. } if !p.text => if part == .Staged { "space mark   s unstage marked or hunk   a to agent   u undo   ← back" } else { "space mark   s stage marked or hunk   x discard   a to agent   ← back" },
+        .Branches => "↩ switch   a new branch   v review against   d delete   ← back   q quit",
+        .Folder(_) => "↩ open   ← up   e edit   N folder   r rename   o sort   f by name   F search   g changes",
+        .File(_) if !p.text => "space mark   a to agent   ← back",
+        .File(_) | .Diff { .. } | .Range { .. } => "↑↓ scroll   space mark lines   a to agent   e edit   L line ends   E UTF-8   ← back",
+        .Matches(_) => "↩ show   R replace in these files   ← back   q quit",
+        .Review(_) => "↩ show   v mark as read   ← back   q quit",
+        .Log => "↩ show   z take the last commit back   ← back   q quit",
+        .Commit(_) => "a ask the agent to explain   ← back   q quit",
+        .Hub(kind) if !kind.is_empty() => "↩ show   ← back   q quit",
+        .Item { kind, .. } => if kind == "pr" { "m merge   c comment   ← back" } else if kind == "issue" { "c comment   ← back" } else { "r run again   ← back" },
+        .Processes => "x end the process   ← back   q quit",
+        .Board(_) => "space done or not   a new card   e edit   q quit",
+        .Db(_) | .Table { .. } => "↩ show   : SQL   ← back   q quit",
+        .Records(_) => "↩ show the record   : jq filter   e edit   ← back   q quit",
         _ => "↩ show   ← back   / find   n next   q quit",
     }
 }

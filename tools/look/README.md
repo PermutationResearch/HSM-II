@@ -6,6 +6,10 @@ with ⌘⇧F (files) and ⌘⇧G (changes); it works in any other terminal too.
     look [FOLDER]           what is in a folder
     look FILE               read a file
     look changes [FOLDER]   what has changed in its Git repository
+    look find [FOLDER]      open a file by its name
+    look processes          what runs on this machine, the busiest first
+    look board FILE         a Markdown task list as cards
+    look db FILE            an SQLite database, through `sqlite3`
 
 Arrows, Page Up and Down, the wheel, a click to choose and a second to open. The
 line at the bottom names the other keys: `e` opens your editor (`VISUAL`,
@@ -21,6 +25,28 @@ In the changes of a file, `space` marks lines and `s` stages (or unstages) the
 marked ones, or the whole hunk under the cursor when none is marked. `x`
 discards a file or those lines, only after you answer `y`. `u` takes back the
 last of these changes and `U` makes it again, for as long as `look` stays open.
+
+In a folder, files that Git sees as changed say so. `N` makes a folder, `r`
+renames or moves, `o` sorts by name, newest or largest, `f` finds a file by
+letters of its path, and `F` searches the lines under the folder (`PATTERN --
+*.js` keeps to such names); `R` then replaces in the files found, writing the
+new text as it is. `L` changes line endings and `E` turns UTF-16 or Latin-1 into
+UTF-8. `u` takes each of these back.
+
+`space` marks lines of a file or a change and `a` hands them, with their path,
+line numbers and your note, to the agent's prompt (inside Blood Terminal). On a
+commit, `a` asks the agent to explain it.
+
+In the changes, `M` commits with a message the agent writes, which you edit
+first; `z` stashes; `d` opens `git difftool`; `h` shows the pull requests, issues
+and Actions runs that `gh` tells of, where `c` comments, `m` merges and `r` runs
+again. In the log, `z` takes the last commit back and keeps its changes. In the
+branches, `d` deletes one and `v` reviews what HEAD has against it: `v` there
+marks a file read until it changes. With `LOOK_AUTO_FETCH=SECONDS` it fetches
+and moves the default branch up where that loses nothing.
+
+A file of JSON lines (`.jsonl`) lists its records; Enter shows one and `:` puts
+a `jq` filter to the file. In a database, `:` runs the SQL you write.
 
 It shows text without colors for the language, up to 8 MB. What a file or
 its name holds cannot steer the terminal, and showing a change starts no program

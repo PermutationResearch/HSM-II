@@ -8,7 +8,10 @@ here=$(cd "$(dirname "$0")" && pwd)
 export HSM_TERM_WORK=${HSM_TERM_WORK:-$HOME/tw}
 
 # The terminal starts commands through zsh, as on a Mac.
-command -v zsh >/dev/null || { sudo apt-get update >/dev/null && sudo apt-get install -y zsh >/dev/null; }
+# `look` reads databases and records with these, as a Mac has them already.
+for p in zsh sqlite3 jq perl; do
+  command -v $p >/dev/null || { sudo apt-get update >/dev/null && sudo apt-get install -y $p >/dev/null; }
+done
 
 # Debian keeps some kernel headers behind links, which Blood refuses.
 for l in $(find /usr/include -type l); do

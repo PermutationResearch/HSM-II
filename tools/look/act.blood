@@ -10,6 +10,12 @@ pub enum Step {
     Unstage(str),
     Delete(str),
     Write { path: str, bytes: Vec<u8> },
+    /// Git commands that do something and take it back.
+    Run { go: Vec<str>, back: Vec<str> },
+    Move { from: str, to: str },
+    MakeFolder(str),
+    RemoveFolder(str),
+    Many(Vec<Step>),
 }
 
 /// The patch that holds only the changed lines of `diff` whose numbers are in
@@ -75,6 +81,11 @@ pub fn undone_by(step: Step) -> Step {
         .Unstage(p) => .Stage(p.clone()),
         .Delete(p) => .Write { path: p.clone(), bytes: [] },
         .Write { path, .. } => .Delete(path.clone()),
+        .Run { go, back } => .Run { go: back.clone(), back: go.clone() },
+        .Move { from, to } => .Move { from: to.clone(), to: from.clone() },
+        .MakeFolder(p) => .RemoveFolder(p.clone()),
+        .RemoveFolder(p) => .MakeFolder(p.clone()),
+        .Many(all) => .Many(all.clone()),
     }
 }
 
@@ -92,7 +103,25 @@ pub fn apply(root: str, step: Step) -> Step needs { Disk } fails { Failed } {
             for b in bytes.view_of() { held.push(b) }
             back = .Write { path: p.clone(), bytes: held }
         },
-        .Write { path, bytes } => try { std.sys.Fs.write(std.path.join(root, path), bytes)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "$path: ${kind.message()}" } },
+        .Run { go, .. } => { let _ = git(root, go.view_of())? },
+        .Move { from, to } => {
+            if std.sys.Fs.exists(to) ?? true { fail Failed { why: "${plain(to)} is there already" } }
+            try { std.sys.Fs.rename(from, to)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "${plain(from)}: ${kind.message()}" } }
+        },
+        .MakeFolder(p) => try { std.sys.Fs.create_dir(p)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "${plain(p)}: ${kind.message()}" } },
+        // Only one that is empty goes.
+        .RemoveFolder(p) => { let _ = said_by("/", "rmdir", [p.clone()], 0)? },
+        .Many(all) => {
+            let undo: Vec<Step> = []
+            for one in all { undo.push(apply(root, one.clone())?) }
+            back = .Many(undo)
+        },
+        .Write { path, bytes } => {
+            // What a write replaces is kept, to be written back.
+            let full = std.path.join(root, path)
+            if std.sys.Fs.exists(full) ?? false { back = .Write { path: path.clone(), bytes: read_bytes(full)? } }
+            try { std.sys.Fs.write(full, bytes)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "$path: ${kind.message()}" } }
+        },
         .Patch { text, index, reverse } => {
             let held = std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "look-${std.sys.Clock.wall().ns}.patch")
             try { std.sys.Fs.write(held, std.bytes.of_str(text))? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "$held: ${kind.message()}" } }
