@@ -1,0 +1,91 @@
+// omp's words for a few commands and flags.
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import { BIN, PTY, lab } from "./chat-bench.mjs";
+
+const run = (l, ...words) =>
+  spawnSync(BIN, words, { env: l.env, cwd: l.src, encoding: "utf8", input: "" });
+
+/** How often the working line was drawn while one answer took two seconds. */
+async function frames(t, ...flags) {
+  const slow = () => new Promise((done) => setTimeout(done, 2000));
+  const l = await lab(t, [{ say: "DONE-NOW", meanwhile: slow }]);
+  const keys = JSON.stringify([
+    ["/help", "hi\r"],
+    ["DONE-NOW", "/quit\r"],
+  ]);
+  const words = ["chat", l.src, "--model", "m", "--url", l.url, ...flags];
+  const child = spawn("python3", ["-c", PTY, keys, BIN, ...words], {
+    env: { ...l.env, TERM: "xterm-256color" },
+  });
+  t.after(() => child.kill());
+  let out = "";
+  child.stdout.setEncoding("utf8").on("data", (d) => (out += d));
+  await new Promise((done) => child.on("close", done));
+  assert.match(out, /DONE-NOW/);
+  return out.split("\r\u001b[2K").length - 1;
+}
+
+test("--spinner-interval and --max-fps set how often the working line is drawn", async (t) => {
+  const usual = await frames(t);
+  const still = await frames(t, "--spinner-interval", "0");
+  const slow = await frames(t, "--max-fps", "2");
+  assert.ok(usual > 12, `usual ${usual}`);
+  assert.ok(still < usual / 3, `still ${still} of ${usual}`);
+  assert.ok(slow < usual / 2, `slow ${slow} of ${usual}`);
+});
+
+test("--alias writes a shortcut for a profile into the shell's start file", async (t) => {
+  const l = await lab(t);
+  l.env.HOME = join(l.root, "home");
+  l.env.SHELL = "/bin/zsh";
+  mkdirSync(l.env.HOME);
+  writeFileSync(join(l.env.HOME, ".zshrc"), "# mine\n");
+  const r = run(l, "--alias", "work", "--profile=deep");
+  assert.equal(r.status, 0, r.stderr);
+  const rc = readFileSync(join(l.env.HOME, ".zshrc"), "utf8");
+  assert.match(rc, /^# mine\n/);
+  assert.match(rc, /\nalias work='"[^"]*agent" chat --profile=deep'\n/);
+  assert.notEqual(run(l, "--alias", "work", "--profile", "deep").status, 0);
+  assert.notEqual(run(l, "--alias", "a b", "--profile", "deep").status, 0);
+  assert.notEqual(run(l, "--alias", "other").status, 0);
+});
+
+test("anonymize -o writes into the folder named", async (t) => {
+  const l = await lab(t, [{ say: "ok" }]);
+  await l.pipe("hi\n");
+  const out = join(l.root, "shared");
+  const r = run(l, "anonymize", "-o", out);
+  assert.equal(r.status, 0, r.stderr);
+  const [file] = readdirSync(out);
+  assert.match(file, /\.json$/);
+  assert.ok(existsSync(join(out, file)));
+});
+
+test("update --canary and --stable choose the channel and keep it", async (t) => {
+  const l = await lab(t);
+  const empty = join(l.root, "empty");
+  mkdirSync(empty);
+  const config = () =>
+    JSON.parse(readFileSync(join(l.env.AGENT_CONFIG, "config.json"), "utf8")).update.channel;
+  run(l, "update", empty, "--canary", "-c");
+  assert.equal(config(), "canary");
+  run(l, "update", empty, "--stable", "-c");
+  assert.equal(config(), "stable");
+});
+
+test("ps takes omp's short flags", async (t) => {
+  const l = await lab(t);
+  for (const words of [
+    ["ps", "-a", "-j"],
+    ["ps", "list", "-j"],
+  ]) {
+    const r = run(l, ...words);
+    assert.equal(r.status, 0, r.stderr);
+  }
+  const r = run(l, "ps", "logs", "nothing", "-f", "-n", "5");
+  assert.doesNotMatch(r.stderr, /unexpected|Usage/);
+});

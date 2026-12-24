@@ -392,6 +392,17 @@ priv enum Command {
         from: str = "",
         @cli.Command(short: "c", help: "Only say what there is")
         check: bool = false,
+        @cli.Command(help: "Follow releases only, from now on")
+        stable: bool = false,
+        @cli.Command(help: "Follow the newest, releases to try out too, from now on")
+        canary: bool = false,
+        @cli.Command(short: "l", help: "Update the packs that were added, not the program")
+        plugins: bool = false,
+    },
+    /// omp's `--alias`: adds `alias NAME` for a profile to the shell's start file.
+    Shortcut {
+        name: str,
+        profile: str = "",
     },
     /// Print what a shell needs to complete our commands: bash, zsh or fish.
     Completions {
@@ -1127,7 +1138,8 @@ priv fn run(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.S
         .Ssh { what, host } => manage_hosts(what, host)?,
         .Schedule { what, name, say, dir, every, at } => schedule(what, name, say, dir, every, at, me)?,
         .Setup => setup()?,
-        .Update { from, check } => update(from, check, me)?,
+        .Update { from, check, stable, canary, plugins } => start_update_as(from, check, stable, canary, plugins, me)?,
+        .Shortcut { name, profile } => start_shortcut(name, profile, me)?,
         .Completions { shell } => {
             let kind: cli.Shell = match shell { "bash" => .Bash, "zsh" => .Zsh, "fish" => .Fish, _ => fail Failed { why: "it is agent completions bash, zsh or fish" } }
             std.sys.Stdio.write_out(cli.complete(cli.describe<Cli>("agent"), kind))?
