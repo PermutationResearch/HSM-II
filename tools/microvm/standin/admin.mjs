@@ -814,6 +814,20 @@ await step(
     const both = "autoPauseMemory=false cannot be combined with autoResume";
     const flags = { autoPause: true, autoPauseMemory: false, autoResume: { enabled: true } };
     await no(400, both, "POST", "/sandboxes", { ...base, ...flags });
+    const missing = "template 'none-such' not found";
+    await no(404, missing, "POST", "/sandboxes", { templateID: "none-such" });
+    // A template's size is checked as vibemon checks it.
+    for (const [message, size] of [
+      ["CPU count must be at least 1", { cpuCount: 0 }],
+      ["CPU count must be 1 or an even number", { cpuCount: 3 }],
+      ["CPU count exceeds team limits (8)", { cpuCount: 16 }],
+      ["Memory must be at least 128 MiB", { memoryMB: 64 }],
+      ["Memory must be divisible by 2", { memoryMB: 129 }],
+      ["Memory exceeds team limits (8192 MiB)", { memoryMB: 16_384 }],
+      ["Minimum free disk exceeds team limits (20480 MiB)", { minFreeDiskMB: 30_000 }],
+    ]) {
+      await no(400, message, "POST", "/v3/templates", { name: "sized", ...size });
+    }
     // Names: E2B's older clients add the client's; others are no name at all.
     assert.equal((await detail(`${id}-local`)).sandboxID, id);
     await no(400, "Invalid sandbox ID", "GET", "/sandboxes/no.name");

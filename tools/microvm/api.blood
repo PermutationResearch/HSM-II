@@ -321,12 +321,12 @@ priv fn tag_key(key: str) -> str { std.text.replace(std.text.replace(key, "%", "
 
 /// What a template name stands for: a snapshot, or else an image.
 priv fn template_of(name: str) -> (Option<str>, Option<str>) needs { Stay } fails { Wrong, Refused, std.sys.IoError } {
-    let real = usable_template(name)? ?? fail missing("there is no template $name")
+    let real = usable_template(name)? ?? fail missing("template '$name' not found")
     if good_name(real) && there(std.path.join(snapshots(), real)) { return (.Some(real), .None) }
     if good_name(real) && there(std.path.join(images(), real)) { return (.None, .Some(real)) }
     // One that another Mac published is brought when it is first asked for.
     if fetch_published(real)? { return (.None, .Some(real)) }
-    fail missing(if builtin_recipe(real).is_empty() { "there is no template $name" } else { "there is no template $name yet; build it with: microvm template $name" })
+    fail missing(if builtin_recipe(real).is_empty() { "template '$name' not found" } else { "there is no template $name yet; build it with: microvm template $name" })
 }
 
 priv fn too_many(most: u64) -> str { "you have reached the maximum number of concurrent E2B sandboxes ($most). If you need more, please visit 'https://e2b.dev/docs/billing'" }

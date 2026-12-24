@@ -2,7 +2,7 @@
 namespace microvm
 
 @derive(std.Json)
-priv struct NewTemplate { name: str = "", alias: str = "", cpuCount: Option<u32> = .None, memoryMB: Option<u64> = .None }
+priv struct NewTemplate { name: str = "", alias: str = "", cpuCount: Option<i64> = .None, memoryMB: Option<i64> = .None, minFreeDiskMB: Option<i64> = .None }
 
 @derive(std.Json)
 priv struct Announced { templateID: str, buildID: str, @std.Json(rename: "public") isPublic: bool = false, names: Vec<str>, tags: Vec<str>, aliases: Vec<str> }
@@ -114,12 +114,39 @@ priv fn announce(mut c: Conn) -> Reply needs { Serving } fails { Wrong, Refused,
         t.team = current_team()
     }
     t.updatedAt = time_text()
-    if ask.cpuCount is .Some(n) { if n < 1u32 || n > 16u32 { fail wrong("cpuCount is 1 to 16") }; t.cpuCount = n }
-    if ask.memoryMB is .Some(n) { if n < 128u64 || n > 65_536u64 { fail wrong("memoryMB is 128 to 65536") }; t.memoryMB = n }
+    size_template(mut t, ask.cpuCount, ask.memoryMB)?
+    if ask.minFreeDiskMB is .Some(n) {
+        let own = team_of(current_team()).maxDiskMB
+        let most: i64 = if own > 0u64 { own.to_i64() } else { 20_480i64 }
+        if n < 0i64 { fail wrong("Minimum free disk must not be negative") }
+        if n > most { fail wrong("Minimum free disk exceeds team limits ($most MiB)") }
+    }
     t.builds.push(id.clone())
     if !tag.is_empty() { tag_template(mut t, tag, name) }
     note_template(held, t)?
     json_reply(202u16, Announced { templateID: name.clone(), buildID: id, names: [name.clone()], tags: if tag.is_empty() { [] } else { [tag.clone()] }, aliases: [name.clone()] })
+}
+
+/// The size of a template's machines, as vibemon takes it: 2 CPUs and 1024 MiB
+/// where none is said, and up to what the team may have, 8 CPUs and 8192 MiB
+/// where it has no limit of its own.
+priv fn size_template(mut t: Template, cpus: Option<i64>, memory: Option<i64>) needs { Stay } fails { Wrong } {
+    let team = team_of(current_team())
+    let most_cpus: i64 = if team.maxVcpus > 0u64 { team.maxVcpus.to_i64() } else { 8i64 }
+    let most_memory: i64 = if team.maxMemoryMB > 0u64 { team.maxMemoryMB.to_i64() } else { 8192i64 }
+    if cpus is .Some(n) {
+        if n < 1i64 { fail wrong("CPU count must be at least 1") }
+        if n != 1i64 && n % 2i64 != 0i64 { fail wrong("CPU count must be 1 or an even number") }
+        if n > 32i64 { fail wrong("CPU count cannot be greater than 32") }
+        if n > most_cpus { fail wrong("CPU count exceeds team limits ($most_cpus)") }
+        t.cpuCount = n.to_u64().to_u32()
+    } else if t.cpuCount == 0u32 { t.cpuCount = std.num.min(2i64, most_cpus).to_u64().to_u32() }
+    if memory is .Some(n) {
+        if n < 128i64 { fail wrong("Memory must be at least 128 MiB") }
+        if n % 2i64 != 0i64 { fail wrong("Memory must be divisible by 2") }
+        if n > most_memory { fail wrong("Memory exceeds team limits ($most_memory MiB)") }
+        t.memoryMB = n.to_u64()
+    } else if t.memoryMB == 0u64 { t.memoryMB = std.num.max(std.num.min(1024i64, most_memory), 128i64).to_u64() }
 }
 
 priv fn tag_template(mut t: Template, tag: str, target: str) needs { std.sys.Clock } {
