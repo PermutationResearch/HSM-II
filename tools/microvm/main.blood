@@ -477,14 +477,19 @@ priv fn made_ready(image: str, name: str, start: str, ready: str, me: str, guard
     let o = Order { words: ["/bin/sh", "-c", start.clone()], folder: place.clone() }
     o.detached = true
     let _ = exec(machine, o, false, 0u32, me)?
-    for _i in 0..600 {
-        if exec(machine, Order { words: ["/bin/sh", "-c", ready.clone()], folder: place.clone() }, false, 60u32, me)? == 0u8 { snapshot(machine, name, me)?; return }
+    // As vibemon waits: every two seconds for up to ten minutes, and 20 seconds
+    // for a service of which nothing says when it is ready.
+    let check = if std.text.trim(ready).is_empty() { "sleep 20" } else { ready.clone() }
+    let until = std.sys.Clock.wall().ns + 600_000_000_000i64
+    while std.sys.Clock.wall().ns < until {
+        if exec(machine, Order { words: ["/bin/sh", "-c", check.clone()], folder: place.clone() }, false, 600u32, me)? == 0u8 { snapshot(machine, name, me)?; return }
         for j in jobs_of(machine)? {
-            if j.over { let _ = logs(machine, j.id, false)?; fail Refused { why: "$start ended with ${j.code} before it was ready; its image is there" } }
+            // One that ends well has done what it was for, such as starting a daemon.
+            if j.over && j.code != 0 { let _ = logs(machine, j.id, false)?; fail Refused { why: "$start ended with ${j.code} before it was ready; its image is there" } }
         }
-        std.sys.Clock.sleep(std.time.millis(500))
+        std.sys.Clock.sleep(std.time.millis(2000))
     }
-    fail Refused { why: "it was not ready after five minutes; its image is there" }
+    fail Refused { why: "it was not ready after ten minutes; its image is there" }
 }
 
 priv fn run(command: Command) -> u8 needs { Serving, std.sys.Dns } fails { Refused, std.sys.IoError } {

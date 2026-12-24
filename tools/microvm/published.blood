@@ -39,6 +39,13 @@ pub fn snapshot_disk(name: str, as_name: str, me: str) needs { Stay, std.sys.Tty
     place(whole, to)?
 }
 
+/// The machine whose disk the image `name` is, if it was made that way.
+pub fn disk_snapshot_of(name: str) -> Option<str> needs { Stay } {
+    let found = image_in(std.path.join(images(), name))
+    let .Some(i) = found else { return .None }
+    if i.of.starts_with("the disk of ") { .Some(i.of[12..i.of.len()].clone()) } else { .None }
+}
+
 /// Sends an image of the operator's to the store.
 pub fn publish(name: str) needs { Stay } fails { Refused, std.sys.IoError } {
     let st = the_store()?

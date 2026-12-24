@@ -160,6 +160,17 @@ priv struct Detail {
 @derive(std.Json)
 priv struct Snapshot { snapshotID: str, names: Vec<str> }
 
+priv fn out_has(all: Vec<Snapshot>, name: str) -> bool {
+    for one in all { if one.snapshotID == name { return true } }
+    false
+}
+
+/// The sandbox that a saved machine was made from, as far as it was noted.
+priv fn source_of(name: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    let read: Option<str> = try std.sys.Fs.read_text(std.path.join(std.path.join(snapshots(), name), "source"))
+    read ?? ""
+}
+
 priv fn domain_of(s: Server) -> str { s.domain.clone() }
 
 pub fn rfc(seconds: i64) -> str { std.time.format_rfc3339(std.time.Timestamp { ns: seconds * 1_000_000_000 }) }
@@ -637,9 +648,12 @@ priv fn sandbox_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Repl
         "fork" => return fork_reply(s, id, ask, life)?,
         "snapshots" => {
             awake(l)?
-            let name = match ask.name { .Some(n) => snapshot_name(n), .None => new_id("snap") }
-            if ask.memory ?? true { snapshot(id, name, s.me)? } else { snapshot_disk(id, name, s.me)? }
-            return json_reply(201u16, Snapshot { snapshotID: name.clone(), names: [name.clone()] })
+            let name = match ask.name { .Some(n) => snapshot_name(checked_name(n)?), .None => new_id("snap") }
+            if ask.memory ?? true {
+                snapshot(id, name, s.me)?
+                std.sys.Fs.write_atomic(std.path.join(std.path.join(snapshots(), name), "source"), std.bytes.of_str(id))?
+            } else { snapshot_disk(id, name, s.me)? }
+            return json_reply(201u16, Snapshot { snapshotID: name.clone(), names: if ask.name is .Some(_) { [name.clone()] } else { [] } })
         },
         _ => fail missing("there is no such address"),
     }
@@ -682,12 +696,20 @@ priv fn fork_reply(s: Server, id: str, ask: Change, life: Life) -> Reply needs {
 priv fn snapshot_route(r: Request) -> Reply needs { Stay } fails { Wrong } {
     if r.method != "GET" { fail missing("there is no such address") }
     let out: Vec<Snapshot> = []
-    let only = r.param("name")
+    let said = r.param("name")
+    let only = if said.is_empty() { "" } else { snapshot_name(checked_name(said)?) }
+    let from = r.param("sandboxID")
     for l in listed() {
-        if l.state == "snapshot" && (only.is_empty() || l.name == only) { out.push(Snapshot { snapshotID: l.name.clone(), names: [l.name.clone()] }) }
+        if l.state == "snapshot" && (only.is_empty() || l.name == only) && (from.is_empty() || source_of(l.name) == from) { out.push(Snapshot { snapshotID: l.name.clone(), names: [l.name.clone()] }) }
     }
     for name in owned_names("snapshot") {
-        if (only.is_empty() || name == only) && !there(std.path.join(snapshots(), name)) { out.push(Snapshot { snapshotID: name.clone(), names: [name.clone()] }) }
+        if (only.is_empty() || name == only) && from.is_empty() && !there(std.path.join(snapshots(), name)) { out.push(Snapshot { snapshotID: name.clone(), names: [name.clone()] }) }
+    }
+    // One of the disk alone is kept as an image, which says whose disk it was.
+    for name in template_names() {
+        if (!only.is_empty() && name != only) || !may_change(name) || out_has(out, name) { continue }
+        let .Some(of) = disk_snapshot_of(name) else { continue }
+        if from.is_empty() || of == from { out.push(Snapshot { snapshotID: name.clone(), names: [name.clone()] }) }
     }
     paged(r, mut out, { x => x.snapshotID.clone() }, 100u64, 100u64, false)?
 }

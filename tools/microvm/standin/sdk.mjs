@@ -593,6 +593,10 @@ await step("volumes", async () => {
 await step("snapshot", async () => {
   const s = await box.createSnapshot();
   assert.ok(s.snapshotId);
+  const listed = async (sandboxId) =>
+    (await Sandbox.listSnapshots({ sandboxId }).nextItems()).map((one) => one.snapshotId);
+  assert.deepEqual(await listed(box.sandboxId), [s.snapshotId]);
+  assert.deepEqual(await listed("sbx-none"), []);
 });
 await step("a lifetime counts from when the sandbox runs, and ends it", async () => {
   const short = await Sandbox.create("base", { timeoutMs: 2000 });

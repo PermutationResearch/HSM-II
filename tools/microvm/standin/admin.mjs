@@ -1202,10 +1202,10 @@ await step("what E2B refuses, is refused in its words", async () => {
 });
 
 // Starts a build through the server of a recipe on the image that is there.
-const build = async (name, steps) => {
+const build = async (name, steps, more = {}) => {
   const { json } = await api("POST", "/v3/templates", user, { name });
   const at = `/templates/${name}/builds/${json.buildID}`;
-  const r = await api("POST", `/v2${at}`, user, { fromImage: "base", steps });
+  const r = await api("POST", `/v2${at}`, user, { fromImage: "base", steps, ...more });
   assert.equal(r.status, 202, r.text);
   return at;
 };
@@ -1216,6 +1216,27 @@ const ends = async (at) => {
     await pause(200);
   }
 };
+
+await step("a service is waited for as vibemon waits for it", async () => {
+  const served = async (name, startCmd, readyCmd) =>
+    ends(await build(name, [], { startCmd, readyCmd }));
+  // A start command that ends well, as one that leaves a daemon does, is no failure.
+  const daemon = await served(
+    "daemon",
+    "true",
+    "test -e /tmp/later || { touch /tmp/later; false; }",
+  );
+  assert.equal(daemon.status, "ready", JSON.stringify(daemon));
+  const broken = await served("broken", "exit 3", "false");
+  assert.equal(broken.status, "error");
+  assert.match(broken.reason.message, /exit 3 ended with 3 before it was ready/);
+  // Nothing says when it is ready: it is given 20 seconds.
+  const before = Date.now();
+  const unasked = await served("unasked", "sleep 100", "");
+  assert.equal(unasked.status, "ready", JSON.stringify(unasked));
+  assert.ok(Date.now() - before >= 20_000);
+  for (const name of ["daemon", "broken", "unasked"]) await api("DELETE", `/templates/${name}`);
+});
 
 await step("two builds at once, their log, and cancelling", async () => {
   const [a, b] = await Promise.all([
@@ -1963,6 +1984,20 @@ await step("a snapshot of the disk alone is an image", async () => {
   assert.equal(kept.status, 201, kept.text);
   const home = process.env.MICROVM_HOME;
   execSync(`sudo test -f ${home}/images/disk-only/disk -a ! -e ${home}/snapshots/disk-only`);
+  // It is listed with the snapshots, by its sandbox and by its name.
+  const listed = async (query) =>
+    (await api("GET", `/snapshots?${query}`)).json.map((s) => s.snapshotID);
+  assert.deepEqual(await listed(`sandboxID=${from.sandboxId}`), ["disk-only"]);
+  assert.deepEqual(await listed("name=disk-only"), ["disk-only"]);
+  assert.deepEqual(await listed("sandboxID=sbx-none"), []);
+  assert.equal((await api("GET", "/snapshots?name=no%20such.name")).status, 400);
+  const unnamed = await api("POST", `${path}/snapshots`, user, {});
+  assert.deepEqual(unnamed.json.names, []);
+  assert.deepEqual(
+    (await listed(`sandboxID=${from.sandboxId}`)).sort(),
+    ["disk-only", unnamed.json.snapshotID].sort(),
+  );
+  assert.equal((await api("DELETE", `/templates/${unnamed.json.snapshotID}`, user)).status, 204);
   const next = await Sandbox.create("disk-only", { timeoutMs: 60_000 });
   assert.equal((await next.commands.run("echo afresh")).stdout, "afresh\n");
   await assert.rejects(async () => cli("snapshot", from.sandboxId, "disk-only", "--disk-only"));

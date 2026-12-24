@@ -269,7 +269,7 @@ pub fn build_job(id: str, me: str) needs { Stay, std.sys.Tty } fails { Refused, 
         if login is .Some(_) { std.sys.Fs.remove(kept)? }
         build(Build { context, file: std.path.join(dir, "Dockerfile"), args: [], target: "", size: 8u64, fresh: b.fresh, me: me.clone(), guarded: true, login: login ?? "" }, b.templateID)?
         if !b.start.is_empty() || !b.ready.is_empty() {
-            made_ready(b.templateID, b.templateID, if b.start.is_empty() { "true" } else { b.start.clone() }, if b.ready.is_empty() { "true" } else { b.ready.clone() }, me, true)?
+            made_ready(b.templateID, b.templateID, if b.start.is_empty() { "true" } else { b.start.clone() }, b.ready.clone(), me, true)?
         }
     } catch {
         Refused { why: w } => why = w.clone(),
