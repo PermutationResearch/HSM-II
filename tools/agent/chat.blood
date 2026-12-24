@@ -213,6 +213,7 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
     }
     tell("clear", "", false)
     t.shop.end_jobs()
+    for x in t.shop.end_crew() { v.say("${DIM}not merged: $x; see `checkout diff $x`$OFF\n")? }
     let _ = try std.sys.Fs.remove_tree(t.shop.scratch)
     if t.fleeting || exchanges(t.name).is_empty() && t.kept.brief.is_empty() { let _ = try std.sys.Fs.remove_tree(t.mind.desk) } else if to.nowhere() {
         v.say("${DIM}go on with it: ${std.path.file_name(t.mind.me) ?? "agent"} chat --resume ${t.name}$OFF\n")?
@@ -277,13 +278,21 @@ priv fn quoted(word: str) -> str { "'${std.text.replace(word, "'", "'\\''")}'" }
 
 priv const PLANNING: str = "[Plan mode: the files are locked. Look into it, then answer with a short plan: what to change and where, and how to check it. Do not try to change anything.]\n\n"
 
+priv const ORCHESTRATE: str = "\n\n[Split this up. Work out the separate parts first, give each to a helper of the `crew` with all it needs to know, several at once where they do not touch the same files, and check what comes back yourself before you say it is done.]"
+
+/// The tools of one who only directs others.
+priv const HANDS_OFF: str = "-edit,-write,-apply_patch,-conflicts,-bash,-eval"
+priv const DIRECTING: str = "[You direct; others do the work. Keep a few helpers of the `crew` going in the background, each with a part of its own, use `send` to steer them or give them the next part, and look at what they did before you go on. You cannot change files yourself.]\n\n"
+
+pub fn Talk.directing(t: Talk) -> bool { t.shop.tools == HANDS_OFF }
+
 /// Asks the model, and shows and keeps what comes of it.
 pub fn Talk.turn(mut t: Talk, text: str, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
     Halt.rearm()
     v.begin()
     let k = knows_of(t.kept.root)
     let brief = if t.kept.brief.is_empty() { "" } else { "${summed(t.kept.brief)}\n\n" }
-    let prompt = "$brief${k.reminder()}${if t.shop.looking { PLANNING } else { "" }}$text${t.attached(text, v)?}"
+    let prompt = "$brief${k.reminder()}${t.shop.crew_news()}${if t.directing() { DIRECTING } else { "" }}${if t.shop.looking { PLANNING } else { "" }}$text${t.attached(text, v)?}${if std.text.lower(text).contains("orchestrate") && t.shop.may_use("crew") && t.shop.helpers.most > 0 { ORCHESTRATE } else { "" }}"
     tell("working", text, false)
     let at = t.messages.len()
     let era = t.mind.era()
@@ -311,7 +320,8 @@ pub fn Talk.turn(mut t: Talk, text: str, mut v: View) needs { Machine, std.sys.S
 pub fn Talk.running(t: Talk) -> str needs { Machine } {
     let n: u64 = 0
     for j in t.shop.jobs() { if j.contains("  running ") { n += 1 } }
-    if n == 0 { "" } else { " · $n job${if n == 1 { "" } else { "s" }} running" }
+    let h = t.shop.crew_busy()
+    "${if n == 0 { "" } else { " · $n job${if n == 1 { "" } else { "s" }} running" }}${if h == 0 { "" } else { " · $h at work" }}"
 }
 
 /// What is asked after an answer without the person: what the other model

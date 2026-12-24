@@ -63,7 +63,7 @@ priv fn host_of(url: str) -> str {
 }
 
 /// The person's own settings. A project may not say where our words go.
-priv fn own_part(part: str) -> std.json.Value needs { Machine } fails { Failed } {
+priv fn own_part(part: str) -> std.json.Value needs { std.sys.Fs, std.sys.Env } fails { Failed } {
     dig(settings_file(std.path.join(settings_folder(), "config.json"))?, [part.clone()])
 }
 

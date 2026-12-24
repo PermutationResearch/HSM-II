@@ -256,10 +256,26 @@ does.
 
 All three are off unless you ask for them.
 
-`--helpers 4`, for a run or a chat, gives the model a tool that asks up to four
-questions about the project at once. Each goes to another model of the same
-engine, which reads and searches but changes nothing, and has no helpers of its
-own. A quarter of `--budget` is kept for them. You can ask such a question
+`--helpers 4`, for a run or a chat, gives the model a tool `crew` with which up
+to four other models work for it at once. Some only look; others change files,
+each in a checkout of its own, which is merged into the folder when its answer is
+taken. A change that no longer fits is not merged, and its checkout stays. A
+quarter of `--budget` is kept for them, and they have no helpers of their own.
+They can work in the background, be told more while they work, and be asked
+again later, since they remember.
+
+Kinds of helper are scout, builder, reviewer and planner, and any
+`agents/NAME.md` in `.agent`, `.claude`, `.omp` or your settings folder, with
+`description`, `tools`, `model` and `write: true` at its head. `agent kinds
+unpack` writes ours there to change them. Which model a kind gets is yours to say,
+never a project's: `{"crew": {"scout": "fast", "default": "work/claude-sonnet-5-6"}}`.
+
+In a chat, `/crew` lists them, `/crew NAME` shows what one did, `/crew NAME TEXT`
+tells it something. `/vibe` takes the model's own hands away, so that it only
+directs. The word "orchestrate" in a question asks it to split the work up.
+`/pause` holds all your agents on this computer before their next step.
+
+You can ask such a question
 yourself:
 
     agent ask "Who calls total(), and with what?"

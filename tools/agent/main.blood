@@ -105,8 +105,6 @@ priv enum Command {
         json: bool = false,
         @cli.Command(help: "Answer with JSON that fits this JSON Schema: the text, or a file")
         schema: str = "",
-        @cli.Command(help: "It works for another run, which ends it")
-        helping: bool = false,
     },
     /// Talk with a model that works in a folder, with the same confined tools.
     /// What is not given here comes from `agent config`.
@@ -173,6 +171,16 @@ priv enum Command {
         what: str = "list",
         @cli.Command(positional: true, help: "For add: a folder, or the address of a Git repository")
         from: str = "",
+    },
+    /// The kinds of helper a chat may call in; `unpack` writes ours to change them.
+    Kinds {
+        @cli.Command(positional: true)
+        what: str = "list",
+    },
+    /// Works for a chat or run, which starts it.
+    Hand {
+        @cli.Command(positional: true)
+        folder: str,
     },
     /// The models of every provider there is a key for, or that runs on this Mac.
     Models {
@@ -293,8 +301,8 @@ priv fn run(c: Cli, me: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, 
             issue(Case { issue: which.clone(), dir: dir.clone(), rev: rev.clone(), check: check.clone(), limits: Limits { budget, minutes }, network: network_of(network)?, engine: engine_of(engine)?, model: model.clone(), url: url.clone(), second: second.clone(), me: me.clone() })?
         },
         .Post { name } => post(name)?,
-        .Ask { question, dir, budget, minutes, engine, model, url, json, schema, helping } => {
-            ask(question, dir, engine_of(engine)?, model, url, Limits { budget, minutes }, json, helping, me, schema)?
+        .Ask { question, dir, budget, minutes, engine, model, url, json, schema } => {
+            ask(question, dir, engine_of(engine)?, model, url, Limits { budget, minutes }, json, me, schema)?
         },
         .Chat { dir, say, resume, fork: from, network, engine, model, think, url, budget, helpers, mcp, approve, add, web, tools, advisor, planner, system, profile, fleeting, json, acp } => {
             let set = settings(std.sys.Fs.resolve(dir)?, profile)?
@@ -309,6 +317,8 @@ priv fn run(c: Cli, me: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, 
         },
         .Mcp { what, name, words } => manage_servers(what, name, words)?,
         .Pack { what, from } => pack(what, from)?,
+        .Kinds { what } => manage_kinds(what)?,
+        .Hand { folder } => run_hand(folder, me)?,
         .Models { only } => list_models(only)?,
         .Key { what, name, account } => manage_keys(what, name, account)?,
         .Stats { days, json } => stats(days, json)?,
@@ -330,7 +340,7 @@ priv fn run(c: Cli, me: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, 
 /// A chat has its own way to stop, the tools end with whoever they serve, and
 /// posting waits for a person, whose Ctrl-C must end it.
 priv fn stoppable(c: Cli, me: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, std.sys.Signals, std.os.Libc, std.sys.Random, std.sys.Net } fails { Failed, std.sys.IoError } {
-    if c.command is .Chat { .. } | .Tools { .. } | .Post { .. } | .Config { .. } | .Key { .. } | .Mcp { .. } | .Pack { .. } | .Job { .. } { return run(c, me)? }
+    if c.command is .Chat { .. } | .Tools { .. } | .Post { .. } | .Config { .. } | .Key { .. } | .Mcp { .. } | .Pack { .. } | .Job { .. } | .Hand { .. } { return run(c, me)? }
     let watch = std.sys.Signals.open([.Int, .Term, .Hup])?
     defer { let _ = try std.sys.Signals.close(move watch) }
     let wanted = std.sync.Shared.new_atomic(false)

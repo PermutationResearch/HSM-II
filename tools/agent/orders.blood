@@ -1,6 +1,6 @@
 namespace agent
 
-priv const ORDERS: [(str, str); 47] = [
+priv const ORDERS: [(str, str); 50] = [
     ("/model", "what this server offers; with a name, use that model"),
     ("/think", "how much to think, such as low or high"),
     ("/plan", "look and plan, with the files locked; /go ends it"),
@@ -26,6 +26,9 @@ priv const ORDERS: [(str, str); 47] = [
     ("/diff", "what has changed in the folder"),
     ("/todo", "the model's list of steps"),
     ("/jobs", "commands that go on by themselves; /jobs stop NAME"),
+    ("/crew", "the helpers; /crew NAME shows one, /crew NAME TEXT tells it something, /crew stop|apply|drop|diff NAME"),
+    ("/vibe", "only direct: the model gives all work to helpers; again to end it"),
+    ("/pause", "make every agent of yours on this computer wait; again to go on"),
     ("/approve", "ask before: never, changes or always"),
     ("/forget", "forget what you allowed for good"),
     ("/web", "let the model search and read the web, on or off"),
@@ -200,6 +203,34 @@ pub fn Talk.command(mut t: Talk, word: str, rest: str, mut v: View) -> Then need
             let all = t.shop.jobs()
             if all.is_empty() { v.say("${DIM}none$OFF\n")? }
             for j in all { v.say("${plain(j)}\n")? }
+        },
+        "/crew" => {
+            let at = std.text.find(rest, " ") ?? rest.len()
+            let first = rest[0..at].clone()
+            let more = std.text.trim(rest[at..rest.len()])
+            let all = t.shop.crew_names()
+            if rest.is_empty() {
+                if all.is_empty() { v.say("${DIM}nobody${if t.shop.helpers.most == 0 { "; start with --helpers 3 to let the model call some in" } else { "" }}$OFF\n")? }
+                for x in all { v.say("${plain(t.shop.hand_line(x))}\n")? }
+            } else if one_of(["stop", "apply", "drop", "diff"], first) {
+                v.say("${plain(t.shop.crew("{\"action\":\"$first\",\"name\":${std.json.encode(more)}}")?)}\n")?
+            } else {
+                if !all.contains(first) { fail Failed { why: "there is no helper $first" } }
+                if more.is_empty() { v.say("${plain(t.shop.hand_view(first)?)}\n")? } else { t.shop.crew_send(first, more)?; v.say("${DIM}sent$OFF\n")? }
+            }
+        },
+        "/vibe" => {
+            if t.directing() { t.shop.tools = t.set.word("", "chat", "tools", ""); v.say("${DIM}the model works itself again$OFF\n")?; return .Stay }
+            if t.shop.helpers.most == 0 { t.shop.helpers.most = 3 }
+            t.shop.tools = HANDS_OFF.clone()
+            v.say("${DIM}the model only directs; up to ${t.shop.helpers.most} helpers do the work. /vibe ends it$OFF\n")?
+            if !rest.is_empty() { t.turn(rest, mut v)? }
+        },
+        "/pause" => {
+            let on = std.sys.Fs.exists(pause_file()) ?? false
+            let did = if on { try std.sys.Fs.remove(pause_file()) } else { try std.sys.Fs.write_atomic(pause_file(), "") }
+            if did is .Err(e) { fail Failed { why: "cannot do that: ${e.kind.message()}" } }
+            v.say("$DIM${if on { "all agents go on" } else { "all agents wait before their next step; /pause lets them go on" }}$OFF\n")?
         },
         "/approve" => {
             let l = t.shop.leaves()

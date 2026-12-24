@@ -30,6 +30,7 @@ pub fn Shop.act(s: Shop, id: str, name: str, asked: str, mut far: Outside) -> st
     if !s.may_use(name) { fail Failed { why: "there is no tool $name" } }
     let input = s.hooks("before", name, asked, "")?
     s.permit(name, input)?
+    wait_if_paused()?
     let leave = s.ask(id, name, input)?
     let went = try s.perform(name, input, mut far)
     let said = match went { .Ok(t) => t.clone(), .Err(e) => e.why.clone() }
@@ -112,7 +113,7 @@ priv fn Shop.perform(s: Shop, name: str, input: str, mut far: Outside) -> str ne
         },
         "lsp" => s.lsp(input, mut far)?,
         "debug" => s.debug(input, mut far)?,
-        "ask_helpers" if s.helpers.most > 0 => s.ask_helpers(input)?,
+        "crew" if s.helpers.most > 0 => s.crew(input)?,
         _ => {
             if s.more(name, input)? is .Some(text) { return text.clone() }
             s.shown(far.call(name, input)? ?? fail Failed { why: "there is no tool $name" }, SHOWN)?

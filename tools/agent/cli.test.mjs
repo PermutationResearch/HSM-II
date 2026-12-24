@@ -834,7 +834,7 @@ test("helpers work at the same time, look only, and have no helpers of their own
     async (body) => {
       if (role(body) === "main") {
         const n = body.messages.filter((m) => m.role === "assistant").length;
-        if (n === 0) return ["ask_helpers", { questions: ["Where is A?", "Where is B?"] }];
+        if (n === 0) return ["crew", { tasks: [{ what: "Where is A?" }, { what: "Where is B?" }] }];
         seen.push(lastOf(body));
         return n === 1 ? ["write", { path: "greet.txt", content: "goodbye\n" }] : "Done.";
       }
@@ -855,14 +855,14 @@ test("helpers work at the same time, look only, and have no helpers of their own
   );
   assert.equal(r.code, 0, r.err);
   assert.equal(together, 2);
-  assert.ok(names(r.asked[0].body).includes("ask_helpers"));
+  assert.ok(names(r.asked[0].body).includes("crew"));
   const lists = seen.filter(Array.isArray);
   assert.equal(lists.length, 4);
-  for (const x of lists) assert.ok(!x.includes("ask_helpers"));
-  const answer = seen.find((x) => typeof x === "string" && x.startsWith("## Where"));
+  for (const x of lists) assert.ok(!x.includes("crew"));
+  const answer = seen.find((x) => typeof x === "string" && x.startsWith("## helper-1"));
   assert.match(
     answer,
-    /## Where is A\?\n\nIt said: Failed: this is plan mode[^]*## Where is B\?\n\nIt said: 1\thello/,
+    /## helper-1\n\nIt said: Failed: this is plan mode[^]*## helper-2\n\nIt said: 1\thello/,
   );
 });
 
@@ -874,7 +874,7 @@ test("a helper that fails is said to have failed, and nobody is offered help una
     l,
     (body) => {
       if (role(body) === "helper") return 401;
-      if (body.messages.length < 3) return ["ask_helpers", { questions: ["a", "b"] }];
+      if (body.messages.length < 3) return ["crew", { tasks: [{ what: "a" }, { what: "b" }] }];
       heard ||= lastOf(body);
       return "Done.";
     },
@@ -884,9 +884,9 @@ test("a helper that fails is said to have failed, and nobody is offered help una
   );
   assert.equal(r.code, 0, r.err);
   assert.match(heard, /^Failed: no helper gave an answer:[^]*usage limit/);
-  const plain = await play(t, l, [["ask_helpers", { questions: ["a"] }], "Done."], "true");
-  assert.ok(!names(plain.asked[0].body).includes("ask_helpers"));
-  assert.match(lastOf(plain.asked[1].body), /there is no tool ask_helpers/);
+  const plain = await play(t, l, [["crew", { tasks: [{ what: "a" }] }], "Done."], "true");
+  assert.ok(!names(plain.asked[0].body).includes("crew"));
+  assert.match(lastOf(plain.asked[1].body), /there is no tool crew/);
 });
 
 const agreed = JSON.stringify({ correct: true, explanation: "Fine.", findings: [] });
@@ -1051,7 +1051,7 @@ test("our own server passes the MCP tools on, but not while only looking", (t) =
     assert.equal(r.status, 0, r.stderr);
     return JSON.parse(r.stdout).result.tools.map((x) => x.name);
   };
-  assert.ok(list("--helpers", "2").includes("ask_helpers"));
+  assert.ok(list("--helpers", "2").includes("crew"));
   assert.ok(list().includes("my__count"));
   assert.ok(!list("--looking").includes("my__count"));
 });
@@ -1088,7 +1088,7 @@ if (args[args.indexOf("--system-prompt") + 1].startsWith("You are a coding agent
   const { command, args: words } = JSON.parse(args[args.indexOf("--mcp-config") + 1]).mcpServers.agent;
   const tools = spawn(command, words, { stdio: ["pipe", "ignore", "inherit"] });
   appendFileSync(${JSON.stringify(pids)}, tools.pid + "\\n");
-  tools.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "ask_helpers", arguments: { questions: ["a", "b"] } } }) + "\\n");
+  tools.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "crew", arguments: { tasks: [{ what: "a" }, { what: "b" }] } } }) + "\\n");
 }
 setTimeout(() => {}, 60_000);
 `,
