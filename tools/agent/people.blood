@@ -7,6 +7,8 @@ pub struct Ask {
     pub kind: str
     pub text: str
     pub choices: Vec<str> = []
+    /// Instead of a question: the job that gets the keyboard until it ends.
+    pub job: str = ""
 }
 
 /// Whoever is there to answer. In a chat that is the person at the terminal,
@@ -68,7 +70,7 @@ pub fn letters(at: str) -> Vec<(str, Ask)> needs { std.sys.Fs } {
 }
 
 /// The person at this terminal, whose keys `typed` keeps.
-pub layer Person.Here(folder: view std.sync.Shared<std.sync.Mutex<str>>, typed: view std.sync.Shared<std.sync.Mutex<Vec<u8>>>): Person needs { std.sys.Fs, std.sys.Stdio, std.os.Libc } {
+pub layer Person.Here(folder: view std.sync.Shared<std.sync.Mutex<str>>, typed: view std.sync.Shared<std.sync.Mutex<Vec<u8>>>): Person needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc } {
     fn there() -> bool { true }
     fn ask(q: Ask) -> Option<str> { put_question(q, typed) }
     fn at(given: str) { std.sync.Shared.with_mutex(folder) { mut f => { f = given.clone() } } }
@@ -114,7 +116,8 @@ priv fn first_sent(mut keys: Vec<u8>) -> Option<str> {
 
 /// Shows a question and waits. The first keys of the answer are what the
 /// person types from now on: what was typed before was not meant for it.
-priv fn put_question(q: Ask, typed: view std.sync.Shared<std.sync.Mutex<Vec<u8>>>) -> Option<str> needs { std.sys.Stdio, std.os.Libc } {
+priv fn put_question(q: Ask, typed: view std.sync.Shared<std.sync.Mutex<Vec<u8>>>) -> Option<str> needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc } {
+    if !q.job.is_empty() { lend_keys(q.job, q.text); return .Some("done") }
     let show: str = "\r\x1b[2K\x1b[33m?\x1b[0m ${std.text.replace(plain(q.text), "\n", "\r\n  ")}\r\n"
     for k in 0..q.choices.len() { show.push("  ${k + 1}  ${plain(q.choices[k])}\r\n") }
     show.push(if q.kind == "allow" { "\x1b[2m  y yes · a always this · n no, or say why not\x1b[0m\r\n" } else if q.choices.is_empty() { "" } else { "\x1b[2m  a number, or your own words\x1b[0m\r\n" })
@@ -147,6 +150,36 @@ priv fn put_question(q: Ask, typed: view std.sync.Shared<std.sync.Mutex<Vec<u8>>
     }
     let _ = try std.sys.Stdio.write_out("${if said is .Some(s) && s.len() == 1 { s.clone() } else { "" }}\r\n\x1b[?2004l")
     said
+}
+
+/// Connects the keyboard and the screen to a job with a terminal of its own.
+/// Ctrl-] stops it; every other key is for the job.
+priv fn lend_keys(base: str, command: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc } {
+    let _ = try std.sys.Stdio.write_out("\r\x1b[2K\x1b[2m› ${std.text.replace(plain(command), "\n", "\r\n  ")}\r\n  your keys go to it · Ctrl-] stops it\x1b[0m\x07\r\n")
+    let shown: u64 = 0
+    let sent: u64 = 0
+    while true {
+        let over = std.sys.Fs.exists("$base.exit") ?? true
+        let log = std.sys.Fs.read("$base.log") ?? Vec<u8>.new()
+        if log.len() > shown {
+            if (try std.sys.Stdio.write_out(std.text.from_utf8_lossy(log[shown..log.len()]))) is .Err(_) { break }
+            shown = log.len()
+        }
+        if over { break }
+        let bytes = std.bytes.Bytes.new()
+        let got = try std.sys.read_fd_within(0, "the terminal", mut bytes, 30_000_000, true)
+        match got {
+            .Ok(n) => if n == 0 { let _ = try std.sys.Fs.write_atomic("$base.stop", "2"); break },
+            .Err(e) => if e.kind is .TimedOut { continue } else { break },
+        }
+        let quit = false
+        for b in bytes.view_of() { if b == 29 { quit = true } }
+        if quit { let _ = try std.sys.Fs.write_atomic("$base.stop", "2"); std.sys.Clock.sleep(std.time.millis(50)); continue }
+        let _ = try std.sys.Fs.write_atomic("$base.in-$sent", bytes.view_of())
+        sent += 1
+    }
+    // It may have left the screen as it liked.
+    let _ = try std.sys.Stdio.write_out("\x1b[?1049l\x1b[?25h\x1b[?1000l\x1b[?1006l\x1b[0m\r\n")
 }
 
 /// A number stands for the choice with it.

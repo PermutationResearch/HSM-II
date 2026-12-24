@@ -102,7 +102,7 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
         let got = try std.sys.read_fd_within(0, "the terminal", mut bytes, 200_000_000, true)
         match got {
             .Ok(n) => if n == 0 { return .End },
-            .Err(e) => if e.kind is .TimedOut { line.settle(); if line.text.is_empty() && next_post(desk) is .Some(text) { std.sys.Stdio.write_out("\r\x1b[J› ${std.text.replace(plain(text), "\n", "\r\n")}\r\n")?; return .Text { text } }; if due > 0 && line.text.is_empty() && std.sys.Clock.wall().ns >= due { std.sys.Stdio.write_out("\r\x1b[J")?; return .Due }; Person.attend() } else { fail e },
+            .Err(e) => if e.kind is .TimedOut { line.settle(); if line.text.is_empty() && something_new(desk) is .Some(text) { std.sys.Stdio.write_out("\r\x1b[J› ${std.text.replace(plain(text), "\n", "\r\n")}\r\n")?; return .Text { text } }; if due > 0 && line.text.is_empty() && std.sys.Clock.wall().ns >= due { std.sys.Stdio.write_out("\r\x1b[J")?; return .Due }; Person.attend() } else { fail e },
         }
         asked = line.take(bytes.view_of())
         if !(asked is .Complete) { offers = []; turn = 0 }

@@ -311,7 +311,7 @@ priv fn Mind.local_with(m: Mind, s: Shop, prompt: str, talk: str, budget: f64, s
         for a in answers { messages.push(a.clone()) }
         for p in pictures { messages.push(p.clone()) }
         // For a helper: what it was sent meanwhile.
-        while next_post(s.desk()) is .Some(text) { messages.push("{\"role\":\"user\",\"content\":${std.json.encode(text)}}") }
+        while something_new(s.desk()) is .Some(text) { messages.push("{\"role\":\"user\",\"content\":${std.json.encode(text)}}") }
     }
     try { std.sys.Fs.write_atomic(kept, std.text.join(messages, "\n"))? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $kept: ${kind.message()}" } }
     Turn { said, talk: kept, cost, trouble }

@@ -131,7 +131,7 @@ forbidden, never what is allowed.
 ### Tools
 
 Besides files and commands: a shell that remembers its folder and variables;
-jobs that go on by themselves (`/jobs`); cells of Python and JavaScript that
+jobs that go on by themselves (`/jobs`, below); cells of Python and JavaScript that
 remember; pictures, PDF and Office files, archives and SQLite in `read`; patches
 over several files; merge conflicts; a language server that finds, renames and
 reports (`lsp`); a debugger (`debug`, for Python with debugpy and for compiled
@@ -162,6 +162,24 @@ wall: a key it does not recognise goes to the model.
 
 `write` also changes a database: `data.db:people` with a JSON object adds a row,
 `data.db:people:3` changes row 3, or deletes it if the text is empty.
+
+A job ends with its chat, unless the model gives it `stays`: `detached` goes on
+until it ends, `persist` is also started again when it fails, later and later.
+With `ready` the model waits for a line or a port, and `notify` tells it lines
+that fit a pattern, also while the chat waits for you, which then costs a
+request. From outside, with the same limits as in the chat:
+
+    agent ps [--all] [--json] [--plain]   what goes on here, or in all projects
+    agent ps info|stop|kill|restart NAME
+    agent ps logs NAME [-f] [--head] [-n 50] [--grep PATTERN]
+    agent ps send NAME 'text\n' | --signal SIGINT
+    agent ps mode NAME persist|session|detached
+
+After the computer restarts nothing is started again.
+
+A command the model starts with `terminal` gets your screen and keyboard until it
+ends: a password prompt, an editor, a program that asks. Ctrl-] stops it. What you
+type is not kept, but the model sees what the program prints.
 
 `agent ssh add HOST` lets the model run commands there with your own `ssh`. The
 limits of this computer do not hold on that one.

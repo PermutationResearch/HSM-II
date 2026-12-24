@@ -101,6 +101,50 @@ test("in a terminal: typing, history, a paste, and leaving", async (t) => {
   assert.match(r.out, /--resume chat-/);
 });
 
+test("a command that wants a person gets their keys and their screen", async (t) => {
+  const command = `stty size; stty -echo; printf 'Secret: '; read x; stty echo; printf '\\033[31mgot %s\\033[0m\\n' "$x"; exit 3`;
+  const l = await lab(t, [
+    { calls: [["bash", { command, terminal: true }]] },
+    { calls: [["bash", { command: "echo up; sleep 60", terminal: true }]] },
+    { say: "DONE" },
+  ]);
+  const r = await l.type([
+    ["› ", "go\r"],
+    ["Secret: ", "m\u007fhush\r"],
+    ["up\r\n", "\u001d"],
+    ["21 out", "\u0004"],
+  ]);
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.ok(r.out.includes("\u001b[31mgot hush"), r.out);
+  const said = (n) => l.asked[n].body.messages.at(-1).content;
+  assert.match(
+    said(1),
+    /^Failed: 24 60\nSecret: \n?got hush\n+\[the person had the keyboard; exit 3\]/,
+  );
+  assert.match(said(2), /^Failed: up\n[^]*exit (137|143)/);
+});
+
+test("a job wakes a chat that waits", async (t) => {
+  const command = "sleep 1; echo noise; echo WARN one; echo WARN two; sleep 0.5; exit 9";
+  const l = await lab(t, [
+    { calls: [["bash", { command, background: true, name: "w", notify: "^WARN" }]] },
+    { say: "STARTED" },
+    { say: "SAW" },
+    { say: "OVER" },
+  ]);
+  const r = await l.type([
+    ["› ", "go\r"],
+    ["STARTED", ""],
+    ["SAW", ""],
+    ["OVER", ""],
+    ["7 out", "\u0004"],
+  ]);
+  assert.equal(r.code, 0, r.err + r.out);
+  const said = (n) => l.asked[n].body.messages.at(-1).content;
+  assert.match(said(2), /^\[the job w printed: WARN one\nWARN two\]$/);
+  assert.match(said(3), /^\[the job w ended with 9\]$/);
+});
+
 test("ctrl-c stops the model, then a command, and the chat goes on", async (t) => {
   const l = await lab(t, [
     { say: "thinking aloud", hang: true, cut: true },

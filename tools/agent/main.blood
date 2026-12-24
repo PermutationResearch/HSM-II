@@ -405,7 +405,37 @@ priv enum Command {
         name: str,
         looking: bool = false,
         terminal: bool = false,
+        notify: str = "",
         also: Vec<str> = [],
+    },
+    /// What the agent left running: list, info, logs, stop, kill, restart, send, mode.
+    Ps {
+        @cli.Command(positional: true)
+        action: str = "list",
+        @cli.Command(positional: true, help: "Its name or ID")
+        name: str = "",
+        @cli.Command(positional: true, help: "send: text for it to read; mode: persist, session or detached")
+        value: str = "",
+        @cli.Command(short: "a", help: "Those of all projects")
+        all: bool = false,
+        @cli.Command(short: "j")
+        json: bool = false,
+        @cli.Command(help: "List once, instead of again and again")
+        plain: bool = false,
+        @cli.Command(help: "The project's folder")
+        dir: str = ".",
+        @cli.Command(short: "f", help: "logs: go on with what is new")
+        follow: bool = false,
+        @cli.Command(help: "logs: from the beginning")
+        head: bool = false,
+        @cli.Command(short: "n", help: "logs: how many, at most 1000")
+        lines: u64 = 50,
+        @cli.Command(help: "logs: only lines that fit this pattern")
+        grep: str = "",
+        @cli.Command(help: "stop: seconds until it is killed")
+        timeout: u64 = 5,
+        @cli.Command(help: "send: SIGINT, SIGTERM, SIGHUP, SIGQUIT or SIGKILL")
+        signal: str = "",
     },
     /// Offer the tools, confined to a folder, over stdio (Model Context Protocol).
     Tools {
@@ -519,9 +549,10 @@ priv fn run(c: Cli, me: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, 
         .Bench { models, prompt, times, url } => bench(models, url, prompt, std.num.clamp(times, 1, 100), me)?,
         .Count { file, model, url } => count(file_text(file) ?? fail Failed { why: "cannot read $file" }, model, url, me)?,
         .Config { key, value, unset } => configure(key, value, unset)?,
-        .Job { command, root, scratch, log, network, owner, name, looking, terminal, also } => {
+        .Ps { action, name, value, all, json, plain, dir, follow, head, lines, grep, timeout, signal } => services(PsWords { action: action.clone(), name: name.clone(), value: value.clone(), all, json, plain, dir: dir.clone(), follow, head, lines, grep: grep.clone(), timeout, signal: signal.clone(), me: me.clone() })?,
+        .Job { command, root, scratch, log, network, owner, name, looking, terminal, notify, also } => {
             let s = Shop { root: root.clone(), scratch: scratch.clone(), network: network_of(network)?, log: log.clone(), looking, also: also.clone(), owner: owner.to_i32() }
-            s.hold_job(name, command, terminal)?
+            s.hold_job(name, command, terminal, notify)?
         },
         .Tools { root, scratch, log, network, looking, mcp, helpers, engine, model, url, share, answering, web, tidy, tools, owner, also } => {
             let s = Shop { root: std.sys.Fs.resolve(root)?, scratch: std.sys.Fs.resolve(scratch)?, network: network_of(network)?, log: log.clone(), looking, servers: mcp.clone(), answering, web, tidy, tools: tools.clone(), also: also.clone(), owner: if owner > 0 { owner.to_i32() } else { Posix.pid() }, helpers: Helpers { most: helpers, engine: engine_of(engine)?, model: model.clone(), url: url.clone(), share, me: me.clone() } }

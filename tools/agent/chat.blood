@@ -330,9 +330,16 @@ pub fn Talk.turn(mut t: Talk, text: str, mut v: View) needs { Machine, std.sys.S
     t.mind.within()?
     let k = knows_of(t.kept.root)
     let brief = if t.kept.brief.is_empty() { "" } else { "${summed(t.kept.brief)}\n\n" }
-    let prompt = "$brief${k.reminder()}${t.shop.crew_news()}${if t.directing() { DIRECTING } else { "" }}${if t.shop.looking { PLANNING } else { "" }}$text${t.attached(text, v)?}${if std.text.lower(text).contains("orchestrate") && t.shop.may_use("crew") && t.shop.helpers.most > 0 { ORCHESTRATE } else { "" }}"
+    let prompt = "$brief${k.reminder()}${t.shop.crew_news()}${t.shop.job_news()}${if t.directing() { DIRECTING } else { "" }}${if t.shop.looking { PLANNING } else { "" }}$text${t.attached(text, v)?}${if std.text.lower(text).contains("orchestrate") && t.shop.may_use("crew") && t.shop.helpers.most > 0 { ORCHESTRATE } else { "" }}"
     tell("working", text, false)
     t.shop.keep_file("asking", text)?
+    if v.screen {
+        // For commands that get the screen.
+        let tty: std.os.Fd = std.os.from_raw(1i32)
+        let size = try std.sys.Tty.winsize(tty)
+        let _ = std.os.into_raw(move tty)
+        if size is .Ok(z) { let _ = try std.sys.Fs.write_atomic(std.path.join(t.shop.scratch, ".size"), "${z.rows} ${z.cols}\n") }
+    }
     let at = t.messages.len()
     let era = t.mind.era()
     let mind = t.mind.clone()

@@ -44,6 +44,7 @@ function shop(t, more = [], env = {}) {
       env: {
         ...process.env,
         AGENT_CONFIG: join(root, "config"),
+        AGENT_STATE: join(root, "state"),
         CODE_INDEX_DB: join(root, "i.sqlite"),
         ...env,
       },
@@ -94,14 +95,112 @@ test("a job goes on, takes text, is waited for, and ends with its owner", async 
   );
   await s.call("bash", { command: "echo up; sleep 60", background: true, name: "server" });
   assert.match(
-    (await s.call("bash", { command: "x", background: true, name: "server" })).text,
-    /running already/,
+    (await s.call("bash", { command: "echo two; sleep 60", background: true, name: "server" }))
+      .text,
+    /started as server/,
   );
+  assert.match((await s.call("job", { action: "list" })).text, /^server {2}running .*two/m);
   assert.match((await s.call("job", { action: "stop", name: "server" })).text, /ended with 143/);
   await s.call("bash", { command: "sleep 61.7", background: true, name: "left" });
   s.child.kill();
   await new Promise((r) => setTimeout(r, 1000));
   assert.ok(existsSync(join(s.root, "desk/jobs/left.exit")), "it did not end with its owner");
+});
+
+/** `agent ps` for the folder of a shop. */
+const ps = (s, ...words) => {
+  const env = { ...process.env, AGENT_STATE: join(s.root, "state") };
+  return spawnSync(BIN, ["ps", ...words, "--dir", join(s.root, "src")], { env, encoding: "utf8" });
+};
+const listed = (s) => JSON.parse(ps(s, "list", "--json").stdout);
+async function until(what, ms = 10_000) {
+  const end = Date.now() + ms;
+  for (;;) {
+    const x = await what();
+    if (x) return x;
+    assert.ok(Date.now() < end, `never: ${what}`);
+    await new Promise((r) => setTimeout(r, 50));
+  }
+}
+
+test("a service outlives its chat, and is looked after from outside", async (t) => {
+  const s = shop(t);
+  const command =
+    "trap 'echo bye; exit 5' TERM; trap 'echo int' INT; echo up; while :; do read -t 0.2 x && echo GOT $x; done";
+  await s.call("bash", { command, background: true, name: "web", stays: "detached" });
+  await s.call("bash", { command: "sleep 62.3", background: true, name: "own" });
+  s.child.kill();
+  await until(() => listed(s).find((j) => j.name === "own").state === "exited");
+  const [web] = listed(s).filter((j) => j.name === "web");
+  assert.deepEqual([web.state, web.mode, web.restarts], ["running", "detached", 0]);
+  assert.match(ps(s).stdout, /^ID +NAME +STATE +PID/);
+  const log = () => ps(s, "logs", "web").stdout;
+  await until(() => log().includes("up"));
+  assert.equal(ps(s, "send", "web", "hello\\n").status, 0);
+  await until(() => log().includes("GOT hello"));
+  assert.equal(ps(s, "send", "web", "--signal", "SIGINT").status, 0);
+  await until(() => log().includes("int"));
+  assert.equal(ps(s, "logs", "web", "--grep", "^GOT").stdout, "GOT hello\n");
+  assert.equal(ps(s, "logs", "web", "--head", "-n", "1").stdout, "up\n");
+  const old = web.pid;
+  assert.equal(ps(s, "restart", "web").status, 0);
+  await until(() =>
+    listed(s).some((j) => j.name === "web" && j.state === "running" && j.pid !== old),
+  );
+  const follow = spawn(BIN, ["ps", "logs", web.id, "-f", "--dir", join(s.root, "src")], {
+    env: { ...process.env, AGENT_STATE: join(s.root, "state") },
+  });
+  let heard = "";
+  follow.stdout.on("data", (x) => (heard += x));
+  await until(() => log().includes("up"));
+  // It is given time to say goodbye.
+  assert.match(ps(s, "stop", "web").stdout, /ended with 5/);
+  await once(follow, "close");
+  assert.match(heard, /bye/);
+  assert.match(ps(s, "restart", "own").stderr, /its chat is over/);
+  assert.match(ps(s, "info", "nobody").stderr, /there is no job nobody/);
+  assert.equal(JSON.parse(ps(s, "info", "web").stdout).exitCode, "5");
+});
+
+test("a service that fails is started again, and one that will not end is killed", async (t) => {
+  const s = shop(t);
+  await s.call("bash", {
+    command: "echo try; sleep 0.1; exit 3",
+    background: true,
+    name: "bad",
+    stays: "persist",
+  });
+  await until(() => listed(s)[0].restarts >= 2);
+  assert.match(ps(s, "logs", "bad").stdout, /try\n\[ended with 3; started again\]\ntry/);
+  assert.equal(ps(s, "mode", "bad", "session").status, 0);
+  await until(() => listed(s)[0].state === "exited");
+  await s.call("bash", {
+    command: "trap '' TERM; echo on; while :; do sleep 0.1; done",
+    background: true,
+    name: "deaf",
+    stays: "detached",
+  });
+  await until(() => ps(s, "logs", "deaf").stdout.includes("on"));
+  assert.match(ps(s, "stop", "deaf", "--timeout", "1").stdout, /ended with 137/);
+  assert.match(ps(s, "mode", "deaf", "forever").stderr, /mode is persist/);
+});
+
+test("a job is waited for until it is ready", async (t) => {
+  const s = shop(t);
+  const go = (command, ready, name = "r") =>
+    s.call("bash", { command, background: true, name, ready });
+  assert.match(
+    (await go("sleep 0.3; echo listening on 1; sleep 60", { log: "^listening" })).text,
+    /r is ready\nlistening/,
+  );
+  const serve = "sleep 0.3; python3 -m http.server 8765 --bind 127.0.0.1";
+  assert.match((await go(serve, { port: 8765 })).text, /r is ready/);
+  assert.match((await go("exit 4", { port: 8766 })).text, /not ready: it ended with 4/);
+  assert.match(
+    (await go("sleep 60", { log: "no", timeout: 0.5 })).text,
+    /still running, but not ready/,
+  );
+  assert.ok((await go("x", { log: "(" })).bad);
 });
 
 test("cells of Python and JavaScript remember, and show errors", async (t) => {
