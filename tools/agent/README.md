@@ -677,6 +677,19 @@ asking is held only by the cage. It gets the variable its maker names for a key,
 and those in `acp.env`; more folders it may write are in `acp.keep`. Sign in
 with the program itself first.
 
+## omp's settings at the start of a chat
+
+In your own settings: `modelRoles.default`, `plan`, `smol` (titles) and
+`advisor`; `modelPresets` (each `{modelRoles, defaultThinkingLevel}`) with
+`modelPreset` or `--preset`; `autoResume`; `workspace.additionalDirectories`;
+`session.maxCost` and `warnCost`; `startup.quiet`; `images.blockImages`;
+`speechgen.enabled`, `generate_image.enabled`, `web_search.enabled`;
+`mcp.allowedServers`, `mcp.enableProjectConfig`; `commands.enableClaudeProject`,
+`enableOpencodeProject`; `contextFiles.enabled`, `extra`; and `skills.enabled`,
+`includeSkills`, `ignoredSkills`, `customDirectories`, `enableSkillCommands`,
+`enableClaudeProject`, `enableAgentsProject`, `enableAgentsUser`,
+`enablePiProject`, `enablePiUser`.
+
 ## omp's flags
 
 `chat` also takes `--thinking`, `--provider` with `--model`, `--continue` (`-c`),

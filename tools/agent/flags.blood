@@ -9,7 +9,7 @@ priv const RENAMED: [(str, str); 6] = [("--thinking", "--think"), ("--add-dir", 
 /// Flags that say something should be so: the part, the key and the value.
 priv const SWITCHES: [(str, str, str, str); 9] = [("--no-skills", "skills", "enabled", "false"), ("--no-context-files", "contextFiles", "enabled", "false"), ("--no-rules", "rules", "enabled", "false"), ("--no-lsp", "lsp", "enabled", "false"), ("--no-title", "chat", "titles", "\"false\""), ("--print-thoughts", "chat", "thoughts", "true"), ("--hide-thinking", "chat", "thoughts", "false"), ("--no-memory", "chat", "memory", "false"), ("--offline", "chat", "web", "false")]
 /// Flags whose value becomes a setting: the part, the key, and whether it is a list.
-priv const VALUED: [(str, str, str, bool); 9] = [("--skills", "skills", "includeSkills", true), ("--skill", "skills", "extra", true), ("--only-mcp", "mcp", "only", true), ("--models", "chat", "cycle", true), ("--append-system-prompt", "prompt", "append", true), ("--system-prompt-template", "prompt", "template", false), ("--smol", "modelRoles", "smol", false), ("--slow", "modelRoles", "slow", false), ("--plan", "modelRoles", "plan", false)]
+priv const VALUED: [(str, str, str, bool); 10] = [("--skills", "skills", "includeSkills", true), ("--skill", "skills", "extra", true), ("--only-mcp", "mcp", "only", true), ("--models", "chat", "cycle", true), ("--append-system-prompt", "prompt", "append", true), ("--system-prompt-template", "prompt", "template", false), ("--smol", "modelRoles", "smol", false), ("--slow", "modelRoles", "slow", false), ("--plan", "modelRoles", "plan", false), ("--preset", "modelPreset", "modelPreset", false)]
 
 /// What is left for our own parser, and what a second start is to have.
 pub struct Start {

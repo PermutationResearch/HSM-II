@@ -250,7 +250,10 @@ pub struct Saying { pub name: str, pub about: str, priv text: str, pub side: boo
 pub fn Knows.sayings(k: Knows) -> Vec<Saying> needs { std.sys.Fs, std.sys.Env } {
     let out: Vec<Saying> = []
     let folders: Vec<str> = []
-    for h in HOLDERS { folders.push(std.path.join(k.root, "$h/commands")) }
+    for h in HOLDERS {
+        if h == ".claude" && !run_allows(k.root, "commands", "enableClaudeProject") || h == ".opencode" && !run_allows(k.root, "commands", "enableOpencodeProject") { continue }
+        folders.push(std.path.join(k.root, "$h/commands"))
+    }
     folders.push(std.path.join(k.ours, "commands"))
     for p in packs(k.root) { folders.push(std.path.join(p, "commands")) }
     for h in HOLDERS { folders.push(std.path.join(k.home, "$h/commands")) }
@@ -339,6 +342,9 @@ pub fn Settings.value(s: Settings, part: str, key: str) -> Option<std.json.Value
     if one_of(PROJECT_MAY, key) && setting_in(s.project, part, key) is .Some(v) { return .Some(v.clone()) }
     setting_in(s.own, part, key)
 }
+
+/// What this run's flags say of it, and nothing else.
+pub fn Settings.for_run(s: Settings, part: str, key: str) -> Option<std.json.Value> { setting_in(s.run, part, key) }
 
 /// The same settings with one of them given for this run.
 pub fn Settings.with(s: Settings, part: str, key: str, value: str) -> Settings {

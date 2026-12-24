@@ -343,11 +343,12 @@ pub fn Talk.restore(mut t: Talk) needs { Machine } fails { Failed } {
 /// A short title for a chat after its first answer, by the model or a cheaper one.
 pub fn Talk.name_it(mut t: Talk, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty } {
     let how = t.set.word("", "chat", "titles", "false")
+    let smol = t.set.role("smol")
     if how == "false" || !t.kept.title.is_empty() || !(t.kept.engine is .Local) { return }
     let all = exchanges(t.name)
     if all.len() != 1 { return }
     let mind = t.mind.clone()
-    if how != "true" { mind.model = how }
+    if how != "true" { mind.model = how } else if !smol.is_empty() { mind.model = smol }
     let ask: str = "Give this talk a title of at most six words. Answer with the title only.\n\n${clip(all[0].asked, 2_000)}\n\n${clip(all[0].said, 2_000)}"
     let got = try mind.aside_answer([], ask, mut v)
     if got is .Ok(title) { t.kept.title = one_line(std.text.trim_matches(std.text.trim(title), "\""), 80); let _ = try t.settle() }

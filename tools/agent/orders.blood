@@ -405,6 +405,7 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
             // The person's own command of this name wins.
             if word == "/sitrep" { t.ask_beside("Situation report. Focus on ${if rest.is_empty() { "the whole session" } else { rest.clone() }}: what was asked, what is done and checked, what is left, and what is in the way.", mut v)?; return .Stay }
             for s in t.skills {
+                if !t.set.on_or("skills", "enableSkillCommands", true) { break }
                 if word == "/${s.name}" { t.turn("${if s.own { "Read the skill ${s.name} with the `skill` tool" } else { "Read ${s.path}" }} and work by it.${if rest.is_empty() { "" } else { "\n\n$rest" }}", mut v)?; return .Stay }
             }
             fail Failed { why: "there is no $word; see /help" }
