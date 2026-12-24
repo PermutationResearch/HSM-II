@@ -1,0 +1,131 @@
+/// The bar an agent asks for under its pane: where it works, what it costs, the
+/// model, and Send. The words come from the program's OSC 7501 report `composer`
+/// (`keep.Reports.bar`).
+namespace bterm
+
+priv const BT_BAR_H_PT: f32 = 24.0
+/// The part at the right end that sends: its width, and the space after it.
+priv const BT_SEND_W_PT: f32 = 44.0
+priv const BT_BAR_PAD_PT: f32 = 6.0
+
+priv struct BtBar { provider: str = "", model: str = "", chips: Vec<str> = [] }
+
+priv struct BtBarShown {
+    /// The provider's first letter, empty when none was named.
+    badge: str = "",
+    chips: Vec<str> = [],
+    /// Model and thinking level, beside Send.
+    model: str = "",
+}
+
+priv fn bt_bar_read(text: str) -> BtBar {
+    let bar = BtBar {}
+    let effort: str = ""
+    for line in std.text.lines(text) {
+        let parts = std.text.splitn(line, "\t", 2)
+        if parts.len() < 2u64 || parts[1u64].is_empty() { continue }
+        let said: str = parts[1u64].clone()
+        match parts[0u64] {
+            "provider" => bar.provider = said,
+            "model" => bar.model = said,
+            "effort" => effort = said,
+            _ => bar.chips.push(said),
+        }
+    }
+    if !effort.is_empty() { bar.model = "${bar.model} · $effort" }
+    bar
+}
+
+/// About how wide `text` is at the bar's size.
+priv fn bt_bar_text_w(text: str) -> f32 {
+    let n: u64 = 0u64
+    for i in 0u64..text.len() { if text.byte(i) & 192u8 != 128u8 { n += 1u64 } }
+    n.to_f32() * 6.8 + 8.0
+}
+
+/// What fits in `width`: the model and Send always, then the rest in the order
+/// sent, dropped from the end.
+priv fn bt_bar_fit(text: str, width: f32) -> BtBarShown {
+    let bar = bt_bar_read(text)
+    let shown = BtBarShown { model: bar.model.clone() }
+    let used: f32 = BT_BAR_PAD_PT * 3.0 + BT_SEND_W_PT + bt_bar_text_w(bar.model)
+    if !bar.provider.is_empty() {
+        shown.badge = std.text.ascii_upper_str(bar.provider[0u64..1u64].clone())
+        used += 18.0 + BT_BAR_PAD_PT
+    }
+    for chip in bar.chips {
+        used += bt_bar_text_w(chip) + BT_BAR_PAD_PT
+        if used > width { break }
+        shown.chips.push(chip.clone())
+    }
+    shown
+}
+
+/// The height the bar takes from a pane of this size.
+priv fn bt_bar_h(reports: keep.Reports, w: f32, h: f32) -> f32 {
+    if !reports.bar.is_empty() && h > BT_BAR_H_PT * 4.0 && w > 160.0 { BT_BAR_H_PT } else { 0.0 }
+}
+
+/// Whether a press at this point of the window is on Send in this pane's rect.
+priv fn bt_on_send(rect: LyRect, x: f32, y: f32) -> bool {
+    x >= rect.x + rect.w - BT_SEND_W_PT - BT_BAR_PAD_PT * 2.0 && x < rect.x + rect.w && y >= rect.y + rect.h - BT_BAR_H_PT
+}
+
+/// A press on the bar is not the program's: Send types Enter into the pane.
+priv fn bt_bar_press(mut app: BtApp, win_id: u64, at: LyPaneRect, x: f32, y: f32, mux: view BtMux) -> bool needs { pty.PtySys, std.os.Libc, std.Log } {
+    let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return false }
+    let .Some(pi) = bt_find_pane_idx(app.wins[wi].model.panes.view_of(), at.pane) else { return false }
+    let h: f32 = bt_bar_h(app.wins[wi].model.panes[pi].reports, at.rect.w, at.rect.h)
+    if h == 0.0 || y < at.rect.y + at.rect.h - h { return false }
+    if bt_on_send(at.rect, x, y) {
+        let enter: std.bytes.Bytes = std.bytes.Bytes.new()
+        enter.push_str("\r")
+        bt_send_pty_bytes(mut app, app.wins[wi].model.panes[pi].mux_id, move enter, mux)
+    }
+    true
+}
+
+/// A pane with its bar, when it has one.
+priv fn bt_draw_pane(m: BtWinModel, pal: ChPalette, pane: PaneId, w: f32, h: f32, mut v: ui.View<BtMsg>) {
+    let .Some(pi) = bt_find_pane_idx(m.panes.view_of(), pane) else { return }
+    if bt_bar_h(m.panes[pi].reports, w, h) == 0.0 {
+        ui.terminal.view_pane(m.panes[pi].state, mut v)
+        return
+    }
+    let shown: BtBarShown = bt_bar_fit(m.panes[pi].reports.bar, w)
+    let body_st: ui.StyleId = v.style(ui.Style { clip_children: true })
+    v.col("bt_bar_body", ui.Box { style: body_st, w: .Fill, h: .Fixed { pt: h - BT_BAR_H_PT } }) { mut v =>
+        ui.terminal.view_pane(m.panes[pi].state, mut v)
+    }
+    let dim_st: ui.StyleId = v.style(ui.Style { color: .Some(ch_fg(pal, 0.6)), font: ui.Font.sized(11.0, ui.FACE_REGULAR), text_trim: .Cap })
+    let chip_st: ui.StyleId = v.style(ui.Style { bg: .Some(ch_fg(pal, 0.07)), radius: 5.0, pad: ui.Insets.xy(4.0, 2.0), color: .Some(ch_fg(pal, 0.75)), font: ui.Font.sized(11.0, ui.FACE_REGULAR), text_trim: .Cap })
+    let send_st: ui.StyleId = v.style(ui.Style { bg: .Some(ch_accent(0.85)), radius: 5.0, pad: ui.Insets.xy(6.0, 2.0), color: .Some(ch_bg(pal, 1.0)), font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD) })
+    let bar_st: ui.StyleId = v.style(ui.Style { pad: ui.Insets.xy(BT_BAR_PAD_PT, 2.0), clip_children: true })
+    v.row("bt_bar", ui.Box { style: bar_st, w: .Fill, h: .Fixed { pt: BT_BAR_H_PT }, gap: BT_BAR_PAD_PT, align: .Center }) { mut v =>
+        if !shown.badge.is_empty() {
+            v.text_box("badge", shown.badge.clone(), .Fixed { pt: 18.0 }, .Hug, chip_st)
+            v.decorative()
+        }
+        for i in 0u64..shown.chips.len() {
+            v.row_ix(i, ui.Box { w: .Fixed { pt: bt_bar_text_w(shown.chips[i]) }, h: .Hug }) { mut v =>
+                v.text_box("chip", shown.chips[i].clone(), .Fill, .Hug, chip_st)
+                v.decorative()
+            }
+        }
+        v.spacer_styled("gap", .Fill, .Fixed { pt: 1.0 }, body_st)
+        v.text_box("model", shown.model.clone(), .Fixed { pt: bt_bar_text_w(shown.model) }, .Hug, dim_st)
+        v.decorative()
+        v.text_box("send", "Send", .Fixed { pt: BT_SEND_W_PT }, .Hug, send_st)
+        v.decorative()
+    }
+}
+
+/// What the bar of a pane shows, and where Send is, for `ctl bar`.
+priv fn bt_bar_told(m: BtWinModel, at: LyPaneRect) -> str {
+    let .Some(pi) = bt_find_pane_idx(m.panes.view_of(), at.pane) else { return "" }
+    if bt_bar_h(m.panes[pi].reports, at.rect.w, at.rect.h) == 0.0 { return "" }
+    let shown: BtBarShown = bt_bar_fit(m.panes[pi].reports.bar, at.rect.w)
+    let x: f32 = at.rect.x + at.rect.w - BT_SEND_W_PT / 2.0 - BT_BAR_PAD_PT
+    let y: f32 = at.rect.y + at.rect.h - BT_BAR_H_PT / 2.0
+    "badge ${shown.badge}\nchips ${std.text.join(shown.chips.clone(), " | ")}\nmodel ${shown.model}\nsend ${x.to_i32()} ${y.to_i32()}\n"
+}

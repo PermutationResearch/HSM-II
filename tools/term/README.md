@@ -223,3 +223,18 @@ own parts. Nothing is brought in by a project folder. `install` and `link` ask
 you to type the plugin's name at a terminal, so an agent's tool call cannot do
 it. This stops accidents, not a hostile program: whatever already runs as you
 can write into the plugin folder itself.
+
+## The agent's bar, and updates
+
+A program that reports `composer` over OSC 7501 (`tools/agent` does) gets a bar
+under its pane: the provider's first letter, then folder, branch, pull request and
+cost as it lists them, and the model beside Send. With less room the last ones go
+first. Send types Enter into the pane. `bterm ctl bar` says what it shows.
+
+Updates are off until you name your own checkout: `bterm ctl update from FOLDER`.
+`bterm ctl update` lists what the branch it follows has that you do not; `update
+apply` asks for a typed yes at a terminal, fast-forwards, and builds and installs
+the terminal (and `tools/agent` as `code-agent`); `update back` builds what was
+there before. Nothing is checked or installed on its own.
+
+`bterm FOLDER` starts there, and `-e COMMAND` runs a command, as `--cmd` does.

@@ -12,6 +12,8 @@ priv const BT_CTL_HELP: str = "Tells the running Blood Terminal what to do.
   bterm ctl answer [PANE] TEXT                   type TEXT and Enter into the pane that needs you
   bterm ctl type PANE TEXT [--enter]             type into a pane
   bterm ctl text [PANE] | view [PANE]            all the pane holds, or what it shows
+  bterm ctl update [from FOLDER|off] | [apply|back]  new commits of your own checkout
+  bterm ctl bar [PANE]                           the bar under an agent's pane, and where Send is
   bterm ctl command [PANE] | output [PANE]       a marked shell's command and its output
   bterm ctl whoami                               the pane this shell is in
   bterm ctl new-tab [--dir FOLDER] [-- PROGRAM ARGS]
@@ -340,10 +342,11 @@ priv fn bt_ctl_run(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64) -
             if !bt_type_into(mut app, at, pane, "${words[words.len() - 1u64]}\r", mux) { return bt_refuse("its program has ended") }
             bt_done("${app.wins[at].model.win_id}.${ly_pane_raw(pane)}\n")
         },
-        "text" | "view" | "command" | "output" | "images" => {
+        "text" | "view" | "command" | "output" | "images" | "bar" => {
             let found: Option<(u64, PaneId)> = if first.is_empty() { match ly_active_pane(app.wins[wi].model.ws) { .Some(p) => .Some((wi, p)), .None => .None } } else { bt_pane_numbered(app.wins.view_of(), first) }
             let (at, pane) = found ?? return bt_refuse("there is no pane $first")
             let pi: u64 = bt_find_pane_idx(app.wins[at].model.panes.view_of(), pane) ?? return bt_refuse("there is no pane $first")
+            if verb == "bar" { return bt_done(bt_bar_told(app.wins[at].model, LyPaneRect { pane, rect: bt_pane_rect_for(app.wins[at].model, pane) })) }
             if app.wins[at].model.panes[pi].state.has_pending_snapshot() { app.wins[at].model.panes[pi].state.flush_snapshot() }
             // How many pictures the pane holds, and how many places show one.
             if verb == "images" { return bt_done("${app.wins[at].model.panes[pi].state.term.kitty_image_count()} ${app.wins[at].model.panes[pi].state.term.kitty_placement_count()}\n") }
@@ -942,6 +945,7 @@ priv fn bt_ctl_client(words: [str]) -> u8 needs { std.sys.Env, std.sys.Stdio, st
     if asked.words.len() >= 1u64 && (asked.words[0u64] == "docs" || asked.words[0u64] == "diagnostics" || asked.words[0u64] == "report" || asked.words[0u64] == "permissions") {
         return bt_ctl_help(asked.words.view_of())
     }
+    if asked.words.len() >= 1u64 && asked.words[0u64] == "update" { return bt_ctl_update(asked.words.view_of()) }
     // `keep` names each program it holds, which is how a shell knows its pane.
     if asked.words.len() == 1u64 && asked.words[0u64] == "whoami" { asked.words.push(std.sys.Env.var("KEEP_NAME") ?? "") }
     if asked.words.len() >= 2u64 && asked.words[0u64] == "browser" {

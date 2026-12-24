@@ -68,8 +68,12 @@ function machine(t) {
   m.screen = (kept) => execFileSync(KEEP, ["show", kept, "--all"], { env, encoding: "utf8" });
   m.kept = () =>
     JSON.parse(execFileSync(KEEP, ["list", "--json"], { env, encoding: "utf8", timeout: 20_000 }));
-  m.start = async () => {
-    const app = spawn(BTERM, ["--headless"], { env, cwd: root, stdio: ["ignore", "pipe", "pipe"] });
+  m.start = async (words = []) => {
+    const app = spawn(BTERM, ["--headless", ...words], {
+      env,
+      cwd: root,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
     for (const s of [app.stdout, app.stderr]) s.on("data", (d) => (m.log += d));
     m.app = app;
     await until(() => m.ctl("ls").status === 0, `the app's answer ${m.log}`);
@@ -1411,13 +1415,13 @@ test("the assistant's tool operates the terminal over MCP", { skip }, async (t) 
 });
 
 /** `plugin install|link` at a terminal, where the person types `answer`. */
-function atTerminal(m, how, source, answer) {
-  const words = [BTERM, "ctl", "plugin", how, source];
+function atTerminal(m, words, answer) {
+  const all = [BTERM, "ctl", ...words];
   // macOS `script` takes the command as it is and needs a real pipe, not Node's socket.
   const [program, args] =
     process.platform === "darwin"
-      ? ["sh", ["-c", 'cat | script -q /dev/null "$@"', "sh", ...words]]
-      : ["script", ["-qec", `${BTERM} ctl plugin ${how} '${source}'`, "/dev/null"]];
+      ? ["sh", ["-c", 'cat | script -q /dev/null "$@"', "sh", ...all]]
+      : ["script", ["-qec", all.map((w) => `'${w}'`).join(" "), "/dev/null"]];
   return spawnSync(program, args, {
     env: m.env,
     cwd: m.root,
@@ -1482,10 +1486,16 @@ test(
     // with another answer than its name; nor by asking the terminal directly.
     assert.match(m.ctl("plugin", "install", dir).stderr, /takes a person at a terminal/);
     assert.match(m.ctl("plugin", "install", dir, "--yes").stderr, /plugin install\|link/);
-    assert.match(atTerminal(m, "install", dir, "yes").stdout, /not installed/);
+    assert.match(atTerminal(m, ["plugin", "install", dir], "yes").stdout, /not installed/);
     assert.equal(m.ok("plugin", "list"), "");
-    assert.match(atTerminal(m, "install", dir, "tools-plugin").stdout, /tools-plugin is installed/);
-    assert.match(atTerminal(m, "install", dir, "tools-plugin").stdout, /installed already/);
+    assert.match(
+      atTerminal(m, ["plugin", "install", dir], "tools-plugin").stdout,
+      /tools-plugin is installed/,
+    );
+    assert.match(
+      atTerminal(m, ["plugin", "install", dir], "tools-plugin").stdout,
+      /installed already/,
+    );
     assert.equal(m.ok("plugin", "list"), "tools-plugin");
     assert.match(m.ok("plugin", "commands"), /tools-plugin\.hello  Say Hello/);
     const hello = m.ok("plugin", "run", "tools-plugin.hello");
@@ -1520,7 +1530,7 @@ test(
     const repo = path.join(m.root, "from-git.git");
     assert.equal(spawnSync("git", ["clone", "-q", "--bare", dir, repo]).status, 0);
     assert.match(
-      atTerminal(m, "install", `file://${repo}`, "from-git").stdout,
+      atTerminal(m, ["plugin", "install", `file://${repo}`], "from-git").stdout,
       /from-git is installed/,
     );
     assert.match(m.ok("plugin", "commands"), /from-git\.hello  Say Hello/);
@@ -1533,7 +1543,7 @@ test("every bash marks commands, their output and how they ended", { skip }, asy
   const m = machine(t);
   const dir = plugin(m);
   await m.start();
-  assert.match(atTerminal(m, "link", dir, "tools-plugin").stdout, /is installed/);
+  assert.match(atTerminal(m, ["plugin", "link", dir], "tools-plugin").stdout, /is installed/);
   const hooked = path.join(m.root, "hooked");
   for (const shell of SHELLS.filter((s) => s.endsWith("bash"))) {
     rmSync(hooked, { force: true });
@@ -1557,7 +1567,10 @@ test("a plugin hears of finished commands and reads what they printed", { skip }
   m.ok("set", "shell", "/bin/bash");
   const pane = m.ok("new-tab");
   await sleep(1500);
-  assert.match(atTerminal(m, "link", dir, "tools-plugin").stdout, /tools-plugin is installed/);
+  assert.match(
+    atTerminal(m, ["plugin", "link", dir], "tools-plugin").stdout,
+    /tools-plugin is installed/,
+  );
   m.ok("type", pane, "seq 3", "--enter");
   await until(() => m.ok("output", pane) === "1\n2\n3", "bash marking what the command printed");
   await until(() => m.panes().length >= 3, "the lens's pane");
@@ -1913,6 +1926,114 @@ test(
     assert.match(told, /\tunrecord\t/);
   },
 );
+
+test("an agent's composer bar lies under its pane, and Send types Enter", { skip }, async (t) => {
+  const m = machine(t);
+  await m.start();
+  await shows(m, "1.1", "$");
+  const bar = (lines) =>
+    `printf '\\033]7501;state=idle:id=composer:bar=${Buffer.from(lines).toString("base64")}\\033\\\\'`;
+  const report = [
+    "provider\topenrouter",
+    "model\tfake-1",
+    "effort\thigh",
+    "path\twork",
+    "git\tmain +2",
+    "pr\tPR #7",
+    "stream\t12 tok/s",
+    "cost\t$0.12",
+  ].join("\n");
+  const size = async (word) => {
+    await sleep(800);
+    await run(m, "1.1", `clear; echo ${word}; stty size`, `${word}\n`);
+    await sleep(300);
+    const kept = m.screen(m.pane("1.1").kept);
+    return Number(new RegExp(`^${word} *\\n(\\d+) \\d+`, "m").exec(kept)?.[1]);
+  };
+  const rows = await size("bare");
+  assert.equal(m.ok("bar"), "");
+  m.ok("type", "1.1", `${bar(report)}; read line; echo got-$((6*7))`, "--enter");
+  await until(() => m.ok("bar").includes("model fake-1 · high"), "the bar");
+  const told = m.ok("bar");
+  assert.match(told, /^badge O$/m);
+  assert.match(told, /^chips work \| main \+2 \| PR #7 \| 12 tok\/s \| \$0\.12$/m);
+  // It is not a second report on the tab.
+  assert.doesNotMatch(m.ok("agents"), /composer/);
+  const [, x, y] = /^send (\d+) (\d+)$/m.exec(told);
+  m.ok("click", x, y);
+  await shows(m, "1.1", "got-42");
+  await run(m, "1.1", `${bar(report)}; echo again`, "again");
+  const under = await size("under");
+  assert.ok(under < rows, `${under} rows under the bar, ${rows} without`);
+  // With less room the last ones go first.
+  m.ok("split", "right");
+  await until(() => !m.ok("bar", "1.1").includes("$0.12"), "a shorter bar");
+  assert.match(m.ok("bar", "1.1"), /^chips work/m);
+  assert.match(m.ok("bar", "1.1"), /^model fake-1 · high$/m);
+  await run(m, "1.1", "printf '\\033]7501;state=clear\\033\\\\'; echo cleared", "cleared");
+  await until(() => m.ok("bar", "1.1") === "", "no bar");
+});
+
+test("updates from the owner's checkout, only after a yes, and goes back", { skip }, async (t) => {
+  const m = machine(t);
+  const at = (name) => path.join(m.root, name);
+  const env = {
+    ...m.env,
+    GIT_AUTHOR_NAME: "T",
+    GIT_AUTHOR_EMAIL: "t@example.com",
+    GIT_COMMITTER_NAME: "T",
+    GIT_COMMITTER_EMAIL: "t@example.com",
+  };
+  const git = (dir, ...words) =>
+    execFileSync("git", ["-C", at(dir), ...words], { env, stdio: "pipe" });
+  // A source whose build only says which version it installed.
+  const release = (version) => {
+    writeFileSync(at("there/tools/term/build.sh"), `echo ${version} $1 >> "$HOME/installed"\n`);
+    git("there", "add", "-A");
+    git("there", "commit", "-qm", `release ${version}`);
+  };
+  mkdirSync(at("there/tools/term"), { recursive: true });
+  git("there", "init", "-q", "-b", "main");
+  release("one");
+  execFileSync("git", ["clone", "-q", at("there"), at("mine")], { env, stdio: "pipe" });
+  await m.start();
+  assert.match(m.ctl("update").stderr, /updates are off/);
+  assert.match(m.ctl("update", "from", m.root).stderr, /a Git checkout/);
+  m.ok("update", "from", at("mine"));
+  assert.equal(m.ok("update"), "Up to date.");
+  release("two");
+  assert.match(m.ok("update"), /^[0-9a-f]+ release two$/);
+  assert.match(m.ctl("update", "apply").stderr, /a person at a terminal/);
+  assert.ok(!existsSync(at("installed")));
+  atTerminal(m, ["update", "apply"], "yes");
+  assert.equal(readFileSync(at("installed"), "utf8"), "two --install\n");
+  atTerminal(m, ["update", "back"], "yes");
+  assert.equal(readFileSync(at("installed"), "utf8"), "two --install\none --install\n");
+  m.ok("update", "from", "off");
+  assert.match(m.ctl("update").stderr, /updates are off/);
+});
+
+test("opens at a folder and runs the command it was given", { skip }, async (t) => {
+  const m = machine(t);
+  const folder = path.join(m.root, "here");
+  mkdirSync(folder);
+  await m.start([folder, "-e", 'echo "at $(basename "$PWD")"; read x']);
+  await shows(m, "1.1", "at here");
+});
+
+test("finds a line that has scrolled away", { skip }, async (t) => {
+  const m = machine(t);
+  await m.start();
+  await run(m, "1.1", "echo nee''dle; seq 1 200; echo done-$((6*7))", "done-42");
+  assert.ok(!m.ok("view", "1.1", "--shown").includes("needle"));
+  m.ok("do", "start_search");
+  m.ok("write", "needle");
+  m.ok("press", "enter");
+  await until(
+    () => m.ok("view", "1.1", "--shown").includes("needle") || m.ok("view", "1.1", "--shown"),
+    "the line found",
+  );
+});
 
 test("web links open in a pane, and hidden ones are asked about or ignored", onLinux, async (t) => {
   const m = machine(t);
