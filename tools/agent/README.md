@@ -359,6 +359,32 @@ QUESTION` answers from them. With `chat.memory` it does what `/learn` does at th
 end of each chat. They are plain files in `~/.config/agent/memory`, one for each
 project.
 
+`memory.kind` in the settings picks another kind of memory:
+
+| `memory.kind`     | What it does                                                                                          |
+| ----------------- | ----------------------------------------------------------------------------------------------------- |
+| `plain` (default) | The facts above                                                                                       |
+| `digest`          | The facts, and a summary of earlier chats of the project, which a model writes when a chat opens      |
+| `bank`            | An SQLite database of what was said and decided, searched by words and, with `bank.embed`, by meaning |
+| `hindsight`       | A Hindsight server (`hindsight.server`, `hindsight.token`)                                            |
+| `decisions`       | Three short files, architecture, product and style, with what the person decided                      |
+| `off`             | None                                                                                                  |
+
+All but `plain` and `off` ask a model beside the chat, which costs tokens; `memory.worker`
+names it. With `bank` and `hindsight` the model has the tools `recall`, `retain` and
+`reflect`, what fits the first question is put before it, and every few turns the talk
+is kept. Known secrets are taken out first, but not every secret can be known.
+
+- `bank.scope` is `project`, `all` or `both`; `bank.embed` is a model such as
+  `ollama/nomic-embed-text`. `bank.ties`, `bank.voices`, `bank.judge` and `bank.cache`
+  turn on more ways to search.
+- `hindsight.scope` is the same; with `both` each memory has the project's tag. What
+  cannot be sent waits on the disk for a week. `HINDSIGHT_API_URL` and the other
+  variables of Hindsight go before the settings.
+- `/memory find WORDS`, `stats`, `diagnose`, `queue`, `sync` and `clear` work with all
+  kinds; `/memory models` lists Hindsight's mental models.
+- `memory://ID` and `memory://root/MEMORY.md` can be read like files.
+
 ### Hooks, tools of your own, and packs
 
 In `~/.config/agent/config.json`, never in a project:

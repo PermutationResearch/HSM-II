@@ -91,7 +91,7 @@ pub fn Talk.learn(mut t: Talk, mut v: View) needs { Machine, std.sys.Stdio, std.
         if !line.starts_with("- ") || n >= 5 { continue }
         let fact = one_line(hidden(line[2..line.len()].clone()), 1_000)
         if known.contains(fact) { continue }
-        keep_fact(t.kept.root, false, fact)?
+        t.keep_known(fact)?
         v.say("$DIM  + ${plain(fact)}$OFF\n")?
         n += 1
     }

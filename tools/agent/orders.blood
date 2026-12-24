@@ -50,7 +50,7 @@ priv const ORDERS: [(str, str); 78] = [
     ("/skills", "the skills there are"),
     ("/commands", "your own commands"),
     ("/mcp", "the MCP servers of this chat; add FILE"),
-    ("/memory", "what stays known between chats; /memory add FACT, drop N, tidy, or about QUESTION"),
+    ("/memory", "what stays known between chats; /memory add FACT, drop N, find, tidy, about QUESTION, view, stats, diagnose, queue, sync or clear"),
     ("/learn", "keep what later chats should know from this one"),
     ("/init", "write an AGENTS.md for this project"),
     ("/commit", "commit what has changed, with a message by the model"),
@@ -345,14 +345,7 @@ pub fn Talk.command(mut t: Talk, word: str, rest: str, mut v: View) -> Then need
             far.close()
             v.say("${if all.is_empty() { "${DIM}none; /mcp add FILE$OFF" } else { plain(all) }}\n")?
         },
-        "/memory" => {
-            if rest == "tidy" { Halt.rearm(); v.begin(); t.tidy_memory(mut v)?; return .Stay }
-            if rest.starts_with("about ") { v.say("${plain(t.shop.reflect(rest[6..rest.len()])?)}\n")?; return .Stay }
-            if rest.starts_with("add ") { keep_fact(t.kept.root, false, one_line(rest[4..rest.len()].clone(), 1_000))? } else if rest.starts_with("drop ") { drop_fact(t.kept.root, std.num.parse_u64(std.text.trim(rest[5..rest.len()])) ?? 0)? }
-            let all = memories(t.kept.root)
-            if all.is_empty() { v.say("${DIM}nothing; /memory add FACT, or /learn$OFF\n")? }
-            for k in 0..all.len() { v.say("${k + 1}. ${plain(all[k])}\n")? }
-        },
+        "/memory" => { t.memory_order(rest, mut v)? },
         "/learn" => { Halt.rearm(); v.begin(); t.learn(mut v)? },
         "/init" => t.turn("$INIT${if rest.is_empty() { "" } else { "\n\n$rest" }}", mut v)?,
         "/commit" => t.turn("$COMMIT${if rest.is_empty() { "" } else { "\n\n$rest" }}", mut v)?,

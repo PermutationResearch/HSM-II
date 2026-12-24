@@ -40,7 +40,7 @@ pub struct Wish {
 priv const DEEPSEEK: str = "https://api.deepseek.com"
 
 priv fn manners(k: Knows, given: str, skills: [Skill]) -> str needs { Machine } {
-    let extra = "${k.guides()}${remembered(k.root)}"
+    let extra = "${k.guides()}${memory_opening(k.root)}"
     if !skills.is_empty() {
         extra.push("\n\nThere are instructions for some kinds of work. Read them first when one fits: the file, or for a bare name use the `skill` tool:\n")
         for x in skills { extra.push("\n- ${x.path}: ${x.about}") }
@@ -197,6 +197,7 @@ priv fn open_talk(w: Wish) -> Talk needs { Machine } fails { Failed, std.sys.IoE
     Person.at(std.path.parent(t.shop.log) ?? "")
     t.keep()?
     if !unloaded.is_empty() { append(std.path.join(t.mind.desk, "ext-say"), "! $unloaded\n")? }
+    t.memory_opens()
     t
 }
 
@@ -275,11 +276,12 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
         if v.screen { foot = t.foot(); line.vim = t.set.yes("chat", "vim") }
         if t.every > 0 && next_at == 0 { next_at = std.sys.Clock.wall().ns + t.every.to_i64() * 1_000_000_000 }
     }
-    if t.set.yes("chat", "memory") && !t.fleeting && exchanges(t.name).len() >= had.len() + 2 {
+    if t.set.yes("chat", "memory") && !one_of(["off", "decisions"], memory_kind(t.kept.root)) && !t.fleeting && exchanges(t.name).len() >= had.len() + 2 {
         Halt.rearm()
         v.begin()
         if (try t.learn(mut v)) is .Err(e) { v.say("${DIM}nothing kept: ${plain(e.why)}$OFF\n")? }
     }
+    t.memory_closes()
     if to.nowhere() { t.ext_over(v)? }
     tell("clear", "", false)
     let _ = t.end_live()
@@ -375,7 +377,7 @@ pub fn Talk.turn(mut t: Talk, text: str, mut v: View) needs { Machine, std.sys.S
     let k = knows_of(t.kept.root)
     let brief = "${if t.kept.brief.is_empty() { "" } else { "${summed(t.kept.brief)}\n\n" }}${if t.kept.other_way.is_empty() { "" } else { "[We also went another way from here, and left it. What came of it:]\n\n${t.kept.other_way}\n\n" }}"
     Addons.note("abort", "")
-    let prompt: str = "$brief${k.reminder()}${t.shop.crew_news()}${t.shop.job_news()}${if t.directing() { DIRECTING } else { "" }}${if t.shop.looking { PLANNING } else { "" }}$text${t.attached(text, v)?}${if std.text.lower(text).contains("orchestrate") && t.shop.may_use("crew") && t.shop.helpers.most > 0 { ORCHESTRATE } else { "" }}"
+    let prompt: str = "$brief${t.recalled(text, mut v)?}${k.reminder()}${t.shop.crew_news()}${t.shop.job_news()}${if t.directing() { DIRECTING } else { "" }}${if t.shop.looking { PLANNING } else { "" }}$text${t.attached(text, v)?}${if std.text.lower(text).contains("orchestrate") && t.shop.may_use("crew") && t.shop.helpers.most > 0 { ORCHESTRATE } else { "" }}"
     tell("working", text, false)
     v.tells(Fed { kind: "ask", text: text.clone(), who: guest_of(t.mind.desk, text) })
     t.shop.keep_file("asking", text)?
@@ -425,6 +427,7 @@ pub fn Talk.turn(mut t: Talk, text: str, mut v: View) needs { Machine, std.sys.S
         .Err(e) => { v.rest()?; v.trouble = e.why.clone(); v.say("$RED${plain(e.why)}$OFF\n")?; v.tells(Fed { kind: "error", text: e.why.clone() }); tell("error", text, v.long()) },
     }
     append(std.path.join(t.mind.desk, "turns.jsonl"), "${std.json.encode(Exchange { asked: text.clone(), said: v.last.clone(), at, era })}\n")?
+    if !t.broke { t.memory_hears(text) }
     let _ = try std.sys.Fs.remove(std.path.join(t.mind.desk, "asking"))
     t.name_it(mut v)
     t.warn_of_cost(v)?

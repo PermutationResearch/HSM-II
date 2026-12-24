@@ -47,7 +47,8 @@ pub fn Mind.sum_up(m: Mind, how: str, keep: u64, mut messages: Vec<str>, mut v: 
     v.say("${DIM}summing up the beginning$OFF\n")?
     let before = ext_emit(m.desk, "session_before_compact", "{\"customInstructions\":${std.json.encode(how)}}")?
     if (dig(before, ["cancel"]).as_bool() ?? false) { v.say("${DIM}an extension stopped the summing up$OFF\n")?; Addons.note("kept", "yes"); return false }
-    let text = if text_at(before, "summary").is_empty() { m.aside_answer(head, "$SUM_UP${if how.is_empty() { "" } else { "\n\nAbove all: $how" }}", mut v)? } else { text_at(before, "summary") }
+    let known = file_text(std.path.join(m.desk, "remembered")) ?? ""
+    let text = if text_at(before, "summary").is_empty() { m.aside_answer(head, "$SUM_UP${if known.is_empty() { "" } else { "\n\nRemembered from earlier work, as background; keep of it what still matters here:\n$known" }}${if how.is_empty() { "" } else { "\n\nAbove all: $how" }}", mut v)? } else { text_at(before, "summary") }
     let new: Vec<str> = [messages[0].clone(), "{\"role\":\"user\",\"content\":${std.json.encode(summed(text))}}"]
     for x in messages[cut..messages.len()] { new.push(x.clone()) }
     m.write_talk(new)?

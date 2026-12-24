@@ -220,6 +220,7 @@ priv fn lines(w: Wish, mail: std.sync.Shared<std.sync.Mutex<Mail>>) -> u8 needs 
             v.event("done", v.last, ",\"ok\":${!t.broke},\"cost\":${std.text.fmt_f64_fixed(t.spent - had, 4)}$tag")?
         }
         let bad = t.broke
+        t.memory_closes()
         if to.nowhere() { t.ext_over(v)? }
         let _ = t.end_live()
         let _ = try std.sys.Fs.remove(std.path.join(t.mind.desk, "open"))
@@ -257,7 +258,7 @@ priv fn editor(w: Wish, mail: std.sync.Shared<std.sync.Mutex<Mail>>) -> u8 needs
         let said = match went { .Ok(r) => "\"result\":$r", .Err(e) => "\"error\":{\"code\":-32000,\"message\":${std.json.encode(e.why)}}" }
         std.sys.Stdio.write_out("{\"jsonrpc\":\"2.0\",\"id\":${id.encode()},$said}\n")?
     }
-    for t in open { t.ext_over(View { screen: false, wire: .Acp, session: t.name.clone() })?; t.shop.end_jobs(); let _ = try std.sys.Fs.remove_tree(t.shop.scratch) }
+    for t in open { t.memory_closes(); t.ext_over(View { screen: false, wire: .Acp, session: t.name.clone() })?; t.shop.end_jobs(); let _ = try std.sys.Fs.remove_tree(t.shop.scratch) }
     0
 }
 

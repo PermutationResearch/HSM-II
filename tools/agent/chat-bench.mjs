@@ -18,7 +18,8 @@ export const BIN = process.env.AGENT_BIN ?? resolve(import.meta.dirname, "agent"
 
 export async function lab(t, steps) {
   const root = realpathSync(mkdtempSync(join(homedir(), ".agent-chat-test-")));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  // What works beside a chat may still write there.
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 }));
   const src = join(root, "src");
   mkdirSync(src);
   writeFileSync(join(src, "greet.txt"), "hello\n");
