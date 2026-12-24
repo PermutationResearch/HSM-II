@@ -21,5 +21,5 @@ env "$linker_variable=rust-lld" cargo build --locked --release --target "$target
   -p company-os-remote-exec --no-default-features --bin company-os-remote-execd
 
 HSM_GUEST_EXECD="$target_dir/$target/release/company-os-remote-execd" \
-  cargo test --locked -p company-os-remote-exec --no-default-features --test vibemon \
+  cargo test --locked -p company-os-remote-exec --no-default-features --features vm-tests --test vibemon \
   -- --ignored --test-threads=1

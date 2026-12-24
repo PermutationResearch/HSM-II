@@ -17,7 +17,22 @@ const exclusions = [
   ["scripts/fixtures/", "test input copies, not authored test entrypoints"],
   ["docs/company-os/evidence/", "recorded evidence snapshots, not current executable test sources"],
   ["claudedocs/", "reports and QA snapshots, not current executable test sources"],
+  ["bench/agent-loops/tasks/", "sample projects with planted faults, scored by each task's check"],
 ];
+// Real suites that need programs the hosted runners do not have. They stay in
+// the inventory as scenarios, with what each one needs.
+const blood = "The program built with the Blood compiler; see the tool's README";
+const localSuites = new Map([
+  ["node:tools/agent", blood],
+  ["node:tools/checkout", blood],
+  ["node:tools/code-index", blood],
+  ["node:tools/desk", blood],
+  ["node:tools/e2b", blood],
+  ["node:tools/flywheel", blood],
+  ["node:tools/microvm", `${blood}; boots microVMs`],
+  ["node:scripts:agent-stack", "macOS sandbox-exec, ovnfs, code-index, oc and omp"],
+  ["python:bench/agent-loops:unittest", "The four agents it compares, built from tools/"],
+]);
 // Forwarding Node's test-child marker makes nested `node --test` skip its files
 // and return success. Each selected suite must start a real runner.
 const cleanEnv = Object.fromEntries(
@@ -200,6 +215,7 @@ function inventory(root) {
     ["scripts/handbook-proposals-postgres.test.mjs", "scripts:handbook"],
     ["scripts/company-os-desktop-task-binding.test.mjs", "scripts:desktop-binding"],
     ["scripts/company-os-local-auth.test.mjs", "scripts:desktop-binding"],
+    ["scripts/agent-stack.test.mjs", "scripts:agent-stack"],
   ]);
   const nodeGroups = new Map();
   for (const path of canonical.filter(
@@ -430,6 +446,11 @@ function inventory(root) {
   }
   suites.sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
   for (const suite of suites) {
+    const needs = localSuites.get(suite.id);
+    if (needs) {
+      suite.profile = "scenario";
+      suite.requirements.notes.push(needs);
+    }
     suite.profile ??= "full";
     Object.assign(suite, dependencyInputs(root, trackedSet, suite));
   }

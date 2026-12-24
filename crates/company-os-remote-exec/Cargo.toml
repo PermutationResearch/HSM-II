@@ -22,8 +22,14 @@ required-features = ["host"]
 name = "e2b_provider"
 required-features = ["host"]
 
+[[test]]
+name = "vibemon"
+required-features = ["vm-tests"]
+
 [features]
 default = ["host"]
+# Tests that boot a microVM; scripts/vibemon-sandbox-check.sh prepares what they need and turns this on.
+vm-tests = []
 # The host side: the typed command lane and HTTPS to remote providers. Off for the in-guest server build,
 # which must cross-compile to aarch64-unknown-linux-musl without a C toolchain.
 host = [
