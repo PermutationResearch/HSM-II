@@ -337,3 +337,160 @@ test("headed, under an X server", async (t) => {
   await ok({ action: "open", url: `${at}/` });
   assert.doesNotMatch(await ok({ action: "evaluate", script: "navigator.userAgent" }), /Headless/);
 });
+
+const HELPERS = `<!doctype html><title>Helpers</title><h1>Orders</h1>
+<p>Read the <a href="/terms">terms</a> and <strong>pay</strong>.</p>
+<ul><li>bread</li><li>milk</li></ul><table><tr><th>Item</th></tr><tr><td>tea</td></tr></table>
+<label for="who">Your name</label><input id="who" placeholder="Ada">
+<input type="checkbox" data-testid="agree" checked><button disabled title="Not yet">Send</button>
+<img alt="logo" src="data:image/gif;base64,R0lGODlhAQABAAAAACw="><div id="host"></div>
+<div id="spot" style="width:100px;height:100px;background:#ccc"></div><p id="out"></p>
+<script>
+host.attachShadow({mode:'open'}).innerHTML = '<span class="deep">in the shadow</span>';
+spot.ondblclick = () => out.textContent = 'twice';
+spot.onmousedown = (e) => out.dataset.at = e.offsetX + ',' + e.offsetY;
+addEventListener('keydown', (e) => e.key === 'Shift' && (out.textContent = 'shift down'));
+addEventListener('popstate', () => out.textContent = 'moved to ' + location.pathname);
+</script>`;
+
+async function helpers(t) {
+  const web = createServer((req, res) => {
+    res.setHeader("content-type", "text/html");
+    res.end(HELPERS);
+  });
+  web.listen(0);
+  await once(web, "listening");
+  t.after(() => {
+    web.closeAllConnections();
+    web.close();
+  });
+  const at = `http://127.0.0.1:${web.address().port}`;
+  const b = await browser(t);
+  await b.ok({ action: "open", url: `${at}/` });
+  return { at, ...b };
+}
+
+test("the smaller helpers, more selectors, Markdown, snapshot refs and the clipboard", async (t) => {
+  const { at, s, ok, b, becomes } = await helpers(t);
+  assert.equal(await ok({ action: "url" }), `${at}/`);
+  assert.equal(await ok({ action: "title" }), "Helpers");
+  assert.equal(await ok({ action: "count", selector: "li" }), "2");
+  assert.equal(await ok({ action: "count", selector: "pierce/.deep" }), "1");
+  assert.equal(await ok({ action: "text", selector: "pierce/.deep" }), "in the shadow");
+  await ok({ action: "fill", selector: "label/Your name", text: "Grace" });
+  assert.equal(await ok({ action: "value", selector: "placeholder/Ada" }), "Grace");
+  assert.equal(await ok({ action: "is_checked", selector: "testid/agree" }), "true");
+  assert.equal(await ok({ action: "is_enabled", selector: "title/Not yet" }), "false");
+  assert.equal(await ok({ action: "is_visible", selector: "alt/logo" }), "true");
+  assert.equal(await ok({ action: "is_visible", selector: "#nothing" }), "false");
+  const box = JSON.parse(await ok({ action: "box", selector: "#spot" }));
+  assert.equal(box.width, 100);
+  assert.match(await ok({ action: "styles", selector: "#spot", values: ["width"] }), /100px/);
+  await ok({ action: "highlight", selector: "#spot" });
+  await ok({ action: "dblclick", selector: "#spot" });
+  await becomes("twice");
+  await ok({ action: "scroll_into_view", selector: "#spot" });
+  const now = JSON.parse(await ok({ action: "box", selector: "#spot" }));
+  await ok({ action: "click_at", x: now.x + 7, y: now.y + 9 });
+  assert.equal(await ok({ action: "evaluate", script: "out.dataset.at" }), "7,9");
+  await ok({ action: "mouse_move", x: now.x + 1, y: now.y + 2 });
+  await ok({ action: "mouse_down", x: now.x + 1, y: now.y + 2 });
+  await ok({ action: "mouse_up", x: now.x + 1, y: now.y + 2 });
+  assert.equal(await ok({ action: "evaluate", script: "out.dataset.at" }), "1,2");
+  await ok({ action: "key_down", key: "Shift" });
+  await ok({ action: "key_up", key: "Shift" });
+  await becomes("shift down");
+  await ok({ action: "push_state", url: "/next" });
+  await becomes("moved to /next");
+
+  const md = await ok({ action: "extract" });
+  assert.match(md, /^# Orders$/m);
+  assert.match(md, /Read the \[terms\]\(http:[^)]*\/terms\) and \*\*pay\*\*\./);
+  assert.match(md, /- bread\n- milk/);
+  assert.match(md, /\| Item \|\n\| --- \|\n\| tea \|/);
+  assert.equal(await ok({ action: "extract", outline: true }), "# Orders");
+  assert.equal(await ok({ action: "extract", format: "text", selector: "h1" }), "Orders");
+  assert.equal(await ok({ action: "extract", pattern: "milk" }), "- milk");
+
+  const tree = await ok({ action: "aria_snapshot", boxes: true, diff: true });
+  assert.match(tree, /^full:\n/);
+  assert.match(tree, /- heading "Orders" \[ref=e\d+\] \[level=1\] \[box=\d+,\d+,\d+,\d+\]/);
+  assert.equal(await ok({ action: "aria_snapshot", boxes: true, diff: true }), "unchanged");
+  const ref = tree.match(/textbox "Your name" \[ref=(e\d+)\]/)[1];
+  await ok({ action: "fill", selector: `aria-ref=${ref}`, text: "by ref" });
+  assert.equal(await ok({ action: "value", selector: "#who" }), "by ref");
+  const only = await ok({ action: "aria_snapshot", interactive: true });
+  assert.match(only, /button "Send"/);
+  assert.doesNotMatch(only, /heading/);
+
+  await ok({ action: "clipboard_write", text: "pasted words" });
+  assert.equal(await ok({ action: "clipboard_read" }), "pasted words");
+  await ok({ action: "fill", selector: "#who", text: "" });
+  await ok({ action: "focus", selector: "#who" });
+  await ok({ action: "clipboard_paste" });
+  assert.equal(await ok({ action: "value", selector: "#who" }), "pasted words");
+  await ok({ action: "evaluate", script: "who.value = 'copied words'; who.select()" });
+  await ok({ action: "clipboard_copy" });
+  assert.equal(await ok({ action: "clipboard_read" }), "copied words");
+  assert.match((await b({ action: "count" })).text, /give a selector/);
+  assert.ok(s);
+});
+
+test("pictures are labelled and compared, and there is a profile and a video", async (t) => {
+  const { s, ok, b } = await helpers(t);
+  const shot = await b({ action: "screenshot", annotate: true });
+  assert.equal(shot.bad, false, shot.text);
+  assert.equal(await ok({ action: "count", selector: "body" }), "1");
+  assert.match(await ok({ action: "screenshot", annotate: true, path: "n.png" }), /[1-9] label/);
+  await ok({ action: "screenshot", path: "before.png" });
+  assert.match(await ok({ action: "diff_screenshot", path: "before.png" }), /^0 of \d+/);
+  await ok({ action: "screenshot", if_changed: true, path: "c.png" });
+  assert.equal(await ok({ action: "screenshot", if_changed: true, path: "c.png" }), "unchanged");
+  await ok({ action: "evaluate", script: "spot.style.background = 'blue'" });
+  assert.match(
+    await ok({ action: "diff_screenshot", path: "before.png", output: "diff.png" }),
+    /^[1-9]\d* of \d+ .* wrote diff\.png/,
+  );
+  assert.equal(readFileSync(join(s.src, "diff.png")).readUInt32BE(0), 0x89504e47);
+  assert.match(await ok({ action: "screenshot", if_changed: true, path: "c.png" }), /wrote c\.png/);
+
+  await ok({ action: "profile_start" });
+  await ok({ action: "evaluate", script: "for (let i = 0; i < 3e7; i++); 1" });
+  await ok({ action: "profile_stop", path: "p.cpuprofile" });
+  assert.ok(JSON.parse(readFileSync(join(s.src, "p.cpuprofile"), "utf8")).nodes.length > 1);
+
+  await ok({ action: "record_start" });
+  for (const color of ["red", "green", "blue"])
+    await ok({ action: "evaluate", script: `document.body.style.background = '${color}'` });
+  await ok({ action: "record_stop", path: "v.mp4" });
+  assert.equal(readFileSync(join(s.src, "v.mp4")).toString("latin1", 4, 8), "ftyp");
+});
+
+test("a script has page and browser as puppeteer names them", async (t) => {
+  const { at, ok } = await helpers(t);
+  const script = `
+    await page.goto('${at}/', { waitUntil: 'load' });
+    const items = await page.$$eval('li', (all, mark) => all.map(l => l.textContent + mark), '!');
+    const heading = await page.$eval('h1', h => h.textContent);
+    const both = await page.$$('li');
+    const second = await both[1].textContent();
+    const input = await page.waitForSelector('#who');
+    await input.type('typed');
+    await page.keyboard.press('Tab');
+    await page.mouse.click(1, 1);
+    const value = await page.evaluate((id) => document.getElementById(id).value, 'who');
+    const ready = await wait(async () => await page.evaluate('1 + 1'));
+    return { items, heading, second, value, ready, none: await page.$('#no'), url: await page.url(),
+      title: await page.title(), pages: (await browser.pages()).length };`;
+  assert.deepEqual(JSON.parse(await ok({ action: "run", script })), {
+    items: ["bread!", "milk!"],
+    heading: "Orders",
+    second: "milk",
+    value: "typed",
+    ready: 2,
+    none: null,
+    url: `${at}/`,
+    title: "Helpers",
+    pages: 1,
+  });
+});

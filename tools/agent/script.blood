@@ -2,7 +2,40 @@ namespace agent
 
 /// The page the script runs in. Each `tab.name(args)` comes to us as a call of
 /// `__tab`, and we settle its promise.
-priv const BEFORE: str = "(async()=>{const waiting=new Map();let n=0;globalThis.__done=(k,ok,v)=>{const[yes,no]=waiting.get(k);waiting.delete(k);ok?yes(v):no(new Error(v))};const tab=new Proxy({wait:ms=>new Promise(r=>setTimeout(r,ms))},{get:(own,name)=>name in own?own[name]:name==='then'?undefined:(args={})=>new Promise((yes,no)=>{waiting.set(++n,[yes,no]);__tab(JSON.stringify({n,name:String(name),args}))})});const assert=(x,why)=>{if(!x)throw new Error(why||'assert failed')};const out=await(async()=>{"
+priv const BEFORE: str = r#"(async()=>{const waiting=new Map();let n=0;globalThis.__done=(k,ok,v)=>{const[yes,no]=waiting.get(k);waiting.delete(k);ok?yes(v):no(new Error(v))};
+const call=(name,args={})=>new Promise((yes,no)=>{waiting.set(++n,[yes,no]);__tab(JSON.stringify({n,name,args}))});
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const tab=new Proxy({wait:sleep},{get:(own,name)=>name in own?own[name]:name==='then'?undefined:(args={})=>call(String(name),args)});
+const assert=(x,why)=>{if(!x)throw new Error(why||'assert failed')};
+const wait=async(what,o={})=>{if(typeof what!=='function')return sleep(what);const until=Date.now()+(o.timeout??10000);for(;;){const v=await what();if(v)return v;if(Date.now()>until)throw new Error('waited in vain');await sleep(o.interval??50)}};
+const source=(f,args)=>typeof f==='function'?`(${f})(${args.map(a=>JSON.stringify(a)??'undefined').join(',')})`:String(f);
+const json=async(script)=>{const s=await call('evaluate',{script:`(async()=>JSON.stringify([await(${script})]))()`});return JSON.parse(s)[0]??undefined};
+const found=async(selector)=>JSON.parse(await call('query',{selector})).map(ref=>handle('aria-ref='+ref));
+const on=(selector,f,args)=>json(`((e)=>{if(!e)throw new Error('nothing fits');return(${f})(e,...${JSON.stringify(args)})})(${selector.startsWith('aria-ref=')?'globalThis.__el':'document.querySelector('+JSON.stringify(selector)+')'})`);
+const handle=selector=>({selector,click:(o={})=>call('click',{...o,selector}),type:text=>call('type',{selector,text}),fill:text=>call('fill',{selector,text}),press:key=>call('press',{selector,key}),hover:()=>call('hover',{selector}),focus:()=>call('focus',{selector}),select:(...values)=>call('select',{selector,values}),textContent:()=>call('text',{selector}),innerHTML:()=>call('html',{selector}),boundingBox:async()=>JSON.parse(await call('box',{selector})),getAttribute:key=>call('attr',{selector,key}),uploadFile:(...files)=>call('upload',{selector,files})});
+const at=(x,y,o={})=>({x,y,button:o.button??'left',count:o.clickCount??o.count??1});
+let mouse={x:0,y:0};
+const page={
+goto:(url,o={})=>call('open',{url,wait_until:o.waitUntil?.startsWith?.('networkidle')?'networkidle':o.waitUntil}),
+url:()=>call('url'),title:()=>call('title'),content:()=>json('document.documentElement.outerHTML'),
+reload:()=>call('reload'),goBack:()=>call('back'),goForward:()=>call('forward'),
+evaluate:(f,...args)=>json(source(f,args)),
+$:async s=>(await found(s))[0]??null,$$:found,
+$eval:(s,f,...args)=>json(`((e)=>{if(!e)throw new Error('nothing fits');return(${f})(e,...${JSON.stringify(args)})})(document.querySelector(${JSON.stringify(s)}))`),
+$$eval:(s,f,...args)=>json(`(${f})([...document.querySelectorAll(${JSON.stringify(s)})],...${JSON.stringify(args)})`),
+click:(selector,o={})=>call('click',{selector,button:o.button,count:o.clickCount??o.count}),
+type:(selector,text)=>call('type',{selector,text}),focus:selector=>call('focus',{selector}),hover:selector=>call('hover',{selector}),
+select:(selector,...values)=>call('select',{selector,values}),
+waitForSelector:async(selector,o={})=>{await call('wait',{selector,state:o.hidden?'hidden':o.visible?'visible':'attached',timeout_seconds:o.timeout?Math.ceil(o.timeout/1000):undefined});return o.hidden?null:handle(selector)},
+waitForFunction:(f,o={},...args)=>wait(()=>json(source(f,args)),{timeout:o.timeout??30000}),
+screenshot:(o={})=>call('screenshot',{path:o.path??'screenshot.png',full:o.fullPage}),
+pdf:(o={})=>call('pdf',{path:o.path??'page.pdf'}),
+setViewport:v=>{throw new Error('use the emulate action before the script')},
+keyboard:{type:text=>call('type',{text}),press:key=>call('press',{key}),down:key=>call('key_down',{key}),up:key=>call('key_up',{key})},
+mouse:{move:(x,y)=>{mouse={x,y};return call('mouse_move',{x,y})},click:(x,y,o)=>call('click_at',at(x,y,o)),down:o=>call('mouse_down',at(mouse.x,mouse.y,o)),up:o=>call('mouse_up',at(mouse.x,mouse.y,o)),wheel:(o={})=>call('wheel',{x:mouse.x,y:mouse.y,dx:Math.round(o.deltaX??0),dy:Math.round(o.deltaY??0)})},
+};
+const browser={pages:async()=>[page],version:()=>json('navigator.userAgent'),newPage:()=>{throw new Error('open another tab with the open action and its own name')}};
+const out=await(async()=>{"#
 
 /// Runs the model's script, which drives the tab through us. It runs in a blank
 /// page of its own, so the page it drives cannot touch it.
@@ -55,7 +88,7 @@ priv fn Shop.one_step(s: Shop, mut c: Cdp, name: str, args: std.json.Value) -> s
         .Object { keys, values } => for i in 0..keys.len() { if keys[i] != "action" { fields.push("${std.json.encode(keys[i])}:${values[i].encode()}") } },
         _ => {},
     }
-    let step = std.json.decode<Act>("{${std.text.join(fields, ",")}}") ?? fail Failed { why: "tab.$name has arguments that are not understood" }
+    let step = std.json.decode<Act>("{${std.text.join([f.clone() for f in fields if !f.ends_with(":null")], ",")}}") ?? fail Failed { why: "tab.$name has arguments that are not understood" }
     if step.action == "open" { s.may_visit(step.url)? }
     c.root = "document"
     c.over = ""

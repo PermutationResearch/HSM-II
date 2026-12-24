@@ -72,6 +72,20 @@ priv fn har_of(all: [Fetched]) -> str {
     "{\"log\":{\"version\":\"1.2\",\"creator\":{\"name\":\"code-agent\",\"version\":\"1\"},\"entries\":[${std.text.join(entries, ",")}]}}"
 }
 
+/// The recording as a video, made by ffmpeg inside the limits, where it is there.
+priv fn Shop.video(s: Shop, from: str, to: str) -> str needs { Machine } fails { Failed } {
+    if s.run(["/bin/bash", "-c", "command -v ffmpeg"], 10)?.code != 0 { fail Failed { why: "a video needs ffmpeg, which is not here; a path ending in .mjpeg keeps the frames as they came" } }
+    let frames = std.path.join(s.scratch, ".recording-${std.sys.Clock.wall().ns}.mjpeg")
+    let data = try std.sys.Fs.read(from)
+    let .Ok(bytes) = data else { fail Failed { why: "there is nothing to write" } }
+    s.put_coded(std.enc.base64_str(bytes, .Standard), frames)?
+    // Both sides of a video must be even.
+    let ran = s.run(["/usr/bin/env", "ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-f", "mjpeg", "-framerate", "10", "-i", frames.clone(), "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", "-pix_fmt", "yuv420p", to.clone()], 300)?
+    let _ = s.run(["/bin/rm", "-f", "--", frames], 60)?
+    if ran.code != 0 { fail Failed { why: "ffmpeg: ${clip(std.text.trim(ran.text), 800)}" } }
+    "wrote $to"
+}
+
 /// A file of the keeper's, written into the project.
 priv fn Shop.hand_over(s: Shop, from: str, to: str) -> str needs { Machine } fails { Failed } {
     if to.is_empty() { fail Failed { why: "give a path to write to" } }
@@ -82,7 +96,7 @@ priv fn Shop.hand_over(s: Shop, from: str, to: str) -> str needs { Machine } fai
 }
 
 pub fn lasting_action(action: str) -> bool {
-    one_of(["emulate", "init_script", "route", "unroute", "routes", "requests", "request", "clear_requests", "har", "allowed_domains", "dialogs", "downloads", "wait_download", "errors", "console", "trace_start", "trace_stop", "record_start", "record_stop", "webmcp_list", "webmcp_invoke"], action)
+    one_of(["emulate", "init_script", "route", "unroute", "routes", "requests", "request", "clear_requests", "har", "allowed_domains", "dialogs", "downloads", "wait_download", "errors", "console", "trace_start", "trace_stop", "record_start", "record_stop", "webmcp_list", "webmcp_invoke", "profile_start", "profile_stop"], action)
 }
 
 /// The actions that keep something from one call to the next.
@@ -200,6 +214,18 @@ pub fn Shop.lasting(s: Shop, a: Act, target: str) -> str needs { Machine } fails
             }
             s.hand_over(file, a.path)?
         },
+        "profile_start" => {
+            let _ = s.order(target, "Profiler.enable")?
+            let _ = s.order(target, "Profiler.start")?
+            "profiling"
+        },
+        "profile_stop" => {
+            if a.path.is_empty() { fail Failed { why: "give a path to write to" } }
+            let got = dig(s.order(target, "Profiler.stop")?, ["profile"])
+            if got is .Null { fail Failed { why: "nothing is being profiled; profile_start first" } }
+            s.put(a.path, got.encode())?
+            "wrote ${a.path} with ${dig(got, ["nodes"]).len()} node(s); open it in the DevTools of a browser"
+        },
         "record_start" => {
             let _ = try std.sys.Fs.remove(std.path.join(folder, "recording.mjpeg"))
             let _ = s.order(target, "Page.startScreencast", "{\"format\":\"jpeg\",\"quality\":60}")?
@@ -207,7 +233,9 @@ pub fn Shop.lasting(s: Shop, a: Act, target: str) -> str needs { Machine } fails
         },
         "record_stop" => {
             let _ = s.order(target, "Page.stopScreencast")?
-            s.hand_over(std.path.join(folder, "recording.mjpeg"), a.path)?
+            let taken = std.path.join(folder, "recording.mjpeg")
+            if !a.path.ends_with(".mp4") && !a.path.ends_with(".webm") { return s.hand_over(taken, a.path)? }
+            s.video(taken, a.path)?
         },
         "webmcp_list" => {
             let _ = s.order(target, "Runtime.evaluate", "{\"expression\":\"1\"}")?
