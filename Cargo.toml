@@ -10,6 +10,7 @@ members = [
     ".",
     "crates/company-os-api",
     "crates/company-os-core",
+    "crates/company-os-code-index",
     "crates/company-os-postgres",
     "crates/company-os-command-runner",
     "crates/company-os-credentials",

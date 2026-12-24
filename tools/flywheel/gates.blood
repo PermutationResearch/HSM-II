@@ -1,0 +1,262 @@
+namespace flywheel
+
+/// One line of `.beads/gates.jsonl`. A result counts only until the issue's
+/// status next changes, so `Moved` closes the ones before it.
+@derive(std.Json)
+@std.Json(tag: "event")
+pub enum GateEvent {
+    Reported {
+        id: u64,
+        issue_id: str,
+        from_status: str,
+        to_status: str,
+        gate: str,
+        provider: str,
+        passed: bool,
+        note: str,
+        recorded_by: str,
+        recorded_at: str,
+    },
+    Moved { issue_id: str, from_status: str, to_status: str, recorded_at: str },
+}
+
+/// A result as `gate list` and `gate report` show it.
+@derive(std.Json)
+pub struct GateResult {
+    pub id: u64
+    pub issue_id: str
+    pub from_status: str
+    pub to_status: str
+    /// How many status changes came before this result.
+    pub status_revision: u64
+    pub gate: str
+    pub provider: str
+    pub passed: bool
+    @std.Json(omit_empty) pub note: str
+    pub recorded_by: str
+    pub recorded_at: str
+}
+
+@derive(std.Json)
+pub struct GateState { pub gate: str, pub satisfied: bool }
+
+@derive(std.Json)
+pub struct Transition {
+    pub from: str
+    pub to: str
+    pub gates: Vec<GateState>
+    pub satisfied: bool
+}
+
+@derive(std.Json)
+pub struct GateList {
+    pub issue_id: str
+    pub current_status: str
+    pub history: Vec<GateResult>
+    pub gated_transitions: Vec<Transition>
+}
+
+pub fn read_gates(dir: str) -> Vec<GateEvent> needs { std.sys.Fs } fails { Refused } {
+    let path = std.path.join(dir, "gates.jsonl")
+    let out: Vec<GateEvent> = []
+    for line in std.text.lines(read_text(path)? ?? "") {
+        if line.is_empty() { continue }
+        out.push(try { std.json.decode<GateEvent>(line)? } catch {
+            e => fail Refused { code: "LEDGER_DAMAGED", why: "$path: ${e.format()}", exit: 1 },
+        })
+    }
+    out
+}
+
+pub fn write_gates(dir: str, events: [GateEvent]) needs { std.sys.Fs } fails { Refused } {
+    let out: str = ""
+    for event in events { out.push("${std.json.encode(event)}\n") }
+    write_text(std.path.join(dir, "gates.jsonl"), out)?
+}
+
+priv fn Ledger.revision(l: Ledger, id: str) -> u64 {
+    let n: u64 = 0
+    for event in l.gates { if event is .Moved { issue_id, .. } && issue_id == id { n += 1 } }
+    n
+}
+
+pub fn Ledger.gate_results(l: Ledger, id: str) -> Vec<GateResult> {
+    let out: Vec<GateResult> = []
+    let status_revision: u64 = 0
+    for event in l.gates {
+        match event {
+            .Moved { issue_id, .. } => if issue_id == id { status_revision += 1 },
+            .Reported { id: number, issue_id, from_status, to_status, gate, provider, passed, note, recorded_by, recorded_at } => {
+                if issue_id != id { continue }
+                out.push(GateResult {
+                    id: number, issue_id: issue_id.clone(), from_status: from_status.clone(), to_status: to_status.clone(),
+                    status_revision, gate: gate.clone(), provider: provider.clone(), passed, note: note.clone(),
+                    recorded_by: recorded_by.clone(), recorded_at: recorded_at.clone(),
+                })
+            },
+        }
+    }
+    out
+}
+
+/// The gates `issue` must pass to go to `to`, in policy order.
+pub fn Ledger.required(l: Ledger, issue: Issue, to: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for rule in l.policy.gates {
+        if rule.from != issue.status || rule.to != to { continue }
+        if !rule.label.is_empty() && !issue.labelled(rule.label) { continue }
+        if !out.contains(rule.gate) { out.push(rule.gate.clone()) }
+    }
+    out
+}
+
+/// Whether any provider's latest result for this step of `issue` is a pass.
+pub fn Ledger.passed(l: Ledger, issue: Issue, to: str, gate: str) -> bool {
+    let now = l.revision(issue.id)
+    let latest: Map<str, bool> = Map.new()
+    for r in l.gate_results(issue.id) {
+        if r.gate == gate && r.status_revision == now && r.from_status == issue.status && r.to_status == to {
+            latest.insert(r.provider.clone(), r.passed)
+        }
+    }
+    for ok in latest.values_view() { if ok { return true } }
+    false
+}
+
+pub fn Ledger.gate_list(l: Ledger, id: str) -> GateList fails { Refused } {
+    let issue = l.get(id)?
+    let targets: Vec<str> = []
+    for rule in l.policy.gates {
+        if rule.from == issue.status && !targets.contains(rule.to) { targets.push(rule.to.clone()) }
+    }
+    let gated_transitions: Vec<Transition> = []
+    for to in targets {
+        let gates = [GateState { gate: gate.clone(), satisfied: l.passed(issue, to, gate) } for gate in l.required(issue, to)]
+        let satisfied = true
+        for g in gates { satisfied = satisfied && g.satisfied }
+        gated_transitions.push(Transition { from: issue.status.clone(), to: to.clone(), gates, satisfied })
+    }
+    GateList { issue_id: id.clone(), current_status: issue.status, history: l.gate_results(id), gated_transitions }
+}
+
+pub struct GateReport {
+    pub gate: str
+    pub provider: str
+    pub passed: bool
+    pub note: str
+    pub to: Option<str>
+}
+
+pub fn Ledger.report_gate(mut l: Ledger, by: By, id: str, r: GateReport) -> GateResult fails { Refused } {
+    let issue = l.get(id)?
+    let to: str = ""
+    for rule in l.policy.gates {
+        if rule.gate != r.gate || rule.from != issue.status { continue }
+        if r.to is .Some(wanted) && wanted != rule.to { continue }
+        if !rule.label.is_empty() && !issue.labelled(rule.label) { continue }
+        to = rule.to.clone()
+    }
+    if to.is_empty() {
+        fail invalid("to", "no configured transition from '${issue.status}' requires gate '${r.gate}'")
+    }
+    let last: u64 = 0
+    for event in l.gates { if event is .Reported { id: number, .. } { last = std.num.max(last, number) } }
+    l.gates.push(.Reported {
+        id: last + 1, issue_id: id.clone(), from_status: issue.status, to_status: to, gate: r.gate.clone(),
+        provider: r.provider.clone(), passed: r.passed, note: r.note.clone(), recorded_by: by.actor.clone(), recorded_at: by.now.clone(),
+    })
+    l.gates_changed = true
+    let results = l.gate_results(id)
+    results[results.len() - 1].clone()
+}
+
+/// Notes a status change, when there are results it makes stale.
+pub fn Ledger.moved(mut l: Ledger, by: By, id: str, from: str, to: str) {
+    if from == to || l.gate_results(id).is_empty() { return }
+    l.gates.push(.Moved { issue_id: id.clone(), from_status: from.clone(), to_status: to.clone(), recorded_at: by.now.clone() })
+    l.gates_changed = true
+}
+
+/// A row of br's `gate_result_history`, with how many times the issue's status
+/// has changed until now.
+@derive(std.Json)
+pub struct BrResult {
+    pub id: u64
+    pub issue_id: str
+    pub from_status: str
+    pub to_status: str
+    pub status_revision: u64
+    pub gate: str
+    pub provider: str
+    pub passed: u64
+    pub note: Option<str>
+    pub recorded_by: Option<str>
+    pub recorded_at: str
+    pub current_revision: u64
+}
+
+@derive(std.Json)
+pub struct Imported { pub imported: u64, pub unknown_issues: Vec<str> }
+
+/// Takes over br's results, in id order. A `Moved` goes wherever the status
+/// changed after a result, so that old passes stay old.
+pub fn Ledger.import_gates(mut l: Ledger, by: By, mut rows: Vec<BrResult>) -> Imported needs { std.sys.Clock } fails { Refused } {
+    for event in l.gates { if event is .Reported { .. } { fail against("there are gate results already; import only into a ledger without any") } }
+    rows.sort_by { a, b => a.id.cmp(b.id) }
+    let out = Imported { imported: 0, unknown_issues: [] }
+    // Where each issue's latest row is.
+    let latest: Map<str, u64> = Map.new()
+    for i in 0..rows.len() {
+        let row: view BrResult = rows[i]
+        if l.find(row.issue_id) is .None {
+            if !out.unknown_issues.contains(row.issue_id) { out.unknown_issues.push(row.issue_id.clone()) }
+            continue
+        }
+        if row.passed > 1 { fail invalid("passed", "result ${row.id} has ${row.passed}, not 0 or 1") }
+        if latest.lookup(row.issue_id) is .Some(before) && rows[before].status_revision != row.status_revision {
+            l.gates.push(.Moved { issue_id: row.issue_id.clone(), from_status: rows[before].from_status.clone(), to_status: row.from_status.clone(), recorded_at: by.now.clone() })
+        }
+        latest.insert(row.issue_id.clone(), i)
+        // SQLite writes `2026-11-16 01:12:54`, in UTC.
+        let at = if row.recorded_at.contains(" ") { "${row.recorded_at.replace(" ", "T")}Z" } else { row.recorded_at.clone() }
+        l.gates.push(.Reported {
+            id: row.id, issue_id: row.issue_id.clone(), from_status: row.from_status.clone(), to_status: row.to_status.clone(),
+            gate: row.gate.clone(), provider: row.provider.clone(), passed: row.passed == 1, note: row.note.clone() ?? "",
+            recorded_by: row.recorded_by.clone() ?? "", recorded_at: moment(at)?,
+        })
+        out.imported += 1
+    }
+    for i in latest.values_view() {
+        let row: view BrResult = rows[i]
+        if row.current_revision == row.status_revision { continue }
+        let now = l.get(row.issue_id)?.status
+        l.gates.push(.Moved { issue_id: row.issue_id.clone(), from_status: row.from_status.clone(), to_status: now, recorded_at: by.now.clone() })
+    }
+    l.gates_changed = out.imported > 0
+    out
+}
+
+/// Refuses while `issue` lacks a gate it needs to go to `to`.
+pub fn Ledger.enforce(l: Ledger, issue: Issue, to: str) fails { Refused } {
+    let failing: Vec<str> = []
+    for gate in l.required(issue, to) {
+        if !l.passed(issue, to, gate) {
+            failing.push("- transition '${issue.status}' -> '$to' requires gate '$gate' to pass for ${issue.id}, but no provider has reported a pass. Record a result with `flywheel gate report ${issue.id} --gate $gate --provider <name> --status pass --to $to`.")
+        }
+    }
+    // Repairs of the world model need these four whatever the policy says.
+    if to == "closed" && issue.labelled("world-repair") {
+        for gate in ["world_candidate_accepted", "world_regression_verified", "world_dependencies_verified", "world_completion_bound"] {
+            if !l.required(issue, to).contains(gate.clone()) || !l.passed(issue, to, gate) {
+                fail against("world repair close refused: missing or unsatisfied required policy gate $gate")
+            }
+        }
+    }
+    if failing.is_empty() { return }
+    fail Refused {
+        code: "POLICY_VIOLATION",
+        why: "Policy violation for ${issue.id}: ${failing.len()} workflow requirement(s) failed:\n${std.text.join(failing, "\n")}",
+        exit: 4,
+        context: "{\"issue_id\":${std.json.encode(issue.id)}}",
+    }
+}

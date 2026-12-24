@@ -1,0 +1,411 @@
+namespace flywheel
+
+/// An unfinished issue, and what finishing it would do for the others.
+pub struct Work {
+    pub issue: Issue
+    pub ready: bool
+    /// Issues that could start as soon as this one is done.
+    pub frees: Vec<str>
+    /// Every issue waiting for this one, directly or through others.
+    pub behind: Vec<str>
+    /// 0 to 1: half priority, four tenths what waits for it, a tenth age.
+    pub score: f64
+    pub reasons: Vec<str>
+}
+
+/// Unfinished issues, the most worth doing first.
+pub fn Ledger.weigh(l: Ledger, now: str) -> Vec<Work> {
+    let after: Map<str, Vec<str>> = Map.new()
+    let sole: Map<str, Vec<str>> = Map.new()
+    for row in l.rows {
+        let i: view Issue = row.issue
+        if !i.open() { continue }
+        let holders = l.holders(i.id)
+        let kids: Vec<str> = if i.issue_type == "epic" { l.open_kids(i.id) } else { [] }
+        if holders.len() == 1 && kids.is_empty() { note(mut sole, holders[0], i.id) }
+        if holders.is_empty() && kids.len() == 1 { note(mut sole, kids[0], i.id) }
+        for h in holders { note(mut after, h, i.id) }
+        // What waits for an epic waits for its children.
+        for kid in kids { note(mut after, kid, i.id) }
+    }
+    let out: Vec<Work> = []
+    for row in l.rows {
+        let i: view Issue = row.issue
+        if !i.open() { continue }
+        let issue = row.issue.clone()
+        let behind = reach(after, i.id)
+        let frees = sole.lookup(i.id) ?? []
+        let days = std.num.max(minutes_between(i.created_at, now) ?? 0, 0) / 1440
+        let urgency = (4 - std.num.min(i.priority, 4)).to_f64() / 4.0
+        let score = 0.5 * urgency + 0.04 * std.num.min(behind.len(), 10).to_f64() + 0.1 * std.num.min(days, 90).to_f64() / 90.0
+        let reasons: Vec<str> = ["Priority P${i.priority}"]
+        if !frees.is_empty() { reasons.push("Finishing it lets ${frees.len()} more start") }
+        if behind.len() > frees.len() { reasons.push("${behind.len()} issue(s) wait for it, directly or not") }
+        if days > 0 { reasons.push("Open for $days day(s)") }
+        let ready = l.is_ready(i, now) || i.status == "in_progress" && l.waits_for(i.id).is_empty()
+        out.push(Work { issue, ready, frees, behind, score, reasons })
+    }
+    out.sort_by { a, b => if a.score != b.score { b.score.cmp(a.score) } else { a.issue.id.cmp(b.issue.id) } }
+    out
+}
+
+pub fn note(mut m: Map<str, Vec<str>>, key: str, value: str) {
+    let list = m.lookup(key) ?? []
+    list.push(value.clone())
+    m.insert(key.clone(), list)
+}
+
+priv fn reach(after: Map<str, Vec<str>>, id: str) -> Vec<str> {
+    let seen: Vec<str> = []
+    let todo: Vec<str> = [id.clone()]
+    while true {
+        let at = todo.pop() ?? break
+        for next in after.lookup(at) ?? [] {
+            if next != id && !seen.contains(next) { seen.push(next.clone()); todo.push(next.clone()) }
+        }
+    }
+    seen.sort()
+    seen
+}
+
+@derive(std.Json)
+priv struct Pick {
+    id: str
+    title: str
+    @std.Json(rename: "type") kind: str
+    status: str
+    priority: u64
+    labels: Vec<str>
+    score: f64
+    reasons: Vec<str>
+    unblocks: u64
+    unblocks_ids: Vec<str>
+    ready: bool
+}
+
+pub fn Work.pick(w: Work) -> Pick {
+    let i: view Issue = w.issue
+    Pick {
+        id: i.id.clone(), title: i.title.clone(), kind: i.issue_type.clone(), status: i.status.clone(), priority: i.priority, labels: i.labels.clone(),
+        score: w.score, reasons: w.reasons.clone(), unblocks: w.frees.len(), unblocks_ids: w.frees.clone(), ready: w.ready,
+    }
+}
+
+/// Work that can go on now. An epic is a heading, so its children count instead.
+pub fn startable(works: [Work]) -> Vec<Work> { [w.clone() for w in works if w.ready && w.issue.issue_type != "epic"] }
+
+pub fn Ledger.triage_json(l: Ledger, now: str) -> str {
+    let works = l.weigh(now)
+    let able = startable(works)
+    let best = [w.pick() for w in able[0..std.num.min(able.len(), 3)]]
+    // Blocked work is listed too: what matters most may not be able to start yet.
+    let all = [w.pick() for w in works]
+    let counts = "\"open_count\":${l.with_status("open")},\"in_progress_count\":${l.with_status("in_progress")},\"not_closed_count\":${works.len()},\"actionable_count\":${able.len()},\"blocked_count\":${l.blocked().len()}"
+    "${l.origin(now)},\"triage\":{\"quick_ref\":{$counts,\"top_picks\":${std.json.encode(best)}},\"recommendations\":${std.json.encode(all)},\"project_health\":{\"graph\":${l.stats_json(now)},\"velocity\":${l.velocity_json(now)}}}}"
+}
+
+/// The same picks grouped by label.
+pub fn Ledger.labels_json(l: Ledger, now: str) -> str {
+    let works = l.weigh(now)
+    let names: Vec<str> = []
+    for w in works { for label in w.issue.labels { if !names.contains(label) { names.push(label.clone()) } } }
+    names.sort()
+    let out: Vec<str> = []
+    for label in names {
+        let own = [w.clone() for w in works if w.issue.labelled(label)]
+        let able = startable(own)
+        let top = if able.is_empty() { "null" } else { std.json.encode(able[0].pick()) }
+        out.push("{\"label\":${std.json.encode(label)},\"open_count\":${own.len()},\"actionable_count\":${able.len()},\"top_pick\":$top}")
+    }
+    "${l.origin(now)},\"labels\":${listed(out)}}"
+}
+
+pub fn Ledger.next_json(l: Ledger, now: str) -> str {
+    let able = startable(l.weigh(now))
+    if able.is_empty() { return "${l.origin(now)},\"actionable\":false}" }
+    "${l.origin(now)},\"actionable\":true,${std.json.encode(able[0].pick())[1..]}"
+}
+
+@derive(std.Json)
+priv struct WhatIf {
+    direct_unblocks: u64
+    transitive_unblocks: u64
+    blocked_reduction: u64
+    unblocked_issue_ids: Vec<str>
+}
+
+@derive(std.Json)
+priv struct Weight {
+    issue_id: str
+    title: str
+    current_priority: u64
+    impact_score: f64
+    confidence: f64
+    reasoning: Vec<str>
+    what_if: WhatIf
+}
+
+/// How much each unfinished issue matters, whether or not it can start.
+pub fn Ledger.priority_json(l: Ledger, now: str) -> str {
+    let out = [Weight {
+        issue_id: w.issue.id.clone(), title: w.issue.title.clone(), current_priority: w.issue.priority,
+        // The score is arithmetic on the ledger, so there is nothing to be unsure of.
+        impact_score: w.score, confidence: 1.0, reasoning: w.reasons.clone(),
+        what_if: WhatIf { direct_unblocks: w.frees.len(), transitive_unblocks: w.behind.len(), blocked_reduction: w.frees.len(), unblocked_issue_ids: w.frees.clone() },
+    } for w in l.weigh(now)]
+    "${l.origin(now)},\"recommendations\":${std.json.encode(out)}}"
+}
+
+/// Ready work in tracks: issues in different tracks share no link, so
+/// different agents can take them without meeting.
+pub fn Ledger.tracks(l: Ledger, now: str) -> Vec<Vec<Work>> {
+    let works = l.weigh(now)
+    let links: Map<str, Vec<str>> = Map.new()
+    for w in works {
+        for e in w.issue.dependencies {
+            if (holds(e.kind) || e.kind == "parent-child") && l.is_open(e.depends_on_id) {
+                note(mut links, w.issue.id, e.depends_on_id)
+                note(mut links, e.depends_on_id, w.issue.id)
+            }
+        }
+    }
+    let placed: Vec<str> = []
+    let tracks: Vec<Vec<Work>> = []
+    for w in works {
+        if !w.ready || placed.contains(w.issue.id) { continue }
+        let group = reach(links, w.issue.id)
+        group.push(w.issue.id.clone())
+        let items = [m.clone() for m in works if m.ready && group.contains(m.issue.id)]
+        for m in items { placed.push(m.issue.id.clone()) }
+        tracks.push(items)
+    }
+    tracks
+}
+
+pub fn Ledger.plan_json(l: Ledger, now: str) -> str {
+    let out: Vec<str> = []
+    let total: u64 = 0
+    for track in l.tracks(now) {
+        total += track.len()
+        out.push("{\"track_id\":\"track-${out.len() + 1}\",\"items\":${std.json.encode([w.pick() for w in track])}}")
+    }
+    let works = l.weigh(now)
+    let top = if works.is_empty() { "null" } else { std.json.encode(works[0].issue.id) }
+    "${l.origin(now)},\"plan\":{\"tracks\":${listed(out)},\"total_actionable\":$total,\"total_blocked\":${l.blocked().len()},\"summary\":{\"highest_impact\":$top,\"track_count\":${out.len()}}}}"
+}
+
+@derive(std.Json)
+pub struct Scored { pub id: str, pub value: f64 }
+
+/// PageRank over what issues depend on: high for what much else rests on.
+pub fn Ledger.page_rank(l: Ledger) -> Vec<Scored> {
+    let ids: Vec<str> = []
+    let at: Map<str, u64> = Map.new()
+    for row in l.rows { if row.issue.status != "tombstone" { at.insert(row.issue.id.clone(), ids.len()); ids.push(row.issue.id.clone()) } }
+    let n = ids.len()
+    let to: Vec<Vec<u64>> = []
+    for id in ids {
+        let mine: Vec<u64> = []
+        if l.find(id) is .Some(i) { for e in i.dependencies { if holds(e.kind) && at.lookup(e.depends_on_id) is .Some(k) { mine.push(k) } } }
+        to.push(mine)
+    }
+    let rank: Vec<f64> = [1.0 / n.to_f64() for _ in 0..n]
+    for _ in 0..60 {
+        let loose = 0.0
+        for k in 0..n { if to[k].is_empty() { loose += rank[k] } }
+        let next: Vec<f64> = [(0.15 + 0.85 * loose) / n.to_f64() for _ in 0..n]
+        for k in 0..n { for t in to[k] { next[t] += 0.85 * rank[k] / to[k].len().to_f64() } }
+        rank = next
+    }
+    let out: Vec<Scored> = []
+    for k in 0..n { out.push(Scored { id: ids[k].clone(), value: rank[k] }) }
+    out.sort_by { a, b => if a.value != b.value { b.value.cmp(a.value) } else { a.id.cmp(b.id) } }
+    out
+}
+
+@derive(std.Json, Copy)
+pub struct GraphStats {
+    pub node_count: u64 = 0
+    pub edge_count: u64 = 0
+    pub density: f64 = 0.0
+    pub open_count: u64 = 0
+    pub closed_count: u64 = 0
+    pub blocked_count: u64 = 0
+    pub cycle_count: u64 = 0
+    pub actionable_count: u64 = 0
+}
+
+pub fn Ledger.with_status(l: Ledger, status: str) -> u64 {
+    let n: u64 = 0
+    for row in l.rows { if row.issue.status == status { n += 1 } }
+    n
+}
+
+pub fn Ledger.graph_stats(l: Ledger, now: str) -> GraphStats {
+    let nodes = l.rows.len() - l.with_status("tombstone")
+    let edges: u64 = 0
+    for row in l.rows { if row.issue.status != "tombstone" { for e in row.issue.dependencies { if holds(e.kind) { edges += 1 } } } }
+    let actionable: u64 = 0
+    for w in l.weigh(now) { if w.ready { actionable += 1 } }
+    GraphStats {
+        node_count: nodes, edge_count: edges, density: if nodes < 2 { 0.0 } else { edges.to_f64() / (nodes * (nodes - 1)).to_f64() },
+        // Open means unfinished here, as in the baselines already saved.
+        open_count: l.with_status("open") + l.with_status("in_progress"), closed_count: l.with_status("closed"),
+        blocked_count: l.blocked().len(), cycle_count: l.loops().len(), actionable_count: actionable,
+    }
+}
+
+priv fn Ledger.stats_json(l: Ledger, now: str) -> str {
+    let s = l.graph_stats(now)
+    plus(std.json.encode(s), "has_cycles", "${s.cycle_count > 0}")
+}
+
+priv fn Ledger.velocity_json(l: Ledger, now: str) -> str {
+    let weeks: Vec<u64> = [0 for _ in 0..8]
+    let month: u64 = 0
+    let minutes: i64 = 0
+    let done: i64 = 0
+    for row in l.rows {
+        let i: view Issue = row.issue
+        if i.status != "closed" { continue }
+        if minutes_between(i.created_at, i.closed_at) is .Some(m) { minutes += m; done += 1 }
+        let .Some(age) = minutes_between(i.closed_at, now) else { continue }
+        if age < 30 * 1440 { month += 1 }
+        let week = std.num.max(age, 0) / 10080
+        for k in 0..8 { if k.to_i64() == week { weeks[k] += 1 } }
+    }
+    let rows: Vec<str> = []
+    for k in 0..8 { rows.push("{\"week_start\":\"${days_before(now, (k.to_i64() + 1) * 7)}\",\"closed\":${weeks[k]}}") }
+    let average = if done == 0 { 0.0 } else { minutes.to_f64() / done.to_f64() / 1440.0 }
+    "{\"closed_last_7_days\":${weeks[0]},\"closed_last_30_days\":$month,\"avg_days_to_close\":$average,\"weekly\":${listed(rows)}}"
+}
+
+/// The date `days` before `now`.
+pub fn days_before(now: str, days: i64) -> str {
+    try {
+        let t = std.time.parse_rfc3339(now)?
+        std.time.format_rfc3339(std.time.Timestamp { ns: t.ns - days * 86_400_000_000_000 })[0..10].clone()
+    } catch { std.Malformed { .. } => now.clone() }
+}
+
+pub fn Ledger.graph_json(l: Ledger, now: str) -> str {
+    let nodes: Vec<str> = []
+    let edges: Vec<str> = []
+    for s in l.page_rank() {
+        let .Some(i) = l.find(s.id) else { continue }
+        nodes.push("{\"id\":\"${i.id}\",\"title\":${std.json.encode(i.title)},\"status\":\"${i.status}\",\"priority\":${i.priority},\"labels\":${std.json.encode(i.labels)},\"pagerank\":${s.value}}")
+        for e in i.dependencies {
+            if l.find(e.depends_on_id) is .Some(t) && t.status != "tombstone" { edges.push("{\"from\":\"${i.id}\",\"to\":\"${t.id}\",\"type\":\"${e.kind}\"}") }
+        }
+    }
+    "${l.origin(now)},\"format\":\"json\",\"nodes\":${nodes.len()},\"edges\":${edges.len()},\"adjacency\":{\"nodes\":${listed(nodes)},\"edges\":${listed(edges)}}}"
+}
+
+/// Numbers about the shape of the graph, for the Console's graph page.
+pub fn Ledger.insights_json(l: Ledger, now: str) -> str {
+    let ranks: Vec<str> = []
+    let ins: Vec<str> = []
+    let outs: Vec<str> = []
+    for s in l.page_rank() {
+        ranks.push("\"${s.id}\":${s.value}")
+        let .Some(i) = l.find(s.id) else { continue }
+        let down: u64 = 0
+        for e in i.dependencies { if holds(e.kind) { down += 1 } }
+        let up: u64 = 0
+        for d in l.dependents(i.id) { for e in d.dependencies { if holds(e.kind) && e.depends_on_id == i.id { up += 1 } } }
+        ins.push("\"${s.id}\":$up")
+        outs.push("\"${s.id}\":$down")
+    }
+    let bottlenecks = ["{\"id\":\"${w.issue.id}\",\"value\":${w.behind.len()}}" for w in l.weigh(now) if w.behind.len() > 1]
+    let stats = l.graph_stats(now)
+    "${l.origin(now)},\"Bottlenecks\":${listed(bottlenecks)},\"Cycles\":${std.json.encode(l.loops())},\"full_stats\":{\"pagerank\":{${std.text.join(ranks, ",")}}},\"Stats\":{\"Density\":${stats.density},\"InDegree\":{${std.text.join(ins, ",")}},\"OutDegree\":{${std.text.join(outs, ",")}}}}"
+}
+
+@derive(std.Json)
+priv struct Bottleneck { id: str, title: str, blocks_count: u64, blocks: Vec<str> }
+
+/// How long the unfinished work takes `agents` agents. Issues without an
+/// estimate count as an hour.
+pub fn Ledger.capacity_json(l: Ledger, agents: u64, now: str) -> str {
+    let works = l.weigh(now)
+    let total: i64 = 0
+    let best: (i64, Vec<str>) = (0, [])
+    for w in works {
+        if w.issue.issue_type != "epic" { total += cost(w.issue) }
+        let path = l.longest(w.issue.id, 0)
+        if path.0 > best.0 { best = path }
+    }
+    best.1.reverse()
+    let serial = best.0
+    let days = (serial.to_f64() + (total - serial).to_f64() / std.num.max(agents, 1).to_f64()) / 480.0
+    let share = if total == 0 { 0.0 } else { (total - serial).to_f64() * 100.0 / total.to_f64() }
+    let bottlenecks = [Bottleneck { id: w.issue.id.clone(), title: w.issue.title.clone(), blocks_count: w.behind.len(), blocks: w.behind.clone() } for w in works if w.behind.len() > 1]
+    let able = [w.issue.id.clone() for w in works if w.ready]
+    "${l.origin(now)},\"agents\":$agents,\"open_issue_count\":${works.len()},\"total_minutes\":$total,\"serial_minutes\":$serial,\"parallelizable_pct\":$share,\"estimated_days\":$days,\"critical_path_length\":${best.1.len()},\"critical_path\":${std.json.encode(best.1)},\"actionable_count\":${able.len()},\"actionable\":${std.json.encode(able)},\"bottlenecks\":${std.json.encode(bottlenecks)}}"
+}
+
+priv fn cost(i: Issue) -> i64 { i.estimated_minutes ?? 60 }
+
+/// The slowest chain of blockers ending in `id`, last step first.
+priv fn Ledger.longest(l: Ledger, id: str, depth: u64) -> (i64, Vec<str>) {
+    let best: (i64, Vec<str>) = (0, [])
+    // Deeper than this is a loop, which `doctor` reports.
+    if depth < 64 { for h in l.holders(id) { let path = l.longest(h, depth + 1); if path.0 > best.0 { best = path } } }
+    let own = match l.find(id) { .Some(i) => cost(i), .None => 0 }
+    let steps: Vec<str> = [id.clone()]
+    steps.append_move(best.1)
+    (best.0 + own, steps)
+}
+
+@derive(std.Json)
+pub struct Alert {
+    @std.Json(rename: "type") pub kind: str
+    pub severity: str
+    pub message: str
+    @std.Json(omit_empty) pub issue_id: str = ""
+    @std.Json(omit_empty) pub details: Vec<str> = []
+}
+
+pub fn alerts_summary(alerts: [Alert]) -> str {
+    let out = "{\"total\":${alerts.len()}"
+    for name in ["critical", "warning", "info"] {
+        let n: u64 = 0
+        for a in alerts { if a.severity == name { n += 1 } }
+        out.push(",\"$name\":$n")
+    }
+    "$out}"
+}
+
+/// Loops, forgotten claims, and work nobody has touched in a month.
+pub fn Ledger.alerts(l: Ledger, now: str) -> Vec<Alert> {
+    let out = [Alert { kind: "dependency_cycle", severity: "critical", message: "Issues wait for each other: ${std.text.join(path, " -> ")}", issue_id: path[0].clone() } for path in l.loops()]
+    for w in l.weigh(now) {
+        let days = (minutes_between(w.issue.updated_at, now) ?? 0) / 1440
+        if w.issue.status == "in_progress" && days >= 1 {
+            out.push(Alert { kind: "stale_claim", severity: "warning", message: "In progress, but unchanged for $days day(s): ${w.issue.title}", issue_id: w.issue.id.clone() })
+        } else if w.ready && days >= 30 {
+            out.push(Alert { kind: "stale_issue", severity: "info", message: "Ready, but unchanged for $days day(s): ${w.issue.title}", issue_id: w.issue.id.clone() })
+        }
+    }
+    out
+}
+
+/// Ready issues in the order to hand them out.
+pub fn Ledger.schedule_json(l: Ledger, limit: u64, now: str) -> str {
+    let able = [w.clone() for w in l.weigh(now) if w.issue.status == "open" && w.ready]
+    let total = able.len()
+    if limit > 0 && total > limit { able.truncate(limit) }
+    let rows: Vec<str> = []
+    for k in 0..able.len() {
+        let w: view Work = able[k]
+        let same: u64 = 0
+        let domain = if w.issue.labels.is_empty() { "unlabelled" } else { w.issue.labels[0].clone() }
+        for other in able { if other.issue.labelled(domain) { same += 1 } }
+        let who: Option<str> = if w.issue.assignee.is_empty() { .None } else { .Some(w.issue.assignee.clone()) }
+        rows.push("{\"rank\":${k + 1},\"score\":${(w.score * 100.0).to_i64()},\"issue\":${l.row_json(w.issue)},\"evidence\":{\"priority\":{\"value\":${w.issue.priority}},\"dependency_impact\":{\"dependent_count\":${w.behind.len()}},\"stale_claim\":{\"assignee\":${std.json.encode(who)}},\"domain_contention\":{\"domain\":${std.json.encode(domain)},\"labels\":${std.json.encode(w.issue.labels)},\"candidate_count_in_domain\":$same}},\"rationale\":${std.json.encode(w.reasons)}}")
+    }
+    "{\"schema\":\"br.scheduler.v1\",\"generated_at\":\"$now\",\"candidate_count\":$total,\"returned_count\":${rows.len()},\"recommendations\":${listed(rows)}}"
+}
+
+/// How every report opens: when it was made and from what.
+pub fn Ledger.origin(l: Ledger, now: str) -> str { "{\"generated_at\":\"$now\",\"data_hash\":\"${l.hash}\"" }

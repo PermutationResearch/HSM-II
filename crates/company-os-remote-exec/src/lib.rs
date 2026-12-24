@@ -20,25 +20,38 @@
 //!   teardown. The host must submit them through governed memory admission;
 //!   nothing in this crate writes company memory.
 //!
-//! Two providers ship here:
+//! Three providers ship here:
 //!
 //! - [`E2bProvider`] runs each sandbox as a Firecracker microVM on hosted E2B,
 //!   or on a self-hosted SPACE cluster through its E2B Compatibility Wrapper.
+//! - [`VibemonProvider`] boots one microVM per run on this machine.
 //! - [`LocalProcessProvider`] runs the exec server as a host process in a temp
 //!   directory: it exercises the full protocol but is **not** an isolation
 //!   boundary.
 
 pub mod client;
+#[cfg(feature = "host")]
 pub mod e2b;
+#[cfg(feature = "host")]
 pub mod executor;
+#[cfg(target_os = "linux")]
+pub mod guest;
 pub mod http;
+#[cfg(unix)]
+mod initramfs;
 pub mod protocol;
 pub mod provider;
 #[cfg(unix)]
+pub mod serial;
+#[cfg(unix)]
 pub mod server;
+#[cfg(unix)]
+pub mod vibemon;
 
 pub use client::{SandboxClient, SandboxEndpoint};
+#[cfg(feature = "host")]
 pub use e2b::{E2bConfig, E2bProvider};
+#[cfg(feature = "host")]
 pub use executor::{RemoteExecutor, RemoteRunReport};
 pub use protocol::{
     ExecRequest, ExecResponse, HealthResponse, MemoryEntry, MemoryProjection, MemoryProposal,
@@ -47,3 +60,5 @@ pub use protocol::{
 #[cfg(unix)]
 pub use provider::LocalProcessProvider;
 pub use provider::{RateCard, Sandbox, SandboxProvider, SandboxShape, SandboxSpec};
+#[cfg(unix)]
+pub use vibemon::{SharedCheckout, VibemonProvider};

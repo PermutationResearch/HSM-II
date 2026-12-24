@@ -1,0 +1,110 @@
+namespace e2b
+
+/// One HTTP request. curl makes it, which has a tested TLS and tries again
+/// when the server is busy.
+pub struct Request {
+    pub url: str
+    pub method: str = "GET"
+    /// `Name: value`. curl reads these from its input: a key must not show up
+    /// on a command line or in a file.
+    pub headers: Vec<str> = []
+    pub body: str = ""
+    /// A file to send instead of `body`.
+    pub upload: str = ""
+    /// A file for the answer.
+    pub save: str = ""
+    pub seconds: u64 = 60
+}
+
+pub struct Reply { pub status: u64 = 0, pub body: str = "", pub trouble: str = "" }
+
+pub fn Reply.good(r: Reply) -> bool { r.status >= 200 && r.status < 300 }
+
+pub fn Reply.why(r: Reply) -> str {
+    if r.status == 0 { return if r.trouble.is_empty() { "no answer" } else { r.trouble.clone() } }
+    "HTTP ${r.status} ${std.text.trim(r.body)}"
+}
+
+/// A value in curl's config format.
+priv fn setting(name: str, value: str) -> str fails { Failed } {
+    if value.contains("\0") { fail Failed { why: "a value holds a NUL byte" } }
+    let safe = value.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+    "$name = \"$safe\"\n"
+}
+
+pub fn Request.start(r: Request, more: [str]) -> std.sys.IoChild needs { std.sys.Process } fails { Failed, std.sys.IoError } {
+    let cmd = std.sys.command("/usr/bin/curl")
+    // -q: the person's own ~/.curlrc may print or proxy what we send.
+    for a in ["-q", "-sS", "-K", "-", "-X", r.method.clone(), "--max-time", "${r.seconds}"] { std.sys.arg(mut cmd, a) }
+    for a in more { std.sys.arg(mut cmd, a) }
+    if !r.save.is_empty() { std.sys.arg(mut cmd, "-o"); std.sys.arg(mut cmd, r.save) }
+    if !r.upload.is_empty() { std.sys.arg(mut cmd, "-T"); std.sys.arg(mut cmd, r.upload) }
+    std.sys.arg(mut cmd, r.url)
+    let config: str = ""
+    for h in r.headers { config.push(setting("header", h)?) }
+    if !r.body.is_empty() { config.push(setting("data-raw", r.body)?) }
+    // Its own group: Ctrl-C is ours to handle, and must not cut a request that destroys a sandbox.
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true })?
+    let told = try child.write_all(std.bytes.of_str(config))
+    child.close_stdin()
+    if told is .Err(e) { child.abort(); fail e }
+    child
+}
+
+/// Makes all requests at once and waits for them. With `retry`, those the
+/// server was too busy for are made again; only for what may arrive twice.
+pub fn together(all: Vec<Request>, retry: bool) -> Vec<Reply> needs { std.sys.Process, std.sys.Clock } {
+    let replies: Vec<Reply> = [Reply {} for _ in all]
+    let left: Vec<u64> = [i for i in 0..all.len()]
+    let pause: u64 = 500
+    // Not curl's own --retry: it leaves the refusals in front of the answer.
+    while !left.is_empty() {
+        let got = round([all[i].clone() for i in left])
+        let again: Vec<u64> = []
+        for k in 0..left.len() {
+            if got[k].busy() { again.push(left[k]) }
+            replies[left[k]] = got[k].clone()
+        }
+        if !retry || again.is_empty() || pause > 8000 { break }
+        std.sys.Clock.sleep(std.time.millis(pause.to_i64()))
+        pause = pause * 2
+        left = again
+    }
+    replies
+}
+
+pub fn Reply.busy(r: Reply) -> bool { r.status == 0 || r.status == 429 || r.status == 502 || r.status == 503 || r.status == 504 }
+
+/// One reply for each request, also when curl itself fails: the others may
+/// have made sandboxes that must not be forgotten.
+priv fn round(all: Vec<Request>) -> Vec<Reply> needs { std.sys.Process } {
+    let replies: Vec<Reply> = [Reply {} for _ in all]
+    let running: Vec<std.sys.IoChild> = []
+    let whose: Vec<u64> = []
+    for i in 0..all.len() {
+        try { running.push(all[i].start(["-w", "\n%{http_code}"])?); whose.push(i) } catch {
+            Failed { why } => { replies[i].trouble = why },
+            std.sys.IoError { kind, .. } => { replies[i].trouble = "cannot run curl: ${kind.message()}" },
+        }
+    }
+    let k: u64 = 0
+    for child in move running {
+        try { let out = child.close()?; replies[whose[k]] = reply(out.stdout, out.stderr) } catch {
+            std.sys.IoError { kind, .. } => { replies[whose[k]].trouble = "curl: ${kind.message()}" },
+        }
+        k += 1
+    }
+    replies
+}
+
+/// curl puts the status on a line of its own behind the body.
+pub fn reply(out: str, err: str) -> Reply {
+    let end = out.len()
+    let status = if end >= 3 { std.num.parse_u64(out[end - 3..end]) ?? 0 } else { 0 }
+    let body: str = if end >= 4 { out[0..end - 4].clone() } else { "" }
+    Reply { status, body, trouble: std.text.trim(err) }
+}
+
+pub fn once(r: Request, retry: bool) -> Reply needs { std.sys.Process, std.sys.Clock } {
+    together([r.clone()], retry)[0].clone()
+}

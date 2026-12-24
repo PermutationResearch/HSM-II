@@ -1,0 +1,70 @@
+namespace agent
+
+/// Git commands that destroy uncommitted work. An agent once ran one to undo
+/// nine lines of its own and lost twenty of someone else's.
+priv const DESTROYS: str = r"\bgit\s+([^;&|]*\s)?(checkout\s+(--(\s|$)|\.)|restore\b|reset\s+--hard\b|clean\s+-[A-Za-z]*f)"
+
+pub const DESTROYS_WHY: str = "Blocked: this throws away uncommitted work that may not be yours. To undo your own change, make the opposite edit. `git diff -- <path>` shows what is there. `git stash` is allowed, since it can be undone."
+
+pub fn destroys_work(command: str) -> bool {
+    let parsed = regex.parse_runtime(DESTROYS) ?? return true
+    let m = regex.Matcher.from_parsed(parsed, regex.CompileOptions { budget: .Runtime }) ?? return true
+    regex.is_match(m, command)
+}
+
+/// The Company OS hook that allows and records each action, when a governed
+/// run started us. If it cannot answer, the action does not happen.
+@derive(std.Json)
+priv struct Verdict {
+    allowed: bool = false
+    settled: bool = false
+    reason: str = ""
+    action_id: str = ""
+}
+
+priv fn hook(phase: str, payload: str, dir: str) -> Option<Verdict> needs { Machine } fails { Failed } {
+    let path = std.sys.Env.var("HSM_COMPANY_OS_NATIVE_GUARD_HOOK") ?? return .None
+    let python = std.sys.Env.var("HSM_COMPANY_OS_NATIVE_GUARD_PYTHON") ?? "python3"
+    if path.is_empty() { return .None }
+    let cmd = std.sys.command(if python.is_empty() { "python3" } else { python })
+    for a in [path, phase.clone(), "--protocol", "json"] { std.sys.arg(mut cmd, a) }
+    std.sys.in_dir(mut cmd, dir)
+    cmd.timeout_ns = 30_000_000_000
+    let said = try { talk(cmd, payload)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "Company OS governance unavailable: ${kind.message()}" } }
+    if said.code != 0 { fail Failed { why: "Company OS governance unavailable: ${std.text.trim(said.note)}" } }
+    let read = try std.json.decode<Verdict>(said.text)
+    if read is .Ok(v) { .Some(v.clone()) } else { fail Failed { why: "Company OS governance unavailable: its answer is not understood" } }
+}
+
+/// Runs `cmd` with `input`; its errors are in `note`.
+priv fn talk(cmd: std.sys.Command, input: str) -> Ran needs { Machine } fails { std.sys.IoError } {
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+    let sent = try child.write_all(input)
+    if sent is .Err(e) && !(e.kind is .BrokenPipe) { child.abort(); fail e }
+    child.close_stdin()
+    let out = child.close()?
+    let code: i32 = match out.status { .Code { code } => code.to_i32(), _ => 255 }
+    Ran { code, text: out.stdout.clone(), note: out.stderr.clone() }
+}
+
+/// An action that may go ahead.
+pub struct Leave { priv id: str, priv tool: str, priv input: str, priv governed: bool, priv action: str }
+
+pub fn Shop.ask(s: Shop, id: str, tool: str, input: str) -> Leave needs { Machine } fails { Failed } {
+    let payload = "{\"tool_use_id\":${std.json.encode(id)},\"tool_name\":\"$tool\",\"tool_input\":$input,\"cwd\":${std.json.encode(s.root)},\"active_parent_tool_use_ids\":[]}"
+    let verdict = hook("pre", payload, s.root)?
+    if verdict is .Some(v) {
+        if !v.allowed { fail Failed { why: if v.reason.is_empty() { "Company OS did not authorize this action" } else { v.reason.clone() } } }
+        return Leave { id: id.clone(), tool: tool.clone(), input: input.clone(), governed: true, action: v.action_id.clone() }
+    }
+    Leave { id: id.clone(), tool: tool.clone(), input: input.clone(), governed: false, action: "" }
+}
+
+/// Records how it went. An action that cannot be recorded counts as failed.
+pub fn Shop.settle(s: Shop, leave: Leave, answer: str, failed: bool) needs { Machine } fails { Failed } {
+    if !leave.governed { return }
+    let payload = "{\"tool_use_id\":${std.json.encode(leave.id)},\"tool_name\":\"${leave.tool}\",\"tool_input\":${leave.input},\"cwd\":${std.json.encode(s.root)},\"tool_response\":{\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(answer)}}]},\"is_error\":$failed}"
+    let verdict = hook("post", payload, s.root)?
+    if verdict is .Some(v) && v.settled && (leave.action.is_empty() || v.action_id == leave.action) { return }
+    fail Failed { why: "Company OS did not settle this action" }
+}

@@ -1,0 +1,49 @@
+namespace desk
+
+@derive(cli.Command)
+@cli.Command(name: "desk", version: "0.1.0")
+priv struct Cli { priv command: Command }
+
+@derive(cli.Command)
+priv enum Command {
+    /// Print what the window shows.
+    Read {
+        json: bool,
+        @cli.Command(help: "Keep it for the window too")
+        save: bool,
+    },
+    /// Search the code, and keep what is found for the window.
+    Find { @cli.Command(positional: true) words: str },
+}
+
+priv fn window(me: str) -> u8 needs { Desk, ui.WindowHost } {
+    let s = State { board: load_board(), at: when_read(load_board()), me: me.clone() }
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    while r.next(mut s, |_s, mut sh| {
+        sh.window(ui.app.MAIN, "Company OS", 860.0, 720.0)
+        // The first one starts the first reading.
+        sh.every("poll", std.time.millis(500), .Poll)
+    }, |_w, s, mut v| { draw(s, mut v) }, |mut s, move msg, mut _cmds| { on(mut s, move msg) }) {}
+    if r.open_error_count() > 0 { 2 } else { 0 }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    let me = provide { std.os.Libc } { std.os.self_path() ?? "desk" }
+    let words = std.os.args()
+    // The toolkit reads these two itself: draw to a picture, or run unseen. Both are for tests.
+    if words.len() == 0 || words[0] == "--headless-render" || words[0] == "--headless-daemon" { return provide { ui.WindowHost } { window(me) } }
+    try {
+        match cli.parse<Cli>(words)?.command {
+            .Read { json, save } => {
+                let b = read_all(save)?
+                std.sys.Stdio.write_out(if json { "${std.json.encode(b)}\n" } else { b.text() })?
+                0
+            },
+            .Find { words } => { save_found(site().find(words))?; 0 },
+        }
+    } catch {
+        std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("desk: ${kind.message()}"); 1 },
+        u => cli.report(u),
+    }
+}

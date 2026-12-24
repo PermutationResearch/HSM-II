@@ -1,0 +1,146 @@
+namespace codeindex
+
+/// Units above this are split at child boundaries.
+priv const MAX_CHUNK_BYTES: u64 = 2_400
+/// Neighbours are merged while they stay below this.
+priv const MERGE_BELOW_BYTES: u64 = 800
+/// Window for text without a grammar.
+priv const WINDOW_LINES: u64 = 40
+
+/// Part of a file an agent would want to read whole.
+pub struct Chunk {
+    /// First and last line, 1-based and inclusive.
+    pub first: u64
+    pub last: u64
+    pub text: str
+    pub hash: str
+}
+
+/// Where each line of a file starts and ends, without its line ending.
+pub struct Lines { priv spans: Vec<(u64, u64)> }
+
+pub fn Lines.of(text: str) -> Lines {
+    let bytes: [u8] = text
+    let spans: Vec<(u64, u64)> = []
+    let at: u64 = 0
+    while at < bytes.len() {
+        let end = std.bytes.find_byte(bytes, at, bytes.len(), '\n')
+        let ended = end < bytes.len()
+        let cr = ended && end > at && bytes[end - 1] == '\r'
+        spans.push((at, if cr { end - 1 } else { end }))
+        at = end + 1
+    }
+    Lines { spans }
+}
+
+pub fn Lines.len(l: Lines) -> u64 { l.spans.len() }
+
+/// The text of 0-based line `i` in the file `l` was made from.
+pub fn Lines.get(l: Lines, text: str, i: u64) -> view str from { text } {
+    let (from, to) = l.spans[i]
+    text[from..to]
+}
+
+/// Lines `from..to`, joined by line feeds.
+pub fn Lines.join(l: Lines, text: str, from: u64, to: u64) -> str {
+    let out: str = ""
+    for i in from..to {
+        if i > from { out.push("\n") }
+        out.push(l.get(text, i))
+    }
+    out
+}
+
+/// Bytes in lines `from..to`, counting one for each line ending.
+priv fn Lines.size(l: Lines, from: u64, to: u64) -> u64 {
+    let total: u64 = 0
+    for i in from..to {
+        let (start, end) = l.spans[i]
+        total += end - start + 1
+    }
+    total
+}
+
+priv fn Lines.is_blank(l: Lines, text: str, i: u64) -> bool { l.get(text, i).trim_view().is_empty() }
+
+/// Chunks cover every non-blank line exactly once, in order.
+pub fn chunks(path: str, text: str) -> Vec<Chunk> needs { TreeSitter } {
+    let lines = Lines.of(text)
+    let starts: Vec<u64> = syntax_starts(path, text, lines)
+    if starts.is_empty() {
+        for i in 0..lines.len() {
+            if i % WINDOW_LINES == 0 { starts.push(i) }
+        }
+    }
+    let out: Vec<Chunk> = []
+    for i in 0..starts.len() {
+        let end = if i + 1 < starts.len() { starts[i + 1] } else { lines.len() }
+        push_piece(lines, text, starts[i], end, mut out)
+    }
+    out
+}
+
+/// Adds lines `from..to` without surrounding blank lines, splitting them when a
+/// single unit is still too large.
+priv fn push_piece(lines: Lines, text: str, from: u64, to: u64, mut out: Vec<Chunk>) {
+    let start = from
+    let end = to
+    while start < end && lines.is_blank(text, start) { start += 1 }
+    while end > start && lines.is_blank(text, end - 1) { end -= 1 }
+    if start == end { return }
+    if end - start > 1 && lines.size(start, end) > MAX_CHUNK_BYTES * 2 {
+        let middle = start + (end - start) / 2
+        push_piece(lines, text, start, middle, mut out)
+        push_piece(lines, text, middle, end, mut out)
+        return
+    }
+    let piece = lines.join(text, start, end)
+    let hash = sha256_hex(piece)
+    out.push(Chunk { first: start + 1, last: end, text: move piece, hash: move hash })
+}
+
+@derive(Copy)
+priv struct Unit { priv start: u64, priv big: bool }
+
+/// The 0-based first line of each piece, or nothing when no grammar applies.
+priv fn syntax_starts(path: str, text: str, lines: Lines) -> Vec<u64> needs { TreeSitter } {
+    let .Some(language) = Language.of(path) else { return [] }
+    let .Some(syntax) = Syntax.parse(language, text) else { return [] }
+    let units: Vec<Unit> = []
+    collect_units(syntax, mut units)
+    syntax.close()
+    if units.is_empty() { return [] }
+    let starts: Vec<u64> = [0]
+    for i in 0..units.len() {
+        let current = starts[starts.len() - 1]
+        let start = units[i].start
+        if start <= current { continue }
+        let end = if i + 1 < units.len() { std.num.max(units[i + 1].start, start) } else { lines.len() }
+        // A definition starts its own chunk; small neighbours share one.
+        if units[i].big || lines.size(current, start) >= MERGE_BELOW_BYTES || lines.size(current, end) > MAX_CHUNK_BYTES {
+            starts.push(start)
+        }
+    }
+    starts
+}
+
+/// Lists the units under the current node, going into oversized ones.
+priv fn collect_units(syntax: Syntax, mut units: Vec<Unit>) needs { TreeSitter } {
+    if !syntax.first_child() { return }
+    let lead: Option<u64> = .None
+    let more = true
+    while more {
+        let node = syntax.node()
+        if node.named && node.leads {
+            if lead is .None { lead = .Some(node.row) }
+        } else if node.named {
+            units.push(Unit { start: lead ?? node.row, big: node.bytes >= MERGE_BELOW_BYTES })
+            lead = .None
+            if node.bytes > MAX_CHUNK_BYTES { collect_units(syntax, mut units) }
+        }
+        more = syntax.next_sibling()
+    }
+    syntax.parent()
+}
+
+pub fn sha256_hex(bytes: [u8]) -> str { std.enc.hex_32(std.crypto.sha256(bytes)) }

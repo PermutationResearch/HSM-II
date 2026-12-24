@@ -1,0 +1,9 @@
+/// A coding agent whose every action runs confined to a private checkout. See README.md.
+Package {
+    name: "agent"
+    version: "0.1.0"
+    toolchain: "0.0.19"
+    entry: "agent.main"
+    deps: [Dep { name: "regex", source: .Blood }]
+    ffi: Ffi { symbols: ["getppid", "getpid"] }
+}
