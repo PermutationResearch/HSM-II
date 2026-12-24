@@ -660,6 +660,23 @@ your login can read it:
 a server can be forked. Codex and omp show their
 answer only when it is finished.
 
+## Another maker's agent program
+
+`chat --engine acp:NAME --network all` drives a maker's own agent program over
+the Agent Client Protocol: `copilot` (`copilot --acp --stdio`), `cursor`
+(`agent acp`), `kiro` (`kiro-cli acp`), `devin` (`devin acp`), `gitlab-duo`
+(`duo acp`), `muse` (`muse acp`), or `acp:COMMAND` for any other. Each command
+is one its maker documents; none was tried with a real account.
+
+The program has its own loop, tools and model. It runs in our cage: it may write
+in the chat's folder and in its own settings folder, and cannot read `~/.ssh`,
+`~/.aws` or the keychain. It has to reach its service, so the commands it runs
+have the network too, which is why you must give `--network all`. What it asks
+leave for is put to you; in plan mode the answer is no. What it does without
+asking is held only by the cage. It gets the variable its maker names for a key,
+and those in `acp.env`; more folders it may write are in `acp.keep`. Sign in
+with the program itself first.
+
 ## omp's flags
 
 `chat` also takes `--thinking`, `--provider` with `--model`, `--continue` (`-c`),

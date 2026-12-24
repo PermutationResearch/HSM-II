@@ -13,7 +13,7 @@ pub struct Helpers {
     pub me: str = ""
 }
 
-pub fn engine_word(e: Engine) -> str { match e { .Claude => "claude", .Codex => "codex", .Omp => "omp", .Local => "local" } }
+pub fn engine_word(e: Engine) -> str { match e { .Claude => "claude", .Codex => "codex", .Omp => "omp", .Local => "local", .Acp => "acp" } }
 
 /// A model beside the main one, that may look at a folder but not change it.
 pub struct Aside { pub shop: Shop, pub mind: Mind }

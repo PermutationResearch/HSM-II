@@ -522,6 +522,7 @@ pub fn Talk.elsewhere(mut t: Talk, prompt: str, mut v: View) -> str needs { Mach
         .Claude => t.mind.claude_live(t.shop, prompt, t.kept.talk, t.kept.branch, left, mut v)?,
         .Codex => t.mind.codex_live(t.shop, prompt, t.kept.talk, mut v)?,
         .Omp => t.mind.omp_live(t.shop, prompt, t.kept.talk, left, mut v)?,
+        .Acp => t.mind.outer_live(t.shop, t.set, prompt, t.so_far(), t.kept.talk, mut v)?,
         .Local => fail Failed { why: "this engine has its loop here" },
     }
     t.spent += turn.cost

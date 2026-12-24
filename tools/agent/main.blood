@@ -745,6 +745,7 @@ priv fn network_of(word: str) -> Network fails { Failed } {
 }
 
 priv fn engine_of(word: str) -> Engine fails { Failed } {
+    if word.starts_with("acp:") { return .Acp }
     match word { "claude" => .Claude, "codex" => .Codex, "omp" => .Omp, "local" => .Local, _ => fail Failed { why: "--engine is claude, codex, omp or local" } }
 }
 
@@ -791,7 +792,7 @@ priv fn run(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.S
             let open = web || (match set.value("chat", "web") { .Some(x) => x.as_bool() ?? false, .None => false })
             let w = Wish {
                 dir: dir.clone(), restore, resume: if restore { cut_off(std.sys.Fs.resolve(dir)?)? } else if from.is_empty() { resume.clone() } else { fork(meant(std.sys.Fs.resolve(dir)?, from)?)? }, network: network_of(set.word(network, "chat", "network", "none"))?, engine: engine_of(set.word(engine, "chat", "engine", "local"))?,
-                model: set.word(model, "chat", "model", ""), think: set.word(think, "chat", "think", ""), url: set.word(url, "chat", "url", ""), budget: set.number(budget, "chat", "budget", 5.0), warn: set.number(warn, "chat", "warn", 0.0), minutes: set.number(minutes, "chat", "minutes", 0.0).to_u64(), helpers: few(set.number(helpers, "chat", "helpers", 0.0).to_u64())?,
+                model: set.word(model, "chat", "model", ""), think: set.word(think, "chat", "think", ""), url: outer_or(set.word(engine, "chat", "engine", ""), set.word(url, "chat", "url", "")), budget: set.number(budget, "chat", "budget", 5.0), warn: set.number(warn, "chat", "warn", 0.0), minutes: set.number(minutes, "chat", "minutes", 0.0).to_u64(), helpers: few(set.number(helpers, "chat", "helpers", 0.0).to_u64())?,
                 servers: set.word(mcp, "chat", "mcp", ""), me: me.clone(), approve: approve.clone(), also: add.clone(), web: open, tools: tools.clone(), first: say.clone(), fleeting, advisor: set.word(advisor, "chat", "advisor", ""), planner: set.word(planner, "chat", "planner", ""), system: instead, set, extensions: extension.clone(), flags: flag.clone(), natives: natives.clone(),
             }
             if acp { chat_far(w, .Acp)? } else if json { chat_far(w, .Lines)? } else { chat_here(w)? }
@@ -877,6 +878,9 @@ priv fn run(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.S
 /// A chat also takes the flags of its extensions as options of its own,
 /// `--name` or `--name=VALUE`: any option we do not know is one of those, and
 /// is refused after all if no module has it.
+/// The command of `--engine acp:…` is kept where a server's address is.
+priv fn outer_or(engine: str, url: str) -> str { if engine.starts_with("acp:") { engine.clone() } else { url.clone() } }
+
 priv fn read_args(args: Vec<str>) -> (Cli, Vec<str>) needs { std.sys.Fs } fails { cli.Usage } {
     let words: Vec<str> = [w.clone() for w in args]
     let natives: Vec<str> = []
