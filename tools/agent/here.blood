@@ -33,18 +33,34 @@ pub fn secret_names(service: str) -> Option<Vec<str>> needs { Machine } {
     if in_files() { return .None }
     let cmd = keychain()
     std.sys.arg(mut cmd, "dump-keychain")
-    let got: Option<std.sys.Output> = try std.sys.Process.run(cmd)
-    let .Some(o) = got else { return .None }
+    // A listing that broke off, as of a locked keychain, says nothing of what is
+    // not in it.
+    let ran = try talk(cmd, "")
+    let .Ok(got) = ran else { return .None }
+    if got.code != 0 { return .None }
     let out: Vec<str> = []
     let account: str = ""
     // Each item lists its attributes in order: `"acct"` before `"svce"`.
-    for line in std.text.lines(o.stdout) {
+    for line in std.text.lines(got.text) {
         let l = std.text.trim(line)
         if l.starts_with("keychain:") { account = "" }
-        if l.starts_with("\"acct\"<blob>=\"") && l.ends_with("\"") { account = l[14..l.len() - 1].clone() }
-        if l == "\"svce\"<blob>=\"$service\"" && !account.is_empty() { out.push(account.clone()) }
+        if listed_value(l, "\"acct\"<blob>=") is .Some(v) { account = v }
+        if listed_value(l, "\"svce\"<blob>=") == .Some(service.clone()) && !account.is_empty() { out.push(account.clone()) }
     }
     .Some(out)
+}
+
+/// The text of an attribute in a listing: `"name"`, or, where it has other
+/// than ASCII, `0x…` in hex followed by an escaped form of the same.
+priv fn listed_value(line: str, name: str) -> Option<str> {
+    if !line.starts_with(name) { return .None }
+    let v = line[name.len()..line.len()].clone()
+    if v.starts_with("\"") && v.len() >= 2 && v.ends_with("\"") { return .Some(v[1..v.len() - 1].clone()) }
+    if !v.starts_with("0x") { return .None }
+    let hex = std.text.replace(v[2..std.text.find(v, "  \"") ?? v.len()].clone(), " ", "")
+    let bytes = try std.enc.hex_decode_vec(hex)
+    let .Ok(b) = bytes else { return .None }
+    .Some(std.text.from_utf8_lossy(b))
 }
 
 /// The secret, asking only where the listing has it.
