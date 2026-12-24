@@ -290,3 +290,29 @@ test("web.fetch chooses who reads a page, and fetch.enabled whether any", async 
   l.settings({ fetch: { enabled: false } });
   assert.match((await s.call("read", { path: page })).text, /reading pages is turned off/);
 });
+
+test("the model says how recent, how long and how free, and hears what an engine leaves", async (t) => {
+  const l = await lab(t);
+  l.settings({}, { provider: "perplexity" });
+  const chat = async (args, env, settings = {}) => {
+    l.settings(settings, { provider: "perplexity" });
+    const tools = shop(t, ["--web"], { ...l.env, ...env });
+    return (await tools.call("web_search", args)).text;
+  };
+  const tuned = { query: "x", recency: "week", max_tokens: 64, temperature: 0.5 };
+  const p = await chat(tuned, { PERPLEXITY_API_KEY: "p" });
+  assert.equal(l.got[0].body.search_recency_filter, "week");
+  assert.equal(l.got[0].body.max_tokens, 64);
+  assert.equal(l.got[0].body.temperature, 0.5);
+  assert.doesNotMatch(p, /no use/);
+
+  const no = await chat({ query: "x", provider: "brave" }, { BRAVE_API_KEY: "b" });
+  assert.match(no, /providers\.webSearchProviderChoice/);
+  const yes = await chat(
+    { ...tuned, provider: "brave" },
+    { BRAVE_API_KEY: "b" },
+    { providers: { webSearchProviderChoice: true } },
+  );
+  assert.match(l.got.at(-1).path, /brave\/web\/search\?count=8&q=x&freshness=pw$/);
+  assert.match(yes, /\[brave has no use for max_tokens, temperature\]$/);
+});
