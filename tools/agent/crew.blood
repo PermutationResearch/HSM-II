@@ -160,9 +160,11 @@ priv fn hand_in(folder: str) -> Hand needs { std.sys.Fs } fails { Failed } {
 
 /// Whether it works, or is about to.
 priv fn at_work(folder: str) -> bool needs { Machine } {
+    // The post first: a helper says "working" before it takes it.
+    let post = has_post(folder)
     let s = standing(folder)
     let sent = std.num.parse_i64(std.sys.Fs.read_text(std.path.join(folder, "sent")) ?? "0") ?? 0
-    Posix.alive(s.pid) && (s.state == "working" || has_post(folder)) || has_post(folder) && Posix.alive(sent.to_i32())
+    Posix.alive(s.pid) && (s.state == "working" || post) || post && Posix.alive(sent.to_i32())
 }
 
 /// Whether the helper of this name is still at work.
@@ -467,9 +469,11 @@ priv fn Hand.work_on(h: Hand, folder: str, me: str) needs { Machine } fails { Fa
     let st = standing(folder)
     let spent: f64 = 0.0
     st.pid = Posix.pid()
-    while next_post(folder) is .Some(text) {
+    while has_post(folder) {
+        // Said before the post is taken: in between, it would look as if it had ended.
         st.state = "working"
         std.sys.Fs.write_atomic(std.path.join(folder, "state.json"), std.json.encode(st))?
+        let text = next_post(folder) ?? ""
         let went = try mind.turn(shop, text, st.talk, std.num.max(h.share - spent, 0.001), h.seconds)
         let told = Told {}
         match went {
