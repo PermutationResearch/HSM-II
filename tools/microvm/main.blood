@@ -452,6 +452,8 @@ priv fn run(command: Command) -> u8 needs { Serving, std.sys.Dns } fails { Refus
                 build_builtin(name, match from { .Some(f) => f.clone(), .None => "" }, me)?
                 // The interpreter is running in every sandbox made from it.
                 if name == "code-interpreter-v1" { made_ready(name, name, "python3 /opt/microvm/interpreter.py", "curl -sf http://127.0.0.1:49999/health", me, true)? }
+                // The desktop is up in every sandbox made from it, on port 6080.
+                if name == "desktop" { made_ready(name, name, "sh /opt/microvm/desktop.sh", "curl -sf http://127.0.0.1:6080/vnc.html", me, true)? }
             }
         },
         .BuildJob { id } => build_job(id, me)?,

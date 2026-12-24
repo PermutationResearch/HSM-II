@@ -254,6 +254,12 @@ server speaks TLS to them and does not check their certificates.
 Both use `/usr/bin/python3` (it comes with Apple's command line tools) and
 `/usr/bin/openssl`, through `template/tls.py`.
 
+A sandbox from `desktop` has a screen (Xvfb, fluxbox, `DISPLAY=:0`) that is
+shown at `/vnc.html` of its port 6080. VNC itself asks no password and listens
+only inside; the port asks for the sandbox's traffic token or a key, like any
+other. The recipe's commands and its screen were tried on Linux; building the
+template needs a Mac and has not been tried. It is not E2B's desktop SDK's image.
+
 Served, under `/`, `/v2` or `/v3` as E2B has them:
 
 - sandboxes: create, list, get, kill, timeout, refreshes, pause (also
@@ -345,11 +351,12 @@ E2B's JavaScript package (`e2b` 2.68.0), Python package (`e2b` 2.68.1) and
 command line (`@e2b/cli` 2.26.2) have been tried against the server on Linux,
 with a stand-in for the machines (`standin/`, see below), not yet on a Mac.
 
-Builds need the image in `FROM` and can use `RUN` only if it has a shell. Two
+Builds need the image in `FROM` and can use `RUN` only if it has a shell. Three
 templates are known:
 
     microvm template base                  Debian with bash, curl, git
     microvm template code-interpreter-v1   Python with IPython, numpy, pandas
+    microvm template desktop               a screen with a window manager, by noVNC
 
 Both fetch from Docker Hub and the package servers. The second also has
 `template/interpreter.py` running in it on port 49999, which E2B's
