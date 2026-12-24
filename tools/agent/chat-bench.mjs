@@ -32,7 +32,9 @@ export async function lab(t, steps) {
       return res.end(JSON.stringify({ data: [{ id: "m" }, { id: "m-large" }] }));
     const body = JSON.parse((await req.setEncoding("utf8").toArray()).join(""));
     asked.push({ body, auth: req.headers.authorization });
-    const step = steps[asked.length - 1] ?? { say: "ok" };
+    const next = steps[asked.length - 1] ?? { say: "ok" };
+    // A step may answer by what it was asked.
+    const step = typeof next === "function" ? next(body) : next;
     await step.meanwhile?.();
     if (step.status) return res.writeHead(step.status, step.headers).end(step.body ?? "no");
     if (!body.stream) {

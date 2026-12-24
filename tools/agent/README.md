@@ -301,6 +301,27 @@ Keys of well-known services, private keys, and the values of your variables that
 are named as secrets are taken out of what a tool answers. That is a net, not a
 wall: a key it does not recognise goes to the model.
 
+`secrets.enabled` is omp's: `auto` (the default), `on` or `off`. A secret goes to
+the model as a placeholder such as `$$DBPASS_3P8W5JH1TK2Q:M$$`, and is put back
+in a tool call before it runs. Unlike omp, the saved chat, the record and a share
+keep the placeholder, and so does your screen.
+
+- `auto`: a pasted key waits for you. Enter locks it for this chat, a name and
+  Enter saves it in the keychain (or, on Linux, in a file only you can read) as
+  `@s:NAME`, Esc pastes it as text. Your `secrets.yml` counts too, where omp
+  waits for `on`.
+- `on`: also the variables named as secrets, the passwords of `user:password@`
+  addresses, and keys of the known shapes and `Bearer` tokens in what is said.
+  One of these found in the talk is put back only in the run that found it, as it
+  is written nowhere.
+- `off`: none of this. The keys above are still taken out of what a tool answers.
+
+`secrets.yml` is in the settings folder, or `.omp/` or `.agent/` of the project,
+with omp's fields: `type` (`plain` or `regex`), `content`, `mode` (`obfuscate` or
+`replace`), `replacement`, `flags` and `friendlyName`. The tools that hand their
+words to another model or keep them (`task`, `memory` and the like) are given the
+placeholder. A secret of fewer than 8 characters is taken out only by `replace`.
+
 `write` also changes a database: `data.db:people` with a JSON object adds a row,
 `data.db:people:3` changes row 3, or deletes it if the text is empty.
 
@@ -934,6 +955,10 @@ const { text } = await a.prompt("What does this do?");
 await a.command("/model other");
 await a.lend({ stock: { description: "How many are left", run: () => 7 } });
 ```
+
+Both also have omp's `RpcClient` names (`setModel` or `set_model`, `getState`,
+`compact`, `switchSession` and so on). The wire beneath is our own, not omp's
+RPC protocol, so omp's clients do not drive it.
 
 Beneath them is `agent chat --json`. It takes `{"say": "..."}` a line and prints
 events: `text`, `thought`, `tool`, `result`, `note`, `question`, `done`. While it

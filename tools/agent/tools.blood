@@ -25,11 +25,15 @@ pub fn Shop.act(s: Shop, id: str, name: str, asked: str, mut far: Outside) -> st
     if far.unfolded(name, asked) is .Some(to) { return s.act(id, to.0, to.1, mut far)? }
     if name == "grep" { return s.act(id, "code_grep", if asked.contains("\"regex\"") { asked.clone() } else { "{\"regex\":true,${asked[1..asked.len()]}" }, mut far)? }
     if !s.may_use(name) || !ext_active(desk, name) { fail Failed { why: "there is no tool $name" } }
-    s.tool_allows(name, asked)?
-    let input = ext_before(desk, id, name, s.hooks("before", name, asked, "")?)?
+    // The call runs with the secrets; what is kept of it has placeholders.
+    let veil = veil_of(s.root)
+    let real = veil.call(name, asked)
+    s.tool_allows(name, real)?
+    let input = ext_before(desk, id, name, s.hooks("before", name, real, "")?)?
     s.permit(name, input)?
     wait_if_paused()?
-    let leave = s.ask(id, name, input)?
+    let veiled = veil.hide(input)
+    let leave = s.ask(id, name, veiled)?
     s.debug_idle(mut far)
     let theirs = ext_has_tool(desk, name)
     if theirs && s.looking { fail Failed { why: "this is plan mode: the tools of extensions are off" } }
@@ -37,7 +41,7 @@ pub fn Shop.act(s: Shop, id: str, name: str, asked: str, mut far: Outside) -> st
     if name == "debug" { far.debug_used() }
     let said = match went { .Ok(t) => t.clone(), .Err(e) => e.why.clone() }
     let picture = said.starts_with(PICTURE)
-    let text = if picture { said } else { hidden(said) }
+    let text = if picture { said } else { hidden(veil.hide(said)) }
     let bad = went is .Err(_)
     if !picture {
         let (said_now, bad_now) = ext_after(desk, id, name, input, text, bad)?
@@ -46,10 +50,10 @@ pub fn Shop.act(s: Shop, id: str, name: str, asked: str, mut far: Outside) -> st
     }
     let brief = if picture { "[a picture]" } else { text.clone() }
     let took = (std.sys.Clock.wall().ns - started.ns) / 1_000_000
-    let line = "{\"at\":\"${std.time.format_rfc3339(started)}\",\"tool\":${std.json.encode(name)},\"input\":$input,\"failed\":$bad,\"ms\":$took,\"output\":${std.json.encode(clip(brief, 2_000))}}\n"
+    let line = "{\"at\":\"${std.time.format_rfc3339(started)}\",\"tool\":${std.json.encode(name)},\"input\":$veiled,\"failed\":$bad,\"ms\":$took,\"output\":${std.json.encode(clip(brief, 2_000))}}\n"
     append(s.log, line)?
     s.settle(leave, brief, bad)?
-    let _ = s.hooks("after", name, input, brief)?
+    let _ = s.hooks("after", name, veiled, brief)?
     if bad { fail Failed { why: text } }
     text
 }

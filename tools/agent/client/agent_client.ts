@@ -144,6 +144,74 @@ export class Agent {
     this.#tools = tools;
   }
 
+  // omp's RpcClient names for what the above already does.
+
+  /** Asked once what it is at is done. */
+  followUp(text: string, more: { images?: Picture[] } = {}): Promise<Answer> {
+    return this.prompt(text, more);
+  }
+
+  abort(): void {
+    this.stop();
+  }
+
+  abortAndPrompt(text: string, more: { images?: Picture[] } = {}): Promise<Answer> {
+    this.stop();
+    return this.prompt(text, more);
+  }
+
+  getState(): Promise<State> {
+    return this.get("state");
+  }
+
+  getMessages(): Promise<any[]> {
+    return this.get("messages");
+  }
+
+  getAvailableModels(): Promise<string[]> {
+    return this.get("models");
+  }
+
+  getAvailableCommands(): Promise<{ name: string; about: string; kind: string }[]> {
+    return this.get("commands");
+  }
+
+  async getLastAssistantText(): Promise<string | null> {
+    const said = (await this.get("messages")).findLast((m) => m.role === "assistant");
+    return said?.content ?? null;
+  }
+
+  /** Forgets what was said; the chat keeps its name. */
+  async newSession(): Promise<void> {
+    await this.command("/new");
+  }
+
+  compact(instructions = ""): Promise<string> {
+    return this.command(`/compact ${instructions}`.trim());
+  }
+
+  async setModel(model: string): Promise<void> {
+    await this.command(`/model ${model}`);
+  }
+
+  async setThinkingLevel(level: string): Promise<void> {
+    await this.command(`/think ${level}`);
+  }
+
+  async setSessionName(name: string): Promise<void> {
+    await this.command(`/name ${name}`);
+  }
+
+  /** Goes on with another chat, by its number or name. */
+  async switchSession(chat: string): Promise<void> {
+    await this.command(`/resume ${chat}`);
+  }
+
+  /** Writes the chat to a `.md` or `.html` file. */
+  async exportHtml(path: string): Promise<void> {
+    await this.command(`/export ${path}`);
+  }
+
   /** Hears all that happens; gives back a function that ends it. */
   on(listener: (e: AgentEvent) => void): () => void {
     this.#listeners.add(listener);
