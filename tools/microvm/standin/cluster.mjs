@@ -695,13 +695,77 @@ await step("what one server holds is reached through every one", async () => {
   });
 
   // The team goes, and with it its sandboxes on every server.
-  for (const one of servers) await box(one);
-  assert([...nodes.values()].filter((x) => machines(x).length).length > 1, "all on one server");
+  // Placement is by chance among the emptier ones, so ask until two have some.
+  const spread = () => [...nodes.values()].filter((x) => machines(x).length).length > 1;
+  for (let i = 0; i < 12 && !spread(); i++) {
+    await box(servers[i % servers.length]);
+    await new Promise((done_) => setTimeout(done_, 500));
+  }
+  assert(spread(), "all on one server");
   cli(n1, "team", "delete", team);
   await until("none left", () => [...nodes.values()].every((x) => machines(x).length === 0));
   await until(
     "its key opens nothing",
     async () => (await call(n3, "GET", "/sandboxes", own)).status === 401,
+  );
+});
+
+await step("the operator sees and moves the sandboxes of every server", async () => {
+  await until("all are there", async () => (await members(n1)).every((m) => m.status === "ready"));
+  const team = cli(n1, "team", "create", "watched");
+  const own = { "X-API-KEY": cli(n1, "team", "key", team, "mine") };
+  const ids = await until("three sandboxes", async () => {
+    const made = [];
+    for (const one of [n1, n2, n3]) {
+      const r = await call(one, "POST", "/sandboxes", own, { templateID: "base", timeout: 900 });
+      assert(r.status === 201, `${r.status} ${r.text}`);
+      made.push(r.json.sandboxID);
+    }
+    return made;
+  });
+  const asked = async (method, path, body) => await call(n2, method, path, admin, body);
+  const all = (await asked("GET", "/admin/sandboxes")).json.map((x) => x.sandboxID);
+  assert(
+    ids.every((id) => all.includes(id)),
+    `not all of them: ${all}`,
+  );
+  const counts = (await asked("GET", "/admin/sandboxes/running-counts")).json;
+  assert(counts.find((x) => x.teamID === team)?.runningSandboxCount === 3, JSON.stringify(counts));
+  assert((await asked("GET", `/admin/sandboxes/${ids[0]}`)).status === 200, "not found");
+  const where = async (id) => {
+    for (const m of await members(n1)) {
+      const said = (await call(n1, "GET", `/nodes/${m.nodeID}`, admin)).json.sandboxes;
+      if (said.includes(id)) return m.nodeID;
+    }
+  };
+  const from = await where(ids[0]);
+  const to = ["n1", "n2", "n3"].find((x) => x !== from);
+  const moved = await asked("POST", `/admin/sandboxes/${ids[0]}/migrate`, { nodeID: to });
+  assert(moved.status === 204, `migrate: ${moved.status} ${moved.text}`);
+  await until("it is there", async () => (await where(ids[0])) === to);
+  const said = (await asked("GET", "/admin/cluster")).json;
+  assert(said.members.length >= 4, JSON.stringify(said.members));
+  assert(
+    said.history.some((line) => line.endsWith("n2 alive")),
+    JSON.stringify(said.history),
+  );
+  await until("the team's history on every server", async () => {
+    for (const one of [n1, n2, n3]) {
+      const most = await call(
+        one,
+        "GET",
+        `/teams/${team}/metrics/max?metric=concurrent_sandboxes`,
+        own,
+      );
+      if (most.json?.value !== 3) return false;
+    }
+    return true;
+  });
+  const killed = await asked("POST", `/admin/teams/${team}/sandboxes/kill`);
+  assert(killed.json?.killedCount === 3, killed.text);
+  await until(
+    "none left",
+    async () => (await call(n3, "GET", "/sandboxes", own)).json.length === 0,
   );
 });
 

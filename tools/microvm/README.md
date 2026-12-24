@@ -143,6 +143,11 @@ request and a change is sent at once.
     microvm stop build
     microvm forget ready
 
+`microvm pause build --to-store` moves a machine that has a disk of its own to
+the object store (`MICROVM_STORE`), and `microvm resume build --from-store`
+takes it up on this or another host. Its disk goes along, its memory does not,
+so its processes end; one with a shared folder or a volume of the host stays.
+
 `microvm snapshot build base-2 --disk-only`, or the API's snapshot with
 `memory: false`, keeps a machine's own disk as an image: machines start afresh
 from it, and unlike a saved machine it can be published.
@@ -310,6 +315,9 @@ Served, under `/`, `/v2` or `/v3` as E2B has them:
   `microvm key --admin` prints, in `X-Admin-Token`: every sandbox, stopping all
   of them, keys, builds, and this Mac as the one node, which `draining` stops
   from starting more
+- `/teams`, and `/teams/ID/metrics` with `/max?metric=concurrent_sandboxes` or
+  `sandbox_start_rate`: what ran and started over time (`start`, `end` in Unix
+  seconds), from the events that are kept
 - inside a sandbox (envd): `/files`, the filesystem service with watching, and
   processes with input, signals and terminals, in Connect with JSON; `/envs`,
   `/init` (variables, user, folder, access token, time of day, a certificate for
@@ -485,6 +493,11 @@ microvm serve --cluster-listen 10.0.0.4:7100 --cluster-secret-file secret --role
   snapshots of one name are refused. Their data is not copied, so it is out of
   reach while that server is away.
 - A deleted team's sandboxes are ended on every server.
+- For the operator, any server answers for all: `/admin/sandboxes` and their
+  counts, `POST /admin/teams/ID/sandboxes/kill`, `/admin/cluster` with the last
+  fifty changes of the members, and `POST /admin/sandboxes/ID/migrate
+  {"nodeID":"…"}`, which moves one as draining does, to the named server or to
+  one with room.
 - Members' messages are signed with the secret, and requests between servers
   carry a proof made from it, but nothing is encrypted: use a private network or
   a tunnel.

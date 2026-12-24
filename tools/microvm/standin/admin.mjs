@@ -1456,6 +1456,39 @@ await step("an image for a firmware is told how it is made by its service", asyn
   await assert.rejects(async () => cli(...ask), /not built with --boot-mode uefi/);
   await assert.rejects(async () => cli("start", "no-fw", "--boot-mode", "bios"), /linux or uefi/);
 });
+await step("a sandbox paused to the store is gone here, and taken up from it", async () => {
+  const store = await objectStore();
+  const home = process.env.MICROVM_HOME;
+  const more = [`MV_GUEST=${process.env.MV_GUEST}`, "MICROVM_KERNEL=/bin/true"];
+  const run = (...args) =>
+    promisify(execFile)("sudo", [
+      "env",
+      `MICROVM_HOME=${home}`,
+      ...store.env.split(" "),
+      ...more,
+      process.env.MICROVM_BIN,
+      ...args,
+    ]);
+  const box = await Sandbox.create("firmware", { timeoutMs: 60_000 });
+  const disk = `${home}/machines/${box.sandboxId}/disk`;
+  execSync(`printf what-was-written | sudo dd of=${disk} conv=notrunc status=none`);
+  await run("pause", box.sandboxId, "--to-store");
+  assert.ok(store.held.has(`fleet/paused/${box.sandboxId}.tar.gz`), [...store.held.keys()].join());
+  execSync(`sudo test ! -e ${home}/machines/${box.sandboxId}`);
+  await assert.rejects(run("resume", "no-such", "--from-store"), /no paused machine/);
+  await run("resume", box.sandboxId, "--from-store");
+  assert.equal(execSync(`sudo head -c 16 ${disk}`).toString(), "what-was-written");
+  assert.ok(!store.held.has(`fleet/paused/${box.sandboxId}.tar.gz`), "one machine, twice");
+  const back = await Sandbox.connect(box.sandboxId);
+  assert.equal((await back.commands.run("echo back")).stdout, "back\n");
+  const points = (await api("GET", "/teams/local/metrics")).json;
+  assert.ok(points.length >= 2 && points.at(-1).concurrentSandboxes >= 1, JSON.stringify(points));
+  const rate = await api("GET", "/teams/local/metrics/max?metric=sandbox_start_rate");
+  assert.ok(rate.json.value > 0, rate.text);
+  assert.deepEqual((await api("GET", "/teams/local/metrics?start=1&end=2")).json, []);
+  await back.kill();
+  store.close();
+});
 await step(
   "metrics are kept while nobody looks, and after a pause",
   async () => {

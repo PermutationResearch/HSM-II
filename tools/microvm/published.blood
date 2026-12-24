@@ -68,3 +68,53 @@ pub fn fetch_published(name: str) -> bool needs { Stay } fails { Refused, std.sy
     place(whole, named(images(), name)?)?
     true
 }
+
+/// Pauses a machine to its disk and moves it to the store, from which this or
+/// another host takes it up again. Its memory does not go along: a host can only
+/// go on with memory that it saved itself.
+pub fn pause_to_store(name: str, me: str) needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
+    let st = the_store()?
+    let dir = named(machines(), name)?
+    let k = kind_in(dir) ?? fail Refused { why: "there is no machine $name" }
+    if !k.shares.is_empty() || !k.granted.is_empty() { fail Refused { why: "$name has a folder or a volume of this host, which stays here" } }
+    // One that is paused to its disk already is taken as it is.
+    if !there(std.path.join(dir, "cold")) { pause_disk(name, me)? }
+    let work = work_folder()?
+    defer { let _ = try std.sys.Fs.remove_tree(work) }
+    let held = machine_lock(dir)?
+    defer { let _ = try std.sys.Fs.close(move held) }
+    // Where its paths point, which the host that takes it up puts in its own place.
+    std.sys.Fs.write_atomic(std.path.join(dir, "home"), std.bytes.of_str(main_home()))?
+    let words: Vec<str> = ["-czf", std.path.join(work, "paused.tar.gz"), "-C", dir.clone(), "about.json", "disk", "cold", "home"]
+    for f in ["jobs.json", "egress.json", "life.json"] { if there(std.path.join(dir, f)) { words.push(f.clone()) } }
+    unpacked(words)?
+    put_object(st, "paused/$name.tar.gz", std.path.join(work, "paused.tar.gz"), work)?
+    // It lives in the store now: nothing says that it ended.
+    std.sys.Fs.remove_tree(dir)?
+    drop_route(name)
+}
+
+/// Takes up a machine that `pause_to_store` put away.
+pub fn resume_from_store(name: str, me: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    let st = the_store()?
+    let to = named(machines(), name)?
+    if there(to) { fail Refused { why: "$name is here already" } }
+    let work = work_folder()?
+    defer { let _ = try std.sys.Fs.remove_tree(work) }
+    let packed = std.path.join(work, "paused.tar.gz")
+    if !fetch_object(st, "paused/$name.tar.gz", packed, work)? { fail Refused { why: "the store has no paused machine $name" } }
+    let part = std.path.join(work, "machine")
+    std.sys.Fs.create_dir_mode(part, 448)?
+    unpacked(["-xSzf", packed.clone(), "-C", part.clone()])?
+    let was = std.sys.Fs.read_text(std.path.join(part, "home")) ?? ""
+    let about = std.path.join(part, "about.json")
+    let text = std.sys.Fs.read_text(about) ?? ""
+    if was.is_empty() || text.is_empty() { fail Refused { why: "what the store has of $name is not a paused machine" } }
+    std.sys.Fs.write_atomic(about, std.bytes.of_str(std.text.replace(text, "$was/", "${main_home()}/")))?
+    std.sys.Fs.remove(std.path.join(part, "home"))?
+    if !there(machines()) { std.sys.Fs.make_dir_all(home())?; std.sys.Fs.create_dir_mode(machines(), 448)? }
+    std.sys.Fs.rename(part, to)?
+    go_on(name, me)?
+    // One machine, in one place.
+    delete_object(st, "paused/$name.tar.gz", work)?
+}
