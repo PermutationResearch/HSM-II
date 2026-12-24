@@ -203,6 +203,7 @@ priv fn open_talk(w: Wish) -> Talk needs { Machine } fails { Failed, std.sys.IoE
     let k = knows_of(kept.root)
     let skills = k.skills()
     let rules = manners(w.set, k, w.system, skills, kept.model)
+    if kept.engine is .Local && upkeep_of(w.set).learn { rules.push(LEARN_GUIDANCE.clone()) }
     if !kept.also.is_empty() { rules.push("\n\nYou may also read and change files in: ${std.text.join([a.clone() for a in kept.also], ", ")}") }
     let own_room = if kept.engine is .Local { choose(kept.model, kept.url)?.room } else { 0 }
     let usual = Mind { engine: kept.engine, model: "", url: "", rules: "", desk: "", me: "" }
@@ -556,6 +557,9 @@ pub fn Talk.running(t: Talk) -> str needs { Machine } {
 /// What is asked after an answer without the person: what the other model
 /// found, and to go on until the goal is reached.
 pub fn Talk.follow(mut t: Talk, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    // Where the question being followed up began.
+    let asked = exchanges(t.name)
+    let from = if asked.is_empty() { 0 } else { asked[asked.len() - 1].at }
     if !t.advisor.is_empty() && !t.broke && !t.shop.looking {
         let change = t.shop.run(["/bin/bash", "-c", "git diff HEAD 2>/dev/null; git ls-files -oz --exclude-standard | head -c 20000 | xargs -0 -n1 git diff --no-index /dev/null 2>/dev/null; true"], 60)?.text
         let mark = std.path.join(t.mind.desk, "advised")
@@ -584,6 +588,7 @@ pub fn Talk.follow(mut t: Talk, mut v: View) needs { Machine, std.sys.Stdio, std
         t.turn(why, mut v)?
     }
     t.remind(mut v)?
+    t.capture(from, v)?
     t.ext_stop(mut v)?
 }
 

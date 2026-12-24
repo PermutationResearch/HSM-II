@@ -58,7 +58,9 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
     }
     me.watch = me.ripe_rules(m.watch)
     let late_note: str = ""
-    let asked = "{\"role\":\"user\",\"content\":${std.json.encode(prompt)}}"
+    // A handoff that waits asks for its own list.
+    let first = if messages.len() == 1 && me.prewalk_into() is .None { me.how.upkeep.opening() } else { "" }
+    let asked = "{\"role\":\"user\",\"content\":${std.json.encode("$prompt$first")}}"
     messages.push(asked.clone())
     // Written with the first answer, so that what is kept can always be sent.
     let unsaved = "$asked\n"
@@ -72,6 +74,7 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
     let circled: u64 = 0
     let moved = false
     let gate = Prewalk {}
+    let listed = Nudging {}
     for round in 0..MOST_CALLS {
         // A helper is told to finish, and after half as many again is stopped.
         if over_budget(me.how.soft, round) { fail Failed { why: "it used half as many requests again as task.soft_request_budget allows" } }
@@ -251,6 +254,7 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
             more.push("{\"role\":\"user\",\"content\":${std.json.encode(line)}}")
         }
         let called: Vec<(str, str)> = [(c.function.name.clone(), c.function.arguments.clone()) for c in a.calls]
+        if listed.after(me.how.upkeep, called, s.open_steps()) is .Some(note) { more.push("{\"role\":\"user\",\"content\":${std.json.encode(note)}}") }
         if rounds.heard(me.how.circles, called) is .Some(steer) {
             v.rest()?
             v.say("${DIM}the same call again and again; told to change course$OFF\n")?
@@ -417,6 +421,10 @@ priv fn Mind.stream_once(m: Mind, c: Choice, body: str, key: str, mut v: View) -
     v.rest()?
     let other = heard?
     if a.broke == 0 && a.circled == 0 { e.finish(mut a, c.model) }
+    // A server that does not stream answers in one piece.
+    if !a.halted && !a.whole && a.said.is_empty() && a.calls.is_empty() && std.text.trim(other).starts_with("{") {
+        if (try whole_answer(c.place.tongue, c.model, other)) is .Ok(w) { a = w.clone(); v.speak(a.said)?; v.rest()? }
+    }
     a.why = e.trouble.clone()
     if Halt.asked() { a.halted = true }
     if !a.halted && !e.trouble.is_empty() && (a.whole || a.said.is_empty()) { fail Failed { why: "the model server: ${clip(e.trouble, 600)}" } }

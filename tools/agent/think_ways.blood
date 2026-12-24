@@ -101,6 +101,7 @@ pub struct Ways {
     pub ceiling: str = ""
     /// How long Claude keeps a prompt: "", long (an hour) or none.
     pub cache_ttl: str = ""
+    pub upkeep: Upkeep = Upkeep {}
 }
 
 priv fn flag(s: Settings, part: str, key: str, usual: bool) -> bool {
@@ -170,7 +171,7 @@ priv fn advising(s: Settings) -> Advising {
 }
 
 pub fn ways_of(s: Settings) -> Ways needs { std.sys.Env } {
-    Ways { retry: retrying(s), circles: circling(s), room: compacting(s), ask: asking(s), advise: advising(s), one_steer: s.word("", "chat", "steering_mode", "one-at-a-time") != "all", heed: heeding(s) }
+    Ways { retry: retrying(s), circles: circling(s), room: compacting(s), ask: asking(s), advise: advising(s), one_steer: s.word("", "chat", "steering_mode", "one-at-a-time") != "all", upkeep: upkeep_of(s), heed: heeding(s) }
 }
 
 /// The same from the files, for work that has no settings at hand.

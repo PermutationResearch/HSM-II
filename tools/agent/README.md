@@ -184,6 +184,19 @@ sums up, and takes rules and advice as a chat does. `task` of `config.json`:
 A helper gets no MCP server unless `agent_mcp` names it, and only one that writes
 can use them.
 
+### Habits (`todo`, `autolearn`, `sharpshooter`)
+
+| Key                                   | What it does                                                                                                               |
+| ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `todo.enabled`                        | `false` takes the `todo` tool away                                                                                         |
+| `todo.eager`                          | `preferred` or `always`: the first question also asks for a list of steps                                                  |
+| `todo.reminders`, `todo.remindersMax` | A list left open is brought up again, 3 times at most                                                                      |
+| `todo.mid_run_nudges`                 | With reminders: a list left behind by 10 changes is mentioned. `capped` (3 times), `backoff`, `off`                        |
+| `todo.backend`                        | An extension that keeps the steps                                                                                          |
+| `autolearn.enabled`                   | `learn` and `manage_skill` are offered, and the model is told to use them                                                  |
+| `autolearn.auto_continue`             | After an answer that took `min_tool_calls` (5), a turn of at most `max_turns` (10) writes lessons down. It costs requests  |
+| `memory.kind: sharpshooter`           | Another name of `decisions`, set by `sharpshooter.interval_minutes`, `min_prompt_length`, `injection_token_limit`, `model` |
+
 ### Tools
 
 Besides files and commands: a shell that remembers its folder and variables;

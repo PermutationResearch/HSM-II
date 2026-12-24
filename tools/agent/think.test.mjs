@@ -1429,3 +1429,72 @@ test("omp's costlier choices are taken with one setting", async (t) => {
     assert.equal(existsSync(join(writer.root, "work")), !omp);
   }
 });
+
+const listing = ["todo", { op: "init", items: ["one"] }];
+
+test("the list of steps is offered, asked for and kept up as todo says", async (t) => {
+  const off = await set(t, { todo: { enabled: false } }, []);
+  await off.pipe("a\n");
+  assert.ok(!off.asked[0].body.tools.some((x) => x.function.name === "todo"));
+  const eager = await set(t, { todo: { eager: "always" } }, []);
+  await eager.pipe("a\nb\n");
+  assert.match(asks(eager.asked[0].body)[0], /Before anything else, write the list/);
+  assert.doesNotMatch(asks(eager.asked[1].body)[1], /Before anything else/);
+  const writes = Array.from({ length: 11 }, (_, k) => ({
+    calls: [["write", { path: `f${k}.txt`, content: "x" }]],
+  }));
+  for (const [nudges, told] of [
+    ["capped", true],
+    ["off", false],
+  ]) {
+    const todo = { reminders: true, remindersMax: 1, mid_run_nudges: nudges };
+    const l = await set(t, { todo }, [{ calls: [listing] }, ...writes, { say: "done" }]);
+    const r = await l.pipe("a\n", "--approve", "never");
+    const last = asks(l.asked[12].body).join("\n");
+    assert.equal(/has not changed for a while/.test(last), told);
+    // The list is left open: it is brought up once, and no more.
+    assert.match(r.out, /reminding \(1 of 1\)/);
+    assert.equal(l.asked.length, 14);
+  }
+});
+
+test("after enough work a lesson is written down in a turn of its own", async (t) => {
+  const work = [{ calls: [read("greet.txt"), read("greet.txt")] }, { say: "done" }];
+  const lesson = [{ calls: [["learn", { memory: "GREETINGS-ARE-SHORT" }]] }, { say: "noted" }];
+  const on = { autolearn: { enabled: true, auto_continue: true, min_tool_calls: 2 } };
+  const l = await set(t, on, [...work, ...lesson]);
+  await l.pipe("a\n");
+  assert.match(l.asked[0].body.messages[0].content, /write it down with `learn`/);
+  assert.deepEqual(
+    l.asked[2].body.tools.map((x) => x.function.name),
+    ["learn", "manage_skill"],
+  );
+  assert.match(content(l.asked[2].body), /greet\.txt/);
+  const next = await l.pipe("/memory view\n");
+  assert.match(next.out, /GREETINGS-ARE-SHORT/);
+  for (const autolearn of [
+    { enabled: true },
+    { enabled: true, auto_continue: true, min_tool_calls: 3 },
+  ]) {
+    const quiet = await set(t, { autolearn }, work);
+    await quiet.pipe("a\n");
+    assert.equal(quiet.asked.length, 2);
+  }
+});
+
+test("sharpshooter is the decision files, by its own settings", async (t) => {
+  const config = {
+    memory: { backend: "x", kind: "sharpshooter" },
+    models: { smol: "m-small" },
+    sharpshooter: { min_prompt_length: 4, interval_minutes: 0 },
+  };
+  const l = await set(t, config, [
+    { say: "ok" },
+    { say: '{"found":[{"kind":"style","text":"TABS"}]}' },
+  ]);
+  await l.pipe("use tabs\n");
+  for (let k = 0; l.asked.length < 3 && k < 100; k += 1)
+    await new Promise((r) => setTimeout(r, 100));
+  const looked = l.asked.find((a) => /You read one message/u.test(a.body.messages[0].content));
+  assert.equal(looked.body.model, "m-small");
+});

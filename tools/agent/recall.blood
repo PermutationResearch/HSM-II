@@ -10,6 +10,8 @@ namespace agent
 
 pub fn memory_kind(root: str) -> str needs { std.sys.Fs, std.sys.Env } {
     let word = (settings(root, "") ?? return "plain").word("", "memory", "kind", "plain")
+    // omp's name for the decision files.
+    if word == "sharpshooter" { return "decisions" }
     if one_of(["plain", "digest", "bank", "hindsight", "decisions", "off"], word) { word } else { "plain" }
 }
 
