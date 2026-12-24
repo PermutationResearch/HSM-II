@@ -1610,7 +1610,7 @@ static int ourselves(char **w) {
 
 // Commands -----------------------------------------------------------------------
 
-enum { CHANNELS = 65, ROOM = 1 << 18, TERMINAL = 2 };
+enum { CHANNELS = 255, ROOM = 1 << 18, TERMINAL = 2 };
 
 struct channel {
   int used, child, in, out, err, over, code, held, last; // `last`: no more input comes

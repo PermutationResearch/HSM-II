@@ -328,6 +328,14 @@ await step("run a command", async () => {
 await step("an exit code", async () => {
   await assert.rejects(box.commands.run("exit 3"), /exit status 3/);
 });
+await step("more than 63 commands at once", async () => {
+  const many = await Promise.all(
+    Array.from({ length: 80 }, () => box.commands.run("sleep 47", { background: true })),
+  );
+  const there = (await box.commands.list()).filter((p) => p.args.join(" ").includes("sleep 47"));
+  assert.equal(new Set(there.map((p) => p.pid)).size, 80);
+  assert.ok((await Promise.all(many.map((c) => box.commands.kill(c.pid)))).every(Boolean));
+});
 await step("background, list, input, kill", async () => {
   const cat = await box.commands.run("cat", { background: true, stdin: true });
   assert.ok((await box.commands.list()).some((p) => p.pid === cat.pid));

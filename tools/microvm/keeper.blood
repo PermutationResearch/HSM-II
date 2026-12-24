@@ -214,8 +214,9 @@ priv fn who_has(peers: [Peer], channel: u8) -> Option<u64> {
 }
 
 priv fn free_channel(peers: [Peer], d: Doing) -> u8 {
-    for n in 1..64u64 {
+    for n in 1..255u64 {
         let c = n.to_u8()
+        if c == SAMPLER { continue }
         let taken = who_has(peers, c) is .Some(_)
         for j in d.jobs { if j.id == c && !j.over { taken = true } }
         if !taken { return c }
@@ -327,7 +328,7 @@ priv fn attend(h: Held, door: std.os.Fd, control: std.os.Fd, mut from_guest: Inb
                     RUN => {
                         let id = free_channel(peers.view_of(), doing)
                         if c != 0u8 || f.body.len() < 7 { peers[i].gone = true; continue }
-                        if id == 0u8 { last_word(mut peers[i], REFUSAL, std.bytes.of_str("${h.name} runs 63 commands already")); continue }
+                        if id == 0u8 { last_word(mut peers[i], REFUSAL, std.bytes.of_str("${h.name} runs 253 commands already")); continue }
                         to_guest.bytes.push_bytes(frame(RUN, id, f.body.view_of()).view_of())
                         served = true
                         peers[i].quiet = (f.body[0] & QUIET) != 0u8
