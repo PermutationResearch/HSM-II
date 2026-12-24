@@ -112,7 +112,14 @@ export type CompanyOsCliCommand =
       offset?: number;
     }
   | { kind: "task_show"; companyId?: string; taskId: string }
-  | { kind: "task_assign"; companyId?: string; taskId: string; agent: string; confirm: boolean; dryRun?: true }
+  | {
+      kind: "task_assign";
+      companyId?: string;
+      taskId: string;
+      agent: string;
+      confirm: boolean;
+      dryRun?: true;
+    }
   | {
       kind: "task_create";
       companyId?: string;
@@ -140,7 +147,14 @@ export type CompanyOsCliCommand =
       dryRun?: true;
       idempotencyKey: string;
     }
-  | { kind: "task_cancel"; companyId?: string; taskId: string; reason?: string; confirm: boolean; dryRun?: true }
+  | {
+      kind: "task_cancel";
+      companyId?: string;
+      taskId: string;
+      reason?: string;
+      confirm: boolean;
+      dryRun?: true;
+    }
   | {
       kind: "run_events";
       companyId?: string;
@@ -187,7 +201,7 @@ export type CompanyOsCliCommand =
       dryRun?: true;
     }
   | { kind: "approval_show"; companyId?: string; approvalId: string }
-  | { kind: "receipt_list"; companyId?: string }
+  | { kind: "receipt_list"; companyId?: string; limit?: number }
   | { kind: "receipt_show"; companyId?: string; receiptId: string }
   | { kind: "receipt_verify"; companyId?: string; receiptId: string }
   | { kind: "verify_task"; companyId?: string; taskId: string }
