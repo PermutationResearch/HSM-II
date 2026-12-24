@@ -107,6 +107,7 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
         }
         m.note_used(a.usage.prompt_tokens + a.usage.completion_tokens)
         me.pay(a.usage)
+        me.count_tokens(a.usage, a.first)
         total = Usage { prompt_tokens: total.prompt_tokens + a.usage.prompt_tokens, completion_tokens: total.completion_tokens + a.usage.completion_tokens, prompt_cache_hit_tokens: total.prompt_cache_hit_tokens + a.usage.prompt_cache_hit_tokens }
         // DeepSeek refuses a conversation with tools that lacks its thoughts;
         // the others want theirs back as they gave them.

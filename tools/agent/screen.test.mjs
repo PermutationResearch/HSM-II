@@ -240,3 +240,17 @@ test("--motion, --spinner-interval and --hide-thinking", async (t) => {
   assert.ok(zero.out.includes(String.fromCharCode(0xb7) + " 0s"), zero.out);
   assert.match(zero.out, /quiet-musing/);
 });
+
+test("token, rate and cache segments, and the arrows of a Nerd font", async (t) => {
+  const l = await lab(t, [{ say: "answer" }]);
+  settings(l, {
+    symbolPreset: "nerd",
+    statusLine: { leftSegments: ["token_in", "token_out", "cache_read", "cache_hit"], rightSegments: [], separator: "powerline" },
+  });
+  const r = await l.type([
+    ["› ", "hi" + String.fromCharCode(13)],
+    ["answer", ""],
+    ["cached", String.fromCharCode(4)],
+  ]);
+  assert.ok(r.out.includes("in 100  out 7  cached 60  60% cached"), r.err + r.out);
+});
