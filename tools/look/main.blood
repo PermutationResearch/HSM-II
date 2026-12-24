@@ -1,0 +1,237 @@
+namespace look
+
+priv const HELP: str = "Files and Git changes in a terminal pane.
+
+Usage:
+  look [FOLDER]           what is in a folder
+  look FILE               read a file
+  look changes [FOLDER]   what has changed in its Git repository: read, stage, commit
+"
+
+priv bundle All = { Disk, std.sys.Stdio, std.sys.Tty, std.os.Libc }
+
+/// Outside what a page shows.
+priv struct Here { root: str = "", hidden: bool = false }
+
+priv fn page_of(place: Place, here: Here) -> Page needs { Disk } fails { Failed } {
+    match place {
+        .Folder(dir) => Page { place: place.clone(), title: dir.clone(), rows: folder(dir, here.hidden)? },
+        .File(path) => Page { place: place.clone(), title: path.clone(), rows: file(path)?, text: true },
+        .Changes => Page { place: .Changes, title: standing(here.root), rows: changes(here.root)?, at: 1 },
+        .Diff { path, part } => Page { place: place.clone(), title: "$path · ${part_word(part)}", rows: diff(here.root, path, part)?, text: true },
+        .Log => Page { place: .Log, title: "${standing(here.root)} · log", rows: log(here.root)? },
+        .Commit(id) => Page { place: place.clone(), title: id.clone(), rows: commit(here.root, id)?, text: true },
+        .Nowhere => fail Failed { why: "nothing to open there" },
+    }
+}
+
+priv fn go(mut s: State, place: Place, here: Here) needs { Disk } {
+    if place is .Nowhere { return }
+    let got = try page_of(place, here)
+    match got { .Ok(p) => { s.pages.push(p.clone()); s.move_by(0) }, .Err(e) => s.said = e.why.clone() }
+}
+
+/// Reads the shown page again, if it lists things that change.
+priv fn again(mut s: State, here: Here) needs { Disk } {
+    let place = s.pages[s.pages.len() - 1].place.clone()
+    if place is .Changes || place is .Folder(_) {
+        let got = try page_of(place, here)
+        if got is .Ok(p) {
+            s.pages[s.pages.len() - 1].title = p.title.clone()
+            if p.rows != s.pages[s.pages.len() - 1].rows { s.refill(p.rows.clone()) }
+        }
+    }
+}
+
+priv fn back(mut s: State, here: Here) needs { Disk } {
+    if s.pages.len() > 1 { let _ = try s.pages.pop(); s.move_by(0); again(mut s, here); return }
+    // From the first folder on, back is up.
+    if s.pages[0].place is .Folder(dir) && dir != "/" {
+        let up = std.path.parent(dir) ?? "/"
+        let was = Place.Folder(dir.clone())
+        let got = try page_of(.Folder(up.clone()), here)
+        match got {
+            .Ok(p) => {
+                s.pages[0] = p.clone()
+                for i in 0..s.pages[0].rows.len() { if s.pages[0].rows[i].place == was { s.pages[0].at = i } }
+                s.keep_in_sight()
+            },
+            .Err(e) => s.said = e.why.clone(),
+        }
+    }
+}
+
+/// The file that the page or the chosen row is about.
+priv fn file_here(s: State, here: Here) -> Option<str> {
+    let place = match s.chosen() { .Some(r) => r.place.clone(), .None => s.pages[s.pages.len() - 1].place.clone() }
+    match place { .File(p) => .Some(p.clone()), .Diff { path, .. } => .Some(std.path.join(here.root, path)), _ => .None }
+}
+
+priv fn stage(mut s: State, here: Here) needs { Disk } {
+    let .Some(r) = s.chosen() else { return }
+    let .Diff { path, part } = r.place else { return }
+    let went = try git(here.root, if part == .Staged { ["reset", "-q", "--", path.clone()] } else { ["add", "-A", "--", path.clone()] })
+    if went is .Err(e) { s.said = e.why.clone() }
+    again(mut s, here)
+}
+
+/// Lends the terminal to another program.
+priv fn lend(program: str, args: [str], dir: str, tty: std.os.Fd, before: std.sys.TtyMode) -> bool needs { All } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(CLOSE)?
+    std.sys.Tty.restore(tty, before)?
+    let cmd = std.sys.command(program)
+    for a in args { std.sys.arg(mut cmd, a) }
+    std.sys.in_dir(mut cmd, dir)
+    let went = try {
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true })?
+        child.wait()? is .Code { code } && code == 0
+    } catch { std.sys.IoError { .. } => false }
+    let _ = std.sys.Tty.raw_mode(tty)?
+    went
+}
+
+priv const OPEN: str = "\u{1b}[?1049h\u{1b}[?25l\u{1b}[?1000h\u{1b}[?1006h"
+priv const CLOSE: str = "\u{1b}[?1006l\u{1b}[?1000l\u{1b}[?25h\u{1b}[?7h\u{1b}[?1049l"
+
+priv fn measure(mut s: State, tty: std.os.Fd) -> bool needs { std.sys.Tty } {
+    let got = try std.sys.Tty.winsize(tty)
+    let .Ok(w) = got else { return false }
+    let (rows, cols) = (w.rows.to_u64(), w.cols.to_u64())
+    if rows == s.height && cols == s.width { return false }
+    s.height = std.num.max(rows, 3)
+    s.width = cols
+    true
+}
+
+/// Whether something was typed within `ms`.
+priv fn typed(ms: i32) -> bool needs { std.os.Libc } {
+    let batch = std.os.poll_batch(0i32, std.os.POLLIN)
+    let went = try std.os.Libc.poll(mut batch, std.ffi.CNfds.from_u64(1), ms)
+    went is .Ok(n) && n > 0i32
+}
+
+priv fn show(move first: Page, mut here: Here) needs { All } fails { std.sys.IoError } {
+    let tty: std.os.Fd = std.os.from_raw(0i32)
+    defer { let _ = std.os.into_raw(move tty) }
+    let before = std.sys.Tty.raw_mode(tty)?
+    std.sys.Stdio.write_out(OPEN)?
+    let s = State { pages: [first] }
+    let _ = measure(mut s, tty)
+    s.move_by(0)
+    let went = try run(mut s, mut here, tty, before)
+    std.sys.Stdio.write_out(CLOSE)?
+    std.sys.Tty.restore(tty, before)?
+    went?
+}
+
+priv fn run(mut s: State, mut here: Here, tty: std.os.Fd, before: std.sys.TtyMode) needs { All } fails { std.sys.IoError } {
+    let shown = ""
+    let read_at = std.sys.Clock.wall().ns
+    while true {
+        let now = draw(s)
+        if now != shown { std.sys.Stdio.write_out(now)?; shown = now }
+        if !typed(500i32) {
+            if measure(mut s, tty) { s.move_by(0) }
+            if std.sys.Clock.wall().ns - read_at > 2_000_000_000 { again(mut s, here); read_at = std.sys.Clock.wall().ns }
+            continue
+        }
+        let into = std.bytes.Bytes.new()
+        if std.sys.read_fd_within(0i32, "the terminal", mut into, 0, true)? == 0 { return }
+        for k in keys(into.view_of()) {
+            if s.asking == .Find {
+                match k {
+                    .Enter => { s.asking = .Nothing; s.find_next() },
+                    .Back => { s.asking = .Nothing; s.words = "" },
+                    .Rub => if !s.words.is_empty() { s.words = s.words[0..std.text.prev_grapheme(s.words, s.words.len())].clone() },
+                    .Char(c) => s.words.push(c),
+                    _ => {},
+                }
+                continue
+            }
+            s.said = ""
+            let page = s.room().to_i64()
+            match k {
+                .Up => s.move_by(-1),
+                .Down => s.move_by(1),
+                .PageUp => s.move_by(-page),
+                .PageDown => s.move_by(page),
+                .Home => s.move_by(-1_000_000_000),
+                .End => s.move_by(1_000_000_000),
+                .Back | .Rub => back(mut s, here),
+                .Enter => if s.chosen() is .Some(r) { go(mut s, r.place, here) },
+                // One click chooses, a second on the same row opens.
+                .Click(line) => {
+                    let last = s.pages.len() - 1
+                    let at = s.pages[last].top + line
+                    if line < 2 || line >= s.height || s.pages[last].text || at - 2 >= s.pages[last].rows.len() { continue }
+                    if s.pages[last].at == at - 2 { if s.chosen() is .Some(r) { go(mut s, r.place, here) } } else { s.pages[last].at = at - 2 }
+                },
+                .Char(c) => {
+                    let place = s.pages[s.pages.len() - 1].place.clone()
+                    match c {
+                        "q" => return,
+                        "k" => s.move_by(-1),
+                        "j" => s.move_by(1),
+                        " " => s.move_by(page),
+                        "/" => { s.asking = .Find; s.words = "" },
+                        "n" => s.find_next(),
+                        "." => if place is .Folder(_) { here.hidden = !here.hidden; again(mut s, here) },
+                        "g" => if place is .Folder(dir) {
+                            let root = try root_of(dir)
+                            match root { .Ok(r) => { here.root = r.clone(); go(mut s, .Changes, here) }, .Err(e) => s.said = e.why.clone() }
+                        },
+                        "l" => if place is .Changes { go(mut s, .Log, here) },
+                        "s" => if place is .Changes { stage(mut s, here) },
+                        "c" => if place is .Changes {
+                            // As typed in a shell: the editor asks for the message and the hooks run.
+                            if !lend("git", ["commit", "--verbose"], here.root, tty, before)? { s.said = "Nothing was committed"; pause(tty)? }
+                            std.sys.Stdio.write_out(OPEN)?
+                            shown = ""
+                            again(mut s, here)
+                        },
+                        "e" => if file_here(s, here) is .Some(path) {
+                            let editor = std.sys.Env.var("VISUAL") ?? std.sys.Env.var("EDITOR") ?? "vi"
+                            // An editor may be set with options, so a shell takes it apart.
+                            let _ = lend("/bin/sh", ["-c", "exec $editor \"$$1\"", "sh", path.clone()], std.path.parent(path) ?? "/", tty, before)?
+                            std.sys.Stdio.write_out(OPEN)?
+                            shown = ""
+                            let last = s.pages.len() - 1
+                            let got = try page_of(s.pages[last].place, here)
+                            if got is .Ok(p) { s.refill(p.rows.clone()) }
+                        },
+                        _ => {},
+                    }
+                },
+                .Other => {},
+            }
+        }
+    }
+}
+
+/// Leaves what a program said on the screen until a key is pressed.
+priv fn pause(tty: std.os.Fd) needs { All } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("\r\nPress a key to go back.")?
+    while !typed(1000i32) {}
+    let into = std.bytes.Bytes.new()
+    let _ = std.sys.read_fd_within(0i32, "the terminal", mut into, 0, true)?
+}
+
+priv fn start(all: [str]) -> u8 needs { All } fails { Failed, std.sys.IoError } {
+    if all.len() > 0 && (all[0] == "--help" || all[0] == "-h") { std.sys.Stdio.write_out(HELP)?; return 0u8 }
+    let changes = all.len() > 0 && all[0] == "changes"
+    let rest = if changes { 1 } else { 0 }
+    if all.len() > rest + 1 { std.sys.Stdio.write_out(HELP)?; return 2u8 }
+    let asked = if all.len() > rest { all[rest].clone() } else { "." }
+    let path = std.sys.Fs.resolve(asked)?
+    let here = Here {}
+    let place = if changes { here.root = root_of(path)?; Place.Changes } else if is_folder(path) { Place.Folder(path) } else { Place.File(path) }
+    show(page_of(place, here)?, mut here)?
+    0u8
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { std.os.Libc } { try { start(std.os.args())? } catch {
+        Failed { why } => { std.sys.Stdio.eprintln("look: $why"); 1u8 },
+        std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("look: $path: ${kind.message()}"); 1u8 },
+    } }
+}
