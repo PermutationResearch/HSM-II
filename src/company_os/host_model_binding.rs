@@ -198,6 +198,8 @@ impl HostModelBinding {
             "vllm"
         } else if matches!(order.as_str(), "sglang" | "nemotron_sglang") {
             "sglang"
+        } else if model == crate::model_config::OPENCODE_FREE_MODEL {
+            "opencode"
         } else if lower_model.contains(":cloud") || lower_model.contains("-cloud") {
             "ollama"
         } else if lower_model.ends_with(":free") {
@@ -477,6 +479,20 @@ fn validate_token(field: &str, value: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opencode_free_binding_preserves_the_cli_provider() {
+        let model = "opencode/deepseek-v4.1-flash-free";
+        let binding = HostModelBinding::company_adopted_fallback(model).unwrap();
+        assert_eq!(binding.provider, "opencode");
+        assert_eq!(binding.effective_model, model);
+        assert_eq!(
+            HostModelBinding::company_adopted_fallback("deepseek/deepseek-v4.1-flash")
+                .unwrap()
+                .provider,
+            "openrouter"
+        );
+    }
 
     fn binding(source: &str, provider: &str) -> Value {
         json!({

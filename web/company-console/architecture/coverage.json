@@ -450,6 +450,7 @@
   },
   "flywheel": {
     "owns": [
+      "crates/company-os-run-diagnostics/**",
       "src/company_os/flywheel_*.rs",
       "src/company_os/flywheel_*/**",
       "src/company_os/company_resilience.rs",

@@ -33,6 +33,13 @@ allowlist, sample-disjoint evidence, and crash-durable cleanup contract, see
 
 **FlashEvolve (async evolution orchestration)** — [arXiv:2605.08520](https://arxiv.org/pdf/2605.08520) targets wall-clock cost of GEPA/Meta-Harness loops via queued overlapping stages. HSM-II runs those stages synchronously today; FlashEvolve is the planned throughput layer.
 
+For local GEPA prompt optimization followed by a fixed-budget autoresearch
+loop and a frozen comparison of assembly with and without Zword pseudocode,
+see [Function recovery on held-out tasks](../bench/recovery/AUTORESEARCH.md).
+The [factorial recovery benchmark](../bench/recovery/FACTORS.md) isolates
+the effects of Zword, input normalization, interpreter feedback and both
+search methods with matched tasks and a frozen transfer run.
+
 For native SMB-style benchmarks (different harness), see [`HSM_NATIVE_BENCH.md`](./HSM_NATIVE_BENCH.md).
 
 For the opt-in Mercor APEX-Agents 1.1 external-runner lane, see

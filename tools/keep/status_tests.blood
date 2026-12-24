@@ -1,0 +1,79 @@
+namespace keep
+
+priv fn told(mut r: Reports, text: str) -> News { read_reports(mut r, std.bytes.of_str(text).view_of()) }
+priv fn report(pairs: str) -> str { "\u{1b}]7501;$pairs\u{1b}\\" }
+
+test "a report is read however the output is cut" {
+    // "Fix the parser" in base64.
+    let text = "before${report("state=blocked:kind=question:msg=Rml4IHRoZSBwYXJzZXI=")}after"
+    let bytes = std.bytes.of_str(text)
+    for cut in 0..bytes.len() + 1 {
+        let r = Reports {}
+        let first = read_reports(mut r, bytes[0..cut])
+        let second = read_reports(mut r, bytes[cut..bytes.len()])
+        assert first.changed != second.changed
+        let .Some(top) = most_urgent(r) else { assert false; return }
+        assert top.mood == .Blocked && top.said == "Fix the parser"
+        assert (first.calls is .Some(_)) != (second.calls is .Some(_))
+    }
+}
+
+test "a report replaces the one before, and only a new state calls" {
+    let r = Reports {}
+    assert told(mut r, report("state=working")).calls is .None
+    assert told(mut r, "\u{1b}]7501;state=done\u{7}").calls is .Some(_)
+    assert told(mut r, report("state=done")).calls is .None
+    assert r.all.len() == 1
+}
+
+test "the one that needs a look most stands for the tab, and clear takes children along" {
+    let r = Reports {}
+    let _ = told(mut r, "${report("state=blocked:id=a/b")}${report("state=working:id=c")}${report("state=done:id=ab")}")
+    let .Some(top) = most_urgent(r) else { assert false; return }
+    assert top.id == "a/b"
+    let _ = told(mut r, report("state=clear:id=a"))
+    assert r.all.len() == 2
+    let _ = told(mut r, report("state=clear"))
+    assert most_urgent(r) is .None
+}
+
+test "what is not a proper report is ignored whole" {
+    let r = Reports {}
+    let long = "A"
+    while long.len() < 5000 { long = "$long$long" }
+    // The third message is a line break in base64, the fourth is far too long.
+    for bad in ["state=dancing", "msg=aGk=", "state=done:msg=Cg==", "state=done:msg=$long", "state=done:id=a//b", "state=done:id=a b", "?x"] {
+        assert told(mut r, report(bad)) == News {}
+    }
+    assert r.all.is_empty()
+    assert told(mut r, report("state=working:progress=many:new=1:junk")).changed
+}
+
+test "a prompt or the end of the program stops what was going on, a reset forgets all" {
+    let r = Reports {}
+    let _ = told(mut r, "${report("state=working:id=a")}${report("state=error:id=b")}")
+    assert told(mut r, "\u{1b}]133;A\u{7}$$ ").changed
+    let .Some(top) = most_urgent(r) else { assert false; return }
+    assert top.id == "b" && r.all.len() == 1
+    assert told(mut r, "\u{1b}c").changed && r.all.is_empty()
+}
+
+test "a program that asks is answered" {
+    let r = Reports {}
+    assert told(mut r, report("?")).asked == 1
+    assert ANSWER.starts_with("\u{1b}]7501;?") && ANSWER.ends_with("\u{1b}\\")
+}
+
+test "looking at a tab takes the mark off what is over" {
+    let r = Reports {}
+    let _ = told(mut r, "${report("state=done:id=a")}${report("state=working:id=b")}")
+    assert mark_seen(mut r) && r.all.len() == 1 && !mark_seen(mut r)
+}
+
+test "reports can be said again to a new window" {
+    let r = Reports {}
+    let _ = told(mut r, "${report("state=blocked:id=a/b:msg=Rml4IHRoZSBwYXJzZXI=")}${report("state=done")}")
+    let other = Reports {}
+    let _ = told(mut other, said_again(r))
+    assert other.all == r.all && other.all.len() == 2
+}

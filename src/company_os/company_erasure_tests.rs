@@ -669,6 +669,34 @@ async fn a_used_company_is_erased_from_its_append_only_ledgers(pool: PgPool) {
         .execute(&mut *tx)
         .await
         .expect("untrusted ingest");
+        // What onboarding leaves behind.
+        sqlx::query(
+            "WITH session AS (INSERT INTO company_passport_sessions(company_id) VALUES($1) RETURNING id)
+             INSERT INTO company_passport_receipts(session_id,sequence,kind,outcome,previous_hash,receipt_hash)
+             SELECT id,1,'session_created','ok',repeat('0',64),repeat('1',64) FROM session",
+        )
+        .bind(target.id)
+        .execute(&mut *tx)
+        .await
+        .expect("onboarding receipt");
+        // What admission writes for every agent run.
+        let policy = json!({});
+        let contract = super::effective_guardrails::resolve_admission_contract(
+            super::effective_guardrails::AdmissionGuardrailEvidence {
+                runtime_composition_digest: "sha256:company-erasure-test",
+                configured_providers: vec!["openrouter".into()],
+                active_runtime_policy: Some(("company-erasure-test", &policy)),
+                task_id: None,
+                task_policy: None,
+                requested_provider: None,
+            },
+        )
+        .expect("admission contract");
+        company_os_core::guardrail_contract::seal_effective_guardrails_tx(
+            &mut tx, target.id, run, &contract,
+        )
+        .await
+        .expect("seal the run's guardrails");
         tx.commit().await.unwrap();
         super::tool_call_approvals::admit_tool_call(
             &pool,
@@ -729,7 +757,9 @@ async fn a_used_company_is_erased_from_its_append_only_ledgers(pool: PgPool) {
     .await
     .unwrap();
     for seeded in [
+        "public.agent_run_guardrail_contracts",
         "public.company_extension_effect_policy_challenges",
+        "public.company_extension_effect_policy_events",
         "public.company_world_projection",
         "public.company_world_repair_intake",
         "public.company_memory_entries_stored",
@@ -763,6 +793,9 @@ async fn a_used_company_is_erased_from_its_append_only_ledgers(pool: PgPool) {
     .unwrap();
     assert_eq!(kept, (1, 1, 4), "the bystander keeps every seeded row");
     for ledger in [
+        "company_passport_sessions",
+        "agent_run_guardrail_contracts",
+        "company_extension_effect_policy_events",
         "company_executable_plans",
         "company_workbench_helper_versions",
         "company_run_untrusted_ingest",
@@ -780,4 +813,30 @@ async fn a_used_company_is_erased_from_its_append_only_ledgers(pool: PgPool) {
             "a direct DELETE on a live company's {ledger} row must still raise"
         );
     }
+}
+
+/// A table that points at a company, or at a row erased with it, without being
+/// erased itself makes that company impossible to delete once it has a row
+/// there. New tables must cascade from companies.
+#[sqlx::test(migrator = "crate::SQLX_TEST_MIGRATOR")]
+async fn no_tenant_table_can_block_the_deletion_of_a_company(pool: PgPool) {
+    let blocking: Vec<String> = sqlx::query_scalar(
+        r#"WITH RECURSIVE cascaded(relid) AS (
+               SELECT 'public.companies'::regclass::oid
+               UNION
+               SELECT con.conrelid FROM pg_constraint con
+                 JOIN cascaded parent ON con.confrelid=parent.relid
+                WHERE con.contype='f' AND con.confdeltype='c')
+           SELECT DISTINCT cls.relname::text
+             FROM pg_constraint con JOIN pg_class cls ON cls.oid=con.conrelid
+            WHERE con.contype='f' AND con.confdeltype IN ('a','r')
+              AND con.confrelid IN (SELECT relid FROM cascaded)
+              AND con.conrelid NOT IN (SELECT relid FROM cascaded)
+            ORDER BY 1"#,
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    // The platform's own operations may concern many companies.
+    assert_eq!(blocking, ["company_verified_platform_operations"]);
 }

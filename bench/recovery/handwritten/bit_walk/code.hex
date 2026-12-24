@@ -1,0 +1,45 @@
+0000: 89 d0                            ; mov eax, edx
+0002: 45 31 c0                         ; xor r8d, r8d
+0005: 48 85 f6                         ; test rsi, rsi
+0008: 74 73                            ; je 0x7d
+000a: 45 31 c9                         ; xor r9d, r9d
+000d: 46 0f b6 14 0f                   ; movzx r10d, byte ptr [rdi + r9]
+0012: 45 31 db                         ; xor r11d, r11d
+0015: 45 0f a3 da                      ; bt r10d, r11d
+0019: 0f 92 c1                         ; setb cl
+001c: 41 83 f8 01                      ; cmp r8d, 0x1
+0020: 74 16                            ; je 0x38
+0022: 77 31                            ; ja 0x55
+0024: 84 c9                            ; test cl, cl
+0026: 74 0c                            ; je 0x34
+0028: 8d 44 40 01                      ; lea eax, [rax + 2*rax + 0x1]
+002c: 41 b8 01 00 00 00                ; mov r8d, 0x1
+0032: eb 38                            ; jmp 0x6c
+0034: d1 c8                            ; ror eax
+0036: eb 34                            ; jmp 0x6c
+0038: 84 c9                            ; test cl, cl
+003a: 74 0d                            ; je 0x49
+003c: 05 f3 01 00 00                   ; add eax, 0x1f3
+0041: 41 b8 02 00 00 00                ; mov r8d, 0x2
+0047: eb 23                            ; jmp 0x6c
+0049: 89 c2                            ; mov edx, eax
+004b: c1 ea 03                         ; shr edx, 0x3
+004e: 31 d0                            ; xor eax, edx
+0050: 45 31 c0                         ; xor r8d, r8d
+0053: eb 17                            ; jmp 0x6c
+0055: 84 c9                            ; test cl, cl
+0057: 74 08                            ; je 0x61
+0059: 8d 04 80                         ; lea eax, [rax + 4*rax]
+005c: 45 31 c0                         ; xor r8d, r8d
+005f: eb 0b                            ; jmp 0x6c
+0061: 35 a5 a5 00 00                   ; xor eax, 0xa5a5
+0066: 41 b8 01 00 00 00                ; mov r8d, 0x1
+006c: 41 ff c3                         ; inc r11d
+006f: 41 83 fb 08                      ; cmp r11d, 0x8
+0073: 72 a0                            ; jb 0x15
+0075: 49 ff c1                         ; inc r9
+0078: 49 39 f1                         ; cmp r9, rsi
+007b: 72 90                            ; jb 0xd
+007d: 48 c1 e0 02                      ; shl rax, 0x2
+0081: 4c 09 c0                         ; or rax, r8
+0084: c3                               ; ret

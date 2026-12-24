@@ -2040,7 +2040,14 @@ async fn run_execute_worker_vendor_cli_with_workspace(
     // a company credential happens to exist; the binding source is immutable
     // in the run envelope and recovery re-enters this same branch.
     let mut provider_credential_note: Option<String> = None;
-    let (injected_credentials, codex_auth_file) = if provider == VendorProvider::Codex
+    // The free OpenCode route uses the CLI's anonymous access. Never fetch
+    // or expose the company's OpenRouter key for this model.
+    let (injected_credentials, codex_auth_file) = if provider == VendorProvider::OpenCode
+        && binding.provider == "opencode"
+        && binding.effective_model == crate::model_config::OPENCODE_FREE_MODEL
+    {
+        (Vec::new(), None)
+    } else if provider == VendorProvider::Codex
         && binding.source == super::host_model_binding::SOURCE_CODEX_HOST
     {
         match super::vendor_cli_lane::resolve_codex_subscription_auth_file() {
