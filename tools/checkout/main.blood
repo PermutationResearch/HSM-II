@@ -15,6 +15,9 @@ pub fn say(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
 
 pub fn lines_of(changes: Vec<Change>) -> str { std.text.join(["${c.kind}\t${c.path}" for c in changes], "\n") }
 
+/// From about here a mounted checkout is the slower one to read through.
+priv const MANY_FILES: u64 = 5000
+
 priv fn listed(r: Record, dirty: bool) -> Listed { Listed { name: r.name.clone(), path: r.path.clone(), source: r.source.clone(), created: r.created.clone(), dirty } }
 
 priv fn list_snaps(snaps: Vec<Snap>, json: bool) needs { std.sys.Stdio } fails { std.sys.IoError } {
@@ -74,6 +77,7 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
             } else {
                 say("${r.name}  <-  ${r.source}\n  ${r.path}\n  ${made.files} files, ${made.caches} package folders")?
                 if !made.left_out.is_empty() { say("  left out: ${std.text.join(made.left_out, ", ")}")? }
+                if r.lazy && made.files > MANY_FILES { std.sys.Stdio.eprintln("${made.files} tracked files: `--copy` takes longer to open, and reads them several times faster than this mount") }
             }
         },
         .Diff { name, patch, binary, snapshot, since } => {

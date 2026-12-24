@@ -68,7 +68,7 @@ pub fn Places.open_either(p: Places, w: Wish, copy: bool) -> Opened needs { Disk
     let tracked = w.from.is_some() || (kind_of(w.dir) is .Some(_) && ask(w.dir, ["rev-parse", "--git-dir"])?.is_some())
     let lazy = w.lazy
     let asked = w.clone()
-    asked.lazy = lazy || (!copy && tracked)
+    asked.lazy = lazy || (tracked && !copy && !prefers_copy(w.dir)?)
     try { p.open(asked)? } catch {
         Refused { why, exit } => {
             if exit != CANNOT_MOUNT { fail Refused { why, exit } }
