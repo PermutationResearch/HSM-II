@@ -422,3 +422,20 @@ test("writes outlive a killed server, and the next command mounts again", (t) =>
   writeFileSync(join(l.work, "after"), "x\n");
   assert.equal(l.ok("diff", "c"), "M\ta\nA\tafter\nA\tnew");
 });
+
+test("grep, glob and ls --idle leave a lazy checkout unmounted", (t) => {
+  const l = mounts(t, { ...FILES, "d/c": "two again\n" });
+  l.ok("new", ".", "--name", "c", "--lazy");
+  writeFileSync(join(l.work, "new"), "two more\n");
+  rmSync(join(l.work, "d/c"));
+  l.ok("serve", "stop");
+  assert.equal(l.ok("grep", "two", "c"), "d/b:1:two\nnew:1:two more");
+  assert.deepEqual(JSON.parse(l.ok("--json", "grep", "more", "c")).matches, [
+    { path: "new", line: 1, text: "two more" },
+  ]);
+  assert.equal(l.run("grep", "nowhere", "c").status, 1);
+  assert.equal(l.ok("glob", "*", "c", "--type", "file"), "a\nd/b\nnew");
+  assert.equal(l.ok("glob", "*", "c", "--type", "file", "--mtime", "--limit", "1"), "new");
+  assert.equal(l.ok("ls", "--idle", "1h"), "");
+  assert.ok(!mountTable().includes(l.work), "searching mounted it");
+});

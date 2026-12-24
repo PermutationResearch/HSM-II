@@ -24,7 +24,10 @@ pub fn gone_paths(file: str) -> Vec<str> needs { Disk } fails { Refused } {
 pub fn Places.snapshot(p: Places, r: Record) -> str needs { Disk } fails { Refused } {
     if !r.lazy { return p.repo(r).snapshot()? }
     let store = p.store(r.name)
-    let repo = Repo { store: store.clone(), tree: p.upper(r.name), index: std.path.join(store, "lazy.index") }
+    // Its own index for each caller: `ls` asks while another may be at work.
+    let index = std.path.join(store, "lazy-${Mac.getpid()}.index")
+    defer { let _ = try std.sys.Fs.remove(index) }
+    let repo = Repo { store: store.clone(), tree: p.upper(r.name), index: index.clone() }
     repo.git(["read-tree", r.below.clone()])?
     let gone = gone_paths(p.gone_file(r.name))?
     if !gone.is_empty() { repo.feed(["rm", "--cached", "-r", "-f", "-q", "--ignore-unmatch", "--pathspec-from-file=-", "--pathspec-file-nul"], gone)? }

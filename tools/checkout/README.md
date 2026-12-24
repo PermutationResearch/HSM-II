@@ -173,6 +173,8 @@ What is written goes to a private folder in the state folder. `diff`, `apply`,
 - `git status` run inside it reads every file once, since Git cannot tell that
   they are unchanged.
 - Reading through NFS is slower than reading a copy.
+- `grep`, `glob` and `ls` look at it in Git and in the private folder, so they
+  neither mount it nor read through the mount.
 
 ## Linked machines
 

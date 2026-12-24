@@ -34,20 +34,23 @@ priv fn Places.touched(p: Places, r: Record) -> i64 needs { Disk } fails { Refus
     let made = try std.time.parse_rfc3339(r.created)
     if made is .Ok(t) { last = t.ns }
     let seen: Map<str, bool> = Map.new()
-    let paths = files_of(r.path, p.store(r.name))?
+    // A lazy one is worked in only through its private folder.
+    let root = p.own_folder(r)
+    if r.lazy && modified(p.gone_file(r.name)) is .Some(at) && at > last { last = at }
+    let paths = files_of(root, p.store(r.name))?
     paths.push(".git/index")
     paths.push(".git/HEAD")
     for path in paths {
-        if modified(std.path.join(r.path, path)) is .Some(at) && at > last { last = at }
+        if modified(std.path.join(root, path)) is .Some(at) && at > last { last = at }
         // A removed file shows in its folder.
         let above = std.path.parent(path) ?? ""
         while !above.is_empty() && !above.starts_with(".git") && !seen.contains(above) {
             seen.insert(above.clone(), true)
-            if modified(std.path.join(r.path, above)) is .Some(at) && at > last { last = at }
+            if modified(std.path.join(root, above)) is .Some(at) && at > last { last = at }
             above = std.path.parent(above) ?? ""
         }
     }
-    if modified(r.path) is .Some(at) && at > last { last = at }
+    if modified(root) is .Some(at) && at > last { last = at }
     last
 }
 
@@ -134,6 +137,13 @@ pub fn Places.prune(p: Places, f: Filter, dry: bool, force: bool, json: bool) ne
     if json { say(std.json.encode(done))? } else { for name in done.removed { say(if dry { "would remove $name" } else { "removed $name" })? } }
 }
 
+/// The lazy checkout `given` names, which is searched in Git, not on its mount.
+priv fn Places.lazy_one(p: Places, given: str) -> Option<Record> needs { Disk } fails { Refused } {
+    if !is_name(given) || kind_of(std.path.join(p.state, "$given/record.json")) is .None { return .None }
+    let r = p.record(given)?
+    if r.lazy { .Some(r.clone()) } else { .None }
+}
+
 /// A folder to search, and the store of its own if it is a checkout.
 priv fn Places.target(p: Places, given: str) -> (str, str) needs { Disk } fails { Refused, std.sys.IoError } {
     if is_name(given) && kind_of(std.path.join(p.state, "$given/record.json")) is .Some(_) { return (p.find(given)?.path.clone(), p.store(given)) }
@@ -154,12 +164,21 @@ priv struct Hit { path: str, line: u64, text: str }
 
 /// `git grep`, which reads only what is not ignored. Gives 1 if nothing matched.
 pub fn Places.grep(p: Places, given: str, s: Search, json: bool) -> u8 needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
-    let at = p.target(given)?
+    // A lazy checkout is searched as a tree, so that no file is read from it.
+    let tree: str = ""
+    let at: (str, str) = ("", "")
+    match p.lazy_one(given)? {
+        .Some(r) => {
+            tree = p.snapshot(r)?
+            at = (p.upper(r.name), p.store(r.name))
+        },
+        .None => at = p.target(given)?,
+    }
     let args: Vec<str> = ["-C", at.0.clone()]
     if !at.1.is_empty() { for a in ["--git-dir=${at.1}", "--work-tree=${at.0}"] { args.push(a.clone()) } }
     args.push("grep")
     for a in ["--no-color", "-I", "-n"] { args.push(a.clone()) }
-    args.push(if !at.1.is_empty() || ask(at.0, ["rev-parse", "--git-dir"])? is .Some(_) { "--untracked" } else { "--no-index" })
+    if tree.is_empty() { args.push(if !at.1.is_empty() || ask(at.0, ["rev-parse", "--git-dir"])? is .Some(_) { "--untracked" } else { "--no-index" }) }
     args.push(if s.fixed { "-F" } else { "-E" })
     if s.ignore_case { args.push("-i") }
     if json { args.push("-z") }
@@ -167,6 +186,7 @@ pub fn Places.grep(p: Places, given: str, s: Search, json: bool) -> u8 needs { D
     if s.max_count is .Some(n) { args.push("--max-count"); args.push("$n") }
     args.push("-e")
     args.push(s.pattern.clone())
+    if !tree.is_empty() { args.push(tree.clone()) }
     args.push("--")
     if s.glob is .Some(g) { args.push(if g.contains("/") { ":(glob)$g" } else { ":(glob)**/$g" }) }
     // A checkout has no secrets; a folder has, and they are not to be printed.
@@ -176,11 +196,17 @@ pub fn Places.grep(p: Places, given: str, s: Search, json: bool) -> u8 needs { D
             args.push(":(exclude,glob)**/$secret/**")
         }
     }
-    let done = call(args, "", "", !json)?
+    let done = call(args, "", "", !json && tree.is_empty())?
+    // Git names the tree before each path.
+    let found = done.1.clone()
+    if !tree.is_empty() {
+        found = std.text.join([if line.starts_with(tree) && line.len() > tree.len() { line[tree.len() + 1..line.len()].clone() } else { line.clone() } for line in std.text.split(done.1, "\n")], "\n")
+        if !json && !found.is_empty() { say(found)? }
+    }
     if done.0 > 1 { fail Refused { why: "git grep: ${std.text.trim(done.2)}" } }
     if json {
         let hits: Vec<Hit> = []
-        for row in std.text.lines(done.1) {
+        for row in std.text.lines(found) {
             let f = std.text.split(row, "\0")
             if f.len() < 3 { continue }
             let line: Option<u64> = try std.num.parse_u64(f[1])
@@ -197,6 +223,11 @@ priv struct Entry { pub path: str, pub at: i64 }
 pub fn Places.glob(p: Places, pattern: str, given: str, kind: Option<str>, limit: Option<u64>, newest: bool, json: bool) needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
     let want = match kind { .Some(k) => k.clone(), .None => "" }
     if !want.is_empty() && want != "file" && want != "dir" && want != "symlink" { fail Refused { why: "--type is file, dir or symlink, not $want" } }
+    if p.lazy_one(given)? is .Some(r) {
+        let found = p.glob_tree(r, pattern, want)?
+        show_paths(mut found, newest, limit, json)?
+        return
+    }
     let at = p.target(given)?
     let seen: Map<str, bool> = Map.new()
     let candidates: Vec<str> = []
@@ -219,6 +250,31 @@ pub fn Places.glob(p: Places, pattern: str, given: str, kind: Option<str>, limit
             if matches(pattern, path, is == "dir") { found.push(Entry { path: path.clone(), at: st.modified.ns }) }
         }
     }
+    show_paths(mut found, newest, limit, json)?
+}
+
+/// The same from the tree of a lazy checkout. What was not written there has
+/// the time the checkout was opened.
+priv fn Places.glob_tree(p: Places, r: Record, pattern: str, want: str) -> Vec<Entry> needs { Disk } fails { Refused } {
+    let opened: i64 = 0
+    let made = try std.time.parse_rfc3339(r.created)
+    if made is .Ok(t) { opened = t.ns }
+    let found: Vec<Entry> = []
+    let tree = p.snapshot(r)?
+    for row in items(Repo { store: p.store(r.name), tree: p.upper(r.name) }.git(["ls-tree", "-r", "-t", "-z", "--full-tree", tree])?) {
+        // `100644 blob <id>\tpath`
+        let halves = std.text.split(row, "\t")
+        if halves.len() < 2 { continue }
+        let path = row[halves[0].len() + 1..row.len()].clone()
+        let is = if halves[0].starts_with("120000") { "symlink" } else if halves[0].starts_with("100") { "file" } else { "dir" }
+        if !want.is_empty() && want != is { continue }
+        if matches(pattern, path, is == "dir") { found.push(Entry { path: path.clone(), at: modified(std.path.join(p.upper(r.name), path)) ?? opened }) }
+    }
+    found.sort_by({ a: Entry, b: Entry => if a.path < b.path { .Less } else if a.path > b.path { .Greater } else { .Equal } })
+    found
+}
+
+priv fn show_paths(mut found: Vec<Entry>, newest: bool, limit: Option<u64>, json: bool) needs { std.sys.Stdio } fails { std.sys.IoError } {
     if newest { found.sort_by({ a: Entry, b: Entry => if a.at > b.at { .Less } else if a.at < b.at { .Greater } else { .Equal } }) }
     let paths = [e.path.clone() for e in found]
     let n = match limit { .Some(max) => std.num.min(max, paths.len()), .None => paths.len() }
