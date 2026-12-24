@@ -314,14 +314,13 @@ priv fn Shop.ocr(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
 /// `tree` and `act`: what programs say of themselves to screen readers.
 priv fn Shop.accessible(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
     if a.action == "act" && (a.element.is_empty() || !one_of(["press", "focus", "set_text", "select_text", "actions", "perform"], a.act)) { fail Failed { why: "act needs element (from tree) and act: press, focus, set_text, select_text, actions or perform" } }
-    if !std.os.linux() && one_of(["select_text", "actions", "perform"], a.act) { fail Failed { why: "${a.act} is for Linux only as yet" } }
     for c in std.text.chars(a.element) { if !(std.text.is_alphanumeric(c) || c == '.') { fail Failed { why: "element is an id from tree" } } }
     let scale = if wayland() { 1.0 } else { scale_to_shown(s)? }
     if std.os.linux() {
         return s.shown(desk_run(["/usr/bin/env", "python3", "-I", "-c", ATSPI.clone(), a.action.clone(), if a.action == "tree" { a.name.clone() } else { a.element.clone() }, a.act.clone(), a.text.clone(), "$scale", a.prefix.clone(), a.suffix.clone()])?, 30_000)?
     }
     let words: Vec<str> = [mac_hands()?, a.action.clone()]
-    if a.action == "tree" { words.push(a.name.clone()) } else { words.push(a.element.clone()); words.push(a.act.clone()); words.push(a.text.clone()) }
+    if a.action == "tree" { words.push(a.name.clone()); words.push("$scale") } else { for w in [a.element.clone(), a.act.clone(), a.text.clone(), a.prefix.clone(), a.suffix.clone()] { words.push(w.clone()) } }
     s.shown(desk_run(words)?, 30_000)?
 }
 

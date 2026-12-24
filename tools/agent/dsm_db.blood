@@ -116,6 +116,9 @@ priv fn edit(n: DsmNotes, action: str, target: str, value: str, functions: str) 
         if parts.len() < 2 { continue }
         if parts[0] == original || parts[1] == original || parts[1] == "_$original" { at = parts[0].clone(); name = if parts[1].starts_with("_") { parts[1][1..parts[1].len()].clone() } else { parts[1].clone() } }
     }
+    // One renamed before is listed under its new name, where the backend is
+    // told our names: the mark says where it is and what it was.
+    for m in n.renames { if m.to == target || m.from == original { at = m.at.clone(); name = m.from.clone() } }
     match action {
         "rename" => {
             if value.is_empty() || !word_char(value.byte(0)) { fail Failed { why: "give the new name" } }
@@ -169,7 +172,7 @@ pub fn Shop.database(s: Shop, a: Look) -> str needs { Machine } fails { Failed }
         },
         _ => {
             let value = if a.action == "rename" { a.name.clone() } else if a.action == "comment" { a.text.clone() } else { a.decl.clone() }
-            let functions = s.look(Look { action: "functions", path: n.path.clone(), arch: n.arch.clone() })?
+            let functions = s.look(Look { action: "functions", path: n.path.clone(), arch: n.arch.clone() }, n)?
             if a.target.is_empty() { fail Failed { why: "${a.action} needs a target" } }
             write_notes(folder, "draft.json", edit(n, a.action, a.target, value, functions)?)?
             "${a.action} noted in $id"
@@ -178,7 +181,7 @@ pub fn Shop.database(s: Shop, a: Look) -> str needs { Machine } fails { Failed }
 }
 
 /// The helpers a script finds: the views of `dsm`, over binutils.
-priv const HELPERS: str = r#"import ast, json, os, re, signal, subprocess, sys, threading, time, traceback
+priv const HELPERS: str = r#"import ast, base64, json, os, re, signal, subprocess, sys, threading, time, traceback
 PATH, FOLDER = sys.argv[1], sys.argv[2]
 NOTES, EDITS = {}, os.path.join(FOLDER, "edits.jsonl")
 def _run(*w): return subprocess.run(w, capture_output=True, text=True, check=True).stdout
@@ -247,6 +250,138 @@ def rename(t, name): _edit("rename", t, name)
 def comment(t, text, repeatable=False): _edit("comment", t, text)
 def set_type(t, decl): _edit("set_type", t, decl)
 def make_function(t): _edit("make_function", t, "-")
+BACKEND = sys.argv[4]
+# radare2 and rizin are started once and asked over a pipe, so what they have
+# worked out stays from one view to the next.
+SESSION, TOLD, DEEP = None, [], False
+class _Pipe:
+    def __init__(self):
+        program = "r2" if BACKEND == "radare2" else "rizin"
+        self.p = subprocess.Popen([program, "-q0", "-N", "-e", "scr.color=0", "-e", "scr.interactive=false", PATH],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=dict(os.environ, HOME=FOLDER))
+        self.read()
+    def read(self):
+        got = bytearray()
+        while not got.endswith(b"\0"):
+            more = self.p.stdout.read1(65536)
+            if not more: raise OSError("the disassembler ended")
+            got += more
+        return got[:-1].decode(errors="replace")
+    def cmd(self, line):
+        self.p.stdin.write((line.replace("\n", " ") + "\n").encode())
+        self.p.stdin.flush()
+        return self.read()
+    def cmdj(self, line): return json.loads(self.cmd(line) or "null")
+    def close(self):
+        self.p.kill()
+        self.p.wait()
+def _drop():
+    global SESSION
+    if SESSION: SESSION.close()
+    SESSION = None
+def _hex(a): return re.fullmatch("0x[0-9a-fA-F]+", a) is not None
+def _wanted():
+    out = [("af @ " + a, None) for a in NOTES["made"] if _hex(a)]
+    # A declaration with nothing in it that could be read as a command. It goes
+    # before the new names: it names the function too, and theirs must stay.
+    out += [("afs " + m["to"].rstrip("; "), m["at"]) for m in NOTES["types"] if re.fullmatch(r"[\w *(),\[\].]+", m["to"].rstrip("; "))]
+    out += [("afn %s @ %s" % (m["to"], m["at"]), None) for m in NOTES["renames"] if _hex(m["at"]) and re.fullmatch("\\w+", m["to"])]
+    out += [("CCu base64:%s @ %s" % (base64.b64encode(m["to"].encode()).decode(), m["at"]), None) for m in NOTES["comments"] if _hex(m["at"])]
+    return out
+def _where(t):
+    if t.startswith("0x"): return t
+    for m in NOTES["renames"]:
+        if t in (m["to"], m["from"]) and _hex(m["at"]): return m["at"]
+    for name in (t, "sym." + t, "sym.imp." + t, "fcn." + t):
+        try:
+            if int(SESSION.cmd("?v " + name).strip(), 16): return name
+        except ValueError: pass
+    return t
+def _session(deep):
+    global SESSION, TOLD, DEEP
+    want = _wanted()
+    # Something taken back cannot be untold: it starts again.
+    if SESSION and (SESSION.p.poll() is not None or not set(TOLD) <= set(want)): _drop()
+    if not SESSION: SESSION, TOLD, DEEP = _Pipe(), [], False
+    if (deep or want) and not DEEP:
+        SESSION.cmd("aaa")
+        DEEP = True
+    for told in want:
+        if told in TOLD: continue
+        command, at = told
+        SESSION.cmd(command if at is None else command + " @ " + _where(at))
+        TOLD.append(told)
+        # The names are then told again.
+        if at is not None: TOLD = [t for t in TOLD if not t[0].startswith("afn ")]
+    return SESSION
+class _Own:
+    """The disassembler's own session: cmd(line) and cmdj(line)."""
+    def cmd(self, line): return _session(False).cmd(line)
+    def cmdj(self, line): return _session(False).cmdj(line)
+class _Ninja:
+    _bv = None
+    def __getattr__(self, name):
+        if _Ninja._bv is None:
+            import binaryninja
+            _Ninja._bv = binaryninja.load(PATH)
+        return getattr(_Ninja._bv, name)
+# Ghidra's own objects, where it is installed: pyghidra runs it headless in this
+# process, and analyses the program at first use.
+GHIDRA = sys.argv[5]
+class _Ghidra:
+    _flat = None
+    def __init__(self, program): self._program = program
+    def __getattr__(self, name):
+        if _Ghidra._flat is None:
+            # Java and Ghidra keep their files under the home folder.
+            os.environ.update(HOME=FOLDER, XDG_CONFIG_HOME=FOLDER, XDG_CACHE_HOME=FOLDER, XDG_DATA_HOME=FOLDER)
+            # Java takes the home folder from the account, not from HOME. It says
+            # that it saw this, which is no part of a script's output.
+            os.environ["_JAVA_OPTIONS"] = "-Duser.home=%s -Djava.io.tmpdir=%s" % (FOLDER, FOLDER)
+            import pathlib, pyghidra
+            if not pyghidra.started():
+                said = os.dup(2)
+                with open(os.devnull, "w") as nothing: os.dup2(nothing.fileno(), 2)
+                try: pyghidra.HeadlessPyGhidraLauncher(install_dir=pathlib.Path(GHIDRA)).start()
+                finally:
+                    os.dup2(said, 2)
+                    os.close(said)
+            # Ghidra takes no project under a folder that starts with a dot,
+            # as our state does, so the program is loaded without one.
+            from java.lang import Object
+            from ghidra.program.flatapi import FlatProgramAPI
+            loaded = pyghidra.program_loader().source(PATH).load()
+            program = loaded.getPrimaryDomainObject(Object())
+            pyghidra.analyze(program)
+            _Ghidra._flat = FlatProgramAPI(program)
+        return getattr(_Ghidra._flat.getCurrentProgram() if self._program else _Ghidra._flat, name)
+if GHIDRA: ghidra, currentProgram = _Ghidra(False), _Ghidra(True)
+if BACKEND == "radare2": r2 = _Own()
+if BACKEND == "rizin": rz = _Own()
+if BACKEND == "binja": bv = _Ninja()
+def _listing(said):
+    try: found = json.loads(said)
+    except ValueError: return said
+    out = []
+    for f in found or []:
+        name = f["name"][4:] if f["name"].startswith("sym.") else f["name"]
+        out.append("0x%x  %s" % (f.get("addr", f.get("offset")), name))
+    return "\n".join(out) + "\n"
+def _view(req):
+    action = req["action"]
+    s = _session(action in ("functions", "disasm", "decompile", "xrefs"))
+    t = _where(req["target"]) if req["target"] else ""
+    if action == "functions": return _listing(s.cmd("aflj"))
+    if action == "xrefs": return s.cmd("axt @ " + t) + s.cmd("axff @ " + t)
+    if action == "decompile":
+        said = s.cmd("pdg @ " + t)
+        # Without the Ghidra plugin, the plainer decompiler is all there is.
+        if not said.strip() or "Unknown command" in said or "You need to install" in said: said = s.cmd("pdc @ " + t)
+    elif action == "disasm": said = s.cmd("pdf @ " + t)
+    elif action == "hexdump": said = s.cmd("px %d @ %s" % (req["size"], t))
+    else: said = s.cmd({"headers": "iI;iS", "symbols": "is", "imports": "ii", "exports": "iE", "strings": "izz"}[action])
+    if not said.strip() and action in ("disasm", "decompile"): raise KeyError("there is no function %s; see `functions`" % req["target"])
+    return said
 def _run_code(code):
     tree = ast.parse(code)
     if tree.body and isinstance(tree.body[-1], ast.Expr):
@@ -265,13 +400,18 @@ def _serve(idle):
     global NOTES
     threading.Thread(target=_beat, daemon=True).start()
     signal.signal(signal.SIGALRM, _late)
-    ask, stop, last = os.path.join(FOLDER, "req.json"), os.path.join(FOLDER, "stop"), time.time()
-    while not os.path.exists(stop) and (idle == 0 or time.time() - last < idle):
-        if not os.path.exists(ask):
+    stop, last = os.path.join(FOLDER, "stop"), time.time()
+    while os.path.isdir(FOLDER) and not os.path.exists(stop) and (idle == 0 or time.time() - last < idle):
+        asked = sorted(n for n in os.listdir(FOLDER) if n.startswith("req-") and n.endswith(".json"))
+        if not asked:
             time.sleep(0.02)
             continue
-        req = json.load(open(ask))
-        os.remove(ask)
+        ask = os.path.join(FOLDER, asked[0])
+        try:
+            os.rename(ask, ask + ".taken")
+            req = json.load(open(ask + ".taken"))
+            os.remove(ask + ".taken")
+        except FileNotFoundError: continue
         NOTES, ok = req["notes"], True
         open(EDITS, "w").close()
         out = open(os.path.join(FOLDER, "out"), "w+")
@@ -279,10 +419,14 @@ def _serve(idle):
         os.dup2(out.fileno(), 1); os.dup2(out.fileno(), 2)
         try:
             signal.alarm(req["timeout"])
-            _run_code(req["code"])
-        except BaseException:
+            if req["kind"] == "view": sys.stdout.write(_view(req))
+            else: _run_code(req["code"])
+        except BaseException as why:
             ok = False
-            traceback.print_exc()
+            # An answer cut short would be read as the next one's.
+            _drop()
+            if req["kind"] == "view": print(why)
+            else: traceback.print_exc()
         finally:
             signal.alarm(0)
             sys.stdout.flush(); sys.stderr.flush()
@@ -292,11 +436,16 @@ def _serve(idle):
         with open(os.path.join(FOLDER, "part"), "w") as f: json.dump(answer, f)
         os.replace(os.path.join(FOLDER, "part"), os.path.join(FOLDER, "res-%d.json" % req["n"]))
         last = time.time()
+    _drop()
 _serve(int(sys.argv[3]))
+# A Java machine that was started would hold the process.
+sys.stdout.flush()
+os._exit(0)
 "#
 
+/// What the worker is asked: a script (`exec`), or a `view`.
 @derive(std.Json)
-priv struct ExecAsk { n: i64 = 0, code: str = "", timeout: u64 = 120, notes: DsmNotes = DsmNotes {} }
+priv struct ExecAsk { n: i64 = 0, kind: str = "exec", code: str = "", action: str = "", target: str = "", size: u64 = 0, timeout: u64 = 120, notes: DsmNotes = DsmNotes {} }
 @derive(std.Json)
 priv struct ExecAnswer { ok: bool = false, out: str = "" }
 
@@ -318,15 +467,27 @@ priv fn beating(folder: str) -> bool needs { Machine } {
 /// inside the limits: it reads the project and writes only its own folder.
 priv fn Shop.start_worker(s: Shop, id: str, program: str) -> str needs { Machine } fails { Failed } {
     let folder = worker_folder(id)?
-    let idle = settings(s.root, "")?.number(-1.0, "disassembler", "idleCloseSec", 900.0).to_u64()
-    if beating(folder) && !(std.sys.Fs.exists(std.path.join(folder, "stop")) ?? false) { return folder }
+    let set = settings(s.root, "")?
+    let idle = set.number(-1.0, "disassembler", "idleCloseSec", 900.0).to_u64()
+    let backend = s.dsm_backend()?
+    let headless = s.ghidra()?
+    let ghidra = if headless.is_empty() { "" } else { std.path.parent(std.path.parent(headless) ?? "") ?? "" }
+    let own = if ghidra.is_empty() { "" } else { set.word("", "ghidra", "python", "") }
+    // Binary Ninja's own Python may keep its module where `-I` hides it.
+    let python: Vec<str> = if backend == "binja" { [set.word("", "binja", "python", "python3")] } else { [if own.is_empty() { "python3" } else { own.clone() }, "-I"] }
+    let kind = "$backend $ghidra $own"
+    if beating(folder) && !(std.sys.Fs.exists(std.path.join(folder, "stop")) ?? false) && (file_text(std.path.join(folder, "backend")) ?? "") == kind { return folder }
     try {
         std.sys.Fs.make_dir_all(folder)?
-        for name in ["stop", "alive", "req.json"] { let _ = try std.sys.Fs.remove(std.path.join(folder, name)) }
+        for name in ["stop", "alive"] { let _ = try std.sys.Fs.remove(std.path.join(folder, name)) }
         std.sys.Fs.write_atomic(std.path.join(folder, "helpers.py"), HELPERS)?
+        std.sys.Fs.write_atomic(std.path.join(folder, "backend"), kind)?
         let inside = std.sys.Fs.resolve(folder)?
         let box = Shop { root: s.root.clone(), scratch: inside.clone(), network: .None, log: std.path.join(inside, "log.jsonl"), looking: true }
-        let cmd = box.confined(["/usr/bin/env", "python3", "-I", std.path.join(inside, "helpers.py"), program.clone(), inside.clone(), "$idle"], false)
+        let words: Vec<str> = ["/usr/bin/env"]
+        for w in python { words.push(w.clone()) }
+        for w in [std.path.join(inside, "helpers.py"), program.clone(), inside.clone(), "$idle", backend.clone(), if ghidra.is_empty() { "" } else { ghidra.clone() }] { words.push(w.clone()) }
+        let cmd = box.confined(words, false)
         let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true })?
         match child.detach() {
             .Ok(_) => {},
@@ -335,10 +496,44 @@ priv fn Shop.start_worker(s: Shop, id: str, program: str) -> str needs { Machine
     } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot start the worker: ${kind.message()}" }, Failed { why } => fail Failed { why } }
     let until = std.sys.Clock.wall().ns + 15_000_000_000
     while !beating(folder) {
-        if std.sys.Clock.wall().ns > until || Halt.asked() { fail Failed { why: "the worker did not start; is python3 installed?" } }
+        if std.sys.Clock.wall().ns > until || Halt.asked() { fail Failed { why: "the worker did not start; is ${python[0]} installed?" } }
         std.sys.Clock.sleep(std.time.millis(20))
     }
     folder
+}
+
+/// Hands the worker one thing and waits for its answer.
+priv fn ask_worker(id: str, folder: str, mut ask: ExecAsk) -> ExecAnswer needs { Machine } fails { Failed } {
+    ask.n = std.sys.Clock.wall().ns
+    let number = ask.n
+    try {
+        std.sys.Fs.write_atomic(std.path.join(folder, "req-$number.new"), std.json.encode(ask))?
+        std.sys.Fs.rename(std.path.join(folder, "req-$number.new"), std.path.join(folder, "req-$number.json"))?
+    } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write: ${kind.message()}" } }
+    let reply = std.path.join(folder, "res-$number.json")
+    let until = std.sys.Clock.wall().ns + (ask.timeout.to_i64() + 5) * 1_000_000_000
+    while file_text(reply) is .None {
+        if std.sys.Clock.wall().ns > until || Halt.asked() || !beating(folder) {
+            stop_worker(id)?
+            fail Failed { why: "the worker did not answer; it starts afresh next time, without its variables" }
+        }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    let got = std.json.decode<ExecAnswer>(file_text(reply) ?? "") ?? ExecAnswer {}
+    let _ = try std.sys.Fs.remove(reply)
+    got
+}
+
+/// A view from radare2 or rizin, which the database's worker keeps open with
+/// what it has worked out, until the database is closed or left idle.
+pub fn Shop.session_view(s: Shop, a: Look, target: str, notes: DsmNotes) -> str needs { Machine } fails { Failed } {
+    let id = s.database_id(a.path, a.arch)?
+    let program = s.part_path(std.path.join(s.root, a.path), a.arch, worker_folder(id)?)?
+    let folder = s.start_worker(id, program)?
+    let ask = ExecAsk { kind: "view", action: a.action.clone(), target: target.clone(), size: std.num.clamp(a.size, 1, 4096), timeout: 600, notes: notes.clone() }
+    let got = ask_worker(id, folder, mut ask)?
+    if !got.ok { fail Failed { why: clip(std.text.trim(got.out), 2_000) } }
+    got.out.clone()
 }
 
 /// Runs a script on a database. It asks as a shell command does, and can write
@@ -354,26 +549,12 @@ pub fn Shop.dsm_exec(s: Shop, a: Look) -> str needs { Machine } fails { Failed }
     let program = s.part_path(n.path, n.arch, worker_folder(id)?)?
     let folder = s.start_worker(id, program)?
     let seconds = std.num.clamp(a.timeout, 1, 3600)
-    let number = std.sys.Clock.wall().ns
-    try {
-        std.sys.Fs.write_atomic(std.path.join(folder, "req.new"), std.json.encode(ExecAsk { n: number, code: a.code.clone(), timeout: seconds, notes: n.clone() }))?
-        std.sys.Fs.rename(std.path.join(folder, "req.new"), std.path.join(folder, "req.json"))?
-    } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write: ${kind.message()}" } }
-    let reply = std.path.join(folder, "res-$number.json")
-    let until = std.sys.Clock.wall().ns + (seconds.to_i64() + 5) * 1_000_000_000
-    while file_text(reply) is .None {
-        if std.sys.Clock.wall().ns > until || Halt.asked() || !beating(folder) {
-            stop_worker(id)?
-            fail Failed { why: "the worker did not answer; it starts afresh next time, without its variables" }
-        }
-        std.sys.Clock.sleep(std.time.millis(10))
-    }
-    let got = std.json.decode<ExecAnswer>(file_text(reply) ?? "") ?? ExecAnswer {}
-    let _ = try std.sys.Fs.remove(reply)
+    let ask = ExecAsk { code: a.code.clone(), timeout: seconds, notes: n.clone() }
+    let got = ask_worker(id, folder.clone(), mut ask)?
     let edits = file_text(std.path.join(folder, "edits.jsonl")) ?? ""
     if !got.ok { fail Failed { why: clip(std.text.trim(got.out), 4_000) } }
     let notes = n.clone()
-    let functions = s.look(Look { action: "functions", path: n.path.clone(), arch: n.arch.clone() })?
+    let functions = s.look(Look { action: "functions", path: n.path.clone(), arch: n.arch.clone() }, n)?
     for line in std.text.lines(edits) {
         let m = std.json.decode<Mark>(line) ?? continue
         notes = edit(notes, m.from, m.at, m.to, functions)?
