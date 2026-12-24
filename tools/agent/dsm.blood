@@ -168,8 +168,8 @@ match($$0, /(call|callq|bl|blr|jmp|b)[ \\t].*<[^>]+>/) {
 }
 
 /// rizin and radare2 take much the same commands. No rc file is read.
-priv fn Shop.rizin(s: Shop, a: Look, file: str, program: str) -> str needs { Machine } fails { Failed } {
-    let command = match a.action {
+priv fn Shop.rizin(s: Shop, a: Look, file: str, program: str, notes: DsmNotes) -> str needs { Machine } fails { Failed } {
+    let command: str = match a.action {
         "headers" => "iI;iS", "functions" => "aaa;afl", "symbols" => "is", "imports" => "ii", "exports" => "iE", "strings" => "izz",
         "disasm" => "aaa;pdf @ ${plain_target(a.target)?}",
         "decompile" => "aaa;pdg @ ${plain_target(a.target)?}",
@@ -177,6 +177,13 @@ priv fn Shop.rizin(s: Shop, a: Look, file: str, program: str) -> str needs { Mac
         "hexdump" => "px ${std.num.clamp(a.size, 1, 4096)} @ ${plain_target(a.target)?}",
         _ => fail Failed { why: "there is no action ${a.action}" },
     }
+    // Our names, comments and functions are told to it before it answers.
+    // A comment goes in Base64, so none of it is read as a command.
+    let told: str = ""
+    for at in notes.made { if hex_address(at) { told.push("af @ $at;") } }
+    for m in notes.renames { if hex_address(m.at) { told.push("afn ${plain_target(m.to)?} @ ${m.at};") } }
+    for m in notes.comments { if hex_address(m.at) { told.push("CCu base64:${std.enc.base64_str(std.bytes.of_str(m.to), .Standard)} @ ${m.at};") } }
+    if !told.is_empty() { command = if command.starts_with("aaa;") { "aaa;$told${command[4..command.len()]}" } else { "$told$command" } }
     let said = s.tool_says([program.clone(), "-q", "-N", "-e", "scr.color=0", "-c", command.clone(), "--", file.clone()])?
     // Without the Ghidra plugin, the plainer decompiler is all there is.
     if a.action == "decompile" && (std.text.trim(said).is_empty() || said.contains("Unknown command") || said.contains("You need to install")) {
@@ -196,7 +203,12 @@ priv fn Shop.ghidra_c(s: Shop, ghidra: str, a: Look, file: str) -> str needs { M
     ran.text
 }
 
-pub fn Shop.look(s: Shop, a: Look) -> str needs { Machine } fails { Failed } {
+priv fn hex_address(at: str) -> bool {
+    let n: Option<u64> = try std.num.parse_u64_radix(if at.starts_with("0x") { at[2..at.len()] } else { "" }, 16)
+    n is .Some(_)
+}
+
+pub fn Shop.look(s: Shop, a: Look, notes: DsmNotes = DsmNotes {}) -> str needs { Machine } fails { Failed } {
     if a.path.starts_with("-") { fail Failed { why: "name the file as ./${a.path}" } }
     if s.run(["/bin/test", "-f", a.path.clone()], 10)?.code != 0 { fail Failed { why: "there is no file ${a.path}" } }
     for c in std.text.chars(a.arch) { if !(std.text.is_alphanumeric(c) || c == '_') { fail Failed { why: "arch is a name such as x86_64" } } }
@@ -204,19 +216,21 @@ pub fn Shop.look(s: Shop, a: Look) -> str needs { Machine } fails { Failed } {
     if backend == "none" { fail Failed { why: "binary analysis is off (disassembler.backend)" } }
     if a.action == "overview" {
         let part = Look { action: "headers", path: a.path.clone(), arch: a.arch.clone() }
-        let head = s.look(part)?
+        let head = s.look(part, notes)?
         part.action = "functions"
-        return "$head\n${s.look(part)?}"
+        return "$head\n${s.look(part, notes)?}"
     }
+    // One part of a universal program is looked at, laid out by itself.
+    let file = s.part_path(a.path, a.arch, std.path.join(s.scratch, ".part"))?
     if a.action == "decompile" && backend != "ida" && backend != "binja" {
         let ghidra = s.ghidra()?
-        if !ghidra.is_empty() { return s.ghidra_c(ghidra, a, a.path)? }
+        if !ghidra.is_empty() { return s.ghidra_c(ghidra, a, file)? }
     }
-    if (backend == "ida" || backend == "binja") && vendor_view(a.action) { return kept(s.vendor(backend, a, a.path)?, a.filter)? }
+    if (backend == "ida" || backend == "binja") && vendor_view(a.action) { return kept(s.vendor(backend, a, file, notes)?, a.filter)? }
     let said = match backend {
-        "rizin" => s.rizin(a, a.path, "rizin")?,
-        "radare2" => s.rizin(a, a.path, "r2")?,
-        _ => s.binutils(a, a.path)?,
+        "rizin" => s.rizin(a, file, "rizin", notes)?,
+        "radare2" => s.rizin(a, file, "r2", notes)?,
+        _ => s.binutils(a, file)?,
     }
     kept(said, a.filter)?
 }
@@ -234,11 +248,17 @@ priv fn paged(text: str, range: str) -> str fails { Failed } {
 
 /// A view as the database has it: asked by the old names, shown with the new.
 priv fn Shop.view(s: Shop, a: Look) -> str needs { Machine } fails { Failed } {
-    let n = s.notes_on(a.path)
+    let n = s.notes_on(a.path, a.arch)
     let asked = a.clone()
     asked.target = known_as(n, a.target)
     asked.filter = ""
-    let said = noted(n, s.look(asked)?, a.target)
+    // A disassembler that takes our notes is asked by address, and shows the
+    // comments itself.
+    let fed = one_of(["rizin", "radare2", "ida", "binja"], s.dsm_backend()?)
+    if fed { for m in n.renames { if m.to == a.target && m.at.starts_with("0x") { asked.target = m.at.clone() } } }
+    let shown = n.clone()
+    if fed { shown.comments = [m.clone() for m in n.comments if !m.at.starts_with("0x")] }
+    let said = noted(shown, s.look(asked, n)?, a.target)
     if (a.action == "functions" || a.action == "overview") && !n.made.is_empty() {
         for at in n.made { said.push("\n$at  ${known_as_new(n, "sub_${at[2..at.len()]}")}") }
     }
@@ -252,6 +272,8 @@ priv fn known_as_new(n: DsmNotes, name: str) -> str {
 
 pub fn Shop.dsm(s: Shop, input: str) -> str needs { Machine } fails { Failed } {
     let a = given<Look>("dsm", input)?
+    // `program:@arm64` names a part of a universal program.
+    if place(a.path, ":@", 0) is .Some(k) { a.arch = a.path[k + 2..a.path.len()].clone(); a.path = a.path[0..k].clone() }
     if one_of(["open", "list", "get", "save", "close", "rename", "comment", "set_type", "make_function"], a.action) { return s.database(a)? }
     if a.action == "exec" { return s.dsm_exec(a)? }
     s.shown(s.view(a)?, 30_000)?
@@ -285,6 +307,54 @@ priv fn Shop.pe(s: Shop, path: str) -> str needs { Machine } fails { Failed } {
         for i in 0..8 { let c = le(b, row + i, 1); if c > 32 && c < 127 { name.push(std.text.from_utf8_lossy([c.to_u8()])) } }
         out.push("  $name  size 0x${std.text.fmt_hex_u64_upper(le(b, row + 8, 4), 1)}  at 0x${std.text.fmt_hex_u64_upper(le(b, row + 12, 4), 1)}\n")
     }
+    out
+}
+
+priv fn processor(n: u64) -> str {
+    match n { 0x01000007 => "x86_64", 0x0100000c => "arm64", 7 => "i386", 12 => "arm", 0x0200000c => "arm64_32", _ => "cpu$n" }
+}
+
+/// The part of a universal Mac program that is asked for, or the one for this
+/// computer, or the first: its name, where it starts and how long it is. The
+/// name is empty for a program of one part.
+pub fn Shop.part_of(s: Shop, path: str, arch: str) -> (str, u64, u64) needs { Machine } fails { Failed } {
+    let none: (str, u64, u64) = ("", 0, 0)
+    let dump = s.run(["/usr/bin/od", "-A", "n", "-v", "-t", "x1", "-N", "4096", "--", path.clone()], 10)?.text
+    let b: Vec<u64> = []
+    for w in std.text.split_whitespace(dump) { b.push(std.num.parse_u64_radix(w, 16) ?? 0) }
+    let count = be(b, 4)
+    // A Java class starts the same way, with a far bigger number here.
+    if be(b, 0) != 0xcafebabe || count == 0 || count > 30 { return none }
+    let parts: Vec<(str, u64, u64)> = []
+    for k in 0..count { parts.push((processor(be(b, 8 + 20 * k)), be(b, 16 + 20 * k), be(b, 20 + 20 * k))) }
+    let here = std.text.trim(s.run(["/bin/bash", "-c", "uname -m"], 10)?.text)
+    let wanted = if !arch.is_empty() { arch.clone() } else { here }
+    for p in parts { if p.0 == wanted || p.0 == "arm64" && wanted == "aarch64" { return (p.0.clone(), p.1, p.2) } }
+    if !arch.is_empty() { fail Failed { why: "no $arch slice; available: ${std.text.join([p.0.clone() for p in parts], ", ")}" } }
+    (parts[0].0.clone(), parts[0].1, parts[0].2)
+}
+
+/// The file to hand the tools: the program, or the part of it laid out alone.
+pub fn Shop.part_path(s: Shop, path: str, arch: str, folder: str) -> str needs { Machine } fails { Failed } {
+    let (name, at, length) = s.part_of(path, arch)?
+    if name.is_empty() { return path.clone() }
+    let out = std.path.join(folder, "${std.path.file_name(path) ?? "program"}.$name")
+    try {
+        std.sys.Fs.make_dir_all(folder)?
+    } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write: ${kind.message()}" } }
+    s.cut(path, at, length, out)?
+    out
+}
+
+/// Copies `length` bytes from `at` to a file, inside the limits.
+priv fn Shop.cut(s: Shop, path: str, at: u64, length: u64, out: str) needs { Machine } fails { Failed } {
+    let ran = s.run(["/bin/bash", "-c", "tail -c +\"$$2\" -- \"$$1\" | head -c \"$$3\" > \"$$4\"", "slice", path.clone(), "${at + 1}", "$length", out.clone()], 600)?
+    if ran.code != 0 { fail Failed { why: "cannot cut out a part of $path: ${clip(std.text.trim(ran.text), 300)}" } }
+}
+
+priv fn be(b: [u64], at: u64) -> u64 {
+    let out: u64 = 0
+    for k in 0..4 { out = out * 256 + if at + k < b.len() { b[at + k] } else { 0 } }
     out
 }
 

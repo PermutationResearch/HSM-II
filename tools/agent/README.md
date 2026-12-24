@@ -479,12 +479,17 @@ binutils, none). Decompiling needs rizin, radare2, Ghidra (`ghidra.installDir`,
 else `$GHIDRA_INSTALL_DIR`, else `analyzeHeadless` on the path), IDA
 (`ida.installDir`) or Binary Ninja (`binja.python`, a Python that imports it).
 
-Not there, compared with omp: a worker that stays running between calls, so
-each view analyses again and `exec` keeps no variables; the backends' own
-database objects in `exec`; notes are applied to the text of a view, not fed to
-the disassembler; universal Mach-O has no database per part. Tested on Linux
-with binutils. rizin, Ghidra, IDA and Binary Ninja are tested with stand-ins
-only, radare2 not at all, and nothing here on a Mac.
+`exec` runs in a Python that stays with the database, so what a script sets is
+there for the next one, until `close` or `disassembler.idleCloseSec` (900) idle
+seconds. A universal Mac program has a database for each part: `path:@arm64`.
+rizin, radare2, IDA and Binary Ninja are told our names, comments and made
+functions before they answer; IDA and Binary Ninja the types too.
+
+Not there, compared with omp: the backends' own database objects in `exec`;
+views analyse again each time; with binutils and Ghidra notes are applied to the
+text of a view. Tested on Linux with binutils; the parts of a universal program
+with a Mac header around Linux programs. rizin, Ghidra, IDA and Binary Ninja are
+tested with stand-ins only, radare2 not at all, and nothing here on a Mac.
 
 ## Security scan
 
