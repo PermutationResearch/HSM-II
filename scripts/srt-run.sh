@@ -4,7 +4,7 @@
 #
 #   npm ci --ignore-scripts --prefix tools/srt          # once per checkout
 #   bash scripts/srt-run.sh bash scripts/cargo-reliable.sh check --lib
-#   bash scripts/srt-run.sh npm --prefix web/company-console ci
+#   bash scripts/srt-run.sh bun install --no-env-file --frozen-lockfile --cwd web/company-console
 #
 # The policy and its limits are described in tools/srt/README.md. Knobs, shared
 # with src/harness/srt_sandbox.rs:

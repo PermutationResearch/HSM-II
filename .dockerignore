@@ -25,6 +25,7 @@
 !scripts/lib/agent-research-discovery.mjs
 !scripts/lib/agent-research-symbols.mjs
 !architecture
+!docs/company-os/hsm-ii-context-v1.jsonld
 
 # Runtime data the binary reads from its working directory.
 !schemas
