@@ -225,9 +225,10 @@ test("tier, verbosity and thinking budgets reach the servers that take them", as
       providers: {
         openai: { url, api: "responses", key_env: "AGENT_API_KEY" },
         anthropic: { url, api: "anthropic", key_env: "AGENT_API_KEY" },
+        google: { url, api: "gemini", key_env: "AGENT_API_KEY" },
       },
-      tier: { openai: "flex", anthropic: "priority" },
-      chat: { thinking_budgets: { high: 3000 }, omit_thinking: true },
+      tier: { openai: "flex", anthropic: "priority", google: "priority" },
+      chat: { thinking_budgets: { high: 3000, medium: 1234 }, omit_thinking: true },
     },
     [],
   );
@@ -239,6 +240,12 @@ test("tier, verbosity and thinking budgets reach the servers that take them", as
   assert.equal(asked[1].speed, "fast");
   assert.equal(asked[1].thinking.budget_tokens, 3000);
   assert.equal(asked[1].thinking.display, "omitted");
+  await l.pipe("a\n", "--model", "anthropic/claude-3-7", "--think", "medium");
+  assert.equal(asked[2].thinking.budget_tokens, 1234);
+  await l.pipe("a\n", "--model", "anthropic/claude-3-7", "--think", "low");
+  assert.equal(asked[3].thinking.budget_tokens, 2048);
+  await l.pipe("a\n", "--model", "google/gemini-3-pro");
+  assert.equal(asked[4].serviceTier, "priority");
 });
 
 test("the advisor reads each turn and a concern sends the agent on", async (t) => {
@@ -329,4 +336,161 @@ test("task settings limit the helpers", async (t) => {
     (await offered({ disabled_agents: ["scout"] })).function.description,
     /scout/,
   );
+});
+
+/** How many requests two questions cost, one answer each: 3 if it summed up. */
+async function cost(t, config, ...more) {
+  const l = await set(t, config, [{ say: "ONE" }, { say: "SUM" }, { say: "TWO" }]);
+  await l.pipe("a\nb\n", ...more);
+  return l.asked.length;
+}
+
+test("a threshold can be a share, or what the window leaves beside a reserve", async (t) => {
+  const keep = { keep_recent_tokens: 1 };
+  assert.equal(await cost(t, { context: 1000, compaction: { threshold_percent: 1, ...keep } }), 3);
+  assert.equal(
+    await cost(t, { context: 100000, compaction: { threshold_percent: 1, ...keep } }),
+    2,
+  );
+  const small = { models: { s: { model: "m", context: 200 } } };
+  assert.equal(await cost(t, { ...small, compaction: keep }, "--model", "s"), 3);
+  assert.equal(
+    await cost(t, { ...small, compaction: { ...keep, reserve_tokens: 10 } }, "--model", "s"),
+    2,
+  );
+  const per = { model_thresholds: { m: { tokens: 20 } }, model_thresholds_enabled: false, ...keep };
+  assert.equal(await cost(t, { compaction: per }), 2);
+});
+
+test("it sums up between the steps of one question, unless told not to", async (t) => {
+  const steps = [{ calls: [read("greet.txt")] }, { say: "SUM" }, { say: "DONE" }];
+  const compaction = { threshold_tokens: 20, keep_recent_tokens: 1 };
+  const l = await set(t, { compaction }, steps);
+  await l.pipe("a\n");
+  assert.equal(l.asked.length, 3);
+  const off = await set(t, { compaction: { ...compaction, mid_turn: false } }, steps);
+  await off.pipe("a\n");
+  assert.equal(off.asked.length, 2);
+});
+
+test("a search that found nothing is dropped once it was seen", async (t) => {
+  const steps = [
+    { calls: [["glob", { pattern: "*.nothing" }]] },
+    { calls: [read("greet.txt")] },
+    { say: "DONE" },
+  ];
+  const l = await set(t, {}, steps);
+  await l.pipe("a\n");
+  assert.match(
+    content(l.asked[2].body),
+    /Uneventful result elided/,
+    JSON.stringify(l.asked[2].body.messages.slice(1)),
+  );
+  const off = await set(t, { compaction: { drop_useless: false } }, steps);
+  await off.pipe("a\n");
+  assert.doesNotMatch(content(off.asked[2].body), /Uneventful/);
+});
+
+test("the loop guards can be narrowed", async (t) => {
+  const loop = "Let me check the file again. ".repeat(60);
+  const answers = await set(t, { loop_guard: { check_answers: false } }, [{ say: loop }]);
+  await answers.pipe("a\n");
+  assert.equal(answers.asked.length, 1);
+  const same = { calls: [read("greet.txt")] };
+  const two = await set(t, { tool_loop_guard: { threshold: 2 } }, [same, same, { say: "DONE" }]);
+  await two.pipe("a\n");
+  assert.equal(two.asked[2].body.messages.at(-1).role, "user");
+  const free = await set(t, { tool_loop_guard: { threshold: 2, exempt: ["read"] } }, [
+    same,
+    same,
+    { say: "DONE" },
+  ]);
+  await free.pipe("a\n");
+  assert.equal(free.asked[2].body.messages.at(-1).role, "tool");
+});
+
+const notes = (...list) =>
+  JSON.stringify({ notes: list.map(([severity, note]) => ({ severity, note })) });
+const advisor = (more) => ({ advisor: { enabled: true, model: "watcher", ...more } });
+const models = (l) => l.asked.map((a) => a.body.model);
+
+test("the advisor reviews as often as told", async (t) => {
+  const steps = [{ calls: [read("greet.txt")] }];
+  const none = { say: notes() };
+  const every = await set(t, advisor({}), [...steps, none, { say: "DONE" }, none]);
+  await every.pipe("a\n");
+  assert.deepEqual(models(every), ["m", "watcher", "m", "watcher"]);
+  for (const how of [{ review_mode: "agent-end" }, { review_interval: 2 }]) {
+    const l = await set(t, advisor(how), [...steps, { say: "DONE" }, none]);
+    await l.pipe("a\n");
+    assert.deepEqual(models(l), ["m", "m", "watcher"], JSON.stringify(how));
+  }
+});
+
+test("the advisor's notes are limited, and only weighty enough ones wake", async (t) => {
+  const two = { say: notes(["concern", "FIRST"], ["concern", "SECOND"]) };
+  const most = await set(t, advisor({ max_notes_per_update: 1 }), [
+    { say: "DONE" },
+    two,
+    { say: "OK" },
+  ]);
+  const r = await most.pipe("a\n");
+  assert.match(r.out, /FIRST/);
+  assert.doesNotMatch(r.out, /SECOND/);
+  const blockers = await set(t, advisor({ continue_severity: "blocker" }), [{ say: "DONE" }, two]);
+  await blockers.pipe("a\n");
+  assert.equal(blockers.asked.length, 2);
+});
+
+test("thoughts can be shown, and skills left out", async (t) => {
+  const shown = await set(t, { chat: { hide_thinking: false } }, [
+    { think: "PONDERING", say: "x" },
+  ]);
+  assert.match((await shown.pipe("a\n")).out, /PONDERING/);
+  const hidden = await set(t, {}, [{ think: "PONDERING", say: "x" }]);
+  assert.doesNotMatch((await hidden.pipe("a\n")).out, /PONDERING/);
+  const skill = { "config/skills/tidy/SKILL.md": "---\ndescription: TIDY-UP\n---\nx" };
+  for (const [skillful, there] of [
+    [true, true],
+    [false, false],
+  ]) {
+    const l = await set(t, { chat: { skillful } }, []);
+    put(l.root, skill);
+    await l.pipe("a\n");
+    assert.equal(l.asked[0].body.messages[0].content.includes("TIDY-UP"), there);
+  }
+});
+
+test("each word asks for its own thing, and each can be turned off", async (t) => {
+  const asks = async (word, keywords, ...more) => {
+    const l = await set(t, { keywords }, []);
+    await l.pipe(`${word} please\n`, ...more);
+    return l.asked[0].body.messages.at(-1).content;
+  };
+  for (const [word, key, note] of [
+    ["chillax", "chillax", /think briefly/],
+    ["orchestrate", "orchestrate", /Split this up/],
+    ["workflowz", "workflow", /set workflow/],
+    ["jevify", "jevify", /Judge in bulk/],
+  ]) {
+    assert.match(await asks(word, {}, "--helpers", "2"), note, word);
+    assert.doesNotMatch(await asks(word, { [key]: false }, "--helpers", "2"), note, word);
+  }
+  assert.doesNotMatch(await asks("orchestrate", {}), /Split this up/);
+});
+
+test("a helper takes the model set for its kind and is told when its budget ends", async (t) => {
+  const l = await set(
+    t,
+    { task: { agent_model_overrides: { task: "cheap" }, soft_request_budget: 1 } },
+    [
+      { calls: [["crew", { action: "start", tasks: [{ what: "look" }] }]] },
+      { calls: [read("greet.txt")] },
+      { say: "FOUND" },
+      { say: "DONE" },
+    ],
+  );
+  await l.pipe("a\n", "--helpers", "1");
+  assert.deepEqual(models(l), ["m", "cheap", "cheap", "m"]);
+  assert.match(content(l.asked[2].body), /budget of 1 requests/);
 });

@@ -56,7 +56,7 @@ priv const NEAR: u64 = 32_000
 
 priv fn found_nothing(text: str) -> bool {
     let t = std.text.lower(std.text.trim(text))
-    t.len() < 80 && (t.starts_with("no match") || t.starts_with("nothing found") || t.starts_with("no results") || t == "[no output]")
+    t.len() < 80 && (t.starts_with("no match") || t.starts_with("nothing found") || t.starts_with("no results") || t.starts_with("no files") || t == "[no output]")
 }
 
 /// Takes out results that no longer say anything: a file that was read again,
@@ -73,15 +73,18 @@ pub fn Compacting.prune(c: Compacting, mut messages: Vec<str>) {
         let size = messages[k].len()
         if messages[k].starts_with("{\"role\":\"tool\"") {
             let (id, text) = answered(messages[k])
-            for i in 0..calls.len() {
-                if calls[i].id != id || calls[i].at > k { continue }
+            // The call it answers is the nearest before it with its number.
+            let i = calls.len()
+            while i > 0 && !(calls[i - 1].id == id && calls[i - 1].at < k) { i -= 1 }
+            if i > 0 {
+                i -= 1
                 let again = false
                 for j in i + 1..calls.len() {
                     // A later read of the whole file, or of the same part.
                     if calls[j].name == "read" && calls[j].path == calls[i].path && calls[j].at > k && (calls[j].args == calls[i].args || calls[j].args == "{\"path\":${std.json.encode(calls[i].path)}}") { again = true }
                 }
                 let new: str = if c.supersede && calls[i].name == "read" && again { SUPERSEDED.clone() } else if c.drop_useless && seen_since && found_nothing(text) { UNEVENTFUL.clone() } else { "" }
-                if !new.is_empty() && text.len() > new.len() { messages[k] = result_of(id, new) }
+                if !new.is_empty() && (new == UNEVENTFUL || text.len() > new.len()) { messages[k] = result_of(id, new) }
             }
         }
         after += size
