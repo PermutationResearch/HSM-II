@@ -504,7 +504,7 @@ priv fn Mind.hear_answer(m: Mind, mut child: std.sys.IoChild, mut a: Answer, mut
 }
 
 /// Adds one piece of an answer and shows it.
-priv fn Answer.add(mut a: Answer, piece: str, mut v: View) needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
+priv fn Answer.add(mut a: Answer, piece: str, mut v: View) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Failed } {
     for x in a.take(piece) { if x.0 { a.said.push(x.1); v.speak(x.1)? } else { a.thought.push(x.1); v.think(x.1)? } }
 }
 

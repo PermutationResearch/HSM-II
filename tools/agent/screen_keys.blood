@@ -49,7 +49,7 @@ pub fn chord_bytes(name: str) -> Vec<str> {
 
 /// Actions of the line itself: the bytes our line reads them as, and the chords
 /// they have without a word from the person.
-priv const EDITING: [(str, str, str); 33] = [
+priv const EDITING: [(str, str, str); 34] = [
     ("tui.editor.cursorUp", "\u{1b}[A", "up"), ("tui.editor.cursorDown", "\u{1b}[B", "down"),
     ("tui.editor.cursorLeft", "\u{2}", "left ctrl+b"), ("tui.editor.cursorRight", "\u{6}", "right ctrl+f"),
     ("tui.editor.cursorLineStart", "\u{1}", "home ctrl+a"), ("tui.editor.cursorLineEnd", "\u{5}", "end ctrl+e"),
@@ -66,11 +66,13 @@ priv const EDITING: [(str, str, str); 33] = [
     ("tui.editor.jumpForward", "@jumpForward", "ctrl+]"), ("tui.editor.jumpBackward", "@jumpBackward", "ctrl+alt+]"),
     ("app.message.followUp", "\r", "ctrl+enter ctrl+q"), ("app.message.dequeue", "@dequeue", "alt+up shift+up"),
     ("app.clipboard.copyLine", "@copyLine", "alt+shift+l"), ("app.clipboard.copyPrompt", "@copyPrompt", "alt+shift+c"),
+    ("tui.input.copy", "@copyInput", ""),
     ("app.display.reset", "@reset", "alt+l"),
 ]
 
 /// Actions that are a command of ours.
-priv const ACTING: [(str, str); 17] = [
+priv const ACTING: [(str, str); 19] = [
+    ("app.btw.inject", "/inject"), ("app.local.open", "/local"),
     ("app.tools.toggleVisibility", "/activity"),
     ("app.model.cycleForward", "/model next"), ("app.model.cycleBackward", "/model prev"), ("app.model.select", "/model pick"),
     ("app.model.selectTemporary", "/model pick"), ("app.thinking.cycle", "/think next"),
@@ -81,7 +83,8 @@ priv const ACTING: [(str, str); 17] = [
 ]
 
 /// Commands that have a chord without a word from the person, beside `USUAL`.
-priv const ACTING_KEYS: [(str, str); 6] = [
+priv const ACTING_KEYS: [(str, str); 7] = [
+    ("app.btw.inject", "alt+i"),
     ("app.model.cycleForward", "ctrl+p"), ("app.model.selectTemporary", "alt+p"), ("app.thinking.cycle", "shift+tab"),
     ("app.plan.toggle", "alt+shift+p"), ("app.retry", "f5 alt+r"), ("app.clipboard.pasteTextRaw", "alt+shift+v"),
 ]
@@ -179,7 +182,8 @@ pub fn Line.bind(mut l: Line) -> Vec<str> needs { std.sys.Fs, std.sys.Env } fail
 
 /// Keys of the lists and questions: an action, the name our lists know it by,
 /// and its chords.
-priv const PICKING: [(str, str, str); 12] = [
+priv const PICKING: [(str, str, str); 13] = [
+    ("app.session.family", "\u{1b}e", "alt+e"),
     ("tui.select.up", "\u{1b}[A", "up"), ("tui.select.down", "\u{1b}[B", "down"), ("tui.select.pageUp", "\u{1b}[5~", "pageup"),
     ("tui.select.pageDown", "\u{1b}[6~", "pagedown"), ("tui.select.confirm", "\r", "enter"), ("tui.select.cancel", "\u{1b}", "escape ctrl+c"),
     ("app.session.delete", "\u{1b}[3~", "delete"), ("app.session.pin", "\u{1b}k", "alt+k"), ("app.session.unpin", "\u{1b}K", "alt+shift+k"),

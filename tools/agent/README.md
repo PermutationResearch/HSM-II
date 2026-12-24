@@ -66,7 +66,10 @@ the cost.
 | Ctrl-R                  | Searches all you asked in this folder                                                                                       |
 | Right, End              | Takes the dim text behind the cursor: the rest of what you sent before                                                      |
 | Ctrl-O, Alt-/           | The last tool's full answer; the whole talk, to scroll and search in                                                        |
-| Alt-G, Alt-A, Alt-S     | Lists to act on: changed files to stage and commit, helpers at work, settings. `/hotkeys` shows all keys                    |
+| Alt-G, Alt-A, Alt-S     | Lists to act on: files the chat keeps (`/local`), helpers at work, settings. `/hotkeys` shows all keys                      |
+| Alt-I, Alt-S            | Send the message a `/btw` answer drafted (`btw.inject`); in fullscreen, Alt-S folds that answer                             |
+| Alt-Up                  | Take back the last follow-up that waits for the answer to end                                                               |
+| Alt-E                   | In `/resume`, show the chats forked from this one                                                                           |
 | Ctrl-V, Ctrl-G          | The picture on the clipboard; the question in your editor                                                                   |
 | `/plan`, `/go`          | Look and plan with the files locked, then carry it out                                                                      |
 | `/goal WHAT -- COMMAND` | Keeps working until the command succeeds                                                                                    |

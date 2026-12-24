@@ -71,7 +71,7 @@ priv fn Line.command(mut l: Line, name: str, yanked: u64) {
         "@jumpForward" => l.jumping = 1,
         "@jumpBackward" => l.jumping = -1,
         "@copyLine" => l.copy_out(l.text[l.start()..l.end()].clone()),
-        "@copyPrompt" => l.copy_out(l.text.clone()),
+        "@copyPrompt" | "@copyInput" => l.copy_out(l.text.clone()),
         "@reset" => l.redraw = true,
         _ => {},
     }
@@ -124,11 +124,53 @@ pub fn Line.queues(l: Line, key: str) -> bool {
     queues
 }
 
-/// Whether the key that follows is one of `app.message.dequeue`.
-pub fn Line.takes_back(l: Line, next: [u8]) -> bool {
-    let n = key_length(next) ?? return false
-    let key = std.text.from_utf8_lossy(next[0..n])
-    let back = false
-    for r in l.remap { if r.0 == key { back = r.1 == "@dequeue" } }
-    back
+/// `app.message.dequeue` among keys that came during an answer: each takes back
+/// the last follow-up still waiting. What it held stays in the draft, on a line
+/// of its own if something was typed after it.
+pub fn Line.unqueued(l: Line, all: Vec<u8>) -> Vec<u8> {
+    let cuts: Vec<(u64, u64)> = []
+    let back: Vec<(u64, u64)> = []
+    let waiting: Vec<(u64, u64)> = []
+    let pasting = false
+    let k: u64 = 0
+    while k < all.len() {
+        let n = key_length(all[k..all.len()]) ?? break
+        let key = std.text.from_utf8_lossy(all[k..k + n])
+        if key == "\u{1b}[200~" { pasting = true }
+        if key == "\u{1b}[201~" { pasting = false }
+        if !pasting {
+            if l.queues(key) { waiting.push((k, n)) }
+            else if key == "\r" { waiting.clear() }
+            else {
+                let takes = false
+                for r in l.remap { if r.0 == key { takes = r.1 == "@dequeue" } }
+                if takes && waiting.len() > 0 {
+                    let got = try waiting.pop()
+                    match got { .Ok(at) => { cuts.push(at); back.push((k, n)) }, .Err(_) => {} }
+                }
+            }
+        }
+        k += n
+    }
+    if cuts.is_empty() { return all.clone() }
+    let out: Vec<u8> = []
+    let at: u64 = 0
+    while at < all.len() {
+        let skip: u64 = 0
+        for c in cuts { if c.0 == at { skip = c.1 } }
+        if skip > 0 {
+            // A line break where the next thing typed is not the taking back.
+            let next = at + skip
+            let ends = false
+            for x in back { if x.0 == next { ends = true } }
+            if !ends { out.push(10) }
+            at = next
+            continue
+        }
+        for x in back { if x.0 == at { skip = x.1 } }
+        if skip > 0 { at += skip; continue }
+        out.push(all[at])
+        at += 1
+    }
+    out
 }

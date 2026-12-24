@@ -188,8 +188,9 @@ pub fn key_length(b: [u8]) -> Option<u64> {
 /// Takes what arrived from the keyboard. Stops at the first key that asks for
 /// something; what came after it stays for the next call with no bytes.
 pub fn Line.take(mut l: Line, bytes: [u8]) -> Asked {
-    let all = l.rest.clone()
-    for b in bytes { all.push(b) }
+    let typed = l.rest.clone()
+    for b in bytes { typed.push(b) }
+    let all = l.unqueued(typed)
     let k: u64 = 0
     let asked = Asked.Nothing
     // A paste is put in at once: letter by letter, a long one would take minutes.
@@ -204,7 +205,6 @@ pub fn Line.take(mut l: Line, bytes: [u8]) -> Asked {
             if key == "\r" { pasted.push("\n") } else if key.byte(0) >= 32 || key == "\n" || key == "\t" { pasted.push(key) }
             continue
         }
-        if l.queues(key) && k < all.len() && l.takes_back(all[k..all.len()]) { k += key_length(all[k..all.len()]) ?? 0; continue }
         // Vim's Escape and the next key may come together, as Alt would.
         if l.vim && n == 2 && key.byte(0) == ESC { l.leave(); asked = l.press(key[1..2].clone()) } else { asked = l.press(key) }
     }

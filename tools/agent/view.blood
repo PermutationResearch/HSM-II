@@ -53,6 +53,7 @@ pub struct View {
     /// `composer.tokenRate`, and the pieces of thought that have come.
     pub rate_shown: bool = false
     pub pieces: u64 = 0
+    pub first_piece: i64 = 0
     /// The full screen as the person has it, during a turn.
     pub full: Full = Full {}
     /// How many of the typed keys were looked at for it, and when it was drawn.
@@ -120,20 +121,29 @@ pub fn View.begin(mut v: View) needs { std.sys.Clock, std.sys.Tty } {
     v.thought = ""
     v.last = ""
     v.pieces = 0
+    v.first_piece = 0
 }
 
 priv const FRAMES: [str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
 
+priv fn View.counted_piece(mut v: View) needs { std.sys.Clock } {
+    v.pieces += 1
+    if v.first_piece == 0 { v.first_piece = std.sys.Clock.wall().ns }
+}
+
 /// Shows that something is going on. Call it often.
 pub fn View.tick(mut v: View) needs { std.sys.Clock, std.sys.Stdio, std.sys.Tty, std.sys.Fs } fails { Failed } {
-    if !v.screen || v.spoke || v.musing { return }
+    // Once the answer is on its way, the line stays under it only to tell the
+    // rate, and not in a window that writes the talk down.
+    if !v.screen || v.musing || v.spoke && (!v.rate_shown || !v.log.is_empty()) { return }
     let now = std.sys.Clock.wall().ns
     if now - v.drawn < if v.pace > 0 { v.pace } else { 1_000_000_000 } { return }
     v.drawn = now
     let frame: str = if v.pace > 0 { FRAMES[((now / v.pace) % 10).to_u64()].clone() } else { "·" }
     // Each piece that streams in is about one token.
     let secs = (now - v.began) / 1_000_000_000
-    let rate: str = if v.rate_shown && v.pieces > 0 && secs > 0 { " · ${v.pieces / secs.to_u64()} tok/s" } else { "" }
+    let spent = if v.first_piece > 0 { (now - v.first_piece) / 1_000_000 } else { 0 }
+    let rate: str = if v.rate_shown && v.pieces > 1 && spent >= 200 { " · ${v.pieces * 1_000 / spent.to_u64()} tok/s" } else { "" }
     let head = "$frame ${secs}s$rate · Ctrl-C stops"
     let room = columns()
     let used = std.text.str_width(head) + 5
@@ -167,8 +177,8 @@ priv fn View.wipe(mut v: View) needs { std.sys.Stdio, std.sys.Fs } fails { Faile
     if v.musing { v.musing = false; v.say("$OFF\n")? }
 }
 
-pub fn View.think(mut v: View, text: str) needs { std.sys.Stdio, std.sys.Fs } fails { Failed } {
-    if !text.is_empty() { v.pieces += 1 }
+pub fn View.think(mut v: View, text: str) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } fails { Failed } {
+    if !text.is_empty() { v.counted_piece() }
     if !text.is_empty() { v.tells(Fed { kind: "thought", text: text.clone() }) }
     if !(v.wire is .None) { if !v.hush { v.event("thought", text, "")? }; return }
     if v.thoughts && !v.hush && !v.spoke && !text.is_empty() {
@@ -184,7 +194,8 @@ pub fn View.think(mut v: View, text: str) needs { std.sys.Stdio, std.sys.Fs } fa
     if v.thought.len() > 2_000 { v.thought = last_columns(v.thought, 500) }
 }
 
-pub fn View.speak(mut v: View, text: str) needs { std.sys.Stdio, std.sys.Fs } fails { Failed } {
+pub fn View.speak(mut v: View, text: str) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } fails { Failed } {
+    if !text.is_empty() { v.counted_piece() }
     if !text.is_empty() { v.tells(Fed { kind: "text", text: text.clone() }) }
     if v.hush { v.last.push(text); return }
     if !(v.wire is .None) { if !v.spoke { v.last = "" }; v.spoke = true; v.last.push(text); v.event("text", text, "")?; return }

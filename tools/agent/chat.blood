@@ -146,6 +146,8 @@ pub struct Talk {
     warn: f64 = 0.0
     /// Put into the line before the person types on.
     draft: str = ""
+    /// The message a `/btw` answer drafted for the chat.
+    steer: str = ""
 }
 
 priv fn open_talk(w: Wish) -> Talk needs { Machine } fails { Failed, std.sys.IoError } {
