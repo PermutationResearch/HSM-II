@@ -298,8 +298,10 @@ The tools have the settings of omp, under its names, such as
   them; `ovnfs.path` names the `checkout` program.
 - A commit of more than `commit.mapReduceThreshold` tokens is summed up part by
   part first (`mapBatchTokenBudget`, kept `cacheTtlDays`), and the changelog line
-  is written from the diff (`changelogMaxDiffChars`). `commit.enabled` false turns
-  `/commit` off.
+  is written from the diff (`changelogMaxDiffChars`).
+- `/commit` in a chat takes only the lines this chat wrote with its tools, not
+  other changes in the same files and not what commands like `sed` changed.
+  `commit.enabled` false turns it off.
 - `tools.intentTracing` has each call say what it is for (on at a terminal).
   `tools.approvalKeys strict` gives leave by Ctrl-Enter or Ctrl-Q only, and
   refuses by Esc. `shellPath` names another shell that reads bash.
@@ -312,8 +314,10 @@ The tools have the settings of omp, under its names, such as
   `models` gets this by itself. A result such a model makes up ends its turn
   (`tools.abortOnFabricatedResult`). A DeepSeek, Kimi or Qwen model that writes a
   call as words has it run (`tools.textToolCalls`), and so is an edit written in
-  the reply (`edit.recoverInlineEdits`). This can run a call the model only
-  quoted from a file or page; it still asks for what a call asks for.
+  the reply (`edit.recoverInlineEdits`). Such a call passes the
+  same approval, plan and sandbox checks as any. One in a code fence, a quoted
+  line, backticks or after a quotation mark is not run; a model that repeats a
+  call bare from a file or page still has it run, as in omp.
 - `read` gives 300 lines (`read.defaultLimit`), numbered unless
   `read.lineNumbers` is false. omp leaves the numbers off.
 - `web_search` takes `recency`, `max_tokens`, `temperature` and

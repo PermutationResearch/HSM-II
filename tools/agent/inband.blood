@@ -304,9 +304,67 @@ priv fn inband_from_words(words: [str], mark: str) -> str {
     "{${std.text.join(out, ",")}}"
 }
 
+/// Whether what starts at `at` is only quoted: in a code fence, in a quoted
+/// line, in backticks, or right after a quotation mark.
+priv fn inband_quoted(text: str, at: u64, fenced: bool, line: u64) -> bool {
+    if fenced { return true }
+    let before: str = std.text.trim(text[line..at])
+    if before.starts_with(">") || std.text.count(before, "`") % 2 == 1 { return true }
+    for mark in ["\"", "'", "“", "‘", "«"] { if before.ends_with(mark) { return true } }
+    false
+}
+
+/// The same text with the starts of calls that are only quoted broken, so that
+/// no parser takes them. What a call itself holds is not looked at.
+fn inband_unquoted(text: str, open: str, close: str) -> str {
+    let out: str = ""
+    let kept: u64 = 0
+    let fenced = false
+    let line: u64 = 0
+    let k: u64 = 0
+    while k < text.len() {
+        // Only where a character begins can anything begin.
+        if !text.is_char_boundary(k) { k += 1; continue }
+        let rest: view str = text[k..text.len()]
+        if rest.starts_with(open) && !inband_quoted(text, k, fenced, line) {
+            let end = place(text, close, k + open.len()) ?? break
+            k = end + close.len()
+            continue
+        }
+        if rest.starts_with(open) {
+            out.push("${text[kept..k]}(quoted)")
+            kept = k + open.len()
+            k = kept
+            continue
+        }
+        if (rest.starts_with("```") || rest.starts_with("~~~")) && one_of(["", ">", "> >"], std.text.trim(text[line..k])) {
+            fenced = !fenced
+            k += 3
+            continue
+        }
+        if text.byte(k) == 10 { line = k + 1 }
+        k += 1
+    }
+    "$out${text[kept..text.len()]}"
+}
+
+priv fn inband_ends(dialect: str) -> (str, str) {
+    match dialect {
+        "xml" | "anthropic" | "minimax" => ("<invoke name=\"", "</invoke>"),
+        "kimi" => ("<|tool_call_begin|>", "<|tool_call_end|>"),
+        "deepseek" => ("<｜tool▁call▁begin｜>", "<｜tool▁call▁end｜>"),
+        "harmony" => ("to=functions.", "<|call|>"),
+        "gemini" => ("```tool_code", "\n```"),
+        "gemma" => ("<|tool_call>", "<tool_call|>"),
+        _ => ("<tool_call>", "</tool_call>"),
+    }
+}
+
 /// Every call written in `text`, in the dialect.
 pub fn inband_parse(dialect: str, text: str, tools: str) -> InbandFound {
-    let all: str = if dialect == "deepseek" { std.text.replace(std.text.replace(text, "｜DSML｜", ""), "|DSML|", "") } else { std.text.replace(text, "antml:", "") }
+    let plain: str = if dialect == "deepseek" { std.text.replace(std.text.replace(text, "｜DSML｜", ""), "|DSML|", "") } else { std.text.replace(text, "antml:", "") }
+    let (open, close) = inband_ends(dialect)
+    let all = inband_unquoted(plain, open, close)
     let known = inband_tools(tools)
     let calls: Vec<(str, str)> = []
     let first: u64 = all.len()
@@ -437,18 +495,21 @@ pub fn inband_parse(dialect: str, text: str, tools: str) -> InbandFound {
 pub fn inband_edits(text: str, patch: bool) -> InbandFound {
     let calls: Vec<(str, str)> = []
     let first: u64 = text.len()
-    if inband_between(text, 0, "*** Begin Patch", "*** End Patch") is .Some(k) {
+    let seen = inband_unquoted(text, "*** Begin Patch", "*** End Patch")
+    if inband_between(seen, 0, "*** Begin Patch", "*** End Patch") is .Some(k) {
         first = k.0
-        let whole: str = text[k.0..k.2 + 13].clone()
+        let whole: str = seen[k.0..k.2 + 13].clone()
         calls.push((if patch { "apply_patch" } else { "edit" }, "{\"input\":${std.json.encode(whole)}}"))
     } else {
         let block: Vec<str> = []
         let changes = false
         let at: u64 = 0
+        let fenced = false
         for line in std.text.lines(text) {
+            if std.text.trim(line).starts_with("```") || std.text.trim(line).starts_with("~~~") { fenced = !fenced }
             let head = line.starts_with("[") && line.ends_with("]") && line.len() > 7 && line.byte(line.len() - 6) == 35
             let op = line.starts_with("PUT ") || line.starts_with("CUT ") || line.starts_with("MV ") || line == "REM"
-            if head || !block.is_empty() && (op || line.starts_with("+")) {
+            if !fenced && (head || !block.is_empty() && (op || line.starts_with("+"))) {
                 if block.is_empty() { first = at }
                 if op { changes = true }
                 block.push(line.clone())
@@ -457,7 +518,7 @@ pub fn inband_edits(text: str, patch: bool) -> InbandFound {
         }
         if changes { calls.push(("edit", "{\"input\":${std.json.encode(std.text.join(block, "\n"))}}")) } else { first = text.len() }
     }
-    InbandFound { prose: std.text.trim(text[0..std.num.min(first, text.len())]), calls }
+    InbandFound { prose: std.text.trim(seen[0..std.num.min(first, seen.len())]), calls }
 }
 
 /// Turns what a finished answer wrote into its calls.

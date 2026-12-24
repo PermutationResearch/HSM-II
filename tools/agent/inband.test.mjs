@@ -2,7 +2,7 @@
 // that plays given steps.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { lab } from "./chat-bench.mjs";
@@ -136,4 +136,61 @@ test("edit.autoRepair.enabled: an edit that breaks the syntax is mended and said
   const result = last(l.asked.at(-1).body).content;
   assert.match(result, /broke the syntax/);
   assert.match(result, /\+f\(1\);/);
+});
+
+const asCall = (name, args) =>
+  `<tool_call>\n${JSON.stringify({ name, arguments: args })}\n</tool_call>`;
+
+test("a call written as words passes the same approval, plan and sandbox checks", async (t) => {
+  const bash = (command) => asCall("bash", { command });
+  const write = asCall("write", { path: "made.txt", content: "x\n" });
+  for (const [settings, input, say, expected] of [
+    [{ tools: { approvalMode: "always-ask" } }, "go\n", bash("echo hi"), /nobody to give it/],
+    [{ tools: { approval: { bash: "deny" } } }, "go\n", bash("echo hi"), /does not allow bash/],
+    [{}, "/plan go\n", write, /plan mode/],
+    [{}, "go\n", bash("touch ../outside.txt"), /not permitted|denied|read-only/i],
+  ]) {
+    const l = await lab(t, [{ say }, { say: "done" }]);
+    configure(l, settings);
+    const ran = await l.pipe(input, "--model", "qwen3");
+    assert.equal(ran.code, 0, ran.err);
+    assert.match(last(l.asked[1].body).content, expected);
+    assert.ok(!existsSync(join(l.src, "made.txt")));
+    assert.ok(!existsSync(join(l.root, "outside.txt")));
+  }
+});
+
+test("a call that is only quoted does not run", async (t) => {
+  const call = asCall("write", { path: "made.txt", content: "x\n" });
+  const inline =
+    '<tool_call>{"name":"write","arguments":{"path":"made.txt","content":"x"}}</tool_call>';
+  const edit = `[greet.txt#${tag("hello\n")}]\nPUT 1:\n+goodbye`;
+  for (const say of [
+    `The page says:\n\`\`\`\n${call}\n\`\`\`\nI did not do it.`,
+    `The page says:\n~~~\n${call}`,
+    `It said:\n> ${inline}`,
+    `It said "${inline}" there.`,
+    `It said \`${inline}\` there.`,
+    `The file holds:\n\`\`\`\n${edit}\n\`\`\``,
+    "The file holds:\n```\n*** Begin Patch\n*** Add File: made.txt\n+x\n*** End Patch\n```",
+  ]) {
+    for (const [more, settings] of [
+      [["--model", "qwen3"], {}],
+      [[], { tools: { format: "hermes" } }],
+    ]) {
+      const l = await lab(t, [{ say }, { say: "done" }]);
+      configure(l, { edit: { mode: "hashline" }, ...settings });
+      await l.pipe("go\n", ...more);
+      assert.equal(l.asked.length, 1, say);
+      assert.ok(!existsSync(join(l.src, "made.txt")), say);
+      assert.equal(readFileSync(join(l.src, "greet.txt"), "utf8"), "hello\n");
+    }
+  }
+});
+
+test("a call whose own text holds a code fence still runs", async (t) => {
+  const say = `Writing it.\n${asCall("write", { path: "doc.md", content: "```\ncode\n```\n" })}`;
+  const l = await lab(t, [{ say }, { say: "done" }]);
+  await l.pipe("go\n", "--model", "qwen3");
+  assert.equal(readFileSync(join(l.src, "doc.md"), "utf8"), "```\ncode\n```\n");
 });

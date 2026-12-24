@@ -94,9 +94,18 @@ priv const ORDERS: [(str, str); 89] = [
 
 priv const INIT: str = "Write an AGENTS.md at the top of this project for agents that will work here. Look first: the README, the build files, the tests, the CI, and any AGENTS.md or CLAUDE.md there already, which you improve and do not replace. Say how to build, how to run all tests and just one, and what checks must pass; how the code is laid out, where that is not plain from the names; and rules that someone new would break. Try each command you write down. At most 60 lines. Nothing that a glance at the files shows, and nothing general about good code."
 
-priv const COMMIT: str = "Commit what has changed here. Look at `git status`, `git diff HEAD` and the last ten messages with `git log`. Leave out files that do not belong to one piece of work, secrets, and anything another person may be in the middle of, and say so. Stage by path. Write the message in the style of the ones before: what changes and why, not how. Keep all hooks. If a hook fails, mend the cause. If the project keeps a changelog, add what its users will notice to the part that is not released yet, in its own style, and commit that too."
+priv const COMMIT: str = "Commit what is staged: it is what you wrote in this chat and nothing else, put there for you. Stage nothing more. Look at `git diff --cached` and the last ten messages with `git log`, and write the message in the style of the ones before: what changes and why, not how. Keep all hooks. If a hook fails, mend the cause in those files only."
 
 pub enum Then { Stay, Leave, Go { way: Way } }
+
+/// `/commit`: only the lines this chat wrote.
+priv fn Talk.commit_mine(mut t: Talk, rest: str, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed } {
+    if !knob_on(t.kept.root, "commit", "enabled", true) { v.say("/commit is off (commit.enabled)\n")?; return }
+    let (staged, left) = match (try t.shop.commit_stage()) { .Ok(x) => x, .Err(e) => { v.say("/commit: ${plain(e.why)}\n")?; return } }
+    if !left.is_empty() { v.say("${DIM}left out, changed by someone else on the same lines: ${plain(std.text.join(left, ", "))}$OFF\n")? }
+    if staged.is_empty() { v.say("/commit: nothing this chat wrote is left to commit\n")?; return }
+    t.turn("$COMMIT${if rest.is_empty() { "" } else { "\n\n$rest" }}", mut v)?
+}
 
 pub fn Talk.command(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed } {
     if !t.ext_lets(word, rest, v)? { return .Stay }
@@ -397,7 +406,7 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
         "/memory" => { t.memory_order(rest, mut v)? },
         "/learn" => { Halt.rearm(); v.begin(); t.learn(mut v)? },
         "/init" => t.turn("$INIT${if rest.is_empty() { "" } else { "\n\n$rest" }}", mut v)?,
-        "/commit" => if knob_on(t.kept.root, "commit", "enabled", true) { t.turn("$COMMIT${if rest.is_empty() { "" } else { "\n\n$rest" }}", mut v)? } else { v.say("/commit is off (commit.enabled)\n")? },
+        "/commit" => t.commit_mine(rest, mut v)?,
         "/review" => t.start_review("Look for bugs in what has changed here (`git diff HEAD` and new files; $rest). Change nothing. Read the callers. List only what is really wrong, the worst first, each with file, line, and the case in which it fails.", mut v)?,
         "/paste" => { t.first = "@${t.pasted()?} $rest"; if rest.is_empty() { v.say("${DIM}add what you want to know: /paste QUESTION, or press Ctrl-V while you type$OFF\n")?; t.first = "" } },
         "/editor" => { let text = t.edited(rest)?; if !std.text.trim(text).is_empty() { t.first = text } },

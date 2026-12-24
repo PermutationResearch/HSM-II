@@ -110,10 +110,13 @@ pub fn Shop.text_of(s: Shop, path: str) -> str needs { Machine } fails { Failed 
 
 pub fn Shop.put(s: Shop, path: str, text: str) needs { Machine } fails { Failed } {
     if s.looking { fail Failed { why: "this is plan mode: nothing may be changed" } }
+    // What was there, for `/commit`.
+    let had = try s.text_of(path)
     let from = std.path.join(s.scratch, ".incoming")
     try { std.sys.Fs.write_atomic(from, text)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write: ${kind.message()}" } }
     let ran = s.run(["/bin/bash", "-c", "mkdir -p -- \"$$(dirname -- \"$$2\")\" && cat < \"$$1\" > \"$$2\"", "put", from, path.clone()], 30)?
     if ran.code != 0 { fail Failed { why: std.text.trim(ran.text) } }
+    match had { .Ok(before) => s.commit_wrote(path, before, text, false), .Err(_) => s.commit_wrote(path, "", text, true) }
 }
 
 /// Our own index program. It only reads the checkout.
