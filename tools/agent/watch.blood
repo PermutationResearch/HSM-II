@@ -53,6 +53,8 @@ pub struct TabPrefs {
     /// Watch React's commits in it.
     pub react: bool = false
     pub user_agent: str = ""
+    /// Where its finished downloads are put as well, a folder of the project.
+    pub downloads: str = ""
     /// The tab and its browser stay when the chat ends.
     pub persist: bool = false
     /// The browser context made for its limits.
@@ -123,7 +125,8 @@ pub fn watcher(url: str, folder: str, theirs: bool = false) -> Watcher needs { M
     // Their downloads stay where they are, and their other tabs are left alone.
     if !theirs {
         let saving = std.path.join(folder, "downloads")
-        let _ = c.tell("", "Browser.setDownloadBehavior", "{\"behavior\":\"allow\",\"downloadPath\":${std.json.encode(saving)},\"eventsEnabled\":true}")?
+        // Saved under an id, so two of one name stay apart; see `downloaded`.
+        let _ = c.tell("", "Browser.setDownloadBehavior", "{\"behavior\":\"allowAndName\",\"downloadPath\":${std.json.encode(saving)},\"eventsEnabled\":true}")?
         let _ = c.tell("", "Target.setAutoAttach", "{\"autoAttach\":true,\"waitForDebuggerOnStart\":true,\"flatten\":true}")?
     }
     Watcher { c, folder: folder.clone(), prefs, theirs }
@@ -165,7 +168,11 @@ priv fn Watcher.apply(mut w: Watcher, k: u64) needs { Machine } fails { Failed }
         w.adding.insert("$n", s.clone())
     }
     let held = !p.routes.is_empty() || !p.only.is_empty() || !own.only.is_empty()
-    let _ = w.c.tell(s, if held { "Fetch.enable" } else { "Fetch.disable" }, if held { "{\"patterns\":[{\"urlPattern\":\"*\"}]}" } else { "{}" })?
+    // Waited for: the tab is driven over another connection, so a request made
+    // as soon as the settings are said to be in would else slip past them.
+    w.c.tab = s
+    let _ = try w.c.ask(if held { "Fetch.enable" } else { "Fetch.disable" }, if held { "{\"patterns\":[{\"urlPattern\":\"*\"}]}" } else { "{}" }, 5)
+    w.c.tab = ""
 }
 
 priv fn Watcher.joined(mut w: Watcher, from: str, p: std.json.Value) needs { Machine } fails { Failed } {
@@ -188,6 +195,37 @@ priv fn Watcher.joined(mut w: Watcher, from: str, p: std.json.Value) needs { Mac
         w.apply(w.tabs.len() - 1)?
     }
     let _ = w.c.tell(session, "Runtime.runIfWaitingForDebugger")?
+}
+
+/// The tab a frame belongs to, or nothing where no tab of ours has it.
+priv fn Watcher.home_of(mut w: Watcher, frame: str) -> str needs { Machine } fails { Failed } {
+    for t in w.tabs { if t.target == frame { return t.home.clone() } }
+    for t in w.tabs.clone() {
+        if t.kind != "page" { continue }
+        w.c.tab = t.session.clone()
+        let tree = try w.c.ask("Page.getFrameTree", "{}", 2)
+        w.c.tab = ""
+        if tree is .Ok(v) && v.encode().contains("\"id\":${std.json.encode(frame)}") { return t.home.clone() }
+    }
+    ""
+}
+
+/// Gives a finished download its own name, in its tab's folder, and records it.
+priv fn Watcher.downloaded(mut w: Watcher, guid: str, begun: str, state: str) needs { Machine } fails { Failed } {
+    let at = std.text.find(begun, "/") ?? 0
+    let tab = begun[0..at].clone()
+    let name = std.path.file_name(begun[at + 1..begun.len()].clone()) ?? "download"
+    let saving = std.path.join(w.folder, "downloads")
+    let folder = std.path.join(saving, if tab.is_empty() { "other" } else { tab })
+    let file = free_name(folder, name)
+    let full = std.path.join(folder, file)
+    if state == "completed" {
+        try {
+            std.sys.Fs.make_dir_all(folder)?
+            std.sys.Fs.rename(std.path.join(saving, std.path.file_name(guid) ?? "download"), full)?
+        } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot keep a download: ${kind.message()}" } }
+    }
+    w.note("downloads.jsonl", "{\"file\":${std.json.encode(file)},\"state\":${std.json.encode(state)},\"tab\":${std.json.encode(tab)},\"path\":${std.json.encode(full)}}")?
 }
 
 priv fn Watcher.note(mut w: Watcher, file: str, line: str) needs { Machine } fails { Failed } {
@@ -290,10 +328,10 @@ priv fn Watcher.event(mut w: Watcher, v: std.json.Value) needs { Machine } fails
             try { std.sys.Fs.write_atomic(std.path.join(w.folder, "dialog.json"), open)? } catch { std.sys.IoError { .. } => {} }
         },
         "Page.javascriptDialogClosed" => { let _ = try std.sys.Fs.remove(std.path.join(w.folder, "dialog.json")) },
-        "Browser.downloadWillBegin" => w.downloads.insert(text_at(p, "guid"), text_at(p, "suggestedFilename")),
+        "Browser.downloadWillBegin" => w.downloads.insert(text_at(p, "guid"), "${w.home_of(text_at(p, "frameId"))?}/${text_at(p, "suggestedFilename")}"),
         "Browser.downloadProgress" => {
             let state = text_at(p, "state")
-            if state != "inProgress" && w.downloads.remove(text_at(p, "guid")) is .Some(name) { w.note("downloads.jsonl", "{\"file\":${std.json.encode(name)},\"state\":${std.json.encode(state)}}")? }
+            if state != "inProgress" && w.downloads.remove(text_at(p, "guid")) is .Some(begun) { w.downloaded(text_at(p, "guid"), begun, state)? }
         },
         "Tracing.dataCollected" => for x in parts_of(dig(p, ["value"])) { if w.trace.len() < 200_000 { w.trace.push(x.encode()) } },
         "Tracing.tracingComplete" => try {

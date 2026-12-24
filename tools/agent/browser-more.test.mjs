@@ -184,6 +184,24 @@ test("dialogs wait, downloads arrive, and state is saved and loaded", async (t) 
   assert.equal(readFileSync(join(s.src, "mine.txt"), "utf8"), "downloaded bytes");
   assert.match(await ok({ action: "downloads" }), /got\.txt/);
 
+  // A tab with a folder of its own gets its downloads there, and no other's.
+  await ok({ action: "open", name: "second", url: `${at}/`, downloads: "dl" });
+  assert.equal(await ok({ action: "downloads", name: "second" }), "no downloads");
+  await ok({ action: "click", name: "second", selector: "#get" });
+  assert.match(
+    await ok({ action: "wait_download", name: "second" }),
+    /downloaded got\.txt into .*\/dl$/,
+  );
+  await ok({ action: "click", name: "second", selector: "#get" });
+  assert.match(await ok({ action: "wait_download", name: "second" }), /downloaded got \(2\)\.txt/);
+  assert.equal(readFileSync(join(s.src, "dl/got.txt"), "utf8"), "downloaded bytes");
+  assert.equal(readFileSync(join(s.src, "dl/got (2).txt"), "utf8"), "downloaded bytes");
+  assert.equal(
+    (await b({ action: "open", url: at, name: "third", downloads: "/root/no" })).bad,
+    true,
+  );
+  await ok({ action: "close", name: "second" });
+
   await ok({ action: "storage", key: "who", value: "me" });
   await ok({
     action: "set_cookies",
