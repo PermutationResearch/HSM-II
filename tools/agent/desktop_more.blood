@@ -313,7 +313,7 @@ priv fn Shop.ocr(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
 }
 
 /// `tree` and `act`: what programs say of themselves to screen readers.
-priv fn Shop.accessible(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
+pub fn Shop.accessible(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
     if a.action == "act" && (a.element.is_empty() || !one_of(["press", "focus", "set_text", "select_text", "actions", "perform"], a.act)) { fail Failed { why: "act needs element (from tree) and act: press, focus, set_text, select_text, actions or perform" } }
     for c in std.text.chars(a.element) { if !(std.text.is_alphanumeric(c) || c == '.') { fail Failed { why: "element is an id from tree" } } }
     let scale = if wayland() { 1.0 } else { scale_to_shown(s)? }

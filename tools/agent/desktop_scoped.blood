@@ -32,6 +32,8 @@ pub struct GestureStep {
     pub op: str = ""
     pub x: i64 = 0
     pub y: i64 = 0
+    /// Of scrollElement: an element of `tree`.
+    pub reference: str = ""
     pub button: str = "left"
     pub key: str = ""
     pub pages: i64 = 0
@@ -251,9 +253,9 @@ priv fn drawer(mode: str) -> Vec<str> needs { Machine } fails { Failed } {
     if std.os.linux() { ["/usr/bin/python3", "-I", "-c", DRAW.clone(), mode.clone()] } else { [mac_built("canvas", "m", DRAW_M, ["-fobjc-arc", "-framework", "Cocoa"])?, mode.clone()] }
 }
 
-priv fn Shop.scoped_file(s: Shop, name: str) -> str { std.path.join(s.desk(), name) }
+pub fn Shop.scoped_file(s: Shop, name: str) -> str { std.path.join(s.desk(), name) }
 
-priv fn put_text(path: str, text: str) needs { Machine } fails { Failed } {
+pub fn put_text(path: str, text: str) needs { Machine } fails { Failed } {
     try { std.sys.Fs.write_atomic(path, text)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write: ${kind.message()}" } }
 }
 
@@ -263,7 +265,7 @@ priv fn Shop.presenting(s: Shop) -> bool needs { Machine } {
     (std.sys.Fs.exists(s.scoped_file("canvas.json")) ?? false) && Posix.alive((std.num.parse_u64(file_text(s.scoped_file("canvas.pid")) ?? "") ?? 0).to_i32())
 }
 
-priv fn Shop.dismiss_canvas(s: Shop) needs { Machine } fails { Failed } {
+pub fn Shop.dismiss_canvas(s: Shop) needs { Machine } fails { Failed } {
     if !s.presenting() { return }
     put_text(s.scoped_file("canvas.stop"), "")?
     let until = std.sys.Clock.wall().ns + 3_000_000_000
@@ -482,87 +484,25 @@ priv fn Shop.lease(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
             put_text(file, "active")?
             "active"
         },
-        "release" => { let _ = try std.sys.Fs.remove(file); "inactive" },
+        "release" => { s.end_gesture(); let _ = try std.sys.Fs.remove(file); "inactive" },
         "state" | "" => if file_text(file) is .Some(_) { "active" } else { "inactive" },
         _ => fail Failed { why: "op is acquire, release or state" },
     }
 }
 
 /// A question of its own each time: a yes here is for this one thing.
-priv fn asked(what: str) needs { Machine } fails { Failed } {
+pub fn asked(what: str) needs { Machine } fails { Failed } {
     let said = Person.ask(Ask { kind: "allow", text: "Let the model $what?" }) ?? fail Failed { why: "only the person can allow that, and nobody is there" }
     if !one_of(["y", "yes", "a", "always"], std.text.lower(std.text.trim(said))) { fail Failed { why: "The person did not allow this" } }
 }
 
-/// The steps as words for the person, checked before any of them is made.
-priv fn told_steps(steps: Vec<GestureStep>) -> str fails { Failed } {
-    if steps.is_empty() || !one_of(["start", "startDrag"], steps[0].op) { fail Failed { why: "a gesture's first step is start or startDrag" } }
-    if steps.len() > 64 { fail Failed { why: "a gesture has at most 64 steps" } }
-    let out: Vec<str> = []
-    for k in 0..steps.len() {
-        let step = steps[k].clone()
-        let said = match step.op {
-            "start" | "startDrag" => { if k > 0 { fail Failed { why: "${step.op} is the first step alone" } }; "${step.op} at ${step.x},${step.y}" },
-            "advance" => "go to ${step.x},${step.y}",
-            "moveRelative" => "move by ${step.x},${step.y}",
-            "holdKey" | "releaseKey" => { if step.key.is_empty() || step.key.starts_with("-") { fail Failed { why: "${step.op} needs key" } }; "${step.op} ${step.key}" },
-            "holdButton" | "releaseButton" => "${step.op} ${step.button}",
-            "scrollPage" => "scroll ${step.pages} page(s)",
-            _ => fail Failed { why: "a step is start, startDrag, advance, moveRelative, holdKey, releaseKey, holdButton, releaseButton or scrollPage" },
-        }
-        out.push(said)
-    }
-    std.text.join(out, ", ")
-}
-
-/// The gesture on an X display, as one command of xdotool, so it cannot be left
-/// half made; whatever is still held at the end is let go.
-priv fn x_gesture(steps: Vec<GestureStep>, left: u64, top: u64) -> Vec<str> fails { Failed } {
-    let words: Vec<str> = ["xdotool"]
-    let keys: Vec<str> = []
-    let buttons: Vec<str> = []
-    for step in steps {
-        let button: str = match step.button { "left" => "1", "middle" => "2", "right" => "3", _ => fail Failed { why: "button is left, middle or right" } }
-        let more: Vec<str> = match step.op {
-            "start" => ["mousemove", "--sync", "${left.to_i64() + step.x}", "${top.to_i64() + step.y}"],
-            "startDrag" => { buttons.push(button.clone()); ["mousemove", "--sync", "${left.to_i64() + step.x}", "${top.to_i64() + step.y}", "mousedown", button.clone()] },
-            "advance" => ["mousemove", "--sync", "${left.to_i64() + step.x}", "${top.to_i64() + step.y}"],
-            "moveRelative" => ["mousemove_relative", "--sync", "--", "${step.x}", "${step.y}"],
-            "holdKey" => { keys.push(x_keys(step.key)); ["keydown", x_keys(step.key)] },
-            "releaseKey" => ["keyup", x_keys(step.key)],
-            "holdButton" => { buttons.push(button.clone()); ["mousedown", button.clone()] },
-            "releaseButton" => ["mouseup", button.clone()],
-            _ => ["key", "--repeat", "${std.num.clamp(if step.pages < 0 { 0 - step.pages } else { step.pages }, 1, 20)}", if step.pages < 0 { "Page_Up" } else { "Page_Down" }],
-        }
-        for w in more { words.push(w.clone()) }
-        words.push("sleep")
-        words.push("0.05")
-    }
-    for b in buttons { words.push("mouseup"); words.push(b.clone()) }
-    for k in keys { words.push("keyup"); words.push(k.clone()) }
-    words
-}
-
-priv fn Shop.gesture(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
-    if !std.os.linux() { fail Failed { why: "gesture is made on an X display; on a Mac use drag with points and keys" } }
-    if file_text(s.scoped_file("lease")) is .None { fail Failed { why: "a gesture takes the real mouse: `control` with op acquire first" } }
-    if a.window.is_empty() { fail Failed { why: "gesture needs window" } }
-    let said = told_steps(a.steps)?
-    s.dismiss_canvas()?
-    asked("make this gesture in window ${a.window}: $said")?
-    let (x, y, _, _) = window_box(window_id(a.window)?)?
-    raise_window(a.window)?
-    let _ = desk_run(x_gesture(a.steps, x, y)?)?
-    "made: $said"
-}
-
 /// One picture of a viewer's window, after a yes for that window alone.
 priv fn Shop.viewer_shot(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
-    if a.window.is_empty() || a.text.is_empty() { fail Failed { why: "viewer_screenshot needs window and text, what it is for" } }
+    if a.window.is_empty() || a.text.is_empty() { fail Failed { why: "${a.action} needs window and text, what it is for" } }
     let id = window_id(a.window)?
     let (_, _, w, h) = window_box(id)?
     s.dismiss_canvas()?
-    asked("take a picture of viewer window $id, to ${a.text}")?
+    asked("take a picture of window $id, to ${a.text}")?
     s.capture(a)?
 }
 
@@ -571,8 +511,8 @@ pub fn Shop.scoped_desktop(s: Shop, a: Move) -> Option<str> needs { Machine } fa
     match a.action {
         "canvas_basis" | "canvas" | "canvases" | "render_canvas" | "present_canvas" | "dismiss_canvas" => .Some(s.canvas_action(a)?),
         "control" => .Some(s.lease(a)?),
-        "gesture" => .Some(s.gesture(a)?),
-        "viewer_screenshot" => .Some(s.viewer_shot(a)?),
+        "gesture" | "gesture_start" | "gesture_advance" | "gesture_refresh" | "gesture_finish" => .Some(s.gesture(a)?),
+        "viewer_screenshot" | "capture_scoped" => .Some(s.viewer_shot(a)?),
         "bring_to_current_space" => .Some(bring_here(a.window)?),
         "screenshot" | "zoom" | "frames" | "ocr" => {
             // An X display gives no way to leave the drawing out of a picture.

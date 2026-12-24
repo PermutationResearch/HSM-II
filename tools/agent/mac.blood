@@ -26,7 +26,7 @@ static CGEventFlags flags(const char *s) {
 }
 static int code(const char *k) {
   static const char *names[] = {"a","s","d","f","h","g","z","x","c","v","","b","q","w","e","r","y","t","1","2","3","4","6","5","=","9","7","-","8","0","]","o","u","[","i","p","return","l","j","'","k",";","\\",",","/","n","m",".","tab","space","`","backspace","","escape"};
-  static const struct { const char *n; int c; } more[] = {{"left",123},{"right",124},{"down",125},{"up",126},{"home",115},{"end",119},{"pageup",116},{"pagedown",121},{"delete",117},{"f1",122},{"f2",120},{"f3",99},{"f4",118},{"f5",96},{"f6",97},{"f7",98},{"f8",100},{"f9",101},{"f10",109},{"f11",103},{"f12",111}};
+  static const struct { const char *n; int c; } more[] = {{"shift",56},{"ctrl",59},{"alt",58},{"cmd",55},{"left",123},{"right",124},{"down",125},{"up",126},{"home",115},{"end",119},{"pageup",116},{"pagedown",121},{"delete",117},{"f1",122},{"f2",120},{"f3",99},{"f4",118},{"f5",96},{"f6",97},{"f7",98},{"f8",100},{"f9",101},{"f10",109},{"f11",103},{"f12",111}};
   for (int i = 0; i < 54; i++) if (names[i][0] && !strcmp(k, names[i])) return i;
   for (unsigned i = 0; i < sizeof more / sizeof *more; i++) if (!strcmp(k, more[i].n)) return more[i].c;
   return -1;
@@ -309,6 +309,43 @@ int main(int argc, char **argv) {
     mouse(kCGEventMouseMoved, p, 0, 0, 0); mouse(kCGEventLeftMouseDown, p, 0, 1, 0);
     for (int i = 1; i <= 8; i++) mouse(kCGEventLeftMouseDragged, CGPointMake(p.x + (q.x - p.x) * i / 8, p.y + (q.y - p.y) * i / 8), 0, 1, 0);
     mouse(kCGEventLeftMouseUp, q, 0, 1, 0); return 0;
+  }
+  if (!strcmp(what, "gesture")) {
+    /* Steps one after another: move x y, rel dx dy, down b, up b, keydown k, keyup k, page n, wheel n. */
+    CGEventRef now = CGEventCreate(NULL);
+    CGPoint here = CGEventGetLocation(now);
+    CFRelease(now);
+    CGEventFlags held = 0;
+    int down = -1;
+    for (int i = 2; i + 1 < argc; ) {
+      const char *op = argv[i++];
+      if (!strcmp(op, "move") || !strcmp(op, "rel")) {
+        if (i + 1 >= argc) return 2;
+        double x = atof(argv[i]), y = atof(argv[i + 1]);
+        i += 2;
+        here = !strcmp(op, "rel") ? CGPointMake(here.x + x, here.y + y) : CGPointMake(x, y);
+        CGEventType t = down < 0 ? kCGEventMouseMoved : down == 0 ? kCGEventLeftMouseDragged : down == 2 ? kCGEventRightMouseDragged : kCGEventOtherMouseDragged;
+        mouse(t, here, down < 0 ? 0 : down == 0 ? kCGMouseButtonLeft : down == 2 ? kCGMouseButtonRight : kCGMouseButtonCenter, 0, held);
+      } else if (!strcmp(op, "down") || !strcmp(op, "up")) {
+        int b = atoi(argv[i++]) - 1, press = !strcmp(op, "down");
+        CGEventType t = b == 0 ? (press ? kCGEventLeftMouseDown : kCGEventLeftMouseUp) : b == 2 ? (press ? kCGEventRightMouseDown : kCGEventRightMouseUp) : (press ? kCGEventOtherMouseDown : kCGEventOtherMouseUp);
+        mouse(t, here, b == 0 ? kCGMouseButtonLeft : b == 2 ? kCGMouseButtonRight : kCGMouseButtonCenter, 1, held);
+        down = press ? b : -1;
+      } else if (!strcmp(op, "keydown") || !strcmp(op, "keyup")) {
+        const char *name = argv[i++];
+        int c = code(name), press = !strcmp(op, "keydown");
+        if (c < 0) { fprintf(stderr, "there is no key %s\n", name); return 1; }
+        CGEventFlags f = flags(name);
+        held = press ? held | f : held & ~f;
+        key(c, press, held);
+      } else if (!strcmp(op, "page")) {
+        int n = atoi(argv[i++]);
+        for (int k = 0; k < (n < 0 ? -n : n) && k < 20; k++) { key(n < 0 ? 116 : 121, 1, held); key(n < 0 ? 116 : 121, 0, held); }
+      } else if (!strcmp(op, "wheel")) {
+        post(CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitLine, 1, -atoi(argv[i++])));
+      } else return 2;
+    }
+    return 0;
   }
   if (!strcmp(what, "scroll") && argc >= 6) {
     if (p.x > 0 || p.y > 0) mouse(kCGEventMouseMoved, p, 0, 0, 0);

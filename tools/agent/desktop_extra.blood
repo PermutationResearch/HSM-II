@@ -27,7 +27,7 @@ def wait(what, timeout=10, interval=0.1):
         if got: return got
         if time.time() > until: raise TimeoutError("waited in vain")
         time.sleep(interval)
-scope = {"computer": Computer(), "wait": wait}
+scope = {"computer": Computer(), "wait": wait, "args": json.load(open(os.path.join(FOLDER, "args.json")))}
 tree = ast.parse(open(os.path.join(FOLDER, "code.py")).read())
 last = ast.Expression(tree.body.pop().value) if tree.body and isinstance(tree.body[-1], ast.Expr) else None
 try:
@@ -84,7 +84,8 @@ function assert(held, why = "assertion failed") {
 const Body = Object.getPrototypeOf(async () => {}).constructor;
 try {
   const code = fs.readFileSync(path.join(FOLDER, "code.js"), "utf8");
-  const out = await new Body("computer", "wait", "assert", code)(computer, wait, assert);
+  const args = JSON.parse(fs.readFileSync(path.join(FOLDER, "args.json"), "utf8"));
+  const out = await new Body("computer", "wait", "assert", "args", code)(computer, wait, assert, args);
   await turns;
   if (out !== undefined) console.log(typeof out === "string" ? out : JSON.stringify(out));
 } catch (why) {
@@ -112,6 +113,7 @@ priv fn Shop.desk_script(s: Shop, a: Move) -> str needs { Machine } fails { Fail
         std.sys.Fs.make_dir_all(folder)?
         std.sys.Fs.write_atomic(std.path.join(folder, runner), if js { DESK_RUNNER_JS } else { DESK_RUNNER })?
         std.sys.Fs.write_atomic(std.path.join(folder, if js { "code.js" } else { "code.py" }), code)?
+        std.sys.Fs.write_atomic(std.path.join(folder, "args.json"), a.args.encode())?
     } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write: ${kind.message()}" } }
     let inside = try { std.sys.Fs.resolve(folder)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: kind.message() } }
     let box = Shop { root: s.root.clone(), scratch: inside.clone(), network: .None, log: std.path.join(inside, "log.jsonl"), looking: true }
@@ -124,7 +126,7 @@ priv fn Shop.desk_script(s: Shop, a: Move) -> str needs { Machine } fails { Fail
     let out = std.bytes.Bytes.new()
     let seconds = std.num.clamp(if a.seconds <= 1 { 120 } else { a.seconds }, 1, 600)
     // The script is stopped however its turns end.
-    let ran = try s.desk_turns(mut child, mut out, inside.clone(), seconds)
+    let ran = try s.desk_turns(mut child, mut out, inside.clone(), seconds, a.read_only)
     child.abort()
     let code = match ran { .Ok(c) => c, .Err(e) => fail Failed { why: e.why.clone() } }
     let said = std.text.from_utf8_lossy(out.view_of())
@@ -134,7 +136,7 @@ priv fn Shop.desk_script(s: Shop, a: Move) -> str needs { Machine } fails { Fail
 }
 
 /// Answers the script's questions until it ends; its exit code.
-priv fn Shop.desk_turns(s: Shop, mut child: std.sys.IoChild, mut out: std.bytes.Bytes, inside: str, seconds: u64) -> i32 needs { Machine } fails { Failed } {
+priv fn Shop.desk_turns(s: Shop, mut child: std.sys.IoChild, mut out: std.bytes.Bytes, inside: str, seconds: u64, read_only: bool) -> i32 needs { Machine } fails { Failed } {
     let until = std.sys.Clock.wall().ns + seconds.to_i64() * 1_000_000_000
     let code: i32 = -1
     while code < 0 {
@@ -142,7 +144,7 @@ priv fn Shop.desk_turns(s: Shop, mut child: std.sys.IoChild, mut out: std.bytes.
         if file_text(ask) is .Some(text) {
             let _ = try std.sys.Fs.remove(ask)
             let asked = std.json.decode<DeskAsk>(text) ?? DeskAsk {}
-            let did = try s.desk_step(asked.args)
+            let did = try s.desk_step(asked.args, read_only)
             let (ok, said) = match did { .Ok(v) => (true, v.clone()), .Err(e) => (false, e.why.clone()) }
             try {
                 std.sys.Fs.write_atomic(std.path.join(inside, "res-${asked.n}.json"), "{\"ok\":$ok,\"said\":${std.json.encode(said)}}")?
@@ -158,11 +160,19 @@ priv fn Shop.desk_turns(s: Shop, mut child: std.sys.IoChild, mut out: std.bytes.
     code
 }
 
+/// Whether an action changes nothing on the desktop or the disk.
+priv fn only_watches(a: Move) -> bool {
+    if a.action == "menu" { return a.text.is_empty() }
+    if a.action == "control" { return a.op == "state" || a.op.is_empty() }
+    a.path.is_empty() && one_of(["screenshot", "zoom", "ocr", "tree", "tree_delta", "find", "displays", "windows", "focused_window", "capabilities", "features", "element_at", "focused", "apps", "wait", "clipboard_read", "canvases", "render_canvas", "canvas_basis", "viewer_screenshot", "capture_scoped"], a.action)
+}
+
 /// One action a script asks for.
-priv fn Shop.desk_step(s: Shop, args: std.json.Value) -> str needs { Machine } fails { Failed } {
+priv fn Shop.desk_step(s: Shop, args: std.json.Value, read_only: bool) -> str needs { Machine } fails { Failed } {
     let a = std.json.decode<Move>(args.encode()) ?? fail Failed { why: "the arguments are not understood" }
     if a.action == "run" { fail Failed { why: "a script does not run scripts" } }
-    s.computer(args.encode())?
+    if read_only && !only_watches(a) { fail Failed { why: "a read-only run may not ${a.action}" } }
+    s.on_desktop(mut a)?
 }
 
 /// The picture's pixels of a point, as the screen reader counts them.
