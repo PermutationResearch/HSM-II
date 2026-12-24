@@ -52,7 +52,9 @@ priv fn manners(k: Knows, given: str, skills: [Skill]) -> str needs { Machine } 
 You work in ${k.root} itself, not in a copy, and others may be working there too: never undo or overwrite changes you did not make. Commands start there; give paths relative to it. Use only the tools offered. Commands cannot write outside the folder or $$TMPDIR, and may have no network. If something is refused, do not look for a way around it; say what was refused.
 
 Find code with code_search and code_grep. Read a file before you change it. Fix the cause, with the smallest change, in the style of the code around it. Never weaken, skip or delete a test to make it pass. After a change, run the check that shows it works, and report failures as they are. Commit or push only when asked."
-    "${k.system(if given.is_empty() { ours } else { given.clone() })}$extra"
+    let template: str = match run_setting(k.root, "prompt", "template") { .Some(v) => v.as_str() ?? "", .None => "" }
+    if run_setting(k.root, "prompt", "append") is .Some(v) { for x in parts_of(v) { if x.as_str() is .Some(more) { extra.push("\n\n${std.text.trim(more)}") } } }
+    "${k.system(if !given.is_empty() { given.clone() } else if !template.is_empty() { k.filled(template) } else { ours })}$extra"
 }
 
 /// Talks until the person leaves. In a terminal the keyboard is ours all the
@@ -93,7 +95,7 @@ priv fn chats(w: Wish, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, screen: 
     let next = w.clone()
     while true {
         let t = open_talk(next)?
-        let to = t.go_on(typed, View { screen, theme: theme_of(t.set) }, mut input)?
+        let to = t.go_on(typed, View { screen, theme: theme_of(t.set), thoughts: t.set.yes("chat", "thoughts") }, mut input)?
         if to.nowhere() { break }
         next = Wish { restore: false, resume: to.name.clone(), model: "", think: "", first: to.first.clone(), draft: to.draft.clone(), dir: if to.dir.is_empty() { next.dir.clone() } else { to.dir.clone() }, ..w.clone() }
     }
@@ -143,11 +145,12 @@ priv fn open_talk(w: Wish) -> Talk needs { Machine } fails { Failed, std.sys.IoE
     if !((std.sys.Fs.stat(root) ?? fail Failed { why: "there is no folder ${w.dir}" }).kind is .Dir) { fail Failed { why: "${w.dir} is not a folder" } }
     let _ = think_word(w.think)?
     let again = !w.resume.is_empty()
-    let name = if again { meant(root, w.resume)? } else { new_name() }
+    let name = if again { meant(root, w.resume)? } else { match std.sys.Env.var("AGENT_SESSION_ID") { .Some(id) => "${new_name()}-$id", .None => new_name() } }
     let kept = if again { kept_of(name)? } else { Kept { root: root.clone(), network: w.network, engine: w.engine, model: w.model.clone(), url: w.url.clone() } }
     kept.network = w.network
     if !w.model.is_empty() { kept.model = w.model.clone() }
     if !w.think.is_empty() { kept.think = w.think.clone() }
+    if kept.model.is_empty() { kept.model = w.set.word("", "modelRoles", "default", "") }
     if kept.engine is .Local && kept.url.is_empty() { kept.url = DEEPSEEK.clone() }
     if kept.engine is .Local && kept.model.is_empty() { kept.model = "deepseek-flash" }
     // A first chat with a model that cannot be used writes nothing. An extension
@@ -180,6 +183,7 @@ priv fn open_talk(w: Wish) -> Talk needs { Machine } fails { Failed, std.sys.IoE
     if !again && w.servers.is_empty() { offered = with_project(kept.root, offered, false)? }
     // What an earlier part of the chat cost is not held against this one.
     let _ = try std.sys.Fs.remove(std.path.join(desk, "paid"))
+    offered = only_servers(offered, w.set.value("mcp", "only"))
     keep_chat_servers(desk, if again && w.servers.is_empty() { .None } else { .Some(offered) }, kept.root, w.me)?
     let k = knows_of(kept.root)
     let skills = k.skills()
@@ -192,9 +196,9 @@ priv fn open_talk(w: Wish) -> Talk needs { Machine } fails { Failed, std.sys.IoE
     for m in std.text.lines(std.sys.Fs.read_text(std.path.join(desk, "talk.jsonl")) ?? "") { messages.push(m.clone()) }
     let t = Talk {
         name,
-        shop: Shop { root: kept.root.clone(), scratch: std.sys.Fs.resolve(scratch)?, network: kept.network, log: std.path.join(std.sys.Fs.resolve(desk)?, "log.jsonl"), looking: kept.looking, servers: servers_in(desk), answering: Person.there(), web: kept.web, tidy: w.set.yes("chat", "tidy"), tools: if w.tools.is_empty() { w.set.word("", "chat", "tools", "") } else { w.tools.clone() }, also: kept.also.clone(), owner: Posix.pid(), helpers: Helpers { most: w.helpers, engine: kept.engine, model: kept.model.clone(), url: kept.url.clone(), share: w.budget / 4.0, me: w.me.clone() } },
+        shop: Shop { root: kept.root.clone(), scratch: std.sys.Fs.resolve(scratch)?, network: kept.network, log: std.path.join(std.sys.Fs.resolve(desk)?, "log.jsonl"), looking: kept.looking, servers: servers_in(desk), answering: Person.there(), web: kept.web, tidy: w.set.yes("chat", "tidy"), tools: tools_left(w.set, w.tools), also: kept.also.clone(), owner: Posix.pid(), helpers: Helpers { most: w.helpers, engine: kept.engine, model: kept.model.clone(), url: kept.url.clone(), share: w.budget / 4.0, me: w.me.clone() } },
         mind: Mind { engine: kept.engine, model: kept.model.clone(), url: kept.url.clone(), rules, desk, me: w.me.clone(), think: kept.think.clone(), room: if own_room > 0 { own_room } else { w.set.number(-1.0, "chat", "context", usual.room.to_f64()).to_u64() }, others: w.set.list("chat", "fallback"), editor: w.set.word("", "chat", "edit_model", ""), extra: more, sees, watch: watches(kept.root), most: w.budget, until: if w.minutes == 0 { 0 } else { std.sys.Clock.wall().ns + w.minutes.to_i64() * 60_000_000_000 } },
-        kept, messages, skills, again, budget: w.budget, set: w.set.clone(), first: w.first.clone(), draft: w.draft.clone(), fleeting: w.fleeting, advisor: w.advisor.clone(), planner: w.planner.clone(), warn: w.warn,
+        kept, messages, skills, again, budget: w.budget, set: w.set.clone(), first: w.first.clone(), draft: w.draft.clone(), fleeting: w.fleeting, advisor: w.advisor.clone(), planner: if w.planner.is_empty() { w.set.word("", "modelRoles", "plan", "") } else { w.planner.clone() }, warn: w.warn,
     }
     let l = t.shop.leaves()
     if !again || !w.approve.is_empty() { l.mode = asking_of(w.set.word(w.approve, "chat", "approve", "never"))? }
@@ -209,6 +213,15 @@ priv fn open_talk(w: Wish) -> Talk needs { Machine } fails { Failed, std.sys.IoE
     if !unloaded.is_empty() { append(std.path.join(t.mind.desk, "ext-say"), "! $unloaded\n! no extension is loaded: nothing they would guard is guarded\n")? }
     t.memory_opens()
     t
+}
+
+/// The tools of this chat: those named, without those turned off.
+priv fn tools_left(set: Settings, named: str) -> str {
+    let out = if named.is_empty() { set.word("", "chat", "tools", "") } else { named.clone() }
+    for pair in [("lsp", "lsp"), ("web_search", "web_search")] {
+        if set.value(pair.0, "enabled") is .Some(v) && !(v.as_bool() ?? true) { out = if out.is_empty() { "-${pair.1}" } else { "$out,-${pair.1}" } }
+    }
+    out
 }
 
 priv fn model_ready(model: str, url: str) needs { Machine } fails { Failed } { let _ = choose(model, url)?.place.keys()? }

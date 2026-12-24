@@ -229,6 +229,8 @@ pub fn Provider.keys(p: Provider) -> Vec<str> needs { Machine } fails { Failed }
     let out: Vec<str> = []
     if p.stream { out.push(""); return out }
     if !p.given.is_empty() { out.push(sound_key(p.given)?); return out }
+    // The key given with `--api-key`, for that provider and no other.
+    if std.sys.Env.var("AGENT_RUN_KEY") is .Some(k) && std.sys.Env.var("AGENT_RUN_KEY_FOR") == .Some(p.name.clone()) { out.push(sound_key(k)?); return out }
     // A run may be held to one of the stored accounts.
     let wanted = std.sys.Env.var("AGENT_ACCOUNT") ?? ""
     if !wanted.is_empty() {

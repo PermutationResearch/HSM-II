@@ -660,6 +660,23 @@ your login can read it:
 a server can be forked. Codex and omp show their
 answer only when it is finished.
 
+## omp's flags
+
+`chat` also takes `--thinking`, `--provider` with `--model`, `--continue` (`-c`),
+`--resume`/`--session`/`-r` (a number, a name, or six or more letters of one),
+`--session-id`, `--session-dir`, `--no-session`, `--cwd`, `--add-dir`,
+`--max-time`, `--max-cost`, `--warn-cost`, `--approval-mode`, `--auto-approve`,
+`--mode`, `--export`, `--restore`, `--profile`, `--output-schema`.
+For one run: `--config FILE` (JSON settings over yours), `--api-key` (only for
+the provider named), `--service-tier`, `--prompt-cache-key`,
+`--system-prompt`, `--system-prompt-template` (`{root}`, `{folder}`, `{system}`,
+`{home}`), `--append-system-prompt`, `--no-tools`, `--tools`, `--no-lsp`,
+`--skills`, `--skill`, `--no-skills`, `--no-context-files`, `--no-rules`,
+`--no-memory`, `--no-title`, `--only-mcp`, `--models`, `--smol`, `--slow`,
+`--plan`, `--print-thoughts`, `--hide-thinking`, `--offline` (no web and no look
+for updates; not a firewall). `ask` and `run` take them where they have what
+they change.
+
 ## Browser
 
 With `--web` or a network, the model has a tool `browser`: a real Chrome or
