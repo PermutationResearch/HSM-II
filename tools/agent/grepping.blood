@@ -12,7 +12,7 @@ priv struct Grep { pattern: str, regex: bool = false, path: str = "", case: bool
 priv struct FileHits { path: str, lines: Vec<u64>, texts: Vec<str> }
 
 /// A pattern that means exactly these characters.
-priv fn exactly(text: str) -> str {
+pub fn exactly(text: str) -> str {
     let out: str = ""
     for k in 0..text.len() {
         let b = text.byte(k)

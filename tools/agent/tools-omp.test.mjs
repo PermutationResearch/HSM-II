@@ -560,3 +560,23 @@ test("lsp takes a timeout, checks the whole project and formats or reports an ed
   assert.match(said[0], /language server says:\na\.zz:1: error: bad thing/);
   assert.match(said[1], /no checker for this project/);
 });
+
+test("find judges passages and reports what reaches the threshold", async (t) => {
+  const l = await lab(t, [
+    { calls: [["find", { query: "where the retry delay grows", grep_keywords: ["backoff"] }]] },
+    { say: '{"1":0.9,"2":0.05}' },
+    { say: "done" },
+  ]);
+  config(l, { find: { enabled: "on" } });
+  put(l, "net.js", "function backoff(n) {\n  return 2 ** n; // retry delay grows\n}\n");
+  put(l, "other.js", "// retry button\n");
+  await l.pipe("go\n");
+  assert.ok(offered(l).some((f) => f.name === "find"));
+  const said = answers(l)[0];
+  assert.match(
+    said,
+    /^1 hit for "where the retry delay grows" \(τ 0\.2\), strongest first\nnet\.js {2}0\.9\n {2}net\.js:1-3/,
+  );
+  const off = await run(t, [["read", { path: "greet.txt" }]]);
+  assert.ok(!offered(off.l).some((f) => f.name === "find"));
+});

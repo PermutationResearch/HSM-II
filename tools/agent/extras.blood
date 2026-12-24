@@ -29,6 +29,7 @@ pub fn Shop.more(s: Shop, name: str, input: str) -> Option<str> needs { Machine 
         "make_speech" => s.make_speech(input)?,
         "make_picture" if s.web => s.make_picture(input)?,
         "github" | "gitlab" if s.web => s.forge(name, input)?,
+        "find" => s.find(input)?,
         "edit_lines" => s.edit_lines(input)?,
         "ssh" => s.ssh(input)?,
         "manage_skill" => s.manage_skill(input)?,
