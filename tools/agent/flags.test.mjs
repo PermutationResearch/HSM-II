@@ -700,3 +700,32 @@ test("cacheRetention, fireworksTier and omp entries under providers", async (t) 
     assert.deepEqual(l.got.at(-1).body.cache_control, want, cacheRetention);
   }
 });
+
+test("/commit of a chat commits and adds the changelog line", async (t) => {
+  const l = await lab(t);
+  const git = (...a) =>
+    execFileSync("git", a, { cwd: l.work, encoding: "utf8", stdio: "pipe" }).trim();
+  git("init", "-q", "-b", "main");
+  git("config", "user.name", "a");
+  git("config", "user.email", "a@b");
+  writeFileSync(join(l.work, "CHANGELOG.md"), "# Changes\n\n## [Unreleased]\n\n- old\n");
+  git("add", "CHANGELOG.md");
+  git("commit", "-qm", "start");
+  const add = "echo x > one && git add one && git commit -qm 'add one'";
+  const call = { name: "bash", arguments: JSON.stringify({ command: add }) };
+  l.thinks.calls.push({ tool_calls: [{ index: 0, id: "one", type: "function", function: call }] });
+  const r = await l.run([
+    "chat",
+    "--model",
+    "stand/m",
+    "--fleeting",
+    "--approve=never",
+    "--say=/commit",
+  ]);
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.match(JSON.stringify(l.got.map((x) => x.body)), /Commit what has changed here/);
+  assert.equal(
+    git("show", "HEAD:CHANGELOG.md"),
+    "# Changes\n\n## [Unreleased]\n\n- add one\n- old",
+  );
+});
