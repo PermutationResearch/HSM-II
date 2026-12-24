@@ -1,12 +1,13 @@
 namespace agent
 
-// Search through DeepSeek's search API, and through the search that OpenAI and
-// Google run for a model of theirs.
+// Search through the search APIs of DeepSeek and Moonshot, and through the
+// search that OpenAI and Google run for a model of theirs.
 
 /// The key a chat uses, for an engine that was named.
 pub fn start_search_key(engine: str) -> str needs { std.sys.Env } {
     match engine {
         "deepseek" => env_key(["DEEPSEEK_API_KEY"]),
+        "moonshot" => env_key(["MOONSHOT_API_KEY"]),
         "openai" => env_key(["OPENAI_API_KEY"]),
         "gemini" => env_key(["GEMINI_API_KEY"]),
         _ => "",
@@ -24,6 +25,16 @@ pub fn Shop.start_deepseek_search(s: Shop, a: WebAsk, key: str, mut f: WebReply)
         let about = text_at(h, "summary")
         if about.is_empty() { about = text_at(h, "snippet") }
         f.hits.push(WebHit { title: text_at(h, "title"), url, about })
+    }
+}
+
+pub fn Shop.start_moonshot_search(s: Shop, a: WebAsk, key: str, mut f: WebReply) needs { Machine } fails { Failed } {
+    let (base, near) = a.at("moonshot", "https://api.moonshot.ai/v1")
+    let body = "{\"text_query\":${std.json.encode(a.query)},\"limit\":${if a.n > 20 { 20 } else { a.n }}}"
+    let (_, text) = s.fetch("$base/tools/search", "$AS_JSON${head("Authorization", "Bearer $key")?}", body, near, a.seconds)?
+    for h in parts_of(dig(std.json.Value.parse(text) ?? std.json.Value.Null, ["search_results"])) {
+        let url = text_at(h, "url")
+        if !url.is_empty() { f.hits.push(WebHit { title: text_at(h, "title"), url, about: text_at(h, "snippet") }) }
     }
 }
 
