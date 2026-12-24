@@ -31,7 +31,7 @@ const localSuites = new Map([
   ["node:tools/flywheel", blood],
   ["node:tools/microvm", `${blood}; boots microVMs`],
   ["node:scripts:agent-stack", "macOS sandbox-exec, ovnfs, code-index, oc and omp"],
-  ["python:tools/keep:unittest", blood],
+  ["python:tools/keep:pytest", blood],
   ["python:bench/agent-loops:unittest", "The four agents it compares, built from tools/"],
 ]);
 // Forwarding Node's test-child marker makes nested `node --test` skip its files
