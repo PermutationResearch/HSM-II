@@ -324,11 +324,12 @@ test("all six setup/running budgets count complete elapsed time with strict boun
   const date = join(root, "date");
   writeFileSync(date, "#!/bin/sh\necho 1000\n");
   chmodSync(date, 0o755);
-  // The ollama-tui feature build is the one job with a cold-build budget.
-  const limits = (id) =>
-    id === "cognitive-build-features"
-      ? { minutes: 35, running: 1800 }
-      : { minutes: 4, running: 150 };
+  // The two jobs that compile the main crate need more than the shared budget.
+  const compileLimits = {
+    "cognitive-build-features": { minutes: 35, running: 1800 },
+    "cognitive-build-default": { minutes: 12, running: 600 },
+  };
+  const limits = (id) => compileLimits[id] ?? { minutes: 4, running: 150 };
   for (const id of bounded) {
     const job = jobs[id];
     const limit = limits(id);

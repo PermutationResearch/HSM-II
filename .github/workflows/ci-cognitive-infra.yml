@@ -386,7 +386,7 @@ jobs:
   cognitive-build-default:
     name: cognitive build / default
     runs-on: ${{ vars.CI_RUNNER_LINUX_8_CORE || vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
-    timeout-minutes: 4
+    timeout-minutes: 12
     outputs:
       toolchain: ${{ steps.toolchain.outputs.rustc }}
       target: ${{ steps.toolchain.outputs.target }}
@@ -421,12 +421,15 @@ jobs:
           echo "Complete setup: ${elapsed}s / 60s"
           test "$elapsed" -lt 60
           echo "CI_RUNNING_STARTED=$(date +%s)" >> "$GITHUB_ENV"
+      # The cache holds dependencies only, so every run compiles the workspace's
+      # own crates, and that alone passes 150 s on a 4-core hosted runner. The
+      # ollama-tui build took 292 s with no cache at all (2026-12-21).
       - name: Bootstrap, reload and apply a synthetic World through the actual CLI
         env:
           HSM_SMOKE_WORLD_FIXTURE_OUT: ${{ runner.temp }}/cognitive-default/world.bincode
         run: |
           mkdir -p "$RUNNER_TEMP/cognitive-default"
-          node scripts/ci-budget.mjs --seconds 150 --label cognitive-world-fixture -- bash scripts/cargo-reliable.sh test --locked --test ci_smoke_world_fixture -- --include-ignored
+          node scripts/ci-budget.mjs --seconds 600 --label cognitive-world-fixture -- bash scripts/cargo-reliable.sh test --locked --test ci_smoke_world_fixture -- --include-ignored
       # Match cargo-reliable's debug and incremental settings so Cargo can reuse
       # dependencies from the fixture build inside the same running budget.
       - name: Build default-feature runtime binaries and seal the current-run payload
@@ -436,7 +439,7 @@ jobs:
           CI_COGNITIVE_TOOLCHAIN: ${{ steps.toolchain.outputs.rustc }}
           CI_COGNITIVE_TARGET: ${{ steps.toolchain.outputs.target }}
         run: |
-          node scripts/ci-budget.mjs --seconds 150 --label cognitive-build-default -- cargo build -q --locked -p hyper-stigmergy --bin hsm-eval --bin hsm_trace2skill
+          node scripts/ci-budget.mjs --seconds 600 --label cognitive-build-default -- cargo build -q --locked -p hyper-stigmergy --bin hsm-eval --bin hsm_trace2skill
           cp target/debug/hsm-eval target/debug/hsm_trace2skill "$RUNNER_TEMP/cognitive-default/"
           node scripts/ci-cognitive-artifact.mjs create --directory "$RUNNER_TEMP/cognitive-default" \
             --revision "$GITHUB_SHA" --variant default --toolchain "$CI_COGNITIVE_TOOLCHAIN" \
@@ -446,8 +449,8 @@ jobs:
       - name: Enforce total running budget
         run: |
           elapsed=$(( $(date +%s) - CI_RUNNING_STARTED ))
-          echo "Complete running: ${elapsed}s / 150s"
-          test "$elapsed" -lt 150
+          echo "Complete running: ${elapsed}s / 600s"
+          test "$elapsed" -lt 600
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: cognitive-default-${{ github.run_id }}-${{ github.run_attempt }}
