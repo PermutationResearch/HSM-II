@@ -306,7 +306,7 @@ priv fn covers(m: DrawMark, x: f64, y: f64) -> bool {
     x >= left - slack && x <= right + slack && y >= top - slack && y <= bottom + slack
 }
 
-priv fn moved(given: DrawMark, dx: f64, dy: f64) -> DrawMark {
+priv fn shifted(given: DrawMark, dx: f64, dy: f64) -> DrawMark {
     let m = given.clone()
     m.x += dx
     m.y += dy
@@ -373,11 +373,11 @@ priv fn edited(mut b: Board, a: Move) -> str fails { Failed } {
             if a.op == "eraseAt" { scene.marks = [m.clone() for m in scene.marks if m.id != hit] }
             said = if hit == 0 { "no mark is there" } else { "mark $hit" }
         },
-        "move" => { scene.marks = [if all || m.selected { moved(m, a.dx.to_f64(), a.dy.to_f64()) } else { m.clone() } for m in scene.marks] },
+        "move" => { scene.marks = [if all || m.selected { shifted(m, a.dx.to_f64(), a.dy.to_f64()) } else { m.clone() } for m in scene.marks] },
         "paste" => {
             let ids: Vec<str> = []
             for held in b.copied.clone() {
-                let m = moved(held, a.dx.to_f64(), a.dy.to_f64())
+                let m = shifted(held, a.dx.to_f64(), a.dy.to_f64())
                 ids.push("${b.fresh(mut m)}")
                 m.selected = false
                 scene.marks.push(m.clone())
