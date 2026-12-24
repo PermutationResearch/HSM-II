@@ -558,7 +558,7 @@ priv fn Shop.start_worker(s: Shop, id: str, program: str) -> str needs { Machine
     // Binary Ninja's own Python may keep its module where `-I` hides it.
     let ida = if backend == "ida" { s.from_root(set.word("", "ida", "python", "")) } else { "" }
     let managed = std.path.join(desk_of("ghidra"), "venv/bin/python")
-    if own.is_empty() && !ghidra.is_empty() && (std.sys.Fs.exists(managed) ?? false) { own = managed }
+    if own.is_empty() && !ghidra.is_empty() && (std.sys.Fs.exists(std.path.join(desk_of("ghidra"), "venv/ready")) ?? false) { own = managed }
     let jdk = if ghidra.is_empty() { "" } else { s.java_home()? }
     let python: Vec<str> = if backend == "binja" { s.binja_python()? } else if !ida.is_empty() { [ida.clone(), "-I"] } else { [if own.is_empty() { "python3" } else { own.clone() }, "-I"] }
     let kind = "$backend $ghidra ${std.text.join(python, " ")}"
@@ -641,7 +641,10 @@ pub fn Shop.dsm_exec(s: Shop, a: Look) -> str needs { Machine } fails { Failed }
     let ask = ExecAsk { code: a.code.clone(), timeout: seconds, notes: n.clone() }
     let got = ask_worker(id, folder.clone(), mut ask)?
     let edits = file_text(std.path.join(folder, "edits.jsonl")) ?? ""
-    if !got.ok { fail Failed { why: clip(std.text.trim(got.out), 4_000) } }
+    if !got.ok {
+        let hint = if got.out.contains("No module named 'pyghidra'") { "\n`exec` needs pyghidra: set ghidra.python to a Python that has it, or, with ghidra.download, install python3-venv (Debian, Ubuntu) and try again" } else { "" }
+        fail Failed { why: "${clip(std.text.trim(got.out), 4_000)}$hint" }
+    }
     let notes = n.clone()
     let functions = s.look(Look { action: "functions", path: n.path.clone(), arch: n.arch.clone() }, n)?
     for line in std.text.lines(edits) {

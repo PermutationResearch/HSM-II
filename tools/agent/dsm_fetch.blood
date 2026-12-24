@@ -36,7 +36,10 @@ pub fn Shop.java_home(s: Shop) -> str needs { Machine } fails { Failed } {
 /// Downloads what Ghidra needs and gives its headless program.
 pub fn Shop.fetch_ghidra(s: Shop) -> str needs { Machine } fails { Failed } {
     let have = s.managed_ghidra()?
-    if !have.is_empty() { return have }
+    if !have.is_empty() {
+        ready_python(have)?
+        return have
+    }
     if !(s.network is .All) { fail Failed { why: "ghidra.download fetches from the net, so it needs the network `all`" } }
     s.person_allows("the download of Ghidra and a Java kit, about 700 MB")?
     let folder = desk_of("ghidra")
@@ -60,7 +63,16 @@ pub fn Shop.fetch_ghidra(s: Shop) -> str needs { Machine } fails { Failed } {
     }
     let made = s.managed_ghidra()?
     if made.is_empty() { fail Failed { why: "the download held no Ghidra" } }
-    // pyghidra, for `exec`, from the wheels Ghidra ships.
-    let _ = try desk_run(["/bin/bash", "-c", "python3 -m venv \"$$1\" && \"$$1/bin/pip\" install -q --no-index -f \"$$2\" pyghidra", "venv", std.path.join(folder, "venv"), "${std.path.parent(std.path.parent(made) ?? "") ?? ""}/Ghidra/Features/PyGhidra/pypkg/dist"])
+    ready_python(made)?
     made
+}
+
+/// pyghidra, for `exec`, from the wheels Ghidra ships, in a Python of its own.
+/// Where that cannot be made yet, decompiling still works and `exec` says why;
+/// it is tried again the next time.
+priv fn ready_python(headless: str) needs { Machine } fails { Failed } {
+    let venv = std.path.join(desk_of("ghidra"), "venv")
+    if std.sys.Fs.exists(std.path.join(venv, "ready")) ?? false { return }
+    let wheels = "${std.path.parent(std.path.parent(headless) ?? "") ?? ""}/Ghidra/Features/PyGhidra/pypkg/dist"
+    let _ = try desk_run(["/bin/bash", "-c", "[ -d \"$$2\" ] && rm -rf \"$$1\" && python3 -m venv \"$$1\" && \"$$1/bin/pip\" install -q --no-index -f \"$$2\" pyghidra && : > \"$$1/ready\"", "venv", venv.clone(), wheels.clone()])
 }
