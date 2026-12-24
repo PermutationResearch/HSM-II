@@ -458,41 +458,151 @@ test("radare2 itself: views, notes, and one session that stays", { skip: !R2 }, 
 // GHIDRA_TEST is an installed Ghidra, PYGHIDRA_PYTHON a Python with pyghidra.
 const { GHIDRA_TEST, PYGHIDRA_PYTHON } = process.env;
 
-test("Ghidra itself: decompiling, and its own objects in exec", { skip: !GHIDRA_TEST }, async (t) => {
-  const s = server(t, ["--answering"], {
-    settings: {
-      disassembler: { backend: "binutils" },
-      ghidra: { installDir: GHIDRA_TEST, python: PYGHIDRA_PYTHON },
-    },
-  });
-  built(s);
-  const before = readFileSync(join(s.src, "prog"));
-  const d = async (args) => {
-    const r = await s.call("dsm", { path: "prog", ...args });
-    assert.equal(r.bad, false, `${JSON.stringify(args)}: ${r.text}`);
-    return r.text;
-  };
-  const id = (await d({ action: "open" })).match(/database (\S+)/)[1];
-  writeFileSync(join(s.root, "desk/leaves.json"), '{"ask":["python3*"]}');
-  const run = async (code) => {
-    const call = s.call("dsm", { action: "exec", id, code, timeout: 240 });
-    await s.answer("y");
-    const r = await call;
-    assert.equal(r.bad, false, r.text);
-    return r.text;
-  };
-  const names = await run(
-    "found = {f.getName(): f for f in currentProgram.getFunctionManager().getFunctions(True)}\nsorted(found)",
-  );
-  assert.match(names, /'gate'[^]*'secret_check'/);
-  // The same program stays open: what was found is still good.
-  assert.match(await run("str(ghidra.getFunctionAt(found['gate'].getEntryPoint()))"), /'gate'/);
-  const c = await run(`from ghidra.app.decompiler import DecompInterface
+test(
+  "Ghidra itself: decompiling, and its own objects in exec",
+  { skip: !GHIDRA_TEST },
+  async (t) => {
+    const s = server(t, ["--answering"], {
+      settings: {
+        disassembler: { backend: "binutils" },
+        ghidra: { installDir: GHIDRA_TEST, python: PYGHIDRA_PYTHON },
+      },
+    });
+    built(s);
+    const before = readFileSync(join(s.src, "prog"));
+    const d = async (args) => {
+      const r = await s.call("dsm", { path: "prog", ...args });
+      assert.equal(r.bad, false, `${JSON.stringify(args)}: ${r.text}`);
+      return r.text;
+    };
+    const id = (await d({ action: "open" })).match(/database (\S+)/)[1];
+    writeFileSync(join(s.root, "desk/leaves.json"), '{"ask":["python3*"]}');
+    const run = async (code) => {
+      const call = s.call("dsm", { action: "exec", id, code, timeout: 240 });
+      await s.answer("y");
+      const r = await call;
+      assert.equal(r.bad, false, r.text);
+      return r.text;
+    };
+    const names = await run(
+      "found = {f.getName(): f for f in currentProgram.getFunctionManager().getFunctions(True)}\nsorted(found)",
+    );
+    assert.match(names, /'gate'[^]*'secret_check'/);
+    // The same program stays open: what was found is still good.
+    assert.match(await run("str(ghidra.getFunctionAt(found['gate'].getEntryPoint()))"), /'gate'/);
+    const c = await run(`from ghidra.app.decompiler import DecompInterface
 ask = DecompInterface(); ask.openProgram(ghidra.getCurrentProgram())
 print(ask.decompileFunction(found['gate'], 60, ghidra.getMonitor()).getDecompiledFunction().getC())`);
-  assert.match(c, /secret_check\(/);
-  // Decompiling runs Ghidra's headless program, once for each view.
-  assert.match(await d({ action: "decompile", target: "gate" }), /secret_check\(/);
-  assert.deepEqual(readFileSync(join(s.src, "prog")), before);
-  await d({ action: "close", id, save: false });
+    assert.match(c, /secret_check\(/);
+    // Decompiling runs Ghidra's headless program, once for each view.
+    assert.match(await d({ action: "decompile", target: "gate" }), /secret_check\(/);
+    assert.deepEqual(readFileSync(join(s.src, "prog")), before);
+    await d({ action: "close", id, save: false });
+  },
+);
+
+/** `exec` on a program of the project, with the person saying yes. */
+function scripts(t, disassembler, more = {}) {
+  const s = server(t, ["--answering"], {
+    settings: { disassembler: { backend: "binutils", ...disassembler }, ...more },
+  });
+  built(s);
+  writeFileSync(join(s.root, "desk/leaves.json"), '{"ask":["python3*"]}');
+  const open = async (path) => {
+    const r = await s.call("dsm", { action: "open", path });
+    assert.equal(r.bad, false, r.text);
+  };
+  const run = async (path, code) => {
+    const call = s.call("dsm", { action: "exec", path, code });
+    await s.answer("y");
+    return (await call).text;
+  };
+  return { s, run, open };
+}
+
+test("maxOpen keeps only that many workers, and idleCloseSec ends an idle one", async (t) => {
+  const one = scripts(t, { maxOpen: 1 });
+  writeFileSync(
+    join(one.s.src, "other"),
+    Buffer.concat([readFileSync(join(one.s.src, "prog")), Buffer.from("x")]),
+  );
+  await one.open("prog");
+  await one.open("other");
+  await one.run("prog", "kept = 1");
+  assert.equal(await one.run("prog", "kept"), "1\n");
+  await one.run("other", "kept = 2");
+  assert.match(await one.run("prog", "kept"), /NameError/);
+
+  const idle = scripts(t, { idleCloseSec: 1 });
+  await idle.open("prog");
+  await idle.run("prog", "kept = 1");
+  await new Promise((r) => setTimeout(r, 4000));
+  assert.match(await idle.run("prog", "kept"), /NameError/);
+});
+
+test("ghidra.python and binja.python run the scripts", async (t) => {
+  for (const [backend, more] of [
+    ["binutils", { ghidra: { installDir: "gh", python: "./fake/python" } }],
+    ["binja", { binja: { python: "./fake/python", installDir: "bn" } }],
+  ]) {
+    const { s, run, open } = scripts(t, { backend }, more);
+    standIn(join(s.src, "fake"), "python", 'MARK=theirs exec python3 "$@"');
+    if (backend === "binja") {
+      mkdirSync(join(s.src, "bn/python/binaryninja"), { recursive: true });
+      writeFileSync(
+        join(s.src, "bn/python/binaryninja/__init__.py"),
+        "class V:\n    functions = []\ndef load(path): return V()\n",
+      );
+    }
+    await open("prog");
+    assert.match(await run("prog", "import os\nos.environ.get('MARK')"), /theirs/, backend);
+  }
+});
+
+test("Binary Ninja is found by binja.installDir, and ida.python loads IDA as a library", async (t) => {
+  const binja = server(t, [], {
+    settings: { disassembler: { backend: "binja" }, binja: { installDir: "bn" } },
+  });
+  built(binja);
+  mkdirSync(join(binja.src, "bn/python/binaryninja"), { recursive: true });
+  writeFileSync(
+    join(binja.src, "bn/python/binaryninja/__init__.py"),
+    `class F:
+    start, name = 0x30, "installed"
+class V:
+    functions = [F()]
+def load(path): return V()
+`,
+  );
+  const f = await binja.call("dsm", { action: "functions", path: "prog" });
+  assert.equal(f.text.trim(), "0x30  installed", f.text);
+  const none = server(t, [], {
+    settings: { disassembler: { backend: "binja" }, binja: { installDir: "nowhere" } },
+  });
+  built(none);
+  const n = await none.call("dsm", { action: "functions", path: "prog" });
+  assert.match(n.text, /no Binary Ninja module under nowhere/);
+
+  const ida = server(t, [], {
+    settings: { ida: { python: "./fake/python" }, disassembler: { backend: "ida" } },
+  });
+  built(ida);
+  standIn(
+    join(ida.src, "fake"),
+    "python",
+    'PYTHONPATH="$(cd "$(dirname "$0")" && pwd)/lib" exec python3 "$@"',
+  );
+  const lib = join(ida.src, "fake/lib");
+  mkdirSync(lib);
+  writeFileSync(
+    join(lib, "idapro.py"),
+    "def open_database(path, auto): pass\ndef close_database(save): pass\n",
+  );
+  writeFileSync(join(lib, "idaapi.py"), "BADADDR = -1\ndef auto_wait(): pass\n");
+  writeFileSync(join(lib, "idautils.py"), "def Functions(): return [0x40]\n");
+  writeFileSync(join(lib, "idc.py"), "def get_func_name(f): return 'from_library'\n");
+  writeFileSync(join(lib, "ida_hexrays.py"), "");
+  writeFileSync(join(lib, "ida_funcs.py"), "");
+  const i = await ida.call("dsm", { action: "functions", path: "prog" });
+  assert.equal(i.text.trim(), "0x40  from_library", i.text);
 });

@@ -463,6 +463,27 @@ priv fn beating(folder: str) -> bool needs { Machine } {
     match seen { .Ok(m) => std.sys.Clock.wall().ns - m.modified.ns < 3_000_000_000, .Err(_) => false }
 }
 
+/// Ends the workers used longest ago, so that with the one of `id` at most
+/// `most` databases are held open.
+priv fn make_room(id: str, most: u64) needs { Machine } fails { Failed } {
+    let base = std.path.parent(store(id)?) ?? return
+    let listed = try std.sys.Fs.list(base)
+    let .Ok(found) = listed else { return }
+    let open: Vec<(i64, str)> = []
+    for d in found {
+        let folder = std.path.join(std.path.join(base, d.name), "worker")
+        if d.name == id || !beating(folder) || (std.sys.Fs.exists(std.path.join(folder, "stop")) ?? false) { continue }
+        let used = try std.sys.Fs.stat(std.path.join(folder, "used"))
+        open.push((match used { .Ok(m) => m.modified.ns, .Err(_) => 0 }, d.name.clone()))
+    }
+    while open.len() >= std.num.max(most, 1) {
+        let oldest: u64 = 0
+        for k in 1..open.len() { if open[k].0 < open[oldest].0 { oldest = k } }
+        stop_worker(open[oldest].1)?
+        let _ = try open.remove(oldest)
+    }
+}
+
 /// Starts the Python that stays with a database, unless it is there. It runs
 /// inside the limits: it reads the project and writes only its own folder.
 priv fn Shop.start_worker(s: Shop, id: str, program: str) -> str needs { Machine } fails { Failed } {
@@ -472,11 +493,12 @@ priv fn Shop.start_worker(s: Shop, id: str, program: str) -> str needs { Machine
     let backend = s.dsm_backend()?
     let headless = s.ghidra()?
     let ghidra = if headless.is_empty() { "" } else { std.path.parent(std.path.parent(headless) ?? "") ?? "" }
-    let own = if ghidra.is_empty() { "" } else { set.word("", "ghidra", "python", "") }
+    let own = if ghidra.is_empty() { "" } else { s.from_root(set.word("", "ghidra", "python", "")) }
     // Binary Ninja's own Python may keep its module where `-I` hides it.
-    let python: Vec<str> = if backend == "binja" { [set.word("", "binja", "python", "python3")] } else { [if own.is_empty() { "python3" } else { own.clone() }, "-I"] }
-    let kind = "$backend $ghidra $own"
+    let python: Vec<str> = if backend == "binja" { s.binja_python()? } else { [if own.is_empty() { "python3" } else { own.clone() }, "-I"] }
+    let kind = "$backend $ghidra ${std.text.join(python, " ")}"
     if beating(folder) && !(std.sys.Fs.exists(std.path.join(folder, "stop")) ?? false) && (file_text(std.path.join(folder, "backend")) ?? "") == kind { return folder }
+    make_room(id, set.number(-1.0, "disassembler", "maxOpen", 4.0).to_u64())?
     try {
         std.sys.Fs.make_dir_all(folder)?
         for name in ["stop", "alive"] { let _ = try std.sys.Fs.remove(std.path.join(folder, name)) }
@@ -496,7 +518,7 @@ priv fn Shop.start_worker(s: Shop, id: str, program: str) -> str needs { Machine
     } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot start the worker: ${kind.message()}" }, Failed { why } => fail Failed { why } }
     let until = std.sys.Clock.wall().ns + 15_000_000_000
     while !beating(folder) {
-        if std.sys.Clock.wall().ns > until || Halt.asked() { fail Failed { why: "the worker did not start; is ${python[0]} installed?" } }
+        if std.sys.Clock.wall().ns > until || Halt.asked() { fail Failed { why: "the worker did not start; is Python installed? (${std.text.join(python, " ")})" } }
         std.sys.Clock.sleep(std.time.millis(20))
     }
     folder
@@ -507,6 +529,7 @@ priv fn ask_worker(id: str, folder: str, mut ask: ExecAsk) -> ExecAnswer needs {
     ask.n = std.sys.Clock.wall().ns
     let number = ask.n
     try {
+        std.sys.Fs.write_atomic(std.path.join(folder, "used"), "")?
         std.sys.Fs.write_atomic(std.path.join(folder, "req-$number.new"), std.json.encode(ask))?
         std.sys.Fs.rename(std.path.join(folder, "req-$number.new"), std.path.join(folder, "req-$number.json"))?
     } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write: ${kind.message()}" } }
