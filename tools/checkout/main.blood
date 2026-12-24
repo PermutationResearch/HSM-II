@@ -119,8 +119,16 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
         },
         .Names { kind } => for n in p.names(kind)? { say(n)? },
         .Update { check } => p.update(check)?,
-        .Serve { action, memory, write_memory, listen, allow, proto, idle_exit } => {
-            if idle_exit is .Some(after) { p.keep_idle_exit(after)? }
+        .Serve { action, memory, write_memory, listen, allow, proto, idle_exit, fsync, atime, allow_other, blob_cache, nfs_io_size, nfs_nointr, nfs_xattrs } => {
+            let given: Vec<(str, str)> = []
+            for (key, on) in [("fsync", fsync), ("atime", atime), ("allow_other", allow_other), ("nfs_nointr", nfs_nointr), ("nfs_xattrs", nfs_xattrs)] {
+                if on { given.push((key.clone(), "true")) }
+            }
+            if idle_exit is .Some(v) { given.push(("idle_exit", v.clone())) }
+            if blob_cache is .Some(v) { given.push(("blob_cache", v.clone())) }
+            if nfs_io_size is .Some(v) { given.push(("nfs_io_size", v.clone())) }
+            if action == "start" || action == "restart" { p.keep_options(given)? }
+            else if action != "run" && !given.is_empty() { fail Refused { why: "these options go with serve start or restart" } }
             if proto is .Some(chosen) { p.default_proto(chosen)? }
             if listen is .Some(at) {
                 if action != "start" && action != "restart" && action != "run" { fail Refused { why: "--listen goes with serve start or restart" } }

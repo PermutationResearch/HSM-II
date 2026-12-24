@@ -576,6 +576,7 @@ priv fn Share.file_op(mut s: Share, mut x: Export, mut c: Compound, op: u32, bef
             x.own(path, mut s.cache)?
             let owned = x.find(path) ?? return STALE_4
             write_file(owned, at, data.view_of(), .None)?
+            if s.fsync { sync_disk(owned.disk)? }
             s.changed(x, who, e, id)
             put_u32(mut out, data.len().to_u32())
             // It is written before we answer.
@@ -586,6 +587,7 @@ priv fn Share.file_op(mut s: Share, mut x: Export, mut c: Compound, op: u32, bef
         5 => {
             let _ = a.u64()?
             let _ = a.u32()?
+            if s.fsync && n.kind == FILE && !n.disk.is_empty() { sync_disk(n.disk)? }
             put_u64(mut out, s.verifier)
         },
         // SETATTR

@@ -69,8 +69,8 @@ pub struct Settings {
     pub stale_purge: Option<str> = .None
     /// `frozen` copies `local` paths into a mounted checkout as it opens.
     pub local: Option<str> = .None
-    /// How long the server stays with no checkout; 0 is for good.
-    pub idle_exit: Option<str> = .None
+    /// The server's settings, which `serve start` can also give: see `SERVED`.
+    pub served: Map<str, str> = Map.new()
     /// `false` leaves the folder's repository without a remote per checkout.
     pub git_remotes: Option<str> = .None
     /// `true` has the folder's Git hooks run in its checkouts.
@@ -114,7 +114,11 @@ pub fn settings(home: str) -> Settings needs { Disk } fails { Refused } {
             set.local = .Some(value)
             continue
         }
-        if key == "idle_exit" { set.idle_exit = .Some(value); continue }
+        if served_key(key) {
+            check_served(key, value)?
+            set.served.insert(key.clone(), value.clone())
+            continue
+        }
         if key == "stale_purge" { set.stale_purge = .Some(value); continue }
         if key == "memory" { set.memory = .Some(value); continue }
         if key == "write_memory" { set.write_memory = .Some(value); continue }
@@ -150,4 +154,20 @@ pub fn prefers_copy(dir: str) -> bool needs { Disk } fails { Refused } {
     let home = std.sys.Env.var("HOME") ?? fail Refused { why: "HOME is not set" }
     let set = settings(home)?.open ?? return false
     set == "copy"
+}
+
+/// Whether `key` is one that the server, or what it mounts, goes by.
+pub fn served_key(key: str) -> bool {
+    key == "idle_exit" || key == "fsync" || key == "atime" || key == "allow_other" || key == "blob_cache" || key == "nfs_io_size" || key == "nfs_nointr" || key == "nfs_xattrs" || key == "proto"
+}
+
+pub fn check_served(key: str, value: str) fails { Refused } {
+    if key == "proto" && value != "nfs" && value != "fuse" && value != "smb" { fail Refused { why: "proto is nfs, fuse or smb, not $value" } }
+    if key == "blob_cache" { let _ = size_of(value)? }
+    if (key == "fsync" || key == "atime" || key == "allow_other" || key == "nfs_nointr" || key == "nfs_xattrs") && value != "true" && value != "false" { fail Refused { why: "$key is `true` or `false`" } }
+    if key == "nfs_io_size" {
+        // A power of two from 4K to 1M; 0 is ours.
+        let size = size_of(value)?
+        if size != 0 && (size < 4096 || size > 1048576 || size & (size - 1) != 0) { fail Refused { why: "nfs_io_size is a power of two from 4K to 1M, not $value" } }
+    }
 }

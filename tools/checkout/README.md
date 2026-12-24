@@ -250,6 +250,23 @@ had mounted is mounted again, until `unmount` or `rm` says otherwise, and a file
 that was open is then lost. FUSE mounts and `smb` end with their server either
 way. `serve.test.mjs` passes this with the NFS clients of Linux and of macOS.
 
+`serve start` and `restart` take the daemon settings of `ovnfs`; each is also a
+line of the settings file and, but for `proto`, `CHECKOUTS_` and its name in
+the environment. What one `start` or `restart` is given holds until the next.
+
+    --fsync                 what a mount asks to have safe reaches the disk
+    --atime                 mounts update access times; they are `noatime` else
+    --allow-other           FUSE: other users may use the mount, where
+                            `/etc/fuse.conf` has `user_allow_other`
+    --blob-cache SIZE       most kept in memory of what was read (`--memory`)
+    --write-memory SIZE     small writes held in memory (`ovnfs`'s `--memory`)
+    --nfs-io-size SIZE      bytes in one NFS read or write, 4K to 1M
+    --nfs-nointr            macOS: `hard,nointr` mounts
+    --nfs-xattrs            keep `._` files on disk, which is always done here
+
+Unlike ovnfs, `memory` is what was read and `write_memory` what was written, the
+sizes are 256M and 0 unless set, and a transfer is 512K.
+
 The server, its watcher and the links kept for `send` end by themselves within
 about 10 s of their state folder being removed, and are not started again. A
 mount it served answers errors until you unmount it.

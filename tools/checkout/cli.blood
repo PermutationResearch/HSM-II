@@ -470,6 +470,20 @@ pub enum Command {
         proto: Option<str>,
         @cli.Command(help: "For start and restart: end after this long with no checkout, 10m unless said; 0 never", value_name: "TIME")
         idle_exit: Option<str>,
+        @cli.Command(help: "For start and restart: reach the disk when a mount asks for files to be safe")
+        fsync: bool,
+        @cli.Command(help: "For start and restart: let mounts update access times")
+        atime: bool,
+        @cli.Command(help: "For start and restart: with FUSE, let other users use the mounts")
+        allow_other: bool,
+        @cli.Command(help: "For start and restart: the same as --memory", value_name: "SIZE")
+        blob_cache: Option<str>,
+        @cli.Command(help: "For start and restart: bytes in one NFS read or write, 4K to 1M", value_name: "SIZE")
+        nfs_io_size: Option<str>,
+        @cli.Command(help: "For start and restart: on a Mac, mounts that cannot be interrupted")
+        nfs_nointr: bool,
+        @cli.Command(help: "For start and restart: keep `._` files on disk, as is always done")
+        nfs_xattrs: bool,
     },
     /// `serve status`.
     Status,

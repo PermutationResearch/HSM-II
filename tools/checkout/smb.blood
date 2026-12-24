@@ -58,6 +58,8 @@ priv struct Client {
 struct Smb {
     pub x: Export
     pub cache: Cache
+    /// Whether FLUSH makes a file reach the disk.
+    pub fsync: bool
     pub password: str
     /// The share's name.
     pub share: str
@@ -626,8 +628,14 @@ priv fn Smb.request(mut s: Smb, mut c: Client, message: [u8], mut chain: Chain, 
     match command {
         // LOGOFF and TREE_DISCONNECT close what was open.
         2 | 4 => { if !s.close_all(mut c) { return IO_ERROR }; add16(mut out, 4); add16(mut out, 0) },
-        // ECHO, FLUSH
-        7 | 13 => { add16(mut out, 4); add16(mut out, 0) },
+        // FLUSH, ECHO
+        7 | 13 => {
+            if command == 7 && s.fsync {
+                if c.opens.get_view(named_handle(body, 8, chain)) is .Some(h) && s.node(h.path) is .Some(n) && n.kind == FILE && !n.disk.is_empty() { sync_disk(n.disk)? }
+            }
+            add16(mut out, 4)
+            add16(mut out, 0)
+        },
         // TREE_CONNECT
         3 => {
             if body.len() < 8 { return BAD_PARAMETER }
@@ -1016,7 +1024,7 @@ pub fn Places.smb(p: Places, what: str, listen: str, wanted: Option<str>) needs 
     let cache_dir = std.path.join(dir, "smb-${Mac.getpid()}")
     folder(cache_dir)?
     defer { let _ = try std.sys.Fs.remove_tree(cache_dir) }
-    let s = Smb { x, cache: Cache { blobs: Map.new(), bytes: 0, limit: p.memory, dir: cache_dir.clone(), held: Unwritten.none(0) }, password: random_name()?, share: what.replace(":", "-"), locks: [], waiting: [], watches: Map.new(), looked: now_ns(), done: [] }
+    let s = Smb { x, fsync: p.turned_on("fsync")?, cache: Cache { blobs: Map.new(), bytes: 0, limit: p.memory, dir: cache_dir.clone(), held: Unwritten.none(0) }, password: random_name()?, share: what.replace(":", "-"), locks: [], waiting: [], watches: Map.new(), looked: now_ns(), done: [] }
     let tcp = std.sys.Net.listen(address(listen)?, std.sys.ListenOptions {})?
     defer std.sys.Net.close_quiet(move tcp)
     let port = std.sys.Net.local_port(tcp)?

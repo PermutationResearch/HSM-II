@@ -232,10 +232,11 @@ priv fn mount_here(p: Places, line: str, mut poll: std.sys.Poller, mut devices: 
     try {
         let x = p.export(words[1])?
         x.read_only = words[1].starts_with("snap:")
-        let dev = mount_fuse(words[2], words[1], x.closed())?
+        let more = "${if p.turned_on("atime")? { "" } else { ",noatime" }}${if p.turned_on("allow_other")? { ",allow_other" } else { "" }}"
+        let dev = mount_fuse(words[2], words[1], x.closed(), more)?
         let fd = std.os.into_raw(move dev)
         std.sys.Poll.register(mut poll, fd, std.sys.Token { raw: fd.to_i64().to_u64() }, std.sys.Interest.of(.Readable))?
-        devices.insert(fd, Fused { dev: fd, x, listings: Map.new(), inbox: std.bytes.Bytes.new(), uid: Mac.getuid(), gid: Mac.getgid() })
+        devices.insert(fd, Fused { dev: fd, x, listings: Map.new(), inbox: std.bytes.Bytes.new(), uid: Mac.getuid(), gid: Mac.getgid(), fsync: p.turned_on("fsync")? })
         "ok"
     } catch {
         Refused { why, .. } => why.clone(),
@@ -305,6 +306,7 @@ pub fn Places.serve(p: Places, limit: u64) needs { Disk, std.sys.Poll, std.sys.S
         exports: Map.new(), next: 0, nonce: if taken_up { match before { .Some(b) => b.nonce, .None => 0 } } else { random_u64()? }, verifier: random_u64()?, live: live.clone(), uid: Mac.getuid(), gid: Mac.getgid(),
         cache: Cache { blobs: Map.new(), bytes: 0, limit, dir: std.path.join(dir, "cache"), held: Unwritten.none(p.write_memory) },
         tickets: std.path.join(dir, "tickets"), state: p.state.clone(),
+        fsync: p.turned_on("fsync")?,
         v4: V4.new((random_u64()? % 4294967296).to_u32(), now_ns()),
     }
     if taken_up {

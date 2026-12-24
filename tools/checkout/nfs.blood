@@ -16,6 +16,8 @@ pub struct Share {
     pub uid: u32
     pub gid: u32
     pub cache: Cache
+    /// Whether what a client wants safe is made to reach the disk.
+    pub fsync: bool
     /// Where one-time mount tickets are left.
     pub tickets: str
     pub state: str
@@ -334,6 +336,7 @@ priv fn Share.run_call(mut s: Share, mut x: Export, e: u32, proc: u32, path: str
             if !held {
                 s.cache.held.flush(n.disk)
                 write_file(n, at, data.view_of(), .None)?
+                if now && s.fsync { sync_disk(n.disk)? }
             }
             put_u32(mut out, 0)
             put_bool(mut out, false)
@@ -481,6 +484,8 @@ priv fn Share.run_call(mut s: Share, mut x: Export, e: u32, proc: u32, path: str
             put_bool(mut out, true)
         },
         21 => {
+            // What was held is written out already, before this was called.
+            if s.fsync && x.find(path) is .Some(n) && n.kind == FILE && !n.disk.is_empty() { sync_disk(n.disk)? }
             put_u32(mut out, 0)
             put_wcc(mut out, s, mut x, e, path)
             put_u64(mut out, s.verifier)
