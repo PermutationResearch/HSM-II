@@ -66,6 +66,7 @@ function lab(t, settings = {}) {
   const env = {
     PATH: process.env.PATH,
     HOME: homedir(),
+    AGENT_KEYCHAIN: process.env.AGENT_KEYCHAIN,
     AGENT_CONFIG: join(root, "config"),
     AGENT_STATE: join(root, "state"),
     STAND_KEY: "given",

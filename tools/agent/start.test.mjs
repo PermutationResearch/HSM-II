@@ -16,6 +16,7 @@ import {
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
+import "./keychain-bench.mjs";
 
 const BIN = process.env.AGENT_BIN ?? resolve(import.meta.dirname, "agent");
 

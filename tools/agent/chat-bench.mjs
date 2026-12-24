@@ -14,6 +14,7 @@ import { createServer } from "node:http";
 import { once } from "node:events";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import "./keychain-bench.mjs";
 
 export const BIN = process.env.AGENT_BIN ?? resolve(import.meta.dirname, "agent");
 
