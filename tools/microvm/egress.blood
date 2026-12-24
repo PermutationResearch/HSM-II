@@ -114,6 +114,10 @@ priv fn through(fd: i32, u: Upstream, ip: u32, port: u16) -> bool needs { std.sy
 /// A connection the rules allow, or why not.
 priv fn dial(p: Policy, host: str, port: u16) -> (i32, str) needs { std.sys.Net, std.sys.Dns, std.sys.Env, Machine } {
     let .Some(ip) = address_of(host) else { return (-1i32, "502 the name $host has no address") }
+    dial_at(p, host, ip, port)
+}
+
+priv fn dial_at(p: Policy, host: str, ip: u32, port: u16) -> (i32, str) needs { std.sys.Net, std.sys.Dns, std.sys.Env, Machine } {
     if !may_go(p, host, ip) { return (-1i32, "403 the network rules do not allow $host") }
     if p.egressProxy is .Some(u) {
         // The proxy itself may be anywhere the operator put it; a team's may not
@@ -291,6 +295,67 @@ priv fn ruled(p: Policy, name: str, t: Target, method: str, lines: Vec<str>, bod
     out.stdout.clone()
 }
 
+/// Whether all is shut but what is named, so that only those names are looked up.
+priv fn closed(p: Policy) -> bool { !may_go(p, "", 1u32 << 24u32) }
+
+/// The answer to a name lookup (RFC 1035) of a program that goes by the routes,
+/// and the addresses it gives, which are remembered under the name: the rules
+/// then know what a connection to them is for. Private ones are left out.
+priv fn lookup(p: Policy, asked: [u8], mut names: std.Map<str, Vec<str>>) -> Vec<u8> needs { std.sys.Dns } {
+    if asked.len() < 17u64 || asked[4] != 0u8 || asked[5] != 1u8 { return [] }
+    let at = 12u64
+    let name = ""
+    while at < asked.len() && asked[at] != 0u8 {
+        let n = asked[at].to_u64()
+        if n > 63u64 || at + 1u64 + n >= asked.len() { return [] }
+        if !name.is_empty() { name = "$name." }
+        name = "$name${std.text.from_utf8_lossy(asked[at + 1u64..at + 1u64 + n])}"
+        at += 1u64 + n
+    }
+    let end = at + 5u64
+    if at >= asked.len() || end > asked.len() || name.is_empty() || name.len() > 253u64 { return [] }
+    name = std.text.lower(name)
+    let kind = asked[at + 1u64].to_u64() * 256u64 + asked[at + 2u64].to_u64()
+    let named = false
+    for e in p.allowOut { if name_fits(e, name) { named = true } }
+    let found: Vec<u32> = []
+    let none = closed(p) && !named
+    if !none {
+        let looked = try std.sys.Dns.resolve(name)
+        if looked is .Ok(all) {
+            for a in all { if v4_of(a) is .Some(ip) { if !private(ip) && !found.contains(ip) && found.len() < 8u64 { found.push(ip) } } }
+        }
+        none = found.is_empty()
+    }
+    for ip in found {
+        let known = names.get("$ip") ?? []
+        if !known.contains(name) { known.push(name.clone()); names.insert("$ip", known) }
+    }
+    // Only IPv4 addresses are given; a name that has one has no other kind.
+    let count: u8 = if kind == 1u64 { found.len().to_u8() } else { 0u8 }
+    let out: Vec<u8> = [asked[0], asked[1], 129u8, if none { 131u8 } else { 128u8 }, 0u8, 1u8, 0u8, count, 0u8, 0u8, 0u8, 0u8]
+    out.push_bytes(asked[12u64..end])
+    if count == 0u8 { return out }
+    for ip in found {
+        for b in [192u8, 12u8, 0u8, 1u8, 0u8, 1u8, 0u8, 0u8, 0u8, 30u8, 0u8, 4u8] { out.push(b) }
+        for shift in [24u32, 16u32, 8u32, 0u32] { out.push(((ip >> shift) & 255u32).to_u8()) }
+    }
+    out
+}
+
+/// A connection made by the routes, to an address: it is allowed if the address
+/// is, or one of the names that were looked up for it.
+priv fn routed(dir: str, me: str, ip: u32, port: u16, names: std.Map<str, Vec<str>>) -> (i32, str) needs { Out } {
+    let p = policy_in(dir)
+    let host = std.sys.Ipv4Addr.text(std.sys.Ipv4Addr.from_bits(ip))
+    for n in names.get("$ip") ?? [] {
+        if !may_go(p, n, ip) { continue }
+        host = n.clone()
+        if port == 443u16 && !rule_name(p, n).is_empty() { return opened(dir, me, p, n) }
+    }
+    dial_at(p, host, ip, port)
+}
+
 /// Runs beside a machine with network rules until the machine stops.
 pub fn egress(name: str, me: str) needs { Out } fails { Refused, std.sys.IoError } {
     let dir = named(machines(), name)?
@@ -310,6 +375,8 @@ pub fn egress(name: str, me: str) needs { Out } fails { Refused, std.sys.IoError
     // What the machine is still to get.
     let back = std.bytes.Bytes.new()
     let ways: Vec<Way> = []
+    // The names that were looked up, by address.
+    let names: std.Map<str, Vec<str>> = std.Map.new()
     while !cmd.over {
         while next_piece(mut cmd)? is .Some(f) { if f.kind == OUT { came.push_bytes(f.body.view_of()) } }
         while came.len() >= 5u64 {
@@ -317,7 +384,7 @@ pub fn egress(name: str, me: str) needs { Out } fails { Refused, std.sys.IoError
             let id = h[1].to_u64() | (h[2].to_u64() << 8)
             let n = h[3].to_u64() | (h[4].to_u64() << 8)
             if came.len() < 5u64 + n { break }
-            heard(dir, me, mut ways, mut back, h[0], id, came.view_of()[5u64..5u64 + n])
+            heard(dir, me, mut ways, mut back, mut names, h[0], id, came.view_of()[5u64..5u64 + n])
             came.consume(5u64 + n)
         }
         while !back.is_empty() && cmd.ahead < AHEAD - 65_536 {
@@ -347,8 +414,21 @@ pub fn egress(name: str, me: str) needs { Out } fails { Refused, std.sys.IoError
     for w in ways { close_raw(w.out) }
 }
 
-/// One piece from the machine: `o` a new connection, `d` bytes, `c` its end.
-priv fn heard(dir: str, me: str, mut ways: Vec<Way>, mut back: std.bytes.Bytes, kind: u8, id: u64, body: [u8]) needs { Out } {
+/// One piece from the machine: `o` a new connection, `d` bytes, `c` its end,
+/// `t` a connection made by the routes, `q` a name lookup.
+priv fn heard(dir: str, me: str, mut ways: Vec<Way>, mut back: std.bytes.Bytes, mut names: std.Map<str, Vec<str>>, kind: u8, id: u64, body: [u8]) needs { Out } {
+    if kind == 113u8 {
+        let answer = lookup(policy_in(dir), body, mut names)
+        if !answer.is_empty() { back.push_bytes(piece(114u8, id, answer.view_of()).view_of()) }
+        return
+    }
+    if kind == 116u8 {
+        if body.len() != 6u64 || ways.len() >= WAYS { back.push_bytes(piece(99u8, id, []).view_of()); return }
+        let ip = (body[0].to_u32() << 24u32) | (body[1].to_u32() << 16u32) | (body[2].to_u32() << 8u32) | body[3].to_u32()
+        let (fd, _) = routed(dir, me, ip, (body[4].to_u16() << 8u16) | body[5].to_u16(), names)
+        if fd < 0i32 { back.push_bytes(piece(99u8, id, []).view_of()) } else { ways.push(Way { id, out: fd }) }
+        return
+    }
     if kind == 111u8 {
         if ways.len() < WAYS { ways.push(Way { id }) }
         return

@@ -169,10 +169,11 @@ has the internet through the proxy described below.
 
 ### Network rules and secrets
 
-No sandbox has a network device, whether it is made with rules or not.
-Programs in it reach the outside only through the proxy at `127.0.0.1:3128`,
-which the usual `HTTP_PROXY` variables name, and a process on the Mac decides
-about each connection:
+No sandbox has a network device, whether it is made with rules or not. A
+process on the Mac decides about each connection. Programs that read
+`HTTP_PROXY` use the proxy at `127.0.0.1:3128`; for those that do not, the
+routes lead to a `tun` device in the machine (`198.18.0.1`), which gives their
+TCP connections to the same process and has their names looked up on the Mac.
 
 - the Mac, its network and other private addresses are always shut;
 - `allowOut` (addresses, blocks, names, `*.name`) goes before `denyOut`
@@ -182,13 +183,18 @@ about each connection:
 
 What this enforces: root in a sandbox cannot get round it, as there is no other
 way out; a sandbox reaches neither the Mac nor its local network, and builds and
-their start commands run through the server are held the same way. What it does
-not do: a program that ignores the proxy variables (and `sudo`, which drops them
-unless told to keep them) has no network at all; only TCP by HTTP or CONNECT
-gets through, so no UDP, ping or name lookups inside; addresses are IPv4; and an
-address of the Mac that is not a private one, if it has such, counts as the
-internet. Machines started from the command line with `--net` have a network of
-their own, which no rule reaches.
+their start commands run through the server are held the same way.
+
+What does not work, with or without the proxy variables: UDP other than name
+lookups (no QUIC, NTP or VPN), ping, IPv6, and lookups other than for IPv4
+addresses (no MX, SRV or TXT). Without the proxy variables, also: a refused
+connection is closed rather than told why; header rules hold for HTTPS on port
+443 only; a name is allowed only if it was looked up inside the sandbox; when
+all is shut by `denyOut`, only the names in `allowOut` are looked up, so a name
+cannot be allowed through an address block alone; and a connection that has been
+idle may be cut after 4096 newer ones. An address of the Mac that is not a
+private one, if it has such, counts as the internet. Machines started from the
+command line with `--net` have a network of their own, which no rule reaches.
 
 Header `rules` add headers to requests for a domain, over `https://` and
 `http://` alike; an `http://` request to such a domain goes on over HTTPS, so

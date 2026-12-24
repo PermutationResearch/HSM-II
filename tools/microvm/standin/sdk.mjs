@@ -180,10 +180,28 @@ await step("network rules, a change of them, and a secret added on the way out",
     );
     assert.equal(got.stdout, "403", inside);
   }
-  // Past the proxy there is nothing: the sandbox has no network device.
-  assert.equal(await status(box, "--noproxy '*' https://1.1.1.1"), "000 000");
+  // A program that ignores the proxy goes out by the routes, under the same
+  // rules. Its names are looked up on the way.
+  const direct = (url) => status(box, `--noproxy '*' ${url}`);
+  assert.equal(await direct("https://example.com"), "200 000");
+  assert.match(await direct("https://1.1.1.1"), /^(200|301) 000$/);
+  assert.equal(await direct("http://192.168.0.1/"), "000 000");
+  assert.equal(await direct("http://10.0.0.1/"), "000 000");
+  // A name of this computer is not found.
+  const local = await box.commands.run("getent ahostsv4 localhost.localdomain.test || echo none");
+  assert.equal(local.stdout, "none\n");
+  const direct_dns = await box.commands.run(
+    "python3 -c \"import socket; print(socket.gethostbyname('example.com'))\"; grep nameserver /etc/resolv.conf",
+  );
+  assert.match(direct_dns.stdout, /^\d+\.\d+\.\d+\.\d+\nnameserver 198\.18\.0\.2\n$/);
   await box.updateNetwork({ denyOut: ["0.0.0.0/0"] });
   assert.equal(await status(box, "https://example.com"), "000 403");
+  assert.equal(await direct("https://example.com"), "000 000");
+  assert.equal(await direct("https://1.1.1.1"), "000 000");
+  // All shut but a name: that one is looked up and reached, and no other.
+  await box.updateNetwork({ denyOut: ["0.0.0.0/0"], allowOut: ["example.com"] });
+  assert.equal(await direct("https://example.com"), "200 000");
+  assert.equal(await direct("https://example.org"), "000 000");
   await box.updateNetwork({});
   assert.ok(await Secret.destroy("api-token"));
 });

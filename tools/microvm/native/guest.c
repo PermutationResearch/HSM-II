@@ -147,11 +147,21 @@ static void bring_up(const char *name) {
   close(s);
 }
 
-static void address(int s, int what, const byte *ip) {
-  struct request r = {"eth0"};
+static void address(int s, const char *device, int what, const byte *ip) {
+  struct request r = {{0}};
+  memcpy(r.name, device, strlen(device));
   r.u.at.family = 2;
   memcpy(r.u.at.ip, ip, 4);
   ioctl(s, what, &r);
+}
+
+static void default_route(int s, const byte *gate) {
+  struct { unsigned long pad; byte to[16], gate[16], mask[16]; unsigned short flags; short pad2; unsigned long pad3[4]; } way;
+  memset(&way, 0, sizeof way);
+  way.to[0] = way.gate[0] = way.mask[0] = 2;
+  memcpy(way.gate + 4, gate, 4);
+  way.flags = 3;
+  ioctl(s, 0x890b, &way);
 }
 
 static const byte *option(const byte *m, int which) {
@@ -215,16 +225,9 @@ static int join_network(void) {
   bind(s, me, 16);
   if (!ask_address(s, mac, 1, 0, 0, offer) || !option(offer, 54)) { close(s); return -1; }
   if (!ask_address(s, mac, 3, offer + 16, option(offer, 54), leave)) { close(s); return -1; }
-  address(s, 0x8916, leave + 16);
-  if (option(leave, 1)) address(s, 0x891c, option(leave, 1));
-  if (option(leave, 3)) {
-    struct { unsigned long pad; byte to[16], gate[16], mask[16]; unsigned short flags; short pad2; unsigned long pad3[4]; } way;
-    memset(&way, 0, sizeof way);
-    way.to[0] = way.gate[0] = way.mask[0] = 2;
-    memcpy(way.gate + 4, option(leave, 3), 4);
-    way.flags = 3;
-    ioctl(s, 0x890b, &way);
-  }
+  address(s, "eth0", 0x8916, leave + 16);
+  if (option(leave, 1)) address(s, "eth0", 0x891c, option(leave, 1));
+  if (option(leave, 3)) default_route(s, option(leave, 3));
   close(s);
   if (option(leave, 6)) {
     char text[40] = "nameserver ";
@@ -586,10 +589,136 @@ static void put_piece(char kind, int id, const char *body, int n) {
   whole(1, body, n);
 }
 
+// A program that ignores the proxy variables goes by the routes instead. They
+// lead to a device of ours (tun), where its packets are given other addresses
+// and handed back, so that the kernel's own TCP ends at a listener here; name
+// lookups are taken from there too. The host decides as it does for the proxy.
+// The addresses are of a block that is kept for tests and used by no one.
+static const byte OURS[4] = {198, 18, 0, 1}, THEIRS[4] = {198, 18, 0, 2};
+enum { TAKEN = 3129, FIRST_PORT = 20000, KEPT = 4096, ASKING = 64 };
+// Where each connection was going: at its number, the program's port and the
+// address and port it asked for.
+static struct { byte to[4]; unsigned short from, port; } went[KEPT];
+static struct { byte from[4], to[4]; unsigned short port; } asked[ASKING];
+
+static unsigned short checked(const byte *p, int n, unsigned long sum) {
+  for (int i = 0; i + 1 < n; i += 2) sum += p[i] << 8 | p[i + 1];
+  if (n & 1) sum += p[n - 1] << 8;
+  while (sum >> 16) sum = (sum & 0xffff) + (sum >> 16);
+  return ~sum;
+}
+
+static void store(byte *at, unsigned v) { at[0] = v >> 8, at[1] = v; }
+
+static void ip_sum(byte *p) {
+  store(p + 10, 0);
+  store(p + 10, checked(p, (p[0] & 15) * 4, 0));
+}
+
+static int same(const byte *a, const byte *b) { return a[0] == b[0] && a[1] == b[1] && a[2] == b[2] && a[3] == b[3]; }
+
+// One packet from the device: a lookup goes to the host, and TCP is turned
+// round with other addresses.
+static void packet(int tun, byte *p, int n) {
+  static int newest;
+  if (n < 28 || p[0] >> 4 != 4) return;
+  int head = (p[0] & 15) * 4;
+  byte *t = p + head;
+  unsigned from = t[0] << 8 | t[1], to = t[2] << 8 | t[3];
+  if (p[9] == 17 && to == 53 && n > head + 8) {
+    static int slot;
+    slot = (slot + 1) % ASKING;
+    memcpy(asked[slot].from, p + 12, 4), memcpy(asked[slot].to, p + 16, 4), asked[slot].port = from;
+    put_piece('q', slot + 1, (char *)t + 8, n - head - 8);
+    return;
+  }
+  if (p[9] != 6 || n < head + 20) return;
+  if (from == TAKEN && same(p + 16, THEIRS)) { // our listener answers
+    unsigned at = to - FIRST_PORT;
+    if (at >= KEPT) return;
+    memcpy(p + 12, went[at].to, 4), memcpy(p + 16, OURS, 4);
+    store(t, went[at].port), store(t + 2, went[at].from);
+  } else {
+    int at = 0;
+    while (at < KEPT && !(went[at].from == from && went[at].port == to && same(went[at].to, p + 16))) at++;
+    if (at == KEPT) {
+      if (!(t[13] & 2)) return; // not the start of a connection
+      at = newest = (newest + 1) % KEPT;
+      went[at].from = from, went[at].port = to, memcpy(went[at].to, p + 16, 4);
+    }
+    memcpy(p + 12, THEIRS, 4), memcpy(p + 16, OURS, 4);
+    store(t, FIRST_PORT + at), store(t + 2, TAKEN);
+  }
+  ip_sum(p);
+  int size = n - head;
+  unsigned long sum = 6 + size;
+  for (int i = 12; i < 20; i += 2) sum += p[i] << 8 | p[i + 1];
+  store(t + 16, 0);
+  store(t + 16, checked(t, size, sum));
+  whole(tun, (char *)p, n);
+}
+
+// The host's answer to a lookup, as a packet from where it was asked.
+static void looked_up(int tun, int slot, const char *answer, int n) {
+  static byte p[28 + 4096];
+  if (slot < 0 || slot >= ASKING || n > 4096) return;
+  memset(p, 0, 28);
+  p[0] = 0x45, p[8] = 64, p[9] = 17;
+  store(p + 2, 28 + n);
+  memcpy(p + 12, asked[slot].to, 4), memcpy(p + 16, asked[slot].from, 4);
+  store(p + 20, 53), store(p + 22, asked[slot].port), store(p + 24, 8 + n); // no checksum
+  memcpy(p + 28, answer, n);
+  ip_sum(p);
+  whole(tun, (char *)p, 28 + n);
+}
+
+// Names are looked up at the device's far side.
+static void name_server(void) {
+  static const char text[] = "nameserver 198.18.0.2\n";
+  mkdir("/etc", 0755);
+#ifdef STANDIN
+  const char *at = "/tmp/microvm-resolv.conf"; // the file of this computer stays
+#else
+  const char *at = "/etc/resolv.conf";
+  unlink(at);
+#endif
+  int f = open(at, WRONLY | CREATE | CLOEXEC, 0644);
+  write(f, text, sizeof text - 1);
+  close(f);
+#ifdef STANDIN
+  mount(at, "/etc/resolv.conf", 0, 4096 /* bind */, 0);
+#endif
+}
+
+// The device and its listener, or -1 for both: then only the proxy is there.
+static void by_the_routes(int *tun, int *door) {
+  struct { char name[16]; short flags; byte rest[22]; } made = {"mv0", 0x1001 /* TUN, no prefix */, {0}};
+  struct request r = {"mv0"};
+  static const byte mask[4] = {255, 255, 255, 0};
+  *tun = open("/dev/net/tun", RDWR | CLOEXEC);
+  *door = -1;
+  if (*tun < 0 || ioctl(*tun, 0x400454ca, &made)) return;
+  int s = socket(2, 2 | CLOEXEC, 0);
+  address(s, "mv0", 0x8916, OURS);
+  address(s, "mv0", 0x891c, mask);
+  r.u.at.family = 0, memcpy(r.u.raw, "\x20\x80\0\0", 4); // an MTU of 32800
+  ioctl(s, 0x8922, &r);
+  bring_up("mv0");
+  default_route(s, THEIRS);
+  close(s);
+  byte at[16] = {2, 0, TAKEN >> 8, TAKEN & 255, 198, 18, 0, 1};
+  int yes = 1;
+  *door = socket(2, 1 | CLOEXEC, 0);
+  setsockopt(*door, 1, 2, &yes, 4);
+  if (bind(*door, at, 16) || listen(*door, 64)) { close(*door); *door = -1; return; }
+  name_server();
+}
+
 static int egress(void) {
   static char in[5 + 65536], piece[32768];
-  static struct { int fd; short events, revents; } w[2 + 100];
-  int of[100], have = 0, next = 1, yes = 1;
+  static byte sent[65536];
+  static struct { int fd; short events, revents; } w[4 + 100];
+  int of[100], have = 0, next = 1, yes = 1, tun = -1, routed = -1;
   byte at[16] = {2, 0, 3128 >> 8, 3128 & 255, 127, 0, 0, 1};
   int door = socket(2, 1 | CLOEXEC, 0);
   setsockopt(door, 1, 2, &yes, 4);
@@ -597,23 +726,40 @@ static int egress(void) {
   memset(of, 0, sizeof of);
   w[0].fd = 0, w[0].events = IN;
   w[1].fd = door, w[1].events = IN;
-  for (int i = 2; i < 102; i++) w[i].fd = -1, w[i].events = IN;
+  if (!has_net) by_the_routes(&tun, &routed);
+  w[2].fd = tun, w[2].events = IN;
+  w[3].fd = routed, w[3].events = IN;
+  for (int i = 4; i < 104; i++) w[i].fd = -1, w[i].events = IN;
   for (;;) {
-    if (poll(w, 102, -1) < 0) continue;
-    if (w[1].revents) {
-      int s = accept(door, 0, 0), i = 0;
-      while (i < 100 && w[2 + i].fd >= 0) i++;
+    if (poll(w, 104, -1) < 0) continue;
+    if (w[2].revents) {
+      long n = read(tun, sent, sizeof sent);
+      if (n > 0) packet(tun, sent, n);
+      else w[2].fd = -1;
+    }
+    for (int from = 1; from <= 3; from += 2) {
+      if (!w[from].revents) continue;
+      byte peer[16] = {0};
+      unsigned size = sizeof peer;
+      int s = accept(w[from].fd, peer, &size), i = 0;
+      while (i < 100 && w[4 + i].fd >= 0) i++;
       if (s >= 0 && i < 100) {
-        w[2 + i].fd = s, w[2 + i].revents = 0, of[i] = next;
+        w[4 + i].fd = s, w[4 + i].revents = 0, of[i] = next;
         next = next % 65535 + 1;
-        put_piece('o', of[i], "", 0);
+        unsigned at = (peer[2] << 8 | peer[3]) - FIRST_PORT;
+        if (from == 1) put_piece('o', of[i], "", 0);
+        else if (at < KEPT) {
+          char to[6];
+          memcpy(to, went[at].to, 4), store((byte *)to + 4, went[at].port);
+          put_piece('t', of[i], to, 6);
+        } else close(s), w[4 + i].fd = -1;
       } else if (s >= 0) close(s);
     }
     for (int i = 0; i < 100; i++) {
-      if (w[2 + i].fd < 0 || !w[2 + i].revents) continue;
-      long n = read(w[2 + i].fd, piece, sizeof piece);
+      if (w[4 + i].fd < 0 || !w[4 + i].revents) continue;
+      long n = read(w[4 + i].fd, piece, sizeof piece);
       if (n > 0) put_piece('d', of[i], piece, n);
-      else { put_piece('c', of[i], "", 0); close(w[2 + i].fd); w[2 + i].fd = -1; }
+      else { put_piece('c', of[i], "", 0); close(w[4 + i].fd); w[4 + i].fd = -1; }
     }
     if (!w[0].revents) continue;
     long got = read(0, in + have, sizeof in - have);
@@ -624,10 +770,11 @@ static int egress(void) {
       byte *h = (byte *)in + done;
       int id = h[1] | h[2] << 8, n = h[3] | h[4] << 8;
       if (have - done < 5 + n) break;
+      if (h[0] == 'r') { looked_up(tun, id - 1, in + done + 5, n); done += 5 + n; continue; }
       for (int i = 0; i < 100; i++) {
-        if (w[2 + i].fd < 0 || of[i] != id) continue;
-        if (h[0] == 'd' && whole(w[2 + i].fd, in + done + 5, n)) continue;
-        close(w[2 + i].fd), w[2 + i].fd = -1;
+        if (w[4 + i].fd < 0 || of[i] != id) continue;
+        if (h[0] == 'd' && whole(w[4 + i].fd, in + done + 5, n)) continue;
+        close(w[4 + i].fd), w[4 + i].fd = -1;
         if (h[0] == 'd') put_piece('c', id, "", 0);
       }
       done += 5 + n;
