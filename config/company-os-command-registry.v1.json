@@ -4,7 +4,7 @@
   "inventory": {
     "root": "scripts",
     "filename_prefixes": ["company-os", "company_os", "companyos"],
-    "expected_count": 287
+    "expected_count": 300
   },
   "verification_profiles": [
     {
@@ -476,6 +476,43 @@
       },
       "migration": {
         "status": "script-owned",
+        "typed_target": null,
+        "parity_test": null,
+        "usage_evidence": null
+      }
+    },
+    {
+      "id": "script:scripts/company-os-analytics-source-rls.test.sh",
+      "version": "1.0.0",
+      "path": "scripts/company-os-analytics-source-rls.test.sh",
+      "capability": "governance-admission",
+      "classification": "contract-verifier-test",
+      "owner": "company-os-core",
+      "inputs": ["declared test fixtures and environment"],
+      "outputs": ["exit status and diagnostic output"],
+      "side_effects": ["none"],
+      "authority": "not-applicable",
+      "approval_class": "not-applicable",
+      "timeout": {
+        "mode": "fixed",
+        "seconds": 120
+      },
+      "retry_policy": {
+        "strategy": "not-applicable",
+        "max_attempts": 1
+      },
+      "idempotency": {
+        "mode": "inherent",
+        "key_source": null
+      },
+      "receipt_schema": "none",
+      "test_tier": "contract",
+      "deprecation": {
+        "status": "active",
+        "replacement": null
+      },
+      "migration": {
+        "status": "test-only",
         "typed_target": null,
         "parity_test": null,
         "usage_evidence": null
@@ -1031,6 +1068,42 @@
       }
     },
     {
+      "id": "script:scripts/company-os-compression-live-check.py",
+      "version": "1.0.0",
+      "path": "scripts/company-os-compression-live-check.py",
+      "capability": "evaluation-meta-harness",
+      "classification": "public-command",
+      "owner": "hsm-eval",
+      "inputs": ["compiled test binaries and command-line options"],
+      "outputs": ["redacted evidence, stdout, stderr, and exit status"],
+      "side_effects": ["delegated", "filesystem", "process"],
+      "authority": "delegated",
+      "approval_class": "delegated",
+      "timeout": {
+        "mode": "delegated"
+      },
+      "retry_policy": {
+        "strategy": "implementation-managed",
+        "max_attempts": 1
+      },
+      "idempotency": {
+        "mode": "delegated",
+        "key_source": null
+      },
+      "receipt_schema": "none",
+      "test_tier": "not-applicable",
+      "deprecation": {
+        "status": "active",
+        "replacement": null
+      },
+      "migration": {
+        "status": "script-owned",
+        "typed_target": null,
+        "parity_test": null,
+        "usage_evidence": null
+      }
+    },
+    {
       "id": "script:scripts/company-os-database.test.sh",
       "version": "1.0.0",
       "path": "scripts/company-os-database.test.sh",
@@ -1185,6 +1258,115 @@
       "capability": "distribution-operations",
       "classification": "contract-verifier-test",
       "owner": "company-os-core",
+      "inputs": ["declared test fixtures and environment"],
+      "outputs": ["exit status and diagnostic output"],
+      "side_effects": ["none"],
+      "authority": "not-applicable",
+      "approval_class": "not-applicable",
+      "timeout": {
+        "mode": "fixed",
+        "seconds": 120
+      },
+      "retry_policy": {
+        "strategy": "not-applicable",
+        "max_attempts": 1
+      },
+      "idempotency": {
+        "mode": "inherent",
+        "key_source": null
+      },
+      "receipt_schema": "none",
+      "test_tier": "contract",
+      "deprecation": {
+        "status": "active",
+        "replacement": null
+      },
+      "migration": {
+        "status": "test-only",
+        "typed_target": null,
+        "parity_test": null,
+        "usage_evidence": null
+      }
+    },
+    {
+      "id": "script:scripts/company-os-dylan-pg-bench.py",
+      "version": "1.0.0",
+      "path": "scripts/company-os-dylan-pg-bench.py",
+      "capability": "evaluation-meta-harness",
+      "classification": "public-command",
+      "owner": "hsm-eval",
+      "inputs": ["DYLAN library, benchmark vectors, and command-line options"],
+      "outputs": ["report, stdout, stderr, and exit status"],
+      "side_effects": ["delegated", "filesystem", "process"],
+      "authority": "delegated",
+      "approval_class": "delegated",
+      "timeout": {
+        "mode": "delegated"
+      },
+      "retry_policy": {
+        "strategy": "implementation-managed",
+        "max_attempts": 1
+      },
+      "idempotency": {
+        "mode": "delegated",
+        "key_source": null
+      },
+      "receipt_schema": "none",
+      "test_tier": "not-applicable",
+      "deprecation": {
+        "status": "active",
+        "replacement": null
+      },
+      "migration": {
+        "status": "script-owned",
+        "typed_target": null,
+        "parity_test": null,
+        "usage_evidence": null
+      }
+    },
+    {
+      "id": "script:scripts/company-os-e2b.mjs",
+      "version": "1.0.0",
+      "path": "scripts/company-os-e2b.mjs",
+      "capability": "evaluation-meta-harness",
+      "classification": "public-command",
+      "owner": "hsm-eval",
+      "inputs": ["mode, pilot binary, and output directory"],
+      "outputs": ["run records, stdout, stderr, and exit status"],
+      "side_effects": ["delegated", "filesystem", "process", "network"],
+      "authority": "delegated",
+      "approval_class": "delegated",
+      "timeout": {
+        "mode": "delegated"
+      },
+      "retry_policy": {
+        "strategy": "implementation-managed",
+        "max_attempts": 1
+      },
+      "idempotency": {
+        "mode": "delegated",
+        "key_source": null
+      },
+      "receipt_schema": "none",
+      "test_tier": "not-applicable",
+      "deprecation": {
+        "status": "active",
+        "replacement": null
+      },
+      "migration": {
+        "status": "script-owned",
+        "typed_target": null,
+        "parity_test": null,
+        "usage_evidence": null
+      }
+    },
+    {
+      "id": "script:scripts/company-os-e2b.test.mjs",
+      "version": "1.0.0",
+      "path": "scripts/company-os-e2b.test.mjs",
+      "capability": "evaluation-meta-harness",
+      "classification": "contract-verifier-test",
+      "owner": "hsm-eval",
       "inputs": ["declared test fixtures and environment"],
       "outputs": ["exit status and diagnostic output"],
       "side_effects": ["none"],
@@ -6313,6 +6495,79 @@
       }
     },
     {
+      "id": "script:scripts/company-os-failure-report.mjs",
+      "version": "1.0.0",
+      "path": "scripts/company-os-failure-report.mjs",
+      "capability": "ledger-evidence-receipts",
+      "classification": "public-command",
+      "owner": "company-os-core",
+      "inputs": ["database URL and command-line options"],
+      "outputs": ["text or JSON report, stderr, and exit status"],
+      "side_effects": ["process"],
+      "authority": "read-only",
+      "approval_class": "none",
+      "timeout": {
+        "mode": "delegated"
+      },
+      "retry_policy": {
+        "strategy": "implementation-managed",
+        "max_attempts": 1
+      },
+      "idempotency": {
+        "mode": "delegated",
+        "key_source": null
+      },
+      "receipt_schema": "none",
+      "test_tier": "not-applicable",
+      "deprecation": {
+        "status": "active",
+        "replacement": null
+      },
+      "migration": {
+        "status": "script-owned",
+        "typed_target": null,
+        "parity_test": null,
+        "usage_evidence": null
+      }
+    },
+    {
+      "id": "script:scripts/company-os-failure-report.test.mjs",
+      "version": "1.0.0",
+      "path": "scripts/company-os-failure-report.test.mjs",
+      "capability": "ledger-evidence-receipts",
+      "classification": "contract-verifier-test",
+      "owner": "company-os-core",
+      "inputs": ["declared test fixtures and environment"],
+      "outputs": ["exit status and diagnostic output"],
+      "side_effects": ["none"],
+      "authority": "not-applicable",
+      "approval_class": "not-applicable",
+      "timeout": {
+        "mode": "fixed",
+        "seconds": 120
+      },
+      "retry_policy": {
+        "strategy": "not-applicable",
+        "max_attempts": 1
+      },
+      "idempotency": {
+        "mode": "inherent",
+        "key_source": null
+      },
+      "receipt_schema": "none",
+      "test_tier": "contract",
+      "deprecation": {
+        "status": "active",
+        "replacement": null
+      },
+      "migration": {
+        "status": "test-only",
+        "typed_target": null,
+        "parity_test": null,
+        "usage_evidence": null
+      }
+    },
+    {
       "id": "script:scripts/company-os-native-codex-env.sh",
       "version": "1.0.0",
       "path": "scripts/company-os-native-codex-env.sh",
@@ -6876,6 +7131,79 @@
       }
     },
     {
+      "id": "script:scripts/company-os-governed-analytics-http-driver.mjs",
+      "version": "1.0.0",
+      "path": "scripts/company-os-governed-analytics-http-driver.mjs",
+      "capability": "evaluation-meta-harness",
+      "classification": "public-command",
+      "owner": "hsm-eval",
+      "inputs": ["checkout, build target, and evidence directory"],
+      "outputs": ["evidence files, stdout, stderr, and exit status"],
+      "side_effects": ["delegated", "filesystem", "process"],
+      "authority": "delegated",
+      "approval_class": "delegated",
+      "timeout": {
+        "mode": "delegated"
+      },
+      "retry_policy": {
+        "strategy": "implementation-managed",
+        "max_attempts": 1
+      },
+      "idempotency": {
+        "mode": "delegated",
+        "key_source": null
+      },
+      "receipt_schema": "none",
+      "test_tier": "not-applicable",
+      "deprecation": {
+        "status": "active",
+        "replacement": null
+      },
+      "migration": {
+        "status": "script-owned",
+        "typed_target": null,
+        "parity_test": null,
+        "usage_evidence": null
+      }
+    },
+    {
+      "id": "script:scripts/company-os-governed-analytics-http-test.sh",
+      "version": "1.0.0",
+      "path": "scripts/company-os-governed-analytics-http-test.sh",
+      "capability": "governance-admission",
+      "classification": "integration-e2e-test",
+      "owner": "company-os-core",
+      "inputs": ["declared test fixtures and environment"],
+      "outputs": ["exit status and diagnostic output"],
+      "side_effects": ["process", "network"],
+      "authority": "delegated",
+      "approval_class": "not-applicable",
+      "timeout": {
+        "mode": "fixed",
+        "seconds": 900
+      },
+      "retry_policy": {
+        "strategy": "not-applicable",
+        "max_attempts": 1
+      },
+      "idempotency": {
+        "mode": "delegated",
+        "key_source": null
+      },
+      "receipt_schema": "none",
+      "test_tier": "e2e",
+      "deprecation": {
+        "status": "active",
+        "replacement": null
+      },
+      "migration": {
+        "status": "test-only",
+        "typed_target": null,
+        "parity_test": null,
+        "usage_evidence": null
+      }
+    },
+    {
       "id": "script:scripts/company-os-cost-model.test.mjs",
       "version": "1.0.0",
       "path": "scripts/company-os-cost-model.test.mjs",
@@ -6956,6 +7284,79 @@
       "capability": "distribution-operations",
       "classification": "contract-verifier-test",
       "owner": "company-os-core",
+      "inputs": ["declared test fixtures and environment"],
+      "outputs": ["exit status and diagnostic output"],
+      "side_effects": ["none"],
+      "authority": "not-applicable",
+      "approval_class": "not-applicable",
+      "timeout": {
+        "mode": "fixed",
+        "seconds": 120
+      },
+      "retry_policy": {
+        "strategy": "not-applicable",
+        "max_attempts": 1
+      },
+      "idempotency": {
+        "mode": "inherent",
+        "key_source": null
+      },
+      "receipt_schema": "none",
+      "test_tier": "contract",
+      "deprecation": {
+        "status": "active",
+        "replacement": null
+      },
+      "migration": {
+        "status": "test-only",
+        "typed_target": null,
+        "parity_test": null,
+        "usage_evidence": null
+      }
+    },
+    {
+      "id": "script:scripts/company-os-opencode-env.sh",
+      "version": "1.0.0",
+      "path": "scripts/company-os-opencode-env.sh",
+      "capability": "runtime-lifecycle",
+      "classification": "reusable-library",
+      "owner": "hsm-agent-runtime",
+      "inputs": ["sourced shell arguments and environment"],
+      "outputs": ["exported environment and return status"],
+      "side_effects": ["process"],
+      "authority": "delegated",
+      "approval_class": "delegated",
+      "timeout": {
+        "mode": "delegated"
+      },
+      "retry_policy": {
+        "strategy": "not-applicable",
+        "max_attempts": 1
+      },
+      "idempotency": {
+        "mode": "delegated",
+        "key_source": null
+      },
+      "receipt_schema": "none",
+      "test_tier": "not-applicable",
+      "deprecation": {
+        "status": "active",
+        "replacement": null
+      },
+      "migration": {
+        "status": "library",
+        "typed_target": null,
+        "parity_test": null,
+        "usage_evidence": null
+      }
+    },
+    {
+      "id": "script:scripts/company-os-opencode-env.test.mjs",
+      "version": "1.0.0",
+      "path": "scripts/company-os-opencode-env.test.mjs",
+      "capability": "runtime-lifecycle",
+      "classification": "contract-verifier-test",
+      "owner": "hsm-agent-runtime",
       "inputs": ["declared test fixtures and environment"],
       "outputs": ["exit status and diagnostic output"],
       "side_effects": ["none"],
@@ -7394,6 +7795,43 @@
         "status": "script-owned",
         "typed_target": null,
         "parity_test": "scripts/company-os-tenant-isolation-probe.test.mjs",
+        "usage_evidence": null
+      }
+    },
+    {
+      "id": "script:scripts/company-os-tenant-isolation-probe-seed.sql",
+      "version": "1.0.0",
+      "path": "scripts/company-os-tenant-isolation-probe-seed.sql",
+      "capability": "governance-admission",
+      "classification": "contract-verifier-test",
+      "owner": "company-os-core",
+      "inputs": ["an empty throwaway database"],
+      "outputs": ["two companies' fixture rows and exit status"],
+      "side_effects": ["database"],
+      "authority": "not-applicable",
+      "approval_class": "not-applicable",
+      "timeout": {
+        "mode": "fixed",
+        "seconds": 120
+      },
+      "retry_policy": {
+        "strategy": "not-applicable",
+        "max_attempts": 1
+      },
+      "idempotency": {
+        "mode": "inherent",
+        "key_source": null
+      },
+      "receipt_schema": "none",
+      "test_tier": "contract",
+      "deprecation": {
+        "status": "active",
+        "replacement": null
+      },
+      "migration": {
+        "status": "test-only",
+        "typed_target": null,
+        "parity_test": null,
         "usage_evidence": null
       }
     },

@@ -54,6 +54,8 @@ pub enum PriceSource {
     GlobalOutputPrice,
     /// A local provider (Ollama) with no per-token charge.
     LocalProvider,
+    /// OpenCode's explicitly selected no-charge CLI model.
+    OpenCodeFree,
 }
 
 impl PriceSource {
@@ -62,6 +64,7 @@ impl PriceSource {
             Self::ModelPricing => "model_pricing",
             Self::GlobalOutputPrice => "global_output_price",
             Self::LocalProvider => "local_provider",
+            Self::OpenCodeFree => "opencode_free",
         }
     }
 }

@@ -4,7 +4,7 @@
 //! retry logic, and comprehensive observability.
 //!
 //! **Provider order (fallback chain):** set `HSM_LLM_PROVIDER_ORDER` to a comma-separated
-//! list: `openai`, `openrouter`, `sglang`, `vllm`, `xai`, `gemini`, `anthropic`, `ollama` (case-insensitive). Example:
+//! list: `openai`, `openrouter`, `opencode`, `sglang`, `vllm`, `xai`, `gemini`, `anthropic`, `ollama` (case-insensitive). Example:
 //! `HSM_LLM_PROVIDER_ORDER=ollama,openai` tries local Ollama first, then OpenAI. When unset,
 //! available cloud providers are tried first, then Ollama (always included by default).
 //! `HSM_LLM_PROVIDER_REVERSION=next_request|sticky` makes fallback reversion explicit.
@@ -30,7 +30,7 @@ use super::provider_guardrails::{
 };
 use hsm_agent_transport::ProviderRouter;
 
-const MAX_LLM_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
+pub(super) const MAX_LLM_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 
 type LlmEventStream =
     Pin<Box<dyn Stream<Item = anyhow::Result<crate::llm::streaming::LlmStreamEvent>> + Send>>;
@@ -242,14 +242,21 @@ fn apply_anthropic_eager_tool_streaming(body: &mut Value) {
     }
 }
 
-/// One configured upstream (OpenAI, OpenRouter, Anthropic, Ollama).
+/// One configured upstream. OpenCode uses a local executable as its endpoint.
 #[derive(Clone, Debug)]
 struct ProviderSlot {
-    /// Human/log label: `openai`, `openrouter`, `sglang`, `vllm`, `xai`, `gemini`, `anthropic`, `ollama`.
+    /// Human-readable provider label for routing and receipts.
     label: &'static str,
     transport: LlmProvider,
     api_key: String,
     base_url: String,
+}
+
+impl ProviderSlot {
+    fn serves_model(&self, model: &str) -> bool {
+        let free = model.trim() == crate::model_config::OPENCODE_FREE_MODEL;
+        (self.transport == LlmProvider::OpenCode) == free
+    }
 }
 
 /// Redacted provider composition used by the Company OS runtime projector.
@@ -284,7 +291,7 @@ pub(crate) fn canonical_provider_composition() -> Vec<Value> {
                     "max_concurrency": config.max_concurrency_for(slot.label),
                     "stream_first_event_timeout_ms": config.stream.first_event_timeout.as_millis(),
                     "stream_idle_timeout_ms": config.stream.idle_event_timeout.as_millis(),
-                    "retry_max_attempts": retry.max_retries.saturating_add(1),
+                    "retry_max_attempts": if slot.transport == LlmProvider::OpenCode { 1 } else { retry.max_retries.saturating_add(1) },
                     "retry_max_delay_ms": retry.max_delay_ms,
                     "source": "deployment configuration",
                 }),
@@ -302,8 +309,8 @@ pub(crate) fn canonical_provider_composition() -> Vec<Value> {
                 "effective": effective,
                 "availability": "configured",
                 "credential": if slot.api_key.trim().is_empty() { "none" } else { "<set:redacted>" },
-                "endpoint": redact_provider_endpoint(&slot.base_url),
-                "model": default_model,
+                "endpoint": if slot.transport == LlmProvider::OpenCode { "local CLI".to_string() } else { redact_provider_endpoint(&slot.base_url) },
+                "model": if slot.transport == LlmProvider::OpenCode { crate::model_config::OPENCODE_FREE_MODEL } else { &default_model },
                 "transport": format!("{:?}", slot.transport),
                 "guardrails": provider_guardrails,
                 "source": "src/llm/client.rs::LlmProvider::slots_from_env",
@@ -379,6 +386,7 @@ impl GovernedModelPolicy {
 /// LLM provider types
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LlmProvider {
+    OpenCode,
     OpenAi,
     Gemini,
     Anthropic,
@@ -544,6 +552,13 @@ impl LlmProvider {
                 let mut providers = Vec::new();
                 for t in tokens {
                     match t.as_str() {
+                        "opencode" => providers.push(ProviderSlot {
+                            label: "opencode",
+                            transport: Self::OpenCode,
+                            api_key: String::new(),
+                            base_url: std::env::var("HSM_VENDOR_CLI_OPENCODE_BIN")
+                                .unwrap_or_default(),
+                        }),
                         "openai" => {
                             if let Some((transport, api_key, base_url)) = Self::try_openai() {
                                 providers.push(ProviderSlot {
@@ -650,7 +665,7 @@ impl LlmProvider {
                             });
                         }
                         _ => warn!(
-                            "HSM_LLM_PROVIDER_ORDER: unknown provider {:?}, expected openai|openrouter|sglang|vllm|xai|gemini|anthropic|ollama",
+                            "HSM_LLM_PROVIDER_ORDER: unknown provider {:?}, expected openai|openrouter|opencode|sglang|vllm|xai|gemini|anthropic|ollama",
                             t
                         ),
                     }
@@ -987,6 +1002,8 @@ pub struct LlmClient {
     /// Long-timeout client for streaming bodies (whole response can exceed default `http` timeout).
     http_stream: Client,
     providers: Vec<ProviderSlot>,
+    /// Optional host-only OpenCode login store. Never share its config or HOME.
+    opencode_data_home: Option<std::path::PathBuf>,
     provider_router: ProviderRouter,
     stream_watchdogs: StreamWatchdogPolicy,
     retry_config: RetryConfig,
@@ -1077,7 +1094,15 @@ fn provider_slot_matches_binding(
     // and therefore deliberately do not guess an inference transport here.
     matches!(
         provider.as_str(),
-        "openai" | "openrouter" | "anthropic" | "gemini" | "ollama" | "sglang" | "vllm" | "xai"
+        "openai"
+            | "openrouter"
+            | "opencode"
+            | "anthropic"
+            | "gemini"
+            | "ollama"
+            | "sglang"
+            | "vllm"
+            | "xai"
     ) && provider == slot
 }
 
@@ -1145,10 +1170,16 @@ impl LlmClient {
                 .validate_request_model(model)
                 .map_err(|_| anyhow!("parity_governed_model_refused"))?;
         }
-        if self.providers.len() != 1 {
+        let mut eligible = self
+            .providers
+            .iter()
+            .filter(|slot| slot.serves_model(model));
+        let slot = eligible
+            .next()
+            .ok_or_else(|| anyhow!("parity_provider_unavailable"))?;
+        if eligible.next().is_some() {
             return Err(anyhow!("parity_provider_ambiguous"));
         }
-        let slot = &self.providers[0];
         if self
             .governed_model_policy
             .as_ref()
@@ -1156,20 +1187,44 @@ impl LlmClient {
         {
             return Err(anyhow!("parity_governed_provider_refused"));
         }
-        let wire = match slot.transport {
-            LlmProvider::OpenAi | LlmProvider::Gemini => parity_completion::Wire::OpenAi,
-            LlmProvider::Anthropic => parity_completion::Wire::Anthropic,
-            LlmProvider::Ollama => parity_completion::Wire::Ollama,
-        };
-        let started = std::time::Instant::now();
-        let value =
-            parity_completion::complete(wire, &slot.base_url, &slot.api_key, model, prompt).await?;
-        let mut response = match slot.transport {
-            LlmProvider::OpenAi | LlmProvider::Gemini => {
-                self.parse_openai_response(value, slot.transport.clone())?
+        let started = Instant::now();
+        let mut response = if slot.transport == LlmProvider::OpenCode {
+            anyhow::ensure!(
+                !prompt.trim().is_empty() && prompt.len() <= 64 * 1024,
+                "parity_prompt_invalid"
+            );
+            let request = LlmRequest {
+                model: model.to_owned(),
+                messages: vec![Message::user(prompt)],
+                temperature: 0.0,
+                max_tokens: Some(400),
+                top_p: None,
+                stream: false,
+            };
+            super::opencode::complete(
+                &slot.base_url,
+                self.opencode_data_home.as_deref(),
+                &request,
+                Duration::from_secs(30),
+            )
+            .await?
+        } else {
+            let wire = match slot.transport {
+                LlmProvider::OpenCode => unreachable!("handled by the CLI"),
+                LlmProvider::OpenAi | LlmProvider::Gemini => parity_completion::Wire::OpenAi,
+                LlmProvider::Anthropic => parity_completion::Wire::Anthropic,
+                LlmProvider::Ollama => parity_completion::Wire::Ollama,
+            };
+            let value =
+                parity_completion::complete(wire, &slot.base_url, &slot.api_key, model, prompt)
+                    .await?;
+            match wire {
+                parity_completion::Wire::OpenAi => {
+                    self.parse_openai_response(value, slot.transport.clone())?
+                }
+                parity_completion::Wire::Anthropic => self.parse_anthropic_response(value)?,
+                parity_completion::Wire::Ollama => self.parse_ollama_response(value)?,
             }
-            LlmProvider::Anthropic => self.parse_anthropic_response(value)?,
-            LlmProvider::Ollama => self.parse_ollama_response(value)?,
         };
         if let Some(policy) = self.governed_model_policy.as_ref() {
             policy
@@ -1206,6 +1261,7 @@ impl LlmClient {
                 ..RetryConfig::default()
             },
             default_model: "test-model".to_string(),
+            opencode_data_home: None,
             governed_model_policy: None,
             metrics: Arc::new(LlmMetrics::default()),
             breaker_failures: Arc::new(AtomicU32::new(0)),
@@ -1246,6 +1302,22 @@ impl LlmClient {
             .collect()
     }
 
+    // OpenCode is an explicitly selected, single-model route. Neither a
+    // quota refusal nor missing configuration can enter the HTTP chain.
+    fn providers_for_model(&self, model: &str) -> Result<Vec<usize>> {
+        let free = model.trim() == crate::model_config::OPENCODE_FREE_MODEL;
+        let mut eligible = self.selected_provider_indices();
+        eligible.retain(|&i| self.providers[i].serves_model(model));
+        if free {
+            anyhow::ensure!(
+                !eligible.is_empty(),
+                "OpenCode free model requires an admitted opencode provider"
+            );
+            eligible.truncate(1);
+        }
+        Ok(eligible)
+    }
+
     #[cfg(test)]
     fn selected_provider_labels(&self) -> Vec<&'static str> {
         self.selected_provider_indices()
@@ -1258,6 +1330,13 @@ impl LlmClient {
     pub fn new() -> Result<Self> {
         openrouter_endpoint().map_err(anyhow::Error::msg)?;
         let providers = LlmProvider::slots_from_env();
+        if providers
+            .iter()
+            .any(|slot| slot.transport == LlmProvider::OpenCode)
+        {
+            company_os_core::credential_boundary::CredentialBoundaryConfig::from_env()?
+                .validate_provider("opencode", "", None)?;
+        }
         let governed_model_policy = GovernedModelPolicy::from_environment()?;
 
         if providers.is_empty() {
@@ -1305,6 +1384,7 @@ impl LlmClient {
             providers,
             provider_router,
             stream_watchdogs: provider_guardrails.stream,
+            opencode_data_home: std::env::var_os("HSM_OPENCODE_DATA_HOME").map(Into::into),
             retry_config: crate::llm::policy::retry_config_from_env(),
             default_model: std::env::var("DEFAULT_LLM_MODEL").unwrap_or_else(|_| {
                 crate::model_config::resolve_model_from_env(
@@ -1370,7 +1450,11 @@ impl LlmClient {
         // The pre-cap request is also retained as `eval_cache_req_key` and used
         // to *store* the response on success, so the next identical call hits
         // the cache regardless of whether HSM_LLM_MAX_OUTPUT_TOKENS changes.
-        let eval_cache = if host_binding.is_some() || self.governed_model_policy.is_some() {
+        let eligible = self.providers_for_model(&request.model)?;
+        let eval_cache = if host_binding.is_some()
+            || self.governed_model_policy.is_some()
+            || request.model.trim() == crate::model_config::OPENCODE_FREE_MODEL
+        {
             None
         } else {
             crate::llm::eval_cache::EvalCache::from_env()
@@ -1391,7 +1475,6 @@ impl LlmClient {
             }
         }
 
-        let eligible = self.selected_provider_indices();
         if eligible
             .iter()
             .any(|index| self.providers[*index].label != "ollama")
@@ -1479,9 +1562,9 @@ impl LlmClient {
                         release_result.map_err(anyhow::Error::msg)?;
                     }
                     self.metrics.record_request(true, tokens, latency_ms);
-                    // Ollama reports only the prompt tokens it did not serve
-                    // from its KV cache, which would skew the learned ratio.
-                    if slot.label != "ollama" {
+                    // Ollama excludes KV hits and OpenCode adds its own
+                    // system context. Both would skew the learned ratio.
+                    if !matches!(slot.label, "ollama" | "opencode") {
                         crate::llm::token_counting::observe_prompt_usage(
                             &request.model,
                             request.messages.iter().map(|m| m.content.len()).sum(),
@@ -1581,6 +1664,12 @@ impl LlmClient {
             }),
         );
 
+        // Preserve the typed retry interval on the single, free-only CLI route.
+        if request.model == crate::model_config::OPENCODE_FREE_MODEL {
+            if let Some(error) = last_error {
+                return Err(error);
+            }
+        }
         Err(anyhow!(
             "All providers failed. Last error: {}",
             last_error.unwrap_or_else(|| anyhow!("Unknown error"))
@@ -1629,6 +1718,22 @@ impl LlmClient {
             ));
         }
 
+        if request.model.trim() == crate::model_config::OPENCODE_FREE_MODEL {
+            // Only expose text once the exported session confirms the model.
+            request.stream = false;
+            let response = self.chat(request).await?;
+            use super::streaming::LlmStreamEvent::{Delta, Done};
+            return Ok(Box::pin(futures_util::stream::iter([
+                Ok(Delta {
+                    text: response.content,
+                }),
+                Ok(Done {
+                    model: response.model,
+                    usage: Some(response.usage),
+                    provider: response.provider,
+                }),
+            ])));
+        }
         request.stream = true;
 
         if let Ok(cap) = std::env::var("HSM_LLM_MAX_OUTPUT_TOKENS") {
@@ -1639,7 +1744,7 @@ impl LlmClient {
             }
         }
 
-        let eligible = self.selected_provider_indices();
+        let eligible = self.providers_for_model(&request.model)?;
         if eligible
             .iter()
             .any(|index| self.providers[*index].label != "ollama")
@@ -1691,6 +1796,7 @@ impl LlmClient {
                                 + Send,
                         >,
                     > = match slot.transport {
+                        LlmProvider::OpenCode => unreachable!("CLI responses are buffered"),
                         LlmProvider::OpenAi | LlmProvider::Gemini => {
                             crate::llm::streaming::openai_sse_stream(
                                 response,
@@ -1784,6 +1890,7 @@ impl LlmClient {
     ) -> Result<Response> {
         let _ = provider_label;
         match provider {
+            LlmProvider::OpenCode => unreachable!("CLI responses are buffered"),
             LlmProvider::OpenAi | LlmProvider::Gemini => {
                 let url = format!("{}/chat/completions", base_url);
                 let model = Self::openai_compatible_model_id(request.model.as_str(), base_url);
@@ -1945,6 +2052,9 @@ impl LlmClient {
                     if let Some(lease) = distributed_lease.as_ref() {
                         lease.release().await.map_err(anyhow::Error::msg)?;
                     }
+                    if *provider == LlmProvider::OpenCode {
+                        return Err(e);
+                    }
                     // Don't retry on HTTP 4xx EXCEPT 429 (rate limit) — free-tier models
                     // have tight rate caps that reset within 60s.
                     if let Some(http) = root_http_err(&e) {
@@ -2023,6 +2133,15 @@ impl LlmClient {
         base_url: &str,
     ) -> Result<LlmResponse> {
         match provider {
+            LlmProvider::OpenCode => {
+                super::opencode::complete(
+                    base_url,
+                    self.opencode_data_home.as_deref(),
+                    &request,
+                    super::policy::http_timeout(),
+                )
+                .await
+            }
             LlmProvider::OpenAi | LlmProvider::Gemini => {
                 self.send_openai_request(request, api_key, base_url, provider_label)
                     .await
@@ -2304,6 +2423,7 @@ impl LlmClient {
         let json: Value = serde_json::from_str(&body)?;
 
         match provider {
+            LlmProvider::OpenCode => unreachable!("OpenCode uses CLI output"),
             LlmProvider::OpenAi | LlmProvider::Gemini => self.parse_openai_response(json, provider),
             LlmProvider::Anthropic => self.parse_anthropic_response(json),
             LlmProvider::Ollama => self.parse_ollama_response(json),
@@ -2434,6 +2554,8 @@ impl LlmClient {
 
         for slot in &self.providers {
             let result = match &slot.transport {
+                LlmProvider::OpenCode => super::opencode::binary(&slot.base_url)
+                    .map(|_| "CLI present, quota unverified".to_owned()),
                 LlmProvider::OpenAi => self.check_openai(&slot.api_key, &slot.base_url).await,
                 LlmProvider::Gemini => self.check_openai(&slot.api_key, &slot.base_url).await,
                 LlmProvider::Anthropic => self.check_anthropic(&slot.api_key, &slot.base_url).await,
@@ -2622,13 +2744,15 @@ mod tests {
 
     static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    fn with_vllm_environment<T>(run: impl FnOnce() -> T) -> T {
+    fn with_provider_environment<T>(run: impl FnOnce() -> T) -> T {
         let _guard = ENV_LOCK.lock().expect("environment test lock");
         let names = [
             "HSM_AGENT_CHAT_PROVIDER",
             "HSM_LLM_PROVIDER_ORDER",
             "HSM_VLLM_API_KEY",
             "HSM_VLLM_BASE_URL",
+            "HSM_VENDOR_CLI_OPENCODE_BIN",
+            "HSM_OPENCODE_DATA_HOME",
             "OPENAI_API_KEY",
             "OPENAI_BASE_URL",
         ];
@@ -2825,6 +2949,7 @@ mod tests {
             stream_watchdogs: StreamWatchdogPolicy::default(),
             retry_config: RetryConfig::default(),
             default_model: "test".to_string(),
+            opencode_data_home: None,
             governed_model_policy: None,
             metrics: Arc::new(LlmMetrics::default()),
             breaker_failures: Arc::new(AtomicU32::new(0)),
@@ -2878,6 +3003,124 @@ mod tests {
         assert_eq!(client.ollama_model_id("openai/gpt-5.2"), "qwen3.5:4b");
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn opencode_signed_in_chat_requires_a_connected_profile() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let cli = dir.path().join("opencode");
+        std::fs::write(
+            &cli,
+            r#"#!/bin/sh
+set -eu
+case "$1" in
+  auth)
+    test "$2" = list
+    if test -f "$XDG_DATA_HOME/connected"; then echo 'OpenCode  test  account'; fi ;;
+  models) echo opencode/deepseek-v4.1-flash-free ;;
+  run)
+    cat >/dev/null
+    touch "$(dirname "$0")/ran"
+    test "$XDG_DATA_HOME" -ef "$(dirname "$0")"
+    test "$HOME" -ef "$PWD"
+    test "$HOME" != "$XDG_DATA_HOME"
+    echo '{"type":"error","error":{"type":"provider.free-limit","retryAfterMs":9999}}'
+    exit 1 ;;
+  *) exit 1 ;;
+esac
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let client = with_provider_environment(|| {
+            std::env::set_var("HSM_LLM_PROVIDER_ORDER", "opencode");
+            std::env::set_var("HSM_VENDOR_CLI_OPENCODE_BIN", &cli);
+            std::env::set_var("HSM_OPENCODE_DATA_HOME", dir.path());
+            LlmClient::new().unwrap()
+        });
+        let request = LlmRequest {
+            model: "opencode/deepseek-v4.1-flash-free".into(),
+            messages: vec![Message::user("synthetic prompt")],
+            ..Default::default()
+        };
+        let error = client.chat(request.clone()).await.unwrap_err();
+        assert!(!dir.path().join("ran").exists(), "sent a logged-out prompt");
+        assert!(
+            error.to_string().contains("OpenCode login required"),
+            "{error}"
+        );
+        std::fs::write(dir.path().join("connected"), "").unwrap();
+        let error = client.chat(request).await.unwrap_err();
+        assert!(
+            error.to_string().contains("Retry after 10 seconds"),
+            "{error}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn opencode_free_chat_uses_only_the_cli_and_checks_its_session() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let cli = dir.path().join("opencode");
+        std::fs::write(&cli, r#"#!/bin/sh
+set -eu
+case "$1" in
+  models) test "$2" = --standalone; echo opencode/deepseek-v4.1-flash-free ;;
+  run)
+    test -z "${OPENAI_API_KEY:-}"
+    test "$HOME" -ef "$PWD"
+    test "$2" = --standalone
+    grep -q 'tool.use' "$HOME/.config/opencode/opencode.json"
+    grep -q 'synthetic prompt'
+    echo '{"type":"text","sessionID":"ses_test","part":{"text":"answer"}}'
+    ;;
+  session)
+    test "$2" = export
+    test "$3" = ses_test
+    test "$4" = --standalone
+    echo '{"info":{"id":"ses_test","outcome":"succeeded","model":{"providerID":"opencode","id":"deepseek-v4.1-flash-free"},"cost":0},"messages":[{"type":"user"},{"type":"assistant","finish":"stop","model":{"providerID":"opencode","id":"deepseek-v4.1-flash-free"},"cost":0,"tokens":{"input":5,"output":3,"reasoning":2,"cache":{"read":4,"write":1}},"content":[{"type":"reasoning","text":"hidden"},{"type":"text","text":"answer"}]},{"type":"idle","outcome":"succeeded"}]}'
+    ;;
+  *) exit 1 ;;
+esac
+"#).unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let client = with_provider_environment(|| {
+            std::env::set_var("HSM_LLM_PROVIDER_ORDER", "opencode,openai");
+            std::env::set_var("OPENAI_API_KEY", "fixture");
+            std::env::set_var("OPENAI_BASE_URL", "http://127.0.0.1:1");
+            std::env::set_var("HSM_VENDOR_CLI_OPENCODE_BIN", &cli);
+            LlmClient::new().unwrap()
+        });
+        let request = LlmRequest {
+            model: "opencode/deepseek-v4.1-flash-free".into(),
+            messages: vec![Message::user("synthetic prompt")],
+            ..Default::default()
+        };
+        let reply = client.chat(request.clone()).await.unwrap();
+        assert_eq!(reply.content, "answer");
+        assert_eq!(reply.model, request.model);
+        assert_eq!(reply.usage.total_tokens, 15);
+        let fixture = std::fs::read_to_string(&cli).unwrap();
+        std::fs::write(&cli, fixture.replacen("\"cost\":0", "\"cost\":1", 1)).unwrap();
+        let error = client.chat(request.clone()).await.unwrap_err();
+        assert!(error.to_string().contains("model or cost"), "{error}");
+        std::fs::write(
+            &cli,
+            r#"#!/bin/sh
+if [ "$1" = models ]; then echo opencode/deepseek-v4.1-flash-free; exit 0; fi
+cat >/dev/null
+echo '{"type":"error","error":{"type":"provider.free-limit","status":429,"retryAfterMs":3710000,"message":"private diagnostic"}}'
+exit 1
+"#,
+        )
+        .unwrap();
+        let error = client.chat(request).await.unwrap_err();
+        assert!(error.to_string().contains("quota exhausted"), "{error}");
+        assert!(error.to_string().contains("3710"), "{error}");
+        assert!(!error.to_string().contains("private diagnostic"));
+    }
+
     #[test]
     fn company_endpoint_aliases_agree_or_refuse_before_dispatch() {
         let local = "http://127.0.0.1:8123/v1";
@@ -2893,7 +3136,7 @@ mod tests {
 
     #[test]
     fn vllm_provider_uses_the_canonical_openai_compatible_transport() {
-        with_vllm_environment(|| {
+        with_provider_environment(|| {
             std::env::set_var("HSM_LLM_PROVIDER_ORDER", "vllm");
             std::env::set_var("HSM_VLLM_BASE_URL", "http://127.0.0.1:8123");
             std::env::set_var("HSM_VLLM_API_KEY", "test-vllm");

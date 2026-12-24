@@ -118,6 +118,7 @@ pub fn provider_label(p: &LlmProvider) -> &'static str {
         LlmProvider::Gemini => "gemini_openai_compat",
         LlmProvider::Anthropic => "anthropic",
         LlmProvider::Ollama => "ollama",
+        LlmProvider::OpenCode => "opencode",
     }
 }
 
@@ -125,6 +126,7 @@ fn provider_from_label(label: &str) -> LlmProvider {
     match label {
         "anthropic" => LlmProvider::Anthropic,
         "ollama" => LlmProvider::Ollama,
+        "opencode" => LlmProvider::OpenCode,
         "gemini_openai_compat" => LlmProvider::Gemini,
         // Default — covers "openai_compat", "openai", "openrouter", "xai" (all OpenAI-shaped).
         _ => LlmProvider::OpenAi,

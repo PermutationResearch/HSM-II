@@ -14,6 +14,7 @@ use serde_json::{json, Value};
 const ALL_PROVIDERS: &[&str] = &[
     "openai",
     "openrouter",
+    "opencode",
     "sglang",
     "vllm",
     "xai",
@@ -219,7 +220,7 @@ fn provider_available(p: &str) -> bool {
         "anthropic" => env_nonempty("ANTHROPIC_API_KEY"),
         "xai" => env_nonempty("XAI_API_KEY"),
         "gemini" => env_nonempty("GEMINI_API_KEY") || env_nonempty("GOOGLE_API_KEY"),
-        "ollama" => true,
+        "ollama" | "opencode" => true,
         _ => false,
     }
 }

@@ -8,7 +8,7 @@ Until that inventory and exact-candidate proof exist, TM-03 in the
 [Company OS system threat and abuse model](company-os-threat-model.md) is the
 release posture: shared multi-tenant serving remains closed.
 
-## Current inventory (2026-12-23, migration head `20261223010000`)
+## Current inventory (2026-12-24, migration head `20261223020000`)
 
 The statements below come from a generated inventory, not from this plan.
 `scripts/company-os-tenant-isolation-inventory.mjs` reads the live catalog
@@ -80,8 +80,8 @@ what TM-03 calls unproven.
 
 ### Adversarial database-layer probes
 
-The latest isolated-schema probe at migration head `20261223010000` is recorded
-in [`2026-12-23T18-16-21Z-database-layer-probe.json`](../company-os/evidence/tenant-isolation/2026-12-23T18-16-21Z-database-layer-probe.json).
+The latest isolated-schema probe at migration head `20261223020000` is recorded
+in [`2026-12-24T15-16-01Z-database-layer-probe.json`](../company-os/evidence/tenant-isolation/2026-12-24T15-16-01Z-database-layer-probe.json).
 It covered all 535 scoped tables in a freshly migrated database that
 `scripts/company-os-tenant-isolation-probe-seed.sql` had filled with one row
 for each of two companies in every table that carries `company_id`. All four

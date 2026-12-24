@@ -829,7 +829,9 @@ impl BrowserbaseClient {
             .send()
             .await?;
 
-        if !response.status().is_success() {
+        // A session that is gone is closed. Cleanup can run twice, from two workers
+        // or after a crash, and an error here would keep the lease pending forever.
+        if !response.status().is_success() && response.status() != reqwest::StatusCode::NOT_FOUND {
             let error_text = response.text().await.unwrap_or_default();
             return Err(anyhow!("Failed to close browser session: {}", error_text));
         }
@@ -2453,6 +2455,21 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[tokio::test]
+    async fn closing_a_browserbase_session_twice_succeeds() {
+        let fixture = test_fixture::BrowserbaseFixture::start().await;
+        let client = BrowserbaseClient {
+            client: Client::new(),
+            api_key: "fixture-browserbase-key".to_string(),
+            base_url: fixture.api_base().to_string(),
+        };
+        let session = client.create_session().await.unwrap();
+        client.close_session(&session.id).await.unwrap();
+        client.close_session(&session.id).await.unwrap();
+        assert_eq!(fixture.closed_count(), 1);
+        fixture.shutdown().await;
     }
 
     async fn fake_browser_http(

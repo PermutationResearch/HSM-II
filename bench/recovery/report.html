@@ -1,0 +1,679 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Function recovery · HSM Bench</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0d1013;
+      --ink: #edf1f5;
+      --sub: #a0acb8;
+      --line: #2d343c;
+      --mint: #71e4bf;
+      --amber: #ffb46e;
+      --blue: #88b9ff;
+    }
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--ink);
+      font:
+        15px/1.5 "Helvetica Neue",
+        Arial,
+        sans-serif;
+    }
+    main {
+      max-width: 1160px;
+      margin: auto;
+      padding: 24px 5% 64px;
+    }
+    header,
+    footer,
+    .row,
+    .legend {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    header,
+    footer {
+      color: var(--sub);
+      font:
+        12px/1.5 Menlo,
+        monospace;
+      border-bottom: 1px solid var(--line);
+      padding-bottom: 18px;
+    }
+    .brand {
+      color: var(--ink);
+      font-weight: bold;
+      letter-spacing: 0.1em;
+    }
+    .brand:before {
+      content: "";
+      display: inline-block;
+      background: repeating-linear-gradient(90deg, var(--mint) 0 3px, transparent 3px 6px);
+      width: 27px;
+      height: 12px;
+      margin-right: 10px;
+      transform: skew(-20deg);
+    }
+    h1 {
+      font-size: clamp(32px, 5vw, 52px);
+      line-height: 1.12;
+      letter-spacing: -0.045em;
+      margin: 36px 0 8px;
+    }
+    h2 {
+      font-size: 20px;
+      letter-spacing: -0.02em;
+      margin: 0;
+    }
+    p {
+      color: var(--sub);
+      margin: 4px 0 20px;
+    }
+    .scroll {
+      overflow: auto;
+    }
+    table {
+      width: 100%;
+      text-align: right;
+      white-space: nowrap;
+      border-collapse: collapse;
+      font-variant-numeric: tabular-nums;
+    }
+    th,
+    td {
+      padding: 12px;
+      border-bottom: 1px solid var(--line);
+    }
+    th,
+    .label {
+      color: var(--sub);
+      font:
+        11px/1.5 Menlo,
+        monospace;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+    }
+    th:first-child,
+    td:first-child {
+      text-align: left;
+    }
+    tr.selected {
+      background: #17232a;
+      box-shadow: inset 3px 0 var(--blue);
+    }
+    button {
+      color: var(--ink);
+      background: none;
+      border: none;
+      font: inherit;
+      cursor: pointer;
+      padding: 4px 6px;
+    }
+    button:hover,
+    button[aria-pressed="true"] {
+      color: var(--blue);
+    }
+    button:focus-visible,
+    input:focus-visible {
+      outline: 2px solid var(--blue);
+    }
+    td button {
+      font-weight: 600;
+    }
+    .row {
+      margin: 22px 0 6px;
+    }
+    .good {
+      color: var(--mint);
+    }
+    .warn {
+      color: var(--amber);
+    }
+    code,
+    pre,
+    output {
+      font:
+        13px/1.6 Menlo,
+        Consolas,
+        monospace;
+      overflow-wrap: anywhere;
+    }
+    pre {
+      white-space: pre-wrap;
+      margin: 10px 0;
+    }
+    #rule {
+      font-size: 13px;
+    }
+    summary {
+      color: var(--blue);
+      cursor: pointer;
+    }
+    #choices {
+      margin-top: 18px;
+    }
+    #breakdown {
+      margin: 20px 0 0;
+    }
+    #choices td:nth-child(2):before {
+      content: attr(data-label);
+      display: none;
+    }
+    @media (max-width: 700px) {
+      #choices td:nth-child(2):before {
+        display: block;
+        color: var(--sub);
+        font-size: 12px;
+      }
+    }
+    nav {
+      margin-top: 14px;
+      gap: 8px;
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      border: 0;
+    }
+    nav button {
+      padding: 10px 14px;
+      background: #192329;
+      color: var(--mint);
+      border-radius: 3px;
+      font:
+        13px Menlo,
+        monospace;
+    }
+    nav button.warn {
+      background: #37291c;
+      color: var(--amber);
+    }
+    nav button[aria-pressed="true"] {
+      outline: 2px solid var(--blue);
+      outline-offset: -2px;
+      border: 0;
+    }
+    nav button small {
+      display: block;
+      color: var(--sub);
+      margin: 6px 0 0;
+    }
+    @media (max-width: 600px) {
+      nav {
+        grid-template-columns: repeat(2, 1fr);
+      }
+      nav button {
+        font-size: 12px;
+      }
+    }
+
+    #ratio {
+      font-size: 24px;
+      font-variant-numeric: tabular-nums;
+      letter-spacing: -0.03em;
+    }
+    figure {
+      margin: 20px 0;
+      border: 1px solid var(--line);
+      padding: 16px;
+      background: #11161b;
+    }
+    .legend {
+      justify-content: flex-start;
+      font-size: 13px;
+    }
+    .legend span:before {
+      content: "";
+      display: inline-block;
+      width: 16px;
+      border-top: 2px solid;
+      margin: 0 6px 3px 0;
+    }
+    .legend span.warn:before {
+      border-top-style: dashed;
+    }
+    svg {
+      display: block;
+      width: 100%;
+      height: 190px;
+      margin-top: 12px;
+    }
+    input {
+      width: 100%;
+      margin: 4px 0;
+      accent-color: var(--blue);
+      cursor: pointer;
+    }
+    output {
+      display: block;
+      text-align: center;
+      color: var(--ink);
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 24px;
+      border-top: 1px solid var(--line);
+      padding: 20px 0;
+    }
+    .grid > div {
+      min-width: 0;
+    }
+    #assembly div {
+      white-space: pre-wrap;
+    }
+    footer {
+      border: 0;
+      border-top: 1px solid var(--line);
+      padding: 16px 0;
+      overflow-wrap: anywhere;
+    }
+    @media (max-width: 700px) {
+      .grid {
+        grid-template-columns: 1fr;
+      }
+      table,
+      tbody {
+        display: block;
+      }
+      thead {
+        position: absolute;
+        clip-path: inset(50%);
+        width: 1px;
+        overflow: hidden;
+      }
+      tr {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        border-bottom: 1px solid var(--line);
+        padding: 7px;
+      }
+      td {
+        padding: 4px 6px;
+        border: 0;
+        text-align: left;
+        white-space: normal;
+        overflow-wrap: anywhere;
+      }
+      td:first-child {
+        grid-column: span 2;
+      }
+      td button {
+        padding: 0;
+      }
+      td:nth-child(n + 3):before {
+        content: attr(data-label);
+        display: block;
+        color: var(--sub);
+        font-size: 12px;
+      }
+      td:nth-child(n + 6).empty {
+        display: none;
+      }
+      nav button {
+        padding: 10px 7px;
+      }
+      .row {
+        gap: 4px;
+      }
+      svg {
+        height: 145px;
+      }
+      output {
+        font-size: 11px;
+      }
+    }
+  </style>
+  <main>
+    <header><span class="brand">HSM / BENCH</span><span id="meta"></span></header>
+    <h1>Function recovery</h1>
+    <p>
+      Each prediction covers one input. A recovered rule must match the compiled function on all
+      <span id="domain"></span> inputs.
+    </p>
+    <div class="scroll">
+      <table aria-label="Select an attempt to inspect its results">
+        <thead>
+          <tr>
+            <th>Attempt</th>
+            <th>Packet</th>
+            <th>Predictions</th>
+            <th>Recovered</th>
+            <th>Citations</th>
+            <th>Seconds</th>
+            <th>USD</th>
+          </tr>
+        </thead>
+        <tbody id="runs"></tbody>
+      </table>
+    </div>
+    <details hidden id="choices">
+      <summary>Local model · four-choice diagnostic</summary>
+      <p>
+        Each question offers four outputs from the same function. The correct letters are balanced.
+        Random guessing averages four correct answers.
+      </p>
+      <div class="scroll">
+        <table aria-label="Four-choice diagnostic">
+          <thead>
+            <tr>
+              <th>Probe</th>
+              <th>Output</th>
+              <th>Key</th>
+              <th>Plain</th>
+              <th>Assisted</th>
+            </tr>
+          </thead>
+          <tbody id="answers"></tbody>
+        </table>
+      </div>
+    </details>
+    <p id="breakdown"></p>
+    <nav aria-label="Probe"></nav>
+    <section aria-live="polite">
+      <div class="row">
+        <h2 id="heading"></h2>
+        <strong id="ratio"></strong>
+      </div>
+      <details>
+        <summary>Submitted rule</summary>
+        <pre id="rule"></pre>
+      </details>
+      <p id="summary"></p>
+    </section>
+    <figure>
+      <div class="legend">
+        <span class="good">Compiled output</span><span class="warn">Submitted rule</span
+        ><small id="window" class="label"></small>
+      </div>
+      <svg
+        viewBox="0 0 1020 190"
+        preserveAspectRatio="none"
+        role="img"
+        aria-label="Outputs for the range around the selected input"
+      >
+        <path d="M0 5H1020 M0 50H1020 M0 95H1020 M0 140H1020 M0 185H1020" stroke="#303840" />
+        <polyline id="truth" fill="none" stroke="var(--mint)" stroke-width="3" />
+        <polyline
+          id="result"
+          fill="none"
+          stroke="var(--amber)"
+          stroke-width="2"
+          stroke-dasharray="7 5"
+        />
+        <line id="cursor" y1="0" y2="190" stroke="var(--blue)" stroke-width="2" />
+      </svg>
+      <input aria-label="Inspect input" type="range" min="0" max="1" />
+      <output></output>
+    </figure>
+    <div class="grid">
+      <div>
+        <div class="label" id="citation"></div>
+        <pre id="assembly"></pre>
+      </div>
+      <div>
+        <div class="label" id="inference"></div>
+        <pre id="pseudo"></pre>
+        <div class="label">Binary SHA-256</div>
+        <code id="digest"></code>
+      </div>
+    </div>
+    <p>
+      Citation checks verify the offset and bytes. Relevance requires review. Local request times
+      include loading and queueing. Dashes indicate unmeasured values.
+    </p>
+    <footer id="tools"></footer>
+  </main>
+  <script type="application/json" id="data">
+    __PAYLOAD__
+  </script>
+  <script>
+    const { provenance, cases, runs, truth, choices } = JSON.parse(
+      document.querySelector("#data").textContent,
+    );
+    const el = (selector) => document.querySelector(selector);
+    const put = (selector, value) => {
+      el(selector).textContent = value;
+    };
+    const names = Object.keys(cases);
+    const size = truth[names[0]].length;
+    put("#domain", size.toLocaleString("en-US"));
+    const failed = (r) => !r.recovered || !r.predicted || !r.cited;
+    const mismatch = (r) => !r.error && !r.recovered;
+    const firstRun = (test) => runs.findIndex((r) => Object.values(r.results).some(test));
+    let selected = firstRun(mismatch);
+    if (selected < 0) selected = Math.max(0, firstRun(failed));
+    const initial = runs[selected].results;
+    let probe =
+      Object.keys(initial).find((n) => mismatch(initial[n])) ||
+      Object.keys(initial).find((n) => failed(initial[n])) ||
+      Object.keys(initial)[0];
+    function button(parent, label, action) {
+      const b = document.createElement("button");
+      b.textContent = label;
+      b.onclick = action;
+      parent.append(b);
+    }
+    put(
+      "#meta",
+      provenance.architecture + " / seed " + provenance.seed + " / " + names.length + " probes",
+    );
+    put("#tools", [provenance.compiler, provenance.zword].filter(Boolean).join(" · "));
+    runs.forEach((run, i) => {
+      const row = el("#runs").insertRow();
+      const countCases = Object.keys(run.results).length;
+      button(row.insertCell(), run.label, () => {
+        selected = i;
+        if (!run.results[probe]) probe = Object.keys(run.results)[0];
+        render();
+      });
+      row.querySelector("button").setAttribute("aria-label", run.label + " " + run.mode);
+      row.insertCell().textContent = run.mode === "assisted" ? "+ Zword" : "Assembly";
+      for (const field of ["predicted", "recovered", "cited"]) {
+        const cell = row.insertCell(),
+          count = run.totals[field];
+        cell.textContent = count + " / " + countCases;
+        if (field === "recovered") cell.className = count === countCases ? "good" : "warn";
+      }
+      row.insertCell().textContent = run.seconds ?? "—";
+      row.insertCell().textContent = run.usd ?? "—";
+      Array.from(row.cells).forEach((cell, j) => {
+        cell.dataset.label = el("thead tr").cells[j].textContent;
+        if (cell.textContent === "—") cell.classList.add("empty");
+      });
+    });
+    if (choices) {
+      el("#choices").hidden = false;
+      const hits = (mode) => choices.filter((q) => q[mode] === q.key).length;
+      put(
+        "#choices summary",
+        "Four-choice diagnostic · plain " +
+          hits("plain") +
+          "/" +
+          choices.length +
+          " · assisted " +
+          hits("assisted") +
+          "/" +
+          choices.length,
+      );
+      choices.forEach((q) => {
+        const row = el("#answers").insertRow();
+        for (const key of ["probe", q.key, "key", "plain", "assisted"]) {
+          const cell = row.insertCell();
+          cell.textContent = q[key];
+          cell.dataset.label = el("#choices thead tr").cells[cell.cellIndex].textContent;
+          if (key === "plain" || key === "assisted")
+            cell.className = q[key] === q.key ? "good" : "warn";
+        }
+      });
+    }
+    names.forEach((name) =>
+      button(el("nav"), name, () => {
+        probe = name;
+        render();
+      }),
+    );
+    function render() {
+      const run = runs[selected],
+        item = run.results[probe],
+        sample = cases[probe];
+      const entries = Object.values(run.results);
+      const capped = entries.filter((r) => r.error === "Generation limit").length;
+      const invalid = entries.filter((r) => r.error).length - capped;
+      const incorrect = entries.filter((r) => !r.error && !r.recovered).length;
+      put(
+        "#breakdown",
+        run.label +
+          " · " +
+          run.mode +
+          " · " +
+          capped +
+          " truncated · " +
+          invalid +
+          " invalid · " +
+          incorrect +
+          " valid but incorrect · " +
+          (entries.length - capped - invalid - incorrect) +
+          " exact",
+      );
+      const expected = truth[probe],
+        actual = item.values;
+      const miss = expected.findIndex((v, i) => v !== actual[i]);
+      document.querySelectorAll("#runs button").forEach((b, i) => {
+        b.closest("tr").classList.toggle("selected", i === selected);
+        b.setAttribute("aria-pressed", i === selected);
+      });
+      document.querySelectorAll("nav button").forEach((b, i) => {
+        b.setAttribute("aria-pressed", names[i] === probe);
+        const row = run.results[names[i]];
+        b.hidden = !row;
+        if (!row) return;
+        b.classList.toggle("warn", failed(row));
+        if (provenance.families) {
+          const status =
+            row.error === "Generation limit"
+              ? "truncated"
+              : row.error
+                ? "invalid"
+                : !row.recovered
+                  ? row.matches + "/" + size
+                  : !row.predicted
+                    ? "query ✕"
+                    : !row.cited
+                      ? "cite ✕"
+                      : "✓";
+          b.textContent = names[i].slice(-2) + " " + status;
+          const family = document.createElement("small");
+          family.textContent = provenance.families[names[i]];
+          b.append(family);
+        }
+      });
+      put(
+        "#heading",
+        probe +
+          " · " +
+          (provenance.families?.[probe] ?? run.label) +
+          " · " +
+          sample.instructions.length +
+          " instructions",
+      );
+      put(
+        "#ratio",
+        item.error === "Generation limit"
+          ? "Truncated"
+          : item.error
+            ? "Invalid answer"
+            : item.matches + " / " + size + " matched",
+      );
+      el("#ratio").className = item.recovered ? "good" : "warn";
+      const rule = item.answer.rule ?? item.raw ?? "—";
+      put("#rule", rule);
+      el("#rule").parentElement.open = !!item.error && rule.length < 300;
+      const q = sample.query;
+      put(
+        "#summary",
+        "Prediction at " +
+          q +
+          " was " +
+          (item.answer.prediction ?? "omitted") +
+          " (expected " +
+          expected[q] +
+          "). " +
+          (item.error ||
+            (miss < 0 ? "Every input matched." : "First mismatch at x = " + miss + ".")),
+      );
+      const slider = el("input");
+      slider.max = size - 1;
+      slider.value = miss < 0 || item.error ? q : miss;
+      slider.oninput = () => {
+        const i = Number(slider.value);
+        const width = size > 256 ? 96 : size;
+        const left = Math.max(0, Math.min(size - width, i - Math.floor(width / 2)));
+        const end = left + width;
+        put("#window", "Inputs " + left + "–" + (end - 1));
+        const ref = expected.slice(left, end),
+          submitted = actual.slice(left, end);
+        const all = ref.concat(submitted.filter((v) => v != null));
+        const low = Math.min(0, ...all),
+          high = Math.max(1, ...all);
+        const scale = (j) => (1020 * j) / (width - 1);
+        const points = (values) =>
+          values
+            .map((v, j) =>
+              v == null ? "" : [scale(j), 185 - (180 * (v - low)) / (high - low)].join(","),
+            )
+            .join(" ");
+        el("#truth").setAttribute("points", points(ref));
+        el("#result").setAttribute("points", points(submitted));
+        for (const attr of ["x1", "x2"]) el("#cursor").setAttribute(attr, scale(i - left));
+        put(
+          "output",
+          "x = " + i + "   ·   compiled " + expected[i] + "   ·   rule " + (actual[i] ?? "—"),
+        );
+      };
+      slider.oninput();
+      put(
+        "#citation",
+        "Address / offset / bytes / instruction · " +
+          (item.cited ? "citation valid" : "citation missing or invalid"),
+      );
+      el("#assembly").replaceChildren();
+      sample.instructions.forEach((row) => {
+        const line = document.createElement("div");
+        const cited = item.cited && row.offset === item.answer.offset;
+        line.className = cited ? "good" : "";
+        line.textContent =
+          (cited ? "› " : "  ") +
+          (row.address ? row.address + "  " : "") +
+          row.offset +
+          "  " +
+          row.hex.padEnd(10) +
+          row.asm;
+        el("#assembly").append(line);
+      });
+      put("#digest", sample.sha256);
+      put(
+        "#inference",
+        sample.zword ? "Zword inference · " + sample.zword.status : "Disassembly only",
+      );
+      put(
+        "#pseudo",
+        sample.zword
+          ? sample.zword.pseudocode +
+              (run.mode === "plain"
+                ? "\nWithheld from this attempt."
+                : "\nIncluded in this attempt.")
+          : "No Zword output collected.",
+      );
+    }
+    render();
+  </script>
+</html>

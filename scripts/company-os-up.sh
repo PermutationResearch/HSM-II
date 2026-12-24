@@ -20,6 +20,7 @@
 #   HSM_SKILL_EXTERNAL_DIRS       — optional extra SKILL.md trees; this script prepends <repo>/skills when absent
 #   HSM_AGENT_CHAT_PROVIDER       — default `openrouter`; supported local lanes include `ollama` and `vllm`
 #   HSM_EXECUTION_BACKEND         — `native` (default), `codex`, or `claude`; `codex` selects the local subscription lane
+#   HSM_OPENCODE_FREE=1           — also enable explicit DeepSeek Flash Free worker requests via OpenCode
 #   HSM_EXECUTE_WORKER_BACKEND    — default `hsm_native_worker` (HSM-II native ReAct worker)
 #   HSM_OPENROUTER_FREE_MODEL       — when using OpenRouter, default for `DEFAULT_LLM_MODEL` /
 #                                   `HSM_AGENT_CHAT_MODEL` / uniform `HSM_MODEL_ROUTING_JSON` if those are unset
@@ -596,6 +597,11 @@ else
     fi
     unset _free_model
   fi
+fi
+
+if [[ "${HSM_OPENCODE_FREE:-0}" == "1" ]]; then
+  # shellcheck source=scripts/company-os-opencode-env.sh
+  source "$ROOT/scripts/company-os-opencode-env.sh"
 fi
 
 ensure_executor_source_admin_token() {

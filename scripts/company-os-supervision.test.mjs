@@ -123,10 +123,7 @@ test("an explicit chat-provider preset replaces stale provider-order fallback", 
 
 test("the selected provider branch pins the complete worker provider order", () => {
   const providerStart = source.indexOf('if [[ "${HSM_AGENT_CHAT_PROVIDER}" == "ollama" ]]');
-  const providerEnd = source.indexOf(
-    "\n  fi\nfi\n\nensure_executor_source_admin_token",
-    providerStart,
-  );
+  const providerEnd = source.indexOf("\n  fi\nfi\n", providerStart);
   assert.notEqual(providerStart, -1);
   assert.notEqual(providerEnd, -1);
   const providerContract = source.slice(providerStart, providerEnd);

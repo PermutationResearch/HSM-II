@@ -1,0 +1,22 @@
+0000: 49 89 d0                         ; mov r8, rdx
+0003: 48 85 f6                         ; test rsi, rsi
+0006: 74 3d                            ; je 0x45
+0008: 45 31 c9                         ; xor r9d, r9d
+000b: 49 ba 93 fd 59 66 b8 fe e8 d6    ; movabs r10, -0x2917014799a6026d
+0015: 42 0f b6 0c 0f                   ; movzx ecx, byte ptr [rdi + r9]
+001a: 4c 89 c0                         ; mov rax, r8
+001d: 48 31 c8                         ; xor rax, rcx
+0020: 48 83 c8 01                      ; or rax, 0x1
+0024: 4c 0f bd d8                      ; bsr r11, rax
+0028: 4c 89 c0                         ; mov rax, r8
+002b: 48 01 c8                         ; add rax, rcx
+002e: 49 f7 e2                         ; mul r10
+0031: 48 31 d0                         ; xor rax, rdx
+0034: 44 89 d9                         ; mov ecx, r11d
+0037: 48 d3 c0                         ; rol rax, cl
+003a: 49 89 c0                         ; mov r8, rax
+003d: 49 ff c1                         ; inc r9
+0040: 49 39 f1                         ; cmp r9, rsi
+0043: 72 d0                            ; jb 0x15
+0045: 4c 89 c0                         ; mov rax, r8
+0048: c3                               ; ret

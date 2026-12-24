@@ -1,6 +1,6 @@
 Workspace {
     toolchain: "0.0.19"
-    members: ["desk", "term"]
+    members: ["desk", "keep", "term"]
     grants: [
         Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
         Grant { via: ["http", "tls"], caps: [.Fs] }

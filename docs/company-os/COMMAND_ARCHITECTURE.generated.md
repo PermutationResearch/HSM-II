@@ -7,21 +7,21 @@
 
 | Metric | Count |
 | --- | ---: |
-| Registered compatibility paths | 288 |
+| Registered compatibility paths | 300 |
 | Typed execution operations | 15 |
-| Script-owned implementations | 107 |
-| Commands without receipt schemas | 276 |
-| Commands declaring risky side effects | 192 |
+| Script-owned implementations | 112 |
+| Commands without receipt schemas | 288 |
+| Commands declaring risky side effects | 200 |
 | Deprecated or frozen compatibility paths | 6 |
 
 ## Capability ownership and migration
 
 | Capability | Owner | Commands | Typed | Script-owned | Risky | Missing receipts | Inferred package dependencies |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| runtime-lifecycle | hsm-agent-runtime | 60 | 0 | 17 | 40 | 59 | crates/company-os-core, crates/company-os-db-cli, crates/hsm-agent-runtime, crates/hsm-agent-tools, services/com.companyos.daemon.plist, services/company-os-mcp-server, services/companyos-daemon.service, services/executor, services/vendor-cli-shim, web/company-console |
-| governance-admission | company-os-core | 49 | 1 | 17 | 25 | 48 | crates/company-os-api, crates/company-os-core, crates/company-os-credentials, crates/hsm-agent-core, crates/hsm-agent-runtime, crates/hsm-agent-transport, services/company-os-mcp-server, web/company-console |
-| ledger-evidence-receipts | company-os-core | 47 | 3 | 15 | 33 | 43 | crates/company-os-core, crates/company-os-db-cli, crates/company-os-db-cli., crates/company-os-provider-evidence-cli, crates/hsm-api-contract, services/company-os-mcp-server |
-| evaluation-meta-harness | hsm-eval | 49 | 0 | 31 | 42 | 47 | research/hsm-research, services/company-os-mcp-server, web/company-console |
+| runtime-lifecycle | hsm-agent-runtime | 62 | 0 | 17 | 41 | 61 | crates/company-os-core, crates/company-os-db-cli, crates/hsm-agent-runtime, crates/hsm-agent-tools, services/com.companyos.daemon.plist, services/company-os-mcp-server, services/companyos-daemon.service, services/executor, services/vendor-cli-shim, web/company-console |
+| governance-admission | company-os-core | 52 | 1 | 17 | 27 | 51 | crates/company-os-api, crates/company-os-core, crates/company-os-credentials, crates/hsm-agent-core, crates/hsm-agent-runtime, crates/hsm-agent-transport, services/company-os-mcp-server, web/company-console |
+| ledger-evidence-receipts | company-os-core | 49 | 3 | 16 | 34 | 45 | crates/company-os-core, crates/company-os-db-cli, crates/company-os-db-cli., crates/company-os-provider-evidence-cli, crates/company-os-run-diagnostics, crates/hsm-api-contract, services/company-os-mcp-server |
+| evaluation-meta-harness | hsm-eval | 54 | 0 | 35 | 46 | 52 | research/hsm-research, services/company-os-mcp-server, web/company-console |
 | integrations-adapters | hsm-agent-tools | 32 | 1 | 12 | 21 | 31 | crates/company-os-api, crates/company-os-provider-broker-cli, crates/hsm-agent-tools, services/company-os-mcp-server, web/company-console |
 | distribution-operations | company-os-core | 51 | 1 | 15 | 31 | 48 | crates/company-os-core, crates/company-os-pack-cli, crates/x, services/company-os-desktop-mcp-server, services/company-os-mcp-server, web/company-console |
 

@@ -1,0 +1,236 @@
+namespace keep
+
+priv const MOST_AT_ONCE: u64 = 65_536u64
+
+/// How much scrollback comes back with a program.
+priv const LINES_KEPT: u64 = 3000u64
+
+@derive(std.Json)
+pub struct About { pub name: str, pub attached: bool, pub started: i64, pub cwd: str, pub words: Vec<str> }
+
+/// Runs one program and stays until it ends, whoever comes and goes. It starts
+/// when the first window attaches, so that no output comes before.
+pub fn hold(name: str, words: [str]) needs { Keep, pty.PtySys } fails { Failed, std.sys.IoError } {
+    let path = socket_of(name)?
+    let door = std.sys.Unix.listen(path, 8i32)?
+    let went: Result<(), Failed> = try serve_or_say(name, words, door)
+    let _ = try std.sys.Net.close(move door)
+    let _ = try std.sys.Fs.remove(path)
+    went?
+}
+
+priv fn serve_or_say(name: str, words: [str], door: std.os.Fd) needs { Keep, pty.PtySys } fails { Failed } {
+    try { serve(name, words, door)? } catch {
+        std.sys.IoError { kind, path } => fail Failed { why: "$path: ${kind.message()}" },
+        Failed { why } => fail Failed { why },
+    }
+}
+
+priv fn size_of(body: [u8]) -> pty.WinSize {
+    if body.len() < 4u64 { return pty.WinSize.new(24u16, 80u16) }
+    let rows = std.num.max(body[0].to_u16() + body[1].to_u16() * 256u16, 1u16)
+    let cols = std.num.max(body[2].to_u16() + body[3].to_u16() * 256u16, 1u16)
+    pty.WinSize.new(rows, cols)
+}
+
+/// The first frame of someone who has just come, if it comes soon.
+priv fn first_frame(who: i32, mut box: Inbox) -> Option<Frame> needs { Visit } {
+    for _ in 0..20u64 {
+        if next_frame(mut box) is .Some(f) { return .Some(f) }
+        if wait([who], [false], 50i32)[0] == 0i16 { continue }
+        let into = hear(who)
+        if into.len() == 0u64 { return .None }
+        box.held.push_bytes(into.view_of())
+    }
+    .None
+}
+
+priv fn serve(name: str, words: [str], door: std.os.Fd) needs { Keep, pty.PtySys } fails { Failed, std.sys.IoError } {
+    let started = std.sys.Clock.wall().ns / 1_000_000_000
+    let children = bell(CHILD_ENDED)?
+    // Who shows the program now; below 0 when nobody does.
+    let guest: i32 = -1i32
+    let box = Inbox {}
+    let size = pty.WinSize.new(24u16, 80u16)
+    while guest < 0i32 {
+        // Nobody came for the program, so nobody wants it.
+        if wait([door.borrow().raw_fd()], [false], 15_000i32)[0] == 0i16 { return }
+        guest = meet(door)
+        if guest < 0i32 { continue }
+        box = Inbox {}
+        match first_frame(guest, mut box) {
+            .Some(f) if f.kind == ATTACH => size = size_of(f.body.view_of()),
+            .Some(f) if f.kind == FINISH => { leave(guest); return },
+            // Someone who only asks what is kept.
+            _ => { leave(guest); guest = -1i32 },
+        }
+    }
+    let p = pty.Pty.spawn(words[0], words[1..words.len()], pty.SpawnOptions.new(size))?
+    if !never_wait(p.wait_handle().as_raw_fd() ?? -1i32) {
+        let _ = p.kill_and_close()
+        leave(guest)
+        fail Failed { why: "cannot read the program's terminal" }
+    }
+    let screen = vt.Terminal.with_config(vt.Config { size: vt.GridSize { rows: size.rows.to_u64(), cols: size.cols.to_u64() }, scrollback: .Lines(LINES_KEPT) })
+    let seen = Seen { cwd: std.sys.Env.var("PWD") ?? "" }
+    let typed: Vec<u8> = []
+    let over = false
+    let events: Vec<vt.Event> = []
+    while !over {
+        let master = p.wait_handle().as_raw_fd() ?? -1i32
+        let fds: Vec<i32> = [master, door.borrow().raw_fd(), children]
+        if guest >= 0i32 { fds.push(guest) }
+        let wants: Vec<bool> = [!typed.is_empty(), false, false, false]
+        let came = wait(fds.view_of(), wants[0..fds.len()], -1i32)
+        // The program printed.
+        if (came[0] & (std.os.POLLIN | std.os.POLLHUP | std.os.POLLERR)) != 0i16 { over = !pass_on(mut p, mut guest, mut screen, mut seen, mut events, mut typed) }
+        if !over && came[2] != 0i16 && hush(children) && p.try_wait() is .Some(_) {
+            // What it left behind may hold the terminal open, so only what is there is read.
+            while wait([master], [false], 50i32)[0] != 0i16 && pass_on(mut p, mut guest, mut screen, mut seen, mut events, mut typed) {}
+            over = true
+        }
+        if !over && !typed.is_empty() && (came[0] & std.os.POLLOUT) != 0i16 {
+            // In small pieces: a program that reads slowly must not hold up its own output.
+            let n = try p.write_some(typed[0..std.num.min(typed.len(), 512u64)])
+            if n is .Ok(k) {
+                let rest: Vec<u8> = []
+                rest.push_bytes(typed[k..typed.len()])
+                typed = rest
+            }
+        }
+        // The window typed, changed its size or left.
+        if !over && came.len() > 3u64 && came[3] != 0i16 {
+            let into = hear(guest)
+            if into.len() > 0u64 { box.held.push_bytes(into.view_of()) } else { leave(guest); guest = -1i32; box = Inbox {} }
+        }
+        while !over && next_frame(mut box) is .Some(f) {
+            match f.kind {
+                INPUT => typed.push_bytes(f.body.view_of()),
+                SIZE => resize(p, mut screen, size_of(f.body.view_of())),
+                _ => {},
+            }
+        }
+        // Somebody new.
+        if !over && came[1] != 0i16 {
+            let who = meet(door)
+            if who < 0i32 { continue }
+            let first = Inbox {}
+            let frame = first_frame(who, mut first)
+            match frame {
+                .Some(f) if f.kind == ATTACH => {
+                    if guest >= 0i32 { let _ = send(guest, TAKEN, []); leave(guest) }
+                    resize(p, mut screen, size_of(f.body.view_of()))
+                    let _ = send(who, OUTPUT, std.bytes.of_str(picture(mut screen, seen)).view_of())
+                    box = first
+                    guest = who
+                },
+                .Some(f) if f.kind == FINISH => {
+                    let _ = try p.signal(.Hangup)
+                    leave(who)
+                    // A shell ends at once; what does not is ended below.
+                    let _ = wait([children], [false], 1500i32)
+                    over = true
+                },
+                .Some(f) if f.kind == ASK => {
+                    let about = About { name: name.clone(), attached: guest >= 0i32, started, cwd: seen.cwd.clone(), words: seen_words(words) }
+                    let _ = send(who, ABOUT, std.bytes.of_str(std.json.encode(about)).view_of())
+                    leave(who)
+                },
+                _ => leave(who),
+            }
+        }
+    }
+    let code: u8 = match p.close() { .Exited(c) => (c & 255u32).to_u8(), .Signaled(s) => (128u32 + (s & 127u32)).to_u8(), .Unknown => 1u8 }
+    if guest >= 0i32 { let _ = send(guest, ENDED, [code]); leave(guest) }
+}
+
+priv fn seen_words(words: [str]) -> Vec<str> { let out: Vec<str> = []; for w in words { out.push(w.clone()) }; out }
+
+/// Makes reading and writing `fd` come back at once when there is nothing to do.
+priv fn never_wait(fd: i32) -> bool needs { std.sys.Net } {
+    let own: std.os.Fd = std.os.from_raw(fd)
+    let went = try std.sys.Net.set_nonblocking(own, true)
+    let _ = std.os.into_raw(move own)
+    went is .Ok(_)
+}
+
+priv fn resize(p: pty.Pty, mut screen: vt.Terminal, size: pty.WinSize) needs { pty.PtySys } {
+    let _ = try p.resize(size)
+    screen.resize(size.rows.to_u64(), size.cols.to_u64())
+}
+
+/// What the screen itself does not hold.
+priv struct Seen { title: str = "", cwd: str = "", place: str = "", reports: Reports = Reports {} }
+
+/// Takes what the program printed to the window and to our own screen. False once there is no more.
+priv fn pass_on(mut p: pty.Pty, mut guest: i32, mut screen: vt.Terminal, mut seen: Seen, mut events: Vec<vt.Event>, mut typed: Vec<u8>) -> bool needs { Keep, pty.PtySys } {
+    // The system gives about 1 KB at a time, so all that is ready goes on together.
+    let into = std.bytes.Bytes.with_capacity(MOST_AT_ONCE + 4096u64)
+    let ended = false
+    while into.len() < MOST_AT_ONCE {
+        let got = try p.read_some(mut into)
+        if got is .Ok(n) && n > 0u64 { continue }
+        ended = got is .Ok(_)
+        break
+    }
+    if into.len() == 0u64 { return !ended }
+    if guest >= 0i32 && !send(guest, OUTPUT, into.view_of()) { leave(guest); guest = -1i32 }
+    screen.feed(into.view_of())
+    let news = read_reports(mut seen.reports, into.view_of())
+    screen.drain_events(mut events)
+    let alone: bool = guest < 0i32
+    if alone { for _ in 0u64..news.asked { typed.push_bytes(std.bytes.of_str(ANSWER).view_of()) } }
+    for e in events {
+        match e {
+            .Title(t) => seen.title = t.clone(),
+            .Cwd(c) => { seen.place = c.clone(); seen.cwd = folder(c) },
+            // With no window there, somebody has to answer what programs ask a terminal.
+            .Reply(r) if alone => typed.push_bytes(r.view_of()),
+            _ => {},
+        }
+    }
+    true
+}
+
+/// The folder in file://HOST/FOLDER, for people to read.
+priv fn folder(url: str) -> str {
+    if !url.starts_with("file://") { return url.clone() }
+    let rest = url[7..url.len()].clone()
+    let at = std.text.find(rest, "/") ?? return url.clone()
+    rest[at..rest.len()].clone()
+}
+
+/// What to print in an empty window so that it looks and acts as if it had been
+/// there all along.
+priv fn picture(mut screen: vt.Terminal, seen: Seen) -> str {
+    let out: str = ""
+    let other: bool = screen.modes.screen is .Alternate
+    screen.modes.screen = .Primary
+    out.push(vt.format_terminal_vt(screen, LINES_KEPT))
+    if other {
+        screen.modes.screen = .Alternate
+        out.push("\u{1b}[?1049h")
+        out.push(vt.format_terminal_vt(screen, 0u64))
+    }
+    let m: view vt.Modes = screen.modes
+    if m.app_cursor { out.push("\u{1b}[?1h") }
+    if m.app_keypad { out.push("\u{1b}=") }
+    if m.bracketed_paste { out.push("\u{1b}[?2004h") }
+    if m.focus_events { out.push("\u{1b}[?1004h") }
+    if m.color_scheme_reports { out.push("\u{1b}[?2031h") }
+    if m.in_band_resize { out.push("\u{1b}[?2048h") }
+    if m.cursor_blink { out.push("\u{1b}[?12h") }
+    if !m.alt_scroll { out.push("\u{1b}[?1007l") }
+    if m.insert_mode { out.push("\u{1b}[4h") }
+    if m.newline_mode { out.push("\u{1b}[20h") }
+    if m.reverse_video { out.push("\u{1b}[?5h") }
+    out.push(match m.mouse_tracking { .None => "", .X10 => "\u{1b}[?9h", .Normal => "\u{1b}[?1000h", .Button => "\u{1b}[?1002h", .Any => "\u{1b}[?1003h" })
+    out.push(match m.mouse_encoding { .X10 => "", .Utf8 => "\u{1b}[?1005h", .Sgr => "\u{1b}[?1006h", .Urxvt => "\u{1b}[?1015h", .SgrPixel => "\u{1b}[?1016h" })
+    out.push(match m.modify_other_keys { .Off => "", .Other => "\u{1b}[>4;1m", .All => "\u{1b}[>4;2m" })
+    let keys = screen.kitty_flags().bits()
+    if keys != 0u8 { out.push("\u{1b}[>${keys}u") }
+    if !seen.title.is_empty() { out.push("\u{1b}]2;${seen.title}\u{7}") }
+    if !seen.place.is_empty() { out.push("\u{1b}]7;${seen.place}\u{7}") }
+    out.push(said_again(seen.reports))
+    out
+}

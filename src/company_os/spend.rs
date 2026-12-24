@@ -44,9 +44,16 @@ pub(crate) fn output_price_from(getter: impl Fn(&str) -> Option<String>) -> Opti
         .filter(|value| value.is_finite() && *value >= 0.0)
 }
 
-pub fn estimate_cost_usd(completion_tokens: usize) -> Option<f64> {
+/// Only the exact, bound free route can override the configured price.
+pub(crate) fn bound_output_price(model: &str) -> Option<f64> {
+    if model == crate::model_config::OPENCODE_FREE_MODEL
+        && model_gateway::active_host_model_binding().is_some_and(|binding| {
+            binding.provider == "opencode" && binding.effective_model == model
+        })
+    {
+        return Some(0.0);
+    }
     configured_output_price_per_1k_usd()
-        .map(|price_per_1k| (completion_tokens as f64 / 1000.0) * price_per_1k)
 }
 
 pub(crate) fn unpriced_refusal() -> String {
@@ -279,7 +286,7 @@ async fn insert_llm_spend(
     cached: bool,
     run_identity_source: &str,
 ) -> Result<(), String> {
-    let price_per_1k_usd = configured_output_price_per_1k_usd().ok_or_else(unpriced_refusal)?;
+    let price_per_1k_usd = bound_output_price(model).ok_or_else(unpriced_refusal)?;
     insert_llm_spend_with_price(
         url,
         company_id,

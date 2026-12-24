@@ -3,6 +3,7 @@ use crate::tools::{Tool, ToolCall, ToolOutput};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
+mod lease_heartbeat_tests;
 mod personal_recovery_tests;
 mod prepared_knowledge_tests;
 mod settlement_projection_regression_tests;
@@ -184,42 +185,6 @@ fn test_worker_turn_context(principal: &str, token_ref: &str) -> VerifiedTurnCon
         enforce_scopes: true,
         governance: json!({}),
     }
-}
-
-#[tokio::test]
-async fn native_lease_loss_signal_preempts_and_drops_the_active_worker_future() {
-    struct DropProbe(Arc<AtomicBool>);
-    impl Drop for DropProbe {
-        fn drop(&mut self) {
-            self.0.store(true, Ordering::SeqCst);
-        }
-    }
-
-    let lost = Arc::new(AtomicBool::new(false));
-    let (lost_tx, lost_rx) = tokio::sync::watch::channel(false);
-    let (_cancel_requested_tx, cancel_requested_rx) = tokio::sync::watch::channel(false);
-    let mut heartbeat = NativeWorkerLeaseHeartbeat {
-        lost,
-        lost_tx,
-        lost_rx,
-        cancel_requested_rx,
-        handle: Some(tokio::spawn(std::future::pending())),
-    };
-    let dropped = Arc::new(AtomicBool::new(false));
-    let work_dropped = dropped.clone();
-    let probe = DropProbe(work_dropped);
-    let mut work = Box::pin(async move {
-        let _probe = probe;
-        std::future::pending::<()>().await;
-    });
-    heartbeat.signal_loss_for_test();
-    tokio::select! {
-        _ = heartbeat.cancelled() => {}
-        _ = &mut work => panic!("pending worker unexpectedly completed"),
-    }
-    drop(work);
-    assert!(dropped.load(Ordering::SeqCst));
-    heartbeat.shutdown().await;
 }
 
 #[test]

@@ -90,9 +90,25 @@ static SEND_BETWEEN_LOCKS_BARRIER: tokio::sync::Mutex<
 > = tokio::sync::Mutex::const_new(None);
 
 #[cfg(test)]
-pub(crate) static MESSAGE_BEFORE_CHANNEL_LOCK_BARRIER: tokio::sync::Mutex<
-    Option<(Uuid, std::sync::Arc<tokio::sync::Barrier>)>,
-> = tokio::sync::Mutex::const_new(None);
+pub(crate) static MESSAGE_BEFORE_CHANNEL_LOCK_BARRIERS: tokio::sync::Mutex<
+    std::collections::BTreeMap<Uuid, std::sync::Arc<tokio::sync::Barrier>>,
+> = tokio::sync::Mutex::const_new(std::collections::BTreeMap::new());
+
+/// Meet the other sender of the same company, if its test asked for that.
+///
+/// Several tests do so at the same time, each for its own company. One shared
+/// slot let them overwrite each other's barrier and leave a sender unpaired.
+#[cfg(test)]
+pub(crate) async fn wait_before_channel_lock(company_id: Uuid) {
+    let barrier = MESSAGE_BEFORE_CHANNEL_LOCK_BARRIERS
+        .lock()
+        .await
+        .get(&company_id)
+        .cloned();
+    if let Some(barrier) = barrier {
+        wait_for_test_barrier(&barrier, "message_before_channel_lock").await;
+    }
+}
 
 /// Wait on a test-injected interleaving barrier, but never indefinitely.
 ///
@@ -1289,14 +1305,7 @@ async fn send_message_with_reply_tx(
     // ordinary sends acquire it here without advancing the sequence.
     if !channel_prelocked {
         #[cfg(test)]
-        {
-            let barrier = MESSAGE_BEFORE_CHANNEL_LOCK_BARRIER.lock().await.clone();
-            if let Some((scoped_company, barrier)) = barrier {
-                if scoped_company == company_id {
-                    wait_for_test_barrier(&barrier, "message_before_channel_lock").await;
-                }
-            }
-        }
+        wait_before_channel_lock(company_id).await;
         let channel_archived: Option<bool> = sqlx::query_scalar(
             "SELECT archived_at IS NOT NULL FROM agent_channels
              WHERE company_id=$1 AND id=$2

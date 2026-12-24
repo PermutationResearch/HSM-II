@@ -1,6 +1,6 @@
 {
   "source": "plans/UNIFIED-MASTER-REVIEW.md A8",
-  "binary_count": 66,
+  "binary_count": 68,
   "target_count": 9,
   "targets": [
     "canonical",
@@ -560,6 +560,22 @@
       "file": "main.rs",
       "target": "ops",
       "notes": "Offline authoring interface for governed analytics candidates; holds no database credentials or network access."
+    },
+    {
+      "package": "company-os-code-index",
+      "cargo_target": "code-index",
+      "source_path": "crates/company-os-code-index/src/main.rs",
+      "file": "main.rs",
+      "target": "ops",
+      "notes": "Local code search index for agents and developers; reads checkouts and writes its own SQLite index."
+    },
+    {
+      "package": "company-os-run-diagnostics",
+      "cargo_target": "company-os-regression-pilot",
+      "source_path": "crates/company-os-run-diagnostics/src/bin/company-os-regression-pilot/main.rs",
+      "file": "main.rs",
+      "target": "eval",
+      "notes": "Runs recorded failures against a baseline and a candidate for the E2B regression pilot."
     }
   ],
   "retired_binaries": [
