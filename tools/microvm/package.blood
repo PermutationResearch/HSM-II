@@ -1,4 +1,4 @@
-/// One command in a throwaway Linux machine. See README.md.
+/// Small Linux machines, for one command or to stay. See README.md.
 Package {
     name: "microvm"
     version: "0.1.0"

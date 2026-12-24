@@ -4,6 +4,10 @@ priv extern service Machine {
     fn guest(mut out: [u8]) -> u64 = "mv_guest"
     fn run(kernel: [u8], initrd: [u8], folder: [u8], disk: [u8], writable: bool, cpus: u32, memory_mib: u64, seconds: u32, mut out: [u8], mut log: [u8], mut sizes: [u64]) -> i32 = "mv_run"
     fn user() -> u32 = "getuid"
+    fn keep(kernel: [u8], initrd: [u8], folder: [u8], disk: [u8], writable: bool, cpus: u32, memory_mib: u64, state: [u8], mut mark: [u8], mut mark_n: u64, mut log: [u8], mut log_n: u64, mut line: i32) -> i32 = "mv_keep"
+    fn save(path: [u8], on: bool, mut log: [u8], mut log_n: u64) -> i32 = "mv_save"
+    fn alive() -> bool = "mv_alive"
+    fn end() = "mv_end"
 }
 
 pub struct Refused { pub why: str }
@@ -28,9 +32,51 @@ priv enum Command {
         memory: u64,
         @cli.Command(help: "Stop it after this long", default: "300")
         seconds: u32,
+        @cli.Command(help: "Copy this snapshot instead of starting an empty machine")
+        from: Option<str>,
         @cli.Command(positional: true)
         words: Vec<str>,
     },
+    /// Start a machine that stays until it is stopped.
+    Start {
+        @cli.Command(positional: true)
+        name: str,
+        @cli.Command(help: "The folder it sees, as /work; for a copy, the one its snapshot saw")
+        dir: Option<str>,
+        @cli.Command(help: "Let it change that folder")
+        rw: bool,
+        @cli.Command(help: "An ext4 image with a Linux system; what is written to it is kept in memory")
+        disk: Option<str>,
+        @cli.Command(default: "2")
+        cpus: u32,
+        @cli.Command(help: "In MiB", default: "512")
+        memory: u64,
+        @cli.Command(help: "Copy this snapshot: the same disk, processors, memory and programs")
+        from: Option<str>,
+    },
+    /// Run a command in a machine that stays; a paused one goes on first.
+    Exec {
+        @cli.Command(positional: true)
+        name: str,
+        @cli.Command(help: "Stop it after this long", default: "300")
+        seconds: u32,
+        @cli.Command(positional: true)
+        words: Vec<str>,
+    },
+    /// Write a machine to disk and free its memory.
+    Pause { @cli.Command(positional: true) name: str },
+    /// Let a paused machine go on.
+    Resume { @cli.Command(positional: true) name: str },
+    /// Save a machine as it is now, to make others from. It runs on.
+    Snapshot { @cli.Command(positional: true) name: str, @cli.Command(positional: true) snapshot: str },
+    /// Throw a machine away.
+    Stop { @cli.Command(positional: true) name: str },
+    /// Throw a snapshot away.
+    Forget { @cli.Command(positional: true) snapshot: str },
+    /// Machines and snapshots.
+    List { json: bool },
+    @cli.Command(hidden: true)
+    Hold { @cli.Command(positional: true) name: str },
 }
 
 /// What a command may print before it is stopped.
@@ -63,30 +109,85 @@ pub fn ending(out: [u8]) -> Option<(u64, u8)> {
 
 priv fn zeros(n: u64) -> Vec<u8> { Vec.filled(n, 0u8) }
 
-priv fn run(command: Command) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, Machine } fails { Refused, std.sys.IoError } {
-    let .Run { dir, rw, disk, cpus, memory, seconds, words } = command
-    if words.is_empty() { fail Refused { why: "say what to run: microvm run -- COMMAND" } }
-    let home = full(std.sys.Env.var("HOME") ?? "/")?
+/// The folder a machine is to see.
+priv fn shared(dir: str) -> str needs { std.sys.Fs, std.sys.Env } fails { Refused } {
     let folder = full(dir)?
-    if too_wide(folder, home) { fail Refused { why: "$folder holds your home folder; name a project folder with --dir" } }
-    let kernel = std.sys.Env.var("MICROVM_KERNEL") ?? std.path.join(home, ".local/share/microvm/kernel")
-    if !(std.sys.Fs.exists(kernel) ?? false) { fail Refused { why: "no guest kernel at $kernel" } }
-    let image = match disk { .Some(d) => full(d)?, .None => "" }
+    if too_wide(folder, full(std.sys.Env.var("HOME") ?? "/")?) { fail Refused { why: "$folder holds your home folder; name a project folder with --dir" } }
+    folder
+}
 
+priv fn guest_kernel() -> str needs { std.sys.Fs, std.sys.Env } fails { Refused } {
+    let kernel = std.sys.Env.var("MICROVM_KERNEL") ?? std.path.join(std.sys.Env.var("HOME") ?? "", ".local/share/microvm/kernel")
+    if !(std.sys.Fs.exists(kernel) ?? false) { fail Refused { why: "no guest kernel at $kernel" } }
+    full(kernel)?
+}
+
+/// The guest program and what it is to run; without words it stays.
+priv fn guest_archive(words: [str], disk: bool) -> Vec<u8> needs { Machine } {
     let guest = zeros(4 << 20)
     let size = Machine.guest(mut guest)
     let list: Vec<u8> = []
-    for w in ["${Machine.user()}", if image.is_empty() { "" } else { "disk" }] { add(mut list, std.bytes.of_str(w)); list.push(0) }
+    for w in ["${Machine.user()}", if disk { "disk" } else { "" }] { add(mut list, std.bytes.of_str(w)); list.push(0) }
     for w in words { add(mut list, std.bytes.of_str(w)); list.push(0) }
     let archive = Archive {}
     archive.file("init", 448, guest[0..size])
     archive.file("words", 384, list)
+    archive.finish()
+}
+
+/// What a new machine is made of, or a copy of a snapshot.
+priv fn kind_of(dir: Option<str>, rw: bool, disk: Option<str>, cpus: u32, memory: u64, from: Option<str>) -> Kind needs { Stay } fails { Refused, std.sys.IoError } {
+    let .Some(snapshot) = from else {
+        return Kind { folder: shared(dir ?? ".")?, rw, disk: match disk { .Some(d) => full(d)?, .None => "" }, cpus, memory, kernel: guest_kernel()? }
+    }
+    if disk is .Some(_) { fail Refused { why: "a copy has the disk of its snapshot" } }
+    let k = copy_of(snapshot)?
+    k.rw = rw
+    if dir is .Some(d) { k.folder = shared(d)? }
+    k
+}
+
+priv fn stays(command: Command, me: str) -> u8 needs { Stay, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    match command {
+        .Start { name, dir, rw, disk, cpus, memory, from } => { begin(name, kind_of(dir.clone(), rw, disk.clone(), cpus, memory, from.clone())?, me)?; 0u8 },
+        .Exec { name, seconds, words } => { if words.is_empty() { fail Refused { why: "say what to run: microvm exec NAME -- COMMAND" } }; exec(name, words.view_of(), seconds, me)? },
+        .Pause { name } => { pause(name)?; 0u8 },
+        .Resume { name } => { go_on(name, me)?; 0u8 },
+        .Snapshot { name, snapshot: as_name } => { snapshot(name, as_name, me)?; 0u8 },
+        .Stop { name } => { stop(name)?; 0u8 },
+        .Forget { snapshot: gone } => { forget(gone)?; 0u8 },
+        .Hold { name } => { hold(name)?; 0u8 },
+        .List { json } => {
+            let all = listed()
+            if json { std.sys.Stdio.write_out("${std.json.encode(all)}\n")?; return 0u8 }
+            for l in all { std.sys.Stdio.write_out("${l.name}  ${l.state}  ${l.folder}${if l.from.is_empty() { "" } else { "  from ${l.from}" }}\n")? }
+            0u8
+        },
+        // A copy of a snapshot for one command.
+        .Run { dir, rw, disk, cpus, memory, seconds, from, words } => {
+            let name = "run-${std.sys.Clock.wall().ns}"
+            // Its own folder, unless one is named: the default is for new machines.
+            begin(name, kind_of(if dir == "." { .None } else { .Some(dir.clone()) }, rw, disk.clone(), cpus, memory, from.clone())?, me)?
+            defer { let _: Option<()> = try stop(name) }
+            exec(name, words.view_of(), seconds, me)?
+        },
+    }
+}
+
+priv fn run(command: Command) -> u8 needs { Stay, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    let me = std.os.self_path() ?? "microvm"
+    let .Run { dir, rw, disk, cpus, memory, seconds, from, words } = command else { return stays(command, me)? }
+    if words.is_empty() { fail Refused { why: "say what to run: microvm run -- COMMAND" } }
+    if from is .Some(_) { return stays(command, me)? }
+    let folder = shared(dir)?
+    let kernel = guest_kernel()?
+    let image = match disk { .Some(d) => full(d)?, .None => "" }
 
     let temp = std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "microvm-${std.sys.Clock.wall().ns}")
     std.sys.Fs.create_dir_mode(temp, 448)?
     defer { let _ = try std.sys.Fs.remove_tree(temp) }
     let initrd = std.path.join(temp, "initrd")
-    std.sys.Fs.write_atomic(initrd, archive.finish())?
+    std.sys.Fs.write_atomic(initrd, guest_archive(words.view_of(), !image.is_empty()))?
 
     let out = zeros(MOST_OUTPUT)
     let log = zeros(64 << 10)
@@ -104,7 +205,7 @@ priv fn run(command: Command) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Std
 }
 
 pub fn main() -> u8 needs { std.sys.Host } {
-    provide { Machine } {
+    provide { std.os.Libc, Machine } {
         try { run(cli.parse<Cli>(std.os.args())?.command)? } catch {
             Refused { why } => { std.sys.Stdio.eprintln("microvm: $why"); 125 },
             std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("microvm: ${kind.message()}"); 125 },

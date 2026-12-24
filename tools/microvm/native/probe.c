@@ -4,6 +4,8 @@ extern int open(const char *, int, ...), puts(const char *), getuid(void), strcm
 extern int mount(const char *, const char *, const char *, unsigned long, const void *), reboot(int);
 extern long read(int, void *, size_t), write(int, const void *, size_t);
 extern unsigned sleep(unsigned);
+extern int usleep(unsigned), close(int);
+extern long time(long *);
 extern void *opendir(const char *), *readdir(void *);
 
 int main(int argc, char **argv) {
@@ -35,6 +37,39 @@ int main(int argc, char **argv) {
   if (!strcmp(what, "linger")) {
     if (!fork()) { setsid(); for (;;) { write(1, "\0exit 000\n", 10); } }
     return 9;
+  }
+  if (!strcmp(what, "both")) { write(1, "out\n", 4); write(2, "err\n", 4); return 3; }
+  if (!strcmp(what, "random")) {
+    read(open("/dev/urandom", 0), buffer, 16);
+    for (int i = 0; i < 16; i++) { char pair[2] = {'a' + (buffer[i] >> 4 & 15), 'a' + (buffer[i] & 15)}; write(1, pair, 2); }
+    return 0;
+  }
+  if (!strcmp(what, "time")) {
+    char digits[10];
+    long left = time(0);
+    for (int i = 9; i >= 0; i--, left /= 10) digits[i] = '0' + left % 10;
+    return write(1, digits, 10) != 10;
+  }
+  if (!strcmp(what, "count")) { // stays behind and counts in memory; `path` holds the number
+    if (fork()) return 0;
+    setsid(); close(1); close(2);
+    for (unsigned n = 1;; n++) {
+      char line[12] = "0000000000\n";
+      unsigned left = n;
+      for (int i = 9; i >= 0; i--, left /= 10) line[i] = '0' + left % 10;
+      int f = open(path, 0x241, 0644);
+      write(f, line, 11); close(f);
+      usleep(20000);
+    }
+  }
+  if (!strcmp(what, "busy")) { // stays behind and reads the folder without a pause
+    if (fork()) return 0;
+    setsid(); close(1); close(2);
+    for (;;) { int f = open(path, 0); while (read(f, buffer, sizeof buffer) > 0) {} close(f); }
+  }
+  if (!strcmp(what, "much")) { // 20 MiB, each piece different from the next
+    for (int i = 0; i < 5120; i++) { for (int j = 0; j < 4096; j++) buffer[j] = 'a' + (i + j) % 23; for (int at = 0; at < 4096; ) at += write(1, buffer + at, 4096 - at); }
+    return 0;
   }
   if (!strcmp(what, "root")) return !(mount("none", "/tmp", "tmpfs", 0, 0) < 0 && kill(1, 9) < 0 && reboot(0x01234567) < 0);
   return 2;

@@ -1,0 +1,97 @@
+/// Frames on a line: a letter, a length in four bytes, and that many bytes. The
+/// guest, the keeper of a machine and those who use it all speak this way.
+namespace microvm
+
+priv const RUN: u8 = 114u8 // r: words, each ended by a zero byte
+priv const OUT: u8 = 111u8 // o
+priv const ERR: u8 = 101u8 // e
+priv const EXIT: u8 = 120u8 // x: one byte
+priv const WAKE: u8 = 119u8 // w: to the guest: 32 random bytes and the time
+priv const READY: u8 = 121u8 // y
+priv const HALT: u8 = 107u8 // k: to the guest: stop the command; to the keeper: throw the machine away
+priv const PAUSE: u8 = 112u8 // p
+priv const SNAPSHOT: u8 = 115u8 // s: its name
+priv const ASK: u8 = 113u8 // q: answered with READY, or REFUSAL while a command runs
+priv const REFUSAL: u8 = 102u8 // f: why
+
+priv const MOST_FRAME: u64 = 16_777_216u64
+
+pub struct Frame { kind: u8, body: Vec<u8> }
+
+/// Lines are plain numbers, as they come and go in one long loop. Each is opened
+/// by `call` or `meet` and closed by `leave`.
+priv fn send(to: i32, kind: u8, body: [u8]) -> bool needs { std.sys.Net } {
+    let n: u64 = body.len()
+    let whole: Vec<u8> = Vec.with_capacity<u8>(n + 5)
+    whole.push_bytes([kind, (n & 255).to_u8(), ((n >> 8) & 255).to_u8(), ((n >> 16) & 255).to_u8(), ((n >> 24) & 255).to_u8()])
+    whole.push_bytes(body)
+    let fd: std.os.Fd = std.os.from_raw(to)
+    let went = try std.sys.Net.send(fd, whole.view_of())
+    let _ = std.os.into_raw(move fd)
+    went is .Ok(_)
+}
+
+priv fn leave(who: i32) needs { std.sys.Net } {
+    if who >= 0i32 { let _ = try std.sys.Net.close(std.os.from_raw(who)) }
+}
+
+priv fn call(path: str) -> Option<i32> needs { std.sys.Unix } {
+    let there = try std.sys.Unix.connect(path)
+    match move there { .Ok(fd) => .Some(std.os.into_raw(move fd)), .Err(_) => .None }
+}
+
+priv fn meet(door: std.os.Fd) -> i32 needs { std.sys.Unix } {
+    let came = try std.sys.Unix.accept(door)
+    match move came { .Ok(fd) => std.os.into_raw(move fd), .Err(_) => -1i32 }
+}
+
+/// What has come on one line, cut into frames.
+priv struct Inbox { held: Vec<u8> = [], bad: bool = false }
+
+/// Takes in what is there. False when the other side has left.
+priv fn hear(from: i32, mut b: Inbox) -> bool needs { std.sys.Net } {
+    let into = std.bytes.Bytes.new()
+    let fd: std.os.Fd = std.os.from_raw(from)
+    let went = try std.sys.Net.recv_upto(fd, mut into, 262_144)
+    let _ = std.os.into_raw(move fd)
+    if went is .Err(_) || into.len() == 0 { return false }
+    b.held.push_bytes(into.view_of())
+    true
+}
+
+priv fn next_frame(mut b: Inbox) -> Option<Frame> {
+    if b.bad || b.held.len() < 5 { return .None }
+    let n: u64 = b.held[1].to_u64() + (b.held[2].to_u64() << 8) + (b.held[3].to_u64() << 16) + (b.held[4].to_u64() << 24)
+    if n > MOST_FRAME { b.bad = true; return .None }
+    if b.held.len() < 5 + n { return .None }
+    let body: Vec<u8> = []
+    body.push_bytes(b.held[5..5 + n])
+    let kind: u8 = b.held[0]
+    let rest: Vec<u8> = []
+    rest.push_bytes(b.held[5 + n..b.held.len()])
+    b.held = rest
+    .Some(Frame { kind, body })
+}
+
+/// Waits for one of `fds`, and says for each whether something came. A number
+/// below zero is passed over.
+priv fn wait(fds: [i32], ms: i32) -> Vec<bool> needs { std.os.Libc } {
+    let batch = std.os.poll_batch(fds[0], std.os.POLLIN)
+    for i in 0..fds.len() { batch.items[i] = std.os.PollFd { fd: fds[i], events: std.os.POLLIN, revents: 0i16 } }
+    let went = try std.os.Libc.poll(mut batch, std.ffi.CNfds.from_u64(fds.len()), ms)
+    let out: Vec<bool> = []
+    for i in 0..fds.len() { out.push(went is .Ok(_) && batch.items[i].revents != 0i16) }
+    out
+}
+
+/// The next frame, if it comes within `ms`.
+priv fn answer(from: i32, mut b: Inbox, ms: i64) -> Option<Frame> needs { std.sys.Net, std.sys.Clock, std.os.Libc } {
+    let end = std.sys.Clock.wall().ns + ms * 1_000_000
+    while true {
+        if next_frame(mut b) is .Some(f) { return .Some(f) }
+        let left = (end - std.sys.Clock.wall().ns) / 1_000_000
+        if left <= 0 { return .None }
+        if wait([from], std.num.min(left, 1000).to_i32())[0] && !hear(from, mut b) { return next_frame(mut b) }
+    }
+    .None
+}
