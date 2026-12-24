@@ -46,18 +46,10 @@ pub fn Mind.sum_up(m: Mind, how: str, keep: u64, mut messages: Vec<str>, mut v: 
     shorten(mut head)
     v.say("${DIM}summing up the beginning$OFF\n")?
     let text = m.aside_answer(head, "$SUM_UP${if how.is_empty() { "" } else { "\n\nAbove all: $how" }}", mut v)?
-    let new: Vec<str> = ["{\"role\":\"user\",\"content\":${std.json.encode(summed(text))}}"]
+    let new: Vec<str> = [messages[0].clone(), "{\"role\":\"user\",\"content\":${std.json.encode(summed(text))}}"]
     for x in messages[cut..messages.len()] { new.push(x.clone()) }
-    let path = std.path.join(m.desk, "talk.jsonl")
-    try {
-        // The whole talk stays beside it.
-        std.sys.Fs.write_atomic(std.path.join(m.desk, "talk-${m.era()}.jsonl"), std.sys.Fs.read_text(path) ?? "")?
-        std.sys.Fs.write_atomic(path, "${std.text.join(new, "\n")}\n")?
-    } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $path: ${kind.message()}" } }
-    m.note_used(0)
-    let system = messages[0].clone()
-    messages = [system]
-    for x in new { messages.push(x.clone()) }
+    m.write_talk(new)?
+    messages = new
     true
 }
 

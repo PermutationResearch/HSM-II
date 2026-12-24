@@ -65,7 +65,7 @@ pub fn earlier(root: str) -> Vec<str> needs { Machine } {
         let name = all[all.len() - 1 - k].name.clone()
         if !name.starts_with("chat-") { continue }
         let kept = try kept_of(name)
-        if kept is .Ok(x) && x.root == root && !exchanges(name).is_empty() { out.push(name) }
+        if kept is .Ok(x) && x.root == root && (!exchanges(name).is_empty() || (std.sys.Fs.exists(std.path.join(desk_of(name), "asking")) ?? false)) { out.push(name) }
         if out.len() == 20 { break }
     }
     out

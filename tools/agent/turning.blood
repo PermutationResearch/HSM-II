@@ -1,0 +1,55 @@
+namespace agent
+
+/// Only for a talk we keep ourselves: the others keep theirs where we cannot
+/// take anything out of it.
+priv const CONTEXT_TOOL: str = r#",{"type":"function","function":{"name":"context","description":"Keep your own memory of this talk small. `mark` before a long search whose steps you will not need again; `rewind` with `text` goes back to the mark and leaves only that text, so put every finding, file and line in it. `fresh` with `text` forgets the whole talk but the last question and that text. Files stay as they are.","parameters":{"type":"object","required":["action"],"properties":{"action":{"type":"string","enum":["mark","rewind","fresh"]},"text":{"type":"string"}}}}}"#
+
+@derive(std.Json)
+priv struct ContextCall { action: str, text: str = "" }
+
+/// Where the model may go back to, and where it wants to go now.
+pub struct Turning { pub mark: u64 = 0, pub marking: bool = false, pub to: u64 = 0, pub fresh: bool = false, pub text: str = "" }
+
+pub fn context_offer(s: Shop) -> str { if s.may_use("context") { CONTEXT_TOOL.clone() } else { "" } }
+
+/// Notes what the model wants; it happens when all its calls are answered.
+pub fn Turning.hear(mut t: Turning, input: str) -> str fails { Failed } {
+    let c = given<ContextCall>("context", input)?
+    if t.to > 0 || t.fresh { fail Failed { why: "you go back already" } }
+    if c.action == "mark" { t.marking = true; return "marked" }
+    if !one_of(["rewind", "fresh"], c.action) { fail Failed { why: "action is mark, rewind or fresh" } }
+    if std.text.trim(c.text).is_empty() { fail Failed { why: "say in `text` what you found; nothing else is left" } }
+    if c.action == "rewind" {
+        if t.mark == 0 { fail Failed { why: "there is no mark in this turn to go back to" } }
+        t.to = t.mark
+    } else { t.fresh = true }
+    t.text = c.text.clone()
+    "gone back"
+}
+
+/// Does what was noted. `sent` is what the person said meanwhile, which stays.
+pub fn Turning.turn(mut t: Turning, m: Mind, asked: str, sent: [str], mut messages: Vec<str>) needs { Machine } fails { Failed } {
+    if t.marking { t.marking = false; t.mark = messages.len() }
+    if t.to == 0 && !t.fresh { return }
+    let new: Vec<str> = [x.clone() for x in messages[0..if t.fresh { 1 } else { t.to }]]
+    if t.fresh { new.push(asked.clone()) }
+    let head = if t.fresh { "[You started afresh. Your notes on the talk until now:]" } else { "[You went back to your mark. What you found since, in your words:]" }
+    new.push("{\"role\":\"user\",\"content\":${std.json.encode("$head\n\n${t.text}")}}")
+    for x in sent { new.push(x.clone()) }
+    m.write_talk(new)?
+    messages = new
+    t.to = 0
+    t.fresh = false
+    t.mark = 0
+}
+
+/// Writes a talk anew after its system message; the old writing stays beside it.
+pub fn Mind.write_talk(m: Mind, messages: [str]) needs { std.sys.Fs } fails { Failed } {
+    let path = std.path.join(m.desk, "talk.jsonl")
+    let lines: Vec<str> = [x.clone() for x in messages[1..messages.len()]]
+    try {
+        std.sys.Fs.write_atomic(std.path.join(m.desk, "talk-${m.era()}.jsonl"), std.sys.Fs.read_text(path) ?? "")?
+        std.sys.Fs.write_atomic(path, "${std.text.join(lines, "\n")}\n")?
+    } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $path: ${kind.message()}" } }
+    m.note_used(0)
+}

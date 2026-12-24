@@ -46,7 +46,8 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
     messages.push(asked.clone())
     // Written with the first answer, so that what is kept can always be sent.
     let unsaved = "$asked\n"
-    let tools = s.functions(far)
+    let tools = "${s.functions(far)}${context_offer(s)}"
+    let turning = Turning {}
     let total = Usage {}
     let me = m.clone()
     let retried = false
@@ -57,7 +58,7 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
         if got is .Err(e) && !retried && too_long(e.why) {
             retried = true
             if !unsaved.is_empty() { append(kept, unsaved)?; unsaved = "" }
-            if me.sum_up("", KEPT, mut messages, mut v)? { continue }
+            if me.sum_up("", KEPT, mut messages, mut v)? { turning.mark = 0; continue }
         }
         if got is .Err(e) && !Halt.asked() && me.others.len() > 0 {
             v.say("$DIM${plain(me.model)} cannot answer (${plain(clip(e.why, 200))}); trying ${plain(me.others[0])}$OFF\n")?
@@ -111,7 +112,7 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
                 let sound = try std.json.Value.parse(c.function.arguments)
                 text = "Failed: the arguments are not JSON"
                 if sound is .Ok(_) {
-                    let went = try s.act(c.id, c.function.name, c.function.arguments, mut far)
+                    let went = if c.function.name == "context" && s.may_use("context") { try turning.hear(c.function.arguments) } else { try s.act(c.id, c.function.name, c.function.arguments, mut far) }
                     text = match went { .Ok(t) => t.clone(), .Err(e) => "Failed: ${e.why}" }
                 }
                 v.result(c.function.name, text)?
@@ -123,7 +124,14 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
         let more: Vec<str> = ["{\"role\":\"assistant\",\"content\":${std.json.encode(a.said)}$thought,\"tool_calls\":[${std.text.join(named, ",")}]${a.native}}"]
         for x in answers { more.push(x.clone()) }
         for x in pictures { more.push(x.clone()) }
-        // What the person sent meanwhile steers it now, not after the end.
+        // What the person sent meanwhile steers it now, not after the end;
+        // also from another terminal.
+        let answered = more.len()
+        while next_post(m.desk) is .Some(line) {
+            v.rest()?
+            v.say("› ${plain(line)}\n")?
+            more.push("{\"role\":\"user\",\"content\":${std.json.encode(line)}}")
+        }
         while Person.sent() is .Some(line) {
             v.rest()?
             v.say("› ${plain(line)}\n")?
@@ -132,8 +140,9 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
         append(kept, "$unsaved${std.text.join(more, "\n")}\n")?
         unsaved = ""
         for x in more { messages.push(x.clone()) }
+        turning.turn(m, asked, more[answered..more.len()], mut messages)?
         if Halt.asked() { fail Failed { why: "stopped" } }
-        if m.used() > m.room { let _ = me.sum_up("", KEPT, mut messages, mut v)? }
+        if m.used() > m.room && me.sum_up("", KEPT, mut messages, mut v)? { turning.mark = 0 }
     }
     fail Failed { why: "it made $MOST_CALLS requests without finishing; say `go on` to let it" }
 }
