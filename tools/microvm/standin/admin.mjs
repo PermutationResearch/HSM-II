@@ -1,7 +1,7 @@
 // Who may do what: the operator, people who sign in and teams; and the server's
 // own housekeeping.
 import assert from "node:assert/strict";
-import { execFile, execSync } from "node:child_process";
+import { execFile, execFileSync, execSync } from "node:child_process";
 import { createHash, createHmac, generateKeyPairSync, randomBytes, verify } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
@@ -1455,6 +1455,39 @@ await step("an image for a firmware is told how it is made by its service", asyn
   const ask = ["start", "no-fw", "--image", "disk-only", "--boot-mode", "uefi"];
   await assert.rejects(async () => cli(...ask), /not built with --boot-mode uefi/);
   await assert.rejects(async () => cli("start", "no-fw", "--boot-mode", "bios"), /linux or uefi/);
+});
+await step("a command left running is gone back to, given input, and left again", async () => {
+  const box = await Sandbox.create("firmware", { timeoutMs: 60_000 });
+  const run = (input, ...args) =>
+    execFileSync(
+      "sudo",
+      ["env", `MICROVM_HOME=${process.env.MICROVM_HOME}`, process.env.MICROVM_BIN, ...args],
+      { input, encoding: "utf8", timeout: 20_000 },
+    );
+  const program = "read a; echo one $a; read b; echo two $b; exit 7";
+  const id = run(
+    "",
+    "exec",
+    box.sandboxId,
+    "--detach",
+    "--input",
+    "--",
+    "sh",
+    "-c",
+    program,
+  ).trim();
+  // Ctrl-] leaves it, after what came before was given to it.
+  assert.equal(run("first\n\x1d", "attach", box.sandboxId, id), "");
+  await pause(300);
+  let said;
+  try {
+    run("second\n", "attach", box.sandboxId, id);
+  } catch (e) {
+    said = e;
+  }
+  assert.equal(said?.status, 7, String(said));
+  assert.equal(said.stdout, "one first\ntwo second\n");
+  await box.kill();
 });
 await step("a sandbox paused to the store is gone here, and taken up from it", async () => {
   const store = await objectStore();

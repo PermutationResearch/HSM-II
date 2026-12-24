@@ -183,6 +183,69 @@ pub fn logs(name: str, id: u8, follow: bool) -> u8 needs { Stay } fails { Refuse
     0u8
 }
 
+/// Goes back to a command that was started with --detach: prints its log from the
+/// start and on, and gives it what is typed, until it ends or Ctrl-] is typed.
+pub fn attach(name: str, id: u8, me: str) -> u8 needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
+    let first = job(name, id)?
+    if first.over { return logs(name, id, false)? }
+    let path = log_of(named(machines(), name)?, id)
+    let screen: std.os.Fd = std.os.from_raw(0i32)
+    defer { let _ = std.os.into_raw(move screen) }
+    let tty = std.sys.Stdio.is_tty(0i32)
+    let before: Option<std.sys.TtyMode> = .None
+    if tty { before = .Some(std.sys.Tty.raw_mode(screen)?) }
+    defer { if before is .Some(t) { let _ = try std.sys.Tty.restore(screen, t) } }
+    let at: u64 = 0
+    let size: (u16, u16) = (0u16, 0u16)
+    let typing = true
+    while true {
+        // The state first: what was printed before it ended is then in the log.
+        let j = job(name, id)?
+        while there(path) {
+            if !j.framed {
+                let into = piece_of(path, at, 262_144)?
+                if into.len() == 0 { break }
+                at += into.len()
+                if !to_screen(OUT, into.view_of()) { return 125u8 }
+                continue
+            }
+            let pieces = frames_from(path, at)?
+            if pieces.0.is_empty() { break }
+            at = pieces.1
+            for f in pieces.0 { if !to_screen(f.kind, f.body.view_of()) { return 125u8 } }
+        }
+        if j.over && at >= j.kept { return j.code }
+        if tty {
+            let now = try std.sys.Tty.winsize(screen)
+            if now is .Ok(w) && (w.rows != size.0 || w.cols != size.1) {
+                size = (w.rows, w.cols)
+                let body: Vec<u8> = [id]
+                body.push_bytes(two(w.rows)[0..2])
+                body.push_bytes(two(w.cols)[0..2])
+                // One without a terminal has no size.
+                let _ = tell(name, RESIZE, body.view_of(), me)?
+            }
+        }
+        let came = wait([if typing { 0i32 } else { -1i32 }, -1i32], [TO_READ, TO_READ], 100i32)
+        if came[0] == 0u8 { continue }
+        let .Some(b) = own_input() else { typing = false; continue }
+        let upto = 0u64
+        while upto < b.len() && b.view_of()[upto] != 29u8 { upto += 1u64 }
+        let sent: u64 = 0
+        while sent < upto {
+            let n = std.num.min(upto - sent, 4096u64)
+            let body: Vec<u8> = [id]
+            body.push_bytes(b.view_of()[sent..sent + n])
+            let why = tell(name, FEED, body.view_of(), me)?
+            if why.is_empty() { sent += n; continue }
+            if std.text.contains(why, "not taken") { std.sys.Clock.sleep(std.time.millis(20)); continue }
+            fail Refused { why: why.clone() }
+        }
+        if upto < b.len() { return 0u8 }
+    }
+    0u8
+}
+
 /// The whole frames of a log from `at` on, and where the next one begins.
 priv fn frames_from(path: str, at: u64) -> (Vec<Frame>, u64) needs { Stay } fails { Refused, std.sys.IoError } {
     let held = piece_of(path, at, 1_048_576)?

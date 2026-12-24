@@ -161,6 +161,10 @@ nobody waits for it any more. `--detach` starts one that nobody has to wait for:
     microvm logs build 1 [--follow]                 the first 64 MiB are kept
     microvm kill build 1 [--signal 9]
 
+One started with `--detach --terminal`, or `--detach --input`, can be gone back
+to: `microvm attach build 1` prints what it printed, gives it what you type, and
+`Ctrl-]` leaves it running.
+
 Files, ports and a shell:
 
     microvm cp notes build:/tmp/notes        folders too, and back

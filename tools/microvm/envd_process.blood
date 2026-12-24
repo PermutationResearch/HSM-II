@@ -100,7 +100,7 @@ priv fn selected(id: str, which: Selector) -> Job needs { Stay } fails { Wrong }
 }
 
 /// Tells the keeper something about one command; false when it says no.
-priv fn tell(id: str, kind: u8, body: [u8], me: str) -> str needs { Stay } fails { Refused, std.sys.IoError } {
+pub fn tell(id: str, kind: u8, body: [u8], me: str) -> str needs { Stay } fails { Refused, std.sys.IoError } {
     let line = reach(id, me)?
     let _ = send(line, kind, body)
     let box = Inbox {}

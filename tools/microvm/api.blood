@@ -437,7 +437,7 @@ priv struct Forked { @std.Json(omit_empty: true) sandbox: Option<Sandbox> = .Non
 
 priv fn fork_reply(s: Server, id: str, ask: Change, life: Life) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
     let n = ask.count ?? 1u64
-    if n < 1u64 || n > 64u64 { fail wrong("count is 1 to 64") }
+    if n < 1u64 || n > 100u64 { fail wrong("count is 1 to 100") }
     let prefix = new_id("sbx")
     let each = life.clone()
     each.seconds = ask.timeout ?? life.seconds

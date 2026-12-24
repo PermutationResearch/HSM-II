@@ -168,7 +168,7 @@ priv fn life_of(minutes: u64, seconds: u64, at_end: str, tags: Vec<str>, volume:
 
 /// Starts `count` machines that are alike: NAME, or NAME-1 and so on.
 priv fn start_some(name: str, count: u32, wish: Wish, life: Life, idle: u32, me: str) needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
-    if count < 1u32 || count > 64u32 { fail Refused { why: "--count is 1 to 64" } }
+    if count < 1u32 || count > 100u32 { fail Refused { why: "--count is 1 to 100" } }
     for i in 0..count {
         let one = if count == 1u32 { name.clone() } else { "$name-${i + 1u32}" }
         let why = ""

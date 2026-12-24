@@ -162,6 +162,15 @@ priv enum Command {
         follow: bool,
     },
     /// Stop such a command.
+    /// Come back to a command started with --detach and --terminal or --input:
+    /// what it printed, then what it prints, with your keys going to it.
+    /// Ctrl-] leaves it running.
+    Attach {
+        @cli.Command(positional: true)
+        name: str,
+        @cli.Command(positional: true)
+        id: u8,
+    },
     Kill {
         @cli.Command(positional: true)
         name: str,
@@ -478,7 +487,13 @@ priv fn run(command: Command) -> u8 needs { Serving, std.sys.Dns } fails { Refus
         },
         .Exec { name, env, folder, user, root, input, terminal, detach, seconds, words } => {
             let o = order_of(words, env, folder, if root { "root" } else { user ?? "" }, terminal)?
-            if detach && (terminal || input) { fail Refused { why: "a command that nobody waits for has no input" } }
+            // `attach` comes back to one that kept its input or its terminal.
+            if detach && (terminal || input) {
+                o.keep_input = true
+                o.framed = true
+                o.rows = 24u16
+                o.cols = 80u16
+            }
             say_what(mut o, kind_in(named(machines(), name)?) ?? Kind {})?
             o.detached = detach
             return exec(name, o, input, seconds ?? if terminal { 0u32 } else { 300u32 }, me)?
@@ -491,6 +506,7 @@ priv fn run(command: Command) -> u8 needs { Serving, std.sys.Dns } fails { Refus
         },
         .Logs { name, id, follow } => return logs(name, id, follow)?,
         .Kill { name, id, signal } => stop_job(name, id, signal)?,
+        .Attach { name, id } => return attach(name, id, me)?,
         .Cp { from, to, root } => match (in_machine(from), in_machine(to)) {
             (.Some(a), .None) => return copy_out(a.0, a.1, to, if root { "root" } else { "" }, me)?,
             (.None, .Some(b)) => return copy_in(b.0, from, b.1, if root { "root" } else { "" }, me)?,
