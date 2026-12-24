@@ -69,7 +69,13 @@ export async function lab(t, steps) {
       done =
         send(
           {},
-          { usage: { prompt_tokens: 100, completion_tokens: 7, prompt_cache_hit_tokens: 60 } },
+          {
+            usage: {
+              prompt_tokens: 100,
+              completion_tokens: 7,
+              prompt_cache_hit_tokens: step.cached ?? 60,
+            },
+          },
         ) + "data: [DONE]\n\n";
     if (late.length) late.push(late.pop() + done);
     else out += done;
