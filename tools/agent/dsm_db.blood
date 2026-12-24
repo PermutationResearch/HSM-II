@@ -447,7 +447,7 @@ def _run_code(code):
         last = ast.Expression(tree.body.pop().value)
         exec(compile(tree, "<exec>", "exec"), globals())
         value = eval(compile(last, "<exec>", "eval"), globals())
-        if value is not None: print(repr(value))
+        if value is not None: return repr(value)
     else:
         exec(compile(tree, "<exec>", "exec"), globals())
 def _late(*_): raise TimeoutError("the script ran out of time; what it had set is kept")
@@ -476,10 +476,11 @@ def _serve(idle):
         out = open(os.path.join(FOLDER, "out"), "w+")
         keep = os.dup(1), os.dup(2)
         os.dup2(out.fileno(), 1); os.dup2(out.fileno(), 2)
+        value = None
         try:
             signal.alarm(req["timeout"])
             if req["kind"] == "view": sys.stdout.write(_view(req))
-            else: _run_code(req["code"])
+            else: value = _run_code(req["code"])
         except BaseException as why:
             ok = False
             # An answer cut short would be read as the next one's.
@@ -491,7 +492,7 @@ def _serve(idle):
             sys.stdout.flush(); sys.stderr.flush()
             os.dup2(keep[0], 1); os.dup2(keep[1], 2)
         out.seek(0)
-        answer = {"ok": ok, "out": out.read(1000000)}
+        answer = {"ok": ok, "out": out.read(1000000), "value": (value or "")[:1000000]}
         with open(os.path.join(FOLDER, "part"), "w") as f: json.dump(answer, f)
         os.replace(os.path.join(FOLDER, "part"), os.path.join(FOLDER, "res-%d.json" % req["n"]))
         last = time.time()
@@ -507,7 +508,7 @@ os._exit(0)
 @derive(std.Json)
 priv struct ExecAsk { n: i64 = 0, kind: str = "exec", code: str = "", action: str = "", target: str = "", size: u64 = 0, timeout: u64 = 120, notes: DsmNotes = DsmNotes {} }
 @derive(std.Json)
-priv struct ExecAnswer { ok: bool = false, out: str = "" }
+priv struct ExecAnswer { ok: bool = false, out: str = "", value: str = "" }
 
 priv fn worker_folder(id: str) -> str needs { Machine } fails { Failed } { std.path.join(store(id)?, "worker") }
 
@@ -558,7 +559,7 @@ priv fn Shop.start_worker(s: Shop, id: str, program: str) -> str needs { Machine
     let ida = if backend == "ida" { s.from_root(set.word("", "ida", "python", "")) } else { "" }
     let managed = std.path.join(desk_of("ghidra"), "venv/bin/python")
     if own.is_empty() && !ghidra.is_empty() && (std.sys.Fs.exists(managed) ?? false) { own = managed }
-    let jdk = if ghidra.is_empty() { "" } else { s.managed_jdk()? }
+    let jdk = if ghidra.is_empty() { "" } else { s.java_home()? }
     let python: Vec<str> = if backend == "binja" { s.binja_python()? } else if !ida.is_empty() { [ida.clone(), "-I"] } else { [if own.is_empty() { "python3" } else { own.clone() }, "-I"] }
     let kind = "$backend $ghidra ${std.text.join(python, " ")}"
     if beating(folder) && !(std.sys.Fs.exists(std.path.join(folder, "stop")) ?? false) && (file_text(std.path.join(folder, "backend")) ?? "") == kind { return folder }
@@ -648,5 +649,8 @@ pub fn Shop.dsm_exec(s: Shop, a: Look) -> str needs { Machine } fails { Failed }
         notes = edit(notes, m.from, m.at, m.to, functions)?
     }
     write_notes(store(id)?, "draft.json", notes)?
-    s.shown(got.out, 30_000)?
+    // What it printed, and the value of its last line; a script that failed is
+    // a failed call.
+    let value = if got.value.is_empty() { "null" } else { std.json.encode(got.value) }
+    s.shown("{\"output\":${std.json.encode(got.out)},\"value\":$value}", 30_000)?
 }

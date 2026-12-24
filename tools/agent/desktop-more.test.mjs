@@ -3,7 +3,16 @@
 //   blood build -o agent && node --test desktop-more.test.mjs
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { once } from "node:events";
 import { join } from "node:path";
 import test from "node:test";
@@ -160,6 +169,35 @@ test("/computer on lets the chat start without being asked", async (t) => {
   assert.equal(r.code, 0, r.err + r.out);
   assert.match(JSON.stringify(l.asked[1].body.messages), /waited/);
   assert.doesNotMatch(r.out, /Let the model see your screen/);
+});
+
+test("running programs are listed, and one is started with a file", async (t) => {
+  const d = await desktop(t);
+  const data = mkdtempSync(join(tmpdir(), "apps-"));
+  t.after(() => rmSync(data, { recursive: true, force: true }));
+  const got = join(data, "got");
+  standIn(data, "viewer", `echo "$@" > ${got}`);
+  mkdirSync(join(data, "applications"));
+  for (const [id, name] of [
+    ["orders", "Orders"],
+    ["idle-viewer", "Idle Viewer"],
+  ])
+    writeFileSync(
+      join(data, "applications", `${id}.desktop`),
+      `[Desktop Entry]\nType=Application\nName=${name}\nExec=${join(data, "viewer")} %f\n`,
+    );
+  const { s, c } = await computer(t, d, { XDG_DATA_HOME: data });
+  writeFileSync(join(s.root, "src/note.txt"), "a note");
+  assert.match(await c({ action: "apps", name: "idle" }), /idle-viewer {2}Idle Viewer/);
+  const running = await c({ action: "apps", running: true });
+  assert.match(running, /orders {2}Orders/);
+  assert.doesNotMatch(running, /idle-viewer/);
+  assert.match(
+    await c({ action: "launch", name: "Idle Viewer", path: "note.txt" }),
+    /started Idle Viewer/,
+  );
+  for (let k = 0; k < 100 && !existsSync(got); k++) await new Promise((r) => setTimeout(r, 100));
+  assert.match(readFileSync(got, "utf8"), /src\/note\.txt/);
 });
 
 async function computer(t, d, more = {}) {
