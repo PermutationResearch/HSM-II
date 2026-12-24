@@ -43,7 +43,7 @@ pub fn Knows.kinds(k: Knows) -> Vec<Kind> needs { std.sys.Fs, std.sys.Env } {
     let out: Vec<Kind> = []
     for h in HOLDERS { kinds_in(std.path.join(k.root, "$h/agents"), k.root, false, mut out) }
     let own: Vec<str> = [std.path.join(k.ours, "agents")]
-    for p in packs() { own.push(std.path.join(p, "agents")) }
+    for p in packs(k.root) { own.push(std.path.join(p, "agents")) }
     for h in HOLDERS { own.push(std.path.join(k.home, "$h/agents")) }
     for o in own { kinds_in(o, o, true, mut out) }
     for x in KINDS { if !has_kind(out, x.0) { out.push(Kind { name: x.0.clone(), about: x.1.clone(), write: x.2, text: x.3.clone() }) } }

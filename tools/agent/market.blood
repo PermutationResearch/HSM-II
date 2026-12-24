@@ -1,0 +1,579 @@
+namespace agent
+
+// Marketplaces: lists of packs in a Git repository, a folder or at an address,
+// in the format Claude Code and omp use. What they bring is laid out as a pack.
+
+/// `agent pack` as it was called.
+pub struct PackWords { pub what: str, pub from: str, pub more: Vec<str> = [], pub force: bool = false, pub scope: str = "", pub dry: bool = false, pub root: str = "." }
+
+/// Where a pack came from, kept in it.
+@derive(std.Json)
+priv struct PackSource { market: str = "", plugin: str = "", version: str = "" }
+@derive(std.Json)
+priv struct Market { from: str, at: i64 = 0 }
+
+/// The folder of the packs for every project, or for the one at `root`.
+priv fn packs_folder(root: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    if root.is_empty() { return std.path.join(settings_folder(), "packs") }
+    std.path.join(settings_folder(), "packs-for/${std.text.replace(std.text.trim_matches(knows_of(std.sys.Fs.resolve(root) ?? root).top(), "/"), "/", "-")}")
+}
+
+/// The folders of the packs in use: those of the project hide others of that name.
+pub fn packs(root: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    let out: Vec<str> = []
+    let seen: Vec<str> = []
+    for folder in [packs_folder(root), packs_folder("")] {
+        let here: Vec<str> = []
+        for e in std.sys.Fs.list(folder) ?? [] { if e.kind is .Dir && !e.hidden && !e.name.ends_with(".off") && !seen.contains(e.name) { here.push(e.name.clone()) } }
+        here.sort()
+        for n in here { out.push(std.path.join(folder, n)); seen.push(n.clone()) }
+        if root.is_empty() { break }
+    }
+    out
+}
+
+/// A name of a marketplace or a plugin, as both formats want it.
+priv fn market_name_ok(name: str) -> bool {
+    if name.is_empty() || name.len() > 64 { return false }
+    for k in 0..name.len() {
+        let b = name.byte(k)
+        let word = b >= 48 && b <= 57 || b >= 65 && b <= 90 || b >= 97 && b <= 122
+        if !word && (b != 45 && b != 46 || k == 0 || k + 1 == name.len()) { return false }
+    }
+    true
+}
+
+priv fn markets_folder() -> str needs { std.sys.Env } { std.path.join(settings_folder(), "markets") }
+
+priv fn market_list() -> std.json.Value needs { std.sys.Fs, std.sys.Env } fails { Failed } {
+    std.json.Value.parse(file_text(std.path.join(settings_folder(), "markets.json")) ?? "{}") ?? fail Failed { why: "markets.json in the settings is not JSON" }
+}
+
+priv fn keep_market(name: str, entry: Option<str>) needs { std.sys.Fs, std.sys.Env } fails { Failed, std.sys.IoError } {
+    std.sys.Fs.make_dir_all(settings_folder())?
+    std.sys.Fs.write_atomic(std.path.join(settings_folder(), "markets.json"), changed(market_list()?, name, entry))?
+}
+
+/// The list in the folder of a marketplace. Entries that make no sense are left
+/// out, so that the others can still be had.
+priv fn catalog_in(folder: str) -> std.json.Value needs { std.sys.Fs } fails { Failed } {
+    for p in [".omp-plugin/marketplace.json", ".claude-plugin/marketplace.json"] {
+        let (_, text) = read_within(std.path.join(folder, p), folder) ?? continue
+        let v = std.json.Value.parse(text) ?? fail Failed { why: "its $p is not JSON" }
+        if !market_name_ok(text_at(v, "name")) { fail Failed { why: "its name is not one of letters, digits, hyphens and dots" } }
+        if text_at(dig(v, ["owner"]), "name").is_empty() || !dig(v, ["plugins"]).is_array() { fail Failed { why: "its $p needs `owner.name` and `plugins`" } }
+        return v
+    }
+    fail Failed { why: "it has no .claude-plugin/marketplace.json" }
+}
+
+priv fn listed_in(catalog: std.json.Value) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    let seen: Vec<str> = []
+    for p in parts_of(dig(catalog, ["plugins"])) {
+        let name = std.text.lower(text_at(p, "name"))
+        if !market_name_ok(name) || dig(p, ["source"]) is .Null || seen.contains(name) { continue }
+        seen.push(name)
+        out.push(p.clone())
+    }
+    out
+}
+
+/// Git, without a question for a password in the way.
+priv fn quiet_git(words: [str]) needs { Machine } fails { Failed, std.sys.IoError } {
+    let cmd = std.sys.command("/usr/bin/env")
+    for a in ["GIT_TERMINAL_PROMPT=0", "git"] { std.sys.arg(mut cmd, a) }
+    for w in words { std.sys.arg(mut cmd, w) }
+    cmd.timeout_ns = 600_000_000_000
+    let ran = talk(cmd, "")?
+    if ran.code != 0 { fail Failed { why: "cannot get it: ${clip(std.text.trim(ran.note), 600)}" } }
+}
+
+/// A repository at a branch or tag, or at one commit.
+priv fn cloned(url: str, at: str, sha: str, to: str) needs { Machine } fails { Failed, std.sys.IoError } {
+    if !url.starts_with("https://") && !url.starts_with("ssh://") && !url.starts_with("git@") { fail Failed { why: "$url is no https or ssh address" } }
+    if at.starts_with("-") { fail Failed { why: "$at is no branch" } }
+    for k in 0..sha.len() { if !"0123456789abcdef".contains(sha[k..k + 1]) { fail Failed { why: "$sha is no commit" } } }
+    if sha.len() == 40 {
+        quiet_git(["init", "--quiet", to.clone()])?
+        quiet_git(["-C", to.clone(), "fetch", "--quiet", "--depth", "1", "--", url.clone(), sha.clone()])?
+        quiet_git(["-C", to.clone(), "checkout", "--quiet", "FETCH_HEAD"])?
+        return
+    }
+    let words: Vec<str> = ["clone", "--quiet"]
+    if sha.is_empty() { for w in ["--depth", "1"] { words.push(w.clone()) } }
+    if !at.is_empty() { words.push("--branch"); words.push(at.clone()) }
+    for w in ["--", url.clone(), to.clone()] { words.push(w.clone()) }
+    quiet_git(words)?
+    if !sha.is_empty() { quiet_git(["-C", to.clone(), "checkout", "--quiet", sha.clone()])? }
+}
+
+/// Gets the marketplace at `from`, and puts it in place of an earlier one.
+priv fn fetch_market(from: str, known: str) -> str needs { Machine } fails { Failed, std.sys.IoError } {
+    let folder = markets_folder()
+    std.sys.Fs.make_dir_all(folder)?
+    let new = std.path.join(folder, ".new-${Posix.pid()}")
+    let _ = try std.sys.Fs.remove_tree(new)
+    defer { let _ = try std.sys.Fs.remove_tree(new) }
+    let here = if from.starts_with("~/") { std.path.join(std.sys.Env.var("HOME") ?? "/", from[2..from.len()].clone()) } else { from.clone() }
+    let words = std.text.split(from, "/")
+    if (from.starts_with("https://") || from.starts_with("http://")) && from.ends_with(".json") {
+        if from.starts_with("http://") && !on_this_mac(from) { fail Failed { why: "only https is safe to get a list from" } }
+        let cmd = std.sys.command("/usr/bin/curl")
+        for a in ["-sSL", "--fail", "--max-time", "60", "--proto-redir", "=https", "--", from.clone()] { std.sys.arg(mut cmd, a) }
+        let ran = talk(cmd, "")?
+        if ran.code != 0 { fail Failed { why: "cannot get it: ${clip(std.text.trim(ran.note), 400)}" } }
+        std.sys.Fs.make_dir_all(std.path.join(new, ".claude-plugin"))?
+        std.sys.Fs.write_atomic(std.path.join(new, ".claude-plugin/marketplace.json"), ran.text)?
+    } else if from.starts_with(".") || from.starts_with("/") || from.starts_with("~/") {
+        fetched(here, new)?
+    } else if words.len() == 2 && market_name_ok(words[0]) && !from.contains(":") { cloned("https://github.com/$from.git", "", "", new)? } else { cloned(from, "", "", new)? }
+    let name = text_at(catalog_in(new)?, "name")
+    if !known.is_empty() && name != known { fail Failed { why: "it is called $name now; remove $known and add it again" } }
+    if known.is_empty() { for n in names_in(market_list()?) { if std.text.lower(n) == std.text.lower(name) { fail Failed { why: "there is a marketplace $n already; agent pack market update $n" } } } }
+    let to = std.path.join(folder, name)
+    let _ = try std.sys.Fs.remove_tree(to)
+    std.sys.Fs.rename(new, to)?
+    let kept = if from.starts_with(".") { std.sys.Fs.resolve(from)? } else { from.clone() }
+    keep_market(name, .Some(std.json.encode(Market { from: kept, at: now_ms() })))?
+    name
+}
+
+/// The entry of `plugin@market`, and the folder of that marketplace.
+priv fn found_plugin(id: str) -> (std.json.Value, str, str) needs { std.sys.Fs, std.sys.Env } fails { Failed } {
+    let at = std.text.rfind(id, "@") ?? fail Failed { why: "it is PLUGIN@MARKETPLACE" }
+    let (plugin, market) = (id[0..at].clone(), id[at + 1..id.len()].clone())
+    if dig(market_list()?, [market.clone()]) is .Null || !market_name_ok(market) { fail Failed { why: "there is no marketplace $market; agent pack market add SOURCE" } }
+    let folder = std.path.join(markets_folder(), market)
+    for p in listed_in(catalog_in(folder)?) { if text_at(p, "name") == plugin { return (p.clone(), folder, market) } }
+    fail Failed { why: "$market has no plugin $plugin; agent pack find" }
+}
+
+/// Copies what an entry of a list points to.
+priv fn fetch_plugin(p: std.json.Value, market: str, to: str) needs { Machine } fails { Failed, std.sys.IoError } {
+    let source = dig(p, ["source"])
+    let part: str = ""
+    if source.as_str() is .Some(path) {
+        let base = text_at(dig(catalog_in(market)?, ["metadata"]), "pluginRoot")
+        let bare = !path.starts_with("./") && path != "."
+        if bare && base.is_empty() { fail Failed { why: "its source $path does not start with ./" } }
+        let at = std.path.join(market, if bare { std.path.join(base, path) } else { path.clone() })
+        if !bare && !(std.sys.Fs.exists(at)?) && !base.is_empty() { at = std.path.join(market, std.path.join(base, path)) }
+        if !(std.sys.Fs.exists(at)?) { fail Failed { why: "the marketplace has no folder $path" } }
+        let real = std.sys.Fs.resolve(at)?
+        let top = std.sys.Fs.resolve(market)?
+        if real != top && !real.starts_with("$top/") { fail Failed { why: "its source $path leads out of the marketplace" } }
+        fetched(real, to)?
+        return
+    }
+    let url = text_at(source, "url")
+    match text_at(source, "source") {
+        "github" => url = "https://github.com/${text_at(source, "repo")}.git",
+        "url" => {},
+        "git-subdir" => { part = text_at(source, "path"); if !url.contains(":") { url = "https://github.com/$url.git" } },
+        "npm" => fail Failed { why: "it is a package of npm, which cannot be added" },
+        _ => fail Failed { why: "its source is of a kind we do not know" },
+    }
+    let whole = if part.is_empty() { to.clone() } else { "$to.whole" }
+    defer { if !part.is_empty() { let _ = try std.sys.Fs.remove_tree(whole) } }
+    cloned(url, text_at(source, "ref"), std.text.lower(text_at(source, "sha")), whole)?
+    if part.is_empty() { return }
+    let real = std.sys.Fs.resolve(std.path.join(whole, part)) ?? fail Failed { why: "the repository has no folder $part" }
+    if !real.starts_with("${std.sys.Fs.resolve(whole)?}/") { fail Failed { why: "$part leads out of the repository" } }
+    fetched(real, to)?
+}
+
+/// Links that lead out of a pack are left out: the model would read what they
+/// point to.
+priv fn no_way_out(pack: str) needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let top = std.sys.Fs.resolve(pack)?
+    let cmd = std.sys.command("/usr/bin/find")
+    for a in [top.clone(), "-type", "l", "-print0"] { std.sys.arg(mut cmd, a) }
+    for l in std.text.split(talk(cmd, "")?.text, "\0") {
+        if l.is_empty() { continue }
+        let real = std.sys.Fs.resolve(l) ?? continue
+        if real != top && !real.starts_with("$top/") { std.sys.Fs.remove(l)?; std.sys.Stdio.eprintln("left out ${plain(l[top.len() + 1..l.len()])}, a link that leads out of it") }
+    }
+}
+
+/// JSON that stands in a field itself, or in a file of the pack it names.
+priv fn field_or_file(v: std.json.Value, pack: str) -> std.json.Value needs { std.sys.Fs } fails { Failed } {
+    let path = v.as_str() ?? return v.clone()
+    let (_, text) = read_within(std.path.join(pack, path), pack) ?? fail Failed { why: "it names a file $path that it does not have" }
+    std.json.Value.parse(text) ?? fail Failed { why: "its $path is not JSON" }
+}
+
+/// Puts what a list of paths names into the folder `kind`: a skill or a file as
+/// it is, of any other folder what is in it.
+priv fn gather_parts(pack: str, kind: str, given: std.json.Value, only: bool) needs { Machine } fails { Failed, std.sys.IoError } {
+    let paths: Vec<str> = []
+    if given.as_str() is .Some(one) { paths.push(one.clone()) } else { for x in parts_of(given) { if x.as_str() is .Some(p) { paths.push(p.clone()) } } }
+    if paths.is_empty() { return }
+    let top = std.sys.Fs.resolve(pack)?
+    let into = std.path.join(top, kind)
+    let new = std.path.join(top, ".$kind.new")
+    std.sys.Fs.make_dir_all(new)?
+    let from: Vec<str> = []
+    if !only && std.sys.Fs.exists(into)? { from.push("$into/.") }
+    for p in paths {
+        let real = std.sys.Fs.resolve(std.path.join(top, p)) ?? fail Failed { why: "it names $p, which it does not have" }
+        if real != top && !real.starts_with("$top/") { fail Failed { why: "$p leads out of it" } }
+        if real == into { if only { from.push("$into/.") }; continue }
+        from.push(if real.ends_with(".md") || std.sys.Fs.exists(std.path.join(real, "SKILL.md"))? { real } else { "$real/." })
+    }
+    for f in from {
+        let cmd = std.sys.command("/bin/cp")
+        for a in ["-R", f.clone(), "$new/"] { std.sys.arg(mut cmd, a) }
+        if talk(cmd, "")?.code != 0 { fail Failed { why: "cannot copy $f" } }
+    }
+    let _ = try std.sys.Fs.remove_tree(into)
+    std.sys.Fs.rename(new, into)?
+}
+
+/// Lays a plugin out as a pack, which will stand at `home`.
+priv fn lay_out(pack: str, p: std.json.Value, home: str) needs { Machine } fails { Failed, std.sys.IoError } {
+    let about = std.json.Value.Null
+    for f in [".omp-plugin/plugin.json", ".claude-plugin/plugin.json", "plugin.json"] { if about is .Null { if read_within(std.path.join(pack, f), pack) is .Some(got) { about = std.json.Value.parse(got.1) ?? fail Failed { why: "its $f is not JSON" } } } }
+    for kind in ["skills", "commands", "agents"] {
+        gather_parts(pack, kind, dig(about, [kind.clone()]), false)?
+        // A list that shares one folder among several plugins says what is whose.
+        gather_parts(pack, kind, dig(p, [kind.clone()]), true)?
+    }
+    let servers = field_or_file(dig(about, ["mcpServers"]), pack)?
+    for f in [".mcp.json", "mcp.json"] { if servers is .Null { if read_within(std.path.join(pack, f), pack) is .Some(_) { servers = field_or_file(.Str { value: f.clone() }, pack)? } } }
+    if !(dig(servers, ["mcpServers"]) is .Null) { servers = dig(servers, ["mcpServers"]) }
+    if !(servers is .Null) { std.sys.Fs.write_atomic(std.path.join(pack, "mcp.json"), at_home("{\"mcpServers\":${servers.encode()}}", home))? }
+    let has = std.json.Value.parse(file_text(std.path.join(pack, "pack.json")) ?? "{}") ?? fail Failed { why: "its pack.json is not JSON" }
+    for x in [("lsp", "lspServers", ".lsp.json", "servers"), ("debug", "dapAdapters", ".dap.json", "adapters")] {
+        let v = field_or_file(dig(p, [x.1.clone()]), pack)?
+        if v is .Null { v = field_or_file(dig(about, [x.1.clone()]), pack)? }
+        if v is .Null && read_within(std.path.join(pack, x.2), pack) is .Some(_) { v = field_or_file(.Str { value: x.2.clone() }, pack)? }
+        if !(dig(v, [x.3.clone()]) is .Null) { v = dig(v, [x.3.clone()]) }
+        if v.is_object() { has = std.json.Value.parse(changed(has, x.0, .Some(at_home(v.encode(), home)))) ?? has }
+    }
+    if has.len() > 0 { std.sys.Fs.write_atomic(std.path.join(pack, "pack.json"), has.encode())? }
+    let cmd = std.sys.command("/usr/bin/find")
+    for a in [pack.clone(), "-type", "f", "-name", "*.md", "-print0"] { std.sys.arg(mut cmd, a) }
+    for f in std.text.split(talk(cmd, "")?.text, "\0") {
+        let text = if f.is_empty() { continue } else { file_text(f) ?? continue }
+        let new = at_home(text, home)
+        if new != text { std.sys.Fs.write_atomic(f, new)? }
+    }
+    let _ = try std.sys.Fs.remove_tree(std.path.join(pack, ".git"))
+}
+
+/// Plugins name their own folder by one of these.
+priv fn at_home(text: str, home: str) -> str {
+    let out = text.clone()
+    for w in ["CLAUDE_PLUGIN_ROOT", "OMP_PLUGIN_ROOT", "PLUGIN_ROOT"] { out = std.text.replace(out, "$${$w}", home) }
+    out
+}
+
+priv fn version_in(p: std.json.Value, pack: str) -> str needs { std.sys.Fs } {
+    if !text_at(p, "version").is_empty() { return clip(text_at(p, "version"), 128) }
+    for f in [".omp-plugin/plugin.json", ".claude-plugin/plugin.json", "plugin.json", "package.json"] {
+        let v = text_at(std.json.Value.parse(file_text(std.path.join(pack, f)) ?? "{}") ?? std.json.Value.Null, "version")
+        if !v.is_empty() { return clip(v, 128) }
+    }
+    let sha = text_at(dig(p, ["source"]), "sha")
+    if sha.len() >= 7 { sha[0..7].clone() } else { "0.0.0" }
+}
+
+/// Whether `new` comes after `old`: by its numbers, or if it is no such version,
+/// as soon as it is another.
+priv fn comes_after(new: str, old: str) -> bool {
+    let (a, b) = (numbers_of(new), numbers_of(old))
+    let (.Some(x), .Some(y)) = (a, b) else { return new != old }
+    for k in 0..3 { if x.0[k] != y.0[k] { return x.0[k] > y.0[k] } }
+    // 1.0.0-beta comes before 1.0.0.
+    if x.1.is_empty() || y.1.is_empty() { return x.1.is_empty() && !y.1.is_empty() }
+    let (p, q) = (std.text.split(x.1, "."), std.text.split(y.1, "."))
+    for k in 0..std.num.min(p.len(), q.len()) {
+        if p[k] == q[k] { continue }
+        return match (std.num.parse_u64(p[k]) ?? 0, std.num.parse_u64(q[k]) ?? 0) { (0, 0) => p[k] > q[k], (m, n) => m > n }
+    }
+    p.len() > q.len()
+}
+
+priv fn numbers_of(version: str) -> Option<(Vec<u64>, str)> {
+    let bare = if version.starts_with("v") { version[1..version.len()].clone() } else { version.clone() }
+    let whole = std.text.split(bare, "+")[0].clone()
+    let at = place(whole, "-", 0) ?? whole.len()
+    let out: Vec<u64> = []
+    for w in std.text.split(whole[0..at].clone(), ".") { out.push(std.num.parse_u64(w) ?? return .None) }
+    if out.len() != 3 { return .None }
+    .Some((out, if at < whole.len() { whole[at + 1..whole.len()].clone() } else { "" }))
+}
+
+/// Says what of a pack will run with the person's rights, and what is not used.
+priv fn tell_pack(at: str) needs { std.sys.Fs, std.sys.Stdio } {
+    let v = std.json.Value.parse(file_text(std.path.join(at, "pack.json")) ?? "{}") ?? std.json.Value.Null
+    for name in names_in(dig(v, ["tools"])) { std.sys.Stdio.eprintln("tool $name runs: ${text_at(dig(v, ["tools", name.clone()]), "run")}") }
+    for w in names_in(dig(v, ["hooks"])) { for h in parts_of(dig(v, ["hooks", w.clone()])) { std.sys.Stdio.eprintln("hook $w runs: ${text_at(h, "run")}") } }
+    let m = std.json.Value.parse(file_text(std.path.join(at, "mcp.json")) ?? "{}") ?? std.json.Value.Null
+    for x in [("MCP server", dig(m, ["mcpServers"])), ("language server", dig(v, ["lsp"])), ("debugger", dig(v, ["debug"]))] {
+        for n in names_in(x.1) {
+            let one = dig(x.1, [n.clone()])
+            let words: Vec<str> = [if text_at(one, "url").is_empty() { text_at(one, "command") } else { text_at(one, "url") }]
+            for a in parts_of(dig(one, ["args"])) { words.push(a.as_str() ?? "") }
+            std.sys.Stdio.eprintln("${x.0} $n is: ${plain(one_line(std.text.join(words, " "), 400))}")
+        }
+    }
+    for f in [("hooks/hooks.json", "hooks for Claude Code"), (".dap.yaml", "a debugger set in YAML"), (".lsp.yaml", "a language server set in YAML")] { if std.sys.Fs.exists(std.path.join(at, f.0)) ?? false { std.sys.Stdio.eprintln("not used: ${f.0}, ${f.1}") } }
+}
+
+/// Adds `plugin@market` in place of an earlier one, which may be switched off.
+priv fn add_plugin(id: str, w: PackWords, folder: str, off: bool) needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let (p, market_at, market) = found_plugin(id)?
+    let name = text_at(p, "name")
+    let home = std.path.join(folder, name)
+    let there = if std.sys.Fs.exists(home)? { home.clone() } else if std.sys.Fs.exists("$home.off")? { "$home.off" } else { "" }
+    if !there.is_empty() && !w.force { fail Failed { why: "there is a pack $name already; --force puts this one in its place" } }
+    if w.dry {
+        if dig(p, ["source"]).as_str() is .Some(path) && path.starts_with("./") && !(std.sys.Fs.exists(std.path.join(market_at, path)) ?? false) && text_at(dig(catalog_in(market_at)?, ["metadata"]), "pluginRoot").is_empty() { fail Failed { why: "the marketplace has no folder $path" } }
+        if text_at(dig(p, ["source"]), "source") == "npm" { fail Failed { why: "it is a package of npm, which cannot be added" } }
+        std.sys.Stdio.eprintln("would add $id to $home")
+        return
+    }
+    std.sys.Fs.make_dir_all(folder)?
+    let new = std.path.join(folder, ".new-${Posix.pid()}")
+    let _ = try std.sys.Fs.remove_tree(new)
+    defer { let _ = try std.sys.Fs.remove_tree(new) }
+    fetch_plugin(p, market_at, new)?
+    no_way_out(new)?
+    let version = version_in(p, new)
+    lay_out(new, p, home)?
+    std.sys.Fs.write_atomic(std.path.join(new, ".source.json"), std.json.encode(PackSource { market, plugin: name.clone(), version: version.clone() }))?
+    if !there.is_empty() { std.sys.Fs.remove_tree(there)? }
+    let to = if off { "$home.off" } else { home }
+    std.sys.Fs.rename(new, to)?
+    tell_pack(to)
+    std.sys.Stdio.eprintln("added $id $version to $to")
+}
+
+/// A pack that is there: its folder of packs, its name, and whether it is off.
+priv struct Added { folder: str, name: str, off: bool, project: bool, source: PackSource }
+
+priv fn Added.at(a: Added) -> str { std.path.join(a.folder, "${a.name}${if a.off { ".off" } else { "" }}") }
+
+priv fn added(root: str) -> Vec<Added> needs { std.sys.Fs, std.sys.Env } {
+    let out: Vec<Added> = []
+    for project in [true, false] {
+        let folder = packs_folder(if project { root } else { "" })
+        for e in std.sys.Fs.list(folder) ?? [] {
+            if !(e.kind is .Dir) || e.hidden { continue }
+            let off = e.name.ends_with(".off")
+            let source = std.json.decode<PackSource>(file_text(std.path.join(folder, "${e.name}/.source.json")) ?? "{}") ?? PackSource {}
+            out.push(Added { folder: folder.clone(), name: if off { e.name[0..e.name.len() - 4].clone() } else { e.name.clone() }, off, project, source })
+        }
+    }
+    out
+}
+
+/// The one pack that `name` or `name@market` means.
+priv fn meant_pack(name: str, w: PackWords) -> Added needs { std.sys.Fs, std.sys.Env } fails { Failed } {
+    let some: Vec<Added> = []
+    for a in added(w.root) {
+        if a.name != name && "${a.name}@${a.source.market}" != name { continue }
+        if !w.scope.is_empty() && a.project != (w.scope == "project") { continue }
+        some.push(a.clone())
+    }
+    if some.is_empty() { fail Failed { why: "there is no such pack: $name" } }
+    if some.len() > 1 { fail Failed { why: "$name is there for you and for this project; say --scope user or --scope project" } }
+    some[0].clone()
+}
+
+/// Packs of marketplaces with a later version in the lists we have.
+priv fn outdated(root: str) -> Vec<(Added, str)> needs { std.sys.Fs, std.sys.Env } {
+    let out: Vec<(Added, str)> = []
+    for a in added(root) {
+        if a.source.market.is_empty() { continue }
+        let got = try found_plugin("${a.source.plugin}@${a.source.market}")
+        let .Ok(x) = got else { continue }
+        let new = text_at(x.0, "version")
+        if !new.is_empty() && comes_after(new, a.source.version) { out.push((a.clone(), new)) }
+    }
+    out
+}
+
+priv fn update_markets(only: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let all = market_list()?
+    if !only.is_empty() && dig(all, [only.clone()]) is .Null { fail Failed { why: "there is no marketplace $only" } }
+    let wrong: u8 = 0
+    for n in names_in(all) {
+        if !only.is_empty() && n != only { continue }
+        let why = try { let _ = fetch_market(text_at(dig(all, [n.clone()]), "from"), n)?; "" } catch { Failed { why } => why.clone(), std.sys.IoError { kind, .. } => kind.message() }
+        if !why.is_empty() { wrong = 1 }
+        std.sys.Stdio.eprintln(if why.is_empty() { "updated $n" } else { "$n: $why" })
+    }
+    wrong
+}
+
+/// `agent pack market ...`.
+priv fn manage_markets(what: str, name: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    match what {
+        "" | "list" => { let all = market_list()?; for n in names_in(all) { std.sys.Stdio.write_out("$n  ${text_at(dig(all, [n.clone()]), "from")}\n")? } },
+        "add" => {
+            if name.is_empty() { fail Failed { why: "say which: OWNER/REPO, the address of a repository or of a .json file, or a folder such as ./this" } }
+            let n = fetch_market(name, "")?
+            std.sys.Stdio.eprintln("added $n, with ${listed_in(catalog_in(std.path.join(markets_folder(), n))?).len()} plugins; agent pack find")
+        },
+        "update" => return update_markets(name)?,
+        "remove" => {
+            if dig(market_list()?, [name.clone()]) is .Null || !market_name_ok(name) { fail Failed { why: "there is no marketplace $name" } }
+            keep_market(name, .None)?
+            let _ = try std.sys.Fs.remove_tree(std.path.join(markets_folder(), name))
+        },
+        _ => fail Failed { why: "it is agent pack market list, add, update or remove" },
+    }
+    0
+}
+
+/// What the marketplaces have, a line each: `plugin@market`, and what it is.
+pub fn on_offer(words: str) -> Vec<(str, str)> needs { std.sys.Fs, std.sys.Env } {
+    let out: Vec<(str, str)> = []
+    let all = market_list() ?? return out
+    for m in names_in(all) {
+        let c = catalog_in(std.path.join(markets_folder(), m)) ?? continue
+        for p in listed_in(c) {
+            let id = "${text_at(p, "name")}@$m"
+            let about = one_line("${text_at(p, "description")}${if text_at(p, "category").is_empty() { "" } else { " (${text_at(p, "category")})" }}", 200)
+            let fits_all = true
+            for w in std.text.split(std.text.lower(words), " ") { if !std.text.lower("$id $about ${dig(p, ["keywords"]).encode()} ${dig(p, ["tags"]).encode()}").contains(w) { fits_all = false } }
+            if fits_all { out.push((id, about)) }
+        }
+    }
+    out
+}
+
+/// `agent pack`: skills, commands, tools, hooks and servers in one folder.
+pub fn pack(w: PackWords) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    if !one_of(["", "user", "project"], w.scope) { fail Failed { why: "--scope is user or project" } }
+    let folder = packs_folder(if w.scope == "project" { w.root } else { "" })
+    let words: Vec<str> = [w.from.clone()]
+    for m in w.more { words.push(m.clone()) }
+    match w.what {
+        "list" => for a in added(w.root) {
+            let has: Vec<str> = []
+            for x in ["skills", "commands", "agents", "pack.json", "mcp.json"] { if std.sys.Fs.exists(std.path.join(a.at(), x)) ?? false { has.push(x.clone()) } }
+            std.sys.Stdio.write_out("${a.name}${if a.source.market.is_empty() { "" } else { "@${a.source.market} ${a.source.version}" }}  ${std.text.join(has, ", ")}${if a.project { "  this project" } else { "" }}${if a.off { "  off" } else { "" }}\n")?
+        },
+        "find" => for x in on_offer(std.text.join(words, " ")) { std.sys.Stdio.write_out("${plain(x.0)}  ${plain(x.1)}\n")? },
+        "market" => return manage_markets(w.from, if w.more.is_empty() { "" } else { w.more[0].clone() })?,
+        "add" => {
+            if w.from.contains("@") && !w.from.contains(":") && !w.from.contains("/") { add_plugin(w.from, w, folder, false)?; return 0 }
+            let name = std.text.replace(std.path.file_name(std.text.trim_matches(w.from, "/")) ?? "", ".git", "")
+            if name.is_empty() || name.starts_with(".") { fail Failed { why: "say what to add: PLUGIN@MARKETPLACE, a folder, or the address of a Git repository" } }
+            let to = std.path.join(folder, name)
+            if std.sys.Fs.exists(to)? || std.sys.Fs.exists("$to.off")? { fail Failed { why: "there is a pack $name already; remove it first" } }
+            if w.dry { std.sys.Stdio.eprintln("would add $name to $to"); return 0 }
+            std.sys.Fs.make_dir_all(folder)?
+            fetched(w.from, to)?
+            // What it brings runs with the person's rights, so they get to see it.
+            tell_pack(to)
+            std.sys.Stdio.eprintln("added $name to $to")
+        },
+        "remove" | "off" | "on" => {
+            if w.from.is_empty() { fail Failed { why: "say which pack" } }
+            let a = meant_pack(w.from, w)?
+            if w.dry { std.sys.Stdio.eprintln("would do that to ${a.at()}"); return 0 }
+            if w.what == "remove" { std.sys.Fs.remove_tree(a.at())? } else {
+                let was = a.at()
+                a.off = w.what == "off"
+                if a.at() != was { std.sys.Fs.rename(was, a.at())? }
+            }
+        },
+        "upgrade" => {
+            if w.dry { for x in outdated(w.root) { std.sys.Stdio.write_out("${x.0.name}@${x.0.source.market}${if x.0.project { " (this project)" } else { "" }}  ${x.0.source.version} -> ${x.1}\n")? }; return 0 }
+            let wrong = update_markets("")?
+            let all: Vec<Added> = []
+            if w.from.is_empty() { for x in outdated(w.root) { all.push(x.0.clone()) } } else {
+                for a in added(w.root) { if !a.source.market.is_empty() && (a.name == w.from || "${a.name}@${a.source.market}" == w.from) && (w.scope.is_empty() || a.project == (w.scope == "project")) { all.push(a.clone()) } }
+                if all.is_empty() { fail Failed { why: "no marketplace brought a pack ${w.from}" } }
+            }
+            let again = w.clone()
+            again.force = true
+            for a in all {
+                let why = try { add_plugin("${a.source.plugin}@${a.source.market}", again, a.folder, a.off)?; "" } catch { Failed { why } => why.clone(), std.sys.IoError { kind, .. } => kind.message() }
+                if !why.is_empty() { wrong = 1; std.sys.Stdio.eprintln("${a.name}: $why") }
+            }
+            return wrong
+        },
+        _ => fail Failed { why: "it is agent pack list, find, add, remove, on, off, upgrade or market" },
+    }
+    0
+}
+
+/// At the start of a chat: once a day the lists are got anew, in the background,
+/// and with `"packs": {"update": "auto"}` what has a later version, too.
+pub fn packs_news(root: str, how: str, me: str) -> str needs { Machine } {
+    if how == "off" { return "" }
+    let all = market_list() ?? return ""
+    let old = false
+    for n in names_in(all) { if now_ms() - (dig(all, [n.clone(), "at"]).as_i64() ?? 0) > 86_400_000 { old = true } }
+    if old {
+        let cmd = std.sys.command(me)
+        std.sys.arg(mut cmd, "pack")
+        if how == "auto" { std.sys.arg(mut cmd, "upgrade") } else { for a in ["market", "update"] { std.sys.arg(mut cmd, a) } }
+        std.sys.in_dir(mut cmd, root)
+        let went = try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true, detached: true })
+        match move went { .Ok(child) => match child.detach() { .Ok(_) => {}, .Err(std.sys.IoDetachError { child: still, .. }) => std.sys.IoChild.abort(move still) }, .Err(_) => {} }
+    }
+    let n = outdated(root).len()
+    if n == 0 || how == "auto" { "" } else { "$n ${if n == 1 { "pack has" } else { "packs have" }} a later version: /pack upgrade" }
+}
+
+/// Gives the chat the servers there are now, asking `again` about the project's.
+pub fn Talk.offer_servers(t: Talk, again: bool) needs { Machine } fails { Failed } {
+    let all = with_project(t.kept.root, usual_servers(t.kept.root)?, again)?
+    if all.is_empty() { let _ = try std.sys.Fs.remove(std.path.join(t.mind.desk, "mcp.json")) } else { t.shop.keep_file("mcp.json", all)? }
+}
+
+/// `/pack`: the same words as the command, or a list to choose from.
+pub fn Talk.packs(t: Talk, rest: str, v: View) -> bool needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed } {
+    let words: Vec<str> = []
+    for w in std.text.split(rest, " ") { if !w.is_empty() { words.push(w.clone()) } }
+    if words.is_empty() && v.screen {
+        let all = on_offer("")
+        if all.is_empty() { fail Failed { why: "no marketplace is known yet: /pack market add OWNER/REPO" } }
+        let rows: Vec<str> = ["${x.0}  ${x.1}" for x in all]
+        let got = choose_one("Add a plugin:", rows, "", 0) ?? return false
+        words = ["add", all[got.at].0.clone()]
+    }
+    let cmd = std.sys.command(t.mind.me)
+    std.sys.arg(mut cmd, "pack")
+    for w in words { std.sys.arg(mut cmd, w) }
+    std.sys.in_dir(mut cmd, t.kept.root)
+    cmd.timeout_ns = 600_000_000_000
+    let ran = try { talk(cmd, "")? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot do that: ${kind.message()}" } }
+    v.say("${plain("${ran.text}${ran.note}")}")?
+    let changes = ran.code == 0 && !words.is_empty() && one_of(["add", "remove", "on", "off", "upgrade"], words[0]) && !words.contains("--dry-run")
+    // The chat starts anew with what there is now, and its servers.
+    if changes { t.offer_servers(false)? }
+    changes
+}
+
+/// A server for a kind of file from the settings or a pack: its name, words,
+/// what it calls the language, and what else is set.
+pub fn Shop.set_server(s: Shop, key: str, path: str) -> Option<(str, Vec<str>, str, std.json.Value)> needs { std.sys.Fs, std.sys.Env } {
+    let file = std.text.lower(std.path.file_name(path) ?? path)
+    for group in plugged(key, s.root) {
+        for name in names_in(group) {
+            let one = dig(group, [name.clone()])
+            if (dig(one, ["disabled"]).as_bool() ?? false) || text_at(one, "command").is_empty() { continue }
+            let kinds: Vec<str> = []
+            for k in parts_of(dig(one, ["fileTypes"])) { kinds.push(k.as_str() ?? "") }
+            for k in names_in(dig(one, ["extensionToLanguage"])) { kinds.push(k.clone()) }
+            for k in kinds {
+                let end = std.text.lower(k)
+                if end.is_empty() || file != end && !file.ends_with(if end.starts_with(".") { end } else { ".$end" }) { continue }
+                let words: Vec<str> = [text_at(one, "command")]
+                for a in parts_of(dig(one, ["args"])) { words.push(a.as_str() ?? "") }
+                let called = text_at(dig(one, ["extensionToLanguage"]), k)
+                if called.is_empty() { called = text_at(one, "languageId") }
+                return .Some((name.clone(), words, if called.is_empty() { std.text.trim_matches(end, ".").clone() } else { called }, one))
+            }
+        }
+    }
+    .None
+}

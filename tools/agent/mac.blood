@@ -1,0 +1,199 @@
+namespace agent
+
+/// The mouse and keyboard of a Mac, which has no program for them: this small
+/// one is compiled at first use. macOS must allow the terminal under
+/// Privacy & Security > Accessibility and Screen Recording.
+priv const HANDS_C: str = r#"#include <ApplicationServices/ApplicationServices.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+static pid_t only = 0;
+static void post(CGEventRef e) { if (only) CGEventPostToPid(only, e); else CGEventPost(kCGHIDEventTap, e); CFRelease(e); usleep(8000); }
+static void mouse(CGEventType t, CGPoint p, CGMouseButton b, int n, CGEventFlags f) {
+  CGEventRef e = CGEventCreateMouseEvent(NULL, t, p, b);
+  CGEventSetIntegerValueField(e, kCGMouseEventClickState, n); CGEventSetFlags(e, f); post(e);
+}
+static CGEventFlags flags(const char *s) {
+  CGEventFlags f = 0;
+  if (strstr(s, "cmd")) f |= kCGEventFlagMaskCommand;
+  if (strstr(s, "shift")) f |= kCGEventFlagMaskShift;
+  if (strstr(s, "alt")) f |= kCGEventFlagMaskAlternate;
+  if (strstr(s, "ctrl")) f |= kCGEventFlagMaskControl;
+  return f;
+}
+static int code(const char *k) {
+  static const char *names[] = {"a","s","d","f","h","g","z","x","c","v","","b","q","w","e","r","y","t","1","2","3","4","6","5","=","9","7","-","8","0","]","o","u","[","i","p","return","l","j","'","k",";","\\",",","/","n","m",".","tab","space","`","backspace","","escape"};
+  static const struct { const char *n; int c; } more[] = {{"left",123},{"right",124},{"down",125},{"up",126},{"home",115},{"end",119},{"pageup",116},{"pagedown",121},{"delete",117},{"f1",122},{"f2",120},{"f3",99},{"f4",118},{"f5",96},{"f6",97},{"f7",98},{"f8",100},{"f9",101},{"f10",109},{"f11",103},{"f12",111}};
+  for (int i = 0; i < 54; i++) if (names[i][0] && !strcmp(k, names[i])) return i;
+  for (unsigned i = 0; i < sizeof more / sizeof *more; i++) if (!strcmp(k, more[i].n)) return more[i].c;
+  return -1;
+}
+static int num(CFDictionaryRef d, CFStringRef k) { int v = 0; CFNumberRef n = CFDictionaryGetValue(d, k); if (n) CFNumberGetValue(n, kCFNumberIntType, &v); return v; }
+static void say(CFTypeRef s) { char b[512] = ""; if (s && CFGetTypeID(s) == CFStringGetTypeID()) CFStringGetCString(s, b, sizeof b, kCFStringEncodingUTF8); for (char *c = b; *c; c++) if (*c == '\n') *c = ' '; fputs(b, stdout); }
+static const char *named = "";
+static int owned(CFDictionaryRef d) { char b[256] = ""; CFStringRef o = CFDictionaryGetValue(d, kCGWindowOwnerName); if (o) CFStringGetCString(o, b, sizeof b, kCFStringEncodingUTF8); return !*named || strcasestr(b, named) != NULL; }
+/* Lists windows, or with `want` prints that window's box, or gives its pid. */
+static pid_t windows(int want, int print) {
+  CFArrayRef all = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID);
+  pid_t pid = 0;
+  for (CFIndex i = 0; all && i < CFArrayGetCount(all); i++) {
+    CFDictionaryRef d = CFArrayGetValueAtIndex(all, i);
+    if (num(d, kCGWindowLayer) != 0) continue;
+    int id = num(d, kCGWindowNumber);
+    if (want < 0) { printf("%d  ", id); say(CFDictionaryGetValue(d, kCGWindowOwnerName)); printf("  "); say(CFDictionaryGetValue(d, kCGWindowName)); printf("\n"); continue; }
+    if ((want == 0 && owned(d)) || id == want) {
+      pid = num(d, kCGWindowOwnerPID);
+      if (print) { CGRect r; CGRectMakeWithDictionaryRepresentation(CFDictionaryGetValue(d, kCGWindowBounds), &r); printf("%d %d %d %d\n", (int)r.origin.x, (int)r.origin.y, (int)r.size.width, (int)r.size.height); }
+      break;
+    }
+  }
+  if (all) CFRelease(all);
+  return pid;
+}
+static CFTypeRef attr(AXUIElementRef e, CFStringRef k) { CFTypeRef v = NULL; return AXUIElementCopyAttributeValue(e, k, &v) == kAXErrorSuccess ? v : NULL; }
+static int left = 3000;
+static void walk(AXUIElementRef e, const char *path, int depth) {
+  if (left-- <= 0 || depth > 25) return;
+  printf("%*s[%s] ", depth * 2, "", path); say(attr(e, kAXRoleAttribute)); printf(" '"); say(attr(e, kAXTitleAttribute)); say(attr(e, kAXDescriptionAttribute)); printf("'");
+  CFTypeRef v = attr(e, kAXValueAttribute); if (v && CFGetTypeID(v) == CFStringGetTypeID()) { printf(" value='"); say(v); printf("'"); }
+  CFTypeRef p = attr(e, kAXPositionAttribute), s = attr(e, kAXSizeAttribute); CGPoint at; CGSize size;
+  if (p && s && AXValueGetValue(p, kAXValueCGPointType, &at) && AXValueGetValue(s, kAXValueCGSizeType, &size)) printf(" at %d,%d", (int)(at.x + size.width / 2), (int)(at.y + size.height / 2));
+  printf("\n");
+  CFArrayRef kids = attr(e, kAXChildrenAttribute);
+  for (CFIndex i = 0; kids && i < CFArrayGetCount(kids); i++) { char next[256]; snprintf(next, sizeof next, "%s.%ld", path, (long)i); walk((AXUIElementRef)CFArrayGetValueAtIndex(kids, i), next, depth + 1); }
+}
+/* An element id is the process and then the place among the children. */
+static AXUIElementRef found(const char *id) {
+  char *end; long pid = strtol(id, &end, 10);
+  AXUIElementRef e = AXUIElementCreateApplication((pid_t)pid);
+  while (e && *end == '.') {
+    long k = strtol(end + 1, &end, 10); CFArrayRef kids = attr(e, kAXChildrenAttribute);
+    e = kids && k < CFArrayGetCount(kids) ? (AXUIElementRef)CFArrayGetValueAtIndex(kids, k) : NULL;
+  }
+  return e;
+}
+static void key(int c, int down, CGEventFlags f) { CGEventRef e = CGEventCreateKeyboardEvent(NULL, (CGKeyCode)c, down); CGEventSetFlags(e, f); post(e); }
+int main(int argc, char **argv) {
+  if (argc < 2) return 2;
+  const char *what = argv[1];
+  if (!strcmp(what, "size")) { CGRect r = CGDisplayBounds(CGMainDisplayID()); printf("%d %d\n", (int)r.size.width, (int)r.size.height); return 0; }
+  if (!strcmp(what, "windows")) { windows(-1, 0); return 0; }
+  if (!strcmp(what, "box") && argc >= 3) { windows(atoi(argv[2]), 1); return 0; }
+  if (!strcmp(what, "displays")) { CGDirectDisplayID ids[16]; uint32_t n = 0; CGGetActiveDisplayList(16, ids, &n); for (uint32_t i = 0; i < n; i++) { CGRect r = CGDisplayBounds(ids[i]); printf("%u: %dx%d at %d,%d\n", i + 1, (int)r.size.width, (int)r.size.height, (int)r.origin.x, (int)r.origin.y); } return 0; }
+  if ((!strcmp(what, "type_to") || !strcmp(what, "key_to")) && argc >= 3) {
+    only = windows(atoi(argv[2]), 0); if (!only) { fprintf(stderr, "there is no window %s\n", argv[2]); return 1; }
+    what = !strcmp(what, "type_to") ? "type" : "key"; argv++; argc--;
+  }
+  if (!AXIsProcessTrusted()) { fprintf(stderr, "macOS has not allowed this terminal under Privacy & Security > Accessibility\n"); return 1; }
+  if (!strcmp(what, "key") && argc >= 4) {
+    int c = code(argv[2]); if (c < 0) { fprintf(stderr, "there is no key %s\n", argv[2]); return 1; }
+    key(c, 1, flags(argv[3])); key(c, 0, flags(argv[3])); return 0;
+  }
+  if (!strcmp(what, "type")) {
+    static char text[65536]; size_t n = fread(text, 1, sizeof text - 1, stdin); text[n] = 0;
+    CFStringRef s = CFStringCreateWithCString(NULL, text, kCFStringEncodingUTF8); if (!s) return 1;
+    for (CFIndex i = 0; i < CFStringGetLength(s); i++) {
+      UniChar u = CFStringGetCharacterAtIndex(s, i);
+      if (u == '\n') { key(36, 1, 0); key(36, 0, 0); continue; }
+      for (int down = 1; down >= 0; down--) { CGEventRef e = CGEventCreateKeyboardEvent(NULL, 0, down); CGEventKeyboardSetUnicodeString(e, 1, &u); post(e); }
+    }
+    return 0;
+  }
+  if (!strcmp(what, "tree")) {
+    if (argc >= 3) named = argv[2];
+    pid_t pid = windows(0, 0); if (!pid) { fprintf(stderr, "no program of that name has a window\n"); return 1; }
+    char id[32]; snprintf(id, sizeof id, "%d", pid);
+    walk(AXUIElementCreateApplication(pid), id, 0); return 0;
+  }
+  if (!strcmp(what, "act") && argc >= 5) {
+    AXUIElementRef e = found(argv[2]); if (!e) { fprintf(stderr, "there is no element %s\n", argv[2]); return 1; }
+    AXError bad;
+    if (!strcmp(argv[3], "press")) bad = AXUIElementPerformAction(e, kAXPressAction);
+    else if (!strcmp(argv[3], "focus")) bad = AXUIElementSetAttributeValue(e, kAXFocusedAttribute, kCFBooleanTrue);
+    else bad = AXUIElementSetAttributeValue(e, kAXValueAttribute, CFStringCreateWithCString(NULL, argv[4], kCFStringEncodingUTF8));
+    if (bad != kAXErrorSuccess) { fprintf(stderr, "the program refused (%d)\n", (int)bad); return 1; }
+    puts("done"); return 0;
+  }
+  if (argc < 4) return 2;
+  CGPoint p = CGPointMake(atof(argv[2]), atof(argv[3]));
+  if (!strcmp(what, "move")) { mouse(kCGEventMouseMoved, p, 0, 0, 0); return 0; }
+  if (!strcmp(what, "click") && argc >= 7) {
+    int b = atoi(argv[4]) - 1, n = atoi(argv[5]); CGEventFlags f = flags(argv[6]);
+    CGMouseButton mb = b == 0 ? kCGMouseButtonLeft : b == 2 ? kCGMouseButtonRight : kCGMouseButtonCenter;
+    CGEventType down = b == 0 ? kCGEventLeftMouseDown : b == 2 ? kCGEventRightMouseDown : kCGEventOtherMouseDown;
+    CGEventType up = b == 0 ? kCGEventLeftMouseUp : b == 2 ? kCGEventRightMouseUp : kCGEventOtherMouseUp;
+    mouse(kCGEventMouseMoved, p, mb, 0, f);
+    for (int i = 1; i <= n; i++) { mouse(down, p, mb, i, f); mouse(up, p, mb, i, f); }
+    return 0;
+  }
+  if (!strcmp(what, "drag") && argc >= 6) {
+    CGPoint q = CGPointMake(atof(argv[4]), atof(argv[5]));
+    mouse(kCGEventMouseMoved, p, 0, 0, 0); mouse(kCGEventLeftMouseDown, p, 0, 1, 0);
+    for (int i = 1; i <= 8; i++) mouse(kCGEventLeftMouseDragged, CGPointMake(p.x + (q.x - p.x) * i / 8, p.y + (q.y - p.y) * i / 8), 0, 1, 0);
+    mouse(kCGEventLeftMouseUp, q, 0, 1, 0); return 0;
+  }
+  if (!strcmp(what, "scroll") && argc >= 6) {
+    if (p.x > 0 || p.y > 0) mouse(kCGEventMouseMoved, p, 0, 0, 0);
+    post(CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitLine, 2, -atoi(argv[5]), -atoi(argv[4]))); return 0;
+  }
+  return 2;
+}
+"#
+
+/// A small program of ours, compiled at first use and kept with our state,
+/// where no tool can change it.
+pub fn mac_built(name: str, suffix: str, source_text: str, flags: [str]) -> str needs { Machine } fails { Failed } {
+    let state = std.path.parent(desk_of("x")) ?? "."
+    let hash = std.enc.hex_str(std.crypto.sha1(std.bytes.of_str(source_text))[0..6])
+    let program = std.path.join(state, "bin/$name-$hash")
+    if std.sys.Fs.exists(program) ?? false { return program }
+    let source = "$program.$suffix"
+    try { std.sys.Fs.make_dir_all(std.path.join(state, "bin"))?; std.sys.Fs.write_atomic(source, source_text)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write: ${kind.message()}" } }
+    let cmd = std.sys.command("/usr/bin/cc")
+    for w in ["-O2", "-o", program.clone(), source.clone()] { std.sys.arg(mut cmd, w) }
+    for w in flags { std.sys.arg(mut cmd, w) }
+    let got: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    if got is .None { fail Failed { why: "cannot compile the $name helper; install the command line tools with xcode-select --install" } }
+    program
+}
+
+pub fn mac_hands() -> str needs { Machine } fails { Failed } { mac_built("hands", "c", HANDS_C, ["-framework", "ApplicationServices"])? }
+
+/// `cmd+shift+t` as the helper takes it: the key, then what is held.
+pub fn mac_keys(combo: str) -> (str, str) {
+    let parts = std.text.split(std.text.lower(combo), "+")
+    let key = match parts[parts.len() - 1] { "enter" => "return", "esc" => "escape", "arrowup" => "up", "arrowdown" => "down", "arrowleft" => "left", "arrowright" => "right", _ => parts[parts.len() - 1].clone() }
+    let held: str = ""
+    for k in 0..parts.len() - 1 { held.push(match parts[k] { "control" => "ctrl", "meta" | "super" => "cmd", "option" => "alt", _ => parts[k].clone() }); held.push("+") }
+    (key, held)
+}
+
+pub fn Shop.on_mac(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
+    let button = match a.button { "left" => "1", "middle" => "2", "right" => "3", _ => fail Failed { why: "button is left, middle or right" } }
+    match a.action {
+        "click" => {
+            let (x, y) = s.placed(a.x, a.y, a.window)?
+            let _ = desk_run([mac_hands()?, "click", x, y, button, "${std.num.clamp(a.count, 1, 3)}", mac_keys("${a.keys}+x").1])?
+        },
+        "move" => { let (x, y) = s.placed(a.x, a.y, a.window)?; let _ = desk_run([mac_hands()?, "move", x, y])? },
+        "drag" => {
+            let (x, y) = s.placed(a.x, a.y, a.window)?
+            let (u, v) = s.placed(a.to_x, a.to_y, a.window)?
+            let _ = desk_run([mac_hands()?, "drag", x, y, u, v])?
+        },
+        "scroll" => {
+            let (x, y) = if a.x > 0 || a.y > 0 { s.placed(a.x, a.y, a.window)? } else { ("0", "0") }
+            let _ = desk_run([mac_hands()?, "scroll", x, y, "${a.dx}", "${a.dy}"])?
+        },
+        "type" => { let _ = desk_run([mac_hands()?, "type"], a.text)? },
+        "key" => { let (key, held) = mac_keys(a.keys); let _ = desk_run([mac_hands()?, "key", key, held])? },
+        "windows" => return desk_run([mac_hands()?, "windows"])?,
+        // The name is an argument, never part of the script.
+        "focus" => { let _ = desk_run(["/usr/bin/osascript", "-e", "on run argv", "-e", "tell application (item 1 of argv) to activate", "-e", "end run", a.window.clone()])? },
+        "clipboard_read" => return desk_run(["/usr/bin/pbpaste"])?,
+        "clipboard_write" => { let _ = desk_run(["/usr/bin/pbcopy"], a.text)? },
+        _ => fail Failed { why: "there is no action ${a.action}" },
+    }
+    "done"
+}

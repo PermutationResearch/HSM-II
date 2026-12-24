@@ -1,0 +1,176 @@
+namespace agent
+
+@derive(std.Json)
+priv struct ScanAsk {
+    action: str
+    target_kind: str = "repository"
+    include_paths: Vec<str> = []
+    exclude_paths: Vec<str> = []
+    base_revision: str = ""
+    head_revision: str = ""
+    knowledge_base_paths: Vec<str> = []
+    output_root: str = ""
+    account: str = ""
+    archive_existing: bool = false
+    plan_id: str = ""
+    operation_id: str = ""
+    scan_id: str = ""
+    finding_id: str = ""
+    validation_status: str = ""
+    validation_summary: str = ""
+    validation_evidence: Vec<Proof> = []
+}
+
+/// Off unless the person's settings turn it on, as with omp.
+pub fn Shop.scans(s: Shop) -> bool needs { std.sys.Fs, std.sys.Env } {
+    if s.looking { return false }
+    let set = settings(s.root, "") ?? return false
+    set.yes("security", "enabled")
+}
+
+priv fn id_part(id: str) -> str fails { Failed } {
+    if id.is_empty() || id.contains("/") || id.starts_with(".") { fail Failed { why: "that is no id" } }
+    id.clone()
+}
+
+priv fn Shop.scan_folder(s: Shop, id: str) -> str needs { Machine } fails { Failed } {
+    let folder = std.path.join(scan_store(s.root), "scans/${id_part(id)?}")
+    if !(std.sys.Fs.exists(folder) ?? false) { fail Failed { why: "there is no scan $id" } }
+    folder
+}
+
+/// The record of a scan; one whose program is gone did not finish.
+priv fn scan_at(folder: str) -> SecScan needs { Machine } fails { Failed } {
+    let scan = std.json.decode<SecScan>(file_text(std.path.join(folder, "scan.json")) ?? "") ?? fail Failed { why: "the record of the scan is not understood" }
+    if one_of(["preparing", "reviewing", "publishing"], scan.phase) && !Posix.alive(scan.pid.to_i32()) {
+        scan.phase = "failed"
+        scan.error = "the scan was interrupted"
+    }
+    scan
+}
+
+pub fn Shop.security_scan(s: Shop, input: str) -> str needs { Machine } fails { Failed } {
+    if !s.scans() { fail Failed { why: "security is off; the person turns it on with security.enabled" } }
+    let a = given<ScanAsk>("security_scan", input)?
+    match a.action {
+        "preflight" => {
+            let h = s.helpers
+            let output = if a.output_root.is_empty() { "" } else { output_folder(s.root, if a.output_root.starts_with("/") { a.output_root.clone() } else { std.path.join(s.root, a.output_root) }, a.archive_existing, a.archive_existing)? }
+            let p = plan_scan(ScanPlan { id: "secplan_${std.sys.Clock.wall().ns}", root: s.root.clone(), target_kind: a.target_kind.clone(), include_paths: a.include_paths.clone(), exclude_paths: a.exclude_paths.clone(), base_revision: a.base_revision.clone(), head_revision: a.head_revision.clone(), knowledge_base_paths: a.knowledge_base_paths.clone(), output_root: output, engine: h.engine, model: h.model.clone(), url: h.url.clone(), account: a.account.clone() })?
+            let folder = std.path.join(scan_store(s.root), "plans")
+            try { std.sys.Fs.make_dir_all(folder)?; std.sys.Fs.write_atomic(std.path.join(folder, "${p.id}.json"), std.json.encode(p))? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write: ${kind.message()}" } }
+            "Security plan ${p.id} is ready. Fingerprint: ${p.fingerprint}. Start it with action=start and plan_id=${p.id}.\n{\"action\":\"preflight\",\"plan\":{\"id\":${std.json.encode(p.id)},\"fingerprint\":${std.json.encode(p.fingerprint)}}}"
+        },
+        "start" => {
+            let path = std.path.join(scan_store(s.root), "plans/${id_part(a.plan_id)?}.json")
+            let p = std.json.decode<ScanPlan>(file_text(path) ?? fail Failed { why: "there is no plan ${a.plan_id}" }) ?? fail Failed { why: "the plan is not understood" }
+            if plan_scan(p)?.fingerprint != p.fingerprint { fail Failed { why: "Security scan plan is stale; run preflight again" } }
+            let (folder, scan) = new_scan(p)?
+            let cmd = std.sys.command("/usr/bin/env")
+            if !p.account.is_empty() { std.sys.arg(mut cmd, "AGENT_ACCOUNT=${p.account}") }
+            for w in [s.helpers.me.clone(), "scan", p.root.clone(), "--run", folder, "--owner", "${s.owner}"] { std.sys.arg(mut cmd, w) }
+            try {
+                let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true, detached: true })?
+                match child.detach() {
+                    .Ok(_) => {},
+                    .Err(std.sys.IoDetachError { child: still, .. }) => { std.sys.IoChild.abort(move still); fail Failed { why: "cannot let the scan go on by itself" } },
+                }
+            } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot start the scan: ${kind.message()}" }, Failed { why } => fail Failed { why } }
+            "Security scan ${scan.id} started as ${scan.id}. Ask for its `status` with that operation_id.\n{\"action\":\"start\",\"operation\":${operation(scan)}}"
+        },
+        "status" => {
+            let scan = scan_at(s.scan_folder(a.operation_id)?)?
+            "Security scan ${scan.id}: ${scan.phase}; ${scan.findings.len()} finding(s).${if scan.error.is_empty() { "" } else { " ${scan.error}" }}${if scan.groups > 0 && scan.phase == "reviewing" { " ${scan.done} of ${scan.groups} groups reviewed." } else { "" }}\n{\"action\":\"status\",\"operation\":${operation(scan)}}"
+        },
+        "cancel" => {
+            let folder = s.scan_folder(a.operation_id)?
+            let scan = scan_at(folder)?
+            if !one_of(["queued", "preparing", "reviewing", "publishing"], scan.phase) { return "No running operation ${scan.id}.\n{\"action\":\"cancel\",\"cancelled\":false,\"operation\":${operation(scan)}}" }
+            try { std.sys.Fs.write_atomic(std.path.join(folder, "stop"), "")? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write: ${kind.message()}" } }
+            "Cancellation requested for ${scan.id}.\n{\"action\":\"cancel\",\"cancelled\":true,\"operation\":${operation(scan)}}"
+        },
+        "validate" => {
+            let folder = s.scan_folder(a.scan_id)?
+            let scan = scan_at(folder)?
+            if !one_of(["unvalidated", "validated", "rejected", "partial", "error"], a.validation_status) { fail Failed { why: "validation_status is unvalidated, validated, rejected, partial or error" } }
+            if std.text.trim(a.validation_summary).is_empty() { fail Failed { why: "give a validation_summary" } }
+            let found = false
+            for f in mut scan.findings {
+                if f.id != a.finding_id { continue }
+                found = true
+                f.validation = a.validation_status.clone()
+                f.validation_summary = a.validation_summary.clone()
+                for e in a.validation_evidence { if !e.label.is_empty() { f.validation_evidence.push(e.clone()) } }
+            }
+            if !found { fail Failed { why: "there is no finding ${a.finding_id}" } }
+            keep_results(folder, scan)?
+            "Finding ${a.finding_id} validation is now ${a.validation_status}.\n{\"action\":\"validate\",\"finding\":{\"id\":${std.json.encode(a.finding_id)},\"validation\":${std.json.encode(a.validation_status)}}}"
+        },
+        _ => fail Failed { why: "action is preflight, start, status, cancel or validate" },
+    }
+}
+
+/// A scan's state, for whatever reads the answer as data.
+priv fn operation(scan: SecScan) -> str {
+    "{\"operationId\":${std.json.encode(scan.id)},\"scanId\":${std.json.encode(scan.id)},\"planId\":${std.json.encode(scan.plan.id)},\"phase\":${std.json.encode(scan.phase)},\"startedAt\":${std.json.encode(scan.started)},\"findingCount\":${scan.findings.len()},\"progress\":{\"done\":${scan.done},\"of\":${scan.groups}}${if scan.error.is_empty() { "" } else { ",\"error\":${std.json.encode(scan.error)}" }}}"
+}
+
+/// `security://scans/...`: only reading.
+pub fn Shop.security_read(s: Shop, rest: str) -> str needs { Machine } fails { Failed } {
+    if !s.scans() { fail Failed { why: "security is off; the person turns it on with security.enabled" } }
+    let parts = std.text.split(std.text.trim_matches(rest, "/"), "/")
+    if parts.len() < 2 {
+        let out: str = ""
+        for e in std.sys.Fs.list(std.path.join(scan_store(s.root), "scans")) ?? [] {
+            let scan = try scan_at(std.path.join(scan_store(s.root), "scans/${e.name}"))
+            if scan is .Ok(x) { out.push("${x.id}  ${x.plan.target_kind}  ${x.phase}  ${x.findings.len()} finding(s)\n") }
+        }
+        return if out.is_empty() { "no scans yet" } else { out }
+    }
+    let folder = s.scan_folder(parts[1])?
+    let scan = scan_at(folder)?
+    let what = if parts.len() > 2 { parts[2].clone() } else { "" }
+    match what {
+        "" => "${scan.id}: ${scan.phase}; ${scan.findings.len()} finding(s); cost $$${std.text.fmt_f64_fixed(scan.cost, 3)}\nMore: manifest, findings, findings/ID, coverage, report, sarif",
+        "manifest" => std.json.encode(scan.plan),
+        "findings" => if parts.len() > 3 {
+            let at = std.Vec.find_index(scan.findings) { f => f.id == parts[3] } ?? fail Failed { why: "there is no finding ${parts[3]}" }
+            std.json.encode(scan.findings[at])
+        } else {
+            let out: str = ""
+            for f in scan.findings { out.push("${f.id} [${f.severity}] ${f.file}:${f.line} ${f.title} (${f.validation})\n") }
+            if out.is_empty() { "no findings" } else { out }
+        },
+        "coverage" => std.json.encode(scan.coverage),
+        "report" => s.shown(scan_report(scan), 30_000)?,
+        "sarif" => s.shown(sarif_of(scan), 30_000)?,
+        _ => fail Failed { why: "there is no security://$rest" },
+    }
+}
+
+/// `agent scan`: plans and runs, or with `run` goes on with a started one.
+pub fn scan_command(plan: ScanPlan, run: str, json: bool, archive: bool, me: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    if !run.is_empty() { let _ = run_scan(run, me)?; return 0 }
+    // The key is chosen as the program starts, so start it again with it.
+    if !plan.account.is_empty() && (std.sys.Env.var("AGENT_ACCOUNT") ?? "") != plan.account {
+        let cmd = std.sys.command("/usr/bin/env")
+        std.sys.arg(mut cmd, "AGENT_ACCOUNT=${plan.account}")
+        std.sys.arg(mut cmd, me)
+        let words = std.os.args()
+        for k in 0..words.len() { std.sys.arg(mut cmd, words[k]) }
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true })?
+        return match child.wait()? { .Code { code } => code, _ => 2 }
+    }
+    let p = plan.clone()
+    p.root = std.sys.Fs.resolve(p.root)?
+    if !p.output_root.is_empty() { p.output_root = output_folder(p.root, p.output_root, archive, true)? }
+    let (folder, _) = new_scan(plan_scan(p)?)?
+    let scan = run_scan(folder, me)?
+    if json { std.sys.Stdio.write_out("${std.json.encode(scan)}\n")? } else { std.sys.Stdio.write_out(plain(scan_report(scan)))? }
+    std.sys.Stdio.eprintln("results: ${if scan.plan.output_root.is_empty() { folder.clone() } else { scan.plan.output_root.clone() }}")
+    if scan.cost > 0.0 { std.sys.Stdio.eprintln("cost: $$${std.text.fmt_f64_fixed(scan.cost, 3)}") }
+    // A scan that did not finish is never a pass.
+    let real = false
+    for f in scan.findings { if f.validation != "rejected" { real = true } }
+    if scan.phase != "completed" { 2 } else if real { 1 } else { 0 }
+}

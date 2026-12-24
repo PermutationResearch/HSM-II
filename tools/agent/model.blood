@@ -79,7 +79,8 @@ priv fn Shop.server_words(s: Shop) -> Vec<str> {
     for a in s.also { words.push("--also"); words.push(a.clone()) }
     if !s.servers.is_empty() { words.push("--mcp"); words.push(s.servers.clone()) }
     let h = s.helpers
-    if h.most > 0 { for a in ["--helpers", "${h.most}", "--engine", engine_word(h.engine), "--model=${h.model}", "--url=${h.url}", "--share", std.text.fmt_f64_fixed(h.share, 4)] { words.push(a.clone()) } }
+    for a in ["--engine", engine_word(h.engine), "--model=${h.model}", "--url=${h.url}"] { words.push(a.clone()) }
+    if h.most > 0 { for a in ["--helpers", "${h.most}", "--share", std.text.fmt_f64_fixed(h.share, 4)] { words.push(a.clone()) } }
     words
 }
 

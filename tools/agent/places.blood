@@ -199,6 +199,14 @@ pub fn Provider.keys(p: Provider) -> Vec<str> needs { Machine } fails { Failed }
     if !ours && !p.url.starts_with("https://") { fail Failed { why: "${p.url} is not https, so a key and your code would travel in the open" } }
     let host = host_of(p.url)
     let out: Vec<str> = []
+    // A run may be held to one of the stored accounts.
+    let wanted = std.sys.Env.var("AGENT_ACCOUNT") ?? ""
+    if !wanted.is_empty() {
+        let k = secret_get("agent-chat", "$host#$wanted")
+        if k.is_empty() { fail Failed { why: "there is no stored key for the account $wanted of $host; see `agent key list`" } }
+        out.push(sound_key(k)?)
+        return out
+    }
     for name in [p.env.clone(), if p.common { "AGENT_API_KEY" } else { "" }] {
         if out.is_empty() && !name.is_empty() && std.sys.Env.var(name) is .Some(k) && !k.is_empty() { out.push(sound_key(k)?) }
     }

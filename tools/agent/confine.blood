@@ -3,7 +3,7 @@ namespace agent
 /// Why something could not be done, for the model or the person to read.
 pub struct Failed { pub why: str }
 
-pub bundle Machine = { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, Posix, Halt, Person }
+pub bundle Machine = { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, Posix, Halt, Person }
 
 /// Whether the person wants what is going on to stop. Only a chat has someone
 /// there to ask for it.
@@ -185,6 +185,8 @@ priv fn Shop.walls(s: Shop, home: str, terminal: bool, shut: [str]) -> Vec<str> 
     }
     // One the person named that is on no path.
     if std.sys.Env.var("FCB_BIN") is .Some(p) && p.starts_with("/") && under(p, hidden) { shown.push(p) }
+    // Skills and servers of a pack come with programs.
+    for p in packs(s.root) { shown.push(std.sys.Fs.resolve(p) ?? p.clone()) }
     // A checkout borrows the objects of its source. Only a folder of Git
     // objects is shown: an agent may have written this line itself.
     let lines = std.sys.Fs.read_text(std.path.join(s.root, ".git/objects/info/alternates")) ?? ""
@@ -261,7 +263,7 @@ pub fn Shop.confined(s: Shop, words: [str], terminal: bool) -> std.sys.Command n
         all.push("/usr/bin/bwrap")
         for a in s.walls(home, terminal, shut) { all.push(a.clone()) }
     } else {
-        for a in ["/usr/bin/sandbox-exec", "-p", rules(s.network, s.looking, s.also.len(), shut.len()), "-D", "ROOT=${s.root}", "-D", "SCRATCH=${s.scratch}", "-D", "HOME=$home"] { all.push(a.clone()) }
+        for a in ["/usr/bin/sandbox-exec", "-p", "${rules(s.network, s.looking, s.also.len(), shut.len())}${s.browser_ports_shut()}", "-D", "ROOT=${s.root}", "-D", "SCRATCH=${s.scratch}", "-D", "HOME=$home"] { all.push(a.clone()) }
         for k in 0..s.also.len() { all.push("-D"); all.push("ALSO$k=${s.also[k]}") }
         for k in 0..shut.len() { all.push("-D"); all.push("CLOSED$k=${shut[k]}") }
     }
@@ -276,6 +278,15 @@ pub fn Shop.confined(s: Shop, words: [str], terminal: bool) -> std.sys.Command n
     }
     cmd.env = .Some(env)
     cmd
+}
+
+/// On a Mac commands share this computer's ports, so they are kept off those of
+/// the browser, which may reach what they may not.
+priv fn Shop.browser_ports_shut(s: Shop) -> str needs { std.sys.Fs } {
+    let lines = std.text.lines(std.sys.Fs.read_text(std.path.join(s.desk(), "browser/ports")) ?? "")
+    let out: str = ""
+    for k in 0..std.num.min(lines.len(), 2) { if (std.num.parse_u64(lines[k]) ?? 0) > 0 { let port = lines[k].clone(); out.push("\n(deny network-outbound (remote ip \"localhost:$port\"))") } }
+    out
 }
 
 /// Words as a shell reads them back.

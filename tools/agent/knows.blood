@@ -177,7 +177,7 @@ pub fn Knows.skills(k: Knows) -> Vec<Skill> needs { std.sys.Fs, std.sys.Env } {
     let out: Vec<Skill> = []
     for folder in [".claude/skills", ".agents/skills", ".agent/skills", ".omp/skills", "skills"] { k.skills_in(std.path.join(k.root, folder), folder, false, mut out) }
     let own: Vec<str> = [std.path.join(k.ours, "skills")]
-    for p in packs() { own.push(std.path.join(p, "skills")) }
+    for p in packs(k.root) { own.push(std.path.join(p, "skills")) }
     for h in HOLDERS { own.push(std.path.join(k.home, "$h/skills")) }
     for o in own { k.skills_in(o, "", true, mut out) }
     out
@@ -216,7 +216,7 @@ pub fn Knows.sayings(k: Knows) -> Vec<Saying> needs { std.sys.Fs, std.sys.Env } 
     let folders: Vec<str> = []
     for h in HOLDERS { folders.push(std.path.join(k.root, "$h/commands")) }
     folders.push(std.path.join(k.ours, "commands"))
-    for p in packs() { folders.push(std.path.join(p, "commands")) }
+    for p in packs(k.root) { folders.push(std.path.join(p, "commands")) }
     for h in HOLDERS { folders.push(std.path.join(k.home, "$h/commands")) }
     for f in folders { sayings_in(f, "", mut out) }
     out

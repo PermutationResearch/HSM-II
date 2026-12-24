@@ -147,7 +147,7 @@ priv fn open_talk(w: Wish) -> Talk needs { Machine } fails { Failed, std.sys.IoE
     for a in w.also { kept.also.push(std.sys.Fs.resolve(a)?) }
     let scratch = std.path.join(desk, "tmp")
     if !(std.sys.Fs.exists(scratch) ?? false) { std.sys.Fs.create_dir_mode(scratch, 448)? }
-    let offered = if !w.servers.is_empty() { read_servers(w.servers)? } else if again { "" } else { usual_servers()? }
+    let offered = if !w.servers.is_empty() { read_servers(w.servers)? } else if again { "" } else { usual_servers(kept.root)? }
     if !again && w.servers.is_empty() { offered = with_project(kept.root, offered, false)? }
     // What an earlier part of the chat cost is not held against this one.
     let _ = try std.sys.Fs.remove(std.path.join(desk, "paid"))
@@ -194,6 +194,7 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
         let word = t.set.word("", "collab", "auto", "off")
         if word != "off" { if (try t.share_live(word == "view", "", false)) is .Err(e) { v.say("$DIM${plain(e.why)}$OFF\n")? } }
     }
+    if v.screen && !t.fleeting { let news = packs_news(t.kept.root, t.set.word("", "packs", "update", "notify"), t.mind.me); if !news.is_empty() { v.say("$DIM$news$OFF\n")? } }
     let had = exchanges(t.name)
     let past: Vec<str> = []
     if v.screen { past = asked_before(t.kept.root) }
@@ -253,7 +254,7 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
     t.shop.end_jobs()
     for x in t.shop.end_crew() { v.say("${DIM}not merged: $x; see `checkout diff $x`$OFF\n")? }
     let _ = try std.sys.Fs.remove_tree(t.shop.scratch)
-    if t.fleeting || exchanges(t.name).is_empty() && t.kept.brief.is_empty() { let _ = try std.sys.Fs.remove_tree(t.mind.desk) } else if to.nowhere() {
+    if t.fleeting || exchanges(t.name).is_empty() && t.kept.brief.is_empty() && to.name != t.name { let _ = try std.sys.Fs.remove_tree(t.mind.desk) } else if to.nowhere() {
         v.say("${DIM}go on with it: ${std.path.file_name(t.mind.me) ?? "agent"} chat --resume ${t.name}$OFF\n")?
     } else if !to.name.is_empty() { t.tidy_copy() }
     to

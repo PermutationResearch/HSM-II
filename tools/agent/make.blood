@@ -45,12 +45,18 @@ pub fn Shop.make_picture(s: Shop, input: str) -> str needs { Machine } fails { F
     let first = (dig(std.json.Value.parse(text) ?? std.json.Value.Null, ["data"])).at(0) ?? std.json.Value.Null
     let coded = text_at(first, "b64_json")
     if coded.is_empty() { fail Failed { why: "the server made no picture: ${clip(text, 400)}" } }
-    let from = std.path.join(s.scratch, ".picture-${std.sys.Clock.wall().ns}")
+    s.put_coded(coded, a.path)?
+    "made ${a.path}; look at it with `read`"
+}
+
+/// Writes what is given in Base64, inside the limits like every write.
+pub fn Shop.put_coded(s: Shop, coded: str, path: str) needs { Machine } fails { Failed } {
+    if s.looking { fail Failed { why: "this is plan mode: nothing may be changed" } }
+    let from = std.path.join(s.scratch, ".coded-${std.sys.Clock.wall().ns}")
     try { std.sys.Fs.write_atomic(from, coded)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write: ${kind.message()}" } }
-    let ran = s.run(["/bin/bash", "-c", "mkdir -p -- \"$$(dirname -- \"$$2\")\" && /usr/bin/base64 -d -i \"$$1\" > \"$$2\"", "put", from.clone(), a.path.clone()], 60)?
+    let ran = s.run(["/bin/bash", "-c", "mkdir -p -- \"$$(dirname -- \"$$2\")\" && /usr/bin/base64 -d -i \"$$1\" > \"$$2\"", "put", from.clone(), path.clone()], 60)?
     let _ = try std.sys.Fs.remove(from)
     if ran.code != 0 { fail Failed { why: std.text.trim(ran.text) } }
-    "made ${a.path}; look at it with `read`"
 }
 
 @derive(std.Json)

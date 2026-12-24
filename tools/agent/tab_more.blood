@@ -1,0 +1,56 @@
+namespace agent
+
+/// What the page shows of how fast it was.
+priv const VITALS: str = "new Promise(done=>{const got={};const nav=performance.getEntriesByType('navigation')[0];if(nav){got.ttfb=nav.responseStart;got.domContentLoaded=nav.domContentLoadedEventEnd;got.load=nav.loadEventEnd}for(const p of performance.getEntriesByType('paint'))if(p.name==='first-contentful-paint')got.fcp=p.startTime;got.cls=0;const see=(type,f)=>{try{new PerformanceObserver(l=>l.getEntries().forEach(f)).observe({type,buffered:true})}catch{}};see('largest-contentful-paint',e=>got.lcp=e.startTime);see('layout-shift',e=>{if(!e.hadRecentInput)got.cls+=e.value});see('event',e=>{if(e.interactionId)got.inp=Math.max(got.inp||0,e.duration)});setTimeout(()=>done(got),300)})"
+
+/// The React components of a page, read off what React keeps on its nodes.
+priv const REACT: str = "(()=>{const root=[document.body,...document.querySelectorAll('*')].find(e=>Object.keys(e).some(k=>k.startsWith('__reactContainer')||k.startsWith('__reactFiber')));if(!root)return 'no React here';const key=Object.keys(root).find(k=>k.startsWith('__reactContainer')||k.startsWith('__reactFiber'));let f=root[key];while(f.return)f=f.return;const out=[];const walk=(f,d)=>{while(f&&out.length<2000){const t=f.type;const n=typeof t==='function'?t.displayName||t.name||'Anonymous':t&&t.displayName;if(n){const p=f.memoizedProps||{};const shown=Object.entries(p).filter(([k,v])=>k!=='children'&&['string','number','boolean'].includes(typeof v)).map(([k,v])=>k+'='+JSON.stringify(v)).join(' ');out.push('  '.repeat(d)+n+(shown?' '+shown.slice(0,200):''))}walk(f.child,d+(n?1:0));f=f.sibling}};walk(f,0);return out.join('\\n')||'no components'})()"
+
+priv fn page_value(mut c: Cdp, script: str) -> std.json.Value needs { Machine } fails { Failed } {
+    let r = c.ask("Runtime.evaluate", "{\"expression\":${std.json.encode(script)},\"awaitPromise\":true,\"returnByValue\":true}")?
+    thrown(r)?
+    dig(r, ["result", "value"])
+}
+
+/// The actions on a tab that are not about an element.
+pub fn Shop.more_tab(s: Shop, mut c: Cdp, a: Act, seconds: u64) -> str needs { Machine } fails { Failed } {
+    match a.action {
+        "set_cookies" => {
+            let list = std.json.Value.parse(a.cookies) ?? fail Failed { why: "cookies is a JSON list such as [{\"name\":\"a\",\"value\":\"1\",\"url\":\"https://…\"}]" }
+            let _ = c.ask("Network.setCookies", "{\"cookies\":${list.encode()}}")?
+            "set ${list.len()} cookie(s)"
+        },
+        "storage" => {
+            if a.area != "local" && a.area != "session" { fail Failed { why: "area is local or session" } }
+            let at = "${a.area}Storage"
+            let script = if a.reset { "$at.clear(),'cleared'" } else if a.key.is_empty() { "JSON.stringify(Object.fromEntries(Object.entries($at)))" } else if a.value.is_empty() { "$at.getItem(${std.json.encode(a.key)})??'(not set)'" } else { "$at.setItem(${std.json.encode(a.key)},${std.json.encode(a.value)}),'set'" }
+            s.shown(page_value(mut c, script)?.as_str() ?? "", 20_000)?
+        },
+        "save_state" => {
+            if a.path.is_empty() { fail Failed { why: "give a path to write to" } }
+            let cookies = dig(c.ask("Network.getAllCookies")?, ["cookies"])
+            let kept = page_value(mut c, "({origin:location.origin,local:Object.fromEntries(Object.entries(localStorage))})")?
+            s.put(a.path, "{\"cookies\":${cookies.encode()},\"storage\":${kept.encode()}}")?
+            "wrote ${a.path} with ${cookies.len()} cookie(s)"
+        },
+        "load_state" => {
+            let state = std.json.Value.parse(s.text_of(a.path)?) ?? fail Failed { why: "${a.path} is not a saved state" }
+            let cookies = dig(state, ["cookies"])
+            if cookies.len() > 0 { let _ = c.ask("Network.setCookies", "{\"cookies\":${cookies.encode()}}")? }
+            // Storage belongs to one origin, so only that page takes it.
+            let done = page_value(mut c, "((s)=>{if(location.origin!==s.origin)return false;for(const[k,v]of Object.entries(s.local))localStorage.setItem(k,v);return true})(${dig(state, ["storage"]).encode()})")?
+            "loaded ${cookies.len()} cookie(s)${if done.as_bool() == .Some(true) { " and the storage" } else { "; open ${text_at(dig(state, ["storage"]), "origin")} and load again for its storage" }}"
+        },
+        "metrics" => {
+            let _ = c.ask("Performance.enable")?
+            let out: str = ""
+            for m in parts_of(dig(c.ask("Performance.getMetrics")?, ["metrics"])) { out.push("${text_at(m, "name")}: ${dig(m, ["value"]).encode()}\n") }
+            out
+        },
+        "vitals" => page_value(mut c, VITALS)?.encode(),
+        "react_tree" => s.shown(page_value(mut c, REACT)?.as_str() ?? "", 20_000)?,
+        "frames" => frames_of(mut c)?,
+        "run" => s.run_script(mut c, a, seconds)?,
+        _ => fail Failed { why: "there is no action ${a.action}" },
+    }
+}

@@ -367,9 +367,32 @@ ending with 2, and changes it by printing `{"input": {...}}`; `after` only sees.
 Hooks run with your rights. A tool gets its input as JSON, and has our limits
 unless you add `"free": true`.
 
-`agent pack add FOLDER-OR-GIT-ADDRESS` adds skills, commands and MCP servers, and
-hooks and tools in a `pack.json`. It prints the commands these would run. Add only
-what you trust.
+`agent pack add FOLDER-OR-GIT-ADDRESS` adds skills, commands, helpers and MCP
+servers, and hooks and tools in a `pack.json`. It prints the commands these would
+run. Add only what you trust.
+
+Marketplaces of Claude Code and omp work, too:
+
+    agent pack market add OWNER/REPO     or a Git or .json address, or ./FOLDER
+    agent pack market [update|remove NAME]
+    agent pack find [WORDS]              what the marketplaces have
+    agent pack add NAME@MARKET [--force] [--scope project] [--dry-run]
+    agent pack [on|off|remove NAME]      what you have
+    agent pack upgrade [NAME] [--dry-run]
+
+In a chat, `/pack` opens a list to choose from, and `/pack ...` takes the same
+words; the chat goes on with what is new. A plugin added for one project is kept
+in your settings, not in the project, and hides one of that name for all projects.
+Once a day a chat gets the lists anew and says what has a later version;
+`"packs": {"update": "auto"}` puts it in place, `"off"` never asks.
+
+Of a plugin we use skills, commands, helpers (`agents`), MCP servers, language
+servers and debuggers (in JSON, not YAML). Claude Code's `hooks.json` and omp's
+extension modules are not run; `add` says so. Packages of npm cannot be added.
+
+`"lsp": {"zig": {"command": "zls", "fileTypes": [".zig"]}}` in your settings adds a
+language server or takes the place of ours; `"debug"` does the same for debuggers,
+with `launchDefaults`.
 
 `"watch": [{"when": "\\bvar\\b", "say": "use let"}]`, also in a project, stops an
 answer that fits the pattern and tells the model why. This needs a server given
@@ -393,6 +416,132 @@ your login can read it:
 `$DEEPSEEK_API_KEY` or `$AGENT_API_KEY` works as well. Only chats with Claude or
 a server can be forked. Codex and omp show their
 answer only when it is finished.
+
+## Browser
+
+With `--web` or a network, the model has a tool `browser`: a real Chrome or
+Chromium with a profile of its own in the chat's folder, never yours. It opens
+tabs, reads the accessibility tree, clicks, types, waits, takes pictures and PDF
+files, runs scripts, and reads the console and cookies. It starts headless, and
+ends with the chat.
+
+The browser's only way out is a proxy of ours, so the network rule holds for
+redirects, frames, scripts and sockets too: `--web` reaches the web and never
+this computer or its network; `--network local` reaches only those; `all`
+reaches everything. Only `http`, `https`, `data:` and `about:blank` are opened.
+
+| Setting            |                                                      |
+| ------------------ | ---------------------------------------------------- |
+| `browser.enabled`  | `false` takes the tool away                          |
+| `browser.path`     | The program, if not found (`$CHROME_BIN` also works) |
+| `browser.headless` | `false` shows the window                             |
+| `browser.args`     | More words for the program                           |
+| `browser.attach`   | Such as `http://127.0.0.1:9222`, see below           |
+
+A browser you started yourself with `--remote-debugging-port` can be driven
+(`app: "attached"`) once `browser.attach` names it, you say yes in that chat, and
+the network is `all`: nothing of ours stands between it and the net. A project
+cannot set any of these.
+
+A confirm or prompt stays open until the model answers it. `run` runs a script
+that drives the tab with the same actions. Settings that last from call to call
+(screen and device emulation, user agent, init scripts, routes, allowed hosts,
+the request log and HAR, console, downloads, traces and recordings) are held by
+the program that runs beside the browser; in a browser you started yourself they
+are not available. Frames of this site and of others are reached with `frame`.
+
+Not there, compared with omp: a browser extension to reach your browser;
+recordings are motion JPEG, not video; `react_tree` is tested with a stand-in,
+not with React. Tested on Linux with Chromium only, headless and headed. On a
+Mac, commands are kept off the browser's two ports by the sandbox; that rule is
+not tested.
+
+## Binary analysis
+
+`dsm` studies a program or library without running or changing it: headers,
+functions, symbols, imports, exports, strings, disassembly, decompiled code, who
+calls what, and bytes. `read` of an ELF, Mach-O or Windows program gives its
+headers, and `read` of `program:overview`, `:imports`, `:exports`, `:strings`,
+`:FUNCTION`, `:FUNCTION:asm` or `:xrefs:FUNCTION` gives the same views.
+`PATH:10-40` reads those lines of any of them.
+
+Our own notes on a program are a database in the state folder: `open`, `list`,
+`get`, `save` and `close`; `rename`, `comment`, `set_type` and `make_function`;
+and `exec`, a Python script with helpers over the program. `exec` is asked about
+as a shell command is, and runs where it can read but not write the project. The
+program itself is never changed.
+
+It uses `rizin` or `radare2` when installed, else `objdump`, `nm` and
+`strings` (`disassembler.backend`: auto, rizin, radare2, ghidra, ida, binja,
+binutils, none). Decompiling needs rizin, radare2, Ghidra (`ghidra.installDir`,
+else `$GHIDRA_INSTALL_DIR`, else `analyzeHeadless` on the path), IDA
+(`ida.installDir`) or Binary Ninja (`binja.python`, a Python that imports it).
+
+Not there, compared with omp: a worker that stays running between calls, so
+each view analyses again and `exec` keeps no variables; the backends' own
+database objects in `exec`; notes are applied to the text of a view, not fed to
+the disassembler; universal Mach-O has no database per part. Tested on Linux
+with binutils. rizin, Ghidra, IDA and Binary Ninja are tested with stand-ins
+only, radare2 not at all, and nothing here on a Mac.
+
+## Security scan
+
+`agent scan [DIR]` looks for vulnerabilities with the model as read-only
+helpers: they can read and run short scripts, change nothing, and have no
+network. `--working` scans what is not committed, `--base REV` the change up to
+`--head`, `--include`/`--exclude` a part, and `--knowledge FILE` says what
+matters. A second helper then checks each finding again and marks it validated,
+rejected or partial. A finding that names no real line of a file in scope is
+dropped and listed. Results are `findings.json`, `report.md`, `results.sarif`
+and `scan.json`, kept in the state folder and also in `--out DIR` outside the
+repository (`--archive` moves what is there). `--budget` (2 dollars) and
+`--minutes` (30) limit it. It exits with 0 for a completed scan with nothing
+left, 1 with findings, and 2 when it did not finish.
+
+With `agent config security.enabled true` the model has the same as a tool,
+`security_scan` (preflight, start, status, cancel, validate), and reads results
+at `security://scans`. A started scan goes on by itself and ends with the chat.
+
+The plan pins the commit, each file's content, executable bit or link target,
+the knowledge files, the settings and the version of the reviewers' rules; a
+change to any of them makes it stale. Big files are reviewed in parts.
+`status` says how many groups are done, and each answer of the tool ends with a
+line of JSON. `--account NAME` (`account`) holds a run to one stored key of the
+model's server.
+
+Not there, compared with omp: Codex Security cloud scans, which are that
+vendor's service, and signing in by OAuth account (Claude and Codex use their
+own sign-in). It is tested with a stand-in model only, so how well a real model
+finds faults is not measured.
+
+## Desktop
+
+`computer` sees your screen and uses your mouse and keyboard: screenshot, click,
+move, drag, type, keys, scroll, wait, list and focus windows, and the clipboard.
+It also reads the text on the screen with where it is (`ocr`), lists what
+programs tell screen readers and presses, focuses or fills those elements
+(`tree`, `act`), works with one window or display (`window`, `displays`), and
+types into a window that is behind (`background`).
+
+These are your real programs, outside every limit below, so it is off. Turn it on
+yourself with `/computer on` or `agent config computer.enabled true`; a project
+cannot. Then each chat asks you before the first look, `/computer off` closes it
+again, and a notification says when the model starts. Somebody must be there to
+answer, so `run` never has it. `computer.max_width` (1280) is how wide the model
+sees the screen.
+
+On Linux it needs X11 with `xdotool`, ImageMagick (`import`), and for the parts
+above `tesseract`, `python3-gi` with AT-SPI, `xrandr`, `notify-send` and
+`xclip`. On Wayland it uses `grim`, `ydotool`, `wtype` and `wl-clipboard`; there
+are no windows or displays there. On a Mac it uses `screencapture`, `sips`,
+`osascript` and two small programs it compiles at first use (`xcode-select
+--install`), and macOS must allow your terminal under Privacy & Security >
+Accessibility and Screen Recording.
+
+Tested on Linux with Xvfb and a GTK program; Wayland with stand-ins only. The Mac
+side, accessibility and Vision included, is written but has not been compiled or
+run on a Mac. Not there, compared with omp: Windows, and a click in a window that
+is behind (use `act`).
 
 ## Review
 
@@ -646,4 +795,7 @@ instructions.
 
     blood build -o agent && node --test
 
-A stand-in model plays the steps, so the tests cost nothing.
+A stand-in model plays the steps, so the tests cost nothing. `browser.test.mjs`
+wants `chromium`, and `desktop.test.mjs` also `Xvfb`, `xdotool`, `xclip` and
+ImageMagick. `desktop-more.test.mjs` adds `tesseract`, GTK 3 and AT-SPI for
+Python, `dbus-daemon` and `xrandr`.

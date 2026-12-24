@@ -9,11 +9,11 @@ priv struct Hook { tool: str = "", run: str }
 priv struct OwnTool { about: str = "", input: std.json.Value = .Null, run: str, free: bool = false }
 
 /// The settings `key` of the person and of each pack.
-priv fn plugged(key: str) -> Vec<std.json.Value> needs { std.sys.Fs, std.sys.Env } {
+pub fn plugged(key: str, root: str) -> Vec<std.json.Value> needs { std.sys.Fs, std.sys.Env } {
     let ours = settings_folder()
     let out: Vec<std.json.Value> = []
     let files: Vec<str> = [std.path.join(ours, "config.json")]
-    for p in packs() { files.push(std.path.join(p, "pack.json")) }
+    for p in packs(root) { files.push(std.path.join(p, "pack.json")) }
     for f in files {
         let v = std.json.Value.parse(file_text(f) ?? "{}") ?? continue
         let got = dig(v, [key.clone()])
@@ -22,21 +22,12 @@ priv fn plugged(key: str) -> Vec<std.json.Value> needs { std.sys.Fs, std.sys.Env
     out
 }
 
-/// The folders of the packs that were added.
-pub fn packs() -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
-    let folder = std.path.join(settings_folder(), "packs")
-    let out: Vec<str> = []
-    for e in std.sys.Fs.list(folder) ?? [] { if e.kind is .Dir && !e.hidden && !e.name.ends_with(".off") { out.push(std.path.join(folder, e.name)) } }
-    out.sort()
-    out
-}
-
 /// Runs the hooks of a moment: `before` and `after` a tool, or at the `start`
 /// and `end` of a chat. Each is told what happens as JSON. One that ends with 2
 /// forbids it, and says why; one before a tool may print other input for it.
 pub fn Shop.hooks(s: Shop, when: str, tool: str, input: str, output: str) -> str needs { Machine } fails { Failed } {
     let now = input.clone()
-    for group in plugged("hooks") {
+    for group in plugged("hooks", s.root) {
         for h in parts_of(dig(group, [when.clone()])) {
             let one = std.json.decode<Hook>(h.encode()) ?? fail Failed { why: "a hook in the settings needs `run`, and may have `tool`" }
             if !one.tool.is_empty() && !fits(one.tool, tool) { continue }
@@ -56,9 +47,9 @@ pub fn Shop.hooks(s: Shop, when: str, tool: str, input: str, output: str) -> str
     now
 }
 
-pub fn own_offers() -> str needs { std.sys.Fs, std.sys.Env } {
+pub fn own_offers(root: str) -> str needs { std.sys.Fs, std.sys.Env } {
     let out: str = ""
-    for group in plugged("tools") {
+    for group in plugged("tools", root) {
         // The same word in `chat.tools` chooses tools; this one is an object.
         for name in names_in(group) {
             let t = std.json.decode<OwnTool>(dig(group, [name.clone()]).encode()) ?? continue
@@ -71,7 +62,7 @@ pub fn own_offers() -> str needs { std.sys.Fs, std.sys.Env } {
 /// One of their own tools: a command that gets its input as JSON, and as
 /// `$INPUT`. It has the limits of the others, unless they set `free`.
 pub fn Shop.own_tool(s: Shop, name: str, input: str) -> Option<str> needs { Machine } fails { Failed } {
-    for group in plugged("tools") {
+    for group in plugged("tools", s.root) {
         if group.get_view(name) is .None { continue }
         let t = std.json.decode<OwnTool>(dig(group, [name.clone()]).encode()) ?? fail Failed { why: "the settings of $name are not understood" }
         let ran = if t.free {
@@ -89,43 +80,6 @@ pub fn Shop.own_tool(s: Shop, name: str, input: str) -> Option<str> needs { Mach
     .None
 }
 
-/// `agent pack`: skills, commands, tools, hooks and MCP servers in one folder.
-pub fn pack(what: str, from: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
-    let folder = std.path.join(settings_folder(), "packs")
-    match what {
-        "list" => {
-            for e in std.sys.Fs.list(folder) ?? [] {
-                if !(e.kind is .Dir) || e.hidden { continue }
-                let at = std.path.join(folder, e.name)
-                let has: Vec<str> = []
-                for w in ["skills", "commands", "pack.json", "mcp.json"] { if std.sys.Fs.exists(std.path.join(at, w)) ?? false { has.push(w.clone()) } }
-                std.sys.Stdio.write_out("${e.name}  ${std.text.join(has, ", ")}\n")?
-            }
-        },
-        "add" => {
-            let name = std.text.replace(std.path.file_name(std.text.trim_matches(from, "/")) ?? "", ".git", "")
-            if name.is_empty() || name.starts_with(".") { fail Failed { why: "say what to add: a folder, or the address of a Git repository" } }
-            let to = std.path.join(folder, name)
-            if std.sys.Fs.exists(to)? { fail Failed { why: "there is a pack $name already; remove it first" } }
-            std.sys.Fs.make_dir_all(folder)?
-            fetched(from, to)?
-            let v = std.json.Value.parse(file_text(std.path.join(to, "pack.json")) ?? "{}") ?? std.json.Value.Null
-            // What it brings runs with the person's rights, so they get to see it.
-            for name in names_in(dig(v, ["tools"])) { std.sys.Stdio.eprintln("tool $name runs: ${text_at(dig(v, ["tools", name.clone()]), "run")}") }
-            for w in names_in(dig(v, ["hooks"])) { for h in parts_of(dig(v, ["hooks", w.clone()])) { std.sys.Stdio.eprintln("hook $w runs: ${text_at(h, "run")}") } }
-            std.sys.Stdio.eprintln("added $name to $to")
-        },
-        "remove" | "off" | "on" => {
-            if from.is_empty() || from.contains("/") || from.starts_with(".") { fail Failed { why: "say which pack" } }
-            let at = std.path.join(folder, if what == "on" { "$from.off" } else { from })
-            if !(std.sys.Fs.exists(at)?) { fail Failed { why: "there is no such pack: $from" } }
-            if what == "remove" { std.sys.Fs.remove_tree(at)? } else { std.sys.Fs.rename(at, std.path.join(folder, if what == "on" { from } else { "$from.off" }))? }
-        },
-        _ => fail Failed { why: "it is agent pack list, add, remove, on or off" },
-    }
-    0
-}
-
 /// Rules that are said only when they are broken: a pattern in what the model
 /// writes, and the words it then gets. Theirs and the project's.
 @derive(std.Json)
@@ -133,7 +87,7 @@ pub struct Watch { pub when: str, pub say: str }
 
 pub fn watches(root: str) -> Vec<Watch> needs { std.sys.Fs, std.sys.Env } {
     let out: Vec<Watch> = []
-    let all = plugged("watch")
+    let all = plugged("watch", root)
     all.push(dig(std.json.Value.parse(file_text(std.path.join(root, ".agent/config.json")) ?? "{}") ?? std.json.Value.Null, ["watch"]))
     for group in all { for w in parts_of(group) { out.push(std.json.decode<Watch>(w.encode()) ?? continue) } }
     out

@@ -35,6 +35,8 @@ pub fn Shop.read_any(s: Shop, path: str) -> str needs { Machine } fails { Failed
         return s.told(if zip { ["/usr/bin/unzip", "-p", file, part] } else { ["/usr/bin/tar", "-xOf", file, part] })?
     }
     if one_of(TABLES, kind) { return s.table(file, part)? }
+    // Only names that a program or library goes by are looked into.
+    if (kind.is_empty() || one_of(["so", "o", "dylib", "exe", "dll", "sys", "efi", "bin", "out", "elf"], kind) || file.contains(".so.")) && s.is_program(file)? { return s.read_program(file, part)? }
     s.text_of(path)?
 }
 

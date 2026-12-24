@@ -76,6 +76,38 @@ priv enum Command {
         @cli.Command(help: "How much to think, in the engine's words, such as low or high")
         think: str = "",
     },
+    /// Look for security vulnerabilities with read-only helpers. Exits with 1 if it finds any.
+    Scan {
+        @cli.Command(positional: true, help: "The repository")
+        dir: str = ".",
+        @cli.Command(help: "Only the change from this Git revision to --head")
+        base: str = "",
+        head: str = "HEAD",
+        @cli.Command(help: "Only what is not committed")
+        working: bool = false,
+        @cli.Command(help: "Only these paths. May be repeated")
+        include: Vec<str> = [],
+        exclude: Vec<str> = [],
+        @cli.Command(help: "A file in the repository that says what matters. May be repeated")
+        knowledge: Vec<str> = [],
+        @cli.Command(help: "A folder outside the repository for the results too")
+        out: str = "",
+        @cli.Command(help: "Move what is in --out aside first")
+        archive: bool = false,
+        json: bool = false,
+        budget: f64 = 2.0,
+        minutes: u64 = 30,
+        @cli.Command(help: "claude, codex, omp or local")
+        engine: str = "claude",
+        model: str = "",
+        @cli.Command(help: "For local: an OpenAI-style server. $$AGENT_API_KEY is its key")
+        url: str = "http://127.0.0.1:11434/v1",
+        @cli.Command(help: "A stored account of the model's server")
+        account: str = "",
+        @cli.Command(help: "For our own use: go on with a started scan")
+        run: str = "",
+        owner: i64 = 0,
+    },
     /// Show the fault of a GitHub issue with a test, mend it, and prepare a pull request.
     Issue {
         @cli.Command(positional: true, help: "Its number, or its address")
@@ -209,8 +241,18 @@ priv enum Command {
     Pack {
         @cli.Command(positional: true)
         what: str = "list",
-        @cli.Command(positional: true, help: "For add: a folder, or the address of a Git repository")
+        @cli.Command(positional: true, help: "For add: PLUGIN@MARKETPLACE, a folder, or the address of a Git repository; for market: list, add, update, remove")
         from: str = "",
+        @cli.Command(positional: true, help: "For market: which one; for find: more words")
+        more: Vec<str> = [],
+        @cli.Command(help: "For add: put it in the place of one that is there")
+        force: bool = false,
+        @cli.Command(help: "user (every project) or project (only this one)")
+        scope: str = "",
+        @cli.Command(help: "Only say what would be done")
+        dry_run: bool = false,
+        @cli.Command(help: "The project")
+        dir: str = ".",
     },
     /// Your chats: list, show, watch, say, export, pack, unpack, anonymize, share, import, move, delete, clean, record, play.
     Sessions {
@@ -300,6 +342,15 @@ priv enum Command {
     Kinds {
         @cli.Command(positional: true)
         what: str = "list",
+    },
+    /// Keeps a chat's browser while it runs. For our own use.
+    BrowserKeep {
+        chrome: str,
+        folder: str,
+        owner: i64,
+        near: bool = false,
+        far: bool = false,
+        args: Vec<str> = [],
     },
     /// Works for a chat or run, which starts it.
     Hand {
@@ -541,6 +592,11 @@ priv fn run(c: Cli, me: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, 
         .Review { dir, base, budget, minutes, engine, model, url, json, think } => {
             review(Review { dir: dir.clone(), base: base.clone(), limits: Limits { budget, minutes }, engine: engine_of(engine)?, model: model.clone(), url: url.clone(), json, think: think_word(think)?, me: me.clone() })?
         },
+        .Scan { dir, base, head, working, include, exclude, knowledge, out, archive, json, budget, minutes, engine, model, url, account, run: started, owner } => {
+            let kind = if !base.is_empty() { "ref_diff" } else if working { "working_tree" } else if !include.is_empty() { "scoped_path" } else { "repository" }
+            let plan = ScanPlan { root: dir.clone(), target_kind: kind.clone(), include_paths: include.clone(), exclude_paths: exclude.clone(), base_revision: base.clone(), head_revision: head.clone(), knowledge_base_paths: knowledge.clone(), output_root: out.clone(), engine: engine_of(engine)?, model: model.clone(), url: url.clone(), budget, minutes, account: account.clone() }
+            if started.is_empty() { scan_command(plan, started, json, archive, me)? } else { provide { Halt.Told(started.clone(), if owner > 0 { owner.to_i32() } else { Posix.pid() }) } { scan_command(plan, started, json, archive, me)? } }
+        },
         .Issue { issue: which, dir, rev, check, budget, minutes, network, engine, model, url, second, wish, think, with, prepare, tidy, branch, template, resume } => {
             if !resume.is_empty() { return issue_again(resume, Limits { budget, minutes }, if engine.is_empty() { .None } else { .Some(engine_of(engine)?) }, model, url, me)? }
             issue(Case { issue: which.clone(), dir: dir.clone(), rev: rev.clone(), check: check.clone(), limits: Limits { budget, minutes }, network: network_of(network)?, engine: engine_of(if engine.is_empty() { "claude" } else { engine.clone() })?, model: model.clone(), url: if url.is_empty() { "http://127.0.0.1:11434/v1" } else { url.clone() }, second: second.clone(), wish, think: think.clone(), with: with.clone(), prepare: prepare.clone(), tidy: tidy.clone(), branch: branch.clone(), template: template.clone(), me: me.clone() })?
@@ -563,7 +619,7 @@ priv fn run(c: Cli, me: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, 
             if acp { chat_far(w, .Acp)? } else if json { chat_far(w, .Lines)? } else { chat_here(w)? }
         },
         .Mcp { what, name, words } => manage_servers(what, name, words)?,
-        .Pack { what, from } => pack(what, from)?,
+        .Pack { what, from, more, force, scope, dry_run, dir } => pack(PackWords { what: what.clone(), from: from.clone(), more: more.clone(), force, scope: scope.clone(), dry: dry_run, root: dir.clone() })?,
         .Sessions { what, name, days, yes, words } => sessions(what, name, words, days, yes, me)?,
         .Skill { what, from, name } => manage_skills(what, from, name)?,
         .Ssh { what, host } => manage_hosts(what, host)?,
@@ -585,6 +641,7 @@ priv fn run(c: Cli, me: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, 
         .Shell { dir, network, looking, run: command } => shell_here(dir, network_of(network)?, command, looking)?,
         .Kinds { what } => manage_kinds(what)?,
         .Hand { folder } => run_hand(folder, me)?,
+        .BrowserKeep { chrome, folder, owner, near, far, args } => keep_browser(chrome, folder, Reachable { near, far }, owner.to_i32(), args)?,
         .Models { only } => list_models(only)?,
         .Key { what, name, account } => manage_keys(what, name, account)?,
         .Gateway { what, bind, clients, no_auth, trust_proxy_headers, regenerate, json } => gateway(what, bind, clients, no_auth, trust_proxy_headers, regenerate, json, me)?,
@@ -621,7 +678,7 @@ priv fn run(c: Cli, me: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, 
 /// posting waits for a person, whose Ctrl-C must end it.
 priv fn stoppable(c: Cli, me: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, std.sys.Signals, std.os.Libc, std.sys.Random, std.sys.Net } fails { Failed, std.sys.IoError } {
     if c.command is .Sessions { what, .. } && one_of(["share", "record", "play"], what) { return run(c, me)? }
-    if c.command is .Chat { .. } | .Tools { .. } | .Post { .. } | .Config { .. } | .Key { .. } | .Mcp { .. } | .Pack { .. } | .Job { .. } | .Hand { .. } | .Shell { .. } | .Gateway { .. } | .Broker { .. } | .Relay { .. } | .Room { .. } { return run(c, me)? }
+    if c.command is .Chat { .. } | .Tools { .. } | .Post { .. } | .Config { .. } | .Key { .. } | .Mcp { .. } | .Pack { .. } | .Job { .. } | .Hand { .. } | .BrowserKeep { .. } | .Shell { .. } | .Gateway { .. } | .Broker { .. } | .Relay { .. } | .Room { .. } { return run(c, me)? }
     let watch = std.sys.Signals.open([.Int, .Term, .Hup])?
     defer { let _ = try std.sys.Signals.close(move watch) }
     let wanted = std.sync.Shared.new_atomic(false)

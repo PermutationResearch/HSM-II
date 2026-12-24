@@ -110,12 +110,12 @@ pub struct Saved {
 }
 
 /// Our own folder for the run `name`, out of the agent's reach.
-priv fn desk_of(name: str) -> str needs { std.sys.Env } {
+pub fn desk_of(name: str) -> str needs { std.sys.Env } {
     let state = std.sys.Env.var("XDG_STATE_HOME") ?? std.path.join(std.sys.Env.var("HOME") ?? "", ".local/state")
     std.path.join(std.sys.Env.var("AGENT_STATE") ?? std.path.join(state, "agent"), name)
 }
 
-priv fn fresh_name(kind: str) -> str needs { Machine } {
+pub fn fresh_name(kind: str) -> str needs { Machine } {
     let stamp = std.text.replace(std.text.replace(std.text.replace(std.time.format_rfc3339(std.sys.Clock.wall())[0..19].clone(), "-", ""), ":", ""), "T", "-")
     "$kind-$stamp-${Posix.pid()}"
 }

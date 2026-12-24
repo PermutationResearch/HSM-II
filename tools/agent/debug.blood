@@ -155,20 +155,23 @@ priv fn deeper(mut p: Peer, v: std.json.Value, levels: u64) -> str needs { Machi
 
 priv fn Shop.begin_debug(s: Shop, a: DebugCall, mut o: Outside) -> str needs { Machine } fails { Failed } {
     if a.program.is_empty() { fail Failed { why: "say which `program`" } }
-    let kind = if a.program.ends_with(".py") { "python" } else { "native" }
-    let p = s.peer("the debugger", DEBUGGERS, [kind.clone()])?
-    let went = try s.launch(mut p, a, kind)
+    let set = s.set_server("debug", a.program)
+    let kind = match set { .Some(x) => x.0.clone(), .None => if a.program.ends_with(".py") { "python" } else { "native" } }
+    let p = match set { .Some(x) => s.peer("the debugger", "exec \"$$@\"", x.1)?, .None => s.peer("the debugger", DEBUGGERS, [kind.clone()])? }
+    let went = try s.launch(mut p, a, kind, match set { .Some(x) => dig(x.3, ["launchDefaults"]), .None => std.json.Value.Null })
     match went {
         .Ok(r) => { let text = std.text.trim(r.0); if r.1 { p.end() } else { o.peers.push(move p) }; text },
         .Err(e) => { let why = e.why.clone(); p.end(); fail Failed { why } },
     }
 }
 
-priv fn Shop.launch(s: Shop, mut p: Peer, a: DebugCall, kind: str) -> (str, bool) needs { Machine } fails { Failed } {
+priv fn Shop.launch(s: Shop, mut p: Peer, a: DebugCall, kind: str, usual: std.json.Value) -> (str, bool) needs { Machine } fails { Failed } {
     let hello = p.order("initialize", "{\"adapterID\":\"$kind\",\"clientID\":\"agent\",\"linesStartAt1\":true,\"columnsStartAt1\":true,\"pathFormat\":\"path\"}")?
     let _ = p.reply(hello)?
     let program = if a.program.starts_with("/") { a.program.clone() } else { std.path.join(s.root, a.program) }
     let with = "{\"program\":${std.json.encode(program)},\"args\":${std.json.encode(a.args)},\"cwd\":${std.json.encode(s.root)},\"stopOnEntry\":${a.stops.is_empty()},\"console\":\"internalConsole\",\"justMyCode\":true}"
+    let asked = std.json.Value.parse(with) ?? std.json.Value.Null
+    for k in names_in(usual) { if dig(asked, [k.clone()]) is .Null { with = changed(std.json.Value.parse(with) ?? asked, k, .Some(dig(usual, [k.clone()]).encode())) } }
     let launched = p.order("launch", with)?
     // Some answer this only once they know where to stop.
     let ready = false

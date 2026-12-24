@@ -21,7 +21,8 @@ esac
 echo "no language server for this is installed: $w" >&2; exit 3"#
 
 /// The server a file belongs to, and what it calls the language.
-priv fn language(path: str) -> (str, str) fails { Failed } {
+priv fn Shop.language(s: Shop, path: str) -> (str, str) needs { std.sys.Fs, std.sys.Env } fails { Failed } {
+    if s.set_server("lsp", path) is .Some(x) { return (x.0, x.2) }
     let end = std.text.lower(path[(std.text.rfind(path, ".") ?? path.len())..path.len()])
     match end {
         ".ts" | ".mts" | ".cts" => ("ts", "typescript"),
@@ -166,12 +167,15 @@ priv fn Shop.present(s: Shop, mut p: Peer, path: str, kind: str) -> str needs { 
 
 /// The place of the server for a file, started if it is not there yet.
 priv fn Outside.speaker(mut o: Outside, s: Shop, path: str) -> u64 needs { Machine } fails { Failed } {
-    let (which, _) = language(path)?
+    let (which, _) = s.language(path)?
     for k in 0..o.peers.len() { if o.peers[k].name == "the $which server" { return k } }
-    let p = s.peer("the $which server", LANGUAGES, [which, path.clone()])?
+    let set = s.set_server("lsp", path)
+    let p = match set { .Some(x) => s.peer("the $which server", "exec \"$$@\"", x.1)?, .None => s.peer("the $which server", LANGUAGES, [which, path.clone()])? }
+    let begin = match set { .Some(x) => { let i = dig(x.3, ["initOptions"]); if i is .Null { i = dig(x.3, ["initializationOptions"]) }; if i is .Null { "{}" } else { i.encode() } }, .None => "{\"enable\":true,\"lint\":false}" }
     let root = file_uri(s.root)
-    let went = try p.ask("initialize", "{\"processId\":null,\"rootUri\":${std.json.encode(root)},\"workspaceFolders\":[{\"uri\":${std.json.encode(root)},\"name\":\"project\"}],\"initializationOptions\":{\"enable\":true,\"lint\":false},\"capabilities\":{\"window\":{\"workDoneProgress\":true},\"workspace\":{\"applyEdit\":true,\"configuration\":true,\"workspaceEdit\":{\"documentChanges\":true}},\"textDocument\":{\"publishDiagnostics\":{},\"hover\":{\"contentFormat\":[\"markdown\",\"plaintext\"]},\"documentSymbol\":{\"hierarchicalDocumentSymbolSupport\":true},\"rename\":{},\"codeAction\":{\"codeActionLiteralSupport\":{\"codeActionKind\":{\"valueSet\":[]}},\"resolveSupport\":{\"properties\":[\"edit\"]},\"dataSupport\":true}}}}")
+    let went = try p.ask("initialize", "{\"processId\":null,\"rootUri\":${std.json.encode(root)},\"workspaceFolders\":[{\"uri\":${std.json.encode(root)},\"name\":\"project\"}],\"initializationOptions\":$begin,\"capabilities\":{\"window\":{\"workDoneProgress\":true},\"workspace\":{\"applyEdit\":true,\"configuration\":true,\"workspaceEdit\":{\"documentChanges\":true}},\"textDocument\":{\"publishDiagnostics\":{},\"hover\":{\"contentFormat\":[\"markdown\",\"plaintext\"]},\"documentSymbol\":{\"hierarchicalDocumentSymbolSupport\":true},\"rename\":{},\"codeAction\":{\"codeActionLiteralSupport\":{\"codeActionKind\":{\"valueSet\":[]}},\"resolveSupport\":{\"properties\":[\"edit\"]},\"dataSupport\":true}}}}")
     if went is .Ok(_) { let _ = try p.tell("initialized", "{}") }
+    if set is .Some(x) && !(dig(x.3, ["settings"]) is .Null) { let _ = try p.tell("workspace/didChangeConfiguration", "{\"settings\":${dig(x.3, ["settings"]).encode()}}") }
     if went is .Err(e) { let why = e.why.clone(); p.end(); fail Failed { why } }
     o.peers.push(move p)
     o.peers.len() - 1
@@ -250,7 +254,7 @@ priv fn Shop.troubles(s: Shop, mut p: Peer, uri: str) -> Vec<str> needs { Machin
 
 pub fn Shop.lsp(s: Shop, input: str, mut o: Outside) -> str needs { Machine } fails { Failed } {
     let a = given<LangCall>("lsp", input)?
-    let (_, kind) = language(a.path)?
+    let (_, kind) = s.language(a.path)?
     let fresh = o.peers.len()
     let k = o.speaker(s, a.path)?
     let uri = s.present(mut o.peers[k], a.path, kind)?
@@ -321,7 +325,7 @@ pub fn Shop.tidy_up(s: Shop, path: str, mut o: Outside) needs { Machine } { if s
 
 /// Formats a file as its language server would. Says whether that changed it.
 pub fn Shop.tidied(s: Shop, path: str, mut o: Outside) -> bool needs { Machine } fails { Failed } {
-    let (_, kind) = language(path)?
+    let (_, kind) = s.language(path)?
     let k = o.speaker(s, path)?
     let uri = s.present(mut o.peers[k], path, kind)?
     let edits = parts_of(o.peers[k].ask("textDocument/formatting", "{\"textDocument\":{\"uri\":${std.json.encode(uri)}},\"options\":{\"tabSize\":4,\"insertSpaces\":true}}")?)

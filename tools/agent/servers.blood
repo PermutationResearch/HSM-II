@@ -10,11 +10,11 @@ priv fn servers_of(path: str) -> std.json.Value needs { std.sys.Fs } fails { Fai
     dig(v, ["mcpServers"])
 }
 
-pub fn usual_servers() -> str needs { std.sys.Fs, std.sys.Env } fails { Failed } {
+pub fn usual_servers(root: str) -> str needs { std.sys.Fs, std.sys.Env } fails { Failed } {
     let out: Vec<str> = []
     let seen: Vec<str> = []
     let files: Vec<str> = [own_file()]
-    for p in packs() { files.push(std.path.join(p, "mcp.json")) }
+    for p in packs(root) { files.push(std.path.join(p, "mcp.json")) }
     for f in files {
         let v = servers_of(f)?
         for name in names_in(v) {

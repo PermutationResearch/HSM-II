@@ -1,0 +1,24 @@
+namespace agent
+
+/// The tools that reach outside the files: the browser and what comes with it.
+pub fn Shop.hands_offers(s: Shop) -> str needs { std.sys.Fs, std.sys.Env } {
+    let out: str = ""
+    if s.browses() { out.push(BROWSER_TOOL) }
+    // Somebody must be there to say yes.
+    if s.answering && s.has_desktop() { out.push(COMPUTER_TOOL) }
+    if s.scans() { out.push(SCAN_TOOL) }
+    let set = try settings(s.root, "")
+    if set is .Ok(have) && have.word("", "disassembler", "backend", "auto") != "none" { out.push(DSM_TOOL) }
+    out
+}
+
+/// None if it is no tool of ours.
+pub fn Shop.hands_tool(s: Shop, name: str, input: str) -> Option<str> needs { Machine } fails { Failed } {
+    .Some(match name {
+        "browser" => s.browser(input)?,
+        "computer" => s.computer(input)?,
+        "security_scan" => s.security_scan(input)?,
+        "dsm" => s.dsm(input)?,
+        _ => return .None,
+    })
+}
