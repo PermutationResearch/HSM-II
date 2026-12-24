@@ -1453,6 +1453,19 @@ test(
 
     assert.equal(m.ok("plugin", "remove", "tools-plugin"), "");
     assert.equal(m.ok("plugin", "list"), "");
+
+    // The same from a git address.
+    for (const words of [
+      ["init", "-q"],
+      ["add", "plugin.json"],
+      ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"],
+    ])
+      assert.equal(spawnSync("git", words, { cwd: dir }).status, 0);
+    const repo = path.join(m.root, "from-git.git");
+    assert.equal(spawnSync("git", ["clone", "-q", "--bare", dir, repo]).status, 0);
+    assert.equal(m.ok("plugin", "install", `file://${repo}`), "from-git is installed");
+    assert.match(m.ok("plugin", "commands"), /from-git\.hello  Say Hello/);
+    assert.equal(m.ok("plugin", "remove", "from-git"), "");
     assert.match(m.ctl("plugin", "run", "tools-plugin.hello").stderr, /plugin\.json/);
   },
 );
