@@ -399,7 +399,8 @@ pub fn Settings.value(s: Settings, part: str, key: str) -> Option<std.json.Value
     own
 }
 
-priv const OMP_NAMES: [(str, str, str, str); 13] = [
+priv const OMP_NAMES: [(str, str, str, str); 14] = [
+    ("chat", "vim", "tui", "vimMode"),
     ("chat", "spelling", "spelling", "typoDetection"), ("chat", "autocorrect", "spelling", "autocorrect"),
     ("chat", "words", "spelling", "autocomplete"), ("chat", "emoji", "chat", "emojiAutocomplete"),
     ("voice", "aloud", "speech", "enabled"), ("voice", "speed", "speech", "speed"), ("voice", "voice", "speech", "voice"),

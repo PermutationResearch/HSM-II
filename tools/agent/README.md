@@ -652,6 +652,19 @@ they approve. Alt-H folds a question and Alt-N adds a note to the answer. In
 `/resume`, Delete deletes a chat and Alt-K pins it. A chord a terminal cannot
 tell apart (Ctrl-Shift-letter) does nothing until you give it another.
 
+`composer.shape` draws around the line: `box`, `band`, `claude`, `pi`,
+`borderless`, `rule`, `field`, `rail`, or one an extension registers (also by
+`composer.setShape`). The drawings are our own; only the names are omp's. A
+paste of `paste.largeMenuThreshold` (100) lines asks whether to wrap it in a
+code block or XML tags or put it in a file; over `paste.autoFileThreshold`
+(2000) it goes to a file at once, which is sent with the message.
+`composer.predictions` asks the model for your next message after each answer
+and shows it in the empty line; it is off here unless set, since each one is a
+request more. `composer.tokenRate` adds the rate to the working and status
+lines. `composer.bar` and `composer.providerIcon` only change Tern's own bar
+and do nothing here. The status line has omp's `vim` and `pr` segments; `pr`
+asks `gh` once for each branch.
+
 `tui.screen: fullscreen` puts the chat on the terminal's other screen with the
 prompt at the bottom. PgUp, PgDn, Ctrl-Home, Ctrl-End, Ctrl-Up, Ctrl-Down and
 the wheel move the talk, Alt-PgUp and Alt-PgDn go from one of your requests to
