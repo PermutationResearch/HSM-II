@@ -83,7 +83,7 @@ pub fn Shop.own_tool(s: Shop, name: str, input: str) -> Option<str> needs { Mach
 /// Rules that are said only when they are broken: a pattern in what the model
 /// writes, and the words it then gets. Theirs and the project's.
 @derive(std.Json)
-pub struct Watch { pub when: str, pub say: str }
+pub struct Watch { pub when: str, pub say: str, pub name: str = "" }
 
 pub fn watches(root: str) -> Vec<Watch> needs { std.sys.Fs, std.sys.Env } {
     let out: Vec<Watch> = []

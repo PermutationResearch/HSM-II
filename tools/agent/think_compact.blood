@@ -70,7 +70,7 @@ pub fn Compacting.prune(c: Compacting, mut messages: Vec<str>) {
     while k > 0 && after <= NEAR {
         k -= 1
         // Claude's signed thoughts hold only while all before them stays as it was.
-        if messages[k].contains("\"signature\"") { return }
+        if messages[k].contains("Signature\"") || messages[k].contains("\"signature\"") { return }
         if messages[k].starts_with("{\"role\":\"assistant\"") { seen_since = true }
         let size = messages[k].len()
         if messages[k].starts_with("{\"role\":\"tool\"") {

@@ -48,7 +48,7 @@ pub struct Compacting {
     pub mid_turn: bool = true
     pub drop_useless: bool = true
     pub supersede: bool = true
-    /// The methods of an automatic pass, in order: shake, soft, handoff.
+    /// The methods of an automatic pass, in order: remote, handoff, shake, soft.
     pub methods: Vec<str> = []
     /// The methods while a chat waits.
     pub idle_methods: Vec<str> = []
@@ -56,6 +56,8 @@ pub struct Compacting {
     pub idle_tokens: u64 = 200_000
     pub idle_seconds: u64 = 300
     pub promote: bool = false
+    /// This pass may let the server sum up.
+    pub native: bool = false
     pub save_handoff: bool = false
     /// A server that writes the summary instead of the model.
     pub endpoint: str = ""
@@ -93,6 +95,7 @@ pub struct Ways {
     pub ask: Sampled = Sampled {}
     pub advise: Advising = Advising {}
     /// One message sent while it works goes in at each step, not all.
+    pub heed: Heeding = Heeding {}
     pub one_steer: bool = true
     /// For a helper: the requests after which it is to finish.
     pub soft: u64 = 0
@@ -140,7 +143,7 @@ priv fn compacting(s: Settings) -> Compacting {
         keep: count_of(s, "compaction", "keep_recent_tokens", c.keep), most_summary: count_of(s, "compaction", "summary_max_tokens", c.most_summary), mid_turn: flag(s, "compaction", "mid_turn", c.mid_turn),
         drop_useless: flag(s, "compaction", "drop_useless", c.drop_useless), supersede: flag(s, "compaction", "supersede_reads", c.supersede),
         idle_methods: match s.value("compaction", "idle_method_order") { .Some(_) => s.list("compaction", "idle_method_order"), .None => ["spotlight", "shake"] },
-        methods: match s.value("compaction", "method_order") { .Some(_) => s.list("compaction", "method_order"), .None => ["soft"] },
+        methods: match s.value("compaction", "method_order") { .Some(_) => s.list("compaction", "method_order"), .None => ["remote", "snapcompact", "handoff", "spotlight", "shake", "smolscan", "soft"] },
         idle: flag(s, "compaction", "idle_enabled", c.idle), idle_tokens: count_of(s, "compaction", "idle_threshold_tokens", c.idle_tokens),
         idle_seconds: std.num.max(count_of(s, "compaction", "idle_timeout_seconds", c.idle_seconds), 1), promote: flag(s, "compaction", "context_promotion", c.promote), save_handoff: flag(s, "compaction", "handoff_save_to_disk", c.save_handoff), endpoint: s.word("", "compaction", "remote_endpoint", ""),
     }
@@ -167,7 +170,7 @@ priv fn advising(s: Settings) -> Advising {
 }
 
 pub fn ways_of(s: Settings) -> Ways needs { std.sys.Env } {
-    Ways { retry: retrying(s), circles: circling(s), room: compacting(s), ask: asking(s), advise: advising(s), one_steer: s.word("", "chat", "steering_mode", "one-at-a-time") != "all" }
+    Ways { retry: retrying(s), circles: circling(s), room: compacting(s), ask: asking(s), advise: advising(s), one_steer: s.word("", "chat", "steering_mode", "one-at-a-time") != "all", heed: heeding(s) }
 }
 
 /// The same from the files, for work that has no settings at hand.

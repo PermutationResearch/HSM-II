@@ -257,9 +257,10 @@ pub fn Talk.dictate(mut t: Talk, v: View) needs { Machine, std.sys.Stdio } fails
     if t.draft.is_empty() { fail Failed { why: "nothing was heard" } }
 }
 
-/// A checkout of its own for a chat, made by our `checkout`.
+/// A checkout of its own for a chat, made by our `checkout`. A copy and no
+/// mount: builds and tests read nearly every file, which a mount is slower at.
 pub fn own_copy(dir: str, name: str, rev: str, with: [str]) -> str needs { Machine } fails { Failed } {
-    let words: Vec<str> = ["--json", "new", dir.clone(), "--name", name.clone()]
+    let words: Vec<str> = ["--json", "new", dir.clone(), "--copy", "--name", name.clone()]
     if !rev.is_empty() { words.push("--rev"); words.push(rev.clone()) }
     for w in with { words.push("--with"); words.push(w.clone()) }
     let made = std.json.decode<NewReply>(checkout(words)?) ?? fail Failed { why: "checkout gave an answer that is not understood" }

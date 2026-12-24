@@ -35,7 +35,7 @@ priv const ADVISE: str = "You watch a coding agent over its shoulder. You get wh
 priv fn rank(severity: str) -> u64 { match severity { "blocker" => 3, "concern" => 2, _ => 1 } }
 
 /// The messages of a talk as text for the advisor.
-priv fn shown_to_advisor(messages: [str]) -> str {
+pub fn talk_as_text(messages: [str]) -> str {
     let out: str = ""
     for m in messages {
         let v = std.json.Value.parse(m) ?? continue
@@ -73,7 +73,7 @@ pub fn advisory(notes: [Advised]) -> str {
 pub fn Advice.review(mut a: Advice, m: Mind, messages: [str], mut v: View) -> Vec<Advised> needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
     let start = std.num.min(a.seen, messages.len())
     a.seen = messages.len()
-    let text = shown_to_advisor(messages[start..messages.len()])
+    let text = talk_as_text(messages[start..messages.len()])
     if text.is_empty() { return [] }
     let other = Mind { model: m.how.advise.model.clone(), others: [], watch: [], editor: "", ..m.clone() }
     let already = if a.told.is_empty() { "" } else { "\n\nYou said before: ${std.text.join([t.0.clone() for t in a.told], "; ")}" }

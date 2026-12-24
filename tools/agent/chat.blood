@@ -75,10 +75,15 @@ priv fn hosted(w: Wish) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, std.o
     defer std.sync.Shared.release_atomic(move wanted)
     let tty: std.os.Fd = std.os.from_raw(0i32)
     defer { let _ = std.os.into_raw(move tty) }
-    let before = std.sys.Tty.raw_mode(tty)?
+    let guard = guard_terminal()
+    let before = match (try std.sys.Tty.raw_mode(tty)) { .Ok(b) => b, .Err(e) => { guard_done(move guard); fail e } }
     let code: Result<u8, Failed> = try told(w, typed, wanted)
     let _ = try std.sys.Stdio.write_out("\u{1b}[?2004l")
-    std.sys.Tty.restore(tty, before)?
+    // A fullscreen chat that failed says why on the screen the person returns to.
+    if code is .Err(_) && Addons.noted("alt") == "on" { let _ = try std.sys.Stdio.write_out("\u{1b}[?1002l\u{1b}[?1006l\u{1b}[?1049l") }
+    let back = try std.sys.Tty.restore(tty, before)
+    guard_done(move guard)
+    back?
     code?
 }
 
@@ -246,7 +251,16 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
     let t = given.clone()
     let v = view_here.clone()
     // Thoughts are shown unless `chat.hide_thinking` is set.
-    v.thoughts = !t.set.yes("chat", "hide_thinking")
+    v.thoughts = !t.set.yes("chat", "hide_thinking") && Addons.noted("hide_thinking") != "on"
+    let full = if v.screen { full_of(t.set, t.mind.desk)? } else { Full {} }
+    if full.on {
+        let _ = try std.sys.Fs.remove(full.log)
+        v.log = full.log.clone()
+        Addons.note("alt", "on")
+        let _ = try std.sys.Stdio.write_out("${full.enter()}\u{1b}[H\u{1b}[2J")
+    }
+    v.links = hyperlinks_on(t.set)?
+    v.urls = if t.set.value("tui", "showLinkUrl") is .Some(u) { u.as_bool() ?? true } else { true }
     let reach = match t.kept.network { .None => "no network", .Local => "this computer only", .All => "full network" }
     if !t.set.on_or("startup", "quiet", false) {
         v.say("$DIM${if t.kept.model.is_empty() { "the engine's own model" } else { plain(t.kept.model) }} in ${t.kept.root} · $reach${if t.shop.looking { " · plan mode" } else { "" }} · /help$OFF\n")?
@@ -271,6 +285,8 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
     let line = Line.with(past)
     line.keys = own_keys(t.set)?
     line.ways = input_ways(t.set)?
+    line.full = full.clone()
+    line.full.thoughts = v.thoughts
     terminal_told(t.set)
     line.vim = t.set.yes("chat", "vim")
     for c in ext_named(t.mind.desk, "shortcuts") {
@@ -368,6 +384,11 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
     t.shop.end_jobs()
     for x in t.shop.end_crew() { v.say("${DIM}not merged: $x; see `checkout diff $x`$OFF\n")? }
     let _ = try std.sys.Fs.remove_tree(t.shop.scratch)
+    if to.nowhere() && line.full.on {
+        let _ = try std.sys.Stdio.write_out(line.full.leave())
+        v.log = ""
+        Addons.note("alt", "")
+    }
     if t.fleeting || exchanges(t.name).is_empty() && t.kept.brief.is_empty() && to.name != t.name { let _ = try std.sys.Fs.remove_tree(t.mind.desk) } else if to.nowhere() {
         v.say("${DIM}go on with it: ${std.path.file_name(t.mind.me) ?? "agent"} chat --resume ${t.name}$OFF\n")?
     } else if !to.name.is_empty() { t.tidy_copy() }
@@ -519,6 +540,7 @@ pub fn Talk.turn(mut t: Talk, text: str, mut v: View) needs { Machine, std.sys.S
     append(std.path.join(t.mind.desk, "turns.jsonl"), "${std.json.encode(Exchange { asked: text.clone(), said: v.last.clone(), at, era })}\n")?
     if !t.broke { if v.screen { t.read_out(v.last) }; t.memory_hears(text); if v.screen && t.set.yes("chat", "predict") && !t.fleeting { memory_begin(t.mind.me, ["predict", t.name.clone()]) } }
     let _ = try std.sys.Fs.remove(std.path.join(t.mind.desk, "asking"))
+    t.shop.freeze_tabs()
     t.name_it(mut v)
     t.warn_of_cost(v)?
 }

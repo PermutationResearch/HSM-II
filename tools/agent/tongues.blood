@@ -166,7 +166,8 @@ priv fn offers_as(tools: str, t: Tongue, streamed: bool) -> str {
 }
 
 priv fn claude_body(c: Choice, messages: [str], tools: str, live: bool) -> str {
-    let (system, said) = claude_messages(messages, c.model, c.place.plain)
+    let read: Vec<str> = if c.place.compacts() { [x.clone() for x in messages] } else { [unsealed(x) for x in messages] }
+    let (system, said) = claude_messages(read, c.model, c.place.plain)
     let out: Vec<str> = ["\"model\":${std.json.encode(c.model)}", "\"max_tokens\":64000", "\"cache_control\":{\"type\":\"ephemeral\"}"]
     if !system.is_empty() { out.push("\"system\":${std.json.encode(system)}") }
     if !tools.is_empty() { out.push("\"tools\":[${offers_as(tools, .Claude, live && !c.place.plain)}]") }

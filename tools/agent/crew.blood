@@ -12,6 +12,7 @@ priv struct Hand {
     write: bool = false
     /// Not merged by itself.
     hold: bool = false
+    effort: str = ""
     engine: Engine = .Claude
     model: str = ""
     url: str = ""
@@ -110,7 +111,7 @@ priv fn plain_name(name: str) -> bool {
 }
 
 @derive(std.Json)
-priv struct Task { what: str, name: str = "", kind: str = "", model: str = "", write: Option<bool> = .None, hold: bool = false, forced: str = "" }
+priv struct Task { what: str, name: str = "", kind: str = "", model: str = "", write: Option<bool> = .None, hold: bool = false, effort: str = "", forced: str = "" }
 @derive(std.Json)
 priv struct CrewCall { action: str = "start", tasks: Vec<Task> = [], name: str = "", text: str = "", background: bool = false, seconds: u64 = 1_800 }
 
@@ -126,12 +127,14 @@ priv fn only_looks(input: str) -> bool {
 pub fn Shop.crew_offer(s: Shop) -> str needs { std.sys.Fs, std.sys.Env } {
     if s.helpers.most == 0 { return "" }
     let kinds: Vec<str> = []
-    let off = tasking(s.root).off
+    let tasks = tasking(s.root)
+    let off = tasks.off
     for k in knows_of(s.root).kinds() { if off.contains(k.name) { continue }; kinds.push("${k.name}${if k.write { " (writes)" } else { "" }}: ${k.about}") }
     let models = names_in(try { own_part("models")? } catch { Failed { .. } => .Null })
+    let effort = if tasks.effort { ",\"effort\":{\"type\":\"string\",\"enum\":[\"lo\",\"med\",\"hi\"],\"description\":\"How hard it is to think\"}" } else { "" }
     let which = if models.is_empty() { "" } else { ",\"model\":{\"type\":\"string\",\"enum\":${std.json.encode(models)},\"description\":\"Only if the person or the task calls for one\"}" }
-    let about = "Other models that work for you, up to ${s.helpers.most} at once. Each knows only what `what` says. `start` gives out tasks and waits for the answers, or with `background` lets you go on; then `wait` gets them. Those that write work in a copy of the project, which is merged when you get the answer; with `hold` it is not, and you look at it with `diff`, then `apply` or `drop` it. `send` tells one something more, while it works or afterwards: it remembers. Use them when several separate parts must be understood or changed; do small things yourself. Never give two of them the same file to change.\\n\\nKinds:\\n${std.text.join(kinds, "\\n")}"
-    ",{\"name\":\"crew\",\"description\":${std.json.encode(std.text.replace(about, "\\n", "\n"))},\"inputSchema\":{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"start\",\"wait\",\"list\",\"send\",\"stop\",\"diff\",\"apply\",\"drop\"]},\"tasks\":{\"type\":\"array\",\"maxItems\":${s.helpers.most},\"items\":{\"type\":\"object\",\"required\":[\"what\"],\"properties\":{\"what\":{\"type\":\"string\",\"description\":\"All it needs to know, and what is wanted\"},\"kind\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"write\":{\"type\":\"boolean\",\"description\":\"It may change files\"},\"hold\":{\"type\":\"boolean\"}$which}}},\"name\":{\"type\":\"string\",\"description\":\"Which one; none means all\"},\"text\":{\"type\":\"string\",\"description\":\"For send\"},\"background\":{\"type\":\"boolean\"},\"seconds\":{\"type\":\"integer\",\"description\":\"For wait\"}}}}"
+    let about = "Other models that work for you, up to ${s.helpers.most} at once. Each knows only what `what` says. `start` gives out tasks and waits for the answers, or with `background` lets you go on; then `wait` gets them. Those that write work in a copy of the project, which is merged when you get the answer; with `hold` it is not, and you look at it with `diff`, then `apply` or `drop` it. `send` tells one something more, while it works or afterwards: it remembers. Use them when several separate parts must be understood or changed; do small things yourself. Never give two of them the same file to change.${tasks.readiness()}\\n\\nKinds:\\n${std.text.join(kinds, "\\n")}"
+    ",{\"name\":\"crew\",\"description\":${std.json.encode(std.text.replace(about, "\\n", "\n"))},\"inputSchema\":{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"start\",\"wait\",\"list\",\"send\",\"stop\",\"diff\",\"apply\",\"drop\"]},\"tasks\":{\"type\":\"array\",\"maxItems\":${if tasks.batch { s.helpers.most } else { 1 }},\"items\":{\"type\":\"object\",\"required\":[\"what\"],\"properties\":{\"what\":{\"type\":\"string\",\"description\":\"All it needs to know, and what is wanted\"},\"kind\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"write\":{\"type\":\"boolean\",\"description\":\"It may change files\"},\"hold\":{\"type\":\"boolean\"}$which$effort}}},\"name\":{\"type\":\"string\",\"description\":\"Which one; none means all\"},\"text\":{\"type\":\"string\",\"description\":\"For send\"},\"background\":{\"type\":\"boolean\"},\"seconds\":{\"type\":\"integer\",\"description\":\"For wait\"}}}}"
 }
 
 priv fn Shop.crew_folder(s: Shop) -> str { std.path.join(s.desk(), "crew") }
@@ -160,9 +163,11 @@ priv fn hand_in(folder: str) -> Hand needs { std.sys.Fs } fails { Failed } {
 
 /// Whether it works, or is about to.
 priv fn at_work(folder: str) -> bool needs { Machine } {
+    // The post first: a helper says "working" before it takes it.
+    let post = has_post(folder)
     let s = standing(folder)
     let sent = std.num.parse_i64(std.sys.Fs.read_text(std.path.join(folder, "sent")) ?? "0") ?? 0
-    Posix.alive(s.pid) && (s.state == "working" || has_post(folder)) || has_post(folder) && Posix.alive(sent.to_i32())
+    Posix.alive(s.pid) && (s.state == "working" || post) || post && Posix.alive(sent.to_i32())
 }
 
 /// Whether the helper of this name is still at work.
@@ -237,14 +242,14 @@ priv fn Shop.hire(s: Shop, t: Task, share: f64) -> str needs { Machine } fails {
 
     let root = s.root.clone()
     if write {
-        let made = std.json.decode<NewReply>(checkout(["--json", "new", s.root.clone(), "--name", s.copy_of(name)])?) ?? fail Failed { why: "checkout gave an answer that is not understood" }
+        let made = std.json.decode<NewReply>(checkout(["--json", "new", s.root.clone(), "--copy", "--name", s.copy_of(name)])?) ?? fail Failed { why: "checkout gave an answer that is not understood" }
         root = made.checkout.path.clone()
     }
     let more = if kind.text.is_empty() { "" } else { "\n\n${kind.text}" }
     let rules = if write { "${working_rules(root)}$more\n\nOthers may be at work on other parts at the same time, each in a copy of their own; what you change is merged with theirs. End with one or two sentences on what you changed and what is left undone." } else {
         "You answer one question about the project in $root, for another programmer who will act on your answer without looking again. Find code with code_search and code_grep, read what matters, and run short scripts where that settles it. You can change nothing there; $$TMPDIR is yours. Answer briefly: the facts, each with its file and line. Say plainly what you did not find or are not sure of.$more"
     }
-    let h = Hand { seconds: tasks.seconds, name: name.clone(), kind: t.kind.clone(), what: t.what.clone(), write, hold: t.hold, engine, model, url: s.helpers.url.clone(), tools: kind.tools.clone(), rules, root, network: s.network, web: s.web, owner: s.owner, share }
+    let h = Hand { seconds: tasks.seconds, name: name.clone(), kind: t.kind.clone(), what: t.what.clone(), write, hold: t.hold || !tasks.apply, effort: if tasks.effort { tasks.effort_of(t.effort) } else { "" }, engine, model, url: s.helpers.url.clone(), tools: kind.tools.clone(), rules, root, network: s.network, web: s.web, owner: s.owner, share }
     try {
         std.sys.Fs.make_dir_all(s.crew_folder())?
         std.sys.Fs.create_dir_mode(folder, 448)?
@@ -264,6 +269,7 @@ pub fn Shop.crew(s: Shop, input: str) -> str needs { Machine } fails { Failed } 
         let free = s.helpers.most - std.num.min(s.crew_busy(), s.helpers.most)
         if n == 0 { fail Failed { why: "give at least one task" } }
         if n > free { fail Failed { why: "only $free more can work now, of ${s.helpers.most}" } }
+        if !tasking(s.root).batch && n > 1 { fail Failed { why: "one task in a call (task.batch is off)" } }
         let left = s.reserved()
         if left < 0.001 { fail Failed { why: "the money for helpers is spent; go on alone" } }
         let names: Vec<str> = []
@@ -460,16 +466,18 @@ priv fn Hand.work_on(h: Hand, folder: str, me: str) needs { Machine } fails { Fa
     let limits = tasking(h.root)
     how.soft = match dig(limits.budgets, [if h.kind.is_empty() { "task" } else { h.kind.clone() }]).as_f64() { .Some(n) => n.to_u64(), .None => limits.soft }
     how.unannounced = !limits.notice
-    let mind = Mind { engine: h.engine, model: h.model.clone(), url: h.url.clone(), rules: h.rules.clone(), desk: desk.clone(), me: me.clone(), how }
+    let mind = Mind { engine: h.engine, model: h.model.clone(), url: h.url.clone(), rules: h.rules.clone(), desk: desk.clone(), me: me.clone(), how, think: h.effort.clone() }
     // What the chat loaded guards the helper, too.
     ext_join(desk, std.path.parent(std.path.parent(desk) ?? desk) ?? desk, h.root, "task")?
     defer { let _ = try ext_leave(desk) }
     let st = standing(folder)
     let spent: f64 = 0.0
     st.pid = Posix.pid()
-    while next_post(folder) is .Some(text) {
+    while has_post(folder) {
+        // Said before the post is taken: in between, it would look as if it had ended.
         st.state = "working"
         std.sys.Fs.write_atomic(std.path.join(folder, "state.json"), std.json.encode(st))?
+        let text = next_post(folder) ?? ""
         let went = try mind.turn(shop, text, st.talk, std.num.max(h.share - spent, 0.001), h.seconds)
         let told = Told {}
         match went {

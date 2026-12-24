@@ -17,6 +17,9 @@ pub struct Bug {
     priv stops: Vec<Stop> = []
     priv printed: str = ""
     priv attached: bool = false
+    /// When a call last used it, and whether it was ended for not being used.
+    priv used: i64 = 0
+    priv stale: bool = false
     /// Its folder, for asking its launcher for more.
     priv dir: str = ""
     priv more: u64 = 0
@@ -164,6 +167,19 @@ priv fn Shop.debug_end(s: Shop, mut o: Outside) needs { Machine } {
     if !o.bug.dir.is_empty() { let _ = try s.by_debugger(o.bug, ["/bin/rm", "-rf", o.bug.dir.clone()]) }
     o.bug = Bug {}
 }
+
+/// Ends a debugger nobody has used for ten minutes, with the program it
+/// started. One that only went to a program that ran before is left alone.
+pub fn Shop.debug_idle(s: Shop, mut o: Outside) needs { Machine } {
+    if o.debugged() is .None || o.bug.attached { return }
+    let limit = knob_number(s.root, "debug", "idleTimeout", 600.0).to_i64()
+    if limit <= 0 || std.sys.Clock.wall().ns - o.bug.used < limit * 1_000_000_000 { return }
+    s.debug_end(mut o)
+    o.bug.stale = true
+}
+
+/// A call of the debugger is over: the ten minutes start again.
+pub fn Outside.debug_used(mut o: Outside) needs { std.sys.Clock } { o.bug.used = std.sys.Clock.wall().ns }
 
 /// Runs a command where the debugger is: in the sandbox, or for a program that
 /// ran before, outside of it.
@@ -407,7 +423,7 @@ pub fn Shop.debug(s: Shop, input: str, mut o: Outside) -> str needs { Machine } 
             .Err(e) => { let why = e.why.clone(); s.debug_end(mut o); fail Failed { why } },
         }
     }
-    let k = o.debugged() ?? fail Failed { why: "nothing is being debugged; use start" }
+    let k = o.debugged() ?? fail Failed { why: if o.bug.stale { "the debugger was not used for some time and was ended, with its program; use start" } else { "nothing is being debugged; use start" } }
     if a.thread >= 0 && o.peers[k].thread is .Some(_) { o.peers[k].thread = .Some(a.thread.to_u64()) }
     match a.action {
         "next" | "step" | "out" | "go" | "pause" => return s.debug_go(a, mut o, k)?,

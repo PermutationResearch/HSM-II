@@ -12,7 +12,7 @@ priv struct Ground { system: str = "", told: str = "", tools: str = "" }
 priv const THOUGHTS_OF_OTHERS: [str; 3] = ["thinking", "redacted_thinking", "reasoning"]
 
 pub fn signed(messages: [str]) -> bool {
-    for x in messages { if x.contains(",\"native\":") && (x.contains("\"signature\"") || x.contains("\"redacted_thinking\"") || x.contains("\"encrypted_content\"")) { return true } }
+    for x in messages { if x.contains(",\"native\":") && (x.contains("\"signature\"") || x.contains("\"thoughtSignature\"") || x.contains("\"redacted_thinking\"") || x.contains("\"encrypted_content\"")) { return true } }
     false
 }
 
@@ -75,3 +75,44 @@ pub fn Mind.as_begun(m: Mind, mut messages: Vec<str>, tools: str) -> (Vec<str>, 
     out[0] = g.system.clone()
     (out, g.tools.clone())
 }
+
+@derive(std.Json)
+priv struct Sent { bare: Vec<str> = [], dead: Vec<str> = [] }
+
+priv fn signatures_in(message: str) -> Vec<str> {
+    let parts = parts_of(dig(std.json.Value.parse(message) ?? std.json.Value.Null, ["native", "parts"]))
+    [x.clone() for x in [std.text.join([text_at(p, "signature"), text_at(p, "data"), text_at(p, "encrypted_content")], "") for p in parts] if !x.is_empty()]
+}
+
+priv fn thoughtless(message: str) -> str {
+    let one: Vec<str> = [message.clone()]
+    unsign(mut one, 0)
+    one[0].clone()
+}
+
+/// What goes out may be rewritten by a module (the `context` event). A thought
+/// that once went out after something else never goes out again.
+pub fn Mind.since_last(m: Mind, mut sent: Vec<str>) needs { std.sys.Fs } {
+    let at = std.path.join(m.desk, "sent")
+    let had = std.json.decode<Sent>(std.sys.Fs.read_text(at) ?? "{}") ?? Sent {}
+    let now: Vec<str> = [thoughtless(x) for x in sent]
+    let same: u64 = 0
+    while same < had.bare.len() && same < now.len() && had.bare[same] == now[same] { same += 1 }
+    let dead: Vec<str> = [x.clone() for x in had.dead]
+    if same < had.bare.len() {
+        for k in same..sent.len() { for x in signatures_in(sent[k]) { dead.push(x.clone()) } }
+    }
+    for k in 0..sent.len() {
+        let marks = signatures_in(sent[k])
+        let gone = false
+        for x in marks { if dead.contains(x) { gone = true } }
+        if !gone { continue }
+        let one: Vec<str> = [sent[k].clone()]
+        unsign(mut one, 0)
+        sent[k] = one[0].clone()
+    }
+    let _ = try std.sys.Fs.write_atomic(at, std.json.encode(Sent { bare: now, dead }))
+}
+
+/// The tools the talk began with.
+pub fn Mind.begun_tools(m: Mind) -> str needs { std.sys.Fs } { m.ground().tools }
