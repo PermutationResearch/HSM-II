@@ -161,6 +161,10 @@ priv fn answered(mut s: State, here: Here) needs { All } {
             let got = try edited_board(path, line, words)
             match got { .Ok(bytes) => change(mut s, here, .Write { path: path.clone(), bytes: bytes.clone() }), .Err(e) => s.said = e.why.clone() }
         },
+        "answer" => {
+            let got = try answer_card(about, words)
+            match got { .Ok(said) => { again(mut s, here); s.said = said.clone() }, .Err(e) => s.said = e.why.clone() }
+        },
         "sql" | "jq" => {
             let got = try { if then == "sql" { answer(about, words)? } else { queried(about, words, 0)? } }
             match got { .Ok(rows) => shown_as(mut s, words, rows.clone()), .Err(e) => s.said = e.why.clone() }

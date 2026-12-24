@@ -26,6 +26,8 @@ priv struct Here {
 
 priv fn page_of(place: Place, here: Here) -> Page needs { Disk } fails { Failed } {
     match place {
+        .Card { .. } => Page { place: .Nowhere, title: "", rows: [] },
+        .Cards(kind) => Page { place: place.clone(), title: if kind == "waiting" { "Waiting for you" } else if kind == "parked" { "Parked panes" } else if kind == "agents" { "Agent jobs" } else { "All panes" }, rows: cards(kind)? },
         .Folder(dir) => Page { place: place.clone(), title: "$dir${if here.sort == 1 { "  · newest first" } else if here.sort == 2 { "  · largest first" } else { "" }}", rows: listed(dir, here.hidden, here.sort)? },
         .File(path) => if path.ends_with(".jsonl") || path.ends_with(".ndjson") {
             Page { place: .Records(path.clone()), title: path.clone(), rows: records(path)? }
@@ -68,7 +70,7 @@ priv fn go(mut s: State, place: Place, here: Here) needs { Disk } {
 /// Reads the shown page again, if it lists things that change.
 priv fn again(mut s: State, here: Here) needs { Disk } {
     let place = s.pages[s.pages.len() - 1].place.clone()
-    if place is .Changes || place is .Folder(_) || place is .Branches || place is .Processes || place is .Board(_) || place is .Review(_) || (place is .Diff { .. } && !s.pages[s.pages.len() - 1].text) {
+    if place is .Changes || place is .Folder(_) || place is .Branches || place is .Processes || place is .Board(_) || place is .Review(_) || place is .Cards(_) || (place is .Diff { .. } && !s.pages[s.pages.len() - 1].text) {
         let got = try page_of(place, here)
         if got is .Ok(p) {
             s.pages[s.pages.len() - 1].title = p.title.clone()
@@ -304,7 +306,10 @@ priv fn run(mut s: State, mut here: Here, tty: std.os.Fd, before: std.sys.TtyMod
                 .End => s.move_by(1_000_000_000),
                 .Back | .Rub => back(mut s, here),
                 .Enter => if s.chosen() is .Some(r) {
-                    if here.pick && r.place is .File(_) {
+                    if r.place is .Card { .. } {
+                        match r.place { .Card { kind, pane } => open_card(mut s, kind, pane), _ => {} }
+                        again(mut s, here)
+                    } else if here.pick && r.place is .File(_) {
                         let path = match r.place { .File(p) => p.clone(), _ => "" }
                         let went = try give_path(path)
                         match went { .Ok(_) => return, .Err(e) => s.said = e.why.clone() }
@@ -433,9 +438,9 @@ priv fn at_line(asked: str) -> (str, u64) {
 
 priv fn start(all: [str]) -> u8 needs { All } fails { Failed, std.sys.IoError } {
     if all.len() > 0 && (all[0] == "--help" || all[0] == "-h") { std.sys.Stdio.write_out(HELP)?; return 0u8 }
-    let mode = if all.len() > 0 && (all[0] == "changes" || all[0] == "find" || all[0] == "processes" || all[0] == "board" || all[0] == "db" || all[0] == "pick") { all[0].clone() } else { "" }
+    let mode = if all.len() > 0 && (all[0] == "changes" || all[0] == "find" || all[0] == "processes" || all[0] == "board" || all[0] == "db" || all[0] == "pick" || all[0] == "cards") { all[0].clone() } else { "" }
     let rest = if mode.is_empty() { 0 } else { 1 }
-    if all.len() > rest + 1 || ((mode == "board" || mode == "db") && all.len() != 2) { std.sys.Stdio.write_out(HELP)?; return 2u8 }
+    if all.len() > rest + 1 || ((mode == "board" || mode == "db" || mode == "cards") && all.len() != 2) { std.sys.Stdio.write_out(HELP)?; return 2u8 }
     let asked = if all.len() > rest { all[rest].clone() } else { "." }
     // `FILE:LINE`, as compilers write it, opens the file there.
     let (name, line) = if mode.is_empty() && !(std.sys.Fs.exists(asked) ?? true) { at_line(asked) } else { (asked.clone(), 0u64) }
@@ -446,6 +451,7 @@ priv fn start(all: [str]) -> u8 needs { All } fails { Failed, std.sys.IoError } 
         "find" => { here.root = path.clone(); Place.Folder(path) },
         "pick" => { here.root = path.clone(); here.pick = true; Place.Folder(path) },
         "processes" => Place.Processes,
+        "cards" => Place.Cards(asked.clone()),
         "board" => Place.Board(path),
         "db" => Place.Db(path),
         _ => if is_folder(path) { Place.Folder(path) } else if line > 0 { Place.At { path, line } } else { Place.File(path) },

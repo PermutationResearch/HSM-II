@@ -19,6 +19,8 @@ pub enum Place {
     /// The lists of GitHub and one thing of them.
     Hub(str), Item { kind: str, id: str },
     Processes, Proc(u64), Board(str), Db(str), Table { db: str, name: str }, Records(str),
+    /// Panes as cards, and one of them.
+    Cards(str), Card { kind: str, pane: str },
 }
 
 @derive(Eq, Show)

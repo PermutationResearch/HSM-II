@@ -896,3 +896,92 @@ test(
     assert.doesNotMatch(m.screen(m.pane(`${opened.window}.${opened.pane}`).kept), /line-1\b/);
   },
 );
+
+const focused = async (m, but = 1) => {
+  const p = await until(() => m.panes().find((x) => x.focused && x.pane !== but), "a new pane");
+  return `${p.window}.${p.pane}`;
+};
+
+test("waiting and parked panes are cards that are answered in place", { skip }, async (t) => {
+  const m = machine(t);
+  agent(m);
+  await m.start();
+  await run(m, "1.1", `${report("blocked", "may-I")}; read said; echo "got-$said"`, "$");
+  await until(() => m.pane("1.1").state === "blocked", "the question");
+  m.ok("do", "waiting_cards");
+  const cards = await focused(m);
+  await shows(m, cards, "[blocked: may-I]");
+  m.ok("type", cards, "", "--enter");
+  await shows(m, cards, "Answer 1.1");
+  m.ok("type", cards, "yes-4", "--enter");
+  await shows(m, "1.1", "got-yes-4");
+  await shows(m, cards, "Answered 1.1");
+  m.ok("type", cards, "q");
+  await until(() => m.panes().length === 1, "the cards to close");
+
+  m.ok("do", "mission_control");
+  const all = await focused(m);
+  await shows(m, all, "got-yes-4");
+  m.ok("type", all, "q");
+  await until(() => m.panes().length === 1, "the overview to close");
+
+  m.ok("do", "subagent_cards");
+  const jobs = await focused(m);
+  await shows(m, jobs, "agent ps");
+});
+
+test("a line that starts with ? asks the agent", { skip }, async (t) => {
+  const m = machine(t);
+  agent(m);
+  await m.start();
+  for (const shell of ["/bin/bash", "/usr/bin/zsh"]) {
+    if (!existsSync(shell)) continue;
+    m.ok("set", "shell", shell);
+    const tab = m.ok("new-tab");
+    await sleep(1500);
+    m.ok("type", tab, "? where-is-it", "--enter");
+    await shows(m, tab, "answer-where-is-it");
+  }
+});
+
+test("a chosen closed tab comes back, and the quick terminal opens", { skip }, async (t) => {
+  const m = machine(t);
+  await m.start();
+  const one = m.ok("new-tab");
+  m.ok("rename-tab", "first-gone");
+  m.ok("close-tab");
+  m.ok("new-tab");
+  m.ok("rename-tab", "second-gone");
+  m.ok("close-tab");
+  const closed = m.ok("closed").split("\n");
+  assert.match(closed[0], /second-gone/);
+  assert.match(closed[1], /first-gone/);
+  m.ok("reopen", "2");
+  await until(() => m.panes().some((p) => p.tab_name === "first-gone"), "the older tab");
+  assert.ok(one);
+  // The quick terminal is no window of the list: its shell leaves a mark.
+  const mark = path.join(m.root, "quick-started");
+  const shell = path.join(m.root, "marking-shell");
+  writeFileSync(shell, `#!/bin/sh\ntouch "${mark}"\nexec /bin/sh\n`);
+  chmodSync(shell, 0o755);
+  m.ok("set", "shell", shell);
+  m.ok("do", "toggle_quick_terminal");
+  await until(() => existsSync(mark), "the quick terminal's shell");
+});
+
+test("a clicked path opens in the editor at its line and column", { skip }, async (t) => {
+  const m = machine(t);
+  const editor = path.join(m.root, "vim");
+  writeFileSync(editor, '#!/bin/sh\necho "edit $*"\nsleep 60\n');
+  chmodSync(editor, 0o755);
+  m.env.EDITOR = editor;
+  await m.start();
+  const link = path.join(m.root, "f.txt");
+  writeFileSync(link, "x\n".repeat(80));
+  m.ok("set", "file_links", "editor");
+  await run(m, "1.1", `printf '\\033[H\\033[2J${link}:60:7\\n'`, `${link}:60:7\n`);
+  const [x, y] = m.ok("bounds").split(" ").map(Number);
+  m.ok("pointer", String(x + 30), String(y + 14));
+  m.ok("click", String(x + 30), String(y + 14), "--follow");
+  await shows(m, await focused(m), "edit +call cursor(60,7)");
+});

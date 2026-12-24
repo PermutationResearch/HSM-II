@@ -29,6 +29,10 @@ priv fn bt_do_list() -> Vec<BtDo> {
         BtDo { name: "move_to_session", title: "Move Pane to Session…", group: "Panes" },
         BtDo { name: "move_to_window", title: "Move Pane to Window…", group: "Panes" },
         BtDo { name: "insert_path", title: "Insert Path…", group: "Files" },
+        BtDo { name: "waiting_cards", title: "Waiting Cards", group: "Agents" },
+        BtDo { name: "mission_control", title: "Mission Control", group: "Panes" },
+        BtDo { name: "parked_cards", title: "Parked Panes", group: "Panes" },
+        BtDo { name: "subagent_cards", title: "Agent Job Cards", group: "Agents" },
     ]
 }
 
@@ -90,6 +94,10 @@ priv fn bt_do(mut app: BtApp, win_id: u64, n: u64, mux: view BtMux, now_ns: u64)
         "move_to_session" => bt_prompt(mut app, win_id, BT_TO_SESSION, now_ns),
         "move_to_window" => bt_prompt(mut app, win_id, BT_TO_WINDOW, now_ns),
         "insert_path" => bt_look_open(mut app, win_id, ["pick"], mux, now_ns),
+        "waiting_cards" => bt_look_open(mut app, win_id, ["cards", "waiting"], mux, now_ns),
+        "mission_control" => bt_look_open(mut app, win_id, ["cards", "all"], mux, now_ns),
+        "parked_cards" => bt_look_open(mut app, win_id, ["cards", "parked"], mux, now_ns),
+        "subagent_cards" => bt_look_open(mut app, win_id, ["cards", "agents"], mux, now_ns),
         "agent_chat" => bt_agent_open(mut app, win_id, ["chat"], false, mux, now_ns),
         "agent_ask" => bt_prompt(mut app, win_id, BT_ASKING, now_ns),
         "agent_jobs" => bt_agent_open(mut app, win_id, ["ps"], true, mux, now_ns),

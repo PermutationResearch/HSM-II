@@ -1,0 +1,74 @@
+/// Cards of the panes of Blood Terminal: the ones that wait for the person, all
+/// of them, the parked ones, and the agent's subagents. Read again every two
+/// seconds, so an answer is given without going to the pane.
+namespace look
+
+/// A pane as `bterm ctl ls --json` tells of it.
+@derive(std.Json)
+priv struct Shown {
+    pane: u64 = 0, window: u64 = 0, tab: u64 = 0, tab_name: str = "", session: str = "", shown: bool = false, focused: bool = false, running: bool = false,
+    kept: str = "", cwd: str = "", title: str = "", state: str = "", said: str = "",
+    x: u64 = 0, y: u64 = 0, w: u64 = 0, h: u64 = 0,
+}
+
+/// How many of a pane's last lines its card in the overview shows.
+priv const CARD_LINES: u64 = 4u64
+
+priv fn bterm_says(words: [str]) -> str needs { Disk } fails { Failed } {
+    let bterm = std.sys.Env.var("HSM_BTERM") ?? fail Failed { why: "This works inside Blood Terminal" }
+    let all: Vec<str> = ["ctl"]
+    for w in words { all.push(w.clone()) }
+    said_by("/", bterm, all.view_of(), 0)?
+}
+
+pub fn cards(kind: str) -> Vec<Row> needs { Disk } fails { Failed } {
+    let out: Vec<Row> = []
+    if kind == "agents" {
+        let agent = std.sys.Env.var("CODE_AGENT_BIN") ?? "code-agent"
+        for line in std.text.split(said_by("/", agent, ["ps"], 0)?, "\n") { out.push(Row { text: plain(line) }) }
+        return out
+    }
+    if kind == "parked" {
+        for line in std.text.split(bterm_says(["parked"])?, "\n") {
+            if line.is_empty() { continue }
+            let name: str = line[0u64..std.text.find(line, "  ") ?? line.len()].clone()
+            out.push(Row { text: plain(line), place: .Card { kind: kind.clone(), pane: name } })
+        }
+    } else {
+        let listed = try std.json.decode<Vec<Shown>>(bterm_says(["ls", "--json"])?)
+        let .Ok(panes) = listed else { fail Failed { why: "The panes could not be read" } }
+        for p in panes {
+            if kind == "waiting" && (p.state.is_empty() || p.state == "idle") { continue }
+            // The pane with the keyboard is the one that shows the cards.
+            if p.focused { continue }
+            let id = "${p.window}.${p.pane}"
+            let how = if p.state.is_empty() { "" } else { "  [${p.state}${if p.said.is_empty() { "" } else { ": ${p.said}" }}]" }
+            out.push(Row { text: plain("$id  tab ${p.tab} ${p.tab_name}  ${p.cwd}$how"), tone: if p.state == "blocked" || p.state == "error" { .Bad } else { .Plain }, place: .Card { kind: kind.clone(), pane: id.clone() } })
+            if kind == "all" {
+                let seen = try bterm_says(["text", id.clone()])
+                let .Ok(text) = seen else { continue }
+                let lines: Vec<str> = []
+                for l in std.text.split(text, "\n") { if !l.trim().is_empty() { lines.push(l.clone()) } }
+                let first: u64 = if lines.len() > CARD_LINES { lines.len() - CARD_LINES } else { 0u64 }
+                for i in first..lines.len() { out.push(Row { text: plain("    ${lines[i]}"), tone: .Quiet, place: .Card { kind: kind.clone(), pane: id.clone() } }) }
+            }
+        }
+    }
+    if out.is_empty() { out.push(Row { text: if kind == "waiting" { "Nothing needs you" } else { "Nothing here" }, tone: .Quiet }) }
+    out
+}
+
+/// What Enter does with a card: answer it, bring it back, or go to it.
+pub fn open_card(mut s: State, kind: str, pane: str) needs { Disk } {
+    if kind == "waiting" {
+        ask(mut s, "Answer $pane", "answer", pane)
+        return
+    }
+    let went = try bterm_says([if kind == "parked" { "unpark" } else { "focus" }, pane.clone()])
+    if went is .Err(e) { s.said = e.why.clone() }
+}
+
+pub fn answer_card(pane: str, words: str) -> str needs { Disk } fails { Failed } {
+    let _ = bterm_says(["answer", pane.clone(), words.clone()])?
+    "Answered $pane"
+}

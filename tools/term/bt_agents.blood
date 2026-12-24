@@ -14,6 +14,11 @@ priv struct BtNotice {
 }
 
 priv const BT_NOTICES: u64 = 200u64
+/// Added to the shell integration: `? how do I …` asks the agent.
+priv const BT_ASK_LINE: str = r##"
+__bt_ask() { "${CODE_AGENT_BIN:-code-agent}" ask "$*"; }
+if [[ -n "$ZSH_VERSION" ]]; then alias '?'='noglob __bt_ask'; else alias '?'=__bt_ask; fi
+"##
 
 /// A login shell starts it, so that it is found as the person's shell finds it.
 priv fn bt_login_line(words: [str]) -> str {
@@ -145,10 +150,23 @@ priv fn bt_post_notes(m: BtWinModel, pane: PaneId, notes: [(str, str)], quiet: b
 
 /// Opens the file path that was last clicked, beside the pane, at its line.
 priv fn bt_follow_link(mut app: BtApp, mux: view BtMux, now_ns: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
-    let .Some(path) = std.mem.replace(mut app.extra.link, .None) else { return }
+    let .Some((path, line, col)) = std.mem.replace(mut app.extra.link, .None) else { return }
     let win_id: u64 = bt_ctl_window(app) ?? return
-    bt_look_open(mut app, win_id, [path.clone()], mux, now_ns)
+    if app.cfg.file_links == "editor" {
+        let words: str = bt_login_line(["/bin/sh", "-c", BT_EDITOR, path, "${if line == 0u64 { 1u64 } else { line }}", "${if col == 0u64 { 1u64 } else { col }}"])
+        let _ = bt_run_beside(mut app, win_id, words, false, mux, now_ns)
+    } else {
+        bt_look_open(mut app, win_id, [if line > 0u64 { "$path:$line" } else { path.clone() }], mux, now_ns)
+    }
 }
+
+/// The person's editor at a line and column, each family spelled its own way.
+priv const BT_EDITOR: str = r##"e=${VISUAL:-${EDITOR:-vi}}
+case $e in
+*vi|*vim) exec $e "+call cursor($1,$2)" "$0" ;;
+*nano) exec $e "+$1,$2" "$0" ;;
+*) exec $e "+$1:$2" "$0" ;;
+esac"##
 
 /// The history, grouped by tab: the tab heard from last comes first, and in it
 /// the newest first.

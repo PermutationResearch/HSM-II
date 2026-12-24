@@ -423,8 +423,25 @@ priv fn bt_ctl_run(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64) -
             bt_close_pane_force(mut app, app.wins[at].model.win_id, pane, mux, now_ns)
             bt_done("")
         },
+        // What was closed, the last one first, as `reopen N` takes it.
+        "closed" => {
+            let out: str = ""
+            let n: u64 = app.extra.closed.len()
+            for i in 0u64..n {
+                match app.extra.closed[n - 1u64 - i] {
+                    .Tab(t) => out.push("${i + 1u64}  tab ${t.name} ${if t.nodes.is_empty() { "" } else { t.nodes[t.nodes.len() - 1u64].cwd.clone() }}\n"),
+                    .Window(w) => out.push("${i + 1u64}  window of ${w.tabs.len()} tabs\n"),
+                }
+            }
+            bt_done(out)
+        },
         "reopen" => {
             if app.extra.closed.is_empty() { return bt_refuse("nothing was closed") }
+            if !first.is_empty() {
+                let n: u64 = bt_number(first) ?? 0u64
+                if n == 0u64 || n > app.extra.closed.len() { return bt_refuse("reopen N, as `closed` lists it") }
+                if app.extra.closed.try_remove(app.extra.closed.len() - n) is .Some(chosen) { app.extra.closed.push(chosen) }
+            }
             bt_reopen(mut app, win_id, mux, now_ns)
             bt_done("")
         },
