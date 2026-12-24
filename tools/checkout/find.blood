@@ -1,0 +1,227 @@
+namespace checkout
+
+/// The files of a folder as Git sees it: tracked ones and new ones that are not
+/// ignored. A folder without Git has all of its files.
+priv fn files_of(dir: str, store: str) -> Vec<str> needs { Disk } fails { Refused } {
+    let args = ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--deduplicate"]
+    if !store.is_empty() { return items(Repo { store: store.clone(), tree: dir.clone() }.git(args)?) }
+    if ask(dir, ["rev-parse", "--git-dir"])? is .Some(_) { return items(ask(dir, args)? ?? "") }
+    let out: Vec<str> = []
+    walk(dir, "", mut out)?
+    out
+}
+
+priv fn walk(root: str, under: str, mut out: Vec<str>) needs { Disk } fails { Refused } {
+    let listed = try std.sys.Fs.list(if under.is_empty() { root.clone() } else { std.path.join(root, under) })
+    if listed is .Ok(entries) {
+        for e in entries {
+            if e.name == ".git" { continue }
+            let path = if under.is_empty() { e.name.clone() } else { "$under/${e.name}" }
+            if e.kind is .Dir { walk(root, path, mut out)? } else { out.push(path) }
+        }
+    } else { fail Refused { why: "cannot read $root/$under" } }
+}
+
+priv fn modified(path: str) -> Option<i64> needs { Disk } {
+    let s = try std.sys.Fs.lstat(path)
+    if s is .Ok(found) { .Some(found.modified.ns) } else { .None }
+}
+
+/// When a checkout was last worked in: the newest of its files and folders.
+/// Ignored files, such as build output, do not count.
+priv fn Places.touched(p: Places, r: Record) -> i64 needs { Disk } fails { Refused } {
+    let last: i64 = 0
+    let made = try std.time.parse_rfc3339(r.created)
+    if made is .Ok(t) { last = t.ns }
+    let seen: Map<str, bool> = Map.new()
+    let paths = files_of(r.path, p.store(r.name))?
+    paths.push(".git/index")
+    paths.push(".git/HEAD")
+    for path in paths {
+        if modified(std.path.join(r.path, path)) is .Some(at) && at > last { last = at }
+        // A removed file shows in its folder.
+        let above = std.path.parent(path) ?? ""
+        while !above.is_empty() && !above.starts_with(".git") && !seen.contains(above) {
+            seen.insert(above.clone(), true)
+            if modified(std.path.join(r.path, above)) is .Some(at) && at > last { last = at }
+            above = std.path.parent(above) ?? ""
+        }
+    }
+    if modified(r.path) is .Some(at) && at > last { last = at }
+    last
+}
+
+/// `90s`, `30m`, `2h` or `7d`, in nanoseconds.
+pub fn duration(text: str) -> i64 fails { Refused } {
+    if text.len() >= 2 {
+        let each: i64 = match text[text.len() - 1..text.len()] { "s" => 1, "m" => 60, "h" => 3600, "d" => 86400, _ => 0 }
+        let digits = text[0..text.len() - 1].clone()
+        let number: Option<u32> = try std.num.parse_u32(digits)
+        if number is .Some(n) && each > 0 { return n.to_i64() * each * 1_000_000_000 }
+    }
+    fail Refused { why: "not a length of time: $text; write 90s, 30m, 2h or 7d" }
+}
+
+/// Which checkouts `ls` shows and `prune` removes. All that are given must hold.
+pub struct Filter {
+    /// The folder they came from; empty for any.
+    pub source: str
+    pub idle: Option<i64>
+    pub no_diff: bool
+}
+
+pub fn filter_of(dir: Option<str>, idle: Option<str>, no_diff: bool) -> Filter needs { Disk } fails { Refused, std.sys.IoError } {
+    Filter {
+        source: match dir { .Some(d) => std.sys.Fs.resolve(d)?, .None => "" },
+        idle: match idle { .Some(text) => .Some(duration(text)?), .None => .None },
+        no_diff,
+    }
+}
+
+pub fn Places.matching(p: Places, f: Filter) -> Vec<Record> needs { Disk } fails { Refused, std.sys.IoError } {
+    let out: Vec<Record> = []
+    for h in p.records()? {
+        if !h.open { continue }
+        let r = h.record.clone()
+        if !f.source.is_empty() && r.source != f.source { continue }
+        if f.idle is .Some(span) && std.sys.Clock.wall().ns - p.touched(r)? < span { continue }
+        if f.no_diff && !p.work_done(r)?.1.is_empty() { continue }
+        out.push(r)
+    }
+    out
+}
+
+/// How many changed files would be lost with the checkout: those not on a
+/// branch, unless a snapshot holds the files as they are.
+pub fn Places.unsaved(p: Places, r: Record) -> u64 needs { Disk } fails { Refused } {
+    let left = if r.landed.is_empty() { p.work_done(r)?.1.len() } else { p.loose(r, r.landed)?.len() }
+    if left == 0 { return 0 }
+    let now = p.repo(r).snapshot()?
+    for s in r.snaps { if s.tree == now { return 0 } }
+    left
+}
+
+priv fn Places.prune_one(p: Places, r: Record, dry: bool, force: bool) needs { Disk } fails { Refused, std.sys.IoError } {
+    let lock = hold(std.path.join(p.state, "${r.name}/lock"))?
+    defer std.sys.Fs.close_quiet(move lock)
+    let left = p.unsaved(r)?
+    if !force && left > 0 { fail Refused { why: "$left changed file(s) that were not applied" } }
+    if !dry { p.retire(p.find(r.name)?)? }
+}
+
+@derive(std.Json)
+priv struct Pruned { removed: Vec<str>, kept: Vec<str>, dry_run: bool }
+
+/// Removes every checkout the filter picks, except those with work to lose.
+pub fn Places.prune(p: Places, f: Filter, dry: bool, force: bool, json: bool) needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    if f.source.is_empty() && f.idle.is_none() && !f.no_diff { fail Refused { why: "say which: a folder, --idle DUR or --no-diff" } }
+    let done = Pruned { removed: [], kept: [], dry_run: dry }
+    for r in p.matching(f)? {
+        try {
+            p.prune_one(r, dry, force)?
+            done.removed.push(r.name.clone())
+        } catch {
+            Refused { why, .. } => {
+                std.sys.Stdio.eprintln("kept ${r.name}: $why")
+                done.kept.push(r.name.clone())
+            },
+            std.sys.IoError { kind, .. } => {
+                std.sys.Stdio.eprintln("kept ${r.name}: ${kind.message()}")
+                done.kept.push(r.name.clone())
+            },
+        }
+    }
+    if json { say(std.json.encode(done))? } else { for name in done.removed { say(if dry { "would remove $name" } else { "removed $name" })? } }
+}
+
+/// A folder to search, and the store of its own if it is a checkout.
+priv fn Places.target(p: Places, given: str) -> (str, str) needs { Disk } fails { Refused, std.sys.IoError } {
+    if is_name(given) && kind_of(std.path.join(p.state, "$given/record.json")) is .Some(_) { return (p.find(given)?.path.clone(), p.store(given)) }
+    (std.sys.Fs.resolve(given)?, "")
+}
+
+pub struct Search {
+    pub pattern: str
+    pub glob: Option<str>
+    pub fixed: bool
+    pub ignore_case: bool
+    pub context: Option<u64>
+    pub max_count: Option<u64>
+}
+
+@derive(std.Json)
+priv struct Hit { path: str, line: u64, text: str }
+
+/// `git grep`, which reads only what is not ignored. Gives 1 if nothing matched.
+pub fn Places.grep(p: Places, given: str, s: Search, json: bool) -> u8 needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    let at = p.target(given)?
+    let args: Vec<str> = ["-C", at.0.clone()]
+    if !at.1.is_empty() { for a in ["--git-dir=${at.1}", "--work-tree=${at.0}"] { args.push(a.clone()) } }
+    args.push("grep")
+    for a in ["--no-color", "-I", "-n"] { args.push(a.clone()) }
+    args.push(if !at.1.is_empty() || ask(at.0, ["rev-parse", "--git-dir"])? is .Some(_) { "--untracked" } else { "--no-index" })
+    args.push(if s.fixed { "-F" } else { "-E" })
+    if s.ignore_case { args.push("-i") }
+    if json { args.push("-z") }
+    if s.context is .Some(n) { args.push("-C"); args.push("$n") }
+    if s.max_count is .Some(n) { args.push("--max-count"); args.push("$n") }
+    args.push("-e")
+    args.push(s.pattern.clone())
+    args.push("--")
+    if s.glob is .Some(g) { args.push(if g.contains("/") { ":(glob)$g" } else { ":(glob)**/$g" }) }
+    // A checkout has no secrets; a folder has, and they are not to be printed.
+    if at.1.is_empty() {
+        for secret in SECRETS {
+            args.push(":(exclude,glob)**/$secret")
+            args.push(":(exclude,glob)**/$secret/**")
+        }
+    }
+    let done = call(args, "", "", !json)?
+    if done.0 > 1 { fail Refused { why: "git grep: ${std.text.trim(done.2)}" } }
+    if json {
+        let hits: Vec<Hit> = []
+        for row in std.text.lines(done.1) {
+            let f = std.text.split(row, "\0")
+            if f.len() < 3 { continue }
+            let line: Option<u64> = try std.num.parse_u64(f[1])
+            hits.push(Hit { path: f[0].clone(), line: line ?? 0, text: f[2].clone() })
+        }
+        say("{\"matches\":${std.json.encode(hits)}}")?
+    }
+    if done.0 == 0 { 0 } else { 1 }
+}
+
+priv struct Entry { pub path: str, pub at: i64 }
+
+/// Lists the files, links and folders a pattern names.
+pub fn Places.glob(p: Places, pattern: str, given: str, kind: Option<str>, limit: Option<u64>, newest: bool, json: bool) needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    let want = match kind { .Some(k) => k.clone(), .None => "" }
+    if !want.is_empty() && want != "file" && want != "dir" && want != "symlink" { fail Refused { why: "--type is file, dir or symlink, not $want" } }
+    let at = p.target(given)?
+    let seen: Map<str, bool> = Map.new()
+    let candidates: Vec<str> = []
+    for path in files_of(at.0, at.1)? {
+        let part = path.clone()
+        while !part.is_empty() && !seen.contains(part) {
+            seen.insert(part.clone(), true)
+            candidates.push(part.clone())
+            part = std.path.parent(part) ?? ""
+        }
+    }
+    candidates.sort()
+    let found: Vec<Entry> = []
+    for path in candidates {
+        if at.1.is_empty() && is_secret(path) { continue }
+        let s = try std.sys.Fs.lstat(std.path.join(at.0, path))
+        if s is .Ok(st) {
+            let is = match st.kind { .File => "file", .Dir => "dir", .Symlink => "symlink", .Other => "other" }
+            if !want.is_empty() && want != is { continue }
+            if matches(pattern, path, is == "dir") { found.push(Entry { path: path.clone(), at: st.modified.ns }) }
+        }
+    }
+    if newest { found.sort_by({ a: Entry, b: Entry => if a.at > b.at { .Less } else if a.at < b.at { .Greater } else { .Equal } }) }
+    let paths = [e.path.clone() for e in found]
+    let n = match limit { .Some(max) => std.num.min(max, paths.len()), .None => paths.len() }
+    let shown = [paths[i].clone() for i in 0..n]
+    if json { say("{\"paths\":${std.json.encode(shown)}}")? } else { for path in shown { say(path.clone())? } }
+}

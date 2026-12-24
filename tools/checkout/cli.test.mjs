@@ -14,6 +14,7 @@ import {
   realpathSync,
   rmSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
@@ -674,4 +675,106 @@ test("files from elsewhere can be taken into a checkout, and stay there", (t) =>
     "cat t; ls; pwd",
   );
   assert.match(r, /^o\nt\n.*\/work\/r$/);
+});
+
+/** Makes a checkout look as if nobody had worked in it for two days. */
+function age(l, name) {
+  const then = new Date(Date.now() - 2 * 86400_000);
+  const dir = join(l.root, "work", name);
+  for (const p of [...readdirSync(dir, { recursive: true }), "."])
+    utimesSync(join(dir, p), then, then);
+  const record = join(l.root, "state", name, "record.json");
+  writeFileSync(
+    record,
+    readFileSync(record, "utf8").replace(/"created":"[^"]*"/, `"created":"${then.toISOString()}"`),
+  );
+}
+
+test("ls picks checkouts by idle time and changes", (t) => {
+  const l = lab(t, { "d/a": "a\n" });
+  for (const name of ["old", "changed", "fresh"]) l.ok("new", ".", "--name", name);
+  writeFileSync(join(l.root, "work/changed/d/a"), "b\n");
+  age(l, "old");
+  age(l, "changed");
+  const names = (...a) => JSON.parse(l.ok("--json", "ls", ...a)).checkouts.map((c) => c.name);
+  assert.deepEqual(names("--idle", "1d").sort(), ["changed", "old"]);
+  assert.deepEqual(names("--idle", "1d", "--no-diff"), ["old"]);
+  assert.deepEqual(names("--idle", "3d"), []);
+  assert.deepEqual(names("--no-diff").sort(), ["fresh", "old"]);
+  rmSync(join(l.root, "work/old/d/a"));
+  assert.deepEqual(names("--idle", "1d"), ["changed"], "a removed file is work too");
+  assert.equal(l.run("ls", "--idle", "soon").status, 2);
+});
+
+test("prune removes what matches, says so first, and keeps unapplied work", (t) => {
+  const l = lab(t, { a: "a\n" });
+  for (const name of ["old", "changed", "fresh", "saved"]) l.ok("new", ".", "--name", name);
+  writeFileSync(join(l.root, "work/changed/a"), "b\n");
+  writeFileSync(join(l.root, "work/saved/a"), "c\n");
+  l.ok("snap", "saved");
+  for (const name of ["old", "changed", "saved"]) age(l, name);
+  const work = () =>
+    readdirSync(join(l.root, "work"))
+      .filter((n) => !n.startsWith("."))
+      .sort();
+  assert.equal(l.run("prune").status, 2, "it must be told which");
+  const dry = l.run("prune", "--idle", "1d", "--dry-run");
+  assert.deepEqual(dry.stdout.trim().split("\n").sort(), [
+    "would remove old",
+    "would remove saved",
+  ]);
+  assert.match(dry.stderr, /kept changed: 1 changed file/);
+  assert.equal(work().length, 4);
+  l.ok("prune", ".", "--idle", "1d");
+  assert.deepEqual(work(), ["changed", "fresh"]);
+  assert.match(l.ok("ls", "saved"), /^1 /);
+  l.ok("prune", "--idle", "1d", "--force");
+  assert.deepEqual(work(), ["fresh"]);
+  l.ok("prune", "--no-diff");
+  assert.deepEqual(work(), []);
+});
+
+test("grep searches a folder or checkout, without ignored files or secrets", (t) => {
+  const l = lab(t, {
+    "src/a.js": "one\nNeedle here\nthree\nneedle again\n",
+    "b.txt": "needle\n",
+    ".gitignore": "out/\n",
+    ".env": "needle=1\n",
+  });
+  l.put("out/c", "needle\n");
+  const found = (...a) =>
+    l
+      .ok("grep", ...a)
+      .split("\n")
+      .sort();
+  assert.deepEqual(found("needle"), ["b.txt:1:needle", "src/a.js:4:needle again"]);
+  assert.equal(found("needle", "-i", "--glob", "*.js").length, 2);
+  assert.deepEqual(found("needle", "-i", "--glob", "*.js", "--max-count", "1"), [
+    "src/a.js:2:Needle here",
+  ]);
+  assert.match(l.ok("grep", "Need", "-C", "1"), /src\/a\.js-1-one\n.*:2:Needle here\n.*-3-three/);
+  assert.equal(l.run("grep", "n.edle", "-F").status, 1);
+  l.ok("new", ".", "--name", "c");
+  l.edit("new.txt", "needle new\n");
+  const hits = JSON.parse(l.ok("--json", "grep", "needle new", "c")).matches;
+  assert.deepEqual(hits, [{ path: "new.txt", line: 1, text: "needle new" }]);
+});
+
+test("glob lists paths by pattern, type, age and number", (t) => {
+  const l = lab(t, { "src/a.js": "a", "src/deep/b.js": "b", "c.md": "c", ".gitignore": "out/\n" });
+  l.put("out/d.js", "d");
+  l.put(".env", "K=1");
+  symlinkSync("c.md", join(l.src, "link.md"));
+  const old = new Date(Date.now() - 86400_000);
+  utimesSync(join(l.src, "src/deep/b.js"), old, old);
+  const list = (...a) => l.ok("glob", ...a).split("\n");
+  assert.deepEqual(list("*.js"), ["src/a.js", "src/deep/b.js"]);
+  assert.deepEqual(list("src/*.js"), ["src/a.js"]);
+  assert.deepEqual(list("*.js", ".", "--mtime", "--limit", "1"), ["src/a.js"]);
+  assert.deepEqual(list("*", "src", "--type", "dir"), ["deep"]);
+  assert.deepEqual(list("*.md", ".", "--type", "symlink"), ["link.md"]);
+  assert.equal(l.ok("glob", ".env"), "");
+  l.ok("new", ".", "--name", "c");
+  l.edit("new.js", "n");
+  assert.deepEqual(list("*.js", "c", "--type", "file"), ["new.js", "src/a.js", "src/deep/b.js"]);
 });

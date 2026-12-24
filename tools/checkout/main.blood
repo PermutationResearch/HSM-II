@@ -95,6 +95,53 @@ priv enum Command {
     Ls {
         @cli.Command(positional: true)
         dir: Option<str>,
+        @cli.Command(help: "Only those not worked in for this long, such as 2h or 7d", value_name: "DUR")
+        idle: Option<str>,
+        @cli.Command(help: "Only those without changes")
+        no_diff: bool,
+    },
+    /// Delete the checkouts that match all that is given. Snapshots stay.
+    Prune {
+        @cli.Command(positional: true)
+        dir: Option<str>,
+        @cli.Command(help: "Not worked in for this long, such as 2h or 7d", value_name: "DUR")
+        idle: Option<str>,
+        @cli.Command(help: "Without changes")
+        no_diff: bool,
+        @cli.Command(help: "Say what would be deleted, and delete nothing")
+        dry_run: bool,
+        @cli.Command(help: "Even those with changes that were not applied")
+        force: bool,
+    },
+    /// Search the files of a folder or checkout, except ignored ones.
+    Grep {
+        @cli.Command(positional: true)
+        pattern: str,
+        @cli.Command(positional: true, default: ".", value_name: "DIR|CHECKOUT")
+        within: str,
+        @cli.Command(help: "Only files whose path matches")
+        glob: Option<str>,
+        @cli.Command(short: "F", help: "The pattern is plain text")
+        fixed_strings: bool,
+        @cli.Command(short: "i", help: "Upper and lower case are the same")
+        ignore_case: bool,
+        @cli.Command(short: "C", help: "Lines around each match", value_name: "N")
+        context: Option<u64>,
+        @cli.Command(help: "Matching lines per file at most", value_name: "N")
+        max_count: Option<u64>,
+    },
+    /// List the paths of a folder or checkout that match a pattern.
+    Glob {
+        @cli.Command(positional: true)
+        pattern: str,
+        @cli.Command(positional: true, default: ".", value_name: "DIR|CHECKOUT")
+        within: str,
+        @cli.Command(long: "type", help: "file, dir or symlink", value_name: "TYPE")
+        kind: Option<str>,
+        @cli.Command(help: "This many at most", value_name: "N")
+        limit: Option<u64>,
+        @cli.Command(help: "Newest first")
+        mtime: bool,
     },
     /// Release a snapshot.
     Drop {
@@ -118,7 +165,7 @@ priv struct Named { path: str, status: str }
 
 priv fn named(changes: Vec<Change>) -> Vec<Named> { [Named { path: c.path.clone(), status: c.kind.clone() } for c in changes] }
 
-priv fn say(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+pub fn say(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.Stdio.write_out(text)?
     if !text.is_empty() && !text.ends_with("\n") { std.sys.Stdio.write_out("\n")? }
 }
@@ -228,7 +275,7 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals } fails {
             }
             say(if c.json { std.json.encode(found) } else { "${found.class}\t${found.path}\t${found.why}" })?
         },
-        .Ls { dir } => {
+        .Ls { dir, idle, no_diff } => {
             // A plain name is a checkout, if there is one; a folder can be given as ./name.
             if dir is .Some(d) && is_name(d) && kind_of(std.path.join(p.state, "$d/record.json")) is .Some(_) {
                 list_snaps(p.find(d)?.snaps, c.json)?
@@ -240,28 +287,25 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals } fails {
                 for h in p.records()? { if h.record.name == d { for s in h.record.snaps { kept.push(s.clone()) } } }
                 if !kept.is_empty() { list_snaps(kept, c.json)?; return 0 }
             }
-            let only = match dir { .Some(d) => std.sys.Fs.resolve(d)?, .None => "" }
             let found: Vec<Listed> = []
-            for e in std.sys.Fs.list(p.state)? {
-                if !is_name(e.name) || kind_of(std.path.join(p.state, "${e.name}/record.json")) is .None { continue }
-                let r = p.find(e.name)?
-                if only.is_empty() || r.source == only { found.push(listed(r, !p.work_done(r)?.1.is_empty())) }
-            }
+            for r in p.matching(filter_of(dir, idle, no_diff)?)? { found.push(listed(r, !p.work_done(r)?.1.is_empty())) }
             if c.json { say("{\"checkouts\":${std.json.encode(found)}}")? } else {
                 for l in found { say("${l.name}  ${if l.dirty { "changed" } else { "unchanged" }}  ${l.source}\n  ${l.path}")? }
             }
         },
+        .Prune { dir, idle, no_diff, dry_run, force } => p.prune(filter_of(dir, idle, no_diff)?, dry_run, force, c.json)?,
+        .Grep { pattern, within, glob, fixed_strings, ignore_case, context, max_count } => {
+            return p.grep(within, Search { pattern: pattern.clone(), glob: glob.clone(), fixed: fixed_strings, ignore_case, context, max_count }, c.json)?
+        },
+        .Glob { pattern, within, kind, limit, mtime } => p.glob(pattern, within, kind.clone(), limit, mtime, c.json)?,
         .Drop { snapshot } => p.release(snapshot)?,
         .Rm { name, force } => {
             let r = p.find(name)?
             let lock = hold(std.path.join(p.state, "$name/lock"))?
             defer std.sys.Fs.close_quiet(move lock)
             if !force {
-                let left = if r.landed.is_empty() { p.work_done(r)?.1.len() } else { p.loose(r, r.landed)?.len() }
-                // A snapshot of the files as they are keeps them.
-                let now = p.repo(r).snapshot()?
-                let saved = [s.id for s in r.snaps if s.tree == now]
-                if left > 0 && saved.is_empty() { fail Refused { why: "$name has $left changed file(s) that were not applied; --force deletes them for good", exit: 1 } }
+                let left = p.unsaved(r)?
+                if left > 0 { fail Refused { why: "$name has $left changed file(s) that were not applied; --force deletes them for good", exit: 1 } }
             }
             p.retire(r)?
             if !r.snaps.is_empty() { std.sys.Stdio.eprintln("kept: snapshot(s) ${std.text.join(["${s.id}" for s in r.snaps], ", ")}; `checkout new --from ID` opens one, `checkout drop ID` releases it") }

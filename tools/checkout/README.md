@@ -70,6 +70,28 @@ must name the path without `*`.
 `--take SRC:PATH` copies a file or folder from anywhere to PATH in the checkout,
 where it stays. `run` takes `--name`, `--rule` and `--take` too.
 
+## Finding and clearing checkouts
+
+    checkout ls --idle 7d --no-diff           not worked in for a week, and unchanged
+    checkout prune . --idle 7d --dry-run      say which of this folder's would go
+
+`ls` and `prune` take a folder, `--idle 90s|30m|2h|7d` and `--no-diff`, and all
+that are given must hold. Idle time goes by the newest file or folder in the
+checkout; ignored files do not count. `prune` needs at least one of the three,
+keeps checkouts with changes that are neither applied nor in a snapshot (unless
+`--force`), and leaves snapshots, as `rm` does.
+
+## Searching
+
+    checkout grep 'TODO|FIXME' fix-dates --glob '*.rs' -i -C 2 --max-count 5
+    checkout glob '*.test.mjs' . --type file --limit 20 --mtime
+
+`grep` is `git grep -E` (`-F` for plain text) over a folder or a checkout,
+without ignored files; in a folder, secrets and `.env` examples are skipped too.
+It exits 1 if nothing matched. `glob` lists the matching files, links and
+folders, by name, or newest first with `--mtime`; `--type` is `file`, `dir` or
+`symlink`. Both take `--json`.
+
 ## Throwaway runs
 
 `run` gives the command our input and output, and ends with its exit code. The
