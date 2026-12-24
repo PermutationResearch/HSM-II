@@ -313,6 +313,8 @@ test("clip uploads to our relay after yes", async (t) => {
   );
   const at = out.match(/http:\/\/127\.0\.0\.1:\d+\/clips\/[0-9a-f]{32}/)[0];
   assert.equal(await (await fetch(at)).text(), "Demo\nhello from the recording\n");
+  const bare = await fetch(`${url}/clips`, { method: "POST", body: "x" });
+  assert.equal(bare.status, 401);
 });
 
 test("dry-balance shows how chats spread over a provider's keys", (t) => {

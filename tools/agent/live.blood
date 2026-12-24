@@ -320,7 +320,9 @@ pub fn Mind.stream(m: Mind, messages: [str], tools: str, walk: bool, mut v: View
         if dig(r, ["payload"]) is .Object { .. } { body = dig(r, ["payload"]).encode() }
     }
     let keys = c.place.keys()?
-    let k: u64 = 0
+    let k = start_key(m.desk, keys.len())
+    let spent: u64 = 0
+    let _ = start_on_account(m.desk, c.place, keys.len(), k)
     let tries: u64 = 0
     // Thoughts Claude signed are lost on another model: it keeps a rate
     // limited one, unless `retry.rate_limit_walks_chain` says otherwise.
@@ -345,7 +347,13 @@ pub fn Mind.stream(m: Mind, messages: [str], tools: str, walk: bool, mut v: View
                     tell_used_up(keys[k], e.why)
                     ext_tell(m.desk, "credential_disabled", "{\"provider\":${std.json.encode(c.place.name)},\"disabledCause\":${std.json.encode(clip(e.why, 300))}}")?
                 }
-                if k + 1 < keys.len() && used_up(e.why) { k += 1; v.say("${DIM}that key is used up; going on with the next$OFF\n")?; continue }
+                if spent + 1 < keys.len() && used_up(e.why) {
+                    spent += 1
+                    k = (k + 1) % keys.len()
+                    let name = start_on_account(m.desk, c.place, keys.len(), k)
+                    v.say("${DIM}that key is used up; going on with the account ${plain(name)}$OFF\n")?
+                    continue
+                }
                 let r = m.how.retry
                 if !(walk && r.walks(e.why) && !(signed && !r.walk_on_limit && usage_limit(e.why))) && r.on && tries < r.most && passing(e.why) {
                     let ms = wait ?? backoff(r.base_ms, tries + 1)

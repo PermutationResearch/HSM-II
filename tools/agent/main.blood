@@ -563,6 +563,10 @@ priv enum Command {
         trust_proxy_headers: bool = false,
         @cli.Command(help: "It ends with this program")
         owner: i64 = 0,
+        @cli.Command(help: "Anyone who reaches it may put a recording on it, without the token")
+        open_clips: bool = false,
+        @cli.Command(help: "Print the token that putting a recording needs")
+        token: bool = false,
     },
     /// The program behind a shared chat; `/collab` starts it.
     Room {
@@ -806,6 +810,8 @@ priv enum Command {
         description: str = "",
         @cli.Command(help: "Else stream.serverUrl, else stream.relay")
         server: str = "",
+        @cli.Command(help: "That server's token; else AGENT_RELAY_TOKEN")
+        token: str = "",
     },
     /// How chats would be spread over a provider's keys; changes nothing.
     DryBalance {
@@ -816,6 +822,18 @@ priv enum Command {
         count: u64 = 100,
         json: bool = false,
         url: str = "http://127.0.0.1:11434/v1",
+    },
+    /// The model commits what has changed; the changelog line and the push are
+    /// done by the program.
+    Commit {
+        @cli.Command(help: "Push the branch afterwards, never by force")
+        push: bool = false,
+        dry_run: bool = false,
+        no_changelog: bool = false,
+        @cli.Command(short: "c", help: "About these changes")
+        context: str = "",
+        @cli.Command(short: "m")
+        model: str = "",
     },
     /// The kinds of helper (`list`), and their files written out to change (`unpack`).
     Agents {
@@ -836,6 +854,7 @@ priv enum Command {
         args: Vec<str>,
     },
     /// Tidy what chats leave behind; only says what it would do without --apply. No chat is deleted.
+    /// The default ages and counts are our own.
     Gc {
         apply: bool = false,
         json: bool = false,
@@ -1031,7 +1050,8 @@ priv fn run(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.S
             manage_kinds(if what.is_empty() { "list" } else { what.clone() }, if !dir.is_empty() { dir.clone() } else if project { std.path.join(std.sys.Fs.resolve(".")?, ".agent/agents") } else { "" }, force, json)?
         },
         .Shim { program, args } => start_shim(program, args)?,
-        .Clip { file, title, description, server } => start_clip(file, title, description, server)?,
+        .Commit { push, dry_run, no_changelog, context, model } => start_commit(StartCommit { push, dry: dry_run, log: !no_changelog, context: context.clone(), model: model.clone(), me: me.clone() })?,
+        .Clip { file, title, description, server, token } => start_clip(file, title, description, server, token)?,
         .DryBalance { of, model, count, json, url } => start_spread(if model.is_empty() { of.clone() } else { model.clone() }, url, count, json, me)?,
         .Compress { files, out, in_place, rounds, agents: _, model, url } => start_compress_files(StartPress { files: [f.clone() for f in files], out: out.clone(), in_place, rounds, model: model.clone(), url: url.clone(), me: me.clone() })?,
         .Ttsr { what, snippet, file, rule, json, verbose, max_bytes } => start_ttsr(StartRules { what: what.clone(), snippet: snippet.clone(), file: file.clone(), rule: rule.clone(), json, verbose, max_bytes })?,
@@ -1053,7 +1073,7 @@ priv fn run(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.S
         .Broker { what, name, account, bind, trust_proxy_headers, regenerate, via, dry_run, from_local, include_oauth, include_env, include_disabled, provider, json } => broker(BrokerWords { what: what.clone(), name: name.clone(), account: account.clone(), bind: bind.clone(), trust: trust_proxy_headers, again: regenerate, json, via: via.clone(), dry: dry_run, from_local, signs: include_oauth, env: include_env, provider: provider.clone(), off_too: include_disabled, me: me.clone() })?,
         .Join { link, name } => join_cli(link, name)?,
         .Collab { what, id, view: look, json } => collab_cli(what, id, look, json)?,
-        .Relay { bind, trust_proxy_headers, owner } => relay(bind, trust_proxy_headers, owner.to_i32())?,
+        .Relay { bind, trust_proxy_headers, owner, open_clips, token } => if token { std.sys.Stdio.write_out("${own_token("relay", false)?}\n")?; 0 } else { relay(bind, trust_proxy_headers, owner.to_i32(), open_clips)? },
         .Room { desk, root, id, title, relay: at, web, bind, look } => hold_room(RoomWords { desk: desk.clone(), root: root.clone(), id: id.clone(), title: title.clone(), relay: at.clone(), web: web.clone(), bind: bind.clone(), look, stream: false, me: me.clone() })?,
         .Stream { title, server, bind, dir } => {
             let root = std.sys.Fs.resolve(dir)?
