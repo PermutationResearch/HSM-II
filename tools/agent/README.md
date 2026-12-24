@@ -1085,14 +1085,16 @@ reaches everything. Only `http`, `https`, `data:` and `about:blank` are opened.
 | `browser.screenshotDir`   | Where every picture of a page is also kept                                         |
 | `browser.apps`            | Paths of programs, such as Electron apps, to start                                 |
 | `browser.appArgs`         | More words for those                                                               |
-| `browser.app_arguments`   | `true`: the model may add switches of its own to them                              |
+| `browser.app_arguments`   | `true`: the model may add switches of looks and sound to them; `any`: every switch |
 
 An `open` that names no `app` takes the first of these that the settings ask for:
 the relay, `cdpUrl`, Blood Terminal, cmux, WebKit, our own Chrome. All but the
 last two need the network `all`, since our rule does not hold them; without it the tab is
 ours and the answer says so. `AGENT_BROWSER_RELAY` (0, 1, `only`),
 `AGENT_BROWSER_CMUX`, `AGENT_BROWSER_WEBKIT` and `AGENT_BROWSER_WEBKIT_PATH`
-override the settings. `persist` tabs are neither closed nor frozen.
+override the settings. `persist` tabs are neither closed nor frozen. omp takes the
+same order with cmux and its WebKit on by default; `browser.cmux: true` and
+`browser.webkit: true` give it.
 
 Inside Blood Terminal (`app: "tern"`, and by itself unless `browser.tern` is
 `false` or `AGENT_BROWSER_TERN=0`) a tab is a browser pane, driven through `bterm
@@ -1134,7 +1136,8 @@ settings say `browser.app_arguments: true` (a project cannot), and then it takes
 only switches that change looks and sound, such as `--window-size=800,600`,
 `--user-agent=NAME` or `--disable-gpu`: nothing that runs or loads a program,
 writes a file or opens the app up. You see them before you say yes. Put anything
-else in `browser.appArgs`. `react_tree`, `react_inspect`, `react_suspense` and
+else in `browser.appArgs`, or set `browser.app_arguments: any`, which takes every
+switch, as omp does. `react_tree`, `react_inspect`, `react_suspense` and
 `react_renders` read a React page, and `webmcp_*` the tools a page offers.
 
 Your own Chrome, without a debugging port: `agent browser-relay install` writes

@@ -49,7 +49,7 @@ pub fn Shop.fetch_ghidra(s: Shop) -> str needs { Machine } fails { Failed } {
     let arch: str = if system[system.len() - 1] == "x86_64" { "x64" } else { "aarch64" }
     if std.sys.Env.var("JAVA_HOME") is .None && s.managed_jdk()?.is_empty() {
         let asked: Result<std.json.Value, Failed> = try got("${std.sys.Env.var("AGENT_JDK_RELEASES") ?? "https://api.adoptium.net/v3/assets/latest/25/hotspot"}?image_type=jdk&os=$os&architecture=$arch")
-        let kits = match asked { .Ok(kits) => kits, .Err(e) => fail Failed { why: "${e.why}. Install a JDK 21 or newer yourself and set JAVA_HOME to it; Ghidra is then fetched alone" } }
+        let kits = match asked { .Ok(kits) => kits, .Err(e) => fail Failed { why: "${e.why}. Install JDK 25 yourself and set JAVA_HOME to it; Ghidra is then fetched alone" } }
         let kit = kits.at(0) ?? fail Failed { why: "there is no Java kit for $os on $arch" }
         unpacked(text_at(dig(kit, ["binary", "package"]), "link"), text_at(dig(kit, ["binary", "package"]), "checksum"), folder)?
     }

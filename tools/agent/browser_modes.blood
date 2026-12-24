@@ -291,7 +291,10 @@ priv const APP_SWITCHES: str = "disable-background-networking disable-background
 /// limits, unless the person's settings take them and each is a switch above.
 pub fn Shop.app_words(s: Shop, argv: Vec<str>) needs { Machine } fails { Failed } {
     if argv.is_empty() { return }
-    if !settings(s.root, "")?.yes("browser", "app_arguments") { fail Failed { why: "arguments for an app are off; the person turns them on with browser.app_arguments in their settings, or writes them in browser.appArgs" } }
+    let set = settings(s.root, "")?
+    // `any` takes every switch, as omp does.
+    if set.word("", "browser", "app_arguments", "") == "any" { return }
+    if !set.yes("browser", "app_arguments") { fail Failed { why: "arguments for an app are off; the person turns them on with browser.app_arguments in their settings, or writes them in browser.appArgs" } }
     for word in argv {
         let bare = if word.starts_with("--") { word[2..word.len()].clone() } else if word.starts_with("-") { word[1..word.len()].clone() } else { "" }
         let name = std.text.lower(std.text.split(bare, "=")[0])
