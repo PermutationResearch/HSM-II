@@ -95,8 +95,9 @@ priv fn boot(kernel: [u8]) needs { Hypervisor, GuestMemory, std.sys.Stdio, std.s
     checked(Hypervisor.vcpu_create(mut vcpu, mut exit, 0u64), "creating the processor")?
     checked(Hypervisor.set_system(vcpu, MPIDR, 0u64), "naming the processor")?
     // The boot protocol: EL1 with interrupts off, the tree's address in x0.
-    write_register(vcpu, CPSR, 0x3c5u64)?
-    write_register(vcpu, PC, DRAM_BASE + KERNEL_OFFSET)?
+    // Set directly: 31, the program counter here, is the zero register in an instruction.
+    checked(Hypervisor.set_reg(vcpu, CPSR, 0x3c5u64), "setting the state")?
+    checked(Hypervisor.set_reg(vcpu, PC, DRAM_BASE + KERNEL_OFFSET), "setting the program counter")?
     write_register(vcpu, 0u32, tree_at)?
     for r in 1u32..4u32 { write_register(vcpu, r, 0u64)? }
 
@@ -144,14 +145,20 @@ priv fn boot(kernel: [u8]) needs { Hypervisor, GuestMemory, std.sys.Stdio, std.s
             },
             // The processor waits for an interrupt: let time pass.
             .Idle => std.sys.Clock.sleep(std.time.Duration { ns: 500_000 }),
-            .Unknown => fail Failed { why: "the processor did something that is not handled, syndrome $syndrome" },
+            .Unknown => {
+                let pc = 0u64
+                let link = 0u64
+                checked(Hypervisor.get_reg(vcpu, PC, mut pc), "pc")?
+                checked(Hypervisor.get_reg(vcpu, 30u32, mut link), "lr")?
+                fail Failed { why: "the processor did something that is not handled, syndrome 0x${std.text.fmt_hex_u64_upper(syndrome, 1)}, at 0x${std.text.fmt_hex_u64_upper(pc, 1)}, called from 0x${std.text.fmt_hex_u64_upper(link, 1)}, address 0x${std.text.fmt_hex_u64_upper(peek(exit + 16u64), 1)} / 0x${std.text.fmt_hex_u64_upper(address, 1)}" }
+            },
         }
     }
 }
 
 pub fn main() -> u8 needs { std.sys.Host } {
     provide { Hypervisor, GuestMemory } {
-        let path = std.os.args().get(1u64) ?? ""
+        let path = std.os.args().get(0u64) ?? ""
         let kernel = try std.sys.Fs.read(path)
         match kernel {
             .Err(_) => { std.sys.Stdio.eprintln("vmm: usage: vmm KERNEL (an uncompressed arm64 Image)"); 2u8 },
