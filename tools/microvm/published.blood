@@ -18,6 +18,12 @@ priv fn unpacked(words: Vec<str>) needs { std.sys.Process } fails { Refused, std
 /// A snapshot without the memory: what is on a machine's own disk, as an image.
 /// Machines start afresh from it, and it can be published.
 pub fn snapshot_disk(name: str, as_name: str, me: str) needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
+    if exec(name, Order { words: ["\x01sync"], user: "root", folder: "/" }, false, 60u32, me)? != 0u8 { fail Refused { why: "the machine's disk could not be written" } }
+    disk_to_image(name, as_name)?
+}
+
+/// An image made of the disk of a machine, which has written out what it holds.
+pub fn disk_to_image(name: str, as_name: str) needs { Stay } fails { Refused, std.sys.IoError } {
     let dir = named(machines(), name)?
     let k = kind_in(dir) ?? fail Refused { why: "there is no machine $name" }
     if !k.own_disk { fail Refused { why: "$name has no disk of its own to keep" } }
@@ -27,7 +33,7 @@ pub fn snapshot_disk(name: str, as_name: str, me: str) needs { Stay, std.sys.Tty
     defer { let _ = try std.sys.Fs.remove_tree(work) }
     let whole = std.path.join(work, "image")
     std.sys.Fs.create_dir_mode(whole, 448)?
-    keep_disk(name, std.path.join(whole, "disk"), me)?
+    copy_disk(name, std.path.join(whole, "disk"))?
     let image = Image { of: "the disk of $name", key: "${std.sys.Clock.wall().ns}", env: k.env.clone(), folder: k.place.clone(), user: k.user.clone(), entry: [], command: k.command.clone(), uefi: k.uefi }
     std.sys.Fs.write_atomic(std.path.join(whole, "about.json"), std.bytes.of_str(std.json.encode(image)))?
     // A team's stays its own.

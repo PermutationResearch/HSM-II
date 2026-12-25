@@ -21,7 +21,7 @@ pub struct Job {
 pub struct Doing { pub waited_for: u64 = 0, pub jobs: Vec<Job> = [] }
 
 /// Someone on a line. `channel` is 0 until they have a command.
-priv struct Peer { line: i32, box: Inbox, out: Queue, channel: u8 = 0, quiet: bool = false, about: str = "", held: bool = false, gone: bool = false, leaving: bool = false, control: bool = false, id: u64 = 0u64 }
+priv struct Peer { line: i32, box: Inbox, out: Queue, channel: u8 = 0, quiet: bool = false, about: str = "", held: bool = false, gone: bool = false, leaving: bool = false, control: bool = false, id: u64 = 0u64, keep_as: str = "" }
 
 priv struct Held { name: str, dir: str, kind: Kind, line: i32 }
 
@@ -290,6 +290,15 @@ priv fn attend(h: Held, door: std.os.Fd, control: std.os.Fd, mut from_guest: Inb
                 continue
             }
             if who_has(peers.view_of(), f.channel) is .Some(i) {
+                if !peers[i].keep_as.is_empty() {
+                    if f.kind == EXIT {
+                        let why = kept_disk(h.name, peers[i].keep_as, f.body.len() == 1u64 && f.body[0] == 0u8)
+                        say_to(mut peers[i], if why.is_empty() { READY } else { REFUSAL }, std.bytes.of_str(why))
+                        peers[i].keep_as = ""
+                        peers[i].channel = 0u8
+                    }
+                    continue
+                }
                 say_to(mut peers[i], f.kind, f.body.view_of())
                 if f.kind == EXIT { peers[i].leaving = !peers[i].control; peers[i].channel = 0u8; if h.kind.once && !peers[i].quiet { over = true } }
                 continue
@@ -317,11 +326,15 @@ priv fn attend(h: Held, door: std.os.Fd, control: std.os.Fd, mut from_guest: Inb
                 if !peers[i].control { next = next_frame(mut peers[i].box) } else if peers[i].channel == 0u8 {
                     // One request at a time; `metrics` waits for the machine.
                     let text = next_line(mut peers[i].box) ?? break
-                    let r = control_request(h.dir, h.kind, since, text)
+                    let r = control_request(h.name, h.dir, h.kind, since, text)
                     peers[i].id = r.id
                     peers[i].about = ""
                     peers[i].out.bytes.push_bytes(std.bytes.of_str(r.out))
-                    if r.asked is .Frame { kind, body } { next = .Some(Frame { kind, channel: 0u8, body: body.clone() }) } else { continue }
+                    if r.asked is .Frame { kind, body } { next = .Some(Frame { kind, channel: 0u8, body: body.clone() }) } else if r.asked is .Disk { name: as_name } {
+                        // The guest writes out what it holds, and the disk is copied when it has.
+                        peers[i].keep_as = as_name.clone()
+                        next = .Some(Frame { kind: RUN, channel: 0u8, body: order_bytes(Order { words: ["\x01sync"], folder: "/", user: "root", quiet: true }) })
+                    } else { continue }
                 }
                 let f = next ?? break
                 let c = peers[i].channel
@@ -530,6 +543,15 @@ priv fn saved(h: Held, d: Doing, snapshot: str) -> Option<str> needs { Stay } {
     try { keep_state(h, d, snapshot)?; .None } catch {
         Refused { why } => .Some(why.clone()),
         std.sys.IoError { kind, path } => .Some("$path: ${kind.message()}"),
+    }
+}
+
+/// Keeps a disk that has been written out, and says what went wrong.
+priv fn kept_disk(name: str, as_name: str, synced: bool) -> str needs { Stay } {
+    if !synced { return "the machine's disk could not be written" }
+    try { disk_to_image(name, as_name)?; "" } catch {
+        Refused { why } => why.clone(),
+        std.sys.IoError { kind, path } => "$path: ${kind.message()}",
     }
 }
 

@@ -990,6 +990,22 @@ await step("the control socket, and an owner's lease", async () => {
   const [snapped] = control(one.sandboxId, ask(7, "snapshot", { name: "from-control" }));
   assert.deepEqual(snapped, { id: 7, ok: true, result: {} });
   cli("forget", "from-control");
+  await one.commands.run("echo on-disk >/var/tmp/marker");
+  const [kept] = control(one.sandboxId, ask(11, "disk_snapshot", { name: "disk-from-control" }));
+  assert.deepEqual(kept, { id: 11, ok: true, result: {} });
+  const images = cli("images", "--json");
+  assert.ok(images.includes("disk-from-control"), images);
+  cli("images", "--remove", "disk-from-control");
+  const [ruled, unruly] = control(
+    one.sandboxId,
+    ask(12, "set_net_policy", { policy: { denyOut: ["0.0.0.0/0"], allowOut: ["192.0.2.1"] } }),
+    ask(13, "set_net_policy", { policy: "open" }),
+  );
+  assert.deepEqual(ruled, { id: 12, ok: true, result: {} });
+  assert.equal(unruly.error.code, "bad_request");
+  const shown = await api("GET", `/sandboxes/${one.sandboxId}`, user);
+  assert.deepEqual(shown.json.network.denyOut, ["0.0.0.0/0"]);
+  assert.deepEqual(shown.json.network.allowOut, ["192.0.2.1/32"]);
   const [paused] = control(one.sandboxId, ask(8, "pause"));
   assert.equal(paused.ok, true);
   assert.equal((await api("GET", `/sandboxes/${one.sandboxId}`, user)).json.state, "paused");
@@ -1627,7 +1643,22 @@ await step("a service is waited for as vibemon waits for it", async () => {
   const unasked = await served("unasked", "sleep 100", "");
   assert.equal(unasked.status, "ready", JSON.stringify(unasked));
   assert.ok(Date.now() - before >= 20_000);
-  for (const name of ["daemon", "broken", "unasked"]) await api("DELETE", `/templates/${name}`);
+  // Without the memory in which it was going, the service is started again.
+  const kept = await served("kept", "echo up >>/tmp/started", "test -e /tmp/started");
+  assert.equal(kept.status, "ready", JSON.stringify(kept));
+  const marks = () => Number(execSync("sudo sh -c 'wc -l </tmp/started'", { encoding: "utf8" }));
+  cli("forget", "kept");
+  execSync("sudo rm -f /tmp/started");
+  const cold = await Sandbox.create("kept", { timeoutMs: 60_000 });
+  assert.equal(marks(), 1);
+  const at = `/sandboxes/${cold.sandboxId}`;
+  assert.equal((await api("POST", `${at}/pause`, user, { memory: false })).status, 204);
+  await api("POST", `${at}/resume`, user, { timeout: 60 });
+  assert.equal(marks(), 2);
+  await cold.kill();
+  for (const name of ["daemon", "broken", "unasked", "kept"]) {
+    await api("DELETE", `/templates/${name}`);
+  }
 });
 
 await step("each try at a webhook is a delivery, listed and counted as vibemon does", async () => {

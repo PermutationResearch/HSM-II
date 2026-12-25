@@ -224,8 +224,9 @@ away, so the machine stands still for a moment.
 A machine that runs also has a socket, `ctl` in its folder under
 `MICROVM_HOME`, which only its owner may open. It takes one JSON request a line,
 `{"id":1,"method":"ping","params":{}}`: `ping`, `info`, `metrics`, `pause`,
-`snapshot` with `name`, `quit`, `extend` with `secs`, and `rearm_owner_lease`
-with `secs`, which is `microvm lease`. A paused machine has no socket, so
+`snapshot` and `disk_snapshot` with `name`, `set_net_policy` with `policy` (the
+rules that `PUT /sandboxes/{id}/network` takes), `quit`, `extend` with `secs`,
+and `rearm_owner_lease` with `secs`, which is `microvm lease`. A paused machine has no socket, so
 `resume` only says that one runs.
 
 A webhook gets each event as JSON, three times at most until it answers 2xx.

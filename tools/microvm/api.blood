@@ -102,7 +102,7 @@ priv fn told_rules(dir: str) -> Option<Policy> needs { std.sys.Env, std.sys.Fs }
 }
 
 /// New rules for a sandbox that has some: they hold from its next connection on.
-priv fn change_rules(id: str, n: Network, me: str) needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+priv fn change_rules(id: str, n: Network) needs { Stay } fails { Wrong, Refused, std.sys.IoError } {
     let dir = named(machines(), id)?
     let k = kind_in(dir) ?? fail unknown(id)
     if !k.mac.is_empty() {
@@ -655,6 +655,10 @@ priv fn create(s: Server, mut c: Conn, r: Request) -> Reply needs { Serving } fa
     }
     let id = new_id("sbx")
     begin_with(id, k, life, s.me)?
+    // Without a snapshot nothing of the template's service is going yet.
+    let service = std.path.join(std.path.join(images(), snapshot ?? image ?? ""), "service.json")
+    if there(service) { std.sys.Fs.write_atomic(std.path.join(std.path.join(machines(), id), "service.json"), std.sys.Fs.read(service)?)? }
+    if snapshot is .None { start_again(id, s.me)? }
     note_spawn(snapshot ?? image ?? "")
     if !once.is_empty() { std.sys.Fs.write_atomic(kept, std.bytes.of_str("$asked $id ${if public { "open" } else { "closed" }}"))? }
     done = true
@@ -686,7 +690,11 @@ priv fn wake_sandbox(id: str, seconds: u64, memory: bool, me: str) -> bool needs
         std.sys.Fs.remove(saved)?
     }
     note_life(dir, life)?
-    woken(id, me)?
+    let cold = there(std.path.join(dir, "cold"))
+    let started = woken(id, me)?
+    // Woken from its disk alone, it starts its service again.
+    if cold { start_again(id, me)? }
+    started
 }
 
 /// A running sandbox that is to live longer; never shorter than it would.
@@ -746,7 +754,7 @@ priv fn sandbox_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Repl
     if r.method == "PUT" && what == "network" {
         let n: Network = read_json(mut c)?
         awake(l)?
-        change_rules(id, n, s.me)?
+        change_rules(id, n)?
         return empty_reply(204u16)
     }
     if !post { fail missing("there is no such address") }
