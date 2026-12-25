@@ -72,7 +72,7 @@ the cost.
 | Alt-E                   | In `/resume`, show the chats forked from this one                                                                           |
 | Ctrl-V, Ctrl-G          | The picture on the clipboard; the question in your editor                                                                   |
 | `/plan`, `/go`          | Look and plan with the files locked, then carry it out                                                                      |
-| `/goal WHAT -- COMMAND` | Keeps working until the command succeeds                                                                                    |
+| `/goal WHAT -- COMMAND` | Keeps working until the command succeeds; `/goal pause`, `resume`, `budget TOKENS\|off`                                     |
 | `/back 2`, `/tree`      | Goes on from before question 2 in a copy; goes to any point, in any branch                                                  |
 | `/compact`, `/handoff`  | Sums up what was said; a new chat that starts from a summary                                                                |
 | `/shell`, `/dictate`    | A shell with the limits the model has; speech, put into the line; `chat.dictate` names a program that does all of it        |
@@ -1060,6 +1060,15 @@ Both also have omp's `RpcClient` names (`setModel` or `set_model`, `getState`,
 `compact`, `switchSession` and so on). The wire beneath is our own; a program
 written for omp uses `--mode rpc`, below.
 
+[client/sdk](client/sdk/index.ts) has the names of omp's SDK
+(`createAgentSession`, `session.subscribe` and `prompt`, `SessionManager`,
+`Settings`, `ModelRegistry`), so an example of omp's `sdk.md` runs with only the
+package's name changed. It runs our program as a child, one for each session
+(`AGENT_PROGRAM`, else `agent` from PATH), over `--mode rpc`, whose frames are
+its events. Objects are not shared with that program: tools of your own are
+lent to it, extensions are named by their files, and what would need leave is
+turned down.
+
 Beneath them is our own protocol, `agent chat --json` (or `--mode json`). It takes `{"say": "..."}` a line and prints
 events: `text`, `thought`, `tool`, `result`, `note`, `question`, `done`. While it
 works, `{"steer": "..."}` and `{"stop": true}` count, and `{"id": ID, "answer":
@@ -1107,7 +1116,7 @@ Where it differs from omp, because this agent works differently:
   not omp's.
 - `get_state` has no system prompt or tool list, and its counts of tokens are
   those of the context. Subagents send `subagent_lifecycle` frames only.
-- A goal has no token budget and is not paused. `login` covers the makers' own
+- `login` covers the makers' own
   sign-ins; a key is typed in a terminal. `predict_word` answers nothing. Live
   voice and dictation frames are not served.
 

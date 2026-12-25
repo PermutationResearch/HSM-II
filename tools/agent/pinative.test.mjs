@@ -232,3 +232,15 @@ test("gateway check --strict also asks each key for a completion", async (t) => 
   assert.equal(up(bad).completion, "failed");
   assert.match(up(bad).error, /429: used up/u);
 });
+
+// omp keeps a connection idle for 255 s. We cut none while a model is still at
+// work; this holds one past the 30 s we give a request that is being sent.
+test("the gateway waits for a model that says nothing for a while", async (t) => {
+  const g = await far(t, [{ say: "at last", later: ["."], wait: 35_000 }]);
+  const r = await g.ask("/v1/chat/completions", {
+    model: "up/m",
+    messages: [{ role: "user", content: "think" }],
+  });
+  assert.equal(r.status, 200, r.text);
+  assert.match(r.json.choices[0].message.content, /at last\./u);
+});
