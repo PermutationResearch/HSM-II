@@ -544,6 +544,10 @@ The tools have the settings of omp, under its names, such as
   states: `drain` (with `timeout`), `status`, `results`, `failed`, `cancel`,
   `close` and `attach`. They are judged one after another, and a batch ends
   with its kernel.
+- `async.widgets` (off unless set, as it asks a model): once a job has run 15
+  seconds, the `widget` role (else `smol`) writes patterns that turn its output
+  into figures, shown under `/jobs` and above the line you type. The patterns
+  only read the output. At most three requests for each job.
 - A cell still running after 60 seconds, with a `timeout` above that or none,
   goes on as its job: `wait`, or `job` with `wait`, gets its result, and the
   tools it calls are answered then.
@@ -1493,6 +1497,7 @@ switch, as omp does. `react_tree`, `react_inspect`, `react_suspense` and
 
 Your own Chrome, without a debugging port: `agent browser-relay install` writes
 an extension with a new token and says how to load it; set `browser.relay`;
+`browser-relay sync` writes its files again after an update, and
 `browser-relay chill` restarts that browser without its debugging warning. The
 model then uses `app: "relay"`, you say yes in that chat, and the network is
 `all`. The extension talks to a server on this computer that the tool starts.

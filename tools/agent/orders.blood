@@ -364,6 +364,7 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
             let all = t.shop.jobs()
             if all.is_empty() { v.say("${DIM}none$OFF\n")? }
             for j in all { v.say("${plain(j)}\n")? }
+            for row in t.shop.widget_rows() { v.say("$row\n")? }
         },
         "/crew" => {
             let at = std.text.find(rest, " ") ?? rest.len()

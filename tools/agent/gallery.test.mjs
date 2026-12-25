@@ -45,7 +45,10 @@ test("gallery draws each tool in each state, narrowed, plain or pictured", async
   }
   assert.ok(all.includes("── segment · context_pct\n"));
   const box = (await agent("gallery", "--composer", "box", "--plain", "-w", "100")).stdout;
-  assert.match(box, /^── composer · box\n╭─ [^\n]*gallery-model \(high\)[^\n]*─╮\n│› Ask anything/);
+  assert.match(
+    box,
+    /^── composer · box\n╭─ [^\n]*gallery-model \(high\)[^\n]*─╮\n╰─ Ask anything[^\n]*─╯/,
+  );
   assert.ok(!box.includes("── segment") && !box.includes("· success"));
   const segment = (await agent("gallery", "--segment", "token_total", "--plain")).stdout;
   assert.equal(segment, "── segment · token_total\n15.5k\n");

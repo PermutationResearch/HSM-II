@@ -57,13 +57,32 @@ pub struct Export {
     /// come, and the file those that had one are kept in; empty for none.
     pub dropped: Map<str, bool>
     pub dropped_file: str
+    /// Served to another machine, or a VM, which sees no file named as a secret
+    /// and can make none.
+    pub apart: bool
 }
 
 pub fn Export.empty(name: str, upper: str, store: str) -> Export {
-    Export { name: name.clone(), read_only: false, upper: upper.clone(), store: store.clone(), tree: Map.new(), kids: Map.new(), gone: Map.new(), gone_file: "", linked: false, borrowed: [], rules: [], paths: [""], ids: Map.new(), aliases: Map.new(), fresh: [], kept: Map.new(), dropped: Map.new(), dropped_file: "" }
+    Export { name: name.clone(), read_only: false, upper: upper.clone(), store: store.clone(), tree: Map.new(), kids: Map.new(), gone: Map.new(), gone_file: "", linked: false, borrowed: [], rules: [], paths: [""], ids: Map.new(), aliases: Map.new(), fresh: [], kept: Map.new(), dropped: Map.new(), dropped_file: "", apart: false }
 }
 
 pub fn Export.closed(e: Export) -> bool { e.read_only || e.upper.is_empty() }
+
+/// What a ticket or a kept export says of it: `far:`, `ro:`, then the name.
+pub fn Export.said(e: Export) -> str { "${if e.apart { "far:" } else { "" }}${if e.read_only { "ro:" } else { "" }}${e.name}" }
+
+/// The other way: the name, whether it takes no changes, and whether it is apart.
+pub fn asked_for(said: str) -> (str, bool, bool) {
+    let apart = said.starts_with("far:")
+    let rest: str = if apart { said[4..said.len()].clone() } else { said.clone() }
+    let read_only = rest.starts_with("ro:")
+    let name: str = if read_only { rest[3..rest.len()].clone() } else { rest.clone() }
+    (name, read_only, apart)
+}
+
+/// Whether `path` is kept from where this export is served. Git's own folder is
+/// left whole: a branch may be called anything.
+priv fn Export.withheld(e: Export, path: str, dir: bool) -> bool { e.apart && !path.starts_with(".git/") && secret_at(path, dir) }
 
 pub fn join(dir: str, name: str) -> str { if dir.is_empty() { name.clone() } else if name.is_empty() { dir.clone() } else { "$dir/$name" } }
 
@@ -150,6 +169,12 @@ pub fn Export.lent(e: Export, path: str) -> Option<Node> needs { Disk } {
 }
 
 pub fn Export.find(e: Export, path: str) -> Option<Node> needs { Disk } {
+    let found = e.held(path) ?? return .None
+    if e.withheld(path, found.kind == DIR) { return .None }
+    .Some(found.clone())
+}
+
+priv fn Export.held(e: Export, path: str) -> Option<Node> needs { Disk } {
     if !e.upper.is_empty() && on_disk(join(e.upper, path), true) is .Some(n) { return .Some(n.clone()) }
     if path.is_empty() { return .Some(Node { kind: DIR, mode: 493, size: 0, mtime: 0, ctime: 0, disk: "", oid: "", own: false }) }
     if e.source(path).is_some() { return e.lent(path) }
@@ -203,6 +228,7 @@ pub fn Export.all_names(e: Export, dir: str) -> Vec<str> needs { Disk } {
         add_listed(at.0, mut held, mut seen)
         for name in held { if e.lent(join(dir, name)).is_some() { out.push(name.clone()) } }
     }
+    out = [name.clone() for name in out if !e.apart || e.find(join(dir, name)).is_some()]
     out.sort()
     out
 }

@@ -12,9 +12,6 @@ namespace agent
 pub struct StartFlag { pub on: str, pub flag: str, pub short: str = "", pub value: str = "", pub help: str, pub act: str = "" }
 
 const START_FLAGS: [StartFlag; 130] = [
-    StartFlag { on: "shell", flag: "--timeout", short: "-t", value: "MS", help: "Stop each command after this long" },
-    StartFlag { on: "search", flag: "--model", value: "MODEL", help: "The model of the provider that answers with one" },
-    StartFlag { on: "say", flag: "--model", value: "PROVIDER/MODEL", help: "The model that speaks" },
     StartFlag { on: "chat ask run render-system", flag: "--print", short: "-p", value: "", help: "Ask the last word, print the answer and leave", act: "" },
     StartFlag { on: "chat ask run render-system", flag: "--continue", short: "-c", value: "", help: "Go on with the latest chat", act: "as:--resume=last" },
     StartFlag { on: "chat ask run render-system", flag: "--resume", short: "-r", value: "[ID]", help: "Go on with a chat; with none named, ask which", act: "as:--resume" },
@@ -142,6 +139,9 @@ const START_FLAGS: [StartFlag; 130] = [
     StartFlag { on: "chat", flag: "--task-depth", value: "N", help: "Count as a helper this many levels down (a program's own sessions)" },
     StartFlag { on: "chat", flag: "--parent-task-prefix", value: "NAME", help: "Begin the names of its helpers with this" },
     StartFlag { on: "chat", flag: "--no-bind-process-state", help: "Every session is a process of its own: changes nothing" },
+    StartFlag { on: "shell", flag: "--timeout", short: "-t", value: "MS", help: "Stop each command after this long" },
+    StartFlag { on: "search", flag: "--model", value: "MODEL", help: "The model of the provider that answers with one" },
+    StartFlag { on: "say", flag: "--model", value: "PROVIDER/MODEL", help: "The model that speaks" },
 ]
 
 /// The flag of `command` that a word names, by its long or short name.

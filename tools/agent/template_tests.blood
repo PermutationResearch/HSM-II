@@ -132,4 +132,3 @@ test "what cannot be read is an error with the line 9" {
 test "what cannot be read is an error with the line 10" {
     assert template_refuses("{{ {} | join }}", "join expects an array")
 }
-
