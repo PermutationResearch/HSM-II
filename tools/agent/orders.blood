@@ -16,7 +16,7 @@ priv const ORDERS: [(str, str); 93] = [
     ("/cleanse", "mend all that the project's checks report"),
     ("/compress", "shorten a file of instructions without losing a rule"),
     ("/rename", "the same as /title"),
-    ("/goal", "keep working until this is reached; after ` -- `, a command that proves it"),
+    ("/goal", "keep working until this is reached; after ` -- `, a command that proves it; also pause, resume, budget N"),
     ("/loop", "ask the same N times: /loop 5 QUESTION"),
     ("/every", "ask again every N minutes while the chat is open; /every off"),
     ("/btw", "ask something beside the talk, which keeps no trace of it"),
@@ -149,8 +149,7 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
                 v.say("${DIM}/back NUMBER copies the chat from before that question. Files stay as they are.$OFF\n")?
                 return .Stay
             }
-            let name = try { chat_before(t.name, std.num.parse_u64(rest) ?? 0)? } catch { Failed { why } => fail Failed { why }, std.sys.IoError { kind, path } => fail Failed { why: "$path: ${kind.message()}" } }
-            return .Go { way: Way { name } }
+            return .Go { way: t.go_before(rest, mut v)? }
         },
         "/title" | "/rename" | "/name" => { if rest.is_empty() { v.say("${plain(title_of(t.name))}\n")? } else { t.kept.title = one_line(rest, 80); t.kept.named = false; t.settle()?; tell("clear", "", false); Addons.note("bar_sent", "") } },
         "/pin" => { t.kept.pinned = !t.kept.pinned; t.settle()?; v.say("$DIM${if t.kept.pinned { "pinned" } else { "no longer pinned" }}$OFF\n")? },
@@ -288,6 +287,7 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
         },
         "/goal" => {
             if !memory_yes(t.set, "goal", "enabled") { fail Failed { why: "goals are turned off (goal.enabled)" } }
+            let .Some(rest) = t.goal_words(rest, mut v)? else { return .Stay }
             if rest.is_empty() || rest == "off" { v.say("$DIM${if t.goal.is_empty() { "no goal" } else { "goal dropped: ${plain(t.goal)}" }}$OFF\n")?; t.goal = ""; t.ext_goal()?; return .Stay }
             let at = std.text.find(rest, " -- ") ?? rest.len()
             t.goal = std.text.trim(rest[0..at])

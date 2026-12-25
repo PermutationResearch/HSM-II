@@ -257,6 +257,8 @@ priv fn Shop.walls(s: Shop, home: str, terminal: bool, shut: [str]) -> Vec<str> 
     }
     // Only there to be seen if the work is in the home folder itself.
     if std.sys.Fs.exists(secrets_folder()) ?? false { out.push("--tmpfs"); out.push(secrets_folder()) }
+    // Nor the words that open the holders of language servers.
+    if std.sys.Fs.exists(desk_of("lsp-shared")) ?? false { out.push("--tmpfs"); out.push(desk_of("lsp-shared")) }
     // A device mounted like this cannot be opened, moved or removed.
     let places = changing.clone()
     if s.looking { places.push(s.root.clone()) }
@@ -308,6 +310,9 @@ pub fn Shop.confined(s: Shop, words: [str], terminal: bool) -> std.sys.Command n
         all.push("/usr/bin/bwrap")
         for a in s.walls(home, terminal, shut) { all.push(a.clone()) }
     } else {
+        // Nor the words that open the holders of language servers.
+        let records = std.sys.Fs.resolve(desk_of("lsp-shared")) ?? ""
+        if !records.is_empty() { shut.push(records) }
         let caches = named_folders("AGENT_SHOP_ALSO")
         for a in ["/usr/bin/sandbox-exec", "-p", "${rules(s.network, s.looking, s.also.len(), shut.len(), caches.len())}${s.browser_ports_shut()}", "-D", "ROOT=${s.root}", "-D", "SCRATCH=${s.scratch}", "-D", "HOME=$home"] { all.push(a.clone()) }
         for k in 0..s.also.len() { all.push("-D"); all.push("ALSO$k=${s.also[k]}") }

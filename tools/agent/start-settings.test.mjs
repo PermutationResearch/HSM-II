@@ -43,35 +43,33 @@ const config = (l, more) => {
   writeFileSync(join(l.env.AGENT_CONFIG, "config.json"), JSON.stringify(more));
 };
 
-test(
-  "auth.encrypt seals the file store under a key of the keyring",
-  { skip: process.platform !== "linux" },
-  async (t) => {
-    const l = await lab(t);
-    delete l.env.AGENT_KEYCHAIN;
-    delete l.env.AGENT_API_KEY;
-    l.env.HOME = join(l.root, "home");
-    mkdirSync(l.env.HOME);
-    const ring = join(l.root, "ring");
-    standIn(l, "secret-tool", `if [ "$1" = store ]; then cat > ${ring}; else cat ${ring}; fi`);
-    const keys = { credentials: [{ host: "far.test", account: "", key: "sk-very-secret" }] };
-    const store = () => {
-      const folder = join(l.env.HOME, ".local/share/agent/secrets");
-      return readdirSync(folder).map((f) => readFileSync(join(folder, f), "utf8"));
-    };
-    config(l, { auth: { encrypt: true }, providers: { far: { url: "https://far.test/v1" } } });
-    const kept = await run(l.env, ["auth", "import", "-"], JSON.stringify(keys));
-    assert.equal(kept.code, 0, kept.err);
-    assert.match(store()[0], /^sealed:/);
-    assert.doesNotMatch(store()[0], /very-secret/);
-    assert.match(readFileSync(ring, "utf8"), /^[0-9a-f]{64}$/);
-    const used = await run(l.env, ["token", "far"]);
-    assert.equal(used.out, "sk-very-secret\n", used.err);
-    l.env.OMP_AUTH_ENCRYPT = "0";
-    await run(l.env, ["auth", "import", "-"], JSON.stringify(keys));
-    assert.match(store()[0], /very-secret/);
-  },
-);
+test("auth.encrypt seals the file store under a key of the keyring", async (t) => {
+  // Only Linux keeps logins in files; elsewhere this would reach the person's own keychain.
+  if (process.platform !== "linux") return t.skip("logins are not kept in files here");
+  const l = await lab(t);
+  delete l.env.AGENT_KEYCHAIN;
+  delete l.env.AGENT_API_KEY;
+  l.env.HOME = join(l.root, "home");
+  mkdirSync(l.env.HOME);
+  const ring = join(l.root, "ring");
+  standIn(l, "secret-tool", `if [ "$1" = store ]; then cat > ${ring}; else cat ${ring}; fi`);
+  const keys = { credentials: [{ host: "far.test", account: "", key: "sk-very-secret" }] };
+  const store = () => {
+    const folder = join(l.env.HOME, ".local/share/agent/secrets");
+    return readdirSync(folder).map((f) => readFileSync(join(folder, f), "utf8"));
+  };
+  config(l, { auth: { encrypt: true }, providers: { far: { url: "https://far.test/v1" } } });
+  const kept = await run(l.env, ["auth", "import", "-"], JSON.stringify(keys));
+  assert.equal(kept.code, 0, kept.err);
+  assert.match(store()[0], /^sealed:/);
+  assert.doesNotMatch(store()[0], /very-secret/);
+  assert.match(readFileSync(ring, "utf8"), /^[0-9a-f]{64}$/);
+  const used = await run(l.env, ["token", "far"]);
+  assert.equal(used.out, "sk-very-secret\n", used.err);
+  l.env.OMP_AUTH_ENCRYPT = "0";
+  await run(l.env, ["auth", "import", "-"], JSON.stringify(keys));
+  assert.match(store()[0], /very-secret/);
+});
 
 test("telemetry sends a span, metrics and a log without the words, only where OTEL_ says", async (t) => {
   const got = [];

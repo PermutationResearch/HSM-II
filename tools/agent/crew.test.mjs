@@ -79,8 +79,8 @@ async function crew(t, answer, config = {}) {
   return {
     ...l,
     chat,
-    screen,
     url0: url,
+    screen,
     asked,
     file,
     copies: () => readdirSync(join(l.root, "work")).filter((n) => !n.startsWith(".")),
@@ -542,3 +542,62 @@ test(
     );
   },
 );
+
+test("task schemaMode: strict fails what never fits, permissive says so", async (t) => {
+  for (const [schemaMode, said] of [
+    ["strict", /no answer that fits the schema: the answer is not JSON/],
+    ["permissive", /no numbers here\n\[warning: this answer does not fit the schema/],
+  ]) {
+    const outputSchema = { type: "object", required: ["n"] };
+    const l = await crew(t, (who, body) => {
+      const n = rounds(body);
+      if (who !== "main") return "no numbers here";
+      if (n === 0)
+        return [
+          [
+            "task",
+            { context: "Count.", tasks: [{ name: "c", task: "one", outputSchema, schemaMode }] },
+          ],
+        ];
+      return n === 1 ? [["wait", {}]] : "Done.";
+    });
+    await l.chat("go\n");
+    assert.match(heard(l).at(-1), said);
+  }
+});
+
+test("eval.tools.enabled: a helper calls a tool that a cell defined", async (t) => {
+  for (const [language, code] of [
+    ["py", "@tool\ndef shout(word: str):\n    'Says it loudly.'\n    return word.upper()"],
+    [
+      "js",
+      "const shout = a => a.word.toUpperCase(); tool(shout, { description: 'Says it loudly.' }); 1",
+    ],
+  ]) {
+    const offered = [];
+    const l = await crew(
+      t,
+      (who, body) => {
+        const n = rounds(body);
+        if (who === "main") {
+          if (n === 0) return [["eval", { language, code }]];
+          if (n === 1)
+            return [
+              ["task", { context: "Shout.", tasks: [{ name: "s", task: "go", tools: ["shout"] }] }],
+            ];
+          return n === 2 ? [["wait", {}]] : "Done.";
+        }
+        offered.push(...body.tools.map((x) => x.function));
+        return n === 0 ? [["cell__shout", { word: "quiet" }]] : `heard ${last(body)}`;
+      },
+      { eval: { tools: { enabled: true } } },
+    );
+    await l.chat("go\n");
+    assert.equal(
+      offered.find((f) => f.name === "cell__shout").description,
+      "Says it loudly.",
+      language,
+    );
+    assert.match(heard(l).at(-1), /heard QUIET/, language);
+  }
+});

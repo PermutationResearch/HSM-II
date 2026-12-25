@@ -72,7 +72,7 @@ the cost.
 | Alt-E                   | In `/resume`, show the chats forked from this one                                                                           |
 | Ctrl-V, Ctrl-G          | The picture on the clipboard; the question in your editor                                                                   |
 | `/plan`, `/go`          | Look and plan with the files locked, then carry it out                                                                      |
-| `/goal WHAT -- COMMAND` | Keeps working until the command succeeds                                                                                    |
+| `/goal WHAT -- COMMAND` | Keeps working until the command succeeds; `/goal pause`, `resume`, `budget TOKENS\|off`                                     |
 | `/back 2`, `/tree`      | Goes on from before question 2 in a copy; goes to any point, in any branch                                                  |
 | `/compact`, `/handoff`  | Sums up what was said; a new chat that starts from a summary                                                                |
 | `/shell`, `/dictate`    | A shell with the limits the model has; speech, put into the line; `chat.dictate` names a program that does all of it        |
@@ -203,6 +203,7 @@ limit of a helper: limits on time and money stay.
 | Helpers' own checkouts | off        | on for writers   |
 | Memory                 | off        | plain memory on  |
 | Cache warming          | while idle | off              |
+| Tools as bash commands | on         | off              |
 | A tab inside cmux      | in cmux    | our Chrome       |
 
 With it, pictures are at most 3840x2400 as in omp, and 1280x896 for a Claude
@@ -214,25 +215,25 @@ system's, which does less than Chrome.
 A helper of `--engine local` works in the loop of a chat: it retries, falls back,
 sums up, and takes rules and advice as a chat does. `task` of `config.json`:
 
-| Key                                                                                                       | What it does                                                                                                |
-| --------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `steps`, `structured`                                                                                     | A call may give prompts to take one by one, or a JSON Schema the answer must fit                            |
-| `per_call_model`, `per_call_model_allow`                                                                  | A call may name PROVIDER/MODEL[:level]; a project can only narrow this                                      |
-| `enable_effort`, `max_effort`, `max_effort_by_model`, `cap_effort_at_parent`                              | How hard a helper thinks; never harder than the chat, unless that is turned off                             |
-| `max_recursion_depth`                                                                                     | Generations of helpers; 1                                                                                   |
-| `isolation_enabled`, `isolation_merge`, `isolation_commits`                                               | Writers in checkouts (on); `patch` or `branch`                                                              |
-| `pending_jobs`                                                                                            | `handoff`: jobs a helper leaves running go to the chat; `block`: it waits for them                          |
-| `enable_lsp`                                                                                              | `false` takes the language server from helpers                                                              |
-| `cross_instance`                                                                                          | `message` also writes to another chat, `chat:NAME` (off)                                                    |
-| `completion_probe`                                                                                        | Now and then a helper is asked how far it is, and `/crew` shows it; paid requests (off)                     |
-| `prompt_cache_fanout`                                                                                     | Of a batch, the first helper gets its first word before the others start                                    |
-| `speculative_launch`                                                                                      | A helper that only reads starts while its call is still coming (not under hooks, modules or an asking mode) |
-| `worker_threads`                                                                                          | Accepted; changes nothing, as each helper is a program of its own                                           |
-| `peer_messaging`                                                                                          | Helpers have `message`, to the chat or to each other                                                        |
-| `agent_idle_ttl_ms`, `max_idle_agents`                                                                    | How long a finished helper stays in memory (7 minutes), and how many (16)                                   |
-| `auto_parallel`, `agent_prewalk_auto`                                                                     | The model `judge` of `models` says which parts can go at once, or which work to hand over                   |
-| `agent_prewalk`, `prewalk`, `agent_advisor`, `agent_mcp`, `agent_account_pools`                           | By kind of helper (`task` for one of none)                                                                  |
-| `agent_service_tier_overrides`, `agent_compaction_threshold_overrides`, `agent_cache_retention_overrides` | The same                                                                                                    |
+| Key                                                                                                       | What it does                                                                                                                                              |
+| --------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `steps`, `structured`                                                                                     | A call may give prompts to take one by one, or a JSON Schema the answer must fit; with `schemaMode` it is checked, and `strict` fails one that never fits |
+| `per_call_model`, `per_call_model_allow`                                                                  | A call may name PROVIDER/MODEL[:level]; a project can only narrow this                                                                                    |
+| `enable_effort`, `max_effort`, `max_effort_by_model`, `cap_effort_at_parent`                              | How hard a helper thinks; never harder than the chat, unless that is turned off                                                                           |
+| `max_recursion_depth`                                                                                     | Generations of helpers; 1                                                                                                                                 |
+| `isolation_enabled`, `isolation_merge`, `isolation_commits`                                               | Writers in checkouts (on); `patch` or `branch`                                                                                                            |
+| `pending_jobs`                                                                                            | `handoff`: jobs a helper leaves running go to the chat; `block`: it waits for them                                                                        |
+| `enable_lsp`                                                                                              | `false` takes the language server from helpers                                                                                                            |
+| `cross_instance`                                                                                          | `message` also writes to another chat, `chat:NAME` (off)                                                                                                  |
+| `completion_probe`                                                                                        | Now and then a helper is asked how far it is, and `/crew` shows it; paid requests (off)                                                                   |
+| `prompt_cache_fanout`                                                                                     | Of a batch, the first helper gets its first word before the others start                                                                                  |
+| `speculative_launch`                                                                                      | A helper that only reads starts while its call is still coming (not under hooks, modules or an asking mode)                                               |
+| `worker_threads`                                                                                          | Accepted; changes nothing, as each helper is a program of its own                                                                                         |
+| `peer_messaging`                                                                                          | Helpers have `message`, to the chat or to each other                                                                                                      |
+| `agent_idle_ttl_ms`, `max_idle_agents`                                                                    | How long a finished helper stays in memory (7 minutes), and how many (16)                                                                                 |
+| `auto_parallel`, `agent_prewalk_auto`                                                                     | The model `judge` of `models` says which parts can go at once, or which work to hand over                                                                 |
+| `agent_prewalk`, `prewalk`, `agent_advisor`, `agent_mcp`, `agent_account_pools`                           | By kind of helper (`task` for one of none)                                                                                                                |
+| `agent_service_tier_overrides`, `agent_compaction_threshold_overrides`, `agent_cache_retention_overrides` | The same                                                                                                                                                  |
 
 A helper gets no MCP server unless `agent_mcp` names it, and only one that writes
 can use them.
@@ -490,7 +491,7 @@ The tools have the settings of omp, under its names, such as
   fields one after the other; an editor over ACP that shows forms gets the whole
   form at once.
 
-- `tools.commands` (off unless set; omp: on): tools that are used rarely are
+- `tools.commands` (off unless set or `defaults.set` is `omp`; omp: on): tools that are used rarely are
   commands of bash, with `NAME --help`, `NAME '{JSON}'` or `NAME --key value`,
   and only one line about each is sent with a request. `tools.commandDocs` is
   `catalog` (usual), `builtins` or `inline`; `tools.commandInline` names tools
@@ -508,6 +509,19 @@ The tools have the settings of omp, under its names, such as
   helper while there is room, then round robin to those there are. With
   `fresh_agents`, or `eval.workpool.freshAgents`, each item gets a new helper.
   Their answers come as any helper's do.
+- `eval.tools.enabled` (off): a cell defines tools, `@tool` on a function in
+  Python or `tool(fn, {description, parameters})` in JavaScript, and `task`,
+  `agent()` and `workpool()` name them in `tools`. A helper that may write calls
+  them as `cell__NAME`; they run in the cell's kernel, not in the helper.
+- In a cell, `completion(prompt, model, system, schema)` asks a model once,
+  with no tools: `model` is `smol`, `default` or `slow`; with a JSON `schema`
+  the answer comes as data. `judge(state, questions)` answers questions by id
+  of type `bool`, `choice` or `score` with `models.judge`, or the chat's model.
+- `shellCommandPrefix` (yours only): put before each command of the model as it
+  runs, such as `time`; approval sees the command without it.
+- `lsp.projectConfig` (on): the project's own `lsp.json`, those of its
+  `.claude`, `.agent` and `.omp` folders and its packs may name language
+  servers; off leaves yours. A project cannot set it.
 - `lsp.shared` (on): a language server is kept by a process of its own for ten
   minutes after its last chat, so the next chat finds it warm. One chat talks to
   it at a time; another starts its own. `lsp reload` stops it.
@@ -1060,7 +1074,7 @@ the picture; `suspend` does not hand over the terminal; and nothing reaches the
 line being typed (composer hooks). Keys a paste brings arrive one by one, with
 no `onPaste`.
 
-Not here: live voice. There is no cache warming, agent view, link scheme or todo
+There is no cache warming, agent view, link scheme or todo
 reminder, so their events never come, nor does `user_python`. Helpers and runs
 have no models to fall back on, so no `retry_fallback` events come from them.
 
@@ -1081,6 +1095,15 @@ Both also have omp's `RpcClient` names (`setModel` or `set_model`, `getState`,
 `compact`, `switchSession` and so on). The wire beneath is our own; a program
 written for omp uses `--mode rpc`, below.
 
+[client/sdk](client/sdk/index.ts) has the names of omp's SDK
+(`createAgentSession`, `session.subscribe` and `prompt`, `SessionManager`,
+`Settings`, `ModelRegistry`), so an example of omp's `sdk.md` runs with only the
+package's name changed. It runs our program as a child, one for each session
+(`AGENT_PROGRAM`, else `agent` from PATH), over `--mode rpc`, whose frames are
+its events. Objects are not shared with that program: tools of your own are
+lent to it, extensions are named by their files, and what would need leave is
+turned down.
+
 Beneath them is our own protocol, `agent chat --json` (or `--mode json`). It takes `{"say": "..."}` a line and prints
 events: `text`, `thought`, `tool`, `result`, `note`, `question`, `done`. While it
 works, `{"steer": "..."}` and `{"stop": true}` count, and `{"id": ID, "answer":
@@ -1100,6 +1123,10 @@ are off in plan mode unless they have `"looks": true`.
 `agent chat --acp` serves an editor that speaks the Agent
 Client Protocol. `agent ask --schema FILE` answers with JSON that fits the schema,
 asking up to three times.
+omp's `--output-schema` does the same for a `run` that passes its check and for a
+headless `chat -p`: only the JSON is written to standard output, and an answer
+that never fits ends with 4 (`--output-schema-mode permissive` takes it with a
+warning).
 
 It thinks with DeepSeek unless you say `--engine claude`, `codex` or `omp`. For
 DeepSeek or another server given with `--url`, store the key once, where only
@@ -1110,6 +1137,14 @@ your login can read it:
 `$DEEPSEEK_API_KEY` or `$AGENT_API_KEY` works as well. Only chats with Claude or
 a server can be forked. Codex and omp show their
 answer only when it is finished.
+
+A host of the RPC protocol that carries sound on a WebRTC connection of its own
+can hold a live call: `live_connect` with an `sdpOffer` (and `voice`,
+`instructions`) is answered with the `sdpAnswer`, `live_phase`,
+`live_transcript` and `live_end` frames follow, and what the voice asks to have
+done runs as a prompt of the session. `live_mute` only changes the phase told,
+since the sound is the host's; `live_start`, on this computer's microphone, is
+not served.
 
 ### omp's RPC protocol
 
@@ -1128,7 +1163,7 @@ Where it differs from omp, because this agent works differently:
   not omp's.
 - `get_state` has no system prompt or tool list, and its counts of tokens are
   those of the context. Subagents send `subagent_lifecycle` frames only.
-- A goal has no token budget and is not paused. `login` covers the makers' own
+- `login` covers the makers' own
   sign-ins; a key is typed in a terminal. `predict_word` answers nothing. Live
   voice and dictation frames are not served.
 
@@ -1142,8 +1177,15 @@ is one its maker documents, except Cursor's, seen only in a search; none was
 tried with a real account. Which folders are each program's own is our guess.
 
 `ask` and `run` take these engines too, and `ask --schema` holds their answer to
-the schema. In a run nobody is there to ask, so what the program asks leave for
-is given: it works in the copy, in the cage, with the network it needs.
+the schema. In a run nobody is there to ask, so the program is given only what our
+own agent may do there without asking: read and change files inside the copy, and
+run commands inside the cage (not the ones that throw work away, which our own
+shell tool refuses too). Everything else is refused: a path outside the copy, a
+fetch or any kind of action we do not know, a read or change that names no path,
+and every request if no cage can be set up here. `--approve changes` gives it only
+leave to read, `--approve always` none. The network is what you give the run: these
+programs need `--network all`, which the program and its commands then both have;
+it is not narrowed to the maker's own hosts.
 
 The program has its own loop, tools and model. It runs in our cage: it may write
 in the chat's folder and in its own settings folder, and cannot read `~/.ssh`,
@@ -1201,11 +1243,32 @@ shows them only with `--show`. In a chat,
 `/name`, `/reload`, `/sitrep [what]` and `/ultrafast`; a command file of your own
 with `side: true` is asked beside the talk.
 
+## The gallery
+
+`agent gallery [-t NAME] [-s STATE] [-w N] [-e] [--plain]` draws the card of a
+tool call in each of its states, with made-up input and the chat's own drawing.
+`--screenshot [-o FILE]` takes a picture of it with
+[VHS](https://github.com/charmbracelet/vhs), which must be on the PATH. omp's
+gallery also shows composer shapes and status-line segments; this one does not.
+
+## Counting tokens
+
+`agent toks FILE-OR-TEXT… [--json]` counts offline, as omp's `toks` does.
+`agent toks --fetch all` downloads the two vocabularies it knows, `o200k_base` and
+`cl100k_base`, from OpenAI's public address into the settings folder. omp also
+counts Claude's, Gemini's and jev's, which their makers do not publish, and Qwen's,
+DeepSeek's, Kimi's, GLM's, MiniMax's, Llama's and Gemma's, which we do not read
+yet. The counts have not been compared with the real vocabularies.
+
 ## The Git screen
 
 `agent git [REVISION] [-C DIR]` shows a repository's changes on the whole screen:
 the difference on the left, the files at the side (`t` groups them by folder),
-and a field to commit from. With a revision it shows that commit only. Space
+and a field to commit from. Code is in its language's colours. A picture that
+changed is told before and after, and drawn on kitty, Ghostty, WezTerm and iTerm2.
+The `…` beside "Stage All" takes a request in words, such as "only the tests",
+and the `judge` model picks the changes to stage. With a revision it shows that
+commit only. Space
 stages or unstages a file or folder; in the difference (Tab) `s` and `u` take the
 change at the cursor, the hunk in the hunk view (`v`, or `1` to `4`), or the lines
 marked with Shift-Up and Shift-Down. `x` twice discards them, Delete twice a file.
@@ -1291,7 +1354,12 @@ cannot set any of these.
 
 A confirm or prompt stays open until the model answers it. `run` runs a script
 that drives the tab with the same actions; it has `page` with puppeteer's common
-names (not `setRequestInterception`: use `route`) and `tab.frame(selector)`. With
+names and `tab.frame(selector)`. The
+direct helpers take omp's positional forms (`tab.click('#x')`, `tab.fill('#x', 'a')`,
+`tab.waitForUrl(/done/)`) beside named arguments. `page.on('request', fn)` hears
+the page's requests, and with `page.setRequestInterception(true)` the listener
+continues, aborts or answers each while the page waits; `continue` may not move a
+request to another origin. With
 `act.enabled` on and a judge named as `models.judge`, the browser also has `act`
 (say what you mean, such as the save button) and `expect` (a claim to check), and
 the desktop `act_on` and `expect`. Settings that last from call to call
@@ -1459,7 +1527,8 @@ drag along a path with keys held, paste text or HTML, keep pictures or a video o
 a while (`frames`), and record what the computer plays (`record_audio`, asked
 each time). A ring shows where it points, on X11 and on a Mac, and is not in its
 pictures there: it glides to the next place, pulses at a click, follows a drag
-and fades; `computer.agent_cursor false` takes it away.
+and fades; `computer.agent_cursor false` takes it away, and
+`tools.agentCursorStyle umbra` draws it dark in place of the bright `raster`.
 
 It can draw over a window without touching it: `canvas_basis`, then `canvas`
 to make and edit marks, `render_canvas` for a picture of them alone and
@@ -1770,7 +1839,8 @@ agent cannot change.
     agent sessions anonymize CHAT FILE   packed, without the names and keys we know of
     agent sessions share CHAT            a GitHub gist, after you have read it and typed yes
     agent sessions watch|say CHAT        follow an open chat from another terminal, or steer it
-    agent sessions record|play FILE      a whole chat in the terminal, with its timing
+    agent sessions record FILE           a whole chat in the terminal, with its timing
+    agent play [FILE] [-s N] [-i SECONDS]  show it again; space pauses, q quits
     agent sessions move|delete|clean     delete and clean do it only with --yes
 
 An unpacked chat keeps none of the rights it had: no network, no other folders,

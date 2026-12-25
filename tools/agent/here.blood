@@ -244,7 +244,3 @@ pub fn recorder(file: str, words: Vec<str>) -> Vec<str> {
     all
 }
 
-pub fn player(file: str) -> Vec<str> {
-    if std.os.linux() { return ["/usr/bin/scriptreplay", "--log-timing", "$file.times", "--log-out", file.clone()] }
-    ["/usr/bin/script", "-p", file.clone()]
-}

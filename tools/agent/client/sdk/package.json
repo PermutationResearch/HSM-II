@@ -1,0 +1,7 @@
+{
+  "name": "agent-sdk",
+  "version": "0.1.0",
+  "description": "omp's SDK names and events over our program, run as a child",
+  "type": "module",
+  "exports": "./index.ts"
+}

@@ -112,14 +112,14 @@ priv fn chats(w: Wish, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, screen: 
     while true {
         let t = open_talk(next)?
         let to = t.go_on(typed, View { screen, theme: theme_of(t.set), thoughts: t.set.yes("chat", "thoughts"), pace: spinner_pace(t.set)? }, mut input)?
-        if to.nowhere() { break }
+        if to.nowhere() { return to.code }
         next = Wish { restore: false, resume: to.name.clone(), model: "", think: "", first: to.first.clone(), draft: to.draft.clone(), dir: if to.dir.is_empty() { next.dir.clone() } else { to.dir.clone() }, ..w.clone() }
     }
     0
 }
 
 /// Where to go from a chat.
-pub struct Way { name: str = "", first: str = "", dir: str = "", draft: str = "" }
+pub struct Way { name: str = "", first: str = "", dir: str = "", draft: str = "", code: u8 = 0 }
 pub fn Way.nowhere(w: Way) -> bool { w.name.is_empty() && w.first.is_empty() && w.dir.is_empty() }
 
 /// A chat that is going on.
@@ -146,6 +146,10 @@ pub struct Talk {
     /// The tokens of the chat when the goal was set.
     goal_from: u64 = 0
     proof: str = ""
+    goal_paused: bool = false
+    /// The tokens the goal may use, none for 0, counted from `limit_from`.
+    goal_limit: u64 = 0
+    limit_from: u64 = 0
     /// Ask this again and again: how often still, and every so many seconds.
     again_ask: str = ""
     /// Rounds of `/loop` begun so far.
@@ -269,6 +273,13 @@ pub fn Talk.keep(t: Talk) needs { Machine } fails { std.sys.IoError } { std.sys.
 pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, view_here: View, mut input: std.bytes.Bytes) -> Way needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed, std.sys.IoError } {
     let t = given.clone()
     let v = view_here.clone()
+    // A headless answer that must fit a schema: only it is written.
+    let shape: Shaping = shaping_asked()? ?? Shaping {}
+    let answered = false
+    if !shape.shape.is_empty() {
+        v.mute = true
+        t.first = "${t.first}${shape_rule(shape.shape)}"
+    }
     // Thoughts are shown unless `chat.hide_thinking` is set.
     v.thoughts = !t.set.yes("chat", "hide_thinking") && Addons.noted("hide_thinking") != "on"
     v.prose = t.set.yes("chat", "prose_only_thinking")
@@ -354,6 +365,11 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
         if !unfolded { line.full.thoughts = false }
         t.ext_settle(mut v)?
         let text: str = ""
+        if answered && !shape.shape.is_empty() {
+            answered = false
+            let (again, code) = shape.judge(v.last)?
+            match again { .Some(a) => t.first = a.clone(), .None => { to.code = code; break } }
+        }
         if t.first.is_empty() && next_post(t.mind.desk) is .Some(from) { t.first = from }
         if !t.first.is_empty() { text = t.first.clone(); t.first = ""; v.say("› ${plain(text)}\n")? } else if t.rounds > 0 && t.every == 0 && !t.broke { if !t.loop_goes_on(mut v)? { t.rounds = 0; continue }; t.between_rounds(mut v)?; t.rounds -= 1; text = t.again_ask.clone(); v.say("› ${plain(text)}$DIM · ${t.rounds} more$OFF\n")? } else {
             let scheduled: i64 = if t.every > 0 { next_at } else { 0 }
@@ -419,6 +435,7 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
         if !words.starts_with("/") || words.contains("\n") {
             t.turn(text, mut v)?
             t.follow(mut v)?
+            answered = true
             if v.screen { t.tell_bar(); foot = t.foot(); recap_at = recap_due(t) }
             let room = t.mind.how.room
             idle_at = if room.on && room.idle && t.mind.used() >= room.idle_tokens { std.sys.Clock.wall().ns + room.idle_seconds.to_i64() * 1_000_000_000 } else { 0 }
@@ -672,8 +689,9 @@ pub fn Talk.follow(mut t: Talk, mut v: View) needs { Machine, std.sys.Stdio, std
     // `goal.continuation_modes`: where a goal goes on by itself.
     let modes: Vec<str> = match t.set.value("goal", "continuation_modes") { .Some(_) => t.set.list("goal", "continuation_modes"), .None => ["interactive"] }
     let goes = modes.contains(if v.wire is .None { "interactive" } else { "rpc" })
-    while !t.goal.is_empty() && !t.broke && goes {
+    while !t.goal.is_empty() && !t.goal_paused && !t.broke {
         round += 1
+        if t.goal_spent() && !v.last.contains("GOAL REACHED") { t.goal_paused = true; t.ext_goal()?; v.say("${DIM}the goal's budget of ${t.goal_limit} tokens is spent; /goal budget N gives it more, /goal resume goes on$OFF\n")?; break }
         if round > 50 { v.say("${DIM}50 rounds and no end; /goal starts again$OFF\n")?; t.goal = ""; t.ext_goal()?; return }
         let claimed = v.last.contains("GOAL REACHED")
         let why: str = "You have not said GOAL REACHED. Go on, or say what stops you."
@@ -683,6 +701,7 @@ pub fn Talk.follow(mut t: Talk, mut v: View) needs { Machine, std.sys.Stdio, std
             if ran.code == 0 { t.goal = ""; t.ext_goal()?; v.say("${GREEN}✓$OFF goal reached: ${plain(t.proof)}\n")?; return }
             why = "The goal is not reached: `${t.proof}` ends with [exit ${ran.code}]\n${t.shop.shown(ran.text, 8_000)?}"
         }
+        if !goes { break }
         t.turn(why, mut v)?
     }
     t.room_after(mut v)?

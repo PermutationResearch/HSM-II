@@ -79,3 +79,10 @@ fn judge_held(said: str) -> (bool, str) fails { Failed } {
     let holds = held.holds ?? fail Failed { why: "the judge did not say whether it holds" }
     (holds, held.reason.clone())
 }
+
+/// What the judge of `models` answers to `question` under `rules`; none where
+/// no judge is named there.
+pub fn Shop.judge_marks(s: Shop, rules: str, question: str) -> Option<str> needs { Machine } fails { Failed } {
+    if start_judges(s.root).is_empty() { return .None }
+    .Some(s.judge_asked(rules, question)?)
+}
