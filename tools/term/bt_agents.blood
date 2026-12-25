@@ -85,9 +85,10 @@ function __bt_own --on-event fish_preexec; printf '\e[0 q'; end
 priv fn bt_shell_extras() -> str needs { std.os.Libc, std.sys.Fs } { "__bt_look=${desk.quoted(bt_beside_me("look"))}\n__bt_term=${desk.quoted(bt_myself())}\n$BT_ASK_LINE" }
 priv fn bt_fish_extras() -> str needs { std.os.Libc, std.sys.Fs } { "set -g __bt_look ${desk.quoted(bt_beside_me("look"))}\n$BT_ASK_FISH" }
 
-/// A login shell starts it, so that it is found as the person's shell finds it.
+/// A login and interactive shell starts it, so that it has the PATH and the
+/// variables a prompt would have.
 priv fn bt_login_line(words: [str]) -> str {
-    let out: str = "exec /bin/zsh -l -c 'exec \"$$0\" \"$$@\"'"
+    let out: str = "exec /bin/zsh -l -i -c 'exec \"$$0\" \"$$@\"'"
     for w in words { out.push(" "); out.push(desk.quoted(w)) }
     out
 }

@@ -137,6 +137,10 @@ It takes `bterm` from a clone of github.com/anomalyco/blood in
 - "Hibernate Pane" and "Wake Pane" stop and continue the pane's programs.
 - With shell integration the cursor is a bar at a zsh or bash prompt.
 - `widgets = "dir branch clock load usage"` puts those lines under the side list.
+- `command_blocks = true` draws a line over each command of a shell that marks
+  them, with how it ended and how long it ran; scrolled into its output, that
+  stays at the top. Click it to copy the output, or `⧉` beside it for the
+  command. `bterm ctl blocks` tells the same.
 - "Tidy Tab Title" takes a name from the agent. "New Block…" lists the kinds of
   block; bind `new_block_chooser` to a tab or split key to be asked every time.
 - "Start at Login: On or Off" (`bterm ctl login-item`) writes a LaunchAgent.

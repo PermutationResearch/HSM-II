@@ -73,6 +73,7 @@ priv const BT_CTL_HELP: str = "Tells the running Blood Terminal what to do.
   bterm ctl record ACTION                        the next presses, then Enter, are its shortcut
   bterm ctl side                                 the side list: sessions, tabs, agents' words
   bterm ctl images [PANE]                      pictures the pane holds, and places
+  bterm ctl blocks [PANE]                      row, end and time of each command in view
   bterm ctl cursor | bounds                      the cursor's shape, the panes' rectangle
   bterm ctl click|pointer X Y | scroll X Y DY    the mouse in the window
   bterm ctl inspect [--json]                     that, the layouts and the sessions not shown
@@ -375,7 +376,7 @@ priv fn bt_ctl_run(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64) -
             if !bt_type_into(mut app, at, pane, "${words[words.len() - 1u64]}\r", mux) { return bt_refuse("its program has ended") }
             bt_done("${app.wins[at].model.win_id}.${ly_pane_raw(pane)}\n")
         },
-        "text" | "view" | "command" | "output" | "images" | "bar" => {
+        "text" | "view" | "command" | "output" | "images" | "bar" | "blocks" => {
             let found: Option<(u64, PaneId)> = if first.is_empty() { match ly_active_pane(app.wins[wi].model.ws) { .Some(p) => .Some((wi, p)), .None => .None } } else { bt_pane_numbered(app.wins.view_of(), first) }
             let (at, pane) = found ?? return bt_refuse("there is no pane $first")
             let pi: u64 = bt_find_pane_idx(app.wins[at].model.panes.view_of(), pane) ?? return bt_refuse("there is no pane $first")
@@ -394,6 +395,7 @@ priv fn bt_ctl_run(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64) -
                 return bt_done(out)
             }
             if verb == "view" { return bt_done("${bt_view_text(app.wins[at].model.panes[pi].state.term)}\n") }
+            if verb == "blocks" { return bt_done(bt_blocks_told(mut app.wins[at].model.panes[pi])) }
             if verb == "text" { return bt_done("${bt_all_text(mut app.wins[at].model.panes[pi].state.term)}\n") }
             let c: BtCommand = bt_command_in_view(app.wins[at].model.panes[pi].state.term) ?? return bt_refuse("the shell has marked no command there")
             let out: str = if verb == "command" { bt_command_text(mut app.wins[at].model.panes[pi].state.term, c) } else { bt_output_text(mut app.wins[at].model.panes[pi].state.term, c) }
