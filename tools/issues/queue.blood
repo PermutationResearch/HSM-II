@@ -108,7 +108,8 @@ pub fn due(all: [Event], s: Settings, at: i64) -> Vec<str> {
             if pool_of(e) == "work" { lanes.push(std.text.lower(e.repo)) }
         }
         if e.state != "waiting" { continue }
-        older.push(e.clone())
+        // A cleanup that failed and waits for its next try holds nothing up.
+        if e.after <= at || pool_of(e) != "housekeeping" { older.push(e.clone()) }
         if e.after <= at { wait.push(e.clone()) }
     }
     std.Vec.sort_by(mut wait) { a, b =>

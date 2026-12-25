@@ -73,6 +73,12 @@ test "light slots and cleanups do not wait for the work, and keep the order of t
     assert due([a, d, e], s, 10).is_empty()
 }
 
+test "a cleanup that waits for another try holds nothing up" {
+    let a = Event { id: "a", kind: "clean", repo: "o/r", number: 1, made: 1, after: 99 }
+    let b = Event { id: "b", kind: "comment", repo: "o/r", number: 1, made: 2 }
+    assert due([a, b], Settings { parallel: 1 }, 10) == ["b"]
+}
+
 test "how hard to think has several spellings, and any other word is left" {
     assert level_of("HI") is .Some(a) && a == "high"
     assert level_of("none") is .Some(b) && b == "off"
