@@ -16,7 +16,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
-import { inflateSync } from "node:zlib";
+import { crc32, deflateSync, inflateSync } from "node:zlib";
 import { test } from "node:test";
 import { webCall } from "../keep/webcall.mjs";
 
@@ -1525,6 +1525,65 @@ function atTerminal(m, words, answer) {
   });
 }
 
+test(
+  "a plugin's schedule takes a yes of its own, and goes with the plugin",
+  { skip },
+  async (t) => {
+    const m = machine(t);
+    const home = path.join(m.root, "agent");
+    const agent = path.join(m.root, "code-agent");
+    writeFileSync(
+      agent,
+      `#!/usr/bin/env node
+const fs = require("node:fs");
+const [, what, name, ...rest] = process.argv.slice(2);
+const file = "${home}/schedule.json";
+const all = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file)) : {};
+if (what === "add") all[name] = { say: rest[rest.indexOf("--say") + 1], dir: rest[rest.indexOf("--dir") + 1], at: rest[rest.indexOf("--at") + 1] };
+if (what === "remove") delete all[name];
+fs.mkdirSync("${home}", { recursive: true });
+fs.writeFileSync(file, JSON.stringify(all));
+`,
+    );
+    chmodSync(agent, 0o755);
+    Object.assign(m.env, { AGENT_CONFIG: home, CODE_AGENT_BIN: agent });
+    const dir = path.join(m.root, "daily");
+    mkdirSync(dir);
+    writeFileSync(
+      path.join(dir, "plugin.json"),
+      JSON.stringify({ schedules: [{ name: "News", say: "What changed?", at: "07:30" }] }),
+    );
+    const plans = () =>
+      existsSync(path.join(home, "schedule.json"))
+        ? JSON.parse(readFileSync(path.join(home, "schedule.json"), "utf8"))
+        : {};
+    await m.start();
+    assert.match(
+      atTerminal(m, ["plugin", "install", dir], "daily").stdout,
+      /plugin schedules daily/,
+    );
+    assert.deepEqual(plans(), {}, "installing adds no schedule");
+    // Without a person at a terminal nothing is added.
+    assert.notEqual(m.ctl("plugin", "schedules", "daily").status, 0);
+    assert.match(atTerminal(m, ["plugin", "schedules", "daily"], "no").stdout, /not added/);
+    assert.deepEqual(plans(), {});
+    assert.match(atTerminal(m, ["plugin", "schedules", "daily"], "yes").stdout, /added daily-news/);
+    assert.deepEqual(plans(), { "daily-news": { say: "What changed?", dir: m.root, at: "07:30" } });
+    // The window lists it with who made it.
+    m.ok("do", "assistant_tasks");
+    // The whole width, or the line is cut short.
+    await sleep(500);
+    m.ok("do", "toggle_split_zoom");
+    await until(
+      () =>
+        m.panes().some((p) => m.ok("text", `${p.window}.${p.pane}`).includes("by plugin daily")),
+      "the assistant's page",
+    );
+    m.ok("plugin", "remove", "daily");
+    assert.deepEqual(plans(), {}, "its schedule went with it");
+  },
+);
+
 /** A plugin folder whose programs write down what they were given. */
 function plugin(m) {
   const dir = path.join(m.root, "tools-plugin");
@@ -1544,7 +1603,7 @@ function plugin(m) {
       lenses: [
         {
           pattern: "seq*",
-          run: ["sh", "-c", "echo lens counted $(grep -c .) lines; read x < /dev/tty"],
+          run: ["sh", "-c", "echo lens counted $(grep -c .) lines"],
         },
       ],
       routes: [{ pattern: "*.csv", run: ["sh", "-c", 'echo "table of $0"; read x'] }],
@@ -1667,18 +1726,138 @@ test("a plugin hears of finished commands and reads what they printed", { skip }
   );
   m.ok("type", pane, "seq 3", "--enter");
   await until(() => m.ok("output", pane) === "1\n2\n3", "bash marking what the command printed");
-  await until(() => m.panes().length >= 3, "the lens's pane");
-  await until(
-    () =>
-      m.panes().some((p) => m.ok("view", `${p.window}.${p.pane}`).includes("lens counted 3 lines")),
-    "what the lens made of it",
-  );
+  // What the lens made of it lies over the output, in the pane that printed it.
+  const panes = m.panes().length;
+  await until(() => m.ok("lens").includes("lens counted 3 lines"), "what the lens made of it");
+  assert.match(m.ok("lens"), new RegExp(`^${pane.replace(".", "\\.")} rows \\d+ to \\d+\n`));
+  assert.equal(m.panes().length, panes);
+  assert.equal(m.ok("output", pane), "1\n2\n3");
+  m.ok("focus", pane);
+  m.ok("do", "lens_raw");
+  await until(() => m.ok("lens") === "", "the output itself again");
+  m.ok("do", "lens_raw");
+  await until(() => m.ok("lens").includes("lens counted"), "the lens again");
   assert.match(readFileSync(path.join(m.root, "hooked"), "utf8"), /^0 seq 3$/m);
   m.ok("plugin", "remove", "tools-plugin");
   assert.ok(
     existsSync(path.join(dir, "plugin.json")),
     "removing a linked plugin leaves its folder",
   );
+});
+
+/** A linked plugin with these entries and files. */
+function linked(m, name, entries, files = {}) {
+  const dir = path.join(m.root, name);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(dir, "plugin.json"), JSON.stringify(entries));
+  for (const [file, text] of Object.entries(files)) writeFileSync(path.join(dir, file), text);
+  assert.match(atTerminal(m, ["plugin", "link", dir], name).stdout, /is installed/);
+  return dir;
+}
+
+test("a plugin's program that passes a budget is ended and rests", { skip }, async (t) => {
+  const m = machine(t);
+  await m.start();
+  m.ok("set", "shell", "/bin/bash");
+  const sh = (run, name) => ({ name, title: name, run: ["sh", "-c", run], place: "quiet" });
+  const late = path.join(m.root, "late");
+  linked(m, "hog", {
+    commands: [
+      sh("exec perl -e '$x = q(a) x 400_000_000; sleep 30'", "memory"),
+      sh("yes", "output"),
+      sh("echo fine", "fine"),
+    ],
+    on_command: ["sh", "-c", `sleep 8; touch ${late}`],
+  });
+  assert.equal(m.ok("plugin", "run", "hog.fine"), "fine");
+  assert.match(m.ctl("plugin", "run", "hog.memory").stderr, /256 MiB of memory/);
+  assert.match(m.ctl("plugin", "run", "hog.memory").stderr, /hog\.memory is paused for \d+ s/);
+  assert.match(m.ctl("plugin", "run", "hog.output").stderr, /1024 KiB of output/);
+  // One hook resting leaves the others alone.
+  assert.equal(m.ok("plugin", "run", "hog.fine"), "fine");
+
+  const pane = m.ok("new-tab");
+  await sleep(1500);
+  m.ok("type", pane, "true", "--enter");
+  await until(
+    () => /hog\.on_command {2}its 2000 ms of time/.test(m.ok("plugin", "budgets")),
+    "the hook over its time",
+  );
+  assert.match(m.ok("plugin", "budgets"), /hog\.memory {2}its 256 MiB of memory/);
+  await sleep(7000);
+  assert.ok(!existsSync(late), "what took too long was ended");
+
+  // More calls in a minute than a hook may make.
+  const file = path.join(m.env.HSM_TERM_DIR, "budgets.json");
+  const minute = Math.floor(Date.now() / 60_000);
+  writeFileSync(file, JSON.stringify([{ key: "hog.fine", minute, calls: 600 }]));
+  const over = m.ctl("plugin", "run", "hog.fine");
+  if (Math.floor(Date.now() / 60_000) === minute)
+    assert.match(over.stderr, /more than 600 calls in a minute/);
+});
+
+const LUAU = process.env.LUAU_DIR;
+const luauHere = spawnSync("sh", ["-c", "command -v luau"]).status === 0;
+
+test(
+  "a Luau plugin without the luau program says what it needs",
+  { skip: skip || luauHere },
+  async (t) => {
+    const m = machine(t);
+    await m.start();
+    const dir = linked(
+      m,
+      "moon",
+      { commands: [{ name: "hi", title: "Hi", run: ["main.luau"], place: "quiet" }] },
+      { "main.luau": "print(1)" },
+    );
+    assert.match(m.ctl("plugin", "test", dir).stderr, /needs the luau program/);
+    assert.match(m.ctl("plugin", "run", "moon.hi").stderr, /install the luau program/);
+  },
+);
+
+test("a plugin written in Luau adds commands and lenses", { skip: skip || !LUAU }, async (t) => {
+  const m = machine(t);
+  m.env.PATH = `${LUAU}:${m.env.PATH}`;
+  await m.start();
+  m.ok("set", "shell", "/bin/bash");
+  const run = (...words) => ["main.luau", ...words];
+  const dir = linked(
+    m,
+    "moon",
+    {
+      commands: [{ name: "hi", title: "Hi", run: run("command", "hi"), place: "quiet" }],
+      lenses: [{ pattern: "printf*", run: run("lens", "sizes") }],
+    },
+    {
+      "lib.luau": `return { total = function(rows) local n = 0 for _, r in rows do n += tonumber(r[1]) end return n end }`,
+      "main.luau": `
+local tern = require("tern")
+local lib = require("./lib")
+tern.command({ id = "hi", title = "Hi", run = function(cx) tern.log.info("hello from", "luau") cx:toast("info", [[a "quoted" word]]) end })
+tern.lens.define("sizes", {
+  open = function(run) return { program = run.program, rows = {} } end,
+  line = function(state, l) if l.text ~= "" then table.insert(state.rows, string.split(l.text, " ")) end end,
+  finish = function(state, status) state.status = status end,
+  view = function(state)
+    return tern.ui.col({
+      tern.ui.table({ { id = "size", head = "Size", align = "end" }, { id = "name", head = "Name" } }, state.rows),
+      tern.ui.text(state.program .. " " .. lib.total(state.rows) .. " in all, exit " .. state.status),
+    })
+  end,
+})
+`,
+    },
+  );
+  assert.equal(m.ok("plugin", "test", dir), "2 programs can be run");
+  assert.equal(m.ok("plugin", "run", "moon.hi"), 'hello from\tluau\ninfo: a "quoted" word');
+  const pane = m.ok("new-tab");
+  await sleep(1500);
+  // Two empty lines at the end make room for the table's head and the sum.
+  const rows = `'12 src' '3 docs' '100 lib' '1 a' '2 "b\\\\' '' ''`;
+  m.ok("type", pane, `printf '%s\\n' ${rows}`, "--enter");
+  await until(() => m.ok("lens").includes("in all"), "the Luau lens");
+  assert.match(m.ok("lens"), /Size {2}Name\n {2} {2}12 {2}src\n[^]*printf 118 in all, exit 0/);
 });
 
 /** The stand-in web view's notes of what it was told, one line each. */
@@ -2367,6 +2546,38 @@ test("plugins add keys, overrides, titles, widgets, buttons and a theme", { skip
   await until(() => /^background 32 48 64\n/.test(m.ok("theme", "colors")), "the plugin's colours");
 });
 
+test("a CSS theme's variables colour the terminal and the interface", { skip }, async (t) => {
+  const m = machine(t);
+  await m.start();
+  const source = path.join(m.root, "sheet.css");
+  writeFileSync(
+    source,
+    [
+      "/* a sheet as Tern writes one */",
+      ":root {",
+      "  --ink: #eee; --tv-bg: rgb(16 32 48); --t1: var(--ink); /* primary */",
+      "  --tv-cur: light-dark(#000000, #ff8800);",
+      "  --tv-sel-a: rgba(10, 20, 30, 0.3);",
+      "  --ansi1: var(--nothing, #c01020);",
+      "  --accent: #5a8cff;",
+      "  --r-card: 12px;",
+      "}",
+    ].join("\n"),
+  );
+  assert.equal(m.ok("theme", "import", source), "sheet");
+  assert.equal(
+    m.ok("theme", "colors"),
+    [
+      "background 16 32 48",
+      "foreground 238 238 238",
+      "cursor 255 136 0",
+      "selection 10 20 30",
+      "red 192 16 32",
+      "accent 90 140 255",
+    ].join("\n"),
+  );
+});
+
 test("follows the agent's theme, and keeps a log", { skip }, async (t) => {
   const m = machine(t);
   const agent = path.join(m.root, "config/agent");
@@ -2409,6 +2620,105 @@ test("a fault report takes a picture of the window after a yes", drawn, async (t
   await sleep(1100);
   const attached = report("yes");
   assert.equal(readFileSync(path.join(attached, "window.png")).subarray(1, 4).toString(), "PNG");
+});
+
+/** A plain PNG of one colour. */
+function png(width, height, rgb) {
+  const chunk = (type, body) => {
+    const all = Buffer.concat([Buffer.from(type, "latin1"), body]);
+    const out = Buffer.alloc(body.length + 12);
+    out.writeUInt32BE(body.length, 0);
+    all.copy(out, 4);
+    out.writeUInt32BE(crc32(all), body.length + 8);
+    return out;
+  };
+  const head = Buffer.alloc(13);
+  head.writeUInt32BE(width, 0);
+  head.writeUInt32BE(height, 4);
+  head.set([8, 2, 0, 0, 0], 8);
+  const line = Buffer.from([0, ...Array.from({ length: width }, () => rgb).flat()]);
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    chunk("IHDR", head),
+    chunk("IDAT", deflateSync(Buffer.concat(Array.from({ length: height }, () => line)))),
+    chunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
+/** Two frames of 2×1, red then blue and blue then red, a second each. */
+const TWO_FRAMES = Buffer.from(
+  [
+    "474946383961 0200 0100 80 00 00 ff0000 0000ff",
+    "21f90400 6400 00 00 2c00000000 0200 0100 00 02 02 440a 00",
+    "21f90400 6400 00 00 2c00000000 0200 0100 00 02 02 0c0a 00",
+    "3b",
+  ]
+    .join("")
+    .replaceAll(" ", ""),
+  "hex",
+);
+
+test("a picture, a folder in turn or a GIF lies behind the panes", { skip }, async (t) => {
+  const m = machine(t);
+  const folder = path.join(m.root, "walls");
+  mkdirSync(folder);
+  writeFileSync(path.join(folder, "a.png"), png(4, 3, [255, 0, 0]));
+  writeFileSync(path.join(folder, "b.png"), png(8, 6, [0, 255, 0]));
+  writeFileSync(path.join(folder, "notes.txt"), "not one of them\n");
+  writeFileSync(path.join(m.root, "moving.gif"), TWO_FRAMES);
+  await m.start();
+  assert.equal(m.ok("backdrop"), "no background picture");
+  const shows_ = (text) => until(() => m.ok("backdrop").includes(text) || m.ok("backdrop"), text);
+  m.ok("set", "background_slideshow", "1");
+  m.ok("set", "background_image", folder);
+  await shows_("a.png  4x3  frame 1 of 1  picture 1 of 2");
+  await shows_("b.png  8x6  frame 1 of 1  picture 2 of 2");
+  m.ok("set", "background_image", path.join(m.root, "moving.gif"));
+  await shows_("2x1  frame 1 of 2");
+  await shows_("2x1  frame 2 of 2");
+  await shows_("2x1  frame 1 of 2");
+  m.ok("set", "background_image", path.join(folder, "notes.txt"));
+  await shows_("not a picture that can be shown");
+});
+
+test("the picture behind the panes shows through them", drawn, async (t) => {
+  const m = machine(t);
+  const wall = path.join(m.root, "wall.png");
+  writeFileSync(wall, png(4, 3, [255, 0, 0]));
+  await m.start();
+  await shows(m, "1.1", "$");
+  const [x, y, w, h] = m.ok("bounds").split(/\s+/).map(Number);
+  const spot = () => picture(m).at(x + w / 2, y + h - 40);
+  const plain = spot();
+  m.ok("set", "background_image", wall);
+  m.ok("set", "background_image_opacity", "0.5");
+  await sleep(500);
+  const over = spot();
+  assert.ok(over[0] > plain[0] + 40 && over[1] < over[0], `${plain} then ${over}`);
+});
+
+test("panes keep the gap asked for, and the five layouts set theirs", { skip }, async (t) => {
+  const m = machine(t);
+  await m.start();
+  const left = () => Number(m.ok("bounds").split(/\s+/)[0]);
+  const has = (line) => until(() => m.ok("settings").includes(line) || "not yet", line);
+  assert.equal(left(), 8);
+  m.ok("set", "pane_gap", "0");
+  await until(() => left() === 0 || left(), "no gap");
+  m.ok("do", "layout:float");
+  await until(() => left() === 18 || left(), "floating panes stand apart");
+  await has('interface_layout = "float"');
+  m.ok("do", "next_layout");
+  await until(() => left() === 8 || left(), "tiles are 8 apart");
+  await has('interface_layout = "tiles"');
+  m.ok("do", "next_layout");
+  await has("widget_bar = true");
+  await has("pane_headers = true");
+  assert.ok(left() > 100, "studio keeps the tabs at the side");
+  m.ok("do", "gaps");
+  m.ok("write", "12");
+  m.ok("press", "enter");
+  await has("pane_gap = 12");
 });
 
 test("a background that shows through is drawn so", drawn, async (t) => {

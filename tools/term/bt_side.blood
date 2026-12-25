@@ -101,7 +101,7 @@ priv fn bt_draw_side(m: BtWinModel, pal: ChPalette, mut v: ui.View<BtMsg>) {
                     .Some(tab) => {
                         v.on_click(if mine { BtMsg.SelectTab(tab) } else { BtMsg.SideSession(i) })
                         v.describe(0u8, if rows[i].note.is_empty() { rows[i].title.clone() } else { "${rows[i].title}, ${rows[i].note}" })
-                        let mark: Option<ui.terminal.Srgb> = match rows[i].mood { .Some(mood) => ch_mood_color(mood), .None => .None }
+                        let mark: Option<ui.terminal.Srgb> = match rows[i].mood { .Some(mood) => ch_mood_color(pal, mood), .None => .None }
                         v.row("side_name", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
                             if mark is .Some(c) {
                                 v.rect("side_mood", ui.Box { style: v.style(ui.Style { bg: .Some(ui.terminal.srgb_to_ui(c, 1.0)), radius: 3.5 }), w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 7.0 } })

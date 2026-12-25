@@ -74,7 +74,7 @@ priv fn bt_bar_h(reports: keep.Reports, w: f32, h: f32) -> f32 {
 /// The height a header takes: with `pane_headers`, in a tab of several panes.
 priv fn bt_head_h(m: BtWinModel, h: f32) -> f32 {
     if !m.cfg.pane_headers || h <= BT_HEAD_H_PT * 4.0 { return 0.0 }
-    if ly_compute_rects(m.ws, bt_ws_bounds(m), BT_DIVIDER_PT).panes.len() > 1u64 { BT_HEAD_H_PT } else { 0.0 }
+    if ly_compute_rects(m.ws, bt_ws_bounds(m), bt_gap(m.cfg)).panes.len() > 1u64 { BT_HEAD_H_PT } else { 0.0 }
 }
 
 /// The cell less its header: where the program's points are counted from.
@@ -108,7 +108,7 @@ priv fn bt_draw_pane(m: BtWinModel, pal: ChPalette, pane: PaneId, w: f32, h: f32
     let head: f32 = bt_head_h(m, h)
     let bar: f32 = bt_bar_h(m.panes[pi].reports, w, h)
     if head == 0.0 && bar == 0.0 {
-        bt_view_term(m, pal, pi, w, mut v)
+        bt_view_lensed(m, pal, pi, w, h, mut v)
         return
     }
     let body_st: ui.StyleId = v.style(ui.Style { clip_children: true })
@@ -122,13 +122,13 @@ priv fn bt_draw_pane(m: BtWinModel, pal: ChPalette, pane: PaneId, w: f32, h: f32
         }
     }
     v.col("bt_bar_body", ui.Box { style: body_st, w: .Fill, h: .Fixed { pt: h - head - bar } }) { mut v =>
-        bt_view_term(m, pal, pi, w, mut v)
+        bt_view_lensed(m, pal, pi, w, h - head - bar, mut v)
     }
     if bar == 0.0 { return }
     let shown: BtBarShown = bt_bar_fit(m.panes[pi].reports.bar, w)
     let dim_st: ui.StyleId = v.style(ui.Style { color: .Some(ch_fg(pal, 0.6)), font: ui.Font.sized(11.0, ui.FACE_REGULAR), text_trim: .Cap })
     let chip_st: ui.StyleId = v.style(ui.Style { bg: .Some(ch_fg(pal, 0.07)), radius: 5.0, pad: ui.Insets.xy(4.0, 2.0), color: .Some(ch_fg(pal, 0.75)), font: ui.Font.sized(11.0, ui.FACE_REGULAR), text_trim: .Cap })
-    let send_st: ui.StyleId = v.style(ui.Style { bg: .Some(ch_accent(0.85)), radius: 5.0, pad: ui.Insets.xy(6.0, 2.0), color: .Some(ch_bg(pal, 1.0)), font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD) })
+    let send_st: ui.StyleId = v.style(ui.Style { bg: .Some(ch_accent(pal, 0.85)), radius: 5.0, pad: ui.Insets.xy(6.0, 2.0), color: .Some(ch_bg(pal, 1.0)), font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD) })
     let bar_st: ui.StyleId = v.style(ui.Style { pad: ui.Insets.xy(BT_BAR_PAD_PT, 2.0), clip_children: true })
     v.row("bt_bar", ui.Box { style: bar_st, w: .Fill, h: .Fixed { pt: BT_BAR_H_PT }, gap: BT_BAR_PAD_PT, align: .Center }) { mut v =>
         if !shown.badge.is_empty() {
@@ -193,7 +193,7 @@ priv fn bt_draw_widgets(m: BtWinModel, pal: ChPalette, mut v: ui.View<BtMsg>) {
 /// A press below the panes, on a plugin's button.
 priv fn bt_widget_press(mut app: BtApp, win_id: u64, bounds: LyRect, x: f32, y: f32, mux: view BtMux, now_ns: u64) -> bool needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
     let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return false }
-    if !app.wins[wi].model.cfg.widget_bar || y < bounds.y + bounds.h + BT_DIVIDER_PT { return false }
+    if !app.wins[wi].model.cfg.widget_bar || y < bounds.y + bounds.h + bt_gap(app.wins[wi].model.cfg) { return false }
     for (text, command, middle) in bt_widget_items(app.wins[wi].model) {
         if command.is_empty() || std.f32.abs(x - middle) > bt_bar_text_w(text) / 2.0 { continue }
         let ran: Result<str, str> = bt_plugin_run(mut app, win_id, command, [], mux, now_ns)

@@ -38,13 +38,78 @@ priv fn bt_said(names: [str], colors: [ui.terminal.Srgb], want: str) -> Option<u
     .None
 }
 
-/// The variables a CSS theme names the terminal's colours with, as Tern does.
+/// The variables of a CSS theme, in the order it sets them. Rules and selectors
+/// around them are not read.
+priv fn bt_css_vars(source: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let flat: str = source.clone().replace(";", "\n").replace("{", "\n").replace("}", "\n")
+    for raw in std.text.lines(flat) {
+        let line: str = raw.trim().clone()
+        if !line.starts_with("--") { continue }
+        let mid: u64 = std.text.find_byte_in(line, 0u64, line.len(), ':')
+        if mid >= line.len() { continue }
+        let value: str = line[mid + 1u64..line.len()].trim().clone()
+        let noted: u64 = std.text.find(value, "/*") ?? value.len()
+        out.push((line[0u64..mid].trim().clone(), value[0u64..noted].trim().clone()))
+    }
+    out
+}
+
+/// What stands between `open` and the closing bracket.
+priv fn bt_css_inside(value: str, open: str) -> str {
+    value[open.len()..value.len() - std.num.min(1u64, value.len() - open.len())].trim().clone()
+}
+
+/// A colour as a sheet writes it: `#rrggbb`, `#rgb`, `rgb()`, `rgba()` (its
+/// opacity is dropped), `var()` of one set here, or the dark half of `light-dark()`.
+priv fn bt_css_color(value: str, vars: [(str, str)], depth: u64) -> Option<ui.terminal.Srgb> {
+    if depth > 4u64 { return .None }
+    if value.starts_with("var(") {
+        let parts: Vec<str> = std.text.split(bt_css_inside(value, "var("), ",")
+        for i in 0u64..vars.len() {
+            let (name, said) = vars[vars.len() - 1u64 - i].clone()
+            if name == parts[0u64].trim() { return bt_css_color(said, vars, depth + 1u64) }
+        }
+        return if parts.len() > 1u64 { bt_css_color(parts[1u64].trim().clone(), vars, depth + 1u64) } else { .None }
+    }
+    if value.starts_with("light-dark(") {
+        let both: str = bt_css_inside(value, "light-dark(")
+        let at: u64 = std.text.find(both, ",") ?? return .None
+        return bt_css_color(both[at + 1u64..both.len()].trim().clone(), vars, depth + 1u64)
+    }
+    if value.starts_with("rgb(") || value.starts_with("rgba(") {
+        let said: str = bt_css_inside(value, if value.starts_with("rgba(") { "rgba(" } else { "rgb(" }).replace(",", " ").replace("/", " ")
+        let parts: Vec<str> = []
+        for p in std.text.split(said, " ") { if !p.is_empty() { parts.push(p.clone()) } }
+        if parts.len() < 3u64 { return .None }
+        let r: u64 = bt_number(parts[0u64]) ?? return .None
+        let g: u64 = bt_number(parts[1u64]) ?? return .None
+        let b: u64 = bt_number(parts[2u64]) ?? return .None
+        return .Some(ui.terminal.Srgb { r: std.num.min(r, 255u64).to_u8(), g: std.num.min(g, 255u64).to_u8(), b: std.num.min(b, 255u64).to_u8() })
+    }
+    if value.len() == 4u64 && value.starts_with("#") {
+        return bt_theme_color("#${value[1u64..2u64]}${value[1u64..2u64]}${value[2u64..3u64]}${value[2u64..3u64]}${value[3u64..4u64]}${value[3u64..4u64]}")
+    }
+    bt_theme_color(value)
+}
+
+/// The variables of Tern's sheets that name a colour the terminal has.
 priv fn bt_css_name(name: str) -> str {
     match name {
-        "--tv-bg" => "background", "--tv-fg" => "foreground", "--tv-cur" => "cursor-color",
-        "--tv-cur-ink" => "cursor-text",
+        "--tv-bg" | "--bg-3" => "background", "--tv-fg" | "--t1" => "foreground", "--tv-cur" => "cursor-color",
+        "--tv-cur-ink" => "cursor-text", "--tv-sel" | "--tv-sel-a" => "selection-background",
         _ => if name.starts_with("--ansi") { "ansi ${name[6u64..name.len()]}" } else { "" },
     }
+}
+
+/// The colour a CSS theme gives one of the interface's own: `--accent`, `--ok`,
+/// `--warn` or `--bad`; else `otherwise`.
+priv fn bt_css_chrome(vars: [(str, str)], name: str, otherwise: ui.terminal.Srgb) -> ui.terminal.Srgb {
+    for i in 0u64..vars.len() {
+        let (said, value) = vars[vars.len() - 1u64 - i].clone()
+        if said == name && bt_css_color(value, vars, 0u64) is .Some(c) { return c }
+    }
+    otherwise
 }
 
 /// The theme a file describes. It has to say its background and text; what it
@@ -56,14 +121,8 @@ priv fn bt_parse_theme(source: str) -> Option<ui.terminal.Theme> {
     for raw in std.text.lines(source) {
         let line: str = raw.trim().clone()
         if line.starts_with("#") { continue }
-        if line.starts_with("--") {
-            let mid: u64 = std.text.find_byte_in(line, 0u64, line.len(), ':')
-            if mid >= line.len() { continue }
-            let end: u64 = std.text.find_byte_in(line, mid, line.len(), ';')
-            let name: str = bt_css_name(line[0u64..mid].trim().clone())
-            if !name.is_empty() && bt_theme_color(line[mid + 1u64..end]) is .Some(c) { names.push(name); colors.push(c) }
-            continue
-        }
+        // A sheet's variables are read below, however its lines fall.
+        if line.starts_with("--") { continue }
         if line.starts_with("[") {
             let end: u64 = std.text.find_byte_in(line, 0u64, line.len(), ']')
             section = line[1u64..end].trim().clone()
@@ -89,6 +148,12 @@ priv fn bt_parse_theme(source: str) -> Option<ui.terminal.Theme> {
         } else if !section.is_empty() { continue }
         if name.is_empty() { continue }
         if bt_theme_color(value) is .Some(c) { names.push(name); colors.push(c) }
+    }
+    let vars: Vec<(str, str)> = bt_css_vars(source)
+    for i in 0u64..vars.len() {
+        let (said, value) = vars[i].clone()
+        let name: str = bt_css_name(said)
+        if !name.is_empty() && bt_css_color(value, vars.view_of(), 0u64) is .Some(c) { names.push(name); colors.push(c) }
     }
     // A CSS theme may change a few colours of another and leave the rest.
     let base: Option<ui.terminal.Theme> = bt_theme_by_name(bt_css_base(source))

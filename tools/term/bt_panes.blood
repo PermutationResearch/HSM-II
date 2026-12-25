@@ -55,6 +55,15 @@ priv fn bt_do_list() -> Vec<BtDo> {
         BtDo { name: "mission_control", title: "Mission Control", group: "Panes" },
         BtDo { name: "parked_cards", title: "Parked Panes", group: "Panes" },
         BtDo { name: "subagent_cards", title: "Agent Job Cards", group: "Agents" },
+        BtDo { name: "assistant_tasks", title: "Assistant: Tasks and Memory", group: "Agents" },
+        BtDo { name: "gaps", title: "Change Gaps…", group: "Panes" },
+        BtDo { name: "lens_raw", title: "Show Raw Output / Lens", group: "Panes" },
+        BtDo { name: "next_layout", title: "Next Layout", group: "Panes" },
+        BtDo { name: "layout:rail", title: "Layout: Rail", group: "Panes" },
+        BtDo { name: "layout:float", title: "Layout: Float", group: "Panes" },
+        BtDo { name: "layout:tiles", title: "Layout: Tiles", group: "Panes" },
+        BtDo { name: "layout:studio", title: "Layout: Studio", group: "Panes" },
+        BtDo { name: "layout:dock", title: "Layout: Dock", group: "Panes" },
     ]
 }
 
@@ -68,11 +77,12 @@ priv const BT_GOING: str = "Go to directory: "
 priv const BT_ASKING: str = "Ask the agent: "
 priv const BT_TO_SESSION: str = "Move the pane to session: "
 priv const BT_TO_WINDOW: str = "Move the pane to window: "
+priv const BT_GAPS: str = "Gap between panes, in points (0 to 32): "
 
 /// The questions of `bt_prompt` that `bt_prompted` does not know.
 priv fn bt_prompted_more(mut app: BtApp, wi: u64, query: str, mux: view BtMux, now_ns: u64) -> bool needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
     let asks: str = ""
-    for a in [BT_GOING, BT_ASKING, BT_TO_SESSION, BT_TO_WINDOW] { if query.starts_with(a) { asks = a.clone() } }
+    for a in [BT_GOING, BT_ASKING, BT_TO_SESSION, BT_TO_WINDOW, BT_GAPS] { if query.starts_with(a) { asks = a.clone() } }
     if asks.is_empty() { return false }
     let said: str = query[asks.len()..query.len()].trim().clone()
     let win_id: u64 = app.wins[wi].model.win_id
@@ -84,6 +94,10 @@ priv fn bt_prompted_more(mut app: BtApp, wi: u64, query: str, mux: view BtMux, n
         return true
     }
     let .Some(pane) = ly_active_pane(app.wins[wi].model.ws) else { return true }
+    if asks == BT_GAPS {
+        match bt_set(mut app, win_id, "pane_gap", said.clone(), false, mux, now_ns) { .Ok(_) => {}, .Err(why) => bt_set_toast(mut app, win_id, why.clone(), now_ns) }
+        return true
+    }
     if asks == BT_TO_SESSION || asks == BT_TO_WINDOW {
         match bt_send_pane(mut app, wi, pane, asks == BT_TO_WINDOW, said.clone(), mux, now_ns) { .Ok(_) => {}, .Err(why) => bt_set_toast(mut app, win_id, why.clone(), now_ns) }
         return true
@@ -113,6 +127,14 @@ priv fn bt_do(mut app: BtApp, win_id: u64, n: u64, mux: view BtMux, now_ns: u64)
             else if bt_unpark(mut app, win_id, parked[parked.len() - 1u64].name, mux, now_ns) is .Err(why) { bt_set_toast(mut app, win_id, why.clone(), now_ns) }
         },
         "go_to_directory" => bt_prompt(mut app, win_id, BT_GOING, now_ns),
+        "gaps" => bt_prompt(mut app, win_id, BT_GAPS, now_ns),
+        "lens_raw" => {
+            let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return }
+            let pane: u64 = ly_pane_raw(app.wins[wi].model.ws.tabs[app.wins[wi].model.ws.active].focused)
+            if !bt_lens_turn(mut app.wins[wi].model, pane) { bt_set_toast(mut app, win_id, "No lens in this pane", now_ns) }
+        },
+        "next_layout" => bt_next_layout(mut app, win_id, mux, now_ns),
+        "layout:rail" | "layout:float" | "layout:tiles" | "layout:studio" | "layout:dock" => bt_layout(mut app, win_id, name[7u64..name.len()].clone(), mux, now_ns),
         "move_to_session" => bt_prompt(mut app, win_id, BT_TO_SESSION, now_ns),
         "move_to_window" => bt_prompt(mut app, win_id, BT_TO_WINDOW, now_ns),
         "insert_path" => bt_look_open(mut app, win_id, ["pick"], mux, now_ns),
@@ -132,6 +154,7 @@ priv fn bt_do(mut app: BtApp, win_id: u64, n: u64, mux: view BtMux, now_ns: u64)
         "mission_control" => bt_look_open(mut app, win_id, ["cards", "all"], mux, now_ns),
         "parked_cards" => bt_look_open(mut app, win_id, ["cards", "parked"], mux, now_ns),
         "subagent_cards" => bt_look_open(mut app, win_id, ["cards", "agents"], mux, now_ns),
+        "assistant_tasks" => bt_look_open(mut app, win_id, ["assistant"], mux, now_ns),
         "agent_chat" => bt_agent_open(mut app, win_id, ["chat"], false, mux, now_ns),
         "agent_ask" => bt_prompt(mut app, win_id, BT_ASKING, now_ns),
         "agent_jobs" => bt_agent_open(mut app, win_id, ["ps"], true, mux, now_ns),
@@ -164,7 +187,7 @@ priv fn bt_do(mut app: BtApp, win_id: u64, n: u64, mux: view BtMux, now_ns: u64)
 /// A new pane where there is most room: the largest one is split along its longer side.
 priv fn bt_new_block(mut app: BtApp, win_id: u64, cmd: str, mux: view BtMux, now_ns: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
     let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return }
-    let placed: LyLayoutResult = ly_compute_rects(app.wins[wi].model.ws, bt_ws_bounds(app.wins[wi].model), BT_DIVIDER_PT)
+    let placed: LyLayoutResult = ly_compute_rects(app.wins[wi].model.ws, bt_ws_bounds(app.wins[wi].model), bt_gap(app.wins[wi].model.cfg))
     let most: f32 = 0.0
     let at: Option<PaneId> = .None
     let wide: bool = true
@@ -482,4 +505,30 @@ priv fn bt_pip_turn(mut app: BtApp, hide: bool) -> Result<str, str> needs { ui.W
     app.extra.pip_corner = (app.extra.pip_corner + 1u64) % 4u64
     bt_float(mut app.wins[wi], app.extra.pip_corner)
     .Ok(match app.extra.pip_corner { 0 => "top left\n", 1 => "top right\n", 2 => "bottom right\n", _ => "bottom left\n" })
+}
+
+priv fn bt_gap(cfg: BtConfig) -> f32 { std.num.clamp(cfg.pane_gap, 0.0f32, 32.0f32) }
+
+/// A layout is a set of choices the settings have already, made together. Tern's
+/// manual names these five and describes only the 8 points between tiles.
+priv fn bt_layout(mut app: BtApp, win_id: u64, name: str, mux: view BtMux, now_ns: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let (tabs, gap, widgets, headers): (str, str, str, str) = match name {
+        "rail" => ("side", "8", "false", "false"),
+        "float" => ("top", "18", "false", "false"),
+        "tiles" => ("top", "8", "false", "false"),
+        "studio" => ("side", "8", "true", "true"),
+        "dock" => ("top", "4", "true", "false"),
+        _ => return,
+    }
+    for (key, value, text) in [("interface_layout", name.clone(), true), ("tabs", tabs, true), ("pane_gap", gap, false), ("widget_bar", widgets, false), ("pane_headers", headers, false)] {
+        if bt_set(mut app, win_id, key, value, text, mux, now_ns) is .Err(why) { bt_set_toast(mut app, win_id, why.clone(), now_ns); return }
+    }
+}
+
+priv fn bt_next_layout(mut app: BtApp, win_id: u64, mux: view BtMux, now_ns: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return }
+    let order: [str; 5] = ["rail", "float", "tiles", "studio", "dock"]
+    let at: u64 = 4u64
+    for i in 0u64..5u64 { if order[i] == app.wins[wi].model.cfg.interface_layout { at = i } }
+    bt_layout(mut app, win_id, order[(at + 1u64) % 5u64].clone(), mux, now_ns)
 }

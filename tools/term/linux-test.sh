@@ -25,6 +25,17 @@ if [ ! -x "$HOME/bash32/bin/bash" ]; then
 fi
 export BT_BASH32=$HOME/bash32/bin/bash
 
+# Luau, for the plugins written in it: its own release, checked by its digest.
+if [ ! -x "$HOME/luau/luau" ]; then
+  (
+    mkdir -p "$HOME/luau" && cd "$HOME/luau" &&
+      curl -fsSL -o luau.zip https://github.com/luau-lang/luau/releases/download/0.751/luau-ubuntu.zip &&
+      echo "5078ded062b0fbc9a9250974b4bcaa6cd10886c24ca4cefa75ef6ab6bd4af1e9  luau.zip" | sha256sum -c --quiet &&
+      python3 -c 'import zipfile; zipfile.ZipFile("luau.zip").extractall()' && chmod +x luau
+  ) || echo "luau could not be fetched"
+fi
+[ -x "$HOME/luau/luau" ] && export LUAU_DIR=$HOME/luau
+
 # Debian keeps some kernel headers behind links, which Blood refuses.
 for l in $(find /usr/include -type l); do
   t=$(readlink -f "$l")

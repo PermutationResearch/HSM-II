@@ -220,17 +220,64 @@ programs may be in any language.
 ```
 
 `commands` open a `split`, a `tab` or run `quiet`; they are listed under Plugin
-Commands in the palette. A lens gets a command's output on its input, in a pane
-of its own. A route opens the files it claims. `on_command` gets
-`BTERM_COMMAND`, `BTERM_EXIT` and `BTERM_PANE`; `on_spawn` gets what a new pane
-would run and may print something else. Manage them with
+Commands in the palette. A lens gets a command's output on its input, and what it
+prints is drawn over that output in the same pane; `bterm ctl do lens_raw` turns
+back to the output, and `bterm ctl lens` says what is shown. More lines than the
+output had end with how many are left out. A route opens the files it claims.
+`on_command` gets `BTERM_COMMAND`, `BTERM_EXIT` and `BTERM_PANE`; `on_spawn` gets
+what a new pane would run and may print something else. Manage them with
 `bterm ctl plugin install|link|remove|list|test` and run them with
-`bterm ctl plugin run NAME.COMMAND` or `plugin layout NAME.LAYOUT`. Plugins run
-with your rights, without budgets, and cannot add keys or change the window's
-own parts. Nothing is brought in by a project folder. `install` and `link` ask
-you to type the plugin's name at a terminal, so an agent's tool call cannot do
-it. This stops accidents, not a hostile program: whatever already runs as you
-can write into the plugin folder itself.
+`bterm ctl plugin run NAME.COMMAND` or `plugin layout NAME.LAYOUT`. Nothing is
+brought in by a project folder. `install` and `link` ask you to type the
+plugin's name at a terminal, so an agent's tool call cannot do it. This stops
+accidents, not a hostile program: whatever already runs as you can write into
+the plugin folder itself. A plugin's `schedules` take a second yes, from
+`bterm ctl plugin schedules NAME`.
+
+### Budgets
+
+A program run out of sight gets 2 s (a quiet command 20 s), 256 MiB for it and
+all it starts, 1 MiB of output, and 600 calls a minute. Past one of these it is
+ended and that hook rests 5 s, twice as long the next time up to 5 minutes;
+`bterm ctl plugin budgets` and the log say which. A command or route in a pane
+of its own is in sight and has no budget. These catch mistakes and are no
+security boundary.
+
+### Luau
+
+An entry whose program ends in `.luau` is run by the `luau` program, if one is
+installed (`brew install luau`); without it the plugin says so. It has no files,
+processes or network, and gets these names of Tern's: `tern.command`,
+`tern.lens.define` (`open`, `line`, `finish`, `view`), `tern.log`, `print` and
+`tern.ui` (`span`, `link`, `path`, `text`, `col`, `lines`, `row`, `card`,
+`section`, `rule`, `badge`, `kv`, `stats`, `meter`, `list`, `table`,
+`overflow`), drawn as plain text. The rest of Tern's API is not there, and the
+manifest is ours. The entry says which to call:
+`"run": ["host.luau", "lens", "du"]` or `["host.luau", "command", "id"]`.
+
+## Themes from CSS
+
+A theme file may be a Tern sheet. These variables are used: `--tv-bg` or
+`--bg-3`, `--tv-fg` or `--t1`, `--tv-cur`, `--tv-cur-ink`, `--tv-sel` or
+`--tv-sel-a`, `--ansi0` to `--ansi15`, `--accent`, `--ok`, `--warn` and `--bad`,
+written as `#rrggbb`, `#rgb`, `rgb()`, `var()` or `light-dark()` (its dark
+half). Rules and selectors are not read. The rest have no counterpart here:
+`--t2` to `--t4` and the lines `--l1` to `--l4` (we shade them from the text
+colour), the surfaces `--bg-1`, `--bg-2`, `--bg-4` to `--bg-6` and `--fill-*`,
+glass and popover variables, radii `--r-*`, fonts (`--sans`, `--mono`,
+`--tv-font`: set `font_family`), `--tk-*`, `--sf-*`, the search marks `--tv-m*`,
+`--live`, `--a1`, `--a2`, `--grad` and `--ink-pen`.
+
+## Layouts, gaps and backgrounds
+
+`Layout: Rail`, `Float`, `Tiles`, `Studio` and `Dock` in the palette each set
+where the tabs are, the gap between panes, the widget bar and pane headers;
+`Next Layout` goes round them and `Change Gaps…` sets `pane_gap` (0 to 32).
+Tern's manual names these five and describes only the 8 points between tiles,
+so what the others set here is our choice. `background_image` is a picture,
+an animated GIF or a folder of them behind the panes, shown at
+`background_image_opacity` (0.2) and changed every `background_slideshow`
+seconds (15). Video is not played.
 
 ## The agent's bar, and updates
 

@@ -15,6 +15,9 @@ priv const BT_CTL_HELP: str = "Tells the running Blood Terminal what to do.
   bterm ctl update [from FOLDER|off] | [apply|back]  new commits of your own checkout
   bterm ctl picture FILE.png                       the window as drawn, not the screen
   bterm ctl widgets                                the widget bar, and where each is
+  bterm ctl lens                                  what lenses show in place of output
+  bterm ctl plugin budgets                        plugin hooks that passed a budget
+  bterm ctl backdrop                               the picture behind the panes (setting background_image)
   bterm ctl register                              tell macOS this app opens folders, files and bterm: links
   bterm ctl system                                 secure keyboard entry and the menu bar item
   bterm ctl bar [PANE]                           the bar under an agent's pane, and where Send is
@@ -142,7 +145,7 @@ priv fn bt_listed(app: BtApp) -> Vec<BtListed> {
         let here: LyRect = bt_ws_bounds(app.wins[wi].model)
         for t in 0u64..app.wins[wi].model.ws.tabs.len() {
             let shown: bool = t == app.wins[wi].model.ws.active
-            let placed: LyLayoutResult = bt_tab_rects(app.wins[wi].model.ws.tabs[t], here)
+            let placed: LyLayoutResult = bt_tab_rects(app.wins[wi].model.ws.tabs[t], here, bt_gap(app.wins[wi].model.cfg))
             for pid in ly_tab_panes(app.wins[wi].model.ws.tabs[t]) {
                 let .Some(pi) = bt_find_pane_idx(app.wins[wi].model.panes.view_of(), pid) else { continue }
                 let report: Option<keep.Report> = keep.most_urgent(app.wins[wi].model.panes[pi].reports)
@@ -166,12 +169,12 @@ priv fn bt_listed(app: BtApp) -> Vec<BtListed> {
 }
 
 /// Where the panes of a tab lie, shown or not.
-priv fn bt_tab_rects(tab: LyTab, bounds: LyRect) -> LyLayoutResult {
+priv fn bt_tab_rects(tab: LyTab, bounds: LyRect, gap: f32) -> LyLayoutResult {
     let nodes: Vec<LyNode> = Vec.new<LyNode>()
     for n in tab.nodes { nodes.push(n) }
     let tabs: Vec<LyTab> = Vec.new<LyTab>()
     tabs.push(LyTab { id: tab.id, root: tab.root, nodes, focused: tab.focused, zoomed: .None, title: .None, unread: false, mru_seq: 0u64 })
-    ly_compute_rects(LyWorkspace { tabs, active: 0u64, next_pane: 0u64, next_tab: 0u64, next_split: 0u64, next_seq: 0u64 }, bounds, BT_DIVIDER_PT)
+    ly_compute_rects(LyWorkspace { tabs, active: 0u64, next_pane: 0u64, next_tab: 0u64, next_split: 0u64, next_seq: 0u64 }, bounds, gap)
 }
 
 priv fn bt_listed_text(rows: [BtListed], only_reporting: bool) -> str {
@@ -249,7 +252,7 @@ priv fn bt_dropped_at(mut app: BtApp, wi: u64, x: f32, y: f32, paths: [str], mux
         for p in paths { let _ = bt_run_beside(mut app, win_id, bt_login_line([look.clone(), p.clone()]), false, mux, now_ns) }
         return
     }
-    let placed: LyLayoutResult = ly_compute_rects(app.wins[wi].model.ws, bt_ws_bounds(app.wins[wi].model), BT_DIVIDER_PT)
+    let placed: LyLayoutResult = ly_compute_rects(app.wins[wi].model.ws, bt_ws_bounds(app.wins[wi].model), bt_gap(app.wins[wi].model.cfg))
     let under: Option<PaneId> = match bt_hit_pane(placed.panes.view_of(), x, y) { .Some(hit) => .Some(hit.pane), .None => ly_active_pane(app.wins[wi].model.ws) }
     if under is .Some(pane) && !bt_drop_into(mut app, wi, pane, paths, mux, now_ns) { bt_set_toast(mut app, win_id, "Its program has ended", now_ns) }
 }
@@ -330,6 +333,9 @@ priv fn bt_picture(mut app: BtApp, wi: u64, full: str, now_ns: u64) -> bool need
         let drawn: ui.Window = ui.Window.open(app.wins[wi].model.win_w, app.wins[wi].model.win_h, "picture", bt_ui_theme_for(dark), ui.SurfaceMode.Headless { scale: ui.BackingScale.Retina2x })
         if !drawn.is_open() { return false }
         kept = .Some(std.mem.replace(mut app.wins[wi].sh, drawn))
+        // A new surface has no images yet.
+        app.extra.backdrop.shown = []
+        bt_backdrop_put(mut app, wi)
     }
     let rounds: u64 = 0u64
     while rounds < 16u64 && bt_sync_win_media_once(mut app.wins[wi]) { rounds += 1u64 }
@@ -346,6 +352,9 @@ priv fn bt_picture(mut app: BtApp, wi: u64, full: str, now_ns: u64) -> bool need
             let drawn: ui.Window = std.mem.replace(mut app.wins[wi].sh, was ?? ui.Window.headless(bt_ui_theme_for(true)))
             drawn.close()
         }
+        // Its images went with it.
+        app.extra.backdrop.shown = []
+        app.wins[wi].model.backdrop = ui.ImageId.none()
         app.wins[wi].model.dirty = true
     }
     ok
@@ -365,6 +374,8 @@ priv fn bt_ctl_run(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64) -
     let tab_at: Option<u64> = if first.is_empty() { .Some(active) } else { match bt_number(first) { .Some(n) => if n >= 1u64 && n <= tabs { .Some(n - 1u64) } else { .None }, .None => .None } }
     match verb {
         "ls" => if bt_flag(mut words, "--json") { bt_done("${std.json.encode(bt_listed(app))}\n") } else { bt_done(bt_listed_text(bt_listed(app).view_of(), false)) },
+        "backdrop" => bt_done(bt_backdrop_said(app.extra.backdrop)),
+        "lens" => bt_done(bt_lens_told(app.wins[wi].model)),
         "agents" => bt_done(bt_listed_text(bt_listed(app).view_of(), true)),
         "type" => {
             if words.len() < 2u64 { return bt_refuse("type PANE TEXT [--enter]") }
@@ -565,6 +576,7 @@ priv fn bt_ctl_run(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64) -
                 for i in 2u64..words.len() { more.push(words[i].clone()) }
                 return bt_plugin_run(mut app, win_id, second, more.view_of(), mux, now_ns)
             }
+            if first == "budgets" { return bt_done(bt_budgets_said()) }
             if first == "layout" {
                 // Each step is a command of this door, so a layout can do what a person can.
                 for step in bt_plugin_steps(second)? {
@@ -576,6 +588,8 @@ priv fn bt_ctl_run(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64) -
             if (first == "install" || first == "link") && !(words.len() == 4u64 && words[2u64] == "--yes" && words[3u64] == bt_plugin_called(second)) {
                 return bt_refuse("installing a plugin takes the person's yes: run `bterm ctl plugin $first` at a terminal")
             }
+            // What it scheduled must not go on asking once it is gone.
+            if first == "remove" { let _ = bt_plugin_ran("${desk.quoted(bt_beside_me("look"))} assistant forget ${desk.quoted(second)}")? }
             bt_plugin_manage(first, second, asked.cwd)
         },
         "open" => {
@@ -691,7 +705,7 @@ priv fn bt_ctl_run(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64) -
         // What the widget bar shows, and where each of its things is.
         "widgets" => {
             let bounds: LyRect = bt_ws_bounds(app.wins[wi].model)
-            let y: f32 = bounds.y + bounds.h + BT_DIVIDER_PT + BT_WIDGETS_H_PT / 2.0
+            let y: f32 = bounds.y + bounds.h + bt_gap(app.wins[wi].model.cfg) + BT_WIDGETS_H_PT / 2.0
             let out: str = ""
             for (text, _, middle) in bt_widget_items(app.wins[wi].model) { out.push("${middle.to_i32()} ${y.to_i32()} $text\n") }
             bt_done(out)
@@ -925,7 +939,15 @@ priv fn bt_ctl_theme(mut app: BtApp, win_id: u64, words: [str], mux: view BtMux,
             let pi: u64 = bt_active_index(app, wi) ?? return bt_refuse("there is no pane")
             let bg: ui.terminal.Srgb = app.wins[wi].model.panes[pi].state.theme.bg
             let fg: ui.terminal.Srgb = app.wins[wi].model.panes[pi].state.theme.fg
-            bt_done("background ${bg.r} ${bg.g} ${bg.b}\nforeground ${fg.r} ${fg.g} ${fg.b}\n")
+            let out: str = "background ${bg.r} ${bg.g} ${bg.b}\nforeground ${fg.r} ${fg.g} ${fg.b}\n"
+            // A CSS theme names more than the two, so say what came of it.
+            let vars: Vec<(str, str)> = bt_css_vars(app.wins[wi].model.cfg.theme_colors)
+            if !vars.is_empty() {
+                let t: ui.terminal.Theme = app.wins[wi].model.panes[pi].state.theme
+                let accent: ui.terminal.Srgb = bt_css_chrome(vars.view_of(), "--accent", CH_ACCENT)
+                out.push("cursor ${t.cursor.r} ${t.cursor.g} ${t.cursor.b}\nselection ${t.selection_bg.r} ${t.selection_bg.g} ${t.selection_bg.b}\nred ${t.ansi[1u64].r} ${t.ansi[1u64].g} ${t.ansi[1u64].b}\naccent ${accent.r} ${accent.g} ${accent.b}\n")
+            }
+            bt_done(out)
         },
         _ => bt_refuse("theme list | set NAME | colors | import FILE|URL [--name NAME]"),
     }
@@ -1014,7 +1036,7 @@ priv fn bt_ctl_client(words: [str]) -> u8 needs { std.sys.Env, std.sys.Stdio, st
             std.sys.Stdio.eprintln("bterm: a plugin runs as you, so installing one takes a person at a terminal")
             return 1u8
         }
-        std.sys.Stdio.eprintln("A plugin runs programs as you, without limits. To install $name from ${asked.words[2u64]}, type its name:")
+        std.sys.Stdio.eprintln("A plugin runs programs as you, with your files and network. To install $name from ${asked.words[2u64]}, type its name:")
         let into: std.bytes.Bytes = std.bytes.Bytes.new()
         let read = try std.sys.Stdio.read_in(mut into)
         if read is .Err(_) || std.text.trim(std.text.from_utf8_lossy(into.view_of())) != name {
@@ -1023,6 +1045,9 @@ priv fn bt_ctl_client(words: [str]) -> u8 needs { std.sys.Env, std.sys.Stdio, st
         }
         asked.words.push("--yes")
         asked.words.push(name)
+    }
+    if asked.words.len() == 3u64 && asked.words[0u64] == "plugin" && asked.words[1u64] == "schedules" {
+        return bt_plugin_schedules(asked.words[2u64], asked.cwd, bt_beside_me("look"))
     }
     if asked.words.len() >= 1u64 && (asked.words[0u64] == "docs" || asked.words[0u64] == "diagnostics" || asked.words[0u64] == "report" || asked.words[0u64] == "permissions") {
         return bt_ctl_help(asked.words.view_of(), asked.cwd.clone())

@@ -211,9 +211,9 @@ priv fn ly_used_before(ws: LyWorkspace) -> Option<u64> {
 
 /// A pane dragged with ⌘⌥ and let go at this place: onto another pane it moves
 /// beside it or changes places, onto the bar it gets a tab of its own.
-priv fn bt_let_go(mut ws: LyWorkspace, from: PaneId, bounds: LyRect, x: f32, y: f32) -> bool {
+priv fn bt_let_go(mut ws: LyWorkspace, from: PaneId, bounds: LyRect, x: f32, y: f32, gap: f32) -> bool {
     if y < bounds.y { return ly_focus_pane(mut ws, from) && ly_break_pane(mut ws) }
-    let placed: LyLayoutResult = ly_compute_rects(ws, bounds, BT_DIVIDER_PT)
+    let placed: LyLayoutResult = ly_compute_rects(ws, bounds, gap)
     let .Some(hit) = bt_hit_pane(placed.panes.view_of(), x, y) else { return false }
     ly_drop_pane(mut ws, from, hit.pane, bt_drop_zone(hit.rect, x, y))
 }

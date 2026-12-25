@@ -1,0 +1,141 @@
+/// A plugin's `.luau` program, run by the `luau` program when one is installed.
+/// That program has no files, processes or network, so this gives the names of
+/// Tern's manual that need none: commands, lenses, the log and view builders.
+namespace bterm
+
+priv const BT_TERN_LUAU: str = r##"local tern = { log = {}, lens = {}, ui = {} }
+local commands, lenses = {}, {}
+-- What the program was given, filled in after these lines.
+local __args, __lines, __env
+for _, level in { "debug", "info", "warn", "error" } do tern.log[level] = print end
+function tern.command(def) commands[def.id] = def end
+function tern.lens.define(id, def) lenses[id] = def end
+local ui = tern.ui
+function ui.span(t, s) return { t = tostring(t), s = s } end
+function ui.link(t, href, s) return { t = tostring(t), href = href, s = s } end
+function ui.path(p, cwd) return { t = p, s = "path" } end
+local function node(k, p, c) return { k = k, p = p or {}, c = c } end
+function ui.text(spans) return node("text", { spans = spans }) end
+function ui.col(c) return node("col", nil, c) end
+ui.lines = ui.col
+function ui.row(c) return node("row", nil, c) end
+function ui.card(head, c, p) return node("card", { head = head }, c) end
+function ui.section(head, c) return node("card", { head = head }, c) end
+function ui.rule(label) return node("rule", { label = label }) end
+function ui.badge(t, tone) return node("badge", { t = t, tone = tone }) end
+function ui.kv(items) return node("kv", { items = items }) end
+function ui.stats(items) return node("stats", { items = items }) end
+function ui.meter(value, label) return node("meter", { value = math.clamp(value, 0, 1), label = label }) end
+function ui.list(items) return node("list", { items = items }) end
+function ui.table(cols, rows) return node("table", { cols = cols, rows = rows }) end
+function ui.overflow(n) return node("overflow", { n = n }) end
+setmetatable(tern, { __index = function(_, name) error("tern." .. name .. " is not available to a Luau program here: there are commands, lenses, the log and tern.ui", 2) end })
+
+local function flat(spans)
+  if spans == nil then return "" end
+  if type(spans) ~= "table" then return tostring(spans) end
+  if spans.t then return spans.t end
+  local out = {}
+  for _, s in spans do table.insert(out, flat(s)) end
+  return table.concat(out)
+end
+local function cell(c)
+  if type(c) == "table" and c.text then return flat(c.text) end
+  if type(c) == "table" and c.badge then return "[" .. c.badge.text .. "]" end
+  return flat(c)
+end
+local function render(n, out)
+  local p = n.p or {}
+  if n.k == "text" then table.insert(out, flat(p.spans))
+  elseif n.k == "col" then for _, c in n.c or {} do render(c, out) end
+  elseif n.k == "row" then
+    local parts = {}
+    for _, c in n.c or {} do local sub = {}; render(c, sub); table.insert(parts, table.concat(sub, " ")) end
+    table.insert(out, table.concat(parts, "  "))
+  elseif n.k == "card" then
+    table.insert(out, flat(p.head))
+    local sub = {}
+    for _, c in n.c or {} do render(c, sub) end
+    for _, line in sub do table.insert(out, "  " .. line) end
+  elseif n.k == "rule" then table.insert(out, "--- " .. flat(p.label))
+  elseif n.k == "badge" then table.insert(out, "[" .. p.t .. "]")
+  elseif n.k == "kv" then for _, i in p.items do table.insert(out, flat(i[1]) .. ": " .. flat(i[2])) end
+  elseif n.k == "stats" then for _, i in p.items do table.insert(out, flat(i.label) .. " " .. flat(i.value)) end
+  elseif n.k == "meter" then table.insert(out, flat(p.label) .. " " .. math.floor(p.value * 100 + 0.5) .. "%")
+  elseif n.k == "list" then
+    for _, i in p.items do
+      local line = flat(i.label)
+      if i.detail then line ..= "  " .. flat(i.detail) end
+      if i.value then line ..= "  " .. flat(i.value) end
+      table.insert(out, line)
+    end
+  elseif n.k == "table" then
+    local grid, wide = { {} }, {}
+    for j, col in p.cols do grid[1][j] = col.head end
+    for _, row in p.rows do
+      local cells = row.cells or row
+      local line = {}
+      for j, col in p.cols do line[j] = cell(cells[j] or cells[col.id] or "") end
+      table.insert(grid, line)
+    end
+    for _, line in grid do for j, text in line do wide[j] = math.max(wide[j] or 0, utf8.len(text) or #text) end end
+    for _, line in grid do
+      local parts = {}
+      for j, text in line do
+        local pad = string.rep(" ", wide[j] - (utf8.len(text) or #text))
+        parts[j] = if p.cols[j].align == "end" then pad .. text else text .. pad
+      end
+      table.insert(out, (string.gsub(table.concat(parts, "  "), "%s+$", "")))
+    end
+  elseif n.k == "overflow" then table.insert(out, "… " .. p.n .. " more")
+  else error("tern.ui cannot draw " .. tostring(n.k) .. " here")
+  end
+end
+
+local __require = require
+local function require(path) if path == "tern" then return tern end return __require(path) end
+
+local function __finish()
+  local kind, id = __args[1], __args[2]
+  local cx = { toast = function(_, level, text) print(level .. ": " .. text) end }
+  if kind == "command" then
+    local def = commands[id] or error("there is no command " .. tostring(id))
+    def.run(cx)
+  elseif kind == "lens" then
+    local def = lenses[id] or error("there is no lens " .. tostring(id))
+    local words = string.split(__env.command, " ")
+    local run = { line = __env.command, typed = __env.command, cwd = __env.cwd, program = table.remove(words, 1), args = words }
+    local state = def.open(run, cx)
+    for _, text in __lines do def.line(state, { text = text, links = {} }) end
+    def.finish(state, __env.exit)
+    local view = def.view(state)
+    if view then
+      local out = {}
+      render(view, out)
+      for _, line in out do print(line) end
+    end
+  end
+end
+"##
+
+/// `$1` the names above, `$2` the plugin's file, the rest its arguments; what
+/// comes on its input is the output a lens reads. The three are put in one file
+/// beside the plugin's, so that its own `require`s are found.
+priv const BT_LUAU: str = r##"command -v luau >/dev/null 2>&1 || { echo "$2 is written in Luau: install the luau program to run it (brew install luau)" >&2; exit 1; }
+prelude=$1 file=$2
+shift 2
+main=.run.$$.luau
+quoted() { sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/.*/"&",/'; }
+{
+  printf '%s\n' "$prelude"
+  echo '__args = {'; [ $# = 0 ] || printf '%s\n' "$@" | quoted; echo '}'
+  echo '__lines = {'; [ -t 0 ] || quoted; echo '}'
+  echo '__env = { command = '; printf '%s\n' "${BTERM_COMMAND-}" | quoted; echo 'cwd = '; printf '%s\n' "${BTERM_CWD-}" | quoted; echo "exit = ${BTERM_EXIT:-0} }"
+  echo ';(function(...)'; cat "$file"; echo; echo 'end)(table.unpack(__args))'
+  echo '__finish()'
+} >"$main"
+luau "$main"
+code=$?
+rm -f "$main"
+exit $code
+"##

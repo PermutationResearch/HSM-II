@@ -1,0 +1,106 @@
+/// What a plugin's lens made of a command's output, drawn over the rows that
+/// output is on; the output itself stays underneath and is a click away.
+namespace bterm
+
+priv const BT_LENSES_KEPT: u64 = 64u64
+
+priv struct BtLensed { pane: u64, id: vt.RowId, lines: Vec<str>, raw: bool = false }
+
+/// Where on the pane's screen a lens lies: its first row and how many.
+priv fn bt_lens_rows(term: vt.Terminal, id: vt.RowId) -> Option<(u64, u64)> {
+    let top: u64 = term.scrollback_len() - std.num.min(term.viewport_offset(), term.scrollback_len())
+    let rows: u64 = term.size().rows
+    for c in bt_commands(term) {
+        if c.id != id { continue }
+        let .Some(from) = c.from else { return .None }
+        let .Some(to) = c.to else { return .None }
+        // The end is marked where the next thing is written.
+        let end: u64 = if to.col == 0u64 { to.abs_row } else { to.abs_row + 1u64 }
+        let first: u64 = std.num.max(from.abs_row, top)
+        let last: u64 = std.num.min(end, top + rows)
+        return if last > first { .Some((first - top, last - first)) } else { .None }
+    }
+    .None
+}
+
+priv fn bt_lensed(mut app: BtApp, win_id: u64, pane: u64, id: vt.RowId, text: str) needs { ui.WindowHost } {
+    let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return }
+    let lines: Vec<str> = []
+    for l in std.text.lines(text) { lines.push(l.clone()) }
+    if app.wins[wi].model.lensed.len() >= BT_LENSES_KEPT { let _ = app.wins[wi].model.lensed.try_remove(0u64) }
+    app.wins[wi].model.lensed.push(BtLensed { pane, id, lines })
+    app.wins[wi].model.dirty = true
+}
+
+/// The pane's lenses that are on its screen now: where each lies and what it says.
+/// A lens with more lines than the output had ends saying how many are left out.
+priv fn bt_lenses_shown(m: BtWinModel, pi: u64) -> Vec<(u64, u64, u64, Vec<str>)> {
+    let out: Vec<(u64, u64, u64, Vec<str>)> = []
+    let pane: u64 = ly_pane_raw(m.panes[pi].id)
+    for i in 0u64..m.lensed.len() {
+        if m.lensed[i].pane != pane || m.lensed[i].raw { continue }
+        let .Some((row, rows)) = bt_lens_rows(m.panes[pi].state.term, m.lensed[i].id) else { continue }
+        let fits: u64 = std.num.min(rows, m.lensed[i].lines.len())
+        let lines: Vec<str> = []
+        for k in 0u64..fits { lines.push(m.lensed[i].lines[k].clone()) }
+        if m.lensed[i].lines.len() > rows { lines[fits - 1u64] = "… ${m.lensed[i].lines.len() - rows + 1u64} more lines" }
+        out.push((i, row, rows, lines))
+    }
+    out
+}
+
+/// A pane's terminal, with its lenses over it.
+priv fn bt_view_lensed(m: BtWinModel, pal: ChPalette, pi: u64, w: f32, h: f32, mut v: ui.View<BtMsg>) {
+    let shown: Vec<(u64, u64, u64, Vec<str>)> = bt_lenses_shown(m, pi)
+    if shown.is_empty() {
+        bt_view_term(m, pal, pi, w, mut v)
+        return
+    }
+    let cell_h: f32 = m.panes[pi].state.metrics.cell_h
+    let pad_y: f32 = m.panes[pi].state.metrics.pad_y
+    v.stack("bt_lensed", ui.Box { w: .Fill, h: .Fixed { pt: h } }) { mut v =>
+        bt_view_term(m, pal, pi, w, mut v)
+        for (i, row, rows, lines) in shown {
+            let clear: ui.StyleId = v.style(ui.Style {})
+            let box_st: ui.StyleId = v.style(ui.Style { bg: .Some(ch_bg(pal, 1.0)), pad: ui.Insets.xy(m.panes[pi].state.metrics.pad_x, 0.0), clip_children: true })
+            let line_st: ui.StyleId = v.style(ui.Style { color: .Some(ch_fg(pal, 0.95)), font: ui.Font.sized(12.0, ui.FACE_REGULAR), text_trim: .Cap })
+            v.row_ix(i, ui.Box { style: clear, w: .Fill, h: .Fill }) { mut v =>
+                v.col("at", ui.Box { style: clear, w: .Fill, h: .Fill }) { mut v =>
+                    v.spacer_styled("above", .Fill, .Fixed { pt: pad_y + row.to_f32() * cell_h }, clear)
+                    v.col("lens", ui.Box { style: box_st, w: .Fill, h: .Fixed { pt: rows.to_f32() * cell_h } }) { mut v =>
+                        for k in 0u64..lines.len() {
+                            v.row_ix(k, ui.Box { w: .Fill, h: .Fixed { pt: cell_h }, align: .Center }) { mut v =>
+                                v.text_box("line", lines[k].clone(), .Fill, .Hug, line_st)
+                                v.decorative()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// `ctl lens`: what each pane shows in place of output, and on which rows.
+priv fn bt_lens_told(m: BtWinModel) -> str {
+    let out: str = ""
+    for pi in 0u64..m.panes.len() {
+        for (_, row, rows, lines) in bt_lenses_shown(m, pi) {
+            out.push("${m.win_id}.${ly_pane_raw(m.panes[pi].id)} rows $row to ${row + rows - 1u64}\n")
+            for l in lines { out.push("  $l\n") }
+        }
+    }
+    out
+}
+
+/// Turns the lenses of a pane over to the output under them, and back.
+priv fn bt_lens_turn(mut m: BtWinModel, pane: u64) -> bool {
+    let any: bool = false
+    for i in 0u64..m.lensed.len() {
+        if m.lensed[i].pane != pane { continue }
+        m.lensed[i].raw = !m.lensed[i].raw
+        any = true
+    }
+    if any { m.dirty = true }
+    any
+}
