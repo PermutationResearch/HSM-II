@@ -596,7 +596,13 @@ fn model_object(name: str) -> str {
 
 fn Rpc.models_answer(mut r: Rpc, a: RpcAsked) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
     if one_of(["set_model", "cycle_model"], a.command) { r.pick_model(a.ticket, a.command, std.json.Value.parse(a.arg) ?? std.json.Value.Null)?; return }
-    if a.command != "get_model_picker" { r.done(a.ticket, a.command, "{\"models\":${json_list([model_object(m) for m in r.models])}}")?; return }
+    if a.command != "get_model_picker" {
+        // The server lists bare names: they are of the provider the chat is on.
+        let current = text_at(r.state, "model")
+        let own = if place(current, "/", 0) is .Some(k) { current[0..k + 1].clone() } else { "" }
+        r.done(a.ticket, a.command, "{\"models\":${json_list([model_object(if own.is_empty() || m.starts_with(own) { m.clone() } else { "$own$m" }) for m in r.models])}}")?
+        return
+    }
     let current = text_at(r.state, "model")
     let at = std.text.find(a.arg, " ") ?? a.arg.len()
     let limit = std.num.parse_u64(a.arg[0..at].clone()) ?? 100
