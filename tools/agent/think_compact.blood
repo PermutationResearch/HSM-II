@@ -2,9 +2,28 @@ namespace agent
 
 // Making the talk smaller (compaction.*).
 
+/// Models whose long context has a price of its own: the tokens up to which
+/// the usual price holds, and what the long window takes.
+priv const DEARER: [(str, u64, u64); 5] = [("claude-haiku-5-5", 100_000, 1_000_000), ("gpt-5.4", 272_000, 1_050_000), ("gpt-5.5", 272_000, 1_050_000), ("gemini-2.5-pro", 200_000, 1_048_576), ("gemini-3-pro", 200_000, 1_048_576)]
+
+/// The window to count with. Off, `extendedContext` stays within the usual
+/// price; on, it takes the long window of such a model.
+priv fn Compacting.window(c: Compacting, model: str, window: u64) -> u64 {
+    let parts = std.text.split(model, "/")
+    let bare = parts[parts.len() - 1].clone()
+    for d in DEARER {
+        // A variant such as `-mini` has a price of its own.
+        if bare != d.0 && !bare.starts_with("${d.0}-2") && !bare.starts_with("${d.0}-preview") { continue }
+        if c.extended { return std.num.max(window, d.2) }
+        return if window == 0 { d.1 } else { std.num.min(window, d.1) }
+    }
+    window
+}
+
 /// Beyond how many tokens the talk is made smaller. `window` is what the model
 /// takes, 0 if nobody told; `usual` is what was said to sum up at then.
-pub fn Compacting.limit(c: Compacting, model: str, window: u64, usual: u64) -> u64 {
+pub fn Compacting.limit(c: Compacting, model: str, given: u64, usual: u64) -> u64 {
+    let window = c.window(model, given)
     let spec = dig(c.models, [model.clone()])
     let tokens = dig(spec, ["tokens"]).as_f64() ?? c.tokens
     let percent = dig(spec, ["percent"]).as_f64() ?? c.percent

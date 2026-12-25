@@ -106,7 +106,7 @@ fn Rpc.pump(mut r: Rpc, mut child: std.sys.IoChild) -> bool needs { Machine, std
 }
 
 /// Serves a host until it closes our input.
-pub fn rpc_serve(me: str, words: [str], ui: str, headless: bool) -> u8 needs { Machine, std.sys.Stdio, std.os.Libc } fails { Failed, std.sys.IoError } {
+pub fn rpc_serve(me: str, words: [str], ui: str) -> u8 needs { Machine, std.sys.Stdio, std.os.Libc } fails { Failed, std.sys.IoError } {
     let args: Vec<str> = []
     let resume: str = ""
     let root: str = "."
@@ -116,6 +116,8 @@ pub fn rpc_serve(me: str, words: [str], ui: str, headless: bool) -> u8 needs { M
         if w.starts_with("--resume=") { resume = w[9..w.len()].clone() } else if w != "--json" { args.push(w.clone()) }
         if w.starts_with("--dir=") { root = w[6..w.len()].clone() } else if !w.starts_with("-") { root = w.clone() }
     }
+    // `--no-ui`, which the start of the program turns into this.
+    let headless = std.sys.Env.var("AGENT_NO_UI") is .Some(_)
     let r = Rpc { me: me.clone(), args, ui: ui.clone(), headless, input: std.bytes.Bytes.new(), heard: std.bytes.Bytes.new(), resume, root: std.sys.Fs.resolve(root) ?? root.clone() }
     while true {
         let more: Vec<str> = if r.resume.is_empty() { [] } else { ["--resume=${r.resume}"] }

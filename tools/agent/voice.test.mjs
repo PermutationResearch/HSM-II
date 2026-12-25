@@ -1,11 +1,19 @@
 // Speech: dictation, reading aloud and talking by voice, with programs and a
 // server that stand in for a microphone, a loudspeaker and a model.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer } from "node:http";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { BIN, lab, typing } from "./chat-bench.mjs";
@@ -175,7 +183,7 @@ async function server(t, on) {
     s.forms.push([req.url, req.headers, Buffer.concat(body).toString("latin1")]);
     if (req.url.includes("/realtime/calls")) {
       res.writeHead(201, { Location: "/v1/realtime/calls/rtc_1" });
-      res.end("v=0 answer\r\n");
+      res.end(s.answer ? await s.answer(Buffer.concat(body).toString()) : "v=0 answer\r\n");
     } else if (req.url.endsWith("/transcriptions"))
       res.end(JSON.stringify({ text: "from the server" }));
     else res.end("RIFFsound");
@@ -612,3 +620,89 @@ test("a live call takes the speaker, the filters and the wake lock asked for", a
   assert.match(said, /systemd-inhibit --what=idle /);
   s.type("\u000c");
 });
+
+// A second browser, out of sight, stands in for the server's end of the call.
+async function answerer(t) {
+  const dir = mkdtempSync(join(tmpdir(), "answerer-"));
+  const browser = spawn(
+    "chromium",
+    [
+      "--headless=new",
+      "--remote-debugging-port=0",
+      `--user-data-dir=${dir}`,
+      "--no-first-run",
+      "--disable-features=WebRtcHideLocalIpsWithMdns",
+      "about:blank",
+    ],
+    { stdio: "ignore" },
+  );
+  t.after(async () => {
+    const gone = new Promise((done) => browser.on("exit", done));
+    browser.kill();
+    await gone;
+  });
+  const file = join(dir, "DevToolsActivePort");
+  await until(() => existsSync(file) && readFileSync(file, "utf8").includes("\n"), "its port");
+  const [port] = readFileSync(file, "utf8").split("\n");
+  const tabs = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+  const socket = new WebSocket(tabs.find((x) => x.type === "page").webSocketDebuggerUrl);
+  await new Promise((done) => socket.addEventListener("open", done));
+  const waiting = new Map();
+  let sent = 0;
+  socket.addEventListener("message", (e) => {
+    const m = JSON.parse(e.data);
+    waiting.get(m.id)?.(m.result?.result?.value);
+  });
+  return (expression) =>
+    new Promise((done) => {
+      waiting.set(++sent, done);
+      const params = { expression, awaitPromise: true, returnByValue: true };
+      socket.send(JSON.stringify({ id: sent, method: "Runtime.evaluate", params }));
+    });
+}
+
+const ANSWER = `(async (sdp) => {
+  const pc = (window.pc = new RTCPeerConnection());
+  await pc.setRemoteDescription({ type: "offer", sdp });
+  await pc.setLocalDescription(await pc.createAnswer());
+  await new Promise((done) => {
+    if (pc.iceGatheringState === "complete") done();
+    pc.onicegatheringstatechange = () => pc.iceGatheringState === "complete" && done();
+    setTimeout(done, 2000);
+  });
+  return pc.localDescription.sdp;
+})`;
+
+const noChromium = spawnSync("chromium", ["--version"]).error && "needs chromium";
+
+test(
+  "/live with a server of one's own carries the sound over WebRTC",
+  { skip: noChromium },
+  async (t) => {
+    const run_there = await answerer(t);
+    const far = await server(t);
+    far.answer = (offer) => run_there(`${ANSWER}(${JSON.stringify(offer)})`);
+    const l = await sound(t, { live: "far/talker", record: "", play: "" });
+    provider(l, far.url);
+    const at = join(l.root, "config", "config.json");
+    const c = JSON.parse(readFileSync(at, "utf8"));
+    c.live = { endpoint: far.url };
+    c.browser = {
+      args: ["--use-fake-device-for-media-stream", "--disable-features=WebRtcHideLocalIpsWithMdns"],
+    };
+    writeFileSync(at, JSON.stringify(c));
+    const s = await typing(t, l, ...chat(l));
+    await s.see(/›/);
+    s.type("/live\r");
+    await s.see(/listening, over WebRTC/);
+    assert.equal(far.heads[0][0], "/v1/realtime?call_id=rtc_1");
+    const heard = `window.pc.getStats().then((all) => [...all.values()].find((r) => r.type === "inbound-rtp")?.bytesReceived ?? 0)`;
+    let bytes = 0;
+    for (let k = 0; k < 100 && !bytes; k += 1) {
+      await wait(100);
+      bytes = await run_there(heard);
+    }
+    assert.ok(bytes > 0, "the microphone's sound arrives");
+    s.type("\u000c");
+  },
+);

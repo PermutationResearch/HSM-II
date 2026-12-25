@@ -514,6 +514,31 @@ test("plan.autosave keeps the plan that is carried out", async (t) => {
   assert.equal(readFileSync(join(dir, readdirSync(dir)[0]), "utf8"), "THE PLAN\n");
 });
 
+test("the todo list stands with the input, and goes when it is closed", async (t) => {
+  for (const [todoClearDelay, gone] of [
+    [1, true],
+    [-1, false],
+  ]) {
+    const l = await lab(t, [
+      { calls: [["todo", { op: "init", items: ["paint the door"] }]] },
+      { calls: [["todo", { op: "done", task: "paint the door" }]] },
+      { say: "painted" },
+    ]);
+    put(l.root, { "config/config.json": JSON.stringify({ tasks: { todoClearDelay } }) });
+    // The last step only waits: the list goes after a second.
+    const r = await l.type([
+      ["› ", "go\r"],
+      ["painted", ""],
+      ["Todo 1/1", ""],
+      ["NEVER-SHOWN", ""],
+    ]);
+    const after = r.out.slice(r.out.lastIndexOf("Todo 1/1"));
+    assert.match(r.out, /\[x\] paint the door/);
+    // Drawn again without it: the prompt comes once more, with no list after it.
+    assert.equal(after.includes("› "), gone, JSON.stringify(after));
+  }
+});
+
 test("in a terminal the tree is searched, labelled and followed", async (t) => {
   const l = await branched(t, ["F1"]);
   const r = await l.type(

@@ -96,14 +96,15 @@ poweroff -f
 test("Linux's own cifs client mounts the SMB server and works in it", { skip: !can }, async (t) => {
   const big = Buffer.alloc(3 << 20);
   for (let i = 0; i < big.length; i++) big[i] = (i * 7 + (i >> 11)) & 255;
-  const l = lab(t, { a: "one\n", "d/b": "two\n", old: "go\n", watched: "before\n" });
+  const l = lab(t, { a: "one\n", "d/b": "two\n", old: "go\n", watched: "before\n", held: "" });
   writeFileSync(join(l.src, "big"), big);
   l.git("add", "big");
   l.git("commit", "-qm", "big");
   l.ok("new", ".", "--name", "c", "--copy");
 
   const server = spawn(BIN, ["smb", "c"], {
-    env: l.env,
+    // Clients may keep what they write, so that another has to ask for it.
+    env: { ...l.env, CHECKOUTS_SMB_WRITE_CACHE: "1" },
     stdio: ["ignore", "pipe", "pipe"],
   });
   t.after(() => server.kill());
@@ -133,7 +134,14 @@ rm old && echo REMOVED
 printf 12345 > cut && truncate -s 2 cut && echo "CUT $(cat cut)"
 exec 3<watched; echo "FIRST $(cat watched)"; echo CHANGE-NOW; sleep 4
 echo "THEN $(cat watched)"; exec 3<&-
-cat /proc/fs/cifs/Stats
+# A second client, which shares nothing with the first.
+mkdir /b && mount -t cifs //10.0.2.2/${is.share} /b -o nosharesock,vers=3.1.1,port=${is.port},username=${is.user},password=${is.password},ip=10.0.2.2
+# Written and left open: closing any copy of the handle would send it.
+(echo written; sleep 6) | cat >held &
+sleep 2; echo LOOK-NOW; sleep 1
+echo "OTHER $(cat /b/held)"; wait
+cat /b/watched >/dev/null; echo newer > watched; echo "SEEN $(cat /b/watched)"
+umount /b
 sync; cd /; umount /mnt && echo UNMOUNTED
 dmesg | grep -i 'cifs' | tail -20
 `,
@@ -158,6 +166,7 @@ dmesg | grep -i 'cifs' | tail -20
   );
   let printed = "";
   let changed = false;
+  let onDisk;
   await new Promise((done) => {
     guest.stdout.on("data", (d) => {
       printed += d;
@@ -167,12 +176,14 @@ dmesg | grep -i 'cifs' | tail -20
         changed = true;
         writeFileSync(join(l.work, "watched"), "after, and longer\n");
       }
+      if (onDisk === undefined && /^LOOK-NOW\r?$/m.test(printed))
+        onDisk = readFileSync(join(l.work, "held"), "utf8");
     });
     guest.on("close", done);
   });
   const out = printed.replace(/\r/g, "");
   assert.match(out, /^MOUNTED$/m, out.slice(-4000));
-  assert.match(out, /^LS a big d old watched $/m, out.slice(-4000));
+  assert.match(out, /^LS a big d held old watched $/m, out.slice(-4000));
   assert.match(out, /^A one two$/m);
   assert.match(out, new RegExp(`^BIG ${createHash("md5").update(big).digest("hex")}$`, "m"));
   for (const step of ["COPIED", "MOVED", "APPENDED", "REMOVED", "CUT 12", "UNMOUNTED"])
@@ -180,7 +191,10 @@ dmesg | grep -i 'cifs' | tail -20
 
   assert.match(out, /^FIRST before$/m);
   assert.match(out, /^THEN after, and longer$/m, out.slice(-4000));
-  console.log(out.slice(out.indexOf("THEN"), out.indexOf("GUEST-END")));
+  // The first client still had what it wrote, and gave it up for the second.
+  assert.equal(onDisk, "", "nothing was cached, so nothing was asked back");
+  assert.match(out, /^OTHER written$/m, out.slice(-4000));
+  assert.match(out, /^SEEN newer$/m, out.slice(-4000));
 
   const work = (p) => join(l.work, p);
   assert.ok(readFileSync(work("copy")).equals(big));
@@ -188,4 +202,5 @@ dmesg | grep -i 'cifs' | tail -20
   assert.equal(readFileSync(work("a"), "utf8"), "one\nmore\n");
   assert.ok(!existsSync(work("old")) && !existsSync(work("new")));
   assert.equal(readFileSync(work("cut"), "utf8"), "12");
+  assert.equal(readFileSync(work("held"), "utf8"), "written\n");
 });

@@ -219,6 +219,23 @@ test("sampling goes out with the request", async (t) => {
   assert.equal(none.asked[0].body.temperature, undefined);
 });
 
+test("extendedContext takes the long window where it costs more, and only then", async (t) => {
+  for (const [extended, model, room] of [
+    [false, "gpt-5.4", 231_200],
+    [true, "gpt-5.4", 892_500],
+    [false, "claude-haiku-5-5", 83_616],
+    [false, "gpt-5.4-mini", 100_000],
+  ]) {
+    const l = await lab(t, []);
+    put(l.root, { "config/config.json": JSON.stringify({ extendedContext: extended }) });
+    const r = await l.pipe("/room\n", "--model", model);
+    assert.match(r.out, new RegExp(`summed up beyond ${room} tokens`), r.out);
+  }
+  const l = await lab(t, []);
+  const r = await l.pipe("/extended-context on\n/extended-context off\n", "--model", "gpt-5.4");
+  assert.match(r.out, /beyond 892500 [^]*beyond 231200 /);
+});
+
 test("tier, verbosity and thinking budgets reach the servers that take them", async (t) => {
   const asked = [];
   const server = createServer(async (req, res) => {
@@ -1582,6 +1599,29 @@ test("omp's costlier choices are taken with one setting", async (t) => {
   }
 });
 
+test("defaults.set omp takes omp's order of compaction; thoughts show unless hidden", async (t) => {
+  for (const [config, pictures] of [
+    [{}, false],
+    [{ defaults: { set: "omp" } }, true],
+  ]) {
+    const long = Array.from({ length: 2000 }, (_, k) =>
+      [...String(k)].map((d) => "abcdefghij"[d]).join(""),
+    ).join(" lorem ");
+    const more = { ...config, compaction: { keep_recent_tokens: 1, async_enabled: false } };
+    const l = await set(t, more, [{ say: long }, { say: "two" }, { say: "SUMMARY" }]);
+    const r = await l.pipe("one\ntwo\n/compact\n");
+    assert.equal(/snapcompact \(\d+ picture/u.test(r.out), pictures, r.out);
+  }
+  for (const [hide_thinking, seen] of [
+    [false, true],
+    [true, false],
+  ]) {
+    const l = await set(t, { chat: { hide_thinking } }, [{ think: "PONDERING", say: "done" }]);
+    const r = await l.pipe("a\n");
+    assert.equal(r.out.includes("PONDERING"), seen, r.out);
+  }
+});
+
 const listing = ["todo", { op: "init", items: ["one"] }];
 
 test("the list of steps is offered, asked for and kept up as todo says", async (t) => {
@@ -2004,5 +2044,22 @@ test("chat.think auto: the judge says how hard, capped by autoThinkingMaxEffort"
       ["weigher", "m"],
     );
     assert.equal(l.asked[1].body.reasoning_effort, sent);
+  }
+});
+
+test("display.advisorCollapsedLines cuts a long note, and 0 keeps all of it", async (t) => {
+  const note = JSON.stringify({ notes: [{ severity: "nit", note: "ONE\nTWO\nTHREE" }] });
+  for (const [advisorCollapsedLines, shown, hidden] of [
+    [1, /advisor, nit: ONE[^]*2 more lines/, /THREE/],
+    [0, /ONE[^]*TWO[^]*THREE/, /more lines/],
+  ]) {
+    const l = await set(
+      t,
+      { advisor: { enabled: true, model: "watcher" }, display: { advisorCollapsedLines } },
+      [{ say: "DONE" }, { say: note }],
+    );
+    const r = await l.pipe("a\n");
+    assert.match(r.out, shown);
+    assert.doesNotMatch(r.out, hidden);
   }
 });

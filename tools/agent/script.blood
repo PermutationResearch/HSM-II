@@ -7,16 +7,23 @@ const send=(on,name,args={})=>new Promise((yes,no)=>{waiting.set(++n,[yes,no]);_
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const assert=(x,why)=>{if(!x)throw new Error(why||'assert failed')};
 const wait=async(what,o={})=>{if(typeof what!=='function')return sleep(what);const until=Date.now()+(o.timeout??10000);for(;;){const v=await what();if(v)return v;if(Date.now()>until)throw new Error('waited in vain');await sleep(o.interval??50)}};
-const source=(f,args)=>typeof f==='function'?`(${f})(${args.map(a=>JSON.stringify(a)??'undefined').join(',')})`:String(f);
+const source=(f,args)=>typeof f==='function'?`(${f})(${args.map(a=>a?.__held?`window.__held[${a.__held}]`:JSON.stringify(a)??'undefined').join(',')})`:String(f);
+let held=0;
 const at=(x,y,o={})=>({x,y,button:o.button??'left',count:o.clickCount??o.count??1});
 const fits=(want,r)=>typeof want==='function'?want(r):want instanceof RegExp?want.test(r.url()):r.url()===want||r.url().includes(want);
 const pages=[];
 const make=on=>{
 const call=(name,args)=>send(on,name,args);
-const tab=new Proxy({wait:sleep},{get:(own,name)=>name in own?own[name]:name==='then'?undefined:(args={})=>call(String(name),args)});
+const own={wait:sleep};
+const tab=new Proxy(own,{get:(own,name)=>name in own?own[name]:name==='then'?undefined:(args={})=>call(String(name),args)});
 const json=async(script)=>{const s=await call('evaluate',{script:`(async()=>JSON.stringify([await(${script})]))()`});return JSON.parse(s)[0]??undefined};
 const found=async(selector)=>JSON.parse(await call('query',{selector})).map(ref=>handle('aria-ref='+ref));
-const handle=selector=>({selector,click:(o={})=>call('click',{...o,selector}),type:text=>call('type',{selector,text}),fill:text=>call('fill',{selector,text}),press:key=>call('press',{selector,key}),hover:()=>call('hover',{selector}),focus:()=>call('focus',{selector}),select:(...values)=>call('select',{selector,values}),textContent:()=>call('text',{selector}),innerHTML:()=>call('html',{selector}),boundingBox:async()=>JSON.parse(await call('box',{selector})),getAttribute:key=>call('attr',{selector,key}),uploadFile:(...files)=>call('upload',{selector,files})});
+// What a script holds of the page is kept in the page itself, by number.
+const hold=async element=>{await call('__hold',{selector:element.selector,count:++held});return{__held:held}};
+const ready=list=>Promise.all(list.map(a=>a?.boundingBox?hold(a):a));
+const run=async(f,args)=>json(source(f,await ready(args)));
+const jsHandle=kept=>({...kept,evaluate:(f,...args)=>run(f,[kept,...args]),jsonValue:()=>json(`window.__held[${kept.__held}]`),dispose:()=>json(`delete window.__held[${kept.__held}]`)});
+const handle=selector=>({selector,evaluate(f,...args){return run(f,[this,...args])},click:(o={})=>call('click',{...o,selector}),type:text=>call('type',{selector,text}),fill:text=>call('fill',{selector,text}),press:key=>call('press',{selector,key}),hover:()=>call('hover',{selector}),focus:()=>call('focus',{selector}),select:(...values)=>call('select',{selector,values}),textContent:()=>call('text',{selector}),innerHTML:()=>call('html',{selector}),boundingBox:async()=>JSON.parse(await call('box',{selector})),getAttribute:key=>call('attr',{selector,key}),uploadFile:(...files)=>call('upload',{selector,files})});
 const response=r=>({url:()=>r.url,status:()=>r.status,ok:()=>r.status>=200&&r.status<300,headers:()=>Object.fromEntries(Object.entries(JSON.parse(r.response_headers||'{}')).map(([k,v])=>[k.toLowerCase(),v])),request:()=>({url:()=>r.url,method:()=>r.method,postData:()=>r.post||undefined,resourceType:()=>r.kind.toLowerCase()}),text:()=>call('__body',{request_id:r.id}),json:async()=>JSON.parse(await call('__body',{request_id:r.id}))});
 const heard=async from=>JSON.parse(await call('__responses',{count:from}));
 let mouse={x:0,y:0};
@@ -24,7 +31,8 @@ const page={tab,
 goto:(url,o={})=>call('open',{url,wait_until:o.waitUntil?.startsWith?.('networkidle')?'networkidle':o.waitUntil}),
 url:()=>call('url'),title:()=>call('title'),content:()=>json('document.documentElement.outerHTML'),
 reload:()=>call('reload'),goBack:()=>call('back'),goForward:()=>call('forward'),
-evaluate:(f,...args)=>json(source(f,args)),
+evaluate:(f,...args)=>run(f,args),
+evaluateHandle:async(f,...args)=>{const src=source(f,await ready(args)),k=++held;await json(`(async()=>{(window.__held??={})[${k}]=await(${src});return 0})()`);return jsHandle({__held:k})},
 $:async s=>(await found(s))[0]??null,$$:found,
 $eval:(s,f,...args)=>json(`((e)=>{if(!e)throw new Error('nothing fits');return(${f})(e,...${JSON.stringify(args)})})(document.querySelector(${JSON.stringify(s)}))`),
 $$eval:(s,f,...args)=>json(`(${f})([...document.querySelectorAll(${JSON.stringify(s)})],...${JSON.stringify(args)})`),
@@ -44,6 +52,9 @@ close:async()=>{await call('__close_page');pages.splice(pages.indexOf(page),1)},
 keyboard:{type:text=>call('type',{text}),press:key=>call('press',{key}),down:key=>call('key_down',{key}),up:key=>call('key_up',{key})},
 mouse:{move:(x,y)=>{mouse={x,y};return call('mouse_move',{x,y})},click:(x,y,o)=>call('click_at',at(x,y,o)),down:o=>call('mouse_down',at(mouse.x,mouse.y,o)),up:o=>call('mouse_up',at(mouse.x,mouse.y,o)),wheel:(o={})=>call('wheel',{x:mouse.x,y:mouse.y,dx:Math.round(o.deltaX??0),dy:Math.round(o.deltaY??0)})},
 };
+own.page=page;
+// A frame takes the tab's actions, and runs script of its own.
+own.frame=selector=>new Proxy({page:()=>page,evaluate:(f,...args)=>call('evaluate',{script:`(async()=>JSON.stringify([await(${source(f,args)})]))()`,frame:selector}).then(s=>JSON.parse(s)[0]??undefined)},{get:(kept,name)=>name in kept?kept[name]:name==='then'?undefined:(args={})=>call(String(name),{...args,frame:selector})});
 return page};
 const page=make('');pages.push(page);const tab=page.tab;
 const browser={pages:async()=>[...pages],version:()=>page.evaluate('navigator.userAgent'),newPage:async()=>{const made=make(await send('','__new_page'));pages.push(made);return made}};
@@ -120,6 +131,11 @@ priv fn Shop.page_step(s: Shop, mut c: Cdp, target: str, mut pages: Vec<(str, st
             pages.push((made.clone(), c.tab.clone()))
             c.tab = at
             made
+        },
+        "__hold" => {
+            c.root = "document"
+            let el = element(mut c, text_at(args, "selector"), 0, 10)?
+            on(mut c, el, "function(k){(window.__held??={})[k]=this}", dig(args, ["count"]).encode())?
         },
         "__close_page" => {
             let _ = c.ask("Target.closeTarget", "{\"targetId\":$id}")?

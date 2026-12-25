@@ -149,7 +149,7 @@ pub fn Shop.crew_offer(s: Shop) -> str needs { std.sys.Fs, std.sys.Env } {
     "${tool_task_offer(if tasks.batch { s.helpers.most } else { 1 }, "$which$effort")},{\"name\":\"crew\",\"description\":${std.json.encode(std.text.replace(about, "\\n", "\n"))},\"inputSchema\":{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"start\",\"wait\",\"list\",\"send\",\"stop\",\"diff\",\"apply\",\"drop\"]},\"tasks\":{\"type\":\"array\",\"maxItems\":${if tasks.batch { s.helpers.most } else { 1 }},\"items\":{\"type\":\"object\",\"required\":[${if tasks.steps { "" } else { "\"what\"" }}],\"properties\":{\"what\":{\"type\":\"string\",\"description\":\"All it needs to know, and what is wanted\"},\"kind\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"write\":{\"type\":\"boolean\",\"description\":\"It may change files\"},\"hold\":{\"type\":\"boolean\"}$which$effort$ordered$shaping}}},\"name\":{\"type\":\"string\",\"description\":\"Which one; none means all\"},\"text\":{\"type\":\"string\",\"description\":\"For send\"},\"background\":{\"type\":\"boolean\"},\"seconds\":{\"type\":\"integer\",\"description\":\"For wait\"}}}}"
 }
 
-priv fn Shop.crew_folder(s: Shop) -> str { std.path.join(s.desk(), "crew") }
+pub fn Shop.crew_folder(s: Shop) -> str { std.path.join(s.desk(), "crew") }
 
 /// The next thing a helper is to do or to know, taken away.
 pub fn next_post(folder: str) -> Option<str> needs { std.sys.Fs } {

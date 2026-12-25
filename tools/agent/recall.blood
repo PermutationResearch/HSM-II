@@ -9,7 +9,8 @@ namespace agent
 //   off        none
 
 pub fn memory_kind(root: str) -> str needs { std.sys.Fs, std.sys.Env } {
-    let word = (settings(root, "") ?? return "plain").word("", "memory", "kind", "plain")
+    let set = settings(root, "") ?? return "plain"
+    let word: str = set.word("", "memory", "kind", match set.word("", "memory", "backend", "") { "local" => "digest", "mnemopi" => "bank", "hindsight" => "hindsight", "off" => "off", _ => "plain" })
     // omp's name for the decision files.
     if word == "sharpshooter" { return "decisions" }
     if one_of(["plain", "digest", "bank", "hindsight", "decisions", "off"], word) { word } else { "plain" }
@@ -293,12 +294,15 @@ pub fn memory_work(what: str, name: str, more: str, me: str) -> u8 needs { Machi
         if (try next_asks(name, k.root, who)) is .Err(e) { memory_trouble(k.root, "predict: ${e.why}") }
         return 0
     }
+    if what == "advise" { advise_work(name, me)?; return 0 }
     if what == "read" { digest_read(k.root, more, worker_for(k, me))?; return 0 }
+    if what == "put" { digest_put(k.root, worker_for(k, me), std.num.parse_u64(more) ?? 0); return 0 }
     // The question is noted first, so that nothing is lost while others work.
     if what == "decided" { decisions_note(name, std.num.parse_u64(more) ?? 0, k.root, worker_for(k, me)) }
+    // A digest keeps a lease of its own, which runs out if its holder hangs.
     let lock = memory_lock(k.root)?
     defer std.sys.Fs.close_quiet(move lock)
-    memory_wait(lock)?
+    if kind != "digest" { memory_wait(lock)? }
     let went = try memory_step(what, kind, name, k, me)
     if went is .Err(e) { memory_trouble(k.root, "$kind: ${e.why}"); return 1 }
     0
@@ -364,7 +368,7 @@ pub fn Talk.memory_order(mut t: Talk, rest: str, mut v: View) needs { Machine, s
         "sync" | "enqueue" | "rebuild" => {
             let lock = memory_lock(root)?
             defer std.sys.Fs.close_quiet(move lock)
-            memory_wait(lock)?
+            if kind != "digest" { memory_wait(lock)? }
             v.say("$DIM${plain(match kind {
                 "digest" => digest_run(root, t.name, w, true)?,
                 "bank" => { bank_hears(t.name, root, w)?; bank_tidy(root, w, true)? },

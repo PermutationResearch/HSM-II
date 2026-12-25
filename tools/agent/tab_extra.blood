@@ -124,8 +124,9 @@ pub fn Shop.annotated(s: Shop, mut c: Cdp, a: Act) -> str needs { Machine } fail
     "wrote ${a.path} with $shown label(s); look at it with `read`"
 }
 
-/// Whether the page looks as at the last look with `if_changed`.
-pub fn Shop.changed_picture(s: Shop, mut c: Cdp, a: Act) -> Option<str> needs { Machine } fails { Failed } {
+/// Whether the page differs from the last look with `if_changed`, and what to
+/// say about it: all of the answer when it does not, a last line when it does.
+pub fn Shop.changed_picture(s: Shop, mut c: Cdp, a: Act) -> (bool, str) needs { Machine } fails { Failed } {
     let kept = std.path.join(s.browser_folder(), "last-${std.path.file_name(a.name) ?? "main"}.png64")
     let now = png(mut c, a.full)?
     let counted = "$kept.revision"
@@ -133,11 +134,14 @@ pub fn Shop.changed_picture(s: Shop, mut c: Cdp, a: Act) -> Option<str> needs { 
     let _ = try std.sys.Fs.write_atomic(counted, "$revision")
     let before = file_text(kept) ?? ""
     try { std.sys.Fs.write_atomic(kept, now)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write: ${kind.message()}" } }
-    if before.is_empty() { return .None }
-    if before == now { return .Some("{\"changed\":false,\"revision\":$revision,\"pixelChangeRatio\":0}") }
-    let v = compared(mut c, before, now, 0)?
-    let ratio = (dig(v, ["changed"]).as_f64() ?? 0.0) / std.num.max(dig(v, ["pixels"]).as_f64() ?? 1.0, 1.0)
-    if ratio <= a.threshold { .Some("{\"changed\":false,\"revision\":$revision,\"pixelChangeRatio\":${std.text.fmt_f64_fixed(ratio, 4)}}") } else { .None }
+    // The first look counts as all changed.
+    let ratio: f64 = if before.is_empty() { 1.0 } else { 0.0 }
+    if !before.is_empty() && before != now {
+        let v = compared(mut c, before, now, 0)?
+        ratio = (dig(v, ["changed"]).as_f64() ?? 0.0) / std.num.max(dig(v, ["pixels"]).as_f64() ?? 1.0, 1.0)
+    }
+    let changed = before.is_empty() || (before != now && ratio > a.threshold)
+    (changed, "{\"changed\":$changed,\"revision\":$revision,\"pixelChangeRatio\":${std.text.fmt_f64_fixed(ratio, 4)}}")
 }
 
 /// The page as lines of roles and names, each element with a ref.

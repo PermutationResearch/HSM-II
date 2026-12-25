@@ -11,6 +11,7 @@ priv struct ScanAsk {
     knowledge_base_paths: Vec<str> = []
     output_root: str = ""
     account: str = ""
+    credential_id: u64 = 0
     archive_existing: bool = false
     plan_id: str = ""
     operation_id: str = ""
@@ -55,8 +56,10 @@ pub fn Shop.security_scan(s: Shop, input: str) -> str needs { Machine } fails { 
     match a.action {
         "preflight" => {
             let h = s.helpers
+            if a.credential_id > 0 && !a.account.is_empty() { fail Failed { why: "give `account` or `credential_id`, not both" } }
+            let account = if a.credential_id > 0 { "#${a.credential_id}" } else { a.account.clone() }
             let output = if a.output_root.is_empty() { "" } else { output_folder(s.root, if a.output_root.starts_with("/") { a.output_root.clone() } else { std.path.join(s.root, a.output_root) }, a.archive_existing, a.archive_existing)? }
-            let p = plan_scan(ScanPlan { id: "secplan_${std.sys.Clock.wall().ns}", root: s.root.clone(), target_kind: a.target_kind.clone(), include_paths: a.include_paths.clone(), exclude_paths: a.exclude_paths.clone(), base_revision: a.base_revision.clone(), head_revision: a.head_revision.clone(), knowledge_base_paths: a.knowledge_base_paths.clone(), output_root: output, engine: h.engine, model: h.model.clone(), url: h.url.clone(), account: a.account.clone() })?
+            let p = plan_scan(ScanPlan { id: "secplan_${std.sys.Clock.wall().ns}", root: s.root.clone(), target_kind: a.target_kind.clone(), include_paths: a.include_paths.clone(), exclude_paths: a.exclude_paths.clone(), base_revision: a.base_revision.clone(), head_revision: a.head_revision.clone(), knowledge_base_paths: a.knowledge_base_paths.clone(), output_root: output, engine: h.engine, model: h.model.clone(), url: h.url.clone(), account })?
             let folder = std.path.join(scan_store(s.root), "plans")
             try { std.sys.Fs.make_dir_all(folder)?; std.sys.Fs.write_atomic(std.path.join(folder, "${p.id}.json"), std.json.encode(p))? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write: ${kind.message()}" } }
             "Security plan ${p.id} is ready. Fingerprint: ${p.fingerprint}. Start it with action=start and plan_id=${p.id}.\n{\"action\":\"preflight\",\"plan\":{\"id\":${std.json.encode(p.id)},\"fingerprint\":${std.json.encode(p.fingerprint)}}}"

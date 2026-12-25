@@ -143,7 +143,7 @@ pub fn Outside.summary(o: Outside) -> str {
 }
 
 /// The server of a tool, by the name it goes by.
-priv fn Outside.whose(o: Outside, r: Reach) -> str { fit(if r.far { o.sites[r.link].name } else { o.links[r.link].name }) }
+fn Outside.whose(o: Outside, r: Reach) -> str { fit(if r.far { o.sites[r.link].name } else { o.links[r.link].name }) }
 
 /// A call of `NAME__tools` as the call of the tool it names.
 pub fn Outside.unfolded(o: Outside, name: str, input: str) -> Option<(str, str)> {
@@ -180,9 +180,10 @@ pub fn Shop.offers(s: Shop, o: Outside) -> str needs { std.sys.Fs, std.sys.Env }
 /// The tools themselves, before any is made a command, and the names of those
 /// that come from MCP servers and extensions.
 pub fn Shop.tool_offered(s: Shop, o: Outside) -> (Vec<std.json.Value>, Vec<str>) needs { std.sys.Fs, std.sys.Env } {
-    let all = std.text.replace("${TOOLS[0..TOOLS.len() - 1]}${s.more_offers()}${s.crew_offer()}${s.message_offer()}${if s.finds() { FIND_TOOL } else { "" }}", "{\"name\":\"edit\"}", edit_offer(s.edit_mode()))
-    for r in o.reach { if !o.spaces.contains(o.whose(r)) { all.push(",{\"name\":${std.json.encode(r.name)},\"description\":${std.json.encode(r.about)},\"inputSchema\":${r.schema}}") } }
-    for name in o.spaces { if o.space(s, name) is .Some(one) { all.push(",$one") } }
+    let all = std.text.replace("${TOOLS[0..TOOLS.len() - 1]}${s.more_offers()}${s.crew_offer()}${s.message_offer()}${if s.finds() { FIND_TOOL } else { "" }}${if s.reacts() { REACT_TOOL } else { "" }}", "{\"name\":\"edit\"}", edit_offer(s.edit_mode()))
+    let in_cells = s.start_mcp_in_cells()
+    for r in o.reach { if !in_cells && !o.spaces.contains(o.whose(r)) { all.push(",{\"name\":${std.json.encode(r.name)},\"description\":${std.json.encode(r.about)},\"inputSchema\":${r.schema}}") } }
+    for name in o.spaces { if !in_cells && o.space(s, name) is .Some(one) { all.push(",$one") } }
     let desk = s.desk()
     let added = ext_offers(desk)
     all.push(added)
@@ -201,7 +202,12 @@ pub fn Shop.tool_offered(s: Shop, o: Outside) -> (Vec<std.json.Value>, Vec<str>)
         k -= 1
         let name = text_at(list[k], "name")
         if seen.contains(name) || off.contains(name) || !s.may_use(name) || ours && !ext_active(desk, name) { continue }
-        seen.push(name)
+        seen.push(name.clone())
+        if in_cells && name == "eval" {
+            let about = "${text_at(list[k], "description")}${s.start_mcp_about(o)}"
+            out.push(std.json.Value.parse(changed(list[k], "description", .Some(std.json.encode(about)))) ?? list[k].clone())
+            continue
+        }
         out.push(list[k].clone())
     }
     out.reverse()

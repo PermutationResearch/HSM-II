@@ -193,7 +193,9 @@ priv fn to_jpeg(from: str, to: str) -> Vec<str> {
     if std.os.linux() {
         return ["/bin/sh", "-c", "m=$$(command -v magick || command -v convert) || { echo 'install ImageMagick to read pictures'; exit 1; }; exec \"$$m\" \"$$1[0]\" -auto-orient -background white -flatten -resize '1568x1568>' -quality 85 \"jpeg:$$2\"", "picture", from.clone(), to.clone()]
     }
-    ["/usr/bin/sips", "-s", "format", "jpeg", "-s", "formatOptions", "85", "-Z", "1568", from.clone(), "--out", to.clone()]
+    // `-Z` alone would also make a small picture larger.
+    let script: str = "m=$$(/usr/bin/sips -g pixelWidth -g pixelHeight \"$$1\" | awk '/pixel/ && $$2 > m { m = $$2 + 0 } END { print m + 0 }'); f=$$1; o=$$2; shift 2; [ \"$$m\" -gt 1568 ] && set -- -Z 1568; exec /usr/bin/sips -s format jpeg -s formatOptions 85 \"$$@\" \"$$f\" --out \"$$o\""
+    ["/bin/sh", "-c", script, "picture", from.clone(), to.clone()]
 }
 
 /// Prints the text of a PDF, with the number of each page.

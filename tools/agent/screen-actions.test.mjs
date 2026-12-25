@@ -186,9 +186,11 @@ test("tool calls go from detailed to concise to hidden", async (t) => {
 
 test("the keys of a list move as keybindings.yml says", async (t) => {
   const l = await lab(t, []);
-  await l.pipe("first chat\n");
-  await l.pipe("second chat\n");
-  await l.pipe("third chat\n");
+  // A second apart: chats are listed by the second they began in.
+  for (const text of ["first chat\n", "second chat\n", "third chat\n"]) {
+    await l.pipe(text);
+    await new Promise((done) => setTimeout(done, 1000));
+  }
   config(
     l,
     "keybindings.yml",

@@ -122,6 +122,9 @@ pub fn Talk.foot(t: Talk) -> str needs { Machine, std.sys.Tty } {
     let out = t.own_foot()
     for x in if t.set.value("statusLine", "showHookStatus") is .Some(v) && !(v.as_bool() ?? true) { [] } else { ext_statuses(t.mind.desk) } { out.push("${if out.is_empty() { "" } else { " · " }}$x") }
     let widgets = ext_widgets(t.mind.desk)
+    let todos = t.todo_panel()
+    if !todos.is_empty() { widgets.push(todos) }
+    for row in t.pinned_agents() { widgets.push(row.clone()) }
     if widgets.is_empty() { return out }
     widgets.push(out)
     std.text.join(widgets, "\n")
@@ -279,7 +282,15 @@ pub fn Talk.hub(t: Talk, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tt
 pub fn Talk.next_model(t: Talk, back: bool) -> str needs { Machine } fails { Failed } {
     let all = names_in(own_part("models")?)
     let more = t.set.list("chat", "cycle")
-    let round = if more.is_empty() { all } else { more }
+    // `cycleOrder`: the models of these roles, when two or more are named.
+    let order: Vec<str> = t.set.list("cycleOrder", "cycleOrder")
+    if order.is_empty() { order = ["smol", "default", "slow"] }
+    let roles: Vec<str> = []
+    for r in order {
+        let model = t.set.role(r)
+        if !model.is_empty() && !roles.contains(model) { roles.push(model) }
+    }
+    let round = if !more.is_empty() { more } else if roles.len() > 1 { roles } else { all }
     if round.is_empty() { fail Failed { why: "name some first: {\"chat\": {\"cycle\": [\"fast\", \"deep\"]}}" } }
     let n = round.len()
     for k in 0..n { if round[k] == t.kept.model { return round[(k + if back { n - 1 } else { 1 }) % n].clone() } }

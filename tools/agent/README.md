@@ -186,9 +186,8 @@ limit of a helper: limits on time and money stay.
 | Cache warming          | while idle | off              |
 | A tab inside cmux      | in cmux    | our Chrome       |
 
-Of the desktop and browser settings these stay ours even so: pictures are at
-most 1280x896 (omp 3840x2400, which it then makes smaller for Claude), and
-`browser.webkit` is off, since omp's WebKit is its own engine and ours is the
+With it, pictures are at most 3840x2400 as in omp, and 1280x896 for a Claude
+model. `browser.webkit` stays off even so, since omp's WebKit is its own engine and ours is the
 system's, which does less than Chrome.
 
 ### Helpers (`task`)
@@ -747,7 +746,8 @@ names it. With `bank` and `hindsight` the model has the tools `recall`, `retain`
 is kept. Known secrets are taken out first, but not every secret can be known.
 
 - `bank.scope` is `project`, `all` or `both`; `bank.embed` is a model such as
-  `ollama/nomic-embed-text`. `bank.ties`, `bank.voices`, `bank.judge` and `bank.cache`
+  `ollama/nomic-embed-text`, or `bank.embed_variant` `en` or `multilingual` for
+  `BAAI/bge-base-en-v1.5` or `intfloat/multilingual-e5-large` at a local Ollama. `bank.ties`, `bank.voices`, `bank.judge` and `bank.cache`
   turn on more ways to search.
 - `hindsight.bank_prefix`, `retain_context` and `retain_mission` shape the bank and
   what is told it; `auto_seed` makes missing mental models as a chat opens,
@@ -1057,7 +1057,7 @@ Both also have omp's `RpcClient` names (`setModel` or `set_model`, `getState`,
 `compact`, `switchSession` and so on). The wire beneath is our own; a program
 written for omp uses `--mode rpc`, below.
 
-Beneath them is `agent chat --json`. It takes `{"say": "..."}` a line and prints
+Beneath them is our own protocol, `agent chat --json` (or `--mode json`). It takes `{"say": "..."}` a line and prints
 events: `text`, `thought`, `tool`, `result`, `note`, `question`, `done`. While it
 works, `{"steer": "..."}` and `{"stop": true}` count, and `{"id": ID, "answer":
 "y"}` answers a question. With an `id`, these are answered by a `reply` with the
@@ -1266,7 +1266,8 @@ the network is `all`: nothing of ours stands between it and the net. A project
 cannot set any of these.
 
 A confirm or prompt stays open until the model answers it. `run` runs a script
-that drives the tab with the same actions. Settings that last from call to call
+that drives the tab with the same actions; it has `page` with puppeteer's common
+names (not `setRequestInterception`: use `route`) and `tab.frame(selector)`. Settings that last from call to call
 (screen and device emulation, user agent, init scripts, routes, allowed hosts,
 the request log and HAR, console, downloads, traces and recordings) are held by
 the program that runs beside the browser. In a browser you started yourself they
@@ -1328,8 +1329,10 @@ Our own notes on a program are a database in the state folder: `open`, `list`,
 `get`, `save` and `close`; `rename`, `comment`, `set_type` and `make_function`;
 and `exec`, a Python script with helpers over the program; with radare2, rizin
 or Binary Ninja also their own objects, `r2`, `rz` (`cmd`, `cmdj`) or `bv`; and
-where Ghidra is installed, `ghidra` (its flat API) and `currentProgram`, through
-pyghidra (`ghidra.python`, a Python that imports it), analysed at first use.
+where Ghidra is installed, `ghidra`/`flat` (its flat API),
+`currentProgram`/`program`, `monitor`, `project`, `pyghidra` and `jpype`,
+through pyghidra (`ghidra.python`, a Python that imports it), analysed at first
+use.
 Ghidra's objects do not see our notes.
 `exec` is asked about
 as a shell command is, and runs where it can read but not write the project. The
@@ -1446,7 +1449,8 @@ so that marks are placed by the pixels of that picture.
 `observe` gives the picture and the tree in one call. `frames` asks you, then
 writes up to 120 pictures at `fps` 1 to 15 (default 5), no larger than
 `max_width` and `max_height` (1280x720), and says each one's size, time and how
-many turns were missed. `record_audio` stops at `seconds` or `max_bytes`; on a
+many turns were missed; with `include_pixels` also its RGBA bytes, 8 MiB in all. `record_audio` stops at `seconds` or `max_bytes`, and
+`record_audio_start` with `record_audio_stop` ends one when you like; on a
 Mac the size bounds the sound and the file's own header comes on top.
 `present_canvas` lasts `duration_ms` and goes when the window moves or changes
 size. `paste` takes `markdown`, rendered to HTML first; into an element it shows
@@ -1472,7 +1476,8 @@ yourself with `/computer on` or `agent config computer.enabled true`; a project
 cannot. Then each chat asks you before the first look, `/computer off` closes it
 again, and a notification says when the model starts. Somebody must be there to
 answer, so `run` never has it. `computer.max_width` (1280) and
-`computer.max_height` (896) hold down the picture the model sees.
+`computer.max_height` (896) hold down the picture the model sees; a Claude
+model is never shown a larger one.
 `computer.display` is which display that is: `active`, the one with the focused
 window (usual), `all`, or a name from `displays`.
 
@@ -1756,6 +1761,13 @@ a cheaper one.
   with no visible answer go on, once.
 - `plan.autosave` keeps each plan that is carried out in `.agent/plans`, or in
   `plan.autosave_dir`.
+- `extendedContext` takes the long window of models that charge more past a
+  point (Haiku 5.5, GPT-5.4 and 5.5, Gemini 2.5 and 3 Pro); off, the chat is
+  summed up before that point. `/extended-context on|off` is for one chat.
+- `digest.write_lease_seconds` and `heartbeat_seconds`: one program at a time
+  writes a project's digest, and one that hangs loses its turn.
+- The todo list stands under the input; once nothing is left it goes after
+  `tasks.todoClearDelay` seconds (60; below 0 never).
 - `loop.mode` says what happens between the rounds of `/loop`: `prompt` (the
   question only), `compact` or `reset`.
 - `title.generator` (`fork` or `tiny`) names chats as `chat.titles` does;
@@ -1894,5 +1906,5 @@ gist instead. Unset, `sessions share` makes a plain gist after you have read it.
 | Setting                       | What it does                                                                                                                                                 |
 | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `auth.encrypt`                | Seals the keys of the file store (Linux without a keychain) under a master key that `secret-tool` holds. `OMP_AUTH_ENCRYPT=1` or `0` says it for one run.    |
-| `telemetry.otlpExportEnabled` | On unless `false`, and sends nothing unless `OTEL_EXPORTER_OTLP_ENDPOINT` is set: one span for each answered question, with the model and the cost, no text. |
+| `telemetry.otlpExportEnabled` | On unless `false`, and sends nothing unless `OTEL_EXPORTER_OTLP_ENDPOINT` is set: one span, two metrics and a log record for each answered question, with the model and the cost, no text. |
 | `vault.enabled`               | `read` and `write` take `vault://NAME/path` for a note of an Obsidian vault, found with the `obsidian` program.                                              |

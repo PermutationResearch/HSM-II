@@ -40,9 +40,7 @@ pub fn Talk.warm(mut t: Talk) needs { Machine } fails { Failed } {
         let _ = try std.sys.Fs.remove(at)
         return
     }
-    let less = if body.contains("\"max_output_tokens\"") { changed(asked, "max_output_tokens", .Some("16")) } else if body.contains("\"max_completion_tokens\"") { changed(asked, "max_completion_tokens", .Some("1")) } else { changed(asked, "max_tokens", .Some("1")) }
-    let quiet = std.json.Value.parse(less) ?? std.json.Value.Null
-    let once = changed(std.json.Value.parse(changed(quiet, "stream", .Some("false"))) ?? std.json.Value.Null, "stream_options", .None)
+    let once = warm_once(body)
     let keys = c.place.keys()?
     let data = std.path.join(t.mind.desk, "warm-request.json")
     try { std.sys.Fs.write_atomic(data, once)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $data: ${kind.message()}" } }
@@ -56,4 +54,12 @@ pub fn Talk.warm(mut t: Talk) needs { Machine } fails { Failed } {
     }
     t.spent += warm_cost
     let _ = try std.sys.Fs.write_atomic(at, "{\"at\":${std.sys.Clock.wall().ns},\"n\":${n + 1},\"spent\":${spent + warm_cost},\"tokens\":$tokens,\"body\":${std.json.encode(body)}}")
+}
+
+/// The request again, asking for next to nothing.
+priv fn warm_once(body: str) -> str {
+    let asked = std.json.Value.parse(body) ?? std.json.Value.Null
+    let less = if body.contains("\"max_output_tokens\"") { changed(asked, "max_output_tokens", .Some("16")) } else if body.contains("\"max_completion_tokens\"") { changed(asked, "max_completion_tokens", .Some("1")) } else { changed(asked, "max_tokens", .Some("1")) }
+    let quiet = std.json.Value.parse(less) ?? std.json.Value.Null
+    changed(std.json.Value.parse(changed(quiet, "stream", .Some("false"))) ?? std.json.Value.Null, "stream_options", .None)
 }

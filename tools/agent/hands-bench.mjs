@@ -43,9 +43,30 @@ export function server(t, more = [], { settings = {}, env = {} } = {}) {
     rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   });
   let id = 0;
+  // A question no test answers would hold the call until its own time is up.
+  const unanswered = (over) =>
+    new Promise((_, fail) => {
+      const desk = join(root, "desk");
+      const since = new Map();
+      const look = setInterval(() => {
+        for (const name of readdirSync(desk)) {
+          if (!name.startsWith("ask-") || !name.endsWith(".json") || answered.has(name)) continue;
+          if (existsSync(join(desk, name.replace(".json", ".answer")))) continue;
+          if (!since.has(name)) since.set(name, Date.now());
+          else if (Date.now() - since.get(name) > 8_000) {
+            const { text } = JSON.parse(readFileSync(join(desk, name), "utf8"));
+            clearInterval(look);
+            child.kill();
+            fail(new Error(`the program asked something no test answers: ${text}`));
+          }
+        }
+      }, 500);
+      over.finally(() => clearInterval(look)).catch(() => {});
+    });
   const raw = async (method, params) => {
     child.stdin.write(`${JSON.stringify({ id: ++id, method, params })}\n`);
-    return JSON.parse((await lines.next()).value).result;
+    const line = lines.next();
+    return JSON.parse((await Promise.race([line, unanswered(line)])).value).result;
   };
   const call = async (name, args = {}) => {
     const r = await raw("tools/call", { name, arguments: args });

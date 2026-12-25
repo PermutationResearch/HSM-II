@@ -116,12 +116,13 @@ pub fn start_commit(c: StartCommit) -> u8 needs { Machine, std.sys.Stdio } fails
     // A command of the chat is one line.
     if !c.context.is_empty() { said.push(" About these changes: ${std.text.replace(c.context, "\n", " ")}") }
     let top = start_ask_git(["rev-parse", "--show-toplevel"])?
-    said.push(commit_summed(top, start_ask_git(["diff", "HEAD"])?, c.model, c.me))
+    let model = if c.model.is_empty() { settings(top, "")?.role("commit") } else { c.model.clone() }
+    said.push(commit_summed(top, start_ask_git(["diff", "HEAD"])?, model, c.me))
     let before = start_ask_git(["rev-parse", "--quiet", "--verify", "HEAD"])?
     let logged = start_ask_git(["status", "--porcelain", "--", ":/CHANGELOG.md"])?
     let cmd = std.sys.command(c.me)
     for w in ["chat", "--fleeting", "--approve=${if c.dry { "always" } else { "never" }}", "--say=$said"] { std.sys.arg(mut cmd, w) }
-    if !c.model.is_empty() { std.sys.arg(mut cmd, "--model=${c.model}") }
+    if !model.is_empty() { std.sys.arg(mut cmd, "--model=$model") }
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true })?
     let code: u8 = match child.wait()? { .Code { code } => code, _ => 1 }
     if code != 0 || c.dry { return code }

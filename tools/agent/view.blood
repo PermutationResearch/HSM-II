@@ -43,6 +43,8 @@ pub struct View {
     /// Shows a Markdown file that was read as it is meant to look
     /// (`read.renderMarkdown`).
     pub read_marked: bool = false
+    /// Shows what an MCP tool said as Markdown (`mcp.renderMarkdownResults`).
+    pub mcp_marked: bool = false
     /// The read that is going on is of a Markdown file.
     priv marking: bool = false
     /// It goes to a program and not to a person.
@@ -72,6 +74,9 @@ pub struct View {
     pub drawn_as: str = ""
     pub drawn_label: str = ""
     pub drawn_rows: Vec<str> = []
+    /// `display.smoothStreaming`: what arrives at once is written a few words
+    /// at a time.
+    pub smooth: bool = false
     /// `composer.tokenRate`, and the pieces of thought that have come.
     pub rate_shown: bool = false
     pub pieces: u64 = 0
@@ -240,16 +245,35 @@ pub fn View.speak(mut v: View, text: str) needs { std.sys.Stdio, std.sys.Fs, std
     v.spoke = true
     v.last.push(text)
     v.all_said.push(text)
-    v.say(v.paint.feed(text))?
+    let painted = v.paint.feed(text)
+    v.land(painted)?
+}
+
+priv fn View.land(v: View, painted: str) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } fails { Failed } {
+    if v.smooth && v.screen && !v.full.holds() { v.reveal(painted)? } else { v.say(painted)? }
+}
+
+/// Writes what arrived in at most a dozen steps, cut after spaces, so that a
+/// large piece does not land at once and a turn is not held up for long.
+priv fn View.reveal(v: View, text: str) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } fails { Failed } {
+    let least = std.num.max(text.len() / 12, 24)
+    let from: u64 = 0
+    for k in 0..text.len() {
+        if text.byte(k) != 32 || k + 1 - from < least || k + 1 == text.len() { continue }
+        v.say(text[from..k + 1])?
+        from = k + 1
+        std.sys.Clock.sleep(std.time.millis(12))
+    }
+    v.say(text[from..text.len()])?
 }
 
 /// Ends the part of the answer that is on the screen.
-pub fn View.rest(mut v: View) needs { std.sys.Stdio, std.sys.Fs } fails { Failed } {
+pub fn View.rest(mut v: View) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } fails { Failed } {
     if !(v.wire is .None) { v.spoke = false; return }
     v.wipe()?
     // Messages of a turn are read as separate lines.
     if v.spoke { v.all_said.push("\n") }
-    if v.spoke { v.spoke = false; v.say("${v.paint.end()}\n")? }
+    if v.spoke { v.spoke = false; v.land("${v.paint.end()}\n")? }
     // A hidden thought ends its line before what follows.
     if !v.thought.is_empty() { v.note_down("$MUSE\n$MARK_END") }
     v.thought = ""
@@ -274,11 +298,14 @@ priv fn View.read_show(mut v: View, text: str) needs { std.sys.Stdio, std.sys.Fs
     v.note_down(MARK_END)
 }
 
+@derive(std.Json)
+priv struct Reaction { emoji: str = "" }
+
 /// The part of a call a person wants to see.
 @derive(std.Json)
 priv struct Seen { command: str = "", path: str = "", query: str = "", pattern: str = "", summary: str = "", old: str = "", new: str = "", content: str = "" }
 
-pub fn View.call(mut v: View, name: str, input: str) needs { std.sys.Stdio, std.sys.Fs } fails { Failed } {
+pub fn View.call(mut v: View, name: str, input: str) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } fails { Failed } {
     v.tells(Fed { kind: "tool", text: input.clone(), tool: name.clone() })
     v.rest()?
     if !(v.wire is .None) {
@@ -289,6 +316,8 @@ pub fn View.call(mut v: View, name: str, input: str) needs { std.sys.Stdio, std.
         return
     }
     v.card = "$BLUE● ${plain(name)}$OFF\n${plain(input)}\n\n"
+    // The badge under the person's message, and nothing about the call.
+    if name == "react" { v.say("  ${plain(clip((std.json.decode<Reaction>(input) ?? Reaction {}).emoji, 16))}\n")?; return }
     let how: str = if !v.drawn_as.is_empty() { v.drawn_as.clone() } else { v.activity.clone() }
     if how == "hidden" { return }
     if !v.drawn_label.is_empty() || !v.drawn_rows.is_empty() {
@@ -299,7 +328,7 @@ pub fn View.call(mut v: View, name: str, input: str) needs { std.sys.Stdio, std.
     let e = std.json.decode<Seen>(input) ?? Seen {}
     let parts = std.text.split(e.path, ":")
     let file: str = std.text.lower(parts[0])
-    v.marking = name == "read" && v.read_marked && (file.ends_with(".md") || file.ends_with(".markdown"))
+    v.marking = name == "read" && v.read_marked && (file.ends_with(".md") || file.ends_with(".markdown")) || v.mcp_marked && name.contains("__")
     v.say("$BLUE●$OFF ${plain(name)} $DIM${plain(clip("${e.command}${e.path}${e.query}${e.pattern}${e.summary}", 600))}$OFF\n")?
     if how == "concise" || how == "compact" { return }
     for l in first_lines(e.old, 12) { v.say("$RED  - ${plain(l)}$OFF\n")? }
@@ -331,6 +360,7 @@ pub fn View.result(mut v: View, name: str, text: str) needs { Machine, std.sys.S
     }
     v.tells(Fed { kind: "result", text: clip(text, 40_000), tool: name.clone() })
     if !(v.wire is .None) { v.event("result", text, ",\"tool\":${std.json.encode(name)}")?; return }
+    if name == "react" { return }
     v.wipe()?
     if v.cards.len() >= 50 { let _ = try v.cards.remove(0) }
     v.cards.push("${v.card}${plain(text)}\n")
@@ -339,6 +369,7 @@ pub fn View.result(mut v: View, name: str, text: str) needs { Machine, std.sys.S
     let how: str = if !v.drawn_as.is_empty() { v.drawn_as.clone() } else { v.activity.clone() }
     let full = how == "detailed" || how == "full"
     if full && name == "read" && !bad && (v.read_shown || v.marking) { v.read_show(text)?; return }
+    if full && name.contains("__") && !bad && v.marking && (try std.json.Value.parse(text)) is .Err(_) { v.read_show(text)?; return }
     // The change itself was shown, and what was read is for the model.
     if !full || !bad && (name == "read" || name == "edit" || name == "write") { return }
     let found = if name == "code_search" && !bad { std.json.decode<Found>(text) ?? Found {} } else { Found {} }

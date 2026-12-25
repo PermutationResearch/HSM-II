@@ -61,7 +61,7 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
     s.drop_launched()
     if s.may_launch_early() { me.early = .Some(s.clone()) }
     if me.how.room.on && me.used() > me.room && !me.promote(v)? { me.make_room(s, mut messages, mut v)? }
-    if shorten(mut messages) { me.save_talk(messages)? }
+    if shorten(mut messages, me.room) { me.save_talk(messages)? }
     if me.changed_orders(messages) is .Some(note) {
         append(kept, "$note\n")?
         messages.push(note)
@@ -102,7 +102,7 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
         if budget_note(if me.how.unannounced { 0 } else { me.how.soft }, round) is .Some(note) { messages.push("{\"role\":\"user\",\"content\":${std.json.encode(note)}}"); append(kept, "${messages[messages.len() - 1]}\n")? }
         // Not between a question and its first answer: that is kept as one.
         if unsaved.is_empty() { me.within()? }
-        if shorten(mut messages) && unsaved.is_empty() { me.save_talk(messages)? }
+        if shorten(mut messages, me.room) && unsaved.is_empty() { me.save_talk(messages)? }
         v.tick()?
         me.probe(mut probe, messages)
         if knob_on(s.root, "context", "apply_tool_changes_immediately", false) { tools = intent_offered(tracing, "${s.functions(far)}${context_offer(s)}") }
@@ -250,7 +250,7 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
             messages.push(last)
             if a.halted { fail Failed { why: "stopped" } }
             if !a.whole { fail Failed { why: if a.why.is_empty() { "the answer broke off" } else { a.why.clone() } } }
-            if advice.at_end(me, messages, mut v)? is .Some(note) {
+            if advice.at_end(me, s.root, messages, mut v)? is .Some(note) {
                 let more = "{\"role\":\"user\",\"content\":${std.json.encode(note)}}"
                 append(kept, "$more\n")?
                 messages.push(more)
@@ -261,6 +261,8 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
         let named: Vec<str> = []
         let answers: Vec<str> = []
         let pictures: Vec<str> = []
+        let warming = me.start_warm_run(s.root)?
+        defer me.start_warm_end(move warming)
         for c in a.calls {
             named.push("{\"id\":${std.json.encode(c.id)},\"type\":\"function\",\"function\":{\"name\":${std.json.encode(c.function.name)},\"arguments\":${std.json.encode(c.function.arguments)}}}")
             let text: str = "Not done: the person stopped it"
@@ -341,7 +343,7 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
         turning.turn(m, asked, more[answered..more.len()], mut messages)?
         if Halt.asked() || !Addons.noted("abort").is_empty() { fail Failed { why: "stopped" } }
         if me.how.room.prune_saves(mut messages) { me.save_talk(messages)? }
-        if advice.between(me, messages, mut v)? is .Some(note) {
+        if advice.between(me, s.root, messages, mut v)? is .Some(note) {
             let more = "{\"role\":\"user\",\"content\":${std.json.encode(note)}}"
             append(kept, "$more\n")?
             messages.push(more)
