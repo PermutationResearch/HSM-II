@@ -205,13 +205,21 @@ priv fn bt_add_notice(mut app: BtApp, wi: u64, pane: PaneId, mood: str, said: st
 }
 
 /// A program's notes also come from the system when the person cannot see the pane.
-priv fn bt_post_notes(m: BtWinModel, pane: PaneId, notes: [(str, str)], quiet: bool) needs { ui.desktop.Host, std.Log } {
-    if quiet || bt_in_sight(m, pane) { return }
+priv fn bt_post_notes(mut m: BtWinModel, pane: PaneId, notes: [(str, str)], quiet: bool) needs { ui.desktop.Host, std.Log } {
+    if bt_in_sight(m, pane) { return }
     for (title, body) in notes {
         let head: str = if title.is_empty() { "A program says" } else { title.clone() }
+        bt_hand(mut m, head.clone(), body.clone())
+        if quiet { continue }
         let went = try ui.desktop.notify(ui.desktop.Notification { title: head, body: body.clone(), identifier: .Some("bterm-note-${m.win_id}-${ly_pane_raw(pane)}") })
         if went is .Err(ui.desktop.Error.Failed { message }) { std.Log.log(.Warn, "bterm", "failed to post notification", [.Str("error", message)]) }
     }
+}
+
+/// Notes what the system is asked to show; with no screen, it is not asked.
+priv fn bt_hand(mut m: BtWinModel, title: str, body: str) {
+    if m.handed.len() >= 50u64 { let _ = m.handed.try_remove(0u64) }
+    m.handed.push("$title: $body")
 }
 
 /// A web link that was clicked. Gives whether the system should open it: not if

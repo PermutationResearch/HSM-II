@@ -59,6 +59,34 @@ priv fn bt_update_yes(said: str) -> bool needs { std.sys.Stdio } {
     bt_typed_yes(said)
 }
 
+/// Writes to `$0` the commit the remote has that the checkout `$1` lacks, asking
+/// only for its name: nothing is downloaded.
+priv const BT_UPDATE_ASK: str = r##"up=$(git -C "$1" rev-parse --abbrev-ref '@{u}') || exit 0
+there=$(GIT_TERMINAL_PROMPT=0 git -C "$1" ls-remote "${up%%/*}" "refs/heads/${up#*/}" | cut -f1)
+[ -n "$there" ] || exit 0
+if git -C "$1" merge-base --is-ancestor "$there" HEAD 2>/dev/null; then there=; fi
+printf '%s' "$there" >"$0"
+"##
+
+/// With `update_check`, asks the remote every hour and says when it has more.
+priv fn bt_update_watch(mut app: BtApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    if !app.cfg.update_check || app.wins.is_empty() { return }
+    let file: str = std.path.join(app.extra.dir, "update.there")
+    let now: u64 = std.sys.Clock.now()
+    if now >= app.extra.update_ns {
+        let u: BtUpdate = bt_update_read()
+        if u.from.is_empty() { return }
+        let every: u64 = bt_number(std.sys.Env.var("HSM_UPDATE_SECONDS") ?? "") ?? 3600u64
+        app.extra.update_ns = now.saturating_add(every * 1_000_000_000u64)
+        bt_in_background(BT_UPDATE_ASK, [file.clone(), u.from.clone()])
+    }
+    let there: str = std.sys.Fs.read_text(file) ?? ""
+    if there.is_empty() || there == app.extra.update_told { return }
+    app.extra.update_told = there
+    let .Some(pane) = ly_active_pane(app.wins[0u64].model.ws) else { return }
+    bt_add_notice(mut app, 0u64, pane, "update", "There is a newer version: `bterm ctl update` lists it", std.sys.Clock.now())
+}
+
 /// `bterm ctl update [from FOLDER|off] | [apply|back]`.
 priv fn bt_ctl_update(words: [str]) -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Fs } {
     let what: str = if words.len() > 1u64 { words[1u64].clone() } else { "" }

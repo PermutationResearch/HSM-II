@@ -166,6 +166,8 @@ async function draw() {
   if (!r || !r.ok) { screen.textContent = "This address has no key, or an old one."; return; }
   const all = JSON.parse(r.text);
   if (!all.some((s) => s.name === on)) on = all[0] && all[0].name;
+  // The phone app is told how each stands, to notify of it.
+  if (globalThis.HsmApp) HsmApp.sessions(all.map((s) => s.name + "\t" + (s.state || "")).join("\n"));
   list.replaceChildren(...all.map((s) => { const b = document.createElement("button"); b.textContent = s.name + (s.state ? " · " + s.state : ""); b.className = s.name === on ? "on" : ""; b.onclick = () => { on = s.name; playing = null; draw(); }; return b; }));
   const kept = await ask("clips");
   if (kept && kept.ok) clips.replaceChildren(...JSON.parse(kept.text).map((name) => { const b = document.createElement("button"); b.textContent = "▶ " + name; b.className = playing && playing.name === name ? "on" : ""; b.onclick = () => play(name); return b; }));
@@ -180,6 +182,9 @@ keys.addEventListener("keydown", (e) => {
 });
 keys.addEventListener("input", () => { type(keys.value); keys.value = ""; });
 for (const k of ["enter", "esc", "tab", "up", "down", "ctrl-c"]) { const b = document.createElement("button"); b.textContent = k; b.onclick = () => press(k); document.getElementById("more").append(b); }
+// The phone app: text shared to it is typed, and the screen can be shared out.
+globalThis.hsmShared = (t) => draw().then(() => type(t));
+if (globalThis.HsmApp) { const b = document.createElement("button"); b.textContent = "share"; b.onclick = () => HsmApp.share(screen.textContent); document.getElementById("more").append(b); }
 (linked ? play(linked) : Promise.resolve()).then(draw); setInterval(draw, 700);
 </script>
 "##

@@ -1392,6 +1392,10 @@ test("serves kept programs to a browser, sealed, with their colours", async () =
     const shown = () => page.parts.screen.children.map((c) => c.textContent).join("");
     for (let i = 0; i < 100 && !shown().includes("hello web"); i++) await page.run("draw()");
     assert.match(shown(), /hello web/);
+    // The phone app, when the page is in it, is told how each session stands.
+    await page.run("globalThis.HsmApp = { sessions: (l) => { screen.told = l; } }");
+    await page.run("draw()");
+    assert.match(page.parts.screen.told, /^seen\t/m);
     const red = page.parts.screen.children.find((c) => c.textContent === "hello");
     assert.match(red.style.cssText, /color:#cd3131/);
     await page.run('type("echo $((40+2))-web").then(() => press("enter"))');

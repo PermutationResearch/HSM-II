@@ -130,6 +130,7 @@ priv fn bt_system_tick(mut app: BtApp) needs { web.Web, ui.WindowHost } {
 /// to find out is found out every ten seconds; the agent's usage every five minutes.
 priv fn bt_refresh_widgets(mut app: BtApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
     bt_log(std.mem.replace(mut app.extra.unlogged, Vec.new<str>()).view_of())
+    bt_update_watch(mut app)
     // A bar with nothing named shows what Tern's does.
     let wanted: str = if app.cfg.widgets.trim().is_empty() && app.cfg.widget_bar { "dir branch cpu memory clock usage" } else { app.cfg.widgets.clone() }
     if wanted.trim().is_empty() && !app.cfg.secure_keyboard_entry {

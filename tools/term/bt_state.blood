@@ -8,6 +8,9 @@ namespace bterm
 /// What the app holds for this besides its windows.
 priv struct BtExtra {
     backdrop: BtBackdrop = BtBackdrop {},
+    /// When the remote is next asked for something newer, and what was last told of.
+    update_ns: u64 = 0u64,
+    update_told: str = "",
     /// Run with `--headless`: the windows have no surface.
     hostless: bool = false,
     /// The presses of a sequence so far, and whether the next text is part of one.

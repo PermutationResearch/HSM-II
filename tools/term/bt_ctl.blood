@@ -15,6 +15,7 @@ priv const BT_CTL_HELP: str = "Tells the running Blood Terminal what to do.
   bterm ctl update [from FOLDER|off] | [apply|back]  new commits of your own checkout
   bterm ctl picture FILE.png                       the window as drawn, not the screen
   bterm ctl widgets                                the widget bar, and where each is
+  bterm ctl notified                              what was handed to the system's notifications
   bterm ctl lens                                  what lenses show in place of output
   bterm ctl plugin budgets                        plugin hooks that passed a budget
   bterm ctl backdrop                               the picture behind the panes (setting background_image)
@@ -852,6 +853,11 @@ priv fn bt_ctl_run(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64) -
             bt_done(bt_focused_text(app, here))
         },
         "notices" => bt_done(bt_notices_text(app, now_ns)),
+        "notified" => {
+            let out: str = ""
+            for w in app.wins { for l in w.model.handed { out.push("$l\n") } }
+            bt_done(out)
+        },
         "perf" => {
             bt_look_open(mut app, win_id, ["profile", "${std.sys.Process.pid()}", if first.is_empty() { "5" } else { first.clone() }], mux, now_ns)
             bt_done(bt_focused_text(app, win_id))

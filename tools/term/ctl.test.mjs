@@ -1059,6 +1059,21 @@ test("a program's notes are kept with what it asked", { skip }, async (t) => {
   assert.doesNotMatch(said, /4;1;50/);
 });
 
+test("what the system is asked to show comes from panes out of sight", { skip }, async (t) => {
+  const m = machine(t);
+  await m.start();
+  await shows(m, "1.1", "$");
+  m.ok("type", "1.1", "sleep 1; printf '\\033]9;behind your back\\007'", "--enter");
+  m.ok("new-tab");
+  await until(() => m.ok("notified").includes("behind your back"), "the notification");
+  assert.equal(m.ok("notified"), "A program says: behind your back");
+  // What is printed where the person looks is not sent.
+  const seen = m.panes().find((p) => p.tab === 2);
+  await run(m, `${seen.window}.${seen.pane}`, "printf '\\033]9;seen\\007'", "$");
+  await until(() => m.ok("notices").includes("seen"), "the note in sight");
+  assert.doesNotMatch(m.ok("notified"), /seen/);
+});
+
 test("a pane is moved by name from the command list", { skip }, async (t) => {
   const m = machine(t);
   await m.start();
@@ -2378,6 +2393,18 @@ test("updates from the owner's checkout, only after a yes, and goes back", { ski
   atTerminal(m, ["update", "back"], "yes");
   assert.equal(readFileSync(at("installed"), "utf8"), "two --install\none --install\n");
   assert.equal(readFileSync(at(".local/bin/code-agent"), "utf8"), "one");
+  // Asked on its own only when set to, and nothing is fetched by it.
+  m.ok("update", "from", at("mine"));
+  release("three");
+  const known = () => spawnSync("git", ["-C", at("mine"), "cat-file", "-e", head], { env }).status;
+  const head = execFileSync("git", ["-C", at("there"), "rev-parse", "HEAD"])
+    .toString()
+    .trim();
+  await sleep(1500);
+  assert.doesNotMatch(m.ok("notices"), /newer version/);
+  m.ok("set", "update_check", "true");
+  await until(() => m.ok("notices").includes("newer version"), "the news", 30_000);
+  assert.notEqual(known(), 0, "nothing was downloaded");
   m.ok("update", "from", "off");
   assert.match(m.ctl("update").stderr, /updates are off/);
 });

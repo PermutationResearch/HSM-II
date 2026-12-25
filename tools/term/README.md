@@ -163,6 +163,11 @@ It takes `bterm` from a clone of github.com/anomalyco/blood in
 - `quote_urls = true` quotes an address pasted alone; `auto_fetch = true` lets
   the changes view fetch every five minutes.
 
+`update_check = true` (off by default) asks your checkout's remote every hour
+for the name of its newest commit and notes when you lack it. Nothing is
+fetched or installed until you run `bterm ctl update apply` and say yes.
+`bterm ctl notified` lists what was handed to the system's notifications.
+
 ## What Tern has and this does not
 
 Tabs down the side, control from a phone, and plugins. The browser belongs to
