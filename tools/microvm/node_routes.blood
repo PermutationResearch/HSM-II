@@ -316,7 +316,7 @@ priv fn node_answer(s: Server, mut c: Conn, r: Request, route: str, path: Vec<st
         "PUT sandboxes/*/network" => {
             let ask: NodeNetwork = read_json(mut c)?
             awake(found(id)?)?
-            change_rules(id, node_rules(ask), s.me)?
+            change_rules(id, node_rules(ask))?
         },
         "POST sandboxes/*/snapshot" => return node_snapshot(s, mut c, id)?,
         "GET sandboxes/*/metrics" => return node_metrics(s, r, id)?,
@@ -465,7 +465,7 @@ priv fn node_resume(s: Server, mut c: Conn, id: str) -> Reply needs { Serving } 
     note.endAtMs = ask.endAtMs
     note_node(id, note)?
     if !ask.init.envdAccessToken.is_empty() { note_private(std.path.join(named(machines(), id)?, "access"), ask.init.envdAccessToken.clone())? }
-    if ask.network is .Some(n) { change_rules(id, node_rules(n.clone()), s.me)? }
+    if ask.network is .Some(n) { change_rules(id, node_rules(n.clone()))? }
     json_reply(200u16, node_sandbox(s, found(id)?))
 }
 
@@ -644,7 +644,7 @@ priv fn node_begin(s: Server, mut c: Conn) -> Reply needs { Serving } fails { Wr
         note_build(Built { buildID: ask.buildId.clone(), templateID: name.clone(), createdAt: time_text(), tags: ["default"] })?
         note_template(held, t)?
     }
-    run_build(s, from, name, ask.buildId)?
+    run_build(s, from, name, ask.buildId, false)?
     empty_reply(202u16)
 }
 

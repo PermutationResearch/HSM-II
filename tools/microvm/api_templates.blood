@@ -608,19 +608,18 @@ priv fn begin_build(s: Server, mut c: Conn, agent: str, name: str, id: str) -> R
         enter(here)
         if going >= s.max_builds { fail Wrong { status: 429u16, why: "this server runs ${s.max_builds} builds at once" } }
     }
-    run_build(s, ask, name, id)?
+    run_build(s, ask, name, id, before_2_3(agent)?)?
     empty_reply(202u16)
 }
 
 /// Writes the recipe of a build that was announced, and starts it.
-priv fn run_build(s: Server, ask: Start, name: str, id: str) needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+priv fn run_build(s: Server, ask: Start, name: str, id: str, old_sdk: bool) needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
     let b = built(id)?
     let dir = std.path.join(std.path.join(home(), "builds"), id)
     let context = std.path.join(dir, "context")
     if !there(context) { std.sys.Fs.create_dir_mode(context, 448)? }
     // The files of its steps may have been sent to another server.
     if !s.secret.is_empty() { for step in ask.steps { if good_hash(step.filesHash) && !there(upload_path(step.filesHash)) { fetch_upload(s, step.filesHash)? } } }
-    let old_sdk = before_2_3(agent)?
     let (recipe, labels) = recipe_of(ask, context, old_sdk)?
     std.sys.Fs.write_atomic(std.path.join(dir, "Dockerfile"), std.bytes.of_str(recipe))?
     std.sys.Fs.write_atomic(std.path.join(dir, "labels"), std.bytes.of_str(std.text.join(labels, "\n")))?
