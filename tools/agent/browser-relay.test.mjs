@@ -4,7 +4,16 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer, request } from "node:http";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -75,6 +84,50 @@ test("the person's Chrome is driven through our extension", async (t) => {
   assert.match(await yes, /your own Chrome/);
   assert.match(opened.text, /Theirs \/elsewhere/);
   await away.call("browser", { action: "close" });
+
+  // On a Mac, Chrome comes forward by itself: the person's program is put back
+  // and a window it draws is told. Stand-ins answer for lsappinfo, open and the
+  // window list.
+  const mac = join(state, "mac");
+  mkdirSync(mac);
+  const stand = (name, body) =>
+    writeFileSync(join(mac, name), `#!/bin/sh\nd=$(dirname "$0")\n${body}\n`, { mode: 0o755 });
+  stand(
+    "lsappinfo",
+    `[ "$1" = front ] && { echo ASN; exit; }
+n=$(cat "$d/n" 2>/dev/null || echo 0); echo $((n+1)) > "$d/n"
+[ $((n%2)) = 0 ] && id=com.example.mine || id=com.google.Chrome
+echo "\\"CFBundleIdentifier\\"=\\"$id\\""`,
+  );
+  stand("open", `echo "$@" >> "$d/opened"`);
+  stand(
+    "hands",
+    `echo "1 Terminal shell"
+[ -e "$d/seen" ] && echo "7 Google Chrome Print"
+touch "$d/seen"`,
+  );
+  const opens = () =>
+    existsSync(join(mac, "opened")) ? readFileSync(join(mac, "opened"), "utf8") : "";
+  for (const [keep, expected] of [
+    [undefined, "-b com.example.mine\n"],
+    ["0", "-b com.example.mine\n"],
+  ]) {
+    rmSync(join(mac, "seen"), { force: true });
+    const theirs = server(t, ["--network", "all", "--answering"], {
+      env: {
+        ...env,
+        AGENT_MAC_STAND_IN: mac,
+        ...(keep && { PI_BROWSER_RELAY_KEEP_FRONT: keep }),
+      },
+      settings: { browser: { relay: true, relayUrl: `http://127.0.0.1:${port}` } },
+    });
+    theirs.answer("y");
+    const driven = await theirs.call("browser", { action: "open", url: `${at}/front` });
+    assert.equal(driven.bad, false, driven.text);
+    assert.match(driven.text, /a native window opened over the page.*computer window 7\]/);
+    assert.equal(opens(), expected);
+    await theirs.call("browser", { action: "close" });
+  }
 
   const off = server(t, ["--network", "all"], { env });
   assert.match((await off.call("browser", { action: "open", app: "relay" })).text, /relay is off/);

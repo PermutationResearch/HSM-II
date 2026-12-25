@@ -1,6 +1,7 @@
 namespace agent
 
-/// A ring that shows where the agent points, on an X display or a Mac. It takes
+/// A ring that shows where the agent points, on an X display or a Mac; its colour
+/// is the third argument, as rrggbb. It takes
 /// no clicks, never moves the pointer, is put away while a picture is taken and
 /// fades a moment after the last action. It glides from where it last was,
 /// pulses once per click and follows a drag. It reads a file:
@@ -30,8 +31,8 @@ class Rect(C.Structure): _fields_ = [("x", C.c_short), ("y", C.c_short), ("w", C
 shape.XShapeCombineRectangles.argtypes = [P, W, I, I, I, P, I, I, I]
 d = x.XOpenDisplay(None)
 if not d: sys.exit("no display")
-red = Attributes(background_pixel=0xff0000, override_redirect=1)
-w = x.XCreateWindow(d, x.XDefaultRootWindow(d), 0, 0, SIZE, SIZE, 0, 0, 1, None, (1 << 1) | (1 << 9), C.byref(red))
+paint = Attributes(background_pixel=int(sys.argv[3], 16), override_redirect=1)
+w = x.XCreateWindow(d, x.XDefaultRootWindow(d), 0, 0, SIZE, SIZE, 0, 0, 1, None, (1 << 1) | (1 << 9), C.byref(paint))
 x.XStoreName(d, w, b"agent-cursor")
 shape.XShapeCombineRectangles(d, w, 2, 0, 0, None, 0, 0, 0)
 # The ring, row by row, as the window's outline; nothing of it takes a click.
@@ -106,11 +107,12 @@ priv const CURSOR_M: str = r#"#import <Cocoa/Cocoa.h>
 #include <signal.h>
 @interface Ring : NSView
 @end
+static unsigned paint;
 @implementation Ring
 - (void)drawRect:(NSRect)r {
   NSBezierPath *p = [NSBezierPath bezierPathWithOvalInRect:NSInsetRect(self.bounds, 3, 3)];
   p.lineWidth = 5;
-  [NSColor.redColor setStroke];
+  [[NSColor colorWithSRGBRed:(paint >> 16 & 255) / 255.0 green:(paint >> 8 & 255) / 255.0 blue:(paint & 255) / 255.0 alpha:1] setStroke];
   [p stroke];
 }
 @end
@@ -142,7 +144,8 @@ static void pulse(NSWindow *w) {
   }
 }
 int main(int argc, char **argv) {
-  if (argc < 3) return 2;
+  if (argc < 4) return 2;
+  paint = (unsigned)strtoul(argv[3], NULL, 16);
   @autoreleasepool {
     NSString *file = @(argv[1]), *seen = [file stringByAppendingString:@".seen"], *last = nil;
     pid_t owner = (pid_t)atoi(argv[2]);
@@ -192,6 +195,11 @@ int main(int argc, char **argv) {
 }
 "#
 
+priv fn Shop.cursor_umbra(s: Shop) -> bool needs { std.sys.Fs, std.sys.Env } {
+    let set = settings(s.root, "") ?? return false
+    match set.value("tools", "agentCursorStyle") { .Some(v) => v.as_str() == .Some("umbra"), .None => false }
+}
+
 priv fn Shop.cursor_wanted(s: Shop) -> bool needs { std.sys.Fs, std.sys.Env } {
     if wayland() { return false }
     let set = settings(s.root, "") ?? return false
@@ -212,7 +220,9 @@ priv fn Shop.ring_at(s: Shop, place_text: str) needs { Machine } fails { Failed 
         let program: Vec<str> = if std.os.linux() { ["/usr/bin/python3", "-I", "-c", CURSOR.clone()] } else { [mac_built("cursor", "m", CURSOR_M, ["-fobjc-arc", "-framework", "Cocoa"])?] }
         let cmd = std.sys.command(program[0])
         for w in program[1..program.len()] { std.sys.arg(mut cmd, w) }
-        for w in [file.clone(), "$owner"] { std.sys.arg(mut cmd, w) }
+        // omp's two arrows are light (raster) and dark (umbra): so is the ring.
+        let paint: str = if s.cursor_umbra() { "1c1230" } else { "ff0000" }
+        for w in [file.clone(), "$owner", paint] { std.sys.arg(mut cmd, w) }
         let child = try { std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true })? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot show the cursor: ${kind.message()}" } }
         let started = child.pid()
         match child.detach() {

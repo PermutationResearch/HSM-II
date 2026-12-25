@@ -362,6 +362,7 @@ int main(int argc, char **argv) {
 /// A small program of ours, compiled at first use and kept with our state,
 /// where no tool can change it.
 pub fn mac_built(name: str, suffix: str, source_text: str, flags: [str]) -> str needs { Machine } fails { Failed } {
+    if mac_stand_in() is .Some(dir) { return std.path.join(dir, name) }
     let state = std.path.parent(desk_of("x")) ?? "."
     let hash = std.enc.hex_str(std.crypto.sha1(std.bytes.of_str(source_text))[0..6])
     let program = std.path.join(state, "bin/$name-$hash")
@@ -375,6 +376,16 @@ pub fn mac_built(name: str, suffix: str, source_text: str, flags: [str]) -> str 
     let .Some(o) = got else { fail Failed { why: "cannot compile the $name helper; install the command line tools with xcode-select --install" } }
     if !(std.sys.Fs.exists(program) ?? false) { fail Failed { why: "cannot compile the $name helper: ${clip(std.text.trim(o.stderr), 800)}" } }
     program
+}
+
+/// For the tests: a folder of programs that stand in for a Mac's. With it, what
+/// asks `on_mac` goes the Mac's way on any system.
+priv fn mac_stand_in() -> Option<str> needs { std.sys.Env } { std.sys.Env.var("AGENT_MAC_STAND_IN") }
+
+pub fn on_mac() -> bool needs { std.sys.Env } { !std.os.linux() || mac_stand_in() is .Some(_) }
+
+pub fn mac_program(path: str) -> str needs { std.sys.Env } {
+    match mac_stand_in() { .Some(dir) => std.path.join(dir, std.path.file_name(path) ?? "program"), .None => path.clone() }
 }
 
 pub fn mac_hands() -> str needs { Machine } fails { Failed } { mac_built("hands", "c", HANDS_C, ["-framework", "ApplicationServices"])? }

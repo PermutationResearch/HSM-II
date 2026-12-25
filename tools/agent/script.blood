@@ -11,23 +11,56 @@ const source=(f,args)=>typeof f==='function'?`(${f})(${args.map(a=>a?.__held?`wi
 let held=0;
 const at=(x,y,o={})=>({x,y,button:o.button??'left',count:o.clickCount??o.count??1});
 const fits=(want,r)=>typeof want==='function'?want(r):want instanceof RegExp?want.test(r.url()):r.url()===want||r.url().includes(want);
-const pages=[];
+const pages=[],listeners={};
+const b64=s=>{const b=new TextEncoder().encode(s);let t='';for(let i=0;i<b.length;i+=8192)t+=String.fromCharCode(...b.subarray(i,i+8192));return btoa(t)};
+const named=h=>Object.entries(h).map(([name,value])=>({name,value:String(value)}));
+const lower=h=>Object.fromEntries(Object.entries(h).map(([k,v])=>[k.toLowerCase(),v]));
+const REASONS={aborted:'Aborted',accessdenied:'AccessDenied',blockedbyclient:'BlockedByClient',connectionrefused:'ConnectionRefused',failed:'Failed',timedout:'TimedOut'};
+// A request of a page that is listened to, as puppeteer has it.
+globalThis.__request=(on,e,held)=>{const q=e.request;let done=false;
+const decide=(method,params)=>{if(!held)throw new Error('setRequestInterception(true) comes first');if(done)throw new Error('the request is answered already');done=true;return send('','__decide',{method,params:{requestId:e.requestId,...params}})};
+const request={url:()=>q.url+(q.urlFragment??''),method:()=>q.method,headers:()=>lower(q.headers),postData:()=>q.postData,resourceType:()=>(e.resourceType??e.type??'other').toLowerCase(),isInterceptResolutionHandled:()=>done,
+continue:(o={})=>decide('Fetch.continueRequest',{url:o.url,method:o.method,postData:o.postData===undefined?undefined:b64(o.postData),headers:o.headers&&named(o.headers)}),
+abort:(why='failed')=>decide('Fetch.failRequest',{errorReason:REASONS[why]??'Failed'}),
+respond:(o={})=>decide('Fetch.fulfillRequest',{responseCode:o.status??200,responseHeaders:named({...o.headers,...(o.contentType?{'content-type':o.contentType}:{})}),body:b64(o.body??'')})};
+for(const f of listeners[on]??[])f(request)};
+// The direct helpers' positional forms, as omp's manual writes them, become the named arguments.
+const SELECTED=['click','dblclick','hover','focus','check','uncheck','highlight','scroll_into_view','text','html','value','count','box','styles','is_visible','is_hidden','is_enabled','is_checked','aria_snapshot'];
+const PLACES={...Object.fromEntries(SELECTED.map(n=>[n,['selector']])),attr:['selector','key'],type:['selector','text'],fill:['selector','text'],open:['url'],push_state:['url'],wait:['selector'],press:['key'],key_down:['key'],key_up:['key'],mouse_move:['x','y'],mouse_down:['x','y'],mouse_up:['x','y'],click_at:['x','y'],wheel:['dx','dy'],scroll:['dx','dy'],drag:['selector','to'],extract:['format'],diff_screenshot:['path'],route:['pattern'],unroute:['pattern'],request:['request_id'],dialog:['accept'],clipboard_write:['text']};
+const RENAMED={goto:'open',upload_file:'upload',wait_for_download:'wait_download',handle_dialog:'dialog',set_dialogs:'dialogs',add_init_script:'init_script',wait_for_url:'wait',wait_for_text:'wait'};
+const COUNTED={count:Number,box:JSON.parse,is_visible:s=>s==='true',is_hidden:s=>s==='true',is_enabled:s=>s==='true',is_checked:s=>s==='true'};
+const args_of=(given,name,list)=>{
+const o=list.length&&list.at(-1)?.constructor===Object?list.at(-1):{},plain=list.filter(a=>a!==o);
+if(!plain.length)return o;
+if(name==='select')return{...o,selector:plain[0],values:plain.slice(1)};
+if(name==='upload')return{...o,selector:plain[0],files:plain.slice(1)};
+if(name==='press'&&plain.length>1)return{...o,selector:plain[0],key:plain[1]};
+const places=given==='wait_for_url'?['url']:given==='wait_for_text'?['text']:PLACES[name];
+if(!places)throw new Error(`tab.${given} takes an object of arguments`);
+return{...o,...Object.fromEntries(plain.map((a,i)=>[places[i],a instanceof RegExp?String(a):a]))}};
 const make=on=>{
 const call=(name,args)=>send(on,name,args);
 const own={wait:sleep};
-const tab=new Proxy(own,{get:(own,name)=>name in own?own[name]:name==='then'?undefined:(args={})=>call(String(name),args)});
+const tab=new Proxy(own,{get:(own,name)=>name in own?own[name]:name==='then'||typeof name!=='string'?undefined:async(...list)=>{
+const given=name.replace(/[A-Z]/g,c=>'_'+c.toLowerCase()),to=RENAMED[given]??given,args={...args_of(given,to,list)};
+if(args.timeout!==undefined){args.timeout_seconds=Math.ceil(args.timeout/1000);delete args.timeout}
+if(args.waitUntil!==undefined){args.wait_until=args.waitUntil;delete args.waitUntil}
+const said=await call(to,args);return COUNTED[to]?COUNTED[to](said):said}});
 const json=async(script)=>{const s=await call('evaluate',{script:`(async()=>JSON.stringify([await(${script})]))()`});return JSON.parse(s)[0]??undefined};
 const found=async(selector)=>JSON.parse(await call('query',{selector})).map(ref=>handle('aria-ref='+ref));
 // What a script holds of the page is kept in the page itself, by number.
-const hold=async element=>{await call('__hold',{selector:element.selector,count:++held});return{__held:held}};
+const hold=async element=>{await call('__hold',{selector:element.selector,element:element.id,count:++held});return{__held:held}};
 const ready=list=>Promise.all(list.map(a=>a?.boundingBox?hold(a):a));
 const run=async(f,args)=>json(source(f,await ready(args)));
 const jsHandle=kept=>({...kept,evaluate:(f,...args)=>run(f,[kept,...args]),jsonValue:()=>json(`window.__held[${kept.__held}]`),dispose:()=>json(`delete window.__held[${kept.__held}]`)});
-const handle=selector=>({selector,evaluate(f,...args){return run(f,[this,...args])},click:(o={})=>call('click',{...o,selector}),type:text=>call('type',{selector,text}),fill:text=>call('fill',{selector,text}),press:key=>call('press',{selector,key}),hover:()=>call('hover',{selector}),focus:()=>call('focus',{selector}),select:(...values)=>call('select',{selector,values}),textContent:()=>call('text',{selector}),innerHTML:()=>call('html',{selector}),boundingBox:async()=>JSON.parse(await call('box',{selector})),getAttribute:key=>call('attr',{selector,key}),uploadFile:(...files)=>call('upload',{selector,files})});
+const handle=(selector,id)=>{const at={selector,id},does=(name,more={})=>call(name,{...more,...at}),says=async name=>COUNTED[name](await does(name));return{...at,evaluate(f,...args){return run(f,[this,...args])},click:o=>does('click',o),dblclick:o=>does('dblclick',o),check:()=>does('check'),uncheck:()=>does('uncheck'),highlight:()=>does('highlight'),scrollIntoView:()=>does('scroll_into_view'),type:text=>does('type',{text}),fill:text=>does('fill',{text}),press:key=>does('press',{key}),hover:()=>does('hover'),focus:()=>does('focus'),select:(...values)=>does('select',{values}),uploadFile:(...files)=>does('upload',{files}),text:()=>does('text'),textContent:()=>does('text'),html:()=>does('html'),innerHTML:()=>does('html'),value:()=>does('value'),styles:()=>does('styles'),attr:key=>does('attr',{key}),getAttribute:key=>does('attr',{key}),boundingBox:()=>says('box'),isVisible:()=>says('is_visible'),isHidden:()=>says('is_hidden'),isEnabled:()=>says('is_enabled'),isChecked:()=>says('is_checked')}};
 const response=r=>({url:()=>r.url,status:()=>r.status,ok:()=>r.status>=200&&r.status<300,headers:()=>Object.fromEntries(Object.entries(JSON.parse(r.response_headers||'{}')).map(([k,v])=>[k.toLowerCase(),v])),request:()=>({url:()=>r.url,method:()=>r.method,postData:()=>r.post||undefined,resourceType:()=>r.kind.toLowerCase()}),text:()=>call('__body',{request_id:r.id}),json:async()=>JSON.parse(await call('__body',{request_id:r.id}))});
 const heard=async from=>JSON.parse(await call('__responses',{count:from}));
 let mouse={x:0,y:0};
 const page={tab,
+on:(event,f)=>{if(event!=='request')throw new Error(`page.on('${event}') is not there; 'request' is`);(listeners[on]??=[]).push(f);call('__listen',{page:on});return page},
+off:(event,f)=>{listeners[on]=(listeners[on]??[]).filter(g=>g!==f);return page},
+setRequestInterception:value=>call('__intercept',{page:on,held:!!value}),
 goto:(url,o={})=>call('open',{url,wait_until:o.waitUntil?.startsWith?.('networkidle')?'networkidle':o.waitUntil}),
 url:()=>call('url'),title:()=>call('title'),content:()=>json('document.documentElement.outerHTML'),
 reload:()=>call('reload'),goBack:()=>call('back'),goForward:()=>call('forward'),
@@ -53,6 +86,9 @@ keyboard:{type:text=>call('type',{text}),press:key=>call('press',{key}),down:key
 mouse:{move:(x,y)=>{mouse={x,y};return call('mouse_move',{x,y})},click:(x,y,o)=>call('click_at',at(x,y,o)),down:o=>call('mouse_down',at(mouse.x,mouse.y,o)),up:o=>call('mouse_up',at(mouse.x,mouse.y,o)),wheel:(o={})=>call('wheel',{x:mouse.x,y:mouse.y,dx:Math.round(o.deltaX??0),dy:Math.round(o.deltaY??0)})},
 };
 own.page=page;
+own.waitFor=own.waitForSelector=(selector,o)=>page.waitForSelector(selector,o);own.waitForNavigation=page.waitForNavigation;own.waitForResponse=page.waitForResponse;
+own.evaluate=(f,...args)=>f?.constructor===Object?call('evaluate',f):page.evaluate(f,...args);
+own.id=n=>handle(undefined,n);own.ref=ref=>handle('aria-ref='+ref);
 own.act=(text,o={})=>call('act',{...o,text});own.expect=text=>call('expect',{text});
 // A frame takes the tab's actions, and runs script of its own.
 own.frame=selector=>new Proxy({page:()=>page,evaluate:(f,...args)=>call('evaluate',{script:`(async()=>JSON.stringify([await(${source(f,args)})]))()`,frame:selector}).then(s=>JSON.parse(s)[0]??undefined)},{get:(kept,name)=>name in kept?kept[name]:name==='then'?undefined:(args={})=>call(String(name),{...args,frame:selector})});
@@ -71,6 +107,7 @@ pub fn Shop.run_script(s: Shop, mut c: Cdp, a: Act, seconds: u64) -> str needs {
     let own = text_at(c.ask("Target.createTarget", "{\"url\":\"about:blank\",\"background\":true}")?, "targetId")
     let pages: Vec<(str, str)> = []
     let went = try s.drive(mut c, a, driven, target, mut pages, own, std.num.max(seconds, 60))
+    c.unwatch()?
     // Pages the script made end with it.
     for (made, _) in pages { let _ = c.ask("Target.closeTarget", "{\"targetId\":${std.json.encode(made)}}")? }
     c.tab = driven.clone()
@@ -84,6 +121,7 @@ priv fn Shop.drive(s: Shop, mut c: Cdp, a: Act, driven: str, target: str, mut pa
     let _ = c.ask("Runtime.enable")?
     let _ = c.ask("Runtime.addBinding", "{\"name\":\"__tab\"}")?
     c.calls = []
+    c.listener = script.clone()
     let id = c.tell(script, "Runtime.evaluate", "{\"expression\":${std.json.encode("${BEFORE}const args=${a.args.encode()};\n${a.script}\n})();return out===undefined?'':typeof out==='string'?out:JSON.stringify(out)})()")},\"awaitPromise\":true,\"returnByValue\":true}")?
     c.wanted = id
     let until = std.sys.Clock.wall().ns + seconds.to_i64() * 1_000_000_000
@@ -135,9 +173,11 @@ priv fn Shop.page_step(s: Shop, mut c: Cdp, target: str, mut pages: Vec<(str, st
         },
         "__hold" => {
             c.root = "document"
-            let el = element(mut c, text_at(args, "selector"), 0, 10)?
+            let el = element(mut c, text_at(args, "selector"), dig(args, ["element"]).as_u64() ?? 0, 10)?
             on(mut c, el, "function(k){(window.__held??={})[k]=this}", dig(args, ["count"]).encode())?
         },
+        "__listen" => { c.watch(text_at(args, "page"), .None)?; "" },
+        "__intercept" => { c.watch(text_at(args, "page"), .Some(dig(args, ["held"]).as_bool() ?? false))?; "" },
         "__close_page" => {
             let _ = c.ask("Target.closeTarget", "{\"targetId\":$id}")?
             pages = [p.clone() for p in pages if p.0 != target]

@@ -1267,7 +1267,12 @@ cannot set any of these.
 
 A confirm or prompt stays open until the model answers it. `run` runs a script
 that drives the tab with the same actions; it has `page` with puppeteer's common
-names (not `setRequestInterception`: use `route`) and `tab.frame(selector)`. With
+names and `tab.frame(selector)`. The
+direct helpers take omp's positional forms (`tab.click('#x')`, `tab.fill('#x', 'a')`,
+`tab.waitForUrl(/done/)`) beside named arguments. `page.on('request', fn)` hears
+the page's requests, and with `page.setRequestInterception(true)` the listener
+continues, aborts or answers each while the page waits; `continue` may not move a
+request to another origin. With
 `act.enabled` on and a judge named as `models.judge`, the browser also has `act`
 (say what you mean, such as the save button) and `expect` (a claim to check), and
 the desktop `act_on` and `expect`. Settings that last from call to call
@@ -1435,7 +1440,8 @@ drag along a path with keys held, paste text or HTML, keep pictures or a video o
 a while (`frames`), and record what the computer plays (`record_audio`, asked
 each time). A ring shows where it points, on X11 and on a Mac, and is not in its
 pictures there: it glides to the next place, pulses at a click, follows a drag
-and fades; `computer.agent_cursor false` takes it away.
+and fades; `computer.agent_cursor false` takes it away, and
+`tools.agentCursorStyle umbra` draws it dark in place of the bright `raster`.
 
 It can draw over a window without touching it: `canvas_basis`, then `canvas`
 to make and edit marks, `render_canvas` for a picture of them alone and
@@ -1906,8 +1912,8 @@ gist instead. Unset, `sessions share` makes a plain gist after you have read it.
 
 ### Sealed keys, telemetry and vault notes
 
-| Setting                       | What it does                                                                                                                                                 |
-| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `auth.encrypt`                | Seals the keys of the file store (Linux without a keychain) under a master key that `secret-tool` holds. `OMP_AUTH_ENCRYPT=1` or `0` says it for one run.    |
+| Setting                       | What it does                                                                                                                                                                               |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `auth.encrypt`                | Seals the keys of the file store (Linux without a keychain) under a master key that `secret-tool` holds. `OMP_AUTH_ENCRYPT=1` or `0` says it for one run.                                  |
 | `telemetry.otlpExportEnabled` | On unless `false`, and sends nothing unless `OTEL_EXPORTER_OTLP_ENDPOINT` is set: one span, two metrics and a log record for each answered question, with the model and the cost, no text. |
-| `vault.enabled`               | `read` and `write` take `vault://NAME/path` for a note of an Obsidian vault, found with the `obsidian` program.                                              |
+| `vault.enabled`               | `read` and `write` take `vault://NAME/path` for a note of an Obsidian vault, found with the `obsidian` program.                                                                            |
