@@ -111,11 +111,25 @@ static WKWebsiteDataStore *store_named(NSString *name) {
 
 /// Unpacked WebExtensions, shared by every page made after they are loaded.
 static id extensions;
+/// The loaded ones by path, so that one can be taken out again.
+static NSMutableDictionary *loaded;
+
+static void unload_extension(NSString *path, void (^told)(NSString *)) {
+    if (@available(macOS 15.4, *)) {
+        WKWebExtensionContext *c = loaded[path];
+        NSError *bad = nil;
+        if (c && ![(WKWebExtensionController *)extensions unloadExtensionContext:c error:&bad]) { told(bad.localizedDescription); return; }
+        [loaded removeObjectForKey:path];
+        told(nil);
+    } else {
+        told(@"WebExtensions need macOS 15.4");
+    }
+}
 
 static void load_extension(NSString *path, void (^told)(NSString *)) {
     if (@available(macOS 15.4, *)) {
         if (!extensions) extensions = [WKWebExtensionController new];
-        [WKWebExtension extensionWithResourceBaseURL:[NSURL fileURLWithPath:path isDirectory:YES] completionHandler:^(WKWebExtension *e, NSError *err) {
+        [WKWebExtension extensionWithResourceBaseURL:[NSURL fileURLWithPath:path isDirectory:![path hasSuffix:@".zip"]] completionHandler:^(WKWebExtension *e, NSError *err) {
             if (!e) { told(err.localizedDescription); return; }
             WKWebExtensionContext *c = [[WKWebExtensionContext alloc] initForExtension:e];
             // The person named the folder, which is the yes for what it asks.
@@ -123,6 +137,8 @@ static void load_extension(NSString *path, void (^told)(NSString *)) {
             for (WKWebExtensionMatchPattern *p in e.allRequestedMatchPatterns) [c setPermissionStatus:WKWebExtensionContextPermissionStatusGrantedExplicitly forMatchPattern:p];
             NSError *bad = nil;
             if (![(WKWebExtensionController *)extensions loadExtensionContext:c error:&bad]) { told(bad.localizedDescription); return; }
+            if (!loaded) loaded = [NSMutableDictionary new];
+            loaded[path] = c;
             told(nil);
         }];
     } else {
@@ -952,6 +968,9 @@ void hsm_web_do(uint64_t view, const char *bytes, uint64_t len) {
     if ([verb isEqual:@"ext"]) {
         NSString *req = w[1];
         load_extension(w[2], ^(NSString *bad) { [p result:req ok:!bad text:bad ?: @"loaded"]; });
+    } else if ([verb isEqual:@"unext"]) {
+        NSString *req = w[1];
+        unload_extension(w[2], ^(NSString *bad) { [p result:req ok:!bad text:bad ?: @"removed"]; });
     } else if ([verb isEqual:@"profile"]) {
         p.profile = w[1];
     } else if ([verb isEqual:@"tab"]) {

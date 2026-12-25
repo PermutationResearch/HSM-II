@@ -1264,12 +1264,13 @@ test("a program's notes are kept with what it asked", { skip }, async (t) => {
   await run(
     m,
     "1.1",
-    "printf '\\033]9;4;1;50\\007\\033]9;build done\\007\\033]777;notify;Tests;all pass\\007'",
+    "printf '\\033]9;4;1;50\\007\\033]9;build done\\007\\033]777;notify;Tests;all pass\\007\\033]99;i=1:d=0;Deploy\\007\\033]99;i=1:p=body;went out\\007'",
     "$",
   );
   await until(() => m.ok("notices").includes("Tests: all pass"), "the notes");
   const said = m.ok("notices");
   assert.match(said, /build done/);
+  assert.match(said, /Deploy: went out/);
   assert.doesNotMatch(said, /4;1;50/);
 });
 
@@ -2504,6 +2505,13 @@ test("a program reads, acts on, captures and picks in a page", onLinux, async (t
   writeFileSync(path.join(m.root, "ext/manifest.json"), "{}");
   assert.equal(m.ok("browser", "extension", "ext"), "loaded");
   assert.match(view.told(), /\text\t\d+\t/);
+  writeFileSync(path.join(m.root, "more.zip"), "stand-in archive");
+  assert.equal(m.ok("browser", "extension", "add", "more.zip"), "loaded");
+  assert.match(m.ok("browser", "extension", "list"), /ext\n.*more\.zip$/);
+  assert.equal(m.ok("browser", "extension", "remove", "ext"), "removed");
+  assert.match(view.told(), /\tunext\t\d+\t/);
+  assert.match(m.ok("browser", "extension"), /^[^\n]*more\.zip$/);
+  assert.match(m.ctl("browser", "extension", "remove", "ext").stderr, /was not added/);
 });
 
 test("a canvas pane writes what is drawn to its file", onLinux, async (t) => {

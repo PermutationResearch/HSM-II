@@ -205,7 +205,9 @@ priv fn bt_send_selection(mut app: BtApp, win_id: u64, mux: view BtMux, now_ns: 
 }
 
 priv fn bt_note_notice(mut app: BtApp, wi: u64, pane: PaneId, news: keep.News, now_ns: u64) {
-    for (title, body) in news.notes { bt_add_notice(mut app, wi, pane, "note", if title.is_empty() { body.clone() } else { "$title: $body" }, now_ns) }
+    for notes in [news.notes.view_of(), news.listed.view_of()] {
+        for (title, body) in notes { bt_add_notice(mut app, wi, pane, "note", if title.is_empty() { body.clone() } else { "$title: $body" }, now_ns) }
+    }
     if news.calls is .Some(r) { bt_add_notice(mut app, wi, pane, keep.mood_word(r.mood), r.said.clone(), now_ns) }
 }
 

@@ -231,7 +231,7 @@ priv fn bt_web_ask(mut app: BtApp, view: u64, verb: str, what: str) -> str needs
     let id: u64 = app.extra.web.next_request
     app.extra.web.next_request = id + 1u64
     // A page with a dialog open runs nothing until it is answered.
-    if verb != "dialog" && verb != "ext" {
+    if verb != "dialog" && verb != "ext" && verb != "unext" {
         if bt_web_asks(app, view) is .Some(said) {
             app.extra.web.results.push((id, false, bt_web_waits(said)))
             return "?$id\n"
@@ -400,11 +400,25 @@ priv fn bt_web_ctl(mut app: BtApp, win_id: u64, mut words: Vec<str>, cwd: str, m
             }
             .Ok(bt_web_ask(mut app, view, "eval", script))
         },
+        // `add PATH|ZIP`, `list` and `remove PATH`; a path alone adds, as before.
         "extension" => {
-            if one.is_empty() { return .Ok(if app.extra.web.saved.extensions.is_empty() { "" } else { "${std.text.join(app.extra.web.saved.extensions, "\n")}\n" }) }
-            let at: str = if one.starts_with("/") { one } else { std.path.join(cwd, one) }
-            if !(std.sys.Fs.exists(std.path.join(at, "manifest.json")) ?? false) { return .Err("$at has no manifest.json") }
-            app.extra.web.saved.extensions.push(at.clone())
+            let which: str = if one == "add" || one == "remove" || one == "list" { one.clone() } else if one.is_empty() { "list" } else { "add" }
+            let named: str = if which == one { two.clone() } else { one.clone() }
+            if which == "list" { return .Ok(if app.extra.web.saved.extensions.is_empty() { "" } else { "${std.text.join(app.extra.web.saved.extensions, "\n")}\n" }) }
+            if named.is_empty() { return .Err("browser extension add PATH|ZIP | list | remove PATH") }
+            let at: str = if named.starts_with("/") { named } else { std.path.join(cwd, named) }
+            let kept: Vec<str> = []
+            for e in app.extra.web.saved.extensions { if e != at { kept.push(e.clone()) } }
+            if which == "remove" {
+                if kept.len() == app.extra.web.saved.extensions.len() { return .Err("$at was not added") }
+                app.extra.web.saved.extensions = kept
+                bt_web_save(app)
+                return .Ok(bt_web_ask(mut app, BT_WEB_PANES, "unext", at))
+            }
+            let zipped: bool = at.ends_with(".zip") && (std.sys.Fs.exists(at) ?? false)
+            if !zipped && !(std.sys.Fs.exists(std.path.join(at, "manifest.json")) ?? false) { return .Err("$at has no manifest.json") }
+            kept.push(at.clone())
+            app.extra.web.saved.extensions = kept
             bt_web_save(app)
             .Ok(bt_web_ask(mut app, BT_WEB_PANES, "ext", at))
         },

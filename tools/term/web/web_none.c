@@ -112,6 +112,9 @@ void hsm_web_do(uint64_t view, const char *bytes, uint64_t len) {
     } else if (!strcmp(verb, "ext") && one && two) {
         snprintf(out, sizeof out, "%llu\tresult\t%s\tok\tloaded", v, one);
         report(out);
+    } else if (!strcmp(verb, "unext") && one && two) {
+        snprintf(out, sizeof out, "%llu\tresult\t%s\tok\tremoved", v, one);
+        report(out);
     } else if (!strcmp(verb, "find") && one) {
         snprintf(out, sizeof out, "%llu\tfound\t1", v);
         report(out);

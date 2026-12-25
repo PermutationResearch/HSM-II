@@ -328,6 +328,21 @@ test("browser panes with the real view", { skip, timeout: 400_000 }, async (t) =
     ok("close-pane", agents);
   });
 
+  if (extensions)
+    await t.test("an extension is taken out, and added again as a zip", async () => {
+      const marked = () => js("document.documentElement.dataset.marked || ''");
+      const ext = path.join(root, "ext");
+      assert.equal(ok("browser", "extension", "remove", ext), "removed");
+      await afresh();
+      await new Promise((done) => setTimeout(done, 500));
+      assert.equal(marked(), "");
+      const zip = path.join(root, "ext.zip");
+      execFileSync("/usr/bin/zip", ["-qj", zip, "manifest.json", "mark.js"], { cwd: ext });
+      assert.equal(ok("browser", "extension", "add", zip), "loaded");
+      await afresh();
+      await until(() => marked() === "yes" || "not yet", "the mark of the zipped extension");
+    });
+
   await t.test("a canvas pane saves what is drawn", async () => {
     const file = path.join(root, "plan.canvas");
     writeFileSync(file, '{"items":[{"kind":"text","x":10,"y":20,"text":"hello"}]}');

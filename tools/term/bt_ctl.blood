@@ -65,7 +65,8 @@ priv const BT_CTL_HELP: str = "Tells the running Blood Terminal what to do.
   bterm ctl clip on|off [PANE]                   record what a pane shows; `share` plays it
   bterm ctl docs [WORDS] | diagnostics | report WHAT | perf [SECONDS]
   bterm ctl permissions disk|developer|accessibility|screen|network|automation
-  bterm ctl browser find PANE TEXT | found | extension FOLDER | downloads [FOLDER]
+  bterm ctl browser find PANE TEXT | found | downloads [FOLDER]
+  bterm ctl browser extension add FOLDER|ZIP | list | remove PATH
   bterm ctl browser pdf PANE FILE.pdf | record PANE start FILE.mov | record PANE stop
   bterm ctl browser key PANE ctrl-a|tab|enter|x | mouse PANE move|down|up|click X Y
   bterm ctl browser console|requests|dialogs PANE [--since N] | log [--since N]
