@@ -286,3 +286,21 @@ priv fn bt_bind(mut app: BtApp, win_id: u64, keys: str, action: str, mux: view B
     if app.cfg.key_preset.is_empty() && app.cfg.keys.is_empty() { bt_set(mut app, win_id, "key_preset", "tern", true, mux, now_ns)? }
     bt_set(mut app, win_id, "keys.\"$keys\"", action, true, mux, now_ns)
 }
+
+/// Said once to someone whose keys an update changed under their fingers.
+priv fn bt_keys_note(mac: bool) -> str {
+    if !mac { return "Shortcuts are now Tern's.\nkey_preset = \"ghostty\" keeps the old ones.\nClick to close." }
+    "Shortcuts are now Tern's. These keys changed:\n⌘K  command list (clear is ⇧⌘K)\n⌘⇧E  show files (even out is ⌃⌘=)\n⌘⇧A  new agent chat (what waits is ⇧⌘U)\n⌘⇧T  new block\n⌘⇧B  browser pane\n⌃⇧Tab  the tab used last\nkey_preset = \"ghostty\" keeps the old ones.\nClick to close."
+}
+
+priv fn bt_keys_told(dir: str) -> str { std.path.join(dir, "keys-told") }
+
+/// Whether the note is owed: the terminal was used here before Tern's keys came,
+/// and nothing was said about them yet. Otherwise it never will be.
+priv fn bt_owes_keys_note(dir: str, cfg: BtConfig, settings: str) -> bool needs { std.sys.Fs, std.Log } {
+    if dir.is_empty() || (std.sys.Fs.exists(bt_keys_told(dir)) ?? false) { return false }
+    let used: bool = (std.sys.Fs.exists(std.path.join(dir, "layout.json")) ?? false) || (std.sys.Fs.exists(settings) ?? false)
+    if used && cfg.key_preset.is_empty() && cfg.keys.is_empty() { return true }
+    if bt_make_state_dir(dir) { bt_write_file(bt_keys_told(dir), "") }
+    false
+}

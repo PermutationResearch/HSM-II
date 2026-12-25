@@ -3673,7 +3673,13 @@ test("each command in view is a block with its end and its time", { skip }, asyn
     `printf '\\033]133;A\\007> \\033]133;B\\007${words}\\033]133;C\\007\\n'; ${rest}printf '\\033]133;D;${code}\\007'`;
   m.ok("type", "1.1", `clear; ${marks("quick", 0, "echo out; ")}`, "--enter");
   await until(() => m.ok("blocks").includes("quick"), "the first block");
-  m.ok("type", "1.1", marks("slow", 3, "echo late; sleep 1; "), "--enter");
+  // The terminal times a command from when it reads its start, so the test ends
+  // it: a sleep in the shell may be read late at one end and not at the other.
+  const go = path.join(m.root, "go");
+  m.ok("type", "1.1", marks("slow", 3, `while [ ! -e ${go} ]; do sleep 0.05; done; `), "--enter");
+  await until(() => /^\d+\t\tslow/m.test(m.ok("blocks")), "the slow one running");
+  await sleep(1100);
+  writeFileSync(go, "");
   await until(() => /✗ 3 · [1-9]\.\d s\tslow/.test(m.ok("blocks")), "the slow one's end and time");
   assert.match(m.ok("blocks"), /^\d+\t✓\tquick$/m);
 
@@ -3691,31 +3697,37 @@ test("each command in view is a block with its end and its time", { skip }, asyn
   await clicked(41, "Command copied");
 });
 
-test("widget.patch takes the toolkit's files as they are, and no others", (t) => {
+test("the patches of the toolkit's parts take its files as they are, and no others", (t) => {
   const source = process.env.BLOOD_SRC ?? path.join(process.env.HOME, "hsm-stack/blood-src");
   if (!existsSync(source)) return t.skip("Blood's source is not there");
   const here = import.meta.dirname;
   const commit = /^commit=(\w+)/m.exec(readFileSync(path.join(here, "build.sh"), "utf8"))[1];
-  const patch = readFileSync(path.join(here, "widget.patch"));
-  const work = mkdtempSync("/tmp/bt-widget-");
-  t.after(() => rmSync(work, { recursive: true, force: true }));
-  const files = [...String(patch).matchAll(/^\+\+\+ b\/(.+)$/gm)].map((found) => found[1]);
-  assert.ok(files.length > 0);
-  for (const name of files) {
-    const file = execFileSync("git", ["-C", source, "show", `${commit}:pkg/ui/terminal/${name}`], {
-      maxBuffer: 1 << 26,
-    });
-    writeFileSync(path.join(work, name), file);
+  for (const [own, dir] of [
+    ["widget.patch", "pkg/ui/terminal"],
+    ["vt.patch", "pkg/vt"],
+  ]) {
+    const patch = readFileSync(path.join(here, own));
+    const work = mkdtempSync("/tmp/bt-patch-");
+    t.after(() => rmSync(work, { recursive: true, force: true }));
+    const files = [...String(patch).matchAll(/^\+\+\+ b\/(.+)$/gm)].map((found) => found[1]);
+    assert.ok(files.length > 0);
+    for (const name of files) {
+      const file = execFileSync("git", ["-C", source, "show", `${commit}:${dir}/${name}`], {
+        maxBuffer: 1 << 26,
+      });
+      writeFileSync(path.join(work, name), file);
+    }
+    const applies = () =>
+      spawnSync("patch", ["--dry-run", "-s", "-F0", "-p1"], { cwd: work, input: patch }).status ===
+      0;
+    assert.ok(applies(), `${own} on the files as they are`);
+    // A line the patch leans on has changed.
+    const [name] = files;
+    const context = /^ (.*\w.*)$/m.exec(String(patch))[1];
+    const file = path.join(work, name);
+    writeFileSync(file, readFileSync(file, "utf8").replace(context, `${context} // changed`));
+    assert.ok(!applies(), `${own} with a line changed`);
   }
-  const applies = () =>
-    spawnSync("patch", ["--dry-run", "-s", "-F0", "-p1"], { cwd: work, input: patch }).status === 0;
-  assert.ok(applies(), "as they are");
-  // A line the patch leans on has changed.
-  const [name] = files;
-  const context = /^ (.*\w.*)$/m.exec(String(patch))[1];
-  const file = path.join(work, name);
-  writeFileSync(file, readFileSync(file, "utf8").replace(context, `${context} // changed`));
-  assert.ok(!applies(), "with a line changed");
 });
 
 test(
@@ -3964,4 +3976,186 @@ test("git's short lists skip the pager while they are drawn", { skip }, async (t
   m.ok("set", "command_lenses", "false");
   sh("git log --oneline");
   await shows(m, tab, "PAGED:");
+});
+
+test("after clear, a command's block has its own ends", { skip }, async (t) => {
+  const bash = SHELLS.find((s) => s.endsWith("bash"));
+  const m = machine(t);
+  await m.start();
+  m.ok("set", "command_blocks", "true");
+  m.ok("set", "shell", bash);
+  const tab = m.ok("new-tab");
+  await sleep(1500);
+  const sh = (line) => m.ok("type", tab, line, "--enter");
+  // Fill rows with commands, so that the erased screen held marks further down.
+  for (const n of [1, 2, 3]) {
+    sh(`printf 'old${n}\\n'`);
+    await until(() => m.ok("output", tab) === `old${n}`, `old${n}`);
+  }
+  sh("clear");
+  await sleep(500);
+  sh("printf 'new%s\\n' a b c d e");
+  await until(
+    () => m.ok("output", tab) === "newa\nnewb\nnewc\nnewd\nnewe",
+    "all of the new output",
+  );
+});
+
+test(
+  "a file named without a line number opens with a click; other words do not",
+  { skip },
+  async (t) => {
+    const m = machine(t);
+    writeFileSync(path.join(m.root, "f.txt"), "one\ntwo\nthree\n");
+    await m.start();
+    await shows(m, "1.1", "$");
+    const full = path.join(m.root, "f.txt");
+    // The pane starts in another folder: the full name, then the short one from there.
+    const click = async (line, at) => {
+      await run(m, "1.1", `clear; cd ${m.root}; printf '\\033[H\\033[2J${line}\\n'`, `${line}\n`);
+      const [x, y] = m.ok("bounds").split(" ").map(Number);
+      m.ok("pointer", String(x + at), String(y + 14));
+      m.ok("click", String(x + at), String(y + 14));
+    };
+    for (const line of [`${full}.`, "see (f.txt)"]) {
+      await click(line, line.startsWith("see") ? 62 : 30);
+      const card = await focused(m);
+      await shows(m, card, "three");
+      m.ok("type", card, "\x1b");
+      await until(() => m.panes().length === 1, "the glimpse to close");
+      await sleep(1000);
+    }
+    await click("no-such-file.txt", 30);
+    await sleep(1500);
+    assert.equal(m.panes().length, 1);
+  },
+);
+
+test(
+  "a note says once which keys changed, to who used the terminal before",
+  { skip },
+  async (t) => {
+    const m = machine(t);
+    const told = path.join(m.env.HSM_TERM_DIR, "keys-told");
+    const note = () => /Shortcuts are now Tern/.test(m.ok("toast"));
+    const again = async () => {
+      await m.stop();
+      await m.start();
+      await sleep(500);
+    };
+    // New here: no note, at the first start or the next.
+    await m.start();
+    await shows(m, "1.1", "$");
+    assert.ok(!note());
+    await again();
+    assert.ok(!note());
+    // As if used before Tern's keys came: the layout is there and nothing was said.
+    rmSync(told);
+    await again();
+    assert.ok(note(), m.ok("toast"));
+    // Not clicked away, it is said again.
+    await again();
+    assert.ok(note());
+    const [x, y, w] = m.ok("bounds").split(" ").map(Number);
+    m.ok("click", String(x + w - 100), String(y + 30));
+    await until(() => !note(), "the note to close");
+    await again();
+    assert.ok(!note());
+    // Keys of one's own: nothing changed for them, so nothing is said.
+    m.ok("bind", "cmd+y", "new_tab");
+    await m.stop();
+    writeFileSync(
+      path.join(m.env.HSM_TERM_DIR, "layout.json"),
+      readFileSync(path.join(m.env.HSM_TERM_DIR, "layout.json")),
+    );
+    rmSync(told);
+    const settings = execFileSync("grep", ["-rl", "cmd+y", m.env.XDG_CONFIG_HOME], {
+      encoding: "utf8",
+    });
+    writeFileSync(
+      settings.trim(),
+      readFileSync(settings.trim(), "utf8").replace(/^key_preset.*$/m, ""),
+    );
+    await m.start();
+    await sleep(500);
+    assert.ok(!note());
+  },
+);
+
+/** A shell line: the agent asks, and goes on once answered. */
+const waits = (then) =>
+  `${report("blocked", "which")}; read x; ${report("working", "on it")}; ${then}`;
+
+test(
+  "an agent that waits in another tab comes to the middle, and goes back",
+  { skip },
+  async (t) => {
+    const m = machine(t);
+    await m.start();
+    await shows(m, "1.1", "$");
+    const two = m.ok("new-tab");
+    await shows(m, two, "$");
+    const full = m.pane(two).w;
+    const go = path.join(m.root, "go");
+    const later = `while [ ! -e ${go} ]; do sleep 0.05; done; ${waits("echo answered $x")}`;
+    m.ok("type", two, later, "--enter");
+    m.ok("focus", "1.1");
+    writeFileSync(go, "");
+    // It takes the keys, smaller than the tab it lies over.
+    await until(() => m.pane(two).focused, "the agent brought forward");
+    assert.ok(m.pane(two).w < full, `${m.pane(two).w} < ${full}`);
+    // Answered, it is back in its tab.
+    m.ok("type", two, "yes", "--enter");
+    await shows(m, two, "answered yes");
+    await until(() => m.pane("1.1").focused, "the tab to come back");
+    // Esc puts it off, and it stays away while it waits.
+    m.ok("type", two, waits("echo then $x"), "--enter");
+    await until(() => m.pane(two).focused, "the second question");
+    m.ok("press", "escape");
+    await until(() => m.pane("1.1").focused, "it to be put off");
+    await sleep(2000);
+    assert.ok(m.pane("1.1").focused);
+    m.ok("type", two, "", "--enter");
+    // Turned off, nothing comes forward.
+    m.ok("set", "bring_waiting", "false");
+    await sleep(2000);
+    m.ok("type", two, waits("echo last"), "--enter");
+    await until(() => m.pane(two).state === "blocked", "the third question");
+    await sleep(2500);
+    assert.ok(m.pane("1.1").focused);
+  },
+);
+
+test("a command that fails out of sight stays as a card", { skip }, async (t) => {
+  const bash = SHELLS.find((p) => p.includes("bash"));
+  if (!bash) return t.skip("no bash");
+  const m = machine(t);
+  m.env.SHELL = bash;
+  await m.start();
+  await shows(m, "1.1", "$");
+  const two = m.ok("new-tab");
+  await shows(m, two, "$");
+  const later = async (name, end) => {
+    const go = path.join(m.root, name);
+    m.ok("type", two, `while [ ! -e ${go} ]; do sleep 0.05; done; ${end}`, "--enter");
+    m.ok("focus", "1.1");
+    await sleep(300);
+    writeFileSync(go, "");
+  };
+  // In front of the person, a failure is no news.
+  await run(m, two, "false; echo seen$?", "seen1");
+  assert.equal(m.ok("cards"), "");
+  await later("a", "(exit 3)");
+  await until(() => m.ok("cards").startsWith("✗ 3 · tab 2"), "the card");
+  assert.match(m.ok("cards"), /\(exit 3\)\tnow$/);
+  // Its pane running something that works resolves it.
+  m.ok("type", two, "echo fine", "--enter");
+  await until(() => m.ok("cards") === "", "the card to go");
+  m.ok("focus", two);
+  await later("b", "(exit 4)");
+  await until(() => m.ok("cards").startsWith("✗ 4"), "another card");
+  // A click follows it to its pane.
+  const [x, y, w] = m.ok("bounds").split(" ").map(Number);
+  m.ok("click", String(x + w - 100), String(y + 30));
+  await until(() => m.ok("cards") === "" && m.pane(two).focused, "the click on the card");
 });

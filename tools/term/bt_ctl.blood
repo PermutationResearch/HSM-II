@@ -165,18 +165,21 @@ priv fn bt_listed(app: BtApp) -> Vec<BtListed> {
             for pid in ly_tab_panes(app.wins[wi].model.ws.tabs[t]) {
                 let .Some(pi) = bt_find_pane_idx(app.wins[wi].model.panes.view_of(), pid) else { continue }
                 let report: Option<keep.Report> = keep.most_urgent(app.wins[wi].model.panes[pi].reports)
+                // One in the middle of the window is seen, whatever its tab.
+                let front: bool = app.wins[wi].model.ws.front == .Some(pid)
                 let row: BtListed = BtListed {
                     pane: ly_pane_raw(pid), window: app.wins[wi].model.win_id, tab: t + 1u64,
                     tab_name: bt_tab_label(app.wins[wi].model, app.wins[wi].model.ws.tabs[t], t),
-                    session: app.wins[wi].model.session.clone(), shown, focused: shown && app.wins[wi].model.ws.tabs[t].focused == pid,
+                    session: app.wins[wi].model.session.clone(), shown: shown || front, focused: ly_active_pane(app.wins[wi].model.ws) == .Some(pid),
                     running: app.wins[wi].model.panes[pi].running, kept: app.wins[wi].model.panes[pi].kept.clone(),
                     cwd: app.wins[wi].model.panes[pi].cwd.clone(), title: app.wins[wi].model.panes[pi].title.clone(),
                     state: match report { .Some(r) => keep.mood_word(r.mood), .None => "" },
                     said: match report { .Some(r) => r.said.clone(), .None => "" },
                     zoomed: app.wins[wi].model.ws.tabs[t].zoomed == .Some(pid),
                 }
+                if front { let at: LyRect = bt_front_rect(here); row.x = at.x.to_u64(); row.y = at.y.to_u64(); row.w = at.w.to_u64(); row.h = at.h.to_u64() }
                 for r in placed.panes {
-                    if r.pane == pid { row.x = r.rect.x.to_u64(); row.y = r.rect.y.to_u64(); row.w = r.rect.w.to_u64(); row.h = r.rect.h.to_u64() }
+                    if !front && r.pane == pid { row.x = r.rect.x.to_u64(); row.y = r.rect.y.to_u64(); row.w = r.rect.w.to_u64(); row.h = r.rect.h.to_u64() }
                 }
                 out.push(row)
             }
@@ -851,7 +854,8 @@ priv fn bt_ctl_words(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64)
             }
             bt_done("")
         },
-        "toast" => bt_done("${app.wins[wi].model.toast}\n"),
+        "cards" => bt_done(bt_cards_text(app.wins[wi].model)),
+        "toast" => bt_done("${app.wins[wi].model.keys_note}${app.wins[wi].model.toast}\n"),
         "theme" => bt_ctl_theme(mut app, win_id, words.view_of(), mux, now_ns),
         "session" => bt_ctl_session(mut app, win_id, words.view_of(), mux, now_ns),
         "park" | "restart" | "keep-open" | "process" | "cd" | "clip" => {

@@ -77,7 +77,9 @@ It takes `bterm` from a clone of github.com/anomalyco/blood in
   Tern's settings guide lists them (`BT_TERN_KEYS` in `bt_keys.blood`).
   `key_preset = "ghostty"` keeps the earlier keys, which also stay for a settings
   file with `[keys]` of its own and no preset named. `"tmux"`, `"kitty"` and
-  `"cmux"` lay that terminal's usual keys over those. Your own `[keys]` win.
+  `"cmux"` lay that terminal's usual keys over those. Your own `[keys]` win. If you used
+  the terminal before these keys came and have none of your own, a note says
+  once which keys changed; click it to close it.
 - A theme of your own is a Ghostty or Alacritty colour file, or a CSS file that
   sets `--tv-bg`, `--tv-fg`, `--tv-cur` and `--ansi0` to `--ansi15` (with
   `@import "name";` of a built-in theme to start from; other CSS has no effect), in the `themes`
@@ -119,6 +121,14 @@ It takes `bterm` from a clone of github.com/anomalyco/blood in
   and "Ask the Agent…" open `code-agent` (or `CODE_AGENT_BIN`) in a new pane.
   "Send Selection to Agent" (or the last command and its output) puts the text
   in the agent's prompt, unsent; `bterm ctl to-agent TEXT` does the same.
+- An agent in another tab that starts waiting comes to the middle of the window,
+  over the dimmed tab, with the keys; once it no longer waits it is back in its
+  tab. Esc or a click beside it puts it off. It does not come while you type.
+  `bring_waiting = false` turns this off. Unlike Tern, those that wait at once
+  come one after the other rather than as a stack.
+- A command that fails in a pane out of sight stays as a card at the top right,
+  with how long ago, until that pane runs another command. A click goes to the
+  pane, × closes the card. `bterm ctl cards` lists them.
 - "Notification Center" and `bterm ctl notices` keep what programs asked of you,
   grouped by tab, while the app runs.
 - Files dropped above the panes open in `look`; on a pane their paths are typed.

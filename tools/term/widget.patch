@@ -89,7 +89,7 @@ index c868da8..5d1d1bd 100644
              rn_emit_kitty_layer(mut v, state, "term_kitty_bg", false, false, pad_x, pad_y, grid_w, grid_h)
          }
 diff --git a/session.blood b/session.blood
-index 0b17bea..1a1ab16 100644
+index 0b17bea..5794e7f 100644
 --- a/session.blood
 +++ b/session.blood
 @@ -165,6 +165,10 @@ pub struct PaneState {
@@ -103,17 +103,19 @@ index 0b17bea..1a1ab16 100644
      priv compressed_since_trim: bool,
      priv last_compress_ns: Option<u64>,
      priv last_tick_compressed: u64,
-@@ -185,6 +189,9 @@ pub struct PaneState {
+@@ -185,6 +189,11 @@ pub struct PaneState {
      pub dim_alpha: f32 = 0.0,
      pub cursor_blink_enabled: bool = true,
      pub copy_on_select: bool = false,
 +    /// A link opens with a plain click, not only with Cmd.
 +    pub click_opens: bool = false,
++    /// A file named under the pointer, which the program found on its disk.
++    pub bare: Option<BareFile> = .None,
 +    priv link_press: Option<(u64, u64)> = .None,
      media: MediaSnapshot,
      media_cache: MediaCache,
      priv kitty_anim: KittyAnimTracker,
-@@ -641,7 +648,7 @@ priv fn se_sync_sel_line_range(mut state: PaneState, from_snap: bool) {
+@@ -641,7 +650,7 @@ priv fn se_sync_sel_line_range(mut state: PaneState, from_snap: bool) {
              if sel.kind is vt.SelectionKind.Line {
                  if from_snap {
                      let (sa, ea) = sel.ordered()
@@ -122,7 +124,7 @@ index 0b17bea..1a1ab16 100644
                  } else {
                      .Some(se_compute_line_range_term(state.term, sel))
                  }
-@@ -886,14 +893,9 @@ priv fn se_strip_trailing_newlines(text: str) -> str {
+@@ -886,14 +895,9 @@ priv fn se_strip_trailing_newlines(text: str) -> str {
      text[0u64..end].clone()
  }
  
@@ -140,7 +142,7 @@ index 0b17bea..1a1ab16 100644
  }
  
  priv fn se_screen_has_scrollback(term: vt.Terminal) -> bool {
-@@ -978,6 +980,8 @@ priv fn se_remap_held_selection(
+@@ -978,6 +982,8 @@ priv fn se_remap_held_selection(
  
  priv fn se_refresh_snapshot(mut state: PaneState) {
      let prev_screen: vt.ActiveScreen = state.snap.screen
@@ -149,7 +151,7 @@ index 0b17bea..1a1ab16 100644
      if state.selection_from_hold {
          match state.selection {
              .Some(sel) => {
-@@ -1011,6 +1015,7 @@ priv fn se_refresh_snapshot(mut state: PaneState) {
+@@ -1011,6 +1017,7 @@ priv fn se_refresh_snapshot(mut state: PaneState) {
      state.held_sel_row_ids = .None
      state.held_anchor_row_id = .None
      state.term.snapshot_into(mut state.snap)
@@ -157,7 +159,7 @@ index 0b17bea..1a1ab16 100644
      state.term.clear_dirty()
      let sel_fg_changed: bool = state.selection_fg_override != state.live_selection_fg_override
      state.selection_bg_override = state.live_selection_bg_override
-@@ -1328,7 +1333,163 @@ priv fn se_term_row_line_size(term: vt.Terminal, row: u64) -> vt.LineSize {
+@@ -1328,7 +1335,163 @@ priv fn se_term_row_line_size(term: vt.Terminal, row: u64) -> vt.LineSize {
      }
  }
  
@@ -321,7 +323,7 @@ index 0b17bea..1a1ab16 100644
      let total: u64 = state.term.total_rows()
      let rows: u64 = state.term.rows()
      let base: u64 = if total > rows { total - rows } else { 0u64 }
-@@ -1365,9 +1526,13 @@ priv fn se_scroll_to_top_abs_row(mut state: PaneState, target_abs_row: u64) {
+@@ -1365,9 +1528,13 @@ priv fn se_scroll_to_top_abs_row(mut state: PaneState, target_abs_row: u64) {
  }
  
  priv fn se_ensure_abs_row_visible(mut state: PaneState, target_abs_row: u64) {
@@ -336,7 +338,32 @@ index 0b17bea..1a1ab16 100644
          return
      }
      let margin: u64 = rows / 3u64
-@@ -1771,13 +1936,13 @@ priv fn se_extract_snapshot_selection(state: PaneState, sel: vt.Selection) -> st
+@@ -1656,6 +1823,15 @@ pub fn snap_row_text_and_cols(
+     }
+ }
+ 
++/// The cells `from` up to `to` of a row of the view name the file at `path`.
++pub struct BareFile { pub row: u64, pub from: u64, pub to: u64, pub path: str }
++
++priv fn se_bare_at(state: PaneState, row: u64, col: u64) -> Option<HoverLink> {
++    let .Some(f) = state.bare else { return .None }
++    if f.row != row || col < f.from || col >= f.to { return .None }
++    .Some(HoverLink { row, start_col: f.from, end_col: f.to, target: LinkTarget.File { path: f.path.clone(), line: .None, col: .None } })
++}
++
+ priv fn se_detect_link_at_cell(state: PaneState, row: u64, col: u64) -> Option<HoverLink> {
+     if row >= state.snap.rows.len() {
+         return .None
+@@ -1728,7 +1904,7 @@ priv fn se_detect_link_at_cell(state: PaneState, row: u64, col: u64) -> Option<H
+     }
+ 
+     let .Some(hit_byte) = target_byte else { return .None }
+-    let .Some(found) = detect_link_at(line, state.snap_cwd, hit_byte) else { return .None }
++    let .Some(found) = detect_link_at(line, state.snap_cwd, hit_byte) else { return se_bare_at(state, row, col) }
+     if !se_link_target_safe(found.target) {
+         return .None
+     }
+@@ -1771,13 +1947,13 @@ priv fn se_extract_snapshot_selection(state: PaneState, sel: vt.Selection) -> st
      let (line_sr, line_er) = if is_line {
          match state.sel_line_range {
              .Some(rng) => rng,
@@ -352,7 +379,7 @@ index 0b17bea..1a1ab16 100644
      let method: ui.tokens.WidthMethod = state.snap_width_method
      let unmerged: [u64] = state.snap_unmerged_ri.view_of()
      let out: std.bytes.Bytes = std.bytes.Bytes.new()
-@@ -2204,7 +2369,7 @@ priv fn se_term_visual_changed(state: PaneState) -> bool {
+@@ -2204,7 +2380,7 @@ priv fn se_term_visual_changed(state: PaneState) -> bool {
          || se_screen_evicted_rows(state.term) != state.snap_evicted_rows
          || state.selection_bg_override != state.live_selection_bg_override
          || state.selection_fg_override != state.live_selection_fg_override
@@ -361,7 +388,7 @@ index 0b17bea..1a1ab16 100644
          || state.selection != state.term.selection()
          || state.term.sink.title_str != state.snap_title
          || state.term.sink.cwd_str != state.snap_cwd
-@@ -2799,13 +2964,14 @@ pub fn PaneState.handle_input(
+@@ -2799,13 +2975,14 @@ pub fn PaneState.handle_input(
                  }
                  return
              }
@@ -377,7 +404,7 @@ index 0b17bea..1a1ab16 100644
                  } else {
                      let rows: u64 = state.term.rows()
                      let cr: u64 = if rows == 0u64 { 0u64 } else if row >= rows { rows - 1u64 } else { row }
-@@ -2827,7 +2993,7 @@ pub fn PaneState.handle_input(
+@@ -2827,7 +3004,7 @@ pub fn PaneState.handle_input(
                                  .Some((aid, _)) => .Some(aid),
                                  .None => match state.held_anchor_row_id {
                                      .Some(aid) => .Some(aid),
@@ -386,7 +413,7 @@ index 0b17bea..1a1ab16 100644
                                  },
                              }
                          } else {
-@@ -2928,7 +3094,7 @@ pub fn PaneState.handle_input(
+@@ -2928,7 +3105,7 @@ pub fn PaneState.handle_input(
                          let rows: u64 = state.snap.rows.len()
                          if rows == 0u64 { return }
                          let cr: u64 = if row >= rows { rows - 1u64 } else { row }
@@ -395,7 +422,7 @@ index 0b17bea..1a1ab16 100644
                      } else {
                          (se_viewport_abs_row(state, row), anchor_row_id)
                      }
-@@ -3002,6 +3168,11 @@ pub fn PaneState.handle_input(
+@@ -3002,6 +3179,11 @@ pub fn PaneState.handle_input(
                      if button is vt.MouseButton.Left {
                          state.drag = DragState.None
                          state.last_edge_scroll_ns = .None

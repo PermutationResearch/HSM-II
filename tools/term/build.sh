@@ -26,7 +26,7 @@ fi
 
 # The sources are made anew each time; what Blood has compiled before stays.
 mkdir -p "$work"
-for p in term desk keep look web widget; do rm -rf "${work:?}/$p"; mkdir "$work/$p"; done
+for p in term desk keep look web widget vt; do rm -rf "${work:?}/$p"; mkdir "$work/$p"; done
 git -C "$source_repo" archive "$commit" apps/bterm LICENSE | tar -x -C "$work/term"
 mv "$work/term/apps/bterm"/* "$work/term/"
 rm -r "$work/term/apps"
@@ -46,6 +46,14 @@ rm -r "$work/pkg"
 rm "$work"/widget/*_tests.blood "$work/widget/package.blood"
 if [ -s "$here/widget.patch" ]; then (cd "$work/widget" && patch -s -F0 -p1 < "$here/widget.patch"); fi
 cp "$here/widget.package" "$work/widget/package.blood"
+# The terminal emulator too (vt.patch: an erased screen keeps no prompt marks).
+# It stands in for the one that comes with Blood, under the same name.
+git -C "$source_repo" archive "$commit" pkg/vt | tar -x -C "$work"
+rm "$work"/pkg/vt/*_tests.blood "$work/pkg/vt/package.blood"
+cp -R "$work/pkg/vt/." "$work/vt/"
+rm -r "$work/pkg"
+(cd "$work/vt" && patch -s -F0 -p1 < "$here/vt.patch")
+cp "$here/vt.package" "$work/vt/package.blood"
 cp "$here"/*_tests.blood "$here"/bt_*.blood "$work/term/"
 # Blood keeps the names under `ui.` for its own, so the copy is `tview`.
 for f in "$work"/widget/*.blood "$work"/term/*.blood; do sed 's/ui\.terminal/tview/g' "$f" >"$f.new" && mv "$f.new" "$f"; done
@@ -56,6 +64,9 @@ for p in desk keep look; do
   grep -v '^ *toolchain:' "$here/../$p/package.blood" > "$work/$p/package.blood"
 done
 cp "$here/workspace.blood" "$work/workspace.blood"
+for p in term keep widget; do
+  sed 's/Dep { name: "vt", source: .Blood,/Dep { name: "vt",/' "$work/$p/package.blood" >"$work/$p/package.new" && mv "$work/$p/package.new" "$work/$p/package.blood"
+done
 
 cd "$work"
 "$blood" pkg lock
