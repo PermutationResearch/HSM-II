@@ -148,6 +148,16 @@ forbidden, never what is allowed.
 | `chat.closed`                                               | Folders and files no tool may see, such as `["private"]`              |
 | `chat.edit`                                                 | `lines`: edit by line numbers, for models that copy text badly        |
 
+With `chat.vim` (omp's `tui.vimMode`) the prompt has omp's Vim: counts, the
+motions with `f t ; , % { }` and `gj gk`, `d c y > < g~ gu gU` over motions and
+text objects, registers (`"a` to `"z`, `"0` to `"9`, `"-`, `"_`, `"+`), `.`,
+`u` and Ctrl-R, `R`, and Visual mode by characters or lines. `k` on the first
+line and `j` on the last go through the prompts sent before, and `/` searches
+them. As in omp there are no marks, macros or Ex commands. The mode stands in
+the status line (`tui.vimModeDisplay`: `text`, `icon` or `none`) and the cursor
+is a bar while typing and a block otherwise. Unlike omp, the frame around the
+prompt does not change colour, and dialog boxes have no Vim keys.
+
 ### Talking to the model and going on
 
 Parts of `config.json`, with what is done when they are unset.
