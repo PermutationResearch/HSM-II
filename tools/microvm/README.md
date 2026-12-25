@@ -123,7 +123,10 @@ others write is seen within a second or so. A written file is sent when it is
 closed or flushed, whole, as a store has no other way; the first write fetches
 it first. It is not a disk:
 
-- there are no links, devices, owners, modes or times of your own to set;
+- there are no links or devices. A mode, an owner and a time can be set, and
+  are kept as the object's metadata (`x-amz-meta-mode`, `-uid`, `-gid`,
+  `-mtime`, as s3fs and vibemon write them); a `ro` mount reads none, and
+  nothing is refused because of them;
 - a renamed file is copied by the store itself; a folder cannot be renamed
   (`mv` then copies it, file by file);
 - if two write one file, the later send wins;

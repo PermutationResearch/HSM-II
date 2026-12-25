@@ -2323,7 +2323,8 @@ await step(
           throw new Error(`${words}: ${e.stderr}`);
         })
       ).stdout;
-    const got = () => store.seen.filter((s) => s.includes("/big"));
+    // A HEAD reads the object's mode and owner, and none of the file.
+    const got = () => store.seen.filter((s) => s.includes("/big") && !s.startsWith("HEAD "));
     // Nothing of a file is fetched before it is read, and then only what is.
     assert.equal(
       await run("stat -c %s /data/big; ls /data"),

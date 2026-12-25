@@ -31,10 +31,14 @@ until_said() { # SECONDS COMMAND
   for _ in $(seq "$1"); do inside "$2" >/dev/null 2>&1 && return 0; sleep 1; done
   echo "FAIL: never: $2"
   bad=1
+  return 1
 }
-# systemd as the first program, which a container needs these for.
-booted() { sudo docker run -d --name box --privileged --cgroupns=private --tmpfs /run --tmpfs /run/lock --tmpfs /tmp "try-$1" /sbin/init >/dev/null; }
-idle() { sudo docker run -d --name box "try-$1" sleep infinity >/dev/null; }
+# systemd as the first program, which a container needs these for. A machine
+# starts it as root, whoever the image's user is.
+booted() { sudo docker run -d --name box --user root -v /var/lib/docker --privileged --cgroupns=private --tmpfs /run --tmpfs /run/lock --tmpfs /tmp "try-$1" /sbin/init >/dev/null; }
+# With as many files as a machine allows: under Docker's own limit of a thousand
+# million, x11vnc spends minutes closing them before it answers.
+idle() { sudo docker run -d --name box --ulimit nofile=1024:524288 "try-$1" sleep infinity >/dev/null; }
 
 try_base() {
   idle base
@@ -52,7 +56,7 @@ try_ubuntu_systemd() {
 }
 try_mcp_gateway() {
   booted mcp-gateway
-  until_said 90 'sudo docker info'
+  until_said 90 'sudo docker info' || inside 'sudo journalctl -u docker --no-pager | tail -n 15'
   said "Docker runs a container inside" "Hello from Docker" 'sudo docker run --rm hello-world'
   # A made-up value for this run only.
   local token
@@ -98,18 +102,34 @@ try_desktop() {
   sudo docker exec -d box bash -c 'x11vnc -display :0 -forever -wait 50 -shared -rfbport 5900 -nopw >/tmp/vnc.log 2>&1'
   sudo docker exec -d box bash -c '/opt/noVNC/utils/novnc_proxy --vnc localhost:5900 --listen 6080 --web /opt/noVNC >/tmp/novnc.log 2>&1'
   until_said 60 'curl -sf http://127.0.0.1:6080/vnc.html'
+  until_said 60 'bash -c "echo >/dev/tcp/127.0.0.1/5900"'
   said "noVNC's page" noVNC 'curl -s http://127.0.0.1:6080/vnc.html'
-  said "a VNC greeting over its websocket" "RFB 003" 'curl -s -m 5 -i -N -H "Connection: Upgrade" -H "Upgrade: websocket" -H "Sec-WebSocket-Version: 13" -H "Sec-WebSocket-Key: $(head -c 16 /dev/urandom | base64)" -H "Sec-WebSocket-Protocol: binary" http://127.0.0.1:6080/websockify | tr -dc "[:print:]"'
+  # The websocket by hand: what follows the handshake is what x11vnc says first.
+  said "a VNC greeting over its websocket" "RFB 003" 'python3 - <<"PY"
+import base64, os, socket
+line = socket.create_connection(("127.0.0.1", 6080), timeout=30)
+key = base64.b64encode(os.urandom(16)).decode()
+line.sendall(("GET /websockify HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: " + key + "\r\nSec-WebSocket-Protocol: binary\r\n\r\n").encode())
+came = b""
+while b"RFB 003" not in came:
+    more = line.recv(4096)
+    if not more: break
+    came += more
+print(came[-32:])
+PY'
   for app in libreoffice firefox-esr google-chrome-stable code gedit; do
-    said "$app is there" "." "$app --version 2>&1 | head -1"
+    said "$app is there" "." "$app --version 2>&1 | grep -m 1 '[0-9]\\.[0-9]'"
   done
   for app in soffice firefox chrome; do
     local start=$app
     [ "$app" = firefox ] && start=firefox-esr
-    [ "$app" = chrome ] && start="google-chrome-stable --no-first-run"
+    # A container has no namespaces for Chrome's own sandbox; a machine has.
+    [ "$app" = chrome ] && start="google-chrome-stable --no-first-run --no-sandbox"
+    local class=$app
+    [ "$app" = soffice ] && class="soffice|libreoffice"
     sudo docker exec -d box bash -c "DISPLAY=:0 $start >/tmp/$app.log 2>&1"
-    until_said 90 "DISPLAY=:0 xdotool search --onlyvisible --class $app"
-    echo "ok: $app opens a window"
+    until_said 90 "DISPLAY=:0 xdotool search --onlyvisible --class '$class'" && echo "ok: $app opens a window" ||
+      inside "tail -n 20 /tmp/$app.log; DISPLAY=:0 xdotool search --onlyvisible --name . getwindowclassname %@"
   done
 }
 
@@ -121,7 +141,7 @@ for name; do
     echo "template $name: FAIL"
     failed=1
   fi
-  sudo docker rm -f box >/dev/null 2>&1 || true
+  sudo docker rm -fv box >/dev/null 2>&1 || true
   sudo docker system prune -af >/dev/null 2>&1 || true
 done
 exit "$failed"
