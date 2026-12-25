@@ -235,7 +235,7 @@ pub fn Talk.tree(mut t: Talk, rest: str, mut v: View) -> Way needs { Machine, st
     if ends && alike(own, exchanges(t.name)) == own.len() && exchanges(t.name).len() == own.len() { fail Failed { why: "you are there" } }
     // What is left behind: only what the other place does not have.
     let left = exchanges(t.name).len() > std.num.min(alike(own, exchanges(t.name)), if l.yours { l.n - 1 } else { l.n })
-    if v.screen && left {
+    if v.screen && left && t.set.on_or("branch_summary", "enabled", true) {
         let how = choose_one("And what you leave ·", ["Take nothing along", "Take a summary along", "Take a summary along, about ..."], "", 0) ?? return Way {}
         if how.at == 1 { sum = .Some("") }
         if how.at == 2 { sum = .Some(Person.ask(Ask { kind: "ask", text: "What should it be about?" }) ?? return Way {}) }
@@ -244,7 +244,7 @@ pub fn Talk.tree(mut t: Talk, rest: str, mut v: View) -> Way needs { Machine, st
     if left && sum is .Some(about) {
         Halt.rearm()
         v.begin()
-        told = t.brief(about, mut v)?
+        told = t.brief_branch(about, mut v)?
     }
     try {
         let name = if ends { l.chat.clone() } else { chat_before(l.chat, if l.yours { l.n } else { l.n + 1 })? }
@@ -255,6 +255,26 @@ pub fn Talk.tree(mut t: Talk, rest: str, mut v: View) -> Way needs { Machine, st
         }
         Way { name, draft: if l.yours { own[l.n - 1].asked.clone() } else { "" } }
     } catch { Failed { why } => fail Failed { why }, std.sys.IoError { kind, path } => fail Failed { why: "$path: ${kind.message()}" } }
+}
+
+/// A summary of what is left behind. `branch_summary.reserve_tokens` of the
+/// room stay free for it: of a longer talk only the newest part is summed up.
+priv fn Talk.brief_branch(mut t: Talk, about: str, mut v: View) -> str needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    let reserve = t.set.number(-1.0, "branch_summary", "reserve_tokens", 16_384.0).to_u64()
+    let most = (t.mind.room - std.num.min(reserve, t.mind.room)) * 4
+    let size: u64 = 0
+    for m in t.messages { size += m.len() }
+    if t.kept.engine is .Local && size > most && t.messages.len() > 1 {
+        let cut = cut_at(t.messages, std.num.max(most, 4_000))
+        let some: Vec<str> = [t.messages[0].clone()]
+        for x in t.messages[cut..t.messages.len()] { some.push(x.clone()) }
+        let all = [x.clone() for x in t.messages]
+        t.messages = some
+        let got = try t.brief(about, mut v)
+        t.messages = all
+        return got?
+    }
+    t.brief(about, mut v)?
 }
 
 /// Takes away a copy in which nothing was said, when the person moves on.

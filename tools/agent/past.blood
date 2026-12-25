@@ -19,6 +19,8 @@ pub struct Kept {
     pub looking: bool = false
     /// What to tell the model first, once: the summary of a talk it cannot see.
     pub brief: str = ""
+    /// The title was made by the model, so it may be made anew.
+    pub named: bool = false
     /// What came of a branch that was left, to be told once.
     pub other_way: str = ""
     pub title: str = ""
