@@ -574,15 +574,33 @@ test("lsp takes a timeout, checks the whole project and formats or reports an ed
   assert.match(said[1], /no checker for this project/);
 });
 
+// The requests of a stage come at once, so the judge answers by what it is asked.
+const judge = (names, sketches, passages) => (body) => {
+  const asked = body.messages.at(-1).content;
+  if (!asked.startsWith("For each numbered")) return { say: "done" };
+  const items = asked.split("\n=== ").slice(1);
+  const by = asked.startsWith("For each numbered file name")
+    ? names
+    : asked.startsWith("For each numbered sketch")
+      ? sketches
+      : passages;
+  return { say: JSON.stringify(Object.fromEntries(items.map((x, k) => [k + 1, by(x)]))) };
+};
+
 test("find judges passages and reports what reaches the threshold", async (t) => {
+  const answer = judge(
+    (x) => (x.includes("net.js") ? 0.9 : 0.1),
+    (x) => (x.includes("net.js") ? 0.9 : 0.5),
+    (x) => (x.includes("net.js") ? 0.9 : 0.05),
+  );
   const l = await lab(t, [
     { calls: [["find", { query: "where the retry delay grows", grep_keywords: ["backoff"] }]] },
     // The names, the sketches, then each file's passages.
-    { say: '{"1":0.9,"2":0.1}' },
-    { say: '{"1":0.9,"2":0.5}' },
-    { say: '{"1":0.9}' },
-    { say: '{"1":0.05}' },
-    { say: '{"1":0.05}' },
+    answer,
+    answer,
+    answer,
+    answer,
+    answer,
     { say: "done" },
   ]);
   config(l, { find: { enabled: "on" } });
@@ -599,7 +617,7 @@ test("find judges passages and reports what reaches the threshold", async (t) =>
   const sent = l.asked.slice(1, 6).map((a) => a.body.messages.at(-1).content);
   assert.match(sent[0], /=== 1: net\.js/);
   assert.match(sent[1], /sketch of a passage/);
-  assert.match(sent[2], /L2\| {3}return 2 \*\* n;/);
+  assert.ok(sent.slice(2).some((x) => /L2\| {3}return 2 \*\* n;/.test(x)));
   const off = await run(t, [["read", { path: "greet.txt" }]]);
   assert.ok(!offered(off.l).some((f) => f.name === "find"));
 });
@@ -897,7 +915,9 @@ test("find.verifyModel names the judge and find.hitThreshold what counts", async
   put(l, "net.js", "function backoff(n) {\n  return 2 ** n; // retry delay grows\n}\n");
   put(l, "other.js", "// backoff button\n");
   await l.pipe("go\n");
-  assert.equal(l.asked[1].body.model, "judge-7");
+  // Names and sketches stay with the judge of the chat.
+  assert.equal(l.asked[1].body.model, "m");
+  assert.equal(l.asked[3].body.model, "judge-7");
   assert.match(answers(l)[0], /^2 hits for .* \(τ 0\.01\)/);
 });
 
@@ -1452,4 +1472,74 @@ print((await tool.read({'path': 'greet.txt'}))[-6:].strip(), x)`;
   assert.match(said[1], /still running: `wait` for it first/);
   assert.match(said[2], / 5$/);
   assert.equal(said[3], "6");
+});
+
+test("find asks its judge sixteen requests at once, and stops at find.timeoutMs", async (t) => {
+  const many = async (config_, reply) => {
+    let now = 0;
+    let most = 0;
+    const step = (body) => {
+      const asked = body.messages.at(-1).content;
+      if (!asked.startsWith("For each numbered")) return { say: "done" };
+      now += 1;
+      most = Math.max(most, now);
+      const meanwhile = async () => {
+        await reply(asked);
+        now -= 1;
+      };
+      return {
+        ...judge(
+          () => 0.9,
+          () => 0.9,
+          () => 0.9,
+        )(body),
+        meanwhile,
+      };
+    };
+    const call = { calls: [["find", { query: "the backoff", grep_keywords: ["backoff"] }]] };
+    const l = await lab(t, [call, ...Array(25).fill(step)]);
+    config(l, { find: { enabled: "on", ...config_ } });
+    for (let k = 0; k < 20; k += 1) put(l, `f${k}.js`, `// backoff ${k}\n`);
+    await l.pipe("go\n");
+    return { said: answers(l)[0], most };
+  };
+  const slow = () => new Promise((r) => setTimeout(r, 700));
+  const all = await many({}, slow);
+  assert.equal(all.most, 16, all.said);
+  assert.match(all.said, /^20 hits for/);
+  assert.match(all.said, /22 requests\]$/);
+  // The names and sketches are answered; the passages never are.
+  const never = (asked) =>
+    asked.startsWith("For each numbered passage") ? new Promise(() => {}) : Promise.resolve();
+  const late = await many({ timeoutMs: 4000 }, never);
+  assert.match(late.said, /^no hits for "the backoff" \(τ 0\.2\); these lines have the words/);
+  assert.match(late.said, /f0\.js:1-1 {2}L1\| \/\/ backoff 0/);
+  assert.match(late.said, /stopped by find\.timeoutMs while judging passages\]$/);
+});
+
+test("magic mode's model searches and reads, and may not leave a file unparsable", async (t) => {
+  const answer = (x) => ({ say: JSON.stringify(x) });
+  const edit = (old_string, new_string) => answer({ edits: [{ old_string, new_string }] });
+  const l = await lab(t, [
+    { calls: [["edit", { input: "# a.json\nSet n to 2.\n# b.json\nBreak it.\n" }]] },
+    answer({ search: '"n"' }),
+    answer({ read: [1, 2] }),
+    edit('"n": 1', '"n": 2,'),
+    edit('"n": 2,', '"n": 2'),
+    edit("{", "{{"),
+    answer({}),
+    answer({ declined: "cannot" }),
+    { say: "done" },
+  ]);
+  config(l, { edit: { mode: "magic" } });
+  put(l, "a.json", '{\n  "n": 1\n}\n');
+  put(l, "b.json", '{\n  "m": 1\n}\n');
+  await l.pipe("go\n");
+  const last = (k) => l.asked[k].body.messages.at(-1).content;
+  assert.equal(last(2), '2|   "n": 1\n');
+  assert.equal(last(3), '1| {\n2|   "n": 1\n');
+  assert.match(last(4), /no longer parse/);
+  assert.equal(file(l, "a.json"), '{\n  "n": 2\n}\n');
+  assert.equal(file(l, "b.json"), '{\n  "m": 1\n}\n');
+  assert.match(answers(l)[0], /\[b\.json\] not applied: declined: cannot/);
 });

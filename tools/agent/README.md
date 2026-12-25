@@ -195,7 +195,8 @@ Parts of `config.json`, with what is done when they are unset.
 - A goal and plan mode keep each other out, and a chat without tools has none.
   It goes on by itself until a turn uses no tool, and again after your next one;
   stopping a turn (Esc, Ctrl-C, RPC `abort`) pauses it, and so does opening it
-  when the program starts. The model has a `goal` tool while there is one;
+  when the program starts. A chat you go to in a running program takes its goal
+  up at once. The model has a `goal` tool while there is one;
   `/guided-goal [IDEA]` asks you questions and ends with the model setting it.
 - `retry.fallback_chains` keys are a model, `provider/model`, a role name of
   `models`, `provider/*` or `default`.
@@ -344,7 +345,8 @@ and `%environment` work as in omp. A kernel sees your variables only when
 `eval.envPassthrough` names them, and never one that names a key.
 
 `find` (with a judge) works in stages: file names, then sketches of passages,
-then the passages in full. In a form of `ask`, `-- words` after an answer keeps a
+then the passages in full. The requests of a stage go to the judge 16 at once,
+and `find.timeoutMs` ends them. In a form of `ask`, `-- words` after an answer keeps a
 note with it, and `?2 -- words` notes option 2 without choosing it. A terminal of
 kitty or iTerm draws the form's pictures from files and `data:` addresses; one
 elsewhere is not fetched.
@@ -430,7 +432,8 @@ The tools have the settings of omp, under its names, such as
 
 - `edit.mode` is `sloppy` unless set: blocks of text to find and replace in an
   `input`. `replace`, `patch`, `apply_patch`, `hashline`, `magic` (the change is
-  said in words and a second model, `edit.magic.model`, writes it) and `none` are
+  said in words and a second model, `edit.magic.model`, writes it; it can search
+  and read the file, and a file that parsed must still parse) and `none` are
   the others; `edit.modelVariants` picks by model. The old `{path, old, new}` is taken
   in every mode. A near text is found (`edit.fuzzyMatch`, `fuzzyThreshold`), and
   generated files and lockfiles are not edited; the person can allow it with
