@@ -16,14 +16,14 @@ const paste = (text) => `\x1b[200~${text}\x1b[201~`;
 
 test("each composer shape draws its own chrome around the line", async (t) => {
   const marks = {
-    box: /╭─ [^\r]*╮[^]*│[^\r]*› [^]*╰─+╯/,
-    band: /main[^\r]*\r\n[^\r]*› /,
-    rule: /── [^\r]*main[^\r]*\r\n[^\r]*› /,
-    claude: /───\S*\r\n> /,
-    pi: /───[^\r]*\r\n\r?[^\r>›]*\r\n[^\r]*───/,
-    field: /\x1b\[48;5;236m› /,
-    rail: /▌[^\r]*› /,
-    borderless: /› \r\n/,
+    box: /╭─ [^\r]*╮[^]*╰─[^\r]* [^]*─╯/,
+    band: /main[^\r]*\r\n[^\r]*╰─/,
+    rule: /── [^\r]*main[^\r]*\r\n[^\r]*❯ /,
+    claude: /─+[^]*❯ [^]*───/,
+    pi: /─+[^\r]*\r\n[^\r]* [^]*───/,
+    field: /\x1b\[48;5;236m▐ /,
+    rail: /▎ /,
+    borderless: /❯ \r\n/,
     "no-such/shape": /╭─/,
   };
   for (const [shape, drawn] of Object.entries(marks)) {
@@ -132,7 +132,24 @@ test("tui.imeSafeCursor leaves nothing after the text that is typed", async (t) 
       ["", "\x04"],
     ]);
     assert.equal(r.code, 0, r.err + r.out);
-    assert.match(r.out, /╰─+╯/);
-    assert.equal(/› \x1b\[\d+G(\x1b\[2m)?│/.test(r.out), !imeSafeCursor);
+    assert.match(r.out, /╰─/);
+    assert.equal(/╰─[^\r]*\x1b\[\d+G(\x1b\[2m)?─╯/.test(r.out), !imeSafeCursor);
   }
+});
+
+test("the frame takes the chat's accent, and Vim's mode over it", async (t) => {
+  const l = await lab(t, []);
+  set(l, {
+    composer: { shape: "box" },
+    statusLine: { sessionAccent: true },
+    chat: { vim: true },
+  });
+  const r = await l.type([
+    ["main", "", 0.5],
+    ["", "\x1b", 0.5],
+    ["", "\x04", 0.8],
+  ]);
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.match(r.out, /\x1b\[3[1-6]m╭─/);
+  assert.match(r.out, /\x1b\[33m╭─/);
 });

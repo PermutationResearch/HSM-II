@@ -205,6 +205,34 @@ test("a package of npm brings tools, hooks, commands, rules and settings", async
   );
 });
 
+test("a project's plugin-overrides.json sets a pack's features and settings there", async (t) => {
+  const l = await bench(t, [
+    {
+      calls: [
+        ["shout", {}],
+        ["loud", { who: "Ada" }],
+      ],
+    },
+    { say: "done" },
+  ]);
+  bang(l);
+  publishShout(l, "1.0.0");
+  assert.equal(l.pack("add", "npm:omp-shout").code, 0);
+  assert.equal(l.pack("config", "omp-shout", "set", "times", "2").code, 0);
+  files(join(l.src, ".omp"), {
+    "plugin-overrides.json": {
+      features: { "omp-shout": ["loud"] },
+      settings: { "omp-shout": { times: 3, word: "yo" } },
+    },
+  });
+
+  const said = await l.pipe("go\n");
+  assert.equal(said.code, 0, said.err);
+  assert.ok(offered(l).includes("loud"), said.out + said.err);
+  assert.ok(!offered(l).includes("soft"));
+  assert.deepEqual(answers(l, 1), ["yo! v1.0.0 3 undefined", "ADA"]);
+});
+
 test("features change, an upgrade that does not load is taken back, a good one stays", async (t) => {
   const l = await bench(t);
   bang(l);

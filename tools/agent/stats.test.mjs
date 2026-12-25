@@ -231,7 +231,11 @@ test("span: doubles the list until it fails, then looks between", async (t) => {
 
 test("recall: facts and lines of books, and a size only where it was measured", async (t) => {
   const none = await brain(t, () => ({ say: "1700" }));
-  const shots = JSON.parse((await none.run(["size-bench", "m", "--par", "1", "--json"])).out);
+  const one = JSON.parse((await none.run(["size-bench", "m", "--probe-par", "1", "--json"])).out);
+  assert.equal(none.most(), 1);
+  assert.deepEqual(one.models[0].tiers, [0, 0, 0, 0, 0, 0]);
+  assert.ok(one.models[0].median_year_miss > 0);
+  const shots = one.shots;
   assert.equal(shots.length, 96);
   const answers = new Map(none.seen.map((b, k) => [last(b), shots[k].wanted]));
   assert.equal(answers.size, 96);
@@ -245,9 +249,22 @@ test("recall: facts and lines of books, and a size only where it was measured", 
   assert.equal(all.code, 0, all.out + all.err);
   assert.match(all.out, /knows 100% of the years .*8\/8 8\/8.*100% of the lines/);
   assert.ok(right.most() > 4);
-  const few = JSON.parse((await right.run(["size-bench", "m", "--probes", "12", "--json"])).out);
+  const few = JSON.parse(
+    (await right.run(["size-bench", "m", "--probes", "12", "--json"])).out,
+  ).shots;
   const steps = few.filter((s) => s.work === "facts").map((s) => s.size);
   assert.deepEqual(steps, [0, 1, 2, 3, 4, 5]);
+  // Two models with one request each at a time: together, then one by one.
+  const two = async (...more) => {
+    const slow = await brain(t, async () => {
+      await new Promise((r) => setTimeout(r, 300));
+      return { say: "1700" };
+    });
+    await slow.run(["size-bench", "a", "b", "--probes", "6", "--probe-par", "1", ...more]);
+    return slow.most();
+  };
+  assert.equal(await two(), 2);
+  assert.equal(await two("--par", "1"), 1);
   const down = await brain(t, () => ({ status: 400, say: "gone" }));
   const bad = await down.run(["size-bench", "m", "--probes", "6"]);
   assert.equal(bad.code, 1);

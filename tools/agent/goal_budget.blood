@@ -1,52 +1,73 @@
 namespace agent
 
-// omp's goal budget and pause. The budget counts the tokens of every request
-// made after the goal was set; a paused goal is kept and not worked at.
+// `/goal`: a goal can be shown, paused, taken up again, given a budget of tokens
+// and dropped. The budget counts the tokens of every request made after the goal
+// was set; a paused goal is kept and not worked at.
 
-/// `/goal pause`, `resume` and `budget N|off [GOAL]`. Gives back what is left of
-/// the words for `/goal` to take, or none when they were dealt with here.
+/// What of the words after `/goal` is a new goal, or none when they were about
+/// the goal that there is and were dealt with here.
 pub fn Talk.goal_words(mut t: Talk, rest: str, mut v: View) -> Option<str> needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
     let at = std.text.find(rest, " ") ?? rest.len()
     let word: str = rest[0..at].clone()
     let more: str = if at < rest.len() { std.text.trim(rest[at + 1..rest.len()]).clone() } else { "" }
+    if rest.is_empty() || rest == "off" || rest == "drop" {
+        v.say("$DIM${if t.goal.is_empty() { "no goal" } else { "goal dropped: ${plain(t.goal)}" }}$OFF\n")?
+        t.goal = ""
+        t.goal_paused = false
+        t.goal_limit = 0
+        t.ext_goal()?
+        return .None
+    }
+    if rest == "show" {
+        v.say("$DIM${if t.goal.is_empty() { "no goal" } else { "goal${if t.goal_paused { " (paused)" } else { "" }}: ${plain(t.goal)} · ${t.goal_used()} tokens${if t.goal_limit > 0 { " of ${t.goal_limit}" } else { "" }}" }}$OFF\n")?
+        return .None
+    }
     if rest == "pause" || rest == "resume" {
         if t.goal.is_empty() { fail Failed { why: "there is no goal" } }
+        if rest == "resume" && t.goal_spent() { fail Failed { why: "the goal's budget is spent; give it more with /goal budget N" } }
         t.goal_paused = rest == "pause"
         t.ext_goal()?
-        if t.goal_paused { v.say("${DIM}goal paused; /goal resume goes on with it$OFF\n")? } else {
-            if t.goal_spent() { fail Failed { why: "the goal's budget is spent; give it more with /goal budget N" } }
-            t.turn("Go on toward the goal, without asking: ${t.goal}\n\nWhen it is reached, and you have checked it, end with the words GOAL REACHED.", mut v)?
-            t.follow(mut v)?
-        }
+        if t.goal_paused { v.say("${DIM}goal paused; /goal resume goes on with it$OFF\n")?; return .None }
+        t.broke = false
+        t.turn("Go on toward the goal, without asking: ${t.goal}\n\nWhen it is reached, and you have checked it, end with the words GOAL REACHED.", mut v)?
+        t.follow(mut v)?
         return .None
     }
-    if word != "budget" {
-        // A new goal starts its count afresh.
-        if !rest.is_empty() && rest != "off" { t.goal_limit = 0; t.goal_base = t.mind.tokens(); t.goal_paused = false }
-        return .Some(rest.clone())
-    }
-    let next = std.text.find(more, " ") ?? more.len()
-    let count: str = more[0..next].clone()
+    let goal: str = if word == "set" { more.clone() } else { rest.clone() }
     let n: u64 = 0
-    if count != "off" {
-        let got: Option<u64> = try std.num.parse_u64(count)
-        n = got ?? fail Failed { why: "it is /goal budget TOKENS or /goal budget off" }
-        if n == 0 { fail Failed { why: "a budget is a positive number of tokens" } }
+    if word == "budget" {
+        let next = std.text.find(more, " ") ?? more.len()
+        let count: str = more[0..next].clone()
+        if count != "off" {
+            let got: Option<u64> = try std.num.parse_u64(count)
+            n = got ?? fail Failed { why: "it is /goal budget TOKENS or /goal budget off" }
+            if n == 0 { fail Failed { why: "a budget is a positive number of tokens" } }
+        }
+        goal = if next < more.len() { std.text.trim(more[next + 1..more.len()]).clone() } else { "" }
+        if goal.is_empty() {
+            if t.goal.is_empty() { fail Failed { why: "there is no goal" } }
+            t.goal_limit = n
+            v.say("${DIM}goal budget: ${if n == 0 { "none" } else { "$n tokens" }}$OFF\n")?
+            return .None
+        }
     }
-    let goal: str = if next < more.len() { std.text.trim(more[next + 1..more.len()]).clone() } else { "" }
-    t.goal_limit = n
-    if goal.is_empty() {
-        v.say("${DIM}goal budget: ${if n == 0 { "none" } else { "$n tokens" }}$OFF\n")?
-        return .None
-    }
-    t.goal_base = t.mind.tokens()
-    t.goal_paused = false
+    if goal.is_empty() { fail Failed { why: "it is /goal set GOAL" } }
+    t.goal_begins(n)
     .Some(goal)
 }
 
-pub fn Talk.goal_spent(t: Talk) -> bool needs { std.sys.Fs } {
-    t.goal_limit > 0 && t.mind.tokens() - std.num.min(t.goal_base, t.mind.tokens()) >= t.goal_limit
+/// A new goal starts its count afresh, with this budget, none for 0.
+pub fn Talk.goal_begins(mut t: Talk, limit: u64) needs { std.sys.Fs } {
+    t.goal_from = t.tokens().0 + t.tokens().1
+    t.limit_from = t.mind.tokens()
+    t.goal_limit = limit
+    t.goal_paused = false
 }
+
+/// The tokens of every request since the goal was set.
+pub fn Talk.goal_used(t: Talk) -> u64 needs { std.sys.Fs } { t.mind.tokens() - std.num.min(t.limit_from, t.mind.tokens()) }
+
+pub fn Talk.goal_spent(t: Talk) -> bool needs { std.sys.Fs } { t.goal_limit > 0 && t.goal_used() >= t.goal_limit }
 
 /// The goal as the two protocols give it, from the chat's state.
 pub fn goal_json(state: std.json.Value) -> str {

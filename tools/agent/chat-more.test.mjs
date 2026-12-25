@@ -565,6 +565,25 @@ test("in a terminal the tree is searched, labelled and followed", async (t) => {
   assert.deepEqual(contents(l.asked.at(-1)), ["one", "A1", "two", "A2", "three!"]);
 });
 
+test("in the tree Shift+Enter takes a summary along without asking", async (t) => {
+  const l = await branched(t, ["what was left", "F1"]);
+  const r = await l.type(
+    [
+      ["› ", "/tree\r"],
+      ["showing branches", "\u001ba"],
+      ["showing all", "three"],
+      ["three", "\u001b[13;2u"],
+      ["› three", "!\r"],
+      ["7 out", "\u0004"],
+    ],
+    "--resume",
+    l.last(),
+  );
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.doesNotMatch(r.out, /And what you leave/);
+  assert.match(JSON.stringify(l.asked.at(-1).body), /what was left/);
+});
+
 test("wait ends when a line is typed, and the line reaches the model", async (t) => {
   const l = await lab(t, [
     { calls: [["bash", { command: "sleep 20", background: true }]] },

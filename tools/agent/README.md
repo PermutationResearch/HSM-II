@@ -148,6 +148,18 @@ forbidden, never what is allowed.
 | `chat.closed`                                               | Folders and files no tool may see, such as `["private"]`              |
 | `chat.edit`                                                 | `lines`: edit by line numbers, for models that copy text badly        |
 
+With `chat.vim` (omp's `tui.vimMode`) the prompt has omp's Vim: counts, the
+motions with `f t ; , % { }` and `gj gk`, `d c y > < g~ gu gU` over motions and
+text objects, registers (`"a` to `"z`, `"0` to `"9`, `"-`, `"_`, `"+`), `.`,
+`u` and Ctrl-R, `R`, and Visual mode by characters or lines. `k` on the first
+line and `j` on the last go through the prompts sent before, and `/` searches
+them. As in omp there are no marks, macros or Ex commands. The mode stands in
+the status line (`tui.vimModeDisplay`: `text`, `icon` or `none`) and the cursor
+is a bar while typing and a block otherwise. `tui.vimStartMode: normal` starts the
+prompt, and the text box of a question, in Normal mode; a list of choices takes
+keys as always. With `showHardwareCursor: false` the terminal's own cursor is
+hidden while you type and the letter under it is inverted instead.
+
 ### Talking to the model and going on
 
 Parts of `config.json`, with what is done when they are unset.
@@ -176,7 +188,10 @@ Parts of `config.json`, with what is done when they are unset.
   `auto` for Gemini).
 - `/loop [N] [--while 'CMD' | --until 'CMD'] QUESTION` goes on as the command
   says (`loop.condition_timeout_ms`, 30 s). `goal.status_in_footer` and
-  `goal.continuation_modes` (`interactive`, `rpc`).
+  `goal.continuation_modes` (`interactive`, `rpc`). `/goal show`, `pause`,
+  `resume`, `budget N|off` and `drop` manage a goal; a spent budget of tokens
+  stops it going on. A module's `ctx.sessionModes` can do the same, and begin a
+  loop without a question, which then repeats the next one typed.
 - `retry.fallback_chains` keys are a model, `provider/model`, a role name of
   `models`, `provider/*` or `default`.
 - `features.unexpected_stop_detection`: `on` goes on after an empty answer;
@@ -517,6 +532,13 @@ The tools have the settings of omp, under its names, such as
   with no tools: `model` is `smol`, `default` or `slow`; with a JSON `schema`
   the answer comes as data. `judge(state, questions)` answers questions by id
   of type `bool`, `choice` or `score` with `models.judge`, or the chat's model.
+- `judge_batch(states, questions)`, `judgeBatch` in JavaScript, judges many
+  states: `drain` (with `timeout`), `status`, `results`, `failed`, `cancel`,
+  `close` and `attach`. They are judged one after another, and a batch ends
+  with its kernel.
+- A cell still running after 60 seconds, with a `timeout` above that or none,
+  goes on as its job: `wait`, or `job` with `wait`, gets its result, and the
+  tools it calls are answered then.
 - `shellCommandPrefix` (yours only): put before each command of the model as it
   runs, such as `time`; approval sees the command without it.
 - `lsp.projectConfig` (on): the project's own `lsp.json`, those of its
@@ -828,6 +850,8 @@ program beside the line, so no key waits for it.
   talking.
 - `/say` reads the last answer aloud, `/say on` every one, without its code.
   `agent say TEXT` does it from a shell (`--file`, `--voice`, `--speed`, `--out`).
+  Answers are read with `speech.voice` and `speech.speed`; `agent say` and
+  `make_speech` with `tts.localVoice` and `tts.localSpeed`.
 - `agent voice` tells what is there for all this, and `agent voice get base`
   fetches a model for whisper.cpp.
 
@@ -938,7 +962,9 @@ of the instructions and said when an answer breaks it.
 
 The screen and its keys follow omp's settings of the same names: `statusLine`
 (presets, `leftSegments`, `rightSegments`, `separator`), `theme.dark` and
-`theme.light` (our themes: `default`, `light`, `colour-blind`, `mono`),
+`theme.light` (our themes `default`, `light`, `colour-blind` and `mono`, omp's
+built-in names such as `titanium` or `dark-nord` in our own colours, or one of
+omp's theme files),
 `colorBlindMode`, `tui.titlePrefix`, `tui.titleState`, `tui.motion`,
 `tui.spinnerInterval`, `tui.maxFps`, `terminal.showProgress`,
 `terminal.programStatus`, `input.confirmExit`, `input.confirmClear`,
@@ -963,7 +989,11 @@ tell apart (Ctrl-Shift-letter) does nothing until you give it another.
 
 `composer.shape` draws around the line: `box`, `band`, `claude`, `pi`,
 `borderless`, `rule`, `field`, `rail`, or one an extension registers (also by
-`composer.setShape`). The drawings are our own; only the names are omp's. A
+`composer.setShape`). They are drawn as omp's screen shows them; `band` is
+the one under `defaults.set: omp`. `display.usage.items` picks the line under an
+answer (`turn.time`, `turn.tokens`, `turn.cost`) and a row under each request
+(`request.stamp`, `delta`, `duration`, `input`, `output`, `cache`, `ttft`,
+`rate`, `cost`). A
 paste of `paste.largeMenuThreshold` (100) lines asks whether to wrap it in a
 code block or XML tags or put it in a file; over `paste.autoFileThreshold`
 (2000) it goes to a file at once, which is sent with the message.
@@ -995,6 +1025,14 @@ folder (its files, then `lsp` or `debug` of `config.json`), `.agent/` and `.omp/
 of the project, the project's own folder. A nearer place replaces single fields
 of a server. The YAML read is maps, lists, `[..]`, `{..}` and quoted or plain
 words; anchors, tags and block text are refused.
+
+A project says what of the packs holds there in `.agent/plugin-overrides.json`
+(else `.omp/plugin-overrides.json`): `disabled` lists packs to leave out, and
+`features` and `settings` say by package name what is on and set there, before
+what `agent pack features` and `agent pack config` keep:
+`{"disabled":["other"],"features":{"omp-shout":["loud"]},"settings":{"omp-shout":{"times":3}}}`.
+omp names these three things the file can do and does not publish its shape, so
+the keys are our reading.
 
 ### Extensions
 
@@ -1367,7 +1405,12 @@ cannot set any of these.
 
 A confirm or prompt stays open until the model answers it. `run` runs a script
 that drives the tab with the same actions; it has `page` with puppeteer's common
-names (not `setRequestInterception`: use `route`) and `tab.frame(selector)`. With
+names and `tab.frame(selector)`. The
+direct helpers take omp's positional forms (`tab.click('#x')`, `tab.fill('#x', 'a')`,
+`tab.waitForUrl(/done/)`) beside named arguments. `page.on('request', fn)` hears
+the page's requests, and with `page.setRequestInterception(true)` the listener
+continues, aborts or answers each while the page waits; `continue` may not move a
+request to another origin. With
 `act.enabled` on and a judge named as `models.judge`, the browser also has `act`
 (say what you mean, such as the save button) and `expect` (a claim to check), and
 the desktop `act_on` and `expect`. Settings that last from call to call
@@ -1401,12 +1444,23 @@ you can list it, the network must be `all`, and you are asked. A yes, here
 or for a browser of your own, is for the very thing that was asked about.
 
 `targets` lists every page of your own browser, `a11y` gives the browser's
-accessibility tree, `record_restart` and `recording` go with `record_start`,
+accessibility tree (in a script, `tab.a11y()`, below), `record_restart` and `recording` go with `record_start`,
 `har_start` and `har_stop` with `har`, `init_script` alone lists the scripts
 (`reset` with `id` removes one), `close` with `kill` ends an app we started,
 and a `run` script sees `args`. On a Mac, after input to a relay tab the program
 you were in is put back in front (`PI_BROWSER_RELAY_KEEP_FRONT=0` stops that),
 and a native window Chrome opens over a page is named in the result.
+
+`tab.a11y()` in a script, and `tab.frame(selector).a11y()` for a frame, returns
+the accessibility tree twice over: `{ text, nodes }`. `text` has a line an
+element, indented by depth: `button "Save" [disabled] [ref=e12]`, with
+`= "value"` after the name where there is one. `nodes` lists the same elements
+in the same order: `{ role, name, depth, state, value?, ref? }`. `state` holds
+those of `checked`, `selected`, `expanded`, `pressed`, `disabled`, `required`,
+`focused` and `level` that are set. `ref` is what `tab.ref(ref)` takes, as in
+`await tab.ref(node.ref).click()`; the document and runs of text have none.
+omp names `tab.a11y` in its manual and does not publish its shape, so this one
+is ours.
 
 In Blood Terminal's panes keys and hover are events made by script, `requests`
 is what the page counts as loaded, and there is no PDF or recording.
@@ -1535,7 +1589,8 @@ drag along a path with keys held, paste text or HTML, keep pictures or a video o
 a while (`frames`), and record what the computer plays (`record_audio`, asked
 each time). A ring shows where it points, on X11 and on a Mac, and is not in its
 pictures there: it glides to the next place, pulses at a click, follows a drag
-and fades; `computer.agent_cursor false` takes it away.
+and fades; `computer.agent_cursor false` takes it away, and
+`tools.agentCursorStyle umbra` draws it dark in place of the bright `raster`.
 
 It can draw over a window without touching it: `canvas_basis`, then `canvas`
 to make and edit marks, `render_canvas` for a picture of them alone and
@@ -1856,6 +1911,13 @@ with the chat of this folder that was cut off in the middle of an answer.
 `{"chat": {"titles": true}}` has the model name each chat, or `"titles": "fast"`
 a cheaper one.
 
+- In `/tree`, Shift-Enter takes a summary along without asking, and Left and
+  Right page any list.
+- `tui.resizeScrollback: rebuild` prints the questions, calls and answers again
+  when the terminal's width changes, and `display.collapseCompacted` clears what
+  a summary stands for. A terminal cannot clear from a line that has scrolled
+  away, so both also clear what stood in it before the chat; both are off unless
+  set (on under `defaults.set: omp`).
 - `branch_summary.enabled` false stops `/tree` asking what to take along;
   `branch_summary.reserve_tokens` (16384) is the room kept free for the summary.
 - A tool that an extension turns on or off is offered or gone from your next
@@ -1914,24 +1976,32 @@ Python, `dbus-daemon` and `xrandr`; `desktop-extra.test.mjs` also `ffmpeg` and
 `agent read PATH[:LINES]` shows a file or an address as the model would see it.
 `agent grep PATTERN [PATH]` searches with Git, in a repository or not (`-g`,
 `-C`, `-l`, `-f`, `-c`, `--no-gitignore`). `agent worktree list|clear` shows and
-removes the private copies we keep (`clear` leaves those with changes unless
-`--all`), and `worktree add PATH [COMMIT]` adds a Git worktree. `agent mv FROM
+removes the private copies we keep and the Git worktrees we made (pull requests
+under `.agent/worktrees/`, and any under `worktree.base`; `clear` leaves those
+with changes unless `--all`, `-n` only says), and `worktree add PATH [COMMIT]`
+adds a Git worktree. `agent mv FROM
 TO` moves a folder together with the chats that belong to it. `models
 [ls|find|refresh|PROVIDER] [PATTERN] [--json]` and `session
-pack|unpack|import-claude` take omp's words, as do `acp`, `anonymize`, `share`
+pack|unpack|moved|lease|import-claude` take omp's words (`moved CHAT --to WHERE`
+marks the copy here: going on with it starts a new one; `lease ID… --json` says
+which a running program has open), as do `acp`, `anonymize`, `share`
 and `play`, and `bench --runs --prefill-bytes --cache-prefix-file`.
 
 `agent gc` says what it would tidy and `--apply` does it: cold chats go to
 `archive/` (naming one brings it back), leftovers of commands and marks of dead
 chats go, and with `--strip` or `--compress` (Mac only) old talks lose what only
-their server could use or are compressed in place. It deletes no chat, unlike
-`sessions clean`. Ages and counts: `gc.*` in the settings, or omp's flags.
+their server could use or are compressed in place. Memory banks have their
+database logs emptied (`--wal`); we keep no blobs. It deletes no chat, unlike
+`sessions clean`. Leftovers are touched only with `--stale` or `gc.stale`. Ages
+and counts: `gc.*` in the settings, or omp's flags, with omp's defaults.
 
 `agent commit` has the model commit what changed (`--push`, `--dry-run`,
 `--no-changelog`, `-c`, `-m`); it asks nothing on the way. `agent agents unpack`
 writes the helper kinds out to change (`--user`, `--project`, `--dir`, `-f`,
 `--json`). `agent bash`, `sh` and `zsh` run this computer's shells with your own
-rights. Of omp's start flags, `-p`, `--goal`, `--allow-home`, `--plugin-dir`,
+rights. omp carries its own bash 5.3 and we do not: the first bash of version 5
+or later on `PATH` or from Homebrew is used, and a computer with none runs what
+it has. Of omp's start flags, `-p`, `--goal`, `--allow-home`, `--plugin-dir`,
 `--agent-name` (rules may name `agents:`), `--prewalk`, `--no-pty`,
 `--provider-session-id` and `--from-claude` are taken too; a chat started in your
 home folder goes to an empty one unless `--allow-home` is given. All the flags
@@ -1955,14 +2025,29 @@ helpers, `-m` the model, or say what to fix).
 
     agent compress FILE... [-i | -o OUT] [-r ROUNDS] [-m MODEL]
     agent ttsr list|test SNIPPET|scan FOLDER [-r RULE] [--json] [-v]
-    agent find QUERY [FOLDER] [-k WORD] [--json]
-    agent render [CHAT]
+    agent find QUERY [FOLDER|omp://] [-k WORD] [--hidden] [--json] [-q]
+               [--no-judge] [--offline]
+    agent render [CHAT] [-w COLS] [--height ROWS] [-t] [--repaint N] [--plain] [-q]
     agent clip [FILE] [-t TITLE] [-d TEXT] [--server URL]
     agent dry-balance [MODEL] [--count N] [--json] [--bench] [--concurrency N]
 
 `compress` asks a model to rewrite a file densely and then what the draft lost;
-a draft that still lacks something replaces nothing. `render` is `sessions show`
-and has no timing of tool calls.
+a draft that still lacks something replaces nothing. `render` draws a chat, the
+latest if none is named, as it stands in a terminal: the questions and answers,
+without the calls between them. `find --no-judge` asks nobody and so finds
+nothing, as omp does; `--no-spotlight` changes nothing.
+
+`agent read omp://` lists the parts of this manual, `omp://NAME` shows one (a
+selector goes after a `/`, as `omp://saved-chats/:1-5`), and the model reads
+them the same way. The manual is the `README.md` beside the program.
+
+`agent stats` also takes `-j`, and `--predictions`: how often a predicted next
+message was sent as it was offered. Only the counts are kept.
+
+`agent size-bench MODEL…` runs `--par` models at once (all of them if not said)
+with `--probe-par` requests of each under way (12). `--json` gives per model the
+curve from famous to obscure, the median error of the wrong years and every
+answer. It does not turn this into a count of parameters as omp does.
 
 `clip` takes the newest `sessions record`. With no server set it only says where
 the file is. A server is `--server`, else `stream.serverUrl`, else

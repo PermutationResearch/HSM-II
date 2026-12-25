@@ -17,6 +17,24 @@ pub fn hyperlinks_on(s: Settings) -> bool needs { std.sys.Env } fails { Failed }
     }
 }
 
+/// The `file:` address of a word that reads as a path: absolute with folders,
+/// `./` and on, or with a folder and an extension.
+pub fn file_link(word: str, root: str) -> Option<str> {
+    if root.is_empty() { return .None }
+    let path: str = std.text.trim_matches(std.text.trim_matches(std.text.trim_matches(std.text.trim_matches(std.text.trim_matches(word, "`"), "\""), "("), ")"), ",")
+    while path.ends_with(".") || path.ends_with(":") || path.ends_with("`") { path = path[0..path.len() - 1].clone() }
+    // `src/main.rs:12` leads to the file.
+    let bare_path = std.text.split(path, ":")[0].clone()
+    if bare_path.len() < 3 || path.contains("://") || path.contains("*") || path.contains("$$") || path.contains("\u{1b}") || path.contains("`") { return .None }
+    let parts = std.text.split(bare_path, "/")
+    if parts.len() < 2 || parts[parts.len() - 1].is_empty() { return .None }
+    let named = parts[parts.len() - 1].contains(".")
+    let whole = if bare_path.starts_with("/") { parts.len() > 2 } else if bare_path.starts_with("./") || bare_path.starts_with("../") { true } else { named && !bare_path.starts_with("~") }
+    if !whole { return .None }
+    let at: str = if bare_path.starts_with("/") { bare_path.clone() } else { "$root/${if bare_path.starts_with("./") { bare_path[2..bare_path.len()].clone() } else { bare_path.clone() }}" }
+    .Some("file://${std.text.replace(at, " ", "%20")}")
+}
+
 /// A link that starts at `from`: its label, its address, and where it ends.
 /// `.None` while it may still be arriving; an empty address if it is none.
 pub fn link_at(text: str, from: u64) -> Option<(str, str, u64)> {

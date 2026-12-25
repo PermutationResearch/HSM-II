@@ -23,12 +23,15 @@ priv fn next_line(mut input: std.bytes.Bytes) -> Option<str> needs { std.sys.Std
 priv enum Typed { Text { text: str }, End, Due, Picture, Editor, Find, Order { text: str } }
 
 /// Which help with writing the person wants.
-pub struct Help { pub veils: bool = false, pub on: bool, pub corrects: bool, pub emoji: bool, pub holds: bool, pub submit: str, pub shape: str = "", pub menu_from: u64 = 100, pub spill_over: u64 = 2000, starts_normal: bool = false, shows_command: bool = true, mode_shown: str = "text", ime_safe: bool = false, reflows: bool = false }
+pub struct Help { pub veils: bool = false, pub on: bool, pub corrects: bool, pub emoji: bool, pub holds: bool, pub submit: str, pub shape: str = "", pub menu_from: u64 = 100, pub spill_over: u64 = 2000, starts_normal: bool = false, shows_command: bool = true, mode_shown: str = "text", ime_safe: bool = false, reflows: bool = false, accent: str = "" }
 
 /// Lets the person type, starting with what came in during the last answer.
 priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, root: str, desk: str, commands: [str], due: i64, status: str, me: str, help: Help) -> Typed needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { std.sys.IoError } {
     let tty: std.os.Fd = std.os.from_raw(1i32)
     defer { let _ = std.os.into_raw(move tty) }
+    // The hidden cursor comes back however the typing ends.
+    let soft = line.soft
+    defer { if soft { let _ = try std.sys.Stdio.write_out("\u{1b}[?25h") } }
     std.sys.Stdio.write_out("\u{1b}[?2004h")?
     let up: u64 = 0
     let drawn: str = ""
@@ -55,6 +58,8 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
     line.wrong = []
     let saved: str = "\u{0}"
     let told_mode: str = ""
+    let cursor: str = ""
+    defer { if !cursor.is_empty() { let _ = try std.sys.Stdio.write_out("\u{1b}[0 q") } }
     let spoken = Speaking {}
     spoken.enter(line, desk)
     defer { let _ = try std.sys.Fs.remove(std.path.join(desk, "typing")) }
@@ -69,6 +74,15 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
             if was != cols { std.sys.Stdio.write_out(reprinted(std.path.file_name(desk) ?? "", cols))?; up = 0; drawn = "" }
         }
         let voiced = voice_line(desk)
+        // `"+p`: what is on the clipboard is put.
+        if !line.v.wants_clipboard.is_empty() {
+            let how = line.v.wants_clipboard.clone()
+            line.v.wants_clipboard = ""
+            if (try talk(text_paster(), "")) is .Ok(r) && r.code == 0 { line.put_register(r.text, how == "p" || how == "gp", 1, how.starts_with("g")) }
+        }
+        // A bar while typing, a block where letters are commands.
+        let wanted: str = if !line.vim { "" } else if line.normal { "\u{1b}[2 q" } else { "\u{1b}[6 q" }
+        if wanted != cursor { std.sys.Stdio.write_out(if wanted.is_empty() { "\u{1b}[0 q" } else { wanted.clone() })?; cursor = wanted }
         while line.escapes > 0 {
             line.escapes -= 1
             if !line.escaped(std.sys.Clock.wall().ns) { continue }
@@ -106,12 +120,14 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
         let text = line.rows(cols - std.num.min(shape_takes(shape), cols))
         let ghost = plain(line.ghost())
         if asked is .Nothing && !ghost.is_empty() && text.col + 1 < cols && !text.rows.is_empty() { text.rows[text.rows.len() - 1].push("$DIM${first_columns(ghost, cols - text.col - 1)}$OFF") }
+        line.v.cols = cols - std.num.min(shape_takes(help.shape), cols)
         let begun: str = if help.shows_command && !line.begun.is_empty() { " ${line.begun}" } else { "" }
-        let mode_word: str = if !line.vim || help.mode_shown == "none" { "" } else if help.mode_shown == "icon" {
-            if line.normal { "◆$begun" } else { "✎" }
-        } else if line.normal { "NORMAL$begun" } else { "INSERT" }
+        let shown = if !line.vim || help.mode_shown == "none" { "" } else { line.mode_word(help.mode_shown == "icon") }
+        let mode_word: str = "$shown$begun"
         let state: str = std.text.replace(status, VIM_SEGMENT, mode_word)
-        let around = if shape_of_extension(shape) && Addons.on() { framed_by_extension(desk, shape, text, cols, state) } else { framed(shape, text, cols, state, help.ime_safe) }
+        // The frame takes the chat's colour, and Vim's mode over it.
+        let tint: str = if line.vim && line.normal { if line.v.anchor.is_none() { "\u{1b}[33m" } else { "\u{1b}[35m" } } else { help.accent.clone() }
+        let around = if shape_of_extension(shape) && Addons.on() { framed_by_extension(desk, shape, text, cols, state) } else { framed(shape, text, cols, state, help.ime_safe, tint) }
         let r = around.rows.clone()
         let shown_status: str = if around.holds_status { "" } else { state }
         // Only what fits; the part with the cursor when not all of it does.
@@ -137,7 +153,7 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
             if !foot.is_empty() || line.normal {
                 // Above the status, the widgets of extensions, one a line.
                 let rows = std.text.split(foot, "\n")
-                for k in 0..rows.len() { extra.push("$DIM${if line.normal && k + 1 == rows.len() { "NORMAL$begun  " } else { "" }}${coloured_columns(rows[k], cols - 9)}$OFF") }
+                for k in 0..rows.len() { extra.push("$DIM${if line.normal && k + 1 == rows.len() { "$mode_word  " } else { "" }}${coloured_columns(rows[k], cols - 9)}$OFF") }
             }
             if last - first + extra.len() > most { extra = [] }
         }
@@ -154,10 +170,13 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
             out = line.full.frame(cols, high, prompt, r.row - first, r.col)
             line.full.send = ""
         }
+        if line.soft { out.push("\u{1b}[?25l") }
+        // A question's text box starts as the prompt does.
+        Addons.note("dialog_vim", if !line.vim { "" } else if help.starts_normal { "normal" } else { "insert" })
         // What is left of the prompt once it is done with.
         let done: str = if !line.full.on { "$out\r\n" } else if asked is .Nothing || asked is .Complete || asked is .Drop || asked is .Quit { "" } else { line.full.note_down("$BLUE› $OFF${line.text}\n"); line.full.follow(cols, high) }
         match asked {
-            .Send => { std.sys.Stdio.write_out(done)?; let text = line.text.clone(); line.next(); return .Text { text } },
+            .Send => { std.sys.Stdio.write_out(done)?; let text = line.text.clone(); line.next(); if !nexts.is_empty() && !text.is_empty() { note_prediction(nexts, text) }; return .Text { text } },
             .Quit => { if line.may_quit(std.sys.Clock.wall().ns) { std.sys.Stdio.write_out(done)?; return .End }; asked = .Nothing; continue },
             .Drop => { if line.may_clear(std.sys.Clock.wall().ns) { line.clear() }; asked = .Nothing; continue },
             .Complete => {

@@ -117,20 +117,33 @@ pub fn start_ttsr(r: StartRules) -> u8 needs { Machine, std.sys.Stdio } fails { 
     0
 }
 
-/// `agent find QUERY [FOLDER]`: the `find` tool, for a person.
+/// `agent find QUERY [FOLDER]`: the `find` tool, for a person. With `omp://` for
+/// the folder it searches this program's manual.
 pub fn start_find(query: str, path: str, keywords: Vec<str>, json: bool, model: str, url: str, me: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let hidden = std.sys.Env.var("AGENT_FIND_HIDDEN") is .Some(_)
     if std.text.trim(query).is_empty() { fail Failed { why: "say what to find" } }
-    let root = std.sys.Fs.resolve(if path.is_empty() { "." } else { path })?
+    // omp's answer when there is no judge.
+    if std.sys.Env.var("AGENT_FIND_NO_JUDGE") is .Some(_) {
+        std.sys.Stdio.eprintln("find unavailable for \"$query\": no judge may be asked, nothing was judged. This is not evidence of absence; use grep.")
+        return 1
+    }
     let folder = std.path.join(settings_folder(), ".try-${std.sys.Clock.wall().ns}")
     std.sys.Fs.make_dir_all(settings_folder())?
     std.sys.Fs.create_dir_mode(folder, 448)?
     defer { let _ = try std.sys.Fs.remove_tree(folder) }
+    let root = if path.starts_with("omp://") {
+        let docs = std.path.join(folder, "docs")
+        std.sys.Fs.make_dir_all(docs)?
+        std.sys.Fs.write_atomic(std.path.join(docs, "README.md"), own_manual()?)?
+        std.sys.Fs.resolve(docs)?
+    } else { std.sys.Fs.resolve(if path.is_empty() { "." } else { path.clone() })? }
     let set = settings(root, "")?
     let named = if model.is_empty() { set.word("", "chat", "model", "") } else { model.clone() }
-    let s = Shop { root, scratch: std.sys.Fs.resolve(folder)?, network: .None, log: std.path.join(folder, "log"), looking: true, owner: Posix.pid(), helpers: Helpers { most: 0, engine: .Local, model: named, url: url.clone(), share: 0.0, me: me.clone() } }
+    let s = Shop { root: root.clone(), scratch: std.sys.Fs.resolve(folder)?, network: .None, log: std.path.join(folder, "log"), looking: true, owner: Posix.pid(), helpers: Helpers { most: 0, engine: .Local, model: named, url: url.clone(), me: me.clone() } }
     let words: Vec<str> = [std.json.encode(k) for k in keywords]
-    let said = s.find("{\"query\":${std.json.encode(query)},\"grep_keywords\":[${std.text.join(words, ",")}]}")?
-    if json { std.sys.Stdio.write_out("{\"query\":${std.json.encode(query)},\"text\":${std.json.encode(said)}}\n")? } else { std.sys.Stdio.write_out("${plain(said)}\n")? }
+    if std.sys.Env.var("AGENT_FIND_QUIET") is .None { std.sys.Stdio.eprintln("find: looking in $root and asking the judge") }
+    let said = s.find("{\"query\":${std.json.encode(query)},\"grep_keywords\":[${std.text.join(words, ",")}],\"hidden\":$hidden,\"full\":$json}")?
+    std.sys.Stdio.write_out(if json { "$said\n" } else { "${plain(said)}\n" })?
     0
 }
 

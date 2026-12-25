@@ -225,11 +225,11 @@ pub fn Shop.document(s: Shop, path: str, kind: str) -> str needs { Machine } fai
 }
 
 /// Reads the text in a file aloud into `to`, an M4A file.
-priv fn speaker(text: str, to: str, voice: str) -> Vec<str> {
+priv fn speaker(text: str, to: str, voice: str, rate: str) -> Vec<str> {
     if std.os.linux() {
-        return ["/bin/bash", "-c", "command -v espeak-ng >/dev/null && command -v ffmpeg >/dev/null || { echo 'install espeak-ng and ffmpeg'; exit 1; }; espeak-ng -f \"$$1\" -w \"$$2.wav\" $${3:+-v \"$$3\"} && ffmpeg -nostdin -loglevel error -y -i \"$$2.wav\" -c:a aac \"$$2\"; code=$$?; rm -f \"$$2.wav\"; exit $$code", "speak", text.clone(), to.clone(), voice.clone()]
+        return ["/bin/bash", "-c", "command -v espeak-ng >/dev/null && command -v ffmpeg >/dev/null || { echo 'install espeak-ng and ffmpeg'; exit 1; }; espeak-ng -f \"$$1\" -w \"$$2.wav\" -s \"$$4\" $${3:+-v \"$$3\"} && ffmpeg -nostdin -loglevel error -y -i \"$$2.wav\" -c:a aac \"$$2\"; code=$$?; rm -f \"$$2.wav\"; exit $$code", "speak", text.clone(), to.clone(), voice.clone(), rate.clone()]
     }
-    let words: Vec<str> = ["/usr/bin/say", "-f", text.clone(), "-o", to.clone()]
+    let words: Vec<str> = ["/usr/bin/say", "-f", text.clone(), "-o", to.clone(), "-r", rate.clone()]
     if !voice.is_empty() { words.push("-v"); words.push(voice.clone()) }
     words
 }

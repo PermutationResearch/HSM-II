@@ -274,6 +274,35 @@ test("a ring shows where the agent points and is not in its pictures", async (t)
   assert.match(ring(), /IsUnMapped/);
 });
 
+test("tools.agentCursorStyle picks the colour of the ring", async (t) => {
+  const d = await desktop(t);
+  const env = { ...process.env, ...d.env };
+  for (const [style, dark] of [
+    ["raster", false],
+    ["umbra", true],
+  ]) {
+    const s = server(t, ["--answering"], {
+      settings: { computer: { enabled: true }, tools: { agentCursorStyle: style } },
+      env: d.env,
+    });
+    s.answer("y");
+    const moved = await s.call("computer", { action: "move", x: 700, y: 500 });
+    assert.equal(moved.bad, false, moved.text);
+    const [r, g] = execFileSync("bash", [
+      "-c",
+      "import -window root png:- | convert png:- -format '%[fx:int(255*p{700,486}.r)] %[fx:int(255*p{700,486}.g)]' info:",
+    ], { env })
+      .toString()
+      .split(" ")
+      .map(Number);
+    assert.equal(r < 80 && g < 80, dark, `${style}: ${r} ${g}`);
+    assert.equal(r > 180 && g < 80, !dark, `${style}: ${r} ${g}`);
+    s.child.kill();
+    await once(s.child, "exit");
+    await new Promise((done) => setTimeout(done, 500));
+  }
+});
+
 test("pictures over a while, a video, and what is played", async (t) => {
   const d = await desktop(t);
   const sound = `/tmp/pulse-${process.pid}`;

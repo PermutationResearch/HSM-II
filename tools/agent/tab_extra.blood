@@ -252,7 +252,7 @@ pub fn Shop.extra_tab(s: Shop, mut c: Cdp, a: Act, seconds: u64) -> str needs { 
         "box" => on(mut c, element(mut c, a.selector, a.id, seconds)?, "function(){const r=this.getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height}}", "")?,
         "styles" => s.shown(on(mut c, element(mut c, a.selector, a.id, seconds)?, "function(w){const s=getComputedStyle(this);return Object.fromEntries((w.length?w:['display','visibility','position','color','background-color','font-size','font-weight','width','height','margin','padding','opacity','z-index']).map(k=>[k,s.getPropertyValue(k)]))}", std.json.encode(a.values))?, 20_000)?,
         "is_visible" | "is_hidden" => {
-            let seen = !matching(mut c, a.selector)?.is_empty() && on(mut c, element(mut c, a.selector, a.id, seconds)?, "function(){const r=this.getBoundingClientRect();return !!(r.width||r.height)&&getComputedStyle(this).visibility!=='hidden'}", "")? == "true"
+            let seen = (a.id != 0 || !matching(mut c, a.selector)?.is_empty()) && on(mut c, element(mut c, a.selector, a.id, seconds)?, "function(){const r=this.getBoundingClientRect();return !!(r.width||r.height)&&getComputedStyle(this).visibility!=='hidden'}", "")? == "true"
             "${if a.action == "is_visible" { seen } else { !seen }}"
         },
         "is_enabled" => on(mut c, element(mut c, a.selector, a.id, seconds)?, "function(){return !this.matches(':disabled')&&this.getAttribute('aria-disabled')!=='true'}", "")?,

@@ -533,6 +533,20 @@ test("agent say speaks as tts.localVoice and tts.localSpeed say, the speed kept 
   assert.equal(readFileSync(l.played, "utf8"), "nora 1.30\n");
 });
 
+test("speech.voice and speech.speed read the answers", async (t) => {
+  const l = await sound(t, { say: 'echo "$VOICE $SPEED" > "$OUT"', aloud: true }, [
+    { say: "All done." },
+  ]);
+  const file = join(l.root, "config", "config.json");
+  const set = JSON.parse(readFileSync(file, "utf8"));
+  writeFileSync(file, JSON.stringify({ ...set, speech: { voice: "nora", speed: 3 } }));
+  const s = await typing(t, l, ...chat(l));
+  await s.see(/›/);
+  s.type("go\r");
+  const heard = () => (existsSync(l.played) ? readFileSync(l.played, "utf8") : "");
+  await until(() => heard().includes("nora 1.30"), "the answer aloud");
+});
+
 test("stt.language and stt.submitTrigger work under omp's names", async (t) => {
   const far = await server(t);
   const l = await sound(t, { transcribe: "", listener: "far/scribe", hold: true });

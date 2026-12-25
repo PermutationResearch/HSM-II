@@ -102,6 +102,44 @@ pub fn spent_json(file: str, from: i64, short: bool) -> str needs { Machine } {
     "[${std.text.join(rows, ",")}]"
 }
 
+priv fn predicted_file() -> str needs { Machine } { std.path.join(std.path.parent(desk_of("x")) ?? ".", "predictions.jsonl") }
+
+@derive(std.Json)
+priv struct Predicted { offered: u64, took: u64 = 0 }
+
+/// Keeps how many next messages were offered and which was sent as it was:
+/// 1 for the first, 0 for none of them. No text is kept.
+pub fn note_prediction(offered: [str], sent: str) needs { Machine } {
+    let took: u64 = 0
+    for k in 0..offered.len() { if offered[k] == sent { took = k + 1 } }
+    let _ = try append(predicted_file(), "${std.json.encode(Predicted { offered: offered.len(), took })}\n")
+}
+
+/// `agent stats --predictions`: how often each alternative was the one sent.
+pub fn prediction_stats(json: bool) -> u8 needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
+    let shown: u64 = 0
+    let taken: Vec<u64> = [0, 0, 0, 0]
+    for line in std.text.lines(file_text(predicted_file()) ?? "") {
+        let read = try std.json.decode<Predicted>(line)
+        let .Ok(p) = read else { continue }
+        shown += 1
+        if p.took >= 1 && p.took <= taken.len() { taken[p.took - 1] += 1 }
+    }
+    let all: u64 = 0
+    for n in taken { all += n }
+    if json {
+        std.sys.Stdio.write_out("{\"shown\":$shown,\"accepted\":$all,\"by_alternative\":[${std.text.join(["$n" for n in taken], ",")}]}\n")?
+        return 0
+    }
+    if shown == 0 { std.sys.Stdio.eprintln("no predictions were offered yet: composer.predictions turns them on"); return 0 }
+    std.sys.Stdio.write_out("$all of $shown accepted (${all * 100 / shown}%)\n")?
+    for k in 0..taken.len() { std.sys.Stdio.write_out("  alternative ${k + 1}  ${taken[k]}\n")? }
+    0
+}
+
+/// `stats -j`.
+pub fn asked_json() -> bool needs { std.sys.Env } { std.sys.Env.var("AGENT_STATS_JSON") is .Some(_) }
+
 /// `agent stats`: what the servers were asked, by model and by day.
 pub fn stats(days: u64, json: bool) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
     if json { std.sys.Stdio.write_out("${stats_json(days)}\n")?; return 0 }

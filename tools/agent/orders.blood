@@ -16,7 +16,7 @@ priv const ORDERS: [(str, str); 93] = [
     ("/cleanse", "mend all that the project's checks report"),
     ("/compress", "shorten a file of instructions without losing a rule"),
     ("/rename", "the same as /title"),
-    ("/goal", "keep working until this is reached; after ` -- `, a command that proves it; also pause, resume, budget N"),
+    ("/goal", "keep working until this is reached; after ` -- `, a command that proves it; also show, pause, resume, drop, budget N|off"),
     ("/loop", "ask the same N times: /loop 5 QUESTION"),
     ("/every", "ask again every N minutes while the chat is open; /every off"),
     ("/btw", "ask something beside the talk, which keeps no trace of it"),
@@ -288,10 +288,8 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
         "/goal" => {
             if !memory_yes(t.set, "goal", "enabled") { fail Failed { why: "goals are turned off (goal.enabled)" } }
             let .Some(rest) = t.goal_words(rest, mut v)? else { return .Stay }
-            if rest.is_empty() || rest == "off" { v.say("$DIM${if t.goal.is_empty() { "no goal" } else { "goal dropped: ${plain(t.goal)}" }}$OFF\n")?; t.goal = ""; t.ext_goal()?; return .Stay }
             let at = std.text.find(rest, " -- ") ?? rest.len()
             t.goal = std.text.trim(rest[0..at])
-            t.goal_from = t.tokens().0 + t.tokens().1
             t.proof = if at < rest.len() { std.text.trim(rest[at + 4..rest.len()]) } else { "" }
             t.ext_goal()?
             t.turn("Work until this is reached, without asking: ${t.goal}\n\nWhen it is, and you have checked it, end with the words GOAL REACHED.${if t.proof.is_empty() { "" } else { " Then this must succeed: ${t.proof}" }}", mut v)?

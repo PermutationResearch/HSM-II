@@ -838,16 +838,16 @@ const sessionModes = {
     if (!state().modeControl) return refuse("disabled", "extensionHandlers.modeControl is off");
     if ((mode === "plan" && !state().planOn) || (mode === "goal" && !state().goalOn))
       return refuse("disabled", `${mode}.enabled is off`);
+    const goalOnly = mode === "goal" && (action === "pause" || action === "resume");
     const known =
       ["plan", "vibe", "goal", "loop"].includes(mode) &&
-      (action === "enter" || action === (mode === "goal" ? "drop" : "exit"));
-    const lacks =
-      action === "enter" &&
-      ((mode === "goal" && !request.objective) || (mode === "loop" && !request.prompt));
-    if (!known || lacks || request.condition || request.tokenBudget)
+      (action === "enter" || action === (mode === "goal" ? "drop" : "exit") || goalOnly);
+    const lacks = action === "enter" && mode === "goal" && !request.objective;
+    if (!known || lacks || request.condition)
       return refuse("invalid_request", "not a transition this program can make");
-    const next = action === "enter" ? "active" : "inactive";
     const now = state();
+    if (goalOnly && now.modes.goal === "inactive") return refuse("conflict", "there is no goal");
+    const next = action === "pause" ? "paused" : action === "enter" || goalOnly ? "active" : "inactive";
     const changed = now.modes[mode] !== next || (mode === "goal" && action === "enter");
     if (changed) {
       now.modes[mode] = next;
