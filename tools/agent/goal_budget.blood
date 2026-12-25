@@ -22,7 +22,7 @@ pub fn Talk.goal_words(mut t: Talk, rest: str, mut v: View) -> Option<str> needs
     }
     if word != "budget" {
         // A new goal starts its count afresh.
-        if !rest.is_empty() && rest != "off" { t.goal_limit = 0; t.goal_from = t.mind.tokens(); t.goal_paused = false }
+        if !rest.is_empty() && rest != "off" { t.goal_limit = 0; t.limit_from = t.mind.tokens(); t.goal_paused = false }
         return .Some(rest.clone())
     }
     let next = std.text.find(more, " ") ?? more.len()
@@ -39,13 +39,13 @@ pub fn Talk.goal_words(mut t: Talk, rest: str, mut v: View) -> Option<str> needs
         v.say("${DIM}goal budget: ${if n == 0 { "none" } else { "$n tokens" }}$OFF\n")?
         return .None
     }
-    t.goal_from = t.mind.tokens()
+    t.limit_from = t.mind.tokens()
     t.goal_paused = false
     .Some(goal)
 }
 
 pub fn Talk.goal_spent(t: Talk) -> bool needs { std.sys.Fs } {
-    t.goal_limit > 0 && t.mind.tokens() - std.num.min(t.goal_from, t.mind.tokens()) >= t.goal_limit
+    t.goal_limit > 0 && t.mind.tokens() - std.num.min(t.limit_from, t.mind.tokens()) >= t.goal_limit
 }
 
 /// The goal as the two protocols give it, from the chat's state.

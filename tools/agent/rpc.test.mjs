@@ -499,6 +499,10 @@ test("goals, handoff, the lease, sign-out and the rest", async (t) => {
 
 test("a goal has omp's token budget, and is paused and resumed", async (t) => {
   const l = await lab(t, [{ say: "a start" }, { say: "more" }, { say: "GOAL REACHED" }]);
+  // omp works on toward a goal without being asked only in its own chat, unless told so.
+  const always = { continuation_modes: ["interactive", "rpc"] };
+  mkdirSync(join(l.root, "config"), { recursive: true });
+  writeFileSync(join(l.root, "config", "config.json"), JSON.stringify({ goal: always }));
   const c = rpc(t, l);
   await c.wait((f) => f.type === "ready");
   await c.data("goal", { op: "create", objective: "tidy up", token_budget: 1 });
@@ -523,6 +527,21 @@ test("a goal has omp's token budget, and is paused and resumed", async (t) => {
   await c.data("goal", { op: "resume" });
   await until((g) => g === null);
   assert.equal(l.asked.length, 3);
+  assert.equal(await c.close(), 0, c.errors());
+});
+
+test("a goal's budget holds where nothing goes on by itself", async (t) => {
+  const l = await lab(t, [{ say: "a start" }, { say: "never asked" }]);
+  const c = rpc(t, l);
+  await c.wait((f) => f.type === "ready");
+  await c.data("goal", { op: "create", objective: "tidy up", token_budget: 1 });
+  let goal;
+  for (let k = 0; k < 100 && goal?.status !== "paused"; k += 1) {
+    await new Promise((r) => setTimeout(r, 100));
+    ({ goal } = await c.data("goal", { op: "get" }));
+  }
+  assert.equal(goal.status, "paused");
+  assert.equal(l.asked.length, 1);
   assert.equal(await c.close(), 0, c.errors());
 });
 
