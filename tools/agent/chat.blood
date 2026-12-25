@@ -282,6 +282,7 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
     v.status_delay = t.set.number(-1.0, "display", "requestStatusDelaySeconds", 60.0).to_i64()
     v.read_shown = knob_on(t.kept.root, "read", "toolResultPreview", false)
     v.read_marked = knob_on(t.kept.root, "read", "renderMarkdown", false)
+    v.mcp_marked = knob_on(t.kept.root, "mcp", "renderMarkdownResults", true)
     v.activity = t.set.word("", "display", "toolActivity", "detailed")
     if links_on(t.set) { v.claimed = [x.as_str() ?? "" for x in ext_named(t.mind.desk, "linkSchemes")] }
     let reach = match t.kept.network { .None => "no network", .Local => "this computer only", .All => "full network" }
@@ -421,6 +422,7 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
     hush(t.mind.desk)
     for f in ["voice", "listening"] { let _ = try std.sys.Fs.remove(std.path.join(t.mind.desk, f)) }
     let _ = try std.sys.Fs.remove(std.path.join(t.mind.desk, "open"))
+    start_auto_compress(t.mind.desk, t.kept.root)
     t.shop.end_jobs()
     for x in t.shop.end_crew() { v.say("${DIM}not merged: $x; see `checkout diff $x`$OFF\n")? }
     let _ = try std.sys.Fs.remove_tree(t.shop.scratch)

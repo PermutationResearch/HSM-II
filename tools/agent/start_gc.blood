@@ -89,11 +89,13 @@ priv fn start_strip(folder: str, apply: bool) -> bool needs { Machine } fails { 
     changed
 }
 
-/// Has the file system keep a folder compressed, which reading does not notice.
-/// Only the Mac's can.
-priv fn start_compress(folder: str) needs { Machine } fails { Failed, std.sys.IoError } {
+/// The program that has the file system keep a folder compressed, which reading
+/// does not notice. The Mac's `ditto`; elsewhere, one of that name in `PATH`.
+priv fn start_packer() -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } { std.sys.which("ditto", .AllowScripts) }
+
+priv fn start_compress(program: str, folder: str) needs { Machine } fails { Failed, std.sys.IoError } {
     let new = "$folder.packed"
-    let cmd = std.sys.command("/usr/bin/ditto")
+    let cmd = std.sys.command(program)
     for w in ["--hfsCompression", folder.clone(), new.clone()] { std.sys.arg(mut cmd, w) }
     let ran = talk(cmd, "")?
     if ran.code != 0 { let _ = try std.sys.Fs.remove_tree(new); fail Failed { why: "cannot compress $folder: ${std.text.trim(ran.note)}" } }
@@ -122,6 +124,27 @@ priv fn start_stale(folder: str, begins: [str], days: f64, keep: u64, mut out: V
     }
 }
 
+/// `gc.autoCompress`: when a chat ends, those idle for `gc.compressAfterDays`
+/// are compressed. It says nothing, and what cannot be done is left as it is.
+pub fn start_auto_compress(desk: str, root: str) needs { Machine } {
+    let .Ok(set) = try settings(root, "") else { return }
+    if !set.yes("gc", "autoCompress") { return }
+    let .Some(program) = start_packer() else { return }
+    let state = std.path.parent(desk) ?? return
+    let line = start_before(std.sys.Clock.wall().ns, set.number(-1.0, "gc", "compressAfterDays", 7.0))
+    let done = std.path.join(state, ".compressed")
+    for c in start_chats(state) {
+        // Each is compressed once, until it is written to again.
+        let mark = std.path.join(done, c.name)
+        if c.at >= line || (file_text(mark) ?? "") == "${c.at}" { continue }
+        let at = std.path.join(state, c.name)
+        let went = try { start_compress(program, at)?; true } catch { Failed { .. } => false, std.sys.IoError { .. } => false }
+        if !went { continue }
+        let _ = try std.sys.Fs.make_dir_all(done)
+        let _ = try std.sys.Fs.write_atomic(mark, "${start_newest(at)}")
+    }
+}
+
 pub fn start_gc(g: StartGc) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
     let set = settings(std.sys.Fs.resolve(".")?, "")?
     let named = g.blobs || g.archive || g.wal || g.stale || g.compress || g.strip
@@ -141,6 +164,7 @@ pub fn start_gc(g: StartGc) -> u8 needs { Machine, std.sys.Stdio } fails { Faile
     let done: Vec<StartDone> = []
     let folders: Vec<str> = []
     let seen: u64 = 0
+    let packer = start_packer()
     for c in start_chats(state) {
         seen += 1
         let in_folder: u64 = 1
@@ -157,9 +181,9 @@ pub fn start_gc(g: StartGc) -> u8 needs { Machine, std.sys.Stdio } fails { Faile
             continue
         }
         if does_strip && c.at < start_before(now, strip_days) && start_strip(at, g.apply)? { done.push(StartDone { kind: "strip", what: c.name.clone() }) }
-        if does_compress && !std.os.linux() && c.at < start_before(now, compress_days) {
+        if does_compress && c.at < start_before(now, compress_days) && packer is .Some(program) {
             done.push(StartDone { kind: "compress", what: c.name.clone() })
-            if g.apply { start_compress(at)? }
+            if g.apply { start_compress(program, at)? }
         }
     }
     if does_stale {
@@ -183,6 +207,6 @@ pub fn start_gc(g: StartGc) -> u8 needs { Machine, std.sys.Stdio } fails { Faile
         for d in done { std.sys.Stdio.write_out("${d.kind}  ${plain(d.what)}\n")? }
         std.sys.Stdio.write_out("${done.len()} ${if g.apply { "done" } else { "to do; --apply does them" }}. No chat is deleted; we keep no blobs or database logs.\n")?
     }
-    if does_compress && std.os.linux() { std.sys.Stdio.eprintln("compressing in place needs the Mac's file system; nothing was compressed") }
+    if does_compress && packer is .None { std.sys.Stdio.eprintln("compressing in place needs the Mac's file system; nothing was compressed") }
     0
 }

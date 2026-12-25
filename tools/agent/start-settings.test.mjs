@@ -1,7 +1,14 @@
 // omp settings of this area: sealed keys, telemetry, and vault notes.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { chmodSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -120,4 +127,31 @@ test("vault.enabled: a note is read and written by its vault:// address", async 
   assert.match(answers[0], /the day's note/);
   assert.equal(readFileSync(join(vault, "new/idea.md"), "utf8"), "an idea\n");
   assert.match(answers[2], /inside the vault/);
+});
+
+test("gc.compress and gc.autoCompress give idle chats to ditto", async (t) => {
+  const l = await lab(t, [{ say: "ok" }, { say: "ok" }]);
+  const log = join(l.root, "packed");
+  // A stand-in for the Mac's: copies the folder, and notes which.
+  standIn(l, "ditto", `echo "$2" >> ${log}; cp -R "$2" "$3"`);
+  const state = l.env.AGENT_STATE;
+  const desk = join(state, "chat-idle");
+  mkdirSync(desk, { recursive: true });
+  const kept = { root: l.src, network: "None", engine: "Local", model: "m", url: "" };
+  writeFileSync(join(desk, "chat.json"), JSON.stringify(kept));
+  const long_ago = new Date(Date.now() - 90 * 86_400_000);
+  for (const f of ["chat.json", "."]) utimesSync(join(desk, f), long_ago, long_ago);
+  const packed = () => readFileSync(log, "utf8").trim().split("\n");
+  const r = await run(l.env, ["gc", "--compress", "--apply"]);
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(packed(), [desk]);
+  assert.equal(JSON.parse(readFileSync(join(desk, "chat.json"), "utf8")).model, "m");
+  writeFileSync(log, "");
+  for (const f of ["chat.json", "."]) utimesSync(join(desk, f), long_ago, long_ago);
+  config(l, { gc: { autoCompress: true } });
+  await l.pipe("hi\n");
+  assert.deepEqual(packed(), [desk]);
+  writeFileSync(log, "");
+  await l.pipe("hi\n");
+  assert.deepEqual(packed(), [""]);
 });

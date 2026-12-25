@@ -197,3 +197,38 @@ test("an editor's session takes its servers, and from disk only mcp.acpServers",
     child.stdin.end();
   }
 });
+
+test("mcp.evalNamespaces: a server is a name in eval cells, and only there", async (t) => {
+  const l = await shop(
+    t,
+    [
+      call("eval", { language: "py", code: "print(await my.say(x=7))" }),
+      call("eval", { language: "js", code: "await my.add({ x: 1 })" }),
+      { say: "ok" },
+    ],
+    { evalNamespaces: true },
+  );
+  await l.pipe("go\n");
+  assert.ok(!l.tools(0).includes("my__say"));
+  const about = l.asked[0].body.tools.find((x) => x.function.name === "eval").function.description;
+  assert.match(about, /my\.say: Does say/);
+  const said = (k) => l.asked[k].body.messages.at(-1).content;
+  assert.match(said(1), /did say/);
+  assert.match(said(2), /did add/);
+  assert.equal(l.count('tools/call say {"x":7}'), 1);
+});
+
+test("mcp.renderMarkdownResults shows what a server's tool said as Markdown", async (t) => {
+  for (const [renderMarkdownResults, marked] of [
+    [true, true],
+    [false, false],
+  ]) {
+    const l = await shop(t, [call("my__say", {}), { say: "ok" }], { renderMarkdownResults });
+    writeFileSync(
+      join(l.root, "server.mjs"),
+      SERVER.replace('text: "did " + params.name', 'text: "Some **bold** words."'),
+    );
+    const { out } = await l.pipe("go\n");
+    assert.equal(out.includes("Some bold words."), marked, out);
+  }
+});
