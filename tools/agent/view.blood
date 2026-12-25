@@ -32,6 +32,8 @@ pub struct View {
     pub pace: i64 = 80_000_000
     /// Says nothing at all, for a run whose only output is its answer.
     pub mute: bool = false
+    /// Another program that asks leave here gets it, without a person.
+    pub consent: bool = false
     /// The clock time after which waiting is given up; 0 waits.
     pub until: i64 = 0
     /// Part of a thought is on the screen.

@@ -106,6 +106,7 @@ priv fn chats(w: Wish, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, screen: 
     let input = std.bytes.Bytes.new()
     let next = w.clone()
     for n in w.notes { Addons.note(n.0, n.1) }
+    if screen && next.resume == "?" { next.resume = which_chat(next.dir)? }
     while true {
         let t = open_talk(next)?
         let to = t.go_on(typed, View { screen, theme: theme_of(t.set), thoughts: t.set.yes("chat", "thoughts"), pace: spinner_pace(t.set)? }, mut input)?
@@ -250,7 +251,7 @@ pub fn tools_left(set: Settings, named: str) -> str {
     for pair in [("lsp", "lsp"), ("web_search", "web_search"), ("generate_image", "make_picture"), ("speechgen", "make_speech"), ("todo", "todo")] {
         if set.value(pair.0, "enabled") is .Some(v) && !(v.as_bool() ?? true) { out = if out.is_empty() { "-${pair.1}" } else { "$out,-${pair.1}" } }
     }
-    out
+    tools_as_ours(out)
 }
 
 priv fn model_ready(model: str, url: str) needs { Machine } fails { Failed } { let _ = choose(model, url)?.place.keys()? }

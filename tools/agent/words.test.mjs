@@ -117,6 +117,12 @@ test("a small model may go on with the text, and predict shows every way", async
   const p = await run(l, "predict", "check the comm", "--dir", l.src);
   assert.match(p.out, /own {4}check the comm.*and/u);
   assert.match(p.out, /model {2}check the comm.* fox jumps/u);
+  // Without a text, in a terminal, every way is shown while one types.
+  const live = await in_terminal(t, l, "predict", "--dir", l.src);
+  await live.see(/type; Ctrl-C ends/);
+  live.type("check the comm");
+  await live.see(/model {2}check the comm.* fox jumps/u);
+  live.type("\u0003");
   const tiny = await run(l, "tiny-models");
   assert.match(tiny.out, /✓ smollm /u);
   const got = await run(l, "tiny-models", "download", "qwen3-1.7b");

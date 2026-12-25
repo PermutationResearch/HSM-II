@@ -140,6 +140,33 @@ test("another machine is reached with ssh, only one that was named", async (t) =
   assert.match(last(l, 3), /throws away uncommitted work/);
   await works(l, "ssh", "remove", "web1");
   assert.equal(await works(l, "ssh"), "");
+
+  // omp's flags: a name of one's own for an address, and how to get in.
+  const how = [
+    "--host",
+    "10.0.0.7",
+    "--user",
+    "ann",
+    "--port=2222",
+    "--key",
+    "/k",
+    "--desc",
+    "the box",
+  ];
+  await works(l, "ssh", "add", "box", ...how);
+  assert.equal(await works(l, "ssh"), "box  ann@10.0.0.7:2222  the box\n");
+  assert.deepEqual(JSON.parse(await works(l, "ssh", "list", "--json")), [
+    { name: "box", host: "10.0.0.7", user: "ann", port: 2222, key: "/k", desc: "the box" },
+  ]);
+  assert.match(
+    await works(l, "ssh", "test", "box"),
+    /-p 2222 -i \/k -l ann -- 10\.0\.0\.7 uname -a/,
+  );
+  for (const bad of [
+    ["--scope", "project"],
+    ["--host", "-oProxyCommand=x"],
+  ])
+    assert.notEqual((await agent(l, "ssh", "add", "far", ...bad)).code, 0);
 });
 
 test(

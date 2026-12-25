@@ -486,6 +486,12 @@ pub fn Shop.merge_hand(s: Shop, name: str) -> str needs { Machine } fails { Fail
     "merged:\n$done"
 }
 
+/// What a helper was asked to do.
+pub fn Shop.hand_task(s: Shop, name: str) -> str needs { Machine } {
+    let h = hand_in(std.path.join(s.crew_folder(), name)) ?? return ""
+    h.what
+}
+
 /// One line on how a helper stands.
 pub fn Shop.hand_line(s: Shop, name: str) -> str needs { Machine } {
     let folder = std.path.join(s.crew_folder(), name)
