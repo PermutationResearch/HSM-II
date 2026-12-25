@@ -292,7 +292,7 @@ pub fn forget_volume_id(name: str) needs { Stay } fails { Refused } {
 /// volumes is one that every member sees, so no volume is any one member's.
 priv fn all_see(kind: str) -> bool needs { std.sys.Env } {
     let told = env_of("SHARED_VOLUMES") ?? ""
-    kind == "volume" && (told == "1" || told == "true")
+    (kind == "volume" || kind == "volume-name-taken") && (told == "1" || told == "true")
 }
 
 /// Notes that another server has it.

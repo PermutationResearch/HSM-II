@@ -818,7 +818,7 @@ await step("what one server holds is reached through every one", async () => {
   // It may have been the leader: another is elected first.
   await until(
     "another removes it",
-    async () => (await call(n3, "DELETE", "/volumes/pooled", own)).status === 204,
+    async () => (await call(n3, "DELETE", `/volumes/${pooled.json.volumeID}`, own)).status === 204,
   );
   const anew = await call(n3, "POST", "/volumes", own, { name: "pooled" });
   assert(anew.status === 201, `made anew: ${anew.status} ${anew.text}`);
