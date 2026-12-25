@@ -384,7 +384,10 @@ priv fn bt_ctl_run(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64) -
             let found: Option<(u64, PaneId)> = if first.is_empty() { match ly_active_pane(app.wins[wi].model.ws) { .Some(p) => .Some((wi, p)), .None => .None } } else { bt_pane_numbered(app.wins.view_of(), first) }
             let (at, pane) = found ?? return bt_refuse("there is no pane $first")
             let pi: u64 = bt_find_pane_idx(app.wins[at].model.panes.view_of(), pane) ?? return bt_refuse("there is no pane $first")
-            if verb == "bar" { return bt_done(bt_bar_told(app.wins[at].model, LyPaneRect { pane, rect: bt_pane_rect_for(app.wins[at].model, pane) })) }
+            if verb == "bar" {
+                let at_rect: LyPaneRect = LyPaneRect { pane, rect: bt_pane_rect_for(app.wins[at].model, pane) }
+                return bt_done("${bt_bar_told(app.wins[at].model, at_rect)}${bt_tmux_told(app.wins[at].model, at_rect)}")
+            }
             if app.wins[at].model.panes[pi].state.has_pending_snapshot() { app.wins[at].model.panes[pi].state.flush_snapshot() }
             // The preview the pane draws at its cursor while something is composed.
             if verb == "composing" {

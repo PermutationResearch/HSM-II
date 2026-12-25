@@ -36,6 +36,7 @@ priv struct BtExtra {
     lines_told: Option<u64> = .None,
     /// The programs that run `tmux -CC`.
     tmux: Vec<BtTmux> = [],
+    tmux_next_ns: u64 = 0u64,
     /// Where `bterm ctl` asks, and what tells a window that somebody does.
     door: i32 = -1i32,
     wake: Vec<ui.FdWake> = [],

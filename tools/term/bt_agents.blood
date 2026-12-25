@@ -85,10 +85,17 @@ function __bt_own --on-event fish_preexec; printf '\e[0 q'; end
 priv fn bt_shell_extras() -> str needs { std.os.Libc, std.sys.Fs } { "__bt_look=${desk.quoted(bt_beside_me("look"))}\n__bt_term=${desk.quoted(bt_myself())}\n$BT_ASK_LINE" }
 priv fn bt_fish_extras() -> str needs { std.os.Libc, std.sys.Fs } { "set -g __bt_look ${desk.quoted(bt_beside_me("look"))}\n$BT_ASK_FISH" }
 
+/// Runs a script in the owner's own shell, as a login shell, so that their
+/// startup files have said where programs are. A shell that reads other words
+/// than these is passed over for zsh.
+priv const BT_LOGIN: str = r##"case ${SHELL##*/} in zsh|bash) HSM_LOGIN_SHELL=$SHELL ;; *) HSM_LOGIN_SHELL=/bin/zsh ;; esac
+export HSM_LOGIN_SHELL
+exec "$HSM_LOGIN_SHELL" -l -i -c "$0" "$@""##
+
 /// A login and interactive shell starts it, so that it has the PATH and the
 /// variables a prompt would have.
 priv fn bt_login_line(words: [str]) -> str {
-    let out: str = "exec /bin/zsh -l -i -c 'exec \"$$0\" \"$$@\"'"
+    let out: str = "exec /bin/sh -c ${desk.quoted(BT_LOGIN)} ${desk.quoted("exec \"$$0\" \"$$@\"")}"
     for w in words { out.push(" "); out.push(desk.quoted(w)) }
     out
 }

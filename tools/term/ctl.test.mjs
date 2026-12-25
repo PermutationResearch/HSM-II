@@ -369,6 +369,27 @@ test(
   },
 );
 
+test("a pane that runs tmux has a line of its windows", { skip: skip || !TMUX }, async (t) => {
+  const m = machine(t);
+  const sock = path.join(m.root, "line.sock");
+  const tmux = (...words) =>
+    execFileSync(TMUX, ["-S", sock, ...words], { env: m.env, encoding: "utf8" });
+  t.after(() => spawnSync(TMUX, ["-S", sock, "kill-server"], { env: m.env }));
+  tmux("-f", "/dev/null", "new-session", "-d", "-s", "work", "-n", "first", "/bin/sh");
+  tmux("new-window", "-d", "-t", "work", "-n", "second", "/bin/sh");
+  await m.start();
+  await run(m, "1.1", `'${TMUX}' -S '${sock}' attach -t work`, "");
+  const shows = (name) => new RegExp(`tmux \\d+:${name}\\* (\\d+) (\\d+)`);
+  await until(() => shows("first").test(m.ok("bar", "1.1")), "the line of windows");
+  const at = m.ok("bar", "1.1").match(/tmux \d+:second (\d+) (\d+)/);
+  assert.ok(at, "the other window is on it");
+  m.ok("click", at[1], at[2]);
+  await until(() => shows("second").test(m.ok("bar", "1.1")), "the clicked window to show");
+  assert.match(tmux("display-message", "-p", "-t", "work", "#{window_name}"), /second/);
+  tmux("detach-client", "-s", "work");
+  await until(() => m.ok("bar", "1.1") === "", "the line to go with tmux");
+});
+
 test("a closed tab is reopened as it was laid out", { skip }, async (t) => {
   const m = machine(t);
   await m.start();
@@ -1239,6 +1260,18 @@ test("the agent is found on the PATH your startup files make", { skip }, async (
   writeFileSync(path.join(m.root, ".zshrc"), `export PATH="${bin}:$PATH"\n`);
   await m.start();
   await shows(m, m.ok("agent"), "found-by-profile");
+});
+
+test("panel programs start through your own shell and its startup files", { skip }, async (t) => {
+  const m = machine(t);
+  const bin = path.join(m.root, "from-bash");
+  mkdirSync(bin);
+  writeFileSync(path.join(bin, "code-agent"), "#!/bin/sh\necho found-by-bash\nsleep 60\n");
+  chmodSync(path.join(bin, "code-agent"), 0o755);
+  writeFileSync(path.join(m.root, ".bash_profile"), `export PATH="${bin}:$PATH"\n`);
+  m.env.SHELL = "/bin/bash";
+  await m.start();
+  await shows(m, m.ok("agent"), "found-by-bash");
 });
 
 test("every setting has a page, and one chosen there applies", { skip }, async (t) => {
