@@ -1022,9 +1022,19 @@ opens them. `tui.mouse: true` lets a click on a pinned helper's row open it
 outside fullscreen too; the wheel is then not the terminal's.
 
 With `extensionRenderers.assistantText` on, a module's
-`registerAssistantTextRenderer` says what a block of a reply is drawn as. The
-block is shown when it has ended, not piece by piece; what is stored and what
-the model reads stay as written.
+`registerAssistantTextRenderer` says what a block of a reply is drawn as. It is
+asked again as the block streams (`streaming: true`, with all of it so far) and
+once more at its end; `ctx.ui.rerenderMessage` draws the chat again, outside
+fullscreen. A block taller than the screen shows its end until it is whole. What
+is stored and what the model reads stay as written.
+
+`display.shellVisualization: true` shows, under a command of the model, each
+command it took with how it ended and how long it ran; `/replay` goes through
+them again. Bash 5 or later tells them itself (on macOS set `shellPath`; with
+another shell the chat says so once). Not seen: the words as expanded and the
+values of variables, the output of each command, what happens inside another
+program (`bash -c`, a script, `ssh`), how each part of a pipeline ended, and
+anything after a command that sets its own `DEBUG` trap.
 
 `tui.screen: fullscreen` puts the chat on the terminal's other screen with the
 prompt at the bottom. PgUp, PgDn, Ctrl-Home, Ctrl-End, Ctrl-Up, Ctrl-Down and

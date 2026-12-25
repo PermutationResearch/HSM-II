@@ -6,7 +6,7 @@ namespace agent
 priv const PART: str = "\u{1f}"
 
 /// Writes the answer so that it can be written over later, and keeps it.
-pub fn View.keep_side(mut v: View, question: str, shown: str, hint: str) needs { std.sys.Stdio, std.sys.Fs, std.sys.Tty, std.sys.Clock, Addons } fails { Failed } {
+pub fn View.keep_side(mut v: View, question: str, shown: str, hint: str) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
     v.rest()?
     let paint = Paint { look: v.look.clone(), cols: std.num.min(columns(), 100) }
     let painted = paint.feed("$shown\n")

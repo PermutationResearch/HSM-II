@@ -52,6 +52,8 @@ pub fn Talk.ext_settle(mut t: Talk, mut v: View) needs { Machine, std.sys.Stdio,
         let text = text_at(x, "text")
         match text_at(x, "what") {
             "redraw" => t.redraw(mut v)?,
+            // `rerenderMessage`, which does nothing while the setting is off.
+            "rerender" => if !v.renders.is_empty() { t.redraw(mut v)? },
             "name" => { t.kept.title = one_line(text, 80); t.settle()? },
             "shutdown" => t.first = "/quit",
             // These leave the chat, so they go in as if typed.

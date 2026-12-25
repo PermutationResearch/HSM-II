@@ -41,6 +41,8 @@ pub fn draw_talk(name: str, desk: str, root: str, cols: u64, mut v: View) needs 
     for k in std.num.min(behind, all.len())..all.len() {
         w.say("\n$BLUE› $OFF${plain(all[k].asked)}\n\n")?
         w.begin()
+        w.reply = k + 1
+        w.live = false
         w.narrowed(cols)
         let at = all[k].at
         let era = all[k].era

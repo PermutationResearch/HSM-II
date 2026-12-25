@@ -691,7 +691,10 @@ const ui = {
     }
     if (changed) act("later", { what: "redraw" });
   },
-  rerenderMessage: () => {},
+  // The talk is drawn anew, and every renderer asked again.
+  rerenderMessage: () => {
+    if (textRenderers.length) act("later", { what: "rerender" });
+  },
   composer,
   setEditorText,
   getEditorText: () => typed().text,
@@ -1505,11 +1508,11 @@ const stream = async ({ id, provider, model, context: given }, signal) => {
 const spanned = (x) =>
   String(Array.isArray(x) ? x.map((s) => s?.text ?? s ?? "").join("") : (x?.text ?? x ?? ""));
 // What a reply's block of text is drawn as; the stored reply keeps what was written.
-const rendered = ({ text, contentIndex, timestamp }) => {
+const rendered = ({ text, contentIndex, timestamp, streaming }) => {
   for (const entry of textRenderers) {
     try {
       const message = { role: "assistant", timestamp, content: [{ type: "text", text }] };
-      const got = entry.render({ message, contentIndex, text, streaming: false });
+      const got = entry.render({ message, contentIndex, text, streaming });
       if (typeof got === "string") text = got;
     } catch (error) {
       if (!entry.failed) report(entry.who, "its assistant text renderer", error);

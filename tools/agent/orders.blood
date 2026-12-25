@@ -1,6 +1,6 @@
 namespace agent
 
-priv const ORDERS: [(str, str); 94] = [
+priv const ORDERS: [(str, str); 95] = [
     ("/name", "the same as /title"),
     ("/reload", "the same as /restart"),
     ("/sitrep", "where the work stands, asked beside the talk; words after it say what to look at"),
@@ -41,6 +41,7 @@ priv const ORDERS: [(str, str); 94] = [
     ("/diff", "what has changed in the folder"),
     ("/todo", "the model's list of steps"),
     ("/links", "open a link of the replies; also alt-o"),
+    ("/replay", "the steps of the last traced command again, at their pace; /replay now at once"),
     ("/jobs", "commands that go on by themselves; /jobs stop NAME"),
     ("/crew", "the helpers; /crew NAME shows one, /crew NAME TEXT tells it something, /crew stop|apply|drop|diff NAME"),
     ("/vibe", "only direct: the model gives all work to helpers; again to end it"),
@@ -349,6 +350,7 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
         },
         "/local" => t.local_files(v)?,
         "/redraw" => t.redraw(mut v)?,
+        "/replay" => v.replay(rest)?,
         "/pinned" => t.pinned_clicked(rest, v)?,
         "/retry" => {
             let all = exchanges(t.name)

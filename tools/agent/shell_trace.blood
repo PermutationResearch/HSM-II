@@ -1,0 +1,99 @@
+namespace agent
+
+// `display.shellVisualization`: bash tells each command itself, through a DEBUG
+// trap that writes to a file of its own, so the command's output, exit code and
+// `set -x` stay as they were. The words are as written, not as expanded, and
+// nothing is seen inside another program the command starts.
+
+/// One command: how deep in functions, how long, and how it ended (-1 unknown).
+@derive(std.Json)
+pub struct TraceStep { command: str, depth: u64 = 0, ms: i64 = -1, status: i64 = -1 }
+@derive(std.Json)
+priv struct TraceSteps { steps: Vec<TraceStep> = [] }
+
+priv struct TraceMark { at: i64, status: i64, process: str, depth: u64, command: str }
+
+priv const END: str = "__shell_end=$$?"
+priv const EVAL: str = "eval \"$$1\""
+
+priv fn microseconds(time: str) -> i64 {
+    let n: i64 = 0
+    for k in 0..time.len() { let b = time.byte(k); if b >= 48 && b <= 57 { n = n * 10 + (b - 48).to_i64() } }
+    n
+}
+
+/// The commands of the trap's lines: time, `$?`, process, depth and command.
+/// A command's status is what the next one of its process, no deeper, sees.
+pub fn steps_of(trace: str) -> Vec<TraceStep> {
+    let marks: Vec<TraceMark> = []
+    for line in std.text.lines(trace) {
+        let f = std.text.splitn(line, "\t", 5)
+        if f.len() < 5 { continue }
+        marks.push(TraceMark { at: microseconds(f[0]), status: std.num.parse_i64(f[1]) ?? -1, process: f[2].clone(), depth: std.num.parse_u64(f[3]) ?? 0, command: f[4].clone() })
+    }
+    let out: Vec<TraceStep> = []
+    for i in 0..marks.len() {
+        if marks[i].command == END || marks[i].command == "trap - DEBUG" { break }
+        // The line that runs the command, and bash's second word of a function
+        // as it goes in, are no steps of their own.
+        if marks[i].command == EVAL && marks[i].depth == 0 { continue }
+        if i > 0 && marks[i].command == marks[i - 1].command && marks[i].depth == marks[i - 1].depth + 1 { continue }
+        let step = TraceStep { command: marks[i].command.clone(), depth: marks[i].depth }
+        for j in i + 1..marks.len() {
+            if marks[j].process != marks[i].process || marks[j].depth > marks[i].depth { continue }
+            step.status = marks[j].status
+            step.ms = (marks[j].at - marks[i].at) / 1_000
+            break
+        }
+        out.push(step)
+    }
+    out
+}
+
+/// Where the run of a command is to write its trace; empty if it is not drawn.
+pub fn Shop.trace_file(s: Shop) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    if !knob_on(s.root, "display", "shellVisualization", false) { return "" }
+    std.path.join(s.scratch, ".trace-${std.sys.Clock.wall().ns}")
+}
+
+/// Keeps what the trace says of `command` for the chat to draw.
+pub fn shell_traced(file: str, command: str) needs { std.sys.Fs, Addons } {
+    if file.is_empty() { return }
+    let steps = match file_text(file) { .Some(t) => std.json.encode(TraceSteps { steps: steps_of(t) }), .None => "none" }
+    let _ = try std.sys.Fs.remove(file)
+    Addons.note("shell_trace $command", steps)
+}
+
+priv fn step_row(x: TraceStep) -> str {
+    let mark: str = if x.status < 0 { "$DIM·$OFF" } else if x.status == 0 { "$GREEN✓$OFF" } else { "$RED✗ ${x.status}$OFF" }
+    let time: str = if x.ms < 0 { "" } else { " $DIM${x.ms}ms$OFF" }
+    "  ${std.text.repeat("  ", x.depth)}$mark ${plain(clip(x.command, 200))}$time"
+}
+
+/// Under a command that has run: each of the commands it took.
+pub fn View.shell_steps(v: View, command: str, most: u64) needs { std.sys.Stdio, std.sys.Fs, Addons } fails { Failed } {
+    let said = Addons.noted("shell_trace $command")
+    if said.is_empty() { return }
+    if said == "none" {
+        if Addons.noted("shell_untraced") == "said" { return }
+        Addons.note("shell_untraced", "said")
+        v.say("$DIM  its commands are not shown one by one: that takes bash 5 or later (shellPath)$OFF\n")?
+        return
+    }
+    Addons.note("shell_last", said)
+    let all = (std.json.decode<TraceSteps>(said) ?? TraceSteps {}).steps
+    for k in 0..std.num.min(all.len(), most) { v.say("${step_row(all[k])}\n")? }
+    if all.len() > most { v.say("$DIM  … ${all.len() - most} more (/replay shows all)$OFF\n")? }
+}
+
+/// `/replay`: the steps of the last command traced, one after the other, each
+/// after the time it took, at most a second; `/replay now` without waiting.
+pub fn View.replay(v: View, how: str) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, Addons } fails { Failed } {
+    if !how.is_empty() && how != "now" { fail Failed { why: "it is /replay or /replay now" } }
+    let all = (std.json.decode<TraceSteps>(Addons.noted("shell_last")) ?? TraceSteps {}).steps
+    if all.is_empty() { fail Failed { why: "no command was traced; see display.shellVisualization" } }
+    for x in all {
+        if how.is_empty() { std.sys.Clock.sleep(std.time.millis(std.num.clamp(x.ms, 0, 1_000))) }
+        v.say("${step_row(x)}\n")?
+    }
+}

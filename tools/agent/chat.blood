@@ -607,6 +607,7 @@ pub fn Talk.turn(mut t: Talk, text: str, mut v: View) needs { Machine, std.sys.S
     Halt.rearm()
     v.begin()
     t.read_along(mut v)
+    if !v.renders.is_empty() { v.reply = exchanges(t.name).len() + 1; v.live = true }
     t.mind.within()?
     let veil = veil_of(t.kept.root)
     if Addons.noted("secrets-warned").is_empty() {
