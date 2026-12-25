@@ -41,8 +41,15 @@ pub fn Shop.lsp_more(s: Shop, input: str, mut o: Outside) -> Option<str> needs {
                 k -= 1
                 let name = o.peers[k].name.clone()
                 if !name.starts_with("the ") || !name.ends_with(" server") || !wanted.is_empty() && name != wanted { continue }
-                if (try o.peers.remove(k)) is .Ok(p) { p.end(); gone += 1 }
+                if (try o.peers.remove(k)) is .Ok(p) {
+                    // A held server is stopped too, or the next call would find it again.
+                    let _ = try p.ask("$$/holderStop", "{}", 5)
+                    p.end()
+                    gone += 1
+                }
             }
+            // Nor is one that another chat left warm.
+            lsp_forget()
             .Some("stopped $gone language server${if gone == 1 { "" } else { "s" }}; the next call starts afresh")
         },
         "diagnostics" if a.path == "*" => {
