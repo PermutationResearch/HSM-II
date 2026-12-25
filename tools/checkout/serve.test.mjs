@@ -200,7 +200,7 @@ test("a lazy checkout shows the source as it was, without copying it", (t) => {
   assert.equal(readFileSync(at("node_modules/m/i.js"), "utf8"), "m");
   assert.deepEqual(
     [".env", "big"].map((p) => existsSync(at(p))),
-    [false, false],
+    [false, true],
   );
   assert.equal(l.ok("diff", "c"), "");
   assert.equal(

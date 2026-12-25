@@ -127,7 +127,7 @@ pub fn class_of(rules: Vec<Rule>, path: str, dir: bool) -> str {
     if secret_at(path, dir) { return "hidden" }
     match deciding(rules, path, dir) {
         .Some(r) => r.class.clone(),
-        .None => if path == ".beads" || path.starts_with(".beads/") { "local" } else { "source" },
+        .None => if junk(path) || in_venv(path, dir) { "hidden" } else { plain_class(path) },
     }
 }
 
@@ -135,9 +135,65 @@ pub fn class_of(rules: Vec<Rule>, path: str, dir: bool) -> str {
 /// as in `ovnfs`: the checkout has it, `apply` does not write it back, and it
 /// goes to no other machine.
 pub fn tracked_class(rules: Vec<Rule>, path: str, dir: bool) -> str {
-    if !secret_at(path, dir) { return class_of(rules, path, dir) }
-    if deciding(rules, path, dir) is .Some(r) && r.class == "hidden" { "hidden" } else { "local" }
+    // What Git tracks stays, whatever the built-in names say of it.
+    let written = match deciding(rules, path, dir) { .Some(r) => if r.from == BUILT_IN && r.class == "hidden" { "" } else { r.class.clone() }, .None => "" }
+    if secret_at(path, dir) { if written == "hidden" { "hidden" } else { "local" } }
+    else if written.is_empty() { plain_class(path) }
+    else { written }
 }
+
+priv fn plain_class(path: str) -> str { if path == ".beads" || path.starts_with(".beads/") { "local" } else { "source" } }
+
+/// Files a file manager leaves about.
+priv fn junk(path: str) -> bool {
+    let name = std.path.file_name(path) ?? ""
+    name == ".DS_Store" || name == "Thumbs.db" || name == "desktop.ini" || name.starts_with("._")
+}
+
+priv fn in_venv(path: str, dir: bool) -> bool {
+    let parts = std.text.split(path, "/")
+    for k in 0..parts.len() {
+        if k + 1 == parts.len() && !dir { break }
+        for v in VENVS { if parts[k] == v { return true } }
+    }
+    false
+}
+
+priv const BUILT_IN: str = "built-in"
+/// `ovnfs` keeps larger files out of what it applies and sends.
+priv const LARGE: u64 = 100_000_000
+
+/// The rules that the folder's own content calls for, and what Git is to leave
+/// out for them: Python environments, folders with a `CACHEDIR.TAG`, and files
+/// over 100 MB.
+pub fn found_rules(source: str) -> (Vec<Rule>, str) needs { Disk } fails { Refused } {
+    let rules: Vec<Rule> = []
+    let excluded: str = ""
+    for path in items(ask(source, ["ls-files", "-z", "--others", "--exclude-standard"])? ?? "") {
+        let name = std.path.file_name(path) ?? ""
+        let above = std.path.parent(path) ?? ""
+        if name == "pyvenv.cfg" && !above.is_empty() {
+            rules.push(Rule { class: "hidden", pattern: "/${literal(above)}/", from: BUILT_IN })
+            excluded.push("/${literal(above)}/\n")
+        } else if name == "CACHEDIR.TAG" && !above.is_empty() {
+            excluded.push("/${literal(above)}/\n")
+        } else if large(std.path.join(source, path)) {
+            excluded.push("/${literal(path)}\n")
+        }
+    }
+    for path in items(ask(source, ["ls-files", "-z", "--cached"])? ?? "") {
+        if large(std.path.join(source, path)) { rules.push(Rule { class: "local", pattern: "/${literal(path)}", from: BUILT_IN }) }
+    }
+    (rules, excluded)
+}
+
+priv fn large(path: str) -> bool needs { Disk } {
+    let s = try std.sys.Fs.lstat(path)
+    s is .Ok(st) && st.kind is .File && st.len > LARGE
+}
+
+/// `path` as a pattern that names only itself.
+priv fn literal(path: str) -> str { path.replace("\\", "\\\\").replace("*", "\\*").replace("?", "\\?").replace("[", "\\[") }
 
 @derive(std.Json)
 pub struct Why { pub path: str, pub class: str, pub why: str }
@@ -155,8 +211,12 @@ pub fn explain(source: str, rules: Vec<Rule>, given: str) -> Why needs { Disk } 
     } else if is_secret(path) { why = "built-in: a secret name, never copied" }
     else if deciding(rules, path, dir) is .Some(r) { why = "`${r.class} ${r.pattern}` (${r.from})" }
     else if class == "local" { why = "built-in: the issue ledger" }
+    else if class == "hidden" { why = "built-in: a Python environment or a file manager's own file, left out" }
     else if in_package_folder(path, dir) { class = "cache"; why = "built-in: a package folder, copied; changes in it are never applied" }
-    else if ask(source, ["check-ignore", "-q", "--", path.clone()])? is .Some(_) { class = "ignored"; why = "Git ignores it: left behind unless --with or --take brings it" }
+    else if ask(source, ["check-ignore", "-q", "--", path.clone()])? is .Some(_) {
+        class = if dir { "cache" } else { "local" }
+        why = "Git ignores it: in the checkout, and changes to it are never applied"
+    }
     else { why = "no rule: copied, and changes to it are applied" }
     Why { path, class, why }
 }

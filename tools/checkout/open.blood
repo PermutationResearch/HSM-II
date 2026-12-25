@@ -2,7 +2,11 @@ namespace checkout
 
 /// Folders that hold installed packages or saved work, which a checkout gets
 /// a copy of. What happens to them there is never applied.
-pub const CACHES: [str; 11] = ["node_modules", ".venv", "__pycache__", ".next", ".nuxt", ".turbo", ".gradle", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".tox"]
+pub const CACHES: [str; 9] = ["node_modules", "__pycache__", ".next", ".nuxt", ".turbo", ".gradle", ".pytest_cache", ".mypy_cache", ".ruff_cache"]
+
+/// Python environments, which a checkout does not get: a copy of one would run
+/// the folder's interpreter and code. A folder with a `pyvenv.cfg` is one too.
+pub const VENVS: [str; 3] = [".venv", ".tox", ".nox"]
 
 // Secrets, by the names `ovnfs` takes for credentials, and `secrets`. A checkout
 // never gets one that Git does not track, and none goes to another machine.
@@ -356,7 +360,16 @@ priv fn Places.fill(p: Places, r: Record, w: Wish, tracked: bool, origin: Option
     }
     ignored.push("\n.jj/\n")
     for c in CACHES { ignored.push("$c/\n") }
+    for v in VENVS { ignored.push("$v/\n") }
     ignored.push(secret_patterns())
+    // What depends on what the folder holds. It ranks below every written rule.
+    if tracked && w.rev.is_empty() && origin is .None {
+        let seen = found_rules(record.source)?
+        let rules = seen.0.clone()
+        for r in record.rules { rules.push(r.clone()) }
+        record.rules = rules
+        ignored.push(seen.1)
+    }
     for store in [ours.store.clone(), theirs.clone()] {
         if ask(record.path, ["init", "-q", "--bare", "--template=", store.clone()])? is .None { fail Refused { why: "git init failed in $store" } }
         prepare(store, objects, ignored)?
