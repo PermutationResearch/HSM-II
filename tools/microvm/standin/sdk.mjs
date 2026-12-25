@@ -115,6 +115,44 @@ await step("files and processes answer as envd does", async () => {
     400,
     "unsupported Content-Encoding: br",
   );
+  // What envd has no address, method or procedure for.
+  const raw = (path, more = {}) => fetch(`${base}${path}`, { headers: lead, ...more });
+  await said(await raw("/nothing"), 404, "path /nothing not found");
+  await said(await raw("/envs", { method: "POST" }), 405, "method POST not allowed");
+  const unknown = await raw("/process.Process/Nothing", { method: "POST" });
+  assert.deepEqual(await unknown.json(), {
+    code: "not_found",
+    message: "unknown procedure Nothing",
+  });
+  await said(await raw("/process.Process/List"), 405, "connect RPCs require POST");
+  const form = await raw("/process.Process/List", {
+    method: "POST",
+    headers: { ...lead, "Content-Type": "text/plain" },
+  });
+  assert.deepEqual([form.status, form.headers.get("accept-post")], [415, "application/json"]);
+  const variables = await (await raw("/envs")).json();
+  assert.equal(variables.E2B_SANDBOX, "true");
+  assert.equal(variables.E2B_SANDBOX_ID, box.sandboxId);
+  const used = await (await raw("/metrics")).json();
+  assert.ok("mem_cache" in used && used.cpu_target === used.cpu_count, JSON.stringify(used));
+  // Pieces put together: one may be the destination, and a missing one is named.
+  const join = (body) => raw("/files/compose", { method: "POST", body: JSON.stringify(body) });
+  await box.files.write("/tmp/c/a", "one ");
+  await box.files.write("/tmp/c/b", "two");
+  await said(
+    await join({ source_paths: ["/tmp/c/none"], destination: "/tmp/c/a" }),
+    404,
+    "source not found: '/tmp/c/none'",
+  );
+  await said(
+    await join({ source_paths: ["/tmp/c/a"], destination: "/tmp/c" }),
+    400,
+    "destination '/tmp/c' is a directory",
+  );
+  const together = await join({ source_paths: ["/tmp/c/a", "/tmp/c/b"], destination: "/tmp/c/a" });
+  assert.equal(together.status, 200);
+  assert.equal(await box.files.read("/tmp/c/a"), "one two");
+  assert.equal(await box.files.exists("/tmp/c/b"), false);
   // The filesystem service's refusals.
   const fs = async (method, body, code, message) => {
     const r = await rpc(`filesystem.Filesystem/${method}`, body);
@@ -162,7 +200,12 @@ await step("files and processes answer as envd does", async () => {
     "invalid signal: SIGNAL_SIGHUP",
   );
   await process_("Update", { ...it, pty: { size: {} } }, "internal", "process does not have a pty");
+  const killed = assert.rejects(sleeper.wait(), (e) => {
+    assert.deepEqual([e.exitCode, e.error], [-1, "signal: killed"]);
+    return true;
+  });
   await sleeper.kill();
+  await killed;
   await assert.rejects(
     box.commands.run("true", { cwd: "/no/such" }),
     /cwd '\/no\/such' does not exist/,

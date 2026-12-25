@@ -65,11 +65,14 @@ await step("the operator's key, this node, draining it, and /init", async () => 
   const given = {
     timestamp: at,
     caBundle: pem,
-    hyperloopIp: "192.0.2.7",
-    sandboxID: "me'; false",
+    hyperloopIP: "192.0.2.7",
+    sandboxId: "me'; false",
     accessToken: "a-token-of-our-own",
   };
   assert.equal((await api("POST", ...own("/init", inside), given)).status, 204);
+  const [path, headers] = own("/freeze?mode=x", { ...inside, "X-Access-Token": given.accessToken });
+  const moded = await api("POST", path, headers);
+  assert.deepEqual([moded.status, moded.json.message], [400, "invalid mode: x"]);
   assert.equal((await api("GET", "/envs", inside)).status, 401);
   const renewed = { ...inside, "X-Access-Token": "a-token-of-our-own" };
   assert.equal((await api("GET", "/envs", renewed)).status, 200);
@@ -135,7 +138,7 @@ await step("the operator's key, this node, draining it, and /init", async () => 
   assert.equal(cpus(), "1\n0\n0\n");
   assert.equal((await api("POST", ...own("/init", renewed), { cpuCount: 4 })).status, 204);
   assert.equal(cpus(), "1\n1\n1\n");
-  assert.equal((await api("POST", ...own("/init", renewed), { hyperloopIp: "a b" })).status, 400);
+  assert.equal((await api("POST", ...own("/init", renewed), { hyperloopIP: "a b" })).status, 400);
   // Back to the token it had, for what follows.
   const back = { accessToken: box.envdAccessToken };
   assert.equal((await api("POST", ...own("/init", renewed), back)).status, 204);
@@ -153,6 +156,10 @@ await step("signing in, and what a token opens", async () => {
     password: "not-it-at-all",
   });
   assert.equal(wrong.status, 401);
+  // The form comes back with the email that was typed.
+  assert.match(await wrong.text(), /value="a@example.test"/);
+  const failed = await fetch(`${url}/docs/api/cli?error=no%20luck`);
+  assert.match(await failed.text(), /<title>Sign-in failed<\/title>.*no luck/s);
   const right = await form("/docs/api/cli", {
     next,
     email: "a@example.test",
@@ -211,6 +218,27 @@ await step("signing in, and what a token opens", async () => {
   assert.equal((await refresh(second.refresh_token)).status, 400);
   assert.equal((await refresh(elsewhere)).status, 400);
   assert.equal((await form("/auth/revoke", { token: "unknown" })).status, 200);
+  // Of two programs that present one token at once, one is renewed, and the
+  // other shows that it was copied.
+  const shared = new URL(
+    (
+      await form("/docs/api/cli", {
+        next,
+        email: "a@example.test",
+        password: process.env.USER_PASSWORD,
+      })
+    ).headers.get("location"),
+  ).searchParams.get("refreshToken");
+  const both = await Promise.all([refresh(shared), refresh(shared)]);
+  assert.deepEqual(both.map((r) => r.status).sort(), [200, 400]);
+  for (const [method, path] of [
+    ["POST", "/access-tokens"],
+    ["DELETE", "/access-tokens/abc"],
+  ]) {
+    const gone = await fetch(url + path, { method });
+    assert.equal(gone.status, 410);
+    assert.match((await gone.json()).message, /E2B_ACCESS_TOKEN is deprecated/);
+  }
   // The sandbox's own token keeps it alive; the operator may act for a team.
   const own = { "X-Access-Token": box.envdAccessToken, "Content-Type": "application/json" };
   const kept = await fetch(`${url}/sandboxes/${box.sandboxId}/refreshes`, {
@@ -281,7 +309,11 @@ await step("a second team has its own things, and only those", async () => {
     assert.deepEqual([r.status, r.json.message], [501, "Not implemented by this deployment"], path);
   }
   const theirTeam = `/admin/teams/${process.env.TEAM_ID}?force=true`;
-  assert.equal((await api("DELETE", theirTeam, admin)).status, 204);
+  const gone = (await api("DELETE", theirTeam, admin)).json;
+  assert.deepEqual(
+    [gone.teamID, gone.slug, gone.killedSandboxes, gone.apiKeys >= 2, gone.secrets],
+    [process.env.TEAM_ID, "acme", 1, true, 1],
+  );
   assert.equal((await api("GET", "/sandboxes", team)).status, 401);
   assert.equal(await box.isRunning(), true);
 });
@@ -766,6 +798,87 @@ await step("deleting a team ends what it had", async () => {
   assert.doesNotMatch(cli("team", "list"), new RegExp(id));
   assert.throws(() => execSync(`sudo test -e ${process.env.MICROVM_HOME}/t/${id}`));
 });
+await step("the operator's teams, sandboxes and cluster, as vibemon writes them", async () => {
+  const url = process.env.E2B_API_URL;
+  const admin = { "X-Admin-Token": process.env.ADMIN_KEY, "Content-Type": "application/json" };
+  const op = async (method, path, body) => {
+    const r = await fetch(url + path, { method, headers: admin, body: JSON.stringify(body) });
+    const text = await r.text();
+    return { status: r.status, text, json: text ? JSON.parse(text) : null };
+  };
+  const id = cli("team", "create", "Deux Mots!");
+  const key = { "X-API-KEY": cli("team", "key", id, "ci") };
+  const made = await api("POST", "/sandboxes", key, { templateID: "base" });
+  assert.equal(made.status, 201, made.text);
+  const box = made.json.sandboxID;
+  const mine = async () => (await op("GET", "/admin/teams")).json.find((t) => t.teamID === id);
+  const shown = await mine();
+  assert.deepEqual(
+    [shown.name, shown.slug, shown.blocked, shown.system, shown.sandboxes],
+    ["Deux Mots!", "deux-mots", false, false, { running: 1, paused: 0 }],
+  );
+  assert.deepEqual(Object.keys(shown.limits).sort(), [
+    "maxConcurrentBuilds",
+    "maxConcurrentSandboxes",
+    "maxDiskMB",
+    "maxLengthHours",
+    "maxMemoryMB",
+    "maxVcpus",
+  ]);
+  assert.ok(Date.parse(shown.createdAt) > 0);
+  // Where there is one node, a sandbox may stay and has nowhere else to go.
+  const move = (to) => op("POST", `/admin/sandboxes/${box}/migrate`, to);
+  assert.deepEqual((await move({ nodeID: "local" })).json, {
+    sandboxID: box,
+    nodeID: "local",
+    state: "running",
+  });
+  assert.equal((await move({})).status, 503);
+  assert.equal((await op("POST", "/admin/sandboxes/nothing/migrate", {})).status, 404);
+  const cluster = (await op("GET", "/admin/cluster")).json;
+  const [member] = cluster.members;
+  assert.deepEqual(
+    [cluster.localID, member.state, member.roles, member.node.status],
+    ["local", "alive", { node: true, driver: true }, "ready"],
+  );
+  assert.ok(member.node.sandboxes >= 1 && member.node.memoryMB > 0 && member.node.vcpusUsed >= 1);
+  // A sample every five seconds, with the capacity and what was started.
+  let samples = [];
+  for (let i = 0; i < 30 && !samples.some((x) => x.sandboxes >= 1); i++) {
+    await pause(500);
+    samples = (await op("GET", "/admin/cluster")).json.history;
+  }
+  const sample = samples.at(-1);
+  assert.ok(sample.nodes === 1 && sample.vcpus > 0 && sample.sandboxes >= 1);
+  assert.ok(samples.reduce((n, x) => n + x.starts, 0) >= 1, JSON.stringify(samples.slice(-3)));
+  // Without force, a team with something running stays, and is not blocked by the try.
+  const kept = await op("DELETE", `/admin/teams/${id}`);
+  assert.equal(kept.status, 409);
+  assert.equal(
+    kept.json.message,
+    `team 'deux-mots' has running or paused sandboxes ${box}; force the delete to kill and cancel them`,
+  );
+  assert.equal((await mine()).blocked, false);
+  // The operator makes and ends a team's keys, and does not list them there.
+  const named = await op("POST", `/admin/teams/${id}/api-keys`, { name: "op" });
+  assert.deepEqual([named.status, named.json.createdBy], [201, null]);
+  assert.equal((await op("GET", `/admin/teams/${id}/api-keys`)).status, 404);
+  assert.equal((await op("DELETE", `/admin/teams/${id}/api-keys/${named.json.id}`)).status, 204);
+  const twice = await op("DELETE", `/admin/teams/${id}/api-keys/${named.json.id}`);
+  assert.equal(twice.json.message, `API key '${named.json.id}' not found`);
+  const ended = await op("DELETE", `/admin/teams/${id}?force=true`);
+  assert.deepEqual(ended.json, {
+    teamID: id,
+    slug: "deux-mots",
+    killedSandboxes: 1,
+    cancelledBuilds: 0,
+    templates: 0,
+    volumes: 0,
+    secrets: 0,
+    webhooks: 0,
+    apiKeys: 1,
+  });
+});
 await step("header rules over HTTPS, and only for their hosts", async () => {
   const ruled = await Sandbox.create("base", {
     timeoutMs: 60_000,
@@ -1094,7 +1207,7 @@ await step("lists and single things", async () => {
   );
   assert.equal((await api("GET", "/nodes/local", admin)).json.nodeID, "local");
   const cluster = await api("GET", "/admin/cluster", admin);
-  assert.equal(cluster.json.members[0].nodeID, "local", cluster.text);
+  assert.equal(cluster.json.members[0].id, "local", cluster.text);
 });
 
 await step(
@@ -1384,6 +1497,18 @@ await step(
     const paused = (await api("GET", at)).json;
     assert.ok(paused.state === "paused" && !("domain" in paused) && !("volumeMounts" in paused));
     await api("DELETE", at);
+    // Killed, it is still known to the operator for a week, and then no more.
+    const known = () => api("GET", `/admin/sandboxes/${id}`, admin);
+    assert.deepEqual((await known()).json, { sandboxID: id, teamID: "local", state: "killed" });
+    assert.equal((await api("GET", at)).status, 404);
+    const record = `${process.env.MICROVM_HOME}/killed/${id}`;
+    const weekAndMore = Math.floor(Date.now() / 1000) - 8 * 86_400;
+    execSync(`echo ${weekAndMore} | sudo tee ${record} >/dev/null`);
+    assert.equal((await known()).status, 404);
+    // The next one that is killed takes the old record with it.
+    const next = (await api("POST", "/sandboxes", user, { templateID: "base" })).json.sandboxID;
+    await api("DELETE", `/sandboxes/${next}`);
+    assert.throws(() => execSync(`sudo test -e ${record}`));
   },
   90_000,
 );
@@ -1734,7 +1859,11 @@ await step("two builds at once, their log, and cancelling", async () => {
   await pause(1500);
   const cancelled = await api("POST", "/admin/teams/local/builds/cancel", admin);
   assert.equal(cancelled.json.cancelledCount, 1, cancelled.text);
-  assert.equal((await ends(slow)).status, "error");
+  const ended = await ends(slow);
+  assert.deepEqual(
+    [ended.status, ended.reason.message],
+    ["error", "The build was cancelled by an administrator."],
+  );
 });
 await step("a deleted template leaves nothing, and old steps go", async () => {
   const left = (what) =>
@@ -2314,6 +2443,12 @@ await step(
     await store.run("images", "--remove", "shared-one");
     await store.run("fetch", "shared-one");
     assert.match(await store.run("images"), /shared-one/);
+    // Half a pair of keys is a mistake, not a reason to look elsewhere.
+    await assert.rejects(publish({ AWS_ACCESS_KEY_ID: "ASIAFAKE" }), /set together/);
+    await assert.rejects(
+      publish({ AWS_EC2_METADATA_DISABLED: "true" }),
+      /metadata is turned off/,
+    );
     // Keys are not asked of another machine without TLS.
     await assert.rejects(
       publish({ AWS_CONTAINER_CREDENTIALS_FULL_URI: "http://192.0.2.1/keys" }),
@@ -3109,7 +3244,7 @@ await step("signing in, access tokens and nodes, in vibemon's words", async () =
   assert.match(gone.json.message, /^E2B_ACCESS_TOKEN is deprecated/);
   const page = await fetch(`${url}/docs/api/cli?next=https%3A%2F%2Felsewhere`);
   assert.equal(page.status, 400);
-  assert.match(await page.text(), /Start the sign-in from the CLI with e2b auth login/);
+  assert.match(await page.text(), /Start the sign-in from the CLI with <code>e2b auth login/);
   const own = { "X-Admin-Token": "given-for-this-test-only" };
   const [node] = (await api("GET", "/nodes", own)).json;
   assert.equal(node.id, "local");
@@ -3124,5 +3259,24 @@ await step("signing in, access tokens and nodes, in vibemon's words", async () =
   const standby = "node status 'standby' cannot be set by an operator";
   await no(400, standby, "/nodes/local", { status: "standby" });
   await no(400, "invalid node status 'resting'", "/nodes/local", { status: "resting" });
+});
+await step("the operator's teams, and one deleted, as vibemon tells them", async () => {
+  const own = { "X-Admin-Token": "given-for-this-test-only" };
+  const id = cli("team", "create", "passing");
+  cli("team", "key", id, "one");
+  const all = (await api("GET", "/admin/teams", own)).json;
+  assert.deepEqual(
+    all.map((t) => t.name),
+    all.map((t) => t.name).toSorted(),
+  );
+  const mine = all.find((t) => t.teamID === id);
+  assert.deepEqual([mine.slug, mine.blocked, mine.system], ["passing", false, false]);
+  assert.deepEqual(mine.sandboxes, { running: 0, paused: 0 });
+  assert.equal(mine.limits.maxConcurrentBuilds, 20);
+  const gone = await api("DELETE", `/admin/teams/${id}`, own);
+  assert.equal(gone.status, 200, gone.text);
+  assert.deepEqual([gone.json.teamID, gone.json.slug, gone.json.apiKeys], [id, "passing", 1]);
+  const again = await api("DELETE", `/admin/teams/${id}`, own);
+  assert.deepEqual([again.status, again.json.message], [404, `team '${id}' not found`]);
 });
 done();

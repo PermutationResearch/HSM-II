@@ -322,7 +322,7 @@ priv fn route(s: Server, mut c: Conn, r: Request) -> Reply needs { Serving } fai
         fail Wrong { status: 501u16, why: "Not implemented by this deployment" }
     }
     // As vibemon, whoever asks: there are none any more.
-    if top == "access-tokens" && (r.method == "POST" || r.method == "DELETE") { return fault_reply(410u16, "E2B_ACCESS_TOKEN is deprecated and no longer supported. Use an API key (E2B_API_KEY) instead. See https://e2b.dev/docs/migration/access-token-deprecation") }
+    if top == "access-tokens" && ((r.method == "POST" && seg.len() == 1) || (r.method == "DELETE" && seg.len() == 2)) { return fault_reply(410u16, "E2B_ACCESS_TOKEN is deprecated and no longer supported. Use an API key (E2B_API_KEY) instead. See https://e2b.dev/docs/migration/access-token-deprecation") }
     // The teams are a person's, not a team key's.
     if top == "teams" && seg.len() == 1 && r.method == "GET" { return teams_reply(s, r)? }
     need_key(s, r)?
@@ -395,7 +395,13 @@ pub fn serve(listen: str, port: u16, told: ServeSettings, cluster: ClusterOption
         }
     }
     let at_once = 0u32
+    let sampled = 0i64
     while true {
+        // A cluster's member samples them all instead.
+        if s.secret.is_empty() && now_s() >= sampled + 5i64 {
+            sampled = now_s()
+            let _ = try sample_alone()
+        }
         let came = wait([sock], [if at_once < MOST_AT_ONCE { TO_READ } else { 0u8 }], 200i32)
         let gone = Door.reap()
         at_once -= std.num.min(gone, at_once)

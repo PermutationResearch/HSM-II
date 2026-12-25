@@ -549,8 +549,9 @@ microvm serve --cluster-listen 10.0.0.4:7100 --cluster-secret-file secret --role
   reach while that server is away.
 - A deleted team's sandboxes are ended on every server.
 - For the operator, any server answers for all: `/admin/sandboxes` and their
-  counts, `POST /admin/teams/ID/sandboxes/kill`, `/admin/cluster` with the last
-  fifty changes of the members, and `POST /admin/sandboxes/ID/migrate
+  counts, `/admin/teams`, `POST /admin/teams/ID/sandboxes/kill`,
+  `/admin/cluster` with every member, an hour of samples of their capacity and
+  the last fifty changes of the members, and `POST /admin/sandboxes/ID/migrate
   {"nodeID":"…"}`, which moves one as draining does, to the named server or to
   one with room.
 - Members' messages are signed with the secret, and requests between servers

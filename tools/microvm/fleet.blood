@@ -1,0 +1,127 @@
+/// The operator's view of the servers: `GET /admin/cluster` as vibemon writes
+/// it, with the last hour of samples that this server took.
+namespace microvm
+
+/// The capacity and use of all that are alive, at one moment.
+@derive(std.Json)
+struct Sample {
+    ts: u64
+    nodes: u64
+    sandboxes: u64
+    builds: u64
+    vcpus: u64
+    vcpusUsed: u64
+    memoryMB: u64
+    memoryUsedMB: u64
+    /// Sandboxes made or resumed here since the sample before.
+    starts: u64 = 0u64
+}
+
+@derive(std.Json)
+struct Roles { node: bool, driver: bool }
+
+@derive(std.Json)
+struct RaftShown { clusterId: str, leader: str, voter: bool, term: u64 }
+
+@derive(std.Json)
+struct NodeInfo {
+    status: str, arch: str, os: str, backend: str, cpuModel: str, cpus: u64, vcpusUsed: u64
+    memoryMB: u64, memoryUsedMB: u64, diskFreeMB: u64, sandboxes: u64, builds: u64
+    features: Vec<str> = []
+    cachedBuilds: u64 = 0u64
+    createSuccesses: u64 = 0u64
+    createFails: u64 = 0u64
+    inflight: u64 = 0u64
+    gpus: Vec<str> = []
+}
+
+@derive(std.Json)
+struct MemberShown {
+    id: str
+    hostname: str
+    addrs: Vec<str>
+    state: str
+    roles: Roles
+    version: str = "0.2.0"
+    startedAt: str
+    clusterURL: str
+    publicURL: Option<str> = .None
+    raft: Option<RaftShown> = .None
+    node: Option<NodeInfo> = .None
+}
+
+@derive(std.Json)
+struct ClusterView {
+    clusterID: str
+    localID: str
+    members: Vec<MemberShown>
+    history: Vec<Sample>
+    /// The last changes of the members, which vibemon does not tell.
+    changes: Vec<str> = []
+}
+
+fn guest_os() -> str needs { std.sys.Fs } { if there("/proc/meminfo") { "linux" } else { "macos" } }
+
+/// How many sandboxes of every team run here, and the CPUs and MiB they have.
+fn in_use() -> (u64, u64, u64) needs { Stay, Door } {
+    let was = current_team()
+    defer { enter(was) }
+    let n = 0u64
+    let cpus = 0u64
+    let memory = 0u64
+    for team in team_ids() {
+        enter(team)
+        for l in listed() {
+            if l.state != "running" { continue }
+            let k = kind_in(std.path.join(machines(), l.name)) ?? continue
+            n += 1u64
+            cpus += k.cpus.to_u64()
+            memory += k.memory
+        }
+    }
+    (n, cpus, memory)
+}
+
+/// The builds of every team that are still going.
+fn builds_going() -> u64 needs { Stay, Door } {
+    let was = current_team()
+    defer { enter(was) }
+    let n = 0u64
+    for team in team_ids() { enter(team); n += unfinished().len() }
+    n
+}
+
+priv fn starts_file() -> str needs { std.sys.Env } { std.path.join(main_home(), "starts") }
+priv fn fleet_file() -> str needs { std.sys.Env } { std.path.join(main_home(), "fleet.json") }
+
+/// Counts a sandbox that was made or resumed, for the next sample.
+fn note_start() needs { Stay } {
+    let path = starts_file()
+    if !there(path) { make_file(path) }
+    append_line(path, "1")
+}
+
+fn samples() -> Vec<Sample> needs { std.sys.Fs, std.sys.Env } {
+    let read: Option<str> = try std.sys.Fs.read_text(fleet_file())
+    let made = try std.json.decode<Vec<Sample>>(read ?? "[]")
+    match made { .Ok(all) => all.clone(), .Err(_) => [] }
+}
+
+/// Keeps `s` with the starts since the last one, once in five seconds; the
+/// newest 720 are kept, which is an hour.
+fn note_sample(move s: Sample) needs { Stay } fails { std.sys.IoError } {
+    let all = samples()
+    let now = std.sys.Clock.wall().ns.to_u64() / 1_000_000u64
+    if all.len() > 0u64 && now < all[all.len() - 1u64].ts + 4_900u64 { return }
+    s.ts = now
+    let taken = "${starts_file()}.taken"
+    let moved = try std.sys.Fs.rename(starts_file(), taken)
+    if moved is .Ok(_) {
+        s.starts = lines_in(taken).len()
+        std.sys.Fs.remove(taken)?
+    }
+    let kept: Vec<Sample> = []
+    for i in (if all.len() > 719u64 { all.len() - 719u64 } else { 0u64 })..all.len() { kept.push(all[i].clone()) }
+    kept.push(s)
+    std.sys.Fs.write_atomic(fleet_file(), std.bytes.of_str(std.json.encode(kept)))?
+}

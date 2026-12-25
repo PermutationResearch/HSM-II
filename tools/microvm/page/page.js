@@ -237,12 +237,10 @@ async function showNode() {
 
 async function showTeams() {
   const teams = await asOperator("GET", "/admin/teams");
-  const counts = await asOperator("GET", "/admin/sandboxes/running-counts");
   $("teams").replaceChildren(
     ...teams.map((t) => {
       const id = t.teamID;
-      const running = counts[id] ?? 0;
-      const item = make("li", `${t.name}: ${running} running `);
+      const item = make("li", `${t.name}: ${t.sandboxes.running} running `);
       const act = (text, question, run) =>
         item.append(
           make("button", text, () => {
@@ -252,7 +250,7 @@ async function showTeams() {
       act("Stop its sandboxes", `Stop every sandbox of ${t.name}?`, () =>
         asOperator("POST", `/admin/teams/${id}/sandboxes/kill`),
       );
-      if (!t.isDefault) {
+      if (id !== "local") {
         act("Delete team", `Delete ${t.name} and all it has?`, () =>
           asOperator("DELETE", `/admin/teams/${id}`),
         );

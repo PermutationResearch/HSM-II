@@ -31,7 +31,11 @@ pub fn store_of(text: str) -> Store needs { std.sys.Env } fails { Refused } {
 }
 
 priv fn aws_region() -> str needs { std.sys.Env } {
-    let r = env_of("S3_REGION") ?? std.sys.Env.var("AWS_REGION") ?? ""
+    for name in ["AWS_REGION", "AWS_DEFAULT_REGION"] {
+        let r = std.sys.Env.var(name) ?? ""
+        if !r.is_empty() { return r }
+    }
+    let r = env_of("S3_REGION") ?? ""
     if r.is_empty() { "us-east-1" } else { r }
 }
 
@@ -45,17 +49,22 @@ priv fn secret_lines(headers: Vec<str>) -> str fails { Refused } {
     out
 }
 
+/// Where `asked` puts no headers, and gives up soon.
+priv const ASKING_WHO: str = "who"
+
 /// One request; says the status. `from` is sent, and what comes is put in `into`,
 /// with the headers of the answer in `heads` if that is named.
 priv fn asked(method: str, url: str, headers: Vec<str>, from: str, into: str, heads: str) -> u64 needs { Stay } fails { Refused, std.sys.IoError } {
     let cmd = std.sys.command("/usr/bin/curl")
     for a in ["-sSg", "--path-as-is", "--retry", "3", "--proto", "=http,https", "-K", "-", "-o", into.clone(), "-w", "%{http_code}"] { std.sys.arg(mut cmd, a) }
-    if !heads.is_empty() { std.sys.arg(mut cmd, "-D"); std.sys.arg(mut cmd, heads.clone()) }
+    if !heads.is_empty() && heads != ASKING_WHO { std.sys.arg(mut cmd, "-D"); std.sys.arg(mut cmd, heads.clone()) }
     // A form or a list of parts is posted as it is; `--upload-file` would add the
     // file's name to an address that ends in `/`, as a folder's marker does.
     if method == "POST" || url.ends_with("/") {
         if from.is_empty() { std.sys.arg(mut cmd, "-H"); std.sys.arg(mut cmd, "Content-Length: 0") } else { std.sys.arg(mut cmd, "--data-binary"); std.sys.arg(mut cmd, "@$from") }
     } else if !from.is_empty() { std.sys.arg(mut cmd, "--upload-file"); std.sys.arg(mut cmd, from.clone()) }
+    // A cloud that is there answers for who we are at once.
+    if heads == ASKING_WHO { std.sys.arg(mut cmd, "--max-time"); std.sys.arg(mut cmd, "2") }
     std.sys.arg(mut cmd, "-X")
     std.sys.arg(mut cmd, method.clone())
     std.sys.arg(mut cmd, url.clone())
@@ -66,38 +75,61 @@ priv fn asked(method: str, url: str, headers: Vec<str>, from: str, into: str, he
 
 priv fn metadata_said(method: str, url: str, headers: Vec<str>, work: str) -> str needs { Stay } fails { Refused, std.sys.IoError } {
     let into = std.path.join(work, "said")
-    let code = asked(method, url, headers, "", into, "")?
+    let code = asked(method, url, headers, "", into, ASKING_WHO)?
     let said: Option<str> = try std.sys.Fs.read_text(into)
     let _ = try std.sys.Fs.remove(into)
     if code != 200u64 { fail Refused { why: "$url gives no keys (status $code)" } }
     said ?? ""
 }
 
-/// Who we are: keys in the environment, or what the cloud gives this machine.
+/// Two names in the environment that are set together or not at all.
+priv fn pair_in(id: str, secret: str, session: str) -> Option<Keys> fails { Refused } {
+    if id.is_empty() && secret.is_empty() { return .None }
+    if id.is_empty() || secret.is_empty() { fail Refused { why: "an access key and its secret key are set together" } }
+    .Some(Keys { id: id.clone(), secret: secret.clone(), session: session.clone() })
+}
+
+/// Who we are: keys in the environment, or what the cloud gives this machine,
+/// asked in vibemon's order.
 priv fn store_keys(st: Store, work: str) -> Keys needs { Stay } fails { Refused, std.sys.IoError } {
-    let theirs = env_of("S3_ACCESS_KEY") ?? ""
-    if !theirs.is_empty() { return Keys { id: theirs, secret: env_of("S3_SECRET_KEY") ?? "", session: env_of("S3_SESSION_TOKEN") ?? "" } }
-    let id = std.sys.Env.var("AWS_ACCESS_KEY_ID") ?? ""
-    if !id.is_empty() { return Keys { id, secret: std.sys.Env.var("AWS_SECRET_ACCESS_KEY") ?? "", session: std.sys.Env.var("AWS_SESSION_TOKEN") ?? "" } }
+    let ours = pair_in(env_of("S3_ACCESS_KEY") ?? "", env_of("S3_SECRET_KEY") ?? "", env_of("S3_SESSION_TOKEN") ?? "")?
     if st.google {
-        let host = std.sys.Env.var("GCE_METADATA_HOST") ?? "metadata.google.internal"
-        let said = metadata_said("GET", "http://$host/computeMetadata/v1/instance/service-accounts/default/token", ["Metadata-Flavor: Google"], work)?
-        let g = std.json.decode<Given>(said) ?? Given {}
-        if g.access_token.is_empty() { fail Refused { why: "Google's metadata gives no token" } }
-        return Keys { bearer: g.access_token.clone() }
+        if ours is .Some(k) { return k.clone() }
+        return google_keys(work)?
     }
+    if pair_in(std.sys.Env.var("AWS_ACCESS_KEY_ID") ?? "", std.sys.Env.var("AWS_SECRET_ACCESS_KEY") ?? "", std.sys.Env.var("AWS_SESSION_TOKEN") ?? "")? is .Some(k) { return k.clone() }
+    if ours is .Some(k) { return k.clone() }
     let token_file = std.sys.Env.var("AWS_WEB_IDENTITY_TOKEN_FILE") ?? ""
     let role = std.sys.Env.var("AWS_ROLE_ARN") ?? ""
     if !token_file.is_empty() && !role.is_empty() { return role_keys(token_file, role, work)? }
-    if container_address() is .Some(url) { return container_keys(url, work)? }
+    if container_address()? is .Some(url) { return container_keys(url, work)? }
+    if std.text.lower(std.sys.Env.var("AWS_EC2_METADATA_DISABLED") ?? "") == "true" { fail Refused { why: "there are no keys, and this machine's metadata is turned off" } }
     let at = std.sys.Env.var("AWS_EC2_METADATA_SERVICE_ENDPOINT") ?? "http://169.254.169.254"
-    let session = std.text.trim(metadata_said("PUT", "$at/latest/api/token", ["X-aws-ec2-metadata-token-ttl-seconds: 300"], work)?)
+    if at.ends_with("/") { at = at[0..at.len() - 1].clone() }
+    let session = std.text.trim(metadata_said("PUT", "$at/latest/api/token", ["X-aws-ec2-metadata-token-ttl-seconds: 21600"], work)?)
     let header: Vec<str> = ["X-aws-ec2-metadata-token: $session"]
     let under = "$at/latest/meta-data/iam/security-credentials/"
-    let name = std.text.trim(metadata_said("GET", under, header, work)?)
-    let r = std.json.decode<Role>(metadata_said("GET", "$under$name", header, work)?) ?? Role {}
+    let roles = std.text.split(std.text.trim(metadata_said("GET", under, header, work)?).clone(), "\n")
+    let name = std.text.trim(roles[0])
+    if name.is_empty() { fail Refused { why: "this machine's metadata names no role" } }
+    let r = std.json.decode<Role>(metadata_said("GET", "$under${uri_part(name, false)}", header, work)?) ?? Role {}
     if r.AccessKeyId.is_empty() { fail Refused { why: "there are no keys: set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY" } }
     Keys { id: r.AccessKeyId.clone(), secret: r.SecretAccessKey.clone(), session: r.Token.clone() }
+}
+
+/// The token of the account that a Google machine runs as.
+priv fn google_keys(work: str) -> Keys needs { Stay } fails { Refused, std.sys.IoError } {
+    let told = std.sys.Env.var("GCE_METADATA_HOST") ?? ""
+    let hosts: Vec<str> = if told.is_empty() { ["metadata.google.internal", "169.254.169.254"] } else { [told.clone()] }
+    let why = "there is no Google metadata"
+    for host in hosts {
+        let base = if std.text.contains(host, "://") { host.clone() } else { "http://$host" }
+        let said: Option<str> = try metadata_said("GET", "$base/computeMetadata/v1/instance/service-accounts/default/token?scopes=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fcloud-platform", ["Metadata-Flavor: Google"], work)
+        let g = std.json.decode<Given>(said ?? "") ?? Given {}
+        if !g.access_token.is_empty() { return Keys { bearer: g.access_token.clone() } }
+        why = "$base gives no token"
+    }
+    fail Refused { why }
 }
 
 /// Keys for a role, against the token that names this program's account: EKS
@@ -120,9 +152,12 @@ priv fn role_keys(token_file: str, role: str, work: str) -> Keys needs { Stay } 
 }
 
 /// Where a container asks for its keys, if it is in one that has such a place.
-priv fn container_address() -> Option<str> needs { std.sys.Env } {
+priv fn container_address() -> Option<str> needs { std.sys.Env } fails { Refused } {
     let under = std.sys.Env.var("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI") ?? ""
-    if !under.is_empty() { return .Some("http://169.254.170.2$under") }
+    if !under.is_empty() {
+        if !under.starts_with("/") { fail Refused { why: "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI starts with /" } }
+        return .Some("http://169.254.170.2$under")
+    }
     let full = std.sys.Env.var("AWS_CONTAINER_CREDENTIALS_FULL_URI") ?? ""
     if full.is_empty() { .None } else { .Some(full) }
 }
@@ -131,7 +166,13 @@ priv fn container_address() -> Option<str> needs { std.sys.Env } {
 /// Amazon's own programs have it: the request carries a token.
 priv fn near(url: str) -> bool {
     if url.starts_with("https://") { return true }
-    for host in ["127.0.0.1", "localhost", "[::1]", "169.254.170.2", "169.254.170.23", "[fd00:ec2::23]"] {
+    // A link-local address is this machine's own network.
+    if url.starts_with("http://169.254.") {
+        let host = std.text.split(std.text.split(url[7..url.len()].clone(), "/")[0].clone(), ":")[0].clone()
+        let ip: Option<std.sys.Ipv4Addr> = try std.sys.Ipv4Addr.parse(host)
+        if ip is .Some(_) { return true }
+    }
+    for host in ["127.0.0.1", "localhost", "[::1]", "[fd00:ec2::23]"] {
         let base = "http://$host"
         if url == base || url.starts_with("$base/") || url.starts_with("$base:") { return true }
     }
@@ -140,8 +181,12 @@ priv fn near(url: str) -> bool {
 
 priv fn container_keys(url: str, work: str) -> Keys needs { Stay } fails { Refused, std.sys.IoError } {
     if !near(url) { fail Refused { why: "$url is not an address that keys are asked from without TLS" } }
+    let token = std.sys.Env.var("AWS_CONTAINER_AUTHORIZATION_TOKEN") ?? ""
     let token_file = std.sys.Env.var("AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE") ?? ""
-    let token = if token_file.is_empty() { std.sys.Env.var("AWS_CONTAINER_AUTHORIZATION_TOKEN") ?? "" } else { std.text.trim(std.sys.Fs.read_text(token_file) ?? "") }
+    if token.is_empty() && !token_file.is_empty() {
+        token = std.text.trim(std.sys.Fs.read_text(token_file) ?? "").clone()
+        if token.is_empty() { fail Refused { why: "$token_file holds no token" } }
+    }
     let headers: Vec<str> = []
     if !token.is_empty() { headers.push("Authorization: $token") }
     let r = std.json.decode<Role>(metadata_said("GET", url, headers, work)?) ?? Role {}
@@ -307,7 +352,7 @@ pub fn fetch_object(st: Store, key: str, into: str, work: str) -> bool needs { S
 /// it is sent in parts, of which S3 takes 10 000.
 priv fn part_bytes() -> u64 needs { std.sys.Env } {
     let given = std.num.parse_u64(std.sys.Env.var("MICROVM_S3_PART_BYTES") ?? "") ?? 0u64
-    if given > 0u64 { given } else { 536_870_912u64 }
+    if given > 0u64 { given } else { 8_388_608u64 }
 }
 
 /// Copies `len` bytes of a file, from `at`, into a file of their own.
@@ -378,7 +423,7 @@ priv fn put_in_parts(st: Store, key: str, from: str, size: u64, part: u64, work:
 
 pub fn put_object(st: Store, key: str, from: str, work: str) needs { Stay } fails { Refused, std.sys.IoError } {
     let size = std.sys.Fs.stat(from)?.len
-    let part = part_bytes()
+    let part = std.num.max(part_bytes(), (size + 9_999u64) / 10_000u64)
     if size > part { put_in_parts(st, "${st.prefix}$key", from, size, part, work)?; return }
     let said = std.path.join(work, "put")
     let code = request_of(st, "PUT", "${st.prefix}$key", "", from, said, work)?

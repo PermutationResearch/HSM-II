@@ -65,7 +65,14 @@ pub struct Member {
     pub sandboxes: u64 = 0u64
     pub features: Vec<str> = []
     pub images: Vec<str> = []
+    /// The images that are slow to copy, each as NAME:MiB.
+    pub large: Vec<str> = []
+    /// The builds that run here.
+    pub builds: u64 = 0u64
     pub cluster: str = ""
+    /// Its host's name, and when it started.
+    pub host: str = ""
+    pub started: str = ""
     /// Filled in by whoever tells: alive, suspect or dead.
     pub state: str = ""
 }
@@ -84,6 +91,8 @@ pub struct Cmd {
     /// The leader's clock when it took the command in, so that all agree on what
     /// has run out.
     pub now_ms: u64 = 0u64
+    /// The further keys of a del or an exists that names several.
+    @std.Json(omit_empty: true) more: Vec<str> = []
 }
 
 @derive(std.Json)
@@ -93,6 +102,8 @@ pub struct Val { pub value: str = "", pub rev: u64 = 0u64, pub expires_ms: u64 =
 pub struct Answer {
     pub ok: bool = false
     pub found: bool = false
+    /// How many of the keys of a del or an exists there were.
+    pub count: u64 = 0u64
     pub value: str = ""
     pub rev: u64 = 0u64
     pub error: str = ""
@@ -423,6 +434,11 @@ priv fn apply_one(mut c: Core, index: u64, cmd: Cmd) -> Answer {
     a
 }
 
+priv fn live(c: Core, key: str, now_ms: u64) -> bool {
+    let v = c.kv.get_cloned(key) ?? return false
+    v.expires_ms == 0u64 || v.expires_ms > now_ms
+}
+
 priv fn apply_cmd(mut c: Core, index: u64, cmd: Cmd) -> Answer {
     let was = c.kv.get_cloned(cmd.key)
     if was is .Some(v) && v.expires_ms > 0u64 && v.expires_ms <= cmd.now_ms { was = .None }
@@ -437,7 +453,14 @@ priv fn apply_cmd(mut c: Core, index: u64, cmd: Cmd) -> Answer {
         },
         "del" => {
             let _ = c.kv.remove(cmd.key)
-            Answer { ok: true, found: was is .Some(_) }
+            let n = if was is .Some(_) { 1u64 } else { 0u64 }
+            for k in cmd.more { if live(c, k, cmd.now_ms) { n += 1u64 }; let _ = c.kv.remove(k) }
+            Answer { ok: true, found: was is .Some(_), count: n }
+        },
+        "get" if cmd.mode == "exists" => {
+            let n = if was is .Some(_) { 1u64 } else { 0u64 }
+            for k in cmd.more { if live(c, k, cmd.now_ms) { n += 1u64 } }
+            Answer { ok: true, found: n > 0u64, count: n }
         },
         "get" => match was {
             .Some(v) => Answer { ok: true, found: true, value: v.value.clone(), rev: v.rev },
@@ -1000,7 +1023,7 @@ priv fn accept_line(door: i32, resp: bool, mut lines: Vec<Talk>) needs { std.sys
 }
 
 /// Serves until the server that started it is gone.
-pub fn member(dir: str) needs { Stay } fails { Refused, std.sys.IoError } {
+pub fn member(dir: str) needs { Stay, Door } fails { Refused, std.sys.IoError } {
     let text = std.sys.Fs.read_text(std.path.join(dir, "settings.json")) ?? fail Refused { why: "there are no cluster settings" }
     let made = try std.json.decode<ClusterSettings>(text)
     let .Ok(set) = made else { fail Refused { why: "the cluster settings are damaged" } }
@@ -1014,7 +1037,7 @@ pub fn member(dir: str) needs { Stay } fails { Refused, std.sys.IoError } {
     let resp = if set.resp.is_empty() { -1i32 } else { listener_at(set.resp)? }
     let parent = Machine.parent()
     let boot = now_ms()
-    let me = Member { id: set.id.clone(), addrs: set.advertise.clone(), http: set.http.clone(), role: set.role.clone(), arch: if std.os.host_cpu() is .Aarch64 { "aarch64" } else { "x86_64" }, cpus: if set.cpus > 0u64 { set.cpus } else { host_cpus() }, memory_mb: if set.memory_mb > 0u64 { set.memory_mb } else { host_memory_mb() } }
+    let me = Member { id: set.id.clone(), addrs: set.advertise.clone(), http: set.http.clone(), role: set.role.clone(), arch: if std.os.host_cpu() is .Aarch64 { "aarch64" } else { "x86_64" }, cpus: if set.cpus > 0u64 { set.cpus } else { host_cpus() }, memory_mb: if set.memory_mb > 0u64 { set.memory_mb } else { host_memory_mb() }, host: host_name(), started: time_text() }
     let c = Core { set: set.clone(), secret, dir: dir.clone(), udp, boot, me, seeds: set.join.clone(), coming: std.bytes.Bytes.new() }
     load(mut c)
     c.stand_at = boot + ELECTION_MS + random_ms(ELECTION_MS)
@@ -1099,28 +1122,43 @@ priv fn host_cpus() -> u64 needs { Stay } {
 }
 
 /// What this host has in use and at hand.
-priv fn look_at_self(mut me: Member) needs { Stay } {
-    let n = 0u64
-    let cpus = 0u64
-    let memory = 0u64
-    for l in listed() {
-        if l.state != "running" { continue }
-        let k = kind_in(std.path.join(machines(), l.name)) ?? continue
-        n += 1u64
-        cpus += k.cpus.to_u64()
-        memory += k.memory
-    }
+priv fn look_at_self(mut me: Member) needs { Stay, Door } {
+    let (n, cpus, memory) = in_use()
     me.sandboxes = n
     me.vcpus_used = cpus
     me.memory_used = memory
     let images = std.sys.Fs.list(std.path.join(home(), "images")) ?? []
     let names: Vec<str> = []
     for e in images { names.push(e.name.clone()) }
-    me.images = names
+    me.images = names.clone()
+    let large: Vec<str> = []
+    for name in names {
+        let mb = image_mb(name)
+        if mb > large_template_mb() { large.push("$name:$mb") }
+    }
+    me.large = large
+    me.builds = builds_going()
     let features: Vec<str> = []
     if !(env_of("VOLUME_STORE") ?? "").is_empty() { features.push("object-store") }
     me.features = features
     me.disk_free_mb = disk_free_mb()
+}
+
+/// The size from which an image is copied ahead of time and not while a create
+/// waits: vibemon's 8 GiB, or MICROVM_LARGE_TEMPLATE_MB.
+fn large_template_mb() -> u64 needs { std.sys.Env } {
+    let told: Option<u64> = try std.num.parse_u64(env_of("LARGE_TEMPLATE_MB") ?? "")
+    told ?? 8_192u64
+}
+
+priv fn image_mb(name: str) -> u64 needs { std.sys.Env, std.sys.Fs } {
+    let dir = std.path.join(std.path.join(home(), "images"), name)
+    let bytes = 0u64
+    for e in std.sys.Fs.list(dir) ?? [] {
+        let found: Option<std.sys.Stat> = try std.sys.Fs.stat(std.path.join(dir, e.name))
+        if found is .Some(st) { bytes += st.len }
+    }
+    bytes / 1_048_576u64
 }
 
 priv fn disk_free_mb() -> u64 needs { Stay } {

@@ -266,6 +266,11 @@ pub fn claim_own(kind: str, name: str) needs { Stay } fails { Refused } {
     if owner_of(kind, name)? != .Some(me) { fail Refused { why: "there is a $kind $name already, on another server" } }
 }
 
+/// Notes that another server has it.
+fn claim_for(kind: str, name: str, node: str) needs { Stay } fails { Refused } {
+    let _ = shared_ask(Cmd { op: "set", key: owned_key(kind, name), value: node.clone(), mode: "nx" })?
+}
+
 pub fn drop_own(kind: str, name: str) needs { Stay } fails { Refused } {
     if !clustered() || owner_of(kind, name)? != .Some(node_here()) { return }
     let _ = shared_ask(Cmd { op: "del", key: owned_key(kind, name) })?
