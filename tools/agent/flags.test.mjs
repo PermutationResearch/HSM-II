@@ -126,6 +126,79 @@ test("skills, context files and prompts are chosen for one run", async (t) => {
   assert.match(l.got.at(-1).body.messages[0].content, /^Work in work only\./);
   await l.chat(["--system-prompt", "JUST-THIS"]);
   assert.match(l.got.at(-1).body.messages[0].content, /^JUST-THIS/);
+  // A template is filled with what the chat has, and a wrong one is refused.
+  const template = join(l.root, "template");
+  writeFileSync(
+    template,
+    '{% if "bash" in tools %}\nHas {{ toolRefs.bash }}: {{ skills | length }} {{ missing }}\n{% endif %}\n{% for s in skills %}\n- {{ s.name }}: {{ s.description }}\n{% endfor %}',
+  );
+  await l.chat(["--system-prompt-template", template]);
+  assert.match(
+    l.got.at(-1).body.messages[0].content,
+    /^Has bash: 2\n- alpha: does alpha\n- beta: does beta/,
+  );
+  const asked = l.got.length;
+  writeFileSync(template, "one\n{{ cwd | shout }}");
+  r = await l.run([
+    "chat",
+    "--model",
+    "stand/m",
+    "--say",
+    "hello",
+    "--system-prompt-template",
+    template,
+  ]);
+  assert.notEqual(r.code, 0);
+  assert.match(r.err, /Unknown filter `shout` \(line 2:\d+: \{\{ cwd \| shout \}\}\)/);
+  writeFileSync(template, " \n");
+  r = await l.run([
+    "chat",
+    "--model",
+    "stand/m",
+    "--say",
+    "hello",
+    "--system-prompt-template",
+    template,
+  ]);
+  assert.match(r.err, /template is empty|is empty/);
+  r = await l.run([
+    "chat",
+    "--model",
+    "stand/m",
+    "--say",
+    "hello",
+    "--system-prompt-template",
+    join(l.root, "gone"),
+  ]);
+  assert.match(r.err, /gone cannot be read/);
+  r = await l.run([
+    "chat",
+    "--model",
+    "stand/m",
+    "--say",
+    "hello",
+    "--system-prompt",
+    "X",
+    "--system-prompt-template",
+    join(l.root, "template"),
+  ]);
+  assert.notEqual(r.code, 0);
+  assert.equal(l.got.length, asked);
+  // SYSTEM.md beats SYSTEM_TEMPLATE.md beside it, and a wrong template is
+  // left aside with a word.
+  mkdirSync(join(l.root, "work/.agent"), { recursive: true });
+  writeFileSync(join(l.root, "work/.agent/SYSTEM_TEMPLATE.md"), "FOUND {{ tools | length > 0 }}");
+  await l.chat([]);
+  assert.match(l.got.at(-1).body.messages[0].content, /^FOUND true/);
+  writeFileSync(join(l.root, "work/.agent/SYSTEM.md"), "LITERAL {{ cwd }}");
+  await l.chat([]);
+  assert.match(l.got.at(-1).body.messages[0].content, /^LITERAL \{\{ cwd \}\}/);
+  rmSync(join(l.root, "work/.agent/SYSTEM.md"));
+  writeFileSync(join(l.root, "work/.agent/SYSTEM_TEMPLATE.md"), "{% nonsense %}");
+  r = await l.chat([]);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.err, /SYSTEM_TEMPLATE\.md is not used: .*Unknown tag/);
+  assert.match(l.got.at(-1).body.messages[0].content, /^You are a coding agent/);
 });
 
 test("tools are narrowed by --no-tools, --tools and --no-lsp", async (t) => {

@@ -224,7 +224,11 @@ pub fn omp_start(args: [str]) -> Start needs { std.sys.Fs, std.sys.Env, std.sys.
             if name == "--skill" { turned.push(Turned9 { part, key: key_, json: std.json.encode(absolute(value)), list: true }) } else if name == "--append-system-prompt" {
                 turned.push(Turned9 { part, key: key_, json: std.json.encode(std.sys.Fs.read_text(value) ?? value.clone()), list: true })
             } else if name == "--system-prompt-template" {
-                turned.push(Turned9 { part, key: key_, json: std.json.encode(std.sys.Fs.read_text(value) ?? value.clone()), list: false })
+                // A file that must be there and say something; never words.
+                let text = file_text(value) ?? fail Failed { why: "Invalid system prompt template: $value cannot be read" }
+                if std.text.trim(text).is_empty() { fail Failed { why: "Invalid system prompt template: $value is empty" } }
+                for a in args { if a == "--system-prompt" || a.starts_with("--system-prompt=") { fail Failed { why: "--system-prompt and --system-prompt-template exclude each other" } } }
+                turned.push(Turned9 { part, key: key_, json: std.json.encode(text), list: false })
             } else if f.act.starts_with("list:") {
                 for one in std.text.split(value, ",") { turned.push(Turned9 { part: part.clone(), key: key_.clone(), json: std.json.encode(std.text.trim(one)), list: true }) }
             } else { turned.push(Turned9 { part, key: key_, json: std.json.encode(value), list: false }) }

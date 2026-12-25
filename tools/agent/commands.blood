@@ -68,7 +68,7 @@ pub fn render_system(dir: str, tool: Vec<str>, tool_prompts: bool) -> u8 needs {
     let model = set.word("", "chat", "model", "")
     if model.is_empty() { model = set.role("default") }
     if model.is_empty() && set.word("", "chat", "engine", "local") == "local" { model = "deepseek-flash" }
-    let text = manners(set, k.clone(), "", k.skills(), model)
+    let text = manners(set, k.clone(), "", k.skills(), model, "")?
     std.sys.Stdio.write_out("$text\n")?
     0
 }
@@ -76,7 +76,9 @@ pub fn render_system(dir: str, tool: Vec<str>, tool_prompts: bool) -> u8 needs {
 @derive(std.Json)
 priv struct CarriedKey { host: str, account: str = "", key: str }
 @derive(std.Json)
-priv struct Carried { version: u64 = 1, credentials: Vec<CarriedKey> = [] }
+priv struct Carried { version: u64 = 1, credentials: Vec<CarriedKey> = [], signins: Vec<CarriedSign> = [] }
+@derive(std.Json)
+priv struct CarriedSign { url: str, signed: str }
 
 /// Every key we hold in this computer's store, for the providers there are.
 priv fn stored_keys() -> Carried needs { Machine } fails { Failed } {
@@ -111,8 +113,9 @@ pub fn auth_cli(what: str, file: str, show: bool) -> u8 needs { Machine, std.sys
             if to_screen && std.sys.Stdio.is_tty(1) && !show { fail Failed { why: "that would show your keys on the screen: give a file, as `auth export keys.json`, or say --show" } }
             if file.is_empty() && !show { fail Failed { why: "say where to: `auth export FILE`, or `auth export -` to hand it to another program" } }
             let all = stored_keys()?
+            for s in signins_kept() { all.signins.push(CarriedSign { url: s.0.clone(), signed: s.1.clone() }) }
             let text = "${std.json.encode(all)}\n"
-            std.sys.Stdio.eprintln(start_warning(all.credentials.len()))
+            std.sys.Stdio.eprintln(start_warning(all.credentials.len() + all.signins.len()))
             if to_screen { std.sys.Stdio.write_out(text)? } else { write_secret(file, std.bytes.of_str(text))? }
         },
         "import" => {
@@ -128,9 +131,24 @@ pub fn auth_cli(what: str, file: str, show: bool) -> u8 needs { Machine, std.sys
                 if c.host.contains("#") || c.account.contains("#") { fail Failed { why: "that is not what `auth export` writes" } }
                 secret_put("agent-chat", if c.account.is_empty() { c.host.clone() } else { "${c.host}#${c.account}" }, sound_key(c.key)?)?
             }
-            std.sys.Stdio.write_out("imported ${all.credentials.len()}\n")?
+            for s in all.signins { signin_put(s.url, s.signed)? }
+            std.sys.Stdio.write_out("imported ${all.credentials.len() + all.signins.len()}\n")?
         },
-        _ => fail Failed { why: "it is auth export, or auth import FILE (- for standard input)" },
+        "key" => {
+            if file.is_empty() {
+                if std.sys.Stdio.is_tty(1) && !show { fail Failed { why: "that would show the master key on the screen: say --show, or hand it on, as `agent auth key | ssh HOST agent auth key -`" } }
+                std.sys.Stdio.write_out("${start_master_hex()?}\n")?
+            } else {
+                let new: str = file.clone()
+                if file == "-" {
+                    let got = std.bytes.Bytes.new()
+                    while (std.sys.Stdio.read_in(mut got) ?? 0) > 0 {}
+                    new = std.text.from_utf8_lossy(got.view_range(0, got.len()))
+                }
+                std.sys.Stdio.write_out("the master key is set; ${start_rekey(std.text.trim(new))?} stored keys were sealed again\n")?
+            }
+        },
+        _ => fail Failed { why: "it is auth export, auth import FILE (- for standard input), or auth key [NEW]" },
     }
     0
 }

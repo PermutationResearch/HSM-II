@@ -598,15 +598,30 @@ priv fn played(set: Settings, base: str, words: str, from: str, mine: str, owner
 
 // ---- agent voice ----
 
+/// Whether something here writes down speech, and what; else what is missing.
+pub fn hearing(set: Settings) -> (bool, str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let word = set.word("", "voice", "listener", "")
+    if !set.word("", "voice", "transcribe", "").is_empty() { return (true, "voice.transcribe") }
+    if word.contains("/") && !word.starts_with("/") && !word.starts_with("whisper/") { return (true, word.clone()) }
+    if std.sys.which("whisper-cli", .AllowScripts) is .None { return (false, "nothing: install whisper.cpp, or set voice.listener") }
+    match whisper_file(word) { .Some(at) => (true, at.clone()), .None => (false, "whisper-cli, without a model: agent voice get base") }
+}
+
+/// Whether something here reads aloud, and what; else what is missing.
+pub fn speaking(set: Settings) -> (bool, str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if !set.word("", "voice", "say", "").is_empty() { return (true, "voice.say") }
+    let own = set.word("", "voice", "speaker", "")
+    if !own.is_empty() { return (true, own) }
+    if !std.os.linux() { return (true, "say") }
+    match std.sys.which("espeak-ng", .AllowScripts) { .Some(at) => (true, at.clone()), .None => (false, "nothing: install espeak-ng, or set voice.speaker") }
+}
+
 /// `agent voice`: what is here for speech; `get NAME` fetches a model.
 pub fn voice_setup(what: str, name: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
     let set = settings(std.sys.Fs.resolve(".")?, "")?
     match what {
         "" | "check" => {
-            let word = set.word("", "voice", "listener", "")
-            let listens = if !set.word("", "voice", "transcribe", "").is_empty() { "voice.transcribe" } else if word.contains("/") && !word.starts_with("/") && !word.starts_with("whisper/") { word.clone() } else if std.sys.which("whisper-cli", .AllowScripts) is .Some(_) { whisper_file(word) ?? "whisper-cli, without a model: agent voice get base" } else { "nothing: install whisper.cpp, or set voice.listener" }
-            let speaks = if !set.word("", "voice", "say", "").is_empty() { "voice.say" } else if !set.word("", "voice", "speaker", "").is_empty() { set.word("", "voice", "speaker", "") } else if !std.os.linux() { "say" } else { std.sys.which("espeak-ng", .AllowScripts) ?? "nothing: install espeak-ng, or set voice.speaker" }
-            std.sys.Stdio.write_out("records   ${recording_command(set) ?? "nothing: install ffmpeg or sox"}\nplays     ${playing_command(set) ?? "nothing: install ffmpeg or sox"}\nlistens   $listens\nspeaks    $speaks\nlive      ${set.word("", "voice", "live", LIVE_USUAL)}\n")?
+            std.sys.Stdio.write_out("records   ${recording_command(set) ?? "nothing: install ffmpeg or sox"}\nplays     ${playing_command(set) ?? "nothing: install ffmpeg or sox"}\nlistens   ${hearing(set).1}\nspeaks    ${speaking(set).1}\nlive      ${set.word("", "voice", "live", LIVE_USUAL)}\n")?
             for w in WHISPERS { std.sys.Stdio.write_out("${if whisper_file("whisper/${w.0}") is .Some(_) { "✓" } else { " " }} whisper/${padded(w.0, 15)} ${w.1}\n")? }
         },
         "get" => {

@@ -472,7 +472,10 @@ test("who sends half a request holds up nobody", async (t) => {
 test("status and check", async (t) => {
   const g = await gate(t, []);
   const at = g.up.url.slice(7);
-  assert.equal(JSON.parse(g.agent("gateway", "status", "--json", "--bind", at)).running, true);
+  const status = JSON.parse(g.agent("gateway", "status", "--json", "--bind", at));
+  assert.equal(status.running, true);
+  assert.deepEqual([status.broker, status.brokerConfigured], [null, false]);
+  assert.equal(status.tokenPresent, true);
   // The servers live in this process, so it must not stand still meanwhile.
   const run = promisify(execFile);
   const { stdout } = await run(BIN, ["gateway", "check", "--json"], { env: g.env });
