@@ -61,9 +61,35 @@ pub fn emit(kind: str, machine: str, template: str, reason: str) needs { Stay } 
     if !there(path) { make_file(path) }
     append_line(path, std.json.encode(e))
     if kind == "sandbox.lifecycle.created" || kind == "sandbox.lifecycle.resumed" { note_start() }
+    if kind == "sandbox.lifecycle.killed" { note_killed(machine) }
     share_event(e)
     for h in hooks() {
         if h.enabled && (h.events.is_empty() || h.events.contains(kind)) { send_to_hook(e.id, h.id) }
+    }
+}
+
+/// How long a killed sandbox is still known as killed, as vibemon.
+priv const KILLED_KEPT_S: i64 = 604_800i64
+
+priv fn killed_dir() -> str needs { std.sys.Env } { std.path.join(home(), "killed") }
+
+/// Whether this sandbox of the team in use was killed not long ago.
+fn was_killed(id: str) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    if !good_name(id) { return false }
+    let read: Option<str> = try std.sys.Fs.read_text(std.path.join(killed_dir(), id))
+    let .Some(text) = read else { return false }
+    let at: Option<i64> = try std.num.parse_i64(std.text.trim(text))
+    let .Some(when) = at else { return false }
+    now_s() - when < KILLED_KEPT_S
+}
+
+/// Writes down that a sandbox was killed, and takes away what is too old.
+priv fn note_killed(id: str) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    if !good_name(id) { return }
+    let _ = try std.sys.Fs.make_dir_all(killed_dir())
+    let _ = try std.sys.Fs.write_atomic(std.path.join(killed_dir(), id), std.bytes.of_str("${now_s()}"))
+    for e in std.sys.Fs.list(killed_dir()) ?? [] {
+        if !was_killed(e.name) { let _ = try std.sys.Fs.remove(std.path.join(killed_dir(), e.name)) }
     }
 }
 

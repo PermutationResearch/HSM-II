@@ -8,6 +8,8 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  cpSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
@@ -187,6 +189,8 @@ const create = (via, more = {}) =>
   call(via, "POST", "/sandboxes", user, { templateID: "base", timeout: 900, ...more });
 const sha = (file) => createHash("sha256").update(readFileSync(file)).digest("hex");
 
+// Small enough that a test can have an image that counts as large.
+process.env.MICROVM_LARGE_TEMPLATE_MB = "1000";
 const [n1, n2, n3] = [node(1), node(2), node(3)];
 // Its first address answers nobody.
 n3.advertise = `10.255.255.1:7103,127.0.0.1:7103`;
@@ -408,6 +412,83 @@ await step("a burst of creates is spread over the nodes", async () => {
   for (const id of made) await call(n1, "DELETE", `/sandboxes/${id}`);
   for (const id of ["n1", "n2", "n3"])
     await call(n1, "POST", `/nodes/${id}`, admin, { status: "draining" });
+});
+
+// Creates counted as waited for, which a placement holds against a node.
+const busy = async (ones) => {
+  for (const one of ones) {
+    const id = one.name;
+    const sets = [];
+    for (let i = 0; i < 20; i++) sets.push(["SET", `flight/${id}/t${i}`, "1", "EX", "60"]);
+    await resp(n1, sets);
+  }
+};
+const calm = async (ones) => {
+  for (const one of ones) {
+    const id = one.name;
+    await resp(n1, [["DEL", ...Array.from({ length: 20 }, (_, i) => `flight/${id}/t${i}`)]]);
+  }
+};
+const landsOn = async (more) => {
+  const made = await create(n1, more);
+  assert(made.status === 201, made.text);
+  const at = await nodeOf(made.json.sandboxID, n1);
+  await call(n1, "DELETE", `/sandboxes/${made.json.sandboxID}`);
+  return at;
+};
+const status = async (ones, to) => {
+  for (const one of ones) await call(n1, "POST", `/nodes/${one.name}`, admin, { status: to });
+};
+
+await step("creates that are waited for count against their node", async () => {
+  await status([n1, n2, n3], "ready");
+  await busy([n1, n2, n4]);
+  for (let i = 0; i < 3; i++) {
+    const at = await landsOn();
+    assert(at === n3, `not on the free one: ${at?.name}`);
+  }
+  await calm([n1, n2, n4]);
+});
+
+await step("a large image is copied ahead, and no create waits for a copy", async () => {
+  cpSync(`${n1.home}/images/base`, `${n1.home}/images/big`, { recursive: true });
+  execFileSync("truncate", ["-s", "1500M", `${n1.home}/images/big/filler`]);
+  const others = [n2, n3];
+  await until("the others to have it", () =>
+    others.every((x) => existsSync(`${x.home}/images/big/filler`)),
+  );
+  // Once in ten minutes: taken away, it is not fetched again, and a create goes
+  // to who has it, however busy that one is said to be.
+  for (const x of [...others, n4]) rmSync(`${x.home}/images/big`, { recursive: true, force: true });
+  await pause(1500);
+  await busy([n1]);
+  const at = await landsOn({ templateID: "big" });
+  assert(at === n1, `it was copied for the create: ${at?.name}`);
+  await calm([n1]);
+  rmSync(`${n1.home}/images/big`, { recursive: true });
+});
+
+await step("a build runs on the node that is best for it", async () => {
+  await status([n1, n2], "draining");
+  const made = await call(n1, "POST", "/v3/templates", user, { name: "placed" });
+  const at = `/templates/placed/builds/${made.json.buildID}`;
+  const started = await call(n1, "POST", `/v2${at}`, user, {
+    fromImage: "base",
+    steps: [{ type: "RUN", args: ["echo placed"] }],
+  });
+  assert(started.status === 202, started.text);
+  assert(existsSync(`${n3.home}/builds/${made.json.buildID}/context`), "it does not run on n3");
+  assert(!existsSync(`${n1.home}/builds/${made.json.buildID}/context`), "it runs where asked");
+  const over = await until(
+    "it to end",
+    async () => {
+      const got = (await call(n1, "GET", `${at}/status`)).json;
+      return got.status === "ready" || got.status === "error" ? got : false;
+    },
+    90_000,
+  );
+  assert(over.status === "ready", JSON.stringify(over));
+  await status([n1, n2, n3], "draining");
 });
 
 const stateOf = async (via, id) => (await call(via, "GET", `/sandboxes/${id}`)).json?.state;
@@ -764,7 +845,10 @@ await step("what one server holds is reached through every one", async () => {
     }
     assert(/sandbox/.test(refused), `${one.name}: ${refused}`);
   }
-  cli(n1, "team", "delete", team, "--force");
+  // The counts of what went are those of every server.
+  const going = [...nodes.values()].reduce((n, x) => n + machines(x).length, 0);
+  const ended = await call(n1, "DELETE", `/admin/teams/${team}?force=true`, admin);
+  assert(ended.status === 200 && ended.json.killedSandboxes === going, `${going}: ${ended.text}`);
   await until("none left", () => [...nodes.values()].every((x) => machines(x).length === 0));
   await until(
     "its key opens nothing",
@@ -969,8 +1053,17 @@ await step("the operator sees and moves the sandboxes of every server", async ()
     }
     return true;
   });
+  const [doomed] = (await call(n3, "GET", "/sandboxes", own)).json;
   const killed = await asked("POST", `/admin/teams/${team}/sandboxes/kill`);
   assert(killed.json?.killedCount === 3, killed.text);
+  // Whichever server is asked, it is known as killed.
+  for (const one of [n1, n2, n3]) {
+    const known = await call(one, "GET", `/admin/sandboxes/${doomed.sandboxID}`, admin);
+    assert(
+      known.json?.state === "killed" && known.json.teamID === team,
+      `${one.name} ${known.text}`,
+    );
+  }
   await until(
     "none left",
     async () => (await call(n3, "GET", "/sandboxes", own)).json.length === 0,

@@ -65,6 +65,10 @@ pub struct Member {
     pub sandboxes: u64 = 0u64
     pub features: Vec<str> = []
     pub images: Vec<str> = []
+    /// The images that are slow to copy, each as NAME:MiB.
+    pub large: Vec<str> = []
+    /// The builds that run here.
+    pub builds: u64 = 0u64
     pub cluster: str = ""
     /// Its host's name, and when it started.
     pub host: str = ""
@@ -1126,11 +1130,35 @@ priv fn look_at_self(mut me: Member) needs { Stay, Door } {
     let images = std.sys.Fs.list(std.path.join(home(), "images")) ?? []
     let names: Vec<str> = []
     for e in images { names.push(e.name.clone()) }
-    me.images = names
+    me.images = names.clone()
+    let large: Vec<str> = []
+    for name in names {
+        let mb = image_mb(name)
+        if mb > large_template_mb() { large.push("$name:$mb") }
+    }
+    me.large = large
+    me.builds = builds_going()
     let features: Vec<str> = []
     if !(env_of("VOLUME_STORE") ?? "").is_empty() { features.push("object-store") }
     me.features = features
     me.disk_free_mb = disk_free_mb()
+}
+
+/// The size from which an image is copied ahead of time and not while a create
+/// waits: vibemon's 8 GiB, or MICROVM_LARGE_TEMPLATE_MB.
+fn large_template_mb() -> u64 needs { std.sys.Env } {
+    let told: Option<u64> = try std.num.parse_u64(env_of("LARGE_TEMPLATE_MB") ?? "")
+    told ?? 8_192u64
+}
+
+priv fn image_mb(name: str) -> u64 needs { std.sys.Env, std.sys.Fs } {
+    let dir = std.path.join(std.path.join(home(), "images"), name)
+    let bytes = 0u64
+    for e in std.sys.Fs.list(dir) ?? [] {
+        let found: Option<std.sys.Stat> = try std.sys.Fs.stat(std.path.join(dir, e.name))
+        if found is .Some(st) { bytes += st.len }
+    }
+    bytes / 1_048_576u64
 }
 
 priv fn disk_free_mb() -> u64 needs { Stay } {

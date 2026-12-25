@@ -1453,6 +1453,18 @@ await step(
     const paused = (await api("GET", at)).json;
     assert.ok(paused.state === "paused" && !("domain" in paused) && !("volumeMounts" in paused));
     await api("DELETE", at);
+    // Killed, it is still known to the operator for a week, and then no more.
+    const known = () => api("GET", `/admin/sandboxes/${id}`, admin);
+    assert.deepEqual((await known()).json, { sandboxID: id, teamID: "local", state: "killed" });
+    assert.equal((await api("GET", at)).status, 404);
+    const record = `${process.env.MICROVM_HOME}/killed/${id}`;
+    const weekAndMore = Math.floor(Date.now() / 1000) - 8 * 86_400;
+    execSync(`echo ${weekAndMore} | sudo tee ${record} >/dev/null`);
+    assert.equal((await known()).status, 404);
+    // The next one that is killed takes the old record with it.
+    const next = (await api("POST", "/sandboxes", user, { templateID: "base" })).json.sandboxID;
+    await api("DELETE", `/sandboxes/${next}`);
+    assert.throws(() => execSync(`sudo test -e ${record}`));
   },
   90_000,
 );

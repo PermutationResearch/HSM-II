@@ -452,7 +452,24 @@ priv fn admin_teams() -> Vec<AdminTeam> needs { Serving } {
 
 /// Deletes a team that is not the operator's. Without `force`, one with live
 /// sandboxes or builds is left, also when they began while it was asked.
-priv fn admin_delete(team: str, force: bool) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+/// Whose a sandbox is and how it is: also of one killed in the last week.
+priv fn admin_sandbox(id: str) -> Reply needs { Serving } fails { Wrong, Refused } {
+    let _ = named(machines(), id)?
+    for team in team_ids() {
+        enter(team)
+        if there(std.path.join(machines(), id)) {
+            let l = found(id)?
+            return json_reply(200u16, Owned { sandboxID: l.name.clone(), teamID: team_of(team).id, state: if l.state == "running" { "running" } else { "paused" } })
+        }
+        if was_killed(id) { return json_reply(200u16, Owned { sandboxID: id.clone(), teamID: team_of(team).id, state: "killed" }) }
+    }
+    enter("")
+    fail missing("sandbox '$id' not found")
+}
+
+/// Deletes a team; `ended` and `cancelled` are what other servers of a cluster
+/// have just ended of it.
+fn admin_delete(team: str, force: bool, ended: u64, cancelled: u64) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
     if team.is_empty() { fail wrong("the operator's own team stays") }
     if !force {
         let why = team_in_use(team)
@@ -468,6 +485,8 @@ priv fn admin_delete(team: str, force: bool) -> Reply needs { Serving } fails { 
         }
     }
     let done = try { remove_team(team)? } catch { Refused { why } => fail Wrong { status: 503u16, why: why.clone() }, _ => ? }
+    done.killedSandboxes += ended
+    done.cancelledBuilds += cancelled
     json_reply(200u16, done)
 }
 
@@ -478,17 +497,14 @@ priv fn admin_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Reply 
     if get && what == "sandboxes" {
         if seg.len() == 2 { let all = every_team(s, r)?; return sandbox_page(s, r, mut all, 500u64, 1000u64)? }
         if seg[2] == "running-counts" { return json_reply(200u16, running_counts()) }
-        let _ = named(machines(), seg[2])?
-        enter_team_of(seg[2])?
-        let l = found(seg[2])?
-        return json_reply(200u16, Owned { sandboxID: l.name.clone(), teamID: team_of(current_team()).id, state: if l.state == "running" { "running" } else { "paused" } })
+        return admin_sandbox(seg[2])?
     }
     if what == "teams" && seg.len() >= 3 {
         let team = team_id(seg[2])?
         // What a server of a cluster has going of the team, for the one that
         // was asked to delete it.
         if r.method == "GET" && seg.len() == 4 && seg[3] == "in-use" { return json_reply(200u16, TeamUse { why: team_in_use(team) }) }
-        if r.method == "DELETE" && seg.len() == 3 { return admin_delete(team, r.param("force") == "true")? }
+        if r.method == "DELETE" && seg.len() == 3 { return admin_delete(team, r.param("force") == "true", 0u64, 0u64)? }
         enter(team)
         if seg.len() >= 4 && seg[3] == "api-keys" && ((r.method == "POST" && seg.len() == 4) || (r.method == "DELETE" && seg.len() == 5)) {
             let rest: Vec<str> = ["api-keys"]
