@@ -1385,3 +1385,30 @@ test("shellCommandPrefix goes before a command as it runs", async (t) => {
   });
   assert.match(said[0], /\[here\]/);
 });
+
+test("a cell asks a model with completion() and judge()", async (t) => {
+  const py = `print(completion('capital of France?', system='Be terse.'))
+print(completion('two', schema={'type':'object'})['n'] + 1)
+print(judge('the sky is blue', {'q': {'type': 'bool', 'instructions': 'is it blue?'}}))`;
+  const js = `const a = await completion('hi', { model: 'smol' }); const b = await completion('n', { schema: { type: 'object' } }); a + b.n`;
+  const l = await lab(t, [
+    { calls: [["eval", { language: "py", code: py }]] },
+    { say: "Paris" },
+    { say: 'Here:\n```json\n{"n": 2}\n```' },
+    { say: '{"q":{"bool":0.9}}' },
+    { calls: [["eval", { language: "js", code: js }]] },
+    { say: "hello" },
+    { say: '{"n": 5}' },
+    { say: "done" },
+  ]);
+  await l.pipe("go\n");
+  const said = answers(l);
+  assert.match(said[0], /^Paris\n3\n\{'q': \{'bool': 0\.9\}\}/);
+  assert.match(said[1], /hello5/);
+  const asked = l.asked[1].body;
+  assert.ok(!asked.tools?.length);
+  assert.deepEqual(
+    asked.messages.map((m) => m.content),
+    ["Be terse.", "capital of France?"],
+  );
+});

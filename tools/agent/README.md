@@ -490,6 +490,10 @@ The tools have the settings of omp, under its names, such as
   helper while there is room, then round robin to those there are. With
   `fresh_agents`, or `eval.workpool.freshAgents`, each item gets a new helper.
   Their answers come as any helper's do.
+- In a cell, `completion(prompt, model, system, schema)` asks a model once,
+  with no tools: `model` is `smol`, `default` or `slow`; with a JSON `schema`
+  the answer comes as data. `judge(state, questions)` answers questions by id
+  of type `bool`, `choice` or `score` with `models.judge`, or the chat's model.
 - `shellCommandPrefix` (yours only): put before each command of the model as it
   runs, such as `time`; approval sees the command without it.
 - `lsp.projectConfig` (on): the project's own `lsp.json`, those of its
