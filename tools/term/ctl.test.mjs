@@ -3690,3 +3690,278 @@ test("each command in view is a block with its end and its time", { skip }, asyn
   await clicked(20, "Output copied");
   await clicked(41, "Command copied");
 });
+
+test("widget.patch takes the toolkit's files as they are, and no others", (t) => {
+  const source = process.env.BLOOD_SRC ?? path.join(process.env.HOME, "hsm-stack/blood-src");
+  if (!existsSync(source)) return t.skip("Blood's source is not there");
+  const here = import.meta.dirname;
+  const commit = /^commit=(\w+)/m.exec(readFileSync(path.join(here, "build.sh"), "utf8"))[1];
+  const patch = readFileSync(path.join(here, "widget.patch"));
+  const work = mkdtempSync("/tmp/bt-widget-");
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+  const files = [...String(patch).matchAll(/^\+\+\+ b\/(.+)$/gm)].map((found) => found[1]);
+  assert.ok(files.length > 0);
+  for (const name of files) {
+    const file = execFileSync("git", ["-C", source, "show", `${commit}:pkg/ui/terminal/${name}`], {
+      maxBuffer: 1 << 26,
+    });
+    writeFileSync(path.join(work, name), file);
+  }
+  const applies = () =>
+    spawnSync("patch", ["--dry-run", "-s", "-F0", "-p1"], { cwd: work, input: patch }).status === 0;
+  assert.ok(applies(), "as they are");
+  // A line the patch leans on has changed.
+  const [name] = files;
+  const context = /^ (.*\w.*)$/m.exec(String(patch))[1];
+  const file = path.join(work, name);
+  writeFileSync(file, readFileSync(file, "utf8").replace(context, `${context} // changed`));
+  assert.ok(!applies(), "with a line changed");
+});
+
+test(
+  "long output folds, and the folded view is selected, searched and clicked",
+  { skip },
+  async (t) => {
+    const m = machine(t);
+    await m.start();
+    await shows(m, "1.1", "$");
+    m.ok("set", "command_blocks", "true");
+    m.ok("set", "file_links", "open");
+    const target = path.join(m.root, "f.txt");
+    writeFileSync(target, Array.from({ length: 99 }, (_, i) => `line-${i + 1}`).join("\n"));
+    const script = path.join(m.root, "long");
+    writeFileSync(
+      script,
+      `printf '\\033]133;A\\007> \\033]133;B\\007long\\033]133;C\\007\\n'
+i=1; while [ $i -le 200 ]; do echo row-$i; i=$((i + 1)); done
+echo ${target}:60
+printf '\\033]133;D;0\\007'
+`,
+    );
+    m.ok("type", "1.1", `clear; sh ${script}`, "--enter");
+    await until(() => m.ok("view").includes("row-200"), "the output");
+    const lines = () => m.ok("view").split("\n");
+    assert.ok(!lines().includes("row-3"), "the start is scrolled away");
+
+    m.ok("do", "fold_output");
+    // Five rows stay at each end, and rows from further up fill the view.
+    await until(() => lines().includes("row-5"), "the fold");
+    assert.ok(lines().includes("row-197") && !lines().includes("row-100"), m.ok("view"));
+    assert.equal(lines().indexOf("row-197"), lines().indexOf("row-5") + 1);
+    assert.match(m.ok("blocks"), /^\d+\tfold\t191 lines$/m);
+
+    // A drag over a row below the fold selects that row, and one across it the rows left out too.
+    const [x, , w] = m.ok("bounds").split(" ").map(Number);
+    const rowY = (line) => m.ok("row", String(lines().indexOf(line)));
+    const select = (from, to) =>
+      m.ok("drag", String(x + 1), rowY(from), String(x + w - 2), rowY(to));
+    assert.equal(select("row-198", "row-198"), "row-198");
+    const across = select("row-4", "row-198");
+    assert.ok(across.startsWith("row-4\n") && across.includes("\nrow-100\n"), across);
+    assert.ok(across.endsWith("\nrow-198"), across);
+
+    // The pointer over the block shows its badges, and only then.
+    m.ok("pointer", String(x + 30), "1");
+    assert.doesNotMatch(m.ok("blocks"), /Unfold/);
+    m.ok("pointer", String(x + 30), rowY("row-198"));
+    assert.match(m.ok("blocks"), /\tUnfold$/m);
+
+    // A path below the fold opens what it says.
+    const link = lines().find((line) => line.startsWith(target));
+    m.ok("click", String(x + 30), rowY(link), "--follow");
+    const card = await until(() => m.panes().find((p) => p.focused && p.pane !== 1), "a pane");
+    await shows(m, `${card.window}.${card.pane}`, "line-60");
+    m.ok("press", "escape");
+    await until(() => m.panes().length === 1, "the card to close");
+
+    // Looking for what is folded away opens the fold.
+    m.ok("do", "start_search");
+    m.ok("write", "row-100");
+    await until(() => lines().includes("row-100"), "the found row");
+    assert.doesNotMatch(m.ok("blocks"), /\tfold\t/);
+    m.ok("press", "escape");
+
+    // Folded by itself when it ends, when the setting says so.
+    m.ok("set", "fold_output", "100");
+    // Down from what was found, to see the next command.
+    m.ok("do", "scroll_to_bottom");
+    // Without `clear`: the terminal keeps the marks of the rows it erases.
+    m.ok("type", "1.1", `sh ${script}`, "--enter");
+    await until(() => /\tfold\t191 lines/.test(m.ok("blocks")), "the fold on ending");
+  },
+);
+
+test(
+  "what a known command printed is drawn as a table, and a click gives the text",
+  { skip },
+  async (t) => {
+    const m = machine(t);
+    await m.start();
+    await shows(m, "1.1", "$");
+    // The marks a shell with integration sends, around a command and what it printed.
+    const ran = async (line, printed) => {
+      const script = path.join(m.root, "ran");
+      writeFileSync(
+        script,
+        `printf '\\033c\\033]133;A\\007> \\033]133;B\\007%s\\033]133;C\\007\\n' '${line}'
+cat <<'END'
+${printed}
+END
+printf '\\033]133;D;0\\007'
+`,
+      );
+      m.ok("type", "1.1", `sh ${script}`, "--enter");
+      // A tab shows as spaces, so the last word says it is all there.
+      await until(() => m.ok("view").includes(printed.split(/\s+/).at(-1)), line);
+    };
+    await ran("sudo du -sh src 2>/dev/null", "4K\tsmall\n2.0M\tbig\n100K\tmiddle");
+    const rows = await until(() => m.ok("tables"), "the du table");
+    assert.deepEqual(
+      rows.split("\n").map((row) => row.split("\t")[1].split(/ +/).filter(Boolean)),
+      [
+        ["2.0M", "▇▇▇▇▇▇▇▇▇▇", "big"],
+        ["100K", "▇", "middle"],
+        ["4K", "▇", "small"],
+      ],
+    );
+    // The text is still what is copied.
+    assert.match(m.ok("output"), /^4K\s+small/);
+
+    // The badge on the first row gives the text back, and takes it away again.
+    const [x, y, w] = m.ok("bounds").split(" ").map(Number);
+    const first = Number(rows.split("\t")[0]);
+    const badge = () => m.ok("click", String(x + w - 30), m.ok("row", String(first)));
+    badge();
+    assert.equal(m.ok("tables"), "");
+    badge();
+    assert.equal(m.ok("tables"), rows);
+
+    // Through a pipe the screen holds another program's output, so no lens reads it.
+    await ran("du -sh src | sort -h", "4K\tpiped");
+    assert.equal(m.ok("tables"), "");
+    await ran("git log --oneline", "abc1234 (HEAD -> main) first thing\n9f9f9f9 second");
+    await until(() => /abc1234 +first thing +HEAD -> main/.test(m.ok("tables")), "the log's table");
+    await ran(
+      "git status",
+      "On branch main\nChanges not staged for commit:\n  (use git add)\n\tmodified:   a.txt\n\nUntracked files:\n\tnew.txt",
+    );
+    await until(() => /M +a\.txt/.test(m.ok("tables")), "the status");
+    assert.match(m.ok("tables"), /⎇ main[\s\S]*● Changed[\s\S]*● Untracked[\s\S]*\? +new\.txt/);
+    await ran(
+      "ls -l",
+      "total 8\ndrwxr-xr-x 2 me me 4096 Jan  2 10:00 sub\n-rw-r--r-- 1 me me 10 Jan  2 10:00 a file",
+    );
+    await until(() => /sub\/ +4\.0 K +Jan 2 10:00/.test(m.ok("tables")), "the listing");
+    await ran(
+      "docker ps",
+      'CONTAINER ID   IMAGE     COMMAND   CREATED   STATUS      PORTS     NAMES\nabc123         nginx     "n"       1h ago    Up 1 hour   80/tcp    web',
+    );
+    await until(() => /web +nginx +Up 1 hour +80\/tcp/.test(m.ok("tables")), "the containers");
+
+    // Turned off, one lens or all of them.
+    m.ok("set", "lenses_disabled", "du");
+    await ran("du", "4K\tkept");
+    assert.equal(m.ok("tables"), "");
+    m.ok("set", "command_lenses", "false");
+    await ran("git log --oneline", "abc1234 third");
+    assert.equal(m.ok("tables"), "");
+  },
+);
+
+test("typing to all reaches the shells in view, and ends with the tab", { skip }, async (t) => {
+  const m = machine(t);
+  await m.start();
+  await shows(m, "1.1", "$");
+  const two = m.ok("split", "right");
+  await shows(m, two, "$");
+  // A viewer is not a shell, so it gets none of it.
+  m.ok("do", "insert_path");
+  const found = await until(() => m.panes().find((p) => p.focused && p.pane !== 1), "the picker");
+  const picker = `${found.window}.${found.pane}`;
+  await shows(m, picker, "Open by name");
+  m.ok("focus", "1.1");
+  const typed = (words) => {
+    m.ok("write", words);
+    m.ok("press", "enter");
+  };
+  m.ok("do", "type_together");
+  typed("echo all-$((6*7))");
+  await shows(m, "1.1", "all-42");
+  await shows(m, two, "all-42");
+  assert.doesNotMatch(m.screen(m.pane(picker).kept), /all-/);
+
+  // Zoomed, only the pane in view is typed in.
+  m.ok("do", "toggle_split_zoom");
+  typed("echo zoomed-$((6*7))");
+  await shows(m, "1.1", "zoomed-42");
+  m.ok("do", "toggle_split_zoom");
+  await sleep(500);
+  assert.doesNotMatch(m.screen(m.pane(two).kept), /zoomed-42/);
+
+  // Another tab in front ends it, and coming back does not start it again.
+  m.ok("do", "new_tab");
+  m.ok("do", "goto_tab:1");
+  await sleep(500);
+  typed("echo alone-$((6*7))");
+  await until(
+    () =>
+      [m.screen(m.pane("1.1").kept), m.screen(m.pane(two).kept)].some((s) =>
+        s.includes("alone-42"),
+      ),
+    "the line typed alone",
+  );
+  await sleep(500);
+  const got = [m.screen(m.pane("1.1").kept), m.screen(m.pane(two).kept)];
+  assert.equal(got.filter((s) => s.includes("alone-42")).length, 1, got.join("\n---\n"));
+});
+
+test("a plain click opens a file, or with link_click = cmd only Cmd does", { skip }, async (t) => {
+  const m = machine(t);
+  const link = path.join(m.root, "f.txt");
+  writeFileSync(link, "one\ntwo\nthree\n");
+  await m.start();
+  await shows(m, "1.1", "$");
+  await run(m, "1.1", `printf '\\033[H\\033[2J${link}:2\\n'`, `${link}:2\n`);
+  const [x, y] = m.ok("bounds").split(" ").map(Number);
+  const click = () => {
+    m.ok("pointer", String(x + 30), String(y + 14));
+    m.ok("click", String(x + 30), String(y + 14));
+  };
+  // With Cmd the path is followed at all.
+  m.ok("set", "link_click", "cmd");
+  m.ok("click", String(x + 30), String(y + 14), "--follow");
+  const card = await focused(m);
+  await shows(m, card, "three");
+  m.ok("type", card, "\x1b");
+  await until(() => m.panes().length === 1, "the glimpse to close");
+  await sleep(1000);
+  // Cmd asked for: a plain click does nothing.
+  m.ok("set", "link_click", "cmd");
+  click();
+  await sleep(1000);
+  assert.equal(m.panes().length, 1);
+  // The default: the click opens the file in the terminal, not the Finder.
+  m.ok("set", "link_click", "click");
+  click();
+  await shows(m, await focused(m), "three");
+});
+
+test("git's short lists skip the pager while they are drawn", { skip }, async (t) => {
+  const bash = SHELLS.find((s) => s.endsWith("bash"));
+  const m = machine(t);
+  await m.start();
+  m.ok("set", "shell", bash);
+  const tab = m.ok("new-tab");
+  await sleep(1500);
+  const repo = path.join(m.root, "repo");
+  const sh = (line) => m.ok("type", tab, line, "--enter");
+  sh(`git init -q ${repo} && cd ${repo} && git config core.pager 'sed s/^/PAGED:/'`);
+  sh("git -c user.name=t -c user.email=t@t commit -q --allow-empty -m only-commit");
+  sh("git log --oneline");
+  await until(() => /only-commit/.test(m.ok("tables")), "the log's table");
+  assert.doesNotMatch(m.ok("output", tab), /PAGED:/);
+  // Without lenses the pager is the person's own again.
+  m.ok("set", "command_lenses", "false");
+  sh("git log --oneline");
+  await shows(m, tab, "PAGED:");
+});

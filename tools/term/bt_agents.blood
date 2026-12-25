@@ -43,6 +43,15 @@ __bt_ask() {
   fi
 }
 if [[ -n "$ZSH_VERSION" ]]; then alias '?'='noglob __bt_ask'; else alias '?'=__bt_ask; fi
+# What a lens reads must not wait in a pager. A git of your own is left alone.
+if ! typeset -f git >/dev/null; then
+  git() {
+    case "$1 $*" in
+      status\ *|log\ *--oneline*) if [ -s "$__bt_lenses" ]; then GIT_PAGER=cat command git "$@"; return; fi ;;
+    esac
+    command git "$@"
+  }
+fi
 # A bar while the line is typed; the chosen cursor while the command runs.
 __bt_bar() { local s=$?; printf '\033[6 q'; return $s; }
 __bt_own() { printf '\033[0 q'; }
@@ -77,13 +86,28 @@ function '?'
   set -l cmd (awk '/^```/{n++; if(n==1){buf=""} else {last=buf; n=0} next} n==1{buf=buf (buf==""?"":"\n") $0} END{printf "%s", last}' $out | string collect); rm -f $out
   test -n "$cmd"; and commandline -r -- $cmd
 end
+if not functions -q git
+  function git
+    if test -s "$__bt_lenses"; and string match -qr '^(status|log .*--oneline)' -- "$argv"
+      GIT_PAGER=cat command git $argv
+    else
+      command git $argv
+    end
+  end
+end
 function __bt_bar --on-event fish_prompt; printf '\e[6 q'; end
 function __bt_own --on-event fish_preexec; printf '\e[0 q'; end
 "##
 
+/// A file that holds something while command lenses are on.
+priv fn bt_lens_flag() -> str needs { std.sys.Env } {
+    let .Some(root) = bt_shell_integration_root() else { return "/dev/null" }
+    std.path.join(root, "lenses")
+}
+
 /// The shell additions, with where `look` is.
-priv fn bt_shell_extras() -> str needs { std.os.Libc, std.sys.Fs } { "__bt_look=${desk.quoted(bt_beside_me("look"))}\n__bt_term=${desk.quoted(bt_myself())}\n$BT_ASK_LINE" }
-priv fn bt_fish_extras() -> str needs { std.os.Libc, std.sys.Fs } { "set -g __bt_look ${desk.quoted(bt_beside_me("look"))}\n$BT_ASK_FISH" }
+priv fn bt_shell_extras() -> str needs { std.os.Libc, std.sys.Env, std.sys.Fs } { "__bt_lenses=${desk.quoted(bt_lens_flag())}\n__bt_look=${desk.quoted(bt_beside_me("look"))}\n__bt_term=${desk.quoted(bt_myself())}\n$BT_ASK_LINE" }
+priv fn bt_fish_extras() -> str needs { std.os.Libc, std.sys.Env, std.sys.Fs } { "set -g __bt_lenses ${desk.quoted(bt_lens_flag())}\nset -g __bt_look ${desk.quoted(bt_beside_me("look"))}\n$BT_ASK_FISH" }
 
 /// Runs a script in the owner's own shell, as a login shell, so that their
 /// startup files have said where programs are. A shell that reads other words

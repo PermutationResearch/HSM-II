@@ -1,0 +1,27 @@
+/// Blood's terminal widget (pkg/ui/terminal) with widget.patch over it.
+Package {
+    name: "tview"
+    src: "."
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler]
+    test_caps: [.Scheduler, .Env, .Fs, .Process]
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.tokens", source: .Blood }
+        Dep { name: "image", source: .Blood }
+        Dep { name: "vt", source: .Blood, caps: [.Env] }
+        Dep { name: "pty", source: .Blood, allow_ffi: true }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+    ffi: Ffi {
+        symbols: ["blood_ui_terminal_kt_*"]
+        macos: Link {
+            c_sources: ["kitty_transfer.c"]
+            c_flags: ["-std=c11", "-Wall", "-Wextra"]
+        }
+        linux: Link {
+            c_sources: ["kitty_transfer.c"]
+            c_flags: ["-std=c11", "-Wall", "-Wextra"]
+            libs: ["rt", "pthread"]
+        }
+    }
+}

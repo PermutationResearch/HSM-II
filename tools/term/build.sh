@@ -26,7 +26,7 @@ fi
 
 # The sources are made anew each time; what Blood has compiled before stays.
 mkdir -p "$work"
-for p in term desk keep look web; do rm -rf "${work:?}/$p"; mkdir "$work/$p"; done
+for p in term desk keep look web widget; do rm -rf "${work:?}/$p"; mkdir "$work/$p"; done
 git -C "$source_repo" archive "$commit" apps/bterm LICENSE | tar -x -C "$work/term"
 mv "$work/term/apps/bterm"/* "$work/term/"
 rm -r "$work/term/apps"
@@ -38,7 +38,17 @@ mv "$work/pkg/regex" "$work/regex"
 rmdir "$work/pkg"
 rm "$work"/regex/*_tests.blood
 printf 'Package {\n    name: "regex"\n    version: "0.1.0"\n    caps: []\n}\n' >"$work/regex/package.blood"
+# The terminal widget is built from its source too, with our changes (folding),
+# in place of the one that comes with Blood.
+git -C "$source_repo" archive "$commit" pkg/ui/terminal | tar -x -C "$work"
+mv "$work"/pkg/ui/terminal/*.blood "$work"/pkg/ui/terminal/*.c "$work/widget/"
+rm -r "$work/pkg"
+rm "$work"/widget/*_tests.blood "$work/widget/package.blood"
+if [ -s "$here/widget.patch" ]; then (cd "$work/widget" && patch -s -F0 -p1 < "$here/widget.patch"); fi
+cp "$here/widget.package" "$work/widget/package.blood"
 cp "$here"/*_tests.blood "$here"/bt_*.blood "$work/term/"
+# Blood keeps the names under `ui.` for its own, so the copy is `tview`.
+for f in "$work"/widget/*.blood "$work"/term/*.blood; do sed 's/ui\.terminal/tview/g' "$f" >"$f.new" && mv "$f.new" "$f"; done
 cp "$here"/web/web.{blood,m} "$here/web/drop.m" "$here/web/web_none.c" "$here/web/package.blood" "$work/web/"
 for p in desk keep look; do
   cp "$here/../$p"/*.blood "$work/$p/"

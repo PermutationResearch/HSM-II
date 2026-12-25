@@ -456,7 +456,7 @@ priv fn bt_ctl_words(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64)
             if !bt_type_into(mut app, at, pane, "${words[words.len() - 1u64]}\r", mux) { return bt_refuse("its program has ended") }
             bt_done("${app.wins[at].model.win_id}.${ly_pane_raw(pane)}\n")
         },
-        "text" | "view" | "command" | "output" | "images" | "bar" | "blocks" | "composing" => {
+        "text" | "view" | "command" | "output" | "images" | "bar" | "blocks" | "tables" | "composing" => {
             let found: Option<(u64, PaneId)> = if first.is_empty() { match ly_active_pane(app.wins[wi].model.ws) { .Some(p) => .Some((wi, p)), .None => .None } } else { bt_pane_numbered(app.wins.view_of(), first) }
             let (at, pane) = found ?? return bt_refuse("there is no pane $first")
             let pi: u64 = bt_find_pane_idx(app.wins[at].model.panes.view_of(), pane) ?? return bt_refuse("there is no pane $first")
@@ -481,8 +481,13 @@ priv fn bt_ctl_words(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64)
                 }
                 return bt_done(out)
             }
-            if verb == "view" { return bt_done("${bt_view_text(app.wins[at].model.panes[pi].state.term)}\n") }
+            if verb == "view" {
+                // A folded view shows rows that do not follow on, so it is read as drawn.
+                let shown: str = if app.wins[at].model.panes[pi].state.folded().is_empty() { bt_view_text(app.wins[at].model.panes[pi].state.term) } else { app.wins[at].model.panes[pi].state.shown_text() }
+                return bt_done("$shown\n")
+            }
             if verb == "blocks" { return bt_done(bt_blocks_told(mut app.wins[at].model.panes[pi])) }
+            if verb == "tables" { return bt_done(bt_table_told(app.wins[at].model.panes[pi])) }
             if verb == "text" { return bt_done("${bt_all_text(mut app.wins[at].model.panes[pi].state.term)}\n") }
             let c: BtCommand = bt_command_in_view(app.wins[at].model.panes[pi].state.term) ?? return bt_refuse("the shell has marked no command there")
             let out: str = if verb == "command" { bt_command_text(mut app.wins[at].model.panes[pi].state.term, c) } else { bt_output_text(mut app.wins[at].model.panes[pi].state.term, c) }
@@ -772,6 +777,16 @@ priv fn bt_ctl_words(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64)
         "bounds" => {
             let r: LyRect = bt_ws_bounds(app.wins[wi].model)
             bt_done("${r.x.to_i64()} ${r.y.to_i64()} ${r.w.to_i64()} ${r.h.to_i64()}\n")
+        },
+        // The height in the window of the middle of a row of the pane with the keyboard.
+        "row" => {
+            let n: u64 = std.num.parse_u64(first) ?? return bt_refuse("row N")
+            let pane: PaneId = ly_active_pane(app.wins[wi].model.ws) ?? return bt_refuse("there is no pane")
+            let pi: u64 = bt_find_pane_idx(app.wins[wi].model.panes.view_of(), pane) ?? return bt_refuse("there is no pane")
+            let at: LyPaneRect = LyPaneRect { pane, rect: bt_pane_rect_for(app.wins[wi].model, pane) }
+            let body: LyRect = bt_body(app.wins[wi].model, at)
+            let metrics = app.wins[wi].model.panes[pi].state.metrics
+            bt_done("${(body.y + metrics.pad_y + (n.to_f32() + 0.5) * metrics.cell_h).to_i64()}\n")
         },
         // As the window system would tell it: a move there, then the button or the wheel.
         "drag" => {
