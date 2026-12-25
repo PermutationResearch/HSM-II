@@ -251,12 +251,16 @@ priv fn one_line(text: str) -> str fails { Wrong } {
 /// sudo without a password, as vibemon does.
 priv const AS_USER: str = "set -eu; u=$$1; if ! id -u \"$$u\" >/dev/null 2>&1; then s=/bin/sh; [ -x /bin/bash ] && s=/bin/bash; if command -v useradd >/dev/null 2>&1; then useradd --create-home --shell \"$$s\" \"$$u\"; else adduser -D -s \"$$s\" \"$$u\"; fi; fi; [ \"$$2\" = true ] || exit 0; if command -v usermod >/dev/null 2>&1; then for g in sudo wheel; do grep -q \"^$$g:\" /etc/group && { usermod -aG $$g \"$$u\"; break; }; done; else addgroup \"$$u\" wheel 2>/dev/null || true; fi; passwd -d \"$$u\" >/dev/null 2>&1 || true; mkdir -p /etc/sudoers.d; echo \"$$u ALL=(ALL:ALL) NOPASSWD: ALL\" >/etc/sudoers.d/$$u; chmod 440 /etc/sudoers.d/$$u"
 
+priv const AT_HOME: str = "[ \"$$PWD\" != / ] || cd \"$$HOME\" 2>/dev/null; "
+
 /// The recipe that a build request stands for. What a COPY step needs is
 /// unpacked into the build's context.
 priv fn recipe_of(ask: Start, context: str) -> str needs { Stay } fails { Wrong, Refused, std.sys.IoError } {
     let from = if !ask.fromImage.is_empty() { ask.fromImage.clone() } else if !ask.fromTemplate.is_empty() { resolve_template(ask.fromTemplate)? } else { "" }
     if from.is_empty() || std.text.contains(from, " ") { fail wrong("fromImage or fromTemplate is needed") }
     let out = "FROM ${one_line(from)?}\n"
+    // Without a WORKDIR, a command starts in the home of its user.
+    let moved = false
     for step in ask.steps {
         let a = step.args.clone()
         let first = a.get(0u64) ?? ""
@@ -264,7 +268,7 @@ priv fn recipe_of(ask: Start, context: str) -> str needs { Stay } fails { Wrong,
             "RUN" => {
                 if a.is_empty() || a.len() > 2u64 { fail wrong("RUN expects [command, user?], got ${a.len()} args") }
                 // In the user's login shell, and as the user named for this step alone.
-                let words: Vec<str> = ["/bin/sh", "-c", "s=/bin/bash; [ -x $$s ] || s=/bin/sh; exec $$s -l -c \"$$1\"", "sh", first.clone()]
+                let words: Vec<str> = ["/bin/sh", "-c", "${if moved { "" } else { AT_HOME }}s=/bin/bash; [ -x $$s ] || s=/bin/sh; exec $$s -l -c \"$$1\"", "sh", first.clone()]
                 let user = a.get(1u64) ?? ""
                 out = "${out}RUN ${if user.is_empty() { "" } else { "--user=${one_line(user)?} " }}${std.json.encode(words)}\n"
             },
@@ -280,6 +284,7 @@ priv fn recipe_of(ask: Start, context: str) -> str needs { Stay } fails { Wrong,
             },
             "WORKDIR" => {
                 if a.len() != 1u64 || first.is_empty() { fail wrong("WORKDIR expects [path]") }
+                moved = true
                 out = "${out}WORKDIR ${quoted(one_line(first)?, false)}\n"
             },
             "USER" => {
@@ -313,8 +318,15 @@ priv fn recipe_of(ask: Start, context: str) -> str needs { Stay } fails { Wrong,
                     }
                 }
                 let owner = a.get(2u64) ?? ""
-                let words: Vec<str> = ["$under/${a[0]}", a[1].clone()]
-                out = "${out}COPY ${if owner.is_empty() { "" } else { "--chown=${one_line(owner)?} " }}${std.json.encode(words)}\n"
+                // A pattern stands for the folder it starts in: only what matched was uploaded.
+                let under_hash: Vec<str> = [under.clone()]
+                for part in std.text.split(a[0], "/") {
+                    if std.text.contains(part, "*") || std.text.contains(part, "?") || std.text.contains(part, "[") || std.text.contains(part, "{") { break }
+                    if part == ".." { fail wrong("COPY source \"${a[0]}\" escapes the file context") }
+                    if !part.is_empty() && part != "." { under_hash.push(part.clone()) }
+                }
+                let words: Vec<str> = [std.text.join(under_hash, "/"), a[1].clone()]
+                out = "${out}COPY --of-user ${if owner.is_empty() { "" } else { "--chown=${one_line(owner)?} " }}${std.json.encode(words)}\n"
             },
             _ => fail wrong("command type ${step.r#type} is not implemented"),
         }

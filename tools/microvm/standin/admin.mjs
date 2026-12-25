@@ -1369,6 +1369,7 @@ const ends = async (at) => {
 
 await step("build steps through the API run as vibemon runs them", async () => {
   const run = (command, as = "") => ({ type: "RUN", args: as ? [command, as] : [command] });
+  const hash = "cd".repeat(32);
   const steps = [
     { type: "ENV", args: ["A", "x", "B", "$A-y"] },
     { type: "ARG", args: ["C"] },
@@ -1378,7 +1379,16 @@ await step("build steps through the API run as vibemon runs them", async () => {
     run('test "$(id -un)" = root'),
     { type: "USER", args: ["stepper", "true"] },
     run('test "$(id -un)" = stepper && sudo -n true'),
+    // Without a WORKDIR, a command and a file are in the home of the user.
+    run('test "$PWD" = /home/stepper'),
+    { type: "COPY", args: ["sub/*.sh", "bin/", "", "0750"], filesHash: hash },
+    run('test "$(stat -c %U:%a bin/go.sh)" = stepper:750'),
   ];
+  execSync("mkdir -p /tmp/copied/sub && echo true >/tmp/copied/sub/go.sh");
+  const tar = execSync("tar -czf - -C /tmp/copied sub");
+  await api("POST", "/v3/templates", user, { name: "stepped" });
+  const upload = await api("GET", `/templates/stepped/files/${hash}`, user);
+  await fetch(upload.json.url, { method: "PUT", body: tar });
   const done = await ends(await build("stepped", steps));
   assert.equal(done.status, "ready", JSON.stringify(done));
   await api("DELETE", "/templates/stepped");
