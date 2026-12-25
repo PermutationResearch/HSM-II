@@ -182,7 +182,7 @@ priv fn draw_composers(a: GalleryAsked, t: Talk, cols: u64) needs { Machine, std
         if !a.composer.is_empty() && shape != a.composer { continue }
         std.sys.Stdio.write_out("── composer · $shape\n")?
         // Padded to the frame, whose right side is otherwise put by a cursor move.
-        let line = Rows { rows: ["› Ask anything, edit files, run tools${std.text.repeat(" ", if cols > 39 { cols - 39 } else { 0 })}"], row: 0, col: 2 }
+        let line = Rows { rows: ["› Ask anything, edit files, run tools${std.text.repeat(" ", if cols > 40 { cols - 40 } else { 0 })}"], row: 0, col: 2 }
         let drawn = framed(shape, line, cols, status)
         for x in drawn.rows.rows { std.sys.Stdio.write_out("$x\n")? }
         // As in the chat: under the line, unless the shape has it.
