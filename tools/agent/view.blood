@@ -65,6 +65,11 @@ pub struct View {
     pub claimed: Vec<str> = []
     /// `display.toolActivity`: detailed, concise or hidden.
     pub activity: str = "detailed"
+    /// How a transcript presenter has the block being drawn: `full`,
+    /// `compact`, `hidden`, or nothing said.
+    pub drawn_as: str = ""
+    pub drawn_label: str = ""
+    pub drawn_rows: Vec<str> = []
     /// `composer.tokenRate`, and the pieces of thought that have come.
     pub rate_shown: bool = false
     pub pieces: u64 = 0
@@ -282,13 +287,19 @@ pub fn View.call(mut v: View, name: str, input: str) needs { std.sys.Stdio, std.
         return
     }
     v.card = "$BLUE● ${plain(name)}$OFF\n${plain(input)}\n\n"
-    if v.activity == "hidden" { return }
+    let how: str = if !v.drawn_as.is_empty() { v.drawn_as.clone() } else { v.activity.clone() }
+    if how == "hidden" { return }
+    if !v.drawn_label.is_empty() || !v.drawn_rows.is_empty() {
+        v.say("$BLUE●$OFF ${plain(v.drawn_label)}\n")?
+        for l in v.drawn_rows { v.say("$DIM  ${plain(l)}$OFF\n")? }
+        return
+    }
     let e = std.json.decode<Seen>(input) ?? Seen {}
     let parts = std.text.split(e.path, ":")
     let file: str = std.text.lower(parts[0])
     v.marking = name == "read" && v.read_marked && (file.ends_with(".md") || file.ends_with(".markdown"))
     v.say("$BLUE●$OFF ${plain(name)} $DIM${plain(clip("${e.command}${e.path}${e.query}${e.pattern}${e.summary}", 600))}$OFF\n")?
-    if v.activity == "concise" { return }
+    if how == "concise" || how == "compact" { return }
     for l in first_lines(e.old, 12) { v.say("$RED  - ${plain(l)}$OFF\n")? }
     for l in first_lines(e.new, 12) { v.say("$GREEN  + ${plain(l)}$OFF\n")? }
     if name == "write" { for l in first_lines(e.content, 6) { v.say("$GREEN  + ${plain(l)}$OFF\n")? } }
@@ -313,7 +324,7 @@ pub fn View.result(mut v: View, name: str, text: str) needs { Machine, std.sys.S
         v.tells(Fed { kind: "result", text: "[a picture]", tool: name.clone() })
         v.wipe()?
         v.cards.push("${v.card}[a picture]\n")
-        if v.activity != "hidden" { v.show_picture(p.0, p.1)? }
+        if v.activity != "hidden" && v.drawn_as != "hidden" { v.show_picture(p.0, p.1)? }
         return
     }
     v.tells(Fed { kind: "result", text: clip(text, 40_000), tool: name.clone() })
@@ -323,9 +334,11 @@ pub fn View.result(mut v: View, name: str, text: str) needs { Machine, std.sys.S
     v.cards.push("${v.card}${plain(text)}\n")
     let bad = text.starts_with("Failed: ")
     v.note_down("$OPEN$DIM${plain(clip(text, 40_000))}$OFF\n$MARK_END")
-    if v.activity == "detailed" && name == "read" && !bad && (v.read_shown || v.marking) { v.read_show(text)?; return }
+    let how: str = if !v.drawn_as.is_empty() { v.drawn_as.clone() } else { v.activity.clone() }
+    let full = how == "detailed" || how == "full"
+    if full && name == "read" && !bad && (v.read_shown || v.marking) { v.read_show(text)?; return }
     // The change itself was shown, and what was read is for the model.
-    if v.activity != "detailed" || !bad && (name == "read" || name == "edit" || name == "write") { return }
+    if !full || !bad && (name == "read" || name == "edit" || name == "write") { return }
     let found = if name == "code_search" && !bad { std.json.decode<Found>(text) ?? Found {} } else { Found {} }
     for k in 0..std.num.min(found.hits.len(), 5) {
         let h = found.hits[k].clone()

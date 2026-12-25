@@ -266,6 +266,7 @@ const shortcuts = new Map();
 const flags = new Map();
 const providers = new Map();
 const renderers = new Map();
+const presenters = [];
 const backends = new Map();
 const handlers = new Map();
 const events = new Map();
@@ -282,7 +283,7 @@ const registry = () => ({
   commands: [...commands].map(([name, c]) => ({ name, about: c.description ?? "" })),
   shortcuts: [...shortcuts.keys()],
   flags: [...flags.keys()],
-  handlers: [...handlers.keys()],
+  handlers: [...handlers.keys(), ...(presenters.length ? ["transcript_presenter"] : [])],
   linkSchemes: [...linkSchemes.keys()],
   todo: [...backends.keys()],
   providers: [...providers].map(([name, c]) => ({
@@ -679,6 +680,8 @@ const composing = (message) => {
 };
 
 const ui = {
+  // What is printed stays in the terminal's scrollback, so nothing is redrawn.
+  refreshTranscript: () => {},
   composer,
   setEditorText,
   getEditorText: () => typed().text,
@@ -1021,6 +1024,17 @@ const api = (who) => {
         throw new Error("a tool needs a name and execute");
       tools.set(def.name, { def, who });
       changed();
+    },
+    registerTranscriptPresenter: (present) => {
+      if (typeof present !== "function") throw new Error("a transcript presenter is a function");
+      const entry = { present, who, failed: false };
+      presenters.push(entry);
+      changed();
+      return () => {
+        const at = presenters.indexOf(entry);
+        if (at >= 0) presenters.splice(at, 1);
+        changed();
+      };
     },
     registerCommand: (name, def) => {
       commands.set(name, { ...def, who });
@@ -1461,6 +1475,27 @@ const stream = async ({ id, provider, model, context: given }, signal) => {
   };
 };
 
+// The first presenter that answers for a block says how it is drawn.
+const spanned = (x) =>
+  String(Array.isArray(x) ? x.map((s) => s?.text ?? s ?? "").join("") : (x?.text ?? x ?? ""));
+const present = (block) => {
+  for (const entry of presenters) {
+    try {
+      const got = entry.present(block);
+      if (got === undefined) continue;
+      if (got === "full" || got === "compact" || got === "hidden") return { mode: got };
+      if (got?.compact)
+        return { mode: "compact", label: spanned(got.compact.label), rows: (got.compact.rows ?? []).map(spanned) };
+      throw new Error("a transcript presenter answered something it cannot");
+    } catch (error) {
+      if (!entry.failed) ui.notify(`transcript_presenter: ${error.message}`, "error");
+      entry.failed = true;
+      return { mode: "full" };
+    }
+  }
+  return {};
+};
+
 const work = async (message, signal) => {
   switch (message.type) {
     case "load":
@@ -1493,6 +1528,8 @@ const work = async (message, signal) => {
       return todo(message);
     case "composer":
       return composing(message);
+    case "present":
+      return present(message.block);
     case "stream":
       return stream(message, signal);
   }
