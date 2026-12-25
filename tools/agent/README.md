@@ -777,6 +777,8 @@ opens it to a network.
 
 `agent broker` keeps keys and sign-ins on one computer; the others borrow them.
 Only that one renews a sign-in, and the word that renews it never leaves it:
+omp's names are taken too: `auth-broker` is `broker`, and `auth-gateway` is
+`gateway`.
 
     agent broker serve [--bind 127.0.0.1:8765] [--trust-proxy-headers]
     agent broker token [--regenerate]
@@ -1195,7 +1197,8 @@ await a.lend({ stock: { description: "How many are left", run: () => 7 } });
 ```
 
 Both also have omp's `RpcClient` names (`setModel` or `set_model`, `getState`,
-`compact`, `switchSession` and so on). The wire beneath is our own; a program
+`compact`, `switchSession` and so on). The Python one has `RpcClient(provider=,
+model=)` with `prompt_and_wait` too, as `omp_rpc` does. The wire beneath is our own; a program
 written for omp uses `--mode rpc`, below.
 
 [client/sdk](client/sdk/index.ts) has the names of omp's SDK

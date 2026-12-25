@@ -307,6 +307,8 @@ pub fn start_alias(args: [str]) -> Option<Vec<str>> {
         "find" => return .Some(start_find_words(rest)),
         "render" => return .Some(start_render_words(rest)),
         "acp" => ["chat", "--acp"],
+        "auth-broker" => ["broker"],
+        "auth-gateway" => ["gateway"],
         // omp's words for our packs.
         "plugin" => ["pack"],
         "install" => ["pack", "add"],

@@ -29,6 +29,12 @@ class Answer:
     cost: float
     why: str = ""
 
+    def require_assistant_text(self) -> str:
+        """The answer's words, or an error if there are none."""
+        if not self.ok or not self.text:
+            raise AgentError(self.why or "there was no answer")
+        return self.text
+
 
 @dataclass
 class Tool:
@@ -334,3 +340,20 @@ class Agent:
             self._send(line)
         except AgentError:
             pass
+
+
+class RpcClient(Agent):
+    """omp's `omp_rpc.RpcClient`: an `Agent` started by its provider and model."""
+
+    def __init__(
+        self,
+        provider: Optional[str] = None,
+        model: Optional[str] = None,
+        cwd: str = ".",
+        args: Optional[list] = None,
+        **more: Any,
+    ):
+        named = f"{provider}/{model}" if provider and model else model
+        super().__init__(cwd, args=[*(["--model", named] if named else []), *(args or [])], **more)
+
+    prompt_and_wait = Agent.prompt
