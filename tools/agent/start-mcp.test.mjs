@@ -232,3 +232,49 @@ test("mcp.renderMarkdownResults shows what a server's tool said as Markdown", as
     assert.equal(out.includes("Some bold words."), marked, out);
   }
 });
+
+test("mcp.notificationDebounceMs: what changes close together is told at once", async (t) => {
+  for (const [notificationDebounceMs, both] of [
+    [3000, true],
+    [0, false],
+  ]) {
+    const l = await shop(t, [call("my__add", {}), { say: "ALPHA" }, { say: "BRAVO" }], {
+      notifications: true,
+      notificationDebounceMs,
+    });
+    writeFileSync(
+      join(l.root, "server.mjs"),
+      SERVER.replace(
+        'if (params.name === "add") ',
+        'if (params.name === "add") setTimeout(() => say({ method: "notifications/resources/updated", params: { uri: "note://two" } }), 1500);\n    if (params.name === "add") ',
+      ),
+    );
+    const chat = l.open();
+    chat.say("first");
+    await chat.heard(/ALPHA/);
+    chat.say("second");
+    await chat.heard(/BRAVO/);
+    const told = JSON.stringify(l.asked[2].body.messages);
+    assert.match(told, /note:\/\/one/);
+    assert.equal(told.includes("note://two"), both, told);
+    await chat.end();
+  }
+});
+
+test("mcp.shared: chats of a folder use one server, unless it is off", async (t) => {
+  for (const [shared, started] of [
+    [true, 1],
+    [false, 2],
+  ]) {
+    const l = await shop(t, [{ say: "ALPHA" }, { say: "BRAVO" }], { shared });
+    const one = l.open();
+    one.say("first");
+    await one.heard(/ALPHA/);
+    const two = l.open();
+    two.say("second");
+    await two.heard(/BRAVO/);
+    assert.equal(l.count("start"), started);
+    await one.end();
+    await two.end();
+  }
+});
