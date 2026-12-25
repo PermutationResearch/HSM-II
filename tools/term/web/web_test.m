@@ -66,11 +66,11 @@ static NSString *holds(void) {
 }
 
 /// Hands an event to whoever asked for its kind, as the system would.
-static void send(AEEventClass kind, AEEventID id, NSAppleEventDescriptor *what) {
+static void hand(AEEventClass kind, AEEventID id, NSAppleEventDescriptor *what) {
     NSAppleEventDescriptor *e = [NSAppleEventDescriptor appleEventWithEventClass:kind eventID:id targetDescriptor:[NSAppleEventDescriptor currentProcessDescriptor] returnID:kAutoGenerateReturnID transactionID:kAnyTransactionID];
     [e setParamDescriptor:what forKeyword:keyDirectObject];
     AppleEvent reply = {typeNull, NULL};
-    [NSAppleEventManager.sharedAppleEventManager dispatchRawAppleEvent:e.aeDesc withRawReply:&reply handlerRefCon:0];
+    [NSAppleEventManager.sharedAppleEventManager dispatchRawAppleEvent:e.aeDesc withRawReply:&reply handlerRefCon:(void *)&bad];
 }
 
 static NSString *taken(void) {
@@ -99,11 +99,11 @@ int main(int argc, char **argv) {
 
         // What the system asks the app to open.
         [NSNotificationCenter.defaultCenter postNotificationName:NSApplicationWillFinishLaunchingNotification object:NSApp];
-        send(kCoreEventClass, kAEOpenDocuments, [NSAppleEventDescriptor descriptorWithFileURL:[NSURL fileURLWithPath:@"/tmp"]]);
+        hand(kCoreEventClass, kAEOpenDocuments, [NSAppleEventDescriptor descriptorWithFileURL:[NSURL fileURLWithPath:@"/tmp"]]);
         CHECK([taken() isEqual:@"0\topen\t/tmp"]);
-        send(kInternetEventClass, kAEGetURL, [NSAppleEventDescriptor descriptorWithString:@"bterm://open?path=/tmp/a%20b"]);
+        hand(kInternetEventClass, kAEGetURL, [NSAppleEventDescriptor descriptorWithString:@"bterm://open?path=/tmp/a%20b"]);
         CHECK([taken() isEqual:@"0\topen\t/tmp/a b"]);
-        send(kInternetEventClass, kAEGetURL, [NSAppleEventDescriptor descriptorWithString:@"bterm://run?path=/bin/sh"]);
+        hand(kInternetEventClass, kAEGetURL, [NSAppleEventDescriptor descriptorWithString:@"bterm://run?path=/bin/sh"]);
         CHECK([taken() isEqual:@""]);
 
         // Secure keyboard entry is only asked for while this app is not in front.

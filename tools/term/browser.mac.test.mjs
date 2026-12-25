@@ -246,7 +246,7 @@ test("browser panes with the real view", { skip, timeout: 400_000 }, async (t) =
     await afresh();
     const sound = path.join(root, "said.m4a");
     execFileSync("say", ["-o", sound, "one two three"]);
-    ok("browser", "tab", pane, `file://${sound}`);
+    ok("browser", "goto", pane, `file://${sound}`);
     await until(
       () =>
         ok(

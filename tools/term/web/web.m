@@ -930,7 +930,7 @@ void hsm_web_do(uint64_t view, const char *bytes, uint64_t len) {
         // WebKit's own inspector, which it offers no public call for.
         id inspector = [p.page respondsToSelector:NSSelectorFromString(@"_inspector")] ? [p.page valueForKey:@"_inspector"] : nil;
         BOOL can = [inspector respondsToSelector:NSSelectorFromString(@"show")];
-        if (can) [inspector performSelector:NSSelectorFromString(@"show")];
+        if (can) [NSApp sendAction:NSSelectorFromString(@"show") to:inspector from:nil];
         [p result:w[1] ok:can text:can ? @"" : @"this macOS offers no inspector"];
     } else if ([verb isEqual:@"find"]) {
         [p find:w[1] backwards:NO];

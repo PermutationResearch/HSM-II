@@ -1456,9 +1456,10 @@ test("the assistant's tool operates the terminal over MCP", { skip }, async (t) 
 function atTerminal(m, words, answer) {
   const all = [BTERM, "ctl", ...words];
   // macOS `script` takes the command as it is and needs a real pipe, not Node's socket.
+  // It ends the input when the pipe ends, so that waits until the answer was read.
   const [program, args] =
     process.platform === "darwin"
-      ? ["sh", ["-c", 'cat | script -q /dev/null "$@"', "sh", ...all]]
+      ? ["sh", ["-c", '(sleep 1; cat; sleep 3) | script -q /dev/null "$@"', "sh", ...all]]
       : ["script", ["-qec", all.map((w) => `'${w}'`).join(" "), "/dev/null"]];
   return spawnSync(program, args, {
     env: m.env,

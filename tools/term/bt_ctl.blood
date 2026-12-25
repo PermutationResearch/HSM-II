@@ -337,6 +337,8 @@ priv fn bt_picture(mut app: BtApp, wi: u64, full: str, now_ns: u64) -> bool need
         app.wins[wi].model.dirty = true
         bt_step_present_window(mut app.wins[wi], now_ns.saturating_add(k * 16_000_000u64), true, true)
     }
+    // A frame that changed nothing draws nothing, and a new surface is empty.
+    let _ = app.wins[wi].sh.present_offscreen(mut app.wins[wi].scene, ui.engine.FrameKind.Relayout, false)
     let ok: bool = app.wins[wi].sh.screenshot(full)
     if kept is .Some(_) {
         let was: Option<ui.Window> = std.mem.replace(mut kept, .None)
