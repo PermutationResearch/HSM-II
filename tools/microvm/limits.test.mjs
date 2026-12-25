@@ -60,9 +60,10 @@ test("copies of a running machine go their own way, and it says what it uses", (
     [],
   );
   const m = JSON.parse(b.ok("metrics", "one", "--json"));
-  assert.equal(m.cpuCount, 2);
-  assert.ok(m.memTotal > 400 << 20 && m.memUsed > 0 && m.memUsed < m.memTotal);
-  assert.ok(m.diskTotal > 0 && m.cpuUsedPct >= 0 && m.cpuUsedPct <= 100);
+  const seen = JSON.stringify(m);
+  assert.equal(m.cpuCount, 2, seen);
+  assert.ok(m.memTotal > 400 << 20 && m.memUsed > 0 && m.memUsed < m.memTotal, seen);
+  assert.ok(m.diskTotal > 0 && m.cpuUsedPct >= 0 && m.cpuUsedPct <= 100, seen);
   b.ok("pause", "one");
   assert.match(b.vm("metrics", "one").err, /does not run/);
   assert.equal(states(b).one, "paused");

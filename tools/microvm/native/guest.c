@@ -1386,6 +1386,8 @@ static int metrics(void) {
   unsigned long total = meminfo(text, "MemTotal:"), free_now = meminfo(text, "MemAvailable:"), cache = meminfo(text, "Cached:");
   unsigned long disk[15] = {0};
   if (statfs("/", disk) || !disk[2]) statfs("/tmp", disk);
+  // Figures that could not be read are no answer, rather than zeros.
+  if (!cpus || !total || !free_now || !disk[2]) return 1;
   char out[512];
   int n = snprintf(out, sizeof out, "{\"cpuCount\":%lu,\"cpuUsedPct\":%lu.%lu,\"memTotal\":%lu,\"memUsed\":%lu,\"memCache\":%lu,\"diskTotal\":%lu,\"diskUsed\":%lu}\n",
     cpus, span ? busy * 100 / span : 0, span ? busy * 1000 / span % 10 : 0, total, total - free_now, cache, disk[2] * disk[1], (disk[2] - disk[3]) * disk[1]);
