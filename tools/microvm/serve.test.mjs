@@ -237,11 +237,14 @@ test(
     assert.equal(done.status, "error", JSON.stringify(done));
     assert.match(done.reason.message, /^the base image could not be made ready \(exit code \d+\)/);
 
+    // As E2B's TemplateWithBuilds: the sizes are told for each build, not for
+    // the template.
     const shown = await s.want(200, "GET", `/templates/${id}`);
     assert.deepEqual(
-      [shown.cpuCount, shown.memoryMB, shown.buildCount, shown.spawnCount],
-      [1, 192, 1, 0],
+      shown.builds.map((x) => [x.buildID, x.status, x.cpuCount, x.memoryMB]),
+      [[buildID, "error", 1, 192]],
     );
+    assert.equal(shown.spawnCount, 0);
     assert.ok((await s.want(200, "GET", "/templates")).some((x) => x.templateID === id));
     await s.want(200, "GET", `/templates/aliases/mine`);
     await s.want(200, "PATCH", "/v2/templates/mine", { public: true });
