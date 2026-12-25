@@ -44,7 +44,9 @@ This is the operator's login: a team's builds do not use it.
 A build asked of the server may bring its own, as E2B's `fromImageRegistry`: a
 name and password, AWS keys for ECR, or a Google service account's key. It is
 read once and not kept, and the image is fetched again for each such build and
-kept apart. `MICROVM_MIRROR=HOST` is asked first for Docker Hub's images that need
+kept apart. As vibemon's, the steps of such a build run as the user `user`, who
+has sudo, unless the SDK is older than 2.3.0; and a `fromTemplate` build that sets
+no start or ready command runs those of the template it is from. `MICROVM_MIRROR=HOST` is asked first for Docker Hub's images that need
 no login. ECR and Google were only tried against stand-ins of what they answer.
 
 A build starts one machine for each stage and keeps the disk after every step, so
@@ -234,7 +236,8 @@ A webhook gets each event as JSON, three times at most until it answers 2xx.
 without `=`, as E2B signs them.
 
 A volume is a folder under `MICROVM_HOME`. It has no size of its own: it can
-fill the disk it is on.
+fill the disk it is on. In the folder's name a capital is written `=d`, so that
+`Data` and `data` are two volumes on a Mac's disk too.
 
 ## The server and the web page
 

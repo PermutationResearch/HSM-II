@@ -412,17 +412,20 @@ priv fn octal(mode: str) -> bool {
 
 /// The recipe that a build request stands for. What a COPY step needs is
 /// unpacked into the build's context.
-priv fn recipe_of(ask: Start, context: str) -> str needs { Stay } fails { Wrong, Refused, std.sys.IoError } {
+priv fn recipe_of(ask: Start, context: str, old_sdk: bool) -> str needs { Stay } fails { Wrong, Refused, std.sys.IoError } {
     let from = if !ask.fromImage.is_empty() { ask.fromImage.clone() } else { parent_of(ask.fromTemplate)? }
     if std.text.contains(from, " ") { fail wrong("fromImage is not an image") }
     let out = "FROM ${one_line(from)?}\n"
-    // An image from a registry is made ready as vibemon makes it: its packages,
-    // its folders, and the user `user`, who is then the one of the template.
+    // An image from a registry is made ready as vibemon makes it: its packages
+    // and its folders. Then the user `user`, who is the one of the template; an
+    // SDK older than 2.3.0 has its steps run as root, and gets the user after.
     if !ask.fromImage.is_empty() && from_registry(from) {
         let install: Vec<str> = ["/bin/sh", "-c", PROVISION]
-        let user: Vec<str> = ["/bin/sh", "-c", AS_USER, "sh", "user", "true"]
-        out = "${out}RUN --user=root ${std.json.encode(install)}\nRUN --user=root ${std.json.encode(user)}\nUSER user\n"
+        out = "${out}RUN --user=root ${std.json.encode(install)}\n"
     }
+    let user: Vec<str> = ["/bin/sh", "-c", AS_USER, "sh", "user", "true"]
+    let as_user = "RUN --user=root ${std.json.encode(user)}\nUSER user\n"
+    if !old_sdk { out = "$out$as_user" }
     let steps = lowered(ask.steps.clone())?
     // Without a WORKDIR, a command starts in the home of its user.
     let moved = false
@@ -491,7 +494,23 @@ priv fn recipe_of(ask: Start, context: str) -> str needs { Stay } fails { Wrong,
             _ => {},
         }
     }
+    if old_sdk { out = "$out$as_user" }
     out
+}
+
+/// Whether the client is an E2B SDK older than 2.3.0, as its User-Agent says.
+priv fn before_2_3(agent: str) -> bool fails { Wrong } {
+    for token in std.text.split(agent, " ") {
+        for prefix in ["e2b-js-sdk/", "e2b-python-sdk/"] {
+            if !token.starts_with(prefix) { continue }
+            let version = token[prefix.len()..token.len()].clone()
+            let parts = std.text.split(version, ".")
+            let major = std.num.parse_u64(parts[0]) ?? fail wrong("invalid SDK version in User-Agent: $version")
+            let minor = std.num.parse_u64(parts.get(1u64) ?? "") ?? fail wrong("invalid SDK version in User-Agent: $version")
+            return major < 2u64 || (major == 2u64 && minor < 3u64)
+        }
+    }
+    false
 }
 
 /// The template that `fromTemplate` names, which has to have a build to start from.
@@ -540,7 +559,7 @@ fn unfinished() -> Vec<str> needs { Stay } {
     going
 }
 
-priv fn begin_build(s: Server, mut c: Conn, name: str, id: str) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+priv fn begin_build(s: Server, mut c: Conn, agent: str, name: str, id: str) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
     let ask: Start = read_json(mut c)?
     if ask.fromImage.is_empty() && ask.fromTemplate.is_empty() { fail wrong("must specify either fromImage or fromTemplate") }
     if !ask.fromImage.is_empty() && !ask.fromTemplate.is_empty() { fail wrong("cannot specify both fromImage and fromTemplate") }
@@ -565,11 +584,20 @@ priv fn begin_build(s: Server, mut c: Conn, name: str, id: str) -> Reply needs {
     if !there(context) { std.sys.Fs.create_dir_mode(context, 448)? }
     // The files of its steps may have been sent to another server.
     if !s.secret.is_empty() { for step in ask.steps { if good_hash(step.filesHash) && !there(upload_path(step.filesHash)) { fetch_upload(s, step.filesHash)? } } }
-    std.sys.Fs.write_atomic(std.path.join(dir, "Dockerfile"), std.bytes.of_str(recipe_of(ask, context)?))?
+    let old_sdk = before_2_3(agent)?
+    std.sys.Fs.write_atomic(std.path.join(dir, "Dockerfile"), std.bytes.of_str(recipe_of(ask, context, old_sdk)?))?
     supersede(name, id, b.tags.clone())?
     if ask.fromImageRegistry is .Some(auth) { note_private(std.path.join(dir, "registry.json"), std.json.encode(auth.clone()))? }
     b.start = ask.startCmd.clone()
     b.ready = ask.readyCmd.clone()
+    // With neither command, a template goes on with those of the one it is from.
+    if b.start.is_empty() && b.ready.is_empty() && !ask.fromTemplate.is_empty() {
+        let kept: Option<str> = try std.sys.Fs.read_text(std.path.join(named(images(), parent_of(ask.fromTemplate)?)?, "service.json"))
+        if kept is .Some(text) {
+            let made = try std.json.decode<Service>(text)
+            if made is .Ok(s) { b.start = s.start.clone(); b.ready = s.ready.clone() }
+        }
+    }
     b.fresh = ask.force
     b.status = "building"
     note_build(b)?
@@ -713,7 +741,7 @@ priv fn template_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Rep
     }
     if seg.len() >= 4 && seg[2] == "builds" {
         let id = seg[3].clone()
-        if seg.len() == 4 && post { return begin_build(s, mut c, name, id)? }
+        if seg.len() == 4 && post { return begin_build(s, mut c, r.header("user-agent"), name, id)? }
         if !template_names_all().contains(name) { fail missing("template '$name' not found") }
         let b = build_under(name, id)?
         let what = seg.get(4u64) ?? ""

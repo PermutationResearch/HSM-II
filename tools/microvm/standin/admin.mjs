@@ -612,6 +612,15 @@ await step("a volume's name, as vibemon takes it", async () => {
   assert.equal((await api("POST", "/volumes", user, { name: "Exact" })).status, 201);
   assert.equal((await api("GET", "/volumes/exact", user)).status, 404);
   assert.equal((await api("DELETE", "/volumes/Exact", user)).status, 204);
+  // Two that differ only in case are two volumes, on a Mac's disk too.
+  for (const name of ["Twin", "twin"])
+    assert.equal((await api("POST", "/volumes", user, { name })).status, 201, name);
+  const folders = execSync(`sudo ls ${process.env.MICROVM_HOME}/volumes`).toString().split("\n");
+  assert.ok(folders.includes("=twin") && folders.includes("twin"), folders.join());
+  const listed = (await api("GET", "/volumes", user)).json.map((v) => v.name);
+  assert.ok(listed.includes("Twin") && listed.includes("twin"), listed.join());
+  for (const name of ["Twin", "twin"])
+    assert.equal((await api("DELETE", `/volumes/${name}`, user)).status, 204, name);
 });
 await step("a volume's token, which holds for a day", async () => {
   await api("POST", "/volumes", user, { name: "tok" });
@@ -1719,10 +1728,11 @@ await step("build steps through the API run as vibemon runs them", async () => {
     // A value is filled in from what was set before its step, not beside it.
     { type: "ENV", args: ["B", "$A-y", "D", "<$B>"] },
     { type: "ARG", args: ["C", ""] },
-    run('test "$B" = x-y && test "$D" = "<>" && test -z "$C" && test "$(id -un)" = root'),
+    // As the user `user`, whom every build has, as vibemon's.
+    run('test "$B" = x-y && test "$D" = "<>" && test -z "$C" && test "$(id -un)" = user'),
     run('test "$(id -un)" = nobody', "nobody"),
     // The user of one step does not stay for the next.
-    run('test "$(id -un)" = root'),
+    run('test "$(id -un)" = user'),
     { type: "USER", args: ["stepper", "true"] },
     run('test "$(id -un)" = stepper && sudo -n true'),
     // Without a WORKDIR, a command and a file are in the home of the user.
@@ -1865,6 +1875,62 @@ await step("two builds at once, their log, and cancelling", async () => {
     ["error", "The build was cancelled by an administrator."],
   );
 });
+await step(
+  "a build goes on with its parent's commands, and an old SDK builds as root",
+  async () => {
+    const parent = await build("served", [], {
+      startCmd: "touch /var/tmp/served",
+      readyCmd: "true",
+    });
+    assert.equal((await ends(parent)).status, "ready");
+    const whoami = [{ type: "RUN", args: ["id -un >/var/tmp/who"] }];
+    for (const [name, agent, from, who] of [
+      ["child", "e2b-js-sdk/2.4.0", { fromTemplate: "served" }, "user"],
+      ["older", "e2b-python-sdk/2.2.9", { fromImage: "base" }, "root"],
+    ]) {
+      execSync("sudo rm -f /var/tmp/served /var/tmp/who");
+      const { json } = await api("POST", "/v3/templates", user, { name });
+      const at = `/templates/${name}/builds/${json.buildID}`;
+      const headers = { ...user, "user-agent": agent };
+      const body = { ...from, steps: whoami, force: true };
+      const started = await api("POST", `/v2${at}`, headers, body);
+      assert.equal(started.status, 202, started.text);
+      const end = await ends(at);
+      assert.equal(end.status, "ready", JSON.stringify(end));
+      assert.equal(execSync("cat /var/tmp/who").toString().trim(), who);
+      // Neither command was set, so the parent's ran again.
+      if (from.fromTemplate) execSync("test -e /var/tmp/served");
+    }
+  },
+  60_000,
+);
+
+await step("an archive unpacks with its attributes, times and hidden files", async () => {
+  // Made with GNU tar, as layers are: an attribute in a pax header, a folder
+  // older than what is in it, and a file that hides what was in a folder.
+  const work = "/var/tmp/unpack";
+  execSync(
+    `sudo rm -rf ${work} && mkdir -p ${work}/context ${work}/tree/kept ${work}/tree/emptied ${work}/to/emptied/old ${work}/to/kept &&
+     cd ${work}/tree && echo new >kept/new && echo new >emptied/new && : >emptied/.wh..wh..opq && : >kept/.wh.gone &&
+     echo old >${work}/to/emptied/old/file && echo old >${work}/to/kept/gone && echo old >${work}/to/kept/stays &&
+     setfattr -n user.made -v here kept/new && touch -d @1000000000 kept emptied &&
+     tar --xattrs --format=posix --sort=name -cf ${work}/context/layer.tar kept emptied`,
+  );
+  writeFileSync(`/tmp/sdk/Recipe`, `FROM base\nADD layer.tar ${work}/to/\n`);
+  execSync(`sudo cp /tmp/sdk/Recipe ${work}/context/Dockerfile`);
+  execSync(
+    `sudo env MICROVM_HOME=${process.env.MICROVM_HOME} MV_GUEST=${process.env.MV_GUEST} MICROVM_KERNEL=/bin/true ${process.env.MICROVM_BIN} build ${work}/context --as unpacked`,
+  );
+  const said = (command) => execSync(`sudo ${command}`).toString().trim();
+  assert.equal(
+    said(`find ${work}/to -type f | sort`),
+    [`${work}/to/emptied/new`, `${work}/to/kept/new`, `${work}/to/kept/stays`].join("\n"),
+  );
+  assert.equal(said(`getfattr --only-values -n user.made ${work}/to/kept/new`), "here");
+  assert.equal(said(`stat -c %Y ${work}/to/kept ${work}/to/emptied`), "1000000000\n1000000000");
+  cli("images", "--remove", "unpacked");
+});
+
 await step("a deleted template leaves nothing, and old steps go", async () => {
   const left = (what) =>
     execSync(`sudo sh -c 'ls ${process.env.MICROVM_HOME}/${what} 2>/dev/null | wc -l'`, {
@@ -2445,10 +2511,7 @@ await step(
     assert.match(await store.run("images"), /shared-one/);
     // Half a pair of keys is a mistake, not a reason to look elsewhere.
     await assert.rejects(publish({ AWS_ACCESS_KEY_ID: "ASIAFAKE" }), /set together/);
-    await assert.rejects(
-      publish({ AWS_EC2_METADATA_DISABLED: "true" }),
-      /metadata is turned off/,
-    );
+    await assert.rejects(publish({ AWS_EC2_METADATA_DISABLED: "true" }), /metadata is turned off/);
     // Keys are not asked of another machine without TLS.
     await assert.rejects(
       publish({ AWS_CONTAINER_CREDENTIALS_FULL_URI: "http://192.0.2.1/keys" }),
