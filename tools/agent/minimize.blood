@@ -131,6 +131,28 @@ priv fn Shop.outlined(s: Shop, command: str, text: str, only: [str], except: [st
     .Some(out)
 }
 
+/// `shellMinimizer.settingsPath`: the person's own filters, a JSON file
+/// `{"programs":{"NAME":{"drop":["PATTERN"]}}}`. Lines of that program's output
+/// that fit a pattern are left out.
+priv fn own_filtered(command: str, text: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    let path = knob_word("", "shellMinimizer", "settingsPath", "")
+    if path.is_empty() { return .None }
+    if path.starts_with("~/") { path = std.path.join(std.sys.Env.var("HOME") ?? "", path[2..path.len()].clone()) }
+    let file = std.json.Value.parse(std.sys.Fs.read_text(path) ?? "") ?? return .None
+    let (name, _) = program_of(command)
+    let wanted: Vec<regex.Matcher> = []
+    for p in parts_of(dig(file, ["programs", name, "drop"])) { if matcher_of((p.as_str() ?? "").clone()) is .Some(m) { wanted.push(m) } }
+    if wanted.is_empty() { return .None }
+    let out: Vec<str> = []
+    let left: u64 = 0
+    for line in std.text.split(text, "\n") {
+        let gone = false
+        for m in wanted { if regex.is_match(m, line.clone()) { gone = true } }
+        if gone { left += 1 } else { out.push(line.clone()) }
+    }
+    if left == 0 { .None } else { .Some("${std.text.join(out, "\n")}[$left lines left out by your filters]") }
+}
+
 /// The output as the model gets it, with the whole of it in a file when some
 /// was left out.
 pub fn Shop.minimal(s: Shop, command: str, text: str) -> str needs { Machine } fails { Failed } {
@@ -141,7 +163,10 @@ pub fn Shop.minimal(s: Shop, command: str, text: str) -> str needs { Machine } f
     if knob(s.root, "shellMinimizer", "except") is .Some(v) { for x in parts_of(v) { except.push(x.as_str() ?? "") } }
     let short: str = match s.outlined(command, text, only, except) {
         .Some(outline) => outline,
-        .None => { let .Some((_, filtered)) = minimized(command, text, only, except) else { return text.clone() }; filtered },
+        .None => match own_filtered(command, text) {
+            .Some(filtered) => filtered,
+            .None => { let .Some((_, filtered)) = minimized(command, text, only, except) else { return text.clone() }; filtered },
+        },
     }
     let path = std.path.join(s.scratch, "raw-${std.sys.Clock.wall().ns}.txt")
     try { std.sys.Fs.write_atomic(path, text)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $path: ${kind.message()}" } }

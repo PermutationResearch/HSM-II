@@ -1145,3 +1145,17 @@ test("shellMinimizer.sourceOutlineLevel: cat of a long source file is outlined",
   );
   assert.match(strong.said[0], /function g\(\) \{\n… \[lines 2-2\]/);
 });
+
+test("shellMinimizer.settingsPath: the person's own filters", async (t) => {
+  const { said } = await run(
+    t,
+    [["bash", { command: "printf 'noise 1\\nkeep\\nnoise 2\\n'" }]],
+    undefined,
+    (l) => {
+      const file = join(l.root, "filters.json");
+      writeFileSync(file, JSON.stringify({ programs: { printf: { drop: ["^noise"] } } }));
+      config(l, { shellMinimizer: { settingsPath: file } });
+    },
+  );
+  assert.match(said[0], /^keep\n\[2 lines left out by your filters\]\n\[raw output: .+\]/);
+});
