@@ -379,7 +379,7 @@ test("the relay's browser is the named one, and a missing one is said so", async
   };
   assert.match(install("chromium"), /In Chromium: chrome:\/\/extensions/);
   assert.match(install("edge"), /names edge, which is not installed/);
-  assert.match(install("netscape"), /auto, chrome, chromium, edge or brave/);
+  assert.match(install("netscape"), /auto, chrome, chrome-beta, .*edge, brave or helium/);
 });
 
 /** Chrome's other channels and Helium: the program's name, and the Mac app's. */
