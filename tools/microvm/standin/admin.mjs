@@ -1510,9 +1510,11 @@ await step("private registries: a password, Amazon, Google, and a mirror", async
   const seen = [];
   const sha = (b) => "sha256:" + createHash("sha256").update(b).digest("hex");
   const config = Buffer.from("{}");
-  const manifest = Buffer.from(
+  const plain = Buffer.from(
     JSON.stringify({ config: { digest: sha(config), size: config.length }, layers: [] }),
   );
+  let manifest = plain;
+  let full = false;
   const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
   let login = "";
   const registry = createServer((q, a) => {
@@ -1520,6 +1522,7 @@ await step("private registries: a password, Amazon, Google, and a mirror", async
     q.on("data", (d) => (body += d));
     q.on("end", () => {
       seen.push({ url: q.url, headers: q.headers, body });
+      if (full) return a.writeHead(429, { "Retry-After": "3600" }).end("too many");
       if (q.url === "/ecr") {
         const token = Buffer.from("AWS:from-ecr").toString("base64");
         return a.end(JSON.stringify({ authorizationData: [{ authorizationToken: token }] }));
@@ -1608,6 +1611,20 @@ await step("private registries: a password, Amazon, Google, and a mirror", async
     ),
   );
   assert.equal(JSON.parse(Buffer.from(jwt[1], "base64url")).iss, "builder@project.test");
+
+  // A layer of a kind that cannot be unpacked, and a registry that is full.
+  login = "";
+  manifest = Buffer.from(
+    JSON.stringify({
+      config: { digest: sha(config), size: config.length },
+      layers: [{ mediaType: "application/x-nonsense", digest: sha(config), size: 2 }],
+    }),
+  );
+  assert.match(await pulls(image), /unsupported layer media type application\/x-nonsense/);
+  full = true;
+  assert.match(await pulls(image), /registry rate limit exceeded \(HTTP 429\).*too many/);
+  full = false;
+  manifest = plain;
 
   // Docker Hub's images are asked of the mirror first.
   login = "";

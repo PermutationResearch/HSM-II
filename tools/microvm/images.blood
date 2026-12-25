@@ -133,7 +133,7 @@ priv fn fetch_one(url: str, header: str, accept: str, to: str, about: str) -> u6
     let held = outward(url)?
     let cmd = std.sys.command("/usr/bin/curl")
     let local = url.starts_with("http://")
-    for a in ["-sSg", "--retry", "3", "--proto", if local { "=http" } else { "=https" }, "-K", "-", "-D", about.clone(), "-o", to.clone(), "-w", "%{http_code}", "-H", "Accept: $accept"] { std.sys.arg(mut cmd, a) }
+    for a in ["-sSg", "--retry", "5", "--retry-max-time", "60", "--proto", if local { "=http" } else { "=https" }, "-K", "-", "-D", about.clone(), "-o", to.clone(), "-w", "%{http_code}", "-H", "Accept: $accept"] { std.sys.arg(mut cmd, a) }
     for a in held { std.sys.arg(mut cmd, a) }
     std.sys.arg(mut cmd, url.clone())
     let ran: Option<std.sys.Output> = try with_input(cmd, if header.is_empty() { "" } else { "header = \"Authorization: $header\"\n" })
@@ -180,13 +180,19 @@ priv fn get(mut r: Registry, what: str, accept: str, to: str) needs { Stay } fai
         let realm = part_of(ask, "realm")
         if std.text.contains(std.text.lower(ask), "bearer") && (realm.starts_with("https://") || scheme == "http") && !std.text.contains(realm, " ") {
             let into = std.path.join(r.work, "token")
-            let went = fetch("$realm?service=${part_of(ask, "service")}&scope=repository:${r.at.path}:pull", if login.is_empty() { "" } else { "Basic $login" }, "application/json", into, about)?
+            let asked = part_of(ask, "scope")
+            let scope = if asked.is_empty() { "repository:${r.at.path}:pull" } else { uri_part(asked, false) }
+            let went = fetch("$realm${if std.text.contains(realm, "?") { "&" } else { "?" }}service=${uri_part(part_of(ask, "service"), false)}&scope=$scope", if login.is_empty() { "" } else { "Basic $login" }, "application/json", into, about)?
             if went != 200 { fail Refused { why: "${r.at.host} gives no leave to read ${r.at.path} (status $went)" } }
             let t = std.json.decode<Token>(std.sys.Fs.read_text(into) ?? "") ?? Token {}
             std.sys.Fs.remove(into)?
             r.leave = "Bearer ${if t.token.is_empty() { t.access_token } else { t.token }}"
         } else if !login.is_empty() { r.leave = "Basic $login" }
         return get(mut r, what, accept, to)?
+    }
+    if code == 429 {
+        let said = std.text.trim(std.sys.Fs.read_text(to) ?? "").clone()
+        fail Refused { why: "registry rate limit exceeded (HTTP 429) for $url: ${if said.len() > 512u64 { "" } else { said }}. Configure registry credentials or a pull-through mirror (MICROVM_MIRROR) to raise the limit" }
     }
     if code != 200 { fail Refused { why: if code == 404 || code == 401 { "${r.at.host} has no ${r.at.path} ($what) that can be read" } else { "${r.at.host} answers with status $code" } } }
 }
@@ -202,6 +208,9 @@ priv fn get_exactly(mut r: Registry, what: str, digest: str, accept: str, to: st
     hash_into(mut h, to)?
     if "sha256:${hex_end(h)}" != digest { fail Refused { why: "what ${r.at.host} sent for $digest is something else" } }
 }
+
+/// The layers that can be unpacked, as vibemon lists them.
+priv const LAYERS: str = "application/vnd.docker.image.rootfs.diff.tar.gzip application/vnd.docker.image.rootfs.foreign.diff.tar.gzip application/vnd.oci.image.layer.v1.tar application/vnd.oci.image.layer.v1.tar+gzip application/vnd.oci.image.layer.v1.tar+zstd application/vnd.oci.image.layer.nondistributable.v1.tar+gzip"
 
 priv const MANIFESTS: str = "application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json"
 
@@ -252,6 +261,7 @@ pub fn pull(text: str, name: str, size: u64, me: str, auth: str) needs { Stay, s
         m = std.json.decode<Manifest>(std.sys.Fs.read_text(file) ?? "") ?? fail Refused { why: "${at.host} sent no list of layers" }
     }
     if m.config.digest.is_empty() { fail Refused { why: "$text is not an image" } }
+    for l in m.layers { if !l.mediaType.is_empty() && !std.text.split(LAYERS, " ").contains(l.mediaType) { fail Refused { why: "unsupported layer media type ${l.mediaType}" } } }
     let about = std.path.join(work, "config")
     get_exactly(mut r, "blobs", m.config.digest, "*/*", about)?
     let s = std.json.decode<Settings>(std.sys.Fs.read_text(about) ?? "") ?? fail Refused { why: "the settings of $text cannot be read" }
