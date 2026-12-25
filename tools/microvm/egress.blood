@@ -21,6 +21,12 @@ priv const MOST_ASKED: u64 = 65_536
 priv const MOST_RULED: u64 = 8_388_608
 priv const WAYS: u64 = 100
 
+/// UDP to one address, or pings of it (port 0), for a program in the machine.
+priv struct Loose { id: u64, fd: i32, ip: u32, port: u16, used_ns: i64 }
+
+/// One that has been still this long is closed; the next packet opens another.
+priv const LOOSE_NS: i64 = 60_000_000_000
+
 priv fn piece(kind: u8, id: u64, body: [u8]) -> Vec<u8> {
     let out: Vec<u8> = [kind, (id & 255).to_u8(), ((id >> 8) & 255).to_u8(), (body.len() & 255).to_u8(), ((body.len() >> 8) & 255).to_u8()]
     out.push_bytes(body)
@@ -380,6 +386,41 @@ priv fn routed(dir: str, me: str, ip: u32, port: u16, names: std.Map<str, Vec<st
     dial_at(dir, p, host, ip, port)
 }
 
+/// A socket for datagrams to one address, or -1. For pings it is the kind a
+/// program needs no rights for.
+priv fn datagrams_to(ping: bool, ip: u32, port: u16) -> i32 needs { std.os.Libc, std.sys.Net } {
+    // AF_INET, SOCK_DGRAM, then IPPROTO_ICMP or IPPROTO_UDP.
+    let made = try std.os.Libc.socket(2i32, 2i32, if ping { 1i32 } else { 17i32 })
+    let .Ok(raw) = made else { return -1i32 }
+    let fd: std.os.Fd = std.os.from_raw(raw)
+    let joined = try std.os.connect_fd(fd, std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(ip), port))
+    let held = std.os.into_raw(move fd)
+    if joined is .Err(_) { close_raw(held); return -1i32 }
+    held
+}
+
+/// A datagram or a ping from the machine. What the rules do not allow is
+/// dropped without a word, as vibemon's filter drops it: they are by address
+/// here, as a datagram names none.
+priv fn send_loose(dir: str, mut loose: Vec<Loose>, ping: bool, id: u64, body: [u8]) needs { Out } {
+    let head: u64 = if ping { 4u64 } else { 6u64 }
+    if body.len() < head { return }
+    let ip = (body[0].to_u32() << 24u32) | (body[1].to_u32() << 16u32) | (body[2].to_u32() << 8u32) | body[3].to_u32()
+    let port = if ping { 0u16 } else { (body[4].to_u16() << 8u16) | body[5].to_u16() }
+    if !may_go(policy_in(dir), "", ip) { return }
+    let now = std.sys.Clock.wall().ns
+    let at = loose.len()
+    for i in 0..loose.len() { if loose[i].id == id { at = i } }
+    if at == loose.len() {
+        loose.push(Loose { id, fd: datagrams_to(ping, ip, port), ip, port, used_ns: now })
+    } else if loose[at].ip != ip || loose[at].port != port || loose[at].fd < 0i32 {
+        close_raw(loose[at].fd)
+        loose[at] = Loose { id, fd: datagrams_to(ping, ip, port), ip, port, used_ns: now }
+    }
+    loose[at].used_ns = now
+    if loose[at].fd >= 0i32 { let _ = send_raw(loose[at].fd, body[head..body.len()]) }
+}
+
 /// Runs beside a machine with network rules until the machine stops.
 pub fn egress(name: str, me: str) needs { Out } fails { Refused, std.sys.IoError } {
     let dir = named(machines(), name)?
@@ -399,6 +440,7 @@ pub fn egress(name: str, me: str) needs { Out } fails { Refused, std.sys.IoError
     // What the machine is still to get.
     let back = std.bytes.Bytes.new()
     let ways: Vec<Way> = []
+    let loose: Vec<Loose> = []
     // The names that were looked up, by address.
     let names: std.Map<str, Vec<str>> = std.Map.new()
     while !cmd.over {
@@ -408,7 +450,8 @@ pub fn egress(name: str, me: str) needs { Out } fails { Refused, std.sys.IoError
             let id = h[1].to_u64() | (h[2].to_u64() << 8)
             let n = h[3].to_u64() | (h[4].to_u64() << 8)
             if came.len() < 5u64 + n { break }
-            heard(dir, me, mut ways, mut back, mut names, h[0], id, came.view_of()[5u64..5u64 + n])
+            if h[0] == 117u8 || h[0] == 105u8 { send_loose(dir, mut loose, h[0] == 105u8, id, came.view_of()[5u64..5u64 + n]) }
+            else { heard(dir, me, mut ways, mut back, mut names, h[0], id, came.view_of()[5u64..5u64 + n]) }
             came.consume(5u64 + n)
         }
         while !back.is_empty() && cmd.ahead < AHEAD - 65_536 {
@@ -424,6 +467,11 @@ pub fn egress(name: str, me: str) needs { Out } fails { Refused, std.sys.IoError
         let fds: Vec<i32> = [cmd.line]
         let wants: Vec<u8> = [TO_READ]
         for w in ways { fds.push(w.out); wants.push(if read_out { TO_READ } else { 0u8 }) }
+        let still = std.sys.Clock.wall().ns - LOOSE_NS
+        let live: Vec<Loose> = []
+        for l in loose { if l.used_ns > still && l.fd >= 0i32 { live.push(l.clone()) } else { close_raw(l.fd) } }
+        loose = live
+        for l in loose { fds.push(l.fd); wants.push(if read_out { TO_READ } else { 0u8 }) }
         let ready = wait(fds.view_of(), wants.view_of(), 1000i32)
         if (ready[0] & TO_READ) != 0u8 && !hear(cmd.line, mut cmd.box) && cmd.box.at >= cmd.box.held.len() { break }
         for i in 0..ways.len() {
@@ -434,12 +482,25 @@ pub fn egress(name: str, me: str) needs { Out } fails { Refused, std.sys.IoError
                 ways[i].over = true
             } else { back.push_bytes(piece(100u8, ways[i].id, got.view_of()).view_of()) }
         }
+        let first_loose = fds.len() - loose.len()
+        for i in 0..loose.len() {
+            if (ready[first_loose + i] & TO_READ) == 0u8 { continue }
+            let got = recv_raw(loose[i].fd)
+            // A refusal, such as a port nobody has, ends it.
+            if got.is_empty() { close_raw(loose[i].fd); loose[i].fd = -1i32; continue }
+            loose[i].used_ns = std.sys.Clock.wall().ns
+            // A Mac hands a ping's answer over with its IP header.
+            let from: u64 = if loose[i].port == 0u16 && (got[0] >> 4u8) == 4u8 { (got[0] & 15u8).to_u64() * 4u64 } else { 0u64 }
+            back.push_bytes(piece(if loose[i].port == 0u16 { 105u8 } else { 117u8 }, loose[i].id, got.view_of()[from..got.len()]).view_of())
+        }
     }
     for w in ways { close_raw(w.out) }
+    for l in loose { close_raw(l.fd) }
 }
 
 /// One piece from the machine: `o` a new connection, `d` bytes, `c` its end,
-/// `t` a connection made by the routes, `q` a name lookup.
+/// `t` a connection made by the routes, `q` a name lookup. `u` (UDP) and `i`
+/// (a ping) go to send_loose.
 priv fn heard(dir: str, me: str, mut ways: Vec<Way>, mut back: std.bytes.Bytes, mut names: std.Map<str, Vec<str>>, kind: u8, id: u64, body: [u8]) needs { Out } {
     if kind == 113u8 {
         let answer = lookup(policy_in(dir), body, mut names)

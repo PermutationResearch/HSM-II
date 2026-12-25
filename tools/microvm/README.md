@@ -270,7 +270,8 @@ process on the Mac decides about each connection. Programs that read
 routes lead to a `tun` device in the machine (`198.18.0.1`), which gives their
 TCP connections to the same process and has their names looked up on the Mac.
 
-- the Mac, its network and other private addresses are always shut;
+- the Mac, its network and other private addresses are shut, but for the blocks
+  the operator names in `MICROVM_EGRESS_INTERNAL_ALLOW=CIDR,...`;
 - `allowOut` (addresses, blocks, names, `*.name`) goes before `denyOut`
   (addresses and blocks);
 - names in `allowOut` need `denyOut` to hold `0.0.0.0/0`, and what is written
@@ -284,9 +285,16 @@ What this enforces: root in a sandbox cannot get round it, as there is no other
 way out; a sandbox reaches neither the Mac nor its local network, and builds and
 their start commands run through the server are held the same way.
 
-What does not work, with or without the proxy variables: UDP other than name
-lookups (no QUIC, NTP or VPN), ping, IPv6, and lookups other than for IPv4
-addresses (no MX, SRV or TXT). Without the proxy variables, also: a refused
+UDP and pings (ICMP echo) go out and come back the same way. They are held to
+the address blocks of `allowOut` and `denyOut` (a datagram names no host, so a
+name opens nothing to it), and what is not allowed is dropped. A datagram has at
+most 32 KiB, and 128 exchanges are kept at once; one that has been still for a
+minute starts anew. The Mac sends pings through the socket that needs no rights.
+
+What does not work, with or without the proxy variables: other ICMP, such as
+what `traceroute` waits for; IPv6, which vibemon drops too in a sandbox with
+rules; and lookups other than for IPv4 addresses (no MX, SRV or TXT). Without
+the proxy variables, also: a refused
 connection is closed rather than told why; header rules hold for HTTPS on port
 443 only; a name is allowed only if it was looked up inside the sandbox; when
 all is shut by `denyOut`, only the names in `allowOut` are looked up, so a name
