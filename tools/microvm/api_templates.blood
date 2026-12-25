@@ -8,7 +8,7 @@ priv struct NewTemplate { name: str = "", alias: str = "", cpuCount: Option<i64>
 priv struct Announced { templateID: str, buildID: str, @std.Json(rename: "public") isPublic: bool = false, names: Vec<str>, tags: Vec<str>, aliases: Vec<str> }
 
 @derive(std.Json)
-priv struct Step { r#type: str = "", args: Vec<str> = [], filesHash: str = "" }
+priv struct Step { r#type: str = "", args: Vec<str> = [], filesHash: str = "", force: bool = false }
 
 @derive(std.Json)
 priv struct Start { fromImage: str = "", fromTemplate: str = "", steps: Vec<Step> = [], startCmd: str = "", readyCmd: str = "", force: bool = false, fromImageRegistry: Option<std.json.Value> = .None }
@@ -86,8 +86,9 @@ priv struct TagShown { tag: str, buildID: str, createdAt: str }
 
 /// `TEAM/NAME`, and the bare name for the operator's.
 priv fn full_name(t: Template, name: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    let alias = if t.alias.is_empty() { name.clone() } else { t.alias.clone() }
     // What the operator made by hand has no builds and goes by its bare name.
-    if t.team.is_empty() && t.builds.is_empty() { name.clone() } else { "${team_of(t.team).name}/$name" }
+    if t.team.is_empty() && t.builds.is_empty() { alias } else { "${team_of(t.team).name}/$alias" }
 }
 
 priv fn disk_mb(name: str) -> u64 needs { std.sys.Fs, std.sys.Env } {
@@ -134,7 +135,7 @@ priv fn shown(name: str) -> Shown needs { Stay } {
     let build = if !ready.is_empty() { ready } else if !last.is_empty() { last } else { NO_BUILD.clone() }
     Shown {
         templateID: template_id(name), buildID: build, cpuCount: cpus_of(t.clone()), memoryMB: memory_of(t.clone()),
-        diskSizeMB: disk_mb(name), isPublic: t.isPublic, aliases: [name.clone()], names: [full_name(t.clone(), name)],
+        diskSizeMB: disk_mb(name), isPublic: t.isPublic, aliases: [alias_of(name)], names: [full_name(t.clone(), name)],
         createdAt: t.createdAt.clone(), updatedAt: t.updatedAt.clone(),
         lastSpawnedAt: if t.lastSpawnedAt.is_empty() { .None } else { .Some(t.lastSpawnedAt.clone()) },
         spawnCount: t.spawnCount, buildCount: t.builds.len(), buildStatus: status,
@@ -164,7 +165,7 @@ priv fn template_detail(r: Request, name: str) -> Reply needs { Serving } fails 
     let part = paged(r, mut all, { b => "${b.createdAt}__${b.buildID}" }, 100u64, 100u64, true)?
     let builds = try std.json.decode<Vec<BuildShown>>(part.body.clone())
     let detail = Detailed {
-        templateID: template_id(name), isPublic: t.isPublic, aliases: [name.clone()], names: [full_name(t.clone(), name)],
+        templateID: template_id(name), isPublic: t.isPublic, aliases: [alias_of(name)], names: [full_name(t.clone(), name)],
         createdAt: t.createdAt.clone(), updatedAt: t.updatedAt.clone(),
         lastSpawnedAt: if t.lastSpawnedAt.is_empty() { .None } else { .Some(t.lastSpawnedAt.clone()) },
         spawnCount: t.spawnCount, builds: match builds { .Ok(v) => v.clone(), .Err(_) => [] },
@@ -222,9 +223,12 @@ priv fn checked_name(raw: str) -> str fails { Wrong } {
     whole
 }
 
-priv fn bare_name(text: str) -> str {
+priv fn bare_name(text: str) -> str needs { Stay } {
     let p = std.text.split_once(text, ":") ?? std.text.Pair { before: text.clone(), after: "" }
-    if good_name(p.before) { p.before.clone() } else { name_from(p.before) }
+    // `TEAM/NAME` is the team's own NAME when TEAM is the team in use.
+    let q = std.text.split_once(p.before, "/") ?? std.text.Pair { before: "", after: p.before.clone() }
+    let name = if q.before == team_of(current_team()).name { q.after.clone() } else { p.before.clone() }
+    if good_name(name) { name } else { name_from(name) }
 }
 
 priv fn announce(mut c: Conn) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
@@ -239,7 +243,8 @@ priv fn announce(mut c: Conn) -> Reply needs { Serving } fails { Wrong, Refused,
     let q = std.text.split_once(p.before, "/") ?? std.text.Pair { before: "", after: p.before.clone() }
     let own = team_of(current_team()).name
     if p.before.contains("/") && q.before != own { fail wrong("Namespace '${q.before}' does not match the team namespace '$own'") }
-    let name = bare_name(q.after)
+    let alias = bare_name(q.after)
+    let name = new_key(alias)
     let tags: Vec<str> = []
     if !p.after.is_empty() { tags.push(p.after.clone()) }
     for raw in ask.tags {
@@ -247,7 +252,8 @@ priv fn announce(mut c: Conn) -> Reply needs { Serving } fails { Wrong, Refused,
         if !tags.contains(tag) { tags.push(tag.clone()) }
     }
     if tags.is_empty() { tags.push("default") }
-    if template_names_all().contains(name) && !may_change(name) { fail Wrong { status: 409u16, why: "Alias '$name' is already used" } }
+    // Another team's namesake is kept apart; what is left is the operator's own.
+    if template_names_all().contains(name) && !may_change(name) { fail Wrong { status: 409u16, why: "Alias '$alias' is already used" } }
     let fresh = !template_names_all().contains(name)
     let held = hold_template(name)?
     defer { release_shared(held) }
@@ -258,6 +264,7 @@ priv fn announce(mut c: Conn) -> Reply needs { Serving } fails { Wrong, Refused,
     if t.createdAt.is_empty() {
         t.createdAt = time_text()
         t.team = current_team()
+        if name != alias { t.alias = alias.clone() }
     }
     t.updatedAt = time_text()
     size_template(mut t, ask.cpuCount, ask.memoryMB)?
@@ -272,7 +279,7 @@ priv fn announce(mut c: Conn) -> Reply needs { Serving } fails { Wrong, Refused,
     let full = full_name(t.clone(), name)
     let public = t.isPublic
     note_template(held, t)?
-    json_reply(202u16, Announced { templateID: template_id(name), buildID: id, isPublic: public, names: [full], tags, aliases: [name.clone()] })
+    json_reply(202u16, Announced { templateID: template_id(name), buildID: id, isPublic: public, names: [full], tags, aliases: [alias] })
 }
 
 /// The size of a template's machines, as vibemon takes it: 2 CPUs and 1024 MiB
@@ -410,7 +417,7 @@ priv fn lowered(steps: Vec<Step>) -> Vec<Step> fails { Wrong } {
         if kind == "COPY" && !mode.is_empty() && !octal(mode) { fail wrong("$at: invalid mode '$mode'") }
         if !step.filesHash.is_empty() && !good_hash(step.filesHash) { fail wrong("$at: Invalid files hash") }
         if kind == "COPY" && step.filesHash.is_empty() { fail wrong("$at: filesHash is required") }
-        out.push(Step { r#type: kind, args: a, filesHash: step.filesHash.clone() })
+        out.push(Step { r#type: kind, args: a, filesHash: step.filesHash.clone(), force: step.force })
     }
     out
 }
@@ -422,12 +429,24 @@ priv fn octal(mode: str) -> bool {
 
 /// The recipe that a build request stands for. What a COPY step needs is
 /// unpacked into the build's context.
-priv fn recipe_of(ask: Start, context: str) -> (str, Vec<str>) needs { Stay } fails { Wrong, Refused, std.sys.IoError } {
+priv fn recipe_of(ask: Start, context: str, old_sdk: bool) -> (str, Vec<str>) needs { Stay } fails { Wrong, Refused, std.sys.IoError } {
     let from = if !ask.fromImage.is_empty() { ask.fromImage.clone() } else { parent_of(ask.fromTemplate)? }
     if std.text.contains(from, " ") { fail wrong("fromImage is not an image") }
     let out = "FROM ${one_line(from)?}\n"
-    // The step that each line of the recipe is from.
-    let labels: Vec<str> = ["base"]
+    // An image from a registry is made ready as vibemon makes it: its packages
+    // and its folders. Then the user `user`, who is the one of the template; an
+    // SDK older than 2.3.0 has its steps run as root, and gets the user after.
+    if !ask.fromImage.is_empty() && from_registry(from) {
+        let install: Vec<str> = ["/bin/sh", "-c", PROVISION]
+        out = "${out}RUN --user=root ${std.json.encode(install)}\n"
+    }
+    let user: Vec<str> = ["/bin/sh", "-c", AS_USER, "sh", "user", "true"]
+    let as_user = "RUN --user=root ${std.json.encode(user)}\nUSER user\n"
+    if !old_sdk { out = "$out$as_user" }
+    // The step that each line of the recipe is from; what comes before the
+    // first is the base's.
+    let labels: Vec<str> = []
+    for c in std.bytes.of_str(out) { if c == 10u8 { labels.push("base") } }
     let steps = lowered(ask.steps.clone())?
     // Without a WORKDIR, a command starts in the home of its user.
     let moved = false
@@ -436,6 +455,8 @@ priv fn recipe_of(ask: Start, context: str) -> (str, Vec<str>) needs { Stay } fa
         let a = step.args.clone()
         let first = a.get(0u64) ?? ""
         let before = out.len()
+        // A step that skips the cache, and with it every step after it.
+        if step.force { out = "${out}FRESH\n" }
         match step.r#type {
             "RUN" => {
                 // In the user's login shell, and as the user named for this step alone.
@@ -498,7 +519,27 @@ priv fn recipe_of(ask: Start, context: str) -> (str, Vec<str>) needs { Stay } fa
         }
         for c in std.bytes.of_str(out[before..out.len()]) { if c == 10u8 { labels.push("${i + 1u64}") } }
     }
+    if old_sdk {
+        out = "$out$as_user"
+        labels.push("base")
+        labels.push("base")
+    }
     (out, labels)
+}
+
+/// Whether the client is an E2B SDK older than 2.3.0, as its User-Agent says.
+priv fn before_2_3(agent: str) -> bool fails { Wrong } {
+    for token in std.text.split(agent, " ") {
+        for prefix in ["e2b-js-sdk/", "e2b-python-sdk/"] {
+            if !token.starts_with(prefix) { continue }
+            let version = token[prefix.len()..token.len()].clone()
+            let parts = std.text.split(version, ".")
+            let major = std.num.parse_u64(parts[0]) ?? fail wrong("invalid SDK version in User-Agent: $version")
+            let minor = std.num.parse_u64(parts.get(1u64) ?? "") ?? fail wrong("invalid SDK version in User-Agent: $version")
+            return major < 2u64 || (major == 2u64 && minor < 3u64)
+        }
+    }
+    false
 }
 
 /// The template that `fromTemplate` names, which has to have a build to start from.
@@ -547,7 +588,7 @@ fn unfinished() -> Vec<str> needs { Stay } {
     going
 }
 
-priv fn begin_build(s: Server, mut c: Conn, name: str, id: str) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+priv fn begin_build(s: Server, mut c: Conn, agent: str, name: str, id: str) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
     let ask: Start = read_json(mut c)?
     if ask.fromImage.is_empty() && ask.fromTemplate.is_empty() { fail wrong("must specify either fromImage or fromTemplate") }
     if !ask.fromImage.is_empty() && !ask.fromTemplate.is_empty() { fail wrong("cannot specify both fromImage and fromTemplate") }
@@ -579,13 +620,22 @@ priv fn run_build(s: Server, ask: Start, name: str, id: str) needs { Serving } f
     if !there(context) { std.sys.Fs.create_dir_mode(context, 448)? }
     // The files of its steps may have been sent to another server.
     if !s.secret.is_empty() { for step in ask.steps { if good_hash(step.filesHash) && !there(upload_path(step.filesHash)) { fetch_upload(s, step.filesHash)? } } }
-    let (recipe, labels) = recipe_of(ask, context)?
+    let old_sdk = before_2_3(agent)?
+    let (recipe, labels) = recipe_of(ask, context, old_sdk)?
     std.sys.Fs.write_atomic(std.path.join(dir, "Dockerfile"), std.bytes.of_str(recipe))?
     std.sys.Fs.write_atomic(std.path.join(dir, "labels"), std.bytes.of_str(std.text.join(labels, "\n")))?
     supersede(name, id, b.tags.clone())?
     if ask.fromImageRegistry is .Some(auth) { note_private(std.path.join(dir, "registry.json"), std.json.encode(auth.clone()))? }
     b.start = ask.startCmd.clone()
     b.ready = ask.readyCmd.clone()
+    // With neither command, a template goes on with those of the one it is from.
+    if b.start.is_empty() && b.ready.is_empty() && !ask.fromTemplate.is_empty() {
+        let kept: Option<str> = try std.sys.Fs.read_text(std.path.join(named(images(), parent_of(ask.fromTemplate)?)?, "service.json"))
+        if kept is .Some(text) {
+            let made = try std.json.decode<Service>(text)
+            if made is .Ok(s) { b.start = s.start.clone(); b.ready = s.ready.clone() }
+        }
+    }
     b.fresh = ask.force
     b.status = "building"
     note_build(b)?
@@ -675,7 +725,7 @@ priv fn template_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Rep
     }
     if seg.len() == 2 && seg[1] == "tags" {
         let ask: Tagging = read_json(mut c)?
-        let name = template_named(bare_name(if ask.target.is_empty() { ask.name.clone() } else { ask.target.clone() }))
+        let name = template_named(keyed(bare_name(if ask.target.is_empty() { ask.name.clone() } else { ask.target.clone() })))
         let held = hold_template(name)?
         defer { release_shared(held) }
         let t = template_in(held.text)
@@ -705,7 +755,7 @@ priv fn template_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Rep
         }
         fail missing("there is no such address")
     }
-    let name = template_named(bare_name(unescaped(seg[1])))
+    let name = template_named(keyed(bare_name(unescaped(seg[1]))))
     // Another team's template is as if it were not there, until it is public:
     // then it is known, and still not looked after by others.
     let building_one = seg.len() >= 3 && seg[2] == "builds"
@@ -730,7 +780,7 @@ priv fn template_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Rep
         let id = seg[3].clone()
         // A UUID, or what a build was called before.
         if !like_uuid(id) && !id.starts_with("build-") { fail wrong("Invalid build ID") }
-        if seg.len() == 4 && post { return begin_build(s, mut c, name, id)? }
+        if seg.len() == 4 && post { return begin_build(s, mut c, r.header("user-agent"), name, id)? }
         if !template_names_all().contains(name) { fail missing("template '$name' not found") }
         let b = build_under(name, id)?
         let what = seg.get(4u64) ?? ""
@@ -774,7 +824,7 @@ priv fn alias_reply(asked: str) -> Reply needs { Serving } fails { Wrong, Refuse
     let named = try checked_name(asked)
     let whole = match named { .Ok(w) => w.clone(), .Err(e) => fail wrong("Invalid alias: ${e.why}") }
     let p = std.text.split_once(whole, ":") ?? std.text.Pair { before: whole.clone(), after: "" }
-    let alias = template_named(bare_name(p.before))
+    let alias = template_named(keyed(bare_name(p.before)))
     if !template_names_all().contains(alias) { fail missing("template '$asked' not found") }
     if !may_change(alias) { fail Wrong { status: 403u16, why: "You don't have access to template '$asked'" } }
     let t = template_info(alias)

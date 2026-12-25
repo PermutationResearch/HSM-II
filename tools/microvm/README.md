@@ -44,7 +44,9 @@ This is the operator's login: a team's builds do not use it.
 A build asked of the server may bring its own, as E2B's `fromImageRegistry`: a
 name and password, AWS keys for ECR, or a Google service account's key. It is
 read once and not kept, and the image is fetched again for each such build and
-kept apart. `MICROVM_MIRROR=HOST` is asked first for Docker Hub's images that need
+kept apart. As vibemon's, the steps of such a build run as the user `user`, who
+has sudo, unless the SDK is older than 2.3.0; and a `fromTemplate` build that sets
+no start or ready command runs those of the template it is from. `MICROVM_MIRROR=HOST` is asked first for Docker Hub's images that need
 no login. ECR and Google were only tried against stand-ins of what they answer.
 
 A build starts one machine for each stage and keeps the disk after every step, so
@@ -237,8 +239,9 @@ away, so the machine stands still for a moment.
 A machine that runs also has a socket, `ctl` in its folder under
 `MICROVM_HOME`, which only its owner may open. It takes one JSON request a line,
 `{"id":1,"method":"ping","params":{}}`: `ping`, `info`, `metrics`, `pause`,
-`snapshot` with `name`, `quit`, `extend` with `secs`, and `rearm_owner_lease`
-with `secs`, which is `microvm lease`. A paused machine has no socket, so
+`snapshot` and `disk_snapshot` with `name`, `set_net_policy` with `policy` (the
+rules that `PUT /sandboxes/{id}/network` takes), `quit`, `extend` with `secs`,
+and `rearm_owner_lease` with `secs`, which is `microvm lease`. A paused machine has no socket, so
 `resume` only says that one runs.
 
 A webhook gets each event as JSON, three times at most until it answers 2xx.
@@ -246,7 +249,8 @@ A webhook gets each event as JSON, three times at most until it answers 2xx.
 without `=`, as E2B signs them.
 
 A volume is a folder under `MICROVM_HOME`. It has no size of its own: it can
-fill the disk it is on.
+fill the disk it is on. In the folder's name a capital is written `=d`, so that
+`Data` and `data` are two volumes on a Mac's disk too.
 
 ## The server and the web page
 
@@ -405,8 +409,12 @@ server's own key and the CLI are the operator's team, `local`
 are kept once: what the operator made every team may use. What a team made only
 it may, unless it is public: others then start from it as `TEAM/NAME`, or by its
 bare name if `microvm team set-system ID` made the team a system team
-(`unset-system` undoes it). Unlike vibemon, two teams cannot each have a template
-of the same name. A team is named by its id or its name. Deleting one removes
+(`unset-system` undoes it). Each team has template names of its own, as in
+vibemon; a second team's `app` is kept under an id that starts with `t-`, which
+is also its templateID and what `microvm images` lists. A team that already had a
+template keeps it under its name. A snapshot made through the API is named
+`TEAM/NAME:TAG`, or `ID:default` when it was given no name. A snapshot of the disk alone is kept as an image, so its name is
+still one for all teams. A team is named by its id or its name. Deleting one removes
 all it had; while it has sandboxes or builds going, or is a system team, that
 takes `--force` (`?force=true` through the API), as in vibemon. In a cluster
 what every server has of the team counts, and the command line asks the server
@@ -427,6 +435,9 @@ operator's own builds, webhooks and proxies are not held.
 
 Deleting a template also removes its builds. Kept steps of builds, and files sent
 for `COPY`, are thrown away after 7 days (`MICROVM_STEP_DAYS`), and all at once by `microvm images --prune`.
+No more than 48 steps are kept, and no more than `MICROVM_STEP_CACHE_MB` of the
+disk, by default a tenth of it; those used last stay. A step's disk is a clone of
+the one before and is counted whole, so what is really taken is less.
 
 `microvm serve` takes `--listen`, `--port` and `--domain`, or `MICROVM_LISTEN`,
 `MICROVM_PORT` and `MICROVM_DOMAIN`; `MICROVM_ADMIN_TOKEN` gives the operator's
@@ -667,7 +678,9 @@ They start real machines. Those with disks need `mke2fs`, as images do:
 `brew install e2fsprogs`. `standin/mac.sh` runs the official E2B client against
 real machines. `blood test` checks how recipes are read.
 `standin/check.sh` checks on a throwaway Linux machine what needs no Mac, in
-three parts that can be run one at a time (`server`, `clients`, `build`);
-`MV_RUN=COMMAND standin/all.sh` runs them side by side on machines that
-COMMAND starts, and says of each whether it ran to its end.
+four parts that can be run one at a time (`server`, `clients`, `build`,
+`stores`), and builds the known templates with Docker in three more
+(`templates`, `interpreter`, `desktop`); `MV_RUN=COMMAND standin/all.sh` runs
+all seven side by side on machines that COMMAND starts, and says of each
+whether it ran to its end.
 `standin/cluster.sh` runs a cluster of several servers there.

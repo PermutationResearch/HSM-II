@@ -11,7 +11,35 @@ priv fn volumes() -> str needs { std.sys.Env } {
 pub fn volume_dir(name: str) -> str needs { Stay } fails { Refused } {
     // The very name: a Mac's disk does not tell "Data" from "data".
     if !volume_name_trouble(name).is_empty() || !local_volumes().contains(name) { fail Refused { why: "there is no volume $name" } }
-    std.path.join(volumes(), name)
+    volume_folder(name)
+}
+
+/// The folder of a volume. A Mac's disk does not tell "Data" from "data", so
+/// a capital is written `=d`. (A folder made before this has the name itself.)
+priv fn volume_folder(name: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    for e in std.sys.Fs.list(volumes()) ?? [] { if e.name == name { return std.path.join(volumes(), name) } }
+    let written: Vec<u8> = []
+    for b in std.bytes.of_str(name) {
+        if b >= 65u8 && b <= 90u8 { written.push(61u8); written.push(b + 32u8) } else { written.push(b) }
+    }
+    // One too long to be written so has its name.
+    std.path.join(volumes(), if written.len() > 255u64 { name.clone() } else { std.text.from_utf8_lossy(written.view_of()) })
+}
+
+/// The volume that a folder is, if it is one.
+priv fn name_of(folder: str) -> Option<str> {
+    let written = std.bytes.of_str(folder)
+    let name: Vec<u8> = []
+    let capital = false
+    for b in written {
+        if b == 61u8 && !capital { capital = true; continue }
+        if capital && !(b >= 97u8 && b <= 122u8) { return .None }
+        name.push(if capital { b - 32u8 } else { b })
+        capital = false
+    }
+    let out = std.text.from_utf8_lossy(name.view_of())
+    if capital || !volume_name_trouble(out).is_empty() { return .None }
+    .Some(out)
 }
 
 /// What is wrong with a volume's name, or nothing, in vibemon's words.
@@ -26,7 +54,7 @@ pub fn volume_name_trouble(name: str) -> str {
 pub fn create_volume(name: str) needs { Stay } fails { Refused, std.sys.IoError } {
     let trouble = volume_name_trouble(name)
     if !trouble.is_empty() { fail Refused { why: trouble.clone() } }
-    let dir = std.path.join(volumes(), name)
+    let dir = volume_folder(name)
     if !there(volumes()) {
         std.sys.Fs.make_dir_all(env_of("VOLUMES_DIR") ?? home())?
         std.sys.Fs.create_dir_mode(volumes(), 448)?
@@ -38,6 +66,22 @@ pub fn create_volume(name: str) needs { Stay } fails { Refused, std.sys.IoError 
     defer { if !claimed { let _ = try std.sys.Fs.remove_tree(dir) } }
     claim_own("volume", name)?
     claimed = true
+    std.sys.Fs.make_dir_all(std.path.join(home(), "born"))?
+    std.sys.Fs.write_atomic(born_file(name), std.bytes.of_str("${std.sys.Clock.wall().ns}"))?
+}
+
+/// Named by the volume's folder, which tells teams apart and may be too long to
+/// be a name with something added.
+priv fn born_file(name: str) -> str needs { Stay } {
+    std.path.join(std.path.join(home(), "born"), hex_of(std.crypto.sha256(std.bytes.of_str(volume_folder(name)))))
+}
+
+/// When a volume was made, so that a token of one that is gone does not open
+/// another of its name. Empty for one in an object store, which any server of a
+/// cluster serves.
+pub fn volume_born(name: str) -> str needs { Stay } {
+    if !volume_store(name).is_empty() { return "" }
+    std.sys.Fs.read_text(born_file(name)) ?? ""
 }
 
 pub fn list_of_volumes() -> Vec<str> needs { Stay } {
@@ -52,7 +96,8 @@ fn local_volumes() -> Vec<str> needs { Stay } {
     let all = std.sys.Fs.list(volumes()) ?? []
     all.sort_by { a, b => std.Ord.cmp(a.name, b.name) }
     let out: Vec<str> = []
-    for e in all { if volume_name_trouble(e.name).is_empty() { out.push(e.name.clone()) } }
+    for e in all { if name_of(e.name) is .Some(name) { out.push(name.clone()) } }
+    out.sort_by { a, b => std.Ord.cmp(a, b) }
     out
 }
 
@@ -92,5 +137,6 @@ pub fn remove_volume(name: str) needs { Stay } fails { Refused, std.sys.IoError 
         let _ = try std.sys.Fs.remove("$dir.held")
     }
     std.sys.Fs.remove_tree(dir)?
+    let _ = try std.sys.Fs.remove(born_file(name))
     drop_own("volume", name)?
 }

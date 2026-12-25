@@ -4,8 +4,8 @@
 # over the stand-in serves the official clients. The C and Objective-C of the Mac
 # (native/vm.m, native/serve.m for the Mac) are not compiled by this.
 #
-# `standin/check.sh PART...` checks only those parts: `server`, `clients` and
-# `build`, which make up a run without parts; and `templates`, `interpreter` and
+# `standin/check.sh PART...` checks only those parts: `server`, `clients`,
+# `build` and `stores`, which make up a run without parts; and `templates`, `interpreter` and
 # `desktop`, which build the known templates with Docker and try them. Each
 # takes its own machine's time; all of them on one machine are
 # too long for some runners, and `standin/all.sh` runs each on its own. The
@@ -33,7 +33,7 @@ mac_suites() {
 # A test that counts what there is needs a server that has seen nothing.
 fresh() { sudo rm -rf /tmp/mv; }
 
-[ $# -gt 0 ] || set -- server clients build
+[ $# -gt 0 ] || set -- server clients build stores
 command -v clang >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq clang >/dev/null; }
 standin/build.sh >/dev/null 2>&1 || { echo "the stand-in does not build"; standin/build.sh 2>&1 | grep -v '^ *|' | tail -20; exit 2; } # also writes native/page.inc
 for part; do
@@ -56,6 +56,12 @@ for part; do
       run mac_suites
       # Several servers as one cluster.
       run standin/cluster.sh
+      ;;
+    stores)
+      run standin/try.sh stores.mjs
+      # Last, as its build installs packages on this machine.
+      fresh
+      run env MV_BUILD_SECONDS=600 standin/try.sh offline.mjs
       ;;
     templates)
       run standin/templates.sh base ubuntu-systemd mcp-gateway

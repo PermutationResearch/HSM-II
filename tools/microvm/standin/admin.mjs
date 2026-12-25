@@ -499,12 +499,41 @@ await step("teams and people, from the command line", async () => {
   // A team's template is its own until it is public.
   assert.equal((await api("POST", "/v3/templates", key, { name: "betas" })).status, 202);
   const other = { "X-API-KEY": cli("team", "key", cli("team", "create", "gamma"), "ci") };
-  const taken = await api("POST", "/v3/templates", other, { name: "betas" });
-  assert.deepEqual([taken.status, taken.json.message], [409, "Alias 'betas' is already used"]);
   assert.equal((await api("GET", "/templates/betas", key)).status, 200);
   assert.equal((await api("GET", "/templates/betas")).status, 200);
   assert.equal((await api("GET", "/templates/betas", other)).status, 404);
   assert.equal((await api("DELETE", "/templates/betas", other)).status, 404);
+  // Each team has names of its own: another's "betas" is another template.
+  const theirBetas = await api("POST", "/v3/templates", other, { name: "betas" });
+  assert.equal(theirBetas.status, 202, theirBetas.text);
+  const kept = theirBetas.json.templateID;
+  assert.notEqual(kept, "betas");
+  assert.deepEqual([theirBetas.json.names, theirBetas.json.aliases], [["gamma/betas"], ["betas"]]);
+  const mine = await api("GET", "/templates/betas", other);
+  assert.deepEqual(
+    [mine.status, mine.json.templateID, mine.json.names],
+    [200, kept, ["gamma/betas"]],
+  );
+  const ours = (await api("GET", "/templates/betas", key)).json.templateID;
+  assert.notEqual(ours, kept);
+  assert.equal((await api("GET", `/templates/${kept}`, other)).status, 200);
+  assert.deepEqual(
+    (await api("GET", "/templates", other)).json.map((t) => t.templateID).includes(ours),
+    false,
+  );
+  assert.equal((await api("DELETE", "/templates/betas", other)).status, 204);
+  assert.equal((await api("GET", "/templates/betas", key)).status, 200);
+  // TEAM/NAME reaches one's own, and a template kept before names were apart is found.
+  const gamma = (await api("POST", "/v3/templates", other, { name: "gamma/older" })).json;
+  const json = `${process.env.MICROVM_HOME}/templates/older.json`;
+  const old = JSON.parse(execSync(`sudo cat ${json}`, { encoding: "utf8" }));
+  assert.deepEqual(gamma.aliases, ["older"]);
+  assert.equal(old.alias, undefined);
+  for (const name of ["older", "gamma%2Folder"]) {
+    const found = await api("GET", `/templates/${name}`, other);
+    assert.deepEqual([found.status, found.json.templateID], [200, gamma.templateID], name);
+  }
+  assert.equal((await api("DELETE", "/templates/gamma%2Folder", other)).status, 204);
   assert.equal((await api("PATCH", "/templates/betas", key, { public: true })).status, 200);
   // Public: known to others, and still not theirs to look after.
   assert.equal((await api("GET", "/templates/betas", other)).status, 403);
@@ -606,6 +635,15 @@ await step("a volume's name, as vibemon takes it", async () => {
   assert.equal((await api("POST", "/volumes", user, { name: "Exact" })).status, 201);
   assert.equal((await api("GET", "/volumes/exact", user)).status, 404);
   assert.equal((await api("DELETE", "/volumes/Exact", user)).status, 204);
+  // Two that differ only in case are two volumes, on a Mac's disk too.
+  for (const name of ["Twin", "twin"])
+    assert.equal((await api("POST", "/volumes", user, { name })).status, 201, name);
+  const folders = execSync(`sudo ls ${process.env.MICROVM_HOME}/volumes`).toString().split("\n");
+  assert.ok(folders.includes("=twin") && folders.includes("twin"), folders.join());
+  const listed = (await api("GET", "/volumes", user)).json.map((v) => v.name);
+  assert.ok(listed.includes("Twin") && listed.includes("twin"), listed.join());
+  for (const name of ["Twin", "twin"])
+    assert.equal((await api("DELETE", `/volumes/${name}`, user)).status, 204, name);
 });
 await step("a volume's token, which holds for a day", async () => {
   await api("POST", "/volumes", user, { name: "tok" });
@@ -629,6 +667,10 @@ await step("a volume's token, which holds for a day", async () => {
     "token is not valid for this volume",
   ]);
   await api("DELETE", "/volumes/other");
+  // A token of a volume that is gone does not open another of its name.
+  await api("DELETE", "/volumes/tok");
+  await api("POST", "/volumes", user, { name: "tok" });
+  assert.equal((await list(given)).status, 401);
   const as = async (headers) => (await api("GET", "/sandboxes", headers)).json.message;
   assert.equal(await as({ "X-Admin-Token": "no" }), "Invalid admin token");
   assert.match(
@@ -641,8 +683,13 @@ await step("a volume's token, which holds for a day", async () => {
   assert.equal((await list(`${Number(until) + 9}.${mac}`)).status, 401);
   // Signed as the server signs, so only its time is wrong.
   const key = cli("key");
+  // With when the volume was made, which is kept under its folder's hash.
+  const folder = `${process.env.MICROVM_HOME}/volumes/tok`;
+  const born = execSync(
+    `sudo cat ${process.env.MICROVM_HOME}/born/${createHash("sha256").update(folder).digest("hex")}`,
+  );
   const signed = (at) =>
-    `${at}.${createHmac("sha256", key).update(`:volume:tok:${at}`).digest("hex")}`;
+    `${at}.${createHmac("sha256", key).update(`:volume:tok:${born}:${at}`).digest("hex")}`;
   assert.equal((await list(signed(now + 60))).status, 200);
   assert.equal((await list(signed(now - 60))).status, 401);
   assert.equal((await api("DELETE", "/volumes/tok")).status, 204);
@@ -955,7 +1002,7 @@ const restart = async (env, words = "") => {
   execSync("sudo pkill -f '[m]icrovm serve'; sudo pkill -f '[t]ls.py front'; true");
   await pause(500);
   execSync(
-    `sudo env MICROVM_HOME=${process.env.MICROVM_HOME} MV_GUEST=${process.env.MV_GUEST} MICROVM_KERNEL=/bin/true MV_CPUS=/tmp/cpus MV_INIT=/tmp/fake-init ${env} ${process.env.MICROVM_BIN} serve --port ${new URL(url).port} ${words} >>/tmp/serve.log 2>&1 &`,
+    `sudo env MICROVM_HOME=${process.env.MICROVM_HOME} MV_GUEST=${process.env.MV_GUEST} MICROVM_KERNEL=/bin/true MV_CPUS=/tmp/cpus MV_INIT=/tmp/fake-init MV_BUILD_SECONDS=60 ${env} ${process.env.MICROVM_BIN} serve --port ${new URL(url).port} ${words} >>/tmp/serve.log 2>&1 &`,
   );
   for (let i = 0; i < 50; i++) {
     if (await fetch(`${url}/health`).catch(() => null)) return;
@@ -1097,6 +1144,22 @@ await step("the control socket, and an owner's lease", async () => {
   const [snapped] = control(one.sandboxId, ask(7, "snapshot", { name: "from-control" }));
   assert.deepEqual(snapped, { id: 7, ok: true, result: {} });
   cli("forget", "from-control");
+  await one.commands.run("echo on-disk >/var/tmp/marker");
+  const [kept] = control(one.sandboxId, ask(11, "disk_snapshot", { name: "disk-from-control" }));
+  assert.deepEqual(kept, { id: 11, ok: true, result: {} });
+  const images = cli("images", "--json");
+  assert.ok(images.includes("disk-from-control"), images);
+  cli("images", "--remove", "disk-from-control");
+  const [ruled, unruly] = control(
+    one.sandboxId,
+    ask(12, "set_net_policy", { policy: { denyOut: ["0.0.0.0/0"], allowOut: ["192.0.2.1"] } }),
+    ask(13, "set_net_policy", { policy: "open" }),
+  );
+  assert.deepEqual(ruled, { id: 12, ok: true, result: {} });
+  assert.equal(unruly.error.code, "bad_request");
+  const shown = await api("GET", `/sandboxes/${one.sandboxId}`, user);
+  assert.deepEqual(shown.json.network.denyOut, ["0.0.0.0/0"]);
+  assert.deepEqual(shown.json.network.allowOut, ["192.0.2.1/32"]);
   const [paused] = control(one.sandboxId, ask(8, "pause"));
   assert.equal(paused.ok, true);
   assert.equal((await api("GET", `/sandboxes/${one.sandboxId}`, user)).json.state, "paused");
@@ -1703,6 +1766,19 @@ const ends = async (at) => {
   }
 };
 
+await step("an image from a registry is made ready before its steps", async () => {
+  // As one that was pulled before, so that no registry is needed. Without a PATH
+  // the script stops at its first program, and leaves this machine as it is.
+  const dir = `${process.env.MICROVM_HOME}/images/pulled`;
+  const about = { of: "pulled", key: "p", env: ["PATH=/nowhere"] };
+  execSync(`sudo mkdir -p ${dir} && sudo cp ${process.env.MICROVM_HOME}/images/base/disk ${dir}/`);
+  execSync(`sudo tee ${dir}/about.json >/dev/null`, { input: JSON.stringify(about) });
+  const at = await build("ready-made", [], { fromImage: "pulled" });
+  const end = await ends(at);
+  assert.equal(end.status, "error");
+  assert.match(end.reason.message, /line 2 failed with 127: RUN --user=root .*apt_install/);
+});
+
 await step("build steps through the API run as vibemon runs them", async () => {
   const run = (command, as = "") => ({ type: "RUN", args: as ? [command, as] : [command] });
   const hash = "cd".repeat(32);
@@ -1711,10 +1787,11 @@ await step("build steps through the API run as vibemon runs them", async () => {
     // A value is filled in from what was set before its step, not beside it.
     { type: "ENV", args: ["B", "$A-y", "D", "<$B>"] },
     { type: "ARG", args: ["C", ""] },
-    run('test "$B" = x-y && test "$D" = "<>" && test -z "$C" && test "$(id -un)" = root'),
+    // As the user `user`, whom every build has, as vibemon's.
+    run('test "$B" = x-y && test "$D" = "<>" && test -z "$C" && test "$(id -un)" = user'),
     run('test "$(id -un)" = nobody', "nobody"),
     // The user of one step does not stay for the next.
-    run('test "$(id -un)" = root'),
+    run('test "$(id -un)" = user'),
     { type: "USER", args: ["stepper", "true"] },
     run('test "$(id -un)" = stepper && sudo -n true'),
     // Without a WORKDIR, a command and a file are in the home of the user.
@@ -1782,7 +1859,22 @@ await step("a service is waited for as vibemon waits for it", async () => {
   const unasked = await served("unasked", "sleep 100", "");
   assert.equal(unasked.status, "ready", JSON.stringify(unasked));
   assert.ok(Date.now() - before >= 20_000);
-  for (const name of ["daemon", "broken", "unasked"]) await api("DELETE", `/templates/${name}`);
+  // Without the memory in which it was going, the service is started again.
+  const kept = await served("kept", "echo up >>/tmp/started", "test -e /tmp/started");
+  assert.equal(kept.status, "ready", JSON.stringify(kept));
+  const marks = () => Number(execSync("sudo sh -c 'wc -l </tmp/started'", { encoding: "utf8" }));
+  cli("forget", "kept");
+  execSync("sudo rm -f /tmp/started");
+  const cold = await Sandbox.create("kept", { timeoutMs: 60_000 });
+  assert.equal(marks(), 1);
+  const at = `/sandboxes/${cold.sandboxId}`;
+  assert.equal((await api("POST", `${at}/pause`, user, { memory: false })).status, 204);
+  await api("POST", `${at}/resume`, user, { timeout: 60 });
+  assert.equal(marks(), 2);
+  await cold.kill();
+  for (const name of ["daemon", "broken", "unasked", "kept"]) {
+    await api("DELETE", `/templates/${name}`);
+  }
 });
 
 await step("each try at a webhook is a delivery, listed and counted as vibemon does", async () => {
@@ -1874,6 +1966,101 @@ await step("two builds at once, their log, and cancelling", async () => {
     ["error", "The build was cancelled by an administrator."],
   );
 });
+await step(
+  "a build goes on with its parent's commands, and an old SDK builds as root",
+  async () => {
+    const parent = await build("served", [], {
+      startCmd: "touch /var/tmp/served",
+      readyCmd: "test -e /var/tmp/served",
+    });
+    assert.equal((await ends(parent)).status, "ready");
+    const whoami = [{ type: "RUN", args: ["id -un >/var/tmp/who"] }];
+    for (const [name, agent, from, who] of [
+      ["child", "e2b-js-sdk/2.4.0", { fromTemplate: "served" }, "user"],
+      ["older", "e2b-python-sdk/2.2.9", { fromImage: "base" }, "root"],
+    ]) {
+      execSync("sudo rm -f /var/tmp/served /var/tmp/who");
+      const { json } = await api("POST", "/v3/templates", user, { name });
+      const at = `/templates/${name}/builds/${json.buildID}`;
+      const headers = { ...user, "user-agent": agent };
+      const body = { ...from, steps: whoami, force: true };
+      const started = await api("POST", `/v2${at}`, headers, body);
+      assert.equal(started.status, 202, started.text);
+      const end = await ends(at);
+      assert.equal(end.status, "ready", JSON.stringify(end));
+      assert.equal(execSync("cat /var/tmp/who").toString().trim(), who);
+      // Neither command was set, so the parent's ran again.
+      if (from.fromTemplate) execSync("test -e /var/tmp/served");
+    }
+  },
+  60_000,
+);
+
+await step(
+  "a build that runs too long is ended",
+  async () => {
+    const at = await build("endless", [{ type: "RUN", args: ["sleep 300"] }]);
+    const end = await ends(at);
+    assert.deepEqual(
+      [end.status, end.reason.message],
+      ["error", "build status polling timed out. Maximum build time is 1h0m0s."],
+    );
+  },
+  100_000,
+);
+
+await step("a step that skips the cache is done again, and those after it", async () => {
+  const kept = async (force) => {
+    const steps = ["echo one", "echo two", "echo three"].map((c, i) => ({
+      type: "RUN",
+      args: [c],
+      force: i === force,
+    }));
+    const at = await build("forced", steps);
+    assert.equal((await ends(at)).status, "ready");
+    const lines = (await api("GET", `${at}/logs`)).json.logs.map((l) => l.message);
+    return ["one", "two", "three"].map((w) =>
+      lines.some((l) => l.includes(`echo ${w}`) && l.endsWith("(kept)")),
+    );
+  };
+  await kept();
+  assert.deepEqual(await kept(), [true, true, true]);
+  assert.deepEqual(await kept(1), [true, false, false]);
+});
+
+await step("an archive unpacks with its attributes, times and hidden files", async () => {
+  // Made with GNU tar, as layers are: an attribute in a pax header, a folder
+  // older than what is in it, and a file that hides what was in a folder.
+  const work = "/var/tmp/unpack";
+  execSync(
+    `sudo rm -rf ${work} && mkdir -p ${work}/context ${work}/tree/kept ${work}/tree/emptied ${work}/to/emptied/old ${work}/to/kept &&
+     cd ${work}/tree && echo new >kept/new && echo new >emptied/new && : >emptied/.wh..wh..opq && : >kept/.wh.gone &&
+     echo old >${work}/to/emptied/old/file && echo old >${work}/to/kept/gone && echo old >${work}/to/kept/stays &&
+     setfattr -n user.made -v here kept/new && touch -d @1000000000 kept emptied &&
+     tar --xattrs --format=posix --sort=name -cf ${work}/context/layer.tar kept emptied &&
+     truncate -s 8M holes && for at in 0 1 2 3 4 5 6; do printf part$at | dd of=holes bs=1M seek=$at conv=notrunc status=none; done &&
+     tar --format=gnu --sparse -cf ${work}/context/holes.tar holes`,
+  );
+  writeFileSync(
+    `/tmp/sdk/Recipe`,
+    `FROM base\nADD layer.tar ${work}/to/\nADD holes.tar ${work}/to/\n`,
+  );
+  execSync(`sudo cp /tmp/sdk/Recipe ${work}/context/Dockerfile`);
+  execSync(
+    `sudo env MICROVM_HOME=${process.env.MICROVM_HOME} MV_GUEST=${process.env.MV_GUEST} MICROVM_KERNEL=/bin/true ${process.env.MICROVM_BIN} build ${work}/context --as unpacked`,
+  );
+  const said = (command) => execSync(`sudo ${command}`).toString().trim();
+  assert.equal(
+    said(`find ${work}/to -type f | sort`),
+    ["emptied/new", "holes", "kept/new", "kept/stays"].map((f) => `${work}/to/${f}`).join("\n"),
+  );
+  // Seven parts of a sparse file, more than its header holds.
+  said(`cmp ${work}/tree/holes ${work}/to/holes`);
+  assert.equal(said(`getfattr --only-values -n user.made ${work}/to/kept/new`), "here");
+  assert.equal(said(`stat -c %Y ${work}/to/kept ${work}/to/emptied`), "1000000000\n1000000000");
+  cli("images", "--remove", "unpacked");
+});
+
 await step("a deleted template leaves nothing, and old steps go", async () => {
   const left = (what) =>
     execSync(`sudo sh -c 'ls ${process.env.MICROVM_HOME}/${what} 2>/dev/null | wc -l'`, {
@@ -1917,6 +2104,12 @@ await step("a deleted template leaves nothing, and old steps go", async () => {
   assert.equal(left("steps"), "48");
   // The step that was done before and used again is no longer stale.
   assert.ok(Number(stale()) < 48, `${stale()} of ${all} are stale`);
+  // And no more of the disk than allowed: the one that alone takes more goes first.
+  execSync(`sudo sh -c 'mkdir ${steps}/big && head -c 3000000 /dev/urandom >${steps}/big/disk'`);
+  execSync(`sudo touch -d "1 day ago" ${steps}/big`);
+  await restart("MICROVM_STEP_CACHE_MB=2");
+  await build_();
+  assert.equal(execSync(`sudo ls ${steps} | grep -c '^big$' || true`, { encoding: "utf8" }), "0\n");
   await restart("MICROVM_STEP_DAYS=0");
   assert.equal((await file()).json.present, false);
   await build_();
@@ -1935,6 +2128,11 @@ await step("private registries: a password, Amazon, Google, and a mirror", async
   let full = false;
   const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
   let login = "";
+  const layers = [1, 2, 3, 4].map((n) => Buffer.alloc(300_000 + n, `layer ${n}`));
+  const blobs = new Map(layers.map((b) => [`/v2/team/tool/blobs/${sha(b)}`, b]));
+  let held = 0;
+  let most = 0;
+  const cut = new Set();
   const registry = createServer((q, a) => {
     let body = "";
     q.on("data", (d) => (body += d));
@@ -1951,8 +2149,35 @@ await step("private registries: a password, Amazon, Google, and a mirror", async
       }
       if (q.url.endsWith("/manifests/1")) return a.end(manifest);
       if (q.url.endsWith(sha(config))) return a.end(config);
-      a.writeHead(404).end();
+      const blob = blobs.get(q.url);
+      if (!blob) return a.writeHead(404).end();
+      // The second layer goes through another address.
+      if (blob === layers[1])
+        return a.writeHead(307, { Location: `/moved${q.url}` }).end("see there");
+      return give(q, a, blob);
     });
+  });
+  // Slow enough to be seen side by side; each breaks off once, in the middle.
+  function give(q, a, blob) {
+    const from = Number(/bytes=(\d+)-/.exec(q.headers.range ?? "")?.[1] ?? 0);
+    most = Math.max(most, ++held);
+    a.on("close", () => held--);
+    a.writeHead(from ? 206 : 200, {
+      "Content-Length": blob.length - from,
+      ...(from && { "Content-Range": `bytes ${from}-${blob.length - 1}/${blob.length}` }),
+    });
+    setTimeout(() => {
+      if (cut.has(blob)) return a.end(blob.subarray(from));
+      cut.add(blob);
+      a.write(blob.subarray(from, from + 100_000), () => setTimeout(() => a.destroy(), 100));
+    }, 300);
+  }
+  const moved = registry.listeners("request")[0];
+  registry.removeAllListeners("request");
+  registry.on("request", (q, a) => {
+    if (!q.url.startsWith("/moved")) return moved(q, a);
+    seen.push({ url: q.url, headers: q.headers });
+    give(q, a, blobs.get(q.url.slice("/moved".length)));
   });
   await new Promise((done_) => registry.listen(0, "127.0.0.1", done_));
   const at = `127.0.0.1:${registry.address().port}`;
@@ -2044,6 +2269,23 @@ await step("private registries: a password, Amazon, Google, and a mirror", async
   full = false;
   manifest = Buffer.concat([plain, Buffer.alloc(5 * 1024 * 1024, " ")]);
   assert.match(await pulls(image), /manifest larger than 4 MiB/);
+  manifest = plain;
+
+  // Layers come three at once, and one that broke off goes on where it stopped.
+  const tar = "application/vnd.oci.image.layer.v1.tar";
+  manifest = Buffer.from(
+    JSON.stringify({
+      config: { digest: sha(config), size: config.length },
+      layers: layers.map((b) => ({ mediaType: tar, digest: sha(b), size: b.length })),
+    }),
+  );
+  seen.length = 0;
+  assert.match(await pulls(image), /mke2fs/);
+  assert.equal(most, 3);
+  for (const b of layers) {
+    const asked = seen.filter((r) => r.url.endsWith(sha(b))).map((r) => r.headers.range ?? "");
+    assert.ok(asked.includes("bytes=100000-"), `${asked}`);
+  }
   manifest = plain;
 
   // Docker Hub's images are asked of the mirror first.
@@ -2730,33 +2972,48 @@ await step("a snapshot of the disk alone is an image", async () => {
   // It is listed with the snapshots, by its sandbox and by its name.
   const listed = async (query) =>
     (await api("GET", `/snapshots?${query}`)).json.map((s) => s.snapshotID);
-  assert.deepEqual(await listed(`sandboxID=${from.sandboxId}`), ["disk-only"]);
-  assert.deepEqual(await listed("name=disk-only"), ["disk-only"]);
+  // TEAM/NAME:TAG for a named one, and the id with the tag for one without a name.
+  const full = (name) => `local/${name}:default`;
+  assert.deepEqual(
+    [kept.json.snapshotID, kept.json.names],
+    [full("disk-only"), [full("disk-only")]],
+  );
+  assert.deepEqual(await listed(`sandboxID=${from.sandboxId}`), [full("disk-only")]);
+  assert.deepEqual(await listed("name=disk-only"), [full("disk-only")]);
+  assert.deepEqual(await listed(`name=${encodeURIComponent("local/disk-only:default")}`), [
+    full("disk-only"),
+  ]);
   assert.deepEqual(await listed("sandboxID=sbx-none"), []);
   assert.equal((await api("GET", "/snapshots?name=no%20such.name")).status, 400);
   const unnamed = await api("POST", `${path}/snapshots`, user, {});
   assert.deepEqual(unnamed.json.names, []);
   // Newest first; a name in use takes the new snapshot and comes to the front.
-  const full = async (name) => {
+  const take = async (name) => {
     const made = await api("POST", `${path}/snapshots`, user, name ? { name } : {});
     assert.equal(made.status, 201, made.text);
     return made.json.snapshotID;
   };
   await from.commands.run("echo one >/tmp/mark");
-  await full("kept");
-  const later = await full();
-  assert.deepEqual((await listed(`sandboxID=${from.sandboxId}`)).slice(0, 2), [later, "kept"]);
+  await take("kept");
+  const later = await take();
+  assert.deepEqual((await listed(`sandboxID=${from.sandboxId}`)).slice(0, 2), [
+    later,
+    full("kept"),
+  ]);
   await from.commands.run("echo two >/tmp/mark");
-  await full("kept");
-  assert.deepEqual((await listed(`sandboxID=${from.sandboxId}`)).slice(0, 2), ["kept", later]);
-  const again = await Sandbox.create("kept", { timeoutMs: 60_000 });
+  await take("kept");
+  assert.deepEqual((await listed(`sandboxID=${from.sandboxId}`)).slice(0, 2), [
+    full("kept"),
+    later,
+  ]);
+  const again = await Sandbox.create(full("kept"), { timeoutMs: 60_000 });
   assert.equal((await again.commands.run("cat /tmp/mark")).stdout, "two\n");
   await again.kill();
   cli("forget", "kept");
-  cli("forget", later);
+  cli("forget", later.split(":")[0]);
   assert.deepEqual(
     (await listed(`sandboxID=${from.sandboxId}`)).sort(),
-    ["disk-only", unnamed.json.snapshotID].sort(),
+    [full("disk-only"), unnamed.json.snapshotID].sort(),
   );
   assert.equal((await api("DELETE", `/templates/${unnamed.json.snapshotID}`, user)).status, 204);
   const next = await Sandbox.create("disk-only", { timeoutMs: 60_000 });
@@ -2766,6 +3023,27 @@ await step("a snapshot of the disk alone is an image", async () => {
   assert.match(cli("images"), /disk-too {2}the disk of/);
   await next.kill();
   await from.kill();
+  // Another team may give its own snapshot that name; each starts its own.
+  const team = cli("team", "create", "delta");
+  const headers = { "X-API-KEY": cli("team", "key", team, "ci") };
+  const own = await api("POST", "/sandboxes", headers, { templateID: "base" });
+  assert.equal(own.status, 201, own.text);
+  const at = `/sandboxes/${own.json.sandboxID}`;
+  const body = { name: "disk-only", memory: false };
+  const theirs = await api("POST", `${at}/snapshots`, headers, body);
+  assert.deepEqual([theirs.status, theirs.json.snapshotID], [201, "delta/disk-only:default"]);
+  const seen = (await api("GET", "/snapshots?name=disk-only", headers)).json;
+  assert.deepEqual(
+    seen.map((s) => s.snapshotID),
+    ["delta/disk-only:default"],
+  );
+  assert.deepEqual(await listed("name=disk-only"), [full("disk-only")]);
+  const started = await api("POST", "/sandboxes", headers, { templateID: "disk-only" });
+  assert.equal(started.status, 201, started.text);
+  for (const id of [own.json.sandboxID, started.json.sandboxID])
+    await api("DELETE", `/sandboxes/${id}`, headers);
+  assert.equal((await api("DELETE", "/templates/disk-only", headers)).status, 204);
+  assert.deepEqual(await listed("name=disk-only"), [full("disk-only")]);
 });
 await step("an image for a firmware is told how it is made by its service", async () => {
   // standin/vm.c runs the guest program as its service would; kernel/try-uefi.sh

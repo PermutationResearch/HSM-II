@@ -16,9 +16,9 @@ pub fn logged_build(id: str, me: str) needs { Stay, std.sys.Tty } fails { Refuse
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .File { path: printed.clone(), append: true }, stderr: .File { path: printed.clone(), append: true }, own_group: false, reset_sigpipe: true })?
     let followed = try stamp_output(mut child, printed, lines_in(std.path.join(dir, "labels")))
     std.sys.IoChild.abort(move child)
-    let (step, fine) = match followed { .Ok(v) => v, .Err(e) => fail e }
+    let (step, fine, late) = match followed { .Ok(v) => v, .Err(e) => fail e }
     let said: Option<str> = try std.sys.Fs.read_text(failure)
-    let why = said ?? (if fine { "" } else { "The build failed." })
+    let why = if late { "build status polling timed out. Maximum build time is 1h0m0s." } else { said ?? (if fine { "" } else { "The build failed." }) }
     let done = built(id)?
     // One that was canceled meanwhile keeps the reason for that.
     if done.status != "building" { return }
@@ -32,15 +32,23 @@ pub fn logged_build(id: str, me: str) needs { Stay, std.sys.Tty } fails { Refuse
     trim_steps()?
     publish_file(team_rel("builds/$id/log"))?
     note_build(done)?
+    // The machines that a build which ran too long had started are in this
+    // program's group, and so is this program: it ends here.
+    if late { let _ = stop_build(dir) }
 }
 
-/// Stamps what the build prints until it is over. Says the step it got to, and
-/// whether it ended well. `labels` has the step of each line of the recipe.
-priv fn stamp_output(mut child: std.sys.IoChild, printed: str, labels: Vec<str>) -> (str, bool) needs { Stay } fails { std.sys.IoError } {
+/// Stamps what the build prints until it is over, or has run for an hour as
+/// vibemon lets it. Says the step it got to, whether it ended well, and whether
+/// it ran too long. `labels` has the step of each line of the recipe.
+priv fn stamp_output(mut child: std.sys.IoChild, printed: str, labels: Vec<str>) -> (str, bool, bool) needs { Stay } fails { std.sys.IoError } {
     let step = ""
     let at = 0u64
     let over = false
     let fine = false
+    let late = false
+    // (The tests set another time.)
+    let seconds = std.num.parse_u64(std.sys.Env.var("MV_BUILD_SECONDS") ?? "") ?? 3600u64
+    let until = std.sys.Clock.wall().ns + seconds.to_i64() * 1_000_000_000i64
     while !over {
         let ended: Option<Option<std.sys.Exit>> = try child.wait_within(100_000_000u64)
         match ended {
@@ -48,6 +56,7 @@ priv fn stamp_output(mut child: std.sys.IoChild, printed: str, labels: Vec<str>)
             .Some(.None) => {},
             .None => over = true,
         }
+        if !over && std.sys.Clock.wall().ns >= until { over = true; late = true }
         let text = std.sys.Fs.read_text(printed) ?? ""
         let bytes = std.bytes.of_str(text)
         let from = at
@@ -62,7 +71,7 @@ priv fn stamp_output(mut child: std.sys.IoChild, printed: str, labels: Vec<str>)
             log_out(if line.starts_with("microvm:") { "error" } else { "info" }, step, line)?
         }
     }
-    (step, fine)
+    (step, fine, late)
 }
 
 /// vibemon's step of a line: `base`, the number of the request's step, or `finalize`.
