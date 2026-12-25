@@ -654,13 +654,26 @@ pub fn broker(w: BrokerWords) -> u8 needs { Serving } fails { Failed, std.sys.Io
         "list" => {
             let book = ledger()
             let all = held()
-            let rows: Vec<str> = []
-            for h in all { let row = h.json(book, false); rows.push("${row[0..row.len() - 1]},\"disabled\":${!(dig(book, ["off", h.id.clone()]) is .Null)}}") }
             let names: Vec<str> = []
             for p in places()? { if !p.url.is_empty() && !on_this_mac(p.url) { names.push(p.name.clone()) } }
-            if w.json { std.sys.Stdio.write_out("{\"providers\":${std.json.encode(names)},\"credentials\":[${std.text.join(rows, ",")}]}\n")?; return 0 }
-            for h in all { std.sys.Stdio.write_out("${h.provider}  ${if h.account.is_empty() { "default" } else { h.account.clone() }}${if dig(book, ["off", h.id.clone()]) is .Null { "" } else { "  put away" }}\n")? }
-            std.sys.Stdio.eprintln("can sign in to: ${std.text.join(names, ", ")}, and any MCP server by its address")
+            for h in all { if !names.contains(h.provider) { names.push(h.provider.clone()) } }
+            // omp's shape, with what is kept for each beside it.
+            if w.json {
+                let listed: Vec<str> = []
+                for name in names {
+                    let rows: Vec<str> = []
+                    for h in all { if h.provider == name { let row = h.json(book, false); rows.push("${row[0..row.len() - 1]},\"disabled\":${!(dig(book, ["off", h.id.clone()]) is .Null)}}") } }
+                    listed.push("{\"id\":${std.json.encode(name)},\"name\":${std.json.encode(name)},\"accounts\":[${std.text.join(rows, ",")}]}")
+                }
+                std.sys.Stdio.write_out("[${std.text.join(listed, ",")}]\n")?
+                return 0
+            }
+            std.sys.Stdio.write_out("Available providers:\n\n")?
+            for name in names {
+                std.sys.Stdio.write_out("  $name\n")?
+                for h in all { if h.provider == name { std.sys.Stdio.write_out("    ${if h.account.is_empty() { "default" } else { h.account.clone() }}${if dig(book, ["off", h.id.clone()]) is .Null { "" } else { "  put away" }}\n")? } }
+            }
+            std.sys.Stdio.write_out("\nand any MCP server by its address\n")?
         },
         "import" => {
             if w.name.is_empty() { fail Failed { why: "it is agent broker import FILE or FOLDER" } }
