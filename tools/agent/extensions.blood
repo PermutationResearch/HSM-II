@@ -135,6 +135,12 @@ pub fn ext_hears(desk: str, name: str) -> bool needs { std.sys.Fs } {
     false
 }
 
+/// How the transcript presenters of the modules draw a block; null where none
+/// says.
+pub fn ext_present(desk: str, block: str) -> std.json.Value needs { Machine } fails { Failed } {
+    match ext_ask(desk, "\"type\":\"present\",\"block\":$block", 5_000)? { .Some(v) => v.clone(), .None => std.json.Value.Null }
+}
+
 /// What is to be shown the person at the next chance.
 priv fn ext_say(desk: str, line: str) needs { Machine } fails { Failed } { append(std.path.join(desk, "ext-say"), "$line\n")? }
 

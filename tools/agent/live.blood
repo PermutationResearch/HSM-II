@@ -254,6 +254,7 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
             if !Halt.asked() {
                 let (asked_with, why) = intent_taken(tracing, c.function.arguments)
                 if !why.is_empty() { v.say("$DIM${plain(why)}$OFF\n")? }
+                v.presented(me.desk, s.root, c.id, c.function.name, asked_with, .None)?
                 v.call(c.function.name, asked_with)?
                 let sound = try std.json.Value.parse(c.function.arguments)
                 text = "Failed: the arguments are not JSON"
@@ -263,6 +264,7 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
                     let went = if c.function.name == "context" && s.may_use("context") && !s.switched_off().contains("context") { try turning.hear(c.function.arguments) } else if (c.function.name == "checkpoint" || c.function.name == "rewind") && knob_on(s.root, "checkpoint", "enabled", false) && s.may_use("context") { try turning.hear_checkpoint(c.function.name, c.function.arguments) } else { try s.act(c.id, c.function.name, c.function.arguments, mut far) }
                     text = match went { .Ok(t) => t.clone(), .Err(e) => "Failed: ${e.why}" }
                 }
+                v.presented(me.desk, s.root, c.id, c.function.name, asked_with, .Some(text.clone()))?
                 v.result(c.function.name, text)?
             }
             if !me.sees { text = s.described(text) }
