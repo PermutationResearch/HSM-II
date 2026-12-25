@@ -193,7 +193,7 @@ test("a new chat begins with what fits, and one that goes on is not told again",
   assert.match(out, /No relevant memories found/);
 });
 
-test("omp's words for a bank's scope and judge are taken", async (t) => {
+test("omp's words for a bank's scope are taken", async (t) => {
   const retain = [["retain", { items: [{ content: "Deploy from the harbour branch." }] }]];
   for (const [scope, bank] of [
     ["global", "default.db"],
@@ -204,6 +204,9 @@ test("omp's words for a bank's scope and judge are taken", async (t) => {
     if (bank) assert.deepEqual(banks(l), [bank], scope);
     else assert.ok(!banks(l).includes("default.db"), banks(l).join());
   }
+});
+
+test("omp's `on` has the judge look at what a bank found", async (t) => {
   const judged = await mind(t, { memory: { kind: "bank" }, bank: { judge: "on" } }, (system) =>
     system.startsWith("You judge whether") ? "1: irrelevant\n2: relevant" : undefined,
   );

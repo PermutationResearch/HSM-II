@@ -444,7 +444,7 @@ pub fn say_aloud(text: str, file: str, voice: str, speed: f64, out: str) -> u8 n
     if std.text.trim(words).is_empty() { fail Failed { why: "agent say TEXT, or --file FILE" } }
     // `agent say` speaks as `tts.localVoice` and `tts.localSpeed` say.
     let usual = set.number(-1.0, "tts", "localSpeed", 0.0)
-    let pace = if speed > 0.0 { speed } else if usual > 0.0 { spoken_pace(usual) } else { set.number(-1.0, "voice", "speed", 1.0) }
+    let pace = if speed > 0.0 { speed } else if usual > 0.0 { spoken_pace(usual) } else { spoken_pace(set.number(-1.0, "voice", "speed", 1.0)) }
     if pace < 0.5 || pace > 2.0 { fail Failed { why: "--speed is from 0.5 to 2" } }
     let named = std.sys.Env.var("AGENT_SAY_LOCAL") ?? ""
     if !named.is_empty() { std.sys.Stdio.eprintln("agent say: there is no $named here; speaking with this computer's own voice") }
@@ -593,7 +593,7 @@ priv fn played(set: Settings, base: str, words: str, from: str, mine: str, owner
     let _ = try std.sys.Fs.remove("$base.wav")
     // `speech.voice` and `speech.speed` are for answers read aloud.
     let speed = set.number(-1.0, "speech", "speed", 0.0)
-    read_into(set, "$base.txt", "$base.wav", set.word("", "speech", "voice", ""), if speed > 0.0 { spoken_pace(speed) } else { set.number(-1.0, "voice", "speed", 1.0) })?
+    read_into(set, "$base.txt", "$base.wav", set.word("", "speech", "voice", ""), if speed > 0.0 { spoken_pace(speed) } else { spoken_pace(set.number(-1.0, "voice", "speed", 1.0)) })?
     let child = std.sys.spawn_io(wave_player(set, "$base.wav")?, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true })?
     let ended = false
     while !ended && (file_text(from) ?? "").starts_with(mine) && Posix.alive(owner) {

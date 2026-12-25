@@ -510,7 +510,9 @@ pub fn Settings.stricter(s: Settings, key: str) -> Vec<str> {
 pub fn configure(key: str, value: str, unset: bool) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Failed, std.sys.IoError } {
     let path = std.path.join(settings_folder(), "config.json")
     let now = settings_file(path)?
-    let (key, value) = start_checked(key, value)?
+    let named: Vec<str> = [k.clone() for k in std.text.split(key, ".")]
+    let held = value.is_empty() && !(dig(now, named) is .Null)
+    let (key, value) = start_checked(key, value, held)?
     if key.is_empty() {
         std.sys.Stdio.eprintln(path)
         std.sys.Stdio.write_out("${laid_out(now, "")}\n")?

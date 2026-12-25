@@ -87,7 +87,9 @@ pub fn start_config(first: str, second: str, third: str, unset: bool, json: bool
     }
     if scope == "project" { fail Failed { why: "a project's settings are its own file, .agent/config.json; write them there" } }
     if json && !a.key.is_empty() && a.value.is_empty() && !unset && a.word != "reset" {
-        let (ours, _) = start_checked(a.key, "")?
+        let named: Vec<str> = [p.clone() for p in std.text.split(a.key, ".")]
+        let held = !(dig(settings_file(own)?, named) is .Null)
+        let (ours, _) = start_checked(a.key, "", held)?
         let path: Vec<str> = [p.clone() for p in std.text.split(ours, ".")]
         let v = dig(settings_file(own)?, path)
         std.sys.Stdio.write_out("{\"key\":${std.json.encode(a.key)},\"value\":${v.encode()}}\n")?

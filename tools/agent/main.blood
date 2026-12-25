@@ -1289,6 +1289,7 @@ priv fn known_commands() -> cli.Spec { start_flags_in(cli.describe<Cli>("agent")
 priv fn parsed_command(words: Vec<str>) -> Cli fails { cli.Usage } { cli.parse_spec<Cli>(known_commands(), words)? }
 
 priv fn stoppable(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, std.sys.Signals, std.os.Libc, std.sys.Random, std.sys.Net } fails { Failed, std.sys.IoError } {
+    start_warn_unknown()
     if c.command is .Sessions { what, .. } && one_of(["share", "record", "play"], what) { return run(c, me, natives)? }
     // `broker serve` ends itself, once a sign-in being renewed is kept.
     if c.command is .Broker { what, .. } && what != "serve" { return run(c, me, natives)? }
