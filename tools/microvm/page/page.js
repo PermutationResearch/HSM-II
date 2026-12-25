@@ -295,7 +295,7 @@ function row(s) {
   button("Stop", () => ask("DELETE", `/sandboxes/${id}`));
   tr.append(
     name,
-    make("td", s.templateID),
+    make("td", s.alias || s.templateID),
     make("td", s.state),
     make("td", `${s.cpuCount}, ${s.memoryMB} MB`),
     make("td", new Date(s.endAt).toLocaleString()),
@@ -535,7 +535,10 @@ async function templates() {
   const all = await ask("GET", "/templates");
   const snapshots = await askAll("/snapshots");
   const names = [
-    ...new Set([...all.map((t) => t.templateID), ...snapshots.map((s) => s.snapshotID)]),
+    ...new Set([
+      ...all.map((t) => t.names?.[0] ?? t.templateID),
+      ...snapshots.map((s) => s.snapshotID),
+    ]),
   ];
   $("template").replaceChildren(...names.map((n) => make("option", n)));
 }

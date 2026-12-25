@@ -14,10 +14,10 @@ priv struct Step { r#type: str = "", args: Vec<str> = [], filesHash: str = "" }
 priv struct Start { fromImage: str = "", fromTemplate: str = "", steps: Vec<Step> = [], startCmd: str = "", readyCmd: str = "", force: bool = false, fromImageRegistry: Option<std.json.Value> = .None }
 
 @derive(std.Json)
-priv struct Entry { timestamp: str, message: str, level: str = "info" }
+priv struct Entry { timestamp: str, message: str, level: str = "info", @std.Json(omit_empty: true) step: str = "" }
 
 @derive(std.Json)
-priv struct Reason { message: str, logEntries: Vec<Entry> }
+priv struct Reason { message: str, logEntries: Vec<Entry>, @std.Json(omit_empty: true) step: str = "" }
 
 @derive(std.Json)
 priv struct Status { templateID: str, buildID: str, status: str, logs: Vec<str>, logEntries: Vec<Entry>, @std.Json(omit_empty: true) reason: Option<Reason> = .None }
@@ -109,6 +109,16 @@ priv fn builds_of(t: Template) -> Vec<Built> needs { Stay } {
     all
 }
 
+/// What E2B says of a template that was never built through the server.
+priv const NO_BUILD: str = "00000000-0000-0000-0000-000000000000"
+
+/// The build that a sandbox of the template would get: the last that is ready.
+priv fn build_of(name: str) -> str needs { Stay } {
+    let ready = NO_BUILD.clone()
+    for b in builds_of(template_info(name)) { if b.status == "ready" { ready = b.buildID.clone() } }
+    ready
+}
+
 priv fn shown(name: str) -> Shown needs { Stay } {
     let t = template_info(name)
     let all = builds_of(t.clone())
@@ -121,9 +131,9 @@ priv fn shown(name: str) -> Shown needs { Stay } {
         last = b.buildID.clone()
         if b.status == "ready" { ready = b.buildID.clone() }
     }
-    let build = if !ready.is_empty() { ready } else if !last.is_empty() { last } else { name.clone() }
+    let build = if !ready.is_empty() { ready } else if !last.is_empty() { last } else { NO_BUILD.clone() }
     Shown {
-        templateID: name.clone(), buildID: build, cpuCount: cpus_of(t.clone()), memoryMB: memory_of(t.clone()),
+        templateID: template_id(name), buildID: build, cpuCount: cpus_of(t.clone()), memoryMB: memory_of(t.clone()),
         diskSizeMB: disk_mb(name), isPublic: t.isPublic, aliases: [name.clone()], names: [full_name(t.clone(), name)],
         createdAt: t.createdAt.clone(), updatedAt: t.updatedAt.clone(),
         lastSpawnedAt: if t.lastSpawnedAt.is_empty() { .None } else { .Some(t.lastSpawnedAt.clone()) },
@@ -154,7 +164,7 @@ priv fn template_detail(r: Request, name: str) -> Reply needs { Serving } fails 
     let part = paged(r, mut all, { b => "${b.createdAt}__${b.buildID}" }, 100u64, 100u64, true)?
     let builds = try std.json.decode<Vec<BuildShown>>(part.body.clone())
     let detail = Detailed {
-        templateID: name.clone(), isPublic: t.isPublic, aliases: [name.clone()], names: [full_name(t.clone(), name)],
+        templateID: template_id(name), isPublic: t.isPublic, aliases: [name.clone()], names: [full_name(t.clone(), name)],
         createdAt: t.createdAt.clone(), updatedAt: t.updatedAt.clone(),
         lastSpawnedAt: if t.lastSpawnedAt.is_empty() { .None } else { .Some(t.lastSpawnedAt.clone()) },
         spawnCount: t.spawnCount, builds: match builds { .Ok(v) => v.clone(), .Err(_) => [] },
@@ -238,10 +248,12 @@ priv fn announce(mut c: Conn) -> Reply needs { Serving } fails { Wrong, Refused,
     }
     if tags.is_empty() { tags.push("default") }
     if template_names_all().contains(name) && !may_change(name) { fail Wrong { status: 409u16, why: "Alias '$name' is already used" } }
+    let fresh = !template_names_all().contains(name)
     let held = hold_template(name)?
     defer { release_shared(held) }
     let t = template_in(held.text)
-    let id = new_id("build")
+    if fresh && t.id.is_empty() { t.id = random_letters(20u64) }
+    let id = new_uuid()
     note_build(Built { buildID: id.clone(), templateID: name.clone(), createdAt: time_text(), tags: tags.clone() })?
     if t.createdAt.is_empty() {
         t.createdAt = time_text()
@@ -260,7 +272,7 @@ priv fn announce(mut c: Conn) -> Reply needs { Serving } fails { Wrong, Refused,
     let full = full_name(t.clone(), name)
     let public = t.isPublic
     note_template(held, t)?
-    json_reply(202u16, Announced { templateID: name.clone(), buildID: id, isPublic: public, names: [full], tags, aliases: [name.clone()] })
+    json_reply(202u16, Announced { templateID: template_id(name), buildID: id, isPublic: public, names: [full], tags, aliases: [name.clone()] })
 }
 
 /// The size of a template's machines, as vibemon takes it: 2 CPUs and 1024 MiB
@@ -405,10 +417,12 @@ priv fn octal(mode: str) -> bool {
 
 /// The recipe that a build request stands for. What a COPY step needs is
 /// unpacked into the build's context.
-priv fn recipe_of(ask: Start, context: str) -> str needs { Stay } fails { Wrong, Refused, std.sys.IoError } {
+priv fn recipe_of(ask: Start, context: str) -> (str, Vec<str>) needs { Stay } fails { Wrong, Refused, std.sys.IoError } {
     let from = if !ask.fromImage.is_empty() { ask.fromImage.clone() } else { parent_of(ask.fromTemplate)? }
     if std.text.contains(from, " ") { fail wrong("fromImage is not an image") }
     let out = "FROM ${one_line(from)?}\n"
+    // The step that each line of the recipe is from.
+    let labels: Vec<str> = ["base"]
     let steps = lowered(ask.steps.clone())?
     // Without a WORKDIR, a command starts in the home of its user.
     let moved = false
@@ -416,6 +430,7 @@ priv fn recipe_of(ask: Start, context: str) -> str needs { Stay } fails { Wrong,
         let step = steps[i].clone()
         let a = step.args.clone()
         let first = a.get(0u64) ?? ""
+        let before = out.len()
         match step.r#type {
             "RUN" => {
                 // In the user's login shell, and as the user named for this step alone.
@@ -476,8 +491,9 @@ priv fn recipe_of(ask: Start, context: str) -> str needs { Stay } fails { Wrong,
             },
             _ => {},
         }
+        for c in std.bytes.of_str(out[before..out.len()]) { if c == 10u8 { labels.push("${i + 1u64}") } }
     }
-    out
+    (out, labels)
 }
 
 /// The template that `fromTemplate` names, which has to have a build to start from.
@@ -550,7 +566,9 @@ priv fn begin_build(s: Server, mut c: Conn, name: str, id: str) -> Reply needs {
     if !there(context) { std.sys.Fs.create_dir_mode(context, 448)? }
     // The files of its steps may have been sent to another server.
     if !s.secret.is_empty() { for step in ask.steps { if good_hash(step.filesHash) && !there(upload_path(step.filesHash)) { fetch_upload(s, step.filesHash)? } } }
-    std.sys.Fs.write_atomic(std.path.join(dir, "Dockerfile"), std.bytes.of_str(recipe_of(ask, context)?))?
+    let (recipe, labels) = recipe_of(ask, context)?
+    std.sys.Fs.write_atomic(std.path.join(dir, "Dockerfile"), std.bytes.of_str(recipe))?
+    std.sys.Fs.write_atomic(std.path.join(dir, "labels"), std.bytes.of_str(std.text.join(labels, "\n")))?
     supersede(name, id, b.tags.clone())?
     if ask.fromImageRegistry is .Some(auth) { note_private(std.path.join(dir, "registry.json"), std.json.encode(auth.clone()))? }
     b.start = ask.startCmd.clone()
@@ -581,8 +599,8 @@ priv fn entries(b: Built, rank: u64) -> Vec<Entry> needs { Stay } fails { Refuse
     let out: Vec<Entry> = []
     if b.status == "waiting" { return out }
     for line in build_log(b.buildID)? {
-        let level = if line.starts_with("microvm:") { "error" } else { "info" }
-        if level_rank(level) >= rank { out.push(Entry { timestamp: b.createdAt.clone(), message: line.clone(), level }) }
+        let e = log_entry(line, b.createdAt)
+        if level_rank(e.level) >= rank { out.push(e.clone()) }
     }
     out
 }
@@ -605,9 +623,9 @@ priv fn build_status(r: Request, b: Built) -> Reply needs { Serving } fails { Wr
     if b.status == "error" {
         let bad: Vec<Entry> = []
         for e in page { if level_rank(e.level) >= 2u64 { bad.push(e.clone()) } }
-        reason = .Some(Reason { message: if b.reason.is_empty() { "The build failed." } else { b.reason.clone() }, logEntries: bad })
+        reason = .Some(Reason { message: if b.reason.is_empty() { "The build failed." } else { b.reason.clone() }, logEntries: bad, step: b.step.clone() })
     }
-    json_reply(200u16, Status { templateID: b.templateID.clone(), buildID: b.buildID.clone(), status: b.status.clone(), logs: [], logEntries: page, reason })
+    json_reply(200u16, Status { templateID: template_id(b.templateID), buildID: b.buildID.clone(), status: b.status.clone(), logs: [], logEntries: page, reason })
 }
 
 priv fn build_logs_reply(r: Request, b: Built) -> Reply needs { Serving } fails { Wrong, Refused } {
@@ -645,7 +663,7 @@ priv fn template_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Rep
     }
     if seg.len() == 2 && seg[1] == "tags" {
         let ask: Tagging = read_json(mut c)?
-        let name = bare_name(if ask.target.is_empty() { ask.name.clone() } else { ask.target.clone() })
+        let name = template_named(bare_name(if ask.target.is_empty() { ask.name.clone() } else { ask.target.clone() }))
         let held = hold_template(name)?
         defer { release_shared(held) }
         let t = template_in(held.text)
@@ -661,7 +679,7 @@ priv fn template_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Rep
             if !template_names().contains(target) { fail missing("template '${ask.target}' not found") }
             for tag in tags { tag_template(mut t, tag, target) }
             note_template(held, t)?
-            return json_reply(201u16, Tagged { tags, buildID: target })
+            return json_reply(201u16, Tagged { tags, buildID: build_of(target) })
         }
         if r.method == "DELETE" {
             let tags = checked_tags(ask.tags)?
@@ -675,7 +693,7 @@ priv fn template_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Rep
         }
         fail missing("there is no such address")
     }
-    let name = bare_name(unescaped(seg[1]))
+    let name = template_named(bare_name(unescaped(seg[1])))
     // Another team's template is as if it were not there, until it is public:
     // then it is known, and still not looked after by others.
     let building_one = seg.len() >= 3 && seg[2] == "builds"
@@ -698,6 +716,8 @@ priv fn template_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Rep
     }
     if seg.len() >= 4 && seg[2] == "builds" {
         let id = seg[3].clone()
+        // A UUID, or what a build was called before.
+        if !like_uuid(id) && !id.starts_with("build-") { fail wrong("Invalid build ID") }
         if seg.len() == 4 && post { return begin_build(s, mut c, name, id)? }
         if !template_names_all().contains(name) { fail missing("template '$name' not found") }
         let b = build_under(name, id)?
@@ -713,10 +733,10 @@ priv fn template_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Rep
         let had = false
         for t in info.tags {
             if t.tag == "default" { had = true }
-            all.push(TagShown { tag: t.tag.clone(), buildID: t.target.clone(), createdAt: t.createdAt.clone() })
+            all.push(TagShown { tag: t.tag.clone(), buildID: build_of(t.target), createdAt: t.createdAt.clone() })
         }
         // Every template goes by `default` until that is pointed elsewhere.
-        if !had { all.push(TagShown { tag: "default", buildID: name.clone(), createdAt: info.createdAt.clone() }) }
+        if !had { all.push(TagShown { tag: "default", buildID: build_of(name), createdAt: info.createdAt.clone() }) }
         return json_reply(200u16, all)
     }
     if seg.len() != 2 { fail missing("there is no such address") }
@@ -742,12 +762,12 @@ priv fn alias_reply(asked: str) -> Reply needs { Serving } fails { Wrong, Refuse
     let named = try checked_name(asked)
     let whole = match named { .Ok(w) => w.clone(), .Err(e) => fail wrong("Invalid alias: ${e.why}") }
     let p = std.text.split_once(whole, ":") ?? std.text.Pair { before: whole.clone(), after: "" }
-    let alias = bare_name(p.before)
+    let alias = template_named(bare_name(p.before))
     if !template_names_all().contains(alias) { fail missing("template '$asked' not found") }
     if !may_change(alias) { fail Wrong { status: 403u16, why: "You don't have access to template '$asked'" } }
     let t = template_info(alias)
     let tagged = p.after.is_empty() || p.after == "default"
     for o in t.tags { if o.tag == p.after { tagged = true } }
     if !tagged { fail missing("tag does not exist for template '$asked'") }
-    json_reply(200u16, Alias { templateID: alias.clone(), isPublic: t.isPublic })
+    json_reply(200u16, Alias { templateID: template_id(alias), isPublic: t.isPublic })
 }

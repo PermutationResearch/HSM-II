@@ -723,7 +723,7 @@ priv struct ClusterNode {
 
 priv fn cluster_node(st: Answer, m: Member) -> ClusterNode needs { Stay } fails { Wrong } {
     // Without a majority the store cannot be read; what members say still can.
-    let n = node_of(m.id, st.cluster, status_word(m, if st.leader.is_empty() { "" } else { set_status(m.id)? }), m.sandboxes, m.arch, m.cpus, m.memory_mb, m.vcpus_used, m.memory_used)
+    let n = node_of(m.id, st.cluster, status_word(m, if st.leader.is_empty() { "" } else { set_status(m.id)? }), m.sandboxes, m.arch, m.cpus, m.memory_mb, m.vcpus_used, m.memory_used, time_text())
     ClusterNode {
         nodeID: n.nodeID.clone(), id: n.id.clone(), serviceInstanceID: n.serviceInstanceID.clone(), clusterID: n.clusterID.clone(), version: n.version.clone(), commit: n.commit.clone(),
         machineInfo: n.machineInfo.clone(), status: n.status.clone(), statusChangedAt: n.statusChangedAt.clone(), sandboxCount: n.sandboxCount,
@@ -1202,7 +1202,8 @@ priv fn server_address() -> str needs { std.sys.Env, std.sys.Fs } {
 pub fn end_team(id: str, force: bool) needs { Stay, Door } fails { Refused, std.sys.IoError } {
     if clustered() {
         let o = ask_server("DELETE", "${server_address()}/admin/teams/$id${if force { "?force=true" } else { "" }}")?
-        if !o.stdout.starts_with("HTTP/1.1 204") {
+        // 200 with what was removed, as the admin API answers.
+        if !o.stdout.starts_with("HTTP/1.1 200") && !o.stdout.starts_with("HTTP/1.1 204") {
             let parts = std.text.split_once(o.stdout, "\r\n\r\n") ?? fail Refused { why: "the server gave no answer" }
             fail Refused { why: std.text.trim(parts.after).clone() }
         }

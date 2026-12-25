@@ -130,7 +130,8 @@ pub fn begin_with(name: str, move k: Kind, move life: Life, me: str) needs { Sta
     if made is .Err(_) { fail Refused { why: "there is a machine $name already" } }
     let up = false
     defer { if !up { let _ = try std.sys.Fs.remove_tree(dir) } }
-    life.started = now_s()
+    life.started_ms = std.sys.Clock.wall().ns / 1_000_000i64
+    life.started = life.started_ms / 1000i64
     life.cpus = k.cpus
     life.memory = k.memory
     if life.seconds > 0u64 { life.ends = life.started + life.seconds.to_i64() }

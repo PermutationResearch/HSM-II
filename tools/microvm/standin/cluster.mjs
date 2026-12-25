@@ -72,9 +72,19 @@ function start(one) {
   );
 }
 
+// Waits for the end, so that a server started next finds its ports free.
 function kill(one) {
+  const { pid } = one.process;
   one.process.kill("SIGKILL");
   one.process = null;
+  const ended = () => {
+    try {
+      return /^State:\s+[ZX]/m.test(readFileSync(`/proc/${pid}/status`, "utf8"));
+    } catch {
+      return true;
+    }
+  };
+  while (!ended()) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
 }
 
 const keyOf = (file) => readFileSync(`${root}/n1/${file}`, "utf8").trim();
@@ -920,11 +930,14 @@ await step("the operator sees and moves the sandboxes of every server", async ()
     delete n3.env;
     start(n3);
   }
-  await until(
-    "all are there again",
-    async () =>
-      (await members(n1)).every((m) => m.status === "ready") && everywhere().stderr === "",
-  );
+  // Says which of the two did not come, and what n3 wrote.
+  await until("all are there again", async () => {
+    const seen = (await members(n1)).map((m) => `${m.nodeID} ${m.status}`);
+    const said = everywhere().stderr;
+    if (said === "" && seen.every((m) => m.endsWith(" ready"))) return true;
+    const log = readFileSync(`${root}/n3.log`, "utf8").slice(-400);
+    throw new Error(`${seen}; ${said}; n3: ${log}`);
+  });
 });
 
 await step("a member that is cut off refuses writes, and catches up when it is back", async () => {
@@ -954,6 +967,9 @@ await step("a member that is cut off refuses writes, and catches up when it is b
     const made = await create(cut);
     assert(made.status === 503, `the minority made a sandbox: ${made.status} ${made.text}`);
     assert((await create(rest[1])).status === 201, "the majority makes no sandbox");
+    // What cannot read the store says that it cannot serve.
+    assert((await call(cut, "GET", "/health", {})).status === 503, "the minority says it is well");
+    assert((await call(rest[1], "GET", "/health", {})).status === 204, "the majority is unwell");
   } finally {
     for (const rule of rules) execFileSync("iptables", ["-D", ...rule]);
   }

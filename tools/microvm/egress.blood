@@ -205,7 +205,7 @@ priv fn begin_way(dir: str, me: str, asked: [u8]) -> Began needs { Out } {
         // Only HTTPS to a host with header rules is opened and looked into.
         let ruled_host = t.port == 443u16 && !rule_name(p, t.host).is_empty()
         let (fd, why) = if ruled_host { opened(dir, me, p, t.host, "") } else { dial(dir, p, t.host, t.port) }
-        if fd < 0i32 { return Began { back: refusal(why) } }
+        if fd < 0i32 { log_line(dir, "warn", "${t.host}:${t.port}: $why"); return Began { back: refusal(why) } }
         let step = Began { on: fd }
         step.back.push_bytes(std.bytes.of_str("HTTP/1.1 200 Connection Established\r\n\r\n"))
         step.ahead.push_bytes(body)

@@ -104,7 +104,13 @@ int32_t mv_change(int32_t what, const uint8_t *path, size_t n, uint64_t mode) {
 
 static size_t record(char *to, size_t cap, const char *name, const struct stat *s) {
   char kind = S_ISDIR(s->st_mode) ? 'd' : S_ISLNK(s->st_mode) ? 'l' : 'f';
-  int k = snprintf(to, cap, "%c %llu %u %ld %u %u %s", kind, (unsigned long long)s->st_size, s->st_mode & 07777, (long)s->st_mtime, s->st_uid, s->st_gid, name);
+#ifdef __APPLE__
+  const struct timespec *a = &s->st_atimespec, *m = &s->st_mtimespec, *c = &s->st_ctimespec;
+#else
+  const struct timespec *a = &s->st_atim, *m = &s->st_mtim, *c = &s->st_ctim;
+#endif
+  int k = snprintf(to, cap, "%c %llu %u %ld.%09ld %ld.%09ld %ld.%09ld %u %u %s", kind, (unsigned long long)s->st_size, s->st_mode & 07777,
+                   (long)a->tv_sec, a->tv_nsec, (long)m->tv_sec, m->tv_nsec, (long)c->tv_sec, c->tv_nsec, s->st_uid, s->st_gid, name);
   return k < 0 || (size_t)k + 1 > cap ? 0 : (size_t)k + 1;
 }
 

@@ -8,7 +8,7 @@ extern int open(const char *, int, ...), close(int), dup2(int, int), chroot(cons
 extern int symlink(const char *, const char *), chmod(const char *, unsigned), lstat(const char *, void *), stat(const char *, void *), fchown(int, unsigned, unsigned);
 extern long read(int, void *, size_t), write(int, const void *, size_t), readlink(const char *, char *, size_t);
 extern int fork(void), getpid(void), setsid(void), setgroups(size_t, const unsigned *), setgid(unsigned), setuid(unsigned), execvp(const char *, char *const[]);
-extern int waitpid(int, int *, int), kill(int, int), reboot(int), poll(void *, unsigned long, int), ioctl(int, int, ...), clock_settime(int, const long *);
+extern int waitpid(int, int *, int), kill(int, int), reboot(int), poll(void *, unsigned long, int), ioctl(int, int, ...), clock_settime(int, const long *), clock_gettime(int, long *);
 extern int tcgetattr(int, void *), tcsetattr(int, int, const void *), atoi(const char *);
 extern int listen(int, int), accept(int, void *, void *);
 extern int socket(int, int, int), connect(int, const void *, unsigned), bind(int, const void *, unsigned), setsockopt(int, int, int, const void *, unsigned), shutdown(int, int);
@@ -106,6 +106,23 @@ static int mount_shares(void) {
   return 0;
 }
 
+static long put(const char *path, const char *text, size_t n);
+static long read_file(const char *path, char *text, size_t cap);
+static int snprintf(char *to, size_t cap, const char *f, ...);
+// The programs that the host starts for someone are in two groups of their own,
+// so that they can be frozen and this program goes on: `user`, and `ptys` for
+// those at a terminal. Empty where the system has no such groups.
+static char groups[200];
+static void program_groups(const char *top) {
+  char path[256];
+  snprintf(path, sizeof path, "%s/user", top);
+  struct { char s[256]; } there;
+  if (mkdir(path, 0755) && stat(path, &there)) return;
+  snprintf(path, sizeof path, "%s/ptys", top);
+  if (mkdir(path, 0755) && stat(path, &there)) return;
+  memcpy(groups, top, strlen(top) + 1);
+}
+
 static void system_folders(const char *at) {
   chdir(at);
   mkdir("proc", 0755); mkdir("sys", 0755); mkdir("dev", 0755); mkdir("tmp", 01777);
@@ -115,6 +132,7 @@ static void system_folders(const char *at) {
   mkdir("dev/pts", 0755);
   mount("devpts", "dev/pts", "devpts", MS_NOSUID, "mode=620,ptmxmode=666");
   mount("tmpfs", "tmp", "tmpfs", MS_NOSUID | MS_NODEV, "mode=1777");
+  if (!mount("cgroup2", "sys/fs/cgroup", "cgroup2", MS_NOSUID | MS_NODEV, 0)) program_groups("/sys/fs/cgroup");
 }
 
 static long put(const char *path, const char *text, size_t n) {
@@ -1120,7 +1138,7 @@ static int plain_file(const char *path) {
 static int beside;
 
 // Stops, or lets go on, every program but this one and the first.
-static int all_programs(int on) {
+static int all_signalled(int on) {
   int what = on ? 19 /* stop */ : 18 /* go on */;
   // The kernel spares the first program and the one that asks.
   if (!beside) return kill(-1, what), 0;
@@ -1131,6 +1149,120 @@ static int all_programs(int on) {
     if (who > 1 && who != beside && who != getpid()) kill(who, what);
   }
   closedir(d);
+  return 0;
+}
+
+// envd's /freeze and /unfreeze, with its modes and its report. `legacy` freezes
+// the two groups of programs; `hierarchy` every group at the top but the
+// system's. What was frozen already stays so at the thaw.
+struct frozen { unsigned visited, allowed, truncated, before, requested, done, not_done, failed, vanished; };
+
+static unsigned long now_ms(void) {
+  long t[2] = {0, 0};
+  clock_gettime(1 /* monotonic */, t);
+  return t[0] * 1000UL + t[1] / 1000000;
+}
+
+static const char *frozen_list(void) {
+#ifdef STANDIN
+  static char path[256];
+  const char *last = groups;
+  for (const char *c = groups; *c; c++) if (*c == '/') last = c + 1;
+  snprintf(path, sizeof path, "/tmp/mv-frozen-%s", last);
+  return path;
+#else
+  return "/dev/microvm-frozen";
+#endif
+}
+
+static int freeze_group(const char *name, struct frozen *f, char *list, size_t *have) {
+  char path[512], text[256];
+  snprintf(path, sizeof path, "%s/%s/cgroup.freeze", groups, name);
+  if (!read_file(path, text, sizeof text)) { f->vanished++; return 0; }
+  if (text[0] == '1') { f->before++; return 0; }
+  if (put(path, "1", 1) != 1) { f->failed++; return 0; }
+  f->requested++;
+  size_t n = strlen(name);
+  if (*have + n + 2 < 1 << 16) { memcpy(list + *have, name, n); list[*have + n] = '\n'; *have += n + 1; }
+  return 1;
+}
+
+static int all_programs(int on, int hierarchy, long wait_ms, long most) {
+  static char list[1 << 16];
+  struct frozen f;
+  memset(&f, 0, sizeof f);
+  unsigned long began = now_ms();
+  int grouped = groups[0] && !beside;
+  if (!grouped) {
+    int bad = all_signalled(on);
+    if (bad) return bad;
+  } else if (!on) {
+    long n = read_file(frozen_list(), list, sizeof list);
+    for (char *at = list, *end = list + n; at < end; ) {
+      char *stop = at;
+      while (stop < end && *stop != '\n') stop++;
+      *stop = 0;
+      char path[512];
+      snprintf(path, sizeof path, "%s/%s/cgroup.freeze", groups, at);
+      put(path, "0", 1);
+      at = stop + 1;
+    }
+    unlink(frozen_list());
+    return 0;
+  } else {
+    // Those of an earlier freeze are still to be thawed.
+    size_t have = read_file(frozen_list(), list, sizeof list);
+    if (!hierarchy) {
+      freeze_group("user", &f, list, &have);
+      freeze_group("ptys", &f, list, &have);
+    } else {
+      void *d = opendir(groups);
+      if (!d) return failed("list", groups);
+      if (most <= 0) most = 4096;
+      for (char *e; (e = readdir(d)); ) {
+        const char *name = e + 19;
+        if (e[18] != 4 /* a folder */ || name[0] == '.') continue;
+        if (f.visited >= (unsigned long)most) { f.truncated = 1; break; }
+        f.visited++;
+        if (!strcmp(name, "system") || !strcmp(name, "init.scope") || !strncmp(name, "systemd-", 8)) { f.allowed++; continue; }
+        freeze_group(name, &f, list, &have);
+      }
+      closedir(d);
+    }
+    int to = open(frozen_list(), WRONLY | CREATE | 01000 /* truncate */ | CLOEXEC, 0600);
+    if (to >= 0) { write(to, list, have); close(to); }
+  }
+  unsigned long swept = now_ms() - began, waited = 0;
+  if (on && wait_ms > 0 && grouped) {
+    unsigned long from = now_ms();
+    for (;;) {
+      f.done = f.not_done = 0;
+      for (char *at = list; *at; ) {
+        char *stop = at;
+        while (*stop && *stop != '\n') stop++;
+        char name[256], path[512], text[256];
+        size_t n = stop - at < 255 ? stop - at : 255;
+        memcpy(name, at, n); name[n] = 0;
+        snprintf(path, sizeof path, "%s/%s/cgroup.events", groups, name);
+        if (read_file(path, text, sizeof text)) {
+          int is = 0;
+          for (char *t = text; *t && !is; t++) is = !strncmp(t, "frozen 1", 8);
+          if (is) f.done++; else f.not_done++;
+        }
+        at = *stop ? stop + 1 : stop;
+      }
+      waited = now_ms() - from;
+      if (!f.not_done || waited >= (unsigned long)wait_ms) break;
+      poll(0, 0, 5);
+    }
+  }
+  if (on && wait_ms > 0) {
+    static char said[512];
+    int n = snprintf(said, sizeof said,
+      "{\"mode\":\"%s\",\"visited\":%u,\"allowlisted\":%u,\"truncated\":%s,\"preFrozen\":%u,\"requested\":%u,\"frozen\":%u,\"notFrozen\":%u,\"failed\":%u,\"vanished\":%u,\"unobservable\":0,\"sweepMs\":%lu,\"waitMs\":%lu}",
+      hierarchy ? "hierarchy" : "legacy", f.visited, f.allowed, f.truncated ? "true" : "false", f.before, f.requested, f.done, f.not_done, f.failed, f.vanished, swept, waited);
+    write(1, said, n);
+  }
   return 0;
 }
 
@@ -1670,7 +1802,7 @@ static int ourselves(char **w) {
   if (!strcmp(w[0], "\1egress")) return egress();
   if (!strcmp(w[0], "\1volume") && w[1] && w[2] && w[3]) return given_volume(w[1], w[2], atoi(w[3]));
   if (!strcmp(w[0], "\1mount") && w[1] && w[2] && w[3]) return mounted_bucket(w[1], atoi(w[2]), atoi(w[3]));
-  if (!strcmp(w[0], "\1freeze") && w[1]) return all_programs(atoi(w[1]));
+  if (!strcmp(w[0], "\1freeze") && w[1]) return all_programs(atoi(w[1]), w[2] && !strcmp(w[2], "hierarchy"), w[2] && w[3] ? atoi(w[3]) : 0, w[2] && w[3] && w[4] ? atoi(w[4]) : 0);
   if (!strcmp(w[0], "\1fsfreeze") && w[1]) return disk_writes(atoi(w[1]));
   if (!strcmp(w[0], "\1cpus") && w[1]) return processors(atoi(w[1]));
   if (!strncmp(w[0], "\1file-", 6)) return files(w[0] + 6, w + 1);
@@ -1761,6 +1893,12 @@ static void start(int id, char *body, unsigned n) {
     signal(17, (void (*)(int))0); signal(13, (void (*)(int))0);
     dup2(tty < 0 ? in[0] : tty, 0); dup2(tty < 0 ? out[1] : tty, 1); dup2(tty < 0 ? err[1] : tty, 2);
     if (tty >= 0) ioctl(0, 0x540e, 0);
+    // What the server runs for itself stays outside, and so does a builtin.
+    if (groups[0] && !beside && (flags & (32 | 4)) != 32 && command[0][0] != 1) {
+      char procs[256];
+      snprintf(procs, sizeof procs, "%s/%s/cgroup.procs", groups, tty < 0 ? "user" : "ptys");
+      put(procs, "0", 1);
+    }
     if (setgroups(0, 0)) _exit(125);
     if (!known) { complain("find the user", who); _exit(125); }
     if (setgid(gid) || setuid(uid)) _exit(125);
@@ -1781,6 +1919,9 @@ static void start(int id, char *body, unsigned n) {
   c->ours = (flags & (32 | 4)) == 32;
   c->used = 1; c->child = child; c->in = in[1]; c->out = out[0]; c->err = err[0];
   c->input = malloc(ROOM);
+  // envd names a process by its own number.
+  unsigned pid = child;
+  tell('P', id, &pid, 4);
 }
 
 static void close_input(struct channel *c, int id) {
@@ -1979,6 +2120,15 @@ int main(int argc, char **argv) {
   test_disk = getenv("MV_FREEZE");
   test_cpus = getenv("MV_CPUS");
   test_volumes = getenv("MV_VOLUMES");
+  // A control group that a test made: each machine takes a folder in it.
+  const char *top = getenv("MV_CGROUP");
+  for (int i = 0; top && i < 1000; i++) {
+    char mine[200];
+    snprintf(mine, sizeof mine, "%s/mv%u", top, getpid() * 1000 + i);
+    if (mkdir(mine, 0755)) continue;
+    program_groups(mine);
+    break;
+  }
   // A test puts a program here to stand for the init of an image.
   const char *init = getenv("MV_INIT");
   byte s[256];
