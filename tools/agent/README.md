@@ -1184,6 +1184,23 @@ shows them only with `--show`. In a chat,
 `/name`, `/reload`, `/sitrep [what]` and `/ultrafast`; a command file of your own
 with `side: true` is asked beside the talk.
 
+## The gallery
+
+`agent gallery [-t NAME] [-s STATE] [-w N] [-e] [--plain]` draws the card of a
+tool call in each of its states, with made-up input and the chat's own drawing.
+`--screenshot [-o FILE]` takes a picture of it with
+[VHS](https://github.com/charmbracelet/vhs), which must be on the PATH. omp's
+gallery also shows composer shapes and status-line segments; this one does not.
+
+## Counting tokens
+
+`agent toks FILE-OR-TEXT… [--json]` counts offline, as omp's `toks` does.
+`agent toks --fetch all` downloads the two vocabularies it knows, `o200k_base` and
+`cl100k_base`, from OpenAI's public address into the settings folder. omp also
+counts Claude's, Gemini's and jev's, which their makers do not publish, and Qwen's,
+DeepSeek's, Kimi's, GLM's, MiniMax's, Llama's and Gemma's, which we do not read
+yet. The counts have not been compared with the real vocabularies.
+
 ## The Git screen
 
 `agent git [REVISION] [-C DIR]` shows a repository's changes on the whole screen:

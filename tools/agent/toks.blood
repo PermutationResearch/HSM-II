@@ -75,7 +75,7 @@ priv fn glyphs(text: str) -> Vec<Glyph> {
     out
 }
 
-priv fn letter(kind: u8) -> bool { kind == SMALL || kind == CAPITAL }
+priv fn toks_letter(kind: u8) -> bool { kind == SMALL || kind == CAPITAL }
 
 /// The length in characters of a `'s`, `'ll` and the like at `k`, or nought.
 priv fn contraction(text: str, g: [Glyph], k: u64) -> u64 {
@@ -93,8 +93,8 @@ priv fn piece_end(text: str, g: [Glyph], k: u64, newer: bool) -> u64 {
     if short > 0 { return k + short }
     // A word, with one mark or blank before it.
     let from = k
-    if !letter(g[k].kind) && g[k].kind != DIGIT && g[k].kind != BREAK && k + 1 < n && letter(g[k + 1].kind) { from = k + 1 }
-    if letter(g[from].kind) {
+    if !toks_letter(g[k].kind) && g[k].kind != DIGIT && g[k].kind != BREAK && k + 1 < n && toks_letter(g[k + 1].kind) { from = k + 1 }
+    if toks_letter(g[from].kind) {
         let to = from
         if newer {
             // o200k parts a word where small letters give way to capitals.
@@ -102,7 +102,7 @@ priv fn piece_end(text: str, g: [Glyph], k: u64, newer: bool) -> u64 {
             while to < n && g[to].kind == SMALL { to += 1 }
             return to + contraction(text, g, to)
         }
-        while to < n && letter(g[to].kind) { to += 1 }
+        while to < n && toks_letter(g[to].kind) { to += 1 }
         return to
     }
     if g[k].kind == DIGIT {
@@ -139,7 +139,8 @@ priv fn merged(ranks: std.Map<str, u64>, bytes: [u8]) -> u64 {
         let low: u64 = 18_446_744_073_709_551_615
         for k in 0..starts.len() - 2 {
             let pair = std.enc.base64_str(bytes[starts[k]..starts[k + 2]], .Standard)
-            if ranks.get(pair) is .Some(r) && r < low { low = r; best = k + 1 }
+            let r: u64 = ranks.get(pair) ?? low
+            if r < low { low = r; best = k + 1 }
         }
         if best == 0 { break }
         let kept: Vec<u64> = [starts[k] for k in 0..starts.len() if k != best]
@@ -156,7 +157,7 @@ priv fn count_with(ranks: std.Map<str, u64>, text: str, g: [Glyph], newer: bool)
         let to = piece_end(text, g, k, newer)
         if to <= k { to = k + 1 }
         let piece: str = text[g[k].at..if to < g.len() { g[to].at } else { text.len() }].clone()
-        let n: u64 = match seen.get(piece) { .Some(n) => n, .None => merged(ranks, std.bytes.of_str(piece)) }
+        let n: u64 = seen.get(piece) ?? merged(ranks, std.bytes.of_str(piece))
         seen.insert(piece, n)
         all += n
         k = to

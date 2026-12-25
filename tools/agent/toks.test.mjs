@@ -16,7 +16,7 @@ const run = promisify(execFile);
 /** Every byte, then a few merges, each with its rank. */
 function vocabulary() {
   const all = Array.from({ length: 256 }, (_, b) => Buffer.from([b]));
-  for (const t of ["th", "he", "the", " the"]) all.push(Buffer.from(t));
+  for (const t of ["eT", "th", "he", "the", " the"]) all.push(Buffer.from(t));
   return all.map((t, rank) => `${t.toString("base64")} ${rank}`).join("\n") + "\n";
 }
 
@@ -52,10 +52,12 @@ test("toks counts a text and a file with the vocabularies it was told to fetch",
     ],
   );
   assert.deepEqual([told.source.kind, told.bytes, told.chars, told.lines], ["text", 8, 8, 1]);
-  // Digits go three at a time, and a capital starts a piece in o200k only.
+  // Digits go three at a time, and o200k parts "theThe" where cl100k does not,
+  // so only cl100k can merge "eT".
   writeFileSync(join(root, "f.txt"), "12345 theThe\n");
   const file = await agent("toks", join(root, "f.txt"));
   assert.match(file.stdout, /size {3}13B · 13 chars · 1 line\n/);
-  assert.match(file.stdout, /o200k_base {8}GPT-4o · o1 · GPT-5\+ +11 +1\.18 +—/);
+  assert.match(file.stdout, /o200k_base {8}GPT-4o · o1 · GPT-5\+ +9 +1\.44 +—/);
+  assert.match(file.stdout, /cl100k_base {7}GPT-3.5 · GPT-4 +10 +1\.30 +\+11\.1%/);
   assert.match(file.stderr, /claude-v3[^]*not published/);
 });

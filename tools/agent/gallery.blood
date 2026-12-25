@@ -67,7 +67,7 @@ pub fn gallery_asked(words: [str]) -> Option<GalleryAsked> fails { Failed } {
         match name {
             "--surface" => {
                 if value != "tool" { fail Failed { why: "only the tool surface is drawn here; omp also draws composer and segment" } }
-                a.surfaces.push(value)
+                a.surfaces.push(value.clone())
             },
             "-t" | "--tool" => a.tool = value,
             "-s" | "--state" => a.states.push(gallery_state(value)?),
@@ -78,7 +78,8 @@ pub fn gallery_asked(words: [str]) -> Option<GalleryAsked> fails { Failed } {
             _ => fail Failed { why: "gallery has no $name" },
         }
     }
-    if !a.tool.is_empty() && ![s for s in SAMPLES if s.0 == a.tool].len() > 0 { fail Failed { why: "there is no sample of ${a.tool}; there is one of ${std.text.join([s.0 for s in SAMPLES], ", ")}" } }
+    let tools: Vec<str> = [s.0.clone() for s in SAMPLES]
+    if !a.tool.is_empty() && !tools.contains(a.tool) { fail Failed { why: "there is no sample of ${a.tool}; there is one of ${std.text.join(tools, ", ")}" } }
     .Some(a)
 }
 
@@ -87,7 +88,7 @@ priv fn draw_cards(a: GalleryAsked) needs { Machine, std.sys.Stdio } fails { Fai
     for s in SAMPLES {
         if !a.tool.is_empty() && s.0 != a.tool { continue }
         for state in STATES {
-            if !a.states.is_empty() && ![x for x in a.states if x == state].len() > 0 { continue }
+            if !a.states.is_empty() && !a.states.contains(state.clone()) { continue }
             std.sys.Stdio.write_out("── ${s.0} · $state\n")?
             let v = View { screen: true, activity: if a.expanded { "detailed" } else { "" } }
             v.call(s.0, if state == "streaming" { s.1 } else { s.2 })?
@@ -113,7 +114,7 @@ priv fn narrowed(line: str, wide: u64) -> str {
         let d = std.text.decode_char(line, k)
         let one = line[k..k + d.len]
         used += std.text.str_width(one.clone())
-        if used <= wide { out.push(one) }
+        if used <= wide { out.push(one.clone()) }
         k += d.len
     }
     out
@@ -136,7 +137,7 @@ priv fn screenshot(a: GalleryAsked, me: str) needs { Machine, std.sys.Stdio } fa
     if a.expanded { run.push(" -e") }
     let tape = "Set FontFamily ${std.json.encode(a.font)}\nSet FontSize ${a.size}\nSet Width 1400\nSet Height 900\nHide\nType ${std.json.encode("clear; $run")}\nEnter\nSleep 2s\nShow\nScreenshot ${std.json.encode(out)}\nSleep 1s\n"
     let file = "$out.tape"
-    std.sys.Fs.write_text(file, tape)?
+    std.sys.Fs.write(file, std.bytes.of_str(tape))?
     defer { let _ = try std.sys.Fs.remove(file) }
     let cmd = std.sys.command("vhs")
     std.sys.arg(mut cmd, file.clone())
