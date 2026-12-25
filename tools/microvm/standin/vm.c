@@ -28,6 +28,7 @@ extern int unshare(int);
 // The nearest Linux has: only the last part of a path is not followed.
 #define O_NOFOLLOW_ANY O_NOFOLLOW
 #include "../native/serve.m"
+#include "../native/jail_limits.h"
 
 size_t mv_guest(uint8_t *out, size_t cap) { (void)out, (void)cap; return 0; }
 

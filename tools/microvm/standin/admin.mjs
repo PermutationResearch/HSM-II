@@ -3051,6 +3051,29 @@ await step("a name in use gets one more snapshot, and the earlier tags keep thei
   assert.equal((await api("DELETE", "/templates/twice", user)).status, 204);
   execSync(`sudo sh -c '! ls ${process.env.MICROVM_HOME}/snapshots | grep -q snap-was'`);
 });
+await step("the process that runs a machine has the limits of vibemon's jail", async () => {
+  // The server is given more leave than a machine's process is to keep, and
+  // what it starts has the same.
+  execSync(
+    "for p in $(pgrep -f 'microvm serve'); do sudo prlimit --pid=$p --nofile=4096:4096 --core=unlimited:unlimited --fsize=1099511627776:unlimited --nproc=20000:40000; done",
+  );
+  const made = await Sandbox.create("base", { timeoutMs: 60_000 });
+  const pid = execSync(`pgrep -f 'hold ${made.sandboxId}$'`).toString().split("\n")[0];
+  const limits = execSync(`sudo cat /proc/${pid}/limits`).toString();
+  const of = (name) =>
+    limits
+      .split("\n")
+      .find((line) => line.startsWith(name))
+      .slice(name.length)
+      .trim()
+      .split(/\s+/)
+      .slice(0, 2);
+  assert.deepEqual(of("Max open files"), ["1024", "1024"]);
+  assert.deepEqual(of("Max core file size"), ["0", "0"]);
+  assert.deepEqual(of("Max file size"), ["1099511627776", "1099511627776"]);
+  assert.deepEqual(of("Max processes"), ["20000", "20000"]);
+  await made.kill();
+});
 await step("a snapshot of the disk alone is an image", async () => {
   const from = await Sandbox.create("base", { timeoutMs: 60_000 });
   const path = `/sandboxes/${from.sandboxId}`;

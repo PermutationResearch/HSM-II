@@ -10,6 +10,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 #include "guest.inc"
+#include "jail_limits.h"
 
 enum { DONE, REFUSED };
 
