@@ -325,7 +325,7 @@ priv const RECORD: str = r#"command -v parec >/dev/null || { echo 'parec is not 
 parec --latency-msec=100 -d @DEFAULT_MONITOR@ --file-format=wav "$2" & p=$!
 trap 'kill -INT $p 2>/dev/null' TERM INT
 n=0
-while kill -0 $p 2>/dev/null && [ $n -lt $(($1 * 10)) ] && [ $(stat -c %s "$2" 2>/dev/null || echo 0) -lt $3 ]; do sleep 0.1; n=$((n + 1)); done
+while kill -0 $p 2>/dev/null && [ $n -lt $(($1 * 10)) ] && [ $(stat -c %s "$2" 2>/dev/null || echo 0) -lt $3 ] && [ ! -e "$2.stop" ]; do sleep 0.1; n=$((n + 1)); done
 kill -INT $p 2>/dev/null
 wait $p
 python3 -I - "$2" "$3" <<'PY'
@@ -339,18 +339,49 @@ with wave.open(path, "wb") as w:
     w.writeframes(frames)
 PY"#
 
-/// What the computer plays, as a WAV file. It asks each time.
-priv fn Shop.record_audio(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
-    if !a.path.ends_with(".wav") { fail Failed { why: "record_audio needs a path that ends in .wav" } }
+/// Where a recording that was started keeps what it needs until it is stopped.
+@derive(std.Json)
+priv struct Recording { pub file: str, pub to: str }
+
+/// The command that records into a new file, asked about first.
+priv fn Shop.recorder(s: Shop, a: Move) -> (str, Vec<str>) needs { Machine } fails { Failed } {
+    if !a.path.ends_with(".wav") { fail Failed { why: "${a.action} needs a path that ends in .wav" } }
     let ms = if a.duration_ms > 0 { std.num.clamp(a.duration_ms, 1, 300_000) } else { std.num.clamp(a.seconds.to_u64(), 1, 300) * 1_000 }
     let seconds = (ms + 999) / 1_000
     let most = if a.max_bytes == 0 { 57_600_044 } else { std.num.clamp(a.max_bytes, 48, 57_600_044) }
     asked("record everything this computer plays for $seconds second(s), at most $most bytes")?
     let file = std.path.join(s.scratch, ".sound-${std.sys.Clock.wall().ns}.wav")
-    let _ = if std.os.linux() {
-        desk_run(["/bin/bash", "-c", RECORD.clone(), "record", "$seconds", file.clone(), "$most"])?
-    } else { desk_run([mac_sound()?, "$seconds", file.clone(), "$most"])? }
+    let words: Vec<str> = if std.os.linux() { ["/bin/bash", "-c", RECORD.clone(), "record"] } else { [mac_sound()?] }
+    for w in ["$seconds", file.clone(), "$most"] { words.push(w.clone()) }
+    (file, words)
+}
+
+/// What the computer plays, as a WAV file. It asks each time.
+priv fn Shop.record_audio(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
+    let (file, words) = s.recorder(a)?
+    let _ = desk_run(words)?
     s.take_in(file, a.path)?
+}
+
+/// Starts the same recording and comes back at once. It still ends by itself at
+/// its time or size, and `record_audio_stop` ends it sooner.
+priv fn Shop.start_recording(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
+    let kept = std.path.join(s.scratch, ".recording.json")
+    if !(file_text(kept) ?? "").is_empty() { fail Failed { why: "a recording is under way: record_audio_stop takes it" } }
+    let (file, words) = s.recorder(a)?
+    let all: Vec<str> = ["/bin/bash", "-c", "nohup /bin/bash -c '\"$$@\" >/dev/null 2>&1;: >\"$$0.done\"' \"$$0\" \"$$@\" >/dev/null 2>&1 &", file.clone()]
+    for w in words { all.push(w.clone()) }
+    let _ = desk_run(all)?
+    try { std.sys.Fs.write_atomic(kept, std.json.encode(Recording { file, to: a.path.clone() }))? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write: ${kind.message()}" } }
+    "recording; record_audio_stop ends it and writes ${a.path}"
+}
+
+priv fn Shop.stop_recording(s: Shop) -> str needs { Machine } fails { Failed } {
+    let kept = std.path.join(s.scratch, ".recording.json")
+    let under_way = std.json.decode<Recording>(file_text(kept) ?? "") ?? fail Failed { why: "nothing is being recorded" }
+    let _ = desk_run(["/bin/bash", "-c", ": > \"$$0.stop\"; n=0; while [ ! -e \"$$0.done\" ] && [ $$n -lt 100 ]; do sleep 0.1; n=$$((n + 1)); done", under_way.file.clone()])?
+    try { std.sys.Fs.write_atomic(kept, "")? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write: ${kind.message()}" } }
+    s.take_in(under_way.file, under_way.to)?
 }
 
 /// The third set of actions, or nothing for those of the first two.
@@ -362,6 +393,8 @@ pub fn Shop.extra_desktop(s: Shop, a: Move) -> Option<str> needs { Machine } fai
         "paste" => .Some(s.paste_in(a)?),
         "frames" => .Some(s.frames_over(a)?),
         "record_audio" => .Some(s.record_audio(a)?),
+        "record_audio_start" => .Some(s.start_recording(a)?),
+        "record_audio_stop" => .Some(s.stop_recording()?),
         _ => .None,
     }
 }

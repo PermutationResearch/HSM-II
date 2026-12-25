@@ -302,6 +302,34 @@ test("pictures over a while, a video, and what is played", async (t) => {
     execFileSync("identify", ["-format", "%wx%h", join(s.src, "small/frame-002.jpg")]).toString(),
     "200x140",
   );
+  // With include_pixels each sample carries its bytes, within 8 MiB in all.
+  const raws = c({
+    action: "frames",
+    count: 2,
+    fps: 15,
+    max_width: 200,
+    max_height: 200,
+    include_pixels: true,
+    path: "raw",
+  });
+  await s.answer("y");
+  const got = await raws;
+  const [first] = JSON.parse(got.slice(got.indexOf("[")));
+  assert.equal(first.format, "rgba");
+  assert.equal(first.stride, first.width * 4);
+  const bytes = Buffer.from(first.dataBase64, "base64");
+  assert.equal(bytes.length, first.stride * first.height);
+  assert.deepEqual(
+    bytes,
+    execFileSync("convert", [join(s.src, "raw/frame-001.jpg"), "-depth", "8", "rgba:-"]),
+  );
+  const big = await s.call("computer", {
+    action: "frames",
+    count: 100,
+    include_pixels: true,
+    path: "big",
+  });
+  assert.match(big.text, /more than 8 MiB/);
   await c({ action: "frames", seconds: 2, path: "screen.mp4" });
   assert.ok(statSync(join(s.src, "screen.mp4")).size > 500);
 
@@ -313,7 +341,7 @@ test("pictures over a while, a video, and what is played", async (t) => {
     "-f",
     "lavfi",
     "-i",
-    "sine=frequency=440:duration=8",
+    "sine=frequency=440:duration=60",
     tone,
   ]);
   const player = spawn("paplay", [tone], { env: { ...process.env, ...PULSE } });
@@ -339,6 +367,25 @@ test("pictures over a while, a video, and what is played", async (t) => {
   assert.ok(Date.now() - began < 20_000);
   assert.ok(cut.byteLength <= 100_000 && cut.byteLength > 50_000, `${cut.byteLength}`);
   assert.equal(statSync(join(s.src, "cut.wav")).size, cut.byteLength);
+  const start = s.call("computer", {
+    action: "record_audio_start",
+    seconds: 60,
+    path: "early.wav",
+  });
+  await s.answer("y");
+  assert.equal((await start).bad, false, (await start).text);
+  await new Promise((r) => setTimeout(r, 3000));
+  const stopping = Date.now();
+  const stopped = await s.call("computer", { action: "record_audio_stop" });
+  assert.equal(stopped.bad, false, stopped.text);
+  assert.ok(Date.now() - stopping < 15_000);
+  const early = JSON.parse(stopped.text);
+  assert.equal(early.path, "early.wav");
+  assert.ok(early.byteLength > 44 && early.byteLength < 3_000_000, `${early.byteLength}`);
+  assert.match(
+    (await s.call("computer", { action: "record_audio_stop" })).text,
+    /nothing is being recorded/,
+  );
 });
 
 test("marks are drawn over a window, and a gesture takes a yes of its own", async (t) => {
@@ -384,8 +431,28 @@ test("marks are drawn over a window, and a gesture takes a yes of its own", asyn
   await on({ op: "copy" });
   await on({ op: "move", dx: 100, dy: 0 });
   assert.match(await on({ op: "paste", dx: 0, dy: 60 }), /marks \d+/);
-  await on({ op: "preview", mark: { kind: "rect", x: 1, y: 1, width: 5, height: 5 } });
+  const below = Number(high) - 12;
+  await on({ op: "preview", mark: { kind: "rect", x: 1, y: below, width: 8, height: 8 } });
   assert.match(await c({ action: "canvases", window }), /6 mark\(s\), a preview/);
+  // What is not committed is drawn only when asked for.
+  const corner = async (preview) => {
+    const shown = await c({
+      action: "render_canvas",
+      window,
+      canvas: Number(canvas),
+      format: "rgba",
+      include_pixels: true,
+      preview,
+    });
+    const raw = JSON.parse(shown);
+    const drawn = Buffer.from(raw.pixels, "base64");
+    let marked = 0;
+    for (let y = below; y < below + 9; y++)
+      for (let x = 0; x < 9; x++) marked += drawn[(y * raw.width + x) * 4 + 3] > 0 ? 1 : 0;
+    return marked;
+  };
+  assert.equal(await corner(false), 0);
+  assert.ok((await corner(true)) > 0);
   await on({ op: "cancel" });
   await c({ action: "render_canvas", window, canvas: Number(canvas), path: "marks.png" });
   const pixel = (file, x, y) =>

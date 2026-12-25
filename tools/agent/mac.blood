@@ -447,7 +447,9 @@ int main(int argc, char **argv) {
       if (![stream addStreamOutput:sound type:SCStreamOutputTypeScreen sampleHandlerQueue:queue error:&bad]) fail(bad.localizedDescription);
       [stream startCaptureWithCompletionHandler:^(NSError *e) { if (e) fail(e.localizedDescription); dispatch_semaphore_signal(done); }];
       if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC))) fail(@"the capture did not start");
-      [NSThread sleepForTimeInterval:seconds];
+      /* Until the time is over, or somebody asks for it to stop. */
+      NSString *stop = [sound.url.path stringByAppendingString:@".stop"];
+      for (int k = 0; k < seconds * 10 && ![NSFileManager.defaultManager fileExistsAtPath:stop]; k++) [NSThread sleepForTimeInterval:0.1];
       [stream stopCaptureWithCompletionHandler:^(NSError *e) { dispatch_semaphore_signal(done); }];
       dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC));
       // Letting the file go writes its header.
