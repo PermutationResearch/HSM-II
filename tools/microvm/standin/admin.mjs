@@ -338,14 +338,14 @@ await step("a masked Host", async () => {
 });
 await step("teams and people, from the command line", async () => {
   const id = cli("team", "create", "beta");
-  assert.match(cli("team", "list"), new RegExp(`${id}  beta`));
+  assert.match(cli("team", "list"), new RegExp(`${id}\tbeta\tbeta\tsandboxes=100 builds=20 `));
   const key = { "X-API-KEY": cli("team", "key", id, "ci") };
   cli("team", "block", id);
   // A blocked team may look, and change nothing, as vibemon has it.
   assert.equal((await api("GET", "/sandboxes", key)).status, 200);
   const stopped = await api("POST", "/sandboxes", key, { templateID: "base" });
   assert.deepEqual([stopped.status, stopped.json.message], [403, "team is blocked"]);
-  assert.match(cli("team", "list"), /blocked/);
+  assert.match(cli("team", "list"), /BLOCKED/);
   cli("team", "unblock", id);
   assert.equal((await api("GET", "/sandboxes", key)).status, 200);
   cli("team", "limit", id, "vcpus=1", "hours=1");
@@ -644,6 +644,31 @@ await step(
   },
   180_000,
 );
+await step("teams and people as vmon admin names and prints them", async () => {
+  const said = cli("admin", "create-team", "My Team!", "--max-vcpus", "2");
+  const id = said.match(/^team {4}My Team! \((\w+)\)\nslug {4}my-team\napi key e2b_/)[1];
+  const again = cli("admin", "create-team", "my team", "--if-missing");
+  assert.equal(again, `team    My Team! (${id})\nslug    my-team`);
+  const line = `${id}\tmy-team\tMy Team!\tsandboxes=100 builds=20 vcpus=2 memory_mb=8192 disk_mb=20480 hours=24`;
+  assert.ok(cli("admin", "list-teams").split("\n").includes(line));
+  const set = cli("admin", "set-limits", "my-team", "--max-length-hours", "3");
+  assert.equal(set, line.replace("hours=24", "hours=3"));
+  assert.match(cli("admin", "block", "my-team"), /\tBLOCKED$/);
+  assert.match(cli("admin", "unblock", id), /hours=3$/);
+  assert.match(cli("admin", "set-system", "my-team"), /\tSYSTEM$/);
+  cli("admin", "unset-system", "my-team");
+  const key = cli("admin", "create-api-key", "my-team", "--name", "second");
+  assert.equal((await api("GET", "/sandboxes", { "X-API-KEY": key })).status, 200);
+  const user = cli("admin", "create-user", "c@example.test", "--password", "long-enough-here");
+  assert.match(user, /^user c@example\.test \(\w+\)$/);
+  cli("admin", "add-member", "c@example.test", "my-team", "--default");
+  assert.equal(
+    cli("admin", "delete-team", "my-team"),
+    `deleted team my-team (${id})\nkilled sandboxes=0 cancelled builds=0\n` +
+      "removed templates=0 volumes=0 secrets=0 webhooks=0 api keys=2",
+  );
+  cli("user", "delete", "c@example.test");
+});
 await step("deleting a team ends what it had", async () => {
   const id = cli("team", "create", "gone");
   const key = { "X-API-KEY": cli("team", "key", id, "ci") };

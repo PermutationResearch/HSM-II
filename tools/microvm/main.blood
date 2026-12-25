@@ -40,6 +40,37 @@ priv enum Command {
         @cli.Command(help: "With create: leave a team of that name as it is")
         if_missing: bool,
     },
+    /// Teams and people as `vmon admin` has them: create-team NAME, list-teams,
+    /// delete-team TEAM, create-api-key TEAM, create-user EMAIL, add-member
+    /// EMAIL TEAM, set-limits TEAM, block, unblock, set-system, unset-system.
+    Admin {
+        @cli.Command(positional: true)
+        what: str,
+        @cli.Command(positional: true)
+        words: Vec<str>,
+        system: bool,
+        @cli.Command(long: "if-missing")
+        if_missing: bool,
+        force: bool,
+        @cli.Command(help: "With add-member: the user's team unless they say", long: "default")
+        make_default: bool,
+        name: Option<str>,
+        @cli.Command(help: "With create-user; else VMON_ADMIN_PASSWORD")
+        password: Option<str>,
+        team: Option<str>,
+        @cli.Command(long: "max-concurrent-sandboxes")
+        max_sandboxes: Option<u64>,
+        @cli.Command(long: "max-concurrent-builds")
+        max_builds: Option<u64>,
+        @cli.Command(long: "max-vcpus")
+        max_vcpus: Option<u64>,
+        @cli.Command(long: "max-memory-mb")
+        max_memory_mb: Option<u64>,
+        @cli.Command(long: "max-disk-mb")
+        max_disk_mb: Option<u64>,
+        @cli.Command(long: "max-length-hours")
+        max_hours: Option<u64>,
+    },
     /// People who sign in to the server: create EMAIL [TEAM], add EMAIL TEAM,
     /// default EMAIL TEAM, list, delete EMAIL. The password of a new one is
     /// read from MICROVM_PASSWORD.
@@ -641,6 +672,10 @@ priv fn run(command: Command) -> u8 needs { Serving, std.sys.Dns } fails { Refus
             serve(listen, port, told, cluster, me)?
         },
         .Team { what, words, force, system, if_missing } => team_command(what, words, force, system, if_missing)?,
+        .Admin { what, words, system, if_missing, force, make_default, name, password, team, max_sandboxes, max_builds, max_vcpus, max_memory_mb, max_disk_mb, max_hours } => admin_command(what, words, AdminFlags {
+            system, if_missing, force, make_default, name: name.clone(), password: password.clone(), team: team.clone(),
+            sandboxes: max_sandboxes, builds: max_builds, vcpus: max_vcpus, memory: max_memory_mb, disk: max_disk_mb, hours: max_hours,
+        })?,
         .User { what, words } => user_command(what, words)?,
         .Kernel { from, sha256 } => fetch_kernel(from ?? "", sha256 ?? "")?,
         .Key { admin } => std.sys.Stdio.write_out("${if admin { admin_key()? } else { server_key()? }}\n")?,
@@ -677,7 +712,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
 priv fn team_command(what: str, words: Vec<str>, force: bool, system: bool, if_missing: bool) needs { Stay, Door } fails { Refused, std.sys.IoError } {
     // As `vmon admin`, a team is named by its id or its name.
     let first = words.get(0u64) ?? ""
-    if what != "create" { for t in teams() { if t.name == first { first = t.id.clone() } } }
+    if what != "create" && what != "list" { first = team_meant(first)? }
     match what {
         "create" => {
             // `--system` and `--if-missing` as `vmon admin create-team` has them.
@@ -693,19 +728,13 @@ priv fn team_command(what: str, words: Vec<str>, force: bool, system: bool, if_m
             if system { set_system(t.id, true)? }
             std.sys.Stdio.write_out("${t.id}\n")?
         },
-        "list" => for t in teams() { std.sys.Stdio.write_out("${t.id}  ${t.name}${if t.blocked { "  blocked" } else { "" }}\n")? },
-        "block" => block_team(first, true)?,
-        "unblock" => block_team(first, false)?,
-        "set-system" => set_system(first, true)?,
-        "unset-system" => set_system(first, false)?,
-        "delete" => {
-            if !force {
-                let why = team_in_use(first)
-                if !why.is_empty() { fail Refused { why } }
-            }
-            remove_team(first)?
-        },
-        "limit" => limit_team(first, words[1..words.len()])?,
+        "list" => for t in teams() { std.sys.Stdio.write_out(team_line(t.id))? },
+        "block" => { block_team(first, true)?; std.sys.Stdio.write_out(team_line(first))? },
+        "unblock" => { block_team(first, false)?; std.sys.Stdio.write_out(team_line(first))? },
+        "set-system" => { set_system(first, true)?; std.sys.Stdio.write_out(team_line(first))? },
+        "unset-system" => { set_system(first, false)?; std.sys.Stdio.write_out(team_line(first))? },
+        "delete" => { refuse_in_use(first, force)?; remove_team(first)? },
+        "limit" => { limit_team(first, words[1..words.len()])?; std.sys.Stdio.write_out(team_line(first))? },
         "key" => {
             if team_of(first).id != first { fail Refused { why: "there is no team $first" } }
             enter(first)
@@ -722,7 +751,7 @@ priv fn user_command(what: str, words: Vec<str>) needs { Stay } fails { Refused,
     let team = if asked == "local" { "" } else { asked.clone() }
     if !team_ids().contains(team) { fail Refused { why: "there is no team $asked" } }
     match what {
-        "create" => add_user(email, std.sys.Env.var("MICROVM_PASSWORD") ?? "", team)?,
+        "create" => { let _ = add_user(email, std.sys.Env.var("MICROVM_PASSWORD") ?? "", .Some(team))? },
         "add" => add_member(email, team, false)?,
         "default" => add_member(email, team, true)?,
         "list" => for u in users() { std.sys.Stdio.write_out("${u.email}\n")? },
