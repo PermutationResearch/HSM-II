@@ -7,7 +7,7 @@ priv const GU_PICTURES: [str; 5] = ["png", "jpg", "jpeg", "gif", "webp"]
 
 pub fn gu_kind(path: str) -> str { let parts = std.text.split(path, "."); if parts.len() < 2 { "" } else { std.text.lower(parts[parts.len() - 1]) } }
 
-pub fn gu_picture_path(path: str) -> bool { GU_PICTURES.contains(gu_kind(path)) }
+pub fn gu_picture_path(path: str) -> bool { one_of(GU_PICTURES, gu_kind(path)) }
 
 /// `text`, already cut to what has room, in the colours of its language.
 pub fn gu_coloured(text: str, path: str) -> str {

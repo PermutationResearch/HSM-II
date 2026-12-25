@@ -58,7 +58,7 @@ priv struct Gu {
     ignore: u64 = 0
     tree: bool = false
     folded: Vec<str> = []
-    /// 0 not writing, 1 the summary, 2 the description.
+    /// 0 not writing, 1 the summary, 2 the description, 3 what to stage.
     field: u64 = 0
     summary: str = ""
     body: str = ""
@@ -68,6 +68,13 @@ priv struct Gu {
     help: bool = false
     spots: Vec<GuSpot> = []
     shown_rows: u64 = 0
+    /// What the model is asked to stage.
+    wanted: str = ""
+    /// The two sides of a picture that changed, and whether the file has no lines.
+    before: GuPicture = GuPicture {}
+    after: GuPicture = GuPicture {}
+    binary: bool = false
+    graphics: str = ""
 }
 
 priv const GU_VIEWS: [str; 4] = ["split", "inline", "hunk", "file"]
@@ -233,9 +240,29 @@ priv fn Gu.open_diff(mut g: Gu) needs { Machine } fails { Failed } {
     g.diff = GuDiff {}
     g.rows = []
     g.picked_from = .None
+    g.binary = false
+    g.before = GuPicture {}
+    g.after = GuPicture {}
     let k = g.file_at() ?? return
+    let path = g.files[k].path.clone()
+    if gu_picture_path(path) {
+        g.binary = true
+        let new = g.files[k].mark == "?"
+        if !g.rev.is_empty() {
+            g.before = gu_picture(g.root, "${g.rev}^:$path", true)
+            g.after = gu_picture(g.root, "${g.rev}:$path", true)
+        } else if g.files[k].staged {
+            g.before = gu_picture(g.root, "HEAD:$path", true)
+            g.after = gu_picture(g.root, ":$path", true)
+        } else {
+            if !new { g.before = gu_picture(g.root, ":$path", true) }
+            g.after = gu_picture(g.root, path, false)
+        }
+        return
+    }
     // Hunks to act on come with little around them; to read, with all of it.
     g.diff = gu_parse(g.read_diff(k, if g.view == 2 { "-U3" } else { "-U100000" })?)
+    if g.diff.hunks.is_empty() { for l in g.diff.top { if l.starts_with("Binary files ") { g.binary = true } } }
     for h in 0..g.diff.hunks.len() {
         let old = gu_start(g.diff.hunks[h].head, "-")
         let new = gu_start(g.diff.hunks[h].head, "+")
@@ -271,13 +298,55 @@ priv fn gu_fit(text: str, wide: u64) -> str {
 
 priv fn gu_number(n: u64, kind: u8, none: u8) -> str { if kind == none { "    " } else { gu_fit("$n", 4) } }
 
-priv fn gu_tone(kind: u8, text: str) -> str { match kind { 1 => "\x1b[31m$text\x1b[39m", 2 => "\x1b[32m$text\x1b[39m", 3 => "\x1b[36m$text\x1b[39m", _ => text.clone() } }
+/// The number and the text of a line in `wide` columns: the text in the colours
+/// of its language, a line taken out or put in on a red or green ground.
+priv fn gu_cell(number: str, text: str, wide: u64, kind: u8, path: str) -> str {
+    let room = if wide > std.text.str_width(number) + 1 { wide - std.text.str_width(number) - 1 } else { 1 }
+    let cut = first_columns(plain(text), room)
+    let rest = std.text.repeat(" ", room - std.num.min(std.text.str_width(cut), room))
+    let (ground, mark) = match kind { 1 => ("\x1b[48;5;52m", "\x1b[31m"), 2 => ("\x1b[48;5;22m", "\x1b[32m"), _ => ("", "\x1b[2m") }
+    "$ground$mark$number\x1b[22;39m ${gu_coloured(cut, path)}$rest${if ground.is_empty() { "" } else { "\x1b[49m" }}"
+}
+
+/// One line in `wide` columns, on as many rows as it needs where lines wrap.
+priv fn Gu.side_rows(g: Gu, number: str, text: str, wide: u64, kind: u8, path: str) -> Vec<str> {
+    let room = if wide > std.text.str_width(number) + 1 { wide - std.text.str_width(number) - 1 } else { 1 }
+    let out: Vec<str> = []
+    let rest = plain(text)
+    let label = number.clone()
+    while true {
+        let cut = first_columns(rest, room)
+        out.push(gu_cell(label, cut, wide, kind, path))
+        if !g.wrap || cut.len() >= rest.len() || cut.is_empty() { return out }
+        rest = rest[cut.len()..rest.len()].clone()
+        label = std.text.repeat(" ", std.text.str_width(number))
+    }
+    out
+}
+
+/// Two sides of a split view beside each other.
+priv fn gu_pair(mut out: Vec<(str, u64)>, left: [str], right: [str], half: u64, row: u64) {
+    for n in 0..std.num.max(left.len(), right.len()) {
+        let a: str = if n < left.len() { left[n].clone() } else { std.text.repeat(" ", half) }
+        let b: str = if n < right.len() { right[n].clone() } else { std.text.repeat(" ", half) }
+        out.push(("$a │ $b", row))
+    }
+}
 
 /// The rows of the difference as they stand on the screen: the text, and the
 /// row each belongs to.
 priv fn Gu.screen_diff(g: Gu, wide: u64) -> Vec<(str, u64)> {
     let out: Vec<(str, u64)> = []
     let half = if wide > 3 { (wide - 3) / 2 } else { 1 }
+    let path: str = match g.file_at() { .Some(f) => g.files[f].path.clone(), .None => "" }
+    if g.binary {
+        let kind = std.text.upper(gu_kind(path))
+        if gu_picture_path(path) {
+            out.push(("${gu_fit("Before · $kind", half)} │ ${gu_fit("After · $kind", half)}", 0))
+            out.push(("${gu_fit(gu_picture_words(g.before, path), half)} │ ${gu_fit(gu_picture_words(g.after, path), half)}", 0))
+        } else { out.push((gu_fit("Binary file, not shown", wide), 0)) }
+        return out
+    }
     let r: u64 = 0
     while r < g.rows.len() {
         let kind = g.rows[r].kind
@@ -288,28 +357,20 @@ priv fn Gu.screen_diff(g: Gu, wide: u64) -> Vec<(str, u64)> {
             while r < g.rows.len() && g.rows[r].kind == 1 { gone.push(r); r += 1 }
             while r < g.rows.len() && g.rows[r].kind == 2 { come.push(r); r += 1 }
             for n in 0..std.num.max(gone.len(), come.len()) {
-                let left: str = if n < gone.len() { gu_tone(1, gu_fit("${gu_number(g.rows[gone[n]].old, 1, 2)} ${g.rows[gone[n]].text}", half)) } else { std.text.repeat(" ", half) }
-                let right: str = if n < come.len() { gu_tone(2, gu_fit("${gu_number(g.rows[come[n]].new, 2, 1)} ${g.rows[come[n]].text}", half)) } else { std.text.repeat(" ", half) }
-                out.push(("$left │ $right", if n < come.len() { come[n] } else { gone[n] }))
+                let left: Vec<str> = if n < gone.len() { g.side_rows(gu_number(g.rows[gone[n]].old, 1, 2), g.rows[gone[n]].text, half, 1, path) } else { [] }
+                let right: Vec<str> = if n < come.len() { g.side_rows(gu_number(g.rows[come[n]].new, 2, 1), g.rows[come[n]].text, half, 2, path) } else { [] }
+                gu_pair(mut out, left, right, half, if n < come.len() { come[n] } else { gone[n] })
             }
             continue
         }
         let row = g.rows[r].clone()
         if g.view == 0 {
-            out.push(("${gu_fit("${gu_number(row.old, kind, 9)} ${row.text}", half)} │ ${gu_fit("${gu_number(row.new, kind, 9)} ${row.text}", half)}", r))
+            gu_pair(mut out, g.side_rows(gu_number(row.old, kind, 9), row.text, half, kind, path), g.side_rows(gu_number(row.new, kind, 9), row.text, half, kind, path), half, r)
         } else if kind == 3 {
-            out.push((gu_tone(3, gu_fit("▶ ${row.text}", wide)), r))
+            out.push(("\x1b[36m${gu_fit("▶ ${row.text}", wide)}\x1b[39m", r))
         } else {
             let numbers: str = if g.view == 3 { gu_number(row.new, kind, 1) } else { "${gu_number(row.old, kind, 2)} ${gu_number(row.new, kind, 1)}" }
-            let room = if wide > numbers.len() + 2 { wide - numbers.len() - 2 } else { 1 }
-            let rest = row.text.clone()
-            while true {
-                let cut = first_columns(rest, room)
-                out.push((gu_tone(kind, gu_fit("$numbers  $cut", wide)), r))
-                if !g.wrap || cut.len() >= rest.len() || cut.is_empty() { break }
-                rest = rest[cut.len()..rest.len()].clone()
-                numbers = std.text.repeat(" ", numbers.len())
-            }
+            for line in g.side_rows("$numbers ", row.text, wide, kind, path) { out.push((line.clone(), r)) }
         }
         r += 1
     }
@@ -338,8 +399,8 @@ priv fn Gu.side(mut g: Gu, wide: u64, tall: u64, left: u64) -> Vec<str> {
     let tree: str = if g.tree { "[└ Tree]" } else { " └ Tree " }
     out.push("${gu_fit("", if wide > 17 { wide - 17 } else { 0 })}$paths $tree")
     let pad = if wide > 17 { wide - 17 } else { 0 }
-    g.spots.push(GuSpot { row: 3, from: left + pad, to: left + pad + 8, key: "t" })
-    g.spots.push(GuSpot { row: 3, from: left + pad + 9, to: left + pad + 17, key: "t" })
+    g.spots.push(GuSpot { row: 4, from: left + pad, to: left + pad + 8, key: "t" })
+    g.spots.push(GuSpot { row: 4, from: left + pad + 9, to: left + pad + 17, key: "t" })
     out.push(rule.clone())
     if !g.about.is_empty() {
         for l in g.about { out.push(gu_fit(l, wide)) }
@@ -350,7 +411,7 @@ priv fn Gu.side(mut g: Gu, wide: u64, tall: u64, left: u64) -> Vec<str> {
     let first = if g.chosen >= room { g.chosen - room + 1 } else { 0 }
     for k in first..std.num.min(g.items.len(), first + room) {
         let item = g.items[k].clone()
-        let row = out.len() + 2
+        let row = out.len() + 3
         let mark: str = if k == g.chosen { "▎" } else { " " }
         match item.file {
             .Some(f) => {
@@ -362,11 +423,14 @@ priv fn Gu.side(mut g: Gu, wide: u64, tall: u64, left: u64) -> Vec<str> {
             .None => {
                 let button: str = ""
                 if item.folder == "Unstaged" || item.folder == "Staged" {
-                    let words: str = if item.staged { "Unstage All" } else { "Stage All" }
-                    let from = left + wide - std.text.str_width(words)
-                    button = g.button(row, from, words, if item.staged { "\x01U" } else { "\x01S" })
+                    if item.staged { button = g.button(row, left + wide - 11, "Unstage All", "\x01U") }
                 }
-                out.push("$mark${gu_fit(item.text, wide - 1 - std.text.str_width(button))}$button")
+                let more: str = if item.folder == "Unstaged" { g.button(row, left + wide - 1, "…", "\x01m") } else { "" }
+                if !more.is_empty() {
+                    button = g.button(row, left + wide - std.text.str_width("Stage All") - 2, "Stage All", "\x01S")
+                }
+                out.push("$mark${gu_fit(item.text, wide - 1 - std.text.str_width(button) - std.text.str_width(more) - if more.is_empty() { 0 } else { 1 })}$button${if more.is_empty() { "" } else { " " }}$more")
+                if item.folder == "Unstaged" && g.field == 3 { out.push(gu_fit("▎${g.wanted}", wide)) }
                 g.spots.push(GuSpot { row, from: left, to: left + wide - std.text.str_width(button), key: "\x01$k" })
             },
         }
@@ -374,7 +438,7 @@ priv fn Gu.side(mut g: Gu, wide: u64, tall: u64, left: u64) -> Vec<str> {
     while out.len() < tall - foot { out.push(gu_fit("", wide)) }
     if foot == 0 { return out }
     out.push(rule)
-    let at = out.len() + 2
+    let at = out.len() + 3
     out.push(gu_fit("${if g.amend { "☑" } else { "☐" }} Amend previous commit", wide))
     g.spots.push(GuSpot { row: at, from: left, to: left + wide, key: "\x01a" })
     let length = std.text.str_width(g.summary)
@@ -404,7 +468,7 @@ priv fn Gu.draw(mut g: Gu, columns: u64, tall: u64) -> str {
     let section: str = if !g.rev.is_empty() { g.rev.clone() } else { match k { .Some(f) => if g.files[f].mark == "?" { "Untracked" } else if g.files[f].staged { "Staged" } else { "Unstaged" }, .None => "" } }
     let head = " $section  · ${GU_VIEWS[g.view]} view${if g.wrap { " · wrapped" } else { "" }}${match g.ignore { 1 => " · whitespace ignored", 2 => " · formatting ignored", _ => "" }}"
     rows.push("\x1b[2m${gu_fit(head, cols)}\x1b[22m")
-    let right = g.side(side, body, wide + 1)
+    let right = g.side(side, body, wide + 2)
     let left: Vec<str> = []
     if g.help {
         for l in GU_KEYS { left.push(gu_fit(l, wide)) }
@@ -424,11 +488,11 @@ priv fn Gu.draw(mut g: Gu, columns: u64, tall: u64) -> str {
             let line = all[n].0.clone()
             if g.view == 2 && g.rows[row].kind == 3 && g.rev.is_empty() && k.is_some() {
                 let words: str = if g.files[k ?? 0].staged { "[Unstage Hunk]" } else { "[Stage Hunk]" }
-                let from = wide - std.text.str_width(words) - 1
-                let room = if from > 15 { from - 15 } else { 0 }
+                let taken = std.text.str_width(words) + 18
+                let room = if wide > taken { wide - taken } else { 0 }
                 let before = gu_fit("▶ ${g.rows[row].text}", room)
-                let discard = g.button(n - g.scroll + 3, room + 2, "[Discard Hunk]", "\x01x$row")
-                let stage = g.button(n - g.scroll + 3, from, words, "\x01s$row")
+                let discard = g.button(n - g.scroll + 3, room + 3, "[Discard Hunk]", "\x01x$row")
+                let stage = g.button(n - g.scroll + 3, room + 18, words, "\x01s$row")
                 line = "$before $discard $stage"
             } else {
                 g.spots.push(GuSpot { row: n - g.scroll + 3, from: 1, to: wide, key: "\x01r$row" })
@@ -439,7 +503,13 @@ priv fn Gu.draw(mut g: Gu, columns: u64, tall: u64) -> str {
     while left.len() < body { left.push(gu_fit("", wide)) }
     for n in 0..body { rows.push("${left[n]}\x1b[0m│${if n < right.len() { right[n].clone() } else { gu_fit("", side) }}") }
     let lines: Vec<str> = ["$r\x1b[K" for r in rows]
-    "\x1b[H${std.text.join(lines, "\r\n")}"
+    let drawn: str = if g.graphics == "kitty" { "\x1b_Ga=d,q=2\x1b\\" } else { "" }
+    if g.binary && !g.help {
+        let half = (wide - 4) / 2
+        drawn.push(gu_drawn(g.before, g.graphics, 5, 2, half))
+        drawn.push(gu_drawn(g.after, g.graphics, 5, half + 5, half))
+    }
+    "\x1b[H${std.text.join(lines, "\r\n")}$drawn"
 }
 
 /// The patch that holds only the chosen lines of one hunk. Left out of an
@@ -596,6 +666,58 @@ priv fn Gu.commit(mut g: Gu) needs { Machine } fails { Failed } {
     g.again()?
 }
 
+/// Stages the changes the model takes the request to mean.
+priv fn Gu.stage_wanted(mut g: Gu) needs { Machine } fails { Failed } {
+    if std.text.trim(g.wanted).is_empty() { fail Failed { why: "say what to stage" } }
+    // One change is a hunk, or a whole file that has none to show: new or binary.
+    let changes: Vec<str> = []
+    let whose: Vec<(u64, u64)> = []
+    let parsed: Vec<GuDiff> = []
+    let paths: Vec<str> = []
+    for k in 0..g.files.len() {
+        if g.files[k].staged { continue }
+        let path = g.files[k].path.clone()
+        let d = gu_parse(g.read_diff(k, "-U3")?)
+        let at = paths.len()
+        paths.push(path.clone())
+        if g.files[k].mark == "?" || d.hunks.is_empty() {
+            let first: str = if d.hunks.is_empty() { "" } else { clip(std.text.join(d.hunks[0].lines, "\n"), 2_000) }
+            changes.push("$path (${if g.files[k].mark == "?" { "new file" } else { "whole file" }})\n$first")
+            whose.push((at, 1_000_000_000))
+        } else {
+            for h in 0..d.hunks.len() {
+                changes.push("$path ${d.hunks[h].head}\n${clip(std.text.join(d.hunks[h].lines, "\n"), 2_000)}")
+                whose.push((at, h))
+            }
+        }
+        parsed.push(d)
+    }
+    if changes.is_empty() { fail Failed { why: "there is nothing to stage" } }
+    let picked = gu_pick(g.root, g.wanted, changes)?
+    let staged: u64 = 0
+    for at in 0..paths.len() {
+        let mine: Vec<u64> = [whose[n].1 for n in picked if whose[n].0 == at]
+        if mine.is_empty() { continue }
+        if mine.contains(1_000_000_000) || mine.len() == parsed[at].hunks.len() {
+            let _ = g.must(["add", "-A", "--", paths[at].clone()])?
+            staged += mine.len()
+            continue
+        }
+        let out: Vec<str> = [l.clone() for l in parsed[at].top]
+        for h in 0..parsed[at].hunks.len() {
+            if !mine.contains(h) { continue }
+            out.push(parsed[at].hunks[h].head.clone())
+            for l in parsed[at].hunks[h].lines { out.push(l.clone()) }
+            staged += 1
+        }
+        let _ = g.must(["apply", "--cached", "--recount", "-"], "${std.text.join(out, "\n")}\n")?
+    }
+    g.field = 0
+    g.wanted = ""
+    g.again()?
+    g.note = if staged == 0 { "Nothing matched; nothing was staged" } else { "Staged $staged change${if staged == 1 { "" } else { "s" }}" }
+}
+
 priv fn Gu.move_list(mut g: Gu, down: bool) needs { Machine } fails { Failed } {
     if g.items.is_empty() { return }
     let k = g.chosen
@@ -628,16 +750,16 @@ priv fn Gu.press(mut g: Gu, key: str) -> bool needs { Machine } fails { Failed }
     g.note = ""
     if g.field > 0 && !key.starts_with("\x01") {
         if key == "\x1b" { g.field = 0; return true }
-        if key == "\r" { g.commit()?; return true }
-        if key == "\t" { g.field = if g.field == 1 { 2 } else { 1 }; return true }
-        let text: str = if g.field == 1 { g.summary.clone() } else { g.body.clone() }
+        if key == "\r" { if g.field == 3 { g.stage_wanted()? } else { g.commit()? }; return true }
+        if key == "\t" && g.field != 3 { g.field = if g.field == 1 { 2 } else { 1 }; return true }
+        let text: str = match g.field { 1 => g.summary.clone(), 2 => g.body.clone(), _ => g.wanted.clone() }
         if key == "\x7f" || key == "\x08" {
             let to = text.len()
             if to > 0 { to -= 1 }
             while to > 0 && !std.text.is_char_boundary(text, to) { to -= 1 }
             text = text[0..to].clone()
         } else if key == "\n" && g.field == 2 { text.push("\n") } else if !key.starts_with("\x1b") && key.byte(0) >= 32 { text.push(key) }
-        if g.field == 1 { g.summary = text } else { g.body = text }
+        match g.field { 1 => g.summary = text, 2 => g.body = text, _ => g.wanted = text }
         return true
     }
     if g.help { g.help = false; return true }
@@ -650,6 +772,7 @@ priv fn Gu.press(mut g: Gu, key: str) -> bool needs { Machine } fails { Failed }
             },
             "a" => g.amend = !g.amend,
             "d" => g.field = 2,
+            "m" => { if g.rev.is_empty() { g.field = 3; g.wanted = "" } },
             "c" => g.commit()?,
             "r" => { g.cursor = std.num.parse_u64(rest) ?? 0; g.in_diff = true },
             "s" => { g.cursor = std.num.parse_u64(rest) ?? 0; g.picked_from = .None; g.act_on_lines(if g.files[g.file_at() ?? 0].staged { "u" } else { "s" })? },
@@ -767,7 +890,7 @@ priv fn Gu.clicked(g: Gu, key: str) -> str {
 
 /// `agent git`: the program itself.
 pub fn git_ui(a: GuAsked) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed, std.sys.IoError } {
-    let g = Gu { root: a.dir.clone(), rev: "" }
+    let g = Gu { root: a.dir.clone(), rev: "", graphics: graphics_kind() }
     g.root = std.text.trim(g.must(["rev-parse", "--show-toplevel"])?)
     if !a.rev.is_empty() { g.rev = std.text.trim(g.must(["rev-parse", "--short=8", "--verify", "${a.rev}^{commit}"])?) }
     if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) { fail Failed { why: "agent git needs a terminal" } }
