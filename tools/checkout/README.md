@@ -655,8 +655,7 @@ directory of their own, so `git` works in them in the checkout, and forks take
 them as they are. What you do inside one is for git there: `diff`, `apply` and
 `land` say so and leave it, and `rm` asks for `--force` while it holds work. Where
 it cannot be given (no commit yet, or a git directory kept somewhere else) it is
-left out and named; `--rev` and `--from` a snapshot of a gone checkout start them
-empty.
+left out and named. `--rev`, `--from` and `--base` start them empty.
 
 `rm` deletes the files for good, so it asks for `--force` if changes were neither
 applied nor in a snapshot.
