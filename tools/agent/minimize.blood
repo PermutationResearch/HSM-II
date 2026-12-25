@@ -118,7 +118,7 @@ priv fn Shop.outlined(s: Shop, command: str, text: str, only: [str], except: [st
     let lines = std.text.lines(text)
     if !code || lines.len() < knob_number(s.root, "read", "summarize.minTotalLines", 100.0).to_u64() { return .None }
     let all = knob_word(s.root, "shellMinimizer", "sourceOutlineLevel", "default") == "aggressive"
-    let folds = tool_folds(lines, if all { 1 } else { 4 }, if all { 2 } else { 6 })
+    let folds = tool_folds(lines, words[1], if all { 1 } else { 4 }, if all { 2 } else { 6 })
     if folds.is_empty() { return .None }
     let out: str = ""
     let k: u64 = 0

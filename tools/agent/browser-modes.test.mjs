@@ -379,7 +379,13 @@ test("the relay's browser is the named one, and a missing one is said so", async
   };
   assert.match(install("chromium"), /In Chromium: chrome:\/\/extensions/);
   assert.match(install("edge"), /names edge, which is not installed/);
-  assert.match(install("netscape"), /auto, chrome, chrome-beta, .*edge, brave or helium/);
+  assert.match(install("netscape"), /is auto, chrome, .*chromium, edge, brave or helium/);
+  const set = (name) =>
+    spawnSync(BIN, ["config", "set", "browser.relayBrowser", name], {
+      env: { ...process.env, AGENT_CONFIG: config, AGENT_STATE: join(state, "state"), PWD: state },
+    }).status;
+  // What the relay takes, `config set` takes too.
+  assert.deepEqual([set("edge"), set("helium"), set("netscape") !== 0], [0, 0, true]);
 });
 
 /** Chrome's other channels and Helium: the program's name, and the Mac app's. */
