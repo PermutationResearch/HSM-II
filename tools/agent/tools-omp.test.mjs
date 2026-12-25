@@ -793,33 +793,92 @@ const FORM = `<form>
 <label>Replicas <input type="number" name="replicas" value="1" max="10"></label>
 <label>Name <input name="title" value="api" pattern="[a-z]+"></label>
 <input type="hidden" name="v" value="2">
-<booldeck yes="Keep" no="Drop"><card name="logs"><p>Keep the logs?</p></card></booldeck>
 </form>`;
 
-test("ask walks a whole form in the terminal and checks each answer", async (t) => {
+const DOWN = "\u001b[B";
+
+test("ask shows the whole form on one screen and checks it when sent", async (t) => {
   const l = await lab(t, [{ calls: [["ask", { html: FORM }]] }, { say: "done" }]);
   const r = await l.type([
     ["› ", "go\r"],
-    ["Database", "2\r"],
-    ["What else?", "1, terraform\r"],
-    ["Replicas", "99\r"],
-    ["at most 10", "7\r"],
-    ["Name", "\r"],
-    ["Keep the logs?", "1\r"],
+    // SQLite, with a note; CI and an answer of one's own; too many replicas.
+    [
+      "[ Send ]",
+      `${DOWN} nsmall\r${DOWN}${DOWN} ${DOWN}${DOWN}terraform${DOWN}\u007f99${DOWN}${DOWN}\r`,
+    ],
+    ["at most 10", `\u007f\u007f7${DOWN}${DOWN}\r`],
     ["14 out", "\u0004"],
   ]);
   assert.equal(r.code, 0, r.err + r.out);
-  assert.match(r.out, /Other \(type your own\)/);
+  assert.match(r.out, /Other: /);
+  assert.match(r.out, /Before we deploy\./);
   const said = answers(l)[0];
   assert.match(said, /^User answers:\n/);
-  assert.deepEqual(JSON.parse(said.slice(said.indexOf("{"))), {
+  assert.deepEqual(JSON.parse(said.slice(said.indexOf("{"), said.indexOf("\nOption notes"))), {
     db: "lite",
     extra: ["ci", "terraform"],
     replicas: 7,
     title: "api",
     v: "2",
-    logs: true,
   });
+  assert.match(said, /Option notes:\n- db \/ SQLite: small$/);
+});
+
+test("a booldeck is answered card by card, and stands alone in its form", async (t) => {
+  const html = `<form><booldeck yes="Keep" no="Drop"><card name="logs"><p>Keep the logs?</p></card>
+<card name="dumps"><p>Keep the dumps?</p></card><card name="cores"><p>Keep the cores?</p></card></booldeck></form>`;
+  const mixed = `<form><input name="x"><booldeck><card name="a">A?</card></booldeck></form>`;
+  const l = await lab(t, [
+    { calls: [["ask", { html }]] },
+    { calls: [["ask", { html: mixed }]] },
+    { say: "done" },
+  ]);
+  const r = await l.type([
+    ["› ", "go\r"],
+    // Yes; a note and no; back to the first to change it, and skip the last.
+    ["Card 1 of 3", "\u001b[C"],
+    ["Card 2 of 3", "\u001b[Alater\r\u001b[D"],
+    ["Card 3 of 3", "\r"],
+    ["not every card is decided", `${DOWN}${DOWN}ns\r`],
+    ["21 out", "\u0004"],
+  ]);
+  assert.equal(r.code, 0, r.err + r.out);
+  const [said, refused] = answers(l);
+  assert.equal(
+    said,
+    'User answers:\n{\n  "logs": false,\n  "dumps": false\n}\nOption notes:\n- dumps / Drop: later',
+  );
+  assert.match(refused, /a <booldeck> form holds only cards; `x`/);
+});
+
+test("pictures pasted into a form's answers go to the model", async (t) => {
+  const dot =
+    "iVBORw0KGgoAAAANSUhEUgAAAAIAAAADCAIAAAA2iEnWAAAAFElEQVR4nGP4z8AARAwMDP///wcAGvAE/CdX1kkAAAAASUVORK5CYII=";
+  const html = `<form><label>Why <textarea name="why"></textarea></label></form>`;
+  const l = await lab(t, [{ calls: [["ask", { html }]] }, { say: "done" }]);
+  config(l, { images: { noAutoResize: true } });
+  const png = join(l.root, "shot.png");
+  writeFileSync(png, Buffer.from(dot, "base64"));
+  const clip = join(l.root, "clip.sh");
+  writeFileSync(clip, `#!/bin/sh\ncp '${png}' "$1"\necho ok\n`, { mode: 0o755 });
+  const r = await l.type(
+    [
+      ["› ", "go\r"],
+      // One dragged in as a path, one from the clipboard, one taken out again.
+      ["[ Send ]", `see \u001b[200~${png}\u001b[201~\u001b[200~${png}\u001b[201~\u007f and \u0016`],
+      ["[Image #3]", `${DOWN}\r`],
+      ["14 out", "\u0004"],
+    ],
+    { PICTURE_PASTE_BIN: clip },
+  );
+  assert.equal(r.code, 0, r.err + r.out);
+  const messages = l.asked[1].body.messages;
+  const tool = messages.findLast((m) => m.role === "tool").content;
+  assert.match(tool, /^\[the 2 pictures follow\]\nUser answers:/);
+  assert.match(tool, /"why": "see \[Image #1, 2x3\] and \[Image #2, 2x3\]"/);
+  const shown = messages.filter((m) => m.content?.[0]?.type === "image_url");
+  assert.equal(shown.length, 2);
+  assert.equal(shown[0].content[0].image_url.url, `data:image/png;base64,${dot}`);
 });
 
 test("a form nobody fills in submits what it holds after ask.timeout", async (t) => {
@@ -1045,8 +1104,8 @@ test("a form takes notes on options, and draws its pictures where the terminal c
   l.env.TERM_PROGRAM = "iTerm.app";
   const r = await l.type([
     ["› ", "go\r"],
-    ["A note: add", "?2 -- too small\r"],
-    ["Noted. Now the answer", "1 -- it is what we run\r"],
+    // A note on SQLite without choosing it; Postgres chosen, with a note.
+    ["[ Send ]", `${DOWN}ntoo small\r\u001b[A nit is what we run\r${DOWN}${DOWN}${DOWN}\r`],
     ["done", "\u0004"],
   ]);
   assert.equal(r.code, 0, r.err + r.out);
@@ -1056,7 +1115,7 @@ test("a form takes notes on options, and draws its pictures where the terminal c
   assert.ok(r.out.includes(`\u001b]1337;File=inline=1;height=12:${png}\u0007`));
   assert.equal(
     answers(l)[0],
-    'User answers:\n{\n  "db": "pg"\n}\nOption notes:\n- db / SQLite (not chosen): too small\n- db / Postgres: it is what we run',
+    'User answers:\n{\n  "db": "pg"\n}\nOption notes:\n- db / Postgres: it is what we run\n- db / SQLite (not chosen): too small',
   );
 });
 

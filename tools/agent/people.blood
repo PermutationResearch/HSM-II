@@ -98,7 +98,7 @@ pub fn letters(at: str) -> Vec<(str, Ask)> needs { std.sys.Fs } {
 }
 
 /// The person at this terminal, whose keys `typed` keeps.
-pub layer Person.Here(folder: view std.sync.Shared<std.sync.Mutex<str>>, typed: view std.sync.Shared<std.sync.Mutex<Vec<u8>>>): Person needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, Posix, Addons } {
+pub layer Person.Here(folder: view std.sync.Shared<std.sync.Mutex<str>>, typed: view std.sync.Shared<std.sync.Mutex<Vec<u8>>>): Person needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Tty, std.os.Libc, Posix, Addons } {
     fn there() -> bool { true }
     fn ask(q: Ask) -> Option<str> {
         let at = ""
@@ -169,12 +169,19 @@ priv fn first_sent(mut keys: Vec<u8>) -> Option<str> {
 /// Shows a question and waits. The first keys of the answer are what the
 /// person types from now on: what was typed before was not meant for it. If the
 /// chat is shared, a guest may answer first.
-priv fn put_question(q: Ask, typed: view std.sync.Shared<std.sync.Mutex<Vec<u8>>>, at: str) -> Option<str> needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, Posix, Addons } {
-    if !q.quiet && (!q.job.is_empty() || q.kind == "ask") { let _ = try std.sys.Stdio.write_out("\x1b]9;code agent is waiting for you\x07") }
+priv fn put_question(q: Ask, typed: view std.sync.Shared<std.sync.Mutex<Vec<u8>>>, at: str) -> Option<str> needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Tty, std.os.Libc, Posix, Addons } {
+    if !q.quiet && (!q.job.is_empty() || q.kind == "ask" || q.kind == "form") { let _ = try std.sys.Stdio.write_out("\x1b]9;code agent is waiting for you\x07") }
     if !q.job.is_empty() { lend_keys(q.job, q.text); return .Some("done") }
     if q.kind == "custom" { return give_keys(q) }
-    // A terminal has no window for a whole form; its fields are asked instead.
-    if q.kind == "form" { return .None }
+    // Guests of a shared chat cannot fill a screen; its fields are asked instead.
+    if q.kind == "form" {
+        if q.choices.len() < 2 || !at.is_empty() && (std.sys.Fs.exists(std.path.join(at, "feed.jsonl")) ?? false) { return .None }
+        let shown = std.json.decode<AskShown>(q.choices[1]) ?? return .None
+        if shown.pictures.is_empty() && shown.pasted.is_empty() && shown.told.is_empty() {
+            let _ = try std.sys.Stdio.write_out("${std.text.join(["\r\x1b[2K${inked(l)}\r\n" for l in q.lines], "")}\r\x1b[2K\x1b[33m?\x1b[0m ${std.text.replace(plain(q.text), "\n", "\r\n  ")}\r\n\x07")
+        }
+        return .Some("$ASK_SCREEN${std.json.encode(ask_screen(shown, q.wait))}")
+    }
     // Pictures that come with the question stand above it.
     let show: str = std.text.join(["\r\x1b[2K${inked(l)}\r\n" for l in q.lines], "")
     show.push("\r\x1b[2K\x1b[33m?\x1b[0m ${std.text.replace(plain(q.text), "\n", "\r\n  ")}\r\n")
