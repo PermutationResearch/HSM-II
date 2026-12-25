@@ -374,3 +374,28 @@ test("dry-balance spreads chats over the stored accounts", (t) => {
     JSON.stringify(got),
   );
 });
+
+test("config lays --config files over what is kept, and makes the XDG folders", (t) => {
+  const l = lab(t);
+  l.run(["config", "set", "chat.model", "m1"]);
+  l.run(["config", "set", "chat.think", "low"]);
+  writeFileSync(join(l.src, "over.yml"), "# mine\nchat:\n  model: m2\ntui.maxFps: 9\n");
+  const over = ["--config", "over.yml"];
+  assert.equal(l.run(["config", "get", "chat.model", ...over]).stdout, "m2\n");
+  assert.equal(l.run(["config", "get", "chat.think", ...over]).stdout, "low\n");
+  assert.deepEqual(JSON.parse(l.run(["config", "list", "--json", ...over]).stdout), {
+    "chat.model": "m2",
+    "chat.think": "low",
+    "tui.maxFps": 9,
+  });
+  assert.equal(l.run(["config", "get", "chat.model"]).stdout, "m1\n");
+  assert.equal(l.run(["config", "set", "chat.model", "m3", ...over]).status, 2);
+  const xdg = join(l.root, "xdg");
+  const made = l.run(["config", "init-xdg"], {
+    XDG_DATA_HOME: join(xdg, "data"),
+    XDG_STATE_HOME: join(xdg, "state"),
+    XDG_CACHE_HOME: join(xdg, "cache"),
+  });
+  assert.equal(made.status, 0, made.stderr);
+  for (const kind of ["data", "state", "cache"]) assert.ok(existsSync(join(xdg, kind, "agent")));
+});

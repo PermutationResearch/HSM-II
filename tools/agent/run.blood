@@ -215,7 +215,7 @@ pub fn prepare_again(name: str, root: str, network: Network, minutes: u64) needs
 }
 
 /// Runs a task in a checkout of its own.
-pub fn run_job(j: Job) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+pub fn run_job(j: Job) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed, std.sys.IoError } {
     if !j.e2b.is_empty() { far_options(j.e2b)? }
     if !j.second.is_empty() { let _ = second_of(j.second)? }
     let servers = if j.servers.is_empty() { "" } else { read_servers(j.servers)? }
@@ -232,7 +232,7 @@ pub fn run_job(j: Job) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, st
 
 /// Goes on with a run that stopped, with fresh limits and, if named, another
 /// engine or model.
-pub fn resume_job(name: str, engine: Option<Engine>, model: str, url: str, limits: Limits, me: str, say: str = "", think: str = "", allow_unloaded: bool = false) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+pub fn resume_job(name: str, engine: Option<Engine>, model: str, url: str, limits: Limits, me: str, say: str = "", think: str = "", allow_unloaded: bool = false) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed, std.sys.IoError } {
     if name.contains("/") { fail Failed { why: "give the name of a run, not a path" } }
     let text = std.sys.Fs.read_text(std.path.join(desk_of(name), "run.json")) ?? fail Failed { why: "there is no run $name to go on with" }
     let saved = std.json.decode<Saved>(text) ?? fail Failed { why: "the record of $name is not understood" }
@@ -283,13 +283,13 @@ pub fn status_line(state: str, said: str) -> str {
 
 /// Works until the check passes, or the money, the time or the progress runs
 /// out. Leaves a diff to review.
-priv fn work(name: str, given: Saved, again: bool, limits: Limits, me: str, say: str = "") -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+priv fn work(name: str, given: Saved, again: bool, limits: Limits, me: str, say: str = "") -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed, std.sys.IoError } {
     let host: std.sync.Shared<std.sync.Mutex<Hosted>> = std.sync.Shared.new_mutex(Hosted {})
     defer std.sync.Shared.release_mutex_with(move host) { move h => ext_drop(move h) }
     provide { Addons.Held(host) } { worked(name, given, again, limits, me, say)? }
 }
 
-priv fn worked(name: str, given: Saved, again: bool, limits: Limits, me: str, say: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+priv fn worked(name: str, given: Saved, again: bool, limits: Limits, me: str, say: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed, std.sys.IoError } {
     let j = given.clone()
     let until = std.sys.Clock.wall().ns + limits.minutes.to_i64() * 60_000_000_000
     let desk = desk_of(name)
@@ -352,7 +352,7 @@ priv fn worked(name: str, given: Saved, again: bool, limits: Limits, me: str, sa
         // The helpers may spend what is kept for them, and only that.
         let room = limits.budget - spent - (shop.helped() - billed) - shop.reserved()
         if room <= 0.0 { why = "the budget of $$${std.text.fmt_f64_fixed(limits.budget, 2)} is spent"; break }
-        let went = try mind.turn(shop, prompt, j.talk, room, left.to_u64())
+        let went = try mind.any_turn(shop, prompt, j.talk, room, left.to_u64())
         let turn = match went { .Ok(t) => t, .Err(e) => Turn { said: "", talk: "", cost: 0.0, trouble: e.why.clone() } }
         spent += turn.cost
         if !turn.talk.is_empty() { j.talk = turn.talk.clone(); keep(desk, j)? }

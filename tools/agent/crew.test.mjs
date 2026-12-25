@@ -68,6 +68,7 @@ async function crew(t, answer, config = {}) {
   return {
     ...l,
     chat,
+    url0: url,
     asked,
     file,
     copies: () => readdirSync(join(l.root, "work")).filter((n) => !n.startsWith(".")),
@@ -415,3 +416,60 @@ test("eval: workpool() gives items to a few helpers, or a fresh one to each", as
     );
   }
 });
+
+test(
+  "--restore=ID takes up the chat and the helper that was cut off with it",
+  { timeout: 90_000 },
+  async (t) => {
+    let cut = false;
+    const l = await crew(t, async (who, body) => {
+      if (who === "main") {
+        if (!cut && rounds(body) === 0)
+          return [["crew", { tasks: [{ what: "look", name: "eye" }], background: true }]];
+        // Both hang until the chat is killed.
+        if (!cut) return new Promise(() => {});
+        return /tool/.test(body.messages.at(-1).role) ? "waited" : [["crew", { action: "wait" }]];
+      }
+      if (!cut) return new Promise(() => {});
+      return "seen it all";
+    });
+    const words = ["chat", l.src, "--model", "m", "--url", l.url0, "--helpers", "3"];
+    const child = spawn(BIN, [...words, "--session-id", "one7", "--say", "watch it"], {
+      env: l.env,
+    });
+    // The helper dies with the chat, as when the computer does.
+    const kill = () => {
+      try {
+        execFileSync("pkill", ["-9", "-f", l.root]);
+      } catch {}
+      child.kill("SIGKILL");
+    };
+    t.after(kill);
+    const has = (who) => l.asked.some((x) => x.who === who);
+    for (let k = 0; k < 300 && !(has("look") && l.asked.length >= 3); k++)
+      await new Promise((r) => setTimeout(r, 50));
+    assert.ok(has("look"), "the helper began");
+    kill();
+    await once(child, "exit");
+    cut = true;
+    const before = l.asked.length;
+    const r = await l.chat("", "--restore=one7");
+    assert.equal(r.code, 0, r.out);
+    const after = l.asked.slice(before);
+    const told = (who, word) =>
+      after.some((x) => x.who === who && word.test(JSON.stringify(x.body.messages)));
+    const seen = JSON.stringify(after.map((x) => [x.who, x.body.messages.slice(-2)])).slice(
+      0,
+      2500,
+    );
+    assert.ok(told("main", /You were cut off[^"]*watch it/), seen);
+    // It kept nothing of its talk, so its task comes with the word to go on.
+    assert.ok(
+      after.some(
+        (x) =>
+          x.who !== "main" && /You were cut off[^"]*look/.test(JSON.stringify(x.body.messages)),
+      ),
+      seen,
+    );
+  },
+);

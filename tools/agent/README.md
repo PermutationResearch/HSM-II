@@ -1114,6 +1114,10 @@ the Agent Client Protocol: `copilot` (`copilot --acp --stdio`), `cursor`
 is one its maker documents, except Cursor's, seen only in a search; none was
 tried with a real account. Which folders are each program's own is our guess.
 
+`ask` and `run` take these engines too, and `ask --schema` holds their answer to
+the schema. In a run nobody is there to ask, so what the program asks leave for
+is given: it works in the copy, in the cage, with the network it needs.
+
 The program has its own loop, tools and model. It runs in our cage: it may write
 in the chat's folder and in its own settings folder, and cannot read `~/.ssh`,
 `~/.aws` or the keychain. It has to reach its service, so the commands it runs
@@ -1139,12 +1143,18 @@ In your own settings: `modelRoles.default`, `plan`, `smol` (titles) and
 ## omp's flags
 
 `chat` also takes `--thinking`, `--provider` with `--model`, `--continue` (`-c`),
-`--resume`/`--session`/`-r` (a number, a name, or six or more letters of one),
+`--resume`/`--session`/`-r` (a number, a name, the start of a name or of the id,
+the path of a chat's folder or its `turns.jsonl`; with nothing after it, the list
+to choose from),
 `--session-id`, `--session-dir`, `--no-session`, `--cwd`, `--add-dir`,
 `--max-time`, `--max-cost`, `--warn-cost`, `--approval-mode`, `--auto-approve`,
 `--mode` (`text`, `json`, `rpc`, `rpc-ui`, `acp`), `--no-ui`, `--export`,
 `--restore`, `--profile`, `--output-schema`.
-For one run: `--config FILE` (JSON settings over yours), `--api-key` (only for
+`--advisor` with nothing after it turns the advisor on; `--tools` also takes
+omp's `grep`, `generate_image` and `tts`. `config list` and `config get` take
+`--config FILE` too, and `config init-xdg` makes the folders of `agent` under the
+XDG data, state and cache homes.
+For one run: `--config FILE` (YAML or JSON settings over yours), `--api-key` (only for
 the provider named), `--service-tier`, `--prompt-cache-key`,
 `--system-prompt`, `--system-prompt-template` (`{root}`, `{folder}`, `{system}`,
 `{home}`), `--append-system-prompt`, `--no-tools`, `--tools`, `--no-lsp`,
@@ -1163,6 +1173,18 @@ you can read it; `auth export -` hands them to another program, and the screen
 shows them only with `--show`. In a chat,
 `/name`, `/reload`, `/sitrep [what]` and `/ultrafast`; a command file of your own
 with `side: true` is asked beside the talk.
+
+## The Git screen
+
+`agent git [REVISION] [-C DIR]` shows a repository's changes on the whole screen:
+the difference on the left, the files at the side (`t` groups them by folder),
+and a field to commit from. With a revision it shows that commit only. Space
+stages or unstages a file or folder; in the difference (Tab) `s` and `u` take the
+change at the cursor, the hunk in the hunk view (`v`, or `1` to `4`), or the lines
+marked with Shift-Up and Shift-Down. `x` twice discards them, Delete twice a file.
+`c` writes the message; Enter on an empty one has the model of
+`modelRoles.commit` write it, Enter again commits, and stages everything first if
+nothing is staged. `?` lists all keys; the mouse works on the files and buttons.
 
 ## Browser
 

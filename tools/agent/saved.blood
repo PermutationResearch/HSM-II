@@ -71,7 +71,7 @@ priv fn nameless_pack(p: Packed) -> Packed needs { Machine } fails { Failed } {
 priv fn wanted(word: str) -> str needs { Machine } fails { Failed, std.sys.IoError } {
     if word.is_empty() { fail Failed { why: "say which chat: its name, `last`, or words of its title" } }
     if word.starts_with("chat-") { let _ = kept_of(word)?; return word.clone() }
-    if word == "last" || (std.num.parse_u64(word) ?? 0) > 0 { return meant(std.sys.Fs.resolve(".")?, word)? }
+    if word == "last" || word.contains("/") || word.ends_with(".jsonl") || (std.num.parse_u64(word) ?? 0) > 0 { return meant(std.sys.Fs.resolve(".")?, word)? }
     let fits = [n.clone() for n in all_chats() if std.text.lower(title_of(n)).contains(std.text.lower(word))]
     if fits.len() != 1 { fail Failed { why: "${fits.len()} chats have \"$word\" in their title" } }
     fits[0].clone()
@@ -342,7 +342,9 @@ pub fn cut_off(root: str) -> str needs { Machine } fails { Failed } {
 /// Goes on with what a chat did when it was cut off.
 pub fn Talk.restore(mut t: Talk) needs { Machine } fails { Failed } {
     let asked = std.sys.Fs.read_text(std.path.join(t.mind.desk, "asking")) ?? ""
-    for x in t.shop.crew_names() { if t.shop.hand_line(x).contains("  cut off") { t.shop.crew_send(x, "You were cut off. See what is done already, and go on.")? } }
+    // One cut off in its first answer kept nothing of its talk, so it is told
+    // again what it was doing.
+    for x in t.shop.crew_names() { if t.shop.hand_line(x).contains("  cut off") { t.shop.crew_send(x, "You were cut off while you worked on this. See what is done already, and go on:\n\n${t.shop.hand_task(x)}")? } }
     if !asked.is_empty() { t.first = "You were cut off while you worked on this. See what is done already, and go on:\n\n$asked" }
 }
 
