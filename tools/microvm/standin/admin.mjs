@@ -2284,6 +2284,24 @@ await step("a snapshot of the disk alone is an image", async () => {
   assert.equal((await api("GET", "/snapshots?name=no%20such.name")).status, 400);
   const unnamed = await api("POST", `${path}/snapshots`, user, {});
   assert.deepEqual(unnamed.json.names, []);
+  // Newest first; a name in use takes the new snapshot and comes to the front.
+  const full = async (name) => {
+    const made = await api("POST", `${path}/snapshots`, user, name ? { name } : {});
+    assert.equal(made.status, 201, made.text);
+    return made.json.snapshotID;
+  };
+  await from.commands.run("echo one >/tmp/mark");
+  await full("kept");
+  const later = await full();
+  assert.deepEqual((await listed(`sandboxID=${from.sandboxId}`)).slice(0, 2), [later, "kept"]);
+  await from.commands.run("echo two >/tmp/mark");
+  await full("kept");
+  assert.deepEqual((await listed(`sandboxID=${from.sandboxId}`)).slice(0, 2), ["kept", later]);
+  const again = await Sandbox.create("kept", { timeoutMs: 60_000 });
+  assert.equal((await again.commands.run("cat /tmp/mark")).stdout, "two\n");
+  await again.kill();
+  cli("forget", "kept");
+  cli("forget", later);
   assert.deepEqual(
     (await listed(`sandboxID=${from.sandboxId}`)).sort(),
     ["disk-only", unnamed.json.snapshotID].sort(),
