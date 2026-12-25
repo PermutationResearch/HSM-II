@@ -283,7 +283,8 @@ test("signing in to an MCP server, and a token that runs out", async (t) => {
     `#!/usr/bin/env python3\nimport sys,re,os\nf=${JSON.stringify(join(l.root, "vault"))}\nif sys.argv[1]=="-i":\n  open(f,"w").write(bytes.fromhex(re.search(r"-X (\\w+)",sys.stdin.read()).group(1)).decode())\nelif os.path.exists(f): print(open(f).read())\nelse: sys.exit(44)\n`,
   );
   const browser = join(l.root, "browser");
-  writeFileSync(browser, '#!/bin/sh\ncurl -sL "$1" >/dev/null 2>&1 &\n');
+  // An opener that is the browser itself, and is still up long after.
+  writeFileSync(browser, '#!/bin/sh\ncurl -sL "$1" >/dev/null 2>&1\nexec sleep 100\n');
   for (const f of [chain, browser]) chmodSync(f, 0o755);
   Object.assign(l.env, { AGENT_KEYCHAIN: chain, BROWSER: browser });
   agent(l, "mcp", "add", "locked", far.url);

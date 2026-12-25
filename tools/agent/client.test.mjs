@@ -1,10 +1,11 @@
 // Programs that drive a chat: the client libraries and what they stand on.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
+import { promisify } from "node:util";
 import { BIN, lab } from "./chat-bench.mjs";
 import { Agent } from "./client/agent_client.ts";
 
@@ -294,4 +295,29 @@ test("both libraries have omp's names for the session methods", async (t) => {
   assert.equal(err, "");
   assert.deepEqual(JSON.parse(out), ["two", "other", "from python", true, null]);
   assert.match(readFileSync(join(l.src, "py.html"), "utf8"), /hi/u);
+});
+
+const RPC = `
+import os, sys
+sys.path.insert(0, sys.argv[1])
+from agent_client import RpcClient
+os.environ["PATH"] = sys.argv[2] + os.pathsep + os.environ["PATH"]
+with RpcClient(provider="stand", model="m", cwd=sys.argv[3]) as client:
+    state = client.get_state()
+    turn = client.prompt_and_wait("Reply with just the word hello")
+    print(state["model"], turn.require_assistant_text())
+`;
+
+test("the Python example of omp's rpc.md runs with the package's name changed", async (t) => {
+  const l = await lab(t, [{ say: "hello" }]);
+  mkdirSync(l.env.AGENT_CONFIG, { recursive: true });
+  writeFileSync(
+    join(l.env.AGENT_CONFIG, "config.json"),
+    JSON.stringify({ providers: { stand: { url: l.url, key_env: "AGENT_API_KEY" } } }),
+  );
+  const file = join(l.root, "rpc.py");
+  writeFileSync(file, RPC);
+  const words = [file, join(import.meta.dirname, "client"), dirname(BIN), l.src];
+  const { stdout } = await promisify(execFile)("python3", words, { env: l.env });
+  assert.equal(stdout, "stand/m hello\n");
 });

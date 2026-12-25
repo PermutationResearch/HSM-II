@@ -169,22 +169,27 @@ test("login openrouter gets a key with PKCE and keeps it", async (t) => {
     JSON.stringify({ providers: { openrouter: { url } } }),
   );
   const seen = join(g.root, "page");
-  // As a real opener does, it returns at once and the page comes back later.
-  const follow = join(g.root, "follow.mjs");
+  // An opener that is the browser itself: it follows the page and never returns.
+  const browser = join(g.root, "browser.mjs");
   writeFileSync(
-    follow,
-    `import { writeFileSync } from "node:fs";
+    browser,
+    `#!${process.execPath}
+import { writeFileSync } from "node:fs";
 const page = new URL(process.argv[2]);
 writeFileSync(${JSON.stringify(seen)}, page.href);
 const back = new URL(page.searchParams.get("callback_url"));
 back.hostname = "127.0.0.1";
 back.search = "?code=c-1&state=" + page.searchParams.get("state");
 await fetch(back);
+writeFileSync(${JSON.stringify(join(g.root, "pid"))}, String(process.pid));
+setInterval(() => {}, 1000);
 `,
+    { mode: 0o755 },
   );
-  const browser = join(g.root, "browser.sh");
-  writeFileSync(browser, `#!/bin/sh\n'${process.execPath}' '${follow}' "$1" >/dev/null 2>&1 &\n`, {
-    mode: 0o755,
+  t.after(() => {
+    try {
+      process.kill(Number(readFileSync(join(g.root, "pid"), "utf8")));
+    } catch {}
   });
   const env = { ...g.env, BROWSER: browser };
   const { stdout } = await run(BIN, ["login", "openrouter"], { env });

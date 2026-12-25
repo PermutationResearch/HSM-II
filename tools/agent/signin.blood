@@ -131,9 +131,7 @@ priv fn sign_in_at(url: str, door: std.os.Fd, port: u16, about: std.json.Value, 
     let wanted = if scope.is_empty() { "" } else { "&scope=${web_quoted(std.text.join(scope, " "))}" }
     let page = "$start${if start.contains("?") { "&" } else { "?" }}response_type=code&client_id=${web_quoted(id)}&redirect_uri=${web_quoted(back)}&state=$state&code_challenge=$challenge&code_challenge_method=S256&resource=${web_quoted(url)}$wanted"
     std.sys.Stdio.eprintln("Sign in in the browser. If none opens, go to:\n$page")
-    let cmd = browser()
-    std.sys.arg(mut cmd, page)
-    let _shown: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    open_page(page)
     let code = await_code(door, state)?
     let more = if text_at(me, "client_secret").is_empty() { "" } else { "&client_secret=${web_quoted(text_at(me, "client_secret"))}" }
     let got = tokens(give, "grant_type=authorization_code&code=${web_quoted(code)}&redirect_uri=${web_quoted(back)}&client_id=${web_quoted(id)}&code_verifier=$proof&resource=${web_quoted(url)}$more")?
@@ -170,9 +168,7 @@ priv fn openrouter_key(url: str, door: std.os.Fd, port: u16) -> str needs { Mach
     let back = "http://localhost:$port/callback"
     let page = "${origin_of(url)}/auth?callback_url=${web_quoted(back)}&state=$state&code_challenge=$challenge&code_challenge_method=S256&key_label=${web_quoted("Blood agent")}"
     std.sys.Stdio.eprintln("Sign in in the browser. If none opens, go to:\n$page")
-    let cmd = browser()
-    std.sys.arg(mut cmd, page)
-    let _shown: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    open_page(page)
     let code = await_code(door, state)?
     let asked = std.json.encode("{\"code\":${std.json.encode(code)},\"code_verifier\":\"$proof\",\"code_challenge_method\":\"S256\"}")
     let said = ask_web("$url/auth/keys", "header = \"Content-Type: application/json\"\ndata = $asked\n")?
@@ -180,6 +176,19 @@ priv fn openrouter_key(url: str, door: std.os.Fd, port: u16) -> str needs { Mach
     let key = text_at(v, "key")
     if key.is_empty() { fail Failed { why: "no sign-in: ${clip(said, 400)}" } }
     key
+}
+
+/// Starts the opener and goes on. Some are the browser itself, which stays for
+/// as long as its window does; our answer must not wait for that.
+priv fn open_page(page: str) needs { Machine } {
+    let cmd = browser()
+    std.sys.arg(mut cmd, page)
+    // In a group of its own: giving up on the sign-in does not close the browser.
+    match (try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true })) {
+        .Ok(child) => match child.detach() { .Ok(_) => {}, .Err(std.sys.IoDetachError { child: still, .. }) => std.sys.IoChild.abort(move still) },
+        // None could be started; the address is printed, to be opened by hand.
+        .Err(_) => {},
+    }
 }
 
 /// Waits up to five minutes until the browser comes back with the code. It

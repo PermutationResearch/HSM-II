@@ -194,6 +194,17 @@ test("nobody gets in without the token", async (t) => {
   assert.match(b.log(), /<unrouted> 401/);
 });
 
+test("omp's names for the broker and the gateway are taken", async (t) => {
+  const w = await world(t);
+  const { env } = w.machine("named");
+  const run = (...a) => execFileSync(BIN, a, { env, encoding: "utf8" });
+  for (const [theirs, ours] of [
+    ["auth-broker", "broker"],
+    ["auth-gateway", "gateway"],
+  ])
+    assert.equal(run(theirs, "token"), run(ours, "token"));
+});
+
 test("the snapshot waits for a change, and the stream tells what changed", async (t) => {
   const w = await world(t);
   const b = await serve(t, w.machine("home"));

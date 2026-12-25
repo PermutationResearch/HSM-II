@@ -38,6 +38,7 @@ class Rpc {
   #results = new Map<string, (x: any) => void>();
   #count = 0;
   #errors = "";
+  #busy = 0;
   ended: Error | null = null;
   gone: Promise<void>;
   ready: Promise<void>;
@@ -59,8 +60,10 @@ class Rpc {
     });
     createInterface({ input: this.child.stdout! }).on("line", (line) => {
       const frame = JSON.parse(line);
-      if (frame.type === "ready") yes();
-      else this.#hear(frame);
+      if (frame.type === "ready") {
+        this.#refs();
+        yes();
+      } else this.#hear(frame);
     });
     this.gone = new Promise((over) => {
       const end = (why: string) => {
@@ -73,6 +76,27 @@ class Rpc {
       this.child.on("error", (e) => end(e.message));
       this.child.on("close", () => end("the agent has ended"));
     });
+  }
+
+  /**
+   * The program keeps the script going only while something of it is awaited, as
+   * a session of omp's, which is in the script, does.
+   */
+  #refs() {
+    const way = this.#busy > 0 ? "ref" : "unref";
+    this.child[way]();
+    for (const pipe of this.child.stdio) (pipe as any)?.[way]?.();
+  }
+
+  async held<T>(work: () => Promise<T>): Promise<T> {
+    this.#busy += 1;
+    this.#refs();
+    try {
+      return await work();
+    } finally {
+      this.#busy -= 1;
+      this.#refs();
+    }
   }
 
   #hear(frame: any) {
@@ -115,19 +139,26 @@ class Rpc {
   }
 
   ask(type: string, fields: object = {}, id = `s${(this.#count += 1)}`): Promise<any> {
-    return new Promise((yes, no) => {
-      this.#waiting.set(id, { yes, no });
-      try {
-        this.send({ id, type, ...fields });
-      } catch (e) {
-        this.#waiting.delete(id);
-        no(e as Error);
-      }
-    });
+    return this.held(
+      () =>
+        new Promise((yes, no) => {
+          this.#waiting.set(id, { yes, no });
+          try {
+            this.send({ id, type, ...fields });
+          } catch (e) {
+            this.#waiting.delete(id);
+            no(e as Error);
+          }
+        }),
+    );
   }
 
   /** A prompt, done when the agent has yielded. */
-  async turn(type: string, fields: object): Promise<void> {
+  turn(type: string, fields: object): Promise<void> {
+    return this.held(() => this.#turn(type, fields));
+  }
+
+  async #turn(type: string, fields: object): Promise<void> {
     const id = `p${(this.#count += 1)}`;
     const result = new Promise<any>((yes) => {
       this.#results.set(id, yes);
@@ -141,8 +172,10 @@ class Rpc {
   }
 
   close(): Promise<void> {
-    this.child.stdin!.end();
-    return this.gone;
+    return this.held(() => {
+      this.child.stdin!.end();
+      return this.gone;
+    });
   }
 }
 
@@ -340,6 +373,8 @@ class Bridge {
     this.server = server;
     this.hello = new Promise((yes) => {
       server.on("connection", (socket) => {
+        // Only an answer awaited from it keeps the script going (`ask`).
+        socket.unref();
         this.socket = socket;
         socket.on("error", () => {});
         createInterface({ input: socket }).on("line", (line) => {
@@ -355,6 +390,7 @@ class Bridge {
   static async listen(path: string): Promise<Bridge> {
     const server = createServer();
     await new Promise<void>((yes, no) => server.once("error", no).listen(path, yes));
+    server.unref();
     return new Bridge(server);
   }
 
@@ -367,6 +403,8 @@ class Bridge {
     return new Promise((yes, no) => {
       const ask = (this.#count += 1);
       this.#asks.set(ask, { yes, no });
+      // Kept going for the answer, which the chat's own pipes may not be waiting for.
+      this.socket?.ref();
       this.#send({ ask, in: during, method, args });
     });
   }
@@ -374,6 +412,7 @@ class Bridge {
   #answered(m: any) {
     const w = this.#asks.get(m.ask);
     this.#asks.delete(m.ask);
+    if (this.#asks.size === 0) this.socket?.unref();
     if (m.error !== undefined) w?.no(new Error(m.error));
     else w?.yes(m.value);
   }
@@ -662,41 +701,44 @@ export async function createAgentSession(
   const rpc = new Rpc(["chat", cwd, "--rpc", ...words, "-e", SHIM], cwd, {
     AGENT_SDK_SOCKET: socket,
   });
-  try {
-    const hello = await Promise.race([bridge.hello, rpc.ready.then(() => null)]);
-    if (!hello) throw new Error("the program did not load the SDK's extension");
-    await bridge.load(options.extensions ?? [], hello.schemas, eventBus);
-    await rpc.ready;
-    const session = new AgentSession(rpc, folder, bridge, !words.includes("--fleeting"));
-    const tools = [...(options.customTools ?? [])];
-    if (options.requireYieldTool)
-      tools.push({
-        name: "yield",
-        description: "Hand in the result of the task. Call it once, when the work is done.",
-        parameters: { type: "object", properties: { data: {} }, required: ["data"] },
-        execute: () => "received",
-      });
-    if (tools.length > 0) await session.lend(tools);
-    await session.refresh();
-    const found = await rpc.ask("get_discovery");
-    return {
-      session,
-      extensionsResult: loadedIn(found),
-      setToolUIContext: (uiContext, hasUI) => {
-        rpc.ui = hasUI ? uiContext : null;
-      },
-      eventBus,
-      // The program asks the providers for their models when they are wanted.
-      startBackgroundModelDiscovery: async () => {
-        await rpc.ask("get_available_models");
-      },
-    };
-  } catch (error) {
-    bridge.close();
-    await rpc.close();
-    rmSync(folder, { recursive: true, force: true });
-    throw error;
-  }
+  // Kept going until the session is made: not all of the way there is one command.
+  return rpc.held(async () => {
+    try {
+      const hello = await Promise.race([bridge.hello, rpc.ready.then(() => null)]);
+      if (!hello) throw new Error("the program did not load the SDK's extension");
+      await bridge.load(options.extensions ?? [], hello.schemas, eventBus);
+      await rpc.ready;
+      const session = new AgentSession(rpc, folder, bridge, !words.includes("--fleeting"));
+      const tools = [...(options.customTools ?? [])];
+      if (options.requireYieldTool)
+        tools.push({
+          name: "yield",
+          description: "Hand in the result of the task. Call it once, when the work is done.",
+          parameters: { type: "object", properties: { data: {} }, required: ["data"] },
+          execute: () => "received",
+        });
+      if (tools.length > 0) await session.lend(tools);
+      await session.refresh();
+      const found = await rpc.ask("get_discovery");
+      return {
+        session,
+        extensionsResult: loadedIn(found),
+        setToolUIContext: (uiContext, hasUI) => {
+          rpc.ui = hasUI ? uiContext : null;
+        },
+        eventBus,
+        // The program asks the providers for their models when they are wanted.
+        startBackgroundModelDiscovery: async () => {
+          await rpc.ask("get_available_models");
+        },
+      };
+    } catch (error) {
+      bridge.close();
+      await rpc.close();
+      rmSync(folder, { recursive: true, force: true });
+      throw error;
+    }
+  });
 }
 
 const loadedIn = (found: any) => ({
