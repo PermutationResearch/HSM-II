@@ -58,20 +58,19 @@ pub fn start_config(first: str, second: str, third: str, unset: bool, json: bool
         "list" => {
             let at = if scope == "project" { std.path.join(std.sys.Fs.resolve(".")?, ".agent/config.json") } else { own }
             let now = settings_file(at)?
-            if json && over.is_empty() { std.sys.Stdio.write_out("${now.encode()}\n")?; return 0 }
             let keys: Vec<str> = []
             start_keys(now, "", mut keys)
             let more: Vec<str> = []
             start_keys(extra, "", mut more)
             for k in more { if !keys.contains(k) { keys.push(k.clone()) } }
             if json {
-                let all = [ "${std.json.encode(k)}:${start_value(extra, now, k).encode()}" for k in keys ]
+                let all = [ "${std.json.encode(k)}:${start_masked(k, start_value(extra, now, k), true)}" for k in keys ]
                 std.sys.Stdio.write_out("{${std.text.join(all, ",")}}\n")?
                 return 0
             }
             for k in keys {
                 let v = start_value(extra, now, k)
-                std.sys.Stdio.write_out("$k = ${v.as_str() ?? v.encode()}\n")?
+                std.sys.Stdio.write_out("$k = ${start_masked(k, v, false)}\n")?
             }
             return 0
         },
@@ -90,10 +89,7 @@ pub fn start_config(first: str, second: str, third: str, unset: bool, json: bool
         let named: Vec<str> = [p.clone() for p in std.text.split(a.key, ".")]
         let held = !(dig(settings_file(own)?, named) is .Null)
         let (ours, _) = start_checked(a.key, "", held)?
-        let path: Vec<str> = [p.clone() for p in std.text.split(ours, ".")]
-        let v = dig(settings_file(own)?, path)
-        std.sys.Stdio.write_out("{\"key\":${std.json.encode(a.key)},\"value\":${v.encode()}}\n")?
-        return 0
+        return start_show(a.key, ours, true)?
     }
     configure(a.key, a.value, unset || a.word == "reset")?
 }

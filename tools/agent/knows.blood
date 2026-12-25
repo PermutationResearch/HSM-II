@@ -385,7 +385,7 @@ pub fn Saying.with(s: Saying, given: str) -> str {
 /// talk to, or what runs without asking: anyone can write a project.
 pub struct Settings { priv own: std.json.Value, priv profile: std.json.Value, priv project: std.json.Value, priv over: std.json.Value = .Null, priv run: std.json.Value = .Null }
 
-priv const OMP_DEFAULTS: str = "{\"chat\":{\"think\":\"high\",\"expand_thinking\":false,\"prose_only_thinking\":true,\"inline_tool_descriptors\":\"auto\",\"interrupt_mode\":\"immediate\",\"autocompleteMaxVisible\":10},\"ttsr\":{\"builtin_rules\":true},\"judgment\":{\"attempt_timeout_ms\":3000},\"features\":{\"unexpected_stop_detection\":\"mechanical\"},\"hindsight\":{\"auto_seed\":true},\"todo\":{\"reminders\":true},\"sampling\":{\"text_verbosity\":\"low\"},\"memory\":{\"kind\":\"off\"},\"task\":{\"isolation_enabled\":false,\"enable_lsp\":false,\"speculative_launch\":true,\"completion_probe\":true,\"cross_instance\":true},\"cache\":{\"warm\":true},\"compaction\":{\"auto_continue\":true,\"async_enabled\":true,\"method_order\":[\"remote\",\"snapcompact\",\"handoff\",\"spotlight\",\"shake\",\"smolscan\",\"soft\"]},\"recap\":{\"enabled\":true},\"tui\":{\"colorfulMarkdown\":true,\"codeFrame\":false,\"titleSpinner\":\"centered\",\"reactions\":true,\"wheelLines\":0,\"resizeScrollback\":\"rebuild\"},\"statusLine\":{\"compactThinkingLevel\":true,\"contextLine\":\"embedded\",\"sessionAccent\":true},\"display\":{\"shimmer\":\"classic\",\"smoothStreaming\":true,\"pinnedAgents\":\"collapsed\",\"shellVisualization\":true,\"collapseCompacted\":true},\"branch_summary\":{\"enabled\":false},\"title\":{\"icons\":\"nf+emoji\"},\"browser\":{\"cmux\":true},\"mcp\":{\"namespaceThreshold\":12},\"advisor\":{\"sync_backlog\":\"off\"},\"computer\":{\"max_width\":3840,\"max_height\":2400},\"composer\":{\"predictions\":true,\"shape\":\"band\"},\"archive\":{\"enabled\":true},\"async\":{\"widgets\":true}}"
+priv const OMP_DEFAULTS: str = "{\"chat\":{\"think\":\"high\",\"inline_tool_descriptors\":\"auto\"},\"ttsr\":{\"builtin_rules\":true},\"features\":{\"unexpected_stop_detection\":\"mechanical\"},\"hindsight\":{\"auto_seed\":true},\"todo\":{\"reminders\":true},\"sampling\":{\"text_verbosity\":\"low\"},\"memory\":{\"kind\":\"off\"},\"task\":{\"isolation_enabled\":false,\"speculative_launch\":true,\"completion_probe\":true,\"cross_instance\":true},\"cache\":{\"warm\":true},\"compaction\":{\"auto_continue\":true,\"async_enabled\":true,\"method_order\":[\"remote\",\"snapcompact\",\"handoff\",\"spotlight\",\"shake\",\"smolscan\",\"soft\"]},\"recap\":{\"enabled\":true},\"stt\":{\"enabled\":false},\"images\":{\"describeForTextModels\":true},\"worktree\":{\"clone\":true},\"tui\":{\"codeFrame\":false,\"titleSpinner\":\"centered\",\"reactions\":true,\"wheelLines\":0,\"resizeScrollback\":\"rebuild\"},\"statusLine\":{\"compactThinkingLevel\":true,\"contextLine\":\"embedded\"},\"title\":{\"icons\":\"nf+emoji\",\"generator\":\"fork\"},\"browser\":{\"cmux\":true},\"advisor\":{\"sync_backlog\":\"off\"},\"computer\":{\"max_width\":3840,\"max_height\":2400},\"composer\":{\"predictions\":true,\"shape\":\"band\"},\"archive\":{\"enabled\":true},\"async\":{\"widgets\":true}}"
 
 priv const PROJECT_MAY: [str; 6] = ["think", "context", "todo", "titles", "check", "tidy"]
 
@@ -485,6 +485,11 @@ priv fn Settings.stored(s: Settings, part: str, key: str) -> Option<std.json.Val
     match setting_in(preset, part, key) { .Some(v) => .Some(v.clone()), .None => .None }
 }
 
+/// Whether a file of the person or the project says it.
+pub fn Settings.filed(s: Settings, part: str, key: str) -> bool {
+    setting_in(s.profile, part, key) is .Some(_) || one_of(PROJECT_MAY, key) && setting_in(s.project, part, key) is .Some(_) || setting_in(s.own, part, key) is .Some(_)
+}
+
 /// The same settings with one more thing held for as long as this run lasts.
 pub fn Settings.held(s: Settings, part: str, key: str, value: str) -> Settings {
     let had = s.run.get_view(part) ?? std.json.Value.Null
@@ -539,6 +544,7 @@ pub fn configure(key: str, value: str, unset: bool) -> u8 needs { std.sys.Fs, st
     let now = settings_file(path)?
     let named: Vec<str> = [k.clone() for k in std.text.split(key, ".")]
     let held = value.is_empty() && !(dig(now, named) is .Null)
+    let asked = key.clone()
     let (key, value) = start_checked(key, value, held)?
     if key.is_empty() {
         std.sys.Stdio.eprintln(path)
@@ -547,12 +553,7 @@ pub fn configure(key: str, value: str, unset: bool) -> u8 needs { std.sys.Fs, st
     }
     let at = std.text.split(key, ".")
     let keys: Vec<str> = [k.clone() for k in at]
-    if value.is_empty() && !unset {
-        let v = dig(now, keys)
-        if v is .Null { fail Failed { why: "$key is not set" } }
-        std.sys.Stdio.write_out("${v.as_str() ?? v.encode()}\n")?
-        return 0
-    }
+    if value.is_empty() && !unset { return start_show(asked, key, false)? }
     // A word that is not JSON is text.
     let read = try std.json.Value.parse(value)
     let new: Option<str> = if unset { .None } else { .Some(match read { .Ok(v) => v.encode(), .Err(_) => std.json.encode(value) }) }

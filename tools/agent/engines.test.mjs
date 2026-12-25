@@ -108,3 +108,35 @@ test("omp answers word by word", async (t) => {
   assert.match(r.out, /\$0\.250/);
   assert.ok(l.told()[1].argv.includes("--continue"));
 });
+
+// Claude only has to say what it was asked: the words are what is looked at.
+const CLAUDE_TOLD = `#!/usr/bin/env python3
+import json,os,sys
+open(os.environ["TOLD"],"a").write(json.dumps({"argv":sys.argv[1:]})+"\\n")
+`;
+
+test("no engine is sent `off` or `persistent` as a word it refuses", async (t) => {
+  for (const [word, claude, codex, pi] of [
+    ["off", undefined, "none", "off"],
+    ["persistent", "high", "high", "high"],
+  ]) {
+    for (const [name, body] of [
+      ["claude", CLAUDE_TOLD],
+      ["codex", CODEX],
+      ["omp", OMP],
+    ]) {
+      const l = await with_engine(t, name, body);
+      await l.pipe("hi\n", "--engine", name, "--think", word);
+      const told = l.told();
+      const argv = told.flatMap((x) => x.argv ?? []);
+      const after = (flag) => (argv.includes(flag) ? argv[argv.indexOf(flag) + 1] : undefined);
+      assert.ok(told.length, `${name} ${word}`);
+      if (name === "claude") assert.equal(after("--effort"), claude, word);
+      if (name === "omp") assert.equal(after("--thinking"), pi, word);
+      if (name === "codex") {
+        const turn = told.find((x) => x.method === "turn/start");
+        assert.equal(turn?.params.effort, codex, word);
+      }
+    }
+  }
+});

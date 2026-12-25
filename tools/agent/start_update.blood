@@ -70,7 +70,7 @@ pub fn start_news_of_us(set: Settings, me: str) -> Option<str> needs { Machine }
 pub fn start_worktrees_of(root: str) -> Vec<str> needs { Machine } {
     let set = (try settings(root, ""))
     let .Ok(s) = set else { return [] }
-    if s.word("", "session", "worktreeScope", "") != "repo" { return [] }
+    if s.word("", "session", "worktreeScope", "repo") != "repo" { return [] }
     let out: Vec<str> = []
     for l in std.text.lines(start_git_said(root, ["worktree", "list", "--porcelain"])) {
         if l.starts_with("worktree ") && l[9..l.len()].clone() != root { out.push(l[9..l.len()].clone()) }

@@ -52,7 +52,7 @@ pub fn steps_of(trace: str) -> Vec<TraceStep> {
 
 /// Where the run of a command is to write its trace; empty if it is not drawn.
 pub fn Shop.trace_file(s: Shop) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
-    if !knob_on(s.root, "display", "shellVisualization", false) { return "" }
+    if !knob_on(s.root, "display", "shellVisualization", true) { return "" }
     std.path.join(s.scratch, ".trace-${std.sys.Clock.wall().ns}")
 }
 

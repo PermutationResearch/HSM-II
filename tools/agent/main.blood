@@ -1178,7 +1178,7 @@ priv fn run(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.S
         },
         .Shim { program, args } => start_shim(program, args)?,
         .Grievances { what, limit, tool, json, id, all } => start_grievances(what, limit, tool, json, id, all)?,
-        .Images { what, json, apply, all, dir, timeout, bind, ttl } => start_images_command(StartImages { what: what.clone(), json, apply, all, dir: dir.clone(), timeout, bind: bind.clone(), ttl: std.num.parse_f64(ttl) ?? 24.0, me: me.clone() })?,
+        .Images { what, json, apply, all, dir, timeout, bind, ttl } => start_images_command(StartImages { what: what.clone(), json, apply, all, dir: dir.clone(), timeout, bind: bind.clone(), ttl: std.num.parse_f64(ttl) ?? 72.0, me: me.clone() })?,
         .Cleanse { request, agents, model, tests, all } => start_cleanse(StartCleanse { request: request.clone(), helpers: agents, model: model.clone(), tests, all, me: me.clone() })?,
         .Commit { push, dry_run, no_changelog, context, model } => start_commit(StartCommit { push, dry: dry_run, log: !no_changelog, context: context.clone(), model: model.clone(), me: me.clone() })?,
         .Clip { file, title, description, server, token } => start_clip(file, title, description, server, token)?,

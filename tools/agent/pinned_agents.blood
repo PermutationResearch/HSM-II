@@ -6,7 +6,7 @@ namespace agent
 /// A row for each helper at work; `collapsed` shows three of them. On a full
 /// screen with the mouse a row opens its helper, and the last shows all or few.
 pub fn Talk.pinned_agents(t: Talk) -> Vec<str> needs { Machine } {
-    let said = t.set.word("", "display", "pinnedAgents", "off")
+    let said = t.set.word("", "display", "pinnedAgents", "collapsed")
     if said == "off" { return [] }
     // What the expander was last clicked to.
     let clicked = Addons.noted("pinned")

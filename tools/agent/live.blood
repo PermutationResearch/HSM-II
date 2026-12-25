@@ -288,7 +288,7 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
         defer me.start_warm_end(move warming)
         // `chat.interrupt_mode: immediate`: a message typed meanwhile leaves
         // the calls that have not begun.
-        let at_once = knob_word(s.root, "chat", "interrupt_mode", "wait") == "immediate"
+        let at_once = knob_word(s.root, "chat", "interrupt_mode", "immediate") == "immediate"
         let interrupted = false
         for c in a.calls {
             named.push("{\"id\":${std.json.encode(c.id)},\"type\":\"function\",\"function\":{\"name\":${std.json.encode(c.function.name)},\"arguments\":${std.json.encode(c.function.arguments)}}}")

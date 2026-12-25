@@ -44,6 +44,7 @@ test("config takes omp's actions", (t) => {
   assert.deepEqual(JSON.parse(l.run(["config", "get", "chat.model", "--json"]).stdout), {
     key: "chat.model",
     value: "m1",
+    source: "file",
   });
   assert.equal(l.run(["config", "list"]).stdout, "chat.model = m1\n");
   assert.equal(l.run(["config", "path"]).stdout, `${join(l.root, "config", "config.json")}\n`);
@@ -51,8 +52,52 @@ test("config takes omp's actions", (t) => {
   writeFileSync(join(l.src, ".agent/config.json"), '{"think":"high"}');
   assert.equal(l.run(["config", "list", "--scope", "project"]).stdout, "think = high\n");
   assert.equal(l.run(["config", "reset", "chat.model"]).status, 0);
-  assert.equal(l.run(["config", "get", "chat.model"]).status, 2);
+  assert.equal(l.run(["config", "get", "chat.model"]).stdout, "(not set)\n");
   assert.equal(l.run(["config", "set", "chat.model"]).status, 2);
+});
+
+test("config get says what holds and where it comes from", (t) => {
+  const l = lab(t);
+  const get = (key, env) => JSON.parse(l.run(["config", "get", key, "--json"], env).stdout);
+  const is = (key, value, source, env) =>
+    assert.deepEqual(get(key, env), { key, value, source }, key);
+  is("retry.maxRetries", 10, "default");
+  is("images.urls.ttlHours", 72, "default");
+  is("mcp.idleStopMinutes", 5, "default");
+  is("exa.searchDelayMs", 1000, "default");
+  is("display.smoothStreaming", true, "default");
+  is("compaction.autoContinue", false, "default");
+  is("dev.autoqa", false, "default");
+  assert.equal(l.run(["config", "get", "todo.reminders"]).stdout, "false\n");
+  l.run(["config", "set", "retry.maxRetries", "3"]);
+  is("retry.maxRetries", 3, "file");
+  l.run(["config", "set", "images.urls.ttlHours", "1"]);
+  is("images.urls.ttlHours", 1, "file");
+  const over = { AGENT_OVERLAY: '{"retry":{"max_retries":7}}' };
+  is("retry.maxRetries", 7, "environment", over);
+  is("searxng.endpoint", "http://s", "environment", { SEARXNG_ENDPOINT: "http://s" });
+  l.run(["config", "set", "defaults.set", "omp"]);
+  is("todo.reminders", true, "default");
+  is("providers.cacheWarming", "idle", "default");
+  is("memory.backend", "off", "default");
+  is("stt.enabled", false, "default");
+  is("retry.maxRetries", 3, "file");
+});
+
+test("config get shows no key, token or password", (t) => {
+  const l = lab(t);
+  l.run(["config", "set", "searxng.token", "not-a-real-token"]);
+  for (const args of [
+    ["searxng.token"],
+    ["searxng.token", "--json"],
+    ["searxng.basicPassword", "--json"],
+  ]) {
+    const r = l.run(["config", "get", ...args], { SEARXNG_BASIC_PASSWORD: "not-a-real-word" });
+    assert.match(r.stdout, /\*{8}/, args.join(" "));
+    assert.doesNotMatch(r.stdout + r.stderr, /not-a-real/);
+  }
+  assert.equal(l.run(["config", "list"]).stdout, "searxng.token = ********\n");
+  assert.doesNotMatch(l.run(["config", "list", "--json"]).stdout, /not-a-real/);
 });
 
 test("config set refuses what omp refuses, and takes omp's names", (t) => {
@@ -81,6 +126,7 @@ test("config set refuses what omp refuses, and takes omp's names", (t) => {
   assert.deepEqual(JSON.parse(l.run(["config", "get", "mnemopi.scoping", "--json"]).stdout), {
     key: "mnemopi.scoping",
     value: "per-project-tagged",
+    source: "file",
   });
   assert.equal(set("providers.mine.url", "http://127.0.0.1:1").status, 0);
 });

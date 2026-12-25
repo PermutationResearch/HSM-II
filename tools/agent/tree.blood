@@ -322,7 +322,7 @@ pub fn Talk.tree(mut t: Talk, rest: str, mut v: View) -> Way needs { Machine, st
     if ends && alike(own, exchanges(t.name)) == own.len() && exchanges(t.name).len() == own.len() { fail Failed { why: "you are there" } }
     // What is left behind: only what the other place does not have.
     let left = exchanges(t.name).len() > std.num.min(alike(own, exchanges(t.name)), if l.yours { l.n - 1 } else { l.n })
-    if v.screen && left && sum is .None && t.set.on_or("branch_summary", "enabled", true) {
+    if v.screen && left && sum is .None && t.set.on_or("branch_summary", "enabled", false) {
         let how = choose_one("And what you leave ·", ["Take nothing along", "Take a summary along", "Take a summary along, about ..."], "", 0) ?? return Way {}
         if how.at == 1 { sum = .Some("") }
         if how.at == 2 { sum = .Some(Person.ask(Ask { kind: "ask", text: "What should it be about?" }) ?? return Way {}) }

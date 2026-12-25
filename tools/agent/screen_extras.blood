@@ -21,7 +21,7 @@ pub fn working_look(s: Settings) -> Working needs { Machine } {
     // Only where the title is what shows the state.
     let tern = !(std.sys.Env.var("TERN_PANE") is .None) || (std.sys.Env.var("TERM_PROGRAM") ?? "") == "BloodTerminal"
     let titled = Addons.noted("title_state") != "off" && (!tern || Addons.noted("program_status") == "off")
-    let shimmer: str = match s.word("", "display", "shimmer", "") { "classic" => "classic", "kitt" => "kitt", _ => "" }
+    let shimmer: str = match s.word("", "display", "shimmer", "classic") { "classic" => "classic", "kitt" => "kitt", _ => "" }
     Working { title: if titled { title } else { "" }, shimmer }
 }
 
@@ -60,7 +60,7 @@ pub fn shimmered(line: str, kind: str, k: u64) -> str {
 /// `statusLine.sessionAccent`: the colour of the chat's name, for the line and
 /// the frame of the prompt.
 pub fn Talk.accent(t: Talk) -> str {
-    if !t.set.yes("statusLine", "sessionAccent") { return "" }
+    if !t.set.on_or("statusLine", "sessionAccent", true) { return "" }
     let sum: u64 = 0
     for b in std.bytes.of_str(t.name) { sum += b.to_u64() }
     "\u{1b}[${31 + sum % 6}m"

@@ -50,7 +50,7 @@ priv fn Outside.start_all(mut o: Outside, s: Shop) needs { Machine } fails { Fai
     names.sort()
     o.window = start_mcp_window(s)
     o.news = knob_on(s.root, "mcp", "notifications", false)
-    let most = knob_number(s.root, "mcp", "namespaceThreshold", 0.0).to_u64()
+    let most = knob_number(s.root, "mcp", "namespaceThreshold", 12.0).to_u64()
     for name in names {
         let v = all.mcpServers.get(name) ?? continue
         if v.disabled { continue }

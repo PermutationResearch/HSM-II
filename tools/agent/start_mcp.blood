@@ -7,7 +7,7 @@ namespace agent
 /// How long a server has at the start of a turn, in milliseconds; 0 for as long
 /// as the usual limit.
 pub fn start_mcp_window(s: Shop) -> u64 needs { Machine } {
-    knob_number(s.root, "mcp", "startupTimeoutMs", 0.0).to_u64()
+    knob_number(s.root, "mcp", "startupTimeoutMs", 250.0).to_u64()
 }
 
 /// A server that our own tools replace: Codex's `node_repl`, while `eval` runs

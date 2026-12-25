@@ -12,7 +12,7 @@ priv const DIVIDER: str = "\u{1b}[2m── the talk before was summed up ──\
 /// Puts what was said before a summary behind a line that says so; the last
 /// `keep` exchanges stay.
 pub fn Talk.collapse_shown(t: Talk, mut v: View, keep: u64 = 0) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
-    if !t.set.yes("display", "collapseCompacted") || !v.screen || !(v.wire is .None) || !v.log.is_empty() { return }
+    if !t.set.on_or("display", "collapseCompacted", true) || !v.screen || !(v.wire is .None) || !v.log.is_empty() { return }
     let said = exchanges(t.name).len()
     Addons.note("collapsed", "${said - std.num.min(keep, said)}")
     if keep == 0 { v.say("$CLEARED$DIVIDER\n")?; return }

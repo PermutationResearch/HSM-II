@@ -70,7 +70,7 @@ priv fn start_evicted(mut messages: Vec<str>, most: u64, percent: f64) {
 
 priv fn start_blobs() -> str needs { std.sys.Env } { std.path.join(std.path.parent(desk_of("x")) ?? ".", "blobs") }
 
-priv fn start_ttl(set: Settings) -> f64 { start_image(set, "urls.ttlHours").as_f64() ?? 24.0 }
+priv fn start_ttl(set: Settings) -> f64 { start_image(set, "urls.ttlHours").as_f64() ?? 72.0 }
 
 priv fn start_backends(set: Settings) -> Vec<str> {
     let out: Vec<str> = []

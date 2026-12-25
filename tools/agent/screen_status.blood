@@ -41,7 +41,7 @@ pub fn Talk.segment(t: Talk, name: str, branch: str, ascii: bool) -> str needs {
             let think = t.segment_option("model", "showThinkingLevel").as_bool() ?? true
             let account = std.sys.Fs.read_text(std.path.join(t.mind.desk, "account")) ?? ""
             let who: str = if account.is_empty() { model.clone() } else { "$model @$account" }
-            if !think || t.kept.think.is_empty() { who } else if t.set.yes("statusLine", "compactThinkingLevel") {
+            if !think || t.kept.think.is_empty() { who } else if t.set.on_or("statusLine", "compactThinkingLevel", true) {
                 let icon: str = match t.kept.think { "off" | "minimal" => "○", "low" => "◔", "medium" => "◑", "high" => "◕", _ => "●" }
                 "$who $icon"
             } else { "$who (${t.kept.think})" }

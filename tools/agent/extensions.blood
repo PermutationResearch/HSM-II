@@ -511,7 +511,7 @@ priv fn project_extensions(root: str, again: bool) -> Vec<str> needs { Machine }
 /// `extensionHandlers.toolCallTimeoutMs`: how long a `tool_call` handler may
 /// work; the usual budget where it says nothing that can be.
 priv fn tool_call_ms(root: str) -> i64 needs { std.sys.Fs, std.sys.Env } fails { Failed } {
-    let n = settings(root, "")?.number(-1.0, "extensionHandlers", "toolCallTimeoutMs", 0.0)
+    let n = settings(root, "")?.number(-1.0, "extensionHandlers", "toolCallTimeoutMs", 30_000.0)
     if n >= 1.0 { n.to_i64() } else { budget_ms() }
 }
 

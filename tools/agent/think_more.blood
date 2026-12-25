@@ -143,7 +143,7 @@ pub fn kept_home(root: str, key: str, chat: str, named: str) -> str needs { std.
 pub fn Talk.loop_goes_on(mut t: Talk, mut v: View) -> bool needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
     if t.loop_check.is_empty() { return true }
     let ms = t.set.number(-1.0, "loop", "condition_timeout_ms", 30_000.0)
-    let seconds: u64 = if ms <= 0.0 { LONGEST } else { std.num.max((ms.to_u64() + 999) / 1_000, 1) }
+    let seconds: u64 = if ms <= 0.0 { 31_536_000 } else { std.num.max((ms.to_u64() + 999) / 1_000, 1) }
     let ran = try t.shop.run(["/bin/bash", "-c", t.loop_check.clone()], seconds)
     let why: str = match ran {
         .Ok(r) => if !r.note.is_empty() { "the condition did not end: ${r.note}" } else if (r.code == 0) != t.loop_until { return true } else { "the condition is met" },

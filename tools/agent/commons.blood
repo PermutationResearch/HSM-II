@@ -29,7 +29,7 @@ pub fn in_common(all: str, root: str, me: str, owner: i32) -> str needs { Machin
             std.sys.Fs.make_dir_all(commons())?
             if !(std.sys.Fs.exists(folder) ?? false) { std.sys.Fs.create_dir_mode(folder, 448)? }
             // Not part of the key: changing it does not make another server.
-            let idle = (set.value("mcp", "idleStopMinutes") ?? std.json.Value.Null).as_f64() ?? 0.0
+            let idle = (set.value("mcp", "idleStopMinutes") ?? std.json.Value.Null).as_f64() ?? 5.0
             std.sys.Fs.write_atomic(std.path.join(folder, "spec.json"), changed(std.json.Value.parse(spec) ?? std.json.Value.Null, "idle", .Some("$idle")))?
             std.sys.Fs.write_atomic(std.path.join(folder, "chat-$owner"), "")?
         } catch { std.sys.IoError { kind, path } => fail Failed { why: "cannot write $path: ${kind.message()}" } }

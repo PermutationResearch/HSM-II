@@ -124,7 +124,7 @@ priv fn Shop.mcp_search(s: Shop, url: str, near: bool, tool: str, arguments: str
 
 /// Exa asks us not to hurry: the time of the last request is kept beside the chat.
 priv fn Shop.pace(s: Shop, a: WebAsk) needs { Machine } fails { Failed } {
-    let ms = a.set.number(-1.0, "exa", "searchDelayMs", 0.0).to_i64()
+    let ms = a.set.number(-1.0, "exa", "searchDelayMs", 1000.0).to_i64()
     if ms <= 0 { return }
     let file = std.path.join(s.desk(), "exa-at")
     let last = std.num.parse_u64(std.sys.Fs.read_text(file) ?? "") ?? 0
@@ -213,7 +213,7 @@ priv fn Shop.ask_engine(s: Shop, a: WebAsk, engine: str, keyless: bool) -> WebRe
                 f.said = s.mcp_search(url, near, "web_search_exa", "{\"query\":$q,\"numResults\":$n}", a.seconds)?
             } else {
                 let (base, near) = a.at(engine, "https://api.exa.ai")
-                let mode = a.set.word("", "exa", "searchMode", "")
+                let mode = a.set.word("", "exa", "searchMode", "lite")
                 let how = if mode.is_empty() { "" } else { ",\"type\":${std.json.encode(mode)}" }
                 hits_from((s.fetch("$base/search", "$AS_JSON${head("x-api-key", key)?}", "{\"query\":$sifted,\"numResults\":$n$how$filters,\"contents\":{\"summary\":true}}", near, a.seconds)?).1, ["results"], mut f.hits)
             }
@@ -302,7 +302,7 @@ priv fn firecrawl_base() -> str needs { std.sys.Env } {
 
 priv fn Shop.web_ask(s: Shop, query: str, n: u64, provider: str) -> WebAsk needs { Machine } fails { Failed } {
     let set = settings(s.root, "")?
-    let seconds = std.num.clamp(set.number(-1.0, "web", "timeout", 40.0).to_u64(), 1, 300)
+    let seconds = std.num.clamp(set.number(-1.0, "web", "timeout", 60.0).to_u64(), 1, 300)
     let set = if provider.is_empty() { set } else { set.with("web", "provider", provider) }
     WebAsk { query: query.clone(), n, seconds, set }
 }

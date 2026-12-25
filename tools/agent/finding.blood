@@ -74,7 +74,7 @@ priv fn Shop.find_judged(s: Shop, model: str, query: str, what: str, groups: [Ve
     let running: Vec<Judging> = []
     let next: u64 = 0
     // `judgment.attempt_timeout_ms` bounds each request to the judge.
-    let attempt = knob_number(s.root, "judgment", "attempt_timeout_ms", 0.0)
+    let attempt = knob_number(s.root, "judgment", "attempt_timeout_ms", 3_000.0)
     while next < groups.len() || !running.is_empty() {
         let left = asked.until - std.sys.Clock.wall().ns
         if left <= 0 || Halt.asked() {

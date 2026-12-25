@@ -368,7 +368,7 @@ pub fn md_look(s: Settings) -> MdLook needs { Machine } {
     // Bars where no picture can be shown; where one can, `View.show_embeds`
     // draws the chart.
     let graph: bool = (graphics_kind().is_empty() || !picture_look(s, "").on) && s.word("", "tui", "autoGraph", "auto") != "off"
-    MdLook { ascii: s.word("", "chat", "symbolPreset", "unicode") == "ascii", tight: s.yes("tui", "tight"), colorful: s.yes("tui", "colorfulMarkdown"), frame, art, graph, big: kitty && s.yes("tui", "textSizing") }
+    MdLook { ascii: s.word("", "chat", "symbolPreset", "unicode") == "ascii", tight: s.yes("tui", "tight"), colorful: s.on_or("tui", "colorfulMarkdown", true), frame, art, graph, big: kitty && s.yes("tui", "textSizing") }
 }
 
 /// A number as a table writes it: `1,200`, `$3.5`, `40%`.

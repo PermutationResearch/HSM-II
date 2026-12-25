@@ -1766,10 +1766,10 @@ test("with prompt_cache_fanout the second helper waits for the first's first wor
   }
 });
 
-test("a helper has the language server unless enable_lsp says no", async (t) => {
+test("a helper has the language server only where enable_lsp says so", async (t) => {
   for (const [task, has] of [
-    [{}, true],
-    [{ enable_lsp: false }, false],
+    [{}, false],
+    [{ enable_lsp: true }, true],
   ]) {
     const l = await set(t, { task }, [{ calls: [give({ what: "look" })] }]);
     await l.pipe("a\n", "--helpers", "1", "--approve", "never");
@@ -2083,6 +2083,24 @@ test("/loop goes on while or until its command says, and ends when it hangs", as
   assert.match(h.out, /the condition did not end/);
 });
 
+test("a loop condition with no time limit is ended by Ctrl-C and by Escape", async (t) => {
+  for (const key of ["\x03", "\x1b"]) {
+    const l = await set(
+      t,
+      { loop: { conditionTimeoutMs: 0 }, input: { confirmInterrupt: false } },
+      [],
+    );
+    const r = await l.type([
+      ["› ", "/loop --while 'sleep 100' more\r"],
+      ["more", key, 1.5],
+      ["stopped by the person", "\x04"],
+    ]);
+    assert.equal(r.code, 0, r.err + r.out);
+    assert.match(r.out, /the condition did not end: stopped by the person/);
+    assert.equal(l.asked.length, 0);
+  }
+});
+
 test("a model takes the prompt template that names it, and tools told in the prompt", async (t) => {
   const l = await set(t, { systemPromptTemplates: { nope: "no.md", gpt: "t.md" } }, []);
   writeFileSync(join(l.src, "t.md"), "TEMPLATE-WORDS {root}");
@@ -2355,21 +2373,30 @@ test("bank.debug writes every failure down; no_judge keeps the judge at home", a
       { say: "{}" },
     ]);
     put(l.src, { "net.js": "function backoff(n) {\n  return n; // retry delay grows\n}\n" });
-    await l.pipe("go\n", "--model", "near/m");
+    const out = await l.pipe("go\n", "--model", "near/m");
+    for (const q of l.asked) console.error(no_judge, q.body.model, JSON.stringify(q.body.messages.at(-1).content).slice(0, 260));
+    console.error(out.out);
+    const z = await set(t, { find: { verifyModel: "far/judge" }, models: { no_judge }, judgment: { attempt_timeout_ms: 0 } }, [
+      { calls: [["find", { query: "where the retry delay grows" }]] },
+      { say: "{}" },
+    ]);
+    put(z.src, { "net.js": "function backoff(n) {\n  return n; // retry delay grows\n}\n" });
+    const zo = await z.pipe("go\n", "--model", "near/m");
+    console.error("WITHOUT LIMIT", z.asked.map((q) => q.body.model).join(" "), zo.out);
     assert.equal(l.asked[1].body.model, model);
   }
 });
 
 test("follow_up_mode asks what was typed during an answer one at a time, or as one", async (t) => {
   for (const [follow_up_mode, asked] of [
-    ["one-at-a-time", ["b", "c"]],
-    ["all", ["b\nc"]],
+    ["one-at-a-time", ["b", "d"]],
+    ["all", ["b\nd"]],
   ]) {
     const slow = { say: "ONE", meanwhile: () => new Promise((r) => setTimeout(r, 2500)) };
     const l = await set(t, { chat: { follow_up_mode } }, [slow, { say: "TWO" }, { say: "THREE" }]);
     const r = await l.type([
       ["› ", "a\r"],
-      ["a", "b\rc\r", 1],
+      ["a", "b\rd\r", 1],
       [asked.length > 1 ? "THREE" : "TWO", "\u0004", 1],
     ]);
     const sent = l.asked.slice(1).map((a) => a.body.messages.at(-1).content);
