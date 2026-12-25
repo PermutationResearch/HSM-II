@@ -170,7 +170,8 @@ test("processes are started, followed, fed, resized and killed", { skip }, async
     signal: "SIGNAL_SIGKILL",
   });
   const killed = (await sleeper.all()).find((m) => m.event?.end).event.end;
-  assert.deepEqual([killed.exitCode, killed.exited], [137, false]);
+  // As envd of E2B says an end by a signal.
+  assert.deepEqual([killed.exitCode, killed.exited], [-1, false]);
 
   const late = await stream(
     "process.Process/Start",
