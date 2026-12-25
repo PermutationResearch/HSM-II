@@ -192,6 +192,11 @@ Parts of `config.json`, with what is done when they are unset.
   `resume`, `budget N|off` and `drop` manage a goal; a spent budget of tokens
   stops it going on. A module's `ctx.sessionModes` can do the same, and begin a
   loop without a question, which then repeats the next one typed.
+- A goal and plan mode keep each other out, and a chat without tools has none.
+  It goes on by itself until a turn uses no tool, and again after your next one;
+  stopping a turn (Esc, Ctrl-C, RPC `abort`) pauses it, and so does opening it
+  when the program starts. The model has a `goal` tool while there is one;
+  `/guided-goal [IDEA]` asks you questions and ends with the model setting it.
 - `retry.fallback_chains` keys are a model, `provider/model`, a role name of
   `models`, `provider/*` or `default`.
 - `features.unexpected_stop_detection`: `on` goes on after an empty answer;

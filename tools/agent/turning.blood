@@ -19,6 +19,7 @@ pub fn context_offer(s: Shop) -> str needs { std.sys.Fs, std.sys.Env } {
     let out = if s.may_use("context") && !s.switched_off().contains("context") { CONTEXT_TOOL.clone() } else { "" }
     // `--tools` may name them, as omp does, without `context`.
     if knob_on(s.root, "checkpoint", "enabled", false) && (s.may_use("context") || s.may_use("checkpoint")) { out.push(CHECKPOINT_TOOLS) }
+    out.push(s.goal_offer())
     out
 }
 

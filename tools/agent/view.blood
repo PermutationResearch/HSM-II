@@ -358,8 +358,8 @@ struct Seen { command: str = "", path: str = "", query: str = "", pattern: str =
 pub fn View.call(mut v: View, name: str, input: str) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } fails { Failed } {
     v.tells(Fed { kind: "tool", text: input.clone(), tool: name.clone() })
     v.rest()?
+    v.calls += 1
     if !(v.wire is .None) {
-        v.calls += 1
         let sound = try std.json.Value.parse(input)
         let given = if sound is .Ok(_) { input.clone() } else { std.json.encode(input) }
         v.event("tool", name, if v.wire is .Lines { ",\"input\":$given" } else { ",\"rawInput\":$given" })?

@@ -296,7 +296,7 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
                 if a.stopped is .Some(x) && x.0 == c.id {
                     text = "Failed: ${x.1} (the edit was stopped while being written)"
                 } else if sound is .Ok(_) {
-                    let went = if c.function.name == "context" && s.may_use("context") && !s.switched_off().contains("context") { try turning.hear(c.function.arguments) } else if (c.function.name == "checkpoint" || c.function.name == "rewind") && knob_on(s.root, "checkpoint", "enabled", false) && (s.may_use("context") || s.may_use("checkpoint")) { try turning.hear_checkpoint(c.function.name, c.function.arguments) } else { try s.act(c.id, c.function.name, c.function.arguments, mut far) }
+                    let went = if c.function.name == "context" && s.may_use("context") && !s.switched_off().contains("context") { try turning.hear(c.function.arguments) } else if (c.function.name == "checkpoint" || c.function.name == "rewind") && knob_on(s.root, "checkpoint", "enabled", false) && (s.may_use("context") || s.may_use("checkpoint")) { try turning.hear_checkpoint(c.function.name, c.function.arguments) } else if c.function.name == "goal" && !s.goal_offer().is_empty() { try s.goal_act(c.function.arguments) } else { try s.act(c.id, c.function.name, c.function.arguments, mut far) }
                     text = match went { .Ok(t) => t.clone(), .Err(e) => "Failed: ${e.why}" }
                 }
                 v.presented(me.desk, s.root, c.id, c.function.name, asked_with, .Some(text.clone()))?
