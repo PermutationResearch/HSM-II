@@ -1981,3 +1981,20 @@ test("snapcompact.tool_results and system_prompt draw what they name", async (t)
   assert.match(second.messages.find((m) => m.role === "tool").content, /drawn in the picture/);
   assert.ok(pictured(second).length >= 2);
 });
+
+test("display.advisorCollapsedLines cuts a long note, and 0 keeps all of it", async (t) => {
+  const note = JSON.stringify({ notes: [{ severity: "nit", note: "ONE\nTWO\nTHREE" }] });
+  for (const [advisorCollapsedLines, shown, hidden] of [
+    [1, /advisor, nit: ONE[^]*2 more lines/, /THREE/],
+    [0, /ONE[^]*TWO[^]*THREE/, /more lines/],
+  ]) {
+    const l = await set(
+      t,
+      { advisor: { enabled: true, model: "watcher" }, display: { advisorCollapsedLines } },
+      [{ say: "DONE" }, { say: note }],
+    );
+    const r = await l.pipe("a\n");
+    assert.match(r.out, shown);
+    assert.doesNotMatch(r.out, hidden);
+  }
+});

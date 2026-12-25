@@ -200,7 +200,7 @@ priv fn advising(s: Settings) -> Advising {
     let model = s.word("", "advisor", "model", named)
     Advising {
         on: flag(s, "advisor", "enabled", a.on) && !model.is_empty(), model, mode: s.word("", "advisor", "review_mode", a.mode), every: count_of(s, "advisor", "review_interval", a.every),
-        most: std.num.clamp(count_of(s, "advisor", "max_notes_per_update", a.most), 1, 32), immune: count_of(s, "advisor", "immune_turns", a.immune), wake: s.word("", "advisor", "continue_severity", a.wake),
+        most: std.num.clamp(count_of(s, "advisor", "max_notes_per_update", a.most), 1, 32), shown: count_of(s, "display", "advisorCollapsedLines", 0), immune: count_of(s, "advisor", "immune_turns", a.immune), wake: s.word("", "advisor", "continue_severity", a.wake),
     }
 }
 
