@@ -4,7 +4,7 @@ namespace issues
 
 /// Ready-made profiles, by the tools a project uses.
 priv const STACKS: str = r#"{
-  "rust": { "with": ["target"], "gates": [
+  "rust": { "shared_caches": [{ "name": "cargo-target", "path": "~/.cache/issues/cargo-target", "env": "CARGO_TARGET_DIR", "per_slot": true }], "gates": [
     { "name": "fmt", "run": "cargo fmt --all", "when": ["Cargo.toml"], "changes": true },
     { "name": "clippy", "run": "cargo clippy --all-targets -- -D warnings", "when": ["Cargo.toml"] },
     { "name": "test", "run": "cargo test", "when": ["Cargo.toml"] } ] },

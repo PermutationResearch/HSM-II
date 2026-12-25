@@ -64,7 +64,7 @@ fs.appendFileSync(dir + "/env.jsonl", JSON.stringify({ a, env: process.env }) + 
 const next = () => { const f = dir + "/answers.json", all = JSON.parse(fs.readFileSync(f, "utf8")), x = all.shift(); fs.writeFileSync(f, JSON.stringify(all)); return x; };
 const desk = (n) => process.env.AGENT_STATE + "/" + n;
 const keep = (n, d) => { fs.mkdirSync(desk(n), { recursive: true }); fs.writeFileSync(desk(n) + "/draft.json", JSON.stringify(d)); };
-if (a[0] === "ask") { const x = next(); if (x === "hang") { console.error("thinking hard"); setTimeout(() => {}, 60000); } else if (!x) { console.error("no money left"); process.exit(1); } else console.log(JSON.stringify(x)); }
+if (a[0] === "ask") { const x = next(); if (x === "native") { const set = JSON.parse(process.env.AGENT_SHOP_ENV); cp.spawnSync(set.RUSTC_WRAPPER, [], { env: { ...process.env, ...set } }); console.log(JSON.stringify(next())); } else if (x === "hang") { console.error("thinking hard"); setTimeout(() => {}, 60000); } else if (!x) { console.error("no money left"); process.exit(1); } else console.log(JSON.stringify(x)); }
 else if (a[0] === "issue") {
   const x = next(), n = a[1] === "--resume" ? a[2] : "issue-" + a[1] + "-20261224-101500-7";
   if (x === "cut") { console.error("checkout: /work/" + n); return setTimeout(() => {}, 60000); }

@@ -20,6 +20,7 @@ pub fn checks(s: Settings, ask: bool) -> Vec<Check> needs { Own } fails { Refuse
     if !proxy_url()?.is_empty() { out.push(Check.of("the proxy's key", if (std.sys.Env.var("ISSUES_PROXY_KEY") ?? "").len() < 16 { "ISSUES_PROXY_KEY is not set" } else { "" }, "give both sides the same long random value")) }
     let odd = strange(written()?)
     out.push(Check.of(settings_file(), if odd.is_empty() { "" } else { "these names mean nothing: ${std.text.join(odd, ", ")}" }))
+    out.push(Check.of("parallel", if s.parallel == 0 { "it is 0, so nothing starts" } else { "" }, "raise `parallel` in the settings"))
     for r in s.repos {
         let trouble = ""
         let went = try told(["git", "remote", "get-url", "origin"], r.dir)

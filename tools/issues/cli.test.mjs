@@ -533,7 +533,7 @@ test("a merged mending of a release offers to move its tag, if nobody moved it",
       head_sha: "abc",
       html_url: "u",
       conclusion: "failure",
-      head_commit: { message: "Merge the mending" },
+      head_commit: { message: "release: 1.2" },
     },
   });
   await s.hook("workflow_run", failed(77));
@@ -568,7 +568,13 @@ test("a merged mending of a release offers to move its tag, if nobody moved it",
   l.git("push", "-q", "-f", "origin", `${before}:refs/tags/v1.2`);
   assert.equal(l.post(tag.id, "yes").status, 0);
   assert.equal(there(), mended);
-  await s.hook("workflow_run", failed(78));
+  // The commit we moved the tag to is a release, whatever its message says.
+  const again = failed(78);
+  Object.assign(again.workflow_run, {
+    head_sha: mended,
+    head_commit: { message: "Merge the mending" },
+  });
+  await s.hook("workflow_run", again);
   const e = await until("the second", () =>
     l.events().find((x) => x.run === "78" && x.state === "failed"),
   );
@@ -598,10 +604,9 @@ test("what the settings say about a change reaches the agent, GitHub and the com
   assert.doesNotMatch(arg("--check"), /clippy|cargo fmt/);
   assert.match(arg("--tidy"), /cargo fmt --all/);
   assert.equal(arg("--branch"), "agent/issue-7-keep-empty-lines");
-  assert.deepEqual(
-    [arg("--think"), arg("--with"), arg("--prepare")],
-    ["high", "target", "make deps"],
-  );
+  assert.deepEqual([arg("--think"), arg("--prepare")], ["high", "make deps"]);
+  const set = JSON.parse(l.envs()[1].env.AGENT_SHOP_ENV);
+  assert.match(set.CARGO_TARGET_DIR, /cargo-target\/slot-0$/);
   assert.match(arg("--model"), /^x\/(opus|sonnet)-5$/);
   assert.equal(readFileSync(arg("--template"), "utf8"), "## Cause\n");
   const [d] = l.drafts();
@@ -631,7 +636,8 @@ test("a fault that cannot be shown waits for its author", (t) => {
 test("a cut off run is gone on with", async (t) => {
   const l = lab(t);
   l.world({ issues: { 7: issue(7, "x", "y") } });
-  l.answers(sorted("bug"), "cut", sorted("bug"), "ok");
+  // Sorted once: what is gone on with is the change.
+  l.answers(sorted("bug"), "cut", "ok");
   const run = "issue-7-20261224-101500-7";
   mkdirSync(join(l.root, "agent", run), { recursive: true });
   const s = await serve(t, l);
