@@ -365,6 +365,7 @@ priv fn is_proto(proto: str) -> bool { proto == "nfs" || proto == "fuse" || prot
 
 /// Unmounts a folder we mounted, for good.
 pub fn Places.unmount(p: Places, dir: str) needs { Disk } fails { Refused, std.sys.IoError } {
+    p.after_a_start()?
     let at = if is_mounted(dir)? { dir.clone() } else { std.sys.Fs.resolve(dir)? }
     if is_mounted(at)? { p.detach(at)? }
     else if [m.dir.clone() for m in p.kept_mounts()? if m.dir == at].is_empty() { fail Refused { why: "nothing of ours is mounted at $at", exit: 1 } }
@@ -372,23 +373,79 @@ pub fn Places.unmount(p: Places, dir: str) needs { Disk } fails { Refused, std.s
     p.forget_mount(at)?
 }
 
+/// The processes with a file or their working folder below `dir`, as `name
+/// (pid)`. Read from what the system says of them, not from the mount itself.
+priv fn holders(dir: str) -> Vec<str> needs { Disk } fails { Refused } {
+    let out: Vec<str> = []
+    let listed = try std.sys.Fs.list("/proc")
+    if listed is .Ok(entries) {
+        for e in entries {
+            let pid: Option<u64> = try std.num.parse_u64(e.name)
+            if pid is .None { continue }
+            let at = "/proc/${e.name}"
+            let held: Vec<str> = ["$at/cwd", "$at/root"]
+            let fds = try std.sys.Fs.list("$at/fd")
+            if fds is .Ok(open) { for f in open { held.push("$at/fd/${f.name}") } }
+            for link in held {
+                let to = try std.sys.Fs.read_link(link)
+                if to is .Ok(target) && (target == dir || target.starts_with("$dir/")) {
+                    let name = try read("$at/comm")
+                    let comm: str = match name { .Ok(n) => std.text.trim(n).clone(), .Err(_) => "?" }
+                    out.push("$comm (${e.name})")
+                    break
+                }
+            }
+        }
+        return out
+    }
+    // macOS has no `/proc`. `-b` keeps lsof from calls a dead mount would hold.
+    let cmd = std.sys.command("lsof")
+    for a in ["-b", "-w", "-n", "-Fpc", "+f", "--", dir.clone()] { std.sys.arg(mut cmd, a.clone()) }
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    std.sys.timeout(mut cmd, 5_000_000_000)
+    let done = try std.sys.Process.run_status(cmd)
+    if done is .Ok(found) {
+        let pid: str = ""
+        for line in std.text.lines(found.stdout) {
+            if line.starts_with("p") { pid = line[1..line.len()].clone() }
+            else if line.starts_with("c") { out.push("${line[1..line.len()]} ($pid)") }
+        }
+    }
+    out
+}
+
 /// Where it is noted that a mount in use stopped a `stop` or `restart`. The
 /// server takes the note away when it starts.
 pub fn Places.refused(p: Places) -> str { std.path.join(p.serve_dir(), "refused") }
 
+/// Waits for a start that is under way: its server answers before it has put
+/// back every mount, and one put back after we took it off would read as in use.
+priv fn Places.after_a_start(p: Places) needs { Disk } fails { Refused } {
+    if kind_of(p.serve_dir()) is .None { return }
+    let lock = wait_turn(std.path.join(p.serve_dir(), "start.lock"))?
+    std.sys.Fs.close_quiet(move lock)
+}
+
 /// Unmounts these before the server ends. As ovnfs does, one in use stops us
 /// the first time it is asked, and is forced the second.
 priv fn Places.let_go(p: Places, dirs: Vec<str>) needs { Disk } fails { Refused, std.sys.IoError } {
+    p.after_a_start()?
     let forced = kind_of(p.refused()) is .Some(_)
     let gone: Vec<str> = []
     for dir in dirs {
         if forced { p.detach(dir)?; continue }
-        let done: Option<()> = try p.detach(dir, false)
-        if done is .None {
+        let trouble: str = try { p.detach(dir, false)?; "" } catch {
+            Refused { why, .. } => why.clone(),
+            std.sys.IoError { kind, .. } => kind.message(),
+        }
+        if !trouble.is_empty() {
+            let holding = holders(dir)?
+            let by: str = if holding.is_empty() { "" } else { ", held by ${std.text.join(holding, ", ")}" }
             // Those already taken off go back.
             for m in p.kept_mounts()? { if gone.contains(m.dir) { let _ = p.attach(m.what, m.dir, m.proto)? } }
             write(p.refused(), "")?
-            fail Refused { why: "$dir is in use: close what is open there, or give the same command again to force it", exit: 1 }
+            fail Refused { why: "$dir is in use$by: close what is open there, or give the same command again to force it ($trouble)", exit: 1 }
         }
         gone.push(dir.clone())
     }
@@ -406,10 +463,13 @@ priv fn Places.detach(p: Places, at: str, force_too: bool = true) needs { Disk }
         std.sys.arg(mut cmd, at.clone())
         cmd.stderr = .Capture
         let done = try std.sys.Process.run_status(cmd)
-        if done is .Ok(out) { trouble = std.text.trim(out.stderr) }
+        trouble = match done {
+            .Ok(out) => if out.stderr.is_empty() { "umount: ${out.status}${if out.timed_out { ", timed out" } else { "" }}" } else { std.text.trim(out.stderr).clone() },
+            .Err(e) => "umount could not be run: ${e.kind.message()}",
+        }
         if !is_mounted(at)? { trouble = ""; break }
     }
-    if is_mounted(at)? { fail Refused { why: "cannot unmount $at: ${if trouble.is_empty() { "umount did not run" } else { trouble }}", exit: 1 } }
+    if is_mounted(at)? { fail Refused { why: "cannot unmount $at: $trouble", exit: 1 } }
     p.end_smb(at)?
 }
 

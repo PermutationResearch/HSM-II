@@ -139,6 +139,49 @@ priv fn Search.takes(s: Search, path: str) -> bool {
     true
 }
 
+/// One line of a `.ignore` file, which `grep` and `glob` honour as ovnfs's do.
+priv struct Ignore { pub under: str, pub pattern: str, pub keep: bool }
+
+/// The `.ignore` files of a folder, a checkout or the tree of a lazy one, the
+/// outer ones first.
+priv fn ignores(w: Walked, root: str, store: str, tree: str) -> Vec<Ignore> needs { Disk } fails { Refused } {
+    let out: Vec<Ignore> = []
+    if w.no_ignore { return out }
+    let all = if tree.is_empty() { files_of(root, store)? } else { items(Repo { store: store.clone(), tree: root.clone() }.git(["ls-tree", "-r", "-z", "--name-only", "--full-tree", tree.clone()])?) }
+    let files = [f.clone() for f in all if (std.path.file_name(f) ?? "") == ".ignore"]
+    files.sort_by({ a: str, b: str => if a.len() < b.len() { .Less } else if a.len() > b.len() { .Greater } else { .Equal } })
+    for f in files {
+        for line in std.text.lines(file_text(root, store, tree, f)?) {
+            let text = std.text.trim(line)
+            if text.is_empty() || text.starts_with("#") { continue }
+            let keep = text.starts_with("!")
+            let from: u64 = if keep { 1 } else { 0 }
+            out.push(Ignore { under: std.path.parent(f) ?? "", pattern: text[from..text.len()].clone(), keep })
+        }
+    }
+    out
+}
+
+/// Whether the path, or a folder it is in, is left out by a `.ignore` file: the
+/// last line that names it decides.
+priv fn left_out(list: Vec<Ignore>, path: str, dir: bool) -> bool {
+    if list.is_empty() { return false }
+    let parts = std.text.split(path, "/")
+    let upto: str = ""
+    for k in 0..parts.len() {
+        if k > 0 { upto.push("/") }
+        upto.push(parts[k])
+        let out = false
+        for line in list {
+            if !line.under.is_empty() && !upto.starts_with("${line.under}/") { continue }
+            let rest = if line.under.is_empty() { upto.clone() } else { upto[line.under.len() + 1..upto.len()].clone() }
+            if matches(line.pattern, rest, dir || k + 1 < parts.len()) { out = !line.keep }
+        }
+        if out { return true }
+    }
+    false
+}
+
 /// The lines Git finds, in `tree` of a mounted checkout or in the folder.
 priv fn line_matches(s: Search, root: str, store: str, tree: str) -> Vec<Found> needs { Disk } fails { Refused } {
     let args: Vec<str> = ["-C", root.clone()]
@@ -151,7 +194,7 @@ priv fn line_matches(s: Search, root: str, store: str, tree: str) -> Vec<Found> 
         args.push(if repo { "--untracked" } else { "--no-index" })
         if s.walk.no_ignore { args.push("--no-exclude-standard") }
     }
-    args.push(if s.fixed { "-F" } else { "-E" })
+    args.push(if s.fixed { "-F" } else { "-P" })
     if s.ignore_case { args.push("-i") }
     args.push("-e")
     args.push(s.pattern.clone())
@@ -298,7 +341,7 @@ priv fn size_at(path: str) -> u64 needs { Disk } {
     if s is .Ok(found) { found.len } else { 0 }
 }
 
-/// Searches file contents. Gives 1 if nothing matched.
+/// Searches file contents.
 pub fn Places.grep(p: Places, given: str, s: Search, json: bool, color: bool) -> u8 needs { Disk, std.sys.Stdio, std.sys.Poll } fails { Refused, std.sys.IoError } {
     if s.mode != "content" && s.mode != "filesWithMatches" && s.mode != "count" { fail Refused { why: "--mode is content, filesWithMatches or count", exit: 2 } }
     // A lazy checkout is searched as a tree, so that no file is read from it.
@@ -312,7 +355,9 @@ pub fn Places.grep(p: Places, given: str, s: Search, json: bool, color: bool) ->
         _ => at = p.target(given)?,
     }
     let found = if s.multiline { spanning_matches(s, at.0, at.1, std.path.join(p.state, ".names-${std.sys.Clock.wall().ns}"))? } else { line_matches(s, at.0, at.1, tree)? }
-    let all = matches_of(s, found, at.0, at.1, tree)?
+    let skipped = ignores(s.walk, at.0, at.1, tree)?
+    let wanted = [Found { path: m.path.clone(), line: m.line, text: m.text.clone() } for m in found if !left_out(skipped, m.path, false)]
+    let all = matches_of(s, wanted, at.0, at.1, tree)?
     let shown: Vec<Match> = []
     for k in s.offset..all.len() {
         if s.max_count > 0 && shown.len() >= s.max_count { break }
@@ -333,7 +378,8 @@ pub fn Places.grep(p: Places, given: str, s: Search, json: bool, color: bool) ->
             for l in m.after { say("$path-${l.line}-${l.text}")? }
         }
     }
-    if shown.is_empty() { 1 } else { 0 }
+    // As in ovnfs, finding nothing is not a failure.
+    0
 }
 
 priv struct Entry { pub path: str, pub at: i64, pub dir: bool }
@@ -375,12 +421,14 @@ pub fn Places.glob(p: Places, g: Globbing, given: str, json: bool) needs { Disk,
     }
     candidates.sort()
     let found: Vec<Entry> = []
+    let skipped = ignores(g.walk, at.0, at.1, "")?
     for path in candidates {
         if at.1.is_empty() && is_secret(path) { continue }
         let s = try std.sys.Fs.lstat(std.path.join(at.0, path))
         if s is .Ok(st) {
             let is = match st.kind { .File => "file", .Dir => "dir", .Symlink => "symlink", .Other => "other" }
             if !want.is_empty() && want != is { continue }
+            if left_out(skipped, path, is == "dir") { continue }
             if globbed(g, path, is == "dir") { found.push(Entry { path: path.clone(), at: st.modified.ns, dir: is == "dir" }) }
         }
     }
@@ -416,6 +464,7 @@ priv fn Places.glob_tree(p: Places, r: Record, g: Globbing, want: str) -> Vec<En
     if made is .Ok(t) { opened = t.ns }
     let found: Vec<Entry> = []
     let tree = p.snapshot(r)?
+    let skipped = ignores(g.walk, p.upper(r.name), p.store(r.name), tree)?
     for row in items(Repo { store: p.store(r.name), tree: p.upper(r.name) }.git(["ls-tree", "-r", "-t", "-z", "--full-tree", tree])?) {
         // `100644 blob <id>\tpath`
         let halves = std.text.split(row, "\t")
@@ -423,7 +472,7 @@ priv fn Places.glob_tree(p: Places, r: Record, g: Globbing, want: str) -> Vec<En
         let path = row[halves[0].len() + 1..row.len()].clone()
         let is = if halves[0].starts_with("120000") { "symlink" } else if halves[0].starts_with("100") { "file" } else { "dir" }
         if !want.is_empty() && want != is { continue }
-        if g.walk.reaches(path, g.pattern) && globbed(g, path, is == "dir") { found.push(Entry { path: path.clone(), at: modified(std.path.join(p.upper(r.name), path)) ?? opened, dir: is == "dir" }) }
+        if g.walk.reaches(path, g.pattern) && !left_out(skipped, path, is == "dir") && globbed(g, path, is == "dir") { found.push(Entry { path: path.clone(), at: modified(std.path.join(p.upper(r.name), path)) ?? opened, dir: is == "dir" }) }
     }
     found.sort_by({ a: Entry, b: Entry => if a.path < b.path { .Less } else if a.path > b.path { .Greater } else { .Equal } })
     found

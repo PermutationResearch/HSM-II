@@ -723,7 +723,7 @@ test("grep searches a folder or checkout, without ignored files or secrets", (t)
     "src/a.js:2:Needle here",
   ]);
   assert.match(l.ok("grep", "Need", "-C", "1"), /src\/a\.js-1-one\n.*:2:Needle here\n.*-3-three/);
-  assert.equal(l.run("grep", "n.edle", "-F").status, 1);
+  assert.equal(l.ok("grep", "n.edle", "-F"), "");
   l.ok("new", ".", "--name", "c");
   l.edit("new.txt", "needle new\n");
   const hits = JSON.parse(l.ok("--json", "grep", "needle new", "c")).matches;

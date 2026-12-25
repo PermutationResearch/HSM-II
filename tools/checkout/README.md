@@ -158,8 +158,13 @@ when. `stale_purge` in the settings sets the delay; `0` turns this off.
     checkout grep 'TODO|FIXME' fix-dates --glob '*.rs' -i -C 2 --max-count 5
     checkout glob '**/*.test.{mjs,ts}' . --type file --limit 20 --mtime
 
-`grep` is `git grep -E` (`-F` or `--literal` for plain text) over a folder or a
-checkout, without ignored files, and in a folder without secrets. It exits 1 if nothing matched. As in `ovnfs`, both skip names that
+`grep` is `git grep -P` (`-F` or `--literal` for plain text) over a folder or a
+checkout, without ignored files (by `.gitignore` or `.ignore`), and in a folder
+without secrets. The pattern is Perl's: `\d`, `\w`, `\b`, lazy repeats and `(?i)`
+mean what they mean in `ovnfs`, and backreferences and lookarounds work besides.
+One difference: `ovnfs` takes a pattern that is not valid as the text it
+probably meant, where here it is an error. Finding nothing is not: the exit code is 0 (`ovnfs`'s
+`docs/checkouts.md`, "Search: `grep` and `glob`": "Empty results succeed"). As in `ovnfs`, both skip names that
 start with a dot (`--hidden`), `node_modules` (`--node-modules`, or name it in
 the pattern) and `.git`, and take `--no-ignore`, `--anchored`, `--max-depth`,
 `--path` and `--workers`. `grep` also takes `--glob`, `--exclude`, `--type`,
@@ -671,12 +676,16 @@ unless the commits change the same path), and both sides changing the same
 lines (`--markers` writes the markers into the folder and leaves the branch).
 
 `apply --branch NAME` puts the commits made in the checkout on a branch of the
-folder's repository. The files there stay as they are.
+folder's repository. The files there stay as they are, except on the branch the
+folder has checked out.
 
 - An existing branch only moves forward. The one the folder has checked out moves
-  too, with the index entries of the paths the commits change; if any of those
-  has a staged change, nothing moves. A branch checked out in another worktree
-  is refused.
+  with its index and the files the commits change, as a `git pull` would, so
+  `git status` there never shows the work as undone. If any of those files has
+  an uncommitted change, staged or not, or an untracked file stands where one is
+  added, nothing moves and the files are named. Other uncommitted work stays.
+  `ovnfs` moves only the branch and the index here, leaving the files to read as
+  modified. A branch checked out in another worktree is refused.
 - If any commit touches a secret (see `SECRETS`), nothing lands, even if a later
   commit takes it out again.
 - Changes that were not committed are named, not landed.
