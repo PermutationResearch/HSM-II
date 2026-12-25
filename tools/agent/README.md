@@ -1054,7 +1054,7 @@ Both also have omp's `RpcClient` names (`setModel` or `set_model`, `getState`,
 `compact`, `switchSession` and so on). The wire beneath is our own; a program
 written for omp uses `--mode rpc`, below.
 
-Beneath them is `agent chat --json`. It takes `{"say": "..."}` a line and prints
+Beneath them is our own protocol, `agent chat --json` (or `--mode json`). It takes `{"say": "..."}` a line and prints
 events: `text`, `thought`, `tool`, `result`, `note`, `question`, `done`. While it
 works, `{"steer": "..."}` and `{"stop": true}` count, and `{"id": ID, "answer":
 "y"}` answers a question. With an `id`, these are answered by a `reply` with the
