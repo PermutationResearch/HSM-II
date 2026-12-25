@@ -160,7 +160,12 @@ await step("files and processes answer as envd does", async () => {
     "invalid signal: SIGNAL_SIGHUP",
   );
   await process_("Update", { ...it, pty: { size: {} } }, "internal", "process does not have a pty");
+  const killed = assert.rejects(sleeper.wait(), (e) => {
+    assert.deepEqual([e.exitCode, e.error], [-1, "signal: killed"]);
+    return true;
+  });
   await sleeper.kill();
+  await killed;
   await assert.rejects(
     box.commands.run("true", { cwd: "/no/such" }),
     /cwd '\/no\/such' does not exist/,

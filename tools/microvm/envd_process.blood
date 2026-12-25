@@ -281,6 +281,17 @@ priv fn pass_on(mut c: Conn, path: str, at: u64, terminal: bool) -> u64 needs { 
     place
 }
 
+/// The names that Go gives the signals a command meets.
+priv fn signal_name(n: u8) -> str {
+    match n {
+        1u8 => "hangup", 2u8 => "interrupt", 3u8 => "quit", 4u8 => "illegal instruction", 5u8 => "trace/breakpoint trap",
+        6u8 => "aborted", 7u8 => "bus error", 8u8 => "floating point exception", 9u8 => "killed", 10u8 => "user defined signal 1",
+        11u8 => "segmentation fault", 12u8 => "user defined signal 2", 13u8 => "broken pipe", 14u8 => "alarm clock", 15u8 => "terminated",
+        24u8 => "CPU time limit exceeded", 25u8 => "file size limit exceeded", 31u8 => "bad system call",
+        _ => "signal $n",
+    }
+}
+
 /// Streams a process's output until it ends or the caller leaves.
 priv fn follow_process(mut c: Conn, r: Request, id: str, job: Job, from: u64, limit: u64, kills: bool, me: str) needs { Serving } fails { Refused, std.sys.IoError } {
     let dir = named(machines(), id)?
@@ -300,9 +311,10 @@ priv fn follow_process(mut c: Conn, r: Request, id: str, job: Job, from: u64, li
         at = pass_on(mut c, path, at, about.pty)?
         let .Some(now) = found else { end_stream(mut c, 404u16, "the process is gone"); return }
         if now.over {
-            let code = now.code.to_i32()
-            let status = if code > 128 { "signal: ${code - 128}" } else { "exit status $code" }
-            let _ = stream_message(mut c, Told { event: ProcessEvent { end: .Some(Ended { exitCode: code, exited: code <= 128, status, error: if code == 0 { "" } else { status.clone() } }) } })
+            // As Go's envd: what a signal ended has no exit code of its own.
+            let code = if now.signalled { -1i32 } else { now.code.to_i32() }
+            let status = if now.signalled { "signal: ${signal_name(now.code - 128u8)}" } else { "exit status $code" }
+            let _ = stream_message(mut c, Told { event: ProcessEvent { end: .Some(Ended { exitCode: code, exited: !now.signalled, status, error: if code == 0 { "" } else { status.clone() } }) } })
             end_stream(mut c, 0u16, "")
             return
         }

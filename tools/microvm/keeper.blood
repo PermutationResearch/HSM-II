@@ -9,6 +9,8 @@ pub struct Job {
     pub what: str
     pub over: bool = false
     pub code: u8 = 0
+    /// A signal ended it, and `code` is 128 and its number.
+    pub signalled: bool = false
     pub kept: u64 = 0
     /// Its log holds frames: each piece of output says whether it was an error.
     pub framed: bool = false
@@ -299,6 +301,7 @@ priv fn attend(h: Held, door: std.os.Fd, control: std.os.Fd, mut from_guest: Inb
                 if f.kind == EXIT {
                     doing.jobs[i].over = true
                     doing.jobs[i].code = if f.body.is_empty() { 125u8 } else { f.body[0] }
+                    doing.jobs[i].signalled = f.body.len() > 1u64 && f.body[1] != 0u8
                     note_jobs(h.dir, doing)
                     if !doing.jobs[i].what.is_empty() { log_line(h.dir, "info", "command ${doing.jobs[i].id} ended with ${doing.jobs[i].code}") }
                 }

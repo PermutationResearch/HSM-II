@@ -1627,6 +1627,7 @@ enum { CHANNELS = 255, ROOM = 1 << 18, TERMINAL = 2 };
 
 struct channel {
   int used, child, in, out, err, over, code, held, last; // `last`: no more input comes
+  int signalled; // ended by a signal, not by its own exit
   int ours; // run by the host for its own use, and waited for by it
   char *input;
   unsigned at, len;
@@ -1758,9 +1759,9 @@ static void finish(int id) {
   if (c->in >= 0 && c->in != c->out) close(c->in);
   close(c->out); close(c->err);
   free(c->input);
-  char code = c->code;
+  char how[2] = {c->code, c->signalled};
   c->used = 0;
-  tell('x', id, &code, 1);
+  tell('x', id, how, 2);
 }
 
 // After a pause, and in a copy, the host end of what the host ran for itself is
@@ -1845,7 +1846,7 @@ _Noreturn static void serve(void) {
     }
     for (int who, one; (who = waitpid(-1, &one, 1)) > 0; )
       for (int i = 0; i < CHANNELS; i++)
-        if (all[i].used && all[i].child == who) { all[i].over = 1; all[i].code = one & 127 ? 128 + (one & 127) : one >> 8 & 255; }
+        if (all[i].used && all[i].child == who) { all[i].over = 1; all[i].signalled = !!(one & 127); all[i].code = one & 127 ? 128 + (one & 127) : one >> 8 & 255; }
     for (int i = 0; i < CHANNELS; i++) if (all[i].used && all[i].over && !all[i].held) finish(i);
     if (w[0].revents) listen_to_host();
   }

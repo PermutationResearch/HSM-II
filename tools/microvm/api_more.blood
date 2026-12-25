@@ -159,6 +159,63 @@ priv fn hook_route(mut c: Conn, r: Request, seg: Vec<str>) -> Reply needs { Serv
 @derive(std.Json)
 priv struct TeamShown { teamID: str, name: str, apiKey: str = "", isDefault: bool }
 
+@derive(std.Json)
+priv struct TeamLimits { maxConcurrentSandboxes: u64, maxConcurrentBuilds: u64, maxVcpus: u64, maxMemoryMB: u64, maxDiskMB: u64, maxLengthHours: u64 }
+
+@derive(std.Json)
+priv struct LiveCounts { running: u64, paused: u64 }
+
+/// A team as the operator's list has it.
+@derive(std.Json)
+priv struct AdminTeam { teamID: str, name: str, slug: str, blocked: bool, system: bool, createdAt: str, limits: TeamLimits, sandboxes: LiveCounts, isDefault: bool }
+
+/// What went with a team that was deleted.
+@derive(std.Json)
+priv struct DeletedTeam { teamID: str, slug: str, killedSandboxes: u64, cancelledBuilds: u64, templates: u64, volumes: u64, secrets: u64, webhooks: u64, apiKeys: u64 }
+
+priv fn limit_or(n: u64, other: u64) -> u64 { if n == 0u64 { other } else { n } }
+
+/// By name. A limit that the team does not have of its own is what holds then;
+/// 0 is none.
+priv fn admin_teams() -> Vec<AdminTeam> needs { Serving } {
+    let all: Vec<AdminTeam> = []
+    let was = current_team()
+    for team in team_ids() {
+        enter(team)
+        let t = team_of(team)
+        let running = 0u64
+        let paused = 0u64
+        for l in listed() { if l.state == "running" { running += 1u64 } else if l.state == "paused" { paused += 1u64 } }
+        all.push(AdminTeam {
+            teamID: t.id.clone(), name: t.name.clone(), slug: t.name.clone(), blocked: t.blocked, system: t.system, createdAt: t.createdAt.clone(),
+            limits: TeamLimits { maxConcurrentSandboxes: t.maxSandboxes, maxConcurrentBuilds: limit_or(t.maxBuilds, 20u64), maxVcpus: limit_or(t.maxVcpus, 8u64), maxMemoryMB: limit_or(t.maxMemoryMB, 8192u64), maxDiskMB: limit_or(t.maxDiskMB, 20_480u64), maxLengthHours: t.maxHours },
+            sandboxes: LiveCounts { running, paused }, isDefault: team.is_empty(),
+        })
+    }
+    enter(was)
+    all.sort_by { x, y => std.Ord.cmp("${x.name}\n${x.teamID}", "${y.name}\n${y.teamID}") }
+    all
+}
+
+/// Takes the team away with all that it has, and says how much that was.
+priv fn delete_team_said(team: str) -> DeletedTeam needs { Serving } fails { Refused, std.sys.IoError } {
+    let t = team_of(team)
+    let was = current_team()
+    enter(team)
+    let sandboxes = 0u64
+    for l in listed() { if l.state != "snapshot" { sandboxes += 1u64 } }
+    let builds = building()
+    let templates = 0u64
+    for n in template_names_all() { if template_info(n).team == team { templates += 1u64 } }
+    let out = DeletedTeam {
+        teamID: t.id.clone(), slug: t.name.clone(), killedSandboxes: sandboxes, cancelledBuilds: builds, templates,
+        volumes: list_of_volumes().len(), secrets: secrets().len(), webhooks: hooks().len(), apiKeys: keys().len(),
+    }
+    enter(was)
+    remove_team(team)?
+    out
+}
+
 priv fn team_shown(id: str) -> TeamShown needs { Stay } {
     let t = team_of(id)
     TeamShown { teamID: t.id.clone(), name: t.name.clone(), isDefault: id.is_empty() }
@@ -407,9 +464,7 @@ priv fn admin_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Reply 
     let get = r.method == "GET"
     let what = seg.get(1u64) ?? ""
     if get && what == "teams" && seg.len() == 2 {
-        let all: Vec<TeamShown> = []
-        for team in team_ids() { all.push(team_shown(team)) }
-        return json_reply(200u16, all)
+        return json_reply(200u16, admin_teams())
     }
     if get && what == "sandboxes" {
         if seg.len() == 2 { let all = every_team(s, r)?; return sandbox_page(s, r, mut all, 500u64, 1000u64)? }
@@ -427,8 +482,7 @@ priv fn admin_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Reply 
                 let why = team_in_use(team)
                 if !why.is_empty() { fail Wrong { status: 409u16, why } }
             }
-            remove_team(team)?
-            return empty_reply(204u16)
+            return json_reply(200u16, delete_team_said(team)?)
         }
         enter(team)
         if seg.len() >= 4 && seg[3] == "api-keys" {

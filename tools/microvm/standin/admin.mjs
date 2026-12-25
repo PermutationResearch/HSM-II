@@ -281,7 +281,7 @@ await step("a second team has its own things, and only those", async () => {
     assert.deepEqual([r.status, r.json.message], [501, "Not implemented by this deployment"], path);
   }
   const theirTeam = `/admin/teams/${process.env.TEAM_ID}?force=true`;
-  assert.equal((await api("DELETE", theirTeam, admin)).status, 204);
+  assert.equal((await api("DELETE", theirTeam, admin)).status, 200);
   assert.equal((await api("GET", "/sandboxes", team)).status, 401);
   assert.equal(await box.isRunning(), true);
 });
@@ -2845,5 +2845,24 @@ await step("signing in, access tokens and nodes, in vibemon's words", async () =
   const standby = "node status 'standby' cannot be set by an operator";
   await no(400, standby, "/nodes/local", { status: "standby" });
   await no(400, "invalid node status 'resting'", "/nodes/local", { status: "resting" });
+});
+await step("the operator's teams, and one deleted, as vibemon tells them", async () => {
+  const own = { "X-Admin-Token": "given-for-this-test-only" };
+  const id = cli("team", "create", "passing");
+  cli("team", "key", id, "one");
+  const all = (await api("GET", "/admin/teams", own)).json;
+  assert.deepEqual(
+    all.map((t) => t.name),
+    all.map((t) => t.name).toSorted(),
+  );
+  const mine = all.find((t) => t.teamID === id);
+  assert.deepEqual([mine.slug, mine.blocked, mine.system], ["passing", false, false]);
+  assert.deepEqual(mine.sandboxes, { running: 0, paused: 0 });
+  assert.equal(mine.limits.maxConcurrentBuilds, 20);
+  const gone = await api("DELETE", `/admin/teams/${id}`, own);
+  assert.equal(gone.status, 200, gone.text);
+  assert.deepEqual([gone.json.teamID, gone.json.slug, gone.json.apiKeys], [id, "passing", 1]);
+  const again = await api("DELETE", `/admin/teams/${id}`, own);
+  assert.deepEqual([again.status, again.json.message], [404, `team '${id}' not found`]);
 });
 done();
