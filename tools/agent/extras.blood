@@ -128,6 +128,29 @@ priv struct Patch { patch: str }
 /// One file of a patch: what it is to be, or none to delete it.
 priv struct Change { path: str, text: Option<str> }
 
+/// The last thing the patch so far does to a file, if anything.
+priv fn last_change(changes: [Change], path: str) -> Option<Option<str>> {
+    let out: Option<Option<str>> = .None
+    for c in changes { if c.path == path { out = .Some(c.text.clone()) } }
+    out
+}
+
+/// The text a section starts from: an earlier section's, or the file's.
+priv fn Shop.patched(s: Shop, changes: [Change], path: str) -> str needs { Machine } fails { Failed } {
+    match last_change(changes, path) {
+        .Some(.Some(text)) => text.clone(),
+        .Some(.None) => fail Failed { why: "$path is removed or moved by an earlier part of the patch" },
+        .None => s.editable(path)?,
+    }
+}
+
+priv fn Shop.taken(s: Shop, changes: [Change], path: str) -> bool needs { Machine } fails { Failed } {
+    match last_change(changes, path) {
+        .Some(text) => text is .Some(_),
+        .None => s.run(["/bin/test", "-e", s.local_path(path)], 10)?.code == 0,
+    }
+}
+
 pub fn Shop.apply_patch(s: Shop, input: str) -> str needs { Machine } fails { Failed } {
     let lines = std.text.lines(given<Patch>("apply_patch", input)?.patch)
     let changes: Vec<Change> = []
@@ -138,10 +161,15 @@ pub fn Shop.apply_patch(s: Shop, input: str) -> str needs { Machine } fails { Fa
     while k < lines.len() && !lines[k].starts_with("*** End Patch") {
         let l = lines[k].clone()
         k += 1
-        if l.starts_with("*** Delete File: ") { let path = std.text.trim(l[17..l.len()]); let _ = s.editable(path)?; changes.push(Change { path, text: .None }); continue }
+        if l.starts_with("*** Delete File: ") {
+            let path = std.text.trim(l[17..l.len()])
+            let _ = s.patched(changes, path)?
+            changes.push(Change { path, text: .None })
+            continue
+        }
         if l.starts_with("*** Add File: ") {
             let path = std.text.trim(l[14..l.len()])
-            if s.run(["/bin/test", "-e", path.clone()], 10)?.code == 0 { fail Failed { why: "$path is there already; use *** Update File" } }
+            if s.taken(changes, path)? { fail Failed { why: "$path is there already; use *** Update File" } }
             let text: str = ""
             while k < lines.len() && lines[k].starts_with("+") { text.push("${lines[k][1..lines[k].len()]}\n"); k += 1 }
             changes.push(Change { path, text: .Some(text) })
@@ -149,9 +177,11 @@ pub fn Shop.apply_patch(s: Shop, input: str) -> str needs { Machine } fails { Fa
         }
         if !l.starts_with("*** Update File: ") { if std.text.trim(l).is_empty() { continue }; fail Failed { why: "this line of the patch is not understood: ${clip(l, 200)}" } }
         let path = std.text.trim(l[17..l.len()])
-        let text = s.editable(path)?
+        let text = s.patched(changes, path)?
         let to = path.clone()
         if k < lines.len() && lines[k].starts_with("*** Move to: ") { to = std.text.trim(lines[k][13..lines[k].len()]); k += 1 }
+        if to != path && s.taken(changes, to)? { fail Failed { why: "$to is there already; a move does not write over it" } }
+        if to == path && (k == lines.len() || lines[k].starts_with("*** ")) { fail Failed { why: "*** Update File: $path changes nothing" } }
         while k < lines.len() && !lines[k].starts_with("*** ") {
             if lines[k].starts_with("@@") { k += 1; continue }
             let old: Vec<str> = []
@@ -174,7 +204,7 @@ pub fn Shop.apply_patch(s: Shop, input: str) -> str needs { Machine } fails { Fa
     for c in changes {
         match c.text {
             .Some(t) => { s.put(c.path, t)?; out.push("wrote ${c.path}${s.faults(c.path)}\n") },
-            .None => { let _ = s.told(["/bin/rm", "--", c.path.clone()])?; out.push("removed ${c.path}\n") },
+            .None => { let _ = s.told(["/bin/rm", "--", s.local_path(c.path)])?; out.push("removed ${c.path}\n") },
         }
     }
     out

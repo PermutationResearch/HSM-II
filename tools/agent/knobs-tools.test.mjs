@@ -211,11 +211,9 @@ test("omp's names for arguments are taken too", async (t) => {
   const { said } = await run(t, [
     ["code_grep", { pattern: "HELLO", case: false }],
     ["code_grep", { pattern: "HELLO", case: true }],
-    ["lsp", { action: "rename", file: "a.zz", symbol: "x", new_name: "y", apply: false }],
   ]);
   assert.match(said[0], /greet\.txt/);
   assert.doesNotMatch(said[1], /greet\.txt/);
-  assert.match(said[2], /nothing was changed/);
 });
 
 test("lsp takes `file`, and a closed folder is closed under that name too", async (t) => {

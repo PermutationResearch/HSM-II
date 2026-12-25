@@ -418,7 +418,13 @@ process.stdin.on("data", (d) => {
       texts[doc.uri] = diagnostics;
       send({ method: "textDocument/publishDiagnostics", params: { uri: doc.uri, diagnostics } });
     } else if (m.method === "initialize") send({ id: m.id, result: { capabilities: { hoverProvider: true } } });
-    else if (m.method === "custom/echo") send({ id: m.id, result: m.params });
+    else if (m.method === "textDocument/rename" || m.method === "workspace/willRenameFiles") {
+      const user = m.method === "workspace/willRenameFiles" && m.params.files[0].oldUri.replace(/[^/]*$/, "user.zz");
+      const uri = user || doc.uri;
+      const range = { start: { line: 0, character: 0 }, end: { line: 0, character: 3 } };
+      const there = !user || process.getBuiltinModule("fs").existsSync(new URL(user));
+      send({ id: m.id, result: there ? { changes: { [uri]: [{ range, newText: "new" }] } } : null });
+    } else if (m.method === "custom/echo") send({ id: m.id, result: m.params });
     else if (m.method === "textDocument/diagnostic") send({ id: m.id, result: { items: texts[doc.uri] ?? [] } });
     else if (m.id !== undefined) send({ id: m.id, result: null });
   }
@@ -1619,21 +1625,24 @@ test("the forges and ast_grep are off until the settings ask for them", async (t
   assert.ok(!offered(l).some((f) => f.name === "ast_grep"));
 });
 
-test("read.lineNumbers false leaves the numbers out, and read.summarize.prose folds prose", async (t) => {
+test("read.lineNumbers false leaves the numbers out", async (t) => {
+  const { said } = await run(
+    t,
+    [["read", { path: "a.txt" }]],
+    { read: { lineNumbers: false } },
+    (l) => put(l, "a.txt", "alpha\nbeta\n"),
+  );
+  assert.equal(said[0], "alpha\nbeta\n");
+});
+
+test("read.summarize.prose folds prose, which is whole without it", async (t) => {
   const prose = "# Title\n" + "A part:\n  one\n  two\n  three\n  four\n  five\n".repeat(30);
-  const read = (path) => ["read", { path }];
-  const setup = (l) => {
-    put(l, "a.txt", "alpha\nbeta\n");
-    put(l, "doc.md", prose);
-  };
-  const calls = [read("a.txt:raw"), read("a.txt"), read("doc.md")];
-  const plain = await run(t, calls, { read: { lineNumbers: false } }, setup);
-  assert.equal(plain.said[1], "alpha\nbeta\n");
-  assert.doesNotMatch(plain.said[2], /ln elided/);
+  const calls = [["read", { path: "doc.md" }]];
+  const setup = (l) => put(l, "doc.md", prose);
+  const plain = await run(t, calls, undefined, setup);
+  assert.doesNotMatch(plain.said[0], /ln elided/);
   const folded = await run(t, calls, { read: { summarize: { prose: true } } }, setup);
-  assert.match(folded.said[1], /alpha/);
-  assert.notEqual(folded.said[1], plain.said[1]);
-  assert.match(folded.said[2], /ln elided/);
+  assert.match(folded.said[0], /ln elided/);
 });
 
 test("lsp.diagnosticsDeduplicate says a fault once, and every time when false", async (t) => {
@@ -1731,4 +1740,125 @@ test("pack add --json says what is there, and browser-relay sync keeps the token
   run("browser-relay", "sync", "--dir", relay);
   assert.ok(existsSync(join(relay, "extension", "background.js")));
   assert.equal(token(), before);
+});
+
+test("write takes a database row as JSON5", async (t) => {
+  const content = `// a new one
+    {name: 'ann "a" o\\'neil', /* kept */ note: "it's, }", n: 3, ok: true,}`;
+  const { l, said } = await run(t, [["write", { path: "d.db:people", content }]], undefined, (l) =>
+    execFileSync("sqlite3", ["d.db", "create table people(name text, note text, n int, ok int)"], {
+      cwd: l.src,
+    }),
+  );
+  assert.equal(said[0], "1 row changed");
+  const rows = execFileSync("sqlite3", ["d.db", "select name, note, n, ok from people"], {
+    cwd: l.src,
+    encoding: "utf8",
+  });
+  assert.equal(rows, "ann \"a\" o'neil|it's, }|3|1\n");
+});
+
+test("apply_patch sections see earlier ones, and a move writes over nothing", async (t) => {
+  const patch = (body) => ["edit", { input: `*** Begin Patch\n${body}\n*** End Patch` }];
+  const update = (from, to) => `*** Update File: a.txt\n@@\n-${from}\n+${to}`;
+  const { l, said } = await run(
+    t,
+    [
+      patch("*** Update File: a.txt\n*** Move to: b.txt"),
+      patch("*** Update File: a.txt"),
+      patch(`${update("one", "1")}\n${update("two", "2")}`),
+      patch("*** Delete File: b.txt\n*** Add File: c.txt\n+again"),
+      ["write", { path: "local://m.txt", content: "m\n" }],
+      patch("*** Delete File: local://m.txt"),
+    ],
+    { edit: { mode: "apply_patch" } },
+    (l) => {
+      put(l, "a.txt", "one\ntwo\n");
+      put(l, "b.txt", "bee\n");
+    },
+  );
+  assert.match(said[0], /b\.txt is there already; a move does not write over it/);
+  assert.match(said[1], /changes nothing/);
+  assert.equal(file(l, "a.txt"), "1\n2\n");
+  assert.match(said[5], /removed local:\/\/m\.txt/);
+  assert.equal(file(l, "c.txt"), "again\n");
+});
+
+test("edit reaches local:// files and names what it cannot edit", async (t) => {
+  const edit = (path) => ["edit", { path, old: "hey", new: "ho" }];
+  const { said } = await run(
+    t,
+    [
+      ["write", { path: "local://n.txt", content: "hey\n" }],
+      edit("local://n.txt"),
+      ["read", { path: "local://n.txt" }],
+      edit("pipe"),
+      edit("skill://x"),
+    ],
+    { edit: { mode: "replace" } },
+    (l) => execFileSync("mkfifo", [join(l.src, "pipe")]),
+  );
+  assert.match(said[1], /changed local:\/\/n\.txt/);
+  assert.match(said[2], /ho/);
+  assert.match(said[3], /Cannot edit 'pipe': it is a FIFO/);
+  assert.match(said[4], /only local:\/\/ is a file/);
+});
+
+test("edit.mode none keeps bash even where bash is switched off", async (t) => {
+  const { l, said } = await run(t, [["bash", { command: "echo here" }]], {
+    edit: { mode: "none" },
+    bash: { enabled: false },
+  });
+  assert.match(said[0], /here/);
+  assert.ok(!offered(l).some((f) => f.name === "edit"));
+});
+
+test("lsp previews, counts occurrences, takes a glob and checks a move first", async (t) => {
+  const lsp = (args) => ["lsp", args];
+  let server;
+  const { l, said } = await run(
+    t,
+    [
+      lsp({ action: "rename_file", path: "a.zz", to: "user.zz" }),
+      lsp({ action: "rename_file", path: "no.zz", to: "d.zz" }),
+      lsp({ action: "rename_file", file: "a.zz", new_name: "d.zz", apply: false }),
+      lsp({ action: "rename", file: "a.zz", symbol: "bad#2", new_name: "new", apply: false }),
+      lsp({ action: "rename", path: "a.zz", symbol: "bad#3", to: "new" }),
+      lsp({ action: "diagnostics", path: "*.zz" }),
+    ],
+    { lsp: { zz: { command: "node", args: ["server.mjs"], fileTypes: [".zz"] } } },
+    (l) => {
+      server = join(l.src, "server.mjs");
+      writeFileSync(server, SERVER, { mode: 0o755 });
+      put(l, "a.zz", "bad bad\n");
+      put(l, "user.zz", "old\n");
+    },
+  );
+  assert.match(said[0], /user\.zz is there already; nothing was changed/);
+  assert.match(said[1], /no\.zz is not there; nothing was changed/);
+  assert.match(said[2], /rename preview, nothing changed: a\.zz to d\.zz\nuser\.zz: 1 edits/);
+  assert.match(said[3], /rename preview, nothing changed:\na\.zz: 1 edits/);
+  assert.match(said[4], /bad#3 is not in a\.zz/);
+  assert.equal(said[5], "a.zz:1: error: bad thing\nuser.zz: nothing is wrong");
+  assert.equal(file(l, "user.zz"), "old\n");
+  assert.equal(file(l, "a.zz"), "bad bad\n");
+});
+
+test("eval keeps what an awaiting cell declares, refuses input(), and works after a timeout", async (t) => {
+  const py = (code, more) => ["eval", { language: "py", code, ...more }];
+  const js = (code) => ["eval", { language: "js", code }];
+  const { said } = await run(t, [
+    js(
+      "const a = await Promise.resolve(2);\nconst { b, c: d } = { b: 3, c: 4 };\nfunction e() { return 5 }\na",
+    ),
+    js("[a, b, d, e()].join()"),
+    py("input()"),
+    py("import time\ntime.sleep(5)", { timeout: 1 }),
+    py("1 + 1"),
+  ]);
+  assert.equal(said[0], "2");
+  assert.equal(said[1], "2,3,4,5");
+  assert.match(said[2], /cannot read from the keyboard/);
+  assert.match(said[3], /stopped after 1 seconds/);
+  assert.equal(said[4], "2");
 });

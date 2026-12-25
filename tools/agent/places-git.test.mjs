@@ -206,7 +206,7 @@ test("commit.mapReduceThreshold is omp's 5000 tokens when not said", async (t) =
   assert.equal(l.asked.length, 2);
 });
 
-test("commit.cacheEnabled false sums up again, and mapBatchTokenBudget sizes the parts", async (t) => {
+test("commit.cacheEnabled false sums up again", async (t) => {
   const twice = [
     { say: "SUMMARY" },
     { say: "a message" },
@@ -220,7 +220,9 @@ test("commit.cacheEnabled false sums up again, and mapBatchTokenBudget sizes the
   await commit("--dry-run");
   await commit("--dry-run");
   assert.equal(l.asked.length, 4);
+});
 
+test("commit.mapBatchTokenBudget sizes the parts of a large change", async (t) => {
   const small = await lab(t, [{ say: "one" }, { say: "two" }, { say: "a message" }]);
   const parts = await committing(small, {
     commit: { mapReduceThreshold: 10, mapBatchTokenBudget: 250 },

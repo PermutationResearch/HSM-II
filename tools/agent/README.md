@@ -2070,7 +2070,9 @@ TO` moves a folder together with the chats that belong to it. `models
 pack|unpack|moved|lease|import-claude` take omp's words (`moved CHAT --to WHERE`
 marks the copy here: going on with it starts a new one; `lease ID… --json` says
 which a running program has open), as do `acp`, `anonymize`, `share`
-and `play`, and `bench --runs --prefill-bytes --cache-prefix-file`.
+and `play`, and `bench --runs --prefill-bytes --cache-prefix-file`. `bench`
+says on stderr, before it starts, how many requests go to which model; it has
+no dry run, as omp's has none.
 
 `agent gc` says what it would tidy and `--apply` does it: cold chats go to
 `archive/` (naming one brings it back), leftovers of commands and marks of dead

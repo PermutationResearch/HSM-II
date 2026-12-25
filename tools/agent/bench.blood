@@ -220,6 +220,10 @@ priv fn BenchWords.speed(w: BenchWords) -> u8 needs { Benching, std.os.Libc } fa
             groups.push((p.clone(), w.often(usual), w.par))
         }
     }
+    // Each request is paid for unless the model is one's own, so it is said first.
+    let each: u64 = 0
+    for g in groups { each += if g.0 == "cache" { g.1 * 2 } else { g.1 } }
+    let _ = try std.sys.Stdio.write_err_bytes(std.bytes.of_str("bench: sending $each request${if each == 1 { "" } else { "s" }} to each of ${plain(std.text.join(w.models, ", "))}\n"))
     let every: Vec<Trial> = []
     let bad = false
     if !w.json { std.sys.Stdio.write_out("${padded("model", 34)} ${padded("work", 14)} answers  first word, p95   tokens/s, p5    seconds  cached  dollars\n")? }

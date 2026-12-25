@@ -1,9 +1,9 @@
 namespace agent
 
-pub const LANG_TOOL: str = r#",{"name":"lsp","description":"Ask the language server of a file about code, by meaning and not by text: where a name is defined, implemented or used, its type and documentation (hover), the names in a file (symbols) or in the project (find), what is wrong (diagnostics). It can also rename a name everywhere, tidy a file (format), list quick fixes and do one (code_actions with `pick`), move a file and its imports (rename_file), check the whole project (diagnostics with path `*`), and see or restart servers (status, reload, capabilities, request). Say where with `path` and `symbol`, and `line` if the name occurs more than once.","inputSchema":{"type":"object","required":["action"],"properties":{"action":{"type":"string","enum":["definition","implementation","type_definition","references","hover","symbols","find","diagnostics","rename","rename_file","format","code_actions","status","reload","capabilities","request"]},"path":{"type":"string"},"symbol":{"type":"string"},"line":{"type":"integer"},"to":{"type":"string","description":"The new name, or for rename_file the new path"},"pick":{"type":"integer"},"timeout":{"type":"number","description":"Seconds, 5 to 300"},"method":{"type":"string"},"params":{"type":"string","description":"JSON"}}}}"#
+pub const LANG_TOOL: str = r#",{"name":"lsp","description":"Ask the language server of a file about code, by meaning and not by text: where a name is defined, implemented or used, its type and documentation (hover), the names in a file (symbols) or in the project (find), what is wrong (diagnostics). It can also rename a name everywhere, tidy a file (format), list quick fixes and do one (code_actions with `pick`), move a file and its imports (rename_file), check the whole project (diagnostics with path `*`), and see or restart servers (status, reload, capabilities, request). Say where with `path` and `symbol`, and `line` if the name occurs more than once.","inputSchema":{"type":"object","required":["action"],"properties":{"action":{"type":"string","enum":["definition","implementation","type_definition","references","hover","symbols","find","diagnostics","rename","rename_file","format","code_actions","status","reload","capabilities","request"]},"path":{"type":"string"},"symbol":{"type":"string"},"line":{"type":"integer"},"to":{"type":"string","description":"The new name, or for rename_file the new path"},"pick":{"type":"integer"},"apply":{"type":"boolean","description":"false shows what rename or rename_file would change"},"timeout":{"type":"number","description":"Seconds, 5 to 300"},"method":{"type":"string"},"params":{"type":"string","description":"JSON"}}}}"#
 
 @derive(std.Json)
-priv struct LangCall { action: str, path: str = "", symbol: str = "", line: u64 = 0, to: str = "", pick: u64 = 0, timeout: f64 = 0.0 }
+priv struct LangCall { action: str, path: str = "", symbol: str = "", line: u64 = 0, to: str = "", pick: u64 = 0, apply: bool = true, timeout: f64 = 0.0 }
 
 /// Starts what is installed for a kind of file; that of the project first.
 priv const LANGUAGES: str = r#"has() { command -v "$1" >/dev/null 2>&1; }
@@ -105,14 +105,22 @@ priv fn position(text: str, symbol: str, line: u64, path: str) -> str fails { Fa
     if line > 0 { from = spot(text, line - 1, 0); to = place(text, "\n", from) ?? text.len() }
     if symbol.is_empty() && line == 0 { fail Failed { why: "say where: `symbol`, and `line` if it occurs more than once" } }
     let at = from
+    // `name#2` is the second place the name stands.
+    let name = symbol.clone()
+    let nth: u64 = 1
+    let marked = std.text.split(symbol, "#")
+    let number: Option<u64> = try std.num.parse_u64(marked[marked.len() - 1])
+    if marked.len() > 1 && number is .Some(n) && n > 0 { nth = n; name = symbol[0..symbol.len() - marked[marked.len() - 1].len() - 1].clone() }
     if symbol.is_empty() { while at < to && (text.byte(at) == 32 || text.byte(at) == 9) { at += 1 } } else {
         let found = false
-        while place(text, symbol, at) is .Some(k) {
-            if k + symbol.len() > to { break }
+        let seen: u64 = 0
+        while place(text, name, at) is .Some(k) {
+            if k + name.len() > to { break }
             at = k
-            found = (k == 0 || !letter(text.byte(k - 1))) && (k + symbol.len() == text.len() || !letter(text.byte(k + symbol.len())))
+            if (k == 0 || !letter(text.byte(k - 1))) && (k + name.len() == text.len() || !letter(text.byte(k + name.len()))) { seen += 1 }
+            found = seen == nth
             if found { break }
-            at = k + symbol.len()
+            at = k + name.len()
         }
         if !found { fail Failed { why: "$symbol is not in $path${if line > 0 { " on line $line" } else { "" }}" } }
     }
@@ -260,13 +268,30 @@ pub fn Shop.troubles(s: Shop, mut p: Peer, uri: str) -> Vec<str> needs { Machine
     s.trouble_lines(uri, all)
 }
 
+/// The files a server's changes would touch, and how many places in each.
+pub fn Shop.planned(s: Shop, edit: std.json.Value) -> str {
+    let out: str = ""
+    match edit.get_view("changes") {
+        .Some(c) => { for uri in names_in(c) { out.push("${s.inside(uri_file(uri))}: ${parts_of(dig(c, [uri.clone()])).len()} edits\n") } },
+        .None => {},
+    }
+    for d in parts_of(dig(edit, ["documentChanges"])) { out.push("${s.inside(uri_file(text_at(dig(d, ["textDocument"]), "uri")))}: ${parts_of(dig(d, ["edits"])).len()} edits\n") }
+    out
+}
+
 /// What a server said is wrong, a line each.
 pub fn Shop.trouble_lines(s: Shop, uri: str, all: [std.json.Value]) -> Vec<str> {
-    let out: Vec<str> = []
+    let found: Vec<(u64, u64, str)> = []
     for d in all {
-        let kind = match dig(d, ["severity"]).as_u64() ?? 1 { 1 => "error", 2 => "warning", 3 => "note", _ => "hint" }
-        out.push("${s.inside(uri_file(uri))}:${(dig(d, ["range", "start", "line"]).as_u64() ?? 0) + 1}: $kind: ${one_line(text_at(d, "message"), 500)}")
+        let level = dig(d, ["severity"]).as_u64() ?? 1
+        let kind = match level { 1 => "error", 2 => "warning", 3 => "note", _ => "hint" }
+        let row = (dig(d, ["range", "start", "line"]).as_u64() ?? 0) + 1
+        found.push((level, row, "${s.inside(uri_file(uri))}:$row: $kind: ${one_line(text_at(d, "message"), 500)}"))
     }
+    // The worst first, and each said once.
+    std.Vec.sort_by(mut found) { x, y => if x.0 == y.0 { x.1.cmp(y.1) } else { x.0.cmp(y.0) } }
+    let out: Vec<str> = []
+    for x in found { if !out.contains(x.2) { out.push(x.2.clone()) } }
     out
 }
 
@@ -308,7 +333,9 @@ pub fn Shop.lsp(s: Shop, input: str, mut o: Outside) -> str needs { Machine } fa
         },
         "rename" => {
             if a.to.is_empty() { fail Failed { why: "say the new name in `to`" } }
-            let files = s.carry_out(o.peers[k].ask("textDocument/rename", "{$at,\"newName\":${std.json.encode(a.to)}}", wait)?)?
+            let edit = o.peers[k].ask("textDocument/rename", "{$at,\"newName\":${std.json.encode(a.to)}}", wait)?
+            if !a.apply { return "rename preview, nothing changed:\n${s.planned(edit)}" }
+            let files = s.carry_out(edit)?
             if files.is_empty() { fail Failed { why: "it cannot be renamed" } }
             "renamed in ${std.text.join(files, ", ")}"
         },

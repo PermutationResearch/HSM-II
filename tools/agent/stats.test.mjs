@@ -151,7 +151,9 @@ test("speed: how often and how many at once, when not said, are omp's", async (t
     await new Promise((r) => setTimeout(r, 100));
     return { say: "ready" };
   });
-  assert.match((await b.run(["bench", "m"])).out, /chat x4 +10\/10/);
+  const first = await b.run(["bench", "m"]);
+  assert.match(first.out, /chat x4 +10\/10/);
+  assert.match(first.err, /^bench: sending 10 requests to each of m\n/);
   assert.equal(b.most(), 4);
   assert.match((await b.run(["bench", "m", "--profile", "prefill"])).out, /prefill x4 +5\/5/);
   const mix = await b.run(["bench", "m", "--profile", "mix"]);
@@ -165,6 +167,7 @@ test("speed: the cache is asked twice with the same beginning, which is new each
     cached: body.messages.length > 1 ? 900 : 0,
   }));
   const r = await b.run(["bench", "m", "--cache", "--times", "2"]);
+  assert.match(r.err, /sending 4 requests to each of m\n/);
   assert.match(r.out, /cold +2\/2 .* 0% /);
   assert.match(r.out, /warm +2\/2 .* 90% /);
   const [cold, warm, cold2] = b.seen;
