@@ -73,6 +73,9 @@ pub struct View {
     /// `display.smoothStreaming`: what arrives at once is written a few words
     /// at a time.
     pub smooth: bool = false
+    /// `display.shellVisualization`: a command stands as it would at a prompt,
+    /// and how it went below it.
+    pub shell_drawn: bool = false
     /// `composer.tokenRate`, and the pieces of thought that have come.
     pub rate_shown: bool = false
     pub pieces: u64 = 0
@@ -325,6 +328,11 @@ pub fn View.call(mut v: View, name: str, input: str) needs { std.sys.Stdio, std.
     let parts = std.text.split(e.path, ":")
     let file: str = std.text.lower(parts[0])
     v.marking = name == "read" && v.read_marked && (file.ends_with(".md") || file.ends_with(".markdown"))
+    if name == "bash" && v.shell_drawn {
+        v.say("$BLUE●$OFF bash\n")?
+        if how != "concise" && how != "compact" { for l in first_lines(e.command, 12) { v.say("  $GREEN$$$OFF ${plain(clip(l, 600))}\n")? } }
+        return
+    }
     v.say("$BLUE●$OFF ${plain(name)} $DIM${plain(clip("${e.command}${e.path}${e.query}${e.pattern}${e.summary}", 600))}$OFF\n")?
     if how == "concise" || how == "compact" { return }
     for l in first_lines(e.old, 12) { v.say("$RED  - ${plain(l)}$OFF\n")? }
@@ -364,6 +372,10 @@ pub fn View.result(mut v: View, name: str, text: str) needs { Machine, std.sys.S
     v.note_down("$OPEN$DIM${plain(clip(text, 40_000))}$OFF\n$MARK_END")
     let how: str = if !v.drawn_as.is_empty() { v.drawn_as.clone() } else { v.activity.clone() }
     let full = how == "detailed" || how == "full"
+    if name == "bash" && v.shell_drawn && how != "hidden" {
+        let lines = std.text.lines(std.text.trim(text)).len()
+        v.say("  ${if bad { "$RED✗ failed" } else { "$GREEN✓ done" }}$OFF$DIM · $lines line${if lines == 1 { "" } else { "s" }}$OFF\n")?
+    }
     if full && name == "read" && !bad && (v.read_shown || v.marking) { v.read_show(text)?; return }
     // The change itself was shown, and what was read is for the model.
     if !full || !bad && (name == "read" || name == "edit" || name == "write") { return }
