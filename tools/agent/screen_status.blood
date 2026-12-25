@@ -19,7 +19,7 @@ priv const PRESETS: [(str, str, str); 7] = [
 /// Stands where the mode of Vim is put in, key by key.
 pub const VIM_SEGMENT: str = "‹vim›"
 
-priv const SEGMENTS: str = " vim pr pi model mode path git subagents context_pct context_total cost time session session_name hostname token_in token_out token_total token_rate cache_read cache_hit cache_write time_spent status "
+priv const SEGMENTS: str = " vim pr pi model mode path git subagents context_pct context_total cost time session session_name hostname token_in token_out token_total token_rate cache_read cache_hit cache_write time_spent status usage collab stream tree "
 
 /// Whether the person chose anything of the status line.
 pub fn status_chosen(s: Settings) -> bool {
@@ -67,6 +67,10 @@ pub fn Talk.segment(t: Talk, name: str, branch: str, ascii: bool) -> str needs {
         "cache_write" => counted("written ", t.tokens_written()),
         "time_spent" => { let ms = t.spent_ms(); if ms == 0 { "" } else { "${std.text.fmt_f64_fixed(ms.to_f64() / 1000.0, 1)}s" } },
         "status" => std.text.join(ext_statuses(t.mind.desk), " · "),
+        "usage" => usage_left_line(),
+        "collab" => match file_text(std.path.join(t.mind.desk, "viewers")) { .Some(v) => "● LIVE $v", .None => "" },
+        "stream" => match stream_watchers(t.kept.root) { .Some(n) => "● STREAM $n", .None => "" },
+        "tree" => branch_place(t.name),
         "cache_hit" => { let n = t.tokens(); if n.0 == 0 { "" } else { "${n.2 * 100 / n.0}% cached" } },
         "session" => t.name.clone(),
         "session_name" => t.kept.title.clone(),
@@ -167,6 +171,14 @@ pub fn status_unknown(s: Settings) -> Vec<str> {
         for n in s.list("statusLine", key) { if !SEGMENTS.contains(" $n ") { out.push(n.clone()) } }
     }
     out
+}
+
+/// Asks the servers what is left, where the line shows it. An answer serves for
+/// five minutes.
+pub fn Talk.fetch_usage(t: Talk) needs { Machine } {
+    for key in ["leftSegments", "rightSegments"] {
+        if t.set.list("statusLine", key).contains("usage") { let _ = reports("", false); return }
+    }
 }
 
 /// The whole line, the right segments pushed to the edge.

@@ -99,6 +99,19 @@ priv fn twigs(name: str) -> Vec<Twig> needs { Machine } {
     out
 }
 
+/// Which branch of the chat's tree this is, where there are several. Read once
+/// for each turn, since it reads every chat of the tree.
+pub fn branch_place(name: str) -> str needs { Machine } {
+    let key = "$name ${exchanges(name).len()}\t"
+    let had = Addons.noted("branch-place")
+    if had.starts_with(key) { return had[key.len()..had.len()].clone() }
+    let all = twigs(name)
+    let said: str = ""
+    for k in 0..all.len() { if all.len() > 1 && all[k].name == name { said = "branch ${k + 1}/${all.len()}" } }
+    Addons.note("branch-place", "$key$said")
+    said
+}
+
 /// Everything one can go to, each branch above the line it leaves.
 priv fn leaves_of(here: str) -> Vec<Leaf> needs { Machine } {
     let all = twigs(here)

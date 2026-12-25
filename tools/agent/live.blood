@@ -114,6 +114,12 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
         if unsaved.is_empty() { me.within()? }
         if shorten(mut messages, me.room) && unsaved.is_empty() { me.save_talk(messages)? }
         v.tick()?
+        let late: str = if unsaved.is_empty() { s.late_diagnostics(mut far) } else { "" }
+        if !late.is_empty() {
+            v.custom_block(m.desk, s.root, "lsp-late-diagnostic", "late diagnostics", late)?
+            messages.push("{\"role\":\"user\",\"content\":${std.json.encode("[The language server says, late:]\n$late")}}")
+            append(kept, "${messages[messages.len() - 1]}\n")?
+        }
         me.probe(mut probe, messages)
         if knob_on(s.root, "context", "apply_tool_changes_immediately", false) { tools = intent_offered(tracing, "${s.functions(far)}${context_offer(s)}${if pad { SCRATCHPAD } else { "" }}") }
         let _ = ext_emit(m.desk, "turn_start", "{}")?

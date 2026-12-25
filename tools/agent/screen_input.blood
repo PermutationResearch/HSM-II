@@ -24,13 +24,13 @@ pub struct InputWays {
 
 pub fn input_ways(s: Settings) -> InputWays fails { Failed } {
     let w = InputWays {}
-    w.exit = one_of_these(s.word("", "input", "confirmExit", "none"), "input.confirmExit", ["none", "double", "confirm"])?
-    w.clear = one_of_these(s.word("", "input", "confirmClear", "none"), "input.confirmClear", ["none", "double", "confirm"])?
+    w.exit = one_of_these(s.word("", "input", "confirmExit", "off"), "input.confirmExit", ["off", "none", "double", "confirm"])?
+    w.clear = one_of_these(s.word("", "input", "confirmClear", "off"), "input.confirmClear", ["off", "none", "double", "confirm"])?
     w.recall = if s.value("composer", "recallClearedDrafts") is .Some(v) { v.as_bool() ?? true } else { true }
     w.bare_exit = if s.value("input", "bareExitOnEmptySession") is .Some(v) { v.as_bool() ?? true } else { true }
     w.bare_slash = s.yes("input", "bareSlashCommands")
     w.continues = s.list("input", "continueShortcuts")
-    w.escapes = one_of_these(s.word("", "chat", "doubleEscapeAction", "none"), "doubleEscapeAction", ["none", "tree", "branch"])?
+    w.escapes = one_of_these(s.word("", "chat", "doubleEscapeAction", "none"), "doubleEscapeAction", ["none", "tree", "branch", "rewind"])?
     w.shown = std.num.min(std.num.max(s.number(-1.0, "chat", "autocompleteMaxVisible", 6.0).to_u64(), 3), 20)
     w
 }

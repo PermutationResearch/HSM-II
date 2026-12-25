@@ -101,6 +101,8 @@ pub struct View {
     pub cache_marked: bool = false
     /// The folder of the chat, for the links to its files.
     pub root: str = ""
+    /// `symbolPreset: ascii`.
+    pub ascii: bool = false
     /// The `request.*` items of `display.usage.items`, and when the request
     /// before this one was asked.
     pub request_items: Vec<str> = []
@@ -139,6 +141,11 @@ pub fn View.tells(v: View, f: Fed) needs { std.sys.Fs } {
 pub fn View.hushed(v: View) -> View { View { hush: true, ..v.clone() } }
 
 pub fn View.say(v: View, text: str) needs { std.sys.Stdio, std.sys.Fs } fails { Failed } {
+    if v.ascii { v.put(ascii_marks(text))? } else { v.put(text)? }
+}
+
+/// As `say`, for what the model wrote.
+priv fn View.put(v: View, text: str) needs { std.sys.Stdio, std.sys.Fs } fails { Failed } {
     if v.mute { return }
     if !(v.wire is .None) { let note = std.text.trim(bare(text)); if !note.is_empty() { v.event("note", note, "")? }; return }
     let themed: str = if v.theme.is_empty() { text.clone() } else { in_theme(text, v.theme) }
@@ -223,7 +230,7 @@ pub fn View.tick(mut v: View) needs { std.sys.Clock, std.sys.Stdio, std.sys.Tty,
     if !v.screen || v.musing || v.spoke && !stalled && (!v.rate_shown || !v.log.is_empty()) { return }
     if now - v.drawn < if v.pace > 0 { v.pace } else { 1_000_000_000 } { return }
     v.drawn = now
-    let frame: str = if v.pace > 0 { FRAMES[((now / v.pace) % 10).to_u64()].clone() } else { "·" }
+    let frame: str = if v.pace > 0 && v.ascii { let k = ((now / v.pace) % 4).to_u64(); "|/-\\"[k..k + 1].clone() } else if v.pace > 0 { FRAMES[((now / v.pace) % 10).to_u64()].clone() } else { "·" }
     // Each piece that streams in is about one token.
     let secs = (now - v.began) / 1_000_000_000
     let spent = if v.first_piece > 0 { (now - v.first_piece) / 1_000_000 } else { 0 }
@@ -337,7 +344,7 @@ priv fn View.voiced(v: View, text: str) needs { std.sys.Fs } {
 }
 
 priv fn View.land(v: View, painted: str) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } fails { Failed } {
-    if v.smooth && v.screen && !v.full.holds() { v.reveal(painted)? } else { v.say(painted)? }
+    if v.smooth && v.screen && !v.full.holds() { v.reveal(painted)? } else { v.put(painted)? }
 }
 
 /// Writes what arrived in at most a dozen steps, cut after spaces, so that a
@@ -347,11 +354,11 @@ priv fn View.reveal(v: View, text: str) needs { std.sys.Stdio, std.sys.Fs, std.s
     let from: u64 = 0
     for k in 0..text.len() {
         if text.byte(k) != 32 || k + 1 - from < least || k + 1 == text.len() { continue }
-        v.say(text[from..k + 1])?
+        v.put(text[from..k + 1])?
         from = k + 1
         std.sys.Clock.sleep(std.time.millis(12))
     }
-    v.say(text[from..text.len()])?
+    v.put(text[from..text.len()])?
 }
 
 /// Ends the part of the answer that is on the screen.

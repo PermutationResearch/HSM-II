@@ -140,7 +140,12 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
         let last = std.num.min(r.rows.len(), first + most)
         let back: str = if up > 0 { "\u{1b}[${up}A" } else { "" }
         let seen: Vec<str> = []
-        for k in first..last { seen.push(r.rows[k].clone()) }
+        let ascii = Addons.noted("ascii") == "on"
+        for k in first..last {
+            // The mark before the text, not the text.
+            let row = r.rows[k].clone()
+            seen.push(if ascii && (row.starts_with("› ") || row.starts_with("❯ ")) { "> ${row["› ".len()..row.len()]}" } else { row })
+        }
         let out: str = "\r$back\u{1b}[J${std.text.join(seen, "\r\n")}"
         let foot = "${if line.note.is_empty() { "" } else { "${line.note}\n" }}${if spoken.note.is_empty() { "" } else { "${spoken.note}\n" }}${if voiced.is_empty() { "" } else { "$voiced\n" }}$shown_status${if file_text(std.path.join(desk, "viewers")) is .Some(n) { " · ● LIVE $n" } else { "" }}"
         // Behind and below the text, unless it is on its way.
@@ -161,7 +166,7 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
             }
             if last - first + extra.len() > most { extra = [] }
         }
-        for x in extra { out.push("\r\n$x") }
+        for x in extra { out.push("\r\n${if ascii { ascii_marks(x) } else { x.clone() }}") }
         line.clicks = []
         for k in 0..extra.len() {
             // A helper's row opens it; the row below them shows all or few.
@@ -254,7 +259,7 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
         if nexts.is_empty() && file_text(std.path.join(desk, "next")) is .Some(x) { nexts = std.json.decode<Vec<str>>(x) ?? []; line.asks = nexts.clone(); if !nexts.is_empty() { line.next_ask = nexts[0].clone() } }
         match got {
             .Ok(n) => if n == 0 { return .End },
-            .Err(e) => if e.kind is .TimedOut { line.settle(); if Addons.on() { let _ = try ext_drain(desk) }; if !spoken.on && line.text.is_empty() && something_new(desk) is .Some(text) { std.sys.Stdio.write_out("\r\x1b[J› ${std.text.replace(plain(text), "\n", "\r\n")}\r\n")?; return .Text { text } }; if due > 0 && line.text.is_empty() && std.sys.Clock.wall().ns >= due { std.sys.Stdio.write_out("\r\x1b[J")?; return .Due }; Person.attend() } else { fail e },
+            .Err(e) => if e.kind is .TimedOut { line.settle(); if Addons.on() { let _ = try ext_drain(desk) }; if !spoken.on && line.text.is_empty() && something_new(desk) is .Some(text) { std.sys.Stdio.write_out(if Addons.noted("blocks").is_empty() { "\r\x1b[J› ${std.text.replace(plain(text), "\n", "\r\n")}\r\n" } else { "\r\x1b[J" })?; return .Text { text } }; if due > 0 && line.text.is_empty() && std.sys.Clock.wall().ns >= due { std.sys.Stdio.write_out("\r\x1b[J")?; return .Due }; Person.attend() } else { fail e },
         }
         if bytes.len() > 0 { line.note = "" }
         let left: Vec<u8> = []

@@ -857,7 +857,9 @@ program beside the line, so no key waits for it.
 - `/say` reads the last answer aloud, `/say on` every one, without its code.
   `agent say TEXT` does it from a shell (`--file`, `--voice`, `--speed`, `--out`).
   Answers are read with `speech.voice` and `speech.speed`; `agent say` and
-  `make_speech` with `tts.localVoice` and `tts.localSpeed`.
+  `make_speech` with `tts.localVoice` and `tts.localSpeed`. omp's voice names
+  (`harper`, `trevor`, `edwin`, …) stand for the system's voice of the same sex
+  and accent (on a Mac Samantha, Fred, Daniel, …); they do not sound like omp's.
 - `agent voice` tells what is there for all this, and `agent voice get base`
   fetches a model for whisper.cpp.
 
@@ -967,7 +969,10 @@ A rule of a pack with a `condition` in its head is such a rule too: it is left o
 of the instructions and said when an answer breaks it.
 
 The screen and its keys follow omp's settings of the same names: `statusLine`
-(presets, `leftSegments`, `rightSegments`, `separator`), `theme.dark` and
+(presets, `leftSegments`, `rightSegments`, `separator`; of the segments,
+`usage` shows what `/usage` servers last said is left, `collab` and `stream` who
+watches the shared chat and the live broadcast, `tree` which branch of the chat
+this is), `symbolPreset: ascii` (the program's own marks in ASCII), `theme.dark` and
 `theme.light` (our themes `default`, `light`, `colour-blind` and `mono`, omp's
 built-in names such as `titanium` or `dark-nord` in our own colours, or one of
 omp's theme files),
@@ -1940,6 +1945,11 @@ a cheaper one.
 - In `/tree`, Shift-Enter takes a summary along without asking, and Left and
   Right page any list. Its `branches` filter is a lane graph: a row where the
   branches part and one where each ends.
+- A skill asked for with `/NAME`, what a background job or a helper reports, and
+  diagnostics a language server gave only after a change had returned are blocks
+  of their own. Presenters get them as `custom` messages (`skill-prompt`,
+  `async-result`, `async-notify`, `launch-completion`,
+  `lsp-late-diagnostic`), and the model is told the late diagnostics too.
 - `local://NAME` is a folder of the chat's own, for `read`, `write` and
   `/local`; large pastes and long outputs are listed there too.
 - `tui.resizeScrollback: rebuild` draws the questions, calls with their results

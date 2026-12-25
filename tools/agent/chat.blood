@@ -113,7 +113,7 @@ priv fn chats(w: Wish, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, screen: 
     if screen && next.resume == "?" { next.resume = which_chat(next.dir)? }
     while true {
         let t = open_talk(next)?
-        let to = t.go_on(typed, View { screen, theme: theme_of(t.set), thoughts: t.set.yes("chat", "thoughts"), pace: spinner_pace(t.set)? }, mut input)?
+        let to = t.go_on(typed, View { screen, ascii: ascii_wanted(t.set), theme: theme_of(t.set), thoughts: t.set.yes("chat", "thoughts"), pace: spinner_pace(t.set)? }, mut input)?
         if to.nowhere() { return to.code }
         next = Wish { restore: false, resume: to.name.clone(), model: "", think: "", first: to.first.clone(), draft: to.draft.clone(), dir: if to.dir.is_empty() { next.dir.clone() } else { to.dir.clone() }, ..w.clone() }
     }
@@ -623,6 +623,8 @@ pub fn Talk.turn(mut t: Talk, text: str, mut v: View) needs { Machine, std.sys.S
     let words = keywords(t.set, text, t.shop.may_use("crew") && t.shop.helpers.most > 0, if t.kept.engine is .Local { t.mind.choice()?.place.tongue } else { .Claude })
     let _ = try std.sys.Fs.remove(std.path.join(t.mind.desk, "next"))
     let prompt: str = "$brief${t.recalled(text, mut v)?}${k.reminder()}${t.shop.crew_news()}${t.shop.job_news()}${if t.directing() { DIRECTING } else { "" }}${if t.shop.looking { PLANNING } else { "" }}${t.mind.left_advice()}$text${t.attached(text, v)?}${words.1}"
+    v.blocks_shown(t.mind.desk, t.kept.root)?
+    t.fetch_usage()
     tell("working", text, false)
     v.tells(Fed { kind: "ask", text: text.clone(), who: guest_of(t.mind.desk, text) })
     t.shop.keep_file("asking", text)?

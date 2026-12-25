@@ -129,3 +129,36 @@ test("an assistant text renderer changes what is drawn, not what is kept", async
     assert.equal(kept.content, "hello {{mark}}");
   }
 });
+
+test("a skill asked for and a job that ended are blocks, and a presenter draws them", async (t) => {
+  const l = await lab(t, [
+    { calls: [["bash", { command: "sleep 1", background: true, name: "napper" }]] },
+    { say: "started" },
+    { say: "tidied" },
+  ]);
+  mkdirSync(join(l.root, "config", "skills", "tidy"), { recursive: true });
+  writeFileSync(join(l.root, "config", "skills", "tidy", "SKILL.md"), "Tidy up.");
+  mkdirSync(join(l.root, "config", "extensions"), { recursive: true });
+  writeFileSync(
+    join(l.root, "config", "config.json"),
+    JSON.stringify({ extensionRenderers: { transcriptPresenters: true } }),
+  );
+  writeFileSync(
+    join(l.root, "config", "extensions", "name.ts"),
+    `export default (pi) => pi.registerTranscriptPresenter((block) =>
+  block.type === "message" && block.message.customType === "skill-prompt"
+    ? { compact: { label: "skill asked: " + block.message.content, rows: [] } }
+    : undefined);\n`,
+  );
+  const r = await l.type(
+    [
+      [PROMPT, "go\r"],
+      ["started", "/tidy the shed\r", 3],
+      ["tidied", "\x04", 1.2],
+    ],
+    "--yolo",
+  );
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.match(r.out, /skill asked: the shed/);
+  assert.match(r.out, /●[^\n]*job napper ended with 0/);
+});

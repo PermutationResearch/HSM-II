@@ -1453,3 +1453,31 @@ print((await tool.read({'path': 'greet.txt'}))[-6:].strip(), x)`;
   assert.match(said[2], / 5$/);
   assert.equal(said[3], "6");
 });
+
+test("diagnostics that come after the wait are told before the next request", async (t) => {
+  const l = await lab(t, [
+    { calls: [["write", { path: "a.zz", content: "bad\n" }]] },
+    { calls: [["bash", { command: "sleep 5" }]] },
+    { say: "done" },
+  ]);
+  const server = join(l.src, "server.mjs");
+  // Silent when asked, and it publishes only after 18 s.
+  writeFileSync(
+    server,
+    SERVER.replace(
+      'send({ method: "textDocument/publishDiagnostics", params: { uri: doc.uri, diagnostics } });',
+      'setTimeout(() => send({ method: "textDocument/publishDiagnostics", params: { uri: doc.uri, diagnostics } }), 18000);',
+    ).replace(
+      "send({ id: m.id, result: { items: texts[doc.uri] ?? [] } });",
+      'send({ id: m.id, error: { code: -32601, message: "no" } });',
+    ),
+    { mode: 0o755 },
+  );
+  config(l, { lsp: { zz: { command: "node", args: [server], fileTypes: [".zz"] } } });
+  await l.pipe("go\n", "--yolo");
+  assert.doesNotMatch(answers(l)[0], /language server says/);
+  assert.match(
+    JSON.stringify(l.asked[2].body.messages),
+    /language server says, late:[^"]*a\.zz:1: error: bad thing/,
+  );
+});

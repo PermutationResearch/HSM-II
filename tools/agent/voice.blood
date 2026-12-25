@@ -371,8 +371,15 @@ pub fn goes_off(way: str, mut line: Line) -> bool {
 
 // ---- reading aloud ----
 
-/// The voices of omp's own engine, which a system's voice does not know.
-priv const OMP_VOICES: [str; 12] = ["harper", "hadley", "delia", "everly", "easton", "preston", "miles", "trevor", "maeve", "bryony", "edwin", "hugh"]
+/// The voices of omp's own engine, each with the system's voice of the same sex
+/// and accent: macOS's and espeak-ng's. They do not sound the same.
+priv const OMP_VOICES: [(str, str, str); 12] = [("harper", "Samantha", "en-us+f1"), ("hadley", "Flo (English (US))", "en-us+f2"), ("delia", "Sandy (English (US))", "en-us+f3"), ("everly", "Shelley (English (US))", "en-us+f4"), ("easton", "Reed (English (US))", "en-us+m1"), ("preston", "Eddy (English (US))", "en-us+m2"), ("miles", "Rocko (English (US))", "en-us+m3"), ("trevor", "Fred", "en-us+m4"), ("maeve", "Shelley (English (UK))", "en-gb+f1"), ("bryony", "Flo (English (UK))", "en-gb+f2"), ("edwin", "Daniel", "en-gb+m1"), ("hugh", "Reed (English (UK))", "en-gb+m2")]
+
+/// A voice by omp's name under its name here; another name as it is.
+priv fn system_voice(who: str, linux: bool) -> str {
+    for v in OMP_VOICES { if v.0 == who { return if linux { v.2.clone() } else { v.1.clone() } } }
+    who.clone()
+}
 
 /// Reads a file of text into a WAV file. `voice.say` is a command that is
 /// given $TEXT_FILE, $OUT, $VOICE and $SPEED; `voice.speaker` is
@@ -395,13 +402,13 @@ pub fn read_into(set: Settings, text: str, out: str, voice: str, speed: f64) nee
         for a in ["-sS", "--fail", "--proto", "=http,https", "--max-time", "300", "-K", "-", "-o", out.clone(), "--data-binary", "@$body", "--", "${c.place.url}/audio/speech"] { std.sys.arg(mut k, a) }
         k
     } else if std.os.linux() {
-        if one_of(OMP_VOICES, who) { who = "" }
+        who = system_voice(who, true)
         let k = std.sys.command(std.sys.which("espeak-ng", .AllowScripts) ?? fail Failed { why: "nothing here can speak: install espeak-ng, or set voice.speaker or voice.say" })
         for a in ["-f", text.clone(), "-w", out.clone(), "-s", rate] { std.sys.arg(mut k, a) }
         if !who.is_empty() { std.sys.arg(mut k, "-v"); std.sys.arg(mut k, who) }
         k
     } else {
-        if one_of(OMP_VOICES, who) { who = "" }
+        who = system_voice(who, false)
         let k = std.sys.command("/usr/bin/say")
         for a in ["-f", text.clone(), "-o", out.clone(), "--file-format=WAVE", "--data-format=LEI16@24000", "-r", rate] { std.sys.arg(mut k, a) }
         if !who.is_empty() { std.sys.arg(mut k, "-v"); std.sys.arg(mut k, who) }

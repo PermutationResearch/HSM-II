@@ -3,7 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { BIN, lab, PTY } from "./chat-bench.mjs";
@@ -347,4 +347,67 @@ test("what is printed again holds the calls of a turn", async (t) => {
     out.slice(out.indexOf("\x1b[3J")),
     /bash [^\r]*echo marker-call[^]*\n[^\r]*marker-call[^]*all seen/,
   );
+});
+
+test("the usage, collab, stream and tree segments draw what there is to tell", async (t) => {
+  const statusLine = { leftSegments: ["usage", "collab", "tree"], rightSegments: ["stream"] };
+  const none = await chat(t, { statusLine }, QUIT);
+  assert.doesNotMatch(none.out, /LIVE|STREAM|branch|left/);
+  // A server that tells what is left of a key, a shared chat that two watch, and
+  // a live broadcast of this folder with one watcher.
+  let l;
+  const watched = () => {
+    const state = join(l.root, "state");
+    for (const chat of readdirSync(state).filter((n) => n.startsWith("chat-")))
+      writeFileSync(join(state, chat, "viewers"), "2");
+    mkdirSync(join(state, "shared"), { recursive: true });
+    const share = { id: "s", pid: process.pid, desk: "", root: l.src, people: ["eve"] };
+    writeFileSync(join(state, "shared", "s.json"), JSON.stringify(share));
+  };
+  const replies = [{ say: "one", meanwhile: watched }, { say: "two" }];
+  replies.key = { data: { usage: 7.5, limit: 10 } };
+  l = await lab(t, replies);
+  const providers = { it: { url: l.url, key_env: "AGENT_API_KEY", usage: "openrouter" } };
+  mkdirSync(join(l.root, "config"), { recursive: true });
+  writeFileSync(join(l.root, "config", "config.json"), JSON.stringify({ providers, statusLine }));
+  const r = await l.type(
+    [
+      [PROMPT, "go\r"],
+      ["one", "/fork\r", 1],
+      [PROMPT, "on\r", 1],
+      ["two", "\x04", 1],
+    ],
+    "--model",
+    "it/a",
+  );
+  assert.match(r.out, /75% of credits/);
+  assert.match(r.out, /LIVE 2/);
+  assert.match(r.out, /STREAM 1/);
+  assert.match(r.out, /branch 2\/2/);
+});
+
+test("symbolPreset ascii draws the program's own marks in ascii", async (t) => {
+  const steps = [
+    [PROMPT.replace("›", ">"), "go\r"],
+    ["looked ›", "\x04", 1],
+  ];
+  const l = await lab(t, [{ calls: [["read", { path: "greet.txt" }]] }, { say: "looked ›" }]);
+  mkdirSync(join(l.root, "config"), { recursive: true });
+  writeFileSync(
+    join(l.root, "config", "config.json"),
+    JSON.stringify({ chat: { symbolPreset: "ascii" } }),
+  );
+  const r = await l.type(steps);
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.match(r.out, /\*[^\n]*read /);
+  assert.doesNotMatch(r.out.replaceAll("looked ›", ""), /[●⎿›]/);
+});
+
+test("omp's own values of confirmExit, confirmClear and doubleEscapeAction are taken", async (t) => {
+  const { out } = await chat(
+    t,
+    { input: { confirmExit: "off", confirmClear: "off" }, doubleEscapeAction: "rewind" },
+    QUIT,
+  );
+  assert.doesNotMatch(out, /input\.confirm|doubleEscapeAction is/);
 });
