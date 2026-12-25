@@ -8,7 +8,7 @@
 # template that is missing; what it built itself it removes again before the next
 # (with the kept steps of builds), unless MV_KEEP=1.
 # For `base`, MV_DOWNLOAD=1 also has mac.mjs build a template through the API
-# from debian:bookworm-slim (about 28 MB) with vibemon's apt packages (about 45 MB).
+# from debian:bookworm-slim (arm64: 28 MB) with vibemon's apt packages (42 MB).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 top=$PWD
