@@ -5,6 +5,7 @@ priv const HELP: str = "Files and Git changes in a terminal pane.
 Usage:
   look [FOLDER]           what is in a folder
   look FILE               read a file
+  look assistant          the assistant's scheduled tasks and memory
   look changes [FOLDER]   what has changed in its Git repository: read, stage, commit
   look find [FOLDER]      open a file by its name
   look processes          what runs on this machine, the busiest first
@@ -94,6 +95,8 @@ priv fn page_of(place: Place, here: Here) -> Page needs { Disk } fails { Failed 
             for i in 0..rows.len() { if rows[i].place is .Flame { .. } { at = i; break } }
             Page { place: place.clone(), title: "Flame graph${if under.is_empty() { "" } else { " · into a frame" }}", rows: move rows, at }
         },
+        .Assistant => Page { place: .Assistant, title: "Assistant: scheduled tasks and memory", rows: assistant_rows() },
+        .Plan(_) | .Fact { .. } => fail Failed { why: "r, p and x act on it" },
         .Nowhere => fail Failed { why: "nothing to open there" },
     }
 }
@@ -112,7 +115,7 @@ priv fn go(mut s: State, place: Place, here: Here) needs { Disk } {
 /// Reads the shown page again, if it lists things that change.
 priv fn again(mut s: State, here: Here) needs { Disk } {
     let place = s.pages[s.pages.len() - 1].place.clone()
-    if place is .Changes || place is .Folder(_) || place is .Branches || place is .Processes || place is .Board(_) || place is .Review(_) || place is .Cards(_) || place is .Notebook(_) || place is .Remote { .. } || place is .Settings || place is .Prefs || (place is .Diff { .. } && !s.pages[s.pages.len() - 1].text) {
+    if place is .Changes || place is .Folder(_) || place is .Branches || place is .Processes || place is .Board(_) || place is .Review(_) || place is .Cards(_) || place is .Notebook(_) || place is .Remote { .. } || place is .Settings || place is .Prefs || place is .Assistant || (place is .Diff { .. } && !s.pages[s.pages.len() - 1].text) {
         let got = try page_of(place, here)
         if got is .Ok(p) {
             s.pages[s.pages.len() - 1].title = p.title.clone()
@@ -435,6 +438,30 @@ priv fn run(mut s: State, mut here: Here, mut kernels: Vec<Kernel>, tty: std.os.
                 },
                 .Char(c) => {
                     let place = s.pages[s.pages.len() - 1].place.clone()
+                    if place is .Assistant && (c == "r" || c == "p" || c == "x") {
+                        let row = match s.chosen() { .Some(r) => r.clone(), .None => continue }
+                        match row.place {
+                            .Plan(name) if c == "p" => {
+                                let went = try schedule_pause(name)
+                                match went { .Ok(said) => s.said = said.clone(), .Err(e) => s.said = e.why.clone() }
+                                again(mut s, here)
+                            },
+                            .Plan(name) if c == "r" => {
+                                if side_of(name) is .Some(side) && side.paused { s.said = "Resume it first (p)" }
+                                else {
+                                    // A run is a chat of its own, watched here to its end.
+                                    let _ = lend(agent_program(), ["schedule", "run", name.clone()], "/", tty, before)?
+                                    pause(tty)?
+                                    std.sys.Stdio.write_out(OPEN)?
+                                    shown = ""
+                                }
+                            },
+                            .Plan(name) if c == "x" => confirm(mut s, "Delete the schedule $name", "unschedule", name.clone()),
+                            .Fact { file, line } if c == "x" => confirm(mut s, "Forget this", "forget", "$line $file"),
+                            _ => {},
+                        }
+                        continue
+                    }
                     if extra(mut s, mut here, mut kernels, c) { continue }
                     if c == "M" && place is .Changes {
                         let got = try message_for(here.root)
@@ -579,6 +606,15 @@ priv fn start(all: [str]) -> u8 needs { All } fails { Failed, std.sys.IoError } 
         return chat(name, load, assistant)?
     }
     if all.len() == 1 && all[0] == "mcp" { serve_mcp()?; return 0u8 }
+    if all.len() > 0 && all[0] == "assistant" {
+        // The words after it are for the terminal's own use, after a person's yes.
+        if all.len() == 8 && all[1] == "schedule" { schedule_add(all[2], all[3], number(all[4]), all[5], all[6], all[7])?; return 0u8 }
+        if all.len() == 3 && all[1] == "forget" { forget_plugin(all[2])?; return 0u8 }
+        if all.len() != 1 { std.sys.Stdio.write_out(HELP)?; return 2u8 }
+        let here = Here {}
+        show(page_of(.Assistant, here)?, mut here, false)?
+        return 0u8
+    }
     if all.len() == 2 && all[0] == "preview" { return preview(all[1])? }
     if all.len() == 2 && all[0] == "highlight" { std.sys.Stdio.write_out(highlighted(all[1])?)?; return 0u8 }
     if all.len() > 0 && all[0] == "edit" {

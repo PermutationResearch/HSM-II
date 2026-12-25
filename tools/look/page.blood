@@ -25,6 +25,8 @@ pub enum Place {
     Notebook(str), Cell(u64), Flame { file: str, under: str },
     /// A folder of another machine, and a file there.
     Remote { host: str, path: str }, RemoteFile { host: str, path: str },
+    /// The assistant's schedules and memory, one of each.
+    Assistant, Plan(str), Fact { file: str, line: u64 },
 }
 
 @derive(Eq, Show)
@@ -247,6 +249,7 @@ priv fn help(p: Page) -> str {
         .Hub(kind) if !kind.is_empty() => "↩ show   ← back   q quit",
         .Item { kind, .. } => if kind == "pr" { "m merge   c comment   ← back" } else if kind == "issue" { "c comment   ← back" } else { "r run again   ← back" },
         .Processes => "x end the process   ← back   q quit",
+        .Assistant => "r run now   p pause or resume   x delete   q quit",
         .Board(_) => "space done or not   a new card   e edit   q quit",
         .Db(_) | .Table { .. } => "↩ show   : SQL   ← back   q quit",
         .Records(_) => "↩ show the record   : jq filter   e edit   ← back   q quit",

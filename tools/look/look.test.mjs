@@ -1478,3 +1478,74 @@ test("browses another machine's files, fetches one and puts one there", () => {
   );
   assert.match(done, /ctl remote put box up\.bin \.\/sub\//);
 });
+
+/** `agent schedule`, as far as the window uses it. */
+const AGENT = `#!/usr/bin/env node
+const fs = require("node:fs");
+const [, what, name, ...rest] = process.argv.slice(2);
+const home = process.env.AGENT_CONFIG;
+const file = home + "/schedule.json";
+const all = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file)) : {};
+const flag = (key) => (rest.includes(key) ? rest[rest.indexOf(key) + 1] : "");
+fs.appendFileSync(home + "/calls", [what, name, ...rest].join(" ") + "\\n");
+if (what === "add")
+  all[name] = { dir: flag("--dir"), say: flag("--say"), every: Number(flag("--every") || 0), at: flag("--at") };
+if (what === "remove") delete all[name];
+if (what === "run") console.log("asked: " + all[name].say);
+fs.writeFileSync(file, JSON.stringify(all));
+`;
+
+test("shows the assistant's schedules and memory, and runs, pauses and deletes them", () => {
+  const home = path.join(base, "agent");
+  mkdirSync(path.join(home, "memory"), { recursive: true });
+  const agent = path.join(base, "code-agent");
+  writeFileSync(agent, AGENT);
+  chmodSync(agent, 0o755);
+  writeFileSync(
+    path.join(home, "schedule.json"),
+    JSON.stringify({ news: { dir: base, say: "What changed?", at: "07:30", every: 0 } }),
+  );
+  writeFileSync(path.join(home, "memory", "everywhere.md"), "- likes tabs\n- ships on fridays\n");
+  const env = { AGENT_CONFIG: home, CODE_AGENT_BIN: agent };
+  const calls = () => readFileSync(path.join(home, "calls"), "utf8");
+  const plans = () => JSON.parse(readFileSync(path.join(home, "schedule.json"), "utf8"));
+  const w = openWith("assistant", env, "assistant");
+  w.see("news  · daily at 07:30  · made outside the window");
+  w.see("everywhere: likes tabs");
+  // The first row under the heading is the schedule.
+  w.press("down");
+  w.type("r");
+  w.see("asked: What changed?");
+  w.see("Press a key to go back");
+  w.type(" ");
+  w.type("p");
+  w.see("· paused");
+  assert.equal(plans().news, undefined);
+  w.type("r");
+  w.see("Resume it first");
+  w.type("p");
+  w.see("news runs again");
+  assert.deepEqual(plans().news, { dir: base, say: "What changed?", every: 0, at: "07:30" });
+  w.type("x");
+  w.see("Delete the schedule news?");
+  w.type("n");
+  w.see("Left as it is");
+  assert.ok(plans().news);
+  w.type("x");
+  w.type("y");
+  w.see("Deleted news");
+  assert.equal(plans().news, undefined);
+  assert.match(calls(), /run news\n[\s\S]*remove news\n[\s\S]*add news --say What changed\?/);
+  // Down past the heading of the memory to its first fact.
+  w.press("down", "down", "down");
+  w.type("x");
+  w.type("y");
+  w.see("Forgotten");
+  assert.equal(
+    readFileSync(path.join(home, "memory", "everywhere.md"), "utf8")
+      .split("\n")
+      .filter(Boolean).length,
+    1,
+  );
+  w.type("q");
+});

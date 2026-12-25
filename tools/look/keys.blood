@@ -217,6 +217,17 @@ priv fn sure(mut s: State, here: Here) needs { All } {
             let got = try said_by(here.root, "gh", args.view_of(), 0)
             match got { .Ok(_) => { reread(mut s, here); s.said = if then == "merge" { "Merged" } else { "Started again" } }, .Err(e) => s.said = e.why.clone() }
         },
+        "unschedule" => {
+            let went = try schedule_drop(about)
+            match went { .Ok(_) => s.said = "Deleted $about", .Err(e) => s.said = e.why.clone() }
+            again(mut s, here)
+        },
+        "forget" => if s.chosen() is .Some(row) {
+            let gap = std.text.find(about, " ") ?? 0
+            let went = try fact_drop(about[gap + 1..about.len()].clone(), number(about[0..gap].clone()), row.text)
+            match went { .Ok(_) => s.said = "Forgotten", .Err(e) => s.said = e.why.clone() }
+            again(mut s, here)
+        },
         "kill" => {
             let got = try said_by("/", "kill", [about.clone()], 0)
             match got {

@@ -158,3 +158,10 @@ There is no sound.
 
 `look remote NAME [FOLDER]` lists the files of a machine `bterm ctl remote add`
 knows: `g` fetches one to Downloads, `p` puts one there.
+
+`look assistant` lists what the coding agent asks on a timer, with who made each
+entry, and what it remembers: `r` runs a schedule now, `p` pauses or resumes it,
+`x` deletes a schedule or forgets a fact. The agent has no pause of its own, so a
+paused schedule is removed from it and kept in `schedule-window.json` beside its
+settings until resumed. A plugin's schedule, allowed with
+`bterm ctl plugin schedules NAME`, shows here with the plugin's name.
