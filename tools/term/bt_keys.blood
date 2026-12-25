@@ -167,6 +167,15 @@ priv fn bt_take_key(mut app: BtApp, win_id: u64, ev: ui.engine.HostEvent, mux: v
         }
         return true
     }
+    // A plugin's own keys come before ours; a bare or shifted key is for typing.
+    if (chord.ctrl || chord.alt || chord.super_key) && app.extra.pending.is_empty() {
+        if bt_plugin_for_keys(chord, app.platform) is .Some(which) {
+            app.extra.swallow = true
+            let ran: Result<str, str> = bt_plugin_run(mut app, win_id, which, [], mux, now_ns)
+            if ran is .Err(why) { bt_set_toast(mut app, win_id, why.clone(), now_ns) }
+            return true
+        }
+    }
     match bt_sequence_step(app.keymap.sequences.view_of(), app.extra.pending.view_of(), chord) {
         .More => {
             app.extra.pending.push(chord)

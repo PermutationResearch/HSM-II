@@ -13,6 +13,10 @@ priv const BT_CTL_HELP: str = "Tells the running Blood Terminal what to do.
   bterm ctl type PANE TEXT [--enter]             type into a pane
   bterm ctl text [PANE] | view [PANE]            all the pane holds, or what it shows
   bterm ctl update [from FOLDER|off] | [apply|back]  new commits of your own checkout
+  bterm ctl picture FILE.png                       the window as drawn, not the screen
+  bterm ctl widgets                                the widget bar, and where each is
+  bterm ctl register                              tell macOS this app opens folders, files and bterm: links
+  bterm ctl system                                 secure keyboard entry and the menu bar item
   bterm ctl bar [PANE]                           the bar under an agent's pane, and where Send is
   bterm ctl command [PANE] | output [PANE]       a marked shell's command and its output
   bterm ctl whoami                               the pane this shell is in
@@ -53,6 +57,7 @@ priv const BT_CTL_HELP: str = "Tells the running Blood Terminal what to do.
   bterm ctl browser console|requests|dialogs PANE [--since N] | log [--since N]
   bterm ctl browser request PANE N (its headers and bodies)
   bterm ctl browser dialog PANE accept|dismiss [TEXT] | upload PANE REF FILE...
+  bterm ctl browser inspect PANE                    WebKit's inspector
   bterm ctl browser allow|deny ORIGIN camera|microphone
   bterm ctl remote add|hosts|discover|doctor|sessions|open|files|get|put ...
   bterm ctl share [--listen ADDRESS:PORT] [--at-boot]   these panes in a web browser
@@ -316,6 +321,36 @@ priv fn bt_focused_text(app: BtApp, win_id: u64) -> str {
 }
 
 /// One command of `bterm ctl`.
+/// Draws window `wi` into the PNG `full`. With `--headless` there is no surface
+/// to draw on, so one that shows on no screen is made for the picture.
+priv fn bt_picture(mut app: BtApp, wi: u64, full: str, now_ns: u64) -> bool needs { ui.WindowHost } {
+    let kept: Option<ui.Window> = .None
+    if app.extra.hostless {
+        let dark: bool = app.wins[wi].model.cfg.theme != "light"
+        let drawn: ui.Window = ui.Window.open(app.wins[wi].model.win_w, app.wins[wi].model.win_h, "picture", bt_ui_theme_for(dark), ui.SurfaceMode.Headless { scale: ui.BackingScale.Retina2x })
+        if !drawn.is_open() { return false }
+        kept = .Some(std.mem.replace(mut app.wins[wi].sh, drawn))
+    }
+    let rounds: u64 = 0u64
+    while rounds < 16u64 && bt_sync_win_media_once(mut app.wins[wi]) { rounds += 1u64 }
+    for k in 0u64..2u64 {
+        app.wins[wi].model.dirty = true
+        bt_step_present_window(mut app.wins[wi], now_ns.saturating_add(k * 16_000_000u64), true, true)
+    }
+    // A frame that changed nothing draws nothing, and a new surface is empty.
+    let _ = app.wins[wi].sh.present_offscreen(mut app.wins[wi].scene, ui.engine.FrameKind.Relayout, false)
+    let ok: bool = app.wins[wi].sh.screenshot(full)
+    if kept is .Some(_) {
+        let was: Option<ui.Window> = std.mem.replace(mut kept, .None)
+        if was is .Some(_) {
+            let drawn: ui.Window = std.mem.replace(mut app.wins[wi].sh, was ?? ui.Window.headless(bt_ui_theme_for(true)))
+            drawn.close()
+        }
+        app.wins[wi].model.dirty = true
+    }
+    ok
+}
+
 priv fn bt_ctl_run(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64) -> Result<str, str> needs { web.Web, ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
     let (words, program) = bt_split_words(asked.words.view_of())
     if words.is_empty() { return bt_refuse(BT_CTL_HELP) }
@@ -647,6 +682,31 @@ priv fn bt_ctl_run(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64) -
             let cursor: vt.Cursor = app.wins[wi].model.panes[pi].state.term.cursor()
             bt_done("${match cursor.shape { .Block => "block", .Underline => "underline", .Bar => "bar" }}${if cursor.blink { " blinking" } else { "" }}\n")
         },
+        // This window as it is drawn, and nothing else of the screen.
+        "picture" => {
+            if first.is_empty() { return bt_refuse("picture FILE.png") }
+            let full: str = if first.starts_with("/") { first.clone() } else { std.path.join(asked.cwd, first) }
+            if bt_picture(mut app, wi, full, now_ns) { bt_done("") } else { bt_refuse("this machine cannot draw $full") }
+        },
+        // What the widget bar shows, and where each of its things is.
+        "widgets" => {
+            let bounds: LyRect = bt_ws_bounds(app.wins[wi].model)
+            let y: f32 = bounds.y + bounds.h + BT_DIVIDER_PT + BT_WIDGETS_H_PT / 2.0
+            let out: str = ""
+            for (text, _, middle) in bt_widget_items(app.wins[wi].model) { out.push("${middle.to_i32()} ${y.to_i32()} $text\n") }
+            bt_done(out)
+        },
+        "system" => bt_done(web.system()),
+        // Tells macOS what this app opens: folders, files and bterm: links.
+        "register" => {
+            let me: str = bt_myself()
+            let at: u64 = std.text.find(me, ".app/Contents/MacOS/") ?? return bt_refuse("this build is not in an application bundle: $me")
+            let cmd: std.sys.Command = std.sys.command("/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister")
+            std.sys.arg(mut cmd, "-f")
+            std.sys.arg(mut cmd, me[0u64..at + 4u64].clone())
+            let went = try std.sys.Process.run_status(cmd)
+            if went is .Ok(out) && out.status is .Code { code } && code == 0 { bt_done("registered\n") } else { bt_refuse("macOS did not take the registration") }
+        },
         "bounds" => {
             let r: LyRect = bt_ws_bounds(app.wins[wi].model)
             bt_done("${r.x.to_i64()} ${r.y.to_i64()} ${r.w.to_i64()} ${r.h.to_i64()}\n")
@@ -697,7 +757,7 @@ priv fn bt_ctl_run(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64) -
         },
         "click" | "scroll" | "pointer" => {
             // With the key that follows links held.
-            let held: u32 = if bt_flag(mut words, "--follow") { 9u32 } else { 0u32 }
+            let held: u32 = (if bt_flag(mut words, "--follow") { 9u32 } else { 0u32 }) | (if bt_flag(mut words, "--alt") { 4u32 } else { 0u32 })
             if words.len() < 2u64 { return bt_refuse("$verb X Y") }
             let x: i32 = std.num.parse_i32(words[0u64]) ?? return bt_refuse("X is a number")
             let y: i32 = std.num.parse_i32(words[1u64]) ?? return bt_refuse("Y is a number")
@@ -965,7 +1025,7 @@ priv fn bt_ctl_client(words: [str]) -> u8 needs { std.sys.Env, std.sys.Stdio, st
         asked.words.push(name)
     }
     if asked.words.len() >= 1u64 && (asked.words[0u64] == "docs" || asked.words[0u64] == "diagnostics" || asked.words[0u64] == "report" || asked.words[0u64] == "permissions") {
-        return bt_ctl_help(asked.words.view_of())
+        return bt_ctl_help(asked.words.view_of(), asked.cwd.clone())
     }
     if asked.words.len() >= 1u64 && asked.words[0u64] == "update" { return bt_ctl_update(asked.words.view_of()) }
     // `keep` names each program it holds, which is how a shell knows its pane.

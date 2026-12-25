@@ -452,13 +452,14 @@ priv fn bt_web_ctl(mut app: BtApp, win_id: u64, mut words: Vec<str>, cwd: str, m
             if two != "start" || file.is_empty() { return .Err("browser record PANE start FILE.mov | stop") }
             .Ok(bt_web_ask(mut app, view, "record", if file.starts_with("/") { file } else { std.path.join(cwd, file) }))
         },
-        "key" | "dialog" | "mouse" => {
+        "key" | "dialog" | "mouse" | "inspect" => {
             let i: u64 = bt_web_of(app, win_id, one)?
             let rest: str = ""
             for k in 1u64..words.len() { if k > 1u64 { rest.push(" ") }; rest.push(words[k]) }
             let fine: bool = match verb {
                 "key" => words.len() == 2u64,
                 "dialog" => two == "accept" || two == "dismiss",
+                "inspect" => words.len() == 1u64,
                 _ => words.len() == 4u64 && (two == "move" || two == "down" || two == "up" || two == "click") && bt_number(words[2u64]) is .Some(_) && bt_number(words[3u64]) is .Some(_),
             }
             if !fine { return .Err("browser key PANE KEY | mouse PANE move|down|up|click X Y | dialog PANE accept|dismiss [TEXT]") }
@@ -495,12 +496,28 @@ priv fn bt_web_repo(cwd: str) -> str needs { std.sys.Fs } {
 
 // Each turn of the loop -------------------------------------------------------
 
+/// A folder, file or web address the system asked this app to open: a folder
+/// gets a tab, a file the editor, an address a web pane. Nothing is run.
+priv fn bt_system_open(mut app: BtApp, what: str, mux: view BtMux, now_ns: u64) needs { web.Web, ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let win_id: u64 = bt_ctl_window(app) ?? return
+    if what.starts_with("http://") || what.starts_with("https://") {
+        if bt_web_open(mut app, win_id, what, "", "", false, false, false, mux, now_ns) is .Err(why) { bt_set_toast(mut app, win_id, why, now_ns) }
+        return
+    }
+    if !what.starts_with("/") || !(std.sys.Fs.exists(what) ?? false) { bt_set_toast(mut app, win_id, "$what is not there", now_ns); return }
+    let looked = try std.sys.Fs.stat(what)
+    let folder: bool = looked is .Ok(st) && st.kind is .Dir
+    if folder { bt_open_tab(mut app, win_id, what, "", mux, now_ns) }
+    else { bt_open_tab(mut app, win_id, std.path.parent(what) ?? "", bt_edit_line(what, .None), mux, now_ns) }
+}
+
 priv fn bt_web_hear(mut app: BtApp, line: str, mux: view BtMux, now_ns: u64) needs { web.Web, ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
     let w: Vec<str> = []
     for part in std.text.split(line, "\t") { w.push(web.unword(part)) }
     while w.len() < 5u64 { w.push("") }
     let view: u64 = bt_number(w[0u64]) ?? return
     match w[1u64] {
+        "open" => bt_system_open(mut app, w[2u64], mux, now_ns),
         "result" => app.extra.web.results.push((bt_number(w[2u64]) ?? 0u64, w[3u64] == "ok", w[4u64].clone())),
         "download" => bt_web_logged(mut app, "download ${w[3u64]} ${w[2u64]}"),
         "permission" => bt_web_logged(mut app, "permission ${w[2u64]} ${w[3u64]} ${w[4u64]}"),

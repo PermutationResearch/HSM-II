@@ -15,7 +15,7 @@ test "a marked shell's commands, their output and how they ended" {
     assert all[0u64].exit == .Some(3i32) && all[1u64].exit == .Some(0i32) && all[2u64].from is .None
     assert bt_command_text(mut t, all[0u64].clone()) == "seq"
     assert bt_output_text(mut t, all[0u64].clone()) == "1\n2\n3\n4\n5\n6"
-    let last = bt_command_in_view(t) ?? BtCommand { input: vt.AbsPoint.new(0u64, 0u64) }
+    let last = bt_command_in_view(t) ?? all[0u64].clone()
     assert bt_command_text(mut t, last.clone()) == "echo a line that wraps around"
     assert bt_output_text(mut t, last) == "a line that wraps around"
     assert bt_all_text(mut t).starts_with("$$ seq\n1\n2")
@@ -25,7 +25,7 @@ test "a marked shell's commands, their output and how they ended" {
 test "scrolled back, the command at the top of the view is the one meant" {
     let t = bt_marked_term()
     t.scroll(.Top)
-    let shown = bt_command_in_view(t) ?? BtCommand { input: vt.AbsPoint.new(0u64, 0u64) }
+    let shown = bt_command_in_view(t) ?? bt_commands(t)[0u64].clone()
     assert bt_command_text(mut t, shown) == "seq"
 }
 

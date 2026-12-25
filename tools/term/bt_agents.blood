@@ -228,7 +228,8 @@ priv fn bt_take_url(mut app: BtApp, win_id: u64, uri: str, screen: str, now_ns: 
             return false
         }
     }
-    if app.cfg.web_links != "pane" { return true }
+    // Alt picks the other of the two.
+    if (app.cfg.web_links == "pane") == app.extra.alt_click { return true }
     app.extra.link = .Some((uri.clone(), 0u64, 0u64))
     false
 }

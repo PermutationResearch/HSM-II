@@ -11,6 +11,7 @@ pub extern service Web {
     priv fn put(view: u64, line: [u8]) = "hsm_web_do"
     priv fn take(mut into: [u8]) -> u64 = "hsm_web_take"
     priv fn left(view: u64) -> u32 = "hsm_web_left"
+    priv fn state(mut into: [u8]) -> u64 = "hsm_web_state"
     priv fn drop_watch(host: u64, wake: u64) -> u32 = "hsm_drop_watch"
     priv fn drop_take(host: u64, mut into: [u8]) -> u64 = "hsm_drop_take"
 }
@@ -37,6 +38,14 @@ pub fn unword(text: str) -> str {
     let out: Vec<str> = []
     for p in parts { out.push(p.replace("\\t", "\t").replace("\\n", "\n")) }
     std.text.join(out, "\\")
+}
+
+/// What of secure keyboard entry and the menu bar item holds, a line each.
+pub fn system() -> str needs { Web } {
+    let room: Vec<u8> = Vec.filled<u8>(512u64, 0u8)
+    let n = Web.state(mut room.view_of_mut())
+    if n > room.len() { return "" }
+    std.text.from_utf8_lossy(room[0u64..n])
 }
 
 /// The next thing a view reports, as words with tabs between, the view first.

@@ -113,9 +113,48 @@ priv fn bt_themes_dir(config_path: str) -> str {
     std.path.join(std.path.parent(config_path) ?? ".", "themes")
 }
 
+/// The colours of the theme the agent is set to, as our theme files write them.
+/// The agent reads `themes/NAME.json` beside its settings or in omp's folder.
+priv fn bt_agent_theme() -> str needs { std.sys.Env, std.sys.Fs } {
+    let home: str = std.sys.Env.var("HOME") ?? ""
+    let beside: str = std.sys.Env.var("AGENT_CONFIG") ?? std.path.join(std.sys.Env.var_non_empty("XDG_CONFIG_HOME") ?? std.path.join(home, ".config"), "agent")
+    let set: std.json.Value = std.json.Value.parse(std.sys.Fs.read_text(std.path.join(beside, "config.json")) ?? "{}") ?? std.json.Value.Null
+    let name: str = bt_json_text(set, ["theme", "dark"]) ?? bt_json_text(set, ["chat", "theme"]) ?? bt_json_text(set, ["theme"]) ?? ""
+    if !bt_theme_name_ok(name) { return "" }
+    let text: str = std.sys.Fs.read_text(std.path.join(beside, "themes/$name.json")) ?? std.sys.Fs.read_text(std.path.join(home, ".omp/agent/themes/$name.json")) ?? return ""
+    let theme: std.json.Value = std.json.Value.parse(text) ?? return ""
+    let out: str = ""
+    let asked: [(str, str, str); 8] = [("background", "export", "pageBg"), ("foreground", "colors", "text"), ("cursor-color", "colors", "accent"), ("palette = 1", "colors", "error"), ("palette = 2", "colors", "success"), ("palette = 3", "colors", "warning"), ("palette = 4", "colors", "accent"), ("palette = 8", "colors", "dim")]
+    for (key, group, token) in asked {
+        let said: str = bt_json_text(theme, [group.clone(), token.clone()]) ?? ""
+        // A name stands for one of the theme's variables.
+        let colour: str = if said.starts_with("#") { said.clone() } else { bt_json_text(theme, ["vars", said.clone()]) ?? "" }
+        if !colour.starts_with("#") { continue }
+        out.push(if key.starts_with("palette") { "$key=$colour\n" } else { "$key = $colour\n" })
+    }
+    // What it leaves unsaid comes from a dark ground.
+    if !out.contains("background = ") { out.push("background = #1e1e2e\n") }
+    if !out.contains("foreground = ") { out.push("foreground = #cdd6f4\n") }
+    out
+}
+
+priv fn bt_json_text(v: std.json.Value, path: [str]) -> Option<str> {
+    let at: std.json.Value = v.clone()
+    for key in path { at = at.get(key) ?? return .None }
+    at.as_str()
+}
+
 /// Reads the file of the theme that the settings name, when it is none of ours.
-priv fn bt_load_theme(mut cfg: BtConfig, config_path: str) needs { std.sys.Fs } {
+priv fn bt_load_theme(mut cfg: BtConfig, config_path: str) needs { std.sys.Env, std.sys.Fs } {
     cfg.theme_colors = ""
+    let named: str = cfg.theme.trim().clone()
+    if named == "agent" { cfg.theme_colors = bt_agent_theme(); return }
+    if named.starts_with("plugin.") {
+        for (name, dir, p) in bt_plugins() {
+            if "plugin.$name" == named && !p.theme.is_empty() { cfg.theme_colors = std.sys.Fs.read_text(std.path.join(dir, p.theme)) ?? "" }
+        }
+        return
+    }
     if config_path.is_empty() || bt_theme_index(cfg.theme) is .Some(_) || !bt_theme_name_ok(cfg.theme.trim()) { return }
     cfg.theme_colors = std.sys.Fs.read_text(std.path.join(bt_themes_dir(config_path), cfg.theme.trim())) ?? ""
 }

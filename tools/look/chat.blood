@@ -43,10 +43,10 @@ priv fn agent_command(name: str) -> str needs { Disk } {
     }
     match name {
         "code" => "${std.sys.Env.var("CODE_AGENT_BIN") ?? "code-agent"} chat --acp",
-        "claude" => "claude-code-acp",
+        "claude" => "claude-agent-acp",
         "codex" => "codex-acp",
         "copilot" => "copilot --acp",
-        "agy" => "agy --acp",
+        "agy" => "agy acp",
         "vibe" => "vibe-acp",
         _ => "",
     }

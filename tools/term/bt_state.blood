@@ -50,6 +50,18 @@ priv struct BtExtra {
     widgets_ns: u64 = 0,
     usage_ns: u64 = 0,
     clock: str = "",
+    cpu: str = "",
+    memory: str = "",
+    /// What plugins' widgets said.
+    plugin_lines: Vec<str> = [],
+    plugin_buttons: Vec<(str, str)> = [],
+    /// Each pane with the title plugins last gave it.
+    titled: Vec<str> = [],
+    /// What the system was last told of secure entry and the menu bar.
+    system_told: str = "",
+    /// The key registered to show the app, and the window it was registered on.
+    show_hotkey: str = "",
+    show_hotkey_win: u64 = 0u64,
     load: str = "",
     /// The window of the floating pane (0 none), the one it came from, its corner.
     pip: u64 = 0,
@@ -62,6 +74,13 @@ priv struct BtExtra {
     asked_link: str = "",
     asked_link_at: u64 = 0u64,
     held: str = "",
+    /// Said since the log was last written.
+    unlogged: Vec<str> = [],
+    /// Alt was held at the last press of the mouse.
+    alt_click: bool = false,
+    /// Where the mouse was pressed to move a pane.
+    moving_x: f32 = 0.0,
+    moving_y: f32 = 0.0,
 }
 
 priv fn bt_state_dir() -> str needs { std.sys.Env } {
