@@ -1863,3 +1863,11 @@ sealed bytes only; the link's part after `#` is the key. `share.redactSecrets`
 (on) hides keys first. `share.store: "gist"` keeps the sealed bytes in a secret
 gist instead. Unset, `sessions share` makes a plain gist after you have read it.
 `stream.serverUrl` is the server of `agent stream`.
+
+### Sealed keys, telemetry and vault notes
+
+| Setting                       | What it does                                                                                                                                                 |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `auth.encrypt`                | Seals the keys of the file store (Linux without a keychain) under a master key that `secret-tool` holds. `OMP_AUTH_ENCRYPT=1` or `0` says it for one run.    |
+| `telemetry.otlpExportEnabled` | On unless `false`, and sends nothing unless `OTEL_EXPORTER_OTLP_ENDPOINT` is set: one span for each answered question, with the model and the cost, no text. |
+| `vault.enabled`               | `read` and `write` take `vault://NAME/path` for a note of an Obsidian vault, found with the `obsidian` program.                                              |
