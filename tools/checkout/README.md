@@ -191,6 +191,13 @@ ends the command first, and gives 130. The command is **not** confined: it can
 write elsewhere on the disk as you can. Use `code-agent` for programs you do not
 trust.
 
+The folder can stand before `--` (`run DIR -- COMMAND`); asked from a folder
+inside the repository, the command starts in the same one. The command finds the
+checkout's name in `OVNFS_CHECKOUT`, and `--keep` prints name and path.
+
+A checkout is on the branch the folder is on, or the one `--rev` names; a commit,
+a tag or `HEAD` leaves it detached.
+
 ## Other machines
 
     checkout plan .                       what would be sent, rebuilt and left behind
@@ -664,10 +671,12 @@ unless the commits change the same path), and both sides changing the same
 lines (`--markers` writes the markers into the folder and leaves the branch).
 
 `apply --branch NAME` puts the commits made in the checkout on a branch of the
-folder's repository. The files there and the branch checked out stay as they
-are.
+folder's repository. The files there stay as they are.
 
-- An existing branch only moves forward, and never if it is checked out somewhere.
+- An existing branch only moves forward. The one the folder has checked out moves
+  too, with the index entries of the paths the commits change; if any of those
+  has a staged change, nothing moves. A branch checked out in another worktree
+  is refused.
 - If any commit touches a secret (see `SECRETS`), nothing lands, even if a later
   commit takes it out again.
 - Changes that were not committed are named, not landed.

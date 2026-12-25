@@ -505,6 +505,12 @@ priv fn Places.chosen_proto(p: Places) -> str needs { Disk } fails { Refused } {
 }
 
 /// `checkout serve ACTION`.
+/// `socket` is where a program dials for ovnfs's framed requests.
+priv fn Places.status_json(p: Places, s: Status) -> str needs { Disk } {
+    let rest = std.json.encode(s)
+    "{\"socket\":${std.json.encode(p.admin_socket())},${rest[1..rest.len()]}"
+}
+
 pub fn Places.serve_command(p: Places, action: str, limit: u64, json: bool) -> u8 needs { Disk, std.sys.Stdio, std.sys.Poll, std.os.Libc } fails { Refused, std.sys.IoError } {
     if action == "run" { p.serve(limit)?; return 0 }
     if action == "keep" { p.watch_over()?; return 0 }
@@ -521,7 +527,7 @@ pub fn Places.serve_command(p: Places, action: str, limit: u64, json: bool) -> u
     if action == "start" || action == "restart" {
         if action == "restart" { p.step_aside()? }
         let s = p.start_with(limit)?
-        say(if json { std.json.encode(s) } else { "serving on 127.0.0.1:${s.port}" })?
+        say(if json { p.status_json(s) } else { "serving on 127.0.0.1:${s.port}" })?
         if !s.listen.is_empty() {
             if !json { say("and on ${s.listen} for ${s.allow}")? }
             if !s.listen.starts_with("127.") {
@@ -532,11 +538,7 @@ pub fn Places.serve_command(p: Places, action: str, limit: u64, json: bool) -> u
         if !p.stop()? { std.sys.Stdio.eprintln("the server was not running") }
     } else if action == "status" {
         match p.status() {
-            .Some(s) => say(if json {
-                // `socket` is where a program dials for ovnfs's framed requests.
-                let rest = std.json.encode(s)
-                "{\"socket\":${std.json.encode(p.admin_socket())},${rest[1..rest.len()]}"
-            } else { "running (pid ${s.pid}) on 127.0.0.1:${s.port}${if s.listen.is_empty() { "" } else { " and ${s.listen} for ${s.allow}" }}, ${s.cached} of ${s.limit} bytes cached\n${std.text.join(["${m.what}  ${m.dir}" for m in p.mounts()?], "\n")}" })?,
+            .Some(s) => say(if json { p.status_json(s) } else { "running (pid ${s.pid}) on 127.0.0.1:${s.port}${if s.listen.is_empty() { "" } else { " and ${s.listen} for ${s.allow}" }}, ${s.cached} of ${s.limit} bytes cached\n${std.text.join(["${m.what}  ${m.dir}" for m in p.mounts()?], "\n")}" })?,
             .None => { say(if json { "null" } else { "not running" })?; return 1 },
         }
     } else if action == "logs" {

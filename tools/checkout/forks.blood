@@ -135,8 +135,26 @@ pub fn Places.check_commits(p: Places, record: Record, commit: str) needs { Disk
     }
 }
 
+/// Moves the branch the folder has checked out forward to `commit`, and brings
+/// its index along for the paths those commits change. No file is written.
+priv fn Places.advance(p: Places, r: Record, branch: str, commit: str, dry: bool) needs { Disk } fails { Refused } {
+    let was = ask(r.source, ["rev-parse", "--verify", "refs/heads/$branch"])? ?? fail Refused { why: "cannot read $branch", exit: 1 }
+    let ours = p.repo(r)
+    if ours.try_git(["merge-base", "--is-ancestor", was.clone(), commit.clone()])?.0 != 0 { fail Refused { why: "$branch was not changed: it has commits that ${r.name} does not (not a fast-forward)", exit: 1 } }
+    let changed = items(ours.git(["diff-tree", "-r", "-z", "--no-renames", "--name-only", was.clone(), commit.clone()])?)
+    let staged: Map<str, bool> = Map.new()
+    for path in items(ask(r.source, ["diff", "--cached", "--no-renames", "--name-only", "-z", was.clone()])? ?? "") { staged.insert(path.clone(), true) }
+    let both = [path.clone() for path in changed if staged.contains(path)]
+    if !both.is_empty() { fail Refused { why: "$branch was not changed: it is checked out, with changes staged for ${std.text.join(both, ", ")}", exit: 1 } }
+    if dry || changed.is_empty() { return }
+    let list = std.path.join(p.state, "${r.name}/landed")
+    write(list, std.text.join(["$path\0" for path in changed], ""))?
+    if ask(r.source, ["update-ref", "-m", "checkout: apply ${r.name}", "refs/heads/$branch", commit.clone(), was.clone()])? is .None { fail Refused { why: "$branch moved meanwhile; nothing was changed", exit: 1 } }
+    if ask(r.source, ["--literal-pathspecs", "reset", "-q", commit.clone(), "--pathspec-from-file=$list", "--pathspec-file-nul"])? is .None { fail Refused { why: "$branch is at ${commit}, but the index of ${r.source} could not be brought along; `git status` there says what differs", exit: 1 } }
+}
+
 /// Puts the commits made in the checkout on a branch of the source repository.
-/// Its files, and the branch it has checked out, stay as they are.
+/// Its files stay as they are.
 pub fn Places.land(p: Places, r: Record, branch: str, dry: bool) -> Landed needs { Disk } fails { Refused } {
     if r.start.is_empty() { fail Refused { why: "${r.name} did not start from a commit, or was opened by an older version, so its commits cannot be told apart", exit: 1 } }
     if ask(r.source, ["check-ref-format", "refs/heads/$branch"])? is .None || branch.starts_with("-") { fail Refused { why: "not a branch name: $branch" } }
@@ -148,12 +166,15 @@ pub fn Places.land(p: Places, r: Record, branch: str, dry: bool) -> Landed needs
     if commits.is_empty() { fail Refused { why: "no commits were made in ${record.name}", exit: 1 } }
     p.check_commits(record, commit)?
     let args: Vec<str> = ["-C", record.source.clone(), "fetch", "-q", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--no-auto-maintenance"]
-    if dry { args.push("--dry-run") }
+    // Git will not fetch into the branch the folder has checked out.
+    let held = ask(record.source, ["symbolic-ref", "-q", "HEAD"])? == .Some("refs/heads/$branch")
+    if dry && !held { args.push("--dry-run") }
     args.push(ours.store.clone())
     // Without a plus, git only ever moves a branch forward.
-    args.push("refs/work:refs/heads/$branch")
+    args.push(if held { "refs/work" } else { "refs/work:refs/heads/$branch" })
     let went = call(args, "", "", false)?
     if went.0 != 0 { fail Refused { why: "$branch was not changed: ${std.text.trim(went.2)}", exit: 1 } }
+    if held { p.advance(record, branch, commit, dry)? }
     let loose = p.loose(record, commit)?
     if !dry {
         record.landed = commit.clone()
@@ -166,10 +187,16 @@ pub fn Places.land(p: Places, r: Record, branch: str, dry: bool) -> Landed needs
 /// Runs a command in the checkout with our own input and output, and gives its
 /// exit code. Being told to stop ends the command, not us: the caller has a
 /// checkout to clear away.
-pub fn attend(words: Vec<str>, dir: str, watch: view std.sys.SignalWatcher) -> i32 needs { Disk, std.sys.Signals, std.sys.Stdio } fails { Refused } {
+/// Runs `words` in `dir` until it ends; `checkout` names the checkout to it.
+pub fn attend(words: Vec<str>, dir: str, watch: view std.sys.SignalWatcher, checkout: str = "") -> i32 needs { Disk, std.sys.Signals, std.sys.Stdio } fails { Refused } {
     let cmd = std.sys.command(words[0])
     for k in 1..words.len() { std.sys.arg(mut cmd, words[k]) }
     std.sys.in_dir(mut cmd, dir)
+    if !checkout.is_empty() {
+        let env = ["${pair.0}=${pair.1}" for pair in std.sys.Env.vars() if pair.0 != "OVNFS_CHECKOUT"]
+        env.push("OVNFS_CHECKOUT=$checkout")
+        cmd.env = .Some(env)
+    }
     // At a keyboard the command must stay in our group, or it could not read it.
     let alone = !std.sys.Stdio.is_tty(0)
     try {

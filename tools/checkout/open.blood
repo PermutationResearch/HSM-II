@@ -469,7 +469,10 @@ priv fn Places.fill(p: Places, r: Record, w: Wish, tracked: bool, origin: Option
     }
 
     if !head.is_empty() {
-        write(std.path.join(theirs, "HEAD"), "$head\n")?
+        // On the branch that was asked for, or that the folder is on; a commit,
+        // a tag, HEAD and a snapshot are stood on alone.
+        let on: str = if origin is .None { branch_at(record.source, w.rev, head)? } else { "" }
+        write(std.path.join(theirs, "HEAD"), if on.is_empty() { "$head\n" } else { "ref: $on\n" })?
         let refs = ask(record.source, ["for-each-ref", "--format=%(objectname) %(refname)", "--exclude=refs/remotes/ovnfs", "refs/heads", "refs/remotes", "refs/tags"])? ?? ""
         write(std.path.join(theirs, "packed-refs"), "$refs\n")?
     }
@@ -495,6 +498,16 @@ priv fn Places.fill(p: Places, r: Record, w: Wish, tracked: bool, origin: Option
     p.link_git(record)?
     p.note("new", record.name, record.source)?
     Opened { record, files: files + unread, caches, left_out: left }
+}
+
+/// The branch of `source` that `rev` names (with none, the one it is on), if it
+/// is at `commit`.
+priv fn branch_at(source: str, rev: str, commit: str) -> str needs { Disk } fails { Refused } {
+    if rev == "HEAD" { return "" }
+    let found = ask(source, ["rev-parse", "--symbolic-full-name", "--verify", "--quiet", "--end-of-options", if rev.is_empty() { "HEAD" } else { rev.clone() }])? ?? return ""
+    let name: str = std.text.trim(found).clone()
+    if !name.starts_with("refs/heads/") || ask(source, ["rev-parse", "--verify", "--quiet", "$name^{commit}"])? != .Some(commit.clone()) { return "" }
+    name
 }
 
 /// The commit a snapshot stood on, if there was one.
