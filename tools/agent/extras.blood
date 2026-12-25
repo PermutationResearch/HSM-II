@@ -44,6 +44,7 @@ pub fn Shop.more(s: Shop, name: str, input: str) -> Option<str> needs { Machine 
         "new_context" => s.new_context()?,
         "skill" => { let a = given<SkillCall>(name, input)?; knows_of(s.root).skill_text(a.name, a.file)? },
         "ask" if s.answering => s.ask_person(input)?,
+        "react" => { if !s.reacts() { return .None }; "shown" },
         "web_search" if s.web => s.web_search(input)?,
         _ => s.hands_tool(name, input)? ?? s.own_tool(name, input)? ?? s.memory_tool(name, input)? ?? s.lent_tool(name, input)? ?? return .None,
     })

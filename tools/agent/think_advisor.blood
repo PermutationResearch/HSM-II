@@ -11,6 +11,9 @@ pub struct Advising {
     pub mode: str = "turn"
     pub every: u64 = 1
     pub most: u64 = 4
+    /// `display.advisorCollapsedLines`: how many lines of a note are shown;
+    /// all of them when 0. Ctrl-O shows the rest.
+    pub shown: u64 = 0
     /// Turns after an interruption in which a concern only waits its turn.
     pub immune: u64 = 3
     /// The least severity that wakes an agent that had finished.
@@ -119,8 +122,21 @@ pub fn Advice.between(mut a: Advice, m: Mind, messages: [str], mut v: View) -> O
     }
     if now.is_empty() { return .None }
     a.quiet_until = a.turns + how.immune
-    for n in now { v.say("${DIM}advisor, ${n.severity}: ${plain(one_line(n.note, 200))}$OFF\n")? }
+    say_notes(now, m.how.advise.shown, mut v)?
     .Some(advisory(now))
+}
+
+priv fn say_notes(notes: Vec<Advised>, most: u64, mut v: View) needs { std.sys.Stdio, std.sys.Fs } fails { Failed } {
+    for n in notes {
+        let lines = std.text.lines(std.text.trim(n.note))
+        let keep: u64 = if most == 0 { lines.len() } else { std.num.min(most, lines.len()) }
+        v.say("${DIM}advisor, ${n.severity}: ${plain(if keep == 0 { "" } else { lines[0] })}$OFF\n")?
+        for k in 1..keep { v.say("$DIM  ${plain(lines[k])}$OFF\n")? }
+        if keep < lines.len() {
+            v.say("$DIM  … ${lines.len() - keep} more lines (Ctrl-O)$OFF\n")?
+            v.cards.push("advisor, ${n.severity}\n${plain(n.note)}\n")
+        }
+    }
 }
 
 /// At a final answer: the message that sends the agent on, if a note is worth
@@ -135,7 +151,7 @@ pub fn Advice.at_end(mut a: Advice, m: Mind, messages: [str], mut v: View) -> Op
     for n in a.review(m, messages, mut v)? { notes.push(n.clone()) }
     if notes.is_empty() { return .None }
     v.rest()?
-    for n in notes { v.say("${DIM}advisor, ${n.severity}: ${plain(one_line(n.note, 200))}$OFF\n")? }
+    say_notes(notes, how.shown, mut v)?
     let wakes = false
     for n in notes {
         let least = rank(how.wake)

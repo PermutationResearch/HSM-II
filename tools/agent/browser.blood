@@ -113,7 +113,7 @@ priv fn Shop.reach(s: Shop) -> Reachable { Reachable { near: !(s.network is .Non
 pub fn Shop.browser_folder(s: Shop) -> str { std.path.join(s.desk(), "browser") }
 
 /// A Chrome or Chromium of this computer.
-priv fn chrome_program(set: Settings) -> str needs { Machine } fails { Failed } {
+pub fn chrome_program(set: Settings) -> str needs { Machine } fails { Failed } {
     let given = set.word("", "browser", "path", std.sys.Env.var("CHROME_BIN") ?? std.sys.Env.var("PUPPETEER_EXECUTABLE_PATH") ?? "")
     if !given.is_empty() { return given }
     for name in ["chromium", "chromium-browser", "google-chrome", "google-chrome-stable", "microsoft-edge", "brave-browser"] {

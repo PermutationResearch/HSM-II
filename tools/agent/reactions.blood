@@ -1,0 +1,10 @@
+namespace agent
+
+// `tui.reactions`: the model may put an emoji on the message it was given.
+
+pub const REACT_TOOL: str = r#",{"name":"react","description":"Put one emoji on the person's last message, shown as a badge under it. Use it rarely, when it says something a reply would not; then answer as usual.","inputSchema":{"type":"object","required":["emoji"],"properties":{"emoji":{"type":"string"}}}}"#
+
+/// Offered only where a person is there to see it.
+pub fn Shop.reacts(s: Shop) -> bool needs { std.sys.Fs, std.sys.Env } {
+    s.answering && knob_on(s.root, "tui", "reactions", false)
+}
