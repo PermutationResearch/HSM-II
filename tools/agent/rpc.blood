@@ -98,14 +98,13 @@ pub struct Rpc {
 }
 
 /// The words of `agent chat` that say RPC mode was asked for, taken out.
-pub fn rpc_asked(words: [str]) -> Option<(str, bool, Vec<str>)> {
+pub fn rpc_asked(words: [str]) -> Option<(str, Vec<str>)> {
     let ui: str = ""
-    let headless = false
     let rest: Vec<str> = []
     for w in words {
-        if w == "--rpc" || w == "--rpc-ui" { ui = w[2..w.len()].clone() } else if w == "--no-ui" { headless = true } else { rest.push(w.clone()) }
+        if w == "--rpc" || w == "--rpc-ui" { ui = w[2..w.len()].clone() } else { rest.push(w.clone()) }
     }
-    if ui.is_empty() || words.is_empty() || words[0] != "chat" { .None } else { .Some((ui, headless, rest)) }
+    if ui.is_empty() || words.is_empty() || words[0] != "chat" { .None } else { .Some((ui, rest)) }
 }
 
 fn quote(text: str) -> str { std.json.encode(text) }

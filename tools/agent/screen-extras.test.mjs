@@ -46,7 +46,10 @@ test("contextLine fills the gap, transparent false puts a background behind", as
   assert.ok(out.includes(`${ESC}[48;5;236m`), "no background in the first");
   const percentage = await chat(t, { statusLine: { contextLine: "percentage" } });
   assert.match(percentage, / {3,}\d+% {3,}/);
-  assert.ok(!percentage.includes("48;5;236"), JSON.stringify(percentage.split("48;5;236")[0].slice(-300)));
+  assert.ok(
+    !percentage.includes("48;5;236"),
+    JSON.stringify(percentage.split("48;5;236")[0].slice(-300)),
+  );
 });
 
 test("compactThinkingLevel says the level with a sign", async (t) => {

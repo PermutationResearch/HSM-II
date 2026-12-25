@@ -6,7 +6,7 @@ import { createServer } from "node:http";
 import { once } from "node:events";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
-import { BIN, lab } from "./chat-bench.mjs";
+import { BIN, lab, PTY } from "./chat-bench.mjs";
 
 /**
  * A chat whose main model and helpers are played by `answer(who, body)`, where
@@ -64,10 +64,23 @@ async function crew(t, answer, config = {}) {
     const [code] = await once(child, "close");
     return { code, out };
   };
+  // The same chat in a terminal: steps of [wait for this, then type that, delay].
+  const screen = async (steps) => {
+    const words = ["chat", l.src, "--model", "m", "--url", url, "--helpers", "3"];
+    const args = ["-c", PTY, JSON.stringify(steps), BIN, ...words];
+    const child = spawn("python3", args, { env: { ...l.env, TERM: "xterm-256color" } });
+    let out = "";
+    for (const s of [child.stdout, child.stderr])
+      s.setEncoding("utf8").on("data", (x) => (out += x));
+    const [code] = await once(child, "close");
+    return { code, out };
+  };
   const file = (name) => join(l.src, name);
   return {
     ...l,
     chat,
+    screen,
+    url0: url,
     asked,
     file,
     copies: () => readdirSync(join(l.root, "work")).filter((n) => !n.startsWith(".")),
@@ -415,3 +428,99 @@ test("eval: workpool() gives items to a few helpers, or a fresh one to each", as
     );
   }
 });
+test("display.pinnedAgents lists helpers at work, with their last call if asked", async (t) => {
+  for (const [subagentLivePreview, preview] of [
+    [true, /└ read .*greet\.txt/],
+    [false, null],
+  ]) {
+    const l = await crew(
+      t,
+      async (who, body) => {
+        if (who === "main")
+          return rounds(body)
+            ? "It is under way."
+            : [["crew", { tasks: [{ what: "look", name: "eye" }], background: true }]];
+        if (!rounds(body)) return [["read", { path: "greet.txt" }]];
+        await new Promise((r) => setTimeout(r, 30_000).unref());
+        return "done";
+      },
+      { display: { pinnedAgents: "collapsed", subagentLivePreview } },
+    );
+    const r = await l.screen([
+      ["› ", "go\r"],
+      ["under way", "/jobs\r", 3],
+      ["◆ eye at work", "\x04", 1],
+      ["", "\x04", 0.5],
+    ]);
+    assert.match(r.out, /◆ eye at work/);
+    if (preview)
+      assert.match(
+        r.out,
+        preview,
+        JSON.stringify([
+          l.asked.map((x) => [x.who, x.body.messages.at(-1).content]),
+          execFileSync("sh", ["-c", `cat ${l.root}/state/*/crew/eye/log.jsonl`], {
+            encoding: "utf8",
+          }),
+        ]),
+      );
+    else assert.doesNotMatch(r.out, /└ read/);
+  }
+});
+
+test(
+  "--restore=ID takes up the chat and the helper that was cut off with it",
+  { timeout: 90_000 },
+  async (t) => {
+    let cut = false;
+    const l = await crew(t, async (who, body) => {
+      if (who === "main") {
+        if (!cut && rounds(body) === 0)
+          return [["crew", { tasks: [{ what: "look", name: "eye" }], background: true }]];
+        // Both hang until the chat is killed.
+        if (!cut) return new Promise(() => {});
+        return /tool/.test(body.messages.at(-1).role) ? "waited" : [["crew", { action: "wait" }]];
+      }
+      if (!cut) return new Promise(() => {});
+      return "seen it all";
+    });
+    const words = ["chat", l.src, "--model", "m", "--url", l.url0, "--helpers", "3"];
+    const child = spawn(BIN, [...words, "--session-id", "one7", "--say", "watch it"], {
+      env: l.env,
+    });
+    // The helper dies with the chat, as when the computer does.
+    const kill = () => {
+      try {
+        execFileSync("pkill", ["-9", "-f", l.root]);
+      } catch {}
+      child.kill("SIGKILL");
+    };
+    t.after(kill);
+    const has = (who) => l.asked.some((x) => x.who === who);
+    for (let k = 0; k < 300 && !(has("look") && l.asked.length >= 3); k++)
+      await new Promise((r) => setTimeout(r, 50));
+    assert.ok(has("look"), "the helper began");
+    kill();
+    await once(child, "exit");
+    cut = true;
+    const before = l.asked.length;
+    const r = await l.chat("", "--restore=one7");
+    assert.equal(r.code, 0, r.out);
+    const after = l.asked.slice(before);
+    const told = (who, word) =>
+      after.some((x) => x.who === who && word.test(JSON.stringify(x.body.messages)));
+    const seen = JSON.stringify(after.map((x) => [x.who, x.body.messages.slice(-2)])).slice(
+      0,
+      2500,
+    );
+    assert.ok(told("main", /You were cut off[^"]*watch it/), seen);
+    // It kept nothing of its talk, so its task comes with the word to go on.
+    assert.ok(
+      after.some(
+        (x) =>
+          x.who !== "main" && /You were cut off[^"]*look/.test(JSON.stringify(x.body.messages)),
+      ),
+      seen,
+    );
+  },
+);

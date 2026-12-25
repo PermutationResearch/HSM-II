@@ -91,13 +91,13 @@ pub fn json_in(text: str) -> Option<std.json.Value> {
 /// An answer that fits the schema, asked for again if it does not, and its cost.
 /// With `lenient`, an answer that is JSON but does not fit is taken in the end,
 /// and the third value says what does not fit about it.
-pub fn Aside.fitted(a: Aside, question: str, schema: std.json.Value, limits: Limits, lenient: bool) -> (str, f64, str) needs { Machine } fails { Failed } {
+pub fn Aside.fitted(a: Aside, question: str, schema: std.json.Value, limits: Limits, lenient: bool) -> (str, f64, str) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
     let prompt = "$question\n\nYour last answer must be only JSON that fits this schema, without anything around it:\n${schema.encode()}"
     let cost: f64 = 0.0
     let why = ""
     let near: str = ""
     for _ in 0..3 {
-        let turn = a.mind.turn(a.shop, prompt, "", limits.budget - cost, limits.minutes * 60)?
+        let turn = a.mind.any_turn(a.shop, prompt, "", limits.budget - cost, limits.minutes * 60)?
         cost += turn.cost
         if !turn.trouble.is_empty() { fail Failed { why: turn.trouble.clone() } }
         match json_in(turn.said) {

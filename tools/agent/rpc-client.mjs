@@ -37,6 +37,10 @@ export function rpc(t, l, args = [], mode = "rpc") {
   });
   child.stderr.on("data", (data) => (err += data));
   const exit = new Promise((done) => child.on("close", done));
+  child.on("close", (code) => {
+    for (const w of waiting) w(undefined, new Error(`it ended with ${code}\n${err}`));
+    waiting = [];
+  });
   t.after(() => child.kill());
   let next = 0;
   const client = {
@@ -47,11 +51,17 @@ export function rpc(t, l, args = [], mode = "rpc") {
       const seen = frames.slice(from).find(want);
       if (seen) return Promise.resolve(seen);
       return new Promise((done, fail) => {
-        const late = setTimeout(
-          () => fail(new Error(`no such frame\n${JSON.stringify(frames).slice(-3000)}\n${err}`)),
-          20_000,
-        );
-        waiting.push((f) => want(f) && (clearTimeout(late), done(f), true));
+        const why = () => `no such frame\n${JSON.stringify(frames).slice(-3000)}\n${err}`;
+        const late = setTimeout(() => fail(new Error(why())), 20_000);
+        const look = (frame, ended) => {
+          if (!ended && !want(frame)) return false;
+          clearTimeout(late);
+          if (ended) fail(new Error(`${ended.message}\n${why()}`));
+          else done(frame);
+          return true;
+        };
+        if (child.exitCode !== null) look(undefined, new Error(`it ended with ${child.exitCode}`));
+        else waiting.push(look);
       });
     },
     send(frame) {

@@ -20,26 +20,57 @@ priv fn start_keys(v: std.json.Value, under: str, mut out: Vec<str>) {
     for n in names { start_keys(v.get(n) ?? std.json.Value.Null, if under.is_empty() { n.clone() } else { "$under.$n" }, mut out) }
 }
 
+/// A setting by its whole name: from the overlay, else as it is kept.
+priv fn start_value(over: std.json.Value, kept: std.json.Value, name: str) -> std.json.Value {
+    let path: Vec<str> = [p.clone() for p in std.text.split(name, ".")]
+    let v = dig(over, path)
+    if v is .Null { dig(kept, path) } else { v }
+}
+
+priv fn start_xdg() -> u8 needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    for (name, usual) in [("XDG_DATA_HOME", ".local/share"), ("XDG_STATE_HOME", ".local/state"), ("XDG_CACHE_HOME", ".cache")] {
+        let at = std.path.join(std.sys.Env.var(name) ?? std.path.join(home, usual), "agent")
+        std.sys.Fs.make_dir_all(at)?
+        std.sys.Stdio.write_out("$at\n")?
+    }
+    0
+}
+
 priv struct StartAsked { word: str, key: str, value: str }
 
 /// `agent config`: omp's `list`, `get`, `set`, `reset` and `path`, and the
 /// shorter `config KEY [VALUE]`.
-pub fn start_config(first: str, second: str, third: str, unset: bool, json: bool, scope: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+pub fn start_config(first: str, second: str, third: str, unset: bool, json: bool, scope: str, over: str = "") -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
     if !one_of(["", "global", "project"], scope) { fail Failed { why: "--scope is global or project" } }
+    // omp makes the folders that the XDG variables move things to, and moves nothing.
+    if first == "init-xdg" { return start_xdg()? }
     let word = if one_of(["list", "get", "set", "reset", "path"], first) { first.clone() } else { "" }
     let a = if word.is_empty() { StartAsked { word, key: first.clone(), value: second.clone() } } else { StartAsked { word, key: second.clone(), value: third.clone() } }
     let own = std.path.join(settings_folder(), "config.json")
+    // `--config` files lie over what is kept, for reading only.
+    let files: Vec<str> = []
+    if !over.is_empty() { for p in std.text.split(over, "\n") { files.push(p.clone()) } }
+    let extra = overlay_files(files)?
+    if !over.is_empty() && (scope != "" || a.word != "list" && !a.value.is_empty() || unset || a.word == "reset") { fail Failed { why: "--config goes with `config list` and `config get`" } }
     match a.word {
         "path" => { std.sys.Stdio.write_out("$own\n")?; return 0 },
         "list" => {
             let at = if scope == "project" { std.path.join(std.sys.Fs.resolve(".")?, ".agent/config.json") } else { own }
             let now = settings_file(at)?
-            if json { std.sys.Stdio.write_out("${now.encode()}\n")?; return 0 }
+            if json && over.is_empty() { std.sys.Stdio.write_out("${now.encode()}\n")?; return 0 }
             let keys: Vec<str> = []
             start_keys(now, "", mut keys)
+            let more: Vec<str> = []
+            start_keys(extra, "", mut more)
+            for k in more { if !keys.contains(k) { keys.push(k.clone()) } }
+            if json {
+                let all = [ "${std.json.encode(k)}:${start_value(extra, now, k).encode()}" for k in keys ]
+                std.sys.Stdio.write_out("{${std.text.join(all, ",")}}\n")?
+                return 0
+            }
             for k in keys {
-                let path: Vec<str> = [p.clone() for p in std.text.split(k, ".")]
-                let v = dig(now, path)
+                let v = start_value(extra, now, k)
                 std.sys.Stdio.write_out("$k = ${v.as_str() ?? v.encode()}\n")?
             }
             return 0
@@ -47,6 +78,12 @@ pub fn start_config(first: str, second: str, third: str, unset: bool, json: bool
         "get" | "reset" if a.key.is_empty() => fail Failed { why: "say which setting, as `config ${a.word} chat.model`" },
         "set" if a.key.is_empty() || a.value.is_empty() => fail Failed { why: "it is `config set KEY VALUE`" },
         _ => {},
+    }
+    if !over.is_empty() && !a.key.is_empty() {
+        let v = start_value(extra, settings_file(own)?, a.key)
+        if v is .Null { fail Failed { why: "${a.key} is not set" } }
+        std.sys.Stdio.write_out(if json { "{\"key\":${std.json.encode(a.key)},\"value\":${v.encode()}}\n" } else { "${v.as_str() ?? v.encode()}\n" })?
+        return 0
     }
     if scope == "project" { fail Failed { why: "a project's settings are its own file, .agent/config.json; write them there" } }
     if json && !a.key.is_empty() && a.value.is_empty() && !unset && a.word != "reset" {

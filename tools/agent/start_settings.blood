@@ -50,6 +50,12 @@ pub fn start_warms(set: Settings) -> bool {
     set.yes("cache", "warm") || set.word("", "providers", "cacheWarming", "off") == "idle"
 }
 
+/// Whether the cache is kept warm while tools run: omp's `streaming`, and
+/// `idle`, which also warms between questions.
+pub fn start_warms_run(set: Settings) -> bool {
+    one_of(["streaming", "idle"], set.word("", "providers", "cacheWarming", "off"))
+}
+
 /// The skills the model is told of: not those of `skills.manualSkills`, nor
 /// those that say `hide: true`. A person can still call them by name.
 pub fn start_listed(skills: [Skill], root: str) -> Vec<Skill> needs { std.sys.Fs, std.sys.Env } {

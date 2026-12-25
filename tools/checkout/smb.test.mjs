@@ -5,7 +5,9 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import {
   appendFileSync,
+  closeSync,
   existsSync,
+  openSync,
   readFileSync,
   renameSync,
   unlinkSync,
@@ -148,7 +150,7 @@ test(
   {
     skip: process.platform !== "darwin",
   },
-  (t) => {
+  async (t) => {
     const l = lab(t, { a: "hello\n", "d/b": "two\n" });
     l.ok("new", ".", "--name", "c", "--copy");
     const at = join(l.root, "smb");
@@ -161,9 +163,17 @@ test(
     renameSync(join(at, "new"), join(at, "d/moved"));
     appendFileSync(join(at, "a"), "more\n");
     unlinkSync(join(at, "d/b"));
+    // What is changed beside the server shows through the mount, though the
+    // Mac holds a lease on the file it has open.
+    const held = openSync(join(at, "d/moved"), "r");
+    assert.equal(readFileSync(held, "utf8"), "made\n");
+    writeFileSync(join(l.work, "d/moved"), "made beside\n");
+    await new Promise((done) => setTimeout(done, 3000));
+    assert.equal(readFileSync(join(at, "d/moved"), "utf8"), "made beside\n");
+    closeSync(held);
     l.ok("unmount", at);
     assert.ok(!mountTable().includes(` on ${at} `), "still mounted");
-    assert.equal(readFileSync(join(l.work, "d/moved"), "utf8"), "made\n");
+    assert.equal(readFileSync(join(l.work, "d/moved"), "utf8"), "made beside\n");
     assert.equal(readFileSync(join(l.work, "a"), "utf8"), "hello\nmore\n");
     assert.ok(!existsSync(join(l.work, "d/b")));
   },

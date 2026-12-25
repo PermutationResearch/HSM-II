@@ -180,7 +180,7 @@ priv fn Stage.keep(p: Stage, name: str) needs { Machine } fails { std.sys.IoErro
 
 /// Shows the fault of an issue with a test, mends it, and leaves what could be
 /// posted. Posts nothing itself.
-pub fn issue(c: Case) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+pub fn issue(c: Case) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed, std.sys.IoError } {
     if !c.second.is_empty() { let _ = second_of(c.second)? }
     let think = think_word(c.think)?
     let heads = heads_in(c.template)?
@@ -212,7 +212,7 @@ pub fn issue(c: Case) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std
 
 /// Goes on with a run for an issue that was cut off, wherever that was, and if
 /// named with another engine, model or server.
-pub fn issue_again(name: str, limits: Limits, engine: Option<Engine>, model: str, url: str, me: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+pub fn issue_again(name: str, limits: Limits, engine: Option<Engine>, model: str, url: str, me: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed, std.sys.IoError } {
     if name.contains("/") { fail Failed { why: "give the name of a run, not a path" } }
     let text = std.sys.Fs.read_text(std.path.join(desk_of(name), "issue.json")) ?? fail Failed { why: "there is no run $name for an issue to go on with" }
     let p = std.json.decode<Stage>(text) ?? fail Failed { why: "the record of $name is not understood" }
@@ -226,7 +226,7 @@ pub fn issue_again(name: str, limits: Limits, engine: Option<Engine>, model: str
     p.go(name, true, limits.budget, std.sys.Clock.wall().ns + limits.minutes.to_i64() * 60_000_000_000, me)?
 }
 
-priv fn Stage.go(given: Stage, name: str, again: bool, budget: f64, until: i64, me: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+priv fn Stage.go(given: Stage, name: str, again: bool, budget: f64, until: i64, me: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed, std.sys.IoError } {
     let p = given.clone()
     let number = p.draft.number
     let root = p.draft.root.clone()

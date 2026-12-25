@@ -1,0 +1,40 @@
+namespace agent
+
+// omp's `/modelpreset`: the models of the roles under one name, to keep and to
+// go back to.
+
+/// `/modelpreset`, `/modelpreset save NAME`, `/modelpreset [switch] NAME`.
+pub fn Talk.start_preset(mut t: Talk, rest: str, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    let words = std.text.split(std.text.trim(rest), " ")
+    let set = settings(t.kept.root, "")?
+    if words[0].is_empty() {
+        let names = names_in(set.value("modelPresets", "modelPresets") ?? std.json.Value.Null)
+        v.say("${DIM}presets: ${if names.is_empty() { "none; `/modelpreset save NAME` keeps these models" } else { plain(std.text.join(names, ", ")) }}$OFF\n")?
+        return
+    }
+    let name = words[words.len() - 1].clone()
+    if words.len() > 2 || words.len() == 2 && !one_of(["save", "switch"], words[0]) || name.contains(".") { fail Failed { why: "it is /modelpreset save NAME, or /modelpreset NAME" } }
+    if words.len() == 2 && words[0] == "save" {
+        let roles: Vec<str> = ["\"default\":${std.json.encode(t.kept.model)}"]
+        for role in ["smol", "slow", "plan", "advisor", "commit", "vision", "tiny"] {
+            let model = t.set.role(role)
+            if !model.is_empty() { roles.push("${std.json.encode(role)}:${std.json.encode(model)}") }
+        }
+        let think: str = if t.kept.think.is_empty() { "" } else { ",\"defaultThinkingLevel\":${std.json.encode(t.kept.think)}" }
+        try { configure("modelPresets.$name", "{\"modelRoles\":{${std.text.join(roles, ",")}}$think}", false)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "the preset was not saved: ${kind.message()}" }, Failed { why } => fail Failed { why } }
+        v.say("${DIM}saved as ${plain(name)}$OFF\n")?
+        return
+    }
+    let preset = set.value("modelPresets", name) ?? fail Failed { why: "there is no model preset $name" }
+    t.set = t.set.with("modelPreset", "modelPreset", name)
+    let model = text_at(dig(preset, ["modelRoles"]), "default")
+    if !model.is_empty() {
+        let named = t.model_named(model)?
+        t.kept.model = named.clone()
+        t.mind.model = named
+    }
+    let think = text_at(preset, "defaultThinkingLevel")
+    if !think.is_empty() { t.kept.think = think.clone() }
+    t.settle()?
+    v.say("${DIM}preset ${plain(name)}: ${plain(t.kept.model)}$OFF\n")?
+}

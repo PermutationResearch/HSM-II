@@ -30,7 +30,7 @@ pub fn Mind.sealed_summary(m: Mind, head: [str], how: str, mut v: View) -> Optio
 }
 
 /// OpenAI takes no instructions for this.
-priv fn Mind.seals(m: Mind, c: Choice, how: str) -> bool { c.place.compacts() && !(old_claude(c.model) && c.place.tongue is .Claude) && !(c.place.tongue is .Replies && !how.is_empty()) }
+pub fn Mind.seals(m: Mind, c: Choice, how: str) -> bool { c.place.compacts() && !(old_claude(c.model) && c.place.tongue is .Claude) && !(c.place.tongue is .Replies && !how.is_empty()) }
 
 /// How long one of these may take: `retry.first_event_seconds` if set.
 priv fn Mind.seal_seconds(m: Mind) -> u64 { if m.how.retry.first_seconds > 0 { m.how.retry.first_seconds } else { 600 } }
@@ -140,7 +140,7 @@ pub fn Mind.look_ahead(m: Mind, messages: [str]) needs { Machine } fails { Faile
     let cut = cut_at(messages, m.kept_of_last(messages))
     if cut < 3 { return }
     let head: Vec<str> = [x.clone() for x in messages[0..cut]]
-    let _ = shorten(mut head)
+    let _ = shorten(mut head, m.room)
     let key = c.place.keys()?[0]
     let request = m.seal_request(c, head, "")?
     let out = std.path.join(m.desk, "ahead.out")

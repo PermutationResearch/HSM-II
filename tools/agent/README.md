@@ -376,7 +376,10 @@ ends: a password prompt, an editor, a program that asks. Ctrl-] stops it. What y
 type is not kept, but the model sees what the program prints.
 
 `agent ssh add HOST` lets the model run commands there with your own `ssh`. The
-limits of this computer do not hold on that one.
+limits of this computer do not hold on that one. omp's `ssh add NAME --host
+ADDRESS --user --port --key --desc` and `ssh list --json` work too; hosts are
+kept in your own settings only, never in a project's (`--scope project` is
+refused).
 
 The MCP servers a project names (`.mcp.json`, and the files of Cursor, VS Code,
 OpenCode and Codex) start only after you have seen them and said yes, and you are
@@ -743,7 +746,8 @@ names it. With `bank` and `hindsight` the model has the tools `recall`, `retain`
 is kept. Known secrets are taken out first, but not every secret can be known.
 
 - `bank.scope` is `project`, `all` or `both`; `bank.embed` is a model such as
-  `ollama/nomic-embed-text`. `bank.ties`, `bank.voices`, `bank.judge` and `bank.cache`
+  `ollama/nomic-embed-text`, or `bank.embed_variant` `en` or `multilingual` for
+  `BAAI/bge-base-en-v1.5` or `intfloat/multilingual-e5-large` at a local Ollama. `bank.ties`, `bank.voices`, `bank.judge` and `bank.cache`
   turn on more ways to search.
 - `hindsight.bank_prefix`, `retain_context` and `retain_mission` shape the bank and
   what is told it; `auto_seed` makes missing mental models as a chat opens,
@@ -1053,7 +1057,7 @@ Both also have omp's `RpcClient` names (`setModel` or `set_model`, `getState`,
 `compact`, `switchSession` and so on). The wire beneath is our own; a program
 written for omp uses `--mode rpc`, below.
 
-Beneath them is `agent chat --json`. It takes `{"say": "..."}` a line and prints
+Beneath them is our own protocol, `agent chat --json` (or `--mode json`). It takes `{"say": "..."}` a line and prints
 events: `text`, `thought`, `tool`, `result`, `note`, `question`, `done`. While it
 works, `{"steer": "..."}` and `{"stop": true}` count, and `{"id": ID, "answer":
 "y"}` answers a question. With an `id`, these are answered by a `reply` with the
@@ -1113,6 +1117,10 @@ the Agent Client Protocol: `copilot` (`copilot --acp --stdio`), `cursor`
 is one its maker documents, except Cursor's, seen only in a search; none was
 tried with a real account. Which folders are each program's own is our guess.
 
+`ask` and `run` take these engines too, and `ask --schema` holds their answer to
+the schema. In a run nobody is there to ask, so what the program asks leave for
+is given: it works in the copy, in the cage, with the network it needs.
+
 The program has its own loop, tools and model. It runs in our cage: it may write
 in the chat's folder and in its own settings folder, and cannot read `~/.ssh`,
 `~/.aws` or the keychain. It has to reach its service, so the commands it runs
@@ -1138,12 +1146,18 @@ In your own settings: `modelRoles.default`, `plan`, `smol` (titles) and
 ## omp's flags
 
 `chat` also takes `--thinking`, `--provider` with `--model`, `--continue` (`-c`),
-`--resume`/`--session`/`-r` (a number, a name, or six or more letters of one),
+`--resume`/`--session`/`-r` (a number, a name, the start of a name or of the id,
+the path of a chat's folder or its `turns.jsonl`; with nothing after it, the list
+to choose from),
 `--session-id`, `--session-dir`, `--no-session`, `--cwd`, `--add-dir`,
 `--max-time`, `--max-cost`, `--warn-cost`, `--approval-mode`, `--auto-approve`,
 `--mode` (`text`, `json`, `rpc`, `rpc-ui`, `acp`), `--no-ui`, `--export`,
 `--restore`, `--profile`, `--output-schema`.
-For one run: `--config FILE` (JSON settings over yours), `--api-key` (only for
+`--advisor` with nothing after it turns the advisor on; `--tools` also takes
+omp's `grep`, `generate_image` and `tts`. `config list` and `config get` take
+`--config FILE` too, and `config init-xdg` makes the folders of `agent` under the
+XDG data, state and cache homes.
+For one run: `--config FILE` (YAML or JSON settings over yours), `--api-key` (only for
 the provider named), `--service-tier`, `--prompt-cache-key`,
 `--system-prompt`, `--system-prompt-template` (`{root}`, `{folder}`, `{system}`,
 `{home}`), `--append-system-prompt`, `--no-tools`, `--tools`, `--no-lsp`,
@@ -1162,6 +1176,18 @@ you can read it; `auth export -` hands them to another program, and the screen
 shows them only with `--show`. In a chat,
 `/name`, `/reload`, `/sitrep [what]` and `/ultrafast`; a command file of your own
 with `side: true` is asked beside the talk.
+
+## The Git screen
+
+`agent git [REVISION] [-C DIR]` shows a repository's changes on the whole screen:
+the difference on the left, the files at the side (`t` groups them by folder),
+and a field to commit from. With a revision it shows that commit only. Space
+stages or unstages a file or folder; in the difference (Tab) `s` and `u` take the
+change at the cursor, the hunk in the hunk view (`v`, or `1` to `4`), or the lines
+marked with Shift-Up and Shift-Down. `x` twice discards them, Delete twice a file.
+`c` writes the message; Enter on an empty one has the model of
+`modelRoles.commit` write it, Enter again commits, and stages everything first if
+nothing is staged. `?` lists all keys; the mouse works on the files and buttons.
 
 ## Browser
 
@@ -1738,6 +1764,13 @@ a cheaper one.
   with no visible answer go on, once.
 - `plan.autosave` keeps each plan that is carried out in `.agent/plans`, or in
   `plan.autosave_dir`.
+- `extendedContext` takes the long window of models that charge more past a
+  point (Haiku 5.5, GPT-5.4 and 5.5, Gemini 2.5 and 3 Pro); off, the chat is
+  summed up before that point. `/extended-context on|off` is for one chat.
+- `digest.write_lease_seconds` and `heartbeat_seconds`: one program at a time
+  writes a project's digest, and one that hangs loses its turn.
+- The todo list stands under the input; once nothing is left it goes after
+  `tasks.todoClearDelay` seconds (60; below 0 never).
 - `loop.mode` says what happens between the rounds of `/loop`: `prompt` (the
   question only), `compact` or `reset`.
 - `title.generator` (`fork` or `tiny`) names chats as `chat.titles` does;
@@ -1876,5 +1909,5 @@ gist instead. Unset, `sessions share` makes a plain gist after you have read it.
 | Setting                       | What it does                                                                                                                                                 |
 | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `auth.encrypt`                | Seals the keys of the file store (Linux without a keychain) under a master key that `secret-tool` holds. `OMP_AUTH_ENCRYPT=1` or `0` says it for one run.    |
-| `telemetry.otlpExportEnabled` | On unless `false`, and sends nothing unless `OTEL_EXPORTER_OTLP_ENDPOINT` is set: one span for each answered question, with the model and the cost, no text. |
+| `telemetry.otlpExportEnabled` | On unless `false`, and sends nothing unless `OTEL_EXPORTER_OTLP_ENDPOINT` is set: one span, two metrics and a log record for each answered question, with the model and the cost, no text. |
 | `vault.enabled`               | `read` and `write` take `vault://NAME/path` for a note of an Obsidian vault, found with the `obsidian` program.                                              |
