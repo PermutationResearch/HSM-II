@@ -30,6 +30,9 @@ last of these changes and `U` makes it again, for as long as `look` stays open.
 
 `look FILE:LINE` opens the file at that line.
 
+Opened by Blood Terminal with no folder, the first list follows the folder of the
+pane you work in; `P` pins it.
+
 In a folder, files that Git sees as changed say so. `N` makes a folder, `r`
 renames or moves, `o` sorts by name, newest or largest, `f` finds a file by
 letters of its path, and `F` searches the lines under the folder (`PATTERN --
