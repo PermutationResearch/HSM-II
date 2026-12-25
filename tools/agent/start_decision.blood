@@ -20,18 +20,24 @@ pub fn start_holds_ask(claim: str) -> str {
     "{\"holds\":{\"type\":\"noul\",\"instructions\":${std.json.encode("Is this claim true of the screen? $claim")}}}"
 }
 
+/// Where each maker's own documentation says to post; `base` is what the person
+/// set instead.
+pub fn start_decision_at(maker: str, base: str) -> str {
+    let own = if !base.is_empty() { base.clone() } else { match maker { "typesafe" => "https://api.typesafe.ai", "liquid" => "https://api.liquid.ai", _ => "https://console.nace.ai" } }
+    "$own${if maker == "liquid" { "/decisions" } else { "" }}/v1/systemone"
+}
+
 /// Asks the decision model `named` the `questions` about `state`.
 pub fn start_decided(named: str, state: str, questions: str) -> str needs { Machine } fails { Failed } {
     let cut = std.text.find(named, "/") ?? fail Failed { why: "name the judge as maker/model" }
     let maker = named[0..cut].clone()
     let upper = match maker { "typesafe" => "TYPESAFE", "liquid" => "LIQUID", _ => "NACE" }
-    let base = env_key(["${upper}_BASE_URL"])
-    if base.is_empty() && maker == "typesafe" { base = "https://api.typesafe.ai" }
-    if base.is_empty() { fail Failed { why: "set ${upper}_BASE_URL to the address of $maker" } }
+    let address = start_decision_at(maker, env_key(["${upper}_BASE_URL"]))
     let key = env_key(["${upper}_API_KEY"])
+    if key.is_empty() && !on_this_mac(address) { fail Failed { why: "no key for $maker's decision models: set ${upper}_API_KEY" } }
     let signs = if key.is_empty() { "" } else { head("Authorization", "Bearer $key")? }
     let body = "{\"model\":${std.json.encode(named[cut + 1..named.len()])},\"state\":${std.json.encode(clip(state, 24_000))},\"questions\":$questions}"
-    let got = far_json("$base/v1/systemone", "POST", body, signs, 30)?
+    let got = far_json(address, "POST", body, signs, 30)?
     if !(dig(got, ["answers", "holds", "noul"]) is .Null) {
         let p = dig(got, ["answers", "holds", "noul"]).as_f64() ?? 0.0
         return "{\"holds\":${p >= 0.5},\"reason\":\"probability ${std.text.fmt_f64_fixed(p, 2)}\"}"
