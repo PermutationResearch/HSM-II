@@ -431,7 +431,7 @@ priv fn Draft.push(d: Draft, name: str, title: str, files: Vec<str>) needs { Mac
     // A second try after a refused push finds it committed.
     let standing = host(["git", "status", "--porcelain", "--untracked-files=no"], d.root)?
     if !standing.is_empty() { let _ = host(commit, d.root)? }
-    let _ = checkout(["apply", name.clone(), "--branch", d.branch.clone()])?
+    let _ = checkout(["apply", name.clone(), "--branch", d.branch.clone(), "--atomic"])?
     std.sys.Stdio.eprintln("pushing ${d.branch}...")
     let _ = host(["git", "push", "-q", "origin", "refs/heads/${d.branch}:refs/heads/${d.branch}"], d.source)?
 }
