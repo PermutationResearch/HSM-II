@@ -130,8 +130,7 @@ priv fn kind_of(w: Wish, me: str) -> Kind needs { Stay, std.sys.Tty } fails { Re
     if w.mem_target > 0u64 { fail Refused { why: "a copy gives back memory as its snapshot did" } }
     if w.net && k.mac.is_empty() { fail Refused { why: "the snapshot was made without --net" } }
     for i in 0..k.remote.len() {
-        if k.remote[i].mode == "overlay" { fail Refused { why: "a machine with an overlay bucket cannot be copied: what it wrote there is kept by it alone" } }
-        if k.remote[i].volume.is_empty() && !w.rw { k.remote[i].mode = "ro" }
+        if k.remote[i].volume.is_empty() && !w.rw && k.remote[i].mode == "writeback" { k.remote[i].mode = "ro" }
     }
     // Leave to write is not copied: whoever makes the copy has to give it.
     // A volume is there to be written to.

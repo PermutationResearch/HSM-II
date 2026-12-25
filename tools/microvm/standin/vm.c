@@ -120,6 +120,13 @@ int mv_start(const uint8_t *kernel, size_t kernel_n, const uint8_t *initrd, size
     if (first) _exit(waitpid(first, 0, 0) < 0);
     mount(0, "/", 0, MS_REC | MS_PRIVATE, 0);
     mount("proc", "/proc", "proc", 0, 0);
+    // What a guest keeps on its disk for itself is each machine's own.
+    char layers[PATH_MAX];
+    if (disk_n && snprintf(layers, sizeof layers, "%.*s.var", (int)disk_n, (const char *)disk) > 0) {
+      mkdir(layers, 0700);
+      mkdir("/var/lib/microvm", 0700);
+      mount(layers, "/var/lib/microvm", 0, MS_BIND, 0);
+    }
     execl(program, program, !kernel_n ? "service" : mac_n ? "net" : "", (char *)0);
     _exit(127);
   }

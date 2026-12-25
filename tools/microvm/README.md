@@ -123,17 +123,24 @@ others write is seen within a second or so. A written file is sent when it is
 closed or flushed, whole, as a store has no other way; the first write fetches
 it first. It is not a disk:
 
-- there are no links, devices, owners, modes or times of your own to set;
-- a renamed file is copied by the store itself; a folder cannot be renamed
-  (`mv` then copies it, file by file);
+- a mode, an owner and a time are kept as metadata of the object, as s3fs and
+  vibemon keep them; what has none shows 644 (folders 755), where vibemon shows
+  666 to all;
+- there are no links or devices;
+- a renamed file is copied by the store itself, and a folder key by key, up to
+  10,000 keys (past that `mv` copies it); it is not done at one stroke;
 - if two write one file, the later send wins;
 - what a program had written and not closed when the machine stopped is sent
   then, as far as it got.
 
+A `ro` mount shows 444 (folders 555) and reads no metadata. An `overlay` mount
+is the guest's own overlayfs over a read-only one, as vibemon's: all may write,
+links and renames work, and what is written is on the machine's disk, so it
+goes with a fork or a copy and ends with the machine.
+
 A paused machine's mounts are made anew when it goes on, so a program that had a
-file open there has to open it again. A machine with an `overlay` bucket cannot
-be forked or copied from its snapshot; a copy of a `writeback` one may write
-only with `--rw`. A volume's files asked for through the API are fetched at each
+file open there has to open it again. A copy of a `writeback` one may write only
+with `--rw`. A volume's files asked for through the API are fetched at each
 request and a change is sent at once.
 
 ## Machines that stay

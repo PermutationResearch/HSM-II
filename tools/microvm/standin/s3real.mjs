@@ -4,7 +4,15 @@
 import assert from "node:assert/strict";
 import { execSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, openSync, readdirSync, readFileSync, statSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { Sandbox } from "e2b";
 import { api, done, pause, step } from "./steps.mjs";
 
@@ -161,6 +169,110 @@ await step(
     assert.deepEqual([mode, uid], ["600", "1234"]);
     assert.ok(Number(when) > 1_700_000_000, when);
     await second.kill();
+  },
+  120_000,
+);
+
+const mounted = async (mode, folder) => {
+  const made = await api("POST", "/sandboxes", undefined, {
+    templateID: "base",
+    timeout: 120,
+    vmonS3Mounts: [
+      {
+        path: "/mnt/set",
+        uri: `s3://bucket/${folder}`,
+        endpoint: at,
+        region: "us-east-1",
+        mode,
+        credentials: keys,
+      },
+    ],
+  });
+  assert.equal(made.status, 201, made.text);
+  const box = await Sandbox.connect(made.json.sandboxID);
+  // Both what was printed and how it ended.
+  const sh = async (words) => {
+    try {
+      return (await box.commands.run(words, { user: "root", timeoutMs: 60_000 })).stdout;
+    } catch (e) {
+      if (e.stderr === undefined) throw e;
+      return `failed: ${e.stderr}`;
+    }
+  };
+  return { box, sh };
+};
+const listed = () =>
+  execSync(`cd ${root}/bucket/tree && find . -mindepth 1 | LC_ALL=C sort`, { encoding: "utf8" });
+
+await step(
+  "a folder of a bucket is renamed key by key, and a writeback mount has no links",
+  async () => {
+    mkdirSync(`${root}/bucket/tree/old/deep`, { recursive: true });
+    writeFileSync(`${root}/bucket/tree/old/one`, "1");
+    writeFileSync(`${root}/bucket/tree/old/deep/two`, "2");
+    mkdirSync(`${root}/bucket/tree/taken`);
+    writeFileSync(`${root}/bucket/tree/taken/in`, "x");
+    const { box, sh } = await mounted("writeback", "tree");
+    // A rename itself, not mv's way round it by copying.
+    const rename = (from, to) =>
+      sh(`python3 -c 'import os; os.rename("/mnt/set/${from}", "/mnt/set/${to}")'`);
+    await sh("chmod 640 /mnt/set/old/one");
+    assert.match(await rename("old", "taken"), /Directory not empty/);
+    assert.equal(await rename("old", "new"), "");
+    assert.equal(listed(), "./new\n./new/deep\n./new/deep/two\n./new/one\n./taken\n./taken/in\n");
+    assert.equal(await sh("cat /mnt/set/new/deep/two; stat -c %a /mnt/set/new/one"), "2640\n");
+    // What is below follows it, for a program that is in there too.
+    assert.equal(await sh("cd /mnt/set/new/deep && mv /mnt/set/new /mnt/set/last && cat two"), "2");
+    assert.match(await sh("ln -s one /mnt/set/soft"), /Operation not permitted/);
+    assert.match(await sh("ln /mnt/set/last/one /mnt/set/hard"), /Operation not permitted/);
+    // "Do not replace" leaves both, and moves to a free name.
+    const noReplace = (from, to) =>
+      sh(
+        `python3 -c 'import ctypes, os; c = ctypes.CDLL(None, use_errno=True); r = c.renameat2(-100, b"/mnt/set/${from}", -100, b"/mnt/set/${to}", 1); print(r and os.strerror(ctypes.get_errno()))'`,
+      );
+    assert.equal(await noReplace("last/one", "taken/in"), "File exists\n");
+    assert.equal(await noReplace("last/one", "free"), "0\n");
+    assert.equal(readFileSync(`${root}/bucket/tree/taken/in`, "utf8"), "x");
+    assert.equal(readFileSync(`${root}/bucket/tree/free`, "utf8"), "1");
+    await box.kill();
+  },
+  120_000,
+);
+
+await step(
+  "a mount that does not write shows vibemon's modes",
+  async () => {
+    const { box, sh } = await mounted("ro", "tree");
+    assert.equal(
+      await sh("stat -c %a /mnt/set /mnt/set/taken /mnt/set/taken/in"),
+      "555\n555\n444\n",
+    );
+    assert.match(await sh("touch /mnt/set/no"), /Read-only file system/);
+    await box.kill();
+  },
+  120_000,
+);
+
+await step(
+  "an overlay takes links, renames and removals, which stay in the machine",
+  async () => {
+    const before = listed();
+    const { box, sh } = await mounted("overlay", "tree");
+    assert.equal(await sh("stat -c '%a %u' /mnt/set /mnt/set/taken/in"), "777 0\n666 0\n");
+    await sh("cd /mnt/set && ln -s taken/in soft && ln taken/in hard && printf y >>hard");
+    assert.equal(await sh("cd /mnt/set && cat soft && readlink soft"), "xytaken/in\n");
+    await sh("cd /mnt/set && mv taken moved && rm free && mkdir more && echo z >more/z");
+    const now = "cd /mnt/set && find . -mindepth 1 | LC_ALL=C sort && cat hard";
+    const want =
+      "./hard\n./last\n./last/deep\n./last/deep/two\n./more\n./more/z\n./moved\n./moved/in\n./soft\nxy";
+    assert.equal(await sh(now), want);
+    assert.equal(listed(), before);
+    // The layer is on the machine's disk, and is there after a pause.
+    await box.pause();
+    await box.connect();
+    assert.equal(await sh(now), want);
+    assert.equal(listed(), before);
+    await box.kill();
   },
   120_000,
 );

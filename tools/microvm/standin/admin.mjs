@@ -2415,10 +2415,7 @@ await step(
     assert.match(await store.run("images"), /shared-one/);
     // Half a pair of keys is a mistake, not a reason to look elsewhere.
     await assert.rejects(publish({ AWS_ACCESS_KEY_ID: "ASIAFAKE" }), /set together/);
-    await assert.rejects(
-      publish({ AWS_EC2_METADATA_DISABLED: "true" }),
-      /metadata is turned off/,
-    );
+    await assert.rejects(publish({ AWS_EC2_METADATA_DISABLED: "true" }), /metadata is turned off/);
     // Keys are not asked of another machine without TLS.
     await assert.rejects(
       publish({ AWS_CONTAINER_CREDENTIALS_FULL_URI: "http://192.0.2.1/keys" }),
@@ -2456,12 +2453,16 @@ await step(
         })
       ).stdout;
     const got = () => store.seen.filter((s) => s.includes("/big"));
-    // Nothing of a file is fetched before it is read, and then only what is.
+    // Nothing of a file is fetched before it is read, and then only what is. A
+    // mount that writes asks for its mode and owner, which fetches none of it.
     assert.equal(
       await run("stat -c %s /data/big; ls /data"),
       `${big.length}\nbig\nfrom\nmade.txt\n`,
     );
-    assert.deepEqual(got(), []);
+    assert.deepEqual(
+      got().filter((s) => !s.startsWith("HEAD ")),
+      [],
+    );
     const hash = createHash("sha256")
       .update(big.subarray(5 << 20, (5 << 20) + 4096))
       .digest("hex");

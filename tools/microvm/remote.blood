@@ -9,8 +9,8 @@ namespace microvm
 pub struct RemoteMount {
     pub store: str
     pub at: str
-    /// "ro"; "writeback", which sends what is written; or "overlay", which keeps
-    /// it for this machine alone.
+    /// "ro"; "writeback", which sends what is written; or "overlay", for which
+    /// the machine keeps what it writes in a layer of its own over the mount.
     pub mode: str = "ro"
     /// The name of the volume this is, if it is one.
     pub volume: str = ""
@@ -27,27 +27,20 @@ pub struct RemoteMount {
 /// How long a listing is believed, and how much is fetched at once.
 priv const LISTED_FOR: i64 = 1_000_000_000i64
 priv const BLOCK: u64 = 4_194_304u64
-
-/// What differs from the store: files that were written, by the place of their
-/// copy here; and in an overlay, what was removed and the folders that were made.
-@derive(std.Json)
-priv struct Layer {
-    files: std.Map<str, str> = std.Map.new()
-    /// Modes, owners and times that the store does not have yet; in an overlay,
-    /// all that were set.
-    attrs: std.Map<str, Attrs> = std.Map.new()
-    gone: std.Map<str, bool> = std.Map.new()
-    folders: std.Map<str, bool> = std.Map.new()
-    next: u64 = 0u64
-}
+/// The most objects of a folder that is renamed, vibemon's number.
+priv const MOST_MOVED: u64 = 10_000u64
 
 priv struct Live {
     st: Store
     mode: str
     /// Where the copies of written files are.
-    keep: str
     work: str
-    layer: Layer = Layer {}
+    /// Files that were written, by the place of their copy here.
+    files: std.Map<str, str> = std.Map.new()
+    /// Modes, owners and times that the store does not have yet.
+    attrs: std.Map<str, Attrs> = std.Map.new()
+    /// The number of the last copy.
+    next: u64 = 0u64
     /// Written and not yet sent.
     dirty: std.Map<str, bool> = std.Map.new()
     /// The last folder that was listed, and when.
@@ -77,7 +70,7 @@ priv fn name_of_path(path: str) -> str {
     path[i + 1u64..path.len()].clone()
 }
 
-/// What is in a folder: the store's, with what differs from it.
+/// What is in a folder: the store's, with what was written and not yet sent.
 priv fn holds(mut l: Live, folder: str) -> Vec<StoreItem> needs { Stay } fails { Refused, std.sys.IoError } {
     let now = std.sys.Clock.wall().ns
     if l.listed_at == 0i64 || l.listed_in != folder || now - l.listed_at > LISTED_FOR {
@@ -88,22 +81,16 @@ priv fn holds(mut l: Live, folder: str) -> Vec<StoreItem> needs { Stay } fails {
     }
     let out: Vec<StoreItem> = []
     let seen: std.Map<str, bool> = std.Map.new()
-    for k in l.layer.files.keys_view() {
+    for k in l.files.keys_view() {
         if folder_of(k) != folder { continue }
-        let file = l.layer.files.get_cloned(k) ?? continue
+        let file = l.files.get_cloned(k) ?? continue
         let s = std.sys.Fs.stat(file)?
         seen.insert(name_of_path(k), true)
         out.push(StoreItem { name: name_of_path(k), size: s.len, mtime: (s.modified.ns / 1_000_000_000).to_u64() })
     }
-    for k in l.layer.folders.keys_view() {
-        if folder_of(k) != folder || seen.contains(name_of_path(k)) { continue }
-        seen.insert(name_of_path(k), true)
-        out.push(StoreItem { name: name_of_path(k), folder: true })
-    }
     for i in l.listed {
         // A folder's own marker, and names that no folder can have.
         if i.name.is_empty() || i.name == "." || i.name == ".." || seen.contains(i.name) { continue }
-        if l.layer.gone.contains(if folder.is_empty() { i.name.clone() } else { "$folder/${i.name}" }) { continue }
         seen.insert(i.name.clone(), true)
         out.push(StoreItem { name: i.name.clone(), folder: i.folder, size: i.size, mtime: i.mtime, tag: i.tag.clone() })
     }
@@ -120,15 +107,18 @@ priv fn find_item(mut l: Live, path: str) -> Option<StoreItem> needs { Stay } fa
 priv fn copy_of_attrs(a: Attrs) -> Attrs { Attrs { mode: a.mode, uid: a.uid, gid: a.gid, mtime: a.mtime } }
 
 /// The mode, owner and time of what is at `path`, where they are known. A
-/// read-only mount asks for none, as vibemon's does not.
+/// mount that does not write asks the store for none and shows vibemon's: all
+/// may read, and under an overlay all may write, to the machine's own layer.
 priv fn attrs_of(mut l: Live, path: str, folder: bool) -> Attrs needs { Stay } fails { Refused, std.sys.IoError } {
-    if l.layer.attrs.get_cloned(path) is .Some(a) { return copy_of_attrs(a) }
-    if l.mode == "ro" || path.is_empty() { return Attrs {} }
+    if l.mode == "ro" { return Attrs { mode: .Some(if folder { 365u32 } else { 292u32 }) } }
+    if l.mode == "overlay" { return Attrs { mode: .Some(if folder { 511u32 } else { 438u32 }), uid: .Some(0u32), gid: .Some(0u32) } }
+    if l.attrs.get_cloned(path) is .Some(a) { return copy_of_attrs(a) }
+    if path.is_empty() { return Attrs {} }
     let key = if folder { "$path/" } else { path.clone() }
     if !l.headed.contains(key) { l.headed.insert(key.clone(), head_attrs(l.st, key, l.work)?) }
     let a = copy_of_attrs(l.headed.get_cloned(key) ?? Attrs {})
     // What has a copy here has the copy's time, unless one was set.
-    if l.layer.files.contains(path) { a.mtime = .None }
+    if l.files.contains(path) { a.mtime = .None }
     a
 }
 
@@ -143,13 +133,13 @@ priv fn set_of(mut l: Live, path: str, data: [u8]) -> GuestAnswer needs { Stay }
     if (valid & 2u64) != 0u64 { a.uid = .Some(number(data[8u64..12u64]).to_u32()) }
     if (valid & 4u64) != 0u64 { a.gid = .Some(number(data[12u64..16u64]).to_u32()) }
     if (valid & 256u64) != 0u64 { a.mtime = .Some((std.sys.Clock.wall().ns / 1_000_000_000).to_u64()) } else if (valid & 32u64) != 0u64 { a.mtime = .Some(number(data[16u64..24u64])) }
-    if l.mode == "writeback" && !l.dirty.contains(path) {
+    if !l.dirty.contains(path) {
         if a.mtime is .None { a.mtime = .Some(item.mtime) }
         // The store keeps them with the object: a folder's is its marker.
         if item.folder { mark_folder(mut l, path, a)? } else { set_attrs(l.st, path, item.size, a, l.work)? }
         l.listed_at = 0i64
     } else {
-        l.layer.attrs.insert(path.clone(), a)
+        l.attrs.insert(path.clone(), a)
     }
     GuestAnswer {}
 }
@@ -162,8 +152,8 @@ priv fn made_with(data: [u8]) -> Attrs {
 
 /// A new file of our own to keep what is written in.
 priv fn new_copy(mut l: Live) -> str needs { Stay } {
-    l.layer.next += 1u64
-    let file = std.path.join(l.keep, "f${l.layer.next}")
+    l.next += 1u64
+    let file = std.path.join(l.work, "f${l.next}")
     let _ = try std.sys.Fs.remove(file)
     make_file(file)
     file
@@ -172,51 +162,55 @@ priv fn new_copy(mut l: Live) -> str needs { Stay } {
 /// The copy of a file that is about to be written to, fetched first unless it is
 /// to be emptied. None when there is no such file.
 priv fn staged(mut l: Live, path: str, empty: bool) -> Option<str> needs { Stay } fails { Refused, std.sys.IoError } {
-    if l.layer.files.get_cloned(path) is .Some(f) { return .Some(f) }
+    if l.files.get_cloned(path) is .Some(f) { return .Some(f) }
     let item = find_item(mut l, path)? ?? return .None
     if item.folder { return .None }
     let file = new_copy(mut l)
     if !empty && !fetch_object(l.st, path, file, l.work)? { return .None }
-    l.layer.files.insert(path.clone(), file.clone())
+    l.files.insert(path.clone(), file.clone())
     .Some(file)
 }
 
 /// Sends a written file to the store.
 priv fn send_file_of(mut l: Live, path: str) needs { Stay } fails { Refused, std.sys.IoError } {
-    if l.mode != "writeback" || !l.dirty.contains(path) { return }
-    let file = l.layer.files.get_cloned(path) ?? return
+    if !l.dirty.contains(path) { return }
+    let file = l.files.get_cloned(path) ?? return
     let a = attrs_of(mut l, path, false)?
     if a.mtime is .None { a.mtime = .Some((std.sys.Fs.stat(file)?.modified.ns / 1_000_000_000).to_u64()) }
     put_object_with(l.st, path, file, meta_headers(a, false), l.work)?
     let _ = l.dirty.remove(path)
-    let _ = l.layer.attrs.remove(path)
+    let _ = l.attrs.remove(path)
     l.listed_at = 0i64
     l.block_of = ""
 }
 
 /// Forgets the copy of a file that the store has as it is.
 priv fn drop_copy(mut l: Live, path: str) needs { Stay } {
-    if l.mode != "writeback" || l.dirty.contains(path) { return }
-    if l.layer.files.remove(path) is .Some(file) { let _ = try std.sys.Fs.remove(file) }
+    if l.dirty.contains(path) { return }
+    if l.files.remove(path) is .Some(file) { let _ = try std.sys.Fs.remove(file) }
     l.listed_at = 0i64
 }
 
-/// Takes a file away. A folder that had nothing else stays, by an object that
-/// stands for it, as an empty one would.
-priv fn take_away(mut l: Live, path: str) needs { Stay } fails { Refused, std.sys.IoError } {
+/// A folder that had nothing else stays, by an object that stands for it, as
+/// an empty one would.
+priv fn keep_parent(mut l: Live, path: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    let folder = folder_of(path)
+    if !folder.is_empty() && holds(mut l, folder)?.is_empty() { mark_folder(mut l, folder, attrs_of(mut l, folder, true)?)? }
+}
+
+/// Forgets what is kept here of a file that is gone.
+priv fn let_go(mut l: Live, path: str) {
     let _ = l.dirty.remove(path)
-    let _ = l.layer.files.remove(path)
-    let _ = l.layer.attrs.remove(path)
+    let _ = l.files.remove(path)
+    let _ = l.attrs.remove(path)
     l.listed_at = 0i64
     l.block_of = ""
-    let folder = folder_of(path)
-    if l.mode == "writeback" {
-        delete_object(l.st, path, l.work)?
-        if !folder.is_empty() && holds(mut l, folder)?.is_empty() { mark_folder(mut l, folder, attrs_of(mut l, folder, true)?)? }
-    } else {
-        l.layer.gone.insert(path.clone(), true)
-        if !folder.is_empty() { l.layer.folders.insert(folder.clone(), true) }
-    }
+}
+
+priv fn take_away(mut l: Live, path: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    let_go(mut l, path)
+    delete_object(l.st, path, l.work)?
+    keep_parent(mut l, path)?
 }
 
 priv fn mark_folder(mut l: Live, path: str, a: Attrs) needs { Stay } fails { Refused, std.sys.IoError } {
@@ -256,7 +250,7 @@ priv fn read_of(mut l: Live, path: str, at: u64, n: u64) -> GuestAnswer needs { 
 priv fn read_again(mut l: Live, path: str, at: u64, n: u64) -> GuestAnswer needs { Stay } fails { Refused, std.sys.IoError } { read_from(mut l, path, at, n, true)? }
 
 priv fn read_from(mut l: Live, path: str, at: u64, n: u64, again: bool) -> GuestAnswer needs { Stay } fails { Refused, std.sys.IoError } {
-    if l.layer.files.get_cloned(path) is .Some(file) { return GuestAnswer { body: local_read(file, at, n)? } }
+    if l.files.get_cloned(path) is .Some(file) { return GuestAnswer { body: local_read(file, at, n)? } }
     let item = find_item(mut l, path)? ?? return no(2u32)
     if at >= item.size { return GuestAnswer {} }
     let want = std.num.min(n, item.size - at)
@@ -278,15 +272,14 @@ priv fn read_from(mut l: Live, path: str, at: u64, n: u64, again: bool) -> Guest
 
 /// A file that is written to has the time of that.
 priv fn keep_but_time(mut l: Live, path: str) {
-    if l.layer.attrs.get_cloned(path) is .Some(had) {
+    if l.attrs.get_cloned(path) is .Some(had) {
         let a = copy_of_attrs(had)
         a.mtime = .None
-        l.layer.attrs.insert(path.clone(), a)
+        l.attrs.insert(path.clone(), a)
     }
 }
 
 priv fn write_of(mut l: Live, path: str, at: u64, data: [u8]) -> GuestAnswer needs { Stay } fails { Refused, std.sys.IoError } {
-    if l.mode == "ro" { return no(30u32) }
     let file = staged(mut l, path, false)? ?? return no(2u32)
     keep_but_time(mut l, path)
     let fd = std.sys.Fs.open(file, .ReadWriteCreate)?
@@ -298,7 +291,6 @@ priv fn write_of(mut l: Live, path: str, at: u64, data: [u8]) -> GuestAnswer nee
 }
 
 priv fn resize(mut l: Live, path: str, size: u64) -> GuestAnswer needs { Stay } fails { Refused, std.sys.IoError } {
-    if l.mode == "ro" { return no(30u32) }
     let file = staged(mut l, path, size == 0u64)? ?? return no(2u32)
     keep_but_time(mut l, path)
     let fd = std.sys.Fs.open(file, .ReadWriteCreate)?
@@ -310,27 +302,53 @@ priv fn resize(mut l: Live, path: str, size: u64) -> GuestAnswer needs { Stay } 
     GuestAnswer {}
 }
 
-priv fn rename_of(mut l: Live, from: str, to: str) -> GuestAnswer needs { Stay } fails { Refused, std.sys.IoError } {
+/// A folder is each of its objects: the store copies them key by key and then
+/// they are removed, as vibemon's mounts do.
+priv fn folder_moved(mut l: Live, from: str, to: str) -> GuestAnswer needs { Stay } fails { Refused, std.sys.IoError } {
+    if find_item(mut l, to)? is .Some(i) {
+        if !i.folder { return no(20u32) }
+        if !holds(mut l, to)?.is_empty() { return no(39u32) }
+    }
+    // What was written below it and not closed goes first.
+    let below = "$from/"
+    let open: Vec<str> = []
+    for k in l.dirty.keys_view() { if k.starts_with(below) { open.push(k.clone()) } }
+    for path in open { send_file_of(mut l, path)? }
+    let all = objects(l.st, below, l.work)?
+    if all.len() > MOST_MOVED { return no(18u32) }
+    for o in all { copy_object(l.st, "$from/${o.key}", "$to/${o.key}", o.size, l.work)? }
+    // Only when all are copied do the old ones go, what is inside a folder first.
+    let n = all.len()
+    while n > 0u64 {
+        n -= 1u64
+        let old = "$from/${all[n].key}"
+        let_go(mut l, old)
+        delete_object(l.st, old, l.work)?
+    }
+    l.listed_at = 0i64
+    keep_parent(mut l, from)?
+    GuestAnswer {}
+}
+
+priv fn rename_of(mut l: Live, from: str, to: str, keep: bool) -> GuestAnswer needs { Stay } fails { Refused, std.sys.IoError } {
     let item = find_item(mut l, from)? ?? return no(2u32)
-    // A folder would be one request for each of its files; `mv` then copies it.
-    if item.folder { return no(18u32) }
+    if keep && find_item(mut l, to)? is .Some(_) { return no(17u32) }
+    if item.folder { return folder_moved(mut l, from, to)? }
     if find_item(mut l, to)? is .Some(i) && i.folder { return no(21u32) }
     // What the store has as it is, the store copies itself.
-    if l.mode == "writeback" && !l.dirty.contains(from) {
+    if !l.dirty.contains(from) {
         drop_copy(mut l, from)
         copy_object(l.st, from, to, item.size, l.work)?
-        let _ = l.layer.attrs.remove(to)
-        let _ = l.dirty.remove(to)
+        let _ = l.attrs.remove(to)
         drop_copy(mut l, to)
         take_away(mut l, from)?
         return GuestAnswer {}
     }
     let had = attrs_of(mut l, from, false)?
     let file = staged(mut l, from, false)? ?? return no(2u32)
-    l.layer.attrs.insert(to.clone(), had)
-    let _ = l.layer.files.remove(from)
-    l.layer.files.insert(to.clone(), file.clone())
-    let _ = l.layer.gone.remove(to)
+    l.attrs.insert(to.clone(), had)
+    let _ = l.files.remove(from)
+    l.files.insert(to.clone(), file.clone())
     l.dirty.insert(to.clone(), true)
     send_file_of(mut l, to)?
     take_away(mut l, from)?
@@ -340,8 +358,9 @@ priv fn rename_of(mut l: Live, from: str, to: str) -> GuestAnswer needs { Stay }
 
 /// Answers one question of the guest's file system.
 priv fn told(mut l: Live, what: u8, at: u64, size: u64, path: str, other: str, data: [u8]) -> GuestAnswer needs { Stay } fails { Refused, std.sys.IoError } {
-    let changes = what == 97u8 || what == 99u8 || what == 109u8 || what == 117u8 || what == 100u8 || what == 110u8
-    if changes && l.mode == "ro" { return no(30u32) }
+    let changes = what == 97u8 || what == 99u8 || what == 109u8 || what == 117u8 || what == 100u8 || what == 110u8 || what == 119u8 || what == 116u8
+    // An overlay writes to its layer in the machine, never to the store.
+    if changes && l.mode != "writeback" { return no(30u32) }
     // s: what is at this path
     if what == 115u8 {
         let item = find_item(mut l, path)? ?? return no(2u32)
@@ -369,9 +388,8 @@ priv fn told(mut l: Live, what: u8, at: u64, size: u64, path: str, other: str, d
     if what == 116u8 { return resize(mut l, path, at)? }
     // c: a new file
     if what == 99u8 {
-        let _ = l.layer.gone.remove(path)
-        l.layer.files.insert(path.clone(), new_copy(mut l))
-        l.layer.attrs.insert(path.clone(), made_with(data))
+        l.files.insert(path.clone(), new_copy(mut l))
+        l.attrs.insert(path.clone(), made_with(data))
         l.dirty.insert(path.clone(), true)
         return GuestAnswer {}
     }
@@ -391,21 +409,20 @@ priv fn told(mut l: Live, what: u8, at: u64, size: u64, path: str, other: str, d
     // m, d: make and remove a folder
     if what == 109u8 {
         if find_item(mut l, path)? is .Some(_) { return no(17u32) }
-        let _ = l.layer.gone.remove(path)
-        if l.mode == "writeback" { mark_folder(mut l, path, made_with(data))? } else { l.layer.folders.insert(path.clone(), true); l.layer.attrs.insert(path.clone(), made_with(data)) }
+        mark_folder(mut l, path, made_with(data))?
         return GuestAnswer {}
     }
     if what == 100u8 {
         let item = find_item(mut l, path)? ?? return no(2u32)
         if !item.folder { return no(20u32) }
         if !holds(mut l, path)?.is_empty() { return no(39u32) }
-        let _ = l.layer.attrs.remove(path)
-        if l.mode == "writeback" { delete_object(l.st, "$path/", l.work)? } else { l.layer.gone.insert(path.clone(), true); let _ = l.layer.folders.remove(path) }
+        let _ = l.attrs.remove(path)
+        delete_object(l.st, "$path/", l.work)?
         l.listed_at = 0i64
         return GuestAnswer {}
     }
     // n: a new name
-    if what == 110u8 { return rename_of(mut l, path, other)? }
+    if what == 110u8 { return rename_of(mut l, path, other, size == 1u64)? }
     no(38u32)
 }
 
@@ -430,8 +447,6 @@ priv fn answered_question(mut l: Live, dir: str, q: [u8]) -> Vec<u8> needs { Sta
             Refused { why } => log_line(dir, "error", "${l.st.bucket}: $why"),
             std.sys.IoError { kind, path } => log_line(dir, "error", "${l.st.bucket}: $path: ${kind.message()}"),
         }
-        // In an overlay what differs has to last as long as the machine.
-        if l.mode == "overlay" { let _ = try std.sys.Fs.write_atomic(std.path.join(l.keep, "layer.json"), std.bytes.of_str(std.json.encode(l.layer))) }
     }
     let out: Vec<u8> = []
     number_le(said.body.len() + 4u64, 4u64, mut out)
@@ -449,7 +464,7 @@ pub fn serve_mount(name: str, index: u64, me: str) needs { Stay } fails { Refuse
     if index >= k.remote.len() { fail Refused { why: "$name has no such mount" } }
     let m = k.remote[index].clone()
     let why = ""
-    try { serve_live(name, dir, m, mark_of(dir, index), me)? } catch {
+    try { serve_live(name, dir, m, index, me)? } catch {
         Refused { why: said } => why = said.clone(),
         std.sys.IoError { kind, path } => why = "$path: ${kind.message()}",
     }
@@ -457,18 +472,12 @@ pub fn serve_mount(name: str, index: u64, me: str) needs { Stay } fails { Refuse
     if !why.is_empty() && !there(mark_of(dir, index)) && there(dir) { std.sys.Fs.write_atomic(mark_of(dir, index), std.bytes.of_str(why))? }
 }
 
-priv fn serve_live(name: str, dir: str, m: RemoteMount, mark: str, me: str) needs { Stay } fails { Refused, std.sys.IoError } {
+priv fn serve_live(name: str, dir: str, m: RemoteMount, index: u64, me: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    let mark = mark_of(dir, index)
     let work = work_folder()?
     defer { let _ = try std.sys.Fs.remove_tree(work) }
-    let keep = if m.mode == "overlay" { "$mark.layer" } else { work.clone() }
-    if !there(keep) { std.sys.Fs.create_dir_mode(keep, 448)? }
-    let l = Live { st: mount_store(m)?, mode: m.mode.clone(), keep, work: work.clone() }
-    let read: Option<str> = try std.sys.Fs.read_text(std.path.join(l.keep, "layer.json"))
-    if read is .Some(text) {
-        let made = try std.json.decode<Layer>(text)
-        if made is .Ok(x) { l.layer = x.clone() }
-    }
-    let o = Order { words: ["\x01mount", m.at.clone(), if m.mode == "ro" { "1" } else { "0" }, "${Machine.user()}"], folder: "/", user: "root", quiet: true }
+    let l = Live { st: mount_store(m)?, mode: m.mode.clone(), work: work.clone() }
+    let o = Order { words: ["\x01mount", m.at.clone(), m.mode.clone(), "${Machine.user()}", "$index"], folder: "/", user: "root", quiet: true }
     let c = command_in(name, move o, me)?
     defer { leave(c.line) }
     let came = std.bytes.Bytes.new()
