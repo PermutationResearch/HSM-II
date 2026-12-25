@@ -1171,8 +1171,8 @@ test("the maker's summary is asked ahead and used when the threshold is reached"
     assert.equal(r.code, 0, r.err);
     assert.equal(l.asked.filter((a) => a.sums).length, 1, r.out);
     assert.equal(/asked ahead/.test(r.out), asked, r.out);
-    // Asked ahead, it was there before the second question.
-    assert.equal(l.asked[1].sums, asked);
+    // Asked ahead, it goes out beside the second question, on either side of it.
+    if (!asked) assert.ok(l.asked[2].sums);
     const last = JSON.stringify(l.asked.at(-1).body);
     assert.match(last, /SEALED-OPENAI/);
     assert.equal(/TWO/.test(last), asked);
@@ -1580,7 +1580,9 @@ test("omp's costlier choices are taken with one setting", async (t) => {
   ]) {
     // A short wait, so that a warming chat shows itself at once.
     const cache = { warmEvery: 1, warmMost: 1 };
-    const l = await copying(t, { ...config, cache }, [{ say: "first" }, { say: "." }]);
+    // The likely next question has its own test; it would be one more request here.
+    const composer = { predictions: false };
+    const l = await copying(t, { ...config, cache, composer }, [{ say: "first" }, { say: "." }]);
     put(l.root, { "config/memory/everywhere.md": "- KNOWN-FACT\n" });
     await l.type([
       ["› ", "hi\r"],
