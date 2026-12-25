@@ -446,3 +446,53 @@ test("a helper can be seen and stopped", async (t) => {
   assert.equal((await c.call("get_subagent_messages", { subagentId: "a" })).success, false);
   assert.equal(await c.close(), 0, c.errors());
 });
+
+test("the queue can be delivered at once, and a run resumed", async (t) => {
+  const first = hold();
+  const l = await lab(t, [{ ...first, say: "late" }, { say: "delivered" }, { say: "resumed" }]);
+  const c = rpc(t, l);
+  await c.wait((f) => f.type === "ready");
+  assert.equal((await c.call("resume")).error, "Nothing to resume");
+  assert.deepEqual(await c.data("abort_and_deliver_queue"), { aborted: false });
+  await c.call("prompt", { message: "start" });
+  await c.data("follow_up", { message: "now this" });
+  assert.deepEqual(await c.data("abort_and_deliver_queue"), { aborted: true });
+  first.release();
+  await c.wait((f) => f.type === "session_settled");
+  assert.ok(JSON.stringify(l.asked.at(-1).body.messages).includes("now this"));
+  const from = c.frames.length;
+  await c.data("resume");
+  await c.wait((f) => f.type === "session_settled", from);
+  assert.ok(JSON.stringify(l.asked.at(-1).body.messages.at(-1)).includes("Continue."));
+  assert.equal(await c.close(), 0, c.errors());
+});
+
+test("goals, handoff, the lease, sign-out and the rest", async (t) => {
+  const l = await lab(t, [{ say: "working on it" }, { say: "noted" }, { say: "the handoff" }]);
+  const c = rpc(t, l);
+  await c.wait((f) => f.type === "ready");
+  assert.deepEqual(await c.data("goal", { op: "get" }), { goal: null });
+  assert.equal(
+    (await c.call("goal", { op: "create", objective: "x", token_budget: 5 })).success,
+    false,
+  );
+  assert.equal((await c.call("goal", { op: "pause" })).success, false);
+  await c.data("set_auto_retry", { enabled: false });
+  await c.data("abort_retry");
+  await c.data("abort_bash");
+  await c.data("abort_branch_summary");
+  await c.data("predict_word_feedback", { accepted: false });
+  assert.deepEqual(await c.data("btw_cancel"), { cancelled: false });
+  await c.prompt("hello");
+  const { sessionId } = await c.data("get_state");
+  const lease = await c.data("get_session_lease", { sessionIds: [sessionId, "none"] });
+  assert.deepEqual(lease, { held: [sessionId], unknown: [] });
+  const local = await c.data("handoff", { local: true });
+  assert.ok(existsSync(local.savedPath), JSON.stringify(local));
+  const { entries } = await c.data("get_entries");
+  const moved = await c.data("navigate_tree", { entryId: entries[0].id });
+  assert.equal(moved.editorText, "hello");
+  const { accounts } = await c.data("get_logout_accounts", { providerId: "deepseek" });
+  assert.equal(accounts[0].type, "api_key");
+  assert.equal(await c.close(), 0, c.errors());
+});

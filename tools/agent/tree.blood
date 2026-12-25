@@ -39,7 +39,7 @@ pub fn chat_before(name: str, n: u64) -> str needs { Machine } fails { Failed, s
         let x: view Exchange = all[n - 1]
         if kept.engine is .Local && x.at > 0 && x.era == era && x.at <= lines.len() + 1 {
             exact = true
-            std.sys.Fs.write_atomic(std.path.join(desk_of(other), "talk.jsonl"), "${std.text.join([ l.clone() for l in lines[0..x.at - 1] ], "\n")}\n")?
+            std.sys.Fs.write_atomic(std.path.join(desk_of(other), "talk.jsonl"), std.text.join([ "$l\n" for l in lines[0..x.at - 1] ], ""))?
         }
     }
     if !exact && n > 1 { kept.brief = "[What was said before:]\n\n${clip(as_markdown(name, all[0..n - 1]), 60_000)}" }
