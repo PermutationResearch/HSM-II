@@ -49,3 +49,50 @@ test("with extensionHandlers.modeControl off it is refused", async (t) => {
   const seen = await mission(t, { extensionHandlers: { modeControl: false } });
   assert.deepEqual(seen[0], ["inactive", false, "disabled"]);
 });
+
+async function modes(t, replies, steps) {
+  const l = await lab(t, replies);
+  mkdirSync(join(l.root, "config", "extensions"), { recursive: true });
+  writeFileSync(
+    join(l.root, "config", "extensions", "mode.ts"),
+    `export default (pi) => pi.registerCommand("mode", {
+  handler: async (args, ctx) => {
+    const got = await ctx.sessionModes.set(JSON.parse(args));
+    ctx.ui.notify("mode " + (got.code ?? got.changed) + " " + ctx.sessionModes.getState().goal);
+  },
+});\n`,
+  );
+  const r = await l.type([...steps, ["", "\x04", 2]]);
+  assert.equal(r.code, 0, r.err + r.out);
+  return { asked: l.asked, out: r.out };
+}
+
+test("a goal with a budget stops when it is spent, and can be paused", async (t) => {
+  const goal = { mode: "goal", action: "enter", objective: "tidy up", tokenBudget: 1 };
+  const r = await modes(
+    t,
+    [{ say: "a start" }],
+    [
+      [PROMPT, `/mode ${JSON.stringify(goal)}\r`],
+      ["", "hello\r", 1.5],
+      ["", "/goal show\r", 2],
+      ["", `/mode ${JSON.stringify({ mode: "goal", action: "pause" })}\r`, 1.5],
+    ],
+  );
+  assert.equal(r.asked.length, 1, r.out);
+  assert.match(r.out, /budget of 1 tokens is spent/);
+  assert.match(r.out, /goal: tidy up · \d+ tokens of 1/);
+  assert.match(r.out, /mode true paused/);
+});
+
+test("a loop begun without a question repeats the next one typed", async (t) => {
+  const r = await modes(
+    t,
+    [{ say: "one" }, { say: "two" }, { say: "three" }],
+    [
+      [PROMPT, `/mode ${JSON.stringify({ mode: "loop", action: "enter", limit: 2 })}\r`],
+      ["", "again please\r", 1.5],
+    ],
+  );
+  assert.equal(r.asked.length, 3, r.out);
+});

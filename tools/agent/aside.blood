@@ -27,12 +27,15 @@ pub fn editor_command() -> str needs { std.sys.Env } {
     if editor.is_empty() { "vi" } else { editor }
 }
 
-/// `/local`: the files this chat keeps of its own, to open in the editor. So far
-/// they are the large pastes.
+/// `/local`: the files this chat keeps of its own, to open in the editor: the
+/// large pastes, and the whole of each output that was too long to show.
 pub fn Talk.local_files(t: Talk, v: View) needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed } {
     let names: Vec<str> = []
-    for e in std.sys.Fs.list(t.mind.desk) ?? [] { if e.name.starts_with("paste-") { names.push(e.name.clone()) } }
+    let paths: Vec<str> = []
+    for kept in [(t.mind.desk.clone(), "paste-"), (t.shop.scratch.clone(), "output-")] {
+        for e in std.sys.Fs.list(kept.0) ?? [] { if e.name.starts_with(kept.1) { names.push(e.name.clone()); paths.push(std.path.join(kept.0, e.name)) } }
+    }
     if names.is_empty() { v.say("${DIM}this chat keeps no files yet$OFF\n")?; return }
     let got = choose_one("Edit which file of this chat? ·", names, "", 0) ?? return
-    hand_over_until(editor_command(), std.path.join(t.mind.desk, names[got.at]), "", t.mind.desk, "")?
+    hand_over_until(editor_command(), paths[got.at], "", t.mind.desk, "")?
 }

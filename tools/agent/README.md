@@ -186,7 +186,10 @@ Parts of `config.json`, with what is done when they are unset.
   `auto` for Gemini).
 - `/loop [N] [--while 'CMD' | --until 'CMD'] QUESTION` goes on as the command
   says (`loop.condition_timeout_ms`, 30 s). `goal.status_in_footer` and
-  `goal.continuation_modes` (`interactive`, `rpc`).
+  `goal.continuation_modes` (`interactive`, `rpc`). `/goal show`, `pause`,
+  `resume`, `budget N|off` and `drop` manage a goal; a spent budget of tokens
+  stops it going on. A module's `ctx.sessionModes` can do the same, and begin a
+  loop without a question, which then repeats the next one typed.
 - `retry.fallback_chains` keys are a model, `provider/model`, a role name of
   `models`, `provider/*` or `default`.
 - `features.unexpected_stop_detection`: `on` goes on after an empty answer;
@@ -836,6 +839,8 @@ program beside the line, so no key waits for it.
   talking.
 - `/say` reads the last answer aloud, `/say on` every one, without its code.
   `agent say TEXT` does it from a shell (`--file`, `--voice`, `--speed`, `--out`).
+  Answers are read with `speech.voice` and `speech.speed`; `agent say` and
+  `make_speech` with `tts.localVoice` and `tts.localSpeed`.
 - `agent voice` tells what is there for all this, and `agent voice get base`
   fetches a model for whisper.cpp.
 
@@ -1162,7 +1167,7 @@ Where it differs from omp, because this agent works differently:
   not omp's.
 - `get_state` has no system prompt or tool list, and its counts of tokens are
   those of the context. Subagents send `subagent_lifecycle` frames only.
-- A goal has no token budget and is not paused. `login` covers the makers' own
+- `login` covers the makers' own
   sign-ins; a key is typed in a terminal. `predict_word` answers nothing. Live
   voice and dictation frames are not served.
 
@@ -1842,6 +1847,13 @@ with the chat of this folder that was cut off in the middle of an answer.
 `{"chat": {"titles": true}}` has the model name each chat, or `"titles": "fast"`
 a cheaper one.
 
+- In `/tree`, Shift-Enter takes a summary along without asking, and Left and
+  Right page any list.
+- `tui.resizeScrollback: rebuild` prints the questions, calls and answers again
+  when the terminal's width changes, and `display.collapseCompacted` clears what
+  a summary stands for. A terminal cannot clear from a line that has scrolled
+  away, so both also clear what stood in it before the chat; both are off unless
+  set (on under `defaults.set: omp`).
 - `branch_summary.enabled` false stops `/tree` asking what to take along;
   `branch_summary.reserve_tokens` (16384) is the room kept free for the summary.
 - A tool that an extension turns on or off is offered or gone from your next

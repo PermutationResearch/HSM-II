@@ -16,7 +16,7 @@ priv const ORDERS: [(str, str); 93] = [
     ("/cleanse", "mend all that the project's checks report"),
     ("/compress", "shorten a file of instructions without losing a rule"),
     ("/rename", "the same as /title"),
-    ("/goal", "keep working until this is reached; after ` -- `, a command that proves it"),
+    ("/goal", "keep working until this is reached; after ` -- `, a command that proves it; also show, pause, resume, drop, budget N|off"),
     ("/loop", "ask the same N times: /loop 5 QUESTION"),
     ("/every", "ask again every N minutes while the chat is open; /every off"),
     ("/btw", "ask something beside the talk, which keeps no trace of it"),
@@ -288,9 +288,11 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
         },
         "/goal" => {
             if !memory_yes(t.set, "goal", "enabled") { fail Failed { why: "goals are turned off (goal.enabled)" } }
-            if rest.is_empty() || rest == "off" { v.say("$DIM${if t.goal.is_empty() { "no goal" } else { "goal dropped: ${plain(t.goal)}" }}$OFF\n")?; t.goal = ""; t.ext_goal()?; return .Stay }
+            if t.goal_order(rest, mut v)? { return .Stay }
             let at = std.text.find(rest, " -- ") ?? rest.len()
             t.goal = std.text.trim(rest[0..at])
+            if t.goal.starts_with("set ") { t.goal = std.text.trim(t.goal[4..t.goal.len()]) }
+            t.goal_held = false
             t.goal_from = t.tokens().0 + t.tokens().1
             t.proof = if at < rest.len() { std.text.trim(rest[at + 4..rest.len()]) } else { "" }
             t.ext_goal()?

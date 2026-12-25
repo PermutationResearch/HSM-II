@@ -317,3 +317,29 @@ test("omp's defaults show the prompt early, unless --prepaint off", async (t) =>
   assert.match(await early([]), /^› /);
   assert.doesNotMatch(await early(["--prepaint", "off"]), /^› /);
 });
+
+test("what is printed again holds the calls of a turn", async (t) => {
+  const replies = [
+    { calls: [["bash", { command: "echo marker-call" }]] },
+    { say: "all seen" },
+    { say: "two" },
+    { say: "SUMMARY" },
+  ];
+  const l = await lab(t, replies);
+  set(l, { tui: { resizeScrollback: "rebuild" } });
+  const driver = PTY.replace(
+    "os.write(fd,keys.pop(0)[1].encode());due=None",
+    'k=keys.pop(0)[1];due=None\n        if k=="RESIZE": fcntl.ioctl(fd,termios.TIOCSWINSZ,struct.pack("HHHH",24,90,0,0))\n        else: os.write(fd,k.encode())',
+  );
+  const typed = [
+    [PROMPT, "look\r"],
+    ["all seen", "RESIZE", 0.8],
+    ["", "\x04", 1.2],
+  ];
+  const words = [BIN, "chat", l.src, "--url", l.url, "--model", "m", "--yolo"];
+  const child = spawn("python3", ["-c", driver, JSON.stringify(typed), ...words], { env: l.env });
+  let out = "";
+  child.stdout.setEncoding("utf8").on("data", (x) => (out += x));
+  assert.equal(await new Promise((done) => child.on("close", done)), 0, out);
+  assert.match(out.slice(out.indexOf("\x1b[3J")), /bash [^\r]*echo marker-call[^]*all seen/);
+});

@@ -46,11 +46,13 @@ pub fn choose_one(title: str, items: [str], keys: str, from: u64) -> Option<Pick
         if key == "\x1b" || key == "\x03" || key == "\x04" || (key == "q" && only) { break }
         if key == "\x1b[A" || key == "\x1bOA" { at = if at > 0 { at - 1 } else { some.len() }; continue }
         if key == "\x1b[B" || key == "\x1bOB" { at = if at + 1 < some.len() { at + 1 } else { 0 }; continue }
+        // Left and Right page too, while there is no query to move in.
+        if line.text.is_empty() && (key == "\x1b[D" || key == "\x1b[C") && !keys.contains(key) { at = if key == "\x1b[C" { at + 12 } else if at > 12 { at - 12 } else { 0 }; continue }
         if key == "\x1b[5~" { at = if at > 12 { at - 12 } else { 0 }; continue }
         if key == "\x1b[6~" { at += 12; continue }
         if key == "\x1b[H" || key == "\x1b[1~" { at = 0; continue }
         if key == "\x1b[F" || key == "\x1b[4~" { at = some.len(); continue }
-        if key.ends_with("\r") || (only && !key.is_empty() && keys.contains(key)) || (mixed && (line.text.is_empty() || key.starts_with("\x1b") && !key.starts_with("\x1b[")) && !key.is_empty() && key != "+" && keys.contains(key)) {
+        if key.ends_with("\r") || (only && !key.is_empty() && keys.contains(key)) || (mixed && (line.text.is_empty() || key.starts_with("\x1b") && !key.starts_with("\x1b[") || key == "\x1b[13;2u" || key == "\x1b[27;2;13~") && !key.is_empty() && key != "+" && keys.contains(key)) {
             if key.len() > 1 && key.ends_with("\r") { let _ = line.take(std.bytes.of_str(key[0..key.len() - 1].clone())); at = 0
                 for k in 0..items.len() { if std.text.lower(items[k]).contains(std.text.lower(line.text)) { found = .Some(Picked { at: k, key: "\r" }); break } }
                 break }
