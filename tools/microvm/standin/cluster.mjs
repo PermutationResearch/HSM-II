@@ -390,6 +390,19 @@ await step("placement keeps to what a node can run and has room for", async () =
   );
 });
 
+await step("a burst of creates is spread over the nodes", async () => {
+  for (const id of ["n1", "n2", "n3"])
+    await call(n1, "POST", `/nodes/${id}`, admin, { status: "ready" });
+  const made = [];
+  for (let i = 0; i < 6; i++) made.push((await create(n1)).json.sandboxID);
+  const on = [];
+  for (const id of made) on.push(await nodeOf(id, n1));
+  assert(new Set(on).size >= 2, `all on one: ${on}`);
+  for (const id of made) await call(n1, "DELETE", `/sandboxes/${id}`);
+  for (const id of ["n1", "n2", "n3"])
+    await call(n1, "POST", `/nodes/${id}`, admin, { status: "draining" });
+});
+
 const stateOf = async (via, id) => (await call(via, "GET", `/sandboxes/${id}`)).json?.state;
 
 await step("a drained node's sandbox goes on elsewhere with its disk", async () => {

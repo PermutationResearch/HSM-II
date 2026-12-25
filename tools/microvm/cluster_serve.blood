@@ -291,8 +291,32 @@ priv fn relay(s: Server, mut c: Conn, r: Request, m: Member, vouched: bool) -> R
 
 priv struct Fit { m: Member, score: u64 }
 
-/// The node a new sandbox goes to, as vibemon chooses: those that can run it,
-/// that have room, then one of two picked among the better half.
+/// How long a placement is counted against its node, which may not yet have
+/// told of the sandbox.
+priv const HOLD_MS: u64 = 12_000u64
+
+/// The processors and memory of the placements on a node that are still counted.
+priv fn held_on(id: str) -> (u64, u64) needs { Stay } fails { Wrong } {
+    let cpus = 0u64
+    let memory = 0u64
+    for v in store(Cmd { op: "list", key: "hold/$id/" })?.values {
+        let words = std.text.split(v, " ")
+        cpus += std.num.parse_u64(words.get(0u64) ?? "") ?? 0u64
+        memory += std.num.parse_u64(words.get(1u64) ?? "") ?? 0u64
+    }
+    (cpus, memory)
+}
+
+priv fn hold_place(id: str, cpus: u64, memory: u64) needs { Stay } fails { Wrong } {
+    let b = std.sys.Random.bytes(8) ?? fail Wrong { status: 500u16, why: "no random numbers" }
+    store_set("hold/$id/${std.text.to_hex(b)}", "$cpus $memory", HOLD_MS)?
+}
+
+/// The part that stays free of what a node offers, in thousandths.
+priv fn free_part(used: u64, offered: u64) -> u64 { 1_000u64 - std.num.min(used * 1_000u64 / std.num.max(offered, 1u64), 1_000u64) }
+
+/// The node a new sandbox goes to, as vibemon chooses: those that can run it
+/// and have room, then the better of two picked among the upper half.
 priv fn node_for(st: Answer, image: str, cpus: u64, memory: u64, needs_store: bool, not: Vec<str>) -> Member needs { Stay } fails { Wrong } {
     let archs: Vec<str> = []
     for m in st.members { if m.images.contains(image) && !archs.contains(m.arch) { archs.push(m.arch.clone()) } }
@@ -306,21 +330,31 @@ priv fn node_for(st: Answer, image: str, cpus: u64, memory: u64, needs_store: bo
         compatible += 1u64
         // One that has just said no counts as full.
         if not.contains(m.id) { continue }
-        if m.vcpus_used + cpus > 4u64 * m.cpus || m.memory_used + memory > 2u64 * m.memory_mb || m.disk_free_mb < 512u64 { continue }
-        // Free processors and memory, each in thousandths, and a lead for one
-        // that has the image already.
-        let free_cpu = (4u64 * m.cpus - m.vcpus_used) * 1_000u64 / std.num.max(4u64 * m.cpus, 1u64)
-        let free_memory = (2u64 * m.memory_mb - m.memory_used) * 1_000u64 / std.num.max(2u64 * m.memory_mb, 1u64)
-        fits.push(Fit { m: m.clone(), score: free_cpu + free_memory + if m.images.contains(image) { 1_000u64 } else { 0u64 } })
+        let (held_cpus, held_memory) = held_on(m.id)?
+        let used_cpus = m.vcpus_used + held_cpus + cpus
+        let used_memory = m.memory_used + held_memory + memory
+        // Four times the processors it offers and twice the memory may be given out.
+        if used_cpus > 4u64 * m.cpus || used_memory > 2u64 * m.memory_mb || m.disk_free_mb < 512u64 { continue }
+        // What stays free is measured against what the node offers, and the lead
+        // of one that has the image shrinks as it fills.
+        let cpu_room = free_part(used_cpus, m.cpus)
+        let memory_room = free_part(used_memory, m.memory_mb)
+        let score = cpu_room + memory_room + if m.images.contains(image) { std.num.min(cpu_room, memory_room) } else { 0u64 }
+        fits.push(Fit { m: m.clone(), score })
     }
     if compatible == 0u64 { fail Wrong { status: 503u16, why: "sandbox_no_compatible_node: no node can run this sandbox" } }
     if fits.is_empty() { fail Wrong { status: 503u16, why: "sandbox_capacity_unavailable: no node has room for this sandbox" } }
     fits.sort_by { a, b => std.Ord.cmp(b.score, a.score) }
-    let half = (fits.len() + 1u64) / 2u64
-    let b = std.sys.Random.bytes(2) ?? fail Wrong { status: 500u16, why: "no random numbers" }
-    let one = b[0].to_u64() % half
-    let other = b[1].to_u64() % half
-    let pick = std.num.min(one, other)
+    let pool = std.num.min(std.num.max((fits.len() + 1u64) / 2u64, 2u64), fits.len())
+    let pick = 0u64
+    if pool > 1u64 {
+        let b = std.sys.Random.bytes(2) ?? fail Wrong { status: 500u16, why: "no random numbers" }
+        let one = b[0].to_u64() % pool
+        // Another than the first.
+        let other = (one + 1u64 + b[1].to_u64() % (pool - 1u64)) % pool
+        pick = std.num.min(one, other)
+    }
+    hold_place(fits[pick].m.id, cpus, memory)?
     fits[pick].m.clone()
 }
 
