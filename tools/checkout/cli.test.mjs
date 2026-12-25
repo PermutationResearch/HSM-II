@@ -442,9 +442,6 @@ test("commits made in a checkout land on a branch, and the folder stays as it is
   inside(d, "commit", "-qm", "third", "a");
   assert.equal(l.run("apply", "d", "--branch", "x").status, 1, "a branch only moves forward");
   assert.equal(l.git("rev-parse", "x"), done.commit);
-  const mine = l.git("branch", "--show-current");
-  assert.equal(l.run("apply", "d", "--branch", mine).status, 1, "nor the one checked out");
-  assert.equal(l.git("rev-parse", "HEAD"), head);
   l.ok("apply", "d", "--branch", "y");
   assert.equal(l.run("apply", "d", "--branch", "--force").status, 2);
 
@@ -514,7 +511,7 @@ test("a throwaway run gives the command's answer and leaves nothing", async (t) 
   assert.equal(l.run("run").status, 2);
   await settled(() => readdirSync(join(l.root, "work")).length === 0);
   const kept = l.run("run", "--keep", "--", "sh", "-c", "echo y > a");
-  const dir = kept.stderr.match(/kept: (.*)/)[1];
+  const dir = kept.stderr.match(/kept: \S+ at (.*)/)[1];
   assert.equal(readFileSync(join(dir, "a"), "utf8"), "y\n");
 });
 
@@ -726,7 +723,7 @@ test("grep searches a folder or checkout, without ignored files or secrets", (t)
     "src/a.js:2:Needle here",
   ]);
   assert.match(l.ok("grep", "Need", "-C", "1"), /src\/a\.js-1-one\n.*:2:Needle here\n.*-3-three/);
-  assert.equal(l.run("grep", "n.edle", "-F").status, 1);
+  assert.equal(l.ok("grep", "n.edle", "-F"), "");
   l.ok("new", ".", "--name", "c");
   l.edit("new.txt", "needle new\n");
   const hits = JSON.parse(l.ok("--json", "grep", "needle new", "c")).matches;

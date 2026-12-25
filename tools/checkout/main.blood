@@ -62,6 +62,25 @@ priv fn runs_alone(command: Command) -> bool {
     }
 }
 
+/// The folder and the command of `run`: with a single word before `--`, that
+/// word is the folder.
+priv fn run_in(dir: str, words: Vec<str>) -> (str, Vec<str>) needs { std.sys.Env } fails { Refused } {
+    let args = std.os.args()
+    let at: u64 = 0
+    while at < args.len() && args[at] != "--" { at += 1 }
+    if at == args.len() { return (dir.clone(), words.clone()) }
+    let after = args.len() - at - 1
+    let first: u64 = 0
+    // The parser may or may not have kept the `--` itself among the words.
+    let rest = [w.clone() for w in words]
+    if rest.len() == after + 2 && rest[1] == "--" { first = 2 }
+    else if rest.len() == after + 1 && rest[0] != "--" { first = 1 }
+    if first == 0 { return (dir.clone(), words.clone()) }
+    let command = [rest[k].clone() for k in first..rest.len()]
+    if command.is_empty() { fail Refused { why: "say what to run: checkout run DIR -- COMMAND" } }
+    (rest[0].clone(), command)
+}
+
 priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.Poll } fails { Refused, std.sys.IoError } {
     // Before `places`, which makes the folders.
     if c.command is .Version {
@@ -315,15 +334,23 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
             // From here on, being stopped must not leave the checkout behind.
             let watch = std.sys.Signals.open([.Int, .Term, .Hup])?
             defer { let _ = try std.sys.Signals.close(move watch) }
-            let made = match p.linked(dir)? {
+            // `run DIR -- COMMAND`: what stands before `--` is the folder.
+            let asked = run_in(dir, words)?
+            let folder = asked.0
+            let words = asked.1
+            // From a folder inside the repository, the command starts in the same one.
+            let inside: str = if p.linked(folder)? is .None && kind_of(folder) is .Some(_) { ask(folder, ["rev-parse", "--show-prefix"])? ?? "" } else { "" }
+            if !inside.is_empty() && p.checkout_at(folder)? is .None { folder = std.text.trim(ask(folder, ["rev-parse", "--show-toplevel"])? ?? folder.clone()).clone() }
+            let made = match p.linked(folder)? {
                 .Some(found) => p.open_linked(found.0, found.1, name.clone())?,
                 // Another machine gets all the files, so nothing is gained by a mount.
-                .None => p.open_either(Wish { dir: dir.clone(), name: name.clone(), rev: rev.clone(), with: with.clone(), take: take.clone(), rules: rule.clone(), lazy }, copy || (on.is_some() && !lazy))?.record,
+                .None => p.open_either(Wish { dir: folder.clone(), name: name.clone(), rev: rev.clone(), with: with.clone(), take: take.clone(), rules: rule.clone(), lazy }, copy || (on.is_some() && !lazy))?.record,
             }
             if on is .Some(host) { return p.run_on(made, host, words, keep, watch)? }
-            let code = try attend(words, made.path, watch)
+            let at: str = std.path.join(made.path, std.text.trim_matches(std.text.trim(inside), "/"))
+            let code = try attend(words, if inside.is_empty() || kind_of(at) is .None { made.path.clone() } else { at }, watch, made.name)
             // The command may have taken snapshots, which outlive it.
-            if keep { std.sys.Stdio.eprintln("kept: ${made.path}") } else { p.retire(p.find(made.name)?)? }
+            if keep { std.sys.Stdio.eprintln("kept: ${made.name} at ${made.path}") } else { p.retire(p.find(made.name)?)? }
             let ended = code?
             return if ended >= 0 && ended < 256 { ended.to_u8() } else { 255 }
         },
@@ -398,6 +425,7 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
                 }
             }
             p.release(snapshot)?
+            if c.json { say("{}")? }
         },
         .Rm { name, force, if_id, if_touched, commits_only, drop_snapshots, sticky_snapshots } => {
             let r = p.record(name)?
@@ -410,6 +438,7 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
             if !force && p.guard_loss(r, how.commits)? is .Some(why) { fail Refused { why: "$name has $why; --force deletes them for good", exit: 1 } }
             p.discard_checkout(r, how)?
             if !how.drop_snaps && !r.snaps.is_empty() { std.sys.Stdio.eprintln("kept: snapshot(s) ${std.text.join(["${s.id}" for s in r.snaps], ", ")}; `checkout new --from ID` opens one, `checkout drop ID` releases it") }
+            if c.json { say("{}")? }
         },
     }
     0
