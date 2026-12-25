@@ -27,7 +27,7 @@ pub struct Job {
 pub struct Doing { pub waited_for: u64 = 0, pub jobs: Vec<Job> = [] }
 
 /// Someone on a line. `channel` is 0 until they have a command.
-priv struct Peer { line: i32, box: Inbox, out: Queue, channel: u8 = 0, quiet: bool = false, about: str = "", held: bool = false, gone: bool = false, leaving: bool = false, control: bool = false, id: u64 = 0u64, keep_as: str = "" }
+priv struct Peer { line: i32, box: Inbox, out: Queue, channel: u8 = 0, quiet: bool = false, about: str = "", held: bool = false, gone: bool = false, leaving: bool = false, control: bool = false, id: u64 = 0u64, keep_as: str = "", waiting: Option<Frame> = .None }
 
 priv struct Held { name: str, dir: str, kind: Kind, line: i32 }
 
@@ -357,7 +357,7 @@ priv fn attend(h: Held, door: std.os.Fd, control: std.os.Fd, mut from_guest: Inb
             if i + 2u64 < asking && (came[i + 2u64] & TO_READ) != 0u8 && !hear(peers[i].line, mut peers[i].box) { peers[i].gone = true }
             while ending is .None {
                 let next: Option<Frame> = .None
-                if !peers[i].control { next = next_frame(mut peers[i].box) } else if peers[i].channel == 0u8 {
+                if peers[i].waiting is .Some(w) { next = .Some(Frame { kind: w.kind, channel: w.channel, body: w.body.clone() }) } else if !peers[i].control { next = next_frame(mut peers[i].box) } else if peers[i].channel == 0u8 {
                     // One request at a time; `metrics` waits for the machine.
                     let text = next_line(mut peers[i].box) ?? break
                     let r = control_request(h.name, h.dir, h.kind, since, text)
@@ -377,7 +377,10 @@ priv fn attend(h: Held, door: std.os.Fd, control: std.os.Fd, mut from_guest: Inb
                     RUN => {
                         let id = free_channel(peers.view_of(), doing, std.sys.Clock.wall().ns / 1_000_000i64)
                         if c != 0u8 || f.body.len() < 7 { peers[i].gone = true; continue }
-                        if id == 0u8 { last_word(mut peers[i], REFUSAL, std.bytes.of_str("${h.name} runs 253 commands already")); continue }
+                        // The wire names a command in one byte: one more than
+                        // that waits here until another is over.
+                        if id == 0u8 { peers[i].waiting = .Some(Frame { kind: f.kind, channel: c, body: f.body.clone() }); break }
+                        peers[i].waiting = .None
                         to_guest.bytes.push_bytes(frame(RUN, id, f.body.view_of()).view_of())
                         served = true
                         peers[i].quiet = (f.body[0] & QUIET) != 0u8

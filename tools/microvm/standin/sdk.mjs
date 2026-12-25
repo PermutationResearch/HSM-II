@@ -384,6 +384,19 @@ await step("more than 63 commands at once", async () => {
   assert.equal(new Set(there.map((p) => p.pid)).size, 80);
   assert.ok((await Promise.all(many.map((c) => box.commands.kill(c.pid)))).every(Boolean));
 });
+await step("one command more than the wire can name waits its turn", async () => {
+  // A machine names a command in one byte: 253 of them at once.
+  const full = await Promise.all(
+    Array.from({ length: 253 }, () => box.commands.run("sleep 49", { background: true })),
+  );
+  let ran = false;
+  const more = box.commands.run("echo waited").then((r) => ((ran = true), r.stdout));
+  await new Promise((done) => setTimeout(done, 1500));
+  assert.equal(ran, false, "it ran beside 253");
+  assert.ok(await box.commands.kill(full[0].pid));
+  assert.equal(await more, "waited\n");
+  assert.ok((await Promise.all(full.slice(1).map((c) => box.commands.kill(c.pid)))).every(Boolean));
+});
 await step("background, list, input, kill", async () => {
   const cat = await box.commands.run("cat", { background: true, stdin: true });
   assert.ok((await box.commands.list()).some((p) => p.pid === cat.pid));
@@ -748,6 +761,63 @@ await step("an egress proxy that speaks SOCKS5", async () => {
   } finally {
     await Promise.all([right.kill(), wrong.kill()]);
     sealed.close();
+  }
+});
+await step("an egress proxy that wants a name and password is given them", async () => {
+  // It takes one login, and notes what it was given.
+  const user = "u".repeat(255);
+  const password = "p".repeat(255);
+  const logins = [];
+  let reached = 0;
+  const socks = net.createServer((from) => {
+    from.on("error", () => {});
+    from.once("data", (hello) => {
+      if (hello[2] !== 2) return from.end(Uint8Array.of(5, 255));
+      from.write(Uint8Array.of(5, 2));
+      from.once("data", (login) => {
+        const name = login.subarray(2, 2 + login[1]).toString();
+        const rest = login.subarray(2 + login[1]);
+        const given = [name, rest.subarray(1, 1 + rest[0]).toString()];
+        logins.push(given);
+        if (given[0] !== user || given[1] !== password) return from.end(Uint8Array.of(1, 1));
+        from.write(Uint8Array.of(1, 0));
+        from.once("data", (ask) => {
+          reached += 1;
+          const to = net.connect(ask.readUInt16BE(8), ask.subarray(4, 8).join("."), () => {
+            from.write(Uint8Array.of(5, 0, 0, 1, 0, 0, 0, 0, 0, 0));
+            from.pipe(to).pipe(from);
+          });
+          to.on("error", () => from.destroy());
+        });
+      });
+    });
+  });
+  await new Promise((done) => socks.listen(1082, "127.0.0.1", done));
+  const behind = (username, secret) =>
+    Sandbox.create("base", {
+      timeoutMs: 300_000,
+      network: { egressProxy: { address: "127.0.0.1:1082", username, password: secret } },
+    });
+  const right = await behind(user, password);
+  const wrong = await behind(user, "not-the-password");
+  try {
+    assert.equal(await status(right, "https://example.com"), "200 200");
+    assert.deepEqual(logins, [[user, password]]);
+    // The password is not told back.
+    assert.equal((await right.getInfo()).network.egressProxy.password ?? "", "");
+    assert.notEqual(await status(wrong, "https://example.com"), "200 200");
+    assert.equal(logins.at(-1)[1], "not-the-password");
+    assert.equal(reached, 1, "only the right login is let through");
+    // What does not fit the protocol's length byte is refused, not cut short.
+    for (const [field, name, secret] of [
+      ["username", "u".repeat(256), password],
+      ["password", user, "p".repeat(256)],
+    ]) {
+      await assert.rejects(behind(name, secret), new RegExp(`egressProxy.${field} exceeds 255`));
+    }
+  } finally {
+    await Promise.all([right.kill(), wrong.kill()]);
+    socks.close();
   }
 });
 await step("put files together, freeze and thaw, and what is gone", async () => {
