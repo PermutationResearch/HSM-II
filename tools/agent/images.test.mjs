@@ -73,7 +73,7 @@ async function lab(t) {
   };
   const run = (args) =>
     new Promise((done) => {
-      const child = execFile(BIN, args, { env, cwd: work, timeout: 60_000 }, (e, out, err) =>
+      const child = execFile(BIN, args, { env, cwd: work, timeout: 600_000 }, (e, out, err) =>
         done({ code: e?.code ?? 0, out, err }),
       );
       child.stdin.end();

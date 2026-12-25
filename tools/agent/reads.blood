@@ -60,10 +60,13 @@ priv fn Shop.picture(s: Shop, path: str) -> str needs { Machine } fails { Failed
     let base = std.path.join(s.scratch, ".picture-${std.sys.Clock.wall().ns}")
     let _ = s.told(["/bin/cp", "--", path.clone(), base.clone()])?
     let ran = s.converter(to_jpeg(base, "$base.jpg"))?
-    let coded = if ran.code == 0 { s.told(["/usr/bin/base64", "-i", "$base.jpg"]) ?? "" } else { "" }
+    // Not through a link: commands may write in the scratch folder too.
+    let coded: str = if ran.code != 0 { "" } else {
+        match (try std.sys.Fs.read_regular_bounded_nofollow("$base.jpg", 64_000_000)) { .Ok(b) => std.enc.base64_str(b, .Standard), .Err(_) => "" }
+    }
     for f in [base.clone(), "$base.jpg"] { let _ = try std.sys.Fs.remove(f) }
     if coded.is_empty() { fail Failed { why: "$path is not a picture that can be read${what_failed(ran)}" } }
-    "${PICTURE}image/jpeg ${std.text.replace(coded, "\n", "")}"
+    "${PICTURE}image/jpeg $coded"
 }
 
 /// The picture in a tool's answer: its kind and the picture.
