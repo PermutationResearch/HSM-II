@@ -40,18 +40,18 @@ pub fn reprinted(name: str, cols: u64) -> str needs { Machine } {
                 if text_at(m, "role") != "assistant" { continue }
                 let calls = parts_of(dig(m, ["tool_calls"]))
                 if calls.is_empty() { continue }
-                out.push(painted(text_at(m, "content"), cols))
+                out.push(repainted(text_at(m, "content"), cols))
                 for c in calls { out.push(call_row(text_at(dig(c, ["function"]), "name"), text_at(dig(c, ["function"]), "arguments"))) }
                 called = true
             }
         }
         if called { out.push("\n") }
-        out.push(painted(all[k].said, cols))
+        out.push(repainted(all[k].said, cols))
     }
     std.text.replace(out, "\n", "\r\n")
 }
 
-priv fn painted(text: str, cols: u64) -> str {
+priv fn repainted(text: str, cols: u64) -> str {
     if std.text.trim(text).is_empty() { return "" }
     let paint = Paint { cols }
     let out = paint.feed("$text\n")
