@@ -184,6 +184,7 @@ limit of a helper: limits on time and money stay.
 | Helpers' own checkouts | off        | on for writers   |
 | Memory                 | off        | plain memory on  |
 | Cache warming          | while idle | off              |
+| Tools as bash commands | on         | off              |
 | A tab inside cmux      | in cmux    | our Chrome       |
 
 With it, pictures are at most 3840x2400 as in omp, and 1280x896 for a Claude
@@ -471,7 +472,7 @@ The tools have the settings of omp, under its names, such as
   fields one after the other; an editor over ACP that shows forms gets the whole
   form at once.
 
-- `tools.commands` (off unless set; omp: on): tools that are used rarely are
+- `tools.commands` (off unless set or `defaults.set` is `omp`; omp: on): tools that are used rarely are
   commands of bash, with `NAME --help`, `NAME '{JSON}'` or `NAME --key value`,
   and only one line about each is sent with a request. `tools.commandDocs` is
   `catalog` (usual), `builtins` or `inline`; `tools.commandInline` names tools
@@ -489,6 +490,11 @@ The tools have the settings of omp, under its names, such as
   helper while there is room, then round robin to those there are. With
   `fresh_agents`, or `eval.workpool.freshAgents`, each item gets a new helper.
   Their answers come as any helper's do.
+- `shellCommandPrefix` (yours only): put before each command of the model as it
+  runs, such as `time`; approval sees the command without it.
+- `lsp.projectConfig` (on): the project's own `lsp.json`, those of its
+  `.claude`, `.agent` and `.omp` folders and its packs may name language
+  servers; off leaves yours. A project cannot set it.
 - `lsp.shared` (on): a language server is kept by a process of its own for ten
   minutes after its last chat, so the next chat finds it warm. One chat talks to
   it at a time; another starts its own. `lsp reload` stops it.
@@ -1906,8 +1912,8 @@ gist instead. Unset, `sessions share` makes a plain gist after you have read it.
 
 ### Sealed keys, telemetry and vault notes
 
-| Setting                       | What it does                                                                                                                                                 |
-| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `auth.encrypt`                | Seals the keys of the file store (Linux without a keychain) under a master key that `secret-tool` holds. `OMP_AUTH_ENCRYPT=1` or `0` says it for one run.    |
+| Setting                       | What it does                                                                                                                                                                               |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `auth.encrypt`                | Seals the keys of the file store (Linux without a keychain) under a master key that `secret-tool` holds. `OMP_AUTH_ENCRYPT=1` or `0` says it for one run.                                  |
 | `telemetry.otlpExportEnabled` | On unless `false`, and sends nothing unless `OTEL_EXPORTER_OTLP_ENDPOINT` is set: one span, two metrics and a log record for each answered question, with the model and the cost, no text. |
-| `vault.enabled`               | `read` and `write` take `vault://NAME/path` for a note of an Obsidian vault, found with the `obsidian` program.                                              |
+| `vault.enabled`               | `read` and `write` take `vault://NAME/path` for a note of an Obsidian vault, found with the `obsidian` program.                                                                            |

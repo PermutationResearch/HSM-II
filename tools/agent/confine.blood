@@ -179,6 +179,7 @@ priv fn rules(network: Network, looking: bool, also: u64, closed: u64, caches: u
   (subpath (string-append (param "HOME") "/.codex"))
   (subpath (string-append (param "HOME") "/.omp"))
   (subpath (string-append (param "HOME") "/.local/share/agent/secrets"))
+  (subpath (string-append (param "HOME") "/.local/state/agent/lsp-shared"))
   (subpath (string-append (param "HOME") "/Library/Keychains"))
   (literal (string-append (param "HOME") "/.claude.json"))
   (literal (string-append (param "HOME") "/.netrc"))
@@ -257,6 +258,8 @@ priv fn Shop.walls(s: Shop, home: str, terminal: bool, shut: [str]) -> Vec<str> 
     }
     // Only there to be seen if the work is in the home folder itself.
     if std.sys.Fs.exists(secrets_folder()) ?? false { out.push("--tmpfs"); out.push(secrets_folder()) }
+    // Nor the words that open the holders of language servers.
+    if std.sys.Fs.exists(desk_of("lsp-shared")) ?? false { out.push("--tmpfs"); out.push(desk_of("lsp-shared")) }
     // A device mounted like this cannot be opened, moved or removed.
     let places = changing.clone()
     if s.looking { places.push(s.root.clone()) }

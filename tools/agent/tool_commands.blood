@@ -37,11 +37,15 @@ priv fn tool_mounts(name: str) -> bool {
     true
 }
 
+/// `tools.commands`, which omp has on: here only when set, or with omp's
+/// choices (`defaults.set`).
+priv fn tool_commands_on() -> bool needs { std.sys.Fs, std.sys.Env } { knob_on("", "tools", "commands", knob_word("", "defaults", "set", "") == "omp") }
+
 /// The tools that are commands now; none unless the setting is on and bash is
 /// there to run them.
 priv fn Shop.tool_mounted(s: Shop, list: Vec<std.json.Value>) -> Vec<std.json.Value> needs { std.sys.Fs, std.sys.Env } {
     let out: Vec<std.json.Value> = []
-    if !knob_on("", "tools", "commands", false) { return out }
+    if !tool_commands_on() { return out }
     let shell = false
     for t in list { if text_at(t, "name") == "bash" { shell = true } }
     if !shell { return out }
@@ -103,7 +107,7 @@ pub fn Shop.tool_commands_offered(s: Shop, list: Vec<std.json.Value>, dynamic: V
 
 /// The mounted commands that a command line names.
 pub fn Shop.tool_commanded(s: Shop, command: str, far: Outside) -> Vec<std.json.Value> needs { std.sys.Fs, std.sys.Env } {
-    if !knob_on("", "tools", "commands", false) { return [] }
+    if !tool_commands_on() { return [] }
     let mounted = s.tool_mounted(s.tool_offered(far).0)
     let words: Vec<str> = []
     let from: u64 = 0
