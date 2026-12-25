@@ -388,8 +388,8 @@ bare name if `microvm team set-system ID` made the team a system team
 vibemon; a second team's `app` is kept under an id that starts with `t-`, which
 is also its templateID and what `microvm images` lists. A team that already had a
 template keeps it under its name. A snapshot made through the API is named
-`TEAM/NAME:TAG`, or `ID:default` when it was given no name. Two teams still cannot
-each have a snapshot of the same name. A team is named by its id or its name. Deleting one removes
+`TEAM/NAME:TAG`, or `ID:default` when it was given no name. A snapshot of the disk alone is kept as an image, so its name is
+still one for all teams. A team is named by its id or its name. Deleting one removes
 all it had; while it has sandboxes or builds going, or is a system team, that
 takes `--force` (`?force=true` through the API), as in vibemon. In a cluster
 what every server has of the team counts, and the command line asks the server
