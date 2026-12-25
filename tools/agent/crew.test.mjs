@@ -524,3 +524,26 @@ test(
     );
   },
 );
+
+test("task schemaMode: strict fails what never fits, permissive says so", async (t) => {
+  for (const [schemaMode, said] of [
+    ["strict", /no answer that fits the schema: the answer is not JSON/],
+    ["permissive", /no numbers here\n\[warning: this answer does not fit the schema/],
+  ]) {
+    const outputSchema = { type: "object", required: ["n"] };
+    const l = await crew(t, (who, body) => {
+      const n = rounds(body);
+      if (who !== "main") return "no numbers here";
+      if (n === 0)
+        return [
+          [
+            "task",
+            { context: "Count.", tasks: [{ name: "c", task: "one", outputSchema, schemaMode }] },
+          ],
+        ];
+      return n === 1 ? [["wait", {}]] : "Done.";
+    });
+    await l.chat("go\n");
+    assert.match(heard(l).at(-1), said);
+  }
+});
