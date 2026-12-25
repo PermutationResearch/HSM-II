@@ -301,7 +301,7 @@ test("big files are cut and many groups all reviewed", async (t) => {
 });
 
 test("a stored account's key is the one used", async (t) => {
-  const l = await repo(t, [{ say: '{"findings": []}' }]);
+  const l = await repo(t, [{ say: '{"findings": []}' }, { say: '{"findings": []}' }]);
   const keychain = join(l.root, "keychain");
   writeFileSync(
     keychain,
@@ -315,4 +315,39 @@ test("a stored account's key is the one used", async (t) => {
   const none = await scan({ ...l, env }, "--account", "home");
   assert.equal(none.code, 2, none.out);
   assert.match(none.out + none.err, /no stored key/);
+  // A broker's credential is chosen by its id, as omp's credential_id does.
+  const at = new URL(l.url).host;
+  const broker = createServer((req, res) => {
+    res.setHeader("content-type", "application/json");
+    res.end(
+      JSON.stringify({
+        generation: 1,
+        credentials: [6, 7].map((id) => ({
+          id,
+          type: "api_key",
+          at,
+          identityKey: `n${id}`,
+          credential: { type: "api_key", key: `key-of-${id}` },
+        })),
+      }),
+    );
+  }).listen(0, "127.0.0.1");
+  await once(broker, "listening");
+  t.after(() => {
+    broker.closeAllConnections();
+    broker.close();
+  });
+  const lent = {
+    ...env,
+    AGENT_BROKER_URL: `http://127.0.0.1:${broker.address().port}`,
+    AGENT_BROKER_TOKEN: "t",
+    AGENT_BROKER_SNAPSHOT_TTL_MS: "0",
+  };
+  const asked = l.asked.length;
+  const seven = await scan({ ...l, env: lent }, "--account", "#7");
+  assert.equal(seven.code, 0, seven.err + seven.out);
+  assert.equal(l.asked[asked].auth, "Bearer key-of-7");
+  const nine = await scan({ ...l, env: lent }, "--account", "#9");
+  assert.equal(nine.code, 2, nine.out);
+  assert.match(nine.out + nine.err, /no key with the id 9/);
 });

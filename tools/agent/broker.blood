@@ -488,7 +488,8 @@ priv fn pool_shows(name: str, rule: std.json.Value, e: std.json.Value) -> bool f
 }
 
 /// The keys the broker has for a server, without those that are used up now;
-/// nothing if there is no broker, or it has none.
+/// nothing if there is no broker, or it has none. `account` is `*` for all, an
+/// account's name, or `#` and a credential's id.
 pub fn lent_keys(host: str, account: str = "*") -> Vec<str> needs { Machine } fails { Failed } {
     lent_from(lent_snapshot()?, host, account)?
 }
@@ -503,7 +504,7 @@ pub fn lent_from(snap: std.json.Value, host: str, account: str = "*") -> Vec<str
     let out: Vec<str> = []
     let until: i64 = 0
     for e in parts_of(dig(snap, ["credentials"])) {
-        if text_at(e, "at") != host || text_at(e, "type") != "api_key" || account != "*" && text_at(e, "identityKey") != account { continue }
+        if text_at(e, "at") != host || text_at(e, "type") != "api_key" || account != "*" && text_at(e, "identityKey") != account && "#${dig(e, ["id"]).as_str() ?? dig(e, ["id"]).encode()}" != account { continue }
         let blocked: i64 = 0
         for b in parts_of(dig(e, ["blocks"])) { blocked = std.num.max(blocked, dig(b, ["blockedUntil"]).as_i64() ?? 0) }
         if blocked > now_ms() { until = if until == 0 { blocked } else { std.num.min(until, blocked) }; continue }

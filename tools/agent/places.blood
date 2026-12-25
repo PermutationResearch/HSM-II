@@ -256,6 +256,12 @@ pub fn Provider.keys(p: Provider, stored: Option<Vec<str>> = .None) -> Vec<str> 
     }
     // A run may be held to one of the stored accounts.
     let wanted = std.sys.Env.var("AGENT_ACCOUNT") ?? ""
+    // `#7`: the broker's credential of that id, and no other.
+    if wanted.starts_with("#") {
+        for k in lent_keys(host, wanted)? { out.push(k.clone()) }
+        if out.is_empty() { fail Failed { why: "the broker has no key with the id ${wanted[1..wanted.len()]} for $host" } }
+        return out
+    }
     if !wanted.is_empty() {
         let k = secret_if(stored, "agent-chat", "$host#$wanted")
         if k.is_empty() { fail Failed { why: "there is no stored key for the account $wanted of $host; see `agent key list`" } }

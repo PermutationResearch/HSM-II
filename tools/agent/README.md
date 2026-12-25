@@ -186,9 +186,8 @@ limit of a helper: limits on time and money stay.
 | Cache warming          | while idle | off              |
 | A tab inside cmux      | in cmux    | our Chrome       |
 
-Of the desktop and browser settings these stay ours even so: pictures are at
-most 1280x896 (omp 3840x2400, which it then makes smaller for Claude), and
-`browser.webkit` is off, since omp's WebKit is its own engine and ours is the
+With it, pictures are at most 3840x2400 as in omp, and 1280x896 for a Claude
+model. `browser.webkit` stays off even so, since omp's WebKit is its own engine and ours is the
 system's, which does less than Chrome.
 
 ### Helpers (`task`)
@@ -1242,7 +1241,8 @@ the network is `all`: nothing of ours stands between it and the net. A project
 cannot set any of these.
 
 A confirm or prompt stays open until the model answers it. `run` runs a script
-that drives the tab with the same actions. Settings that last from call to call
+that drives the tab with the same actions; it has `page` with puppeteer's common
+names (not `setRequestInterception`: use `route`) and `tab.frame(selector)`. Settings that last from call to call
 (screen and device emulation, user agent, init scripts, routes, allowed hosts,
 the request log and HAR, console, downloads, traces and recordings) are held by
 the program that runs beside the browser. In a browser you started yourself they
@@ -1304,8 +1304,10 @@ Our own notes on a program are a database in the state folder: `open`, `list`,
 `get`, `save` and `close`; `rename`, `comment`, `set_type` and `make_function`;
 and `exec`, a Python script with helpers over the program; with radare2, rizin
 or Binary Ninja also their own objects, `r2`, `rz` (`cmd`, `cmdj`) or `bv`; and
-where Ghidra is installed, `ghidra` (its flat API) and `currentProgram`, through
-pyghidra (`ghidra.python`, a Python that imports it), analysed at first use.
+where Ghidra is installed, `ghidra`/`flat` (its flat API),
+`currentProgram`/`program`, `monitor`, `project`, `pyghidra` and `jpype`,
+through pyghidra (`ghidra.python`, a Python that imports it), analysed at first
+use.
 Ghidra's objects do not see our notes.
 `exec` is asked about
 as a shell command is, and runs where it can read but not write the project. The
@@ -1422,7 +1424,8 @@ so that marks are placed by the pixels of that picture.
 `observe` gives the picture and the tree in one call. `frames` asks you, then
 writes up to 120 pictures at `fps` 1 to 15 (default 5), no larger than
 `max_width` and `max_height` (1280x720), and says each one's size, time and how
-many turns were missed. `record_audio` stops at `seconds` or `max_bytes`; on a
+many turns were missed; with `include_pixels` also its RGBA bytes, 8 MiB in all. `record_audio` stops at `seconds` or `max_bytes`, and
+`record_audio_start` with `record_audio_stop` ends one when you like; on a
 Mac the size bounds the sound and the file's own header comes on top.
 `present_canvas` lasts `duration_ms` and goes when the window moves or changes
 size. `paste` takes `markdown`, rendered to HTML first; into an element it shows
@@ -1448,7 +1451,8 @@ yourself with `/computer on` or `agent config computer.enabled true`; a project
 cannot. Then each chat asks you before the first look, `/computer off` closes it
 again, and a notification says when the model starts. Somebody must be there to
 answer, so `run` never has it. `computer.max_width` (1280) and
-`computer.max_height` (896) hold down the picture the model sees.
+`computer.max_height` (896) hold down the picture the model sees; a Claude
+model is never shown a larger one.
 `computer.display` is which display that is: `active`, the one with the focused
 window (usual), `all`, or a name from `displays`.
 

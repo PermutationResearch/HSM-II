@@ -161,6 +161,15 @@ test("a database holds names, comments, types and functions; the program stays a
     await d({ action: "disasm", path: "prog", target: "gate" }),
     /call.*; asks the guard/,
   );
+  // A repeatable comment is said wherever the address is referred to.
+  const checks = plain(await d({ action: "functions", path: "prog" })).match(
+    /(0x[0-9a-f]+) {2}password_ok/,
+  )[1];
+  await d({ action: "comment", id, target: checks, text: "checks it" });
+  const refers = () => d({ action: "disasm", path: "prog", target: "gate" });
+  assert.doesNotMatch(await refers(), /checks it/);
+  await d({ action: "comment", id, target: checks, text: "checks it", repeatable: true });
+  assert.match(await refers(), /call.*<password_ok>.*; checks it/);
   await d({ action: "make_function", id, target: `0x${at}` });
   assert.match(await d({ action: "functions", path: "prog" }), new RegExp(`0x${at} {2}sub_${at}`));
   assert.match(await d({ action: "disasm", path: "prog", target: `sub_${at}` }), /call/);
@@ -184,11 +193,12 @@ test("a database holds names, comments, types and functions; the program stays a
   const out = await d({
     action: "exec",
     id,
-    code: "rename('main', 'entry')\nprint(callers('password_ok'))\nprint(len(read_bytes('gate', 8)))\nlen(strings('sesame'))",
+    code: "rename('main', 'entry')\nprint(callers('password_ok'))\nprint(len(read_bytes('gate', 8)))\nlen(strings('sesame'))\ncomment('gate', 'by script', repeatable=True)\nlen(strings('sesame'))",
   });
   assert.match(await asked, /python3/);
   assert.deepEqual(JSON.parse(out), { output: "['gate']\n8\n", value: "1" });
   assert.match(await d({ action: "functions", path: "prog" }), /entry/);
+  assert.match(await d({ action: "get", id }), /"to":"by script","repeatable":true/);
   s.answer("y");
   const wrote = await s.call("dsm", {
     action: "exec",
@@ -561,9 +571,13 @@ test(
     // The same program stays open: what was found is still good.
     assert.match(await run("str(ghidra.getFunctionAt(found['gate'].getEntryPoint()))"), /'gate'/);
     const c = await run(`from ghidra.app.decompiler import DecompInterface
-ask = DecompInterface(); ask.openProgram(ghidra.getCurrentProgram())
-print(ask.decompileFunction(found['gate'], 60, ghidra.getMonitor()).getDecompiledFunction().getC())`);
+ask = DecompInterface(); ask.openProgram(currentProgram)
+print(ask.decompileFunction(found['gate'], 60, monitor).getDecompiledFunction().getC())`);
     assert.match(c, /secret_check\(/);
+    assert.match(
+      await run("[str(f.getName()) for f in project.getProjectData().getRootFolder().getFiles()]"),
+      /'prog'/,
+    );
     // Decompiling runs Ghidra's headless program, once for each view.
     assert.match(await d({ action: "decompile", target: "gate" }), /secret_check\(/);
     assert.deepEqual(readFileSync(join(s.src, "prog")), before);
@@ -819,4 +833,19 @@ test("Ghidra and Java are fetched after a yes, and only as their checksums say",
   const call = none.call("dsm", { action: "decompile", path: "prog", target: "gate" });
   await none.answer("y");
   assert.match((await call).text, /Install JDK 25 yourself and set JAVA_HOME/);
+});
+
+// The bench itself, which the tests of this file and others stand on.
+test("a question no test answers fails the call instead of hanging", async (t) => {
+  const s = server(t, ["--answering"], { settings: { disassembler: { backend: "binutils" } } });
+  built(s);
+  const opened = await s.call("dsm", { action: "open", path: "prog" });
+  const id = opened.text.match(/database (\S+)/)[1];
+  writeFileSync(join(s.root, "desk/leaves.json"), '{"ask":["python3*"]}');
+  const began = Date.now();
+  await assert.rejects(
+    s.call("dsm", { action: "exec", id, code: "1" }),
+    /asked something no test answers: .*python3/s,
+  );
+  assert.ok(Date.now() - began < 10_000);
 });
