@@ -79,8 +79,8 @@ async function crew(t, answer, config = {}) {
   return {
     ...l,
     chat,
-    screen,
     url0: url,
+    screen,
     asked,
     file,
     copies: () => readdirSync(join(l.root, "work")).filter((n) => !n.startsWith(".")),

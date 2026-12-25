@@ -11,7 +11,7 @@ namespace agent
 /// `list:PART.KEY`, or `drop`.
 pub struct StartFlag { pub on: str, pub flag: str, pub short: str = "", pub value: str = "", pub help: str, pub act: str = "" }
 
-const START_FLAGS: [StartFlag; 102] = [
+const START_FLAGS: [StartFlag; 117] = [
     StartFlag { on: "chat ask run render-system", flag: "--print", short: "-p", value: "", help: "Ask the last word, print the answer and leave", act: "" },
     StartFlag { on: "chat ask run render-system", flag: "--continue", short: "-c", value: "", help: "Go on with the latest chat", act: "as:--resume=last" },
     StartFlag { on: "chat ask run render-system", flag: "--resume", short: "-r", value: "[ID]", help: "Go on with a chat; with none named, ask which", act: "as:--resume" },
@@ -34,7 +34,7 @@ const START_FLAGS: [StartFlag; 102] = [
     StartFlag { on: "chat ask run render-system", flag: "--print-thoughts", short: "", value: "", help: "Show what the model thought", act: "set:chat.thoughts=true;chat.hide_thinking=false" },
     StartFlag { on: "chat ask run render-system", flag: "--hide-thinking", short: "", value: "", help: "Hide what the model thought", act: "set:chat.thoughts=false;chat.hide_thinking=true" },
     StartFlag { on: "chat ask run render-system", flag: "--no-memory", short: "", value: "", help: "Keep and recall nothing", act: "set:chat.memory=false" },
-    StartFlag { on: "chat ask run render-system", flag: "--offline", short: "", value: "", help: "No web, no update notice", act: "set:chat.web=false;update.notify=\"off\"" },
+    StartFlag { on: "chat ask run render-system", flag: "--offline", short: "", value: "", help: "No web, no update notice, no other models for small work, judging, commits or advice", act: "set:chat.web=false;update.notify=\"off\";modelRoles.smol=\"\";modelRoles.judge=\"\";modelRoles.commit=\"\";modelRoles.advisor=\"\";advisor.model=\"\"" },
     StartFlag { on: "chat ask run render-system", flag: "--prewalk-into", short: "", value: "MODEL", help: "The model prewalk hands the work to", act: "value:prewalk.into" },
     StartFlag { on: "chat ask run render-system", flag: "--skills", short: "", value: "PATTERNS", help: "Only the skills that match", act: "list:skills.includeSkills" },
     StartFlag { on: "chat ask run render-system", flag: "--skill", short: "", value: "PATH", help: "One more skill. May be repeated", act: "list:skills.extra" },
@@ -100,12 +100,27 @@ const START_FLAGS: [StartFlag; 102] = [
     StartFlag { on: "ssh", flag: "--scope", short: "", value: "SCOPE", help: "user; a project may name no hosts", act: "" },
     StartFlag { on: "ssh", flag: "--json", short: "", value: "", help: "Print JSON", act: "" },
     StartFlag { on: "ssh", flag: "--compat", short: "", value: "", help: "For a Windows host: changes nothing", act: "" },
+    StartFlag { on: "run", flag: "--approve", short: "", value: "MODE", help: "What another maker's program may change: never, changes or always", act: "" },
+    StartFlag { on: "toks", flag: "--json", short: "", value: "", help: "Print JSON", act: "" },
+    StartFlag { on: "toks", flag: "--fetch", short: "", value: "NAME", help: "Download a vocabulary: o200k_base, cl100k_base or all", act: "" },
+    StartFlag { on: "gallery", flag: "--surface", short: "", value: "NAME", help: "tool", act: "" },
+    StartFlag { on: "gallery", flag: "--tool", short: "-t", value: "NAME", help: "One tool alone", act: "" },
+    StartFlag { on: "gallery", flag: "--state", short: "-s", value: "STATE", help: "streaming, progress, success or error", act: "" },
+    StartFlag { on: "gallery", flag: "--width", short: "-w", value: "N", help: "Columns to cut to", act: "" },
+    StartFlag { on: "gallery", flag: "--expanded", short: "-e", value: "", help: "The long form of each card", act: "" },
+    StartFlag { on: "gallery", flag: "--plain", short: "", value: "", help: "Without colours", act: "" },
+    StartFlag { on: "gallery", flag: "--screenshot", short: "", value: "", help: "A picture of it, taken by VHS", act: "" },
+    StartFlag { on: "gallery", flag: "--out", short: "-o", value: "FILE", help: "Where the picture goes", act: "" },
+    StartFlag { on: "gallery", flag: "--font", short: "", value: "NAME", help: "Its font", act: "" },
+    StartFlag { on: "gallery", flag: "--font-size", short: "", value: "N", help: "Its size in points", act: "" },
     StartFlag { on: "bench", flag: "--runs", short: "", value: "N", help: "The same as --times", act: "as:--times" },
     StartFlag { on: "bench", flag: "--prefill-bytes", short: "", value: "N", help: "The same as --bytes", act: "as:--bytes" },
     StartFlag { on: "bench", flag: "--cache-prefix-file", short: "", value: "FILE", help: "The same as --prefix", act: "as:--prefix" },
     StartFlag { on: "bench", flag: "--cache-prefix-bytes", short: "", value: "N", help: "The same as --bytes", act: "as:--bytes" },
     StartFlag { on: "sessions", flag: "--cwd", short: "", value: "DIR", help: "The folder to go on in", act: "" },
     StartFlag { on: "sessions", flag: "--out", short: "-o", value: "DIR", help: "The folder to write into", act: "" },
+    StartFlag { on: "sessions", flag: "--speed", short: "-s", value: "N", help: "play: how many times as fast", act: "" },
+    StartFlag { on: "sessions", flag: "--idle-limit", short: "-i", value: "SECONDS", help: "play: the longest quiet stretch", act: "" },
     StartFlag { on: "sessions", flag: "--plain", short: "", value: "", help: "Show plain text: ours does already", act: "drop" },
     StartFlag { on: "sessions", flag: "--gist", short: "", value: "", help: "Share as a secret gist: ours does already", act: "drop" },
     StartFlag { on: "seek", flag: "--quiet", short: "-q", value: "", help: "We print no progress: changes nothing", act: "drop" },
@@ -161,12 +176,22 @@ pub fn start_respelled(command: str, words: [str]) -> Vec<str> {
     out
 }
 
+/// What a command says of itself where the list of commands has no place for it.
+priv fn start_about(command: str) -> str {
+    match command {
+        "git" => "Look at a repository's changes and commit them: git [REVISION]",
+        "toks" => "Count the tokens of a file or a text: toks INPUT",
+        "gallery" => "Show how tool calls are drawn",
+        _ => "",
+    }
+}
+
 /// Puts the table's flags into what the parser knows of each command, where the
 /// command's own list has no flag of that name.
 pub fn start_flags_in(move s: cli.Spec) -> cli.Spec {
     for f in START_FLAGS {
         for command in std.text.split(f.on, " ") {
-            let cmd = match s.find_child(cli.ROOT_CMD, command) { .Some(c) => c, .None => cli.sub(mut s, cli.ROOT_CMD, command.clone(), if command == "git" { "Look at a repository's changes and commit them: git [REVISION]" } else { "" }) }
+            let cmd = match s.find_child(cli.ROOT_CMD, command) { .Some(c) => c, .None => cli.sub(mut s, cli.ROOT_CMD, command.clone(), start_about(command)) }
             if s.find_option(cmd, f.flag) is .Some(_) { continue }
             let long: str = f.flag[2..f.flag.len()].clone()
             let short: str = if f.short.is_empty() || s.find_option(cmd, f.short) is .Some(_) { "" } else { f.short[1..f.short.len()].clone() }

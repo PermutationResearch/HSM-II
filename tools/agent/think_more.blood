@@ -115,19 +115,6 @@ pub fn Mind.cut_short(m: Mind, root: str, said: str) -> bool needs { Machine } {
     match got { .Ok(x) => std.text.lower(std.text.trim(x.said)).starts_with("yes"), .Err(_) => false }
 }
 
-/// `judge()` of an `eval` cell: typed questions about one state, answered by
-/// the model of the `judge` role, else the chat's.
-pub fn Shop.cell_judge(s: Shop, asked: std.json.Value) -> str needs { Machine } fails { Failed } {
-    let w = worker_of(s.root, s.helpers)
-    let role = settings(s.root, "")?.role("judge")
-    if !role.is_empty() { w.model = role }
-    let said = w.asked(s.root, "You judge a state by each question. Answer with one JSON object and nothing else, keyed by question id: {\"bool\": probability} for a bool question, {\"choice\": label} for a choice, {\"score\": number} for a score.", std.json.encode(asked))?
-    let from = std.text.find(said, "{") ?? said.len()
-    let to = std.text.rfind(said, "}") ?? 0
-    if to < from || (std.json.Value.parse(said[from..to + 1].clone()) ?? std.json.Value.Null) is .Null { fail Failed { why: "the judge did not answer in JSON: ${one_line(said, 200)}" } }
-    said[from..to + 1].clone()
-}
-
 /// `models.offline` and `models.noJudge` keep side work at the provider of the
 /// chat's model: `named`, or the chat's own where it would go elsewhere.
 pub fn kept_home(root: str, key: str, chat: str, named: str) -> str needs { std.sys.Fs, std.sys.Env } {

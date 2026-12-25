@@ -44,6 +44,8 @@ const config = (l, more) => {
 };
 
 test("auth.encrypt seals the file store under a key of the keyring", async (t) => {
+  // Only Linux keeps logins in files; elsewhere this would reach the person's own keychain.
+  if (process.platform !== "linux") return t.skip("logins are not kept in files here");
   const l = await lab(t);
   delete l.env.AGENT_KEYCHAIN;
   delete l.env.AGENT_API_KEY;

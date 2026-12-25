@@ -314,7 +314,7 @@ test("ties, voices, the cache and the judge change what a bank finds", async (t)
   const r = await l.pipe(
     "/memory add The importer lives in `src/load.ts`\n/memory add Never change `src/load.ts` on Fridays\n/memory add Bananas are yellow\n/memory find importer\n",
   );
-  assert.equal(rows(l, "SELECT why FROM tie")[0].why, "src/load.ts");
+  assert.equal(rows(l, "SELECT why FROM tie")[0]?.why, "src/load.ts", r.out + r.err);
   assert.match(r.out, /importer lives[^]*on Fridays/u, "a tie brings the other along");
   assert.ok(!/Found[^]*Bananas/u.test(r.out));
   assert.equal(rows(l, "SELECT count(*) n FROM answer")[0].n, 1);
@@ -625,7 +625,10 @@ test("a bank's name and folder, how much it tells and whether it keeps talk", as
   const l = await mind(t, { memory: { kind: "bank" } });
   const folder = join(l.root, "elsewhere");
   l.set({ memory: { kind: "bank" }, bank: { ...bank, folder } });
-  await l.pipe("/memory add Green doors open inward\n/memory add Green doors have brass knobs\n");
+  const added = await l.pipe(
+    "/memory add Green doors open inward\n/memory add Green doors have brass knobs\n",
+  );
+  assert.equal(added.out.match(/kept/g)?.length, 2, added.out + added.err);
   assert.ok(existsSync(join(folder, "yard.db")), readdirSync(folder).join());
   await l.pipe("how do the green doors open?\nand then?\n");
   assert.equal(l.first(0).match(/Green doors/gu).length, 1, l.first(0));

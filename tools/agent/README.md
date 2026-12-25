@@ -515,7 +515,8 @@ The tools have the settings of omp, under its names, such as
   them as `cell__NAME`; they run in the cell's kernel, not in the helper.
 - In a cell, `completion(prompt, model, system, schema)` asks a model once,
   with no tools: `model` is `smol`, `default` or `slow`; with a JSON `schema`
-  the answer comes as data.
+  the answer comes as data. `judge(state, questions)` answers questions by id
+  of type `bool`, `choice` or `score` with `models.judge`, or the chat's model.
 - `shellCommandPrefix` (yours only): put before each command of the model as it
   runs, such as `time`; approval sees the command without it.
 - `lsp.projectConfig` (on): the project's own `lsp.json`, those of its
@@ -1113,6 +1114,10 @@ are off in plan mode unless they have `"looks": true`.
 `agent chat --acp` serves an editor that speaks the Agent
 Client Protocol. `agent ask --schema FILE` answers with JSON that fits the schema,
 asking up to three times.
+omp's `--output-schema` does the same for a `run` that passes its check and for a
+headless `chat -p`: only the JSON is written to standard output, and an answer
+that never fits ends with 4 (`--output-schema-mode permissive` takes it with a
+warning).
 
 It thinks with DeepSeek unless you say `--engine claude`, `codex` or `omp`. For
 DeepSeek or another server given with `--url`, store the key once, where only
@@ -1155,8 +1160,15 @@ is one its maker documents, except Cursor's, seen only in a search; none was
 tried with a real account. Which folders are each program's own is our guess.
 
 `ask` and `run` take these engines too, and `ask --schema` holds their answer to
-the schema. In a run nobody is there to ask, so what the program asks leave for
-is given: it works in the copy, in the cage, with the network it needs.
+the schema. In a run nobody is there to ask, so the program is given only what our
+own agent may do there without asking: read and change files inside the copy, and
+run commands inside the cage (not the ones that throw work away, which our own
+shell tool refuses too). Everything else is refused: a path outside the copy, a
+fetch or any kind of action we do not know, a read or change that names no path,
+and every request if no cage can be set up here. `--approve changes` gives it only
+leave to read, `--approve always` none. The network is what you give the run: these
+programs need `--network all`, which the program and its commands then both have;
+it is not narrowed to the maker's own hosts.
 
 The program has its own loop, tools and model. It runs in our cage: it may write
 in the chat's folder and in its own settings folder, and cannot read `~/.ssh`,
@@ -1214,11 +1226,32 @@ shows them only with `--show`. In a chat,
 `/name`, `/reload`, `/sitrep [what]` and `/ultrafast`; a command file of your own
 with `side: true` is asked beside the talk.
 
+## The gallery
+
+`agent gallery [-t NAME] [-s STATE] [-w N] [-e] [--plain]` draws the card of a
+tool call in each of its states, with made-up input and the chat's own drawing.
+`--screenshot [-o FILE]` takes a picture of it with
+[VHS](https://github.com/charmbracelet/vhs), which must be on the PATH. omp's
+gallery also shows composer shapes and status-line segments; this one does not.
+
+## Counting tokens
+
+`agent toks FILE-OR-TEXT… [--json]` counts offline, as omp's `toks` does.
+`agent toks --fetch all` downloads the two vocabularies it knows, `o200k_base` and
+`cl100k_base`, from OpenAI's public address into the settings folder. omp also
+counts Claude's, Gemini's and jev's, which their makers do not publish, and Qwen's,
+DeepSeek's, Kimi's, GLM's, MiniMax's, Llama's and Gemma's, which we do not read
+yet. The counts have not been compared with the real vocabularies.
+
 ## The Git screen
 
 `agent git [REVISION] [-C DIR]` shows a repository's changes on the whole screen:
 the difference on the left, the files at the side (`t` groups them by folder),
-and a field to commit from. With a revision it shows that commit only. Space
+and a field to commit from. Code is in its language's colours. A picture that
+changed is told before and after, and drawn on kitty, Ghostty, WezTerm and iTerm2.
+The `…` beside "Stage All" takes a request in words, such as "only the tests",
+and the `judge` model picks the changes to stage. With a revision it shows that
+commit only. Space
 stages or unstages a file or folder; in the difference (Tab) `s` and `u` take the
 change at the cursor, the hunk in the hunk view (`v`, or `1` to `4`), or the lines
 marked with Shift-Up and Shift-Down. `x` twice discards them, Delete twice a file.
@@ -1783,7 +1816,8 @@ agent cannot change.
     agent sessions anonymize CHAT FILE   packed, without the names and keys we know of
     agent sessions share CHAT            a GitHub gist, after you have read it and typed yes
     agent sessions watch|say CHAT        follow an open chat from another terminal, or steer it
-    agent sessions record|play FILE      a whole chat in the terminal, with its timing
+    agent sessions record FILE           a whole chat in the terminal, with its timing
+    agent play [FILE] [-s N] [-i SECONDS]  show it again; space pauses, q quits
     agent sessions move|delete|clean     delete and clean do it only with --yes
 
 An unpacked chat keeps none of the rights it had: no network, no other folders,
