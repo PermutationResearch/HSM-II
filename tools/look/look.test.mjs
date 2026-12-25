@@ -105,6 +105,25 @@ test("walks folders, reads a file, finds words and goes back up", () => {
   assert.equal(keep("list").stdout, "");
 });
 
+test("narrows a folder's list to the names typed", () => {
+  const dir = repo("narrow");
+  writeFileSync(path.join(dir, "keepme.txt"), "x\n");
+  const w = open("narrow", dir);
+  w.see("a.txt");
+  w.type("/keep");
+  w.see("only “keep”");
+  assert.doesNotMatch(w.screen(), /a\.txt/);
+  w.press("enter");
+  w.press("enter");
+  w.see("1  x");
+  w.press("left");
+  w.see("keepme.txt");
+  w.type("/");
+  w.press("enter");
+  w.see("a.txt");
+  w.type("q");
+});
+
 test("stages, unstages and commits what is chosen, with the project's hooks", () => {
   const dir = repo("git");
   writeFileSync(path.join(dir, "a.txt"), "one\nthree\n");

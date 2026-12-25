@@ -38,6 +38,9 @@ priv struct Here {
     pick: bool = false,
     /// Files by name (0), newest first (1) or largest first (2).
     sort: u64 = 0,
+    /// The letters a folder's list is narrowed to, and which folder's.
+    only: str = "",
+    only_in: str = "",
 }
 
 priv fn page_of(place: Place, here: Here) -> Page needs { Disk } fails { Failed } {
@@ -51,7 +54,7 @@ priv fn page_of(place: Place, here: Here) -> Page needs { Disk } fails { Failed 
         .Choice(_) => fail Failed { why: "nothing to open there" },
         .Card { .. } => Page { place: .Nowhere, title: "", rows: [] },
         .Cards(kind) => Page { place: place.clone(), title: if kind == "waiting" { "Waiting for you" } else if kind == "parked" { "Parked panes" } else if kind == "agents" { "Agent jobs" } else { "All panes" }, rows: cards(kind)? },
-        .Folder(dir) => Page { place: place.clone(), title: "$dir${if here.sort == 1 { "  · newest first" } else if here.sort == 2 { "  · largest first" } else if here.sort == 3 { "  · your order" } else { "" }}", rows: listed(dir, here.hidden, here.sort)? },
+        .Folder(dir) => Page { place: place.clone(), title: "$dir${if !here.only.is_empty() && here.only_in == dir { "  · only “${here.only}”" } else { "" }}${if here.sort == 1 { "  · newest first" } else if here.sort == 2 { "  · largest first" } else if here.sort == 3 { "  · your order" } else { "" }}", rows: narrowed(listed(dir, here.hidden, here.sort)?, here, dir) },
         .File(path) => if path.ends_with(".jsonl") || path.ends_with(".ndjson") {
             Page { place: .Records(path.clone()), title: path.clone(), rows: records(path)? }
         } else { Page { place: place.clone(), title: path.clone(), rows: file(path)?, text: true } },
@@ -309,6 +312,21 @@ priv fn run(mut s: State, mut here: Here, mut kernels: Vec<Kernel>, tty: std.os.
         if std.sys.read_fd_within(0i32, "the terminal", mut into, 0, true)? == 0 { return }
         for k in keys(into.view_of()) {
             if s.asking == .Find {
+                // In a folder the list is narrowed as the letters come; in a text the next place is found.
+                let at = s.pages[s.pages.len() - 1].place.clone()
+                if at is .Folder(dir) {
+                    match k {
+                        .Enter => s.asking = .Nothing,
+                        .Back => { s.asking = .Nothing; s.words = "" },
+                        .Rub => if !s.words.is_empty() { s.words = s.words[0..std.text.prev_grapheme(s.words, s.words.len())].clone() },
+                        .Char(c) => s.words.push(c),
+                        _ => {},
+                    }
+                    here.only = s.words.clone()
+                    here.only_in = dir.clone()
+                    again(mut s, here)
+                    continue
+                }
                 match k {
                     .Enter => { s.asking = .Nothing; s.find_next() },
                     .Back => { s.asking = .Nothing; s.words = "" },

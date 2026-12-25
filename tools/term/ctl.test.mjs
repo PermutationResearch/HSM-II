@@ -249,6 +249,33 @@ test("a picture that iTerm2's imgcat prints is shown", { skip }, async (t) => {
   await until(() => m.ok("images", "1.1") === "1 1", "the picture");
 });
 
+test("the terminal's own prompt shows the parts the settings name", { skip }, async (t) => {
+  const m = machine(t);
+  const repo = path.join(m.root, "repo");
+  execFileSync("git", ["init", "-q", "-b", "work$(touch${IFS}ran)", repo]);
+  await m.start();
+  await shows(m, "1.1", "$");
+  m.ok("set", "prompt_segments", "dir,git,status");
+  m.ok("set", "native_prompt", "true");
+  for (const shell of SHELLS) {
+    m.ok("set", "shell", shell);
+    const tab = m.ok("new-tab");
+    await shows(m, tab, "❯");
+    m.ok("type", tab, `cd '${repo}'; false`, "--enter");
+    // The folder, the branch as text, and how the last command ended.
+    await until(
+      () => m.ok("text", tab).includes("repo work$(touch${IFS}ran) ✗ 1 ❯"),
+      `the prompt of ${shell} (${m.ok("text", tab)})`,
+    );
+    assert.equal(existsSync(path.join(repo, "ran")), false);
+    // A change shows at the next prompt of a shell that already runs.
+    m.ok("set", "prompt_segments", "dir");
+    m.ok("type", tab, "true", "--enter");
+    await shows(m, tab, "repo ❯");
+    m.ok("set", "prompt_segments", "dir,git,status");
+  }
+});
+
 test("a closed tab is reopened as it was laid out", { skip }, async (t) => {
   const m = machine(t);
   await m.start();
