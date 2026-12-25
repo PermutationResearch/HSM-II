@@ -261,6 +261,8 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
         let named: Vec<str> = []
         let answers: Vec<str> = []
         let pictures: Vec<str> = []
+        let warming = me.start_warm_run(s.root)?
+        defer me.start_warm_end(move warming)
         for c in a.calls {
             named.push("{\"id\":${std.json.encode(c.id)},\"type\":\"function\",\"function\":{\"name\":${std.json.encode(c.function.name)},\"arguments\":${std.json.encode(c.function.arguments)}}}")
             let text: str = "Not done: the person stopped it"

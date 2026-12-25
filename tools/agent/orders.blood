@@ -1,6 +1,6 @@
 namespace agent
 
-priv const ORDERS: [(str, str); 92] = [
+priv const ORDERS: [(str, str); 93] = [
     ("/name", "the same as /title"),
     ("/reload", "the same as /restart"),
     ("/sitrep", "where the work stands, asked beside the talk; words after it say what to look at"),
@@ -75,6 +75,7 @@ priv const ORDERS: [(str, str); 92] = [
     ("/worktree", "go on in a checkout of its own; with a name, called that (also /wt)"),
     ("/shell", "a shell with the limits the model has; /shell COMMAND runs that in the terminal"),
     ("/fast", "answers sooner for more money, where the server has that"),
+    ("/modelpreset", "keep the models of the roles under a name, or go back to one"),
     ("/slow", "answers later for less money, where the server has that"),
     ("/normal", "neither"),
     ("/sampling", "how the model picks words: /sampling temperature=0.2, or off"),
@@ -445,6 +446,7 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
             return .Go { way: Way { dir: at } }
         },
         "/shell" => t.shell(rest, v)?,
+        "/modelpreset" => t.start_preset(rest, mut v)?,
         "/fast" | "/ultrafast" | "/slow" | "/normal" => t.pace(word, v)?,
         "/sampling" => t.sampling(rest, v)?,
         "/room" | "/extended-context" => t.widen(rest, v)?,

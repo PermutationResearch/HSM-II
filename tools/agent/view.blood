@@ -41,6 +41,8 @@ pub struct View {
     /// Shows a Markdown file that was read as it is meant to look
     /// (`read.renderMarkdown`).
     pub read_marked: bool = false
+    /// Shows what an MCP tool said as Markdown (`mcp.renderMarkdownResults`).
+    pub mcp_marked: bool = false
     /// The read that is going on is of a Markdown file.
     priv marking: bool = false
     /// It goes to a program and not to a person.
@@ -297,7 +299,7 @@ pub fn View.call(mut v: View, name: str, input: str) needs { std.sys.Stdio, std.
     let e = std.json.decode<Seen>(input) ?? Seen {}
     let parts = std.text.split(e.path, ":")
     let file: str = std.text.lower(parts[0])
-    v.marking = name == "read" && v.read_marked && (file.ends_with(".md") || file.ends_with(".markdown"))
+    v.marking = name == "read" && v.read_marked && (file.ends_with(".md") || file.ends_with(".markdown")) || v.mcp_marked && name.contains("__")
     v.say("$BLUE●$OFF ${plain(name)} $DIM${plain(clip("${e.command}${e.path}${e.query}${e.pattern}${e.summary}", 600))}$OFF\n")?
     if how == "concise" || how == "compact" { return }
     for l in first_lines(e.old, 12) { v.say("$RED  - ${plain(l)}$OFF\n")? }
@@ -337,6 +339,7 @@ pub fn View.result(mut v: View, name: str, text: str) needs { Machine, std.sys.S
     let how: str = if !v.drawn_as.is_empty() { v.drawn_as.clone() } else { v.activity.clone() }
     let full = how == "detailed" || how == "full"
     if full && name == "read" && !bad && (v.read_shown || v.marking) { v.read_show(text)?; return }
+    if full && name.contains("__") && !bad && v.marking && (try std.json.Value.parse(text)) is .Err(_) { v.read_show(text)?; return }
     // The change itself was shown, and what was read is for the model.
     if !full || !bad && (name == "read" || name == "edit" || name == "write") { return }
     let found = if name == "code_search" && !bad { std.json.decode<Found>(text) ?? Found {} } else { Found {} }

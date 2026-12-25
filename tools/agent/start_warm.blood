@@ -1,0 +1,61 @@
+namespace agent
+
+// `providers.cacheWarming` during a run: while tools run for long, the last
+// request is sent again, asking for next to nothing, so that the model's cache
+// of the talk is not lost. It is done beside us, by a shell that is stopped when
+// the tools are done.
+
+/// The shell that refreshes, and what one refresh costs.
+pub struct StartWarmRun {
+    child: Option<std.sys.IoChild>
+    tokens: u64 = 0
+}
+
+// What signs the request comes on its input, not on its command line.
+priv const START_WARMER: str = r#"c=
+while IFS= read -r l && [ "$l" != . ]; do c="$c$l
+"; done
+i=0
+while [ "$i" -lt "$2" ]; do
+  sleep "$1"
+  printf %s "$c" | /usr/bin/curl -sS -f --connect-timeout 20 --max-time 120 -K - --data-binary "@$3" -o /dev/null "$4" || break
+  echo . >> "$5"
+  i=$((i+1))
+done"#
+
+pub fn Mind.start_warm_run(m: Mind, root: str) -> StartWarmRun needs { Machine } fails { Failed } {
+    let set = settings(root, "")?
+    if !start_warms_run(set) { return StartWarmRun { child: .None } }
+    let kept = std.json.Value.parse(file_text(std.path.join(m.desk, "warm.json")) ?? "") ?? return StartWarmRun { child: .None }
+    let c = m.choice()?
+    if c.place.stream || c.place.tongue is .Gemini { return StartWarmRun { child: .None } }
+    let tokens = dig(kept, ["tokens"]).as_u64() ?? 0
+    let warm_cost = cost_of(c, Usage { prompt_tokens: tokens, prompt_cache_hit_tokens: tokens }) ?? 0.0
+    let miss_cost = cost_of(c, Usage { prompt_tokens: tokens }) ?? 0.0
+    // No more refreshes than cost what losing the cache would.
+    let most = set.number(-1.0, "cache", "warmMost", 3.0)
+    let pays = if warm_cost > 0.0 { std.num.min(most, miss_cost / warm_cost) } else { most }
+    let data = std.path.join(m.desk, "warm-run.json")
+    let count = std.path.join(m.desk, "warm-run.count")
+    try {
+        std.sys.Fs.write_atomic(data, warm_once(text_at(kept, "body")))?
+        std.sys.Fs.write_atomic(count, "")?
+    } catch { std.sys.IoError { kind, path } => fail Failed { why: "cannot write $path: ${kind.message()}" } }
+    let cmd = std.sys.command("/bin/sh")
+    for a in ["-c", START_WARMER, "warm", "${set.number(-1.0, "cache", "warmEvery", 240.0)}", "${pays.to_u64()}", data.clone(), c.road(false), count] { std.sys.arg(mut cmd, a) }
+    let keys = c.place.keys()?
+    let child = start(cmd, .Pipe)?
+    let sent = try child.write_all(std.bytes.of_str("header = \"Content-Type: application/json\"\n${c.place.signs(keys[0])}\n.\n"))
+    if sent is .Err(_) { child.abort(); return StartWarmRun { child: .None } }
+    StartWarmRun { child: .Some(child), tokens }
+}
+
+/// Stops refreshing, and counts what it cost.
+pub fn Mind.start_warm_end(m: Mind, move warming: StartWarmRun) needs { Machine } {
+    let StartWarmRun { child, tokens } = move warming
+    let .Some(running) = move child else { return }
+    running.abort()
+    let count = std.path.join(m.desk, "warm-run.count")
+    for _ in std.text.lines(file_text(count) ?? "") { m.pay(Usage { prompt_tokens: tokens, prompt_cache_hit_tokens: tokens }) }
+    for f in [std.path.join(m.desk, "warm-run.json"), count] { let _ = try std.sys.Fs.remove(f) }
+}

@@ -282,6 +282,7 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
     v.status_delay = t.set.number(-1.0, "display", "requestStatusDelaySeconds", 60.0).to_i64()
     v.read_shown = knob_on(t.kept.root, "read", "toolResultPreview", false)
     v.read_marked = knob_on(t.kept.root, "read", "renderMarkdown", false)
+    v.mcp_marked = knob_on(t.kept.root, "mcp", "renderMarkdownResults", true)
     v.activity = t.set.word("", "display", "toolActivity", "detailed")
     if links_on(t.set) { v.claimed = [x.as_str() ?? "" for x in ext_named(t.mind.desk, "linkSchemes")] }
     let reach = match t.kept.network { .None => "no network", .Local => "this computer only", .All => "full network" }
@@ -421,6 +422,7 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
     hush(t.mind.desk)
     for f in ["voice", "listening"] { let _ = try std.sys.Fs.remove(std.path.join(t.mind.desk, f)) }
     let _ = try std.sys.Fs.remove(std.path.join(t.mind.desk, "open"))
+    start_auto_compress(t.mind.desk, t.kept.root)
     t.shop.end_jobs()
     for x in t.shop.end_crew() { v.say("${DIM}not merged: $x; see `checkout diff $x`$OFF\n")? }
     let _ = try std.sys.Fs.remove_tree(t.shop.scratch)
@@ -536,7 +538,7 @@ pub fn Talk.turn(mut t: Talk, text: str, mut v: View) needs { Machine, std.sys.S
     let text = veil.hide(text)
     let awake = start_awake(t.set)
     defer start_asleep(awake)
-    Addons.note("warm", if start_warms(t.set) { "on" } else if start_keeps_alive(t.set) { "claude" } else { "" })
+    Addons.note("warm", if start_warms(t.set) || start_warms_run(t.set) { "on" } else if start_keeps_alive(t.set) { "claude" } else { "" })
     let k = knows_of(t.kept.root)
     let brief = "${if t.kept.brief.is_empty() { "" } else { "${summed(t.kept.brief)}\n\n" }}${if t.kept.other_way.is_empty() { "" } else { "[We also went another way from here, and left it. What came of it:]\n\n${t.kept.other_way}\n\n" }}"
     Addons.note("abort", "")

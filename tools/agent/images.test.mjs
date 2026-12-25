@@ -1,9 +1,10 @@
 // Pictures on their way to a model: images.* settings and `agent images`.
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import {
+  appendFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -13,7 +14,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { createServer } from "node:http";
-import { homedir } from "node:os";
+import { homedir, networkInterfaces, userInfo } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { crc32, deflateSync } from "node:zlib";
@@ -51,9 +52,14 @@ async function lab(t) {
   });
   const root = realpathSync(mkdtempSync(join(homedir(), ".agent-images-")));
   t.after(() => {
-    // The server of pictures, where a test started one.
-    const mark = join(root, "state/blobs/server");
-    if (existsSync(mark)) process.kill(Number(readFileSync(mark, "utf8")));
+    // The server of pictures and its tunnel, where a test started them.
+    for (const name of ["server", "tunnel"]) {
+      const mark = join(root, "state/blobs", name);
+      if (!existsSync(mark)) continue;
+      try {
+        process.kill(Number(readFileSync(mark, "utf8")));
+      } catch {}
+    }
     rmSync(root, { recursive: true, force: true });
   });
   const work = join(root, "work");
@@ -96,7 +102,7 @@ async function lab(t) {
     return r;
   };
   const last = () => JSON.stringify(got.at(-1));
-  return { got, script, root, work, set, run, read, last };
+  return { got, script, root, work, set, run, read, last, env };
 }
 
 const pictures = (body) => body.match(/"type":"image_url"/g)?.length ?? 0;
@@ -260,4 +266,61 @@ test("a small picture stays small", async (t) => {
   const l = await lab(t);
   await l.read("dot.png");
   assert.ok(l.last().match(/base64,([^"]+)/)[1].length < 4000);
+});
+
+const elsewhere = Object.values(networkInterfaces())
+  .flat()
+  .find((x) => x.family === "IPv4" && !x.internal)?.address;
+
+test("images.urls.bindHost: the pictures are served to another address", async (t) => {
+  if (!elsewhere) return t.skip("this machine has only the loopback address");
+  const l = await lab(t);
+  l.set({ urls: { enabled: true, backends: ["direct"], bindHost: elsewhere } });
+  await l.read("dot.png");
+  const url = l.last().match(new RegExp(`http://${elsewhere}:7467/[0-9a-f]+\\.jpg`))[0];
+  assert.equal((await fetch(url)).status, 200);
+});
+
+test("images.urls.ssh*: the pictures are reached through a tunnel to an sshd", async (t) => {
+  if (process.platform !== "linux" || !existsSync("/usr/sbin/sshd")) return t.skip("no sshd");
+  const l = await lab(t);
+  const at = (name) => join(l.root, name);
+  const keygen = (name) =>
+    execFileSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", at(name)]);
+  keygen("host_key");
+  keygen("user_key");
+  const agent = execFileSync("ssh-agent", ["-a", at("agent.sock")], { encoding: "utf8" });
+  t.after(() => process.kill(Number(agent.match(/SSH_AGENT_PID=(\d+)/)[1])));
+  l.env.SSH_AUTH_SOCK = at("agent.sock");
+  execFileSync("ssh-add", ["-q", at("user_key")], { env: l.env });
+  const sshd = spawn("/usr/sbin/sshd", [
+    ...["-D", "-f", "/dev/null", "-h", at("host_key"), "-p", "2222"],
+    ...["-o", "ListenAddress=127.0.0.1", "-o", "StrictModes=no", "-o", "PidFile=none"],
+    ...["-o", `AuthorizedKeysFile=${at("user_key.pub")}`],
+  ]);
+  t.after(() => sshd.kill());
+  // ssh takes the hosts it knows from the user's own folder, whatever HOME says.
+  const folder = join(userInfo().homedir, ".ssh");
+  mkdirSync(folder, { recursive: true, mode: 0o700 });
+  const known = join(folder, "known_hosts");
+  const before = existsSync(known) ? readFileSync(known) : null;
+  t.after(() => (before ? writeFileSync(known, before) : rmSync(known, { force: true })));
+  appendFileSync(known, `[127.0.0.1]:2222 ${readFileSync(at("host_key.pub"), "utf8")}`);
+  await new Promise((r) => setTimeout(r, 500));
+  const urls = {
+    enabled: true,
+    backends: ["ssh"],
+    sshTarget: `ssh://${userInfo().username}@127.0.0.1:2222`,
+    sshRemotePort: 7468,
+    publicBaseUrl: "http://127.0.0.1:7468",
+  };
+  l.set({ urls });
+  await l.read("dot.png");
+  const url = l.last().match(/http:\/\/127\.0\.0\.1:7468\/[0-9a-f]+\.jpg/)[0];
+  let got;
+  for (let k = 0; k < 40 && got?.status !== 200; k++) {
+    await new Promise((r) => setTimeout(r, 250));
+    got = await fetch(url).catch(() => undefined);
+  }
+  assert.equal(got?.status, 200);
 });
