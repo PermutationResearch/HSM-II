@@ -440,6 +440,8 @@ The tools have the settings of omp, under its names, such as
 - `chat.think` `auto`: before each task the judge (`models.judge`) says how
   hard to think; `providers.autoThinkingMaxEffort` is the most it may say
   (`xhigh`, or `max`). Without a judge the server's usual is used.
+- `providers.kimiApiFormat`: `anthropic` speaks to Kimi Code with Claude's
+  messages; `openai` and `auto` with chat completions.
 - `shellMinimizer.sourceOutlineLevel`: `cat` of one long source file keeps the
   declarations and leaves out bodies (`default`: those `read` would leave out;
   `aggressive`: all); the whole output stays in a file.
