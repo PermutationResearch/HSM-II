@@ -30,7 +30,7 @@ pub fn Mind.sealed_summary(m: Mind, head: [str], how: str, mut v: View) -> Optio
 }
 
 /// OpenAI takes no instructions for this.
-priv fn Mind.seals(m: Mind, c: Choice, how: str) -> bool { c.place.compacts() && !(old_claude(c.model) && c.place.tongue is .Claude) && !(c.place.tongue is .Replies && !how.is_empty()) }
+pub fn Mind.seals(m: Mind, c: Choice, how: str) -> bool { c.place.compacts() && !(old_claude(c.model) && c.place.tongue is .Claude) && !(c.place.tongue is .Replies && !how.is_empty()) }
 
 /// How long one of these may take: `retry.first_event_seconds` if set.
 priv fn Mind.seal_seconds(m: Mind) -> u64 { if m.how.retry.first_seconds > 0 { m.how.retry.first_seconds } else { 600 } }

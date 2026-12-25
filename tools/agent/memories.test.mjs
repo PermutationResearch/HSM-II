@@ -633,6 +633,63 @@ test("a bank's name and folder, how much it tells and whether it keeps talk", as
   assert.equal(count.toString().trim(), "2", "no talk was kept");
 });
 
+test("one program at a time writes a digest; the lease is renewed, and runs out", async (t) => {
+  const l = await mind(
+    t,
+    { memory: { kind: "digest" }, digest: { write_lease_seconds: 2, heartbeat_seconds: 0.3 } },
+    (system) => {
+      if (system.startsWith("You read a finished talk")) return "Doors\n\n- Oak.";
+      if (!system.startsWith("You keep the long memory")) return undefined;
+      return {
+        say: JSON.stringify({ memory: "# All", summary: "Oak." }),
+        meanwhile: () => new Promise((r) => setTimeout(r, 5000)),
+      };
+    },
+  );
+  await l.pipe("a door\n");
+  age(l, l.state()[0], 13);
+  const first = l.pipe("/memory sync\n");
+  const writes = () =>
+    l.asked.filter((a) => /You keep the long memory/u.test(a.body.messages[0].content));
+  await until(() => writes().length, "the write");
+  // Past the lease of two seconds: it was renewed.
+  await new Promise((r) => setTimeout(r, 3000));
+  const second = await l.pipe("/memory sync\n");
+  assert.match(second.out, /another program is writing the memory/);
+  assert.match((await first).out, /the memory is written from/);
+  assert.equal(writes().length, 1);
+  // One left by a program that is gone is taken.
+  const at = join(l.root, "config", "memory", "digest");
+  const folder = join(at, readdirSync(at)[0]);
+  writeFileSync(join(folder, "lease"), `999999999 ${BigInt(Date.now()) * 1_000_000n * 2n}`);
+  const third = await l.pipe("/memory sync\n");
+  assert.doesNotMatch(third.out, /another program/);
+});
+
+test("omp's names for the memory backend, the embedding variant and the payload share", async (t) => {
+  const e = await far(t, ({ body }) => ({
+    data: (body.input ?? []).map((_, index) => ({ index, embedding: [1, 0, 0] })),
+  }));
+  const l = await mind(t, {
+    memory: { backend: "mnemopi" },
+    bank: { embed_variant: "multilingual" },
+    providers: { ollama: { url: e.url } },
+  });
+  await l.pipe("/memory add Green doors open inward\n");
+  assert.equal(e.asked[0].body.model, "intfloat/multilingual-e5-large");
+
+  const small = await mind(
+    t,
+    { memory: { backend: "local" }, chat: { context: 1000 }, digest: { payload_percent: 0.02 } },
+    (system) => (system.startsWith("You read a finished talk") ? "NONE" : undefined),
+  );
+  await small.pipe(`a ${"long ".repeat(200)}door\n`);
+  age(small, small.state()[0], 13);
+  await small.pipe("/memory sync\n");
+  const [read] = small.asked.filter((a) => /You read a finished/u.test(a.body.messages[0].content));
+  assert.ok(read.body.messages[1].content.length < 200, read.body.messages[1].content);
+});
+
 test("decisions are heard in what the person says and worked into three files", async (t) => {
   const l = await mind(
     t,

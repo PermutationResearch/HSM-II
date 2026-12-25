@@ -112,7 +112,12 @@ pub fn telling(text: str) -> Vec<str> {
 
 /// Where and with which model texts become numbers: `bank.embed`, such as
 /// `ollama/nomic-embed-text`; empty for searching by words only.
-priv fn embed_word(root: str) -> str needs { std.sys.Fs, std.sys.Env } { (settings(root, "") ?? return "").word("", "bank", "embed", "") }
+/// `bank.embed_variant` stands for omp's two models at a local Ollama.
+priv fn embed_word(root: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    let set = settings(root, "") ?? return ""
+    let variant = match set.word("", "bank", "embed_variant", "") { "en" => "ollama/BAAI/bge-base-en-v1.5", "multilingual" => "ollama/intfloat/multilingual-e5-large", _ => "" }
+    set.word("", "bank", "embed", variant)
+}
 
 /// The meaning of texts as numbers, each made small: 8 bits for each part.
 priv fn embedded(root: str, texts: [str], asking: bool) -> Vec<str> needs { Machine } fails { Failed } {

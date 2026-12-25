@@ -345,7 +345,9 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
             let scheduled: i64 = if t.every > 0 { next_at } else { 0 }
             let warm: i64 = warm_due(t.mind.desk, t.set)
             let due: i64 = scheduled
-            for x in [idle_at, warm, recap_at] { if x > 0 && (due == 0 || x < due) { due = x } }
+            let listed: i64 = if v.screen { t.todo_hides() } else { 0 }
+            let hides: i64 = if listed > std.sys.Clock.wall().ns { listed } else { 0 }
+            for x in [idle_at, warm, recap_at, hides] { if x > 0 && (due == 0 || x < due) { due = x } }
             let got = if v.screen { type_line(mut line, typed, t.kept.root, t.mind.desk, commands, due, foot, t.mind.me, t.writing())? } else { match next_line(mut input)? { .Some(l) => Typed.Text { text: l.clone() }, .None => Typed.End } }
             if !line.secrets_named.is_empty() { secrets_named_now(line.secrets_named)?; line.secrets_named = [] }
             match got {
@@ -357,6 +359,9 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
                         next_at = now + t.every.to_i64() * 1_000_000_000
                         text = t.again_ask.clone()
                         v.say("› ${plain(text)}\n")?
+                    } else if hides > 0 && now >= hides {
+                        foot = t.foot()
+                        continue
                     } else if recap_at > 0 && now >= recap_at {
                         recap_at = 0
                         if line.text.is_empty() { if (try t.recap(v)) is .Err(e) { v.say("${DIM}${plain(e.why)}$OFF\n")? } }

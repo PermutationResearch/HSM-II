@@ -122,6 +122,8 @@ pub fn Talk.foot(t: Talk) -> str needs { Machine, std.sys.Tty } {
     let out = t.own_foot()
     for x in if t.set.value("statusLine", "showHookStatus") is .Some(v) && !(v.as_bool() ?? true) { [] } else { ext_statuses(t.mind.desk) } { out.push("${if out.is_empty() { "" } else { " · " }}$x") }
     let widgets = ext_widgets(t.mind.desk)
+    let todos = t.todo_panel()
+    if !todos.is_empty() { widgets.push(todos) }
     for row in t.pinned_agents() { widgets.push(row.clone()) }
     if widgets.is_empty() { return out }
     widgets.push(out)
