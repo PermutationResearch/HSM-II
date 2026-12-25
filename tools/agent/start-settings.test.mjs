@@ -269,15 +269,41 @@ test("modelRoles.judge: it judges, and a list's next stands in", async (t) => {
   assert.equal(l.asked[2].body.reasoning_effort, "high");
 });
 
-test("startup.setupWizard shows the setup steps once, to who has no settings yet", async (t) => {
+test("startup.setupWizard asks once for provider, key and model", async (t) => {
   const l = await lab(t, []);
+  delete l.env.AGENT_API_KEY;
   const leave = [["› ", "/quit\r"]];
-  const first = await l.type(leave);
-  assert.match(first.out, /Setting up, once/);
+  const first = await l.type([
+    ["number or a name", "3\r"],
+    ["Where does the key", "1\r"],
+    ["The key: ", "sk-typed-here\r"],
+    ["Which model", "some/model\r"],
+    ...leave,
+  ]);
+  assert.match(first.out, /stored/);
+  assert.match(first.out, /new chats start on openrouter\/some\/model/);
+  assert.doesNotMatch(first.out, /sk-typed-here/);
+  const kept = JSON.parse(readFileSync(join(l.env.AGENT_CONFIG, "config.json"), "utf8"));
+  assert.equal(kept.modelRoles.default, "openrouter/some/model");
   assert.doesNotMatch((await l.type(leave)).out, /Setting up, once/);
-  config(l, {});
-  rmSync(join(l.env.AGENT_CONFIG, "setup-seen"));
-  assert.doesNotMatch((await l.type(leave)).out, /Setting up, once/);
+});
+
+test("the setup steps are not asked of a chat that a program started", async (t) => {
+  const l = await lab(t, []);
+  delete l.env.AGENT_API_KEY;
+  l.env.AGENT_INSIDE = "1";
+  assert.doesNotMatch((await l.type([["› ", "/quit\r"]])).out, /Setting up, once/);
+});
+
+test("every step of the setup can be left out", async (t) => {
+  const l = await lab(t, []);
+  delete l.env.AGENT_API_KEY;
+  const { code, out } = await l.type([
+    ["number or a name", "\r"],
+    ["Which model", "\r"],
+    ["› ", "/quit\r"],
+  ]);
+  assert.equal(code, 0, out);
 });
 
 test("startup.showSplash draws the name, unless startup.quiet", async (t) => {
@@ -377,4 +403,84 @@ test("dev.perfSampling: a run is profiled, and the hot functions are summed", as
   const sums = readFileSync(join(l.env.AGENT_STATE, "perf", "hotspots.tsv"), "utf8");
   const [, count] = sums.match(/^(\d+)\thot_one \(in agent\)$/m) ?? [];
   assert.ok(Number(count) >= 14 && Number(count) % 7 === 0, sums);
+  const stall = readFileSync(join(l.env.AGENT_STATE, "perf", "longest-stall-ms"), "utf8");
+  assert.match(stall, /^\d+\n$/);
+});
+
+// An Ollama of its own: the tags it holds, and what its native chat was asked.
+async function ollama(t, tags) {
+  const native = [];
+  const server = createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    if (req.url === "/api/tags")
+      return res.end(JSON.stringify({ models: tags.map((name) => ({ name })) }));
+    if (req.url === "/api/chat") {
+      native.push(JSON.parse(body));
+      return res.end(JSON.stringify({ message: { content: "A small title" } }));
+    }
+    res.end(
+      `data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: "ok" } }] })}\n\ndata: [DONE]\n\n`,
+    );
+  });
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  t.after(() => server.close());
+  return { native, url: `http://127.0.0.1:${server.address().port}/v1` };
+}
+
+test("tinyModelDevice and tinyModelDtype are Ollama's num_gpu and tag", async (t) => {
+  for (const [providers, model, sent, said] of [
+    [{ tinyModelDevice: "cpu" }, "tiny:1b", { num_gpu: 0 }],
+    [{ tinyModelDevice: "gpu", tinyModelDtype: "q8" }, "tiny:1b-q8_0", { num_gpu: 999 }],
+    [{ tinyModelDtype: "fp16" }, undefined, undefined, /Ollama holds no fp16 form of tiny:1b/],
+    [{ tinyModelDevice: "webgpu" }, undefined, undefined, /cpu, gpu or auto, not webgpu/],
+  ]) {
+    const l = await lab(t, []);
+    const o = await ollama(t, ["tiny:1b", "tiny:1b-q8_0"]);
+    config(l, {
+      providers: { ...providers, ollama: { url: o.url } },
+      chat: { titles: "ollama/tiny:1b" },
+    });
+    const { out } = await l.pipe("hello\n", "--model", "ollama/tiny:1b");
+    assert.equal(o.native[0]?.model, model, out);
+    assert.deepEqual(o.native[0]?.options, sent, out);
+    if (said) assert.match(out, said);
+  }
+});
+
+test("cacheWarmingStrategy: a long tool call is bridged by summing up while the cache is warm", async (t) => {
+  for (const [cacheWarmingStrategy, bridged] of [
+    ["auto", true],
+    ["compact", true],
+    ["keepalive", false],
+    [undefined, false],
+  ]) {
+    let turns = 0;
+    const answer = (body) => {
+      if (JSON.stringify(body.messages.at(-1)).includes("Write down what is needed"))
+        return { say: "THE-SUMMARY" };
+      if (body.stream === false) return { say: "" };
+      turns += 1;
+      return turns === 2 ? call("bash", { command: "sleep 6" }) : { say: `answer ${turns}` };
+    };
+    const l = await lab(t, Array(8).fill(answer));
+    config(l, {
+      providers: {
+        cacheWarming: "streaming",
+        cacheWarmingStrategy,
+        cacheWarmingCompactTokens: 1,
+        cacheWarmingCompactPercent: 0,
+      },
+      cache: { warmEvery: 1, warmMost: 1 },
+      compaction: { keep_recent_tokens: 10 },
+    });
+    await l.pipe("the first question\nsecond\n", "--approve", "never");
+    const summaries = l.asked.filter((x) =>
+      JSON.stringify(x.body).includes("Write down what is needed"),
+    );
+    assert.equal(summaries.length, bridged ? 1 : 0, String(cacheWarmingStrategy));
+    const last = JSON.stringify(l.asked.at(-1).body.messages);
+    assert.equal(last.includes("THE-SUMMARY"), bridged, last);
+    assert.equal(last.includes("the first question"), !bridged, last);
+  }
 });

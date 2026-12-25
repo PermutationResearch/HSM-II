@@ -372,6 +372,6 @@ pub fn Talk.name_it(mut t: Talk, mut v: View) needs { Machine, std.sys.Stdio, st
     let emoji: str = if icons.ends_with("emoji") { " Head it with one fitting emoji, a space, a short code of two to four capitals for the kind of work and a colon, as in `🐛 FIX: `." } else if icons == "nf" { " Head it with the Nerd Font glyph , a space, a short code of two to four capitals for the kind of work and a colon." } else { "" }
     let was: str = if again { "\nIt is called: ${t.kept.title}. Keep that if it still fits." } else { "" }
     let ask: str = "Give this talk a title of at most six words.$emoji Answer with the title only.$was\n\n${clip(all[last].asked, 2_000)}\n\n${clip(all[last].said, 2_000)}"
-    let got = try mind.aside_answer([], ask, mut v)
+    let got = try mind.start_tiny_answer(ask, v)
     if got is .Ok(title) { t.kept.title = one_line(std.text.trim_matches(std.text.trim(title), "\""), 80); t.kept.named = true; let _ = try t.settle() }
 }

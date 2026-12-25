@@ -1,9 +1,9 @@
 namespace agent
 
-priv const SUM_UP: str = "Write down what is needed to go on with this work, for someone who sees nothing of the talk but your words. Under these heads, leaving out empty ones: what the person wants, in their words, with every limit they set; what was done, with files and names; what is half done, and the exact next step; decisions and why; what failed and why; commands that matter. Facts only, no praise. Do not call tools."
+const SUM_UP: str = "Write down what is needed to go on with this work, for someone who sees nothing of the talk but your words. Under these heads, leaving out empty ones: what the person wants, in their words, with every limit they set; what was done, with files and names; what is half done, and the exact next step; decisions and why; what failed and why; commands that matter. Facts only, no praise. Do not call tools."
 
 /// How a summed-up beginning is put to the model.
-priv fn summed(text: str) -> str { "[The beginning of our talk was summed up to save room:]\n\n$text\n\n[End of the summary. Go on from there.]" }
+fn summed(text: str) -> str { "[The beginning of our talk was summed up to save room:]\n\n$text\n\n[End of the summary. Go on from there.]" }
 
 priv fn role_of(message: str) -> str {
     for r in ["system", "user", "assistant", "tool"] { if message.starts_with("{\"role\":\"$r\"") { return r.clone() } }
