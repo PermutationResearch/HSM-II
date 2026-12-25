@@ -14,6 +14,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { BIN, lab } from "./chat-bench.mjs";
 
+const call = (name, args = {}) => ({ calls: [[name, args]] });
+
 const run = (env, words, input = "") =>
   new Promise((done) => {
     const child = spawn(BIN, words, { env });
@@ -65,7 +67,7 @@ test("auth.encrypt seals the file store under a key of the keyring", async (t) =
   assert.match(store()[0], /very-secret/);
 });
 
-test("telemetry sends a span without the words, only where OTEL_ says", async (t) => {
+test("telemetry sends a span, metrics and a log without the words, only where OTEL_ says", async (t) => {
   const got = [];
   const server = createServer((req, res) => {
     let body = "";
@@ -96,12 +98,18 @@ test("telemetry sends a span without the words, only where OTEL_ says", async (t
   l.env.OTEL_EXPORTER_OTLP_ENDPOINT = `http://127.0.0.1:${server.address().port}`;
   l.env.OTEL_EXPORTER_OTLP_HEADERS = "Authorization=Bearer%20t0ken";
   assert.equal((await ask()).code, 0);
-  assert.equal(got.length, 1);
-  assert.equal(got[0].path, "/v1/traces");
+  assert.deepEqual(
+    got.map((x) => x.path),
+    ["/v1/traces", "/v1/metrics", "/v1/logs"],
+  );
   assert.equal(got[0].auth, "Bearer t0ken");
   const [span] = JSON.parse(got[0].body).resourceSpans[0].scopeSpans[0].spans;
   assert.equal(span.attributes[0].value.stringValue, "m");
-  assert.doesNotMatch(got[0].body, /private/);
+  const [turns, cost] = JSON.parse(got[1].body).resourceMetrics[0].scopeMetrics[0].metrics;
+  assert.deepEqual([turns.name, cost.name], ["agent.turns", "agent.cost_usd"]);
+  const [record] = JSON.parse(got[2].body).resourceLogs[0].scopeLogs[0].logRecords;
+  assert.equal(record.traceId, span.traceId);
+  for (const one of got) assert.doesNotMatch(one.body, /private/);
 });
 
 test("vault.enabled: a note is read and written by its vault:// address", async (t) => {
@@ -133,7 +141,9 @@ test("gc.compress and gc.autoCompress give idle chats to ditto", async (t) => {
   const l = await lab(t, [{ say: "ok" }, { say: "ok" }]);
   const log = join(l.root, "packed");
   // A stand-in for the Mac's: copies the folder, and notes which.
-  standIn(l, "ditto", `echo "$2" >> ${log}; cp -R "$2" "$3"`);
+  // On the Mac the real one does the work.
+  const works = process.platform === "darwin" ? `exec /usr/bin/ditto "$@"` : `cp -R "$2" "$3"`;
+  standIn(l, "ditto", `echo "$2" >> ${log}; ${works}`);
   const state = l.env.AGENT_STATE;
   const desk = join(state, "chat-idle");
   mkdirSync(desk, { recursive: true });
@@ -154,4 +164,70 @@ test("gc.compress and gc.autoCompress give idle chats to ditto", async (t) => {
   writeFileSync(log, "");
   await l.pipe("hi\n");
   assert.deepEqual(packed(), [""]);
+});
+
+test("providers.cacheWarming: the cache is refreshed while a tool runs long", async (t) => {
+  for (const [cacheWarming, asked] of [
+    ["streaming", 3],
+    ["off", 2],
+  ]) {
+    const steps = [call("bash", { command: "sleep 3" }), { say: "." }, { say: "ok" }];
+    if (asked === 2) steps.splice(1, 1);
+    const l = await lab(t, steps);
+    config(l, { providers: { cacheWarming }, cache: { warmEvery: 1, warmMost: 1 } });
+    await l.pipe("go\n");
+    assert.equal(l.asked.length, asked);
+    if (asked === 3) {
+      assert.deepEqual(l.asked[1].body.messages, l.asked[0].body.messages);
+      assert.equal(l.asked[1].body.max_tokens ?? l.asked[1].body.max_completion_tokens, 1);
+    }
+  }
+});
+
+test("cycleOrder: /model next goes round the models of the roles", async (t) => {
+  const l = await lab(t, [{ say: "A" }, { say: "B" }, { say: "C" }]);
+  config(l, {
+    modelRoles: { smol: "tiny-one", default: "m", slow: "deep-one" },
+    cycleOrder: ["default", "slow"],
+  });
+  await l.pipe("hi\n/model next\nhi\n/model next\nhi\n");
+  assert.deepEqual(
+    l.asked.map((x) => x.body.model),
+    ["m", "deep-one", "m"],
+  );
+});
+
+test("modelRoles: commit has its model, and a list's others stand in for the first", async (t) => {
+  const l = await lab(t, [{ status: 500 }, { say: "ok" }]);
+  config(l, {
+    modelRoles: { default: ["first-one", "second-one"] },
+    retry: { max_retries: 0 },
+  });
+  const { out } = await run(l.env, ["chat", l.src, "--url", l.url, "--approve", "never"], "hi\n");
+  assert.deepEqual(
+    l.asked.map((x) => x.body.model),
+    ["first-one", "second-one"],
+    out,
+  );
+});
+
+test("modelPresets: /modelpreset saves the models in use, and goes to one", async (t) => {
+  const l = await lab(t, [{ say: "A" }, { say: "B" }]);
+  config(l, {
+    modelRoles: { default: "first-one", smol: "tiny-one" },
+    modelPresets: { deep: { modelRoles: { default: "deep-one" } } },
+  });
+  const { out } = await run(
+    l.env,
+    ["chat", l.src, "--url", l.url, "--approve", "never"],
+    "hi\n/modelpreset save mine\n/modelpreset deep\nhi\n",
+  );
+  assert.deepEqual(
+    l.asked.map((x) => x.body.model),
+    ["first-one", "deep-one"],
+    out,
+  );
+  const kept = JSON.parse(readFileSync(join(l.env.AGENT_CONFIG, "config.json"), "utf8"));
+  assert.equal(kept.modelPresets.mine.modelRoles.default, "first-one");
+  assert.equal(kept.modelPresets.mine.modelRoles.smol, "tiny-one");
 });
