@@ -55,6 +55,36 @@ test("config takes omp's actions", (t) => {
   assert.equal(l.run(["config", "set", "chat.model"]).status, 2);
 });
 
+test("config set refuses what omp refuses, and takes omp's names", (t) => {
+  const l = lab(t);
+  const set = (...a) => l.run(["config", "set", ...a]);
+  for (const [key, value, why] of [
+    ["nonsense.key", "1", /Unknown setting: nonsense\.key/],
+    ["nonsense", "1", /Unknown setting: nonsense/],
+    ["advisor.enabled", "maybe", /Invalid boolean value: maybe/],
+    ["retry.maxRetries", "abc", /Invalid number: abc/],
+    ["enabledModels", "m1", /Invalid array JSON/],
+    ["modelRoles", "[1]", /Invalid record JSON/],
+    ["tier.openai", "fast", /Invalid value: fast\. Valid values: none, auto/],
+  ]) {
+    const out = set(key, value);
+    assert.equal(out.status, 2, `${key} ${value}: ${out.stdout}${out.stderr}`);
+    assert.match(out.stderr, why);
+  }
+  const get = (key) => l.run(["config", "get", key]).stdout;
+  assert.equal(set("advisor.enabled", "yes").status, 0);
+  assert.equal(get("advisor.enabled"), "true\n");
+  const taken = set("mnemopi.scoping", "per-project-tagged");
+  assert.equal(taken.status, 0, taken.stderr);
+  assert.match(taken.stderr, /omp's mnemopi\.scoping is bank\.scope here/);
+  assert.equal(get("bank.scope"), "per-project-tagged\n");
+  assert.deepEqual(JSON.parse(l.run(["config", "get", "mnemopi.scoping", "--json"]).stdout), {
+    key: "mnemopi.scoping",
+    value: "per-project-tagged",
+  });
+  assert.equal(set("providers.mine.url", "http://127.0.0.1:1").status, 0);
+});
+
 test("read shows a file as the model would, with lines", (t) => {
   const l = lab(t);
   writeFileSync(join(l.src, "a.txt"), "one\ntwo\nthree\n");

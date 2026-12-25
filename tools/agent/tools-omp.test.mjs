@@ -17,7 +17,7 @@ import {
 import { connect } from "node:net";
 import { join } from "node:path";
 import { test } from "node:test";
-import { lab } from "./chat-bench.mjs";
+import { BIN, lab } from "./chat-bench.mjs";
 
 const answers = (l) =>
   l.asked
@@ -1170,20 +1170,30 @@ test("read.toolResultPreview and read.renderMarkdown show what was read", async 
   assert.ok(marked.includes("Some bold words.") && !marked.includes("**bold**"), marked);
 });
 
-test("async.printWake: a piped run waits for a job and wakes the model", async (t) => {
+test("async.printWake is on: a piped run waits for a job and wakes the model", async (t) => {
   const steps = [
     { calls: [["bash", { command: "sleep 1; echo built", background: true }]] },
     { say: "started" },
     { say: "it is built" },
   ];
   const off = await lab(t, steps);
+  config(off, { async: { printWake: false } });
   await off.pipe("go\n");
   assert.equal(off.asked.length, 2);
   const on = await lab(t, steps);
-  config(on, { async: { printWake: true } });
   await on.pipe("go\n");
   assert.equal(on.asked.length, 3);
   assert.match(on.asked[2].body.messages.at(-1).content, /\[the job \S+ ended with 0\]/);
+
+  // A service is not waited for.
+  const served = await lab(t, [
+    { calls: [["bash", { command: "sleep 40", background: true, name: "server" }]] },
+    { say: "started" },
+  ]);
+  const from = Date.now();
+  await served.pipe("go\n");
+  assert.ok(Date.now() - from < 30000);
+  assert.equal(served.asked.length, 2);
 });
 
 test("launch.persist and launch.ownerNotifications", async (t) => {
@@ -1531,6 +1541,275 @@ print((await tool.read({'path': 'greet.txt'}))[-6:].strip(), x)`;
   assert.match(said[1], /still running: `wait` for it first/);
   assert.match(said[2], / 5$/);
   assert.equal(said[3], "6");
+});
+
+test("diagnostics that come after the wait are told before the next request", async (t) => {
+  const l = await lab(t, [
+    { calls: [["write", { path: "a.zz", content: "bad\n" }]] },
+    { calls: [["bash", { command: "sleep 5" }]] },
+    { say: "done" },
+  ]);
+  const server = join(l.src, "server.mjs");
+  // Silent when asked, and it publishes only after 18 s.
+  writeFileSync(
+    server,
+    SERVER.replace(
+      'send({ method: "textDocument/publishDiagnostics", params: { uri: doc.uri, diagnostics } });',
+      'setTimeout(() => send({ method: "textDocument/publishDiagnostics", params: { uri: doc.uri, diagnostics } }), 18000);',
+    ).replace(
+      "send({ id: m.id, result: { items: texts[doc.uri] ?? [] } });",
+      'send({ id: m.id, error: { code: -32601, message: "no" } });',
+    ),
+    { mode: 0o755 },
+  );
+  config(l, { lsp: { zz: { command: "node", args: [server], fileTypes: [".zz"] } } });
+  await l.pipe("go\n", "--yolo");
+  assert.doesNotMatch(answers(l)[0], /language server says/);
+  assert.match(
+    JSON.stringify(l.asked[2].body.messages),
+    /language server says, late:[^"]*a\.zz:1: error: bad thing/,
+  );
+});
+test("read takes ; lists and endings, and names what it cannot read", async (t) => {
+  const read = (path) => ["read", { path }];
+  const paths = [
+    "one.txt;two.txt",
+    "one.txt;nope.txt",
+    "deep.txt:1",
+    "blob",
+    "one.txt:0",
+    "one.txt:12-10",
+    "one.txt:5+0",
+    "pipe",
+    "many.txt:raw:3",
+  ];
+  const { said } = await run(t, paths.map(read), undefined, (l) => {
+    put(l, "one.txt", "first\n");
+    put(l, "two.txt", "second\n");
+    put(l, "many.txt", "l1\nl2\nl3\nl4\n");
+    put(l, "blob", "\x00\x01\x02\x03");
+    mkdirSync(join(l.src, "sub"));
+    put(l, "sub/deep.txt", "down here\n");
+    execFileSync("mkfifo", [join(l.src, "pipe")]);
+  });
+  assert.match(said[0], /## one\.txt[^]*first[^]*## two\.txt[^]*second/);
+  assert.match(said[1], /first[^]*## nope\.txt\nFailed: /);
+  assert.match(said[2], /resolved to 'sub\/deep\.txt' via suffix match[^]*down here/);
+  assert.match(said[3], /blob is a binary file/);
+  assert.match(said[4], /Line selector 0 is invalid; lines are 1-indexed/);
+  assert.match(said[5], /12-10 is invalid; a range is A-B/);
+  assert.match(said[6], /5\+0 is invalid; the count/);
+  assert.match(said[7], /it is a FIFO, not a regular file/);
+  assert.equal(said[8], "l3\n");
+});
+
+test("grep and glob name a missing path, and grep takes a bad pattern literally", async (t) => {
+  const { said } = await run(
+    t,
+    [
+      ["grep", { pattern: "x", path: "nope" }],
+      ["grep", { pattern: "x", path: "a.js; nope" }],
+      ["grep", { pattern: "foo(", regex: true }],
+      ["grep", { pattern: "foo(", regex: true, gitignore: false }],
+      ["glob", { path: "nope" }],
+      ["glob", { path: "a.js; nope" }],
+      ["glob", { path: "a.js", limit: 0 }],
+    ],
+    undefined,
+    (l) => put(l, "a.js", "foo(1);\n"),
+  );
+  assert.match(said[0], /Path not found: nope/);
+  assert.match(said[1], /Path not found: nope \(`path` list entries must each exist/);
+  for (const k of [2, 3]) assert.match(said[k], /searched for it literally[^]*foo\(1\)/);
+  assert.match(said[4], /Path not found: nope/);
+  assert.match(said[5], /a\.js[^]*Skipped missing paths: nope/);
+  assert.match(said[6], /limit must be a positive integer/);
+});
+
+test("todo refuses two tasks of one name and an empty phase", async (t) => {
+  const todo = (input) => ["todo", input];
+  const { said } = await run(t, [
+    todo({ op: "init", items: ["a", "a"] }),
+    todo({ op: "init", items: ["a"] }),
+    todo({ op: "append", items: ["c", "a"] }),
+    todo({ op: "append", phase: "", items: ["d"] }),
+    todo({ op: "view" }),
+  ]);
+  assert.match(said[0], /Duplicate task "a" in init list/);
+  assert.match(said[2], /Task "a" already exists/);
+  assert.match(said[3], /Missing phase name for append operation/);
+  assert.match(said[4], /Remaining items \(1\)/);
+});
+
+test("an invalid notify pattern is an error and the command does not start", async (t) => {
+  const { l, said } = await run(t, [["bash", { command: "touch ran", notify: "(" }]]);
+  assert.match(said[0], /Invalid notify regex: \(/);
+  assert.ok(!existsSync(join(l.src, "ran")));
+});
+
+test("write makes archive members and refuses what is no file", async (t) => {
+  const write = (path, content = "text\n") => ["write", { path, content }];
+  const { l, said } = await run(
+    t,
+    [
+      write("a.zip:in/x.txt", "one\n"),
+      write("a.zip:in/y.txt", "two\n"),
+      write("b.tar.gz:x.txt", "old\n"),
+      write("b.tar.gz:./x.txt", "new\n"),
+      ["read", { path: "a.zip:in/x.txt" }],
+      ["read", { path: "a.zip:in/y.txt" }],
+      ["read", { path: "b.tar.gz:x.txt" }],
+      write("a.zip:../out"),
+      write("c.7z:x"),
+      write("foo://bar"),
+      write("gone.txt:1-3", ""),
+      write("pipe"),
+      write("link.tar:way/x"),
+    ],
+    undefined,
+    (l) => {
+      execFileSync("mkfifo", [join(l.src, "pipe")]);
+      mkdirSync(join(l.src, "kept"));
+      symlinkSync("../kept", join(l.src, "way"));
+      execFileSync("tar", ["-cf", "link.tar", "way"], { cwd: l.src });
+    },
+  );
+  assert.equal(said[1], "wrote a.zip:in/y.txt");
+  assert.match(said[4], /one/);
+  assert.match(said[5], /two/);
+  assert.match(said[6], /new/);
+  assert.match(said[7], /cannot contain '\.\.'/);
+  assert.match(said[8], /a \.7z archive cannot be written/);
+  assert.match(said[9], /foo:\/\/ cannot be written/);
+  assert.match(said[10], /looks like something to `read`/);
+  assert.match(said[11], /it is a FIFO/);
+  assert.match(said[12], /way is a link inside the archive/);
+  for (const name of ["out", "c.7z:x", "foo:", "gone.txt:1-3", "kept/x"])
+    assert.ok(!existsSync(join(l.src, name)), name);
+});
+
+test("the forges and ast_grep are off until the settings ask for them", async (t) => {
+  const { l, said } = await run(t, [
+    ["github", { op: "repo_view" }],
+    ["gitlab", { op: "repo_view" }],
+    ["ast_grep", { pat: "x" }],
+  ]);
+  for (const one of said) assert.match(one, /switched off/);
+  assert.ok(!offered(l).some((f) => f.name === "ast_grep"));
+});
+
+test("read.lineNumbers false leaves the numbers out, and read.summarize.prose folds prose", async (t) => {
+  const prose = "# Title\n" + "A part:\n  one\n  two\n  three\n  four\n  five\n".repeat(30);
+  const read = (path) => ["read", { path }];
+  const setup = (l) => {
+    put(l, "a.txt", "alpha\nbeta\n");
+    put(l, "doc.md", prose);
+  };
+  const calls = [read("a.txt:raw"), read("a.txt"), read("doc.md")];
+  const plain = await run(t, calls, { read: { lineNumbers: false } }, setup);
+  assert.equal(plain.said[1], "alpha\nbeta\n");
+  assert.doesNotMatch(plain.said[2], /ln elided/);
+  const folded = await run(t, calls, { read: { summarize: { prose: true } } }, setup);
+  assert.match(folded.said[1], /alpha/);
+  assert.notEqual(folded.said[1], plain.said[1]);
+  assert.match(folded.said[2], /ln elided/);
+});
+
+test("lsp.diagnosticsDeduplicate says a fault once, and every time when false", async (t) => {
+  const write = (content) => ["write", { path: "a.zz", content }];
+  for (const once of [true, false]) {
+    const calls = [write("bad\n"), write("bad\nmore\n")];
+    const l = await lab(t, [...calls.map((c) => ({ calls: [c] })), { say: "done" }]);
+    const server = join(l.src, "server.mjs");
+    writeFileSync(server, SERVER, { mode: 0o755 });
+    config(l, {
+      lsp: {
+        ...(once ? {} : { diagnosticsDeduplicate: false }),
+        zz: { command: "node", args: [server], fileTypes: [".zz"] },
+      },
+    });
+    await l.pipe("go\n");
+    const said = answers(l);
+    assert.match(said[0], /bad thing/);
+    assert.equal(/bad thing/.test(said[1]), !once, said[1]);
+  }
+});
+
+test("ast_grep names a missing path", async (t) => {
+  const { said } = await run(t, [["ast_grep", { pat: "x", path: "nope" }]], {
+    astGrep: { enabled: true },
+  });
+  assert.match(said[0], /Path not found: nope/);
+});
+
+test("async.widgets draws figures from a job's output, by rules it asks for once", async (t) => {
+  const spec = {
+    rules: ["step (?P<done>\\d+)/(?P<of>\\d+)"],
+    blocks: [{ kind: "meter", title: "Steps", field: "done", totalField: "of" }],
+  };
+  const l = await lab(t, [
+    {
+      calls: [["bash", { command: "echo step 1/4; echo step 2/4; sleep 40", background: true }]],
+    },
+    { calls: [["job", { action: "wait", name: "job-1", seconds: 17 }]] },
+    { say: JSON.stringify(spec) },
+    { say: "done" },
+  ]);
+  config(l, { async: { widgets: true }, modelRoles: { widget: "drawer" } });
+  const r = await l.pipe("go\n/jobs\n");
+  assert.match(r.out + r.err, /Steps: █+░+ 2\/4/);
+  assert.deepEqual(
+    l.asked.map((a) => a.body.model).filter((m) => m === "drawer"),
+    ["drawer"],
+  );
+});
+
+test(
+  "sandboxed commands do not see the records of shared language servers",
+  {
+    skip: process.platform !== "linux",
+  },
+  async (t) => {
+    const l = await lab(t, [
+      {
+        calls: [
+          ["bash", { command: "cat state-seen/marker; ls -A state-seen/lsp-shared | wc -l" }],
+        ],
+      },
+      { say: "done" },
+    ]);
+    // Inside the work folder, which the sandbox shows: /tmp and the like it hides by itself.
+    const state = join(l.src, "state-seen");
+    mkdirSync(join(state, "lsp-shared"), { mode: 0o700, recursive: true });
+    writeFileSync(join(state, "lsp-shared", "record"), "4000 word back 1");
+    writeFileSync(join(state, "marker"), "seen\n");
+    l.env.AGENT_STATE = state;
+    await l.pipe("go\n");
+    assert.match(answers(l)[0], /seen\n0/);
+  },
+);
+
+test("pack add --json says what is there, and browser-relay sync keeps the token", async (t) => {
+  const l = await lab(t, []);
+  const pack = join(l.root, "mypack");
+  mkdirSync(join(pack, "commands"), { recursive: true });
+  writeFileSync(join(pack, "commands", "hi.md"), "Say hi.\n");
+  const run = (...words) =>
+    execFileSync(BIN, words, {
+      env: l.env,
+      encoding: "utf8",
+    });
+  const added = JSON.parse(run("pack", "add", pack, "--json").trim().split("\n").at(-1));
+  assert.equal(added[0].name, "mypack");
+
+  const relay = join(l.root, "relay");
+  run("browser-relay", "install", "--dir", relay);
+  const token = () => readFileSync(join(relay, "token"), "utf8");
+  const before = token();
+  unlinkSync(join(relay, "extension", "background.js"));
+  run("browser-relay", "sync", "--dir", relay);
+  assert.ok(existsSync(join(relay, "extension", "background.js")));
+  assert.equal(token(), before);
 });
 
 test("find asks its judge sixteen requests at once, and stops at find.timeoutMs", async (t) => {

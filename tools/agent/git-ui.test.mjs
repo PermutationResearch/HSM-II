@@ -263,3 +263,13 @@ test("a model writes the message, and stages what it is asked to", async (t) => 
   assert.match(made, /\+near the end CHANGED/);
   assert.doesNotMatch(made, /second CHANGED|b\.txt/);
 });
+
+test("symbolPreset ascii draws the git screen's marks in ascii", async (t) => {
+  const l = lab(t);
+  change(l);
+  mkdirSync(join(l.root, "config"), { recursive: true });
+  writeFileSync(join(l.root, "config", "config.json"), '{"chat":{"symbolPreset":"ascii"}}');
+  const r = await l.ui([["src/b.txt  +1", "q"]]);
+  assert.equal(r.code, 0, r.out);
+  assert.doesNotMatch(r.out, /[✕─│▎▶▾▸]/);
+});

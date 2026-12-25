@@ -50,6 +50,27 @@ pub fn reports(provider: str, fresh: bool) -> Vec<str> needs { Machine } {
     out
 }
 
+/// What the last answers of the servers leave, for the status line: nothing is
+/// asked here. A share of a limit where there is one, else the amount.
+pub fn usage_left_line() -> str needs { Machine } {
+    let had = parts_of(std.json.Value.parse(std.sys.Fs.read_text(reports_file()) ?? "") ?? std.json.Value.Null)
+    let out: Vec<str> = []
+    for r in had {
+        for l in parts_of(dig(r, ["limits"])) {
+            let used = dig(l, ["used"]).as_f64()
+            let most = dig(l, ["limit"]).as_f64() ?? 0.0
+            let said: str = if used is .Some(u) && most > 0.0 {
+                "${std.text.fmt_f64_fixed(u * 100.0 / most, 0)}% of ${text_at(l, "label")}"
+            } else if dig(l, ["remaining"]).as_f64() is .Some(rest) {
+                "${std.text.fmt_f64_fixed(rest, 2)} ${text_at(l, "unit")} left"
+            } else if used is .Some(u) { "${std.text.fmt_f64_fixed(u, 2)} ${text_at(l, "unit")} used" } else { continue }
+            out.push(if had.len() > 1 { "${text_at(r, "provider")} $said" } else { said })
+            break
+        }
+    }
+    std.text.join(out, ", ")
+}
+
 /// Makes the next question a new one.
 pub fn forget_reports(provider: str) needs { Machine } {
     let rest: Vec<str> = []

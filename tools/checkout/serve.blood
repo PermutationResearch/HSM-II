@@ -21,8 +21,36 @@ priv fn close_fd(fd: i32) needs { std.sys.Net } {
 }
 
 /// Sends a line to the server and gives its answer; nothing if none is there.
-pub fn Places.control(p: Places, line: str) -> Option<str> needs { Disk } {
-    ask_socket(std.path.join(p.serve_dir(), "sock"), line)
+pub fn Places.control(p: Places, line: str) -> Option<str> needs { Disk } { p.ask_server(line).said }
+
+pub fn Places.ask_server(p: Places, line: str) -> Answer needs { Disk } {
+    ask_within(std.path.join(p.serve_dir(), "sock"), line, stuck_after())
+}
+
+/// How long the server, or a mount command, may say nothing before it is taken
+/// to hang: CHECKOUTS_STUCK_SECONDS, or two minutes. In nanoseconds.
+pub fn stuck_after() -> u64 needs { std.sys.Env } {
+    let set = std.sys.Env.var("CHECKOUTS_STUCK_SECONDS") ?? ""
+    let n: Option<u64> = try std.num.parse_u64(set)
+    let seconds = match n { .Some(s) => if s > 0 { s } else { 120 }, .None => 120 }
+    seconds * 1_000_000_000
+}
+
+/// Ends a server that takes commands and answers none, so that another can
+/// take its place under the same mounts.
+pub fn Places.end_stuck(p: Places) needs { Disk } fails { Refused, std.sys.IoError } {
+    let file = std.path.join(p.serve_dir(), "pid")
+    if free(std.path.join(p.serve_dir(), "lock")) || kind_of(file) is .None { return }
+    let pid: Option<u64> = try std.num.parse_u64(std.text.trim(read(file)?))
+    let .Some(number) = pid else { return }
+    write(std.path.join(p.serve_dir(), "ended"), "the server, pid $number, did not answer and was ended\n")?
+    let _ = try std.sys.Process.kill(number, 9)
+    for _ in 0..200 {
+        // The guard may have put another in its place already.
+        if free(std.path.join(p.serve_dir(), "lock")) || std.text.trim(read(file)?) != "$number" { return }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    fail Refused { why: "the server, pid $number, is stuck and cannot be ended", exit: 1 }
 }
 
 pub fn random_u64() -> u64 needs { std.sys.Random } fails { Refused } {
@@ -115,7 +143,7 @@ priv fn Share.mount_request(mut s: Share, p: Places, path: str, mut out: std.byt
                 put_opaque(mut out, h.view_of())
                 put_u32(mut out, 1)
                 put_u32(mut out, 1)
-                s.remember(id, if x.read_only { "ro:${parts[0]}" } else { parts[0].clone() })?
+                s.remember(id, x.said())?
                 s.exports.insert(id, x)
                 return
             }
@@ -196,10 +224,11 @@ priv fn Share.command(mut s: Share, mut devices: Map<i32, Fused>, line: str, por
 /// Uses up the ticket named `ticket` if it is for `what`, and gives the export.
 pub fn Places.redeem(p: Places, tickets: str, what: str, ticket: str) -> Option<Export> needs { Disk } fails { Refused, std.sys.IoError, std.Malformed } {
     let said = claim(tickets, ticket)? ?? return .None
-    // A ticket for `ro:NAME` gives NAME and takes no changes.
-    if said != what && said != "ro:$what" { return .None }
+    let meant = asked_for(said)
+    if meant.0 != what { return .None }
     let x = p.export(what)?
-    x.read_only = said != what
+    x.read_only = meant.1
+    x.apart = meant.2
     .Some(x)
 }
 
@@ -278,6 +307,7 @@ pub fn Places.serve(p: Places, limit: u64) needs { Disk, std.sys.Poll, std.sys.S
     if kind_of(dir) is .None { std.sys.Fs.create_dir_mode(dir, 448)? }
     let lock = hold(std.path.join(dir, "lock"))?
     defer std.sys.Fs.close_quiet(move lock)
+    write(std.path.join(dir, "pid"), "${Mac.getpid().to_i64()}\n")?
     let sock = std.path.join(dir, "sock")
     if sock.len() > 103 { fail Refused { why: "the path of the state folder is too long for a socket: $sock" } }
     if kind_of(sock) is .Some(_) { std.sys.Fs.remove(sock)? }

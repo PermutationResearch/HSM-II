@@ -984,8 +984,10 @@ pub fn git_ui(a: GuAsked) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, std
 priv fn gu_live(mut g: Gu) needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed } {
     try {
         std.sys.Stdio.write_out("\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[?1006h\x1b[2J")?
+        let ascii = knob_word("", "chat", "symbolPreset", "unicode") == "ascii"
         while true {
-            std.sys.Stdio.write_out(g.draw(columns(), screen_rows()))?
+            let drawn = g.draw(columns(), screen_rows())
+            std.sys.Stdio.write_out(if ascii { ascii_marks(drawn) } else { drawn })?
             let bytes = std.bytes.Bytes.new()
             // Without a key the screen is drawn again, as after it changed size.
             let got = try std.sys.read_fd_within(0, "the terminal", mut bytes, 1_000_000_000, true)

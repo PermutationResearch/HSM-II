@@ -108,14 +108,14 @@ connect();
 pub fn relay_folder(dir: str) -> str needs { std.sys.Env } { if dir.is_empty() { desk_of("browser-relay") } else { dir.clone() } }
 
 /// The browsers the extension can go into: name, Mac application, programs.
-priv const RELAY_BROWSERS: [(str, str, str); 4] = [("chrome", "Google Chrome", "google-chrome google-chrome-stable chrome"), ("chromium", "Chromium", "chromium chromium-browser"), ("edge", "Microsoft Edge", "microsoft-edge microsoft-edge-stable"), ("brave", "Brave Browser", "brave-browser brave")]
+priv const RELAY_BROWSERS: [(str, str, str); 8] = [("chrome", "Google Chrome", "google-chrome google-chrome-stable chrome"), ("chrome-beta", "Google Chrome Beta", "google-chrome-beta"), ("chrome-dev", "Google Chrome Dev", "google-chrome-unstable"), ("chrome-canary", "Google Chrome Canary", "google-chrome-canary"), ("helium", "Helium", "helium helium-browser"), ("chromium", "Chromium", "chromium chromium-browser"), ("edge", "Microsoft Edge", "microsoft-edge microsoft-edge-stable"), ("brave", "Brave Browser", "brave-browser brave")]
 
 /// browser.relayBrowser: `auto` is the first installed, Chrome before the
 /// others; a named one that is not installed is said so, never replaced.
 /// Gives back the Mac application and the program's path.
 priv fn relay_target() -> (str, str) needs { Machine } fails { Failed } {
     let wanted = settings(std.sys.Env.var("PWD") ?? ".", "")?.word("", "browser", "relayBrowser", "auto")
-    if !one_of(["auto", "chrome", "chromium", "edge", "brave"], wanted) { fail Failed { why: "browser.relayBrowser is auto, chrome, chromium, edge or brave" } }
+    if !one_of(["auto", "chrome", "chrome-beta", "chrome-dev", "chrome-canary", "chromium", "edge", "brave", "helium"], wanted) { fail Failed { why: "browser.relayBrowser is auto, chrome, chrome-beta, chrome-dev, chrome-canary, chromium, edge, brave or helium" } }
     for (name, app, programs) in RELAY_BROWSERS {
         if wanted != "auto" && wanted != name { continue }
         let mac = "/Applications/$app.app/Contents/MacOS/$app"
@@ -136,6 +136,18 @@ pub fn relay_chill() needs { Machine, std.sys.Stdio } fails { Failed } {
     }
     let _ = desk_run(["/bin/bash", "-c", script, "chill", program, app.clone()])?
     std.sys.Stdio.eprintln("$app was started again without the debugging warning.")
+}
+
+/// Writes the extension's files again, keeping its port and token.
+pub fn relay_sync(dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Failed } {
+    let folder = relay_folder(dir)
+    let out = std.path.join(folder, "extension")
+    if !(std.sys.Fs.exists(std.path.join(folder, "token")) ?? false) { fail Failed { why: "nothing is installed in $folder; `browser-relay install` first" } }
+    try {
+        std.sys.Fs.write_atomic(std.path.join(out, "manifest.json"), RELAY_MANIFEST)?
+        std.sys.Fs.write_atomic(std.path.join(out, "background.js"), RELAY_BACKGROUND)?
+    } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $folder: ${kind.message()}" } }
+    std.sys.Stdio.eprintln("Wrote the extension to $out again; reload it in chrome://extensions.")
 }
 
 /// Writes the extension, with the port and a new token in it.

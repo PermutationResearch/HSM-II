@@ -396,7 +396,8 @@ priv enum Command {
         @cli.Command(help: "Once a day at this time, such as 07:30")
         at: str = "",
     },
-    /// Show what is installed, what is missing and which keys there are.
+    /// Show what is installed, what is missing and which keys there are;
+    /// `setup python` or `setup speech` sees to what that one needs.
     Setup,
     /// Build the newest source in place of this program.
     Update {
@@ -520,7 +521,8 @@ priv enum Command {
         name: str = "",
     },
     /// Your own Chrome through an extension: `install` writes it, `serve` runs
-    /// the server it connects to (the browser tool starts that itself), `chill`
+    /// the server it connects to (the browser tool starts that itself), `sync`
+    /// writes the installed extension again, `chill`
     /// restarts the browser without its debugging warning.
     BrowserRelay {
         @cli.Command(positional: true)
@@ -699,12 +701,12 @@ priv enum Command {
         @cli.Command(positional: true, help: "Such as anthropic/claude-haiku-5-5 or ollama/qwen3")
         models: Vec<str>,
         prompt: str = "",
-        @cli.Arg(help: "How often; 3 each if not said")
+        @cli.Arg(help: "How often; if not said 10 for chat, 5 for prefill and generation, 3 of each for mix")
         times: u64 = 0,
         @cli.Arg(help: "chat, prefill (a long new text to read), generation (a long answer) or mix")
         profile: str = "chat",
         @cli.Arg(help: "How many requests at once")
-        par: u64 = 1,
+        par: u64 = 4,
         @cli.Arg(help: "Alone, --par at once, and reading")
         detailed: bool = false,
         @cli.Arg(help: "Ask twice with the same long beginning")
@@ -720,7 +722,7 @@ priv enum Command {
         @cli.Arg(help: "How many cold and warm pairs for --cache")
         cache_pairs: u64 = 0,
         @cli.Arg(help: "How many of those pairs at once")
-        cache_concurrency: u64 = 0,
+        cache_concurrency: u64 = 1,
         json: bool = false,
         url: str = "http://127.0.0.1:11434/v1",
     },
@@ -759,7 +761,7 @@ priv enum Command {
     SizeBench {
         @cli.Command(positional: true)
         models: Vec<str>,
-        @cli.Arg(help: "Questions in all: 6 to 96, half on facts, half on books")
+        @cli.Arg(help: "Questions of each kind, facts and books: 6 to 96")
         probes: u64 = 96,
         @cli.Arg(help: "Models at once; 0 all")
         par: u64 = 0,
@@ -1153,7 +1155,7 @@ priv fn run(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.S
         .Skill { what, words, global, yes, json, sort, scope, tag, dry_run, allow_secrets, registry, undo } => skill_cli(SkillWords { what: what.clone(), words: [x.clone() for x in words], global, yes, json, scope: scope.clone(), tag: tag.clone(), dry: dry_run, allow_secrets, registry: registry.clone(), undo }, sort)?,
         .Ssh { what, host } => manage_hosts(what, host)?,
         .Schedule { what, name, say, dir, every, at } => schedule(what, name, say, dir, every, at, me)?,
-        .Setup => setup()?,
+        .Setup => setup("", false, false)?,
         .Update { from, check, stable, canary, plugins } => start_update_as(from, check, stable, canary, plugins, me)?,
         .Shortcut { name, profile } => start_shortcut(name, profile, me)?,
         .Completions { shell } => {
@@ -1163,7 +1165,7 @@ priv fn run(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.S
         },
         .Rules { dir } => {
             let k = knows_of(std.sys.Fs.resolve(dir)?)
-            std.sys.Stdio.write_out("${plain(manners(settings(k.root, "")?, k, "", k.skills(), ""))}\n")?
+            std.sys.Stdio.write_out("${plain(manners(settings(k.root, "")?, k, "", k.skills(), "", "")?)}\n")?
             0
         },
         .Debug { name } => debug_report(name)?,
@@ -1194,7 +1196,7 @@ priv fn run(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.S
         .Hand { folder } => run_hand(folder, me)?,
         .McpShare { key, keep } => share_server(key, keep, me)?,
         .BrowserKeep { chrome, folder, owner, near, far, args } => keep_browser(chrome, folder, Reachable { near, far }, owner.to_i32(), args)?,
-        .BrowserRelay { what, dir, port } => match what { "install" => { relay_install(dir, port)?; 0 }, "serve" => relay_serve(dir)?, "chill" => { relay_chill()?; 0 }, _ => fail Failed { why: "browser-relay install, serve or chill" } },
+        .BrowserRelay { what, dir, port } => match what { "install" => { relay_install(dir, port)?; 0 }, "serve" => relay_serve(dir)?, "chill" => { relay_chill()?; 0 }, "sync" => { relay_sync(dir)?; 0 }, _ => fail Failed { why: "browser-relay install, sync, serve or chill" } },
         .Models { first, pattern, json } => models_listed(first, pattern, json)?,
         .Key { what, name, account } => manage_keys(what, name, account)?,
         .Gateway { what, bind, clients, no_auth, trust_proxy_headers, regenerate, json, strict } => gateway(what, bind, clients, no_auth, trust_proxy_headers, regenerate, json, me, strict)?,
@@ -1300,7 +1302,7 @@ priv fn stoppable(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std
 
 pub fn main() -> u8 needs { std.sys.Host } {
     let me = provide { std.os.Libc } { std.os.self_path() ?? "agent" }
-    provide { Posix, Halt.Never, Person.Nobody, Addons.Nobody, std.os.Libc } { try { let start = provide { std.os.Libc } { omp_start(std.os.args())? }; if !start.env.is_empty() { start_again(me, start)? } else { match rpc_asked(start.words) { .Some(x) => rpc_serve(me, x.1, x.0)?, .None => if git_asked(start.words)? is .Some(a) { git_ui(a)? } else if ssh_asked(start.words)? is .Some(a) { ssh_run(a)? } else if toks_asked(start.words)? is .Some(a) { toks_run(a)? } else if gallery_asked(start.words)? is .Some(a) { gallery_run(a, me)? } else if play_asked(start.words)? is .Some(a) { play_run(a)? } else { let (words, natives) = provide { std.os.Libc } { read_args(start.words)? }; stoppable(words, me, natives)? } } } } catch {
+    provide { Posix, Halt.Never, Person.Nobody, Addons.Nobody, std.os.Libc } { try { let start = provide { std.os.Libc } { omp_start(std.os.args())? }; if !start.env.is_empty() { start_again(me, start)? } else { match rpc_asked(start.words) { .Some(x) => rpc_serve(me, x.1, x.0)?, .None => if git_asked(start.words)? is .Some(a) { git_ui(a)? } else if ssh_asked(start.words)? is .Some(a) { ssh_run(a)? } else if toks_asked(start.words)? is .Some(a) { toks_run(a)? } else if setup_asked(start.words)? is .Some(a) { setup(a.0, a.1, a.2)? } else if gallery_asked(start.words)? is .Some(a) { gallery_run(a, me)? } else if play_asked(start.words)? is .Some(a) { play_run(a)? } else { let (words, natives) = provide { std.os.Libc } { read_args(start.words)? }; stoppable(words, me, natives)? } } } } catch {
         Failed { why } => { std.sys.Stdio.eprintln("agent: $why"); 2 },
         std.sys.IoError { kind, .. } if kind is .BrokenPipe => 0,
         std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("agent: ${kind.message()}"); 1 },

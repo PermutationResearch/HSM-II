@@ -190,9 +190,8 @@ pub fn omp_start(args: [str]) -> Start needs { std.sys.Fs, std.sys.Env, std.sys.
         // We ask no judge and no search-ranking service, so they are held to
         // the model's own provider already.
         if name == "--no-judge" || name == "--no-spotlight" { continue }
-        // For `render-system`, what print mode sends: no personality.
-        if name == "--print" && args[0] == "render-system" { turned.push(Turned9 { part: "chat", key: "personality", json: "\"none\"", list: false }); continue }
-        if name == "--print" { printing = true; continue }
+        // Print mode sends no personality, and `render-system -p` shows that.
+        if name == "--print" { turned.push(Turned9 { part: "chat", key: "personality", json: "\"none\"", list: false }); printing = args[0] != "render-system"; continue }
         if name == "--allow-home" { home = true; continue }
         if name == "--plan-yolo" { planning = true; continue }
         // Ours is a switch; omp's also says which chat, as `--restore=ID`.
@@ -225,7 +224,11 @@ pub fn omp_start(args: [str]) -> Start needs { std.sys.Fs, std.sys.Env, std.sys.
             if name == "--skill" { turned.push(Turned9 { part, key: key_, json: std.json.encode(absolute(value)), list: true }) } else if name == "--append-system-prompt" {
                 turned.push(Turned9 { part, key: key_, json: std.json.encode(std.sys.Fs.read_text(value) ?? value.clone()), list: true })
             } else if name == "--system-prompt-template" {
-                turned.push(Turned9 { part, key: key_, json: std.json.encode(std.sys.Fs.read_text(value) ?? value.clone()), list: false })
+                // A file that must be there and say something; never words.
+                let text = file_text(value) ?? fail Failed { why: "Invalid system prompt template: $value cannot be read" }
+                if std.text.trim(text).is_empty() { fail Failed { why: "Invalid system prompt template: $value is empty" } }
+                for a in args { if a == "--system-prompt" || a.starts_with("--system-prompt=") { fail Failed { why: "--system-prompt and --system-prompt-template exclude each other" } } }
+                turned.push(Turned9 { part, key: key_, json: std.json.encode(text), list: false })
             } else if f.act.starts_with("list:") {
                 for one in std.text.split(value, ",") { turned.push(Turned9 { part: part.clone(), key: key_.clone(), json: std.json.encode(std.text.trim(one)), list: true }) }
             } else { turned.push(Turned9 { part, key: key_, json: std.json.encode(value), list: false }) }
@@ -365,8 +368,10 @@ priv fn listing_start(args: [str]) -> Start needs { std.sys.Fs, std.sys.Env, std
         match g.0 {
             "--timeout" => env.push(("AGENT_SHELL_TIMEOUT", g.1.clone())),
             "--model" => if args[0] == "search" { env.push(("AGENT_SEARCH_MODEL", g.1.clone())) } else {
-                if !g.1.contains("/") { fail Failed { why: "say --model is a model of a server, as provider/model; ours has no local speech models by name" } }
-                turned.push(Turned9 { part: "voice", key: "speaker", json: std.json.encode(g.1), list: false })
+                // `local/…` and a bare name are omp's own engine, which ours has not.
+                let own = g.1.starts_with("local/") || !g.1.contains("/")
+                if own { env.push(("AGENT_SAY_LOCAL", g.1.clone())) }
+                turned.push(Turned9 { part: "voice", key: "speaker", json: std.json.encode(if own { "" } else { g.1 }), list: false })
                 turned.push(Turned9 { part: "speech", key: "cloud", json: "false", list: false })
             },
             "--config" => file_settings(g.1, mut turned)?,

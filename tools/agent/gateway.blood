@@ -783,7 +783,7 @@ pub fn gateway(what: str, bind: str, clients: str, no_auth: bool, trust: bool, a
             let ran = listen(cmd, 10)?
             let up = ran.status is .Code { code: 0 }
             let held: str = match broker { .None => "null", .Some(ok) => "$ok" }
-            std.sys.Stdio.write_out(if json { "{\"token\":$token,\"broker\":$held,\"running\":$up,\"at\":${std.json.encode(bind)}}\n" } else { "token: ${if token { "kept" } else { "none; `agent gateway token` makes one" }}\n${match broker { .None => "", .Some(ok) => if ok { "broker: answers and takes our token\n" } else { "broker: does not give us its accounts\n" } }}${if up { "running at http://$bind\n" } else { "nothing answers at http://$bind\n" }}" })?
+            std.sys.Stdio.write_out(if json { "{\"token\":$token,\"tokenPresent\":$token,\"tokenFile\":${std.json.encode(std.path.join(settings_folder(), "gateway.token"))},\"broker\":$held,\"brokerConfigured\":${broker != .None},\"running\":$up,\"at\":${std.json.encode(bind)}}\n" } else { "token: ${if token { "kept" } else { "none; `agent gateway token` makes one" }}\n${match broker { .None => "", .Some(ok) => if ok { "broker: answers and takes our token\n" } else { "broker: does not give us its accounts\n" } }}${if up { "running at http://$bind\n" } else { "nothing answers at http://$bind\n" }}" })?
             return if token && broker != .Some(false) { 0 } else { 1 }
         },
         "check" => {

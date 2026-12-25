@@ -513,6 +513,12 @@ pub fn Talk.end_live(t: Talk) -> bool needs { Machine } {
 }
 
 /// `agent stream` marks the folder; chats that start there show themselves.
+/// How many watch the live broadcast of this folder; none while there is none.
+pub fn stream_watchers(root: str) -> Option<u64> needs { Machine } {
+    for s in shared_now() { if s.desk.is_empty() && s.root == root { return .Some(s.people.len()) } }
+    .None
+}
+
 pub fn streamed(root: str) -> bool needs { Machine } {
     for s in shared_now() { if s.desk.is_empty() && s.root == root { return true } }
     false

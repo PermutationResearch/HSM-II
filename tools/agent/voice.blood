@@ -162,6 +162,8 @@ pub fn written_down(set: Settings, desk: str, samples: [u8]) -> str needs { Mach
         let model = whisper_file(word) ?? fail Failed { why: "whisper-cli has no model yet: agent voice get base" }
         let c = std.sys.command(program)
         for a in ["-m", model, "-f", file.clone(), "-nt", "-np", "-l", language] { std.sys.arg(mut c, a) }
+        // As omp's local speech models, held to the processor where that is asked.
+        if one_of(["cpu", "wasm", "webnn-cpu"], start_tiny_word("PI_TINY_DEVICE", "tinyModelDevice")) { std.sys.arg(mut c, "-ng") }
         (c, "")
     }
     cmd.timeout_ns = 120_000_000_000
@@ -369,11 +371,21 @@ pub fn goes_off(way: str, mut line: Line) -> bool {
 
 // ---- reading aloud ----
 
+/// The voices of omp's own engine, each with the system's voice of the same sex
+/// and accent: macOS's and espeak-ng's. They do not sound the same.
+priv const OMP_VOICES: [(str, str, str); 12] = [("harper", "Samantha", "en-us+f1"), ("hadley", "Flo (English (US))", "en-us+f2"), ("delia", "Sandy (English (US))", "en-us+f3"), ("everly", "Shelley (English (US))", "en-us+f4"), ("easton", "Reed (English (US))", "en-us+m1"), ("preston", "Eddy (English (US))", "en-us+m2"), ("miles", "Rocko (English (US))", "en-us+m3"), ("trevor", "Fred", "en-us+m4"), ("maeve", "Shelley (English (UK))", "en-gb+f1"), ("bryony", "Flo (English (UK))", "en-gb+f2"), ("edwin", "Daniel", "en-gb+m1"), ("hugh", "Reed (English (UK))", "en-gb+m2")]
+
+/// A voice by omp's name under its name here; another name as it is.
+priv fn system_voice(who: str, linux: bool) -> str {
+    for v in OMP_VOICES { if v.0 == who { return if linux { v.2.clone() } else { v.1.clone() } } }
+    who.clone()
+}
+
 /// Reads a file of text into a WAV file. `voice.say` is a command that is
 /// given $TEXT_FILE, $OUT, $VOICE and $SPEED; `voice.speaker` is
 /// PROVIDER/MODEL of a server like OpenAI's; else the system's own voice.
 pub fn read_into(set: Settings, text: str, out: str, voice: str, speed: f64) needs { Machine } fails { Failed } {
-    let who = if voice.is_empty() { set.word("", "voice", "voice", "") } else { voice.clone() }
+    let who: str = if voice.is_empty() { set.word("", "voice", "voice", "") } else { voice.clone() }
     let pace = std.text.fmt_f64_fixed(speed, 2)
     let rate = "${(175.0 * speed).to_u64()}"
     let own = set.word("", "voice", "say", "")
@@ -390,11 +402,13 @@ pub fn read_into(set: Settings, text: str, out: str, voice: str, speed: f64) nee
         for a in ["-sS", "--fail", "--proto", "=http,https", "--max-time", "300", "-K", "-", "-o", out.clone(), "--data-binary", "@$body", "--", "${c.place.url}/audio/speech"] { std.sys.arg(mut k, a) }
         k
     } else if std.os.linux() {
+        who = system_voice(who, true)
         let k = std.sys.command(std.sys.which("espeak-ng", .AllowScripts) ?? fail Failed { why: "nothing here can speak: install espeak-ng, or set voice.speaker or voice.say" })
         for a in ["-f", text.clone(), "-w", out.clone(), "-s", rate] { std.sys.arg(mut k, a) }
         if !who.is_empty() { std.sys.arg(mut k, "-v"); std.sys.arg(mut k, who) }
         k
     } else {
+        who = system_voice(who, false)
         let k = std.sys.command("/usr/bin/say")
         for a in ["-f", text.clone(), "-o", out.clone(), "--file-format=WAVE", "--data-format=LEI16@24000", "-r", rate] { std.sys.arg(mut k, a) }
         if !who.is_empty() { std.sys.arg(mut k, "-v"); std.sys.arg(mut k, who) }
@@ -432,6 +446,8 @@ pub fn say_aloud(text: str, file: str, voice: str, speed: f64, out: str) -> u8 n
     let usual = set.number(-1.0, "tts", "localSpeed", 0.0)
     let pace = if speed > 0.0 { speed } else if usual > 0.0 { spoken_pace(usual) } else { set.number(-1.0, "voice", "speed", 1.0) }
     if pace < 0.5 || pace > 2.0 { fail Failed { why: "--speed is from 0.5 to 2" } }
+    let named = std.sys.Env.var("AGENT_SAY_LOCAL") ?? ""
+    if !named.is_empty() { std.sys.Stdio.eprintln("agent say: there is no $named here; speaking with this computer's own voice") }
     let base = std.path.join(desk_of(""), ".say-${Posix.pid()}")
     std.sys.Fs.make_dir_all(desk_of(""))?
     std.sys.Fs.write_atomic("$base.txt", words)?
@@ -589,15 +605,30 @@ priv fn played(set: Settings, base: str, words: str, from: str, mine: str, owner
 
 // ---- agent voice ----
 
+/// Whether something here writes down speech, and what; else what is missing.
+pub fn hearing(set: Settings) -> (bool, str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let word = set.word("", "voice", "listener", "")
+    if !set.word("", "voice", "transcribe", "").is_empty() { return (true, "voice.transcribe") }
+    if word.contains("/") && !word.starts_with("/") && !word.starts_with("whisper/") { return (true, word.clone()) }
+    if std.sys.which("whisper-cli", .AllowScripts) is .None { return (false, "nothing: install whisper.cpp, or set voice.listener") }
+    match whisper_file(word) { .Some(at) => (true, at.clone()), .None => (false, "whisper-cli, without a model: agent voice get base") }
+}
+
+/// Whether something here reads aloud, and what; else what is missing.
+pub fn speaking(set: Settings) -> (bool, str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if !set.word("", "voice", "say", "").is_empty() { return (true, "voice.say") }
+    let own = set.word("", "voice", "speaker", "")
+    if !own.is_empty() { return (true, own) }
+    if !std.os.linux() { return (true, "say") }
+    match std.sys.which("espeak-ng", .AllowScripts) { .Some(at) => (true, at.clone()), .None => (false, "nothing: install espeak-ng, or set voice.speaker") }
+}
+
 /// `agent voice`: what is here for speech; `get NAME` fetches a model.
 pub fn voice_setup(what: str, name: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
     let set = settings(std.sys.Fs.resolve(".")?, "")?
     match what {
         "" | "check" => {
-            let word = set.word("", "voice", "listener", "")
-            let listens = if !set.word("", "voice", "transcribe", "").is_empty() { "voice.transcribe" } else if word.contains("/") && !word.starts_with("/") && !word.starts_with("whisper/") { word.clone() } else if std.sys.which("whisper-cli", .AllowScripts) is .Some(_) { whisper_file(word) ?? "whisper-cli, without a model: agent voice get base" } else { "nothing: install whisper.cpp, or set voice.listener" }
-            let speaks = if !set.word("", "voice", "say", "").is_empty() { "voice.say" } else if !set.word("", "voice", "speaker", "").is_empty() { set.word("", "voice", "speaker", "") } else if !std.os.linux() { "say" } else { std.sys.which("espeak-ng", .AllowScripts) ?? "nothing: install espeak-ng, or set voice.speaker" }
-            std.sys.Stdio.write_out("records   ${recording_command(set) ?? "nothing: install ffmpeg or sox"}\nplays     ${playing_command(set) ?? "nothing: install ffmpeg or sox"}\nlistens   $listens\nspeaks    $speaks\nlive      ${set.word("", "voice", "live", LIVE_USUAL)}\n")?
+            std.sys.Stdio.write_out("records   ${recording_command(set) ?? "nothing: install ffmpeg or sox"}\nplays     ${playing_command(set) ?? "nothing: install ffmpeg or sox"}\nlistens   ${hearing(set).1}\nspeaks    ${speaking(set).1}\nlive      ${set.word("", "voice", "live", LIVE_USUAL)}\n")?
             for w in WHISPERS { std.sys.Stdio.write_out("${if whisper_file("whisper/${w.0}") is .Some(_) { "✓" } else { " " }} whisper/${padded(w.0, 15)} ${w.1}\n")? }
         },
         "get" => {

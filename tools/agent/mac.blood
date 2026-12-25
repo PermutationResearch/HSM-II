@@ -369,8 +369,9 @@ pub fn mac_built(name: str, suffix: str, source_text: str, flags: [str]) -> str 
     if std.sys.Fs.exists(program) ?? false { return program }
     let source = "$program.$suffix"
     try { std.sys.Fs.make_dir_all(std.path.join(state, "bin"))?; std.sys.Fs.write_atomic(source, source_text)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write: ${kind.message()}" } }
-    let cmd = std.sys.command("/usr/bin/cc")
-    for w in ["-O2", "-o", program.clone(), source.clone()] { std.sys.arg(mut cmd, w) }
+    let swift = suffix == "swift"
+    let cmd = std.sys.command(if swift { "/usr/bin/swiftc" } else { "/usr/bin/cc" })
+    for w in [if swift { "-O" } else { "-O2" }, "-o", program.clone(), source.clone()] { std.sys.arg(mut cmd, w) }
     for w in flags { std.sys.arg(mut cmd, w) }
     let got: Option<std.sys.Output> = try std.sys.Process.run_status(cmd)
     let .Some(o) = got else { fail Failed { why: "cannot compile the $name helper; install the command line tools with xcode-select --install" } }

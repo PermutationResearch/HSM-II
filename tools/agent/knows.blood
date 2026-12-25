@@ -19,7 +19,7 @@ pub fn settings_folder() -> str needs { std.sys.Env } {
 pub fn knows_of(root: str) -> Knows needs { std.sys.Env } { Knows { root: root.clone(), ours: settings_folder(), home: if std.sys.Env.var("AGENT_CONFIG") is .Some(_) { "/var/empty" } else { std.sys.Env.var("HOME") ?? "" } } }
 
 /// A file if it really lies in `within`, whatever links it goes through.
-priv fn read_within(path: str, within: str) -> Option<(str, str)> needs { std.sys.Fs } {
+pub fn read_within(path: str, within: str) -> Option<(str, str)> needs { std.sys.Fs } {
     let at = std.sys.Fs.resolve(path) ?? return .None
     let top = std.sys.Fs.resolve(within) ?? return .None
     if at != top && !at.starts_with("$top/") { return .None }
@@ -149,13 +149,11 @@ pub fn Knows.filled(k: Knows, text: str) -> str {
     out
 }
 
-/// The words the model starts from: ours, or those of a SYSTEM.md, with what
-/// an APPEND_SYSTEM.md adds.
+/// The words the model starts from, with what an APPEND_SYSTEM.md adds.
 pub fn Knows.system(k: Knows, ours: str) -> str needs { std.sys.Fs } {
     let out = ours.clone()
     let more: str = ""
     for pair in [(k.ours.clone(), k.ours.clone()), (std.path.join(k.root, ".agent"), k.root.clone())] {
-        if read_within(std.path.join(pair.0, "SYSTEM.md"), pair.1) is .Some(got) { out = k.filled(got.1) }
         if read_within(std.path.join(pair.0, "APPEND_SYSTEM.md"), pair.1) is .Some(got) { more.push("\n\n${std.text.trim(k.filled(got.1))}") }
     }
     "$out$more"
@@ -360,7 +358,7 @@ pub fn Saying.with(s: Saying, given: str) -> str {
 /// talk to, or what runs without asking: anyone can write a project.
 pub struct Settings { priv own: std.json.Value, priv profile: std.json.Value, priv project: std.json.Value, priv over: std.json.Value = .Null, priv run: std.json.Value = .Null }
 
-priv const OMP_DEFAULTS: str = "{\"chat\":{\"think\":\"high\",\"expand_thinking\":false,\"prose_only_thinking\":true,\"inline_tool_descriptors\":\"auto\",\"interrupt_mode\":\"immediate\",\"autocompleteMaxVisible\":10},\"ttsr\":{\"builtin_rules\":true},\"judgment\":{\"attempt_timeout_ms\":3000},\"features\":{\"unexpected_stop_detection\":\"on\"},\"todo\":{\"reminders\":true},\"sampling\":{\"text_verbosity\":\"low\"},\"memory\":{\"kind\":\"off\"},\"task\":{\"isolation_enabled\":false,\"enable_lsp\":false,\"speculative_launch\":true,\"completion_probe\":true,\"cross_instance\":true},\"cache\":{\"warm\":true},\"compaction\":{\"auto_continue\":true,\"async_enabled\":true,\"method_order\":[\"remote\",\"snapcompact\",\"handoff\",\"spotlight\",\"shake\",\"smolscan\",\"soft\"]},\"recap\":{\"enabled\":true},\"tui\":{\"colorfulMarkdown\":true,\"codeFrame\":false,\"titleSpinner\":\"centered\",\"reactions\":true,\"wheelLines\":0,\"resizeScrollback\":\"rebuild\"},\"statusLine\":{\"compactThinkingLevel\":true,\"contextLine\":\"embedded\",\"sessionAccent\":true},\"display\":{\"shimmer\":\"classic\",\"smoothStreaming\":true,\"pinnedAgents\":\"collapsed\",\"shellVisualization\":true,\"collapseCompacted\":true},\"branch_summary\":{\"enabled\":false},\"title\":{\"icons\":\"nf+emoji\"},\"browser\":{\"cmux\":true},\"mcp\":{\"namespaceThreshold\":12},\"advisor\":{\"sync_backlog\":\"off\"},\"computer\":{\"max_width\":3840,\"max_height\":2400},\"composer\":{\"predictions\":true,\"shape\":\"band\"},\"archive\":{\"enabled\":true}}"
+priv const OMP_DEFAULTS: str = "{\"chat\":{\"think\":\"high\",\"expand_thinking\":false,\"prose_only_thinking\":true,\"inline_tool_descriptors\":\"auto\",\"interrupt_mode\":\"immediate\",\"autocompleteMaxVisible\":10},\"ttsr\":{\"builtin_rules\":true},\"judgment\":{\"attempt_timeout_ms\":3000},\"features\":{\"unexpected_stop_detection\":\"mechanical\"},\"hindsight\":{\"auto_seed\":true},\"todo\":{\"reminders\":true},\"sampling\":{\"text_verbosity\":\"low\"},\"memory\":{\"kind\":\"off\"},\"task\":{\"isolation_enabled\":false,\"enable_lsp\":false,\"speculative_launch\":true,\"completion_probe\":true,\"cross_instance\":true},\"cache\":{\"warm\":true},\"compaction\":{\"auto_continue\":true,\"async_enabled\":true,\"method_order\":[\"remote\",\"snapcompact\",\"handoff\",\"spotlight\",\"shake\",\"smolscan\",\"soft\"]},\"recap\":{\"enabled\":true},\"tui\":{\"colorfulMarkdown\":true,\"codeFrame\":false,\"titleSpinner\":\"centered\",\"reactions\":true,\"wheelLines\":0,\"resizeScrollback\":\"rebuild\"},\"statusLine\":{\"compactThinkingLevel\":true,\"contextLine\":\"embedded\",\"sessionAccent\":true},\"display\":{\"shimmer\":\"classic\",\"smoothStreaming\":true,\"pinnedAgents\":\"collapsed\",\"shellVisualization\":true,\"collapseCompacted\":true},\"branch_summary\":{\"enabled\":false},\"title\":{\"icons\":\"nf+emoji\"},\"browser\":{\"cmux\":true},\"mcp\":{\"namespaceThreshold\":12},\"advisor\":{\"sync_backlog\":\"off\"},\"computer\":{\"max_width\":3840,\"max_height\":2400},\"composer\":{\"predictions\":true,\"shape\":\"band\"},\"archive\":{\"enabled\":true},\"async\":{\"widgets\":true}}"
 
 priv const PROJECT_MAY: [str; 6] = ["think", "context", "todo", "titles", "check", "tidy"]
 
@@ -440,6 +438,14 @@ priv fn Settings.stored(s: Settings, part: str, key: str) -> Option<std.json.Val
     match setting_in(preset, part, key) { .Some(v) => .Some(v.clone()), .None => .None }
 }
 
+/// The same settings with one more thing held for as long as this run lasts.
+pub fn Settings.held(s: Settings, part: str, key: str, value: str) -> Settings {
+    let had = s.run.get_view(part) ?? std.json.Value.Null
+    let held: str = set_at(if had.is_object() { had.encode() } else { "{}" }, key, std.json.encode(value))
+    let all: str = set_at(if s.run.is_object() { s.run.encode() } else { "{}" }, part, held)
+    Settings { run: std.json.Value.parse(all) ?? s.run.clone(), ..s.clone() }
+}
+
 /// What this run's flags say of it, and nothing else.
 pub fn Settings.for_run(s: Settings, part: str, key: str) -> Option<std.json.Value> { setting_in(s.run, part, key) }
 
@@ -484,6 +490,7 @@ pub fn Settings.stricter(s: Settings, key: str) -> Vec<str> {
 pub fn configure(key: str, value: str, unset: bool) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Failed, std.sys.IoError } {
     let path = std.path.join(settings_folder(), "config.json")
     let now = settings_file(path)?
+    let (key, value) = start_checked(key, value)?
     if key.is_empty() {
         std.sys.Stdio.eprintln(path)
         std.sys.Stdio.write_out("${laid_out(now, "")}\n")?

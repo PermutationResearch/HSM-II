@@ -47,6 +47,7 @@ for (const installed of [true, false]) {
       { calls: [["resolve", { reason: "say is the new name" }]] },
       { say: "done" },
     ]);
+    config(l, { astGrep: { enabled: true } });
     if (!installed) l.env.PATH = "/usr/bin:/bin";
     const text = 'log(\n  "a, b",\n  f(1, 2), x);\n// log(no, no)\nsame(p, q); same( r , r );\n';
     writeFileSync(join(l.src, "a.ts"), text);

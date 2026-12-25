@@ -73,6 +73,13 @@ pub fn Places.there(p: Places, host: str, script: str, input: str = "/dev/null",
     if done.0 != 0 { fail Refused { why: "on $host: ${std.text.trim(done.1)}", exit: 1 } }
 }
 
+/// `tree` without the files that are named as secrets.
+pub fn Places.without_secrets(p: Places, r: Record, tree: str) -> str needs { Disk } fails { Refused } {
+    let repo = p.repo(r)
+    let gone: Vec<(str, str, str)> = [(name.clone(), "000000", "") for name in items(repo.git(["ls-tree", "-r", "-z", "--name-only", tree.clone()])?) if is_secret(name)]
+    if gone.is_empty() { tree.clone() } else { repo.with(tree.clone(), gone)? }
+}
+
 /// The files of a tree that another machine may have.
 priv fn Places.sendable(p: Places, r: Record, tree: str) -> Vec<str> needs { Disk } fails { Refused } {
     let out: Vec<str> = []
@@ -128,8 +135,10 @@ pub fn Places.send(p: Places, within: str, to: str, name: Option<str>, copy: boo
     let parts = std.text.split(to, ":")
     let host = parts[0].clone()
     check_host(host)?
-    let r = if is_name(within) && kind_of(std.path.join(p.state, "$within/record.json")) is .Some(_) {
-        p.find(within)?
+    let named = is_name(within) && kind_of(std.path.join(p.state, "$within/record.json")) is .Some(_)
+    let inside: Option<str> = if named { .Some(within.clone()) } else { p.checkout_at(within)? }
+    let r = if inside is .Some(found) {
+        p.find(found)?
     } else {
         p.open(Wish { dir: within.clone(), name: name.clone(), rev: "", with: [] })?.record
     }

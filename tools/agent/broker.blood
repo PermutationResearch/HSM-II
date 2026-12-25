@@ -487,6 +487,19 @@ priv fn pool_shows(name: str, rule: std.json.Value, e: std.json.Value) -> bool f
     words_in(list).contains(text_at(e, "identityKey"))
 }
 
+/// The sign-ins kept here: the server of each, and what the store holds.
+pub fn signins_kept() -> Vec<(str, str)> needs { Machine } {
+    [(url.clone(), secret_get(VAULT, url)) for url in words_in(dig(ledger(), ["signins"])) if !secret_get(VAULT, url).is_empty()]
+}
+
+/// Keeps a sign-in that came from another computer.
+pub fn signin_put(url: str, signed: str) needs { Machine } fails { Failed } {
+    let .Ok(s) = try std.json.decode<Signed>(signed) else { fail Failed { why: "that is not what `auth export` writes" } }
+    if url.is_empty() || s.access_token.is_empty() { fail Failed { why: "that is not what `auth export` writes" } }
+    secret_put(VAULT, url, signed)?
+    know_signin(url)?
+}
+
 /// The keys the broker has for a server, without those that are used up now;
 /// nothing if there is no broker, or it has none. `account` is `*` for all, an
 /// account's name, or `#` and a credential's id.

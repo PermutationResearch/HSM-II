@@ -146,7 +146,7 @@ pub fn Shop.crew_offer(s: Shop) -> str needs { std.sys.Fs, std.sys.Env } {
     let models = names_in(try { own_part("models")? } catch { Failed { .. } => .Null })
     let effort = if tasks.effort { ",\"effort\":{\"type\":\"string\",\"enum\":[\"lo\",\"med\",\"hi\"],\"description\":\"How hard it is to think\"}" } else { "" }
     let lent = if knob_on(s.root, "eval", "tools.enabled", false) { ",\"tools\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":\"Tools a cell of yours has defined that it may call\"}" } else { "" }
-    let per_call = run_setting(s.root, "task", "per_call_model") is .Some(v) && (v.as_bool() ?? false)
+    let per_call = run_setting(s.root, "task", "per_call_model") is .Some(v) && ((v.as_bool() ?? false) || v.as_str() == .Some("on"))
     let ordered = if tasks.steps { ",\"steps\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":\"Instead of what: prompts it takes one after another\"}" } else { "" }
     let shaping = if tasks.structured { ",\"output_schema\":{\"type\":\"object\",\"description\":\"A JSON Schema the answer must fit\"}" } else { "" }
     let which = if per_call { ",\"model\":{\"type\":\"string\",\"description\":\"Only if the person or the task calls for one: PROVIDER/MODEL[:level]${if models.is_empty() { "" } else { ", or ${std.text.join(models, ", ")}" }}\"}" } else if models.is_empty() { "" } else { ",\"model\":{\"type\":\"string\",\"enum\":${std.json.encode(models)},\"description\":\"Only if the person or the task calls for one\"}" }
@@ -568,6 +568,12 @@ pub fn Shop.crew_news(s: Shop) -> str needs { Machine } {
     for x in s.crew_names() {
         let folder = std.path.join(s.crew_folder(), x)
         if !at_work(folder) && !(std.sys.Fs.exists(std.path.join(folder, "told")) ?? true) { names.push(x.clone()) }
+    }
+    // The model is told until it asks; the block is drawn once.
+    let new: Vec<str> = [n.clone() for n in names if !Addons.noted("crew-drawn").contains(" $n ")]
+    if !new.is_empty() {
+        Addons.note("crew-drawn", "${Addons.noted("crew-drawn")}${std.text.join([" $n " for n in new], "")}")
+        block_waits("async-result", "finished meanwhile: ${std.text.join(new, ", ")}", "")
     }
     if names.is_empty() { "" } else { "[Finished meanwhile: ${std.text.join(names, ", ")}. `crew` with `wait` gets what they say.]\n\n" }
 }

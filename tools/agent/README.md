@@ -67,7 +67,7 @@ the cost.
 | Right, End              | Takes the dim text behind the cursor: the rest of what you sent before                                                      |
 | Ctrl-O, Alt-/           | The last tool's full answer; the whole talk, to scroll and search in                                                        |
 | Alt-G, Alt-A, Alt-S     | Lists to act on: files the chat keeps (`/local`), helpers at work, settings. `/hotkeys` shows all keys                      |
-| Alt-I, Alt-S            | Send the message a `/btw` answer drafted (`btw.inject`); in fullscreen, Alt-S folds that answer                             |
+| Alt-I, Alt-S            | Send the message a `/btw` answer drafted (`btw.inject`); fold the latest `/btw` answer to a line, and back                  |
 | Alt-Up                  | Take back the last follow-up that waits for the answer to end                                                               |
 | Alt-E                   | In `/resume`, show the chats forked from this one                                                                           |
 | Ctrl-V, Ctrl-G          | The picture on the clipboard; the question in your editor                                                                   |
@@ -99,9 +99,11 @@ chat that is resumed starts counting anew.
   of your home folder. `/NAME` works by one of them.
 - Your own commands: `.agent/commands/greet.md` or `.claude/commands/greet.md`
   is `/greet`, with `$1` and `$ARGUMENTS` filled in.
-- `SYSTEM.md` in `~/.config/agent` replaces our instructions, and
-  `APPEND_SYSTEM.md` adds to them. `{root}`, `{folder}`, `{system}` and `{home}`
-  are filled in. `agent rules` prints what a chat here would start with.
+- `SYSTEM.md` in the project's `.agent` or in `~/.config/agent` replaces our
+  instructions, and `APPEND_SYSTEM.md` adds to them. `{root}`, `{folder}`,
+  `{system}` and `{home}` are filled in. A `SYSTEM_TEMPLATE.md` in the same
+  places does the same, filled as a [template](#system-prompt-templates).
+  `agent rules` prints what a chat here would start with.
 
 `agent skill add FOLDER-OR-GIT-ADDRESS [NAME]` copies skills into yours. With
 `chat.manage_skills` the model may write some itself, and change only those.
@@ -156,8 +158,8 @@ line and `j` on the last go through the prompts sent before, and `/` searches
 them. As in omp there are no marks, macros or Ex commands. The mode stands in
 the status line (`tui.vimModeDisplay`: `text`, `icon` or `none`) and the cursor
 is a bar while typing and a block otherwise. `tui.vimStartMode: normal` starts the
-prompt, and the text box of a question, in Normal mode; a list of choices takes
-keys as always. With `showHardwareCursor: false` the terminal's own cursor is
+prompt, and the text box of a question, in Normal mode; where a question lists
+choices, typing starts at once, so that a number answers it. With `showHardwareCursor: false` the terminal's own cursor is
 hidden while you type and the letter under it is inverted instead.
 
 ### Talking to the model and going on
@@ -191,7 +193,8 @@ Parts of `config.json`, with what is done when they are unset.
   `goal.continuation_modes` (`interactive`, `rpc`). `/goal show`, `pause`,
   `resume`, `budget N|off` and `drop` manage a goal; a spent budget of tokens
   stops it going on. A module's `ctx.sessionModes` can do the same, and begin a
-  loop without a question, which then repeats the next one typed.
+  loop without a question, which then repeats the next one typed; its
+  `condition` is `{command, until}`, as omp's.
 - A goal and plan mode keep each other out, and a chat without tools has none.
   It goes on by itself until a turn uses no tool, and again after your next one;
   stopping a turn (Esc, Ctrl-C, RPC `abort`) pauses it, and so does opening it
@@ -334,7 +337,8 @@ With `context` the model marks a point before a long search, and goes back to it
 only what it found, or forgets the whole talk but its own summary. This needs a
 server; Claude, codex and omp keep their talk themselves.
 
-`ast_grep` finds code by its shape and `ast_edit` rewrites it: `log($A, $$$REST)`
+`ast_grep`, once `astGrep.enabled` says so, finds code by its shape and
+`ast_edit` rewrites it: `log($A, $$$REST)`
 fits a call of `log` whatever its spaces and line breaks. `ast_edit` only shows
 what would change until `resolve` applies it; `reject` drops it. With `ast-grep`
 installed it matches by syntax tree, as omp does; without it, piece by piece.
@@ -354,7 +358,7 @@ with it, and `?2 -- words` notes option 2 without choosing it. A terminal of
 kitty or iTerm draws the form's pictures from files and `data:` addresses; one
 elsewhere is not fetched.
 
-With `--web`, `github` and `gitlab` take omp's operations, through your own `gh`
+With `--web` and `github.enabled` or `gitlab.enabled`, `github` and `gitlab` take omp's operations, through your own `gh`
 and `glab`, and `read` opens `issue://`, `pr://` and `mr://` (kept for a while:
 `github.cache`). Whatever writes on the server (create, update, push, note,
 resolve, retry) asks you each time, whatever the approval mode; `always` counts
@@ -465,8 +469,8 @@ The tools have the settings of omp, under its names, such as
   `read.renderMarkdown` a Markdown file as it is meant to look.
 - `launch.persist` lets a named job outlive the chat; with
   `launch.ownerNotifications` false such a job's end is not told to the model.
-  With `async.printWake`, a piped run waits for its jobs and gives the model one
-  more turn.
+  A piped run waits for its background jobs (not named ones) and gives the model
+  one more turn, unless `async.printWake` is false.
 - omp's argument names are taken too: `pty` (bash), `case` (grep), `file`,
   `new_name`, `query`, `apply` and `payload` (lsp). A rename is not previewed:
   `apply: false` changes nothing and says so.
@@ -499,7 +503,8 @@ The tools have the settings of omp, under its names, such as
   that says `allow`.
 - `find` (a question in plain words, judged by a model) is offered with
   `find.enabled` `on`, or when `find.verifyModel` names the judge.
-- `glob.enabled`, `grep.enabled` and the like switch a tool off;
+- `glob.enabled`, `grep.enabled` and the like switch a tool off (`github.enabled`,
+  `gitlab.enabled` and `astGrep.enabled` switch one on);
   `grep.contextBefore` and `contextAfter` add lines around matches.
 - `lsp.diagnosticsOnWrite` (on), `diagnosticsOnEdit`, `formatOnWrite`,
   `requestTimeout`, `localBinaries`.
@@ -547,6 +552,10 @@ The tools have the settings of omp, under its names, such as
   states: `drain` (with `timeout`), `status`, `results`, `failed`, `cancel`,
   `close` and `attach`. They are judged one after another, and a batch ends
   with its kernel.
+- `async.widgets` (off unless set, as it asks a model): once a job has run 15
+  seconds, the `widget` role (else `smol`) writes patterns that turn its output
+  into figures, shown under `/jobs` and above the line you type. The patterns
+  only read the output. At most three requests for each job.
 - A cell still running after 60 seconds, with a `timeout` above that or none,
   goes on as its job: `wait`, or `job` with `wait`, gets its result, and the
   tools it calls are answered then.
@@ -572,6 +581,7 @@ The tools have the settings of omp, under its names, such as
 ### Everyday commands
 
     agent setup                          what is installed, what is missing
+    agent setup python|speech [-c]       what that needs; speech fetches the model that listens
     agent update [FOLDER]                pulls the source and builds it in place
     agent completions zsh                for your shell
     agent schedule add news --say "What changed?" --at 07:30     or --every 60
@@ -630,7 +640,8 @@ They were tried against stand-ins that check the signature, not the real clouds.
                                      chat, and `agent logout`
     agent login openrouter           get a key from OpenRouter in the browser (PKCE); a
                                      key of your own: `agent key add openrouter`
-    agent login                      who is signed in, and which keys there are
+    agent login                      who is signed in, and which keys there are; at a
+                                     terminal one may then be picked
     agent key add anthropic [NAME]   store a key in the login keychain; NAME adds one more,
                                      used when the first is used up
     agent stats [--days 7] [--json]  what was used, by model and day
@@ -868,7 +879,9 @@ program beside the line, so no key waits for it.
 - `/say` reads the last answer aloud, `/say on` every one, without its code.
   `agent say TEXT` does it from a shell (`--file`, `--voice`, `--speed`, `--out`).
   Answers are read with `speech.voice` and `speech.speed`; `agent say` and
-  `make_speech` with `tts.localVoice` and `tts.localSpeed`.
+  `make_speech` with `tts.localVoice` and `tts.localSpeed`. omp's voice names
+  (`harper`, `trevor`, `edwin`, …) stand for the system's voice of the same sex
+  and accent (on a Mac Samantha, Fred, Daniel, …); they do not sound like omp's.
 - `agent voice` tells what is there for all this, and `agent voice get base`
   fetches a model for whisper.cpp.
 
@@ -883,7 +896,7 @@ is written down on this computer by `whisper-cli`, and read by `say` or
 | `voice`, `speed`, `language`          | Whose voice, how fast (1 is usual), and the language spoken, `auto` if not set                                                                 |
 | `hold`                                | On: holding the space bar dictates. Off if not set                                                                                             |
 | `submit`                              | When a dictation is sent: `never` (default), `release`, `release-complete` if it ends as a sentence, `say-submit` if its last word is "submit" |
-| `aloud`                               | On: every answer is read aloud, a sentence at a time as it arrives (at its end for `speech.mode: yield` and `speech.enhanced`)                 |
+| `aloud`                               | On: every answer is read aloud, a sentence at a time as it arrives (`speech.mode: yield` reads the last message, at the end of the turn)       |
 | `live`, `live_voice`, `live_listener` | The model of `/live`, `openai/gpt-realtime` if not set, its voice, and what writes down your words                                             |
 | `live_minutes`, `live_rules`          | It ends after 10 minutes without a word, 0 for never; more it should know                                                                      |
 | `headphones`                          | On: you can speak over the voice. Without them it does not listen while it talks, as it would hear itself                                      |
@@ -978,7 +991,10 @@ A rule of a pack with a `condition` in its head is such a rule too: it is left o
 of the instructions and said when an answer breaks it.
 
 The screen and its keys follow omp's settings of the same names: `statusLine`
-(presets, `leftSegments`, `rightSegments`, `separator`), `theme.dark` and
+(presets, `leftSegments`, `rightSegments`, `separator`; of the segments,
+`usage` shows what `/usage` servers last said is left, `collab` and `stream` who
+watches the shared chat and the live broadcast, `tree` which branch of the chat
+this is), `symbolPreset: ascii` (the program's own marks in ASCII), `theme.dark` and
 `theme.light` (our themes `default`, `light`, `colour-blind` and `mono`, omp's
 built-in names such as `titanium` or `dark-nord` in our own colours, or one of
 omp's theme files),
@@ -997,10 +1013,13 @@ questions, and of our commands; it names those it cannot bind.
 Out of the box the keys are omp's: words by Alt-Left and Alt-Right, Ctrl-Y and
 Alt-Y put back what was cut, Ctrl-- undoes, Ctrl-] jumps to a letter,
 Alt-Shift-L and Alt-Shift-C copy the line or the draft, Alt-L draws anew, Ctrl-P
-goes to the next model and Alt-M or Alt-P picks one, Shift-Tab changes how much
+goes to the next model, Alt-P picks one for this chat and Alt-M gives one a role
+(`default`, `smol`, `plan` and the rest, saved as `agent config set
+modelRoles.NAME` saves), Shift-Tab changes how much
 to think, Alt-Shift-V pastes the clipboard. Ctrl-Enter or Ctrl-Q during an answer
 queues what you typed, Alt-Up right after takes it back; at a question of leave
-they approve. Alt-H folds a question and Alt-N adds a note to the answer. In
+they approve. Alt-H folds a question and Alt-N, or N at a list before anything is typed, adds
+a note to the answer. In
 `/resume`, Delete deletes a chat and Alt-K pins it. A chord a terminal cannot
 tell apart (Ctrl-Shift-letter) does nothing until you give it another.
 
@@ -1020,6 +1039,30 @@ request more. `composer.tokenRate` adds the rate to the working and status
 lines. `composer.bar` and `composer.providerIcon` only change Tern's own bar
 and do nothing here. The status line has omp's `vim` and `pr` segments; `pr`
 asks `gh` once for each branch.
+
+On a terminal with pictures the SVG blocks and picture files of an answer are
+drawn under it, and a table of numbers as a chart (`tui.autoGraph`; bars of
+characters elsewhere). An address in `<img src>` is fetched only with
+`tui.remoteEmbeds: true`, off unless you set it, and then as every page is: it
+needs `--web`, and this computer and its network stay closed unless `--network`
+opens them. `tui.mouse: true` lets a click on a pinned helper's row open it, and
+one on the row below them shows all or few, outside fullscreen too; the wheel is
+then not the terminal's.
+
+With `extensionRenderers.assistantText` on, a module's
+`registerAssistantTextRenderer` says what a block of a reply is drawn as. It is
+asked again as the block streams (`streaming: true`, with all of it so far) and
+once more at its end; `ctx.ui.rerenderMessage` draws the chat again, outside
+fullscreen. A block taller than the screen shows its end until it is whole. What
+is stored and what the model reads stay as written.
+
+`display.shellVisualization: true` shows, under a command of the model, each
+command it took with how it ended and how long it ran; `/replay` goes through
+them again. Bash 5 or later tells them itself (on macOS set `shellPath`; with
+another shell the chat says so once). Not seen: the words as expanded and the
+values of variables, the output of each command, what happens inside another
+program (`bash -c`, a script, `ssh`), how each part of a pipeline ended, and
+anything after a command that sets its own `DEBUG` trap.
 
 `tui.screen: fullscreen` puts the chat on the terminal's other screen with the
 prompt at the bottom. PgUp, PgDn, Ctrl-Home, Ctrl-End, Ctrl-Up, Ctrl-Down and
@@ -1294,8 +1337,7 @@ omp's `grep`, `generate_image` and `tts`. `config list` and `config get` take
 XDG data, state and cache homes.
 For one run: `--config FILE` (YAML or JSON settings over yours), `--api-key` (only for
 the provider named), `--service-tier`, `--prompt-cache-key`,
-`--system-prompt`, `--system-prompt-template` (`{root}`, `{folder}`, `{system}`,
-`{home}`), `--append-system-prompt`, `--no-tools`, `--tools`, `--no-lsp`,
+`--system-prompt`, `--system-prompt-template FILE`, `--append-system-prompt`, `--no-tools`, `--tools`, `--no-lsp`,
 `--skills`, `--skill`, `--no-skills`, `--no-context-files`, `--no-rules`,
 `--no-memory`, `--no-title`, `--only-mcp`, `--models`, `--smol`, `--slow`,
 `--plan`, `--print-thoughts`, `--hide-thinking`, `--offline` (no web and no look
@@ -1308,28 +1350,59 @@ prints that token, and `--force-refresh` renews it first, as it does a sign-in
 a broker keeps; the model makers' own sign-ins we do not have. `agent render-system` prints what a new chat here sends
 first, with `--no-project`, `--no-skills`, `--no-rules`, `--tool NAME` or
 `--tool-prompts`. `agent auth export FILE` and `auth import FILE` carry the
-stored keys to another computer. The file holds the keys as they are and only
-you can read it; `auth export -` hands them to another program, and the screen
-shows them only with `--show`. In a chat,
+stored keys and the MCP sign-ins to another computer. The file holds them as
+they are and only you can read it; `auth export -` hands them to another program,
+and the screen shows them only with `--show`. Where `auth.encrypt` seals the
+file store, `agent auth key` prints the master key and `auth key NEW` (or `-`)
+seals everything again under another; a Mac's keychain has no key of ours. In a chat,
 `/name`, `/reload`, `/sitrep [what]` and `/ultrafast`; a command file of your own
 with `side: true` is asked beside the talk.
 
+## System prompt templates
+
+`--system-prompt-template FILE`, `SYSTEM_TEMPLATE.md` and
+`systemPromptTemplates` (file by part of a model's name, the longest first) start
+the system prompt from a template in omp's language: `{{ value }}`,
+`{% if %}/{% elif %}/{% else %}`, `{% for x in xs if test sep ", " %}`,
+`{% set %}`, `{% raw %}`, `{# comment #}`, `{% slot name %}`, `??`, and the
+filters `join`, `length`, `default`, `tojson`, `plural`, `wrap`, `trim`,
+`yield_schema`, `format` and `indent`. A missing value renders as nothing; an
+unknown tag or filter is an error that names the line. A template sees only what
+it is given (`tools`, `toolRefs`, `mountedCommands`, `toolCommandDocs`, `skills`,
+`eagerTasks`, `eagerTasksAlways`, `subagent`, `cwd`, `model`, `environment`): it
+reads no file and runs nothing.
+
+The file named by the flag must be there and be right, and excludes
+`--system-prompt`. A found template that is wrong is left aside with a word.
+`--system-prompt` wins over `SYSTEM.md`; a project's files win over yours.
+
+Not as in omp: `rules`, `alwaysApplyRules`, `internalUrls`, `toolInventory` and
+`contextFiles` are empty here, the names of MCP tools are not in `tools`, and
+`format` hands its value on unchanged.
+
 ## The gallery
 
-`agent gallery [-t NAME] [-s STATE] [-w N] [-e] [--plain]` draws the card of a
-tool call in each of its states, with made-up input and the chat's own drawing.
+`agent gallery` draws, with made-up input and the chat's own code, the card of
+every tool a chat in this folder is offered in each of its states, the line one
+types in in each of its shapes, and every segment of the status line.
+`--surface tool|composer|segment` (repeatable), `-t NAME`, `--composer NAME` and
+`--segment NAME` draw a part; `-s STATE`, `-w N`, `-e` and `--plain` are omp's.
 `--screenshot [-o FILE]` takes a picture of it with
-[VHS](https://github.com/charmbracelet/vhs), which must be on the PATH. omp's
-gallery also shows composer shapes and status-line segments; this one does not.
+[VHS](https://github.com/charmbracelet/vhs), which must be on the PATH. The
+drawings are ours, not omp's: omp has more segments and more states for some.
 
 ## Counting tokens
 
-`agent toks FILE-OR-TEXT… [--json]` counts offline, as omp's `toks` does.
-`agent toks --fetch all` downloads the two vocabularies it knows, `o200k_base` and
-`cl100k_base`, from OpenAI's public address into the settings folder. omp also
-counts Claude's, Gemini's and jev's, which their makers do not publish, and Qwen's,
-DeepSeek's, Kimi's, GLM's, MiniMax's, Llama's and Gemma's, which we do not read
-yet. The counts have not been compared with the real vocabularies.
+`agent toks FILE-OR-TEXT… [--vocab FILE] [--json]` counts offline, as omp's
+`toks` does. `agent toks --fetch NAME` downloads a vocabulary into the settings
+folder, after a yes: `o200k_base` and `cl100k_base` from OpenAI, `qwen3`,
+`deepseek-v3`, `kimi-k2`, `glm5`, `qwen2`, `minimax` and `gemma4` from their
+makers' pages on Hugging Face (3 to 32 MB). Llama 4 and Gemma 3 are given only to
+who has an account: put the `tokenizer.json` at `vocab/llama4.json` or
+`vocab/gemma3.json` in the settings folder, or name any with `--vocab`. Claude's,
+Gemini's and jev's are not published, so they are not counted. A text is not
+Unicode-composed (NFC) first, and `llama4` and `gemma3` have only been tried on
+made-up files.
 
 ## The Git screen
 
@@ -1454,6 +1527,7 @@ switch, as omp does. `react_tree`, `react_inspect`, `react_suspense` and
 
 Your own Chrome, without a debugging port: `agent browser-relay install` writes
 an extension with a new token and says how to load it; set `browser.relay`;
+`browser-relay sync` writes its files again after an update, and
 `browser-relay chill` restarts that browser without its debugging warning. The
 model then uses `app: "relay"`, you say yes in that chat, and the network is
 `all`. The extension talks to a server on this computer that the tool starts.
@@ -1932,10 +2006,19 @@ with the chat of this folder that was cut off in the middle of an answer.
 a cheaper one.
 
 - In `/tree`, Shift-Enter takes a summary along without asking, and Left and
-  Right page any list.
-- `tui.resizeScrollback: rebuild` prints the questions, calls and answers again
-  when the terminal's width changes, and `display.collapseCompacted` clears what
-  a summary stands for. A terminal cannot clear from a line that has scrolled
+  Right page any list. Its `branches` filter is a lane graph: a row where the
+  branches part and one where each ends.
+- A skill asked for with `/NAME`, what a background job or a helper reports, and
+  diagnostics a language server gave only after a change had returned are blocks
+  of their own. Presenters get them as `custom` messages (`skill-prompt`,
+  `async-result`, `async-notify`, `launch-completion`,
+  `lsp-late-diagnostic`), and the model is told the late diagnostics too.
+- `local://NAME` is a folder of the chat's own, for `read`, `write` and
+  `/local`; large pastes and long outputs are listed there too.
+- `tui.resizeScrollback: rebuild` draws the questions, calls with their results
+  and answers again when the terminal's width changes, and
+  `display.collapseCompacted` clears what a summary stands for. A module's
+  `refreshTranscript` draws them again when a block changed. A terminal cannot clear from a line that has scrolled
   away, so both also clear what stood in it before the chat; both are off unless
   set (on under `defaults.set: omp`).
 - `branch_summary.enabled` false stops `/tree` asking what to take along;
@@ -1993,6 +2076,10 @@ Python, `dbus-daemon` and `xrandr`; `desktop-extra.test.mjs` also `ffmpeg` and
 
 `agent config` takes omp's `list`, `get KEY`, `set KEY VALUE`, `reset KEY` and
 `path` (`--json`; `list --scope global|project`), besides `config KEY [VALUE]`.
+A setting of omp's may be written under omp's name (it is kept under ours), and
+`set` refuses a value of the wrong type, a choice omp does not have, and a name
+whose first part is no group of settings. Unlike omp, a slip in the rest of a
+name is written as given.
 `agent read PATH[:LINES]` shows a file or an address as the model would see it.
 `agent grep PATTERN [PATH]` searches with Git, in a repository or not (`-g`,
 `-C`, `-l`, `-f`, `-c`, `--no-gitignore`). `agent worktree list|clear` shows and

@@ -64,6 +64,7 @@ test("agent update shows what came, as startup.changelogMode says", async (t) =>
   for (const [mode, subject, body] of [
     [undefined, true, false],
     ["full", true, true],
+    ["expanded", true, true],
     ["hidden", false, false],
   ]) {
     const l = await lab(t, []);

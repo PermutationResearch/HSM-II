@@ -187,6 +187,8 @@ priv fn put_question(q: Ask, typed: view std.sync.Shared<std.sync.Mutex<Vec<u8>>
     show.push("\r\x1b[2K\x1b[33m?\x1b[0m ${std.text.replace(plain(q.text), "\n", "\r\n  ")}\r\n")
     for k in 0..q.choices.len() { show.push("  ${k + 1}  ${plain(q.choices[k])}\r\n") }
     show.push(if q.kind == "allow" && q.strict { "\x1b[2m  Ctrl+Enter yes · Esc no\x1b[0m\r\n" } else if q.kind == "allow" { "\x1b[2m  y yes · a always this · n no, or say why not\x1b[0m\r\n" } else if q.choices.is_empty() { "" } else { "\x1b[2m  a number, or your own words\x1b[0m\r\n" })
+    let ascii = Addons.noted("ascii") == "on"
+    if ascii { show = ascii_marks(show) }
     if (try std.sys.Stdio.write_out("$show\x07\x1b[?2004h${waiting_marks(q.text, true)}")) is .Err(_) { return .None }
     defer { let _ = try std.sys.Stdio.write_out(waiting_marks(q.text, false)) }
     let open = std.path.join(at, "asked.json")
@@ -200,7 +202,9 @@ priv fn put_question(q: Ask, typed: view std.sync.Shared<std.sync.Mutex<Vec<u8>>
     if q.kind == "editor" { line.text = q.prefill.clone(); line.at = line.text.len() }
     // `tui.vimStartMode` holds for text boxes of dialogs, not for lists of choices.
     let vim = Addons.noted("dialog_vim")
-    if q.choices.is_empty() && (q.kind == "ask" || q.kind == "editor") && !vim.is_empty() { line.vim = true; line.normal = vim == "normal" }
+    // Where there are choices, a number must be typable at once.
+    let boxed = !vim.is_empty() && (q.kind == "ask" || q.kind == "editor")
+    if boxed { line.vim = true; line.normal = q.choices.is_empty() && vim == "normal" }
     let said: Option<str> = .None
     let up: u64 = 0
     // The question folded to one row, and a remark that goes with the answer.
@@ -213,6 +217,7 @@ priv fn put_question(q: Ask, typed: view std.sync.Shared<std.sync.Mutex<Vec<u8>>
     let until = std.sys.Clock.wall().ns + q.wait.to_i64() * 1_000_000_000
     while true {
         let r = line.rows(80)
+        if ascii { for k in 0..r.rows.len() { if r.rows[k].starts_with("› ") { r.rows[k] = "> ${r.rows[k]["› ".len()..r.rows[k].len()]}" } } }
         let back: str = if up > 0 { "\x1b[${up}A" } else { "" }
         let below = r.rows.len() - 1 - r.row
         let down: str = if below > 0 { "\x1b[${below}A" } else { "" }
@@ -250,15 +255,18 @@ priv fn put_question(q: Ask, typed: view std.sync.Shared<std.sync.Mutex<Vec<u8>>
         if q.kind == "ask" && (one == "@hide" || hidden && one == "\r") {
             hidden = !hidden
             let at_top: str = if up > 0 { "\x1b[${up}A" } else { "" }
-            let folded: str = if hidden { "\x1b[${tall}A\r\x1b[J\x1b[33m?\x1b[0m \x1b[2m(hidden · Alt-H shows it)\x1b[0m\r\n" } else { "\x1b[1A\r\x1b[J$show" }
+            let folded: str = if hidden { "\x1b[${tall}A\r\x1b[J\x1b[33m?\x1b[0m \x1b[2m(hidden ${if ascii { "-" } else { "·" }} Alt-H shows it)\x1b[0m\r\n" } else { "\x1b[1A\r\x1b[J$show" }
             let _ = try std.sys.Stdio.write_out("$at_top$folded")
             up = 0
             continue
         }
-        if q.kind == "ask" && one == "@note" && !noting {
+        // omp's N too, where there are choices and nothing is typed yet; a
+        // small n is typed, as every letter of an answer is.
+        if q.kind == "ask" && (one == "@note" || one == "N" && !q.choices.is_empty() && line.text.is_empty()) && !noting {
             noting = true
             meant = line.text.clone()
             line = Line.with([])
+            if boxed { line.vim = true; line.normal = vim == "normal" }
             let _ = try std.sys.Stdio.write_out("\r\x1b[J\x1b[2m  a note to go with the answer, then Enter\x1b[0m\r\n")
             up = 0
             tall += 1

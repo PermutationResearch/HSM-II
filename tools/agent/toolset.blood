@@ -15,8 +15,9 @@ pub fn Shop.speaks(s: Shop, short: str) -> bool needs { std.sys.Fs, std.sys.Env 
 /// Tools the settings switch off.
 pub fn Shop.switched_off(s: Shop) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
     let out: Vec<str> = []
-    for pair in TOOL_SWITCHES { if !knob_on(s.root, pair.0, "enabled", true) { out.push(pair.1.clone()) } }
-    if !knob_on(s.root, "astGrep", "enabled", true) { out.push("ast_grep") }
+    // As in omp, the forges and `ast_grep` are asked for.
+    for pair in TOOL_SWITCHES { if !knob_on(s.root, pair.0, "enabled", pair.0 != "github" && pair.0 != "gitlab") { out.push(pair.1.clone()) } }
+    if !knob_on(s.root, "astGrep", "enabled", false) { out.push("ast_grep") }
     if !knob_on(s.root, "astEdit", "enabled", true) { for name in ["ast_edit", "resolve", "reject"] { out.push(name.clone()) } }
     if !s.speaks("py") && !s.speaks("js") { out.push("eval") }
     out

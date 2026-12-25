@@ -13,8 +13,15 @@ pub fn Shop.fetch(s: Shop, url: str, headers: str, body: str, near: bool, second
     (got.kind.clone(), got.text.clone())
 }
 
+/// A picture at an address, in base64 with its kind, under the rules of
+/// every fetch.
+pub fn Shop.fetch_picture(s: Shop, url: str) -> (str, str) needs { Machine } fails { Failed } {
+    let got = s.follow(url, "", "", false, 20, true)?
+    (got.kind.clone(), got.text.clone())
+}
+
 /// Asks with curl, following a page to its place.
-priv fn Shop.follow(s: Shop, url: str, headers: str, body: str, near: bool, seconds: u64 = 40) -> Got needs { Machine } fails { Failed } {
+priv fn Shop.follow(s: Shop, url: str, headers: str, body: str, near: bool, seconds: u64 = 40, binary: bool = false) -> Got needs { Machine } fails { Failed } {
     if !s.web { fail Failed { why: NO_WEB.clone() } }
     if !url.starts_with("https://") && !url.starts_with("http://") { fail Failed { why: "$url is not a web address" } }
     if url.contains("\n") || url.contains(" ") { fail Failed { why: "the address has a space or line break" } }
@@ -31,7 +38,7 @@ priv fn Shop.follow(s: Shop, url: str, headers: str, body: str, near: bool, seco
     let said = std.text.split(ran.text, " ")
     // Whatever the name was, this computer and its neighbours are not the web.
     if !near && s.network is .None && private_place(if said.len() > 1 { said[1] } else { "" }) { fail Failed { why: "$url leads to this computer or its own network, which is closed here" } }
-    let text = match bytes { .Ok(b) => std.text.from_utf8_lossy(b), .Err(_) => "" }
+    let text = match bytes { .Ok(b) => if binary { std.enc.base64_str(b, .Standard) } else { std.text.from_utf8_lossy(b) }, .Err(_) => "" }
     if said[0].starts_with("4") || said[0].starts_with("5") { fail Failed { why: "$url answered ${said[0]}: ${clip(std.text.trim(without_tags(text)), 600)}" } }
     Got { kind: if said.len() > 3 { said[3].clone() } else { "" }, text, url: if said.len() > 2 { said[2].clone() } else { url.clone() } }
 }

@@ -46,10 +46,12 @@ pub fn Places.bring(p: Places, r: Record, from: Repo, w: Wish, mut made: Map<str
         let dir = kind is .Dir
         let class = class_of(r.rules, path, dir)
         let package = dir && is_cache(path)
-        if class == "hidden" || (class == "source" && !package) { continue }
+        // An ignored environment is not brought either.
+        let venv = dir && deciding(r.rules, path, dir) is .None && kind_of(std.path.join(real, "pyvenv.cfg")) is .Some(_)
+        if class == "hidden" || venv { continue }
         let to = std.path.join(r.path, path)
-        // A cache belongs beside its project, which this revision may not have.
-        if package && class == "source" && kind_of(std.path.parent(to) ?? "") is .None { continue }
+        // A folder belongs beside its project, which this revision may not have.
+        if dir && class == "source" && kind_of(std.path.parent(to) ?? "") is .None { continue }
         if kind_of(to) is .Some(_) { continue }
         make_above(r.path, path, mut made)?
         // `local` on a package folder is what it gets anyway.

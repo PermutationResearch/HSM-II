@@ -276,7 +276,6 @@ test("a server writes down speech and reads aloud", async (t) => {
   assert.equal((await run(l, ["say", "hi", "--model", "far/other"])).code, 0);
   const last = far.forms.filter((f) => f[0].endsWith("/audio/speech")).at(-1);
   assert.equal(JSON.parse(last[2]).model, "other");
-  assert.notEqual((await run(l, ["say", "hi", "--model", "kokoro"])).code, 0);
 });
 
 test("/live talks, gives work to the chat, and can be spoken over", async (t) => {
@@ -423,14 +422,15 @@ test("agent voice fetches a model for whisper-cli and tells what is here", async
   assert.match((await run(l, ["voice", "get", "base"], env)).err, /no model of whisper\.cpp/);
   assert.equal((await run(l, ["voice", "get", "tiny"], env)).code, 0);
   const whisper = join(l.root, "bin", "whisper-cli");
-  writeFileSync(whisper, '#!/bin/sh\necho " heard with $2"\n');
+  writeFileSync(whisper, '#!/bin/sh\necho " heard with $2 $9"\n');
   chmodSync(whisper, 0o755);
   l.env.PATH = `${join(l.root, "bin")}:${process.env.PATH}`;
+  l.env.PI_TINY_DEVICE = "cpu";
   assert.match((await run(l, ["voice"])).out, /listens .*ggml-tiny\.bin[^]*✓ whisper\/tiny/);
   const s = await typing(t, l, ...chat(l));
   await s.see(/›/);
   s.type("/dictate\r");
-  await s.see(/heard with .*ggml-tiny\.bin/);
+  await s.see(/heard with .*ggml-tiny\.bin -ng/);
 });
 
 test("an extension starts a live voice on a connection of its own", async (t) => {
@@ -772,10 +772,13 @@ const ANSWER = `(async (sdp) => {
 
 const noChromium = spawnSync("chromium", ["--version"]).error && "needs chromium";
 
-test(
-  "/live with a server of one's own carries the sound over WebRTC",
-  { skip: noChromium },
-  async (t) => {
+// Chrome takes the call for a server of one's own, and for any server where
+// the echo is to be taken out.
+for (const [asked, live] of [
+  ["a server of one's own", (url) => ({ endpoint: url })],
+  ["live.echoCancellation", () => ({ echoCancellation: true })],
+]) {
+  test(`/live with ${asked} carries the sound over WebRTC`, { skip: noChromium }, async (t) => {
     const run_there = await answerer(t);
     const far = await server(t);
     far.answer = (offer) => run_there(`${ANSWER}(${JSON.stringify(offer)})`);
@@ -783,7 +786,7 @@ test(
     provider(l, far.url);
     const at = join(l.root, "config", "config.json");
     const c = JSON.parse(readFileSync(at, "utf8"));
-    c.live = { endpoint: far.url };
+    c.live = live(far.url);
     c.browser = {
       args: ["--use-fake-device-for-media-stream", "--disable-features=WebRtcHideLocalIpsWithMdns"],
     };
@@ -801,8 +804,8 @@ test(
     }
     assert.ok(bytes > 0, "the microphone's sound arrives");
     s.type("\u000c");
-  },
-);
+  });
+}
 
 test("a host of the RPC protocol holds a live call of its own", async (t) => {
   const far = await server(t, (m, s) => {
@@ -943,3 +946,22 @@ test(
     assert.equal(await c.close(), 0, c.errors());
   },
 );
+
+test("say --model with a local name speaks with the system's voice, and says so", async (t) => {
+  if (process.platform !== "linux") return t.skip("the stand-in is espeak-ng");
+  const l = await sound(t, {});
+  const bin = join(l.root, "speech");
+  mkdirSync(bin);
+  const log = join(l.root, "espeak.log");
+  const script = `#!/bin/sh\necho "$@" >> ${log}\nwhile [ $# -gt 1 ]; do [ "$1" = -w ] && printf RIFF > "$2"; shift; done\n`;
+  writeFileSync(join(bin, "espeak-ng"), script);
+  chmodSync(join(bin, "espeak-ng"), 0o755);
+  l.env.PATH = `${bin}:${l.env.PATH}`;
+  const out = join(l.root, "said.wav");
+  const words = ["say", "hi", "--model", "local/phonon-31m", "--voice", "harper", "-o", out];
+  const r = await run(l, words);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.err, /no local\/phonon-31m here/);
+  // omp's voice by the system's of the same sex and accent.
+  assert.match(readFileSync(log, "utf8"), /-v en-us\+f1/);
+});

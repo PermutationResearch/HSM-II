@@ -129,6 +129,7 @@ pub fn Talk.foot(t: Talk) -> str needs { Machine, std.sys.Tty } {
     let todos = t.todo_panel()
     if !todos.is_empty() { widgets.push(todos) }
     for row in t.pinned_agents() { widgets.push(row.clone()) }
+    for row in t.shop.widget_rows() { widgets.push(row.clone()) }
     if widgets.is_empty() { return out }
     widgets.push(out)
     std.text.join(widgets, "\n")
@@ -181,7 +182,7 @@ pub fn own_keys(s: Settings) -> Vec<(str, str)> fails { Failed } {
     out
 }
 
-pub const USUAL: [(str, str); 8] = [("alt-t", "/activity"), ("ctrl-l", "/live"), ("ctrl-o", "/open"), ("alt-m", "/model pick"), ("alt-a", "/hub"), ("alt-/", "/scroll"), ("alt-s", "/settings"), ("alt-g", "/local")]
+pub const USUAL: [(str, str); 8] = [("alt-t", "/activity"), ("ctrl-l", "/live"), ("ctrl-o", "/open"), ("alt-m", "/model roles"), ("alt-a", "/hub"), ("alt-/", "/scroll"), ("alt-s", "/settings"), ("alt-g", "/local")]
 
 /// `/hotkeys`.
 pub fn Talk.hotkeys(t: Talk, v: View) needs { std.sys.Stdio, std.sys.Fs } fails { Failed } {

@@ -1,10 +1,12 @@
 // omp's key actions with the chords they have out of the box, through a real
 // terminal. The clipboard tools are stand-ins.
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { lab } from "./chat-bench.mjs";
+import { promisify } from "node:util";
+import { BIN, lab } from "./chat-bench.mjs";
 
 const PROMPT = "› ";
 const ESC = String.fromCharCode(27);
@@ -112,6 +114,21 @@ test("models are picked and cycled, and thinking cycled", async (t) => {
   assert.equal(l.asked[0].body.reasoning_effort, "low");
 });
 
+test("modelRoleStorage session gives a role for this run only", async (t) => {
+  const l = await lab(t, []);
+  config(l, "config.json", JSON.stringify({ modelRoleStorage: "session" }));
+  const r = await l.type([
+    [PROMPT, "/model roles\r"],
+    ["Model ·", "\r"],
+    ["Role for", ESC + "[B"],
+    ["› smol", "\r"],
+    ["for this run only", "\x04"],
+  ]);
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.match(r.out, /smol: /);
+  assert.doesNotMatch(readFileSync(join(l.root, "config", "config.json"), "utf8"), /smol/);
+});
+
 test("Alt-P picks a model for this chat only", async (t) => {
   const l = await lab(t, []);
   const r = await l.type([
@@ -129,6 +146,29 @@ test("Alt-P picks a model for this chat only", async (t) => {
   );
 });
 
+test("Alt-M gives a model a role, saved as `config set` saves it", async (t) => {
+  const l = await lab(t, []);
+  const r = await l.type([
+    [PROMPT, ESC + "m"],
+    ["Model ·", ESC + "[B"],
+    ["m-large", "\r"],
+    ["Role for m-large", "\r"],
+    ["default: m-large", "go\r"],
+    ["tokens", "\x04"],
+  ]);
+  assert.equal(r.code, 0, r.err + r.out);
+  const file = join(l.root, "config", "config.json");
+  assert.equal(JSON.parse(readFileSync(file, "utf8")).modelRoles.default, "m-large");
+  // A new chat that names no model starts on it.
+  const next = promisify(execFile)(BIN, ["chat", l.src, "--url", l.url], { env: l.env });
+  next.child.stdin.end("again\n");
+  await next;
+  assert.deepEqual(
+    l.asked.map((a) => a.body.model),
+    ["m-large", "m-large"],
+  );
+});
+
 test("Ctrl-Enter approves, and a question folds and takes a note", async (t) => {
   const l = await lab(t, [
     { calls: [["bash", { command: "echo approved" }]] },
@@ -142,7 +182,7 @@ test("Ctrl-Enter approves, and a question folds and takes a note", async (t) => 
     ["Which way?", "y"],
     ["your own words", ESC + "h"],
     ["(hidden", ESC + "h"],
-    ["west", ESC + "n"],
+    ["west", "N"],
     ["a note to go with", "slowly\r"],
     ["", "2\r", 0.8],
     ["tokens", "\x04"],

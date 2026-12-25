@@ -117,7 +117,30 @@ priv fn Shop.wrong_in(s: Shop, path: str, mut o: Outside) -> Vec<str> needs { Ma
     let k = o.speaker(s, path)?
     let uri = s.present(mut o.peers[k], path, kind)?
     if k == fresh { o.peers[k].settle(500, 10)? }
-    s.troubles(mut o.peers[k], uri)?
+    let out = s.troubles(mut o.peers[k], uri)?
+    // It has not spoken yet: what it says later is told then.
+    if out.is_empty() && (o.peers[k].wrong.get_cloned(uri) ?? std.json.Value.Null) is .Null { Addons.note("late-diagnostics", "${Addons.noted("late-diagnostics")}$k\t$uri\n") }
+    out
+}
+
+/// What servers that were slow after a change have said since; empty if nothing.
+pub fn Shop.late_diagnostics(s: Shop, mut o: Outside) -> str needs { Machine } {
+    let waiting = Addons.noted("late-diagnostics")
+    if waiting.is_empty() { return "" }
+    let still: str = ""
+    let said: Vec<str> = []
+    for line in std.text.lines(waiting) {
+        let parts = std.text.split(line, "\t")
+        let k = std.num.parse_u64(parts[0]) ?? continue
+        if parts.len() != 2 || k >= o.peers.len() { continue }
+        let uri = parts[1].clone()
+        let _ = try o.peers[k].settle(20, 1)
+        let all = o.peers[k].wrong.get_cloned(uri) ?? std.json.Value.Null
+        if all is .Null { still.push("$line\n"); continue }
+        for x in s.trouble_lines(uri, parts_of(all)) { said.push(x.clone()) }
+    }
+    Addons.note("late-diagnostics", still)
+    clip(std.text.join(said, "\n"), 2_000)
 }
 
 /// `lsp.lazy` false: the servers for what the project is written in start

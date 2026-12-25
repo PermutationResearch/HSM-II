@@ -4,7 +4,7 @@ namespace agent
 // extensions register, and the offer made for a large paste.
 
 /// omp's shapes, drawn as its screen shows them.
-priv const SHAPES: [str; 8] = ["box", "band", "claude", "pi", "borderless", "rule", "field", "rail"]
+pub const SHAPES: [str; 8] = ["box", "band", "claude", "pi", "borderless", "rule", "field", "rail"]
 
 /// The rows as they are to be drawn, and whether the status line is in them.
 pub struct Framed { pub rows: Rows, pub holds_status: bool }
@@ -27,13 +27,16 @@ priv fn ruled(left: str, text: str, right: str, cols: u64, ink: str) -> str {
     "$ink$left─$shown${std.text.repeat("─", if cols > used + 1 { cols - used - 1 } else { 0 })}$right$OFF"
 }
 
+/// `symbolPreset: ascii`: for the frame's marks, never the text's.
+priv fn marks(ascii: bool, x: str) -> str { if ascii { ascii_marks(x) } else { x } }
+
 /// A row of the line without the prompt `rows` put before it.
 priv fn unprompted(x: str) -> str { if x.starts_with("› ") { x["› ".len()..x.len()].clone() } else { x[2..x.len()].clone() } }
 
 /// `rows` of the line, each with its prompt, in the shape asked for.
 /// With `open_right`, the rows that are typed in have no edge after the text,
 /// where an input method shows what is being composed.
-pub fn framed(shape: str, r: Rows, cols: u64, status: str, open_right: bool = false, tint: str = "") -> Framed {
+pub fn framed(shape: str, r: Rows, cols: u64, status: str, open_right: bool = false, tint: str = "", ascii: bool = false) -> Framed {
     let ink: str = if tint.is_empty() { DIM.clone() } else { tint.clone() }
     let rows: Vec<str> = []
     let above: u64 = 0
@@ -48,32 +51,32 @@ pub fn framed(shape: str, r: Rows, cols: u64, status: str, open_right: bool = fa
         _ => ("› ", "  "),
     }
     let marked: Vec<str> = []
-    for k in 0..r.rows.len() { marked.push("${if r.rows[k].starts_with("› ") { first } else { rest }}${unprompted(r.rows[k])}") }
+    for k in 0..r.rows.len() { marked.push("${marks(ascii, if r.rows[k].starts_with("› ") { first.clone() } else { rest.clone() })}${unprompted(r.rows[k])}") }
     if shape == "pi" && col >= 1 { col -= 1 }
     match shape {
         "" | "borderless" => { for x in marked { rows.push(x.clone()) } },
-        "rule" => { rows.push(ruled("─", status, "─", cols, ink)); above = 1; holds = !status.is_empty(); for x in marked { rows.push(x.clone()) } },
+        "rule" => { rows.push(marks(ascii, ruled("─", status, "─", cols, ink))); above = 1; holds = !status.is_empty(); for x in marked { rows.push(x.clone()) } },
         "claude" | "pi" => {
-            rows.push(ruled("─", "", "─", cols, ink))
+            rows.push(marks(ascii, ruled("─", "", "─", cols, ink)))
             above = 1
             for x in marked { rows.push(x.clone()) }
-            rows.push(ruled("─", "", "─", cols, ink))
+            rows.push(marks(ascii, ruled("─", "", "─", cols, ink)))
         },
-        "field" => { for x in marked { rows.push("\u{1b}[48;5;236m$x\u{1b}[K\u{1b}[${cols}G${if open_right { "" } else { "▌" }}\u{1b}[0m") } },
+        "field" => { for x in marked { rows.push("\u{1b}[48;5;236m$x\u{1b}[K\u{1b}[${cols}G${if open_right { "" } else if ascii { "|" } else { "▌" }}\u{1b}[0m") } },
         "rail" => { for x in marked { rows.push(x.clone()) } },
         // A status band above a curved prompt; `box` closes it into a frame,
         // and stands for a shape that is not there. The last row of the text
         // is in the lower edge.
         _ => {
             let boxed = shape != "band"
-            if boxed { rows.push(ruled("╭", status, "╮", cols, ink)) } else if !status.is_empty() { rows.push("$DIM${plain(first_columns(status, cols - 1))}$OFF") }
+            if boxed { rows.push(marks(ascii, ruled("╭", status, "╮", cols, ink))) } else if !status.is_empty() { rows.push("$DIM${plain(first_columns(status, cols - 1))}$OFF") }
             above = if boxed || !status.is_empty() { 1 } else { 0 }
             holds = !status.is_empty()
             col += 1
             for k in 0..r.rows.len() {
                 let last = k + 1 == r.rows.len()
-                let edge: str = if last { "╰─" } else { "│ " }
-                let shut: str = if open_right { "" } else if last { "\u{1b}[${cols - 1}G$ink─╯$OFF" } else if boxed { "\u{1b}[${cols}G$ink│$OFF" } else { "" }
+                let edge: str = marks(ascii, if last { "╰─" } else { "│ " })
+                let shut: str = marks(ascii, if open_right { "" } else if last { "\u{1b}[${cols - 1}G$ink─╯$OFF" } else if boxed { "\u{1b}[${cols}G$ink│$OFF" } else { "" })
                 rows.push("$ink$edge$OFF ${unprompted(r.rows[k])}$shut")
             }
         },

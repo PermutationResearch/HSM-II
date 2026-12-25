@@ -87,7 +87,8 @@ pub fn start_config(first: str, second: str, third: str, unset: bool, json: bool
     }
     if scope == "project" { fail Failed { why: "a project's settings are its own file, .agent/config.json; write them there" } }
     if json && !a.key.is_empty() && a.value.is_empty() && !unset && a.word != "reset" {
-        let path: Vec<str> = [p.clone() for p in std.text.split(a.key, ".")]
+        let (ours, _) = start_checked(a.key, "")?
+        let path: Vec<str> = [p.clone() for p in std.text.split(ours, ".")]
         let v = dig(settings_file(own)?, path)
         std.sys.Stdio.write_out("{\"key\":${std.json.encode(a.key)},\"value\":${v.encode()}}\n")?
         return 0
@@ -342,6 +343,7 @@ priv fn start_anonymize_words(rest: [str]) -> Vec<str> {
 /// passed over for a newer one if there is one.
 pub fn start_shim(program: str, args: [str]) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
     let newer = if program == "zsh" { "" } else { start_new_bash()? }
+    if newer.is_empty() && program == "bash" { start_offer_bash()?; newer = start_new_bash()? }
     let cmd = std.sys.command(if newer.is_empty() { program.clone() } else { newer.clone() })
     if program == "sh" && !newer.is_empty() { std.sys.arg(mut cmd, "--posix") }
     for a in args { std.sys.arg(mut cmd, a) }
@@ -355,6 +357,7 @@ priv fn start_new_bash() -> str needs { Machine } fails { Failed, std.sys.IoErro
     let places: Vec<str> = [std.path.join(f, "bash") for f in std.text.split(folders, ":") if !f.is_empty()]
     places.push("/opt/homebrew/bin/bash")
     places.push("/usr/local/bin/bash")
+    places.push(start_built_bash())
     for p in places {
         if !(std.sys.Fs.exists(p) ?? false) { continue }
         let cmd = std.sys.command(p.clone())
