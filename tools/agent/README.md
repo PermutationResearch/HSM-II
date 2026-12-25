@@ -203,6 +203,7 @@ limit of a helper: limits on time and money stay.
 | Helpers' own checkouts | off        | on for writers   |
 | Memory                 | off        | plain memory on  |
 | Cache warming          | while idle | off              |
+| Tools as bash commands | on         | off              |
 | A tab inside cmux      | in cmux    | our Chrome       |
 
 With it, pictures are at most 3840x2400 as in omp, and 1280x896 for a Claude
@@ -214,25 +215,25 @@ system's, which does less than Chrome.
 A helper of `--engine local` works in the loop of a chat: it retries, falls back,
 sums up, and takes rules and advice as a chat does. `task` of `config.json`:
 
-| Key                                                                                                       | What it does                                                                                                |
-| --------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `steps`, `structured`                                                                                     | A call may give prompts to take one by one, or a JSON Schema the answer must fit                            |
-| `per_call_model`, `per_call_model_allow`                                                                  | A call may name PROVIDER/MODEL[:level]; a project can only narrow this                                      |
-| `enable_effort`, `max_effort`, `max_effort_by_model`, `cap_effort_at_parent`                              | How hard a helper thinks; never harder than the chat, unless that is turned off                             |
-| `max_recursion_depth`                                                                                     | Generations of helpers; 1                                                                                   |
-| `isolation_enabled`, `isolation_merge`, `isolation_commits`                                               | Writers in checkouts (on); `patch` or `branch`                                                              |
-| `pending_jobs`                                                                                            | `handoff`: jobs a helper leaves running go to the chat; `block`: it waits for them                          |
-| `enable_lsp`                                                                                              | `false` takes the language server from helpers                                                              |
-| `cross_instance`                                                                                          | `message` also writes to another chat, `chat:NAME` (off)                                                    |
-| `completion_probe`                                                                                        | Now and then a helper is asked how far it is, and `/crew` shows it; paid requests (off)                     |
-| `prompt_cache_fanout`                                                                                     | Of a batch, the first helper gets its first word before the others start                                    |
-| `speculative_launch`                                                                                      | A helper that only reads starts while its call is still coming (not under hooks, modules or an asking mode) |
-| `worker_threads`                                                                                          | Accepted; changes nothing, as each helper is a program of its own                                           |
-| `peer_messaging`                                                                                          | Helpers have `message`, to the chat or to each other                                                        |
-| `agent_idle_ttl_ms`, `max_idle_agents`                                                                    | How long a finished helper stays in memory (7 minutes), and how many (16)                                   |
-| `auto_parallel`, `agent_prewalk_auto`                                                                     | The model `judge` of `models` says which parts can go at once, or which work to hand over                   |
-| `agent_prewalk`, `prewalk`, `agent_advisor`, `agent_mcp`, `agent_account_pools`                           | By kind of helper (`task` for one of none)                                                                  |
-| `agent_service_tier_overrides`, `agent_compaction_threshold_overrides`, `agent_cache_retention_overrides` | The same                                                                                                    |
+| Key                                                                                                       | What it does                                                                                                                                              |
+| --------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `steps`, `structured`                                                                                     | A call may give prompts to take one by one, or a JSON Schema the answer must fit; with `schemaMode` it is checked, and `strict` fails one that never fits |
+| `per_call_model`, `per_call_model_allow`                                                                  | A call may name PROVIDER/MODEL[:level]; a project can only narrow this                                                                                    |
+| `enable_effort`, `max_effort`, `max_effort_by_model`, `cap_effort_at_parent`                              | How hard a helper thinks; never harder than the chat, unless that is turned off                                                                           |
+| `max_recursion_depth`                                                                                     | Generations of helpers; 1                                                                                                                                 |
+| `isolation_enabled`, `isolation_merge`, `isolation_commits`                                               | Writers in checkouts (on); `patch` or `branch`                                                                                                            |
+| `pending_jobs`                                                                                            | `handoff`: jobs a helper leaves running go to the chat; `block`: it waits for them                                                                        |
+| `enable_lsp`                                                                                              | `false` takes the language server from helpers                                                                                                            |
+| `cross_instance`                                                                                          | `message` also writes to another chat, `chat:NAME` (off)                                                                                                  |
+| `completion_probe`                                                                                        | Now and then a helper is asked how far it is, and `/crew` shows it; paid requests (off)                                                                   |
+| `prompt_cache_fanout`                                                                                     | Of a batch, the first helper gets its first word before the others start                                                                                  |
+| `speculative_launch`                                                                                      | A helper that only reads starts while its call is still coming (not under hooks, modules or an asking mode)                                               |
+| `worker_threads`                                                                                          | Accepted; changes nothing, as each helper is a program of its own                                                                                         |
+| `peer_messaging`                                                                                          | Helpers have `message`, to the chat or to each other                                                                                                      |
+| `agent_idle_ttl_ms`, `max_idle_agents`                                                                    | How long a finished helper stays in memory (7 minutes), and how many (16)                                                                                 |
+| `auto_parallel`, `agent_prewalk_auto`                                                                     | The model `judge` of `models` says which parts can go at once, or which work to hand over                                                                 |
+| `agent_prewalk`, `prewalk`, `agent_advisor`, `agent_mcp`, `agent_account_pools`                           | By kind of helper (`task` for one of none)                                                                                                                |
+| `agent_service_tier_overrides`, `agent_compaction_threshold_overrides`, `agent_cache_retention_overrides` | The same                                                                                                                                                  |
 
 A helper gets no MCP server unless `agent_mcp` names it, and only one that writes
 can use them.
@@ -490,7 +491,7 @@ The tools have the settings of omp, under its names, such as
   fields one after the other; an editor over ACP that shows forms gets the whole
   form at once.
 
-- `tools.commands` (off unless set; omp: on): tools that are used rarely are
+- `tools.commands` (off unless set or `defaults.set` is `omp`; omp: on): tools that are used rarely are
   commands of bash, with `NAME --help`, `NAME '{JSON}'` or `NAME --key value`,
   and only one line about each is sent with a request. `tools.commandDocs` is
   `catalog` (usual), `builtins` or `inline`; `tools.commandInline` names tools
@@ -508,6 +509,19 @@ The tools have the settings of omp, under its names, such as
   helper while there is room, then round robin to those there are. With
   `fresh_agents`, or `eval.workpool.freshAgents`, each item gets a new helper.
   Their answers come as any helper's do.
+- `eval.tools.enabled` (off): a cell defines tools, `@tool` on a function in
+  Python or `tool(fn, {description, parameters})` in JavaScript, and `task`,
+  `agent()` and `workpool()` name them in `tools`. A helper that may write calls
+  them as `cell__NAME`; they run in the cell's kernel, not in the helper.
+- In a cell, `completion(prompt, model, system, schema)` asks a model once,
+  with no tools: `model` is `smol`, `default` or `slow`; with a JSON `schema`
+  the answer comes as data. `judge(state, questions)` answers questions by id
+  of type `bool`, `choice` or `score` with `models.judge`, or the chat's model.
+- `shellCommandPrefix` (yours only): put before each command of the model as it
+  runs, such as `time`; approval sees the command without it.
+- `lsp.projectConfig` (on): the project's own `lsp.json`, those of its
+  `.claude`, `.agent` and `.omp` folders and its packs may name language
+  servers; off leaves yours. A project cannot set it.
 - `lsp.shared` (on): a language server is kept by a process of its own for ten
   minutes after its last chat, so the next chat finds it warm. One chat talks to
   it at a time; another starts its own. `lsp reload` stops it.

@@ -202,7 +202,9 @@ pub fn Shop.tool_servers(s: Shop, key: str) -> Vec<(str, std.json.Value)> needs 
     // Weakest first: home, packs, our settings, the project's folders, the project.
     let layers: Vec<(Vec<str>, str)> = []
     layers.push((files_in(knows_of(s.root).home, stem), ""))
-    let all = packs(s.root)
+    // `lsp.projectConfig` off: nothing of the project says which server runs.
+    let theirs = key != "lsp" || knob_on("", "lsp", "projectConfig", true)
+    let all = packs(if theirs { s.root.clone() } else { "" })
     let i = all.len()
     while i > 0 {
         i -= 1
@@ -211,8 +213,10 @@ pub fn Shop.tool_servers(s: Shop, key: str) -> Vec<(str, std.json.Value)> needs 
     }
     layers.push((files_in(ours, stem), ""))
     layers.push(([std.path.join(ours, "config.json")], "settings"))
-    for f in [".agent", ".omp"] { layers.push((files_in(std.path.join(s.root, f), stem), "")) }
-    layers.push((files_in(s.root, stem), ""))
+    if theirs {
+        for f in [".claude", ".agent", ".omp"] { layers.push((files_in(std.path.join(s.root, f), stem), "")) }
+        layers.push((files_in(s.root, stem), ""))
+    }
     for layer in layers {
         let named: Vec<str> = []
         for f in layer.0 {

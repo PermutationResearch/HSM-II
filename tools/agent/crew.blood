@@ -25,6 +25,10 @@ priv struct Hand {
     deeper: u64 = 0
     /// A JSON Schema its answer must fit.
     shape: str = ""
+    /// An answer that never fits is a failure, not a warning.
+    strict: bool = false
+    /// The tools of cells it may call, as `cell_specs` gives them.
+    cells: str = ""
     ceiling: str = ""
     /// The MCP servers of the chat it works for.
     servers: str = ""
@@ -120,7 +124,7 @@ priv fn plain_name(name: str) -> bool {
 }
 
 @derive(std.Json)
-priv struct Task { steps: Vec<str> = [], output_schema: std.json.Value = .Null, what: str = "", name: str = "", kind: str = "", model: str = "", write: Option<bool> = .None, hold: bool = false, effort: str = "", forced: str = "" }
+priv struct Task { steps: Vec<str> = [], output_schema: std.json.Value = .Null, what: str = "", name: str = "", kind: str = "", model: str = "", write: Option<bool> = .None, hold: bool = false, effort: str = "", forced: str = "", mode: str = "", tools: Vec<str> = [] }
 @derive(std.Json)
 priv struct CrewCall { action: str = "start", tasks: Vec<Task> = [], name: str = "", text: str = "", background: bool = false, seconds: u64 = 1_800 }
 
@@ -141,12 +145,13 @@ pub fn Shop.crew_offer(s: Shop) -> str needs { std.sys.Fs, std.sys.Env } {
     for k in knows_of(s.root).kinds() { if off.contains(k.name) { continue }; kinds.push("${k.name}${if k.write { " (writes)" } else { "" }}: ${k.about}") }
     let models = names_in(try { own_part("models")? } catch { Failed { .. } => .Null })
     let effort = if tasks.effort { ",\"effort\":{\"type\":\"string\",\"enum\":[\"lo\",\"med\",\"hi\"],\"description\":\"How hard it is to think\"}" } else { "" }
+    let lent = if knob_on(s.root, "eval", "tools.enabled", false) { ",\"tools\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":\"Tools a cell of yours has defined that it may call\"}" } else { "" }
     let per_call = run_setting(s.root, "task", "per_call_model") is .Some(v) && (v.as_bool() ?? false)
     let ordered = if tasks.steps { ",\"steps\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":\"Instead of what: prompts it takes one after another\"}" } else { "" }
     let shaping = if tasks.structured { ",\"output_schema\":{\"type\":\"object\",\"description\":\"A JSON Schema the answer must fit\"}" } else { "" }
     let which = if per_call { ",\"model\":{\"type\":\"string\",\"description\":\"Only if the person or the task calls for one: PROVIDER/MODEL[:level]${if models.is_empty() { "" } else { ", or ${std.text.join(models, ", ")}" }}\"}" } else if models.is_empty() { "" } else { ",\"model\":{\"type\":\"string\",\"enum\":${std.json.encode(models)},\"description\":\"Only if the person or the task calls for one\"}" }
     let about = "Other models that work for you, up to ${s.helpers.most} at once. Each knows only what `what` says. `start` gives out tasks and waits for the answers, or with `background` lets you go on; then `wait` gets them. Those that write work in a copy of the project, which is merged when you get the answer; with `hold` it is not, and you look at it with `diff`, then `apply` or `drop` it. `send` tells one something more, while it works or afterwards: it remembers. Use them when several separate parts must be understood or changed; do small things yourself. Never give two of them the same file to change.${tasks.readiness()}\\n\\nKinds:\\n${std.text.join(kinds, "\\n")}"
-    "${tool_task_offer(if tasks.batch { s.helpers.most } else { 1 }, "$which$effort")},{\"name\":\"crew\",\"description\":${std.json.encode(std.text.replace(about, "\\n", "\n"))},\"inputSchema\":{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"start\",\"wait\",\"list\",\"send\",\"stop\",\"diff\",\"apply\",\"drop\"]},\"tasks\":{\"type\":\"array\",\"maxItems\":${if tasks.batch { s.helpers.most } else { 1 }},\"items\":{\"type\":\"object\",\"required\":[${if tasks.steps { "" } else { "\"what\"" }}],\"properties\":{\"what\":{\"type\":\"string\",\"description\":\"All it needs to know, and what is wanted\"},\"kind\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"write\":{\"type\":\"boolean\",\"description\":\"It may change files\"},\"hold\":{\"type\":\"boolean\"}$which$effort$ordered$shaping}}},\"name\":{\"type\":\"string\",\"description\":\"Which one; none means all\"},\"text\":{\"type\":\"string\",\"description\":\"For send\"},\"background\":{\"type\":\"boolean\"},\"seconds\":{\"type\":\"integer\",\"description\":\"For wait\"}}}}"
+    "${tool_task_offer(if tasks.batch { s.helpers.most } else { 1 }, "$which$effort$lent")},{\"name\":\"crew\",\"description\":${std.json.encode(std.text.replace(about, "\\n", "\n"))},\"inputSchema\":{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"start\",\"wait\",\"list\",\"send\",\"stop\",\"diff\",\"apply\",\"drop\"]},\"tasks\":{\"type\":\"array\",\"maxItems\":${if tasks.batch { s.helpers.most } else { 1 }},\"items\":{\"type\":\"object\",\"required\":[${if tasks.steps { "" } else { "\"what\"" }}],\"properties\":{\"what\":{\"type\":\"string\",\"description\":\"All it needs to know, and what is wanted\"},\"kind\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"write\":{\"type\":\"boolean\",\"description\":\"It may change files\"},\"hold\":{\"type\":\"boolean\"}$which$effort$ordered$shaping}}},\"name\":{\"type\":\"string\",\"description\":\"Which one; none means all\"},\"text\":{\"type\":\"string\",\"description\":\"For send\"},\"background\":{\"type\":\"boolean\"},\"seconds\":{\"type\":\"integer\",\"description\":\"For wait\"}}}}"
 }
 
 pub fn Shop.crew_folder(s: Shop) -> str { std.path.join(s.desk(), "crew") }
@@ -278,14 +283,14 @@ priv fn Shop.hire(s: Shop, t: Task, share: f64) -> str needs { Machine } fails {
         root = made.checkout.path.clone()
     }
     let more = if kind.text.is_empty() { "" } else { "\n\n${kind.text}" }
-    let shape = if tasks.structured && t.output_schema is .Object { .. } { t.output_schema.encode() } else { "" }
+    let shape = if (tasks.structured || !t.mode.is_empty()) && t.output_schema is .Object { .. } { t.output_schema.encode() } else { "" }
     let rules = if write && !tasks.isolated {
         "${working_rules(root)}$more\n\nOthers may be at work in the same folder at the same time: change only what your task names. End with one or two sentences on what you changed and what is left undone."
     } else if write { "${working_rules(root)}$more\n\nOthers may be at work on other parts at the same time, each in a copy of their own; what you change is merged with theirs. End with one or two sentences on what you changed and what is left undone." } else {
         "You answer one question about the project in $root, for another programmer who will act on your answer without looking again. Find code with code_search and code_grep, read what matters, and run short scripts where that settles it. You can change nothing there; $$TMPDIR is yours. Answer briefly: the facts, each with its file and line. Say plainly what you did not find or are not sure of.$more"
     }
     if !shape.is_empty() { rules.push(shape_rule(shape)) }
-    let h = Hand { seconds: tasks.seconds, name: name.clone(), kind: t.kind.clone(), what: t.what.clone(), write, hold: t.hold || !tasks.apply, effort: lowered(asked, [ceiling.clone()]), ceiling, shape, direct: write && !tasks.isolated, deeper: s.helpers.deeper, servers: s.servers.clone(), engine, model, url: s.helpers.url.clone(), tools: kind.tools.clone(), rules, root, network: s.network, web: s.web, owner: s.owner, share }
+    let h = Hand { seconds: tasks.seconds, name: name.clone(), kind: t.kind.clone(), what: t.what.clone(), write, hold: t.hold || !tasks.apply, effort: lowered(asked, [ceiling.clone()]), ceiling, shape, strict: t.mode == "strict", cells: s.cell_specs(t.tools)?, direct: write && !tasks.isolated, deeper: s.helpers.deeper, servers: s.servers.clone(), engine, model, url: s.helpers.url.clone(), tools: kind.tools.clone(), rules, root, network: s.network, web: s.web, owner: s.owner, share }
     try {
         std.sys.Fs.make_dir_all(s.crew_folder())?
         std.sys.Fs.create_dir_mode(folder, 448)?
@@ -361,10 +366,14 @@ priv fn Shop.tool_task_item(s: Shop, kinds: [Kind], context: str, item: std.json
     let full = if context.is_empty() { first } else { "$context\n\n$first" }
     let schema = dig(item, ["outputSchema"])
     // Where answers are checked against a schema, the loop asks for it itself.
-    let checked = tasking(s.root).structured && schema is .Object { .. }
+    let mode = text_at(item, "schemaMode")
+    if !one_of(["", "permissive", "strict"], mode) { fail Failed { why: "schemaMode is permissive or strict" } }
+    let tools: Vec<str> = [ (x.as_str() ?? "").clone() for x in parts_of(dig(item, ["tools"])) ]
+    if !tools.is_empty() && !write { fail Failed { why: "a helper that only looks cannot call the tools of a cell" } }
+    let checked = (tasking(s.root).structured || !mode.is_empty()) && schema is .Object { .. }
     if !(schema is .Null) && !checked { full = "$full\n\nEnd your answer with JSON that fits this schema, and nothing after it: ${schema.encode()}" }
     if !steps.is_empty() { steps[0] = full.clone(); full = "" }
-    Task { steps, what: full, output_schema: if checked { schema.clone() } else { .Null }, name: text_at(item, "name"), kind, model: text_at(item, "model"), effort: text_at(item, "effort"), write: .Some(write || (dig(item, ["isolated"]).as_bool() ?? false)) }
+    Task { steps, what: full, output_schema: if checked { schema.clone() } else { .Null }, name: text_at(item, "name"), kind, model: text_at(item, "model"), effort: text_at(item, "effort"), write: .Some(write || (dig(item, ["isolated"]).as_bool() ?? false)), mode, tools }
 }
 
 priv fn tool_kind_writes(kinds: [Kind], name: str) -> bool {
@@ -373,7 +382,7 @@ priv fn tool_kind_writes(kinds: [Kind], name: str) -> bool {
 }
 
 priv fn tool_task_offer(most: u64, which: str) -> str {
-    let item = "\"name\":{\"type\":\"string\"},\"agent\":{\"type\":\"string\",\"description\":\"A kind of `crew`; none means a helper that can do all\"},\"task\":{\"type\":\"string\",\"description\":\"All it needs to know, and what is wanted\"},\"outputSchema\":{\"type\":\"object\"},\"isolated\":{\"type\":\"boolean\"}$which"
+    let item = "\"name\":{\"type\":\"string\"},\"agent\":{\"type\":\"string\",\"description\":\"A kind of `crew`; none means a helper that can do all\"},\"task\":{\"type\":\"string\",\"description\":\"All it needs to know, and what is wanted\"},\"outputSchema\":{\"type\":\"object\"},\"schemaMode\":{\"type\":\"string\",\"enum\":[\"permissive\",\"strict\"]},\"isolated\":{\"type\":\"boolean\"}$which"
     ",{\"name\":\"task\",\"description\":\"Start other agents, one for each item, at most $most at once, and go on; `wait` gets their answers. Each knows only `context` and its own `task`. Never give two of them the same file to change.\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"context\",\"tasks\"],\"properties\":{\"context\":{\"type\":\"string\",\"description\":\"What all of them should know\"},\"tasks\":{\"type\":\"array\",\"maxItems\":$most,\"items\":{\"type\":\"object\",\"required\":[\"task\"],\"properties\":{$item}}}}}}"
 }
 
@@ -586,7 +595,7 @@ priv fn Hand.work_on(h: Hand, folder: str, me: str) needs { Machine, std.sys.Std
     // Jobs of one that works in the folder itself can go to the chat.
     let moves = (!h.write || h.direct) && set.word("", "task", "pending_jobs", "handoff") != "block"
     let below = Helpers { most: if h.deeper > 0 { limits.helpers(4) } else { 0 }, engine: h.engine, model: h.model.clone(), url: h.url.clone(), share: h.share / 2.0, me: me.clone(), think: h.effort.clone(), deeper: std.num.max(h.deeper, 1) - 1 }
-    let shop = Shop { root: std.sys.Fs.resolve(h.root)?, scratch: std.sys.Fs.resolve(scratch)?, network: h.network, log: std.path.join(desk, "log.jsonl"), looking: !h.write, web: h.web, tidy: limits.lsp && set.yes("chat", "tidy"), tools: if limits.lsp { h.tools.clone() } else if h.tools.is_empty() { "-lsp" } else { "${h.tools},-lsp" }, owner: if moves { h.owner } else { Posix.pid() }, servers: servers_for(desk, h.servers, by_kind(h.root, "agent_mcp", h.kind))?, helpers: below }
+    let shop = Shop { root: std.sys.Fs.resolve(h.root)?, scratch: std.sys.Fs.resolve(scratch)?, network: h.network, log: std.path.join(desk, "log.jsonl"), looking: !h.write, web: h.web, tidy: limits.lsp && set.yes("chat", "tidy"), tools: if limits.lsp { h.tools.clone() } else if h.tools.is_empty() { "-lsp" } else { "${h.tools},-lsp" }, owner: if moves { h.owner } else { Posix.pid() }, servers: cell_servers(desk, servers_for(desk, h.servers, by_kind(h.root, "agent_mcp", h.kind))?, h.cells)?, helpers: below }
     let how = ways_of(set)
     how.ceiling = h.ceiling.clone()
     how.apply_kind(set, h.root, h.kind)
@@ -634,7 +643,7 @@ priv fn Hand.work_on(h: Hand, folder: str, me: str) needs { Machine, std.sys.Std
                 .Err(why) => if misses < 3 {
                     misses += 1
                     std.sys.Fs.write_atomic(std.path.join(folder, "mail-${std.sys.Clock.wall().ns}"), "That does not do: $why. Answer again, with only JSON that fits this schema:\n${h.shape}")?
-                } else { st.trouble = "no answer that fits the schema: $why" },
+                } else if h.strict { st.trouble = "no answer that fits the schema: $why" } else { st.answer.push("\n[warning: this answer does not fit the schema: $why]") },
             }
         }
         // Its own jobs hold it until they end, unless they can move.

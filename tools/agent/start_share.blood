@@ -29,7 +29,7 @@ priv fn start_within(text: str) -> str {
 }
 
 /// Bytes from the system's source, for a key and the number used once.
-priv fn start_random(n: u64) -> std.bytes.Bytes needs { std.sys.Fs } {
+pub fn start_random(n: u64) -> std.bytes.Bytes needs { std.sys.Fs } {
     let out = std.bytes.Bytes.new()
     let _ = try { let fd = std.sys.Fs.open("/dev/urandom", .Read)?; defer std.sys.Fs.close_quiet(move fd); let _ = std.sys.Fs.read_at(fd, 0, n, mut out)? } catch { std.sys.IoError { .. } => {} }
     out

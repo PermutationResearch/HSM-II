@@ -3,7 +3,18 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  statSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { connect } from "node:net";
 import { join } from "node:path";
 import { test } from "node:test";
 import { lab } from "./chat-bench.mjs";
@@ -1191,4 +1202,213 @@ test("lsp.shared: the next chat finds the server warm; reload stops it", async (
   await l.pipe("restart\n");
   assert.equal(started().length, 2);
   assert.match(answers(l).at(-1), /hoverProvider/);
+});
+
+test("lsp.shared: the door opens only to the word, which nothing shows", async (t) => {
+  const l = await lab(t, [
+    { calls: [["lsp", { action: "capabilities", path: "a.zz" }]] },
+    { say: "one" },
+    { calls: [["lsp", { action: "capabilities", path: "a.zz" }]] },
+    { say: "two" },
+    { calls: [["lsp", { action: "capabilities", path: "a.zz" }]] },
+    { say: "three" },
+  ]);
+  const server = join(l.src, "server.mjs");
+  const starts = join(l.src, "starts");
+  // Slow to answer its greeting, so that the relay can be looked at.
+  writeFileSync(
+    server,
+    SERVER.replace(
+      "\n",
+      `\nimport { appendFileSync } from "node:fs";\nappendFileSync(${JSON.stringify(starts)}, "x\\n");\n`,
+    ).replace(
+      'm.method === "initialize") send(',
+      'm.method === "initialize") setTimeout(send, 1500, ',
+    ),
+    { mode: 0o755 },
+  );
+  put(l, "a.zz", "ok\n");
+  config(l, { lsp: { zz: { command: "node", args: [server], fileTypes: [".zz"] } } });
+  const started = () => readFileSync(starts, "utf8").trim().split("\n").length;
+  const processes = () => execFileSync("ps", ["-eo", "args"], { encoding: "utf8" });
+  const folder = join(l.env.AGENT_STATE, "lsp-shared");
+  const record = () => join(folder, readdirSync(folder)[0]);
+
+  const first = l.pipe("go\n");
+  let shown = "";
+  while (!/ relay \d+/.test(shown)) {
+    await new Promise((done) => setTimeout(done, 20));
+    shown = processes();
+  }
+  const [port, word, back, holder] = readFileSync(record(), "utf8").split(" ");
+  assert.match(word, /^[0-9a-f]{64}$/);
+  assert.match(back, /^[0-9a-f]{64}$/);
+  assert.notEqual(word, back);
+  assert.ok(!shown.includes(word) && !shown.includes(back), shown);
+  assert.equal(statSync(record()).mode & 0o777, 0o600);
+  assert.equal(statSync(folder).mode & 0o777, 0o700);
+  await first;
+
+  // Callers without the word are shut out, and do not make the server busy.
+  const call = (says) =>
+    new Promise((done) => {
+      const at = Date.now();
+      const line = connect(Number(port), "127.0.0.1", () => says && line.write(says));
+      let heard = "";
+      line.on("data", (d) => (heard += d));
+      line.on("close", () => done({ heard, after: Date.now() - at }));
+      line.on("error", () => {});
+    });
+  const silent = call("");
+  const wrong = await call(`${"0".repeat(64)}\n`);
+  assert.equal(wrong.heard, "");
+  await l.pipe("again\n");
+  assert.equal(started(), 1);
+  const quiet = await silent;
+  assert.equal(quiet.heard, "");
+  assert.ok(quiet.after < 4000, `${quiet.after}`);
+
+  // A record that is a link is not followed.
+  const elsewhere = join(l.root, "elsewhere");
+  writeFileSync(elsewhere, `${port} ${word} ${back} ${holder}`, { mode: 0o600 });
+  const name = record();
+  unlinkSync(name);
+  symlinkSync(elsewhere, name);
+  await l.pipe("third\n");
+  assert.equal(started(), 2);
+  assert.ok(!lstatSync(name).isSymbolicLink());
+  assert.equal(readFileSync(elsewhere, "utf8"), `${port} ${word} ${back} ${holder}`);
+
+  // A holder whose record is gone ends by itself.
+  const running = (pid) => {
+    try {
+      return process.kill(pid, 0);
+    } catch {
+      return false;
+    }
+  };
+  const last = Number(readFileSync(name, "utf8").split(" ")[3]);
+  unlinkSync(name);
+  for (let i = 0; i < 100 && (running(last) || running(Number(holder))); i++)
+    await new Promise((done) => setTimeout(done, 50));
+  assert.ok(!running(last) && !running(Number(holder)));
+});
+
+test("lsp.projectConfig off: the project names no language server", async (t) => {
+  for (const [projectConfig, said] of [
+    [undefined, /hoverProvider/],
+    [false, /no language server/i],
+  ]) {
+    const l = await lab(t, [
+      { calls: [["lsp", { action: "capabilities", path: "a.zz" }]] },
+      { say: "done" },
+    ]);
+    writeFileSync(join(l.src, "server.mjs"), SERVER, { mode: 0o755 });
+    put(l, "a.zz", "ok\n");
+    const zz = { command: "node", args: [join(l.src, "server.mjs")], fileTypes: [".zz"] };
+    put(l, "lsp.json", JSON.stringify({ servers: { zz } }));
+    config(l, { lsp: { projectConfig } });
+    await l.pipe("go\n");
+    assert.match(answers(l).at(-1), said);
+  }
+});
+
+test("lsp keeps the timeout of a call and runs the project's checkers", async (t) => {
+  const slow = { action: "request", path: "a.zz", method: "custom/slow", timeout: 5 };
+  const l = await lab(t, [
+    { calls: [["lsp", slow]] },
+    { calls: [["lsp", { action: "diagnostics", path: "*" }]] },
+    { say: "done" },
+  ]);
+  writeFileSync(
+    join(l.src, "server.mjs"),
+    SERVER.replace(
+      "else if (m.id !== undefined)",
+      'else if (m.method !== "custom/slow" && m.id !== undefined)',
+    ),
+    { mode: 0o755 },
+  );
+  put(l, "a.zz", "ok\n");
+  put(l, "tsconfig.json", "{}");
+  mkdirSync(join(l.src, "node_modules/.bin"), { recursive: true });
+  writeFileSync(
+    join(l.src, "node_modules/.bin/tsc"),
+    "#!/bin/sh\necho 'a.ts(1,1): error TS1: CHECKED'\n",
+    { mode: 0o755 },
+  );
+  config(l, {
+    lsp: { zz: { command: "node", args: [join(l.src, "server.mjs")], fileTypes: [".zz"] } },
+  });
+  const before = Date.now();
+  await l.pipe("go\n");
+  const took = Date.now() - before;
+  const said = answers(l);
+  assert.match(said[0], /did not answer in 5 seconds/);
+  assert.ok(took >= 5000 && took < 30000, `${took}`);
+  assert.match(said[1], /## tsc --noEmit\na\.ts\(1,1\): error TS1: CHECKED/);
+});
+
+test("find gives up at find.timeoutMs and says so", async (t) => {
+  const meanwhile = () => new Promise((done) => setTimeout(done, 2500));
+  const l = await lab(t, [
+    { calls: [["find", { query: "where the retry delay grows", grep_keywords: ["backoff"] }]] },
+    { say: '{"1":0.9}', meanwhile },
+    { say: "done" },
+    { say: "done" },
+  ]);
+  config(l, { find: { enabled: "on", timeoutMs: 1000 } });
+  put(l, "net.js", "function backoff(n) {\n  return 2 ** n;\n}\n");
+  await l.pipe("go\n");
+  assert.match(answers(l)[0], /stopped by find\.timeoutMs/);
+});
+
+test("pty.notify rings when a command wants the person, unless off", async (t) => {
+  for (const [notify, rings] of [
+    ["on", true],
+    ["off", false],
+  ]) {
+    const call = { calls: [["bash", { command: "echo ready", pty: true }]] };
+    const l = await lab(t, [call, { say: "done" }]);
+    config(l, { pty: { notify } });
+    const r = await l.type([
+      ["› ", "go\r"],
+      ["14 out", "\u0004"],
+    ]);
+    assert.equal(r.code, 0, r.err + r.out);
+    assert.equal(r.out.includes("\u001b]9;code agent is waiting"), rings, r.out);
+  }
+});
+
+test("shellCommandPrefix goes before a command as it runs", async (t) => {
+  const { said } = await run(t, [["bash", { command: "sh -c 'echo \"[$MARK]\"'" }]], {
+    shellCommandPrefix: { shellCommandPrefix: "MARK=here" },
+  });
+  assert.match(said[0], /\[here\]/);
+});
+
+test("a cell asks a model with completion() and judge()", async (t) => {
+  const py = `print(completion('capital of France?', system='Be terse.'))
+print(completion('two', schema={'type':'object'})['n'] + 1)
+print(judge('the sky is blue', {'q': {'type': 'bool', 'instructions': 'is it blue?'}}))`;
+  const js = `const a = await completion('hi', { model: 'smol' }); const b = await completion('n', { schema: { type: 'object' } }); a + b.n`;
+  const l = await lab(t, [
+    { calls: [["eval", { language: "py", code: py }]] },
+    { say: "Paris" },
+    { say: 'Here:\n```json\n{"n": 2}\n```' },
+    { say: '{"q":{"bool":0.9}}' },
+    { calls: [["eval", { language: "js", code: js }]] },
+    { say: "hello" },
+    { say: '{"n": 5}' },
+    { say: "done" },
+  ]);
+  await l.pipe("go\n");
+  const said = answers(l);
+  assert.match(said[0], /^Paris\n3\n\{'q': \{'bool': 0\.9\}\}/);
+  assert.match(said[1], /hello5/);
+  const asked = l.asked[1].body;
+  assert.ok(!asked.tools?.length);
+  assert.deepEqual(
+    asked.messages.map((m) => m.content),
+    ["Be terse.", "capital of France?"],
+  );
 });
