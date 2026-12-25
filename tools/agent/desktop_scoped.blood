@@ -55,7 +55,7 @@ priv const DRAW_KINDS: str = "box fill rect line polyline freehand marker angle 
 
 /// Draws a sheet with cairo: to a PNG file, or as a window over another that
 /// takes no clicks, redrawn when the sheet changes.
-priv const DRAW: str = r#"import json, math, os, sys, time, cairo
+priv const DRAW: str = r#"import json, math, os, subprocess, sys, time, cairo
 def paint(cr, sheet):
     for m in sheet["marks"]:
         r, g, b, a = [v / 255 for v in (m["color"] or [255, 0, 0, 255])]
@@ -97,12 +97,26 @@ def surface_of(path):
     paint(cairo.Context(surface), sheet)
     return sheet, surface
 if sys.argv[1] == "render":
-    surface_of(sys.argv[2])[1].write_to_png(sys.argv[3])
+    surface = surface_of(sys.argv[2])[1]
+    surface.write_to_png(sys.argv[3])
+    if len(sys.argv) > 4:
+        surface.flush()
+        raw, wide = bytes(surface.get_data()), surface.get_width()
+        out = bytearray()
+        for row in range(surface.get_height()):
+            for i in range(row * surface.get_stride(), row * surface.get_stride() + wide * 4, 4):
+                b, g, r, a = raw[i:i + 4]
+                out += bytes((min(255, r * 255 // a), min(255, g * 255 // a), min(255, b * 255 // a), a)) if a else bytes(4)
+        open(sys.argv[4], "wb").write(out)
     sys.exit()
 import gi
 gi.require_version("Gtk", "3.0")
 from gi.repository import Gdk, GLib, Gtk
 path, stop, until = sys.argv[2], sys.argv[3], time.time() + float(sys.argv[4])
+def place():
+    said = subprocess.run(["xdotool", "getwindowgeometry", "--shell", sys.argv[5]], capture_output=True, text=True)
+    return said.stdout if said.returncode == 0 else None
+was = place()
 sheet, surface = surface_of(path)
 window = Gtk.Window(type=Gtk.WindowType.POPUP)
 window.set_title("agent-canvas")
@@ -128,13 +142,14 @@ window.show_all()
 seen = os.stat(path).st_mtime_ns
 def tick():
     global surface, seen
-    if time.time() > until or os.path.exists(stop) or not os.path.exists(path): Gtk.main_quit()
+    # The drawing belongs to where the window was: it goes when that changes.
+    if time.time() > until or os.path.exists(stop) or not os.path.exists(path) or place() != was: Gtk.main_quit()
     elif os.stat(path).st_mtime_ns != seen:
         seen = os.stat(path).st_mtime_ns
         surface = surface_of(path)[1]
         shaped()
     return True
-GLib.timeout_add(50, tick)
+GLib.timeout_add(100, tick)
 Gtk.main()
 window.destroy()
 Gdk.Display.get_default().sync()
@@ -149,6 +164,24 @@ static NSDictionary *sheet_at(NSString *path) {
   return d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:NULL] : nil;
 }
 static double num(NSDictionary *m, NSString *k) { return [m[k] doubleValue]; }
+static NSDictionary *place(int number) {
+  NSArray *found = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionIncludingWindow, (CGWindowID)number));
+  return found.count ? found[0][(__bridge NSString *)kCGWindowBounds] : nil;
+}
+/* The picture as RGBA bytes, a row after another. */
+static int raw_of(NSBitmapImageRep *rep, const char *out) {
+  size_t w = rep.pixelsWide, h = rep.pixelsHigh;
+  NSMutableData *d = [NSMutableData dataWithLength:w * h * 4];
+  CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+  CGContextRef c = CGBitmapContextCreate(d.mutableBytes, w, h, 8, w * 4, space, (uint32_t)kCGImageAlphaPremultipliedLast);
+  CGColorSpaceRelease(space);
+  if (!c) return 1;
+  CGContextDrawImage(c, CGRectMake(0, 0, w, h), rep.CGImage);
+  CGContextRelease(c);
+  unsigned char *p = d.mutableBytes;
+  for (size_t i = 0; i < w * h * 4; i += 4) if (p[i + 3]) for (int k = 0; k < 3; k++) p[i + k] = MIN(255, p[i + k] * 255 / p[i + 3]);
+  return [d writeToFile:@(out) atomically:YES] ? 0 : 1;
+}
 static void paint(NSDictionary *sheet) {
   for (NSDictionary *m in sheet[@"marks"]) {
     NSArray *c = [m[@"color"] count] == 4 ? m[@"color"] : @[@255, @0, @0, @255];
@@ -213,9 +246,10 @@ int main(int argc, char **argv) {
     if (!strcmp(argv[1], "render")) {
       NSBitmapImageRep *rep = [board bitmapImageRepForCachingDisplayInRect:box];
       [board cacheDisplayInRect:box toBitmapImageRep:rep];
-      return [[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:@(argv[3]) atomically:YES] ? 0 : 1;
+      if (![[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:@(argv[3]) atomically:YES]) return 1;
+      return argc > 4 ? raw_of(rep, argv[4]) : 0;
     }
-    if (argc < 5) return 2;
+    if (argc < 6) return 2;
     CGFloat high = NSScreen.screens.firstObject.frame.size.height;
     NSWindow *w = [[NSWindow alloc] initWithContentRect:NSMakeRect(num(sheet, @"x"), high - num(sheet, @"y") - box.size.height, box.size.width, box.size.height) styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
     w.opaque = NO;
@@ -228,10 +262,12 @@ int main(int argc, char **argv) {
     NSString *stop = @(argv[3]);
     NSDate *until = [NSDate dateWithTimeIntervalSinceNow:atof(argv[4])];
     NSData *was = [NSData dataWithContentsOfFile:path];
+    NSDictionary *stood = place(atoi(argv[5]));
     while (until.timeIntervalSinceNow > 0 && ![NSFileManager.defaultManager fileExistsAtPath:stop]) {
       @autoreleasepool {
         NSData *now = [NSData dataWithContentsOfFile:path];
-        if (!now) break;
+        /* The drawing belongs to where the window was: it goes when that changes. */
+        if (!now || (stood && ![place(atoi(argv[5])) isEqual:stood])) break;
         if (![now isEqualToData:was]) {
           was = now;
           board.sheet = sheet_at(path) ?: board.sheet;
@@ -318,6 +354,31 @@ priv fn shifted(given: DrawMark, dx: f64, dy: f64) -> DrawMark {
     m
 }
 
+/// A mark placed by the pixels of a picture, in the window's own.
+priv fn scaled(given: DrawMark, k: f64) -> DrawMark {
+    let m = given.clone()
+    m.x *= k
+    m.y *= k
+    m.width *= k
+    m.height *= k
+    m.radius *= k
+    m.points = [[v * k for v in p] for p in m.points]
+    m.center = [v * k for v in m.center]
+    m.at = [v * k for v in m.at]
+    m
+}
+
+priv fn in_window(given: Move, scale: f64) -> Move {
+    let a = given.clone()
+    let k = 1.0 / scale
+    a.mark = scaled(a.mark, k)
+    a.marks = [scaled(m, k) for m in a.marks]
+    a.at = [v * k for v in a.at]
+    a.dx = (a.dx.to_f64() * k).to_i64()
+    a.dy = (a.dy.to_f64() * k).to_i64()
+    a
+}
+
 priv fn Board.fresh(mut b: Board, mut m: DrawMark) -> u64 {
     b.last += 1
     m.id = b.last
@@ -393,18 +454,24 @@ priv fn edited(mut b: Board, a: Move) -> str fails { Failed } {
     said
 }
 
-priv fn Board.sheet(b: Board, canvas: u64, x: u64, y: u64) -> Sheet fails { Failed } {
+priv fn Board.sheet(b: Board, canvas: u64, x: u64, y: u64, preview: bool) -> Sheet fails { Failed } {
     for scene in b.scenes {
         if scene.id != canvas { continue }
         let marks = scene.marks.clone()
-        for m in scene.preview { marks.push(m.clone()) }
+        if preview { for m in scene.preview { marks.push(m.clone()) } }
         return Sheet { width: b.width, height: b.height, x, y, marks }
     }
     fail Failed { why: "there is no canvas $canvas" }
 }
 
-priv fn Shop.canvas_action(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
-    if a.action == "dismiss_canvas" { s.dismiss_canvas()?; return "no drawing is shown" }
+priv fn Shop.canvas_action(s: Shop, given: Move) -> str needs { Machine } fails { Failed } {
+    if given.action == "dismiss_canvas" { s.dismiss_canvas()?; return "no drawing is shown" }
+    let a = if given.basis.is_empty() { given.clone() } else {
+        let seen = s.observation(given.basis)?
+        let placed = in_window(given, seen.scale)
+        placed.window = seen.window.clone()
+        placed
+    }
     if a.window.is_empty() { fail Failed { why: "${a.action} needs window, a number from `windows`" } }
     if a.action == "canvas_basis" {
         let (_, _, w, h) = window_box(window_id(a.window)?)?
@@ -413,7 +480,9 @@ priv fn Shop.canvas_action(s: Shop, a: Move) -> str needs { Machine } fails { Fa
         board.width = w
         board.height = h
         put_text(file, std.json.encode(board))?
-        return "width $w height $h; marks are placed from the window's top left corner"
+        let basis = "observation-${std.sys.Clock.wall().ns}"
+        put_text(s.scoped_file("$basis.json"), std.json.encode(Observation { window: window_id(a.window)? }))?
+        return "width $w height $h; marks are placed from the window's top left corner; basis $basis"
     }
     let (board, file, x, y) = s.board_of(a.window)?
     let shown = s.scoped_file("canvas.json")
@@ -422,7 +491,7 @@ priv fn Shop.canvas_action(s: Shop, a: Move) -> str needs { Machine } fails { Fa
         "canvas" => {
             let said = edited(mut board, a)?
             put_text(file, std.json.encode(board))?
-            if live { if a.op == "drop" { s.dismiss_canvas()? } else { put_text(shown, std.json.encode(board.sheet(a.canvas, x, y)?))? } }
+            if live { if a.op == "drop" { s.dismiss_canvas()? } else { put_text(shown, std.json.encode(board.sheet(a.canvas, x, y, true)?))? } }
             said
         },
         "canvases" => {
@@ -433,30 +502,16 @@ priv fn Shop.canvas_action(s: Shop, a: Move) -> str needs { Machine } fails { Fa
             }
             if out.is_empty() { "no canvas" } else { out }
         },
-        "render_canvas" => {
-            let sheet = s.scoped_file("render.json")
-            let png = s.scoped_file("render.png")
-            put_text(sheet, std.json.encode(board.sheet(a.canvas, x, y)?))?
-            let words = drawer("render")?
-            words.push(sheet.clone())
-            words.push(png.clone())
-            let _ = desk_run(words)?
-            let data = try std.sys.Fs.read(png)
-            let .Ok(bytes) = data else { fail Failed { why: "nothing was drawn" } }
-            if !a.path.is_empty() {
-                s.put_coded(std.enc.base64_str(bytes, .Standard), a.path)?
-                return "wrote ${a.path}; only the marks, over nothing"
-            }
-            "${PICTURE}image/png ${std.enc.base64_str(bytes, .Standard)}"
-        },
+        "render_canvas" => s.rendered(board.sheet(a.canvas, x, y, a.preview)?, a)?,
         _ => {
             s.dismiss_canvas()?
-            let seconds = if a.seconds <= 1.0 { 60 } else { std.num.min(a.seconds.to_u64(), 600) }
-            put_text(shown, std.json.encode(board.sheet(a.canvas, x, y)?))?
+            let lasts = if a.duration_ms > 0 { a.duration_ms } else if a.seconds > 0.0 { (std.num.min(a.seconds, 600.0) * 1000.0).to_u64() } else { 60_000 }
+            let ms = std.num.clamp(lasts, 1, 600_000)
+            put_text(shown, std.json.encode(board.sheet(a.canvas, x, y, a.preview)?))?
             put_text(s.scoped_file("canvas.shown"), "$file ${a.canvas}")?
             let _ = try std.sys.Fs.remove(s.scoped_file("canvas.stop"))
             let words = drawer("present")?
-            for w in [shown.clone(), s.scoped_file("canvas.stop"), "$seconds"] { words.push(w.clone()) }
+            for w in [shown.clone(), s.scoped_file("canvas.stop"), "${ms / 1000}.${ms % 1000 / 100}${ms % 100 / 10}${ms % 10}", window_id(a.window)?] { words.push(w.clone()) }
             let cmd = std.sys.command(words[0])
             for w in words[1..words.len()] { std.sys.arg(mut cmd, w) }
             let child = try { std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true })? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot show it: ${kind.message()}" } }
@@ -466,11 +521,37 @@ priv fn Shop.canvas_action(s: Shop, a: Move) -> str needs { Machine } fails { Fa
                 .Err(std.sys.IoDetachError { child: still, .. }) => { std.sys.IoChild.abort(move still) },
             }
             put_text(s.scoped_file("canvas.pid"), "$pid")?
-            std.sys.Clock.sleep(std.time.millis(300))
-            if !s.presenting() { fail Failed { why: "the drawing could not be shown (on Linux it needs python3-gi, python3-gi-cairo and GTK 3)" } }
-            "shown over the window for $seconds s; it takes no clicks"
+            std.sys.Clock.sleep(std.time.millis(if ms < 300 { 100 } else { 300 }))
+            if ms > 1_000 && !s.presenting() { fail Failed { why: "the drawing could not be shown (on Linux it needs python3-gi, python3-gi-cairo and GTK 3)" } }
+            "{\"canvas\":${a.canvas},\"presented\":true,\"durationMs\":$ms}"
         },
     }
+}
+
+/// The marks alone as a picture, a file, or their bytes for a script.
+priv fn Shop.rendered(s: Shop, board: Sheet, a: Move) -> str needs { Machine } fails { Failed } {
+    let format = if a.format.is_empty() { "png" } else { a.format.clone() }
+    if format != "png" && format != "rgba" { fail Failed { why: "format is png or rgba" } }
+    if format == "rgba" && !a.include_pixels && a.path.is_empty() { fail Failed { why: "rgba needs include_pixels or path" } }
+    if format == "rgba" && board.width * board.height * 4 > 8_388_608 { fail Failed { why: "the pixels of this window are more than 8 MiB; ask for png" } }
+    let sheet = s.scoped_file("render.json")
+    let png = s.scoped_file("render.png")
+    let raw = s.scoped_file("render.rgba")
+    put_text(sheet, std.json.encode(board))?
+    let words = drawer("render")?
+    words.push(sheet.clone())
+    words.push(png.clone())
+    if format == "rgba" { words.push(raw.clone()) }
+    let _ = desk_run(words)?
+    let data = try std.sys.Fs.read(if format == "rgba" { raw } else { png })
+    let .Ok(bytes) = data else { fail Failed { why: "nothing was drawn" } }
+    let coded = std.enc.base64_str(bytes, .Standard)
+    if !a.path.is_empty() {
+        s.put_coded(coded, a.path)?
+        return "wrote ${a.path}; only the marks, over nothing"
+    }
+    if a.include_pixels { return "{\"width\":${board.width},\"height\":${board.height},\"format\":\"$format\",\"pixels\":\"$coded\"}" }
+    "${PICTURE}image/png $coded"
 }
 
 /// The lease on the real mouse and keyboard: asked for once, given back by hand.
@@ -496,23 +577,12 @@ pub fn asked(what: str) needs { Machine } fails { Failed } {
     if !one_of(["y", "yes", "a", "always"], std.text.lower(std.text.trim(said))) { fail Failed { why: "The person did not allow this" } }
 }
 
-/// One picture of a viewer's window, after a yes for that window alone.
-priv fn Shop.viewer_shot(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
-    if a.window.is_empty() || a.text.is_empty() { fail Failed { why: "${a.action} needs window and text, what it is for" } }
-    let id = window_id(a.window)?
-    let (_, _, w, h) = window_box(id)?
-    s.dismiss_canvas()?
-    asked("take a picture of ${if a.action == "capture_scoped" { "window" } else { "viewer window" }} $id, to ${a.text}")?
-    s.capture(a)?
-}
-
 /// The actions of this file, or nothing for another.
 pub fn Shop.scoped_desktop(s: Shop, a: Move) -> Option<str> needs { Machine } fails { Failed } {
     match a.action {
         "canvas_basis" | "canvas" | "canvases" | "render_canvas" | "present_canvas" | "dismiss_canvas" => .Some(s.canvas_action(a)?),
         "control" => .Some(s.lease(a)?),
         "gesture" | "gesture_start" | "gesture_advance" | "gesture_refresh" | "gesture_finish" => .Some(s.gesture(a)?),
-        "viewer_screenshot" | "capture_scoped" => .Some(s.viewer_shot(a)?),
         "bring_to_current_space" => .Some(bring_here(a.window)?),
         "screenshot" | "zoom" | "frames" | "ocr" => {
             // An X display gives no way to leave the drawing out of a picture.

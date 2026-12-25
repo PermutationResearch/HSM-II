@@ -108,7 +108,7 @@ pub fn Shop.at_element(s: Shop, a: Move) -> str needs { Machine } fails { Failed
     let place = std.text.split(std.text.split_whitespace(line[at + 4..line.len()].clone())[0], ",")
     let x = std.num.parse_u64(place[0]) ?? fail Failed { why: "element ${a.element} is off the screen" }
     let y = std.num.parse_u64(place[place.len() - 1]) ?? fail Failed { why: "element ${a.element} is off the screen" }
-    let press = Move { action: "click", x: x, y: y, count: if a.act == "double_click" { 2 } else { 1 } }
+    let press = Move { action: "click", x: x, y: y, button: if a.menu.is_empty() { a.button.clone() } else { "right" }, count: if a.act == "double_click" { 2 } else { 1 } }
     let clicked = s.on_desktop(mut press)?
     if a.act != "type" { return clicked }
     let typing = Move { action: "type", text: a.text.clone() }

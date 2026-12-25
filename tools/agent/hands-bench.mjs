@@ -49,7 +49,11 @@ export function server(t, more = [], { settings = {}, env = {} } = {}) {
   };
   const call = async (name, args = {}) => {
     const r = await raw("tools/call", { name, arguments: args });
-    return { bad: r.isError, text: r.content[0].text ?? "", part: r.content[0] };
+    return {
+      bad: r.isError,
+      text: r.content.find((x) => x.type === "text")?.text ?? "",
+      part: r.content[0],
+    };
   };
   /** Waits for the next question to the person, answers it, and gives it back. */
   // A question may lie there for a moment after its answer was taken.

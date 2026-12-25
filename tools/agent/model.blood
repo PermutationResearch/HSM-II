@@ -350,6 +350,8 @@ pub fn tool_message(id: str, text: str, sees: bool, mut pictures: Vec<str>) -> s
     let shown = text.clone()
     if picture_in(text) is .Some(p) {
         shown = if sees { "[the picture follows]" } else { "[a picture, which this model cannot see]" }
+        let words = picture_words(text)
+        if !words.is_empty() { shown = "$shown\n$words" }
         if sees { pictures.push("{\"role\":\"user\",\"content\":[{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:${p.0};base64,${p.1}\"}}]}") }
     }
     "{\"role\":\"tool\",\"tool_call_id\":${std.json.encode(id)},\"content\":${std.json.encode(shown)}}"
