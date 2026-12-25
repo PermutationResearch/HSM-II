@@ -173,13 +173,15 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
         .Mesh { action, arg, relay, direct, name, listen } => p.mesh_command(action, arg, relay, direct ?? "", name, listen, c.json)?,
         .Link { host, remote_bin } => p.link(host, remote_bin)?,
         .Unlink { host } => p.unlink(host)?,
-        .New { dir, name, rev, with, from, base, take, rule, lazy, copy } => {
+        .New { dir, name, rev, with, from, base, take, rule, lazy, copy, backend } => {
+            if !backend.is_empty() && !copy { fail Refused { why: "--backend says how --copy copies; give both" } }
+            if !backend.is_empty() && !is_backend(backend) { fail Refused { why: "--backend is apfs, reflink, btrfs, zfs or rcopy" } }
             if base.is_empty() && p.linked(dir)? is .Some(found) {
                 let r = p.open_linked(found.0, found.1, name.clone())?
                 say(if c.json { "{\"checkout\":${std.json.encode(p.listed(r, false)?)}}" } else { "${r.name}  <-  ${r.source}\n  ${r.path}" })?
                 return 0
             }
-            let made = p.open_either(Wish { dir: dir.clone(), name: name.clone(), rev: rev.clone(), with: with.clone(), from, base: base.clone(), take: take.clone(), rules: rule.clone(), lazy }, copy)?
+            let made = p.open_either(Wish { dir: dir.clone(), name: name.clone(), rev: rev.clone(), with: with.clone(), from, base: base.clone(), take: take.clone(), rules: rule.clone(), lazy, how: backend.clone() }, copy)?
             if made.record.jj.is_empty() && kind_of(std.path.join(made.record.source, ".jj")) is .Some(.Dir) {
                 std.sys.Stdio.eprintln("checkout: ${made.record.name} has no jj workspace; is `jj` installed?")
             }

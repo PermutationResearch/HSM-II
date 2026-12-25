@@ -65,37 +65,13 @@ priv fn sections(input: str) -> Vec<Section> fails { Failed } {
     out
 }
 
-priv fn indent_of(line: str) -> u64 { line.len() - std.text.trim_start(line).len() }
-
-/// The last line of the block that begins on line `n`, by its indentation and
-/// closing brackets.
-pub fn block_end(lines: [str], n: u64) -> u64 fails { Failed } {
-    let first = std.text.trim(lines[n - 1])
-    if first.is_empty() || first.starts_with("}") || first.starts_with(")") || first.starts_with("]") { fail Failed { why: "line $n does not begin a block; give a range" } }
-    let depth = indent_of(lines[n - 1])
-    let end = n
-    for k in n..lines.len() {
-        let t = std.text.trim(lines[k])
-        if t.is_empty() { continue }
-        let d = indent_of(lines[k])
-        if d > depth { end = k + 1; continue }
-        if d == depth && (t == "{" && end == n || t.starts_with("}") || t.starts_with(")") || t.starts_with("]") || t == "end") {
-            end = k + 1
-            if t.ends_with("{") || t.ends_with("(") || t.ends_with("[") { continue }
-        }
-        break
-    }
-    if end == n { fail Failed { why: "line $n is a block of one line; give it as $n.=$n" } }
-    end
-}
-
 /// `4`, `4.=6`, `4-6`, `4..6` or `4*` as first and last line.
-priv fn span(word: str, lines: [str]) -> (u64, u64) fails { Failed } {
+priv fn span(word: str, lines: [str], path: str) -> (u64, u64) fails { Failed } {
     let bad = Failed { why: "not a line or range of the file: $word" }
     if word.ends_with("*") {
         let n = std.num.parse_u64(word[0..word.len() - 1]) ?? fail bad
         if n == 0 || n > lines.len() { fail bad }
-        return (n, block_end(lines, n)?)
+        return (n, block_end(lines, n, path)?)
     }
     let p = std.text.split(std.text.replace(std.text.replace(word, ".=", "-"), "..", "-"), "-")
     let a = std.num.parse_u64(p[0]) ?? fail bad
@@ -105,10 +81,10 @@ priv fn span(word: str, lines: [str]) -> (u64, u64) fails { Failed } {
 }
 
 /// The gap `<4`, `>4`, `>4*` or `>$`, and the line it is anchored on.
-priv fn gap(word: str, lines: [str]) -> (u64, (u64, u64)) fails { Failed } {
+priv fn gap(word: str, lines: [str], path: str) -> (u64, (u64, u64)) fails { Failed } {
     let rest = word[1..word.len()].clone()
     if rest == "$$" { return (lines.len(), (0, 0)) }
-    let (a, b) = span(rest, lines)?
+    let (a, b) = span(rest, lines, path)?
     if word.starts_with("<") { (a - 1, (a, a)) } else { (b, (a, b)) }
 }
 
@@ -154,7 +130,7 @@ priv fn Shop.lined(s: Shop, part: Section, mut held: Vec<str>, mut named: Vec<(s
         if words.len() < 2 || words.len() > 3 || words.len() == 3 && register.is_empty() || words[0] != "PUT" && words[0] != "CUT" { fail Failed { why: "not an operation: ${op.0}" } }
         let at = words[1].clone()
         if words[0] == "CUT" {
-            let (a, b) = span(at, lines)?
+            let (a, b) = span(at, lines, part.path)?
             let taken = [l.clone() for l in lines[a - 1..b]]
             if register.is_empty() { held = taken } else {
                 named.push((register.clone(), taken.clone()))
@@ -174,11 +150,11 @@ priv fn Shop.lined(s: Shop, part: Section, mut held: Vec<str>, mut named: Vec<(s
             if rows.is_empty() { fail Failed { why: "nothing was cut to be put here" } }
         } else if rows.is_empty() { fail Failed { why: "${op.0} has no rows with +" } }
         if at.starts_with("<") || at.starts_with(">") {
-            let (where, anchor) = gap(at, lines)?
+            let (where, anchor) = gap(at, lines, part.path)?
             spots.push(Spot { from: where, to: where, rows, order, anchor })
         } else {
             if !body && register.is_empty() { fail Failed { why: "a range is pasted over only from a named register" } }
-            let (a, b) = span(at, lines)?
+            let (a, b) = span(at, lines, part.path)?
             spots.push(Spot { from: a - 1, to: b, rows, order, anchor: (a, b) })
         }
     }

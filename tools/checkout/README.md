@@ -46,6 +46,12 @@ what we use `ovnfs` for.
   leaves the last four out even when Git tracks them; here what Git tracks
   stays. A folder with a `CACHEDIR.TAG` is a cache, and a file over 100 MB is
   local: both are there, neither is applied.
+- **`--backend` says how `--copy` copies**: `apfs` (`clonefile`), `reflink`
+  (`cp --reflink=auto` on Linux), `btrfs` (a snapshot, if the folder is a
+  subvolume), `zfs` (a clone, if it is a dataset's mount point; needs the right
+  to make them) or `rcopy` (nothing shared). btrfs and zfs fall back to
+  `reflink`. Secrets and Python environments are removed from a snapshot, so it
+  holds what any other copy holds. Both are tested with stand-in programs only.
 - **Secrets stay behind.** The names are `ovnfs`'s: `.env` and `.env.*` (not
   `.example`, `.sample`, `.template` or `.dist`), `.netrc`, `.npmrc`, `.pypirc`,
   `.git-credentials`, `credentials`, `credentials.json`, `credentials.toml`,

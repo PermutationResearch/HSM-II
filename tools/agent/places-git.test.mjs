@@ -67,6 +67,8 @@ test("ovnfs.path and isolation.backend: which program makes a copy, and how", as
   for (const [backend, copies] of [
     ["auto", true],
     ["overlayfs", false],
+    ["btrfs", true],
+    ["block-clone", true],
   ]) {
     const l = await lab(t, []);
     const fake = checkouts(l);
@@ -74,6 +76,7 @@ test("ovnfs.path and isolation.backend: which program makes a copy, and how", as
     await l.pipe("/wt mine\n");
     assert.match(fake.asked(), /--name mine/);
     assert.equal(fake.asked().includes("--copy"), copies);
+    assert.equal(fake.asked().includes("--backend btrfs"), backend === "btrfs");
   }
 });
 

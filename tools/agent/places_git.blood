@@ -29,10 +29,12 @@ pub fn git_home_note(root: str) -> str needs { std.sys.Fs, std.sys.Env } {
     if home == root { "" } else { "\n\nThis folder is no Git repository. The one repository in it is ${home[root.len() + 1..home.len()]}/; Git and pull request work happens there." }
 }
 
-/// The words `checkout new` takes for `isolation.backend`: a mounted view for
-/// overlayfs, else a copy.
-pub fn wt_backend() -> Option<str> needs { std.sys.Fs, std.sys.Env } {
-    if one_of(["overlayfs", "projfs"], knob_word("", "isolation", "backend", "auto")) { .None } else { .Some("--copy") }
+/// The words `checkout new` takes for `isolation.backend`: none for a mounted
+/// view (overlayfs), else a copy, made the way named. projfs and block-clone
+/// are Windows's, so they copy as `auto` does.
+pub fn wt_backend() -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    let word = knob_word("", "isolation", "backend", "auto")
+    if word == "overlayfs" { [] } else if one_of(["apfs", "reflink", "btrfs", "zfs", "rcopy"], word) { ["--copy", "--backend", word] } else { ["--copy"] }
 }
 
 /// `worktree.base` as a full path, or nothing if none is set.
