@@ -158,12 +158,14 @@ priv fn Talk.own_foot(t: Talk) -> str needs { Machine, std.sys.Tty } {
     let where = t.branch_and_changes()
     // The chosen line leaves what running jobs say at its end.
     let rate: str = if t.set.yes("composer", "tokenRate") && t.tokens().3 > 0 { " · ${t.tokens().3} tok/s" } else { "" }
+    // `goal.status_in_footer`: the goal's mark, with what it has used.
+    let goal: str = if !t.goal.is_empty() && t.set.on_or("goal", "status_in_footer", true) { " · goal ${t.tokens().0 + t.tokens().1 - std.num.min(t.goal_from, t.tokens().0 + t.tokens().1)} tokens" } else { "" }
     if status_chosen(t.set) {
-        return "${t.status_line(t.branch_line(), std.num.max(columns(), 20) - 9)}$rate${t.running()}"
+        return "${t.status_line(t.branch_line(), std.num.max(columns(), 20) - 9)}$goal$rate${t.running()}"
     }
     let full = if t.mind.room > 0 && t.mind.used() > 0 { " · ${t.mind.used() * 100 / t.mind.room}% of memory" } else { "" }
     let cost = t.paid()
-    "${if t.kept.model.is_empty() { "own model" } else { t.kept.model }} · ${std.path.file_name(t.kept.root) ?? "/"}$where$full${if cost > 0.0 { " · $$${std.text.fmt_f64_fixed(cost, 2)}" } else { "" }}${if t.shop.looking { " · plan mode" } else { "" }}$rate${t.running()}"
+    "${if t.kept.model.is_empty() { "own model" } else { t.kept.model }} · ${std.path.file_name(t.kept.root) ?? "/"}$where$full$goal${if cost > 0.0 { " · $$${std.text.fmt_f64_fixed(cost, 2)}" } else { "" }}${if t.shop.looking { " · plan mode" } else { "" }}$rate${t.running()}"
 }
 
 /// The person's own keys: `{"chat": {"keys": {"alt-r": "/review"}}}`.
@@ -175,7 +177,7 @@ pub fn own_keys(s: Settings) -> Vec<(str, str)> fails { Failed } {
     out
 }
 
-pub const USUAL: [(str, str); 7] = [("ctrl-l", "/live"), ("ctrl-o", "/open"), ("alt-m", "/model pick"), ("alt-a", "/hub"), ("alt-/", "/scroll"), ("alt-s", "/settings"), ("alt-g", "/local")]
+pub const USUAL: [(str, str); 8] = [("alt-t", "/activity"), ("ctrl-l", "/live"), ("ctrl-o", "/open"), ("alt-m", "/model pick"), ("alt-a", "/hub"), ("alt-/", "/scroll"), ("alt-s", "/settings"), ("alt-g", "/local")]
 
 /// `/hotkeys`.
 pub fn Talk.hotkeys(t: Talk, v: View) needs { std.sys.Stdio, std.sys.Fs } fails { Failed } {

@@ -85,7 +85,7 @@ priv fn with_fallbacks(word: str) -> Vec<str> needs { Machine } {
         if usual.is_empty() { role.clone() } else { usual }
     }
     let whole = match (try choose(first, "")) { .Ok(c) => "${c.place.name}/${c.model}", .Err(_) => first.clone() }
-    let next = stand_ins(chains, first, whole)
+    let next = stand_ins(chains, first, whole, [])
     let provider = whole[0..std.text.find(whole, "/") ?? 0].clone()
     let keyed = !(dig(chains, [first.clone()]) is .Null) || !(dig(chains, [whole.clone()]) is .Null) || !(dig(chains, ["$provider/*"]) is .Null)
     if !keyed {
@@ -335,18 +335,30 @@ priv fn Gate.talk(g: Gate, mut c: Caller, k: Client, t: Tongue, pi: bool = false
     went?
 }
 
+/// Whose use this is: the client's name, or what omp's attribution headers say
+/// of a program that holds the gateway's own token.
+priv fn gate_who(c: Caller, k: Client) -> str {
+    if !k.whole { return k.name.clone() }
+    let said: Vec<str> = []
+    let host = c.header("x-omp-hostname")
+    for x in [if host.is_empty() { c.header("x-omp-install-id") } else { host }, c.header("x-omp-app")] {
+        if !x.is_empty() { said.push(plain(clip(x, 60))) }
+    }
+    std.text.join(said, "/")
+}
+
 priv fn Gate.talk_with(g: Gate, mut c: Caller, k: Client, t: Tongue, v: std.json.Value, picks: [Choice], m: Mind, pi: bool) needs { Serving } fails { Wrong } {
     let live = dig(v, ["stream"]).as_bool() ?? pi
     let last = Wrong { status: 502, why: "no server answered" }
     for i in 0..picks.len() {
         let pick = picks[i].clone()
-        pick.who = k.name.clone()
+        pick.who = gate_who(c, k)
         let as_is = !pi && pick.place.tongue == t && !pick.place.native
         let body: str = ""
         if as_is {
             // Who asks, and who pays, is not for a client to say.
             let own = v.encode()
-            if !k.whole { for x in ["metadata", "service_tier", "user", "safety_identifier"] { own = changed(std.json.Value.parse(own) ?? std.json.Value.Null, x, .None) } }
+            if !k.whole { for x in ["metadata", "service_tier", "user", "safety_identifier", "prompt_cache_retention"] { own = changed(std.json.Value.parse(own) ?? std.json.Value.Null, x, .None) } }
             body = for_cloud(pick, with_more(changed(std.json.Value.parse(own) ?? std.json.Value.Null, "model", .Some(std.json.encode(pick.model))), pick.more))
         } else {
             let q = if pi { pi_asked(v)? } else { asked_in(t, v)? }
@@ -407,7 +419,7 @@ priv fn Gate.through(g: Gate, mut c: Caller, k: Client, road: str) needs { Servi
     let v = if form { std.json.Value.Null } else { std.json.Value.parse(std.text.from_utf8_lossy(c.body.view_of())) ?? fail Wrong { status: 400, why: "the body is not JSON" } }
     if !form { word = text_at(v, "model") }
     let pick = k.choices(word)?[0].clone()
-    pick.who = k.name.clone()
+    pick.who = gate_who(c, k)
     if !(pick.place.tongue is .Chat | .Replies) { fail Wrong { status: 400, why: "${pick.place.name} has nothing at $road" } }
     let new = std.bytes.Bytes.new()
     if form {
@@ -492,6 +504,7 @@ priv fn all_models() -> Vec<str> needs { Machine } {
         if p.url.is_empty() || (try p.keys(stored.clone())) is .Err(_) { continue }
         for x in p.offered(if on_this_mac(p.url) { 2 } else { 20 }) ?? [] { out.push("${p.name}/$x") }
     }
+    let _ = try std.sys.Fs.make_dir_all(std.path.parent(file) ?? ".")
     let _ = try std.sys.Fs.write_atomic(file, "{\"at\":${now / 1_000_000_000},\"set\":\"$set\",\"models\":${std.json.encode(out)}}")
     out
 }

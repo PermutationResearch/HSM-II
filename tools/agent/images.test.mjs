@@ -282,7 +282,8 @@ test("images.urls.bindHost: the pictures are served to another address", async (
 });
 
 test("images.urls.ssh*: the pictures are reached through a tunnel to an sshd", async (t) => {
-  if (process.platform !== "linux" || !existsSync("/usr/sbin/sshd")) return t.skip("no sshd");
+  // It writes to the known_hosts of whoever runs it, so only a throwaway test machine asks for it.
+  if (!process.env.AGENT_TEST_SSHD) return t.skip("AGENT_TEST_SSHD is not set");
   const l = await lab(t);
   const at = (name) => join(l.root, name);
   const keygen = (name) =>

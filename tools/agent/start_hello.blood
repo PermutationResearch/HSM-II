@@ -1,0 +1,30 @@
+namespace agent
+
+// `startup.showSplash` and `startup.setupWizard`: what a chat on a screen opens
+// with, beside its one line of greeting.
+
+/// The setup steps. Its number goes up when a step is added.
+priv const START_STEPS: str = "Setting up, once:\n  agent login PROVIDER   a key, kept in the keychain\n  /model                 what answers you, and `/model NAME` to change it\n  /theme                 colours\n  agent config           every setting\n"
+priv const START_STEPS_VERSION: u64 = 1
+
+priv const START_SPLASH: [str; 5] = ["  __ _  __ _  ___ _ __ | |_ ", " / _` |/ _` |/ _ \\ '_ \\| __|", "| (_| | (_| |  __/ | | | |_ ", " \\__,_|\\__, |\\___|_| |_|\\__|", "       |___/                 "]
+
+pub fn Talk.start_hello(t: Talk, v: View) needs { Machine, std.sys.Stdio } fails { Failed } {
+    if t.set.on_or("startup", "quiet", false) { return }
+    if t.set.yes("startup", "showSplash") {
+        for line in START_SPLASH {
+            v.say("$line\n")?
+            if t.set.word("", "display", "motion", "full") == "full" { std.sys.Clock.sleep(std.time.millis(60)) }
+        }
+    }
+    if !t.set.on_or("startup", "setupWizard", true) { return }
+    let seen = std.path.join(settings_folder(), "setup-seen")
+    let had = std.num.parse_u64(std.text.trim(file_text(seen) ?? "")) ?? 0
+    // Who has settings already has been here; new steps are shown to all.
+    if had >= START_STEPS_VERSION || had == 0 && (std.sys.Fs.exists(std.path.join(settings_folder(), "config.json")) ?? false) { return }
+    v.say("$DIM$START_STEPS$OFF")?
+    try {
+        std.sys.Fs.make_dir_all(settings_folder())?
+        std.sys.Fs.write_atomic(seen, "$START_STEPS_VERSION\n")?
+    } catch { std.sys.IoError { .. } => {} }
+}

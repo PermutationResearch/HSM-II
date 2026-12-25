@@ -1387,9 +1387,9 @@ test("shellCommandPrefix goes before a command as it runs", async (t) => {
 });
 
 test("a cell asks a model with completion() and judge()", async (t) => {
-  const py = `print(completion('capital of France?', system='Be terse.'))
-print(completion('two', schema={'type':'object'})['n'] + 1)
-print(judge('the sky is blue', {'q': {'type': 'bool', 'instructions': 'is it blue?'}}))`;
+  const py = `print(await completion('capital of France?', system='Be terse.'))
+print((await completion('two', schema={'type':'object'}))['n'] + 1)
+print(await judge('the sky is blue', {'q': {'type': 'bool', 'instructions': 'is it blue?'}}))`;
   const js = `const a = await completion('hi', { model: 'smol' }); const b = await completion('n', { schema: { type: 'object' } }); a + b.n`;
   const l = await lab(t, [
     { calls: [["eval", { language: "py", code: py }]] },

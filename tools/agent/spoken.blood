@@ -119,7 +119,7 @@ priv fn live_begin(set: Settings, name: str, desk: str, root: str, owner: i32, o
     if own.is_empty() && (!(c.place.cloud is .Nobody) || !(c.place.tongue is .Chat)) { fail Failed { why: "${c.place.name} has no /realtime as OpenAI's" } }
     let url: str = if own.is_empty() { c.place.url.clone() } else { std.text.trim_matches(own, "/").clone() }
     let given = set.word("", "live", "apiKey", "")
-    let key: str = if own.is_empty() { c.place.keys()?[0].clone() } else { std.sys.Env.var(given) ?? given.clone() }
+    let key: str = if own.is_empty() { c.place.keys()?[0].clone() } else { if given.starts_with("!") { printed_by(given[1..given.len()].clone(), "live.apiKey")? } else { std.sys.Env.var(given) ?? given.clone() } }
     let heads = if key.is_empty() { "" } else { "Authorization: Bearer ${sound_key(key)?}\r\n" }
     let far = url.starts_with("https://")
     let rest = url[(place(url, "://", 0) ?? 0) + 3..url.len()].clone()

@@ -585,6 +585,47 @@ test("live.endpoint and live.apiKey take the call to a server of one's own", asy
   s.type("\u000c");
 });
 
+test("a live.apiKey of !command is what the command prints", async (t) => {
+  const far = await server(t);
+  const l = await sound(t, { headphones: true }, []);
+  const file = join(l.root, "config", "config.json");
+  const set = JSON.parse(readFileSync(file, "utf8"));
+  const live = { endpoint: far.url, apiKey: "!echo sk-printed", model: "talker" };
+  writeFileSync(file, JSON.stringify({ ...set, live }));
+  const s = await typing(t, l, ...chat(l));
+  await s.see(/›/);
+  s.type("/live\r");
+  await until(() => far.heads.length > 0, "a call");
+  assert.equal(far.heads[0][1].authorization, "Bearer sk-printed");
+  s.type("\u000c");
+});
+
+test("a key of one's own for app.stt.pushToTalk is held to dictate", async (t) => {
+  const l = await sound(t, { hold: true, submit: "release-complete" });
+  writeFileSync(join(l.root, "config", "keybindings.yml"), "app.stt.pushToTalk: ctrl+space\n");
+  const s = await typing(t, l, ...chat(l));
+  await s.see(/›/);
+  s.type("ask ");
+  await wait(300);
+  for (let k = 0; k < 90; k += 1) {
+    s.type("\0");
+    await wait(35);
+  }
+  await until(() => l.asked.length > 0, "a question at release");
+  assert.match(l.asked[0].body.messages.at(-1).content, /ask +Hello there, general Kenobi\./);
+});
+
+test("stt.enabled off refuses dictation", async (t) => {
+  const l = await sound(t);
+  const file = join(l.root, "config", "config.json");
+  const set = JSON.parse(readFileSync(file, "utf8"));
+  writeFileSync(file, JSON.stringify({ ...set, stt: { enabled: false } }));
+  const s = await typing(t, l, ...chat(l));
+  await s.see(/›/);
+  s.type("/dictate\r");
+  await s.see(/dictation is off: stt\.enabled/);
+});
+
 test("a live call takes the speaker, the filters and the wake lock asked for", async (t) => {
   const far = await server(t);
   const l = await sound(t, { live: "far/talker", record: "", play: "" });

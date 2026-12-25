@@ -22,6 +22,10 @@ pub struct View {
     priv began: i64 = 0
     priv drawn: i64 = 0
     priv thought: str = ""
+    /// `chat.prose_only_thinking`: code blocks of thoughts are left out.
+    pub prose: bool = false
+    priv coded: bool = false
+    priv ticks: u64 = 0
     /// The last thing that was said in this answer.
     pub last: str = ""
     /// Shows only that it works, not what is said.
@@ -84,6 +88,7 @@ pub struct View {
     pub rate_shown: bool = false
     pub pieces: u64 = 0
     pub first_piece: i64 = 0
+    pub last_piece: i64 = 0
     pub cache_marked: bool = false
     /// Every message of the turn, for `speech.mode`; its thoughts too.
     pub all_said: str = ""
@@ -156,6 +161,8 @@ pub fn View.begin(mut v: View) needs { std.sys.Clock, std.sys.Tty } {
     v.paint = Paint { look: v.look.clone(), cols: if v.screen { std.num.min(columns(), 100) } else { 1_000_000 }, links: v.screen && v.links, urls: v.urls, claimed: v.claimed.clone() }
     v.began = std.sys.Clock.wall().ns
     v.thought = ""
+    v.coded = false
+    v.ticks = 0
     v.last = ""
     v.pieces = 0
     v.first_piece = 0
@@ -166,7 +173,8 @@ priv const FRAMES: [str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦",
 
 priv fn View.counted_piece(mut v: View) needs { std.sys.Clock } {
     v.pieces += 1
-    if v.first_piece == 0 { v.first_piece = std.sys.Clock.wall().ns }
+    v.last_piece = std.sys.Clock.wall().ns
+    if v.first_piece == 0 { v.first_piece = v.last_piece }
 }
 
 /// Shows that something is going on. Call it often.
@@ -174,8 +182,11 @@ pub fn View.tick(mut v: View) needs { std.sys.Clock, std.sys.Stdio, std.sys.Tty,
     if v.until > 0 && std.sys.Clock.wall().ns > v.until { fail Failed { why: "no answer within the minutes given" } }
     // Once the answer is on its way, the line stays under it only to tell the
     // rate, and not in a window that writes the talk down.
-    if !v.screen || v.musing || v.spoke && (!v.rate_shown || !v.log.is_empty()) { return }
     let now = std.sys.Clock.wall().ns
+    // `display.requestStatusDelaySeconds` without a word, also after the first.
+    let quiet = if v.pieces > 0 { (now - v.last_piece) / 1_000_000_000 } else { 0 }
+    let stalled = v.pieces > 0 && quiet >= v.status_delay && v.status_delay > 0
+    if !v.screen || v.musing || v.spoke && !stalled && (!v.rate_shown || !v.log.is_empty()) { return }
     if now - v.drawn < if v.pace > 0 { v.pace } else { 1_000_000_000 } { return }
     v.drawn = now
     let frame: str = if v.pace > 0 { FRAMES[((now / v.pace) % 10).to_u64()].clone() } else { "·" }
@@ -183,7 +194,7 @@ pub fn View.tick(mut v: View) needs { std.sys.Clock, std.sys.Stdio, std.sys.Tty,
     let secs = (now - v.began) / 1_000_000_000
     let spent = if v.first_piece > 0 { (now - v.first_piece) / 1_000_000 } else { 0 }
     let rate: str = if v.rate_shown && v.pieces > 1 && spent >= 200 { " · ${v.pieces * 1_000 / spent.to_u64()} tok/s" } else { "" }
-    let waiting: str = if v.pieces == 0 && secs >= v.status_delay { " · no answer from the provider yet" } else { "" }
+    let waiting: str = if v.pieces == 0 && secs >= v.status_delay { " · no answer from the provider yet" } else if stalled { " · nothing from the provider for ${quiet}s" } else { "" }
     let head = "$frame ${secs}s$rate$waiting · Ctrl-C stops"
     let room = columns()
     let used = std.text.str_width(head) + 5
@@ -216,10 +227,33 @@ pub fn View.note_down(v: View, text: str) needs { std.sys.Fs } {
 
 priv fn View.wipe(mut v: View) needs { std.sys.Stdio, std.sys.Fs } fails { Failed } {
     if v.status { v.status = false; v.say("\r\u{1b}[2K")? }
-    if v.musing { v.musing = false; v.say("$OFF\n")? }
+    // Marks that were not the start of a code block after all.
+    if v.musing { if !v.coded { for _ in 0..v.ticks { v.say("`")? } }; v.ticks = 0; v.musing = false; v.say("$OFF\n")? }
 }
 
-pub fn View.think(mut v: View, text: str) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } fails { Failed } {
+/// What is left of a piece of thought without its code blocks, which `…`
+/// stands for. The marks may come in several pieces.
+priv fn View.prose_of(mut v: View, piece: str) -> str {
+    let out: str = ""
+    let from: u64 = 0
+    for k in 0..piece.len() {
+        if piece.byte(k) == 96 {
+            if v.ticks == 0 && !v.coded { out.push(piece[from..k]) }
+            v.ticks += 1
+            if v.ticks == 3 { v.ticks = 0; v.coded = !v.coded; if v.coded { out.push("…") } }
+            from = k + 1
+        } else if v.ticks > 0 {
+            if !v.coded { for _ in 0..v.ticks { out.push("`") } }
+            v.ticks = 0
+            from = k
+        }
+    }
+    if !v.coded && v.ticks == 0 { out.push(piece[from..piece.len()]) }
+    out
+}
+
+pub fn View.think(mut v: View, piece: str) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } fails { Failed } {
+    let text = if v.prose { v.prose_of(piece) } else { piece.clone() }
     if !text.is_empty() { v.counted_piece() }
     if v.reads_thoughts { v.all_said.push(text) }
     if !text.is_empty() { v.tells(Fed { kind: "thought", text: text.clone() }) }

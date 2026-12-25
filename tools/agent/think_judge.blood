@@ -18,16 +18,17 @@ priv fn Mind.verdict(m: Mind, rules: str, task: str, seconds: u64) -> Option<Wei
 
 /// What the judge model says, or nothing where there is none or it fails.
 priv fn Mind.judge_said(m: Mind, rules: str, task: str, seconds: u64) -> Option<str> needs { Machine } {
-    let .Ok(models) = try own_part("models") else { return .None }
-    if dig(models, ["judge"]) is .Null { return .None }
     let how = m.how.clone()
     how.retry.on = false
-    let judge = Mind { model: "judge", others: [], watch: [], editor: "", extra: "", how, think: "", ..m.clone() }
     let ask: Vec<str> = ["{\"role\":\"system\",\"content\":${std.json.encode(rules)}}", "{\"role\":\"user\",\"content\":${std.json.encode(clip(task, 8_000))}}"]
     // It fails open: a judge that cannot answer changes nothing.
-    let .Ok(answer) = try judge.post(ask, "", seconds) else { return .None }
-    judge.pay(answer.usage)
-    .Some(answer.said.clone())
+    for named in start_judges(".") {
+        let judge = Mind { model: named.clone(), others: [], watch: [], editor: "", extra: "", how: how.clone(), think: "", ..m.clone() }
+        let .Ok(answer) = try judge.post(ask, "", seconds) else { continue }
+        judge.pay(answer.usage)
+        return .Some(answer.said.clone())
+    }
+    .None
 }
 
 @derive(std.Json)

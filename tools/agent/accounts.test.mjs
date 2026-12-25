@@ -125,3 +125,26 @@ test("bench --account on a used-up key says no other was tried", async (t) => {
   );
   assert.ok(g.asked.every((a) => a.auth === "Bearer k-a"));
 });
+
+test("task.agent_account_pools holds a helper to its stored accounts", async (t) => {
+  const step = (body) => {
+    const rounds = body.messages.filter((m) => m.role === "assistant").length;
+    if (!body.messages[1].content.startsWith("go")) return { say: "found it" };
+    if (rounds === 1) return { calls: [["wait", {}]] };
+    if (rounds > 1) return { say: "All done." };
+    const task = { context: "Count.", tasks: [{ name: "Look", agent: "scout", task: "two" }] };
+    return { calls: [["task", task]] };
+  };
+  const g = await held(t, Array(8).fill(step));
+  const file = join(g.env.AGENT_CONFIG, "config.json");
+  const config = JSON.parse(readFileSync(file, "utf8"));
+  config.task = { agent_account_pools: { scout: { p: ["b"] } } };
+  writeFileSync(file, JSON.stringify(config));
+  const words = ["chat", "--fleeting", "--helpers", "2", "--model", "p/m", "--say", "go", g.src];
+  const chat = run(BIN, words, { env: g.env });
+  chat.child.stdin.end();
+  await chat;
+  const helpers = g.asked.filter((a) => !a.body.messages[1].content.startsWith("go"));
+  assert.ok(helpers.length > 0);
+  assert.deepEqual([...new Set(helpers.map((a) => a.auth))], ["Bearer k-b"]);
+});

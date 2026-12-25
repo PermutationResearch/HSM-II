@@ -257,6 +257,7 @@ pub fn Talk.shell(t: Talk, command: str, v: View) needs { Machine, std.sys.Stdio
 /// line, to be read before it is sent. With `chat.dictate` a program of the
 /// person's own does all of it, and prints what it heard.
 pub fn Talk.dictate(mut t: Talk, v: View) needs { Machine, std.sys.Stdio } fails { Failed } {
+    if !t.set.on_or("stt", "enabled", true) { fail Failed { why: "dictation is off: stt.enabled" } }
     let run = t.set.word("", "chat", "dictate", "")
     if run.is_empty() {
         if !v.screen { fail Failed { why: "speech is written into the line of a terminal; there is none here" } }

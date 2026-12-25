@@ -1,0 +1,155 @@
+namespace agent
+
+// Smaller things of how the talk goes: prompt templates by model, tool
+// descriptions in the prompt, rules of our own and judged ones, `/btw` for what
+// is typed during work, and keeping side work at the chat's provider.
+
+/// `systemPromptTemplates`: the file of the first entry whose key is part of
+/// the model's name, in place of our words.
+pub fn template_for(set: Settings, k: Knows, model: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    let all = set.value("", "systemPromptTemplates") ?? return ""
+    for part in names_in(all) {
+        if !model.contains(part) { continue }
+        let named = text_at(all, part)
+        let path = if named.starts_with("~/") { std.path.join(std.sys.Env.var("HOME") ?? "/", named[2..named.len()].clone()) } else if named.starts_with("/") { named } else { std.path.join(k.root, named) }
+        if file_text(path) is .Some(text) { return text.clone() }
+    }
+    ""
+}
+
+/// A schema without the words that describe it.
+priv fn undescribed(v: std.json.Value) -> str {
+    match v {
+        .Object { .. } => {
+            let out: Vec<str> = []
+            for n in names_in(v) {
+                let x = dig(v, [n.clone()])
+                // A property may be called `description`; its text is a string.
+                if n == "description" && x.as_str() is .Some(_) { continue }
+                out.push("${std.json.encode(n)}:${undescribed(x)}")
+            }
+            "{${std.text.join(out, ",")}}"
+        },
+        .List { .. } => "[${std.text.join([undescribed(x) for x in parts_of(v)], ",")}]",
+        _ => v.encode(),
+    }
+}
+
+/// `inlineToolDescriptors`: the descriptions go into the system prompt, once,
+/// and the offered schemas go without them. auto does so for Gemini.
+pub fn Mind.inlined(m: Mind, mut messages: Vec<str>, tools: str) -> (Vec<str>, str) needs { Machine } {
+    let word = knob_word("", "chat", "inline_tool_descriptors", "off")
+    let on = word == "on" || word == "auto" && m.model.contains("gemini")
+    let out: Vec<str> = [x.clone() for x in messages]
+    if !on || tools.is_empty() { return (out, tools.clone()) }
+    let told: str = "\n\nWhat the tools do:"
+    for t in parts_of(std.json.Value.parse("[$tools]") ?? std.json.Value.Null) {
+        let f = dig(t, ["function"])
+        told.push("\n\n## ${text_at(f, "name")}\n${text_at(f, "description")}")
+        let takes = dig(f, ["parameters", "properties"])
+        for n in names_in(takes) { let what = text_at(dig(takes, [n.clone()]), "description"); if !what.is_empty() { told.push("\n- $n: $what") } }
+    }
+    let head = std.json.Value.parse(out[0]) ?? return (out, tools.clone())
+    out[0] = "{\"role\":\"system\",\"content\":${std.json.encode("${text_at(head, "content")}$told")}}"
+    let bare: Vec<str> = [undescribed(t) for t in parts_of(std.json.Value.parse("[$tools]") ?? std.json.Value.Null)]
+    (out, std.text.join(bare, ","))
+}
+
+/// `ttsr.builtinRules`: rules that come with the program.
+pub fn shipped_rules() -> Vec<Watch> {
+    [
+        Watch { name: "skipped-test", when: "(\\.skip\\(|#\\[ignore\\]|@pytest\\.mark\\.skip|xit\\()", say: "Do not skip or disable a test to make it pass; fix the cause." },
+        Watch { name: "no-verify", when: "git [^\\n\"]*--no-verify", say: "Do not skip the hooks of a commit or a push." },
+        Watch { name: "stub", when: "(TODO: implement|not implemented yet|unimplemented!\\(\\))", say: "Finish what you start: no stubs in place of the work." },
+    ]
+}
+
+/// `ttsr.judge`: the rules with a `question` are put to the judge about what
+/// was answered and called; the first it says yes to.
+pub fn Mind.judged_rule(m: Mind, root: str, text: str) -> Option<u64> needs { Machine } {
+    let set = try settings(root, "")
+    let .Ok(s) = set else { return .None }
+    let how = s.word("", "ttsr", "judge", "auto")
+    let role = s.role("judge")
+    if how == "off" || how == "auto" && role.is_empty() { return .None }
+    let asked: Vec<u64> = [k for k in 0..m.watch.len() if m.watch[k].when.starts_with("?")]
+    if asked.is_empty() { return .None }
+    let model = if !role.is_empty() { role } else if !s.role("smol").is_empty() { s.role("smol") } else { m.model.clone() }
+    for k in asked {
+        let a = try aside("judge", root, .Local, model, m.url, m.me)
+        let .Ok(judge) = move a else { return .None }
+        let q = "${m.watch[k].when[1..m.watch[k].when.len()]}\nAnswer yes or no.\n\n<output>\n${clip(text, 8_000)}\n</output>"
+        let got = try judge.mind.post(["{\"role\":\"user\",\"content\":${std.json.encode(q)}}"], "", 30)
+        judge.end()
+        let _ = try std.sys.Fs.remove_tree(judge.mind.desk)
+        if got is .Ok(x) && std.text.lower(std.text.trim(x.said)).starts_with("yes") { return .Some(k) }
+    }
+    .None
+}
+
+/// `steeringTarget: aside`: what is typed during work is answered at once,
+/// beside the talk, in one side talk of its own; only what must be acted on
+/// goes to the work, which this gives back.
+pub fn Mind.answered_beside(m: Mind, messages: [str], mut sides: Vec<str>, line: str, mut v: View) -> str needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    let earlier = if sides.is_empty() { "" } else { "\n\nAsked beside before:\n${std.text.join(sides, "\n")}" }
+    let said = m.aside_answer(messages, "A question or remark beside the work, typed while you were at it. Answer it at once, briefly, from what you know.$earlier\n\nNow: $line$BTW_STEER", mut v)?
+    let (shown, steer) = steer_of(said)
+    sides.push("- $line\n  ${one_line(shown, 400)}")
+    v.rest()?
+    v.say("${DIM}beside:$OFF ${plain(shown)}\n")?
+    steer
+}
+
+/// `features.unexpected_stop_detection: smart` asks a small model whether an
+/// answer in words stopped before the work was done.
+pub fn Mind.cut_short(m: Mind, root: str, said: str) -> bool needs { Machine } {
+    let set = try settings(root, "")
+    let .Ok(s) = set else { return false }
+    let smol = s.role("smol")
+    let a = try aside("stop", root, .Local, if smol.is_empty() { m.model.clone() } else { smol }, m.url, m.me)
+    let .Ok(judge) = move a else { return false }
+    let q = "A coding agent ended its turn with the message below. Did it stop before doing what it says it will do, with no question to the person? Answer yes or no.\n\n<message>\n${clip(said, 4_000)}\n</message>"
+    let got = try judge.mind.post(["{\"role\":\"user\",\"content\":${std.json.encode(q)}}"], "", 20)
+    judge.end()
+    let _ = try std.sys.Fs.remove_tree(judge.mind.desk)
+    match got { .Ok(x) => std.text.lower(std.text.trim(x.said)).starts_with("yes"), .Err(_) => false }
+}
+
+/// `judge()` of an `eval` cell: typed questions about one state, answered by
+/// the model of the `judge` role, else the chat's.
+pub fn Shop.cell_judge(s: Shop, asked: std.json.Value) -> str needs { Machine } fails { Failed } {
+    let w = worker_of(s.root, s.helpers)
+    let role = settings(s.root, "")?.role("judge")
+    if !role.is_empty() { w.model = role }
+    let said = w.asked(s.root, "You judge a state by each question. Answer with one JSON object and nothing else, keyed by question id: {\"bool\": probability} for a bool question, {\"choice\": label} for a choice, {\"score\": number} for a score.", std.json.encode(asked))?
+    let from = std.text.find(said, "{") ?? said.len()
+    let to = std.text.rfind(said, "}") ?? 0
+    if to < from || (std.json.Value.parse(said[from..to + 1].clone()) ?? std.json.Value.Null) is .Null { fail Failed { why: "the judge did not answer in JSON: ${one_line(said, 200)}" } }
+    said[from..to + 1].clone()
+}
+
+/// `models.offline` and `models.noJudge` keep side work at the provider of the
+/// chat's model: `named`, or the chat's own where it would go elsewhere.
+pub fn kept_home(root: str, key: str, chat: str, named: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    let set = try settings(root, "")
+    let .Ok(s) = set else { return named.clone() }
+    if !s.yes("models", "offline") && !(key == "no_judge" && s.yes("models", "no_judge")) { return named.clone() }
+    if !named.contains("/") || std.text.split(named, "/")[0] == std.text.split(chat, "/")[0] { named.clone() } else { chat.clone() }
+}
+
+/// Whether the command of `/loop --while` or `--until` lets it go on.
+/// `loop.conditionTimeoutMs` ends one that hangs, and the loop with it.
+pub fn Talk.loop_goes_on(mut t: Talk, mut v: View) -> bool needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    if t.loop_check.is_empty() { return true }
+    let ms = t.set.number(-1.0, "loop", "condition_timeout_ms", 30_000.0)
+    let seconds: u64 = if ms <= 0.0 { LONGEST } else { std.num.max((ms.to_u64() + 999) / 1_000, 1) }
+    let ran = try t.shop.run(["/bin/bash", "-c", t.loop_check.clone()], seconds)
+    let why: str = match ran {
+        .Ok(r) => if !r.note.is_empty() { "the condition did not end: ${r.note}" } else if (r.code == 0) != t.loop_until { return true } else { "the condition is met" },
+        .Err(e) => e.why.clone(),
+    }
+    v.say("${DIM}/loop ends: ${plain(one_line(why, 200))}$OFF\n")?
+    false
+}
+
+pub const SCRATCHPAD: str = r#",{"type":"function","function":{"name":"scratchpad","description":"Think here before you answer or act: what is asked, what you know, what could go wrong. Nobody reads it.","parameters":{"type":"object","properties":{"thoughts":{"type":"string"}},"required":["thoughts"]}}}"#

@@ -90,8 +90,12 @@ priv fn start_strip(folder: str, apply: bool) -> bool needs { Machine } fails { 
 }
 
 /// The program that has the file system keep a folder compressed, which reading
-/// does not notice. The Mac's `ditto`; elsewhere, one of that name in `PATH`.
-priv fn start_packer() -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } { std.sys.which("ditto", .AllowScripts) }
+/// does not notice: the Mac's `ditto`, at its own address so that nothing in
+/// `PATH` takes its place. `AGENT_DITTO` names another; a project cannot set it.
+priv fn start_packer() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var("AGENT_DITTO") is .Some(own) && !own.is_empty() { return .Some(own.clone()) }
+    if std.sys.Fs.exists("/usr/bin/ditto") ?? false { .Some("/usr/bin/ditto") } else { .None }
+}
 
 priv fn start_compress(program: str, folder: str) needs { Machine } fails { Failed, std.sys.IoError } {
     let new = "$folder.packed"

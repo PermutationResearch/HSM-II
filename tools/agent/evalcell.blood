@@ -58,10 +58,10 @@ def env(key=None,value=None):
     if value is not None: os.environ[key]=value
     return os.environ.get(key)
 def agent(prompt,**kw): return _host('task',{'tasks':[dict(kw,task=prompt)],'wait':True})
-def completion(prompt,model=None,system=None,schema=None):
+async def completion(prompt,model=None,system=None,schema=None):
     r=_host('completion',{'prompt':prompt,'model':model,'system':system,'schema':schema})
     return r if schema is None else json.loads(r)
-def judge(state,questions): return json.loads(_host('judge',{'state':state,'questions':questions}))
+async def judge(state,questions): return json.loads(_host('judge',{'state':state,'questions':questions}))
 _POOL={'most':1,'fresh':False,'made':0}
 class _Pool:
     def __init__(self,agent,name,context,model,fresh,tools):
@@ -101,7 +101,10 @@ while True:
     END[0]=c['end']
     _DEFINES=c['defines']
     _POOL['most'],_POOL['fresh']=c['most'],c['fresh']
-    for n in c.get('servers',[]): g[n]=_Tool(n+'__')
+    for n in c.get('servers',[]):
+        s,_,p=n.partition('.')
+        if p: setattr(g[s],p,_Tool(s+'__'+p+'_'))
+        else: g[s]=_Tool(s+'__')
     try:
         name=c.get('file') or 'cell'
         if c.get('file'):

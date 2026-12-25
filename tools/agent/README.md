@@ -165,6 +165,25 @@ Parts of `config.json`, with what is done when they are unset.
 | `chat`                          | `personality`, `model_in_prompt`, `workspace_tree`, `skillful`, `thinking_budgets`, `omit_thinking`; thoughts are shown unless `hide_thinking`        |
 | `todo`, `plan`, `goal`, `ttsr`  | `enabled: false` turns each off; `plan.default_on_startup` begins in plan mode                                                                        |
 
+- `chat.thinking_titles`, `thinking_progress_updates` ask Claude for them;
+  `prose_only_thinking` leaves code blocks out of shown thoughts and
+  `expand_thinking: false` folds them on the full screen; `external_thinking`
+  turns the server's reasoning off and gives the model a scratchpad tool.
+- `chat.follow_up_mode: all` asks what was typed during an answer as one;
+  `interrupt_mode: immediate` leaves the calls not yet begun when a message
+  arrives; `steering_target: aside` has a side question turn it into a steer.
+- `chat.system_prompt_templates`, `inline_tool_descriptors` (`off`, `on`,
+  `auto` for Gemini).
+- `/loop [N] [--while 'CMD' | --until 'CMD'] QUESTION` goes on as the command
+  says (`loop.condition_timeout_ms`, 30 s). `goal.status_in_footer` and
+  `goal.continuation_modes` (`interactive`, `rpc`).
+- `retry.fallback_chains` keys are a model, `provider/model`, a role name of
+  `models`, `provider/*` or `default`.
+- `features.unexpected_stop_detection`: `on` goes on after an empty answer;
+  `smart` also asks the small model whether an answer in words stopped short.
+- `ttsr.judge` and `ttsr.builtin_rules` add rules a small model judges and rules
+  of our own. `models.offline` and `models.no_judge` keep side work at home.
+
 ### Where the defaults differ from omp's
 
 Summing up does not draw pictures (`snapcompact`) unless `method_order` names it
@@ -234,15 +253,15 @@ can use them.
 
 ### Summing up (`compaction`)
 
-| Key                               | What it does                                                                                                                                                    |
-| --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `method_order`                    | A method that fails or is refused leaves the talk whole, and the next one tries. `/context` names what made the last summary                                    |
-| `remote_streaming_v2_enabled`     | OpenAI is first asked in the stream, keeping what was asked up to `v2_retained_message_budget` (on)                                                             |
-| `handoff_timeout_seconds`         | How long `handoff` may take (0: no limit)                                                                                                                       |
-| `async_enabled`                   | The maker's summary is asked for at 80% of the threshold, and may go unused; a paid request (off)                                                               |
-| `auto_continue`                   | After an answer that outgrew the room, sums up and tells the model to go on; paid requests (off)                                                                |
-| `experimental_context_management` | No summary: a new window keeps the notes, the latest request and the last steps; `new_context` asks for one, and `history://current/full` has all that was said |
-| `method_order: snapcompact`       | No model is asked: the older talk is drawn onto pictures (ASCII only). `/compact snapcompact`; `snapcompact.shape`, `tool_results`, `system_prompt`             |
+| Key                               | What it does                                                                                                                                                                                                 |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `method_order`                    | A method that fails or is refused leaves the talk whole, and the next one tries. `/context` names what made the last summary                                                                                 |
+| `remote_streaming_v2_enabled`     | OpenAI is first asked in the stream, keeping what was asked up to `v2_retained_message_budget` (on)                                                                                                          |
+| `handoff_timeout_seconds`         | How long `handoff` may take (0: no limit)                                                                                                                                                                    |
+| `async_enabled`                   | The maker's summary is asked for at 80% of the threshold, and may go unused; a paid request (off)                                                                                                            |
+| `auto_continue`                   | After an answer that outgrew the room, sums up and tells the model to go on; paid requests (off)                                                                                                             |
+| `experimental_context_management` | No summary: a new window keeps the notes, the latest request and the last steps; `new_context` asks for one, and `history://current/full` has all that was said                                              |
+| `method_order: snapcompact`       | No model is asked: the older talk is drawn onto pictures (ASCII; other letters need `snapcompact.font`, a Unifont `.hex` file). `/compact snapcompact`; `snapcompact.shape`, `tool_results`, `system_prompt` |
 
 What the model or the maker takes to sum up counts in the chat's cost and
 against `--budget`. `retry.first_event_seconds` also bounds the maker's summary,
@@ -496,8 +515,7 @@ The tools have the settings of omp, under its names, such as
   them as `cell__NAME`; they run in the cell's kernel, not in the helper.
 - In a cell, `completion(prompt, model, system, schema)` asks a model once,
   with no tools: `model` is `smol`, `default` or `slow`; with a JSON `schema`
-  the answer comes as data. `judge(state, questions)` answers questions by id
-  of type `bool`, `choice` or `score` with `models.judge`, or the chat's model.
+  the answer comes as data.
 - `shellCommandPrefix` (yours only): put before each command of the model as it
   runs, such as `time`; approval sees the command without it.
 - `lsp.projectConfig` (on): the project's own `lsp.json`, those of its
@@ -709,8 +727,8 @@ Only that one renews a sign-in, and the word that renews it never leaves it:
 
     agent broker serve [--bind 127.0.0.1:8765] [--trust-proxy-headers]
     agent broker token [--regenerate]
-    agent broker login PROVIDER|URL [ACCOUNT] [--via user@host]
-    agent broker logout PROVIDER [ACCOUNT]
+    agent broker login [PROVIDER|URL] [ACCOUNT] [--via user@host]
+    agent broker logout [PROVIDER] [ACCOUNT]     # with no provider, pick by number
     agent broker list
     agent broker import FILE|FOLDER  keys in JSON
     agent broker migrate --from-local [--include-oauth] [--include-env] [--dry-run]
@@ -775,6 +793,8 @@ is kept. Known secrets are taken out first, but not every secret can be known.
 - `/memory find WORDS`, `stats`, `diagnose`, `queue`, `sync` and `clear` work with all
   kinds; `/memory models` lists Hindsight's mental models.
 - `memory://ID` and `memory://root/MEMORY.md` can be read like files.
+- `bank.llm_mode: none` asks no model about what a bank keeps; `bank.debug`
+  writes every embedding failure to `bank.log`.
 
 ### Help with writing
 
@@ -1284,7 +1304,10 @@ cannot set any of these.
 
 A confirm or prompt stays open until the model answers it. `run` runs a script
 that drives the tab with the same actions; it has `page` with puppeteer's common
-names (not `setRequestInterception`: use `route`) and `tab.frame(selector)`. Settings that last from call to call
+names (not `setRequestInterception`: use `route`) and `tab.frame(selector)`. With
+`act.enabled` on and a judge named as `models.judge`, the browser also has `act`
+(say what you mean, such as the save button) and `expect` (a claim to check), and
+the desktop `act_on` and `expect`. Settings that last from call to call
 (screen and device emulation, user agent, init scripts, routes, allowed hosts,
 the request log and HAR, console, downloads, traces and recordings) are held by
 the program that runs beside the browser. In a browser you started yourself they
@@ -1847,7 +1870,14 @@ writes the helper kinds out to change (`--user`, `--project`, `--dir`, `-f`,
 rights. Of omp's start flags, `-p`, `--goal`, `--allow-home`, `--plugin-dir`,
 `--agent-name` (rules may name `agents:`), `--prewalk`, `--no-pty`,
 `--provider-session-id` and `--from-claude` are taken too; a chat started in your
-home folder goes to an empty one unless `--allow-home` is given.
+home folder goes to an empty one unless `--allow-home` is given. All the flags
+that are read before the list of commands are one table, `start_table.blood`,
+from which the reading, `--help` and the completions are made: a new one is one
+line there.
+
+A program that runs a session on another's behalf gives `--task-depth N` (the
+session counts as a helper N levels down, so fewer are left below it) and
+`--parent-task-prefix NAME` (its helpers' names begin so).
 
 `agent secrets add NAME` keeps a value (`--stdin` for a pipe) for chats to use as
 `@s:NAME`; `list`, `rm` and `rename` manage them. See `secrets.enabled` above.
@@ -1864,7 +1894,7 @@ helpers, `-m` the model, or say what to fix).
     agent find QUERY [FOLDER] [-k WORD] [--json]
     agent render [CHAT]
     agent clip [FILE] [-t TITLE] [-d TEXT] [--server URL]
-    agent dry-balance [MODEL] [--count N] [--json]
+    agent dry-balance [MODEL] [--count N] [--json] [--bench] [--concurrency N]
 
 `compress` asks a model to rewrite a file densely and then what the draft lost;
 a draft that still lacks something replaces nothing. `render` is `sessions show`
@@ -1878,6 +1908,13 @@ with the address, and only until the relay ends. Nothing goes to omp's service.
 
 Chats are spread over a provider's stored accounts: each chat begins on one and
 passes to the next when it is used up. `dry-balance` shows that spread.
+
+`dry-balance --bench` sends one short request on each key, `--concurrency` of
+them at once, and says which answered and how fast; the server may bill it.
+`models`, `usage` and `dry-balance` take `--config FILE` as a chat does.
+`models` and `usage` also take `-e FILE` and `--no-extensions`, so that a
+provider an extension registers is listed, and `models --kind chat|all` (the
+servers we ask name no other kind).
 
 ## Pictures
 
