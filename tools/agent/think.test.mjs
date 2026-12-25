@@ -7,6 +7,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { once } from "node:events";
+import zlib from "node:zlib";
 import { basename, dirname, join } from "node:path";
 import test from "node:test";
 import { lab, typing } from "./chat-bench.mjs";
@@ -1892,4 +1893,91 @@ test("task.worker_threads is taken and changes nothing", async (t) => {
   const r = await l.pipe("a\n");
   assert.equal(r.code, 0, r.err);
   assert.match(r.out, /worker_threads changes nothing/);
+});
+
+/// The pictures in a request, checked to be sound PNG files.
+function pictured(body) {
+  const out = [];
+  for (const m of body.messages)
+    for (const part of Array.isArray(m.content) ? m.content : []) {
+      if (part.type !== "image_url") continue;
+      const png = Buffer.from(part.image_url.url.split(",")[1], "base64");
+      assert.equal(png.subarray(1, 4).toString(), "PNG");
+      let at = 8;
+      let data;
+      let size;
+      while (at < png.length) {
+        const n = png.readUInt32BE(at);
+        const kind = png.subarray(at + 4, at + 8).toString();
+        assert.equal(
+          png.readUInt32BE(at + 8 + n),
+          zlib.crc32(png.subarray(at + 4, at + 8 + n)),
+          kind,
+        );
+        if (kind === "IHDR") size = [png.readUInt32BE(at + 8), png.readUInt32BE(at + 12)];
+        if (kind === "IDAT") data = zlib.inflateSync(png.subarray(at + 8, at + 8 + n));
+        at += n + 12;
+      }
+      assert.equal(data.length, size[1] * (Math.ceil(size[0] / 4) + 1));
+      // Something is written on it.
+      assert.ok(data.some((b) => b !== 255 && b !== 0));
+      out.push({ size, data });
+    }
+  return out;
+}
+
+test("snapcompact draws the older talk onto pictures, and asks no model", async (t) => {
+  const word = Array.from({ length: 2000 }, (_, k) =>
+    [...String(k)].map((d) => "abcdefghij"[d]).join(""),
+  ).join(" lorem ");
+  const compaction = { keep_recent_tokens: 1, method_order: ["snapcompact", "soft"] };
+  const l = await set(t, { compaction }, [
+    { say: `first answer ${word}` },
+    { say: "second answer" },
+    { say: "third" },
+    { say: "fourth" },
+  ]);
+  const r = await l.pipe("one\ntwo\n/compact\nthree\n/context\n/compact snapcompact\nfour\n");
+  assert.match(r.out, /summed up by snapcompact \(2 pictures\)/, r.out.slice(-1500));
+  assert.equal(l.asked.length, 4, r.out);
+  const after = l.asked[2].body;
+  const [picture] = pictured(after);
+  assert.equal(pictured(after).length, 2);
+  assert.equal(picture.size[0], 1092);
+  const lead = after.messages[1].content[0].text;
+  assert.match(lead, /archived below/);
+  assert.match(lead, /What the person asked[^]*- one/);
+  // The long answer is in the picture and no longer in words.
+  assert.ok(JSON.stringify(after.messages).split("lorem").length < 40);
+  // A second archive is drawn from the first's text, not from its pictures.
+  assert.match(l.asked[3].body.messages[1].content[0].text, /- one[^]*- two/);
+});
+
+test("snapcompact gives way where the model or the font cannot serve", async (t) => {
+  for (const [more, talk] of [
+    [{ chat: { pictures: false } }, "one"],
+    [{}, "écrit"],
+  ]) {
+    const l = await set(
+      t,
+      { compaction: { keep_recent_tokens: 1, method_order: ["snapcompact", "soft"] }, ...more },
+      [{ say: "a" }, { say: "b" }, { say: "the summary" }],
+    );
+    const r = await l.pipe(`${talk}\ntwo\n/compact\n`);
+    assert.match(r.out, /summed up by soft/, r.out);
+    assert.equal(l.asked.length, 3);
+  }
+});
+
+test("snapcompact.tool_results and system_prompt draw what they name", async (t) => {
+  const l = await set(t, { snapcompact: { tool_results: true, system_prompt: "all" } }, [
+    { calls: [["bash", { command: "seq 1 4000" }]] },
+    { say: "done" },
+  ]);
+  await l.pipe("run it\n", "--approve", "never");
+  const [first, second] = l.asked.map((a) => a.body);
+  assert.match(first.messages[0].content, /are in the pictures of the first message/);
+  assert.ok(pictured(first).length >= 1);
+  assert.match(second.messages.find((m) => m.role === "tool").content, /drawn in the picture/);
+  assert.ok(pictured(second).length >= 2);
 });

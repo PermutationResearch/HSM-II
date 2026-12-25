@@ -87,6 +87,42 @@ pub fn Line.large_paste(mut l: Line, pasted: str) -> bool {
     true
 }
 
+/// A pasted key is held back until it has a name. True if it was held.
+pub fn Line.secret_paste(mut l: Line, pasted: str) -> bool {
+    let word = std.text.trim(pasted)
+    if !l.veils || word.is_empty() || key_spans(word, true).is_empty() { return false }
+    if !word.starts_with("-----BEGIN ") && (word.contains(" ") || word.contains("\n")) { return false }
+    l.secret = word.clone()
+    l.secret_name = ""
+    l.note = "this looks like a secret: Enter keeps it hidden for this chat · type a name and Enter to save it · Esc pastes it as text"
+    true
+}
+
+/// A key typed while a secret waits.
+pub fn Line.choose_secret(mut l: Line, key: str) {
+    if key == "\u{1b}" {
+        l.keep(l.text, l.at)
+        l.insert(l.secret)
+    } else if key == "\r" {
+        let name = l.secret_name.clone()
+        if name.is_empty() { l.locks += 1; name = "lock-${l.locks}" }
+        l.secrets_named.push((name.clone(), l.secret.clone()))
+        l.keep(l.text, l.at)
+        l.insert("@s:$name")
+    } else {
+        if key == "\u{7f}" || key == "\u{8}" {
+            if !l.secret_name.is_empty() { l.secret_name = l.secret_name[0..l.secret_name.len() - 1].clone() }
+        } else if key.len() == 1 && secret_name_byte(key.byte(0)) && l.secret_name.len() < 40 { l.secret_name.push(key) }
+        l.note = "save as @s:${l.secret_name} · Enter saves · Esc pastes it as text"
+        return
+    }
+    l.secret = ""
+    l.secret_name = ""
+    l.note = ""
+}
+
+pub fn secret_name_byte(b: u8) -> bool { b >= 48 && b <= 57 || b >= 65 && b <= 90 || b >= 97 && b <= 122 || b == 45 || b == 95 }
+
 /// The answer to the offer. Returns whether the key was used up by it.
 pub fn Line.choose_paste(mut l: Line, key: str) -> bool {
     let pasted = l.offered.clone()

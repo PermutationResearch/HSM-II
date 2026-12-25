@@ -482,3 +482,40 @@ test("status and check", async (t) => {
   );
   assert.ok(!stdout.includes("secret-"));
 });
+
+test("a role takes its model and then its chain, and any refusal moves on", async (t) => {
+  const no = { status: 404, body: '{"error":{"message":"not that"}}' };
+  const g = await gate(t, [no, { say: "Third." }, no], {
+    config: {
+      modelRoles: { smol: "anthropic/m1" },
+      retry: { fallback_chains: { smol: ["responses/m1"], "chat/m1": [] } },
+    },
+  });
+  const body = { messages: [{ role: "user", content: "hi" }], max_tokens: 9 };
+  const r = await g.ask("/v1/messages", { model: "@smol", ...body });
+  assert.equal(r.json.content[0].text, "Third.", r.text);
+  assert.deepEqual(
+    g.asked.map((q) => q.api),
+    ["anthropic", "responses"],
+  );
+  const alone = await g.ask("/v1/messages", { model: "chat/m1", ...body });
+  assert.equal(alone.status, 404);
+  assert.equal(g.asked.length, 3);
+  const rows = (await g.ask("/v1/models")).json.data;
+  const row = rows.find((m) => m.id === "anthropic/m1");
+  assert.deepEqual(
+    [row.api, row.display_name, row.input_modalities],
+    ["anthropic-messages", "m1", ["text", "image"]],
+  );
+});
+
+test("systemone goes to the server of its model, under both names", async (t) => {
+  const answer = { raw: '{"verdict":"yes"}', kind: "application/json" };
+  const g = await gate(t, [answer, answer]);
+  for (const path of ["/v1/systemone", "/alpha/decisions"]) {
+    const r = await g.ask(path, { model: "chat/judge", state: "s" });
+    assert.equal(r.json?.verdict, "yes", r.text);
+    assert.equal(g.asked.at(-1).url, "/v1/systemone");
+    assert.equal(g.asked.at(-1).body.model, "judge");
+  }
+});

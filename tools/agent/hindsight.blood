@@ -34,7 +34,9 @@ priv fn hind_project(root: str) -> str needs { std.sys.Fs, std.sys.Env } {
 
 priv fn hind_bank(root: str) -> str needs { std.sys.Fs, std.sys.Env } {
     let base = hind_word(root, "BANK_ID", "bank", "agent")
-    if hind_scope(root) == "project" { "$base-${hind_project(root)}" } else { base }
+    let bank = if hind_scope(root) == "project" { "$base-${hind_project(root)}" } else { base }
+    let prefix = hind_word(root, "BANK_ID_PREFIX", "bank_prefix", "")
+    if prefix.is_empty() { bank } else { "$prefix-$bank" }
 }
 priv fn hind_tags(root: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } { if hind_scope(root) == "both" { ["project:${hind_project(root)}"] } else { [] } }
 
@@ -49,6 +51,10 @@ priv fn in_address(name: str) -> str {
 }
 
 priv fn hind_ask(root: str, method: str, path: str, body: str, ms: u64) -> std.json.Value needs { Machine } fails { Failed } {
+    // `hindsight.debug` writes down each request, never its token or body.
+    if (std.sys.Env.var("HINDSIGHT_DEBUG") ?? "") == "true" || (settings(root, "")?.yes("hindsight", "debug")) {
+        append(std.path.join(memory_state(), "hindsight.log"), "$method $path\n")?
+    }
     let token = hind_token(root)
     if token.contains("\"") || token.contains("\n") || token.contains("\\") { fail Failed { why: "the token of the Hindsight server has signs that no token has" } }
     far_json("${hind_server(root)}/v1/default/banks/${in_address(hind_bank(root))}$path", method, body, if token.is_empty() { "" } else { "header = \"Authorization: Bearer $token\"\n" }, std.num.max((ms + 999) / 1_000, 1))?
@@ -137,9 +143,14 @@ pub fn hind_retain(root: str, items: [Kept1], chat: str, me: str) -> str needs {
 priv fn hind_ready(root: str) needs { Machine } fails { Failed } {
     let mark = "${hind_out(root)}.made"
     let mission = hind_word(root, "BANK_MISSION", "mission", "")
-    if file_text(mark) is .Some(m) && m == mission { return }
-    let _ = hind_ask(root, "PUT", "", if mission.is_empty() { "{}" } else { "{\"mission\":${std.json.encode(mission)}}" }, hind_number(root, "REQUEST_TIMEOUT_MS", "request_ms", 30_000))?
-    let _ = try std.sys.Fs.write_atomic(mark, mission)
+    let keeping = hind_word(root, "RETAIN_MISSION", "retain_mission", "")
+    let said: Vec<str> = []
+    if !mission.is_empty() { said.push("\"mission\":${std.json.encode(mission)}") }
+    if !keeping.is_empty() { said.push("\"retain_mission\":${std.json.encode(keeping)}") }
+    let body: str = "{${std.text.join(said, ",")}}"
+    if file_text(mark) is .Some(m) && m == body { return }
+    let _ = hind_ask(root, "PUT", "", body, hind_number(root, "REQUEST_TIMEOUT_MS", "request_ms", 30_000))?
+    let _ = try std.sys.Fs.write_atomic(mark, body)
 }
 
 /// Sends what waits, sixteen at a time and each set of tags by itself. What the
@@ -197,7 +208,7 @@ pub fn hind_hears(name: str, root: str) needs { Machine } fails { Failed } {
     for t in settings(root, "")?.list("hindsight", "chat_tags") { if !tags.contains(t) { tags.push(t.clone()) } }
     hind_ready(root)?
     let doc = if whole { name.clone() } else { "$name-${all.len()}" }
-    let _ = hind_ask(root, "POST", "/memories", "{\"items\":[{\"content\":${std.json.encode(hidden(text))},\"context\":\"agent\",\"timestamp\":\"${moment(std.sys.Clock.wall().ns)}\",\"document_id\":${std.json.encode(doc)},\"update_mode\":\"replace\",\"metadata\":{\"session_id\":${std.json.encode(name)}}${if tags.is_empty() { "" } else { ",\"tags\":${std.json.encode(tags)}" }}}],\"async\":true}", hind_number(root, "RETAIN_TIMEOUT_MS", "retain_ms", 60_000))?
+    let _ = hind_ask(root, "POST", "/memories", "{\"items\":[{\"content\":${std.json.encode(hidden(text))},\"context\":${std.json.encode(hind_word(root, "RETAIN_CONTEXT", "retain_context", "agent"))},\"timestamp\":\"${moment(std.sys.Clock.wall().ns)}\",\"document_id\":${std.json.encode(doc)},\"update_mode\":\"replace\",\"metadata\":{\"session_id\":${std.json.encode(name)}}${if tags.is_empty() { "" } else { ",\"tags\":${std.json.encode(tags)}" }}}],\"async\":true}", hind_number(root, "RETAIN_TIMEOUT_MS", "retain_ms", 60_000))?
     try { std.sys.Fs.write_atomic(std.path.join(desk_of(name), "heard"), "${all.len()}")? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot note how far the chat was heard: ${kind.message()}" } }
 }
 
@@ -231,6 +242,12 @@ priv const SEEDS: [(str, str, str, bool); 3] = [
 
 priv fn hind_seed_id(root: str, seed: (str, str, str, bool)) -> str needs { std.sys.Fs, std.sys.Env } { if seed.3 && hind_scope(root) == "both" { "${seed.0}-${hind_project(root)}" } else { seed.0.clone() } }
 
+/// `hindsight.auto_seed`: a chat that opens makes the models a bank lacks.
+pub fn hind_seed_opening(root: str) needs { Machine } fails { Failed } {
+    let set = settings(root, "")?
+    if set.yes("hindsight", "auto_seed") && memory_yes(set, "hindsight", "models") { let _ = hind_models(root, "seed")? }
+}
+
 /// The models of this project, as the server has them.
 priv fn hind_models_now(root: str) -> Vec<std.json.Value> needs { Machine } fails { Failed } {
     let v = hind_ask(root, "GET", "/mental-models", "", hind_number(root, "REQUEST_TIMEOUT_MS", "request_ms", 30_000))?
@@ -252,7 +269,7 @@ pub fn hind_models_said(root: str) -> str needs { Machine } {
     let at = "${hind_out(root)}.${hind_project(root)}.models"
     let fresh = match (try std.sys.Fs.stat(at)) { .Ok(s) => s.modified.ns > std.sys.Clock.wall().ns - 300_000_000_000, .Err(_) => false }
     if !fresh { let _ = try hind_models_read(root, at) }
-    let text = file_text(at) ?? ""
+    let text = clip(file_text(at) ?? "", std.num.max(hind_number(root, "MENTAL_MODEL_MAX_RENDER_CHARS", "model_chars", 16_000), 500))
     if text.is_empty() { "" } else { "\n\nWhat is known, put together from earlier work:\n$text" }
 }
 

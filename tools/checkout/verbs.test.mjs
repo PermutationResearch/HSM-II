@@ -165,7 +165,7 @@ test("ctl answers the admin requests of ovnfs, one by one", (t) => {
   // What is not there is said, not guessed at.
   for (const op of ["profile", "nonsense"]) assert.equal(code(op, {}, 2), "unsupported");
   assert.equal(code("new", { session: "x" }, 2), "bad_request");
-  assert.equal(code("apply", { checkout: "c", atomic: false }, 2), "bad_request");
+  assert.equal(code("apply", { checkout: "c", atomic: 1 }, 2), "bad_request");
   assert.equal(code("share", { checkout: "c", kernel: true }, 2), "bad_request");
   assert.equal(code("diff", {}, 2), "bad_request");
   // A value that looks like an option stays a value.

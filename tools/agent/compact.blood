@@ -132,6 +132,23 @@ pub fn Talk.compact(mut t: Talk, how: str, mut v: View) needs { Machine, std.sys
             if !t.mind.new_window(mut t.messages, mut v)? { fail Failed { why: "there is too little to leave behind" } }
             return
         }
+        // Where `snapcompact` stands before every method that asks a model, it
+        // draws; so does `/compact snapcompact`, which never asks one.
+        let asks = std.Vec.find_index(t.mind.how.room.methods) { x => x == "snapcompact" || x == "remote" || x == "soft" || x == "handoff" }
+        let first = if asks is .Some(k) { t.mind.how.room.methods[k] == "snapcompact" } else { false }
+        if how == "snapcompact" || how.is_empty() && first && t.mind.sees {
+            let got = try t.mind.draw_archive(0, mut t.messages, mut v)
+            match got {
+                .Ok(done) => {
+                    if !done { fail Failed { why: "there is too little to sum up" } }
+                    return
+                },
+                .Err(e) => {
+                    if how == "snapcompact" { fail e }
+                    v.say("${DIM}snapcompact passed over: ${e.why}$OFF\n")?
+                },
+            }
+        }
         let own = t.mind.clone()
         own.how.room.native = t.mind.how.room.methods.contains("remote")
         let sealed = own.how.room.native && own.sum_up(how, 0, mut t.messages, mut v)?

@@ -161,6 +161,7 @@ priv fn SharedOne.act(mut s: SharedOne, q: std.json.Cursor, data: [u8]) -> (u8, 
         if want > MAX_READ { fail failed("too_big", "read of more than 1 MiB") }
         let node = s.x.find(path) ?? fail failed("not_found", "no such file: \"$path\"")
         if node.kind == DIR { fail failed("is_dir", "a folder: \"$path\"") }
+        if node.kind == FIFO || node.kind == SOCK { fail failed("access", "a pipe or a socket: \"$path\"") }
         let out: Vec<u8> = []
         if node.disk.is_empty() {
             if !s.x.linked { s.cache.ahead(s.x, path)? }
@@ -193,6 +194,7 @@ priv fn SharedOne.act(mut s: SharedOne, q: std.json.Cursor, data: [u8]) -> (u8, 
         s.x.own(path, mut s.cache)?
         let node = s.x.find(path) ?? fail failed("not_found", "no such file: \"$path\"")
         if node.kind == DIR { fail failed("is_dir", "a folder: \"$path\"") }
+        if node.kind == FIFO || node.kind == SOCK { fail failed("access", "a pipe or a socket: \"$path\"") }
         write_file(node, at, data, .None)?
         done = std.json.encode(SharedWritten { written: data.len() })
     } else if op == "setattr" {

@@ -43,6 +43,7 @@ pub fn Share.note_ids(s: Share, id: u32, mut x: Export) needs { Disk, std.sys.St
 
 /// Puts back the exports of the server before.
 pub fn Places.take_up(p: Places, mut s: Share) needs { Disk, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    s.take_up_listings()?
     for entry in std.sys.Fs.list(s.live)? {
         let number: Option<u64> = try std.num.parse_u64(entry.name.clone())
         let .Some(id) = number else { continue }

@@ -120,6 +120,84 @@ class Agent:
         """state, talk, messages, models, chats, commands or tools."""
         return self._request({"get": what}).result()
 
+    # omp's RpcClient names for what the above already does.
+
+    def follow_up(self, text: str, images: Optional[list] = None) -> Answer:
+        """Asked once what it is at is done."""
+        return self.prompt(text, images)
+
+    def abort(self) -> None:
+        self.stop()
+
+    def abort_and_prompt(self, text: str, images: Optional[list] = None) -> Answer:
+        self.stop()
+        return self.prompt(text, images)
+
+    def get_state(self) -> dict:
+        return self.get("state")
+
+    def get_messages(self) -> list:
+        return self.get("messages")
+
+    def get_available_models(self) -> list:
+        return self.get("models")
+
+    def get_available_commands(self) -> list:
+        return self.get("commands")
+
+    def get_last_assistant_text(self) -> Optional[str]:
+        said = [m for m in self.get("messages") if m.get("role") == "assistant"]
+        return said[-1].get("content") if said else None
+
+    def new_session(self) -> None:
+        """Forgets what was said; the chat keeps its name."""
+        self.command("/new")
+
+    def compact(self, instructions: str = "") -> str:
+        return self.command(f"/compact {instructions}".strip())
+
+    def set_model(self, model: str) -> None:
+        self.command(f"/model {model}")
+
+    def set_thinking_level(self, level: str) -> None:
+        self.command(f"/think {level}")
+
+    def set_session_name(self, name: str) -> None:
+        self.command(f"/name {name}")
+
+    def switch_session(self, chat: str) -> None:
+        """Goes on with another chat, by its number or name."""
+        self.command(f"/resume {chat}")
+
+    def fork(self) -> None:
+        """Copies the chat and goes on in the copy."""
+        self.command("/fork")
+
+    def handoff(self, instructions: str = "") -> str:
+        """A new chat that starts from a summary of this one."""
+        return self.command(f"/handoff {instructions}".strip())
+
+    def cycle_model(self) -> None:
+        """The next model of `chat.cycle`."""
+        self.command("/model next")
+
+    def set_fast_mode(self, enabled: bool) -> None:
+        self.command("/fast" if enabled else "/normal")
+
+    def set_slow_mode(self, enabled: bool) -> None:
+        self.command("/slow" if enabled else "/normal")
+
+    def get_session_stats(self) -> str:
+        """What this chat used."""
+        return self.command("/usage")
+
+    def bash(self, command: str) -> dict:
+        return self.run(command)
+
+    def export_html(self, path: str) -> None:
+        """Writes the chat to a `.md` or `.html` file."""
+        self.command(f"/export {path}")
+
     def lend(self, tools: dict) -> None:
         """Lends it tools that this program does, instead of those before."""
         self._lend(tools).result()

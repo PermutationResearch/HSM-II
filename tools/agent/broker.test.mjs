@@ -2,7 +2,7 @@
 // own for settings and secrets.
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createServer as createSecure } from "node:https";
 import { once } from "node:events";
@@ -453,4 +453,63 @@ test("what is left is asked of the server, and kept for five minutes", async (t)
     (await home.run(["usage"])).out,
     /far credits: used 2.50 USD, limit 10.00 USD, remaining 7.50 USD/,
   );
+});
+
+test("the broker names its version, projects Codex meters, and answers 499 to who left", async (t) => {
+  const w = await world(t);
+  const b = await serve(t, w.machine("home"));
+  await b.ask("POST", "/v1/credential", give(w));
+  const first = await b.ask("GET", "/v1/snapshot");
+  assert.ok(first.headers.get("omp-auth-broker-version"));
+  const id = first.json.credentials[0].id;
+  const until = Date.now() + 60_000;
+  for (const blockScope of ["chat", "spark"]) {
+    const res = await b.ask("POST", `/v1/credential/${id}/block`, {
+      blockScope,
+      blockedUntil: until,
+    });
+    assert.equal(res.status, 200);
+  }
+  const scopes = async (headers) => {
+    const { json } = await b.ask("GET", "/v1/snapshot", undefined, headers);
+    return json.credentials[0].blocks.map((x) => x.blockScope);
+  };
+  assert.deepEqual(await scopes({}), ["shared"]);
+  assert.deepEqual(await scopes({ "omp-auth-broker-capabilities": "codex-meter-block-scopes" }), [
+    "chat",
+    "spark",
+  ]);
+  const now = await b.ask("GET", "/v1/snapshot");
+  const gone = new AbortController();
+  const waiting = fetch(`${b.url}/v1/snapshot?wait=30000`, {
+    headers: {
+      authorization: `Bearer ${b.token}`,
+      "if-none-match": now.headers.get("etag"),
+    },
+    signal: gone.signal,
+  }).catch(() => {});
+  await wait(500);
+  gone.abort();
+  await waiting;
+  await until499(() => b.log());
+});
+
+async function until499(log) {
+  await until(() => /\b499\b/u.test(log()), 10_000);
+}
+
+test("serve waits for a sign-in being renewed before it ends", async (t) => {
+  const w = await world(t);
+  const home = w.machine("home");
+  const b = await serve(t, home);
+  const lock = join(home.env.AGENT_CONFIG, "signin-abc.lock");
+  mkdirSync(lock);
+  let code;
+  b.child.on("exit", (x) => (code = x));
+  b.child.kill("SIGTERM");
+  await wait(1500);
+  assert.equal(code, undefined, "it did not wait");
+  rmSync(lock, { recursive: true });
+  await until(() => code !== undefined, 10_000);
+  assert.equal(code, 0);
 });

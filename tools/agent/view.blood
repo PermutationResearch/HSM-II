@@ -12,6 +12,9 @@ pub struct View {
     pub screen: bool
     priv paint: Paint = Paint {}
     pub look: MdLook = MdLook {}
+    pub working: Working = Working {}
+    pub gallery: Gallery = Gallery {}
+    pub drawn_pictures: u64 = 0
     /// Part of an answer is on the screen.
     priv spoke: bool = false
     /// The last row is the one that says what is going on.
@@ -27,6 +30,10 @@ pub struct View {
     pub thoughts: bool = false
     /// Nanoseconds between frames of the working line; 0 holds it still.
     pub pace: i64 = 80_000_000
+    /// Says nothing at all, for a run whose only output is its answer.
+    pub mute: bool = false
+    /// The clock time after which waiting is given up; 0 waits.
+    pub until: i64 = 0
     /// Part of a thought is on the screen.
     priv musing: bool = false
     /// Shows what was read (`read.toolResultPreview`).
@@ -88,6 +95,7 @@ pub fn View.tells(v: View, f: Fed) needs { std.sys.Fs } {
 pub fn View.hushed(v: View) -> View { View { hush: true, ..v.clone() } }
 
 pub fn View.say(v: View, text: str) needs { std.sys.Stdio, std.sys.Fs } fails { Failed } {
+    if v.mute { return }
     if !(v.wire is .None) { let note = std.text.trim(bare(text)); if !note.is_empty() { v.event("note", note, "")? }; return }
     let themed: str = if v.theme.is_empty() { text.clone() } else { in_theme(text, v.theme) }
     // The working line is written over, and is no part of the talk.
@@ -148,6 +156,7 @@ priv fn View.counted_piece(mut v: View) needs { std.sys.Clock } {
 
 /// Shows that something is going on. Call it often.
 pub fn View.tick(mut v: View) needs { std.sys.Clock, std.sys.Stdio, std.sys.Tty, std.sys.Fs } fails { Failed } {
+    if v.until > 0 && std.sys.Clock.wall().ns > v.until { fail Failed { why: "no answer within the minutes given" } }
     // Once the answer is on its way, the line stays under it only to tell the
     // rate, and not in a window that writes the talk down.
     if !v.screen || v.musing || v.spoke && (!v.rate_shown || !v.log.is_empty()) { return }
@@ -165,7 +174,9 @@ pub fn View.tick(mut v: View) needs { std.sys.Clock, std.sys.Stdio, std.sys.Tty,
     let used = std.text.str_width(head) + 5
     let more = if v.thought.is_empty() || used >= room { "" } else { " · ${last_columns(one_line(v.thought, 1_000), room - used)}" }
     v.status = true
-    v.say("\r\u{1b}[2K$DIM$head$more$OFF")?
+    let turn = (now / std.num.max(v.pace, 100_000_000)).to_u64()
+    if !v.working.title.is_empty() { v.say(title_frame(v.working.title, turn))? }
+    v.say("\r\u{1b}[2K$DIM${shimmered(head, v.working.shimmer, turn)}$more$OFF")?
 }
 
 /// The end of a text, as far as it fits.
@@ -297,7 +308,14 @@ pub fn View.took(v: View) -> str needs { std.sys.Clock } {
     if s < 60 { "${s}s" } else { "${s / 60}m ${s % 60}s" }
 }
 
-pub fn View.result(mut v: View, name: str, text: str) needs { std.sys.Stdio, std.sys.Fs } fails { Failed } {
+pub fn View.result(mut v: View, name: str, text: str) needs { Machine, std.sys.Stdio } fails { Failed } {
+    if picture_in(text) is .Some(p) && v.wire is .None {
+        v.tells(Fed { kind: "result", text: "[a picture]", tool: name.clone() })
+        v.wipe()?
+        v.cards.push("${v.card}[a picture]\n")
+        if v.activity != "hidden" { v.show_picture(p.0, p.1)? }
+        return
+    }
     v.tells(Fed { kind: "result", text: clip(text, 40_000), tool: name.clone() })
     if !(v.wire is .None) { v.event("result", text, ",\"tool\":${std.json.encode(name)}")?; return }
     v.wipe()?

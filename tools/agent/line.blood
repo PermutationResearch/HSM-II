@@ -38,6 +38,13 @@ pub struct Line {
     /// `paste.largeMenuThreshold` and `paste.autoFileThreshold`, the paste that
     /// waits for an answer, and the one to write to a file.
     pub menu_from: u64 = 0
+    /// `secrets.enabled`: a paste that looks like a secret waits for a name.
+    pub veils: bool = false
+    pub secret: str = ""
+    pub secret_name: str = ""
+    /// Named or locked since the chat last took them: name and value.
+    pub secrets_named: Vec<(str, str)> = []
+    pub locks: u64 = 0
     pub spill_over: u64 = 0
     pub offered: str = ""
     pub to_file: str = ""
@@ -202,7 +209,7 @@ pub fn Line.take(mut l: Line, bytes: [u8]) -> Asked {
         let key = std.text.from_utf8_lossy(all[k..k + n])
         k += n
         if key == "\u{1b}[200~" { l.pasting = true; continue }
-        if key == "\u{1b}[201~" { l.pasting = false; if !l.large_paste(pasted) { l.keep(l.text, l.at); l.insert(pasted) }; pasted = ""; continue }
+        if key == "\u{1b}[201~" { l.pasting = false; if !l.secret_paste(pasted) && !l.large_paste(pasted) { l.keep(l.text, l.at); l.insert(pasted) }; pasted = ""; continue }
         if l.pasting {
             if key == "\r" { pasted.push("\n") } else if key.byte(0) >= 32 || key == "\n" || key == "\t" { pasted.push(key) }
             continue
@@ -221,6 +228,7 @@ pub fn Line.take(mut l: Line, bytes: [u8]) -> Asked {
 pub fn Line.settle(mut l: Line) {
     if !(l.rest.len() == 1 && l.rest[0] == ESC) { return }
     l.rest = []
+    if !l.secret.is_empty() { l.choose_secret("\u{1b}"); return }
     if !l.offered.is_empty() { let _ = l.choose_paste("\u{1b}"); return }
     l.escapes += 1
     if l.vim { l.leave() }

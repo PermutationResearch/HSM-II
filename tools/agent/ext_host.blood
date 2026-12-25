@@ -1260,7 +1260,7 @@ const dispatch = async (name, event, ctxSignal) => {
     let r;
     try {
       const signal = event.signal ?? ctxSignal;
-      r = await within(fn({ type: name, ...event, signal }, context(who, signal)), name === "session_shutdown" ? 2000 : name === "link_activate" ? 600000 : BUDGET);
+      r = await within(fn({ type: name, ...event, signal }, context(who, signal)), name === "session_shutdown" ? 2000 : name === "link_activate" ? 600000 : name === "tool_call" ? (hello.toolCallMs ?? BUDGET) : BUDGET);
     } catch (error) {
       report(who, `its ${name} handler`, error);
       // A guard that breaks must not let the call through.

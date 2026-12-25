@@ -58,6 +58,12 @@ pub fn Mind.make_room(m: Mind, s: Shop, mut messages: Vec<str>, mut v: View) -> 
             m.save_talk(messages)?
             m.note_used(used - std.num.min(freed, used))
             if m.used() <= m.room { return true }
+        } else if method == "snapcompact" && m.sees {
+            let got = try m.draw_archive(m.how.room.keep * 4, mut messages, mut v)
+            match got {
+                .Ok(done) => if done { return true },
+                .Err(e) => v.say("${DIM}snapcompact passed over: ${e.why}$OFF\n")?,
+            }
         } else if method == "soft" || method == "handoff" || method == "remote" {
             // One that fails leaves the talk as it was, and the next one tries.
             let own = m.clone()
@@ -88,6 +94,10 @@ pub fn Talk.idle_room(mut t: Talk, mut v: View) needs { Machine, std.sys.Stdio, 
             v.say("${DIM}moved old results into files to save room$OFF\n")?
             t.mind.save_talk(t.messages)?
             return
+        }
+        if method == "snapcompact" && t.kept.engine is .Local && t.mind.sees {
+            let got = try t.mind.draw_archive(t.mind.how.room.keep * 4, mut t.messages, mut v)
+            if got is .Ok(done) && done { return }
         }
         if method == "soft" || method == "handoff" { t.compact("", mut v)?; return }
     }

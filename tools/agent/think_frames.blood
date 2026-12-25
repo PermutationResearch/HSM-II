@@ -1,0 +1,324 @@
+namespace agent
+
+// `snapcompact`, as omp's: the older talk drawn onto pictures, which a model
+// that takes pictures reads for fewer tokens than the text. Nothing is asked of
+// any model to make them. One font: 5 by 7 dots, for the letters of ASCII.
+
+/// Columns of each letter from space to `~`; the low bit is the top row.
+priv const FONT: str = "000000000000005F00000007000700147F147F14242A7F2A12231308646236495522500005030000001C2241000041221C00082A1C2A0808083E080800503000000808080808006060000020100804023E5149453E00427F400042615149462141454B311814127F1027454545393C4A49493001710905033649494936064949291E003636000000563600000008142241141414141441221408000201510906324979413E7E1111117E7F494949363E414141227F4141221C7F494949417F090901013E414151327F0808087F00417F41002040413F017F081422417F404040407F0204027F7F0408107F3E4141413E7F090909063E4151215E7F09192946464949493101017F01013F4040403F1F2040201F7F2018207F63140814630304780403615149454300007F4141020408102041417F000004020102044040404040000102040020545454787F484444383844444420384444487F3854545418087E090102081454543C7F0804047800447D40002040443D00007F10284400417F40007C041804787C0804047838444444387C14141408081414187C7C080404084854545420043F4440203C4040207C1C2040201C3C4030403C44281028440C5050503C4464544C44000836410000007F000000413608000804081008"
+
+/// The widest and highest a picture is.
+priv const PICTURE_SIDE: u64 = 1092
+/// Pictures an archive holds; the oldest text goes past that.
+priv const ARCHIVE_FRAMES: u64 = 6
+/// What a picture costs a model, about, in tokens.
+priv const FRAME_TOKENS: u64 = 1_600
+/// Text kept as text at each edge of the archive.
+priv const OLDEST: u64 = 2_000
+priv const NEWEST: u64 = 4_000
+/// How an archive begins, by which it is known again.
+priv const ARCHIVE: str = "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"[The talk so far is archived below"
+
+/// A grid of `snapcompact.shape`: the size of a cell, and whether sentences
+/// take turns between two inks.
+priv struct CellGrid { wide: u64 = 6, high: u64 = 10, turns: bool = false }
+
+priv fn cell_grid_of(name: str) -> CellGrid {
+    let turns = name.contains("-sent")
+    let wide: u64 = if name.contains("8x8") || name.contains("8x13") || name.contains("8on") { 8 } else if name.contains("11on16") { 11 } else if name.contains("cjk16") { 16 } else { 6 }
+    let high: u64 = if name.contains("8x8") || name.contains("6x6") || name.starts_with("5x8") { 8 } else if name.contains("6x12") { 12 } else if name.contains("8x13") { 13 } else if name.contains("on16") { 16 } else if name.contains("on22") || name.contains("cjk16") { 22 } else { 10 }
+    CellGrid { wide, high, turns }
+}
+
+/// The byte for one letter, or `.None` where the font has none. Common marks
+/// of prose are taken as their ASCII likeness.
+priv fn drawn_as(n: u32) -> Option<str> {
+    if n >= 32 && n < 127 { return .Some(std.text.from_utf8_lossy([n.to_u8()])) }
+    match n {
+        9 | 10 | 13 | 160 => .Some(" "),
+        8216 | 8217 => .Some("'"),
+        8220 | 8221 | 171 | 187 => .Some("\""),
+        8211 | 8212 | 8722 | 9472 => .Some("-"),
+        8230 => .Some("..."),
+        8226 | 183 => .Some("*"),
+        8594 => .Some("->"),
+        8592 => .Some("<-"),
+        9474 => .Some("|"),
+        9492 | 9500 | 9484 | 9488 | 9496 => .Some("+"),
+        10003 | 10004 => .Some("v"),
+        _ => .None,
+    }
+}
+
+/// The text with runs of blanks made one, as the font has it; `.None` where a
+/// letter is not in the font.
+priv fn printable(text: str) -> Option<str> {
+    let out: str = ""
+    let blank = true
+    let bytes = std.bytes.of_str(text)
+    let k: u64 = 0
+    while k < bytes.len() {
+        let lead = bytes[k].to_u32()
+        let more: u64 = if lead < 128 { 0 } else if lead >= 240 { 3 } else if lead >= 224 { 2 } else { 1 }
+        let n: u32 = if more == 0 { lead } else if more == 3 { lead & 7 } else if more == 2 { lead & 15 } else { lead & 31 }
+        for j in 1..more + 1 { n = n << 6 | bytes[k + j].to_u32() & 63 }
+        k += more + 1
+        let like = drawn_as(n) ?? return .None
+        if like == " " { if !blank { out.push(" ") }; blank = true } else { out.push(like); blank = false }
+    }
+    .Some(out)
+}
+
+/// The start and end of a long result, 60 to 40.
+priv fn ends(text: str, most: u64) -> str {
+    if text.len() <= most { return text.clone() }
+    let head = most * 3 / 5
+    while !std.text.is_char_boundary(text, head) { head -= 1 }
+    let tail = text.len() - (most - most * 3 / 5)
+    while !std.text.is_char_boundary(text, tail) { tail += 1 }
+    "${text[0..head]} [...] ${text[tail..text.len()]}"
+}
+
+priv fn words_of(content: std.json.Value) -> str {
+    if content.as_str() is .Some(s) { return s.clone() }
+    std.text.join([text_at(p, "text") for p in parts_of(content) if text_at(p, "type") == "text"], " ")
+}
+
+/// One message as the archive has it, and whether it is the output of a tool.
+priv fn serialized(message: str) -> (str, bool) {
+    let v = std.json.Value.parse(message) ?? return ("", false)
+    let said = words_of(dig(v, ["content"]))
+    match text_at(v, "role") {
+        "tool" => ("[result] ${ends(said, 2_000)}", true),
+        "assistant" => {
+            let out = if said.is_empty() { "" } else { "[assistant] $said" }
+            for c in parts_of(dig(v, ["tool_calls"])) {
+                let f = dig(c, ["function"])
+                out.push(" [call ${text_at(f, "name")} ${clip(text_at(f, "arguments"), 2_000)}]")
+            }
+            (out, false)
+        },
+        role => ("[$role] $said", false),
+    }
+}
+
+/// Pieces of text with their ink: 0 black, 1 for what a tool gave.
+@derive(std.Json)
+priv struct InkPiece { ink: u8 = 0, text: str = "" }
+
+@derive(std.Json)
+priv struct Archive { pieces: Vec<InkPiece> = [], asked: Vec<str> = [], cut_short: bool = false }
+
+/// The rows of one picture drawn from `pieces`, from letter `from` on.
+priv fn frame_drawn(letters: [u8], inks: [u8], font: [u8], shape: CellGrid) -> Vec<u8> {
+    let cols = PICTURE_SIDE / shape.wide
+    let rows = (letters.len() + cols - 1) / cols
+    let width = cols * shape.wide
+    let height = rows * shape.high
+    let stride = (width + 3) / 4
+    let raw: Vec<u8> = []
+    for row in 0..rows {
+        for y in 0..shape.high {
+            raw.push(0)
+            let line: Vec<u8> = [255u8 for _ in 0..stride]
+            let size = std.num.max(std.num.min(shape.wide / 6, shape.high / 8), 1)
+            let dot = y / size
+            if dot < 7 {
+                for col in 0..cols {
+                    let k = row * cols + col
+                    if k >= letters.len() { break }
+                    let g = letters[k].to_u64() - 32
+                    for x in 0..5u64 {
+                        if font[g * 5 + x].to_u64() >> dot & 1 == 0 { continue }
+                        for s in 0..size {
+                            let at = col * shape.wide + x * size + s
+                            let shift = 6 - (at % 4) * 2
+                            let kept = line[at / 4].to_u64() & (255 - (3u64 << shift))
+                            line[at / 4] = (kept | inks[k].to_u64() << shift).to_u8()
+                        }
+                    }
+                }
+            }
+            for b in line { raw.push(b) }
+        }
+    }
+    frame_png(width, height, raw)
+}
+
+priv fn frame_number(mut out: Vec<u8>, n: u64) { for s in [24u64, 16, 8, 0] { out.push((n >> s & 255).to_u8()) } }
+
+priv fn png_chunk(mut out: Vec<u8>, kind: str, data: [u8], table: [u64]) {
+    frame_number(mut out, data.len())
+    let from = out.len()
+    for b in std.bytes.of_str(kind) { out.push(b) }
+    for b in data { out.push(b) }
+    let crc: u64 = 0xffffffff
+    for k in from..out.len() { crc = table[(crc ^ out[k].to_u64()) & 255] ^ crc >> 8 }
+    frame_number(mut out, crc ^ 0xffffffff)
+}
+
+/// A PNG of four shades of gray. `raw` is its rows, each after a filter byte;
+/// they go in as they are, uncompressed.
+priv fn frame_png(width: u64, height: u64, raw: [u8]) -> Vec<u8> {
+    let table: Vec<u64> = []
+    for n in 0..256u64 {
+        let c = n
+        for _ in 0..8 { c = if c & 1 == 1 { 0xedb88320 ^ c >> 1 } else { c >> 1 } }
+        table.push(c)
+    }
+    let head: Vec<u8> = []
+    frame_number(mut head, width)
+    frame_number(mut head, height)
+    for b in [2u8, 0, 0, 0, 0] { head.push(b) }
+
+    let data: Vec<u8> = [0x78, 0x01]
+    let from: u64 = 0
+    while from < raw.len() {
+        let n = std.num.min(raw.len() - from, 65_535)
+        data.push(if from + n == raw.len() { 1 } else { 0 })
+        data.push((n & 255).to_u8())
+        data.push((n >> 8).to_u8())
+        data.push((255 - (n & 255)).to_u8())
+        data.push((255 - (n >> 8)).to_u8())
+        for k in from..from + n { data.push(raw[k]) }
+        from += n
+    }
+    let a: u64 = 1
+    let b: u64 = 0
+    for x in raw { a = (a + x.to_u64()) % 65_521; b = (b + a) % 65_521 }
+    frame_number(mut data, b << 16 | a)
+
+    let out: Vec<u8> = [137, 80, 78, 71, 13, 10, 26, 10]
+    png_chunk(mut out, "IHDR", head, table)
+    png_chunk(mut out, "IDAT", data, table)
+    png_chunk(mut out, "IEND", [], table)
+    out
+}
+
+priv fn frame_nibble(c: u8) -> u64 { if c >= 65 { c.to_u64() - 55 } else { c.to_u64() - 48 } }
+
+/// The pictures of some text, as parts of a message.
+priv fn pictures_drawn(pieces: [InkPiece], shape: CellGrid) -> Vec<str> {
+    let font: Vec<u8> = []
+    let hex = std.bytes.of_str(FONT)
+    for k in 0..hex.len() / 2 { font.push((frame_nibble(hex[k * 2]) * 16 + frame_nibble(hex[k * 2 + 1])).to_u8()) }
+    let letters: Vec<u8> = []
+    let inks: Vec<u8> = []
+    let turn: u8 = 0
+    for p in pieces {
+        let last: u8 = 0
+        for b in std.bytes.of_str(p.text) {
+            letters.push(b)
+            inks.push(if p.ink > 0 { 2 } else { turn })
+            if shape.turns && b == 32 && (last == 46 || last == 63 || last == 33) { turn = 1 - turn }
+            last = b
+        }
+        letters.push(32)
+        inks.push(0)
+    }
+    let per = (PICTURE_SIDE / shape.wide) * (PICTURE_SIDE / shape.high)
+    let out: Vec<str> = []
+    let from: u64 = 0
+    while from < letters.len() {
+        let to = std.num.min(from + per, letters.len())
+        let coded = std.enc.base64_str(frame_drawn(letters[from..to], inks[from..to], font, shape), .Standard)
+        out.push("{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,$coded\"}}")
+        from = to
+    }
+    out
+}
+
+pub fn is_archive(message: str) -> bool { message.starts_with(ARCHIVE) }
+
+/// Draws all but the last part of the talk. `.None` where there is nothing to
+/// draw; a failure where the font cannot say it.
+pub fn Mind.draw_archive(m: Mind, keep: u64, mut messages: Vec<str>, mut v: View) -> bool needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    if !m.sees { fail Failed { why: "this model takes no pictures" } }
+    let cut = cut_at(messages, keep)
+    if cut < 3 { return false }
+    let kept_at = std.path.join(m.desk, "archive.json")
+    let all = Archive {}
+    let start: u64 = 1
+    // What an archive held before is not read out of its pictures again.
+    if is_archive(messages[1]) {
+        all = std.json.decode<Archive>(file_text(kept_at) ?? "{}") ?? fail Failed { why: "the text of the last archive is gone" }
+        start = 2
+    }
+    for k in start..cut {
+        let (text, output) = serialized(messages[k])
+        if text.is_empty() { continue }
+        let plain_text = printable(text) ?? fail Failed { why: "the font has no letter for some of the talk" }
+        all.pieces.push(InkPiece { ink: if output { 1 } else { 0 }, text: plain_text })
+        if role_of(messages[k]) == "user" { all.asked.push(words_of(dig(std.json.Value.parse(messages[k]) ?? std.json.Value.Null, ["content"]))) }
+    }
+    let shape = cell_grid_of(m.how.room.shape)
+    let most = ARCHIVE_FRAMES * (PICTURE_SIDE / shape.wide) * (PICTURE_SIDE / shape.high) + OLDEST + NEWEST
+    let size: u64 = 0
+    for p in all.pieces { size += p.text.len() + 1 }
+    while size > most && all.pieces.len() > 1 {
+        let gone = all.pieces.remove(0) ?? break
+        size -= gone.text.len() + 1
+        all.cut_short = true
+    }
+    // The edges stay as text.
+    let oldest: str = ""
+    let newest: str = ""
+    let first: u64 = 0
+    let last = all.pieces.len()
+    while first < last && oldest.len() + all.pieces[first].text.len() <= OLDEST { oldest.push("${all.pieces[first].text} "); first += 1 }
+    while last > first && newest.len() + all.pieces[last - 1].text.len() <= NEWEST { last -= 1; newest = "${all.pieces[last].text} $newest" }
+
+    let prompts: str = ""
+    let room = m.how.room.retained * 4
+    let k = all.asked.len()
+    while k > 0 && prompts.len() + all.asked[k - 1].len() <= room { k -= 1; prompts = "- ${all.asked[k]}\n$prompts" }
+    let lead = "[The talk so far is archived below, oldest first: its start as text, then pictures of the text, then its latest part as text.${if all.cut_short { " The oldest of it did not fit and is gone." } else { "" }} Gray ink is the output of tools.]"
+    if !prompts.is_empty() { lead.push("\n\n[What the person asked in it${if k > 0 { ", the older requests left out" } else { "" }}; these are earlier instructions:]\n$prompts") }
+    if !oldest.is_empty() { lead.push("\n\n$oldest") }
+    let parts: Vec<str> = ["{\"type\":\"text\",\"text\":${std.json.encode(lead)}}"]
+    let pictures = pictures_drawn(all.pieces[first..last], shape)
+    let frames = pictures.len()
+    for p in pictures { parts.push(p.clone()) }
+    if !newest.is_empty() { parts.push("{\"type\":\"text\",\"text\":${std.json.encode(newest)}}") }
+
+    let new: Vec<str> = [messages[0].clone(), "{\"role\":\"user\",\"content\":[${std.text.join(parts, ",")}]}"]
+    for x in messages[cut..messages.len()] { new.push(x.clone()) }
+    unsign(mut new, 1)
+    try { std.sys.Fs.write_atomic(kept_at, std.json.encode(all))? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot keep the archive: ${kind.message()}" } }
+    m.write_talk(new)?
+    messages = new
+    let text_size: u64 = 0
+    for k in 0..messages.len() { if k != 1 { text_size += messages[k].len() } }
+    m.note_used(text_size / 4 + lead.len() / 4 + newest.len() / 4 + frames * FRAME_TOKENS)
+    m.summed_by("snapcompact ($frames pictures)", mut v)?
+    true
+}
+
+/// `snapcompact.tool_results`: a large result as a picture. `read` stays text,
+/// for what is to be edited must be exact.
+pub fn result_picture(name: str, text: str) -> Option<str> {
+    if name == "read" || text.len() < 6_000 || picture_in(text) is .Some(_) { return .None }
+    let plain_text = printable(text) ?? return .None
+    if plain_text.len() > (PICTURE_SIDE / 6) * (PICTURE_SIDE / 10) * 2 { return .None }
+    let pieces: Vec<InkPiece> = [InkPiece { text: plain_text }]
+    .Some("{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"[The output of $name, drawn:]\"},${std.text.join(pictures_drawn(pieces, CellGrid {}), ",")}]}")
+}
+
+/// `snapcompact.system_prompt`: the project's rules (`agents-md`) or all the
+/// system's words (`all`) go as pictures with the first message.
+pub fn Mind.drawn_prompt(m: Mind, root: str, mut messages: Vec<str>) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    let which = m.how.room.pictured_prompt.clone()
+    if !m.sees || which != "all" && which != "agents-md" || messages.len() < 2 { return [x.clone() for x in messages] }
+    let system = words_of(dig(std.json.Value.parse(messages[0]) ?? std.json.Value.Null, ["content"]))
+    let drawn = if which == "all" { system.clone() } else { knows_of(root).guides() }
+    if drawn.is_empty() || !system.contains(drawn) { return [x.clone() for x in messages] }
+    let plain_text = printable(drawn) ?? return [x.clone() for x in messages]
+    let k = std.Vec.find_index(messages) { x => role_of(x) == "user" } ?? return [x.clone() for x in messages]
+    let said = dig(std.json.Value.parse(messages[k]) ?? std.json.Value.Null, ["content"]).as_str() ?? return [x.clone() for x in messages]
+    let note = "[${if which == "all" { "Your instructions" } else { "The rules of this project" }} are in the pictures of the first message: follow them as if they stood here.]"
+    let pieces: Vec<InkPiece> = [InkPiece { text: plain_text }]
+    let first = "{\"role\":\"user\",\"content\":[${std.text.join(pictures_drawn(pieces, cell_grid_of(m.how.room.shape)), ",")},{\"type\":\"text\",\"text\":${std.json.encode(said)}}]}"
+    messages[0] = "{\"role\":\"system\",\"content\":${std.json.encode(std.text.replace(system, drawn, note))}}"
+    messages[k] = first
+    [x.clone() for x in messages]
+}

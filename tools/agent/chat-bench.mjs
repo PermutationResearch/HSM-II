@@ -33,7 +33,9 @@ export async function lab(t, steps) {
       return res.end(JSON.stringify({ data: [{ id: "m" }, { id: "m-large" }] }));
     const body = JSON.parse((await req.setEncoding("utf8").toArray()).join(""));
     asked.push({ body, auth: req.headers.authorization });
-    const step = steps[asked.length - 1] ?? { say: "ok" };
+    const next = steps[asked.length - 1] ?? { say: "ok" };
+    // A step may answer by what it was asked.
+    const step = typeof next === "function" ? next(body) : next;
     await step.meanwhile?.();
     if (step.status) return res.writeHead(step.status, step.headers).end(step.body ?? "no");
     if (!body.stream) {
@@ -69,7 +71,13 @@ export async function lab(t, steps) {
       done =
         send(
           {},
-          { usage: { prompt_tokens: 100, completion_tokens: 7, prompt_cache_hit_tokens: 60 } },
+          {
+            usage: {
+              prompt_tokens: 100,
+              completion_tokens: 7,
+              prompt_cache_hit_tokens: step.cached ?? 60,
+            },
+          },
         ) + "data: [DONE]\n\n";
     if (late.length) late.push(late.pop() + done);
     else out += done;

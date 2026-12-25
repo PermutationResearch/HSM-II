@@ -493,10 +493,8 @@ priv const ASK_MOST_PICTURE: u64 = 10_485_760
 priv fn Shop.ask_drawn(s: Shop, pictures: [str]) -> Vec<str> needs { Machine } fails { Failed } {
     let out: Vec<str> = []
     if pictures.is_empty() { return out }
-    let term = std.sys.Env.var("TERM") ?? ""
-    let program = std.sys.Env.var("TERM_PROGRAM") ?? ""
-    let kitty = std.sys.Env.var("KITTY_WINDOW_ID") is .Some(_) || term.contains("kitty") || term.contains("ghostty") || program == "ghostty" || program == "WezTerm"
-    if !kitty && program != "iTerm.app" { return out }
+    let kind = graphics_kind()
+    if kind.is_empty() { return out }
     for src in pictures {
         let data: str = ""
         if src.starts_with("data:image/") {
@@ -507,18 +505,7 @@ priv fn Shop.ask_drawn(s: Shop, pictures: [str]) -> Vec<str> needs { Machine } f
             if ran.code == 0 { data = std.text.replace(std.text.trim(ran.text), "\n", "") }
         }
         if data.is_empty() || data.len() > ASK_MOST_PICTURE { continue }
-        if !kitty { out.push("\u{1b}]1337;File=inline=1;height=12:$data\u{7}"); continue }
-        // kitty draws only PNG, in pieces of at most 4096.
-        if !data.starts_with("iVBOR") { continue }
-        let one: str = ""
-        let at: u64 = 0
-        while at < data.len() {
-            let to = std.num.min(at + 4_096, data.len())
-            let more: u64 = if to < data.len() { 1 } else { 0 }
-            one.push("\u{1b}_G${if at == 0 { "a=T,f=100,q=2,r=12," } else { "" }}m=$more;${data[at..to]}\u{1b}\\")
-            at = to
-        }
-        out.push(one)
+        if kind == "iterm" { out.push(iterm_picture(data, "height=12")) } else if data.starts_with("iVBOR") { out.push(kitty_picture(data, "r=12,")) }
     }
     out
 }

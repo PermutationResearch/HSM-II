@@ -43,20 +43,26 @@ pub fn Aside.end(a: Aside) needs { Machine } { let _ = try std.sys.Fs.remove_tre
 priv struct Told { answer: str = "", cost: f64 = 0.0, trouble: str = "" }
 
 /// Answers one question about a folder.
-pub fn ask(question: str, dir: str, engine: Engine, model: str, url: str, limits: Limits, json: bool, me: str, schema: str = "", think: str = "") -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+pub fn ask(question: str, dir: str, engine: Engine, model: str, url: str, limits: Limits, json: bool, me: str, schema: str = "", think: str = "", mode: str = "", network: str = "none") -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed, std.sys.IoError } {
     let a = aside("ask", dir, engine, model, url, me)?
     a.mind.think = think_word(think)?
     a.mind.rules = "You answer one question about the project in ${a.shop.root}, for another programmer who will act on your answer without looking again. Find code with code_search and code_grep, read what matters, and run short scripts where that settles it. You can change nothing there; $$TMPDIR is yours. Answer briefly: the facts, each with its file and line. Say plainly what you did not find or are not sure of."
     if !schema.is_empty() {
         let shape = std.json.Value.parse(file_text(schema) ?? schema) ?? { a.end(); fail Failed { why: "--schema is a JSON Schema, or a file with one" } }
-        let got = try a.fitted(question, shape, limits)
+        if !one_of(["", "strict", "permissive"], mode) { a.end(); fail Failed { why: "--schema-mode is strict or permissive" } }
+        let got = try a.fitted(question, shape, limits, mode == "permissive")
         a.end()
-        let (said, cost) = got?
+        // Asked for as omp asks, an answer that does not fit ends with its 4.
+        let (said, cost, misfit_why) = match got {
+            .Ok(x) => x,
+            .Err(e) => { if mode != "strict" || !e.why.starts_with("no answer that fits") { fail e }; std.sys.Stdio.eprintln(e.why); return 4 },
+        }
+        if !misfit_why.is_empty() { std.sys.Stdio.eprintln("warning: the answer does not fit the schema: $misfit_why") }
         std.sys.Stdio.write_out("$said\n")?
         if cost > 0.0 { std.sys.Stdio.eprintln("cost: $$${std.text.fmt_f64_fixed(cost, 3)}") }
         return 0
     }
-    let went = try a.mind.turn(a.shop, question, "", limits.budget, limits.minutes * 60)
+    let went = if a.mind.engine is .Acp { try a.start_outer(question, network, limits.minutes) } else { try a.mind.turn(a.shop, question, "", limits.budget, limits.minutes * 60) }
     a.end()
     let turn = went?
     if json {
