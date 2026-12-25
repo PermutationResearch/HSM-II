@@ -87,7 +87,16 @@ priv fn step_of(line: str, labels: Vec<str>, before: str) -> str {
 }
 
 priv fn log_out(level: str, step: str, message: str) needs { std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
-    std.sys.Stdio.write_out("${std.sys.Clock.wall().ns / 1_000_000}\t$level\t$step\t$message\n")?
+    std.sys.Stdio.write_out("${std.sys.Clock.wall().ns / 1_000_000}\t$level\t$step\t${message[0..kept_of(message)]}\n")?
+}
+
+/// vibemon keeps 16 KiB of a message, and cuts no character in two.
+priv fn kept_of(message: str) -> u64 {
+    let bytes = std.bytes.of_str(message)
+    if bytes.len() <= 16_384u64 { return bytes.len() }
+    let cut = 16_384u64
+    while (bytes[cut] & 192u8) == 128u8 { cut -= 1u64 }
+    cut
 }
 
 /// A line of the log taken apart. What was written before lines had their time
