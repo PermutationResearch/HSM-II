@@ -187,3 +187,30 @@ test("plugin list --json, and -l for the project's own", async (t) => {
   assert.equal(one.name, "mine");
   assert.equal(one.project, true);
 });
+
+test("usage --history and usage clients read what this computer recorded", async (t) => {
+  const l = await lab(t, [{ say: "ok" }]);
+  await l.pipe("hi\n");
+  const rows = run(l, "usage", "--history", "--json");
+  assert.equal(rows.status, 0, rows.stderr);
+  assert.deepEqual(JSON.parse(rows.stdout), []);
+  const clients = run(l, "usage", "clients");
+  assert.equal(clients.status, 0, clients.stderr);
+  JSON.parse(clients.stdout);
+});
+
+test("worktree add takes -C, -b, -B and -d", async (t) => {
+  const l = await lab(t);
+  const git = (...words) =>
+    spawnSync("git", ["-C", l.src, ...words], { env: l.env, encoding: "utf8" }).stdout.trim();
+  git("init", "-q");
+  git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "one");
+  const add = (name, ...more) => {
+    const r = run(l, "worktree", "add", join(l.root, name), "-C", l.src, ...more);
+    assert.equal(r.status, 0, r.stderr);
+    return git("worktree", "list");
+  };
+  assert.match(add("a", "-b", "fresh"), /a +\S+ \[fresh\]/);
+  assert.match(add("b", "-B", "fresh2"), /b +\S+ \[fresh2\]/);
+  assert.match(add("c", "-d"), /c +\S+ \(detached HEAD\)/);
+});

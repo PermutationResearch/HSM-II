@@ -201,6 +201,8 @@ priv enum Command {
         dir: str = ".",
         @cli.Command(help: "Names and addresses only")
         compact: bool = false,
+        @cli.Command(help: "Only what is from the last day, week, month or year")
+        recency: str = "",
     },
     /// Ask one question about a folder. The model reads and searches, and changes nothing.
     Ask {
@@ -1115,7 +1117,7 @@ priv fn run(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.S
         .Token { provider, account, list, raw: _, force_refresh } => token_cli(provider, account, list, force_refresh)?,
         .RenderSystem { dir, tool, tool_prompts } => render_system(dir, tool, tool_prompts)?,
         .Auth { what, file, show } => auth_cli(what, file, show)?,
-        .Search { query, provider, limit, dir, compact } => search_cli(query, limit, provider, dir, compact)?,
+        .Search { query, provider, limit, dir, compact, recency } => search_cli(query, limit, provider, dir, compact, recency)?,
         .Ask { question, dir, budget, minutes, engine, model, url, json, schema, think, schema_mode, network } => {
             ask(question, dir, engine_of(engine)?, model, outer_or(engine, url), Limits { budget, minutes }, json, me, schema, think, schema_mode, network)?
         },
