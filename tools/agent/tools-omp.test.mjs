@@ -1809,7 +1809,7 @@ test("edit.mode none keeps bash even where bash is switched off", async (t) => {
     edit: { mode: "none" },
     bash: { enabled: false },
   });
-  assert.match(said[0], /here/);
+  assert.match(said[0], /^here$/m);
   assert.ok(!offered(l).some((f) => f.name === "edit"));
 });
 
