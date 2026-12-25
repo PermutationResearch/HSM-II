@@ -457,6 +457,19 @@ test("find --hidden, --json and -q", async (t) => {
   const all = await ask("--hidden", "-q");
   assert.equal(all.err, "");
   assert.ok(names(JSON.parse(all.out)).includes(".conf/again.js"), all.out);
+  // omp takes `omp://` for the folder: its manual, ours here.
+  l.thinks.calls.push(...Array(8).fill(yes));
+  const manual = await l.run([
+    "find",
+    "saved chats",
+    "omp://",
+    "--model",
+    "stand/m",
+    "--json",
+    "-q",
+  ]);
+  assert.equal(manual.code, 0, manual.err);
+  assert.ok(!names(JSON.parse(manual.out)).includes("retry.js"), manual.out);
 });
 
 test("--hook and --trusted-extension load an extension", async (t) => {

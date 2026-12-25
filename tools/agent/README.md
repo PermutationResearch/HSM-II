@@ -1894,8 +1894,8 @@ helpers, `-m` the model, or say what to fix).
 
 `compress` asks a model to rewrite a file densely and then what the draft lost;
 a draft that still lacks something replaces nothing. `render` draws a chat, the
-latest if none is named, as it stands in a terminal: the questions and answers,
-without the calls between them. `find --no-judge` asks nobody and so finds
+latest if none is named, as it stands in a terminal: the questions, a line for
+each tool call, and the answers (the calls of a talk since summed up are gone). `find --no-judge` asks nobody and so finds
 nothing, as omp does; `--no-spotlight` changes nothing.
 
 `agent read omp://` lists the parts of this manual, `omp://NAME` shows one (a

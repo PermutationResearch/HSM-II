@@ -15,15 +15,28 @@ pub fn Talk.collapse_shown(t: Talk, v: View) needs { Machine, std.sys.Stdio } fa
 }
 
 /// The talk of the chat `name` as it is to stand in a terminal of `cols`
-/// columns: the questions and the answers, without the calls between them.
-pub fn reprinted(name: str, cols: u64) -> str needs { Machine } {
+/// columns: the questions and the answers, and with `calls` a line for each tool
+/// call between them.
+pub fn reprinted(name: str, cols: u64, calls: bool = false) -> str needs { Machine } {
     let all = exchanges(name)
     let behind = std.num.parse_u64(Addons.noted("collapsed")) ?? 0
+    let kept = if calls { std.text.lines(std.sys.Fs.read_text(std.path.join(desk_of(name), "talk.jsonl")) ?? "") } else { [] }
     let out: str = CLEARED.clone()
     if behind > 0 { out.push("$DIVIDER\n") }
     for k in std.num.min(behind, all.len())..all.len() {
         let paint = Paint { cols }
         out.push("\n$BLUE› $OFF${plain(all[k].asked)}\n\n")
+        // Only those of the talk as it is written now can still be found in it;
+        // line 0 there is message 1, the rules being message 0.
+        if calls && all[k].era == all[all.len() - 1].era && all[k].at > 0 {
+            let to = if k + 1 < all.len() { all[k + 1].at - 1 } else { kept.len() }
+            for i in all[k].at - 1..std.num.min(to, kept.len()) {
+                let v = std.json.Value.parse(kept[i]) ?? continue
+                for c in parts_of(dig(v, ["tool_calls"])) {
+                    out.push("● ${text_at(dig(c, ["function"]), "name")} ${plain(one_line(text_at(dig(c, ["function"]), "arguments"), 160))}\n")
+                }
+            }
+        }
         out.push(paint.feed("${all[k].said}\n"))
         out.push(paint.end())
     }

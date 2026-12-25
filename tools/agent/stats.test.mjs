@@ -270,3 +270,14 @@ test("recall: facts and lines of books, and a size only where it was measured", 
   assert.equal(bad.code, 1);
   assert.match(bad.out, /failed: .*gone/);
 });
+
+test("stats -p and --host serve the page there", async (t) => {
+  const l = await lab(t, []);
+  const port = 20000 + Math.floor(Math.random() * 20000);
+  const child = spawn(BIN, ["stats", "-p", `${port}`, "--host", "127.0.0.1"], { env: l.env });
+  t.after(() => child.kill());
+  const url = `http://127.0.0.1:${port}/`;
+  for (let i = 0; i < 100 && !(await fetch(url).catch(() => null)); i++)
+    await new Promise((r) => setTimeout(r, 50));
+  assert.equal((await fetch(url)).status, 200);
+});

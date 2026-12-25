@@ -50,7 +50,7 @@ pub fn render_chat(name: str, words: [str]) -> () needs { Machine, std.sys.Stdio
     let _ = exchanges(name)
     let loaded = render_ms(began)
     let drew = std.sys.Clock.wall().ns
-    let frame = reprinted(name, std.num.clamp(cols, 20, 1_000))
+    let frame = reprinted(name, std.num.clamp(cols, 20, 1_000), true)
     // Without the clearing of the screen that a repaint starts with.
     let first = std.text.replace(uncleared(frame), "\r\n", "\n")
     let text = if plainly { without_looks(first) } else { first }
@@ -61,7 +61,7 @@ pub fn render_chat(name: str, words: [str]) -> () needs { Machine, std.sys.Stdio
     if timing { std.sys.Stdio.eprintln("load $loaded ms, draw $drawn ms, write $written ms, ${text.len()} bytes, ${cols}x$rows") }
     for k in 0..repaints {
         let again = std.sys.Clock.wall().ns
-        let whole = reprinted(name, std.num.clamp(cols, 20, 1_000))
+        let whole = reprinted(name, std.num.clamp(cols, 20, 1_000), true)
         if !quiet { std.sys.Stdio.write_out(if plainly { without_looks(whole) } else { whole.clone() })? }
         std.sys.Stdio.eprintln("repaint ${k + 1}: ${render_ms(again)} ms, ${whole.len()} bytes")
     }
