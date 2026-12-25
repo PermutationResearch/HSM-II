@@ -341,7 +341,7 @@ pub fn own_copy(dir: str, name: str, rev: str, with: [str]) -> str needs { Machi
     // serves one folder only.
     let base = wt_base(dir)
     if base.is_empty() {
-        if wt_backend() is .Some(x) { words.push(x.clone()) }
+        for x in wt_backend() { words.push(x.clone()) }
     } else {
         words = ["--mount", base, "--json", "new", dir.clone(), "--name", name.clone(), "--copy"]
     }

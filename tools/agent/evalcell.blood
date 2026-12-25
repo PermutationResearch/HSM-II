@@ -58,9 +58,39 @@ def env(key=None,value=None):
     if value is not None: os.environ[key]=value
     return os.environ.get(key)
 def agent(prompt,**kw): return _host('task',{'tasks':[dict(kw,task=prompt)],'wait':True})
+class CompletionHandle:
+    def __init__(self,id,schema): self.id,self.handle,self._schema=id,'completion://'+id,schema
+    def _ask(self,op,**kw): return json.loads(_host('completion',dict(kw,op=op,id=int(self.id))))
+    @property
+    def status(self): return self._ask('status')['status']
+    @property
+    def attempts(self):
+        r=self._ask('status')
+        a={'model':r['model'],'effort':None,'outcome':r['status']}
+        if r['error']: a['error']=r['error']
+        return [a]
+    def done(self): return self.status!='running'
+    def cancel(self): return self._ask('cancel')['status']=='cancelled'
+    def wait(self,timeout=None):
+        r=self._ask('wait',**({} if timeout is None else {'timeout':float(timeout)}))
+        if r['status']=='running': raise TimeoutError('completion %s is still running'%self.id)
+        if r['status']!='succeeded': raise RuntimeError(r['error'])
+        return r['text'] if self._schema is None else json.loads(r['text'])
+    output=wait
+    def __await__(self):
+        yield from ()
+        return self.wait()
 def completion(prompt,model=None,system=None,schema=None):
-    r=_host('completion',{'prompt':prompt,'model':model,'system':system,'schema':schema})
-    return r if schema is None else json.loads(r)
+    return CompletionHandle(_host('completion',{'prompt':prompt,'model':model,'system':system,'schema':schema}),schema)
+def wait(handles,timeout=None,raise_errors=True):
+    until=None if timeout is None else time.monotonic()+timeout
+    out=[]
+    for h in handles:
+        try: out.append(h.wait(None if until is None else max(0,until-time.monotonic())))
+        except Exception as e:
+            if raise_errors or isinstance(e,TimeoutError): raise
+            out.append(e)
+    return out
 class _Said(dict):
     def __await__(self):
         yield from ()
@@ -124,7 +154,7 @@ class _Pool:
 def workpool(agent=None,name=None,context=None,model=None,fresh_agents=None,tools=None): return _Pool(agent,name,context,model,fresh_agents,tools)
 def log(*a): print(*a)
 def phase(title): print('== '+title)
-g={'__name__':'__main__','tool':_Tool(),'read':read,'write':write,'env':env,'agent':agent,'completion':completion,'judge':judge,'judge_batch':judge_batch,'workpool':workpool,'log':log,'phase':phase}
+g={'__name__':'__main__','tool':_Tool(),'read':read,'write':write,'env':env,'agent':agent,'completion':completion,'wait':wait,'judge':judge,'judge_batch':judge_batch,'workpool':workpool,'log':log,'phase':phase}
 loop=asyncio.new_event_loop()
 while True:
     line=sys.stdin.readline()
@@ -184,12 +214,19 @@ while(pending.length&&Date.now()<until){const[key,state]=pending.shift();let ite
 const ok=Object.keys(of(false)).length;if(!fresh.length&&!pending.length&&ok<Math.min(minOk,total-cancelled))throw new Error('the batch failed: '+ok+' of '+total+' judged');return fresh},
 status:()=>({total,done:Object.keys(of(false)).length,failed:Object.keys(of(true)).length,pending:pending.length,cancelled}),results:()=>of(false),failed:()=>of(true),cancel(){cancelled+=pending.length;pending=[]},close(){this.cancel();delete batches[id]}}};
 judgeBatch.attach=id=>batches[id];
+// A `completion()` handle: there at once, and waited for with `wait()`.
+const handle=(started,parsed)=>{started.catch(()=>{});const ask=async(op,more={})=>JSON.parse(await host('completion',{...more,op,id:Number(await started)}));
+const h={async status(){return(await ask('status')).status},async done(){return(await h.status())!=='running'},async cancel(){return(await ask('cancel')).status==='cancelled'},
+async attempts(){const r=await ask('status');return[{model:r.model,effort:null,outcome:r.status,...(r.error?{error:r.error}:{})}]},
+async wait(timeout){const r=await ask('wait',timeout===undefined?{}:{timeout});if(r.status==='running')throw new Error('the completion is still running');if(r.status!=='succeeded')throw new Error(r.error);return parsed?JSON.parse(r.text):r.text}};
+h.output=h.wait;return h};
+const settled=async(handles,{timeout,raiseErrors=true}={})=>{const until=timeout===undefined?undefined:Date.now()+timeout*1000,out=[];for(const h of handles)try{out.push(await h.wait(until===undefined?undefined:Math.max(0,(until-Date.now())/1000)))}catch(e){if(raiseErrors)throw e;out.push(e)}return out};
 const tool=new Proxy(function(){},{get:(_,n)=>args=>host(n,args||{}),apply:(_,__,[fn,more])=>define(fn,more)});
 const read=(p,offset=1,limit)=>{const l=fs.readFileSync(p,'utf8').split(/(?<=\n)/);return l.slice(offset-1,limit===undefined?undefined:offset-1+limit).join('')};
 const g=vm.createContext(Object.assign(Object.create(null),{require,console,process,Buffer,URL,fetch,setTimeout,clearTimeout,setInterval,clearInterval,tool,read,
 write:(path,content)=>host('write',{path,content}),env:(k,v)=>k===undefined?{...process.env}:(v!==undefined&&(process.env[k]=v),process.env[k]),
 agent:(prompt,more={})=>host('task',{tasks:[{...more,task:prompt}],wait:true}),
-completion:async(prompt,more={})=>{const r=await host('completion',{...more,prompt});return more.schema===undefined?r:JSON.parse(r)},
+completion:(prompt,more={})=>handle(host('completion',{...more,prompt}),more.schema!==undefined),wait:settled,
 judge:async(state,questions)=>JSON.parse(await host('judge',{state,questions})),judgeBatch,log:(...a)=>console.log(...a),phase:t=>console.log('== '+t),workpool}));
 // Code with `await` runs as a function, which gives back its last expression.
 const awaited=code=>{const all=code.replace(/[;\s]+$/,'');for(let k=all.length-1;k>=-1;k--){if(k>=0&&all[k]!=='\n'&&all[k]!==';')continue;const tail=all.slice(k+1);if(/^\s*(const|let|var|function|class|return|if|for|while|throw|try)\b/.test(tail))continue;const made='(async()=>{'+all.slice(0,k+1)+'\nreturn ('+tail+'\n)})()';try{new vm.Script(made);return made}catch{}}return '(async()=>{'+code+'\n})()'};

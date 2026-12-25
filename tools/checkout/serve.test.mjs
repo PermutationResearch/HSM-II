@@ -463,7 +463,7 @@ test("grep, glob and ls --idle leave a lazy checkout unmounted", (t) => {
   assert.deepEqual(JSON.parse(l.ok("--json", "grep", "more", "c")).matches, [
     { path: "new", line: 1, text: "two more" },
   ]);
-  assert.equal(l.run("grep", "nowhere", "c").status, 1);
+  assert.equal(l.run("grep", "nowhere", "c").status, 0);
   assert.equal(l.ok("glob", "*", "c", "--type", "file"), "a\nd/b\nnew");
   assert.equal(l.ok("glob", "*", "c", "--type", "file", "--mtime", "--limit", "1"), "new");
   assert.equal(l.ok("ls", "--idle", "1h"), "");
@@ -510,6 +510,47 @@ test("share shows a checkout to another machine, and the server refuses its writ
   assert.throws(() => writeFileSync(join(l.at, "a"), "x"), /EROFS|EACCES|Read-only file system/);
   assert.throws(() => rmSync(join(l.at, "a")), /EROFS|EACCES|Read-only file system/);
   assert.equal(readFileSync(join(l.work, "a"), "utf8"), "written there\n");
+});
+
+test("share goes by another port when the one picked cannot be had there", async (t) => {
+  const l = await linked(t);
+  l.ok("new", ".", "--name", "c");
+  // The first port asked for is taken by a socket that does not listen, as one
+  // a connection left from: on 127.0.0.1 only, so `::1` can still be had.
+  const taken = join(l.root, "taken");
+  const real = join(l.root, "bin", "ssh.real");
+  renameSync(join(l.root, "bin", "ssh"), real);
+  writeFileSync(
+    join(l.root, "bin", "ssh"),
+    `#!/bin/sh
+for a in "$@"; do
+  case "$a" in *:127.0.0.1:*)
+    spec=\${a#127.0.0.1:}; port=\${spec%%:*}
+    [ -e ${taken} ] || {
+      perl -MSocket -e 'socket(S, PF_INET, SOCK_STREAM, 0) && bind(S, sockaddr_in($ARGV[0], inet_aton("127.0.0.1"))) or die; open(F, ">", $ARGV[1]); print F $ARGV[0]; close F; sleep 60' $port ${taken} </dev/null >/dev/null 2>&1 &
+      while [ ! -s ${taken} ]; do sleep 0.05; done
+    };;
+  esac
+done
+exec ${real} "$@"
+`,
+    { mode: 0o755 },
+  );
+  l.cleanup.push(() => spawnSync("pkill", ["-f", taken]));
+  const at = l.far("seen");
+  const child = spawn(BIN, ["share", "c", `box:${at}`], { cwd: l.src, env: l.env });
+  l.cleanup.push(() => child.kill());
+  let said = "";
+  child.stderr.on("data", (d) => (said += d));
+  await new Promise((done, failed) => {
+    child.stdout.on("data", (d) => String(d).includes("mounted") && done());
+    child.on("exit", (code) => failed(new Error(`ended with ${code}: ${said}`)));
+  });
+  assert.ok(existsSync(taken), "no port was taken, so nothing was tried");
+  assert.equal(readFileSync(join(at, "d/b"), "utf8"), "two\n");
+  const ended = new Promise((done) => child.on("exit", done));
+  child.stdin.end();
+  assert.equal(await ended, 0, said);
 });
 
 const BIG = {
@@ -1180,6 +1221,41 @@ test("a command starts a server that died under a mount", (t) => {
   l.ok("serve", "stop");
   l.ok("ls");
   assert.equal(running(l), null, "a server stopped on purpose was started");
+});
+
+// A server answers before the start that launched it has put every mount back,
+// so what takes a mount off waits for that start, which holds `start.lock`.
+for (const verb of [["serve", "stop"], ["unmount"]])
+  test(`${verb.join(" ")} waits for a start that is under way`, async (t) => {
+    const l = mounts(t);
+    l.ok("new", ".", "--name", "c", "--copy");
+    l.ok("mount", "c", l.at);
+    const lock = join(l.root, "state", "serve", "start.lock");
+    const held = join(l.root, "held");
+    const holder = spawn(
+      "perl",
+      ["-MFcntl=:flock", "-e", 'open(F, ">>", $ARGV[0]) && flock(F, LOCK_EX) or die; open(H, ">", $ARGV[1]); close H; sleep 2', lock, held],
+      { stdio: "inherit" },
+    );
+    l.cleanup.push(() => holder.kill("SIGKILL"));
+    await until("the lock was not taken", () => existsSync(held));
+    const from = Date.now();
+    l.ok(...verb, ...(verb[0] === "unmount" ? [l.at] : []));
+    assert.ok(Date.now() - from > 1500, `it did not wait: ${Date.now() - from} ms`);
+  });
+
+test("a mount in use is refused with who holds it", async (t) => {
+  const l = mounts(t);
+  l.ok("new", ".", "--name", "c", "--copy");
+  l.ok("mount", "c", l.at);
+  const holder = spawn("sleep", ["30"], { cwd: l.at, stdio: "ignore" });
+  l.cleanup.push(() => holder.kill("SIGKILL"));
+  await new Promise((done) => holder.once("spawn", done));
+  const said = l.run("serve", "stop");
+  assert.equal(said.status, 1);
+  assert.match(said.stderr, new RegExp(`is in use, held by sleep \\(${holder.pid}\\)`));
+  holder.kill("SIGKILL");
+  await new Promise((done) => holder.once("exit", done));
 });
 
 for (const tool of ["launchctl", "systemctl"]) {

@@ -564,14 +564,17 @@ priv fn Talk.model_role(mut t: Talk, mut v: View) needs { Machine, std.sys.Stdio
     // A server that has a name is saved under it, so a new chat finds it.
     let full = all[model.at].clone()
     for p in places()? { if p.url == std.text.trim_matches(t.kept.url, "/") { full = "${p.name}/${all[model.at]}"; break } }
-    // `modelRoleStorage`: `project` is kept for this run too, as a folder's file
-    // may not name models here.
-    if t.set.word("", "", "modelRoleStorage", "global") == "global" {
-        try { configure("modelRoles.${roles[role.at]}", std.json.encode(full), false)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "the role was not saved: ${kind.message()}" }, _ => ? }
-        t.set = settings(t.kept.root, "")?
-    } else {
+    // `modelRoleStorage`: all folders, this folder, or this run.
+    let storage: str = t.set.word("", "", "modelRoleStorage", "global")
+    if storage == "session" {
         t.set = t.set.held("modelRoles", roles[role.at], full)
-        v.say("${DIM}for this run only: modelRoleStorage is not global$OFF\n")?
+        v.say("${DIM}for this run only$OFF\n")?
+    } else {
+        try {
+            if storage == "project" { keep_folder_role(t.kept.root, roles[role.at], full)? } else { let _ = configure("modelRoles.${roles[role.at]}", std.json.encode(full), false)? }
+        } catch { std.sys.IoError { kind, .. } => fail Failed { why: "the role was not saved: ${kind.message()}" }, _ => ? }
+        t.set = settings(t.kept.root, "")?
+        if storage == "project" { v.say("${DIM}for this folder only$OFF\n")? }
     }
     if roles[role.at] == "default" { t.kept.model = full.clone(); t.mind.model = full.clone(); t.settle()? }
     v.say("${DIM}${plain(roles[role.at])}: ${plain(full)}$OFF\n")?

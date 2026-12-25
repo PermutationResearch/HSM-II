@@ -17,6 +17,44 @@ priv fn common_dir(source: str) -> Option<str> needs { Disk } fails { Refused } 
     .Some(std.text.trim(found))
 }
 
+/// Copies the folder's own Git settings, as they are now, into the checkout's:
+/// who commits, the remotes, aliases and the rest. What says where a repository
+/// is and what we set for ours stays ours, and no password goes along.
+pub fn carry_config(source: str, to: str) needs { Disk } fails { Refused } {
+    let common = common_dir(source)? ?? return
+    let listed = ask(source, ["config", "--file", std.path.join(common, "config"), "--includes", "--list", "-z"])? ?? return
+    for entry in items(listed) {
+        let cut = entry.find("\n") ?? continue
+        let key = entry[0..cut].clone()
+        if !is_carried(key) { continue }
+        let value: str = entry[cut + 1..entry.len()].clone()
+        // A relative remote is relative to the folder, not to the checkout.
+        if key.starts_with("remote.") && key.ends_with("url") && (value.starts_with("../") || value.starts_with("./")) { value = std.path.join(source, value) }
+        if ask(".", ["config", "--file", to.clone(), "--add", without_password(key), without_password(value)])? is .None { fail Refused { why: "cannot write $key to $to" } }
+    }
+}
+
+priv fn is_carried(key: str) -> bool {
+    for start in ["core.worktree", "core.bare", "core.repositoryformatversion", "core.hookspath", "core.fsmonitor", "core.checkstat", "core.trustctime", "gc.auto", "merge.renames", "include.", "includeif.", "extensions.", "ovnfs.", "remote.ovnfs/"] {
+        if key.starts_with(start) { return false }
+    }
+    // Credentials that are sent with every request.
+    !(key.starts_with("http.") && key.ends_with(".extraheader"))
+}
+
+/// `https://name:token@host` as `https://host`, wherever it stands in `text`.
+priv fn without_password(text: str) -> str {
+    for scheme in ["https://", "http://"] {
+        let at = text.find(scheme) ?? continue
+        let from = at + scheme.len()
+        let rest = text[from..text.len()].clone()
+        let end = rest.find("/") ?? rest.len()
+        let user = rest[0..end].rfind("@") ?? continue
+        return "${text[0..from]}${rest[user + 1..rest.len()]}"
+    }
+    text.clone()
+}
+
 /// Where the checkout's own repository is, to write to: under the mount of a
 /// lazy one is its private folder.
 priv fn Places.own_git(p: Places, r: Record) -> str {

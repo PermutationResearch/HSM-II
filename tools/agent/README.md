@@ -452,7 +452,10 @@ The tools have the settings of omp, under its names, such as
 - `worktree.onStart` (off, ask, create), `onExit` (keep, ask, remove, force),
   `clone` (off unless set: it copies `.env` too), `cleanSource` (stashes) and
   `isolation.backend` say where separate copies are made and what becomes of
-  them; `ovnfs.path` names the `checkout` program.
+  them; `ovnfs.path` names the `checkout` program. The backend goes for the
+  copies of helpers that write too: `overlayfs` is a mounted checkout; `apfs`,
+  `reflink`, `btrfs`, `zfs` and `rcopy` are `checkout new --copy --backend`;
+  `auto`, `projfs` and `block-clone` (Windows's) are a plain copy.
 - A commit of more than `commit.mapReduceThreshold` tokens is summed up part by
   part first (`mapBatchTokenBudget`, kept `cacheTtlDays`), and the changelog line
   is written from the diff (`changelogMaxDiffChars`).
@@ -492,7 +495,10 @@ The tools have the settings of omp, under its names, such as
   `provider`; engines in `web.exclude` stay out.
 - `read` of a whole code file of 100 lines or more keeps the declarations and
   leaves long bodies and comments out, saying which lines to ask for
-  (`read.summarize.*`). Blocks are told by indentation and brackets.
+  (`read.summarize.*`). Blocks, here and for `N*` of a hashline edit, are told
+  by brackets, indentation and each language's strings, comments and heredocs.
+  `python3 measure/blocks.py` compares them with tree-sitter: scala, dart,
+  objective-c, elixir, vue, svelte and above all sql agree less than the rest.
 - `bash` stops after 300 seconds, or `timeout` up to 3600 (`tools.maxTimeout`).
   Long output keeps its head and tail with all of it in a file
   (`tools.artifact…`), and progress lines of common programs are left out
@@ -546,7 +552,9 @@ The tools have the settings of omp, under its names, such as
   them as `cell__NAME`; they run in the cell's kernel, not in the helper.
 - In a cell, `completion(prompt, model, system, schema)` asks a model once,
   with no tools: `model` is `smol`, `default` or `slow`; with a JSON `schema`
-  the answer comes as data. `judge(state, questions)` answers questions by id
+  the answer comes as data. It gives a handle at once, with the question in a
+  process of its own: `wait(timeout)`, `status`, `done`, `cancel` and
+  `attempts`, `await` in Python, and `wait([…])` for several. `judge(state, questions)` answers questions by id
   of type `bool`, `choice` or `score` with `models.judge`, or the chat's model.
 - `judge_batch(states, questions)`, `judgeBatch` in JavaScript, judges many
   states: `drain` (with `timeout`), `status`, `results`, `failed`, `cancel`,
@@ -777,6 +785,8 @@ opens it to a network.
 
 `agent broker` keeps keys and sign-ins on one computer; the others borrow them.
 Only that one renews a sign-in, and the word that renews it never leaves it:
+omp's names are taken too: `auth-broker` is `broker`, and `auth-gateway` is
+`gateway`.
 
     agent broker serve [--bind 127.0.0.1:8765] [--trust-proxy-headers]
     agent broker token [--regenerate]
@@ -1195,7 +1205,8 @@ await a.lend({ stock: { description: "How many are left", run: () => 7 } });
 ```
 
 Both also have omp's `RpcClient` names (`setModel` or `set_model`, `getState`,
-`compact`, `switchSession` and so on). The wire beneath is our own; a program
+`compact`, `switchSession` and so on). The Python one has `RpcClient(provider=,
+model=)` with `prompt_and_wait` too, as `omp_rpc` does. The wire beneath is our own; a program
 written for omp uses `--mode rpc`, below.
 
 [client/sdk](client/sdk/index.ts) has the names of omp's SDK

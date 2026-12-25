@@ -388,6 +388,43 @@ test("the relay's browser is the named one, and a missing one is said so", async
   assert.deepEqual([set("edge"), set("helium"), set("netscape") !== 0], [0, 0, true]);
 });
 
+/** Chrome's other channels and Helium: the program's name, and the Mac app's. */
+const CHANNELS = [
+  ["chrome-beta", "google-chrome-beta", "Google Chrome Beta"],
+  ["chrome-dev", "google-chrome-unstable", "Google Chrome Dev"],
+  ["chrome-canary", "google-chrome-canary", "Google Chrome Canary"],
+  ["helium", "helium", "Helium"],
+];
+
+test("the relay finds Chrome's other channels and Helium, by program and as a Mac app", (t) => {
+  const state = folder(t);
+  const config = join(state, "config");
+  const bin = join(state, "bin");
+  for (const dir of [config, bin]) mkdirSync(dir, { recursive: true });
+  const install = (relayBrowser, PATH) => {
+    writeFileSync(join(config, "config.json"), JSON.stringify({ browser: { relayBrowser } }));
+    const env = { ...process.env, PATH, AGENT_CONFIG: config, PWD: state };
+    env.AGENT_STATE = join(state, "state");
+    return spawnSync(BIN, ["browser-relay", "install"], { env }).stderr.toString();
+  };
+  for (const [choice, program, app] of CHANNELS) {
+    assert.match(install(choice, "/usr/bin:/bin"), new RegExp(`${choice}, which is not installed`));
+    writeFileSync(join(bin, program), "#!/bin/sh\n", { mode: 0o755 });
+    assert.match(install(choice, `${bin}:/usr/bin:/bin`), new RegExp(`In ${app}: chrome:`));
+  }
+  // The Mac's paths, made here only on a machine that has none of its own.
+  const sudo = (...words) => spawnSync("sudo", ["-n", ...words]).status === 0;
+  if (process.platform !== "linux" || existsSync("/Applications")) return;
+  if (!sudo("mkdir", "/Applications")) return t.diagnostic("no sudo: Mac paths not tried");
+  t.after(() => sudo("rm", "-rf", "/Applications"));
+  for (const [choice, , app] of CHANNELS) {
+    const at = `/Applications/${app}.app/Contents/MacOS`;
+    assert.ok(sudo("mkdir", "-p", at));
+    assert.ok(sudo("touch", `${at}/${app}`));
+    assert.match(install(choice, "/usr/bin:/bin"), new RegExp(`In ${app}: chrome:`));
+  }
+});
+
 test("open sets a tab's agent and dialog answer, and an app gets its arguments", async (t) => {
   const { at } = await site(t);
   const { ok } = browser(t);

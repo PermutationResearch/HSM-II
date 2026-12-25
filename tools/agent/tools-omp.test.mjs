@@ -1476,10 +1476,11 @@ test("shellCommandPrefix goes before a command as it runs", async (t) => {
 });
 
 test("a cell asks a model with completion() and judge()", async (t) => {
-  const py = `print(completion('capital of France?', system='Be terse.'))
-print(completion('two', schema={'type':'object'})['n'] + 1)
+  const py = `h = completion('capital of France?', system='Be terse.')
+print(h.wait(), h.status, h.done(), h.attempts[0]['outcome'])
+print((await completion('two', schema={'type':'object'}))['n'] + 1)
 print(judge('the sky is blue', {'q': {'type': 'bool', 'instructions': 'is it blue?'}}))`;
-  const js = `const a = await completion('hi', { model: 'smol' }); const b = await completion('n', { schema: { type: 'object' } }); a + b.n`;
+  const js = `const h = completion('hi', { model: 'smol' }); const a = await h.wait(); const [b] = await wait([completion('n', { schema: { type: 'object' } })]); a + b.n + ' ' + await h.status()`;
   const l = await lab(t, [
     { calls: [["eval", { language: "py", code: py }]] },
     { say: "Paris" },
@@ -1492,14 +1493,31 @@ print(judge('the sky is blue', {'q': {'type': 'bool', 'instructions': 'is it blu
   ]);
   await l.pipe("go\n");
   const said = answers(l);
-  assert.match(said[0], /^Paris\n3\n\{'q': \{'bool': 0\.9\}\}/);
-  assert.match(said[1], /hello5/);
+  assert.match(said[0], /^Paris succeeded True succeeded\n3\n\{'q': \{'bool': 0\.9\}\}/);
+  assert.match(said[1], /hello5 succeeded/);
   const asked = l.asked[1].body;
   assert.ok(!asked.tools?.length);
   assert.deepEqual(
     asked.messages.map((m) => m.content),
     ["Be terse.", "capital of France?"],
   );
+});
+
+test("a completion() handle is there at once, and can be given up", async (t) => {
+  const code = `c = completion('slow')
+try: c.wait(1.0)
+except TimeoutError: print('not yet', c.status)
+print(c.cancel(), c.status, c.done())
+try: c.wait()
+except RuntimeError as e: print(e)`;
+  const late = () => new Promise((r) => setTimeout(r, 5000));
+  const l = await lab(t, [
+    { calls: [["eval", { language: "py", code }]] },
+    { meanwhile: late, say: "late" },
+    { say: "done" },
+  ]);
+  await l.pipe("go\n");
+  assert.match(answers(l)[0], /not yet running\nTrue cancelled True\nthe completion was cancelled/);
 });
 
 test("judge_batch drains many states and keeps what failed", async (t) => {

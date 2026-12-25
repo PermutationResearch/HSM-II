@@ -2350,7 +2350,8 @@ test("bank.debug writes every failure down; no_judge keeps the judge at home", a
     [true, "near/m"],
   ]) {
     const l = await set(t, { find: { verifyModel: "far/judge" }, models: { no_judge } }, [
-      { calls: [["find", { query: "where the retry delay grows" }]] },
+      // A file named is judged in full at once, which is `verifyModel`'s part.
+      { calls: [["find", { query: "where the retry delay grows", path: "net.js" }]] },
       { say: "{}" },
     ]);
     put(l.src, { "net.js": "function backoff(n) {\n  return n; // retry delay grows\n}\n" });

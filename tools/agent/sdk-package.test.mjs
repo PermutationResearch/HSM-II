@@ -75,6 +75,19 @@ await next.session.dispose();
   assert.equal(out, "three bullets|true\n4\n");
 });
 
+test("a script that never disposes ends, as omp's examples do", async (t) => {
+  const l = await configured(t, []);
+  const out = await program(
+    l,
+    "left",
+    `import { createAgentSession, SessionManager } from "agent-sdk";
+const { session } = await createAgentSession({ sessionManager: SessionManager.inMemory() });
+console.log(session.sessionFile);
+`,
+  );
+  assert.equal(out, "undefined\n");
+});
+
 test("the controlled embed: models, settings, a restricted tool set and a tool of its own", async (t) => {
   const l = await configured(t, [{ calls: [["yield", { data: 7 }]] }, { say: "done" }]);
   const out = await program(

@@ -234,7 +234,7 @@ priv fn Places.answer_grep(p: Places, name: str, flags: str, pattern: str, clien
         let words = std.text.split(halves[0], " ")
         if words.len() == 3 { ids.insert(entry[halves[0].len() + 1..entry.len()].clone(), words[2].clone()) }
     }
-    let args: Vec<str> = ["--git-dir=${repo.store}", "grep", "--no-color", "--full-name", "-I", "-l", "-z", if flags.contains("F") { "-F" } else { "-E" }]
+    let args: Vec<str> = ["--git-dir=${repo.store}", "grep", "--no-color", "--full-name", "-I", "-l", "-z", if flags.contains("F") { "-F" } else { "-P" }]
     if flags.contains("i") { args.push("-i") }
     for a in ["-e", text.clone(), SENT, "--"] { args.push(a.clone()) }
     let done = call(args, "", "", false)?

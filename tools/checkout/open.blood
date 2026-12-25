@@ -220,6 +220,8 @@ pub struct Wish {
     pub base: str = ""
     /// The git folder that has `rev`, where the source has not got it.
     pub commits_from: str = ""
+    /// How `--copy` copies; see `backend.blood`.
+    pub how: str = ""
 }
 
 /// `forked` names the checkout this one is a fork of, if it is.
@@ -321,6 +323,15 @@ pub fn Places.open(p: Places, w: Wish) -> Opened needs { Disk } fails { Refused,
     }
 }
 
+priv fn drop_tree(path: str) needs { Disk } fails { Refused } {
+    if kind_of(path) is .None { return }
+    try { std.sys.Fs.remove_tree(path)? } catch { std.sys.IoError { kind, .. } => fail Refused { why: "cannot remove $path: ${kind.message()}" } }
+}
+
+priv fn drop_file(path: str) needs { Disk } fails { Refused } {
+    try { std.sys.Fs.remove(path)? } catch { std.sys.IoError { kind, .. } => fail Refused { why: "cannot remove $path: ${kind.message()}" } }
+}
+
 pub fn Places.unused(p: Places, stem: str) -> str needs { Disk } fails { Refused } {
     for n in 1..10000 {
         let name = "$stem-$n"
@@ -340,8 +351,13 @@ priv fn Places.fill(p: Places, r: Record, w: Wish, tracked: bool, origin: Option
         record.path = p.upper(record.name)
     }
     let ours = p.repo(record)
-    folder(record.path)?
+    // A snapshot brings everything along; what a copy leaves out is removed.
+    let whole = !w.lazy && w.rev.is_empty() && origin.is_none() && whole_tree(w.how, record.source, record.path)
+    if !whole { folder(record.path)? }
     let theirs = std.path.join(record.path, ".git")
+    if whole {
+        if kind_of(theirs) is .Some(.Dir) { drop_tree(theirs)? } else if kind_of(theirs) is .Some(_) { drop_file(theirs)? }
+    }
     let objects: str = ""
     // macOS keeps what a mount cannot hold (file attributes) in `._` files.
     let ignored: str = "._*\n"
@@ -373,6 +389,8 @@ priv fn Places.fill(p: Places, r: Record, w: Wish, tracked: bool, origin: Option
     for store in [ours.store.clone(), theirs.clone()] {
         if ask(record.path, ["init", "-q", "--bare", "--template=", store.clone()])? is .None { fail Refused { why: "git init failed in $store" } }
         prepare(store, objects, ignored)?
+        // The checkout's repository has the folder's settings; ours only our own.
+        if tracked && store == theirs { carry_config(record.source, std.path.join(store, "config"))? }
         // A store that came from a snapshot has one already.
         if !index.is_empty() && kind_of(std.path.join(store, "index")) is .None { clone(index, std.path.join(store, "index"))? }
         if !w.commits_from.is_empty() {
@@ -410,6 +428,7 @@ priv fn Places.fill(p: Places, r: Record, w: Wish, tracked: bool, origin: Option
             let kind = kind_of(std.path.join(record.source, path)) ?? continue
             let class = if known.contains(path) { tracked_class(record.rules, path, kind is .Dir) } else { class_of(record.rules, path, kind is .Dir) }
             if class == "hidden" {
+                if whole { drop_tree(std.path.join(record.path, path))? }
                 if w.lazy { ours.git(["update-index", "--force-remove", "--", path.clone()])? }
                 left.push(path.clone())
                 continue
@@ -417,6 +436,7 @@ priv fn Places.fill(p: Places, r: Record, w: Wish, tracked: bool, origin: Option
             if class == "cache" { fail Refused { why: "a cache rule reaches $path, which Git does not ignore; writing through it would change your files" } }
             if kind is .Dir {
                 // A repository of its own.
+                if whole { drop_tree(std.path.join(record.path, path))? }
                 if !carry(record.source, record.path, path, record.rules, mut inside)? {
                     // Git only needs the empty folder.
                     if !w.lazy { folder(std.path.join(record.path, path))? }
@@ -426,11 +446,20 @@ priv fn Places.fill(p: Places, r: Record, w: Wish, tracked: bool, origin: Option
             }
             // A lazy one reads it from Git when it is asked for.
             if w.lazy { unread += 1; continue }
+            if whole { files += 1; continue }
             make_above(record.path, path, mut made)?
             wanted.push(path.clone())
         }
-        files = wanted.len()
-        clone_all([ (std.path.join(record.source, path), std.path.join(record.path, path)) for path in wanted ])?
+        if !whole { files = wanted.len() }
+        clone_with(w.how, [ (std.path.join(record.source, path), std.path.join(record.path, path)) for path in wanted ])?
+        // A snapshot holds secrets and environments too. Out goes all that is
+        // ignored, in a folder without Git as well; `bring` returns what may come.
+        if whole {
+            for path in items(from.git(["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"])?) {
+                let held = std.path.join(record.path, path)
+                if kind_of(held) is .Some(.Dir) { drop_tree(held)? } else if kind_of(held) is .Some(_) { drop_file(held)? }
+            }
+        }
     } else {
         if !head.is_empty() { Repo { store: theirs.clone(), tree: record.path.clone() }.git(["read-tree", "--reset", head.clone()])? }
         ours.git(["read-tree", "--reset", if tree.is_empty() { head.clone() } else { tree.clone() }])?
@@ -467,7 +496,10 @@ priv fn Places.fill(p: Places, r: Record, w: Wish, tracked: bool, origin: Option
     }
 
     if !head.is_empty() {
-        write(std.path.join(theirs, "HEAD"), "$head\n")?
+        // On the branch that was asked for, or that the folder is on; a commit,
+        // a tag, HEAD and a snapshot are stood on alone.
+        let on: str = if origin is .None { branch_at(record.source, w.rev, head)? } else { "" }
+        write(std.path.join(theirs, "HEAD"), if on.is_empty() { "$head\n" } else { "ref: $on\n" })?
         let refs = ask(record.source, ["for-each-ref", "--format=%(objectname) %(refname)", "--exclude=refs/remotes/ovnfs", "refs/heads", "refs/remotes", "refs/tags"])? ?? ""
         write(std.path.join(theirs, "packed-refs"), "$refs\n")?
     }
@@ -493,6 +525,16 @@ priv fn Places.fill(p: Places, r: Record, w: Wish, tracked: bool, origin: Option
     p.link_git(record)?
     p.note("new", record.name, record.source)?
     Opened { record, files: files + unread, caches, left_out: left }
+}
+
+/// The branch of `source` that `rev` names (with none, the one it is on), if it
+/// is at `commit`.
+priv fn branch_at(source: str, rev: str, commit: str) -> str needs { Disk } fails { Refused } {
+    if rev == "HEAD" { return "" }
+    let found = ask(source, ["rev-parse", "--symbolic-full-name", "--verify", "--quiet", "--end-of-options", if rev.is_empty() { "HEAD" } else { rev.clone() }])? ?? return ""
+    let name: str = std.text.trim(found).clone()
+    if !name.starts_with("refs/heads/") || ask(source, ["rev-parse", "--verify", "--quiet", "$name^{commit}"])? != .Some(commit.clone()) { return "" }
+    name
 }
 
 /// The commit a snapshot stood on, if there was one.

@@ -1,53 +1,7 @@
 namespace agent
 
 // `read` of a whole code file, as omp's `read.summarize`: the declarations stay
-// and long bodies and comments are left out. Blocks are told by indentation and
-// closing brackets.
-
-pub const TOOL_CODE: [str; 33] = [".rs", ".py", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".go", ".java", ".c", ".h", ".cc", ".cpp", ".hpp", ".cs", ".rb", ".php", ".swift", ".kt", ".scala", ".lua", ".sh", ".blood", ".zig", ".dart", ".m", ".ex", ".exs", ".clj", ".vue", ".svelte", ".sql"]
-
-/// Words that begin a block whose members should stay visible.
-priv const TOOL_HOLDERS: [str; 14] = ["class ", "struct ", "enum ", "interface ", "trait ", "impl ", "impl<", "namespace ", "mod ", "module ", "type ", "extern ", "object ", "layer "]
-
-priv fn tool_indent(line: str) -> u64 { line.len() - std.text.trim_start(line).len() }
-
-priv fn tool_comment(line: str) -> bool {
-    let t = std.text.trim_start(line)
-    t.starts_with("//") || t.starts_with("/*") || t.starts_with("*") || t.starts_with("#") && !t.starts_with("#include") && !t.starts_with("#[") && !t.starts_with("#define")
-}
-
-priv fn tool_holder(line: str) -> bool {
-    let t = std.text.trim_start(line)
-    for front in ["pub ", "pub(crate) ", "export ", "default ", "abstract ", "public ", "private ", "final ", "data ", "sealed "] { if t.starts_with(front) { t = t[front.len()..t.len()].clone() } }
-    for word in TOOL_HOLDERS { if t.starts_with(word) { return true } }
-    false
-}
-
-/// The spans that may be left out, as first and last line counted from 0.
-pub fn tool_folds(lines: [str], body: u64, comment: u64) -> Vec<(u64, u64)> {
-    let out: Vec<(u64, u64)> = []
-    let k: u64 = 0
-    while k < lines.len() {
-        if tool_comment(lines[k]) {
-            let to = k
-            while to + 1 < lines.len() && tool_comment(lines[to + 1]) { to += 1 }
-            // Its first line says what it is about.
-            if to - k + 1 >= comment { out.push((k + 1, to)) }
-            k = to + 1
-            continue
-        }
-        let next = k + 1
-        while next < lines.len() && std.text.trim(lines[next]).is_empty() { next += 1 }
-        let opens = next < lines.len() && !std.text.trim(lines[k]).is_empty() && tool_indent(lines[next]) > tool_indent(lines[k])
-        if !opens || tool_holder(lines[k]) { k += 1; continue }
-        let end = match (try block_end(lines, k + 1)) { .Ok(n) => n - 1, .Err(_) => k }
-        // A closing line stays, so that the shape is seen.
-        let closer = std.text.trim(lines[end])
-        let last = if tool_indent(lines[end]) == tool_indent(lines[k]) && end > k && (closer.starts_with("}") || closer.starts_with(")") || closer.starts_with("]") || closer == "end") { end - 1 } else { end }
-        if last >= k + body { out.push((k + 1, last)); k = last + 1 } else { k += 1 }
-    }
-    out
-}
+// and long bodies and comments are left out.
 
 /// The summary of a file read without a selector, or none where the whole text
 /// is wanted.
@@ -61,7 +15,7 @@ pub fn Shop.tool_summary(s: Shop, path: str, whole: str, lines: [str], numbered:
     if lines.len() < least || lines.len() > 20_000 || whole.len() > 2_097_152 { return .None }
     let body = std.num.max(knob_number(s.root, "read", "summarize.minBodyLines", 4.0).to_u64(), 1)
     let comment = std.num.max(knob_number(s.root, "read", "summarize.minCommentLines", 6.0).to_u64(), 2)
-    let folds = tool_folds(lines, body, comment)
+    let folds = tool_folds(lines, path, body, comment)
     if folds.is_empty() { return .None }
     // A summary that shows very little opens its shortest folds again.
     let until = knob_number(s.root, "read", "summarize.unfoldUntil", 50.0).to_u64()
