@@ -80,6 +80,8 @@ static int fill(int fd, char *p, size_t n) {
   return 1;
 }
 
+#include "zstd.h"
+
 // For what goes wrong before any command could say so.
 static void need(int failed, const char *what) {
   if (failed) { tell('f', 0, what, strlen(what)); end(); }
@@ -456,9 +458,29 @@ static unsigned long number_of(const byte *b, int n) {
   return v;
 }
 
+// The archive that is being unpacked: what comes in, or what that stands for if
+// it is packed with zstd.
+static struct zstd *packed;
+static int archive(char *p, size_t n) {
+  static const byte *piece;
+  static size_t have;
+  if (!packed) return fill(0, p, n);
+  while (n) {
+    if (!have) {
+      long got = zstd_next(packed, &piece);
+      if (got <= 0) return 0;
+      have = got;
+    }
+    size_t k = n < have ? n : have;
+    memcpy(p, piece, k);
+    p += k; n -= k; piece += k; have -= k;
+  }
+  return 1;
+}
+
 static int skip(unsigned long n) {
   static char piece[65536];
-  while (n) { size_t k = n < sizeof piece ? n : sizeof piece; if (!fill(0, piece, k)) return 0; n -= k; }
+  while (n) { size_t k = n < sizeof piece ? n : sizeof piece; if (!archive(piece, k)) return 0; n -= k; }
   return 1;
 }
 
@@ -523,7 +545,7 @@ static int unpack(const char *to) {
   if (top > 100) return 1;
   if (top == 1) top = 0;
   memcpy(path, to, top); memcpy(linked, to, top);
-  while (fill(0, (char *)head, 512)) {
+  while (archive((char *)head, 512)) {
     if (!head[0]) { if (++blank == 2) { skip(1 << 30); break; } continue; }
     blank = 0;
     unsigned long size = has_big ? big : number_of(head + 124, 12), rest = (512 - size % 512) % 512;
@@ -531,13 +553,13 @@ static int unpack(const char *to) {
     if (kind == 'L' || kind == 'K') {
       if (size > 4096) return 1;
       char *into = kind == 'L' ? name : link_name;
-      if (!fill(0, into, size) || !skip(rest)) return 1;
+      if (!archive(into, size) || !skip(rest)) return 1;
       into[size] = 0;
       if (kind == 'L') long_name = 1; else long_link = 1;
       continue;
     }
     if (kind == 'x') {
-      if (size >= sizeof pax || !fill(0, pax, size) || !skip(rest)) return 1;
+      if (size >= sizeof pax || !archive(pax, size) || !skip(rest)) return 1;
       for (size_t at = 0; at < size; ) {
         size_t n = atoi(pax + at), k = at;
         if (!n || at + n > size) break;
@@ -609,7 +631,7 @@ static int unpack(const char *to) {
           parts[count][1] = number_of(map + i * 24 + 12, 12);
         }
         if (!more) break;
-        if (!fill(0, (char *)block, 512)) return 1;
+        if (!archive((char *)block, 512)) return 1;
       }
     }
     if (!strncmp(path + last, ".wh.", 4)) {
@@ -645,7 +667,7 @@ static int unpack(const char *to) {
       if (f >= 0 && kind == 'S') lseek(f, parts[i][0], 0);
       for (unsigned long left = parts[i][1]; left; ) {
         size_t part = left < sizeof piece ? left : sizeof piece;
-        if (!fill(0, piece, part)) return 1;
+        if (!archive(piece, part)) return 1;
         if (f >= 0 && !whole(f, piece, part)) { complain("write", path); close(f); return 1; }
         left -= part;
       }
@@ -679,6 +701,17 @@ static int unpack(const char *to) {
     at += strlen(folders.at + at) + 1;
   }
   free(made.at); free(emptied.at); free(folders.at);
+  return bad;
+}
+
+static int unpack_archive(const char *to, int zstd) {
+  if (zstd) {
+    packed = malloc(sizeof *packed);
+    if (!packed) return 1;
+    memset(packed, 0, sizeof *packed);
+  }
+  int bad = unpack(to);
+  if (packed && packed->why) { complain("unpack zstd:", packed->why); bad = 1; }
   return bad;
 }
 
@@ -1899,7 +1932,7 @@ static int ourselves(char **w) {
   if (!strcmp(w[0], "\1can-run") && w[1]) return can_run(w[1]);
   if (!strcmp(w[0], "\1give") && w[1]) { size_t n = strlen(w[1]); if (n > 4000) return 1; memcpy(path, w[1], n + 1); while (n > 1 && path[n - 1] == '/') path[--n] = 0; return give(path, n, n); }
   if (!strcmp(w[0], "\1take") && w[1] && w[1][0] && w[2] && w[3]) return take(w[1], w[2], w[3], w[4] != 0);
-  if (!strcmp(w[0], "\1unpack") && w[1]) return unpack(w[1]);
+  if (!strcmp(w[0], "\1unpack") && w[1]) return unpack_archive(w[1], w[2] != 0);
   if (!strcmp(w[0], "\1folder") && w[1]) { folders_to(w[1]); return !is_folder(w[1]); }
   if (!strcmp(w[0], "\1sync")) { sync(); return 0; }
   if (!strcmp(w[0], "\1join") && w[1]) return join_port(atoi(w[1]));

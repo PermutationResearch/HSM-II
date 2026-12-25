@@ -451,17 +451,18 @@ priv fn blank_disk(path: str, gib: u64) needs { Stay } fails { Refused, std.sys.
 priv fn unpack_into(machine: str, packed: str, plain: str, to: str, me: str) needs { Stay } fails { Refused, std.sys.IoError } {
     let head = piece_of(packed, 0, 4)?.view_of()
     let from = packed.clone()
-    if head.len() == 4 && ((head[0] == 31u8 && head[1] == 139u8) || (head[0] == 40u8 && head[1] == 181u8)) {
-        let tool = "/usr/bin/gzip"
-        if head[0] == 40u8 { tool = if there("/opt/homebrew/bin/zstd") { "/opt/homebrew/bin/zstd" } else { fail Refused { why: "this image is packed with zstd: brew install zstd" } } }
+    // zstd is unpacked in the machine, for which a Mac has no tool.
+    let words: Vec<str> = ["\x01unpack", to.clone()]
+    if head.len() == 4 && head[0] == 40u8 && head[1] == 181u8 { words.push("zstd") }
+    if head.len() == 4 && head[0] == 31u8 && head[1] == 139u8 {
         let cmd = std.sys.command("/bin/sh")
-        for a in ["-c", "exec \"$$0\" -dc <\"$$1\" >\"$$2\"", tool, packed.clone(), plain.clone()] { std.sys.arg(mut cmd, a) }
+        for a in ["-c", "exec /usr/bin/gzip -dc <\"$$0\" >\"$$1\"", packed.clone(), plain.clone()] { std.sys.arg(mut cmd, a) }
         let ran = with_input(cmd, "")?
         if !(ran.status is .Code { code } && code == 0u8) { fail Refused { why: "cannot unpack: ${std.text.trim(ran.stderr)}" } }
         std.sys.Fs.remove(packed)?
         from = plain.clone()
     }
-    let c = command_in(machine, Order { words: ["\x01unpack", to.clone()], user: "root", folder: "/" }, me)?
+    let c = command_in(machine, Order { words, user: "root", folder: "/" }, me)?
     defer { leave(c.line) }
     let at: u64 = 0
     while !c.over {

@@ -58,7 +58,7 @@ case "$*" in *page.mjs*)
 esac
 # QEMU's tools are a real client of the network block device protocol.
 case "$*" in *admin.mjs*)
-  command -v qemu-io >/dev/null && command -v setfattr >/dev/null || { sudo apt-get update -qq && sudo apt-get install -qqy qemu-utils attr >/dev/null; }
+  command -v qemu-io >/dev/null && command -v setfattr >/dev/null && command -v zstd >/dev/null || { sudo apt-get update -qq && sudo apt-get install -qqy qemu-utils attr zstd >/dev/null; }
   ;;
 esac
 case "$*" in *cli.mjs*) command -v e2b >/dev/null || sudo npm i -g @e2b/cli@2.26.2 >/dev/null 2>&1 ;; esac

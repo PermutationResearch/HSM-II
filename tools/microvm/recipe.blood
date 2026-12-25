@@ -388,7 +388,7 @@ priv fn copy_step(b: Build, work: str, l: Line, without: Without, vars: Vec<str>
             if real != without.top && !real.starts_with("${without.top}/") { fail Refused { why: "line ${l.at}: ${w[i]} leads out of ${b.context}" } }
             let h = std.crypto.Sha256.new()
             hash_tree(mut h, real, "", without)?
-            let unpacking = l.word == "ADD" && (real.ends_with(".tar") || real.ends_with(".tar.gz") || real.ends_with(".tgz"))
+            let unpacking = l.word == "ADD" && (real.ends_with(".tar") || real.ends_with(".tar.gz") || real.ends_with(".tgz") || real.ends_with(".tar.zst"))
             let leaf = std.path.file_name(path) ?? "file"
             let what = "copy $unpacking $to $owner $leaf ${hex_end(h)}"
             if !to_do(b, l, what, mut stages[n]) { continue }

@@ -21,7 +21,7 @@ for part in "$here"/page/page.* "$here"/template/*.py "$here"/template/*.sh "$he
     break
   fi
 done
-if [[ $# -eq 0 && -f $out && $out -nt $here/native/guest.c && $out -nt $0 ]]; then exit 0; fi
+if [[ $# -eq 0 && -f $out && $out -nt $here/native/guest.c && $out -nt $here/native/zstd.h && $out -nt $0 ]]; then exit 0; fi
 for libs in "${RUSTUP_HOME:-$HOME/.rustup}"/toolchains/*/lib/rustlib; do
   musl=$libs/aarch64-unknown-linux-musl/lib/self-contained
   linker=$libs/aarch64-apple-darwin/bin/gcc-ld/ld.lld

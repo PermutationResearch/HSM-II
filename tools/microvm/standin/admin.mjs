@@ -2028,11 +2028,12 @@ await step("an archive unpacks with its attributes, times and hidden files", asy
      setfattr -n user.made -v here kept/new && touch -d @1000000000 kept emptied &&
      tar --xattrs --format=posix --sort=name -cf ${work}/context/layer.tar kept emptied &&
      truncate -s 8M holes && for at in 0 1 2 3 4 5 6; do printf part$at | dd of=holes bs=1M seek=$at conv=notrunc status=none; done &&
-     tar --format=gnu --sparse -cf ${work}/context/holes.tar holes`,
+     tar --format=gnu --sparse -cf ${work}/context/holes.tar holes &&
+     echo squeezed >squeezed && tar -cf - squeezed holes | zstd -q -19 >${work}/context/more.tar.zst`,
   );
   writeFileSync(
     `/tmp/sdk/Recipe`,
-    `FROM base\nADD layer.tar ${work}/to/\nADD holes.tar ${work}/to/\n`,
+    `FROM base\nADD layer.tar ${work}/to/\nADD holes.tar ${work}/to/\nADD more.tar.zst ${work}/to/zstd/\n`,
   );
   execSync(`sudo cp /tmp/sdk/Recipe ${work}/context/Dockerfile`);
   execSync(
@@ -2041,10 +2042,15 @@ await step("an archive unpacks with its attributes, times and hidden files", asy
   const said = (command) => execSync(`sudo ${command}`).toString().trim();
   assert.equal(
     said(`find ${work}/to -type f | sort`),
-    ["emptied/new", "holes", "kept/new", "kept/stays"].map((f) => `${work}/to/${f}`).join("\n"),
+    ["emptied/new", "holes", "kept/new", "kept/stays", "zstd/holes", "zstd/squeezed"]
+      .map((f) => `${work}/to/${f}`)
+      .join("\n"),
   );
   // Seven parts of a sparse file, more than its header holds.
   said(`cmp ${work}/tree/holes ${work}/to/holes`);
+  // One packed with zstd, which the machine itself unpacks.
+  said(`cmp ${work}/tree/holes ${work}/to/zstd/holes`);
+  assert.equal(said(`cat ${work}/to/zstd/squeezed`), "squeezed");
   assert.equal(said(`getfattr --only-values -n user.made ${work}/to/kept/new`), "here");
   assert.equal(said(`stat -c %Y ${work}/to/kept ${work}/to/emptied`), "1000000000\n1000000000");
   cli("images", "--remove", "unpacked");
