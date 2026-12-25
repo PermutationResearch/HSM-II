@@ -72,7 +72,14 @@ priv fn asked(method: str, url: str, headers: Vec<str>, from: str, into: str, he
     // file's name to an address that ends in `/`, as a folder's marker does.
     if method == "POST" || url.ends_with("/") {
         if from.is_empty() { std.sys.arg(mut cmd, "-H"); std.sys.arg(mut cmd, "Content-Length: 0") } else { std.sys.arg(mut cmd, "--data-binary"); std.sys.arg(mut cmd, "@$from") }
-    } else if !from.is_empty() { std.sys.arg(mut cmd, "--upload-file"); std.sys.arg(mut cmd, from.clone()) }
+    } else if !from.is_empty() {
+        std.sys.arg(mut cmd, "--upload-file")
+        std.sys.arg(mut cmd, from.clone())
+    } else if method == "PUT" {
+        // A copy has no body, and Google wants to be told so.
+        std.sys.arg(mut cmd, "-H")
+        std.sys.arg(mut cmd, "Content-Length: 0")
+    }
     // A cloud that is there answers for who we are at once.
     if heads == ASKING_WHO { std.sys.arg(mut cmd, "--max-time"); std.sys.arg(mut cmd, "2") }
     std.sys.arg(mut cmd, "-X")
@@ -236,7 +243,9 @@ priv fn s3_mac(key: [u8], text: str) -> [u8; 32] {
 priv fn signed_headers(k: Keys, at_region: str, method: str, host: str, path: str, query: str, amz: Vec<str>) -> Vec<str> needs { std.sys.Env, std.sys.Clock } {
     if !k.bearer.is_empty() {
         let out: Vec<str> = ["Authorization: Bearer ${k.bearer}"]
-        for h in amz { out.push(h.clone()) }
+        // With a token, Google takes its own name of the header that says what to
+        // copy from, and one it does not know would leave an empty object.
+        for h in amz { out.push(std.text.replace(h, "x-amz-", "x-goog-")) }
         return out
     }
     let at = std.time.format_rfc3339(std.time.Timestamp { ns: now_s() * 1_000_000_000 })
@@ -561,7 +570,8 @@ pub fn copy_object(st: Store, from: str, to: str, size: u64, work: str) needs { 
     let key = "${st.prefix}$to"
     let said = std.path.join(work, "copied")
     let most = copy_bytes()
-    if size <= most {
+    // Google copies an object of any size in one request, and copies no parts.
+    if st.google || size <= most {
         let code = request_with(st, "PUT", key, "", "", said, work, [source.clone()])?
         let answer = std.sys.Fs.read_text(said) ?? ""
         let _ = try std.sys.Fs.remove(said)

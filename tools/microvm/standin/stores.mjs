@@ -6,6 +6,7 @@ import { execSync, spawn } from "node:child_process";
 import { mkdirSync, openSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { Sandbox, Volume } from "e2b";
+import { googleXml } from "./gcsxml.mjs";
 import { done, pause, step, url } from "./steps.mjs";
 
 const home = process.env.MICROVM_HOME;
@@ -62,8 +63,8 @@ await step(
     serves("/tmp/stores/fake-gcs-server", [
       ...["-scheme", "http", "-host", "127.0.0.1", "-port", "4443", "-backend", "memory"],
       // Google's XML API, which is what is spoken here, is answered for this name.
-      // This server reads, lists and deletes by it, and has no upload: what the
-      // test of gs reads is put in by the JSON API.
+      // This server reads, lists and deletes by it, and has no upload: gcsxml.mjs
+      // stands in front of it for that.
       ...["-public-host", "127.0.0.1:4443"],
     ]);
     await answers("http://127.0.0.1:7070");
@@ -83,6 +84,8 @@ const metadata = createServer((q, a) =>
   a.end(JSON.stringify({ access_token: "made-up", expires_in: 3600, token_type: "Bearer" })),
 );
 await new Promise((go) => metadata.listen(7171, "127.0.0.1", go));
+const xml = googleXml({ token: "made-up", behind: 4443 });
+await new Promise((go) => xml.listen(4444, "127.0.0.1", go));
 
 const stores = {
   s3: {
@@ -91,7 +94,7 @@ const stores = {
     AWS_SECRET_ACCESS_KEY: "made-up-secret",
     AWS_REGION: "us-east-1",
   },
-  gs: { MICROVM_S3_ENDPOINT: "http://127.0.0.1:4443", GCE_METADATA_HOST: "127.0.0.1:7171" },
+  gs: { MICROVM_S3_ENDPOINT: "http://127.0.0.1:4444", GCE_METADATA_HOST: "127.0.0.1:7171" },
 };
 
 const words = (env) =>
@@ -188,47 +191,54 @@ const envOf = (scheme) => ({
   );
 }
 
-// As Google takes an object by its JSON API.
-const seed = async (name, body) => {
-  const put = await fetch(
-    `http://127.0.0.1:4443/upload/storage/v1/b/bucket/o?uploadType=media&name=${encodeURIComponent(name)}`,
-    { method: "POST", body },
-  );
-  assert.ok(put.ok, `${put.status}`);
-};
-
 await step(
-  "gs: a published template is brought from the store as it was",
+  "gs: a template is published in parts by the XML API, and brought back as it was",
   async () => {
     const env = envOf("gs");
     const image = `${home}/images/shared-gs`;
-    // The archive that was published to s3 above, under a name of its own.
-    await seed(
-      "fleet/templates/shared-gs.tar.gz",
-      readFileSync("/tmp/stores/s3/bucket/fleet/templates/shared-s3.tar.gz"),
+    execSync(
+      `sudo mkdir -p ${image} && sudo cp ${home}/images/base/about.json ${image}/ && sudo dd if=/dev/urandom of=${image}/disk bs=1M count=12 status=none`,
     );
+    const sum = () => execSync(`sudo sha256sum ${image}/disk`, { encoding: "utf8" });
+    const before = sum();
+    xml.seen.length = 0;
+    await run(env, ["publish", "shared-gs"]);
+    // Initiate, three parts, complete.
+    assert.ok(xml.seen.filter((r) => r.startsWith("PUT part")).length >= 3, xml.seen.join());
+    assert.ok(xml.seen.includes("POST complete"), xml.seen.join());
+    await run(env, ["images", "--remove", "shared-gs"]);
     await run(env, ["fetch", "shared-gs"]);
-    execSync(`sudo cmp ${image}/disk ${home}/images/shared-s3/disk`);
+    assert.equal(sum(), before);
     await assert.rejects(run(env, ["fetch", "never-published"]), /no template/);
   },
   120_000,
 );
 await step(
-  "gs: a volume in the store is read, listed and emptied",
+  "gs: a volume in the store is written, mounted, moved and emptied",
   async () => {
     await restart(envOf("gs"));
     const volume = await Volume.create("data-gs");
-    await seed("vols/local/data-gs/in/made.txt", "here");
+    await volume.writeFile("/in/made.txt", "here");
     assert.equal(await volume.readFile("/in/made.txt"), "here");
-    assert.deepEqual(
-      (await volume.list("/in")).map((e) => e.name),
-      ["made.txt"],
-    );
     const box = await Sandbox.create("base", {
       timeoutMs: 120_000,
       volumeMounts: { "/data": volume },
     });
-    assert.equal((await box.commands.run("cat /data/in/made.txt")).stdout, "here");
+    const sh = async (command) =>
+      (
+        await box.commands.run(command).catch((e) => {
+          throw new Error(`${command}: ${e.stderr}`);
+        })
+      ).stdout;
+    assert.equal(await sh("cat /data/in/made.txt"), "here");
+    await sh(
+      "dd if=/dev/urandom of=/var/tmp/big bs=1M count=12 status=none && cp /var/tmp/big /data/in/big",
+    );
+    // A move in the store is a copy, which the store makes itself.
+    xml.seen.length = 0;
+    await sh("mv /data/in/big /data/moved");
+    assert.ok(xml.seen.includes("PUT copy"), xml.seen.join());
+    assert.equal(await sh("cmp /var/tmp/big /data/moved && ls /data/in"), "made.txt\n");
     await box.kill();
     await volume.remove("/in/made.txt");
     await assert.rejects(volume.readFile("/in/made.txt"));
@@ -236,7 +246,12 @@ await step(
   },
   120_000,
 );
+await step("gs: without its token nothing is written", async () => {
+  const put = await fetch("http://127.0.0.1:4444/bucket/none", { method: "PUT", body: "x" });
+  assert.equal(put.status, 401);
+});
 
 metadata.close();
+xml.close();
 for (const child of running) child.kill();
 done();
