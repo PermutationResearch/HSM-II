@@ -195,7 +195,7 @@ priv fn setup_speech(check: bool, json: bool) -> u8 needs { Machine, std.sys.Std
     let parts = [("Speech-to-Text model", hearing(set)), ("Text-to-Speech model", speaking(set)), ("Recording", (records is .Some(_), records ?? "nothing: install ffmpeg or sox")), ("Playing", (plays is .Some(_), plays ?? "nothing: install ffmpeg or sox"))]
     let missing = !parts[0].1.0 || !parts[1].1.0
     if json {
-        std.sys.Stdio.write_out("{${std.text.join(["\"${p.0}\":{\"ready\":${p.1.0},\"status\":${std.json.encode(p.1.1)}}" for p in parts], ",")}}\n")?
+        std.sys.Stdio.write_out("{${std.text.join(["\"${p.0}\":{\"ready\":${p.1.0},\"status\":${std.json.encode(p.1.1)}}" for p in parts[0..2]], ",")}}\n")?
     } else {
         std.sys.Stdio.write_out("Speech dependencies:\n")?
         for p in parts { std.sys.Stdio.write_out("  [${if p.1.0 { "ok" } else { "missing" }}] ${p.0}: ${p.1.1}\n")? }

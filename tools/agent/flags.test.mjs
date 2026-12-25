@@ -611,7 +611,9 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   assert.match(said, /INVENTORY\[## bash\n/, said);
   const after = said.slice(said.indexOf("skill://<name>"));
   assert.equal(said.split("GOES-FAR").length, 2, `${said.split("GOES-FAR").length} ${after.slice(-1500)}`);
-  assert.ok(!said.includes("What the tools do:"), after.slice(after.indexOf("What the tools do:"), after.indexOf("What the tools do:") + 900));
+  // Only a tool the chat adds after the template is filled is told apart.
+  const [, added = ""] = said.split("What the tools do:");
+  assert.doesNotMatch(added, /## (bash|read|one__go)\n/);
 });
 
 test("--only-mcp offers only the servers named", async (t) => {

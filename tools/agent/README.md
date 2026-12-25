@@ -572,7 +572,7 @@ The tools have the settings of omp, under its names, such as
 
 ### Everyday commands
 
-    agent setup                          what is installed, what is missing
+    agent setup                          at a terminal, the first-run steps; else what is installed
     agent setup python|speech [-c]       what that needs; speech fetches the model that listens
     agent update [FOLDER]                pulls the source and builds it in place
     agent completions zsh                for your shell
@@ -1317,14 +1317,17 @@ they change.
 `agent token PROVIDER` prints the key that would be sent (`--list` only says how
 many, by their ends). With the name of an MCP server you have signed in to, it
 prints that token, and `--force-refresh` renews it first, as it does a sign-in
-a broker keeps; the model makers' own sign-ins we do not have. `agent render-system` prints what a new chat here sends
+a broker keeps; the sign-ins of Claude, Codex, Vertex and Bedrock stay with their own
+programs. `agent render-system` prints what a new chat here sends
 first, with `--no-project`, `--no-skills`, `--no-rules`, `--tool NAME` or
 `--tool-prompts`. `agent auth export FILE` and `auth import FILE` carry the
 stored keys and the MCP sign-ins to another computer. The file holds them as
 they are and only you can read it; `auth export -` hands them to another program,
 and the screen shows them only with `--show`. Where `auth.encrypt` seals the
 file store, `agent auth key` prints the master key and `auth key NEW` (or `-`)
-seals everything again under another; a Mac's keychain has no key of ours. In a chat,
+seals everything again under another. A Mac's keychain holds each key itself, so
+there is no master key there: `auth export` and `auth import` are the backup and
+the move to another computer. In a chat,
 `/name`, `/reload`, `/sitrep [what]` and `/ultrafast`; a command file of your own
 with `side: true` is asked beside the talk.
 
@@ -1338,16 +1341,20 @@ the system prompt from a template in omp's language: `{{ value }}`,
 filters `join`, `length`, `default`, `tojson`, `plural`, `wrap`, `trim`,
 `yield_schema`, `format` and `indent`. A missing value renders as nothing; an
 unknown tag or filter is an error that names the line. A template sees only what
-it is given (`tools`, `toolRefs`, `mountedCommands`, `toolCommandDocs`, `skills`,
-`eagerTasks`, `eagerTasksAlways`, `subagent`, `cwd`, `model`, `environment`): it
-reads no file and runs nothing.
+it is given (`tools`, `toolRefs`, `mountedCommands`, `toolCommandDocs`,
+`toolInventory`, `skills`, `rules`, `alwaysApplyRules`, `contextFiles`,
+`internalUrls`, `eagerTasks`, `eagerTasksAlways`, `subagent`, `cwd`, `model`,
+`environment`): it reads no file and runs nothing. `rules` and
+`alwaysApplyRules` are the rules of packs; `toolInventory` is filled when
+`inlineToolDescriptors` puts the descriptions in the prompt. A template that
+speaks of tools starts the chat's MCP servers once more, to name their tools.
 
 The file named by the flag must be there and be right, and excludes
 `--system-prompt`. A found template that is wrong is left aside with a word.
 `--system-prompt` wins over `SYSTEM.md`; a project's files win over yours.
 
-Not as in omp: `rules`, `alwaysApplyRules`, `internalUrls`, `toolInventory` and
-`contextFiles` are empty here, the names of MCP tools are not in `tools`, and
+Not as in omp: `internalUrls` are our schemes in our words,
+`internalUrlReference` is empty, MCP tools are named `server__tool`, and
 `format` hands its value on unchanged.
 
 ## The gallery
@@ -1370,9 +1377,10 @@ folder, after a yes: `o200k_base` and `cl100k_base` from OpenAI, `qwen3`,
 makers' pages on Hugging Face (3 to 32 MB). Llama 4 and Gemma 3 are given only to
 who has an account: put the `tokenizer.json` at `vocab/llama4.json` or
 `vocab/gemma3.json` in the settings folder, or name any with `--vocab`. Claude's,
-Gemini's and jev's are not published, so they are not counted. A text is not
-Unicode-composed (NFC) first, and `llama4` and `gemma3` have only been tried on
-made-up files.
+Gemini's and jev's are not published, so they are not counted. A text is
+Unicode-composed (NFC) first where the file's normalizer says so; the tables are
+those of Unicode 13. `llama4` and `gemma3` are read from your own file and have
+only been tried on made-up ones.
 
 ## The Git screen
 

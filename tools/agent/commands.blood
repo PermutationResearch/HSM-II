@@ -122,10 +122,11 @@ pub fn auth_cli(what: str, file: str, show: bool) -> u8 needs { Machine, std.sys
             let all = stored_keys()?
             for s in signins_kept() { all.signins.push(CarriedSign { url: s.0.clone(), signed: s.1.clone() }) }
             let text = "${std.json.encode(all)}\n"
-            std.sys.Stdio.eprintln(start_warning(all.credentials.len() + all.signins.len()))
             if to_screen { std.sys.Stdio.write_out(text)? } else { write_secret(file, std.bytes.of_str(text))? }
+            std.sys.Stdio.eprintln(start_warning(all.credentials.len() + all.signins.len()))
         },
         "import" => {
+            if file.is_empty() { fail Failed { why: "say what to read: `auth import FILE`, or `auth import -` for standard input" } }
             let text: str = ""
             if file == "-" {
                 let got = std.bytes.Bytes.new()

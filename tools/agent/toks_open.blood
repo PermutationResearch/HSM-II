@@ -3,8 +3,7 @@ namespace agent
 // `toks` for the models whose makers publish their tokenizer: a tokenizer.json
 // of the person's, or one fetched after a yes. The way each cuts a text before
 // it merges is read from the file; a way that is not known here is refused, not
-// guessed at. A text is taken as it is written: the Unicode composing that some
-// of them do first (NFC) is not done.
+// guessed at. A text is composed (NFC) first where the file's normalizer does.
 
 /// Name, omp's name for it, the models, where it is published ("" where the
 /// maker asks for an account) and its size in MB.
@@ -33,8 +32,7 @@ pub struct ToksModel {
     /// Words that are one token wherever they stand.
     pub added: Vec<str>
     /// For `Whole`: the two characters that some merge puts side by side.
-    joins: std.Map<str, u64>
-}
+    joins: std.Map<str, u64>, composes: bool }
 
 /// The character a byte is written as in a byte-level vocabulary.
 priv fn byte_letters() -> Vec<str> {
@@ -92,7 +90,9 @@ pub fn toks_model(text: str) -> ToksModel fails { Failed } {
             joins.insert("${last_letter(key[0..gap])}${first_letter(key[gap + 1..key.len()])}", 1)
         }
     }
-    ToksModel { cut, merges, known, joins, added: [text_at(t, "content").clone() for t in parts_of(dig(v, ["added_tokens"])) if !text_at(t, "content").is_empty()] }
+    let normalizer = dig(v, ["normalizer"])
+    let composes = text_at(normalizer, "type") == "NFC" || std.Vec.find_index(parts_of(dig(normalizer, ["normalizers"]))) { n => text_at(n, "type") == "NFC" } is .Some(_)
+    ToksModel { composes, cut, merges, known, joins, added: [text_at(t, "content").clone() for t in parts_of(dig(v, ["added_tokens"])) if !text_at(t, "content").is_empty()] }
 }
 
 /// How many are left of `symbols` when the pairs are merged, the first of the
@@ -187,7 +187,8 @@ priv fn byte_count(m: ToksModel, pieces: Vec<str>, letters: Vec<str>, mut seen: 
 
 /// The number of tokens of `text`: added tokens are one each, and what lies
 /// between them is cut and merged.
-pub fn toks_count(m: ToksModel, text: str) -> u64 {
+pub fn toks_count(m: ToksModel, given: str) -> u64 {
+    let text: str = if m.composes { nfc(given) } else { given.clone() }
     let letters = byte_letters()
     let seen: std.Map<str, u64> = std.Map.new()
     let all: u64 = 0

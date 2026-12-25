@@ -176,6 +176,10 @@ test("auth export and import carry the stored keys", async (t) => {
   const made = await l.run(["auth", "export", file]);
   assert.equal(made.out, "", made.err);
   assert.match(made.err, /holds 1 keys as they are/);
+  // Where a keychain holds each key, as on a Mac, there is no master key.
+  const none2 = await l.run(["auth", "key"], { AGENT_KEYCHAIN: "/bin/false" });
+  assert.match(none2.err, /no master key[^]*auth export[^]*auth import/);
+  assert.equal(none2.code, 2);
   assert.equal(statSync(file).mode & 0o777, 0o600);
   assert.deepEqual(
     JSON.parse(readFileSync(file, "utf8")).credentials,

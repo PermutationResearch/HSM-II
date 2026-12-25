@@ -74,6 +74,8 @@ test("toks counts a text and a file with the vocabularies it was told to fetch",
     ],
   );
   assert.deepEqual([told.source.kind, told.bytes, told.chars, told.lines], ["text", 8, 8, 1]);
+  // A letter of more than one byte may follow an apostrophe and a letter.
+  assert.equal(JSON.parse((await agent("toks", "'sé the", "--json")).stdout).encodings.length, 2);
   // Digits go three at a time, and o200k parts "theThe" where cl100k does not,
   // so only cl100k can merge "eT".
   writeFileSync(join(root, "f.txt"), "12345 theThe\n");
@@ -151,6 +153,18 @@ test("toks counts with a tokenizer.json of the person's", async (t) => {
   const order = join(root, "order.json");
   writeFileSync(order, byteLevel("\\p{N}", ["ab a", "a b", "ab ab"]));
   assert.equal(await count(order, "abab"), 2);
+  // Where the file's normalizer composes (NFC), so does the count: an "e" with
+  // a combining accent is one letter of two bytes, and two Hangul jamo are one
+  // syllable of three.
+  const composed = join(root, "nfc.json");
+  const plain = JSON.parse(byteLevel("\\p{N}", ["1 2"]));
+  const accented = `e${String.fromCodePoint(0x301)}`;
+  const jamo = String.fromCodePoint(0x1100, 0x1161);
+  writeFileSync(composed, JSON.stringify(plain));
+  assert.equal(await count(composed, accented), 3);
+  writeFileSync(composed, JSON.stringify({ ...plain, normalizer: { type: "NFC" } }));
+  assert.equal(await count(composed, accented), 2);
+  assert.equal(await count(composed, jamo), 3);
   writeFileSync(one, byteLevel("x", ["1 2"]));
   await assert.rejects(count(one, "a"), /way of cutting a text is not one that is known/);
 });

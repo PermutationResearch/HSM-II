@@ -26,7 +26,7 @@ pub fn toks_asked(words: [str]) -> Option<ToksAsked> fails { Failed } {
     while k < words.len() {
         let w = words[k].clone()
         k += 1
-        if w == "--json" { a.json = true } else if w == "--fetch" { if k >= words.len() { fail Failed { why: "--fetch takes a vocabulary's name or all" } }; a.fetch = words[k].clone(); k += 1 } else if w == "--vocab" { if k >= words.len() { fail Failed { why: "--vocab takes a tokenizer.json or a .tiktoken file" } }; a.vocab = words[k].clone(); k += 1 } else { a.words.push(w) }
+        if w == "--json" { a.json = true } else if w == "--fetch" { if k >= words.len() { fail Failed { why: "--fetch takes a vocabulary's name or all" } }; a.fetch = words[k].clone(); k += 1 } else if w == "--vocab" { if k >= words.len() { fail Failed { why: "--vocab takes a tokenizer.json or a .tiktoken file" } }; a.vocab = words[k].clone(); k += 1 } else if w.starts_with("--") && w.len() > 2 && !w.contains(" ") { fail Failed { why: "there is no flag $w of toks; it takes --vocab, --json and --fetch" } } else { a.words.push(w) }
     }
     if a.words.is_empty() && a.fetch.is_empty() { fail Failed { why: "it is `toks FILE-OR-TEXT… [--vocab FILE] [--json]`, or `toks --fetch NAME`" } }
     .Some(a)
@@ -102,7 +102,8 @@ priv fn toks_letter(kind: u8) -> bool { kind == SMALL || kind == CAPITAL }
 /// The length in characters of a `'s`, `'ll` and the like at `k`, or nought.
 priv fn contraction(text: str, g: [Glyph], k: u64) -> u64 {
     if k + 1 >= g.len() || text.byte(g[k].at) != 39 { return 0 }
-    let rest = std.text.lower(text[g[k + 1].at..std.num.min(text.len(), g[k + 1].at + 2)])
+    // The two letters after it, which need not be one byte each.
+    let rest = std.text.lower(text[g[k + 1].at..if k + 3 < g.len() { g[k + 3].at } else { text.len() }])
     if rest == "re" || rest == "ve" || rest == "ll" { return 3 }
     if rest.starts_with("s") || rest.starts_with("t") || rest.starts_with("m") || rest.starts_with("d") { 2 } else { 0 }
 }
