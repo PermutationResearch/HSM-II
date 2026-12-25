@@ -1,0 +1,38 @@
+namespace agent
+
+// `agent bash` where there is no bash 5, as on a Mac, which ships 3.2: say how
+// to get one, and after a yes build GNU bash from its own source, held to the
+// checksum below.
+
+// $1 where the built shell is put.
+priv const START_BUILD_BASH: str = r#"[ -t 2 ] || exit 0
+echo "agent: there is only an old bash here. A newer one comes from your package manager (on a Mac: brew install bash)." >&2
+[ -t 0 ] || exit 0
+printf 'Or build GNU bash 5.3 from ftp.gnu.org now, for agent alone? It takes a few minutes. [y/N] ' >&2
+read -r answer
+case "$answer" in y|Y|yes) ;; *) exit 0 ;; esac
+url=https://ftp.gnu.org/gnu/bash/bash-5.3.tar.gz
+pin=0d5cd86965f869a26cf64f4b71be7b96f90a3ba8b3d74e27e8e9d9d5550f31ba
+work=$(mktemp -d) || exit 1
+trap 'rm -rf "$work"' EXIT
+cd "$work" || exit 1
+curl -fsSL --proto =https -o bash.tar.gz "$url" || { echo "agent: cannot fetch $url" >&2; exit 1; }
+if command -v sha256sum >/dev/null; then have=$(sha256sum bash.tar.gz); else have=$(shasum -a 256 bash.tar.gz); fi
+[ "${have%% *}" = "$pin" ] || { echo "agent: the file fetched is not the pinned one (${have%% *}); nothing was built" >&2; exit 1; }
+tar xzf bash.tar.gz && cd bash-5.3 || exit 1
+echo "agent: checksum matches; building" >&2
+{ ./configure && make -j4; } >log 2>&1 || { tail -5 log >&2; echo "agent: the build failed; a C compiler and make are needed" >&2; exit 1; }
+mkdir -p "$(dirname "$1")" && cp bash "$1" && echo "agent: built $1" >&2"#
+
+/// Where the shell built by us is kept.
+pub fn start_built_bash() -> str needs { std.sys.Env } {
+    std.path.join(std.path.parent(desk_of("x")) ?? ".", "bin/bash-5.3")
+}
+
+/// Says how to get a newer bash and offers to build one, in a terminal.
+pub fn start_offer_bash() needs { Machine } fails { Failed, std.sys.IoError } {
+    let cmd = std.sys.command("/bin/bash")
+    for w in ["-c", START_BUILD_BASH.clone(), "bash", start_built_bash()] { std.sys.arg(mut cmd, w) }
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true })?
+    let _ = child.wait()?
+}

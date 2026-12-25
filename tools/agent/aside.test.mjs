@@ -34,6 +34,18 @@ test("a /btw answer drafts a steer, which Alt-I sends; fullscreen folds it by Al
   assert.doesNotMatch(r.out, /<inject>please/);
 });
 
+test("outside the full screen Alt-S folds the latest /btw answer, and unfolds it", async (t) => {
+  const l = await lab(t, [{ say: "tabs, always" }]);
+  const r = await l.type([
+    [PROMPT, "/btw tabs or spaces?\r"],
+    ["tabs, always", "\u001bs", 0.8],
+    ["folded", "\u001bs", 0.8],
+    ["", "\x04", 1],
+  ]);
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.match(r.out, /tabs, always[^]*\/btw tabs or spaces\?: folded[^]*tabs, always/);
+});
+
 test("with btw.inject off a side answer is asked for no steer", async (t) => {
   const l = await lab(t, [{ say: "Spaces." }]);
   config(l, { btw: { inject: false } });
@@ -100,4 +112,17 @@ test("Alt-E shows a chat's forks under it", async (t) => {
     ["", "\x04", 0.8],
   ]);
   assert.equal(r.code, 0, r.err + r.out);
+});
+
+test("local:// is the chat's own folder: written, read, and listed by /local", async (t) => {
+  const l = await lab(t, [
+    { calls: [["write", { path: "local://note.md", content: "kept aside\n" }]] },
+    { calls: [["read", { path: "local://note.md" }]] },
+    { say: "done" },
+  ]);
+  const r = await l.pipe("go\n/local\n", "--yolo");
+  assert.equal(r.code, 0, r.err + r.out);
+  const told = l.asked[2].body.messages.filter((m) => m.role === "tool").map((m) => m.content);
+  assert.match(told[0], /wrote local:\/\/note\.md/);
+  assert.match(told[1], /kept aside/);
 });

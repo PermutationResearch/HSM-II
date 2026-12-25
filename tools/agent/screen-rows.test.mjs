@@ -46,7 +46,8 @@ test("statusLine.segmentOptions shapes the model, path and time segments", async
   const short = await line("path", {});
   assert.ok(!short.out.includes(`m · ${short.l.src}`));
   const long = await line("path", { path: { maxLength: 500 } });
-  assert.match(long.out, /\/\.agent-chat-test-\w+\/src\x1b\[39m/);
+  // The end of a long path may lie past the edge of the screen.
+  assert.match(long.out, /\x1b\[2m\/\S*\/\.agent-chat-test-/);
   assert.match((await line("time", {})).out, /\d\d:\d\d\x1b/);
   const clock = await line("time", { time: { format: "12h", showSeconds: true } });
   assert.match(clock.out, /\d\d:\d\d:\d\d [AP]M/);
@@ -326,7 +327,7 @@ test("what is printed again holds the calls of a turn", async (t) => {
     { say: "SUMMARY" },
   ];
   const l = await lab(t, replies);
-  set(l, { tui: { resizeScrollback: "rebuild" } });
+  set(l, { tui: { resizeScrollback: "rebuild" }, display: { toolActivity: "detailed" } });
   const driver = PTY.replace(
     "os.write(fd,keys.pop(0)[1].encode());due=None",
     'k=keys.pop(0)[1];due=None\n        if k=="RESIZE": fcntl.ioctl(fd,termios.TIOCSWINSZ,struct.pack("HHHH",24,90,0,0))\n        else: os.write(fd,k.encode())',
@@ -341,5 +342,9 @@ test("what is printed again holds the calls of a turn", async (t) => {
   let out = "";
   child.stdout.setEncoding("utf8").on("data", (x) => (out += x));
   assert.equal(await new Promise((done) => child.on("close", done)), 0, out);
-  assert.match(out.slice(out.indexOf("\x1b[3J")), /bash [^\r]*echo marker-call[^]*all seen/);
+  // The call, what it gave, and the answer.
+  assert.match(
+    out.slice(out.indexOf("\x1b[3J")),
+    /bash [^\r]*echo marker-call[^]*\n[^\r]*marker-call[^]*all seen/,
+  );
 });

@@ -498,7 +498,8 @@ test("goals, handoff, the lease, sign-out and the rest", async (t) => {
 });
 
 test("a goal has omp's token budget, and is paused and resumed", async (t) => {
-  const l = await lab(t, [{ say: "a start" }, { say: "more" }, { say: "GOAL REACHED" }]);
+  const work = { calls: [["bash", { command: "true" }]] };
+  const l = await lab(t, [{ say: "a start" }, work, { say: "GOAL REACHED" }]);
   // omp works on toward a goal without being asked only in its own chat, unless told so.
   const always = { continuation_modes: ["interactive", "rpc"] };
   mkdirSync(join(l.root, "config"), { recursive: true });

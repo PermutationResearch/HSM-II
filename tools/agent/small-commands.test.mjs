@@ -80,9 +80,10 @@ test("gc keeps omp's defaults, checkpoints databases and compresses", async (t) 
   const banks = join(l.root, "config/memory/banks");
   mkdirSync(banks, { recursive: true });
   const db = join(banks, "one.db");
-  execFileSync("sqlite3", [db], {
-    input:
-      ".filectrl persist_wal 1\nPRAGMA journal_mode=WAL;\ncreate table t(x);\ninsert into t values(1);\n",
+  // Copied while it is open, since a Mac's sqlite3 empties the log as it closes.
+  const open = join(l.root, "open.db");
+  execFileSync("sqlite3", [open], {
+    input: `PRAGMA journal_mode=WAL;\ncreate table t(x);\ninsert into t values(1);\n.shell cp ${open} ${db} && cp ${open}-wal ${db}-wal\n`,
   });
   assert.ok(existsSync(`${db}-wal`));
   assert.match(run(l, ["gc", "--wal"]).stdout, /^wal {2}.*one\.db$/m);
@@ -170,7 +171,7 @@ test("render draws the chat at a width, times it, repaints and keeps quiet", asy
   await l.pipe("draw this\n");
   const wide = run(l, ["render", "--width", "200"]);
   assert.equal(wide.status, 0, wide.stderr);
-  assert.match(wide.stdout, /draw this[^]*● read \{"path":"greet\.txt"\}[^]*Bold/);
+  assert.match(wide.stdout, /draw this[^]*●[^\n]*read [^\n]*greet\.txt[^]*Bold/);
   assert.match(wide.stdout, /\x1b\[/);
   const plain = run(l, ["render", "-w", "30", "--plain"]).stdout;
   assert.doesNotMatch(plain, /\x1b/);

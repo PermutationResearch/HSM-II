@@ -153,3 +153,22 @@ test("the frame takes the chat's accent, and Vim's mode over it", async (t) => {
   assert.match(r.out, /\x1b\[3[1-6]m╭─/);
   assert.match(r.out, /\x1b\[33m╭─/);
 });
+
+test("with Vim mode the answer to a question is typed with Vim keys, also beside choices", async (t) => {
+  const l = await lab(t, [
+    { calls: [["ask", { question: "Which colour?", choices: ["red", "blue"] }]] },
+    { say: "noted" },
+  ]);
+  set(l, { tui: { vimMode: true } });
+  const r = await l.type([
+    ["› ", "go\r"],
+    ["Which colour?", "xteal", 0.5],
+    // Escape, to the start, delete the character there.
+    ["xteal", "\x1b", 0.5],
+    ["", "0x\r", 0.8],
+    ["noted", "\x04", 0.8],
+  ]);
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.match(JSON.stringify(l.asked[1].body.messages), /teal/);
+  assert.doesNotMatch(JSON.stringify(l.asked[1].body.messages), /xteal/);
+});

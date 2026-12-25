@@ -75,7 +75,7 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
         if help.reflows && !line.full.on {
             let was = std.num.parse_u64(Addons.noted("columns")) ?? cols
             Addons.note("columns", "$cols")
-            if was != cols { std.sys.Stdio.write_out(reprinted(std.path.file_name(desk) ?? "", cols))?; up = 0; drawn = "" }
+            if was != cols { return Typed.Order { text: "/redraw" } }
         }
         let voiced = voice_line(desk)
         // `"+p`: what is on the clipboard is put.
@@ -220,7 +220,17 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
                 continue
             },
             .Find => { std.sys.Stdio.write_out(done)?; return .Find },
-            .Order => { std.sys.Stdio.write_out(done)?; return .Order { text: line.order.clone() } },
+            .Order => {
+                if line.order == "/settings" && !line.full.on && side_folded(up, cols, high) is .Some(over) {
+                    std.sys.Stdio.write_out(over)?
+                    up = 0
+                    drawn = ""
+                    asked = .Nothing
+                    continue
+                }
+                std.sys.Stdio.write_out(done)?
+                return .Order { text: line.order.clone() }
+            },
             .Picture => { std.sys.Stdio.write_out(done)?; return .Picture },
             .Editor => { std.sys.Stdio.write_out(done)?; return .Editor },
             // Untouched, it is not drawn again, which would end a selection.
@@ -254,7 +264,7 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
         let to_line = !spoken.key(left, mut line, help.holds && !line.no_hold, desk, me)
         asked = if !to_line { .Nothing } else if Addons.noted("composer") == "on" { hooked_take(desk, mut line, left) } else { line.take(left) }
         if !line.full.chosen.is_empty() {
-            line.order = "/links ${line.full.chosen}"
+            line.order = if line.full.chosen.starts_with("@") { "/pinned ${line.full.chosen[1..line.full.chosen.len()]}" } else { "/links ${line.full.chosen}" }
             std.sys.Stdio.write_out(line.full.follow(cols, high))?
             return .Order { text: line.order.clone() }
         }

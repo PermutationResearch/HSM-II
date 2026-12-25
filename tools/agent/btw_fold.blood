@@ -1,0 +1,34 @@
+namespace agent
+
+// `app.btw.fold` outside the full screen: the latest `/btw` answer is brought
+// down to one line, and back, while it still stands above the prompt.
+
+priv const PART: str = "\u{1f}"
+
+/// Writes the answer so that it can be written over later, and keeps it.
+pub fn View.keep_side(mut v: View, question: str, shown: str, hint: str) needs { std.sys.Stdio, std.sys.Fs, std.sys.Tty, std.sys.Clock, Addons } fails { Failed } {
+    v.rest()?
+    let paint = Paint { look: v.look.clone(), cols: std.num.min(columns(), 100) }
+    let painted = paint.feed("$shown\n")
+    painted.push(paint.end())
+    let whole = "\n$painted$hint"
+    v.say(whole)?
+    Addons.note("btw_block", "0$PART${DIM}/btw ${plain(clip(question, 60))}: folded$OFF\n$PART$whole")
+}
+
+/// What a press writes over the `up` rows of the prompt and the answer above
+/// it, on a screen of `cols` by `high`. Nothing without an answer to fold, or
+/// when its beginning has scrolled away.
+pub fn side_folded(up: u64, cols: u64, high: u64) -> Option<str> needs { Addons } {
+    let parts = std.text.split(Addons.noted("btw_block"), PART)
+    if parts.len() != 3 { return .None }
+    let folded = parts[0] == "1"
+    let there = if folded { parts[1] } else { parts[2] }
+    let next = if folded { parts[2] } else { parts[1] }
+    let rows: u64 = 0
+    let lines = std.text.split(there, "\n")
+    for k in 0..lines.len() - 1 { rows += std.num.max((std.text.str_width(bare(lines[k])) + cols - 1) / cols, 1) }
+    if up + rows >= high { return .None }
+    Addons.note("btw_block", "${if folded { "0" } else { "1" }}$PART${parts[1]}$PART${parts[2]}")
+    .Some("\u{1b}[${up + rows}A\r\u{1b}[J${std.text.replace(next, "\n", "\r\n")}")
+}

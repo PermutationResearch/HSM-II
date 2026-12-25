@@ -193,7 +193,9 @@ priv fn put_question(q: Ask, typed: view std.sync.Shared<std.sync.Mutex<Vec<u8>>
     if q.kind == "editor" { line.text = q.prefill.clone(); line.at = line.text.len() }
     // `tui.vimStartMode` holds for text boxes of dialogs, not for lists of choices.
     let vim = Addons.noted("dialog_vim")
-    if q.choices.is_empty() && (q.kind == "ask" || q.kind == "editor") && !vim.is_empty() { line.vim = true; line.normal = vim == "normal" }
+    // Where there are choices, a number must be typable at once.
+    let boxed = !vim.is_empty() && (q.kind == "ask" || q.kind == "editor")
+    if boxed { line.vim = true; line.normal = q.choices.is_empty() && vim == "normal" }
     let said: Option<str> = .None
     let up: u64 = 0
     // The question folded to one row, and a remark that goes with the answer.
@@ -254,6 +256,7 @@ priv fn put_question(q: Ask, typed: view std.sync.Shared<std.sync.Mutex<Vec<u8>>
             noting = true
             meant = line.text.clone()
             line = Line.with([])
+            if boxed { line.vim = true; line.normal = vim == "normal" }
             let _ = try std.sys.Stdio.write_out("\r\x1b[J\x1b[2m  a note to go with the answer, then Enter\x1b[0m\r\n")
             up = 0
             tall += 1

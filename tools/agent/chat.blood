@@ -153,6 +153,11 @@ pub struct Talk {
     /// The tokens the goal may use, none for 0, counted from `limit_from`.
     goal_limit: u64 = 0
     limit_from: u64 = 0
+    /// Used before this chat was opened; the model says it is reached; the last
+    /// turn toward it used no tool.
+    goal_carried: u64 = 0
+    goal_claimed: bool = false
+    goal_idle: bool = false
     /// Ask this again and again: how often still, and every so many seconds.
     again_ask: str = ""
     /// Rounds of `/loop` begun so far.
@@ -253,6 +258,10 @@ priv fn open_talk(w: Wish) -> Talk needs { Machine } fails { Failed, std.sys.IoE
     t.shop.keep_leaves(l)?
     t.shop.keep_file("open", "${Posix.pid()}")?
     if w.restore { t.restore()? }
+    // Opened by going from another chat, here or for an RPC host.
+    let moved = Addons.noted("opened") == "yes" || std.sys.Env.var("AGENT_MOVED") is .Some(_)
+    Addons.note("opened", "yes")
+    t.goal_restore(moved)?
     if !again && memory_yes(t.set, "plan", "enabled") && t.set.yes("plan", "default_on_startup") { t.shop.looking = true; t.kept.looking = true }
     if !again && t.kept.engine is .Local && t.set.yes("prewalk", "enabled") { t.mind.arm_prewalk(prewalk_target(t.set)) }
     Person.at(std.path.parent(t.shop.log) ?? "")
@@ -400,6 +409,8 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
                 if !queued.is_empty() { t.first = std.text.join(queued, "\n"); continue }
             }
             let got = if v.screen { type_line(mut line, typed, t.kept.root, t.mind.desk, commands, due, foot, t.mind.me, t.writing())? } else { match next_line(mut input)? { .Some(l) => Typed.Text { text: l.clone() }, .None => Typed.End } }
+            // A `/btw` answer can be folded while nothing was written under it.
+            if !(got is .Due) { Addons.note("btw_block", "") }
             if !line.secrets_named.is_empty() { secrets_named_now(line.secrets_named)?; line.secrets_named = [] }
             match got {
                 .Text { text: said } => {
@@ -419,6 +430,7 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
                         continue
                     } else if recap_at > 0 && now >= recap_at {
                         recap_at = 0
+                        Addons.note("btw_block", "")
                         if line.text.is_empty() { if (try t.recap(v)) is .Err(e) { v.say("${DIM}${plain(e.why)}$OFF\n")? } }
                         continue
                     } else if idle_at > 0 && now >= idle_at {
@@ -537,6 +549,8 @@ pub fn Talk.by_hand(t: Talk, command: str, v: View) needs { Machine, std.sys.Std
     let ran = try t.shop.run(["/bin/bash", "-c", command.clone()], 600)
     match ran {
         .Ok(r) => {
+            let at = std.sys.Clock.wall().ns / 1_000_000
+            if v.block_presented(t.mind.desk, t.kept.root, "{\"type\":\"message\",\"id\":\"$at\",\"message\":{\"role\":\"bashExecution\",\"command\":${std.json.encode(command)},\"output\":${std.json.encode(clip(r.text, 20_000))},\"exitCode\":${r.code},\"timestamp\":$at}}", "! $command")? { return }
             v.say(plain(clip(r.text, 20_000)))?
             if !r.text.is_empty() && !r.text.ends_with("\n") { v.say("\n")? }
             if r.code != 0 || !r.note.is_empty() { v.say("$RED[exit ${r.code}] ${r.note}$OFF\n")? }
@@ -650,6 +664,13 @@ pub fn Talk.turn(mut t: Talk, text: str, mut v: View) needs { Machine, std.sys.S
     t.mind = mind
     t.messages[0] = system
     t.broke = went is .Err(_)
+    t.goal_taken(v)?
+    // Stopped by the person: the goal waits, so that no later turn takes it up.
+    if Halt.asked() && !t.goal.is_empty() && !t.goal_paused {
+        t.goal_paused = true
+        t.goal_changed(v)?
+        v.say("${DIM}goal paused; /goal resume goes on with it$OFF\n")?
+    }
     start_otel(t.kept.root, asked_of, t.paid() - paid_before, t.broke, began)
     if ext_hears(t.mind.desk, "agent_end") {
         let all: Vec<str> = [std.json.encode(m) for m in t.messages[1..t.messages.len()]]
@@ -673,7 +694,7 @@ pub fn Talk.turn(mut t: Talk, text: str, mut v: View) needs { Machine, std.sys.S
     append(std.path.join(t.mind.desk, "turns.jsonl"), "${std.json.encode(Exchange { asked: text.clone(), said: v.last.clone(), at, era })}\n")?
     if t.broke { if !v.aloud.is_empty() { hush(t.mind.desk) } }
     // Summed up in the middle of this turn: what was before it goes too.
-    if t.mind.era() != era { t.collapse_shown(v, 1)? }
+    if t.mind.era() != era { t.collapse_shown(mut v, 1)? }
     if !t.broke { if v.screen { t.read_out(v) }; t.memory_hears(text); if v.screen && (t.set.yes("chat", "predict") || t.set.yes("composer", "predictions")) && !t.fleeting { memory_begin(t.mind.me, ["predict", t.name.clone()]) } }
     let _ = try std.sys.Fs.remove(std.path.join(t.mind.desk, "asking"))
     t.shop.freeze_tabs()
@@ -702,7 +723,13 @@ pub fn Talk.follow(mut t: Talk, mut v: View) needs { Machine, std.sys.Stdio, std
             v.say("${DIM}${plain(t.advisor)} looks at the change$OFF\n")?
             let j = Saved { task: exchanges(t.name)[exchanges(t.name).len() - 1].asked.clone(), check: "", root: t.kept.root.clone(), network: .None, engine: t.kept.engine, model: "", url: t.kept.url.clone(), second: t.advisor.clone() }
             match (try second_look(j, change, t.money_left()?, 900, t.mind.me)) {
-                .Ok(o) => { t.spent += o.1; if !o.0.correct { t.turn("${t.advisor} looked at your change:\n\n${o.0.shown()}\nTest each point before you believe it. Mend what is right, and say what is not.", mut v)? } else { v.say("${DIM}${plain(t.advisor)} found nothing$OFF\n")? } },
+                .Ok(o) => {
+                    t.spent += o.1
+                    let at = std.sys.Clock.wall().ns / 1_000_000
+                    let found: str = if o.0.correct { "${t.advisor} found nothing" } else { "${t.advisor} looked at your change:\n\n${o.0.shown()}" }
+                    let drawn = v.block_presented(t.mind.desk, t.kept.root, "{\"type\":\"message\",\"id\":\"$at\",\"message\":{\"role\":\"custom\",\"customType\":\"advisor\",\"content\":${std.json.encode(found)},\"timestamp\":$at}}", "${t.advisor} looked")?
+                    if !o.0.correct { t.turn("$found\nTest each point before you believe it. Mend what is right, and say what is not.", mut v)? } else if !drawn { v.say("${DIM}${plain(t.advisor)} found nothing$OFF\n")? }
+                },
                 .Err(e) => v.say("$RED${plain(t.advisor)}: ${plain(e.why)}$OFF\n")?,
             }
         }
@@ -713,19 +740,22 @@ pub fn Talk.follow(mut t: Talk, mut v: View) needs { Machine, std.sys.Stdio, std
     let goes = modes.contains(if v.wire is .None { "interactive" } else { "rpc" })
     while !t.goal.is_empty() && !t.goal_paused && !t.broke {
         round += 1
-        if t.goal_spent() && !v.last.contains("GOAL REACHED") { t.goal_paused = true; t.ext_goal()?; v.say("${DIM}the goal's budget of ${t.goal_limit} tokens is spent; /goal budget N gives it more, /goal resume goes on$OFF\n")?; break }
-        if round > 50 { v.say("${DIM}50 rounds and no end; /goal starts again$OFF\n")?; t.goal = ""; t.ext_goal()?; return }
-        let claimed = v.last.contains("GOAL REACHED")
+        let claimed = t.goal_claimed || v.last.contains("GOAL REACHED")
+        t.goal_claimed = false
+        if t.goal_spent() && !claimed { t.goal_paused = true; t.goal_changed(v)?; v.say("${DIM}the goal's budget of ${t.goal_limit} tokens is spent; /goal budget N gives it more, /goal resume goes on$OFF\n")?; break }
+        if round > 50 { v.say("${DIM}50 rounds and no end; /goal starts again$OFF\n")?; t.goal_clear(v)?; return }
         let why: str = "You have not said GOAL REACHED. Go on, or say what stops you."
         if claimed {
-            if t.proof.is_empty() { t.goal = ""; t.ext_goal()?; v.say("${GREEN}✓$OFF goal reached\n")?; return }
+            if t.proof.is_empty() { t.goal_clear(v)?; v.say("${GREEN}✓$OFF goal reached\n")?; return }
             let ran = t.shop.run(["/bin/bash", "-c", t.proof.clone()], LONGEST)?
-            if ran.code == 0 { t.goal = ""; t.ext_goal()?; v.say("${GREEN}✓$OFF goal reached: ${plain(t.proof)}\n")?; return }
+            if ran.code == 0 { t.goal_clear(v)?; v.say("${GREEN}✓$OFF goal reached: ${plain(t.proof)}\n")?; return }
             why = "The goal is not reached: `${t.proof}` ends with [exit ${ran.code}]\n${t.shop.shown(ran.text, 8_000)?}"
         }
-        if !goes { break }
-        t.turn(why, mut v)?
+        if !goes || t.goal_idle { break }
+        t.goal_turn(why, mut v)?
     }
+    t.goal_idle = false
+    if !t.goal.is_empty() { t.goal_keep()? }
     t.room_after(mut v)?
     t.remind(mut v)?
     t.capture(from, v)?
@@ -739,7 +769,7 @@ priv fn Talk.room_after(mut t: Talk, mut v: View) needs { Machine, std.sys.Stdio
     t.mind.look_ahead(t.messages)?
     let room = t.mind.how.room.clone()
     if !room.on || !room.auto_continue || t.mind.used() <= t.mind.room || t.mind.promote(v)? { return }
-    if t.mind.make_room(t.shop, mut t.messages, mut v)? { t.collapse_shown(v)?; t.turn("[The talk was summed up to make room. If something of what was asked is left to do, go on; otherwise say so in one line.]", mut v)? }
+    if t.mind.make_room(t.shop, mut t.messages, mut v)? { t.collapse_shown(mut v)?; t.turn("[The talk was summed up to make room. If something of what was asked is left to do, go on; otherwise say so in one line.]", mut v)? }
 }
 
 /// With `todo.reminders`, a list with steps left is brought up again.
@@ -756,8 +786,10 @@ priv fn Talk.remind(mut t: Talk, mut v: View) needs { Machine, std.sys.Stdio, st
         }
         if open.is_empty() { return }
         tried += 1
-        ext_tell(t.mind.desk, "todo_reminder", "{\"todos\":[${std.text.join(todos, ",")}],\"attempt\":$tried,\"maxAttempts\":${most.to_i64()}}")?
-        v.say("${DIM}steps are left; reminding ($tried of ${most.to_i64()})$OFF\n")?
+        let told = "{\"todos\":[${std.text.join(todos, ",")}],\"attempt\":$tried,\"maxAttempts\":${most.to_i64()}"
+        ext_tell(t.mind.desk, "todo_reminder", "$told}")?
+        let summary = "steps are left; reminding ($tried of ${most.to_i64()})"
+        if !v.block_presented(t.mind.desk, t.kept.root, "{\"type\":\"event\",\"id\":\"todo-$tried\",\"event\":{\"type\":\"todo_reminder\",${told[1..told.len()]}}}", summary)? { v.say("$DIM$summary$OFF\n")? }
         t.turn("Your list still has steps that are not done:\n${std.text.join(open, "\n")}\n\nGo on with them, or mark as dropped those that need no doing.", mut v)?
     }
 }

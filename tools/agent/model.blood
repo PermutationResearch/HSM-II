@@ -466,6 +466,10 @@ priv fn Mind.post_once(m: Mind, c: Choice, body: str, key: str, seconds: u64) ->
     let data = std.path.join(m.desk, "request.json")
     let config = std.path.join(m.desk, "curl")
     let answer = std.path.join(m.desk, "answer.json")
+    if c.place.name == "apple" {
+        try { std.sys.Fs.write_atomic(data, body)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $data: ${kind.message()}" } }
+        return apple_post(data)?
+    }
     try {
         std.sys.Fs.write_atomic(data, body)?
         std.sys.Fs.write_atomic(config, "header = \"Content-Type: application/json\"\n${c.place.signs(key)}")?
