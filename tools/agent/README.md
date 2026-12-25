@@ -1010,6 +1010,14 @@ of the project, the project's own folder. A nearer place replaces single fields
 of a server. The YAML read is maps, lists, `[..]`, `{..}` and quoted or plain
 words; anchors, tags and block text are refused.
 
+A project says what of the packs holds there in `.agent/plugin-overrides.json`
+(else `.omp/plugin-overrides.json`): `disabled` lists packs to leave out, and
+`features` and `settings` say by package name what is on and set there, before
+what `agent pack features` and `agent pack config` keep:
+`{"disabled":["other"],"features":{"omp-shout":["loud"]},"settings":{"omp-shout":{"times":3}}}`.
+omp names these three things the file can do and does not publish its shape, so
+the keys are our reading.
+
 ### Extensions
 
 omp's extension modules run here: TypeScript or JavaScript files with

@@ -117,22 +117,32 @@ pub fn pack_modules(pack: str, features: std.json.Value) -> Vec<str> needs { std
     out
 }
 
+/// The name in a pack's package.json.
+pub fn pack_name(pack: str) -> str needs { std.sys.Fs } { text_at(package_of(pack), "name") }
+
+/// The features chosen for a pack, those of the project at `root` before those
+/// chosen at large.
+priv fn features_in(root: str, pack: str) -> std.json.Value needs { std.sys.Fs } {
+    let there = dig(plugin_overrides(root), ["features", pack_name(pack)])
+    if there.is_array() { there } else { state_of(pack).features }
+}
+
 /// The modules of a pack that is there, with the features chosen for it.
-pub fn pack_in_use(pack: str) -> Vec<str> needs { std.sys.Fs } { pack_modules(pack, state_of(pack).features) }
+pub fn pack_in_use(root: str, pack: str) -> Vec<str> needs { std.sys.Fs } { pack_modules(pack, features_in(root, pack)) }
 
 /// Folders and files of Markdown that the manifest names under `commands` or
 /// `prompts`, and the pack's `prompts` folder.
-pub fn pack_sayings(pack: str) -> Vec<str> needs { std.sys.Fs } {
-    let features = state_of(pack).features
+pub fn pack_sayings(root: str, pack: str) -> Vec<str> needs { std.sys.Fs } {
+    let features = features_in(root, pack)
     let out: Vec<str> = [std.path.join(pack, "prompts")]
     for key in ["commands", "prompts"] { for e in entries_of(pack, key, features) { if module_at(e) is .None { out.push(e.clone()) } } }
     out
 }
 
 /// The files of rules of a pack.
-pub fn pack_rules(pack: str) -> Vec<str> needs { std.sys.Fs } {
+pub fn pack_rules(root: str, pack: str) -> Vec<str> needs { std.sys.Fs } {
     let folders: Vec<str> = [std.path.join(pack, "rules")]
-    for e in entries_of(pack, "rules", state_of(pack).features) { folders.push(e.clone()) }
+    for e in entries_of(pack, "rules", features_in(root, pack)) { folders.push(e.clone()) }
     let out: Vec<str> = []
     for f in folders {
         if f.ends_with(".md") || f.ends_with(".mdc") { if !out.contains(f) && (std.sys.Fs.exists(f) ?? false) { out.push(f.clone()) }; continue }
@@ -550,7 +560,8 @@ pub fn pack_config(at: str, name: str, words: [str]) needs { Machine, std.sys.St
 
 /// What the modules are told of the settings: every value by pack, and the
 /// variables a setting asks for with `env`.
-pub fn pack_told(packs: [str]) -> str needs { std.sys.Fs, std.sys.Env } {
+pub fn pack_told(root: str, packs: [str]) -> str needs { std.sys.Fs, std.sys.Env } {
+    let there = plugin_overrides(root)
     let stored = all_settings()
     let by: Vec<str> = []
     let env: Vec<str> = []
@@ -560,7 +571,8 @@ pub fn pack_told(packs: [str]) -> str needs { std.sys.Fs, std.sys.Env } {
         let name = text_at(package_of(p), "name")
         let values: Vec<str> = []
         for k in names_in(schema) {
-            let v = dig(stored, [name.clone(), k.clone()])
+            let v = dig(there, ["settings", name.clone(), k.clone()])
+            if v is .Null { v = dig(stored, [name.clone(), k.clone()]) }
             if v is .Null { v = dig(schema, [k.clone(), "default"]) }
             if v is .Null { continue }
             values.push("${std.json.encode(k)}:${v.encode()}")
