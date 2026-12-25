@@ -1,0 +1,816 @@
+namespace agent
+
+// omp's RPC mode (`--mode rpc` and `rpc-ui`): its frames in front of our own
+// JSON chat (`--json`), which runs as a child program and does the work. What
+// the frames are is in omp's rpc.md.
+
+/// The most one line may be; a longer frame goes in pieces (protocol 2).
+const RPC_FRAME: u64 = 1_048_576
+
+const ALL_LEVELS: [str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
+
+/// A message that waits for its turn.
+struct Waiting { text: str, images: str = "", ticket: str = "" }
+
+/// What we wait for from the child: its `reply` with this id.
+struct RpcAsked { id: str, kind: str, command: str, ticket: str, arg: str = "" }
+
+/// A question of the child that the host was asked.
+struct RpcQuestion { id: str, kind: str }
+
+pub struct Rpc {
+    me: str
+    /// The chat's own flags, without the chat to go on with.
+    args: Vec<str>
+    ui: str
+    headless: bool
+    env: Vec<(str, str)> = []
+    v2: bool = false
+    events: Vec<str> = []
+    filtered: bool = false
+    delta_only: bool = false
+    chunks: u64 = 0
+    input: std.bytes.Bytes
+    heard: std.bytes.Bytes
+    closed: bool = false
+    /// Lines for the child, written by whoever holds it.
+    out: Vec<str> = []
+    /// Commands that wait until no turn runs.
+    later: Vec<str> = []
+    asks: Vec<RpcAsked> = []
+    questions: Vec<RpcQuestion> = []
+    next: u64 = 0
+    /// The chat that is open, and what it last said of itself.
+    chat: str = ""
+    root: str = ""
+    state: std.json.Value = .Null
+    ready: bool = false
+    /// Start the child again, with this chat or a new one, then answer.
+    restart: bool = false
+    resume: str = ""
+    restarted: Option<RpcAsked> = .None
+    // The run that is going on.
+    busy: bool = false
+    started: bool = false
+    turn_open: bool = false
+    message: u64 = 0
+    speaking: bool = false
+    blocks: Vec<str> = []
+    part: str = ""
+    piece: str = ""
+    calls: Vec<(str, str)> = []
+    results: Vec<str> = []
+    fresh: Vec<str> = []
+    call_count: u64 = 0
+    aborted: bool = false
+    owed: Vec<str> = []
+    slash: Option<RpcAsked> = .None
+    said: str = ""
+    // The queue.
+    steering: Vec<Waiting> = []
+    follow: Vec<Waiting> = []
+    steer_all: bool = false
+    follow_all: bool = false
+    interrupt: str = "immediate"
+    held: bool = false
+    queue_told: str = "[],[]"
+    /// Output of `bash` that the next prompt is to carry.
+    shell: str = ""
+    models: Vec<str> = []
+    todos: str = "[]"
+    host_tools: Vec<str> = []
+    schemes: Vec<str> = []
+    watch: str = "off"
+    hands: Vec<(str, str)> = []
+    looked: i64 = 0
+    auto_compaction: bool = true
+    btw: bool = false
+    btw_stop: bool = false
+    /// A side question the loop is to ask.
+    side_ask: Option<(str, str)> = .None
+    pace: str = ""
+    /// All that was said before the run that is going on.
+    history: Vec<str> = []
+    /// `abort` and its like, answered when the run has ended.
+    aborts: Vec<(str, str)> = []
+    /// What `abort_and_prompt` is to run then.
+    after: Option<Waiting> = .None
+}
+
+/// The words of `agent chat` that say RPC mode was asked for, taken out.
+pub fn rpc_asked(words: [str]) -> Option<(str, bool, Vec<str>)> {
+    let ui: str = ""
+    let headless = false
+    let rest: Vec<str> = []
+    for w in words {
+        if w == "--rpc" || w == "--rpc-ui" { ui = w[2..w.len()].clone() } else if w == "--no-ui" { headless = true } else { rest.push(w.clone()) }
+    }
+    if ui.is_empty() || words.is_empty() || words[0] != "chat" { .None } else { .Some((ui, headless, rest)) }
+}
+
+fn quote(text: str) -> str { std.json.encode(text) }
+fn json_list(all: Vec<str>) -> str { "[${std.text.join([a.clone() for a in all], ",")}]" }
+fn rpc_texts(all: [Waiting]) -> str { json_list([quote(w.text) for w in all]) }
+fn text_block(text: str) -> str { "{\"type\":\"text\",\"text\":${quote(text)}}" }
+fn rpc_now() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
+
+/// One line out, in pieces if it is too long and the host takes pieces.
+fn Rpc.line(mut r: Rpc, frame: str) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
+    if frame.len() + 1 <= RPC_FRAME { std.sys.Stdio.write_out("$frame\n")?; return }
+    r.chunks += 1
+    let raw = std.bytes.of_str(frame)
+    let size: u64 = 524_288
+    let count = (raw.len() + size - 1) / size
+    for k in 0..count {
+        let data = std.enc.base64_str(raw[k * size..std.num.min((k + 1) * size, raw.len())], .Standard)
+        std.sys.Stdio.write_out("{\"type\":\"rpc_chunk\",\"chunkId\":\"rpc-${r.chunks}\",\"index\":$k,\"count\":$count,\"byteLength\":${raw.len()},\"data\":\"$data\"}\n")?
+    }
+}
+
+fn Rpc.answer(mut r: Rpc, id: str, command: str, ok: bool, more: str) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
+    let tag = if id.is_empty() { "" } else { "\"id\":$id," }
+    let frame = "{$tag\"type\":\"response\",\"command\":${quote(command)},\"success\":$ok$more}"
+    if !r.v2 && frame.len() + 1 > RPC_FRAME { r.line("{$tag\"type\":\"response\",\"command\":${quote(command)},\"success\":false,\"error\":\"RPC response exceeded the transport limit\"}")?; return }
+    r.line(frame)?
+}
+
+fn Rpc.done(mut r: Rpc, id: str, command: str, data: str) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
+    r.answer(id, command, true, if data.is_empty() { "" } else { ",\"data\":$data" })?
+}
+
+fn Rpc.wrong(mut r: Rpc, id: str, command: str, why: str, code: str = "") needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
+    r.answer(id, command, false, ",\"error\":${quote(why)}${if code.is_empty() { "" } else { ",\"code\":\"$code\"" }}")?
+}
+
+/// A session event, unless the host left this kind out.
+fn Rpc.event(mut r: Rpc, kind: str, more: str) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
+    if r.filtered && !r.events.contains(kind) { return }
+    let frame = "{\"type\":\"$kind\"$more}"
+    if !r.v2 && frame.len() + 1 > RPC_FRAME {
+        r.line(if kind == "agent_end" { "{\"type\":\"agent_end\",\"messages\":[],\"messageCount\":${r.fresh.len()},\"yielded\":true,\"isTerminal\":true}" } else { "{\"type\":\"rpc_frame_error\",\"event\":\"$kind\",\"error\":\"too long for protocol 1\"}" })?
+        return
+    }
+    r.line(frame)?
+}
+
+/// Sends the child a request whose reply `kind` handles.
+fn Rpc.tell(mut r: Rpc, body: str, kind: str, command: str, ticket: str, arg: str = "") {
+    r.next += 1
+    let id = "r${r.next}"
+    r.asks.push(RpcAsked { id: id.clone(), kind: kind.clone(), command: command.clone(), ticket: ticket.clone(), arg: arg.clone() })
+    r.out.push("{\"id\":\"$id\",$body}")
+}
+
+fn Rpc.order(mut r: Rpc, order: str, kind: str, command: str, ticket: str, arg: str = "") {
+    r.tell("\"do\":${quote(order)}", kind, command, ticket, arg)
+}
+
+// ---------------------------------------------------------------- the run
+
+fn Rpc.begin(mut r: Rpc) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
+    if r.started { return }
+    r.started = true
+    r.busy = true
+    r.fresh = []
+    r.event("agent_start", "")?
+}
+
+fn Rpc.open_turn(mut r: Rpc) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
+    r.begin()?
+    if r.turn_open { return }
+    r.turn_open = true
+    r.results = []
+    r.event("turn_start", "")?
+}
+
+fn Rpc.whole(mut r: Rpc, message: str) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
+    r.message += 1
+    let id = ",\"messageId\":\"msg-${r.message}\",\"message\":$message"
+    r.event("message_start", id)?
+    r.event("message_end", id)?
+    r.fresh.push(message.clone())
+}
+
+fn Rpc.user(mut r: Rpc, text: str, images: str) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
+    r.open_turn()?
+    let parts: Vec<str> = [text_block(text)]
+    for p in parts_of(std.json.Value.parse(if images.is_empty() { "[]" } else { images }) ?? std.json.Value.Null) { parts.push(p.encode()) }
+    r.whole("{\"role\":\"user\",\"content\":${json_list(parts)},\"timestamp\":${rpc_now()}}")?
+}
+
+fn Rpc.reply_now(r: Rpc, stop: str) -> str needs { std.sys.Clock } {
+    let blocks: Vec<str> = [b.clone() for b in r.blocks]
+    if r.part == "text" { blocks.push(text_block(r.piece)) } else if r.part == "thinking" { blocks.push("{\"type\":\"thinking\",\"thinking\":${quote(r.piece)}}") }
+    "{\"role\":\"assistant\",\"content\":${json_list(blocks)},\"stopReason\":\"$stop\",\"timestamp\":${rpc_now()}}"
+}
+
+fn Rpc.update(mut r: Rpc, kind: str, index: u64, more: str) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
+    let message = r.reply_now("stop")
+    let partial = if r.delta_only { "" } else { ",\"partial\":$message" }
+    let shown = if r.delta_only { "{\"role\":\"assistant\"}" } else { message }
+    r.event("message_update", ",\"messageId\":\"msg-${r.message}\",\"message\":$shown,\"assistantMessageEvent\":{\"type\":\"$kind\",\"contentIndex\":$index$more$partial}")?
+}
+
+fn Rpc.speak(mut r: Rpc) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
+    r.open_turn()?
+    if r.speaking { return }
+    r.speaking = true
+    r.blocks = []
+    r.part = ""
+    r.piece = ""
+    r.message += 1
+    r.event("message_start", ",\"messageId\":\"msg-${r.message}\",\"message\":${r.reply_now("stop")}")?
+}
+
+fn Rpc.close_part(mut r: Rpc) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
+    if r.part.is_empty() { return }
+    let kind = r.part.clone()
+    let piece = r.piece.clone()
+    r.update("${kind}_end", r.blocks.len(), ",\"content\":${quote(piece)}")?
+    r.blocks.push(if kind == "text" { text_block(piece) } else { "{\"type\":\"thinking\",\"thinking\":${quote(piece)}}" })
+    r.part = ""
+    r.piece = ""
+}
+
+fn Rpc.delta(mut r: Rpc, kind: str, text: str) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
+    if text.is_empty() { return }
+    r.speak()?
+    if r.part != kind {
+        r.close_part()?
+        r.part = kind.clone()
+        r.update("${kind}_start", r.blocks.len(), "")?
+    }
+    r.piece.push(text)
+    r.update("${kind}_delta", r.blocks.len(), ",\"delta\":${quote(text)}")?
+}
+
+fn Rpc.end_reply(mut r: Rpc, stop: str) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
+    if !r.speaking { return }
+    r.close_part()?
+    let message = r.reply_now(stop)
+    r.speaking = false
+    r.event("message_end", ",\"messageId\":\"msg-${r.message}\",\"message\":$message")?
+    r.fresh.push(message)
+}
+
+fn Rpc.end_turn(mut r: Rpc) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
+    if !r.turn_open { return }
+    r.turn_open = false
+    let last: str = "null"
+    for m in r.fresh { if m.starts_with("{\"role\":\"assistant\"") { last = m.clone() } }
+    r.event("turn_end", ",\"message\":$last,\"toolResults\":${json_list(r.results)}")?
+}
+
+fn Rpc.tool(mut r: Rpc, name: str, input: std.json.Value) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
+    r.speak()?
+    r.close_part()?
+    r.call_count += 1
+    let id = "call_${r.call_count}"
+    let args = if input is .Null { "{}" } else { input.encode() }
+    r.update("toolcall_start", r.blocks.len(), "")?
+    r.blocks.push("{\"type\":\"toolCall\",\"id\":\"$id\",\"name\":${quote(name)},\"arguments\":$args}")
+    r.update("toolcall_end", r.blocks.len() - 1, ",\"toolCall\":${r.blocks[r.blocks.len() - 1]}")?
+    r.end_reply("toolUse")?
+    r.event("tool_execution_start", ",\"toolCallId\":\"$id\",\"toolName\":${quote(name)},\"args\":$args")?
+    r.calls.push((id, name.clone()))
+    // A steering message goes in while a tool runs: the model sees it next.
+    r.steer_now()?
+}
+
+fn Rpc.result(mut r: Rpc, name: str, text: str) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
+    let at: Option<u64> = .None
+    for k in 0..r.calls.len() { if at is .None && r.calls[k].1 == name { at = .Some(k) } }
+    let call = match at { .Some(k) => match (try r.calls.remove(k)) { .Ok(c) => c.0.clone(), .Err(_) => "" }, .None => "" }
+    if call.is_empty() { return }
+    let failed = text.starts_with("Failed: ")
+    let content = "[${text_block(text)}]"
+    r.event("tool_execution_end", ",\"toolCallId\":\"$call\",\"toolName\":${quote(name)},\"result\":{\"content\":$content},\"isError\":$failed")?
+    let message = "{\"role\":\"toolResult\",\"toolCallId\":\"$call\",\"toolName\":${quote(name)},\"content\":$content,\"isError\":$failed,\"timestamp\":${rpc_now()}}"
+    r.results.push(message.clone())
+    r.whole(message)?
+    if r.calls.is_empty() { r.end_turn()? }
+}
+
+/// Hands the next steering message to the child.
+fn Rpc.steer_now(mut r: Rpc) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
+    if r.steering.is_empty() { return }
+    let take: Vec<Waiting> = if r.steer_all { [w.clone() for w in r.steering] } else { [r.steering[0].clone()] }
+    r.steering = [r.steering[k].clone() for k in take.len()..r.steering.len()]
+    for w in take {
+        r.out.push("{\"steer\":${quote(w.text)}}")
+        if !w.ticket.is_empty() { r.owed.push(w.ticket.clone()) }
+    }
+    r.queue()?
+}
+
+fn Rpc.queue(mut r: Rpc) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
+    let now = "${rpc_texts(r.steering)},${rpc_texts(r.follow)}"
+    if now == r.queue_told { return }
+    r.queue_told = now
+    r.event("queue_update", ",\"steering\":${rpc_texts(r.steering)},\"followUp\":${rpc_texts(r.follow)}")?
+}
+
+/// Starts a run with this message.
+fn Rpc.run(mut r: Rpc, w: Waiting) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
+    r.aborted = false
+    r.started = false
+    r.held = false
+    r.owed = if w.ticket.is_empty() { [] } else { [w.ticket.clone()] }
+    r.begin()?
+    r.user(w.text, w.images)?
+    let text = "${r.shell}${w.text}"
+    r.shell = ""
+    r.tell("\"say\":${quote(text)}${if w.images.is_empty() { "" } else { ",\"images\":${w.images}" }}", "say", "prompt", "")
+}
+
+fn Rpc.settled(r: Rpc) -> bool { !r.busy && r.steering.is_empty() && (r.held || r.follow.is_empty()) && r.later.is_empty() }
+
+fn Rpc.results_of(mut r: Rpc, status: str, why: str) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
+    let settled = r.settled()
+    let owed = [t.clone() for t in r.owed]
+    r.owed = []
+    for t in owed {
+        let error = if status == "error" { ",\"error\":{\"message\":${quote(why)},\"retryable\":false}" } else { "" }
+        r.line("{\"type\":\"prompt_result\",\"id\":$t,\"agentInvoked\":true,\"status\":\"$status\"$error,\"sessionSettled\":$settled}")?
+    }
+}
+
+/// The run has ended: says so, and goes on with what waits.
+fn Rpc.ended(mut r: Rpc, ok: bool, why: str) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
+    let status = if r.aborted { "aborted" } else if ok { "completed" } else { "error" }
+    r.end_reply(if r.aborted { "aborted" } else if ok { "stop" } else { "error" })?
+    r.end_turn()?
+    r.busy = false
+    r.started = false
+    r.calls = []
+    r.cancel_questions()?
+    r.event("agent_end", ",\"messages\":${json_list(r.fresh)},\"yielded\":true,\"isTerminal\":true")?
+    r.results_of(status, why)?
+    r.state = .Null
+    for x in r.fresh { r.history.push(x.clone()) }
+    let waited = [a.clone() for a in r.aborts]
+    r.aborts = []
+    for a in waited { r.done(a.0, a.1, if a.1 == "abort_and_deliver_queue" { "{\"aborted\":true}" } else { "" })? }
+    r.drain()?
+}
+
+/// What waits for the run to end: commands first, then queued messages.
+fn Rpc.drain(mut r: Rpc) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
+    let waited = [c.clone() for c in r.later]
+    r.later = []
+    for c in waited { r.command(std.json.Value.parse(c) ?? std.json.Value.Null)? }
+    if r.busy || r.restart { return }
+    if r.after is .Some(w) { let next = w.clone(); r.after = .None; r.run(next)?; return }
+    let next: Vec<Waiting> = []
+    if !r.steering.is_empty() {
+        let n = if r.steer_all { r.steering.len() } else { 1 }
+        next = [r.steering[k].clone() for k in 0..n]
+        r.steering = [r.steering[k].clone() for k in n..r.steering.len()]
+    } else if !r.held && !r.follow.is_empty() {
+        let n = if r.follow_all { r.follow.len() } else { 1 }
+        next = [r.follow[k].clone() for k in 0..n]
+        r.follow = [r.follow[k].clone() for k in n..r.follow.len()]
+    }
+    if next.is_empty() { r.event("session_settled", "")?; return }
+    let first = next[0].clone()
+    first.text = std.text.join([w.text.clone() for w in next], "\n\n")
+    r.run(first)?
+    for k in 1..next.len() { if !next[k].ticket.is_empty() { r.owed.push(next[k].ticket.clone()) } }
+    r.queue()?
+}
+
+fn Rpc.abort(mut r: Rpc) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
+    if !r.busy { return }
+    r.aborted = true
+    r.held = true
+    r.out.push("{\"stop\":true}")
+}
+
+fn Rpc.cancel_questions(mut r: Rpc) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
+    for q in [q.clone() for q in r.questions] {
+        r.next += 1
+        r.line("{\"type\":\"extension_ui_request\",\"id\":\"cancel-${r.next}\",\"method\":\"cancel\",\"targetId\":${quote(q.id)}}")?
+    }
+    r.questions = []
+}
+
+// ---------------------------------------------------------- what comes back
+
+/// A question of a tool, the person's approval among them.
+fn Rpc.question(mut r: Rpc, v: std.json.Value) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
+    let id = text_at(v, "id")
+    let kind = text_at(v, "kind")
+    // With no one to show it to, nothing that needs leave is done.
+    if r.headless && (r.ui == "rpc" || kind == "allow") { r.out.push("{\"id\":${quote(id)},\"answer\":${if kind == "allow" { "\"n\"" } else { "\"\"" }}}"); return }
+    let title = quote(text_at(v, "text"))
+    let choices = [quote(c.as_str() ?? "") for c in parts_of(dig(v, ["choices"]))]
+    let frame = if kind == "allow" { "\"method\":\"select\",\"title\":$title,\"options\":[\"Yes\",\"Always\",\"No\"],\"approval\":true" } else if !choices.is_empty() { "\"method\":\"select\",\"title\":$title,\"options\":${json_list(choices)}" } else { "\"method\":\"input\",\"title\":$title" }
+    r.questions.push(RpcQuestion { id: id.clone(), kind: kind.clone() })
+    r.line("{\"type\":\"extension_ui_request\",\"id\":${quote(id)},$frame}")?
+}
+
+fn Rpc.ui_answer(mut r: Rpc, v: std.json.Value) {
+    let id = text_at(v, "id")
+    let kind: str = ""
+    for q in r.questions { if q.id == id { kind = q.kind.clone() } }
+    if kind.is_empty() { return }
+    r.questions = [q.clone() for q in r.questions if q.id != id]
+    let value = text_at(v, "value")
+    let said: str = if dig(v, ["cancelled"]).as_bool() ?? false {
+        if kind == "allow" { "n" } else { "" }
+    } else if kind == "allow" {
+        if value == "Yes" || (dig(v, ["confirmed"]).as_bool() ?? false) { "y" } else if value == "Always" { "a" } else if value == "No" || value.is_empty() { "n" } else { value }
+    } else { value }
+    r.out.push("{\"id\":${quote(id)},\"answer\":${quote(said)}}")
+}
+
+/// A line of the child.
+fn Rpc.hear(mut r: Rpc, text: str) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
+    let v = std.json.Value.parse(text) ?? return
+    let kind = text_at(v, "type")
+    let words = text_at(v, "text")
+    // What a slash command says, unless it turns out to set the model to work.
+    if r.slash is .Some(asked) && !r.started && (kind == "text" || kind == "thought" || kind == "tool") {
+        let a = asked.clone()
+        r.done(a.ticket, "prompt", "")?
+        r.owed = [a.ticket.clone()]
+        r.slash = .None
+    }
+    match kind {
+        "chat" => r.opened(words)?,
+        "text" => r.delta("text", words)?,
+        "thought" => r.delta("thinking", words)?,
+        "tool" => r.tool(words, dig(v, ["input"]))?,
+        "result" => r.result(text_at(v, "tool"), words)?,
+        "asked" => { r.started = false; r.user(words, "")? },
+        "note" => if r.slash is .Some(_) && !r.started { r.line("{\"type\":\"command_output\",\"text\":${quote(words)}}")? } else { r.event("notice", ",\"level\":\"info\",\"message\":${quote(words)}")? },
+        "error" => r.event("notice", ",\"level\":\"error\",\"message\":${quote(words)}")?,
+        "question" => r.question(v)?,
+        "call" => r.host_call(v)?,
+        "done" => {
+            // A message is answered by this alone, with no `reply`.
+            let id = text_at(v, "id")
+            r.asks = [x.clone() for x in r.asks if x.kind != "say" || x.id != id]
+            if r.started { r.ended(dig(v, ["ok"]).as_bool() ?? true, text_at(v, "why"))? }
+        },
+        "reply" => r.replied(v)?,
+        _ => {},
+    }
+}
+
+/// The child has opened a chat: at the start, or because it was told to.
+fn Rpc.opened(mut r: Rpc, name: str) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
+    r.chat = name.clone()
+    r.state = .Null
+    r.todos = todos_of(name)
+    // It starts with no tools of the host, so they are lent again.
+    if !r.host_tools.is_empty() { r.lend() }
+    if !r.ready {
+        r.ready = true
+        r.line("{\"type\":\"ready\",\"protocolVersion\":1,\"supportedProtocolVersions\":[1,2],\"maxFrameBytes\":$RPC_FRAME,\"maxReassembledFrameBytes\":67108864,\"supportsBashExcludeFromContext\":true}")?
+        r.tell("\"get\":\"commands\"", "announce", "", "")
+    }
+    r.tell("\"get\":\"messages\"", "messages", "", "")
+    r.keep_schemes()
+    r.tell("\"get\":\"state\"", "cache", "", "")
+    r.tell("\"get\":\"models\"", "models", "", "")
+    if r.restarted is .Some(told) {
+        let a = told.clone()
+        r.restarted = .None
+        r.switched(a)?
+    }
+}
+
+/// The answer of a command that opened another chat.
+fn Rpc.switched(mut r: Rpc, a: RpcAsked) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
+    let data = match a.command {
+        "open_session" => "{\"cancelled\":false,\"resumed\":${!a.arg.is_empty()},\"sessionId\":${quote(session_id(r.chat))},\"sessionFile\":${quote(session_file(r.chat))}}",
+        "branch" => "{\"cancelled\":false,\"text\":${quote(a.arg)}}",
+        "navigate_tree" => "{\"cancelled\":false,\"editorText\":${quote(a.arg)}}",
+        "handoff" => "{\"savedPath\":${quote(session_file(r.chat))}}",
+        // A setting that took a new child; the answer was made before.
+        "set_auto_compaction" | "set_auto_retry" | "set_cache_warming" => a.arg,
+        _ => "{\"cancelled\":false}",
+    }
+    r.done(a.ticket, a.command, data)?
+    r.drain()?
+}
+
+fn Rpc.replied(mut r: Rpc, v: std.json.Value) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
+    let id = text_at(v, "id")
+    let found: Option<RpcAsked> = .None
+    for a in r.asks { if a.id == id { found = .Some(a.clone()) } }
+    let a = found ?? return
+    r.asks = [x.clone() for x in r.asks if x.id != id]
+    let ok = dig(v, ["ok"]).as_bool() ?? false
+    let data = dig(v, ["data"])
+    let why = text_at(v, "text")
+    match a.kind {
+        "say" => if !ok && !why.is_empty() { r.ended(false, why)? },
+        "slash" => {
+            // A run it began has its response already, and may have ended.
+            if r.slash is .None { if r.busy { r.ended(true, "")? }; return }
+            r.slash = .None
+            if ok { r.done(a.ticket, "prompt", "{\"agentInvoked\":false}")?; r.drain()? } else { r.wrong(a.ticket, "prompt", why)?; r.drain()? }
+        },
+        "announce" => r.line("{\"type\":\"available_commands_update\",\"commands\":${commands_of(data)}}")?,
+        "cache" => if ok { r.state = data },
+        "models" => { if ok { r.models = [m.as_str() ?? "" for m in parts_of(data)] }; if !a.command.is_empty() { r.models_answer(a)? } },
+        "state" => { if ok { r.state = data }; let now = r.state_of(); r.done(a.ticket, a.command, now)? },
+        "commands" => r.done(a.ticket, a.command, "{\"commands\":${commands_of(data)}}")?,
+        "messages" => if ok { r.history = converted(data); r.messages_answer(a, r.history)? } else { r.tell("\"get\":\"talk\"", "talk", a.command, a.ticket, a.arg) },
+        "talk" => { r.history = rpc_spoken(data); r.messages_answer(a, r.history)? },
+        "switch" => if ok { r.switched(a)? } else { r.wrong(a.ticket, a.command, why)? },
+        "tools" => if ok { r.done(a.ticket, a.command, "{\"toolNames\":${data.encode()}}")? } else { r.host_tools = []; r.wrong(a.ticket, a.command, why)? },
+        "lent" => {},
+        "bash" => {
+            if !ok { r.wrong(a.ticket, a.command, why)?; return }
+            let code = dig(data, ["code"]).as_i64() ?? 1
+            let output = "${text_at(data, "text")}${if text_at(data, "note").is_empty() { "" } else { "\n${text_at(data, "note")}" }}"
+            let cancelled = text_at(data, "note").contains("stopped")
+            if a.arg != "excluded" { r.shell.push("[The person ran `${a.arg}`, exit $code:]\n${clip(output, 20_000)}\n\n") }
+            r.done(a.ticket, a.command, "{\"output\":${quote(output)},\"exitCode\":$code,\"cancelled\":$cancelled,\"truncated\":false}")?
+        },
+        "compact" => {
+            r.event("manual_compaction_end", "")?
+            r.busy = false
+            r.state = .Null
+            if ok { r.done(a.ticket, a.command, "{\"summary\":${quote(a.arg)}}")? } else { r.wrong(a.ticket, a.command, why)? }
+            r.drain()?
+        },
+        _ => {
+            // A plain order: its outcome is all the host wants to know.
+            r.state = .Null
+            if ok { let said = r.settled_data(a); r.done(a.ticket, a.command, said)? } else { r.wrong(a.ticket, a.command, why)? }
+        },
+    }
+}
+
+/// What a command answers with once its order is done.
+fn Rpc.settled_data(mut r: Rpc, a: RpcAsked) -> str needs { Machine } {
+    match a.command {
+        "set_model" | "cycle_model" => { let m = model_object(a.arg); if a.command == "set_model" { m } else { "{\"model\":$m,\"thinkingLevel\":${quote(r.level())},\"isScoped\":false}" } },
+        "cycle_thinking_level" => "{\"level\":${quote(a.arg)}}",
+        "set_fast_mode" => "{\"enabled\":${a.arg == "on"},\"active\":${a.arg == "on"}}",
+        "set_slow_mode" => "{\"enabled\":${a.arg == "on"}}",
+        "clear_context" => "{\"droppedCount\":${a.arg}}",
+        "export_html" => "{\"path\":${quote(a.arg)}}",
+        "handoff" => "{\"savedPath\":${quote(a.arg)}}",
+        _ => "",
+    }
+}
+
+fn Rpc.level(r: Rpc) -> str { let t = text_at(r.state, "think"); if t.is_empty() { "off" } else { t } }
+
+fn model_object(name: str) -> str {
+    let at = place(name, "/", 0)
+    let (provider, id) = match at { .Some(k) => (name[0..k].clone(), name[k + 1..name.len()].clone()), .None => ("custom", name.clone()) }
+    "{\"provider\":${quote(provider)},\"id\":${quote(id)},\"name\":${quote(id)}}"
+}
+
+fn Rpc.models_answer(mut r: Rpc, a: RpcAsked) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
+    if a.command != "get_model_picker" { r.done(a.ticket, a.command, "{\"models\":${json_list([model_object(m) for m in r.models])}}")?; return }
+    let current = text_at(r.state, "model")
+    let at = std.text.find(a.arg, " ") ?? a.arg.len()
+    let limit = std.num.parse_u64(a.arg[0..at].clone()) ?? 100
+    let query = std.text.lower(if at < a.arg.len() { a.arg[at + 1..a.arg.len()].clone() } else { "" })
+    let fit = [m.clone() for m in r.models if std.text.lower(m).contains(query)]
+    let rows: Vec<str> = []
+    for k in 0..std.num.min(limit, fit.len()) {
+        let o = model_object(fit[k])
+        rows.push("${o[0..o.len() - 1]},\"roles\":[],\"current\":${fit[k] == current}}")
+    }
+    r.done(a.ticket, a.command, "{\"rows\":${json_list(rows)},\"recent\":0,\"total\":${fit.len()}}")?
+}
+
+fn session_file(name: str) -> str needs { std.sys.Env } { std.path.join(desk_of(name), "turns.jsonl") }
+
+fn commands_of(data: std.json.Value) -> str {
+    let out: Vec<str> = []
+    for c in parts_of(data) {
+        let name = text_at(c, "name")
+        let source = match text_at(c, "kind") { "skill" => "skill", "prompt" => "prompt", _ => "builtin" }
+        out.push("{\"name\":${quote(if name.starts_with("/") { name[1..name.len()].clone() } else { name })},\"description\":${quote(text_at(c, "about"))},\"source\":\"$source\"}")
+    }
+    json_list(out)
+}
+
+/// The messages of a server of our choice, as omp writes messages.
+fn converted(data: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    let names: Vec<(str, str)> = []
+    for m in parts_of(data) {
+        let content = dig(m, ["content"])
+        let words: str = if content.as_str() is .Some(s) { s.clone() } else { std.text.join([text_at(p, "text") for p in parts_of(content)], "") }
+        match text_at(m, "role") {
+            "user" => out.push("{\"role\":\"user\",\"content\":[${text_block(words)}]}"),
+            "assistant" => {
+                let blocks: Vec<str> = []
+                if !words.is_empty() { blocks.push(text_block(words)) }
+                for c in parts_of(dig(m, ["tool_calls"])) {
+                    let name = text_at(dig(c, ["function"]), "name")
+                    names.push((text_at(c, "id"), name.clone()))
+                    let args = std.json.Value.parse(text_at(dig(c, ["function"]), "arguments")) ?? std.json.Value.Null
+                    blocks.push("{\"type\":\"toolCall\",\"id\":${quote(text_at(c, "id"))},\"name\":${quote(name)},\"arguments\":${if args is .Null { "{}" } else { args.encode() }}}")
+                }
+                out.push("{\"role\":\"assistant\",\"content\":${json_list(blocks)},\"stopReason\":\"${if dig(m, ["tool_calls"]) is .Null { "stop" } else { "toolUse" }}\"}")
+            },
+            "tool" => {
+                let id = text_at(m, "tool_call_id")
+                let name: str = ""
+                for n in names { if n.0 == id { name = n.1.clone() } }
+                out.push("{\"role\":\"toolResult\",\"toolCallId\":${quote(id)},\"toolName\":${quote(name)},\"content\":[${text_block(words)}],\"isError\":${words.starts_with("Failed: ")}}")
+            },
+            _ => {},
+        }
+    }
+    out
+}
+
+/// The messages of an engine that keeps them itself: what was asked and said.
+fn rpc_spoken(data: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in parts_of(data) {
+        out.push("{\"role\":\"user\",\"content\":[${text_block(text_at(x, "asked"))}]}")
+        out.push("{\"role\":\"assistant\",\"content\":[${text_block(text_at(x, "said"))}],\"stopReason\":\"stop\"}")
+    }
+    out
+}
+
+/// Answers every command that reads the messages of the chat.
+fn Rpc.messages_answer(mut r: Rpc, a: RpcAsked, all: Vec<str>) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
+    let roles = [text_at(std.json.Value.parse(m) ?? std.json.Value.Null, "role") for m in all]
+    let words = [spoken_text(m) for m in all]
+    match a.command {
+        "get_messages" => r.done(a.ticket, a.command, "{\"messages\":${json_list(all)}}")?,
+        "get_messages_page" => {
+            // `cursor` is where to go on, and how many there were.
+            let parts = std.text.split(a.arg, " ")
+            let limit = std.num.parse_u64(parts[0]) ?? 100
+            let cursor = if parts.len() > 1 { parts[1].clone() } else { "" }
+            let from: u64 = 0
+            if !cursor.is_empty() {
+                let c = std.text.split(cursor, ":")
+                if c.len() != 3 || c[0] != r.chat || (std.num.parse_u64(c[2]) ?? 0) != all.len() { r.wrong(a.ticket, a.command, "the messages changed since that page", "stale_cursor")?; return }
+                from = std.num.parse_u64(c[1]) ?? 0
+            }
+            let to = std.num.min(from + limit, all.len())
+            let next = if to < all.len() { ",\"nextCursor\":\"${r.chat}:$to:${all.len()}\"" } else { "" }
+            r.done(a.ticket, a.command, "{\"messages\":${json_list([all[k].clone() for k in from..to])},\"totalMessages\":${all.len()}$next}")?
+        },
+        "get_last_assistant_text" => {
+            let last: str = "null"
+            for k in 0..all.len() { if roles[k] == "assistant" && !words[k].is_empty() { last = quote(words[k]) } }
+            r.done(a.ticket, a.command, "{\"text\":$last}")?
+        },
+        "get_branch_messages" => r.done(a.ticket, a.command, "{\"messages\":${json_list(["{\"entryId\":\"m$k\",\"text\":${quote(words[k])}}" for k in 0..all.len() if roles[k] == "user"])}}")?,
+        "get_entries" | "get_tree" => r.entries(a, all)?,
+        "get_session_stats" => {
+            let used = dig(r.state, ["used"]).as_i64() ?? 0
+            let cost = dig(r.state, ["cost"]).as_f64() ?? 0.0
+            r.done(a.ticket, a.command, "{\"sessionFile\":${quote(session_file(r.chat))},\"sessionId\":${quote(session_id(r.chat))},\"userMessages\":${how_many(roles, "user")},\"assistantMessages\":${how_many(roles, "assistant")},\"toolCalls\":${how_many(roles, "toolResult")},\"toolResults\":${how_many(roles, "toolResult")},\"totalMessages\":${all.len()},\"tokens\":{\"input\":$used,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"total\":$used},\"cost\":${std.text.fmt_f64_fixed(cost, 4)}}")?
+        },
+        "branch" | "fork" | "navigate_tree" => r.go_back(a, all, roles, words)?,
+        "set_label" => {
+            let at = std.text.find(a.arg, " ") ?? a.arg.len()
+            let id = a.arg[0..at].clone()
+            let n = entry_number(id)
+            if !(n is .Some(k) && k < all.len()) { r.wrong(a.ticket, a.command, "there is no entry $id", "entry_not_found")?; return }
+            let label = if at < a.arg.len() { a.arg[at + 1..a.arg.len()].clone() } else { "" }
+            let kept = [l.clone() for l in std.text.lines(file_text(r.labels()) ?? "") if !l.starts_with("$id ")]
+            if !label.is_empty() { kept.push("$id $label") }
+            let _ = try std.sys.Fs.write_atomic(r.labels(), std.text.join(kept, "\n"))
+            r.done(a.ticket, a.command, "")?
+        },
+        _ => {},
+    }
+}
+
+fn spoken_text(message: str) -> str {
+    let v = std.json.Value.parse(message) ?? std.json.Value.Null
+    std.text.join([text_at(p, "text") for p in parts_of(dig(v, ["content"])) if text_at(p, "type") == "text"], "")
+}
+
+fn Rpc.labels(r: Rpc) -> str needs { std.sys.Env } { std.path.join(desk_of(r.chat), "rpc-labels") }
+
+/// The chat as entries, each the child of the one before.
+fn Rpc.entries(mut r: Rpc, a: RpcAsked, all: [str]) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
+    let labels = std.text.lines(file_text(r.labels()) ?? "")
+    let entries: Vec<str> = []
+    for k in 0..all.len() {
+        let parent = if k == 0 { "null" } else { "\"m${k - 1}\"" }
+        entries.push("{\"type\":\"message\",\"id\":\"m$k\",\"parentId\":$parent,\"message\":${all[k]}}")
+    }
+    let leaf = if all.is_empty() { "null" } else { "\"m${all.len() - 1}\"" }
+    if a.command == "get_tree" {
+        // One line of entries: a fork is a chat of its own here.
+        let tree: str = ""
+        for i in 0..entries.len() {
+            let k = entries.len() - 1 - i
+            let label: str = ""
+            for l in labels { if l.starts_with("m$k ") { label = ",\"label\":${quote(l[l.len() - (l.len() - "m$k ".len())..l.len()].clone())}" } }
+            tree = "{\"entry\":${entries[k]},\"children\":[$tree]$label}"
+        }
+        r.done(a.ticket, a.command, "{\"tree\":[$tree],\"leafId\":$leaf}")?
+        return
+    }
+    let from: u64 = 0
+    if !a.arg.is_empty() {
+        let n = entry_number(a.arg)
+        match n { .Some(k) if k < all.len() => from = k + 1, _ => { r.wrong(a.ticket, a.command, "there is no entry ${a.arg}", "unknown_since")?; return } }
+    }
+    r.done(a.ticket, a.command, "{\"entries\":${json_list([entries[k].clone() for k in from..entries.len()])},\"leafId\":$leaf}")?
+}
+
+/// `branch`, `fork` and `navigate_tree` with an entry: a copy of the chat up to
+/// there, which is what going back is here.
+fn Rpc.go_back(mut r: Rpc, a: RpcAsked, all: [str], roles: [str], words: [str]) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
+    let n = entry_number(a.arg)
+    let at = match n { .Some(k) if k < all.len() => k, _ => { r.wrong(a.ticket, a.command, "there is no entry ${a.arg}", "entry_not_found")?; return } }
+    // The question that entry belongs to, from 1.
+    let question: u64 = 0
+    for k in 0..at + 1 { if roles[k] == "user" { question += 1 } }
+    let asked: u64 = 0
+    for x in roles { if x == "user" { asked += 1 } }
+    let before = roles[at] == "user" && a.command != "fork"
+    let back = if before { question } else { question + 1 }
+    let order = if !before && back > asked { "/fork" } else { "/back $back" }
+    r.order(order, "switch", a.command, a.ticket, if before { words[at] } else { "" })
+}
+
+/// `get_state`, from what the child last said of itself.
+fn Rpc.state_of(r: Rpc) -> str needs { Machine } {
+    let s = r.state.clone()
+    let model = text_at(s, "model")
+    let used = dig(s, ["used"]).as_i64() ?? 0
+    let room = dig(s, ["room"]).as_i64() ?? 0
+    let percent = if room > 0 { std.text.fmt_f64_fixed(used.to_f64() * 100.0 / room.to_f64(), 2) } else { "0" }
+    let level = quote(r.level())
+    let levels = json_list([quote(l) for l in ALL_LEVELS])
+    let turns = dig(s, ["turns"]).as_i64() ?? 0
+    let fast = r.pace == "on"
+    let slow = r.pace == "slow"
+    let title = text_at(s, "title")
+    "{${if model.is_empty() { "" } else { "\"model\":${model_object(model)}," }}\"thinkingLevel\":$level,\"configuredThinkingLevel\":$level,\"thinkingLevels\":$levels,\"isStreaming\":${r.busy},\"isCompacting\":false,\"steeringMode\":\"${if r.steer_all { "all" } else { "one-at-a-time" }}\",\"followUpMode\":\"${if r.follow_all { "all" } else { "one-at-a-time" }}\",\"interruptMode\":\"${r.interrupt}\",\"sessionFile\":${quote(session_file(r.chat))},\"sessionId\":${quote(session_id(r.chat))},\"sessionName\":${quote(title)},\"fastModeEnabled\":$fast,\"fastModeActive\":$fast,\"fastModeSupported\":true,\"slowModeEnabled\":$slow,\"slowModeSupported\":true,\"tokensPerSecond\":null,\"planModeEnabled\":${dig(s, ["plan"]).as_bool() ?? false},\"extendedContextEnabled\":false,\"computerActive\":false,\"dictationAvailable\":false,\"advisorEnabled\":false,\"advisors\":[],\"autoCompactionEnabled\":${r.auto_compaction},\"messageCount\":${turns * 2},\"queuedMessageCount\":${r.steering.len() + r.follow.len()},\"hasPendingAsyncWork\":false,\"isSettled\":${r.settled()},\"queuedMessages\":{\"steering\":${rpc_texts(r.steering)},\"followUp\":${rpc_texts(r.follow)}},\"todoPhases\":${r.todos},\"systemPrompt\":[],\"dumpTools\":[],\"contextUsage\":{\"tokens\":$used,\"contextWindow\":$room,\"percent\":$percent},\"goal\":${if text_at(s, "goal").is_empty() { "null" } else { "{\"objective\":${quote(text_at(s, "goal"))},\"status\":\"active\"}" }}}"
+}
+
+// ------------------------------------------------------------------- todos
+
+fn todos_of(chat: str) -> str needs { Machine } {
+    let steps = std.json.decode<Steps>(file_text(std.path.join(desk_of(chat), "todo.json")) ?? "{}") ?? Steps {}
+    let phases: Vec<str> = []
+    for x in steps.items { if !phases.contains(x.phase) { phases.push(x.phase.clone()) } }
+    json_list(["{\"name\":${quote(p)},\"tasks\":${json_list(["{\"content\":${quote(x.text)},\"status\":\"${match x.state { "doing" => "in_progress", "done" => "completed", "dropped" => "abandoned", _ => "pending" }}\"}" for x in steps.items if x.phase == p])}}" for p in phases])
+}
+
+fn Rpc.set_todos(mut r: Rpc, id: str, phases: std.json.Value) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
+    let steps = Steps {}
+    for p in parts_of(phases) {
+        for x in parts_of(dig(p, ["tasks"])) {
+            let state = match text_at(x, "status") { "in_progress" => "doing", "completed" => "done", "abandoned" => "dropped", "pending" => "open", other => { r.wrong(id, "set_todos", "there is no status $other")?; return } }
+            steps.items.push(Step { text: text_at(x, "content"), state: state.clone(), phase: text_at(p, "name") })
+        }
+    }
+    let _ = try std.sys.Fs.write_atomic(std.path.join(desk_of(r.chat), "todo.json"), std.json.encode(steps))
+    r.todos = todos_of(r.chat)
+    r.done(id, "set_todos", "{\"todoPhases\":${r.todos}}")?
+}
+
+// ------------------------------------------------------- the host's own tools
+
+fn Rpc.lend(mut r: Rpc) { r.tell("\"tools\":${json_list(r.host_tools)}", "lent", "", "") }
+
+fn Rpc.host_call(mut r: Rpc, v: std.json.Value) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
+    let id = text_at(v, "id")
+    let name = text_at(v, "text")
+    let call = if r.calls.is_empty() { "" } else { r.calls[r.calls.len() - 1].0.clone() }
+    r.questions.push(RpcQuestion { id: id.clone(), kind: "call" })
+    let input = dig(v, ["input"])
+    if name == "rpc uri" {
+        let body = input.encode()
+        r.line("{\"type\":\"host_uri_request\",\"id\":${quote(id)},${body[1..body.len() - 1]}}")?
+        return
+    }
+    r.line("{\"type\":\"host_tool_call\",\"id\":${quote(id)},\"toolCallId\":\"$call\",\"toolName\":${quote(name)},\"arguments\":${if input is .Null { "{}" } else { input.encode() }}}")?
+}
+
+fn Rpc.host_result(mut r: Rpc, v: std.json.Value) {
+    let id = text_at(v, "id")
+    if [q.clone() for q in r.questions if q.id == id].is_empty() { return }
+    r.questions = [q.clone() for q in r.questions if q.id != id]
+    let failed = dig(v, ["isError"]).as_bool() ?? false
+    let words: str = if text_at(v, "type") == "host_uri_result" { if failed && !text_at(v, "error").is_empty() { text_at(v, "error") } else { text_at(v, "content") } } else { std.text.join([text_at(p, "text") for p in parts_of(dig(v, ["result", "content"]))], "\n") }
+    r.out.push("{\"id\":${quote(id)},\"answer\":${quote(words)},\"error\":${quote(if failed { words } else { "" })}}")
+}
+
+fn how_many(all: [str], what: str) -> u64 {
+    let n: u64 = 0
+    for x in all { if x == what { n += 1 } }
+    n
+}
+
+/// The entry `mN`, if that is what the id says.
+fn entry_number(id: str) -> Option<u64> {
+    if !id.starts_with("m") { return .None }
+    (try std.num.parse_u64(id[1..id.len()].clone())).ok()
+}

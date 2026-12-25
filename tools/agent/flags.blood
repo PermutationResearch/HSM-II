@@ -178,7 +178,7 @@ pub fn omp_start(args: [str]) -> Start needs { std.sys.Fs, std.sys.Env, std.sys.
                 let ours = match value { "always-ask" | "always-ask-cached" => "always", "write" => "changes", "yolo" => "never", _ => value.clone() }
                 words.push("--approve=$ours")
             },
-            "--mode" => match value { "text" => {}, "json" | "rpc" => words.push("--json"), "acp" => words.push("--acp"), _ => fail Failed { why: "--mode is text, json, rpc or acp" } },
+            "--mode" => match value { "text" => {}, "json" => words.push("--json"), "rpc" | "rpc-ui" => words.push("--$value"), "acp" => words.push("--acp"), _ => fail Failed { why: "--mode is text, json, rpc, rpc-ui or acp" } },
             "--tools" => tools = value,
             "--output-schema" => words.push("--schema=$value"),
             "--system-prompt" => words.push("--system=$value"),
