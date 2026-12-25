@@ -225,8 +225,9 @@ test("history search, a new chat and a pasted picture, from chords of one's own"
     "keybindings.yml",
     "app.history.search: Alt+r\napp.session.new: Alt+n\napp.clipboard.pasteImage: Alt+v\n",
   );
-  // `xclip` gives a picture: the bytes are of no matter here.
-  const env = tool(l, "xclip", "printf PNG");
+  // Never the person's own clipboard: a program stands in for it.
+  const env = tool(l, "picture", 'printf PNG > "$1"; echo ok');
+  env.PICTURE_PASTE_BIN = join(l.root, "bin", "picture");
   const r = await l.type(
     [
       [PROMPT, "remember me\r"],

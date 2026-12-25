@@ -22,10 +22,13 @@ test("power.sleepPrevention holds off sleep for a turn, as far as it says", asyn
     const l = await lab(t, [
       {
         say: "ok",
-        meanwhile: () =>
-          said.push(
-            existsSync(join(l.root, "awake")) && readFileSync(join(l.root, "awake"), "utf8").trim(),
-          ),
+        meanwhile: async () => {
+          const at = join(l.root, "awake");
+          // It is started, not waited for, and a Mac looks at a new program first.
+          for (let i = 0; words && i < 100 && !(existsSync(at) && readFileSync(at, "utf8")); i++)
+            await new Promise((done) => setTimeout(done, 100));
+          said.push(existsSync(at) && readFileSync(at, "utf8").trim());
+        },
       },
     ]);
     mkdirSync(join(l.root, "bin"));
