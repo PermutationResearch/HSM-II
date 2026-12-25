@@ -1139,6 +1139,7 @@ priv fn Smb.hang_up(mut s: Smb, mut c: Client) needs { Disk, std.sys.Stdio } {
 pub fn Places.smb(p: Places, what: str, listen: str, wanted: Option<str>) needs { Disk, std.sys.Poll, std.sys.Stdio } fails { Refused, std.sys.IoError } {
     let x = p.export(what)?
     x.read_only = what.starts_with("snap:")
+    x.apart = !listen.is_empty() && !listen.starts_with("127.")
     let dir = p.serve_dir()
     if kind_of(dir) is .None { std.sys.Fs.create_dir_mode(dir, 448)? }
     let cache_dir = std.path.join(dir, "smb-${Mac.getpid()}")

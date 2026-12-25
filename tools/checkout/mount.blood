@@ -16,10 +16,15 @@ pub fn Places.start(p: Places) -> Status needs { Disk } fails { Refused, std.sys
 
 /// The same, keeping at most `limit` bytes of what was read.
 pub fn Places.start_with(p: Places, limit: u64) -> Status needs { Disk } fails { Refused, std.sys.IoError } {
-    if p.status() is .Some(s) {
-        if !p.listen.is_empty() { fail Refused { why: "the server is running already: `checkout serve restart --listen ...`", exit: 1 } }
-        return s.clone()
+    let asked = p.ask_server("status")
+    if asked.said is .Some(reply) {
+        let found = try std.json.decode<Status>(reply)
+        if found is .Ok(s) {
+            if !p.listen.is_empty() { fail Refused { why: "the server is running already: `checkout serve restart --listen ...`", exit: 1 } }
+            return s.clone()
+        }
     }
+    if asked.there && asked.said is .None { p.end_stuck()? }
     // Refused here, where it can be read, not in the server's log.
     if !p.listen.is_empty() { let _ = listen_at(p.listen, p.allow)? }
     // Another command, or the watcher, may be starting it this moment. What is
@@ -106,7 +111,7 @@ pub fn is_mounted(dir: str) -> bool needs { Disk } fails { Refused } {
 pub struct Mounted { pub dir: str, pub what: str, pub proto: str }
 
 /// All of it, mounted now or not.
-priv fn Places.kept_mounts(p: Places) -> Vec<Mounted> needs { Disk } fails { Refused } {
+pub fn Places.kept_mounts(p: Places) -> Vec<Mounted> needs { Disk } fails { Refused } {
     let file = std.path.join(p.serve_dir(), "mounts")
     if kind_of(file) is .None { return [] }
     let out: Vec<Mounted> = []
@@ -177,7 +182,7 @@ pub fn Places.client_command(p: Places, what: str) -> str needs { Disk } fails {
     let at = address(s.listen)?
     let parts = std.text.split(s.listen, ":")
     let host = if parts[0] == "0.0.0.0" { "THIS-MACHINE" } else { parts[0].clone() }
-    let from = "$host:/$what/${p.ticket(what)?} FOLDER"
+    let from = "$host:/$what/${p.ticket("far:$what")?} FOLDER"
     let read_only = what.starts_with("snap:")
     let ro = if read_only { ",ro" } else { "" }
     let port = at.port()
@@ -208,6 +213,10 @@ priv fn Places.attach(p: Places, what: str, dir: str, proto: str) -> str needs {
     let _ = p.start()?
     let at = std.sys.Fs.resolve(dir)?
     if is_mounted(at)? { fail Refused { why: "something is mounted at $at already", exit: 1 } }
+    for h in p.records()? {
+        // The server reads the source to serve the checkout.
+        if h.open && (at == h.record.source || at.starts_with("${h.record.source}/")) { fail Refused { why: "$at is inside ${h.record.source}, which ${h.record.name} reads", exit: 1 } }
+    }
     if !std.sys.Fs.list(at)?.is_empty() { fail Refused { why: "$at is not empty", exit: 1 } }
     if what == ALL {
         p.mount_all(at)?
@@ -244,13 +253,34 @@ priv fn Places.mount_nfs(p: Places, what: str, at: str, snapshot: bool, kept: u3
     let words: Vec<str> = if mac { ["-o", p.tuned(mount_options(port, snapshot, kept))?, from, at.clone()] }
     else { ["-t", "nfs", "-o", p.tuned("vers=3,tcp,port=$port,mountport=$port,nolock,soft,actimeo=$kept${if snapshot { ",ro" } else { "" }}")?, from, at.clone()] }
     for a in words { std.sys.arg(mut cmd, a.clone()) }
-    cmd.stderr = .Capture
-    let done = try std.sys.Process.run_status(cmd)
-    let trouble: str = ""
-    if done is .Ok(out) {
-        if !(out.status is .Code(code) && code == 0) { trouble = std.text.trim(out.stderr) }
-    } else { trouble = "cannot run mount" }
+    let trouble = p.mount_within(move cmd)?
     if !trouble.is_empty() { fail Refused { why: "it was not mounted by NFS: $trouble", exit: 1 } }
+}
+
+/// Runs a mount command and gives what was wrong, if anything. One that hangs is
+/// ended, so that no command waits for a stuck mount for ever.
+priv fn Places.mount_within(p: Places, move cmd: std.sys.Command) -> str needs { Disk } fails { Refused, std.sys.IoError } {
+    let said = std.path.join(p.serve_dir(), "mount-${random_name()?}")
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .File { path: said.clone(), append: false }, own_group: false, reset_sigpipe: true })?
+    let limit = stuck_after()
+    let began = std.sys.Clock.wall().ns
+    // Every way out of the wait has to end the command.
+    let ended: Option<i32> = .None
+    while ended is .None && (std.sys.Clock.wall().ns - began).to_u64() < limit {
+        let state = try child.try_wait()
+        match state {
+            .Ok(.Some(exit)) => { ended = .Some(match exit { .Code { code } => code.to_i32(), .Signal { number } => 128 + number.to_i32(), .Unknown => 255 }) }
+            .Ok(.None) => { std.sys.Clock.sleep(std.time.millis(20)) }
+            .Err(_) => { ended = .Some(255) }
+        }
+    }
+    child.abort()
+    let trouble: str = match ended {
+        .Some(code) => if code == 0 { "" } else { std.text.trim(read(said)?).clone() },
+        .None => "mount did not end in ${limit / 1_000_000_000} seconds",
+    }
+    std.sys.Fs.remove(said)?
+    trouble
 }
 
 /// Mounts the folder of all checkouts, which only NFSv4 can tell apart.
@@ -261,12 +291,7 @@ priv fn Places.mount_all(p: Places, at: str) needs { Disk } fails { Refused, std
     let cmd = std.sys.command(if mac { "/sbin/mount_nfs" } else { "mount" })
     if !mac { std.sys.arg(mut cmd, "-t"); std.sys.arg(mut cmd, "nfs4") }
     for a in ["-o", "vers=4.0,port=$port,soft,actimeo=1", from, at.clone()] { std.sys.arg(mut cmd, a.clone()) }
-    cmd.stderr = .Capture
-    let done = try std.sys.Process.run_status(cmd)
-    let trouble: str = ""
-    if done is .Ok(out) {
-        if !(out.status is .Code(code) && code == 0) { trouble = std.text.trim(out.stderr) }
-    } else { trouble = "cannot run mount" }
+    let trouble = p.mount_within(move cmd)?
     if !trouble.is_empty() { fail Refused { why: "it was not mounted by NFSv4: $trouble", exit: 1 } }
 }
 
