@@ -512,6 +512,47 @@ test("share shows a checkout to another machine, and the server refuses its writ
   assert.equal(readFileSync(join(l.work, "a"), "utf8"), "written there\n");
 });
 
+test("share goes by another port when the one picked cannot be had there", async (t) => {
+  const l = await linked(t);
+  l.ok("new", ".", "--name", "c");
+  // The first port asked for is taken by a socket that does not listen, as one
+  // a connection left from: on 127.0.0.1 only, so `::1` can still be had.
+  const taken = join(l.root, "taken");
+  const real = join(l.root, "bin", "ssh.real");
+  renameSync(join(l.root, "bin", "ssh"), real);
+  writeFileSync(
+    join(l.root, "bin", "ssh"),
+    `#!/bin/sh
+for a in "$@"; do
+  case "$a" in *:127.0.0.1:*)
+    spec=\${a#127.0.0.1:}; port=\${spec%%:*}
+    [ -e ${taken} ] || {
+      perl -MSocket -e 'socket(S, PF_INET, SOCK_STREAM, 0) && bind(S, sockaddr_in($ARGV[0], inet_aton("127.0.0.1"))) or die; open(F, ">", $ARGV[1]); print F $ARGV[0]; close F; sleep 60' $port ${taken} </dev/null >/dev/null 2>&1 &
+      while [ ! -s ${taken} ]; do sleep 0.05; done
+    };;
+  esac
+done
+exec ${real} "$@"
+`,
+    { mode: 0o755 },
+  );
+  l.cleanup.push(() => spawnSync("pkill", ["-f", taken]));
+  const at = l.far("seen");
+  const child = spawn(BIN, ["share", "c", `box:${at}`], { cwd: l.src, env: l.env });
+  l.cleanup.push(() => child.kill());
+  let said = "";
+  child.stderr.on("data", (d) => (said += d));
+  await new Promise((done, failed) => {
+    child.stdout.on("data", (d) => String(d).includes("mounted") && done());
+    child.on("exit", (code) => failed(new Error(`ended with ${code}: ${said}`)));
+  });
+  assert.ok(existsSync(taken), "no port was taken, so nothing was tried");
+  assert.equal(readFileSync(join(at, "d/b"), "utf8"), "two\n");
+  const ended = new Promise((done) => child.on("exit", done));
+  child.stdin.end();
+  assert.equal(await ended, 0, said);
+});
+
 const BIG = {
   "node_modules/p/i.js": "1\n",
   "node_modules/p/cert.pem": "public\n",
