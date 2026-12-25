@@ -1,12 +1,12 @@
 /// The Redis protocol (RESP2) in front of the cluster's store, as vibemon has it:
 /// AUTH with the cluster secret, then PING, QUIT, GET, SET [NX|XX] [EX s|PX ms],
-/// DEL and EXISTS of any number of keys (16 words in a command). Commands sent
+/// DEL and EXISTS of any number of keys (1,024 words in a command, 10 before AUTH). Commands sent
 /// together are taken one after the other, and answered in their order.
 namespace microvm
 
 /// The words of the first command that is complete, taken off `got`. `.None`
 /// when there is none yet; an empty one when it cannot be read.
-priv fn resp_words(mut got: std.bytes.Bytes) -> Option<Vec<str>> {
+priv fn resp_words(mut got: std.bytes.Bytes, authed: bool) -> Option<Vec<str>> {
     let v = got.view_of()
     if v.is_empty() { return .None }
     let at = 0u64
@@ -21,12 +21,13 @@ priv fn resp_words(mut got: std.bytes.Bytes) -> Option<Vec<str>> {
         return .Some(words)
     }
     let count = resp_number(v, mut at) ?? return .None
-    if count > 16u64 { got.consume(got.len()); return .Some([]) }
+    // Who has not given the secret may send little, as with Redis.
+    if count > (if authed { 1_024u64 } else { 10u64 }) { got.consume(got.len()); return .Some([]) }
     for _ in 0..count {
         if at >= v.len() { return .None }
         if v[at] != 36u8 { got.consume(got.len()); return .Some([]) }
         let n = resp_number(v, mut at) ?? return .None
-        if n > 65_536u64 { got.consume(got.len()); return .Some([]) }
+        if n > (if authed { 65_536u64 } else { 16_384u64 }) { got.consume(got.len()); return .Some([]) }
         if at + n + 2u64 > v.len() { return .None }
         words.push(std.text.from_utf8_lossy(v[at..at + n]))
         at += n + 2u64
@@ -76,7 +77,7 @@ priv fn set_command(words: Vec<str>) -> (Option<Cmd>, str) {
 /// The next command that the store is to take; the others are answered here.
 priv fn resp_command(mut l: Talk, secret: [u8]) -> Option<Cmd> {
     while true {
-        let words = resp_words(mut l.got) ?? break
+        let words = resp_words(mut l.got, l.authed) ?? break
         if words.is_empty() { l.out.bytes.push_bytes(std.bytes.of_str("-ERR Protocol error: invalid request\r\n")); l.leaving = true; return .None }
         let name = std.text.upper(words[0])
         let n = words.len()

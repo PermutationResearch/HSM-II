@@ -279,6 +279,13 @@ await step("the store speaks the Redis protocol, to who knows the secret", async
   ]);
   const want = ["+PONG", "+OK", "$-1", "one", ":1", "+OK", ":1", "$-1", "$-1"];
   assert(JSON.stringify(got) === JSON.stringify(want), JSON.stringify(got));
+  // Before the secret a command is short; after it, long.
+  const eleven = ["EXISTS", ..."abcdefghij"];
+  assert((await resp(n2, [eleven], null))[0].startsWith("-ERR Protocol error"), "it was taken");
+  assert(
+    (await resp(n2, [["EXISTS", ..."abcdefghijklmnopqrstuvwxyz"]]))[0].startsWith(":"),
+    "not all",
+  );
   // Several keys at once, and Redis's words for what is wrong.
   const more = await resp(n2, [
     ["SET", "k1", "1"],
