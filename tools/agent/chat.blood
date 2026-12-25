@@ -149,7 +149,6 @@ pub struct Talk {
     goal_paused: bool = false
     /// The tokens the goal may use, none for 0, counted from `goal_from`.
     goal_limit: u64 = 0
-    goal_from: u64 = 0
     /// Ask this again and again: how often still, and every so many seconds.
     again_ask: str = ""
     /// Rounds of `/loop` begun so far.

@@ -1393,12 +1393,23 @@ you can list it, the network must be `all`, and you are asked. A yes, here
 or for a browser of your own, is for the very thing that was asked about.
 
 `targets` lists every page of your own browser, `a11y` gives the browser's
-accessibility tree, `record_restart` and `recording` go with `record_start`,
+accessibility tree (in a script, `tab.a11y()`, below), `record_restart` and `recording` go with `record_start`,
 `har_start` and `har_stop` with `har`, `init_script` alone lists the scripts
 (`reset` with `id` removes one), `close` with `kill` ends an app we started,
 and a `run` script sees `args`. On a Mac, after input to a relay tab the program
 you were in is put back in front (`PI_BROWSER_RELAY_KEEP_FRONT=0` stops that),
 and a native window Chrome opens over a page is named in the result.
+
+`tab.a11y()` in a script, and `tab.frame(selector).a11y()` for a frame, returns
+the accessibility tree twice over: `{ text, nodes }`. `text` has a line an
+element, indented by depth: `button "Save" [disabled] [ref=e12]`, with
+`= "value"` after the name where there is one. `nodes` lists the same elements
+in the same order: `{ role, name, depth, state, value?, ref? }`. `state` holds
+those of `checked`, `selected`, `expanded`, `pressed`, `disabled`, `required`,
+`focused` and `level` that are set. `ref` is what `tab.ref(ref)` takes, as in
+`await tab.ref(node.ref).click()`; the document and runs of text have none.
+omp names `tab.a11y` in its manual and does not publish its shape, so this one
+is ours.
 
 In Blood Terminal's panes keys and hover are events made by script, `requests`
 is what the page counts as loaded, and there is no PDF or recording.

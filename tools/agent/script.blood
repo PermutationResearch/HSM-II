@@ -88,10 +88,10 @@ mouse:{move:(x,y)=>{mouse={x,y};return call('mouse_move',{x,y})},click:(x,y,o)=>
 own.page=page;
 own.waitFor=own.waitForSelector=(selector,o)=>page.waitForSelector(selector,o);own.waitForNavigation=page.waitForNavigation;own.waitForResponse=page.waitForResponse;
 own.evaluate=(f,...args)=>f?.constructor===Object?call('evaluate',f):page.evaluate(f,...args);
-own.id=n=>handle(undefined,n);own.ref=ref=>handle('aria-ref='+ref);
+own.id=n=>handle(undefined,n);own.a11y=async(o={})=>JSON.parse(await call('a11y',o));own.ref=ref=>handle('aria-ref='+ref);
 own.act=(text,o={})=>call('act',{...o,text});own.expect=text=>call('expect',{text});
 // A frame takes the tab's actions, and runs script of its own.
-own.frame=selector=>new Proxy({page:()=>page,evaluate:(f,...args)=>call('evaluate',{script:`(async()=>JSON.stringify([await(${source(f,args)})]))()`,frame:selector}).then(s=>JSON.parse(s)[0]??undefined)},{get:(kept,name)=>name in kept?kept[name]:name==='then'?undefined:(args={})=>call(String(name),{...args,frame:selector})});
+own.frame=selector=>new Proxy({page:()=>page,a11y:async()=>JSON.parse(await call('a11y',{frame:selector})),evaluate:(f,...args)=>call('evaluate',{script:`(async()=>JSON.stringify([await(${source(f,args)})]))()`,frame:selector}).then(s=>JSON.parse(s)[0]??undefined)},{get:(kept,name)=>name in kept?kept[name]:name==='then'?undefined:(args={})=>call(String(name),{...args,frame:selector})});
 return page};
 const page=make('');pages.push(page);const tab=page.tab;
 const browser={pages:async()=>[...pages],version:()=>page.evaluate('navigator.userAgent'),newPage:async()=>{const made=make(await send('','__new_page'));pages.push(made);return made}};
@@ -175,6 +175,19 @@ priv fn Shop.page_step(s: Shop, mut c: Cdp, target: str, mut pages: Vec<(str, st
             c.root = "document"
             let el = element(mut c, text_at(args, "selector"), dig(args, ["element"]).as_u64() ?? 0, 10)?
             on(mut c, el, "function(k){(window.__held??={})[k]=this}", dig(args, ["count"]).encode())?
+        },
+        "a11y" => {
+            if !text_at(args, "selector").is_empty() { fail Failed { why: "tab.a11y reads the whole page; for a part use ariaSnapshot(selector)" } }
+            c.root = "document"
+            c.frame_id = ""
+            let here = c.tab.clone()
+            if !text_at(args, "frame").is_empty() { enter_frame(mut c, text_at(args, "frame"))? }
+            let which = if c.frame_id.is_empty() { "{}" } else { "{\"frameId\":${std.json.encode(c.frame_id)}}" }
+            let (text, nodes) = ax_tree(dig(c.ask("Accessibility.getFullAXTree", which, 60)?, ["nodes"]))
+            c.tab = here
+            c.frame_id = ""
+            c.over = ""
+            "{\"text\":${std.json.encode(text)},\"nodes\":$nodes}"
         },
         "__listen" => { c.watch(text_at(args, "page"), .None)?; "" },
         "__intercept" => { c.watch(text_at(args, "page"), .Some(dig(args, ["held"]).as_bool() ?? false))?; "" },
