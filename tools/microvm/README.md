@@ -678,7 +678,9 @@ counterpart on a Mac. `tools/parity` lists every feature.
 
 They start real machines. Those with disks need `mke2fs`, as images do:
 `brew install e2fsprogs`. `standin/mac.sh` runs the official E2B client against
-real machines. `blood test` checks how recipes are read.
+real machines, and `MV_DOWNLOAD=1 standin/mac.sh TEMPLATE...` builds, tries and
+removes the known templates one at a time. `blood test` checks how recipes are
+read.
 `standin/check.sh` checks on a throwaway Linux machine what needs no Mac, in
 four parts that can be run one at a time (`server`, `clients`, `build`,
 `stores`), and builds the known templates with Docker in three more
