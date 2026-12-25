@@ -83,7 +83,15 @@ such a system and refuses another; with `--disk` it starts a disk made this way.
 Saving such a machine's memory keeps the firmware's settings apart from it, and
 a recipe cannot go on from such an image. `kernel/try-uefi.sh` boots both
 templates in QEMU with AAVMF and runs commands in them; the framework's own
-firmware was not tried.
+firmware was not tried with them. `node kernel/try-firmware.mjs KERNEL ./microvm`
+tries that firmware without a download: a disk laid out as an image's, whose boot
+program is our own kernel, and whose last words are looked for in the firmware's
+settings.
+
+vibemon takes a firmware of yours (`vmon vmm --firmware`), which the framework
+does not: its own is used. vibemon's `--transport mmio|pci` has no counterpart
+either: the framework's devices are virtio over PCI, always. Both are flags of
+its monitor alone, which its servers start and people do not.
 
 ### Templates in an object store
 
