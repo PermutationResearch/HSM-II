@@ -289,10 +289,14 @@ test("tools.agentCursorStyle picks the colour of the ring", async (t) => {
     s.answer("y");
     const moved = await s.call("computer", { action: "move", x: 700, y: 500 });
     assert.equal(moved.bad, false, moved.text);
-    const [r, g] = execFileSync("bash", [
-      "-c",
-      "import -window root png:- | convert png:- -format '%[fx:int(255*p{700,486}.r)] %[fx:int(255*p{700,486}.g)]' info:",
-    ], { env })
+    const [r, g] = execFileSync(
+      "bash",
+      [
+        "-c",
+        "import -window root png:- | convert png:- -format '%[fx:int(255*p{700,486}.r)] %[fx:int(255*p{700,486}.g)]' info:",
+      ],
+      { env },
+    )
       .toString()
       .split(" ")
       .map(Number);
@@ -792,8 +796,10 @@ test("act_on and expect on the desktop ask the judge", async (t) => {
     env: d.env,
   });
   s.answer("y");
+  const from = Date.now();
   const acted = await s.call("computer", { action: "act_on", text: "the entry", value: "judged" });
   assert.equal(acted.bad, false, acted.text);
+  assert.ok(Date.now() - from < 20_000, "a judge that cannot be reached is not waited for");
   await d.saw(/text judged/);
   const held = await s.call("computer", { action: "expect", text: "there is a menu bar" });
   assert.match(held.text, /"holds":true/);
