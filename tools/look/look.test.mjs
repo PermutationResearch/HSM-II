@@ -358,9 +358,6 @@ test("marks what Git says of files, and makes, renames and sorts them", () => {
   w.press("backspace", "backspace", "backspace", "backspace", "backspace");
   w.type("made");
   w.press("enter");
-  // The list is still narrowed to the letters typed above: / and enter show all of it.
-  w.type("/");
-  w.press("enter");
   w.see("sub/");
   until(() => existsSync(path.join(dir, "made/a.txt")));
   w.type("u");
