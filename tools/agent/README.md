@@ -324,6 +324,11 @@ keychain (or, on Linux, in files only you can read). The person who is asked,
 your hooks, extensions and the log see placeholders too. `/commit` leaves out a
 file whose change holds a secret.
 
+The files we write of what a command printed (the whole of a long answer, the log
+of a background job) hold placeholders too, and a job's notes name its command
+with them. A file the command writes itself holds what the command put there; it
+is masked each time the model reads it, and in saved chats, exports and shares.
+
 - `auto`: a pasted key waits for you. Enter locks it for this chat, a name and
   Enter saves it as `@s:NAME`, Esc pastes it as text. Your `secrets.yml` counts too, where omp
   waits for `on`.

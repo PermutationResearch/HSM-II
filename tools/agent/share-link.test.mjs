@@ -1,53 +1,11 @@
 // The sealed link: `agent sessions share` and `/share` to a relay of one's own.
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
-import { webcrypto } from "node:crypto";
-import { once } from "node:events";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { BIN, lab } from "./chat-bench.mjs";
-
-/** `agent relay` on a port of its own. */
-async function relay(t, env) {
-  const port = 20000 + (process.pid % 20000);
-  const child = spawn(BIN, ["relay", "--bind", `127.0.0.1:${port}`], { env, stdio: "ignore" });
-  t.after(() => child.kill());
-  const url = `http://127.0.0.1:${port}`;
-  for (let k = 0; k < 200; k++) {
-    if (
-      await fetch(`${url}/healthz`).then(
-        (r) => r.ok,
-        () => false,
-      )
-    )
-      return url;
-    await new Promise((r) => setTimeout(r, 25));
-  }
-  assert.fail("no relay");
-}
-
-/** What the page at a link shows: the same steps its script takes. */
-async function opened(link) {
-  const [address, key] = link.split("#");
-  const page = await (await fetch(address)).text();
-  const shown = [];
-  const out = {
-    set textContent(x) {
-      shown.push(x);
-    },
-  };
-  const script = page.slice(page.indexOf("<script>") + 8, page.indexOf("</script>"));
-  const at = new URL(address);
-  await new Function("document", "location", "fetch", "crypto", "atob", `return ${script}`)(
-    { getElementById: () => out },
-    { pathname: at.pathname, hash: `#${key}` },
-    (path) => fetch(new URL(path, at)),
-    webcrypto,
-    atob,
-  );
-  return shown.at(-1);
-}
+import { lab } from "./chat-bench.mjs";
+import { opened, relay } from "./share-bench.mjs";
 
 test("/share seals the chat, hides secrets, and only the whole link opens it", async (t) => {
   const secret = `sk-ant-${"a1B2".repeat(12)}`;

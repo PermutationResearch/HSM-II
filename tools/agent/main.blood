@@ -1198,7 +1198,9 @@ priv fn run(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.S
         .Ps { action, name, value, all, json, plain, dir, follow, head, lines, grep, timeout, signal } => services(PsWords { action: action.clone(), name: name.clone(), value: value.clone(), all, json, plain, dir: dir.clone(), follow, head, lines, grep: grep.clone(), timeout, signal: signal.clone(), me: me.clone() })?,
         .Job { command, root, scratch, log, network, owner, name, looking, terminal, notify, also } => {
             let s = Shop { root: root.clone(), scratch: scratch.clone(), network: network_of(network)?, log: log.clone(), looking, also: also.clone(), owner: owner.to_i32() }
-            s.hold_job(name, command, terminal, notify)?
+            let held = std.bytes.Bytes.new()
+            while std.sys.Stdio.read_in(mut held)? > 0 {}
+            s.hold_job(name, command, terminal, notify, std.text.from_utf8_lossy(held.view_of()))?
         },
         .Tools { root, scratch, log, network, looking, mcp, helpers, engine, model, url, share, answering, web, tidy, tools, owner, also } => {
             let s = Shop { root: std.sys.Fs.resolve(root)?, scratch: std.sys.Fs.resolve(scratch)?, network: network_of(network)?, log: log.clone(), looking, servers: mcp.clone(), answering, web, tidy, tools: tools.clone(), also: also.clone(), owner: if owner > 0 { owner.to_i32() } else { Posix.pid() }, helpers: Helpers { most: helpers, engine: engine_of(engine)?, model: model.clone(), url: url.clone(), share, me: me.clone() } }

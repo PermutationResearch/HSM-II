@@ -136,15 +136,22 @@ priv fn job_ready(base: str, mark: str, ready: Ready) -> str needs { Machine } {
 /// Starts what is written down, the first time or again.
 pub fn launch_job(me: str, base: str, e: Errand) needs { Machine } fails { Failed } {
     let id = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(base)))[0..8].clone()
+    // What is written down names secrets; the program itself gets them.
+    let veil = veil_of(e.root)
+    let held = secrets_held()
+    let written = Errand { at: std.sys.Clock.wall().ns, command: veil.hide(e.command), words: [veil.hide(w) for w in e.words], ..e.clone() }
     try {
         for end in ["exit", "stop", "log", "signal", "sent", "state", "told", "heard"] { let _ = try std.sys.Fs.remove("$base.$end") }
-        std.sys.Fs.write_atomic("$base.json", std.json.encode(Errand { at: std.sys.Clock.wall().ns, ..e.clone() }))?
+        std.sys.Fs.write_atomic("$base.json", std.json.encode(written))?
         std.sys.Fs.write_atomic("$base.log", "")?
         std.sys.Fs.make_dir_all(listed())?
         std.sys.Fs.write_atomic(std.path.join(listed(), "$id.json"), std.json.encode(Known { id, base: base.clone(), root: e.root.clone(), name: e.name.clone() }))?
         let cmd = std.sys.command(me)
         for w in e.words { std.sys.arg(mut cmd, w) }
-        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true, detached: true })?
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true, detached: true })?
+        // Those held for this chat only go by a pipe: no file, no list of programs.
+        let _ = try child.write_all(std.bytes.of_str(held))
+        child.close_stdin()
         match child.detach() {
             .Ok(_) => {},
             .Err(std.sys.IoDetachError { child: still, .. }) => { std.sys.IoChild.abort(move still); fail Failed { why: "cannot let the job go on by itself" } },
@@ -216,8 +223,12 @@ priv fn signal_inside(pid: u64, signal: i32) needs { Machine } {
 
 /// The program that watches over a job: until it ends, is stopped, or its chat
 /// is gone and it was not to outlive it.
-pub fn Shop.hold_job(s: Shop, name: str, command: str, terminal: bool, notify: str) -> u8 needs { Machine } fails { Failed, std.sys.IoError } {
+pub fn Shop.hold_job(s: Shop, name: str, command: str, terminal: bool, notify: str, held: str) -> u8 needs { Machine } fails { Failed, std.sys.IoError } {
     let base = std.path.join(s.jobs_folder(), name)
+    // What the job prints is kept with its secrets masked.
+    let veil = veil_of(s.root)
+    veil.handed(held)
+    let pending: str = ""
     let sees: Option<regex.Matcher> = if notify.is_empty() { .None } else { matcher_of(notify) }
     let wrote: u64 = 0
     let given: u64 = 0
@@ -241,12 +252,17 @@ pub fn Shop.hold_job(s: Shop, name: str, command: str, terminal: bool, notify: s
             if out.len() > 0 {
                 wrote += out.len()
                 let text = std.text.from_utf8_lossy(out.view_of())
-                if wrote <= MOST_LOG { let _ = try append("$base.log", text) }
+                if wrote <= MOST_LOG {
+                    pending.push(text)
+                    let cut = pending.len() - veil.unfinished(pending)
+                    let _ = try append("$base.log", veil.hide(pending[0..cut].clone()))
+                    pending = pending[cut..pending.len()].clone()
+                }
                 if sees is .Some(m) {
                     part.push(text)
                     let lines = std.text.split(part, "\n")
                     for k in 0..lines.len() - 1 {
-                        if told < MOST_TOLD && regex.is_match(m, lines[k]) { told += 1; let _ = try append("$base.told", "${clip(lines[k], 500)}\n") }
+                        if told < MOST_TOLD && regex.is_match(m, lines[k]) { told += 1; let _ = try append("$base.told", "${clip(veil.hide(lines[k]), 500)}\n") }
                     }
                     part = clip(lines[lines.len() - 1], 8_000)
                 }
@@ -278,6 +294,7 @@ pub fn Shop.hold_job(s: Shop, name: str, command: str, terminal: bool, notify: s
             std.sys.Clock.sleep(std.time.millis(20))
         }
         child.abort()
+        if !pending.is_empty() { let _ = try append("$base.log", veil.hide(pending)); pending = "" }
         if over || code == 0 || (file_text("$base.mode") ?? "") != "persist" { break }
         // One that fails at once waits longer and longer.
         quick = if std.sys.Clock.wall().ns - since > 60_000_000_000 { 0 } else { std.num.min(quick + 1, 6) }
@@ -296,7 +313,7 @@ pub fn Shop.hold_job(s: Shop, name: str, command: str, terminal: bool, notify: s
 pub fn Shop.with_person(s: Shop, command: str) -> str needs { Machine } fails { Failed } {
     let name = s.begin_job("export TERM=xterm-256color; unset NO_COLOR; read -r r c < \"$$TMPDIR/.size\" && stty rows $$r cols $$c 2>/dev/null; $command", "", true)?
     let base = std.path.join(s.jobs_folder(), name)
-    let _ = Person.ask(Ask { kind: "keys", text: command.clone(), job: base.clone(), quiet: knob_word(s.root, "pty", "notify", "on") == "off" })
+    let _ = Person.ask(Ask { kind: "keys", text: veil_of(s.root).hide(command), job: base.clone(), quiet: knob_word(s.root, "pty", "notify", "on") == "off" })
     // Nobody was there to answer after all.
     stop_job(base, 2)
     let text = no_escapes(file_text("$base.log") ?? "")
@@ -416,7 +433,8 @@ pub fn ask_job(me: str, k: Known, action: str, text: str, seconds: u64) needs { 
             for i in 1..e.words.len() { if e.words[i - 1] == "--owner" { owner = (std.num.parse_i64(e.words[i]) ?? 0).to_i32(); break } }
             if (file_text("$base.mode") ?? "session") == "session" && !Posix.alive(owner) { fail Failed { why: "its chat is over; first: agent ps mode ${k.name} detached" } }
             stop_job(base, 5)
-            launch_job(me, base, e)?
+            let veil = veil_of(e.root)
+            launch_job(me, base, Errand { command: veil.back(e.command, false), words: [veil.back(w, false) for w in e.words], ..e.clone() })?
         },
         "send" => {
             // The keeper takes them in order and removes each one.
