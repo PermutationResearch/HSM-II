@@ -560,8 +560,9 @@ test("in a terminal the tree is searched, labelled and followed", async (t) => {
   assert.equal(r.code, 0, r.err + r.out);
   // Both branches can be seen before any filter is changed: where each ends.
   const opened = r.out.slice(r.out.indexOf("showing branches"), r.out.indexOf("showing all"));
-  assert.match(opened, /agent: B2/);
-  assert.match(opened, /agent: A3/);
+  assert.match(opened, /└─● [^\n]*agent: B2/);
+  assert.match(opened, /└─● [^\n]*agent: A3/);
+  assert.match(opened, /├─┬ split after: /);
   assert.deepEqual(contents(l.asked.at(-1)), ["one", "A1", "two", "A2", "three!"]);
 });
 

@@ -3,10 +3,14 @@ namespace agent
 // `display.pinnedAgents` and `display.subagentLivePreview`: the helpers at work
 // are listed above the line that is typed.
 
-/// A row for each helper at work; `collapsed` shows three of them.
+/// A row for each helper at work; `collapsed` shows three of them. On a full
+/// screen with the mouse a row opens its helper, and the last shows all or few.
 pub fn Talk.pinned_agents(t: Talk) -> Vec<str> needs { Machine } {
-    let how = t.set.word("", "display", "pinnedAgents", "off")
-    if how == "off" { return [] }
+    let said = t.set.word("", "display", "pinnedAgents", "off")
+    if said == "off" { return [] }
+    // What the expander was last clicked to.
+    let clicked = Addons.noted("pinned")
+    let how: str = if clicked.is_empty() { said.clone() } else { clicked }
     let preview = t.set.yes("display", "subagentLivePreview")
     let busy = [ n.clone() for n in t.shop.crew_names() if t.shop.crew_working(n) ]
     let rows: Vec<str> = []
@@ -26,6 +30,20 @@ pub fn Talk.pinned_agents(t: Talk) -> Vec<str> needs { Machine } {
             break
         }
     }
-    if most < busy.len() { rows.push("  … ${busy.len() - most} more (/hub)") }
+    if most < busy.len() { rows.push("  … ${busy.len() - most} more (/hub)") } else if most > 3 { rows.push("  … show fewer (/hub)") }
     rows
+}
+
+/// What a click on a row below the talk chose: `@name` for a helper, `@` for the
+/// expander.
+pub fn pin_at(row: str) -> Option<str> {
+    let text: str = std.text.trim(bare(row))
+    if text.ends_with("(/hub)") && text.starts_with("…") { return .Some("@") }
+    if !text.starts_with("◆ ") || !text.ends_with(" at work") { return .None }
+    .Some("@${text[4..text.len() - 8]}")
+}
+
+pub fn Talk.pinned_clicked(t: Talk, name: str, v: View) needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed } {
+    if name.is_empty() { Addons.note("pinned", if Addons.noted("pinned") == "full" { "collapsed" } else { "full" }); return }
+    t.paged(plain(t.shop.hand_view(name)?), v)?
 }

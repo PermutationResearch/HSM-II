@@ -327,7 +327,7 @@ test("what is printed again holds the calls of a turn", async (t) => {
     { say: "SUMMARY" },
   ];
   const l = await lab(t, replies);
-  set(l, { tui: { resizeScrollback: "rebuild" } });
+  set(l, { tui: { resizeScrollback: "rebuild" }, display: { toolActivity: "detailed" } });
   const driver = PTY.replace(
     "os.write(fd,keys.pop(0)[1].encode());due=None",
     'k=keys.pop(0)[1];due=None\n        if k=="RESIZE": fcntl.ioctl(fd,termios.TIOCSWINSZ,struct.pack("HHHH",24,90,0,0))\n        else: os.write(fd,k.encode())',
@@ -342,5 +342,9 @@ test("what is printed again holds the calls of a turn", async (t) => {
   let out = "";
   child.stdout.setEncoding("utf8").on("data", (x) => (out += x));
   assert.equal(await new Promise((done) => child.on("close", done)), 0, out);
-  assert.match(out.slice(out.indexOf("\x1b[3J")), /bash [^\r]*echo marker-call[^]*all seen/);
+  // The call, what it gave, and the answer.
+  assert.match(
+    out.slice(out.indexOf("\x1b[3J")),
+    /bash [^\r]*echo marker-call[^]*\n[^\r]*marker-call[^]*all seen/,
+  );
 });
