@@ -8,7 +8,7 @@
 # What each part printed is left in `$MV_LOGS` (a new folder unless said).
 set -uo pipefail
 : "${MV_RUN:?say in MV_RUN how to run a command on a fresh Linux machine}"
-[ $# -gt 0 ] || set -- server clients build stores templates interpreter desktop
+[ $# -gt 0 ] || set -- server clients build provision stores templates interpreter desktop
 logs=${MV_LOGS:-$(mktemp -d)}
 mkdir -p "$logs"
 for part; do

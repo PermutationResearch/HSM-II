@@ -101,8 +101,8 @@ EKS), EC2's metadata service, or Google's. `AWS_REGION` and
 `MICROVM_S3_ENDPOINT` name another region or another S3. What is over 8 MiB is
 sent in parts of that size (`MICROVM_S3_PART_BYTES`), four at once. Only the
 operator's images are published. Tried against a stand-in for S3 and, for
-mounts, against versitygw (`MICROVM_S3_COPY_BYTES=5242880 standin/try.sh
-s3real.mjs`), not against Amazon or Google.
+mounts, against versitygw (`MICROVM_S3_COPY_BYTES=5242880
+MICROVM_S3_MOUNTS_ALLOW_PRIVATE=1 standin/try.sh s3real.mjs`), not against Amazon or Google.
 
 ### Volumes and buckets in an object store
 
@@ -166,7 +166,7 @@ the object store (`MICROVM_STORE`), and `microvm resume build --from-store`
 takes it up on this or another host. Its disk goes along, its memory does not,
 so its processes end; one with a shared folder or a volume of the host stays.
 
-With `--lazy` it starts at once and its disk comes as it is read: the store keeps
+With `--lazy`, or `MICROVM_LAZY_RESUME=true`, it starts at once and its disk comes as it is read: the store keeps
 the disk's parts that are not zero, and `microvm` serves it to the machine as a
 network block device, fetching parts of 4 MiB in ranges, the rest in the
 background. What the machine writes stays here. Until all of it has come it
@@ -462,11 +462,31 @@ key in place of the one the server makes. Also:
   the system's `libnghttp2`, and without it only HTTP/1.1 is offered. A
   certificate for `DOMAIN` and
   `*.DOMAIN` serves the API and the sandboxes' own names, `PORT-ID.DOMAIN`;
-- `--max-builds` and `--boot-concurrency` limit what runs at once;
+- `--max-builds` and `--boot-concurrency` limit what runs at once; what is over
+  the limit waits its turn;
 - `--log info` writes a line for each request, as JSON with `--log-json`;
   queries and upload addresses, which hold tokens, are left out.
 
 Each also has its `MICROVM_` variable.
+
+vibemon's `VMON_` names are read where the `MICROVM_` ones are not set. These
+have a variable and no flag:
+
+- `RUN_DIR`: where the machines' sockets are, for a home whose path is too long
+  for one. Whoever calls the machines needs the same setting.
+- `AGENT`: a static Linux program that new machines start in place of ours. It
+  has to speak as ours does.
+- `SHARED_VOLUMES=true`: the folder of the volumes (`VOLUMES_DIR`) is one that
+  every member of a cluster sees, so a volume is no member's own.
+- `LAZY_RESUME=true`: `resume --from-store` is lazy without `--lazy`.
+- `S3_MOUNTS_ALLOW_PRIVATE=true`: a mount may name an endpoint on a loopback,
+  private or link-local address. Without it the server does not go to its own
+  networks for whoever asks; the name is looked up when the mount is asked for
+  and at each mounting, and only its IPv4 addresses are judged.
+
+`serve` refuses `NET=tap`, `NET_POOL`, `GPU_DRIVER`, `VMM_USER`,
+`HUGEPAGE_POOL_MB` above 0 and `GOSSIP_LISTEN`, and says why each has no
+meaning on a Mac.
 
 `/docs/api/cli?next=http://localhost:PORT` asks for the email and password and
 sends the browser back with a token that holds for an hour and one for getting

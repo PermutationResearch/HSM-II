@@ -181,11 +181,16 @@ priv fn hold_in(dir: str, name: str) needs { Stay } fails { Refused, std.sys.IoE
 
     // For whoever has to end a keeper that no longer answers.
     std.sys.Fs.write_atomic(std.path.join(dir, "pid"), std.bytes.of_str("${std.os.current_pid()}"))?
-    let at = std.path.join(dir, "line")
+    let at = keeper_socket(dir)
+    let sockets = std.path.parent(at) ?? dir.clone()
+    if sockets != dir && !there(sockets) {
+        std.sys.Fs.make_dir_all(std.path.parent(sockets) ?? "/")?
+        std.sys.Fs.create_dir_mode(sockets, 448)?
+    }
     let _ = try std.sys.Fs.remove(at)
     let door = std.sys.Unix.listen(at, 64i32)?
     // Shorter than `line`, so that it fits wherever that one does.
-    let beside = std.path.join(dir, "ctl")
+    let beside = std.path.join(sockets, "ctl")
     let _ = try std.sys.Fs.remove(beside)
     let second = try std.sys.Unix.listen(beside, 8i32)
     let .Ok(control) = move second else {
@@ -196,6 +201,7 @@ priv fn hold_in(dir: str, name: str) needs { Stay } fails { Refused, std.sys.IoE
     let _ = try std.sys.Net.close(move door)
     let _ = try std.sys.Net.close(move control)
     for p in [at, beside] { let _ = try std.sys.Fs.remove(p) }
+    if sockets != dir { let _ = try std.sys.Fs.remove_tree(sockets) }
     if ended is .Over && there(dir) { std.sys.Fs.remove_tree(dir)? }
 }
 
@@ -478,7 +484,7 @@ priv fn attend(h: Held, door: std.os.Fd, control: std.os.Fd, mut from_guest: Inb
         if ending is .Some(e) {
             note_jobs(h.dir, doing)
             // Nobody may find a machine that is no longer there, so it goes before the answer.
-            let _ = try std.sys.Fs.remove(std.path.join(h.dir, "line"))
+            let _ = try std.sys.Fs.remove(keeper_socket(h.dir))
             Machine.end()
             if e is .Paused { log_line(h.dir, "info", "the machine was paused") }
             if !h.kind.quiet && !h.kind.once { emit(if e is .Paused { "sandbox.lifecycle.paused" } else { "sandbox.lifecycle.killed" }, h.name, life_in(h.dir).template, reason) }

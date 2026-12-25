@@ -338,7 +338,7 @@ priv fn follow_process(mut c: Conn, r: Request, id: str, job: Job, from: u64, li
             end_stream(mut c, 0u16, "")
             return
         }
-        if !there(std.path.join(dir, "line")) { end_stream(mut c, 503u16, "the sandbox stopped"); return }
+        if !there(keeper_socket(dir)) { end_stream(mut c, 503u16, "the sandbox stopped"); return }
         if hung_up(mut c) { c.open = false; return }
         let time = std.sys.Clock.wall().ns
         if limit > 0u64 && (time - began) / 1_000_000 >= limit.to_i64() {

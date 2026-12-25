@@ -355,9 +355,10 @@ priv fn most_step_bytes() -> u64 needs { Stay } fails { std.sys.IoError } {
 }
 
 /// Throws away what builds left that is older than that, and of the kept steps
-/// all but those used last. A step that is gone is done again, and a file that
-/// is gone is sent again.
-priv fn trim_steps() needs { Stay } fails { std.sys.IoError } {
+/// all but those used last: no more than 48, and with MICROVM_STEP_CACHE_MB
+/// (vibemon's --step-cache-mb; 0 is a tenth of the disk) no more than that much.
+/// A step that is gone is done again, and a file that is gone is sent again.
+priv fn trim_steps() needs { Stay } fails { Refused, std.sys.IoError } {
     let oldest = std.sys.Clock.wall().ns - kept_for()
     for top in [steps(), std.path.join(home(), "uploads")] {
         for e in std.sys.Fs.list(top) ?? [] {
@@ -415,6 +416,8 @@ pub fn build_steps(id: str, me: str) needs { Stay, std.sys.Tty } fails { Refused
     let dir = build_dir(id)?
     let why = ""
     try {
+        let turn = build_slot()?
+        defer { if move turn is .Some(held) { let _ = try std.sys.Fs.close(move held) } }
         let context = std.path.join(dir, "context")
         // A registry's login is kept no longer than it takes to read it.
         let kept = std.path.join(dir, "registry.json")

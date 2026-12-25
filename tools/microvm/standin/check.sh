@@ -5,7 +5,8 @@
 # (native/vm.m, native/serve.m for the Mac) are not compiled by this.
 #
 # `standin/check.sh PART...` checks only those parts: `server`, `clients`,
-# `build` and `stores`, which make up a run without parts; and `templates`, `interpreter` and
+# `build` and `stores`, which make up a run without parts; `provision`, which
+# makes real Debian, Alpine, Fedora and Arch trees ready; and `templates`, `interpreter` and
 # `desktop`, which build the known templates with Docker and try them. Each
 # takes its own machine's time; all of them on one machine are
 # too long for some runners, and `standin/all.sh` runs each on its own. The
@@ -49,7 +50,7 @@ for part; do
       fresh
       run standin/try.sh page.mjs
       fresh
-      run env MICROVM_S3_COPY_BYTES=5242880 standin/try.sh s3real.mjs
+      run env MICROVM_S3_COPY_BYTES=5242880 MICROVM_S3_MOUNTS_ALLOW_PRIVATE=1 standin/try.sh s3real.mjs
       ;;
     build)
       run guest_compiles
@@ -68,6 +69,9 @@ for part; do
       # Last, as its build installs packages on this machine.
       fresh
       run env MV_BUILD_SECONDS=600 standin/try.sh offline.mjs
+      ;;
+    provision)
+      run sudo standin/provision.sh
       ;;
     templates)
       run standin/templates.sh base ubuntu-systemd mcp-gateway

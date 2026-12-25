@@ -1037,6 +1037,21 @@ const restart = async (env, words = "") => {
   throw new Error("the server did not start");
 };
 
+const build = async (name, steps, more = {}) => {
+  const { json } = await api("POST", "/v3/templates", user, { name });
+  const at = `/templates/${name}/builds/${json.buildID}`;
+  const r = await api("POST", `/v2${at}`, user, { fromImage: "base", steps, ...more });
+  assert.equal(r.status, 202, r.text);
+  return at;
+};
+const ends = async (at) => {
+  for (;;) {
+    const { json } = await api("GET", `${at}/status`);
+    if (json.status === "ready" || json.status === "error") return json;
+    await pause(200);
+  }
+};
+
 await step("TLS with a wildcard certificate in front of the server", async () => {
   execSync(
     "openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=vm.test -addext 'subjectAltName=DNS:vm.test,DNS:*.vm.test' -keyout /tmp/front.key -out /tmp/front.pem 2>/dev/null",
@@ -1116,16 +1131,18 @@ await step("one build and one start at a time, and lines of JSON", async () => {
   );
   assert.ok(Date.now() - before >= 2700, `${Date.now() - before}`);
   for (const r of made) await api("DELETE", `/sandboxes/${r.json.sandboxID}`);
-  const announce = async (name) => {
-    const { json } = await api("POST", "/v3/templates", user, { name });
-    return api("POST", `/v2/templates/${name}/builds/${json.buildID}`, user, {
-      fromImage: "base",
-      steps: [{ type: "RUN", args: ["sleep 20"] }],
-    });
-  };
-  assert.equal((await announce("first")).status, 202);
-  assert.equal((await announce("second")).status, 429);
-  await api("POST", "/admin/teams/local/builds/cancel", admin);
+  // Over the limit, a build waits its turn: it is told to be building, and its
+  // steps start when the one before is done.
+  const run = (command) => ({ type: "RUN", args: [command] });
+  const first = await build("first", [run("sleep 4")]);
+  const second = await build("second", [run("echo waited")]);
+  await pause(2000);
+  assert.equal((await api("GET", `${second}/status`)).json.status, "building");
+  const ran = async (at) => JSON.stringify((await api("GET", `${at}/logs`)).json.logs);
+  assert.match(await ran(first), /sleep 4/);
+  assert.doesNotMatch(await ran(second), /echo waited/);
+  assert.equal((await ends(second)).status, "ready");
+  assert.equal((await api("GET", `${first}/status`)).json.status, "ready");
   const said = execSync("sudo cat /tmp/serve.log", { encoding: "utf8" });
   assert.match(said, /\{"time":"[^"]+","method":"POST","path":"\/sandboxes","status":201,/);
   await restart("");
@@ -1778,21 +1795,6 @@ await step("what E2B refuses, is refused in its words", async () => {
 });
 
 // Starts a build through the server of a recipe on the image that is there.
-const build = async (name, steps, more = {}) => {
-  const { json } = await api("POST", "/v3/templates", user, { name });
-  const at = `/templates/${name}/builds/${json.buildID}`;
-  const r = await api("POST", `/v2${at}`, user, { fromImage: "base", steps, ...more });
-  assert.equal(r.status, 202, r.text);
-  return at;
-};
-const ends = async (at) => {
-  for (;;) {
-    const { json } = await api("GET", `${at}/status`);
-    if (json.status === "ready" || json.status === "error") return json;
-    await pause(200);
-  }
-};
-
 await step("an image from a registry is made ready before its steps", async () => {
   // As one that was pulled before, so that no registry is needed. Without a PATH
   // the script stops at its first program, and leaves this machine as it is.
@@ -2707,7 +2709,9 @@ await step(
   "volumes and buckets of an object store are folders, fetched as they are read",
   async () => {
     const store = await objectStore();
-    await restart(`${store.env} MICROVM_VOLUME_STORE=s3://bucket/vols`);
+    await restart(
+      `${store.env} MICROVM_VOLUME_STORE=s3://bucket/vols MICROVM_S3_MOUNTS_ALLOW_PRIVATE=1`,
+    );
     const text = (key) => store.held.get(key)?.toString();
     const put = (key, value) => store.held.set(`vols/local/cloud-data/${key}`, Buffer.from(value));
     put("from/cloud.txt", "cloud");
@@ -3302,7 +3306,13 @@ await step(
     const expected = contents(`${dir}/disk`);
     await run(program, "pause", id, "--to-store");
     assert.equal(store.held.get(object).length, 3 * 4 * 1024 * 1024);
-    await run("MICROVM_LAZY_FILL=0", program, "resume", id, "--from-store", "--lazy");
+    await run(
+      "MICROVM_LAZY_FILL=0 MICROVM_LAZY_RESUME=true",
+      program,
+      "resume",
+      id,
+      "--from-store",
+    );
     const nbd = `'nbd+unix:///?socket=${dir}/nbd'`;
     const io = async (...commands) => {
       const said = await sh(
@@ -3647,5 +3657,111 @@ await step("the operator's teams, and one deleted, as vibemon tells them", async
   assert.deepEqual([gone.json.teamID, gone.json.slug, gone.json.apiKeys], [id, "passing", 1]);
   const again = await api("DELETE", `/admin/teams/${id}`, own);
   assert.deepEqual([again.status, again.json.message], [404, `team '${id}' not found`]);
+});
+await step("a setting of vibemon's that means nothing here is refused with why", async () => {
+  const refused = (setting) => {
+    const ran = spawnSync(
+      "sudo",
+      [
+        "env",
+        `MICROVM_HOME=${process.env.MICROVM_HOME}`,
+        setting,
+        process.env.MICROVM_BIN,
+        "serve",
+      ],
+      { encoding: "utf8", timeout: 5000 },
+    );
+    assert.equal(ran.status, 125, `${setting}: ${ran.status} ${ran.stderr}`);
+    return ran.stderr;
+  };
+  assert.match(refused("MICROVM_NET=tap"), /tap is a Linux host's network/);
+  assert.match(refused("VMON_NET_POOL=172.20.0.0/16"), /NET_POOL .*macOS gives/);
+  assert.match(refused("VMON_GPU_DRIVER=/opt/gpu"), /cannot be given an NVIDIA GPU/);
+  assert.match(refused("MICROVM_VMM_USER=1000:1000"), /only Linux's root/);
+  assert.match(refused("VMON_HUGEPAGE_POOL_MB=64"), /no pool of huge pages/);
+  assert.match(refused("VMON_GOSSIP_LISTEN=0.0.0.0:7946"), /--cluster-listen/);
+  // What they say where nothing is asked for is taken.
+  await restart("VMON_NET=user VMON_HUGEPAGE_POOL_MB=0");
+  await restart("");
+});
+
+await step("new machines start with the agent that the settings name", async () => {
+  // A 64-bit ELF header with room for one program header, of the kind given.
+  const elf = (kind) => {
+    const b = Buffer.alloc(64 + 56 + 16);
+    b.write("\x7fELF\x02\x01\x01", "latin1");
+    b.writeUInt16LE(2, 16);
+    b.writeUInt16LE(process.arch === "arm64" ? 183 : 62, 18);
+    b.writeBigUInt64LE(64n, 32);
+    b.writeUInt16LE(56, 54);
+    b.writeUInt16LE(1, 56);
+    b.writeUInt32LE(kind, 64);
+    b.write("agent-of-my-own", 120);
+    return b;
+  };
+  writeFileSync("/tmp/agent-static", elf(1));
+  writeFileSync("/tmp/agent-loaded", elf(3));
+  writeFileSync("/tmp/agent-text", "#!/bin/sh\n");
+  for (const bad of ["/tmp/agent-loaded", "/tmp/agent-text", "/tmp/no-agent"]) {
+    const ran = spawnSync(
+      "sudo",
+      [
+        "env",
+        `MICROVM_HOME=${process.env.MICROVM_HOME}`,
+        `MICROVM_AGENT=${bad}`,
+        process.env.MICROVM_BIN,
+        "serve",
+      ],
+      { encoding: "utf8", timeout: 5000 },
+    );
+    assert.match(ran.stderr, /the agent .*(static Linux program|cannot be read)/, bad);
+  }
+  await restart("VMON_AGENT=/tmp/agent-static");
+  const made = await Sandbox.create("base", { timeoutMs: 60_000 });
+  execSync(
+    `sudo grep -q agent-of-my-own ${process.env.MICROVM_HOME}/machines/${made.sandboxId}/initrd`,
+  );
+  await made.kill();
+  await restart("");
+});
+
+await step("a machine's sockets are in the run folder when one is set", async () => {
+  await restart("VMON_RUN_DIR=/tmp/mvrun");
+  const made = await Sandbox.create("base", { timeoutMs: 60_000 });
+  assert.equal((await made.commands.run("echo there")).stdout, "there\n");
+  const sockets = () => execSync("sudo find /tmp/mvrun -type s", { encoding: "utf8" });
+  assert.match(sockets(), /^\/tmp\/mvrun\/[0-9a-f]{16}\/(line|ctl)$/m);
+  execSync(`sudo test ! -e ${process.env.MICROVM_HOME}/machines/${made.sandboxId}/line`);
+  await made.kill();
+  await pause(1000);
+  assert.equal(sockets(), "");
+  await restart("");
+});
+
+await step("a mount's endpoint inside the server's networks needs leave", async () => {
+  const store = await objectStore();
+  const ask = () =>
+    api("POST", "/sandboxes", user, {
+      templateID: "base",
+      timeout: 30,
+      vmonS3Mounts: [
+        {
+          path: "/mnt/own",
+          uri: "s3://bucket/own-set",
+          endpoint: store.at,
+          credentials: { accessKeyId: "ASIAFAKE", secretAccessKey: "made-up-secret" },
+        },
+      ],
+    });
+  await restart(store.env);
+  const kept_out = await ask();
+  assert.equal(kept_out.status, 400, kept_out.text);
+  assert.match(kept_out.json.message, /private or link-local/);
+  await restart(`${store.env} VMON_S3_MOUNTS_ALLOW_PRIVATE=true`);
+  const let_in = await ask();
+  assert.equal(let_in.status, 201, let_in.text);
+  await api("DELETE", `/sandboxes/${let_in.json.sandboxID}`);
+  await restart("");
+  store.close();
 });
 done();

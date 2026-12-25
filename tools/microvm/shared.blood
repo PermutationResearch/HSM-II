@@ -254,13 +254,13 @@ priv fn owned_key(kind: str, name: str) -> str needs { std.sys.Env } { "own/${cu
 
 /// The node that has it, if the cluster knows of one.
 pub fn owner_of(kind: str, name: str) -> Option<str> needs { Stay } fails { Refused } {
-    if !clustered() { return .None }
+    if !clustered() || all_see(kind) { return .None }
     let a = shared_ask(Cmd { op: "get", key: owned_key(kind, name) })?
     if a.found { .Some(a.value.clone()) } else { .None }
 }
 
 pub fn claim_own(kind: str, name: str) needs { Stay } fails { Refused } {
-    if !clustered() { return }
+    if !clustered() || all_see(kind) { return }
     let me = node_here()
     if shared_ask(Cmd { op: "set", key: owned_key(kind, name), value: me.clone(), mode: "nx" })?.ok { return }
     if owner_of(kind, name)? != .Some(me) { fail Refused { why: "there is a $kind $name already, on another server" } }
@@ -288,6 +288,13 @@ pub fn forget_volume_id(name: str) needs { Stay } fails { Refused } {
     let _ = shared_ask(Cmd { op: "del", key: "volume-name/${current_team()}/$id" })?
 }
 
+/// With MICROVM_SHARED_VOLUMES (vibemon's --shared-volumes) the folder of the
+/// volumes is one that every member sees, so no volume is any one member's.
+priv fn all_see(kind: str) -> bool needs { std.sys.Env } {
+    let told = env_of("SHARED_VOLUMES") ?? ""
+    kind == "volume" && (told == "1" || told == "true")
+}
+
 /// Notes that another server has it.
 fn claim_for(kind: str, name: str, node: str) needs { Stay } fails { Refused } {
     let _ = shared_ask(Cmd { op: "set", key: owned_key(kind, name), value: node.clone(), mode: "nx" })?
@@ -311,6 +318,7 @@ pub fn owned_names(kind: str) -> Vec<str> needs { Stay } {
 
 /// Keeps the store's word true to what this server has of the team in use.
 priv fn keep_owned(kind: str, local: Vec<str>) needs { Stay } fails { Refused } {
+    if all_see(kind) { return }
     let me = node_here()
     let prefix = "own/${current_team()}/$kind/"
     // The store is read first: what it names was made before it was noted.
