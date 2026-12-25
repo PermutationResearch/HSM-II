@@ -376,7 +376,9 @@ priv fn talk(s: Server, sock: i32) needs { Serving } {
     leave(sock)
 }
 
-priv const MOST_AT_ONCE: u32 = 128u32
+/// Requests served at a time, each by a process of its own. The output of a
+/// command that runs on is one of them for as long, and a machine runs 253.
+priv const MOST_AT_ONCE: u32 = 1024u32
 
 pub fn serve(listen: str, port: u16, told: ServeSettings, cluster: ClusterOptions, me: str) needs { Serving } fails { Refused, std.sys.IoError } {
     let ip = std.sys.Ipv4Addr.parse(listen) ?? fail Refused { why: "--listen is an IPv4 address, such as 127.0.0.1" }

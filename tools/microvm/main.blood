@@ -11,6 +11,7 @@ priv extern service Machine {
     fn balloon(mib: u64) = "mv_balloon"
     fn volumes(list: [u8]) = "mv_volumes"
     fn parent() -> i32 = "getppid"
+    fn limit() -> bool = "mv_limit"
     fn clone(from: [u8], to: [u8]) -> bool = "mv_clone"
     fn wait(fds: [i32], wants: [u8], mut came: [u8], ms: i32) -> i32 = "mv_wait"
 }

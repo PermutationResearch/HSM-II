@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { execSync, spawn } from "node:child_process";
 import { createSocket } from "node:dgram";
+import { once } from "node:events";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:https";
 import tls from "node:tls";
@@ -384,15 +385,29 @@ await step("more than 63 commands at once", async () => {
   assert.equal(new Set(there.map((p) => p.pid)).size, 80);
   assert.ok((await Promise.all(many.map((c) => box.commands.kill(c.pid)))).every(Boolean));
 });
+const LISTENS_TO = `
+import { Sandbox } from "e2b";
+const box = await Sandbox.connect(process.argv[1]);
+const start = () => box.commands.run("sleep 300", { background: true });
+const all = await Promise.all(Array.from({ length: 102 }, start));
+console.log(JSON.stringify(all.map((command) => command.pid)));
+`;
 await step("one command more than the wire can name waits its turn", async () => {
-  // A machine names a command in one byte: 253 of them at once.
+  // A machine names a command in one byte, and 253 names are for commands; the
+  // egress proxy holds one here. The client holds 200 requests open at most, so
+  // another program listens to the rest.
   const full = await Promise.all(
-    Array.from({ length: 253 }, () => box.commands.run("sleep 49", { background: true })),
+    Array.from({ length: 150 }, () => box.commands.run("sleep 300", { background: true })),
   );
+  const other = spawn(process.execPath, ["--input-type=module", "-e", LISTENS_TO, box.sandboxId], {
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  const [said] = await once(other.stdout, "data");
+  full.push(...JSON.parse(said).map((pid) => ({ pid })));
   let ran = false;
   const more = box.commands.run("echo waited").then((r) => ((ran = true), r.stdout));
   await new Promise((done) => setTimeout(done, 1500));
-  assert.equal(ran, false, "it ran beside 253");
+  assert.equal(ran, false, "it ran beside 252");
   assert.ok(await box.commands.kill(full[0].pid));
   assert.equal(await more, "waited\n");
   assert.ok((await Promise.all(full.slice(1).map((c) => box.commands.kill(c.pid)))).every(Boolean));

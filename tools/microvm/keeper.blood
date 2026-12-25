@@ -43,6 +43,10 @@ priv enum End { Paused, Over }
 
 pub fn hold(name: str) needs { Stay } fails { Refused } {
     let dir = named(machines(), name)?
+    if !Machine.limit() {
+        tell_trouble(dir, "the limits of the machine's process could not be set")
+        return
+    }
     try { hold_in(dir, name)? } catch {
         Refused { why } => tell_trouble(dir, why),
         std.sys.IoError { kind, path } => tell_trouble(dir, "$path: ${kind.message()}"),
