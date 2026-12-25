@@ -362,12 +362,14 @@ test("migrate, import, logout and list", async (t) => {
     join(dir, "a.json"),
     '{"type":"claude","access_token":"x","email":"a@example.com"}',
   );
-  writeFileSync(join(dir, "b.json"), '{"type":"codex","api_key":"sk-9","disabled":true}');
+  writeFileSync(join(dir, "b.json"), '{"type":"codex","access_token":"y","disabled":true}');
   const two = JSON.parse(
     (await home.run(["broker", "import", dir, "--json", "--include-disabled"])).out,
   );
   assert.match(two.find((r) => r.provider === "anthropic").why, /subscription/);
-  assert.equal(two.find((r) => r.provider === "openai").imported, true);
+  // A sign-in is named as omp names it, and left where its vendor keeps it.
+  assert.match(two.find((r) => r.provider === "openai-codex").why, /agent login codex/);
+  assert.match(two.find((r) => r.provider === "anthropic").why, /agent login claude/);
   assert.equal((await home.run(["broker", "logout", "openrouter"])).code, 0);
   // omp's shape, `[{id, name}]`, with the kept accounts beside each.
   const listed = JSON.parse((await home.run(["broker", "list", "--json"])).out);

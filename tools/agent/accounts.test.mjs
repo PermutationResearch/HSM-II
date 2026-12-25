@@ -1,7 +1,10 @@
 // Keys and accounts: what `token`, `models`, `key list` and `bench` do with them.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
+import { once } from "node:events";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { join } from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
@@ -147,4 +150,59 @@ test("task.agent_account_pools holds a helper to its stored accounts", async (t)
   const helpers = g.asked.filter((a) => !a.body.messages[1].content.startsWith("go"));
   assert.ok(helpers.length > 0);
   assert.deepEqual([...new Set(helpers.map((a) => a.auth))], ["Bearer k-b"]);
+});
+
+// A stand-in for OpenRouter's published PKCE flow, and for the person's browser.
+test("login openrouter gets a key with PKCE and keeps it", async (t) => {
+  const g = await held(t, []);
+  const traded = [];
+  const server = createServer(async (req, res) => {
+    const body = JSON.parse(Buffer.concat(await req.toArray()).toString());
+    traded.push({ url: req.url, body });
+    res.end(JSON.stringify({ key: "or-signed-in" }));
+  }).listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  const url = `http://127.0.0.1:${server.address().port}/api/v1`;
+  writeFileSync(
+    join(g.env.AGENT_CONFIG, "config.json"),
+    JSON.stringify({ providers: { openrouter: { url } } }),
+  );
+  const seen = join(g.root, "page");
+  // As a real opener does, it returns at once and the page comes back later.
+  const follow = join(g.root, "follow.mjs");
+  writeFileSync(
+    follow,
+    `import { writeFileSync } from "node:fs";
+const page = new URL(process.argv[2]);
+writeFileSync(${JSON.stringify(seen)}, page.href);
+const back = new URL(page.searchParams.get("callback_url"));
+back.hostname = "127.0.0.1";
+back.search = "?code=c-1&state=" + page.searchParams.get("state");
+await fetch(back);
+`,
+  );
+  const browser = join(g.root, "browser.sh");
+  writeFileSync(browser, `#!/bin/sh\n'${process.execPath}' '${follow}' "$1" >/dev/null 2>&1 &\n`, {
+    mode: 0o755,
+  });
+  const env = { ...g.env, BROWSER: browser };
+  const { stdout } = await run(BIN, ["login", "openrouter"], { env });
+  assert.match(stdout, /signed in to openrouter/);
+  const page = new URL(readFileSync(seen, "utf8"));
+  assert.equal(page.pathname, "/auth");
+  assert.equal(page.searchParams.get("code_challenge_method"), "S256");
+  assert.match(page.searchParams.get("callback_url"), /^http:\/\/localhost:\d+\/callback$/);
+  const [{ url: path, body }] = traded;
+  assert.equal(path, "/api/v1/auth/keys");
+  assert.equal(body.code, "c-1");
+  assert.equal(
+    createHash("sha256").update(body.code_verifier).digest("base64url"),
+    page.searchParams.get("code_challenge"),
+  );
+  // A server on this computer is never sent a stored key, so the store is read.
+  assert.match(
+    readFileSync(join(g.env.AGENT_CONFIG, "bench-keychain"), "utf8"),
+    new RegExp(`^agent-chat/127\\.0\\.0\\.1:${server.address().port}\\tor-signed-in$`, "m"),
+  );
 });

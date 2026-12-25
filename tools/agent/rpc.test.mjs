@@ -125,7 +125,8 @@ test("bad lines, unknown commands, and settings of the session", async (t) => {
   assert.deepEqual((await c.data("get_state")).todoPhases, phases);
   assert.equal((await c.data("predict_word", { text: "hel", cursor: 3 })).suffix, null);
   assert.deepEqual(await c.data("set_ask_dialog", { enabled: true }), { enabled: true });
-  assert.ok((await c.data("get_login_providers")).providers.some((p) => p.id === "claude"));
+  const signers = (await c.data("get_login_providers")).providers.map((p) => p.id);
+  assert.ok(signers.includes("claude") && signers.includes("openrouter"), signers);
   assert.equal((await c.call("login", { providerId: "deepseek" })).success, false);
   assert.deepEqual(await c.data("set_cache_warming", { mode: "off" }), { mode: "off" });
   await c.data("set_auto_compaction", { enabled: false });
@@ -571,4 +572,36 @@ test("navigate_tree sums up the branch left behind, and the summary can be stopp
   await c.prompt("third");
   assert.match(JSON.stringify(l.asked[4].body.messages), /WHAT WAS LEFT/u);
   assert.equal(await c.close(), 0, c.errors());
+});
+
+test("a value of the wrong kind is refused, not read as false", async (t) => {
+  const l = await lab(t, []);
+  const c = rpc(t, l);
+  await c.wait((f) => f.type === "ready");
+  const names = (await c.data("get_available_commands")).commands.map((x) => x.name);
+  assert.ok(names.includes("compact"));
+  await c.data("set_fast_mode", { enabled: true });
+  assert.equal(
+    (await c.call("set_fast_mode", { enabled: "yes" })).error,
+    "set_fast_mode requires boolean enabled",
+  );
+  assert.equal((await c.call("set_slow_mode", {})).error, "set_slow_mode requires boolean enabled");
+  assert.equal((await c.data("get_state")).fastModeEnabled, true);
+  for (const [type, args, name] of [
+    ["set_auto_retry", { enabled: "x" }, "enabled"],
+    ["set_auto_compaction", { enabled: 1 }, "enabled"],
+    ["set_ask_dialog", {}, "enabled"],
+    ["get_model_picker", { limit: "3" }, "limit"],
+    ["goal", { op: "create", objective: "x", token_budget: "9" }, "token_budget"],
+    ["navigate_tree", { entryId: "x", summarize: "no" }, "summarize"],
+  ]) {
+    const got = await c.call(type, args);
+    assert.equal(got.success, false, type);
+    assert.match(got.error, new RegExp(name), type);
+  }
+  await c.data("set_slow_mode", { enabled: false });
+  await c.data("abort");
+  const out = await c.call("logout", { providerId: "nowhere" });
+  assert.equal(out.success, false);
+  assert.match(out.error, /there is no provider nowhere/);
 });

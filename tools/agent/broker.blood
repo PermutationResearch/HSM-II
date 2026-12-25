@@ -605,11 +605,17 @@ priv fn keys_in(path: str, provider: str, off_too: bool) -> Vec<(str, str, str)>
         let kind = text_at(v, "type")
         if kind.is_empty() { for n in names_in(v) { if dig(v, [n.clone()]).as_str() is .Some(s) { out.push((n.clone(), "", s.clone())) } }; continue }
         if (dig(v, ["disabled"]).as_bool() ?? false) && !off_too { continue }
-        let name = if !provider.is_empty() { provider.clone() } else { match kind { "claude" => "anthropic", "codex" => "openai", _ => kind.clone() } }
+        let name = if !provider.is_empty() { provider.clone() } else { match kind { "claude" => "anthropic", "codex" => "openai-codex", _ => kind.clone() } }
         let key = if text_at(v, "api_key").is_empty() { text_at(v, "key") } else { text_at(v, "api_key") }
         out.push((name, text_at(v, "email"), key))
     }
     out
+}
+
+/// Whether the broker of the settings gives us its accounts; nothing if none is set.
+pub fn broker_reached() -> Option<bool> needs { Machine } fails { Failed } {
+    let .Some(l) = lender()? else { return .None }
+    .Some(l.ask("GET", "/v1/snapshot", "", "", 10).0 == 200)
 }
 
 /// Before it ends: a sign-in being renewed gets to keep its new token, as the
@@ -681,7 +687,8 @@ pub fn broker(w: BrokerWords) -> u8 needs { Serving } fails { Failed, std.sys.Io
             for k in keys_in(w.name, w.provider, w.off_too)? {
                 let host: str = ""
                 for p in places()? { if p.name == k.0 && !p.url.is_empty() { host = host_of(p.url) } }
-                let why: str = if host.is_empty() { "there is no such provider" } else if k.2.is_empty() { "it holds a subscription's sign-in, not a key" } else { "" }
+                // A subscription's sign-in is for the vendor's own program alone.
+                let why: str = if k.2.is_empty() { "it holds a subscription's sign-in, not a key; sign in with `agent login ${if k.0 == "anthropic" { "claude" } else if k.0 == "openai-codex" { "codex" } else { k.0.clone() }}`" } else if host.is_empty() { "there is no such provider" } else { "" }
                 if why.is_empty() && !w.dry { let v = "{\"provider\":${std.json.encode(k.0)},\"at\":${std.json.encode(host)},\"account\":${std.json.encode(k.1)},\"credential\":{\"type\":\"api_key\",\"key\":${std.json.encode(k.2)}}}"; let went = try take_credential(std.json.Value.parse(v) ?? std.json.Value.Null); if went is .Err(e) { why = e.why.clone() } }
                 rows.push("{\"provider\":${std.json.encode(k.0)},\"account\":${std.json.encode(k.1)},\"imported\":${why.is_empty() && !w.dry}${if why.is_empty() { "" } else { ",\"why\":${std.json.encode(why)}" }}}")
             }
@@ -756,6 +763,7 @@ priv fn BrokerWords.login(w: BrokerWords) -> u8 needs { Serving } fails { Failed
         return match child.close()?.status { .Code { code } => code, _ => 1 }
     }
     if far { sign_in_here(w.name)?; std.sys.Stdio.eprintln("signed in to ${w.name}"); return 0 }
+    if w.name == "openrouter" { openrouter_sign_in(w.account)?; std.sys.Stdio.write_out("stored\n")?; return 0 }
     let host: str = ""
     for p in places()? { if p.name == w.name { host = host_of(p.url) } }
     if host.is_empty() { fail Failed { why: "there is no provider ${w.name}; agent broker list names them" } }

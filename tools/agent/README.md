@@ -346,8 +346,11 @@ and `%environment` work as in omp. A kernel sees your variables only when
 
 `find` (with a judge) works in stages: file names, then sketches of passages,
 then the passages in full. The requests of a stage go to the judge 16 at once,
-and `find.timeoutMs` ends them. In a form of `ask`, `-- words` after an answer keeps a
-note with it, and `?2 -- words` notes option 2 without choosing it. A terminal of
+and `find.timeoutMs` ends them. A terminal shows a form of `ask` on one screen: arrows move, Space chooses, `n`
+notes an option, Ctrl+V or a dragged file puts a picture into words, `Send`
+ends it; a `<booldeck>` goes card by card (→ yes, ← no, `s` skips, ↑ notes).
+Where the fields are asked one by one, `-- words` after an answer keeps a note
+with it, and `?2 -- words` notes option 2 without choosing it. A terminal of
 kitty or iTerm draws the form's pictures from files and `data:` addresses; one
 elsewhere is not fetched.
 
@@ -510,9 +513,9 @@ The tools have the settings of omp, under its names, such as
   `autolearn.enabled` adds `learn`.
 - `ask` also takes an HTML form (`html`): radio buttons, checkboxes, selects,
   text, number and date fields, hidden ones, defaults and checks, and a
-  `<booldeck>` of yes or no cards. The terminal and the shared page ask the
-  fields one after the other; an editor over ACP that shows forms gets the whole
-  form at once.
+  `<booldeck>` of yes or no cards. A terminal and an editor over ACP that shows
+  forms get the whole form at once; the shared page asks the fields one after
+  the other.
 
 - `tools.commands` (off unless set or `defaults.set` is `omp`; omp: on): tools that are used rarely are
   commands of bash, with `NAME --help`, `NAME '{JSON}'` or `NAME --key value`,
@@ -625,6 +628,8 @@ They were tried against stand-ins that check the signature, not the real clouds.
     agent login claude|codex|omp     sign in with a plan, through that program, which keeps
                                      the login; also `vertex` and `bedrock`, `/login` in a
                                      chat, and `agent logout`
+    agent login openrouter           get a key from OpenRouter in the browser (PKCE); a
+                                     key of your own: `agent key add openrouter`
     agent login                      who is signed in, and which keys there are
     agent key add anthropic [NAME]   store a key in the login keychain; NAME adds one more,
                                      used when the first is used up
@@ -703,7 +708,8 @@ It listens on `http://127.0.0.1:4000` and speaks as OpenAI and Anthropic do:
     agent gateway serve [--bind 127.0.0.1:4000] [--clients FILE] [--no-auth]
     agent gateway stdio              the same for one program, in lines of JSON
     agent gateway token [--regenerate]
-    agent gateway status             whether it runs
+    agent gateway status             whether its token and the broker are in order, and
+                                     whether it runs
     agent gateway check [--strict]   whether each key still works, and answers
 
 A program sends the token as `Authorization: Bearer TOKEN` (or `x-api-key`) to
@@ -718,7 +724,10 @@ whatever runs on one server only (its web search, say) is refused with 400.
 to the server of their model, and `/v1/systemone` (also `/alpha/decisions`) to
 `/systemone` on it. `/v1/models`, `/v1/usage` and `/v1/credentials/check` tell
 what there is. A role or a model with `fallback_chains` moves on to its chain
-when a server refuses.
+when a server refuses. A model that is not for chat has `kind` in `/v1/models`,
+and the chat routes refuse it. `/v1/spotlight` goes on as it is to the
+`stencil` provider, or to Stencil Cloud under `STENCIL_API_KEY`
+(`STENCIL_CLOUD_URL` names another server).
 
 `/v1/pi/stream` and `/v1/pi/models` speak pi-native, omp's own words for a
 talk. A model's thinking levels there are those its provider's list of models

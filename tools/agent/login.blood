@@ -33,10 +33,10 @@ priv fn sign_words(name: str, what: str) -> Option<Vec<str>> needs { Machine } f
     .None
 }
 
-priv const SIGNERS: str = "claude, codex, omp, vertex or bedrock; for others, a provider's name and its key"
+priv const SIGNERS: str = "claude, codex, omp, openrouter, vertex or bedrock; for others, a provider's name and its key"
 
 /// `agent login` and `agent logout`.
-pub fn vendor_sign(what: str, name: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+pub fn vendor_sign(what: str, name: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Random, std.sys.Net } fails { Failed, std.sys.IoError } {
     if name.is_empty() {
         if what == "logout" { fail Failed { why: "say of what: $SIGNERS" } }
         for n in ["claude", "codex", "vertex", "bedrock"] {
@@ -50,6 +50,7 @@ pub fn vendor_sign(what: str, name: str) -> u8 needs { Machine, std.sys.Stdio } 
         let _ = manage_keys("list", "", "")?
         return 0
     }
+    if what == "login" && name == "openrouter" { openrouter_sign_in("")?; std.sys.Stdio.write_out("signed in to openrouter\n")?; return 0 }
     let words = sign_words(name, what)? ?? return manage_keys(if what == "login" { "add" } else { "remove" }, name, "")?
     let child = std.sys.spawn_io(std.sys.argv_command(words), std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true })?
     match child.close()?.status { .Code { code } => code, _ => 1 }

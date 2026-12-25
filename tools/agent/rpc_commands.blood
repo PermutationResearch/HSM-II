@@ -225,8 +225,25 @@ fn Rpc.gone(mut r: Rpc, w: Waiting) needs { Machine, std.sys.Stdio } fails { std
     if !w.ticket.is_empty() { r.line("{\"type\":\"prompt_result\",\"id\":${w.ticket},\"agentInvoked\":true,\"status\":\"aborted\",\"sessionSettled\":${r.settled()}}")? }
 }
 
+/// What is wrong with the kind of value a command was given. A wrong one must
+/// not be read as `false`, as 0 or as nothing.
+priv fn rpc_ill_typed(kind: str, v: std.json.Value) -> Option<str> {
+    let flag: str = match kind { "set_fast_mode" | "set_slow_mode" | "set_auto_retry" | "set_auto_compaction" | "set_ask_dialog" => "enabled", "live_mute" => "muted", "branch" | "navigate_tree" => "summarize", "handoff" => "local", _ => "" }
+    if !flag.is_empty() {
+        let x = dig(v, [flag.clone()])
+        let needed = one_of(["set_fast_mode", "set_slow_mode", "set_auto_retry", "set_auto_compaction", "set_ask_dialog"], kind)
+        if x.as_bool() is .None && (needed || !(x is .Null)) { return .Some("$kind requires boolean $flag") }
+    }
+    let count: str = match kind { "get_model_picker" => "limit", "get_subagent_messages" => "fromByte", "goal" => "token_budget", _ => "" }
+    if !count.is_empty() {
+        let x = dig(v, [count.clone()])
+        if !(x is .Null) && x.as_i64() is .None { return .Some("`$count` must be an integer") }
+    }
+    .None
+}
+
 fn Rpc.login(mut r: Rpc, id: str, provider: str) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
-    if !one_of(["claude", "codex", "vertex", "bedrock"], provider) { r.wrong(id, "login", "$provider takes a key, which is typed in a terminal: agent key add $provider")?; return }
+    if !one_of(["claude", "codex", "openrouter", "vertex", "bedrock"], provider) { r.wrong(id, "login", "$provider takes a key, which is typed in a terminal: agent key add $provider")?; return }
     let cmd = std.sys.command(r.me)
     for w in ["login", provider.clone()] { std.sys.arg(mut cmd, w) }
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .MergeStdout, own_group: false, reset_sigpipe: true })?
@@ -260,7 +277,7 @@ fn Rpc.logout_accounts(mut r: Rpc, id: str, command: str, v: std.json.Value) nee
     let words: Vec<str> = if signer { ["logout", provider.clone()] } else { ["key", "remove", provider.clone()] }
     for w in words { std.sys.arg(mut cmd, w) }
     let ran = hear_all(cmd, 60)?
-    if ran.code == 0 { r.done(id, command, "{}")? } else { r.wrong(id, command, std.text.trim(ran.text))? }
+    if ran.code == 0 { r.done(id, command, "{}")? } else { r.wrong(id, command, std.text.trim("${ran.text}\n${ran.note}"))? }
 }
 
 // ------------------------------------------------------- the host's own URLs
@@ -411,6 +428,7 @@ fn Rpc.command(mut r: Rpc, v: std.json.Value) needs { Machine, std.sys.Stdio } f
     if kind == "extension_ui_response" { r.ui_answer(v); return }
     if kind == "host_tool_result" || kind == "host_uri_result" { r.host_result(v); return }
     if kind == "host_tool_update" { return }
+    if rpc_ill_typed(kind, v) is .Some(why) { r.wrong(id, kind, why)?; return }
     if r.busy && one_of(RPC_MOVES, kind) { r.abort()? }
     if r.busy && (one_of(RPC_BETWEEN, kind) || one_of(RPC_MOVES, kind)) { r.later.push(v.encode()); return }
     match kind {
@@ -631,7 +649,7 @@ fn Rpc.command(mut r: Rpc, v: std.json.Value) needs { Machine, std.sys.Stdio } f
             }
         },
         "get_login_providers" => {
-            let all = ["{\"id\":\"$p\",\"name\":\"$p\",\"available\":true}" for p in ["claude", "codex", "vertex", "bedrock"]]
+            let all = ["{\"id\":\"$p\",\"name\":\"$p\",\"available\":true}" for p in ["claude", "codex", "openrouter", "vertex", "bedrock"]]
             r.done(id, kind, "{\"providers\":${json_list(all)}}")?
         },
         "login" => r.login(id, text_at(v, "providerId"))?,

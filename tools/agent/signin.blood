@@ -142,6 +142,46 @@ priv fn sign_in_at(url: str, door: std.os.Fd, port: u16, about: std.json.Value, 
     know_signin(url)?
 }
 
+/// `login openrouter`: OpenRouter lets any program ask a person for a key of
+/// theirs, with PKCE and no registration.
+/// https://openrouter.ai/docs/use-cases/oauth-pkce
+pub fn openrouter_sign_in(account: str) needs { Machine, std.sys.Stdio, std.sys.Random, std.sys.Net } fails { Failed } {
+    let url: str = ""
+    for p in places()? { if p.name == "openrouter" { url = std.text.trim_matches(p.url, "/").clone() } }
+    if !url.starts_with("https://") && !url.starts_with("http://127.0.0.1") { fail Failed { why: "the `openrouter` provider has no https address" } }
+    let here = std.sys.Ipv4Addr.parse("127.0.0.1") ?? fail Failed { why: "no address" }
+    let wanted = (std.num.parse_u64(std.sys.Env.var("AGENT_SIGNIN_PORT") ?? "") ?? 54_549).to_u16()
+    // The port may be taken; any other does as well.
+    let first = try std.sys.Net.listen(std.sys.SocketAddr.v4(here, wanted), std.sys.ListenOptions {})
+    let door = match move first {
+        .Ok(d) => d,
+        .Err(_) => try { std.sys.Net.listen(std.sys.SocketAddr.v4(here, 0u16), std.sys.ListenOptions {})? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot wait for the browser: ${kind.message()}" } },
+    }
+    let port = std.sys.Net.local_port(door) ?? 0u16
+    let went = try openrouter_key(url, door, port)
+    std.sys.Net.close_quiet(move door)
+    keep_key("openrouter", account, went?)?
+}
+
+priv fn openrouter_key(url: str, door: std.os.Fd, port: u16) -> str needs { Machine, std.sys.Stdio, std.sys.Random, std.sys.Net } fails { Failed } {
+    let proof = chance(64)?
+    let state = chance(32)?
+    let challenge = std.enc.base64_str(std.crypto.sha256(std.bytes.of_str(proof)), .UrlNoPad)
+    let back = "http://localhost:$port/callback"
+    let page = "${origin_of(url)}/auth?callback_url=${web_quoted(back)}&state=$state&code_challenge=$challenge&code_challenge_method=S256&key_label=${web_quoted("Blood agent")}"
+    std.sys.Stdio.eprintln("Sign in in the browser. If none opens, go to:\n$page")
+    let cmd = browser()
+    std.sys.arg(mut cmd, page)
+    let _shown: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    let code = await_code(door, state)?
+    let asked = std.json.encode("{\"code\":${std.json.encode(code)},\"code_verifier\":\"$proof\",\"code_challenge_method\":\"S256\"}")
+    let said = ask_web("$url/auth/keys", "header = \"Content-Type: application/json\"\ndata = $asked\n")?
+    let v = std.json.Value.parse(said) ?? std.json.Value.Null
+    let key = text_at(v, "key")
+    if key.is_empty() { fail Failed { why: "no sign-in: ${clip(said, 400)}" } }
+    key
+}
+
 /// Waits up to five minutes until the browser comes back with the code. It
 /// must bring our `state`, or someone else sent it.
 priv fn await_code(door: std.os.Fd, state: str) -> str needs { Machine, std.sys.Net } fails { Failed } {
