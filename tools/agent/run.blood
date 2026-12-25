@@ -307,6 +307,7 @@ priv fn worked(name: str, given: Saved, again: bool, limits: Limits, me: str, sa
         far.close()
     }
     let mind = Mind { engine: j.engine, model: j.model.clone(), url: j.url.clone(), rules: rules_for(j.root, j.check, j.e2b), desk: desk.clone(), me: me.clone(), think: j.think.clone(), how: ways_at(j.root) }
+    if mind.think == "auto" { mind.think = mind.judged_effort(j.task); shop.helpers.think = mind.think.clone() }
     keep(desk, j)?
     // Its modules guard what this run does, as they would a chat.
     // A run that goes on by itself must not lose a guard unnoticed.

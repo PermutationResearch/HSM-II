@@ -70,6 +70,8 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
         append(kept, "$note\n")?
         messages.push(note)
     }
+    let mounts = s.tool_command_news(far)
+    if !mounts.is_empty() { v.say("$DIM$mounts$OFF\n")? }
     me.watch = me.ripe_rules(m.watch)
     let late_note: str = ""
     // A handoff that waits asks for its own list.

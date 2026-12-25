@@ -251,3 +251,11 @@ test("/commit says when this chat wrote nothing, and leaves what is staged alone
   assert.match((await l.pipe("/commit\n")).out, /staged already/);
   assert.equal(l.asked.length, 0);
 });
+
+test("worktree.base: a copy of /wt goes there", async (t) => {
+  const l = await lab(t, []);
+  const fake = checkouts(l);
+  configure(l, { ovnfs: { path: fake.path }, worktree: { base: "~/trees" } });
+  await l.pipe("/wt mine\n");
+  assert.match(fake.asked(), /^--mount \S+\/trees --json new \S+ --name mine --copy/m);
+});

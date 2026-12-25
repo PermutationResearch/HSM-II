@@ -345,16 +345,22 @@ pub fn Shop.tool_task(s: Shop, input: str) -> str needs { Machine } fails { Fail
 /// One item of a `task` call, as a task of the crew.
 priv fn Shop.tool_task_item(s: Shop, kinds: [Kind], context: str, item: std.json.Value) -> Task needs { Machine } fails { Failed } {
     let what = text_at(item, "task")
-    if std.text.trim(what).is_empty() { fail Failed { why: "each task needs `task`: what is to be done" } }
+    // `steps`, in the place of `task`: prompts it takes one after another.
+    let steps: Vec<str> = []
+    for x in parts_of(dig(item, ["steps"])) { steps.push((x.as_str() ?? "").clone()) }
+    if std.text.trim(what).is_empty() && steps.is_empty() { fail Failed { why: "each task needs `task`: what is to be done" } }
+    if !steps.is_empty() && !std.text.trim(what).is_empty() { fail Failed { why: "give `task` or `steps`, not both" } }
     let agent = text_at(item, "agent")
     let kind = if agent == "task" { "" } else { agent.clone() }
     let write = if s.looking { false } else if kind.is_empty() { true } else { tool_kind_writes(kinds, kind) }
-    let full = if context.is_empty() { what.clone() } else { "$context\n\n$what" }
+    let first = if steps.is_empty() { what.clone() } else { steps[0].clone() }
+    let full = if context.is_empty() { first } else { "$context\n\n$first" }
     let schema = dig(item, ["outputSchema"])
     // Where answers are checked against a schema, the loop asks for it itself.
     let checked = tasking(s.root).structured && schema is .Object { .. }
     if !(schema is .Null) && !checked { full = "$full\n\nEnd your answer with JSON that fits this schema, and nothing after it: ${schema.encode()}" }
-    Task { what: full, output_schema: if checked { schema.clone() } else { .Null }, name: text_at(item, "name"), kind, model: text_at(item, "model"), effort: text_at(item, "effort"), write: .Some(write || (dig(item, ["isolated"]).as_bool() ?? false)) }
+    if !steps.is_empty() { steps[0] = full.clone(); full = "" }
+    Task { steps, what: full, output_schema: if checked { schema.clone() } else { .Null }, name: text_at(item, "name"), kind, model: text_at(item, "model"), effort: text_at(item, "effort"), write: .Some(write || (dig(item, ["isolated"]).as_bool() ?? false)) }
 }
 
 priv fn tool_kind_writes(kinds: [Kind], name: str) -> bool {

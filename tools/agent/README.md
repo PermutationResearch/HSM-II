@@ -316,7 +316,8 @@ and `glab`, and `read` opens `issue://`, `pr://` and `mr://` (kept for a while:
 resolve, retry) asks you each time, whatever the approval mode; `always` counts
 for that one only. To let one through without asking, name it in your own
 settings: `{"github": {"allow": ["pr_create"]}}`. A project's settings cannot.
-`pr_checkout` makes a worktree in `.agent/worktrees/`, or under `worktree.base`,
+`pr_checkout` makes a worktree in `.agent/worktrees/`, or under `worktree.base`
+(where the copies of `/wt` and of helpers then go too),
 with git's hooks off; a push runs the hooks of your main checkout. They have been
 tried against stand-ins for `gh` and `glab`, not against a real forge.
 
@@ -463,8 +464,34 @@ The tools have the settings of omp, under its names, such as
   fields one after the other; an editor over ACP that shows forms gets the whole
   form at once.
 
-A project may set only the parts for `edit`, `read`, `grep` and `shellMinimizer`,
-and may add to what is forbidden.
+- `tools.commands` (off unless set; omp: on): tools that are used rarely are
+  commands of bash, with `NAME --help`, `NAME '{JSON}'` or `NAME --key value`,
+  and only one line about each is sent with a request. `tools.commandDocs` is
+  `catalog` (usual), `builtins` or `inline`; `tools.commandInline` names tools
+  of servers and extensions whose help `builtins` also sends;
+  `tools.commandNotices` says when such a tool becomes a command. A call made
+  this way is approved and logged as any other. It works in commands that are
+  not run in a terminal or as a job.
+- `chat.think` `auto`: before each task the judge (`models.judge`) says how
+  hard to think; `providers.autoThinkingMaxEffort` is the most it may say
+  (`xhigh`, or `max`). Without a judge the server's usual is used.
+- `providers.kimiApiFormat`: `anthropic` speaks to Kimi Code with Claude's
+  messages; `openai` and `auto` with chat completions.
+- In a cell of `eval`, `workpool(agent, name, context, model, fresh_agents)`
+  gives items to helpers: `push(...)`, `status()`, `peek()`, `close()`. A new
+  helper while there is room, then round robin to those there are. With
+  `fresh_agents`, or `eval.workpool.freshAgents`, each item gets a new helper.
+  Their answers come as any helper's do.
+- `shellMinimizer.sourceOutlineLevel`: `cat` of one long source file keeps the
+  declarations and leaves out bodies (`default`: those `read` would leave out;
+  `aggressive`: all); the whole output stays in a file.
+- `shellMinimizer.settingsPath` (yours only): a JSON file of your own filters,
+  `{"programs": {"NAME": {"drop": ["PATTERN"]}}}`. Lines of that program's
+  output that fit a pattern are left out. The format is ours; omp's manual gives
+  none. `shellMinimizer.legacyFilters` is not read: the manual does not say what
+  the older filters are.
+  A project may set only the parts for `edit`, `read`, `grep` and `shellMinimizer`,
+  and may add to what is forbidden.
 
 ### Everyday commands
 
