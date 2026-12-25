@@ -122,7 +122,8 @@ test("git shows a commit, a tree of folders and its keys", async (t) => {
     ["HEAD"],
   );
   assert.equal(r.code, 0, r.out);
-  assert.match(r.out, /a\.txt[^]*line 30|line 1/);
+  assert.match(r.out, /the first one[^]*T <t@example\.com>[^]*authored[^]*parent:/);
+  assert.match(r.out, /line 30/);
   change(l);
   r = await l.ui([
     ["2 file changes", "t"],

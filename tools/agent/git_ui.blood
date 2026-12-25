@@ -39,6 +39,8 @@ priv struct Gu {
     root: str
     rev: str
     branch: str = ""
+    /// Of a commit that is shown: its subject, author, date and parents.
+    about: Vec<str> = []
     files: Vec<GuFile> = []
     items: Vec<GuItem> = []
     chosen: u64 = 0
@@ -135,6 +137,7 @@ priv fn Gu.load(mut g: Gu) needs { Machine } fails { Failed } {
             if parts.len() > 1 { g.files.push(GuFile { path: parts[1].clone(), mark: parts[0].clone() }) }
         }
         gu_counts(g.must(["show", "--numstat", "--no-renames", "--format=", g.rev.clone()])?, mut g.files, false)
+        g.about = std.text.lines(g.must(["show", "-s", "--format=%s%n%an <%ae>%nauthored %ar%nparent: %p", g.rev.clone()])?)
     } else {
         let status = g.must(["status", "--porcelain=v1", "--no-renames", "-uall", "-z"])?
         for entry in std.text.split(status, "\x00") {
@@ -338,8 +341,12 @@ priv fn Gu.side(mut g: Gu, wide: u64, tall: u64, left: u64) -> Vec<str> {
     g.spots.push(GuSpot { row: 3, from: left + pad, to: left + pad + 8, key: "t" })
     g.spots.push(GuSpot { row: 3, from: left + pad + 9, to: left + pad + 17, key: "t" })
     out.push(rule.clone())
+    if !g.about.is_empty() {
+        for l in g.about { out.push(gu_fit(l, wide)) }
+        out.push(rule.clone())
+    }
     let foot: u64 = if g.rev.is_empty() { 7 } else { 0 }
-    let room = if tall > foot + 3 { tall - foot - 3 } else { 1 }
+    let room = if tall > foot + out.len() { tall - foot - out.len() } else { 1 }
     let first = if g.chosen >= room { g.chosen - room + 1 } else { 0 }
     for k in first..std.num.min(g.items.len(), first + room) {
         let item = g.items[k].clone()

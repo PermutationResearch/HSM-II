@@ -1,15 +1,95 @@
 namespace agent
 
 /// Other machines the person has named, reached with their own ssh.
-pub fn ssh_hosts() -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+/// A machine the person named: what we call it, where it is, and how to get in.
+@derive(std.Json)
+pub struct SshHost { pub name: str, pub host: str, pub user: str = "", pub port: u64 = 0, pub key: str = "", pub desc: str = "" }
+
+/// Only the person's own settings name machines: a file of a project could
+/// otherwise open a way out of it.
+priv fn named_hosts() -> Vec<SshHost> needs { std.sys.Fs, std.sys.Env } {
     let v = std.json.Value.parse(file_text(std.path.join(settings_folder(), "config.json")) ?? "{}") ?? std.json.Value.Null
-    let out: Vec<str> = []
-    for h in parts_of(dig(v, ["ssh", "hosts"])) { if h.as_str() is .Some(t) { out.push(t) } }
+    let out: Vec<SshHost> = []
+    for h in parts_of(dig(v, ["ssh", "hosts"])) {
+        if h.as_str() is .Some(t) { out.push(SshHost { name: t.clone(), host: t }) } else { let read = try std.json.decode<SshHost>(h.encode()); if read is .Ok(one) { out.push(one) } }
+    }
     out
 }
 
+priv fn kept_hosts(all: [SshHost]) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    // A host with nothing to add stays a plain name, as before.
+    let out: Vec<str> = [if h.name == h.host && h.user.is_empty() && h.port == 0 && h.key.is_empty() && h.desc.is_empty() { std.json.encode(h.name) } else { std.json.encode(h.clone()) } for h in all]
+    let _ = configure("ssh.hosts", "[${std.text.join(out, ",")}]", false)?
+}
+
+pub fn ssh_hosts() -> Vec<str> needs { std.sys.Fs, std.sys.Env } { [h.name.clone() for h in named_hosts()] }
+
+/// What `agent ssh` was asked for, with omp's flags.
+pub struct SshAsked { what: str = "list", name: str = "", host: str = "", user: str = "", port: u64 = 0, key: str = "", desc: str = "", json: bool = false }
+
+/// The words of `agent ssh` that have flags; without any, the parser of the
+/// other commands reads them.
+pub fn ssh_asked(words: [str]) -> Option<SshAsked> fails { Failed } {
+    if words.is_empty() || words[0] != "ssh" { return .None }
+    let flagged = false
+    for w in words { if w.starts_with("--") && w != "--help" { flagged = true } }
+    if !flagged { return .None }
+    let a = SshAsked {}
+    let given: Vec<str> = []
+    let k: u64 = 1
+    while k < words.len() {
+        let w = words[k].clone()
+        k += 1
+        if !w.starts_with("--") { given.push(w); continue }
+        if w == "--json" { a.json = true; continue }
+        // A Windows host needs nothing from us.
+        if w == "--compat" { continue }
+        let cut = place(w, "=", 0)
+        let name: str = match cut { .Some(at) => w[0..at].clone(), .None => w.clone() }
+        let value: str = ""
+        if cut is .Some(at) { value = w[at + 1..w.len()].clone() } else {
+            if k >= words.len() { fail Failed { why: "$w takes a value" } }
+            value = words[k].clone()
+            k += 1
+        }
+        match name {
+            "--host" => a.host = value,
+            "--user" => a.user = value,
+            "--port" => a.port = std.num.parse_u64(value) ?? fail Failed { why: "--port is a number" },
+            "--key" => a.key = value,
+            "--desc" => a.desc = value,
+            "--scope" => if value != "user" { fail Failed { why: "hosts are kept in your own settings only: a project may not name machines to reach" } },
+            _ => fail Failed { why: "agent ssh has no $name" },
+        }
+    }
+    if given.len() > 0 { a.what = given[0].clone() }
+    if given.len() > 1 { a.name = given[1].clone() }
+    if given.len() > 2 { fail Failed { why: "it is agent ssh add NAME --host ADDRESS" } }
+    .Some(a)
+}
+
+/// Starts with a letter or digit, so that ssh cannot take it for a flag.
+priv fn plain_word(t: str) -> bool { !t.is_empty() && !t.starts_with("-") && !t.contains(" ") }
+
+pub fn ssh_run(a: SshAsked) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let all = named_hosts()
+    match a.what {
+        "list" if a.json => { let out: Vec<str> = [std.json.encode(h.clone()) for h in all]; std.sys.Stdio.write_out("[${std.text.join(out, ",")}]\n")? },
+        "add" => {
+            if !plain_word(a.name) { fail Failed { why: "it is agent ssh add NAME --host ADDRESS" } }
+            let host: str = if a.host.is_empty() { a.name.clone() } else { a.host.clone() }
+            if !plain_word(host) || !a.user.is_empty() && !plain_word(a.user) || a.port > 65_535 { fail Failed { why: "that is no address, user or port" } }
+            let kept: Vec<SshHost> = [h.clone() for h in all if h.name != a.name]
+            kept.push(SshHost { name: a.name.clone(), host, user: a.user.clone(), port: a.port, key: a.key.clone(), desc: a.desc.clone() })
+            kept_hosts(kept)?
+        },
+        _ => return manage_hosts(a.what, a.name)?,
+    }
+    0
+}
+
 pub fn ssh_offer() -> str needs { std.sys.Fs, std.sys.Env } {
-    let all = ssh_hosts()
+    let all: Vec<str> = [if h.desc.is_empty() { h.name.clone() } else { "${h.name} (${h.desc})" } for h in named_hosts()]
     if all.is_empty() { return "" }
     ",{\"name\":\"ssh\",\"description\":\"Run a shell command on another machine of the person: ${std.text.join([std.text.trim_matches(std.json.encode(h), "\"") for h in all], ", ")}. It has no limits there but the account's, so change nothing you were not asked to change.\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"host\",\"command\"],\"properties\":{\"host\":{\"type\":\"string\"},\"command\":{\"type\":\"string\"},\"timeout_seconds\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":600,\"description\":\"Default 60\"}}}}"
 }
@@ -20,9 +100,12 @@ priv struct SshCall { host: str, command: str, timeout_seconds: u64 = 60 }
 pub fn Shop.ssh(s: Shop, input: str) -> str needs { Machine } fails { Failed } {
     let a = given<SshCall>("ssh", input)?
     if s.looking { fail Failed { why: "this is plan mode: nothing may be changed, and nobody can tell what a command does there" } }
-    if !ssh_hosts().contains(a.host) { fail Failed { why: "the person has not named ${a.host}; they can, with `agent ssh add HOST`" } }
+    let all = named_hosts()
+    let host: u64 = 0
+    while host < all.len() && all[host].name != a.host { host += 1 }
+    if host == all.len() { fail Failed { why: "the person has not named ${a.host}; they can, with `agent ssh add HOST`" } }
     if destroys_work(a.command) { fail Failed { why: DESTROYS_WHY.clone() } }
-    let ran = on_host(a.host, a.command, std.num.clamp(a.timeout_seconds, 1, 600), s.shared_line())?
+    let ran = on_host(all[host], a.command, std.num.clamp(a.timeout_seconds, 1, 600), s.shared_line())?
     let text = "${s.shown(ran.text, 30_000)?}${if ran.note.is_empty() { "" } else { "\n${clip(ran.note, 4_000)}" }}${if ran.code == 0 { "" } else { "\n[exit ${ran.code}]" }}"
     if ran.code != 0 { fail Failed { why: text } }
     if text.is_empty() { "[no output]" } else { text }
@@ -42,11 +125,15 @@ priv fn Shop.shared_line(s: Shop) -> Vec<str> needs { Machine } {
     ["-o", "ControlMaster=auto", "-o", "ControlPath=$dir/%C", "-o", "ControlPersist=60"]
 }
 
-priv fn on_host(host: str, command: str, seconds: u64, shared: [str]) -> Ran needs { Machine } fails { Failed } {
+priv fn on_host(host: SshHost, command: str, seconds: u64, shared: [str]) -> Ran needs { Machine } fails { Failed } {
     let cmd = std.sys.command(std.sys.Env.var("SSH_BIN") ?? "/usr/bin/ssh")
     for a in shared { std.sys.arg(mut cmd, a.clone()) }
-    for a in ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "--", host.clone(), command.clone()] { std.sys.arg(mut cmd, a) }
-    try { hear_all(cmd, seconds)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "ssh $host: ${kind.message()}" } }
+    for a in ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10"] { std.sys.arg(mut cmd, a) }
+    if host.port > 0 { std.sys.arg(mut cmd, "-p"); std.sys.arg(mut cmd, "${host.port}") }
+    if !host.key.is_empty() { std.sys.arg(mut cmd, "-i"); std.sys.arg(mut cmd, host.key.clone()) }
+    if !host.user.is_empty() { std.sys.arg(mut cmd, "-l"); std.sys.arg(mut cmd, host.user.clone()) }
+    for a in ["--", host.host.clone(), command.clone()] { std.sys.arg(mut cmd, a) }
+    try { hear_all(cmd, seconds)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "ssh ${host.name}: ${kind.message()}" } }
 }
 
 /// Like `talk` without anything to say, but it ends when the time is up or the
@@ -59,21 +146,30 @@ pub fn hear_all(cmd: std.sys.Command, seconds: u64) -> Ran needs { Machine } fai
 
 /// `agent ssh`.
 pub fn manage_hosts(what: str, name: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
-    let all = ssh_hosts()
+    let all = named_hosts()
+    let at: u64 = 0
+    while at < all.len() && all[at].name != name { at += 1 }
     match what {
-        "list" => { for h in all { std.sys.Stdio.write_out("$h\n")? }; if all.is_empty() { std.sys.Stdio.eprintln("none; agent ssh add HOST names one, as in `ssh HOST`") } },
+        "list" => {
+            for h in all {
+                let how = "${if h.user.is_empty() { "" } else { "${h.user}@" }}${h.host}${if h.port == 0 { "" } else { ":${h.port}" }}"
+                std.sys.Stdio.write_out("${h.name}${if how == h.name { "" } else { "  $how" }}${if h.desc.is_empty() { "" } else { "  ${h.desc}" }}\n")?
+            }
+            if all.is_empty() { std.sys.Stdio.eprintln("none; agent ssh add HOST names one, as in `ssh HOST`") }
+        },
         "add" => {
-            if name.is_empty() || name.starts_with("-") || name.contains(" ") { fail Failed { why: "it is agent ssh add HOST, as in `ssh HOST`" } }
-            if !all.contains(name) { all.push(name.clone()) }
-            let _ = configure("ssh.hosts", std.json.encode(all), false)?
+            if !plain_word(name) { fail Failed { why: "it is agent ssh add HOST, as in `ssh HOST`" } }
+            if at == all.len() { all.push(SshHost { name: name.clone(), host: name.clone() }) }
+            kept_hosts(all)?
         },
         "remove" => {
-            if !all.contains(name) { fail Failed { why: "there is no host $name" } }
-            let _ = configure("ssh.hosts", std.json.encode([h.clone() for h in all if h != name]), false)?
+            if at == all.len() { fail Failed { why: "there is no host $name" } }
+            let kept: Vec<SshHost> = [h.clone() for h in all if h.name != name]
+            kept_hosts(kept)?
         },
         "test" => {
-            if !all.contains(name) { fail Failed { why: "there is no host $name" } }
-            let ran = on_host(name, "uname -a", 20, [])?
+            if at == all.len() { fail Failed { why: "there is no host $name" } }
+            let ran = on_host(all[at], "uname -a", 20, [])?
             if ran.code != 0 { fail Failed { why: "$name: ${std.text.trim(ran.note)}" } }
             std.sys.Stdio.write_out("${plain(ran.text)}")?
         },

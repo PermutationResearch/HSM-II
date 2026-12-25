@@ -377,7 +377,10 @@ ends: a password prompt, an editor, a program that asks. Ctrl-] stops it. What y
 type is not kept, but the model sees what the program prints.
 
 `agent ssh add HOST` lets the model run commands there with your own `ssh`. The
-limits of this computer do not hold on that one.
+limits of this computer do not hold on that one. omp's `ssh add NAME --host
+ADDRESS --user --port --key --desc` and `ssh list --json` work too; hosts are
+kept in your own settings only, never in a project's (`--scope project` is
+refused).
 
 The MCP servers a project names (`.mcp.json`, and the files of Cursor, VS Code,
 OpenCode and Codex) start only after you have seen them and said yes, and you are
