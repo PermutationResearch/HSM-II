@@ -12,8 +12,12 @@ priv const CELL_JUDGE: str = "Answer each question about the state. A question o
 @derive(std.Json)
 priv struct CellAsk { root: str, model: str, url: str, me: str, role: str, rules: str, asked: str, json: bool }
 
+/// One model tried for a question, as omp's `attempts` have it.
 @derive(std.Json)
-priv struct CellAnswer { status: str, model: str = "", text: str = "", error: str = "" }
+priv struct CellAttempt { model: str, outcome: str, error: str = "" }
+
+@derive(std.Json)
+priv struct CellAnswer { status: str, model: str = "", text: str = "", error: str = "", attempts: Vec<CellAttempt> = [] }
 
 /// `completion()` starts the question in a process of its own and gives the
 /// number of its handle; `op` then asks after it, waits for it or cancels it.
@@ -46,15 +50,17 @@ priv fn Shop.keep_answer(s: Shop, file: str, state: CellAnswer) needs { std.sys.
     try { std.sys.Fs.write_atomic(file, std.json.encode(state))? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $file: ${kind.message()}" } }
 }
 
-/// `model` is a role: smol, default or slow. With a schema, the answer is JSON.
+/// A question for `completion()`, or one state of a `judge_batch`. `model` is
+/// a role: smol, default or slow. With a schema, the answer is JSON.
 priv fn Shop.cell_started(s: Shop, all: str, a: CellAsked) -> str needs { Machine } fails { Failed } {
-    if a.prompt.is_empty() { fail Failed { why: "completion needs a prompt" } }
-    let role = a.model ?? "default"
-    if !one_of(["smol", "default", "slow"], role) { fail Failed { why: "model is smol, default or slow" } }
+    let judged = !(a.state is .Null)
+    if !judged && a.prompt.is_empty() { fail Failed { why: "completion needs a prompt" } }
+    let role = if judged { s.judge_role()? } else { (a.model ?? "default").clone() }
+    if !judged && !one_of(["smol", "default", "slow"], role) { fail Failed { why: "model is smol, default or slow" } }
     let rules = a.system ?? ""
-    let json = !(a.schema is .Null)
-    let schema = if json { "\nAnswer with JSON that fits this JSON Schema, and nothing else: ${a.schema.encode()}" } else { "" }
-    let ask = CellAsk { root: s.root.clone(), model: s.helpers.model.clone(), url: s.helpers.url.clone(), me: s.helpers.me.clone(), role: role.clone(), rules: "$rules$schema", asked: a.prompt.clone(), json }
+    let json = judged || !(a.schema is .Null)
+    let schema = if !judged && json { "\nAnswer with JSON that fits this JSON Schema, and nothing else: ${a.schema.encode()}" } else { "" }
+    let ask = CellAsk { root: s.root.clone(), model: s.helpers.model.clone(), url: s.helpers.url.clone(), me: s.helpers.me.clone(), role: role.clone(), rules: if judged { CELL_JUDGE.clone() } else { "$rules$schema" }, asked: if judged { judged_of(a)? } else { a.prompt.clone() }, json }
     try {
         std.sys.Fs.make_dir_all(all)?
         let id = std.sys.Fs.list(all)?.len() + 1
@@ -75,37 +81,71 @@ priv fn Shop.cell_started(s: Shop, all: str, a: CellAsked) -> str needs { Machin
 /// The process of one handle: asks, and leaves the answer in its folder.
 pub fn cell_ask(folder: str) -> u8 needs { Machine } fails { Failed, std.sys.IoError } {
     let ask = std.json.decode<CellAsk>(std.sys.Fs.read_text(std.path.join(folder, "ask.json")) ?? "") ?? fail Failed { why: "there is no question in $folder" }
-    let got: Result<str, Failed> = try asked_once(ask.root, ask.model, ask.url, ask.me, ask.role, ask.rules, ask.asked)
+    let tried: Vec<CellAttempt> = []
+    let got: Result<str, Failed> = try asked_once(ask.root, ask.model, ask.url, ask.me, ask.role, ask.rules, ask.asked, mut tried)
     let read: Result<str, Failed> = match got { .Ok(t) if ask.json => try cell_json(t), .Ok(t) => .Ok(t.clone()), .Err(e) => .Err(Failed { why: e.why.clone() }) }
-    let state = match read { .Ok(t) => CellAnswer { status: "succeeded", model: ask.model.clone(), text: t.clone() }, .Err(e) => CellAnswer { status: "failed", model: ask.model.clone(), error: e.why.clone() } }
+    let model = if tried.len() > 0 { tried[tried.len() - 1].model.clone() } else { ask.model.clone() }
+    let state = match read { .Ok(t) => CellAnswer { status: "succeeded", model, text: t.clone(), attempts: tried.clone() }, .Err(e) => CellAnswer { status: "failed", model, error: e.why.clone(), attempts: tried.clone() } }
     std.sys.Fs.write_atomic(std.path.join(folder, "answer.json"), std.json.encode(state))?
     0
+}
+
+priv fn judged_of(a: CellAsked) -> str fails { Failed } {
+    if a.state is .Null || !a.questions.is_object() { fail Failed { why: "judge needs a state and questions by id" } }
+    "Questions: ${a.questions.encode()}\n\nState: ${a.state.encode()}"
+}
+
+priv fn Shop.judge_role(s: Shop) -> str needs { Machine } fails { Failed } {
+    if settings(s.root, "")?.role("judge").is_empty() { "default" } else { "judge" }
 }
 
 /// The answers by question id.
 pub fn Shop.cell_judge(s: Shop, args: std.json.Value) -> str needs { Machine } fails { Failed } {
     let a = given<CellAsked>("judge", args.encode())?
-    if a.state is .Null || !a.questions.is_object() { fail Failed { why: "judge needs a state and questions by id" } }
-    let role = if settings(s.root, "")?.role("judge").is_empty() { "default" } else { "judge" }
-    cell_json(s.cell_asked(role, CELL_JUDGE, "Questions: ${a.questions.encode()}\n\nState: ${a.state.encode()}")?)?
+    let asked = judged_of(a)?
+    cell_json(s.cell_asked(s.judge_role()?, CELL_JUDGE, asked)?)?
 }
 
 priv fn Shop.cell_asked(s: Shop, role: str, rules: str, asked: str) -> str needs { Machine } fails { Failed } {
-    asked_once(s.root, s.helpers.model, s.helpers.url, s.helpers.me, role, rules, asked)?
+    let tried: Vec<CellAttempt> = []
+    asked_once(s.root, s.helpers.model, s.helpers.url, s.helpers.me, role, rules, asked, mut tried)?
 }
 
-priv fn asked_once(root: str, model: str, url: str, me: str, role: str, rules: str, asked: str) -> str needs { Machine } fails { Failed } {
-    let named = if role == "default" { "" } else { match (try settings(root, "")) { .Ok(set) => set.role(role), .Err(_) => "" } }
-    let a = aside("eval", root, .Local, if named.is_empty() { model.clone() } else { named }, url, me)?
+/// Asks the model of the role, and where that fails as `retry.fallbackOn`
+/// says, those that stand in for it; `tried` gets one entry for each.
+priv fn asked_once(root: str, model: str, url: str, me: str, role: str, rules: str, asked: str, mut tried: Vec<CellAttempt>) -> str needs { Machine } fails { Failed } {
+    let named: Vec<str> = match (try settings(root, "")) { .Ok(set) => set.role_list(role), .Err(_) => [] }
+    // The chat's own model is its default, whatever the role lists after it.
+    let first = match (try settings(root, "")) { .Ok(set) if role != "default" => set.role(role), _ => "" }
+    let a = aside("eval", root, .Local, if first.is_empty() { model.clone() } else { first.clone() }, url, me)?
     let veil = veil_of(root)
     let messages: Vec<str> = []
     if !rules.is_empty() { messages.push("{\"role\":\"system\",\"content\":${std.json.encode(veil.hide(rules))}}") }
     messages.push("{\"role\":\"user\",\"content\":${std.json.encode(veil.hide(asked))}}")
-    let got = try a.mind.post(messages, "", 300)
+    let rest: Vec<str> = [x.clone() for x in named if x != a.mind.model]
+    let models: Vec<str> = [a.mind.model.clone()]
+    for x in a.mind.chain_of(rest)? { models.push(x.clone()) }
+    let failed = Failed { why: "no model to ask" }
+    let said: Option<str> = .None
+    for name in models {
+        a.mind.model = name.clone()
+        let got = try a.mind.post(messages, "", 300)
+        match got {
+            .Ok(answer) => {
+                tried.push(CellAttempt { model: name.clone(), outcome: "succeeded" })
+                said = .Some(answer.said.clone())
+                break
+            },
+            .Err(e) => {
+                tried.push(CellAttempt { model: name.clone(), outcome: "failed", error: e.why.clone() })
+                failed = Failed { why: e.why.clone() }
+                if !a.mind.how.retry.walks(e.why) { break }
+            },
+        }
+    }
     a.end()
     let _ = try std.sys.Fs.remove_tree(a.mind.desk)
-    let answer = got?
-    answer.said
+    said ?? fail failed
 }
 
 /// The JSON in an answer, which may have words or a fence around it.

@@ -70,6 +70,36 @@ const CASES = [
   ["a.sh", ["f() {", "  cat <<EOF", "}", "EOF", '  echo "${x#}"', "}"], [1, 6]],
   ["a.lua", ["local t = {", "  [[", "}", "]], -- }", "}"], [1, 5]],
   ["a.yaml", ["jobs:", "  - name: it's", "    run: x", "# }", "other: 1"], [1, 3]],
+  [
+    "a.ex",
+    [
+      "defp f(t) do",
+      "  x =",
+      "    case Regex.run(~r/<?((a)\\s*)#{t}/m, t) do",
+      "      _ -> 1",
+      "    end",
+      "",
+      "  {x, 2}",
+      "end",
+    ],
+    [2, 5],
+  ],
+  ["a.m", ["@implementation A", "", "- (void)f {", "}", "", "@end", "int x;"], [1, 6]],
+  [
+    "a.sql",
+    [
+      "CREATE FUNCTION f()",
+      "RETURNS int AS $$",
+      "BEGIN",
+      "  IF x THEN",
+      "    RETURN 1;",
+      "  END IF;",
+      "END;",
+      "$$ LANGUAGE plpgsql;",
+      "SELECT 1;",
+    ],
+    [1, 8],
+  ],
 ];
 
 test("a block reaches where the syntax tree has it end", async (t) => {

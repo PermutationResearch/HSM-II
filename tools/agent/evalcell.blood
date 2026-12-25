@@ -66,9 +66,8 @@ class CompletionHandle:
     @property
     def attempts(self):
         r=self._ask('status')
-        a={'model':r['model'],'effort':None,'outcome':r['status']}
-        if r['error']: a['error']=r['error']
-        return [a]
+        each=r['attempts'] or [{'model':r['model'],'outcome':r['status'],'error':r['error']}]
+        return [dict({'model':a['model'],'effort':None,'outcome':a['outcome']},**({'error':a['error']} if a['error'] else {})) for a in each]
     def done(self): return self.status!='running'
     def cancel(self): return self._ask('cancel')['status']=='cancelled'
     def wait(self,timeout=None):
@@ -100,29 +99,40 @@ _BATCHES={}
 class _Item:
     def __init__(self,answers=None,error=None): self.answers,self.error=answers,error
 class _Batch:
-    def __init__(self,states,questions,retries,min_ok):
+    def __init__(self,states,questions,concurrency,retries,min_ok):
         self.pending=list(states.items() if isinstance(states,dict) else enumerate(states))
         self.total,self.questions,self.retries,self.min_ok=len(self.pending),questions,retries,min_ok
-        self.items,self.cancelled={},0
+        self.items,self.cancelled,self.running,self.width={},0,{},max(1,min(concurrency,32))
         self.id='batch%d'%(len(_BATCHES)+1); _BATCHES[self.id]=self
+    def _start(self,key,state,left): self.running[key]=(_host('completion',{'state':state,'questions':self.questions}),state,left)
     async def drain(self,timeout=None):
         until=None if timeout is None else time.monotonic()+timeout
         new=[]
-        while self.pending and (until is None or time.monotonic()<until):
-            key,state=self.pending.pop(0)
-            for left in range(self.retries,-1,-1):
-                try: item=_Item(answers=await judge(state,self.questions)); break
-                except (RuntimeError,ValueError) as e: item=_Item(error=str(e))
-            self.items[key]=item; new.append((key,item))
-        if not new and not self.pending and len(self.results())<min(self.min_ok,self.total-self.cancelled):
+        while self.pending or self.running:
+            late=until is not None and time.monotonic()>=until
+            while not late and self.pending and len(self.running)<self.width:
+                key,state=self.pending.pop(0); self._start(key,state,self.retries)
+            for key,(id,state,left) in list(self.running.items()):
+                r=json.loads(_host('completion',{'op':'status','id':int(id)}))
+                if r['status']=='running': continue
+                del self.running[key]
+                if r['status']=='succeeded': item=_Item(answers=json.loads(r['text']))
+                elif left: self._start(key,state,left-1); continue
+                else: item=_Item(error=r['error'])
+                self.items[key]=item; new.append((key,item))
+            if late: break
+            if self.running: time.sleep(0.02)
+        if not new and not self.pending and not self.running and len(self.results())<min(self.min_ok,self.total-self.cancelled):
             raise RuntimeError('the batch failed: %d of %d judged'%(len(self.results()),self.total))
         return new
-    def status(self): return {'total':self.total,'done':len(self.results()),'failed':len(self.failed()),'pending':len(self.pending),'cancelled':self.cancelled}
+    def status(self): return {'total':self.total,'done':len(self.results()),'failed':len(self.failed()),'pending':len(self.pending)+len(self.running),'cancelled':self.cancelled}
     def results(self): return {k:i.answers for k,i in self.items.items() if i.error is None}
     def failed(self): return {k:i.error for k,i in self.items.items() if i.error is not None}
-    def cancel(self): self.cancelled+=len(self.pending); self.pending=[]
+    def cancel(self):
+        for id,_,_ in self.running.values(): _host('completion',{'op':'cancel','id':int(id)})
+        self.cancelled+=len(self.pending)+len(self.running); self.pending,self.running=[],{}
     def close(self): self.cancel(); _BATCHES.pop(self.id,None)
-async def judge_batch(states,questions,concurrency=32,retries=1,min_ok=1,intent=None): return _Batch(states,questions,retries,min_ok)
+async def judge_batch(states,questions,concurrency=32,retries=1,min_ok=1,intent=None): return _Batch(states,questions,concurrency,retries,min_ok)
 judge_batch.attach=lambda id:_BATCHES[id]
 _POOL={'most':1,'fresh':False,'made':0}
 class _Pool:
@@ -209,10 +219,13 @@ const serve=()=>{for(const n of fs.readdirSync(DIR)){if(!n.endsWith('.call'))con
 const define=(fn,more={})=>{if(!DEFINES)throw new Error('eval.tools.enabled is off');if(!fn.name)throw new Error('a tool needs a function with a name');fs.mkdirSync(DIR,{recursive:true});TOOLS[fn.name]=fn;
 fs.writeFileSync(path.join(DIR,fn.name+'.json'),JSON.stringify({name:fn.name,description:more.description||'',inputSchema:more.parameters||{type:'object'}}));if(!serving){serving=true;setInterval(serve,50).unref()}return fn};
 const batches={};let batched=0;
-const judgeBatch=async(states,questions,{retries=1,minOk=1}={})=>{let pending=Object.entries(states),cancelled=0;const total=pending.length,items={},id='batch'+(++batched);
+const judged=async(state,questions)=>{const id=Number(await host('completion',{state,questions}));for(;;){const r=JSON.parse(await host('completion',{op:'status',id}));
+if(r.status!=='running'){if(r.status!=='succeeded')throw new Error(r.error);return JSON.parse(r.text)}await new Promise(f=>setTimeout(f,20))}};
+const judgeBatch=async(states,questions,{concurrency=32,retries=1,minOk=1}={})=>{let pending=Object.entries(states),cancelled=0;const total=pending.length,items={},id='batch'+(++batched);
 const of=bad=>Object.fromEntries(Object.entries(items).filter(([,i])=>!!i.error===bad).map(([k,i])=>[k,bad?i.error:i.answers]));
 return batches[id]={id,async drain({timeout}={}){const until=timeout===undefined?Infinity:Date.now()+timeout*1000,fresh=[];
-while(pending.length&&Date.now()<until){const[key,state]=pending.shift();let item;for(let left=retries;left>=0;left--){try{item={answers:await g.judge(state,questions)};break}catch(e){item={error:e.message}}}items[key]=item;fresh.push([key,item])}
+const lane=async()=>{while(pending.length&&Date.now()<until){const[key,state]=pending.shift();let item;for(let left=retries;left>=0;left--){try{item={answers:await judged(state,questions)};break}catch(e){item={error:e.message}}}items[key]=item;fresh.push([key,item])}};
+await Promise.all(Array.from({length:Math.max(1,Math.min(concurrency,32,pending.length))},lane));
 const ok=Object.keys(of(false)).length;if(!fresh.length&&!pending.length&&ok<Math.min(minOk,total-cancelled))throw new Error('the batch failed: '+ok+' of '+total+' judged');return fresh},
 status:()=>({total,done:Object.keys(of(false)).length,failed:Object.keys(of(true)).length,pending:pending.length,cancelled}),results:()=>of(false),failed:()=>of(true),cancel(){cancelled+=pending.length;pending=[]},close(){this.cancel();delete batches[id]}}};
 judgeBatch.attach=id=>batches[id];

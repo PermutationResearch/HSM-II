@@ -1527,10 +1527,10 @@ except RuntimeError as e: print(e)`;
 });
 
 test("judge_batch drains many states and keeps what failed", async (t) => {
-  const py = `b = await judge_batch({'a': 'one', 'b': 'two'}, {'q': {'type': 'bool', 'instructions': 'x?'}}, retries=0)
+  const py = `b = await judge_batch({'a': 'one', 'b': 'two'}, {'q': {'type': 'bool', 'instructions': 'x?'}}, concurrency=1, retries=0)
 for key, item in await b.drain(): print(key, item.answers['q']['bool'] if item.answers else 'failed')
 print(b.status()['done'], sorted(b.failed()), judge_batch.attach(b.id) is b)`;
-  const js = `const b = await judgeBatch(['one', 'two'], { q: { type: 'bool', instructions: 'x?' } });
+  const js = `const b = await judgeBatch(['one', 'two'], { q: { type: 'bool', instructions: 'x?' } }, { concurrency: 1 });
 await b.drain(); b.results()['1'].q.bool + ' ' + b.status().total`;
   const l = await lab(t, [
     { calls: [["eval", { language: "py", code: py }]] },
@@ -1545,6 +1545,44 @@ await b.drain(); b.results()['1'].q.bool + ' ' + b.status().total`;
   const said = answers(l);
   assert.match(said[0], /a 0\.9\nb failed\n1 \['b'\] True/);
   assert.match(said[1], /0\.2 2/);
+});
+
+test("judge_batch judges its states at once", async (t) => {
+  const py = `b = await judge_batch({k: k for k in 'abc'}, {'q': {'type': 'bool', 'instructions': 'x?'}}, retries=0)
+await b.drain(); print(sorted(b.results()))`;
+  let l;
+  let together;
+  // No answer goes out until all three states have been asked.
+  const held = async () => {
+    const until = Date.now() + 20_000;
+    while (l.asked.length < 4 && Date.now() < until) await new Promise((r) => setTimeout(r, 20));
+    together ??= l.asked.length;
+  };
+  const judged = { meanwhile: held, say: '{"q":{"bool":0.5}}' };
+  l = await lab(t, [
+    { calls: [["eval", { language: "py", code: py }]] },
+    judged,
+    judged,
+    judged,
+    { say: "done" },
+  ]);
+  await l.pipe("go\n");
+  assert.equal(together, 4);
+  assert.match(answers(l)[0], /\['a', 'b', 'c'\]/);
+});
+
+test("completion() goes down the role's models, and says which it tried", async (t) => {
+  const code = `h = completion('x', model='smol')
+print(h.wait(), [(a['model'], a['outcome']) for a in h.attempts])`;
+  const l = await lab(t, [
+    { calls: [["eval", { language: "py", code }]] },
+    { status: 400 },
+    { say: "two" },
+    { say: "done" },
+  ]);
+  config(l, { modelRoles: { smol: ["m-one", "m-two"] } });
+  await l.pipe("go\n");
+  assert.match(answers(l)[0], /two \[\('m-one', 'failed'\), \('m-two', 'succeeded'\)\]/);
 });
 
 test("a cell still running after 60 s goes on as a job, which wait follows", async (t) => {
