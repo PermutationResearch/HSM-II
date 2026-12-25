@@ -274,6 +274,15 @@ pub fn omp_start(args: [str]) -> Start needs { std.sys.Fs, std.sys.Env, std.sys.
     let moded = false
     for w in words { if w.starts_with("--schema-mode=") { moded = true } }
     if from_omp_schema && !moded { words.push("--schema-mode=strict") }
+    // `ask` takes the schema itself; a run and a headless chat are told in the
+    // environment (schema_out.blood).
+    if args[0] == "run" || chat && printing {
+        for w in words {
+            if w.starts_with("--schema=") { env.push(("AGENT_SCHEMA", w[9..w.len()].clone())) }
+            if w.starts_with("--schema-mode=") { env.push(("AGENT_SCHEMA_MODE", w[14..w.len()].clone())) }
+        }
+        words = [w.clone() for w in words if !w.starts_with("--schema")]
+    }
     // omp plans with the files locked, takes the plan, and hands it to another model.
     if planning {
         let asked: u64 = 0

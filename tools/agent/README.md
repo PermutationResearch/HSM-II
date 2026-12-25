@@ -1076,6 +1076,10 @@ are off in plan mode unless they have `"looks": true`.
 `agent chat --acp` serves an editor that speaks the Agent
 Client Protocol. `agent ask --schema FILE` answers with JSON that fits the schema,
 asking up to three times.
+omp's `--output-schema` does the same for a `run` that passes its check and for a
+headless `chat -p`: only the JSON is written to standard output, and an answer
+that never fits ends with 4 (`--output-schema-mode permissive` takes it with a
+warning).
 
 It thinks with DeepSeek unless you say `--engine claude`, `codex` or `omp`. For
 DeepSeek or another server given with `--url`, store the key once, where only
