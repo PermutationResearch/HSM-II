@@ -181,7 +181,10 @@ test("processes are started, followed, fed, resized and killed", { skip }, async
   assert.equal((await late.all()).at(-1).error.code, "deadline_exceeded");
   // The command line reads the same log, without its frames.
   const same = await run(["words", "kept"], { tag: "w" });
-  assert.equal(b.ok("logs", id, String(same.pid)), "kept\n");
+  assert.ok(same.pid > 0);
+  // It counts its commands itself, from 1, and does not go by their process.
+  const last = JSON.parse(b.ok("ps", id, "--json")).at(-1);
+  assert.equal(b.ok("logs", id, String(last.id)), "kept\n");
 });
 
 test("files are written, read, listed, moved, removed and watched", { skip }, async (t) => {

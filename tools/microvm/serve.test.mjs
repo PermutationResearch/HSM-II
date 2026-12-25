@@ -2,6 +2,7 @@
 // this computer, so these are plain requests in its documented shapes.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, statSync, symlinkSync, readFileSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { join } from "node:path";
@@ -154,9 +155,10 @@ test("a sandbox is made, seen, paused, woken, copied, saved and ended", { skip }
   const events = await s.want(200, "GET", `/events/sandboxes/${id}?orderAsc=true`);
   assert.equal(events[0].type, "sandbox.lifecycle.created");
   assert.ok(events.some((e) => e.type === "sandbox.lifecycle.paused"));
-  const [team] = await s.want(200, "GET", "/teams");
+  // The list of teams is a person's, not a key's.
+  await s.want(401, "GET", "/teams");
   // A series over the last hour, oldest first: the woken one and the copy.
-  const load = await s.want(200, "GET", `/teams/${team.teamID}/metrics`);
+  const load = await s.want(200, "GET", "/teams/local/metrics");
   assert.equal(load.at(-1).concurrentSandboxes, 2);
 
   // Without its memory: what is on the disk stays, what ran does not.
@@ -209,13 +211,14 @@ test(
     const tar = execFileSync("/usr/bin/tar", ["-czf", "-", "-C", files, "hello"], {
       env: { ...process.env, COPYFILE_DISABLE: "1" },
     });
-    const hash = "0123456789abcdef0123";
+    const hash = createHash("sha256").update(tar).digest("hex");
+    await s.want(400, "GET", `/templates/${id}/files/0123456789abcdef0123`);
     const upload = await s.want(201, "GET", `/templates/${id}/files/${hash}`);
     assert.equal(upload.present, false);
     assert.equal(
       (await fetch(upload.url.replace("/uploads/", "/uploads/x"), { method: "PUT", body: tar }))
         .status,
-      401,
+      403,
     );
     assert.equal((await fetch(upload.url, { method: "PUT", body: tar })).status, 200);
     assert.equal((await s.want(201, "GET", `/templates/${id}/files/${hash}`)).present, true);
@@ -227,13 +230,13 @@ test(
         { type: "ENV", args: ["COLOUR", "deep $blue"] },
       ],
     });
-    await s.want(409, "POST", `/v2/templates/${id}/builds/${buildID}`, { fromImage: "tiny" });
+    await s.want(400, "POST", `/v2/templates/${id}/builds/${buildID}`, { fromImage: "tiny" });
     const status = () => s.want(200, "GET", `/templates/${id}/builds/${buildID}/status`);
     const done = await until(async () => {
       const got = await status();
       return got.status !== "building" && got;
     }, 180_000);
-    assert.equal(done.status, "ready", done.logs.join("\n"));
+    assert.equal(done.status, "ready", JSON.stringify(done));
     const box1 = await s.want(201, "POST", "/sandboxes", { templateID: "mine:v1", timeout: 120 });
     assert.equal(b.ok("exec", box1.sandboxID, "--", "/probe", "read", "/hello"), "sent\n");
     assert.equal(
