@@ -1,0 +1,159 @@
+/// What `microvm serve` can be told besides where to listen, and what follows
+/// from it: TLS in front, limits on builds and starts, and a line for each
+/// request.
+namespace microvm
+
+pub struct ServeSettings {
+    pub domain: str = ""
+    /// ADDRESS:PORT on which TLS is taken; empty for none.
+    pub tls_listen: str = ""
+    pub tls_cert: str = ""
+    pub tls_key: str = ""
+    /// The most builds at once, of all teams; 0 for no limit.
+    pub max_builds: u64 = 0u64
+    /// The most machines that may be starting at once; 0 for no limit.
+    pub boot_concurrency: u64 = 0u64
+    /// `off`, or `info` for a line for each request.
+    pub log: str = ""
+    pub log_json: bool = false
+    /// A sandbox's ports answer anyone who can reach the server, unless it was
+    /// made to be private. Off unless the owner says so.
+    pub open_ports: bool = false
+}
+
+/// A setting of the server, by its name here (MICROVM_NAME) or else by the one
+/// vibemon gives it (VMON_...).
+pub fn env_of(name: str) -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var("MICROVM_$name") is .Some(v) { return .Some(v.clone()) }
+    let theirs = match name {
+        "CLUSTER_JOIN" => "JOIN",
+        "CLUSTER_ADVERTISE" => "ADVERTISE",
+        "CLUSTER_EXPECT" => "BOOTSTRAP_EXPECT",
+        "CLUSTER_REAP_AFTER" => "RAFT_REAP_AFTER",
+        "CLUSTER_RESP" => "KV_RESP_LISTEN",
+        "CLUSTER_ROLE" => "ROLE",
+        "CLUSTER_CPUS" => "MAX_VCPUS",
+        "CLUSTER_MEMORY_MB" => "MAX_MEMORY_MB",
+        "MIRROR" => "REGISTRY_MIRROR",
+        "STORE" => "OBJECT_STORE",
+        "VOLUME_STORE" => "OBJECT_STORE",
+        "PASSWORD" => "ADMIN_PASSWORD",
+        "API_URL" => "CLUSTER_URL",
+        _ => name,
+    }
+    std.sys.Env.var("VMON_$theirs")
+}
+
+/// vibemon's settings that mean nothing on a Mac are refused with the reason,
+/// so that none is ignored without a word.
+pub fn refuse_foreign() needs { std.sys.Env } fails { Refused } {
+    let net = env_of("NET") ?? ""
+    if !(net.is_empty() || net == "auto" || net == "user") { fail Refused { why: "NET=$net: tap is a Linux host's network; here macOS's user-mode NAT is used, so say auto or user" } }
+    let pages = env_of("HUGEPAGE_POOL_MB") ?? ""
+    if !(pages.is_empty() || pages == "0") { fail Refused { why: "HUGEPAGE_POOL_MB: macOS has no pool of huge pages to reserve" } }
+    let foreign = [
+        ("NET_POOL", "it is where Linux TAP devices take addresses; macOS gives the machines theirs"),
+        ("GPU_DRIVER", "Apple's virtual machines cannot be given an NVIDIA GPU"),
+        ("VMM_USER", "only Linux's root can drop a machine's process to another user; here it runs as who runs the server"),
+        ("GOSSIP_LISTEN", "members gossip over the cluster's own listener; say --cluster-listen"),
+    ]
+    for f in foreign {
+        if env_of(f.0) is .Some(v) && !v.is_empty() { fail Refused { why: "${f.0} cannot be served: ${f.1}" } }
+    }
+}
+
+/// Where a machine's keeper is called: in its folder, or with MICROVM_RUN_DIR
+/// (vibemon's --run-dir) in a short folder of its own there, for homes whose
+/// paths are too long for a socket. Whoever calls needs the same setting.
+pub fn keeper_socket(dir: str) -> str needs { std.sys.Env } {
+    let run = env_of("RUN_DIR") ?? ""
+    if run.is_empty() { return std.path.join(dir, "line") }
+    let own = hex_of(std.crypto.sha256(std.bytes.of_str(dir)))
+    std.path.join(std.path.join(run, own[0..16].clone()), "line")
+}
+
+/// What was given, else what the environment says.
+pub fn setting(given: Option<str>, name: str) -> str needs { std.sys.Env } {
+    match given {
+        .Some(g) => g.clone(),
+        .None => env_of(name) ?? "",
+    }
+}
+
+/// The cluster's secret: what the file holds, else MICROVM_CLUSTER_SECRET or
+/// VMON_CLUSTER_SECRET itself.
+pub fn cluster_secret(file: str) -> str needs { std.sys.Env, std.sys.Fs } fails { Refused } {
+    if file.is_empty() { return env_of("CLUSTER_SECRET") ?? "" }
+    let text = std.sys.Fs.read_text(file) ?? fail Refused { why: "$file cannot be read" }
+    std.text.trim(text).clone()
+}
+
+/// ADDRESS:PORT, or an address alone.
+pub fn address_and_port(text: str) -> (str, str) {
+    if (try std.text.rfind(text, ":")) is .Ok(colon) { (text[0..colon].clone(), text[(colon + 1u64)..text.len()].clone()) } else { (text.clone(), "") }
+}
+
+/// Lines for requests are written from `info` down; VMON_LOG may hold a list
+/// of filters, of which the first is the general one.
+pub fn log_level(text: str) -> str {
+    let first = text.clone()
+    if (try std.text.split_once(text, ",")) is .Ok(cut) { first = cut.before.clone() }
+    if first == "debug" || first == "trace" { "info" } else { first }
+}
+
+pub fn yes_or_no(text: str, what: str) -> bool fails { Refused } {
+    if text == "1" || text == "true" { return true }
+    if !(text.is_empty() || text == "0" || text == "false") { fail Refused { why: "$what is true or false" } }
+    false
+}
+
+pub fn count(text: str, what: str) -> u64 fails { Refused } {
+    if text.is_empty() { return 0u64 }
+    std.num.parse_u64(text) ?? fail Refused { why: "$what is a number" }
+}
+
+/// Starts the program that takes TLS and passes it on to the server, and gives
+/// its port. It ends when the server does.
+pub fn start_front(t: ServeSettings, plain: u16) -> u16 needs { Stay, Door } fails { Refused, std.sys.IoError } {
+    if t.tls_listen.is_empty() { return 0u16 }
+    if t.tls_cert.is_empty() || t.tls_key.is_empty() { fail Refused { why: "TLS needs --tls-cert and --tls-key" } }
+    let at = std.text.split_once(t.tls_listen, ":") ?? fail Refused { why: "--tls-listen is ADDRESS:PORT" }
+    let port = std.num.parse_u64(at.after) ?? fail Refused { why: "--tls-listen is ADDRESS:PORT" }
+    if port == 0u64 || port > 65_535u64 { fail Refused { why: "--tls-listen needs a port from 1 to 65535" } }
+    let script = std.path.join(main_home(), "tls.py")
+    std.sys.Fs.write_atomic(script, std.bytes.of_str(built_in(4i32)))?
+    let cmd = std.sys.command("/usr/bin/python3")
+    for w in [script.clone(), "front", main_home(), t.tls_cert.clone(), t.tls_key.clone(), at.before.clone(), "$port", "$plain"] { std.sys.arg(mut cmd, w) }
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Inherit, own_group: false, reset_sigpipe: true, detached: true })?
+    // A certificate that cannot be read ends it at once.
+    let early = try child.wait_within(700_000_000u64)
+    if early is .Ok(.Some(_)) { std.sys.IoChild.abort(move child); fail Refused { why: "TLS cannot be taken on ${t.tls_listen}" } }
+    match child.detach() {
+        .Ok(_) => {},
+        .Err(std.sys.IoDetachError { child: still, error }) => { std.sys.IoChild.abort(move still); fail Refused { why: "cannot let the TLS program go: ${error.kind.message()}" } },
+    }
+    port.to_u16()
+}
+
+/// One of the files that limit how many machines start at once, held while one
+/// does. Nothing when there is no limit.
+pub fn boot_slot() -> Option<std.os.Fd> needs { Stay } fails { std.sys.IoError } { slot("boot-concurrency", "boot-slot")? }
+
+/// As `boot_slot`, for builds: one over MICROVM_MAX_BUILDS waits its turn.
+pub fn build_slot() -> Option<std.os.Fd> needs { Stay } fails { std.sys.IoError } { slot("max-builds", "build-slot")? }
+
+priv fn slot(limit: str, held: str) -> Option<std.os.Fd> needs { Stay } fails { std.sys.IoError } {
+    let read: Option<str> = try std.sys.Fs.read_text(std.path.join(main_home(), limit))
+    let most = std.num.parse_u64(read ?? "") ?? 0u64
+    if most == 0u64 { return .None }
+    while true {
+        for i in 0..most {
+            let fd = std.sys.Fs.open(std.path.join(main_home(), "$held-$i"), .ReadWriteCreate)?
+            let locked = try std.sys.Fs.lock(fd, .Exclusive)
+            if locked is .Ok(_) { return .Some(fd) }
+            std.sys.Fs.close(move fd)?
+        }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    .None
+}

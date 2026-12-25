@@ -1,0 +1,363 @@
+/// What every server of a cluster has: teams, keys, users, refresh tokens,
+/// templates and their builds, secrets and webhooks. Each is a file as before;
+/// in a cluster it is also a key of the store, sealed, and every member writes to
+/// its own folder what the store says, so that what reads it reads a file.
+///
+/// A change is made between `hold_shared` and `release_shared`: what is held is
+/// one change at a time in the whole cluster, `text` is the file as the store has
+/// it then, and the store takes the new one only if it still has that.
+namespace microvm
+
+pub struct Shared {
+    pub rel: str
+    /// The file as it is, "" for none.
+    pub text: str
+    token: str = ""
+    rev: u64 = 0u64
+    head: str = ""
+    local: i32 = -1i32
+    on: bool = false
+}
+
+// A sealed file may be larger than a value of the store, so it is kept in parts,
+// and "file/NAME" then says which and how many. Who reads "file/NAME" finds all
+// of them there.
+priv const PART: u64 = 16_000u64
+/// Of a log, only the end is shared.
+priv const MOST_SHARED: u64 = 262_144u64
+
+/// Whether a file, named from the main home, is one that every member has.
+priv fn replicated(rel: str) -> bool {
+    let w = std.text.split(rel, "/")
+    let at = 0u64
+    if w.len() > 2u64 && w[0] == "t" { if !good_name(w[1]) { return false }; at = 2u64 }
+    let n = w.len() - at
+    let first = w[at].clone()
+    let last = w[w.len() - 1u64].clone()
+    let named = last.ends_with(".json") && last.len() > 5u64 && !std.text.contains(last, "..") && !last.starts_with(".")
+    if at == 0u64 && n == 1u64 { if first == "teams.json" || first == "keys.json" || first == "users.json" || first == "refresh.json" { return true } }
+    if at == 0u64 && n == 2u64 && first == "templates" { return named }
+    if n == 1u64 { return first == "webhooks.json" }
+    if n == 2u64 && first == "secrets" { return named }
+    n == 3u64 && first == "builds" && good_name(w[at + 1u64]) && (last == "build.json" || last == "log")
+}
+
+/// The files of that kind that are in this server's folders.
+priv fn local_shared() -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    let out: Vec<str> = []
+    let top = main_home()
+    for name in ["teams.json", "keys.json", "users.json", "refresh.json"] { if there(std.path.join(top, name)) { out.push(name.clone()) } }
+    for e in std.sys.Fs.list(std.path.join(top, "templates")) ?? [] { out.push("templates/${e.name}") }
+    let homes: Vec<str> = [""]
+    for e in std.sys.Fs.list(std.path.join(top, "t")) ?? [] { homes.push("t/${e.name}/") }
+    for h in homes {
+        if there(std.path.join(top, "${h}webhooks.json")) { out.push("${h}webhooks.json") }
+        for e in std.sys.Fs.list(std.path.join(top, "${h}secrets")) ?? [] { out.push("${h}secrets/${e.name}") }
+        for b in std.sys.Fs.list(std.path.join(top, "${h}builds")) ?? [] {
+            for f in ["build.json", "log"] { if there(std.path.join(top, "${h}builds/${b.name}/$f")) { out.push("${h}builds/${b.name}/$f") } }
+        }
+    }
+    let kept: Vec<str> = []
+    for rel in out { if replicated(rel) { kept.push(rel.clone()) } }
+    kept
+}
+
+/// The name of a file of the team in use, as the store knows it.
+pub fn team_rel(name: str) -> str needs { std.sys.Env } {
+    let team = current_team()
+    if team.is_empty() { name.clone() } else { "t/$team/$name" }
+}
+
+priv fn clustered() -> bool needs { std.sys.Fs, std.sys.Env } { there(std.path.join(cluster_dir(), "sock")) }
+
+priv fn shared_ask(move cmd: Cmd) -> Answer needs { Stay } fails { Refused } {
+    let a = ask_member(cmd)?
+    if !a.error.is_empty() { fail Refused { why: "the cluster's store: ${a.error}" } }
+    a
+}
+
+/// How many parts, and under what name, "file/NAME" says.
+priv fn parts_of(head: str) -> (u64, str) {
+    let p = std.text.split_once(head, " ") ?? std.text.Pair { before: "0", after: "" }
+    (std.num.parse_u64(p.before) ?? 0u64, p.after.clone())
+}
+
+priv fn stored(rel: str, head: str) -> str needs { Stay } fails { Refused } {
+    let (n, id) = parts_of(head)
+    let all = std.bytes.Bytes.new()
+    for i in 0..n {
+        let a = shared_ask(Cmd { op: "get", key: "part/$rel/$id/$i" })?
+        if !a.found { fail Refused { why: "a part of $rel is missing in the cluster's store" } }
+        all.push_bytes(std.bytes.of_str(a.value))
+    }
+    unsealed(std.text.from_utf8_lossy(all.view_of()))
+}
+
+/// Puts a file in the store, if "file/NAME" is still at `rev`; 0 for not there.
+priv fn share_file(rel: str, text: str, rev: u64) needs { Stay } fails { Refused, std.sys.IoError } {
+    let sealed = seal(text)?
+    let bytes = std.bytes.of_str(sealed)
+    let id = random_hex(8)
+    let n = (bytes.len() + PART - 1u64) / PART
+    for i in 0..n {
+        let part = bytes[i * PART..std.num.min(bytes.len(), (i + 1u64) * PART)]
+        let _ = shared_ask(Cmd { op: "set", key: "part/$rel/$id/$i", value: std.text.from_utf8_lossy(part) })?
+    }
+    let done = shared_ask(Cmd { op: "set", key: "file/$rel", value: "$n $id", mode: "rev", rev })?
+    if !done.ok { drop_parts(rel, "$n $id")?; fail Refused { why: "$rel was changed on another server just now; try again" } }
+}
+
+priv fn drop_parts(rel: str, head: str) needs { Stay } fails { Refused } {
+    let (n, id) = parts_of(head)
+    for i in 0..n { let _ = shared_ask(Cmd { op: "del", key: "part/$rel/$id/$i" })? }
+}
+
+/// Takes a file for changing. Outside a cluster it is only read.
+pub fn hold_shared(rel: str) -> Shared needs { Stay } fails { Refused, std.sys.IoError } {
+    let local: Option<str> = try std.sys.Fs.read_text(std.path.join(main_home(), rel))
+    if !clustered() { return Shared { rel: rel.clone(), text: local ?? "" } }
+    // Those of one server wait for each other here, so that the store is asked
+    // for by one of them: every question to it is an entry of its log.
+    let local_lock = file_lock(rel)?
+    let taken = false
+    defer { if !taken { unlock(local_lock) } }
+    let token = random_hex(16)
+    let until = std.sys.Clock.wall().ns + 30_000_000_000
+    let pause = 10u64
+    let mine = false
+    while !mine {
+        // One that died while it held it has it no longer after twenty seconds.
+        mine = shared_ask(Cmd { op: "set", key: "lock/$rel", value: token.clone(), mode: "nx", ttl_ms: 20_000u64 })?.ok
+        if mine { continue }
+        if std.sys.Clock.wall().ns > until { fail Refused { why: "$rel is being changed by another server; try again" } }
+        pause = std.num.min(pause * 2u64, 200u64)
+        std.sys.Clock.sleep(std.time.millis((pause + random_below(pause)).to_i64()))
+    }
+    taken = true
+    let held = Shared { rel: rel.clone(), text: local ?? "", token, local: local_lock, on: true }
+    let a = shared_ask(Cmd { op: "get", key: "file/$rel" })?
+    if a.found {
+        held.rev = a.rev
+        held.head = a.value.clone()
+        held.text = stored(rel, a.value)?
+    }
+    held
+}
+
+priv fn random_below(n: u64) -> u64 needs { std.sys.Random, std.sys.Clock } {
+    let b = std.bytes.of_str(random_hex(2))
+    ((b[0] ^ b[2]).to_u64() * 31u64 + b[1].to_u64() + b[3].to_u64()) % n
+}
+
+/// A lock of this host on one shared file, as a descriptor.
+priv fn file_lock(rel: str) -> i32 needs { Stay } fails { Refused, std.sys.IoError } {
+    let dir = std.path.join(cluster_dir(), "locks")
+    std.sys.Fs.make_dir_all(dir)?
+    let path = std.path.join(dir, hex_of(std.crypto.sha256(std.bytes.of_str(rel))))
+    let until = std.sys.Clock.wall().ns + 30_000_000_000
+    while true {
+        let fd = std.sys.Fs.open(path, .ReadWriteCreate)?
+        let locked = try std.sys.Fs.lock(fd, .Exclusive)
+        if locked is .Ok(_) { return std.os.into_raw(move fd) }
+        std.sys.Fs.close(move fd)?
+        if std.sys.Clock.wall().ns > until { fail Refused { why: "$rel is being changed; try again" } }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    -1i32
+}
+
+priv fn unlock(raw: i32) needs { Stay } {
+    if raw < 0i32 { return }
+    let fd: std.os.Fd = std.os.from_raw(raw)
+    let _ = try std.sys.Fs.close(move fd)
+}
+
+pub fn release_shared(h: Shared) needs { Stay } {
+    if !h.on { return }
+    let _ = try {
+        let a = shared_ask(Cmd { op: "get", key: "lock/${h.rel}" })?
+        if a.value == h.token { let _ = shared_ask(Cmd { op: "del", key: "lock/${h.rel}" })? }
+        true
+    } catch { Refused { .. } => false }
+    unlock(h.local)
+}
+
+/// Writes a held file. In a cluster a majority has it first, or nothing changes.
+pub fn put_shared(h: Shared, text: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    if h.on {
+        share_file(h.rel, text, h.rev)?
+        drop_parts(h.rel, h.head)?
+    }
+    let path = std.path.join(main_home(), h.rel)
+    if (try std.path.parent(path)) is .Ok(dir) { std.sys.Fs.make_dir_all(dir)? }
+    note_private(path, text)?
+}
+
+pub fn remove_shared(h: Shared) needs { Stay } fails { Refused, std.sys.IoError } {
+    if h.on {
+        let _ = shared_ask(Cmd { op: "del", key: "file/${h.rel}" })?
+        drop_parts(h.rel, h.head)?
+    }
+    let path = std.path.join(main_home(), h.rel)
+    if there(path) { std.sys.Fs.remove(path)? }
+}
+
+/// Shares a file that only one program writes, such as a build's record, as it
+/// is now; with `whole` false only its end.
+priv fn publish_file(rel: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    if !clustered() { return }
+    let held = hold_shared(rel)?
+    defer { release_shared(held) }
+    let read: Option<str> = try std.sys.Fs.read_text(std.path.join(main_home(), rel))
+    let .Some(text) = read else { return }
+    let bytes = std.bytes.of_str(text)
+    let from = if bytes.len() > MOST_SHARED { bytes.len() - MOST_SHARED } else { 0u64 }
+    share_file(rel, std.text.from_utf8_lossy(bytes[from..bytes.len()]), held.rev)?
+    drop_parts(rel, held.head)?
+}
+
+/// Tells the other servers of an event: each member writes it down as it passes,
+/// so the store need not keep it.
+priv fn share_event(e: Event) needs { Stay } {
+    if !clustered() { return }
+    let key = "event/${current_team()}/${e.id}"
+    let _ = try {
+        shared_ask(Cmd { op: "set", key: key.clone(), value: std.json.encode(e) })?
+        shared_ask(Cmd { op: "del", key: key.clone() })?
+        true
+    } catch { Refused { .. } => false }
+}
+
+/// What the first leader has of these files becomes the cluster's.
+priv fn seed_shared() needs { Stay } fails { Refused, std.sys.IoError } {
+    if shared_ask(Cmd { op: "get", key: "seeded" })?.found { return }
+    for rel in local_shared() {
+        let held = hold_shared(rel)?
+        defer { release_shared(held) }
+        if held.rev == 0u64 { share_file(rel, held.text, 0u64)? }
+    }
+    let _ = shared_ask(Cmd { op: "set", key: "seeded", value: "1" })?
+}
+
+// Where things are ----------------------------------------------------------------
+
+// A volume, a snapshot and a build are on the server that made them. The store
+// says which, under "own/TEAM/KIND/NAME", so that every server finds them and no
+// two make a volume or a snapshot of one name.
+
+priv fn node_here() -> str needs { std.sys.Fs, std.sys.Env } {
+    let read: Option<str> = try std.sys.Fs.read_text(std.path.join(cluster_dir(), "id"))
+    std.text.trim(read ?? "").clone()
+}
+
+priv fn owned_key(kind: str, name: str) -> str needs { std.sys.Env } { "own/${current_team()}/$kind/$name" }
+
+/// The node that has it, if the cluster knows of one.
+pub fn owner_of(kind: str, name: str) -> Option<str> needs { Stay } fails { Refused } {
+    if !clustered() || all_see(kind) { return .None }
+    let a = shared_ask(Cmd { op: "get", key: owned_key(kind, name) })?
+    if a.found { .Some(a.value.clone()) } else { .None }
+}
+
+pub fn claim_own(kind: str, name: str) needs { Stay } fails { Refused } {
+    if !clustered() || all_see(kind) { return }
+    let me = node_here()
+    if shared_ask(Cmd { op: "set", key: owned_key(kind, name), value: me.clone(), mode: "nx" })?.ok { return }
+    if owner_of(kind, name)? != .Some(me) { fail Refused { why: "there is a $kind $name already, on another server" } }
+}
+
+/// The ID of a volume that some server of the cluster has, and its name by ID.
+pub fn noted_volume_id(name: str) -> Option<str> needs { Stay } { noted("volume-id/${current_team()}/$name") }
+pub fn noted_volume_name(id: str) -> Option<str> needs { Stay } { noted("volume-name/${current_team()}/$id") }
+
+priv fn noted(key: str) -> Option<str> needs { Stay } {
+    if !clustered() { return .None }
+    let asked = try shared_ask(Cmd { op: "get", key: key.clone() })
+    match asked { .Ok(a) => if a.found { .Some(a.value.clone()) } else { .None }, .Err(_) => .None }
+}
+
+pub fn note_volume_id(name: str, id: str) needs { Stay } fails { Refused } {
+    if !clustered() { return }
+    let _ = shared_ask(Cmd { op: "set", key: "volume-id/${current_team()}/$name", value: id.clone() })?
+    let _ = shared_ask(Cmd { op: "set", key: "volume-name/${current_team()}/$id", value: name.clone() })?
+}
+
+pub fn forget_volume_id(name: str) needs { Stay } fails { Refused } {
+    let id = noted_volume_id(name) ?? return
+    let _ = shared_ask(Cmd { op: "del", key: "volume-id/${current_team()}/$name" })?
+    let _ = shared_ask(Cmd { op: "del", key: "volume-name/${current_team()}/$id" })?
+}
+
+/// With MICROVM_SHARED_VOLUMES (vibemon's --shared-volumes) the folder of the
+/// volumes is one that every member sees, so no volume is any one member's.
+priv fn all_see(kind: str) -> bool needs { std.sys.Env } {
+    let told = env_of("SHARED_VOLUMES") ?? ""
+    (kind == "volume" || kind == "volume-name-taken") && (told == "1" || told == "true")
+}
+
+/// Notes that another server has it.
+fn claim_for(kind: str, name: str, node: str) needs { Stay } fails { Refused } {
+    let _ = shared_ask(Cmd { op: "set", key: owned_key(kind, name), value: node.clone(), mode: "nx" })?
+}
+
+pub fn drop_own(kind: str, name: str) needs { Stay } fails { Refused } {
+    if !clustered() || owner_of(kind, name)? != .Some(node_here()) { return }
+    let _ = shared_ask(Cmd { op: "del", key: owned_key(kind, name) })?
+}
+
+/// The names of that kind that the team in use has on any server.
+pub fn owned_names(kind: str) -> Vec<str> needs { Stay } {
+    let out: Vec<str> = []
+    if !clustered() { return out }
+    let prefix = "own/${current_team()}/$kind/"
+    let said = try shared_ask(Cmd { op: "list", key: prefix.clone() })
+    let .Ok(a) = said else { return out }
+    for k in a.keys { out.push(k[prefix.len()..k.len()].clone()) }
+    out
+}
+
+/// Keeps the store's word true to what this server has of the team in use.
+priv fn keep_owned(kind: str, local: Vec<str>) needs { Stay } fails { Refused } {
+    if all_see(kind) { return }
+    let me = node_here()
+    let prefix = "own/${current_team()}/$kind/"
+    // The store is read first: what it names was made before it was noted.
+    let a = shared_ask(Cmd { op: "list", key: prefix.clone() })?
+    let noted: std.Map<str, str> = std.Map.new()
+    for i in 0..a.keys.len() { noted.insert(a.keys[i][prefix.len()..a.keys[i].len()].clone(), a.values[i].clone()) }
+    for name in local {
+        if noted.get_cloned(name) is .None { let _ = shared_ask(Cmd { op: "set", key: "$prefix$name", value: me.clone(), mode: "nx" })? }
+    }
+    for i in 0..a.keys.len() {
+        if a.values[i] == me && !local.contains(a.keys[i][prefix.len()..a.keys[i].len()].clone()) { let _ = shared_ask(Cmd { op: "del", key: a.keys[i].clone() })? }
+    }
+}
+
+/// A sandbox that is ended is on no node from now on.
+pub fn drop_route(name: str) needs { Stay } {
+    if !clustered() { return }
+    let _ = try {
+        let a = shared_ask(Cmd { op: "get", key: "sbx/$name" })?
+        if a.found && a.value == node_here() { let _ = shared_ask(Cmd { op: "del", key: "sbx/$name" })? }
+        true
+    } catch { Refused { .. } => false }
+}
+
+/// Says that a team is gone, and takes its files out of the store.
+priv fn note_gone(team: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    if !clustered() { return }
+    let prefix = "t/$team/"
+    for rel in local_shared() {
+        if !rel.starts_with(prefix) { continue }
+        let held = hold_shared(rel)?
+        defer { release_shared(held) }
+        remove_shared(held)?
+    }
+    let _ = shared_ask(Cmd { op: "set", key: "gone/$team", value: "1" })?
+}
+
+priv fn gone_teams() -> Vec<str> needs { Stay } fails { Refused } {
+    let out: Vec<str> = []
+    for k in shared_ask(Cmd { op: "list", key: "gone/" })?.keys { out.push(k[5..k.len()].clone()) }
+    out
+}

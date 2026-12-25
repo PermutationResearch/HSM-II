@@ -5,12 +5,17 @@ Package {
     toolchain: "0.0.19"
     entry: "microvm.main"
     ffi: Ffi {
-        symbols: ["mv_*", "getuid", "kill"]
+        symbols: ["mv_*", "getuid", "getppid", "kill"]
         macos: Link {
-            c_sources: ["native/vm.m"]
+            c_sources: ["native/vm.m", "native/serve.m"]
             include_dirs: ["native"]
             c_flags: ["-std=c23", "-fobjc-arc"]
             frameworks: ["Foundation", "Virtualization", "vmnet"]
+        }
+        // Only for tests: the server without machines, see standin/vm.c.
+        linux: Link {
+            c_sources: ["standin/vm.c"]
+            include_dirs: ["native"]
         }
     }
 }

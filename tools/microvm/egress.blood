@@ -1,0 +1,541 @@
+/// The host end of the way out of a machine with network rules. One process for
+/// each such machine, for as long as it runs: it takes what the machine's proxy
+/// sends, looks at the rules, and makes the connections they allow. The rules are
+/// read anew for each connection, so a change holds from the next one on.
+namespace microvm
+
+pub bundle Out = { Stay, std.sys.Dns, std.os.Libc, Door }
+
+/// One connection of a program in the machine.
+priv struct Way {
+    id: u64
+    /// What has come from the machine while the request is not yet whole.
+    asked: Vec<u8> = []
+    /// The connection outward, or -1.
+    out: i32 = -1i32
+    over: bool = false
+}
+
+priv const MOST_ASKED: u64 = 65_536
+priv const WAYS: u64 = 100
+
+/// UDP to one address, or pings of it (port 0), for a program in the machine.
+priv struct Loose { id: u64, fd: i32, ip: u32, port: u16, used_ns: i64 }
+
+/// One that has been still this long is closed; the next packet opens another.
+priv const LOOSE_NS: i64 = 60_000_000_000
+
+priv fn piece(kind: u8, id: u64, body: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = [kind, (id & 255).to_u8(), ((id >> 8) & 255).to_u8(), (body.len() & 255).to_u8(), ((body.len() >> 8) & 255).to_u8()]
+    out.push_bytes(body)
+    out
+}
+
+priv fn policy_in(dir: str) -> Policy needs { std.sys.Env, std.sys.Fs } {
+    // Rules that cannot be read close the way.
+    let closed = Policy { internet: false }
+    let read: Option<str> = try std.sys.Fs.read_text(std.path.join(dir, "egress.json"))
+    let .Some(text) = read else { return closed }
+    let made = try std.json.decode<Policy>(unsealed(text))
+    match made {
+        .Ok(p) => {
+            let out = p.clone()
+            out.openInside = []
+            for e in std.text.split(env_of("EGRESS_INTERNAL_ALLOW") ?? "", ",") { if !e.is_empty() { out.openInside.push(std.text.trim(e).clone()) } }
+            out
+        },
+        .Err(_) => closed,
+    }
+}
+
+priv fn close_raw(fd: i32) needs { std.sys.Net } {
+    if fd >= 0i32 { let _ = try std.sys.Net.close(std.os.from_raw(fd)) }
+}
+
+priv fn send_raw(fd: i32, bytes: [u8]) -> bool needs { std.sys.Net } {
+    let held: std.os.Fd = std.os.from_raw(fd)
+    let went = try std.sys.Net.send(held, bytes)
+    let _ = std.os.into_raw(move held)
+    went is .Ok(_)
+}
+
+/// What came, or nothing when the other side is done.
+priv fn recv_raw(fd: i32) -> Vec<u8> needs { std.sys.Net } {
+    let into = std.bytes.Bytes.new()
+    let held: std.os.Fd = std.os.from_raw(fd)
+    let went = try std.sys.Net.recv_upto(held, mut into, 32_768)
+    let _ = std.os.into_raw(move held)
+    let all: Vec<u8> = []
+    if went is .Ok(_) { all.push_bytes(into.view_of()) }
+    all
+}
+
+/// The first IPv4 address of a name, or the address itself.
+priv fn address_of(name: str) -> Option<u32> needs { std.sys.Dns } {
+    if v4_of(name) is .Some(ip) { return .Some(ip) }
+    let found = try std.sys.Dns.resolve(name)
+    let all = match found { .Ok(v) => v.clone(), .Err(_) => return .None }
+    for a in all { if v4_of(a) is .Some(ip) { return .Some(ip) } }
+    .None
+}
+
+priv fn connect_to(ip: u32, port: u16) -> Option<i32> needs { std.sys.Net } {
+    let addr = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr.from_bits(ip), port }
+    let made = try std.sys.Net.connect(addr, .Some(std.os.Timespec { sec: 10i64, nsec: 0i64 }))
+    match made { .Ok(fd) => .Some(std.os.into_raw(move fd)), .Err(_) => .None }
+}
+
+/// Exactly `n` bytes, for the few steps of SOCKS.
+priv fn take(fd: i32, n: u64) -> Option<Vec<u8>> needs { std.sys.Net, Machine } {
+    let all: Vec<u8> = []
+    while all.len() < n {
+        if wait([fd], [TO_READ], 10_000i32)[0] == 0u8 { return .None }
+        let into = std.bytes.Bytes.new()
+        let held: std.os.Fd = std.os.from_raw(fd)
+        let went = try std.sys.Net.recv_upto(held, mut into, n - all.len())
+        let _ = std.os.into_raw(move held)
+        if went is .Err(_) || into.len() == 0 { return .None }
+        all.push_bytes(into.view_of())
+    }
+    .Some(all)
+}
+
+/// Asks a SOCKS5 proxy, which may want a name and password, for `ip:port`.
+priv fn through(fd: i32, u: Upstream, ip: u32, port: u16) -> bool needs { std.sys.Net, Machine } {
+    let secret = !u.username.is_empty()
+    let hello: Vec<u8> = [5u8, 1u8, if secret { 2u8 } else { 0u8 }]
+    if !send_raw(fd, hello.view_of()) { return false }
+    let .Some(chosen) = take(fd, 2u64) else { return false }
+    if chosen[1] != hello[2] { return false }
+    if secret {
+        let login: Vec<u8> = [1u8, u.username.len().to_u8()]
+        login.push_bytes(std.bytes.of_str(u.username))
+        login.push(u.password.len().to_u8())
+        login.push_bytes(std.bytes.of_str(u.password))
+        if !send_raw(fd, login.view_of()) { return false }
+        let .Some(said) = take(fd, 2u64) else { return false }
+        if said[1] != 0u8 { return false }
+    }
+    let ask: Vec<u8> = [5u8, 1u8, 0u8, 1u8, ((ip >> 24u32) & 255u32).to_u8(), ((ip >> 16u32) & 255u32).to_u8(), ((ip >> 8u32) & 255u32).to_u8(), (ip & 255u32).to_u8(), (port >> 8u16).to_u8(), (port & 255u16).to_u8()]
+    if !send_raw(fd, ask.view_of()) { return false }
+    let .Some(answer) = take(fd, 4u64) else { return false }
+    let rest: u64 = if answer[3] == 4u8 { 18u64 } else { 6u64 }
+    answer[1] == 0u8 && take(fd, rest) is .Some(_)
+}
+
+/// A connection the rules allow, or why not.
+priv fn dial(dir: str, p: Policy, host: str, port: u16) -> (i32, str) needs { Out } {
+    let .Some(ip) = address_of(host) else { return (-1i32, "502 the name $host has no address") }
+    dial_at(dir, p, host, ip, port)
+}
+
+/// A way to an egress proxy that is reached over TLS, through the helper that
+/// speaks it. `serverName` is what its certificate must have, the host of its
+/// address where none is said, and `caCert` stands for the system's authorities.
+priv fn over_tls(dir: str, u: Upstream, tls: UpstreamTls, host: str, via: u32, port: u64) -> Option<i32> needs { Out } {
+    let made: Option<Option<i32>> = try tls_helper(dir, "proxy.sock", ["proxy", dir.clone()])
+    let fd = (made ?? return .None) ?? return .None
+    let name = tls.serverName ?? host.clone()
+    let authorities = match tls.caCert { .Some(pem) => std.enc.base64_str(std.bytes.of_str(pem), .Standard), .None => "-" }
+    let line = "${std.sys.Ipv4Addr.text(std.sys.Ipv4Addr.from_bits(via))} $port $name $authorities\n"
+    if !send_raw(fd, std.bytes.of_str(line)) || take(fd, 1u64) is .None { close_raw(fd); return .None }
+    .Some(fd)
+}
+
+priv fn dial_at(dir: str, p: Policy, host: str, ip: u32, port: u16) -> (i32, str) needs { Out } {
+    if !may_go(p, host, ip) { return (-1i32, "403 the network rules do not allow $host") }
+    if p.egressProxy is .Some(u) {
+        // The proxy itself may be anywhere the operator put it; a team's may not
+        // be the Mac or in its network.
+        let at = std.text.split_once(u.address, ":") ?? std.text.Pair { before: u.address.clone(), after: "1080" }
+        let .Some(via) = address_of(at.before) else { return (-1i32, "502 the egress proxy has no address") }
+        if !current_team().is_empty() && private(via) && !named_for_teams(u.address) { return (-1i32, "403 a team's egress proxy is on the internet") }
+        let proxy_port = std.num.parse_u64(at.after) ?? 1080u64
+        let secure = match u.tls { .Some(t) => t.enabled, .None => false }
+        let way: Option<i32> = if secure { over_tls(dir, u, u.tls ?? UpstreamTls {}, at.before, via, proxy_port) } else { connect_to(via, proxy_port.to_u16()) }
+        let .Some(fd) = way else { return (-1i32, "502 the egress proxy does not answer") }
+        if !through(fd, u.clone(), ip, port) { close_raw(fd); return (-1i32, "502 the egress proxy refused") }
+        return (fd, "")
+    }
+    match connect_to(ip, port) { .Some(fd) => (fd, ""), .None => (-1i32, "502 $host:$port does not answer") }
+}
+
+priv fn refusal(why: str) -> Vec<u8> {
+    let p = std.text.split_once(why, " ") ?? std.text.Pair { before: "502", after: why.clone() }
+    let out: Vec<u8> = []
+    out.push_bytes(std.bytes.of_str("HTTP/1.1 ${p.before} Refused\r\nContent-Type: text/plain\r\nContent-Length: ${p.after.len() + 1u64}\r\nConnection: close\r\n\r\n${p.after}\n"))
+    out
+}
+
+priv struct Target { host: str, port: u16, path: str }
+
+/// HOST[:PORT][/PATH].
+priv fn target_of(text: str, usual: u16) -> Target {
+    let p = std.text.split_once(text, "/") ?? std.text.Pair { before: text.clone(), after: "" }
+    let h = std.text.split_once(p.before, ":") ?? std.text.Pair { before: p.before.clone(), after: "" }
+    Target { host: std.text.lower(h.before), port: (std.num.parse_u64(h.after) ?? usual.to_u64()).to_u16(), path: "/${p.after}" }
+}
+
+priv fn header_in(lines: Vec<str>, name: str) -> str {
+    for l in lines {
+        let p = std.text.split_once(l, ":") ?? std.text.Pair { before: "", after: "" }
+        if std.text.lower(p.before) == name { return std.text.trim(p.after) }
+    }
+    ""
+}
+
+/// What happens with the request whose head is whole: the bytes to answer with
+/// now, if any, and whether the connection goes on.
+priv struct Began { back: Vec<u8> = [], on: i32 = -1i32, ahead: Vec<u8> = [], waiting: bool = false }
+
+priv fn begin_way(dir: str, me: str, asked: [u8]) -> Began needs { Out } {
+    let blank = std.bytes.of_str("\r\n\r\n")
+    let end = std.bytes.find(asked, 0u64, asked.len(), blank)
+    if end == asked.len() {
+        if asked.len() > MOST_ASKED { return Began { back: refusal("431 the request's head is too long") } }
+        return Began { waiting: true }
+    }
+    let lines = std.text.split(std.text.from_utf8_lossy(asked[0u64..end]), "\r\n")
+    let first = std.text.split(lines[0], " ")
+    if first.len() != 3u64 { return Began { back: refusal("400 this is not a request to a proxy") } }
+    let p = policy_in(dir)
+    let body = asked[end + 4u64..asked.len()]
+    if first[0] == "CONNECT" {
+        let t = target_of(first[1], 443u16)
+        // Only HTTPS to a host with header rules is opened and looked into.
+        let ruled_host = t.port == 443u16 && !rule_name(p, t.host).is_empty()
+        let (fd, why) = if ruled_host { opened(dir, me, p, t.host, "") } else { dial(dir, p, t.host, t.port) }
+        if fd < 0i32 { log_line(dir, "warn", "${t.host}:${t.port}: $why"); return Began { back: refusal(why) } }
+        let step = Began { on: fd }
+        step.back.push_bytes(std.bytes.of_str("HTTP/1.1 200 Connection Established\r\n\r\n"))
+        step.ahead.push_bytes(body)
+        return step
+    }
+    let .Ok(rest) = try std.text.strip_prefix(first[1], "http://") else { return Began { back: refusal("400 ask with http:// or CONNECT") } }
+    let t = target_of(rest, 80u16)
+    if t.host == SELF { return itself(dir, first[0], t.path, lines, body) }
+    // One with header rules goes to the helper whole, which asks what each
+    // request goes out as.
+    if !rule_name(p, t.host).is_empty() {
+        let (fd, why) = opened(dir, me, p, t.host, "plain ")
+        if fd < 0i32 { return Began { back: refusal(why) } }
+        let step = Began { on: fd }
+        step.ahead.push_bytes(asked)
+        return step
+    }
+    let (fd, why) = dial(dir, p, t.host, t.port)
+    if fd < 0i32 { return Began { back: refusal(why) } }
+    sent_on(fd, first[0], t.path, lines, body)
+}
+
+/// A way to the helper that answers as `host` with a certificate of the
+/// sandbox's own CA, adds what the rules say and passes the request on.
+priv fn opened(dir: str, me: str, p: Policy, host: str, how: str) -> (i32, str) needs { Out } {
+    let .Some(ip) = address_of(host) else { return (-1i32, "502 the name $host has no address") }
+    if !may_go(p, host, ip) { return (-1i32, "403 the network rules do not allow $host") }
+    let helper: Option<Option<i32>> = try mitm(dir, me)
+    let .Some(helper) = helper else { return (-1i32, "502 the header rules cannot be applied") }
+    let .Some(fd) = helper else { return (-1i32, "502 the header rules cannot be applied") }
+    if !send_raw(fd, std.bytes.of_str("$how$host\n")) { close_raw(fd); return (-1i32, "502 the header rules cannot be applied") }
+    (fd, "")
+}
+
+priv fn mitm(dir: str, me: str) -> Option<i32> needs { Out } fails { Refused, std.sys.IoError } {
+    let words: Vec<str> = ["mitm", dir.clone(), me.clone(), std.path.file_name(dir) ?? ""]
+    tls_helper(dir, "tls.sock", words)?
+}
+
+/// Passes a request on, one for each connection, so that each is looked at.
+priv fn sent_on(fd: i32, method: str, path: str, lines: Vec<str>, body: [u8]) -> Began {
+    let step = Began { on: fd }
+    let head = "$method $path HTTP/1.1\r\n"
+    for i in 1..lines.len() {
+        let lower = std.text.lower(lines[i])
+        if !lower.starts_with("proxy-") && !lower.starts_with("connection:") { head = "$head${lines[i]}\r\n" }
+    }
+    step.ahead.push_bytes(std.bytes.of_str("${head}Connection: close\r\n\r\n"))
+    step.ahead.push_bytes(body)
+    step
+}
+
+/// The name by which a program in a sandbox reaches the server, for its own
+/// sandbox only: to look at it and to keep it alive. The server still asks for
+/// the sandbox's token.
+priv const SELF: str = "self.microvm.internal"
+
+priv fn itself(dir: str, method: str, path: str, lines: Vec<str>, body: [u8]) -> Began needs { Out } {
+    let own = "/sandboxes/${std.path.file_name(dir) ?? ""}"
+    let asked = (std.text.split_once(path, "?") ?? std.text.Pair { before: path.clone(), after: "" }).before.clone()
+    let allowed = (method == "GET" && asked == own) || (method == "POST" && (asked == "$own/timeout" || asked == "$own/refreshes"))
+    if !allowed { return Began { back: refusal("403 a sandbox may only look at itself and keep itself alive") } }
+    let read: Option<str> = try std.sys.Fs.read_text(std.path.join(main_home(), "port"))
+    let port = std.num.parse_u64(read ?? "") ?? return Began { back: refusal("502 no server runs") }
+    // 127.0.0.1
+    let .Some(fd) = connect_to(2_130_706_433u32, port.to_u16()) else { return Began { back: refusal("502 the server does not answer") } }
+    let own_host: Vec<str> = [lines[0].clone(), "Host: 127.0.0.1:$port"]
+    for i in 1..lines.len() { if !std.text.lower(lines[i]).starts_with("host:") { own_host.push(lines[i].clone()) } }
+    sent_on(fd, method.clone(), path.clone(), own_host, body)
+}
+
+/// What one request to a name with header rules goes out as: on a line the
+/// address to send it to, then its head with what the rules add; else the answer
+/// to give in its place. It goes out over HTTPS, so that what the rules add,
+/// which may be a secret, is never sent in the clear.
+priv fn ruled(p: Policy, name: str, host: str, method: str, path: str, lines: Vec<str>) -> Vec<u8> needs { Out } {
+    let .Some(ip) = address_of(host) else { return refusal("502 the name $host has no address") }
+    if !may_go(p, host, ip) { return refusal("403 the network rules do not allow $host") }
+    let asked: std.Map<str, str> = std.Map.new()
+    for i in 1..lines.len() {
+        let h = std.text.split_once(lines[i], ":") ?? std.text.Pair { before: "", after: "" }
+        asked.insert(std.text.lower(h.before), std.text.trim(h.after))
+    }
+    // What the rules say of a header, and what goes away. How the body ends is
+    // not theirs to say, nor where the request goes.
+    let added: std.Map<str, str> = std.Map.new()
+    let gone: Vec<str> = ["host", "connection", "keep-alive", "expect"]
+    for r in p.rules.get(name) ?? [] {
+        let .Some(t) = r.transform else { continue }
+        for n in t.headers.keys_view() {
+            let low = std.text.lower(n)
+            if low == "host" || low == "content-length" || low == "transfer-encoding" { continue }
+            let set = t.headers.get(n) ?? ""
+            gone.push(low.clone())
+            // A placeholder of its own is changed only where the program put it.
+            if std.text.contains(set, "$${e2b.secrets.v2.") && (asked.get(low) ?? "") != set { let _ = added.remove(low); continue }
+            added.insert(low, revealed(set))
+        }
+    }
+    let head = "$method $path HTTP/1.1\r\nHost: $host\r\n"
+    for i in 1..lines.len() {
+        let n = std.text.lower((std.text.split_once(lines[i], ":") ?? std.text.Pair { before: "", after: "" }).before)
+        if !n.starts_with("proxy-") && !gone.contains(n) { head = "$head${lines[i]}\r\n" }
+    }
+    for n in added.keys_view() { head = "$head$n: ${std.text.replace(std.text.replace(added.get(n) ?? "", "\r", " "), "\n", " ")}\r\n" }
+    let out: Vec<u8> = []
+    out.push_bytes(std.bytes.of_str("${std.sys.Ipv4Addr.text(std.sys.Ipv4Addr.from_bits(ip))}\n$head\r\n"))
+    out
+}
+
+/// Whether all is shut but what is named, so that only those names are looked up.
+priv fn closed(p: Policy) -> bool { !may_go(p, "", 1u32 << 24u32) }
+
+/// The answer to a name lookup (RFC 1035) of a program that goes by the routes,
+/// and the addresses it gives, which are remembered under the name: the rules
+/// then know what a connection to them is for. Private ones are left out.
+priv fn lookup(p: Policy, asked: [u8], mut names: std.Map<str, Vec<str>>) -> Vec<u8> needs { std.sys.Dns } {
+    if asked.len() < 17u64 || asked[4] != 0u8 || asked[5] != 1u8 { return [] }
+    let at = 12u64
+    let name = ""
+    while at < asked.len() && asked[at] != 0u8 {
+        let n = asked[at].to_u64()
+        if n > 63u64 || at + 1u64 + n >= asked.len() { return [] }
+        if !name.is_empty() { name = "$name." }
+        name = "$name${std.text.from_utf8_lossy(asked[at + 1u64..at + 1u64 + n])}"
+        at += 1u64 + n
+    }
+    let end = at + 5u64
+    if at >= asked.len() || end > asked.len() || name.is_empty() || name.len() > 253u64 { return [] }
+    name = std.text.lower(name)
+    let kind = asked[at + 1u64].to_u64() * 256u64 + asked[at + 2u64].to_u64()
+    let named = false
+    for e in p.allowOut { if name_fits(e, name) { named = true } }
+    let found: Vec<u32> = []
+    let none = closed(p) && !named
+    if !none {
+        let looked = try std.sys.Dns.resolve(name)
+        if looked is .Ok(all) {
+            for a in all { if v4_of(a) is .Some(ip) { if reachable(p, ip) && !found.contains(ip) && found.len() < 8u64 { found.push(ip) } } }
+        }
+        none = found.is_empty()
+    }
+    for ip in found {
+        let known = names.get("$ip") ?? []
+        if !known.contains(name) { known.push(name.clone()); names.insert("$ip", known) }
+    }
+    // Only IPv4 addresses are given; a name that has one has no other kind.
+    let count: u8 = if kind == 1u64 { found.len().to_u8() } else { 0u8 }
+    let out: Vec<u8> = [asked[0], asked[1], 129u8, if none { 131u8 } else { 128u8 }, 0u8, 1u8, 0u8, count, 0u8, 0u8, 0u8, 0u8]
+    out.push_bytes(asked[12u64..end])
+    if count == 0u8 { return out }
+    for ip in found {
+        for b in [192u8, 12u8, 0u8, 1u8, 0u8, 1u8, 0u8, 0u8, 0u8, 30u8, 0u8, 4u8] { out.push(b) }
+        for shift in [24u32, 16u32, 8u32, 0u32] { out.push(((ip >> shift) & 255u32).to_u8()) }
+    }
+    out
+}
+
+/// A connection made by the routes, to an address: it is allowed if the address
+/// is, or one of the names that were looked up for it.
+priv fn routed(dir: str, me: str, ip: u32, port: u16, names: std.Map<str, Vec<str>>) -> (i32, str) needs { Out } {
+    let p = policy_in(dir)
+    let host = std.sys.Ipv4Addr.text(std.sys.Ipv4Addr.from_bits(ip))
+    for n in names.get("$ip") ?? [] {
+        if !may_go(p, n, ip) { continue }
+        host = n.clone()
+        if port == 443u16 && !rule_name(p, n).is_empty() { return opened(dir, me, p, n, "") }
+    }
+    dial_at(dir, p, host, ip, port)
+}
+
+/// A socket for datagrams to one address, or -1. For pings it is the kind a
+/// program needs no rights for.
+priv fn datagrams_to(ping: bool, ip: u32, port: u16) -> i32 needs { std.os.Libc, std.sys.Net } {
+    // AF_INET, SOCK_DGRAM, then IPPROTO_ICMP or IPPROTO_UDP.
+    let made = try std.os.Libc.socket(2i32, 2i32, if ping { 1i32 } else { 17i32 })
+    let .Ok(raw) = made else { return -1i32 }
+    let fd: std.os.Fd = std.os.from_raw(raw)
+    let joined = try std.os.connect_fd(fd, std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(ip), port))
+    let held = std.os.into_raw(move fd)
+    if joined is .Err(_) { close_raw(held); return -1i32 }
+    held
+}
+
+/// A datagram or a ping from the machine. What the rules do not allow is
+/// dropped without a word, as vibemon's filter drops it: they are by address
+/// here, as a datagram names none.
+priv fn send_loose(dir: str, mut loose: Vec<Loose>, ping: bool, id: u64, body: [u8]) needs { Out } {
+    let head: u64 = if ping { 4u64 } else { 6u64 }
+    if body.len() < head { return }
+    let ip = (body[0].to_u32() << 24u32) | (body[1].to_u32() << 16u32) | (body[2].to_u32() << 8u32) | body[3].to_u32()
+    let port = if ping { 0u16 } else { (body[4].to_u16() << 8u16) | body[5].to_u16() }
+    if !may_go(policy_in(dir), "", ip) { return }
+    let now = std.sys.Clock.wall().ns
+    let at = loose.len()
+    for i in 0..loose.len() { if loose[i].id == id { at = i } }
+    if at == loose.len() {
+        loose.push(Loose { id, fd: datagrams_to(ping, ip, port), ip, port, used_ns: now })
+    } else if loose[at].ip != ip || loose[at].port != port || loose[at].fd < 0i32 {
+        close_raw(loose[at].fd)
+        loose[at] = Loose { id, fd: datagrams_to(ping, ip, port), ip, port, used_ns: now }
+    }
+    loose[at].used_ns = now
+    if loose[at].fd >= 0i32 { let _ = send_raw(loose[at].fd, body[head..body.len()]) }
+}
+
+/// Runs beside a machine with network rules until the machine stops.
+pub fn egress(name: str, me: str) needs { Out } fails { Refused, std.sys.IoError } {
+    let dir = named(machines(), name)?
+    // Not `reach`: a machine that was paused meanwhile stays paused.
+    let line = call(keeper_socket(dir)) ?? return
+    // Quiet: it is not someone waiting for a command, nor use of the machine.
+    let o = Order { words: ["\x01egress"], folder: "/", user: "root", quiet: true }
+    let _ = send(line, RUN, order_bytes(o).view_of())
+    let cmd = Running { line, box: Inbox {} }
+    defer { leave(cmd.line) }
+    // The sandbox's CA is in place before the first program asks for it.
+    if !policy_in(dir).rules.is_empty() {
+        let warm: Option<Option<i32>> = try mitm(dir, me)
+        if warm is .Some(.Some(fd)) { close_raw(fd) }
+    }
+    let came = std.bytes.Bytes.new()
+    // What the machine is still to get.
+    let back = std.bytes.Bytes.new()
+    let ways: Vec<Way> = []
+    let loose: Vec<Loose> = []
+    // The names that were looked up, by address.
+    let names: std.Map<str, Vec<str>> = std.Map.new()
+    while !cmd.over {
+        while next_piece(mut cmd)? is .Some(f) { if f.kind == OUT { came.push_bytes(f.body.view_of()) } }
+        while came.len() >= 5u64 {
+            let h = came.view_of()
+            let id = h[1].to_u64() | (h[2].to_u64() << 8)
+            let n = h[3].to_u64() | (h[4].to_u64() << 8)
+            if came.len() < 5u64 + n { break }
+            if h[0] == 117u8 || h[0] == 105u8 { send_loose(dir, mut loose, h[0] == 105u8, id, came.view_of()[5u64..5u64 + n]) }
+            else { heard(dir, me, mut ways, mut back, mut names, h[0], id, came.view_of()[5u64..5u64 + n]) }
+            came.consume(5u64 + n)
+        }
+        while !back.is_empty() && cmd.ahead < AHEAD - 65_536 {
+            let n = std.num.min(back.len(), 32_768u64)
+            let _ = give_input(mut cmd, back.view_of()[0u64..n])
+            back.consume(n)
+        }
+        let kept: Vec<Way> = []
+        for w in ways { if !w.over { kept.push(w.clone()) } else { close_raw(w.out) } }
+        ways = kept
+        // Nothing is read from outside while the machine does not keep up.
+        let read_out = back.len() < 1_048_576u64
+        let fds: Vec<i32> = [cmd.line]
+        let wants: Vec<u8> = [TO_READ]
+        for w in ways { fds.push(w.out); wants.push(if read_out { TO_READ } else { 0u8 }) }
+        let still = std.sys.Clock.wall().ns - LOOSE_NS
+        let live: Vec<Loose> = []
+        for l in loose { if l.used_ns > still && l.fd >= 0i32 { live.push(l.clone()) } else { close_raw(l.fd) } }
+        loose = live
+        for l in loose { fds.push(l.fd); wants.push(if read_out { TO_READ } else { 0u8 }) }
+        let ready = wait(fds.view_of(), wants.view_of(), 1000i32)
+        if (ready[0] & TO_READ) != 0u8 && !hear(cmd.line, mut cmd.box) && cmd.box.at >= cmd.box.held.len() { break }
+        for i in 0..ways.len() {
+            if (ready[i + 1u64] & TO_READ) == 0u8 || ways[i].out < 0i32 { continue }
+            let got = recv_raw(ways[i].out)
+            if got.is_empty() {
+                back.push_bytes(piece(99u8, ways[i].id, []).view_of())
+                ways[i].over = true
+            } else { back.push_bytes(piece(100u8, ways[i].id, got.view_of()).view_of()) }
+        }
+        let first_loose = fds.len() - loose.len()
+        for i in 0..loose.len() {
+            if (ready[first_loose + i] & TO_READ) == 0u8 { continue }
+            let got = recv_raw(loose[i].fd)
+            // A refusal, such as a port nobody has, ends it.
+            if got.is_empty() { close_raw(loose[i].fd); loose[i].fd = -1i32; continue }
+            loose[i].used_ns = std.sys.Clock.wall().ns
+            // A Mac hands a ping's answer over with its IP header.
+            let from: u64 = if loose[i].port == 0u16 && (got[0] >> 4u8) == 4u8 { (got[0] & 15u8).to_u64() * 4u64 } else { 0u64 }
+            back.push_bytes(piece(if loose[i].port == 0u16 { 105u8 } else { 117u8 }, loose[i].id, got.view_of()[from..got.len()]).view_of())
+        }
+    }
+    for w in ways { close_raw(w.out) }
+    for l in loose { close_raw(l.fd) }
+}
+
+/// One piece from the machine: `o` a new connection, `d` bytes, `c` its end,
+/// `t` a connection made by the routes, `q` a name lookup. `u` (UDP) and `i`
+/// (a ping) go to send_loose.
+priv fn heard(dir: str, me: str, mut ways: Vec<Way>, mut back: std.bytes.Bytes, mut names: std.Map<str, Vec<str>>, kind: u8, id: u64, body: [u8]) needs { Out } {
+    if kind == 113u8 {
+        let answer = lookup(policy_in(dir), body, mut names)
+        if !answer.is_empty() { back.push_bytes(piece(114u8, id, answer.view_of()).view_of()) }
+        return
+    }
+    if kind == 116u8 {
+        if body.len() != 6u64 || ways.len() >= WAYS { back.push_bytes(piece(99u8, id, []).view_of()); return }
+        let ip = (body[0].to_u32() << 24u32) | (body[1].to_u32() << 16u32) | (body[2].to_u32() << 8u32) | body[3].to_u32()
+        let (fd, _) = routed(dir, me, ip, (body[4].to_u16() << 8u16) | body[5].to_u16(), names)
+        if fd < 0i32 { back.push_bytes(piece(99u8, id, []).view_of()) } else { ways.push(Way { id, out: fd }) }
+        return
+    }
+    if kind == 111u8 {
+        if ways.len() < WAYS { ways.push(Way { id }) }
+        return
+    }
+    for i in 0..ways.len() {
+        if ways[i].id != id || ways[i].over { continue }
+        if kind == 99u8 { ways[i].over = true; return }
+        if ways[i].out >= 0i32 {
+            if !send_raw(ways[i].out, body) { back.push_bytes(piece(99u8, id, []).view_of()); ways[i].over = true }
+            return
+        }
+        ways[i].asked.push_bytes(body)
+        let step = begin_way(dir, me, ways[i].asked.view_of())
+        if step.waiting {
+            if ways[i].asked.len() > MOST_ASKED { back.push_bytes(piece(99u8, id, []).view_of()); ways[i].over = true }
+            return
+        }
+        ways[i].asked = []
+        let at: u64 = 0
+        while at < step.back.len() {
+            let n = std.num.min(step.back.len() - at, 32_768u64)
+            back.push_bytes(piece(100u8, id, step.back.view_of()[at..at + n]).view_of())
+            at += n
+        }
+        if step.on < 0i32 || (!step.ahead.is_empty() && !send_raw(step.on, step.ahead.view_of())) {
+            close_raw(step.on)
+            back.push_bytes(piece(99u8, id, []).view_of())
+            ways[i].over = true
+            return
+        }
+        ways[i].out = step.on
+        return
+    }
+}

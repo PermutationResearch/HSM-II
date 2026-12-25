@@ -1,0 +1,170 @@
+/// `vmm KERNEL`: boots an arm64 Image in a machine of one processor and prints
+/// what it writes to its serial port, until it asks to be switched off.
+namespace vmm
+
+priv extern service Hypervisor {
+    fn vm_create(config: u64) -> i32 = "hv_vm_create"
+    fn vm_map(host: u64, guest: u64, size: u64, flags: u64) -> i32 = "hv_vm_map"
+    fn gic_size(mut size: u64) -> i32 = "hv_gic_get_distributor_size"
+    fn redist_size(mut size: u64) -> i32 = "hv_gic_get_redistributor_region_size"
+    fn gic_config() -> u64 = "hv_gic_config_create"
+    fn gic_distributor(config: u64, at: u64) -> i32 = "hv_gic_config_set_distributor_base"
+    fn gic_redistributor(config: u64, at: u64) -> i32 = "hv_gic_config_set_redistributor_base"
+    fn gic_create(config: u64) -> i32 = "hv_gic_create"
+    fn vcpu_create(mut vcpu: u64, mut exit: u64, config: u64) -> i32 = "hv_vcpu_create"
+    fn set_reg(vcpu: u64, register: u32, value: u64) -> i32 = "hv_vcpu_set_reg"
+    fn get_reg(vcpu: u64, register: u32, mut value: u64) -> i32 = "hv_vcpu_get_reg"
+    fn set_system(vcpu: u64, register: u16, value: u64) -> i32 = "hv_vcpu_set_sys_reg"
+    fn mask_timer(vcpu: u64, masked: bool) -> i32 = "hv_vcpu_set_vtimer_mask"
+    fn run(vcpu: u64) -> i32 = "hv_vcpu_run"
+}
+
+/// Memory outside the program's own, see shim.c.
+priv extern service GuestMemory {
+    fn memory(size: u64) -> u64 = "vmm_memory"
+    fn put(to: u64, from: [u8]) = "vmm_put"
+    fn take(from: u64, mut to: [u8]) = "vmm_take"
+}
+
+priv const PC: u32 = 31u32
+priv const CPSR: u32 = 34u32
+priv const MPIDR: u16 = 0xc005u16
+priv const MEMORY: u64 = 0x2000_0000
+priv const CMDLINE: str = "console=ttyS0 earlycon=uart8250,mmio,0x9000000 reboot=t panic=-1"
+
+priv struct Failed { why: str }
+
+priv fn checked(code: i32, what: str) fails { Failed } {
+    if code != 0i32 { fail Failed { why: "$what failed with ${code.to_i64()}" } }
+}
+
+priv fn little(bytes: [u8]) -> u64 {
+    let v = 0u64
+    for i in 0..bytes.len() { v = v | (bytes[i].to_u64() << (8u32 * i.to_u32())) }
+    v
+}
+
+priv fn peek(at: u64) -> u64 needs { GuestMemory } {
+    let bytes: Vec<u8> = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+    GuestMemory.take(at, mut bytes.view_of_mut())
+    little(bytes.view_of())
+}
+
+priv fn read_register(vcpu: u64, register: u32) -> u64 needs { Hypervisor } fails { Failed } {
+    if register == 31u32 { return 0u64 }
+    let value = 0u64
+    checked(Hypervisor.get_reg(vcpu, register, mut value), "reading a register")?
+    value
+}
+
+priv fn write_register(vcpu: u64, register: u32, value: u64) needs { Hypervisor } fails { Failed } {
+    if register == 31u32 { return }
+    checked(Hypervisor.set_reg(vcpu, register, value), "setting a register")?
+}
+
+priv fn skip(vcpu: u64) needs { Hypervisor } fails { Failed } {
+    let pc = 0u64
+    checked(Hypervisor.get_reg(vcpu, PC, mut pc), "reading the program counter")?
+    checked(Hypervisor.set_reg(vcpu, PC, pc + 4u64), "advancing")?
+}
+
+priv fn boot(kernel: [u8]) needs { Hypervisor, GuestMemory, std.sys.Stdio, std.sys.Clock } fails { Failed } {
+    if kernel.len() < 64u64 || little(kernel[56..60]) != 0x644d_5241u64 { fail Failed { why: "the kernel is not an arm64 Image" } }
+    checked(Hypervisor.vm_create(0u64), "creating the machine (is the program signed with com.apple.security.hypervisor?)")?
+    let host = GuestMemory.memory(MEMORY)
+    if host == 0u64 { fail Failed { why: "no memory for the machine" } }
+    checked(Hypervisor.vm_map(host, DRAM_BASE, MEMORY, 7u64), "mapping memory")?
+
+    let dist = 0u64
+    let redist = 0u64
+    checked(Hypervisor.gic_size(mut dist), "asking the distributor's size")?
+    checked(Hypervisor.redist_size(mut redist), "asking the redistributor's size")?
+    let config = Hypervisor.gic_config()
+    checked(Hypervisor.gic_distributor(config, DIST_BASE), "placing the distributor")?
+    checked(Hypervisor.gic_redistributor(config, REDIST_BASE), "placing the redistributor")?
+    checked(Hypervisor.gic_create(config), "creating the interrupt controller (needs macOS 15)")?
+
+    let tree = device_tree(Board { memory: MEMORY, cmdline: CMDLINE, dist_size: dist, redist_size: 0x2_0000u64 })
+    let tree_at = DRAM_BASE + MEMORY - TREE_ROOM
+    if DRAM_BASE + KERNEL_OFFSET + kernel.len() > tree_at { fail Failed { why: "the kernel does not fit" } }
+    GuestMemory.put(host + KERNEL_OFFSET, kernel)
+    GuestMemory.put(host + (tree_at - DRAM_BASE), tree.view_of())
+
+    let vcpu = 0u64
+    let exit = 0u64
+    checked(Hypervisor.vcpu_create(mut vcpu, mut exit, 0u64), "creating the processor")?
+    checked(Hypervisor.set_system(vcpu, MPIDR, 0u64), "naming the processor")?
+    // The boot protocol: EL1 with interrupts off, the tree's address in x0.
+    // Set directly: 31, the program counter here, is the zero register in an instruction.
+    checked(Hypervisor.set_reg(vcpu, CPSR, 0x3c5u64), "setting the state")?
+    checked(Hypervisor.set_reg(vcpu, PC, DRAM_BASE + KERNEL_OFFSET), "setting the program counter")?
+    write_register(vcpu, 0u32, tree_at)?
+    for r in 1u32..4u32 { write_register(vcpu, r, 0u64)? }
+
+    let latch = false
+    let line: Vec<u8> = []
+    while true {
+        checked(Hypervisor.mask_timer(vcpu, false), "arming the timer")?
+        checked(Hypervisor.run(vcpu), "running the processor")?
+        // hv_vcpu_exit_t: a 32-bit reason, then syndrome, virtual and physical address.
+        let reason = peek(exit) & 0xffff_ffffu64
+        if reason == 0u64 { continue }
+        if reason == 2u64 {
+            checked(Hypervisor.mask_timer(vcpu, true), "holding the timer")?
+            continue
+        }
+        if reason != 1u64 { fail Failed { why: "the processor left for an unknown reason" } }
+        let syndrome = peek(exit + 8u64)
+        let address = peek(exit + 24u64)
+        match decode(syndrome) {
+            .Access { write, size: _, register } => {
+                if address < UART_BASE || address >= UART_BASE + UART_SIZE { fail Failed { why: "nothing is at address $address" } }
+                if write {
+                    if serial_write(mut latch, address - UART_BASE, read_register(vcpu, register)?) is .Some(b) {
+                        line.push(b)
+                        if b == 10u8 {
+                            let _ = try std.sys.Stdio.write_out(line.view_of())
+                            line = []
+                        }
+                    }
+                } else {
+                    write_register(vcpu, register, serial_read(address - UART_BASE))?
+                }
+                skip(vcpu)?
+            },
+            .Call { advance } => {
+                match psci(read_register(vcpu, 0u32)?) {
+                    .Stop => return,
+                    .Answer(v) => write_register(vcpu, 0u32, v)?,
+                }
+                if advance { skip(vcpu)? }
+            },
+            .Lock { read, register } => {
+                if read { write_register(vcpu, register, 0u64)? }
+                skip(vcpu)?
+            },
+            // The processor waits for an interrupt: let time pass.
+            .Idle => std.sys.Clock.sleep(std.time.Duration { ns: 500_000 }),
+            .Unknown => {
+                let pc = 0u64
+                let link = 0u64
+                checked(Hypervisor.get_reg(vcpu, PC, mut pc), "pc")?
+                checked(Hypervisor.get_reg(vcpu, 30u32, mut link), "lr")?
+                fail Failed { why: "the processor did something that is not handled, syndrome 0x${std.text.fmt_hex_u64_upper(syndrome, 1)}, at 0x${std.text.fmt_hex_u64_upper(pc, 1)}, called from 0x${std.text.fmt_hex_u64_upper(link, 1)}, address 0x${std.text.fmt_hex_u64_upper(peek(exit + 16u64), 1)} / 0x${std.text.fmt_hex_u64_upper(address, 1)}" }
+            },
+        }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { Hypervisor, GuestMemory } {
+        let path = std.os.args().get(0u64) ?? ""
+        let kernel = try std.sys.Fs.read(path)
+        match kernel {
+            .Err(_) => { std.sys.Stdio.eprintln("vmm: usage: vmm KERNEL (an uncompressed arm64 Image)"); 2u8 },
+            .Ok(bytes) => try { boot(bytes.view_of())?; 0u8 } catch {
+                Failed { why } => { std.sys.Stdio.eprintln("vmm: $why"); 1u8 },
+            },
+        }
+    }
+}

@@ -4,10 +4,13 @@
 #import <Virtualization/Virtualization.h>
 #include <poll.h>
 #include <sys/clonefile.h>
+#include <arpa/inet.h>
+#include <ifaddrs.h>
 #include <vmnet/vmnet.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #include "guest.inc"
+#include "jail_limits.h"
 
 enum { DONE, REFUSED };
 
@@ -36,20 +39,42 @@ bool mv_clone(const uint8_t *from, size_t from_n, const uint8_t *to, size_t to_n
   return !clonefile(a, b, 0);
 }
 
+// Is an address of this Mac in this range of 256?
+static BOOL ours(uint32_t range) {
+  struct ifaddrs *all, *i;
+  if (getifaddrs(&all)) return NO;
+  BOOL found = NO;
+  for (i = all; i; i = i->ifa_next)
+    if (i->ifa_addr && i->ifa_addr->sa_family == AF_INET) found |= (ntohl(((struct sockaddr_in *)i->ifa_addr)->sin_addr.s_addr) & 0xffffff00) == range;
+  freeifaddrs(all);
+  return found;
+}
+
 // A network for this machine alone, behind the Mac's address. Copies of a machine
 // have the same hardware address, so they could not share one; and machines do
 // not see each other. Before macOS 26 there is only the shared one.
+// We choose the range, one of 10.213.x: ranges that macOS chooses ran out after
+// many machines and came back only with a restart.
 static VZNetworkDeviceAttachment *own_network(void) {
   if (@available(macOS 26.0, *)) {
-    vmnet_return_t status = VMNET_SUCCESS;
-    vmnet_network_configuration_ref how = vmnet_network_configuration_create(VMNET_SHARED_MODE, &status);
-    if (!how) return nil;
-    vmnet_network_ref network = vmnet_network_create(how, &status);
-    CFRelease(how);
-    if (!network) return nil;
-    VZNetworkDeviceAttachment *made = [[VZVmnetNetworkDeviceAttachment alloc] initWithNetwork:network];
-    CFRelease(network);
-    return made;
+    uint32_t first = arc4random_uniform(256);
+    for (uint32_t k = 0; k < 256; k++) {
+      uint32_t range = 0x0ad50000 | ((first + k) & 255) << 8;
+      if (ours(range)) continue;
+      // It is called the subnet address, but macOS takes it as the gateway: .1.
+      struct in_addr at = {htonl(range | 1)}, mask = {htonl(0xffffff00)};
+      vmnet_return_t status = VMNET_SUCCESS;
+      vmnet_network_configuration_ref how = vmnet_network_configuration_create(VMNET_SHARED_MODE, &status);
+      if (!how) return nil;
+      vmnet_network_ref network = NULL;
+      if (vmnet_network_configuration_set_ipv4_subnet(how, &at, &mask) == VMNET_SUCCESS) network = vmnet_network_create(how, &status);
+      CFRelease(how);
+      if (!network) continue; // Another machine has this range.
+      VZNetworkDeviceAttachment *made = [[VZVmnetNetworkDeviceAttachment alloc] initWithNetwork:network];
+      CFRelease(network);
+      return made;
+    }
+    return nil;
   }
   return [[VZNATNetworkDeviceAttachment alloc] init];
 }
@@ -104,13 +129,38 @@ static NSArray *folders(const uint8_t *shares, size_t n) {
   return all;
 }
 
+// The one folder for the volumes given to a running machine; nil for a machine
+// made without it. It holds only the volumes named: for each "r" or "w", its
+// name, a zero byte, its folder and a zero byte.
+static VZMultipleDirectoryShare *granted;
+
+static void on_queue_set_volumes(VZVirtualMachine *m, VZDirectoryShare *share) {
+  for (VZDirectorySharingDevice *d in m.directorySharingDevices)
+    if ([d isKindOfClass:[VZVirtioFileSystemDevice class]] && [((VZVirtioFileSystemDevice *)d).tag isEqualToString:@"volumes"])
+      ((VZVirtioFileSystemDevice *)d).share = share;
+}
+
+void mv_volumes(const uint8_t *list, size_t n) {
+  @autoreleasepool {
+    NSMutableDictionary *all = [NSMutableDictionary new];
+    for (size_t at = 0; at < n; ) {
+      const char *p = (const char *)list + at + 1;
+      size_t name = strnlen(p, n - at - 1), folder = strnlen(p + name + 1, n - at - name - 2);
+      all[text((const uint8_t *)p, name)] = [[VZSharedDirectory alloc] initWithURL:file((const uint8_t *)p + name + 1, folder) readOnly:list[at] != 'w'];
+      at += name + folder + 3;
+    }
+    granted = [[VZMultipleDirectoryShare alloc] initWithDirectories:all];
+    if (vm) dispatch_sync(queue, ^{ on_queue_set_volumes(vm, granted); });
+  }
+}
+
 // Starts a machine, from `state` if there is one. `mark` tells saved machines
 // apart: it is filled for a new one and must be the same for a saved one.
 // `line` receives our end of its line to the guest.
 int mv_start(const uint8_t *kernel, size_t kernel_n, const uint8_t *initrd, size_t initrd_n, const uint8_t *shares, size_t shares_n,
              const uint8_t *disk, size_t disk_n, bool own_disk, const uint8_t *mac, size_t mac_n, uint32_t cpus, uint64_t memory_mib,
              const uint8_t *state, size_t state_n, uint8_t *mark, size_t mark_cap, uint64_t *mark_n,
-             uint8_t *log, size_t log_cap, uint64_t *log_n, int32_t *line) {
+             uint8_t *log, size_t log_cap, uint64_t *log_n, int32_t *line, bool balloon) {
   @autoreleasepool {
     NSError *e = nil;
     int ends[2];
@@ -121,25 +171,58 @@ int mv_start(const uint8_t *kernel, size_t kernel_n, const uint8_t *initrd, size
     NSFileHandle *guest_end = [[NSFileHandle alloc] initWithFileDescriptor:ends[1] closeOnDealloc:YES];
 
     VZVirtualMachineConfiguration *c = [[VZVirtualMachineConfiguration alloc] init];
-    VZLinuxBootLoader *boot = [[VZLinuxBootLoader alloc] initWithKernelURL:file(kernel, kernel_n)];
-    boot.initialRamdiskURL = file(initrd, initrd_n);
-    boot.commandLine = @"console=hvc0 quiet panic=-1 rdinit=/init";
-    c.bootLoader = boot;
+    if (kernel_n) {
+      VZLinuxBootLoader *boot = [[VZLinuxBootLoader alloc] initWithKernelURL:file(kernel, kernel_n)];
+      boot.initialRamdiskURL = file(initrd, initrd_n);
+      // The guest makes a compressed swap beside the balloon, if its kernel can.
+      boot.commandLine = balloon ? @"console=hvc0 quiet panic=-1 rdinit=/init microvm.zram=1" : @"console=hvc0 quiet panic=-1 rdinit=/init";
+      c.bootLoader = boot;
+    } else {
+      // The firmware starts the disk's own system; `initrd` is where it keeps its
+      // settings.
+      NSURL *at = file(initrd, initrd_n);
+      VZEFIVariableStore *store = [[NSFileManager defaultManager] fileExistsAtPath:at.path]
+                                      ? [[VZEFIVariableStore alloc] initWithURL:at]
+                                      : [[VZEFIVariableStore alloc] initCreatingVariableStoreAtURL:at options:0 error:&e];
+      if (!store) return refuse(e, log, log_cap, log_n);
+      VZEFIBootLoader *boot = [[VZEFIBootLoader alloc] init];
+      boot.variableStore = store;
+      c.bootLoader = boot;
+    }
     c.CPUCount = cpus;
     c.memorySize = memory_mib << 20;
     c.entropyDevices = @[ [[VZVirtioEntropyDeviceConfiguration alloc] init] ];
     c.serialPorts = @[ port(nil, [NSFileHandle fileHandleForWritingAtPath:@"/dev/null"]), port(guest_end, guest_end) ];
-    c.directorySharingDevices = folders(shares, shares_n);
+    // Only when asked for, as a saved machine goes on with the same devices.
+    if (balloon) c.memoryBalloonDevices = @[ [[VZVirtioTraditionalMemoryBalloonDeviceConfiguration alloc] init] ];
+    NSArray *devices = folders(shares, shares_n);
+    if (granted) {
+      VZVirtioFileSystemDeviceConfiguration *slot = [[VZVirtioFileSystemDeviceConfiguration alloc] initWithTag:@"volumes"];
+      slot.share = granted;
+      devices = [devices arrayByAddingObject:slot];
+    }
+    c.directorySharingDevices = devices;
     if (disk_n) {
-      VZDiskImageStorageDeviceAttachment *image = [[VZDiskImageStorageDeviceAttachment alloc] initWithURL:file(disk, disk_n)
-                                                                                      readOnly:!own_disk
-                                                                                   cachingMode:VZDiskImageCachingModeAutomatic
-                                                                           // Emptying the cache of the drive itself each time makes a
-                                                                           // machine many times slower, and only a power cut needs it.
-                                                                           synchronizationMode:VZDiskImageSynchronizationModeFsync
-                                                                                         error:&e];
-      if (!image) return refuse(e, log, log_cap, log_n);
-      c.storageDevices = @[ [[VZVirtioBlockDeviceConfiguration alloc] initWithAttachment:image] ];
+      VZStorageDeviceAttachment *held = nil;
+      // A disk that is partly in the object store is served over the network
+      // block device protocol, by a program beside this one.
+      if (disk_n > 9 && !memcmp(disk, "nbd+unix:", 9)) {
+        if (@available(macOS 14.0, *)) {
+          held = [[VZNetworkBlockDeviceStorageDeviceAttachment alloc] initWithURL:[NSURL URLWithString:text(disk, disk_n)] error:&e];
+        } else {
+          return refuse([NSError errorWithDomain:@"microvm" code:1 userInfo:@{NSLocalizedDescriptionKey : @"A lazy disk needs macOS 14 or later; resume without --lazy."}], log, log_cap, log_n);
+        }
+      } else {
+        held = [[VZDiskImageStorageDeviceAttachment alloc] initWithURL:file(disk, disk_n)
+                                                              readOnly:!own_disk
+                                                           cachingMode:VZDiskImageCachingModeAutomatic
+                                                   // Emptying the cache of the drive itself each time makes a
+                                                   // machine many times slower, and only a power cut needs it.
+                                                   synchronizationMode:VZDiskImageSynchronizationModeFsync
+                                                                 error:&e];
+      }
+      if (!held) return refuse(e, log, log_cap, log_n);
+      c.storageDevices = @[ [[VZVirtioBlockDeviceConfiguration alloc] initWithAttachment:held] ];
     }
     if (mac_n) {
       VZVirtioNetworkDeviceConfiguration *net = [[VZVirtioNetworkDeviceConfiguration alloc] init];
@@ -175,6 +258,17 @@ int mv_start(const uint8_t *kernel, size_t kernel_n, const uint8_t *initrd, size
     if (e) return refuse(e, log, log_cap, log_n);
     *line = ends[0];
     return DONE;
+  }
+}
+
+// How much of its memory the machine may have now; the guest gives up the rest.
+void mv_balloon(uint64_t mib) {
+  @autoreleasepool {
+    dispatch_sync(queue, ^{
+      for (VZMemoryBalloonDevice *d in vm.memoryBalloonDevices)
+        if ([d isKindOfClass:[VZVirtioTraditionalMemoryBalloonDevice class]])
+          ((VZVirtioTraditionalMemoryBalloonDevice *)d).targetVirtualMachineMemorySize = mib << 20;
+    });
   }
 }
 

@@ -19,24 +19,69 @@ priv fn shared(dir: str) -> str needs { std.sys.Fs, std.sys.Env } fails { Refuse
     folder
 }
 
-priv fn guest_kernel() -> str needs { std.sys.Fs, std.sys.Env } fails { Refused } {
-    let kernel = std.sys.Env.var("MICROVM_KERNEL") ?? std.path.join(std.sys.Env.var("HOME") ?? "", ".local/share/microvm/kernel")
-    if !(std.sys.Fs.exists(kernel) ?? false) { fail Refused { why: "no guest kernel at $kernel" } }
-    full(kernel)?
+priv fn guest_kernel() -> str needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
+    full(kernel_for_start()?)?
+}
+
+/// How the machine is made, as the guest program is told: the user; "disk",
+/// "own" or ""; "net" or ""; then the places of the folders.
+priv fn guest_setup(k: Kind) -> Vec<u8> needs { Machine } {
+    let list: Vec<u8> = []
+    // A system that a firmware starts has mounted its disk itself.
+    let disk = if k.uefi { "" } else if k.own_disk { "own" } else if k.disk.is_empty() { "" } else { "disk" }
+    let all: Vec<str> = ["${Machine.user()}", disk, if k.mac.is_empty() { "" } else { "net" }]
+    for s in k.shares { all.push(s.at.clone()) }
+    for w in all { add(mut list, std.bytes.of_str(w)); list.push(0) }
+    list
 }
 
 /// The guest program and how the machine is made.
-priv fn guest_archive(k: Kind) -> Vec<u8> needs { Machine } {
-    let guest = zeros(4 << 20)
-    let size = Machine.guest(mut guest)
-    let list: Vec<u8> = []
-    let all: Vec<str> = ["${Machine.user()}", if k.own_disk { "own" } else if k.disk.is_empty() { "" } else { "disk" }, if k.mac.is_empty() { "" } else { "net" }]
-    for s in k.shares { all.push(s.at.clone()) }
-    for w in all { add(mut list, std.bytes.of_str(w)); list.push(0) }
+priv fn guest_archive(k: Kind) -> Vec<u8> needs { Machine, std.sys.Env, std.sys.Fs } fails { Refused } {
+    let guest = guest_program()?
+    let list = guest_setup(k)
     let archive = Archive {}
-    archive.file("init", 448, guest[0..size])
+    archive.file("init", 448, guest.view_of())
     archive.file("setup", 384, list)
     archive.finish()
+}
+
+/// The program that new machines start with: ours, or the one MICROVM_AGENT
+/// names (vibemon's --agent), which has to speak as ours does.
+pub fn guest_program() -> Vec<u8> needs { Machine, std.sys.Env, std.sys.Fs } fails { Refused } {
+    let guest = zeros(4 << 20)
+    let size = Machine.guest(mut guest)
+    let ours: Vec<u8> = []
+    ours.push_bytes(guest[0..size])
+    let at = env_of("AGENT") ?? ""
+    if at.is_empty() { return ours }
+    let read = try std.sys.Fs.read(at)
+    let .Ok(theirs) = move read else { fail Refused { why: "the agent $at cannot be read" } }
+    if !runs_alone(theirs.view_of(), ours.view_of()) { fail Refused { why: "the agent $at is not a static Linux program for this processor" } }
+    theirs
+}
+
+/// Whether `program` is an ELF file for the processor that `like` is for, with
+/// no dynamic loader to ask for. Where `like` is no ELF file, only the magic
+/// number is looked at.
+priv fn runs_alone(program: [u8], like: [u8]) -> bool {
+    if program.len() < 64u64 || program[0] != 127u8 || program[1] != 69u8 || program[2] != 76u8 || program[3] != 70u8 || program[4] != 2u8 { return false }
+    if like.len() > 19u64 && like[0] == 127u8 && (program[18] != like[18] || program[19] != like[19]) { return false }
+    let at = little_endian(program, 32u64, 8u64)
+    let each = little_endian(program, 54u64, 2u64)
+    for i in 0..little_endian(program, 56u64, 2u64) {
+        let p = at + i * each
+        if p + 4u64 > program.len() { return false }
+        // PT_INTERP
+        if little_endian(program, p, 4u64) == 3u64 { return false }
+    }
+    true
+}
+
+priv fn little_endian(b: [u8], at: u64, n: u64) -> u64 {
+    let out = 0u64
+    let i = n
+    while i > 0u64 { i -= 1u64; out = out * 256u64 + b[at + i].to_u64() }
+    out
 }
 
 /// FOLDER:PLACE or FOLDER:PLACE:rw
@@ -62,8 +107,14 @@ priv struct Wish {
     memory: u64 = 512u64
     from: Option<str> = .None
     volume: Vec<str> = []
+    /// Buckets of an object store to mount.
+    bucket: Vec<str> = []
+    /// Mounts that a request of the API has made ready.
+    mounts: Vec<RemoteMount> = []
     /// No folder of the Mac at /work.
     bare: bool = false
+    mem_target: u64 = 0u64
+    uefi: bool = false
 }
 
 priv fn kind_of(w: Wish, me: str) -> Kind needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
@@ -73,7 +124,14 @@ priv fn kind_of(w: Wish, me: str) -> Kind needs { Stay, std.sys.Tty } fails { Re
         s.folder = shared(s.folder)?
         more.push(s)
     }
-    for v in w.volume { more.push(volume_share(v)?) }
+    let remote: Vec<RemoteMount> = []
+    for v in w.volume {
+        let share = volume_share(v)?
+        if volume_mount(share) is .Some(m) { remote.push(m) } else { more.push(share) }
+    }
+    for b in w.bucket { remote.push(bucket_mount(b)?) }
+    for m in w.mounts { remote.push(m.clone()) }
+    if w.mem_target > 0u64 && (w.mem_target < 64u64 || w.mem_target >= w.memory) { fail Refused { why: "--mem-target is at least 64 and less than --memory" } }
     if more.len() > 15 { fail Refused { why: "a machine can have 16 folders" } }
     let .Some(snapshot) = w.from else {
         if w.own_disk && w.disk is .None { fail Refused { why: "--own-disk needs --disk" } }
@@ -82,23 +140,36 @@ priv fn kind_of(w: Wish, me: str) -> Kind needs { Stay, std.sys.Tty } fails { Re
         for s in more { shares.push(s.clone()) }
         let k = Kind {
             shares,
+            remote,
+            volume_slot: true,
             disk: match w.disk { .Some(d) => full(d)?, .None => "" },
             own_disk: w.own_disk,
             mac: if w.net { new_mac()? } else { "" },
             cpus: w.cpus,
             memory: w.memory,
-            kernel: guest_kernel()?,
+            mem_target: w.mem_target,
+            kernel: if w.uefi { "" } else { guest_kernel()? },
+            uefi: w.uefi,
         }
         if w.image is .Some(i) {
             if w.disk is .Some(_) { fail Refused { why: "an image is a disk; leave out --disk" } }
-            from_image(image_named(i, 8, me)?, mut k)?
+            from_image(image_named(i, 8, me, "")?, mut k)?
+        }
+        if k.uefi {
+            if k.disk.is_empty() { fail Refused { why: "--boot-mode uefi starts the system of a disk: give --image or --disk" } }
+            if !k.own_disk { fail Refused { why: "--boot-mode uefi needs a disk of its own: --own-disk" } }
         }
         return k
     }
     let k = copy_of(snapshot)?
+    if w.uefi && !k.uefi { fail Refused { why: "the snapshot was not made with --boot-mode uefi" } }
     if w.disk is .Some(_) || w.image is .Some(_) || w.own_disk { fail Refused { why: "a copy has the disk of its snapshot" } }
-    if !more.is_empty() { fail Refused { why: "a copy has the folders and volumes of its snapshot; only /work can be another" } }
+    if !more.is_empty() || !remote.is_empty() { fail Refused { why: "a copy has the folders and volumes of its snapshot; only /work can be another" } }
+    if w.mem_target > 0u64 { fail Refused { why: "a copy gives back memory as its snapshot did" } }
     if w.net && k.mac.is_empty() { fail Refused { why: "the snapshot was made without --net" } }
+    for i in 0..k.remote.len() {
+        if k.remote[i].volume.is_empty() && !w.rw && k.remote[i].mode == "writeback" { k.remote[i].mode = "ro" }
+    }
     // Leave to write is not copied: whoever makes the copy has to give it.
     // A volume is there to be written to.
     for i in 0..k.shares.len() { k.shares[i].rw = k.shares[i].rw && (w.rw || !k.shares[i].volume.is_empty()) }
@@ -134,21 +205,28 @@ priv fn life_of(minutes: u64, seconds: u64, at_end: str, tags: Vec<str>, volume:
 }
 
 /// Starts `count` machines that are alike: NAME, or NAME-1 and so on.
-priv fn start_some(name: str, count: u32, wish: Wish, life: Life, idle: u32, me: str) needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
-    if count < 1u32 || count > 64u32 { fail Refused { why: "--count is 1 to 64" } }
-    for i in 0..count {
-        let one = if count == 1u32 { name.clone() } else { "$name-${i + 1u32}" }
+priv fn start_some(names: Vec<str>, wish: Wish, life: Life, idle: u32, me: str) needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
+    if names.is_empty() || names.len() > 100u64 { fail Refused { why: "--count is 1 to 100" } }
+    for i in 0..names.len() {
         let why = ""
-        try { start_one(one, wish, life.clone(), idle, me)? } catch {
+        try { start_one(names[i].clone(), wish, life.clone(), idle, me)? } catch {
             Refused { why: said } => why = said.clone(),
             std.sys.IoError { kind, path } => why = "$path: ${kind.message()}",
         }
         // All or none: what was started goes again.
         if !why.is_empty() {
-            for j in 0..i { quietly_stop("$name-${j + 1u32}") }
+            for j in 0..i { quietly_stop(names[j].clone()) }
             fail Refused { why }
         }
     }
+}
+
+/// NAME for one, else NAME-1 and so on.
+priv fn numbered(name: str, count: u32) -> Vec<str> {
+    if count == 1u32 { return [name.clone()] }
+    let names: Vec<str> = []
+    for i in 0..std.num.min(count, 101u32) { names.push("$name-${i + 1u32}") }
+    names
 }
 
 priv fn start_one(name: str, wish: Wish, move life: Life, idle: u32, me: str) needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
@@ -158,9 +236,9 @@ priv fn start_one(name: str, wish: Wish, move life: Life, idle: u32, me: str) ne
 }
 
 /// Copies of a running machine as it is now, by way of a snapshot that goes again.
-priv fn fork_of(name: str, prefix: str, count: u32, rw: bool, life: Life, me: str) needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
+priv fn fork_of(name: str, names: Vec<str>, rw: bool, life: Life, me: str) needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
     let between = "fork-${std.sys.Clock.wall().ns}"
     snapshot(name, between, me)?
     defer { let _ = try { forget(between)?; true } catch { Refused { .. } => false, std.sys.IoError { .. } => false } }
-    start_some(prefix, count, Wish { from: .Some(between.clone()), rw }, life, 0u32, me)?
+    start_some(names, Wish { from: .Some(between.clone()), rw }, life, 0u32, me)?
 }

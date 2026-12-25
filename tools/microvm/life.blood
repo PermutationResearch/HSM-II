@@ -7,25 +7,39 @@ namespace microvm
 pub struct Life {
     /// When it was made, in seconds since 1970.
     pub started: i64 = 0i64
+    /// The same in milliseconds; 0 in what was written before this was kept.
+    pub started_ms: i64 = 0i64
     /// How long it may run, 0 for as long as it likes; and when that is over.
     pub seconds: u64 = 0u64
     pub ends: i64 = 0i64
+    /// When whoever owns it must have spoken again, else it is ended; 0 for never.
+    pub lease: i64 = 0i64
     /// What happens then: "kill" or "pause".
     pub at_end: str = "kill"
     /// Each as KEY=VALUE.
     pub tags: Vec<str> = []
     /// What it was made from, as the maker named it.
     pub template: str = ""
+    /// The build of the template that was the last ready one when it was made.
+    pub build: str = ""
     /// Each volume in it, as NAME:/PLACE.
     pub mounts: Vec<str> = []
     pub cpus: u32 = 0u32
     pub memory: u64 = 0u64
     /// For the server: traffic or a command wakes a paused machine.
     pub auto_resume: bool = false
+    /// The lifetime that the server was first asked for, which traffic that
+    /// wakes the machine gives it again, and when it last went on after a pause.
+    pub asked: u64 = 0u64
+    pub woke: i64 = 0i64
+    /// What `allow_internet_access` said, if it was said.
+    pub internet: Option<bool> = .None
     /// Its ports may be reached without a key.
     pub public_traffic: bool = false
     /// The Host header that its ports are to see.
     pub mask_host: str = ""
+    /// Its ports that speak TLS; their certificates are not checked.
+    pub https_ports: Vec<u64> = []
 }
 
 priv fn now_s() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000_000 }
@@ -52,6 +66,28 @@ pub fn tag_of(text: str) -> Option<(str, str)> {
 pub fn tagged(tags: Vec<str>, wanted: Vec<str>) -> bool {
     for w in wanted { if !tags.contains(w) { return false } }
     true
+}
+
+/// A new end, counted from now: of its lifetime, or else of its owner's lease.
+priv fn rearm(dir: str, seconds: u64, lifetime: bool) -> i64 needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let l = life_in(dir)
+    let until = now_s() + seconds.to_i64()
+    if lifetime { l.seconds = seconds; l.ends = until } else { l.lease = until }
+    note_life(dir, l)?
+    until
+}
+
+/// Ends a machine unless this is called for it again within `seconds`; 0 takes
+/// that away.
+pub fn set_lease(name: str, seconds: u64) needs { Stay } fails { Refused, std.sys.IoError } {
+    let dir = named(machines(), name)?
+    if !there(dir) { fail Refused { why: "there is no machine $name" } }
+    if seconds > 86_400u64 { fail Refused { why: "a lease is at most a day" } }
+    if seconds > 0u64 { let _ = rearm(dir, seconds, false)? } else {
+        let l = life_in(dir)
+        l.lease = 0i64
+        note_life(dir, l)?
+    }
 }
 
 /// Gives a running machine a new end, counted from now; 0 seconds takes the end away.

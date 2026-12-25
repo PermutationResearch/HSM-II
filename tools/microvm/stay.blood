@@ -2,7 +2,7 @@
 /// while it runs, a keeper: this program with `hold`, which owns the machine.
 namespace microvm
 
-pub bundle Stay = { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Unix, std.sys.Random, std.sys.Stdio, std.os.Libc, Machine }
+pub bundle Stay = { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Unix, std.sys.Random, std.sys.Stdio, std.sys.Dns, std.os.Libc, Machine }
 
 /// A folder of the Mac that the machine sees.
 @derive(std.Json)
@@ -19,6 +19,13 @@ pub struct Share {
 pub struct Kind {
     /// The first is the project's, at /work.
     pub shares: Vec<Share> = []
+    /// Buckets and volumes of an object store that are folders in it.
+    pub remote: Vec<RemoteMount> = []
+    /// Volumes of this host given to it while it runs. Only these are in the one
+    /// shared folder that such a machine has for them.
+    pub granted: Vec<Share> = []
+    /// It was made with that shared folder.
+    pub volume_slot: bool = false
     pub disk: str = ""
     /// The disk is the machine's own copy, and keeps what is written to it.
     pub own_disk: bool = false
@@ -28,7 +35,12 @@ pub struct Kind {
     pub mac: str = ""
     pub cpus: u32 = 2
     pub memory: u64 = 512
+    /// While it has nothing to do, its memory shrinks to what it uses and no
+    /// less than this, in MiB; 0 for never.
+    pub mem_target: u64 = 0
     pub kernel: str = ""
+    /// A firmware starts the disk's own system; `kernel` is not used.
+    pub uefi: bool = false
     /// The framework's name for this machine, in hex.
     pub mark: str = ""
     /// The snapshot it was made from.
@@ -44,6 +56,9 @@ pub struct Kind {
     pub quiet: bool = false
     /// Paused by itself after so many seconds without a command; 0 for never.
     pub idle: u32 = 0
+    /// Network rules for a machine being made; they go to a file of its own,
+    /// which may change later.
+    pub egress: str = ""
 }
 
 @derive(std.Json)
@@ -60,7 +75,7 @@ pub struct Listed {
 }
 
 priv fn home() -> str needs { std.sys.Env } {
-    std.sys.Env.var("MICROVM_HOME") ?? std.path.join(std.sys.Env.var("HOME") ?? "", ".local/share/microvm")
+    env_of("HOME") ?? std.path.join(std.sys.Env.var("HOME") ?? "", ".local/share/microvm")
 }
 priv fn machines() -> str needs { std.sys.Env } { std.path.join(home(), "machines") }
 priv fn snapshots() -> str needs { std.sys.Env } { std.path.join(home(), "snapshots") }
@@ -76,15 +91,23 @@ priv fn named(top: str, name: str) -> str fails { Refused } {
     std.path.join(top, name)
 }
 
-priv fn kind_in(dir: str) -> Option<Kind> needs { std.sys.Fs } {
+priv fn kind_in(dir: str) -> Option<Kind> needs { std.sys.Env, std.sys.Fs } {
     let read: Option<str> = try std.sys.Fs.read_text(std.path.join(dir, "about.json"))
     let .Some(text) = read else { return .None }
     let made = try std.json.decode<Kind>(text)
-    match made { .Ok(k) => .Some(k.clone()), .Err(_) => .None }
+    let .Ok(k) = made else { return .None }
+    let env: Vec<str> = []
+    for e in k.env { env.push(unsealed(e)) }
+    k.env = env
+    .Some(k.clone())
 }
 
-priv fn note(dir: str, k: Kind) needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.Fs.write_atomic(std.path.join(dir, "about.json"), std.bytes.of_str(std.json.encode(k)))?
+priv fn note(dir: str, k: Kind) needs { std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    let kept = k.clone()
+    let env: Vec<str> = []
+    for e in k.env { env.push(seal(e)?) }
+    kept.env = env
+    std.sys.Fs.write_atomic(std.path.join(dir, "about.json"), std.bytes.of_str(std.json.encode(kept)))?
 }
 
 priv fn there(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
@@ -107,9 +130,11 @@ pub fn begin_with(name: str, move k: Kind, move life: Life, me: str) needs { Sta
     if made is .Err(_) { fail Refused { why: "there is a machine $name already" } }
     let up = false
     defer { if !up { let _ = try std.sys.Fs.remove_tree(dir) } }
-    life.started = now_s()
+    life.started_ms = std.sys.Clock.wall().ns / 1_000_000i64
+    life.started = life.started_ms / 1000i64
     life.cpus = k.cpus
     life.memory = k.memory
+    if !life.template.is_empty() { life.build = build_of(life.template) }
     if life.seconds > 0u64 { life.ends = life.started + life.seconds.to_i64() }
     note_life(dir, life)?
     begin_in(dir, name, k, me)?
@@ -127,50 +152,144 @@ priv fn begin_in(dir: str, name: str, k: Kind, me: str) needs { Stay } fails { R
         let jobs = std.path.join(std.path.join(snapshots(), k.from), "jobs.json")
         if there(jobs) { std.sys.Fs.write_atomic(std.path.join(dir, "jobs.json"), std.sys.Fs.read(jobs)?)? }
     }
-    note(dir, k)?
+    let rules = k.egress.clone()
+    let kept = k.clone()
+    kept.egress = ""
+    note(dir, kept)?
+    if !rules.is_empty() { note_private(std.path.join(dir, "egress.json"), seal(rules)?)? }
+    if !k.from.is_empty() {
+        let rules = std.path.join(std.path.join(snapshots(), k.from), "egress.json")
+        if there(rules) && !there(std.path.join(dir, "egress.json")) { std.sys.Fs.write_atomic(std.path.join(dir, "egress.json"), std.sys.Fs.read(rules)?)? }
+    }
     raise(dir, name, me)?
+    let mounted = false
+    // A machine without what it was to have goes again.
+    defer { if !mounted { if call(keeper_socket(dir)) is .Some(line) { let _ = try { request(line, DROP, [])?; true } catch { Refused { .. } => false } } } }
+    mounts_up(dir, name, me)?
+    volumes_up(name, me)?
+    mounted = true
+}
+
+/// What the process that runs a machine may not do, where the Mac can hold it to
+/// that: it reads what the guest sends, so it writes only where a machine is
+/// kept and reads none of the keys of the person. The last rule that matches
+/// wins. The machine itself runs in a process of Apple's, which Apple confines.
+priv const JAIL: str = r#"(version 1)
+(allow default)
+(deny file-write*)
+(allow file-write* (subpath (param "KEPT")) (subpath "/private/tmp") (subpath "/private/var/folders") (subpath "/dev"))
+(deny file-read*
+  (subpath (string-append (param "HOME") "/.ssh"))
+  (subpath (string-append (param "HOME") "/.aws"))
+  (subpath (string-append (param "HOME") "/.gnupg"))
+  (subpath (string-append (param "HOME") "/.docker"))
+  (subpath (string-append (param "HOME") "/.config/gh"))
+  (subpath (string-append (param "HOME") "/Library/Keychains"))
+  (literal (string-append (param "HOME") "/.netrc"))
+  (literal (string-append (param "HOME") "/.git-credentials")))
+"#
+
+/// The command that keeps a machine: under `sandbox-exec` with `JAIL` on a Mac.
+priv fn keeper_command(dir: str, name: str, me: str) -> std.sys.Command needs { Stay } fails { Refused, std.sys.IoError } {
+    if !there("/usr/bin/sandbox-exec") {
+        let cmd = std.sys.command(me)
+        for w in ["hold", name.clone()] { std.sys.arg(mut cmd, w) }
+        return cmd
+    }
+    // What the machine may write to besides: its shared folders, and a disk of
+    // the person's own.
+    let also: Vec<str> = []
+    if kind_in(dir) is .Some(k) {
+        for s in k.shares { if s.rw { also.push(full(s.folder)?) } }
+        if !k.own_disk && !k.disk.is_empty() && there(k.disk) { also.push(full(k.disk)?) }
+    }
+    let rules = JAIL.clone()
+    let params: Vec<str> = ["-D", "KEPT=${full(home())?}", "-D", "HOME=${full(std.sys.Env.var("HOME") ?? "/")?}"]
+    let i: u64 = 0
+    for path in also {
+        rules = "$rules(allow file-write* (subpath (param \"W$i\")))\n"
+        params.push("-D")
+        params.push("W$i=$path")
+        i += 1u64
+    }
+    let cmd = std.sys.command("/usr/bin/sandbox-exec")
+    std.sys.arg(mut cmd, "-p")
+    std.sys.arg(mut cmd, rules.clone())
+    for w in params { std.sys.arg(mut cmd, w) }
+    for w in [me.clone(), "hold", name.clone()] { std.sys.arg(mut cmd, w) }
+    cmd
 }
 
 /// Starts the keeper of a machine and waits for it.
 priv fn raise(dir: str, name: str, me: str) needs { Stay } fails { Refused, std.sys.IoError } {
-    // A machine that goes on after its time was over gets as long again.
-    let life = life_in(dir)
-    if life.seconds > 0u64 && life.ends <= now_s() { life.ends = now_s() + life.seconds.to_i64(); note_life(dir, life)? }
+    let slot = boot_slot()?
+    defer { if move slot is .Some(held) { let _ = try std.sys.Fs.close(move held) } }
     let trouble = std.path.join(dir, "trouble")
     let _ = try std.sys.Fs.remove(trouble)
-    let cmd = std.sys.command(me)
-    for w in ["hold", name.clone()] { std.sys.arg(mut cmd, w) }
+    let cmd = keeper_command(dir, name, me)?
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true, detached: true })?
     let up = false
     let gone = false
-    let end = std.sys.Clock.wall().ns + 60_000_000_000
+    // A system that a firmware starts takes longer than our own kernel.
+    let slow = match kind_in(dir) { .Some(k) => k.uefi, .None => false }
+    let end = std.sys.Clock.wall().ns + if slow { 360_000_000_000 } else { 60_000_000_000 }
     while !up && !gone && std.sys.Clock.wall().ns < end {
-        if call(std.path.join(dir, "line")) is .Some(line) { leave(line); up = true; continue }
+        if call(keeper_socket(dir)) is .Some(line) { leave(line); up = true; continue }
         let over = try child.wait_within(10_000_000u64)
         gone = over is .Ok(.Some(_)) || over is .Err(_)
     }
     if !up {
         std.sys.IoChild.abort(move child)
         let said: Option<str> = try std.sys.Fs.read_text(trouble)
-        fail Refused { why: said ?? if gone { "the machine's keeper stopped while starting it" } else { "the machine did not start within a minute" } }
+        fail Refused { why: said ?? if gone { "the machine's keeper stopped while starting it" } else { "the machine did not start within ${if slow { "six minutes" } else { "a minute" }}" } }
     }
     match child.detach() {
         .Ok(_) => {},
         .Err(std.sys.IoDetachError { child: still, error }) => { std.sys.IoChild.abort(move still); fail Refused { why: "cannot let the keeper go: ${error.kind.message()}" } },
     }
+    if there(std.path.join(dir, "egress.json")) { alone(me, ["egress", name.clone()])? }
+}
+
+/// Held while a machine is woken or thrown away, so that only one does that at a
+/// time: two would start two keepers, and a removed folder would fail the other.
+/// The lock ends with the file, when what holds it is done or dies.
+priv fn machine_lock(dir: str) -> std.os.Fd needs { Stay } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(std.path.join(dir, "waking"), .ReadWriteCreate)?
+    let locked = try std.sys.Fs.lock(fd, .Exclusive)
+    if locked is .Err(_) { std.sys.Fs.close(move fd)?; fail std.sys.IoError { kind: .WouldBlock, path: dir.clone() } }
+    fd
 }
 
 /// A line to a machine's keeper. A paused machine goes on first.
-priv fn reach(name: str, me: str) -> i32 needs { Stay } fails { Refused, std.sys.IoError } {
+priv fn reach(name: str, me: str) -> i32 needs { Stay } fails { Refused, std.sys.IoError } { raised(name, me)?.0 }
+
+/// The line, and whether it was this call that woke the machine.
+priv fn raised(name: str, me: str) -> (i32, bool) needs { Stay } fails { Refused, std.sys.IoError } {
     let dir = named(machines(), name)?
     if !there(dir) { fail Refused { why: "there is no machine $name" } }
-    if call(std.path.join(dir, "line")) is .Some(line) { return line }
+    if call(keeper_socket(dir)) is .Some(line) { return (line, false) }
+    let held = machine_lock(dir)?
+    defer { let _ = try std.sys.Fs.close(move held) }
+    // Whoever held it before may have woken it.
+    if call(keeper_socket(dir)) is .Some(line) { return (line, false) }
     if !there(std.path.join(dir, "state")) && !there(std.path.join(dir, "cold")) { fail Refused { why: "$name has ended without being paused, such as by a restart of the Mac; throw it away with: microvm stop $name" } }
     raise(dir, name, me)?
-    call(std.path.join(dir, "line")) ?? fail Refused { why: "$name did not go on" }
+    // One that cannot be mounted again does not keep the machine from going on.
+    try { mounts_up(dir, name, me)?; volumes_up(name, me)? } catch {
+        Refused { why } => log_line(dir, "error", why),
+        std.sys.IoError { kind, path } => log_line(dir, "error", "$path: ${kind.message()}"),
+    }
+    (call(keeper_socket(dir)) ?? fail Refused { why: "$name did not go on" }, true)
 }
 
 pub fn go_on(name: str, me: str) needs { Stay } fails { Refused, std.sys.IoError } { leave(reach(name, me)?) }
+
+/// Wakes a paused machine; false when it ran, or another woke it first.
+pub fn woken(name: str, me: str) -> bool needs { Stay } fails { Refused, std.sys.IoError } {
+    let (line, mine) = raised(name, me)?
+    leave(line)
+    mine
+}
 
 /// Asks the keeper for something that is done or refused.
 priv fn request(line: i32, kind: u8, body: [u8]) needs { Stay } fails { Refused } {
@@ -188,25 +307,64 @@ priv fn request(line: i32, kind: u8, body: [u8]) needs { Stay } fails { Refused 
 
 pub fn pause(name: str) needs { Stay } fails { Refused } {
     let dir = named(machines(), name)?
-    if call(std.path.join(dir, "line")) is .Some(line) { request(line, PAUSE, [])?; return }
+    if call(keeper_socket(dir)) is .Some(line) { request(line, PAUSE, [])?; return }
     if !there(std.path.join(dir, "state")) && !there(std.path.join(dir, "cold")) { fail Refused { why: "$name does not run" } }
+}
+
+/// Pauses without the memory: what is on the machine's own disk stays, and it
+/// starts afresh from that.
+pub fn pause_disk(name: str, me: str) needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
+    let dir = named(machines(), name)?
+    let k = kind_in(dir) ?? fail Refused { why: "there is no machine $name" }
+    if !k.own_disk { fail Refused { why: "$name has no disk of its own to keep" } }
+    if exec(name, Order { words: ["\x01sync"], user: "root", folder: "/" }, false, 60u32, me)? != 0u8 { fail Refused { why: "the machine's disk could not be written" } }
+    let line = call(keeper_socket(dir)) ?? fail Refused { why: "$name does not run" }
+    request(line, PAUSE, std.bytes.of_str("cold"))?
 }
 
 pub fn snapshot(name: str, as_name: str, me: str) needs { Stay } fails { Refused, std.sys.IoError } {
     let to = named(snapshots(), as_name)?
     if there(to) { fail Refused { why: "there is a snapshot $as_name already" } }
+    claim_own("snapshot", as_name)?
+    let made = false
+    defer { if !made { try { drop_own("snapshot", as_name)? } catch { Refused { .. } => {} } } }
     request(reach(name, me)?, SNAPSHOT, std.bytes.of_str(as_name))?
+    made = true
+}
+
+/// Moves a snapshot to a name that is free.
+pub fn move_snapshot(from: str, to: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    claim_own("snapshot", to)?
+    std.sys.Fs.rename(named(snapshots(), from)?, named(snapshots(), to)?)?
+    drop_own("snapshot", from)?
+}
+
+/// A snapshot under a name that may be in use: the old one stays until the new
+/// one is whole.
+pub fn snapshot_over(name: str, as_name: str, me: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    let to = named(snapshots(), as_name)?
+    if !there(to) { snapshot(name, as_name, me)?; return }
+    let new = "replacing-${std.sys.Clock.wall().ns}"
+    snapshot(name, new, me)?
+    std.sys.Fs.remove_tree(to)?
+    std.sys.Fs.rename(named(snapshots(), new)?, to)?
+    drop_own("snapshot", new)?
 }
 
 /// Throws a machine away, whether it runs or not.
 pub fn stop(name: str) needs { Stay } fails { Refused, std.sys.IoError } {
     let dir = named(machines(), name)?
     if !there(dir) { fail Refused { why: "there is no machine $name" } }
+    let held = machine_lock(dir)?
+    defer { let _ = try std.sys.Fs.close(move held) }
     let k = kind_in(dir) ?? Kind {}
-    if call(std.path.join(dir, "line")) is .Some(line) { request(line, DROP, [])? } else if !k.quiet && !k.once && there(dir) {
-        emit("sandbox.lifecycle.killed", name, life_in(dir).template, "stopped")
+    // Before the keeper takes the folder, which says where the store's copy is.
+    abandon_disk(dir)
+    if call(keeper_socket(dir)) is .Some(line) { request(line, DROP, [])? } else if there(dir) {
+        if !k.quiet && !k.once { emit("sandbox.lifecycle.killed", name, life_in(dir).template, "stopped") }
     }
     if there(dir) { std.sys.Fs.remove_tree(dir)? }
+    drop_route(name)
 }
 
 pub fn forget(name: str) needs { Stay } fails { Refused, std.sys.IoError } {
@@ -217,7 +375,7 @@ pub fn forget(name: str) needs { Stay } fails { Refused, std.sys.IoError } {
 
 /// What a running machine does.
 pub fn doing(name: str) -> Option<Doing> needs { Stay } {
-    let line = call(std.path.join(std.path.join(machines(), name), "line")) ?? return .None
+    let line = call(keeper_socket(std.path.join(machines(), name))) ?? return .None
     let box = Inbox {}
     let _ = send(line, ASK, [])
     let got = answer(line, mut box, 5000)

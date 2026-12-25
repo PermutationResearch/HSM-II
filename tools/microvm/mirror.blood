@@ -1,0 +1,156 @@
+/// A folder that stands for a volume in an object store, for the server's own
+/// calls on its files; a machine has the volume mounted (remote.blood). It is
+/// brought up to date before a call, and what changed is sent after it. Only the
+/// server writes in the folder, and links are neither followed nor sent.
+///
+/// Beside the folder, where no machine sees it, a list says what each file was
+/// when both sides last agreed: that tells which side has changed since.
+namespace microvm
+
+@derive(std.Json)
+priv struct Agreed { path: str = "", tag: str = "", size: u64 = 0u64, at: i64 = 0i64 }
+
+priv fn agreed_in(dir: str) -> std.Map<str, Agreed> needs { std.sys.Fs } {
+    let out: std.Map<str, Agreed> = std.Map.new()
+    let read: Option<str> = try std.sys.Fs.read_text("$dir.held")
+    let made = try std.json.decode<Vec<Agreed>>(read ?? "[]")
+    if made is .Ok(all) { for a in all { out.insert(a.path.clone(), a.clone()) } }
+    out
+}
+
+/// A name from a bucket that stays inside the folder.
+priv fn stays_in(key: str) -> bool {
+    if key.is_empty() || key.ends_with("/") || key.len() > 1000u64 { return false }
+    for part in std.text.split(key, "/") { if part.is_empty() || part == "." || part == ".." { return false } }
+    true
+}
+
+/// What is at a path itself, not at what a link there leads to.
+priv fn itself_at(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
+    let found: Option<std.sys.Stat> = try std.sys.Fs.lstat(path)
+    found
+}
+
+/// Whether a file may be written at `key`: the folders above it are folders and
+/// not links, and are made where they are missing.
+priv fn room_for(dir: str, key: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let parts = std.text.split(key, "/")
+    let at = dir.clone()
+    for i in 0..parts.len() {
+        at = std.path.join(at, parts[i])
+        match itself_at(at) {
+            .Some(s) => if (i + 1u64 < parts.len()) != (s.kind == std.sys.FileKind.Dir) { return false },
+            .None => if i + 1u64 < parts.len() { std.sys.Fs.create_dir_mode(at, 493)? },
+        }
+    }
+    true
+}
+
+priv fn unchanged(dir: str, a: Agreed) -> bool needs { std.sys.Fs } {
+    match itself_at(std.path.join(dir, a.path)) { .Some(s) => s.kind == std.sys.FileKind.File && s.len == a.size && s.modified.ns == a.at, .None => false }
+}
+
+priv fn files_below(dir: str, below: str, mut out: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    // A folder that cannot be read must not look empty.
+    for e in std.sys.Fs.list(if below.is_empty() { dir.clone() } else { std.path.join(dir, below) })? {
+        let path = if below.is_empty() { e.name.clone() } else { "$below/${e.name}" }
+        let .Some(s) = itself_at(std.path.join(dir, path)) else { continue }
+        if s.kind == std.sys.FileKind.Dir { files_below(dir, path, mut out)? } else if s.kind == std.sys.FileKind.File { out.push(path.clone()) }
+    }
+}
+
+priv fn note_agreed(dir: str, all: std.Map<str, Agreed>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<Agreed> = []
+    for k in all.keys_view() { let a = all.get(k) ?? Agreed {}; if !a.path.is_empty() { out.push(a) } }
+    std.sys.Fs.write_atomic("$dir.held", std.bytes.of_str(std.json.encode(out)))?
+}
+
+/// Makes the folder as the bucket is, except for what changed here and has not
+/// been sent yet.
+pub fn bring_down(at: str, dir: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    let st = store_of(at)?
+    let work = work_folder()?
+    defer { let _ = try std.sys.Fs.remove_tree(work) }
+    let held = agreed_in(dir)
+    let seen: std.Map<str, Agreed> = std.Map.new()
+    for o in objects(st, "", work)? {
+        if !stays_in(o.key) { continue }
+        let a = held.get(o.key) ?? Agreed {}
+        if !a.path.is_empty() && a.tag == o.tag { seen.insert(o.key.clone(), a.clone()); continue }
+        let part = std.path.join(work, "part")
+        if !room_for(dir, o.key)? { continue }
+        if !fetch_object(st, o.key, part, work)? { continue }
+        let to = std.path.join(dir, o.key)
+        std.sys.Fs.rename(part, to)?
+        let now = itself_at(to) ?? fail Refused { why: "$to is gone" }
+        seen.insert(o.key.clone(), Agreed { path: o.key.clone(), tag: o.tag.clone(), size: now.len, at: now.modified.ns })
+    }
+    // What the bucket no longer has goes here too, unless it changed here.
+    for k in held.keys_view() {
+        if seen.contains(k) { continue }
+        let a = held.get(k) ?? Agreed {}
+        if stays_in(a.path) && unchanged(dir, a) && room_for(dir, a.path)? { std.sys.Fs.remove(std.path.join(dir, a.path))? }
+    }
+    note_agreed(dir, seen)?
+}
+
+/// Sends what changed in the folder since both sides last agreed.
+pub fn send_up(at: str, dir: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    // A folder that is gone says nothing about what the bucket should hold.
+    if !there(dir) { return }
+    let st = store_of(at)?
+    let work = work_folder()?
+    defer { let _ = try std.sys.Fs.remove_tree(work) }
+    let held = agreed_in(dir)
+    let here: Vec<str> = []
+    files_below(dir, "", mut here)?
+    let now: std.Map<str, Agreed> = std.Map.new()
+    let sent: Vec<str> = []
+    for path in here {
+        let a = held.get(path) ?? Agreed {}
+        if !a.path.is_empty() && unchanged(dir, a) { now.insert(path.clone(), a.clone()); continue }
+        let from = std.path.join(dir, path)
+        let s = itself_at(from) ?? continue
+        put_object(st, path, from, work)?
+        now.insert(path.clone(), Agreed { path: path.clone(), size: s.len, at: s.modified.ns })
+        sent.push(path.clone())
+    }
+    for k in held.keys_view() { if !now.contains(k) { delete_object(st, k, work)? } }
+    // The bucket's own names for what was sent, so that it is not fetched back.
+    if !sent.is_empty() {
+        for o in objects(st, "", work)? {
+            if !sent.contains(o.key) { continue }
+            let b = now.get(o.key) ?? Agreed {}
+            if !b.path.is_empty() { b.tag = o.tag.clone(); now.insert(o.key.clone(), b) }
+        }
+    }
+    note_agreed(dir, now)?
+}
+
+/// Where a volume lives in MICROVM_VOLUME_STORE; nothing when that is not set.
+pub fn volume_store(name: str) -> str needs { std.sys.Env } {
+    let at = env_of("VOLUME_STORE") ?? ""
+    if at.is_empty() { return "" }
+    let team = current_team()
+    "${if at.ends_with("/") { at[0..at.len() - 1u64].clone() } else { at }}/${if team.is_empty() { "local" } else { team }}/$name"
+}
+
+/// s3://BUCKET/PREFIX:/PLACE[:ro|:overlay|:rw]. Only the operator's machines
+/// have these, as they are reached with the operator's keys.
+pub fn bucket_mount(text: str) -> RemoteMount needs { std.sys.Env } fails { Refused } {
+    if !current_team().is_empty() { fail Refused { why: "a team cannot mount a bucket, as the keys are the operator's" } }
+    let mode = "ro"
+    let rest = text.clone()
+    for m in ["ro", "overlay", "rw"] { if text.ends_with(":$m") { mode = m.clone(); rest = text[0..text.len() - m.len() - 1u64].clone() } }
+    let colon = std.text.rfind(rest, ":/") ?? fail Refused { why: "write --bucket as s3://BUCKET/PREFIX:/PLACE[:ro|:overlay|:rw], not $text" }
+    let at = rest[0..colon].clone()
+    let _ = store_of(at)?
+    let place = rest[colon + 1u64..rest.len()].clone()
+    if !plain_name(place) { fail Refused { why: "the place of a bucket is a path such as /mnt/set, not $place" } }
+    RemoteMount { store: at, at: place, mode: if mode == "rw" { "writeback" } else { mode } }
+}
+
+test "names that stay inside" {
+    assert(stays_in("a/b.txt"))
+    for bad in ["../a", "a/../b", "/a", "a//b", "a/", ""] { assert(!stays_in(bad)) }
+}

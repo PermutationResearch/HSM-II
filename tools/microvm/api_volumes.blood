@@ -1,0 +1,311 @@
+/// Volumes and what is in them. A machine may put links in a volume, so nothing
+/// here ever goes through one.
+namespace microvm
+
+@derive(std.Json)
+priv struct VolumeAsk { name: str = "" }
+
+@derive(std.Json)
+priv struct Volume { volumeID: str, name: str }
+
+@derive(std.Json)
+priv struct WithToken { volumeID: str, name: str, token: str, domain: str }
+
+@derive(std.Json)
+priv struct Info {
+    name: str
+    r#type: str
+    path: str
+    size: u64
+    mode: u64
+    atime: str
+    mtime: str
+    ctime: str
+    uid: u64
+    gid: u64
+    @std.Json(omit_empty: true) target: str = ""
+}
+
+/// How the files of a volume refuse, which is not as the rest of the API does.
+@derive(std.Json)
+priv struct VolumeFault { code: str, message: str }
+
+priv fn with_token(s: Server, name: str) -> WithToken needs { Stay } {
+    let id = volume_id(name)
+    WithToken { volumeID: id.clone(), name: name.clone(), token: volume_token(s, id, std.sys.Clock.wall().ns / 1_000_000_000 + 86_400), domain: domain_of(s) }
+}
+
+/// A volume's token holds for a day; its time is in it, under the signature. It
+/// is for the ID, so that a volume that is made again under a name is another.
+priv fn volume_token(s: Server, id: str, until: i64) -> str needs { Stay } { "$until.${token_for(s, "volume:$id:$until")}" }
+
+priv fn volume_token_fits(s: Server, id: str, bearer: str) -> bool needs { Stay } {
+    if !bearer.starts_with("Bearer ") { return false }
+    let token = bearer[7..bearer.len()].clone()
+    let p = std.text.split_once(token, ".") ?? std.text.Pair { before: "", after: "" }
+    let until = std.num.parse_u64(p.before) ?? return false
+    until.to_i64() > std.sys.Clock.wall().ns / 1_000_000_000 && same(token, volume_token(s, id, until.to_i64()))
+}
+
+priv fn volume_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    let get = r.method == "GET"
+    if seg.len() == 1 {
+        if get {
+            let all: Vec<Volume> = []
+            for v in list_of_volumes() { all.push(Volume { volumeID: volume_id(v), name: v.clone() }) }
+            return json_reply(200u16, all)
+        }
+        if r.method != "POST" { fail missing("there is no such address") }
+        let ask: VolumeAsk = read_json(mut c)?
+        let trouble = volume_name_trouble(ask.name)
+        if !trouble.is_empty() { fail wrong(trouble) }
+        if volume_taken(ask.name) { fail Wrong { status: 409u16, why: "Volume with name '${ask.name}' already exists" } }
+        create_volume(ask.name)?
+        return json_reply(201u16, with_token(s, ask.name))
+    }
+    let name = volume_of_id(seg[1]) ?? fail missing("Volume '${seg[1]}' not found")
+    if get { return json_reply(200u16, with_token(s, name)) }
+    if r.method == "DELETE" { remove_volume(name)?; return empty_reply(204u16) }
+    fail missing("there is no such address")
+}
+
+/// The path inside a volume that a request names, as one of the Mac.
+priv fn inside_volume(name: str, path: str) -> str needs { Stay } fails { Wrong, Refused, std.sys.IoError } {
+    let top = std.sys.Fs.resolve(volume_dir(name)?)?
+    let rel = std.text.trim_matches(path, "/")
+    if rel.is_empty() { return top }
+    if !plain_name("/$rel") { fail wrong("path \"$path\" escapes the volume") }
+    "$top/$rel"
+}
+
+/// A path as the answers write it: from the volume's top.
+priv fn from_top(path: str) -> str { "/${std.text.trim_matches(path, "/")}" }
+
+priv fn refused_by_system(code: i32, path: str) -> Wrong {
+    let what = from_top(path)
+    match code {
+        2i32 => Wrong { status: 404u16, why: "path $what not found" },
+        17i32 => Wrong { status: 409u16, why: "path $what already exists" },
+        1i32 => Wrong { status: 403u16, why: "$what: operation not permitted" },
+        13i32 => Wrong { status: 403u16, why: "$what: permission denied" },
+        21i32 => Wrong { status: 400u16, why: "$what is not a file" },
+        // A link: ELOOP here, and 40 on the Linux of the tests.
+        40i32 => Wrong { status: 400u16, why: "$what is a symlink" },
+        62i32 => Wrong { status: 400u16, why: "$what is a symlink" },
+        _ => Wrong { status: 400u16, why: "$what: system error $code" },
+    }
+}
+
+priv fn number_at(w: Vec<str>, i: u64) -> u64 { std.num.parse_u64(w[i]) ?? 0u64 }
+
+/// The name in a record, which may have spaces.
+priv fn name_at(w: Vec<str>) -> str {
+    let parts: Vec<str> = []
+    for i in 8..w.len() { parts.push(w[i].clone()) }
+    std.text.join(parts, " ")
+}
+
+/// SECONDS.NANOSECONDS as vibemon writes the time of a file, with nine digits.
+priv fn rfc_nanos(said: str) -> str {
+    let p = std.text.split_once(said, ".") ?? std.text.Pair { before: said.clone(), after: "000000000" }
+    let whole = rfc((std.num.parse_u64(p.before) ?? 0u64).to_i64())
+    "${whole[0..19]}.${p.after}Z"
+}
+
+priv fn info_of(record: str, path: str, full_path: str) -> Info needs { std.sys.Fs } {
+    let w = std.text.split(record, " ")
+    let name = name_at(w)
+    let target = ""
+    if w[0] == "l" {
+        let read: Option<str> = try std.sys.Fs.read_link(full_path)
+        target = read ?? ""
+    }
+    Info {
+        target, name, r#type: match w[0] { "d" => "directory", "l" => "symlink", _ => "file" }, path: path.clone(), size: number_at(w, 1u64),
+        mode: number_at(w, 2u64), atime: rfc_nanos(w[3]), mtime: rfc_nanos(w[4]), ctime: rfc_nanos(w[5]), uid: number_at(w, 6u64), gid: number_at(w, 7u64),
+    }
+}
+
+priv fn look(full_path: str, list: bool, what: str) -> Vec<str> needs { Door } fails { Wrong } {
+    let into: Vec<u8> = zeros(1_048_576u64)
+    let n = Door.look(std.bytes.of_str(full_path), if list { 1i32 } else { 0i32 }, mut into)
+    if n < 0i64 { fail refused_by_system((0i64 - n).to_i32(), what) }
+    let out: Vec<str> = []
+    for r in std.text.split(std.text.from_utf8_lossy(into[0..n.to_u64()]), "\0") { if !r.is_empty() { out.push(r.clone()) } }
+    out
+}
+
+priv fn info_at(full_path: str, path: str) -> Info needs { Door, std.sys.Fs } fails { Wrong } {
+    let all = look(full_path, false, path)?
+    if all.is_empty() { fail missing("path ${from_top(path)} not found") }
+    info_of(all[0], from_top(path), full_path)
+}
+
+priv fn list_into(full_path: str, path: str, depth: u64, mut out: Vec<Info>) needs { Door, std.sys.Fs } fails { Wrong } {
+    for record in look(full_path, true, path)? {
+        if out.len() >= 10_000 { return }
+        let w = std.text.split(record, " ")
+        let name = name_at(w)
+        let below = "${std.text.trim_matches(path, "/")}/$name"
+        let shown = if below.starts_with("/") { below.clone() } else { "/$below" }
+        out.push(info_of(record, shown, "$full_path/$name"))
+        if w[0] == "d" && depth > 1u64 { list_into("$full_path/$name", shown, depth - 1u64, mut out)? }
+    }
+}
+
+priv fn listing(at: str, path: str, depth: u64) -> Reply needs { Door, std.sys.Fs } fails { Wrong } {
+    if info_at(at, path)?.r#type != "directory" { fail wrong("${from_top(path)} is not a directory") }
+    let all: Vec<Info> = []
+    list_into(at, path, depth, mut all)?
+    json_reply(200u16, all)
+}
+
+/// The owner that a request asks for, where it asks.
+priv fn give_owner(at: str, path: str, uid: Option<u64>, gid: Option<u64>) needs { Door } fails { Wrong } {
+    if uid is .None && gid is .None { return }
+    let code = Door.change(3i32, std.bytes.of_str(at), ((uid ?? 4_294_967_295u64) << 32u64) | (gid ?? 4_294_967_295u64))
+    // A server that is not root changes no owner, as vibemon's node.
+    if code != 0i32 && code != 1i32 { fail refused_by_system(code, path) }
+}
+
+priv fn owner_asked(r: Request, name: str) -> Option<u64> {
+    let n = std.num.parse_u64(r.param(name)) ?? return .None
+    .Some(n)
+}
+
+/// A number of a request's body, where it says one.
+priv fn number_asked(body: std.Map<str, u64>, key: str) -> Option<u64> {
+    let n = body.get(key) ?? 18_446_744_073_709_551_615u64
+    if n == 18_446_744_073_709_551_615u64 { .None } else { .Some(n) }
+}
+
+/// Makes the folders that are not there yet above a path.
+priv fn make_above(top: str, path: str, mode: u64) needs { Stay, Door } {
+    let at = top.clone()
+    let parts = std.text.split(std.text.trim_matches(path, "/"), "/")
+    for i in 0..parts.len() - 1u64 {
+        at = "$at/${parts[i]}"
+        let _ = Door.change(0i32, std.bytes.of_str(at), mode)
+    }
+}
+
+/// As vibemon: the files of a volume are for whoever has its token, and no key
+/// opens them.
+priv fn need_volume_token(s: Server, id: str, bearer: str) needs { Serving } fails { Wrong } {
+    if volume_token_fits(s, id, bearer) { return }
+    if !bearer.starts_with("Bearer ") { fail Wrong { status: 401u16, why: "missing volume token" } }
+    for team in team_ids() {
+        enter(team)
+        for other in list_of_volumes() { if volume_token_fits(s, volume_id(other), bearer) { fail Wrong { status: 403u16, why: "token is not valid for this volume" } } }
+    }
+    fail Wrong { status: 401u16, why: "invalid or expired volume token" }
+}
+
+/// `/volumecontent/ID/...`: with the volume's token.
+priv fn content_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    try { content_call(s, mut c, r, seg)? } catch {
+        Wrong { status, why, .. } => json_reply(status, VolumeFault { code: match status { 401u16 => "unauthorized", 403u16 => "forbidden", 404u16 => "not_found", 409u16 => "conflict", 503u16 => "unavailable", 500u16 => "internal", _ => "invalid" }, message: why.clone() }),
+        _ => ?,
+    }
+}
+
+priv fn content_call(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    if seg.len() != 3 { fail missing("there is no such address") }
+    need_volume_token(s, seg[1], r.header("authorization"))?
+    let name = volume_of_id(seg[1]) ?? fail missing("volume '${seg[1]}' not found")
+    volume_call(mut c, r, name, seg[2])?
+}
+
+/// One call on a volume's files, for a caller who may.
+priv fn volume_call(mut c: Conn, r: Request, name: str, what: str) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    if what != "path" && what != "dir" && what != "file" { fail missing("unknown operation '$what'") }
+    if !list_of_volumes().contains(name) { fail missing("volume '$name' not found") }
+    let path = r.param("path")
+    if path.is_empty() { fail wrong("missing path") }
+    // In an object store, a volume that no machine can write to is brought up to
+    // date first, and a change is sent at once.
+    let store = volume_store(name)
+    if !store.is_empty() { bring_down(store, volume_dir(name)?)? }
+    let at = inside_volume(name, path)?
+    let mode = std.num.parse_u64(r.param("mode")) ?? 0u64
+    let force = r.param("force") == "true"
+    let reply = match what {
+        "path" => path_call(mut c, r, at, path)?,
+        "dir" => dir_call(r, std.sys.Fs.resolve(volume_dir(name)?)?, at, path, mode, force)?,
+        "file" => file_call(mut c, r, std.sys.Fs.resolve(volume_dir(name)?)?, at, path, mode, force)?,
+        _ => fail missing("unknown operation '$what'"),
+    }
+    if !store.is_empty() && r.method != "GET" && r.method != "HEAD" { send_up(store, volume_dir(name)?)? }
+    reply
+}
+
+/// One path: what it is, its permissions, or away with it.
+priv fn path_call(mut c: Conn, r: Request, at: str, path: str) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    if r.method == "GET" { return json_reply(200u16, info_at(at, path)?) }
+    if std.text.trim_matches(path, "/").is_empty() { fail wrong(if r.method == "DELETE" { "cannot delete the volume root" } else { "the volume itself stays as it is" }) }
+    if r.method == "DELETE" {
+        let code = Door.change(1i32, std.bytes.of_str(at), 0u64)
+        if code != 0i32 { fail refused_by_system(code, path) }
+        return empty_reply(204u16)
+    }
+    if r.method != "PATCH" { fail Wrong { status: 405u16, why: "${r.method} path is not supported" } }
+    let ask: std.Map<str, u64> = read_json(mut c)?
+    if info_at(at, path)?.r#type == "symlink" && number_asked(ask.clone(), "mode") is .Some(_) { fail wrong("cannot change the mode of a symlink") }
+    give_owner(at, path, number_asked(ask.clone(), "uid"), number_asked(ask.clone(), "gid"))?
+    if number_asked(ask.clone(), "mode") is .Some(wanted) {
+        let code = Door.change(2i32, std.bytes.of_str(at), wanted)
+        if code != 0i32 { fail refused_by_system(code, path) }
+    }
+    return json_reply(200u16, info_at(at, path)?)
+}
+
+priv fn dir_call(r: Request, top: str, at: str, path: str, mode: u64, force: bool) -> Reply needs { Serving } fails { Wrong } {
+    if r.method == "GET" { return listing(at, path, std.num.max(std.num.min(std.num.parse_u64(r.param("depth")) ?? 1u64, 32u64), 1u64))? }
+    if r.method != "POST" { fail Wrong { status: 405u16, why: "${r.method} dir is not supported" } }
+    if force { make_above(top, path, if mode == 0u64 { 493u64 } else { mode }) }
+    let code = Door.change(0i32, std.bytes.of_str(at), if mode == 0u64 { 493u64 } else { mode })
+    if code != 0i32 && !(force && code == 17i32) { fail refused_by_system(code, path) }
+    give_owner(at, path, owner_asked(r, "uid"), owner_asked(r, "gid"))?
+    if mode != 0u64 { let _ = Door.change(2i32, std.bytes.of_str(at), mode) }
+    return json_reply(201u16, info_at(at, path)?)
+}
+
+priv fn file_call(mut c: Conn, r: Request, top: str, at: str, path: str, mode: u64, force: bool) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    if r.method == "GET" { return send_file(mut c, at, path)? }
+    if r.method != "PUT" { fail Wrong { status: 405u16, why: "${r.method} file is not supported" } }
+    // The folders above are made, and a file that is there stays unless `force`.
+    make_above(top, path, 493u64)
+    let raw = Door.open(std.bytes.of_str(at), if force { 1i32 } else { 2i32 })
+    if raw < 0i32 { fail refused_by_system(0i32 - raw, path) }
+    let fd: std.os.Fd = std.os.from_raw(raw)
+    let size = 0u64
+    let fine = true
+    while fine && !c.body_over {
+        let (piece, whole) = body_piece(mut c)
+        fine = whole && size + piece.len() <= MOST_UPLOAD
+        if fine && piece.len() > 0u64 { let went = try std.sys.Fs.write_at(fd, size, piece.view_of()); fine = went is .Ok(n) && n == piece.len(); size += piece.len() }
+    }
+    std.sys.Fs.close(move fd)?
+    if !fine { fail wrong("the upload broke off or is too large") }
+    give_owner(at, path, owner_asked(r, "uid"), owner_asked(r, "gid"))?
+    let _ = Door.change(2i32, std.bytes.of_str(at), if mode == 0u64 { 420u64 } else { mode })
+    json_reply(201u16, info_at(at, path)?)
+}
+
+priv fn send_file(mut c: Conn, at: str, path: str) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    let raw = Door.open(std.bytes.of_str(at), 0i32)
+    if raw < 0i32 { fail refused_by_system(0i32 - raw, path) }
+    let fd: std.os.Fd = std.os.from_raw(raw)
+    let went = begin_answer(mut c, 200u16, "application/octet-stream", .None, [])
+    let from = 0u64
+    while went {
+        let into = std.bytes.Bytes.new()
+        let read = try std.sys.Fs.read_at(fd, from, 262_144u64, mut into)
+        if read is .Err(_) { c.open = false; break }
+        if into.len() == 0u64 { let _ = end_chunks(mut c); break }
+        from += into.len()
+        if !send_chunk(mut c, into.view_of()) { break }
+    }
+    std.sys.Fs.close(move fd)?
+    done_reply()
+}

@@ -4,12 +4,16 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import {
   appendFileSync,
   chmodSync,
+  constants,
   cpSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   readlinkSync,
+  realpathSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -103,6 +107,20 @@ test("a paused machine uses no memory and goes on where it was, with the time of
   b.ok("pause", "one");
   b.ok("resume", "one");
   assert.equal(b.list()[0].state, "running");
+  // Twice from the same memory: the second time has other random numbers.
+  b.ok("pause", "one");
+  const saved = join(b.env.MICROVM_HOME, "machines", "one");
+  cpSync(saved, `${saved}.kept`, {
+    recursive: true,
+    preserveTimestamps: true,
+    mode: constants.COPYFILE_FICLONE,
+    filter: (path) => !lstatSync(path).isSocket(),
+  });
+  const first = b.probe("one", "random");
+  b.ok("pause", "one");
+  rmSync(saved, { recursive: true });
+  renameSync(`${saved}.kept`, saved);
+  assert.notEqual(b.probe("one", "random"), first);
 });
 
 test("copies of a snapshot start with its programs and files, and go their own way", (t) => {
@@ -323,6 +341,17 @@ test("a port of the machine answers on this Mac, without a network", async (t) =
       s.on("error", bad);
       s.end(text);
     });
+  // `--detach` returns before the program listens: ask until it answers.
+  const limit = Date.now() + 10_000;
+  while (
+    (await ask("up").then(
+      (got) => got,
+      () => "",
+    )) !== "UP"
+  ) {
+    assert.ok(Date.now() < limit, "the port does not answer");
+    await pause(50);
+  }
   const many = Array.from({ length: 20 }, (_, i) => `hello ${i} `.repeat(i === 7 ? 200_000 : 3));
   assert.deepEqual(
     await Promise.all(many.map(ask)),
@@ -345,8 +374,60 @@ test("a machine has a network only with --net, and each copy one of its own", (t
   b.ok("resume", "on");
   const router = (m) => b.probe(m, "read", "/etc/resolv.conf");
   assert.notEqual(router("on"), router("copy"));
+  // Ranges that macOS chooses are never given back; ours are.
+  for (const m of ["on", "copy"]) assert.match(router(m), /^nameserver 10\.213\./);
   for (const m of ["on", "copy"])
     assert.equal(b.vm("exec", m, "--", "/work/probe", "reach").code, 0, m);
+});
+
+test("the process that runs a machine is held by the Mac's sandbox", (t) => {
+  const b = box(t);
+  b.ok("start", "jailed", "--dir", b.folder("w"), "--rw");
+  const [pid] = execFileSync("/usr/bin/pgrep", ["-f", "hold jailed$"]).toString().split("\n");
+  const held = "import ctypes,sys;print(ctypes.CDLL(None).sandbox_check(int(sys.argv[1]),None,0))";
+  assert.equal(execFileSync("/usr/bin/python3", ["-c", held, pid]).toString().trim(), "1");
+  // What it may not do, and what keeping this machine takes: 1 is refused.
+  const asks = `import ctypes, sys
+lib = ctypes.CDLL(None)
+lib.sandbox_check.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
+for ask in sys.argv[2:]:
+    op, path = ask.split("=", 1)
+    print(lib.sandbox_check(int(sys.argv[1]), op.encode(), 1, ctypes.c_char_p(path.encode())))`;
+  // A file that is not there is always answered with 1, whoever is asked about,
+  // so only what exists is asked for, and a process without a sandbox must say 0.
+  const answers = (who, op, paths) =>
+    execFileSync("/usr/bin/python3", ["-c", asks, who, ...paths.map((path) => `${op}=${path}`)])
+      .toString()
+      .trim()
+      .split("\n");
+  const refused = (op, paths) => {
+    const there = paths.filter((path) => existsSync(path));
+    assert.ok(there.length > 0, `none of ${paths}`);
+    assert.deepEqual(
+      answers(pid, op, there),
+      there.map(() => "1"),
+      `${op} ${there}`,
+    );
+    assert.deepEqual(
+      answers(`${process.pid}`, op, there),
+      there.map(() => "0"),
+      `${op} ${there}`,
+    );
+  };
+  const mine = realpathSync(homedir());
+  refused("file-write-create", [mine, join(mine, "Documents"), join(mine, ".zshrc")]);
+  const secrets = [".ssh", ".aws/credentials", ".gnupg", ".docker/config.json", ".netrc"]
+    .concat([".config/gh/hosts.yml", "Library/Keychains", ".git-credentials"])
+    .map((name) => join(mine, name));
+  refused("file-read-data", secrets);
+  const kept = realpathSync(b.env.MICROVM_HOME);
+  assert.deepEqual(answers(pid, "file-write-create", [kept, "/private/tmp"]), ["0", "0"]);
+  assert.deepEqual(answers(pid, "file-read-data", ["/usr/bin/true"]), ["0"]);
+  // It still does all that keeping a machine takes.
+  b.probe("jailed", "write", "/work/new");
+  b.ok("snapshot", "jailed", "kept");
+  b.ok("pause", "jailed");
+  assert.equal(b.probe("jailed", "read", "/work/note"), "w\n");
 });
 
 test("more folders, each at its place and with its own leave to write", (t) => {
@@ -459,8 +540,14 @@ test("what cannot be is refused, and leaves nothing behind", (t) => {
   b.ok("start", "one", "--dir", w);
   no(/a machine one already/, "start", "one", "--dir", w);
   // A keeper that was killed, as by a restart of the Mac.
-  spawnSync("pkill", ["-9", "-f", `${BIN} hold one`]);
-  assert.equal(b.list()[0].state, "lost");
+  const keeper = Number(readFileSync(join(b.env.MICROVM_HOME, "machines/one/pid"), "utf8"));
+  process.kill(keeper, "SIGKILL");
+  // The signal is only sent when this returns; the keeper is given 3 s to be gone.
+  const until = Date.now() + 3000;
+  let seen = b.list();
+  while (seen[0].state !== "lost" && Date.now() < until) seen = b.list();
+  const left = spawnSync("ps", ["-o", "pid,stat,command", "-p", String(keeper)]).stdout.toString();
+  assert.equal(seen[0].state, "lost", `${JSON.stringify(seen)}, the keeper ${keeper}: ${left}`);
   no(/ended without being paused/, "exec", "one", "--", "y");
   b.ok("stop", "one");
   assert.equal(readFileSync(join(w, "note"), "utf8"), "w\n");

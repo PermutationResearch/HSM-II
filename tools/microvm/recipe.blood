@@ -154,11 +154,13 @@ priv struct Stage {
     /// a step has to run.
     disk: str
     machine: str = ""
+    /// Set by FRESH: the steps after it are done again, kept or not.
+    fresh: bool = false
     shell: Vec<str> = ["/bin/sh", "-c"]
     args: Vec<str> = []
 }
 
-pub struct Build { pub context: str, pub file: str, pub args: Vec<str>, pub target: str, pub size: u64, pub fresh: bool, pub me: str }
+pub struct Build { pub context: str, pub file: str, pub args: Vec<str>, pub target: str, pub size: u64, pub fresh: bool, pub me: str, pub guarded: bool = false, pub login: str = "" }
 
 pub fn build(b: Build, name: str) needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
     let to = named(images(), name)?
@@ -216,8 +218,10 @@ priv fn stage_from(l: Line, words: Vec<str>, stages: Vec<Stage>, b: Build) -> St
         if !there(dir) { std.sys.Fs.create_dir_mode(dir, 448)?; blank_disk(std.path.join(dir, "disk"), b.size)? }
         return Stage { name, image: Image { key: hash_of("blank ${b.size}") }, disk: std.path.join(dir, "disk") }
     }
-    let dir = std.path.join(images(), image_named(w[0], b.size, b.me)?)
-    Stage { name, image: image_in(dir) ?? fail Refused { why: "the image ${w[0]} is damaged" }, disk: std.path.join(dir, "disk") }
+    let dir = std.path.join(images(), image_named(w[0], b.size, b.me, b.login)?)
+    let image = image_in(dir) ?? fail Refused { why: "the image ${w[0]} is damaged" }
+    if image.uefi { fail Refused { why: "${w[0]} starts from a firmware, and a recipe cannot go on from it" } }
+    Stage { name, image, disk: std.path.join(dir, "disk") }
 }
 
 priv fn stage_of(stages: Vec<Stage>, name: str) -> Option<u64> {
@@ -226,10 +230,12 @@ priv fn stage_of(stages: Vec<Stage>, name: str) -> Option<u64> {
 }
 
 /// The machine of a stage, started when it is first needed.
-priv fn machine_for(mut s: Stage, me: str) -> str needs { Stay } fails { Refused, std.sys.IoError } {
+priv fn machine_for(mut s: Stage, me: str, guarded: bool) -> str needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
     if s.machine.is_empty() {
         let name = "build-${std.sys.Clock.wall().ns}"
-        begin(name, Kind { disk: s.disk.clone(), own_disk: true, kernel: guest_kernel()?, memory: 4096, cpus: 4, mac: new_mac()?, quiet: true }, me)?
+        let k = Kind { disk: s.disk.clone(), own_disk: true, kernel: guest_kernel()?, memory: 4096, cpus: 4, mac: new_mac()?, quiet: true }
+        if guarded { guard(mut k) }
+        begin(name, k, me)?
         s.machine = name
     }
     s.machine.clone()
@@ -286,6 +292,8 @@ priv fn step(b: Build, work: str, l: Line, first: Vec<str>, without: Without, mu
             set_in(mut stages[n].args, arg_of(l.rest, b.args, known))
         },
         "USER" => stages[n].image.user = std.text.join(words_in(l.rest, vars), ""),
+        // Written by the API for a step that is to be done again.
+        "FRESH" => stages[n].fresh = true,
         "SHELL" => stages[n].shell = std.json.decode<Vec<str>>(l.rest) ?? fail Refused { why: "line ${l.at}: write SHELL [\"…\"]" },
         "CMD" => stages[n].image.command = listed_words(l.rest, stages[n].shell),
         "ENTRYPOINT" => { stages[n].image.entry = listed_words(l.rest, stages[n].shell); stages[n].image.command = [] },
@@ -295,20 +303,24 @@ priv fn step(b: Build, work: str, l: Line, first: Vec<str>, without: Without, mu
             stages[n].image.folder = at.clone()
             let what = "folder $at"
             if !to_do(b, l, what, mut stages[n]) { return }
-            let m = machine_for(mut stages[n], b.me)?
+            let m = machine_for(mut stages[n], b.me, b.guarded)?
             let code = exec(m, Order { words: ["\x01folder", at.clone()], user: "root", folder: "/" }, false, 60u32, b.me)?
             done(b, l, what, code, mut stages[n])?
         },
         "RUN" => {
             let (flags, rest) = flags_of(l.rest)
-            for f in flags { if !f.starts_with("--mount=type=cache") { fail Refused { why: "line ${l.at}: $f is not known here" } } }
+            // --user=NAME is for this step alone; a build through the API names one so.
+            let named_so = ""
+            // --base marks what a build through the API does before the first step.
+            for f in flags { if f.starts_with("--user=") { named_so = f[7..f.len()].clone() } else if f != "--base" && !f.starts_with("--mount=type=cache") { fail Refused { why: "line ${l.at}: $f is not known here" } } }
             let words = if l.body.is_empty() { listed_words(rest, stages[n].shell) } else { let w = stages[n].shell.clone(); w.push(l.body.clone()); w }
             let env = vars.clone()
-            let user = if stages[n].image.user.is_empty() { "root" } else { stages[n].image.user.clone() }
+            let user = if !named_so.is_empty() { named_so.clone() } else if stages[n].image.user.is_empty() { "root" } else { stages[n].image.user.clone() }
             let key = "run $user $folder ${std.json.encode(env)} ${std.json.encode(words)}"
             if !to_do(b, l, key, mut stages[n]) { return }
-            let m = machine_for(mut stages[n], b.me)?
+            let m = machine_for(mut stages[n], b.me, b.guarded)?
             let code = exec(m, Order { words: words.clone(), user: user.clone(), folder: if folder.is_empty() { "/" } else { folder.clone() }, env: env.clone() }, false, 0u32, b.me)?
+            if code != 0u8 && flags.contains("--base") { fail Refused { why: "the base image could not be made ready (exit code $code): it has no /bin/sh, or lacks a program that this needs. The log of the build says which." } }
             done(b, l, key, code, mut stages[n])?
         },
         "COPY" | "ADD" => copy_step(b, work, l, without, vars, mut stages)?,
@@ -322,9 +334,14 @@ priv fn key_of(what: str, s: Stage) -> str { hash_of("${s.image.key}\n$what") }
 priv fn to_do(b: Build, l: Line, what: str, mut s: Stage) -> bool needs { Stay } {
     let key = key_of(what, s)
     let dir = std.path.join(steps(), key)
-    let old = there(dir) && !b.fresh && s.machine.is_empty()
+    let old = there(dir) && !b.fresh && !s.fresh && s.machine.is_empty()
     std.sys.Stdio.eprintln("[${l.at}] ${l.word} ${l.rest}${if old { " (kept)" } else { "" }}")
-    if old { s.image.key = key; s.disk = std.path.join(dir, "disk") }
+    if old {
+        s.image.key = key
+        s.disk = std.path.join(dir, "disk")
+        // What was used last is kept longest.
+        let _ = try std.sys.Fs.write_atomic(std.path.join(dir, "used"), std.bytes.of_str(""))
+    }
     !old
 }
 
@@ -346,12 +363,19 @@ priv fn copy_step(b: Build, work: str, l: Line, without: Without, vars: Vec<str>
     let (flags, rest) = flags_of(l.rest)
     let from = ""
     let owner = ""
+    // A COPY sent to the API belongs to the user in use, and starts from their home.
+    let of_user = flags.contains("--of-user")
     for f in flags {
+        if f == "--of-user" { continue }
         if f.starts_with("--from=") { from = std.text.join(words_in(f[7..f.len()].clone(), vars), "") } else if f.starts_with("--chown=") { owner = std.text.join(words_in(f[8..f.len()].clone(), vars), "") } else if f != "--link" { fail Refused { why: "line ${l.at}: $f is not known here" } }
     }
     let w = if rest.starts_with("[") { std.json.decode<Vec<str>>(rest) ?? [] } else { words_in(rest, vars) }
     if w.len() < 2 { fail Refused { why: "line ${l.at}: write ${l.word} FROM TO" } }
-    let to = inside(stages[stages.len() - 1].image.folder, w[w.len() - 1])
+    let user = stages[stages.len() - 1].image.user.clone()
+    let folder = stages[stages.len() - 1].image.folder.clone()
+    let home_of = if user.is_empty() || user == "root" { "/root" } else { "/home/$user" }
+    if of_user && owner.is_empty() { owner = user.clone() }
+    let to = inside(if of_user && folder.is_empty() { home_of } else { folder }, w[w.len() - 1])
     if w.len() > 2 && !to.ends_with("/") { fail Refused { why: "line ${l.at}: several files need a folder that ends in /" } }
     for i in 0..w.len() - 1 {
         if !from.is_empty() { copy_across(b, l, from, w[i], to, owner, mut stages)?; continue }
@@ -366,11 +390,11 @@ priv fn copy_step(b: Build, work: str, l: Line, without: Without, vars: Vec<str>
             if real != without.top && !real.starts_with("${without.top}/") { fail Refused { why: "line ${l.at}: ${w[i]} leads out of ${b.context}" } }
             let h = std.crypto.Sha256.new()
             hash_tree(mut h, real, "", without)?
-            let unpacking = l.word == "ADD" && (real.ends_with(".tar") || real.ends_with(".tar.gz") || real.ends_with(".tgz"))
+            let unpacking = l.word == "ADD" && (real.ends_with(".tar") || real.ends_with(".tar.gz") || real.ends_with(".tgz") || real.ends_with(".tar.zst"))
             let leaf = std.path.file_name(path) ?? "file"
             let what = "copy $unpacking $to $owner $leaf ${hex_end(h)}"
             if !to_do(b, l, what, mut stages[n]) { continue }
-            let m = machine_for(mut stages[n], b.me)?
+            let m = machine_for(mut stages[n], b.me, b.guarded)?
             let code = if unpacking {
                 let c = std.path.join(work, "archive")
                 if !Machine.clone(std.bytes.of_str(real), std.bytes.of_str(c)) { let _ = std.sys.Fs.copy_file_with(real, c, std.sys.CopyOptions {})? }
@@ -421,9 +445,9 @@ priv fn copy_across(b: Build, l: Line, from: str, path: str, to: str, owner: str
     let leaf = std.path.file_name(std.text.trim_matches(whole, "/")) ?? "file"
     let what = "across ${source.image.key} $whole $to $owner"
     if !to_do(b, l, what, mut stages[n]) { return }
-    let m = machine_for(mut stages[n], b.me)?
+    let m = machine_for(mut stages[n], b.me, b.guarded)?
     let other = Stage { name: "", image: source.image.clone(), disk: source.disk.clone() }
-    let a = machine_for(mut other, b.me)?
+    let a = machine_for(mut other, b.me, b.guarded)?
     defer { quietly_stop(a) }
     let give = command_in(a, Order { words: ["\x01give", whole.clone()], user: "root", folder: "/" }, b.me)?
     defer { leave(give.line) }

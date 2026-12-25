@@ -1,0 +1,693 @@
+/// A bucket of an object store: Amazon S3 or one that speaks as it does, or
+/// Google's. The keys are the environment's, or else the ones the cloud gives
+/// what it runs on: a container (ECS, or EKS with a role for its account) or a
+/// machine. They stay on the Mac.
+namespace microvm
+
+/// s3://BUCKET/PREFIX or gs://BUCKET/PREFIX.
+pub struct Store {
+    pub at: str
+    pub bucket: str
+    pub prefix: str
+    pub google: bool
+    /// A mount that brought its own says the region and the keys.
+    pub s3_region: str = ""
+    pub key_id: str = ""
+    pub key_secret: str = ""
+    pub session: str = ""
+}
+
+priv struct Keys { id: str = "", secret: str = "", session: str = "", bearer: str = "" }
+
+@derive(std.Json)
+priv struct Role { AccessKeyId: str = "", SecretAccessKey: str = "", Token: str = "" }
+@derive(std.Json)
+priv struct Given { access_token: str = "" }
+
+/// One thing in a bucket, under its name below the prefix.
+pub struct Object { pub key: str, pub tag: str, pub size: u64 }
+
+pub fn store_of(text: str) -> Store needs { std.sys.Env } fails { Refused } {
+    let google = text.starts_with("gs://")
+    if !(google || text.starts_with("s3://")) { fail Refused { why: "an object store is s3://BUCKET/PREFIX or gs://BUCKET/PREFIX, not $text" } }
+    let rest = text[5..text.len()].clone()
+    let p = std.text.split_once(rest, "/") ?? std.text.Pair { before: rest.clone(), after: "" }
+    if p.before.is_empty() { fail Refused { why: "$text names no bucket" } }
+    let prefix = p.after.clone()
+    if !prefix.is_empty() && !prefix.ends_with("/") { prefix = "$prefix/" }
+    let at = env_of("S3_ENDPOINT") ?? ""
+    if at.is_empty() { at = if google { "https://storage.googleapis.com" } else { "https://s3.${aws_region()}.amazonaws.com" } }
+    Store { at, bucket: p.before.clone(), prefix, google }
+}
+
+priv fn aws_region() -> str needs { std.sys.Env } {
+    for name in ["AWS_REGION", "AWS_DEFAULT_REGION"] {
+        let r = std.sys.Env.var(name) ?? ""
+        if !r.is_empty() { return r }
+    }
+    let r = env_of("S3_REGION") ?? ""
+    if r.is_empty() { "us-east-1" } else { r }
+}
+
+/// What curl reads from its input, where other programs cannot see it.
+priv fn secret_lines(headers: Vec<str>) -> str fails { Refused } {
+    let out = ""
+    for h in headers {
+        for b in std.bytes.of_str(h) { if b < 32u8 || b == 34u8 || b == 92u8 { fail Refused { why: "a key or token holds what none may" } } }
+        out = "${out}header = \"$h\"\n"
+    }
+    out
+}
+
+/// Where `asked` puts no headers, and gives up soon.
+priv const ASKING_WHO: str = "who"
+
+/// One request; says the status. `from` is sent, and what comes is put in `into`,
+/// with the headers of the answer in `heads` if that is named.
+priv fn asked(method: str, url: str, headers: Vec<str>, from: str, into: str, heads: str) -> u64 needs { Stay } fails { Refused, std.sys.IoError } {
+    let cmd = std.sys.command("/usr/bin/curl")
+    for a in ["-sSg", "--path-as-is", "--retry", "3", "--proto", "=http,https", "-K", "-", "-o", into.clone(), "-w", "%{http_code}"] { std.sys.arg(mut cmd, a) }
+    if !heads.is_empty() && heads != ASKING_WHO { std.sys.arg(mut cmd, "-D"); std.sys.arg(mut cmd, heads.clone()) }
+    // A form or a list of parts is posted as it is; `--upload-file` would add the
+    // file's name to an address that ends in `/`, as a folder's marker does.
+    if method != "HEAD" && (method == "POST" || url.ends_with("/")) {
+        if from.is_empty() { std.sys.arg(mut cmd, "-H"); std.sys.arg(mut cmd, "Content-Length: 0") } else { std.sys.arg(mut cmd, "--data-binary"); std.sys.arg(mut cmd, "@$from") }
+    } else if !from.is_empty() {
+        std.sys.arg(mut cmd, "--upload-file")
+        std.sys.arg(mut cmd, from.clone())
+    } else if method == "PUT" {
+        // A copy has no body, and Google wants to be told so.
+        std.sys.arg(mut cmd, "-H")
+        std.sys.arg(mut cmd, "Content-Length: 0")
+    }
+    // A cloud that is there answers for who we are at once.
+    if heads == ASKING_WHO { std.sys.arg(mut cmd, "--max-time"); std.sys.arg(mut cmd, "2") }
+    // `--head` waits for no body; what it writes to `into` are the headers.
+    if method == "HEAD" { std.sys.arg(mut cmd, "--head") } else { std.sys.arg(mut cmd, "-X"); std.sys.arg(mut cmd, method.clone()) }
+    std.sys.arg(mut cmd, url.clone())
+    // A tag has its quotes, which the settings file cannot hold, and is no secret.
+    let secret: Vec<str> = []
+    for h in headers {
+        if h.starts_with("If-Match: ") { std.sys.arg(mut cmd, "-H"); std.sys.arg(mut cmd, h.clone()) } else { secret.push(h.clone()) }
+    }
+    let ran = with_input(cmd, secret_lines(secret)?)?
+    if !(ran.status is .Code { code } && code == 0u8) { fail Refused { why: "cannot reach $url: ${std.text.trim(ran.stderr)}" } }
+    std.num.parse_u64(std.text.trim(ran.stdout)) ?? 0u64
+}
+
+priv fn metadata_said(method: str, url: str, headers: Vec<str>, work: str) -> str needs { Stay } fails { Refused, std.sys.IoError } {
+    let into = std.path.join(work, "said")
+    let code = asked(method, url, headers, "", into, ASKING_WHO)?
+    let said: Option<str> = try std.sys.Fs.read_text(into)
+    let _ = try std.sys.Fs.remove(into)
+    if code != 200u64 { fail Refused { why: "$url gives no keys (status $code)" } }
+    said ?? ""
+}
+
+/// Two names in the environment that are set together or not at all.
+priv fn pair_in(id: str, secret: str, session: str) -> Option<Keys> fails { Refused } {
+    if id.is_empty() && secret.is_empty() { return .None }
+    if id.is_empty() || secret.is_empty() { fail Refused { why: "an access key and its secret key are set together" } }
+    .Some(Keys { id: id.clone(), secret: secret.clone(), session: session.clone() })
+}
+
+/// Who we are: keys in the environment, or what the cloud gives this machine,
+/// asked in vibemon's order.
+priv fn store_keys(st: Store, work: str) -> Keys needs { Stay } fails { Refused, std.sys.IoError } {
+    if !st.key_id.is_empty() { return Keys { id: st.key_id.clone(), secret: st.key_secret.clone(), session: st.session.clone() } }
+    let ours = pair_in(env_of("S3_ACCESS_KEY") ?? "", env_of("S3_SECRET_KEY") ?? "", env_of("S3_SESSION_TOKEN") ?? "")?
+    if st.google {
+        if ours is .Some(k) { return k.clone() }
+        return google_keys(work)?
+    }
+    if pair_in(std.sys.Env.var("AWS_ACCESS_KEY_ID") ?? "", std.sys.Env.var("AWS_SECRET_ACCESS_KEY") ?? "", std.sys.Env.var("AWS_SESSION_TOKEN") ?? "")? is .Some(k) { return k.clone() }
+    if ours is .Some(k) { return k.clone() }
+    let token_file = std.sys.Env.var("AWS_WEB_IDENTITY_TOKEN_FILE") ?? ""
+    let role = std.sys.Env.var("AWS_ROLE_ARN") ?? ""
+    if !token_file.is_empty() && !role.is_empty() { return role_keys(token_file, role, work)? }
+    if container_address()? is .Some(url) { return container_keys(url, work)? }
+    if std.text.lower(std.sys.Env.var("AWS_EC2_METADATA_DISABLED") ?? "") == "true" { fail Refused { why: "there are no keys, and this machine's metadata is turned off" } }
+    let at = std.sys.Env.var("AWS_EC2_METADATA_SERVICE_ENDPOINT") ?? "http://169.254.169.254"
+    if at.ends_with("/") { at = at[0..at.len() - 1].clone() }
+    let session = std.text.trim(metadata_said("PUT", "$at/latest/api/token", ["X-aws-ec2-metadata-token-ttl-seconds: 21600"], work)?)
+    let header: Vec<str> = ["X-aws-ec2-metadata-token: $session"]
+    let under = "$at/latest/meta-data/iam/security-credentials/"
+    let roles = std.text.split(std.text.trim(metadata_said("GET", under, header, work)?).clone(), "\n")
+    let name = std.text.trim(roles[0])
+    if name.is_empty() { fail Refused { why: "this machine's metadata names no role" } }
+    let r = std.json.decode<Role>(metadata_said("GET", "$under${uri_part(name, false)}", header, work)?) ?? Role {}
+    if r.AccessKeyId.is_empty() { fail Refused { why: "there are no keys: set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY" } }
+    Keys { id: r.AccessKeyId.clone(), secret: r.SecretAccessKey.clone(), session: r.Token.clone() }
+}
+
+/// The token of the account that a Google machine runs as.
+priv fn google_keys(work: str) -> Keys needs { Stay } fails { Refused, std.sys.IoError } {
+    let told = std.sys.Env.var("GCE_METADATA_HOST") ?? ""
+    let hosts: Vec<str> = if told.is_empty() { ["metadata.google.internal", "169.254.169.254"] } else { [told.clone()] }
+    let why = "there is no Google metadata"
+    for host in hosts {
+        let base = if std.text.contains(host, "://") { host.clone() } else { "http://$host" }
+        let said: Option<str> = try metadata_said("GET", "$base/computeMetadata/v1/instance/service-accounts/default/token?scopes=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fcloud-platform", ["Metadata-Flavor: Google"], work)
+        let g = std.json.decode<Given>(said ?? "") ?? Given {}
+        if !g.access_token.is_empty() { return Keys { bearer: g.access_token.clone() } }
+        why = "$base gives no token"
+    }
+    fail Refused { why }
+}
+
+/// Keys for a role, against the token that names this program's account: EKS
+/// gives such a token to a pod whose account has a role.
+priv fn role_keys(token_file: str, role: str, work: str) -> Keys needs { Stay } fails { Refused, std.sys.IoError } {
+    let token = std.text.trim(std.sys.Fs.read_text(token_file) ?? "")
+    let session = std.sys.Env.var("AWS_ROLE_SESSION_NAME") ?? "microvm"
+    // The token is a secret, so it goes in the body and not in the address.
+    let form = std.path.join(work, "form")
+    note_private(form, "Action=AssumeRoleWithWebIdentity&Version=2011-06-15&RoleArn=${uri_part(role, false)}&RoleSessionName=${uri_part(session, false)}&WebIdentityToken=${uri_part(token, false)}")?
+    let at = std.sys.Env.var("AWS_ENDPOINT_URL_STS") ?? "https://sts.${aws_region()}.amazonaws.com"
+    let into = std.path.join(work, "said")
+    let code = asked("POST", "$at/", ["Content-Type: application/x-www-form-urlencoded"], form, into, "")?
+    let said = std.sys.Fs.read_text(into) ?? ""
+    let _ = try std.sys.Fs.remove(into)
+    let _ = try std.sys.Fs.remove(form)
+    let id = between(said, "<AccessKeyId>", "</AccessKeyId>")
+    if code != 200u64 || id.is_empty() { fail Refused { why: "$role cannot be taken on (status $code)" } }
+    Keys { id, secret: plain(between(said, "<SecretAccessKey>", "</SecretAccessKey>")), session: plain(between(said, "<SessionToken>", "</SessionToken>")) }
+}
+
+/// Where a container asks for its keys, if it is in one that has such a place.
+priv fn container_address() -> Option<str> needs { std.sys.Env } fails { Refused } {
+    let under = std.sys.Env.var("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI") ?? ""
+    if !under.is_empty() {
+        if !under.starts_with("/") { fail Refused { why: "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI starts with /" } }
+        return .Some("http://169.254.170.2$under")
+    }
+    let full = std.sys.Env.var("AWS_CONTAINER_CREDENTIALS_FULL_URI") ?? ""
+    if full.is_empty() { .None } else { .Some(full) }
+}
+
+/// Plain HTTP is only for this machine and the addresses of ECS and EKS, as
+/// Amazon's own programs have it: the request carries a token.
+priv fn near(url: str) -> bool {
+    if url.starts_with("https://") { return true }
+    // A link-local address is this machine's own network.
+    if url.starts_with("http://169.254.") {
+        let host = std.text.split(std.text.split(url[7..url.len()].clone(), "/")[0].clone(), ":")[0].clone()
+        let ip: Option<std.sys.Ipv4Addr> = try std.sys.Ipv4Addr.parse(host)
+        if ip is .Some(_) { return true }
+    }
+    for host in ["127.0.0.1", "localhost", "[::1]", "[fd00:ec2::23]"] {
+        let base = "http://$host"
+        if url == base || url.starts_with("$base/") || url.starts_with("$base:") { return true }
+    }
+    false
+}
+
+priv fn container_keys(url: str, work: str) -> Keys needs { Stay } fails { Refused, std.sys.IoError } {
+    if !near(url) { fail Refused { why: "$url is not an address that keys are asked from without TLS" } }
+    let token = std.sys.Env.var("AWS_CONTAINER_AUTHORIZATION_TOKEN") ?? ""
+    let token_file = std.sys.Env.var("AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE") ?? ""
+    if token.is_empty() && !token_file.is_empty() {
+        token = std.text.trim(std.sys.Fs.read_text(token_file) ?? "").clone()
+        if token.is_empty() { fail Refused { why: "$token_file holds no token" } }
+    }
+    let headers: Vec<str> = []
+    if !token.is_empty() { headers.push("Authorization: $token") }
+    let r = std.json.decode<Role>(metadata_said("GET", url, headers, work)?) ?? Role {}
+    if r.AccessKeyId.is_empty() { fail Refused { why: "$url gives no keys" } }
+    Keys { id: r.AccessKeyId.clone(), secret: r.SecretAccessKey.clone(), session: r.Token.clone() }
+}
+
+/// As RFC 3986 writes a part of an address; `/` stays in a path.
+priv fn uri_part(text: str, path: bool) -> str {
+    let out: Vec<u8> = []
+    let digits = std.bytes.of_str("0123456789ABCDEF")
+    for b in std.bytes.of_str(text) {
+        if std.text.is_ascii_alnum(b) || b == 45u8 || b == 46u8 || b == 95u8 || b == 126u8 || (path && b == 47u8) { out.push(b) } else {
+            out.push(37u8)
+            out.push(digits[(b >> 4u8).to_u64()])
+            out.push(digits[(b & 15u8).to_u64()])
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn s3_mac(key: [u8], text: str) -> [u8; 32] {
+    let m = std.crypto.HmacSha256.new(key)
+    m.update(std.bytes.of_str(text))
+    m.finish()
+}
+
+/// The headers that sign a request (AWS Signature version 4). `query` is in the
+/// order of its names already, and so are `amz`, the headers of Amazon's own
+/// (`x-amz-copy-source…: value`), which have to be signed.
+priv fn signed_name(h: str) -> str { (std.text.split_once(h, ":") ?? std.text.Pair { before: h.clone(), after: "" }).before.clone() }
+
+priv fn signed_headers(k: Keys, at_region: str, method: str, host: str, path: str, query: str, amz: Vec<str>) -> Vec<str> needs { std.sys.Env, std.sys.Clock } {
+    if !k.bearer.is_empty() {
+        let out: Vec<str> = ["Authorization: Bearer ${k.bearer}"]
+        // With a token, Google takes its own name of the header that says what to
+        // copy from, and one it does not know would leave an empty object.
+        for h in amz { out.push(std.text.replace(h, "x-amz-", "x-goog-")) }
+        return out
+    }
+    let at = std.time.format_rfc3339(std.time.Timestamp { ns: now_s() * 1_000_000_000 })
+    let date = "${std.text.replace(std.text.replace(at[0..19].clone(), "-", ""), ":", "")}Z"
+    let day = date[0..8].clone()
+    // The signed headers go in the order of their names.
+    let signed: Vec<str> = ["x-amz-content-sha256: UNSIGNED-PAYLOAD", "x-amz-date: $date"]
+    if !k.session.is_empty() { signed.push("x-amz-security-token: ${k.session}") }
+    for h in amz { signed.push(h.clone()) }
+    signed.sort_by { x, y => std.Ord.cmp(signed_name(x), signed_name(y)) }
+    let names = "host"
+    let lines = "host:$host\n"
+    for h in signed {
+        let p = std.text.split_once(h, ": ") ?? continue
+        names = "$names;${p.before}"
+        lines = "$lines${p.before}:${p.after}\n"
+    }
+    let request = "$method\n$path\n$query\n$lines\n$names\nUNSIGNED-PAYLOAD"
+    let scope = "$day/$at_region/s3/aws4_request"
+    let to_sign = "AWS4-HMAC-SHA256\n$date\n$scope\n${hex_of(std.crypto.sha256(std.bytes.of_str(request)))}"
+    let first = s3_mac(std.bytes.of_str("AWS4${k.secret}"), day)
+    let second = s3_mac(first, at_region)
+    let third = s3_mac(second, "s3")
+    let key = s3_mac(third, "aws4_request")
+    let out: Vec<str> = ["Authorization: AWS4-HMAC-SHA256 Credential=${k.id}/$scope, SignedHeaders=$names, Signature=${hex_of(s3_mac(key, to_sign))}"]
+    for h in signed { out.push(h.clone()) }
+    out
+}
+
+priv fn request_of(st: Store, method: str, key: str, query: str, from: str, into: str, work: str) -> u64 needs { Stay } fails { Refused, std.sys.IoError } {
+    request_with(st, method, key, query, from, into, work, [])?
+}
+
+/// Where a request goes, and the headers that sign it.
+priv struct Signed { url: str, headers: Vec<str> }
+
+priv fn signed_for(st: Store, method: str, key: str, query: str, work: str, more: Vec<str>) -> Signed needs { Stay } fails { Refused, std.sys.IoError } {
+    let after = std.text.split_once(st.at, "://") ?? fail Refused { why: "MICROVM_S3_ENDPOINT is not an address" }
+    let host = (std.text.split_once(after.after, "/") ?? std.text.Pair { before: after.after.clone(), after: "" }).before.clone()
+    let path = if key.is_empty() { "/${st.bucket}" } else { "/${st.bucket}/${uri_part(key, true)}" }
+    let at_region = if st.s3_region.is_empty() { aws_region() } else { st.s3_region.clone() }
+    let amz: Vec<str> = []
+    for h in more { if h.starts_with("x-amz-") { amz.push(h.clone()) } }
+    let headers = signed_headers(store_keys(st, work)?, at_region, method, host, path, query, amz)
+    for h in more { if !h.starts_with("x-amz-") { headers.push(h.clone()) } }
+    Signed { url: if query.is_empty() { "${st.at}$path" } else { "${st.at}$path?$query" }, headers }
+}
+
+/// The same with headers of its own. Keys that ran out since they were asked for
+/// are asked for again, once.
+priv fn request_with(st: Store, method: str, key: str, query: str, from: str, into: str, work: str, more: Vec<str>) -> u64 needs { Stay } fails { Refused, std.sys.IoError } {
+    let heads = if method == "PUT" && !query.is_empty() { "$into.heads" } else { "" }
+    let again = false
+    while true {
+        let r = signed_for(st, method, key, query, work, more)?
+        let code = asked(method, r.url, r.headers.clone(), from, into, heads)?
+        if (code != 400u64 && code != 403u64) || again { return code }
+        let said = std.sys.Fs.read_text(into) ?? ""
+        if !std.text.contains(said, "ExpiredToken") && !std.text.contains(said, "TokenRefreshRequired") { return code }
+        again = true
+    }
+    0u64
+}
+
+priv fn between(text: str, open: str, close: str) -> str {
+    let p = std.text.split_once(text, open) ?? return ""
+    (std.text.split_once(p.after, close) ?? return "").before
+}
+
+priv fn plain(text: str) -> str {
+    // Some stores write the quotes of a tag by their numbers.
+    let text = std.text.replace(std.text.replace(text, "&#34;", "\""), "&#39;", "'")
+    let out = std.text.replace(std.text.replace(std.text.replace(std.text.replace(text, "&quot;", "\""), "&apos;", "'"), "&lt;", "<"), "&gt;", ">")
+    std.text.replace(out, "&amp;", "&")
+}
+
+/// All that is below the prefix and `below`.
+pub fn objects(st: Store, below: str, work: str) -> Vec<Object> needs { Stay } fails { Refused, std.sys.IoError } {
+    let out: Vec<Object> = []
+    let from = ""
+    let into = std.path.join(work, "listed")
+    let under = "${st.prefix}$below"
+    while true {
+        let query = "list-type=2&prefix=${uri_part(under, false)}"
+        if !from.is_empty() { query = "continuation-token=${uri_part(from, false)}&$query" }
+        let code = request_of(st, "GET", "", query, "", into, work)?
+        if code != 200u64 { fail Refused { why: "the bucket ${st.bucket} cannot be listed (status $code)" } }
+        let said = std.sys.Fs.read_text(into) ?? ""
+        for one in std.text.split(said, "<Contents>") {
+            let key = plain(between(one, "<Key>", "</Key>"))
+            if !key.starts_with(under) { continue }
+            out.push(Object { key: key[under.len()..key.len()].clone(), tag: plain(between(one, "<ETag>", "</ETag>")), size: std.num.parse_u64(between(one, "<Size>", "</Size>")) ?? 0u64 })
+        }
+        from = plain(between(said, "<NextContinuationToken>", "</NextContinuationToken>"))
+        if from.is_empty() { break }
+    }
+    let _ = try std.sys.Fs.remove(into)
+    out
+}
+
+/// A file or folder that is right in a folder of the bucket.
+pub struct StoreItem { pub name: str, pub folder: bool = false, pub size: u64 = 0u64, pub mtime: u64 = 0u64, pub tag: str = "" }
+
+priv fn seconds_of(text: str) -> u64 {
+    let read = try std.time.parse_rfc3339(text)
+    match read { .Ok(t) => (t.ns / 1_000_000_000).to_u64(), .Err(_) => 0u64 }
+}
+
+/// What is in `folder` (empty, or ending in `/`) and not further down.
+pub fn level(st: Store, folder: str, work: str) -> Vec<StoreItem> needs { Stay } fails { Refused, std.sys.IoError } {
+    let out: Vec<StoreItem> = []
+    let from = ""
+    let into = std.path.join(work, "listed")
+    let under = "${st.prefix}$folder"
+    while true {
+        let query = "delimiter=%2F&list-type=2&prefix=${uri_part(under, false)}"
+        if !from.is_empty() { query = "continuation-token=${uri_part(from, false)}&$query" }
+        let code = request_of(st, "GET", "", query, "", into, work)?
+        if code != 200u64 { fail Refused { why: "the bucket ${st.bucket} cannot be listed (status $code)" } }
+        let said = std.sys.Fs.read_text(into) ?? ""
+        for one in std.text.split(said, "<Contents>") {
+            let key = plain(between(one, "<Key>", "</Key>"))
+            if !key.starts_with(under) { continue }
+            out.push(StoreItem { name: key[under.len()..key.len()].clone(), size: std.num.parse_u64(between(one, "<Size>", "</Size>")) ?? 0u64, mtime: seconds_of(between(one, "<LastModified>", "</LastModified>")), tag: plain(between(one, "<ETag>", "</ETag>")) })
+        }
+        for one in std.text.split(said, "<CommonPrefixes>") {
+            let key = plain(between(one, "<Prefix>", "</Prefix>"))
+            if !key.starts_with(under) || key.len() <= under.len() + 1u64 { continue }
+            out.push(StoreItem { name: key[under.len()..key.len() - 1u64].clone(), folder: true })
+        }
+        from = plain(between(said, "<NextContinuationToken>", "</NextContinuationToken>"))
+        if from.is_empty() { break }
+    }
+    let _ = try std.sys.Fs.remove(into)
+    out
+}
+
+/// Up to `len` bytes of an object from `at`; fewer at its end. With a `tag`,
+/// only of the object that has it: none at all when another is there by now.
+pub fn read_range(st: Store, key: str, at: u64, len: u64, tag: str, work: str) -> Option<Vec<u8>> needs { Stay } fails { Refused, std.sys.IoError } {
+    let into = std.path.join(work, "range")
+    let asked_for: Vec<str> = ["Range: bytes=$at-${at + len - 1u64}"]
+    if !tag.is_empty() { asked_for.push("If-Match: $tag") }
+    let code = request_with(st, "GET", "${st.prefix}$key", "", "", into, work, asked_for)?
+    if code == 412u64 { let _ = try std.sys.Fs.remove(into); return .None }
+    if code == 416u64 { return .Some([]) }
+    if code != 206u64 && code != 200u64 { fail Refused { why: "$key cannot be read from ${st.bucket} (status $code)" } }
+    let got = std.sys.Fs.read(into)?
+    let _ = try std.sys.Fs.remove(into)
+    if code == 206u64 { return .Some(got) }
+    // A store that sends it all.
+    let part: Vec<u8> = []
+    if at < got.len() { part.push_bytes(got[at..std.num.min(got.len(), at + len)]) }
+    .Some(part)
+}
+
+/// Puts an object in `into`; false when there is none of that name.
+pub fn fetch_object(st: Store, key: str, into: str, work: str) -> bool needs { Stay } fails { Refused, std.sys.IoError } {
+    let code = request_of(st, "GET", "${st.prefix}$key", "", "", into, work)?
+    if code == 200u64 { return true }
+    let _ = try std.sys.Fs.remove(into)
+    if code != 404u64 { fail Refused { why: "$key cannot be fetched from ${st.bucket} (status $code)" } }
+    false
+}
+
+/// The most that goes in one request, and so the size of a part: an object over
+/// it is sent in parts, of which S3 takes 10 000.
+priv fn part_bytes() -> u64 needs { std.sys.Env } {
+    let given = std.num.parse_u64(std.sys.Env.var("MICROVM_S3_PART_BYTES") ?? "") ?? 0u64
+    if given > 0u64 { given } else { 8_388_608u64 }
+}
+
+/// Copies `len` bytes of a file, from `at`, into a file of their own.
+priv fn cut(from: std.os.Fd, at: u64, len: u64, into: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    let _ = try std.sys.Fs.remove(into)
+    make_file(into)
+    let to = std.sys.Fs.open(into, .ReadWriteCreate)?
+    let done = 0u64
+    let whole = true
+    while done < len && whole {
+        let piece = std.bytes.Bytes.new()
+        let read = try std.sys.Fs.read_at(from, at + done, std.num.min(len - done, 1_048_576u64), mut piece)
+        if read is .Err(_) || piece.len() == 0u64 { whole = false; break }
+        let went = try std.sys.Fs.write_at(to, done, piece.view_of())
+        whole = went is .Ok(n) && n == piece.len()
+        done += piece.len()
+    }
+    std.sys.Fs.close(move to)?
+    if !whole { fail Refused { why: "a part of the file could not be copied to $into" } }
+}
+
+/// The value of a header in what `curl -D` wrote.
+priv fn answered_header(heads: str, name: str) -> str {
+    for line in std.text.split(heads, "\n") {
+        let p = std.text.split_once(line, ":") ?? continue
+        if std.text.lower(p.before) == name { return std.text.trim(p.after) }
+    }
+    ""
+}
+
+/// Parts that are on their way at once, as vibemon has it.
+priv const PARTS_AT_ONCE: u64 = 4u64
+
+/// Sends the files `pieces` as the parts from number `first`, side by side;
+/// gives their tags in order.
+priv fn parts_sent(st: Store, key: str, id: str, first: u64, pieces: Vec<str>, work: str) -> Vec<str> needs { Stay } fails { Refused, std.sys.IoError } {
+    let config = ""
+    let n = first
+    for piece in pieces {
+        let r = signed_for(st, "PUT", key, "partNumber=$n&uploadId=${uri_part(id, false)}", work, [])?
+        if !config.is_empty() { config = "${config}next\n" }
+        config = "${config}url = \"${r.url}\"\n${secret_lines(r.headers.clone())?}upload-file = \"$piece\"\ndump-header = \"$piece.heads\"\noutput = \"$piece.said\"\n"
+        // An option holds for the request it is written in only.
+        config = "${config}globoff\npath-as-is\nretry = 3\nproto = \"=http,https\"\n"
+        n += 1u64
+    }
+    let cmd = std.sys.command("/usr/bin/curl")
+    for a in ["--parallel", "--parallel-max", "$PARTS_AT_ONCE", "-sS", "-K", "-"] { std.sys.arg(mut cmd, a) }
+    let ran = with_input(cmd, config)?
+    let said = std.text.trim(ran.stderr)
+    let tags: Vec<str> = []
+    n = first
+    for piece in pieces {
+        let heads = std.sys.Fs.read_text("$piece.heads") ?? ""
+        // The last answer is the one that counts, after any retry.
+        let status = ""
+        for line in std.text.split(heads, "\n") { if line.starts_with("HTTP/") { status = std.text.trim((std.text.split_once(line, " ") ?? std.text.Pair { before: "", after: "" }).after) } }
+        let tag = answered_header(heads, "etag")
+        for f in ["$piece.heads", "$piece.said", piece.clone()] { let _ = try std.sys.Fs.remove(f) }
+        if !status.starts_with("200") || tag.is_empty() { fail Refused { why: "part $n of $key cannot be put in ${st.bucket}: ${if status.is_empty() { said.clone() } else { "status $status" }}" } }
+        tags.push(tag)
+        n += 1u64
+    }
+    tags
+}
+
+/// Starts a multipart upload of an object that is to have the headers `meta`;
+/// gives its id.
+priv fn started_upload(st: Store, key: str, meta: Vec<str>, work: str) -> str needs { Stay } fails { Refused, std.sys.IoError } {
+    let said = std.path.join(work, "put")
+    let code = request_with(st, "POST", key, "uploads=", "", said, work, meta)?
+    let id = plain(between(std.sys.Fs.read_text(said) ?? "", "<UploadId>", "</UploadId>"))
+    if code != 200u64 || id.is_empty() { fail Refused { why: "$key cannot be put in ${st.bucket} (status $code)" } }
+    id
+}
+
+/// One that does not get to its end is called off, so that the store drops its
+/// parts.
+priv fn call_off(st: Store, key: str, id: str, work: str) needs { Stay } {
+    let said = std.path.join(work, "put")
+    let _ = try { request_of(st, "DELETE", key, "uploadId=${uri_part(id, false)}", "", said, work)?; true } catch { Refused { .. } => false, std.sys.IoError { .. } => false }
+}
+
+priv fn put_together(st: Store, key: str, id: str, tags: Vec<str>, work: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    let said = std.path.join(work, "put")
+    let list = std.path.join(work, "parts")
+    let all = ""
+    let n = 0u64
+    for tag in tags { n += 1u64; all = "$all<Part><PartNumber>$n</PartNumber><ETag>$tag</ETag></Part>" }
+    std.sys.Fs.write_atomic(list, std.bytes.of_str("<CompleteMultipartUpload>$all</CompleteMultipartUpload>"))?
+    let code = request_of(st, "POST", key, "uploadId=${uri_part(id, false)}", list, said, work)?
+    // S3 may answer 200 and then say that it failed.
+    let answer = std.sys.Fs.read_text(said) ?? ""
+    for f in [said.clone(), list.clone()] { let _ = try std.sys.Fs.remove(f) }
+    if code != 200u64 || std.text.contains(answer, "<Error>") { fail Refused { why: "$key cannot be put together in ${st.bucket} (status $code)" } }
+}
+
+/// An object in parts (a multipart upload), four at once.
+priv fn put_in_parts(st: Store, key: str, from: str, size: u64, part: u64, meta: Vec<str>, work: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    let id = started_upload(st, key, meta, work)?
+    let done = false
+    defer { if !done { call_off(st, key, id, work) } }
+    let whole = std.sys.Fs.open(from, .Read)?
+    let tags: Vec<str> = []
+    let why = ""
+    let at = 0u64
+    let n = 0u64
+    while at < size && why.is_empty() {
+        let pieces: Vec<str> = []
+        let went = try {
+            while at < size && pieces.len() < PARTS_AT_ONCE {
+                let piece = std.path.join(work, "part${pieces.len()}")
+                cut(whole, at, std.num.min(part, size - at), piece)?
+                pieces.push(piece)
+                at += part
+            }
+            parts_sent(st, key, id, n + 1u64, pieces.clone(), work)?
+        } catch {
+            Refused { why: w } => { why = w.clone(); [] },
+            std.sys.IoError { kind, .. } => { why = kind.message(); [] },
+        }
+        for t in went { tags.push(t.clone()) }
+        n += pieces.len()
+    }
+    std.sys.Fs.close(move whole)?
+    if !why.is_empty() { fail Refused { why } }
+    put_together(st, key, id, tags.clone(), work)?
+    done = true
+}
+
+pub fn put_object(st: Store, key: str, from: str, work: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    put_object_with(st, key, from, [], work)?
+}
+
+/// The same for an object that is to have the headers `meta`.
+pub fn put_object_with(st: Store, key: str, from: str, meta: Vec<str>, work: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    let size = std.sys.Fs.stat(from)?.len
+    let part = std.num.max(part_bytes(), (size + 9_999u64) / 10_000u64)
+    if size > part { put_in_parts(st, "${st.prefix}$key", from, size, part, meta, work)?; return }
+    let said = std.path.join(work, "put")
+    let code = request_with(st, "PUT", "${st.prefix}$key", "", from, said, work, meta)?
+    let _ = try std.sys.Fs.remove(said)
+    if code != 200u64 { fail Refused { why: "$key cannot be put in ${st.bucket} (status $code)" } }
+}
+
+/// The most the store copies in one request.
+priv fn copy_bytes() -> u64 needs { std.sys.Env } {
+    let given = std.num.parse_u64(std.sys.Env.var("MICROVM_S3_COPY_BYTES") ?? "") ?? 0u64
+    if given > 0u64 { given } else { 5_368_709_120u64 }
+}
+
+/// Copies an object of `size` bytes within its bucket, which the store does
+/// itself; in parts of 1 GiB when it is over 5 GiB. What is known of it goes
+/// with it.
+pub fn copy_object(st: Store, from: str, to: str, size: u64, work: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    // A copy in one request keeps the metadata; one in parts has to be told.
+    let meta: Vec<str> = []
+    if size > copy_bytes() { meta = meta_headers(head_attrs(st, from, work)?, false) }
+    copied(st, from, to, size, meta, false, work)?
+}
+
+/// Puts `attrs` in the place of an object's metadata, by a copy onto itself.
+pub fn set_attrs(st: Store, key: str, size: u64, attrs: Attrs, work: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    copied(st, key, key, size, meta_headers(attrs, false), true, work)?
+}
+
+priv fn copied(st: Store, from: str, to: str, size: u64, meta: Vec<str>, replace: bool, work: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    let source = "x-amz-copy-source: /${st.bucket}/${uri_part("${st.prefix}$from", true)}"
+    let key = "${st.prefix}$to"
+    let said = std.path.join(work, "copied")
+    let most = copy_bytes()
+    // Google copies an object of any size in one request, and copies no parts.
+    if st.google || size <= most {
+        let headers: Vec<str> = [source.clone()]
+        if replace {
+            headers.push("x-amz-metadata-directive: REPLACE")
+            for h in meta { headers.push(h.clone()) }
+        }
+        let code = request_with(st, "PUT", key, "", "", said, work, headers)?
+        let answer = std.sys.Fs.read_text(said) ?? ""
+        let _ = try std.sys.Fs.remove(said)
+        if code != 200u64 || std.text.contains(answer, "<Error>") { fail Refused { why: "$from cannot be copied in ${st.bucket} (status $code)" } }
+        return
+    }
+    let part = std.num.min(most, 1_073_741_824u64)
+    let id = started_upload(st, key, meta, work)?
+    let done = false
+    defer { if !done { call_off(st, key, id, work) } }
+    let tags: Vec<str> = []
+    let at = 0u64
+    let n = 0u64
+    while at < size {
+        n += 1u64
+        let range = "x-amz-copy-source-range: bytes=$at-${std.num.min(size, at + part) - 1u64}"
+        let code = request_with(st, "PUT", key, "partNumber=$n&uploadId=${uri_part(id, false)}", "", said, work, [source.clone(), range])?
+        let tag = plain(between(std.sys.Fs.read_text(said) ?? "", "<ETag>", "</ETag>"))
+        if code != 200u64 || tag.is_empty() { fail Refused { why: "part $n of $to cannot be copied in ${st.bucket} (status $code)" } }
+        tags.push(tag)
+        at += part
+    }
+    put_together(st, key, id, tags.clone(), work)?
+    done = true
+}
+
+/// A file's mode, owner and time, which s3fs and vibemon keep as metadata of
+/// its object. Each may be missing: other tools write none.
+@derive(std.Json)
+pub struct Attrs {
+    pub mode: Option<u32> = .None
+    pub uid: Option<u32> = .None
+    pub gid: Option<u32> = .None
+    /// In seconds.
+    pub mtime: Option<u64> = .None
+}
+
+/// As s3fs writes them: decimal, the mode with the file's type.
+priv fn meta_headers(a: Attrs, folder: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    if a.mode is .Some(m) { out.push("x-amz-meta-mode: ${(if folder { 16_384u32 } else { 32_768u32 }) + m % 4_096u32}") }
+    if a.uid is .Some(v) { out.push("x-amz-meta-uid: $v") }
+    if a.gid is .Some(v) { out.push("x-amz-meta-gid: $v") }
+    if a.mtime is .Some(v) { out.push("x-amz-meta-mtime: $v") }
+    out
+}
+
+priv fn meta_number(heads: str, name: str) -> Option<u64> {
+    let said = answered_header(heads, "x-amz-meta-$name")
+    if said.is_empty() { said = answered_header(heads, "x-goog-meta-$name") }
+    // Some write a time with a fraction.
+    let read: Option<u64> = try std.num.parse_u64((std.text.split_once(said, ".") ?? std.text.Pair { before: said.clone(), after: "" }).before)
+    read
+}
+
+priv fn attrs_in(heads: str) -> Attrs {
+    Attrs {
+        mode: match meta_number(heads, "mode") { .Some(m) => .Some((m % 4_096u64).to_u32()), .None => .None },
+        uid: match meta_number(heads, "uid") { .Some(v) => .Some((v % 4_294_967_295u64).to_u32()), .None => .None },
+        gid: match meta_number(heads, "gid") { .Some(v) => .Some((v % 4_294_967_295u64).to_u32()), .None => .None },
+        mtime: meta_number(heads, "mtime"),
+    }
+}
+
+/// What an object's metadata says; nothing where there is no such object.
+pub fn head_attrs(st: Store, key: str, work: str) -> Attrs needs { Stay } fails { Refused, std.sys.IoError } {
+    let into = std.path.join(work, "head")
+    let code = request_of(st, "HEAD", "${st.prefix}$key", "", "", into, work)?
+    let heads = std.sys.Fs.read_text(into) ?? ""
+    let _ = try std.sys.Fs.remove(into)
+    if code != 200u64 { return Attrs {} }
+    attrs_in(heads)
+}
+
+pub fn delete_object(st: Store, key: str, work: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    let said = std.path.join(work, "deleted")
+    let code = request_of(st, "DELETE", "${st.prefix}$key", "", "", said, work)?
+    let _ = try std.sys.Fs.remove(said)
+    if code != 200u64 && code != 204u64 && code != 404u64 { fail Refused { why: "$key cannot be deleted from ${st.bucket} (status $code)" } }
+}
+
+test "file attributes as s3fs keeps them" {
+    let heads = "HTTP/1.1 200 OK\r\nx-amz-meta-mode: 33152\r\nx-amz-meta-uid: 1000\r\nx-amz-meta-mtime: 17.5\r\n"
+    let a = attrs_in(heads)
+    assert(a.mode == .Some(384u32) && a.uid == .Some(1000u32) && a.gid == .None && a.mtime == .Some(17u64))
+    let sent = meta_headers(a, false)
+    assert(sent[0u64] == "x-amz-meta-mode: 33152")
+}
+
+test "addresses and listings" {
+    assert(uri_part("a b/c+d", true) == "a%20b/c%2Bd")
+    assert(uri_part("a/b", false) == "a%2Fb")
+    assert(plain("a &amp;lt; b") == "a &lt; b")
+    assert(plain("&#34;e-4&#34;") == "\"e-4\"")
+}

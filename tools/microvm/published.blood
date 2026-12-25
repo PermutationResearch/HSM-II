@@ -1,0 +1,152 @@
+/// Templates kept in an object store (MICROVM_STORE), so that another Mac can
+/// start from an image that one of them built.
+namespace microvm
+
+pub fn the_store() -> Store needs { std.sys.Env } fails { Refused } {
+    let at = env_of("STORE") ?? ""
+    if at.is_empty() { fail Refused { why: "set MICROVM_STORE=s3://BUCKET/PREFIX or gs://BUCKET/PREFIX" } }
+    store_of(at)?
+}
+
+priv fn unpacked(words: Vec<str>) needs { std.sys.Process } fails { Refused, std.sys.IoError } {
+    let tar = std.sys.command("/usr/bin/tar")
+    for w in words { std.sys.arg(mut tar, w) }
+    let ran = with_input(tar, "")?
+    if !(ran.status is .Code { code } && code == 0u8) { fail Refused { why: "tar: ${std.text.trim(ran.stderr)}" } }
+}
+
+/// A snapshot without the memory: what is on a machine's own disk, as an image.
+/// Machines start afresh from it, and it can be published.
+pub fn snapshot_disk(name: str, as_name: str, me: str) needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
+    if exec(name, Order { words: ["\x01sync"], user: "root", folder: "/" }, false, 60u32, me)? != 0u8 { fail Refused { why: "the machine's disk could not be written" } }
+    disk_to_image(name, as_name)?
+}
+
+/// An image made of the disk of a machine, which has written out what it holds.
+pub fn disk_to_image(name: str, as_name: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    let dir = named(machines(), name)?
+    let k = kind_in(dir) ?? fail Refused { why: "there is no machine $name" }
+    if !k.own_disk { fail Refused { why: "$name has no disk of its own to keep" } }
+    // Each team has names of its own: one that another has is kept apart.
+    let key = new_key(as_name)
+    let to = named(images(), key)?
+    if there(to) || there(std.path.join(snapshots(), as_name)) { fail Refused { why: "there is a snapshot $as_name already" } }
+    let work = work_folder()?
+    defer { let _ = try std.sys.Fs.remove_tree(work) }
+    let whole = std.path.join(work, "image")
+    std.sys.Fs.create_dir_mode(whole, 448)?
+    copy_disk(name, std.path.join(whole, "disk"))?
+    let image = Image { of: "the disk of $name", key: "${std.sys.Clock.wall().ns}", env: k.env.clone(), folder: k.place.clone(), user: k.user.clone(), entry: [], command: k.command.clone(), uefi: k.uefi }
+    std.sys.Fs.write_atomic(std.path.join(whole, "about.json"), std.bytes.of_str(std.json.encode(image)))?
+    // A team's stays its own.
+    let held = hold_template(key)?
+    defer { release_shared(held) }
+    let t = template_in(held.text)
+    t.team = current_team()
+    if key != as_name { t.alias = as_name.clone() }
+    note_template(held, t)?
+    place(whole, to)?
+}
+
+/// The machine whose disk the image `name` is, if it was made that way.
+pub fn disk_snapshot_of(name: str) -> Option<str> needs { Stay } {
+    let found = image_in(std.path.join(images(), name))
+    let .Some(i) = found else { return .None }
+    if i.of.starts_with("the disk of ") { .Some(i.of[12..i.of.len()].clone()) } else { .None }
+}
+
+/// Sends an image of the operator's to the store.
+pub fn publish(name: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    let st = the_store()?
+    let dir = named(images(), name)?
+    if !there(dir) { fail Refused { why: "there is no image $name" } }
+    if !template_info(name).team.is_empty() { fail Refused { why: "$name is a team's; only the operator's templates are published" } }
+    let work = work_folder()?
+    defer { let _ = try std.sys.Fs.remove_tree(work) }
+    let packed = std.path.join(work, "template.tar.gz")
+    unpacked(["-czf", packed.clone(), "-C", dir.clone(), "about.json", "disk"])?
+    put_object(st, "templates/$name.tar.gz", packed, work)?
+}
+
+/// Brings one from the store; false when the store has none of that name, or
+/// no store is set.
+pub fn fetch_published(name: str) -> bool needs { Stay } fails { Refused, std.sys.IoError } {
+    if (env_of("STORE") ?? "").is_empty() || !good_name(name) { return false }
+    let st = the_store()?
+    let work = work_folder()?
+    defer { let _ = try std.sys.Fs.remove_tree(work) }
+    let packed = std.path.join(work, "template.tar.gz")
+    if !fetch_object(st, "templates/$name.tar.gz", packed, work)? { return false }
+    let whole = std.path.join(work, "image")
+    std.sys.Fs.create_dir_mode(whole, 448)?
+    // Only these two come out, whatever else the archive holds.
+    unpacked(["-xSzf", packed.clone(), "-C", whole.clone(), "about.json", "disk"])?
+    place(whole, named(images(), name)?)?
+    true
+}
+
+/// Pauses a machine to its disk and moves it to the store, from which this or
+/// another host takes it up again. Its memory does not go along: a host can only
+/// go on with memory that it saved itself.
+pub fn pause_to_store(name: str, me: str) needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
+    let st = the_store()?
+    let dir = named(machines(), name)?
+    let k = kind_in(dir) ?? fail Refused { why: "there is no machine $name" }
+    if !k.shares.is_empty() || !k.granted.is_empty() { fail Refused { why: "$name has a folder or a volume of this host, which stays here" } }
+    whole_disk(dir, name)?
+    // One that is paused to its disk already is taken as it is.
+    if !there(std.path.join(dir, "cold")) { pause_disk(name, me)? }
+    let work = work_folder()?
+    defer { let _ = try std.sys.Fs.remove_tree(work) }
+    let held = machine_lock(dir)?
+    defer { let _ = try std.sys.Fs.close(move held) }
+    // Where its paths point, which the host that takes it up puts in its own place.
+    std.sys.Fs.write_atomic(std.path.join(dir, "home"), std.bytes.of_str(main_home()))?
+    // The disk goes as an object of its own, so that it can be read in ranges.
+    let parts = std.path.join(work, "disk")
+    let disk = pack_disk(std.path.join(dir, "disk"), parts, "paused/$name.disk")?
+    put_object(st, disk.key, parts, work)?
+    std.sys.Fs.remove(parts)?
+    std.sys.Fs.write_atomic(std.path.join(dir, "lazy.json"), std.bytes.of_str(std.json.encode(disk)))?
+    // Only the copy that goes to the store is partly there; one that stays is whole.
+    defer { if there(dir) { let _ = try std.sys.Fs.remove(std.path.join(dir, "lazy.json")) } }
+    let words: Vec<str> = ["-czf", std.path.join(work, "paused.tar.gz"), "-C", dir.clone(), "about.json", "lazy.json", "cold", "home"]
+    for f in ["jobs.json", "egress.json", "life.json"] { if there(std.path.join(dir, f)) { words.push(f.clone()) } }
+    unpacked(words)?
+    put_object(st, "paused/$name.tar.gz", std.path.join(work, "paused.tar.gz"), work)?
+    // It lives in the store now: nothing says that it ended.
+    std.sys.Fs.remove_tree(dir)?
+    drop_route(name)
+}
+
+/// Takes up a machine that `pause_to_store` put away. A lazy one starts at once
+/// and its disk comes as it is read.
+pub fn resume_from_store(name: str, lazy: bool, me: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    let st = the_store()?
+    let to = named(machines(), name)?
+    if there(to) { fail Refused { why: "$name is here already" } }
+    let work = work_folder()?
+    defer { let _ = try std.sys.Fs.remove_tree(work) }
+    let packed = std.path.join(work, "paused.tar.gz")
+    if !fetch_object(st, "paused/$name.tar.gz", packed, work)? { fail Refused { why: "the store has no paused machine $name" } }
+    let part = std.path.join(work, "machine")
+    std.sys.Fs.create_dir_mode(part, 448)?
+    unpacked(["-xSzf", packed.clone(), "-C", part.clone()])?
+    let was = std.sys.Fs.read_text(std.path.join(part, "home")) ?? ""
+    let about = std.path.join(part, "about.json")
+    let text = std.sys.Fs.read_text(about) ?? ""
+    if was.is_empty() || text.is_empty() { fail Refused { why: "what the store has of $name is not a paused machine" } }
+    std.sys.Fs.write_atomic(about, std.bytes.of_str(std.text.replace(text, "$was/", "${main_home()}/")))?
+    std.sys.Fs.remove(std.path.join(part, "home"))?
+    if !there(machines()) { std.sys.Fs.make_dir_all(home())?; std.sys.Fs.create_dir_mode(machines(), 448)? }
+    std.sys.Fs.rename(part, to)?
+    if !lazy { fetch_disk(to)? }
+    go_on(name, me)?
+    // One machine, in one place.
+    delete_object(st, "paused/$name.tar.gz", work)?
+}
+
+/// Refuses what needs all of the disk here while some of it is in the store.
+pub fn whole_disk(dir: str, name: str) needs { std.sys.Fs } fails { Refused } {
+    if disk_is_lazy(dir) { fail Refused { why: "some of $name's disk is still in the store; try again when it is all here" } }
+}
