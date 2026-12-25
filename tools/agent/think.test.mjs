@@ -1343,6 +1343,7 @@ test("what is set for a kind of helper holds for that kind", async (t) => {
     },
     models: { smol: "openai/m-large" },
     advisor: { model: "other" },
+    tier: { subagent: "priority", advisor: "flex" },
   };
   const l = await lab(t, [
     { calls: [give({ what: "look", kind: "scout", write: true })] },
@@ -1363,6 +1364,8 @@ test("what is set for a kind of helper holds for that kind", async (t) => {
   await l.pipe("a\n", "--model", "openai/m", "--helpers", "1", "--mcp", join(l.root, "mcp.json"));
   const [scout, watcher] = hired(l);
   assert.equal(scout.service_tier, "flex");
+  assert.equal(watcher.service_tier, "flex", "tier.advisor");
+  assert.equal(hired(l)[2].service_tier, "priority", "tier.subagent");
   const tools = scout.tools.map((x) => x.function.name).join(" ");
   assert.match(tools, /one[^ ]*hi/);
   assert.doesNotMatch(tools, /two/);
