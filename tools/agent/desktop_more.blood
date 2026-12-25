@@ -269,6 +269,10 @@ pub fn Shop.capture(s: Shop, a: Move) -> str needs { Machine } fails { Failed } 
     s.captured(a, s.most_wide(a)?)?
 }
 
+/// On a Mac: a picture wider than asked is narrowed. `--resampleWidth` alone
+/// would enlarge a smaller one, such as a small window or region.
+priv const FIT: str = r#"w=$(/usr/bin/sips -g pixelWidth "$1" | awk '/pixelWidth/ { print $2 }'); [ "$w" -le "$2" ] || /usr/bin/sips --resampleWidth "$2" "$1" >/dev/null"#
+
 /// A picture to a file, no wider or higher than asked; gives its size.
 pub fn Shop.capture_within(s: Shop, a: Move, wide: u64, high: u64) -> (u64, u64) needs { Machine } fails { Failed } {
     let (w, h) = if !a.window.is_empty() { let (_, _, w, h) = window_box(a.window)?; (w, h) } else if !a.display.is_empty() { let (_, _, w, h) = display_box(a.display)?; (w, h) } else if wayland() { (wide, high) } else { screen_size()? }
@@ -280,7 +284,7 @@ pub fn Shop.capture_within(s: Shop, a: Move, wide: u64, high: u64) -> (u64, u64)
 priv fn Shop.captured(s: Shop, a: Move, most: u64) -> str needs { Machine } fails { Failed } {
     let file = std.path.join(s.scratch, ".screen-${std.sys.Clock.wall().ns}.jpg")
     s.grab(file, a)?
-    let _ = if std.os.linux() { desk_run(["convert", file.clone(), "-resize", "${most}x>", file.clone()])? } else { desk_run(["/usr/bin/sips", "--resampleWidth", "$most", file.clone()])? }
+    let _ = if std.os.linux() { desk_run(["convert", file.clone(), "-resize", "${most}x>", file.clone()])? } else { desk_run(["/bin/sh", "-c", FIT.clone(), "fit", file.clone(), "$most"])? }
     let data = std.text.replace(desk_run(["/usr/bin/base64", "-i", file.clone()])?, "\n", "")
     let _ = try std.sys.Fs.remove(file)
     if data.is_empty() { fail Failed { why: "the screen gave no picture" } }
@@ -460,11 +464,15 @@ for d in [home] + (os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/sha
 
 priv fn Shop.apps(s: Shop, a: Move) -> str needs { Machine } fails { Failed } {
     let wanted = std.text.lower(a.name)
-    if !std.os.linux() {
+    if on_mac() {
         if a.action == "launch" {
             if a.name.is_empty() || a.name.starts_with("-") { fail Failed { why: "launch needs the name of a program" } }
-            let words: Vec<str> = ["/usr/bin/open", if a.activate { "-F" } else { "-g" }, "-a", a.name.clone()]
-            if !a.path.is_empty() { if a.reveal { words = ["/usr/bin/open", "-R", std.path.join(s.root, a.path)] } else { words.push(std.path.join(s.root, a.path)) } }
+            // `open` brings the program forward unless told `-g`.
+            let words: Vec<str> = [mac_program("/usr/bin/open")]
+            if !a.activate { words.push("-g") }
+            words.push("-a")
+            words.push(a.name.clone())
+            if !a.path.is_empty() { if a.reveal { words = [mac_program("/usr/bin/open"), "-R", std.path.join(s.root, a.path)] } else { words.push(std.path.join(s.root, a.path)) } }
             let _ = desk_run(words)?
             return "started ${a.name}"
         }

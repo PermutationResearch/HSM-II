@@ -33,7 +33,17 @@ pub struct Cdp {
     /// An answer to keep for later, and it once it is here.
     pub wanted: u64 = 0
     pub got: Option<std.json.Value> = .None
+    /// The session of a script that listens to requests, the pages it listens
+    /// to, and the requests held until it says what becomes of them.
+    pub listener: str = ""
+    pub watched: Vec<Watched> = []
+    pub paused: Vec<Paused> = []
 }
+
+/// A page a script listens to; `held`, its requests wait for the script.
+pub struct Watched { pub session: str, pub page: str, pub held: bool = false }
+
+pub struct Paused { pub id: str, pub session: str, pub url: str }
 
 pub fn cdp_open(url: str) -> Cdp needs { Machine } fails { Failed } { Cdp { ws: ws_open(url)? } }
 
@@ -75,9 +85,83 @@ pub fn Cdp.hear(mut c: Cdp, until: i64) -> std.json.Value needs { Machine } fail
         }
     }
     if c.wanted != 0 && dig(v, ["id"]).as_u64() == .Some(c.wanted) { c.got = .Some(v.clone()) }
-    if method == "Runtime.bindingCalled" { c.calls.push(v.clone()) }
+    if method == "Runtime.bindingCalled" && !c.decided(v)? { c.calls.push(v.clone()) }
+    if method == "Fetch.requestPaused" || method == "Network.requestWillBeSent" { c.heard_request(v)? }
     if (!method.is_empty() || c.keeps_answers) && c.events.len() < 4_000 { c.events.push(v.clone()) }
     v
+}
+
+/// Starts listening to the attached page, and holds its requests or lets them
+/// go again where that is said.
+pub fn Cdp.watch(mut c: Cdp, page: str, held: Option<bool>) needs { Machine } fails { Failed } {
+    let at = c.watched.len()
+    for k in 0..c.watched.len() { if c.watched[k].session == c.tab { at = k } }
+    if at == c.watched.len() {
+        c.watched.push(Watched { session: c.tab.clone(), page: page.clone() })
+        let _ = c.ask("Network.enable")?
+    }
+    if held is .Some(h) {
+        c.watched[at].held = h
+        let _ = c.ask(if h { "Fetch.enable" } else { "Fetch.disable" }, if h { "{\"patterns\":[{\"urlPattern\":\"*\"}]}" } else { "{}" })?
+    }
+}
+
+/// Lets go of what a script listened to and held.
+pub fn Cdp.unwatch(mut c: Cdp) needs { Machine } fails { Failed } {
+    c.listener = ""
+    let at = c.tab.clone()
+    for w in c.watched.clone() {
+        c.tab = w.session.clone()
+        if w.held { let _ = try c.ask("Fetch.disable") }
+    }
+    c.tab = at
+    c.watched = []
+    c.paused = []
+}
+
+/// Hands a request to the script's listeners, while what asked for it waits.
+priv fn Cdp.heard_request(mut c: Cdp, v: std.json.Value) needs { Machine } fails { Failed } {
+    if c.listener.is_empty() { return }
+    let session = text_at(v, "sessionId")
+    let held = text_at(v, "method") == "Fetch.requestPaused"
+    let p = dig(v, ["params"])
+    for w in c.watched.clone() {
+        if w.session != session || w.held != held { continue }
+        if held { c.paused.push(Paused { id: text_at(p, "requestId"), session: session.clone(), url: text_at(dig(p, ["request"]), "url") }) }
+        let _ = c.tell(c.listener.clone(), "Runtime.evaluate", "{\"expression\":${std.json.encode("__request(${std.json.encode(w.page)},${p.encode()},$held)")}}")?
+    }
+}
+
+/// What a listener says of a held request is done at once: the step that waits
+/// for the request is the one we are in.
+priv fn Cdp.decided(mut c: Cdp, v: std.json.Value) -> bool needs { Machine } fails { Failed } {
+    let asked = std.json.Value.parse(text_at(dig(v, ["params"]), "payload")) ?? std.json.Value.Null
+    if text_at(asked, "name") != "__decide" { return false }
+    let method = text_at(dig(asked, ["args"]), "method")
+    let params = dig(asked, ["args", "params"])
+    let why = "there is no such held request"
+    for k in 0..c.paused.len() {
+        if c.paused[k].id != text_at(params, "requestId") || !one_of(["Fetch.continueRequest", "Fetch.failRequest", "Fetch.fulfillRequest"], method) { continue }
+        let session = c.paused[k].session.clone()
+        let to = text_at(params, "url")
+        // Another origin would pass what the tab may and may not reach.
+        if !to.is_empty() && origin(to) != origin(c.paused[k].url) {
+            let _ = c.tell(session, "Fetch.failRequest", "{\"requestId\":${std.json.encode(c.paused[k].id)},\"errorReason\":\"BlockedByClient\"}")?
+            why = "continue keeps the request's origin; answer it with `respond` instead"
+        } else {
+            let _ = c.tell(session, method, params.encode())?
+            why = ""
+        }
+        let _ = try c.paused.remove(k)
+        break
+    }
+    let _ = c.tell(c.listener.clone(), "Runtime.evaluate", "{\"expression\":${std.json.encode("__done(${dig(asked, ["n"]).encode()},${why.is_empty()},${std.json.encode(why)})")}}")?
+    true
+}
+
+priv fn origin(url: str) -> str {
+    let parts = std.text.split(url, "/")
+    std.text.lower(std.text.join([parts[k].clone() for k in 0..std.num.min(3u64, parts.len())], "/"))
 }
 
 /// Asks, and waits for the answer to just that. Gives back its `result`.

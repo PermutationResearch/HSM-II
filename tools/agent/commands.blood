@@ -7,7 +7,16 @@ namespace agent
 pub fn token_cli(provider: str, account: u64, list: bool, force_refresh: bool = false) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
     let known: Vec<str> = []
     for p in places()? { known.push(p.name.clone()) }
-    if !known.contains(provider) { fail Failed { why: "there is no provider $provider; there are ${std.text.join(known, ", ")}" } }
+    if !known.contains(provider) {
+        // A sign-in to an MCP server has a token that is renewed, as omp's OAuth
+        // ones are. The model makers' own sign-ins we do not have.
+        let url = signed_address(provider)?
+        if url.is_empty() { fail Failed { why: "there is no provider $provider, nor an MCP server of that name; the providers are ${std.text.join(known, ", ")}" } }
+        let token = if force_refresh { token_fresh(url)? } else { token_for(url)? }
+        if token.is_empty() { fail Failed { why: "there is no sign-in to $provider; `agent mcp login $provider` makes one" } }
+        std.sys.Stdio.write_out(if list { "1  $url\n" } else { "$token\n" })?
+        return 0
+    }
     let place = choose("$provider/x", "")?.place
     // A sign-in that a broker keeps is renewed there; a plain key has no end.
     if force_refresh { let _ = lent_token(place.url, true)? }
@@ -23,6 +32,13 @@ pub fn token_cli(provider: str, account: u64, list: bool, force_refresh: bool = 
     if key.is_empty() { fail Failed { why: "$provider takes no key" } }
     std.sys.Stdio.write_out("$key\n")?
     0
+}
+
+/// The address of an MCP server of that name, or the address itself.
+priv fn signed_address(name: str) -> str needs { Machine } fails { Failed } {
+    if name.starts_with("https://") || name.starts_with("http://") { return name.clone() }
+    let root = std.sys.Fs.resolve(".") ?? "."
+    text_at(dig(std.json.Value.parse(usual_servers(root)?) ?? std.json.Value.Null, ["mcpServers", name.clone()]), "url")
 }
 
 /// `agent render-system`: what a new chat in this folder sends first.
@@ -41,6 +57,8 @@ pub fn render_system(dir: str, tool: Vec<str>, tool_prompts: bool) -> u8 needs {
             let name = text_at(t, "name")
             if !tool.is_empty() && !tool.contains(name) { continue }
             std.sys.Stdio.write_out("## $name\n\n${text_at(t, "description")}\n\n${dig(t, ["inputSchema"]).encode()}\n\n")?
+            let example = start_example(name, dig(t, ["inputSchema"]))
+            if !example.is_empty() { std.sys.Stdio.write_out("Example call (not sent to the model): $example\n\n")? }
         }
         return 0
     }

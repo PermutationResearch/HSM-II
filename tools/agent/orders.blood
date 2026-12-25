@@ -1,6 +1,6 @@
 namespace agent
 
-priv const ORDERS: [(str, str); 93] = [
+priv const ORDERS: [(str, str); 94] = [
     ("/name", "the same as /title"),
     ("/reload", "the same as /restart"),
     ("/sitrep", "where the work stands, asked beside the talk; words after it say what to look at"),
@@ -16,7 +16,8 @@ priv const ORDERS: [(str, str); 93] = [
     ("/cleanse", "mend all that the project's checks report"),
     ("/compress", "shorten a file of instructions without losing a rule"),
     ("/rename", "the same as /title"),
-    ("/goal", "keep working until this is reached; after ` -- `, a command that proves it"),
+    ("/guided-goal", "be asked questions until the goal is clear: /guided-goal [IDEA]"),
+    ("/goal", "keep working until this is reached; after ` -- `, a command that proves it; also show, pause, resume, drop, budget N|off"),
     ("/loop", "ask the same N times: /loop 5 QUESTION"),
     ("/every", "ask again every N minutes while the chat is open; /every off"),
     ("/btw", "ask something beside the talk, which keeps no trace of it"),
@@ -149,8 +150,7 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
                 v.say("${DIM}/back NUMBER copies the chat from before that question. Files stay as they are.$OFF\n")?
                 return .Stay
             }
-            let name = try { chat_before(t.name, std.num.parse_u64(rest) ?? 0)? } catch { Failed { why } => fail Failed { why }, std.sys.IoError { kind, path } => fail Failed { why: "$path: ${kind.message()}" } }
-            return .Go { way: Way { name } }
+            return .Go { way: t.go_before(rest, mut v)? }
         },
         "/title" | "/rename" | "/name" => { if rest.is_empty() { v.say("${plain(title_of(t.name))}\n")? } else { t.kept.title = one_line(rest, 80); t.kept.named = false; t.settle()?; tell("clear", "", false); Addons.note("bar_sent", "") } },
         "/pin" => { t.kept.pinned = !t.kept.pinned; t.settle()?; v.say("$DIM${if t.kept.pinned { "pinned" } else { "no longer pinned" }}$OFF\n")? },
@@ -180,7 +180,7 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
             t.kept.talk = ""
             t.kept.branch = false
             t.kept.brief = ""
-            t.goal = ""
+            t.goal_clear(v)?
             t.rounds = 0
             t.every = 0
             t.mind.note_used(0)
@@ -200,7 +200,7 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
             }
             v.say("${DIM}forgotten$OFF\n")?
         },
-        "/compact" => { t.compact(rest, mut v)?; t.collapse_shown(v)? },
+        "/compact" => { t.compact(rest, mut v)?; t.collapse_shown(mut v)? },
         "/handoff" | "/move" => {
             let dir: str = ""
             if word == "/move" {
@@ -216,6 +216,7 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
             return .Go { way: Way { name, dir } }
         },
         "/model" => {
+            if rest == "roles" { t.model_role(mut v)?; return .Stay }
             if rest.is_empty() && t.kept.engine is .Local {
                 for n in choose(t.kept.model, t.kept.url)?.place.offered(20)? { v.say("${if n == t.kept.model { "●" } else { " " }} ${plain(n)}${plain(start_tags(t.set, n))}\n")? }
                 return .Stay
@@ -255,13 +256,13 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
             t.draft = ran.text.clone()
         },
         "/plan" => {
-            if !memory_yes(t.set, "plan", "enabled") { fail Failed { why: "plan mode is turned off (plan.enabled)" } }
+            t.plan_allowed()?
             t.lock(true)?
             v.say("${DIM}plan mode: the files are locked until /go$OFF\n")?
             if !rest.is_empty() { t.turn(rest, mut v)? }
         },
         "/plan-go" => {
-            if !memory_yes(t.set, "plan", "enabled") { fail Failed { why: "plan mode is turned off (plan.enabled)" } }
+            t.plan_allowed()?
             if rest.is_empty() { fail Failed { why: "it is /plan-go TASK" } }
             t.lock(true)?
             t.turn(rest, mut v)?
@@ -286,14 +287,20 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
             t.turn(if rest.is_empty() { "Go ahead with the plan." } else { "Go ahead with the plan. $rest" }, mut v)?
             t.follow(mut v)?
         },
+        "/guided-goal" => {
+            t.goal_allowed()?
+            if !t.goal.is_empty() { fail Failed { why: "there is a goal already; /goal drop ends it" } }
+            t.shop.keep_file("goal.json", std.json.encode(GoalSaved { guided: true }))?
+            t.turn("Help me set a goal${if rest.is_empty() { "" } else { " from this idea: $rest" }}. Ask me, one question at a time, what you need to know: what is to be true at the end, how it is checked, and what is out of bounds. When the goal is clear, call `goal` with op `create`.", mut v)?
+            t.follow(mut v)?
+        },
         "/goal" => {
             if !memory_yes(t.set, "goal", "enabled") { fail Failed { why: "goals are turned off (goal.enabled)" } }
-            if rest.is_empty() || rest == "off" { v.say("$DIM${if t.goal.is_empty() { "no goal" } else { "goal dropped: ${plain(t.goal)}" }}$OFF\n")?; t.goal = ""; t.ext_goal()?; return .Stay }
+            let .Some(rest) = t.goal_words(rest, mut v)? else { return .Stay }
             let at = std.text.find(rest, " -- ") ?? rest.len()
             t.goal = std.text.trim(rest[0..at])
-            t.goal_from = t.tokens().0 + t.tokens().1
             t.proof = if at < rest.len() { std.text.trim(rest[at + 4..rest.len()]) } else { "" }
-            t.ext_goal()?
+            t.goal_changed(v)?
             t.turn("Work until this is reached, without asking: ${t.goal}\n\nWhen it is, and you have checked it, end with the words GOAL REACHED.${if t.proof.is_empty() { "" } else { " Then this must succeed: ${t.proof}" }}", mut v)?
             t.follow(mut v)?
         },
@@ -341,6 +348,8 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
             t.turn(steer, mut v)?
         },
         "/local" => t.local_files(v)?,
+        "/redraw" => t.redraw(mut v)?,
+        "/pinned" => t.pinned_clicked(rest, v)?,
         "/retry" => {
             let all = exchanges(t.name)
             if all.is_empty() { fail Failed { why: "nothing was asked yet" } }
@@ -536,6 +545,29 @@ pub fn Talk.weigh(t: Talk, v: View) needs { Machine, std.sys.Stdio } fails { Fai
 
 pub fn Talk.models_here(t: Talk) -> Vec<str> needs { Machine } fails { Failed } { choose(t.kept.model, t.kept.url)?.place.offered(20)? }
 
+/// `/model roles`: a model, then the role it is to have, saved where
+/// `agent config set modelRoles.X` saves. The role `default` is this chat's too.
+priv fn Talk.model_role(mut t: Talk, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc, Addons } fails { Failed } {
+    let all: Vec<str> = if t.kept.engine is .Local && v.screen { choose(t.kept.model, t.kept.url)?.place.offered(200)? } else { [] }
+    if all.is_empty() { fail Failed { why: "there is no list to pick from; it is `agent config set modelRoles.NAME MODEL`" } }
+    let at: u64 = 0
+    for k in 0..all.len() { if all[k] == t.kept.model { at = k } }
+    let model = choose_one("Model ·", all, "", at) ?? return
+    let roles: Vec<str> = ["default", "smol", "slow", "plan", "commit", "vision", "tiny", "task", "judge", "advisor"]
+    for part in ["modelRoles", "modelTags"] {
+        for name in names_in(t.set.value(part, part) ?? std.json.Value.Null) { if !roles.contains(name) { roles.push(name.clone()) } }
+    }
+    let shown = [ "$r  ${t.set.role(r)}" for r in roles ]
+    let role = choose_one("Role for ${all[model.at]} ·", shown, "", 0) ?? return
+    // A server that has a name is saved under it, so a new chat finds it.
+    let full = all[model.at].clone()
+    for p in places()? { if p.url == std.text.trim_matches(t.kept.url, "/") { full = "${p.name}/${all[model.at]}"; break } }
+    try { configure("modelRoles.${roles[role.at]}", std.json.encode(full), false)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "the role was not saved: ${kind.message()}" }, _ => ? }
+    t.set = settings(t.kept.root, "")?
+    if roles[role.at] == "default" { t.kept.model = full.clone(); t.mind.model = full.clone(); t.settle()? }
+    v.say("${DIM}${plain(roles[role.at])}: ${plain(full)}$OFF\n")?
+}
+
 /// A model's name from a part of it, if only one fits.
 pub fn Talk.model_named(t: Talk, word: str) -> str needs { Machine } fails { Failed } {
     if !(t.kept.engine is .Local) { return word.clone() }
@@ -706,9 +738,19 @@ priv fn Talk.asked_beside(mut t: Talk, question: str, mut v: View) needs { Machi
     let said: str = if t.kept.engine is .Local { t.mind.aside_answer(t.messages, "A question beside the work, answer it from what you know, briefly: $question$may", mut v)? } else { let quiet = v.hushed(); t.side_turn("A question beside the work, answer it briefly: $question$may", mut quiet)? }
     let (shown, steer) = steer_of(said)
     v.note_down("${BTW_FOLDED}${DIM}/btw ${plain(clip(question, 60))}: folded$OFF\n$MARK_END$BTW_WHOLE")
-    v.speak(shown)?
-    v.rest()?
-    v.note_down(MARK_END)
-    t.steer = steer
-    if !t.steer.is_empty() { v.say("${DIM}Alt-I sends to the chat: ${plain(clip(t.steer, 200))}$OFF\n")? }
+    t.steer = steer.clone()
+    let hint: str = if steer.is_empty() { "" } else { "${DIM}Alt-I sends to the chat: ${plain(clip(steer, 200))}$OFF\n" }
+    if v.screen && v.log.is_empty() && v.wire is .None {
+        v.keep_side(question, shown, hint)?
+    } else {
+        v.speak(shown)?
+        v.rest()?
+        v.note_down(MARK_END)
+        v.say(hint)?
+    }
+}
+
+priv fn Talk.plan_allowed(t: Talk) fails { Failed } {
+    if !memory_yes(t.set, "plan", "enabled") { fail Failed { why: "plan mode is turned off (plan.enabled)" } }
+    if !t.goal.is_empty() { fail Failed { why: "plan mode is refused while a goal is set; /goal drop ends it" } }
 }

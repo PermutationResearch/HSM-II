@@ -12,7 +12,6 @@ pub fn Mind.caption_step(m: Mind, root: str, said: str, called: Vec<(str, str)>,
     let tiny = set.role("tiny")
     let model: str = if tiny.is_empty() { set.role("smol") } else { tiny }
     if !model.is_empty() { mind.model = model }
-    let quiet = v.hushed()
-    let asked = try mind.aside_answer([], "In at most twelve words of plain English, say what this step of a coding agent did. Answer with the caption only.\n\n${clip(said, 600)}\n\nCalls:\n$steps\n\nResults:\n$got", mut quiet)
+    let asked = try mind.start_tiny_answer("In at most twelve words of plain English, say what this step of a coding agent did. Answer with the caption only.\n\n${clip(said, 600)}\n\nCalls:\n$steps\n\nResults:\n$got", v)
     if asked is .Ok(line) && !std.text.trim(line).is_empty() { v.rest()?; v.say("${DIM}◇ ${plain(one_line(std.text.trim(line), 160))}$OFF\n")? }
 }

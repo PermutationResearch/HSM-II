@@ -1,6 +1,7 @@
 // Speech: dictation, reading aloud and talking by voice, with programs and a
 // server that stand in for a microphone, a loudspeaker and a model.
 import assert from "node:assert/strict";
+import { rpc } from "./rpc-client.mjs";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
@@ -272,6 +273,9 @@ test("a server writes down speech and reads aloud", async (t) => {
     speed: 1,
   });
   assert.match(readFileSync(l.played, "latin1"), /RIFFsound/);
+  assert.equal((await run(l, ["say", "hi", "--model", "far/other"])).code, 0);
+  const last = far.forms.filter((f) => f[0].endsWith("/audio/speech")).at(-1);
+  assert.equal(JSON.parse(last[2]).model, "other");
 });
 
 test("/live talks, gives work to the chat, and can be spoken over", async (t) => {
@@ -418,14 +422,15 @@ test("agent voice fetches a model for whisper-cli and tells what is here", async
   assert.match((await run(l, ["voice", "get", "base"], env)).err, /no model of whisper\.cpp/);
   assert.equal((await run(l, ["voice", "get", "tiny"], env)).code, 0);
   const whisper = join(l.root, "bin", "whisper-cli");
-  writeFileSync(whisper, '#!/bin/sh\necho " heard with $2"\n');
+  writeFileSync(whisper, '#!/bin/sh\necho " heard with $2 $9"\n');
   chmodSync(whisper, 0o755);
   l.env.PATH = `${join(l.root, "bin")}:${process.env.PATH}`;
+  l.env.PI_TINY_DEVICE = "cpu";
   assert.match((await run(l, ["voice"])).out, /listens .*ggml-tiny\.bin[^]*✓ whisper\/tiny/);
   const s = await typing(t, l, ...chat(l));
   await s.see(/›/);
   s.type("/dictate\r");
-  await s.see(/heard with .*ggml-tiny\.bin/);
+  await s.see(/heard with .*ggml-tiny\.bin -ng/);
 });
 
 test("an extension starts a live voice on a connection of its own", async (t) => {
@@ -522,6 +527,42 @@ test("speech.mode says which of a turn's messages are read aloud", async (t) => 
   }
 });
 
+test("speech is read as it streams, a sentence at a time, before the turn is over", async (t) => {
+  const l = await sound(t, { say: 'cat "$TEXT_FILE" >> "$OUT"; echo >> "$OUT"', aloud: true }, [
+    { say: "Here is the first.", calls: [["bash", { command: "sleep 8" }]] },
+    { say: "```\nsecret code\n```\nThen the second." },
+  ]);
+  const s = await typing(t, l, ...chat(l));
+  await s.see(/›/);
+  s.type("go\r");
+  const heard = () => (existsSync(l.played) ? readFileSync(l.played, "utf8") : "");
+  await until(() => heard().includes("Here is the first."), "the first sentence aloud");
+  assert.equal(l.asked.length, 1, "it was read while the turn's command still ran");
+  await until(() => heard().includes("Then the second."), "the rest aloud");
+  assert.equal(heard().match(/first/g).length, 1, heard());
+  assert.doesNotMatch(heard(), /secret/);
+});
+
+test("speech.mode yield and speech.enhanced go out a sentence at a time", async (t) => {
+  const l = await sound(t, { say: 'echo "[$(cat "$TEXT_FILE")]" >> "$OUT"', aloud: true }, [
+    { say: "Not this.", calls: [["bash", { command: "true" }]] },
+    { say: "One here. Two here." },
+    { say: "First said." },
+    { say: "Second said." },
+  ]);
+  const file = join(l.root, "config", "config.json");
+  const set = JSON.parse(readFileSync(file, "utf8"));
+  writeFileSync(file, JSON.stringify({ ...set, speech: { mode: "yield", enhanced: true } }));
+  const s = await typing(t, l, ...chat(l));
+  await s.see(/›/);
+  s.type("go\r");
+  const heard = () => (existsSync(l.played) ? readFileSync(l.played, "utf8") : "");
+  await until(() => heard().includes("[Second said.]"), "both sentences aloud");
+  assert.equal(heard(), "[First said.]\n[Second said.]\n");
+  assert.match(l.asked[2].body.messages.at(-1).content, /spoken prose[^]*One here\./);
+  assert.match(l.asked[3].body.messages.at(-1).content, /Two here\./);
+});
+
 test("agent say speaks as tts.localVoice and tts.localSpeed say, the speed kept within bounds", async (t) => {
   const l = await sound(t, { say: 'echo "$VOICE $SPEED" > "$OUT"' });
   const file = join(l.root, "config", "config.json");
@@ -530,6 +571,20 @@ test("agent say speaks as tts.localVoice and tts.localSpeed say, the speed kept 
   const r = await run(l, ["say", "hi"]);
   assert.equal(r.code, 0, r.err);
   assert.equal(readFileSync(l.played, "utf8"), "nora 1.30\n");
+});
+
+test("speech.voice and speech.speed read the answers", async (t) => {
+  const l = await sound(t, { say: 'echo "$VOICE $SPEED" > "$OUT"', aloud: true }, [
+    { say: "All done." },
+  ]);
+  const file = join(l.root, "config", "config.json");
+  const set = JSON.parse(readFileSync(file, "utf8"));
+  writeFileSync(file, JSON.stringify({ ...set, speech: { voice: "nora", speed: 3 } }));
+  const s = await typing(t, l, ...chat(l));
+  await s.see(/›/);
+  s.type("go\r");
+  const heard = () => (existsSync(l.played) ? readFileSync(l.played, "utf8") : "");
+  await until(() => heard().includes("nora 1.30"), "the answer aloud");
 });
 
 test("stt.language and stt.submitTrigger work under omp's names", async (t) => {
@@ -673,6 +728,7 @@ async function answerer(t) {
       `--user-data-dir=${dir}`,
       "--no-first-run",
       "--disable-features=WebRtcHideLocalIpsWithMdns",
+      "--autoplay-policy=no-user-gesture-required",
       "about:blank",
     ],
     { stdio: "ignore" },
@@ -747,3 +803,161 @@ test(
     s.type("\u000c");
   },
 );
+
+test("a host of the RPC protocol holds a live call of its own", async (t) => {
+  const far = await server(t, (m, s) => {
+    if (m.type === "session.update") {
+      s.send({
+        type: "conversation.item.input_audio_transcription.completed",
+        transcript: "How many files?",
+      });
+      s.send({
+        type: "response.output_item.done",
+        item: {
+          type: "function_call",
+          name: "work",
+          call_id: "c1",
+          arguments: '{"request":"count the files"}',
+        },
+      });
+    }
+    if (m.type === "conversation.item.create")
+      s.send({
+        type: "response.output_audio_transcript.done",
+        transcript: `It said ${m.item.output}`,
+      });
+  });
+  const l = await sound(t, { live: "far/talker" }, [{ say: "there are 3 files" }]);
+  provider(l, far.url);
+  const c = rpc(t, l);
+  await c.wait((f) => f.type === "ready");
+  assert.equal((await c.call("live_connect", { sdpOffer: "" })).success, false);
+  const got = await c.data("live_connect", { sdpOffer: "v=0 offer", voice: "alto" });
+  assert.equal(got.voice, "alto");
+  assert.match(got.sdpAnswer, /^v=0 answer/u);
+  await c.wait((f) => f.type === "live_transcript" && f.text === "It said there are 3 files");
+  assert.match(l.asked[0].body.messages.at(-1).content, /count the files/u);
+  const phases = c.frames.filter((f) => f.type === "live_phase").map((f) => f.phase);
+  assert.deepEqual(phases.slice(0, 3), ["connecting", "listening", "working"]);
+  assert.ok(c.frames.some((f) => f.type === "agent_end"));
+  assert.deepEqual(await c.data("live_mute"), { muted: true });
+  await c.data("live_stop");
+  await c.wait((f) => f.type === "live_end");
+  assert.equal((await c.call("live_mute")).success, false);
+  assert.equal(await c.close(), 0, c.errors());
+});
+
+/** What the voice server has been sent of the microphone, from `from` on. */
+const appended = (far, from = 0) =>
+  far.got
+    .filter((m) => m.type === "input_audio_buffer.append")
+    .slice(from)
+    .map((m) => Buffer.from(m.audio, "base64"));
+const silent = (pieces) => pieces.every((p) => p.every((b) => b === 0));
+
+test("live_start of the RPC protocol talks on this computer, and mute sends silence", async (t) => {
+  const far = await server(t, (m, s) => {
+    if (m.type === "session.update")
+      s.send({ type: "response.output_audio_transcript.done", transcript: "Good morning." });
+  });
+  const l = await sound(t, { live: "far/talker", headphones: true }, []);
+  provider(l, far.url);
+  l.env.PARTS = "v600";
+  const c = rpc(t, l);
+  await c.wait((f) => f.type === "ready");
+  await c.data("live_start");
+  await c.wait((f) => f.type === "live_transcript" && f.text === "Good morning.");
+  assert.equal(far.heads[0][0], "/v1/realtime?model=talker");
+  assert.equal(far.got[0].session.audio.input.format.rate, 24_000);
+  await until(() => appended(far).length > 3, "sound from the microphone");
+  assert.ok(!silent(appended(far)));
+  assert.equal((await c.call("live_start")).success, false, "one at a time");
+  assert.equal((await c.call("live_connect", { sdpOffer: "v=0" })).success, false);
+  assert.deepEqual(await c.data("live_mute", { muted: true }), { muted: true });
+  await wait(500);
+  const from = appended(far).length;
+  await until(() => appended(far).length > from + 20, "it goes on sending while muted");
+  assert.ok(silent(appended(far, from)), "nothing but silence goes out");
+  await c.data("live_mute", { muted: false });
+  await wait(500);
+  const back = appended(far).length;
+  await until(() => appended(far).length > back + 3, "sound again");
+  assert.ok(!silent(appended(far, back)));
+  await c.data("live_stop");
+  await c.wait((f) => f.type === "live_end");
+  await until(() => far.closed, "the socket closes");
+  assert.equal(await c.close(), 0, c.errors());
+});
+
+test(
+  "live_start over a server of one's own mutes the browser's microphone",
+  { skip: noChromium },
+  async (t) => {
+    const run_there = await answerer(t);
+    const far = await server(t);
+    // What arrives is played there, so that its loudness is counted.
+    const playing = ANSWER.replace(
+      "await pc.setRemoteDescription",
+      `pc.ontrack = (event) => {
+    window.played = new Audio();
+    window.played.srcObject = new MediaStream([event.track]);
+    window.played.play();
+  };
+  await pc.setRemoteDescription`,
+    );
+    far.answer = (offer) => run_there(`${playing}(${JSON.stringify(offer)})`);
+    const l = await sound(t, { live: "far/talker", record: "", play: "" });
+    provider(l, far.url);
+    const at = join(l.root, "config", "config.json");
+    const set = JSON.parse(readFileSync(at, "utf8"));
+    set.live = { endpoint: far.url };
+    set.browser = {
+      args: ["--use-fake-device-for-media-stream", "--disable-features=WebRtcHideLocalIpsWithMdns"],
+    };
+    writeFileSync(at, JSON.stringify(set));
+    const c = rpc(t, l);
+    await c.wait((f) => f.type === "ready");
+    await c.data("live_start");
+    const energy = `window.pc.getStats().then((all) => [...all.values()].find((r) => r.type === "inbound-rtp" && r.kind === "audio")?.totalAudioEnergy ?? 0)`;
+    const grows = async () => {
+      const before = await run_there(energy);
+      await wait(2500);
+      return (await run_there(energy)) - before;
+    };
+    let heard = 0;
+    for (let k = 0; k < 100 && !heard; k += 1) {
+      await wait(100);
+      heard = await run_there(energy);
+    }
+    assert.ok(heard > 0, "the microphone's sound arrives");
+    assert.ok((await grows()) > 1e-4);
+    await c.data("live_mute", { muted: true });
+    await wait(1000);
+    const still = await grows();
+    assert.ok(still < 1e-6, `muted, and yet ${still}`);
+    await c.data("live_mute", { muted: false });
+    await wait(1000);
+    assert.ok((await grows()) > 1e-4);
+    await c.data("live_stop");
+    await c.wait((f) => f.type === "live_end");
+    assert.equal(await c.close(), 0, c.errors());
+  },
+);
+
+test("say --model with a local name speaks with the system's voice, and says so", async (t) => {
+  if (process.platform !== "linux") return t.skip("the stand-in is espeak-ng");
+  const l = await sound(t, {});
+  const bin = join(l.root, "speech");
+  mkdirSync(bin);
+  const log = join(l.root, "espeak.log");
+  const script = `#!/bin/sh\necho "$@" >> ${log}\nwhile [ $# -gt 1 ]; do [ "$1" = -w ] && printf RIFF > "$2"; shift; done\n`;
+  writeFileSync(join(bin, "espeak-ng"), script);
+  chmodSync(join(bin, "espeak-ng"), 0o755);
+  l.env.PATH = `${bin}:${l.env.PATH}`;
+  const out = join(l.root, "said.wav");
+  const words = ["say", "hi", "--model", "local/phonon-31m", "--voice", "harper", "-o", out];
+  const r = await run(l, words);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.err, /no local\/phonon-31m here/);
+  assert.doesNotMatch(readFileSync(log, "utf8"), /-v/);
+});

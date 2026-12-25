@@ -162,6 +162,8 @@ pub fn written_down(set: Settings, desk: str, samples: [u8]) -> str needs { Mach
         let model = whisper_file(word) ?? fail Failed { why: "whisper-cli has no model yet: agent voice get base" }
         let c = std.sys.command(program)
         for a in ["-m", model, "-f", file.clone(), "-nt", "-np", "-l", language] { std.sys.arg(mut c, a) }
+        // As omp's local speech models, held to the processor where that is asked.
+        if one_of(["cpu", "wasm", "webnn-cpu"], start_tiny_word("PI_TINY_DEVICE", "tinyModelDevice")) { std.sys.arg(mut c, "-ng") }
         (c, "")
     }
     cmd.timeout_ns = 120_000_000_000
@@ -369,11 +371,14 @@ pub fn goes_off(way: str, mut line: Line) -> bool {
 
 // ---- reading aloud ----
 
+/// The voices of omp's own engine, which a system's voice does not know.
+priv const OMP_VOICES: [str; 12] = ["harper", "hadley", "delia", "everly", "easton", "preston", "miles", "trevor", "maeve", "bryony", "edwin", "hugh"]
+
 /// Reads a file of text into a WAV file. `voice.say` is a command that is
 /// given $TEXT_FILE, $OUT, $VOICE and $SPEED; `voice.speaker` is
 /// PROVIDER/MODEL of a server like OpenAI's; else the system's own voice.
 pub fn read_into(set: Settings, text: str, out: str, voice: str, speed: f64) needs { Machine } fails { Failed } {
-    let who = if voice.is_empty() { set.word("", "voice", "voice", "") } else { voice.clone() }
+    let who: str = if voice.is_empty() { set.word("", "voice", "voice", "") } else { voice.clone() }
     let pace = std.text.fmt_f64_fixed(speed, 2)
     let rate = "${(175.0 * speed).to_u64()}"
     let own = set.word("", "voice", "say", "")
@@ -390,11 +395,13 @@ pub fn read_into(set: Settings, text: str, out: str, voice: str, speed: f64) nee
         for a in ["-sS", "--fail", "--proto", "=http,https", "--max-time", "300", "-K", "-", "-o", out.clone(), "--data-binary", "@$body", "--", "${c.place.url}/audio/speech"] { std.sys.arg(mut k, a) }
         k
     } else if std.os.linux() {
+        if one_of(OMP_VOICES, who) { who = "" }
         let k = std.sys.command(std.sys.which("espeak-ng", .AllowScripts) ?? fail Failed { why: "nothing here can speak: install espeak-ng, or set voice.speaker or voice.say" })
         for a in ["-f", text.clone(), "-w", out.clone(), "-s", rate] { std.sys.arg(mut k, a) }
         if !who.is_empty() { std.sys.arg(mut k, "-v"); std.sys.arg(mut k, who) }
         k
     } else {
+        if one_of(OMP_VOICES, who) { who = "" }
         let k = std.sys.command("/usr/bin/say")
         for a in ["-f", text.clone(), "-o", out.clone(), "--file-format=WAVE", "--data-format=LEI16@24000", "-r", rate] { std.sys.arg(mut k, a) }
         if !who.is_empty() { std.sys.arg(mut k, "-v"); std.sys.arg(mut k, who) }
@@ -420,6 +427,9 @@ priv fn wave_player(set: Settings, file: str) -> std.sys.Command needs { Machine
     cmd
 }
 
+/// omp keeps a speaking rate within 0.8 and 1.3.
+pub fn spoken_pace(speed: f64) -> f64 { std.num.min(std.num.max(speed, 0.8), 1.3) }
+
 /// `agent say TEXT`.
 pub fn say_aloud(text: str, file: str, voice: str, speed: f64, out: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
     let set = settings(std.sys.Fs.resolve(".")?, "")?
@@ -427,8 +437,10 @@ pub fn say_aloud(text: str, file: str, voice: str, speed: f64, out: str) -> u8 n
     if std.text.trim(words).is_empty() { fail Failed { why: "agent say TEXT, or --file FILE" } }
     // `agent say` speaks as `tts.localVoice` and `tts.localSpeed` say.
     let usual = set.number(-1.0, "tts", "localSpeed", 0.0)
-    let pace = if speed > 0.0 { speed } else if usual > 0.0 { std.num.min(std.num.max(usual, 0.8), 1.3) } else { set.number(-1.0, "voice", "speed", 1.0) }
+    let pace = if speed > 0.0 { speed } else if usual > 0.0 { spoken_pace(usual) } else { set.number(-1.0, "voice", "speed", 1.0) }
     if pace < 0.5 || pace > 2.0 { fail Failed { why: "--speed is from 0.5 to 2" } }
+    let named = std.sys.Env.var("AGENT_SAY_LOCAL") ?? ""
+    if !named.is_empty() { std.sys.Stdio.eprintln("agent say: there is no $named here; speaking with this computer's own voice") }
     let base = std.path.join(desk_of(""), ".say-${Posix.pid()}")
     std.sys.Fs.make_dir_all(desk_of(""))?
     std.sys.Fs.write_atomic("$base.txt", words)?
@@ -462,15 +474,39 @@ pub fn to_read_out(text: str) -> str {
     std.text.trim(std.text.join(out, "\n"))
 }
 
+/// The first line of a file that is still being written to.
+priv const STREAMED: str = "\u{1}"
+/// What ends such a file.
+priv const SAID_ALL: str = "\u{4}"
+
+priv fn Talk.aloud_wanted(t: Talk) -> bool { t.said_on ?? t.set.yes("voice", "aloud") }
+
+/// Before a turn: the answer is read as it streams. `yield` wants the last
+/// message alone, which is known at the end.
+pub fn Talk.read_along(t: Talk, mut v: View) needs { Machine } {
+    v.aloud = ""
+    if !v.screen || !t.aloud_wanted() || t.set.word("", "speech", "mode", "assistant") == "yield" { return }
+    if t.read_from("") { v.aloud = std.path.join(t.mind.desk, "aloud") }
+}
+
+/// Starts the keeper on a new file to read, beginning with `text`.
+priv fn Talk.read_from(t: Talk, text: str) -> bool needs { Machine } {
+    if (try std.sys.Fs.write_atomic(std.path.join(t.mind.desk, "aloud"), "$STREAMED${std.sys.Clock.wall().ns}\n$text")) is .Err(_) { return false }
+    memory_begin(t.mind.me, ["aloud", t.name.clone(), "${Posix.pid()}"])
+    true
+}
+
 /// Reads the answer aloud beside the chat, if the person wants that.
-pub fn Talk.read_out(t: Talk, v: View) needs { Machine, std.sys.Stdio, std.sys.Tty } {
-    if !(t.said_on ?? t.set.yes("voice", "aloud")) { return }
+pub fn Talk.read_out(t: Talk, v: View) needs { Machine } {
+    if !v.aloud.is_empty() {
+        if (file_text(v.aloud) ?? "").starts_with(STREAMED) { let _ = try append(v.aloud, SAID_ALL) }
+        return
+    }
+    if !t.aloud_wanted() { return }
     // `speech.mode`: `yield` is the last message of the turn alone, `assistant`
     // all of them, and `all` its thoughts as well.
-    let plainly = to_read_out(if t.set.word("", "speech", "mode", "assistant") == "yield" { v.last } else { v.all_said })
-    if plainly.is_empty() { return }
-    let words = t.spoken_prose(plainly, v)
-    if (try std.sys.Fs.write_atomic(std.path.join(t.mind.desk, "aloud"), words)) is .Ok(_) { memory_begin(t.mind.me, ["aloud", t.name.clone(), "${Posix.pid()}"]) }
+    let said = if t.set.word("", "speech", "mode", "assistant") == "yield" { v.last.clone() } else { v.all_said.clone() }
+    if !to_read_out(said).is_empty() { let _ = t.read_from("$said\n$SAID_ALL") }
 }
 
 /// `/say`: once, or for every answer.
@@ -485,22 +521,79 @@ pub fn Talk.say_order(mut t: Talk, rest: str, v: View) needs { Machine, std.sys.
 /// Ends reading aloud.
 pub fn hush(desk: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.remove(std.path.join(desk, "aloud")) }
 
-pub fn aloud_keep(name: str, root: str, owner: i32) -> u8 needs { Machine } fails { Failed, std.sys.IoError } {
+pub fn aloud_keep(name: str, root: str, owner: i32, me: str) -> u8 needs { Machine } fails { Failed, std.sys.IoError } {
     let desk = desk_of(name)
     let set = settings(root, "")?
     let from = std.path.join(desk, "aloud")
     let words = file_text(from) ?? return 0
     let base = std.path.join(desk, "aloud-${Posix.pid()}")
-    std.sys.Fs.write_atomic("$base.txt", words)?
     defer { for f in ["$base.txt", "$base.wav"] { let _ = try std.sys.Fs.remove(f) } }
-    read_into(set, "$base.txt", "$base.wav", "", set.number(-1.0, "voice", "speed", 1.0))?
+    if !words.starts_with(STREAMED) {
+        if played(set, base, words, from, words, owner)? { hush(desk) }
+        return 0
+    }
+    // Piece by piece, up to the last sentence that is whole, while the file
+    // is this answer's.
+    let head = words[0..(std.text.find(words, "\n") ?? return 0) + 1].clone()
+    let said: str = ""
+    // Rewritten, or the last message alone, it goes out a sentence at a time;
+    // else all that has arrived whole.
+    let single = set.yes("speech", "enhanced") || set.word("", "speech", "mode", "assistant") == "yield"
+    while Posix.alive(owner) {
+        let now = file_text(from) ?? break
+        if !now.starts_with(head) { break }
+        let body = now[head.len()..now.len()]
+        let whole = body.ends_with(SAID_ALL)
+        let so_far = to_read_out(body[0..if whole { body.len() - 1 } else { sentences_end(body) }])
+        if so_far.len() > said.len() {
+            let left = so_far[said.len()..so_far.len()].clone()
+            let take = if single { sentence_end(left) } else { left.len() }
+            let piece = std.text.trim(left[0..take])
+            said = so_far[0..said.len() + take].clone()
+            if !piece.is_empty() && !played(set, base, spoken_prose(set, name, piece, me), from, head, owner)? { break }
+            continue
+        }
+        if whole { hush(desk); break }
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+    0
+}
+
+/// Where the last whole sentence or line of `text` ends; 0 if none has.
+priv fn sentences_end(text: str) -> u64 {
+    let k = text.len()
+    while k > 0 {
+        if text.byte(k - 1) == 10 || k < text.len() && text.byte(k) == 32 && (text.byte(k - 1) == 46 || text.byte(k - 1) == 33 || text.byte(k - 1) == 63) { return k }
+        k -= 1
+    }
+    0
+}
+
+/// Where the first sentence or line of `text` ends.
+priv fn sentence_end(text: str) -> u64 {
+    for k in 0..text.len() {
+        if text.byte(k) == 10 { return k + 1 }
+        if k + 1 < text.len() && text.byte(k + 1) == 32 && (text.byte(k) == 46 || text.byte(k) == 33 || text.byte(k) == 63) { return k + 1 }
+    }
+    text.len()
+}
+
+/// Reads `words` out; false if it was cut short, the file `from` no longer
+/// starting with `mine` or the chat being gone.
+priv fn played(set: Settings, base: str, words: str, from: str, mine: str, owner: i32) -> bool needs { Machine } fails { Failed, std.sys.IoError } {
+    std.sys.Fs.write_atomic("$base.txt", words)?
+    // The last piece's sound is not this one's.
+    let _ = try std.sys.Fs.remove("$base.wav")
+    // `speech.voice` and `speech.speed` are for answers read aloud.
+    let speed = set.number(-1.0, "speech", "speed", 0.0)
+    read_into(set, "$base.txt", "$base.wav", set.word("", "speech", "voice", ""), if speed > 0.0 { spoken_pace(speed) } else { set.number(-1.0, "voice", "speed", 1.0) })?
     let child = std.sys.spawn_io(wave_player(set, "$base.wav")?, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true })?
-    // Until it is taken away, or another answer came.
-    while (file_text(from) ?? "") == words && Posix.alive(owner) {
-        if (try child.wait_within(50_000_000)) is .Ok(.Some(_)) { if (file_text(from) ?? "") == words { hush(desk) }; break }
+    let ended = false
+    while !ended && (file_text(from) ?? "").starts_with(mine) && Posix.alive(owner) {
+        if (try child.wait_within(50_000_000)) is .Ok(.Some(_)) { ended = true }
     }
     child.abort()
-    0
+    ended && (file_text(from) ?? "").starts_with(mine)
 }
 
 // ---- agent voice ----

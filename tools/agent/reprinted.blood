@@ -1,31 +1,100 @@
 namespace agent
 
-// `display.collapseCompacted` and `tui.resizeScrollback`: the two times the
-// scrollback is cleared and what is to be kept is printed again. Both are off
-// unless asked for, since what stood there before the chat goes too.
+// `display.collapseCompacted`, `tui.resizeScrollback` and a module's
+// `refreshTranscript`: the times the scrollback is cleared and what is to be
+// kept is drawn again. A terminal
+// cannot clear from a line that has scrolled away, so what stood there before
+// the chat goes too; both are off unless asked for.
 
 priv const CLEARED: str = "\u{1b}[H\u{1b}[2J\u{1b}[3J"
 priv const DIVIDER: str = "\u{1b}[2m── the talk before was summed up ──\u{1b}[0m"
 
-/// Puts what was said before a summary behind a line that says so.
-pub fn Talk.collapse_shown(t: Talk, v: View) needs { Machine, std.sys.Stdio } fails { Failed } {
+/// Puts what was said before a summary behind a line that says so; the last
+/// `keep` exchanges stay.
+pub fn Talk.collapse_shown(t: Talk, mut v: View, keep: u64 = 0) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
     if !t.set.yes("display", "collapseCompacted") || !v.screen || !(v.wire is .None) || !v.log.is_empty() { return }
-    Addons.note("collapsed", "${exchanges(t.name).len()}")
-    v.say("$CLEARED$DIVIDER\n")?
+    let said = exchanges(t.name).len()
+    Addons.note("collapsed", "${said - std.num.min(keep, said)}")
+    if keep == 0 { v.say("$CLEARED$DIVIDER\n")?; return }
+    t.redraw(mut v)?
 }
 
-/// The talk of the chat `name` as it is to stand in a terminal of `cols`
-/// columns: the questions and the answers, without the calls between them.
-pub fn reprinted(name: str, cols: u64) -> str needs { Machine } {
+/// The talk as it is to stand in the terminal now: the questions, the calls
+/// with what they gave, and the answers, each drawn as when it came.
+pub fn Talk.redraw(t: Talk, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    if !v.screen || !(v.wire is .None) || !v.log.is_empty() { return }
+    draw_talk(t.name, t.mind.desk, t.kept.root, std.num.min(columns(), 100), mut v)?
+}
+
+/// The same for the chat `name` in `cols` columns, wherever `v` writes to.
+pub fn draw_talk(name: str, desk: str, root: str, cols: u64, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
     let all = exchanges(name)
     let behind = std.num.parse_u64(Addons.noted("collapsed")) ?? 0
-    let out: str = CLEARED.clone()
-    if behind > 0 { out.push("$DIVIDER\n") }
+    let now = era_of(desk)
+    let w = v.clone()
+    w.feed = ""
+    w.smooth = false
+    w.cards = []
+    w.say(CLEARED)?
+    if behind > 0 { w.say("$DIVIDER\n")? }
+    let drawn: str = " "
     for k in std.num.min(behind, all.len())..all.len() {
-        let paint = Paint { cols }
-        out.push("\n$BLUE› $OFF${plain(all[k].asked)}\n\n")
-        out.push(paint.feed("${all[k].said}\n"))
-        out.push(paint.end())
+        w.say("\n$BLUE› $OFF${plain(all[k].asked)}\n\n")?
+        w.begin()
+        w.narrowed(cols)
+        let at = all[k].at
+        let era = all[k].era
+        // A summary made room in the middle of the turn: its calls go on in the
+        // writings that came after.
+        let last = k + 1 == all.len() || all[k + 1].era != era
+        let writing = era
+        let until: u64 = if !last { era } else if k + 1 < all.len() { all[k + 1].era } else { now }
+        while at > 0 && writing <= until {
+            let file: str = if writing < now { "talk-$writing.jsonl" } else { "talk.jsonl" }
+            let lines = std.text.lines(file_text(std.path.join(desk, file)) ?? "")
+            let from: u64 = if writing == era { at } else { 0 }
+            let to = if k + 1 < all.len() && writing == all[k + 1].era { std.num.min(all[k + 1].at, lines.len()) } else { lines.len() }
+            // What was called before this turn is in the later writings too.
+            if writing == era { for j in 0..std.num.min(from, lines.len()) { for c in drawn_calls(lines[j]) { drawn.push("${c.0} ") } } }
+            let ids: Vec<str> = []
+            let gave: Vec<str> = []
+            for j in from..to {
+                let m = std.json.Value.parse(lines[j]) ?? continue
+                if text_at(m, "role") == "tool" { ids.push(text_at(m, "tool_call_id")); gave.push(text_at(m, "content")) }
+            }
+            for j in from..to {
+                let calls = [c.clone() for c in drawn_calls(lines[j]) if !drawn.contains(" ${c.0} ")]
+                if calls.is_empty() { continue }
+                w.speak(text_at(std.json.Value.parse(lines[j]) ?? std.json.Value.Null, "content"))?
+                for c in calls {
+                    drawn.push("${c.0} ")
+                    let given: str = ""
+                    for n in 0..ids.len() { if ids[n] == c.0 { given = gave[n].clone() } }
+                    let (args, _) = intent_taken(true, c.2)
+                    w.presented(desk, root, c.0, c.1, args, .Some(given.clone()))?
+                    if c.1 != "scratchpad" { w.call(c.1, args)? }
+                    w.result(c.1, given)?
+                }
+            }
+            writing += 1
+        }
+        w.speak(all[k].said)?
+        w.rest()?
+        w.say("\n")?
     }
-    std.text.replace(out, "\n", "\r\n")
+    v.cards = w.cards.clone()
+}
+
+/// The calls of one message of the talk: id, tool and arguments.
+priv fn drawn_calls(line: str) -> Vec<(str, str, str)> {
+    let m = std.json.Value.parse(line) ?? std.json.Value.Null
+    if text_at(m, "role") != "assistant" { return [] }
+    [ (text_at(c, "id"), text_at(dig(c, ["function"]), "name"), text_at(dig(c, ["function"]), "arguments")) for c in parts_of(dig(m, ["tool_calls"])) ]
+}
+
+/// How often the talk at `desk` was written anew.
+priv fn era_of(desk: str) -> u64 needs { std.sys.Fs } {
+    let n: u64 = 0
+    while std.sys.Fs.exists(std.path.join(desk, "talk-$n.jsonl")) ?? false { n += 1 }
+    n
 }

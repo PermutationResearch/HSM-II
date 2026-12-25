@@ -2,11 +2,12 @@ namespace agent
 
 // `act.enabled`: what is made of the judge's answers.
 
-test "act.enabled is true or on, and auto offers nothing" {
-    assert judge_enabled(std.json.Value.parse("true") ?? std.json.Value.Null)
-    assert judge_enabled(std.json.Value.parse("\"on\"") ?? std.json.Value.Null)
-    assert !judge_enabled(std.json.Value.parse("\"auto\"") ?? std.json.Value.Null)
-    assert !judge_enabled(std.json.Value.parse("false") ?? std.json.Value.Null)
+test "act.enabled is true or on, and auto only with a decision model" {
+    assert judge_enabled(std.json.Value.parse("true") ?? std.json.Value.Null, [])
+    assert judge_enabled(std.json.Value.parse("\"on\"") ?? std.json.Value.Null, [])
+    assert !judge_enabled(std.json.Value.parse("\"auto\"") ?? std.json.Value.Null, ["fake/chat"])
+    assert judge_enabled(std.json.Value.parse("\"auto\"") ?? std.json.Value.Null, ["typesafe/jev-latest"])
+    assert !judge_enabled(std.json.Value.parse("false") ?? std.json.Value.Null, [])
 }
 
 test "the judge picks an element that is there, or none" {
@@ -25,4 +26,11 @@ test "the judge says whether a claim holds, and must say it" {
     assert (match yes { .Ok(h) => h.0 && h.1 == "it is shown", .Err(_) => false })
     let unsaid = try judge_held("{\"reason\":\"unsure\"}")
     assert unsaid is .Err(_)
+}
+
+test "a decision model is posted where its maker says, or where the person says" {
+    assert start_decision_at("liquid", "") == "https://api.liquid.ai/decisions/v1/systemone"
+    assert start_decision_at("nace", "") == "https://console.nace.ai/v1/systemone"
+    assert start_decision_at("typesafe", "") == "https://api.typesafe.ai/v1/systemone"
+    assert start_decision_at("nace", "http://127.0.0.1:9") == "http://127.0.0.1:9/v1/systemone"
 }

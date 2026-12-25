@@ -141,6 +141,15 @@ pub fn ext_present(desk: str, block: str) -> std.json.Value needs { Machine } fa
     match ext_ask(desk, "\"type\":\"present\",\"block\":$block", 5_000)? { .Some(v) => v.clone(), .None => std.json.Value.Null }
 }
 
+/// What modules make of a block of a reply before it is drawn
+/// (`registerAssistantTextRenderer`); the text as it is if none answers.
+pub fn ext_rendered(desk: str, text: str, index: u64) -> str needs { Machine } {
+    let body = "\"type\":\"assistant_text\",\"text\":${std.json.encode(text)},\"contentIndex\":$index,\"timestamp\":${std.sys.Clock.wall().ns / 1_000_000}"
+    let got = try ext_ask(desk, body, 5_000)
+    let v = match got { .Ok(.Some(x)) => x.clone(), _ => std.json.Value.Null }
+    if dig(v, ["text"]) is .Null { text.clone() } else { text_at(v, "text") }
+}
+
 /// What is to be shown the person at the next chance.
 priv fn ext_say(desk: str, line: str) needs { Machine } fails { Failed } { append(std.path.join(desk, "ext-say"), "$line\n")? }
 
@@ -531,7 +540,7 @@ priv fn ext_sources(root: str, given: [str], again: bool) -> Vec<str> needs { Ma
         if p.ends_with("/extensions") { out.push(p.clone()) } else { for m in modules_of([p.clone()]) { out.push(m.clone()) } }
     }
     for m in modules_of(ours_and_project(root)) { out.push(m.clone()) }
-    for p in packs(root) { for e in pack_in_use(p) { out.push(e.clone()) } }
+    for p in packs(root) { for e in pack_in_use(root, p) { out.push(e.clone()) } }
     let here = std.sys.Fs.resolve(".") ?? root.clone()
     for e in given { out.push(own_path(e, here)) }
     for e in settings(root, "")?.list("chat", "extensions") { out.push(own_path(e, here)) }
@@ -610,7 +619,7 @@ priv fn ext_start(desk: str, root: str, list: Vec<str>, set: Vec<str>, screen: b
     let who = if agent.is_empty() { "" } else { ",\"agent\":{\"kind\":\"sub\",\"id\":${std.json.encode(agent)},\"name\":${std.json.encode(agent)},\"depth\":1}" }
     let guard_ms = tool_call_ms(root)?
     Addons.note("tool_call_ms", "$guard_ms")
-    let got = ext_ask(desk, "\"type\":\"load\",\"desk\":${std.json.encode(desk)},\"sources\":[${std.text.join(list, ",")}],\"flags\":{${std.text.join(set, ",")}}$who,${pack_told(packs(root))},\"off\":${names_off(root)?},\"theme\":${theme_named(root)},\"toolCallMs\":$guard_ms", budget_ms() + 15_000)?
+    let got = ext_ask(desk, "\"type\":\"load\",\"desk\":${std.json.encode(desk)},\"sources\":[${std.text.join(list, ",")}],\"flags\":{${std.text.join(set, ",")}}$who,${pack_told(root, packs(root))},\"off\":${names_off(root)?},\"theme\":${theme_named(root)},\"toolCallMs\":$guard_ms", budget_ms() + 15_000)?
     let reg = match got { .Some(v) => v.encode(), .None => fail Failed { why: "the extensions did not load" } }
     put_desk(desk, "ext.json", reg)
     Addons.note("providers", dig(std.json.Value.parse(reg) ?? std.json.Value.Null, ["providers"]).encode())

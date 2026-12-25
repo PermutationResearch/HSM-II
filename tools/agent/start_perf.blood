@@ -2,10 +2,25 @@ namespace agent
 
 // `dev.perfSampling`: while a run is on, our process is CPU-profiled at random
 // times, and the functions found on top of a stack are summed up in
-// `<state>/perf/hotspots.tsv`, the busiest first. It uses the Mac's `sample`.
+// `<state>/perf/hotspots.tsv`, the busiest first, with the Mac's `sample`; and
+// the longest event-loop stall in `<state>/perf/longest-stall-ms`.
 
 pub struct StartSampling {
     child: Option<std.sys.IoChild>
+}
+
+pub fn StartSampling.on(s: StartSampling) -> bool { s.child is .Some(_) }
+
+/// The keyboard is about to be read, while a model answers. The longest time
+/// between two reads is kept: an event loop that stalls shows there.
+pub fn View.start_beat(mut v: View) needs { Machine } {
+    if v.stall_file.is_empty() { return }
+    let now = std.sys.Clock.wall().ns
+    let gap = if v.beat_at == 0 { 0 } else { (now - v.beat_at) / 1_000_000 }
+    v.beat_at = now
+    if gap <= v.stalled { return }
+    v.stalled = gap
+    if gap > (std.num.parse_i64(std.text.trim(file_text(v.stall_file) ?? "")) ?? 0) { let _ = try std.sys.Fs.write_atomic(v.stall_file, "$gap\n") }
 }
 
 // $1 the longest wait in seconds, $2 the sampler, $3 the sums.

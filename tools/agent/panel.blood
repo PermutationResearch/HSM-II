@@ -46,11 +46,13 @@ pub fn choose_one(title: str, items: [str], keys: str, from: u64) -> Option<Pick
         if key == "\x1b" || key == "\x03" || key == "\x04" || (key == "q" && only) { break }
         if key == "\x1b[A" || key == "\x1bOA" { at = if at > 0 { at - 1 } else { some.len() }; continue }
         if key == "\x1b[B" || key == "\x1bOB" { at = if at + 1 < some.len() { at + 1 } else { 0 }; continue }
+        // Left and Right page too, while there is no query to move in.
+        if line.text.is_empty() && (key == "\x1b[D" || key == "\x1b[C") && !keys.contains(key) { at = if key == "\x1b[C" { at + 12 } else if at > 12 { at - 12 } else { 0 }; continue }
         if key == "\x1b[5~" { at = if at > 12 { at - 12 } else { 0 }; continue }
         if key == "\x1b[6~" { at += 12; continue }
         if key == "\x1b[H" || key == "\x1b[1~" { at = 0; continue }
         if key == "\x1b[F" || key == "\x1b[4~" { at = some.len(); continue }
-        if key.ends_with("\r") || (only && !key.is_empty() && keys.contains(key)) || (mixed && (line.text.is_empty() || key.starts_with("\x1b") && !key.starts_with("\x1b[")) && !key.is_empty() && key != "+" && keys.contains(key)) {
+        if key.ends_with("\r") || (only && !key.is_empty() && keys.contains(key)) || (mixed && (line.text.is_empty() || key.starts_with("\x1b") && !key.starts_with("\x1b[") || key == "\x1b[13;2u" || key == "\x1b[27;2;13~") && !key.is_empty() && key != "+" && keys.contains(key)) {
             if key.len() > 1 && key.ends_with("\r") { let _ = line.take(std.bytes.of_str(key[0..key.len() - 1].clone())); at = 0
                 for k in 0..items.len() { if std.text.lower(items[k]).contains(std.text.lower(line.text)) { found = .Some(Picked { at: k, key: "\r" }); break } }
                 break }
@@ -120,7 +122,9 @@ pub fn asked_before(root: str) -> Vec<str> needs { Machine } {
 /// The line below the text: what one wants to know before asking.
 pub fn Talk.foot(t: Talk) -> str needs { Machine, std.sys.Tty } {
     let out = t.own_foot()
-    for x in if t.set.value("statusLine", "showHookStatus") is .Some(v) && !(v.as_bool() ?? true) { [] } else { ext_statuses(t.mind.desk) } { out.push("${if out.is_empty() { "" } else { " · " }}$x") }
+    // Once, where the `status` segment does not already hold them.
+    let placed = t.set.list("statusLine", "leftSegments").contains("status") || t.set.list("statusLine", "rightSegments").contains("status")
+    for x in if placed || (t.set.value("statusLine", "showHookStatus") is .Some(v) && !(v.as_bool() ?? true)) { [] } else { ext_statuses(t.mind.desk) } { out.push("${if out.is_empty() { "" } else { " · " }}$x") }
     let widgets = ext_widgets(t.mind.desk)
     let todos = t.todo_panel()
     if !todos.is_empty() { widgets.push(todos) }
@@ -178,7 +182,7 @@ pub fn own_keys(s: Settings) -> Vec<(str, str)> fails { Failed } {
     out
 }
 
-pub const USUAL: [(str, str); 8] = [("alt-t", "/activity"), ("ctrl-l", "/live"), ("ctrl-o", "/open"), ("alt-m", "/model pick"), ("alt-a", "/hub"), ("alt-/", "/scroll"), ("alt-s", "/settings"), ("alt-g", "/local")]
+pub const USUAL: [(str, str); 8] = [("alt-t", "/activity"), ("ctrl-l", "/live"), ("ctrl-o", "/open"), ("alt-m", "/model roles"), ("alt-a", "/hub"), ("alt-/", "/scroll"), ("alt-s", "/settings"), ("alt-g", "/local")]
 
 /// `/hotkeys`.
 pub fn Talk.hotkeys(t: Talk, v: View) needs { std.sys.Stdio, std.sys.Fs } fails { Failed } {

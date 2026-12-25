@@ -21,7 +21,7 @@ priv const FIND_CUTOFF: f64 = 0.45
 priv const FIND_WHOLE: u64 = 327_680
 
 @derive(std.Json)
-priv struct Seek { query: str = "", grep_keywords: Vec<str> = [], path: str = "" }
+priv struct Seek { query: str = "", grep_keywords: Vec<str> = [], path: str = "", hidden: bool = false, full: bool = false }
 
 pub const FIND_TOOL: str = r#",{"name":"find","description":"Find the files and lines that do what you describe in plain words, when you do not know where it is. Say the behavior or idea in `query`, and identifiers it may use in `grep_keywords`. Scores below 0.4 are weak: describe it wider or use code_grep before you conclude it is not there.","inputSchema":{"type":"object","required":["query","grep_keywords"],"properties":{"query":{"type":"string"},"grep_keywords":{"type":"array","items":{"type":"string"}},"path":{"type":"string","description":"Only this folder or file"}}}}"#
 
@@ -139,8 +139,8 @@ priv fn find_best(all: Vec<Passage>, terms: [str], most: u64) -> Vec<Passage> {
 }
 
 /// Stage one and two: the files by their words, then by their names.
-priv fn Shop.find_ranked(s: Shop, query: str, under: str, terms: [str], mut asked: FindAsked) -> (Vec<Ranked>, u64) needs { Machine } fails { Failed } {
-    let files: Vec<Ranked> = [Ranked { path: p.clone(), score: 0.0 } for p in s.tool_files(if under.is_empty() { "**" } else { under }, "file", false, true)? if !find_passes_over(p)]
+priv fn Shop.find_ranked(s: Shop, query: str, under: str, hidden: bool, terms: [str], mut asked: FindAsked) -> (Vec<Ranked>, u64) needs { Machine } fails { Failed } {
+    let files: Vec<Ranked> = [Ranked { path: p.clone(), score: 0.0 } for p in s.tool_files(if under.is_empty() { "**" } else { under }, "file", hidden, true)? if !find_passes_over(p)]
     let listed = files.len()
     for term in terms {
         let words: Vec<str> = ["grep", "--limit", "1000", "--regex"]
@@ -199,7 +199,7 @@ pub fn Shop.find(s: Shop, input: str) -> str needs { Machine } fails { Failed } 
         read = 1
     } else {
         if !under.is_empty() && s.run(["/bin/test", "-d", under.clone()], 10)?.code != 0 { fail Failed { why: "Path not found: ${a.path}" } }
-        let (top, all) = s.find_ranked(a.query, under, terms, mut asked)?
+        let (top, all) = s.find_ranked(a.query, under, a.hidden, terms, mut asked)?
         listed = all
         // The two best by their words, then by their names.
         let order: Vec<Ranked> = []
@@ -287,6 +287,17 @@ pub fn Shop.find(s: Shop, input: str) -> str needs { Machine } fails { Failed } 
             let snippet = match place(said, "| ", 0) { .Some(at) => narrow(std.text.trim(said[at + 2..said.len()]), 120), .None => "" }
             rows.push("  ${h.path}:${m.from}-${m.to}  ${m.chance}  $snippet\n")
         }
+    }
+    if a.full {
+        // omp's `--json`: the hits and what it took.
+        let found: Vec<str> = []
+        for path in shown {
+            let ranges: Vec<str> = ["{\"start\":${p.from},\"end\":${p.to},\"p\":${p.chance}}" for p in hits if p.path == path]
+            let best = [p.chance for p in hits if p.path == path]
+            found.push("{\"rel\":${std.json.encode(path)},\"contentScore\":${best[0]},\"ranges\":[${std.text.join(ranges, ",")}]}")
+        }
+        let coverage = if asked.failed > 0 || asked.late { "partial" } else { "complete" }
+        return "{\"query\":${std.json.encode(a.query)},\"keywords\":${std.json.encode(a.grep_keywords)},\"threshold\":$threshold,\"hits\":[${std.text.join(found, ",")}],\"coverage\":\"$coverage\",\"stats\":{\"listed\":$listed,\"read\":$read,\"judged\":$verified,\"bytesSent\":${asked.sent},\"requests\":${asked.requests},\"failed\":${asked.failed}}}"
     }
     if shown.is_empty() { return "${partial}no hits for \"${a.query}\"$scope (τ $threshold)\n$footer" }
     "${shown.len()} hit${if shown.len() == 1 { "" } else { "s" }} for \"${a.query}\"$scope (τ $threshold), strongest first\n$partial$rows$footer"

@@ -46,7 +46,8 @@ test("statusLine.segmentOptions shapes the model, path and time segments", async
   const short = await line("path", {});
   assert.ok(!short.out.includes(`m · ${short.l.src}`));
   const long = await line("path", { path: { maxLength: 500 } });
-  assert.match(long.out, /\/\.agent-chat-test-\w+\/src\x1b\[39m/);
+  // The end of a long path may lie past the edge of the screen.
+  assert.match(long.out, /\x1b\[2m\/\S*\/\.agent-chat-test-/);
   assert.match((await line("time", {})).out, /\d\d:\d\d\x1b/);
   const clock = await line("time", { time: { format: "12h", showSeconds: true } });
   assert.match(clock.out, /\d\d:\d\d:\d\d [AP]M/);
@@ -250,7 +251,8 @@ test("with omp's defaults the next question is predicted", async (t) => {
   const meanwhile = () => new Promise((r) => setTimeout(r, 200));
   const replies = [{ say: "It is fixed." }, { say: "run the tests", meanwhile }];
   const steps = [
-    [PROMPT, "fix it\r"],
+    // omp's defaults draw its curved prompt.
+    ["╰─", "fix it\r"],
     ["run the tests", "\x03\x04", 0.5],
   ];
   await chat(t, { defaults: { set: "omp" }, memory: { kind: "off" } }, steps, replies);
@@ -299,4 +301,50 @@ test("tui.resizeScrollback rebuild prints the talk again at the new width", asyn
   };
   assert.match(await run("rebuild"), /\x1b\[3J[^]*› [^\r]*hi[^]*the answer/);
   assert.doesNotMatch(await run(""), /\x1b\[3J/);
+});
+
+test("omp's defaults show the prompt early, unless --prepaint off", async (t) => {
+  const early = async (args) =>
+    (
+      await chat(
+        t,
+        { defaults: { set: "omp" }, memory: { kind: "off" } },
+        [["╰─", "\x04"]],
+        [],
+        undefined,
+        args,
+      )
+    ).out;
+  assert.match(await early([]), /^› /);
+  assert.doesNotMatch(await early(["--prepaint", "off"]), /^› /);
+});
+
+test("what is printed again holds the calls of a turn", async (t) => {
+  const replies = [
+    { calls: [["bash", { command: "echo marker-call" }]] },
+    { say: "all seen" },
+    { say: "two" },
+    { say: "SUMMARY" },
+  ];
+  const l = await lab(t, replies);
+  set(l, { tui: { resizeScrollback: "rebuild" }, display: { toolActivity: "detailed" } });
+  const driver = PTY.replace(
+    "os.write(fd,keys.pop(0)[1].encode());due=None",
+    'k=keys.pop(0)[1];due=None\n        if k=="RESIZE": fcntl.ioctl(fd,termios.TIOCSWINSZ,struct.pack("HHHH",24,90,0,0))\n        else: os.write(fd,k.encode())',
+  );
+  const typed = [
+    [PROMPT, "look\r"],
+    ["all seen", "RESIZE", 0.8],
+    ["", "\x04", 1.2],
+  ];
+  const words = [BIN, "chat", l.src, "--url", l.url, "--model", "m", "--yolo"];
+  const child = spawn("python3", ["-c", driver, JSON.stringify(typed), ...words], { env: l.env });
+  let out = "";
+  child.stdout.setEncoding("utf8").on("data", (x) => (out += x));
+  assert.equal(await new Promise((done) => child.on("close", done)), 0, out);
+  // The call, what it gave, and the answer.
+  assert.match(
+    out.slice(out.indexOf("\x1b[3J")),
+    /bash [^\r]*echo marker-call[^]*\n[^\r]*marker-call[^]*all seen/,
+  );
 });

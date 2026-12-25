@@ -20,6 +20,18 @@ struct RpcQuestion { id: str, kind: str }
 
 pub struct Rpc {
     me: str
+    /// The command that waits for the summary of a branch, if one does.
+    summing: str = ""
+    /// The live voice call: its number (0 for none), how many there were, and
+    /// what of its telling has been passed on.
+    live: u64 = 0
+    lives: u64 = 0
+    live_seen: u64 = 0
+    live_turn: u64 = 0
+    live_ticket: str = ""
+    live_voice: str = ""
+    live_muted: bool = false
+    live_mic: bool = false
     /// The chat's own flags, without the chat to go on with.
     args: Vec<str>
     ui: str
@@ -442,6 +454,7 @@ fn Rpc.hear(mut r: Rpc, text: str) needs { Machine, std.sys.Stdio } fails { std.
         "tool" => r.tool(words, dig(v, ["input"]))?,
         "result" => r.result(text_at(v, "tool"), words)?,
         "asked" => { r.started = false; r.user(words, "")? },
+        "goal" => r.event("goal_updated", ",\"goal\":${dig(v, ["goal"]).encode()}")?,
         "note" => if r.slash is .Some(_) && !r.started { r.line("{\"type\":\"command_output\",\"text\":${quote(words)}}")? } else { r.event("notice", ",\"level\":\"info\",\"message\":${quote(words)}")? },
         "error" => r.event("notice", ",\"level\":\"error\",\"message\":${quote(words)}")?,
         "question" => r.question(v)?,
@@ -516,10 +529,30 @@ fn Rpc.replied(mut r: Rpc, v: std.json.Value) needs { Machine, std.sys.Stdio } f
         "cache" => if ok { r.state = data },
         "models" => { if ok { r.models = [m.as_str() ?? "" for m in parts_of(data)] }; if !a.command.is_empty() { r.models_answer(a)? } },
         "state" => { if ok { r.state = data }; let now = r.state_of(); r.done(a.ticket, a.command, now)? },
+        "goal" => {
+            if ok { r.state = data }
+            if a.arg.is_empty() { r.done(a.ticket, a.command, "{\"goal\":${goal_json(r.state)}}")?; return }
+            // `create` and `resume`, once the chat has said how it stands.
+            let asked = std.json.Value.parse(a.arg) ?? std.json.Value.Null
+            let creates = dig(asked, ["data"]).get_view("goal") is .Some(_)
+            let has = !text_at(r.state, "goal").is_empty()
+            let why = if !text_at(r.state, "goalRefusal").is_empty() { text_at(r.state, "goalRefusal") } else if creates && has { "there is a goal already, active or paused" } else if !creates && !has { "there is no goal" } else { "" }
+            if !why.is_empty() { r.wrong(a.ticket, a.command, why)?; return }
+            r.done(a.ticket, a.command, dig(asked, ["data"]).encode())?
+            r.started = false
+            r.slash = .None
+            r.begin()?
+            r.tell("\"say\":${quote(text_at(asked, "say"))}", "slash", "prompt", "")
+        },
         "commands" => r.done(a.ticket, a.command, "{\"commands\":${commands_of(data)}}")?,
+        "found" => if ok { r.done(a.ticket, a.command, data.encode())? } else { r.wrong(a.ticket, a.command, why)? },
         "messages" => if ok { r.history = converted(data); r.messages_answer(a, r.history)? } else { r.tell("\"get\":\"talk\"", "talk", a.command, a.ticket, a.arg) },
         "talk" => { r.history = rpc_spoken(data); r.messages_answer(a, r.history)? },
-        "switch" => if ok { r.switched(a)? } else { r.wrong(a.ticket, a.command, why)? },
+        "switch" => {
+            let summed = !r.summing.is_empty() && r.summing == a.ticket
+            if summed { r.summing = "" }
+            if ok { r.switched(a)? } else if summed && why == "stopped" { r.done(a.ticket, a.command, "{\"cancelled\":true,\"aborted\":true}")? } else { r.wrong(a.ticket, a.command, why)? }
+        },
         "tools" => if ok { r.done(a.ticket, a.command, "{\"toolNames\":${data.encode()}}")? } else { r.host_tools = []; r.wrong(a.ticket, a.command, why)? },
         "lent" => {},
         "bash" => {
@@ -569,7 +602,13 @@ fn model_object(name: str) -> str {
 
 fn Rpc.models_answer(mut r: Rpc, a: RpcAsked) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
     if one_of(["set_model", "cycle_model"], a.command) { r.pick_model(a.ticket, a.command, std.json.Value.parse(a.arg) ?? std.json.Value.Null)?; return }
-    if a.command != "get_model_picker" { r.done(a.ticket, a.command, "{\"models\":${json_list([model_object(m) for m in r.models])}}")?; return }
+    if a.command != "get_model_picker" {
+        // The server lists bare names: they are of the provider the chat is on.
+        let current = text_at(r.state, "model")
+        let own = if place(current, "/", 0) is .Some(k) { current[0..k + 1].clone() } else { "" }
+        r.done(a.ticket, a.command, "{\"models\":${json_list([model_object(if own.is_empty() || m.starts_with(own) { m.clone() } else { "$own$m" }) for m in r.models])}}")?
+        return
+    }
     let current = text_at(r.state, "model")
     let at = std.text.find(a.arg, " ") ?? a.arg.len()
     let limit = std.num.parse_u64(a.arg[0..at].clone()) ?? 100
@@ -725,8 +764,12 @@ fn Rpc.entries(mut r: Rpc, a: RpcAsked, all: [str]) needs { Machine, std.sys.Std
 /// `branch`, `fork` and `navigate_tree` with an entry: a copy of the chat up to
 /// there, which is what going back is here.
 fn Rpc.go_back(mut r: Rpc, a: RpcAsked, all: [str], roles: [str], words: [str]) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
-    let n = entry_number(a.arg)
-    let at = match n { .Some(k) if k < all.len() => k, _ => { r.wrong(a.ticket, a.command, "there is no entry ${a.arg}", "entry_not_found")?; return } }
+    // The entry, and ` sum ...` where what is left behind is to be summed up.
+    let cut = std.text.find(a.arg, " ") ?? a.arg.len()
+    let entry: str = a.arg[0..cut].clone()
+    let about: str = a.arg[cut..a.arg.len()].clone()
+    let n = entry_number(entry)
+    let at = match n { .Some(k) if k < all.len() => k, _ => { r.wrong(a.ticket, a.command, "there is no entry $entry", "entry_not_found")?; return } }
     // The question that entry belongs to, from 1.
     let question: u64 = 0
     for k in 0..at + 1 { if roles[k] == "user" { question += 1 } }
@@ -734,7 +777,8 @@ fn Rpc.go_back(mut r: Rpc, a: RpcAsked, all: [str], roles: [str], words: [str]) 
     for x in roles { if x == "user" { asked += 1 } }
     let before = roles[at] == "user" && a.command != "fork"
     let back = if before { question } else { question + 1 }
-    let order = if !before && back > asked { "/fork" } else { "/back $back" }
+    let order = if !before && back > asked { "/fork" } else { "/back $back$about" }
+    if !about.is_empty() && order != "/fork" { r.summing = a.ticket.clone() }
     r.order(order, "switch", a.command, a.ticket, if before { words[at] } else { "" })
 }
 
@@ -751,7 +795,7 @@ fn Rpc.state_of(r: Rpc) -> str needs { Machine } {
     let fast = r.pace == "on"
     let slow = r.pace == "slow"
     let title = text_at(s, "title")
-    "{${if model.is_empty() { "" } else { "\"model\":${model_object(model)}," }}\"thinkingLevel\":$level,\"configuredThinkingLevel\":$level,\"thinkingLevels\":$levels,\"isStreaming\":${r.busy},\"isCompacting\":false,\"steeringMode\":\"${if r.steer_all { "all" } else { "one-at-a-time" }}\",\"followUpMode\":\"${if r.follow_all { "all" } else { "one-at-a-time" }}\",\"interruptMode\":\"${r.interrupt}\",\"sessionFile\":${quote(session_file(r.chat))},\"sessionId\":${quote(session_id(r.chat))},\"sessionName\":${quote(title)},\"fastModeEnabled\":$fast,\"fastModeActive\":$fast,\"fastModeSupported\":true,\"slowModeEnabled\":$slow,\"slowModeSupported\":true,\"tokensPerSecond\":null,\"planModeEnabled\":${dig(s, ["plan"]).as_bool() ?? false},\"extendedContextEnabled\":false,\"computerActive\":false,\"dictationAvailable\":false,\"advisorEnabled\":false,\"advisors\":[],\"autoCompactionEnabled\":${r.auto_compaction},\"messageCount\":${turns * 2},\"queuedMessageCount\":${r.steering.len() + r.follow.len()},\"hasPendingAsyncWork\":false,\"isSettled\":${r.settled()},\"queuedMessages\":{\"steering\":${rpc_texts(r.steering)},\"followUp\":${rpc_texts(r.follow)}},\"todoPhases\":${r.todos},\"systemPrompt\":[],\"dumpTools\":[],\"contextUsage\":{\"tokens\":$used,\"contextWindow\":$room,\"percent\":$percent},\"goal\":${if text_at(s, "goal").is_empty() { "null" } else { "{\"objective\":${quote(text_at(s, "goal"))},\"status\":\"active\"}" }}}"
+    "{${if model.is_empty() { "" } else { "\"model\":${model_object(model)}," }}\"thinkingLevel\":$level,\"configuredThinkingLevel\":$level,\"thinkingLevels\":$levels,\"isStreaming\":${r.busy},\"isCompacting\":false,\"steeringMode\":\"${if r.steer_all { "all" } else { "one-at-a-time" }}\",\"followUpMode\":\"${if r.follow_all { "all" } else { "one-at-a-time" }}\",\"interruptMode\":\"${r.interrupt}\",\"sessionFile\":${quote(session_file(r.chat))},\"sessionId\":${quote(session_id(r.chat))},\"sessionName\":${quote(title)},\"fastModeEnabled\":$fast,\"fastModeActive\":$fast,\"fastModeSupported\":true,\"slowModeEnabled\":$slow,\"slowModeSupported\":true,\"tokensPerSecond\":null,\"planModeEnabled\":${dig(s, ["plan"]).as_bool() ?? false},\"extendedContextEnabled\":false,\"computerActive\":false,\"dictationAvailable\":false,\"advisorEnabled\":false,\"advisors\":[],\"autoCompactionEnabled\":${r.auto_compaction},\"messageCount\":${turns * 2},\"queuedMessageCount\":${r.steering.len() + r.follow.len()},\"hasPendingAsyncWork\":false,\"isSettled\":${r.settled()},\"queuedMessages\":{\"steering\":${rpc_texts(r.steering)},\"followUp\":${rpc_texts(r.follow)}},\"todoPhases\":${r.todos},\"systemPrompt\":[],\"dumpTools\":[],\"contextUsage\":{\"tokens\":$used,\"contextWindow\":$room,\"percent\":$percent},\"goal\":${goal_json(s)}}"
 }
 
 // ------------------------------------------------------------------- todos
