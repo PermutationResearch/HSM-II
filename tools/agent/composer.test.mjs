@@ -122,3 +122,17 @@ test("the status line has omp's vim and pr segments, the rate if asked, and the 
   assert.equal(r.code, 0, r.err + r.out);
   assert.match(r.out, /PR #41/);
 });
+
+test("tui.imeSafeCursor leaves nothing after the text that is typed", async (t) => {
+  for (const imeSafeCursor of [false, true]) {
+    const l = await lab(t, []);
+    set(l, { composer: { shape: "box" }, tui: { imeSafeCursor } });
+    const r = await l.type([
+      ["main", "", 0.5],
+      ["", "\x04"],
+    ]);
+    assert.equal(r.code, 0, r.err + r.out);
+    assert.match(r.out, /╰─+╯/);
+    assert.equal(/› \x1b\[\d+G(\x1b\[2m)?│/.test(r.out), !imeSafeCursor);
+  }
+});
