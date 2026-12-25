@@ -47,7 +47,7 @@ pub fn model_ceiling(root: str, model: str, usual: str) -> str needs { std.sys.F
 /// Why a call may not name this model for its helper, if it may not.
 pub fn not_per_call(root: str, word: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } fails { Failed } {
     let set = settings(root, "")?
-    if !set.yes("task", "per_call_model") || dig(set.project, ["task", "per_call_model"]).as_bool() == .Some(false) { return .Some("task.per_call_model is off") }
+    if !(set.yes("task", "per_call_model") || set.word("", "task", "per_call_model", "off") == "on") || dig(set.project, ["task", "per_call_model"]).as_bool() == .Some(false) { return .Some("task.per_call_model is off") }
     let name = split_level(word).0
     if !name.contains("/") { return .Some("name the model as PROVIDER/MODEL") }
     let mine = set.list("task", "per_call_model_allow")
