@@ -1199,18 +1199,28 @@ static int files(const char *what, char **w) {
     return entry(a);
   }
   if (!strcmp(what, "compose")) { // w: the result, then its pieces, which go
-    parents(a);
-    int f = open(a, WRONLY | CREATE | CLOEXEC | 01000, 0644);
-    if (f < 0) return no_file(a);
     for (int i = 1; w[i]; i++) {
       if (!full_path(w[i], b, sizeof b)) return 22;
+      int kind = plain_file(b);
+      if (kind < 0) return refused(2, "source not found: ", b, "");
+      if (!kind) return refused(21, "source ", b, " is a directory");
+    }
+    if (is_folder(a)) return refused(21, "destination ", a, " is a directory");
+    parents(a);
+    // Put together beside it and moved into place: it may be one of the pieces.
+    static char t[4200];
+    snprintf(t, sizeof t, "%s.compose-%u", a, (unsigned)getpid());
+    int f = open(t, WRONLY | CREATE | CLOEXEC | 01000, 0644);
+    if (f < 0) return no_file(a);
+    for (int i = 1; w[i]; i++) {
+      full_path(w[i], b, sizeof b);
       int from = open(b, RDONLY | CLOEXEC);
-      if (from < 0) return no_file(b);
-      if (!pour(from, f)) return no_file(a);
+      if (from < 0 || !pour(from, f)) { unlink(t); return no_file(b); }
       close(from);
     }
     close(f);
-    for (int i = 1; w[i]; i++) if (full_path(w[i], b, sizeof b)) unlink(b);
+    if (rename(t, a)) { unlink(t); return no_file(a); }
+    for (int i = 1; w[i]; i++) if (full_path(w[i], b, sizeof b) && strcmp(a, b)) unlink(b);
     return entry(a);
   }
   return 127;

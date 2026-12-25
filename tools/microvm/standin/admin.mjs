@@ -65,11 +65,14 @@ await step("the operator's key, this node, draining it, and /init", async () => 
   const given = {
     timestamp: at,
     caBundle: pem,
-    hyperloopIp: "192.0.2.7",
-    sandboxID: "me'; false",
+    hyperloopIP: "192.0.2.7",
+    sandboxId: "me'; false",
     accessToken: "a-token-of-our-own",
   };
   assert.equal((await api("POST", ...own("/init", inside), given)).status, 204);
+  const [path, headers] = own("/freeze?mode=x", { ...inside, "X-Access-Token": given.accessToken });
+  const moded = await api("POST", path, headers);
+  assert.deepEqual([moded.status, moded.json.message], [400, "invalid mode: x"]);
   assert.equal((await api("GET", "/envs", inside)).status, 401);
   const renewed = { ...inside, "X-Access-Token": "a-token-of-our-own" };
   assert.equal((await api("GET", "/envs", renewed)).status, 200);
@@ -135,7 +138,7 @@ await step("the operator's key, this node, draining it, and /init", async () => 
   assert.equal(cpus(), "1\n0\n0\n");
   assert.equal((await api("POST", ...own("/init", renewed), { cpuCount: 4 })).status, 204);
   assert.equal(cpus(), "1\n1\n1\n");
-  assert.equal((await api("POST", ...own("/init", renewed), { hyperloopIp: "a b" })).status, 400);
+  assert.equal((await api("POST", ...own("/init", renewed), { hyperloopIP: "a b" })).status, 400);
   // Back to the token it had, for what follows.
   const back = { accessToken: box.envdAccessToken };
   assert.equal((await api("POST", ...own("/init", renewed), back)).status, 204);
