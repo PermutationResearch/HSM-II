@@ -236,7 +236,9 @@ test("a checkout can start from an earlier revision", (t) => {
   l.git("commit", "-qm", "two");
   l.ok("new", ".", "--name", "c", "--rev", "HEAD~1");
   assert.equal(readFileSync(join(l.work, "a"), "utf8"), "1\n");
-  assert.ok(!existsSync(join(l.work, "later")) && !existsSync(join(l.work, ".env")));
+  assert.ok(!existsSync(join(l.work, "later")));
+  // Git tracks it, so it is there, as in ovnfs.
+  assert.equal(readFileSync(join(l.work, ".env"), "utf8"), "KEY=1\n");
   l.edit("b", "b\n");
   l.ok("apply", "c");
   assert.deepEqual([l.has("a"), l.has("b"), l.has("later")], ["2\n", "b\n", "x\n"]);
@@ -365,7 +367,7 @@ test("removing a checkout keeps its snapshots, and one can be opened again", (t)
     [read("a"), read("b"), read("new"), read("node_modules/m")],
     ["2\n", "b\n", "n\n", "m"],
   );
-  assert.ok(!existsSync(join(l.work, ".env")));
+  assert.equal(read(".env"), "KEY=1\n");
   assert.equal(inside(l.work, "log", "-1", "--format=%s"), "two");
   assert.deepEqual(l.ok("diff", "c").split("\n"), ["M\ta", "A\tnew"]);
   l.ok("apply", "c");
@@ -435,7 +437,7 @@ test("commits made in a checkout land on a branch, and the folder stays as it is
   const d = join(l.root, "work", "d");
   assert.equal(inside(d, "log", "-1", "--format=%s"), "first");
   assert.equal(inside(d, "diff", "--cached", "--name-only"), "");
-  assert.equal(inside(d, "diff", "--name-only"), ".env");
+  assert.equal(inside(d, "diff", "--name-only"), "");
   writeFileSync(join(d, "a"), "other\n");
   inside(d, "commit", "-qm", "third", "a");
   assert.equal(l.run("apply", "d", "--branch", "x").status, 1, "a branch only moves forward");

@@ -184,6 +184,10 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
                 std.sys.Stdio.eprintln("checkout: ${made.record.name} has no jj workspace; is `jj` installed?")
             }
             let r = made.record
+            if !made.forked.is_empty() {
+                say(if c.json { "{\"checkout\":${std.json.encode(p.listed(r, !p.work_done(r)?.1.is_empty())?)}}" } else { "${r.name}  <-  ${made.forked}\n  ${r.path}" })?
+                return 0
+            }
             if c.json {
                 say("{\"checkout\":${std.json.encode(p.listed(r, false)?)},\"files\":${made.files},\"caches\":${made.caches},\"left_out\":${std.json.encode(made.left_out)}}")?
             } else {
@@ -225,7 +229,8 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
             let lock = hold(std.path.join(p.state, "$name/lock"))?
             defer std.sys.Fs.close_quiet(move lock)
             let store = p.store(name)
-            let tree = p.snapshot(r)?
+            // Given out to be used elsewhere, so without what stays here.
+            let tree = p.without_secrets(r, p.snapshot(r)?)?
             say(if c.json { "{\"store\":${std.json.encode(store)},\"tree\":\"$tree\"}" } else { "$store $tree" })?
         },
         .Apply { name, dry_run, force, atomic, branch } => {
