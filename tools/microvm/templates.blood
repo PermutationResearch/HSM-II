@@ -19,6 +19,8 @@ pub struct Template {
     pub team: str = ""
     /// Its builds through the server, oldest first.
     pub builds: Vec<str> = []
+    /// Its E2B template ID; empty in one of before, whose ID comes from its name.
+    pub id: str = ""
 }
 
 @derive(std.Json)
@@ -30,6 +32,8 @@ pub struct Built {
     pub createdAt: str = ""
     pub finishedAt: str = ""
     pub reason: str = ""
+    /// The step at which it failed.
+    pub step: str = ""
     pub start: str = ""
     pub ready: str = ""
     pub fresh: bool = false
@@ -90,6 +94,38 @@ priv fn template_in(text: str) -> Template {
     match made { .Ok(t) => t.clone(), .Err(_) => Template {} }
 }
 
+/// vibemon's template ID, 20 letters and digits. One that was made before IDs
+/// were kept has the one that its name gives, so it is the same every time.
+pub fn template_id(name: str) -> str needs { Stay } {
+    let t = template_info(name)
+    if !t.id.is_empty() { return t.id.clone() }
+    hex_of(std.crypto.sha256(std.bytes.of_str("template $name")))[0..20].clone()
+}
+
+/// The name of the template that `text` names, by its name or by its ID.
+pub fn template_named(text: str) -> str needs { Stay } {
+    if text.len() != 20 { return text.clone() }
+    let names = template_names_all()
+    if names.contains(text) { return text.clone() }
+    for n in names { if template_id(n) == text { return n.clone() } }
+    text.clone()
+}
+
+/// The ID of the template that a sandbox was made from, as its maker said it:
+/// a name or an ID, perhaps with a team and a tag. Empty when nothing was said.
+pub fn shown_template(said: str) -> str needs { Stay } {
+    if said.is_empty() { return "" }
+    template_id(shown_alias(said))
+}
+
+/// The name of that template.
+pub fn shown_alias(said: str) -> str needs { Stay } {
+    if said.is_empty() { return "" }
+    let p = std.text.split_once(said, ":") ?? std.text.Pair { before: said.clone(), after: "" }
+    let q = std.text.split_once(p.before, "/") ?? std.text.Pair { before: "", after: p.before.clone() }
+    template_named(q.after)
+}
+
 /// What is known of a template is changed between this and `release_shared`.
 pub fn hold_template(name: str) -> Shared needs { Stay } fails { Refused, std.sys.IoError } {
     if !good_name(name) { fail Refused { why: "a template name has 1 to 40 characters, from a to z, 0 to 9 and -" } }
@@ -116,11 +152,12 @@ pub fn note_spawn(name: str) needs { Stay } {
 /// A name, with or without `:tag`, as the image or snapshot it stands for.
 pub fn resolve_template(text: str) -> str needs { Stay } fails { Refused } {
     let p = std.text.split_once(text, ":") ?? std.text.Pair { before: text.clone(), after: "" }
+    let named = template_named(p.before)
     if p.after.is_empty() || p.after == "default" || p.after == "latest" {
-        for t in template_info(p.before).tags { if t.tag == (if p.after.is_empty() { "default" } else { p.after.clone() }) { return t.target.clone() } }
-        return p.before.clone()
+        for t in template_info(named).tags { if t.tag == (if p.after.is_empty() { "default" } else { p.after.clone() }) { return t.target.clone() } }
+        return named
     }
-    for t in template_info(p.before).tags { if t.tag == p.after { return t.target.clone() } }
+    for t in template_info(named).tags { if t.tag == p.after { return t.target.clone() } }
     fail Refused { why: "there is no template $text" }
 }
 
@@ -256,12 +293,11 @@ pub fn note_build(b: Built) needs { Stay } fails { Refused, std.sys.IoError } {
 /// What a build has printed, a line each.
 pub fn build_log(id: str) -> Vec<str> needs { Stay } fails { Refused } { lines_in(std.path.join(build_dir(id)?, "log")) }
 
-/// Runs the build whose recipe is in its folder, and notes how it went.
-pub fn build_job(id: str, me: str) needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
+/// Runs the steps of the build whose recipe is in its folder; what stopped it
+/// is left beside it.
+pub fn build_steps(id: str, me: str) needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
     let b = built(id)?
     let dir = build_dir(id)?
-    b.status = "building"
-    note_build(b)?
     let why = ""
     try {
         let context = std.path.join(dir, "context")
@@ -271,20 +307,16 @@ pub fn build_job(id: str, me: str) needs { Stay, std.sys.Tty } fails { Refused, 
         if login is .Some(_) { std.sys.Fs.remove(kept)? }
         build(Build { context, file: std.path.join(dir, "Dockerfile"), args: [], target: "", size: 8u64, fresh: b.fresh, me: me.clone(), guarded: true, login: login ?? "" }, b.templateID)?
         if !b.start.is_empty() || !b.ready.is_empty() {
+            std.sys.Stdio.eprintln("[finalize] Finalizing template build")
             made_ready(b.templateID, b.templateID, if b.start.is_empty() { "true" } else { b.start.clone() }, b.ready.clone(), me, true)?
         }
     } catch {
         Refused { why: w } => why = w.clone(),
         std.sys.IoError { kind, path } => why = "$path: ${kind.message()}",
     }
-    b.status = if why.is_empty() { "ready" } else { "error" }
-    if !why.is_empty() { std.sys.Stdio.eprintln("microvm: $why") }
-    b.reason = why
-    b.finishedAt = time_text()
-    // Before the build is told to be over, so that what it left is in order.
-    trim_steps()?
-    publish_file(team_rel("builds/$id/log"))?
-    note_build(b)?
+    if why.is_empty() { return }
+    std.sys.Stdio.eprintln("microvm: $why")
+    std.sys.Fs.write_atomic(std.path.join(dir, "failure"), std.bytes.of_str(why))?
 }
 
 /// Starts a build in a program of its own, which writes to the build's log.

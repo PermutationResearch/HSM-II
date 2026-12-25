@@ -20,6 +20,7 @@ import http.client
 import os
 import queue
 import re
+import select
 import socket
 import ssl
 import struct
@@ -400,6 +401,43 @@ def pipe(a, b):
     except OSError:
         pass
     for s in (a, b):
+        try:
+            s.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+
+
+def tunnel(plain, sealed):
+    """Both ways between a plain connection and a TLS one, in one thread: an SSL
+    object must not be read by one thread while another writes to it."""
+    plain.settimeout(None)
+    sealed.setblocking(False)
+    out = b""
+    try:
+        while True:
+            # What TLS has decrypted already does not show on the socket.
+            wait = 0 if sealed.pending() else None
+            ready, _, _ = select.select([sealed] + ([] if out else [plain]), [sealed] if out else [], [], wait)
+            if sealed in ready or sealed.pending():
+                try:
+                    data = sealed.recv(65536)
+                    if not data:
+                        break
+                    plain.sendall(data)
+                except (ssl.SSLWantReadError, ssl.SSLWantWriteError):
+                    pass
+            if plain in ready:
+                out = plain.recv(65536)
+                if not out:
+                    break
+            if out:
+                try:
+                    out = out[sealed.send(out) :]
+                except (ssl.SSLWantReadError, ssl.SSLWantWriteError):
+                    pass
+    except (OSError, ValueError):
+        pass
+    for s in (plain, sealed):
         try:
             s.shutdown(socket.SHUT_RDWR)
         except OSError:
@@ -824,8 +862,7 @@ def to_proxy(conn):
             outside.settimeout(None)
             conn.settimeout(None)
             conn.sendall(b"1")
-            threading.Thread(target=pipe, args=(conn, outside), daemon=True).start()
-            pipe(outside, conn)
+            tunnel(conn, outside)
 
 
 def serve(door, work, alive):
@@ -880,8 +917,7 @@ def main():
                 return
             with context.wrap_socket(conn, server_side=True) as outside:
                 inside = socket.create_connection(("127.0.0.1", int(to)))
-                threading.Thread(target=pipe, args=(inside, outside), daemon=True).start()
-                pipe(outside, inside)
+                tunnel(inside, outside)
 
         return serve(door, through, lambda: os.getppid() == server)
 

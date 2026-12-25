@@ -168,6 +168,8 @@ priv struct Other {
     via: Option<std.sys.SocketAddr> = .None
     boot: u64 = 0u64
     seq: u64 = 0u64
+    /// When another member first told of it.
+    told: u64 = 0u64
     /// It said that it was stopping.
     left: bool = false
     // What the leader knows of its log.
@@ -726,7 +728,7 @@ priv fn met(mut c: Core, m: Msg) needs { std.sys.Clock } {
     c.peers.insert(m.from.clone(), p)
     for k in m.known {
         if k.id == c.me.id || k.id.is_empty() || c.peers.contains(k.id) { continue }
-        c.peers.insert(k.id.clone(), Other { info: k.clone() })
+        c.peers.insert(k.id.clone(), Other { info: k.clone(), told: now })
     }
 }
 
@@ -1184,7 +1186,9 @@ priv fn forget_gone(mut c: Core, after_ms: u64) needs { std.sys.Clock } {
     let gone: Vec<str> = []
     for k in c.peers.keys_view() {
         let p = c.peers.get_cloned(k) ?? continue
-        if p.heard > 0u64 && now - std.num.min(now, p.heard) > after_ms && !voters.contains(k) { gone.push(k.clone()) }
+        // One that was only told of counts from when it was.
+        let last = std.num.max(p.heard, p.told)
+        if last > 0u64 && now - std.num.min(now, last) > after_ms && !voters.contains(k) { gone.push(k.clone()) }
     }
     for id in gone { let _ = c.peers.remove(id) }
 }

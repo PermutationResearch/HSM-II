@@ -79,7 +79,7 @@ test("a sandbox is made, seen, paused, woken, copied, saved and ended", { skip }
   };
   const made = await s.want(201, "POST", "/sandboxes", ask, { "Idempotency-Key": "once" });
   const id = made.sandboxID;
-  assert.match(id, /^sbx-/);
+  assert.match(id, /^i[a-z0-9]{20}$/);
   assert.ok(made.envdAccessToken);
   const again = await s.want(201, "POST", "/sandboxes", ask, { "Idempotency-Key": "once" });
   assert.equal(again.sandboxID, id);

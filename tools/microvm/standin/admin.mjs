@@ -69,7 +69,25 @@ await step("the operator's key, this node, draining it, and /init", async () => 
     sandboxId: "me'; false",
     accessToken: "a-token-of-our-own",
   };
-  assert.equal((await api("POST", ...own("/init", inside), given)).status, 204);
+  const [initPath, initHeaders] = own("/init", inside);
+  const told = await fetch(process.env.E2B_API_URL + initPath, {
+    method: "POST",
+    headers: initHeaders,
+    body: JSON.stringify(given),
+  });
+  assert.equal(told.status, 204);
+  // What envd says of itself.
+  const said_ = (name) => told.headers.get(name);
+  assert.equal(said_("cache-control"), "no-store");
+  assert.deepEqual(Object.keys(JSON.parse(said_("x-envd-defaults"))), [
+    "user",
+    "workdir",
+    "fallback",
+  ]);
+  assert.ok(Number(said_("x-envd-cpus")) >= 1);
+  assert.ok(Number(said_("x-envd-memory")) > 1e6);
+  assert.match(said_("x-envd-init-clock-correction"), /^\d+$/);
+  assert.equal(said_("x-envd-thaw"), null);
   const [path, headers] = own("/freeze?mode=x", { ...inside, "X-Access-Token": given.accessToken });
   const moded = await api("POST", path, headers);
   assert.deepEqual([moded.status, moded.json.message], [400, "invalid mode: x"]);
@@ -81,13 +99,16 @@ await step("the operator's key, this node, draining it, and /init", async () => 
   const again = await Sandbox.connect(box.sandboxId);
   const lines = pem.split("\n").length;
   const said = await again.commands.run(
-    `date +%s; tail -n ${lines} /etc/ssl/certs/ca-certificates.crt; grep events.e2b /etc/hosts; cat /run/e2b/.E2B_SANDBOX_ID`,
+    `date +%s; tail -n ${lines} /etc/ssl/certs/ca-certificates.crt; grep events.e2b /etc/hosts; cat /run/e2b/.E2B_SANDBOX_ID; echo; echo $E2B_EVENTS_ADDRESS`,
   );
   // The guest's clock is this machine's in the test, so it is put back at once.
   execSync("sudo date -s '-100 seconds' >/dev/null");
   const [now, ...rest] = said.stdout.split("\n");
   assert.ok(Number(now) - Date.parse(at) / 1000 < 30, now);
-  assert.equal(rest.join("\n"), `${pem}\n192.0.2.7 events.e2b.local\nme'; false`);
+  assert.equal(
+    rest.join("\n"),
+    `${pem}\n192.0.2.7 events.e2b.local\nme'; false\nhttp://192.0.2.7\n`,
+  );
   // A call that is older than the last one changes nothing.
   const old = { timestamp: "2001-01-01T00:00:00Z", envVars: { LATER: "no" } };
   assert.equal((await api("POST", ...own("/init", renewed), old)).status, 204);
@@ -490,7 +511,8 @@ await step("teams and people, from the command line", async () => {
 
   // Is a name free: 404 where it is, 403 where it is another team's.
   const alias = (name, who) => api("GET", `/templates/aliases/${name}`, who);
-  assert.deepEqual((await alias("betas", key)).json, { templateID: "betas", public: true });
+  const betas = (await api("GET", "/templates/betas", key)).json.templateID;
+  assert.deepEqual((await alias("betas", key)).json, { templateID: betas, public: true });
   assert.equal((await alias("betas", other)).status, 403);
   assert.equal((await alias("betas:nightly", key)).status, 404);
   assert.equal((await alias("no-such", key)).status, 404);
@@ -518,7 +540,7 @@ await step("teams and people, from the command line", async () => {
   assert.deepEqual(await listed(), ["default"]);
   const tagged = await api("POST", "/templates/tags", key, { target: "betas", tags: ["V1", "v1"] });
   assert.equal(tagged.status, 201);
-  assert.deepEqual(tagged.json, { tags: ["v1"], buildID: "betas" });
+  assert.deepEqual(tagged.json, { tags: ["v1"], buildID: "00000000-0000-0000-0000-000000000000" });
   assert.deepEqual(await listed(), ["default", "v1"]);
   await refused("POST", { target: "betas", tags: [] }, 400, "tags must not be empty");
   await refused(
@@ -1555,6 +1577,15 @@ await step("what E2B refuses, is refused in its words", async () => {
     "GET",
     `${logs}?search=${"a".repeat(257)}`,
   );
+  // An entry has its fields; a v1 line is those, the level and the message.
+  const [entry] = (await api("GET", `${logs}?direction=forward`, user)).json.logs;
+  assert.deepEqual(entry.fields, { logger: "microvm" });
+  const [line] = (await api("GET", `/sandboxes/${one.sandboxId}/logs`, user)).json.logs;
+  assert.deepEqual(JSON.parse(line.line), {
+    level: entry.level,
+    message: entry.message,
+    logger: "microvm",
+  });
   const hook = { name: "h", url: "https://example.com/h", events: ["sandbox.lifecycle.killed"] };
   const hooked = (change) => [user, { ...hook, signatureSecret: "s", ...change }];
   await no(
@@ -1610,6 +1641,13 @@ await step("what E2B refuses, is refused in its words", async () => {
   );
   assert.equal((await api("POST", "/secrets", ...secret({}))).status, 201);
   await no(409, "Secret with name 'rules' already exists", "POST", "/secrets", ...secret({}));
+  // As vibemon shows one: nothing of the value, and no stand-in for it.
+  const kept = (await api("GET", "/secrets/rules", user)).json;
+  const fields = ["createdAt", "currentVersion", "metadata", "name", "secretID", "updatedAt"];
+  assert.deepEqual(Object.keys(kept).sort(), fields);
+  const unread = "Failed to deserialize the JSON body into the target type: missing field";
+  await no(422, `${unread} \`value\``, "POST", "/secrets", user, { name: "other" });
+  await no(422, `${unread} \`name\``, "POST", "/secrets", user, { value: "v" });
   await no(404, "Secret 'nosuch' not found", "GET", "/secrets/nosuch");
   await api("DELETE", "/secrets/rules");
   await no(400, "name must be 1-255 characters", "POST", "/api-keys", user, { name: "" });
@@ -1678,8 +1716,30 @@ await step("build steps through the API run as vibemon runs them", async () => {
   await api("POST", "/v3/templates", user, { name: "stepped" });
   const upload = await api("GET", `/templates/stepped/files/${hash}`, user);
   await fetch(upload.json.url, { method: "PUT", body: tar });
-  const done = await ends(await build("stepped", steps));
+  const built = await build("stepped", steps);
+  const done = await ends(built);
   assert.equal(done.status, "ready", JSON.stringify(done));
+  // Each line has its own time, and the step that it came from.
+  const lines = (await api("GET", `${built}/logs`)).json.logs;
+  assert.match(lines[0].message, /^Building template [a-z0-9-]+\/[0-9a-f-]{36}$/);
+  assert.ok(!("step" in lines[0]));
+  assert.match(lines.at(-1).message, /^Build finished, took \d+s$/);
+  const at = (word) => lines.find((l) => l.message.includes(word));
+  assert.equal(at("FROM") ? at("FROM").step : "base", "base");
+  assert.equal(at("sudo -n true").step, "8");
+  assert.equal(at("COPY").step, "10");
+  const times = lines.map((l) => Date.parse(l.timestamp));
+  assert.deepEqual(
+    times,
+    times.toSorted((a, b) => a - b),
+  );
+  assert.match(lines[0].timestamp, /\.\d{3}Z$/);
+  // A line of a log of before has no time of its own, and is still read.
+  execSync(
+    `echo 'a line of before' | sudo tee -a ${process.env.MICROVM_HOME}/builds/${built.split("/").at(-1)}/log`,
+  );
+  const old = (await api("GET", `${built}/logs`)).json.logs.at(-1);
+  assert.deepEqual([old.message, old.level], ["a line of before", "info"]);
   await api("DELETE", "/templates/stepped");
   for (const [step, message] of [
     [{ type: "FETCH", args: ["x"] }, /command type FETCH is not implemented/],
@@ -1759,6 +1819,16 @@ await step("each try at a webhook is a delivery, listed and counted as vibemon d
   const stats = (await api("GET", `${at}/stats`, user)).json;
   assert.deepEqual([stats.total, stats.failed, stats.buckets[0].total >= 1], [2, 1, true]);
   assert.ok(stats.durationMs.maximum >= stats.durationMs.minimum);
+  // Both ends of a span of time hold.
+  const span = async (query) => {
+    const listed = (await api("GET", `${at}/deliveries?${query}`, user)).json.data;
+    const counted = (await api("GET", `${at}/stats?${query}`, user)).json.total;
+    return [listed.length, counted];
+  };
+  const around = (ms) => new Date(Date.parse(first.timestamp) + ms).toISOString();
+  assert.deepEqual(await span(`start=${around(-60_000)}&end=${around(60_000)}`), [1, 2]);
+  assert.deepEqual(await span(`start=${around(60_000)}`), [0, 0]);
+  assert.deepEqual(await span(`end=${around(-60_000)}`), [0, 0]);
   for (const [query, message] of [
     ["limit=0", "limit must be between 1 and 100"],
     ["cursor=nowhere", "Invalid cursor"],
@@ -2115,6 +2185,8 @@ const objectStore = async () => {
   };
   // Uploads in parts that are not done yet.
   const uploads = new Map();
+  // The requests that are answered as if the keys had just run out.
+  const late = { left: 0 };
   const server = createServer((q, a) => {
     const body = [];
     q.on("data", (d) => body.push(d));
@@ -2148,6 +2220,10 @@ const objectStore = async () => {
       const google = q.headers.authorization === "Bearer gcp-token";
       if (!google && (!signed(q) || q.headers["x-amz-security-token"] !== keys.Token)) {
         return a.writeHead(403).end();
+      }
+      if (late.left > 0) {
+        late.left--;
+        return a.writeHead(400).end("<Error><Code>ExpiredToken</Code></Error>");
       }
       const url = new URL(q.url, "http://s3");
       const name = decodeURIComponent(q.url.split("?")[0].slice("/bucket/".length));
@@ -2195,6 +2271,13 @@ const objectStore = async () => {
         held.set(name, Buffer.concat(parts));
         return a.end("<CompleteMultipartUploadResult/>");
       }
+      const from = q.headers["x-amz-copy-source"];
+      if (q.method === "PUT" && from) {
+        const source = held.get(decodeURIComponent(from.slice("/bucket/".length)));
+        if (!source) return a.writeHead(404).end();
+        held.set(name, source);
+        return a.end("<CopyObjectResult/>");
+      }
       if (q.method === "PUT") held.set(name, Buffer.concat(body));
       else if (q.method === "DELETE") held.delete(name);
       else if (!held.has(name)) return a.writeHead(404).end();
@@ -2232,14 +2315,17 @@ const objectStore = async () => {
     server.close();
     server.closeAllConnections();
   };
-  return { held, seen, at, env: words.join(" "), run, close, settings: env };
+  return { held, seen, late, at, env: words.join(" "), run, close, settings: env };
 };
 await step(
   "templates published to an object store, and brought back",
   async () => {
     const store = await objectStore();
     await ends(await build("shared-one", [{ type: "RUN", args: ["echo built"] }]));
+    // Keys that ran out on the way are asked for again, once.
+    store.late.left = 1;
     await store.run("publish", "shared-one");
+    assert.equal(store.late.left, 0);
     assert.deepEqual([...store.held.keys()], ["fleet/templates/shared-one.tar.gz"]);
     assert.ok(store.seen.includes("PUT /latest/api/token"), "keys from the machine's metadata");
     await store.run("images", "--remove", "shared-one");
@@ -2461,6 +2547,54 @@ await step(
       assert.equal(text(`${mode}-set/in.txt`), written ? undefined : "in", mode);
       await box.kill();
     }
+    // vibemon's form: a uri with an endpoint, a region and keys of the asker's
+    // own, given in the request or kept as a secret.
+    const credentials = {
+      accessKeyId: "ASIAFAKE",
+      secretAccessKey: "made-up-secret",
+      sessionToken: "made-up-session",
+    };
+    store.held.set("own-set/in.txt", Buffer.from("own"));
+    const ownMount = (more) =>
+      api("POST", "/sandboxes", user, {
+        templateID: "base",
+        timeout: 60,
+        vmonS3Mounts: [
+          {
+            path: "/mnt/own",
+            uri: "s3://bucket/own-set",
+            endpoint: `${store.at}/`,
+            region: "eu-west-3",
+            ...more,
+          },
+        ],
+      });
+    const value = JSON.stringify(credentials);
+    assert.equal((await api("POST", "/secrets", user, { name: "bucket-keys", value })).status, 201);
+    for (const more of [{ credentials }, { credentialsSecret: "bucket-keys" }]) {
+      const made = await ownMount(more);
+      assert.equal(made.status, 201, made.text);
+      const box = await Sandbox.connect(made.json.sandboxID);
+      assert.equal((await box.commands.run("cat /mnt/own/in.txt")).stdout, "own");
+      await box.kill();
+    }
+    for (const [more, message] of [
+      [{ mode: "rw" }, 'vmonS3Mounts mode "rw" must be one of ro, overlay, writeback'],
+      [
+        { credentials, credentialsSecret: "bucket-keys" },
+        "vmonS3Mounts items take credentials or credentialsSecret, not both",
+      ],
+      [
+        { credentials: { accessKeyId: "a" } },
+        "vmonS3Mounts credentials need accessKeyId and secretAccessKey",
+      ],
+      [{ credentialsSecret: "nosuch" }, "vmonS3Mounts credentialsSecret 'nosuch' not found"],
+      [{ endpoint: "ftp://x" }, 'vmonS3Mounts endpoint "ftp://x" must be an http(s) URL'],
+    ]) {
+      const got = await ownMount(more);
+      assert.deepEqual([got.status, got.json.message], [400, message]);
+    }
+    await api("DELETE", "/secrets/bucket-keys");
     // The keys are the operator's, so a team cannot.
     const team = { "X-API-KEY": cli("team", "key", cli("team", "create", "mounters"), "ci") };
     assert.equal((await mount("ro", team)).status, 400);
@@ -2942,9 +3076,10 @@ await step("template endpoints answer as vibemon's do", async () => {
   await no(403, barred, "GET", "/templates?teamID=nobody");
   const made = await api("POST", v3, user, { name: "shape:v2", tags: ["V3"] });
   assert.equal(made.status, 202);
-  const { buildID, ...rest } = made.json;
+  const { buildID, templateID: id, ...rest } = made.json;
+  assert.match(id, /^[a-z0-9]{20}$/);
+  assert.match(buildID, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-a[0-9a-f]{3}-[0-9a-f]{12}$/);
   assert.deepEqual(rest, {
-    templateID: "shape",
     public: false,
     names: ["local/shape"],
     tags: ["v2", "v3"],
@@ -2958,7 +3093,11 @@ await step("template endpoints answer as vibemon's do", async () => {
   await no(400, neither, "POST", start, {});
   const both = "cannot specify both fromImage and fromTemplate";
   await no(400, both, "POST", start, { fromImage: "base", fromTemplate: "base" });
-  await no(404, "build 'gone' not found", "POST", "/v2/templates/shape/builds/gone", {
+  await no(400, "Invalid build ID", "POST", "/v2/templates/shape/builds/gone", {
+    fromImage: "base",
+  });
+  const absent = "00000000-0000-4000-a000-000000000000";
+  await no(404, `build '${absent}' not found`, "POST", `/v2/templates/${id}/builds/${absent}`, {
     fromImage: "base",
   });
   const hash = "0".repeat(64);
@@ -2984,7 +3123,7 @@ await step("template endpoints answer as vibemon's do", async () => {
   assert.deepEqual(waiting.json, {
     logs: [],
     logEntries: [],
-    templateID: "shape",
+    templateID: id,
     buildID,
     status: "waiting",
   });
@@ -3002,7 +3141,9 @@ await step("template endpoints answer as vibemon's do", async () => {
   await no(404, "template 'none-such' not found", "GET", `/templates/none-such/files/${hash}`);
   // The list, whole and in parts.
   const all = (await api("GET", "/templates")).json;
-  const one = all.find((t) => t.templateID === "shape");
+  const one = all.find((t) => t.templateID === id);
+  assert.equal((await api("GET", `/templates/${id}`)).json.templateID, id);
+  assert.match(one.createdAt, /T\d\d:\d\d:\d\d\.\d{3}Z$/);
   assert.deepEqual([one.names, one.aliases, one.createdBy], [["local/shape"], ["shape"], null]);
   assert.deepEqual([one.lastSpawnedAt, one.buildStatus, one.buildCount], [null, "waiting", 2]);
   assert.ok(!("builds" in one));
@@ -3022,6 +3163,41 @@ await step("template endpoints answer as vibemon's do", async () => {
   const v2 = await api("PATCH", "/v2/templates/shape", user, { public: false });
   assert.deepEqual(v2.json, { names: ["local/shape"] });
   assert.equal((await api("DELETE", "/templates/shape")).status, 204);
+});
+await step("machines and templates of before are still found", async () => {
+  const home = process.env.MICROVM_HOME;
+  // A template that was saved without an ID has the one that its name gives.
+  const id = createHash("sha256").update("template oldone").digest("hex").slice(0, 20);
+  execSync(`echo '{"createdAt":"2026-01-01T00:00:00Z"}' | sudo tee ${home}/templates/oldone.json`);
+  const all = (await api("GET", "/templates")).json;
+  assert.equal(all.find((t) => t.aliases[0] === "oldone").templateID, id);
+  assert.equal((await api("GET", `/templates/${id}`)).json.templateID, id);
+  // By its ID, the known template is as good as by its name.
+  const base = createHash("sha256").update("template base").digest("hex").slice(0, 20);
+  const made = await api("POST", "/sandboxes", user, { templateID: base, timeout: 60 });
+  assert.equal(made.status, 201, made.text);
+  assert.match(made.json.sandboxID, /^i[a-z0-9]{20}$/);
+  assert.deepEqual([made.json.templateID, made.json.alias], [base, "base"]);
+  const shown = async (name) => (await api("GET", `/sandboxes/${name}`)).json;
+  const one = await shown(made.json.sandboxID);
+  assert.match(one.startedAt, /T\d\d:\d\d:\d\d\.\d{3}Z$/);
+  assert.equal((await api("GET", `/sandboxes/${made.json.sandboxID}-abc123`)).status, 404);
+  assert.equal((await api("GET", `/sandboxes/${made.json.sandboxID}-6532622b`)).status, 200);
+  const upper = await api("GET", "/sandboxes/Nope");
+  assert.deepEqual([upper.status, upper.json.message], [400, "Invalid sandbox ID"]);
+  // What was kept of it before milliseconds were: the second is all there is.
+  execSync(
+    `sudo sed -i 's/"started_ms":[0-9]*,//' ${home}/machines/${made.json.sandboxID}/life.json`,
+  );
+  assert.match((await shown(made.json.sandboxID)).startedAt, /\.000Z$/);
+  await api("DELETE", `/sandboxes/${made.json.sandboxID}`);
+  // A machine under a name of before is found under it.
+  execSync(
+    `sudo env MICROVM_HOME=${home} MV_GUEST=${process.env.MV_GUEST} MICROVM_KERNEL=/bin/true ${process.env.MICROVM_BIN} start sbx-0123456789abcdef --image base`,
+  );
+  assert.equal((await shown("sbx-0123456789abcdef")).sandboxID, "sbx-0123456789abcdef");
+  cli("stop", "sbx-0123456789abcdef");
+  await api("DELETE", "/templates/oldone");
 });
 await step("a volume's files, as vibemon keeps them", async () => {
   await api("POST", "/volumes", user, { name: "files" });
@@ -3049,6 +3225,8 @@ await step("a volume's files, as vibemon keeps them", async () => {
   assert.equal((await call("PUT", "file", "path=/a/b.txt&force=true&mode=384", "two"))[0], 201);
   assert.deepEqual(await call("GET", "file", "path=a/b.txt"), [200, "two"]);
   assert.equal((await call("GET", "path", "path=/a/b.txt"))[1].mode, 384);
+  const [, timed] = await call("GET", "path", "path=/a/b.txt");
+  for (const k of ["atime", "mtime", "ctime"]) assert.match(timed[k], /T\d\d:\d\d:\d\d\.\d{9}Z$/);
   const owned = await call("PATCH", "path", "path=/a/b.txt", '{"uid":1234,"gid":1235}');
   assert.deepEqual([owned[1].uid, owned[1].gid], [1234, 1235]);
   await refused("GET", "file", "path=/none", 404, "not_found", "path /none not found");
@@ -3069,9 +3247,11 @@ await step("secrets, keys, events and webhooks, as vibemon answers them", async 
   };
   for (const name of ["first-one", "second-one"]) {
     await api("POST", "/secrets", user, { name, value: "v" });
+    // Listed by the millisecond they were made in, newest first.
+    await new Promise((go) => setTimeout(go, 5));
   }
   const page = await api("GET", "/secrets?limit=1");
-  assert.equal(page.json[0].name, "second-one");
+  assert.equal(page.json[0].name, "second-one", JSON.stringify(page.json));
   const rest = await api("GET", `/secrets?nextToken=${page.headers.get("x-next-token")}`);
   assert.equal(rest.json[0].name, "first-one");
   await no(400, "limit must be between 1 and 100", "GET", "/secrets?limit=101");

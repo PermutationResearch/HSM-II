@@ -392,6 +392,19 @@ await step("background, list, input, kill", async () => {
   assert.equal((await cat.wait()).stdout, "over\n");
   const nap = await box.commands.run("sleep 30", { background: true });
   assert.ok(await box.commands.kill(nap.pid));
+  // The number of a process is its own, as envd has it.
+  const me = await box.commands.run("echo $$; sleep 5", { background: true });
+  for (let i = 0; i < 100 && !me.stdout.includes("\n"); i++)
+    await new Promise((r) => setTimeout(r, 50));
+  assert.equal(Number(me.stdout.trim()), me.pid);
+  await box.commands.kill(me.pid);
+  // One that has ended can still be joined for a while, and is not listed or signalled.
+  const brief = await box.commands.run("exit 3", { background: true });
+  await assert.rejects(brief.wait(), (e) => e.exitCode === 3);
+  const joined = await box.commands.connect(brief.pid);
+  await assert.rejects(joined.wait(), (e) => e.exitCode === 3);
+  assert.ok(!(await box.commands.list()).some((p) => p.pid === brief.pid));
+  assert.equal(await box.commands.kill(brief.pid), false);
 });
 await step("a terminal", async () => {
   let seen = "";
@@ -775,12 +788,28 @@ await step("put files together, freeze and thaw, and what is gone", async () => 
   });
   const ticks = async () => Number((await box.commands.run("wc -l </tmp/ticks")).stdout);
   await new Promise((done) => setTimeout(done, 1000));
-  assert.equal((await post(...own("/freeze", inside))).status, 204);
-  // A command after this one still runs: only what ran at the freeze stands still.
-  const before = await ticks();
+  // With a time to wait, the answer says how many groups stand still.
+  const frozen = await post(...own("/freeze?maxWaitMs=2000", inside));
+  assert.equal(frozen.status, 200);
+  const report = await frozen.json();
+  assert.deepEqual(Object.keys(report), [
+    ..."mode visited allowlisted truncated preFrozen requested frozen notFrozen".split(" "),
+    ..."failed vanished unobservable sweepMs waitMs".split(" "),
+  ]);
+  assert.deepEqual(
+    [report.mode, report.requested, report.frozen, report.notFrozen],
+    ["legacy", 2, 2, 0],
+  );
+  const again = await (await post(...own("/freeze?maxWaitMs=10&mode=hierarchy", inside))).json();
+  assert.deepEqual([again.mode, again.visited, again.preFrozen], ["hierarchy", 2, 2]);
+  // What is started now joins a frozen group, and waits for the thaw.
+  let answered = false;
+  const late = box.commands.run("echo late").then((r) => ((answered = true), r.stdout));
   await new Promise((done) => setTimeout(done, 800));
-  assert.equal(await ticks(), before);
+  assert.equal(answered, false);
   assert.equal((await post(...own("/unfreeze", inside))).status, 204);
+  assert.equal(await late, "late\n");
+  const before = await ticks();
   await new Promise((done) => setTimeout(done, 800));
   assert.ok((await ticks()) > before);
   await ticking.kill();

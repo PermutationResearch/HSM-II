@@ -98,13 +98,19 @@ priv fn number_at(w: Vec<str>, i: u64) -> u64 { std.num.parse_u64(w[i]) ?? 0u64 
 /// The name in a record, which may have spaces.
 priv fn name_at(w: Vec<str>) -> str {
     let parts: Vec<str> = []
-    for i in 6..w.len() { parts.push(w[i].clone()) }
+    for i in 8..w.len() { parts.push(w[i].clone()) }
     std.text.join(parts, " ")
+}
+
+/// SECONDS.NANOSECONDS as vibemon writes the time of a file, with nine digits.
+priv fn rfc_nanos(said: str) -> str {
+    let p = std.text.split_once(said, ".") ?? std.text.Pair { before: said.clone(), after: "000000000" }
+    let whole = rfc((std.num.parse_u64(p.before) ?? 0u64).to_i64())
+    "${whole[0..19]}.${p.after}Z"
 }
 
 priv fn info_of(record: str, path: str, full_path: str) -> Info needs { std.sys.Fs } {
     let w = std.text.split(record, " ")
-    let when = rfc(number_at(w, 3u64).to_i64())
     let name = name_at(w)
     let target = ""
     if w[0] == "l" {
@@ -113,7 +119,7 @@ priv fn info_of(record: str, path: str, full_path: str) -> Info needs { std.sys.
     }
     Info {
         target, name, r#type: match w[0] { "d" => "directory", "l" => "symlink", _ => "file" }, path: path.clone(), size: number_at(w, 1u64),
-        mode: number_at(w, 2u64), atime: when.clone(), mtime: when.clone(), ctime: when, uid: number_at(w, 4u64), gid: number_at(w, 5u64),
+        mode: number_at(w, 2u64), atime: rfc_nanos(w[3]), mtime: rfc_nanos(w[4]), ctime: rfc_nanos(w[5]), uid: number_at(w, 6u64), gid: number_at(w, 7u64),
     }
 }
 

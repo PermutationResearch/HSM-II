@@ -7,6 +7,8 @@ namespace microvm
 pub struct Life {
     /// When it was made, in seconds since 1970.
     pub started: i64 = 0i64
+    /// The same in milliseconds; 0 in what was written before this was kept.
+    pub started_ms: i64 = 0i64
     /// How long it may run, 0 for as long as it likes; and when that is over.
     pub seconds: u64 = 0u64
     pub ends: i64 = 0i64

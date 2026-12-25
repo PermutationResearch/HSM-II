@@ -10,11 +10,6 @@ priv struct Resume { enabled: std.json.Value = std.json.Value.Null }
 
 @derive(std.Json)
 priv struct Mount { name: str = "", path: str = "" }
-/// A prefix of a bucket at a path: `ro`, `overlay` (written, then thrown away)
-/// or `writeback`.
-@derive(std.Json)
-priv struct BucketMount { bucket: str = "", prefix: str = "", path: str = "", mode: str = "ro" }
-
 @derive(std.Json)
 priv struct Network {
     allowPublicTraffic: Option<bool> = .None
@@ -165,6 +160,7 @@ priv struct Lifecycle { autoResume: bool, onTimeout: str }
 priv struct Detail {
     templateID: str
     sandboxID: str
+    @std.Json(omit_empty: true) alias: str = ""
     clientID: str = CLIENT_ID
     envdVersion: str = ENVD_VERSION
     startedAt: str
@@ -195,6 +191,7 @@ priv struct Detail {
 priv struct Row {
     templateID: str
     sandboxID: str
+    @std.Json(omit_empty: true) alias: str = ""
     clientID: str = CLIENT_ID
     envdVersion: str = ENVD_VERSION
     startedAt: str
@@ -216,7 +213,7 @@ priv struct Row {
 
 priv fn row_of(d: Detail) -> Row {
     Row {
-        templateID: d.templateID.clone(), sandboxID: d.sandboxID.clone(), startedAt: d.startedAt.clone(), endAt: d.endAt.clone(), state: d.state.clone(),
+        templateID: d.templateID.clone(), sandboxID: d.sandboxID.clone(), alias: d.alias.clone(), startedAt: d.startedAt.clone(), endAt: d.endAt.clone(), state: d.state.clone(),
         cpuCount: d.cpuCount, memoryMB: d.memoryMB, diskSizeMB: d.diskSizeMB, metadata: d.metadata.clone(), volumeMounts: d.volumeMounts.clone(),
         teamID: d.teamID.clone(), teamName: d.teamName.clone(), nodeID: d.nodeID.clone(), gpus: if d.teamID.is_empty() { .None } else { .Some(0u32) },
     }
@@ -263,12 +260,20 @@ priv fn domain_of(s: Server) -> str { s.domain.clone() }
 
 pub fn rfc(seconds: i64) -> str { std.time.format_rfc3339(std.time.Timestamp { ns: seconds * 1_000_000_000 }) }
 
-priv fn new_id(prefix: str) -> str needs { std.sys.Random, std.sys.Clock } { "$prefix-${random_hex(8)}" }
+/// A time with its thousandths, as vibemon writes it, from milliseconds since 1970.
+priv fn rfc_ms(ms: i64) -> str {
+    let whole = rfc(ms / 1000i64)
+    let part = ms % 1000i64
+    "${whole[0..19]}.${if part < 100i64 { "0" } else { "" }}${if part < 10i64 { "0" } else { "" }}${part}Z"
+}
 
-priv fn sandbox_of(s: Server, id: str, template: str) -> Sandbox needs { std.sys.Fs, std.sys.Env } {
+priv fn new_id(prefix: str) -> str needs { std.sys.Random, std.sys.Clock } { "$prefix-${random_hex(8)}" }
+priv fn sandbox_id() -> str needs { std.sys.Random, std.sys.Clock } { "i${random_letters(20u64)}" }
+
+priv fn sandbox_of(s: Server, id: str, template: str) -> Sandbox needs { Stay } {
     let open = life_in(std.path.join(machines(), id)).public_traffic
     Sandbox {
-        templateID: template.clone(), sandboxID: id.clone(), envdAccessToken: access_of(s, id),
+        templateID: shown_template(template), alias: shown_alias(template), sandboxID: id.clone(), envdAccessToken: access_of(s, id),
         trafficAccessToken: if open { "" } else { token_for(s, "traffic:$id") }, domain: domain_of(s),
     }
 }
@@ -313,12 +318,17 @@ priv fn detail_of(s: Server, l: Listed) -> Detail needs { Stay } {
     net.httpsPorts = life.https_ports.clone()
     let awake = l.state == "running"
     Detail {
-        templateID: life.template.clone(), sandboxID: l.name.clone(), startedAt: rfc(life.started), endAt: rfc(ends),
+        templateID: shown_template(life.template), alias: shown_alias(life.template), sandboxID: l.name.clone(), startedAt: rfc_ms(started_ms(life)), endAt: rfc_ms(ends * 1000i64),
         state: if l.state == "running" { "running" } else { "paused" }, cpuCount: if life.cpus > 0u32 { life.cpus } else { k.cpus }, memoryMB: k.memory,
         diskSizeMB: match disk { .Some(d) => d.len / 1_048_576u64, .None => 0u64 }, metadata: tags_map(life.tags),
         volumeMounts: if awake { mounts_of(life.mounts) } else { [] }, envdAccessToken: access_of(s, l.name), domain: if awake { domain_of(s) } else { "" },
         network: net, allowInternetAccess: life.internet, lifecycle: Lifecycle { autoResume: life.auto_resume, onTimeout: if life.at_end == "kill" { "kill" } else { "pause" } },
     }
+}
+
+/// When it was made, in milliseconds. A machine of before knows only the second.
+priv fn started_ms(life: Life) -> i64 {
+    if life.started_ms / 1000i64 == life.started { life.started_ms } else { life.started * 1000i64 }
 }
 
 /// Where a list is to go on from, as its `x-next-token` said it.
@@ -424,7 +434,7 @@ priv fn sandboxes(s: Server, r: Request) -> Vec<Detail> needs { Stay } fails { W
     for l in listed() {
         if l.state == "snapshot" || l.state == "lost" || !tagged(l.tags, wanted) || !states.contains(l.state) { continue }
         let d = detail_of(s, l)
-        if !template.is_empty() && d.templateID != template { continue }
+        if !template.is_empty() && d.templateID != shown_template(template) { continue }
         if after > 0i64 && life_in(std.path.join(machines(), l.name)).started <= after { continue }
         out.push(d)
     }
@@ -610,7 +620,7 @@ priv fn create(s: Server, mut c: Conn, r: Request) -> Reply needs { Serving } fa
             volume.push("${m.name}:${m.path}")
         }
     }
-    let bucket: Vec<str> = []
+    let buckets: Vec<RemoteMount> = []
     if ask.vmonS3Mounts is .Some(all) {
         if all.len() > 8u64 { fail wrong("at most 8 vmonS3Mounts are supported") }
         for m in all {
@@ -619,13 +629,11 @@ priv fn create(s: Server, mut c: Conn, r: Request) -> Reply needs { Serving } fa
                 if m.path == other || m.path.starts_with("$other/") || other.starts_with("${m.path}/") { fail wrong("vmonS3Mounts path ${m.path} overlaps mount path $other") }
             }
             places.push(m.path.clone())
-            let mode = match m.mode { "ro" => "ro", "overlay" => "overlay", "writeback" => "rw", _ => fail wrong("a bucket mount's mode is ro, overlay or writeback") }
-            if m.bucket.is_empty() { fail wrong("a bucket mount has a bucket") }
-            bucket.push("s3://${m.bucket}/${m.prefix}:${m.path}:$mode")
+            buckets.push(asked_mount(m.clone())?)
         }
     }
     let (snapshot, image) = template_of(ask.templateID)?
-    let wish = Wish { from: snapshot.clone(), image: image.clone(), net: false, volume: volume.clone(), bucket, bare: true }
+    let wish = Wish { from: snapshot.clone(), image: image.clone(), net: false, volume: volume.clone(), mounts: buckets, bare: true }
     if image is .Some(_) && template_info(image ?? "").cpuCount > 0u32 { let t = template_info(image ?? ""); wish.cpus = t.cpuCount; wish.memory = t.memoryMB }
     let k = kind_of(wish, s.me)?
     if !k.mac.is_empty() { fail wrong("this template was saved with a network, which cannot be taken away") }
@@ -657,8 +665,11 @@ priv fn create(s: Server, mut c: Conn, r: Request) -> Reply needs { Serving } fa
         if !k.own_disk { fail wrong("this template has no disk of its own to keep without its memory") }
         life.at_end = "pause-disk"
     }
-    let id = new_id("sbx")
+    let id = sandbox_id()
+    // What this node was asked to start, and what became of it.
+    count_create("a")
     begin_with(id, k, life, s.me)?
+    count_create("+")
     note_spawn(snapshot ?? image ?? "")
     if !once.is_empty() { std.sys.Fs.write_atomic(kept, std.bytes.of_str("$asked $id ${if public { "open" } else { "closed" }}"))? }
     done = true
@@ -728,7 +739,7 @@ priv fn sandbox_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Repl
     if seg.len() == 2 {
         if get {
             let d = detail_of(s, l)
-            if l.state == "running" && life.woke > life.started { d.startedAt = rfc(life.woke) }
+            if l.state == "running" && life.woke > life.started { d.startedAt = rfc_ms(life.woke * 1000i64) }
             return json_reply(200u16, d)
         }
         if r.method == "DELETE" { stop(id)?; return empty_reply(204u16) }
@@ -819,13 +830,14 @@ priv fn fork_reply(s: Server, id: str, ask: Change, life: Life) -> Reply needs {
     let running = 0u64
     for l in listed() { if l.state == "running" { running += 1u64 } }
     let made = if running >= most { 0u64 } else { std.num.min(n, most - running) }
-    let prefix = new_id("sbx")
+    let ids: Vec<str> = []
+    for _i in 0..made { ids.push(sandbox_id()) }
     let each = life.clone()
     each.seconds = seconds
     each.asked = seconds
-    if made > 0u64 { fork_of(id, prefix, made.to_u32(), false, each, s.me)? }
+    if made > 0u64 { fork_of(id, ids.clone(), false, each, s.me)? }
     let out: Vec<Forked> = []
-    for i in 0..made { out.push(Forked { sandbox: .Some(sandbox_of(s, if made == 1u64 { prefix.clone() } else { "$prefix-${i + 1u64}" }, life.template)) }) }
+    for one in ids { out.push(Forked { sandbox: .Some(sandbox_of(s, one.clone(), life.template)) }) }
     for _i in made..n {
         out.push(Forked { error: .Some(Trouble { code: 429u16, message: too_many(most), error_code: "sandbox_concurrency_limit" }) })
     }

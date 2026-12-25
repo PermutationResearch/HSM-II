@@ -60,7 +60,10 @@ priv fn logs_reply(id: str, r: Request) -> Reply needs { Stay } fails { Wrong, R
         }
         if !level.is_empty() && level_rank(l.level) < level_rank(level) { continue }
         if !search.is_empty() && !std.text.contains(l.message, search) { continue }
-        all.push(LogEntry { timestamp: l.timestamp.clone(), message: l.message.clone(), level: l.level.clone() })
+        // The line a program reads is the fields, the level and the message.
+        let fields: std.Map<str, str> = std.Map.new()
+        fields.insert("logger", "microvm")
+        all.push(LogEntry { timestamp: l.timestamp.clone(), message: l.message.clone(), level: l.level.clone(), fields })
     }
     if new { return json_reply(200u16, NewLogs { logs: all }) }
     let plain: Vec<PlainLine> = []
@@ -561,12 +564,12 @@ priv struct NodeAsk { status: str = "" }
 
 priv fn draining() -> str needs { std.sys.Env } { std.path.join(main_home(), "draining") }
 
-priv fn node_of(id: str, cluster: str, status: str, sandboxes: u64, arch: str, cpus: u64, memory_mb: u64, vcpus_used: u64, memory_used_mb: u64) -> Node needs { std.sys.Clock } {
+priv fn node_of(id: str, cluster: str, status: str, sandboxes: u64, arch: str, cpus: u64, memory_mb: u64, vcpus_used: u64, memory_used_mb: u64, since: str) -> Node {
     let used = memory_used_mb * 1_048_576u64
     Node {
         nodeID: id.clone(), id: id.clone(), serviceInstanceID: id.clone(), clusterID: cluster.clone(),
         machineInfo: MachineInfo { cpuFamily: arch.clone(), cpuModel: arch.clone(), cpuModelName: arch.clone(), cpuArchitecture: arch.clone() },
-        status: status.clone(), statusChangedAt: time_text(), sandboxCount: sandboxes,
+        status: status.clone(), statusChangedAt: since.clone(), sandboxCount: sandboxes,
         // vibemon's: twice the memory, at 512 MiB a sandbox.
         maxSandboxes: memory_mb * 2u64 / 512u64, outstandingWork: sandboxes,
         metrics: NodeMetrics { allocatedCPU: vcpus_used, cpuCount: cpus, allocatedMemoryBytes: used, memoryUsedBytes: used, memoryTotalBytes: memory_mb * 1_048_576u64 },
@@ -576,7 +579,20 @@ priv fn node_of(id: str, cluster: str, status: str, sandboxes: u64, arch: str, c
 priv fn node() -> Node needs { Serving } {
     let (n, cpus, memory) = in_use()
     let arch = if std.os.host_cpu() is .Aarch64 { "aarch64" } else { "x86_64" }
-    node_of("local", "local", if there(draining()) { "draining" } else { "ready" }, n, arch, host_cpus(), host_memory_mb(), cpus, memory)
+    let started: Option<str> = try std.sys.Fs.read_text(std.path.join(main_home(), "node-started"))
+    let here = node_of("local", "local", if there(draining()) { "draining" } else { "ready" }, n, arch, host_cpus(), host_memory_mb(), 0u64, 0u64, started ?? time_text())
+    let counted: Option<str> = try std.sys.Fs.read_text(std.path.join(main_home(), "node-creates"))
+    let asked = 0u64
+    let started_well = 0u64
+    for b in std.bytes.of_str(counted ?? "") { if b == 97u8 { asked += 1u64 } else if b == 43u8 { started_well += 1u64 } }
+    here.createSuccesses = started_well
+    here.createFails = asked - std.num.min(asked, started_well)
+    here
+}
+
+/// Notes a sandbox that this node is asked to start (`a`), and one that did (`+`).
+priv fn count_create(mark: str) needs { std.sys.Fs, std.sys.Env, std.os.Libc } {
+    append_line(std.path.join(main_home(), "node-creates"), mark)
 }
 
 fn host_name() -> str needs { std.sys.Process } {
