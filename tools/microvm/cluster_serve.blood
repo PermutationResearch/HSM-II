@@ -48,8 +48,8 @@ pub fn start_member(told: ClusterOptions, listen: str, port: u16, me: str) -> (s
         if there(left) { std.sys.Fs.remove(left)? }
         return ("", "")
     }
-    let secret = if told.secret_file.is_empty() { "" } else { std.text.trim(std.sys.Fs.read_text(told.secret_file) ?? fail Refused { why: "${told.secret_file} cannot be read" }) }
-    if secret.len() < 20u64 { fail Refused { why: "--cluster-secret-file names a file with a secret of 20 characters or more" } }
+    let secret = cluster_secret(told.secret_file)?
+    if secret.len() < 20u64 { fail Refused { why: "--cluster-secret-file names a file with a secret of 20 characters or more, or VMON_CLUSTER_SECRET holds one" } }
     let dir = cluster_dir()
     std.sys.Fs.make_dir_all(dir)?
     let id = told.id.clone()
@@ -63,10 +63,12 @@ pub fn start_member(told: ClusterOptions, listen: str, port: u16, me: str) -> (s
     }
     if !good_name(id) { fail Refused { why: "a node's name has 1 to 40 characters, from a to z, 0 to 9 and -" } }
     note_private(std.path.join(dir, "id"), id)?
-    let role = if told.role.is_empty() { "both" } else { told.role.clone() }
+    let role = if told.role.is_empty() || told.role == "node,driver" || told.role == "driver,node" { "both" } else { told.role.clone() }
     if !(role == "driver" || role == "node" || role == "both") { fail Refused { why: "--role is driver, node or both" } }
     let advertise: Vec<str> = []
-    for a in std.text.split(if told.advertise.is_empty() { told.listen.clone() } else { told.advertise.clone() }, ",") {
+    let (_, its_port) = address_and_port(told.listen)
+    for said in std.text.split(if told.advertise.is_empty() { told.listen.clone() } else { told.advertise.clone() }, ",") {
+        let a = if std.text.contains(said, ":") { said.clone() } else { "$said:$its_port" }
         if socket_of(a) is .None { fail Refused { why: "a cluster address is IP:PORT, not $a; give one with --cluster-advertise" } }
         if a.starts_with("0.0.0.0:") { fail Refused { why: "0.0.0.0 is no address for others: give --cluster-advertise" } }
         advertise.push(a.clone())
@@ -76,9 +78,9 @@ pub fn start_member(told: ClusterOptions, listen: str, port: u16, me: str) -> (s
     let marker = std.path.join(main_home(), "node-only")
     if role == "node" { note_private(marker, "")? } else { let _ = try std.sys.Fs.remove(marker) }
     shared_key("key", "e2b_${derived(secret, "api-key")[0..40]}", "\n")?
-    if (std.sys.Env.var("MICROVM_ADMIN_TOKEN") ?? "").is_empty() { shared_key("admin-key", "admin_${derived(secret, "admin-key")[0..40]}", "\n")? }
+    if (env_of("ADMIN_TOKEN") ?? "").is_empty() { shared_key("admin-key", "admin_${derived(secret, "admin-key")[0..40]}", "\n")? }
     // A sandbox that moves takes its sealed rules along.
-    if (std.sys.Env.var("MICROVM_SECRET") ?? "").is_empty() { shared_key("secret-key", derived(secret, "sealing"), "")? }
+    if (env_of("SECRET") ?? "").is_empty() { shared_key("secret-key", derived(secret, "sealing"), "")? }
     let set = ClusterSettings {
         id: id.clone(), listen: told.listen.clone(), advertise, join, secret_file: told.secret_file.clone(), role,
         expect: std.num.max(count(told.expect, "--bootstrap-expect")?, 1u64),
@@ -1162,7 +1164,7 @@ priv struct Seen { sandboxID: str, state: str, templateID: str, clientID: str = 
 /// `list --everywhere`: the server on this computer is asked, as the operator,
 /// for the sandboxes of every server, and those that did not answer are named.
 pub fn list_everywhere(json: bool, state: Option<str>) needs { Stay, std.sys.Stdio } fails { Refused, std.sys.IoError } {
-    let at = std.sys.Env.var("MICROVM_API_URL") ?? "http://127.0.0.1:${std.sys.Env.var("MICROVM_PORT") ?? "3999"}"
+    let at = env_of("API_URL") ?? "http://127.0.0.1:${std.sys.Env.var("MICROVM_PORT") ?? "3999"}"
     let all: Vec<Seen> = []
     let missing: Vec<str> = []
     let next = ""

@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync, execSync, spawnSync } from "node:child_process";
 import { createHash, createHmac, generateKeyPairSync, randomBytes, verify } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { createServer, request } from "node:http";
 import { promisify } from "node:util";
@@ -668,6 +668,42 @@ await step("teams and people as vmon admin names and prints them", async () => {
       "removed templates=0 volumes=0 secrets=0 webhooks=0 api keys=2",
   );
   cli("user", "delete", "c@example.test");
+});
+await step("--json on the commands that print data", () => {
+  const json = (...words) => JSON.parse(cli(...words, "--json"));
+  const made = json("admin", "create-team", "printed");
+  assert.equal(made.slug, "printed");
+  assert.match(made.apiKey, /^e2b_/);
+  const row = json("team", "list").find((t) => t.id === made.id);
+  assert.deepEqual([row.vcpus, row.memory_mb, row.builds, row.blocked], [8, 8192, 20, false]);
+  assert.equal(json("admin", "block", "printed").blocked, true);
+  assert.equal(json("admin", "list-teams").length, json("team", "list").length);
+  assert.match(json("team", "key", made.id, "k").key, /^e2b_/);
+  assert.match(json("admin", "create-api-key", "printed").apiKey, /^e2b_/);
+  const user = json("admin", "create-user", "j@example.test", "--password", "long-enough-here");
+  const listed = json("user", "list").find((u) => u.id === user.id);
+  assert.deepEqual(Object.keys(listed).sort(), ["email", "id", "teams"]);
+  assert.match(json("key").key, /./);
+  cli("volume", "create", "printed-volume");
+  assert.ok(json("volume", "list").includes("printed-volume"));
+  cli("volume", "remove", "printed-volume");
+  const hook = json("webhook", "add", "https://example.test/hook");
+  assert.match(hook.signatureSecret, /./);
+  assert.equal(json("webhook", "list").find((h) => h.id === hook.id).signatureSecret, undefined);
+  cli("webhook", "remove", hook.id);
+  cli("user", "delete", "j@example.test");
+  assert.equal(json("admin", "delete-team", "printed").apiKeys, 3);
+});
+await step("VMON_ settings are read where MICROVM_ ones are not set", () => {
+  const asRoot = (...words) =>
+    execFileSync("sudo", ["env", ...words], { encoding: "utf8", timeout: 25_000 }).trim();
+  const home = `MICROVM_HOME=${process.env.MICROVM_HOME}`;
+  const password = "VMON_ADMIN_PASSWORD=long-enough-here";
+  asRoot(home, password, process.env.MICROVM_BIN, "user", "create", "v@example.test");
+  cli("user", "delete", "v@example.test");
+  const env = { PATH: process.env.PATH, VMON_HOME: "/tmp/mv-vmon-home" };
+  execFileSync(process.env.MICROVM_BIN, ["volume", "create", "from-vmon-home"], { env });
+  assert.deepEqual(readdirSync("/tmp/mv-vmon-home/volumes"), ["from-vmon-home"]);
 });
 await step("deleting a team ends what it had", async () => {
   const id = cli("team", "create", "gone");

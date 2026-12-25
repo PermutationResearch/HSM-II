@@ -2,7 +2,11 @@
 /// be given. One has the size of the disk it is on.
 namespace microvm
 
-priv fn volumes() -> str needs { std.sys.Env } { std.path.join(home(), "volumes") }
+/// MICROVM_VOLUMES_DIR puts them elsewhere, each team's in a folder of its own.
+priv fn volumes() -> str needs { std.sys.Env } {
+    let root = env_of("VOLUMES_DIR") ?? ""
+    if root.is_empty() { std.path.join(home(), "volumes") } else { std.path.join(root, current_team()) }
+}
 
 pub fn volume_dir(name: str) -> str needs { Stay } fails { Refused } {
     // The very name: a Mac's disk does not tell "Data" from "data".
@@ -23,7 +27,10 @@ pub fn create_volume(name: str) needs { Stay } fails { Refused, std.sys.IoError 
     let trouble = volume_name_trouble(name)
     if !trouble.is_empty() { fail Refused { why: trouble.clone() } }
     let dir = std.path.join(volumes(), name)
-    if !there(volumes()) { std.sys.Fs.make_dir_all(home())?; std.sys.Fs.create_dir_mode(volumes(), 448)? }
+    if !there(volumes()) {
+        std.sys.Fs.make_dir_all(env_of("VOLUMES_DIR") ?? home())?
+        std.sys.Fs.create_dir_mode(volumes(), 448)?
+    }
     let made = try std.sys.Fs.create_dir_mode(dir, 448)
     if made is .Err(_) { fail Refused { why: "there is a volume $name already" } }
     // Another server of the cluster may have one of that name.

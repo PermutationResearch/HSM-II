@@ -200,7 +200,7 @@ pub fn remove_template(name: str) needs { Stay } fails { Refused, std.sys.IoErro
 /// How long a kept step of a build, or a file sent for one, is kept:
 /// MICROVM_STEP_DAYS days, which is 7. In nanoseconds.
 pub fn kept_for() -> i64 needs { std.sys.Env } {
-    (std.num.parse_u64(std.sys.Env.var("MICROVM_STEP_DAYS") ?? "") ?? 7u64).to_i64() * 86_400_000_000_000i64
+    (std.num.parse_u64(env_of("STEP_DAYS") ?? "") ?? 7u64).to_i64() * 86_400_000_000_000i64
 }
 
 /// The most steps of builds that are kept, as vibemon keeps them.

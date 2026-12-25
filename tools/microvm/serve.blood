@@ -36,7 +36,7 @@ pub fn server_key() -> str needs { Stay } fails { Refused, std.sys.IoError } { k
 /// The operator's, for `/admin` and `/nodes`: apart from the keys that use
 /// sandboxes.
 pub fn admin_key() -> str needs { Stay } fails { Refused, std.sys.IoError } {
-    let given = std.sys.Env.var("MICROVM_ADMIN_TOKEN") ?? ""
+    let given = env_of("ADMIN_TOKEN") ?? ""
     if given.is_empty() { return kept_key("admin-key", "admin_")? }
     if given.len() < 20 { fail Refused { why: "MICROVM_ADMIN_TOKEN has 20 characters or more" } }
     given

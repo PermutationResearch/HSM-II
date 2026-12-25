@@ -298,7 +298,7 @@ priv fn do_disk(mut r: Remote, what: u64, flags: u64, at: u64, len: u64, data: [
 /// once none is missing. MICROVM_LAZY_FILL=0 fetches only what is read.
 priv fn when_idle(mut r: Remote, mut settled: bool) needs { Stay } {
     if settled { return }
-    if r.missing > 0u64 && (std.sys.Env.var("MICROVM_LAZY_FILL") ?? "") == "0" { return }
+    if r.missing > 0u64 && (env_of("LAZY_FILL") ?? "") == "0" { return }
     try { fill_one(mut r, mut settled)? } catch {
         Refused { why } => { log_line(r.dir, "error", why); std.sys.Clock.sleep(std.time.millis(1000)) },
         std.sys.IoError { kind, path } => { log_line(r.dir, "error", "$path: ${kind.message()}"); std.sys.Clock.sleep(std.time.millis(1000)) },

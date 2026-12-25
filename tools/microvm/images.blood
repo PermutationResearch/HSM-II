@@ -231,7 +231,7 @@ pub fn pull(text: str, name: str, size: u64, me: str, auth: str) needs { Stay, s
     let r = Registry { at: at.clone(), work: work.clone(), login }
     let file = std.path.join(work, "manifest")
     // A mirror of Docker Hub is asked first, for what needs no login.
-    let mirror = std.sys.Env.var("MICROVM_MIRROR") ?? ""
+    let mirror = env_of("MIRROR") ?? ""
     let mirrored = false
     if !mirror.is_empty() && at.host == "registry-1.docker.io" && auth.is_empty() && login_for(at.host).is_empty() {
         r.at.host = mirror.clone()

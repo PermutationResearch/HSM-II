@@ -75,7 +75,7 @@ pub struct Listed {
 }
 
 priv fn home() -> str needs { std.sys.Env } {
-    std.sys.Env.var("MICROVM_HOME") ?? std.path.join(std.sys.Env.var("HOME") ?? "", ".local/share/microvm")
+    env_of("HOME") ?? std.path.join(std.sys.Env.var("HOME") ?? "", ".local/share/microvm")
 }
 priv fn machines() -> str needs { std.sys.Env } { std.path.join(home(), "machines") }
 priv fn snapshots() -> str needs { std.sys.Env } { std.path.join(home(), "snapshots") }

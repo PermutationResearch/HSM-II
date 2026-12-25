@@ -7,8 +7,8 @@ namespace microvm
 /// MICROVM_TEAM_REACH=HOST:PORT,... and the mirror for Docker Hub.
 pub fn named_for_teams(authority: str) -> bool needs { std.sys.Env } {
     let want = std.text.lower(authority)
-    let all = std.text.split(std.sys.Env.var("MICROVM_TEAM_REACH") ?? "", ",")
-    all.push(std.sys.Env.var("MICROVM_MIRROR") ?? "")
+    let all = std.text.split(env_of("TEAM_REACH") ?? "", ",")
+    all.push(env_of("MIRROR") ?? "")
     for e in all { let n = std.text.lower(std.text.trim(e)); if !n.is_empty() && (n == want || "$n:443" == want || "$n:80" == want) { return true } }
     false
 }

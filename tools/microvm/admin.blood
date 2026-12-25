@@ -39,13 +39,52 @@ priv fn team_meant(text: str) -> str needs { std.sys.Fs, std.sys.Env } fails { R
 
 priv fn or_usual(n: u64, usual: u64) -> u64 { if n == 0u64 { usual } else { n } }
 
-priv fn team_line(id: str) -> str needs { std.sys.Fs, std.sys.Env } {
-    let t = team_of(id)
-    "${t.id}\t${slug_of(id)}\t${t.name}\tsandboxes=${or_usual(t.maxSandboxes, 100u64)} builds=${or_usual(t.maxBuilds, 20u64)} vcpus=${or_usual(t.maxVcpus, 8u64)} memory_mb=${or_usual(t.maxMemoryMB, 8192u64)} disk_mb=${or_usual(t.maxDiskMB, 20_480u64)} hours=${or_usual(t.maxHours, 24u64)}${if t.blocked { "\tBLOCKED" } else { "" }}${if t.system { "\tSYSTEM" } else { "" }}\n"
+/// A team with the limits that hold for it; 0 is none, for processors, memory
+/// and disk.
+@derive(std.Json)
+priv struct TeamRow {
+    id: str, slug: str, name: str, sandboxes: u64, builds: u64, vcpus: u64, memory_mb: u64, disk_mb: u64, hours: u64, blocked: bool, system: bool
 }
 
+priv fn team_row(id: str) -> TeamRow needs { std.sys.Fs, std.sys.Env } {
+    let t = team_of(id)
+    TeamRow {
+        id: t.id.clone(), slug: slug_of(id), name: t.name.clone(), sandboxes: or_usual(t.maxSandboxes, 100u64),
+        builds: or_usual(t.maxBuilds, 20u64), vcpus: t.maxVcpus, memory_mb: t.maxMemoryMB, disk_mb: t.maxDiskMB,
+        hours: or_usual(t.maxHours, 24u64), blocked: t.blocked, system: t.system,
+    }
+}
+
+priv fn team_line(id: str, json: bool) -> str needs { std.sys.Fs, std.sys.Env } {
+    let t = team_row(id)
+    if json { return "${std.json.encode(t)}\n" }
+    "${t.id}\t${t.slug}\t${t.name}\tsandboxes=${t.sandboxes} builds=${t.builds} vcpus=${t.vcpus} memory_mb=${t.memory_mb} disk_mb=${t.disk_mb} hours=${t.hours}${if t.blocked { "\tBLOCKED" } else { "" }}${if t.system { "\tSYSTEM" } else { "" }}\n"
+}
+
+priv fn print_teams(json: bool) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    if !json {
+        for t in teams() { std.sys.Stdio.write_out(team_line(t.id, false))? }
+        return
+    }
+    let all: Vec<TeamRow> = []
+    for t in teams() { all.push(team_row(t.id)) }
+    std.sys.Stdio.write_out("${std.json.encode(all)}\n")?
+}
+
+@derive(std.Json)
+priv struct DeletedTeam { id: str, slug: str, sandboxes: u64, builds: u64, templates: u64, volumes: u64, secrets: u64, webhooks: u64, apiKeys: u64 }
+
+@derive(std.Json)
+priv struct MadeTeam { id: str, name: str, slug: str, @std.Json(omit_empty: true) apiKey: str = "" }
+
+@derive(std.Json)
+priv struct MadeKey { apiKey: str }
+
+@derive(std.Json)
+priv struct MadeUser { id: str, email: str }
+
 /// What `vmon admin` says when it has deleted a team.
-priv fn delete_team_said(id: str) -> str needs { Stay, Door } fails { Refused, std.sys.IoError } {
+priv fn delete_team_said(id: str, json: bool) -> str needs { Stay, Door } fails { Refused, std.sys.IoError } {
     let slug = slug_of(id)
     let was = current_team()
     enter(id)
@@ -60,12 +99,15 @@ priv fn delete_team_said(id: str) -> str needs { Stay, Door } fails { Refused, s
     let keys_of_it = keys().len()
     enter(was)
     remove_team(id)?
+    if json {
+        return "${std.json.encode(DeletedTeam { id: id.clone(), slug: slug.clone(), sandboxes, builds, templates: templates_of_it, volumes: volumes_of_it, secrets: secrets_of_it, webhooks: hooks_of_it, apiKeys: keys_of_it })}\n"
+    }
     "deleted team $slug ($id)\nkilled sandboxes=$sandboxes cancelled builds=$builds\nremoved templates=$templates_of_it volumes=$volumes_of_it secrets=$secrets_of_it webhooks=$hooks_of_it api keys=$keys_of_it\n"
 }
 
 /// The flags of `vmon admin`'s subcommands; a limit that is not given stays.
 priv struct AdminFlags {
-    system: bool, if_missing: bool, force: bool, make_default: bool
+    system: bool, if_missing: bool, force: bool, make_default: bool, json: bool
     name: Option<str>, password: Option<str>, team: Option<str>
     sandboxes: Option<u64>, builds: Option<u64>, vcpus: Option<u64>, memory: Option<u64>, disk: Option<u64>, hours: Option<u64>
 }
@@ -99,48 +141,50 @@ priv fn admin_command(what: str, words: Vec<str>, f: AdminFlags) needs { Stay, D
             let there: Option<str> = .None
             for t in teams() { if slug_of(t.id) == slugify(name) { there = .Some(t.id.clone()) } }
             if f.if_missing && there is .Some(id) {
-                std.sys.Stdio.write_out("team    ${team_of(id).name} ($id)\nslug    ${slug_of(id)}\n")?
+                std.sys.Stdio.write_out(if f.json { "${std.json.encode(MadeTeam { id: id.clone(), name: team_of(id).name, slug: slug_of(id) })}\n" } else { "team    ${team_of(id).name} ($id)\nslug    ${slug_of(id)}\n" })?
                 std.sys.Stdio.eprintln("team ${slug_of(id)} already exists; left unchanged")
                 return
             }
             let t = add_team(name, 0u64)?
-            let limits = limits_given(f)
-            if !limits.is_empty() { limit_team(t.id, limits[0u64..limits.len()])? }
+            // vibemon's limits for a new team, then what was asked for.
+            let limits: Vec<str> = ["sandboxes=100", "builds=20", "vcpus=8", "memory=8192", "disk=20480", "hours=24"]
+            for given in limits_given(f) { limits.push(given.clone()) }
+            limit_team(t.id, limits[0u64..limits.len()])?
             if f.system { set_system(t.id, true)? }
             let was = current_team()
             enter(t.id)
             let (_, key) = add_key("API key", .None)?
             enter(was)
-            std.sys.Stdio.write_out("team    ${t.name} (${t.id})\nslug    ${slug_of(t.id)}\napi key $key\n")?
+            std.sys.Stdio.write_out(if f.json { "${std.json.encode(MadeTeam { id: t.id.clone(), name: t.name.clone(), slug: slug_of(t.id), apiKey: key.clone() })}\n" } else { "team    ${t.name} (${t.id})\nslug    ${slug_of(t.id)}\napi key $key\n" })?
         },
-        "list-teams" => for t in teams() { std.sys.Stdio.write_out(team_line(t.id))? },
+        "list-teams" => print_teams(f.json)?,
         "delete-team" => {
             let id = team_meant(first)?
             refuse_in_use(id, f.force)?
-            std.sys.Stdio.write_out(delete_team_said(id)?)?
+            std.sys.Stdio.write_out(delete_team_said(id, f.json)?)?
         },
         "create-api-key" => {
             enter(team_meant(first)?)
             let (_, key) = add_key(f.name ?? "API key", .None)?
-            std.sys.Stdio.write_out("$key\n")?
+            std.sys.Stdio.write_out(if f.json { "${std.json.encode(MadeKey { apiKey: key.clone() })}\n" } else { "$key\n" })?
         },
         "create-user" => {
-            let password = f.password ?? std.sys.Env.var("VMON_ADMIN_PASSWORD") ?? std.sys.Env.var("MICROVM_ADMIN_PASSWORD") ?? ""
+            let password = f.password ?? env_of("PASSWORD") ?? ""
             let team: Option<str> = match f.team { .Some(t) => .Some(team_meant(t)?), .None => .None }
             let u = add_user(first, password, team)?
-            std.sys.Stdio.write_out("user ${u.email} (${u.id})\n")?
+            std.sys.Stdio.write_out(if f.json { "${std.json.encode(MadeUser { id: u.id.clone(), email: u.email.clone() })}\n" } else { "user ${u.email} (${u.id})\n" })?
         },
         "add-member" => add_member(first, team_meant(second)?, f.make_default)?,
         "set-limits" => {
             let id = team_meant(first)?
             let limits = limits_given(f)
             if !limits.is_empty() { limit_team(id, limits[0u64..limits.len()])? }
-            std.sys.Stdio.write_out(team_line(id))?
+            std.sys.Stdio.write_out(team_line(id, f.json))?
         },
-        "block" => { let id = team_meant(first)?; block_team(id, true)?; std.sys.Stdio.write_out(team_line(id))? },
-        "unblock" => { let id = team_meant(first)?; block_team(id, false)?; std.sys.Stdio.write_out(team_line(id))? },
-        "set-system" => { let id = team_meant(first)?; set_system(id, true)?; std.sys.Stdio.write_out(team_line(id))? },
-        "unset-system" => { let id = team_meant(first)?; set_system(id, false)?; std.sys.Stdio.write_out(team_line(id))? },
+        "block" => { let id = team_meant(first)?; block_team(id, true)?; std.sys.Stdio.write_out(team_line(id, f.json))? },
+        "unblock" => { let id = team_meant(first)?; block_team(id, false)?; std.sys.Stdio.write_out(team_line(id, f.json))? },
+        "set-system" => { let id = team_meant(first)?; set_system(id, true)?; std.sys.Stdio.write_out(team_line(id, f.json))? },
+        "unset-system" => { let id = team_meant(first)?; set_system(id, false)?; std.sys.Stdio.write_out(team_line(id, f.json))? },
         _ => fail Refused { why: "say create-team, list-teams, delete-team, create-api-key, create-user, add-member, set-limits, block, unblock, set-system or unset-system" },
     }
 }

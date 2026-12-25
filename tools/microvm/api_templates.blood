@@ -403,7 +403,7 @@ priv fn template_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Rep
         let at = upload_path(hash)
         let found: Option<std.sys.Stat> = try std.sys.Fs.stat(at)
         if found is .Some(st) && std.sys.Clock.wall().ns - st.modified.ns <= kept_for() / 2i64 { return json_reply(201u16, Upload { present: true }) }
-        return json_reply(201u16, Upload { present: false, url: "${scheme(s, r.header("host"))}://${r.header("host")}/uploads/${token_for(s, "upload:$hash")}/$hash" })
+        return json_reply(201u16, Upload { present: false, url: "${env_of("PUBLIC_URL") ?? "${scheme(s, r.header("host"))}://${r.header("host")}"}/uploads/${token_for(s, "upload:$hash")}/$hash" })
     }
     if seg.len() >= 4 && seg[2] == "builds" {
         let id = seg[3].clone()

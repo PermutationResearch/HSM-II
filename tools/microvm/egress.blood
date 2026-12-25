@@ -33,7 +33,15 @@ priv fn policy_in(dir: str) -> Policy needs { std.sys.Env, std.sys.Fs } {
     let read: Option<str> = try std.sys.Fs.read_text(std.path.join(dir, "egress.json"))
     let .Some(text) = read else { return closed }
     let made = try std.json.decode<Policy>(unsealed(text))
-    match made { .Ok(p) => p.clone(), .Err(_) => closed }
+    match made {
+        .Ok(p) => {
+            let out = p.clone()
+            out.openInside = []
+            for e in std.text.split(env_of("EGRESS_INTERNAL_ALLOW") ?? "", ",") { if !e.is_empty() { out.openInside.push(std.text.trim(e).clone()) } }
+            out
+        },
+        .Err(_) => closed,
+    }
 }
 
 priv fn close_raw(fd: i32) needs { std.sys.Net } {
@@ -339,7 +347,7 @@ priv fn lookup(p: Policy, asked: [u8], mut names: std.Map<str, Vec<str>>) -> Vec
     if !none {
         let looked = try std.sys.Dns.resolve(name)
         if looked is .Ok(all) {
-            for a in all { if v4_of(a) is .Some(ip) { if !private(ip) && !found.contains(ip) && found.len() < 8u64 { found.push(ip) } } }
+            for a in all { if v4_of(a) is .Some(ip) { if reachable(p, ip) && !found.contains(ip) && found.len() < 8u64 { found.push(ip) } } }
         }
         none = found.is_empty()
     }
