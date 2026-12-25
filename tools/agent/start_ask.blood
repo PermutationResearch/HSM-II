@@ -1,0 +1,11 @@
+namespace agent
+
+/// `agent ask --engine acp:NAME`: one question to another company's agent
+/// program, which may only look. Its answer is all that is printed.
+pub fn Aside.start_outer(a: Aside, question: str, network: str, minutes: u64) -> Turn needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    let shop = a.shop.clone()
+    shop.network = network_of(network)?
+    let until = if minutes == 0 { 0 } else { std.sys.Clock.wall().ns + (minutes * 60).to_i64() * 1_000_000_000 }
+    let v = View { screen: false, mute: true, until }.hushed()
+    a.mind.outer_live(shop, settings(shop.root, "")?, question, "", "", mut v)?
+}

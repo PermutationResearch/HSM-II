@@ -89,20 +89,24 @@ pub fn json_in(text: str) -> Option<std.json.Value> {
 }
 
 /// An answer that fits the schema, asked for again if it does not, and its cost.
-pub fn Aside.fitted(a: Aside, question: str, schema: std.json.Value, limits: Limits) -> (str, f64) needs { Machine } fails { Failed } {
+/// With `lenient`, an answer that is JSON but does not fit is taken in the end,
+/// and the third value says what does not fit about it.
+pub fn Aside.fitted(a: Aside, question: str, schema: std.json.Value, limits: Limits, lenient: bool) -> (str, f64, str) needs { Machine } fails { Failed } {
     let prompt = "$question\n\nYour last answer must be only JSON that fits this schema, without anything around it:\n${schema.encode()}"
     let cost: f64 = 0.0
     let why = ""
+    let near: str = ""
     for _ in 0..3 {
         let turn = a.mind.turn(a.shop, prompt, "", limits.budget - cost, limits.minutes * 60)?
         cost += turn.cost
         if !turn.trouble.is_empty() { fail Failed { why: turn.trouble.clone() } }
         match json_in(turn.said) {
-            .Some(v) => { match misfit(v, schema, "") { .None => return (v.encode(), cost), .Some(w) => why = w.clone() } },
+            .Some(v) => { match misfit(v, schema, "") { .None => return (v.encode(), cost, ""), .Some(w) => { why = w.clone(); near = v.encode() } } },
             .None => why = "the answer is not JSON",
         }
         if limits.budget - cost <= 0.0 { break }
         prompt = "$question\n\nYou answered:\n${clip(turn.said, 20_000)}\n\nThat does not do: $why. Answer again, with only JSON that fits this schema:\n${schema.encode()}"
     }
+    if lenient && !near.is_empty() { return (near, cost, why.clone()) }
     fail Failed { why: "no answer that fits the schema: $why" }
 }

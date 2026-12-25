@@ -264,7 +264,14 @@ pub fn Shop.extra_tab(s: Shop, mut c: Cdp, a: Act, seconds: u64) -> str needs { 
             c.listen(200)?
             "scrolled"
         },
-        "devices" => "iphone: 390x844 at 3\npixel: 412x915 at 2.625\nipad: 820x1180 at 2\ndesktop: 1920x1080 at 1",
+        "devices" => {
+            let out = "iphone: 390x844 at 3\npixel: 412x915 at 2.625\ndesktop: 1920x1080 at 1\n"
+            for line in std.text.lines(DEVICES) {
+                let part = std.text.split(line, "|")
+                if part.len() == 6 { out.push("${part[0]}: ${part[1]}x${part[2]} at ${part[3]}\n") }
+            }
+            "${out}Any of them turned over is `NAME landscape`."
+        },
         "extract" => {
             let format = if a.format.is_empty() { "markdown" } else { a.format }
             if format != "markdown" && format != "text" { fail Failed { why: "format is markdown or text" } }

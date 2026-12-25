@@ -475,7 +475,7 @@ priv fn Shop.browse(s: Shop, mut c: Cdp, a: Act, mut h: Holding, attached: bool,
     if a.action == "close" {
         let .Some(i) = k else { fail Failed { why: "there is no tab ${a.name}" } }
         // A tab of theirs that we only took over stays.
-        if !target.is_empty() && !h.tabs[i].borrowed { s.drop_tab(mut c, target)? }
+        if !target.is_empty() && !h.tabs[i].borrowed { s.drop_tab(mut c, target, std.num.clamp(a.timeout_seconds, 1, 300))? }
         let _ = try h.tabs.remove(i)
         if a.kill && app.starts_with("/") { h.tabs = [t.clone() for t in h.tabs if t.app != app] }
         s.hold(h)?
@@ -491,7 +491,7 @@ priv fn Shop.browse(s: Shop, mut c: Cdp, a: Act, mut h: Holding, attached: bool,
     if attached && !a.downloads.is_empty() { fail Failed { why: "downloads of your own browser stay where it puts them; a folder is set only in the browser we start" } }
     if attached && wants && (a.insecure || a.persist && !relay || !a.allowed_domains.is_empty()) { fail Failed { why: "insecure, persist and allowed_domains are held only in the browser we start" } }
     if a.action == "open" && !attached && !target.is_empty() && (a.insecure || !a.allowed_domains.is_empty()) {
-        s.drop_tab(mut c, target)?
+        s.drop_tab(mut c, target, 30)?
         target = ""
     }
     if target.is_empty() || a.action == "open" && !a.target.is_empty() {
@@ -877,28 +877,44 @@ pub fn Shop.upload_copies(s: Shop, files: Vec<str>) -> Vec<str> needs { Machine 
     copies
 }
 
+/// A picture for the model has one image pixel to a CSS pixel, so that a place
+/// read off it is the place `click_at` takes; a file gets every pixel.
 priv fn Shop.shoot(s: Shop, mut c: Cdp, a: Act, seconds: u64) -> str needs { Machine } fails { Failed } {
     let (kind, format) = picture_kind(a, "jpeg")?
-    let clip_to: str = ""
+    let dense = dig(c.ask("Runtime.evaluate", "{\"expression\":\"devicePixelRatio\",\"returnByValue\":true}")?, ["result", "value"]).as_f64() ?? 1.0
+    // The part asked for, in the page's CSS pixels; none is the window.
+    let part: Option<std.json.Value> = .None
     if a.id != 0 || !a.selector.is_empty() {
-        let at = on(mut c, element(mut c, a.selector, a.id, seconds)?, "function(){this.scrollIntoView({block:'center'});const r=this.getBoundingClientRect();return {x:r.x+scrollX,y:r.y+scrollY,width:r.width,height:r.height,scale:1}}", "")?
-        clip_to = ",\"clip\":$at,\"captureBeyondViewport\":true"
+        let at = std.json.Value.parse(on(mut c, element(mut c, a.selector, a.id, seconds)?, "function(){this.scrollIntoView({block:'center'});const r=this.getBoundingClientRect();return {x:r.x+scrollX,y:r.y+scrollY,width:r.width,height:r.height}}", "")?) ?? std.json.Value.Null
         // A part of a frame is taken from the page that holds it.
         if !c.over.is_empty() { c.tab = c.over.clone() }
-        if c.left != 0.0 || c.top != 0.0 {
-            let v = std.json.Value.parse(at) ?? std.json.Value.Null
-            clip_to = ",\"clip\":{\"x\":${(dig(v, ["x"]).as_f64() ?? 0.0) + c.left},\"y\":${(dig(v, ["y"]).as_f64() ?? 0.0) + c.top},\"width\":${dig(v, ["width"]).encode()},\"height\":${dig(v, ["height"]).encode()},\"scale\":1},\"captureBeyondViewport\":true"
-        }
+        part = .Some(at)
     } else if a.full {
-        let size = dig(c.ask("Page.getLayoutMetrics")?, ["cssContentSize"])
-        clip_to = ",\"clip\":{\"x\":0,\"y\":0,\"width\":${dig(size, ["width"]).encode()},\"height\":${dig(size, ["height"]).encode()},\"scale\":1},\"captureBeyondViewport\":true"
+        part = .Some(dig(c.ask("Page.getLayoutMetrics")?, ["cssContentSize"]))
     }
-    let data = text_at(c.ask("Page.captureScreenshot", "{$format$clip_to}", 60)?, "data")
+    let box: (f64, f64, f64, f64) = match part {
+        .Some(v) => ((dig(v, ["x"]).as_f64() ?? 0.0) + c.left, (dig(v, ["y"]).as_f64() ?? 0.0) + c.top, dig(v, ["width"]).as_f64() ?? 0.0, dig(v, ["height"]).as_f64() ?? 0.0),
+        .None => {
+            let view = dig(c.ask("Page.getLayoutMetrics")?, ["cssVisualViewport"])
+            (dig(view, ["pageX"]).as_f64() ?? 0.0, dig(view, ["pageY"]).as_f64() ?? 0.0, dig(view, ["clientWidth"]).as_f64() ?? 0.0, dig(view, ["clientHeight"]).as_f64() ?? 0.0)
+        },
+    }
+    let (x, y, wide, high) = box
+    let whole = if part is .None { "" } else { ",\"clip\":{\"x\":$x,\"y\":$y,\"width\":$wide,\"height\":$high,\"scale\":1},\"captureBeyondViewport\":true" }
+    let data = text_at(c.ask("Page.captureScreenshot", "{$format$whole}", 60)?, "data")
     if data.is_empty() { fail Failed { why: "the browser gave no picture" } }
     s.keep_picture(data, if kind == "png" { "png" } else { "jpg" })?
-    if a.path.is_empty() { return "${PICTURE}image/$kind $data" }
-    s.put_coded(data, a.path)?
-    "wrote ${a.path}; look at it with `read`"
+    if !a.path.is_empty() {
+        s.put_coded(data, a.path)?
+        return "wrote ${a.path}; look at it with `read`"
+    }
+    // No longer than 2000 pixels on a side either.
+    let longest = std.num.max(wide, high)
+    let shrink = if longest > 2_000.0 { 2_000.0 / longest } else { 1.0 }
+    if dense <= 1.0 && shrink == 1.0 { return "${PICTURE}image/$kind $data" }
+    let small = text_at(c.ask("Page.captureScreenshot", "{$format,\"clip\":{\"x\":$x,\"y\":$y,\"width\":$wide,\"height\":$high,\"scale\":${shrink / std.num.max(dense, 1.0)}},\"captureBeyondViewport\":true}", 60)?, "data")
+    if small.is_empty() { fail Failed { why: "the browser gave no picture" } }
+    "${PICTURE}image/$kind $small"
 }
 
 pub const TO_ACT_ON: [str; 17] = ["button", "link", "textbox", "searchbox", "checkbox", "radio", "combobox", "listbox", "option", "menuitem", "tab", "switch", "slider", "spinbutton", "menuitemcheckbox", "menuitemradio", "treeitem"]

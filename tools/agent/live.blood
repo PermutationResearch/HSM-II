@@ -145,7 +145,8 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
             ext_tell(m.desk, "retry_fallback_succeeded", "{\"model\":${std.json.encode(me.model)},\"role\":\"default\"}")?
         }
         // What was steered into this answer is said before it.
-        for x in a.start_heard {
+        for heard in a.start_heard {
+            let x = veil_of(s.root).hide(heard)
             append(kept, "$unsaved$x\n")?
             unsaved = ""
             messages.push(x.clone())
@@ -215,7 +216,7 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
         }
         // Typed while it came, and not taken into it: it is answered next.
         if !a.halted && a.calls.is_empty() && !a.start_unheard.is_empty() {
-            let pair = "{\"role\":\"assistant\",\"content\":${std.json.encode(a.said)}$thought${a.native}}\n${std.text.join(a.start_unheard, "\n")}"
+            let pair = veil_of(s.root).hide("{\"role\":\"assistant\",\"content\":${std.json.encode(a.said)}$thought${a.native}}\n${std.text.join(a.start_unheard, "\n")}")
             append(kept, "$unsaved$pair\n")?
             unsaved = ""
             for x in std.text.lines(pair) { messages.push(x.clone()) }
@@ -312,6 +313,7 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
             more.push("{\"role\":\"user\",\"content\":${std.json.encode(line)}}")
         }
         let called: Vec<(str, str)> = [(c.function.name.clone(), c.function.arguments.clone()) for c in a.calls]
+        me.caption_step(s.root, a.said, called, answers, mut v)?
         if listed.after(me.how.upkeep, called, s.open_steps()) is .Some(note) { more.push("{\"role\":\"user\",\"content\":${std.json.encode(note)}}") }
         if rounds.heard(me.how.circles, called) is .Some(steer) {
             v.rest()?
@@ -327,6 +329,8 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
             more.push("{\"role\":\"user\",\"content\":${std.json.encode(step.note)}}")
         }
         s.drop_launched()
+        let veil = veil_of(s.root)
+        more = [veil.hide(x) for x in more]
         append(kept, "$unsaved${std.text.join(more, "\n")}\n")?
         unsaved = ""
         for x in more { messages.push(x.clone()) }

@@ -191,7 +191,9 @@ priv fn start_linked(set: Settings, message: str, me: str) -> str needs { Machin
 /// The messages as they go to a model, and whether any picture went as an
 /// address.
 pub fn Mind.outgoing(m: Mind, c: Choice, messages: [str]) -> (Vec<str>, bool) needs { Machine } {
-    let all: Vec<str> = [x.clone() for x in messages]
+    // Whatever went by the other checks does not leave as it is.
+    let veil = veil_of(".")
+    let all: Vec<str> = [veil.hide(x) for x in messages]
     let read = try settings(".", "")
     let .Ok(set) = read else { return (all, false) }
     start_evicted(mut all, start_most(c), start_image(set, "evictionStep").as_f64() ?? 10.0)

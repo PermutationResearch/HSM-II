@@ -1,0 +1,43 @@
+namespace agent
+
+// `agent --alias NAME --profile PROFILE`: a shortcut in the shell's start file.
+
+pub fn start_shortcut(name: str, profile: str, me: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    if !start_plain_word(name) || !start_plain_word(profile) { fail Failed { why: "it is `agent --alias NAME --profile PROFILE`, both of letters, digits, - and _" } }
+    let home = std.sys.Env.var("HOME") ?? fail Failed { why: "HOME is not set" }
+    let shell = std.path.file_name(std.sys.Env.var("SHELL") ?? "") ?? ""
+    let file = std.path.join(home, match shell { "zsh" => ".zshrc", "fish" => ".config/fish/config.fish", _ => ".bashrc" })
+    let had: str = file_text(file) ?? ""
+    if had.starts_with("alias $name=") || had.contains("\nalias $name=") { fail Failed { why: "$file has an alias $name already" } }
+    if !had.is_empty() && !had.ends_with("\n") { had.push("\n") }
+    std.sys.Fs.make_dir_all(std.path.parent(file) ?? home)?
+    std.sys.Fs.write_atomic(file, "${had}alias $name='\"$me\" chat --profile=$profile'\n")?
+    std.sys.Stdio.write_out("added $name to $file; open a new shell to use it\n")?
+    0
+}
+
+priv fn start_plain_word(word: str) -> bool {
+    if word.is_empty() || word.starts_with("-") { return false }
+    for k in 0..word.len() {
+        let b = word.byte(k)
+        if !(b >= 48 && b <= 57 || b >= 65 && b <= 90 || b >= 97 && b <= 122 || b == 45 || b == 95) { return false }
+    }
+    true
+}
+
+/// omp's `--alias` is a flag of the program; ours is a command behind it.
+pub fn start_shortcut_words(args: [str]) -> Option<Vec<str>> {
+    let name: Option<str> = .None
+    let profile: str = ""
+    let k: u64 = 0
+    while k < args.len() {
+        let w = args[k].clone()
+        k += 1
+        if w == "--" { break }
+        if w.starts_with("--alias=") { name = .Some(w[8..w.len()].clone()) }
+        if w == "--alias" && k < args.len() { name = .Some(args[k].clone()) }
+        if w.starts_with("--profile=") { profile = w[10..w.len()].clone() }
+        if w == "--profile" && k < args.len() { profile = args[k].clone() }
+    }
+    match name { .Some(n) => .Some(["shortcut", "--name=$n", "--profile=$profile"]), .None => .None }
+}

@@ -5,6 +5,8 @@ namespace checkout
 pub struct Cli {
     @cli.Command(help: "Answer in JSON")
     pub json: bool
+    @cli.Command(help: "Colour: auto, always or never", value_name: "WHEN", default: "auto")
+    pub color: str
     @cli.Command(help: "Where checkouts are made, instead of ~/agent-checkouts", value_name: "DIR")
     pub mount: Option<str>
     @cli.Command(help: "Where records of them are kept", value_name: "DIR")
@@ -25,6 +27,8 @@ pub enum Command {
         with: Vec<str>,
         @cli.Command(help: "Start from this snapshot; its checkout may be gone", value_name: "SNAPSHOT")
         from: Option<u64>,
+        @cli.Command(help: "Open what this checkout, or the capture with this id, started from", value_name: "CHECKOUT")
+        base: str = "",
         @cli.Command(help: "Copy SRC to PATH in the checkout", value_name: "SRC:PATH")
         take: Vec<str>,
         @cli.Command(help: "`hidden`, `local` or `cache`, then a pattern", value_name: "LINE")
@@ -41,17 +45,21 @@ pub enum Command {
         @cli.Command(help: "Try this rule too", value_name: "LINE")
         rule: Vec<str>,
     },
-    /// Show what was changed in a checkout.
+    /// Show what was changed in a checkout: `diff NAME [SNAPSHOT] [-- PATH...]`.
     Diff {
         @cli.Command(positional: true)
         name: str,
         @cli.Command(short: "p", help: "The changed lines, not only the files")
         patch: bool,
         binary: bool,
-        @cli.Command(positional: true, value_name: "SNAPSHOT")
-        snapshot: Option<u64>,
+        @cli.Command(help: "With the lines each file adds and deletes")
+        stat: bool,
+        @cli.Command(help: "Only the paths")
+        name_only: bool,
         @cli.Command(help: "Count from this snapshot, not from the start", value_name: "SNAPSHOT")
         since: Option<u64>,
+        @cli.Command(positional: true, value_name: "[SNAPSHOT] [-- PATH...]")
+        words: Vec<str>,
     },
     /// Put the commits made in a checkout on the branch checked out in its
     /// folder, with the files they changed.
@@ -154,6 +162,8 @@ pub enum Command {
         dry_run: bool,
         @cli.Command(help: "Where both sides changed a file that cannot be merged, use the checkout's")
         force: bool,
+        @cli.Command(help: "Write nothing to the folder unless all of it merges; markers go in the checkout")
+        atomic: bool,
         @cli.Command(help: "Put the commits made in the checkout on this branch instead, and leave the files alone")
         branch: Option<str>,
     },
@@ -223,6 +233,12 @@ pub enum Command {
         dry_run: bool,
         @cli.Command(help: "Even those with changes that were not applied")
         force: bool,
+        @cli.Command(help: "Refuse only commits that nothing else keeps, as ovnfs does")
+        commits_only: bool,
+        @cli.Command(help: "Release their snapshots that nothing else uses")
+        drop_snapshots: bool,
+        @cli.Command(help: "Keep their snapshots, whatever the settings say")
+        sticky_snapshots: bool,
     },
     /// Search the files of a folder or checkout, except ignored ones.
     Grep {
@@ -230,16 +246,52 @@ pub enum Command {
         pattern: str,
         @cli.Command(positional: true, default: ".", value_name: "DIR|CHECKOUT")
         within: str,
-        @cli.Command(help: "Only files whose path matches")
+        @cli.Command(help: "Only files whose path matches, or is in a folder that does")
         glob: Option<str>,
         @cli.Command(short: "F", help: "The pattern is plain text")
         fixed_strings: bool,
+        @cli.Command(help: "The same as -F")
+        literal: bool,
         @cli.Command(short: "i", help: "Upper and lower case are the same")
         ignore_case: bool,
+        @cli.Command(help: "Let matches span lines; the pattern is then a Perl one")
+        multiline: bool,
+        @cli.Command(help: "Skip files and folders that match", value_name: "GLOB")
+        exclude: Vec<str>,
+        @cli.Command(long: "type", help: "rust, ts, py, ... or an extension", value_name: "TYPE")
+        kind: Option<str>,
+        @cli.Command(help: "content, filesWithMatches or count", default: "content", value_name: "MODE")
+        mode: str,
+        @cli.Command(short: "B", help: "Lines before each match", value_name: "N")
+        before: Option<u64>,
+        @cli.Command(short: "A", help: "Lines after each match", value_name: "N")
+        after: Option<u64>,
         @cli.Command(short: "C", help: "Lines around each match", value_name: "N")
         context: Option<u64>,
-        @cli.Command(help: "Matching lines per file at most", value_name: "N")
+        @cli.Command(help: "Cut lines longer than this", value_name: "N")
+        max_columns: Option<u64>,
+        @cli.Command(help: "Skip this many results", value_name: "N")
+        offset: Option<u64>,
+        @cli.Command(help: "This many results at most", value_name: "N")
         max_count: Option<u64>,
+        @cli.Command(help: "This many matching lines per file at most", value_name: "N")
+        max_count_per_file: Option<u64>,
+        @cli.Command(help: "Search this much of each file, not 4M", value_name: "BYTES")
+        max_file_size: Option<str>,
+        @cli.Command(help: "Only below this path from the root", value_name: "PATH")
+        path: Option<str>,
+        @cli.Command(help: "Names that start with a dot too")
+        hidden: bool,
+        @cli.Command(help: "Ignored files too")
+        no_ignore: bool,
+        @cli.Command(help: "Look in node_modules too")
+        node_modules: bool,
+        @cli.Command(help: "Patterns without a slash match at the root only")
+        anchored: bool,
+        @cli.Command(value_name: "N")
+        max_depth: Option<u64>,
+        @cli.Command(help: "Threads to search with", value_name: "N")
+        workers: Option<u64>,
     },
     /// List the paths of a folder or checkout that match a pattern.
     Glob {
@@ -253,18 +305,46 @@ pub enum Command {
         limit: Option<u64>,
         @cli.Command(help: "Newest first")
         mtime: bool,
+        @cli.Command(help: "With --hidden, list .git entries without looking inside")
+        git_markers: bool,
+        @cli.Command(help: "Only below this path from the root", value_name: "PATH")
+        path: Option<str>,
+        @cli.Command(help: "Names that start with a dot too")
+        hidden: bool,
+        @cli.Command(help: "Ignored files too")
+        no_ignore: bool,
+        @cli.Command(help: "Look in node_modules too")
+        node_modules: bool,
+        @cli.Command(help: "Patterns without a slash match at the root only")
+        anchored: bool,
+        @cli.Command(value_name: "N")
+        max_depth: Option<u64>,
+        @cli.Command(value_name: "N")
+        workers: Option<u64>,
     },
     /// Release a snapshot.
     Drop {
         @cli.Command(positional: true)
         snapshot: u64,
+        @cli.Command(help: "Refuse while a checkout or another snapshot sits on it")
+        if_unused: bool,
     },
     /// Delete a checkout. Its snapshots stay.
     Rm {
         @cli.Command(positional: true)
         name: str,
-        @cli.Command(help: "Even if it has changes that were not applied")
+        @cli.Command(short: "f", help: "Even if it has changes that were not applied")
         force: bool,
+        @cli.Command(help: "Only the checkout with this id, as `ls --json` shows it", value_name: "ID")
+        if_id: Option<str>,
+        @cli.Command(help: "Only if unchanged since this `touched` time of `ls --json`", value_name: "TIME")
+        if_touched: Option<str>,
+        @cli.Command(help: "Refuse only commits that nothing else keeps, as ovnfs does")
+        commits_only: bool,
+        @cli.Command(help: "Release its snapshots that nothing else uses")
+        drop_snapshots: bool,
+        @cli.Command(help: "Keep its snapshots, whatever the settings say")
+        sticky_snapshots: bool,
     },
     /// Show what sending a folder or checkout elsewhere would take and leave.
     Plan {
@@ -388,6 +468,22 @@ pub enum Command {
         allow: Vec<str>,
         @cli.Command(help: "For start and restart: what later mounts use unless they say, nfs, fuse or smb", value_name: "PROTO")
         proto: Option<str>,
+        @cli.Command(help: "For start and restart: end after this long with no checkout, 10m unless said; 0 never", value_name: "TIME")
+        idle_exit: Option<str>,
+        @cli.Command(help: "For start and restart: reach the disk when a mount asks for files to be safe")
+        fsync: bool,
+        @cli.Command(help: "For start and restart: let mounts update access times")
+        atime: bool,
+        @cli.Command(help: "For start and restart: with FUSE, let other users use the mounts")
+        allow_other: bool,
+        @cli.Command(help: "For start and restart: the same as --memory", value_name: "SIZE")
+        blob_cache: Option<str>,
+        @cli.Command(help: "For start and restart: bytes in one NFS read or write, 4K to 1M", value_name: "SIZE")
+        nfs_io_size: Option<str>,
+        @cli.Command(help: "For start and restart: on a Mac, mounts that cannot be interrupted")
+        nfs_nointr: bool,
+        @cli.Command(help: "For start and restart: keep `._` files on disk, as is always done")
+        nfs_xattrs: bool,
     },
     /// `serve status`.
     Status,
@@ -407,7 +503,7 @@ pub enum Command {
     },
     /// Mount a checkout, or `snap:ID` read-only, on a folder of yours.
     Mount {
-        @cli.Command(positional: true, value_name: "CHECKOUT|snap:ID")
+        @cli.Command(positional: true, value_name: "CHECKOUT|snap:ID|@all")
         what: str,
         @cli.Command(positional: true)
         dir: str,
@@ -417,13 +513,72 @@ pub enum Command {
     /// Print the command by which a machine listed with `serve --allow` mounts
     /// a checkout or snap:ID, once.
     Ticket {
-        @cli.Command(positional: true, value_name: "CHECKOUT|snap:ID")
+        @cli.Command(positional: true, value_name: "CHECKOUT|snap:ID|@all")
         what: str,
     },
     /// Say what there is, or what one verb takes; `--help` does the same.
     Help {
         @cli.Command(positional: true)
         verb: Option<str>,
+    },
+    /// Read and write settings by key: `get`, `set`, `unset`, `list` or `edit`.
+    Config {
+        @cli.Command(positional: true, default: "list")
+        action: str,
+        @cli.Command(positional: true, value_name: "KEY [VALUE...]")
+        words: Vec<str>,
+        @cli.Command(help: "The `.o2/ovnfs.yml` of this repository")
+        local: bool,
+        @cli.Command(help: "The user's file")
+        global: bool,
+        @cli.Command(help: "Say which file each value is from")
+        show_origin: bool,
+        @cli.Command(help: "Add to a list, not replace it")
+        append: bool,
+    },
+    /// Print the folder a checkout was opened on.
+    Source {
+        @cli.Command(positional: true, value_name: "CHECKOUT")
+        name: Option<str>,
+    },
+    /// Print the code that turns on tab completion in a shell.
+    Completion {
+        @cli.Command(positional: true, value_name: "bash|zsh|fish")
+        shell: str,
+        @cli.Command(short: "c", help: "Print the code; it is printed without this too")
+        code: bool,
+    },
+    /// What completion asks for: the names of checkouts, or the snapshots.
+    @cli.Command(hidden: true)
+    Names {
+        @cli.Command(positional: true, default: "checkouts")
+        kind: str,
+    },
+    /// Compare reading and writing on the disk and on a mount.
+    Bench {
+        @cli.Command(positional: true, value_name: "DIR")
+        dir: Option<str>,
+        @cli.Command(help: "How to mount, as for `mount`", value_name: "PROTO", default: "")
+        proto: str,
+    },
+    /// Try mount settings on throwaway mounts, and apply the best if you say yes.
+    Tune {
+        @cli.Command(help: "Also time `cargo build` in a mounted copy of this folder", value_name: "DIR")
+        project: Option<str>,
+        @cli.Command(help: "A protocol to try; your own settings are always measured", value_name: "PROTO")
+        proto: Vec<str>,
+        @cli.Command(help: "Samples of each setting, 1 to 9", value_name: "N", default: "3")
+        runs: u64,
+        @cli.Command(help: "Most any one workload may lose", value_name: "SHARE", default: "0.20")
+        max_regression: str,
+    },
+    /// What `bench` and `tune` run for each measurement.
+    @cli.Command(hidden: true)
+    BenchIo {
+        @cli.Command(positional: true)
+        kind: str,
+        @cli.Command(positional: true)
+        file: str,
     },
     /// Unmount a folder.
     Unmount {

@@ -100,7 +100,8 @@ pub fn sessions(what: str, name: str, words: [str], days: u64, yes: bool, me: st
         "pack" | "anonymize" => {
             let n = wanted(name)?
             let p = if what == "pack" { packed(n)? } else { nameless_pack(packed(n)?)? }
-            let path = if more.is_empty() { "$n.json" } else { more }
+            // A folder, named with a slash at its end, gets the file under the chat's name.
+            let path = if more.is_empty() { "$n.json" } else if more.ends_with("/") { std.sys.Fs.make_dir_all(more)?; "$more$n.json" } else { more }
             std.sys.Fs.write_atomic(path, "${std.json.encode(p)}\n")?
             std.sys.Stdio.write_out("wrote $path\n${if what == "pack" { "" } else { "Read it before you give it away: only names and keys we know of are taken out.\n" }}")?
         },

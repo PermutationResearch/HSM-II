@@ -141,7 +141,8 @@ test("disabledExtensions, the extensions setting and --no-extensions", async (t)
   writeFileSync(join(l.root, "config", "more.ts"), module("more"));
   settings(l, {
     extensions: [join(l.root, "config", "more.ts")],
-    disabledExtensions: ["extension-module:two"],
+    disabledExtensions: ["extension-module:two", "extension-module:one"],
+    enabledExtensions: ["extension-module:one"],
   });
   const r = await l.type([["› ", String.fromCharCode(4)]]);
   const loaded = (name) => existsSync(join(l.root, `loaded-${name}`));
@@ -245,7 +246,11 @@ test("token, rate and cache segments, and the arrows of a Nerd font", async (t) 
   const l = await lab(t, [{ say: "answer" }]);
   settings(l, {
     symbolPreset: "nerd",
-    statusLine: { leftSegments: ["token_in", "token_out", "cache_read", "cache_hit"], rightSegments: [], separator: "powerline" },
+    statusLine: {
+      leftSegments: ["token_in", "token_out", "cache_read", "cache_hit"],
+      rightSegments: [],
+      separator: "powerline",
+    },
   });
   const r = await l.type([
     ["› ", "hi" + String.fromCharCode(13)],

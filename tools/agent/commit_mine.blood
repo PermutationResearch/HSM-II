@@ -5,14 +5,18 @@ namespace agent
 // the last commit holds.
 
 @derive(std.Json)
-priv struct CommitWrote { path: str, before: str, after: str, fresh: bool = false }
+priv struct CommitWrote { path: str, before: str, after: str, fresh: bool = false, secret: bool = false }
 
 priv fn Shop.commit_log(s: Shop) -> str { std.path.join(s.desk(), "wrote.jsonl") }
 
 /// Notes one change. `fresh` for a file that was not there.
 pub fn Shop.commit_wrote(s: Shop, path: str, before: str, after: str, fresh: bool) needs { Machine } {
     if before == after && !fresh { return }
-    let _ = try append(s.commit_log(), "${std.json.encode(CommitWrote { path: path.clone(), before: before.clone(), after: after.clone(), fresh })}\n")
+    // A secret goes into no file of ours: only that the file is one to leave out.
+    let veil = veil_of(s.root)
+    let secret = veil.hide(before) != before || veil.hide(after) != after
+    let note = CommitWrote { path: path.clone(), before: if secret { "" } else { before.clone() }, after: if secret { "" } else { after.clone() }, fresh, secret }
+    let _ = try append(s.commit_log(), "${std.json.encode(note)}\n")
 }
 
 /// Git in the checkout, run by us: what it says, or why not.
@@ -70,7 +74,7 @@ pub fn Shop.commit_stage(s: Shop) -> (Vec<str>, Vec<str>) needs { Machine } fail
         for w in writes {
             if w.path != path { continue }
             // A file the chat did not make and Git does not know is not its own.
-            if !made && !w.fresh { clean = false; break }
+            if w.secret || !made && !w.fresh { clean = false; break }
             made = true
             match s.commit_applied(text, if w.fresh { text.clone() } else { w.before.clone() }, w.after)? { .Some(t) => text = t.clone(), .None => { clean = false; break } }
         }

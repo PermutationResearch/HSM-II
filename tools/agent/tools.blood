@@ -26,21 +26,23 @@ pub fn Shop.act(s: Shop, id: str, name: str, asked: str, mut far: Outside) -> st
     if name == "grep" { return s.act(id, "code_grep", if asked.contains("\"regex\"") { asked.clone() } else { "{\"regex\":true,${asked[1..asked.len()]}" }, mut far)? }
     if !s.may_use(name) || !ext_active(desk, name) { fail Failed { why: "there is no tool $name" } }
     let named = if ext_has_tool(desk, name) { asked.clone() } else { tool_as_ours(name, asked)? }
-    s.tool_allows(name, named)?
-    let input = ext_before(desk, id, name, s.hooks("before", name, named, "")?)?
-    s.permit(name, input)?
+    // Only the tool itself gets the secrets: hooks, extensions, the person who
+    // is asked and the log see placeholders.
+    let veil = veil_of(s.root)
+    if (try s.tool_allows(name, veil.call(name, named))) is .Err(e) { fail Failed { why: veil.hide(e.why) } }
+    let input = veil.hide(ext_before(desk, id, name, s.hooks("before", name, named, "")?)?)
+    let filled = veil.call(name, input)
+    if (try s.permit(name, filled)) is .Err(e) { fail Failed { why: veil.hide(e.why) } }
     wait_if_paused()?
     let leave = s.ask(id, name, input)?
     s.debug_idle(mut far)
     let theirs = ext_has_tool(desk, name)
     if theirs && s.looking { fail Failed { why: "this is plan mode: the tools of extensions are off" } }
-    // Saved secrets go in only now: the person, the hooks and the record see their names.
-    let filled = start_unveiled(s.root, input)
     let went = try { if theirs { ext_tool(desk, id, name, filled)? } else { s.perform(name, filled, mut far)? } }
     if name == "debug" { far.debug_used() }
     let said = match went { .Ok(t) => t.clone(), .Err(e) => e.why.clone() }
     let picture = said.starts_with(PICTURE)
-    let text = if picture { said } else { start_veiled(s.root, hidden(said)) }
+    let text = if picture { said } else { hidden(veil.hide(said)) }
     let bad = went is .Err(_)
     if !picture {
         let (said_now, bad_now) = ext_after(desk, id, name, input, text, bad)?

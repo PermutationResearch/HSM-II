@@ -230,3 +230,68 @@ export default (pi) => {
   assert.match(l.asked[0].body.messages.at(-1).content, /look please/);
   assert.equal(readFileSync(log, "utf8"), "start\nend\n");
 });
+
+const NAMED = `
+import json, sys
+sys.path.insert(0, sys.argv[1])
+from agent_client import Agent
+with Agent(dir=sys.argv[3], program=sys.argv[2], args=["--model", "m", "--url", sys.argv[4]]) as a:
+    first = a.chat
+    a.set_model("other")
+    a.set_session_name("from python")
+    a.follow_up("hi")
+    said = a.get_last_assistant_text()
+    state = a.get_state()
+    a.export_html(sys.argv[3] + "/py.html")
+    a.new_session()
+    a.switch_session(first)
+    print(json.dumps([said, state["model"], state["title"], a.get_state()["chat"] == first, a.get_last_assistant_text()]))
+    a.fork()
+    assert a.get_state()["chat"] != first
+    a.set_fast_mode(True)
+    a.set_slow_mode(True)
+    a.set_fast_mode(False)
+    assert a.get_session_stats()
+    assert a.bash("printf hi")["text"] == "hi"
+`;
+
+test("both libraries have omp's names for the session methods", async (t) => {
+  const l = await lab(t, [{ say: "one" }, { say: "two" }]);
+  const a = await open(t, l);
+  const first = a.chat;
+  await a.setModel("other");
+  await a.setThinkingLevel("high");
+  await a.setSessionName("from a program");
+  await a.prompt("hello");
+  assert.equal(await a.getLastAssistantText(), "one");
+  const state = await a.getState();
+  assert.deepEqual([state.model, state.think, state.title], ["other", "high", "from a program"]);
+  assert.ok((await a.getAvailableCommands()).length > 0);
+  assert.ok((await a.getAvailableModels()).includes("m"));
+  await a.exportHtml(join(l.src, "ts.html"));
+  assert.match(readFileSync(join(l.src, "ts.html"), "utf8"), /hello/u);
+  await a.newSession();
+  assert.equal(await a.getLastAssistantText(), null);
+  await a.switchSession(first);
+  assert.equal((await a.getState()).chat, first);
+  await a.fork();
+  assert.notEqual((await a.getState()).chat, first);
+  await a.setFastMode(true);
+  await a.setSlowMode(true);
+  await a.setFastMode(false);
+  assert.match(await a.getSessionStats(), /\S/u);
+  assert.equal((await a.bash("printf hi")).text, "hi");
+
+  const file = join(l.root, "named.py");
+  writeFileSync(file, NAMED);
+  const words = [file, join(import.meta.dirname, "client"), BIN, l.src, l.url];
+  const child = spawn("python3", words, { env: l.env });
+  let out = "",
+    err = "";
+  child.stdout.on("data", (x) => (out += x));
+  child.stderr.on("data", (x) => (err += x));
+  await once(child, "close");
+  assert.equal(err, "");
+  assert.deepEqual(JSON.parse(out), ["two", "other", "from python", true, null]);
+  assert.match(readFileSync(join(l.src, "py.html"), "utf8"), /hi/u);
+});

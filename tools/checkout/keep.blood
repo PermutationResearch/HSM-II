@@ -55,6 +55,8 @@ pub fn Places.next_snap(p: Places) -> u64 needs { Disk } fails { Refused, std.sy
 /// record goes last, so that a stopped removal can be repeated.
 pub fn Places.retire(p: Places, r: Record) needs { Disk } fails { Refused, std.sys.IoError } {
     let own = std.path.join(p.state, r.name)
+    p.unlink_git(r)?
+    p.forget_jj(r)
     if r.lazy { p.detach_lazy(r)? }
     if r.snaps.is_empty() {
         discard(p.work, r.path)?

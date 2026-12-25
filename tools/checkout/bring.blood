@@ -9,6 +9,19 @@ pub struct Brought {
     pub borrowed: Vec<Borrow>
 }
 
+/// Whether `local` paths of a mounted checkout are copied when it opens rather
+/// than read from the folder until written: `local: frozen`, in the folder's
+/// `ovnfs.yml` or the settings.
+priv fn frozen(source: str) -> bool needs { Disk } fails { Refused } {
+    let own = std.path.join(source, ".o2/ovnfs.yml")
+    if kind_of(own) is .Some(_) {
+        for line in std.text.lines(read(own)?) {
+            if line.starts_with("local:") { return std.text.trim(line[6..line.len()]) == "frozen" }
+        }
+    }
+    (own_settings()?.local ?? "virtual") == "frozen"
+}
+
 /// Brings the ignored files and folders a checkout is to have: package folders,
 /// what the rules name, `--with` and `--take`.
 pub fn Places.bring(p: Places, r: Record, from: Repo, w: Wish, mut made: Map<str, bool>) -> Brought needs { Disk } fails { Refused } {
@@ -44,7 +57,7 @@ pub fn Places.bring(p: Places, r: Record, from: Repo, w: Wish, mut made: Map<str
         if asked && class == "cache" {
             link(real, to)?
             out.live.push(path.clone())
-        } else if r.lazy {
+        } else if r.lazy && !(class == "local" && frozen(r.source)?) {
             out.borrowed.push(Borrow { path: path.clone(), from: real.clone(), hide: hiding || !package })
         } else {
             clone(real, to)?
@@ -68,13 +81,18 @@ pub fn Places.bring(p: Places, r: Record, from: Repo, w: Wish, mut made: Map<str
         out.count += 1
     }
     for given in w.take {
-        let pair = taken(given)?
-        let path = pair.1.clone()
-        if kind_of(pair.0) is .None { fail Refused { why: "--take $given: there is no ${pair.0}" } }
-        if is_secret(pair.0) { fail Refused { why: "--take cannot bring a secret: ${pair.0}" } }
+        let take = take_of(r.source, given)?
+        let path = take.path.clone()
+        if take.version {
+            make_above(r.path, path, mut made)?
+            p.take_version(r, from, take)?
+            out.count += 1
+            continue
+        }
+        if is_secret(take.source) { fail Refused { why: "--take cannot bring a secret: ${take.source}" } }
         if kind_of(std.path.join(r.path, path)) is .Some(_) { fail Refused { why: "--take $given: the checkout has $path already" } }
         make_above(r.path, path, mut made)?
-        clone(pair.0, std.path.join(r.path, path))?
+        clone(take.source, std.path.join(r.path, path))?
         hide(r, path)?
         out.count += 1
     }
@@ -82,24 +100,14 @@ pub fn Places.bring(p: Places, r: Record, from: Repo, w: Wish, mut made: Map<str
 }
 
 /// A path that stays inside the checkout.
-priv fn inside_path(given: str, option: str) -> str fails { Refused } {
+pub fn inside_path(given: str, option: str) -> str fails { Refused } {
     let path = std.text.trim_matches(given, "/")
     if path.is_empty() || has_part(path, "..") || has_part(path, ".git") || is_secret(path) { fail Refused { why: "$option cannot bring $given" } }
     path
 }
 
-/// `SRC:PATH`: what to take, and where in the checkout it goes.
-pub fn taken(given: str) -> (str, str) needs { Disk } fails { Refused } {
-    let parts = std.text.split(given, ":")
-    if parts.len() < 2 { fail Refused { why: "--take is SRC:PATH, not $given" } }
-    let path = inside_path(parts[parts.len() - 1], "--take")?
-    let source = given[0..given.len() - parts[parts.len() - 1].len() - 1].clone()
-    let found = try std.sys.Fs.resolve(source)
-    if found is .Ok(full) { (full.clone(), path) } else { fail Refused { why: "--take $given: there is no $source" } }
-}
-
 /// Takes the secrets and hidden paths out of a folder that was copied whole.
-priv fn hide(r: Record, path: str) needs { Disk } fails { Refused } {
+pub fn hide(r: Record, path: str) needs { Disk } fails { Refused } {
     let full = std.path.join(r.path, path)
     let kind = kind_of(full) ?? return
     if class_of(r.rules, path, kind is .Dir) == "hidden" {

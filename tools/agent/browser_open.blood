@@ -65,10 +65,10 @@ pub fn Shop.own_context(s: Shop, only: Vec<str>) -> str needs { Machine } fails 
 }
 
 /// Closes a tab, and the context made for it.
-pub fn Shop.drop_tab(s: Shop, mut c: Cdp, target: str) needs { Machine } fails { Failed } {
+pub fn Shop.drop_tab(s: Shop, mut c: Cdp, target: str, seconds: u64) needs { Machine } fails { Failed } {
     let p = prefs_of(s.browser_folder())
     let t = p.of_tab(target)
-    let _ = c.ask("Target.closeTarget", "{\"targetId\":${std.json.encode(target)}}")?
+    let _ = c.ask("Target.closeTarget", "{\"targetId\":${std.json.encode(target)}}", seconds)?
     if !t.context.is_empty() { let _ = try s.order("", "Target.disposeBrowserContext", "{\"browserContextId\":${std.json.encode(t.context)}}") }
     if t.target == target {
         p.tabs = [x.clone() for x in p.tabs if x.target != target]

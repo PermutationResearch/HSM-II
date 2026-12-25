@@ -268,6 +268,7 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
             t.lock(false)?
             let all = exchanges(t.name)
             if !all.is_empty() { t.autosave_plan(all[all.len() - 1].said)? }
+            t.start_plan_into(mut v)?
             t.turn("Go ahead with the plan.", mut v)?
             t.follow(mut v)?
         },

@@ -23,7 +23,7 @@ priv fn next_line(mut input: std.bytes.Bytes) -> Option<str> needs { std.sys.Std
 priv enum Typed { Text { text: str }, End, Due, Picture, Editor, Find, Order { text: str } }
 
 /// Which help with writing the person wants.
-pub struct Help { pub on: bool, pub corrects: bool, pub emoji: bool, pub holds: bool, pub submit: str, pub shape: str = "", pub menu_from: u64 = 100, pub spill_over: u64 = 2000, starts_normal: bool = false, shows_command: bool = true }
+pub struct Help { pub veils: bool = false, pub on: bool, pub corrects: bool, pub emoji: bool, pub holds: bool, pub submit: str, pub shape: str = "", pub menu_from: u64 = 100, pub spill_over: u64 = 2000, starts_normal: bool = false, shows_command: bool = true, mode_shown: str = "text" }
 
 /// Lets the person type, starting with what came in during the last answer.
 priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, root: str, desk: str, commands: [str], due: i64, status: str, me: str, help: Help) -> Typed needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { std.sys.IoError } {
@@ -50,6 +50,7 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
     line.next_ask = ""
     line.asks = []
     line.menu_from = help.menu_from
+    line.veils = help.veils
     line.spill_over = help.spill_over
     line.wrong = []
     let saved: str = "\u{0}"
@@ -100,7 +101,9 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
         let ghost = plain(line.ghost())
         if asked is .Nothing && !ghost.is_empty() && text.col + 1 < cols && !text.rows.is_empty() { text.rows[text.rows.len() - 1].push("$DIM${first_columns(ghost, cols - text.col - 1)}$OFF") }
         let begun: str = if help.shows_command && !line.begun.is_empty() { " ${line.begun}" } else { "" }
-        let mode_word: str = if !line.vim { "" } else if line.normal { "NORMAL$begun" } else { "INSERT" }
+        let mode_word: str = if !line.vim || help.mode_shown == "none" { "" } else if help.mode_shown == "icon" {
+            if line.normal { "◆$begun" } else { "✎" }
+        } else if line.normal { "NORMAL$begun" } else { "INSERT" }
         let state: str = std.text.replace(status, VIM_SEGMENT, mode_word)
         let around = if shape_of_extension(shape) && Addons.on() { framed_by_extension(desk, shape, text, cols, state) } else { framed(shape, text, cols, state) }
         let r = around.rows.clone()
@@ -128,7 +131,7 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
             if !foot.is_empty() || line.normal {
                 // Above the status, the widgets of extensions, one a line.
                 let rows = std.text.split(foot, "\n")
-                for k in 0..rows.len() { extra.push("$DIM${if line.normal && k + 1 == rows.len() { "NORMAL$begun  " } else { "" }}${plain(first_columns(rows[k], cols - 9))}$OFF") }
+                for k in 0..rows.len() { extra.push("$DIM${if line.normal && k + 1 == rows.len() { "NORMAL$begun  " } else { "" }}${coloured_columns(rows[k], cols - 9)}$OFF") }
             }
             if last - first + extra.len() > most { extra = [] }
         }
