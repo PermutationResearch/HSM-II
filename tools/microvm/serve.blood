@@ -7,6 +7,8 @@ priv extern service Door {
     fn fork() -> i32 = "mv_fork"
     fn reap() -> u32 = "mv_reap"
     fn keep(fd: i32) = "mv_keep"
+    fn watch_stop() = "mv_watch_stop"
+    fn stopped() -> i32 = "mv_stopped"
     fn open(path: [u8], write: i32) -> i32 = "mv_open"
     fn change(what: i32, path: [u8], mode: u64) -> i32 = "mv_change"
     fn look(path: [u8], list: i32, mut out: [u8]) -> i64 = "mv_look"
@@ -396,7 +398,14 @@ pub fn serve(listen: str, port: u16, told: ServeSettings, cluster: ClusterOption
     }
     let at_once = 0u32
     let sampled = 0i64
+    // A cluster is told when this server is asked to stop, so that it keeps the
+    // sandboxes for a server that is back soon.
+    if !s.secret.is_empty() { Door.watch_stop() }
     while true {
+        if Door.stopped() != 0i32 {
+            try { let _ = ask_member(Cmd { op: "leave" })? } catch { Refused { why } => log_line(main_home(), "error", why) }
+            std.sys.Process.exit(0u8)
+        }
         // A cluster's member samples them all instead.
         if s.secret.is_empty() && now_s() >= sampled + 5i64 {
             sampled = now_s()

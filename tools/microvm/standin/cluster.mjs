@@ -14,6 +14,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import net from "node:net";
+import { networkInterfaces } from "node:os";
 import { promisify } from "node:util";
 import { done, pause, step as timed } from "./steps.mjs";
 
@@ -56,18 +57,20 @@ function node(n, more = [], secretFile = "secret") {
 function start(one) {
   const log = openSync(`${root}/${one.name}.log`, "a");
   const advertise = one.advertise ?? `127.0.0.1:${one.udp}`;
+  const join = one.join ?? "127.0.0.1:7101,127.0.0.1:7102,127.0.0.1:7103";
   one.process = spawn(
     bin,
     [
       "serve",
       `--port=${one.http}`,
-      `--cluster-listen=127.0.0.1:${one.udp}`,
-      `--cluster-advertise=${advertise}`,
-      "--join=127.0.0.1:7101,127.0.0.1:7102,127.0.0.1:7103",
+      `--cluster-listen=${one.listen ?? "127.0.0.1"}:${one.udp}`,
+      // Told of none, it finds its own.
+      ...(advertise ? [`--cluster-advertise=${advertise}`] : []),
+      ...(join ? [`--join=${join}`] : []),
       `--cluster-secret-file=${root}/${one.secretFile}`,
       `--node-id=${one.name}`,
       `--resp-listen=127.0.0.1:${one.resp}`,
-      "--bootstrap-expect=3",
+      `--bootstrap-expect=${one.expect ?? 3}`,
       ...one.more,
     ],
     { env: { ...process.env, MICROVM_HOME: one.home, ...one.env }, stdio: ["ignore", log, log] },
@@ -1125,6 +1128,237 @@ await step("a member that is cut off refuses writes, and catches up when it is b
     30_000,
   );
 });
+
+// The server and the programs it started, gone at once, as when a host stops. Its
+// machines go on, as they would on a host that only lost its network.
+const vanish = (one) => {
+  try {
+    execFileSync("pkill", ["-9", "-P", String(one.process.pid)]);
+  } catch {}
+  kill(one);
+};
+const ready = (via) =>
+  until(
+    "all are ready",
+    async () => {
+      const all = await members(via);
+      return all?.length === 4 && all.every((m) => m.status === "ready");
+    },
+    60_000,
+  );
+const memberOf = async (via, one) => (await members(via)).find((m) => m.nodeID === one.name);
+const newSandbox = async (via, more) => {
+  const made = await create(via, more);
+  assert(made.status === 201, made.text);
+  tokens.set(made.json.sandboxID, made.json.envdAccessToken);
+  return made.json.sandboxID;
+};
+const others = (...not) => [n1, n2, n3].filter((x) => !not.includes(x));
+
+// A sandbox with so much to copy that a move takes a while, on its way from one
+// server to another.
+const moving = async () => {
+  await ready(n1);
+  const id = await newSandbox(n1);
+  const from = await until("its node", () => nodeOf(id, n1));
+  assert((await writeIn(n1, id, "/tmp/kept", "still here")).ok, "cannot write");
+  execFileSync("dd", [
+    "if=/dev/urandom",
+    `of=${from.home}/machines/${id}/ballast`,
+    "bs=1M",
+    "count=600",
+  ]);
+  const to = others(from)[0];
+  const via = others(from, to)[0];
+  const answer = call(via, "POST", `/admin/sandboxes/${id}/migrate`, admin, {
+    nodeID: to.name,
+  }).catch((e) => ({ status: 0, text: e.message }));
+  const part = `${to.home}/machines/.incoming-${id}`;
+  for (let i = 0; !existsSync(`${part}/ballast`); i++) {
+    assert(i < 2000, "nothing comes");
+    await pause(5);
+  }
+  return { id, from, to, via, part, answer };
+};
+
+await step("the server that takes a sandbox goes in the middle, and it stays", async () => {
+  const { id, from, to, via, part } = await moving();
+  vanish(to);
+  await until("it runs where it was", async () => (await stateOf(via, id)) === "running", 90_000);
+  assert(!existsSync(`${from.home}/machines/${id}/moving`), "it is still marked as moving");
+  assert((await readIn(via, id, "/tmp/kept")) === "still here", "its file is lost");
+  assert((await nodeOf(id, via)) === from, "the route is elsewhere");
+  start(to);
+  await until("the half copy is swept", () => !existsSync(part));
+  await ready(n1);
+  assert(!existsSync(`${to.home}/machines/${id}`), "there are two of it");
+  assert((await call(n1, "DELETE", `/sandboxes/${id}`)).status === 204, "not removed");
+});
+
+await step("the server that gives a sandbox goes in the middle, and it is given up", async () => {
+  const { id, from, to, via, part, answer } = await moving();
+  vanish(from);
+  assert((await answer).status !== 200, "the move is told to have worked");
+  await until(
+    "it is given up",
+    async () => (await call(via, "GET", `/sandboxes/${id}`)).status === 404,
+    60_000,
+  );
+  await until("the half copy is gone", () => !existsSync(part));
+  assert(!existsSync(`${to.home}/machines/${id}`), "a part of it was taken for it");
+  start(from);
+  await until("its machine is ended", () => !existsSync(`${from.home}/machines/${id}`), 60_000);
+});
+
+await step("a server that is stopped has a minute to be back with its sandboxes", async () => {
+  await ready(n1);
+  const id = await newSandbox(n1);
+  const at = await until("its node", () => nodeOf(id, n1));
+  const via = others(at)[0];
+  const stop = async () => {
+    const gone = new Promise((ok) => at.process.once("exit", ok));
+    at.process.kill("SIGTERM");
+    await gone;
+    at.process = null;
+    await until(
+      "it is told as stopping",
+      async () => (await memberOf(via, at)).status === "shutting_down",
+      5_000,
+    );
+  };
+  await stop();
+  await pause(10_000);
+  const kept = await call(via, "GET", `/sandboxes/${id}`);
+  assert(kept.status !== 404, `it was given up at once: ${kept.status} ${kept.text}`);
+  start(at);
+  await ready(via);
+  assert((await stateOf(via, id)) === "running", "it does not run");
+  await stop();
+  const since = Date.now();
+  await until(
+    "it is given up",
+    async () => (await call(via, "GET", `/sandboxes/${id}`)).status === 404,
+    100_000,
+  );
+  assert(Date.now() - since > 50_000, `given up after ${Date.now() - since} ms`);
+  start(at);
+  await until("its machine is ended", () => !existsSync(`${at.home}/machines/${id}`));
+});
+
+await step("a sandbox that is about to end stays on a node that is drained", async () => {
+  await ready(n1);
+  const short = await newSandbox(n1, { timeout: 55 });
+  const at = await until("its node", () => nodeOf(short, n1));
+  await call(n1, "POST", `/nodes/${at.name}`, admin, { status: "draining" });
+  await pause(8_000);
+  assert((await nodeOf(short, n1)) === at, "it was moved");
+  await call(n1, "POST", `/nodes/${at.name}`, admin, { status: "ready" });
+  await call(n1, "DELETE", `/sandboxes/${short}`);
+});
+
+await step("an image comes from another that has it when the first is gone", async () => {
+  await ready(n1);
+  for (const one of [n1, n2])
+    cpSync(`${n1.home}/images/base`, `${one.home}/images/twice`, { recursive: true });
+  await pause(3_000);
+  for (const one of [n1, n2, n4])
+    await call(n3, "POST", `/nodes/${one.name}`, admin, { status: "draining" });
+  vanish(n1);
+  const made = await create(n3, { templateID: "twice" });
+  assert(made.status === 201, made.text);
+  const log = readFileSync(`${n3.home}/log.jsonl`, "utf8");
+  assert(log.includes("image twice from n1"), "the first was not tried");
+  await call(n3, "DELETE", `/sandboxes/${made.json.sandboxID}`);
+  start(n1);
+  for (const one of [n1, n2, n4])
+    await until("ready again", async () => {
+      await call(n3, "POST", `/nodes/${one.name}`, admin, { status: "ready" });
+      return true;
+    });
+});
+
+await step("a build whose server is gone has failed", async () => {
+  await ready(n1);
+  for (const one of [n1, n2, n4])
+    await call(n1, "POST", `/nodes/${one.name}`, admin, { status: "draining" });
+  const made = await call(n1, "POST", "/v3/templates", user, { name: "lost" });
+  const at = `/templates/lost/builds/${made.json.buildID}`;
+  const started = await call(n1, "POST", `/v2${at}`, user, {
+    fromImage: "base",
+    steps: [{ type: "RUN", args: ["sleep 90"] }],
+  });
+  assert(started.status === 202, started.text);
+  await until("it runs on n3", () => existsSync(`${n3.home}/builds/${made.json.buildID}/context`));
+  vanish(n3);
+  const over = await until(
+    "it is told to have failed",
+    async () => {
+      const got = (await call(n1, "GET", `${at}/status`)).json;
+      return got?.status === "error" && got;
+    },
+    60_000,
+  );
+  assert(over.reason.message.includes("is gone"), JSON.stringify(over));
+  start(n3);
+  for (const one of [n1, n2, n4])
+    await call(n1, "POST", `/nodes/${one.name}`, admin, { status: "ready" });
+});
+
+await step("a member that is long gone is no longer told of", async () => {
+  await ready(n1);
+  kill(n2);
+  n2.env = { MICROVM_CLUSTER_FORGET_S: "8" };
+  start(n2);
+  await ready(n1);
+  kill(n4);
+  await until("n2 forgets it", async () => !(await memberOf(n2, n4)), 30_000);
+  assert((await memberOf(n1, n4)).status === "dead", "n1 does not keep it for its hour");
+  delete n2.env;
+  start(n4);
+  await until("it is heard of again", () => memberOf(n2, n4));
+  kill(n2);
+  start(n2);
+  await ready(n1);
+});
+
+await step(
+  "a server told of others waits for them, and one told of no address finds its own",
+  async () => {
+    // A network of the host's own: the test machine has a link-local one alone.
+    execFileSync("ip", ["link", "add", "lan0", "type", "dummy"]);
+    execFileSync("ip", ["addr", "add", "10.77.0.1/24", "dev", "lan0"]);
+    execFileSync("ip", ["link", "set", "lan0", "up"]);
+    writeFileSync(`${root}/n1/secret2`, randomBytes(24).toString("hex"), { mode: 0o600 });
+    const [first, late] = [node(7, [], "n1/secret2"), node(8, [], "n1/secret2")];
+    Object.assign(first, { listen: "0.0.0.0", advertise: "", join: "", expect: 1 });
+    Object.assign(late, { join: `127.0.0.1:${first.udp}`, expect: 1 });
+    const token = () => ({ "X-Admin-Token": keyOf("../n8/admin-key") });
+    start(late);
+    await until("it answers", async () => (await call(late, "GET", "/health")).status < 500);
+    await pause(5_000);
+    const alone = (await call(late, "GET", "/nodes", token())).json;
+    assert(alone.length === 1 && !alone[0].leader, "it started a cluster of its own");
+    start(first);
+    const both = await until("one cluster", async () => {
+      const all = (await call(late, "GET", "/nodes", token())).json;
+      return all.length === 2 && all.some((m) => m.leader) && all;
+    });
+    assert(both[0].clusterID === both[1].clusterID, JSON.stringify(both));
+    const own = Object.values(networkInterfaces())
+      .flat()
+      .filter((a) => a.family === "IPv4" && !a.internal)
+      .map((a) => `${a.address}:${first.udp}`);
+    const told = both.find((m) => m.nodeID === "n7").addresses;
+    assert(
+      told.some((a) => own.includes(a)) && !told.some((a) => a.startsWith("127.")),
+      `${told} of ${own}`,
+    );
+    for (const one of [first, late]) {
+      kill(one);
+      nodes.delete(one.name);
+    }
+  },
+);
 
 await step("after all have stopped, the store and the cluster are read from disk", async () => {
   const id = (await members(n1))[0].clusterID;
