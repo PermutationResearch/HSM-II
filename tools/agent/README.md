@@ -517,6 +517,13 @@ The tools have the settings of omp, under its names, such as
   with no tools: `model` is `smol`, `default` or `slow`; with a JSON `schema`
   the answer comes as data. `judge(state, questions)` answers questions by id
   of type `bool`, `choice` or `score` with `models.judge`, or the chat's model.
+- `judge_batch(states, questions)`, `judgeBatch` in JavaScript, judges many
+  states: `drain` (with `timeout`), `status`, `results`, `failed`, `cancel`,
+  `close` and `attach`. They are judged one after another, and a batch ends
+  with its kernel.
+- A cell still running after 60 seconds, with a `timeout` above that or none,
+  goes on as its job: `wait`, or `job` with `wait`, gets its result, and the
+  tools it calls are answered then.
 - `shellCommandPrefix` (yours only): put before each command of the model as it
   runs, such as `time`; approval sees the command without it.
 - `lsp.projectConfig` (on): the project's own `lsp.json`, those of its

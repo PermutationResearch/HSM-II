@@ -1412,3 +1412,44 @@ print(judge('the sky is blue', {'q': {'type': 'bool', 'instructions': 'is it blu
     ["Be terse.", "capital of France?"],
   );
 });
+
+test("judge_batch drains many states and keeps what failed", async (t) => {
+  const py = `b = await judge_batch({'a': 'one', 'b': 'two'}, {'q': {'type': 'bool', 'instructions': 'x?'}}, retries=0)
+for key, item in await b.drain(): print(key, item.answers['q']['bool'] if item.answers else 'failed')
+print(b.status()['done'], sorted(b.failed()), judge_batch.attach(b.id) is b)`;
+  const js = `const b = await judgeBatch(['one', 'two'], { q: { type: 'bool', instructions: 'x?' } });
+await b.drain(); b.results()['1'].q.bool + ' ' + b.status().total`;
+  const l = await lab(t, [
+    { calls: [["eval", { language: "py", code: py }]] },
+    { say: '{"q":{"bool":0.9}}' },
+    { say: "no idea" },
+    { calls: [["eval", { language: "js", code: js }]] },
+    { say: '{"q":{"bool":0.1}}' },
+    { say: '{"q":{"bool":0.2}}' },
+    { say: "done" },
+  ]);
+  await l.pipe("go\n");
+  const said = answers(l);
+  assert.match(said[0], /a 0\.9\nb failed\n1 \['b'\] True/);
+  assert.match(said[1], /0\.2 2/);
+});
+
+test("a cell still running after 60 s goes on as a job, which wait follows", async (t) => {
+  const code = `import time
+x = 5
+time.sleep(62)
+print((await tool.read({'path': 'greet.txt'}))[-6:].strip(), x)`;
+  const l = await lab(t, [
+    { calls: [["eval", { language: "py", code, timeout: 0 }]] },
+    { calls: [["eval", { language: "py", code: "x" }]] },
+    { calls: [["wait", {}]] },
+    { calls: [["eval", { language: "py", code: "x + 1" }]] },
+    { say: "done" },
+  ]);
+  await l.pipe("go\n");
+  const said = answers(l);
+  assert.match(said[0], /still running after 60 seconds, as job cells-python/);
+  assert.match(said[1], /still running: `wait` for it first/);
+  assert.match(said[2], / 5$/);
+  assert.equal(said[3], "6");
+});

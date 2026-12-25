@@ -140,7 +140,7 @@ pub fn Shop.tool_learn(s: Shop, input: str) -> str needs { Machine } fails { Fai
 
 /// The arguments of `wait`, which has none; `wait.idleTimeout` says how long it
 /// may block.
-priv fn Shop.tool_wait_limit(s: Shop, desk: str) -> u64 needs { Machine } {
+pub fn Shop.tool_wait_limit(s: Shop, desk: str) -> u64 needs { Machine } {
     let set = std.text.trim(knob_word(s.root, "wait", "idleTimeout", "ladder"))
     if set == "none" { return 86_400_000 }
     if set != "ladder" {
