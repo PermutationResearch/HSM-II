@@ -42,7 +42,6 @@ idle() { sudo docker run -d --name box --ulimit nofile=1024:524288 "try-$1" slee
 
 try_base() {
   idle base
-  said "the user may become root" root 'sudo whoami'
   said "it starts as user, at home" "user /home/user" 'echo "$(whoami) $PWD"'
   said "what e2bdev/base has" Python 'python3 --version && node --version && git --version && curl --version'
 }
@@ -133,11 +132,16 @@ PY'
   done
 }
 
+# Every known template's user becomes root without a password.
+sudo_works() {
+  said "its user runs sudo" root '[ "$(id -u)" != 0 ] || exec su user -c "sudo -n whoami"; sudo -n whoami'
+}
+
 failed=0
 for name; do
   echo "== $name"
   # Each in its own shell, so that a failure stops that one only.
-  if (bad=0; build "$name" && { "try_${name//-/_}"; [ "$bad" = 0 ]; }); then echo "template $name: passed"; else
+  if (bad=0; build "$name" && { "try_${name//-/_}"; sudo_works; [ "$bad" = 0 ]; }); then echo "template $name: passed"; else
     echo "template $name: FAIL"
     failed=1
   fi

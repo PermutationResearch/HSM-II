@@ -332,6 +332,13 @@ pub fn snapshot(name: str, as_name: str, me: str) needs { Stay } fails { Refused
     made = true
 }
 
+/// Moves a snapshot to a name that is free.
+pub fn move_snapshot(from: str, to: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    claim_own("snapshot", to)?
+    std.sys.Fs.rename(named(snapshots(), from)?, named(snapshots(), to)?)?
+    drop_own("snapshot", from)?
+}
+
 /// A snapshot under a name that may be in use: the old one stays until the new
 /// one is whole.
 pub fn snapshot_over(name: str, as_name: str, me: str) needs { Stay } fails { Refused, std.sys.IoError } {

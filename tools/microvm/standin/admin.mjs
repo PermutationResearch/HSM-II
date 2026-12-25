@@ -1571,6 +1571,22 @@ await step(
       user,
       rules({ "a.test": [{ transform: { headers } }] }),
     );
+    // Each of the other sizes, one over.
+    const set = (headers) => rules({ "a.test": [{ transform: { headers } }] });
+    for (const [said, body] of [
+      ["network rule domain must be 1..=128 characters", rules({ ["d".repeat(129)]: [] })],
+      ['invalid header name "' + "n".repeat(65) + '"', set({ ["n".repeat(65)]: "v" })],
+      ["header x-long value exceeds 2048 characters", set({ "x-long": "v".repeat(2049) })],
+      [
+        "httpsPorts may list at most 128 ports",
+        {
+          templateID: "base",
+          network: { httpsPorts: Array.from({ length: 129 }, (_, i) => i + 1) },
+        },
+      ],
+    ]) {
+      await no(400, said, "POST", "/sandboxes", user, body);
+    }
     // A repeat gets the first answer, also once that sandbox has ended.
     const key = { ...user, "Idempotency-Key": "again1" };
     const first = await api("POST", "/v2/sandboxes", key, { templateID: "base" });
@@ -1996,6 +2012,18 @@ await step("two builds at once, their log, and cancelling", async () => {
     [ended.status, ended.reason.message],
     ["error", "The build was cancelled by an administrator."],
   );
+});
+await step("a message of a build's log is cut at 16 KiB, between characters", async () => {
+  // Three bytes each: 16 KiB ends in the middle of one.
+  const at = await build("long-winded", [
+    { type: "RUN", args: ["printf '%.0s\u20ac' $(seq 9000); echo"] },
+  ]);
+  assert.equal((await ends(at)).status, "ready");
+  const { json } = await api("GET", `${at}/logs`);
+  const long = json.logs.map((l) => l.message).find((m) => m.startsWith("\u20ac"));
+  assert.equal(Buffer.byteLength(long), 16_383);
+  assert.doesNotMatch(long, /\ufffd/);
+  await api("DELETE", "/templates/long-winded");
 });
 await step(
   "a build goes on with its parent's commands, and an old SDK builds as root",
@@ -3001,6 +3029,63 @@ await step("the places of mounts are checked as vibemon checks them", async () =
     { vmonS3Mounts: Array.from({ length: 9 }, (_, i) => bucket(`/b${i}`)) },
     "at most 8 vmonS3Mounts are supported",
   );
+});
+await step("a name in use gets one more snapshot, and the earlier tags keep theirs", async () => {
+  // The stand-in has no memory to keep: what each snapshot holds is told by the
+  // network rules that were the machine's when it was taken.
+  const from = await Sandbox.create("base", {
+    timeoutMs: 120_000,
+    network: { denyOut: ["10.0.0.0/24"] },
+  });
+  const words = ["one", "two", "three", "four", "five"];
+  const take = async (word, name) => {
+    const denyOut = [`10.0.${words.indexOf(word) + 1}.0/24`];
+    const at = `/sandboxes/${from.sandboxId}`;
+    assert.equal((await api("PUT", `${at}/network`, user, { denyOut })).status, 204);
+    const r = await api("POST", `${at}/snapshots`, user, { name });
+    assert.equal(r.status, 201, r.text);
+    return r.json.snapshotID;
+  };
+  const held = async (template) => {
+    const made = await Sandbox.create(template, { timeoutMs: 60_000 });
+    const { network } = await made.getInfo();
+    await made.kill();
+    return words[Number(network.denyOut[0].split(".")[2]) - 1];
+  };
+  // No default one yet: the name alone is the newest.
+  await take("one", "twice:v1");
+  await take("two", "twice:v2");
+  assert.equal(await held("twice"), "two");
+  // With one, another tag leaves the name to it.
+  assert.equal(await take("three", "twice"), `local/twice:default`);
+  await take("four", "twice:v4");
+  for (const [template, words] of [
+    ["twice:v1", "one"],
+    ["twice:v2", "two"],
+    ["twice", "three"],
+    ["twice:v4", "four"],
+  ]) {
+    assert.equal(await held(template), words, template);
+  }
+  // Under the default tag again, the other tags still have theirs.
+  await take("five", "twice");
+  assert.equal(await held("twice"), "five");
+  assert.equal(await held("twice:v4"), "four");
+  // One entry, with every name, known by the newest.
+  const { json } = await api("GET", "/snapshots?limit=100", user);
+  const listed = json.filter(
+    (s) => s.snapshotID.includes("twice") || s.snapshotID.includes("snap-was"),
+  );
+  assert.equal(listed.length, 1, JSON.stringify(listed));
+  assert.equal(listed[0].snapshotID, `local/twice:default`);
+  assert.deepEqual(
+    listed[0].names.toSorted(),
+    ["default", "v1", "v2", "v4"].map((tag) => `local/twice:${tag}`),
+  );
+  await from.kill();
+  // And all of them go with the template.
+  assert.equal((await api("DELETE", "/templates/twice", user)).status, 204);
+  execSync(`sudo sh -c '! ls ${process.env.MICROVM_HOME}/snapshots | grep -q snap-was'`);
 });
 await step("a snapshot of the disk alone is an image", async () => {
   const from = await Sandbox.create("base", { timeoutMs: 60_000 });

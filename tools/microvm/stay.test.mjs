@@ -4,12 +4,16 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import {
   appendFileSync,
   chmodSync,
+  constants,
   cpSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   readlinkSync,
+  realpathSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -103,6 +107,20 @@ test("a paused machine uses no memory and goes on where it was, with the time of
   b.ok("pause", "one");
   b.ok("resume", "one");
   assert.equal(b.list()[0].state, "running");
+  // Twice from the same memory: the second time has other random numbers.
+  b.ok("pause", "one");
+  const saved = join(b.env.MICROVM_HOME, "machines", "one");
+  cpSync(saved, `${saved}.kept`, {
+    recursive: true,
+    preserveTimestamps: true,
+    mode: constants.COPYFILE_FICLONE,
+    filter: (path) => !lstatSync(path).isSocket(),
+  });
+  const first = b.probe("one", "random");
+  b.ok("pause", "one");
+  rmSync(saved, { recursive: true });
+  renameSync(`${saved}.kept`, saved);
+  assert.notEqual(b.probe("one", "random"), first);
 });
 
 test("copies of a snapshot start with its programs and files, and go their own way", (t) => {
@@ -368,6 +386,32 @@ test("the process that runs a machine is held by the Mac's sandbox", (t) => {
   const [pid] = execFileSync("/usr/bin/pgrep", ["-f", "hold jailed$"]).toString().split("\n");
   const held = "import ctypes,sys;print(ctypes.CDLL(None).sandbox_check(int(sys.argv[1]),None,0))";
   assert.equal(execFileSync("/usr/bin/python3", ["-c", held, pid]).toString().trim(), "1");
+  // What it may not do, and what keeping this machine takes: 1 is refused.
+  const asks = `import ctypes, sys
+lib = ctypes.CDLL(None)
+lib.sandbox_check.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
+for ask in sys.argv[2:]:
+    op, path = ask.split("=", 1)
+    print(lib.sandbox_check(int(sys.argv[1]), op.encode(), 1, ctypes.c_char_p(path.encode())))`;
+  const answers = (op, paths) =>
+    execFileSync("/usr/bin/python3", ["-c", asks, pid, ...paths.map((path) => `${op}=${path}`)])
+      .toString()
+      .trim()
+      .split("\n");
+  const mine = realpathSync(homedir());
+  const outside = [join(mine, "mv-not-kept"), join(mine, "Documents/mv-not-kept"), "/usr/local/mv"];
+  assert.deepEqual(answers("file-write-create", outside), ["1", "1", "1"]);
+  const secrets = [".ssh/id_ed25519", ".aws/credentials", ".gnupg/x", ".docker/config.json"]
+    .concat([".config/gh/hosts.yml", "Library/Keychains/login.keychain-db", ".netrc"])
+    .concat([".git-credentials"])
+    .map((name) => join(mine, name));
+  assert.deepEqual(
+    answers("file-read-data", secrets),
+    secrets.map(() => "1"),
+  );
+  const kept = join(realpathSync(b.env.MICROVM_HOME), "x");
+  assert.deepEqual(answers("file-write-create", [kept, "/private/tmp/mv-x"]), ["0", "0"]);
+  assert.deepEqual(answers("file-read-data", ["/usr/bin/true"]), ["0"]);
   // It still does all that keeping a machine takes.
   b.probe("jailed", "write", "/work/new");
   b.ok("snapshot", "jailed", "kept");
