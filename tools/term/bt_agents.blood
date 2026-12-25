@@ -92,6 +92,13 @@ priv const BT_LOGIN: str = r##"case ${SHELL##*/} in zsh|bash) HSM_LOGIN_SHELL=$S
 export HSM_LOGIN_SHELL
 exec "$HSM_LOGIN_SHELL" -l -i -c "$0" "$@""##
 
+/// The command alone, so its end is the pane's end, as Tern's `new` has it.
+priv fn bt_command_once(words: [str]) -> str {
+    let line: str = "/bin/sh -c ${desk.quoted(BT_LOGIN)} ${desk.quoted("\"$$0\" \"$$@\"")}"
+    for w in words { line.push(" "); line.push(desk.quoted(w)) }
+    line
+}
+
 /// A login and interactive shell starts it, so that it has the PATH and the
 /// variables a prompt would have.
 priv fn bt_login_line(words: [str]) -> str {
@@ -198,7 +205,9 @@ priv fn bt_send_selection(mut app: BtApp, win_id: u64, mux: view BtMux, now_ns: 
 }
 
 priv fn bt_note_notice(mut app: BtApp, wi: u64, pane: PaneId, news: keep.News, now_ns: u64) {
-    for (title, body) in news.notes { bt_add_notice(mut app, wi, pane, "note", if title.is_empty() { body.clone() } else { "$title: $body" }, now_ns) }
+    for notes in [news.notes.view_of(), news.listed.view_of()] {
+        for (title, body) in notes { bt_add_notice(mut app, wi, pane, "note", if title.is_empty() { body.clone() } else { "$title: $body" }, now_ns) }
+    }
     if news.calls is .Some(r) { bt_add_notice(mut app, wi, pane, keep.mood_word(r.mood), r.said.clone(), now_ns) }
 }
 

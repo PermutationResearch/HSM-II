@@ -885,6 +885,14 @@ test(
     await shows(m, back, "parked-42");
     assert.equal(m.ok("parked"), "");
     assert.match(m.ctl("unpark", kept).stderr, /nothing is parked/);
+
+    // A parked pane can be ended without being brought back.
+    m.ok("park", back);
+    assert.match(m.ok("parked"), new RegExp(`^${kept}  `));
+    m.ok("close-parked", kept);
+    assert.equal(m.ok("parked"), "");
+    await until(() => !m.kept().some((k) => k.name === kept), "its program to end");
+    assert.match(m.ctl("close-parked", kept).stderr, /nothing is parked/);
   },
 );
 
@@ -904,6 +912,191 @@ test(
     mkdirSync(path.join(m.root, "a folder"));
     m.ok("cd", "~/a folder", two);
     await run(m, two, "pwd", `${path.join(m.root, "a folder")}\n`);
+  },
+);
+
+// Tern's own words for the command line: blocks by name, windows, JSON.
+test(
+  "a block is named by id, focus, title or program, and answers in JSON",
+  { skip },
+  async (t) => {
+    const m = machine(t);
+    await m.start();
+    await run(m, "1.1", "printf '\\033]2;mytitle\\007'; echo set", "\nset");
+    const two = m.ok("split", "@focused", "down", "--", "sleep", "641");
+    const focused = () => m.panes().find((p) => p.focused);
+    const at = () => `${focused().window}.${focused().pane}`;
+    await until(() => m.pane("1.1").title === "mytitle", "the title");
+    m.ok("focus", "mytitle");
+    assert.equal(at(), "1.1");
+    await until(() => m.ctl("focus", "sleep").status === 0, "the program by its name");
+    assert.equal(at(), two);
+    m.ok("focus", "main/1.1");
+    assert.equal(at(), "1.1");
+    assert.match(m.ctl("focus", "nothing-here").stderr, /there is no pane nothing-here/);
+    assert.deepEqual(JSON.parse(m.ok("focus", two, "--json")), { ok: true, pane: two, text: "" });
+    const who = spawnSync(BTERM, ["ctl", "whoami", "--json"], {
+      env: { ...m.env, KEEP_NAME: m.pane(two).kept },
+      encoding: "utf8",
+    });
+    assert.equal(JSON.parse(who.stdout).kept, m.pane(two).kept, who.stderr);
+    m.ok("focus", "1.1", "--window", "");
+    m.ok("focus", "1.1", "--window", "1");
+    assert.match(m.ctl("focus", "1.1", "--window", "9").stderr, /there is no window 9/);
+    m.ok("rename", "@focused", "work");
+    assert.equal(m.pane("1.1").tab_name, "work");
+    m.ok("close", two);
+    assert.equal(m.panes().length, 1);
+  },
+);
+
+test("a pane is captured, and sent keys, text, a paste and the mouse", { skip }, async (t) => {
+  const m = machine(t);
+  await m.start();
+  await run(
+    m,
+    "1.1",
+    "printf 'far-up\\n'; seq 1 90; printf '\\033[31mred-%s\\033[0m\\n' word",
+    "red-word",
+  );
+  const plain = m.ok("capture", "1.1");
+  assert.match(plain, /\nred-word\n/);
+  assert.doesNotMatch(plain, /far-up\n/);
+  assert.match(m.ok("capture", "1.1", "--scrollback"), /far-up\n1\n2\n/);
+  assert.match(m.ok("capture", "1.1", "--ansi"), /\x1b\[[0-9;]*31[0-9;]*mred-word/);
+  assert.match(
+    m.ok("capture", "1.1", "--html"),
+    /<div class="vt-screen"[\s\S]*<span style="[^"]*">red-word/,
+  );
+
+  m.ok("send", "1.1", "text", "echo typ''ed");
+  m.ok("send", "1.1", "keys", "enter");
+  await shows(m, "1.1", "\ntyped");
+  m.ok("send", "1.1", "paste", "echo past''ed");
+  m.ok("send", "1.1", "keys", "enter");
+  await shows(m, "1.1", "\npasted");
+  m.ok("run", "1.1", "echo", "r''an-this");
+  await shows(m, "1.1", "\nran-this");
+  m.ok("run", "1.1", "sleep 100");
+  await until(() => /sleep 100/.test(m.ok("process", "1.1")), "the sleep");
+  m.ok("send", "1.1", "keys", "ctrl+c");
+  await until(() => !/sleep 100/.test(m.ok("process", "1.1")), "the sleep to be interrupted");
+
+  assert.match(
+    m.ctl("send", "1.1", "mouse", "press", "3", "4").stderr,
+    /does not ask for the mouse/,
+  );
+  m.ok("run", "1.1", "printf '\\033[?1000h\\033[?1006h'; cat -v");
+  await until(() => /cat -v/.test(m.ok("process", "1.1")), "cat");
+  m.ok("send", "1.1", "mouse", "press", "3", "4", "--button", "right");
+  m.ok("send", "1.1", "keys", "enter");
+  await shows(m, "1.1", "^[[<2;4;5M");
+});
+
+test("sessions, tabs and splits are launched, and waited for", { skip }, async (t) => {
+  const m = machine(t);
+  // Without one, zsh on a new machine stops to ask how to write it.
+  writeFileSync(path.join(m.root, ".zshrc"), "");
+  await m.start();
+  await shows(m, "1.1", "$");
+  const script = (line) => ["--", "sh", "-c", line];
+  const failing = m.ok("new", "tab", "--cwd", "/usr", ...script("sleep 1; exit 3"));
+  assert.equal(m.pane(failing).cwd, "/usr");
+  assert.equal(m.ctl("wait", failing).status, 3);
+  const long = m.ok("new", "tab", ...script("sleep 60"));
+  assert.equal(m.ctl("wait", long, "--timeout", "1").status, 124);
+  assert.equal(m.ctl("wait", long, "--until", "idle=300", "--timeout", "20").status, 0);
+  const good = m.ok("new", "tab", "--keep-open", ...script("sleep 1"));
+  assert.equal(m.ctl("wait", good).status, 0);
+  assert.ok(m.pane(good), "a pane kept open");
+  // The marks a shell leaves round a command: it runs, then the prompt is back.
+  const marked = m.ok(
+    "new",
+    "tab",
+    ...script(
+      "printf '\\033]133;A\\007> \\033]133;B\\007\\033]133;C\\007'; sleep 2; printf '\\033]133;D;0\\007'; sleep 60",
+    ),
+  );
+  const began = Date.now();
+  assert.equal(m.ctl("wait", marked, "--until", "prompt", "--timeout", "20").status, 0);
+  assert.ok(Date.now() - began > 1000, "not before the command ended");
+
+  const made = m.ok("new", "session", "side", "--cwd", "/usr", ...script("sleep 60"));
+  assert.equal(m.pane(made).session, "side");
+  assert.equal(m.pane(made).cwd, "/usr");
+  assert.equal(m.panes().filter((p) => p.session === "side").length, 1);
+  m.ok("split", made, "right", "--end-on-success", "--", "true");
+  await until(() => !m.ok("session", "list").includes("side"), "the session to end");
+  m.ok("new", "session", "other");
+  m.ok("session", "switch", "main");
+  m.ok("kill", "session", "other");
+  assert.doesNotMatch(m.ok("session", "list"), /other/);
+});
+
+test("events are JSON lines of the kinds asked for", { skip }, async (t) => {
+  const m = machine(t);
+  await m.start();
+  const events = spawn(BTERM, ["ctl", "events", "--filter", "opened,closed"], {
+    env: m.env,
+    cwd: m.root,
+  });
+  let said = "";
+  events.stdout.on("data", (d) => (said += d));
+  t.after(() => events.kill());
+  await new Promise((done) => setTimeout(done, 800));
+  const two = m.ok("split", "right");
+  await until(() => said.includes("opened"), "the pane opening");
+  m.ok("close", two);
+  await until(() => said.includes("closed"), "the pane closing");
+  const lines = said
+    .trim()
+    .split("\n")
+    .map((l) => JSON.parse(l));
+  assert.deepEqual(
+    lines.map((l) => [l.event, l.pane]),
+    [
+      ["opened", two],
+      ["closed", two],
+    ],
+  );
+});
+
+test(
+  "open takes a column, several files and a preview, and tells a thrown-away edit",
+  { skip },
+  async (t) => {
+    const m = machine(t);
+    const seen = path.join(m.root, "seen");
+    const editor = path.join(m.root, "vim");
+    // Stands in for vim: what it was asked, then as long as the file is named `bad`.
+    writeFileSync(
+      editor,
+      `#!/bin/sh\nprintf '%s|' "$@" >> ${seen}\nfor last; do :; done\ncase "$last" in *bad*) sleep 1; exit 1 ;; *now*) sleep 1; exit 0 ;; esac\nsleep 60\n`,
+      { mode: 0o755 },
+    );
+    writeFileSync(path.join(m.root, ".zshenv"), `export EDITOR="${editor}"\nunset VISUAL\n`);
+    for (const f of ["a.txt", "b.txt", "c.txt", "bad.txt", "now.txt"])
+      writeFileSync(path.join(m.root, f), "one\ntwo\n");
+    await m.start();
+    await shows(m, "1.1", "$");
+    const a = m.ok("open", "a.txt:2:3");
+    await until(() => existsSync(seen), "the editor");
+    assert.match(readFileSync(seen, "utf8"), /^\+call cursor\(2,3\)\|[^|]*a\.txt\|/);
+    assert.equal(m.ok("open", "a.txt"), a, "a file already open is shown");
+    assert.notEqual(m.ok("open", "--tab", "a.txt"), a);
+    assert.equal(m.ok("open", "b.txt", "c.txt").split("\n").length, 2);
+    m.ok("focus", "1.1");
+    m.ok("select-tab", "1");
+    const count = m.panes().length;
+    const first = m.ok("open", "--preview", "b.txt");
+    assert.equal(m.panes().length, count + 1);
+    assert.ok(m.pane("1.1").focused, "the keyboard stays");
+    const next = m.ok("open", "--preview", "c.txt");
+    assert.equal(m.panes().length, count + 1);
+    assert.equal(m.pane(first), undefined);
+    assert.ok(m.pane(next));
+    assert.equal(m.ctl("open", "--wait", "now.txt").status, 0);
+    assert.equal(m.ctl("open", "--wait", "bad.txt").status, 1);
   },
 );
 
@@ -1071,12 +1264,13 @@ test("a program's notes are kept with what it asked", { skip }, async (t) => {
   await run(
     m,
     "1.1",
-    "printf '\\033]9;4;1;50\\007\\033]9;build done\\007\\033]777;notify;Tests;all pass\\007'",
+    "printf '\\033]9;4;1;50\\007\\033]9;build done\\007\\033]777;notify;Tests;all pass\\007\\033]99;i=1:d=0;Deploy\\007\\033]99;i=1:p=body;went out\\007'",
     "$",
   );
   await until(() => m.ok("notices").includes("Tests: all pass"), "the notes");
   const said = m.ok("notices");
   assert.match(said, /build done/);
+  assert.match(said, /Deploy: went out/);
   assert.doesNotMatch(said, /4;1;50/);
 });
 
@@ -2211,6 +2405,20 @@ test("a video plays in a web pane beside the terminal", onLinux, async (t) => {
   );
 });
 
+// `ctl browser` is what an agent calls: its pages never start with the person's sign-ins.
+test("a page opened by `ctl browser` keeps its data in the agents' store", onLinux, async (t) => {
+  const m = machine(t);
+  const view = webView(m);
+  await m.start();
+  const one = m.ok("browser", "open", "example.com");
+  assert.match(view.told(), /\tprofile\tagents\n/);
+  assert.doesNotMatch(view.told(), /\tprofile\t\n/);
+  assert.match(m.ok("browser", "ls"), /  agents  /);
+  const two = m.ok("browser", "open", "example.org", "--profile", "mine", "--down");
+  assert.notEqual(two, one);
+  assert.match(view.told(), /\tprofile\tmine\n/);
+});
+
 test("browser panes have tabs, profiles and permissions", onLinux, async (t) => {
   const m = machine(t);
   const view = webView(m);
@@ -2297,6 +2505,13 @@ test("a program reads, acts on, captures and picks in a page", onLinux, async (t
   writeFileSync(path.join(m.root, "ext/manifest.json"), "{}");
   assert.equal(m.ok("browser", "extension", "ext"), "loaded");
   assert.match(view.told(), /\text\t\d+\t/);
+  writeFileSync(path.join(m.root, "more.zip"), "stand-in archive");
+  assert.equal(m.ok("browser", "extension", "add", "more.zip"), "loaded");
+  assert.match(m.ok("browser", "extension", "list"), /ext\n.*more\.zip$/);
+  assert.equal(m.ok("browser", "extension", "remove", "ext"), "removed");
+  assert.match(view.told(), /\tunext\t\d+\t/);
+  assert.match(m.ok("browser", "extension"), /^[^\n]*more\.zip$/);
+  assert.match(m.ctl("browser", "extension", "remove", "ext").stderr, /was not added/);
 });
 
 test("a canvas pane writes what is drawn to its file", onLinux, async (t) => {
@@ -3013,47 +3228,43 @@ const TWO_FRAMES = Buffer.from(
   "hex",
 );
 
-test(
-  "a video lies behind the panes, without sound, and stops while unseen",
-  { skip },
-  async (t) => {
-    const m = machine(t);
-    const hidden = path.join(m.root, "hidden");
-    m.env.BTERM_HIDDEN = hidden;
-    await m.start();
-    const video = path.join(m.root, "moving.mp4");
-    execFileSync(
-      "ffmpeg",
-      [
-        "-v",
-        "error",
-        "-f",
-        "lavfi",
-        "-i",
-        "testsrc=size=64x48:rate=8:duration=2",
-        "-pix_fmt",
-        "yuv420p",
-        video,
-      ],
-      { timeout: 20_000 },
-    );
-    m.ok("set", "background_image", video);
-    const shown = () => Number(/video (\d+)/.exec(m.ok("backdrop"))?.[1] ?? 0);
-    await until(() => shown() > 3, "the video moves");
-    const playing = () =>
-      spawnSync("pgrep", ["-f", `ffmpeg.*${video}`], { encoding: "utf8" }).stdout;
-    assert.ok(playing(), "ffmpeg plays it");
-    writeFileSync(hidden, "");
-    await until(() => m.ok("backdrop").includes("paused"), "stopped while unseen");
-    const still = shown();
-    await sleep(1200);
-    assert.equal(shown(), still);
-    rmSync(hidden);
-    await until(() => shown() > still + 2, "and plays again");
-    m.ok("set", "background_image", "");
-    await until(() => !playing(), "nothing keeps running once it is gone");
-  },
-);
+// The stand-in hides the windows; a Mac asks its own window server.
+test("a video lies behind the panes, without sound, and stops while unseen", onLinux, async (t) => {
+  const m = machine(t);
+  const hidden = path.join(m.root, "hidden");
+  m.env.BTERM_HIDDEN = hidden;
+  await m.start();
+  const video = path.join(m.root, "moving.mp4");
+  execFileSync(
+    "ffmpeg",
+    [
+      "-v",
+      "error",
+      "-f",
+      "lavfi",
+      "-i",
+      "testsrc=size=64x48:rate=8:duration=2",
+      "-pix_fmt",
+      "yuv420p",
+      video,
+    ],
+    { timeout: 20_000 },
+  );
+  m.ok("set", "background_image", video);
+  const shown = () => Number(/video (\d+)/.exec(m.ok("backdrop"))?.[1] ?? 0);
+  await until(() => shown() > 3, "the video moves");
+  const playing = () => spawnSync("pgrep", ["-f", `ffmpeg.*${video}`], { encoding: "utf8" }).stdout;
+  assert.ok(playing(), "ffmpeg plays it");
+  writeFileSync(hidden, "");
+  await until(() => m.ok("backdrop").includes("paused"), "stopped while unseen");
+  const still = shown();
+  await sleep(1200);
+  assert.equal(shown(), still);
+  rmSync(hidden);
+  await until(() => shown() > still + 2, "and plays again");
+  m.ok("set", "background_image", "");
+  await until(() => !playing(), "nothing keeps running once it is gone");
+});
 
 test("a picture, a folder in turn or a GIF lies behind the panes", { skip }, async (t) => {
   const m = machine(t);

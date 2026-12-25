@@ -40,6 +40,8 @@ pub struct Talk {
     priv fold_work: bool = false
     /// Thoughts are shown in full as they come.
     priv full_thoughts: bool = false
+    /// The agent answers `/changelog` itself.
+    priv own_changelog: bool = false
 }
 
 /// The agents that are known by name; ~/.config/look/agents adds and replaces.
@@ -140,6 +142,10 @@ priv fn Talk.update(mut t: Talk, u: view std.json.Value) needs { std.sys.Clock }
     let diffs: Vec<Diff> = []
     if u.get_view("content") is .Some(c) { content_of(c, mut text, mut diffs) }
     match kind {
+        "available_commands_update" => if u.get_view("availableCommands") is .Some(all) {
+            t.own_changelog = false
+            for i in 0..all.len() { if all.at_view(i) is .Some(c) && text_in(c, "name") == "changelog" { t.own_changelog = true } }
+        },
         "agent_message_chunk" => t.say("say", text),
         "agent_thought_chunk" => t.say("think", text),
         "user_message_chunk" => t.say("you", text),
@@ -491,7 +497,7 @@ priv fn Talk.on_key(mut t: Talk, key: Press) -> bool needs { All } {
             t.input = ""
             t.at = .None
             t.scroll = 0
-            if words == "/changelog" {
+            if words == "/changelog" && !t.own_changelog {
                 let notes = released(t.name, t.version, "")
                 if notes.is_empty() { t.note("No release notes could be read") } else { t.card("Changes: ${t.name} ${t.version} and the four releases before it", notes) }
                 return true

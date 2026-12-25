@@ -1131,6 +1131,7 @@ process.stdin.on("data", (data) => {
     if (m.method === "initialize") send({ id: m.id, result: { protocolVersion: 1, agentInfo: { name: "fake", version, ...(fs.existsSync(dir + "/silent") ? {} : { _meta: { releaseNotes: "quicker answers" } }) } } });
     if (m.method === "session/new") send({ id: m.id, result: { sessionId: "s1" } });
     if (m.method === "session/load") {
+      if (fs.existsSync(dir + "/own")) up({ sessionUpdate: "available_commands_update", availableCommands: [{ name: "changelog" }] });
       up({ sessionUpdate: "user_message_chunk", content: text("an earlier question") });
       up({ sessionUpdate: "agent_message_chunk", content: text("an earlier answer") });
       send({ id: m.id, result: {} });
@@ -1250,6 +1251,14 @@ test("chats with an agent over ACP: blocks, permission, diffs, subagents, files"
   later.press("enter");
   later.see("the four releases before it");
   later.see("Fixed (2)");
+  // An agent with a /changelog of its own gets the words instead.
+  writeFileSync(path.join(d.dir, "own"), "");
+  const own = openWith("acp-4", d.own, "chat", "fake", "--load", "s1");
+  own.see("an earlier answer");
+  own.type("/changelog");
+  own.press("enter");
+  // The stand-in answers any prompt with its usual turn.
+  own.see("Hello bold world");
 });
 
 /** A program for look to call in place of one that needs a real machine. */

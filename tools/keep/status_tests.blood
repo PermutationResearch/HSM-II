@@ -89,3 +89,13 @@ test "the composer bar is kept apart from the reports and goes with the shell" {
     let _ = told(mut r, report("state=idle:id=composer:bar=bW9kZWwJZmFrZS0x"))
     assert told(mut r, report("state=clear")).bar && r.bar.is_empty()
 }
+
+test "a note sent the kitty way is listed, a title waiting for its body" {
+    let r = Reports {}
+    assert told(mut r, "\u{1b}]99;i=1:d=0;Deploy\u{7}").listed.is_empty()
+    let news = told(mut r, "\u{1b}]99;i=1:p=body:e=1;d2VudCBvdXQ=\u{7}")
+    assert news.notes.is_empty() && news.listed.len() == 1
+    let (title, body) = news.listed[0u64].clone()
+    assert title == "Deploy" && body == "went out"
+    assert told(mut r, "\u{1b}]99;i=2:p=icon;x\u{7}").listed.is_empty()
+}

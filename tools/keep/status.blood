@@ -27,6 +27,8 @@ pub struct Reports {
     held: Vec<u8> = [],
     /// Longer than any report may be, so it is something else.
     over: bool = false,
+    /// The title of an OSC 99 note whose body has not come yet.
+    titled: str = "",
 }
 
 /// What a piece of output changed.
@@ -40,6 +42,8 @@ pub struct News {
     pub calls: Option<Report> = .None,
     /// Notes programs sent with OSC 9 or 777: a title, maybe empty, and the text.
     pub notes: Vec<(str, str)> = [],
+    /// Notes of OSC 99: only listed, the system hears of them elsewhere.
+    pub listed: Vec<(str, str)> = [],
 }
 
 pub const ANSWER: str = "\u{1b}]7501;?:states=idle,working,done,blocked,error,clear:kinds=permission,question,auth\u{1b}\\"
@@ -128,6 +132,10 @@ priv fn take(mut r: Reports, mut news: News) {
         return
     }
     if note_of(text) is .Some(note) { news.notes.push(note); return }
+    if text.starts_with("99;") {
+        if kitty_note(mut r, text[3u64..text.len()].clone()) is .Some(note) { news.listed.push(note) }
+        return
+    }
     if !text.starts_with("7501;") { return }
     let rest: str = text[5u64..text.len()].clone()
     if rest == "?" { news.asked += 1u64; return }
@@ -217,6 +225,32 @@ priv fn note_of(text: str) -> Option<(str, str)> {
     }
     for b in std.bytes.of_str("$title$body") { if b < 32u8 || b == 127u8 { return .None } }
     if title.is_empty() && body.is_empty() { .None } else { .Some((title, body)) }
+}
+
+/// kitty's `99;KEY=VALUE:…;PAYLOAD`: `p` says title or body, `d=0` that more
+/// follows, `e=1` that the payload is base64. Other payloads are not words.
+priv fn kitty_note(mut r: Reports, rest: str) -> Option<(str, str)> {
+    let at: u64 = std.text.find(rest, ";") ?? return .None
+    let part: str = "title"
+    let more: bool = false
+    let coded: bool = false
+    for pair in std.text.split(rest[0u64..at].clone(), ":") {
+        if pair.starts_with("p=") { part = pair[2u64..pair.len()].clone() }
+        if pair == "d=0" { more = true }
+        if pair == "e=1" { coded = true }
+    }
+    if part != "title" && part != "body" { return .None }
+    let payload: str = rest[at + 1u64..rest.len()].clone()
+    let words: str = if coded { text_of(payload, 3000u64) ?? return .None } else { payload }
+    for b in std.bytes.of_str(words) { if b < 32u8 || b == 127u8 { return .None } }
+    if more {
+        if part == "title" { r.titled = words }
+        return .None
+    }
+    let title: str = if part == "title" { words.clone() } else { r.titled.clone() }
+    r.titled = ""
+    let body: str = if part == "body" { words } else { "" }
+    if title.is_empty() && body.is_empty() { .None } else if body.is_empty() { .Some(("", title)) } else { .Some((title, body)) }
 }
 
 /// Base64 of one line of text. Control characters could fake other output.

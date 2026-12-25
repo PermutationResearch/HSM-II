@@ -121,7 +121,8 @@ priv fn patient(name: str, more: [str]) -> u8 needs { Keep, std.sys.Stdio } fail
     }
     if kind.is_empty() || (kind == "--text" && what.is_empty()) { fail Failed { why: "say what to wait for" } }
     if kind == "--state" && !one_of(what, ["idle", "working", "done", "blocked", "error"]) { fail Failed { why: "a state is idle, working, done, blocked or error" } }
-    let idle = if kind == "--idle" { whole(what, kind)?.to_i64() * 1000 } else { 0 }
+    // Seconds, or milliseconds written as 250ms.
+    let idle = if kind != "--idle" { 0 } else if what.ends_with("ms") { whole(what[0..what.len() - 2].clone(), kind)?.to_i64() } else { whole(what, kind)?.to_i64() * 1000 }
     // Staying connected tells us of the end, whatever we wait for.
     let line = reached(name)?
     let _ = send(line, WATCH, [])
