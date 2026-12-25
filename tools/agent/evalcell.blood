@@ -63,7 +63,10 @@ while True:
     c=json.loads(line)
     END[0]=c['end']
     _POOL['most'],_POOL['fresh']=c['most'],c['fresh']
-    for n in c.get('servers',[]): g[n]=_Tool(n+'__')
+    for n in c.get('servers',[]):
+        s,_,p=n.partition('.')
+        if p: setattr(g[s],p,_Tool(s+'__'+p+'_'))
+        else: g[s]=_Tool(s+'__')
     try:
         name=c.get('file') or 'cell'
         if c.get('file'):
@@ -105,7 +108,7 @@ write:(path,content)=>host('write',{path,content}),env:(k,v)=>k===undefined?{...
 agent:(prompt,more={})=>host('task',{tasks:[{...more,task:prompt}],wait:true}),log:(...a)=>console.log(...a),phase:t=>console.log('== '+t),workpool}));
 // Code with `await` runs as a function, which gives back its last expression.
 const awaited=code=>{const all=code.replace(/[;\s]+$/,'');for(let k=all.length-1;k>=-1;k--){if(k>=0&&all[k]!=='\n'&&all[k]!==';')continue;const tail=all.slice(k+1);if(/^\s*(const|let|var|function|class|return|if|for|while|throw|try)\b/.test(tail))continue;const made='(async()=>{'+all.slice(0,k+1)+'\nreturn ('+tail+'\n)})()';try{new vm.Script(made);return made}catch{}}return '(async()=>{'+code+'\n})()'};
-let q=Promise.resolve();require('readline').createInterface({input:process.stdin}).on('line',l=>{const c=JSON.parse(l);if('ok' in c){waits.shift()(c);return}q=q.then(async()=>{END=c.end;POOL={most:c.most,fresh:c.fresh};for(const s of c.servers||[])g[s]=new Proxy({},{get:(_,n)=>args=>host(s+'__'+n,args||{})});let ok='ok';try{const filename=c.file||'cell';g.require=c.file?createRequire(path.resolve(c.file)):require;let v;try{v=vm.runInContext(c.code,g,{filename})}catch(e){if(e.name!=='SyntaxError'||!/await/.test(c.code))throw e;v=vm.runInContext(awaited(c.code),g,{filename})}v=await v;if(v!==undefined)console.log(typeof v==='string'?v:util.inspect(v))}catch(e){console.log(e&&e.stack||e);ok='failed'}console.log('\n'+c.end+' '+ok)})});"#
+let q=Promise.resolve();require('readline').createInterface({input:process.stdin}).on('line',l=>{const c=JSON.parse(l);if('ok' in c){waits.shift()(c);return}q=q.then(async()=>{END=c.end;POOL={most:c.most,fresh:c.fresh};for(const w of c.servers||[]){const[s,p]=w.split('.'),t=pre=>new Proxy(Object.create(null),{get:(o,n)=>n in o?o[n]:args=>host(pre+n,args||{})});if(p)g[s][p]=t(s+'__'+p+'_');else g[s]=t(s+'__')}let ok='ok';try{const filename=c.file||'cell';g.require=c.file?createRequire(path.resolve(c.file)):require;let v;try{v=vm.runInContext(c.code,g,{filename})}catch(e){if(e.name!=='SyntaxError'||!/await/.test(c.code))throw e;v=vm.runInContext(awaited(c.code),g,{filename})}v=await v;if(v!==undefined)console.log(typeof v==='string'?v:util.inspect(v))}catch(e){console.log(e&&e.stack||e);ok='failed'}console.log('\n'+c.end+' '+ok)})});"#
 
 @derive(std.Json)
 priv struct ToolCell { language: str, code: str, title: str = "", timeout: f64 = 30.0, reset: bool = false }
