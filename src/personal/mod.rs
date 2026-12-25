@@ -38,6 +38,7 @@ pub mod persona;
 pub mod prompt_assembly;
 pub mod prompt_defaults;
 pub mod task_trail;
+mod worker_answer_prompts;
 
 pub use enhanced_agent::{
     AgentMetrics, AgentResponse, ContributionType, EnhancedAgentConfig, EnhancedPersonalAgent,
@@ -371,7 +372,10 @@ impl PersonalAgent {
         // Generate response from LLM, telling it which tools exist and the
         // expected JSON call format via the system prompt (previously built
         // and discarded, so the model was never told about any tool).
-        let llm_result = self.llm.chat(&system_prompt, task, &self.chat_history).await;
+        let llm_result = self
+            .llm
+            .chat(&system_prompt, task, &self.chat_history)
+            .await;
 
         let mut tool_calls = vec![];
         let mut output = String::new();

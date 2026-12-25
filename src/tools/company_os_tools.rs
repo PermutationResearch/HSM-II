@@ -8538,6 +8538,8 @@ impl Tool for CompanyListTasksTool {
 #[cfg(test)]
 #[path = "company_os_tools/tests.rs"]
 mod company_tool_scope_tests;
+#[cfg(test)]
+mod deadline_tests;
 
 // ── company_sensor_park_run ───────────────────────────────────────────────────
 
