@@ -329,3 +329,35 @@ function jpegSize(jpeg) {
   while (jpeg[at + 1] < 0xc0 || jpeg[at + 1] > 0xc2) at += 2 + jpeg.readUInt16BE(at + 2);
   return `${jpeg.readUInt16BE(at + 7)}x${jpeg.readUInt16BE(at + 5)}`;
 }
+
+test("on a Mac a program is opened behind or in front, and a window brought to this Space", async (t) => {
+  const d = await desktop(t);
+  const mac = mkdtempSync(join(tmpdir(), "mac-"));
+  t.after(() => rmSync(mac, { recursive: true, force: true }));
+  for (const [name, body] of [
+    ["open", `echo "$@" >> "$(dirname "$0")/opened"`],
+    ["space", `echo "window $1 is on this Space now"`],
+  ])
+    writeFileSync(join(mac, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  const s = server(t, ["--answering"], {
+    settings: { computer: { enabled: true } },
+    env: { ...d.env, AGENT_MAC_STAND_IN: mac },
+  });
+  s.answer("y");
+  const ok = async (args) => {
+    const r = await s.call("computer", args);
+    assert.equal(r.bad, false, r.text);
+    return r.text;
+  };
+  await ok({ action: "launch", name: "TextEdit", path: "a.txt" });
+  await ok({ action: "launch", name: "TextEdit", activate: true });
+  await ok({ action: "launch", name: "TextEdit", path: "a.txt", reveal: true });
+  const [behind, front, shown] = readFileSync(join(mac, "opened"), "utf8").split("\n");
+  assert.match(behind, /^-g -a TextEdit \/.*a\.txt$/);
+  assert.equal(front, "-a TextEdit");
+  assert.match(shown, /^-R \/.*a\.txt$/);
+  assert.equal(
+    await ok({ action: "bring_to_current_space", window: "12" }),
+    "window 12 is on this Space now\n",
+  );
+});

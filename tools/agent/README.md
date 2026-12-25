@@ -1354,7 +1354,12 @@ cannot set any of these.
 
 A confirm or prompt stays open until the model answers it. `run` runs a script
 that drives the tab with the same actions; it has `page` with puppeteer's common
-names (not `setRequestInterception`: use `route`) and `tab.frame(selector)`. With
+names and `tab.frame(selector)`. The
+direct helpers take omp's positional forms (`tab.click('#x')`, `tab.fill('#x', 'a')`,
+`tab.waitForUrl(/done/)`) beside named arguments. `page.on('request', fn)` hears
+the page's requests, and with `page.setRequestInterception(true)` the listener
+continues, aborts or answers each while the page waits; `continue` may not move a
+request to another origin. With
 `act.enabled` on and a judge named as `models.judge`, the browser also has `act`
 (say what you mean, such as the save button) and `expect` (a claim to check), and
 the desktop `act_on` and `expect`. Settings that last from call to call
@@ -1522,7 +1527,8 @@ drag along a path with keys held, paste text or HTML, keep pictures or a video o
 a while (`frames`), and record what the computer plays (`record_audio`, asked
 each time). A ring shows where it points, on X11 and on a Mac, and is not in its
 pictures there: it glides to the next place, pulses at a click, follows a drag
-and fades; `computer.agent_cursor false` takes it away.
+and fades; `computer.agent_cursor false` takes it away, and
+`tools.agentCursorStyle umbra` draws it dark in place of the bright `raster`.
 
 It can draw over a window without touching it: `canvas_basis`, then `canvas`
 to make and edit marks, `render_canvas` for a picture of them alone and

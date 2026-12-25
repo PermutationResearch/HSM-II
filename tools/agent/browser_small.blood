@@ -36,8 +36,8 @@ pub fn listed_scripts(scripts: [str]) -> str {
 /// Chrome comes forward by itself on a Mac: the person's program is put back
 /// after a tab of theirs was driven, and a window it drew over the tab is told.
 pub fn Shop.mac_before(s: Shop, relay: bool, shown: bool, action: str) -> Option<(str, str)> needs { Machine } fails { Failed } {
-    if std.os.linux() || !(relay || shown) || !one_of(["open", "click", "dblclick", "press", "type", "fill", "select", "check", "uncheck", "click_at", "mouse_down", "key_down", "upload", "evaluate"], action) { return .None }
-    let front = std.text.trim(desk_run(["/bin/bash", "-c", "lsappinfo info -only bundleid \"$$(lsappinfo front)\" | awk -F'\"' '{print $$4}'"])?)
+    if !on_mac() || !(relay || shown) || !one_of(["open", "click", "dblclick", "press", "type", "fill", "select", "check", "uncheck", "click_at", "mouse_down", "key_down", "upload", "evaluate"], action) { return .None }
+    let front = std.text.trim(desk_run(["/bin/bash", "-c", "\"$$1\" info -only bundleid \"$$(\"$$1\" front)\" | awk -F'\"' '{print $$4}'", "front", mac_program("lsappinfo")])?)
     let windows: str = desk_run([mac_hands()?, "windows"])?
     .Some((front.clone(), windows))
 }
@@ -46,7 +46,7 @@ pub fn Shop.mac_after(s: Shop, before: Option<(str, str)>, relay: bool) -> str n
     let .Some((front, windows)) = before else { return "" }
     std.sys.Clock.sleep(std.time.millis(500))
     if relay && !front.is_empty() && std.sys.Env.var("PI_BROWSER_RELAY_KEEP_FRONT") != .Some("0") {
-        let _ = try desk_run(["/bin/bash", "-c", "[ \"$$(lsappinfo info -only bundleid \"$$(lsappinfo front)\" | awk -F'\"' '{print $$4}')\" = \"$$1\" ] || open -b \"$$1\"", "front", front.clone()])
+        let _ = try desk_run(["/bin/bash", "-c", "[ \"$$(\"$$2\" info -only bundleid \"$$(\"$$2\" front)\" | awk -F'\"' '{print $$4}')\" = \"$$1\" ] || \"$$3\" -b \"$$1\"", "front", front.clone(), mac_program("lsappinfo"), mac_program("/usr/bin/open")])
     }
     let had: std.Map<str, bool> = std.Map.new()
     for line in std.text.lines(windows) { had.insert(std.text.split(std.text.trim(line), " ")[0].clone(), true) }
