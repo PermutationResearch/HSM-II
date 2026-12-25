@@ -108,14 +108,14 @@ connect();
 pub fn relay_folder(dir: str) -> str needs { std.sys.Env } { if dir.is_empty() { desk_of("browser-relay") } else { dir.clone() } }
 
 /// The browsers the extension can go into: name, Mac application, programs.
-priv const RELAY_BROWSERS: [(str, str, str); 4] = [("chrome", "Google Chrome", "google-chrome google-chrome-stable chrome"), ("chromium", "Chromium", "chromium chromium-browser"), ("edge", "Microsoft Edge", "microsoft-edge microsoft-edge-stable"), ("brave", "Brave Browser", "brave-browser brave")]
+priv const RELAY_BROWSERS: [(str, str, str); 8] = [("chrome", "Google Chrome", "google-chrome google-chrome-stable chrome"), ("chrome-beta", "Google Chrome Beta", "google-chrome-beta"), ("chrome-dev", "Google Chrome Dev", "google-chrome-unstable"), ("chrome-canary", "Google Chrome Canary", "google-chrome-canary"), ("helium", "Helium", "helium helium-browser"), ("chromium", "Chromium", "chromium chromium-browser"), ("edge", "Microsoft Edge", "microsoft-edge microsoft-edge-stable"), ("brave", "Brave Browser", "brave-browser brave")]
 
 /// browser.relayBrowser: `auto` is the first installed, Chrome before the
 /// others; a named one that is not installed is said so, never replaced.
 /// Gives back the Mac application and the program's path.
 priv fn relay_target() -> (str, str) needs { Machine } fails { Failed } {
     let wanted = settings(std.sys.Env.var("PWD") ?? ".", "")?.word("", "browser", "relayBrowser", "auto")
-    if !one_of(["auto", "chrome", "chromium", "edge", "brave"], wanted) { fail Failed { why: "browser.relayBrowser is auto, chrome, chromium, edge or brave" } }
+    if !one_of(["auto", "chrome", "chrome-beta", "chrome-dev", "chrome-canary", "chromium", "edge", "brave", "helium"], wanted) { fail Failed { why: "browser.relayBrowser is auto, chrome, chrome-beta, chrome-dev, chrome-canary, chromium, edge, brave or helium" } }
     for (name, app, programs) in RELAY_BROWSERS {
         if wanted != "auto" && wanted != name { continue }
         let mac = "/Applications/$app.app/Contents/MacOS/$app"

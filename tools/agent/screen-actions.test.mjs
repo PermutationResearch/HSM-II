@@ -114,6 +114,21 @@ test("models are picked and cycled, and thinking cycled", async (t) => {
   assert.equal(l.asked[0].body.reasoning_effort, "low");
 });
 
+test("modelRoleStorage session gives a role for this run only", async (t) => {
+  const l = await lab(t, []);
+  config(l, "config.json", JSON.stringify({ modelRoleStorage: "session" }));
+  const r = await l.type([
+    [PROMPT, "/model roles\r"],
+    ["Model ·", "\r"],
+    ["Role for", ESC + "[B"],
+    ["› smol", "\r"],
+    ["for this run only", "\x04"],
+  ]);
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.match(r.out, /smol: /);
+  assert.doesNotMatch(readFileSync(join(l.root, "config", "config.json"), "utf8"), /smol/);
+});
+
 test("Alt-P picks a model for this chat only", async (t) => {
   const l = await lab(t, []);
   const r = await l.type([

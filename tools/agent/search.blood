@@ -332,16 +332,17 @@ pub fn Shop.search_with(s: Shop, query: str, limit: u64, provider: str, tune: We
 pub fn Shop.web_page(s: Shop, url: str) -> str needs { Machine } fails { Failed } {
     let set = settings(s.root, "")?
     if set.value("fetch", "enabled") is .Some(v) && !(v.as_bool() ?? true) { fail Failed { why: "reading pages is turned off (fetch.enabled)" } }
-    let readers = texts_of(set.value("web", "fetch"))
+    let readers = start_readers(texts_of(set.value("web", "fetch")))
     if readers.is_empty() { return s.page(url)? }
     let a = s.web_ask("", 1, "")?
     let went: Vec<str> = []
     for reader in readers {
         let got: Result<str, Failed> = match reader {
-            "native" => try s.page(url),
+            "native" | "local" => try s.page(url),
             "firecrawl" => try s.scraped(a, url),
             "jina" => try s.jina_page(a, url),
-            _ => fail Failed { why: "web.fetch is native, firecrawl or jina, not $reader" },
+            "parallel" => try s.parallel_page(a, url),
+            _ => fail Failed { why: "web.fetch is auto, native, local, firecrawl, parallel or jina, not $reader" },
         }
         match got { .Ok(text) => return text, .Err(e) => went.push("$reader: ${e.why}") }
     }
@@ -354,6 +355,30 @@ priv fn Shop.scraped(s: Shop, a: WebAsk, url: str) -> str needs { Machine } fail
     let (base, near) = a.at("firecrawl", firecrawl_base())
     let (_, text) = s.fetch("$base/v2/scrape", "$AS_JSON${head("Authorization", "Bearer $key")?}", "{\"url\":${std.json.encode(url)},\"formats\":[\"markdown\"]}", near, a.seconds)?
     let out = text_at(dig(std.json.Value.parse(text) ?? std.json.Value.Null, ["data"]), "markdown")
+    if out.is_empty() { fail Failed { why: "it gave no text" } }
+    out
+}
+
+/// omp's `auto`: this computer first, then each service that has its key.
+priv fn start_readers(named: Vec<str>) -> Vec<str> needs { Machine } {
+    let out: Vec<str> = []
+    for reader in named {
+        if reader != "auto" { out.push(reader.clone()); continue }
+        out.push("native".clone())
+        if !env_key(["PARALLEL_API_KEY"]).is_empty() { out.push("parallel".clone()) }
+        if !env_key(["FIRECRAWL_API_KEY"]).is_empty() { out.push("firecrawl".clone()) }
+        if !env_key(["JINA_API_KEY"]).is_empty() { out.push("jina".clone()) }
+    }
+    out
+}
+
+priv fn Shop.parallel_page(s: Shop, a: WebAsk, url: str) -> str needs { Machine } fails { Failed } {
+    let key = env_key(["PARALLEL_API_KEY"])
+    if key.is_empty() { fail Failed { why: "it needs PARALLEL_API_KEY" } }
+    let (base, near) = a.at("parallel", "https://api.parallel.ai")
+    let (_, text) = s.fetch("$base/v1/extract", "$AS_JSON${head("x-api-key", key)?}", "{\"urls\":[${std.json.encode(url)}],\"advanced_settings\":{\"full_content\":true}}", near, a.seconds)?
+    let out: str = ""
+    for page in parts_of(dig(std.json.Value.parse(text) ?? std.json.Value.Null, ["results"])) { out = text_at(page, "full_content") }
     if out.is_empty() { fail Failed { why: "it gave no text" } }
     out
 }

@@ -42,7 +42,7 @@ pub fn start_notes(source: str, before: str) -> str needs { Machine } {
     let read = try settings(source, "")
     let mode: str = if read is .Ok(s) { s.word("", "startup", "changelogMode", "summary") } else { "summary" }
     if mode == "hidden" || before.is_empty() { return "" }
-    let form: str = if mode == "full" { "--format=- %s%n%w(0,4,4)%b" } else { "--format=- %s" }
+    let form: str = if mode == "full" || mode == "expanded" { "--format=- %s%n%w(0,4,4)%b" } else { "--format=- %s" }
     let said = start_git_said(source, ["log", form.clone(), "--no-merges", "-n", "40", "$before..HEAD"])
     if said.is_empty() { "" } else { "What is new:\n$said" }
 }

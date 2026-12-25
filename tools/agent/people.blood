@@ -187,6 +187,8 @@ priv fn put_question(q: Ask, typed: view std.sync.Shared<std.sync.Mutex<Vec<u8>>
     show.push("\r\x1b[2K\x1b[33m?\x1b[0m ${std.text.replace(plain(q.text), "\n", "\r\n  ")}\r\n")
     for k in 0..q.choices.len() { show.push("  ${k + 1}  ${plain(q.choices[k])}\r\n") }
     show.push(if q.kind == "allow" && q.strict { "\x1b[2m  Ctrl+Enter yes · Esc no\x1b[0m\r\n" } else if q.kind == "allow" { "\x1b[2m  y yes · a always this · n no, or say why not\x1b[0m\r\n" } else if q.choices.is_empty() { "" } else { "\x1b[2m  a number, or your own words\x1b[0m\r\n" })
+    let ascii = Addons.noted("ascii") == "on"
+    if ascii { show = ascii_marks(show) }
     if (try std.sys.Stdio.write_out("$show\x07\x1b[?2004h${waiting_marks(q.text, true)}")) is .Err(_) { return .None }
     defer { let _ = try std.sys.Stdio.write_out(waiting_marks(q.text, false)) }
     let open = std.path.join(at, "asked.json")
@@ -215,6 +217,7 @@ priv fn put_question(q: Ask, typed: view std.sync.Shared<std.sync.Mutex<Vec<u8>>
     let until = std.sys.Clock.wall().ns + q.wait.to_i64() * 1_000_000_000
     while true {
         let r = line.rows(80)
+        if ascii { for k in 0..r.rows.len() { if r.rows[k].starts_with("› ") { r.rows[k] = "> ${r.rows[k]["› ".len()..r.rows[k].len()]}" } } }
         let back: str = if up > 0 { "\x1b[${up}A" } else { "" }
         let below = r.rows.len() - 1 - r.row
         let down: str = if below > 0 { "\x1b[${below}A" } else { "" }
@@ -252,7 +255,7 @@ priv fn put_question(q: Ask, typed: view std.sync.Shared<std.sync.Mutex<Vec<u8>>
         if q.kind == "ask" && (one == "@hide" || hidden && one == "\r") {
             hidden = !hidden
             let at_top: str = if up > 0 { "\x1b[${up}A" } else { "" }
-            let folded: str = if hidden { "\x1b[${tall}A\r\x1b[J\x1b[33m?\x1b[0m \x1b[2m(hidden · Alt-H shows it)\x1b[0m\r\n" } else { "\x1b[1A\r\x1b[J$show" }
+            let folded: str = if hidden { "\x1b[${tall}A\r\x1b[J\x1b[33m?\x1b[0m \x1b[2m(hidden ${if ascii { "-" } else { "·" }} Alt-H shows it)\x1b[0m\r\n" } else { "\x1b[1A\r\x1b[J$show" }
             let _ = try std.sys.Stdio.write_out("$at_top$folded")
             up = 0
             continue
