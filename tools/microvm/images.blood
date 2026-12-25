@@ -82,7 +82,7 @@ priv fn hash_into(mut h: std.crypto.Sha256, path: str) needs { std.sys.Fs } fail
 @derive(std.Json)
 priv struct Item { mediaType: str = "", digest: str = "", size: u64 = 0, platform: Platform = Platform {} }
 @derive(std.Json)
-priv struct Platform { architecture: str = "", os: str = "" }
+priv struct Platform { architecture: str = "", os: str = "", variant: str = "" }
 @derive(std.Json)
 priv struct Manifest { manifests: Vec<Item> = [], config: Item = Item {}, layers: Vec<Item> = [] }
 @derive(std.Json)
@@ -199,6 +199,7 @@ priv fn get(mut r: Registry, what: str, accept: str, to: str) needs { Stay } fai
 
 priv fn manifest_of(mut r: Registry, tag: str, file: str) needs { Stay } fails { Refused, std.sys.IoError } {
     if tag.starts_with("sha256:") { get_exactly(mut r, "manifests", tag, MANIFESTS, file)? } else { get(mut r, "manifests/$tag", MANIFESTS, file)? }
+    if std.sys.Fs.read(file)?.len() > 4194304u64 { fail Refused { why: "${r.at.host} sent a manifest larger than 4 MiB" } }
 }
 
 /// Fetches something named by its hash, and checks that.
@@ -255,7 +256,13 @@ pub fn pull(text: str, name: str, size: u64, me: str, auth: str) needs { Stay, s
     let m = std.json.decode<Manifest>(std.sys.Fs.read_text(file) ?? "") ?? fail Refused { why: "${at.host} sent no list of layers" }
     if !m.manifests.is_empty() {
         let pick = ""
-        for x in m.manifests { if x.platform.os == "linux" && x.platform.architecture == "arm64" && pick.is_empty() { pick = x.digest.clone() } }
+        // A plain or v8 entry wins over other variants.
+        let plain = false
+        for x in m.manifests {
+            if x.platform.os != "linux" || x.platform.architecture != "arm64" || plain { continue }
+            plain = x.platform.variant.is_empty() || x.platform.variant == "v8"
+            if plain || pick.is_empty() { pick = x.digest.clone() }
+        }
         if pick.is_empty() { fail Refused { why: "$text has no version for 64-bit ARM Linux" } }
         get_exactly(mut r, "manifests", pick, MANIFESTS, file)?
         m = std.json.decode<Manifest>(std.sys.Fs.read_text(file) ?? "") ?? fail Refused { why: "${at.host} sent no list of layers" }

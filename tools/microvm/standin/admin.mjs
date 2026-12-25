@@ -1651,6 +1651,8 @@ await step("private registries: a password, Amazon, Google, and a mirror", async
   full = true;
   assert.match(await pulls(image), /registry rate limit exceeded \(HTTP 429\).*too many/);
   full = false;
+  manifest = Buffer.concat([plain, Buffer.alloc(5 * 1024 * 1024, " ")]);
+  assert.match(await pulls(image), /manifest larger than 4 MiB/);
   manifest = plain;
 
   // Docker Hub's images are asked of the mirror first.
