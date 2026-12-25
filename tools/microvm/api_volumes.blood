@@ -30,12 +30,12 @@ priv struct Info {
 @derive(std.Json)
 priv struct VolumeFault { code: str, message: str }
 
-priv fn with_token(s: Server, name: str) -> WithToken needs { std.sys.Env, std.sys.Clock } { WithToken { volumeID: name.clone(), name: name.clone(), token: volume_token(s, name, std.sys.Clock.wall().ns / 1_000_000_000 + 86_400), domain: domain_of(s) } }
+priv fn with_token(s: Server, name: str) -> WithToken needs { Stay } { WithToken { volumeID: name.clone(), name: name.clone(), token: volume_token(s, name, std.sys.Clock.wall().ns / 1_000_000_000 + 86_400), domain: domain_of(s) } }
 
 /// A volume's token holds for a day; its time is in it, under the signature.
-priv fn volume_token(s: Server, name: str, until: i64) -> str needs { std.sys.Env } { "$until.${token_for(s, "volume:$name:$until")}" }
+priv fn volume_token(s: Server, name: str, until: i64) -> str needs { Stay } { "$until.${token_for(s, "volume:$name:${volume_born(name)}:$until")}" }
 
-priv fn volume_token_fits(s: Server, name: str, bearer: str) -> bool needs { std.sys.Env, std.sys.Clock } {
+priv fn volume_token_fits(s: Server, name: str, bearer: str) -> bool needs { Stay } {
     if !bearer.starts_with("Bearer ") { return false }
     let token = bearer[7..bearer.len()].clone()
     let p = std.text.split_once(token, ".") ?? std.text.Pair { before: "", after: "" }

@@ -66,6 +66,22 @@ pub fn create_volume(name: str) needs { Stay } fails { Refused, std.sys.IoError 
     defer { if !claimed { let _ = try std.sys.Fs.remove_tree(dir) } }
     claim_own("volume", name)?
     claimed = true
+    std.sys.Fs.make_dir_all(std.path.join(home(), "born"))?
+    std.sys.Fs.write_atomic(born_file(name), std.bytes.of_str("${std.sys.Clock.wall().ns}"))?
+}
+
+/// Named by the volume's folder, which tells teams apart and may be too long to
+/// be a name with something added.
+priv fn born_file(name: str) -> str needs { Stay } {
+    std.path.join(std.path.join(home(), "born"), hex_of(std.crypto.sha256(std.bytes.of_str(volume_folder(name)))))
+}
+
+/// When a volume was made, so that a token of one that is gone does not open
+/// another of its name. Empty for one in an object store, which any server of a
+/// cluster serves.
+pub fn volume_born(name: str) -> str needs { Stay } {
+    if !volume_store(name).is_empty() { return "" }
+    std.sys.Fs.read_text(born_file(name)) ?? ""
 }
 
 pub fn list_of_volumes() -> Vec<str> needs { Stay } {
@@ -121,5 +137,6 @@ pub fn remove_volume(name: str) needs { Stay } fails { Refused, std.sys.IoError 
         let _ = try std.sys.Fs.remove("$dir.held")
     }
     std.sys.Fs.remove_tree(dir)?
+    let _ = try std.sys.Fs.remove(born_file(name))
     drop_own("volume", name)?
 }

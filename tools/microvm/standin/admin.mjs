@@ -667,6 +667,10 @@ await step("a volume's token, which holds for a day", async () => {
     "token is not valid for this volume",
   ]);
   await api("DELETE", "/volumes/other");
+  // A token of a volume that is gone does not open another of its name.
+  await api("DELETE", "/volumes/tok");
+  await api("POST", "/volumes", user, { name: "tok" });
+  assert.equal((await list(given)).status, 401);
   const as = async (headers) => (await api("GET", "/sandboxes", headers)).json.message;
   assert.equal(await as({ "X-Admin-Token": "no" }), "Invalid admin token");
   assert.match(
@@ -679,8 +683,13 @@ await step("a volume's token, which holds for a day", async () => {
   assert.equal((await list(`${Number(until) + 9}.${mac}`)).status, 401);
   // Signed as the server signs, so only its time is wrong.
   const key = cli("key");
+  // With when the volume was made, which is kept under its folder's hash.
+  const folder = `${process.env.MICROVM_HOME}/volumes/tok`;
+  const born = execSync(
+    `sudo cat ${process.env.MICROVM_HOME}/born/${createHash("sha256").update(folder).digest("hex")}`,
+  );
   const signed = (at) =>
-    `${at}.${createHmac("sha256", key).update(`:volume:tok:${at}`).digest("hex")}`;
+    `${at}.${createHmac("sha256", key).update(`:volume:tok:${born}:${at}`).digest("hex")}`;
   assert.equal((await list(signed(now + 60))).status, 200);
   assert.equal((await list(signed(now - 60))).status, 401);
   assert.equal((await api("DELETE", "/volumes/tok")).status, 204);
