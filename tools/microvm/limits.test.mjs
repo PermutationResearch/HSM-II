@@ -50,7 +50,8 @@ test("tags filter the list, and several alike start at once or not at all", (t) 
 
 test("copies of a running machine go their own way, and it says what it uses", (t) => {
   const b = box(t);
-  b.ok("start", "one", "--dir", b.folder("w"));
+  const memory = 384;
+  b.ok("start", "one", "--dir", b.folder("w"), "--memory", String(memory));
   b.probe("one", "write", "/tmp/kept");
   b.ok("fork", "one", "--as", "two", "--count", "2");
   for (const n of ["two-1", "two-2"])
@@ -62,7 +63,9 @@ test("copies of a running machine go their own way, and it says what it uses", (
   const m = JSON.parse(b.ok("metrics", "one", "--json"));
   const seen = JSON.stringify(m);
   assert.equal(m.cpuCount, 2, seen);
-  assert.ok(m.memTotal > 400 << 20 && m.memUsed > 0 && m.memUsed < m.memTotal, seen);
+  // The kernel keeps a part of what was asked for to itself.
+  assert.ok(m.memTotal > (memory * 0.75) << 20 && m.memTotal <= memory << 20, seen);
+  assert.ok(m.memUsed > 0 && m.memUsed < m.memTotal, seen);
   assert.ok(m.diskTotal > 0 && m.cpuUsedPct >= 0 && m.cpuUsedPct <= 100, seen);
   b.ok("pause", "one");
   assert.match(b.vm("metrics", "one").err, /does not run/);

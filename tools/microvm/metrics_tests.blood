@@ -1,0 +1,9 @@
+namespace microvm
+
+priv fn reading(text: str) -> bool { whole_reading(std.json.decode<Metrics>(text) ?? Metrics {}) }
+
+test "a reading without its figures is no reading" {
+    assert(reading("{\"cpuCount\":2,\"memTotal\":100,\"memUsed\":40,\"diskTotal\":9}"))
+    // What a guest that could not read, or said half, would be taken for.
+    for text in ["", "{}", "{\"cpuCount\":2}", "{\"cpuCount\":2,\"memTotal\":100,\"diskTotal\":9}", "{\"cpuCount\":2,\"memTot"] { assert(!reading(text)) }
+}

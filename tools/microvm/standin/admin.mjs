@@ -1533,9 +1533,11 @@ await step("build steps through the API run as vibemon runs them", async () => {
   const run = (command, as = "") => ({ type: "RUN", args: as ? [command, as] : [command] });
   const hash = "cd".repeat(32);
   const steps = [
-    { type: "ENV", args: ["A", "x", "B", "$A-y"] },
+    { type: "ENV", args: ["A", "x"] },
+    // A value is filled in from what was set before its step, not beside it.
+    { type: "ENV", args: ["B", "$A-y", "D", "<$B>"] },
     { type: "ARG", args: ["C", ""] },
-    run('test "$B" = x-y && test -z "$C" && test "$(id -un)" = root'),
+    run('test "$B" = x-y && test "$D" = "<>" && test -z "$C" && test "$(id -un)" = root'),
     run('test "$(id -un)" = nobody', "nobody"),
     // The user of one step does not stay for the next.
     run('test "$(id -un)" = root'),

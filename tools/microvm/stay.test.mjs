@@ -474,18 +474,14 @@ test("what cannot be is refused, and leaves nothing behind", (t) => {
   b.ok("start", "one", "--dir", w);
   no(/a machine one already/, "start", "one", "--dir", w);
   // A keeper that was killed, as by a restart of the Mac.
-  const killed = spawnSync("pkill", ["-9", "-f", `${BIN} hold one`]).status;
-  assert.equal(killed, 0, "pkill found no keeper to kill");
-  // The signal is only sent when pkill returns; the keeper is given 3 s to be gone.
+  const keeper = Number(readFileSync(join(b.env.MICROVM_HOME, "machines/one/pid"), "utf8"));
+  process.kill(keeper, "SIGKILL");
+  // The signal is only sent when this returns; the keeper is given 3 s to be gone.
   const until = Date.now() + 3000;
   let seen = b.list();
   while (seen[0].state !== "lost" && Date.now() < until) seen = b.list();
-  const left = spawnSync("pgrep", ["-fl", `${BIN} hold one`]).stdout.toString();
-  assert.equal(
-    seen[0].state,
-    "lost",
-    `${JSON.stringify(seen)}, still there: ${left || "no keeper"}`,
-  );
+  const left = spawnSync("ps", ["-o", "pid,stat,command", "-p", String(keeper)]).stdout.toString();
+  assert.equal(seen[0].state, "lost", `${JSON.stringify(seen)}, the keeper ${keeper}: ${left}`);
   no(/ended without being paused/, "exec", "one", "--", "y");
   b.ok("stop", "one");
   assert.equal(readFileSync(join(w, "note"), "utf8"), "w\n");

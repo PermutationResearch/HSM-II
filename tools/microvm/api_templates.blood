@@ -424,12 +424,15 @@ priv fn recipe_of(ask: Start, context: str) -> str needs { Stay } fails { Wrong,
                 out = "${out}RUN ${if user.is_empty() { "" } else { "--user=${one_line(user)?} " }}${std.json.encode(words)}\n"
             },
             "ENV" => {
+                // One line, so that every value is filled in from what was set before the step, as vibemon does.
+                out = "${out}ENV"
                 let i = 0u64
                 while i < a.len() {
                     if a[i].is_empty() || std.text.contains(a[i], "=") || std.text.contains(a[i], " ") { fail wrong("invalid environment variable name \"${a[i]}\"") }
-                    out = "${out}ENV ${one_line(a[i])?}=${quoted(one_line(a[i + 1u64])?, true)}\n"
+                    out = "$out ${one_line(a[i])?}=${quoted(one_line(a[i + 1u64])?, true)}"
                     i += 2u64
                 }
+                out = "$out\n"
             },
             "WORKDIR" => {
                 moved = true
@@ -438,7 +441,7 @@ priv fn recipe_of(ask: Start, context: str) -> str needs { Stay } fails { Wrong,
             "USER" => {
                 // The user is made where there is none, and may be given sudo.
                 let words: Vec<str> = ["/bin/sh", "-c", AS_USER, "sh", one_line(first)?, a.get(1u64) ?? ""]
-                out = "${out}RUN --user=root ${std.json.encode(words)}\nUSER ${one_line(first)?}\n"
+                out = "${out}RUN --user=root ${std.json.encode(words)}\nUSER ${quoted(one_line(first)?, false)}\n"
             },
             "COPY" => {
                 let mode = a.get(3u64) ?? ""
