@@ -376,7 +376,9 @@ bare name if `microvm team set-system ID` made the team a system team
 of the same name. A team is named by its id or its name. Deleting one removes
 all it had; while it has sandboxes or builds going, or is a system team, that
 takes `--force` (`?force=true` through the API), as in vibemon. In a cluster
-only what this server has of the team is looked at.
+what every server has of the team counts, and the command line asks the server
+on this computer; the numbers `microvm admin delete-team` prints are of what
+this one had.
 
 A team names places the server connects to from the Mac: a build's registry and
 where that registry sends it, a token address, a webhook, an egress proxy. The

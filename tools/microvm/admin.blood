@@ -84,7 +84,7 @@ priv struct MadeKey { apiKey: str }
 priv struct MadeUser { id: str, email: str }
 
 /// What `vmon admin` says when it has deleted a team.
-priv fn delete_team_said(id: str, json: bool) -> str needs { Stay, Door } fails { Refused, std.sys.IoError } {
+priv fn delete_team_said(id: str, force: bool, json: bool) -> str needs { Stay, Door } fails { Refused, std.sys.IoError } {
     let slug = slug_of(id)
     let was = current_team()
     enter(id)
@@ -98,7 +98,7 @@ priv fn delete_team_said(id: str, json: bool) -> str needs { Stay, Door } fails 
     let hooks_of_it = hooks().len()
     let keys_of_it = keys().len()
     enter(was)
-    remove_team(id)?
+    end_team(id, force)?
     if json {
         return "${std.json.encode(DeletedTeam { id: id.clone(), slug: slug.clone(), sandboxes, builds, templates: templates_of_it, volumes: volumes_of_it, secrets: secrets_of_it, webhooks: hooks_of_it, apiKeys: keys_of_it })}\n"
     }
@@ -121,14 +121,6 @@ priv fn limits_given(f: AdminFlags) -> Vec<str> {
     if f.disk is .Some(n) { out.push("disk=$n") }
     if f.hours is .Some(n) { out.push("hours=$n") }
     out
-}
-
-priv fn refuse_in_use(id: str, force: bool) needs { Stay, Door } fails { Refused, std.sys.IoError } {
-    if force { return }
-    // What other servers of a cluster run of it is not seen from here.
-    if clustered() { fail Refused { why: "in a cluster, delete a team through the API, or with --force" } }
-    let why = team_in_use(id)
-    if !why.is_empty() { fail Refused { why } }
 }
 
 priv fn admin_command(what: str, words: Vec<str>, f: AdminFlags) needs { Stay, Door } fails { Refused, std.sys.IoError } {
@@ -160,8 +152,7 @@ priv fn admin_command(what: str, words: Vec<str>, f: AdminFlags) needs { Stay, D
         "list-teams" => print_teams(f.json)?,
         "delete-team" => {
             let id = team_meant(first)?
-            refuse_in_use(id, f.force)?
-            std.sys.Stdio.write_out(delete_team_said(id, f.json)?)?
+            std.sys.Stdio.write_out(delete_team_said(id, f.force, f.json)?)?
         },
         "create-api-key" => {
             enter(team_meant(first)?)
