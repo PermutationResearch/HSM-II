@@ -61,7 +61,7 @@ pub fn on_this_mac(url: str) -> bool {
     false
 }
 
-priv fn host_of(url: str) -> str {
+fn host_of(url: str) -> str {
     let rest = std.text.replace(std.text.replace(url, "https://", ""), "http://", "")
     let end = std.text.find(rest, "/") ?? rest.len()
     rest[0..end].clone()
@@ -191,7 +191,7 @@ pub fn choose(named: str, url: str) -> Choice needs { Machine } fails { Failed }
     for _ in 0..4 {
         let colon = word.len()
         while colon > 0 && word.byte(colon - 1) != 58 { colon -= 1 }
-        if colon > 1 && one_of(THOUGHTS, word[colon..word.len()]) {
+        if colon > 1 && (one_of(THOUGHTS, word[colon..word.len()]) || word[colon..word.len()] == "auto") {
             if think.is_empty() { think = word[colon..word.len()].clone() }
             word = word[0..colon - 1].clone()
         }
@@ -207,6 +207,7 @@ pub fn choose(named: str, url: str) -> Choice needs { Machine } fails { Failed }
         if next == word { break }
         word = next
     }
+    if start_first_provider(word, url)? is .Some(first) { word = "$first/$word" }
     let c: Option<Choice> = .None
     if place(word, "/", 0) is .Some(k) {
         let whose = word[0..k].clone()
@@ -231,9 +232,16 @@ priv fn ext_room(provider: str, model: str) -> u64 needs { Machine } {
 
 pub fn Mind.choice(m: Mind) -> Choice needs { Machine } fails { Failed } {
     let c = choose(m.model, m.url)?
-    if c.think.is_empty() { c.think = m.think.clone() }
+    // `auto` is settled for each question (think_auto.blood); whoever asks
+    // without one gets the usual effort.
+    if c.think.is_empty() || c.think == "auto" { c.think = m.think.clone() }
+    if c.think == "auto" { c.think = "high" }
     c.think = lowered(c.think, [m.how.ceiling.clone()])
     c.cache = m.how.cache_ttl.clone()
+    let shown = m.how.ask.shown.clone()
+    if !shown.is_empty() && !m.how.ask.omit && c.place.tongue is .Claude && !c.place.plain && writes_shown(c.model, shown) {
+        c.place.headers.push("anthropic-beta: thinking-display-$shown-${if shown == "titles" { "2026-12-01" } else { "2026-08-18" }}")
+    }
     // Claude's fast mode costs twice as much, whatever is read or written.
     if m.extra.contains("\"speed\":\"fast\"") { c.dear = 2.0 }
     c
@@ -242,6 +250,16 @@ pub fn Mind.choice(m: Mind) -> Choice needs { Machine } fails { Failed } {
 priv fn sound_key(key: str) -> str fails { Failed } {
     if key.contains("\n") || key.contains("\"") || key.contains("\\") { fail Failed { why: "the key has characters no key has" } }
     key.clone()
+}
+
+/// What a command of the person's prints, for a key.
+pub fn printed_by(command: str, who: str) -> str needs { Machine } fails { Failed } {
+    let cmd = std.sys.command("/bin/sh")
+    for a in ["-c", command.clone()] { std.sys.arg(mut cmd, a) }
+    let got: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    let k = match got { .Some(o) => std.text.trim(o.stdout), .None => "" }
+    if k.is_empty() { fail Failed { why: "$who printed nothing" } }
+    k
 }
 
 /// The keys for a server, best first: from its own variable, $AGENT_API_KEY,
@@ -285,12 +303,7 @@ pub fn Provider.keys(p: Provider, stored: Option<Vec<str>> = .None) -> Vec<str> 
     }
     if out.is_empty() && p.cloud is .Amazon { let k = aws_keys(); if !k.is_empty() { out.push(sound_key(k)?) } }
     if out.is_empty() && !p.command.is_empty() {
-        let cmd = std.sys.command("/bin/sh")
-        for a in ["-c", p.command.clone()] { std.sys.arg(mut cmd, a) }
-        let got: Option<std.sys.Output> = try std.sys.Process.run(cmd)
-        let k = match got { .Some(o) => std.text.trim(o.stdout), .None => "" }
-        if k.is_empty() { fail Failed { why: "the key_command of ${p.name} printed nothing" } }
-        out.push(sound_key(k)?)
+        out.push(sound_key(printed_by(p.command.clone(), "the key_command of ${p.name}")?)?)
     }
     if !ours {
         if out.is_empty() { out = lent_keys(host)? }

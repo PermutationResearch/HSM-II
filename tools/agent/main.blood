@@ -299,6 +299,8 @@ priv enum Command {
         spinner_interval: str = "",
         @cli.Command(help: "The most frames a second, 1 to 120")
         max_fps: str = "",
+        @cli.Command(help: "Show the prompt before startup is done: on, off (default) or force")
+        prepaint: str = "",
         @cli.Command(help: "Do not show what the model thinks, whatever the settings say")
         hide_thinking: bool = false,
     },
@@ -1121,12 +1123,12 @@ priv fn run(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.S
         .Ask { question, dir, budget, minutes, engine, model, url, json, schema, think, schema_mode, network } => {
             ask(question, dir, engine_of(engine)?, model, outer_or(engine, url), Limits { budget, minutes }, json, me, schema, think, schema_mode, network)?
         },
-        .Chat { dir, say, resume, restore, fork: from, network, engine, model, think, url, budget, warn, minutes, worktree, helpers, mcp, approve, add, web, tools, advisor, planner, system, profile, fleeting, json, acp, extension, flag, hook, trusted_extension, no_extensions, motion, spinner_interval, max_fps, hide_thinking } => {
+        .Chat { dir, say, resume, restore, fork: from, network, engine, model, think, url, budget, warn, minutes, worktree, helpers, mcp, approve, add, web, tools, advisor, planner, system, profile, fleeting, json, acp, extension, flag, hook, trusted_extension, no_extensions, motion, spinner_interval, max_fps, prepaint, hide_thinking } => {
             // An exact list: what it names, and nothing that is found by itself.
             let exact = !trusted_extension.is_empty()
             if exact && (!extension.is_empty() || !hook.is_empty()) { fail Failed { why: "--trusted-extension cannot go with -e or --hook" } }
             for p in trusted_extension { if !p.starts_with("/") || !(std.sys.Fs.exists(p) ?? false) || (try std.sys.Fs.list(p)) is .Ok(_) { fail Failed { why: "--trusted-extension takes the full path of a file: $p" } } }
-            let notes: Vec<(str, str)> = [("no_extensions", if no_extensions || exact { "on" } else { "" }), ("hide_thinking", if hide_thinking { "on" } else { "" }), ("motion", motion.clone()), ("spinner_ms", spinner_interval.clone()), ("max_fps", max_fps.clone())]
+            let notes: Vec<(str, str)> = [("no_extensions", if no_extensions || exact { "on" } else { "" }), ("hide_thinking", if hide_thinking { "on" } else { "" }), ("motion", motion.clone()), ("spinner_ms", spinner_interval.clone()), ("max_fps", max_fps.clone()), ("prepaint", if prepaint == "on" || prepaint == "force" { "on" } else { "" })]
             let loaded: Vec<str> = [e.clone() for e in extension]
             for p in hook { loaded.push(p.clone()) }
             for p in trusted_extension { loaded.push(p.clone()) }
@@ -1298,7 +1300,7 @@ priv fn stoppable(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std
 
 pub fn main() -> u8 needs { std.sys.Host } {
     let me = provide { std.os.Libc } { std.os.self_path() ?? "agent" }
-    provide { Posix, Halt.Never, Person.Nobody, Addons.Nobody, std.os.Libc } { try { let start = provide { std.os.Libc } { omp_start(std.os.args())? }; if !start.env.is_empty() { start_again(me, start)? } else { match rpc_asked(start.words) { .Some(x) => rpc_serve(me, x.1, x.0)?, .None => if git_asked(start.words)? is .Some(a) { git_ui(a)? } else if ssh_asked(start.words)? is .Some(a) { ssh_run(a)? } else { let (words, natives) = provide { std.os.Libc } { read_args(start.words)? }; stoppable(words, me, natives)? } } } } catch {
+    provide { Posix, Halt.Never, Person.Nobody, Addons.Nobody, std.os.Libc } { try { let start = provide { std.os.Libc } { omp_start(std.os.args())? }; if !start.env.is_empty() { start_again(me, start)? } else { match rpc_asked(start.words) { .Some(x) => rpc_serve(me, x.1, x.0)?, .None => if git_asked(start.words)? is .Some(a) { git_ui(a)? } else if ssh_asked(start.words)? is .Some(a) { ssh_run(a)? } else if toks_asked(start.words)? is .Some(a) { toks_run(a)? } else if gallery_asked(start.words)? is .Some(a) { gallery_run(a, me)? } else if play_asked(start.words)? is .Some(a) { play_run(a)? } else { let (words, natives) = provide { std.os.Libc } { read_args(start.words)? }; stoppable(words, me, natives)? } } } } catch {
         Failed { why } => { std.sys.Stdio.eprintln("agent: $why"); 2 },
         std.sys.IoError { kind, .. } if kind is .BrokenPipe => 0,
         std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("agent: ${kind.message()}"); 1 },

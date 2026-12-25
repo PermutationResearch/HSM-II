@@ -95,10 +95,11 @@ pub fn noted(n: DsmNotes, text: str, target: str) -> str {
         for m in n.comments {
             if !m.at.starts_with("0x") { continue }
             let hex = m.at[2..m.at.len()].clone()
-            // objdump names an address it refers to without `0x` and leading zeros.
+            // objdump names an address it refers to without leading zeros, and only
+            // on a Mac with `0x`.
             let bare: str = hex.clone()
             while bare.len() > 1 && bare.starts_with("0") { bare = bare[1..bare.len()].clone() }
-            let refers = m.repeatable && (swap_word(line, m.at, "") != line || std.text.contains(line, " $bare <"))
+            let refers = m.repeatable && (swap_word(line, m.at, "") != line || std.text.contains(line, " $bare <") || std.text.contains(line, "0x$bare <"))
             if head.starts_with("$hex:") || std.text.starts_with(head, "${m.at} ") || refers { said = "$said    ; ${m.to}" }
         }
         lines.push(said)

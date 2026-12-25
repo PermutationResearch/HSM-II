@@ -17,7 +17,8 @@ pub struct Turning { pub mark: u64 = 0, pub marking: bool = false, pub to: u64 =
 
 pub fn context_offer(s: Shop) -> str needs { std.sys.Fs, std.sys.Env } {
     let out = if s.may_use("context") && !s.switched_off().contains("context") { CONTEXT_TOOL.clone() } else { "" }
-    if knob_on(s.root, "checkpoint", "enabled", false) && s.may_use("context") { out.push(CHECKPOINT_TOOLS) }
+    // `--tools` may name them, as omp does, without `context`.
+    if knob_on(s.root, "checkpoint", "enabled", false) && (s.may_use("context") || s.may_use("checkpoint")) { out.push(CHECKPOINT_TOOLS) }
     out
 }
 

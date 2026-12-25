@@ -151,12 +151,12 @@ pub fn sessions(what: str, name: str, words: [str], days: u64, yes: bool, me: st
         },
         "watch" => watch_chat(wanted(name)?)?,
         "share" => share(wanted(name)?)?,
-        "record" | "play" => {
+        "record" => {
             if name.is_empty() { fail Failed { why: "it is `sessions $what FILE`" } }
             let run: Vec<str> = [me.clone(), "chat"]
             for w in words { run.push(w.clone()) }
-            if what == "record" { start_recorded(name) }
-            let all = if what == "play" { player(name) } else { recorder(name, run) }
+            start_recorded(name)
+            let all = recorder(name, run)
             let cmd = std.sys.command(all[0])
             for k in 1..all.len() { std.sys.arg(mut cmd, all[k]) }
             let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true })?
@@ -367,7 +367,9 @@ pub fn Talk.name_it(mut t: Talk, mut v: View) needs { Machine, std.sys.Stdio, st
     let mind = t.mind.clone()
     if how != "true" { mind.model = how } else if !smol.is_empty() { mind.model = smol }
     let last = all.len() - 1
-    let emoji: str = if t.set.word("", "title", "icons", "").ends_with("emoji") { " Begin it with one fitting emoji." } else { "" }
+    // `title.icons`: a card of an icon and a short code heads the title.
+    let icons = t.set.word("", "title", "icons", "boring")
+    let emoji: str = if icons.ends_with("emoji") { " Head it with one fitting emoji, a space, a short code of two to four capitals for the kind of work and a colon, as in `🐛 FIX: `." } else if icons == "nf" { " Head it with the Nerd Font glyph , a space, a short code of two to four capitals for the kind of work and a colon." } else { "" }
     let was: str = if again { "\nIt is called: ${t.kept.title}. Keep that if it still fits." } else { "" }
     let ask: str = "Give this talk a title of at most six words.$emoji Answer with the title only.$was\n\n${clip(all[last].asked, 2_000)}\n\n${clip(all[last].said, 2_000)}"
     let got = try mind.aside_answer([], ask, mut v)

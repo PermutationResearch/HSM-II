@@ -48,7 +48,8 @@ async function read(t, env, config = {}, times = 1) {
 
 test("kitty is sent the PNG, fitted to its proportions", async (t) => {
   const out = await read(t, { TERM: "xterm-kitty" });
-  assert.ok(out.includes(`${ESC}_Ga=T,f=100,q=2,i=1,c=20,r=5,m=0;iVBOR`), out);
+  // A Mac's `sips` writes a colour profile too: then it goes in more than one piece.
+  assert.match(out, /_Ga=T,f=100,q=2,i=1,c=20,r=5,m=[01];iVBOR/);
 });
 
 test("iTerm2 is sent it within maxInlineImageColumns and Rows", async (t) => {

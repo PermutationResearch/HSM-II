@@ -156,7 +156,7 @@ test("a drag follows its path with keys held, and HTML is pasted", async (t) => 
   assert.match(chosen, /ran Select All/);
   // An element of the tree opens its menu the same way.
   const line = all.split("\n").find((l) => /\] text /.test(l));
-  const element = line.match(/\[(\d+)\]/)[1];
+  const element = line.match(/\[([\d.]+)\]/)[1];
   assert.match(
     await c({ action: "act", element, act: "click", menu: "Select All" }),
     /ran Select All/,

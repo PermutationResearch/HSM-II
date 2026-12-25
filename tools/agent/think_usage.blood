@@ -58,21 +58,46 @@ pub fn Mind.note_headroom(m: Mind, c: Choice, key: str) needs { Machine } {
     if headroom_in(file_text(std.path.join(m.desk, "response.headers")) ?? "") is .Some(h) { m.keep_headroom(key_mark(c.model, key), h.0, h.1) }
 }
 
+/// `30s`, `5m` or `1h` in seconds; 0 for `off` and what is none of them.
+priv fn start_usage_seconds(word: str) -> i64 {
+    if word.len() < 2 { return 0 }
+    let unit: i64 = match word[word.len() - 1..word.len()].clone() { "s" => 1, "m" => 60, "h" => 3_600, _ => 0 }
+    let n: Option<i64> = try std.num.parse_i64(word[0..word.len() - 1])
+    match n { .Some(x) => x * unit, .None => 0 }
+}
+
 /// The percent left for a key, if that is known and still believed. OpenRouter
 /// is asked about a key it has said nothing of lately.
 priv fn Mind.left_for(m: Mind, c: Choice, key: str) -> Option<f64> needs { Machine } {
     let mark = key_mark(c.model, key)
     let now = std.sys.Clock.wall().ns / 1_000_000_000
     for h in m.heard() { if h.key == mark && h.until > now { return .Some(h.left) } }
-    if c.place.name != "openrouter" { return .None }
+    // `usage.refresh_interval`: how long what was asked is believed; `off` asks
+    // nobody, and leaves what the answers' headers say.
+    let every = start_usage_seconds(knob_word(".", "usage", "refreshInterval", "5m"))
+    if c.place.name != "openrouter" || every == 0 { return .None }
     let got = try far_json("${c.place.url}/key", "GET", "", c.place.signs(key), 5)
     let .Ok(v) = got else { return .None }
     let all = dig(v, ["data", "limit"]).as_f64() ?? return .None
     let has = dig(v, ["data", "limit_remaining"]).as_f64() ?? return .None
     if all <= 0.0 { return .None }
     let share = has * 100.0 / all
-    m.keep_headroom(mark, share, 60)
+    m.keep_headroom(mark, share, every)
     .Some(share)
+}
+
+/// `auth.accountPolicies`: a `reservePct` of its own for a provider, or for one
+/// stored account of it (`account: {provider, accountId}`), else
+/// `retry.usage_reserve_pct`.
+priv fn Mind.start_reserve_for(m: Mind, c: Choice, key: str) -> f64 needs { Machine } {
+    for p in parts_of(knob(".", "auth", "accountPolicies") ?? std.json.Value.Null) {
+        let whose = text_at(dig(p, ["account"]), "provider")
+        let account = text_at(dig(p, ["account"]), "accountId")
+        let .Some(pct) = dig(p, ["reservePct"]).as_f64() else { continue }
+        if !whose.is_empty() && whose != c.place.name { continue }
+        if account.is_empty() && !whose.is_empty() || !account.is_empty() && secret_get("agent-chat", "${host_of(c.place.url)}#$account") == key { return pct }
+    }
+    m.how.retry.reserve_pct
 }
 
 /// Before a request: the first key with more than `retry.usage_reserve_pct`
@@ -83,7 +108,7 @@ pub fn Mind.key_with_room(m: Mind, c: Choice, keys: [str], from: u64) -> (Option
         match m.left_for(c, keys[k]) {
             // What nobody told of is taken to be there.
             .None => return (.Some(k), 100.0),
-            .Some(left) => { if left > m.how.retry.reserve_pct { return (.Some(k), left) }; best = std.num.max(best, left) },
+            .Some(left) => { if left > m.start_reserve_for(c, keys[k]) { return (.Some(k), left) }; best = std.num.max(best, left) },
         }
     }
     (.None, best)
