@@ -70,7 +70,7 @@ pub fn chosen_servers(offered: str, set: Settings) -> str {
 
 /// The models that may judge, best first: those of `modelRoles.judge`, else the
 /// one `models.judge` describes.
-pub fn start_judges(root: str) -> Vec<str> needs { Machine } {
+pub fn start_judges(root: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
     let .Ok(set) = try settings(root, "") else { return [] }
     let named = set.role_list("judge")
     if !named.is_empty() { return named }
