@@ -140,7 +140,7 @@ pub fn Mind.look_ahead(m: Mind, messages: [str]) needs { Machine } fails { Faile
     let cut = cut_at(messages, m.kept_of_last(messages))
     if cut < 3 { return }
     let head: Vec<str> = [x.clone() for x in messages[0..cut]]
-    let _ = shorten(mut head)
+    let _ = shorten(mut head, m.room)
     let key = c.place.keys()?[0]
     let request = m.seal_request(c, head, "")?
     let out = std.path.join(m.desk, "ahead.out")
