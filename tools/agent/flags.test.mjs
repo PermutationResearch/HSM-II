@@ -505,6 +505,46 @@ test("find judges passages with the model", async (t) => {
   assert.match(r.out, /1 hit[^]*retry\.js/);
 });
 
+test("find --hidden, --json and -q", async (t) => {
+  const l = await lab(t);
+  execFileSync("git", ["init", "-q"], { cwd: l.work });
+  writeFileSync(join(l.work, "retry.js"), "function retryRequest() {}\n");
+  mkdirSync(join(l.work, ".conf"));
+  writeFileSync(join(l.work, ".conf/again.js"), "function retryRequest() {}\n");
+  const yes = {
+    content: JSON.stringify(Object.fromEntries([1, 2, 3, 4, 5, 6].map((n) => [n, 0.9]))),
+  };
+  const ask = async (...more) => {
+    l.thinks.calls.length = 0;
+    l.thinks.calls.push(...Array(8).fill(yes));
+    const r = await l.run(["find", "retryRequest", "--model", "stand/m", "--json", ...more]);
+    assert.equal(r.code, 0, r.err);
+    return r;
+  };
+  const seen = await ask();
+  assert.match(seen.err, /asking the judge/);
+  const found = JSON.parse(seen.out);
+  const names = (x) => x.hits.map((h) => h.rel);
+  assert.ok(names(found).includes("retry.js") && !names(found).includes(".conf/again.js"));
+  assert.ok(found.hits[0].ranges[0].start === 1 && found.stats.requests > 0);
+  const all = await ask("--hidden", "-q");
+  assert.equal(all.err, "");
+  assert.ok(names(JSON.parse(all.out)).includes(".conf/again.js"), all.out);
+  // omp takes `omp://` for the folder: its manual, ours here.
+  l.thinks.calls.push(...Array(8).fill(yes));
+  const manual = await l.run([
+    "find",
+    "saved chats",
+    "omp://",
+    "--model",
+    "stand/m",
+    "--json",
+    "-q",
+  ]);
+  assert.equal(manual.code, 0, manual.err);
+  assert.ok(!names(JSON.parse(manual.out)).includes("retry.js"), manual.out);
+});
+
 test("--hook and --trusted-extension load an extension", async (t) => {
   const l = await lab(t);
   const file = join(l.work, "hi.js");
@@ -519,6 +559,59 @@ test("--hook and --trusted-extension load an extension", async (t) => {
     await l.chat([flag, file]);
     assert.ok(l.tools().includes("hi_there"), flag);
   }
+});
+
+test("a system prompt template is filled with rules, context files, URLs and MCP tools", async (t) => {
+  const l = await lab(t);
+  const at = join(l.root, "server.mjs");
+  writeFileSync(
+    at,
+    `import { createInterface } from "node:readline";
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const { id, method } = JSON.parse(line);
+  if (id === undefined) return;
+  const result = method === "tools/list" ? { tools: [{ name: "go", description: "GOES-FAR", inputSchema: { type: "object" } }] }
+    : { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "s", version: "1" } };
+  console.log(JSON.stringify({ jsonrpc: "2.0", id, result }));
+});
+`,
+  );
+  const mcp = join(l.root, "mcp.json");
+  writeFileSync(mcp, JSON.stringify({ mcpServers: { one: { command: process.execPath, args: [at] } } }));
+  mkdirSync(join(l.root, "pack/rules"), { recursive: true });
+  writeFileSync(join(l.root, "pack/rules/hello.md"), "---\nalwaysApply: true\n---\nSay hello.\n");
+  writeFileSync(join(l.root, "pack/rules/style.md"), '---\ndescription: Style of tests\nglobs: ["*.test.ts", "*.spec.ts"]\n---\nTests are small.\n');
+  const template = join(l.root, "template");
+  writeFileSync(
+    template,
+    [
+      '{% for r in rules %}RULE {{ r.name }}|{{ r.description }}|{{ r.globs | join(",") }}|{{ r.content }}{% endfor %}',
+      "{% for r in alwaysApplyRules %}ALWAYS {{ r.name }}|{{ r.content }}{% endfor %}",
+      "{% for f in contextFiles %}FILE {{ f.path }}|{{ f.depth }}|{{ f.content | trim }}{% endfor %}",
+      '{% if "one__go" in tools %}HAS-MCP{% endif %}',
+      "{% for u in internalUrls %}{{ u }}\n{% endfor %}",
+      "INVENTORY[{{ toolInventory }}]",
+    ].join("\n"),
+  );
+  const args = ["--mcp", mcp, "--plugin-dir", join(l.root, "pack"), "--system-prompt-template", template];
+  let r = await l.chat(args);
+  assert.equal(r.code, 0, r.err);
+  let said = l.got.at(-1).body.messages[0].content;
+  assert.match(said, /RULE style\|Style of tests\|\*\.test\.ts,\*\.spec\.ts\|Tests are small\./, said);
+  assert.match(said, /ALWAYS hello\|Say hello\./, said);
+  assert.match(said, /FILE \S*work\/AGENTS\.md\|0\|RULE-OF-THE-PROJECT/, said);
+  assert.match(said, /HAS-MCP/, said);
+  assert.match(said, /skill:\/\/<name>/, said);
+  assert.match(said, /INVENTORY\[\]/, "inventory without the setting");
+  // With the descriptions in the prompt, the template places them, once.
+  r = await l.run(["config", "set", "inlineToolDescriptors", "on"]);
+  assert.equal(r.code, 0, r.err);
+  await l.chat(args);
+  said = l.got.at(-1).body.messages[0].content;
+  assert.match(said, /INVENTORY\[## bash\n/, said);
+  const after = said.slice(said.indexOf("skill://<name>"));
+  assert.equal(said.split("GOES-FAR").length, 2, `${said.split("GOES-FAR").length} ${after.slice(-1500)}`);
+  assert.ok(!said.includes("What the tools do:"), after.slice(after.indexOf("What the tools do:"), after.indexOf("What the tools do:") + 900));
 });
 
 test("--only-mcp offers only the servers named", async (t) => {

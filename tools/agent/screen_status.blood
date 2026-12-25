@@ -4,21 +4,22 @@ namespace agent
 // or one's own segments on the left and on the right, and what parts them.
 // Without any of it the line is as it always was.
 
-/// Segments of each preset, left and right of the gap.
+/// Segments of each preset, left and right of the gap, as omp's screen shows
+/// them.
 priv const PRESETS: [(str, str, str); 7] = [
-    ("default", "vim model mode path git pr", "session_name token_total cost context_pct"),
+    ("default", "vim pi model mode path git pr", "session_name token_total cost context_pct"),
     ("minimal", "path git", "context_pct"),
     ("compact", "model mode git", "cost context_pct"),
-    ("full", "pi hostname model mode path git subagents", "session_name token_in token_out token_rate cache_read context_total context_pct cost time"),
-    ("nerd", "pi hostname model mode path git subagents", "session_name context_total context_pct cost time"),
-    ("ascii", "model mode path git", "context_pct cost"),
+    ("full", "pi hostname model mode path git pr subagents", "session_name cache_hit token_in token_out cache_read cost time context_pct context_total"),
+    ("nerd", "pi hostname model mode path git pr session subagents", "session_name token_in token_out cache_read cost time context_pct context_total"),
+    ("ascii", "model mode path git", "token_total cost context_pct"),
     ("custom", "", ""),
 ]
 
 /// Stands where the mode of Vim is put in, key by key.
 pub const VIM_SEGMENT: str = "‹vim›"
 
-pub const SEGMENTS: str = " vim pr pi model mode path git subagents context_pct context_total cost time session session_name hostname token_in token_out token_total token_rate cache_read cache_hit "
+pub const SEGMENTS: str = " vim pr pi model mode path git subagents context_pct context_total cost time session session_name hostname token_in token_out token_total token_rate cache_read cache_hit cache_write time_spent status "
 
 /// Whether the person chose anything of the status line.
 pub fn status_chosen(s: Settings) -> bool {
@@ -57,12 +58,15 @@ pub fn Talk.segment(t: Talk, name: str, branch: str, ascii: bool) -> str needs {
         "context_pct" => if t.mind.room > 0 { "${t.mind.used() * 100 / t.mind.room}% of memory" } else { "" },
         "context_total" => if t.mind.room > 0 { "${t.mind.room / 1000}k" } else { "" },
         "cost" => { let c = t.paid(); if c > 0.0 { "$$${std.text.fmt_f64_fixed(c, 2)}" } else { "" } },
-        "time" => clock_now(t.segment_option("time", "format").as_str() == .Some("12h"), t.segment_option("time", "showSeconds").as_bool() ?? false),
+        "time" => clock_now(t.segment_option("time", "format").as_str() == .Some("12h"), t.segment_option("time", "showSeconds").as_bool() ?? (t.set.word("", "statusLine", "preset", "") == "nerd")),
         "token_in" => counted("in ", t.tokens().0),
         "token_out" => counted("out ", t.tokens().1),
         "token_total" => counted("", t.tokens().0 + t.tokens().1),
         "token_rate" => { let r = t.tokens().3; if r == 0 { "" } else { "$r tok/s" } },
         "cache_read" => counted("cached ", t.tokens().2),
+        "cache_write" => counted("written ", t.tokens_written()),
+        "time_spent" => { let ms = t.spent_ms(); if ms == 0 { "" } else { "${std.text.fmt_f64_fixed(ms.to_f64() / 1000.0, 1)}s" } },
+        "status" => std.text.join(ext_statuses(t.mind.desk), " · "),
         "cache_hit" => { let n = t.tokens(); if n.0 == 0 { "" } else { "${n.2 * 100 / n.0}% cached" } },
         "session" => t.name.clone(),
         "session_name" => t.kept.title.clone(),
@@ -92,29 +96,46 @@ priv fn pull_request(desk: str, root: str, branch: str) -> str needs { Machine }
 
 /// The time of day where the person is.
 priv fn clock_now(twelve: bool, seconds: bool) -> str needs { Machine } {
+    from_date("${if twelve { "%I" } else { "%H" }}:%M${if seconds { ":%S" } else { "" }}${if twelve { " %p" } else { "" }}")
+}
+
+/// Now, as `date` writes it in the person's own zone.
+pub fn from_date(format: str) -> str needs { Machine } {
     let cmd = std.sys.command("date")
-    std.sys.arg(mut cmd, "+${if twelve { "%I" } else { "%H" }}:%M${if seconds { ":%S" } else { "" }}${if twelve { " %p" } else { "" }}")
+    std.sys.arg(mut cmd, "+$format")
     cmd.stdout = .Capture
     cmd.timeout_ns = 2_000_000_000
     match (try std.sys.Process.run_status(cmd)) { .Ok(r) => std.text.trim(r.stdout), .Err(_) => "" }
 }
 
+/// What the file of counts holds: sent, received, read from the cache, the
+/// speed of the last answer, written to the cache, and the milliseconds taken.
+priv fn counts(desk: str) -> Vec<u64> needs { std.sys.Fs } {
+    let parts = std.text.split(file_text(std.path.join(desk, "tokens")) ?? "", " ")
+    let out: Vec<u64> = []
+    for k in 0..6 { out.push(if k < parts.len() { std.num.parse_u64(parts[k]) ?? 0 } else { 0 }) }
+    out
+}
+
 /// The tokens of the chat so far: sent, received, read from the cache, and how
 /// fast the last answer came.
 pub fn Talk.tokens(t: Talk) -> (u64, u64, u64, u64) needs { std.sys.Fs } {
-    let parts = std.text.split(file_text(std.path.join(t.mind.desk, "tokens")) ?? "", " ")
-    if parts.len() != 4 { return (0, 0, 0, 0) }
-    (std.num.parse_u64(parts[0]) ?? 0, std.num.parse_u64(parts[1]) ?? 0, std.num.parse_u64(parts[2]) ?? 0, std.num.parse_u64(parts[3]) ?? 0)
+    let c = counts(t.mind.desk)
+    (c[0], c[1], c[2], c[3])
 }
 
-/// Adds an answer's tokens to the chat's; `first` is when its first word came.
-pub fn Mind.count_tokens(m: Mind, u: Usage, first: i64) needs { std.sys.Fs, std.sys.Clock } {
-    let at = std.path.join(m.desk, "tokens")
-    let parts = std.text.split(file_text(at) ?? "", " ")
-    let had: (u64, u64, u64) = if parts.len() == 4 { (std.num.parse_u64(parts[0]) ?? 0, std.num.parse_u64(parts[1]) ?? 0, std.num.parse_u64(parts[2]) ?? 0) } else { (0, 0, 0) }
-    let took = if first > 0 { std.sys.Clock.wall().ns - first } else { 0 }
-    let rate = if took > 0 { u.completion_tokens * 1_000_000_000 / took.to_u64() } else { 0 }
-    let _ = try std.sys.Fs.write_atomic(at, "${had.0 + u.prompt_tokens} ${had.1 + u.completion_tokens} ${had.2 + u.prompt_cache_hit_tokens} $rate")
+priv fn Talk.tokens_written(t: Talk) -> u64 needs { std.sys.Fs } { counts(t.mind.desk)[4] }
+
+priv fn Talk.spent_ms(t: Talk) -> u64 needs { std.sys.Fs } { counts(t.mind.desk)[5] }
+
+/// Adds an answer's tokens to the chat's; `asked` is when it was asked for and
+/// `first` when its first word came.
+pub fn Mind.count_tokens(m: Mind, u: Usage, asked: i64, first: i64) needs { std.sys.Fs, std.sys.Clock } {
+    let had = counts(m.desk)
+    let now = std.sys.Clock.wall().ns
+    let took: u64 = if first > 0 { (now - first).to_u64() } else { 0 }
+    let rate: u64 = if took > 0 { u.completion_tokens * 1_000_000_000 / took } else { 0 }
+    let _ = try std.sys.Fs.write_atomic(std.path.join(m.desk, "tokens"), "${had[0] + u.prompt_tokens} ${had[1] + u.completion_tokens} ${had[2] + u.prompt_cache_hit_tokens} $rate ${had[4] + u.cache_creation_tokens} ${had[5] + (now - asked).to_u64() / 1_000_000}")
 }
 
 /// `12.3k` for a count of thousands; nothing for none.
@@ -155,21 +176,21 @@ pub fn Talk.status_line(t: Talk, branch: str, room: u64) -> str needs { Machine 
     let ascii = symbols == "ascii" || preset == "ascii"
     // The arrows of powerline are in Nerd fonts alone.
     let nerd = symbols == "nerd" || preset == "nerd"
-    let between: str = match t.set.word("", "statusLine", "separator", if ascii { "ascii" } else { "powerline-thin" }) {
-        "powerline" => if nerd { "  " } else { " > " },
-        "powerline-thin" => if nerd { "  " } else if ascii { " - " } else { " · " },
-        "slash" => " / ",
-        "pipe" => " │ ",
-        "block" => " █ ",
-        "none" => "  ",
-        "ascii" => " > ",
-        _ => if ascii { " - " } else { " · " },
+    // Between the segments on the left and, pointing the other way, on the right.
+    let (between, back): (str, str) = match t.set.word("", "statusLine", "separator", if ascii { "ascii" } else { "powerline-thin" }) {
+        "powerline" => if nerd { ("  ", "  ") } else if ascii { (" > ", " < ") } else { (" ▶ ", " ◀ ") },
+        "powerline-thin" => if nerd { ("  ", "  ") } else { (" > ", " < ") },
+        "slash" => (" / ", " / "),
+        "pipe" => if ascii { (" | ", " | ") } else { (" │ ", " │ ") },
+        "block" => if ascii { (" | ", " | ") } else { (" ▌ ", " ▌ ") },
+        "none" => ("   ", "   "),
+        _ => (" > ", " < "),
     }
     let left_names: str = ""
     let right_names: str = ""
     for p in PRESETS { if p.0 == preset { left_names = p.1.clone(); right_names = p.2.clone() } }
     let left = t.segments(t.side("leftSegments", left_names), branch, ascii, between)
-    let right = t.segments(t.side("rightSegments", right_names), branch, ascii, between)
+    let right = t.segments(t.side("rightSegments", right_names), branch, ascii, back)
     if right.is_empty() { return left }
     let used = std.text.str_width(left) + std.text.str_width(right)
     let gap: str = if room > used + 2 { t.status_gap(room - used) } else { between.clone() }

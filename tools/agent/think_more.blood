@@ -36,22 +36,35 @@ priv fn undescribed(v: std.json.Value) -> str {
     }
 }
 
+/// Whether `inlineToolDescriptors` holds for this model.
+pub fn descriptors_inlined(model: str) -> bool needs { std.sys.Fs, std.sys.Env } {
+    let word = knob_word("", "chat", "inline_tool_descriptors", "off")
+    word == "on" || word == "auto" && model.contains("gemini")
+}
+
+/// One tool as the system prompt tells it.
+pub fn tool_told(name: str, about: str, schema: std.json.Value) -> str {
+    let told = "\n\n## $name\n$about"
+    let takes = dig(schema, ["properties"])
+    for n in names_in(takes) { let what = text_at(dig(takes, [n.clone()]), "description"); if !what.is_empty() { told.push("\n- $n: $what") } }
+    told
+}
+
 /// `inlineToolDescriptors`: the descriptions go into the system prompt, once,
 /// and the offered schemas go without them. auto does so for Gemini.
 pub fn Mind.inlined(m: Mind, mut messages: Vec<str>, tools: str) -> (Vec<str>, str) needs { Machine } {
-    let word = knob_word("", "chat", "inline_tool_descriptors", "off")
-    let on = word == "on" || word == "auto" && m.model.contains("gemini")
     let out: Vec<str> = [x.clone() for x in messages]
-    if !on || tools.is_empty() { return (out, tools.clone()) }
-    let told: str = "\n\nWhat the tools do:"
+    if !descriptors_inlined(m.model) || tools.is_empty() { return (out, tools.clone()) }
+    let head = std.json.Value.parse(out[0]) ?? return (out, tools.clone())
+    let said = text_at(head, "content")
+    let told: str = ""
     for t in parts_of(std.json.Value.parse("[$tools]") ?? std.json.Value.Null) {
         let f = dig(t, ["function"])
-        told.push("\n\n## ${text_at(f, "name")}\n${text_at(f, "description")}")
-        let takes = dig(f, ["parameters", "properties"])
-        for n in names_in(takes) { let what = text_at(dig(takes, [n.clone()]), "description"); if !what.is_empty() { told.push("\n- $n: $what") } }
+        let one = tool_told(text_at(f, "name"), text_at(f, "description"), dig(f, ["parameters"]))
+        // A system prompt template may have told it already (`toolInventory`).
+        if !said.contains(std.text.trim(one)) { told.push(one) }
     }
-    let head = std.json.Value.parse(out[0]) ?? return (out, tools.clone())
-    out[0] = "{\"role\":\"system\",\"content\":${std.json.encode("${text_at(head, "content")}$told")}}"
+    if !told.is_empty() { out[0] = "{\"role\":\"system\",\"content\":${std.json.encode("$said\n\nWhat the tools do:$told")}}" }
     let bare: Vec<str> = [undescribed(t) for t in parts_of(std.json.Value.parse("[$tools]") ?? std.json.Value.Null)]
     (out, std.text.join(bare, ","))
 }
@@ -114,19 +127,6 @@ pub fn Mind.cut_short(m: Mind, root: str, said: str) -> bool needs { Machine } {
     judge.end()
     let _ = try std.sys.Fs.remove_tree(judge.mind.desk)
     match got { .Ok(x) => std.text.lower(std.text.trim(x.said)).starts_with("yes"), .Err(_) => false }
-}
-
-/// `judge()` of an `eval` cell: typed questions about one state, answered by
-/// the model of the `judge` role, else the chat's.
-pub fn Shop.cell_judge(s: Shop, asked: std.json.Value) -> str needs { Machine } fails { Failed } {
-    let w = worker_of(s.root, s.helpers)
-    let role = settings(s.root, "")?.role("judge")
-    if !role.is_empty() { w.model = role }
-    let said = w.asked(s.root, "You judge a state by each question. Answer with one JSON object and nothing else, keyed by question id: {\"bool\": probability} for a bool question, {\"choice\": label} for a choice, {\"score\": number} for a score.", std.json.encode(asked))?
-    let from = std.text.find(said, "{") ?? said.len()
-    let to = std.text.rfind(said, "}") ?? 0
-    if to < from || (std.json.Value.parse(said[from..to + 1].clone()) ?? std.json.Value.Null) is .Null { fail Failed { why: "the judge did not answer in JSON: ${one_line(said, 200)}" } }
-    said[from..to + 1].clone()
 }
 
 /// `models.offline` and `models.noJudge` keep side work at the provider of the

@@ -77,7 +77,7 @@ priv fn wanted(word: str) -> str needs { Machine } fails { Failed, std.sys.IoErr
     fits[0].clone()
 }
 
-pub fn sessions(what: str, name: str, words: [str], days: u64, yes: bool, me: str) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+pub fn sessions(what: str, name: str, words: [str], days: u64, yes: bool, me: str) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed, std.sys.IoError } {
     let more: str = if words.is_empty() { "" } else { words[0].clone() }
     match what {
         "list" => {
@@ -89,6 +89,26 @@ pub fn sessions(what: str, name: str, words: [str], days: u64, yes: bool, me: st
                 for x in all { if !has && std.text.lower("${x.asked} ${x.said}").contains(word) { has = true } }
                 if has { std.sys.Stdio.write_out("$n ${if is_open(n) { "●" } else if k.pinned { "*" } else { " " }} ${padded(short(all.len()), 4)} ${padded(plain(std.path.file_name(k.root) ?? k.root), 24)} ${plain(title_of(n))}\n")? }
             }
+        },
+        "render" => render_chat(wanted(name)?, words)?,
+        // Which of these chats a running program has open.
+        "lease" | "lease-json" => {
+            let ids: Vec<str> = if name.is_empty() { [] } else { [name.clone()] }
+            for w in words { ids.push(w.clone()) }
+            if ids.is_empty() { fail Failed { why: "it is `session lease ID…`" } }
+            if what == "lease" { for id in ids { std.sys.Stdio.write_out("${if is_open(id) { "held" } else { "free" }}  ${plain(id)}\n")? } } else {
+                let held: Vec<str> = [std.json.encode(id) for id in ids if is_open(id)]
+                std.sys.Stdio.write_out("{\"held\":[${std.text.join(held, ",")}],\"unknown\":[]}\n")?
+            }
+        },
+        "moved" => {
+            let n = wanted(name)?
+            if more.is_empty() { fail Failed { why: "it is `session moved CHAT --to WHERE`" } }
+            if is_open(n) { fail Failed { why: "$n is open" } }
+            let k = kept_of(n)?
+            k.moved = more.clone()
+            std.sys.Fs.write_atomic(std.path.join(desk_of(n), "chat.json"), std.json.encode(k))?
+            std.sys.Stdio.write_out("$n went to ${plain(more)}; going on with it here starts a copy\n")?
         },
         "show" => { let n = wanted(name)?; std.sys.Stdio.write_out("${plain(as_markdown(title_of(n), exchanges(n)))}")? },
         "export" => {
@@ -138,6 +158,8 @@ pub fn sessions(what: str, name: str, words: [str], days: u64, yes: bool, me: st
         "clean" => clean(days, yes)?,
         "import" => {
             let p = match name { "claude" => from_claude(more)?, "codex" => from_codex(more)?, _ => fail Failed { why: "it is `sessions import claude|codex [ID or FILE]`" } }
+            // Where to go on, if another folder than the one it was in.
+            if words.len() > 1 { p.chat.root = std.sys.Fs.resolve(words[1])? }
             say_where(put_down(p)?, me)?
         },
         "say" => {
@@ -162,7 +184,7 @@ pub fn sessions(what: str, name: str, words: [str], days: u64, yes: bool, me: st
             let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true })?
             return match child.wait()? { .Code { code } => code, _ => 1 }
         },
-        _ => fail Failed { why: "it is sessions list, show, watch, say, export, pack, unpack, anonymize, share, import, move, delete, clean, record or play" },
+        _ => fail Failed { why: "it is sessions list, show, watch, say, export, pack, unpack, anonymize, share, import, move, delete, clean, render, lease, moved, record or play" },
     }
     0
 }
@@ -372,6 +394,6 @@ pub fn Talk.name_it(mut t: Talk, mut v: View) needs { Machine, std.sys.Stdio, st
     let emoji: str = if icons.ends_with("emoji") { " Head it with one fitting emoji, a space, a short code of two to four capitals for the kind of work and a colon, as in `🐛 FIX: `." } else if icons == "nf" { " Head it with the Nerd Font glyph , a space, a short code of two to four capitals for the kind of work and a colon." } else { "" }
     let was: str = if again { "\nIt is called: ${t.kept.title}. Keep that if it still fits." } else { "" }
     let ask: str = "Give this talk a title of at most six words.$emoji Answer with the title only.$was\n\n${clip(all[last].asked, 2_000)}\n\n${clip(all[last].said, 2_000)}"
-    let got = try mind.aside_answer([], ask, mut v)
+    let got = try mind.start_tiny_answer(ask, v)
     if got is .Ok(title) { t.kept.title = one_line(std.text.trim_matches(std.text.trim(title), "\""), 80); t.kept.named = true; let _ = try t.settle() }
 }

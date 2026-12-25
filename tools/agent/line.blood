@@ -8,6 +8,12 @@ pub enum Asked { Nothing, Send, Quit, Drop, Complete, Picture, Editor, Find, Ord
 /// rows to show come out.
 pub struct Line {
     pub text: str = ""
+    /// `tui.mouse` outside the fullscreen window: the terminal reports clicks,
+    /// `cursor_row` is the screen row it says the cursor is on, and `clicks`
+    /// the rows under it that a click opens.
+    pub mouse: bool = false
+    priv cursor_row: u64 = 0
+    pub clicks: Vec<(u64, str)> = []
     /// A byte offset in `text`, always between two characters.
     pub at: u64 = 0
     pub past: Vec<str> = []
@@ -23,11 +29,15 @@ pub struct Line {
     pub order: str = ""
     /// The keys of Vim. `normal` is its mode in which letters are commands.
     pub vim: bool = false
+    /// `showHardwareCursor` off: the cursor is drawn here, and the terminal's
+    /// own is hidden while the person types.
+    pub soft: bool = false
     /// `tui.vimYankToClipboard`.
     pub yanks_out: bool = false
     pub normal: bool = false
     priv begun: str = ""
-    priv torn: str = ""
+    /// What Vim mode keeps besides.
+    pub v: VimState = VimState {}
     priv undo: Vec<(str, u64)> = []
     /// What may come next, and for which text that was thought.
     pub offer: str = ""
@@ -216,6 +226,7 @@ pub fn Line.take(mut l: Line, bytes: [u8]) -> Asked {
             if key == "\r" { pasted.push("\n") } else if key.byte(0) >= 32 || key == "\n" || key == "\t" { pasted.push(key) }
             continue
         }
+        if l.mouse && key.starts_with("\u{1b}[") && (key.ends_with("R") || key.starts_with("\u{1b}[<")) { asked = l.pointed(key); continue }
         // Vim's Escape and the next key may come together, as Alt would.
         if l.vim && n == 2 && key.byte(0) == ESC { l.leave(); asked = l.press(key[1..2].clone()) } else { asked = l.press(key) }
     }
@@ -225,6 +236,17 @@ pub fn Line.take(mut l: Line, bytes: [u8]) -> Asked {
     asked
 }
 
+/// The terminal's answer about the cursor, or a click or the wheel.
+priv fn Line.pointed(mut l: Line, key: str) -> Asked {
+    let body = key[2..key.len() - 1].clone()
+    if key.ends_with("R") { l.cursor_row = std.num.parse_u64(std.text.split(body, ";")[0]) ?? 0; return .Nothing }
+    let parts = std.text.split(body, ";")
+    if parts.len() != 3 || parts[0] != "<0" || !key.ends_with("M") || l.cursor_row == 0 { return .Nothing }
+    let row = std.num.parse_u64(parts[2]) ?? 0
+    for c in l.clicks { if l.cursor_row + c.0 == row { l.order = c.1.clone(); return .Order } }
+    .Nothing
+}
+
 /// A lone Escape looks like the start of a longer key. Call this when nothing
 /// followed it.
 pub fn Line.settle(mut l: Line) {
@@ -232,8 +254,7 @@ pub fn Line.settle(mut l: Line) {
     l.rest = []
     if !l.secret.is_empty() { l.choose_secret("\u{1b}"); return }
     if !l.offered.is_empty() { let _ = l.choose_paste("\u{1b}"); return }
-    l.escapes += 1
-    if l.vim { l.leave() }
+    if l.takes_escape() { l.leave() } else { l.escapes += 1 }
 }
 
 /// The bytes of a key by its name, such as ctrl-o, alt-m or f5.
@@ -252,10 +273,14 @@ pub fn Line.basic(mut l: Line, typed: str) -> Asked {
     for r in l.remap { if r.0 == typed { name = r.1.clone() } }
     if name.is_empty() { return .Nothing }
     for k in l.keys { if k.0 == name { l.order = k.1.clone(); return .Order } }
-    if l.normal && name.byte(0) >= 32 && name.byte(0) != 127 { l.vim_key(name); return .Nothing }
+    if l.normal {
+        // The arrows are Vim's own keys there, and Ctrl-R redoes.
+        let vim: str = match name { "\u{1b}[A" | "\u{1b}OA" => "k", "\u{1b}[B" | "\u{1b}OB" => "j", "\u{1b}[C" | "\u{1b}OC" => "l", "\u{1b}[D" | "\u{1b}OD" => "h", _ => name.clone() }
+        if vim == "\x12" || (vim.byte(0) >= 32 && vim.byte(0) != 127) { return l.vim_key(vim) }
+    }
     match name {
         "\r" => return .Send,
-        "\u{1b}" => l.escapes += 1,
+        "\u{1b}" => if l.takes_escape() { l.leave() } else { l.escapes += 1 },
         // Ctrl-J, and Alt-Enter.
         "\n" | "\u{1b}\r" => l.insert("\n"),
         "\u{3}" => return if l.text.is_empty() { .Quit } else { .Drop },
@@ -276,7 +301,10 @@ pub fn Line.basic(mut l: Line, typed: str) -> Asked {
         // Ctrl-V and Ctrl-G. The terminal pastes text itself, but not pictures.
         "\x16" => return .Picture,
         "\x07" => return .Editor,
-        _ => if name.byte(0) >= 32 { l.insert(name) },
+        _ => if name.byte(0) >= 32 {
+            if l.v.over && l.at < l.end() { l.cut(l.at, l.after(l.at)) }
+            l.insert(name)
+        },
     }
     .Nothing
 }
@@ -304,6 +332,8 @@ pub fn Line.rows(l: Line, cols: u64) -> Rows {
     let room = std.num.max(cols, 8) - 3
     let bad = l.wrong_places()
     let marked_now = false
+    let chosen = l.selected()
+    let lit = false
     let out = Rows { rows: [], row: 0, col: 0 }
     let row: str = ""
     let wide: u64 = 0
@@ -314,11 +344,14 @@ pub fn Line.rows(l: Line, cols: u64) -> Rows {
         for b in bad { if k >= b.0 && k < b.1 { in_bad = true } }
         if in_bad != marked_now { row.push(if in_bad { "\u{1b}[4;31m" } else { "\u{1b}[24;39m" }); marked_now = in_bad }
         if l.text == l.marked_text { for m in l.marks { if m.1 == k { row.push("\u{1b}[0m") }; if m.0 == k { row.push("\u{1b}[${m.2}m") } } }
-        if k >= l.text.len() { break }
+        let inside = if chosen is .Some(s) { k >= s.0 && k < s.1 } else { false }
+        if inside != lit { row.push(if inside { "\u{1b}[7m" } else { "\u{1b}[27m" }); lit = inside }
+        let here = l.soft && k == l.at
+        if k >= l.text.len() { if here { row.push("\u{1b}[7m \u{1b}[27m") }; break }
         let to = l.after(k)
         let c = l.text[k..to]
         k = to
-        if c == "\n" { out.rows.push(row.clone()); row = ""; wide = 0; continue }
+        if c == "\n" { if here { row.push("\u{1b}[7m \u{1b}[27m") }; out.rows.push(row.clone()); row = ""; wide = 0; continue }
         let w = std.text.str_width(c)
         if wide + w > room {
             out.rows.push(row.clone())
@@ -326,7 +359,7 @@ pub fn Line.rows(l: Line, cols: u64) -> Rows {
             wide = 0
             if l.at == k - c.len() { out.row = out.rows.len(); out.col = 2 }
         }
-        row.push(c)
+        row.push(if here { "\u{1b}[7m$c\u{1b}[27m" } else { c.clone() })
         wide += w
     }
     out.rows.push(row)

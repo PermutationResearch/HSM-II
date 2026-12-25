@@ -144,7 +144,7 @@ test("routes, request log, HAR, allowed hosts, init scripts and emulation last",
   const scripts = await ok({ action: "init_script", script: "window.late = 'second'" });
   assert.match(scripts, /2 init script.*\n1\. window\.early = 'first'\n2\. window\.late/s);
   assert.doesNotMatch(await ok({ action: "init_script", reset: true, id: 2 }), /late/);
-  assert.match(await ok({ action: "a11y" }), /RootWebArea[\s\S]*button/);
+  assert.match(await ok({ action: "a11y" }), /RootWebArea[\s\S]*button .*\[ref=e\d+\]/);
   await ok({ action: "init_script", reset: true });
   await ok({ action: "reload" });
   assert.equal(await ok({ action: "evaluate", script: "typeof window.early" }), "undefined");
@@ -308,6 +308,8 @@ test("frames of this site and of another, sockets and requests through the proxy
     ["#other", "localhost"],
   ]) {
     assert.match(await ok({ action: "observe", frame }), /button "Press"/);
+    const inside = `return (await tab.frame('${frame}').a11y()).text`;
+    assert.match(await ok({ action: "run", script: inside }), /button "Press".*\[ref=e\d+\]/);
     await ok({ action: "click", frame, selector: "role/button[name=pres]" });
     const half = await b({
       action: "click",
@@ -630,6 +632,106 @@ test("a script has page and browser as puppeteer names them", async (t) => {
 
 // React is not a dependency of ours: point REACT_DIR at a folder holding the
 // production builds `react.production.min.js` and `react-dom.production.min.js`.
+test("a script takes omp's positional forms, and its listener changes, refuses and answers requests", async (t) => {
+  const { ok } = await browser(t);
+  const web = createServer((req, res) => {
+    if (req.url === "/") {
+      res.setHeader("content-type", "text/html");
+      return res.end(`<title>Held</title><h1 data-k="v">Orders</h1><input id="a"><input id="b">
+        <select id="s"><option value="1">one</option><option value="2">two</option></select>`);
+    }
+    let body = "";
+    req.on("data", (d) => (body += d));
+    req.on("end", () => res.end(`${req.method} ${req.headers["x-added"] ?? "-"} ${body}`));
+  }).listen(0);
+  await once(web, "listening");
+  t.after(() => {
+    web.closeAllConnections();
+    web.close();
+  });
+  const at = `http://127.0.0.1:${web.address().port}`;
+  await ok({ action: "open", url: `${at}/` });
+  const positional = `
+    await tab.goto('${at}/', { waitUntil: 'load' });
+    await tab.fill('#a', 'filled');
+    await tab.type('#b', 'typed');
+    await tab.press('#b', 'Tab');
+    await tab.select('#s', '2');
+    await tab.waitFor('h1');
+    await tab.waitForText('Orders');
+    await tab.waitForUrl(/127/);
+    await tab.click('h1', { count: 2 });
+    return [await tab.text('h1'), await tab.attr('h1', 'data-k'), await tab.value('#a'), await tab.value('#b'),
+      await tab.value('#s'), await tab.count('input'), await tab.isVisible('h1'), await tab.evaluate((x) => x + 1, 1),
+      await tab.title({}),
+      await tab.id(Number((await tab.observe()).match(/\\[([0-9]+)\\]/)[1])).isVisible(), await tab.evaluate({ script: '1 + 1' })];`;
+  assert.deepEqual(JSON.parse(await ok({ action: "run", script: positional })), [
+    "Orders",
+    "v",
+    "filled",
+    "typed",
+    "2",
+    2,
+    true,
+    2,
+    "Held",
+    true,
+    "2",
+  ]);
+  const tree = `
+    const a = await tab.a11y();
+    const one = (role) => a.nodes.find((n) => n.role === role);
+    await tab.ref(one('textbox').ref).fill('by ref');
+    const { ref, depth, ...heading } = one('heading');
+    return [heading, /^ +heading "Orders" \\[level=1\\] \\[ref=e\\d+\\]$/m.test(a.text), a.text.split('\\n').length - 1 === a.nodes.length,
+      one('RootWebArea').ref ?? null, depth > 0, await tab.value('#a'), (await tab.a11y()).nodes.find((n) => n.role === 'textbox').value];`;
+  assert.deepEqual(JSON.parse(await ok({ action: "run", script: tree })), [
+    { role: "heading", name: "Orders", state: { level: 1 } },
+    true,
+    true,
+    null,
+    true,
+    "by ref",
+    "by ref",
+  ]);
+  const held = `
+    const seen = [];
+    await page.setRequestInterception(true);
+    page.on('request', (r) => {
+      seen.push(r.method() + ' ' + new URL(r.url()).pathname);
+      if (r.url().endsWith('/changed')) return r.continue({ method: 'POST', postData: 'né', headers: { ...r.headers(), 'x-added': 'yes' } });
+      if (r.url().endsWith('/refused')) return r.abort();
+      if (r.url().endsWith('/answered')) return r.respond({ status: 201, contentType: 'text/plain', body: 'made up é' });
+      if (r.url().endsWith('/away')) return r.continue({ url: 'http://example.invalid/' });
+      r.continue();
+    });
+    await page.goto('${at}/', { waitUntil: 'load' });
+    const got = await page.evaluate(async () => {
+      const one = async (path) => { try { const r = await fetch(path); return r.status + ' ' + (await r.text()) } catch (e) { return e.name } };
+      return [await one('/changed'), await one('/refused'), await one('/answered'), await one('/plain')];
+    });
+    const away = await page.evaluate(() => fetch('/away').then(() => 'went', (e) => e.name));
+    await page.setRequestInterception(false);
+    const after = await page.evaluate(async () => (await fetch('/refused')).status);
+    return { got, away, seen: seen.filter((s) => !s.endsWith('.ico')), after };`;
+  const said = await ok({ action: "run", script: held });
+  assert.deepEqual(JSON.parse(said), {
+    got: ["200 POST yes né", "TypeError", "201 made up é", "200 GET - "],
+    away: "TypeError",
+    // With interception off again the listener still hears requests.
+    seen: [
+      "GET /",
+      "GET /changed",
+      "GET /refused",
+      "GET /answered",
+      "GET /plain",
+      "GET /away",
+      "GET /refused",
+    ],
+    after: 200,
+  });
+});
+
 test(
   "the tree of a real React, after it has changed",
   { skip: !process.env.REACT_DIR },

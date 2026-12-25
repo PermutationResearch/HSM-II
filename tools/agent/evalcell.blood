@@ -4,15 +4,48 @@ namespace agent
 // from which the other tools can be called, and `%load`, `%pip install`,
 // `%bun add` and `%environment`.
 
-priv const TOOL_PYTHON_CELLS: str = r#"import sys,json,traceback,ast,asyncio,inspect,os,shlex,subprocess
+priv const TOOL_PYTHON_CELLS: str = r#"import sys,json,traceback,ast,asyncio,inspect,os,shlex,shutil,subprocess,threading,time
 END=['']
 def _host(name,args):
     print('\n'+END[0]+' call '+json.dumps({'name':name,'args':args}),flush=True)
     r=json.loads(sys.stdin.readline())
     if not r['ok']: raise RuntimeError(r['text'])
     return r['text']
+_DEFINES=False
+_TOOLS={}
+_DIR=os.path.join(os.environ.get('TMPDIR','/tmp'),'cell-tools-py')
+shutil.rmtree(_DIR,ignore_errors=True)
+def _serve():
+    while True:
+        for n in os.listdir(_DIR):
+            if not n.endswith('.call'): continue
+            p=os.path.join(_DIR,n)
+            try:
+                with open(p) as f: c=json.load(f)
+                os.remove(p)
+            except (OSError,ValueError): continue
+            try:
+                r=_TOOLS[c['name']](**c['args'])
+                if inspect.iscoroutine(r): r=asyncio.run(r)
+                out={'ok':True,'text':r if isinstance(r,str) else json.dumps(r,default=str)}
+            except BaseException as e: out={'ok':False,'text':'%s: %s'%(type(e).__name__,e)}
+            with open(p[:-5]+'.out','w') as f: json.dump(out,f)
+            os.replace(p[:-5]+'.out',p[:-5]+'.reply')
+        time.sleep(0.05)
+def _define(fn):
+    if not _DEFINES: raise RuntimeError('eval.tools.enabled is off')
+    kinds={int:'integer',float:'number',bool:'boolean',str:'string',list:'array',dict:'object'}
+    named=[p for p in inspect.signature(fn).parameters.values() if p.kind not in (p.VAR_POSITIONAL,p.VAR_KEYWORD)]
+    spec={'name':fn.__name__,'description':inspect.getdoc(fn) or '','inputSchema':{'type':'object','properties':{p.name:{'type':kinds.get(p.annotation,'string')} for p in named},'required':[p.name for p in named if p.default is p.empty]}}
+    first=not _TOOLS
+    _TOOLS[fn.__name__]=fn
+    os.makedirs(_DIR,exist_ok=True)
+    with open(os.path.join(_DIR,fn.__name__+'.json'),'w') as f: json.dump(spec,f)
+    if first: threading.Thread(target=_serve,daemon=True).start()
+    return fn
 class _Tool:
     def __init__(self,pre=''): self.pre=pre
+    def __call__(self,fn): return _define(fn)
     def __getattr__(self,n):
         async def call(args=None,**kw): return _host(self.pre+n,args if args is not None else kw)
         return call
@@ -25,13 +58,48 @@ def env(key=None,value=None):
     if value is not None: os.environ[key]=value
     return os.environ.get(key)
 def agent(prompt,**kw): return _host('task',{'tasks':[dict(kw,task=prompt)],'wait':True})
-async def judge(state,questions): return json.loads(_host('judge',{'state':state,'questions':questions}))
+def completion(prompt,model=None,system=None,schema=None):
+    r=_host('completion',{'prompt':prompt,'model':model,'system':system,'schema':schema})
+    return r if schema is None else json.loads(r)
+class _Said(dict):
+    def __await__(self):
+        yield from ()
+        return self
+def judge(state,questions): return _Said(json.loads(_host('judge',{'state':state,'questions':questions})))
+_BATCHES={}
+class _Item:
+    def __init__(self,answers=None,error=None): self.answers,self.error=answers,error
+class _Batch:
+    def __init__(self,states,questions,retries,min_ok):
+        self.pending=list(states.items() if isinstance(states,dict) else enumerate(states))
+        self.total,self.questions,self.retries,self.min_ok=len(self.pending),questions,retries,min_ok
+        self.items,self.cancelled={},0
+        self.id='batch%d'%(len(_BATCHES)+1); _BATCHES[self.id]=self
+    async def drain(self,timeout=None):
+        until=None if timeout is None else time.monotonic()+timeout
+        new=[]
+        while self.pending and (until is None or time.monotonic()<until):
+            key,state=self.pending.pop(0)
+            for left in range(self.retries,-1,-1):
+                try: item=_Item(answers=await judge(state,self.questions)); break
+                except (RuntimeError,ValueError) as e: item=_Item(error=str(e))
+            self.items[key]=item; new.append((key,item))
+        if not new and not self.pending and len(self.results())<min(self.min_ok,self.total-self.cancelled):
+            raise RuntimeError('the batch failed: %d of %d judged'%(len(self.results()),self.total))
+        return new
+    def status(self): return {'total':self.total,'done':len(self.results()),'failed':len(self.failed()),'pending':len(self.pending),'cancelled':self.cancelled}
+    def results(self): return {k:i.answers for k,i in self.items.items() if i.error is None}
+    def failed(self): return {k:i.error for k,i in self.items.items() if i.error is not None}
+    def cancel(self): self.cancelled+=len(self.pending); self.pending=[]
+    def close(self): self.cancel(); _BATCHES.pop(self.id,None)
+async def judge_batch(states,questions,concurrency=32,retries=1,min_ok=1,intent=None): return _Batch(states,questions,retries,min_ok)
+judge_batch.attach=lambda id:_BATCHES[id]
 _POOL={'most':1,'fresh':False,'made':0}
 class _Pool:
-    def __init__(self,agent,name,context,model,fresh):
+    def __init__(self,agent,name,context,model,fresh,tools):
         _POOL['made']+=1
         self.name=name or 'pool%d'%_POOL['made']
-        self.more={k:v for k,v in (('kind',agent),('model',model)) if v}
+        self.more={k:v for k,v in (('kind',agent),('model',model),('tools',tools)) if v}
         self.context,self.fresh=context,_POOL['fresh'] if fresh is None else fresh
         self.workers,self.running,self.answers,self.count,self.closed=[],[],[],0,False
     def push(self,*items):
@@ -53,16 +121,17 @@ class _Pool:
     def status(self): return _host('crew',{'action':'list'})
     def peek(self): return list(self.answers)
     def close(self): self.closed=True
-def workpool(agent=None,name=None,context=None,model=None,fresh_agents=None): return _Pool(agent,name,context,model,fresh_agents)
+def workpool(agent=None,name=None,context=None,model=None,fresh_agents=None,tools=None): return _Pool(agent,name,context,model,fresh_agents,tools)
 def log(*a): print(*a)
 def phase(title): print('== '+title)
-g={'__name__':'__main__','tool':_Tool(),'read':read,'write':write,'env':env,'agent':agent,'judge':judge,'workpool':workpool,'log':log,'phase':phase}
+g={'__name__':'__main__','tool':_Tool(),'read':read,'write':write,'env':env,'agent':agent,'completion':completion,'judge':judge,'judge_batch':judge_batch,'workpool':workpool,'log':log,'phase':phase}
 loop=asyncio.new_event_loop()
 while True:
     line=sys.stdin.readline()
     if not line: break
     c=json.loads(line)
     END[0]=c['end']
+    _DEFINES=c['defines']
     _POOL['most'],_POOL['fresh']=c['most'],c['fresh']
     for n in c.get('servers',[]):
         s,_,p=n.partition('.')
@@ -98,24 +167,44 @@ const workpool=(o={})=>{const name=o.name||'pool'+(++made),fresh=o.freshAgents??
 return{async push(...items){if(closed)throw new Error('the pool is closed');const ids=[];for(const item of items){ids.push(name+'#'+(++count));
 if(!fresh&&workers.length>=POOL.most){await host('crew',{action:'send',name:workers[(count-1)%workers.length],text:String(item)});continue}
 if(running.length>=POOL.most){answers.push(await host('crew',{action:'wait',name:running.shift()}));console.log(answers.at(-1))}
-const w=name+'-'+(workers.length+1),task={what:(o.context?o.context+'\n\n':'')+String(item),name:w};if(o.agent)task.kind=o.agent;if(o.model)task.model=o.model;
+const w=name+'-'+(workers.length+1),task={what:(o.context?o.context+'\n\n':'')+String(item),name:w};if(o.agent)task.kind=o.agent;if(o.tools)task.tools=o.tools;if(o.model)task.model=o.model;
 await host('crew',{action:'start',background:true,tasks:[task]});workers.push(w);if(fresh)running.push(w)}return ids},
 status:()=>host('crew',{action:'list'}),peek:()=>[...answers],close(){closed=true}}};
 const host=(name,args)=>new Promise((yes,no)=>{waits.push(r=>r.ok?yes(r.text):no(new Error(r.text)));console.log('\n'+END+' call '+JSON.stringify({name,args}))});
-const tool=new Proxy({},{get:(_,n)=>args=>host(n,args||{})});
+const DIR=path.join(process.env.TMPDIR||'/tmp','cell-tools-js'),TOOLS={};let DEFINES=false,serving=false;fs.rmSync(DIR,{recursive:true,force:true});
+const serve=()=>{for(const n of fs.readdirSync(DIR)){if(!n.endsWith('.call'))continue;const p=path.join(DIR,n),b=p.slice(0,-5);let c;try{c=JSON.parse(fs.readFileSync(p,'utf8'));fs.unlinkSync(p)}catch{continue}
+(async()=>{let out;try{const r=await TOOLS[c.name](c.args);out={ok:true,text:typeof r==='string'?r:JSON.stringify(r)??''}}catch(e){out={ok:false,text:String(e&&e.message||e)}}fs.writeFileSync(b+'.out',JSON.stringify(out));fs.renameSync(b+'.out',b+'.reply')})()}};
+const define=(fn,more={})=>{if(!DEFINES)throw new Error('eval.tools.enabled is off');if(!fn.name)throw new Error('a tool needs a function with a name');fs.mkdirSync(DIR,{recursive:true});TOOLS[fn.name]=fn;
+fs.writeFileSync(path.join(DIR,fn.name+'.json'),JSON.stringify({name:fn.name,description:more.description||'',inputSchema:more.parameters||{type:'object'}}));if(!serving){serving=true;setInterval(serve,50).unref()}return fn};
+const batches={};let batched=0;
+const judgeBatch=async(states,questions,{retries=1,minOk=1}={})=>{let pending=Object.entries(states),cancelled=0;const total=pending.length,items={},id='batch'+(++batched);
+const of=bad=>Object.fromEntries(Object.entries(items).filter(([,i])=>!!i.error===bad).map(([k,i])=>[k,bad?i.error:i.answers]));
+return batches[id]={id,async drain({timeout}={}){const until=timeout===undefined?Infinity:Date.now()+timeout*1000,fresh=[];
+while(pending.length&&Date.now()<until){const[key,state]=pending.shift();let item;for(let left=retries;left>=0;left--){try{item={answers:await g.judge(state,questions)};break}catch(e){item={error:e.message}}}items[key]=item;fresh.push([key,item])}
+const ok=Object.keys(of(false)).length;if(!fresh.length&&!pending.length&&ok<Math.min(minOk,total-cancelled))throw new Error('the batch failed: '+ok+' of '+total+' judged');return fresh},
+status:()=>({total,done:Object.keys(of(false)).length,failed:Object.keys(of(true)).length,pending:pending.length,cancelled}),results:()=>of(false),failed:()=>of(true),cancel(){cancelled+=pending.length;pending=[]},close(){this.cancel();delete batches[id]}}};
+judgeBatch.attach=id=>batches[id];
+const tool=new Proxy(function(){},{get:(_,n)=>args=>host(n,args||{}),apply:(_,__,[fn,more])=>define(fn,more)});
 const read=(p,offset=1,limit)=>{const l=fs.readFileSync(p,'utf8').split(/(?<=\n)/);return l.slice(offset-1,limit===undefined?undefined:offset-1+limit).join('')};
 const g=vm.createContext(Object.assign(Object.create(null),{require,console,process,Buffer,URL,fetch,setTimeout,clearTimeout,setInterval,clearInterval,tool,read,
 write:(path,content)=>host('write',{path,content}),env:(k,v)=>k===undefined?{...process.env}:(v!==undefined&&(process.env[k]=v),process.env[k]),
-agent:(prompt,more={})=>host('task',{tasks:[{...more,task:prompt}],wait:true}),judge:async(state,questions)=>JSON.parse(await host('judge',{state,questions})),log:(...a)=>console.log(...a),phase:t=>console.log('== '+t),workpool}));
+agent:(prompt,more={})=>host('task',{tasks:[{...more,task:prompt}],wait:true}),
+completion:async(prompt,more={})=>{const r=await host('completion',{...more,prompt});return more.schema===undefined?r:JSON.parse(r)},
+judge:async(state,questions)=>JSON.parse(await host('judge',{state,questions})),judgeBatch,log:(...a)=>console.log(...a),phase:t=>console.log('== '+t),workpool}));
 // Code with `await` runs as a function, which gives back its last expression.
 const awaited=code=>{const all=code.replace(/[;\s]+$/,'');for(let k=all.length-1;k>=-1;k--){if(k>=0&&all[k]!=='\n'&&all[k]!==';')continue;const tail=all.slice(k+1);if(/^\s*(const|let|var|function|class|return|if|for|while|throw|try)\b/.test(tail))continue;const made='(async()=>{'+all.slice(0,k+1)+'\nreturn ('+tail+'\n)})()';try{new vm.Script(made);return made}catch{}}return '(async()=>{'+code+'\n})()'};
-let q=Promise.resolve();require('readline').createInterface({input:process.stdin}).on('line',l=>{const c=JSON.parse(l);if('ok' in c){waits.shift()(c);return}q=q.then(async()=>{END=c.end;POOL={most:c.most,fresh:c.fresh};for(const w of c.servers||[]){const[s,p]=w.split('.'),t=pre=>new Proxy(Object.create(null),{get:(o,n)=>n in o?o[n]:args=>host(pre+n,args||{})});if(p)g[s][p]=t(s+'__'+p+'_');else g[s]=t(s+'__')}let ok='ok';try{const filename=c.file||'cell';g.require=c.file?createRequire(path.resolve(c.file)):require;let v;try{v=vm.runInContext(c.code,g,{filename})}catch(e){if(e.name!=='SyntaxError'||!/await/.test(c.code))throw e;v=vm.runInContext(awaited(c.code),g,{filename})}v=await v;if(v!==undefined)console.log(typeof v==='string'?v:util.inspect(v))}catch(e){console.log(e&&e.stack||e);ok='failed'}console.log('\n'+c.end+' '+ok)})});"#
+let q=Promise.resolve();require('readline').createInterface({input:process.stdin}).on('line',l=>{const c=JSON.parse(l);if('ok' in c){waits.shift()(c);return}q=q.then(async()=>{END=c.end;POOL={most:c.most,fresh:c.fresh};DEFINES=c.defines;for(const w of c.servers||[]){const[s,p]=w.split('.'),t=pre=>new Proxy(Object.create(null),{get:(o,n)=>n in o?o[n]:args=>host(pre+n,args||{})});if(p)g[s][p]=t(s+'__'+p+'_');else g[s]=t(s+'__')}let ok='ok';try{const filename=c.file||'cell';g.require=c.file?createRequire(path.resolve(c.file)):require;let v;try{v=vm.runInContext(c.code,g,{filename})}catch(e){if(e.name!=='SyntaxError'||!/await/.test(c.code))throw e;v=vm.runInContext(awaited(c.code),g,{filename})}v=await v;if(v!==undefined)console.log(typeof v==='string'?v:util.inspect(v))}catch(e){console.log(e&&e.stack||e);ok='failed'}console.log('\n'+c.end+' '+ok)})});"#
 
 @derive(std.Json)
 priv struct ToolCell { language: str, code: str, title: str = "", timeout: f64 = 30.0, reset: bool = false }
 @derive(std.Json)
 /// `most` and `fresh` are what `workpool()` goes by.
-priv struct ToolCellSend { code: str, end: str, file: str = "", pip: Option<str> = .None, most: u64 = 1, fresh: bool = false, servers: Vec<str> = [] }
+priv struct ToolCellSend { code: str, end: str, file: str = "", pip: Option<str> = .None, most: u64 = 1, fresh: bool = false, servers: Vec<str> = [], defines: bool = false }
+/// Where a running cell is: its marker, how far its calls are answered, and
+/// its own time limit.
+@derive(std.Json)
+priv struct CellRun { end: str, from: u64, done: u64 = 0, until: i64, limit: i64, note: str = "" }
+priv const CELL_FOREGROUND_NS: i64 = 60_000_000_000
 @derive(std.Json)
 priv struct ToolCellAsks { name: str, args: std.json.Value }
 
@@ -172,6 +261,7 @@ pub fn Shop.tool_eval(s: Shop, input: str, mut far: Outside) -> str needs { Mach
     if !python && a.language != "js" && a.language != "javascript" { fail Failed { why: "language is py or js" } }
     let sends = ToolCellSend { code: a.code.clone(), end: "--cell-${std.sys.Clock.wall().ns}--", most: std.num.max(s.helpers.most, 1), fresh: knob_on(s.root, "eval", "workpool.freshAgents", false) }
     sends.servers = s.start_mcp_names(far)
+    sends.defines = knob_on(s.root, "eval", "tools.enabled", false)
     let first = std.text.trim(a.code)
     let alone = !first.contains("\n")
     if alone && first.starts_with("%load ") {
@@ -193,7 +283,8 @@ pub fn Shop.tool_eval(s: Shop, input: str, mut far: Outside) -> str needs { Mach
     let name = if python { "cells-python" } else { "cells-javascript" }
     let base = std.path.join(s.jobs_folder(), name)
     // With `python.kernelMode` "per-call" nothing is kept from cell to cell.
-    if a.reset || python && knob_word(s.root, "python", "kernelMode", "session") == "per-call" { stop_job(base, 2) }
+    if a.reset || python && knob_word(s.root, "python", "kernelMode", "session") == "per-call" { stop_job(base, 2); let _ = try std.sys.Fs.remove("$base.cell") }
+    if std.sys.Fs.exists("$base.cell") ?? false { fail Failed { why: "a cell of $name is still running: `wait` for it first, or give `reset`" } }
     if !job_goes(base) {
         let exact = knob_word(s.root, "python", "interpreter", "")
         let start = if python { "exec ${if exact.is_empty() { "python3" } else { shell_line([exact]) }} -u -c ${shell_line([TOOL_PYTHON_CELLS.clone()])}" } else { "NODE_PATH=\"$$TMPDIR/js-packages/node_modules\" exec node -e ${shell_line([TOOL_SCRIPT_CELLS.clone()])}" }
@@ -208,11 +299,41 @@ pub fn Shop.tool_eval(s: Shop, input: str, mut far: Outside) -> str needs { Mach
     let given_time = if most > 0.0 && (wanted == 0.0 || wanted > most) { most } else { wanted }
     let note = if a.timeout != 30.0 && given_time != a.timeout { "[timeout ${a.timeout.to_i64()} s → ${if given_time == 0.0 { "none" } else { "${given_time.to_i64()} s" }}]\n" } else { "" }
     let until = std.sys.Clock.wall().ns + (if given_time == 0.0 { 86_400.0 } else { given_time } * 1_000_000_000.0).to_i64()
-    let done: u64 = 0
-    let asks = "${sends.end} call "
+    let run = CellRun { end: sends.end.clone(), from, until, limit: given_time.to_i64(), note: note.clone() }
+    // One still running after a minute goes on by itself.
+    if s.tool_cell_follow(name, mut run, std.sys.Clock.wall().ns + CELL_FOREGROUND_NS, mut far)? is .Some(said) { return said }
+    "${note}[still running after 60 seconds, as job $name: its variables stay. `wait`, or `job` with `wait`, gets its result, and answers the tools it calls]"
+}
+
+/// The job of a cell that went to the background, if this call is one that
+/// takes its result.
+pub fn Shop.cell_waited(s: Shop, tool: str, input: str) -> Option<str> needs { std.sys.Fs } {
+    if tool != "wait" && tool != "job" { return .None }
+    let v = std.json.Value.parse(input) ?? std.json.Value.Null
+    for name in ["cells-python", "cells-javascript"] {
+        if !(std.sys.Fs.exists(std.path.join(s.jobs_folder(), "$name.cell")) ?? false) { continue }
+        if tool == "wait" || text_at(v, "name") == name && one_of(["wait", "output"], text_at(v, "action")) { return .Some(name.clone()) }
+    }
+    .None
+}
+
+/// Follows a cell that went to the background, for at most `seconds`.
+pub fn Shop.tool_cell_wait(s: Shop, name: str, seconds: u64, mut far: Outside) -> str needs { Machine } fails { Failed } {
+    let base = std.path.join(s.jobs_folder(), name)
+    let run = std.json.decode<CellRun>(file_text("$base.cell") ?? "") ?? fail Failed { why: "no cell of $name is running" }
+    if s.tool_cell_follow(name, mut run, std.sys.Clock.wall().ns + std.num.min(seconds, LONGEST).to_i64() * 1_000_000_000, mut far)? is .Some(said) { return said }
+    "[the cell of $name is still running]"
+}
+
+/// Answers what the cell asks of the tools until it ends, which gives its
+/// result, or until `leave`, which keeps where it is for a later wait.
+priv fn Shop.tool_cell_follow(s: Shop, name: str, mut run: CellRun, leave: i64, mut far: Outside) -> Option<str> needs { Machine } fails { Failed } {
+    let base = std.path.join(s.jobs_folder(), name)
+    let kept = "$base.cell"
+    let asks = "${run.end} call "
     while true {
         let text = std.sys.Fs.read_text("$base.log") ?? ""
-        let new = text[std.num.min(from, text.len())..text.len()].clone()
+        let new = text[std.num.min(run.from, text.len())..text.len()].clone()
         // What the cell asks of the other tools, one line each.
         let seen: u64 = 0
         let waiting: str = ""
@@ -220,34 +341,43 @@ pub fn Shop.tool_eval(s: Shop, input: str, mut far: Outside) -> str needs { Mach
         let lines = std.text.split(new, "\n")
         for k in 0..lines.len() {
             if !lines[k].starts_with(asks) { said.push(lines[k].clone()); continue }
+            // The line break put before the call is not the cell's.
+            if said.len() > 0 && said[said.len() - 1].is_empty() { let _: Option<str> = try said.pop() }
             seen += 1
-            if seen > done && k + 1 < lines.len() && waiting.is_empty() { waiting = lines[k][asks.len()..lines[k].len()].clone(); done = seen }
+            if seen > run.done && k + 1 < lines.len() && waiting.is_empty() { waiting = lines[k][asks.len()..lines[k].len()].clone(); run.done = seen }
         }
         if !waiting.is_empty() {
             let started = std.sys.Clock.wall().ns
             let call = std.json.decode<ToolCellAsks>(waiting) ?? ToolCellAsks { name: "", args: .Null }
-            let got: Result<str, Failed> = if one_of(["eval", "checkpoint", "rewind"], call.name) { .Err(Failed { why: "${call.name} is called directly, not from a cell" }) } else if call.name == "judge" { try s.cell_judge(call.args) } else { try s.act("eval-$done", call.name.clone(), call.args.encode(), mut far) }
+            let got: Result<str, Failed> = if one_of(["eval", "checkpoint", "rewind"], call.name) { .Err(Failed { why: "${call.name} is called directly, not from a cell" }) } else if call.name == "completion" { try s.cell_completion(call.args.clone()) } else if call.name == "judge" { try s.cell_judge(call.args.clone()) } else { try s.act("eval-${run.done}", call.name.clone(), call.args.encode(), mut far) }
             let (ok, words) = match got { .Ok(t) => (true, t.clone()), .Err(e) => (false, e.why.clone()) }
             s.tool_cell_send(name, "{\"ok\":$ok,\"text\":${std.json.encode(words)}}")?
-            // Waiting for a helper is not the cell's own time.
-            if one_of(["task", "crew", "judge"], call.name) { until += std.sys.Clock.wall().ns - started }
+            // Waiting for a helper or a model is not the cell's own time.
+            if one_of(["task", "crew", "completion", "judge"], call.name) { run.until += std.sys.Clock.wall().ns - started }
             continue
         }
         let all = std.text.join(said, "\n")
-        if place(all, "${sends.end} ", 0) is .Some(at) && all[at..all.len()].contains("\n") {
+        if place(all, "${run.end} ", 0) is .Some(at) && all[at..all.len()].contains("\n") {
+            let _ = try std.sys.Fs.remove(kept)
             let out = std.text.trim(all[0..at])
-            if all[at + sends.end.len() + 1..all.len()].starts_with("failed") { fail Failed { why: "$note$out" } }
-            return "$note${if out.is_empty() { "[no output]" } else { s.shown(out, SHOWN)? }}"
+            if all[at + run.end.len() + 1..all.len()].starts_with("failed") { fail Failed { why: "${run.note}$out" } }
+            return .Some("${run.note}${if out.is_empty() { "[no output]" } else { s.shown(out, SHOWN)? }}")
         }
-        if !job_goes(base) { fail Failed { why: "it ended: ${clip(all, 4_000)}" } }
-        if Halt.asked() || std.sys.Clock.wall().ns > until {
+        if !job_goes(base) { let _ = try std.sys.Fs.remove(kept); fail Failed { why: "it ended: ${clip(all, 4_000)}" } }
+        if Halt.asked() || std.sys.Clock.wall().ns > run.until {
             // A cell cannot be interrupted, so what it had is lost with it.
             let _ = try std.sys.Fs.write_atomic("$base.stop", "")
-            fail Failed { why: "$note stopped after ${given_time.to_i64()} seconds, and what earlier cells set is gone: ${clip(all, 4_000)}" }
+            let _ = try std.sys.Fs.remove(kept)
+            fail Failed { why: "${run.note} stopped after ${run.limit} seconds, and what earlier cells set is gone: ${clip(all, 4_000)}" }
+        }
+        // It is left only between the calls it makes, never with one unanswered.
+        if std.sys.Clock.wall().ns > leave {
+            try { std.sys.Fs.write_atomic(kept, std.json.encode(run))? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $kept: ${kind.message()}" } }
+            return .None
         }
         std.sys.Clock.sleep(std.time.millis(20))
     }
-    ""
+    .None
 }
 
 priv fn Shop.tool_cell_send(s: Shop, name: str, line: str) needs { Machine } fails { Failed } {

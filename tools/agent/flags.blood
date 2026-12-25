@@ -134,14 +134,19 @@ priv fn run_approve(args: [str]) -> Option<Start> fails { Failed } {
 /// omp's flags, taken apart. Words we do not know stay where they are.
 pub fn omp_start(args: [str]) -> Start needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Failed } {
     if start_shortcut_words(args) is .Some(words) { return Start { words: words.clone() } }
-    if start_alias(args) is .Some(words) {
+    if start_alias(args) is .Some(aliased) {
+        let (words, env) = start_variables(aliased[0], aliased)?
         // The person asked for `find` itself, so it is offered.
-        let env: Vec<(str, str)> = if args[0] == "find" && (std.sys.Env.var("AGENT_OVERLAY") ?? "").is_empty() { [("AGENT_OVERLAY", "{\"find\":{\"enabled\":\"on\"}}")] } else { [] }
-        return Start { words: words.clone(), env }
+        if args[0] == "find" && (std.sys.Env.var("AGENT_OVERLAY") ?? "").is_empty() { env.push(("AGENT_OVERLAY", "{\"find\":{\"enabled\":\"on\"}}")) }
+        return Start { words, env }
+    }
+    if !args.is_empty() && one_of(["seek", "stats", "size-bench"], args[0]) {
+        let (words, env) = start_variables(args[0], args)?
+        return Start { words, env }
     }
     if args.len() > 1 && args[0] == "config" { if config_overlays(args)? is .Some(s) { return s } }
     if args.len() > 1 && (args[0] == "run" || args[0] == "resume") { if run_approve(args)? is .Some(s) { return s } }
-    if !args.is_empty() && one_of(["models", "usage", "dry-balance"], args[0]) { return listing_start(args)? }
+    if !args.is_empty() && one_of(["models", "usage", "dry-balance", "shell", "search", "say"], args[0]) { return listing_start(args)? }
     if args.is_empty() || !one_of(["chat", "ask", "run", "render-system"], args[0]) { return Start { words: [a.clone() for a in args] } }
     let chat = args[0] == "chat"
     let words: Vec<str> = [args[0].clone()]
@@ -185,7 +190,8 @@ pub fn omp_start(args: [str]) -> Start needs { std.sys.Fs, std.sys.Env, std.sys.
         // We ask no judge and no search-ranking service, so they are held to
         // the model's own provider already.
         if name == "--no-judge" || name == "--no-spotlight" { continue }
-        if name == "--print" { printing = true; continue }
+        // Print mode sends no personality, and `render-system -p` shows that.
+        if name == "--print" { turned.push(Turned9 { part: "chat", key: "personality", json: "\"none\"", list: false }); printing = args[0] != "render-system"; continue }
         if name == "--allow-home" { home = true; continue }
         if name == "--plan-yolo" { planning = true; continue }
         // Ours is a switch; omp's also says which chat, as `--restore=ID`.
@@ -300,7 +306,10 @@ pub fn omp_start(args: [str]) -> Start needs { std.sys.Fs, std.sys.Env, std.sys.
     if chat && !home && !printing && last_bare(words) is .None { if away_from_home(words) is .Some(folder) { words.push(folder.clone()) } }
     // Offline wins over `--web`.
     if offline { words = [w.clone() for w in words if w != "--web"] }
-    if !model.is_empty() { words.push("--model=${if provider.is_empty() { model } else { "$provider/$model" }}") }
+    if !model.is_empty() {
+        let full: str = if provider.is_empty() { model.clone() } else { "$provider/$model" }
+        if args[0] == "render-system" { turned.push(Turned9 { part: "chat", key: "model", json: std.json.encode(full), list: false }) } else { words.push("--model=$full") }
+    }
     if no_tools {
         if tools.is_empty() { tools = "none" }
         turned.push(Turned9 { part: "mcp", key: "only", json: "[]", list: false })
@@ -344,8 +353,8 @@ pub fn start_again(me: str, s: Start) -> u8 needs { std.sys.Env, std.sys.Process
     code
 }
 
-/// The flags of `models`, `usage` and `dry-balance` that are handed on in the
-/// environment: the list of commands is too long to derive more of them.
+/// The flags of `models`, `usage`, `dry-balance`, `shell`, `search` and `say`
+/// that are handed on in the environment: the list of commands is too long to derive more of them.
 priv fn listing_start(args: [str]) -> Start needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Failed } {
     let (words, got) = start_split(args[0], args)?
     let turned: Vec<Turned9> = []
@@ -354,8 +363,17 @@ priv fn listing_start(args: [str]) -> Start needs { std.sys.Fs, std.sys.Env, std
     let bench = false
     let at_once: str = "4"
     let kind: str = ""
+    let env: Vec<(str, str)> = []
     for g in got {
         match g.0 {
+            "--timeout" => env.push(("AGENT_SHELL_TIMEOUT", g.1.clone())),
+            "--model" => if args[0] == "search" { env.push(("AGENT_SEARCH_MODEL", g.1.clone())) } else {
+                // `local/…` and a bare name are omp's own engine, which ours has not.
+                let own = g.1.starts_with("local/") || !g.1.contains("/")
+                if own { env.push(("AGENT_SAY_LOCAL", g.1.clone())) }
+                turned.push(Turned9 { part: "voice", key: "speaker", json: std.json.encode(if own { "" } else { g.1 }), list: false })
+                turned.push(Turned9 { part: "speech", key: "cloud", json: "false", list: false })
+            },
             "--config" => file_settings(g.1, mut turned)?,
             "--extension" => extensions.push(g.1.clone()),
             "--no-extensions" => only = true,
@@ -365,7 +383,6 @@ priv fn listing_start(args: [str]) -> Start needs { std.sys.Fs, std.sys.Env, std
             _ => {},
         }
     }
-    let env: Vec<(str, str)> = []
     if !turned.is_empty() { env.push(("AGENT_OVERLAY", overlay_of(turned))) }
     if !extensions.is_empty() { env.push(("AGENT_LIST_EXT", std.text.join(extensions, "\n"))) }
     if only { env.push(("AGENT_LIST_ONLY", "1")) }

@@ -231,25 +231,64 @@ test("span: doubles the list until it fails, then looks between", async (t) => {
 
 test("recall: facts and lines of books, and a size only where it was measured", async (t) => {
   const none = await brain(t, () => ({ say: "1700" }));
-  const shots = JSON.parse((await none.run(["size-bench", "m", "--par", "1", "--json"])).out);
-  assert.equal(shots.length, 96);
+  const one = JSON.parse((await none.run(["size-bench", "m", "--probe-par", "1", "--json"])).out);
+  assert.equal(none.most(), 1);
+  assert.deepEqual(one.models[0].tiers, [0, 0, 0, 0, 0, 0]);
+  assert.ok(one.models[0].median_year_miss > 0);
+  const shots = one.shots;
+  assert.equal(shots.length, 192);
   const answers = new Map(none.seen.map((b, k) => [last(b), shots[k].wanted]));
-  assert.equal(answers.size, 96);
+  assert.equal(answers.size, 192);
   const r = await none.run(["size-bench", "m"]);
-  assert.match(r.out, /knows 0% of the years .*0\/8 0\/8 0\/8 0\/8 0\/8 0\/8.*0% of the lines/);
+  assert.match(
+    r.out,
+    /knows 0% of the years .*0\/16 0\/16 0\/16 0\/16 0\/16 0\/16.*0% of the lines/,
+  );
   const right = await brain(t, async (body) => {
     await new Promise((r) => setTimeout(r, 100));
     return { say: `${answers.get(last(body))}.` };
   });
   const all = await right.run(["size-bench", "m"]);
   assert.equal(all.code, 0, all.out + all.err);
-  assert.match(all.out, /knows 100% of the years .*8\/8 8\/8.*100% of the lines/);
+  assert.match(all.out, /knows 100% of the years .*16\/16 16\/16.*100% of the lines/);
+  assert.match(all.out, /likely larger than 7\.6 billion[^]*Our curve, not omp's/);
+  // 20 of every 96 years right: inside what was measured, so a size is said.
+  const some = await brain(t, async (body) => {
+    const k = [...answers.keys()].indexOf(last(body));
+    return { say: k % 5 ? "0" : answers.get(last(body)) };
+  });
+  const mid = JSON.parse((await some.run(["size-bench", "m", "--probe-par", "1", "--json"])).out);
+  assert.match(mid.models[0].estimate, /about \d\.\d billion parameters/);
   assert.ok(right.most() > 4);
-  const few = JSON.parse((await right.run(["size-bench", "m", "--probes", "12", "--json"])).out);
+  const few = JSON.parse(
+    (await right.run(["size-bench", "m", "--probes", "6", "--json"])).out,
+  ).shots;
   const steps = few.filter((s) => s.work === "facts").map((s) => s.size);
   assert.deepEqual(steps, [0, 1, 2, 3, 4, 5]);
+  // Two models with one request each at a time: together, then one by one.
+  const two = async (...more) => {
+    const slow = await brain(t, async () => {
+      await new Promise((r) => setTimeout(r, 300));
+      return { say: "1700" };
+    });
+    await slow.run(["size-bench", "a", "b", "--probes", "6", "--probe-par", "1", ...more]);
+    return slow.most();
+  };
+  assert.equal(await two(), 2);
+  assert.equal(await two("--par", "1"), 1);
   const down = await brain(t, () => ({ status: 400, say: "gone" }));
   const bad = await down.run(["size-bench", "m", "--probes", "6"]);
   assert.equal(bad.code, 1);
   assert.match(bad.out, /failed: .*gone/);
+});
+
+test("stats -p and --host serve the page there", async (t) => {
+  const l = await lab(t, []);
+  const port = 20000 + Math.floor(Math.random() * 20000);
+  const child = spawn(BIN, ["stats", "-p", `${port}`, "--host", "127.0.0.1"], { env: l.env });
+  t.after(() => child.kill());
+  const url = `http://127.0.0.1:${port}/`;
+  for (let i = 0; i < 100 && !(await fetch(url).catch(() => null)); i++)
+    await new Promise((r) => setTimeout(r, 50));
+  assert.equal((await fetch(url)).status, 200);
 });

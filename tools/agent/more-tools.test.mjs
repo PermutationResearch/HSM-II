@@ -32,7 +32,9 @@ const agent = (l, ...words) => spawnSync(BIN, words, { env: l.env, encoding: "ut
 // The same steps with and without ast-grep installed.
 for (const installed of [true, false]) {
   const name = installed ? "with ast-grep" : "piece by piece, without ast-grep";
-  test(`code is found and rewritten by its shape, ${name}`, async (t) => {
+  const skip =
+    installed && spawnSync("ast-grep", ["--version"]).status !== 0 && "ast-grep is not installed";
+  test(`code is found and rewritten by its shape, ${name}`, { skip }, async (t) => {
     const paths = ["**/*.ts"];
     const ops = [{ pat: "log($A, $$$REST)", out: "say($$$REST, $A)" }];
     const l = await lab(t, [
@@ -45,8 +47,7 @@ for (const installed of [true, false]) {
       { calls: [["resolve", { reason: "say is the new name" }]] },
       { say: "done" },
     ]);
-    if (installed) assert.equal(spawnSync("ast-grep", ["--version"], { env: l.env }).status, 0);
-    else l.env.PATH = "/usr/bin:/bin";
+    if (!installed) l.env.PATH = "/usr/bin:/bin";
     const text = 'log(\n  "a, b",\n  f(1, 2), x);\n// log(no, no)\nsame(p, q); same( r , r );\n';
     writeFileSync(join(l.src, "a.ts"), text);
     await l.pipe("go\n");
@@ -305,6 +306,12 @@ test("signing in to an MCP server, and a token that runs out", async (t) => {
   assert.match(after.out, /locked__add/);
   assert.equal(far.seen.tokens[1].grant_type, "refresh_token");
   assert.equal(far.seen.calls.at(-1).headers.authorization, "Bearer t2");
+  // omp's `token --force-refresh`, for the sign-ins we have that are renewed.
+  const forced = await run("token", "locked", "--force-refresh");
+  assert.equal(forced.code, 0, forced.out);
+  assert.equal(forced.out.trim(), "t3");
+  assert.equal(far.seen.tokens[2].grant_type, "refresh_token");
+  assert.match((await run("token", "nobody")).out, /there is no provider nobody/u);
 });
 
 test("on Linux a sign-in is kept in a file only its owner reads", async (t) => {

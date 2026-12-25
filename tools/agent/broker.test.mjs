@@ -272,6 +272,19 @@ test("the sweep at the start renews what is about to run out", async (t) => {
   await until(async () => (await token()) === "a1");
 });
 
+test("token prints a sign-in the broker keeps, renewed on asking", async (t) => {
+  const w = await world(t);
+  const b = await serve(t, w.machine("home"));
+  await b.ask("POST", "/v1/credential", give(w));
+  const other = w.machine("other", { broker: { url: b.url } });
+  const env = { AGENT_BROKER_TOKEN: b.token };
+  const token = (...more) => other.run(["token", ...more], "", env);
+  assert.equal((await token("https://mcp.test/x")).out.trim(), "a0");
+  assert.equal((await token("mcp:https://mcp.test/x", "--force-refresh")).out.trim(), "a1");
+  assert.match((await token("https://mcp.test/x", "--account", "2")).err, /there is one sign-in/);
+  assert.match((await token("codex")).err, /kept by its maker's own program/);
+});
+
 test("a used-up key is blocked for all, and a pool hides accounts", async (t) => {
   const w = await world(t);
   const b = await serve(t, w.machine("home"));

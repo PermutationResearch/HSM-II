@@ -273,6 +273,8 @@ const elsewhere = Object.values(networkInterfaces())
   .find((x) => x.family === "IPv4" && !x.internal)?.address;
 
 test("images.urls.bindHost: the pictures are served to another address", async (t) => {
+  // It opens a port to the network, which is for a throwaway machine and not a person's own.
+  if (process.platform !== "linux") return t.skip("opens a port to the network");
   if (!elsewhere) return t.skip("this machine has only the loopback address");
   const l = await lab(t);
   l.set({ urls: { enabled: true, backends: ["direct"], bindHost: elsewhere } });

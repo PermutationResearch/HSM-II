@@ -31,6 +31,8 @@ pub struct Kept {
     pub web: bool = false
     /// Pinned chats come first in the list, and are not cleaned up.
     pub pinned: bool = false
+    /// Where this chat went (`session moved`): going on with it starts a copy.
+    pub moved: str = ""
 }
 
 /// What was asked and the last thing that was said to it.
@@ -141,7 +143,7 @@ pub fn fork(name: str) -> str needs { Machine } fails { Failed, std.sys.IoError 
     // Two in one second would have one name.
     while std.sys.Fs.exists(desk_of(other))? { other = "$other-2" }
     std.sys.Fs.create_dir_mode(desk_of(other), 448)?
-    for f in ["talk.jsonl", "turns.jsonl"] {
+    for f in ["talk.jsonl", "turns.jsonl", "goal.json"] {
         let had = std.sys.Fs.read_text(std.path.join(desk_of(name), f)) ?? ""
         if !had.is_empty() { std.sys.Fs.write_atomic(std.path.join(desk_of(other), f), had)? }
     }

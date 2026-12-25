@@ -38,10 +38,11 @@ pub struct Memo {
 /// `both` writes to the project's and finds in both.
 pub fn bank_scope(root: str) -> str needs { std.sys.Fs, std.sys.Env } {
     let word = (settings(root, "") ?? return "project").word("", "bank", "scope", "project")
-    if one_of(["project", "all", "both"], word) { word } else { "project" }
+    // omp's words for the three are taken too.
+    match word { "all" | "global" => "all", "both" | "per-project-tagged" => "both", _ => "project" }
 }
 
-priv fn banks_folder(root: str) -> str needs { std.sys.Fs, std.sys.Env } {
+pub fn banks_folder(root: str) -> str needs { std.sys.Fs, std.sys.Env } {
     let given = (settings(root, "") ?? return std.path.join(settings_folder(), "memory/banks")).word("", "bank", "folder", "")
     if given.is_empty() { std.path.join(settings_folder(), "memory/banks") } else if given.starts_with("~/") { std.path.join(std.sys.Env.var("HOME") ?? "/", given[2..given.len()].clone()) } else { given }
 }
@@ -72,7 +73,9 @@ priv fn bank_sql(root: str, bank: str, sql: str) -> Vec<std.json.Value> needs { 
     if new { try { private_folder(banks_folder(root))? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot make ${banks_folder(root)}: ${kind.message()}" } } }
     let cmd = std.sys.command("/usr/bin/sqlite3")
     for a in ["-batch", "-bail", "-init", "/dev/null", "-cmd", ".timeout 8000", "-json", file.clone()] { std.sys.arg(mut cmd, a) }
-    let ran = try { talk(cmd, "${if new { BANK_TABLES } else { "" }}$sql\n")? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot run sqlite3: ${kind.message()}" } }
+    // Taken at once: a lock that is raised from reading to writing is refused
+    // without waiting where another chat makes the same tables.
+    let ran = try { talk(cmd, "${if new { "BEGIN IMMEDIATE;\n${BANK_TABLES}COMMIT;\n" } else { "" }}$sql\n")? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot run sqlite3: ${kind.message()}" } }
     if ran.code != 0 { fail Failed { why: "the memory bank $bank: ${clip(std.text.trim(ran.note), 400)}" } }
     let text = std.text.trim(ran.text)
     if text.is_empty() { return [] }
@@ -374,8 +377,13 @@ pub fn glimpse(text: str, query: str, most: u64) -> str {
 priv fn memo_line(m: Memo, query: str) -> str { "- ${std.text.replace(glimpse(m.content, query, 500), "\n", "\n  ")} (id: ${m.id}) [${m.source}] (${day_of(m.made)}) c:${std.text.fmt_f64_fixed(m.score, 2)}" }
 
 /// Has a model say of each memory whether it is of use for what is asked.
+/// `true`, omp's `on`, and its `auto` where a judge is named.
+priv fn bank_judging(s: Settings) -> bool needs { std.sys.Env } {
+    s.yes("bank", "judge") || s.word("", "bank", "judge", "off") == "on" || s.word("", "bank", "judge", "off") == "auto" && !s.role("judge").is_empty()
+}
+
 priv fn bank_judged(root: str, query: str, move found: Vec<Memo>, h: Helpers) -> Vec<Memo> needs { Machine } {
-    if found.is_empty() || !bank_llm(root) || !(settings(root, "") ?? return found).yes("bank", "judge") { return found }
+    if found.is_empty() || !bank_llm(root) || !bank_judging(settings(root, "") ?? return found) { return found }
     let list = std.text.join(["${k + 1}. ${one_line(glimpse(found[k].content, query, 500), 500)}" for k in 0..found.len()], "\n")
     let said = try worker_of(root, h).asked(root, "You judge whether notes from earlier work are of use for a task. Answer with one line for each note: its number, a colon, and relevant, irrelevant or uncertain. Nothing else.", "The task:\n${clip(query, 4_000)}\n\nThe notes:\n$list")
     let .Ok(text) = said else { return found }
@@ -465,7 +473,7 @@ priv fn bank_add(root: str, bank: str, store: str, content: str, look: str, sour
             }
         }
     }
-    let _ = bank_sql(root, bank, "BEGIN; INSERT INTO memo(id, store, kind, content, look, source, veracity, importance, made, changed, chat, context) VALUES (${sql_text(id)}, ${sql_text(store)}, ${sql_text(kind)}, ${sql_text(text)}, ${sql_text(seen)}, ${sql_text(source)}, ${sql_text(veracity)}, $importance, $now, $now, ${sql_text(chat)}, ${sql_text(hidden(context))}); ${ties}DELETE FROM answer; COMMIT;")?
+    let _ = bank_sql(root, bank, "BEGIN IMMEDIATE; INSERT INTO memo(id, store, kind, content, look, source, veracity, importance, made, changed, chat, context) VALUES (${sql_text(id)}, ${sql_text(store)}, ${sql_text(kind)}, ${sql_text(text)}, ${sql_text(seen)}, ${sql_text(source)}, ${sql_text(veracity)}, $importance, $now, $now, ${sql_text(chat)}, ${sql_text(hidden(context))}); ${ties}DELETE FROM answer; COMMIT;")?
     if (try embed_all(root, bank)) is .Err(e) { embed_trouble(root, e.why) }
     id
 }

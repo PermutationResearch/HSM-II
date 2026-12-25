@@ -79,9 +79,15 @@ pub fn Mind.before_task(mut m: Mind, set: Settings, task: str, mut v: View) -> O
             }
         }
     }
-    if !set.yes("task", "auto_parallel") { return .None }
+    let parallel = set.word("", "task", "auto_parallel", "off")
+    if !one_of(["true", "on", "suggest"], parallel) { return .None }
     let found = m.verdict(PARALLEL_Q, task, 4) ?? return .None
     if found.parts.len() < 2 { return .None }
+    // `suggest` tells the person and leaves the model be.
+    if parallel == "suggest" {
+        let _ = try v.say("${DIM}these parts could be done at the same time: ${plain(std.text.join(found.parts, "; "))}$OFF\n")
+        return .None
+    }
     .Some("[These parts can be done at the same time; where it pays, give each to a helper with `crew`:\n${std.text.join(["- $p" for p in found.parts], "\n")}]")
 }
 

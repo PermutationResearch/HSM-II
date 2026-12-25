@@ -381,10 +381,60 @@ test("OpenAI: cached pages only when asked for, and no answer without a search",
   assert.equal(l.got[0].body.tools[0].external_web_access, false);
 });
 
+test("--model picks the model of a provider that answers with one", async (t) => {
+  const l = await lab(t);
+  const keys = { ANTHROPIC_SEARCH_API_KEY: "a", PERPLEXITY_API_KEY: "p", BRAVE_API_KEY: "b" };
+  for (const [words, model] of [
+    [["--model", "anthropic/claude-other"], "claude-other"],
+    [["--provider", "perplexity", "--model", "sonar-x"], "sonar-x"],
+  ]) {
+    assert.equal((await l.search(words, keys)).code, 0);
+    assert.equal(l.got.at(-1).body.model, model);
+  }
+  const no = await l.search(["--provider", "brave", "--model", "x"], keys);
+  assert.notEqual(no.code, 0);
+  assert.match(no.err, /only the anthropic and perplexity/);
+});
+
 test("--recency reaches the provider, and an unknown one is refused", async (t) => {
   const l = await lab(t);
   const r = await l.search(["--provider", "brave", "--recency", "week"], { BRAVE_API_KEY: "k" });
   assert.equal(r.code, 0, r.err);
   assert.match(l.got[0].path, /&freshness=pw$/);
   assert.notEqual((await l.search(["--recency", "fortnight"])).code, 0);
+});
+
+test("site: and after: become filters for the engines that take them", async (t) => {
+  const l = await lab(t);
+  const keys = Object.fromEntries(KEYS.map((k) => [`${k}_API_KEY`, "key"]));
+  const query = "rust site:docs.rs -site:reddit.com after:2025-3 before:2026";
+  const ask = async (provider) => {
+    l.got.length = 0;
+    await new Promise((done) => {
+      execFile(
+        BIN,
+        ["search", query, "--dir", l.root, "--provider", provider],
+        { env: { ...l.env, ...keys } },
+        done,
+      );
+    });
+    return l.got[0];
+  };
+  const sent = async (provider) => (await ask(provider)).body;
+  const tavily = await sent("tavily");
+  assert.equal(tavily.query, "rust");
+  assert.deepEqual(tavily.include_domains, ["docs.rs"]);
+  assert.deepEqual(tavily.exclude_domains, ["reddit.com"]);
+  assert.equal(tavily.start_date, "2025-03-01");
+  assert.equal(tavily.end_date, "2026-01-01");
+  const exa = await sent("exa");
+  assert.deepEqual(exa.includeDomains, ["docs.rs"]);
+  assert.equal(exa.startPublishedDate, "2025-03-01");
+  const sofya = await sent("sofya");
+  assert.equal(sofya.query, "rust after:2025-03-01 before:2026-01-01");
+  const keenable = await sent("keenable");
+  assert.equal(keenable.site, "docs.rs");
+  assert.equal(keenable.query, "rust -site:reddit.com");
+  // Brave reads them in the query.
+  assert.match((await ask("brave")).path, /site%3Adocs\.rs/);
 });

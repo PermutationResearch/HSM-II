@@ -466,7 +466,8 @@ test("display.pinnedAgents lists helpers at work, with their last call if asked"
     );
     const r = await l.screen([
       ["› ", "go\r"],
-      ["under way", "/jobs\r", 3],
+      // The rows come while nothing is typed, with the next look at the helpers.
+      ["under way", "", 3],
       ["◆ eye at work", "\x04", 1],
       ["", "\x04", 0.5],
     ]);
@@ -484,6 +485,32 @@ test("display.pinnedAgents lists helpers at work, with their last call if asked"
       );
     else assert.doesNotMatch(r.out, /└ read/);
   }
+});
+
+test("tui.mouse: a click on a pinned helper's row opens it, outside fullscreen", async (t) => {
+  const l = await crew(
+    t,
+    async (who, body) => {
+      if (who === "main")
+        return rounds(body)
+          ? "It is under way."
+          : [["crew", { tasks: [{ what: "look", name: "eye" }], background: true }]];
+      if (!rounds(body)) return [["read", { path: "greet.txt" }]];
+      await new Promise((r) => setTimeout(r, 30_000).unref());
+      return "done";
+    },
+    { display: { pinnedAgents: "collapsed" }, tui: { mouse: true } },
+  );
+  const r = await l.screen([
+    ["› ", "go\r"],
+    ["under way", "", 3],
+    // The terminal says the cursor is on row 5; the helper's row is below it.
+    ["◆ eye at work", "\x1b[5;3R\x1b[<0;4;6M", 1],
+    ["", "\x04", 2],
+    ["", "\x04", 0.5],
+  ]);
+  assert.ok(r.out.includes("\x1b[?1000h") && r.out.includes("\x1b[?1000l"), r.out);
+  assert.match(r.out, /greet\.txt/);
 });
 
 test(
@@ -542,3 +569,147 @@ test(
     );
   },
 );
+
+test("task schemaMode: strict fails what never fits, permissive says so", async (t) => {
+  for (const [schemaMode, said] of [
+    ["strict", /no answer that fits the schema: the answer is not JSON/],
+    ["permissive", /no numbers here\n\[warning: this answer does not fit the schema/],
+  ]) {
+    const outputSchema = { type: "object", required: ["n"] };
+    const l = await crew(t, (who, body) => {
+      const n = rounds(body);
+      if (who !== "main") return "no numbers here";
+      if (n === 0)
+        return [
+          [
+            "task",
+            { context: "Count.", tasks: [{ name: "c", task: "one", outputSchema, schemaMode }] },
+          ],
+        ];
+      return n === 1 ? [["wait", {}]] : "Done.";
+    });
+    await l.chat("go\n");
+    assert.match(heard(l).at(-1), said);
+  }
+});
+
+test("eval.tools.enabled: a helper calls a tool that a cell defined", async (t) => {
+  for (const [language, code] of [
+    ["py", "@tool\ndef shout(word: str):\n    'Says it loudly.'\n    return word.upper()"],
+    [
+      "js",
+      "const shout = a => a.word.toUpperCase(); tool(shout, { description: 'Says it loudly.' }); 1",
+    ],
+  ]) {
+    const offered = [];
+    const l = await crew(
+      t,
+      (who, body) => {
+        const n = rounds(body);
+        if (who === "main") {
+          if (n === 0) return [["eval", { language, code }]];
+          if (n === 1)
+            return [
+              ["task", { context: "Shout.", tasks: [{ name: "s", task: "go", tools: ["shout"] }] }],
+            ];
+          return n === 2 ? [["wait", {}]] : "Done.";
+        }
+        offered.push(...body.tools.map((x) => x.function));
+        return n === 0 ? [["cell__shout", { word: "quiet" }]] : `heard ${last(body)}`;
+      },
+      { eval: { tools: { enabled: true } } },
+    );
+    await l.chat("go\n");
+    assert.equal(
+      offered.find((f) => f.name === "cell__shout").description,
+      "Says it loudly.",
+      language,
+    );
+    assert.match(heard(l).at(-1), /heard QUIET/, language);
+  }
+});
+
+test("task wake: all holds the first answer for the last", async (t) => {
+  for (const [wake, both] of [
+    ["all", true],
+    ["each", false],
+  ]) {
+    const l = await crew(t, async (who, body) => {
+      const n = rounds(body);
+      if (who !== "main") {
+        if (who.includes("slow")) await new Promise((done) => setTimeout(done, 1500));
+        return `answer ${who.includes("slow") ? "slow" : "fast"}`;
+      }
+      if (n === 0)
+        return [
+          [
+            "task",
+            {
+              context: "Count.",
+              wake,
+              tasks: [
+                { name: "a", task: "fast" },
+                { name: "b", task: "slow" },
+              ],
+            },
+          ],
+        ];
+      return n === 1 ? [["wait", {}]] : "Done.";
+    });
+    await l.chat("go\n");
+    const got = heard(l).at(-1);
+    assert.match(got, /answer fast/);
+    assert.equal(/answer slow/.test(got), both, got);
+  }
+});
+
+test("task solutionSpace is what a judged effort goes by", async (t) => {
+  const judged = [];
+  const l = await crew(
+    t,
+    (who, body) => {
+      const n = rounds(body);
+      if (who !== "main") {
+        if (!body.tools) judged.push(who);
+        return body.tools ? "done" : '{"effort":"high"}';
+      }
+      if (n === 0)
+        return [
+          [
+            "task",
+            { context: "C.", tasks: [{ name: "a", task: "go", solutionSpace: "cause open" }] },
+          ],
+        ];
+      return n === 1 ? [["wait", {}]] : "Done.";
+    },
+    { chat: { think: "auto" }, models: { judge: "weigher" } },
+  );
+  await l.chat("go\n");
+  assert.ok(judged.includes("cause open"), JSON.stringify(judged));
+});
+
+test("on a full screen a click on a pinned helper opens it", async (t) => {
+  const l = await crew(
+    t,
+    async (who, body) => {
+      if (who === "main")
+        return rounds(body)
+          ? "It is under way."
+          : [["crew", { tasks: [{ what: "find the zebra", name: "eye" }], background: true }]];
+      await new Promise((r) => setTimeout(r, 30_000).unref());
+      return "done";
+    },
+    { display: { pinnedAgents: "collapsed" }, tui: { screen: "fullscreen", mouse: true } },
+  );
+  // Of the 24 rows the last is the status, the one above it the helper's.
+  const click = "\x1b[<0;3;23M\x1b[<0;3;23m";
+  const r = await l.screen([
+    ["› ", "go\r"],
+    ["under way", "", 3],
+    ["◆ eye at work", click, 1],
+    ["", "q\x04", 1.5],
+    ["", "\x04", 0.5],
+  ]);
+  // The helper's page, in the pager: its own line, then what it was given.
+  assert.match(r.out, /eye {2}working {2}find the zebra[^]*\(END\)/);
+});

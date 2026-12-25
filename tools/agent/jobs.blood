@@ -22,7 +22,10 @@ fi
 /// The words for a command of the model: with `bash.direnv`, in the project's
 /// environment.
 pub fn Shop.shell_call(s: Shop, command: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
-    let words = shell_words(command)
+    // `shellCommandPrefix` goes before the command as it runs, not before what
+    // is approved: the person's setting only.
+    let prefix = knob_word(s.root, "shellCommandPrefix", "shellCommandPrefix", "")
+    let words = shell_words(if prefix.is_empty() { command.clone() } else { "$prefix $command" })
     // `shellPath`: a shell that reads bash, by its full path.
     let other = knob_word(s.root, "shellPath", "shellPath", "")
     if other.starts_with("/") { words[0] = other }

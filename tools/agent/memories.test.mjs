@@ -193,6 +193,25 @@ test("a new chat begins with what fits, and one that goes on is not told again",
   assert.match(out, /No relevant memories found/);
 });
 
+test("omp's words for a bank's scope and judge are taken", async (t) => {
+  const retain = [["retain", { items: [{ content: "Deploy from the harbour branch." }] }]];
+  for (const [scope, bank] of [
+    ["global", "default.db"],
+    ["per-project-tagged", undefined],
+  ]) {
+    const l = await mind(t, { memory: { kind: "bank" }, bank: { scope } }, calling(retain));
+    await l.pipe("go\n");
+    if (bank) assert.deepEqual(banks(l), [bank], scope);
+    else assert.ok(!banks(l).includes("default.db"), banks(l).join());
+  }
+  const judged = await mind(t, { memory: { kind: "bank" }, bank: { judge: "on" } }, (system) =>
+    system.startsWith("You judge whether") ? "1: irrelevant\n2: relevant" : undefined,
+  );
+  await judged.pipe("/memory add The importer is old\n/memory add The importer is new\n");
+  await judged.pipe("what about the importer?\n");
+  assert.equal(judged.first(0).match(/\(id: m/gu).length, 1, judged.first(0));
+});
+
 test("both scopes write to the project and find in the shared bank too", async (t) => {
   const l = await mind(
     t,
@@ -314,7 +333,7 @@ test("ties, voices, the cache and the judge change what a bank finds", async (t)
   const r = await l.pipe(
     "/memory add The importer lives in `src/load.ts`\n/memory add Never change `src/load.ts` on Fridays\n/memory add Bananas are yellow\n/memory find importer\n",
   );
-  assert.equal(rows(l, "SELECT why FROM tie")[0].why, "src/load.ts");
+  assert.equal(rows(l, "SELECT why FROM tie")[0]?.why, "src/load.ts", r.out + r.err);
   assert.match(r.out, /importer lives[^]*on Fridays/u, "a tie brings the other along");
   assert.ok(!/Found[^]*Bananas/u.test(r.out));
   assert.equal(rows(l, "SELECT count(*) n FROM answer")[0].n, 1);
@@ -625,7 +644,10 @@ test("a bank's name and folder, how much it tells and whether it keeps talk", as
   const l = await mind(t, { memory: { kind: "bank" } });
   const folder = join(l.root, "elsewhere");
   l.set({ memory: { kind: "bank" }, bank: { ...bank, folder } });
-  await l.pipe("/memory add Green doors open inward\n/memory add Green doors have brass knobs\n");
+  const added = await l.pipe(
+    "/memory add Green doors open inward\n/memory add Green doors have brass knobs\n",
+  );
+  assert.equal(added.out.match(/kept/g)?.length, 2, added.out + added.err);
   assert.ok(existsSync(join(folder, "yard.db")), readdirSync(folder).join());
   await l.pipe("how do the green doors open?\nand then?\n");
   assert.equal(l.first(0).match(/Green doors/gu).length, 1, l.first(0));

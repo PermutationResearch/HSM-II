@@ -95,3 +95,17 @@ test("tools.commandDocs inline puts the help in the prompt; off, all stay tools"
   await off.pipe("go\n");
   assert.ok(offered(off).some((f) => f.name === "papercut"));
 });
+
+test("tools.commands is off unless set, and on with omp's choices", async (t) => {
+  for (const [value, mounted] of [
+    [{}, false],
+    [{ defaults: { set: "omp" } }, true],
+    [{ defaults: { set: "omp" }, tools: { commands: false } }, false],
+  ]) {
+    const l = await lab(t, [{ say: "done" }]);
+    config(l, value);
+    await l.pipe("go\n");
+    const names = offered(l).map((f) => f.name);
+    assert.equal(!names.includes("papercut"), mounted, names.join(" "));
+  }
+});

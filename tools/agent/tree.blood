@@ -14,6 +14,8 @@ priv struct Leaf {
     title: str = ""
     /// The first or the last of its branch.
     edge: bool = false
+    /// A call of a tool on the way to an answer.
+    tool: bool = false
 }
 
 /// A copy of a chat from before question `n`, in which to go another way.
@@ -106,6 +108,25 @@ priv fn leaves_of(here: str) -> Vec<Leaf> needs { Machine } {
     out
 }
 
+/// The calls of tools that answering `x` took, from the chat's exact messages
+/// as they were before it was summed up, if it was since.
+priv fn calls_of(name: str, x: Exchange) -> Vec<str> needs { Machine } {
+    if x.at == 0 { return [] }
+    let desk = desk_of(name)
+    let old = std.path.join(desk, "talk-${x.era}.jsonl")
+    let lines = std.text.lines(file_text(old) ?? file_text(std.path.join(desk, "talk.jsonl")) ?? "")
+    let out: Vec<str> = []
+    let k = x.at - 1
+    let asked = false
+    while k < lines.len() {
+        let m = std.json.Value.parse(lines[k]) ?? std.json.Value.Null
+        k += 1
+        if text_at(m, "role") == "user" { if asked { break }; asked = true; continue }
+        for c in parts_of(dig(m, ["tool_calls"])) { out.push("${text_at(dig(c, ["function"]), "name")} ${one_line(text_at(dig(c, ["function"]), "arguments"), 80)}") }
+    }
+    out
+}
+
 priv fn grow(all: [Twig], which: u64, deep: u64, now: [Exchange], mut out: Vec<Leaf>) needs { Machine } {
     let t = all[which].clone()
     let labels = labels_of(t.name)
@@ -114,13 +135,51 @@ priv fn grow(all: [Twig], which: u64, deep: u64, now: [Exchange], mut out: Vec<L
         for k in 0..all.len() { if k != which && all[k].mother == t.name && all[k].from == n && deep < 40 { grow(all, k, deep + 1, now, mut out) } }
         if n == t.all.len() { break }
         let x = t.all[n].clone()
-        out.push(Leaf { chat: t.name.clone(), n: n + 1, yours: true, text: x.asked, deep, here: n < same, label: text_at(labels, "${n + 1}"), edge: n == t.from, title: if n == t.from { (kept_of(t.name) ?? continue).title.clone() } else { "" } })
+        out.push(Leaf { chat: t.name.clone(), n: n + 1, yours: true, text: x.asked.clone(), deep, here: n < same, label: text_at(labels, "${n + 1}"), edge: n == t.from, title: if n == t.from { (kept_of(t.name) ?? continue).title.clone() } else { "" } })
+        let calls = calls_of(t.name, x.clone())
+        for call in calls { out.push(Leaf { chat: t.name.clone(), n: n + 1, yours: false, text: call.clone(), deep, here: n < same, tool: true }) }
         out.push(Leaf { chat: t.name.clone(), n: n + 1, yours: false, text: x.said, deep, here: n < same, label: text_at(labels, "${n + 1}a"), edge: n + 1 == t.all.len() })
     }
 }
 
+/// The `branches` filter, a lane graph: a row for each split, after the prompt
+/// above it, and one for each branch end, by the prompt it went on with and
+/// where it ended. Each row with the place it goes to, as a number in `all`.
+priv fn lanes_of(here: str, all: [Leaf]) -> Vec<(u64, str)> needs { Machine } {
+    let out: Vec<(u64, str)> = []
+    lane(twigs(here), 0, 0, all, mut out)
+    out
+}
+
+priv fn lane(all: [Twig], which: u64, deep: u64, leaves: [Leaf], mut out: Vec<(u64, str)>) {
+    let t = all[which].clone()
+    let bars = std.text.repeat("│ ", deep)
+    for n in t.from..t.all.len() + 1 {
+        let children: Vec<u64> = [ k for k in 0..all.len() if k != which && all[k].mother == t.name && all[k].from == n ]
+        if children.is_empty() || deep >= 40 { continue }
+        // Where the branches part: the answer above it, or the first question.
+        if place_of(leaves, t.name, n, false) is .Some(k) { out.push((k, "${here_mark(leaves[k])} $bars├─┬ split after: ${one_line(t.all[n - 1].asked, 100)}")) }
+        for child in children { lane(all, child, deep + 1, leaves, mut out) }
+    }
+    if t.from >= t.all.len() { return }
+    if place_of(leaves, t.name, t.all.len(), false) is .Some(k) {
+        let label: str = if leaves[k].label.is_empty() { "" } else { "[${leaves[k].label}] " }
+        out.push((k, "${here_mark(leaves[k])} $bars└─● $label${one_line(t.all[t.from].asked, 80)} … agent: ${one_line(t.all[t.all.len() - 1].said, 80)}"))
+    }
+}
+
+/// Where a chat's answer `n` stands in the list; a place shared with the mother
+/// is hers.
+priv fn place_of(leaves: [Leaf], chat: str, n: u64, yours: bool) -> Option<u64> {
+    for k in 0..leaves.len() { if leaves[k].n == n && leaves[k].yours == yours && leaves[k].chat == chat { return .Some(k) } }
+    for k in 0..leaves.len() { if leaves[k].n == n && leaves[k].yours == yours && leaves[k].here { return .Some(k) } }
+    .None
+}
+
+priv fn here_mark(l: Leaf) -> str { if l.here { "•" } else { " " } }
+
 priv fn leaf_line(l: Leaf) -> str {
-    "${if l.here { "•" } else { " " }} ${std.text.repeat("  ", l.deep)}${if l.label.is_empty() { "" } else { "[${l.label}] " }}${if l.title.is_empty() { "" } else { "(${l.title}) " }}${if l.yours { "you" } else { "agent" }}: ${one_line(l.text, 200)}"
+    "${if l.here { "•" } else { " " }} ${std.text.repeat("  ", l.deep)}${if l.label.is_empty() { "" } else { "[${l.label}] " }}${if l.title.is_empty() { "" } else { "(${l.title}) " }}${if l.yours { "you" } else if l.tool { "tool" } else { "agent" }}: ${one_line(l.text, 200)}"
 }
 
 /// Sets, or with no text takes away, the label of a place.
@@ -144,12 +203,12 @@ pub fn Talk.label(t: Talk, rest: str) needs { Machine } fails { Failed } {
     put_label(last ?? fail Failed { why: "nothing was said yet" }, rest)?
 }
 
-priv const TREE_SHOWS: [str; 4] = ["all", "you", "labels", "branches"]
+priv const TREE_SHOWS: [str; 5] = ["all", "you", "labels", "branches", "no-tools"]
 /// The keys of the tree beside those of every list: labels, the filters of
 /// `app.tree.*` and Alt-Up and Alt-Down.
-priv const TREE_KEYS: str = "+L\u{f}\u{1b}[111;6u\u{1b}d\u{1b}t\u{1b}u\u{1b}l\u{1b}a\u{1b}b\u{1b}[1;3A\u{1b}[1;3B@prevBranch@nextBranch"
+priv const TREE_KEYS: str = "+L\u{f}\u{1b}[111;6u\u{1b}d\u{1b}t\u{1b}u\u{1b}l\u{1b}a\u{1b}b\u{1b}[1;3A\u{1b}[1;3B@prevBranch@nextBranch\u{1b}[13;2u\u{1b}[27;2;13~"
 
-/// `/tree [all|you|labels|branches]`: every place of this chat and of those it
+/// `/tree [all|you|labels|branches|no-tools]`: every place of this chat and of those it
 /// shares a beginning with; `/tree N [sum [ABOUT]]` goes to one.
 pub fn Talk.tree(mut t: Talk, rest: str, mut v: View) -> Way needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed } {
     let words = [ w.clone() for w in std.text.split(rest, " ") if !w.is_empty() ]
@@ -167,7 +226,7 @@ pub fn Talk.tree(mut t: Talk, rest: str, mut v: View) -> Way needs { Machine, st
         // It is the selector's: a listing keeps every place, for `/tree NUMBER`.
         if words.is_empty() && v.screen {
             let usual = t.set.word("", "", "treeFilterMode", "branches")
-            only = match usual { "user-only" => "you", "labeled-only" => "labels", "branches" => "branches", _ => "all" }
+            only = match usual { "user-only" => "you", "labeled-only" => "labels", "branches" => "branches", "no-tools" => "no-tools", _ => "all" }
             let edges = false
             for l in leaves_of(t.name) { if l.edge && !l.here { edges = true } }
             if only == "branches" && !edges { only = "all" }
@@ -181,7 +240,7 @@ pub fn Talk.tree(mut t: Talk, rest: str, mut v: View) -> Way needs { Machine, st
             let some: Vec<u64> = []
             for k in 0..all.len() {
                 let l: view Leaf = all[k]
-                if match only { "you" => l.yours, "labels" => !l.label.is_empty(), "branches" => l.edge, _ => true } { some.push(k) }
+                if match only { "you" => l.yours, "labels" => !l.label.is_empty() && !l.tool, "branches" => l.edge, "no-tools" => !l.tool, _ => true } { some.push(k) }
             }
             if !v.screen {
                 if some.is_empty() { fail Failed { why: "nothing to show" } }
@@ -190,10 +249,14 @@ pub fn Talk.tree(mut t: Talk, rest: str, mut v: View) -> Way needs { Machine, st
                 return Way {}
             }
             if first { for k in 0..all.len() { if all[k].here { picked = k } }; first = false }
+            let rows: Vec<str> = []
+            if only == "branches" {
+                some = []
+                for x in lanes_of(t.name, all) { some.push(x.0); rows.push(x.1.clone()) }
+            } else { for k in some { rows.push(leaf_line(all[k])) } }
             let at: u64 = 0
             for k in 0..some.len() { if some[k] <= picked { at = k } }
-            let rows: Vec<str> = []
-            for k in some { rows.push(leaf_line(all[k])) }
+            for k in 0..some.len() { if some[k] == picked { at = k } }
             if some.is_empty() { rows.push("nothing under this filter") }
             let got = choose_one("Go to · L labels · showing $only ·", rows, TREE_KEYS, at) ?? return Way {}
             if !some.is_empty() { picked = some[got.at] }
@@ -205,15 +268,24 @@ pub fn Talk.tree(mut t: Talk, rest: str, mut v: View) -> Way needs { Machine, st
                 },
                 "@prevBranch" | "@nextBranch" => {
                     let up = got.key == "@prevBranch"
+                    // In the graph, from the end of one branch to the next one's.
+                    if only == "branches" {
+                        for step in 1..rows.len() {
+                            let j = if up { (got.at + rows.len() - step) % rows.len() } else { (got.at + step) % rows.len() }
+                            if rows[j].contains("└─●") { picked = some[j]; break }
+                        }
+                        continue
+                    }
                     for step in 1..all.len() {
                         let k = if up { (picked + all.len() - step) % all.len() } else { (picked + step) % all.len() }
                         if all[k].edge { picked = k; break }
                     }
                     continue
                 },
-                "\u{f}" => { only = match only { "branches" => "all", "all" => "you", "you" => "labels", _ => "branches" }; continue },
-                "\u{1b}[111;6u" => { only = match only { "branches" => "labels", "labels" => "you", "you" => "all", _ => "branches" }; continue },
-                "\u{1b}d" | "\u{1b}t" | "\u{1b}a" => { only = "all"; continue },
+                "\u{f}" => { only = match only { "branches" => "all", "all" => "no-tools", "no-tools" => "you", "you" => "labels", _ => "branches" }; continue },
+                "\u{1b}[111;6u" => { only = match only { "branches" => "labels", "labels" => "you", "you" => "no-tools", "no-tools" => "all", _ => "branches" }; continue },
+                "\u{1b}d" | "\u{1b}a" => { only = "all"; continue },
+                "\u{1b}t" => { only = "no-tools"; continue },
                 "\u{1b}u" => { only = "you"; continue },
                 "\u{1b}l" => { only = "labels"; continue },
                 "\u{1b}b" => { only = if only == "branches" { "all" } else { "branches" }; continue },
@@ -225,6 +297,8 @@ pub fn Talk.tree(mut t: Talk, rest: str, mut v: View) -> Way needs { Machine, st
                 put_label(l, Person.ask(Ask { kind: "ask", text: "A label for it; none takes it away" }) ?? continue)?
                 continue
             }
+            // Shift+Enter takes a summary along without asking.
+            if got.key == "\u{1b}[13;2u" || got.key == "\u{1b}[27;2;13~" { sum = .Some("") }
             to = .Some(l)
             break
         }
@@ -235,7 +309,7 @@ pub fn Talk.tree(mut t: Talk, rest: str, mut v: View) -> Way needs { Machine, st
     if ends && alike(own, exchanges(t.name)) == own.len() && exchanges(t.name).len() == own.len() { fail Failed { why: "you are there" } }
     // What is left behind: only what the other place does not have.
     let left = exchanges(t.name).len() > std.num.min(alike(own, exchanges(t.name)), if l.yours { l.n - 1 } else { l.n })
-    if v.screen && left && t.set.on_or("branch_summary", "enabled", true) {
+    if v.screen && left && sum is .None && t.set.on_or("branch_summary", "enabled", true) {
         let how = choose_one("And what you leave ·", ["Take nothing along", "Take a summary along", "Take a summary along, about ..."], "", 0) ?? return Way {}
         if how.at == 1 { sum = .Some("") }
         if how.at == 2 { sum = .Some(Person.ask(Ask { kind: "ask", text: "What should it be about?" }) ?? return Way {}) }
@@ -248,12 +322,33 @@ pub fn Talk.tree(mut t: Talk, rest: str, mut v: View) -> Way needs { Machine, st
     }
     try {
         let name = if ends { l.chat.clone() } else { chat_before(l.chat, if l.yours { l.n } else { l.n + 1 })? }
-        if !told.is_empty() {
-            let kept = kept_of(name)?
-            kept.other_way = told
-            std.sys.Fs.write_atomic(std.path.join(desk_of(name), "chat.json"), std.json.encode(kept))?
-        }
+        leave_word(name, told)?
         Way { name, draft: if l.yours { own[l.n - 1].asked.clone() } else { "" } }
+    } catch { Failed { why } => fail Failed { why }, std.sys.IoError { kind, path } => fail Failed { why: "$path: ${kind.message()}" } }
+}
+
+/// The chat gone to is told, with its next question, what the one left found.
+priv fn leave_word(name: str, told: str) needs { Machine } fails { Failed, std.sys.IoError } {
+    if told.is_empty() { return }
+    let kept = kept_of(name)?
+    kept.other_way = told.clone()
+    std.sys.Fs.write_atomic(std.path.join(desk_of(name), "chat.json"), std.json.encode(kept))?
+}
+
+/// `/back N [sum [ABOUT]]`: a copy of the chat from before question N, told what
+/// is left behind if a summary is asked for.
+pub fn Talk.go_before(mut t: Talk, rest: str, mut v: View) -> Way needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    let words = [ w.clone() for w in std.text.split(rest, " ") if !w.is_empty() ]
+    let told: str = ""
+    if words.len() > 1 && words[1] == "sum" {
+        Halt.rearm()
+        v.begin()
+        told = t.brief_branch(std.text.join([ w.clone() for w in words[2..words.len()] ], " "), mut v)?
+    }
+    try {
+        let name = chat_before(t.name, std.num.parse_u64(words[0]) ?? 0)?
+        leave_word(name, told)?
+        Way { name }
     } catch { Failed { why } => fail Failed { why }, std.sys.IoError { kind, path } => fail Failed { why: "$path: ${kind.message()}" } }
 }
 

@@ -27,6 +27,8 @@ pub struct Paint {
     pub links: bool = false
     pub urls: bool = true
     pub claimed: Vec<str> = []
+    /// Where paths in an answer are looked for; empty leaves them as text.
+    pub root: str = ""
     priv rest: str = ""
     priv at: u64 = 0
     /// Where the rows after the first of a paragraph or list item begin.
@@ -289,13 +291,15 @@ priv fn Paint.word(mut p: Paint, word: str, mut out: str) {
     if p.links && !p.code && (word.starts_with("http://") || word.starts_with("https://")) {
         let url: str = std.text.trim_matches(std.text.trim_matches(word, "."), ",")
         out.push("${osc_link(url)}$shown${osc_link("")}")
+    } else if p.links && file_link(word, p.root) is .Some(url) {
+        out.push("${osc_link(url)}$shown${osc_link("")}")
     } else {
         out.push(shown)
     }
     p.at += gap + wide
 }
 
-priv fn cells(row: str) -> Vec<str> {
+pub fn cells(row: str) -> Vec<str> {
     let inner = std.text.trim(row)
     let to = if inner.len() > 1 && inner.ends_with("|") { inner.len() - 1 } else { inner.len() }
     let out: Vec<str> = []
@@ -359,7 +363,9 @@ pub fn md_look(s: Settings) -> MdLook needs { Machine } {
     let kitty = !(std.sys.Env.var("KITTY_WINDOW_ID") is .None) || (std.sys.Env.var("TERM") ?? "") == "xterm-kitty"
     let frame: Option<bool> = match s.value("tui", "codeFrame") { .Some(v) => v.as_bool(), .None => .None }
     let art: bool = match s.value("tui", "renderMermaid") { .Some(v) => v.as_bool() ?? true, .None => true }
-    let graph: bool = !graphics_kind().is_empty() && s.word("", "tui", "autoGraph", "auto") != "off"
+    // Bars where no picture can be shown; where one can, `View.show_embeds`
+    // draws the chart.
+    let graph: bool = (graphics_kind().is_empty() || !picture_look(s, "").on) && s.word("", "tui", "autoGraph", "auto") != "off"
     MdLook { tight: s.yes("tui", "tight"), colorful: s.yes("tui", "colorfulMarkdown"), frame, art, graph, big: kitty && s.yes("tui", "textSizing") }
 }
 
@@ -370,9 +376,10 @@ priv fn cell_number(cell: str) -> Option<f64> {
     .Some(n)
 }
 
-/// A bar for each row, of the first column that holds only numbers, none below
-/// nothing; no bars for a table of another kind.
-priv fn table_bars(rows: [Vec<str>], cols: u64) -> Vec<str> {
+/// What a table has to chart: each row's name, its number as written and as
+/// read, of the first column that holds only numbers, none below nothing;
+/// empty for a table of another kind.
+pub fn table_numbers(rows: [Vec<str>]) -> Vec<(str, str, f64)> {
     if rows.len() < 3 { return [] }
     let chosen: u64 = 0
     for k in 1..rows[0].len() {
@@ -383,19 +390,32 @@ priv fn table_bars(rows: [Vec<str>], cols: u64) -> Vec<str> {
         if all { chosen = k; break }
     }
     if chosen == 0 { return [] }
+    let out: Vec<(str, str, f64)> = []
+    let most: f64 = 0.0
+    for r in 1..rows.len() {
+        let n = cell_number(rows[r][chosen]) ?? 0.0
+        most = std.num.max(most, n)
+        out.push((rows[r][0].clone(), rows[r][chosen].clone(), n))
+    }
+    if most <= 0.0 { [] } else { out }
+}
+
+/// A bar of characters for each row of such a table.
+pub fn table_bars(rows: [Vec<str>], cols: u64) -> Vec<str> {
+    let all = table_numbers(rows)
     let most: f64 = 0.0
     let wide: u64 = 0
-    for r in 1..rows.len() {
-        most = std.num.max(most, cell_number(rows[r][chosen]) ?? 0.0)
-        wide = std.num.max(wide, std.text.str_width(rows[r][0]))
+    for x in all {
+        most = std.num.max(most, x.2)
+        wide = std.num.max(wide, std.text.str_width(x.0))
     }
-    if most <= 0.0 || wide + 24 > cols { return [] }
+    if all.is_empty() || wide + 24 > cols { return [] }
     let room = std.num.min(cols - wide - 16, 40).to_f64()
     let out: Vec<str> = [""]
-    for r in 1..rows.len() {
-        let length = ((cell_number(rows[r][chosen]) ?? 0.0) * room / most).to_u64()
-        let pad = std.text.repeat(" ", wide - std.text.str_width(rows[r][0]))
-        out.push("${rows[r][0]}$pad \u{1b}[34m${std.text.repeat("▇", length)}\u{1b}[39m ${rows[r][chosen]}")
+    for x in all {
+        let length = (x.2 * room / most).to_u64()
+        let pad = std.text.repeat(" ", wide - std.text.str_width(x.0))
+        out.push("${x.0}$pad \u{1b}[34m${std.text.repeat("▇", length)}\u{1b}[39m ${x.1}")
     }
     out
 }

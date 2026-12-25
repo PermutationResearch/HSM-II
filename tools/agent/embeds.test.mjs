@@ -3,7 +3,9 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import { mkdirSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { join } from "node:path";
 
 import { lab } from "./chat-bench.mjs";
@@ -12,8 +14,10 @@ const PROMPT = "› ";
 const SVG =
   '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20"/></svg>';
 const KITTY = { TERM: "xterm-kitty" };
+const DOT =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
-async function answered(t, say, env = KITTY, config = {}) {
+async function answered(t, say, env = KITTY, config = {}, ...more) {
   const l = await lab(t, [{ say }]);
   writeFileSync(join(l.src, "p.svg"), SVG);
   writeFileSync(
@@ -27,6 +31,7 @@ async function answered(t, say, env = KITTY, config = {}) {
       [PROMPT, "go\r"],
       ["tokens", "\x04", 1],
     ],
+    ...more,
     env,
   );
   assert.equal(r.code, 0, r.err + r.out);
@@ -70,11 +75,41 @@ test("a picture of the checkout is drawn, one outside it or far away is not", as
   }
 });
 
-test("autoGraph draws bars under a table of numbers, off draws none", async (t) => {
-  const table = "| name | count |\n|---|---|\n| one | 10 |\n| two | 20 |";
-  const r = await answered(t, table);
-  assert.match(r.out, /two \x1b\[34m▇{40}\x1b\[39m 20/);
-  assert.match(r.out, /one \x1b\[34m▇{20}\x1b\[39m 10/);
-  const off = await answered(t, table, KITTY, { tui: { autoGraph: "off" } });
-  assert.doesNotMatch(off.out, /▇/);
+test("a picture at an address is fetched only with tui.remoteEmbeds, by the rules of the web", async (t) => {
+  const asked = [];
+  const server = createServer((req, res) => {
+    asked.push(req.url);
+    res.writeHead(200, { "content-type": "image/png" });
+    res.end(Buffer.from(DOT, "base64"));
+  }).listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  const src = `<img src="http://127.0.0.1:${server.address().port}/p.png">`;
+  const off = await answered(t, src, KITTY, {}, "--web", "--network", "local");
+  assert.equal(drawn(off.out), 0);
+  const on = { tui: { remoteEmbeds: true } };
+  const shut = await answered(t, src, KITTY, on);
+  assert.match(shut.out, /not drawn: the web is closed/);
+  const near = await answered(t, src, KITTY, on, "--web");
+  assert.match(near.out, /not drawn: .*this computer/);
+  asked.length = 0;
+  const open = await answered(t, src, KITTY, on, "--web", "--network", "local");
+  assert.equal(drawn(open.out), 1, open.out);
+  assert.deepEqual(asked, ["/p.png"]);
+});
+
+test("autoGraph draws a chart where pictures show, bars elsewhere, off neither", async (t) => {
+  const table = "| name | count |\n|---|---|\n| one | 10 |\n| two & more | 20 |";
+  const picture = await answered(t, table);
+  assert.equal(drawn(picture.out), 1, picture.out);
+  assert.doesNotMatch(picture.out, /▇/);
+  const plain = { TERM: "xterm", TERM_PROGRAM: "other" };
+  const bars = await answered(t, table, plain);
+  assert.match(bars.out, /two & more \x1b\[34m▇{34}\x1b\[39m 20/);
+  assert.match(bars.out, /one        \x1b\[34m▇{17}\x1b\[39m 10/);
+  for (const env of [KITTY, plain]) {
+    const off = await answered(t, table, env, { tui: { autoGraph: "off" } });
+    assert.doesNotMatch(off.out, /▇/);
+    assert.equal(drawn(off.out), 0);
+  }
 });
