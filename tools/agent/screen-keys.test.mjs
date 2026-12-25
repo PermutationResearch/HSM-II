@@ -70,6 +70,16 @@ test("every editing action does its work from another chord", async (t) => {
   assert.deepEqual(said, ["S\ntwo", "plain", "from the editor"]);
 });
 
+test("Ctrl-T hides and shows thoughts on the inline screen", async (t) => {
+  const l = await lab(t, []);
+  const r = await l.type([
+    [PROMPT, "\x14"],
+    ["thoughts hidden", "\x14"],
+    ["thoughts shown", "\x04"],
+  ]);
+  assert.equal(r.code, 0, r.err + r.out);
+});
+
 test("the chords of commands run them", async (t) => {
   const l = await lab(t, []);
   bind(l, {

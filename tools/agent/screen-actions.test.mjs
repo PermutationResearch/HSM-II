@@ -2,7 +2,7 @@
 // terminal. The clipboard tools are stand-ins.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
@@ -127,6 +127,34 @@ test("modelRoleStorage session gives a role for this run only", async (t) => {
   assert.equal(r.code, 0, r.err + r.out);
   assert.match(r.out, /smol: /);
   assert.doesNotMatch(readFileSync(join(l.root, "config", "config.json"), "utf8"), /smol/);
+});
+
+test("modelRoleStorage project keeps a role for this folder, in the person's settings", async (t) => {
+  const l = await lab(t, []);
+  config(l, "config.json", JSON.stringify({ modelRoleStorage: "project" }));
+  const pick = [
+    [PROMPT, "/model roles\r"],
+    ["Model ·", "\r"],
+    ["Role for", ESC + "[B"],
+    ["› smol", "\r"],
+  ];
+  const r = await l.type([...pick, ["for this folder only", "\x04"]]);
+  assert.equal(r.code, 0, r.err + r.out);
+  const kept = JSON.parse(readFileSync(join(l.root, "config", "config.json"), "utf8"));
+  assert.deepEqual(Object.values(kept.folderRoles), [{ smol: "m" }]);
+  assert.equal(kept.modelRoles, undefined);
+  assert.ok(!existsSync(join(l.src, ".agent", "config.json")));
+  // A later chat in this folder has it, one in another folder does not.
+  const list = [
+    [PROMPT, "/model roles\r"],
+    ["Model ·", "\r"],
+    ["Role for", ESC],
+    [PROMPT, "\x04"],
+  ];
+  assert.match((await l.type(list)).out, /smol m/);
+  kept.folderRoles = { "/elsewhere": { smol: "m" } };
+  config(l, "config.json", JSON.stringify(kept));
+  assert.doesNotMatch((await l.type(list)).out, /smol m/);
 });
 
 test("Alt-P picks a model for this chat only", async (t) => {

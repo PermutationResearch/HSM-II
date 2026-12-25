@@ -48,7 +48,8 @@ test("the next word comes from what the person wrote before", async (t) => {
   await s.see(/›/);
   s.type("where is the harb");
   await s.see(new RegExp(`harb${DIM}our`));
-  s.type("\u001b[C ");
+  // Tab takes the predicted word, with a space; Right takes one without.
+  s.type("\t");
   await s.see(new RegExp(`harbour ${DIM}module`), "the word that followed it before");
   s.type("\u001b[C\r");
   await s.see(/ok|done|error/i);

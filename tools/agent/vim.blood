@@ -1,5 +1,14 @@
 namespace agent
 
+/// The one predicted word that is shown after what is typed, if it is one: a
+/// command and a path are Tab's to complete.
+pub fn Line.word_shown(l: Line) -> str {
+    let word = l.word_before()
+    if l.text.is_empty() || l.at != l.text.len() || word.starts_with("/") || word.starts_with("@") { return "" }
+    let ghost = l.ghost()
+    if std.text.trim_start(ghost).contains(" ") { "" } else { ghost }
+}
+
 /// What the text may go on with, shown dim behind the cursor: the rest of what
 /// was sent before, or of a word in it. Right or End takes it.
 pub fn Line.ghost(l: Line) -> str {

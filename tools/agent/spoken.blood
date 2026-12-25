@@ -120,7 +120,7 @@ priv fn live_begin(set: Settings, name: str, desk: str, root: str, owner: i32, o
     // `live.endpoint` is a server of one's own, asked with `live.apiKey`: the key
     // itself or the name of a variable that holds it.
     let own = set.word("", "live", "endpoint", "")
-    if own.is_empty() && (!(c.place.cloud is .Nobody) || !(c.place.tongue is .Chat)) { fail Failed { why: "${c.place.name} has no /realtime as OpenAI's" } }
+    if own.is_empty() && (!(c.place.cloud is .Nobody) || !(c.place.tongue is .Chat) && !(c.place.tongue is .Replies)) { fail Failed { why: "${c.place.name} has no /realtime as OpenAI's" } }
     let url: str = if own.is_empty() { c.place.url.clone() } else { std.text.trim_matches(own, "/").clone() }
     let given = set.word("", "live", "apiKey", "")
     let key: str = if own.is_empty() { c.place.keys()?[0].clone() } else { if given.starts_with("!") { printed_by(given[1..given.len()].clone(), "live.apiKey")? } else { std.sys.Env.var(given) ?? given.clone() } }

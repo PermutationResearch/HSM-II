@@ -246,6 +246,27 @@ const provider = (l, url) => {
   writeFileSync(at, JSON.stringify(c));
 };
 
+test("live.model takes each model omp names there, to the provider it is from", async (t) => {
+  for (const [name, model] of [
+    ["openai/gpt-live-1.1", "gpt-live-1.1"],
+    ["xai/grok-voice-3.0", "grok-voice-3.0"],
+  ]) {
+    const far = await server(t);
+    const l = await sound(t, {}, []);
+    const at = join(l.root, "config", "config.json");
+    const c = JSON.parse(readFileSync(at, "utf8"));
+    c.providers = { [name.split("/")[0]]: { url: far.url, key_env: "FAR_KEY" } };
+    c.live = { model: name };
+    l.env.FAR_KEY = "sk-voice";
+    writeFileSync(at, JSON.stringify(c));
+    const s = await typing(t, l, ...chat(l));
+    await s.see(/›/);
+    s.type("/live\r");
+    await until(() => far.heads.length, `a call for ${name}`);
+    assert.equal(far.heads[0][0], `/v1/realtime?model=${model}`);
+  }
+});
+
 test("a server writes down speech and reads aloud", async (t) => {
   const far = await server(t);
   const l = await sound(t, {

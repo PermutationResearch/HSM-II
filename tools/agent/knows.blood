@@ -375,7 +375,27 @@ pub fn settings(root: str, profile: str) -> Settings needs { std.sys.Fs, std.sys
     let path = std.path.join(ours, "profiles/$name.json")
     if !name.is_empty() && !(std.sys.Fs.exists(path) ?? false) { fail Failed { why: "there is no profile $name: $path" } }
     let given = std.json.Value.parse(std.sys.Env.var("AGENT_OVERLAY") ?? "") ?? std.json.Value.Null
-    Settings { run: given, own: settings_file(std.path.join(ours, "config.json"))?, profile: if name.is_empty() { .Null } else { settings_file(path)? }, project: settings_file(std.path.join(root, ".agent/config.json"))? }
+    Settings { run: given, own: with_folder_roles(settings_file(std.path.join(ours, "config.json"))?, root), profile: if name.is_empty() { .Null } else { settings_file(path)? }, project: settings_file(std.path.join(root, ".agent/config.json"))? }
+}
+
+/// The models a person gave roles to for one folder, over those for all. They
+/// are kept in the person's own settings, by the folder's path, never in a file
+/// of the folder.
+priv fn with_folder_roles(own: std.json.Value, root: str) -> std.json.Value needs { std.sys.Fs } {
+    let kept = dig(own, ["folderRoles", std.sys.Fs.resolve(root) ?? root.clone()])
+    if !kept.is_object() { return own.clone() }
+    let roles = dig(own, ["modelRoles"])
+    let out: str = if roles.is_object() { roles.encode() } else { "{}" }
+    for name in names_in(kept) { out = changed(std.json.Value.parse(out) ?? std.json.Value.Null, name, .Some(dig(kept, [name.clone()]).encode())) }
+    std.json.Value.parse(changed(own, "modelRoles", .Some(out))) ?? own.clone()
+}
+
+/// `modelRoleStorage: project`.
+pub fn keep_folder_role(root: str, role: str, model: str) needs { std.sys.Fs, std.sys.Env } fails { Failed, std.sys.IoError } {
+    let path = std.path.join(settings_folder(), "config.json")
+    let text = changed_in(settings_file(path)?, ["folderRoles", std.sys.Fs.resolve(root) ?? root.clone(), role.clone()], .Some(std.json.encode(model)))
+    std.sys.Fs.make_dir_all(settings_folder())?
+    std.sys.Fs.write_atomic(path, "${laid_out(std.json.Value.parse(text) ?? std.json.Value.Null, "")}\n")?
 }
 
 priv fn setting_in(v: std.json.Value, part: str, key: str) -> Option<std.json.Value> {

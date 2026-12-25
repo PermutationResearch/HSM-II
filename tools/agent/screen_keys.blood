@@ -83,10 +83,11 @@ priv const ACTING: [(str, str); 19] = [
 ]
 
 /// Commands that have a chord without a word from the person, beside `USUAL`.
-priv const ACTING_KEYS: [(str, str); 7] = [
+priv const ACTING_KEYS: [(str, str); 8] = [
     ("app.btw.inject", "alt+i"),
     ("app.model.cycleForward", "ctrl+p"), ("app.model.selectTemporary", "alt+p"), ("app.thinking.cycle", "shift+tab"),
     ("app.plan.toggle", "alt+shift+p"), ("app.retry", "f5 alt+r"), ("app.clipboard.pasteTextRaw", "alt+shift+v"),
+    ("app.thinking.toggle", "ctrl+t"),
 ]
 
 /// The file, as an object; Null if there is none.
