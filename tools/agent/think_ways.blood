@@ -81,6 +81,8 @@ pub struct Compacting {
 
 /// What goes with each request beside the talk.
 pub struct Sampled {
+    /// `providers.geminiStreamToolArguments`.
+    pub args_live: bool = false
     /// -1 leaves it to the server.
     pub temperature: f64 = -1.0
     pub top_p: f64 = -1.0
@@ -183,7 +185,7 @@ priv fn asking(s: Settings) -> Sampled {
         temperature: s.number(-1.0, "sampling", "temperature", a.temperature), top_p: s.number(-1.0, "sampling", "top_p", a.top_p), top_k: s.number(-1.0, "sampling", "top_k", a.top_k), min_p: s.number(-1.0, "sampling", "min_p", a.min_p),
         presence: s.number(-1.0, "sampling", "presence_penalty", a.presence), repetition: s.number(-1.0, "sampling", "repetition_penalty", a.repetition),
         verbosity: s.word("", "sampling", "text_verbosity", ""), tier_openai: s.word("", "tier", "openai", "none"), tier_anthropic: s.word("", "tier", "anthropic", "none"), tier_google: s.word("", "tier", "google", "none"),
-        budgets: object(s, "chat", "thinking_budgets"), route: s.word("", "sampling", "openrouter_variant", ""), fireworks: s.word("", "providers", "fireworksTier", ""), keep: if start_keeps_alive(s) { "long" } else { s.word("", "providers", "cacheRetention", "") }, alone: !((s.part("providers", "anthropic.serverSideFallback") ?? std.json.Value.Null).as_bool() ?? true), omit: flag(s, "chat", "omit_thinking", false),
+        budgets: object(s, "chat", "thinking_budgets"), route: s.word("", "sampling", "openrouter_variant", ""), fireworks: s.word("", "providers", "fireworksTier", ""), keep: if start_keeps_alive(s) { "long" } else { s.word("", "providers", "cacheRetention", "") }, args_live: (s.part("providers", "geminiStreamToolArguments") ?? std.json.Value.Null).as_bool() ?? false, alone: !((s.part("providers", "anthropic.serverSideFallback") ?? std.json.Value.Null).as_bool() ?? true), omit: flag(s, "chat", "omit_thinking", false),
     }
 }
 

@@ -362,3 +362,45 @@ for (const [model, api, road] of [
       assert.equal(q.headers["anthropic-version"], undefined);
     }
   });
+
+test("providers.geminiStreamToolArguments: a call told in pieces is put together", async (t) => {
+  const event = (part) =>
+    `data: ${JSON.stringify({ candidates: [{ content: { parts: [part] } }] })}\n\n`;
+  const sse =
+    event({
+      functionCall: { id: "fc-1", name: "read", willContinue: true },
+      thoughtSignature: "s-1",
+    }) +
+    event({
+      functionCall: {
+        partialArgs: [{ jsonPath: "$.path", stringValue: "greet", willContinue: true }],
+        willContinue: true,
+      },
+    }) +
+    event({
+      functionCall: {
+        partialArgs: [{ jsonPath: "$.path", stringValue: ".txt" }],
+        willContinue: true,
+      },
+    }) +
+    event({ functionCall: {} }) +
+    `data: ${JSON.stringify({ candidates: [{ finishReason: "STOP" }] })}\n\n`;
+  const l = await place(t, "gemini", [{ status: 200, body: sse }, { say: "It says hello." }]);
+  const { url } = JSON.parse(readFileSync(join(l.env.AGENT_CONFIG, "config.json"))).providers.it;
+  l.put({
+    providers: {
+      geminiStreamToolArguments: true,
+      vertex: { url, key_command: "echo ya29.token" },
+    },
+  });
+  const r = await l.chat("read greet.txt\n", "--model", "vertex/gemini-3-pro");
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /It says hello\./);
+  assert.deepEqual(l.asked[0].body.toolConfig, {
+    functionCallingConfig: { streamFunctionCallArguments: true },
+  });
+  const back = JSON.stringify(l.asked[1].body.contents);
+  assert.match(back, /"functionCall":\{"name":"read","id":"fc-1","args":\{"path":"greet\.txt"\}\}/);
+  assert.match(back, /"thoughtSignature":"s-1"/);
+  assert.match(back, /hello/);
+});
