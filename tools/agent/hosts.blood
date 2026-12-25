@@ -31,36 +31,30 @@ pub struct SshAsked { what: str = "list", name: str = "", host: str = "", user: 
 /// other commands reads them.
 pub fn ssh_asked(words: [str]) -> Option<SshAsked> fails { Failed } {
     if words.is_empty() || words[0] != "ssh" { return .None }
-    let flagged = false
-    for w in words { if w.starts_with("--") && w != "--help" { flagged = true } }
+    for w in words { if w == "--help" || w == "-h" { return .None } }
+    let (rest, got) = start_split("ssh", words)?
+    let flagged = !got.is_empty()
+    for w in rest { if w.starts_with("--") { flagged = true } }
     if !flagged { return .None }
     let a = SshAsked {}
-    let given: Vec<str> = []
-    let k: u64 = 1
-    while k < words.len() {
-        let w = words[k].clone()
-        k += 1
-        if !w.starts_with("--") { given.push(w); continue }
-        if w == "--json" { a.json = true; continue }
-        // A Windows host needs nothing from us.
-        if w == "--compat" { continue }
-        let cut = place(w, "=", 0)
-        let name: str = match cut { .Some(at) => w[0..at].clone(), .None => w.clone() }
-        let value: str = ""
-        if cut is .Some(at) { value = w[at + 1..w.len()].clone() } else {
-            if k >= words.len() { fail Failed { why: "$w takes a value" } }
-            value = words[k].clone()
-            k += 1
-        }
-        match name {
+    for g in got {
+        let value = g.1.clone()
+        match g.0 {
+            "--json" => a.json = true,
             "--host" => a.host = value,
             "--user" => a.user = value,
             "--port" => a.port = std.num.parse_u64(value) ?? fail Failed { why: "--port is a number" },
             "--key" => a.key = value,
             "--desc" => a.desc = value,
             "--scope" => if value != "user" { fail Failed { why: "hosts are kept in your own settings only: a project may not name machines to reach" } },
-            _ => fail Failed { why: "agent ssh has no $name" },
+            // A Windows host needs nothing from us.
+            _ => {},
         }
+    }
+    let given: Vec<str> = []
+    for k in 1..rest.len() {
+        if rest[k].starts_with("--") { fail Failed { why: "agent ssh has no ${rest[k]}" } }
+        given.push(rest[k].clone())
     }
     if given.len() > 0 { a.what = given[0].clone() }
     if given.len() > 1 { a.name = given[1].clone() }
