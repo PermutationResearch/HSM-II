@@ -279,6 +279,8 @@ pub fn own_copy(dir: str, name: str, rev: str, with: [str]) -> str needs { Machi
     if wt_backend() is .Some(x) { words.push(x.clone()) }
     if !rev.is_empty() { words.push("--rev"); words.push(rev.clone()) }
     for w in with { words.push("--with"); words.push(w.clone()) }
+    // Saved build output, one `SRC:PATH` a line.
+    for t in std.text.split(std.sys.Env.var("AGENT_TAKE") ?? "", "\n") { if !t.is_empty() { words.push("--take"); words.push(t.clone()) } }
     let made = std.json.decode<NewReply>(checkout(words)?) ?? fail Failed { why: "checkout gave an answer that is not understood" }
     made.checkout.path.clone()
 }

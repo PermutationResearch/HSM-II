@@ -70,6 +70,12 @@ priv fn Repo.follows(r: Repo, who: str) -> bool {
     false
 }
 
+/// Whether a name is a release tag of the project: `tag` and then a number.
+pub fn Repo.releases(r: Repo, name: str) -> bool {
+    let from = r.tag.len()
+    name.starts_with(r.tag) && name.len() > from && name.byte(from) >= 48 && name.byte(from) <= 57
+}
+
 /// The issue one of our branches is for.
 pub fn issue_of_branch(name: str) -> u64 {
     if !name.starts_with("agent/issue-") { return 0 }
@@ -202,8 +208,7 @@ pub fn route(s: Settings, kind: str, p: std.json.Value, ours: |str, u64| -> u64,
         if r.release.is_empty() { return .Skip("releases are not watched") }
         let w = dig(p, ["workflow_run"])
         let branch = text_at(w, ["head_branch"])
-        let from = r.tag.len()
-        let tag = branch.starts_with(r.tag) && branch.len() > from && branch.byte(from) >= 48 && branch.byte(from) <= 57
+        let tag = r.releases(branch)
         if branch != text_at(p, ["repository", "default_branch"]) && !tag { return .Skip("not the default branch or a release tag") }
         // A tag that was moved to a mended commit has another message.
         let words = text_at(w, ["head_commit", "message"])

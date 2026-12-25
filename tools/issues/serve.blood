@@ -176,14 +176,22 @@ priv fn beat(me: str, looked: i64) -> i64 needs { Own } fails { Refused } {
     now()
 }
 
-pub fn serve(me: str) -> u8 needs { std.sys.Host, Posix } fails { Refused, std.sys.IoError } {
+/// `open` lets other computers reach it, as a container needs; the page still
+/// answers only requests that name this computer.
+pub fn serve(me: str, open: bool) -> u8 needs { std.sys.Host, Posix } fails { Refused, std.sys.IoError } {
     let s = settings()?
+    // Folders that idle checkouts left while we were not running.
+    if s.reclaim {
+        let went = try reclaim_all(s)
+        if went is .Err(Refused { why }) { std.sys.Stdio.eprintln("issues: not reclaimed: $why") }
+    }
+    for r in s.repos { let _ = try clean_caches(r.artifact_caches) }
     let key = secret("key")?
     let hook = secret("secret")?
     let watch = std.sys.Signals.open([.Int, .Term])?
     defer { let _ = try std.sys.Signals.close(move watch) }
     // Bodies of GitHub's deliveries reach 25 MB.
-    let (server, handle) = http.BoundServer.bind(http.ServerConfig { port: s.port, tick_ms: .Some(1_000), drain_ms: 2_000, config: http.Config { max_body: 25_000_000 } })?
+    let (server, handle) = http.BoundServer.bind(http.ServerConfig { addr: if open { 0 } else { http.LOOPBACK }, port: s.port, tick_ms: .Some(1_000), drain_ms: 2_000, config: http.Config { max_body: 25_000_000 } })?
     defer handle.release()
     let _ = try std.sys.Stdio.write_out("page:    http://127.0.0.1:${server.port()}/#$key\nwebhook: http://127.0.0.1:${server.port()}/webhook\n")
     provide { Door(key, hook, me.clone()), Beat(me.clone()), http.SseHub.None, http.WorkerLane.None, http.PipeLane.None } {

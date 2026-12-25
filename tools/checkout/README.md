@@ -82,7 +82,8 @@ must name the path without `*`.
 
 `explain [DIR|CHECKOUT] PATH` prints the class of a path and what decided it.
 `--take SRC:PATH` copies a file or folder from anywhere to PATH in the checkout,
-where it stays. `run` takes `--name`, `--rule` and `--take` too.
+where it stays. It does not replace a file that is there, except one that `--with`
+brought. `run` takes `--name`, `--rule` and `--take` too.
 
 In `.o2/ovnfs.yml`, `~/.o2/ovnfs.yml` and `--rule`, as `ovnfs` reads them, the
 first rule that matches wins; in `.checkout-rules` the last does. A rule may use

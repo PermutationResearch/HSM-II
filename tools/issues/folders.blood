@@ -1,0 +1,152 @@
+/// Cache folders that checkouts share or have for themselves, what a run of
+/// `code-agent` is given of them, and deleting what an idle checkout can make
+/// again.
+namespace issues
+
+/// A folder of this computer that all checkouts use, named to them by a variable.
+@derive(std.Json)
+pub struct SharedCache { pub name: str, pub path: str, pub env: str }
+
+/// A folder that each checkout has for itself, under its scratch folder.
+@derive(std.Json)
+pub struct PrivateCache { pub name: str, pub relpath: str, pub env: str }
+
+/// What a run is given besides the words of its command.
+pub struct Kit {
+    /// Variables of the confined commands. `$$SCRATCH` stands for their folder.
+    pub shop: Map<str, str>
+    /// Folders they may also write, and ones they must be able to read.
+    pub also: Vec<str> = []
+    pub show: Vec<str> = []
+    pub prepend: Vec<str> = []
+    pub append: Vec<str> = []
+    /// `SRC:PATH` for `checkout --take`, one a line.
+    pub take: Vec<str> = []
+    /// What a checkout that is gone on with needs again.
+    pub again: str = ""
+}
+
+priv fn named(env: str) -> str fails { Refused } {
+    for k in 0..env.len() {
+        let b = env.byte(k)
+        if !(b >= 65 && b <= 90 || b >= 97 && b <= 122 || b == 95 || k > 0 && b >= 48 && b <= 57) { fail Refused { why: "not a name of a variable: ${plain(env)}" } }
+    }
+    if env.is_empty() { fail Refused { why: "a cache needs the name of a variable in `env`" } }
+    env.clone()
+}
+
+priv fn inside(path: str) -> str fails { Refused } {
+    let parts = std.text.split(path, "/")
+    if path.is_empty() || path.starts_with("/") || one_of(parts, "..") { fail Refused { why: "not a path inside: ${plain(path)}" } }
+    path.clone()
+}
+
+/// What the settings of a repository give its runs.
+pub fn kit_of(r: Repo) -> Kit needs { Own } fails { Refused } {
+    let k = Kit { shop: Map.new() }
+    let own = std.sys.Env.var("HOME") ?? ""
+    for c in r.private_caches { k.shop.insert(named(c.env)?, "$$SCRATCH/cache/${inside(c.relpath)?}") }
+    // Writes outside the checkout are refused, so caches go to the scratch folder.
+    k.shop.insert("XDG_CACHE_HOME", "$$SCRATCH/cache")
+    for c in r.shared_caches {
+        let path = if c.path.starts_with("~/") { std.path.join(own, c.path[2..c.path.len()].clone()) } else { c.path.clone() }
+        if !path.starts_with("/") { std.sys.Stdio.eprintln("ignoring the shared cache ${plain(c.path)}: its path is not absolute"); continue }
+        try { std.sys.Fs.make_dir_all(path)? } catch { std.sys.IoError { kind, .. } => fail Refused { why: "cannot make the shared cache $path: ${kind.message()}" } }
+        let real = std.sys.Fs.resolve(path) ?? fail Refused { why: "cannot read $path" }
+        // Writing there must not reach your home folder or our records.
+        let ours = std.sys.Fs.resolve(home()) ?? home()
+        if real == "/" || "$own/".starts_with("$real/") || "$ours/".starts_with("$real/") { fail Refused { why: "$path is too wide for a shared cache" } }
+        k.shop.insert(named(c.env)?, real.clone())
+        k.also.push(real)
+    }
+    for name in r.env.keys() { k.shop.insert(named(name)?, r.env.get(name) ?? "") }
+    if !r.reclaim_dirs.is_empty() { k.again = r.prepare.clone() }
+    k.tools(r, settings()?.downloads)?
+    k
+}
+
+@derive(std.Json)
+priv struct Pair { name: str, value: str }
+
+/// `words`, run with all of the kit.
+pub fn Kit.words(k: Kit, words: Vec<str>) -> Vec<str> needs { Own } fails { Refused } {
+    let out: Vec<str> = ["env"]
+    let pairs = std.json.object()
+    let names = [n.clone() for n in k.shop.keys()]
+    std.Vec.sort_by(mut names) { a, b => a.cmp(b) }
+    for n in names { pairs.push(n.clone(), std.json.Value.Str { value: k.shop.get(n) ?? "" }) }
+    out.push("AGENT_SHOP_ENV=${pairs.finish().encode()}")
+    if !k.also.is_empty() { out.push("AGENT_SHOP_ALSO=${std.text.join(k.also, "\n")}") }
+    if !k.show.is_empty() { out.push("AGENT_SHOP_SHOW=${std.text.join(k.show, "\n")}") }
+    if !k.take.is_empty() { out.push("AGENT_TAKE=${std.text.join(k.take, "\n")}") }
+    if !k.again.is_empty() { out.push("AGENT_AGAIN=${k.again}") }
+    if !k.prepend.is_empty() || !k.append.is_empty() || !proxy_url()?.is_empty() {
+        let path: Vec<str> = []
+        // The proxy's stand-ins stay before all others.
+        if !proxy_url()?.is_empty() { path.push(std.path.join(home(), "shim")) }
+        for d in k.prepend { path.push(d.clone()) }
+        path.push(std.sys.Env.var("PATH") ?? "/usr/bin:/bin")
+        for d in k.append { path.push(d.clone()) }
+        out.push("PATH=${std.text.join(path, ":")}")
+        if !proxy_url()?.is_empty() { out.push("ISSUES_PROXY_URL=${proxy_url()?}") }
+    }
+    for w in words { out.push(w.clone()) }
+    out
+}
+
+/// The checkout of a run, if it is still there.
+pub fn root_of(run: str) -> str needs { Own } {
+    if run.is_empty() { return "" }
+    let root = text_at(offer_of(run), ["root"])
+    if root.is_empty() { root = text_at(std.json.Value.parse(std.sys.Fs.read_text(std.path.join(desk_of(run), "run.json")) ?? "") ?? std.json.Value.Null, ["root"]) }
+    if root.is_empty() || !(std.sys.Fs.exists(root) ?? false) { "" } else { root }
+}
+
+priv fn dirs_named(at: str, names: [str], depth: u64, mut found: Vec<str>) needs { Own } {
+    for e in std.sys.Fs.list(at) ?? [] {
+        if !(e.kind is .Dir) || e.name == ".git" { continue }
+        let p = std.path.join(at, e.name)
+        if one_of(names, e.name) { found.push(p) }
+        else if depth > 1 { dirs_named(p, names, depth - 1, mut found) }
+    }
+}
+
+/// Deletes what an idle run can make again: its scratch folder with the private
+/// caches, and the folders of `reclaim_dirs` that Git ignores.
+pub fn reclaim(r: Repo, run: str) -> bool needs { Own } fails { Refused } {
+    if run.is_empty() { return false }
+    let some = false
+    let scratch = std.path.join(desk_of(run), "tmp")
+    if std.sys.Fs.exists(scratch) ?? false {
+        let gone = try std.sys.Fs.remove_tree(scratch)
+        if gone is .Ok(_) { some = true }
+    }
+    let root = root_of(run)
+    if root.is_empty() || r.reclaim_dirs.is_empty() { return some }
+    let found: Vec<str> = []
+    dirs_named(root, r.reclaim_dirs, std.num.max(r.reclaim_max_depth, 1), mut found)
+    for d in found {
+        // One that Git knows would be part of the change if it went.
+        if ran(["git", "check-ignore", "-q", "--", d.clone()], root)?.code != 0 { continue }
+        let gone = try std.sys.Fs.remove_tree(d)
+        if gone is .Ok(_) { some = true }
+    }
+    some
+}
+
+/// The same for every run we know of, when the server starts.
+pub fn reclaim_all(s: Settings) -> u64 needs { Own } fails { Refused } {
+    let busy: Vec<str> = []
+    for e in events() { if e.state == "running" { busy.push("${std.text.lower(e.repo)}#${e.number}") } }
+    let n: u64 = 0
+    for name in names_in("threads") {
+        let v = std.json.Value.parse(std.sys.Fs.read_text(std.path.join(home(), "threads/$name.json")) ?? "") ?? continue
+        let run = text_at(v, ["run"])
+        for r in s.repos {
+            if !name.starts_with("${flat(r.name)}-") { continue }
+            let number = name[flat(r.name).len() + 1..name.len()].clone()
+            if !one_of(busy, "${std.text.lower(r.name)}#$number") && reclaim(r, run)? { n += 1 }
+        }
+    }
+    n
+}

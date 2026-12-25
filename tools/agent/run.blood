@@ -199,10 +199,19 @@ pub fn prepare(name: str, root: str, network: Network, command: str, minutes: u6
     if !(std.sys.Fs.exists(scratch) ?? false) { std.sys.Fs.create_dir_mode(scratch, 448)? }
     let shop = Shop { root: root.clone(), scratch: std.sys.Fs.resolve(scratch)?, network, log: std.path.join(std.sys.Fs.resolve(desk)?, "log.jsonl"), owner: Posix.pid() }
     std.sys.Stdio.eprintln("prepare: ${plain(command)}")
+    // A checkout that is gone on with holds changes already.
+    let before = touched(name, "")?
     let ran = shop.run(["/bin/bash", "-c", command.clone()], minutes * 60)?
     if ran.code != 0 || !ran.note.is_empty() { fail Failed { why: "preparing failed (exit ${ran.code}${if ran.note.is_empty() { "" } else { ", ${ran.note}" }}):\n${clip(std.text.trim(ran.text), 8_000)}\ndiscard: checkout rm $name --force" } }
-    let left = touched(name, "")?
+    let left = [f.clone() for f in touched(name, "")? if !before.contains(f)]
     if !left.is_empty() { fail Failed { why: "preparing changed files that Git does not ignore, which would be part of the change: ${clip(std.text.join(left, ", "), 600)}\ndiscard: checkout rm $name --force" } }
+}
+
+/// Whoever deletes folders of a checkout between two visits, such as packages or
+/// build output, names in `AGENT_AGAIN` what makes them again.
+pub fn prepare_again(name: str, root: str, network: Network, minutes: u64) needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let command = std.sys.Env.var("AGENT_AGAIN") ?? ""
+    if !command.is_empty() { prepare(name, root, network, command, minutes)? }
 }
 
 /// Runs a task in a checkout of its own.
@@ -238,6 +247,7 @@ pub fn resume_job(name: str, engine: Option<Engine>, model: str, url: str, limit
     if allow_unloaded { saved.allow_unloaded = true }
     if !url.is_empty() { saved.url = url.clone() }
     if !think.is_empty() { saved.think = think_word(think)? }
+    prepare_again(name, saved.root, saved.network, limits.minutes)?
     let code = work(name, saved, true, limits, me, std.text.trim(say))?
     if code == 0 && !std.text.trim(say).is_empty() { more_to_post(name)? }
     code
