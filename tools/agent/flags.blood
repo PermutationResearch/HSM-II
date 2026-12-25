@@ -119,6 +119,29 @@ priv fn config_overlays(args: [str]) -> Option<Start> needs { std.sys.Fs } fails
     .Some(Start { words, env: [("AGENT_CONFIG_OVER", std.text.join(files, "\n"))] })
 }
 
+/// `run --approve`: what another maker's program is given leave for. Our own
+/// agent asks for none in a run, so it is refused for the other engines. Like
+/// `config --config` it is kept out of the words the parser reads.
+priv fn run_approve(args: [str]) -> Option<Start> fails { Failed } {
+    let words: Vec<str> = []
+    let asked: str = ""
+    let k: u64 = 0
+    while k < args.len() {
+        let w = args[k].clone()
+        k += 1
+        if w == "--approve" || w == "--approval-mode" { if k >= args.len() { fail Failed { why: "$w takes never, changes or always" } }; asked = args[k].clone(); k += 1 } else if w.starts_with("--approve=") { asked = w[10..w.len()].clone() } else if w.starts_with("--approval-mode=") { asked = w[16..w.len()].clone() } else if w == "--auto-approve" || w == "--yolo" { asked = "never" } else { words.push(w) }
+    }
+    if asked.is_empty() { return .None }
+    let ours = match asked { "always-ask" | "always-ask-cached" => "always", "write" => "changes", "yolo" => "never", _ => asked.clone() }
+    let _ = asking_of(ours)?
+    if args[0] == "run" && ours != "never" {
+        let engine: str = ""
+        for k in 0..words.len() { if words[k] == "--engine" && k + 1 < words.len() { engine = words[k + 1].clone() } else if words[k].starts_with("--engine=") { engine = words[k][9..words[k].len()].clone() } }
+        if !engine.starts_with("acp:") { fail Failed { why: "--approve $ours holds only another maker's program (--engine acp:…) in a run" } }
+    }
+    .Some(Start { words, env: [("AGENT_RUN_APPROVE", ours)] })
+}
+
 /// omp's flags, taken apart. Words we do not know stay where they are.
 pub fn omp_start(args: [str]) -> Start needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Failed } {
     if start_shortcut_words(args) is .Some(words) { return Start { words: words.clone() } }
@@ -128,6 +151,7 @@ pub fn omp_start(args: [str]) -> Start needs { std.sys.Fs, std.sys.Env, std.sys.
         return Start { words: words.clone(), env }
     }
     if args.len() > 1 && args[0] == "config" { if config_overlays(args)? is .Some(s) { return s } }
+    if args.len() > 1 && (args[0] == "run" || args[0] == "resume") { if run_approve(args)? is .Some(s) { return s } }
     if args.is_empty() || !one_of(["chat", "ask", "run", "render-system"], args[0]) { return Start { words: [a.clone() for a in args] } }
     let chat = args[0] == "chat"
     let words: Vec<str> = [args[0].clone()]

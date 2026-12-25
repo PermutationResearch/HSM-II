@@ -1118,8 +1118,15 @@ is one its maker documents, except Cursor's, seen only in a search; none was
 tried with a real account. Which folders are each program's own is our guess.
 
 `ask` and `run` take these engines too, and `ask --schema` holds their answer to
-the schema. In a run nobody is there to ask, so what the program asks leave for
-is given: it works in the copy, in the cage, with the network it needs.
+the schema. In a run nobody is there to ask, so the program is given only what our
+own agent may do there without asking: read and change files inside the copy, and
+run commands inside the cage (not the ones that throw work away, which our own
+shell tool refuses too). Everything else is refused: a path outside the copy, a
+fetch or any kind of action we do not know, a read or change that names no path,
+and every request if no cage can be set up here. `--approve changes` gives it only
+leave to read, `--approve always` none. The network is what you give the run: these
+programs need `--network all`, which the program and its commands then both have;
+it is not narrowed to the maker's own hosts.
 
 The program has its own loop, tools and model. It runs in our cage: it may write
 in the chat's folder and in its own settings folder, and cannot read `~/.ssh`,
@@ -1181,7 +1188,11 @@ with `side: true` is asked beside the talk.
 
 `agent git [REVISION] [-C DIR]` shows a repository's changes on the whole screen:
 the difference on the left, the files at the side (`t` groups them by folder),
-and a field to commit from. With a revision it shows that commit only. Space
+and a field to commit from. Code is in its language's colours. A picture that
+changed is told before and after, and drawn on kitty, Ghostty, WezTerm and iTerm2.
+The `…` beside "Stage All" takes a request in words, such as "only the tests",
+and the `judge` model picks the changes to stage. With a revision it shows that
+commit only. Space
 stages or unstages a file or folder; in the difference (Tab) `s` and `u` take the
 change at the cursor, the hunk in the hunk view (`v`, or `1` to `4`), or the lines
 marked with Shift-Up and Shift-Down. `x` twice discards them, Delete twice a file.
@@ -1903,8 +1914,8 @@ gist instead. Unset, `sessions share` makes a plain gist after you have read it.
 
 ### Sealed keys, telemetry and vault notes
 
-| Setting                       | What it does                                                                                                                                                 |
-| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `auth.encrypt`                | Seals the keys of the file store (Linux without a keychain) under a master key that `secret-tool` holds. `OMP_AUTH_ENCRYPT=1` or `0` says it for one run.    |
+| Setting                       | What it does                                                                                                                                                                               |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `auth.encrypt`                | Seals the keys of the file store (Linux without a keychain) under a master key that `secret-tool` holds. `OMP_AUTH_ENCRYPT=1` or `0` says it for one run.                                  |
 | `telemetry.otlpExportEnabled` | On unless `false`, and sends nothing unless `OTEL_EXPORTER_OTLP_ENDPOINT` is set: one span, two metrics and a log record for each answered question, with the model and the cost, no text. |
-| `vault.enabled`               | `read` and `write` take `vault://NAME/path` for a note of an Obsidian vault, found with the `obsidian` program.                                              |
+| `vault.enabled`               | `read` and `write` take `vault://NAME/path` for a note of an Obsidian vault, found with the `obsidian` program.                                                                            |

@@ -10,6 +10,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
@@ -223,7 +224,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     if (m.params.prompt[0].text.includes("fits this schema")) {
       say('{"n": 3}');
       out({ id: open, result: { stopReason: "end_turn" } });
-    } else out({ id: "p1", method: "session/request_permission", params: { sessionId: "s1", toolCall: { title: "write done" }, options: [{ optionId: "yes", kind: "allow_once" }, { optionId: "no", kind: "reject_once" }] } });
+    } else out({ id: "p1", method: "session/request_permission", params: { sessionId: "s1", toolCall: { title: "write done", kind: "edit", locations: [{ path: process.cwd() + "/done" }] }, options: [{ optionId: "yes", kind: "allow_once" }, { optionId: "no", kind: "reject_once" }] } });
   } else if (m.id === "p1") {
     if (m.result.outcome.optionId === "yes") writeFileSync("done", "yes\\n");
     say("written");
@@ -246,4 +247,77 @@ for await (const line of createInterface({ input: process.stdin })) {
   const ran = run(["run", "write done", "--check", "test -f done", "--dir", l.work, ...words]);
   assert.equal(ran.status, 0, ran.stderr);
   assert.match(ran.stdout, /\+yes/);
+});
+
+test("in a run it is given leave inside the copy, and none beyond it or without a cage", (t) => {
+  const l = lab(t);
+  writeFileSync(
+    join(l.work, "maker.mjs"),
+    `
+import { writeFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+const out = (m) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\\n");
+const here = process.cwd();
+const asks = [
+  ["inside", { kind: "edit", locations: [{ path: here + "/done" }] }],
+  ["outside", { kind: "edit", locations: [{ path: here + "/../elsewhere" }] }],
+  ["linked", { kind: "read", rawInput: { path: "way-out/passwd" } }],
+  ["fetched", { kind: "fetch", rawInput: { url: "https://example.com" } }],
+  ["unnamed", { kind: "edit" }],
+  ["command", { kind: "execute", rawInput: { command: "echo hi" } }],
+];
+const given = [];
+let open;
+let k = 0;
+const next = () => {
+  if (k < asks.length) out({ id: "p" + k, method: "session/request_permission", params: { sessionId: "s1", toolCall: { title: asks[k][0], ...asks[k][1] }, options: [{ optionId: "yes", kind: "allow_once" }, { optionId: "no", kind: "reject_once" }] } });
+  else {
+    writeFileSync("done", "given:" + given.join(",") + "\\n");
+    out({ id: open, result: { stopReason: "end_turn" } });
+  }
+};
+for await (const line of createInterface({ input: process.stdin })) {
+  const m = JSON.parse(line);
+  if (m.method === "initialize") out({ id: m.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: false } } });
+  else if (m.method === "session/new") out({ id: m.id, result: { sessionId: "s1" } });
+  else if (m.method === "session/prompt") {
+    open = m.id;
+    next();
+  } else if (m.id === "p" + k) {
+    if (m.result.outcome.optionId === "yes") given.push(asks[k][0]);
+    k += 1;
+    next();
+  }
+}
+`,
+  );
+  const git = (...args) => spawnSync("git", args, { cwd: l.work, env: l.env });
+  symlinkSync("/etc", join(l.work, "way-out"));
+  git("init", "-q");
+  git("add", ".");
+  git("commit", "-qm", "one");
+  const run = (more, env = {}) =>
+    spawnSync(
+      BIN,
+      ["run", "go", "--check", "test -f done", "--dir", l.work, "--engine", "acp:node maker.mjs"]
+        .concat(["--network", "all"])
+        .concat(more),
+      { cwd: l.work, env: { ...l.env, ...env }, encoding: "utf8", timeout: 120_000 },
+    );
+  const given = (r) => {
+    assert.equal(r.status, 0, r.stderr);
+    const found = /^\+given:(.*)$/m.exec(r.stdout);
+    assert.ok(found, r.stdout);
+    return found[1];
+  };
+  assert.equal(given(run([])), "inside,command");
+  assert.equal(given(run([], { AGENT_CAGE_BROKEN: "1" })), "");
+  assert.equal(given(run(["--approve", "changes"])), "");
+  const ours = spawnSync(
+    BIN,
+    ["run", "go", "--check", "true", "--dir", l.work, "--approve=always"],
+    { env: l.env, encoding: "utf8" },
+  );
+  assert.notEqual(ours.status, 0);
+  assert.match(ours.stderr, /holds only another maker's program/);
 });
