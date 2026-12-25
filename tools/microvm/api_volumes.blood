@@ -30,17 +30,21 @@ priv struct Info {
 @derive(std.Json)
 priv struct VolumeFault { code: str, message: str }
 
-priv fn with_token(s: Server, name: str) -> WithToken needs { Stay } { WithToken { volumeID: name.clone(), name: name.clone(), token: volume_token(s, name, std.sys.Clock.wall().ns / 1_000_000_000 + 86_400), domain: domain_of(s) } }
+priv fn with_token(s: Server, name: str) -> WithToken needs { Stay } {
+    let id = volume_id(name)
+    WithToken { volumeID: id.clone(), name: name.clone(), token: volume_token(s, id, std.sys.Clock.wall().ns / 1_000_000_000 + 86_400), domain: domain_of(s) }
+}
 
-/// A volume's token holds for a day; its time is in it, under the signature.
-priv fn volume_token(s: Server, name: str, until: i64) -> str needs { Stay } { "$until.${token_for(s, "volume:$name:${volume_born(name)}:$until")}" }
+/// A volume's token holds for a day; its time is in it, under the signature. It
+/// is for the ID, so that a volume that is made again under a name is another.
+priv fn volume_token(s: Server, id: str, until: i64) -> str needs { Stay } { "$until.${token_for(s, "volume:$id:$until")}" }
 
-priv fn volume_token_fits(s: Server, name: str, bearer: str) -> bool needs { Stay } {
+priv fn volume_token_fits(s: Server, id: str, bearer: str) -> bool needs { Stay } {
     if !bearer.starts_with("Bearer ") { return false }
     let token = bearer[7..bearer.len()].clone()
     let p = std.text.split_once(token, ".") ?? std.text.Pair { before: "", after: "" }
     let until = std.num.parse_u64(p.before) ?? return false
-    until.to_i64() > std.sys.Clock.wall().ns / 1_000_000_000 && same(token, volume_token(s, name, until.to_i64()))
+    until.to_i64() > std.sys.Clock.wall().ns / 1_000_000_000 && same(token, volume_token(s, id, until.to_i64()))
 }
 
 priv fn volume_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
@@ -48,7 +52,7 @@ priv fn volume_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Reply
     if seg.len() == 1 {
         if get {
             let all: Vec<Volume> = []
-            for v in list_of_volumes() { all.push(Volume { volumeID: v.clone(), name: v.clone() }) }
+            for v in list_of_volumes() { all.push(Volume { volumeID: volume_id(v), name: v.clone() }) }
             return json_reply(200u16, all)
         }
         if r.method != "POST" { fail missing("there is no such address") }
@@ -59,8 +63,7 @@ priv fn volume_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Reply
         create_volume(ask.name)?
         return json_reply(201u16, with_token(s, ask.name))
     }
-    let name = seg[1].clone()
-    if !list_of_volumes().contains(name) { fail missing("Volume '$name' not found") }
+    let name = volume_of_id(seg[1]) ?? fail missing("Volume '${seg[1]}' not found")
     if get { return json_reply(200u16, with_token(s, name)) }
     if r.method == "DELETE" { remove_volume(name)?; return empty_reply(204u16) }
     fail missing("there is no such address")
@@ -188,17 +191,17 @@ priv fn make_above(top: str, path: str, mode: u64) needs { Stay, Door } {
 
 /// As vibemon: the files of a volume are for whoever has its token, and no key
 /// opens them.
-priv fn need_volume_token(s: Server, name: str, bearer: str) needs { Serving } fails { Wrong } {
-    if volume_token_fits(s, name, bearer) { return }
+priv fn need_volume_token(s: Server, id: str, bearer: str) needs { Serving } fails { Wrong } {
+    if volume_token_fits(s, id, bearer) { return }
     if !bearer.starts_with("Bearer ") { fail Wrong { status: 401u16, why: "missing volume token" } }
     for team in team_ids() {
         enter(team)
-        for other in list_of_volumes() { if volume_token_fits(s, other, bearer) { fail Wrong { status: 403u16, why: "token is not valid for this volume" } } }
+        for other in list_of_volumes() { if volume_token_fits(s, volume_id(other), bearer) { fail Wrong { status: 403u16, why: "token is not valid for this volume" } } }
     }
     fail Wrong { status: 401u16, why: "invalid or expired volume token" }
 }
 
-/// `/volumecontent/NAME/...`: with the volume's token.
+/// `/volumecontent/ID/...`: with the volume's token.
 priv fn content_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
     try { content_call(s, mut c, r, seg)? } catch {
         Wrong { status, why, .. } => json_reply(status, VolumeFault { code: match status { 401u16 => "unauthorized", 403u16 => "forbidden", 404u16 => "not_found", 409u16 => "conflict", 503u16 => "unavailable", 500u16 => "internal", _ => "invalid" }, message: why.clone() }),
@@ -208,11 +211,10 @@ priv fn content_route(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Repl
 
 priv fn content_call(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
     if seg.len() != 3 { fail missing("there is no such address") }
-    let name = seg[1].clone()
     let what = seg[2].clone()
     if what != "path" && what != "dir" && what != "file" { fail missing("unknown operation '$what'") }
-    need_volume_token(s, name, r.header("authorization"))?
-    if !list_of_volumes().contains(name) { fail missing("volume '$name' not found") }
+    need_volume_token(s, seg[1], r.header("authorization"))?
+    let name = volume_of_id(seg[1]) ?? fail missing("volume '${seg[1]}' not found")
     let path = r.param("path")
     if path.is_empty() { fail wrong("missing path") }
     // In an object store, a volume that no machine can write to is brought up to

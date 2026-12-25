@@ -241,9 +241,12 @@ A webhook gets each event as JSON, three times at most until it answers 2xx.
 `e2b-signature` is the SHA-256 of the secret followed by the body, in base64
 without `=`, as E2B signs them.
 
-A volume is a folder under `MICROVM_HOME`. It has no size of its own: it can
-fill the disk it is on. In the folder's name a capital is written `=d`, so that
-`Data` and `data` are two volumes on a Mac's disk too.
+A volume has a name and an ID. Its folder under `MICROVM_HOME` is named by the
+ID, so that `Data` and `data` are two volumes on a Mac's disk too (vibemon
+refuses the second). The commands and `volumeMounts` take the name; the
+addresses of the API take the ID, as vibemon's do. A volume made before volumes
+had IDs keeps its name as its ID. It has no size of its own, as vibemon's has
+none: it can fill the disk it is on.
 
 ## The server and the web page
 

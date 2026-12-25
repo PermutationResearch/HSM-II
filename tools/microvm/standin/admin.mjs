@@ -115,7 +115,9 @@ await step("the operator's key, this node, draining it, and /init", async () => 
   assert.equal((await again.commands.run("echo $LATER")).stdout, "yes\n");
   // A volume of this host comes to a sandbox that runs: only the one asked for
   // is in the folder that the machine shares.
-  for (const name of ["given", "withheld"]) await api("POST", "/volumes", user, { name });
+  const ids = {};
+  for (const name of ["given", "withheld"])
+    ids[name] = (await api("POST", "/volumes", user, { name })).json.volumeID;
   const local = { volumeMounts: [{ path: "/mnt/given", name: "given" }] };
   const held = await Sandbox.create("base");
   const its = {
@@ -131,7 +133,7 @@ await step("the operator's key, this node, draining it, and /init", async () => 
     "in\n",
   );
   const home = process.env.MICROVM_HOME;
-  assert.equal(execSync(`sudo cat ${home}/volumes/given/a`, { encoding: "utf8" }), "in\n");
+  assert.equal(execSync(`sudo cat ${home}/volumes/${ids.given}/a`, { encoding: "utf8" }), "in\n");
   // What is in any machine's shared folder, a paused one's left-overs included.
   const shared = () =>
     execSync("ls -1 /tmp/mvv.*/ | grep -v -e mvv -e '^$' | sort -u", { encoding: "utf8" });
@@ -139,7 +141,7 @@ await step("the operator's key, this node, draining it, and /init", async () => 
   assert.equal((await api("POST", ...own("/init", keyed), local)).status, 204);
   const other = { volumeMounts: [{ path: "/mnt/given", name: "withheld" }] };
   assert.equal((await api("POST", ...own("/init", keyed), other)).status, 409);
-  assert.notEqual((await api("DELETE", "/volumes/given", user)).status, 204);
+  assert.notEqual((await api("DELETE", `/volumes/${ids.given}`, user)).status, 204);
   // The machine that goes on after a pause has it again.
   await held.pause();
   const woken = await Sandbox.connect(held.sandboxId);
@@ -148,8 +150,8 @@ await step("the operator's key, this node, draining it, and /init", async () => 
   assert.equal((await api("POST", ...own("/init", keyed), second)).status, 204);
   assert.equal(shared(), "given\nwithheld\n");
   await woken.kill();
-  for (const name of ["given", "withheld"])
-    assert.equal((await api("DELETE", `/volumes/${name}`, user)).status, 204);
+  for (const id of Object.values(ids))
+    assert.equal((await api("DELETE", `/volumes/${id}`, user)).status, 204);
   // Processors are taken out and put back.
   const cpus = () => execSync("cat /tmp/cpus/cpu*/online", { encoding: "utf8" });
   assert.equal((await api("POST", ...own("/init", renewed), { cpuCount: 2 })).status, 204);
@@ -627,49 +629,79 @@ await step("a volume's name, as vibemon takes it", async () => {
   await no("../up", 400, "Volume name must match ^[a-zA-Z0-9_-]+$");
   await no("x".repeat(256), 400, "Volume name must be 1-255 characters");
   for (const name of ["My_Data", "y".repeat(255)]) {
-    assert.equal((await api("POST", "/volumes", user, { name })).status, 201, name);
-    assert.equal((await api("GET", `/volumes/${name}`, user)).json.name, name);
-    assert.equal((await api("DELETE", `/volumes/${name}`, user)).status, 204, name);
+    const made = await api("POST", "/volumes", user, { name });
+    assert.equal(made.status, 201, name);
+    assert.equal((await api("GET", `/volumes/${made.json.volumeID}`, user)).json.name, name);
+    assert.equal((await api("DELETE", `/volumes/${made.json.volumeID}`, user)).status, 204, name);
   }
-  // Only the very name opens one, also on a disk that takes "A" for "a".
-  assert.equal((await api("POST", "/volumes", user, { name: "Exact" })).status, 201);
-  assert.equal((await api("GET", "/volumes/exact", user)).status, 404);
-  assert.equal((await api("DELETE", "/volumes/Exact", user)).status, 204);
-  // Two that differ only in case are two volumes, on a Mac's disk too.
-  for (const name of ["Twin", "twin"])
-    assert.equal((await api("POST", "/volumes", user, { name })).status, 201, name);
+  // Two that differ only in case are two volumes, on a Mac's disk too: each in
+  // a folder that its ID names.
+  const two = {};
+  for (const name of ["Twin", "twin"]) {
+    const r = await api("POST", "/volumes", user, { name });
+    assert.equal(r.status, 201, name);
+    assert.match(
+      r.json.volumeID,
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-a[0-9a-f]{3}-[0-9a-f]{12}$/,
+    );
+    two[name] = r.json.volumeID;
+  }
+  assert.notEqual(two.Twin, two.twin);
+  assert.equal((await api("POST", "/volumes", user, { name: "twin" })).status, 409);
   const folders = execSync(`sudo ls ${process.env.MICROVM_HOME}/volumes`).toString().split("\n");
-  assert.ok(folders.includes("=twin") && folders.includes("twin"), folders.join());
-  const listed = (await api("GET", "/volumes", user)).json.map((v) => v.name);
-  assert.ok(listed.includes("Twin") && listed.includes("twin"), listed.join());
-  for (const name of ["Twin", "twin"])
-    assert.equal((await api("DELETE", `/volumes/${name}`, user)).status, 204, name);
+  assert.ok(folders.includes(two.Twin) && folders.includes(two.twin), folders.join());
+  const listed = (await api("GET", "/volumes", user)).json;
+  for (const name of ["Twin", "twin"]) {
+    assert.equal(listed.find((v) => v.name === name)?.volumeID, two[name]);
+    assert.equal((await api("GET", `/volumes/${two[name]}`, user)).json.name, name);
+    // As vibemon, an address takes the ID and not the name.
+    assert.equal((await api("GET", `/volumes/${name}`, user)).status, 404);
+    assert.equal((await api("DELETE", `/volumes/${two[name]}`, user)).status, 204, name);
+  }
+});
+await step("a volume made before volumes had IDs keeps its name as its ID", async () => {
+  // As the tool made it then: a folder of its name, a capital written `=d`.
+  execSync(`sudo mkdir -p ${process.env.MICROVM_HOME}/volumes/=old-one`);
+  execSync(`echo kept | sudo tee ${process.env.MICROVM_HOME}/volumes/=old-one/a >/dev/null`);
+  const got = (await api("GET", "/volumes/Old-one", user)).json;
+  assert.deepEqual([got.volumeID, got.name], ["Old-one", "Old-one"]);
+  const read = await fetch(`${process.env.E2B_API_URL}/volumecontent/Old-one/file?path=/a`, {
+    headers: { Authorization: `Bearer ${got.token}` },
+  });
+  assert.equal(await read.text(), "kept\n");
+  assert.equal((await api("POST", "/volumes", user, { name: "Old-one" })).status, 409);
+  assert.equal((await api("DELETE", "/volumes/Old-one", user)).status, 204);
+  assert.equal((await api("GET", "/volumes/Old-one", user)).status, 404);
 });
 await step("a volume's token, which holds for a day", async () => {
-  await api("POST", "/volumes", user, { name: "tok" });
-  const given = (await api("GET", "/volumes/tok")).json.token;
+  let tok = (await api("POST", "/volumes", user, { name: "tok" })).json.volumeID;
+  const given = (await api("GET", `/volumes/${tok}`)).json.token;
   const list = (token) =>
-    api("GET", "/volumecontent/tok/dir?path=/", { Authorization: `Bearer ${token}` });
+    api("GET", `/volumecontent/${tok}/dir?path=/`, { Authorization: `Bearer ${token}` });
   assert.equal((await list(given)).status, 200);
   // No key opens a volume's files, and a token opens only its own.
   const refused = async (headers) => {
-    const got = await fetch(`${process.env.E2B_API_URL}/volumecontent/tok/dir?path=/`, { headers });
+    const got = await fetch(`${process.env.E2B_API_URL}/volumecontent/${tok}/dir?path=/`, {
+      headers,
+    });
     return [got.status, (await got.json()).message];
   };
   assert.deepEqual(await refused({ "X-API-KEY": process.env.E2B_API_KEY }), [
     401,
     "missing volume token",
   ]);
-  await api("POST", "/volumes", user, { name: "other" });
-  const theirs = (await api("GET", "/volumes/other")).json.token;
+  const other = (await api("POST", "/volumes", user, { name: "other" })).json;
+  const theirs = other.token;
   assert.deepEqual(await refused({ Authorization: `Bearer ${theirs}` }), [
     403,
     "token is not valid for this volume",
   ]);
-  await api("DELETE", "/volumes/other");
+  await api("DELETE", `/volumes/${other.volumeID}`);
   // A token of a volume that is gone does not open another of its name.
-  await api("DELETE", "/volumes/tok");
-  await api("POST", "/volumes", user, { name: "tok" });
+  await api("DELETE", `/volumes/${tok}`);
+  const first = tok;
+  tok = (await api("POST", "/volumes", user, { name: "tok" })).json.volumeID;
+  assert.notEqual(tok, first);
   assert.equal((await list(given)).status, 401);
   const as = async (headers) => (await api("GET", "/sandboxes", headers)).json.message;
   assert.equal(await as({ "X-Admin-Token": "no" }), "Invalid admin token");
@@ -683,16 +715,11 @@ await step("a volume's token, which holds for a day", async () => {
   assert.equal((await list(`${Number(until) + 9}.${mac}`)).status, 401);
   // Signed as the server signs, so only its time is wrong.
   const key = cli("key");
-  // With when the volume was made, which is kept under its folder's hash.
-  const folder = `${process.env.MICROVM_HOME}/volumes/tok`;
-  const born = execSync(
-    `sudo cat ${process.env.MICROVM_HOME}/born/${createHash("sha256").update(folder).digest("hex")}`,
-  );
   const signed = (at) =>
-    `${at}.${createHmac("sha256", key).update(`:volume:tok:${born}:${at}`).digest("hex")}`;
+    `${at}.${createHmac("sha256", key).update(`:volume:${tok}:${at}`).digest("hex")}`;
   assert.equal((await list(signed(now + 60))).status, 200);
   assert.equal((await list(signed(now - 60))).status, 401);
-  assert.equal((await api("DELETE", "/volumes/tok")).status, 204);
+  assert.equal((await api("DELETE", `/volumes/${tok}`)).status, 204);
 });
 await step("fetching the guest kernel, only with the right hash", async () => {
   writeFileSync("/tmp/a-kernel", "not really a kernel");
@@ -825,7 +852,8 @@ await step("VMON_ settings are read where MICROVM_ ones are not set", () => {
   cli("user", "delete", "v@example.test");
   const env = { PATH: process.env.PATH, VMON_HOME: "/tmp/mv-vmon-home" };
   execFileSync(process.env.MICROVM_BIN, ["volume", "create", "from-vmon-home"], { env });
-  assert.deepEqual(readdirSync("/tmp/mv-vmon-home/volumes"), ["from-vmon-home"]);
+  // Its folder, named by its ID, and the record of its name.
+  assert.equal(readdirSync("/tmp/mv-vmon-home/volumes").length, 2);
 });
 await step("deleting a team ends what it had", async () => {
   const id = cli("team", "create", "gone");
@@ -1237,10 +1265,11 @@ await step("secrets, rules and variables are sealed on the disk", async () => {
 await step("lists and single things", async () => {
   const most = await api("GET", "/teams/local/metrics/max?metric=concurrent_sandboxes");
   assert.ok(most.json.value >= 1, most.text);
-  assert.equal((await api("POST", "/volumes", user, { name: "kept" })).status, 201);
+  const kept = await api("POST", "/volumes", user, { name: "kept" });
+  assert.equal(kept.status, 201);
   assert.equal((await api("GET", "/volumes")).json[0].name, "kept");
-  assert.equal((await api("GET", "/volumes/kept")).json.name, "kept");
-  assert.equal((await api("DELETE", "/volumes/kept")).status, 204);
+  assert.equal((await api("GET", `/volumes/${kept.json.volumeID}`)).json.name, "kept");
+  assert.equal((await api("DELETE", `/volumes/${kept.json.volumeID}`)).status, 204);
   const events = await api("GET", "/events/sandboxes?limit=100");
   assert.ok(
     events.json.some((e) => e.sandboxId === box.sandboxId),
@@ -2746,17 +2775,17 @@ await step(
     // /init mounts a volume in a sandbox that runs already.
     const late = await Sandbox.create("base", { timeoutMs: 60_000 });
     const inside = { ...to(late, 49983), "X-Access-Token": late.envdAccessToken, ...user };
-    const wanted = { volumeMounts: [{ path: "/later", name: volume.volumeId }] };
+    const wanted = { volumeMounts: [{ path: "/later", name: volume.name }] };
     assert.equal((await api("POST", ...own("/init", inside), wanted)).status, 204);
     assert.equal((await late.commands.run("cat /later/guest.txt")).stdout, "from-the-guest+more");
     const told = (await api("GET", `/sandboxes/${late.sandboxId}`, user)).json.volumeMounts;
-    assert.deepEqual(told, [{ name: volume.volumeId, path: "/later" }]);
+    assert.deepEqual(told, [{ name: volume.name, path: "/later" }]);
     // The same again changes nothing; another volume there is refused.
     assert.equal((await api("POST", ...own("/init", inside), wanted)).status, 204);
-    await api("POST", "/volumes", user, { name: "other" });
+    const { volumeID } = (await api("POST", "/volumes", user, { name: "other" })).json;
     const clash = { volumeMounts: [{ path: "/later", name: "other" }] };
     assert.equal((await api("POST", ...own("/init", inside), clash)).status, 409);
-    await api("DELETE", "/volumes/other", user);
+    await api("DELETE", `/volumes/${volumeID}`, user);
     await late.kill();
     // After a pause it is mounted again.
     await holder.pause();
@@ -3483,15 +3512,15 @@ await step("machines and templates of before are still found", async () => {
   await api("DELETE", "/templates/oldone");
 });
 await step("a volume's files, as vibemon keeps them", async () => {
-  await api("POST", "/volumes", user, { name: "files" });
+  const files = (await api("POST", "/volumes", user, { name: "files" })).json.volumeID;
   const taken = await api("POST", "/volumes", user, { name: "files" });
   const exists = "Volume with name 'files' already exists";
   assert.deepEqual([taken.status, taken.json.message], [409, exists]);
   const gone = await api("GET", "/volumes/gone", user);
   assert.deepEqual([gone.status, gone.json.message], [404, "Volume 'gone' not found"]);
-  const { token } = (await api("GET", "/volumes/files", user)).json;
+  const { token } = (await api("GET", `/volumes/${files}`, user)).json;
   const call = async (method, op, query, body) => {
-    const r = await fetch(`${url}/volumecontent/files/${op}?${query}`, {
+    const r = await fetch(`${url}/volumecontent/${files}/${op}?${query}`, {
       method,
       body,
       headers: { Authorization: `Bearer ${token}` },
@@ -3521,7 +3550,7 @@ await step("a volume's files, as vibemon keeps them", async () => {
   await refused("DELETE", "path", "path=/", 400, "invalid", "cannot delete the volume root");
   assert.equal((await call("DELETE", "path", "path=/a"))[0], 204);
   await refused("GET", "path", "path=/a", 404, "not_found", "path /a not found");
-  assert.equal((await api("DELETE", "/volumes/files", user)).status, 204);
+  assert.equal((await api("DELETE", `/volumes/${files}`, user)).status, 204);
 });
 await step("secrets, keys, events and webhooks, as vibemon answers them", async () => {
   const no = async (status, message, method, path, body, who = user) => {

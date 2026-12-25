@@ -271,7 +271,7 @@ test("volumes and webhooks are made and used through the server", { skip }, asyn
   await s.want(409, "POST", "/volumes", { name: "data" });
   const bearer = { "X-API-KEY": "", Authorization: `Bearer ${volume.token}` };
   const at = (what, path, more = "") =>
-    `/volumecontent/data/${what}?path=${encodeURIComponent(path)}${more}`;
+    `/volumecontent/${volume.volumeID}/${what}?path=${encodeURIComponent(path)}${more}`;
   await s.want(401, "GET", at("path", "/"), undefined, {
     "X-API-KEY": "",
     Authorization: "Bearer no",
@@ -288,7 +288,7 @@ test("volumes and webhooks are made and used through the server", { skip }, asyn
   await s.want(200, "PATCH", at("path", "/a/b/note"), { mode: 0o600 }, bearer);
 
   // A machine may leave links behind; nothing outside is reached through one.
-  const inside = join(b.home, "volumes", "data");
+  const inside = join(b.home, "volumes", volume.volumeID);
   symlinkSync("/etc", join(inside, "out"));
   const outside = join(b.folder("outside"), "kept");
   writeFileSync(outside, "outside\n");
@@ -311,10 +311,10 @@ test("volumes and webhooks are made and used through the server", { skip }, asyn
     b.ok("exec", made.sandboxID, "--", "/probe", "read", "/vol/a/b/note"),
     "kept in a volume\n",
   );
-  await s.want(409, "DELETE", "/volumes/data");
+  await s.want(409, "DELETE", `/volumes/${volume.volumeID}`);
   await s.want(204, "DELETE", `/sandboxes/${made.sandboxID}`);
   await s.want(204, "DELETE", at("path", "/a"), undefined, bearer);
-  await s.want(204, "DELETE", "/volumes/data");
+  await s.want(204, "DELETE", `/volumes/${volume.volumeID}`);
   assert.deepEqual(await s.want(200, "GET", "/volumes"), []);
 
   const hook = await s.want(201, "POST", "/events/webhooks", {

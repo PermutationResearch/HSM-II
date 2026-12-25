@@ -266,6 +266,28 @@ pub fn claim_own(kind: str, name: str) needs { Stay } fails { Refused } {
     if owner_of(kind, name)? != .Some(me) { fail Refused { why: "there is a $kind $name already, on another server" } }
 }
 
+/// The ID of a volume that some server of the cluster has, and its name by ID.
+pub fn noted_volume_id(name: str) -> Option<str> needs { Stay } { noted("volume-id/${current_team()}/$name") }
+pub fn noted_volume_name(id: str) -> Option<str> needs { Stay } { noted("volume-name/${current_team()}/$id") }
+
+priv fn noted(key: str) -> Option<str> needs { Stay } {
+    if !clustered() { return .None }
+    let asked = try shared_ask(Cmd { op: "get", key: key.clone() })
+    match asked { .Ok(a) => if a.found { .Some(a.value.clone()) } else { .None }, .Err(_) => .None }
+}
+
+pub fn note_volume_id(name: str, id: str) needs { Stay } fails { Refused } {
+    if !clustered() { return }
+    let _ = shared_ask(Cmd { op: "set", key: "volume-id/${current_team()}/$name", value: id.clone() })?
+    let _ = shared_ask(Cmd { op: "set", key: "volume-name/${current_team()}/$id", value: name.clone() })?
+}
+
+pub fn forget_volume_id(name: str) needs { Stay } fails { Refused } {
+    let id = noted_volume_id(name) ?? return
+    let _ = shared_ask(Cmd { op: "del", key: "volume-id/${current_team()}/$name" })?
+    let _ = shared_ask(Cmd { op: "del", key: "volume-name/${current_team()}/$id" })?
+}
+
 /// Notes that another server has it.
 fn claim_for(kind: str, name: str, node: str) needs { Stay } fails { Refused } {
     let _ = shared_ask(Cmd { op: "set", key: owned_key(kind, name), value: node.clone(), mode: "nx" })?

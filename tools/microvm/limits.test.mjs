@@ -2,7 +2,7 @@
 // events, webhooks and volumes. Starts real ones; see cli.test.mjs.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import test from "node:test";
@@ -115,7 +115,9 @@ test("a volume keeps its files for the next machine", (t) => {
   b.probe("one", "write", "/data/kept");
   assert.match(b.vm("volume", "remove", "data").err, /one has the volume/);
   b.ok("stop", "one");
-  assert.ok(existsSync(join(b.home, "volumes/data/kept")));
+  // Its folder is named by its ID.
+  const volumes = join(b.home, "volumes");
+  assert.ok(readdirSync(volumes).some((id) => existsSync(join(volumes, id, "kept"))));
   b.ok("start", "two", "--dir", b.folder("v"), "--volume", "data:/mnt:ro");
   assert.equal(b.probe("two", "read", "/mnt/kept"), "from the guest\n");
   assert.equal(b.vm("exec", "two", "--", "/work/probe", "write", "/mnt/more").code, 1);

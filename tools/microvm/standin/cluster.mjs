@@ -751,26 +751,28 @@ await step("what one server holds is reached through every one", async () => {
   };
 
   // A volume of one server.
-  assert((await call(n2, "POST", "/volumes", own, { name: "kept" })).status === 201, "no volume");
+  const kept = await call(n2, "POST", "/volumes", own, { name: "kept" });
+  assert(kept.status === 201, "no volume");
+  const id = kept.json.volumeID;
   const again = await call(n3, "POST", "/volumes", own, { name: "kept" });
   assert(again.status === 409, `the same name twice: ${again.status} ${again.text}`);
   await until("it is listed on another", async () =>
     (await call(n1, "GET", "/volumes", own)).text.includes("kept"),
   );
-  const token = (await call(n3, "GET", "/volumes/kept", own)).json.token;
+  const token = (await call(n3, "GET", `/volumes/${id}`, own)).json.token;
   const wrote = await call(
     n1,
     "PUT",
-    "/volumecontent/kept/file?path=/a",
+    `/volumecontent/${id}/file?path=/a`,
     { Authorization: `Bearer ${token}` },
     "from n1",
   );
   assert(wrote.status < 300, `written: ${wrote.status} ${wrote.text}`);
-  assert(readFileSync(`${n2.home}/t/${team}/volumes/kept/a`, "utf8") === "from n1", "elsewhere");
+  assert(readFileSync(`${n2.home}/t/${team}/volumes/${id}/a`, "utf8") === "from n1", "elsewhere");
   const user_of_it = await box(n1, { volumeMounts: [{ path: "/mnt/kept", name: "kept" }] });
   assert((await whose(user_of_it)) === "n2", "it is not where its volume is");
   assert((await call(n3, "DELETE", `/sandboxes/${user_of_it}`, own)).status === 204, "not ended");
-  assert((await call(n3, "DELETE", "/volumes/kept", own)).status === 204, "not removed");
+  assert((await call(n3, "DELETE", `/volumes/${id}`, own)).status === 204, "not removed");
   await until(
     "the name is free",
     async () => (await call(n3, "POST", "/volumes", own, { name: "kept" })).status === 201,
