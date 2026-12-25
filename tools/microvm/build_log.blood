@@ -1,0 +1,106 @@
+/// A build as a client of E2B reads it: each line with its time, its level and
+/// the step that it came from.
+namespace microvm
+
+/// Runs one build in a program of its own and writes what it prints as
+/// `MS TAB level TAB step TAB message`, which is what goes to its log.
+pub fn logged_build(id: str, me: str) needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
+    let dir = build_dir(id)?
+    let b = built(id)?
+    log_out("info", "", "Building template ${b.templateID}/$id")?
+    let began = std.sys.Clock.wall().ns
+    let printed = std.path.join(dir, "out")
+    let failure = std.path.join(dir, "failure")
+    let cmd = std.sys.command(me)
+    for w in ["build-steps", id.clone()] { std.sys.arg(mut cmd, w) }
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .File { path: printed.clone(), append: true }, stderr: .File { path: printed.clone(), append: true }, own_group: false, reset_sigpipe: true })?
+    let followed = try stamp_output(mut child, printed, lines_in(std.path.join(dir, "labels")))
+    std.sys.IoChild.abort(move child)
+    let (step, fine, late) = match followed { .Ok(v) => v, .Err(e) => fail e }
+    let said: Option<str> = try std.sys.Fs.read_text(failure)
+    let why = if late { "build status polling timed out. Maximum build time is 1h0m0s." } else { said ?? (if fine { "" } else { "The build failed." }) }
+    let done = built(id)?
+    // One that was canceled meanwhile keeps the reason for that.
+    if done.status != "building" { return }
+    done.status = if why.is_empty() { "ready" } else { "error" }
+    done.reason = why.clone()
+    done.step = if why.is_empty() { "" } else { step.clone() }
+    done.finishedAt = time_text()
+    let took = (std.sys.Clock.wall().ns - began) / 1_000_000_000i64
+    if why.is_empty() { log_out("info", "", "Build finished, took ${took}s")? } else { log_out("error", step, "Build failed: $why")? }
+    // Before the build is told to be over, so that what it left is in order.
+    trim_steps()?
+    publish_file(team_rel("builds/$id/log"))?
+    note_build(done)?
+    // The machines that a build which ran too long had started are in this
+    // program's group, and so is this program: it ends here.
+    if late { let _ = stop_build(dir) }
+}
+
+/// Stamps what the build prints until it is over, or has run for an hour as
+/// vibemon lets it. Says the step it got to, whether it ended well, and whether
+/// it ran too long. `labels` has the step of each line of the recipe.
+priv fn stamp_output(mut child: std.sys.IoChild, printed: str, labels: Vec<str>) -> (str, bool, bool) needs { Stay } fails { std.sys.IoError } {
+    let step = ""
+    let at = 0u64
+    let over = false
+    let fine = false
+    let late = false
+    // (The tests set another time.)
+    let seconds = std.num.parse_u64(std.sys.Env.var("MV_BUILD_SECONDS") ?? "") ?? 3600u64
+    let until = std.sys.Clock.wall().ns + seconds.to_i64() * 1_000_000_000i64
+    while !over {
+        let ended: Option<Option<std.sys.Exit>> = try child.wait_within(100_000_000u64)
+        match ended {
+            .Some(.Some(code)) => { over = true; fine = code is .Code { code } && code == 0u8 },
+            .Some(.None) => {},
+            .None => over = true,
+        }
+        if !over && std.sys.Clock.wall().ns >= until { over = true; late = true }
+        let text = std.sys.Fs.read_text(printed) ?? ""
+        let bytes = std.bytes.of_str(text)
+        let from = at
+        for i in from..bytes.len() {
+            // What is left without a newline counts once the build is over.
+            let last = over && i + 1u64 == bytes.len()
+            if bytes[i] != 10u8 && !last { continue }
+            let line = text[at..(if bytes[i] == 10u8 { i } else { i + 1u64 })].clone()
+            at = i + 1u64
+            if line.is_empty() { continue }
+            step = step_of(line, labels, step)
+            log_out(if line.starts_with("microvm:") { "error" } else { "info" }, step, line)?
+        }
+    }
+    (step, fine, late)
+}
+
+/// vibemon's step of a line: `base`, the number of the request's step, or `finalize`.
+priv fn step_of(line: str, labels: Vec<str>, before: str) -> str {
+    if line.starts_with("[finalize]") { return "finalize" }
+    if !line.starts_with("[") { return before.clone() }
+    let p = std.text.split_once(line[1..line.len()], "] ") ?? return before.clone()
+    let n: Option<u64> = try std.num.parse_u64(p.before)
+    match n {
+        .Some(l) => if l >= 1u64 && l <= labels.len() { labels[l - 1u64].clone() } else { before.clone() },
+        .None => before.clone(),
+    }
+}
+
+priv fn log_out(level: str, step: str, message: str) needs { std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("${std.sys.Clock.wall().ns / 1_000_000}\t$level\t$step\t$message\n")?
+}
+
+/// A line of the log taken apart. What was written before lines had their time
+/// is all message, at the time the build was asked for.
+priv fn log_entry(line: str, asked: str) -> Entry {
+    let level = if line.starts_with("microvm:") { "error" } else { "info" }
+    let whole = Entry { timestamp: asked.clone(), message: line.clone(), level }
+    let a = std.text.split_once(line, "\t") ?? return whole
+    let b = std.text.split_once(a.after, "\t") ?? return whole
+    let c = std.text.split_once(b.after, "\t") ?? return whole
+    let ms: Option<i64> = try std.num.parse_i64(a.before)
+    match ms {
+        .Some(at) => Entry { timestamp: rfc_ms(at), level: b.before.clone(), step: c.before.clone(), message: c.after.clone() },
+        .None => whole,
+    }
+}

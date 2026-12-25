@@ -27,7 +27,9 @@ pub fn disk_to_image(name: str, as_name: str) needs { Stay } fails { Refused, st
     let dir = named(machines(), name)?
     let k = kind_in(dir) ?? fail Refused { why: "there is no machine $name" }
     if !k.own_disk { fail Refused { why: "$name has no disk of its own to keep" } }
-    let to = named(images(), as_name)?
+    // Each team has names of its own: one that another has is kept apart.
+    let key = new_key(as_name)
+    let to = named(images(), key)?
     if there(to) || there(std.path.join(snapshots(), as_name)) { fail Refused { why: "there is a snapshot $as_name already" } }
     let work = work_folder()?
     defer { let _ = try std.sys.Fs.remove_tree(work) }
@@ -37,10 +39,11 @@ pub fn disk_to_image(name: str, as_name: str) needs { Stay } fails { Refused, st
     let image = Image { of: "the disk of $name", key: "${std.sys.Clock.wall().ns}", env: k.env.clone(), folder: k.place.clone(), user: k.user.clone(), entry: [], command: k.command.clone(), uefi: k.uefi }
     std.sys.Fs.write_atomic(std.path.join(whole, "about.json"), std.bytes.of_str(std.json.encode(image)))?
     // A team's stays its own.
-    let held = hold_template(as_name)?
+    let held = hold_template(key)?
     defer { release_shared(held) }
     let t = template_in(held.text)
     t.team = current_team()
+    if key != as_name { t.alias = as_name.clone() }
     note_template(held, t)?
     place(whole, to)?
 }

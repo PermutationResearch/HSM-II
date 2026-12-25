@@ -7,6 +7,8 @@ priv extern service Door {
     fn fork() -> i32 = "mv_fork"
     fn reap() -> u32 = "mv_reap"
     fn keep(fd: i32) = "mv_keep"
+    fn watch_stop() = "mv_watch_stop"
+    fn stopped() -> i32 = "mv_stopped"
     fn open(path: [u8], write: i32) -> i32 = "mv_open"
     fn change(what: i32, path: [u8], mode: u64) -> i32 = "mv_change"
     fn look(path: [u8], list: i32, mut out: [u8]) -> i64 = "mv_look"
@@ -260,11 +262,21 @@ priv fn route(s: Server, mut c: Conn, r: Request) -> Reply needs { Serving } fai
     if r.method == "GET" && seg.is_empty() { return page_reply(0i32, "text/html; charset=utf-8") }
     if r.method == "GET" && seg.len() == 1 && seg[0] == "page.js" { return page_reply(1i32, "text/javascript; charset=utf-8") }
     if r.method == "GET" && seg.len() == 1 && seg[0] == "page.css" { return page_reply(2i32, "text/css; charset=utf-8") }
-    if r.method == "GET" && seg.len() == 1 && seg[0] == "health" { return empty_reply(204u16) }
+    if r.method == "GET" && seg.len() == 1 && seg[0] == "health" {
+        // A member that cannot read the cluster's store cannot serve.
+        if !s.secret.is_empty() { let _ = store_get("health")? }
+        return empty_reply(204u16)
+    }
     if !seg.is_empty() && (seg[0] == "v2" || seg[0] == "v3") { let _ = try seg.remove(0u64) }
     if seg.is_empty() { fail missing("there is no such address") }
     // E2B's older clients write a sandbox's name as ID-CLIENT.
-    if seg.len() >= 2 && seg[0] == "sandboxes" && seg[1].ends_with("-$CLIENT_ID") { seg[1] = seg[1][0..seg[1].len() - CLIENT_ID.len() - 1u64].clone() }
+    if seg.len() >= 2 && seg[0] == "sandboxes" {
+        // E2B's clients may add `-CLIENT` to an ID; an ID of ours holds no `-`.
+        if seg[1].ends_with("-$CLIENT_ID") { seg[1] = seg[1][0..seg[1].len() - CLIENT_ID.len() - 1u64].clone() }
+        for b in std.bytes.of_str(seg[1]) {
+            if !((b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8) || b == 45u8) { fail wrong("Invalid sandbox ID") }
+        }
+    }
     if !s.secret.is_empty() { if cluster_route(s, mut c, r, seg, "")? is .Some(done) { return done } }
     // The address of an upload holds its own token.
     if seg.len() == 3 && seg[0] == "uploads" && r.method == "PUT" {
@@ -370,6 +382,9 @@ pub fn serve(listen: str, port: u16, told: ServeSettings, cluster: ClusterOption
     let ip = std.sys.Ipv4Addr.parse(listen) ?? fail Refused { why: "--listen is an IPv4 address, such as 127.0.0.1" }
     if !there(main_home()) { std.sys.Fs.make_dir_all(main_home())? }
     enter("")
+    // What the node tells of itself is counted from here.
+    std.sys.Fs.write_atomic(std.path.join(main_home(), "node-started"), std.bytes.of_str(time_text()))?
+    std.sys.Fs.write_atomic(std.path.join(main_home(), "node-creates"), [])?
     let door = std.sys.Net.listen(std.sys.SocketAddr.v4(ip, port), std.sys.ListenOptions {})?
     let real = std.sys.Net.local_port(door) ?? port
     let sock = std.os.into_raw(move door)
@@ -396,7 +411,14 @@ pub fn serve(listen: str, port: u16, told: ServeSettings, cluster: ClusterOption
     }
     let at_once = 0u32
     let sampled = 0i64
+    // A cluster is told when this server is asked to stop, so that it keeps the
+    // sandboxes for a server that is back soon.
+    if !s.secret.is_empty() { Door.watch_stop() }
     while true {
+        if Door.stopped() != 0i32 {
+            try { let _ = ask_member(Cmd { op: "leave" })? } catch { Refused { why } => log_line(main_home(), "error", why) }
+            std.sys.Process.exit(0u8)
+        }
         // A cluster's member samples them all instead.
         if s.secret.is_empty() && now_s() >= sampled + 5i64 {
             sampled = now_s()

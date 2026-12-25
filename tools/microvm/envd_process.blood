@@ -104,15 +104,25 @@ pub fn ping_every(r: Request) -> i64 {
     std.num.min(if asked == 0u64 { 90u64 } else { asked }, 86_400u64).to_i64() * 1_000_000_000
 }
 
-/// The running process that a selector names.
-priv fn selected(id: str, which: Selector) -> Job needs { Stay } fails { Wrong } {
+/// The number that envd calls a process: its own in the guest. An older guest
+/// says none, and the number of the command stands for it.
+priv fn pid_of(j: Job) -> u32 { if j.pid > 0u32 { j.pid } else { j.id.to_u32() } }
+
+/// The process that a selector names: a running one, and for `Connect` also
+/// one that ended in the last 30 seconds.
+priv fn selected(id: str, which: Selector, ended_too: bool) -> Job needs { Stay } fails { Wrong } {
     let d = doing(id) ?? fail Wrong { status: 503u16, why: "the sandbox is not running" }
     let tag = match which.tag { .Some(t) => t.clone(), .None => "" }
     if which.pid is .None && tag.is_empty() { fail wrong("process selector (pid or tag) is required") }
-    for j in d.jobs {
-        if j.over || j.what.is_empty() || about_of(j).config.cmd.is_empty() { continue }
-        if which.pid is .Some(p) && p == j.id.to_u32() { return j.clone() }
-        if !tag.is_empty() && about_of(j).tag == tag { return j.clone() }
+    let now = std.sys.Clock.wall().ns / 1_000_000i64
+    for over in [false, true] {
+        if over && !ended_too { break }
+        for j in d.jobs {
+            if j.over != over || j.what.is_empty() || about_of(j).config.cmd.is_empty() { continue }
+            if over && now - j.ended >= LINGERS_MS { continue }
+            if which.pid is .Some(p) && p == pid_of(j) { return j.clone() }
+            if !tag.is_empty() && about_of(j).tag == tag { return j.clone() }
+        }
     }
     fail missing(match which.pid { .Some(p) => "process with pid $p not found", .None => "process with tag $tag not found" })
 }
@@ -176,7 +186,7 @@ priv fn process_method(s: Server, mut c: Conn, r: Request, id: str, user: str, m
         },
         "Connect" => {
             let ask: Ask = stream_request(mut c)?
-            let job = selected(id, ask.process)?
+            let job = selected(id, ask.process, true)?
             // Leaving off listening does not stop what was only joined.
             follow_process(mut c, r, id, job, job.kept, time_limit(r)?, false, s.me)?
             return done_reply()
@@ -191,11 +201,11 @@ priv fn process_method(s: Server, mut c: Conn, r: Request, id: str, user: str, m
             if j.over || j.what.is_empty() { continue }
             let a = about_of(j)
             if a.config.cmd.is_empty() { continue }
-            all.push(ProcessLine { config: a.config.clone(), pid: j.id.to_u32(), tag: a.tag.clone() })
+            all.push(ProcessLine { config: a.config.clone(), pid: pid_of(j), tag: a.tag.clone() })
         }
         return json_reply(200u16, Processes { processes: all })
     }
-    let job = selected(id, ask.process)?
+    let job = selected(id, ask.process, false)?
     match method {
         "SendInput" => {
             let input = ask.input ?? Input {}
@@ -298,7 +308,17 @@ priv fn follow_process(mut c: Conn, r: Request, id: str, job: Job, from: u64, li
     let about = about_of(job)
     let path = log_of(dir, job.id)
     if !start_stream(mut c) { return }
-    let _ = stream_message(mut c, Told { event: ProcessEvent { start: .Some(Started { pid: job.id.to_u32() }) } })
+    // The guest says the number of the process right after it has started it.
+    let number = pid_of(job)
+    let known = job.pid > 0u32
+    let until = std.sys.Clock.wall().ns + 500_000_000
+    while !known && std.sys.Clock.wall().ns < until {
+        for j in doing_in(dir).jobs {
+            if j.id == job.id && about_of(j).nonce == about.nonce { number = pid_of(j); known = j.pid > 0u32 || j.over }
+        }
+        if !known { std.sys.Clock.sleep(std.time.millis(2)) }
+    }
+    let _ = stream_message(mut c, Told { event: ProcessEvent { start: .Some(Started { pid: number }) } })
     let began = std.sys.Clock.wall().ns
     let ping = ping_every(r)
     let last = began
@@ -352,7 +372,7 @@ priv fn stream_input(mut c: Conn, id: str, me: str) needs { Serving } fails { Wr
                 let piece: Piece = decoded(std.text.from_utf8_lossy(held.view_of()[5u64..n + 5u64]))?
                 held.consume(n + 5u64)
                 if (flag & END_OF_STREAM) != 0u8 { break }
-                if piece.start is .Some(o) { job = selected(id, o.process)?.id }
+                if piece.start is .Some(o) { job = selected(id, o.process, false)?.id }
                 if piece.data is .Some(m) {
                     if job == 0u8 { fail wrong("the first message names the process") }
                     feed(id, job, input_of(m.input)?.view_of(), me)?

@@ -71,6 +71,8 @@ priv struct Wish {
     volume: Vec<str> = []
     /// Buckets of an object store to mount.
     bucket: Vec<str> = []
+    /// Mounts that a request of the API has made ready.
+    mounts: Vec<RemoteMount> = []
     /// No folder of the Mac at /work.
     bare: bool = false
     mem_target: u64 = 0u64
@@ -90,6 +92,7 @@ priv fn kind_of(w: Wish, me: str) -> Kind needs { Stay, std.sys.Tty } fails { Re
         if volume_mount(share) is .Some(m) { remote.push(m) } else { more.push(share) }
     }
     for b in w.bucket { remote.push(bucket_mount(b)?) }
+    for m in w.mounts { remote.push(m.clone()) }
     if w.mem_target > 0u64 && (w.mem_target < 64u64 || w.mem_target >= w.memory) { fail Refused { why: "--mem-target is at least 64 and less than --memory" } }
     if more.len() > 15 { fail Refused { why: "a machine can have 16 folders" } }
     let .Some(snapshot) = w.from else {
@@ -165,21 +168,28 @@ priv fn life_of(minutes: u64, seconds: u64, at_end: str, tags: Vec<str>, volume:
 }
 
 /// Starts `count` machines that are alike: NAME, or NAME-1 and so on.
-priv fn start_some(name: str, count: u32, wish: Wish, life: Life, idle: u32, me: str) needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
-    if count < 1u32 || count > 100u32 { fail Refused { why: "--count is 1 to 100" } }
-    for i in 0..count {
-        let one = if count == 1u32 { name.clone() } else { "$name-${i + 1u32}" }
+priv fn start_some(names: Vec<str>, wish: Wish, life: Life, idle: u32, me: str) needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
+    if names.is_empty() || names.len() > 100u64 { fail Refused { why: "--count is 1 to 100" } }
+    for i in 0..names.len() {
         let why = ""
-        try { start_one(one, wish, life.clone(), idle, me)? } catch {
+        try { start_one(names[i].clone(), wish, life.clone(), idle, me)? } catch {
             Refused { why: said } => why = said.clone(),
             std.sys.IoError { kind, path } => why = "$path: ${kind.message()}",
         }
         // All or none: what was started goes again.
         if !why.is_empty() {
-            for j in 0..i { quietly_stop("$name-${j + 1u32}") }
+            for j in 0..i { quietly_stop(names[j].clone()) }
             fail Refused { why }
         }
     }
+}
+
+/// NAME for one, else NAME-1 and so on.
+priv fn numbered(name: str, count: u32) -> Vec<str> {
+    if count == 1u32 { return [name.clone()] }
+    let names: Vec<str> = []
+    for i in 0..std.num.min(count, 101u32) { names.push("$name-${i + 1u32}") }
+    names
 }
 
 priv fn start_one(name: str, wish: Wish, move life: Life, idle: u32, me: str) needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
@@ -189,9 +199,9 @@ priv fn start_one(name: str, wish: Wish, move life: Life, idle: u32, me: str) ne
 }
 
 /// Copies of a running machine as it is now, by way of a snapshot that goes again.
-priv fn fork_of(name: str, prefix: str, count: u32, rw: bool, life: Life, me: str) needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
+priv fn fork_of(name: str, names: Vec<str>, rw: bool, life: Life, me: str) needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
     let between = "fork-${std.sys.Clock.wall().ns}"
     snapshot(name, between, me)?
     defer { let _ = try { forget(between)?; true } catch { Refused { .. } => false, std.sys.IoError { .. } => false } }
-    start_some(prefix, count, Wish { from: .Some(between.clone()), rw }, life, 0u32, me)?
+    start_some(names, Wish { from: .Some(between.clone()), rw }, life, 0u32, me)?
 }

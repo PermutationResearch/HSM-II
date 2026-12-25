@@ -95,10 +95,11 @@ or else what the cloud gives what microvm runs on: a role for its account
 (`AWS_WEB_IDENTITY_TOKEN_FILE` and `AWS_ROLE_ARN`, as on EKS), a container's
 keys (`AWS_CONTAINER_CREDENTIALS_RELATIVE_URI` or `_FULL_URI`, as on ECS and
 EKS), EC2's metadata service, or Google's. `AWS_REGION` and
-`MICROVM_S3_ENDPOINT` name another region or another S3. What is over 512 MiB
-is sent in parts of that size (`MICROVM_S3_PART_BYTES`). Only the operator's
-images are published. Tried against a stand-in for S3, not against Amazon or
-Google.
+`MICROVM_S3_ENDPOINT` name another region or another S3. What is over 8 MiB is
+sent in parts of that size (`MICROVM_S3_PART_BYTES`), four at once. Only the
+operator's images are published. Tried against a stand-in for S3 and, for
+mounts, against versitygw (`MICROVM_S3_COPY_BYTES=5242880 standin/try.sh
+s3real.mjs`), not against Amazon or Google.
 
 ### Volumes and buckets in an object store
 
@@ -107,10 +108,15 @@ Google.
 
 With `MICROVM_VOLUME_STORE` a volume is what lies under
 `PREFIX/TEAM/NAME/` (`local` is the operator). `--bucket`, or `vmonS3Mounts`
-when a sandbox is made (`[{"bucket", "prefix", "path", "mode"}]`), gives a
-machine a prefix at a path: `ro`, `overlay` (what is written stays with that
+when a sandbox is made, gives a machine a prefix at a path. An item of
+`vmonS3Mounts` is `{"path", "uri", "mode"}` (or `"bucket"` and `"prefix"` for
+the URI) and may bring an `endpoint`, a `region` and keys of its own:
+`"credentials"` (`accessKeyId`, `secretAccessKey`, `sessionToken`) or
+`"credentialsSecret"`, a secret that holds that object. The modes are `ro`, `overlay` (what is written stays with that
 machine and never reaches the bucket) or `writeback` (`:rw`). The keys are the
-same as above and stay on the Mac, so teams may not mount buckets.
+same as above, or the mount's own, and stay on the Mac. A team may mount a
+bucket with keys of its own, without naming an endpoint; the server's keys are
+the operator's.
 
 Such a folder is a file system of the guest's own (FUSE) that asks a process on
 the Mac, one question at a time. Nothing is fetched before a program asks:
@@ -120,8 +126,8 @@ closed or flushed, whole, as a store has no other way; the first write fetches
 it first. It is not a disk:
 
 - there are no links, devices, owners, modes or times of your own to set;
-- a folder cannot be renamed (`mv` then copies it, file by file), and a new
-  name for a file is a fetch and a send;
+- a renamed file is copied by the store itself; a folder cannot be renamed
+  (`mv` then copies it, file by file);
 - if two write one file, the later send wins;
 - what a program had written and not closed when the machine stopped is sent
   then, as far as it got.
@@ -641,6 +647,7 @@ counterpart on a Mac. `tools/parity` lists every feature.
     ./build.sh && MICROVM_KERNEL=... node --test *.test.mjs
 
 They start real machines. Those with disks need `mke2fs`, as images do:
-`brew install e2fsprogs`. `blood test` checks how recipes are read.
+`brew install e2fsprogs`. `standin/mac.sh` runs the official E2B client against
+real machines. `blood test` checks how recipes are read.
 `standin/check.sh` checks on a throwaway Linux machine what needs no Mac, and
 `standin/cluster.sh` runs a cluster of several servers there.

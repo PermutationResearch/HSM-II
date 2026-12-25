@@ -14,6 +14,14 @@ pub struct RemoteMount {
     pub mode: str = "ro"
     /// The name of the volume this is, if it is one.
     pub volume: str = ""
+    /// A mount of vibemon's `vmonS3Mounts` may bring its own endpoint, region
+    /// and keys; a team's secret named here gives the keys anew at each mount.
+    pub endpoint: str = ""
+    pub s3_region: str = ""
+    pub secret_name: str = ""
+    pub key_id: str = ""
+    pub key_secret: str = ""
+    pub session: str = ""
 }
 
 /// How long a listing is believed, and how much is fetched at once.
@@ -184,7 +192,11 @@ priv fn local_read(file: str, at: u64, n: u64) -> Vec<u8> needs { Stay } fails {
     out
 }
 
-priv fn read_of(mut l: Live, path: str, at: u64, n: u64) -> GuestAnswer needs { Stay } fails { Refused, std.sys.IoError } {
+priv fn read_of(mut l: Live, path: str, at: u64, n: u64) -> GuestAnswer needs { Stay } fails { Refused, std.sys.IoError } { read_from(mut l, path, at, n, false)? }
+
+priv fn read_again(mut l: Live, path: str, at: u64, n: u64) -> GuestAnswer needs { Stay } fails { Refused, std.sys.IoError } { read_from(mut l, path, at, n, true)? }
+
+priv fn read_from(mut l: Live, path: str, at: u64, n: u64, again: bool) -> GuestAnswer needs { Stay } fails { Refused, std.sys.IoError } {
     if l.layer.files.get_cloned(path) is .Some(file) { return GuestAnswer { body: local_read(file, at, n)? } }
     let item = find_item(mut l, path)? ?? return no(2u32)
     if at >= item.size { return GuestAnswer {} }
@@ -192,7 +204,10 @@ priv fn read_of(mut l: Live, path: str, at: u64, n: u64) -> GuestAnswer needs { 
     // The object's tag is part of the block's name, so that a new one is fetched.
     let of = "${item.tag} $path"
     if l.block_of != of || at < l.block_at || at + want > l.block_at + l.block.len() {
-        l.block = read_range(l.st, path, at, std.num.max(want, std.num.min(BLOCK, item.size - at)), l.work)?
+        let got = read_range(l.st, path, at, std.num.max(want, std.num.min(BLOCK, item.size - at)), item.tag, l.work)?
+        // Another writer changed it since it was listed: look again.
+        if got is .None && !again { l.listed_at = 0i64; l.block_of = ""; return read_again(mut l, path, at, n)? }
+        l.block = got ?? fail Refused { why: "$path changes faster than it can be read" }
         l.block_of = of
         l.block_at = at
     }
@@ -230,6 +245,15 @@ priv fn rename_of(mut l: Live, from: str, to: str) -> GuestAnswer needs { Stay }
     // A folder would be one request for each of its files; `mv` then copies it.
     if item.folder { return no(18u32) }
     if find_item(mut l, to)? is .Some(i) && i.folder { return no(21u32) }
+    // What the store has as it is, the store copies itself.
+    if l.mode == "writeback" && !l.dirty.contains(from) {
+        drop_copy(mut l, from)
+        copy_object(l.st, from, to, item.size, l.work)?
+        let _ = l.dirty.remove(to)
+        drop_copy(mut l, to)
+        take_away(mut l, from)?
+        return GuestAnswer {}
+    }
     let file = staged(mut l, from, false)? ?? return no(2u32)
     let _ = l.layer.files.remove(from)
     l.layer.files.insert(to.clone(), file.clone())
@@ -359,7 +383,7 @@ priv fn serve_live(name: str, dir: str, m: RemoteMount, mark: str, me: str) need
     defer { let _ = try std.sys.Fs.remove_tree(work) }
     let keep = if m.mode == "overlay" { "$mark.layer" } else { work.clone() }
     if !there(keep) { std.sys.Fs.create_dir_mode(keep, 448)? }
-    let l = Live { st: store_of(m.store)?, mode: m.mode.clone(), keep, work: work.clone() }
+    let l = Live { st: mount_store(m)?, mode: m.mode.clone(), keep, work: work.clone() }
     let read: Option<str> = try std.sys.Fs.read_text(std.path.join(l.keep, "layer.json"))
     if read is .Some(text) {
         let made = try std.json.decode<Layer>(text)

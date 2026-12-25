@@ -475,6 +475,9 @@ priv enum Command {
     /// Internal: runs one template build for the server.
     @cli.Command(hidden: true)
     BuildJob { @cli.Command(positional: true) id: str },
+    /// Internal: the steps of that build, whose output is its log.
+    @cli.Command(hidden: true)
+    BuildSteps { @cli.Command(positional: true) id: str },
     /// Internal: serves one bucket or volume folder to a machine.
     @cli.Command(hidden: true)
     Mount { @cli.Command(positional: true) name: str, @cli.Command(positional: true) index: u64 },
@@ -573,7 +576,7 @@ priv fn run(command: Command) -> u8 needs { Serving, std.sys.Dns } fails { Refus
         },
         .Start { name, dir, rw, share, disk, image, own_disk, net, cpus, memory, from, idle, minutes, seconds, at_end, tag, count, volume, bucket, mem_target, boot_mode } => {
             let life = life_of(minutes, seconds, at_end, tag, volume, from ?? image ?? "")?
-            start_some(name, count, Wish { dir: dir.clone(), rw, share: share.clone(), disk: disk.clone(), image: image.clone(), own_disk, net, cpus, memory, from: from.clone(), volume: volume.clone(), bucket: bucket.clone(), mem_target, uefi: uefi_mode(boot_mode)? }, life, idle, me)?
+            start_some(numbered(name, count), Wish { dir: dir.clone(), rw, share: share.clone(), disk: disk.clone(), image: image.clone(), own_disk, net, cpus, memory, from: from.clone(), volume: volume.clone(), bucket: bucket.clone(), mem_target, uefi: uefi_mode(boot_mode)? }, life, idle, me)?
         },
         .Exec { name, env, folder, user, root, input, terminal, detach, seconds, words } => {
             let o = order_of(words, env, folder, if root { "root" } else { user ?? "" }, terminal)?
@@ -625,7 +628,8 @@ priv fn run(command: Command) -> u8 needs { Serving, std.sys.Dns } fails { Refus
                 if name == "desktop" { made_ready(name, name, "sh /opt/microvm/desktop.sh", "curl -sf http://127.0.0.1:6080/vnc.html", me, true)? }
             }
         },
-        .BuildJob { id } => build_job(id, me)?,
+        .BuildJob { id } => logged_build(id, me)?,
+        .BuildSteps { id } => build_steps(id, me)?,
         .DiskServer { dir } => serve_disk(dir)?,
         .BuiltIn { which } => std.sys.Stdio.write_out(built_in(which))?,
         .Egress { name } => egress(name, me)?,
@@ -643,7 +647,7 @@ priv fn run(command: Command) -> u8 needs { Serving, std.sys.Dns } fails { Refus
         .Hold { name } => hold(name)?,
         .Lease { name, seconds } => set_lease(name, seconds)?,
         .Timeout { name, minutes, seconds, at_end } => set_lifetime(name, minutes * 60u64 + seconds, at_end ?? "")?,
-        .Fork { name, own, count, rw, tag } => fork_of(name, own ?? "$name-copy", count, rw, life_of(0u64, 0u64, "kill", tag, [], name)?, me)?,
+        .Fork { name, own, count, rw, tag } => fork_of(name, numbered(own ?? "$name-copy", count), rw, life_of(0u64, 0u64, "kill", tag, [], name)?, me)?,
         .Metrics { name, json, history } => if history {
             let all = metrics_history(name, 0i64, now_s())?
             if json { std.sys.Stdio.write_out("${std.json.encode(all)}\n")? } else {

@@ -17,6 +17,10 @@ pub struct Job {
     pub about: str = ""
     /// Input fed to it that it has not taken yet.
     pub ahead: u64 = 0
+    /// Its process number in the guest, 0 until the guest has said it.
+    pub pid: u32 = 0u32
+    /// When it ended, in milliseconds since 1970.
+    pub ended: i64 = 0i64
 }
 
 @derive(std.Json)
@@ -217,15 +221,27 @@ priv fn who_has(peers: [Peer], channel: u8) -> Option<u64> {
     .None
 }
 
-priv fn free_channel(peers: [Peer], d: Doing) -> u8 {
+/// How long one that has ended can still be joined, as envd has it.
+priv const LINGERS_MS: i64 = 30_000
+
+/// A channel that nothing runs on, and if one can be had, on which nothing
+/// ended a moment ago.
+priv fn free_channel(peers: [Peer], d: Doing, now_ms: i64) -> u8 {
+    let lately: u8 = 0u8
     for n in 1..255u64 {
         let c = n.to_u8()
         if c == SAMPLER { continue }
         let taken = who_has(peers, c) is .Some(_)
-        for j in d.jobs { if j.id == c && !j.over { taken = true } }
-        if !taken { return c }
+        let fresh = false
+        for j in d.jobs {
+            if j.id != c { continue }
+            if !j.over { taken = true } else if now_ms - j.ended < LINGERS_MS { fresh = true }
+        }
+        if taken { continue }
+        if !fresh { return c }
+        if lately == 0u8 { lately = c }
     }
-    0u8
+    lately
 }
 
 priv fn waited_for(peers: [Peer]) -> u64 {
@@ -291,6 +307,14 @@ priv fn attend(h: Held, door: std.os.Fd, control: std.os.Fd, mut from_guest: Inb
                 }
                 continue
             }
+            if f.kind == PID {
+                for i in 0..doing.jobs.len() {
+                    if doing.jobs[i].id != f.channel || doing.jobs[i].over { continue }
+                    doing.jobs[i].pid = number(f.body.view_of()).to_u32()
+                    note_jobs(h.dir, doing)
+                }
+                continue
+            }
             if who_has(peers.view_of(), f.channel) is .Some(i) {
                 if !peers[i].keep_as.is_empty() {
                     if f.kind == EXIT {
@@ -311,6 +335,7 @@ priv fn attend(h: Held, door: std.os.Fd, control: std.os.Fd, mut from_guest: Inb
                 if f.kind == TOOK { doing.jobs[i].ahead -= std.num.min(doing.jobs[i].ahead, number(f.body.view_of())) }
                 if f.kind == EXIT {
                     doing.jobs[i].over = true
+                    doing.jobs[i].ended = std.sys.Clock.wall().ns / 1_000_000i64
                     doing.jobs[i].code = if f.body.is_empty() { 125u8 } else { f.body[0] }
                     doing.jobs[i].signalled = f.body.len() > 1u64 && f.body[1] != 0u8
                     note_jobs(h.dir, doing)
@@ -344,7 +369,7 @@ priv fn attend(h: Held, door: std.os.Fd, control: std.os.Fd, mut from_guest: Inb
                 match f.kind {
                     IN | SIZE | KILL => if c != 0u8 { to_guest.bytes.push_bytes(frame(f.kind, c, f.body.view_of()).view_of()) },
                     RUN => {
-                        let id = free_channel(peers.view_of(), doing)
+                        let id = free_channel(peers.view_of(), doing, std.sys.Clock.wall().ns / 1_000_000i64)
                         if c != 0u8 || f.body.len() < 7 { peers[i].gone = true; continue }
                         if id == 0u8 { last_word(mut peers[i], REFUSAL, std.bytes.of_str("${h.name} runs 253 commands already")); continue }
                         to_guest.bytes.push_bytes(frame(RUN, id, f.body.view_of()).view_of())

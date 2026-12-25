@@ -130,7 +130,7 @@ priv fn mark(mut r: Remote, i: u64) needs { std.sys.Fs } fails { std.sys.IoError
 priv fn fetch_part(mut r: Remote, i: u64) needs { Stay } fails { Refused, std.sys.IoError } {
     if r.have[i] != 0u8 { return }
     let n = part_length(r.disk, i)
-    let got = read_range(r.store, r.disk.key, r.disk.at[i] - 1u64, n, r.work)?
+    let got = read_range(r.store, r.disk.key, r.disk.at[i] - 1u64, n, "", r.work)? ?? []
     if got.len() != n { fail Refused { why: "${r.disk.key} is shorter than its disk" } }
     write_whole(r.data, i * DISK_PART, got.view_of())?
     mark(mut r, i)?

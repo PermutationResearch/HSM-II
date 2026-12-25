@@ -8,12 +8,15 @@ namespace microvm
 /// How often a member says that it lives, and when one that says nothing is
 /// doubted and given up.
 priv const BEAT_MS: u64 = 400u64
+// A member that is quiet this long is suspected, and after vibemon's
+// five seconds for each digit of the number of members it is given up.
 priv const SUSPECT_MS: u64 = 2_000u64
+priv const SUSPICION_MS: u64 = 5_000u64
 priv const DEAD_MS: u64 = 5_000u64
 priv const HEARTBEAT_MS: u64 = 100u64
 priv const ELECTION_MS: u64 = 700u64
 /// A request that no majority has taken in by then is not acknowledged.
-priv const ASK_MS: u64 = 6_000u64
+priv const ASK_MS: u64 = 8_000u64
 /// Entries of the log before it is put into a snapshot.
 priv const MOST_LOG_ENTRIES: u64 = 2_000u64
 /// What a datagram holds at most, and a value.
@@ -33,6 +36,8 @@ pub struct ClusterSettings {
     pub listen: str = ""
     /// The addresses others are told, the first being tried first.
     pub advertise: Vec<str> = []
+    /// Non-zero when the addresses are those of this host's networks, at this port.
+    pub auto_port: u16 = 0u16
     pub join: Vec<str> = []
     pub secret_file: str = ""
     /// driver, node or both.
@@ -52,6 +57,8 @@ pub struct ClusterSettings {
 /// What a member says of itself.
 @derive(std.Json)
 pub struct Member {
+    /// How long it has not been heard from, as the member asked knows it.
+    pub quiet_s: u64 = 0u64
     pub id: str = ""
     pub addrs: Vec<str> = []
     pub http: str = ""
@@ -161,6 +168,10 @@ priv struct Other {
     via: Option<std.sys.SocketAddr> = .None
     boot: u64 = 0u64
     seq: u64 = 0u64
+    /// When another member first told of it.
+    told: u64 = 0u64
+    /// It said that it was stopping.
+    left: bool = false
     // What the leader knows of its log.
     next: u64 = 1u64
     matched: u64 = 0u64
@@ -213,6 +224,8 @@ priv struct Core {
     waiting: Vec<Asker> = []
     /// A snapshot that is coming in.
     coming: std.bytes.Bytes
+    /// It has said that it stops.
+    leaving: bool = false
     asked: u64 = 0u64
 }
 
@@ -269,9 +282,10 @@ priv fn send_member(mut c: Core, to: str, move m: Msg) needs { std.sys.Net, std.
     send_to_address(mut c, at, m)
 }
 
-priv fn state_of(p: Other, now: u64) -> str {
+priv fn state_of(p: Other, now: u64, members: u64) -> str {
+    if p.left { return "left" }
     let quiet = now - std.num.min(now, p.heard)
-    if quiet < SUSPECT_MS { "alive" } else if quiet < DEAD_MS { "suspect" } else { "dead" }
+    if quiet < SUSPECT_MS { "alive" } else if quiet < SUSPECT_MS + SUSPICION_MS * "$members".len() { "suspect" } else { "dead" }
 }
 
 priv fn members_of(c: Core, now: u64) -> Vec<Member> {
@@ -284,7 +298,8 @@ priv fn members_of(c: Core, now: u64) -> Vec<Member> {
     for id in ids {
         let p = c.peers.get_cloned(id) ?? continue
         let m = p.info.clone()
-        m.state = state_of(p, now)
+        m.state = state_of(p, now, ids.len() + 1u64)
+        m.quiet_s = (now - std.num.min(now, p.heard)) / 1_000u64
         // The address it was heard from comes first, for whoever connects to it.
         for i in 1..m.addrs.len() {
             if same_address(m.addrs[i], p.via) {
@@ -302,7 +317,8 @@ priv fn members_of(c: Core, now: u64) -> Vec<Member> {
 priv fn beat(mut c: Core) needs { std.sys.Net, std.sys.Clock } {
     let now = now_ms()
     let known: Vec<Member> = []
-    for m in members_of(c, now) { known.push(Member { id: m.id.clone(), addrs: m.addrs.clone(), role: m.role.clone() }) }
+    // One that is gone is not passed on, or it would never be forgotten.
+    for m in members_of(c, now) { if m.state == "alive" || m.state == "suspect" { known.push(Member { id: m.id.clone(), addrs: m.addrs.clone(), role: m.role.clone() }) } }
     let heard_from: std.Map<str, bool> = std.Map.new()
     let ids: Vec<str> = []
     for k in c.peers.keys_view() { ids.push(k.clone()) }
@@ -708,10 +724,11 @@ priv fn met(mut c: Core, m: Msg) needs { std.sys.Clock } {
     let p = c.peers.get_cloned(m.from) ?? Other {}
     p.info = m.member.clone()
     p.heard = now
+    p.left = false
     c.peers.insert(m.from.clone(), p)
     for k in m.known {
         if k.id == c.me.id || k.id.is_empty() || c.peers.contains(k.id) { continue }
-        c.peers.insert(k.id.clone(), Other { info: k.clone() })
+        c.peers.insert(k.id.clone(), Other { info: k.clone(), told: now })
     }
 }
 
@@ -751,6 +768,14 @@ priv fn heard_member(mut c: Core, m: Msg, mut lines: Vec<Talk>) needs { std.sys.
     }
     if !c.peers.contains(m.from) { return }
     let now = now_ms()
+    if m.kind == "left" {
+        let p = c.peers.get_cloned(m.from) ?? return
+        p.left = true
+        p.heard = now
+        c.peers.insert(m.from.clone(), p)
+        if c.leader == m.from { c.leader = "" }
+        return
+    }
     match m.kind {
         "prevote" => {
             let fresh = c.role == LEADER || now - std.num.min(now, c.led_at) < ELECTION_MS
@@ -891,9 +916,17 @@ priv fn tick(mut c: Core, mut lines: Vec<Talk>) needs { std.sys.Net, std.sys.Clo
     // with the smallest name writes down who they are.
     if driver && c.meta.cluster.is_empty() && voters_of(c).is_empty() {
         let drivers: Vec<str> = [c.me.id.clone()]
-        for m in members_of(c, now) { if m.id != c.me.id && m.role != "node" && m.state == "alive" && m.cluster.is_empty() { drivers.push(m.id.clone()) } }
+        let all = members_of(c, now)
+        let founded = false
+        for m in all {
+            if m.id == c.me.id { continue }
+            if !m.cluster.is_empty() { founded = true }
+            if m.role != "node" && m.state == "alive" && m.cluster.is_empty() { drivers.push(m.id.clone()) }
+        }
         drivers.sort_by { a, b => std.Ord.cmp(a, b) }
-        if drivers.len() >= c.set.expect && drivers[0] == c.me.id {
+        // One that was told of others waits to hear them, and never starts a
+        // second cluster beside one that is there.
+        if !(all.len() == 1u64 && tells_of_others(c)) && !founded && drivers.len() >= c.set.expect && drivers[0] == c.me.id {
             drivers.truncate(c.set.expect)
             let b = std.sys.Random.bytes(12) ?? return
             c.meta.cluster = std.text.to_hex(b)
@@ -970,6 +1003,19 @@ priv fn tell_line(mut lines: Vec<Talk>, fd: i32, a: Answer) {
     }
 }
 
+/// Whether it was given an address to join that is not its own.
+priv fn tells_of_others(c: Core) -> bool {
+    for s in c.seeds { if !c.me.addrs.contains(s) { return true } }
+    false
+}
+
+/// Tells everyone that this member stops, so that they need not wait to see it.
+priv fn say_left(mut c: Core) needs { std.sys.Net, std.sys.Clock } {
+    let ids: Vec<str> = []
+    for k in c.peers.keys_view() { ids.push(k.clone()) }
+    for id in ids { send_member(mut c, id, Msg { kind: "left", member: c.me.clone() }) }
+}
+
 priv fn status_of_core(c: Core) -> Answer needs { std.sys.Clock } {
     Answer { ok: true, me: c.me.id.clone(), leader: c.leader.clone(), term: c.meta.term, cluster: c.meta.cluster.clone(), voters: voters_of(c), members: members_of(c, now_ms()) }
 }
@@ -990,6 +1036,8 @@ priv fn take_request(mut c: Core, mut lines: Vec<Talk>, i: u64) needs { std.sys.
     }
     let .Some(cmd) = mut_cmd else { return }
     if cmd.op == "status" { tell_line(mut lines, fd, status_of_core(c)); return }
+    // Only the server's own line says this, and the member ends with it.
+    if cmd.op == "leave" && !lines[i].resp { say_left(mut c); c.leaving = true; tell_line(mut lines, fd, Answer { ok: true }); return }
     if cmd.value.len() > MOST_VALUE || cmd.key.len() > 1_024u64 { tell_line(mut lines, fd, Answer { error: "a value has at most ${MOST_VALUE} bytes, a key 1024" }); return }
     if lines[i].resp { lines[i].busy = true }
     client_ask(mut c, cmd.clone(), Asker { line: fd, until: now_ms() + ASK_MS }, mut lines)
@@ -1044,7 +1092,10 @@ pub fn member(dir: str) needs { Stay, Door } fails { Refused, std.sys.IoError } 
     let lines: Vec<Talk> = []
     let beat_at = 0u64
     let look_at = 0u64
-    while Machine.parent() == parent {
+    let addresses_at = 0u64
+    let told: Option<u64> = try std.num.parse_u64(env_of("CLUSTER_FORGET_S") ?? "")
+    let forget_ms = (told ?? 3_600u64) * 1_000u64
+    while Machine.parent() == parent && !c.leaving {
         let fds: Vec<i32> = [udp, unix, resp]
         let wants: Vec<u8> = [TO_READ, TO_READ, TO_READ]
         for l in lines { fds.push(l.fd); wants.push((if l.busy { 0u8 } else { TO_READ }) | (if l.out.bytes.len() > 0u64 { TO_WRITE } else { 0u8 })) }
@@ -1071,9 +1122,15 @@ pub fn member(dir: str) needs { Stay, Door } fails { Refused, std.sys.IoError } 
         }
         flush_log(mut c, mut lines)
         let now = now_ms()
-        if now >= beat_at { beat_at = now + BEAT_MS; beat(mut c) }
+        if set.auto_port > 0u16 && now >= addresses_at {
+            addresses_at = now + 30_000u64
+            let found = host_addresses(set.auto_port)
+            if !found.is_empty() { c.me.addrs = found }
+        }
+        if now >= beat_at && !c.leaving { beat_at = now + BEAT_MS; beat(mut c) }
         if now >= look_at {
             look_at = now + 1_000u64
+            forget_gone(mut c, forget_ms)
             look_at_self(mut c.me)
         }
         tick(mut c, mut lines)
@@ -1119,6 +1176,50 @@ priv fn host_cpus() -> u64 needs { Stay } {
     let n = 0u64
     for l in std.text.split(read ?? "", "\n") { if l.starts_with("processor") { n += 1u64 } }
     if n > 0u64 { n } else { sysctl("hw.ncpu") }
+}
+
+/// Members that have long been gone are no longer told of, as vibemon reaps
+/// them after an hour. A voter stays until it is no longer counted.
+priv fn forget_gone(mut c: Core, after_ms: u64) needs { std.sys.Clock } {
+    let now = now_ms()
+    let voters = voters_of(c)
+    let gone: Vec<str> = []
+    for k in c.peers.keys_view() {
+        let p = c.peers.get_cloned(k) ?? continue
+        // One that was only told of counts from when it was.
+        let last = std.num.max(p.heard, p.told)
+        if last > 0u64 && now - std.num.min(now, last) > after_ms && !voters.contains(k) { gone.push(k.clone()) }
+    }
+    for id in gone { let _ = c.peers.remove(id) }
+}
+
+/// The IPv4 addresses of this host's own networks, as others reach it: not the
+/// loopback, link-local, or the bridges of containers and machines.
+fn host_addresses(port: u16) -> Vec<str> needs { Stay } {
+    let mac = std.os.macos()
+    let cmd = std.sys.command(if mac { "/sbin/ifconfig" } else { "/usr/bin/ip" })
+    let words_of: Vec<str> = if mac { ["-a"] } else { ["-o", "-4", "addr", "show"] }
+    for a in words_of { std.sys.arg(mut cmd, a.clone()) }
+    let out: Vec<str> = []
+    let ran: Option<std.sys.Output> = try with_input(cmd, "")
+    let .Some(o) = ran else { return out }
+    let nic = ""
+    for line in std.text.split(o.stdout.clone(), "\n") {
+        let words: Vec<str> = []
+        for w in std.text.split(std.text.replace(line, "\t", " "), " ") { if !w.is_empty() { words.push(w.clone()) } }
+        if words.len() < 2u64 { continue }
+        if mac && !line.starts_with("\t") { nic = words[0].clone(); continue }
+        if !mac { nic = words[1].clone() }
+        let at = 0u64
+        while at + 1u64 < words.len() && words[at] != "inet" { at += 1u64 }
+        if at + 1u64 >= words.len() { continue }
+        let ip = std.text.split(words[at + 1u64].clone(), "/")[0].clone()
+        let inner = false
+        for p in ["lo", "docker", "br-", "veth", "virbr", "cni", "flannel", "bridge", "vmenet", "vmnet"] { if nic.starts_with(p) { inner = true } }
+        if inner || ip.starts_with("127.") || ip.starts_with("169.254.") { continue }
+        out.push("$ip:$port")
+    }
+    out
 }
 
 /// What this host has in use and at hand.

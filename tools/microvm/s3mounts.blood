@@ -1,0 +1,91 @@
+/// vibemon's `vmonS3Mounts`: a bucket of the asker's own, with its own keys.
+namespace microvm
+
+/// The keys as a request or a team's secret holds them.
+@derive(std.Json)
+priv struct S3Keys { accessKeyId: str = "", secretAccessKey: str = "", sessionToken: str = "" }
+
+/// One item of `vmonS3Mounts`: vibemon's `uri`, or our `bucket` and `prefix`.
+@derive(std.Json)
+priv struct BucketMount {
+    path: str = ""
+    mode: str = "ro"
+    uri: str = ""
+    bucket: str = ""
+    prefix: str = ""
+    endpoint: str = ""
+    r#region: str = ""
+    credentials: Option<S3Keys> = .None
+    credentialsSecret: str = ""
+}
+
+/// The keys that the team's secret `name` holds.
+priv fn secret_keys(name: str) -> S3Keys needs { std.sys.Fs, std.sys.Env } fails { Refused } {
+    for s in secrets() {
+        if s.name != name && s.secretID != name { continue }
+        let made = try std.json.decode<S3Keys>(s.value)
+        let k = match made { .Ok(k) => k.clone(), .Err(_) => S3Keys {} }
+        if k.accessKeyId.is_empty() || k.secretAccessKey.is_empty() {
+            fail Refused { why: "secret '$name' must hold {\"accessKeyId\", \"secretAccessKey\", \"sessionToken\"?}" }
+        }
+        return k
+    }
+    fail Refused { why: "vmonS3Mounts credentialsSecret '$name' not found" }
+}
+
+/// The mount that an item asks for, refused in vibemon's words.
+priv fn asked_mount(m: BucketMount) -> RemoteMount needs { std.sys.Fs, std.sys.Env } fails { Wrong } {
+    let mode = match m.mode { "ro" => "ro", "overlay" => "overlay", "writeback" => "writeback", other => fail wrong("vmonS3Mounts mode \"$other\" must be one of ro, overlay, writeback") }
+    if m.credentials is .Some(_) && !m.credentialsSecret.is_empty() { fail wrong("vmonS3Mounts items take credentials or credentialsSecret, not both") }
+    let keys = S3Keys {}
+    if m.credentials is .Some(k) {
+        if k.accessKeyId.is_empty() || k.secretAccessKey.is_empty() { fail wrong("vmonS3Mounts credentials need accessKeyId and secretAccessKey") }
+        keys = k.clone()
+    } else if !m.credentialsSecret.is_empty() {
+        let found = try secret_keys(m.credentialsSecret)
+        keys = match found { .Ok(k) => k.clone(), .Err(e) => fail wrong(e.why) }
+    }
+    let ep = m.endpoint.clone()
+    if !ep.is_empty() && !(ep.starts_with("http://") && ep.len() > 7u64 || ep.starts_with("https://") && ep.len() > 8u64) {
+        fail wrong("vmonS3Mounts endpoint \"$ep\" must be an http(s) URL")
+    }
+    // The operator's keys and network are not a team's to use.
+    if !current_team().is_empty() {
+        if keys.accessKeyId.is_empty() { fail wrong("a team cannot mount a bucket without credentials, as the keys are the operator's") }
+        if !ep.is_empty() { fail wrong("a team cannot name an endpoint, which the server would reach from its own network") }
+    }
+    let uri = m.uri.clone()
+    if uri.is_empty() {
+        if m.bucket.is_empty() { fail wrong("a bucket mount has a bucket") }
+        uri = "s3://${m.bucket}/${m.prefix}"
+    }
+    let parsed = try store_of(uri)
+    if parsed is .Err(e) { fail wrong("vmonS3Mounts uri \"$uri\": ${e.why}") }
+    while ep.ends_with("/") { ep = ep[0..ep.len() - 1u64].clone() }
+    // A secret is read again at each mount, so that a new one applies.
+    let kept = if m.credentialsSecret.is_empty() { keys } else { S3Keys {} }
+    RemoteMount {
+        store: uri, at: m.path.clone(), mode, endpoint: ep, s3_region: m.r#region.clone(), secret_name: m.credentialsSecret.clone(),
+        key_id: kept.accessKeyId.clone(), key_secret: kept.secretAccessKey.clone(), session: kept.sessionToken.clone(),
+    }
+}
+
+/// The store that a mount reads and writes, with what it brought of its own.
+priv fn mount_store(m: RemoteMount) -> Store needs { std.sys.Fs, std.sys.Env } fails { Refused } {
+    let st = store_of(m.store)?
+    if !m.endpoint.is_empty() { st.at = m.endpoint.clone() }
+    if !m.s3_region.is_empty() {
+        st.s3_region = m.s3_region.clone()
+        if m.endpoint.is_empty() && !st.google { st.at = "https://s3.${m.s3_region}.amazonaws.com" }
+    }
+    st.key_id = m.key_id.clone()
+    st.key_secret = m.key_secret.clone()
+    st.session = m.session.clone()
+    if !m.secret_name.is_empty() {
+        let k = secret_keys(m.secret_name)?
+        st.key_id = k.accessKeyId.clone()
+        st.key_secret = k.secretAccessKey.clone()
+        st.session = k.sessionToken.clone()
+    }
+    st
+}

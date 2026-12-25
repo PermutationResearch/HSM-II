@@ -22,11 +22,37 @@ pub struct LogLine { pub timestamp: str = "", pub level: str = "info", pub messa
 
 priv fn events_file() -> str needs { std.sys.Env } { std.path.join(home(), "events.jsonl") }
 
-priv fn time_text() -> str needs { std.sys.Clock } { std.time.format_rfc3339(std.sys.Clock.wall()) }
+priv fn time_text() -> str needs { std.sys.Clock } { rfc_ms(std.sys.Clock.wall().ns / 1_000_000) }
 
 priv fn random_hex(bytes: u64) -> str needs { std.sys.Random, std.sys.Clock } {
     let b = try std.sys.Random.bytes(bytes)
     match b { .Ok(v) => std.text.to_hex(v), .Err(_) => "${std.sys.Clock.wall().ns}" }
+}
+
+/// `n` letters from a to z and digits, as vibemon draws its IDs.
+priv fn random_letters(n: u64) -> str needs { std.sys.Random, std.sys.Clock } {
+    let letters = std.bytes.of_str("0123456789abcdefghijklmnopqrstuvwxyz")
+    let out: Vec<u8> = []
+    while out.len() < n {
+        let drawn = try std.sys.Random.bytes(n)
+        // Without random bytes, the clock: a name still has to be had.
+        let made: Vec<u8> = match drawn { .Ok(v) => v.clone(), .Err(_) => clock_bytes() }
+        // 252 is 7 times 36: a larger byte would favour the first letters.
+        for b in made { if b < 252u8 && out.len() < n { out.push(letters[(b % 36u8).to_u64()]) } }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn clock_bytes() -> Vec<u8> needs { std.sys.Clock } {
+    let out: Vec<u8> = []
+    for b in std.bytes.of_str("${std.sys.Clock.wall().ns}") { out.push(b) }
+    out
+}
+
+/// A version 4 UUID, which is what E2B calls a build.
+priv fn new_uuid() -> str needs { std.sys.Random, std.sys.Clock } {
+    let h = random_hex(16)
+    "${h[0..8]}-${h[8..12]}-4${h[13..16]}-a${h[17..20]}-${h[20..32]}"
 }
 
 /// An empty file that only the owner reads, if there is none yet.
@@ -55,7 +81,7 @@ pub fn emit(kind: str, machine: str, template: str, reason: str) needs { Stay } 
     if !there(home()) { return }
     let e = Event {
         id: random_hex(16), r#type: kind.clone(), timestamp: time_text(), sandboxId: machine.clone(),
-        sandboxTemplateId: template.clone(), reason: reason.clone(),
+        sandboxTemplateId: shown_template(template), reason: reason.clone(),
     }
     let path = events_file()
     if !there(path) { make_file(path) }

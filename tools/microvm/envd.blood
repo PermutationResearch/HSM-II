@@ -96,7 +96,7 @@ priv fn envd_route(s: Server, mut c: Conn, r: Request, id: str, seg: Vec<str>) -
         let mode = r.param("mode")
         if first == "freeze" && !mode.is_empty() && mode != "legacy" && mode != "hierarchy" { fail wrong("invalid mode: $mode") }
         match first {
-            "freeze" => return in_guest(id, ["\x01freeze", "1"], s.me)?,
+            "freeze" => return envd_freeze(s, r, id, mode)?,
             "unfreeze" => return in_guest(id, ["\x01freeze", "0"], s.me)?,
             "fsfreeze" => return in_guest(id, ["\x01fsfreeze", "1"], s.me)?,
             "fsthaw" => return in_guest(id, ["\x01fsfreeze", "0"], s.me)?,
@@ -136,10 +136,27 @@ priv fn envd_metrics(s: Server, id: str) -> Reply needs { Serving } fails { Refu
     json_reply(200u16, EnvdMetrics { ts: m.timestampUnix, cpu_count: m.cpuCount, cpu_target: m.cpuCount, cpu_used_pct: m.cpuUsedPct, mem_total: m.memTotal, mem_used: m.memUsed, mem_cache: m.memCache, disk_used: m.diskUsed, disk_total: m.diskTotal })
 }
 
-priv fn in_guest(id: str, words: Vec<str>, me: str) -> Reply needs { Stay } fails { Wrong, Refused, std.sys.IoError } {
-    let said = capture(id, Order { words: words.clone(), user: "root" }, me)?
+priv fn guest_said(id: str, words: Vec<str>, me: str) -> Said needs { Stay } fails { Wrong, Refused, std.sys.IoError } {
+    // Quiet, so that it is the server's own and no group of programs holds it.
+    let said = capture(id, Order { words: words.clone(), user: "root", quiet: true }, me)?
     if said.code != 0u8 { fail guest_fault(said.code, std.text.from_utf8_lossy(said.err.view_of())) }
+    said
+}
+
+priv fn in_guest(id: str, words: Vec<str>, me: str) -> Reply needs { Stay } fails { Wrong, Refused, std.sys.IoError } {
+    let _ = guest_said(id, words.clone(), me)?
     empty_reply(204u16)
+}
+
+/// With `maxWaitMs` it waits for the programs to stand still and says how many do.
+priv fn envd_freeze(s: Server, r: Request, id: str, mode: str) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+    let wait = std.num.parse_u64(r.param("maxWaitMs")) ?? 0u64
+    // The guest is given a minute for an order.
+    if wait > 50_000u64 { wait = 50_000u64 }
+    let most = std.num.parse_u64(r.param("maxCgroups")) ?? 0u64
+    let said = guest_said(id, ["\x01freeze", "1", if mode == "hierarchy" { "hierarchy" } else { "legacy" }, "$wait", "$most"], s.me)?
+    if wait == 0u64 { return empty_reply(204u16) }
+    Reply { status: 200u16, body: std.text.from_utf8_lossy(said.out.view_of()), headers: ["Content-Type: application/json"] }
 }
 
 /// A volume to have at `path`; E2B's envd names it `nfsTarget`.
@@ -212,20 +229,26 @@ priv fn envd_init(s: Server, mut c: Conn, id: str, keyed: bool) -> Reply needs {
     let k = kind_in(dir) ?? fail unknown(id)
     // Looked at before anything is done, so that a refused call changes nothing.
     let wanted = new_mounts(k, mounts)?
+    let began = std.sys.Clock.wall().ns
+    let skipped = ask.thaw == .Some("skip")
+    let correction: Option<i64> = .None
+    // Thawed first, also for a call that is too late for the rest.
+    if !skipped { let _ = in_guest(id, ["\x01freeze", "0"], s.me)? }
     if ask.timestamp is .Some(t) {
         let parsed = try std.time.parse_rfc3339(t)
         let .Ok(at) = parsed else { fail wrong("invalid timestamp: $t") }
         let read: Option<str> = try std.sys.Fs.read_text(std.path.join(dir, "init-at"))
         // An older one than the last is a late call: nothing of it holds.
-        if at.ns <= (std.num.parse_u64(read ?? "") ?? 0u64).to_i64() { return initialised() }
+        if at.ns <= (std.num.parse_u64(read ?? "") ?? 0u64).to_i64() { return initialised(id, s.me, .None, skipped)? }
         note_private(std.path.join(dir, "init-at"), "${at.ns}")?
         run_inside(id, "date -u -s @$$1 >/dev/null", ["${at.ns / 1_000_000_000}"], s.me)?
+        correction = .Some((std.sys.Clock.wall().ns - began) / 1_000_000)
     }
-    if ask.thaw != .Some("skip") { let _ = in_guest(id, ["\x01freeze", "0"], s.me)? }
     if ask.caBundle is .Some(pem) && !std.text.trim(pem).is_empty() { run_inside(id, ADD_CA, [std.text.trim(pem).clone()], s.me)? }
     if ask.hyperloopIP is .Some(ip) && !ip.is_empty() {
         for b in std.bytes.of_str(ip) { if !(std.text.is_ascii_alnum(b) || b == 46u8 || b == 58u8) { fail wrong("hyperloopIP is an address") } }
         run_inside(id, SET_HOSTS, [ip.clone()], s.me)?
+        set_in(mut k.env, "E2B_EVENTS_ADDRESS=http://$ip")
     }
     if ask.sandboxId is .Some(v) && !v.is_empty() { run_inside(id, NOTE_ID, [v.clone(), ".E2B_SANDBOX_ID"], s.me)? }
     if ask.templateId is .Some(v) && !v.is_empty() { run_inside(id, NOTE_ID, [v.clone(), ".E2B_TEMPLATE_ID"], s.me)? }
@@ -278,16 +301,29 @@ priv fn envd_init(s: Server, mut c: Conn, id: str, keyed: bool) -> Reply needs {
         note_life(dir, life)?
     }
     if ask.accessToken is .Some(t) && !t.is_empty() { note_private(std.path.join(dir, "access"), t)? }
-    initialised()
+    initialised(id, s.me, correction, skipped)?
 }
 
-priv fn initialised() -> Reply { Reply { status: 204u16, headers: ["X-Envd-Version: 0.6.6"] } }
+/// What envd says of itself in the headers of /init.
+@derive(std.Json)
+priv struct Defaults { user: str, workdir: Option<str>, fallback: bool }
+
+priv fn initialised(id: str, me: str, correction: Option<i64>, skipped: bool) -> Reply needs { Stay } fails { Wrong, Refused, std.sys.IoError } {
+    let k = kind_in(std.path.join(machines(), id)) ?? Kind {}
+    let m = metrics_of(id, me)?
+    let place: Option<str> = if k.place.is_empty() { .None } else { .Some(k.place.clone()) }
+    let said = std.json.encode(Defaults { user: k.user.clone(), workdir: place, fallback: k.user == "root" && k.place.is_empty() })
+    let headers: Vec<str> = ["X-Envd-Version: 0.6.6", "X-Envd-Defaults: $said", "X-Envd-Cpus: ${m.cpuCount}", "X-Envd-Memory: ${m.memTotal}"]
+    if correction is .Some(ms) { headers.push("X-Envd-Init-Clock-Correction: $ms") }
+    if skipped { headers.push("X-Envd-Thaw: skip") }
+    Reply { status: 204u16, headers }
+}
 
 priv fn envs_reply(id: str) -> Reply needs { Stay } {
     let out: std.Map<str, str> = std.Map.new()
     out.insert("E2B_SANDBOX", "true")
     out.insert("E2B_SANDBOX_ID", id.clone())
-    out.insert("E2B_TEMPLATE_ID", life_in(std.path.join(machines(), id)).template.clone())
+    out.insert("E2B_TEMPLATE_ID", shown_template(life_in(std.path.join(machines(), id)).template))
     for e in (kind_in(std.path.join(machines(), id)) ?? Kind {}).env {
         let p = std.text.split_once(e, "=") ?? std.text.Pair { before: e.clone(), after: "" }
         out.insert(p.before.clone(), p.after.clone())
