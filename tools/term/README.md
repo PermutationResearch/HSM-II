@@ -129,6 +129,8 @@ It takes `bterm` from a clone of github.com/anomalyco/blood in
 - At a zsh, bash or fish prompt, `? how do I …` asks the agent. A command its
   answer ends with waits on the line: Enter runs it, or change it first. bash
   older than 4 (the one macOS ships) only prints it.
+- A click on a file in a pane shows it over the tab's panes until Esc.
+  `glimpse = false` opens it beside them instead.
 - `file_links = "editor"` opens a clicked path in `$EDITOR` at its line and
   column.
 - "Picture in Picture" floats the pane in a small window above the others
@@ -145,6 +147,8 @@ It takes `bterm` from a clone of github.com/anomalyco/blood in
   panes as panes, with what was on them. Typing goes to tmux, panes closed here
   are killed there, and Escape in the pane tmux runs in detaches. Dragging a
   divider does not resize tmux's panes.
+- A pane that runs tmux has a line of the session's windows under it; a click
+  shows one. `tmux_status = false` leaves it out. It needs `keep`.
 - `native_prompt = true` draws the prompt in zsh, bash and fish from the parts
   in `prompt_segments` (`dir,git,status,duration,host,time`; bash has no
   duration) in the `prompt_style` `lean` or `blocks`. A change shows at the next

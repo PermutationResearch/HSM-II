@@ -303,6 +303,7 @@ priv fn run(mut s: State, mut here: Here, mut kernels: Vec<Kernel>, tty: std.os.
     let shown = ""
     let read_at = std.sys.Clock.wall().ns
     // Seconds between fetches, when the person asked for them.
+    let glimpse: bool = std.sys.Env.var("LOOK_GLIMPSE") is .Some(_)
     let fetch_every = (std.num.parse_u64(std.sys.Env.var("LOOK_AUTO_FETCH") ?? "") ?? 0).to_i64()
     let fetched_at: i64 = 0
     while true {
@@ -393,7 +394,9 @@ priv fn run(mut s: State, mut here: Here, mut kernels: Vec<Kernel>, tty: std.os.
                 .PageDown => s.move_by(page),
                 .Home => s.move_by(-1_000_000_000),
                 .End => s.move_by(1_000_000_000),
-                .Back | .Rub => back(mut s, here),
+                // A glimpse is left the way it was opened: Esc at its first page.
+                .Back => { if glimpse && s.pages.len() == 1 { return }; back(mut s, here) },
+                .Rub => back(mut s, here),
                 .Enter => if s.chosen() is .Some(r) {
                     if r.place is .Choice(_) {
                         let went = try choose(match r.place { .Choice(c) => c.clone(), _ => "" })

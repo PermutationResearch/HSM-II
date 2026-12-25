@@ -77,8 +77,14 @@ All of it is in keep's folder (`HSM_KEEP_DIR`, else `keep` under
     removes what is there. Blood Terminal sets it from `keep_lines`.
   - Nothing is written from the alternate screen (editors, pagers), nor while the
     terminal hides what is typed the way password prompts do.
-  - It is removed when the program ends, however it ends. One that no keeper has
-    written to for 7 days is removed when a keeper next starts.
+  - It is removed when the program exits by itself, and when `keep end` or
+    closing its pane ends it.
+  - It stays when the keeper dies first, and when a signal that `keep` did not
+    send ends the program, as at a shutdown. A program that exits on that signal
+    is covered too: the keeper waits a second and a half before it removes the
+    file, and one that is shut down meanwhile leaves it.
+  - One that no keeper has written to for 7 days is removed when a keeper next
+    starts.
 - `keep-lines`: that number.
 - `NAME.again`: the folder and words of a program that asked to start again.
 - Recordings, only of programs for which `keep record NAME on` was said.

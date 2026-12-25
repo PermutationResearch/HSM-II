@@ -103,6 +103,8 @@ priv struct BtListed {
     pane: u64, window: u64, tab: u64, tab_name: str, session: str, shown: bool, focused: bool, running: bool,
     kept: str, cwd: str, title: str, state: str, said: str,
     x: u64 = 0, y: u64 = 0, w: u64 = 0, h: u64 = 0,
+    /// Covers the other panes of its tab.
+    zoomed: bool = false,
 }
 
 priv fn bt_done(text: str) -> Result<str, str> { .Ok(text.clone()) }
@@ -158,6 +160,7 @@ priv fn bt_listed(app: BtApp) -> Vec<BtListed> {
                     cwd: app.wins[wi].model.panes[pi].cwd.clone(), title: app.wins[wi].model.panes[pi].title.clone(),
                     state: match report { .Some(r) => keep.mood_word(r.mood), .None => "" },
                     said: match report { .Some(r) => r.said.clone(), .None => "" },
+                    zoomed: app.wins[wi].model.ws.tabs[t].zoomed == .Some(pid),
                 }
                 for r in placed.panes {
                     if r.pane == pid { row.x = r.rect.x.to_u64(); row.y = r.rect.y.to_u64(); row.w = r.rect.w.to_u64(); row.h = r.rect.h.to_u64() }
@@ -396,7 +399,10 @@ priv fn bt_ctl_run(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64) -
             let found: Option<(u64, PaneId)> = if first.is_empty() { match ly_active_pane(app.wins[wi].model.ws) { .Some(p) => .Some((wi, p)), .None => .None } } else { bt_pane_numbered(app.wins.view_of(), first) }
             let (at, pane) = found ?? return bt_refuse("there is no pane $first")
             let pi: u64 = bt_find_pane_idx(app.wins[at].model.panes.view_of(), pane) ?? return bt_refuse("there is no pane $first")
-            if verb == "bar" { return bt_done(bt_bar_told(app.wins[at].model, LyPaneRect { pane, rect: bt_pane_rect_for(app.wins[at].model, pane) })) }
+            if verb == "bar" {
+                let at_rect: LyPaneRect = LyPaneRect { pane, rect: bt_pane_rect_for(app.wins[at].model, pane) }
+                return bt_done("${bt_bar_told(app.wins[at].model, at_rect)}${bt_tmux_told(app.wins[at].model, at_rect)}")
+            }
             if app.wins[at].model.panes[pi].state.has_pending_snapshot() { app.wins[at].model.panes[pi].state.flush_snapshot() }
             // The preview the pane draws at its cursor while something is composed.
             if verb == "composing" {

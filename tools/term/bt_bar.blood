@@ -107,7 +107,8 @@ priv fn bt_draw_pane(m: BtWinModel, pal: ChPalette, pane: PaneId, w: f32, h: f32
     let .Some(pi) = bt_find_pane_idx(m.panes.view_of(), pane) else { return }
     let head: f32 = bt_head_h(m, h)
     let bar: f32 = bt_bar_h(m.panes[pi].reports, w, h)
-    if head == 0.0 && bar == 0.0 {
+    let tmux: f32 = bt_tmux_line_h(m, pane, h)
+    if head == 0.0 && bar == 0.0 && tmux == 0.0 {
         bt_view_lensed(m, pal, pi, w, h, mut v)
         return
     }
@@ -121,9 +122,10 @@ priv fn bt_draw_pane(m: BtWinModel, pal: ChPalette, pane: PaneId, w: f32, h: f32
             v.decorative()
         }
     }
-    v.col("bt_bar_body", ui.Box { style: body_st, w: .Fill, h: .Fixed { pt: h - head - bar } }) { mut v =>
-        bt_view_lensed(m, pal, pi, w, h - head - bar, mut v)
+    v.col("bt_bar_body", ui.Box { style: body_st, w: .Fill, h: .Fixed { pt: h - head - bar - tmux } }) { mut v =>
+        bt_view_lensed(m, pal, pi, w, h - head - bar - tmux, mut v)
     }
+    if tmux > 0.0 { bt_draw_tmux_line(m, pal, pi, mut v) }
     if bar == 0.0 { return }
     let shown: BtBarShown = bt_bar_fit(m.panes[pi].reports.bar, w)
     let dim_st: ui.StyleId = v.style(ui.Style { color: .Some(ch_fg(pal, 0.6)), font: ui.Font.sized(11.0, ui.FACE_REGULAR), text_trim: .Cap })

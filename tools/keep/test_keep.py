@@ -247,6 +247,40 @@ class Keep(unittest.TestCase):
         self.assertEqual(w.code(), 3)
         self.wait_for(lambda: self.written() is None)
 
+    def test_a_shutdown_leaves_the_lines_whichever_ends_first(self):
+        # One program dies of the signal, the other catches it and exits, as zsh does.
+        dies = "echo remembered; sleep 60"
+        exits = "trap 'exit 1' HUP TERM; echo remembered; while :; do sleep 0.1; done"
+        cases = [(say, how, first) for say in (dies, exits) for how in (signal.SIGTERM, signal.SIGHUP) for first in ("program", "keeper")]
+        for n, (say, how, first) in enumerate(cases):
+            with self.subTest(say=say, signal=how.name, first=first):
+                name = f"s{n}"
+                w = Window(self.home, name, "/bin/sh", "-c", say)
+                w.until("remembered")
+                self.wait_for(lambda: b"remembered" in (self.written(name) or b""))
+                program = next(a["pid"] for a in self.list() if a["name"] == name)
+                sock = self.home + "/" + name + ".sock"
+                keeper = int(subprocess.run(["lsof", "-t", sock], capture_output=True, text=True).stdout.split()[0])
+                order = [program, keeper] if first == "program" else [keeper, program]
+                os.kill(order[0], how)
+                time.sleep(0.5)
+                try:
+                    os.kill(order[1], how)
+                except ProcessLookupError:
+                    pass
+                w.code()
+                time.sleep(2)
+                self.assertIn(b"remembered", self.written(name) or b"")
+
+    def test_a_program_ended_by_anothers_signal_keeps_its_lines(self):
+        w = Window(self.home, "a", "/bin/sh", "-c", "echo here; sleep 60")
+        w.until("here")
+        self.wait_for(lambda: self.written() is not None)
+        os.kill(self.list()[0]["pid"], signal.SIGKILL)
+        w.code()
+        time.sleep(2.5)
+        self.assertIn(b"here", self.written())
+
     def test_how_many_lines_are_kept_is_set_and_none_removes_them(self):
         self.assertEqual(self.keep("lines", "2").returncode, 0)
         w = Window(self.home, "a", "/bin/sh", "-c", "seq 1001 1100; sleep 60")

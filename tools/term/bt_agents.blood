@@ -85,10 +85,17 @@ function __bt_own --on-event fish_preexec; printf '\e[0 q'; end
 priv fn bt_shell_extras() -> str needs { std.os.Libc, std.sys.Fs } { "__bt_look=${desk.quoted(bt_beside_me("look"))}\n__bt_term=${desk.quoted(bt_myself())}\n$BT_ASK_LINE" }
 priv fn bt_fish_extras() -> str needs { std.os.Libc, std.sys.Fs } { "set -g __bt_look ${desk.quoted(bt_beside_me("look"))}\n$BT_ASK_FISH" }
 
+/// Runs a script in the owner's own shell, as a login shell, so that their
+/// startup files have said where programs are. A shell that reads other words
+/// than these is passed over for zsh.
+priv const BT_LOGIN: str = r##"case ${SHELL##*/} in zsh|bash) HSM_LOGIN_SHELL=$SHELL ;; *) HSM_LOGIN_SHELL=/bin/zsh ;; esac
+export HSM_LOGIN_SHELL
+exec "$HSM_LOGIN_SHELL" -l -i -c "$0" "$@""##
+
 /// A login and interactive shell starts it, so that it has the PATH and the
 /// variables a prompt would have.
 priv fn bt_login_line(words: [str]) -> str {
-    let out: str = "exec /bin/zsh -l -i -c 'exec \"$$0\" \"$$@\"'"
+    let out: str = "exec /bin/sh -c ${desk.quoted(BT_LOGIN)} ${desk.quoted("exec \"$$0\" \"$$@\"")}"
     for w in words { out.push(" "); out.push(desk.quoted(w)) }
     out
 }
@@ -255,6 +262,7 @@ priv fn bt_follow_link(mut app: BtApp, mux: view BtMux, now_ns: u64) needs { web
         let words: str = bt_login_line(["/bin/sh", "-c", BT_EDITOR, path, "${if line == 0u64 { 1u64 } else { line }}", "${if col == 0u64 { 1u64 } else { col }}"])
         let _ = bt_run_beside(mut app, win_id, words, false, mux, now_ns)
     } else {
+        app.extra.glimpse = app.cfg.glimpse
         bt_look_open(mut app, win_id, [if line > 0u64 { "$path:$line" } else { path.clone() }], mux, now_ns)
     }
 }
@@ -334,7 +342,14 @@ priv fn bt_look_open(mut app: BtApp, win_id: u64, words: [str], mux: view BtMux,
         if ly_active_pane(app.wins[wi].model.ws) is .Some(pane) { all.push("HSM_PANE=$win_id.${ly_pane_raw(pane)}") }
     }
     if app.cfg.auto_fetch { all.push("LOOK_AUTO_FETCH=${std.sys.Env.var("HSM_FETCH_SECONDS") ?? "300"}") }
+    let glimpse: bool = std.mem.replace(mut app.extra.glimpse, false)
+    if glimpse { all.push("LOOK_GLIMPSE=1") }
     all.push(bt_beside_me("look"))
     for w in words { all.push(w.clone()) }
     let _ = bt_run_beside(mut app, win_id, bt_login_line(all.view_of()), false, mux, now_ns)
+    if !glimpse { return }
+    // Over the panes of the tab, which come back when it closes.
+    if bt_find_win_idx(app.wins.view_of(), win_id) is .Some(wi) {
+        if ly_toggle_zoom(mut app.wins[wi].model.ws) { bt_sync_window_layout(mut app, win_id, mux, now_ns, false) }
+    }
 }
