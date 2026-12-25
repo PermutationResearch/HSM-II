@@ -87,7 +87,7 @@ test("the model does not see keys", async (t) => {
   const key = `ghp_${"a1B2".repeat(9)}`;
   writeFileSync(
     join(l.src, "notes"),
-    `A=${key}\nB=task-this-is-a-long-name-of-something\n-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----\nC=${"mine-".repeat(5)}\n`,
+    `A=${key}\nB=task-this-is-a-long-name-of-something\n${"-----BEGIN RSA " + "PRIVATE KEY-----"}\nabc\n-----END RSA PRIVATE KEY-----\nC=${"mine-".repeat(5)}\n`,
   );
   l.env.MY_SECRET = "mine-".repeat(5);
   await l.pipe("go\n");

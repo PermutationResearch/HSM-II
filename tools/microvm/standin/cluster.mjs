@@ -102,9 +102,20 @@ async function call(one, method, path, headers = user, body) {
     body: body === undefined || typeof body === "string" ? body : JSON.stringify(body),
     signal: AbortSignal.timeout(20_000),
   }).catch((e) => {
-    console.log(`DIAG ${one.name} ${method} ${path} ${body ? JSON.stringify(body).slice(0, 200) : ""} ${e.message}`);
+    console.log(
+      `DIAG ${one.name} ${method} ${path} ${body ? JSON.stringify(body).slice(0, 200) : ""} ${e.message}`,
+    );
     try {
-      console.log(execFileSync("sh", ["-c", `ps -eo pid,ppid,stat,wchan:20,etime,args | grep '[m]icrovm' | cut -c1-200; tail -15 ${one.home}/../*${one.name}*.log ${one.home}/*.log 2>/dev/null`], { encoding: "utf8" }));
+      console.log(
+        execFileSync(
+          "sh",
+          [
+            "-c",
+            `ps -eo pid,ppid,stat,wchan:20,etime,args | grep '[m]icrovm' | cut -c1-200; tail -15 ${one.home}/../*${one.name}*.log ${one.home}/*.log 2>/dev/null`,
+          ],
+          { encoding: "utf8" },
+        ),
+      );
     } catch {}
     throw e;
   });

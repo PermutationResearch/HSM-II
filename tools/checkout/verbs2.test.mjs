@@ -40,9 +40,7 @@ test("a checkout is on the folder's branch, or the one asked for", (t) => {
 test("run takes the folder before --, starts where it was asked from, and names the checkout", (t) => {
   const l = lab(t, { a: "1\n", "d/b": "2\n" });
   const say = 'printf "%s|%s|" "$OVNFS_CHECKOUT" "$(pwd)"; ls';
-  const [name, at, ...files] = l
-    .ok("run", "--name", "r", "--", "sh", "-c", say)
-    .split(/[|\n]/);
+  const [name, at, ...files] = l.ok("run", "--name", "r", "--", "sh", "-c", say).split(/[|\n]/);
   assert.equal(name, "r");
   assert.equal(at, join(l.root, "work", "r"));
   assert.deepEqual(files, ["a", "d"]);
@@ -146,7 +144,12 @@ for (const how of ["--copy", "--lazy"]) {
     if (how === "--lazy" && made.status !== 0) return t.skip("nothing can be mounted here");
     assert.equal(made.status, 0, made.stderr);
     for (const where of [".", "c"]) {
-      const lines = (...a) => l.ok("grep", ...a).split("\n").filter(Boolean).sort();
+      const lines = (...a) =>
+        l
+          .ok("grep", ...a)
+          .split("\n")
+          .filter(Boolean)
+          .sort();
       assert.deepEqual(lines("id \\d+", where), ["a:1:id 4711", "d/b:1:id 12", "keep.log:1:id 15"]);
       assert.equal(lines("id \\d+", where, "--no-ignore").length, 5);
       assert.deepEqual(lines("\\bpl\\w+?n\\b", where), ["a:2:plain"]);

@@ -2374,12 +2374,22 @@ test("bank.debug writes every failure down; no_judge keeps the judge at home", a
     ]);
     put(l.src, { "net.js": "function backoff(n) {\n  return n; // retry delay grows\n}\n" });
     const out = await l.pipe("go\n", "--model", "near/m");
-    for (const q of l.asked) console.error(no_judge, q.body.model, JSON.stringify(q.body.messages.at(-1).content).slice(0, 260));
+    for (const q of l.asked)
+      console.error(
+        no_judge,
+        q.body.model,
+        JSON.stringify(q.body.messages.at(-1).content).slice(0, 260),
+      );
     console.error(out.out);
-    const z = await set(t, { find: { verifyModel: "far/judge" }, models: { no_judge }, judgment: { attempt_timeout_ms: 0 } }, [
-      { calls: [["find", { query: "where the retry delay grows" }]] },
-      { say: "{}" },
-    ]);
+    const z = await set(
+      t,
+      {
+        find: { verifyModel: "far/judge" },
+        models: { no_judge },
+        judgment: { attempt_timeout_ms: 0 },
+      },
+      [{ calls: [["find", { query: "where the retry delay grows" }]] }, { say: "{}" }],
+    );
     put(z.src, { "net.js": "function backoff(n) {\n  return n; // retry delay grows\n}\n" });
     const zo = await z.pipe("go\n", "--model", "near/m");
     console.error("WITHOUT LIMIT", z.asked.map((q) => q.body.model).join(" "), zo.out);

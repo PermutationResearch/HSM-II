@@ -20,7 +20,13 @@ function mounted(t) {
     return;
   }
   l.from = (cwd, ...a) =>
-    spawnSync(BIN, a, { cwd, env: l.env, encoding: "utf8", timeout: 30_000, killSignal: "SIGKILL" });
+    spawnSync(BIN, a, {
+      cwd,
+      env: l.env,
+      encoding: "utf8",
+      timeout: 30_000,
+      killSignal: "SIGKILL",
+    });
   l.of = (name, path) => readFileSync(join(l.root, "work", name, path), "utf8");
   return l;
 }

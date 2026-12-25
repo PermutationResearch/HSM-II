@@ -79,7 +79,13 @@ test("toks counts a text and a file with the vocabularies it was told to fetch",
   const marked = Buffer.from(" A\u0302n");
   const kept = join(root, "config", "vocab", "o200k_base.tiktoken");
   const was = readFileSync(kept);
-  writeFileSync(kept, Array.from({ length: marked.length - 1 }, (_, k) => `${marked.subarray(0, k + 2).toString("base64")} ${k}\n`).join(""));
+  writeFileSync(
+    kept,
+    Array.from(
+      { length: marked.length - 1 },
+      (_, k) => `${marked.subarray(0, k + 2).toString("base64")} ${k}\n`,
+    ).join(""),
+  );
   const one = JSON.parse((await agent("toks", " A\u0302n", "--json")).stdout);
   assert.equal(one.encodings.find((e) => e.name === "o200k_base").tokens, 1);
   writeFileSync(kept, was);

@@ -739,4 +739,3 @@ test(
     assert.match(answers(l)[0], /seen\n0/);
   },
 );
-

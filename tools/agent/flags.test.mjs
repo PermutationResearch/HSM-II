@@ -577,10 +577,16 @@ createInterface({ input: process.stdin }).on("line", (line) => {
 `,
   );
   const mcp = join(l.root, "mcp.json");
-  writeFileSync(mcp, JSON.stringify({ mcpServers: { one: { command: process.execPath, args: [at] } } }));
+  writeFileSync(
+    mcp,
+    JSON.stringify({ mcpServers: { one: { command: process.execPath, args: [at] } } }),
+  );
   mkdirSync(join(l.root, "pack/rules"), { recursive: true });
   writeFileSync(join(l.root, "pack/rules/hello.md"), "---\nalwaysApply: true\n---\nSay hello.\n");
-  writeFileSync(join(l.root, "pack/rules/style.md"), '---\ndescription: Style of tests\nglobs: ["*.test.ts", "*.spec.ts"]\n---\nTests are small.\n');
+  writeFileSync(
+    join(l.root, "pack/rules/style.md"),
+    '---\ndescription: Style of tests\nglobs: ["*.test.ts", "*.spec.ts"]\n---\nTests are small.\n',
+  );
   const template = join(l.root, "template");
   writeFileSync(
     template,
@@ -593,11 +599,22 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       "INVENTORY[{{ toolInventory }}]",
     ].join("\n"),
   );
-  const args = ["--mcp", mcp, "--plugin-dir", join(l.root, "pack"), "--system-prompt-template", template];
+  const args = [
+    "--mcp",
+    mcp,
+    "--plugin-dir",
+    join(l.root, "pack"),
+    "--system-prompt-template",
+    template,
+  ];
   let r = await l.chat(args);
   assert.equal(r.code, 0, r.err);
   let said = l.got.at(-1).body.messages[0].content;
-  assert.match(said, /RULE style\|Style of tests\|\*\.test\.ts,\*\.spec\.ts\|Tests are small\./, said);
+  assert.match(
+    said,
+    /RULE style\|Style of tests\|\*\.test\.ts,\*\.spec\.ts\|Tests are small\./,
+    said,
+  );
   assert.match(said, /ALWAYS hello\|Say hello\./, said);
   assert.match(said, /FILE \S*work\/AGENTS\.md\|0\|RULE-OF-THE-PROJECT/, said);
   assert.match(said, /HAS-MCP/, said);
@@ -610,7 +627,11 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   said = l.got.at(-1).body.messages[0].content;
   assert.match(said, /INVENTORY\[## bash\n/, said);
   const after = said.slice(said.indexOf("skill://<name>"));
-  assert.equal(said.split("GOES-FAR").length, 2, `${said.split("GOES-FAR").length} ${after.slice(-1500)}`);
+  assert.equal(
+    said.split("GOES-FAR").length,
+    2,
+    `${said.split("GOES-FAR").length} ${after.slice(-1500)}`,
+  );
   // Only a tool the chat adds after the template is filled is told apart.
   const [, added = ""] = said.split("What the tools do:");
   assert.doesNotMatch(added, /## (bash|read|one__go)\n/);

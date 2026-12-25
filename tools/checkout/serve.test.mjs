@@ -1234,7 +1234,13 @@ for (const verb of [["serve", "stop"], ["unmount"]])
     const held = join(l.root, "held");
     const holder = spawn(
       "perl",
-      ["-MFcntl=:flock", "-e", 'open(F, ">>", $ARGV[0]) && flock(F, LOCK_EX) or die; open(H, ">", $ARGV[1]); close H; sleep 2', lock, held],
+      [
+        "-MFcntl=:flock",
+        "-e",
+        'open(F, ">>", $ARGV[0]) && flock(F, LOCK_EX) or die; open(H, ">", $ARGV[1]); close H; sleep 2',
+        lock,
+        held,
+      ],
       { stdio: "inherit" },
     );
     l.cleanup.push(() => holder.kill("SIGKILL"));
