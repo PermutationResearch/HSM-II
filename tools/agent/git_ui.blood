@@ -152,7 +152,11 @@ priv fn Gu.load(mut g: Gu) needs { Machine } fails { Failed } {
             let x = entry[0..1].clone()
             let y = entry[1..2].clone()
             let path = entry[3..entry.len()].clone()
-            if x == "?" { g.files.push(GuFile { path, mark: "?" }); continue }
+            if x == "?" {
+                let added = std.text.lines(std.sys.Fs.read_text(std.path.join(g.root, path)) ?? "").len()
+                g.files.push(GuFile { path, mark: "?", added })
+                continue
+            }
             if x != " " { g.files.push(GuFile { path: path.clone(), mark: x, staged: true }) }
             if y != " " { g.files.push(GuFile { path, mark: y }) }
         }
@@ -160,6 +164,13 @@ priv fn Gu.load(mut g: Gu) needs { Machine } fails { Failed } {
         gu_counts(g.must(["diff", "--cached", "--numstat", "--no-renames"])?, mut g.files, true)
     }
     g.list()
+}
+
+priv fn gu_order(path: str) -> str {
+    let parts = std.text.split(path, "/")
+    let out: str = ""
+    for k in 0..parts.len() { out.push("${if k + 1 < parts.len() { "0" } else { "1" }}${parts[k]}\x00") }
+    out
 }
 
 /// The rows of the list at the side.
@@ -173,6 +184,8 @@ priv fn Gu.list(mut g: Gu) {
         if g.folded.contains(section) { continue }
         if staged && here.is_empty() { out.push(GuItem { text: "  no staged files", staged }) }
         let seen: Vec<str> = []
+        // In a tree a folder's folders come before its files.
+        if g.tree { here.sort_by_key({ k => gu_order(g.files[k].path) }) }
         for k in here {
             let path = g.files[k].path.clone()
             let shown = path.clone()
@@ -462,11 +475,14 @@ priv fn Gu.draw(mut g: Gu, columns: u64, tall: u64) -> str {
     let k = g.file_at()
     let name: str = match k { .Some(f) => "${g.files[f].path}  +${g.files[f].added} −${g.files[f].removed}", .None => if g.files.is_empty() { "Working tree clean" } else { "" } }
     let hints: str = if !g.rev.is_empty() { "↑/↓ move · ←/→ fold · ⏎ open · ⌥↓/⌥↑ hunk · t tree · ? keys · q quit" } else if g.in_diff { "⌥↓/⌥↑ hunk · ]/[ file · ⇧↑/⇧↓ select · s/u stage · x/⌦ discard · v view · q quit" } else { "↑/↓ move · ←/→ fold · ␣ stage · ⌦ discard · ⏎ open · ⌥↓/⌥↑ hunk · ? keys · q quit" }
-    let top = gu_fit(" $name  ${if g.note.is_empty() { hints } else { g.note.clone() }}", cols - 4)
+    let whole: str = match k { .Some(f) => if !g.rev.is_empty() { "" } else if g.files[f].staged { "[Unstage File]" } else { "[Stage File]" }, .None => "" }
+    let room = cols - 4 - if whole.is_empty() { 0 } else { std.text.str_width(whole) + 1 }
+    let top = gu_fit(" $name  ${if g.note.is_empty() { hints } else { g.note.clone() }}", room)
+    let button: str = if whole.is_empty() { "" } else { " ${g.button(1, room + 2, whole, "\x01f")}" }
     g.spots.push(GuSpot { row: 1, from: cols - 3, to: cols, key: "q" })
-    let rows: Vec<str> = ["\x1b[1m$top\x1b[22m ✕ "]
+    let rows: Vec<str> = ["\x1b[1m$top\x1b[22m$button ✕ "]
     let section: str = if !g.rev.is_empty() { g.rev.clone() } else { match k { .Some(f) => if g.files[f].mark == "?" { "Untracked" } else if g.files[f].staged { "Staged" } else { "Unstaged" }, .None => "" } }
-    let head = " $section  · ${GU_VIEWS[g.view]} view${if g.wrap { " · wrapped" } else { "" }}${match g.ignore { 1 => " · whitespace ignored", 2 => " · formatting ignored", _ => "" }}"
+    let head = " $section  · ${GU_VIEWS[g.view]} view${if g.wrap { " · wrapped" } else { "" }}${match g.ignore { 1 => " · Ignoring whitespace-only line changes", 2 => " · formatting ignored", _ => "" }}"
     rows.push("\x1b[2m${gu_fit(head, cols)}\x1b[22m")
     let right = g.side(side, body, wide + 2)
     let left: Vec<str> = []
@@ -586,8 +602,37 @@ priv fn Gu.act_on_lines(mut g: Gu, what: str) needs { Machine } fails { Failed }
     g.again()?
 }
 
-/// Reads the files again and shows the chosen one.
-priv fn Gu.again(mut g: Gu) needs { Machine } fails { Failed } { g.load()?; g.open_diff()? }
+/// The row of the list with this file; `staged` when it is in both sections.
+priv fn Gu.row_of(g: Gu, path: str, staged: bool) -> Option<u64> {
+    let other: Option<u64> = .None
+    for n in 0..g.items.len() {
+        let f = g.items[n].file ?? continue
+        if g.files[f].path != path { continue }
+        if g.files[f].staged == staged { return .Some(n) }
+        other = .Some(n)
+    }
+    other
+}
+
+/// Reads the files again and stays with the chosen one, which may have gone to
+/// the other section; if it has gone altogether, the next file is shown.
+priv fn Gu.again(mut g: Gu) needs { Machine } fails { Failed } {
+    let k = g.file_at()
+    let path: str = match k { .Some(f) => g.files[f].path.clone(), .None => "" }
+    let staged = match k { .Some(f) => g.files[f].staged, .None => false }
+    let was = g.chosen
+    g.load()?
+    if g.row_of(path, staged) is .Some(n) { g.chosen = n } else if g.file_at().is_none() && !g.files.is_empty() {
+        g.chosen = g.first_file()
+        for n in was..g.items.len() { if g.items[n].file.is_some() { g.chosen = n; break } }
+    }
+    g.open_diff()?
+}
+
+priv fn Gu.under_words(g: Gu) -> str {
+    let files = g.under()
+    if files.len() == 1 { g.files[files[0]].path.clone() } else { "${files.len()} files" }
+}
 
 /// The files a row of the list stands for.
 priv fn Gu.under(g: Gu) -> Vec<u64> {
@@ -615,15 +660,18 @@ priv fn Gu.stage(mut g: Gu, files: [u64], on: bool) needs { Machine } fails { Fa
 priv fn Gu.discard(mut g: Gu, files: [u64]) needs { Machine } fails { Failed } {
     if !g.rev.is_empty() { fail Failed { why: "a commit is only shown" } }
     let n: u64 = 0
+    let first: str = if files.is_empty() { "" } else { g.files[files[0]].path.clone() }
     for k in files {
-        if g.files[k].staged { fail Failed { why: "unstage it first" } }
         let path = g.files[k].path.clone()
-        if g.files[k].mark == "?" {
+        if g.files[k].staged {
+            // Of a staged file both the staged and the further change go.
+            if g.run(["cat-file", "-e", "HEAD:$path"])?.code == 0 { let _ = g.must(["restore", "--source=HEAD", "--staged", "--worktree", "--", path.clone()])? } else { let _ = g.must(["rm", "-qf", "--", path.clone()])? }
+        } else if g.files[k].mark == "?" {
             if (try std.sys.Fs.remove(std.path.join(g.root, path))) is .Err(e) { fail Failed { why: "$path: ${e.kind.message()}" } }
         } else { let _ = g.must(["restore", "--worktree", "--", path])? }
         n += 1
     }
-    g.note = "Discarded $n file${if n == 1 { "" } else { "s" }}"
+    g.note = "Discarded ${if n == 1 { first } else { "$n files" }}"
     g.again()?
 }
 
@@ -729,7 +777,31 @@ priv fn Gu.move_list(mut g: Gu, down: bool) needs { Machine } fails { Failed } {
     g.open_diff()?
 }
 
-priv fn Gu.next_change(mut g: Gu, down: bool) {
+priv fn Gu.next_change(mut g: Gu, down: bool) needs { Machine } fails { Failed } {
+    let before = g.cursor
+    g.step_change(down)
+    if g.cursor != before { return }
+    let was = g.chosen
+    g.next_file(down)?
+    if g.chosen == was || down { return }
+    // Going back, the last change of the file before is meant.
+    if !g.rows.is_empty() {
+        g.cursor = g.rows.len() - 1
+        if g.rows[g.cursor].kind == 0 { g.step_change(false) }
+    }
+}
+
+priv fn Gu.next_file(mut g: Gu, down: bool) needs { Machine } fails { Failed } {
+    let k = g.chosen
+    while true {
+        if down { if k + 1 >= g.items.len() { return }; k += 1 } else { if k == 0 { return }; k -= 1 }
+        if g.items[k].file.is_some() { break }
+    }
+    g.chosen = k
+    g.open_diff()?
+}
+
+priv fn Gu.step_change(mut g: Gu, down: bool) {
     let r = g.cursor
     // Out of the change the cursor is in, then on to the next.
     let inside = r < g.rows.len() && g.rows[r].kind != 0
@@ -772,6 +844,7 @@ priv fn Gu.press(mut g: Gu, key: str) -> bool needs { Machine } fails { Failed }
             },
             "a" => g.amend = !g.amend,
             "d" => g.field = 2,
+            "f" => g.stage(g.under(), !g.files[g.file_at() ?? 0].staged)?,
             "m" => { if g.rev.is_empty() { g.field = 3; g.wanted = "" } },
             "c" => g.commit()?,
             "r" => { g.cursor = std.num.parse_u64(rest) ?? 0; g.in_diff = true },
@@ -804,18 +877,9 @@ priv fn Gu.press(mut g: Gu, key: str) -> bool needs { Machine } fails { Failed }
         },
         "\r" => if g.file_at().is_some() { g.in_diff = true },
         "\t" => g.in_diff = !g.in_diff,
-        "]" | "[" => {
-            let old = g.chosen
-            let k = g.chosen
-            while true {
-                if key == "]" { if k + 1 >= g.items.len() { k = old; break }; k += 1 } else { if k == 0 { k = old; break }; k -= 1 }
-                if g.items[k].file.is_some() { break }
-            }
-            g.chosen = k
-            g.open_diff()?
-        },
-        "\x1b[1;3B" | "\x1b\x1b[B" => g.next_change(true),
-        "\x1b[1;3A" | "\x1b\x1b[A" => g.next_change(false),
+        "]" | "[" => g.next_file(key == "]")?,
+        "\x1b[1;3B" | "\x1b\x1b[B" => g.next_change(true)?,
+        "\x1b[1;3A" | "\x1b\x1b[A" => g.next_change(false)?,
         "g" => { if g.in_diff { g.cursor = 0 } else { g.chosen = g.first_file(); g.open_diff()? } },
         "G" => { if g.in_diff { if !g.rows.is_empty() { g.cursor = g.rows.len() - 1 } } else if !g.items.is_empty() {
             let k = g.items.len() - 1
@@ -830,13 +894,19 @@ priv fn Gu.press(mut g: Gu, key: str) -> bool needs { Machine } fails { Failed }
             if !files.is_empty() { g.stage(files, !g.files[files[0]].staged)? }
         },
         "s" | "u" => if g.in_diff { g.act_on_lines(key)? } else { g.stage(g.under(), key == "s")? },
-        "x" => if armed == "x${g.cursor}" { g.act_on_lines("x")? } else { g.armed = "x${g.cursor}"; g.note = "Press x again to discard it" },
-        "\x1b[3~" => if armed == "d${g.chosen}" { g.discard(g.under())? } else { g.armed = "d${g.chosen}"; g.note = "Press Delete again to discard" },
+        "x" => if armed == "x${g.cursor}" { g.act_on_lines("x")? } else { g.armed = "x${g.cursor}"; g.note = "Discard the ${if g.picked_from.is_none() { "hunk" } else { "lines" }}? Press x again to confirm" },
+        "\x1b[3~" => if armed == "d${g.chosen}" { g.discard(g.under())? } else { g.armed = "d${g.chosen}"; g.note = "Discard changes to ${g.under_words()}? Press ⌦ again to confirm" },
         "v" => { g.view = (g.view + 1) % 4; g.open_diff()? },
         "1" | "2" | "3" | "4" => { g.view = match key { "1" => 3, "2" => 0, "3" => 1, _ => 2 }; g.open_diff()? },
         "w" => g.wrap = !g.wrap,
         "b" => { g.ignore = (g.ignore + 1) % 3; g.open_diff()? },
-        "t" => { g.tree = !g.tree; g.list(); g.open_diff()? },
+        "t" => {
+            let k = g.file_at()
+            g.tree = !g.tree
+            g.list()
+            if k is .Some(f) && g.row_of(g.files[f].path, g.files[f].staged) is .Some(n) { g.chosen = n }
+            g.open_diff()?
+        },
         "r" => { g.again()?; g.note = "Refreshed" },
         "c" => { if g.rev.is_empty() { g.field = 1 } },
         _ => {},
@@ -894,6 +964,7 @@ pub fn git_ui(a: GuAsked) -> u8 needs { Machine, std.sys.Stdio, std.sys.Tty, std
     g.root = std.text.trim(g.must(["rev-parse", "--show-toplevel"])?)
     if !a.rev.is_empty() { g.rev = std.text.trim(g.must(["rev-parse", "--short=8", "--verify", "${a.rev}^{commit}"])?) }
     if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) { fail Failed { why: "agent git needs a terminal" } }
+    g.tree = true
     g.again()?
     g.chosen = g.first_file()
     g.open_diff()?

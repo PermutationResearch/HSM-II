@@ -60,7 +60,8 @@ test("git shows the changes, stages one hunk, and commits what is staged", async
   const l = lab(t);
   change(l);
   const r = await l.ui([
-    ["2 file changes", "v"],
+    ["src/b.txt  +1", "]"],
+    ["a.txt  +2", "v"],
     ["inline view", "v"],
     ["Stage Hunk", "\t"],
     ["s/u stage", "s"],
@@ -82,20 +83,22 @@ test("git stages and unstages whole files, lines alone, and discards on a second
   change(l);
   // Space stages the chosen file and again takes it back.
   let r = await l.ui([
-    ["2 file changes", " "],
+    ["src/b.txt  +1", "]"],
+    ["a.txt  +2", " "],
     ["Staged a.txt", "q"],
   ]);
   assert.equal(r.code, 0, r.out);
   assert.match(l.git("status", "--porcelain"), /^M  a\.txt/);
   r = await l.ui([
-    ["Staged Files (1)", "]"],
+    ["src/b.txt  +1", "]"],
     ["Staged  · split", " "],
     ["Unstaged a.txt", "q"],
   ]);
   assert.match(l.git("status", "--porcelain"), /^ M a\.txt/);
   // One line of a change alone: the removal stays behind, the new line goes in.
   r = await l.ui([
-    ["2 file changes", "3"],
+    ["src/b.txt  +1", "]"],
+    ["a.txt  +2", "3"],
     ["inline view", "\t"],
     ["s/u stage", "\x1b[B"],
     ["▌", "\x1b[1;2B"],
@@ -106,11 +109,14 @@ test("git stages and unstages whole files, lines alone, and discards on a second
   assert.equal(r.code, 0, r.out);
   assert.match(l.git("diff", "--cached"), /\+second CHANGED/);
   l.git("reset", "-q");
+  l.git("add", "a.txt");
   r = await l.ui([
-    ["2 file changes", "\x1b[3~"],
-    ["Press Delete again", "\x1b[3~"],
-    ["Discarded 1 file", "q"],
+    ["src/b.txt  +1", "]"],
+    ["a.txt  +2", "\x1b[3~"],
+    ["Discard changes to a.txt? Press", "\x1b[3~"],
+    ["Discarded a.txt", "q"],
   ]);
+  assert.equal(l.git("status", "--porcelain"), "?? src/\n");
   assert.equal(r.code, 0, r.out);
   assert.equal(readFileSync(join(l.repo, "a.txt"), "utf8"), `${l.lines.join("\n")}\n`);
 });
@@ -129,9 +135,10 @@ test("git shows a commit, a tree of folders and its keys", async (t) => {
   assert.match(r.out, /the first one[^]*T <t@example\.com>[^]*authored[^]*parent:/);
   assert.match(r.out, /line 30/);
   change(l);
+  // Folders first, as a tree; `t` gives the paths and keeps the file.
   r = await l.ui([
-    ["2 file changes", "t"],
-    ["src/", "q"],
+    ["▾ src/", "t"],
+    ["? src/b.txt", "q"],
   ]);
   assert.equal(r.code, 0, r.out);
   r = await l.ui([], ["-C", join(l.root, "none")]);
@@ -164,7 +171,8 @@ test("a hunk is discarded on the second x; whitespace can be ignored and lines w
   const l = lab(t);
   change(l);
   let r = await l.ui([
-    ["2 file changes", "4"],
+    ["src/b.txt  +1", "]"],
+    ["a.txt  +2", "4"],
     ["hunk view", "\t"],
     ["s/u stage", "x"],
     ["Press x again", "x"],
@@ -184,7 +192,7 @@ test("a hunk is discarded on the second x; whitespace can be ignored and lines w
   r = await l.ui([
     ["1 file changes", "w"],
     ["wrapped", "b"],
-    ["whitespace ignored", "q"],
+    ["Ignoring whitespace-only", "q"],
   ]);
   assert.equal(r.code, 0, r.out);
   // Code is in its colours, and the end of a long line shows once it wraps.
