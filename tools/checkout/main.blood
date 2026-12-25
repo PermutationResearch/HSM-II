@@ -207,6 +207,7 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
             if from is .Some(id) { r.base = r.at(id)?.tree }
             let lock = hold(std.path.join(p.state, "$name/lock"))?
             defer std.sys.Fs.close_quiet(move lock)
+            p.note_nested(r)?
             p.diff(r, DiffAsked { patch, binary, stat, name_only, paths: [words[k].clone() for k in ahead..words.len()] }, c.json, color)?
         },
         .LinkServe { name, socket } => p.link_serve(name, socket)?,
@@ -243,6 +244,7 @@ priv fn run(c: Cli) -> u8 needs { Disk, std.sys.Stdio, std.sys.Signals, std.sys.
                 return 0
             }
             let all_or_none = atomic || (own_settings()?.apply ?? "merge") == "atomic"
+            p.note_nested(r)?
             let done = p.apply(r, dry_run, force, all_or_none)?
             let stuck = !done.marked.is_empty() || !done.clashing.is_empty()
             if c.json {

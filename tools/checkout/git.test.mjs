@@ -8,10 +8,6 @@ import { lab } from "./lab.mjs";
 
 function homed(t, files) {
   const l = lab(t, files);
-  l.home = join(l.root, "home");
-  mkdirSync(l.home);
-  l.env.HOME = l.home;
-  delete l.env.XDG_CONFIG_HOME;
   l.in = (dir, ...a) =>
     execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], {
       cwd: dir,
@@ -81,4 +77,62 @@ test("a checkout of a jj repository has a workspace of its own", { skip: !hasJj 
   l.ok("rm", "c", "--force");
   l.ok("rm", "d", "--force");
   assert.doesNotMatch(jj(l.src, "workspace", "list"), /^[cd]: /m);
+});
+
+for (const [how, more] of [
+  ["a copy", ["--copy"]],
+  ["a mounted checkout", []],
+])
+  test(`a submodule comes with its files and a git directory of its own, in ${how}`, (t) => {
+    const l = lab(t, { a: "one\n" });
+    const lib = join(l.root, "lib");
+    mkdirSync(lib);
+    const git = (at, ...args) =>
+      execFileSync("git", ["-C", at, "-c", "user.name=t", "-c", "user.email=t@t", ...args], {
+        encoding: "utf8",
+      }).trim();
+    git(lib, "init", "-q");
+    writeFileSync(join(lib, "l"), "library\n");
+    writeFileSync(join(lib, ".env"), "secret\n");
+    git(lib, "add", "l");
+    git(lib, "commit", "-qm", "lib");
+    git(l.src, "-c", "protocol.file.allow=always", "submodule", "add", "-q", lib, "sub");
+    git(l.src, "commit", "-qm", "sub");
+    writeFileSync(join(l.src, "sub/.env"), "secret\n");
+    const theirs = git(join(l.src, "sub"), "rev-parse", "HEAD");
+
+    l.ok("new", ".", "--name", "c", ...more);
+    const sub = join(l.work, "sub");
+    assert.equal(readFileSync(join(sub, "l"), "utf8"), "library\n");
+    assert.ok(!existsSync(join(sub, ".env")), "a secret was copied");
+    assert.equal(git(sub, "status", "--porcelain"), "");
+    assert.ok(git(sub, "rev-parse", "--absolute-git-dir").startsWith(`${l.work}/.git/modules/`));
+    assert.equal(l.ok("diff", "c"), "");
+
+    // Work inside is kept from `rm`, and never reaches the folder's repository.
+    writeFileSync(join(sub, "l"), "changed\n");
+    assert.match(l.run("diff", "c").stderr, /sub: changed inside/);
+    assert.match(l.run("rm", "c").stderr, /work in the repository inside at sub/);
+    git(sub, "commit", "-qam", "inside");
+    assert.equal(git(join(l.src, "sub"), "rev-parse", "HEAD"), theirs);
+    assert.equal(readFileSync(join(l.src, "sub/l"), "utf8"), "library\n");
+    assert.match(l.run("rm", "c").stderr, /work in the repository inside at sub/);
+    l.ok("rm", "--force", "c");
+  });
+
+test("a repository inside the folder comes with its git directory too", (t) => {
+  const l = lab(t, { a: "one\n" });
+  const own = join(l.src, "own");
+  mkdirSync(own);
+  const git = (...args) =>
+    execFileSync("git", ["-C", own, "-c", "user.name=t", "-c", "user.email=t@t", ...args], {
+      encoding: "utf8",
+    }).trim();
+  git("init", "-q");
+  writeFileSync(join(own, "o"), "mine\n");
+  git("add", "o");
+  git("commit", "-qm", "own");
+  l.ok("new", ".", "--name", "c", "--copy");
+  assert.equal(readFileSync(join(l.work, "own/o"), "utf8"), "mine\n");
+  l.ok("rm", "c");
 });

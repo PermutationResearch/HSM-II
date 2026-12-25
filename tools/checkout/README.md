@@ -184,6 +184,8 @@ kept there. What it writes stays there, for `pull`. It also needs `git` there.
 - While the link is down (this Mac asleep or off), files already read work and
   the others fail to read. The next command naming the checkout starts the link
   again. `rm` here ends it, and leaves their checkout with what it had read.
+- `grep` there asks this machine which of the files not read yet hold the
+  pattern, and fetches only those (`--multiline` reads them all).
 - `--copy` copies every file instead, so that it works without this Mac; `send`
   does the same by itself, and says why, where no checkout can be mounted there
   or there is no program for that machine.
@@ -442,24 +444,28 @@ It prints the share, the port, the user `checkout` and a password made for this
 run, then answers SMB 3.1.1, or SMB 2.1 to a client that does not offer it:
 
     smbclient //127.0.0.1/fix-dates -p PORT -U checkout%PASSWORD
-    mount -t cifs //127.0.0.1/fix-dates /mnt -o port=PORT,user=checkout,vers=2.1
+    mount -t cifs //127.0.0.1/fix-dates /mnt -o port=PORT,user=checkout,vers=3.1.1
 
 - It listens on 127.0.0.1 unless `--listen` says otherwise. The password is
   proven by NTLMv2 and never sent. What passes is signed if the client asks, and
   **encrypted if the client asks** (SMB 3.1.1, AES-128-GCM); the server does not
   insist, so from another machine use `--client-protection=encrypt` or `seal`.
-  3.1.1 is spoken only to a client that offers to sign with HMAC-SHA256, as
-  Samba does.
+  What is not encrypted is signed with HMAC-SHA256 for a client that offers it,
+  as Samba does, else with AES-CMAC, as Linux expects.
 - Byte-range locks are kept among those connected, and a client that would wait
   for one waits. Programs on this machine read and write without asking.
+- A client that asks for an SMB lease may cache what it reads of a file, and is
+  told to drop it when the file changes: at once for what an SMB client does,
+  within half a second for what is done beside the server. No write or handle
+  leases, and none for folders.
 - A watcher is told what SMB clients change as they do it: added, removed,
   modified, renamed. What is done beside the server is found by comparing the
   folder, twice a second while someone waits, so a file made and removed between
   two looks is not told.
 - Links in the checkout are not shown: following one here could lead out of it.
-- Tested on Linux with `smbclient` and `smbtorture`'s `smb2.lock` and
-  `smb2.notify` tests named in `smb.test.mjs`, not with the kernel's `cifs`,
-  macOS or Windows.
+- Tested with `smbclient`, `smbtorture`'s `smb2.lock` and `smb2.notify` tests
+  named in `smb.test.mjs`, and Linux's own `cifs` in a virtual machine
+  (`cifs.test.mjs`), and `mount_smbfs` on a Mac; not with Windows.
 
 ## Mounted checkouts
 
@@ -649,7 +655,12 @@ two files, though they remain one on disk.
 - On Linux it builds only with Blood's Linux branch, `feat/blood-port-linux`, and
   a copy copies the data, where macOS shares it.
 
-A repository inside the folder is left out and named when you open the checkout.
+Submodules and repositories inside the folder come with their files and a git
+directory of their own, so `git` works in them in the checkout, and forks take
+them as they are. What you do inside one is for git there: `diff`, `apply` and
+`land` say so and leave it, and `rm` asks for `--force` while it holds work. Where
+it cannot be given (no commit yet, or a git directory kept somewhere else) it is
+left out and named. `--rev`, `--from` and `--base` start them empty.
 
 `rm` deletes the files for good, so it asks for `--force` if changes were neither
 applied nor in a snapshot.
@@ -708,7 +719,7 @@ more), three runs each: `new` 5.2 to 6.1 s, `rm` 0.2 to 0.3 s; `ovnfs new` took
 
 ## Tests
 
-    blood build -o checkout && node --test cli.test.mjs serve.test.mjs mesh.test.mjs update.test.mjs verbs.test.mjs fuse.test.mjs remotefs.test.mjs send.test.mjs linked.test.mjs smb.test.mjs
+    blood build -o checkout && node --test cli.test.mjs serve.test.mjs mesh.test.mjs update.test.mjs verbs.test.mjs fuse.test.mjs remotefs.test.mjs send.test.mjs linked.test.mjs smb.test.mjs cifs.test.mjs
 
 `serve.test.mjs` mounts for real and starts an `sshd` of its own on 127.0.0.1.
 Where there is no `mount_nfs`, mounts are by FUSE and what needs NFS is skipped.

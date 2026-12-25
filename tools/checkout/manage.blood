@@ -50,6 +50,8 @@ pub fn Places.only_here(p: Places, r: Record) -> Vec<str> needs { Disk } fails {
 /// `commits` only commits nothing else keeps, as ovnfs does; else any change
 /// that was neither applied nor kept in a snapshot.
 pub fn Places.guard_loss(p: Places, r: Record, commits: bool) -> Option<str> needs { Disk } fails { Refused } {
+    let inside = p.nested_work(r)?
+    if !inside.is_empty() { return .Some("work in the repository inside at ${std.text.join(inside, ", ")}") }
     if commits {
         let lost = p.only_here(r)?
         if lost.is_empty() { return .None }
@@ -136,7 +138,7 @@ pub fn Places.mark_stale(p: Places, name: str) -> Option<i64> needs { Disk } fai
     let after = stale_delay()?
     if after == 0 { return .None }
     let r = p.record(name)?
-    if !p.only_here(r)?.is_empty() { return .None }
+    if !p.only_here(r)?.is_empty() || !p.nested_work(r)?.is_empty() { return .None }
     let head = p.commits(r)?
     r.stale = .Some(Stale { at: std.sys.Clock.wall().ns, tree: p.snapshot(r)?, head })
     p.save(r)?
@@ -163,7 +165,7 @@ priv fn Places.purge_one(p: Places, name: str, tree: str, head: str) needs { Dis
     let lock = hold(std.path.join(p.state, "$name/lock"))?
     defer std.sys.Fs.close_quiet(move lock)
     let r = p.record(name)?
-    if p.snapshot(r)? != tree || p.commits(r)? != head {
+    if p.snapshot(r)? != tree || p.commits(r)? != head || !p.nested_work(r)?.is_empty() {
         r.stale = .None
         p.save(r)?
         return
