@@ -396,7 +396,8 @@ priv enum Command {
         @cli.Command(help: "Once a day at this time, such as 07:30")
         at: str = "",
     },
-    /// Show what is installed, what is missing and which keys there are.
+    /// Show what is installed, what is missing and which keys there are;
+    /// `setup python` or `setup speech` sees to what that one needs.
     Setup,
     /// Build the newest source in place of this program.
     Update {
@@ -1154,7 +1155,7 @@ priv fn run(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.S
         .Skill { what, words, global, yes, json, sort, scope, tag, dry_run, allow_secrets, registry, undo } => skill_cli(SkillWords { what: what.clone(), words: [x.clone() for x in words], global, yes, json, scope: scope.clone(), tag: tag.clone(), dry: dry_run, allow_secrets, registry: registry.clone(), undo }, sort)?,
         .Ssh { what, host } => manage_hosts(what, host)?,
         .Schedule { what, name, say, dir, every, at } => schedule(what, name, say, dir, every, at, me)?,
-        .Setup => setup()?,
+        .Setup => setup("", false, false)?,
         .Update { from, check, stable, canary, plugins } => start_update_as(from, check, stable, canary, plugins, me)?,
         .Shortcut { name, profile } => start_shortcut(name, profile, me)?,
         .Completions { shell } => {
@@ -1164,7 +1165,7 @@ priv fn run(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.S
         },
         .Rules { dir } => {
             let k = knows_of(std.sys.Fs.resolve(dir)?)
-            std.sys.Stdio.write_out("${plain(manners(settings(k.root, "")?, k, "", k.skills(), ""))}\n")?
+            std.sys.Stdio.write_out("${plain(manners(settings(k.root, "")?, k, "", k.skills(), "", "")?)}\n")?
             0
         },
         .Debug { name } => debug_report(name)?,
@@ -1301,7 +1302,7 @@ priv fn stoppable(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std
 
 pub fn main() -> u8 needs { std.sys.Host } {
     let me = provide { std.os.Libc } { std.os.self_path() ?? "agent" }
-    provide { Posix, Halt.Never, Person.Nobody, Addons.Nobody, std.os.Libc } { try { let start = provide { std.os.Libc } { omp_start(std.os.args())? }; if !start.env.is_empty() { start_again(me, start)? } else { match rpc_asked(start.words) { .Some(x) => rpc_serve(me, x.1, x.0)?, .None => if git_asked(start.words)? is .Some(a) { git_ui(a)? } else if ssh_asked(start.words)? is .Some(a) { ssh_run(a)? } else if toks_asked(start.words)? is .Some(a) { toks_run(a)? } else if gallery_asked(start.words)? is .Some(a) { gallery_run(a, me)? } else if play_asked(start.words)? is .Some(a) { play_run(a)? } else { let (words, natives) = provide { std.os.Libc } { read_args(start.words)? }; stoppable(words, me, natives)? } } } } catch {
+    provide { Posix, Halt.Never, Person.Nobody, Addons.Nobody, std.os.Libc } { try { let start = provide { std.os.Libc } { omp_start(std.os.args())? }; if !start.env.is_empty() { start_again(me, start)? } else { match rpc_asked(start.words) { .Some(x) => rpc_serve(me, x.1, x.0)?, .None => if git_asked(start.words)? is .Some(a) { git_ui(a)? } else if ssh_asked(start.words)? is .Some(a) { ssh_run(a)? } else if toks_asked(start.words)? is .Some(a) { toks_run(a)? } else if setup_asked(start.words)? is .Some(a) { setup(a.0, a.1, a.2)? } else if gallery_asked(start.words)? is .Some(a) { gallery_run(a, me)? } else if play_asked(start.words)? is .Some(a) { play_run(a)? } else { let (words, natives) = provide { std.os.Libc } { read_args(start.words)? }; stoppable(words, me, natives)? } } } } catch {
         Failed { why } => { std.sys.Stdio.eprintln("agent: $why"); 2 },
         std.sys.IoError { kind, .. } if kind is .BrokenPipe => 0,
         std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("agent: ${kind.message()}"); 1 },

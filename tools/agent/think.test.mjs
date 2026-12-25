@@ -276,6 +276,9 @@ test("tier, verbosity and thinking budgets reach the servers that take them", as
   assert.equal(asked[3].thinking.budget_tokens, 2048);
   await l.pipe("a\n", "--model", "google/gemini-3-pro");
   assert.equal(asked[4].serviceTier, "priority");
+  // omp's `off` is our `none`.
+  await l.pipe("a\n", "--model", "openai/o1", "--think", "off");
+  assert.equal(asked[5].reasoning.effort, "none");
 });
 
 test("the advisor reads each turn and a concern sends the agent on", async (t) => {
@@ -1299,7 +1302,11 @@ test("a helper thinks no harder than the chat, and takes only a model it may", a
     const l = await lab(t, [{ calls: [give({ what: "look", model: "it/cheap:minimal" })] }]);
     const config = {
       providers: { it: { url: l.url, key_env: "AGENT_API_KEY" } },
-      task: { per_call_model: true, per_call_model_allow: allow, eager: "preferred" },
+      task: {
+        per_call_model: taken ? "on" : true,
+        per_call_model_allow: allow,
+        eager: "preferred",
+      },
     };
     put(l.root, { "config/config.json": JSON.stringify(config) });
     await l.pipe("a\n", "--helpers", "1");
@@ -1465,8 +1472,8 @@ test("a judge decides which task is handed over, and which parts go at once", as
   const models = { judge: "weigher", big: "m-large", cheap: "m-small" };
   const run = async (config, steps, input = "big job\n") => {
     const l = await set(t, { models, ...config }, steps);
-    await l.pipe(input, "--approve", "never");
-    return { l, models: l.asked.map((a) => a.body.model) };
+    const { out } = await l.pipe(input, "--approve", "never");
+    return { l, out, models: l.asked.map((a) => a.body.model) };
   };
   const auto = { prewalk: { auto: "on", auto_target: "cheap" } };
   const worth = [
@@ -1494,6 +1501,11 @@ test("a judge decides which task is handed over, and which parts go at once", as
     { say: '{"parts":["left","right"]}' },
   ]);
   assert.match(content(parts.l.asked[1].body), /at the same time[^]*- left\n- right/);
+  const suggested = await run({ task: { auto_parallel: "suggest" } }, [
+    { say: '{"parts":["left","right"]}' },
+  ]);
+  assert.match(suggested.out, /parts could be done at the same time: left; right/);
+  assert.ok(!content(suggested.l.asked[1].body).includes("at the same time"));
   const helped = {
     models,
     task: { agent_prewalk_auto: { task: "cheap" }, isolation_enabled: false },
@@ -2376,6 +2388,7 @@ test("a smart stop check asks whether an answer in words stopped short", async (
     ["smart", "yes", 3],
     ["smart", "no", 2],
     ["on", "yes", 1],
+    ["mechanical", "yes", 1],
   ]) {
     const l = await set(t, { features: { unexpected_stop_detection } }, [
       { say: "I will now edit the file." },

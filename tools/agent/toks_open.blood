@@ -1,0 +1,230 @@
+namespace agent
+
+// `toks` for the models whose makers publish their tokenizer: a tokenizer.json
+// of the person's, or one fetched after a yes. The way each cuts a text before
+// it merges is read from the file; a way that is not known here is refused, not
+// guessed at. A text is taken as it is written: the Unicode composing that some
+// of them do first (NFC) is not done.
+
+/// Name, omp's name for it, the models, where it is published ("" where the
+/// maker asks for an account) and its size in MB.
+priv const OPEN_VOCABS: [(str, str, str, str, u64); 9] = [
+    ("qwen3", "Qwen3", "Qwen 3.5+", "https://huggingface.co/Qwen/Qwen3-8B/resolve/main/tokenizer.json", 11),
+    ("deepseek-v3", "DeepSeekV3", "DeepSeek V3–V4", "https://huggingface.co/deepseek-ai/DeepSeek-V3/resolve/main/tokenizer.json", 8),
+    ("kimi-k2", "KimiK2", "Kimi K2–K3", "https://huggingface.co/moonshotai/Kimi-K2-Instruct/resolve/main/tiktoken.model", 3),
+    ("glm5", "Glm5", "GLM-5.x", "https://huggingface.co/zai-org/GLM-4.6/resolve/main/tokenizer.json", 20),
+    ("qwen2", "Qwen2", "Qwen 2–3.0 · MiMo", "https://huggingface.co/Qwen/Qwen2.5-7B-Instruct/resolve/main/tokenizer.json", 7),
+    ("minimax", "MiniMax", "MiniMax M1–M3.x", "https://huggingface.co/MiniMaxAI/MiniMax-M2/resolve/main/tokenizer.json", 10),
+    ("llama4", "Llama4", "Llama 4 · Muse", "", 0),
+    ("gemma3", "Gemma3", "Gemma 3", "", 0),
+    ("gemma4", "Gemma4", "Gemma 4 E4B", "https://huggingface.co/google/gemma-4-E4B-it/resolve/main/tokenizer.json", 32),
+]
+
+/// How a text is cut into pieces that are merged one by one.
+pub enum ToksCut { Threes, Ones, Parted, DeepSeek, Spaced, Whole }
+
+pub struct ToksModel {
+    pub cut: ToksCut
+    /// Pairs that become one, `left right`, the first merged first.
+    pub merges: std.Map<str, u64>
+    /// For `Spaced`: the pieces the vocabulary has. A character it lacks is
+    /// counted byte by byte.
+    pub known: std.Map<str, u64>
+    /// Words that are one token wherever they stand.
+    pub added: Vec<str>
+    /// For `Whole`: the two characters that some merge puts side by side.
+    joins: std.Map<str, u64>
+}
+
+/// The character a byte is written as in a byte-level vocabulary.
+priv fn byte_letters() -> Vec<str> {
+    let out: Vec<str> = []
+    let beyond: u32 = 256
+    for b in 0..256u64 {
+        let as_is = b >= 33 && b <= 126 || b >= 161 && b <= 172 || b >= 174
+        out.push(std.text.from_scalar(if as_is { b.to_u32() } else { beyond }))
+        if !as_is { beyond += 1 }
+    }
+    out
+}
+
+/// Reads a tokenizer.json.
+pub fn toks_model(text: str) -> ToksModel fails { Failed } {
+    let v = std.json.Value.parse(text) ?? fail Failed { why: "it is not JSON" }
+    let m = dig(v, ["model"])
+    let merges: std.Map<str, u64> = std.Map.new()
+    let rank: u64 = 0
+    for pair in parts_of(dig(m, ["merges"])) {
+        let key: str = match pair.as_str() {
+            .Some(s) => "$s",
+            .None => { let two = parts_of(pair); if two.len() != 2 { fail Failed { why: "a merge of it is not a pair" } }; "${two[0].as_str() ?? ""} ${two[1].as_str() ?? ""}" },
+        }
+        merges.insert(key, rank)
+        rank += 1
+    }
+    if rank == 0 { fail Failed { why: "it has no merges; only tokenizers that merge pairs (BPE) are read" } }
+    let pre = dig(v, ["pre_tokenizer"])
+    let steps: Vec<std.json.Value> = if text_at(pre, "type") == "Sequence" { [x.clone() for x in parts_of(dig(pre, ["pretokenizers"]))] } else { [pre.clone()] }
+    let by_bytes = false
+    let patterns: Vec<str> = []
+    for s in steps {
+        if text_at(s, "type") == "ByteLevel" { by_bytes = true }
+        if dig(s, ["pattern", "Regex"]).as_str() is .Some(p) { patterns.push("$p") }
+    }
+    let cut: ToksCut = .Spaced
+    let known: std.Map<str, u64> = std.Map.new()
+    if by_bytes {
+        if patterns.len() == 3 && patterns[0] == "\\p{N}{1,3}" && patterns[2].contains("[\\p{L}\\p{M}]+") { cut = .DeepSeek } else if patterns.len() == 1 && patterns[0].contains("[\\p{Lu}") { cut = .Parted } else if patterns.len() == 1 && patterns[0].contains("\\p{N}{1,3}|") { cut = .Threes } else if patterns.len() == 1 && patterns[0].contains("|\\p{N}|") { cut = .Ones } else {
+            fail Failed { why: "its way of cutting a text is not one that is known here" }
+        }
+    } else {
+        if !dig(v, ["normalizer"]).encode().contains("▁") && !pre.encode().contains("▁") && !dig(v, ["decoder"]).encode().contains("▁") { fail Failed { why: "it works neither on bytes nor on words marked with ▁" } }
+        let vocab = dig(m, ["vocab"])
+        for n in names_in(vocab) { known.insert(n.clone(), 1) }
+        // Cutting at blanks what has none left cuts nothing: Gemma's way.
+        if text_at(dig(v, ["normalizer"]), "content") == "▁" && text_at(pre, "type") == "Split" && dig(pre, ["pattern", "String"]).as_str() == .Some(" ") { cut = .Whole }
+    }
+    let joins: std.Map<str, u64> = std.Map.new()
+    if cut is .Whole {
+        for pair in parts_of(dig(m, ["merges"])) {
+            let key: str = match pair.as_str() { .Some(s) => "$s", .None => "${parts_of(pair)[0].as_str() ?? ""} ${parts_of(pair)[1].as_str() ?? ""}" }
+            let gap = place(key, " ", 0) ?? continue
+            joins.insert("${last_letter(key[0..gap])}${first_letter(key[gap + 1..key.len()])}", 1)
+        }
+    }
+    ToksModel { cut, merges, known, joins, added: [text_at(t, "content").clone() for t in parts_of(dig(v, ["added_tokens"])) if !text_at(t, "content").is_empty()] }
+}
+
+/// How many are left of `symbols` when the pairs are merged, the first of the
+/// list first.
+priv fn toks_paired(merges: std.Map<str, u64>, symbols: Vec<str>) -> u64 {
+    let left: Vec<str> = [x.clone() for x in symbols]
+    let none: u64 = 18_446_744_073_709_551_615
+    while left.len() > 1 {
+        let low = none
+        let best: u64 = 0
+        for k in 0..left.len() - 1 {
+            let r: u64 = merges.get("${left[k]} ${left[k + 1]}") ?? none
+            if r < low { low = r; best = k }
+        }
+        if low == none { break }
+        // Every place of that pair, from the left, until one makes a pair that
+        // comes earlier in the list: that one has to be merged before the rest.
+        let first = left[best].clone()
+        let second = left[best + 1].clone()
+        let kept: Vec<str> = []
+        let k: u64 = 0
+        let stop = false
+        while k < left.len() {
+            if !stop && k + 1 < left.len() && left[k] == first && left[k + 1] == second {
+                let both = "$first$second"
+                if kept.len() > 0 && (merges.get("${kept[kept.len() - 1]} $both") ?? none) < low { stop = true }
+                if k + 2 < left.len() && (merges.get("$both ${left[k + 2]}") ?? none) < low { stop = true }
+                kept.push(both)
+                k += 2
+            } else { kept.push(left[k].clone()); k += 1 }
+        }
+        left = kept
+    }
+    left.len()
+}
+
+priv fn spaced_count(m: ToksModel, text: str) -> u64 {
+    let marked = std.text.replace(text, " ", "▁")
+    let all: u64 = 0
+    let piece: Vec<str> = []
+    let was_mark = false
+    for c in std.text.chars(marked) {
+        let one: str = ""
+        std.text.push_char(mut one, c)
+        let mark = one == "▁"
+        // A new word starts where marks begin, and a line break stands alone.
+        if mark && !was_mark || one == "\n" { all += toks_paired(m.merges, piece); piece = [] }
+        was_mark = mark
+        if (m.known.get(one) ?? 0) == 1 { piece.push(one.clone()) } else { all += toks_paired(m.merges, piece) + std.bytes.of_str(one).len(); piece = [] }
+        if one == "\n" { all += toks_paired(m.merges, piece); piece = [] }
+    }
+    all + toks_paired(m.merges, piece)
+}
+
+priv fn first_letter(text: str) -> str {
+    for c in std.text.chars(text) { let one: str = ""; std.text.push_char(mut one, c); return one }
+    ""
+}
+
+priv fn last_letter(text: str) -> str {
+    let k = text.len()
+    while k > 0 { k -= 1; if text.byte(k) < 128 || text.byte(k) >= 192 { break } }
+    text[k..text.len()].clone()
+}
+
+/// The text is merged as one. It is parted only where no merge could reach
+/// across, which changes no count and keeps the work small.
+priv fn whole_count(m: ToksModel, text: str) -> u64 {
+    let all: u64 = 0
+    let piece: Vec<str> = []
+    let before: str = ""
+    for c in std.text.chars(std.text.replace(text, " ", "▁")) {
+        let one: str = ""
+        std.text.push_char(mut one, c)
+        if (m.known.get(one) ?? 0) != 1 { all += toks_paired(m.merges, piece) + std.bytes.of_str(one).len(); piece = []; before = ""; continue }
+        if (m.joins.get("$before$one") ?? 0) != 1 { all += toks_paired(m.merges, piece); piece = [] }
+        piece.push(one.clone())
+        before = one
+    }
+    all + toks_paired(m.merges, piece)
+}
+
+priv fn byte_count(m: ToksModel, pieces: Vec<str>, letters: Vec<str>, mut seen: std.Map<str, u64>) -> u64 {
+    let all: u64 = 0
+    for piece in pieces {
+        let n: u64 = seen.get(piece) ?? toks_paired(m.merges, [letters[b.to_u64()].clone() for b in std.bytes.of_str(piece)])
+        seen.insert(piece.clone(), n)
+        all += n
+    }
+    all
+}
+
+/// The number of tokens of `text`: added tokens are one each, and what lies
+/// between them is cut and merged.
+pub fn toks_count(m: ToksModel, text: str) -> u64 {
+    let letters = byte_letters()
+    let seen: std.Map<str, u64> = std.Map.new()
+    let all: u64 = 0
+    let from: u64 = 0
+    while from < text.len() {
+        // The first added token from here, the longest of those at one place.
+        let at = text.len()
+        let long: u64 = 0
+        for w in m.added {
+            let k = std.text.find_from(text, w, from) ?? continue
+            if k < at || k == at && w.len() > long { at = k; long = w.len() }
+        }
+        if at > from {
+            let part: str = text[from..at].clone()
+            all += match m.cut {
+                .Spaced => spaced_count(m, part),
+                .Whole => whole_count(m, part),
+                .DeepSeek => byte_count(m, toks_deepseek_pieces(part), letters, mut seen),
+                .Parted => byte_count(m, toks_pieces(part, .Parted), letters, mut seen),
+                .Ones => byte_count(m, toks_pieces(part, .Ones), letters, mut seen),
+                .Threes => byte_count(m, toks_pieces(part, .Threes), letters, mut seen),
+            }
+        }
+        if at < text.len() { all += 1 }
+        from = at + long
+    }
+    all
+}
+
+/// Those that are counted when their file is here: name, omp's name, models.
+pub fn toks_named() -> Vec<(str, str, str)> { [(v.0.clone(), v.1.clone(), v.2.clone()) for v in OPEN_VOCABS] }
+
+/// Those that can be downloaded: name, address, size in MB.
+pub fn toks_fetchable() -> Vec<(str, str, u64)> { [(v.0.clone(), v.3.clone(), v.4) for v in OPEN_VOCABS if !v.3.is_empty()] }
+
+/// Whether its maker gives it only to who has an account.
+pub fn toks_gated(name: str) -> bool {
+    for v in OPEN_VOCABS { if v.0 == name && v.3.is_empty() { return true } }
+    false
+}

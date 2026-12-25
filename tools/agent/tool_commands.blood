@@ -48,7 +48,7 @@ priv fn tool_commands_on() -> bool needs { std.sys.Fs, std.sys.Env } { knob_on("
 
 /// The tools that are commands now; none unless the setting is on and bash is
 /// there to run them.
-priv fn Shop.tool_mounted(s: Shop, list: Vec<std.json.Value>) -> Vec<std.json.Value> needs { std.sys.Fs, std.sys.Env } {
+pub fn Shop.tool_mounted(s: Shop, list: Vec<std.json.Value>) -> Vec<std.json.Value> needs { std.sys.Fs, std.sys.Env } {
     let out: Vec<std.json.Value> = []
     if !tool_commands_on() { return out }
     let shell = false
@@ -64,7 +64,7 @@ priv fn Shop.tool_mounted(s: Shop, list: Vec<std.json.Value>) -> Vec<std.json.Va
     out
 }
 
-priv fn tool_first_sentence(about: str) -> str {
+pub fn tool_first_sentence(about: str) -> str {
     let line = std.text.split(about, "\n")
     let first = if line.is_empty() { "" } else { line[0] }
     match place(first, ". ", 0) { .Some(at) => first[0..at + 1].clone(), .None => clip(first, 160) }

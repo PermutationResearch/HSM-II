@@ -124,11 +124,19 @@ pub fn deciding(rules: Vec<Rule>, path: str, dir: bool) -> Option<Rule> {
 /// The class of a path: `hidden`, `local`, `cache` or `source`. No rule can
 /// bring a secret in.
 pub fn class_of(rules: Vec<Rule>, path: str, dir: bool) -> str {
-    if is_secret(path) { return "hidden" }
+    if secret_at(path, dir) { return "hidden" }
     match deciding(rules, path, dir) {
         .Some(r) => r.class.clone(),
         .None => if path == ".beads" || path.starts_with(".beads/") { "local" } else { "source" },
     }
+}
+
+/// The class of a path that Git tracks. A secret that no rule hides is `local`,
+/// as in `ovnfs`: the checkout has it, `apply` does not write it back, and it
+/// goes to no other machine.
+pub fn tracked_class(rules: Vec<Rule>, path: str, dir: bool) -> str {
+    if !secret_at(path, dir) { return class_of(rules, path, dir) }
+    if deciding(rules, path, dir) is .Some(r) && r.class == "hidden" { "hidden" } else { "local" }
 }
 
 @derive(std.Json)
@@ -141,7 +149,10 @@ pub fn explain(source: str, rules: Vec<Rule>, given: str) -> Why needs { Disk } 
     let dir = given.ends_with("/") || (kind_of(real) is .Some(k) && k is .Dir)
     let why: str = ""
     let class = class_of(rules, path, dir)
-    if is_secret(path) { why = "built-in: a secret name, never copied" }
+    if is_secret(path) && ask(source, ["ls-files", "--error-unmatch", "--", path.clone()])? is .Some(_) {
+        class = tracked_class(rules, path, dir)
+        why = "built-in: a secret that Git tracks: in the checkout, never applied or sent"
+    } else if is_secret(path) { why = "built-in: a secret name, never copied" }
     else if deciding(rules, path, dir) is .Some(r) { why = "`${r.class} ${r.pattern}` (${r.from})" }
     else if class == "local" { why = "built-in: the issue ledger" }
     else if in_package_folder(path, dir) { class = "cache"; why = "built-in: a package folder, copied; changes in it are never applied" }

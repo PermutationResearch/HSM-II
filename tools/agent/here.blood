@@ -12,6 +12,8 @@ priv fn secret_file(service: str, account: str) -> str needs { std.sys.Env } {
 
 /// `$AGENT_KEYCHAIN` is a program that takes the words of `security`.
 priv fn in_files() -> bool needs { std.sys.Env } { std.os.linux() && std.sys.Env.var("AGENT_KEYCHAIN") is .None }
+/// Whether secrets are files of ours, which a master key can seal.
+pub fn start_sealing() -> bool needs { std.sys.Env } { in_files() }
 priv fn keychain() -> std.sys.Command needs { std.sys.Env } { std.sys.command(std.sys.Env.var("AGENT_KEYCHAIN") ?? "/usr/bin/security") }
 
 /// How messages call the place.

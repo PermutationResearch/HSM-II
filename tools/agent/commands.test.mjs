@@ -72,7 +72,7 @@ async function lab(t) {
       );
       child.stdin.end(input);
     });
-  return { got, root, work, run, config };
+  return { got, root, work, run, config, env };
 }
 
 test("token prints the key in use, and its list only the ends", async (t) => {
@@ -83,6 +83,70 @@ test("token prints the key in use, and its list only the ends", async (t) => {
   assert.equal(list.out, "1  default  …1234\n");
   assert.equal((await l.run(["token", "far"])).code, 2);
 });
+test("auth export and import carry the sign-ins too", async (t) => {
+  const l = await lab(t);
+  const signin = {
+    url: "https://mcp.example.com/mcp",
+    signed: '{"access_token":"made-up-access"}',
+  };
+  const taken = await l.run(
+    ["auth", "import", "-"],
+    {},
+    JSON.stringify({ version: 1, signins: [signin] }),
+  );
+  assert.equal(taken.out, "imported 1\n", taken.err);
+  const given = await l.run(["auth", "export", "-"]);
+  assert.deepEqual(JSON.parse(given.out).signins, [signin], given.err);
+  const bad = await l.run(
+    ["auth", "import", "-"],
+    {},
+    JSON.stringify({ signins: [{ url: "x", signed: "made-up-word" }] }),
+  );
+  assert.equal(bad.code, 2);
+  assert.doesNotMatch(bad.err, /made-up-word/);
+});
+
+test("setup says whether python and speech have what they need", async (t) => {
+  const l = await lab(t);
+  const python = await l.run(["setup", "python", "--check", "--json"]);
+  assert.equal(JSON.parse(python.out).available, true, python.err);
+  assert.match((await l.run(["setup", "python"])).out, /✓ Python execution is ready/);
+  const speech = await l.run(["setup", "speech", "-c", "--json"]);
+  const parts = JSON.parse(speech.out);
+  assert.deepEqual(Object.keys(parts), ["Speech-to-Text model", "Text-to-Speech model"]);
+  const ready = Object.values(parts).every((p) => p.ready);
+  assert.equal(speech.code, ready ? 0 : 1);
+  assert.match((await l.run(["setup", "speech", "--check"])).out, /^Speech dependencies:\n/);
+  const other = await l.run(["setup", "cobol"]);
+  assert.equal(other.code, 2);
+  assert.match(other.err, /Unknown component: cobol/);
+});
+
+test(
+  "login without a name lets one be picked at a terminal",
+  {
+    skip: process.platform !== "linux",
+  },
+  async (t) => {
+    const l = await lab(t);
+    const bin = join(l.root, "bin");
+    mkdirSync(bin);
+    const log = join(l.root, "codex.log");
+    writeFileSync(join(bin, "codex"), `#!/bin/sh\necho "$*" >> ${log}\n`, { mode: 0o755 });
+    const env = { ...l.env, PATH: `${bin}:${l.env.PATH}` };
+    const out = await new Promise((done) => {
+      const child = execFile(
+        "script",
+        ["-qec", `${BIN} login`, "/dev/null"],
+        { env, cwd: l.work, timeout: 60_000 },
+        (e, stdout) => done(stdout),
+      );
+      child.stdin.write("codex\n");
+    });
+    assert.match(out, /sign in to which\?/);
+    assert.match(readFileSync(log, "utf8"), /^login status\nlogin\n/);
+  },
+);
 
 test("render-system shows what is sent, less what is left out, and the tools", async (t) => {
   const l = await lab(t);

@@ -193,6 +193,25 @@ test("a new chat begins with what fits, and one that goes on is not told again",
   assert.match(out, /No relevant memories found/);
 });
 
+test("omp's words for a bank's scope and judge are taken", async (t) => {
+  const retain = [["retain", { items: [{ content: "Deploy from the harbour branch." }] }]];
+  for (const [scope, bank] of [
+    ["global", "default.db"],
+    ["per-project-tagged", undefined],
+  ]) {
+    const l = await mind(t, { memory: { kind: "bank" }, bank: { scope } }, calling(retain));
+    await l.pipe("go\n");
+    if (bank) assert.deepEqual(banks(l), [bank], scope);
+    else assert.ok(!banks(l).includes("default.db"), banks(l).join());
+  }
+  const judged = await mind(t, { memory: { kind: "bank" }, bank: { judge: "on" } }, (system) =>
+    system.startsWith("You judge whether") ? "1: irrelevant\n2: relevant" : undefined,
+  );
+  await judged.pipe("/memory add The importer is old\n/memory add The importer is new\n");
+  await judged.pipe("what about the importer?\n");
+  assert.equal(judged.first(0).match(/\(id: m/gu).length, 1, judged.first(0));
+});
+
 test("both scopes write to the project and find in the shared bank too", async (t) => {
   const l = await mind(
     t,
