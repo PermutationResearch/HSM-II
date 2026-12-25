@@ -1672,7 +1672,11 @@ await step("two builds at once, their log, and cancelling", async () => {
   await pause(1500);
   const cancelled = await api("POST", "/admin/teams/local/builds/cancel", admin);
   assert.equal(cancelled.json.cancelledCount, 1, cancelled.text);
-  assert.equal((await ends(slow)).status, "error");
+  const ended = await ends(slow);
+  assert.deepEqual(
+    [ended.status, ended.reason.message],
+    ["error", "The build was cancelled by an administrator."],
+  );
 });
 await step("a deleted template leaves nothing, and old steps go", async () => {
   const left = (what) =>

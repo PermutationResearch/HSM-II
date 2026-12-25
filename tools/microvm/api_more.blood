@@ -365,7 +365,7 @@ fn cancel_builds() -> Cancelled needs { Stay } fails { Refused, std.sys.IoError 
         if b.status != "building" { continue }
         if stop_build(std.path.join(std.path.join(home(), "builds"), e.name)) { n += 1u64 } else { failed += 1u64 }
         b.status = "error"
-        b.reason = "cancelled"
+        b.reason = "The build was cancelled by an administrator."
         b.finishedAt = time_text()
         note_build(b)?
     }
