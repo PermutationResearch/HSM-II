@@ -382,25 +382,36 @@ lib.sandbox_check.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
 for ask in sys.argv[2:]:
     op, path = ask.split("=", 1)
     print(lib.sandbox_check(int(sys.argv[1]), op.encode(), 1, ctypes.c_char_p(path.encode())))`;
-  const answers = (op, paths) =>
-    execFileSync("/usr/bin/python3", ["-c", asks, pid, ...paths.map((path) => `${op}=${path}`)])
+  // A file that is not there is always answered with 1, whoever is asked about,
+  // so only what exists is asked for, and a process without a sandbox must say 0.
+  const answers = (who, op, paths) =>
+    execFileSync("/usr/bin/python3", ["-c", asks, who, ...paths.map((path) => `${op}=${path}`)])
       .toString()
       .trim()
       .split("\n");
+  const refused = (op, paths) => {
+    const there = paths.filter((path) => existsSync(path));
+    assert.ok(there.length > 0, `none of ${paths}`);
+    assert.deepEqual(
+      answers(pid, op, there),
+      there.map(() => "1"),
+      `${op} ${there}`,
+    );
+    assert.deepEqual(
+      answers(`${process.pid}`, op, there),
+      there.map(() => "0"),
+      `${op} ${there}`,
+    );
+  };
   const mine = realpathSync(homedir());
-  const outside = [join(mine, "mv-not-kept"), join(mine, "Documents/mv-not-kept"), "/usr/local/mv"];
-  assert.deepEqual(answers("file-write-create", outside), ["1", "1", "1"]);
-  const secrets = [".ssh/id_ed25519", ".aws/credentials", ".gnupg/x", ".docker/config.json"]
-    .concat([".config/gh/hosts.yml", "Library/Keychains/login.keychain-db", ".netrc"])
-    .concat([".git-credentials"])
+  refused("file-write-create", [mine, join(mine, "Documents"), join(mine, ".zshrc")]);
+  const secrets = [".ssh", ".aws/credentials", ".gnupg", ".docker/config.json", ".netrc"]
+    .concat([".config/gh/hosts.yml", "Library/Keychains", ".git-credentials"])
     .map((name) => join(mine, name));
-  assert.deepEqual(
-    answers("file-read-data", secrets),
-    secrets.map(() => "1"),
-  );
-  const kept = join(realpathSync(b.env.MICROVM_HOME), "x");
-  assert.deepEqual(answers("file-write-create", [kept, "/private/tmp/mv-x"]), ["0", "0"]);
-  assert.deepEqual(answers("file-read-data", ["/usr/bin/true"]), ["0"]);
+  refused("file-read-data", secrets);
+  const kept = realpathSync(b.env.MICROVM_HOME);
+  assert.deepEqual(answers(pid, "file-write-create", [kept, "/private/tmp"]), ["0", "0"]);
+  assert.deepEqual(answers(pid, "file-read-data", ["/usr/bin/true"]), ["0"]);
   // It still does all that keeping a machine takes.
   b.probe("jailed", "write", "/work/new");
   b.ok("snapshot", "jailed", "kept");
