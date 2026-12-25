@@ -1504,6 +1504,9 @@ const stream = async ({ id, provider, model, context: given }, signal) => {
 // The first presenter that answers for a block says how it is drawn.
 const spanned = (x) =>
   String(Array.isArray(x) ? x.map((s) => s?.text ?? s ?? "").join("") : (x?.text ?? x ?? ""));
+// The blocks asked about, and what was answered, for `refreshTranscript`.
+const shownBlocks = new Map();
+
 // What a reply's block of text is drawn as; the stored reply keeps what was written.
 const rendered = ({ text, contentIndex, timestamp }) => {
   for (const entry of textRenderers) {
@@ -1519,8 +1522,6 @@ const rendered = ({ text, contentIndex, timestamp }) => {
   return { text };
 };
 
-// The blocks asked about, and what was answered, for `refreshTranscript`.
-const shownBlocks = new Map();
 const present = (block) => {
   const got = presented(block);
   shownBlocks.set(block.id, { block, answer: JSON.stringify(got) });

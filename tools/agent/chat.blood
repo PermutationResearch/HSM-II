@@ -45,7 +45,7 @@ pub struct Wish {
 
 priv const DEEPSEEK: str = "https://api.deepseek.com"
 
-pub fn manners(set: Settings, k: Knows, given: str, skills: [Skill], model: str) -> str needs { Machine } {
+pub fn manners(set: Settings, k: Knows, given: str, skills: [Skill], model: str, named: str) -> str needs { Machine, std.sys.Stdio } fails { Failed } {
     let extra = "${k.guides()}${memory_opening(k.root)}"
     if !skills.is_empty() && memory_yes(set, "chat", "skillful") {
         extra.push("\n\nThere are instructions for some kinds of work. Read them first when one fits: the file, or for a bare name use the `skill` tool:\n")
@@ -57,9 +57,9 @@ pub fn manners(set: Settings, k: Knows, given: str, skills: [Skill], model: str)
 You work in ${k.root} itself, not in a copy, and others may be working there too: never undo or overwrite changes you did not make. Commands start there; give paths relative to it. Use only the tools offered. Commands cannot write outside the folder or $$TMPDIR, and may have no network. If something is refused, do not look for a way around it; say what was refused.
 
 Find code with code_search and code_grep. Read a file before you change it. Fix the cause, with the smallest change, in the style of the code around it. Never weaken, skip or delete a test to make it pass. After a change, run the check that shows it works, and report failures as they are. Commit or push only when asked."
-    let template: str = match run_setting(k.root, "prompt", "template") { .Some(v) => v.as_str() ?? "", .None => "" }
     if run_setting(k.root, "prompt", "append") is .Some(v) { for x in parts_of(v) { if x.as_str() is .Some(more) { extra.push("\n\n${std.text.trim(more)}") } } }
-    "${k.system(if !given.is_empty() { given.clone() } else if !template.is_empty() { k.filled(template) } else if !template_for(set, k, model).is_empty() { k.filled(template_for(set, k, model)) } else { "$ours${told_of(set, k.root, model)}" })}$extra"
+    let base = base_prompt(set, k, given, skills, model, named, "$ours${told_of(set, k.root, model)}")?
+    "${k.system(base)}$extra"
 }
 
 /// Talks until the person leaves. In a terminal the keyboard is ours all the
@@ -177,7 +177,7 @@ pub struct Talk {
     steer: str = ""
 }
 
-priv fn open_talk(w: Wish) -> Talk needs { Machine } fails { Failed, std.sys.IoError } {
+priv fn open_talk(w: Wish) -> Talk needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
     let root = std.sys.Fs.resolve(w.dir)?
     if !((std.sys.Fs.stat(root) ?? fail Failed { why: "there is no folder ${w.dir}" }).kind is .Dir) { fail Failed { why: "${w.dir} is not a folder" } }
     let _ = think_word(w.think)?
@@ -235,7 +235,7 @@ priv fn open_talk(w: Wish) -> Talk needs { Machine } fails { Failed, std.sys.IoE
     keep_chat_servers(desk, if again && w.servers.is_empty() && w.host.is_empty() { .None } else { .Some(offered) }, kept.root, w.me)?
     let k = knows_of(kept.root)
     let skills = k.skills()
-    let rules = manners(w.set, k, w.system, skills, kept.model)
+    let rules = manners(w.set, k, w.system, skills, kept.model, w.tools)?
     if kept.engine is .Local && upkeep_of(w.set).learn { rules.push(LEARN_GUIDANCE.clone()) }
     if !kept.also.is_empty() { rules.push("\n\nYou may also read and change files in: ${std.text.join([a.clone() for a in kept.also], ", ")}") }
     let own_room = if kept.engine is .Local { choose(kept.model, kept.url)?.room } else { 0 }

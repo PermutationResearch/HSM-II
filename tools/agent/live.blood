@@ -257,7 +257,7 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
         // It ended with nothing to read: `features.unexpected_stop_detection`
         // has it go on, once.
         let stop_check = settings(s.root, "")?.word("", "features", "unexpected_stop_detection", "off")
-        if !a.halted && a.whole && a.calls.is_empty() && !nudged && (a.said.is_empty() && one_of(["on", "smart"], stop_check) || stop_check == "smart" && me.cut_short(s.root, a.said)) {
+        if !a.halted && a.whole && a.calls.is_empty() && !nudged && (a.said.is_empty() && one_of(["on", "mechanical", "smart"], stop_check) || stop_check == "smart" && me.cut_short(s.root, a.said)) {
             nudged = true
             let pair = "{\"role\":\"assistant\",\"content\":\"[stopped]\"$thought${a.native}}\n{\"role\":\"user\",\"content\":\"[You ended without an answer that can be read. Go on, or say what you did.]\"}"
             append(kept, "$unsaved$pair\n")?

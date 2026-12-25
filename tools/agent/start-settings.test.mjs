@@ -66,6 +66,16 @@ test("auth.encrypt seals the file store under a key of the keyring", async (t) =
   assert.match(readFileSync(ring, "utf8"), /^[0-9a-f]{64}$/);
   const used = await run(l.env, ["token", "far"]);
   assert.equal(used.out, "sk-very-secret\n", used.err);
+  // `auth key` shows the master key, and another one seals everything again.
+  const shown = await run(l.env, ["auth", "key"]);
+  assert.equal(shown.out, `${readFileSync(ring, "utf8")}\n`, shown.err);
+  const next = "ab".repeat(32);
+  const set = await run(l.env, ["auth", "key", "-"], next);
+  assert.match(set.out, /1 stored keys were sealed again/, set.err);
+  assert.equal(readFileSync(ring, "utf8"), next);
+  assert.equal((await run(l.env, ["token", "far"])).out, "sk-very-secret\n");
+  assert.notEqual((await run(l.env, ["auth", "key", "short"])).code, 0);
+  assert.equal(readFileSync(ring, "utf8"), next);
   l.env.OMP_AUTH_ENCRYPT = "0";
   await run(l.env, ["auth", "import", "-"], JSON.stringify(keys));
   assert.match(store()[0], /very-secret/);

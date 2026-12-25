@@ -4,7 +4,7 @@ namespace agent
 // extensions register, and the offer made for a large paste.
 
 /// omp's shapes, drawn as its screen shows them.
-priv const SHAPES: [str; 8] = ["box", "band", "claude", "pi", "borderless", "rule", "field", "rail"]
+pub const SHAPES: [str; 8] = ["box", "band", "claude", "pi", "borderless", "rule", "field", "rail"]
 
 /// The rows as they are to be drawn, and whether the status line is in them.
 pub struct Framed { pub rows: Rows, pub holds_status: bool }
