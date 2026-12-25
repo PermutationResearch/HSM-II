@@ -67,7 +67,7 @@ the cost.
 | Right, End              | Takes the dim text behind the cursor: the rest of what you sent before                                                      |
 | Ctrl-O, Alt-/           | The last tool's full answer; the whole talk, to scroll and search in                                                        |
 | Alt-G, Alt-A, Alt-S     | Lists to act on: files the chat keeps (`/local`), helpers at work, settings. `/hotkeys` shows all keys                      |
-| Alt-I, Alt-S            | Send the message a `/btw` answer drafted (`btw.inject`); in fullscreen, Alt-S folds that answer                             |
+| Alt-I, Alt-S            | Send the message a `/btw` answer drafted (`btw.inject`); fold the latest `/btw` answer to a line, and back                  |
 | Alt-Up                  | Take back the last follow-up that waits for the answer to end                                                               |
 | Alt-E                   | In `/resume`, show the chats forked from this one                                                                           |
 | Ctrl-V, Ctrl-G          | The picture on the clipboard; the question in your editor                                                                   |
@@ -156,8 +156,8 @@ line and `j` on the last go through the prompts sent before, and `/` searches
 them. As in omp there are no marks, macros or Ex commands. The mode stands in
 the status line (`tui.vimModeDisplay`: `text`, `icon` or `none`) and the cursor
 is a bar while typing and a block otherwise. `tui.vimStartMode: normal` starts the
-prompt, and the text box of a question, in Normal mode; a list of choices takes
-keys as always. With `showHardwareCursor: false` the terminal's own cursor is
+prompt, and the text box of a question, in Normal mode; where a question lists
+choices, typing starts at once, so that a number answers it. With `showHardwareCursor: false` the terminal's own cursor is
 hidden while you type and the letter under it is inverted instead.
 
 ### Talking to the model and going on
@@ -191,7 +191,8 @@ Parts of `config.json`, with what is done when they are unset.
   `goal.continuation_modes` (`interactive`, `rpc`). `/goal show`, `pause`,
   `resume`, `budget N|off` and `drop` manage a goal; a spent budget of tokens
   stops it going on. A module's `ctx.sessionModes` can do the same, and begin a
-  loop without a question, which then repeats the next one typed.
+  loop without a question, which then repeats the next one typed; its
+  `condition` is `{command, until}`, as omp's.
 - `retry.fallback_chains` keys are a model, `provider/model`, a role name of
   `models`, `provider/*` or `default`.
 - `features.unexpected_stop_detection`: `on` goes on after an empty answer;
@@ -1912,10 +1913,17 @@ with the chat of this folder that was cut off in the middle of an answer.
 a cheaper one.
 
 - In `/tree`, Shift-Enter takes a summary along without asking, and Left and
-  Right page any list.
-- `tui.resizeScrollback: rebuild` prints the questions, calls and answers again
-  when the terminal's width changes, and `display.collapseCompacted` clears what
-  a summary stands for. A terminal cannot clear from a line that has scrolled
+  Right page any list. Its `branches` filter is a lane graph: a row where the
+  branches part and one where each ends.
+- `local://NAME` is a folder of the chat's own, for `read`, `write` and
+  `/local`; large pastes and long outputs are listed there too.
+- With `tui.screen: fullscreen` and `tui.mouse`, a click on a row of
+  `display.pinnedAgents` opens that helper, and one on the row below them shows
+  all or few.
+- `tui.resizeScrollback: rebuild` draws the questions, calls with their results
+  and answers again when the terminal's width changes, and
+  `display.collapseCompacted` clears what a summary stands for. A module's
+  `refreshTranscript` draws them again when a block changed. A terminal cannot clear from a line that has scrolled
   away, so both also clear what stood in it before the chat; both are off unless
   set (on under `defaults.set: omp`).
 - `branch_summary.enabled` false stops `/tree` asking what to take along;

@@ -64,6 +64,8 @@ pub struct View {
     priv calls: u64 = 0
     /// Why the last answer broke off.
     pub trouble: str = ""
+    /// A file that gets what would be written to the terminal (`render`).
+    pub into: str = ""
     /// The person's colours.
     pub theme: Vec<(str, str)> = []
     /// What the tools answered in full, the newest last.
@@ -134,8 +136,17 @@ pub fn View.say(v: View, text: str) needs { std.sys.Stdio, std.sys.Fs } fails { 
     // The working line is written over, and is no part of the talk.
     if !text.starts_with("\r") { v.note_down(themed) }
     if v.full.holds() { return }
+    if !v.into.is_empty() { into_file(v.into, themed)?; return }
     let out = if v.screen { std.text.replace(themed, "\n", "\r\n") } else { bare(text) }
     try { std.sys.Stdio.write_out(out)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write to the terminal: ${kind.message()}" } }
+}
+
+priv fn into_file(path: str, text: str) needs { std.sys.Fs } fails { Failed } {
+    try {
+        let fd = std.sys.Fs.open(path, .Append)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, text)?
+    } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $path: ${kind.message()}" } }
 }
 
 /// Without the colours.
@@ -284,6 +295,9 @@ pub fn View.think(mut v: View, piece: str) needs { std.sys.Stdio, std.sys.Fs, st
     if v.thought.len() > 2_000 { v.thought = last_columns(v.thought, 500) }
 }
 
+/// The answer to come is laid out for `cols` columns, not the terminal's.
+pub fn View.narrowed(mut v: View, cols: u64) { v.paint = Paint { look: v.look.clone(), cols } }
+
 pub fn View.speak(mut v: View, text: str) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } fails { Failed } {
     if !text.is_empty() { v.counted_piece() }
     if !text.is_empty() { v.tells(Fed { kind: "text", text: text.clone() }) }
@@ -353,7 +367,7 @@ priv struct Reaction { emoji: str = "" }
 
 /// The part of a call a person wants to see.
 @derive(std.Json)
-struct Seen { command: str = "", path: str = "", query: str = "", pattern: str = "", summary: str = "", old: str = "", new: str = "", content: str = "" }
+priv struct Seen { command: str = "", path: str = "", query: str = "", pattern: str = "", summary: str = "", old: str = "", new: str = "", content: str = "" }
 
 pub fn View.call(mut v: View, name: str, input: str) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } fails { Failed } {
     v.tells(Fed { kind: "tool", text: input.clone(), tool: name.clone() })

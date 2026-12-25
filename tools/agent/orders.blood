@@ -199,7 +199,7 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
             }
             v.say("${DIM}forgotten$OFF\n")?
         },
-        "/compact" => { t.compact(rest, mut v)?; t.collapse_shown(v)? },
+        "/compact" => { t.compact(rest, mut v)?; t.collapse_shown(mut v)? },
         "/handoff" | "/move" => {
             let dir: str = ""
             if word == "/move" {
@@ -339,6 +339,8 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
             t.turn(steer, mut v)?
         },
         "/local" => t.local_files(v)?,
+        "/redraw" => t.redraw(mut v)?,
+        "/pinned" => t.pinned_clicked(rest, v)?,
         "/retry" => {
             let all = exchanges(t.name)
             if all.is_empty() { fail Failed { why: "nothing was asked yet" } }
@@ -703,9 +705,14 @@ priv fn Talk.asked_beside(mut t: Talk, question: str, mut v: View) needs { Machi
     let said: str = if t.kept.engine is .Local { t.mind.aside_answer(t.messages, "A question beside the work, answer it from what you know, briefly: $question$may", mut v)? } else { let quiet = v.hushed(); t.side_turn("A question beside the work, answer it briefly: $question$may", mut quiet)? }
     let (shown, steer) = steer_of(said)
     v.note_down("${BTW_FOLDED}${DIM}/btw ${plain(clip(question, 60))}: folded$OFF\n$MARK_END$BTW_WHOLE")
-    v.speak(shown)?
-    v.rest()?
-    v.note_down(MARK_END)
-    t.steer = steer
-    if !t.steer.is_empty() { v.say("${DIM}Alt-I sends to the chat: ${plain(clip(t.steer, 200))}$OFF\n")? }
+    t.steer = steer.clone()
+    let hint: str = if steer.is_empty() { "" } else { "${DIM}Alt-I sends to the chat: ${plain(clip(steer, 200))}$OFF\n" }
+    if v.screen && v.log.is_empty() && v.wire is .None {
+        v.keep_side(question, shown, hint)?
+    } else {
+        v.speak(shown)?
+        v.rest()?
+        v.note_down(MARK_END)
+        v.say(hint)?
+    }
 }

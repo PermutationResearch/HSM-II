@@ -57,3 +57,43 @@ test("with the setting off no presenter is asked", async (t) => {
   assert.match(out, /secret\.txt/);
   assert.doesNotMatch(out, /ran a command/);
 });
+
+test("a presenter is asked about ! runs, and refreshTranscript draws the talk again", async (t) => {
+  const l = await lab(t, [
+    { calls: [["bash", { command: "echo from-the-call" }]] },
+    { say: "done" },
+  ]);
+  mkdirSync(join(l.root, "config", "extensions"), { recursive: true });
+  writeFileSync(
+    join(l.root, "config", "config.json"),
+    JSON.stringify({ extensionRenderers: { transcriptPresenters: true } }),
+  );
+  writeFileSync(
+    join(l.root, "config", "extensions", "fold.ts"),
+    `export default (pi) => {
+  let folded = false, id = "";
+  pi.registerTranscriptPresenter((block) => {
+    if (block.type === "message") return { compact: { label: "by hand: " + block.message.command, rows: [] } };
+    if (block.type !== "toolCall") return undefined;
+    id = block.id;
+    return folded ? "hidden" : undefined;
+  });
+  pi.registerCommand("fold", { handler: async (args, ctx) => { folded = true; ctx.ui.refreshTranscript([id]); } });
+};\n`,
+  );
+  const r = await l.type(
+    [
+      [PROMPT, "!echo mine\r"],
+      ["by hand: echo mine", "go\r"],
+      ["done", "/fold\r", 1],
+      ["", "\x04", 2],
+    ],
+    "--yolo",
+  );
+  assert.equal(r.code, 0, r.err + r.out);
+  const before = r.out.slice(0, r.out.indexOf("\x1b[3J"));
+  const after = r.out.slice(r.out.indexOf("\x1b[3J"));
+  assert.match(before, /echo from-the-call/);
+  assert.match(after, /go[^]*done/);
+  assert.doesNotMatch(after, /echo from-the-call/);
+});

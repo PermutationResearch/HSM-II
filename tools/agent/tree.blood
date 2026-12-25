@@ -119,6 +119,42 @@ priv fn grow(all: [Twig], which: u64, deep: u64, now: [Exchange], mut out: Vec<L
     }
 }
 
+/// The `branches` filter, a lane graph: a row for each split, after the prompt
+/// above it, and one for each branch end, by the prompt it went on with and
+/// where it ended. Each row with the place it goes to, as a number in `all`.
+priv fn lanes_of(here: str, all: [Leaf]) -> Vec<(u64, str)> needs { Machine } {
+    let out: Vec<(u64, str)> = []
+    lane(twigs(here), 0, 0, all, mut out)
+    out
+}
+
+priv fn lane(all: [Twig], which: u64, deep: u64, leaves: [Leaf], mut out: Vec<(u64, str)>) {
+    let t = all[which].clone()
+    let bars = std.text.repeat("│ ", deep)
+    for n in t.from..t.all.len() + 1 {
+        let children: Vec<u64> = [ k for k in 0..all.len() if k != which && all[k].mother == t.name && all[k].from == n ]
+        if children.is_empty() || deep >= 40 { continue }
+        // Where the branches part: the answer above it, or the first question.
+        if place_of(leaves, t.name, n, false) is .Some(k) { out.push((k, "${here_mark(leaves[k])} $bars├─┬ split after: ${one_line(t.all[n - 1].asked, 100)}")) }
+        for child in children { lane(all, child, deep + 1, leaves, mut out) }
+    }
+    if t.from >= t.all.len() { return }
+    if place_of(leaves, t.name, t.all.len(), false) is .Some(k) {
+        let label: str = if leaves[k].label.is_empty() { "" } else { "[${leaves[k].label}] " }
+        out.push((k, "${here_mark(leaves[k])} $bars└─● $label${one_line(t.all[t.from].asked, 80)} … agent: ${one_line(t.all[t.all.len() - 1].said, 80)}"))
+    }
+}
+
+/// Where a chat's answer `n` stands in the list; a place shared with the mother
+/// is hers.
+priv fn place_of(leaves: [Leaf], chat: str, n: u64, yours: bool) -> Option<u64> {
+    for k in 0..leaves.len() { if leaves[k].n == n && leaves[k].yours == yours && leaves[k].chat == chat { return .Some(k) } }
+    for k in 0..leaves.len() { if leaves[k].n == n && leaves[k].yours == yours && leaves[k].here { return .Some(k) } }
+    .None
+}
+
+priv fn here_mark(l: Leaf) -> str { if l.here { "•" } else { " " } }
+
 priv fn leaf_line(l: Leaf) -> str {
     "${if l.here { "•" } else { " " }} ${std.text.repeat("  ", l.deep)}${if l.label.is_empty() { "" } else { "[${l.label}] " }}${if l.title.is_empty() { "" } else { "(${l.title}) " }}${if l.yours { "you" } else { "agent" }}: ${one_line(l.text, 200)}"
 }
@@ -190,10 +226,14 @@ pub fn Talk.tree(mut t: Talk, rest: str, mut v: View) -> Way needs { Machine, st
                 return Way {}
             }
             if first { for k in 0..all.len() { if all[k].here { picked = k } }; first = false }
+            let rows: Vec<str> = []
+            if only == "branches" {
+                some = []
+                for x in lanes_of(t.name, all) { some.push(x.0); rows.push(x.1.clone()) }
+            } else { for k in some { rows.push(leaf_line(all[k])) } }
             let at: u64 = 0
             for k in 0..some.len() { if some[k] <= picked { at = k } }
-            let rows: Vec<str> = []
-            for k in some { rows.push(leaf_line(all[k])) }
+            for k in 0..some.len() { if some[k] == picked { at = k } }
             if some.is_empty() { rows.push("nothing under this filter") }
             let got = choose_one("Go to · L labels · showing $only ·", rows, TREE_KEYS, at) ?? return Way {}
             if !some.is_empty() { picked = some[got.at] }
@@ -205,6 +245,14 @@ pub fn Talk.tree(mut t: Talk, rest: str, mut v: View) -> Way needs { Machine, st
                 },
                 "@prevBranch" | "@nextBranch" => {
                     let up = got.key == "@prevBranch"
+                    // In the graph, from the end of one branch to the next one's.
+                    if only == "branches" {
+                        for step in 1..rows.len() {
+                            let j = if up { (got.at + rows.len() - step) % rows.len() } else { (got.at + step) % rows.len() }
+                            if rows[j].contains("└─●") { picked = some[j]; break }
+                        }
+                        continue
+                    }
                     for step in 1..all.len() {
                         let k = if up { (picked + all.len() - step) % all.len() } else { (picked + step) % all.len() }
                         if all[k].edge { picked = k; break }

@@ -98,3 +98,23 @@ test("a loop begun without a question repeats the next one typed", async (t) => 
   );
   assert.equal(r.asked.length, 3, r.out);
 });
+
+test("a loop takes a condition in omp's shape, and ends as its command says", async (t) => {
+  const enter = (condition) =>
+    `/mode ${JSON.stringify({ mode: "loop", action: "enter", prompt: "again", limit: 3, condition })}\r`;
+  // omp refuses a condition without a command and a boolean `until`.
+  const bad = await modes(t, [{ say: "one" }], [[PROMPT, enter({ command: "true" })]]);
+  assert.match(bad.out, /mode invalid_request/);
+  assert.equal(bad.asked.length, 0, bad.out);
+  // `while` a command that fails: nothing is repeated.
+  const none = await modes(
+    t,
+    [{ say: "one" }],
+    [
+      [PROMPT, enter({ command: "false", until: false })],
+      ["", "hello\r", 1.5],
+    ],
+  );
+  assert.match(none.out, /mode true/);
+  assert.equal(none.asked.length, 1, none.out);
+});

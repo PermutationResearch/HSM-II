@@ -661,3 +661,29 @@ test("task solutionSpace is what a judged effort goes by", async (t) => {
   await l.chat("go\n");
   assert.ok(judged.includes("cause open"), JSON.stringify(judged));
 });
+
+test("on a full screen a click on a pinned helper opens it", async (t) => {
+  const l = await crew(
+    t,
+    async (who, body) => {
+      if (who === "main")
+        return rounds(body)
+          ? "It is under way."
+          : [["crew", { tasks: [{ what: "find the zebra", name: "eye" }], background: true }]];
+      await new Promise((r) => setTimeout(r, 30_000).unref());
+      return "done";
+    },
+    { display: { pinnedAgents: "collapsed" }, tui: { screen: "fullscreen", mouse: true } },
+  );
+  // Of the 24 rows the last is the status, the one above it the helper's.
+  const click = "\x1b[<0;3;23M\x1b[<0;3;23m";
+  const r = await l.screen([
+    ["› ", "go\r"],
+    ["under way", "", 3],
+    ["◆ eye at work", click, 1],
+    ["", "q\x04", 1.5],
+    ["", "\x04", 0.5],
+  ]);
+  // The helper's page, in the pager: its own line, then what it was given.
+  assert.match(r.out, /eye {2}working {2}find the zebra[^]*\(END\)/);
+});

@@ -681,8 +681,15 @@ const composing = (message) => {
 };
 
 const ui = {
-  // What is printed stays in the terminal's scrollback, so nothing is redrawn.
-  refreshTranscript: () => {},
+  // The presenters are asked again; if a block changed, the talk is drawn anew.
+  refreshTranscript: (ids = []) => {
+    let changed = false;
+    for (const id of ids) {
+      const was = shownBlocks.get(id);
+      if (was && JSON.stringify(present(was.block)) !== was.answer) changed = true;
+    }
+    if (changed) act("later", { what: "redraw" });
+  },
   composer,
   setEditorText,
   getEditorText: () => typed().text,
@@ -843,12 +850,19 @@ const sessionModes = {
       ["plan", "vibe", "goal", "loop"].includes(mode) &&
       (action === "enter" || action === (mode === "goal" ? "drop" : "exit") || goalOnly);
     const lacks = action === "enter" && mode === "goal" && !request.objective;
-    if (!known || lacks || request.condition)
+    const condition = request?.condition;
+    if (
+      condition !== undefined &&
+      !(typeof condition?.command === "string" && condition.command && typeof condition.until === "boolean")
+    )
+      return refuse("invalid_request", "Loop condition needs a non-empty `command` and a boolean `until`.");
+    if (!known || lacks)
       return refuse("invalid_request", "not a transition this program can make");
     const now = state();
     if (goalOnly && now.modes.goal === "inactive") return refuse("conflict", "there is no goal");
     const next = action === "pause" ? "paused" : action === "enter" || goalOnly ? "active" : "inactive";
-    const changed = now.modes[mode] !== next || (mode === "goal" && action === "enter");
+    const anew = mode === "goal" || (mode === "loop" && condition !== undefined);
+    const changed = now.modes[mode] !== next || (anew && action === "enter");
     if (changed) {
       now.modes[mode] = next;
       writeFileSync(join(hello.desk, "ext-state.json"), JSON.stringify(now));
@@ -1479,7 +1493,14 @@ const stream = async ({ id, provider, model, context: given }, signal) => {
 // The first presenter that answers for a block says how it is drawn.
 const spanned = (x) =>
   String(Array.isArray(x) ? x.map((s) => s?.text ?? s ?? "").join("") : (x?.text ?? x ?? ""));
+// The blocks asked about, and what was answered, for `refreshTranscript`.
+const shownBlocks = new Map();
 const present = (block) => {
+  const got = presented(block);
+  shownBlocks.set(block.id, { block, answer: JSON.stringify(got) });
+  return got;
+};
+const presented = (block) => {
   for (const entry of presenters) {
     try {
       const got = entry.present(block);
