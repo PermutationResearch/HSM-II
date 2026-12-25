@@ -1,0 +1,31 @@
+/// A program's screen and scrollback on disk, so that they come back when its
+/// keeper is gone, as after a restart of the computer. The folder is its owner's
+/// alone. A program that ends well, or is ended, takes them with it.
+namespace keep
+
+/// How long output must rest, and at most be waited for, before it is written.
+priv const REST_MS: i32 = 1_000i32
+priv const MOST_UNWRITTEN_NS: i64 = 15_000_000_000i64
+
+priv fn lines_file(name: str) -> str needs { std.sys.Env } { std.path.join(home(), "$name.lines") }
+
+priv fn write_lines(name: str, mut screen: vt.Terminal, pictures: Pictures) needs { std.sys.Env, std.sys.Fs } {
+    let other: bool = screen.modes.screen is .Alternate
+    screen.modes.screen = .Primary
+    let text: str = std.text.concat(vt.format_terminal_vt(screen, LINES_KEPT), redrawn(pictures, screen))
+    screen.modes.screen = if other { .Alternate } else { .Primary }
+    let _ = try std.sys.Fs.write_atomic(lines_file(name), std.bytes.of_str(text))
+}
+
+/// Puts what the last keeper of this name wrote back, with a line that says so
+/// under it. Says whether there was anything.
+priv fn read_lines(name: str, mut screen: vt.Terminal, mut pictures: Pictures) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let text: str = std.sys.Fs.read_text(lines_file(name)) ?? return false
+    screen.feed(drawn(mut pictures, std.bytes.of_str(text)).view_of())
+    screen.feed(std.bytes.of_str("\u{1b}[0m\r\n\u{1b}[2m── from before the restart ──\u{1b}[0m\r\n"))
+    true
+}
+
+priv fn drop_lines(name: str) needs { std.sys.Env, std.sys.Fs } {
+    let _ = try std.sys.Fs.remove(lines_file(name))
+}

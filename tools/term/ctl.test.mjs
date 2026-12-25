@@ -213,6 +213,42 @@ test(
   },
 );
 
+test("after the keepers are killed the panes show their old lines", { skip }, async (t) => {
+  const m = machine(t);
+  await m.start();
+  await run(m, "1.1", "echo kept-$((40 + 2))", "kept-42");
+  const name = m.pane("1.1").kept;
+  const lines = path.join(m.env.HSM_KEEP_DIR, `${name}.lines`);
+  await until(() => existsSync(lines) && readFileSync(lines, "utf8").includes("kept-42"), "a copy");
+  await m.stop();
+  // As a restart of the computer does: nothing gets to tidy up.
+  const pids = execFileSync("lsof", ["-t", path.join(m.env.HSM_KEEP_DIR, `${name}.sock`)], {
+    encoding: "utf8",
+  });
+  for (const pid of pids.split("\n").filter(Boolean)) process.kill(Number(pid), "SIGKILL");
+  await m.start();
+  const [pane] = m.panes();
+  assert.equal(pane.kept, name);
+  await until(
+    () => /kept-42[^]*from before the restart/.test(m.ok("text", `${pane.window}.${pane.pane}`)),
+    "the old lines",
+  );
+});
+
+test("a picture that iTerm2's imgcat prints is shown", { skip }, async (t) => {
+  const m = machine(t);
+  await m.start();
+  const png =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgGAWjYBQAAAQAAAGbcwxZAAAAAElFTkSuQmCC";
+  await run(
+    m,
+    "1.1",
+    `printf '\\033]1337;File=inline=1;width=2:%s\\007\\nshown\\n' ${png}`,
+    "shown",
+  );
+  await until(() => m.ok("images", "1.1") === "1 1", "the picture");
+});
+
 test("a closed tab is reopened as it was laid out", { skip }, async (t) => {
   const m = machine(t);
   await m.start();
@@ -2121,7 +2157,12 @@ test(
     // What an input method commits.
     await run(m, "1.1", "cat", "cat");
     m.ok("focus", "1.1");
+    // The preview while composing: drawn at the cursor, not sent to the program.
+    m.ok("compose", "かん");
+    assert.equal(m.ok("composing", "1.1"), "かん");
+    assert.doesNotMatch(m.ok("text", "1.1"), /かん/);
     m.ok("write", "né 漢字");
+    assert.equal(m.ok("composing", "1.1"), "");
     await shows(m, "1.1", "né 漢字");
   },
 );
@@ -2174,44 +2215,40 @@ function picture(m, name = "window.png") {
   };
 }
 
-test(
-  "headers, dimming and the agent's bar are drawn in the window's picture",
-  drawn,
-  async (t) => {
-    const m = machine(t);
-    await m.start();
-    m.ok("split", "right");
-    await shows(m, "1.2", "$");
-    const [x, y, w, h] = m.ok("bounds").split(/\s+/).map(Number);
-    // Above the first line of text, by the right edge of the left pane.
-    const corner = () => [x + w / 2 - 20, y + 6];
-    const before = picture(m);
-    const plain = before.at(...corner());
-    m.ok("set", "pane_headers", "true");
-    await sleep(500);
-    assert.notDeepEqual(picture(m).at(...corner()), plain, "a header has its own ground");
-    m.ok("set", "pane_headers", "false");
-    // The pane without the keyboard is dimmed: its empty ground differs, or its text does.
-    const foot = y + h - 40;
-    const split = x + w / 2;
-    await run(m, "1.1", "printf '\\033[41m%60s\\033[0m\\n' ''", "$");
-    await run(m, "1.2", "printf '\\033[41m%60s\\033[0m\\n' ''", "$");
-    const red = (shot, from) => {
-      for (let py = y; py < foot; py++) {
-        const [r, g, b] = shot.at(from + 12, py);
-        if (r > 80 && r > 2 * g && r > 2 * b) return r;
-      }
-      return 0;
-    };
-    m.ok("focus", "1.1");
-    await sleep(300);
-    const shot = picture(m);
-    assert.ok(
-      red(shot, x) > red(shot, split) && red(shot, split) > 0,
-      `${red(shot, x)} over ${red(shot, split)}`,
-    );
-  },
-);
+test("headers, dimming and the agent's bar are drawn in the window's picture", drawn, async (t) => {
+  const m = machine(t);
+  await m.start();
+  m.ok("split", "right");
+  await shows(m, "1.2", "$");
+  const [x, y, w, h] = m.ok("bounds").split(/\s+/).map(Number);
+  // Above the first line of text, by the right edge of the left pane.
+  const corner = () => [x + w / 2 - 20, y + 6];
+  const before = picture(m);
+  const plain = before.at(...corner());
+  m.ok("set", "pane_headers", "true");
+  await sleep(500);
+  assert.notDeepEqual(picture(m).at(...corner()), plain, "a header has its own ground");
+  m.ok("set", "pane_headers", "false");
+  // The pane without the keyboard is dimmed: its empty ground differs, or its text does.
+  const foot = y + h - 40;
+  const split = x + w / 2;
+  await run(m, "1.1", "printf '\\033[41m%60s\\033[0m\\n' ''", "$");
+  await run(m, "1.2", "printf '\\033[41m%60s\\033[0m\\n' ''", "$");
+  const red = (shot, from) => {
+    for (let py = y; py < foot; py++) {
+      const [r, g, b] = shot.at(from + 12, py);
+      if (r > 80 && r > 2 * g && r > 2 * b) return r;
+    }
+    return 0;
+  };
+  m.ok("focus", "1.1");
+  await sleep(300);
+  const shot = picture(m);
+  assert.ok(
+    red(shot, x) > red(shot, split) && red(shot, split) > 0,
+    `${red(shot, x)} over ${red(shot, split)}`,
+  );
+});
 
 /** A plugin put in place as `install` leaves it. */
 function installed(m, name, manifest, files = {}) {
@@ -2300,6 +2337,21 @@ test("follows the agent's theme, and keeps a log", { skip }, async (t) => {
     readFileSync(path.join(m.root, "state/bterm.log"), "utf8"),
     /^\d+ Nothing recorded$/m,
   );
+});
+
+test("a fault report takes a picture of the window after a yes", drawn, async (t) => {
+  const m = machine(t);
+  await m.start();
+  await shows(m, "1.1", "$");
+  const report = (answer) => {
+    const said = atTerminal(m, ["report", "it", "froze"], answer).stdout;
+    return path.dirname(said.match(/\S+report\.md/)[0]);
+  };
+  const without = report("no");
+  assert.ok(!existsSync(path.join(without, "window.png")));
+  await sleep(1100);
+  const attached = report("yes");
+  assert.equal(readFileSync(path.join(attached, "window.png")).subarray(1, 4).toString(), "PNG");
 });
 
 test("a background that shows through is drawn so", drawn, async (t) => {
@@ -2603,5 +2655,4 @@ test("each command in view is a block with its end and its time", { skip }, asyn
     }, said);
   await clicked(20, "Output copied");
   await clicked(41, "Command copied");
-
 });

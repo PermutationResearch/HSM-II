@@ -5,9 +5,9 @@ namespace bterm
 priv struct BtCommand {
     input: vt.AbsPoint,
     /// Stays the same while rows above are dropped.
-    id: vt.RowId,
+    id: vt.RowId = vt.RowId.new(0u64),
     /// The first row of its prompt.
-    prompt: u64,
+    prompt: u64 = 0u64,
     /// Where its output begins; none while it is still being typed.
     from: Option<vt.AbsPoint> = .None,
     /// Where its output ends; none while it runs.

@@ -80,6 +80,8 @@ priv const BT_CTL_HELP: str = "Tells the running Blood Terminal what to do.
   bterm ctl send-pane PANE session NAME|window N  a pane to another session or window
   bterm ctl drag X1 Y1 X2 Y2 [HELD]              the mouse drawn across the window
   bterm ctl write TEXT                           typed into the window itself
+  bterm ctl compose TEXT                         what an input method holds, not yet committed
+  bterm ctl composing [PANE]                     the preview drawn at the cursor
   bterm ctl toast                                what the window says at the moment
   bterm ctl theme list | set NAME | colors       the colours
   bterm ctl theme import FILE|URL [--name NAME]  a Ghostty or Alacritty scheme
@@ -376,12 +378,16 @@ priv fn bt_ctl_run(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64) -
             if !bt_type_into(mut app, at, pane, "${words[words.len() - 1u64]}\r", mux) { return bt_refuse("its program has ended") }
             bt_done("${app.wins[at].model.win_id}.${ly_pane_raw(pane)}\n")
         },
-        "text" | "view" | "command" | "output" | "images" | "bar" | "blocks" => {
+        "text" | "view" | "command" | "output" | "images" | "bar" | "blocks" | "composing" => {
             let found: Option<(u64, PaneId)> = if first.is_empty() { match ly_active_pane(app.wins[wi].model.ws) { .Some(p) => .Some((wi, p)), .None => .None } } else { bt_pane_numbered(app.wins.view_of(), first) }
             let (at, pane) = found ?? return bt_refuse("there is no pane $first")
             let pi: u64 = bt_find_pane_idx(app.wins[at].model.panes.view_of(), pane) ?? return bt_refuse("there is no pane $first")
             if verb == "bar" { return bt_done(bt_bar_told(app.wins[at].model, LyPaneRect { pane, rect: bt_pane_rect_for(app.wins[at].model, pane) })) }
             if app.wins[at].model.panes[pi].state.has_pending_snapshot() { app.wins[at].model.panes[pi].state.flush_snapshot() }
+            // The preview the pane draws at its cursor while something is composed.
+            if verb == "composing" {
+                return bt_done(if app.wins[at].model.panes[pi].state.ime is .Preedit { text, .. } { "$text\n" } else { "" })
+            }
             // How many pictures the pane holds, and how many places show one.
             if verb == "images" { return bt_done("${app.wins[at].model.panes[pi].state.term.kitty_image_count()} ${app.wins[at].model.panes[pi].state.term.kitty_placement_count()}\n") }
             // `--shown` is what is on the screen, which may be scrolled back.
@@ -649,6 +655,12 @@ priv fn bt_ctl_run(mut app: BtApp, asked: BtAsk, mux: view BtMux, now_ns: u64) -
         // Text as typed into the window, say into the command list.
         "write" => {
             let ev: ui.engine.HostEvent = ui.engine.HostEvent { kind: ui.engine.EV_COMMIT, mods: 0u32, a: 0i32, b: 0i32, t_ns: now_ns }
+            let _ = bt_handle_host_event(mut app, win_id, ev, first, mux, now_ns)
+            bt_done("")
+        },
+        // What an input method holds and has not committed yet.
+        "compose" => {
+            let ev: ui.engine.HostEvent = ui.engine.HostEvent { kind: ui.engine.EV_PREEDIT, mods: 1u32, a: 0i32, b: first.len().to_i32(), t_ns: now_ns }
             let _ = bt_handle_host_event(mut app, win_id, ev, first, mux, now_ns)
             bt_done("")
         },
