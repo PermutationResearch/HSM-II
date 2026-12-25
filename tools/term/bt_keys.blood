@@ -87,6 +87,49 @@ priv fn bt_sequence_step(all: [BtSequence], pending: [BtChord], chord: BtChord) 
     if more { .More } else { .Nothing }
 }
 
+/// Tern's shortcuts, as its settings guide and pages list them: the chord on a
+/// Mac, the chord elsewhere, the action. They are what a new user gets.
+priv const BT_TERN_KEYS: [(str, str, str); 65] = [
+    ("cmd+k", "ctrl+shift+p", "toggle_command_palette"), ("cmd+shift+p", "ctrl+shift+f1", "toggle_command_palette"),
+    ("cmd+shift+k", "ctrl+shift+k", "clear_screen"), ("cmd+,", "ctrl+,", "open_settings"),
+    ("cmd+n", "ctrl+shift+n", "new_window"), ("cmd+shift+i", "ctrl+shift+i", "notification_center"),
+    ("ctrl+cmd+e", "ctrl+shift+e", "show_files"), ("cmd+shift+e", "ctrl+0", "show_files"),
+    ("cmd+shift+s", "ctrl+shift+\\", "toggle_tab_orientation"), ("cmd+b", "ctrl+alt+shift+\\", "toggle_sidebar"),
+    ("ctrl+alt+up", "ctrl+alt+up", "mission_control"), ("cmd+q", "alt+f4", "quit"),
+    ("cmd+t", "ctrl+shift+t", "new_tab"), ("cmd+shift+t", "ctrl+shift+`", "new_block"),
+    ("cmd+shift+a", "ctrl+shift+a", "agent_chat"), ("cmd+shift+b", "ctrl+shift+b", "browser_block"),
+    ("opt+cmd+g", "ctrl+alt+shift+g", "show_changes"), ("opt+cmd+e", "ctrl+alt+shift+e", "canvas_block"),
+    ("cmd+d", "ctrl+shift+enter", "new_split:right"), ("cmd+shift+d", "ctrl+shift+o", "new_split:down"),
+    ("cmd+w", "ctrl+shift+w", "close_surface"), ("opt+cmd+w", "ctrl+shift+q", "close_tab"),
+    ("opt+shift+cmd+t", "ctrl+alt+shift+u", "reopen_closed"), ("cmd+shift+enter", "ctrl+shift+r", "toggle_split_zoom"),
+    ("ctrl+cmd+b", "ctrl+alt+shift+b", "type_together"), ("cmd+shift+]", "ctrl+shift+right", "next_tab"),
+    ("cmd+shift+[", "ctrl+shift+left", "previous_tab"), ("ctrl+shift+tab", "ctrl+shift+tab", "previous_used_tab"),
+    ("cmd+1", "ctrl+shift+1", "goto_tab:1"), ("cmd+2", "ctrl+shift+2", "goto_tab:2"), ("cmd+3", "ctrl+shift+3", "goto_tab:3"),
+    ("cmd+4", "ctrl+shift+4", "goto_tab:4"), ("cmd+5", "ctrl+shift+5", "goto_tab:5"), ("cmd+6", "ctrl+shift+6", "goto_tab:6"),
+    ("cmd+7", "ctrl+shift+7", "goto_tab:7"), ("cmd+8", "ctrl+shift+8", "goto_tab:8"), ("cmd+9", "ctrl+shift+9", "goto_tab:9"),
+    ("cmd+]", "ctrl+shift+]", "goto_split:next"), ("cmd+[", "ctrl+shift+[", "goto_split:previous"),
+    ("cmd+shift+n", "ctrl+shift+f9", "new_session"), ("cmd+shift+r", "ctrl+alt+shift+t", "rename_tab"),
+    ("opt+cmd+p", "ctrl+shift+/", "insert_path"), ("cmd+p", "ctrl+f12", "open_file"),
+    ("opt+cmd+l", "ctrl+alt+shift+l", "send_to_agent"),
+    ("cmd+c", "ctrl+shift+c", "copy_to_clipboard"), ("cmd+v", "ctrl+shift+v", "paste_from_clipboard"),
+    ("cmd+f", "ctrl+shift+f", "start_search"), ("cmd+up", "ctrl+shift+z", "jump_to_prompt:-1"),
+    ("cmd+down", "ctrl+shift+x", "jump_to_prompt:1"), ("cmd+pageup", "ctrl+shift+pageup", "scroll_page_up"),
+    ("cmd+pagedown", "ctrl+shift+pagedown", "scroll_page_down"), ("cmd+home", "ctrl+shift+home", "scroll_to_top"),
+    ("cmd+end", "ctrl+shift+end", "scroll_to_bottom"), ("ctrl+cmd+=", "alt+shift+=", "equalize_splits"),
+    ("ctrl+shift+down", "ctrl+shift+down", "park_pane"), ("ctrl+shift+up", "ctrl+shift+up", "unpark_pane"),
+    ("ctrl+cmd+p", "ctrl+alt+shift+p", "pip_pane"), ("cmd+shift+u", "ctrl+shift+u", "next_waiting"),
+    ("cmd+=", "ctrl+shift+=", "increase_font_size"), ("cmd+-", "ctrl+shift+-", "decrease_font_size"),
+    ("cmd+0", "ctrl+shift+backspace", "reset_font_size"),
+    ("opt+cmd+left", "ctrl+alt+shift+left", "goto_split:left"), ("opt+cmd+right", "ctrl+alt+shift+right", "goto_split:right"),
+    ("opt+cmd+up", "ctrl+alt+shift+up", "goto_split:up"), ("opt+cmd+down", "ctrl+alt+shift+down", "goto_split:down"),
+]
+
+/// The preset in force. Someone who named none and has no keys of their own gets
+/// Tern's; keys of one's own stay on the ones they were made over.
+priv fn bt_preset_of(cfg: BtConfig) -> str {
+    if cfg.key_preset.is_empty() && cfg.keys.is_empty() { "tern" } else { cfg.key_preset.clone() }
+}
+
 /// The bindings that stand for another terminal's keys; the settings file's own
 /// come after them and win.
 priv fn bt_preset_keys(name: str) -> Vec<BtKeybind> {
@@ -125,10 +168,31 @@ priv fn bt_preset_keys(name: str) -> Vec<BtKeybind> {
     out
 }
 
+/// Tern's shortcuts in place of ours: an action Tern has a key for loses the
+/// ones it had.
+priv fn bt_tern_keymap(platform: ui.terminal.HostPlatform) -> BtKeymap {
+    let tern: Vec<BtKeybind> = Vec.new<BtKeybind>()
+    for (mac, other, action) in BT_TERN_KEYS {
+        tern.push(BtKeybind { chord: (if platform is ui.terminal.HostPlatform.MacOs { mac } else { other }).clone(), action: action.clone() })
+    }
+    let km: BtKeymap = km_default(platform)
+    let texts: Vec<str> = Vec.new<str>()
+    let actions: Vec<BtAction> = Vec.new<BtAction>()
+    for k in tern { if km_parse_action(k.action, mut texts) is .Some(a) { actions.push(a) } }
+    let kept: Vec<BtBinding> = Vec.new<BtBinding>()
+    for b in km.bindings { if !actions.contains(b.action) { kept.push(b.clone()) } }
+    km.bindings = move kept
+    km_apply(mut km, platform, tern.view_of())
+    km
+}
+
 priv fn bt_keymap_for(platform: ui.terminal.HostPlatform, cfg: BtConfig) -> BtKeymap {
-    let all: Vec<BtKeybind> = bt_preset_keys(cfg.key_preset)
+    let preset: str = bt_preset_of(cfg)
+    let km: BtKeymap = if preset == "tern" { bt_tern_keymap(platform) } else { km_default(platform) }
+    let all: Vec<BtKeybind> = bt_preset_keys(preset)
     for k in cfg.keys { all.push(k.clone()) }
-    km_build(platform, all.view_of())
+    km_apply(mut km, platform, all.view_of())
+    km
 }
 
 /// Takes a key that belongs to a sequence or to a recording. A `true` means that
@@ -217,5 +281,7 @@ priv fn bt_bind(mut app: BtApp, win_id: u64, keys: str, action: str, mux: view B
     let texts: Vec<str> = Vec.new<str>()
     if action != "unbind" && km_parse_action(action, mut texts) is .None { return .Err("$action is not an action") }
     if keys.contains("\"") || keys.contains("\\") { return .Err("that key cannot be written to the file") }
+    // A first key of one's own must not take Tern's keys away.
+    if app.cfg.key_preset.is_empty() && app.cfg.keys.is_empty() { bt_set(mut app, win_id, "key_preset", "tern", true, mux, now_ns)? }
     bt_set(mut app, win_id, "keys.\"$keys\"", action, true, mux, now_ns)
 }

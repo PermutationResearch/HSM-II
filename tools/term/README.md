@@ -72,8 +72,12 @@ It takes `bterm` from a clone of github.com/anomalyco/blood in
   `side_auto_hide = true` leaves a strip that opens while the pointer is on it.
 - `cursor_style = "block"`, `"bar"` or `"underline"` sets the cursor's shape for
   new panes; a program may still change it.
-- `key_preset = "tmux"`, `"kitty"` or `"cmux"` lays that terminal's usual keys
-  over ours. Your own `[keys]` win.
+- The shortcuts are Tern's unless you say otherwise: ⌘K the command list, ⇧⌘K
+  clear, ⌥⌘W close the tab, ⌃⌘B type in all panes, ⌃⌘= even out, and the rest as
+  Tern's settings guide lists them (`BT_TERN_KEYS` in `bt_keys.blood`).
+  `key_preset = "ghostty"` keeps the earlier keys, which also stay for a settings
+  file with `[keys]` of its own and no preset named. `"tmux"`, `"kitty"` and
+  `"cmux"` lay that terminal's usual keys over those. Your own `[keys]` win.
 - A theme of your own is a Ghostty or Alacritty colour file, or a CSS file that
   sets `--tv-bg`, `--tv-fg`, `--tv-cur` and `--ansi0` to `--ansi15` (with
   `@import "name";` of a built-in theme to start from; other CSS has no effect), in the `themes`
@@ -90,11 +94,12 @@ It takes `bterm` from a clone of github.com/anomalyco/blood in
   open, split, focus, name, move and close tabs and panes, open `FILE:LINE` in
   your editor, and answer the pane that needs you. `bterm ctl --help` lists it
   all. The program is in the app at `Contents/MacOS/bterm`.
-- The command list (⌘⇧P, or the magnifying glass) starts with the other tabs,
-  those that need you first, with what their program said. ⌘⇧A goes straight to
+- The command list (⌘K or ⇧⌘P, or the magnifying glass) starts with the other tabs,
+  those that need you first, with what their program said. ⇧⌘U goes straight to
   the next one that waits, stopped or is done.
 - "Rename Tab" and "Type in All Panes" are in that list. With the second, every
-  pane of the tab has the blue edge and gets what you type.
+  terminal in view in the tab has the blue edge and gets what you type: not the
+  panes a zoom hides, not viewers or agent chats. Another tab in front ends it.
 - Helpers such as VoiceOver can press the buttons, which `bterm` ignored.
 - Started from the Finder, it opens in the home folder.
 - The panel reads Company OS every five minutes only while its window has the
@@ -119,9 +124,11 @@ It takes `bterm` from a clone of github.com/anomalyco/blood in
 - "Open File by Name…" and "Task Manager" are `look`; `bterm ctl look …` opens
   any of its pages.
 - Settings: `shell = "/bin/bash"` for new panes (empty: `$SHELL`),
-  `scroll_speed = 1` to `10`, and `file_links = "open"` so a click on a file
-  path opens it in `look` at its line ("reveal", the default, shows it in the
-  Finder).
+  `scroll_speed = 1` to `10`.
+- A click opens a link; `link_click = "cmd"` asks for Cmd (Ctrl elsewhere),
+  which always opens one. Programs that read the mouse get the plain click. A
+  file path opens in `look` at its line; `file_links = "reveal"` shows it in the
+  Finder instead.
 - "Move Pane to Session…" and "Move Pane to Window…" ask for the name or number;
   "Insert Path…" picks a file and types it, quoted, at the prompt.
 - "Waiting Cards", "Mission Control", "Parked Panes" and "Agent Job Cards" are
@@ -154,9 +161,24 @@ It takes `bterm` from a clone of github.com/anomalyco/blood in
   duration) in the `prompt_style` `lean` or `blocks`. A change shows at the next
   prompt of shells that already run.
 - `command_blocks = true` draws a line over each command of a shell that marks
-  them, with how it ended and how long it ran; scrolled into its output, that
-  stays at the top. Click it to copy the output, or `⧉` beside it for the
-  command. `bterm ctl blocks` tells the same.
+  them. Point at a command's block for how it ended and how long it ran;
+  scrolled into its output, that stays at the top. Click it to copy the output,
+  or `⧉` beside it for the command. `bterm ctl blocks` tells the same.
+- Long output folds to its first and last five rows: `Fold` on the badge of a
+  command that printed more than a screen, "Fold or Unfold Long Output" in the
+  command list (`bterm ctl do fold_output`), or by itself when a command ends
+  with more than `fold_output` lines (0, the default, never). A click on
+  "⋯ N lines" opens it, and so does finding something inside it. Copy Command
+  Output and a selection dragged across a fold take the folded rows too. While
+  anything is folded, pictures are not drawn in that pane, and a selected line
+  is not joined to the rows it wraps onto. A resize that wraps the lines anew
+  may open folds.
+- What `du`, `ls -l`, `git status`, `git log --oneline` and `docker ps` printed
+  is drawn as a table or with badges when the command ends; `Raw` and `Lens` on
+  its badge turn it over to the text and back. A command with a pipe or a
+  redirect is left alone. `command_lenses = false` turns all of them off,
+  `lenses_disabled = "du git.log"` some. With shell integration, the two git
+  commands run without a pager (`GIT_PAGER=cat`) so that there is output to draw.
 - "Tidy Tab Title" takes a name from the agent. "New Block…" lists the kinds of
   block; bind `new_block_chooser` to a tab or split key to be asked every time.
 - "Start at Login: On or Off" (`bterm ctl login-item`) writes a LaunchAgent.
@@ -173,6 +195,10 @@ Tabs down the side, control from a phone, and plugins. The browser belongs to
 the window, one each, and not to a tab or split.
 
 ## Changing it
+
+`widget.patch` changes Blood's terminal widget (`pkg/ui/terminal`), which is
+built from the same source commit as the app, under the name `tview`. It applies
+only to the files it was made from, and a test says so.
 
 Edit the sources in the build folder, then remake the patch there with
 `git diff --no-index --no-prefix` against the same files as `git archive` gives

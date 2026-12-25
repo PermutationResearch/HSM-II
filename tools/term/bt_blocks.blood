@@ -155,6 +155,13 @@ priv fn bt_exec_pane_action(mut app: BtApp, win_id: u64, action: BtAction, mux: 
     match action {
         .CopyCommand => bt_copy_of(mut app, win_id, false, now_ns),
         .CopyOutput => bt_copy_of(mut app, win_id, true, now_ns),
+        .FoldOutput => {
+            let .Some(c) = bt_command_in_view(app.wins[wi].model.panes[pi].state.term) else {
+                bt_set_toast(mut app, win_id, "The shell has marked no command here", now_ns)
+                return
+            }
+            if bt_fold_toggle(mut app.wins[wi].model.panes[pi], c) { app.wins[wi].model.dirty = true } else { bt_set_toast(mut app, win_id, "Too little output to fold", now_ns) }
+        },
         .PasteSelection => {
             let .Some(sel) = app.wins[wi].model.panes[pi].state.selection else {
                 bt_set_toast(mut app, win_id, "Nothing is selected", now_ns)

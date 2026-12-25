@@ -27,6 +27,30 @@ test "presses in a row are one shortcut, and `>` alone is still a key" {
     assert bt_sequence_step(km.sequences.view_of(), none.view_of(), c) is .Nothing
 }
 
+test "a new user gets Tern's keys, and keys of one's own stay" {
+    let mac = ui.terminal.HostPlatform.MacOs
+    let other = ui.terminal.HostPlatform.Other
+    let new = bt_keymap_for(mac, BtConfig {})
+    // cmd+k opens the command list and no longer clears; shift+cmd+k does.
+    assert km_match_event(new, bt_press(1u32, 107i32), mac) == .Some(BtAction.OpenPalette)
+    assert km_match_event(new, bt_press(1u32 | 2u32, 107i32), mac) == .Some(BtAction.ClearScrollback)
+    assert km_match_event(new, bt_press(1u32 | 8u32, 98i32), mac) == .Some(BtAction.TypeTogether)
+    let new_pc = bt_keymap_for(other, BtConfig {})
+    assert km_match_event(new_pc, bt_press(1u32 | 2u32, ui.engine.HOST_KEY_ENTER), other) == .Some(BtAction.SplitRight)
+    for kept in [BtConfig { key_preset: "ghostty" }, BtConfig { keys: [BtKeybind { chord: "cmd+y", action: "new_tab" }] }] {
+        assert km_match_event(bt_keymap_for(mac, kept), bt_press(1u32, 107i32), mac) == .Some(BtAction.ClearScrollback)
+    }
+    // Every line of the table is a key and an action.
+    for (on_mac, elsewhere, action) in BT_TERN_KEYS {
+        let texts: Vec<str> = Vec.new<str>()
+        let here: bool = km_parse_chord(on_mac, mac) is .Some(_)
+        let there: bool = km_parse_chord(elsewhere, other) is .Some(_)
+        assert here && there
+        let known: bool = km_parse_action(action, mut texts) is .Some(_)
+        assert known
+    }
+}
+
 test "another terminal's keys stand in for ours, and the file's own win" {
     let mac = ui.terminal.HostPlatform.MacOs
     let kitty = bt_keymap_for(mac, BtConfig { key_preset: "kitty" })

@@ -9,6 +9,7 @@ priv fn bt_write_prompt(cfg: BtConfig) needs { std.sys.Env, std.sys.Fs } {
     let line: str = if !cfg.native_prompt { "" } else { "${cfg.prompt_style} ${cfg.prompt_segments}\n" }
     let made = try std.sys.Fs.make_dir_all(root)
     let _ = try std.sys.Fs.write(std.path.join(root, "prompt"), std.bytes.of_str(line))
+    let _ = try std.sys.Fs.write(std.path.join(root, "lenses"), std.bytes.of_str(if cfg.command_lenses { "on\n" } else { "" }))
 }
 
 // Text from folders and branches never goes into the prompt itself: the prompt
