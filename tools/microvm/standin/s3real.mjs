@@ -118,5 +118,52 @@ await step(
   120_000,
 );
 
+await step(
+  "a mode, an owner and a time are kept with the object, as s3fs keeps them",
+  async () => {
+    const mount = async () => {
+      const made = await api("POST", "/sandboxes", undefined, {
+        templateID: "base",
+        timeout: 120,
+        vmonS3Mounts: [
+          {
+            path: "/mnt/kept",
+            uri: "s3://bucket/kept",
+            endpoint: at,
+            region: "us-east-1",
+            mode: "writeback",
+            credentials: keys,
+          },
+        ],
+      });
+      assert.equal(made.status, 201, made.text);
+      return Sandbox.connect(made.json.sandboxID);
+    };
+    const first = await mount();
+    const sh = async (box, words) =>
+      (await box.commands.run(words, { user: "root", timeoutMs: 60_000 })).stdout;
+    await sh(first, "printf x >/mnt/kept/file && mkdir /mnt/kept/dir");
+    await sh(first, "chmod 600 /mnt/kept/file && chown 1234:4321 /mnt/kept/file");
+    await sh(first, "touch -d @1000000000 /mnt/kept/file && chmod 700 /mnt/kept/dir");
+    // A rename is a copy in the store, which keeps them.
+    await sh(first, "mv /mnt/kept/file /mnt/kept/moved");
+    const stat = "stat -c '%a %u %g %Y' /mnt/kept/moved && stat -c %a /mnt/kept/dir";
+    assert.equal(await sh(first, stat), "600 1234 4321 1000000000\n700\n");
+    await first.kill();
+    // Another machine reads them from the store.
+    const second = await mount();
+    assert.equal(await sh(second, stat), "600 1234 4321 1000000000\n700\n");
+    // Writing makes the time now and leaves the rest.
+    await sh(second, "printf more >>/mnt/kept/moved");
+    const [mode, uid, , when] = (await sh(second, "stat -c '%a %u %g %Y' /mnt/kept/moved")).split(
+      " ",
+    );
+    assert.deepEqual([mode, uid], ["600", "1234"]);
+    assert.ok(Number(when) > 1_700_000_000, when);
+    await second.kill();
+  },
+  120_000,
+);
+
 server?.kill();
 done();

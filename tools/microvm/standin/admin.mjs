@@ -1183,7 +1183,18 @@ await step("lists and single things", async () => {
     events.json.some((e) => e.sandboxId === box.sandboxId),
     events.text,
   );
-  assert.equal((await api("GET", "/nodes/local", admin)).json.nodeID, "local");
+  const node = (await api("GET", "/nodes/local", admin)).json;
+  assert.equal(node.nodeID, "local");
+  const mine = node.sandboxes.find((x) => x.sandboxId === box.sandboxId);
+  assert.deepEqual(Object.keys(mine), [
+    ..."sandboxId teamId templateId buildId state vcpus memoryMb diskMb".split(" "),
+    ..."startedAtMs endAtMs envdVersion".split(" "),
+  ]);
+  assert.ok(mine.state === "running" && mine.endAtMs > mine.startedAtMs, JSON.stringify(mine));
+  assert.match(mine.buildId, /^[0-9a-f-]{36}$/);
+  assert.ok(Array.isArray(node.cachedBuilds), JSON.stringify(node));
+  const listed = (await api("GET", "/nodes", admin)).json[0];
+  assert.deepEqual([listed.sandboxes, listed.cachedBuilds], [undefined, undefined]);
   const cluster = await api("GET", "/admin/cluster", admin);
   assert.equal(cluster.json.members[0].id, "local", cluster.text);
 });
@@ -2806,8 +2817,13 @@ await step("a command left running is gone back to, given input, and left again"
 await step("every file that is built into the program comes out whole", async () => {
   const entry = (which) => execFileSync(process.env.MICROVM_BIN, ["built-in", String(which)]);
   const top = process.env.MICROVM_BIN.replace(/[^/]*$/, "");
-  const files = ["page/page.html", "page/page.js", "page/page.css", "template/interpreter.py"];
-  files.push("template/tls.py", null, "template/uefi.sh");
+  const files = [
+    "page/page.html",
+    "page/page.js",
+    "page/page.css",
+    "template/code-interpreter.Dockerfile",
+  ];
+  files.push("template/tls.py", null, "template/uefi.sh", "template/desktop.Dockerfile");
   for (const [which, file] of files.entries()) {
     const got = entry(which);
     if (file) assert.ok(got.equals(readFileSync(top + file)), `entry ${which} is not ${file}`);

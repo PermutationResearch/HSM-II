@@ -92,7 +92,7 @@ priv struct NodeCreate {
 priv struct NodeResume { endAtMs: i64, init: NodeInit = NodeInit {}, network: Option<NodeNetwork> = .None, coldBoot: bool = false, gpus: u32 = 0u32 }
 
 @derive(std.Json)
-priv struct NodeSandbox {
+priv struct NodeRunning {
     sandboxId: str
     teamId: str
     templateId: str
@@ -256,7 +256,7 @@ priv fn node_answer(s: Server, mut c: Conn, r: Request, route: str, path: Vec<st
     match route {
         "POST sandboxes" => return node_create(s, mut c)?,
         "GET sandboxes" => {
-            let all: Vec<NodeSandbox> = []
+            let all: Vec<NodeRunning> = []
             for team in team_ids() {
                 enter(team)
                 for l in listed() { if l.state != "snapshot" { all.push(node_sandbox(s, l.clone())) } }
@@ -382,14 +382,14 @@ priv fn node_seconds(end_ms: i64) -> u64 needs { std.sys.Clock } {
     std.num.max(end_ms / 1000i64 - now_s() + 60i64, 1i64).to_u64()
 }
 
-priv fn node_sandbox(s: Server, l: Listed) -> NodeSandbox needs { Stay } {
+priv fn node_sandbox(s: Server, l: Listed) -> NodeRunning needs { Stay } {
     let d = detail_of(s, l.clone())
     let life = life_in(std.path.join(machines(), l.name))
     let note = node_note(l.name)
     let team = if note.teamId.is_empty() { current_team() } else { note.teamId.clone() }
     let template = if note.templateId.is_empty() { life.template.clone() } else { note.templateId.clone() }
     let build = if note.buildId.is_empty() { build_of(template) } else { note.buildId.clone() }
-    NodeSandbox {
+    NodeRunning {
         sandboxId: l.name.clone(), teamId: team, templateId: template, buildId: build, state: d.state.clone(),
         vcpus: d.cpuCount, memoryMb: d.memoryMB, diskMb: d.diskSizeMB, startedAtMs: started_ms(life),
         endAtMs: if note.endAtMs > 0i64 { note.endAtMs } else { life.ends * 1000i64 },

@@ -33,6 +33,9 @@ priv const BLOCK: u64 = 4_194_304u64
 @derive(std.Json)
 priv struct Layer {
     files: std.Map<str, str> = std.Map.new()
+    /// Modes, owners and times that the store does not have yet; in an overlay,
+    /// all that were set.
+    attrs: std.Map<str, Attrs> = std.Map.new()
     gone: std.Map<str, bool> = std.Map.new()
     folders: std.Map<str, bool> = std.Map.new()
     next: u64 = 0u64
@@ -51,6 +54,8 @@ priv struct Live {
     listed_in: str = ""
     listed_at: i64 = 0i64
     listed: Vec<StoreItem> = []
+    /// What was read of objects' metadata since then.
+    headed: std.Map<str, Attrs> = std.Map.new()
     /// The last part of an object that was fetched.
     block_of: str = ""
     block_at: u64 = 0u64
@@ -79,6 +84,7 @@ priv fn holds(mut l: Live, folder: str) -> Vec<StoreItem> needs { Stay } fails {
         l.listed = level(l.st, if folder.is_empty() { "" } else { "$folder/" }, l.work)?
         l.listed_in = folder.clone()
         l.listed_at = now
+        l.headed = std.Map.new()
     }
     let out: Vec<StoreItem> = []
     let seen: std.Map<str, bool> = std.Map.new()
@@ -111,6 +117,49 @@ priv fn find_item(mut l: Live, path: str) -> Option<StoreItem> needs { Stay } fa
     .None
 }
 
+priv fn copy_of_attrs(a: Attrs) -> Attrs { Attrs { mode: a.mode, uid: a.uid, gid: a.gid, mtime: a.mtime } }
+
+/// The mode, owner and time of what is at `path`, where they are known. A
+/// read-only mount asks for none, as vibemon's does not.
+priv fn attrs_of(mut l: Live, path: str, folder: bool) -> Attrs needs { Stay } fails { Refused, std.sys.IoError } {
+    if l.layer.attrs.get_cloned(path) is .Some(a) { return copy_of_attrs(a) }
+    if l.mode == "ro" || path.is_empty() { return Attrs {} }
+    let key = if folder { "$path/" } else { path.clone() }
+    if !l.headed.contains(key) { l.headed.insert(key.clone(), head_attrs(l.st, key, l.work)?) }
+    let a = copy_of_attrs(l.headed.get_cloned(key) ?? Attrs {})
+    // What has a copy here has the copy's time, unless one was set.
+    if l.layer.files.contains(path) { a.mtime = .None }
+    a
+}
+
+/// What a program changed: a mode, an owner, a time.
+priv fn set_of(mut l: Live, path: str, data: [u8]) -> GuestAnswer needs { Stay } fails { Refused, std.sys.IoError } {
+    if data.len() != 24u64 { return no(22u32) }
+    let item = find_item(mut l, path)? ?? return no(2u32)
+    if path.is_empty() { return GuestAnswer {} }
+    let valid = number(data[0u64..4u64])
+    let a = attrs_of(mut l, path, item.folder)?
+    if (valid & 1u64) != 0u64 { a.mode = .Some((number(data[4u64..8u64]) % 4_096u64).to_u32()) }
+    if (valid & 2u64) != 0u64 { a.uid = .Some(number(data[8u64..12u64]).to_u32()) }
+    if (valid & 4u64) != 0u64 { a.gid = .Some(number(data[12u64..16u64]).to_u32()) }
+    if (valid & 256u64) != 0u64 { a.mtime = .Some((std.sys.Clock.wall().ns / 1_000_000_000).to_u64()) } else if (valid & 32u64) != 0u64 { a.mtime = .Some(number(data[16u64..24u64])) }
+    if l.mode == "writeback" && !l.dirty.contains(path) {
+        if a.mtime is .None { a.mtime = .Some(item.mtime) }
+        // The store keeps them with the object: a folder's is its marker.
+        if item.folder { mark_folder(mut l, path, a)? } else { set_attrs(l.st, path, item.size, a, l.work)? }
+        l.listed_at = 0i64
+    } else {
+        l.layer.attrs.insert(path.clone(), a)
+    }
+    GuestAnswer {}
+}
+
+/// What a new file or folder is made with: its mode and who made it.
+priv fn made_with(data: [u8]) -> Attrs {
+    if data.len() != 12u64 { return Attrs {} }
+    Attrs { mode: .Some((number(data[0u64..4u64]) % 4_096u64).to_u32()), uid: .Some(number(data[4u64..8u64]).to_u32()), gid: .Some(number(data[8u64..12u64]).to_u32()) }
+}
+
 /// A new file of our own to keep what is written in.
 priv fn new_copy(mut l: Live) -> str needs { Stay } {
     l.layer.next += 1u64
@@ -136,8 +185,11 @@ priv fn staged(mut l: Live, path: str, empty: bool) -> Option<str> needs { Stay 
 priv fn send_file_of(mut l: Live, path: str) needs { Stay } fails { Refused, std.sys.IoError } {
     if l.mode != "writeback" || !l.dirty.contains(path) { return }
     let file = l.layer.files.get_cloned(path) ?? return
-    put_object(l.st, path, file, l.work)?
+    let a = attrs_of(mut l, path, false)?
+    if a.mtime is .None { a.mtime = .Some((std.sys.Fs.stat(file)?.modified.ns / 1_000_000_000).to_u64()) }
+    put_object_with(l.st, path, file, meta_headers(a, false), l.work)?
     let _ = l.dirty.remove(path)
+    let _ = l.layer.attrs.remove(path)
     l.listed_at = 0i64
     l.block_of = ""
 }
@@ -154,26 +206,33 @@ priv fn drop_copy(mut l: Live, path: str) needs { Stay } {
 priv fn take_away(mut l: Live, path: str) needs { Stay } fails { Refused, std.sys.IoError } {
     let _ = l.dirty.remove(path)
     let _ = l.layer.files.remove(path)
+    let _ = l.layer.attrs.remove(path)
     l.listed_at = 0i64
     l.block_of = ""
     let folder = folder_of(path)
     if l.mode == "writeback" {
         delete_object(l.st, path, l.work)?
-        if !folder.is_empty() && holds(mut l, folder)?.is_empty() { mark_folder(mut l, folder)? }
+        if !folder.is_empty() && holds(mut l, folder)?.is_empty() { mark_folder(mut l, folder, attrs_of(mut l, folder, true)?)? }
     } else {
         l.layer.gone.insert(path.clone(), true)
         if !folder.is_empty() { l.layer.folders.insert(folder.clone(), true) }
     }
 }
 
-priv fn mark_folder(mut l: Live, path: str) needs { Stay } fails { Refused, std.sys.IoError } {
+priv fn mark_folder(mut l: Live, path: str, a: Attrs) needs { Stay } fails { Refused, std.sys.IoError } {
     let empty = new_copy(mut l)
-    put_object(l.st, "$path/", empty, l.work)?
+    put_object_with(l.st, "$path/", empty, meta_headers(a, true), l.work)?
     let _ = try std.sys.Fs.remove(empty)
     l.listed_at = 0i64
 }
 
 priv fn number_le(n: u64, width: u64, mut out: Vec<u8>) { for i in 0..width { out.push(((n >> (8u64 * i)) & 255u64).to_u8()) } }
+
+/// Mode, owner and group as the guest reads them after an item; all ones is
+/// none.
+priv fn attr_bytes(a: Attrs, mut out: Vec<u8>) {
+    for v in [a.mode, a.uid, a.gid] { number_le(match v { .Some(x) => x.to_u64(), .None => 4_294_967_295u64 }, 4u64, mut out) }
+}
 
 priv fn item_bytes(i: StoreItem, mut out: Vec<u8>) {
     out.push(if i.folder { 100u8 } else { 102u8 })
@@ -217,9 +276,19 @@ priv fn read_from(mut l: Live, path: str, at: u64, n: u64, again: bool) -> Guest
     GuestAnswer { body: out }
 }
 
+/// A file that is written to has the time of that.
+priv fn keep_but_time(mut l: Live, path: str) {
+    if l.layer.attrs.get_cloned(path) is .Some(had) {
+        let a = copy_of_attrs(had)
+        a.mtime = .None
+        l.layer.attrs.insert(path.clone(), a)
+    }
+}
+
 priv fn write_of(mut l: Live, path: str, at: u64, data: [u8]) -> GuestAnswer needs { Stay } fails { Refused, std.sys.IoError } {
     if l.mode == "ro" { return no(30u32) }
     let file = staged(mut l, path, false)? ?? return no(2u32)
+    keep_but_time(mut l, path)
     let fd = std.sys.Fs.open(file, .ReadWriteCreate)?
     let went = try std.sys.Fs.write_at(fd, at, data)
     std.sys.Fs.close(move fd)?
@@ -231,6 +300,7 @@ priv fn write_of(mut l: Live, path: str, at: u64, data: [u8]) -> GuestAnswer nee
 priv fn resize(mut l: Live, path: str, size: u64) -> GuestAnswer needs { Stay } fails { Refused, std.sys.IoError } {
     if l.mode == "ro" { return no(30u32) }
     let file = staged(mut l, path, size == 0u64)? ?? return no(2u32)
+    keep_but_time(mut l, path)
     let fd = std.sys.Fs.open(file, .ReadWriteCreate)?
     let went = try std.os.ftruncate(mut fd, size)
     std.sys.Fs.close(move fd)?
@@ -249,12 +319,15 @@ priv fn rename_of(mut l: Live, from: str, to: str) -> GuestAnswer needs { Stay }
     if l.mode == "writeback" && !l.dirty.contains(from) {
         drop_copy(mut l, from)
         copy_object(l.st, from, to, item.size, l.work)?
+        let _ = l.layer.attrs.remove(to)
         let _ = l.dirty.remove(to)
         drop_copy(mut l, to)
         take_away(mut l, from)?
         return GuestAnswer {}
     }
+    let had = attrs_of(mut l, from, false)?
     let file = staged(mut l, from, false)? ?? return no(2u32)
+    l.layer.attrs.insert(to.clone(), had)
     let _ = l.layer.files.remove(from)
     l.layer.files.insert(to.clone(), file.clone())
     let _ = l.layer.gone.remove(to)
@@ -267,13 +340,15 @@ priv fn rename_of(mut l: Live, from: str, to: str) -> GuestAnswer needs { Stay }
 
 /// Answers one question of the guest's file system.
 priv fn told(mut l: Live, what: u8, at: u64, size: u64, path: str, other: str, data: [u8]) -> GuestAnswer needs { Stay } fails { Refused, std.sys.IoError } {
-    let changes = what == 99u8 || what == 109u8 || what == 117u8 || what == 100u8 || what == 110u8
+    let changes = what == 97u8 || what == 99u8 || what == 109u8 || what == 117u8 || what == 100u8 || what == 110u8
     if changes && l.mode == "ro" { return no(30u32) }
     // s: what is at this path
     if what == 115u8 {
         let item = find_item(mut l, path)? ?? return no(2u32)
+        let a = attrs_of(mut l, path, item.folder)?
         let out: Vec<u8> = []
-        item_bytes(item, mut out)
+        item_bytes(StoreItem { name: "", folder: item.folder, size: item.size, mtime: a.mtime ?? item.mtime }, mut out)
+        attr_bytes(a, mut out)
         return GuestAnswer { body: out }
     }
     // l: what is in this folder
@@ -286,6 +361,8 @@ priv fn told(mut l: Live, what: u8, at: u64, size: u64, path: str, other: str, d
         }
         return GuestAnswer { body: out }
     }
+    // a: a mode, an owner or a time is set
+    if what == 97u8 { return set_of(mut l, path, data)? }
     // r, w, t: read, write, set the size
     if what == 114u8 { return read_of(mut l, path, at, size)? }
     if what == 119u8 { return write_of(mut l, path, at, data)? }
@@ -294,6 +371,7 @@ priv fn told(mut l: Live, what: u8, at: u64, size: u64, path: str, other: str, d
     if what == 99u8 {
         let _ = l.layer.gone.remove(path)
         l.layer.files.insert(path.clone(), new_copy(mut l))
+        l.layer.attrs.insert(path.clone(), made_with(data))
         l.dirty.insert(path.clone(), true)
         return GuestAnswer {}
     }
@@ -314,13 +392,14 @@ priv fn told(mut l: Live, what: u8, at: u64, size: u64, path: str, other: str, d
     if what == 109u8 {
         if find_item(mut l, path)? is .Some(_) { return no(17u32) }
         let _ = l.layer.gone.remove(path)
-        if l.mode == "writeback" { mark_folder(mut l, path)? } else { l.layer.folders.insert(path.clone(), true) }
+        if l.mode == "writeback" { mark_folder(mut l, path, made_with(data))? } else { l.layer.folders.insert(path.clone(), true); l.layer.attrs.insert(path.clone(), made_with(data)) }
         return GuestAnswer {}
     }
     if what == 100u8 {
         let item = find_item(mut l, path)? ?? return no(2u32)
         if !item.folder { return no(20u32) }
         if !holds(mut l, path)?.is_empty() { return no(39u32) }
+        let _ = l.layer.attrs.remove(path)
         if l.mode == "writeback" { delete_object(l.st, "$path/", l.work)? } else { l.layer.gone.insert(path.clone(), true); let _ = l.layer.folders.remove(path) }
         l.listed_at = 0i64
         return GuestAnswer {}

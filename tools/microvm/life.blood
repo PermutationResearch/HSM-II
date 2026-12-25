@@ -20,6 +20,8 @@ pub struct Life {
     pub tags: Vec<str> = []
     /// What it was made from, as the maker named it.
     pub template: str = ""
+    /// The build of the template that was the last ready one when it was made.
+    pub build: str = ""
     /// Each volume in it, as NAME:/PLACE.
     pub mounts: Vec<str> = []
     pub cpus: u32 = 0u32

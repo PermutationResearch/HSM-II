@@ -391,8 +391,8 @@ test(
 
 test("the known templates have recipes", (t) => {
   const b = box(t);
-  assert.match(b.ok("template", "base", "--print"), /^FROM debian:/);
-  assert.match(b.ok("template", "code-interpreter-v1", "--print"), /pip install .*ipython/);
+  assert.match(b.ok("template", "base", "--print"), /^FROM e2bdev\/base\n/);
+  assert.match(b.ok("template", "code-interpreter-v1", "--print"), /bash_kernel[^]*ijava/i);
   assert.match(
     b.vm("template", "other").err,
     /known here are base, code-interpreter-v1, .*alpine-uefi/,

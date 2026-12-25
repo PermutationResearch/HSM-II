@@ -70,13 +70,13 @@ priv fn asked(method: str, url: str, headers: Vec<str>, from: str, into: str, he
     if !heads.is_empty() && heads != ASKING_WHO { std.sys.arg(mut cmd, "-D"); std.sys.arg(mut cmd, heads.clone()) }
     // A form or a list of parts is posted as it is; `--upload-file` would add the
     // file's name to an address that ends in `/`, as a folder's marker does.
-    if method == "POST" || url.ends_with("/") {
+    if method != "HEAD" && (method == "POST" || url.ends_with("/")) {
         if from.is_empty() { std.sys.arg(mut cmd, "-H"); std.sys.arg(mut cmd, "Content-Length: 0") } else { std.sys.arg(mut cmd, "--data-binary"); std.sys.arg(mut cmd, "@$from") }
     } else if !from.is_empty() { std.sys.arg(mut cmd, "--upload-file"); std.sys.arg(mut cmd, from.clone()) }
     // A cloud that is there answers for who we are at once.
     if heads == ASKING_WHO { std.sys.arg(mut cmd, "--max-time"); std.sys.arg(mut cmd, "2") }
-    std.sys.arg(mut cmd, "-X")
-    std.sys.arg(mut cmd, method.clone())
+    // `--head` waits for no body; what it writes to `into` are the headers.
+    if method == "HEAD" { std.sys.arg(mut cmd, "--head") } else { std.sys.arg(mut cmd, "-X"); std.sys.arg(mut cmd, method.clone()) }
     std.sys.arg(mut cmd, url.clone())
     // A tag has its quotes, which the settings file cannot hold, and is no secret.
     let secret: Vec<str> = []
@@ -233,6 +233,8 @@ priv fn s3_mac(key: [u8], text: str) -> [u8; 32] {
 /// The headers that sign a request (AWS Signature version 4). `query` is in the
 /// order of its names already, and so are `amz`, the headers of Amazon's own
 /// (`x-amz-copy-source…: value`), which have to be signed.
+priv fn signed_name(h: str) -> str { (std.text.split_once(h, ":") ?? std.text.Pair { before: h.clone(), after: "" }).before.clone() }
+
 priv fn signed_headers(k: Keys, at_region: str, method: str, host: str, path: str, query: str, amz: Vec<str>) -> Vec<str> needs { std.sys.Env, std.sys.Clock } {
     if !k.bearer.is_empty() {
         let out: Vec<str> = ["Authorization: Bearer ${k.bearer}"]
@@ -242,16 +244,18 @@ priv fn signed_headers(k: Keys, at_region: str, method: str, host: str, path: st
     let at = std.time.format_rfc3339(std.time.Timestamp { ns: now_s() * 1_000_000_000 })
     let date = "${std.text.replace(std.text.replace(at[0..19].clone(), "-", ""), ":", "")}Z"
     let day = date[0..8].clone()
-    let names = "host;x-amz-content-sha256"
-    let lines = "host:$host\nx-amz-content-sha256:UNSIGNED-PAYLOAD\n"
-    for h in amz {
+    // The signed headers go in the order of their names.
+    let signed: Vec<str> = ["x-amz-content-sha256: UNSIGNED-PAYLOAD", "x-amz-date: $date"]
+    if !k.session.is_empty() { signed.push("x-amz-security-token: ${k.session}") }
+    for h in amz { signed.push(h.clone()) }
+    signed.sort_by { x, y => std.Ord.cmp(signed_name(x), signed_name(y)) }
+    let names = "host"
+    let lines = "host:$host\n"
+    for h in signed {
         let p = std.text.split_once(h, ": ") ?? continue
         names = "$names;${p.before}"
         lines = "$lines${p.before}:${p.after}\n"
     }
-    names = "$names;x-amz-date"
-    lines = "${lines}x-amz-date:$date\n"
-    if !k.session.is_empty() { names = "$names;x-amz-security-token"; lines = "${lines}x-amz-security-token:${k.session}\n" }
     let request = "$method\n$path\n$query\n$lines\n$names\nUNSIGNED-PAYLOAD"
     let scope = "$day/$at_region/s3/aws4_request"
     let to_sign = "AWS4-HMAC-SHA256\n$date\n$scope\n${hex_of(std.crypto.sha256(std.bytes.of_str(request)))}"
@@ -259,12 +263,8 @@ priv fn signed_headers(k: Keys, at_region: str, method: str, host: str, path: st
     let second = s3_mac(first, at_region)
     let third = s3_mac(second, "s3")
     let key = s3_mac(third, "aws4_request")
-    let out: Vec<str> = [
-        "Authorization: AWS4-HMAC-SHA256 Credential=${k.id}/$scope, SignedHeaders=$names, Signature=${hex_of(s3_mac(key, to_sign))}",
-        "x-amz-content-sha256: UNSIGNED-PAYLOAD", "x-amz-date: $date",
-    ]
-    if !k.session.is_empty() { out.push("x-amz-security-token: ${k.session}") }
-    for h in amz { out.push(h.clone()) }
+    let out: Vec<str> = ["Authorization: AWS4-HMAC-SHA256 Credential=${k.id}/$scope, SignedHeaders=$names, Signature=${hex_of(s3_mac(key, to_sign))}"]
+    for h in signed { out.push(h.clone()) }
     out
 }
 
@@ -475,10 +475,11 @@ priv fn parts_sent(st: Store, key: str, id: str, first: u64, pieces: Vec<str>, w
     tags
 }
 
-/// Starts a multipart upload; gives its id.
-priv fn started_upload(st: Store, key: str, work: str) -> str needs { Stay } fails { Refused, std.sys.IoError } {
+/// Starts a multipart upload of an object that is to have the headers `meta`;
+/// gives its id.
+priv fn started_upload(st: Store, key: str, meta: Vec<str>, work: str) -> str needs { Stay } fails { Refused, std.sys.IoError } {
     let said = std.path.join(work, "put")
-    let code = request_of(st, "POST", key, "uploads=", "", said, work)?
+    let code = request_with(st, "POST", key, "uploads=", "", said, work, meta)?
     let id = plain(between(std.sys.Fs.read_text(said) ?? "", "<UploadId>", "</UploadId>"))
     if code != 200u64 || id.is_empty() { fail Refused { why: "$key cannot be put in ${st.bucket} (status $code)" } }
     id
@@ -506,8 +507,8 @@ priv fn put_together(st: Store, key: str, id: str, tags: Vec<str>, work: str) ne
 }
 
 /// An object in parts (a multipart upload), four at once.
-priv fn put_in_parts(st: Store, key: str, from: str, size: u64, part: u64, work: str) needs { Stay } fails { Refused, std.sys.IoError } {
-    let id = started_upload(st, key, work)?
+priv fn put_in_parts(st: Store, key: str, from: str, size: u64, part: u64, meta: Vec<str>, work: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    let id = started_upload(st, key, meta, work)?
     let done = false
     defer { if !done { call_off(st, key, id, work) } }
     let whole = std.sys.Fs.open(from, .Read)?
@@ -539,11 +540,16 @@ priv fn put_in_parts(st: Store, key: str, from: str, size: u64, part: u64, work:
 }
 
 pub fn put_object(st: Store, key: str, from: str, work: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    put_object_with(st, key, from, [], work)?
+}
+
+/// The same for an object that is to have the headers `meta`.
+pub fn put_object_with(st: Store, key: str, from: str, meta: Vec<str>, work: str) needs { Stay } fails { Refused, std.sys.IoError } {
     let size = std.sys.Fs.stat(from)?.len
     let part = std.num.max(part_bytes(), (size + 9_999u64) / 10_000u64)
-    if size > part { put_in_parts(st, "${st.prefix}$key", from, size, part, work)?; return }
+    if size > part { put_in_parts(st, "${st.prefix}$key", from, size, part, meta, work)?; return }
     let said = std.path.join(work, "put")
-    let code = request_of(st, "PUT", "${st.prefix}$key", "", from, said, work)?
+    let code = request_with(st, "PUT", "${st.prefix}$key", "", from, said, work, meta)?
     let _ = try std.sys.Fs.remove(said)
     if code != 200u64 { fail Refused { why: "$key cannot be put in ${st.bucket} (status $code)" } }
 }
@@ -555,21 +561,39 @@ priv fn copy_bytes() -> u64 needs { std.sys.Env } {
 }
 
 /// Copies an object of `size` bytes within its bucket, which the store does
-/// itself; in parts of 1 GiB when it is over 5 GiB.
+/// itself; in parts of 1 GiB when it is over 5 GiB. What is known of it goes
+/// with it.
 pub fn copy_object(st: Store, from: str, to: str, size: u64, work: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    // A copy in one request keeps the metadata; one in parts has to be told.
+    let meta: Vec<str> = []
+    if size > copy_bytes() { meta = meta_headers(head_attrs(st, from, work)?, false) }
+    copied(st, from, to, size, meta, false, work)?
+}
+
+/// Puts `attrs` in the place of an object's metadata, by a copy onto itself.
+pub fn set_attrs(st: Store, key: str, size: u64, attrs: Attrs, work: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    copied(st, key, key, size, meta_headers(attrs, false), true, work)?
+}
+
+priv fn copied(st: Store, from: str, to: str, size: u64, meta: Vec<str>, replace: bool, work: str) needs { Stay } fails { Refused, std.sys.IoError } {
     let source = "x-amz-copy-source: /${st.bucket}/${uri_part("${st.prefix}$from", true)}"
     let key = "${st.prefix}$to"
     let said = std.path.join(work, "copied")
     let most = copy_bytes()
     if size <= most {
-        let code = request_with(st, "PUT", key, "", "", said, work, [source.clone()])?
+        let headers: Vec<str> = [source.clone()]
+        if replace {
+            headers.push("x-amz-metadata-directive: REPLACE")
+            for h in meta { headers.push(h.clone()) }
+        }
+        let code = request_with(st, "PUT", key, "", "", said, work, headers)?
         let answer = std.sys.Fs.read_text(said) ?? ""
         let _ = try std.sys.Fs.remove(said)
         if code != 200u64 || std.text.contains(answer, "<Error>") { fail Refused { why: "$from cannot be copied in ${st.bucket} (status $code)" } }
         return
     }
     let part = std.num.min(most, 1_073_741_824u64)
-    let id = started_upload(st, key, work)?
+    let id = started_upload(st, key, meta, work)?
     let done = false
     defer { if !done { call_off(st, key, id, work) } }
     let tags: Vec<str> = []
@@ -588,11 +612,66 @@ pub fn copy_object(st: Store, from: str, to: str, size: u64, work: str) needs { 
     done = true
 }
 
+/// A file's mode, owner and time, which s3fs and vibemon keep as metadata of
+/// its object. Each may be missing: other tools write none.
+@derive(std.Json)
+pub struct Attrs {
+    pub mode: Option<u32> = .None
+    pub uid: Option<u32> = .None
+    pub gid: Option<u32> = .None
+    /// In seconds.
+    pub mtime: Option<u64> = .None
+}
+
+/// As s3fs writes them: decimal, the mode with the file's type.
+priv fn meta_headers(a: Attrs, folder: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    if a.mode is .Some(m) { out.push("x-amz-meta-mode: ${(if folder { 16_384u32 } else { 32_768u32 }) + m % 4_096u32}") }
+    if a.uid is .Some(v) { out.push("x-amz-meta-uid: $v") }
+    if a.gid is .Some(v) { out.push("x-amz-meta-gid: $v") }
+    if a.mtime is .Some(v) { out.push("x-amz-meta-mtime: $v") }
+    out
+}
+
+priv fn meta_number(heads: str, name: str) -> Option<u64> {
+    let said = answered_header(heads, "x-amz-meta-$name")
+    // Some write a time with a fraction.
+    let read: Option<u64> = try std.num.parse_u64((std.text.split_once(said, ".") ?? std.text.Pair { before: said.clone(), after: "" }).before)
+    read
+}
+
+priv fn attrs_in(heads: str) -> Attrs {
+    Attrs {
+        mode: match meta_number(heads, "mode") { .Some(m) => .Some((m % 4_096u64).to_u32()), .None => .None },
+        uid: match meta_number(heads, "uid") { .Some(v) => .Some((v % 4_294_967_295u64).to_u32()), .None => .None },
+        gid: match meta_number(heads, "gid") { .Some(v) => .Some((v % 4_294_967_295u64).to_u32()), .None => .None },
+        mtime: meta_number(heads, "mtime"),
+    }
+}
+
+/// What an object's metadata says; nothing where there is no such object.
+pub fn head_attrs(st: Store, key: str, work: str) -> Attrs needs { Stay } fails { Refused, std.sys.IoError } {
+    let into = std.path.join(work, "head")
+    let code = request_of(st, "HEAD", "${st.prefix}$key", "", "", into, work)?
+    let heads = std.sys.Fs.read_text(into) ?? ""
+    let _ = try std.sys.Fs.remove(into)
+    if code != 200u64 { return Attrs {} }
+    attrs_in(heads)
+}
+
 pub fn delete_object(st: Store, key: str, work: str) needs { Stay } fails { Refused, std.sys.IoError } {
     let said = std.path.join(work, "deleted")
     let code = request_of(st, "DELETE", "${st.prefix}$key", "", "", said, work)?
     let _ = try std.sys.Fs.remove(said)
     if code != 200u64 && code != 204u64 && code != 404u64 { fail Refused { why: "$key cannot be deleted from ${st.bucket} (status $code)" } }
+}
+
+test "file attributes as s3fs keeps them" {
+    let heads = "HTTP/1.1 200 OK\r\nx-amz-meta-mode: 33152\r\nx-amz-meta-uid: 1000\r\nx-amz-meta-mtime: 17.5\r\n"
+    let a = attrs_in(heads)
+    assert(a.mode == .Some(384u32) && a.uid == .Some(1000u32) && a.gid == .None && a.mtime == .Some(17u64))
+    let sent = meta_headers(a, false)
+    assert(sent[0u64] == "x-amz-meta-mode: 33152")
 }
 
 test "addresses and listings" {

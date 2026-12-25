@@ -174,7 +174,7 @@ const assert = (yes, what) => {
 const nodeOf = async (id, via) => {
   for (const m of await members(via)) {
     const all = (await call(via, "GET", `/nodes/${m.nodeID}`, admin)).json.sandboxes;
-    if (all.includes(id)) return nodes.get(m.nodeID);
+    if (all?.some((x) => x.sandboxId === id)) return nodes.get(m.nodeID);
   }
 };
 const tokens = new Map();
@@ -351,6 +351,16 @@ await step("a sandbox lands on another node, which gets the image without its ho
   tokens.set(box, r.json.envdAccessToken);
   const at = await nodeOf(box, n1);
   assert(at === n2 || at === n3, `it is on ${at?.name}`);
+  const name = at.name;
+  const theirs = (await call(n1, "GET", `/nodes/${name}`, admin)).json;
+  const one = theirs.sandboxes.find((x) => x.sandboxId === box);
+  assert(one.state === "running" && one.templateId && one.startedAtMs > 0, JSON.stringify(one));
+  // A member's counts and builds come with what it says of itself.
+  await until("its counts", async () => {
+    const said = (await members(n1)).find((m) => m.nodeID === name);
+    return said.createSuccesses >= 1;
+  });
+  assert(Array.isArray(theirs.cachedBuilds), JSON.stringify(theirs));
   const disk = `${at.home}/images/base/disk`;
   assert(sha(disk) === sha(`${n1.home}/images/base/disk`), "the image differs");
   assert(
@@ -739,7 +749,7 @@ await step("what one server holds is reached through every one", async () => {
   const whose = async (id) => {
     for (const m of await members(n1)) {
       const said = (await call(n1, "GET", `/nodes/${m.nodeID}`, admin)).json.sandboxes;
-      if (said.includes(id)) return m.nodeID;
+      if (said?.some((x) => x.sandboxId === id)) return m.nodeID;
     }
   };
   const machines = (one) => {
@@ -1023,7 +1033,7 @@ await step("the operator sees and moves the sandboxes of every server", async ()
   const where = async (id) => {
     for (const m of await members(n1)) {
       const said = (await call(n1, "GET", `/nodes/${m.nodeID}`, admin)).json.sandboxes;
-      if (said.includes(id)) return m.nodeID;
+      if (said?.some((x) => x.sandboxId === id)) return m.nodeID;
     }
   };
   const from = await where(ids[0]);

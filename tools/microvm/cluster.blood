@@ -74,8 +74,11 @@ pub struct Member {
     pub images: Vec<str> = []
     /// The images that are slow to copy, each as NAME:MiB.
     pub large: Vec<str> = []
-    /// The builds that run here.
-    pub builds: u64 = 0u64
+    /// How many builds run here.
+    pub building: u64 = 0u64
+    pub builds: Vec<str> = []
+    pub create_successes: u64 = 0u64
+    pub create_fails: u64 = 0u64
     pub cluster: str = ""
     /// Its host's name, and when it started.
     pub host: str = ""
@@ -1245,7 +1248,11 @@ priv fn look_at_self(mut me: Member) needs { Stay, Door } {
         if mb > large_template_mb() { large.push("$name:$mb") }
     }
     me.large = large
-    me.builds = builds_going()
+    me.building = builds_going()
+    me.builds = cached_builds()
+    let (started_well, failed) = creates_counted()
+    me.create_successes = started_well
+    me.create_fails = failed
     let features: Vec<str> = []
     if !(env_of("VOLUME_STORE") ?? "").is_empty() { features.push("object-store") }
     me.features = features

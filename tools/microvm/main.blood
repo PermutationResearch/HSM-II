@@ -599,10 +599,10 @@ priv fn run(command: Command) -> u8 needs { Serving, std.sys.Dns } fails { Refus
             if print { std.sys.Stdio.write_out(builtin_recipe(name))? } else {
                 build_builtin(name, match from { .Some(f) => f.clone(), .None => "" }, me)?
                 if name.ends_with("-uefi") { make_bootable(named(images(), name)?, me)? }
-                // The interpreter is running in every sandbox made from it.
-                if name == "code-interpreter-v1" { made_ready(name, name, "python3 /opt/microvm/interpreter.py", "curl -sf http://127.0.0.1:49999/health", me, true)? }
-                // The desktop is up in every sandbox made from it, on port 6080.
-                if name == "desktop" { made_ready(name, name, "sh /opt/microvm/desktop.sh", "curl -sf http://127.0.0.1:6080/vnc.html", me, true)? }
+                // vibemon's start commands, each running in every sandbox made from it.
+                if name == "code-interpreter-v1" { made_ready(name, name, "sudo /opt/microvm/jupyter.sh", "curl -sf http://127.0.0.1:49999/health", me, true)? }
+                if name == "ubuntu-systemd" { made_ready(name, name, "/usr/local/bin/vmon-heartbeat", "test -s /tmp/vmon-heartbeat", me, false)? }
+                if name == "mcp-gateway" { made_ready(name, name, "sudo systemctl start docker.service", "sudo docker info >/dev/null 2>&1", me, false)? }
             }
         },
         .BuildJob { id } => logged_build(id, me)?,
