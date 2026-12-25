@@ -96,7 +96,7 @@ poweroff -f
 test("Linux's own cifs client mounts the SMB server and works in it", { skip: !can }, async (t) => {
   const big = Buffer.alloc(3 << 20);
   for (let i = 0; i < big.length; i++) big[i] = (i * 7 + (i >> 11)) & 255;
-  const l = lab(t, { a: "one\n", "d/b": "two\n", old: "go\n" });
+  const l = lab(t, { a: "one\n", "d/b": "two\n", old: "go\n", watched: "before\n" });
   writeFileSync(join(l.src, "big"), big);
   l.git("add", "big");
   l.git("commit", "-qm", "big");
@@ -131,11 +131,14 @@ echo made > new && mkdir d2 && mv new d2/moved && echo MOVED
 echo more >> a && echo APPENDED
 rm old && echo REMOVED
 printf 12345 > cut && truncate -s 2 cut && echo "CUT $(cat cut)"
+exec 3<watched; echo "FIRST $(cat watched)"; echo CHANGE-NOW; sleep 4
+echo "THEN $(cat watched)"; exec 3<&-
+cat /proc/fs/cifs/Stats
 sync; cd /; umount /mnt && echo UNMOUNTED
 dmesg | grep -i 'cifs' | tail -20
 `,
   );
-  const guest = spawnSync(
+  const guest = spawn(
     "qemu-system-x86_64",
     [
       ...[
@@ -151,15 +154,33 @@ dmesg | grep -i 'cifs' | tail -20
       ...["-initrd", image, "-append", "console=ttyS0 panic=-1 quiet"],
       ...["-netdev", "user,id=n", "-device", "e1000,netdev=n"],
     ],
-    { encoding: "utf8", timeout: 240_000 },
+    { stdio: ["ignore", "pipe", "inherit"], timeout: 240_000 },
   );
-  const out = guest.stdout.replace(/\r/g, "");
+  let printed = "";
+  let changed = false;
+  await new Promise((done) => {
+    guest.stdout.on("data", (d) => {
+      printed += d;
+      // The guest holds the file open, so it may go on showing what it read
+      // until its lease is broken.
+      if (!changed && /^CHANGE-NOW\r?$/m.test(printed)) {
+        changed = true;
+        writeFileSync(join(l.work, "watched"), "after, and longer\n");
+      }
+    });
+    guest.on("close", done);
+  });
+  const out = printed.replace(/\r/g, "");
   assert.match(out, /^MOUNTED$/m, out.slice(-4000));
-  assert.match(out, /^LS a big d old $/m, out.slice(-4000));
+  assert.match(out, /^LS a big d old watched $/m, out.slice(-4000));
   assert.match(out, /^A one two$/m);
   assert.match(out, new RegExp(`^BIG ${createHash("md5").update(big).digest("hex")}$`, "m"));
   for (const step of ["COPIED", "MOVED", "APPENDED", "REMOVED", "CUT 12", "UNMOUNTED"])
     assert.match(out, new RegExp(`^${step}$`, "m"), out.slice(-4000));
+
+  assert.match(out, /^FIRST before$/m);
+  assert.match(out, /^THEN after, and longer$/m, out.slice(-4000));
+  console.log(out.slice(out.indexOf("THEN"), out.indexOf("GUEST-END")));
 
   const work = (p) => join(l.work, p);
   assert.ok(readFileSync(work("copy")).equals(big));

@@ -453,6 +453,10 @@ run, then answers SMB 3.1.1, or SMB 2.1 to a client that does not offer it:
   as Samba does, else with AES-CMAC, as Linux expects.
 - Byte-range locks are kept among those connected, and a client that would wait
   for one waits. Programs on this machine read and write without asking.
+- A client that asks for an SMB lease may cache what it reads of a file, and is
+  told to drop it when the file changes: at once for what an SMB client does,
+  within half a second for what is done beside the server. No write or handle
+  leases, and none for folders.
 - A watcher is told what SMB clients change as they do it: added, removed,
   modified, renamed. What is done beside the server is found by comparing the
   folder, twice a second while someone waits, so a file made and removed between
@@ -460,7 +464,7 @@ run, then answers SMB 3.1.1, or SMB 2.1 to a client that does not offer it:
 - Links in the checkout are not shown: following one here could lead out of it.
 - Tested with `smbclient`, `smbtorture`'s `smb2.lock` and `smb2.notify` tests
   named in `smb.test.mjs`, and Linux's own `cifs` in a virtual machine
-  (`cifs.test.mjs`); not with macOS or Windows.
+  (`cifs.test.mjs`), and `mount_smbfs` on a Mac; not with Windows.
 
 ## Mounted checkouts
 

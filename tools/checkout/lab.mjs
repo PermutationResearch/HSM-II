@@ -78,11 +78,12 @@ export function lab(t, files = {}, git = true) {
   const env = {
     ...process.env,
     HOME: home,
-    XDG_CONFIG_HOME: join(home, ".config"),
-    XDG_STATE_HOME: join(home, ".local/state"),
     CHECKOUTS_DIR: join(root, "work"),
     CHECKOUTS_STATE: join(root, "state"),
   };
+  // Settings and state are below that home, also on a stand-in machine.
+  delete env.XDG_CONFIG_HOME;
+  delete env.XDG_STATE_HOME;
   const put = (base) => (path, text) => {
     mkdirSync(dirname(join(base, path)), { recursive: true });
     writeFileSync(join(base, path), text);

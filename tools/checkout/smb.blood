@@ -38,6 +38,8 @@ priv struct Handle {
     pub names: Vec<str>
     pub next: u64 = 0
     pub listing: bool = false
+    /// The key of the lease it was opened with.
+    pub lease: Vec<u8> = []
 }
 
 priv struct Client {
@@ -71,6 +73,9 @@ struct Smb {
     pub looked: i64
     /// Answers to send to those who waited.
     pub done: Vec<Done>
+    pub leases: Vec<Lease>
+    /// Lease breaks to send, each to a connection.
+    pub breaks: Vec<(i32, std.bytes.Bytes)>
 }
 
 priv fn add16(mut out: std.bytes.Bytes, v: u64) { out.push_u16_le((v % 65536).to_u16()) }
@@ -426,9 +431,20 @@ priv fn Smb.create(mut s: Smb, mut c: Client, body: [u8], message: [u8], mut out
     if delete && n.kind == DIR && !s.x.names(path).is_empty() { return (NOT_EMPTY, 0) }
     c.next += 1
     let id = c.next
-    c.opens.insert(id, Handle { path: path.clone(), delete, names: [] })
+    let asked = asked_lease(body, message)
+    let state: u32 = 0
+    let held: Vec<u8> = []
+    if asked is .Some(a) && !delete && take_lease(mut s.leases, c.fd, a.view_of(), path, n) {
+        state = 1
+        held = a[0..16].to_vec()
+    }
+    c.opens.insert(id, Handle { path: path.clone(), delete, names: [], lease: held.clone() })
+    // Others that hold a lease on a file emptied here are told.
+    if action == 3 { s.tell(c.fd, held.view_of()) }
     add16(mut out, 89)
-    zeros(mut out, 2)
+    // The level of the oplock: 255 says a lease answers.
+    out.push_byte(if asked.is_some() { 255 } else { 0 })
+    out.push_byte(0)
     out.push_u32_le(action)
     add_times(mut out, n)
     add64(mut out, allocation(n))
@@ -437,8 +453,14 @@ priv fn Smb.create(mut s: Smb, mut c: Client, body: [u8], message: [u8], mut out
     out.push_u32_le(0)
     add64(mut out, id)
     add64(mut out, id)
-    add64(mut out, 0)
-    out.push_byte(0)
+    if asked is .Some(a) {
+        out.push_u32_le(64 + 88)
+        out.push_u32_le(24 + a.len().to_u32())
+        lease_context(a.view_of(), state, mut out)
+    } else {
+        add64(mut out, 0)
+        out.push_byte(0)
+    }
     (OK, id)
 }
 
@@ -510,6 +532,7 @@ priv fn Smb.close_all(mut s: Smb, mut c: Client) -> bool needs { Disk } {
     for id in c.opens.keys_view().to_vec() {
         let h = c.opens.shift_remove(id) ?? continue
         s.forget("${c.fd}:$id")
+        if !h.lease.is_empty() { end_lease(mut s.leases, c.fd, h.lease.view_of()) }
         let closed: Option<()> = try { let _ = s.close(h)? }
         if closed is .None { all = false }
     }
@@ -525,7 +548,8 @@ priv fn negotiated(dialect: u64, named: bool, mut out: std.bytes.Bytes) needs { 
     add16(mut out, dialect)
     add16(mut out, if dialect != 0x0311 { 0 } else if named { 3 } else { 2 })
     out.push_str("checkout-server\0")
-    out.push_u32_le(0)
+    // Leases; not said before the dialect is chosen.
+    out.push_u32_le(if dialect == 0x02ff { 0 } else { 2 })
     for _ in 0..3 { out.push_u32_le(CHUNK.to_u32()) }
     add64(mut out, filetime(now_ns()))
     add64(mut out, 0)
@@ -663,7 +687,9 @@ priv fn Smb.request(mut s: Smb, mut c: Client, message: [u8], mut chain: Chain, 
             let h = c.opens.shift_remove(id) ?? return CLOSED
             let gone = h.delete
             s.forget("${c.fd}:$id")
+            if !h.lease.is_empty() { end_lease(mut s.leases, c.fd, h.lease.view_of()) }
             let n = s.close(h)?
+            if gone { s.tell(c.fd, []) }
             add16(mut out, 60)
             let show = !gone && word16(body, 2) & 1 != 0
             add16(mut out, if show { 1 } else { 0 })
@@ -705,7 +731,9 @@ priv fn Smb.request(mut s: Smb, mut c: Client, message: [u8], mut chain: Chain, 
                 std.sys.IoError { .. } => result = .Some(IO_ERROR),
                 Refused { .. } => result = .Some(IO_ERROR),
             }
+            let key = h.lease.clone()
             c.opens.insert(id, move h)
+            if command == 9 || command == 17 { s.tell(c.fd, key.view_of()) }
             if failed is .Some(e) { fail e.clone() }
             return result ?? IO_ERROR
         },
@@ -819,12 +847,19 @@ priv fn Smb.watch(mut s: Smb, c: Client, body: [u8], message: [u8], chain: Chain
 
 priv fn finished(w: Waiting, status: u32, body: Vec<u8>) -> Done { Done { client: w.client, id: w.id, asked: w.asked.clone(), status, body: body.clone() } }
 
+/// Breaks the leases that a change made stale, except the changer's own.
+priv fn Smb.tell(mut s: Smb, writer: i32, key: [u8]) needs { Disk } {
+    for found in outdated(mut s.leases, s.x, writer, key) { s.breaks.push((found.0, found.1.clone())) }
+}
+
 /// Looks again at all that waits.
 priv fn Smb.look(mut s: Smb) needs { Disk } {
     // Folders are read at most twice a second; locks are tried whenever
     // something happened.
     let folders = now_ns() - s.looked >= 500_000_000
     if folders { s.looked = now_ns() }
+    // What was changed beside us.
+    if folders { s.tell(-1, []) }
     let left: Vec<Waiting> = []
     for w in s.waiting {
         if !w.wanted.is_empty() {
@@ -925,6 +960,23 @@ priv fn Smb.deliver(mut s: Smb, mut clients: Map<i32, Client>) needs { std.sys.N
         clients.insert(d.client, move c)
     }
     s.done = []
+    for told in s.breaks {
+        let c = clients.shift_remove(told.0) ?? continue
+        let out: Option<std.bytes.Bytes> = .Some(told.1.clone())
+        if c.sealed {
+            out = .None
+            let done = try c.sealing.seal(told.1.view_of())
+            if done is .Ok(r) { out = .Some(r.clone()) }
+        }
+        if out is .Some(bytes) {
+            let f = std.os.from_raw(told.0)
+            let sent = try std.sys.Net.send(f, framed(bytes.view_of()).view_of())
+            let _ = std.os.into_raw(move f)
+            if sent is .Err(_) { std.sys.Stdio.eprintln("a connection was lost") }
+        }
+        clients.insert(told.0, move c)
+    }
+    s.breaks = []
 }
 
 priv fn framed(message: [u8]) -> std.bytes.Bytes {
@@ -1028,7 +1080,7 @@ pub fn Places.smb(p: Places, what: str, listen: str, wanted: Option<str>) needs 
     let cache_dir = std.path.join(dir, "smb-${Mac.getpid()}")
     folder(cache_dir)?
     defer { let _ = try std.sys.Fs.remove_tree(cache_dir) }
-    let s = Smb { x, fsync: p.turned_on("fsync")?, cache: Cache { blobs: Map.new(), bytes: 0, limit: p.memory, dir: cache_dir.clone(), held: Unwritten.none(0) }, password: random_name()?, share: what.replace(":", "-"), locks: [], waiting: [], watches: Map.new(), looked: now_ns(), done: [] }
+    let s = Smb { x, fsync: p.turned_on("fsync")?, cache: Cache { blobs: Map.new(), bytes: 0, limit: p.memory, dir: cache_dir.clone(), held: Unwritten.none(0) }, password: random_name()?, share: what.replace(":", "-"), locks: [], waiting: [], watches: Map.new(), looked: now_ns(), done: [], leases: [], breaks: [] }
     let tcp = std.sys.Net.listen(address(listen)?, std.sys.ListenOptions {})?
     defer std.sys.Net.close_quiet(move tcp)
     let port = std.sys.Net.local_port(tcp)?
@@ -1042,7 +1094,7 @@ pub fn Places.smb(p: Places, what: str, listen: str, wanted: Option<str>) needs 
         // While something waits, look again soon.
         // One made for a mount ends when that is no longer wanted.
         if wanted is .Some(file) && kind_of(file) is .None { return }
-        let _ = std.sys.Poll.wait(mut poll, mut ready, if !s.waiting.is_empty() { .Some(100_000_000) } else if wanted is .Some(_) { .Some(500_000_000) } else { .None })?
+        let _ = std.sys.Poll.wait(mut poll, mut ready, if !s.waiting.is_empty() { .Some(100_000_000) } else if wanted is .Some(_) || !s.leases.is_empty() { .Some(500_000_000) } else { .None })?
         for i in 0..ready.len() {
             let token = ready[i].token.raw
             if token == SMB_DOOR {
