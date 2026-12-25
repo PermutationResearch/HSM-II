@@ -470,8 +470,6 @@ have a variable and no flag:
   for one. Whoever calls the machines needs the same setting.
 - `AGENT`: a static Linux program that new machines start in place of ours. It
   has to speak as ours does.
-- `STEP_CACHE_MB`: the most room the kept steps of builds take (0 is a tenth of
-  the disk). Those used longest ago go first.
 - `SHARED_VOLUMES=true`: the folder of the volumes (`VOLUMES_DIR`) is one that
   every member of a cluster sees, so a volume is no member's own.
 - `LAZY_RESUME=true`: `resume --from-store` is lazy without `--lazy`.
