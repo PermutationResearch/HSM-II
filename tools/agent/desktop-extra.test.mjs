@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { join } from "node:path";
 import test from "node:test";
 import { server } from "./hands-bench.mjs";
@@ -766,4 +767,46 @@ test("act_on and expect on the desktop ask the judge", async (t) => {
   await d.saw(/text judged/);
   const held = await s.call("computer", { action: "expect", text: "there is a menu bar" });
   assert.match(held.text, /"holds":true/);
+});
+
+test("a decision model as the judge is asked typed questions, and auto offers it", async (t) => {
+  const asked = [];
+  const far = createServer(async (req, res) => {
+    const body = JSON.parse((await req.setEncoding("utf8").toArray()).join(""));
+    asked.push([req.url, req.headers.authorization, body]);
+    const q = body.questions;
+    const entry = q.pick
+      ? Object.entries(q.pick.criteria).find(([, d]) => /text|entry/i.test(d))
+      : null;
+    const answers = q.pick
+      ? { pick: { type: "choice", choice: entry ? entry[0] : "none" } }
+      : { holds: { type: "noul", noul: 0.9 } };
+    res.end(JSON.stringify({ answers }));
+  });
+  far.listen(0, "127.0.0.1");
+  await once(far, "listening");
+  t.after(() => far.close());
+  const d = await desktop(t);
+  const s = server(t, ["--answering"], {
+    settings: {
+      computer: { enabled: true },
+      act: { enabled: "auto" },
+      models: { judge: "typesafe/jev-latest" },
+    },
+    env: {
+      ...d.env,
+      TYPESAFE_API_KEY: "not-a-key",
+      TYPESAFE_BASE_URL: `http://127.0.0.1:${far.address().port}`,
+    },
+  });
+  s.answer("y");
+  const acted = await s.call("computer", { action: "act_on", text: "the entry", value: "decided" });
+  assert.equal(acted.bad, false, acted.text);
+  await d.saw(/text decided/);
+  const held = await s.call("computer", { action: "expect", text: "there is a menu bar" });
+  assert.match(held.text, /"holds":true/);
+  const [url, auth, body] = asked[0];
+  assert.equal(url, "/v1/systemone");
+  assert.equal(auth, "Bearer not-a-key");
+  assert.equal(body.model, "jev-latest");
 });

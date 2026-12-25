@@ -1,0 +1,42 @@
+namespace agent
+
+// Decision models (System One): a `judge` named `typesafe/…`, `liquid/…` or
+// `nace/…` is posted the screen and a typed question, not a chat. Its answer is
+// put in the form a chat judge is asked for, so both are read the same way.
+
+/// Whether a judge of this name is a decision model.
+pub fn start_decides(named: str) -> bool {
+    named.starts_with("typesafe/") || named.starts_with("liquid/") || named.starts_with("nace/")
+}
+
+/// The questions that ask which element is meant.
+pub fn start_pick_ask(intent: str, elements: [str]) -> str {
+    let criteria: Vec<str> = ["\"none\":\"no element is the one meant\""]
+    for k in 0..elements.len() { criteria.push("\"$k\":${std.json.encode(clip(elements[k], 400))}") }
+    "{\"pick\":{\"type\":\"choice\",\"instructions\":${std.json.encode("Which one element does this intent name? $intent")},\"criteria\":{${std.text.join(criteria, ",")}}}}"
+}
+
+pub fn start_holds_ask(claim: str) -> str {
+    "{\"holds\":{\"type\":\"noul\",\"instructions\":${std.json.encode("Is this claim true of the screen? $claim")}}}"
+}
+
+/// Asks the decision model `named` the `questions` about `state`.
+pub fn start_decided(named: str, state: str, questions: str) -> str needs { Machine } fails { Failed } {
+    let cut = std.text.find(named, "/") ?? fail Failed { why: "name the judge as maker/model" }
+    let maker = named[0..cut].clone()
+    let upper = match maker { "typesafe" => "TYPESAFE", "liquid" => "LIQUID", _ => "NACE" }
+    let base = env_key(["${upper}_BASE_URL"])
+    if base.is_empty() && maker == "typesafe" { base = "https://api.typesafe.ai" }
+    if base.is_empty() { fail Failed { why: "set ${upper}_BASE_URL to the address of $maker" } }
+    let key = env_key(["${upper}_API_KEY"])
+    let signs = if key.is_empty() { "" } else { head("Authorization", "Bearer $key")? }
+    let body = "{\"model\":${std.json.encode(named[cut + 1..named.len()])},\"state\":${std.json.encode(clip(state, 24_000))},\"questions\":$questions}"
+    let got = far_json("$base/v1/systemone", "POST", body, signs, 30)?
+    if !(dig(got, ["answers", "holds", "noul"]) is .Null) {
+        let p = dig(got, ["answers", "holds", "noul"]).as_f64() ?? 0.0
+        return "{\"holds\":${p >= 0.5},\"reason\":\"probability ${std.text.fmt_f64_fixed(p, 2)}\"}"
+    }
+    let picked = text_at(dig(got, ["answers", "pick"]), "choice")
+    if picked.is_empty() { fail Failed { why: "$maker gave no answer" } }
+    "{\"index\":${if picked == "none" { "-1" } else { picked }}}"
+}

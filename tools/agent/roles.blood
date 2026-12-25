@@ -75,5 +75,8 @@ pub fn start_judges(root: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
     let named = set.role_list("judge")
     if !named.is_empty() { return named }
     let .Ok(models) = try own_part("models") else { return [] }
-    if dig(models, ["judge"]) is .Null { [] } else { ["judge"] }
+    let entry = dig(models, ["judge"])
+    // A decision model is known by its name, which the entry's own would hide.
+    if entry.as_str() is .Some(own) { if start_decides(own) { return [own.clone()] } }
+    if entry is .Null { [] } else { ["judge"] }
 }
