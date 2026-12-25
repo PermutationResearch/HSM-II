@@ -1245,18 +1245,28 @@ static int files(const char *what, char **w) {
     return entry(a);
   }
   if (!strcmp(what, "compose")) { // w: the result, then its pieces, which go
-    parents(a);
-    int f = open(a, WRONLY | CREATE | CLOEXEC | 01000, 0644);
-    if (f < 0) return no_file(a);
     for (int i = 1; w[i]; i++) {
       if (!full_path(w[i], b, sizeof b)) return 22;
+      int kind = plain_file(b);
+      if (kind < 0) return refused(2, "source not found: ", b, "");
+      if (!kind) return refused(21, "source ", b, " is a directory");
+    }
+    if (is_folder(a)) return refused(21, "destination ", a, " is a directory");
+    parents(a);
+    // Put together beside it and moved into place: it may be one of the pieces.
+    static char t[4200];
+    snprintf(t, sizeof t, "%s.compose-%u", a, (unsigned)getpid());
+    int f = open(t, WRONLY | CREATE | CLOEXEC | 01000, 0644);
+    if (f < 0) return no_file(a);
+    for (int i = 1; w[i]; i++) {
+      full_path(w[i], b, sizeof b);
       int from = open(b, RDONLY | CLOEXEC);
-      if (from < 0) return no_file(b);
-      if (!pour(from, f)) return no_file(a);
+      if (from < 0 || !pour(from, f)) { unlink(t); return no_file(b); }
       close(from);
     }
     close(f);
-    for (int i = 1; w[i]; i++) if (full_path(w[i], b, sizeof b)) unlink(b);
+    if (rename(t, a)) { unlink(t); return no_file(a); }
+    for (int i = 1; w[i]; i++) if (full_path(w[i], b, sizeof b) && strcmp(a, b)) unlink(b);
     return entry(a);
   }
   return 127;
@@ -1675,6 +1685,7 @@ enum { CHANNELS = 255, ROOM = 1 << 18, TERMINAL = 2 };
 
 struct channel {
   int used, child, in, out, err, over, code, held, last; // `last`: no more input comes
+  int signalled; // ended by a signal, not by its own exit
   int ours; // run by the host for its own use, and waited for by it
   char *input;
   unsigned at, len;
@@ -1806,9 +1817,9 @@ static void finish(int id) {
   if (c->in >= 0 && c->in != c->out) close(c->in);
   close(c->out); close(c->err);
   free(c->input);
-  char code = c->code;
+  char how[2] = {c->code, c->signalled};
   c->used = 0;
-  tell('x', id, &code, 1);
+  tell('x', id, how, 2);
 }
 
 // After a pause, and in a copy, the host end of what the host ran for itself is
@@ -1893,7 +1904,7 @@ _Noreturn static void serve(void) {
     }
     for (int who, one; (who = waitpid(-1, &one, 1)) > 0; )
       for (int i = 0; i < CHANNELS; i++)
-        if (all[i].used && all[i].child == who) { all[i].over = 1; all[i].code = one & 127 ? 128 + (one & 127) : one >> 8 & 255; }
+        if (all[i].used && all[i].child == who) { all[i].over = 1; all[i].signalled = !!(one & 127); all[i].code = one & 127 ? 128 + (one & 127) : one >> 8 & 255; }
     for (int i = 0; i < CHANNELS; i++) if (all[i].used && all[i].over && !all[i].held) finish(i);
     if (w[0].revents) listen_to_host();
   }

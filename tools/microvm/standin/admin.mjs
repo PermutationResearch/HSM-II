@@ -65,11 +65,14 @@ await step("the operator's key, this node, draining it, and /init", async () => 
   const given = {
     timestamp: at,
     caBundle: pem,
-    hyperloopIp: "192.0.2.7",
-    sandboxID: "me'; false",
+    hyperloopIP: "192.0.2.7",
+    sandboxId: "me'; false",
     accessToken: "a-token-of-our-own",
   };
   assert.equal((await api("POST", ...own("/init", inside), given)).status, 204);
+  const [path, headers] = own("/freeze?mode=x", { ...inside, "X-Access-Token": given.accessToken });
+  const moded = await api("POST", path, headers);
+  assert.deepEqual([moded.status, moded.json.message], [400, "invalid mode: x"]);
   assert.equal((await api("GET", "/envs", inside)).status, 401);
   const renewed = { ...inside, "X-Access-Token": "a-token-of-our-own" };
   assert.equal((await api("GET", "/envs", renewed)).status, 200);
@@ -135,7 +138,7 @@ await step("the operator's key, this node, draining it, and /init", async () => 
   assert.equal(cpus(), "1\n0\n0\n");
   assert.equal((await api("POST", ...own("/init", renewed), { cpuCount: 4 })).status, 204);
   assert.equal(cpus(), "1\n1\n1\n");
-  assert.equal((await api("POST", ...own("/init", renewed), { hyperloopIp: "a b" })).status, 400);
+  assert.equal((await api("POST", ...own("/init", renewed), { hyperloopIP: "a b" })).status, 400);
   // Back to the token it had, for what follows.
   const back = { accessToken: box.envdAccessToken };
   assert.equal((await api("POST", ...own("/init", renewed), back)).status, 204);
@@ -3096,5 +3099,24 @@ await step("signing in, access tokens and nodes, in vibemon's words", async () =
   const standby = "node status 'standby' cannot be set by an operator";
   await no(400, standby, "/nodes/local", { status: "standby" });
   await no(400, "invalid node status 'resting'", "/nodes/local", { status: "resting" });
+});
+await step("the operator's teams, and one deleted, as vibemon tells them", async () => {
+  const own = { "X-Admin-Token": "given-for-this-test-only" };
+  const id = cli("team", "create", "passing");
+  cli("team", "key", id, "one");
+  const all = (await api("GET", "/admin/teams", own)).json;
+  assert.deepEqual(
+    all.map((t) => t.name),
+    all.map((t) => t.name).toSorted(),
+  );
+  const mine = all.find((t) => t.teamID === id);
+  assert.deepEqual([mine.slug, mine.blocked, mine.system], ["passing", false, false]);
+  assert.deepEqual(mine.sandboxes, { running: 0, paused: 0 });
+  assert.equal(mine.limits.maxConcurrentBuilds, 20);
+  const gone = await api("DELETE", `/admin/teams/${id}`, own);
+  assert.equal(gone.status, 200, gone.text);
+  assert.deepEqual([gone.json.teamID, gone.json.slug, gone.json.apiKeys], [id, "passing", 1]);
+  const again = await api("DELETE", `/admin/teams/${id}`, own);
+  assert.deepEqual([again.status, again.json.message], [404, `team '${id}' not found`]);
 });
 done();

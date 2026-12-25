@@ -148,14 +148,15 @@ priv fn filesystem_method(s: Server, mut c: Conn, r: Request, id: str, user: str
 priv fn files_route(s: Server, mut c: Conn, r: Request, id: str, user: str, seg: Vec<str>) -> Reply needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
     known_user(id, user, s.me)?
     if seg.len() == 2 && seg[1] == "compose" && r.method == "POST" { return compose(mut c, id, user, s.me)? }
+    if seg.len() == 2 && seg[1] == "compose" { fail Wrong { status: 405u16, why: "method ${r.method} not allowed" } }
     if seg.len() != 1 { fail missing("there is no such address") }
     if r.method == "GET" { return download(mut c, r, id, user, s.me)? }
-    if r.method != "POST" { fail missing("there is no such address") }
+    if r.method != "POST" { fail Wrong { status: 405u16, why: "method ${r.method} not allowed" } }
     upload(mut c, r, id, user, s.me)?
 }
 
 @derive(std.Json)
-priv struct Composing { source_paths: Vec<str> = [], destination: str = "" }
+priv struct Composing { source_paths: Vec<str> = [], destination: str = "", username: Option<str> = .None }
 
 @derive(std.Json)
 priv struct Written { name: str, r#type: str, path: str, @std.Json(omit_empty: true) metadata: Option<std.Map<str, str>> = .None }
@@ -167,7 +168,10 @@ priv fn compose(mut c: Conn, id: str, user: str, me: str) -> Reply needs { Servi
     if ask.source_paths.is_empty() { fail wrong("source_paths must not be empty") }
     let words: Vec<str> = ["\x01file-compose", needed(ask.destination)?]
     for p in ask.source_paths { words.push(p.clone()) }
-    let all = file_command(id, user, words, me)?
+    let other = ask.username ?? ""
+    let as_who = if other.is_empty() { user.clone() } else if other == "user" { "" } else { other.clone() }
+    known_user(id, as_who, me)?
+    let all = file_command(id, as_who, words, me)?
     if all.is_empty() { fail Wrong { status: 500u16, why: "nothing was put together" } }
     json_reply(200u16, written(all[0]))
 }
