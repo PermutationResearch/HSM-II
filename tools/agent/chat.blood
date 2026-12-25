@@ -557,7 +557,10 @@ pub fn Talk.turn(mut t: Talk, text: str, mut v: View) needs { Machine, std.sys.S
     let era = t.mind.era()
     let mind = t.mind.clone()
     // A word for how much to think, and another model for plans.
-    if !words.0.is_empty() { t.mind.think = words.0.clone(); t.shop.helpers.think = words.0.clone() }
+    if !words.0.is_empty() { t.mind.think = words.0.clone(); t.shop.helpers.think = words.0.clone() } else if t.mind.think == "auto" {
+        t.mind.think = t.mind.judged_effort(text)
+        t.shop.helpers.think = t.mind.think.clone()
+    }
     if t.shop.looking && !t.planner.is_empty() { t.mind.model = t.planner.clone() }
     let system = t.messages[0].clone()
     t.ext_note(v.screen, false)
@@ -575,10 +578,13 @@ pub fn Talk.turn(mut t: Talk, text: str, mut v: View) needs { Machine, std.sys.S
     // Attached files and notes of extensions have their say in the prompt too.
     prompt = veil.hide(prompt)
     if v.screen && at == 1 { prompt.push(picture_invitations(t.set)) }
+    let (began, paid_before) = (std.sys.Clock.wall().ns, t.paid())
+    let asked_of = t.mind.model.clone()
     let went: Result<str, Failed> = if t.kept.engine is .Local { try t.mind.converse(t.shop, prompt, mut t.messages, mut v) } else { try t.elsewhere(prompt, mut v) }
     t.mind = mind
     t.messages[0] = system
     t.broke = went is .Err(_)
+    start_otel(t.kept.root, asked_of, t.paid() - paid_before, t.broke, began)
     if ext_hears(t.mind.desk, "agent_end") {
         let all: Vec<str> = [std.json.encode(m) for m in t.messages[1..t.messages.len()]]
         let _ = ext_emit(t.mind.desk, "agent_end", "{\"messages\":[${std.text.join(all, ",")}]}")?

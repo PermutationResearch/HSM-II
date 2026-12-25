@@ -6,6 +6,7 @@ import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "n
 import { join } from "node:path";
 import { test } from "node:test";
 import { BIN, lab } from "./chat-bench.mjs";
+import { opened, relay } from "./share-bench.mjs";
 
 const VALUE = 'pw "quoted" é ' + "k".repeat(12);
 const WORD = "k".repeat(12);
@@ -31,9 +32,12 @@ test("agent secrets keeps a value that only the tools get", async (t) => {
   assert.notEqual(secrets(l, "short\n", "add", "tiny", "--stdin").status, 0);
   assert.notEqual(secrets(l, `${VALUE}\n`, "add", "lock-1", "--stdin").status, 0);
   assert.equal(secrets(l, "", "list").stdout, "db\n");
-  const vault = join(l.env.HOME, ".local/share/agent/secrets");
-  const [kept] = readdirSync(vault).filter((name) => name.startsWith("agent-secret-"));
-  assert.equal(statSync(join(vault, kept)).mode & 0o777, 0o600);
+  // A Mac has its keychain (here a stand-in), Linux a file nobody else may read.
+  if (process.platform === "linux") {
+    const vault = join(l.env.HOME, ".local/share/agent/secrets");
+    const [kept] = readdirSync(vault).filter((name) => name.startsWith("agent-secret-"));
+    assert.equal(statSync(join(vault, kept)).mode & 0o777, 0o600);
+  }
 
   const r = await l.pipe(`use @s:db, or ${VALUE}\n`);
   assert.equal(l.asked.length, 2, r.out + r.err);
@@ -89,4 +93,47 @@ export default function (pi) {
   }
   assert.match(readFileSync(seen, "utf8"), /tool_call/u);
   assert.deepEqual(holding(l.env.AGENT_STATE, WORD), []);
+});
+
+test("long output, a job's log and a shared page hold no secret", async (t) => {
+  // Printed in two pieces, as a program may.
+  const halves = (body) => `v='${stand(body)}'; printf %s "\${v:0:5}"; sleep 0.3; echo "\${v:5}"`;
+  let spilled, share;
+  const l = await lab(t, [
+    (body) => ({
+      calls: [["bash", { command: `${halves(body)}; printf 'x%.0s' {1..60000}` }]],
+    }),
+    (body) => {
+      const told = body.messages.at(-1).content;
+      spilled = readFileSync(/all of it is in ([^\]]+)/u.exec(told)[1], "utf8");
+      const command = `${halves(l.asked[0].body)}; echo ready`;
+      return {
+        calls: [["bash", { command, background: true, name: "j", ready: { log: "ready" } }]],
+      };
+    },
+    { calls: [["job", { action: "output", name: "j" }]] },
+    // A file the command writes itself is masked when the model reads it.
+    () => ({ calls: [["bash", { command: `{ ${halves(l.asked[0].body)}; } > own.txt` }]] }),
+    { calls: [["read", { path: "own.txt" }]] },
+    { say: "done" },
+  ]);
+  assert.equal(secrets(l, `${VALUE}\n`, "add", "db", "--stdin").status, 0);
+  const url = await relay(t, l.env);
+  mkdirSync(l.env.AGENT_CONFIG, { recursive: true });
+  writeFileSync(
+    join(l.env.AGENT_CONFIG, "config.json"),
+    JSON.stringify({ share: { serverUrl: `${url}/s` } }),
+  );
+  const r = await l.pipe("use @s:db\n/share\n");
+  share = (r.out + r.err).match(/http:\/\/127\.0\.0\.1:\d+\/s\/[0-9a-f]{24}#[\w-]{43}/u)?.[0];
+  assert.ok(share, r.out + r.err);
+  assert.ok(spilled.length > 60000 && !spilled.includes(WORD), spilled.slice(0, 300));
+  const seen = JSON.stringify(l.asked.map((x) => x.body));
+  const at = seen.indexOf(WORD);
+  assert.equal(at, -1, `the model saw it: ${l.asked.length} ${seen.slice(at - 700, at + 50)}`);
+  assert.deepEqual(holding(l.env.AGENT_STATE, WORD), []);
+  assert.ok(holding(l.env.AGENT_STATE, "ready").some((path) => path.endsWith("j.log")));
+  const page = await opened(share);
+  assert.match(page, /use \$\$/u);
+  assert.ok(!page.includes(WORD), page);
 });

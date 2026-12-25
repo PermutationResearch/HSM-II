@@ -173,16 +173,27 @@ pub fn Outside.names(o: Outside) -> Vec<str> { [r.name.clone() for r in o.reach]
 
 /// All tools it may use, as JSON.
 pub fn Shop.offers(s: Shop, o: Outside) -> str needs { std.sys.Fs, std.sys.Env } {
+    let got = s.tool_offered(o)
+    "[${std.text.join(s.tool_commands_offered(got.0, got.1), ",")}]"
+}
+
+/// The tools themselves, before any is made a command, and the names of those
+/// that come from MCP servers and extensions.
+pub fn Shop.tool_offered(s: Shop, o: Outside) -> (Vec<std.json.Value>, Vec<str>) needs { std.sys.Fs, std.sys.Env } {
     let all = std.text.replace("${TOOLS[0..TOOLS.len() - 1]}${s.more_offers()}${s.crew_offer()}${s.message_offer()}${if s.finds() { FIND_TOOL } else { "" }}", "{\"name\":\"edit\"}", edit_offer(s.edit_mode()))
     for r in o.reach { if !o.spaces.contains(o.whose(r)) { all.push(",{\"name\":${std.json.encode(r.name)},\"description\":${std.json.encode(r.about)},\"inputSchema\":${r.schema}}") } }
     for name in o.spaces { if o.space(s, name) is .Some(one) { all.push(",$one") } }
     let desk = s.desk()
-    all.push(ext_offers(desk))
+    let added = ext_offers(desk)
+    all.push(added)
     all.push("]")
+    let dynamic = o.names()
+    for name in o.spaces { dynamic.push("${name}__tools") }
+    for t in parts_of(std.json.Value.parse("[${if added.is_empty() { "" } else { added[1..added.len()] }}]") ?? std.json.Value.Null) { dynamic.push(text_at(t, "name").clone()) }
     let ours = std.sys.Fs.exists(std.path.join(desk, "ext.json")) ?? false
     let off = s.unoffered()
     let list = parts_of(std.json.Value.parse(all) ?? std.json.Value.Null)
-    let out: Vec<str> = []
+    let out: Vec<std.json.Value> = []
     let seen: Vec<str> = []
     // From the end, so that a tool of an extension takes the place of ours.
     let k = list.len()
@@ -191,10 +202,10 @@ pub fn Shop.offers(s: Shop, o: Outside) -> str needs { std.sys.Fs, std.sys.Env }
         let name = text_at(list[k], "name")
         if seen.contains(name) || off.contains(name) || !s.may_use(name) || ours && !ext_active(desk, name) { continue }
         seen.push(name)
-        out.push(list[k].encode())
+        out.push(list[k].clone())
     }
     out.reverse()
-    "[${std.text.join(out, ",")}]"
+    (out, dynamic)
 }
 
 /// The same for an OpenAI-style server.

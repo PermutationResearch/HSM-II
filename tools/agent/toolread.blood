@@ -4,7 +4,7 @@ namespace agent
 // and long bodies and comments are left out. Blocks are told by indentation and
 // closing brackets.
 
-priv const TOOL_CODE: [str; 33] = [".rs", ".py", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".go", ".java", ".c", ".h", ".cc", ".cpp", ".hpp", ".cs", ".rb", ".php", ".swift", ".kt", ".scala", ".lua", ".sh", ".blood", ".zig", ".dart", ".m", ".ex", ".exs", ".clj", ".vue", ".svelte", ".sql"]
+pub const TOOL_CODE: [str; 33] = [".rs", ".py", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".go", ".java", ".c", ".h", ".cc", ".cpp", ".hpp", ".cs", ".rb", ".php", ".swift", ".kt", ".scala", ".lua", ".sh", ".blood", ".zig", ".dart", ".m", ".ex", ".exs", ".clj", ".vue", ".svelte", ".sql"]
 
 /// Words that begin a block whose members should stay visible.
 priv const TOOL_HOLDERS: [str; 14] = ["class ", "struct ", "enum ", "interface ", "trait ", "impl ", "impl<", "namespace ", "mod ", "module ", "type ", "extern ", "object ", "layer "]
@@ -24,7 +24,7 @@ priv fn tool_holder(line: str) -> bool {
 }
 
 /// The spans that may be left out, as first and last line counted from 0.
-priv fn tool_folds(lines: [str], body: u64, comment: u64) -> Vec<(u64, u64)> {
+pub fn tool_folds(lines: [str], body: u64, comment: u64) -> Vec<(u64, u64)> {
     let out: Vec<(u64, u64)> = []
     let k: u64 = 0
     while k < lines.len() {

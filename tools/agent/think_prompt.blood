@@ -39,6 +39,12 @@ pub fn Sampled.into_body(a: Sampled, c: Choice, body: str) -> str {
         if touched { out = changed(v, "generationConfig", .Some(config)) }
         if a.tier_google != "none" { out = set_at(out, "serviceTier", std.json.encode(a.tier_google)) }
     }
+    // `providers.geminiStreamToolArguments`: Gemini 3 at Vertex tells a call's
+    // arguments while it writes them.
+    if a.args_live && c.place.tongue is .Gemini && c.place.cloud is .Google && c.model.contains("gemini-3") {
+        let config = "{\"streamFunctionCallArguments\":true}"
+        out = set_at(out, "toolConfig", "{\"functionCallingConfig\":$config}")
+    }
     // Models that take a number of tokens for thinking instead of a word.
     let budget = dig(a.budgets, [c.think.clone()]).as_u64() ?? match c.think { "minimal" => 1_024, "low" => 2_048, "medium" => 8_192, "high" => 16_384, "xhigh" | "max" => 32_768, _ => 0 }
     if budget > 0 && c.place.tongue is .Claude && old_claude(c.model) { out = set_at(out, "thinking", "{\"type\":\"enabled\",\"budget_tokens\":$budget}") }

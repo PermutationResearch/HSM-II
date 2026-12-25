@@ -80,8 +80,9 @@ priv fn mounted() -> Vec<str> needs { Disk } fails { Refused } {
         let done = try std.sys.Process.run_status(cmd)
         if done is .Ok(found) {
             for line in std.text.lines(found.stdout) {
-                // `127.0.0.1:/name/ticket on /folder (nfs, ...)`
-                if !line.starts_with("127.0.0.1:/") { continue }
+                // `127.0.0.1:/name/ticket on /folder (nfs, ...)`, or for SMB
+                // `//checkout@127.0.0.1:port/share on /folder (smbfs, ...)`
+                if !line.starts_with("127.0.0.1:/") && !line.starts_with("//checkout@127.0.0.1:") { continue }
                 let halves = std.text.split(line, " on ")
                 if halves.len() < 2 { continue }
                 out.push(std.text.split(halves[1], " (")[0].clone())

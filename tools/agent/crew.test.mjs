@@ -361,3 +361,57 @@ test("task starts helpers under omp's fields, with what all should know", async 
   assert.match(rules("\n\none"), /what you change is merged/);
   assert.match(rules("\n\ntwo"), /You can change nothing there/);
 });
+
+test("task takes steps, one prompt after another", async (t) => {
+  const given = [];
+  const l = await crew(t, (who, body) => {
+    if (who === "main") {
+      const n = rounds(body);
+      if (n === 0)
+        return [
+          ["task", { context: "We count.", tasks: [{ steps: ["first part", "then this"] }] }],
+        ];
+      return n === 1 ? [["wait", {}]] : "Done.";
+    }
+    given.push(body.messages.at(-1).content);
+    return "ok";
+  });
+  await l.chat("go\n");
+  assert.equal(given[0], "We count.\n\nfirst part");
+  assert.equal(given[1], "then this");
+});
+
+test("eval: workpool() gives items to a few helpers, or a fresh one to each", async (t) => {
+  for (const [fresh, cell] of [
+    [false, "p = workpool(context='ctx'); print(p.push('a', 'b', 'c', 'd'))"],
+    [true, "p = workpool(context='ctx'); print(p.push('a', 'b', 'c', 'd'))"],
+    [false, "const p = workpool({ context: 'ctx' }); await p.push('a', 'b', 'c', 'd')"],
+  ]) {
+    const given = [];
+    const language = cell.startsWith("const") ? "js" : "py";
+    const l = await crew(
+      t,
+      (who, body) => {
+        if (who !== "main") {
+          given.push(body.messages.at(-1).content);
+          return "ok";
+        }
+        const n = rounds(body);
+        if (n === 0) return [["eval", { language, code: cell }]];
+        return n === 1 ? [["wait", {}]] : "Done.";
+      },
+      { eval: { "workpool.freshAgents": fresh } },
+    );
+    const r = await l.chat("go\n");
+    assert.match(r.out, /Done\./);
+    assert.match(heard(l)[0], /pool1#1.*pool1#4/);
+    const names = new Set(l.asked.filter((a) => a.who !== "main").map((a) => a.who));
+    // Three helpers at once: the fourth item goes to the first of them again,
+    // or to a new one once that has answered.
+    assert.equal(names.size, fresh ? 4 : 3, given.join(" | "));
+    assert.ok(
+      given.some((x) => x === (fresh ? "ctx\n\nd" : "d")),
+      given.join(" | "),
+    );
+  }
+});

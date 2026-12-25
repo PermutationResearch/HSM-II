@@ -24,15 +24,44 @@ def env(key=None,value=None):
     if value is not None: os.environ[key]=value
     return os.environ.get(key)
 def agent(prompt,**kw): return _host('task',{'tasks':[dict(kw,task=prompt)],'wait':True})
+_POOL={'most':1,'fresh':False,'made':0}
+class _Pool:
+    def __init__(self,agent,name,context,model,fresh):
+        _POOL['made']+=1
+        self.name=name or 'pool%d'%_POOL['made']
+        self.more={k:v for k,v in (('kind',agent),('model',model)) if v}
+        self.context,self.fresh=context,_POOL['fresh'] if fresh is None else fresh
+        self.workers,self.running,self.answers,self.count,self.closed=[],[],[],0,False
+    def push(self,*items):
+        if self.closed: raise RuntimeError('the pool is closed')
+        ids=[]
+        for item in items:
+            self.count+=1; ids.append('%s#%d'%(self.name,self.count))
+            if not self.fresh and len(self.workers)>=_POOL['most']:
+                _host('crew',{'action':'send','name':self.workers[(self.count-1)%len(self.workers)],'text':str(item)})
+                continue
+            if len(self.running)>=_POOL['most']:
+                self.answers.append(_host('crew',{'action':'wait','name':self.running.pop(0)})); print(self.answers[-1])
+            w='%s-%d'%(self.name,len(self.workers)+1)
+            what=(self.context+'\n\n' if self.context else '')+str(item)
+            _host('crew',{'action':'start','background':True,'tasks':[dict(self.more,what=what,name=w)]})
+            self.workers.append(w)
+            if self.fresh: self.running.append(w)
+        return ids
+    def status(self): return _host('crew',{'action':'list'})
+    def peek(self): return list(self.answers)
+    def close(self): self.closed=True
+def workpool(agent=None,name=None,context=None,model=None,fresh_agents=None): return _Pool(agent,name,context,model,fresh_agents)
 def log(*a): print(*a)
 def phase(title): print('== '+title)
-g={'__name__':'__main__','tool':_Tool(),'read':read,'write':write,'env':env,'agent':agent,'log':log,'phase':phase}
+g={'__name__':'__main__','tool':_Tool(),'read':read,'write':write,'env':env,'agent':agent,'workpool':workpool,'log':log,'phase':phase}
 loop=asyncio.new_event_loop()
 while True:
     line=sys.stdin.readline()
     if not line: break
     c=json.loads(line)
     END[0]=c['end']
+    _POOL['most'],_POOL['fresh']=c['most'],c['fresh']
     try:
         name=c.get('file') or 'cell'
         if c.get('file'):
@@ -58,21 +87,29 @@ while True:
 "#
 
 priv const TOOL_SCRIPT_CELLS: str = r#"const vm=require('vm'),util=require('util'),fs=require('fs'),path=require('path'),{createRequire}=require('module');
-let END='';const waits=[];
+let END='',POOL={most:1,fresh:false},made=0;const waits=[];
+const workpool=(o={})=>{const name=o.name||'pool'+(++made),fresh=o.freshAgents??POOL.fresh,workers=[],running=[],answers=[];let count=0,closed=false;
+return{async push(...items){if(closed)throw new Error('the pool is closed');const ids=[];for(const item of items){ids.push(name+'#'+(++count));
+if(!fresh&&workers.length>=POOL.most){await host('crew',{action:'send',name:workers[(count-1)%workers.length],text:String(item)});continue}
+if(running.length>=POOL.most){answers.push(await host('crew',{action:'wait',name:running.shift()}));console.log(answers.at(-1))}
+const w=name+'-'+(workers.length+1),task={what:(o.context?o.context+'\n\n':'')+String(item),name:w};if(o.agent)task.kind=o.agent;if(o.model)task.model=o.model;
+await host('crew',{action:'start',background:true,tasks:[task]});workers.push(w);if(fresh)running.push(w)}return ids},
+status:()=>host('crew',{action:'list'}),peek:()=>[...answers],close(){closed=true}}};
 const host=(name,args)=>new Promise((yes,no)=>{waits.push(r=>r.ok?yes(r.text):no(new Error(r.text)));console.log('\n'+END+' call '+JSON.stringify({name,args}))});
 const tool=new Proxy({},{get:(_,n)=>args=>host(n,args||{})});
 const read=(p,offset=1,limit)=>{const l=fs.readFileSync(p,'utf8').split(/(?<=\n)/);return l.slice(offset-1,limit===undefined?undefined:offset-1+limit).join('')};
 const g=vm.createContext(Object.assign(Object.create(null),{require,console,process,Buffer,URL,fetch,setTimeout,clearTimeout,setInterval,clearInterval,tool,read,
 write:(path,content)=>host('write',{path,content}),env:(k,v)=>k===undefined?{...process.env}:(v!==undefined&&(process.env[k]=v),process.env[k]),
-agent:(prompt,more={})=>host('task',{tasks:[{...more,task:prompt}],wait:true}),log:(...a)=>console.log(...a),phase:t=>console.log('== '+t)}));
+agent:(prompt,more={})=>host('task',{tasks:[{...more,task:prompt}],wait:true}),log:(...a)=>console.log(...a),phase:t=>console.log('== '+t),workpool}));
 // Code with `await` runs as a function, which gives back its last expression.
 const awaited=code=>{const all=code.replace(/[;\s]+$/,'');for(let k=all.length-1;k>=-1;k--){if(k>=0&&all[k]!=='\n'&&all[k]!==';')continue;const tail=all.slice(k+1);if(/^\s*(const|let|var|function|class|return|if|for|while|throw|try)\b/.test(tail))continue;const made='(async()=>{'+all.slice(0,k+1)+'\nreturn ('+tail+'\n)})()';try{new vm.Script(made);return made}catch{}}return '(async()=>{'+code+'\n})()'};
-let q=Promise.resolve();require('readline').createInterface({input:process.stdin}).on('line',l=>{const c=JSON.parse(l);if('ok' in c){waits.shift()(c);return}q=q.then(async()=>{END=c.end;let ok='ok';try{const filename=c.file||'cell';g.require=c.file?createRequire(path.resolve(c.file)):require;let v;try{v=vm.runInContext(c.code,g,{filename})}catch(e){if(e.name!=='SyntaxError'||!/await/.test(c.code))throw e;v=vm.runInContext(awaited(c.code),g,{filename})}v=await v;if(v!==undefined)console.log(typeof v==='string'?v:util.inspect(v))}catch(e){console.log(e&&e.stack||e);ok='failed'}console.log('\n'+c.end+' '+ok)})});"#
+let q=Promise.resolve();require('readline').createInterface({input:process.stdin}).on('line',l=>{const c=JSON.parse(l);if('ok' in c){waits.shift()(c);return}q=q.then(async()=>{END=c.end;POOL={most:c.most,fresh:c.fresh};let ok='ok';try{const filename=c.file||'cell';g.require=c.file?createRequire(path.resolve(c.file)):require;let v;try{v=vm.runInContext(c.code,g,{filename})}catch(e){if(e.name!=='SyntaxError'||!/await/.test(c.code))throw e;v=vm.runInContext(awaited(c.code),g,{filename})}v=await v;if(v!==undefined)console.log(typeof v==='string'?v:util.inspect(v))}catch(e){console.log(e&&e.stack||e);ok='failed'}console.log('\n'+c.end+' '+ok)})});"#
 
 @derive(std.Json)
 priv struct ToolCell { language: str, code: str, title: str = "", timeout: f64 = 30.0, reset: bool = false }
 @derive(std.Json)
-priv struct ToolCellSend { code: str, end: str, file: str = "", pip: Option<str> = .None }
+/// `most` and `fresh` are what `workpool()` goes by.
+priv struct ToolCellSend { code: str, end: str, file: str = "", pip: Option<str> = .None, most: u64 = 1, fresh: bool = false }
 @derive(std.Json)
 priv struct ToolCellAsks { name: str, args: std.json.Value }
 
@@ -94,7 +131,7 @@ priv fn Shop.tool_env_passed(s: Shop) -> str needs { std.sys.Fs, std.sys.Env } {
 }
 
 /// A setting that is a list of words.
-priv fn tool_words(root: str, group: str, key: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+pub fn tool_words(root: str, group: str, key: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
     match knob(root, group, key) { .Some(v) => [x.as_str() ?? "" for x in parts_of(v)], .None => [] }
 }
 
@@ -127,7 +164,7 @@ pub fn Shop.tool_eval(s: Shop, input: str, mut far: Outside) -> str needs { Mach
     let a = given<ToolCell>("eval", input)?
     let python = a.language == "py" || a.language == "python"
     if !python && a.language != "js" && a.language != "javascript" { fail Failed { why: "language is py or js" } }
-    let sends = ToolCellSend { code: a.code.clone(), end: "--cell-${std.sys.Clock.wall().ns}--" }
+    let sends = ToolCellSend { code: a.code.clone(), end: "--cell-${std.sys.Clock.wall().ns}--", most: std.num.max(s.helpers.most, 1), fresh: knob_on(s.root, "eval", "workpool.freshAgents", false) }
     let first = std.text.trim(a.code)
     let alone = !first.contains("\n")
     if alone && first.starts_with("%load ") {
@@ -186,7 +223,7 @@ pub fn Shop.tool_eval(s: Shop, input: str, mut far: Outside) -> str needs { Mach
             let (ok, words) = match got { .Ok(t) => (true, t.clone()), .Err(e) => (false, e.why.clone()) }
             s.tool_cell_send(name, "{\"ok\":$ok,\"text\":${std.json.encode(words)}}")?
             // Waiting for a helper is not the cell's own time.
-            if call.name == "task" { until += std.sys.Clock.wall().ns - started }
+            if call.name == "task" || call.name == "crew" { until += std.sys.Clock.wall().ns - started }
             continue
         }
         let all = std.text.join(said, "\n")

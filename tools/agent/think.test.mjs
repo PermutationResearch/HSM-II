@@ -1984,3 +1984,25 @@ test("snapcompact.tool_results and system_prompt draw what they name", async (t)
   assert.match(second.messages.find((m) => m.role === "tool").content, /drawn in the picture/);
   assert.ok(pictured(second).length >= 2);
 });
+test("chat.think auto: the judge says how hard, capped by autoThinkingMaxEffort", async (t) => {
+  for (const [cap, sent] of [
+    [undefined, "xhigh"],
+    ["max", "max"],
+  ]) {
+    const l = await set(
+      t,
+      {
+        models: { judge: "weigher" },
+        chat: { think: "auto" },
+        providers: { autoThinkingMaxEffort: cap },
+      },
+      [{ say: '{"effort":"max"}' }, { say: "ok" }],
+    );
+    await l.pipe("a hard one\n", "--approve", "never");
+    assert.deepEqual(
+      l.asked.map((a) => a.body.model),
+      ["weigher", "m"],
+    );
+    assert.equal(l.asked[1].body.reasoning_effort, sent);
+  }
+});

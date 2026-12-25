@@ -1,0 +1,25 @@
+namespace agent
+
+// `telemetry.otlpExportEnabled`: a span for each answered question, sent as
+// OTLP over HTTP in JSON to where the `OTEL_*` variables say. Nothing is sent
+// unless an address is set, and the words of the talk are never in it.
+
+pub fn start_otel(root: str, model: str, cost: f64, failed: bool, began: i64) needs { Machine } {
+    let own = std.sys.Env.var("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT") ?? ""
+    let base = std.sys.Env.var("OTEL_EXPORTER_OTLP_ENDPOINT") ?? ""
+    let url = if !own.is_empty() { own } else if !base.is_empty() { "${std.text.trim_matches(base, "/")}/v1/traces" } else { "" }
+    if url.is_empty() || std.sys.Env.var("OTEL_SDK_DISABLED") == .Some("true") || !knob_on(root, "telemetry", "otlpExportEnabled", true) { return }
+    let now = std.sys.Clock.wall().ns
+    let id = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str("$now ${Posix.pid()} $model")))
+    let service = std.sys.Env.var("OTEL_SERVICE_NAME") ?? "agent"
+    let status: str = if failed { "2" } else { "1" }
+    let body = "{\"resourceSpans\":[{\"resource\":{\"attributes\":[{\"key\":\"service.name\",\"value\":{\"stringValue\":${std.json.encode(service)}}}]},\"scopeSpans\":[{\"scope\":{\"name\":\"agent\"},\"spans\":[{\"traceId\":\"${id[0..32]}\",\"spanId\":\"${id[32..48]}\",\"name\":\"chat\",\"kind\":3,\"startTimeUnixNano\":\"$began\",\"endTimeUnixNano\":\"$now\",\"attributes\":[{\"key\":\"gen_ai.request.model\",\"value\":{\"stringValue\":${std.json.encode(model)}}},{\"key\":\"agent.cost_usd\",\"value\":{\"doubleValue\":$cost}}],\"status\":{\"code\":$status}}]}]}]}"
+    // Headers may hold a key, so they go in as input and not as words.
+    let how: str = "url = ${std.json.encode(url)}\nheader = \"Content-Type: application/json\"\ndata-raw = ${std.json.encode(body)}\n"
+    for one in std.text.split(std.sys.Env.var("OTEL_EXPORTER_OTLP_HEADERS") ?? "", ",") {
+        if place(one, "=", 0) is .Some(k) { how.push("header = ${std.json.encode("${std.text.trim(one[0..k])}: ${web_unquoted(one[k + 1..one.len()].clone())}")}\n") }
+    }
+    let curl = std.sys.command("/usr/bin/curl")
+    for w in ["-s", "-o", "/dev/null", "-m", "5", "-K", "-"] { std.sys.arg(mut curl, w) }
+    let _ = try talk(curl, how)
+}

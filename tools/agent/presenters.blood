@@ -1,0 +1,20 @@
+namespace agent
+
+// `extensionRenderers.transcriptPresenters`: a module says how the block of a
+// tool call is drawn. It is asked when the call is drawn and when its result is.
+
+/// Asks, and sets how the view draws the next block. Without an answer it is
+/// drawn as `display.toolActivity` says.
+pub fn View.presented(mut v: View, desk: str, root: str, id: str, name: str, args: str, result: Option<str>) needs { Machine } fails { Failed } {
+    v.drawn_as = ""
+    v.drawn_label = ""
+    v.drawn_rows = []
+    if !v.screen || !ext_hears(desk, "transcript_presenter") || !knob_on(root, "extensionRenderers", "transcriptPresenters", false) { return }
+    let sound = try std.json.Value.parse(args)
+    let given = if sound is .Ok(_) { args.clone() } else { std.json.encode(args) }
+    let came: str = match result { .Some(text) => ",\"result\":{\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(clip(text, 40_000))}}]},\"isError\":${text.starts_with("Failed: ")},\"isPartial\":false", .None => ",\"isError\":false,\"isPartial\":true" }
+    let got = ext_present(desk, "{\"type\":\"toolCall\",\"id\":${std.json.encode(id)},\"toolName\":${std.json.encode(name)},\"args\":$given$came}")?
+    v.drawn_as = text_at(got, "mode")
+    v.drawn_label = text_at(got, "label")
+    v.drawn_rows = [ x.as_str() ?? "" for x in parts_of(dig(got, ["rows"])) ]
+}

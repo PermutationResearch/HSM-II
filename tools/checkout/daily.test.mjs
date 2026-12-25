@@ -8,13 +8,9 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { BIN, lab, mountTable } from "./lab.mjs";
 
-/** A lab whose settings files are its own. */
+/** A lab whose output is coloured as the test asks. */
 function homed(t, files) {
   const l = lab(t, files);
-  l.home = join(l.root, "home");
-  mkdirSync(l.home);
-  l.env.HOME = l.home;
-  delete l.env.XDG_CONFIG_HOME;
   delete l.env.NO_COLOR;
   return l;
 }

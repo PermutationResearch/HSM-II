@@ -1,0 +1,63 @@
+namespace agent
+
+// `auth.encrypt`: the keys of the file store sealed with AES-256-GCM, under a
+// master key that the Secret Service keyring holds. Where the keychain holds
+// the secrets themselves there is nothing to seal.
+
+priv const START_SEALED: str = "sealed:"
+
+/// What is written for a secret. `had` is what the file holds now: with the
+/// setting unset, a sealed one stays sealed.
+pub fn start_seal(text: str, had: str) -> str needs { Machine } fails { Failed } {
+    let asked: Option<bool> = match std.sys.Env.var("OMP_AUTH_ENCRYPT") {
+        .Some(v) => if v == "1" { .Some(true) } else if v == "0" { .Some(false) } else { .None },
+        .None => .None,
+    }
+    let asked: Option<bool> = match asked { .Some(b) => .Some(b), .None => match knob("", "auth", "encrypt") { .Some(v) => v.as_bool(), .None => .None } }
+    if !(asked ?? had.starts_with(START_SEALED)) { return text.clone() }
+    let key = start_master(true)?
+    // Made of the text too, so that no two texts share one.
+    let once = std.crypto.sha256(std.bytes.of_str("${std.sys.Clock.wall().ns}\n${Posix.pid()}\n${std.enc.hex_str(key)}\n$text"))[0..12]
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(once)
+    if (try std.crypto.aes_gcm_seal(key, once, std.bytes.of_str("agent key 1"), std.bytes.of_str(text), mut out)) is .Err(_) { fail Failed { why: "cannot seal the key" } }
+    "$START_SEALED${std.enc.base64_str(out.view_of(), .Standard)}"
+}
+
+/// The secret a file holds, sealed or not; nothing if it cannot be opened.
+pub fn start_unseal(stored: str) -> str needs { Machine } {
+    if !stored.starts_with(START_SEALED) { return stored.clone() }
+    let raw = std.enc.base64_decode_vec(std.bytes.of_str(stored[START_SEALED.len()..stored.len()]), .Standard) ?? return ""
+    if raw.len() < 28 { return "" }
+    let .Ok(key) = try start_master(false) else { return "" }
+    let out = std.bytes.Bytes.new()
+    if (try std.crypto.aes_gcm_open(key, raw[0..12], std.bytes.of_str("agent key 1"), raw[12..raw.len()], mut out)) is .Err(_) { return "" }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// The master key, from the keyring; with `make`, one is made if there is none.
+priv fn start_master(make: bool) -> Vec<u8> needs { Machine } fails { Failed } {
+    let none = "auth.encrypt needs a keyring to hold the master key, and `secret-tool` gives none"
+    let program = std.sys.which("secret-tool", .AllowScripts) ?? fail Failed { why: none.clone() }
+    let find = std.sys.command(program)
+    for w in ["lookup", "service", "agent", "account", "master"] { std.sys.arg(mut find, w) }
+    let got = try talk(find, "")
+    let .Ok(found) = got else { fail Failed { why: none.clone() } }
+    let had = std.text.trim(found.text)
+    if found.code == 0 && !had.is_empty() { return std.enc.hex_decode_vec(had) ?? fail Failed { why: "the master key in the keyring is not one of ours" } }
+    if !make { fail Failed { why: none.clone() } }
+    let random = std.sys.command("/usr/bin/od")
+    for w in ["-An", "-tx1", "-N32", "/dev/urandom"] { std.sys.arg(mut random, w) }
+    let drawn = try talk(random, "")
+    let .Ok(bytes) = drawn else { fail Failed { why: "this computer gives no random numbers" } }
+    let hex = std.text.replace(std.text.replace(std.text.trim(bytes.text), " ", ""), "\n", "")
+    let new = std.enc.hex_decode_vec(hex) ?? fail Failed { why: "this computer gives no random numbers" }
+    if new.len() != 32 { fail Failed { why: "this computer gives no random numbers" } }
+    let keep = std.sys.command(program)
+    for w in ["store", "--label=agent master key", "service", "agent", "account", "master"] { std.sys.arg(mut keep, w) }
+    // It goes in as input: no list of running programs shows it.
+    let went = try talk(keep, hex)
+    let .Ok(kept) = went else { fail Failed { why: none.clone() } }
+    if kept.code != 0 { fail Failed { why: none.clone() } }
+    new
+}

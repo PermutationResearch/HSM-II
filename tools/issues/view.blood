@@ -17,6 +17,7 @@ pub fn checks(s: Settings, ask: bool) -> Vec<Check> needs { Own } fails { Refuse
         let trouble = match went { .Ok(x) => if x.code == 0 { "" } else { clip(plain(std.text.trim("${x.note}\n${x.text}")), 300) }, .Err(Refused { why }) => why.clone() }
         out.push(Check.of(std.text.join(t, " "), trouble))
     }
+    if !proxy_url()?.is_empty() { out.push(Check.of("the proxy's key", if (std.sys.Env.var("ISSUES_PROXY_KEY") ?? "").len() < 16 { "ISSUES_PROXY_KEY is not set" } else { "" }, "give both sides the same long random value")) }
     let odd = strange(written()?)
     out.push(Check.of(settings_file(), if odd.is_empty() { "" } else { "these names mean nothing: ${std.text.join(odd, ", ")}" }))
     for r in s.repos {

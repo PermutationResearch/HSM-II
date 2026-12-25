@@ -62,9 +62,11 @@ pub fn ask(question: str, dir: str, engine: Engine, model: str, url: str, limits
         if cost > 0.0 { std.sys.Stdio.eprintln("cost: $$${std.text.fmt_f64_fixed(cost, 3)}") }
         return 0
     }
+    let began = std.sys.Clock.wall().ns
     let went = if a.mind.engine is .Acp { try a.start_outer(question, network, limits.minutes) } else { try a.mind.turn(a.shop, question, "", limits.budget, limits.minutes * 60) }
     a.end()
     let turn = went?
+    start_otel(a.shop.root, a.mind.model, turn.cost, !turn.trouble.is_empty(), began)
     if json {
         std.sys.Stdio.write_out("${std.json.encode(Told { answer: turn.said.clone(), cost: turn.cost, trouble: turn.trouble.clone() })}\n")?
         return 0

@@ -72,11 +72,18 @@ export function lab(t, files = {}, git = true) {
   });
   const src = join(root, "src");
   mkdirSync(src);
+  // A home of its own: the settings of whoever runs the tests are not theirs.
+  const home = join(root, "home");
+  mkdirSync(home);
   const env = {
     ...process.env,
+    HOME: home,
     CHECKOUTS_DIR: join(root, "work"),
     CHECKOUTS_STATE: join(root, "state"),
   };
+  // Settings and state are below that home, also on a stand-in machine.
+  delete env.XDG_CONFIG_HOME;
+  delete env.XDG_STATE_HOME;
   const put = (base) => (path, text) => {
     mkdirSync(dirname(join(base, path)), { recursive: true });
     writeFileSync(join(base, path), text);
@@ -84,6 +91,7 @@ export function lab(t, files = {}, git = true) {
   const l = {
     cleanup,
     root,
+    home,
     src,
     env,
     work: join(root, "work", "c"),
