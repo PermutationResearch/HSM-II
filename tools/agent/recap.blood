@@ -17,5 +17,8 @@ pub fn recap_due(t: Talk) -> i64 needs { std.sys.Clock } {
 pub fn Talk.recap(mut t: Talk, v: View) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
     let quiet = v.hushed()
     let said = std.text.trim(t.beside(RECAP_ASK, mut quiet)?)
-    if !said.is_empty() { v.say("${DIM}recap: ${plain(said)}$OFF\n")? }
+    if !said.is_empty() {
+        v.say("${DIM}recap: ${plain(said)}$OFF\n")?
+        start_keep_recap(t.mind.desk, said)
+    }
 }

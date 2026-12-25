@@ -3,9 +3,11 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   readFileSync,
   readdirSync,
+  rmSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -143,7 +145,9 @@ test("gc.compress and gc.autoCompress give idle chats to ditto", async (t) => {
   // A stand-in for the Mac's: copies the folder, and notes which.
   // On the Mac the real one does the work.
   const works = process.platform === "darwin" ? `exec /usr/bin/ditto "$@"` : `cp -R "$2" "$3"`;
-  standIn(l, "ditto", `echo "$2" >> ${log}; ${works}`);
+  const other = join(l.root, "other-ditto");
+  writeFileSync(other, `#!/bin/sh\necho "$2" >> ${log}\n${works}\n`, { mode: 0o755 });
+  l.env.AGENT_DITTO = other;
   const state = l.env.AGENT_STATE;
   const desk = join(state, "chat-idle");
   mkdirSync(desk, { recursive: true });
@@ -230,4 +234,147 @@ test("modelPresets: /modelpreset saves the models in use, and goes to one", asyn
   const kept = JSON.parse(readFileSync(join(l.env.AGENT_CONFIG, "config.json"), "utf8"));
   assert.equal(kept.modelPresets.mine.modelRoles.default, "first-one");
   assert.equal(kept.modelPresets.mine.modelRoles.smol, "tiny-one");
+});
+
+test("a ditto planted in PATH is not run", async (t) => {
+  const l = await lab(t, [{ say: "ok" }]);
+  const log = join(l.root, "planted");
+  standIn(l, "ditto", `echo ran >> ${log}`);
+  const desk = join(l.env.AGENT_STATE, "chat-idle");
+  mkdirSync(desk, { recursive: true });
+  const kept = { root: l.src, network: "None", engine: "Local", model: "m", url: "" };
+  writeFileSync(join(desk, "chat.json"), JSON.stringify(kept));
+  const long_ago = new Date(Date.now() - 90 * 86_400_000);
+  for (const f of ["chat.json", "."]) utimesSync(join(desk, f), long_ago, long_ago);
+  config(l, { gc: { autoCompress: true } });
+  const r = await run(l.env, ["gc", "--compress", "--apply"]);
+  assert.equal(r.code, 0, r.err);
+  await l.pipe("hi\n");
+  assert.equal(existsSync(log), false);
+});
+
+test("modelRoles.judge: it judges, and a list's next stands in", async (t) => {
+  const l = await lab(t, [{ status: 500 }, { say: '{"effort":"high"}' }, { say: "ok" }]);
+  config(l, { modelRoles: { judge: ["judge-one", "judge-two"] }, chat: { think: "auto" } });
+  const r = await run(
+    l.env,
+    ["chat", l.src, "--model", "m", "--url", l.url, "--approve", "never"],
+    "a hard one\n",
+  );
+  assert.deepEqual(
+    l.asked.map((x) => x.body.model),
+    ["judge-one", "judge-two", "m"],
+    r.out + r.err,
+  );
+  assert.equal(l.asked[2].body.reasoning_effort, "high");
+});
+
+test("startup.setupWizard shows the setup steps once, to who has no settings yet", async (t) => {
+  const l = await lab(t, []);
+  const leave = [["› ", "/quit\r"]];
+  const first = await l.type(leave);
+  assert.match(first.out, /Setting up, once/);
+  assert.doesNotMatch((await l.type(leave)).out, /Setting up, once/);
+  config(l, {});
+  rmSync(join(l.env.AGENT_CONFIG, "setup-seen"));
+  assert.doesNotMatch((await l.type(leave)).out, /Setting up, once/);
+});
+
+test("startup.showSplash draws the name, unless startup.quiet", async (t) => {
+  const l = await lab(t, []);
+  for (const [startup, drawn] of [
+    [{ showSplash: true }, true],
+    [{ showSplash: true, quiet: true }, false],
+    [{}, false],
+  ]) {
+    config(l, { startup });
+    const { out } = await l.type([["› ", "/quit\r"]]);
+    assert.equal(out.includes("|___/"), drawn, out);
+  }
+});
+
+test("archive.enabled: eval cells read the prompts, projects and chats of before", async (t) => {
+  const code = [
+    "print(await archive.prompts(query='blue'))",
+    "print(await archive.projects())",
+    "print(await archive.sessions(limit=5))",
+  ].join("\n");
+  const l = await lab(t, [
+    { say: "noted" },
+    call("eval", { language: "py", code }),
+    call("eval", { language: "js", code: "await archive.prompts({ query: 'door' })" }),
+    { say: "ok" },
+  ]);
+  config(l, { archive: { enabled: true } });
+  await l.pipe("remember the blue door\n");
+  await l.pipe("look back\n");
+  const about = l.asked[1].body.tools.find((x) => x.function.name === "eval").function.description;
+  assert.match(about, /archive\.prompts/);
+  const said = (k) => l.asked[k].body.messages.at(-1).content;
+  assert.match(said(2), /"prompt":"remember the blue door"/);
+  assert.match(said(2), /"root":/);
+  assert.match(said(2), /"turns":1/);
+  assert.match(said(3), /blue door/);
+});
+
+test("modelProviderOrder: a bare name goes to the first provider that lists it", async (t) => {
+  for (const [modelProviderOrder, asked] of [
+    [["second", "first"], "/second/"],
+    [["first"], "/first/"],
+  ]) {
+    const l = await lab(t, []);
+    const paths = [];
+    const server = createServer((req, res) => {
+      paths.push(req.url);
+      req.resume();
+      res.end(
+        `data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: "ok" } }] })}\n\ndata: [DONE]\n\n`,
+      );
+    });
+    await new Promise((done) => server.listen(0, "127.0.0.1", done));
+    t.after(() => server.close());
+    const at = `http://127.0.0.1:${server.address().port}`;
+    const provider = (name) => ({ url: `${at}/${name}/v1`, models: [{ id: "shared-model" }] });
+    config(l, {
+      providers: { first: provider("first"), second: provider("second") },
+      modelProviderOrder,
+    });
+    const words = ["chat", l.src, "--model", "shared-model", "--approve", "never"];
+    const r = await run(l.env, words, "hi\n");
+    assert.ok(paths[0]?.startsWith(asked), `${paths.join()} ${r.out} ${r.err}`);
+  }
+});
+
+test("modelTags: /model shows the roles of a model under their names", async (t) => {
+  const l = await lab(t, []);
+  const server = createServer((req, res) =>
+    res.end(JSON.stringify({ data: [{ id: "m" }, { id: "other" }] })),
+  );
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  t.after(() => server.close());
+  config(l, {
+    modelRoles: { default: "m", reviewer: "other" },
+    modelTags: { reviewer: { name: "Reads the diff" } },
+  });
+  const url = `http://127.0.0.1:${server.address().port}/v1`;
+  const { out } = await run(l.env, ["chat", l.src, "--model", "m", "--url", url], "/model\n");
+  assert.match(out, /m {2}\[default\]/);
+  assert.match(out, /other {2}\[Reads the diff\]/);
+});
+
+test("dev.perfSampling: a run is profiled, and the hot functions are summed", async (t) => {
+  const l = await lab(t, [call("bash", { command: "sleep 3" }), { say: "ok" }]);
+  const sampler = join(l.root, "sampler");
+  writeFileSync(
+    sampler,
+    "#!/bin/sh\nsleep 0.3\nprintf 'Sort by top of stack, same collapsed:\\n        hot_one  (in agent)        7\\n\\n'\n",
+    { mode: 0o755 },
+  );
+  l.env.AGENT_SAMPLE = sampler;
+  l.env.AGENT_SAMPLE_EVERY = "0";
+  config(l, { dev: { perfSampling: true } });
+  await l.pipe("go\n", "--approve", "never");
+  const sums = readFileSync(join(l.env.AGENT_STATE, "perf", "hotspots.tsv"), "utf8");
+  const [, count] = sums.match(/^(\d+)\thot_one \(in agent\)$/m) ?? [];
+  assert.ok(Number(count) >= 14 && Number(count) % 7 === 0, sums);
 });

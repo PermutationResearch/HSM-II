@@ -58,6 +58,8 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
     if me.fallen() is .Some(other) { me.model = other }
     let chain = me.chain_of(m.others)?
     me.others = [x.clone() for x in chain if kept_home(s.root, "", me.model, x) == x]
+    let sampling = me.start_sampling(s.root)?
+    defer me.start_sampling_end(move sampling)
     let pruned_from: u64 = 0
     s.drop_launched()
     if s.may_launch_early() { me.early = .Some(s.clone()) }

@@ -1,0 +1,37 @@
+namespace agent
+
+// `dev.perfSampling`: while a run is on, our process is CPU-profiled at random
+// times, and the functions found on top of a stack are summed up in
+// `<state>/perf/hotspots.tsv`, the busiest first. It uses the Mac's `sample`.
+
+pub struct StartSampling {
+    child: Option<std.sys.IoChild>
+}
+
+// $1 the longest wait in seconds, $2 the sampler, $3 the sums.
+priv const START_SAMPLER: str = r#"while :; do
+  sleep "$(awk -v m="$1" 'BEGIN { srand(); print int(rand() * m) }')"
+  got=$("$2" "$PPID" "$(( 5 + $(date +%s) % 16 ))" -file /dev/stdout 2>/dev/null) || break
+  { cat "$3" 2>/dev/null; printf '%s\n' "$got" | awk '/^Sort by top of stack/ { on = 1; next } /^$/ { on = 0 } on { n = $NF; $NF = ""; sub(/^ +/, ""); sub(/ +$/, ""); print n "\t" $0 }'; } |
+    awk -F '\t' '{ n[$2] += $1 } END { for (f in n) print n[f] "\t" f }' | sort -rn > "$3.new" && mv "$3.new" "$3"
+done"#
+
+pub fn Mind.start_sampling(m: Mind, root: str) -> StartSampling needs { Machine } fails { Failed } {
+    if !knob_on(root, "dev", "perfSampling", false) { return StartSampling { child: .None } }
+    // Never the first `sample` in PATH, which a project could give.
+    let sampler = std.sys.Env.var("AGENT_SAMPLE") ?? ""
+    let sampler: str = if sampler.is_empty() { "/usr/bin/sample" } else { sampler }
+    if !(std.sys.Fs.exists(sampler) ?? false) { return StartSampling { child: .None } }
+    let perf = std.path.join(desk_of(""), "perf")
+    try { std.sys.Fs.make_dir_all(perf)? } catch { std.sys.IoError { .. } => return StartSampling { child: .None } }
+    let every = std.num.parse_u64(std.sys.Env.var("AGENT_SAMPLE_EVERY") ?? "") ?? 300
+    let cmd = std.sys.command("/bin/sh")
+    for a in ["-c", START_SAMPLER, "sample", "$every", sampler, std.path.join(perf, "hotspots.tsv")] { std.sys.arg(mut cmd, a) }
+    StartSampling { child: .Some(start(cmd, .Null)?) }
+}
+
+pub fn Mind.start_sampling_end(m: Mind, move sampling: StartSampling) needs { Machine } {
+    let StartSampling { child } = move sampling
+    let .Some(running) = move child else { return }
+    running.abort()
+}

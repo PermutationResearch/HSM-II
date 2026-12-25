@@ -10,9 +10,16 @@ fn Shop.start_mcp_in_cells(s: Shop) -> bool needs { std.sys.Fs, std.sys.Env } {
 
 /// The servers that cells have by name.
 pub fn Shop.start_mcp_names(s: Shop, o: Outside) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
-    if !s.start_mcp_in_cells() { return [x.clone() for x in o.spaces] }
+    let servers: Vec<str> = []
+    if s.start_mcp_in_cells() {
+        for r in o.reach { let name = o.whose(r); if !servers.contains(name) { servers.push(name) } }
+    } else { servers = [x.clone() for x in o.spaces] }
     let out: Vec<str> = []
-    for r in o.reach { let name = o.whose(r); if !out.contains(name) { out.push(name) } }
+    for server in servers {
+        out.push(server.clone())
+        if o.spaces.contains(server) { for g in start_mcp_groups(o.start_members(server)) { out.push("$server.$g") } }
+    }
+    if s.start_archived() { out.push("archive") }
     out
 }
 
@@ -20,10 +27,13 @@ pub fn Shop.start_mcp_names(s: Shop, o: Outside) -> Vec<str> needs { std.sys.Fs,
 pub fn Shop.start_mcp_about(s: Shop, o: Outside) -> str needs { std.sys.Fs, std.sys.Env } {
     let lines: Vec<str> = []
     for r in o.reach {
-        if !s.may_use(r.name) { continue }
+        if !s.start_mcp_in_cells() || !s.may_use(r.name) { continue }
         let about = std.text.lines(r.about)
-        lines.push("${o.whose(r)}.${r.real}: ${if about.is_empty() { "" } else { clip(about[0], 200) }} Arguments: ${clip(r.schema, 600)}")
+        let server = o.whose(r)
+        let groups: Vec<str> = if o.spaces.contains(server) { start_mcp_groups(o.start_members(server)) } else { [] }
+        lines.push("$server.${start_grouped(groups, r.real)}: ${if about.is_empty() { "" } else { clip(about[0], 200) }} Arguments: ${clip(r.schema, 600)}")
     }
-    if lines.is_empty() { return "" }
-    "\nTools of MCP servers, to be called from a cell, as `await server.tool(name=value)` in py and `await server.tool({name: value})` in js:\n${std.text.join(lines, "\n")}"
+    let archive: str = if s.start_archived() { START_ARCHIVE_ABOUT } else { "" }
+    if lines.is_empty() { return archive }
+    "$archive\nTools of MCP servers, to be called from a cell, as `await server.tool(name=value)` in py and `await server.tool({name: value})` in js:\n${std.text.join(lines, "\n")}"
 }

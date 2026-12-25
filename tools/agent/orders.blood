@@ -217,7 +217,7 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
         },
         "/model" => {
             if rest.is_empty() && t.kept.engine is .Local {
-                for n in choose(t.kept.model, t.kept.url)?.place.offered(20)? { v.say("${if n == t.kept.model { "●" } else { " " }} ${plain(n)}\n")? }
+                for n in choose(t.kept.model, t.kept.url)?.place.offered(20)? { v.say("${if n == t.kept.model { "●" } else { " " }} ${plain(n)}${plain(start_tags(t.set, n))}\n")? }
                 return .Stay
             }
             let name: str = rest.clone()

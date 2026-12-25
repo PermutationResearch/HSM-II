@@ -303,6 +303,7 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
     if !t.set.on_or("startup", "quiet", false) {
         v.say("${if Addons.noted("prepaint") == "on" { "\r\u{1b}[K" } else { "" }}$DIM${if t.kept.model.is_empty() { "the engine's own model" } else { plain(t.kept.model) }} in ${t.kept.root} · $reach${if t.shop.looking { " · plan mode" } else { "" }} · /help$OFF\n")?
     }
+    if v.screen && !t.fleeting { t.start_hello(v)? }
     if streamed(t.kept.root) || !t.set.word("", "collab", "auto", "off").is_empty() && t.set.word("", "collab", "auto", "off") != "off" {
         v.feed = std.path.join(t.mind.desk, "feed.jsonl")
         let _ = try std.sys.Fs.write_atomic(v.feed, "")

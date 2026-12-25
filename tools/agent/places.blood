@@ -61,7 +61,7 @@ pub fn on_this_mac(url: str) -> bool {
     false
 }
 
-priv fn host_of(url: str) -> str {
+fn host_of(url: str) -> str {
     let rest = std.text.replace(std.text.replace(url, "https://", ""), "http://", "")
     let end = std.text.find(rest, "/") ?? rest.len()
     rest[0..end].clone()
@@ -207,6 +207,7 @@ pub fn choose(named: str, url: str) -> Choice needs { Machine } fails { Failed }
         if next == word { break }
         word = next
     }
+    if start_first_provider(word, url)? is .Some(first) { word = "$first/$word" }
     let c: Option<Choice> = .None
     if place(word, "/", 0) is .Some(k) {
         let whose = word[0..k].clone()
